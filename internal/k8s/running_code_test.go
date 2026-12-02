@@ -2298,3 +2298,85 @@ func TestRunningCodeTracker_ResolverConcurrencyIsBounded(t *testing.T) {
 		t.Fatalf("events = %d, want %d", len(events), total)
 	}
 }
+
+func TestRunningCodeTracker_OverflowPreservesPerWorkloadOrder(t *testing.T) {
+	// Construct a tracker without starting its worker loop so we can drive
+	// enqueueJob / popRunnableJob / finishWorkloadJob deterministically.
+	tracker := &runningCodeTracker{
+		maxLastCohort: defaultMaxLastCohort,
+		inFlight:      make(map[string]bool),
+		workNotify:    make(chan struct{}, 1),
+	}
+
+	makeJob := func(uid, oldD, newD string) RunningCodeJob {
+		return RunningCodeJob{
+			Root:       RunningCodeRoot{Group: "apps", Kind: "Deployment", APIVersion: "apps/v1", Namespace: "prod", Name: uid, UID: uid},
+			Container:  "api",
+			OldDigests: []string{oldD},
+			NewDigest:  newD,
+			Images:     map[string]string{oldD: "ghcr.io/acme/api:old", newD: "ghcr.io/acme/api:new"},
+			Transition: RunningCodeTransitionStarted,
+		}
+	}
+
+	d1, d2, d3, d4 := testDigest("1"), testDigest("2"), testDigest("3"), testDigest("4")
+
+	// Fill the main queue with filler jobs for another workload so the next job
+	// for target-dep spills into unresolved.
+	for i := range runningCodeQueueSize {
+		tracker.enqueueJob(makeJob("filler", d1, fmt.Sprintf("ghcr.io/acme/fill@sha256:%064x", i)))
+	}
+
+	// Target job 1 spills to unresolved because the main queue is full.
+	tracker.enqueueJob(makeJob("target", d1, d2))
+
+	// Pop one filler job so the main queue now has free capacity.
+	fillJob, fillKey, ok := tracker.popRunnableJob()
+	if !ok || fillKey != "filler" {
+		t.Fatalf("first pop = (%q, %v), want filler", fillKey, ok)
+	}
+	_ = fillJob
+
+	// Target job 2 arrives while the main queue has space, but target already
+	// has job 1 waiting in unresolved. Job 2 must not overtake job 1.
+	tracker.enqueueJob(makeJob("target", d2, d3))
+
+	// Target job 3 also arrives while the main queue has space.
+	tracker.enqueueJob(makeJob("target", d3, d4))
+
+	// Drain all target jobs in pop order (filler is in-flight, so every
+	// subsequent runnable job belongs to target).
+	var gotDigests []string
+	for {
+		job, key, ok := tracker.popRunnableJob()
+		if !ok {
+			break
+		}
+		if key != "target" {
+			t.Fatalf("unexpected popped workload %q while filler is in-flight", key)
+		}
+		gotDigests = append(gotDigests, job.NewDigest)
+		tracker.finishWorkloadJob(key)
+	}
+
+	want := []string{d2, d3, d4}
+	if len(gotDigests) != len(want) {
+		t.Fatalf("popped %d target jobs (%v), want %d (%v)", len(gotDigests), gotDigests, len(want), want)
+	}
+	for i := range want {
+		if gotDigests[i] != want[i] {
+			t.Fatalf("target job %d = %s, want %s (full order: %v)", i, gotDigests[i], want[i], gotDigests)
+		}
+	}
+
+	// Once target's overflow jobs have drained, a subsequent job for target can
+	// use the main queue again (unresolvedByWorkload cleaned up).
+	d5 := testDigest("5")
+	tracker.enqueueJob(makeJob("target", d4, d5))
+	job, key, ok := tracker.popRunnableJob()
+	if !ok || key != "target" || job.NewDigest != d5 || job.skipResolve {
+		t.Fatalf("post-drain job = (key=%q, digest=%s, skipResolve=%v, ok=%v), want resolved target job %s", key, job.NewDigest, job.skipResolve, ok, d5)
+	}
+	tracker.finishWorkloadJob(key)
+	tracker.finishWorkloadJob(fillKey)
+}

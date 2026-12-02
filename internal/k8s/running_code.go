@@ -291,12 +291,13 @@ type runningCodeTracker struct {
 	podCapLogged     bool
 	observationTick  int
 
-	queueMu       sync.Mutex
-	queue         []RunningCodeJob
-	unresolved    []RunningCodeJob
-	inFlight      map[string]bool
-	activeWorkers int
-	workNotify    chan struct{}
+	queueMu              sync.Mutex
+	queue                []RunningCodeJob
+	unresolved           []RunningCodeJob
+	unresolvedByWorkload map[string]int
+	inFlight             map[string]bool
+	activeWorkers        int
+	workNotify           chan struct{}
 
 	reconstructStarted  atomic.Bool
 	reconstructPassDone atomic.Bool
@@ -363,6 +364,7 @@ func newRunningCodeTrackerWithOptions(cache *ResourceCache, isSynced func() bool
 		pendingPodRS:          make(map[types.UID]types.UID),
 		pendingRollbacks:      make(map[pendingRollbackKey]*pendingRollback),
 		inFlight:              make(map[string]bool),
+		unresolvedByWorkload:  make(map[string]int),
 		workNotify:            make(chan struct{}, 1),
 		reconstructQueue:      make(chan string, runningCodeReconstructQueueSize),
 		ctx:                   ctx,
@@ -1065,24 +1067,7 @@ func runningCodeWorkloadKey(root RunningCodeRoot) string {
 	return root.Kind + "/" + root.Namespace + "/" + root.Name
 }
 
-func (t *runningCodeTracker) enqueueJob(job RunningCodeJob) {
-	if t.stopped.Load() {
-		return
-	}
-	t.queueMu.Lock()
-	if len(t.queue) < runningCodeQueueSize {
-		t.queue = append(t.queue, job)
-		t.queueMu.Unlock()
-		select {
-		case t.workNotify <- struct{}{}:
-		default:
-		}
-		return
-	}
-	t.queueMu.Unlock()
-
-	// Queue is full: do not block the informer callback; still record the row
-	// asynchronously with digests only (not_resolved) via the bounded fallback.
+func (t *runningCodeTracker) prepareUnresolvedJob(job RunningCodeJob) RunningCodeJob {
 	job.skipResolve = true
 	job.Snapshots = nil
 	maxOld := t.maxLastCohort
@@ -1107,16 +1092,50 @@ func (t *runningCodeTracker) enqueueJob(job RunningCodeJob) {
 		}
 		job.Images = bounded
 	}
+	return job
+}
+
+func (t *runningCodeTracker) enqueueJob(job RunningCodeJob) {
+	if t.stopped.Load() {
+		return
+	}
+	key := runningCodeWorkloadKey(job.Root)
+	var dropped bool
+
 	t.queueMu.Lock()
-	if len(t.unresolved) >= runningCodeUnresolvedCap {
+	// Decide queue vs overflow and append under one lock hold so a later job
+	// for the same workload cannot land in t.queue ahead of an earlier job
+	// already waiting in t.unresolved.
+	if len(t.queue) < runningCodeQueueSize && t.unresolvedByWorkload[key] == 0 {
+		t.queue = append(t.queue, job)
 		t.queueMu.Unlock()
+		select {
+		case t.workNotify <- struct{}{}:
+		default:
+		}
+		return
+	}
+
+	// Queue is full or this workload already has a pending overflow job: do not
+	// block the informer callback; still record the row asynchronously with
+	// digests only (not_resolved) via the bounded fallback.
+	if len(t.unresolved) >= runningCodeUnresolvedCap {
+		dropped = true
+	} else {
+		t.unresolved = append(t.unresolved, t.prepareUnresolvedJob(job))
+		if t.unresolvedByWorkload == nil {
+			t.unresolvedByWorkload = make(map[string]int)
+		}
+		t.unresolvedByWorkload[key]++
+	}
+	t.queueMu.Unlock()
+
+	if dropped {
 		if job.Binding != nil && !job.Binding.Retired() {
 			job.Binding.RecordDrop(job.Root.Kind, job.Root.Namespace, job.Root.Name, timeline.DropReasonChannelFull, "update", job.ClusterContext)
 		}
 		return
 	}
-	t.unresolved = append(t.unresolved, job)
-	t.queueMu.Unlock()
 
 	select {
 	case t.workNotify <- struct{}{}:
@@ -1157,9 +1176,16 @@ func (t *runningCodeTracker) popRunnableJob() (RunningCodeJob, string, bool) {
 		t.activeWorkers++
 		return job, key, true
 	}
-	// Any remaining job in t.queue belongs to an in-flight workload, so a
-	// workload not in t.inFlight has no earlier job waiting ahead of t.unresolved.
+	// Any remaining job in t.queue belongs to an in-flight workload, and
+	// enqueueJob guarantees no workload ever has a newer job in t.queue ahead
+	// of an older job in t.unresolved, so popping from t.unresolved preserves
+	// per-workload arrival order.
 	if job, key, ok := popFirstRunnable(&t.unresolved, t.inFlight); ok {
+		if n := t.unresolvedByWorkload[key] - 1; n <= 0 {
+			delete(t.unresolvedByWorkload, key)
+		} else {
+			t.unresolvedByWorkload[key] = n
+		}
 		t.inFlight[key] = true
 		t.activeWorkers++
 		return job, key, true
