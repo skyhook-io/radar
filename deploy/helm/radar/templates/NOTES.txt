@@ -88,3 +88,8 @@ other hostname users open Radar at, such as a Gateway listener or load balancer
 hostname, to allowedHosts.
 {{- end }}
 {{- end }}
+{{- if include "radar.constrainedImpersonation" . | eq "true" }}
+
+Constrained impersonation: profile {{ .Values.auth.impersonation.profile }}, tiers: {{ .Values.auth.impersonation.tiers | default (list "none") | join ", " }}.
+Constrained mode only holds if nothing else grants Radar's service account impersonation or admin rights. Check: kubectl auth can-i impersonate users --as=system:serviceaccount:{{ $ns }}:{{ include "radar.serviceAccountName" . }}
+{{- end }}
