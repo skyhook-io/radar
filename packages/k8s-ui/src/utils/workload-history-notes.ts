@@ -68,6 +68,10 @@ function gapClause(gap: ReadGap): string {
 /**
  * Sentences for a workload Timeline's note line: since when Radar's history
  * is complete, and which related kinds it can't include for this viewer.
+ * When `options.boundaryInList` is true and `workloadHistoryBoundary(coverage)`
+ * yields a dated boundary, the completeness sentence is omitted because the
+ * caller renders that boundary inline as a list divider (undated incomplete
+ * coverage still produces a sentence).
  * Unknown reasons and codes from a newer Radar still produce a sentence.
  */
 export function workloadHistoryNotes(

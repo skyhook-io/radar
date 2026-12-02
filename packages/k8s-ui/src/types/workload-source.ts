@@ -77,11 +77,14 @@ export interface WorkloadImageSource {
   /** When this digest started running in the workload (RFC3339). Absent when
    *  not known, and from an older Radar. */
   runningSince?: string
-  /** Where runningSince came from: a recorded running-code change, or the
-   *  creation of the ReplicaSet that runs this digest. */
+  /** Where runningSince came from: a recorded running-code change (including
+   *  non-approximate rebuilt ReplicaSet rows when the caller can get
+   *  replicasets), or the creation of the digest-pinned, never-reused
+   *  ReplicaSet that runs this digest. */
   runningSinceFrom?: 'recorded' | 'replicaset' | (string & {})
-  /** What the container ran before, from that same recorded change.
-   *  revision and repository are present only when verified. */
+  /** What the container ran before, from that same recorded change (only with
+   *  runningSinceFrom: 'recorded' and a single unambiguous old digest).
+   *  revision and repository are present only when verified and different. */
   previous?: { revision?: string; repository?: string; image?: string; digest?: string }
 }
 
@@ -146,8 +149,10 @@ export interface WorkloadSourceResponse {
    *  template. Image rows for other containers were added to the Pods by
    *  something else (a service-mesh injector). Absent when unreadable. */
   templateContainers?: string[]
-  /** Who owns each container's image in the workload's template now, keyed
-   *  by container. Absent when unreadable, and from an older Radar. */
+  /** Who owns each regular container's image in the workload's template now,
+   *  keyed by container (init containers and native sidecars are not included).
+   *  Captured from managedFields in the informer cache. Absent when unavailable
+   *  or from an older Radar. */
   imageSetBy?: Record<string, ImageSetBy>
 }
 

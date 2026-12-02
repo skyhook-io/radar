@@ -278,8 +278,9 @@ type WorkloadSourceResponse struct {
 	// image string for internal consumers (e.g. MCP runningCode cohort matching);
 	// not emitted on the REST wire.
 	TemplateImages map[string]string `json:"-"`
-	// ImageSetBy names, per container in the template, the field manager that
-	// owns its image on the workload, captured from managedFields by the
+	// ImageSetBy names, per regular container in spec.template.spec.containers
+	// (init containers and native sidecars are not included), the field manager
+	// that owns its image on the workload, captured from managedFields by the
 	// informer transform. Deployments, StatefulSets and DaemonSets only.
 	ImageSetBy map[string]k8s.RunningCodeSetter `json:"imageSetBy,omitempty"`
 }

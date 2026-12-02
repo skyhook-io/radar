@@ -88,7 +88,10 @@ const (
 const ReasonRecreated = "recreated"
 
 // ReasonRunningCodeChanged marks an update event recorded on a root workload
-// when the image digest running in one of its regular containers changes.
+// when the image running in one of its regular containers changes — either
+// observed live by digest (SourceInformer) or rebuilt after restart from a
+// Deployment's ReplicaSet history, which may carry only image tags when no
+// digest-pinned source was cached (SourceHistorical, reconstructed: true).
 const ReasonRunningCodeChanged = "RunningCodeChanged"
 
 // HealthState represents the health of a resource

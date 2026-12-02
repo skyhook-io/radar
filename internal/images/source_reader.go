@@ -124,16 +124,21 @@ type ImageSource struct {
 }
 
 const (
-	// RunningSinceRecorded dates the digest by the code change Radar recorded
-	// as the workload's Pods started running it.
+	// RunningSinceRecorded dates the digest by the newest readable
+	// RunningCodeChanged row for the container (observed live, or a
+	// non-approximate rebuilt ReplicaSet row when the caller can get
+	// replicasets).
 	RunningSinceRecorded = "recorded"
 	// RunningSinceReplicaSet dates the digest by the creation of the one
-	// Deployment ReplicaSet whose Pods run it.
+	// digest-pinned, never-reused Deployment ReplicaSet whose Pods run it.
 	RunningSinceReplicaSet = "replicaset"
 )
 
-// PreviousImage is the old side of a recorded code change. Revision and
-// Repository are present only when the recorded facts were not suspect.
+// PreviousImage is the old side of a recorded code change, emitted only with
+// RunningSinceRecorded when the old side had a single unambiguous digest
+// (len(old) == 1 and omittedOld == 0). Revision and Repository are present
+// only when the recorded facts were not suspect and differ from the current
+// commit.
 type PreviousImage struct {
 	Revision   string `json:"revision,omitempty"`
 	Repository string `json:"repository,omitempty"`
