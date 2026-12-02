@@ -405,7 +405,9 @@ export function CloudFunnelButton() {
         {/* Only the body scrolls on short viewports — the close control and
             the footer CTA stay pinned so they never scroll away. This matters
             more with the connect flow, whose plan card is the tallest state. */}
-        {showFlow && flowForView ? (
+        {/* A request for the Self-Managed view wins over a hosted install in
+            progress; that install continues, and Back returns to it. */}
+        {!selfManaged && showFlow && flowForView ? (
           <div className="min-h-0 overflow-y-auto">
             <div className="px-8 pt-7">
               <Eyebrow />

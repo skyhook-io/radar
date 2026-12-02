@@ -388,6 +388,18 @@ describe('Cloud dialog opened from an in-context hint', () => {
     expect(new URL(signupLink()!.href).searchParams.has('utm_term')).toBe(false)
   })
 
+  it('opens Self-Managed when asked even while a hosted install awaits approval, and Back returns to it', async () => {
+    connection.state = 'connected'
+    flowState = 'awaiting_approval'
+    await render()
+    await until(() => expect(document.querySelector('[aria-label="Radar Cloud"]')).not.toBeNull())
+    await act(async () => openCloudFunnel('oss-poll', undefined, 'self-managed'))
+    await until(() => expect(document.querySelector('a[href*="self-managed-signup"]')).not.toBeNull())
+    expect(document.body.textContent).not.toContain('Install flow')
+    await act(async () => { button('Back to Radar Cloud')!.click() })
+    await until(() => expect(document.body.textContent).toContain('Install flow [awaiting_approval -]'))
+  })
+
   it('opens the poll on Self-Managed, and its links name the poll as the campaign', async () => {
     lane = 'wizard'
     await renderReady()
