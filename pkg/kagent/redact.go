@@ -37,8 +37,7 @@ func StripURLCredentials(raw string) string {
 }
 
 var (
-	urlInText      = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>]+`)
-	sensitiveQuery = regexp.MustCompile(`(?i)(?:^|[?&#;])[^=&#]*(?:key|token|sig|secret|passw|auth|credential|session)[^=&#]*=`)
+	urlInText = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>]+`)
 	// A bare flag naming a credential, whose value is the next element.
 	credentialFlag = regexp.MustCompile(`(?i)^--?[a-z0-9_.-]*(?:token|key|secret|passw|credential|auth)[a-z0-9_.-]*$`)
 	// Words that mark an element as possibly holding a credential.
@@ -50,26 +49,16 @@ var (
 	schemelessUserInfo = regexp.MustCompile(`(^|[\s"'(=,<])[A-Za-z0-9._~%!$&*+-]+:[^\s@/"']+@`)
 )
 
-// RedactURLsInText blanks the user info of every URL in free text, and its
-// query when the query names a credential (?api_key=, &sig=, ?token=). Free
-// text, such as a condition message quoting a discovery error, keeps
-// ordinary query strings. A scheme-less user:password@host (an Ollama host
-// can be written so) loses its user info too; it needs the colon, so an
-// e-mail address or an image digest (repo@sha256:…) is left alone.
+// RedactURLsInText blanks user info, queries and fragments in free-text URLs.
+// A condition can quote a URL containing credentials under any parameter name.
 func RedactURLsInText(text string) string {
 	if strings.Contains(text, "://") {
 		text = urlInText.ReplaceAllStringFunc(text, func(match string) string {
-			// Sentence punctuation after a URL is not part of it.
-			u := strings.TrimRight(match, ".,;:!?)]}")
-			trailing := match[len(u):]
-			stripped := StripURLCredentials(u)
-			if q := strings.IndexAny(u, "?#"); q >= 0 && !sensitiveQuery.MatchString(u[q:]) {
-				// Keep an ordinary query: restore it after the user info is gone.
-				if s := strings.IndexAny(stripped, "?#"); s >= 0 {
-					stripped = stripped[:s] + u[q:]
-				}
+			if strings.ContainsAny(match, "?#") {
+				return StripURLCredentials(match)
 			}
-			return stripped + trailing
+			u := strings.TrimRight(match, ".,;:!?)]}")
+			return StripURLCredentials(u) + match[len(u):]
 		})
 	}
 	if strings.Contains(text, "@") {

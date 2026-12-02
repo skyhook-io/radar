@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,15 +14,15 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/skyhook-io/radar/internal/k8s"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
+	"github.com/skyhook-io/radar/pkg/readreason"
 )
 
-// A kagent RemoteMCPServer or ModelConfig is read only with the caller's own
-// access to its kind; the issues tool withholds their findings without it,
-// as the drawer and REST Issues do.
-func TestMCPIssuesToolGatesKagentCredentialKinds(t *testing.T) {
+func TestMCPResourceAndIssuesToolsGateKagentCredentialKinds(t *testing.T) {
 	if err := k8s.InitTestResourceCache(fake.NewClientset()); err != nil {
 		t.Fatal(err)
 	}
@@ -29,8 +30,6 @@ func TestMCPIssuesToolGatesKagentCredentialKinds(t *testing.T) {
 	k8s.ResetTestDynamicState()
 	t.Cleanup(k8s.ResetTestDynamicState)
 
-	servers := schema.GroupVersionResource{Group: "api.kagent.dev", Version: "v1alpha3", Resource: "remotemcpservers"}
-	models := schema.GroupVersionResource{Group: "api.kagent.dev", Version: "v1alpha3", Resource: "modelconfigs"}
 	failing := func(kind, name string, condition map[string]any) *unstructured.Unstructured {
 		u := &unstructured.Unstructured{Object: map[string]any{"status": map[string]any{"observedGeneration": int64(1), "conditions": []any{condition}}}}
 		u.SetAPIVersion("api.kagent.dev/v1alpha3")
@@ -42,17 +41,44 @@ func TestMCPIssuesToolGatesKagentCredentialKinds(t *testing.T) {
 		return u
 	}
 	since := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
-	server := failing("RemoteMCPServer", "github", map[string]any{"type": "Accepted", "status": "False", "reason": "DiscoveryFailed", "message": "no such host", "observedGeneration": int64(1), "lastTransitionTime": since})
-	model := failing("ModelConfig", "gpt", map[string]any{"type": "ResolvedRefs", "status": "False", "reason": "APIKeySecretNotFound", "message": "secret openai not found", "observedGeneration": int64(1), "lastTransitionTime": since})
-	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{servers: "RemoteMCPServerList", models: "ModelConfigList"}, server, model)
-	if err := k8s.InitTestDynamicResourceCache(client, []k8s.APIResource{
-		{Group: servers.Group, Version: servers.Version, Kind: "RemoteMCPServer", Name: servers.Resource, Namespaced: true, IsCRD: true, Verbs: []string{"list", "watch"}},
-		{Group: models.Group, Version: models.Version, Kind: "ModelConfig", Name: models.Resource, Namespaced: true, IsCRD: true, Verbs: []string{"list", "watch"}},
-	}); err != nil {
+	cases := []struct {
+		kind, resource, name, condition, reason, message string
+	}{
+		{"RemoteMCPServer", "remotemcpservers", "github", "Accepted", "DiscoveryFailed", "no such host"},
+		{"ModelConfig", "modelconfigs", "gpt", "ResolvedRefs", "APIKeySecretNotFound", "secret openai not found"},
+		{"SandboxTemplate", "sandboxtemplates", "python", "Ready", "WorkerPoolNotFound", "WorkerPool not found"},
+		{"Harness", "harnesses", "runtime", "", "", ""},
+	}
+	listKinds := map[schema.GroupVersionResource]string{}
+	var objects []runtime.Object
+	var resources []k8s.APIResource
+	for _, tt := range cases {
+		gvr := schema.GroupVersionResource{Group: "api.kagent.dev", Version: "v1alpha3", Resource: tt.resource}
+		obj := failing(tt.kind, tt.name, map[string]any{
+			"type": tt.condition, "status": "False", "reason": tt.reason, "message": tt.message,
+			"observedGeneration": int64(1), "lastTransitionTime": since,
+		})
+		if tt.condition == "" {
+			delete(obj.Object, "status")
+		}
+		if tt.kind == "Harness" || tt.kind == "SandboxTemplate" {
+			obj.Object["spec"] = map[string]any{
+				"env": []any{map[string]any{"name": "RUNTIME_CREDENTIAL", "value": "literal-runtime-credential"}},
+			}
+		}
+		listKinds[gvr] = tt.kind + "List"
+		objects = append(objects, obj)
+		resources = append(resources, k8s.APIResource{
+			Group: gvr.Group, Version: gvr.Version, Kind: tt.kind, Name: gvr.Resource,
+			Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"},
+		})
+	}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, objects...)
+	if err := k8s.InitTestDynamicResourceCache(client, resources); err != nil {
 		t.Fatal(err)
 	}
 	dc := k8s.GetDynamicResourceCache()
-	for _, gvr := range []schema.GroupVersionResource{servers, models} {
+	for gvr := range listKinds {
 		if err := dc.EnsureWatching(gvr); err != nil {
 			t.Fatal(err)
 		}
@@ -66,12 +92,39 @@ func TestMCPIssuesToolGatesKagentCredentialKinds(t *testing.T) {
 	getPermCache().Set("kagent-reader", nil, perms)
 	t.Cleanup(func() { getPermCache().Invalidate() })
 
-	for _, tt := range []struct {
-		kind     string
-		resource string
-	}{{"RemoteMCPServer", "remotemcpservers"}, {"ModelConfig", "modelconfigs"}} {
+	for _, tt := range cases {
 		for _, granted := range []bool{false, true} {
 			perms.SetCanI("get", "api.kagent.dev", tt.resource, "agents", granted)
+			perms.SetCanI("list", "api.kagent.dev", tt.resource, "agents", granted)
+			get, _, getErr := handleGetResource(ctx, nil, getResourceInput{
+				Kind: tt.resource, Group: "api.kagent.dev", Namespace: "agents", Name: tt.name,
+			})
+			list, _, listErr := handleListResources(ctx, nil, listResourcesInput{
+				Kind: tt.resource, Group: "api.kagent.dev", Namespace: "agents",
+			})
+			for verb, result := range map[string]struct {
+				value string
+				err   error
+			}{
+				"get":  {mcpKagentText(t, get), getErr},
+				"list": {mcpKagentText(t, list), listErr},
+			} {
+				if granted && (result.err != nil || !strings.Contains(result.value, tt.name)) {
+					t.Errorf("%s %s with access: result %s, error %v", verb, tt.kind, result.value, result.err)
+				}
+				if !granted {
+					code, _ := readErrorCodeOf(result.err)
+					if code != readreason.UserForbidden {
+						t.Errorf("%s %s without access: want forbidden, got %v", verb, tt.kind, result.err)
+					}
+				}
+				if strings.Contains(result.value, "literal-runtime-credential") {
+					t.Errorf("%s %s returned a literal credential", verb, tt.kind)
+				}
+			}
+			if tt.condition == "" {
+				continue
+			}
 			result, _, err := handleIssuesTool(ctx, nil, issuesInput{Namespace: "agents", Kind: tt.kind})
 			if err != nil {
 				t.Fatal(err)
@@ -91,4 +144,12 @@ func TestMCPIssuesToolGatesKagentCredentialKinds(t *testing.T) {
 			}
 		}
 	}
+}
+
+func mcpKagentText(t *testing.T, result *mcp.CallToolResult) string {
+	t.Helper()
+	if result == nil {
+		return ""
+	}
+	return extractText(t, result)
 }

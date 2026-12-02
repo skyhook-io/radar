@@ -23,14 +23,19 @@ func ReadSandboxTemplate(u *unstructured.Unstructured, now time.Time) Reading {
 	if !ready.found {
 		return withEgress(notReported(u, now, KindSandboxTemplate), readEgress(u))
 	}
-	current := withEgress(readSandboxTemplateReady(u, ready, now), readEgress(u))
-	if observed, isStale := stale(u, ready); isStale {
+	observed, isStale := stale(u, ready)
+	generation := u.GetGeneration()
+	if isStale {
+		generation = observed
+	}
+	current := withEgress(readSandboxTemplateReady(u, ready, generation), readEgress(u))
+	if isStale {
 		return staleOf(current, observed, u.GetGeneration(), KindSandboxTemplate)
 	}
 	return current
 }
 
-func readSandboxTemplateReady(u *unstructured.Unstructured, ready condition, now time.Time) Reading {
+func readSandboxTemplateReady(u *unstructured.Unstructured, ready condition, generation int64) Reading {
 	switch ready.status {
 	case "True":
 		return Reading{State: StateReady, Tone: ToneHealthy, Text: "Ready", Summary: "Ready to start sandboxes", Condition: "Ready", Reason: ready.reason, Message: ready.message, Since: ready.since, SinceKnown: ready.sinceKnown}
@@ -38,6 +43,8 @@ func readSandboxTemplateReady(u *unstructured.Unstructured, ready condition, now
 	default:
 		return Reading{State: StateUnknown, Tone: ToneUnknown, Text: "Unknown", Summary: "kagent can't tell whether the template is ready", Condition: "Ready", Reason: ready.reason, Message: ready.message}
 	}
+	var reading Reading
+	var reason, action, cause string
 	switch {
 	case ready.reason == "Preparing" || preparingReasons[ready.reason]:
 		summary := "Preparing the sandbox runtime"
@@ -48,27 +55,40 @@ func readSandboxTemplateReady(u *unstructured.Unstructured, ready condition, now
 	case ready.reason == "WorkerPoolNotFound":
 		pool, _, _ := unstructured.NestedString(u.Object, "spec", "substrate", "workerPoolRef", "name")
 		ref := u.GetNamespace() + "/" + pool
-		summary := "Blocked: WorkerPool " + ref + " not found"
-		if pool == "" {
-			summary = "Blocked: " + ready.message
-		}
-		r := Reading{State: StateBlocked, Tone: ToneUnhealthy, Text: "Blocked", Summary: summary, Condition: "Ready", Reason: ready.reason, Message: ready.message, Since: ready.since, SinceKnown: ready.sinceKnown}
-		step := "Create the WorkerPool or point spec.substrate.workerPoolRef at an existing one."
+		cause = ready.message
 		if pool != "" {
-			step = "Create WorkerPool " + ref + " or point spec.substrate.workerPoolRef at an existing one."
+			cause = "WorkerPool " + ref + " not found"
 		}
-		r.finding = &Finding{Severity: SeverityCritical, Reason: ReasonWorkerPoolMissing, KagentReason: ready.reason, Since: ready.since, SinceKnown: ready.sinceKnown, Message: sentence(summary), Action: step}
-		return r
+		summary := "Blocked: " + cause
+		reading = Reading{State: StateBlocked, Tone: ToneUnhealthy, Text: "Blocked", Summary: summary, Condition: "Ready", Reason: ready.reason, Message: ready.message, Since: ready.since, SinceKnown: ready.sinceKnown}
+		reason = ReasonWorkerPoolMissing
+		action = "Create the WorkerPool or point spec.substrate.workerPoolRef at an existing one."
+		if pool != "" {
+			action = "Create WorkerPool " + ref + " or point spec.substrate.workerPoolRef at an existing one."
+		}
 	case ready.reason == "PreparationFailed":
+		cause = ready.message
 		summary := "Failed"
-		if ready.message != "" {
-			summary += ": " + ready.message
+		if cause != "" {
+			summary += ": " + cause
 		}
-		r := Reading{State: StateFailed, Tone: ToneUnhealthy, Text: "Failed", Summary: summary, Condition: "Ready", Reason: ready.reason, Message: ready.message, Since: ready.since, SinceKnown: ready.sinceKnown}
-		r.finding = &Finding{Severity: SeverityCritical, Reason: ReasonPreparationFailed, KagentReason: ready.reason, Since: ready.since, SinceKnown: ready.sinceKnown, Message: sentence(summary), Action: "Check kagent's controller logs for the cause."}
-		return r
+		reading = Reading{State: StateFailed, Tone: ToneUnhealthy, Text: "Failed", Summary: summary, Condition: "Ready", Reason: ready.reason, Message: ready.message, Since: ready.since, SinceKnown: ready.sinceKnown}
+		reason = ReasonPreparationFailed
+		action = "Check kagent's controller logs for the cause."
+	default:
+		return notReady(ready, KindSandboxTemplate)
 	}
-	return notReady(ready, KindSandboxTemplate)
+	severity := SeverityCritical
+	if generation > 1 {
+		severity, reading.Tone = SeverityWarning, ToneAlert
+		reading.Summary = "Latest change blocked."
+		if cause != "" {
+			reading.Summary = "Latest change blocked: " + sentence(cause)
+		}
+		reading.Summary += " An earlier prepared revision may still serve new sandboxes"
+	}
+	reading.finding = &Finding{Severity: severity, Reason: reason, KagentReason: ready.reason, Since: ready.since, SinceKnown: ready.sinceKnown, Message: sentence(reading.Summary), Action: action}
+	return reading
 }
 
 // ReadModelConfig reads a ModelConfig's Accepted and ResolvedRefs conditions

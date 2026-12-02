@@ -1870,6 +1870,70 @@
     }
   },
   {
+    "name": "edited sandbox template WorkerPool not found",
+    "now": "2026-11-20T12:00:00Z",
+    "object": {
+      "apiVersion": "api.kagent.dev/v1alpha3",
+      "kind": "SandboxTemplate",
+      "metadata": {
+        "creationTimestamp": "2026-11-19T00:00:00Z",
+        "generation": 2,
+        "name": "python",
+        "namespace": "agents"
+      },
+      "spec": {
+        "substrate": {
+          "snapshotPolicy": {
+            "location": "gs://snapshots"
+          },
+          "workerPoolRef": {
+            "name": "pool"
+          }
+        },
+        "workload": {
+          "image": "ghcr.io/kagent-dev/kagent/app@sha256:abababababababababababababababababababababababababababababababab"
+        }
+      },
+      "status": {
+        "conditions": [
+          {
+            "lastTransitionTime": "2026-11-20T10:00:00Z",
+            "message": "The referenced sandbox WorkerPool does not exist",
+            "observedGeneration": 2,
+            "reason": "WorkerPoolNotFound",
+            "status": "False",
+            "type": "Ready"
+          },
+          {
+            "lastTransitionTime": "2026-11-20T10:00:00Z",
+            "message": "All requested egress grants are admitted",
+            "observedGeneration": 2,
+            "reason": "Applied",
+            "status": "True",
+            "type": "EgressPoliciesApplied"
+          }
+        ],
+        "observedGeneration": 2
+      }
+    },
+    "want": {
+      "findings": [
+        {
+          "action": "Create WorkerPool agents/pool or point spec.substrate.workerPoolRef at an existing one.",
+          "kagentReason": "WorkerPoolNotFound",
+          "message": "Latest change blocked: WorkerPool agents/pool not found. An earlier prepared revision may still serve new sandboxes.",
+          "reason": "KagentWorkerPoolMissing",
+          "severity": "warning"
+        }
+      ],
+      "reads": true,
+      "state": "blocked",
+      "summary": "Latest change blocked: WorkerPool agents/pool not found. An earlier prepared revision may still serve new sandboxes",
+      "text": "Blocked",
+      "tone": "alert"
+    }
+  },
+  {
     "name": "sandbox template preparation failed with invalid egress",
     "now": "2026-11-20T12:00:00Z",
     "object": {
@@ -1940,6 +2004,79 @@
       "summary": "Failed: Sandbox preparation failed; inspect controller logs and template configuration",
       "text": "Failed",
       "tone": "unhealthy"
+    }
+  },
+  {
+    "name": "edited sandbox template preparation failed with invalid egress",
+    "now": "2026-11-20T12:00:00Z",
+    "object": {
+      "apiVersion": "api.kagent.dev/v1alpha3",
+      "kind": "SandboxTemplate",
+      "metadata": {
+        "creationTimestamp": "2026-11-19T00:00:00Z",
+        "generation": 2,
+        "name": "python",
+        "namespace": "agents"
+      },
+      "spec": {
+        "substrate": {
+          "snapshotPolicy": {
+            "location": "gs://snapshots"
+          },
+          "workerPoolRef": {
+            "name": "pool"
+          }
+        },
+        "workload": {
+          "image": "ghcr.io/kagent-dev/kagent/app@sha256:abababababababababababababababababababababababababababababababab"
+        }
+      },
+      "status": {
+        "conditions": [
+          {
+            "lastTransitionTime": "2026-11-20T10:00:00Z",
+            "message": "Sandbox preparation failed; inspect controller logs and template configuration",
+            "observedGeneration": 2,
+            "reason": "PreparationFailed",
+            "status": "False",
+            "type": "Ready"
+          },
+          {
+            "lastTransitionTime": "2026-11-20T10:00:00Z",
+            "message": "agents/github: requires 1 to 64 destinations",
+            "observedGeneration": 2,
+            "reason": "InvalidEgressPolicy",
+            "status": "False",
+            "type": "EgressPoliciesApplied"
+          }
+        ],
+        "observedGeneration": 2
+      }
+    },
+    "want": {
+      "egress": "Egress not applied: agents/github: requires 1 to 64 destinations",
+      "findings": [
+        {
+          "action": "Check kagent's controller logs for the cause.",
+          "kagentReason": "PreparationFailed",
+          "message": "Latest change blocked: Sandbox preparation failed; inspect controller logs and template configuration. An earlier prepared revision may still serve new sandboxes.",
+          "reason": "KagentPreparationFailed",
+          "severity": "warning"
+        },
+        {
+          "action": "Fix the EgressPolicy kagent names; the other policies' grants still apply.",
+          "fingerprint": "egress",
+          "kagentReason": "InvalidEgressPolicy",
+          "message": "Egress not applied: agents/github: requires 1 to 64 destinations.",
+          "reason": "KagentEgressNotApplied",
+          "severity": "warning"
+        }
+      ],
+      "reads": true,
+      "state": "failed",
+      "summary": "Latest change blocked: Sandbox preparation failed; inspect controller logs and template configuration. An earlier prepared revision may still serve new sandboxes",
+      "text": "Failed",
+      "tone": "alert"
     }
   },
   {

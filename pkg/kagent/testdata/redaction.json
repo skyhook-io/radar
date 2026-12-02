@@ -52,17 +52,32 @@
  {
   "fn": "text",
   "in": "failed to connect to https://user:pw@mcp.example.com/mcp?token=abc: 401",
-  "want": "failed to connect to https://[REDACTED]@mcp.example.com/mcp?[REDACTED]: 401"
+  "want": "failed to connect to https://[REDACTED]@mcp.example.com/mcp?[REDACTED] 401"
  },
  {
   "fn": "text",
   "in": "see https://docs.example.com/page?lang=en for details",
-  "want": "see https://docs.example.com/page?lang=en for details"
+  "want": "see https://docs.example.com/page?[REDACTED] for details"
  },
  {
   "fn": "text",
   "in": "Get \"https://mcp.example.com/sse?X-Amz-Signature=deadbeef\": EOF",
   "want": "Get \"https://mcp.example.com/sse?[REDACTED]\": EOF"
+ },
+ {
+  "fn": "text",
+  "in": "Post \"https://functions.example/api/mcp?code=example-only#state\": EOF",
+  "want": "Post \"https://functions.example/api/mcp?[REDACTED]\": EOF"
+ },
+ {
+  "fn": "text",
+  "in": "see https://example.com/page#private-state for details",
+  "want": "see https://example.com/page#[REDACTED] for details"
+ },
+ {
+  "fn": "text",
+  "in": "see https://example.com/page?!. for details",
+  "want": "see https://example.com/page?[REDACTED] for details"
  },
  {
   "fn": "text",

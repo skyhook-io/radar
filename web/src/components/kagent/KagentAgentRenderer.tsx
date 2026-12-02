@@ -9,9 +9,9 @@ import { KAGENT_GROUP } from './routes'
 /** How a read of one referenced object came out, as the drawer shows it. */
 export function toRelatedRead(query: { data?: unknown; error: unknown; isLoading: boolean }, requested: boolean): KagentRelatedRead | undefined {
   if (!requested) return undefined
+  if (isForbiddenError(query.error)) return { state: 'denied' }
   if (query.data) return { state: 'read', object: query.data }
   if (isNotFoundError(query.error)) return { state: 'notFound' }
-  if (isForbiddenError(query.error)) return { state: 'denied' }
   if (query.error) return { state: 'failed', message: query.error instanceof Error ? query.error.message : undefined }
   return { state: 'loading' }
 }
@@ -65,7 +65,8 @@ export function KagentAgentRenderer({ data, onNavigate }: { data: any; onNavigat
   const harness = useResource<any>('harnesses', namespace, harnessName ?? '', KAGENT_GROUP, { enabled: !!harnessName })
   const templateSpec = data?.spec?.template?.inline ?? template.data?.spec
   const declared = templateSpec ? getKagentTemplateDeclarations(templateSpec, namespace) : undefined
-  const harnessModels = harness.data ? getKagentHarnessDeclarations(harness.data) : undefined
+  const harnessRead = toRelatedRead(harness, !!harnessName)
+  const harnessModels = harnessRead?.state === 'read' ? getKagentHarnessDeclarations(harnessRead.object) : undefined
   const mcpServers = useRelatedReads('remotemcpservers', kagentServersToRead(declared?.tools.flatMap(t => (t.kind === 'mcp' ? [t.server] : [])) ?? []))
   const modelConfigs = useRelatedReads('modelconfigs', kagentModelsToRead([declared?.model, harnessModels?.summarizerModel, harnessModels?.memoryModel]))
   return (
@@ -74,7 +75,7 @@ export function KagentAgentRenderer({ data, onNavigate }: { data: any; onNavigat
       onNavigate={onNavigate}
       related={{
         template: toRelatedRead(template, !!templateName),
-        harness: toRelatedRead(harness, !!harnessName),
+        harness: harnessRead,
         mcpServers,
         modelConfigs,
       }}

@@ -135,6 +135,10 @@ describe('kagent redaction stays linear on crafted text', () => {
     const text = `see https://h/p?${';'.repeat(n)}token=1${'!'.repeat(n)} now`
     expect(redactKagentURLsInText(text)).toContain('https://h/p?[REDACTED]')
   })
+  it('does not restart URL matching at every boundary in a long non-URL token', () => {
+    const prefix = 'a.'.repeat(n)
+    expect(redactKagentURLsInText(`${prefix} https://h/p?code=example-only`)).toBe(`${prefix} https://h/p?[REDACTED]`)
+  })
   it('credential flags', () => {
     const notAFlag = `-${'key'.repeat(n)}x!`
     expect(redactKagentArgs([`-${'key'.repeat(n)}`, 'v', notAFlag])).toEqual([`-${'key'.repeat(n)}`, '[redacted: may hold a credential]', notAFlag])

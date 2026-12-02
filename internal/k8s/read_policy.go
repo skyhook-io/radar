@@ -12,8 +12,8 @@ import (
 
 // RequiresExactNamespaceAccess reports whether namespace visibility alone is
 // insufficient to read the resolved resource. Trivy findings can quote secrets,
-// a MetalLB BGPPeer can hold its session password inline, and a kagent
-// RemoteMCPServer or ModelConfig can hold request headers inline.
+// MetalLB BGPPeers can hold session passwords, and some kagent kinds can
+// hold literal request headers or runtime environment credentials.
 func RequiresExactNamespaceAccess(gvr schema.GroupVersionResource) bool {
 	return topology.ExactAccessCRD(gvr) ||
 		gvr.Group == "" && (gvr.Resource == "secrets" || gvr.Resource == "limitranges") ||

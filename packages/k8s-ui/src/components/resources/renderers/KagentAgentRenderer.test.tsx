@@ -61,10 +61,10 @@ describe('KagentAgentRenderer', () => {
   it('says a referenced object could not be read, and why', () => {
     const html = render(<KagentAgentRenderer
       data={agent({ template: { ref: { name: 'base' } } }, [cond('Ready', 'True', 'Ready')])}
-      related={{ template: { state: 'denied' }, harness: { state: 'notFound' } }}
+      related={{ template: { state: 'notFound' }, harness: { state: 'denied' } }}
     />)
-    expect(html).toContain('You can’t read this AgentTemplate')
-    expect(html).toContain('Harness not found')
+    expect(html).toContain('AgentTemplate not found')
+    expect(html).toContain('You can’t read this Harness')
   })
 
   it('does not link a model reference to another API group’s kind', () => {

@@ -886,14 +886,12 @@ permissions are additive, and these exclusions are not deny rules.
 `rbac.crdGroups.metallb` is on: `spec.password` can hold the BGP session
 password inline, so Radar reads BGPPeers only when the chart grants Secrets.
 
-**kagent RemoteMCPServers and ModelConfigs** (`remotemcpservers`, `modelconfigs`
-in `api.kagent.dev`) follow the same rule when `rbac.crdGroups.kagent` is on:
-`spec.headersFrom[].value` and `spec.defaultHeaders` can hold request headers,
-tokens included, inline, so Radar reads them only when the chart grants Secrets.
-Without that grant an Agent's drawer still names the ModelConfig and MCP servers
-it declares, but can't open them, and their Issues are not raised. A Harness's
-or SandboxTemplate's `spec.env` values are literal too, like a Pod template's,
-and are read with the rest of the group.
+**kagent RemoteMCPServers, ModelConfigs, Harnesses and SandboxTemplates**
+(`api.kagent.dev`) follow the same rule when `rbac.crdGroups.kagent` is on.
+Their request headers and runtime environment values can hold inline
+credentials, so Radar reads these kinds only when the chart grants Secrets.
+Without that grant the Agent drawer shows declared references and says which
+ones could not be read. Issues for uncollected kinds are unavailable.
 
 **Disable groups:** `--set rbac.crdGroups.calico=false`
 

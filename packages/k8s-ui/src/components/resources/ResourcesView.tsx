@@ -7,7 +7,7 @@ import { getOpenTelemetryColumnValue } from './resource-utils-opentelemetry'
 import { getFlaggerColumnValue } from './resource-utils-flagger'
 import { K3S_HELM_GROUP, getK3sHelmChartColumnValue } from './resource-utils-k3s'
 import { getAgentRuntimeSortValue } from './resource-utils-agent-runtimes'
-import { getKagentAgentColumnValue } from './resource-utils-kagent'
+import { getKagentColumnValue } from './resource-utils-kagent'
 import { UPGRADE_PLAN_GROUP, getUpgradePlanColumnValue } from './resource-utils-upgrade-plan'
 import { FLUX_OPERATOR_GROUP, FLUX_OPERATOR_PLURALS, getFluxOperatorColumnValue, getFluxOperatorStatus } from './resource-utils-flux-operator'
 
@@ -217,7 +217,7 @@ import { VolcanoJobCell, VolcanoQueueCell, VolcanoPodGroupCell, JobFlowCell, Job
 import { KaiQueueCell, KaiPodGroupCell } from './renderers/kai-cells'
 import { KaitoWorkspaceCell, RAGEngineCell } from './renderers/kaito-cells'
 import { SandboxCell, SandboxClaimCell, SandboxWarmPoolCell, WorkerPoolCell } from './renderers/agent-runtime-cells'
-import { KagentAgentCell } from './renderers/kagent-cells'
+import { KagentCell } from './renderers/kagent-cells'
 import { NIMServiceCell, NIMCacheCell, NIMPipelineCell } from './renderers/nim-cells'
 import { AMDDeviceConfigCell } from './renderers/amd-gpu-cells'
 import { PyTorchJobCell, TFJobCell, MPIJobCell, TrainJobCell } from './renderers/kubeflow-training-cells'
@@ -1423,6 +1423,37 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'kagentHarness', label: 'Harness', width: 'w-36' },
     { key: 'kagentModel', label: 'Model', width: 'w-40', tooltip: 'ModelConfig an inline template names; a referenced AgentTemplate names its own' },
     { key: 'kagentRevision', label: 'Revision', width: 'w-32', tooltip: 'Latest successful revision: the one new sessions start on' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  kagentmodelconfigs: [
+    { key: 'name', label: 'Name' },
+    { key: 'namespace', label: 'Namespace', width: 'w-36' },
+    { key: 'status', label: 'Status', width: 'w-40' },
+    { key: 'kagentProvider', label: 'Provider', width: 'w-36' },
+    { key: 'kagentModel', label: 'Model', width: 'w-44' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  kagentmodelproviderconfigs: [
+    { key: 'name', label: 'Name' },
+    { key: 'namespace', label: 'Namespace', width: 'w-36' },
+    { key: 'status', label: 'Status', width: 'w-40' },
+    { key: 'kagentProvider', label: 'Provider', width: 'w-36' },
+    { key: 'kagentEndpoint', label: 'Endpoint', width: 'w-56' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  kagentremotemcpservers: [
+    { key: 'name', label: 'Name' },
+    { key: 'namespace', label: 'Namespace', width: 'w-36' },
+    { key: 'status', label: 'Status', width: 'w-40' },
+    { key: 'kagentURL', label: 'URL', width: 'w-56' },
+    { key: 'kagentDiscoveredTools', label: 'Discovered tools', width: 'w-36' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  kagentsandboxtemplates: [
+    { key: 'name', label: 'Name' },
+    { key: 'namespace', label: 'Namespace', width: 'w-36' },
+    { key: 'status', label: 'Status', width: 'w-40' },
+    { key: 'kagentWorkerPool', label: 'Worker pool', width: 'w-40' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
   agentsandboxwarmpools: [
@@ -3036,6 +3067,14 @@ const GROUP_QUALIFIED_COLUMN_KEYS: Record<string, Record<string, string>> = {
   sandboxwarmpools: { 'extensions.agents.x-k8s.io': 'agentsandboxwarmpools' },
   agent: { 'api.kagent.dev': 'kagentagents' },
   agents: { 'api.kagent.dev': 'kagentagents' },
+  modelconfig: { 'api.kagent.dev': 'kagentmodelconfigs' },
+  modelconfigs: { 'api.kagent.dev': 'kagentmodelconfigs' },
+  modelproviderconfig: { 'api.kagent.dev': 'kagentmodelproviderconfigs' },
+  modelproviderconfigs: { 'api.kagent.dev': 'kagentmodelproviderconfigs' },
+  remotemcpserver: { 'api.kagent.dev': 'kagentremotemcpservers' },
+  remotemcpservers: { 'api.kagent.dev': 'kagentremotemcpservers' },
+  sandboxtemplate: { 'api.kagent.dev': 'kagentsandboxtemplates' },
+  sandboxtemplates: { 'api.kagent.dev': 'kagentsandboxtemplates' },
   workspaces: { 'kaito.sh': 'kaitoworkspaces' },
   services: { 'serving.knative.dev': 'knativeservices' },
   configurations: { 'serving.knative.dev': 'knativeconfigurations' },
@@ -3415,6 +3454,10 @@ const CURATED_COLUMN_GROUPS: Record<string, readonly string[]> = {
   agentsandboxclaims: ['extensions.agents.x-k8s.io'],
   agentsandboxwarmpools: ['extensions.agents.x-k8s.io'],
   kagentagents: ['api.kagent.dev'],
+  kagentmodelconfigs: ['api.kagent.dev'],
+  kagentmodelproviderconfigs: ['api.kagent.dev'],
+  kagentremotemcpservers: ['api.kagent.dev'],
+  kagentsandboxtemplates: ['api.kagent.dev'],
   ragengines: ['kaito.sh'],
   admissionchecks: ['kueue.x-k8s.io'],
   clusterqueues: ['kueue.x-k8s.io'],
@@ -5899,7 +5942,7 @@ export function ResourcesView({
     if (k3sValue !== undefined) return k3sValue
     const agentRuntimeValue = getAgentRuntimeSortValue(resource, column)
     if (agentRuntimeValue !== undefined) return agentRuntimeValue
-    const kagentValue = getKagentAgentColumnValue(resource, column)
+    const kagentValue = getKagentColumnValue(resource, column)
     if (kagentValue !== undefined) return kagentValue === '-' ? '' : kagentValue
     const planValue = getUpgradePlanColumnValue(resource, column)
     if (planValue !== undefined) return planValue
@@ -8747,7 +8790,11 @@ function CellContent({ resource, kind, column, group, majorityNodeMinorVersion, 
     case 'agentsandboxwarmpools':
       return <SandboxWarmPoolCell resource={resource} column={column} />
     case 'kagentagents':
-      return <KagentAgentCell resource={resource} column={column} />
+    case 'kagentmodelconfigs':
+    case 'kagentmodelproviderconfigs':
+    case 'kagentremotemcpservers':
+    case 'kagentsandboxtemplates':
+      return <KagentCell resource={resource} column={column} />
     // KAITO
     case 'kaitoworkspaces':
       return <KaitoWorkspaceCell resource={resource} column={column} />

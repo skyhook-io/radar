@@ -18,45 +18,56 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 )
 
-var (
-	kagentServersGVR      = schema.GroupVersionResource{Group: "api.kagent.dev", Version: "v1alpha3", Resource: "remotemcpservers"}
-	kagentModelConfigsGVR = schema.GroupVersionResource{Group: "api.kagent.dev", Version: "v1alpha3", Resource: "modelconfigs"}
-)
+const kagentLiteralCredential = "literal-kagent-credential"
 
-const kagentHeaderToken = "literal-header-t0ken"
+var kagentCredentialKinds = []struct {
+	resource, kind, name string
+	spec                 map[string]any
+}{
+	{"remotemcpservers", "RemoteMCPServer", "github", map[string]any{
+		"url":         "https://mcp.example.com/",
+		"headersFrom": []any{map[string]any{"name": "X-Api-Key", "value": kagentLiteralCredential}},
+	}},
+	{"modelconfigs", "ModelConfig", "gpt-4o", map[string]any{
+		"provider": "OpenAI", "model": "gpt-4o", "defaultHeaders": map[string]any{"X-Api-Key": kagentLiteralCredential},
+	}},
+	{"harnesses", "Harness", "runtime", map[string]any{
+		"env": []any{map[string]any{"name": "RUNTIME_CREDENTIAL", "value": kagentLiteralCredential}},
+	}},
+	{"sandboxtemplates", "SandboxTemplate", "python", map[string]any{
+		"env": []any{map[string]any{"name": "RUNTIME_CREDENTIAL", "value": kagentLiteralCredential}},
+	}},
+}
 
-func setupKagentCredentialKinds(t *testing.T) {
-	t.Helper()
+func TestProxyAuth_KagentCredentialKindsFollowKindRBAC(t *testing.T) {
 	addPackageNamespaces(t, "agents")
-	server := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{
-		"description": "GitHub", "url": "https://mcp.example.com/",
-		"headersFrom": []any{map[string]any{"name": "X-Api-Key", "value": kagentHeaderToken}},
-	}}}
-	server.SetAPIVersion("api.kagent.dev/v1alpha3")
-	server.SetKind("RemoteMCPServer")
-	server.SetNamespace("agents")
-	server.SetName("github")
-	model := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{
-		"provider": "OpenAI", "model": "gpt-4o", "defaultHeaders": map[string]any{"X-Api-Key": kagentHeaderToken},
-	}}}
-	model.SetAPIVersion("api.kagent.dev/v1alpha3")
-	model.SetKind("ModelConfig")
-	model.SetNamespace("agents")
-	model.SetName("gpt-4o")
-	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
-		kagentServersGVR:      "RemoteMCPServerList",
-		kagentModelConfigsGVR: "ModelConfigList",
+	listKinds := map[schema.GroupVersionResource]string{
 		{Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices"}: "EndpointSliceList",
-	}, server, model)
-	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
-		{Group: "api.kagent.dev", Version: "v1alpha3", Kind: "RemoteMCPServer", Name: "remotemcpservers", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
-		{Group: "api.kagent.dev", Version: "v1alpha3", Kind: "ModelConfig", Name: "modelconfigs", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
-	}); err != nil {
+	}
+	var objects []runtime.Object
+	var resources []k8s.APIResource
+	for _, kind := range kagentCredentialKinds {
+		gvr := schema.GroupVersionResource{Group: "api.kagent.dev", Version: "v1alpha3", Resource: kind.resource}
+		obj := &unstructured.Unstructured{Object: map[string]any{"spec": kind.spec}}
+		obj.SetAPIVersion(gvr.GroupVersion().String())
+		obj.SetKind(kind.kind)
+		obj.SetNamespace("agents")
+		obj.SetName(kind.name)
+		objects = append(objects, obj)
+		listKinds[gvr] = kind.kind + "List"
+		resources = append(resources, k8s.APIResource{
+			Group: gvr.Group, Version: gvr.Version, Kind: kind.kind, Name: kind.resource,
+			Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"},
+		})
+	}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, objects...)
+	if err := k8s.InitTestDynamicResourceCache(dyn, resources); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(k8s.ResetTestDynamicState)
 	dc := k8s.GetDynamicResourceCache()
-	for _, gvr := range []schema.GroupVersionResource{kagentServersGVR, kagentModelConfigsGVR} {
+	for _, kind := range kagentCredentialKinds {
+		gvr := schema.GroupVersionResource{Group: "api.kagent.dev", Version: "v1alpha3", Resource: kind.resource}
 		if err := dc.EnsureWatching(gvr); err != nil {
 			t.Fatal(err)
 		}
@@ -64,50 +75,37 @@ func setupKagentCredentialKinds(t *testing.T) {
 			t.Fatalf("%s cache did not sync", gvr.Resource)
 		}
 	}
-}
 
-// Seeing the agents namespace is not enough to read kagent's RemoteMCPServers
-// or ModelConfigs, whose spec can hold request headers, tokens included,
-// inline: like Secrets, they need the caller's own permission on the kind.
-func TestProxyAuth_KagentCredentialKindsFollowKindRBAC(t *testing.T) {
-	setupKagentCredentialKinds(t)
-	for _, kind := range []struct {
-		gvr       schema.GroupVersionResource
-		kind      string
-		name      string
-		countsKey string
-	}{
-		{kagentServersGVR, "RemoteMCPServer", "github", "api.kagent.dev/RemoteMCPServer"},
-		{kagentModelConfigsGVR, "ModelConfig", "gpt-4o", "api.kagent.dev/ModelConfig"},
-	} {
+	for _, kind := range kagentCredentialKinds {
+		countsKey := "api.kagent.dev/" + kind.kind
 		for _, tt := range []struct {
 			name    string
 			granted bool
-		}{{"without " + kind.gvr.Resource + " RBAC", false}, {"with " + kind.gvr.Resource + " RBAC", true}} {
+		}{{"without " + kind.resource + " RBAC", false}, {"with " + kind.resource + " RBAC", true}} {
 			t.Run(tt.name, func(t *testing.T) {
 				env := newAuthTestServer(t)
 				perms := &auth.UserPermissions{AllowedNamespaces: []string{"agents"}}
 				for _, ns := range []string{"", "agents"} {
-					perms.SetCanI("list", kind.gvr.Group, kind.gvr.Resource, ns, tt.granted)
-					perms.SetCanI("get", kind.gvr.Group, kind.gvr.Resource, ns, tt.granted)
+					perms.SetCanI("list", "api.kagent.dev", kind.resource, ns, tt.granted)
+					perms.SetCanI("get", "api.kagent.dev", kind.resource, ns, tt.granted)
 				}
 				env.srv.seedUserPerms("viewer", nil, perms)
 
 				for _, path := range []string{
-					"/api/resources/" + kind.gvr.Resource + "?group=api.kagent.dev&namespaces=agents",
-					"/api/resources/" + kind.gvr.Resource + "/agents/" + kind.name + "?group=api.kagent.dev",
-					"/api/ai/resources/" + kind.gvr.Resource + "/agents/" + kind.name + "?group=api.kagent.dev",
+					"/api/resources/" + kind.resource + "?group=api.kagent.dev&namespaces=agents",
+					"/api/resources/" + kind.resource + "/agents/" + kind.name + "?group=api.kagent.dev",
+					"/api/ai/resources/" + kind.resource + "/agents/" + kind.name + "?group=api.kagent.dev",
 				} {
 					resp := env.authGet(t, path, "viewer", "")
 					body := readBody(t, resp)
 					if tt.granted && resp.StatusCode != http.StatusOK {
 						t.Errorf("%s: status %d, want 200", path, resp.StatusCode)
 					}
-					if !tt.granted && (resp.StatusCode != http.StatusForbidden || strings.Contains(body, kagentHeaderToken)) {
+					if !tt.granted && (resp.StatusCode != http.StatusForbidden || strings.Contains(body, kagentLiteralCredential)) {
 						t.Errorf("%s: status %d body %s, want 403 without the object", path, resp.StatusCode, body)
 					}
-					if tt.granted && strings.HasPrefix(path, "/api/ai/") && strings.Contains(body, kagentHeaderToken) {
-						t.Errorf("%s: AI context carries the literal header value: %s", path, body)
+					if tt.granted && strings.HasPrefix(path, "/api/ai/") && strings.Contains(body, kagentLiteralCredential) {
+						t.Errorf("%s: AI context carries the literal credential: %s", path, body)
 					}
 				}
 
@@ -127,11 +125,11 @@ func TestProxyAuth_KagentCredentialKindsFollowKindRBAC(t *testing.T) {
 				if err := json.Unmarshal([]byte(readBody(t, resp)), &counts); err != nil {
 					t.Fatal(err)
 				}
-				if tt.granted && counts.Counts[kind.countsKey] != 1 {
-					t.Errorf("count = %d, want 1", counts.Counts[kind.countsKey])
+				if tt.granted && counts.Counts[countsKey] != 1 {
+					t.Errorf("count = %d, want 1", counts.Counts[countsKey])
 				}
-				if !tt.granted && !slices.Contains(counts.Forbidden, kind.countsKey) {
-					t.Errorf("counts forbidden = %v, want %s", counts.Forbidden, kind.countsKey)
+				if !tt.granted && !slices.Contains(counts.Forbidden, countsKey) {
+					t.Errorf("counts forbidden = %v, want %s", counts.Forbidden, countsKey)
 				}
 
 				access := env.srv.issueSubjectAccess(requestWithUser(http.MethodGet, "/", &auth.User{Username: "viewer"}))

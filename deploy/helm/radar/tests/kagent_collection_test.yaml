@@ -8,17 +8,27 @@ tests:
           path: rules
           content:
             apiGroups: ["api.kagent.dev"]
-            resources: ["agents", "agenttemplates", "harnesses", "modelproviderconfigs", "sandboxtemplates", "egresspolicies"]
+            resources: ["agents", "agenttemplates", "modelproviderconfigs", "egresspolicies"]
             verbs: ["get", "list", "watch"]
-  - it: does not read RemoteMCPServers or ModelConfigs, which can hold request headers inline, without the Secrets grant
+  - it: keeps collecting Agent Sandbox templates without the Secrets grant
     asserts:
-      - notContains:
+      - contains:
           path: rules
           content:
-            apiGroups: ["api.kagent.dev"]
-            resources: ["remotemcpservers", "modelconfigs"]
+            apiGroups: ["agents.x-k8s.io", "extensions.agents.x-k8s.io"]
+            resources: ["*"]
             verbs: ["get", "list", "watch"]
-  - it: reads RemoteMCPServers and ModelConfigs when the chart grants Secrets
+  - it: withholds credential-bearing kagent kinds without the Secrets grant
+    asserts:
+      - notExists:
+          path: rules[?(@.apiGroups[0] == "api.kagent.dev")].resources[?(@ == "remotemcpservers")]
+      - notExists:
+          path: rules[?(@.apiGroups[0] == "api.kagent.dev")].resources[?(@ == "modelconfigs")]
+      - notExists:
+          path: rules[?(@.apiGroups[0] == "api.kagent.dev")].resources[?(@ == "harnesses")]
+      - notExists:
+          path: rules[?(@.apiGroups[0] == "api.kagent.dev")].resources[?(@ == "sandboxtemplates")]
+  - it: reads credential-bearing kagent kinds when the chart grants Secrets
     set:
       rbac.secrets: true
     asserts:
@@ -26,9 +36,9 @@ tests:
           path: rules
           content:
             apiGroups: ["api.kagent.dev"]
-            resources: ["remotemcpservers", "modelconfigs"]
+            resources: ["remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"]
             verbs: ["get", "list", "watch"]
-  - it: reads RemoteMCPServers and ModelConfigs with authentication enabled
+  - it: reads credential-bearing kagent kinds with authentication enabled
     set:
       auth.mode: proxy
     asserts:
@@ -36,22 +46,12 @@ tests:
           path: rules
           content:
             apiGroups: ["api.kagent.dev"]
-            resources: ["remotemcpservers", "modelconfigs"]
+            resources: ["remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"]
             verbs: ["get", "list", "watch"]
   - it: removes every kagent grant when disabled
     set:
       rbac.crdGroups.kagent: false
       rbac.secrets: true
     asserts:
-      - notContains:
-          path: rules
-          content:
-            apiGroups: ["api.kagent.dev"]
-            resources: ["agents", "agenttemplates", "harnesses", "modelproviderconfigs", "sandboxtemplates", "egresspolicies"]
-            verbs: ["get", "list", "watch"]
-      - notContains:
-          path: rules
-          content:
-            apiGroups: ["api.kagent.dev"]
-            resources: ["remotemcpservers", "modelconfigs"]
-            verbs: ["get", "list", "watch"]
+      - notExists:
+          path: rules[?(@.apiGroups[0] == "api.kagent.dev")]

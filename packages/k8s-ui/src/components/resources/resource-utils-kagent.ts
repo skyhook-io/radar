@@ -204,19 +204,31 @@ export function readKagentSandboxTemplate(template: any, _now = Date.now()): Kag
   const ready = findCondition(template, 'Ready')
   if (!ready.found) return withEgress(NOT_REPORTED, readEgress(template))
   let current: KagentReading
+  let cause = ''
   if (ready.status === 'True') current = { state: 'ready', tone: 'healthy', text: 'Ready', summary: 'Ready to start sandboxes', ...fromCondition('Ready', ready) }
   else if (ready.status !== 'False') current = { state: 'unknown', tone: 'unknown', text: 'Unknown', summary: "kagent can't tell whether the template is ready", ...fromCondition('Ready', ready) }
   else if (ready.reason === 'Preparing' || PREPARING_REASONS.has(ready.reason)) {
     current = preparing(ready, ready.reason === 'ActorTemplateRetrying' ? 'Retrying a failed build of the sandbox runtime' : 'Preparing the sandbox runtime')
   } else if (ready.reason === 'WorkerPoolNotFound') {
     const pool = str(template?.spec?.substrate?.workerPoolRef?.name)
-    const summary = pool ? `Blocked: WorkerPool ${template?.metadata?.namespace ?? ''}/${pool} not found` : `Blocked: ${ready.message}`
+    cause = pool ? `WorkerPool ${template?.metadata?.namespace ?? ''}/${pool} not found` : ready.message
+    const summary = `Blocked: ${cause}`
     current = { state: 'blocked', tone: 'unhealthy', text: 'Blocked', summary, ...fromCondition('Ready', ready) }
   } else if (ready.reason === 'PreparationFailed') {
-    current = { state: 'failed', tone: 'unhealthy', text: 'Failed', summary: ready.message ? `Failed: ${ready.message}` : 'Failed', ...fromCondition('Ready', ready) }
+    cause = ready.message
+    current = { state: 'failed', tone: 'unhealthy', text: 'Failed', summary: cause ? `Failed: ${cause}` : 'Failed', ...fromCondition('Ready', ready) }
   } else current = notReady(ready)
-  current = withEgress(current, readEgress(template))
   const observed = staleGeneration(template, ready)
+  const generation = observed ?? num(template?.metadata?.generation) ?? 0
+  if (generation > 1 && (current.state === 'blocked' || current.state === 'failed')) {
+    const lead = cause ? `Latest change blocked: ${cause.endsWith('.') ? cause : cause + '.'}` : 'Latest change blocked.'
+    current = {
+      ...current,
+      tone: 'alert',
+      summary: `${lead} An earlier prepared revision may still serve new sandboxes`,
+    }
+  }
+  current = withEgress(current, readEgress(template))
   return observed !== undefined ? staleOf(current, observed) : current
 }
 
@@ -448,21 +460,6 @@ export function stripKagentURLCredentials(raw: string): string {
 }
 
 const URL_IN_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi
-const SENSITIVE_QUERY_WORDS = ['key', 'token', 'sig', 'secret', 'passw', 'auth', 'credential', 'session']
-
-// These read text from the cluster, so they scan it in linear time rather
-// than with regular expressions that can backtrack (pkg/kagent's Go regexps
-// can't).
-
-/** A query or fragment (starting at its ? or #) with a parameter whose name mentions a credential. */
-function sensitiveQuery(query: string): boolean {
-  return query.split(/[?&#;]/).some((part) => {
-    const eq = part.indexOf('=')
-    if (eq < 0) return false
-    const name = part.slice(0, eq).toLowerCase()
-    return SENSITIVE_QUERY_WORDS.some((w) => name.includes(w))
-  })
-}
 
 const TRAILING_PUNCTUATION = '.,;:!?)]}'
 
@@ -502,26 +499,40 @@ function redactSchemelessUserInfo(text: string): string {
   return out + text.slice(copied)
 }
 
-/** Mirrors pkg/kagent RedactURLsInText: user info of every URL in text, a query that names a credential, and a scheme-less user:password@host. */
+/** Mirrors pkg/kagent RedactURLsInText: blanks user info, queries and fragments in free-text URLs. */
 export function redactKagentURLsInText(text: string): string {
   if (text.includes('://')) text = redactURLs(text)
   return text.includes('@') ? redactSchemelessUserInfo(text) : text
 }
 
-function redactURLs(text: string): string {
-  return text.replace(URL_IN_TEXT, (match) => {
-    const u = trimTrailingPunctuation(match)
-    const trailing = match.slice(u.length)
-    let stripped = stripKagentURLCredentials(u)
-    const q = u.search(/[?#]/)
-    if (q >= 0 && !sensitiveQuery(u.slice(q))) {
-      const sq = stripped.search(/[?#]/)
-      if (sq >= 0) stripped = stripped.slice(0, sq) + u.slice(q)
-    }
-    return stripped + trailing
-  })
-}
+const URL_SCHEME_CHAR = /[a-z0-9+.-]/i
+const URL_SCHEME_START = /[a-z]/i
+const URL_WORD_CHAR = /[a-z0-9_]/i
+const URL_TEXT_END = /[\s"'<>]/
 
+function redactURLs(text: string): string {
+  // Find :// first so a long run of scheme characters cannot make the scan
+  // restart from each word boundary.
+  let copied = 0
+  let out = ''
+  for (let sep = text.indexOf('://'); sep >= 0;) {
+    let start = -1
+    for (let i = sep - 1; i >= copied && URL_SCHEME_CHAR.test(text[i]); i--) {
+      if (URL_SCHEME_START.test(text[i]) && (i === 0 || !URL_WORD_CHAR.test(text[i - 1]))) start = i
+    }
+    const body = sep + 3
+    if (start >= 0 && body < text.length && !URL_TEXT_END.test(text[body])) {
+      let end = body + 1
+      while (end < text.length && !URL_TEXT_END.test(text[end])) end++
+      const match = text.slice(start, end)
+      const url = /[?#]/.test(match) ? match : trimTrailingPunctuation(match)
+      out += text.slice(copied, start) + stripKagentURLCredentials(url) + match.slice(url.length)
+      copied = end
+    }
+    sep = text.indexOf('://', Math.max(copied, body))
+  }
+  return out + text.slice(copied)
+}
 
 /** Mirrors pkg/kagent ArgRedacted. */
 export const KAGENT_ARG_REDACTED = '[redacted: may hold a credential]'
@@ -651,7 +662,7 @@ export function redactKagentLiterals<T>(resource: T): T {
 }
 
 // ============================================================================
-// AGENT TABLE
+// RESOURCE TABLE
 // ============================================================================
 
 /** Filter text for the Agent table's columns other than status, matching what the cells show; undefined for any other resource or column. */
@@ -665,6 +676,40 @@ export function getKagentAgentColumnValue(resource: any, column: string): string
       return model ? model.name : getKagentAgentTemplateRef(resource) ? 'From template' : '-'
     }
     case 'kagentRevision': return shortRevision(getKagentAgentRevisions(resource).latestSuccessful) || '-'
+  }
+  return undefined
+}
+
+/** Curated values shared by cell rendering, filters and sorting. */
+export function getKagentColumnValue(resource: any, column: string): string | number | undefined {
+  if (!isKagentResource(resource)) return undefined
+  if (column === 'status') return getKagentStatus(resource)?.text
+  if (resource.kind === 'Agent') return getKagentAgentColumnValue(resource, column)
+
+  const spec = resource.spec
+  switch (column) {
+    case 'kagentProvider':
+      if (resource.kind === 'ModelConfig') return redactKagentURLsInText(str(spec?.provider)) || '-'
+      if (resource.kind === 'ModelProviderConfig') return redactKagentURLsInText(str(spec?.type)) || '-'
+      break
+    case 'kagentModel':
+      if (resource.kind === 'ModelConfig') return redactKagentURLsInText(str(spec?.model)) || '-'
+      break
+    case 'kagentEndpoint':
+      if (resource.kind === 'ModelProviderConfig') return stripKagentURLCredentials(str(spec?.endpoint)) || '-'
+      break
+    case 'kagentURL':
+      if (resource.kind === 'RemoteMCPServer') return stripKagentURLCredentials(str(spec?.url)) || '-'
+      break
+    case 'kagentDiscoveredTools':
+      if (resource.kind === 'RemoteMCPServer') {
+        const tools = getKagentDiscoveredTools(resource).length
+        return tools || (readKagentRemoteMCPServer(resource).state === 'ready' ? 0 : '-')
+      }
+      break
+    case 'kagentWorkerPool':
+      if (resource.kind === 'SandboxTemplate') return redactKagentURLsInText(str(spec?.substrate?.workerPoolRef?.name)) || '-'
+      break
   }
   return undefined
 }

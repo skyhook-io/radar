@@ -6,31 +6,29 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/pkg/kagent"
+	"github.com/skyhook-io/radar/pkg/topology"
 )
 
 // kagentCredentialResources are the kagent kinds whose spec can hold a
-// credential inline: a RemoteMCPServer's spec.headersFrom[].value and a
-// ModelConfig's spec.defaultHeaders (and, in kagent 1.0.x,
-// spec.azureOpenAI.azureAdToken). Read paths authorize them per kind, like
-// Secrets.
+// credential inline: request headers in RemoteMCPServers and ModelConfigs,
+// and runtime environment values in Harnesses and SandboxTemplates.
 var kagentCredentialResources = map[string]string{
 	"remotemcpservers": "remotemcpservers", "remotemcpserver": "remotemcpservers",
 	"modelconfigs": "modelconfigs", "modelconfig": "modelconfigs",
-}
-
-func isKagentCredentialResource(gvr schema.GroupVersionResource) bool {
-	return gvr.Group == kagent.Group && (gvr.Resource == "remotemcpservers" || gvr.Resource == "modelconfigs")
+	"harnesses": "harnesses", "harness": "harnesses",
+	"sandboxtemplates": "sandboxtemplates", "sandboxtemplate": "sandboxtemplates",
 }
 
 // isKagentCredentialKind matches a node or reference that names the kind
 // rather than its resource.
 func isKagentCredentialKind(group, kind string) bool {
-	return group == kagent.Group && (strings.EqualFold(kind, kagent.KindRemoteMCPServer) || strings.EqualFold(kind, kagent.KindModelConfig))
+	_, ok := kagentCredentialResources[strings.ToLower(kind)]
+	return group == kagent.Group && ok
 }
 
 // KagentCredentialGVR resolves a read of kind (with an optional API group)
 // the way the dynamic list and get paths do, and reports whether it reads
-// kagent's RemoteMCPServers or ModelConfigs.
+// a credential-bearing kagent kind.
 func KagentCredentialGVR(disc *ResourceDiscovery, kind, group string) (schema.GroupVersionResource, bool) {
 	kagentGroup := strings.EqualFold(group, kagent.Group)
 	if group != "" && !kagentGroup {
@@ -44,7 +42,7 @@ func KagentCredentialGVR(disc *ResourceDiscovery, kind, group string) (schema.Gr
 		}
 		return schema.GroupVersionResource{}, false
 	}
-	if !isKagentCredentialResource(gvr) {
+	if gvr.Group != kagent.Group || !topology.ExactAccessCRD(gvr) {
 		return schema.GroupVersionResource{}, false
 	}
 	return gvr, true
