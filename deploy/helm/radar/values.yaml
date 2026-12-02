@@ -508,11 +508,12 @@ auth:
       # Namespace Radar creates node debug pods in. Radar uses "default".
       namespace: default
     velero:
-      # Namespaces Velero runs in. Showing a backup's or restore's logs,
-      # contents and volumes creates a DownloadRequest there, so the read
-      # profile allows that. Rendered only with rbac.crdGroups.velero, and
-      # only for namespaces inside rbac.namespaces when that is set.
-      namespaces: [velero]
+      # Namespaces Velero runs in, e.g. [velero]. Showing a backup's or
+      # restore's logs, contents and volumes creates a DownloadRequest there,
+      # so list them for those views to work under any profile. Each gets a
+      # RoleBinding, so the namespace must exist. Rendered only with
+      # rbac.crdGroups.velero, and only inside rbac.namespaces when set.
+      namespaces: []
     # Cluster-level actions. Empty by default, so deleting a namespace is
     # impossible unless named here. Each entry names a cluster-scoped type and
     # its verbs, e.g. {resource: namespaces, verbs: [delete]} or

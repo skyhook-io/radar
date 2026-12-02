@@ -694,7 +694,7 @@ Profiles and tiers fill these lists; you can fine-tune them:
 | `auth.impersonation.gitops.namespaces` | Where the GitOps objects live (not where they deploy to) |
 | `auth.impersonation.helmRestricted.resources` | Types helm-restricted may read, create, change and delete |
 | `auth.impersonation.nodeDebug.namespace` | Where node debug pods are created. Radar uses `default` |
-| `auth.impersonation.velero.namespaces` | Where Velero runs. Showing a backup's or restore's logs, contents and volumes creates a DownloadRequest there, so the read profile allows that (with `rbac.crdGroups.velero`, and only inside `rbac.namespaces` when set) |
+| `auth.impersonation.velero.namespaces` | Where Velero runs, e.g. `[velero]`. Showing a backup's or restore's logs, contents and volumes creates a DownloadRequest there, so list it for those views to work (with `rbac.crdGroups.velero`, and only inside `rbac.namespaces` when set). Empty by default, since a RoleBinding needs the namespace to exist |
 | `auth.impersonation.clusterScoped` | Cluster-level actions, empty by default, e.g. `{resource: namespaces, verbs: [delete]}` |
 | `auth.impersonation.extraRules` | Raw ceiling rules for experts, bound cluster-wide, with verbs written as `impersonate-on:user-info:<verb>` |
 
@@ -707,7 +707,7 @@ The read profile is an exact list of what Radar's code reads as a person, kept w
 - No plain `impersonate` grant anywhere: Kubernetes falls back to it when the ceiling refuses, which would bypass the ceiling. Upgrading from legacy rewrites the same ClusterRoles without it.
 - `<release>-ceiling-cluster` (ClusterRole and ClusterRoleBinding): who Radar may act as (`impersonate:user-info` on users and groups), discovery and API schema, the startup check (a SelfSubjectReview as `radar:impersonation-probe`), cluster-scoped reads, `nodes`, `node-runtime`, `upgrade-metrics`, `clusterScoped` and `extraRules`.
 - `<release>-ceiling-read`: namespaced reads, bound like Radar's own role (cluster-wide, or in `rbac.namespaces`).
-- `<release>-ceiling-write`, `-shell`, `-gitops`, `-node-debug`, `-velero`: ClusterRoles bound by one RoleBinding per listed namespace.
+- `<release>-ceiling-write`, `-shell`, `-gitops`, `-node-debug`, `-velero`: ClusterRoles bound by one RoleBinding per listed namespace. Every listed namespace must exist, or the install fails.
 - The Radar container gets `RADAR_IMPERSONATION_MODE`, `RADAR_IMPERSONATION_PROFILE` and `RADAR_IMPERSONATION_TIERS`.
 
 #### What the chart refuses in constrained mode
