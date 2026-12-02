@@ -2,6 +2,7 @@ package auth
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 )
@@ -92,4 +93,29 @@ func CurrentImpersonationConfig() ImpersonationConfig {
 // constrained.
 func ConstrainedImpersonation() bool {
 	return !UserTokenMode() && CurrentImpersonationConfig().Mode == ImpersonationConstrained
+}
+
+// Refusals for identities constrained impersonation can't act as.
+const (
+	IdentityUnsupportedErrorCode = "impersonation_identity_unsupported"
+	MastersRefusalMessage        = "Radar can't act for members of the system:masters group on this cluster. Sign in with an account outside system:masters."
+	ServiceAccountRefusalMessage = "Radar can't act for Kubernetes service accounts on this cluster. Sign in with a user account."
+)
+
+// ConstrainedIdentityRefusal returns the refusal for an identity Radar must
+// not impersonate in constrained mode, or "" when the identity is fine or the
+// mode is not constrained. Kubernetes always refuses system:masters under
+// constrained impersonation, and a service-account username needs a
+// different rule set than the chart grants.
+func ConstrainedIdentityRefusal(username string, groups []string) string {
+	if !ConstrainedImpersonation() {
+		return ""
+	}
+	if slices.Contains(groups, "system:masters") {
+		return MastersRefusalMessage
+	}
+	if strings.HasPrefix(username, "system:serviceaccount:") {
+		return ServiceAccountRefusalMessage
+	}
+	return ""
 }

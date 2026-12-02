@@ -29,7 +29,7 @@ import (
 // impersonation rather than from the user's own permissions.
 const (
 	ErrorCodeRadarCeiling             = "radar_ceiling"
-	ErrorCodeIdentityUnsupported      = "impersonation_identity_unsupported"
+	ErrorCodeIdentityUnsupported      = pkgauth.IdentityUnsupportedErrorCode
 	ErrorCodeImpersonationUnavailable = "impersonation_unavailable"
 )
 
@@ -37,8 +37,8 @@ const (
 const RadarCeilingMessage = "Not enabled for Radar on this cluster"
 
 const (
-	MastersRefusalMessage           = "Radar can't act for members of the system:masters group on this cluster. Sign in with an account outside system:masters."
-	ServiceAccountRefusalMessage    = "Radar can't act for Kubernetes service accounts on this cluster. Sign in with a user account."
+	MastersRefusalMessage           = pkgauth.MastersRefusalMessage
+	ServiceAccountRefusalMessage    = pkgauth.ServiceAccountRefusalMessage
 	ImpersonationUnavailableMessage = "Constrained impersonation isn't available on this cluster (Kubernetes 1.36+, or the feature enabled)."
 )
 
@@ -102,20 +102,12 @@ func ReviewStatusReason(status authv1.SubjectAccessReviewStatus) AccessReason {
 
 // IdentityRefusal returns the refusal for a user Radar must not impersonate
 // in constrained mode, or "" when the user is fine or the mode is not
-// constrained. Kubernetes always refuses system:masters under constrained
-// impersonation, and a service-account username needs a different rule set
-// than the chart grants, so both are refused before any request is sent.
+// constrained.
 func IdentityRefusal(user *pkgauth.User) string {
-	if user == nil || !pkgauth.ConstrainedImpersonation() {
+	if user == nil {
 		return ""
 	}
-	if slices.Contains(user.Groups, "system:masters") {
-		return MastersRefusalMessage
-	}
-	if strings.HasPrefix(user.Username, "system:serviceaccount:") {
-		return ServiceAccountRefusalMessage
-	}
-	return ""
+	return pkgauth.ConstrainedIdentityRefusal(user.Username, user.Groups)
 }
 
 // ImpersonationBlockReason is the reason every action is refused for user on

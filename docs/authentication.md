@@ -677,7 +677,7 @@ With sign-in on, Radar acts as each user, so by default it can do anything any u
 kubectl auth can-i impersonate users --as=system:serviceaccount:<namespace>:<serviceaccount>
 ```
 
-**Unsupported identities.** Radar refuses, before sending any request, users in the `system:masters` group (Kubernetes never lets constrained impersonation act as that group) and Kubernetes service accounts (usernames starting `system:serviceaccount:`, which need rules the chart doesn't grant). Each gets its own message and the error code `impersonation_identity_unsupported` (403). Sign in with another account.
+**Unsupported identities.** Radar refuses, at sign-in and before sending any request, users in the `system:masters` group (Kubernetes never lets constrained impersonation act as that group) and Kubernetes service accounts (usernames starting `system:serviceaccount:`, which need rules the chart doesn't grant). Each gets its own message and the error code `impersonation_identity_unsupported` (403). Sign in with another account.
 
 **How Radar explains a refusal.** Buttons, MCP tools and the dedicated permission endpoints (`/api/capabilities`, Rollouts, GitOps, pod debug, resource actions, delete) check both the user's permission and the ceiling for the exact resource, namespace and name, and say why an action is off: `user_denied`, `radar_ceiling` ("Not enabled for Radar on this cluster"), `identity_unsupported` or `check_failed`. When a request is refused anyway, Radar asks Kubernetes whether the ceiling refused it, with a SelfSubjectAccessReview by its own ServiceAccount for `impersonate-on:user-info:<verb>` on the request's attributes, and answers `radar_ceiling` (403) if so; it never reads the API server's error text. Otherwise the original error stands.
 
