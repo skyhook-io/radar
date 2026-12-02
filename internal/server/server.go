@@ -1419,7 +1419,7 @@ func (s *Server) StartWithReady(ready chan<- struct{}) error {
 		close(ready)
 	}
 
-	return http.Serve(ln, localTCPHandler(s.router))
+	return http.Serve(ln, localTCPHandler(s.router, cloudManagedPage(s.cloudConnectCfg.cloudManagedLink(), s.staticFS)))
 }
 
 // listenPreferringPort binds port, or with fallback set and port taken, an
@@ -1440,17 +1440,17 @@ func shouldWarnUnauthenticatedListener(listenAddress string, authEnabled bool) b
 
 // localTCPHandler is the handler exposed on Radar's ordinary pod/host listener.
 // In Cloud mode the full application is served only over the authenticated
-// yamux session; this listener exists solely for kubelet health probes. Without
-// this split, any pod that could reach the ClusterIP Service could spoof the
-// Hub's forwarded identity headers and use Radar as a Kubernetes impersonation
-// deputy.
-func localTCPHandler(next http.Handler) http.Handler {
+// yamux session; this listener serves kubelet health probes and, for anyone
+// else, a static page pointing to Radar Cloud. Without this split, any pod that
+// could reach the ClusterIP Service could spoof the Hub's forwarded identity
+// headers and use Radar as a Kubernetes impersonation deputy.
+func localTCPHandler(next, cloudManaged http.Handler) http.Handler {
 	if !cloud.Mode() {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/health" {
-			http.NotFound(w, r)
+			cloudManaged.ServeHTTP(w, r)
 			return
 		}
 		next.ServeHTTP(w, r)
