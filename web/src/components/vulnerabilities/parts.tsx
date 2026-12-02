@@ -390,8 +390,8 @@ export function RiskBadge({ factors, settings, className }: { factors?: Vulnerab
         </ul>
       }
     >
-      <span className={clsx('inline-flex min-w-0 shrink-0 font-sans', className)} data-risk-badge {...target}>
-        <Badge severity="neutral" size="sm" className="min-w-0 whitespace-nowrap">
+      <span className={clsx('inline-flex h-4 min-w-0 shrink-0 items-center font-sans', className)} data-risk-badge {...target}>
+        <Badge severity="neutral" size="sm" className="min-w-0 whitespace-nowrap py-0 leading-4">
           <ShieldAlert className="h-3 w-3" aria-hidden />
           <span className="truncate">{label}</span>
         </Badge>
@@ -706,8 +706,8 @@ export function KevBadge({ kev }: { kev?: VulnerabilityKEV }) {
   if (!kev) return null
   return (
     <WithTooltip tip={kevTip(kev)}>
-      <span className="inline-flex shrink-0" {...target}>
-        <Badge severity="error" size="sm">{KEV.badge}{kev.ransomwareUse === 'known' ? ' · ransomware' : ''}</Badge>
+      <span className="inline-flex h-4 shrink-0 items-center" {...target}>
+        <Badge severity="error" size="sm" className="py-0 leading-4">{KEV.badge}{kev.ransomwareUse === 'known' ? ' · ransomware' : ''}</Badge>
       </span>
     </WithTooltip>
   )
@@ -720,8 +720,8 @@ export function KevCount({ count, what = 'of these CVEs' }: { count?: number; wh
   if (!count) return null
   return (
     <WithTooltip tip={tip}>
-      <span className="inline-flex shrink-0" {...target}>
-        <Badge severity="error" size="sm">{count} {KEV.badge}</Badge>
+      <span className="inline-flex h-4 shrink-0 items-center" {...target}>
+        <Badge severity="error" size="sm" className="py-0 leading-4">{count} {KEV.badge}</Badge>
       </span>
     </WithTooltip>
   )

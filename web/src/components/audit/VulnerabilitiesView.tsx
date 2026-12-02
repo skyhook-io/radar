@@ -1157,14 +1157,12 @@ function WorkloadTable({ workloads, columns, exposure, severities, query, namesp
                   <span className="truncate text-theme-text-primary">{w.name}</span>
                   <span className="flex min-w-0 items-center gap-1.5 text-xs text-theme-text-tertiary">
                     <span className="truncate">{w.kind} · {w.namespace}</span>
+                    <KevCount count={w.kevCves} what="of the CVEs in its images" />
                     <WorkloadRiskBadge workload={w} />
                   </span>
                 </span>
                 {columns.owner && <OwnerCell workload={w} />}
-                <span className="flex min-w-0 items-start gap-2">
-                  <WorkloadFindings workload={w} />
-                  <KevCount count={w.kevCves} what="of the CVEs in its images" />
-                </span>
+                <WorkloadFindings workload={w} />
                 {exposure && <WorkloadRoute workload={w} gaps={exposure.gaps} />}
                 <WorkloadContainers containers={w.containers} />
               </div>
