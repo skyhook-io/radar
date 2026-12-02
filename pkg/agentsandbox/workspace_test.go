@@ -199,7 +199,7 @@ func TestLiveNamespace(t *testing.T) {
 	if warm.Title != "Warm reserve below target: 0/2 ready" {
 		t.Errorf("warm title %q", warm.Title)
 	}
-	if !strings.Contains(warm.Reading, "Its 2 sandboxes can’t be scheduled.") || !strings.Contains(warm.Reading, "new claims start their own from the template instead") {
+	if !strings.Contains(warm.Reading, "Its 2 sandboxes can’t be scheduled.") || !strings.Contains(warm.Reading, "or starts its own from the template") {
 		t.Errorf("warm reading %q", warm.Reading)
 	}
 	if warm.RawDetailSource != DetailScheduler || !strings.HasPrefix(warm.RawDetail, "0/4 nodes are available") {

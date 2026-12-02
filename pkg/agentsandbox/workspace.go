@@ -796,7 +796,7 @@ func (b *builder) poolRow(u *unstructured.Unstructured) (*Attention, []string) {
 	// Only an empty reserve says anything about claims: with any sandbox
 	// ready, the next claim can still take a warm one.
 	if ready == 0 {
-		parts = append(parts, "No sandbox is ready in reserve, so new claims start their own from the template instead (a slower, cold start).")
+		parts = append(parts, "No sandbox is ready in reserve, so a new claim takes one still starting or starts its own from the template (a slower, cold start).")
 		row.WaitingClaims = b.waitingClaims(ns, u.GetName())
 	}
 	row.Reading = strings.Join(parts, " ")

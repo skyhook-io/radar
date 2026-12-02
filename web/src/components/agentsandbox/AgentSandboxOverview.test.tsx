@@ -172,7 +172,7 @@ describe('Agent Sandbox overview, from the server summary', () => {
 
   it('puts the scheduler’s verdict plainly beside the server’s reading', () => {
     const pool = liveAttention().find((a) => a.rule === 'reserveBelowTarget')!
-    expect(attentionDetail(pool)).toBe('Its 2 sandboxes can’t be scheduled. No sandbox is ready in reserve, so new claims start their own from the template instead (a slower, cold start). Scheduler: all nodes have reached their Pod limit.')
+    expect(attentionDetail(pool)).toBe('Its 2 sandboxes can’t be scheduled. No sandbox is ready in reserve, so a new claim takes one still starting or starts its own from the template (a slower, cold start). Scheduler: all nodes have reached their Pod limit.')
   })
 
   it('links Pod logs directly on failed Pods and "See in Issues" only on rows Radar’s Issues list too', () => {
@@ -242,8 +242,8 @@ describe('Agent Sandbox overview, from the server summary', () => {
       expect(i, t).toBeGreaterThanOrEqual(0)
       return i
     }
-    expect(atPos('SandboxWarmPool')).toBeLessThan(atPos('no unbound claim uses it'))
-    expect(atPos('no unbound claim uses it')).toBeLessThan(atPos('Show all members that aren’t ready'))
+    expect(atPos('SandboxWarmPool')).toBeLessThan(atPos('no unbound claim in progress uses it'))
+    expect(atPos('no unbound claim in progress uses it')).toBeLessThan(atPos('Show all members that aren’t ready'))
     expect(atPos('Its 2 sandboxes can’t be scheduled.')).toBeLessThan(atPos('>Details<'))
     expect(atPos('>Details<')).toBeLessThan(atPos('Next step: '))
     expect(atPos('>Details<')).toBeLessThan(atPos('Not ready:'))
@@ -266,8 +266,8 @@ describe('Agent Sandbox overview, from the server summary', () => {
   it('says how many claims an empty reserve leaves without a warm sandbox, and only what the server counted', () => {
     const pool = liveAttention().find((a) => a.rule === 'reserveBelowTarget')!
     const one = (w: AgentSandboxAttention['waitingClaims']) => row(overview(liveWorkspace({ attention: [{ ...pool, waitingClaims: w }], attentionTotal: 1 })), 'Warm reserve below target')
-    expect(one({ count: 2, lowerBound: false })).toContain('2 unbound claims use this pool')
-    expect(one({ count: 1, lowerBound: true })).toContain('at least 1 unbound claim uses this pool')
+    expect(one({ count: 2, lowerBound: false })).toContain('2 unbound claims in progress use this pool')
+    expect(one({ count: 1, lowerBound: true })).toContain('at least 1 unbound claim in progress uses this pool')
     const unread = one(undefined)
     expect(unread).not.toContain('this pool')
     expect(unread).not.toContain('no claim waits')

@@ -406,6 +406,8 @@ describe('Agent Sandbox drawer reading, its parts', () => {
     // Uncollected kinds that can't be a Sandbox's Pod leave the answer "none".
     const otherGaps = { children: { complete: false, notChecked: [{ group: 'coordination.k8s.io', kind: 'Lease', reason: 'radar_kind_not_collected' }] } }
     expect(sandboxPod({ ownership: otherGaps }, false)).toEqual({ state: 'none' })
+    // A signed-in read is always narrowed; that alone doesn't make the Pod unknown.
+    expect(sandboxPod({ ownership: { children: { ...otherGaps.children, narrowed: true } } }, false)).toEqual({ state: 'none' })
     expect(sandboxPod({ ownership: { children: { complete: false, notChecked: [{ kind: 'Pod', reason: 'user_forbidden' }] } } }, false)).toEqual({ state: 'unknown' })
     expect(sandboxPod({ ownership: { children: { complete: false, notChecked: [{ reason: 'read_error' }] } } }, false)).toEqual({ state: 'unknown' })
     expect(sandboxPod({ ownership: { children: { complete: true, truncated: true } } }, false)).toEqual({ state: 'unknown' })

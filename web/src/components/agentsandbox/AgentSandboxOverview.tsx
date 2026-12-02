@@ -276,11 +276,11 @@ function Impact({ a, onNavigate }: { a: AgentSandboxAttention; onNavigate: (ref:
   if (a.rule === 'controllerNotRunning' && a.related) return <span>{a.related.lead.replace(/:$/, '')}</span>
   const w = a.waitingClaims
   if (w && w.count !== null) {
-    if (w.count === 0) return <span>no unbound claim uses it</span>
+    if (w.count === 0) return <span>no unbound claim in progress uses it</span>
     return (
       <span>
         {w.lowerBound ? 'at least ' : ''}
-        {plural(w.count, 'unbound claim uses', 'unbound claims use')} this pool
+        {plural(w.count, 'unbound claim in progress uses', 'unbound claims in progress use')} this pool
       </span>
     )
   }

@@ -46,6 +46,7 @@ export function sandboxPod(relationships: Relationships | undefined, loading: bo
   if (!ownership || ownership.unavailableReason || ownership.children.truncated) return { state: 'unknown' }
   if (ownership.children.complete) return { state: 'none' }
   const gaps = ownership.children.notChecked ?? []
-  const onlyOtherKinds = !ownership.children.narrowed && gaps.length > 0 && gaps.every((gap) => gap.kind && !(gap.kind === 'Pod' && !gap.group))
+  // Like `complete`, this is scoped to what the caller may read, so `narrowed` doesn't change it.
+  const onlyOtherKinds = gaps.length > 0 && gaps.every((gap) => gap.kind && !(gap.kind === 'Pod' && !gap.group))
   return onlyOtherKinds ? { state: 'none' } : { state: 'unknown' }
 }
