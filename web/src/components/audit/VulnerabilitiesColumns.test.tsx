@@ -401,6 +401,8 @@ describe('Owner column', () => {
     expect(heads().some((h) => h.includes('Owner'))).toBe(true)
     expect(container.textContent).toContain('Not checked')
     expect(container.textContent).not.toContain('Unknown')
+    // The namespaces weren't readable either, so a team isn't claimed absent.
+    expect(container.textContent).toContain('team not checked')
   })
 
   it('is not offered by a Radar that reads no owners', () => {

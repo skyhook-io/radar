@@ -97,6 +97,8 @@ function OwnerDetail({ owner, teamLabel, unchecked }: { owner: VulnerabilityWork
 }
 
 /** The Owner column of By workload. Empty when Radar found nothing, never a guess. */
+const TEAM_NOT_CHECKED = "Its namespace's team label couldn't be checked with your access."
+
 export function OwnerCell({ workload }: { workload: { kind: string; group?: string; namespace: string; name: string } }) {
   const info = useOwners()
   if (!info) return <span />
@@ -108,7 +110,16 @@ export function OwnerCell({ workload }: { workload: { kind: string; group?: stri
     )
   }
   const owner = info.find(workload)
-  if (!owner) return <span />
+  // A namespace the viewer can't read may carry a team label: a missing team
+  // there is not checked, not none.
+  const teamUnchecked = !owner?.team && !!info.unchecked?.some((u) => u.kind === 'Namespace' && !u.group)
+  if (!owner) {
+    return teamUnchecked ? (
+      <WithTooltip tip={TEAM_NOT_CHECKED}>
+        <span className="text-xs text-theme-text-tertiary">team not checked</span>
+      </WithTooltip>
+    ) : <span />
+  }
   const m = owner.manager
   const repo = m?.sources?.[0]?.repo
   return (
@@ -127,6 +138,7 @@ export function OwnerCell({ workload }: { workload: { kind: string; group?: stri
           <span className="text-theme-text-tertiary">Unknown</span>
         ) : null}
         {owner.team && <span className="truncate text-theme-text-secondary">team: {owner.team}</span>}
+        {teamUnchecked && <span className="truncate text-theme-text-tertiary">team not checked</span>}
       </span>
     </Tooltip>
   )
