@@ -7,7 +7,7 @@ import { Tooltip } from '../ui/Tooltip'
  *  - verified: a commit Radar verified; links to its page.
  *  - unverified: only a tag looks like a commit, or the commit and repository
  *    came from different sources; never linked.
- *  - suspect: the image may have inherited it from its base image. */
+ *  - suspect: the image may have inherited it from its base image; never linked. */
 export type CommitPillVariant = 'verified' | 'unverified' | 'suspect'
 
 export interface CommitPillProps {
@@ -28,7 +28,7 @@ const BASE =
  *  code is never a pill; callers keep their muted text for it. */
 export function CommitPill({ revision, repository, variant = 'verified', noLink = false, muted = false, className }: CommitPillProps) {
   const short = shortCommitSha(revision) || revision
-  const href = variant === 'unverified' || noLink ? null : buildCommitBrowseUrl(repository, revision)
+  const href = variant !== 'verified' || noLink ? null : buildCommitBrowseUrl(repository, revision)
   const title = variant === 'unverified'
     ? `${revision} (unverified)`
     : variant === 'suspect'
@@ -39,7 +39,7 @@ export function CommitPill({ revision, repository, variant = 'verified', noLink 
     variant === 'unverified'
       ? 'border-dashed border-theme-border text-theme-text-secondary'
       : variant === 'suspect'
-        ? 'border-warning-text/50 text-theme-text-primary'
+        ? 'border-dashed border-warning-text/50 text-theme-text-secondary'
         : clsx('border-theme-border', muted ? 'text-theme-text-secondary' : 'text-theme-text-primary'),
     href && 'transition-colors hover:border-accent hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
     className,

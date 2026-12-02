@@ -68,6 +68,19 @@ describe('CodeChangeBadge', () => {
     expect(html).not.toContain('Compare')
   })
 
+  it('never links a suspect side or builds a Compare link from it', () => {
+    const html = renderToStaticMarkup(
+      <CodeChangeBadge
+        from={[{ revision: OLD, repository: REPO }]}
+        to={{ repository: REPO, unverified: { value: NEW, suspect: 'may_be_inherited' } }}
+      />,
+    )
+    expect(html).toContain('>3bddd44?<')
+    expect(html).not.toContain(`/commit/${NEW}`)
+    expect(html).not.toContain('/compare/')
+    expect(html).not.toContain('Compare')
+  })
+
   it('shows Rolled back with old struck through, new commit, and Compare', () => {
     const html = renderToStaticMarkup(
       <CodeChangeBadge from={[{ revision: NEW, repository: REPO }]} to={{ revision: OLD, repository: REPO }} rolledBack />,

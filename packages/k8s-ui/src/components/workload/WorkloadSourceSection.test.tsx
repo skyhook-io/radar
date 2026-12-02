@@ -479,9 +479,10 @@ describe('WorkloadSourceSection', () => {
         />,
       )
     })
-    const pill = host.querySelector('[data-commit-pill]')
+    const pill = host.querySelector('[data-commit-pill="suspect"]')
     expect(pill).not.toBeNull()
     expect(pill?.tagName).not.toBe('A')
+    expect(pill?.className).toContain('border-dashed')
     expect(host.querySelector(`a[href*="${sha}"]`)).toBeNull()
   })
 
@@ -507,9 +508,10 @@ describe('WorkloadSourceSection', () => {
         />,
       )
     })
-    const pill = host.querySelector('[data-commit-pill]')
+    const pill = host.querySelector('[data-commit-pill="suspect"]')
     expect(pill).not.toBeNull()
     expect(pill?.tagName).not.toBe('A')
+    expect(pill?.className).toContain('border-dashed')
     expect(host.querySelector(`a[href*="${sha}"]`)).toBeNull()
     // The non-inherited repository still links to the repo itself.
     expect(host.querySelector('a[href="https://github.com/argoproj/argo-cd"]')).not.toBeNull()
