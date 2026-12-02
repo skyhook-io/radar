@@ -2,6 +2,7 @@ package resourceactions
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
 
@@ -234,36 +236,56 @@ func TestErrorConstructorsAndExecutionIDValidation(t *testing.T) {
 	}
 }
 
-func TestForbiddenKeepsRadarRefusalMessage(t *testing.T) {
+func TestRadarRefusalsKeepTheirMessageAndReason(t *testing.T) {
 	gr := schema.GroupResource{Group: "apps", Resource: "deployments"}
-	refusal := func(reason, message string) error {
+	refusal := func(code int, reason, message string) error {
 		return &apierrors.StatusError{ErrStatus: metav1.Status{
 			Status:  metav1.StatusFailure,
 			Message: message,
 			Reason:  metav1.StatusReason(reason),
-			Code:    http.StatusForbidden,
+			Code:    int32(code),
 		}}
 	}
 	ceiling := `Not enabled for Radar on this cluster: Radar isn't allowed to patch deployments.apps "web" in namespace "other".`
 	identity := "Radar can't act for members of system:masters"
+	unavailable := "Constrained impersonation isn't available on this cluster (Kubernetes 1.36+, or the feature enabled)."
+	echo := apierrors.NewInvalid(schema.GroupKind{Group: "apps", Kind: "Deployment"}, "web", nil)
+	echo.ErrStatus.Message = `Deployment.apps "web" is invalid: metadata.labels: Invalid value: "` + ceiling + `"`
+	const target = "Deployment other/web"
+
+	// Legacy mode has no constrained transport: a Radar reason is not one.
+	if got := ClassifyPreconditionedWriteError(refusal(http.StatusForbidden, "radar_ceiling", ceiling), target); got.Message != "caller is not permitted to modify "+target || got.ReasonCode != "" {
+		t.Fatalf("legacy = %+v", got)
+	}
+
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained, Profile: "operate", Tiers: []string{}})
+	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
 
 	for _, tc := range []struct {
-		name string
-		got  *Error
-		want string
+		name            string
+		got             *Error
+		status          int
+		code            pkgactions.ErrorCode
+		message, reason string
+		wantRetry       pkgactions.RetryPolicy
 	}{
-		{"write refused by the ceiling", ClassifyPreconditionedWriteError(refusal("radar_ceiling", ceiling), "Deployment other/web"), ceiling},
-		{"guarded write refused by the ceiling", ClassifyRVGuardedWriteError(refusal("radar_ceiling", ceiling), "Deployment other/web"), ceiling},
-		{"read refused by the ceiling", ClassifyReadError(refusal("radar_ceiling", ceiling), "Deployment other/web"), ceiling},
-		{"unsupported identity", ClassifyPreconditionedWriteError(refusal("impersonation_identity_unsupported", identity), "Deployment other/web"), identity},
-		{"the caller's own denial", ClassifyPreconditionedWriteError(apierrors.NewForbidden(gr, "web", errors.New("denied")), "Deployment other/web"), "caller is not permitted to modify Deployment other/web"},
+		{"write refused by the ceiling", ClassifyPreconditionedWriteError(refusal(http.StatusForbidden, "radar_ceiling", ceiling), target), http.StatusForbidden, pkgactions.ErrCodeForbidden, ceiling, "radar_ceiling", pkgactions.RetryNone},
+		{"guarded write refused by the ceiling", ClassifyRVGuardedWriteError(refusal(http.StatusForbidden, "radar_ceiling", ceiling), target), http.StatusForbidden, pkgactions.ErrCodeForbidden, ceiling, "radar_ceiling", pkgactions.RetryNone},
+		{"read refused by the ceiling", ClassifyReadError(refusal(http.StatusForbidden, "radar_ceiling", ceiling), target), http.StatusForbidden, pkgactions.ErrCodeForbidden, ceiling, "radar_ceiling", pkgactions.RetryNone},
+		{"unsupported identity", ClassifyPreconditionedWriteError(refusal(http.StatusForbidden, "impersonation_identity_unsupported", identity), target), http.StatusForbidden, pkgactions.ErrCodeForbidden, identity, "identity_unsupported", pkgactions.RetryNone},
+		{"guarded write after the startup check failed", ClassifyRVGuardedWriteError(refusal(http.StatusServiceUnavailable, "impersonation_unavailable", unavailable), target), http.StatusServiceUnavailable, pkgactions.ErrCodeTemporarilyUnavailable, unavailable, "impersonation_unavailable", pkgactions.RetryLater},
+		{"write after the startup check failed", ClassifyPreconditionedWriteError(refusal(http.StatusServiceUnavailable, "impersonation_unavailable", unavailable), target), http.StatusServiceUnavailable, pkgactions.ErrCodeTemporarilyUnavailable, unavailable, "impersonation_unavailable", pkgactions.RetryLater},
+		{"dispatch after the startup check failed", asDispatchError(fmt.Errorf("patch: %w", refusal(http.StatusServiceUnavailable, "impersonation_unavailable", unavailable)), target), http.StatusServiceUnavailable, pkgactions.ErrCodeTemporarilyUnavailable, unavailable, "impersonation_unavailable", pkgactions.RetryLater},
+		{"the caller's own denial", ClassifyPreconditionedWriteError(apierrors.NewForbidden(gr, "web", errors.New("denied")), target), http.StatusForbidden, pkgactions.ErrCodeForbidden, "caller is not permitted to modify " + target, "", pkgactions.RetryNone},
+		{"an echo of the refusal text", ClassifyPreconditionedWriteError(echo, target), http.StatusUnprocessableEntity, pkgactions.ErrCodeActionNotApplicable, "Kubernetes rejected the change for " + target, "", pkgactions.RetryNone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.got.Code != pkgactions.ErrCodeForbidden || tc.got.Status != http.StatusForbidden {
-				t.Fatalf("got %d %s, want 403 forbidden", tc.got.Status, tc.got.Code)
+			resp := tc.got.Response()
+			if tc.got.Status != tc.status || resp.Code != tc.code || resp.Message != tc.message || resp.ReasonCode != tc.reason {
+				t.Fatalf("got %d %+v", tc.got.Status, resp)
 			}
-			if tc.got.Message != tc.want {
-				t.Fatalf("message = %q, want %q", tc.got.Message, tc.want)
+			if resp.Dispatch != pkgactions.DispatchNotDispatched || resp.Retry != tc.wantRetry {
+				t.Fatalf("dispatch/retry = %s/%s", resp.Dispatch, resp.Retry)
 			}
 		})
 	}

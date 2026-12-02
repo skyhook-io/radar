@@ -721,6 +721,9 @@ func asDispatchError(err error, targetDesc string) *Error {
 	if errors.As(err, &ae) && ae != nil {
 		return ae
 	}
+	if refusal := radarRefusal(err); refusal != nil {
+		return refusal
+	}
 	return ErrDispatchUnknown("write outcome is unknown; inspect "+targetDesc+" before retrying", err)
 }
 

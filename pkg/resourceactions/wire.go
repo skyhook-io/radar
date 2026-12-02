@@ -366,6 +366,10 @@ type ErrorResponse struct {
 	Retry       RetryPolicy   `json:"retry"`
 	ExecutionID string        `json:"executionId,omitempty"`
 	Dispatch    DispatchState `json:"dispatch"`
+	// ReasonCode says why the action was refused when Radar's constrained
+	// impersonation refused it, with AccessResponse's values. Empty
+	// otherwise.
+	ReasonCode string `json:"reasonCode,omitempty"`
 }
 
 // ScaleParams are the closed parameters for scale actions.
