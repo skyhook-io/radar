@@ -1317,7 +1317,7 @@ func TestImageTagFallbackAfterCredentialResolveFailure(t *testing.T) {
 func TestImageRoutesSharedWithoutAuth(t *testing.T) {
 	dockerDir := t.TempDir()
 	t.Setenv("DOCKER_CONFIG", dockerDir)
-	if err := os.WriteFile(filepath.Join(dockerDir, "config.json"), []byte(`{"auths":{"gcr.io":{"auth":"YW1iaWVudDpzZWNyZXQ="}}}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dockerDir, "config.json"), []byte(`{"auths":{"gcr.io":{"auth":"YW1iaWVudDpzZWNyZXQ="},"ambient.example":{"auth":"YW1iaWVudDpzZWNyZXQ="}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	previousGoogle := google.Keychain
@@ -1345,6 +1345,7 @@ func TestImageRoutesSharedWithoutAuth(t *testing.T) {
 				}
 				assertImageCredentials(t, req.keychain, req.Image, "pod-user")
 				assertImageCredentials(t, req.keychain, "other.example/app:v1", "")
+				assertImageCredentials(t, req.keychain, "ambient.example/app:v1", "")
 			}}
 			h := &Handlers{
 				inspector:         f,
