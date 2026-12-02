@@ -1057,13 +1057,15 @@ The template read and the create both run as the caller: `get workflowtemplates`
 
 ## Kargo
 
-[Kargo](https://kargo.io) promotes versions (Freight) through a project's stages. Radar reads it, built against Kargo v1.12, and never promotes, approves or aborts: those stay in Kargo. Sources, certainty, access and the "Open in Radar" link for Kargo's UI: [kargo.md](kargo.md).
+[Kargo](https://kargo.io) promotes versions (Freight) through a project's stages. Radar reads it, built against Kargo v1.12, and can promote the version waiting for a stage, as the signed-in user. Approving, aborting and refreshing stay in Kargo. Sources, certainty, access and the "Open in Radar" link for Kargo's UI: [kargo.md](kargo.md).
 
 ### What Radar Shows
 
 **Pipelines** (`/kargo`, under **Promotions** in the Resources sidebar's Integrations): one project at a time, stages as columns in promotion order. Each stage shows the version it holds per Warehouse (alias and image tags, commits or chart versions), how long it has held it, health, verification, the last promotion's result with the failing step, why the newest version isn't there yet (or "unknown" with what is missing), and the Argo CD Applications it drives. The project's Kargo findings from Issues show above the pipeline; Warehouses and recent Freight below it.
 
 **Stage drawer:** the version it holds and since when, health and verification with Kargo's message, the last and any running promotion, where its Freight comes from (Warehouses or upstream stages, with soak time and availability), and its Argo CD Applications with health and sync.
+
+**Promote:** the card's "Newest version" row and the Stage drawer's header offer "Promote <version>" when that version can go to the stage now. It creates a Kargo Promotion as the signed-in user, after a confirmation bound to what the stage held when it opened. Permissions and limits: [kargo.md](kargo.md#actions).
 
 **Freight drawer:** the alias and versions first, then the Warehouse it came from, the stages it is in, verified in and approved for (Kargo v1.12 Freight status), and its verification runs.
 

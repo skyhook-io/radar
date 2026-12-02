@@ -10,7 +10,7 @@ tests:
   - it: grants the standard capabilities to separate dedicated groups
     asserts:
       - hasDocuments:
-          count: 6
+          count: 8
       - equal:
           path: rules
           value:
@@ -51,41 +51,55 @@ tests:
       - equal:
           path: rules
           value:
+            - apiGroups: [kargo.akuity.io]
+              resources: [promotions]
+              verbs: [get, create]
+            - apiGroups: [kargo.akuity.io]
+              resources: [stages]
+              verbs: [get, promote]
+        documentIndex: 4
+      - equal:
+          path: subjects[0].name
+          value: radar:owner-access:kargo
+        documentIndex: 5
+      - equal:
+          path: rules
+          value:
             - apiGroups: [velero.io]
               resources: [schedules]
               verbs: [get, patch]
             - apiGroups: [velero.io]
               resources: [backups]
               verbs: [get, create]
-        documentIndex: 4
+        documentIndex: 6
       - equal:
           path: subjects[0].name
           value: radar:owner-access:velero
-        documentIndex: 5
+        documentIndex: 7
   - it: opts in to backup data without granting stored backup deletion
     set:
       cloud.defaultRbac.integrationWrite.velero-download.owner: true
     asserts:
       - hasDocuments:
-          count: 8
+          count: 10
       - equal:
           path: rules
           value:
             - apiGroups: [velero.io]
               resources: [downloadrequests]
               verbs: [create, get, delete]
-        documentIndex: 6
+        documentIndex: 8
       - equal:
           path: subjects[0].name
           value: radar:owner-access:velero-download
-        documentIndex: 7
+        documentIndex: 9
   - it: namespace scoping uses RoleBindings and omits all Velero grants
     set:
       rbac.namespaces: [apps, databases]
       cloud.defaultRbac.integrationWrite.velero-download.owner: true
     asserts:
       - hasDocuments:
-          count: 6
+          count: 9
       - isKind:
           of: RoleBinding
         documentIndex: 1
@@ -104,33 +118,63 @@ tests:
           path: subjects[0].name
           value: radar:owner-access:cnpg
         documentIndex: 4
-  - it: custom owner roles get Argo CD by default and omit all Velero grants
+  - it: custom owner roles get Argo CD and Kargo by default and omit all Velero grants
     set:
       cloud.defaultRbac.ownerClusterRole: custom-operator
       cloud.defaultRbac.integrationWrite.velero-download.owner: true
     asserts:
       - hasDocuments:
-          count: 2
+          count: 4
       - equal:
           path: subjects[0].name
           value: radar:owner-access:argocd
         documentIndex: 1
+      - equal:
+          path: subjects[0].name
+          value: radar:owner-access:kargo
+        documentIndex: 3
   - it: each approval can be disabled explicitly
     set:
       cloud.defaultRbac.integrationWrite.argocd.owner: false
     asserts:
       - hasDocuments:
-          count: 4
+          count: 6
       - equal:
           path: subjects[0].name
           value: radar:owner-access:cnpg
         documentIndex: 1
+  - it: the Kargo approval can be disabled on its own
+    set:
+      cloud.defaultRbac.integrationWrite.kargo.owner: false
+    asserts:
+      - hasDocuments:
+          count: 6
+      - notEqual:
+          path: subjects[0].name
+          value: radar:owner-access:kargo
+        documentIndex: 5
+  - it: Kargo follows its collection switch
+    set:
+      rbac.crdGroups.kargo: false
+    asserts:
+      - hasDocuments:
+          count: 6
+  - it: Kargo counts as collected when its switch is absent, as after --reuse-values
+    set:
+      rbac.crdGroups.kargo: null
+    asserts:
+      - hasDocuments:
+          count: 8
+      - equal:
+          path: subjects[0].name
+          value: radar:owner-access:kargo
+        documentIndex: 5
   - it: an omitted map uses cluster approval defaults
     set:
       cloud.defaultRbac.integrationWrite: null
     asserts:
       - hasDocuments:
-          count: 6
+          count: 8
   - it: respects customer-managed Kubernetes roles
     set:
       cloud.defaultRbac.create: false
@@ -159,6 +203,7 @@ tests:
     set:
       rbac.crdGroups.argo: false
       rbac.crdGroups.cloudnativePg: false
+      rbac.crdGroups.kargo: false
       rbac.crdGroups.velero: false
     asserts:
       - hasDocuments:

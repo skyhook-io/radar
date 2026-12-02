@@ -22,7 +22,7 @@ import {
 } from '@skyhook-io/k8s-ui'
 import { ToneBadge } from '@skyhook-io/k8s-ui/components/resources/renderers/KargoShared'
 import type { SelectedResource } from '../../types'
-import type { KargoFreightRefView, KargoProjectResponse, KargoPromotionView, KargoStageView } from '../../api/kargo'
+import type { KargoFreightRefView, KargoLagView, KargoProjectResponse, KargoPromotionView, KargoStageView } from '../../api/kargo'
 import { useNavCustomization } from '../../context/NavCustomization'
 import { issuesPathForSubject } from '../../utils/page-links'
 import { refToSelectedResource } from '../../utils/navigation'
@@ -44,17 +44,21 @@ import {
 } from './presentation'
 
 type Inspect = (resource: SelectedResource) => void
+/** An action for one origin's waiting version on a stage card, such as Promote. */
+export type RenderStageAction = (stage: KargoStageView, lag: KargoLagView) => ReactNode
 
 const RECENT_FREIGHT = 10
 
 const kargoRef = (kind: 'stages' | 'freights' | 'promotions' | 'warehouses', namespace: string, name: string): SelectedResource => ({ kind, group: KARGO_GROUP, namespace, name })
 
-export function KargoProject({ query, onInspect, inspected, notice }: {
+export function KargoProject({ query, onInspect, inspected, notice, renderPromote }: {
   query: Pick<UseQueryResult<KargoProjectResponse>, 'data' | 'error' | 'isLoading' | 'isFetching' | 'refetch' | 'isRefetchError' | 'dataUpdatedAt'>
   onInspect: Inspect
   inspected: SelectedResource | null
   /** Shown above everything else, such as why another project than the URL's is shown. */
   notice?: ReactNode
+  /** Rendered in a card's "Newest version" row under why the version isn't there. */
+  renderPromote?: RenderStageAction
 }) {
   const data = query.data
   if (!data && query.isLoading) return <PaneLoader label="Loading project…" className="flex-1" />
@@ -78,7 +82,7 @@ export function KargoProject({ query, onInspect, inspected, notice }: {
       <RefreshFailedNotice queries={[query]} />
       <ReadNotices data={data} />
       <Problems data={data} onInspect={onInspect} />
-      <Pipeline data={data} onInspect={onInspect} />
+      <Pipeline data={data} onInspect={onInspect} renderPromote={renderPromote} />
       <Warehouses data={data} onInspect={onInspect} inspected={inspected} />
       <RecentFreight data={data} onInspect={onInspect} inspected={inspected} />
     </ScreenBody>
@@ -147,7 +151,7 @@ function useFocusedStage(data: KargoProjectResponse): string | undefined {
   return flashing
 }
 
-function Pipeline({ data, onInspect }: { data: KargoProjectResponse; onInspect: Inspect }) {
+function Pipeline({ data, onInspect, renderPromote }: { data: KargoProjectResponse; onInspect: Inspect; renderPromote?: RenderStageAction }) {
   const columns = pipelineColumns(data.stages)
   const flashing = useFocusedStage(data)
   if (columns.length === 0) {
@@ -171,7 +175,7 @@ function Pipeline({ data, onInspect }: { data: KargoProjectResponse; onInspect: 
             )}
             <div className="flex min-w-0 flex-col gap-3 md:w-[19rem] md:shrink-0">
               {column.map((stage) => (
-                <StageCard key={stage.name} project={data.name} stage={stage} freightRead={data.freightRead} onInspect={onInspect} flash={flashing === stage.name} />
+                <StageCard key={stage.name} project={data.name} stage={stage} freightRead={data.freightRead} onInspect={onInspect} flash={flashing === stage.name} renderPromote={renderPromote} />
               ))}
             </div>
           </Fragment>
@@ -252,7 +256,7 @@ function PromotionFailure({ promotion }: { promotion: KargoPromotionView }) {
   )
 }
 
-function StageCard({ project, stage, freightRead, onInspect, flash }: { project: string; stage: KargoStageView; freightRead: boolean; onInspect: Inspect; flash: boolean }) {
+function StageCard({ project, stage, freightRead, onInspect, flash, renderPromote }: { project: string; stage: KargoStageView; freightRead: boolean; onInspect: Inspect; flash: boolean; renderPromote?: RenderStageAction }) {
   const health = stageHealth(stage)
   const verification = stageVerification(stage)
   const last = stage.lastPromotion
@@ -337,6 +341,7 @@ function StageCard({ project, stage, freightRead, onInspect, flash }: { project:
                         Open analysis run
                       </LinkButton>
                     ))}
+                    {renderPromote?.(stage, lag)}
                   </>
                 )}
               </div>

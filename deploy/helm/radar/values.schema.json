@@ -371,6 +371,13 @@
                     "owner": { "type": "boolean" }
                   }
                 },
+                "kargo": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "owner": { "type": "boolean" }
+                  }
+                },
                 "velero": {
                   "type": "object",
                   "additionalProperties": false,

@@ -69,6 +69,10 @@ func TestIntegrationWriteBaselinePolicy(t *testing.T) {
 			t.Errorf("incomplete write grant: %+v", entry)
 		}
 		for _, verb := range entry.Verbs {
+			// Kargo's Promotion webhook authorizes its own verb on the Stage.
+			if entry.Group == "kargo.akuity.io" && verb == "promote" && slices.Equal(entry.Resources, []string{"stages"}) {
+				continue
+			}
 			if !slices.Contains(allowedVerbs, verb) {
 				t.Errorf("verb %q in %s is not an object write/read verb", verb, entry.Group)
 			}
@@ -237,15 +241,15 @@ func TestIntegrationWriteCNPGOwnerApproval(t *testing.T) {
 		editDefaults    func(map[string]interface{})
 		wantGrants      string
 	}{
-		{name: "stock admin", wantGrants: "argocd,cnpg,velero"},
-		{name: "cluster-admin", overrides: "cloud.defaultRbac.ownerClusterRole=cluster-admin", wantGrants: "argocd,cnpg,velero"},
-		{name: "stock admin scoped to namespaces", overrides: "rbac.namespaces={databases}", wantGrants: "argocd,cnpg"},
-		{name: "stock admin explicit opt-out", overrides: "cloud.defaultRbac.integrationWrite.cnpg.owner=false", wantGrants: "argocd,velero"},
-		{name: "custom role", overrides: customOwner, wantGrants: "argocd"},
-		{name: "custom role explicit opt-in", overrides: customOwner + "," + approveCNPG, wantGrants: "argocd,cnpg"},
-		{name: "old stock values missing map", editDefaults: dropMap, wantGrants: "argocd,cnpg,velero"},
-		{name: "old custom values missing map", editDefaults: dropMap, overrides: customOwner, wantGrants: "argocd"},
-		{name: "old custom values explicit opt-in", editDefaults: dropMap, overrides: customOwner + "," + approveCNPG, wantGrants: "argocd,cnpg"},
+		{name: "stock admin", wantGrants: "argocd,cnpg,kargo,velero"},
+		{name: "cluster-admin", overrides: "cloud.defaultRbac.ownerClusterRole=cluster-admin", wantGrants: "argocd,cnpg,kargo,velero"},
+		{name: "stock admin scoped to namespaces", overrides: "rbac.namespaces={databases}", wantGrants: "argocd,cnpg,kargo"},
+		{name: "stock admin explicit opt-out", overrides: "cloud.defaultRbac.integrationWrite.cnpg.owner=false", wantGrants: "argocd,kargo,velero"},
+		{name: "custom role", overrides: customOwner, wantGrants: "argocd,kargo"},
+		{name: "custom role explicit opt-in", overrides: customOwner + "," + approveCNPG, wantGrants: "argocd,cnpg,kargo"},
+		{name: "old stock values missing map", editDefaults: dropMap, wantGrants: "argocd,cnpg,kargo,velero"},
+		{name: "old custom values missing map", editDefaults: dropMap, overrides: customOwner, wantGrants: "argocd,kargo"},
+		{name: "old custom values explicit opt-in", editDefaults: dropMap, overrides: customOwner + "," + approveCNPG, wantGrants: "argocd,cnpg,kargo"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rendered := renderCloudChart(t, tc.overrides, tc.editDefaults)
@@ -274,11 +278,11 @@ func TestIntegrationWriteDoesNotChangeExistingManifests(t *testing.T) {
 	off := renderCloudChart(t, "rbac.helm=true,cloud.defaultRbac.integrationWrite.argocd.owner=false", nil)
 	for name, rendered := range on {
 		if name == "radar/templates/deployment.yaml" {
-			advertised := `value: "argocd,cnpg,velero"`
+			advertised := `value: "argocd,cnpg,kargo,velero"`
 			if strings.Count(rendered, advertised) != 1 {
-				t.Fatal("deployment must advertise all three approved default grants")
+				t.Fatal("deployment must advertise all four approved default grants")
 			}
-			rendered = strings.Replace(rendered, advertised, `value: "cnpg,velero"`, 1)
+			rendered = strings.Replace(rendered, advertised, `value: "cnpg,kargo,velero"`, 1)
 			const onSetup = `{"blocked":{"velero-download":"helm"},"mode":"standard"}`
 			const offSetup = `{"blocked":{"argocd":"helm","velero-download":"helm"},"mode":"standard"}`
 			if !strings.Contains(rendered, fmt.Sprintf("%q", onSetup)) {
@@ -303,6 +307,10 @@ func TestIntegrationWriteInstallGuidance(t *testing.T) {
 			mode: "custom-owner", blocked: map[string]string{"cnpg": "helm", "velero": "velero-scope", "velero-download": "velero-scope"}},
 		{name: "Argo collection disabled", overrides: "rbac.crdGroups.argo=false",
 			mode: "standard", blocked: map[string]string{"argocd": "collection", "velero-download": "helm"}},
+		{name: "Kargo collection disabled", overrides: "rbac.crdGroups.kargo=false",
+			mode: "standard", blocked: map[string]string{"kargo": "collection", "velero-download": "helm"}},
+		{name: "Kargo grant turned off", overrides: "cloud.defaultRbac.integrationWrite.kargo.owner=false",
+			mode: "standard", blocked: map[string]string{"kargo": "helm", "velero-download": "helm"}},
 		{name: "scoped Velero", overrides: "rbac.namespaces={databases}",
 			mode: "standard", blocked: map[string]string{"velero": "velero-scope", "velero-download": "velero-scope"}},
 	} {

@@ -251,6 +251,10 @@ The roles and the agent admission list must come from the same chart gates.
 {{- $collection := index $collections $entry.collection -}}
 {{- $collect = or $all (and (kindIs "bool" $collection) $collection) -}}
 {{- end -}}
+{{- /* Kargo collection counts as on when its key is absent (radar.kargoRbac). */ -}}
+{{- if eq $entry.collection "kargo" -}}
+{{- $collect = or $all (include "radar.kargoRbac" $ | eq "true") -}}
+{{- end -}}
 {{- if and (eq $entry.collection "velero") (or (not (empty $.Values.rbac.namespaces)) (not $builtInOwner)) -}}
 {{- $_ := set $blocked $entry.capability "velero-scope" -}}
 {{- else if not $collect -}}

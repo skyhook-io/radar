@@ -22,8 +22,9 @@ import { Notice, RefreshFailedNotice, ScreenEmptyState } from '../workspace/layo
 import { useMergedSidebarWorkspaces } from '../workspace/sidebar'
 import { useWorkspaceDrawer } from '../workspace/useWorkspaceDrawer'
 import { useKargoSidebarWorkspace } from './useKargoSidebarWorkspace'
-import { KARGO_PROJECT_PARAM, KARGO_STAGE_PARAM, KARGO_TITLE, chooseKargoProject, kargoDiscovered } from './routes'
+import { KARGO_GROUP, KARGO_PROJECT_PARAM, KARGO_STAGE_PARAM, KARGO_TITLE, chooseKargoProject, kargoDiscovered } from './routes'
 import { KargoProject } from './KargoProject'
+import { KargoPromote } from './KargoPromote'
 
 /**
  * Kargo's pipelines, one project at a time: each stage in pipeline order with
@@ -114,6 +115,14 @@ function KargoProjects({ data, viewNamespaces, onInspect, inspected }: {
         onInspect={onInspect}
         inspected={inspected}
         notice={missing && <Notice>Can’t find project {missing}, or you can’t read it. Showing {project}.</Notice>}
+        renderPromote={(stage, lag) => (
+          <KargoPromote
+            project={project}
+            stage={stage}
+            lag={lag}
+            onOpenPromotion={(name) => onInspect({ kind: 'promotions', group: KARGO_GROUP, namespace: project, name })}
+          />
+        )}
       />
     </div>
   )

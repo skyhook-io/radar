@@ -79,6 +79,13 @@ describe('Kargo pipeline', () => {
     expect(html).not.toContain('This project has no warehouses.')
   })
 
+  it('puts the promote action under a waiting version, not under an up-to-date one', () => {
+    const query = { data: project(), error: null, isLoading: false, isFetching: false, refetch: async () => ({}) as never, isRefetchError: false, dataUpdatedAt: Date.now() }
+    const html = text(renderToStaticMarkup(<MemoryRouter><KargoProject query={query} onInspect={() => {}} inspected={null} renderPromote={(s) => <span>{`action-for-${s.name}`}</span>} /></MemoryRouter>))
+    expect(html).toContain('action-for-prod')
+    expect(html).not.toContain('action-for-test')
+  })
+
   it('says why is unknown instead of guessing', () => {
     const html = render(project({ stages: [stage({ whyNotHere: [{ origin: 'kargo-demo', state: 'unknown', reason: 'unknown', cause: 'promotionRunning', message: 'A promotion to test is running.' }] })] }))
     expect(html).toContain('Why: unknown. A promotion to test is running.')

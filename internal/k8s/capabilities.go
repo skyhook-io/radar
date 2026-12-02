@@ -303,6 +303,9 @@ type FeatureCapabilities struct {
 	// GET /api/kargo/workspace, /api/kargo/projects/{project} and
 	// /api/kargo/freight-aliases
 	KargoWorkspace bool `json:"kargoWorkspace"`
+	// GET /api/kargo/projects/{project}/capabilities and
+	// POST /api/kargo/projects/{project}/stages/{stage}/promote
+	KargoPromote bool `json:"kargoPromote"`
 }
 
 // WorkloadWritePermissions records the permissions used by workload actions.

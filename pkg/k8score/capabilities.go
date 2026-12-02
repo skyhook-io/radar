@@ -16,13 +16,32 @@ import (
 // Returns (allowed, apiErr) where apiErr=true means the API call itself failed
 // (distinct from RBAC denial where allowed=false, apiErr=false).
 func CanI(ctx context.Context, client kubernetes.Interface, namespace, group, resource, verb string) (allowed bool, apiErr bool) {
-	if ctx.Err() != nil {
+	status, apiErr := selfReview(ctx, client, namespace, group, resource, "", verb)
+	return status.Allowed, apiErr
+}
+
+// CanIName is CanI for one object: name narrows the review the way a Role's
+// resourceNames does, so a grant limited to that object answers yes. An empty
+// name asks about every object of the resource. A review no authorizer
+// decided (an evaluation error without an explicit denial) is reported as
+// apiErr, so callers don't record it as a no.
+func CanIName(ctx context.Context, client kubernetes.Interface, namespace, group, resource, name, verb string) (allowed bool, apiErr bool) {
+	status, apiErr := selfReview(ctx, client, namespace, group, resource, name, verb)
+	if !apiErr && !status.Allowed && !status.Denied && status.EvaluationError != "" {
+		log.Printf("Warning: SelfSubjectAccessReview for %s %s/%s was not decided: %s", verb, resource, name, status.EvaluationError)
 		return false, true
+	}
+	return status.Allowed, apiErr
+}
+
+func selfReview(ctx context.Context, client kubernetes.Interface, namespace, group, resource, name, verb string) (authv1.SubjectAccessReviewStatus, bool) {
+	if ctx.Err() != nil {
+		return authv1.SubjectAccessReviewStatus{}, true
 	}
 
 	if client == nil {
 		log.Printf("Warning: K8s client nil in CanI check for %s %s", verb, resource)
-		return false, true
+		return authv1.SubjectAccessReviewStatus{}, true
 	}
 
 	// "pods/exec" names a subresource. RBAC matches either spelling, but webhook
@@ -39,6 +58,7 @@ func CanI(ctx context.Context, client kubernetes.Interface, namespace, group, re
 				Verb:        verb,
 				Resource:    resource,
 				Subresource: subresource,
+				Name:        name,
 			},
 		},
 	}
@@ -48,8 +68,8 @@ func CanI(ctx context.Context, client kubernetes.Interface, namespace, group, re
 		if ctx.Err() == nil {
 			log.Printf("Warning: SelfSubjectAccessReview failed for %s %s: %v", verb, resource, err)
 		}
-		return false, true
+		return authv1.SubjectAccessReviewStatus{}, true
 	}
 
-	return result.Status.Allowed, false
+	return result.Status, false
 }

@@ -260,6 +260,7 @@ export interface FeatureCapabilities {
   workflowStop?: boolean // POST /api/workflows/{namespace}/{name}/stop
   workflowTemplateSubmit?: boolean // POST /api/workflowtemplates/{namespace}/{name}/submit
   kargoWorkspace?: boolean // GET /api/kargo/workspace, /api/kargo/projects/{project}, /api/kargo/freight-aliases
+  kargoPromote?: boolean // GET /api/kargo/projects/{project}/capabilities, POST /api/kargo/projects/{project}/stages/{stage}/promote
 }
 
 // DeploymentMode is the closed set of topologies Radar can run in.

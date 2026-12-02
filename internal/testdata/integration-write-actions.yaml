@@ -474,3 +474,27 @@ entries:
     source: "internal/cnpg/destroy.go"
     actions:
       - "POST /api/cnpg/clusters/{namespace}/{name}/actions/{action} action=destroyInstance"
+  - group: "kargo.akuity.io"
+    resources: ["stages", "freights", "promotions"]
+    verbs: ["list"]
+    scope: Namespaced
+    reason: "Promote re-reads the project as the caller to check the reviewed Stage facts, the Freight's availability and the Stage's open Promotions. Kargo's kargo-viewer, kargo-promoter and kargo-admin project roles include these reads."
+    source: "pkg/kargo/actions.go (ReadProject); Kargo v1.12.7 pkg/controller/management/projects/projects.go"
+    actions:
+      - "POST /api/kargo/projects/{project}/stages/{stage}/promote"
+  - group: "kargo.akuity.io"
+    resources: ["promotions"]
+    verbs: ["create"]
+    scope: Namespaced
+    reason: "Promote creates a Promotion. Kargo's kargo-promoter and kargo-admin project roles include it; built-in admin and edit don't."
+    source: "pkg/kargo/actions.go (Promote); Kargo v1.12.7 pkg/controller/management/projects/projects.go"
+    actions:
+      - "POST /api/kargo/projects/{project}/stages/{stage}/promote"
+  - group: "kargo.akuity.io"
+    resources: ["stages"]
+    verbs: ["promote"]
+    scope: Namespaced
+    reason: "Kargo's Promotion webhook checks the custom verb promote on the Stage by name. kargo-promoter and kargo-admin have it."
+    source: "Kargo v1.12.7 pkg/webhook/kubernetes/promotion/webhook.go (authorize)"
+    actions:
+      - "POST /api/kargo/projects/{project}/stages/{stage}/promote"
