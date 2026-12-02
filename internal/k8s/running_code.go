@@ -20,6 +20,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	toolscache "k8s.io/client-go/tools/cache"
 
+	"github.com/skyhook-io/radar/internal/imageid"
 	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/imagesource"
 	"github.com/skyhook-io/radar/pkg/k8score"
@@ -1791,7 +1792,7 @@ func podHoldsImages(pod *corev1.Pod) bool {
 }
 
 func parseRunningImageDigest(imageID string) (fullRef, digestHash string, ok bool) {
-	repo, digest, ok := imagesource.ParseImageIDDigest(imageID)
+	repo, digest, ok := imageid.ParsePullable(imageID)
 	if !ok {
 		return "", "", false
 	}

@@ -11,8 +11,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/skyhook-io/radar/internal/imageid"
 	"github.com/skyhook-io/radar/internal/timeline"
-	"github.com/skyhook-io/radar/pkg/imagesource"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
@@ -106,7 +106,7 @@ func podContainerDigest(pod *corev1.Pod, container string) (string, bool) {
 			if st.Name != container {
 				continue
 			}
-			_, digest, ok := imagesource.ParseImageIDDigest(st.ImageID)
+			_, digest, ok := imageid.ParsePullable(st.ImageID)
 			return digest, ok
 		}
 	}

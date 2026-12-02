@@ -9,9 +9,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/skyhook-io/radar/internal/imageid"
 	"github.com/skyhook-io/radar/internal/images"
 	"github.com/skyhook-io/radar/internal/k8s"
-	"github.com/skyhook-io/radar/pkg/imagesource"
 )
 
 // backgroundRegistryAccess implements the process-wide credential policy for
@@ -225,7 +225,7 @@ func retryAlone(row images.ImageSource) bool {
 // snapshotDigest returns the registry digest a trimmed job snapshot runs.
 func snapshotDigest(pod *corev1.Pod) string {
 	for _, cs := range pod.Status.ContainerStatuses {
-		if repo, digest, ok := imagesource.ParseImageIDDigest(cs.ImageID); ok {
+		if repo, digest, ok := imageid.ParsePullable(cs.ImageID); ok {
 			// Same normalization as the reader's row digests.
 			if ref, err := name.NewDigest(repo + "@" + digest); err == nil {
 				return ref.Name()
