@@ -1436,9 +1436,10 @@ finds can be:
   `apiVersion`, choosing among the listed kinds.
 
 A value naming another namespace is reported as an error unless the rule sets
-`crossNamespace: true`. A value that names a namespace for a cluster-scoped target,
-such as `shop/x` for a Namespace, is an error. A cluster-scoped source naming a namespaced target
-always needs it. Radar treats a target kind that isn't built in as namespaced;
+`crossNamespace: true`. A cluster-scoped source naming a namespaced target
+always needs it. A value that names a namespace for a cluster-scoped target,
+such as `shop/x` for a Namespace, is an error. Radar treats a target kind
+that isn't built in as namespaced;
 for a cluster-scoped custom kind, set `scope: cluster` on the target, or its
 names are looked up in the source's namespace and never match.
 
