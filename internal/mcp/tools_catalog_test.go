@@ -481,8 +481,8 @@ func TestRegisteredToolAnnotations(t *testing.T) {
 		if tool.Annotations == nil {
 			t.Fatalf("tool %q missing annotations", tool.Name)
 		}
-		if tool.Annotations.OpenWorldHint == nil || *tool.Annotations.OpenWorldHint != (tool.Name == "exec_pod" || tool.Name == "manage_helm" || tool.Name == "get_helm_release" || tool.Name == "get_helm_chart" || tool.Name == "curl_service") {
-			t.Errorf("tool %q openWorldHint should be true only for tools that reach outside the cluster API: exec_pod, manage_helm, get_helm_release and get_helm_chart (chart source versions), curl_service", tool.Name)
+		if tool.Annotations.OpenWorldHint == nil || *tool.Annotations.OpenWorldHint != (tool.Name == "exec_pod" || tool.Name == "get_resource" || tool.Name == "manage_helm" || tool.Name == "get_helm_release" || tool.Name == "get_helm_chart" || tool.Name == "curl_service") {
+			t.Errorf("tool %q openWorldHint should be true only for tools that reach outside the cluster API: exec_pod, get_resource (include=source reads image registries), manage_helm, get_helm_release and get_helm_chart (chart source versions), curl_service", tool.Name)
 		}
 		if writeTools[tool.Name] {
 			seenWriteTools[tool.Name] = true
