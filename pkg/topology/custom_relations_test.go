@@ -278,3 +278,43 @@ func TestCustomRelationNodeCapIsStable(t *testing.T) {
 		t.Fatal("a different list order drew different objects")
 	}
 }
+
+// A rule's link never names an object the caller may not read: a referrer
+// of a denied kind is left out, and a denied target the subject's own spec
+// names is marked denied rather than shown as readable.
+func TestRuleReferencesRespectAccess(t *testing.T) {
+	useCustomFamilies(t, customTestFamilies(t))
+	app := customTestApp("checkout", "shop", map[string]any{"serviceName": "checkout-svc"})
+	svc := projectionObject(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "checkout-svc"}}, "", "Service")
+	s := newProjectionSession(t, app, svc)
+
+	rel := projectionAnswer(t, s, svc, projectionAccess{denied: []string{"InternalApp"}}, projectionAccess{denied: []string{"InternalApp"}})
+	if rel != nil && len(rel.Referrers) > 0 {
+		t.Fatalf("a referrer of a denied kind leaked: %+v", rel.Referrers)
+	}
+	rel = projectionAnswer(t, s, app, projectionAccess{denied: []string{"Service"}}, projectionAccess{denied: []string{"Service"}})
+	if rel != nil {
+		for _, r := range rel.References {
+			if r.Kind == "Service" && r.State != ResourceStateDenied {
+				t.Fatalf("a denied target is shown as readable: %+v", r)
+			}
+		}
+	}
+}
+
+// The default neighborhood an agent reads follows a rule's link both ways.
+func TestWalkNeighborhoodFollowsRuleReferences(t *testing.T) {
+	useCustomFamilies(t, customTestFamilies(t))
+	app := customTestApp("checkout", "shop", map[string]any{"serviceName": "checkout-svc"})
+	svc := projectionObject(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "checkout-svc"}}, "", "Service")
+	s := newProjectionSession(t, app, svc)
+	has := func(sub *Subgraph, name string) bool {
+		return slices.ContainsFunc(sub.Nodes, func(n Node) bool { return n.Name == name })
+	}
+	if sub := walkTestNeighborhood(t, s, app, NeighborhoodOptions{}); !has(sub, "checkout-svc") {
+		t.Fatalf("from the app, the Service is missing: %+v", sub.Nodes)
+	}
+	if sub := walkTestNeighborhood(t, s, svc, NeighborhoodOptions{}); !has(sub, "checkout") {
+		t.Fatalf("from the Service, the app is missing: %+v", sub.Nodes)
+	}
+}

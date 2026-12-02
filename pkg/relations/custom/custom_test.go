@@ -171,6 +171,9 @@ rules:
 	if got, err := declared(t, ns, internalApp(map[string]any{"home": "shop/x"})); err == nil {
 		t.Fatalf(`"shop/x" for a cluster-scoped target must not link Namespace x: got %q`, got)
 	}
+	if got, err := declared(t, ns, internalApp(map[string]any{"home": map[string]any{"name": "x", "namespace": "shop"}})); err == nil {
+		t.Fatalf("an object naming a namespace for a cluster-scoped target must not link Namespace x: got %q", got)
+	}
 	if got, err := declared(t, ns, internalApp(map[string]any{"home": "x"})); err != nil || len(got) != 1 {
 		t.Fatalf(`"x" names Namespace x: got %q, err %v`, got, err)
 	}

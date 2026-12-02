@@ -887,7 +887,7 @@ export function RelatedResourcesSection({ relationships, onNavigate, kind, track
   const shownElsewhere = [
     relationships.owner, relationships.deployment, relationships.node, relationships.scaleTarget,
     ...(relationships.owners ?? []), ...(relationships.managers ?? []), ...(relationships.manages ?? []),
-    ...(relationships.children ?? []), ...(relationships.services ?? []), ...(relationships.ingresses ?? []),
+    ...(relationships.children ?? []), ...(relationships.olderRevisions ?? []), ...(relationships.services ?? []), ...(relationships.ingresses ?? []),
     ...(relationships.gateways ?? []), ...(relationships.routes ?? []), ...(relationships.pods ?? []),
     ...(relationships.configRefs ?? []), ...(relationships.consumers ?? []), ...(relationships.scalers ?? []),
     ...(relationships.storageRefs ?? []), ...(relationships.pdbs ?? []), ...(relationships.networkPolicies ?? []),

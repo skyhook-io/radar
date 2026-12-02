@@ -66,6 +66,12 @@ describe('RelatedResourcesSection relationship rules', () => {
     expect(html).toContain('References · config')
   })
 
+  it('leaves out a reference to an older revision already listed under Children', () => {
+    const old = { kind: 'ReplicaSet', group: 'apps', namespace: 'shop', name: 'web-1' }
+    const html = renderToString(<RelatedResourcesSection relationships={{ olderRevisions: [old], references: [old] }} onNavigate={() => {}} />)
+    expect(html).not.toContain('>References<')
+  })
+
   it('leaves out a referrer another group already lists', () => {
     const scaler = { kind: 'ScaledObject', group: 'keda.sh', namespace: 'shop', name: 'web-scaler' }
     const html = renderToString(<RelatedResourcesSection relationships={{ scalers: [scaler], referencedBy: [scaler] }} onNavigate={() => {}} />)
