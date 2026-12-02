@@ -65,6 +65,8 @@ func TestTaskPrompt_HealthAwareOpening(t *testing.T) {
 		"highest severity critical: CrashLoopBackOff",
 		"Find the specific root cause",
 		"Start with Radar's `diagnose` tool for this workload",
+		"`runningCode`",
+		"`configRevision`",
 		"if `get_resource` lists `source` among its `include` values",
 		"`include=source`",
 		"observed at collection time",
@@ -86,6 +88,7 @@ func TestTaskPrompt_HealthAwareOpening(t *testing.T) {
 		&HealthSignal{Health: "healthy", AuditCount: 1, AuditSeverity: "high", TopFinding: "runAsRoot"}, Options{})
 	for _, want := range []string{
 		"posture finding", "highest severity high", "mostly latent risk", "check them before dismissing", "Verify quickly",
+		"`runningCode`", "`configRevision`",
 		"if `get_resource` lists `source` among its `include` values",
 		"on the Pod's verified owning workload (not the Pod)",
 		"observed at collection time",
