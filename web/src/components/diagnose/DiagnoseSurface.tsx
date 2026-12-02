@@ -680,6 +680,39 @@ export function DiagnoseSurface({
       ? d.view === "home" || !historyCollapsed
       : historyOverlay);
 
+  // Capture the opener before child layout effects can move focus, so closing
+  // the docked panel restores focus cleanly instead of dropping it to body.
+  const openerRef = useRef<HTMLElement | null>(
+    typeof document !== "undefined" &&
+      document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null,
+  );
+  const maximizedRef = useRef(maximized);
+  maximizedRef.current = maximized;
+
+  useLayoutEffect(() => {
+    if (maximized) return;
+    const surface = surfaceRef.current;
+    if (surface && !surface.contains(document.activeElement)) {
+      surface.focus({ preventScroll: true });
+    }
+  }, [maximized]);
+
+  useLayoutEffect(() => {
+    const surface = surfaceRef.current;
+    return () => {
+      if (maximizedRef.current) return;
+      const opener = openerRef.current;
+      if (
+        opener?.isConnected &&
+        surface?.contains(document.activeElement)
+      ) {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  }, []);
+
   useLayoutEffect(() => {
     if (
       !historyVisible &&
@@ -692,6 +725,7 @@ export function DiagnoseSurface({
   return (
     <div
       ref={surfaceRef}
+      tabIndex={-1}
       role="dialog"
       aria-label="AI investigations"
       onKeyDownCapture={(event) => {
@@ -718,7 +752,7 @@ export function DiagnoseSurface({
         event.stopPropagation();
         d.close();
       }}
-      className={DIAGNOSE_SURFACE_FRAME_CLASS}
+      className={`${DIAGNOSE_SURFACE_FRAME_CLASS} focus:outline-none`}
       style={{
         ...positionStyle,
         animation: "slide-in-from-right 0.22s cubic-bezier(0.32,0.72,0,1)",

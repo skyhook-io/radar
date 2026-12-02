@@ -785,6 +785,14 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       ? null
       : selectedResource
 
+  // Clear orphaned peek state after hiding it at render time, so browser
+  // Forward back to the old owner URL doesn't revive a dismissed peek drawer.
+  useEffect(() => {
+    if (!peekRouteOrphaned) return
+    peekOwnerKeyRef.current = null
+    setSelectedResource(null)
+  }, [peekRouteOrphaned])
+
   useEffect(() => {
     if (mainView !== 'resources') {
       prevResourcesKindKeyRef.current = null

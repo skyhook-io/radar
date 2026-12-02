@@ -148,3 +148,30 @@ it.each([
   expect(params.get('app')).toBe('web')
   expect(params.has('workload')).toBe(false)
 })
+
+it('does not revive a dismissed Applications peek on Back then Forward under a basename', async () => {
+  const basename = '/c/abc'
+  window.history.replaceState(null, '', `${basename}/applications`)
+  window.history.pushState(null, '', `${basename}/applications?app=web`)
+  act(() => root.render(<RadarApp basename={basename} />))
+
+  const openButton = await waitFor(
+    () => container.querySelector<HTMLButtonElement>('[data-testid="app-resource"]'),
+    'the applications view',
+  )
+  act(() => openButton.click())
+  await waitFor(() => container.querySelector('[data-testid="peek-drawer"]'), 'the peek drawer')
+
+  // Browser Back off the app detail drops ?app and orphans the peek.
+  window.history.replaceState(null, '', `${basename}/applications`)
+  act(() => { window.dispatchEvent(new PopStateEvent('popstate')) })
+  await settle()
+  await settle()
+
+  // Browser Forward back to ?app=web must not bring the old peek drawer back.
+  window.history.replaceState(null, '', `${basename}/applications?app=web`)
+  act(() => { window.dispatchEvent(new PopStateEvent('popstate')) })
+  await settle()
+  await settle()
+  expect(container.querySelector('[data-testid="peek-drawer"]')).toBeNull()
+})

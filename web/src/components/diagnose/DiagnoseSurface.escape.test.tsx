@@ -130,6 +130,36 @@ afterEach(async () => {
 });
 
 describe("Escape in the docked investigation panel", () => {
+  it("moves focus into the docked panel on launch, closes on immediate Escape, and restores opener focus", async () => {
+    api.runs = [
+      {
+        id: "run-cart",
+        kind: "Deployment",
+        group: "apps",
+        namespace: "shop",
+        name: "cart",
+        context: "cluster-a",
+        status: "running",
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T00:00:00Z",
+      },
+    ];
+    const launcher = document.createElement("button");
+    launcher.textContent = "Investigate";
+    document.body.appendChild(launcher);
+    launcher.focus();
+    expect(document.activeElement).toBe(launcher);
+
+    await openPanel(() => probe.d.openRun("run-cart"));
+    expect(surface()!.contains(document.activeElement)).toBe(true);
+
+    const event = pressEscape(document.activeElement!);
+    expect(event.defaultPrevented).toBe(true);
+    expect(probe.layout.open).toBe(false);
+    expect(surface()).toBeNull();
+    expect(document.activeElement).toBe(launcher);
+  });
+
   it("closes the panel when focus is inside it", async () => {
     await openPanel(() => probe.d.openHome());
     const close = button("Close");
