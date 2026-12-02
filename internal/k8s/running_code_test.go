@@ -2543,3 +2543,127 @@ func TestRunningCodeTracker_RescansCachedPodsAfterReplicaSetSyncBeyondPendingCap
 		t.Fatalf("expected api2 A->B after baseline rescan, got name=%s old=%+v new=%+v", events[0].Name, oldSides, newSide)
 	}
 }
+
+func TestRunningCodeTracker_NoRollbackWhileWorkloadDeleting(t *testing.T) {
+	prevResolver := SetRunningCodeResolver(nil)
+	t.Cleanup(func() { SetRunningCodeResolver(prevResolver) })
+
+	controller := true
+	rs1 := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default", Name: "api-rs1", UID: "rs-1",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1", Kind: "Deployment", Name: "api", UID: "dep-api", Controller: &controller,
+			}},
+		},
+	}
+	rs2 := rs1.DeepCopy()
+	rs2.Name, rs2.UID = "api-rs2", "rs-2"
+
+	tracker, binding, synced, clock := newTestRunningCodeHarness(t, rs1, rs2)
+	digestA := testDigest("a")
+	digestB := testDigest("b")
+
+	podA := testDeploymentPod("default", "api-a", "pod-a", "api-rs1", "rs-1", "api", "ghcr.io/acme/api:v1", "docker-pullable://"+digestA, true)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-a"}, podA, nil)
+	synced.Store(true)
+
+	clock.Advance(time.Minute)
+	podB := testDeploymentPod("default", "api-b", "pod-b", "api-rs2", "rs-2", "api", "ghcr.io/acme/api:v2", "docker-pullable://"+digestB, true)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-b"}, podB, nil)
+	waitRunningCodeEvents(t, binding, 1)
+
+	// Workload is being deleted while both Pods are still active.
+	tracker.observeChange(nil, ResourceChange{Kind: "Deployment", Namespace: "default", Name: "api", UID: "dep-api", Operation: k8score.OpDelete}, nil, nil)
+
+	// New Pod exits first while old Pod lingers past rollbackGrace.
+	clock.Advance(10 * time.Second)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpDelete, UID: "pod-b"}, podB, nil)
+
+	clock.Advance(defaultRollbackGrace + 10*time.Second)
+	tracker.flushPendingRollbacks()
+	time.Sleep(30 * time.Millisecond)
+
+	events := runningCodeRows(t, binding)
+	if len(events) != 1 {
+		t.Fatalf("expected no rolled_back event while workload is deleting, got %d events: %+v", len(events), events)
+	}
+}
+
+func TestRunningCodeTracker_NoRollbackOnMixedArchScaleDown(t *testing.T) {
+	prevResolver := SetRunningCodeResolver(nil)
+	t.Cleanup(func() { SetRunningCodeResolver(prevResolver) })
+
+	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 1000}); err != nil {
+		t.Fatalf("InitStore: %v", err)
+	}
+	t.Cleanup(timeline.ResetStore)
+	binding := timeline.CaptureStore()
+
+	controller := true
+	rs := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default", Name: "api-rs1", UID: "rs-1",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1", Kind: "Deployment", Name: "api", UID: "dep-api", Controller: &controller,
+			}},
+		},
+	}
+	nodeAmd := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "node-amd64"},
+		Status:     corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{OperatingSystem: "linux", Architecture: "amd64"}},
+	}
+	nodeArm := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "node-arm64"},
+		Status:     corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{OperatingSystem: "linux", Architecture: "arm64"}},
+	}
+	core, err := k8score.NewResourceCache(k8score.CacheConfig{
+		Client: fake.NewClientset(rs, nodeAmd, nodeArm),
+		ResourceScopes: map[string]k8score.ResourceScope{
+			"deployments": {Enabled: true},
+			"replicasets": {Enabled: true},
+			"pods":        {Enabled: true},
+			"nodes":       {Enabled: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewResourceCache: %v", err)
+	}
+	t.Cleanup(core.Stop)
+
+	clock := newTestClock(time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC))
+	var synced atomic.Bool
+	tracker := newRunningCodeTrackerWithOptions(&ResourceCache{ResourceCache: core}, synced.Load, binding, "test-ctx", runningCodeTrackerOptions{
+		now:                   clock.Now,
+		rollbackCheckInterval: 5 * time.Millisecond,
+	})
+	t.Cleanup(tracker.stop)
+
+	digestAmd := testDigest("a")
+	digestArm := testDigest("b")
+	podAmd := testDeploymentPod("default", "api-amd", "pod-amd", "api-rs1", "rs-1", "api", "ghcr.io/acme/api:v2", "docker-pullable://"+digestAmd, true)
+	podAmd.Spec.NodeName = "node-amd64"
+	podArm := testDeploymentPod("default", "api-arm", "pod-arm", "api-rs1", "rs-1", "api", "ghcr.io/acme/api:v2", "docker-pullable://"+digestArm, true)
+	podArm.Spec.NodeName = "node-arm64"
+
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-amd"}, podAmd, nil)
+	synced.Store(true)
+
+	// Arm64 Pod starts running child digest of the same multi-arch image.
+	clock.Advance(time.Minute)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-arm"}, podArm, nil)
+	waitRunningCodeEvents(t, binding, 1)
+
+	// Scale down arm64 node; only amd64 child digest remains. Must not emit rolled_back.
+	clock.Advance(10 * time.Second)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpDelete, UID: "pod-arm"}, podArm, nil)
+
+	clock.Advance(defaultRollbackGrace + 10*time.Second)
+	tracker.flushPendingRollbacks()
+	time.Sleep(30 * time.Millisecond)
+
+	events := runningCodeRows(t, binding)
+	if len(events) != 1 {
+		t.Fatalf("expected no rolled_back event on mixed-arch scale-down, got %d events: %+v", len(events), events)
+	}
+}

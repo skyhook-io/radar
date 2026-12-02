@@ -413,7 +413,7 @@ func (t *runningCodeTracker) observeChange(_ kubernetes.Interface, change Resour
 		}
 		t.observeReplicaSet(change.Operation, obj)
 	case "Deployment", "StatefulSet", "DaemonSet":
-		if change.Operation == k8score.OpDelete && change.UID != "" {
+		if change.UID != "" && (change.Operation == k8score.OpDelete || objectHasDeletionTimestamp(obj)) {
 			t.observeRootDelete(change.UID)
 		}
 		if change.Kind == "Deployment" && change.Operation == k8score.OpAdd {
@@ -571,12 +571,71 @@ func (t *runningCodeTracker) observeRootDelete(uid string) {
 	t.mu.Lock()
 	if root, ok := t.roots[uid]; ok {
 		root.deleted = true
+		t.clearPendingRollbacksForRootLocked(uid)
 		if root.activePods == 0 {
-			t.clearPendingRollbacksForRootLocked(uid)
 			delete(t.roots, uid)
 		}
 	}
 	t.mu.Unlock()
+}
+
+func objectHasDeletionTimestamp(obj any) bool {
+	if obj == nil {
+		return false
+	}
+	if tombstone, ok := obj.(toolscache.DeletedFinalStateUnknown); ok {
+		obj = tombstone.Obj
+	}
+	m, ok := obj.(metav1.Object)
+	return ok && m.GetDeletionTimestamp() != nil
+}
+
+func (t *runningCodeTracker) rootIsDeletingLocked(root *runningRootState) bool {
+	if root == nil {
+		return true
+	}
+	if root.deleted {
+		return true
+	}
+	if objectHasDeletionTimestamp(cachedRootObject(t.cache, root.root)) {
+		root.deleted = true
+		return true
+	}
+	return false
+}
+
+func sameMultiArchImagePlatformSibling(core *k8score.ResourceCache, cs *runningContainerState, from, to string) bool {
+	if cs == nil || from == "" || to == "" || from == to {
+		return false
+	}
+	imgFrom, imgTo := cs.images[from], cs.images[to]
+	if imgFrom == "" || imgFrom != imgTo {
+		return false
+	}
+	// Two child digests under the same digest-pinned index ref are platforms of
+	// one immutable image, never a rollback.
+	if strings.Contains(imgFrom, "@sha256:") {
+		return true
+	}
+	osA, archA, okA := snapshotNodePlatform(core, cs.snapshots[from])
+	osB, archB, okB := snapshotNodePlatform(core, cs.snapshots[to])
+	return okA && okB && (osA != osB || archA != archB)
+}
+
+func snapshotNodePlatform(core *k8score.ResourceCache, pod *corev1.Pod) (osName, arch string, ok bool) {
+	if core == nil || core.Nodes() == nil || pod == nil || pod.Spec.NodeName == "" {
+		return "", "", false
+	}
+	node, err := core.Nodes().Get(pod.Spec.NodeName)
+	if err != nil || node == nil {
+		return "", "", false
+	}
+	osName = node.Status.NodeInfo.OperatingSystem
+	arch = node.Status.NodeInfo.Architecture
+	if osName == "" || arch == "" {
+		return "", "", false
+	}
+	return osName, arch, true
 }
 
 func (t *runningCodeTracker) stashPendingPod(podUID types.UID, rsName string, rsUID types.UID, namespace string, entries map[string]runningContainerEntry, fromInitialSync bool) {
@@ -848,26 +907,32 @@ func (t *runningCodeTracker) applyPodEntriesLocked(podUID types.UID, rootRef Run
 		rbKey := pendingRollbackKey{rootUID: root.root.UID, container: containerName}
 		pendingRB := t.pendingRollbacks[rbKey]
 		reappearedAnnounced := false
+		deleting := t.rootIsDeletingLocked(root)
 		if pendingRB != nil {
-			matured := !baseline && cs.lastAnnounced == pendingRB.from && now.Sub(pendingRB.since) >= t.rollbackGrace
-			if newDigest != "" && newDigest == pendingRB.from {
+			if deleting || sameMultiArchImagePlatformSibling(t.coreCache.Load(), cs, pendingRB.from, pendingRB.to) {
 				delete(t.pendingRollbacks, rbKey)
-				if matured {
-					rollbackAt := pendingRB.since
-					jobs = append(jobs, t.buildJobLocked(root.root, containerName, []string{pendingRB.from}, pendingRB.to, RunningCodeTransitionRolledBack, cs, rollbackAt))
-					cs.lastAnnounced = pendingRB.to
-				} else {
-					reappearedAnnounced = true
-				}
 				pendingRB = nil
-			} else if len(cs.current) != 1 || cs.current[pendingRB.to] == 0 {
-				delete(t.pendingRollbacks, rbKey)
-				if matured {
-					rollbackAt := pendingRB.since
-					jobs = append(jobs, t.buildJobLocked(root.root, containerName, []string{pendingRB.from}, pendingRB.to, RunningCodeTransitionRolledBack, cs, rollbackAt))
-					cs.lastAnnounced = pendingRB.to
+			} else {
+				matured := !baseline && cs.lastAnnounced == pendingRB.from && now.Sub(pendingRB.since) >= t.rollbackGrace
+				if newDigest != "" && newDigest == pendingRB.from {
+					delete(t.pendingRollbacks, rbKey)
+					if matured {
+						rollbackAt := pendingRB.since
+						jobs = append(jobs, t.buildJobLocked(root.root, containerName, []string{pendingRB.from}, pendingRB.to, RunningCodeTransitionRolledBack, cs, rollbackAt))
+						cs.lastAnnounced = pendingRB.to
+					} else {
+						reappearedAnnounced = true
+					}
+					pendingRB = nil
+				} else if len(cs.current) != 1 || cs.current[pendingRB.to] == 0 {
+					delete(t.pendingRollbacks, rbKey)
+					if matured {
+						rollbackAt := pendingRB.since
+						jobs = append(jobs, t.buildJobLocked(root.root, containerName, []string{pendingRB.from}, pendingRB.to, RunningCodeTransitionRolledBack, cs, rollbackAt))
+						cs.lastAnnounced = pendingRB.to
+					}
+					pendingRB = nil
 				}
-				pendingRB = nil
 			}
 		}
 
@@ -878,12 +943,12 @@ func (t *runningCodeTracker) applyPodEntriesLocked(podUID types.UID, rootRef Run
 					jobs = append(jobs, t.buildJobLocked(root.root, containerName, previous, newDigest, RunningCodeTransitionStarted, cs, now))
 					cs.lastAnnounced = newDigest
 				}
-			} else if len(cs.current) == 1 && cs.lastAnnounced != "" && cs.current[cs.lastAnnounced] == 0 {
+			} else if !deleting && len(cs.current) == 1 && cs.lastAnnounced != "" && cs.current[cs.lastAnnounced] == 0 {
 				var sole string
 				for d := range cs.current {
 					sole = d
 				}
-				if sole != cs.lastAnnounced {
+				if sole != cs.lastAnnounced && !sameMultiArchImagePlatformSibling(t.coreCache.Load(), cs, cs.lastAnnounced, sole) {
 					if pendingRB == nil || pendingRB.from != cs.lastAnnounced || pendingRB.to != sole {
 						t.pendingRollbacks[rbKey] = &pendingRollback{
 							root:      root.root,
@@ -1428,12 +1493,12 @@ func (t *runningCodeTracker) flushPendingRollbacks() {
 	var jobs []RunningCodeJob
 	for key, pr := range t.pendingRollbacks {
 		root := t.roots[key.rootUID]
-		if root == nil {
+		if t.rootIsDeletingLocked(root) {
 			delete(t.pendingRollbacks, key)
 			continue
 		}
 		cs := root.containers[key.container]
-		if cs == nil || len(cs.current) != 1 || cs.current[pr.to] == 0 || cs.current[pr.from] > 0 || cs.lastAnnounced != pr.from {
+		if cs == nil || len(cs.current) != 1 || cs.current[pr.to] == 0 || cs.current[pr.from] > 0 || cs.lastAnnounced != pr.from || sameMultiArchImagePlatformSibling(t.coreCache.Load(), cs, pr.from, pr.to) {
 			delete(t.pendingRollbacks, key)
 			continue
 		}
