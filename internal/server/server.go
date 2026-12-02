@@ -4481,35 +4481,83 @@ func (s *Server) filterEventsByRBAC(r *http.Request, events []timeline.TimelineE
 // commits Radar read with its own or the Pods' registry credentials), the
 // same facts /source gates on get pods; reading the workload isn't enough.
 // Rebuilt rows also derive images and times from ReplicaSets, so they require
-// get apps/replicasets as well. One check per namespace per call. Auth off →
-// unchanged.
+// get apps/replicasets as well. Checks cluster-wide (namespace "") first so
+// cluster readers short-circuit without per-namespace SARs, and fans out
+// remaining per-namespace checks with bounded concurrency. Auth off → unchanged.
 func (s *Server) dropUnreadableRunningCode(ctx context.Context, events []timeline.TimelineEvent) []timeline.TimelineEvent {
 	user := auth.UserFromContext(ctx)
 	if user == nil {
 		return events
 	}
-	canGetPods := map[string]bool{}
-	canGetReplicaSets := map[string]bool{}
+	hasRunningCode := false
+	podNamespaces := make(map[string]struct{})
+	rsNamespaces := make(map[string]struct{})
+	for _, e := range events {
+		if e.Reason != timeline.ReasonRunningCodeChanged {
+			continue
+		}
+		hasRunningCode = true
+		if e.Namespace == "" {
+			continue
+		}
+		podNamespaces[e.Namespace] = struct{}{}
+		if k8s.RunningCodeReconstructed(e) {
+			rsNamespaces[e.Namespace] = struct{}{}
+		}
+	}
+	if !hasRunningCode {
+		return events
+	}
+
+	checkNamespaces := func(group, resource string, namespaces map[string]struct{}) (clusterWide bool, perNS map[string]bool) {
+		if len(namespaces) == 0 {
+			return false, nil
+		}
+		if s.canReadUser(ctx, user, group, resource, "", "get") {
+			return true, nil
+		}
+		perNS = make(map[string]bool, len(namespaces))
+		var mu sync.Mutex
+		const maxConcurrent = 16
+		sem := make(chan struct{}, maxConcurrent)
+		var wg sync.WaitGroup
+		for ns := range namespaces {
+			wg.Add(1)
+			go func(ns string) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				ok := s.canReadUser(ctx, user, group, resource, ns, "get")
+				mu.Lock()
+				perNS[ns] = ok
+				mu.Unlock()
+			}(ns)
+		}
+		wg.Wait()
+		return false, perNS
+	}
+
+	clusterPods, canGetPods := checkNamespaces("", "pods", podNamespaces)
+	if !clusterPods && len(rsNamespaces) > 0 {
+		for ns := range rsNamespaces {
+			if !canGetPods[ns] {
+				delete(rsNamespaces, ns)
+			}
+		}
+	}
+	clusterRS, canGetReplicaSets := checkNamespaces("apps", "replicasets", rsNamespaces)
+
 	out := events[:0]
 	for _, e := range events {
 		if e.Reason == timeline.ReasonRunningCodeChanged {
-			allowed, checked := canGetPods[e.Namespace]
-			if !checked {
-				allowed = e.Namespace != "" && s.canReadUser(ctx, user, "", "pods", e.Namespace, "get")
-				canGetPods[e.Namespace] = allowed
-			}
-			if !allowed {
+			if e.Namespace == "" {
 				continue
 			}
-			if k8s.RunningCodeReconstructed(e) {
-				rsAllowed, rsChecked := canGetReplicaSets[e.Namespace]
-				if !rsChecked {
-					rsAllowed = e.Namespace != "" && s.canReadUser(ctx, user, "apps", "replicasets", e.Namespace, "get")
-					canGetReplicaSets[e.Namespace] = rsAllowed
-				}
-				if !rsAllowed {
-					continue
-				}
+			if !clusterPods && !canGetPods[e.Namespace] {
+				continue
+			}
+			if k8s.RunningCodeReconstructed(e) && !clusterRS && !canGetReplicaSets[e.Namespace] {
+				continue
 			}
 		}
 		out = append(out, e)

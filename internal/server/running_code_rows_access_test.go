@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	authv1 "k8s.io/api/authorization/v1"
+
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -265,4 +267,87 @@ func TestRebuiltRunningCodeRowsRequireGetReplicaSets(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDropUnreadableRunningCode_ClusterWideShortCircuitAndNamespaced(t *testing.T) {
+	now := time.Now().Add(-time.Minute)
+	makeLive := func(id, ns string) timeline.TimelineEvent {
+		e := codeChangeRow(id, "dep-"+ns, "app", now, k8s.RunningCodeNewSide{
+			RunningCodeSide: k8s.RunningCodeSide{Digest: "ghcr.io/acme/api@sha256:" + strings.Repeat("b", 64)},
+		})
+		e.Namespace = ns
+		return e
+	}
+	makeRebuilt := func(id, ns string) timeline.TimelineEvent {
+		e := codeChangeRow(id, "dep-"+ns, "app", now.Add(-time.Second), k8s.RunningCodeNewSide{
+			RunningCodeSide: k8s.RunningCodeSide{Image: "ghcr.io/acme/api:v2"},
+			Reconstructed:   true,
+		})
+		e.Namespace = ns
+		e.Source = timeline.SourceHistorical
+		return e
+	}
+
+	events := []timeline.TimelineEvent{
+		makeLive("live-a", "ns-a"),
+		makeRebuilt("rebuilt-a", "ns-a"),
+		makeLive("live-b", "ns-b"),
+		makeRebuilt("rebuilt-b", "ns-b"),
+		makeLive("live-c", "ns-c"),
+		makeRebuilt("rebuilt-c", "ns-c"),
+		makeLive("empty-ns", ""),
+	}
+
+	t.Run("cluster-wide reader triggers no per-namespace SARs", func(t *testing.T) {
+		s, user, reviews := accessReviewServer(t, func(attr authv1.ResourceAttributes) bool {
+			return attr.Verb == "get" &&
+				((attr.Group == "" && attr.Resource == "pods") || (attr.Group == "apps" && attr.Resource == "replicasets"))
+		})
+		ctx := auth.ContextWithUser(context.Background(), user)
+		in := append([]timeline.TimelineEvent(nil), events...)
+		got := s.dropUnreadableRunningCode(ctx, in)
+		if len(got) != 6 {
+			t.Fatalf("got %d events, want 6 (all non-empty namespaces kept, empty namespace dropped)", len(got))
+		}
+		for _, attr := range *reviews {
+			if attr.Namespace != "" {
+				t.Fatalf("unexpected per-namespace SAR for cluster-wide reader: %+v", attr)
+			}
+		}
+		if len(*reviews) != 2 {
+			t.Fatalf("SAR count = %d, want 2 cluster-wide checks (pods + replicasets); got %+v", len(*reviews), *reviews)
+		}
+	})
+
+	t.Run("namespaced reader checks per namespace after cluster-wide denial", func(t *testing.T) {
+		s, user, reviews := accessReviewServer(t, func(attr authv1.ResourceAttributes) bool {
+			if attr.Verb != "get" {
+				return false
+			}
+			switch {
+			case attr.Group == "" && attr.Resource == "pods":
+				return attr.Namespace == "ns-a" || attr.Namespace == "ns-b"
+			case attr.Group == "apps" && attr.Resource == "replicasets":
+				return attr.Namespace == "ns-a"
+			default:
+				return false
+			}
+		})
+		ctx := auth.ContextWithUser(context.Background(), user)
+		in := append([]timeline.TimelineEvent(nil), events...)
+		got := s.dropUnreadableRunningCode(ctx, in)
+		gotIDs := make([]string, len(got))
+		for i, e := range got {
+			gotIDs[i] = e.ID
+		}
+		want := "live-a,rebuilt-a,live-b"
+		if strings.Join(gotIDs, ",") != want {
+			t.Fatalf("kept IDs = %v, want [%s]", gotIDs, want)
+		}
+		for _, attr := range *reviews {
+			if attr.Group == "apps" && attr.Resource == "replicasets" && attr.Namespace == "ns-c" {
+				t.Fatalf("unexpected replicasets SAR for pod-denied namespace ns-c: %+v", attr)
+			}
+		}
+	})
 }
