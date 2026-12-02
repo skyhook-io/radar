@@ -53,18 +53,24 @@ const (
 	ReasonImpersonationUnavailable AccessReason = "impersonation_unavailable"
 )
 
-// ImpersonationErrorCode recognizes the refusals Radar itself writes for
-// constrained impersonation. Handlers flatten Kubernetes errors into their
-// own messages, so the code travels in Radar's own text, as the user-token
-// refusal does. It never reads the API server's text.
-func ImpersonationErrorCode(msg string) (code string, status int, ok bool) {
-	switch {
-	case strings.Contains(msg, MastersRefusalMessage), strings.Contains(msg, ServiceAccountRefusalMessage):
-		return ErrorCodeIdentityUnsupported, http.StatusForbidden, true
-	case strings.Contains(msg, ImpersonationUnavailableMessage):
-		return ErrorCodeImpersonationUnavailable, http.StatusServiceUnavailable, true
-	case strings.Contains(msg, RadarCeilingMessage):
-		return ErrorCodeRadarCeiling, http.StatusForbidden, true
+// RadarRefusal recognizes a refusal Radar's constrained transport made, by
+// the Status reason it sets, never by message text: the API server echoes
+// user input (label values, names) into its own messages. Outside
+// constrained mode there is no such transport, so nothing is recognized.
+func RadarRefusal(err error) (code string, status int, ok bool) {
+	var apiStatus apierrors.APIStatus
+	if err == nil || !pkgauth.ConstrainedImpersonation() || !errors.As(err, &apiStatus) {
+		return "", 0, false
+	}
+	return refusalCode(string(apiStatus.Status().Reason))
+}
+
+func refusalCode(reason string) (string, int, bool) {
+	switch reason {
+	case ErrorCodeRadarCeiling, ErrorCodeIdentityUnsupported:
+		return reason, http.StatusForbidden, true
+	case ErrorCodeImpersonationUnavailable:
+		return reason, http.StatusServiceUnavailable, true
 	}
 	return "", 0, false
 }
@@ -74,7 +80,13 @@ func AccessReasonForError(err error) AccessReason {
 	if err == nil {
 		return ""
 	}
-	code, _, _ := ImpersonationErrorCode(err.Error())
+	code, _, _ := RadarRefusal(err)
+	return AccessReasonForCode(code)
+}
+
+// AccessReasonForCode maps a refusal's error code to its access reason:
+// check_failed for anything that isn't one.
+func AccessReasonForCode(code string) AccessReason {
 	switch code {
 	case ErrorCodeIdentityUnsupported:
 		return ReasonIdentityUnsupported
@@ -239,9 +251,11 @@ func newConstrainedTransport(next http.RoundTripper, base *rest.Config, user *pk
 
 func (t *constrainedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if t.refusal != "" {
+		recordRefusal(req.Context(), ErrorCodeIdentityUnsupported, t.refusal)
 		return deny(req, t.refusal, metav1.StatusReason(ErrorCodeIdentityUnsupported))
 	}
 	if impersonationUnavailable(t.base) {
+		recordRefusal(req.Context(), ErrorCodeImpersonationUnavailable, ImpersonationUnavailableMessage)
 		return denyStatus(req, http.StatusServiceUnavailable, ImpersonationUnavailableMessage, metav1.StatusReason(ErrorCodeImpersonationUnavailable))
 	}
 	review := req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews")
@@ -281,10 +295,12 @@ func (t *constrainedTransport) explainForbidden(req *http.Request, resp *http.Re
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	_ = resp.Body.Close()
+	message := RadarCeilingMessage + ": Radar isn't allowed to " + what + "."
+	recordRefusal(req.Context(), ErrorCodeRadarCeiling, message)
 	return forbiddenResponse(req, metav1.Status{
 		TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"},
 		Status:   metav1.StatusFailure,
-		Message:  RadarCeilingMessage + ": Radar isn't allowed to " + what + ".",
+		Message:  message,
 		Reason:   metav1.StatusReason(ErrorCodeRadarCeiling),
 		Code:     http.StatusForbidden,
 	})

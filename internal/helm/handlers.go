@@ -1567,7 +1567,7 @@ func writeErrorPayload(w http.ResponseWriter, status int, payload map[string]str
 		writeUserTokenRequired(w, message)
 		return
 	}
-	if code, codeStatus, ok := k8s.ImpersonationErrorCode(message); ok {
+	if code, codeStatus, ok := k8s.ImpersonationRefusal(w, message); ok {
 		status = codeStatus
 		if payload["error_code"] == "" {
 			payload["error_code"] = code

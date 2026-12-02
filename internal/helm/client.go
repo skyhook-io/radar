@@ -246,16 +246,24 @@ func (c *Client) getActionConfig(namespace string) (*action.Configuration, error
 // getActionConfigForUser creates an action configuration with K8s impersonation set.
 // Used for write operations when auth is enabled.
 func (c *Client) getActionConfigForUser(namespace string, user *pkgauth.User) (*action.Configuration, error) {
+	return c.actionConfigForRequest(context.Background(), namespace, user)
+}
+
+// actionConfigForRequest is getActionConfigForUser for a request that
+// records Radar's impersonation refusals in ctx.
+func (c *Client) actionConfigForRequest(ctx context.Context, namespace string, user *pkgauth.User) (*action.Configuration, error) {
 	cfg := c.config()
 	if cfg == nil {
 		return nil, fmt.Errorf("helm: no resolved rest.Config available")
 	}
-	return initActionConfig(newRESTConfigGetter(cfg, namespace, user), namespace, user)
+	getter := newRESTConfigGetter(cfg, namespace, user)
+	getter.bindRefusals = func(cfg *rest.Config) *rest.Config { return k8s.BindImpersonationRefusals(ctx, cfg) }
+	return initActionConfig(getter, namespace, user)
 }
 
 func (c *Client) actionConfigForWrite(ctx context.Context, namespace string) (*action.Configuration, error) {
 	c, _ = c.capture(ctx)
-	return c.getActionConfigForUser(namespace, pkgauth.UserFromContext(ctx))
+	return c.actionConfigForRequest(ctx, namespace, pkgauth.UserFromContext(ctx))
 }
 
 func initActionConfig(getter genericclioptions.RESTClientGetter, namespace string, user *pkgauth.User) (*action.Configuration, error) {
@@ -290,7 +298,7 @@ func (c *Client) ListReleasesAsUser(ctx context.Context, namespace string, user 
 	if user == nil {
 		return c.ListReleases(ctx, namespace, access)
 	}
-	actionConfig, err := c.getActionConfigForUser(namespace, user)
+	actionConfig, err := c.actionConfigForRequest(ctx, namespace, user)
 	if err != nil {
 		return nil, err
 	}
@@ -527,7 +535,7 @@ func (c *Client) listManifestResourcesAsUser(ctx context.Context, namespace stri
 	if user == nil {
 		actionConfig, err = c.getActionConfig(namespace)
 	} else {
-		actionConfig, err = c.getActionConfigForUser(namespace, user)
+		actionConfig, err = c.actionConfigForRequest(ctx, namespace, user)
 	}
 	if err != nil {
 		return nil, 0, err
@@ -613,7 +621,7 @@ func (c *Client) GetReleaseAsUser(ctx context.Context, namespace, name string, u
 	if user == nil {
 		return c.GetRelease(ctx, namespace, name, access)
 	}
-	actionConfig, err := c.getActionConfigForUser(namespace, user)
+	actionConfig, err := c.actionConfigForRequest(ctx, namespace, user)
 	if err != nil {
 		return nil, err
 	}
@@ -2593,8 +2601,8 @@ func (c *Client) rollbackWith(actionConfig *action.Configuration, name string, r
 }
 
 // UninstallAsUser removes a release with K8s impersonation.
-func (c *Client) UninstallAsUser(namespace, name string, user *pkgauth.User) error {
-	actionConfig, err := c.getActionConfigForUser(namespace, user)
+func (c *Client) UninstallAsUser(ctx context.Context, namespace, name string, user *pkgauth.User) error {
+	actionConfig, err := c.actionConfigForRequest(ctx, namespace, user)
 	if err != nil {
 		return err
 	}

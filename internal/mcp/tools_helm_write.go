@@ -338,13 +338,13 @@ func manageHelm(ctx context.Context, _ *mcp.CallToolRequest, in manageHelmInput)
 	var rollback *helm.MCPRollbackResult
 	switch helmActionIDs[in.Action] {
 	case resourceactions.ActionHelmInstall:
-		_, err = client.InstallFreshAsUser(&helm.InstallRequest{ReleaseName: in.Name, Namespace: in.Namespace, ChartName: in.Chart, Repository: in.Repository, Version: in.Version, Values: in.Values}, user)
+		_, err = client.InstallFreshAsUser(ctx, &helm.InstallRequest{ReleaseName: in.Name, Namespace: in.Namespace, ChartName: in.Chart, Repository: in.Repository, Version: in.Version, Values: in.Values}, user)
 	case resourceactions.ActionHelmUpgrade:
-		upgrade, err = client.UpgradeForMCPAsUser(helm.MCPUpgradeRequest{Namespace: in.Namespace, Name: in.Name, Version: in.Version, Repository: in.Repository, Values: in.Values, ReplaceValues: in.ReplaceValues, DryRun: in.DryRun, ExpectedRevision: in.ExpectedRevision}, user)
+		upgrade, err = client.UpgradeForMCPAsUser(ctx, helm.MCPUpgradeRequest{Namespace: in.Namespace, Name: in.Name, Version: in.Version, Repository: in.Repository, Values: in.Values, ReplaceValues: in.ReplaceValues, DryRun: in.DryRun, ExpectedRevision: in.ExpectedRevision}, user)
 	case resourceactions.ActionHelmRollback:
-		rollback, err = client.RollbackForMCPAsUser(helm.MCPRollbackRequest{Namespace: in.Namespace, Name: in.Name, Revision: in.Revision, ExpectedRevision: in.ExpectedRevision, DryRun: in.DryRun}, user)
+		rollback, err = client.RollbackForMCPAsUser(ctx, helm.MCPRollbackRequest{Namespace: in.Namespace, Name: in.Name, Revision: in.Revision, ExpectedRevision: in.ExpectedRevision, DryRun: in.DryRun}, user)
 	case resourceactions.ActionHelmUninstall:
-		err = client.UninstallAsUser(in.Namespace, in.Name, user)
+		err = client.UninstallAsUser(ctx, in.Namespace, in.Name, user)
 	}
 	if err != nil {
 		var preflight *helm.OperationPreflightError

@@ -590,6 +590,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 		r.Use(s.requireSameOrigin)
 		r.Use(s.refreshIntegrationProfiles)
 		r.Use(bindRequestConnection)
+		r.Use(k8s.RecordImpersonationRefusals)
 		// Streaming endpoints (SSE/WebSocket) - no timeout
 		r.Get("/events/stream", s.handleSSE)
 		r.Get("/pods/{namespace}/{name}/logs/stream", s.handlePodLogsStream)
@@ -5320,7 +5321,7 @@ func (s *Server) writeErrorFields(w http.ResponseWriter, status int, message str
 		status = http.StatusForbidden
 		body["reason"] = pkgauth.UserTokenRequiredReason
 	}
-	if code, codeStatus, ok := k8s.ImpersonationErrorCode(message); ok {
+	if code, codeStatus, ok := k8s.ImpersonationRefusal(w, message); ok {
 		status = codeStatus
 		body["error_code"] = code
 	}
@@ -5332,7 +5333,7 @@ func (s *Server) writeErrorFields(w http.ResponseWriter, status int, message str
 }
 
 func (s *Server) writeApplyResourceError(w http.ResponseWriter, status int, message string, results []k8s.ApplyResourceResult, failedIndex, total int) {
-	code, codeStatus, ok := k8s.ImpersonationErrorCode(message)
+	code, codeStatus, ok := k8s.ImpersonationRefusal(w, message)
 	if ok {
 		status = codeStatus
 	}

@@ -149,7 +149,7 @@ func TestConstrainedTransportRefusesUnsupportedIdentities(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
-			if code, status, _ := ImpersonationErrorCode(err.Error()); code != ErrorCodeIdentityUnsupported || status != http.StatusForbidden {
+			if code, status, _ := RadarRefusal(err); code != ErrorCodeIdentityUnsupported || status != http.StatusForbidden {
 				t.Fatalf("code = %q/%d", code, status)
 			}
 			if AccessReasonForError(err) != ReasonIdentityUnsupported {
@@ -202,7 +202,7 @@ func TestConstrainedTransportExplainsRefusals(t *testing.T) {
 	if !apierrors.IsForbidden(err) || apierrors.ReasonForError(err) != metav1.StatusReason(ErrorCodeRadarCeiling) {
 		t.Fatalf("namespace delete err = %v", err)
 	}
-	if code, _, _ := ImpersonationErrorCode(err.Error()); code != ErrorCodeRadarCeiling {
+	if code, _, _ := RadarRefusal(err); code != ErrorCodeRadarCeiling {
 		t.Fatalf("namespace delete: code %q from %q", code, err.Error())
 	}
 	if !strings.Contains(err.Error(), `delete namespaces "shop"`) {
@@ -221,7 +221,7 @@ func TestConstrainedTransportExplainsRefusals(t *testing.T) {
 	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), `User "alice" cannot get`) {
 		t.Fatalf("user refusal rewritten: %v", err)
 	}
-	if _, _, ok := ImpersonationErrorCode(err.Error()); ok {
+	if _, _, ok := RadarRefusal(err); ok {
 		t.Fatalf("user refusal classified: %v", err)
 	}
 }
@@ -284,9 +284,13 @@ func TestImpersonationProbe(t *testing.T) {
 	if state.Available == nil || *state.Available || state.Message != ImpersonationUnavailableMessage {
 		t.Fatalf("unavailable state = %+v", state)
 	}
-	_, err := userClient(t, srv, alice).AppsV1().Deployments("shop").Get(context.Background(), "web", metav1.GetOptions{})
-	if code, status, _ := ImpersonationErrorCode(errString(err)); code != ErrorCodeImpersonationUnavailable || status != http.StatusServiceUnavailable {
+	refusals := WithImpersonationRefusals(context.Background())
+	_, err := userClient(t, srv, alice).AppsV1().Deployments("shop").Get(refusals, "web", metav1.GetOptions{})
+	if code, status, _ := RadarRefusal(err); code != ErrorCodeImpersonationUnavailable || status != http.StatusServiceUnavailable {
 		t.Fatalf("unavailable must fail fast, got %v", err)
+	}
+	if code, status, _ := ImpersonationRefusalInContext(refusals, err.Error()); code != ErrorCodeImpersonationUnavailable || status != http.StatusServiceUnavailable {
+		t.Fatalf("unavailable not recorded: %v", err)
 	}
 
 	// No answer at all keeps the last state.
@@ -295,13 +299,6 @@ func TestImpersonationProbe(t *testing.T) {
 	if s := impersonationProbeEntryFor(dead).state; s.Available != nil {
 		t.Fatalf("unanswered probe settled availability: %+v", s)
 	}
-}
-
-func errString(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
 }
 
 func TestServerSupportsConstrainedImpersonation(t *testing.T) {
