@@ -83,7 +83,7 @@ function DirectionRules({ direction, summary, staged }: { direction: Direction; 
           ))}
         </div>
       ))}
-      <DenyLine>{`Other ${flow} traffic is denied unless another policy allows it`}</DenyLine>
+      {!summary.allowsAll && <DenyLine>{`Other ${flow} traffic is denied unless another policy allows it`}</DenyLine>}
     </div>
   )
 }

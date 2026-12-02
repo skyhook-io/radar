@@ -24,12 +24,19 @@ describe('summarizeNetworkPolicy', () => {
 
   it('reads a direction with no rules as deny-all', () => {
     const s = summarizeNetworkPolicy({ podSelector: {} })
-    expect(s.ingress).toEqual({ restricted: true, denyAll: true, rules: [] })
+    expect(s.ingress).toEqual({ restricted: true, denyAll: true, allowsAll: false, rules: [] })
     expect(s.egress.restricted).toBe(false)
 
     const e = summarizeNetworkPolicy({ podSelector: {}, policyTypes: ['Egress'] })
     expect(e.egress.denyAll).toBe(true)
     expect(e.ingress.restricted).toBe(false)
+  })
+
+  it('reads a rule with no peers and no ports as allowing everything', () => {
+    expect(summarizeNetworkPolicy({ podSelector: {}, ingress: [{}] }).ingress.allowsAll).toBe(true)
+    expect(summarizeNetworkPolicy({ podSelector: {}, ingress: [{ from: [] }, { from: [{ podSelector: {} }] }] }).ingress.allowsAll).toBe(true)
+    expect(summarizeNetworkPolicy({ podSelector: {}, ingress: [{ ports: [{ port: 80 }] }] }).ingress.allowsAll).toBe(false)
+    expect(summarizeNetworkPolicy({ podSelector: {}, ingress: [{ from: [{ namespaceSelector: {} }] }] }).ingress.allowsAll).toBe(false)
   })
 
   it('reads an empty or missing peer list as any source / destination', () => {

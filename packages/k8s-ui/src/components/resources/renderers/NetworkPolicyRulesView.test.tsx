@@ -52,6 +52,12 @@ describe('NetworkPolicyRulesView', () => {
     expect(html).not.toContain('Rule 1')
   })
 
+  it('denies nothing else when one rule allows any source on any port', () => {
+    const html = rules({ podSelector: {}, ingress: [{}] })
+    expect(html).toContain('Any source')
+    expect(html).not.toContain('denied')
+  })
+
   it('renders egress-only policies on the outbound side', () => {
     const html = rules({
       podSelector: {},
