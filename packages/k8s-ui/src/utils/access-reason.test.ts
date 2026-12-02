@@ -4,6 +4,7 @@ import {
   capabilityReason,
   deniedAccessCopy,
   impersonationNotice,
+  offeredWorkloadWrites,
   IMPERSONATION_UNAVAILABLE_COPY,
   LEGACY_SUPPORTED_COPY,
   radarCapabilityCopy,
@@ -67,5 +68,17 @@ describe('impersonationNotice', () => {
   it('notes legacy mode on a cluster that supports constrained', () => {
     expect(impersonationNotice({ mode: 'legacy', clusterSupportsConstrained: true })).toEqual({ kind: 'legacy-supported', message: LEGACY_SUPPORTED_COPY })
     expect(impersonationNotice({ mode: 'legacy' })).toBeNull()
+  })
+})
+
+describe('offeredWorkloadWrites', () => {
+  const writes = { deployments: false, daemonSets: false, statefulSets: true, rollouts: false, createJobs: false }
+  it('offers writes the Radar ceiling refuses, so they show disabled with the reason', () => {
+    expect(offeredWorkloadWrites(writes, { reasons: { 'workloadWrites.deployments': 'radar_ceiling', 'workloadWrites.createJobs': 'identity_unsupported', 'workloadWrites.daemonSets': 'user_denied' } }))
+      .toEqual({ ...writes, deployments: true, createJobs: true })
+  })
+  it('leaves the answer as it is without reasons', () => {
+    expect(offeredWorkloadWrites(writes, {})).toBe(writes)
+    expect(offeredWorkloadWrites(undefined, { reasons: { 'workloadWrites.deployments': 'radar_ceiling' } })).toBeUndefined()
   })
 })

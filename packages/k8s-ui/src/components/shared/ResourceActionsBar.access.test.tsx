@@ -7,14 +7,14 @@ import type { AccessReason, DeleteAccess } from '../../types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-function mount(props: { kind?: string; namespace?: string; deleteAccess?: DeleteAccess; capabilityReasons?: Record<string, AccessReason> }) {
+function mount(props: { kind?: string; namespace?: string; deleteAccess?: DeleteAccess; capabilityReasons?: Record<string, AccessReason>; extra?: Record<string, unknown>; data?: unknown }) {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
   const kind = props.kind ?? 'deployments'
-  const data = kind === 'namespaces'
+  const data = props.data ?? (kind === 'namespaces'
     ? { apiVersion: 'v1', kind: 'Namespace', metadata: { name: 'shop' } }
-    : { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'web', namespace: 'shop', uid: 'u1' }, spec: {} }
+    : { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'web', namespace: 'shop', uid: 'u1' }, spec: {} })
   act(() => {
     root.render(
       <ResourceActionsBar
@@ -24,6 +24,7 @@ function mount(props: { kind?: string; namespace?: string; deleteAccess?: Delete
         onRestart={vi.fn()}
         deleteAccess={props.deleteAccess}
         capabilityReasons={props.capabilityReasons}
+        {...props.extra}
       />,
     )
   })
@@ -75,6 +76,65 @@ describe('Restart gating', () => {
   it('keeps today\'s behaviour for the user\'s own denial', () => {
     const { container, cleanup } = mount({ capabilityReasons: { 'workloadWrites.deployments': 'user_denied' } })
     expect(restart(container).disabled).toBe(false)
+    cleanup()
+  })
+})
+
+describe('Workload actions the ceiling refuses', () => {
+  const button = (c: HTMLElement, text: string) => [...c.querySelectorAll('button')].find(b => b.textContent?.trim() === text)!
+  const ceiling = { 'workloadWrites.deployments': 'radar_ceiling' } as Record<string, AccessReason>
+  const deploymentActions = {
+    onLoadImages: vi.fn(),
+    onSetImages: vi.fn(),
+    onPauseDeployment: vi.fn(),
+    onResumeDeployment: vi.fn(),
+    onRollback: vi.fn(),
+    revisions: [{ revision: 1 }, { revision: 2 }],
+  }
+
+  it.each([
+    ['Restart', "Can't restart: Not enabled for Radar on this cluster"],
+    ['Set image', "Can't set image: Not enabled for Radar on this cluster"],
+    ['Pause rollout', "Can't pause rollout: Not enabled for Radar on this cluster"],
+    ['Rollback', "Can't roll back: Not enabled for Radar on this cluster"],
+  ])('disables %s with the reason', (label, aria) => {
+    const { container, cleanup } = mount({ capabilityReasons: ceiling, extra: deploymentActions })
+    const b = button(container, label)
+    expect(b.disabled).toBe(true)
+    expect(b.getAttribute('aria-label')).toBe(aria)
+    cleanup()
+  })
+
+  it.each(['Set image', 'Pause rollout', 'Rollback'])('leaves %s enabled for the user\'s own denial', (label) => {
+    const { container, cleanup } = mount({ capabilityReasons: { 'workloadWrites.deployments': 'user_denied' }, extra: deploymentActions })
+    expect(button(container, label).disabled).toBe(false)
+    cleanup()
+  })
+
+  it('disables CronJob Trigger and Suspend with their own reasons', () => {
+    const cronJob = { apiVersion: 'batch/v1', kind: 'CronJob', metadata: { name: 'nightly', namespace: 'shop' }, spec: { schedule: '@daily' } }
+    const { container, cleanup } = mount({
+      kind: 'cronjobs',
+      data: cronJob,
+      capabilityReasons: { 'workloadWrites.createJobs': 'radar_ceiling' },
+      extra: { onTriggerCronJob: vi.fn(), onSuspendCronJob: vi.fn(), onResumeCronJob: vi.fn() },
+    })
+    expect(button(container, 'Trigger').disabled).toBe(true)
+    expect(button(container, 'Trigger').getAttribute('aria-label')).toBe("Can't trigger: Not enabled for Radar on this cluster")
+    expect(button(container, 'Suspend').disabled).toBe(false)
+    cleanup()
+  })
+
+  it('disables WorkflowTemplate Submit with the reason', () => {
+    const template = { apiVersion: 'argoproj.io/v1alpha1', kind: 'WorkflowTemplate', metadata: { name: 'build', namespace: 'shop' }, spec: {} }
+    const { container, cleanup } = mount({
+      kind: 'workflowtemplates',
+      data: template,
+      capabilityReasons: { 'workloadWrites.createWorkflows': 'radar_ceiling' },
+      extra: { onSubmitWorkflowTemplate: vi.fn() },
+    })
+    expect(button(container, 'Submit…').disabled).toBe(true)
+    expect(button(container, 'Submit…').getAttribute('aria-label')).toBe("Can't submit: Not enabled for Radar on this cluster")
     cleanup()
   })
 })

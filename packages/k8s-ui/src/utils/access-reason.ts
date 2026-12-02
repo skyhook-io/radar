@@ -1,4 +1,4 @@
-import type { AccessAnswer, AccessReason, Capabilities, ImpersonationCapability } from '../types'
+import type { AccessAnswer, AccessReason, Capabilities, ImpersonationCapability, WorkloadWritePermissions } from '../types'
 
 export const RADAR_CEILING_COPY = 'Not enabled for Radar on this cluster'
 export const IMPERSONATION_UNAVAILABLE_COPY = "Constrained impersonation isn't available on this cluster (Kubernetes 1.36+, or the feature enabled)."
@@ -40,6 +40,19 @@ export function capabilityReason(caps: Pick<Capabilities, 'reasons'> | undefined
 export function radarCapabilityCopy(caps: Pick<Capabilities, 'reasons' | 'impersonation'> | undefined, key: string): string | undefined {
   const reason = capabilityReason(caps, key)
   return isRadarAccessReason(reason) ? accessReasonCopy(reason, caps?.impersonation) : undefined
+}
+
+/**
+ * The workload writes to offer: the allowed ones, plus the ones refused for a
+ * Radar-side reason, which show disabled with that reason instead of
+ * disappearing like a plain user denial.
+ */
+export function offeredWorkloadWrites(writes: WorkloadWritePermissions | undefined, caps: Pick<Capabilities, 'reasons' | 'impersonation'> | undefined): WorkloadWritePermissions | undefined {
+  const blocked = Object.keys(caps?.reasons ?? {})
+    .filter(key => key.startsWith('workloadWrites.') && radarCapabilityCopy(caps, key))
+    .map(key => key.slice('workloadWrites.'.length) as keyof WorkloadWritePermissions)
+  if (!writes || blocked.length === 0) return writes
+  return { ...writes, ...Object.fromEntries(blocked.map(key => [key, true])) }
 }
 
 /** Copy for an access answer the user can't act on; undefined when allowed or unknown. */
