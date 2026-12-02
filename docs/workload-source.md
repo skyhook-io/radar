@@ -172,7 +172,7 @@ The application page reads this endpoint for every workload of every environment
 What counts, so that "Same" is never claimed without proof:
 
 - Only images a Pod runs (a registry digest) with a verified revision count. Tag-derived candidates and revisions flagged `may_be_inherited` or `unpaired` never do.
-- Only containers in `templateContainers` count; without it, only `kind: "container"` rows. Init and ephemeral containers never count.
+- Only containers in `templateContainers` count; without it, regular containers (`kind: "container"`) and native sidecars (`kind: "sidecar"`) both count. Init and ephemeral containers never count.
 - Workloads pair one-to-one across environments (same kind and name, else the name without its environment affix). An unpaired workload, an unreadable environment, a workload kind this endpoint doesn't cover, or a container whose commit is known on one side only rules out "Same"; a confident difference still reads "Differs".
 - Commits are equal as full SHAs, or as a 7+ character prefix within the same repository. A container with no commit on either side counts as the same only when both run the same image digests.
 

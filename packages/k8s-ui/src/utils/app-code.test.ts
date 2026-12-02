@@ -55,14 +55,30 @@ function env(appKey: string, envName: string, workloads: AppCodeWorkloadRead[], 
 }
 
 describe('compareCommits', () => {
+  const SHA256_A = 'a'.repeat(64)
+  const SHA256_B = 'b'.repeat(64)
+
   it('compares full SHAs on their own', () => {
     expect(compareCommits({ revision: SHA_A }, { revision: SHA_A })).toBe('same')
     expect(compareCommits({ revision: SHA_A }, { revision: SHA_B })).toBe('differs')
+    expect(compareCommits({ revision: SHA256_A }, { revision: SHA256_A })).toBe('same')
+    expect(compareCommits({ revision: SHA256_A }, { revision: SHA256_B })).toBe('differs')
   })
   it('needs the same repository to call a short prefix the same', () => {
     expect(compareCommits({ revision: SHA_A.slice(0, 7), repository: REPO }, { revision: SHA_A, repository: `${REPO}.git` })).toBe('same')
     expect(compareCommits({ revision: SHA_A.slice(0, 7) }, { revision: SHA_A })).toBe('unknown')
     expect(compareCommits({ revision: 'aaaaaaa' }, { revision: 'bbbbbbb' })).toBe('differs')
+    expect(compareCommits({ revision: SHA256_A.slice(0, 7), repository: REPO }, { revision: SHA256_A, repository: REPO })).toBe('same')
+    expect(compareCommits({ revision: SHA256_A.slice(0, 7) }, { revision: SHA256_A })).toBe('unknown')
+  })
+  it('links and compares 64-hex SHA-256 commits across environments and recognises SHA-256 commit tags', () => {
+    const staging = env('s', 'staging', [ready('api', [row({ revision: SHA256_A })])])
+    const prod = env('p', 'prod', [ready('api', [row({ revision: SHA256_B })])])
+    const [cmp] = compareEnvironments([staging, prod], 's')
+    expect(cmp.verdict).toBe('differs')
+    expect(cmp.compareUrl).toBe(`${REPO}/compare/${SHA256_B}..${SHA256_A}`)
+    expect(tagIsCommit(SHA256_A, [{ revision: SHA256_A, repository: REPO }])).toBe(true)
+    expect(showTagsAsVersion([SHA256_A], { ...staging, status: 'loading' })).toBe(false)
   })
 })
 

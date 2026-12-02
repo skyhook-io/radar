@@ -178,11 +178,13 @@ export interface AppCodeEnvComparison {
   compareUrl?: string
 }
 
-const FULL_SHA = /^[0-9a-f]{40}$/
-const SHORT_SHA = /^[0-9a-f]{7,40}$/
+const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
+const SHORT_SHA = /^(?:[0-9a-f]{7,40}|[0-9a-f]{64})$/
 
-// Template containers when the server lists them. An older Radar doesn't: then
-// regular containers and native sidecars, which are both declared in the template.
+// Template containers when the server lists them. Without templateContainers
+// (an older Radar, or a workload whose template couldn't be read), both regular
+// containers (kind: "container") and native sidecars (kind: "sidecar") count;
+// init and ephemeral containers never count.
 function counted(row: WorkloadImageSource, template: ReadonlySet<string> | null): boolean {
   if (row.kind === 'init' || row.kind === 'ephemeral') return false
   return template ? template.has(row.container) : true
@@ -407,7 +409,7 @@ function compareContainerSets(a: AppCodeContainer, b: AppCodeContainer): AppCode
 /** A direct comparison of two commits' trees (not from their merge base), so
  *  a rollback to an older commit still shows what changed. */
 export function buildCommitCompareUrl(repository: string | undefined, from: string, to: string): string | undefined {
-  if (!FULL_SHA.test(from) || !FULL_SHA.test(to) || from === to) return undefined
+  if (!FULL_SHA.test(from) || !FULL_SHA.test(to) || from.length !== to.length || from === to) return undefined
   const commitUrl = buildCommitBrowseUrl(repository, to)
   if (!commitUrl) return undefined
   if (commitUrl.startsWith('https://github.com/')) return commitUrl.replace(`/commit/${to}`, `/compare/${from}..${to}`)
