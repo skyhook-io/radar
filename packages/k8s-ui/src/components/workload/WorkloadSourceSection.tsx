@@ -43,6 +43,8 @@ export interface WorkloadSourceSectionProps {
   state?: WorkloadSourceState
   variant?: 'inline' | 'card' | 'section'
   className?: string
+  /** Current container images declared in the workload's Pod template, keyed by container name. */
+  templateImages?: Record<string, string>
 }
 
 const CONTAINER_KIND_RANK: Record<ImageSourceContainerKind, number> = {
@@ -504,7 +506,7 @@ function ImageSourceRow({
   showPodCount: boolean
   showPlatform: boolean
   showLatestRun: boolean
-  /** Who set this container's image, on its first row only. */
+  /** Who set this container's image, on the cohort matching the current template. */
   setBy?: AppCodeSetter
   /** The workload's GitOps manager (Argo CD or Flux). */
   gitopsManager?: GitOpsManager
@@ -517,10 +519,10 @@ function ImageSourceRow({
   const repoUnpaired = repo?.suspect === 'unpaired'
   const revUnpaired = rev?.suspect === 'unpaired'
   const { crossOriginSuspect } = crossOriginPairingState(row)
-  const blockCommitLink = repoUnpaired || revUnpaired || crossOriginSuspect
-  const repoDisplay = repo ? formatRepoDisplayName(repo.value) : ''
   // A repository the base image may have set is not offered as this image's own.
   const repoInherited = repo?.suspect === 'may_be_inherited'
+  const blockCommitLink = repoUnpaired || revUnpaired || crossOriginSuspect || repoInherited
+  const repoDisplay = repo ? formatRepoDisplayName(repo.value) : ''
   const repoUrl = repo && !repoUnpaired && !repoInherited ? buildForgeRepoBrowseUrl(repo.value) : null
   const hasCodeFacts = Boolean(repo || rev || candidate)
   const originText = hasCodeFacts ? rowOriginSummary(row) : null
@@ -1077,7 +1079,129 @@ function CommitHowTo({ rows }: { rows: WorkloadImageSource[] }) {
   )
 }
 
-function SourceBody({ state }: { state: WorkloadSourceState }) {
+function digestPart(ref: string): string | null {
+  const at = ref.lastIndexOf('@')
+  const tail = (at >= 0 ? ref.slice(at + 1) : ref).trim().toLowerCase()
+  return tail.startsWith('sha256:') ? tail : null
+}
+
+function rowMatchesTemplateImage(row: WorkloadImageSource, templateImage: string | undefined): boolean {
+  const tmpl = templateImage?.trim()
+  if (!tmpl) return false
+  if (row.image.trim() === tmpl) return true
+  if (!tmpl.includes('@') || !row.digest) return false
+  const tmplDigest = digestPart(tmpl)
+  const rowDigest = digestPart(row.digest)
+  return Boolean(tmplDigest && rowDigest && tmplDigest === rowDigest)
+}
+
+function pickNewestCohortIndices(rows: WorkloadImageSource[], indices: number[]): number[] | null {
+  if (indices.length <= 1) return indices
+  const cohorts = new Map<string, { indices: number[]; newestMs: number }>()
+  for (const idx of indices) {
+    const row = rows[idx]
+    const key = row.digest || row.image
+    const ms = row.newestPodAt ? Date.parse(row.newestPodAt) : NaN
+    const existing = cohorts.get(key)
+    if (!existing) {
+      cohorts.set(key, { indices: [idx], newestMs: ms })
+    } else {
+      existing.indices.push(idx)
+      if (Number.isFinite(ms) && (!Number.isFinite(existing.newestMs) || ms > existing.newestMs)) {
+        existing.newestMs = ms
+      }
+    }
+  }
+  if (cohorts.size === 1) return indices
+
+  let bestMs = -Infinity
+  let bestIndices: number[] | null = null
+  let ties = 0
+  for (const cohort of cohorts.values()) {
+    if (!Number.isFinite(cohort.newestMs)) return null
+    if (cohort.newestMs > bestMs) {
+      bestMs = cohort.newestMs
+      bestIndices = cohort.indices
+      ties = 1
+    } else if (cohort.newestMs === bestMs) {
+      ties += 1
+    }
+  }
+  return ties === 1 ? bestIndices : null
+}
+
+function resolveSetByPlacement(
+  orderedImages: WorkloadImageSource[],
+  imageSetBy: Record<string, { manager: string }> | undefined,
+  templateImages: Record<string, string> | undefined,
+): { rowSetBy: Map<number, AppCodeSetter>; containerSetBy: Map<string, AppCodeSetter> } {
+  const rowSetBy = new Map<number, AppCodeSetter>()
+  const containerSetBy = new Map<string, AppCodeSetter>()
+  if (!imageSetBy) return { rowSetBy, containerSetBy }
+
+  const indicesByContainer = new Map<string, number[]>()
+  orderedImages.forEach((row, idx) => {
+    const list = indicesByContainer.get(row.container)
+    if (list) list.push(idx)
+    else indicesByContainer.set(row.container, [idx])
+  })
+
+  for (const [container, entry] of Object.entries(imageSetBy)) {
+    const setter = codeSetter(entry?.manager)
+    if (!setter) continue
+    const containerIndices = indicesByContainer.get(container) ?? []
+    if (containerIndices.length === 0) {
+      containerSetBy.set(container, setter)
+      continue
+    }
+
+    const tmpl = templateImages?.[container]?.trim()
+    let targetIndices: number[] | null = null
+    if (tmpl) {
+      const matched = containerIndices.filter((idx) => rowMatchesTemplateImage(orderedImages[idx], tmpl))
+      targetIndices = matched.length > 0 ? pickNewestCohortIndices(orderedImages, matched) : null
+    } else {
+      targetIndices = pickNewestCohortIndices(orderedImages, containerIndices)
+    }
+
+    if (targetIndices && targetIndices.length > 0) {
+      for (const idx of targetIndices) rowSetBy.set(idx, setter)
+    } else {
+      containerSetBy.set(container, setter)
+    }
+  }
+
+  return { rowSetBy, containerSetBy }
+}
+
+function ContainerSetterLine({
+  container,
+  setBy,
+  gitopsManager,
+}: {
+  container: string
+  setBy: AppCodeSetter
+  gitopsManager?: GitOpsManager
+}) {
+  return (
+    <div
+      data-template-setter={container}
+      className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-theme-text-tertiary"
+    >
+      <span className="font-mono text-theme-text-secondary">{container}</span>
+      <span>template:</span>
+      <CodeSetterNote setBy={setBy} gitopsManager={gitopsManager} />
+    </div>
+  )
+}
+
+function SourceBody({
+  state,
+  templateImages,
+}: {
+  state: WorkloadSourceState
+  templateImages?: Record<string, string>
+}) {
   if (state.status === 'loading') {
     return <SourceSkeleton />
   }
@@ -1110,17 +1234,21 @@ function SourceBody({ state }: { state: WorkloadSourceState }) {
   const orderedImages = orderImageRows(state.data.images ?? [])
   const containerCounts = new Map<string, number>()
   const containerDigestCounts = new Map<string, number>()
-  for (const row of orderedImages) {
+  const lastRowIndexByContainer = new Map<string, number>()
+  orderedImages.forEach((row, index) => {
     containerCounts.set(row.container, (containerCounts.get(row.container) ?? 0) + 1)
+    lastRowIndexByContainer.set(row.container, index)
     if (row.digest) {
       const key = `${row.container}:${row.digest}`
       containerDigestCounts.set(key, (containerDigestCounts.get(key) ?? 0) + 1)
     }
-  }
+  })
   const isBatchWorkload = BATCH_WORKLOAD_KINDS.has(state.data.workload.kind)
   const showBatchSampleNote = isBatchWorkload && orderedImages.length > 0
   const hasDeployment = Boolean(state.data.deployment)
   const gitopsManager = normalizeGitOpsManager(state.data.deployment?.tool)
+  const { rowSetBy, containerSetBy } = resolveSetByPlacement(orderedImages, state.data.imageSetBy, templateImages)
+  const orphanContainerSetters = [...containerSetBy.entries()].filter(([c]) => !lastRowIndexByContainer.has(c))
 
   return (
     <div className="space-y-2.5">
@@ -1129,24 +1257,41 @@ function SourceBody({ state }: { state: WorkloadSourceState }) {
           {hasDeployment && (
             <div className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">Running code</div>
           )}
-          {orderedImages.map((row, index) => (
-            <ImageSourceRow
-              key={`${row.kind}:${row.container}:${row.digest || row.image}:${row.platform ?? ''}`}
-              row={row}
-              showPodCount={(containerCounts.get(row.container) ?? 0) > 1}
-              showPlatform={Boolean(row.digest && (containerDigestCounts.get(`${row.container}:${row.digest}`) ?? 0) > 1)}
-              showLatestRun={isBatchWorkload}
-              setBy={orderedImages.findIndex((r) => r.container === row.container) === index ? codeSetter(state.data.imageSetBy?.[row.container]?.manager) : undefined}
-              gitopsManager={gitopsManager}
-            />
+          {orderedImages.map((row, index) => {
+            const containerSetter =
+              lastRowIndexByContainer.get(row.container) === index ? containerSetBy.get(row.container) : undefined
+            const rowKey = `${row.kind}:${row.container}:${row.digest || row.image}:${row.platform ?? ''}`
+            return (
+              <div key={rowKey} className="space-y-1">
+                <ImageSourceRow
+                  row={row}
+                  showPodCount={(containerCounts.get(row.container) ?? 0) > 1}
+                  showPlatform={Boolean(row.digest && (containerDigestCounts.get(`${row.container}:${row.digest}`) ?? 0) > 1)}
+                  showLatestRun={isBatchWorkload}
+                  setBy={rowSetBy.get(index)}
+                  gitopsManager={gitopsManager}
+                />
+                {containerSetter && (
+                  <ContainerSetterLine container={row.container} setBy={containerSetter} gitopsManager={gitopsManager} />
+                )}
+              </div>
+            )
+          })}
+          {orphanContainerSetters.map(([container, setter]) => (
+            <ContainerSetterLine key={`setter:${container}`} container={container} setBy={setter} gitopsManager={gitopsManager} />
           ))}
           <CommitHowTo rows={orderedImages} />
         </div>
       ) : (
-        <div className="text-xs text-theme-text-tertiary">
-          {isBatchWorkload
-            ? 'No pods to inspect for running code.'
-            : 'No active pods to inspect for running code.'}
+        <div className="space-y-1.5">
+          <div className="text-xs text-theme-text-tertiary">
+            {isBatchWorkload
+              ? 'No pods to inspect for running code.'
+              : 'No active pods to inspect for running code.'}
+          </div>
+          {orphanContainerSetters.map(([container, setter]) => (
+            <ContainerSetterLine key={`setter:${container}`} container={container} setBy={setter} gitopsManager={gitopsManager} />
+          ))}
         </div>
       )}
 
@@ -1183,13 +1328,14 @@ export function WorkloadSourceSection({
   state,
   variant = 'inline',
   className,
+  templateImages,
 }: WorkloadSourceSectionProps) {
   if (!state) return null
 
   if (variant === 'section') {
     const section = (
       <Section title="Source" icon={GitCommitHorizontal} defaultExpanded={true}>
-        <SourceBody state={state} />
+        <SourceBody state={state} templateImages={templateImages} />
       </Section>
     )
     return className ? <div className={className}>{section}</div> : section
@@ -1209,7 +1355,7 @@ export function WorkloadSourceSection({
             Source
           </h2>
         </div>
-        <SourceBody state={state} />
+        <SourceBody state={state} templateImages={templateImages} />
       </section>
     )
   }
@@ -1217,7 +1363,7 @@ export function WorkloadSourceSection({
   return (
     <div className={clsx('min-w-0', className)}>
       <div className="mb-2 text-xs font-medium text-theme-text-tertiary">Source</div>
-      <SourceBody state={state} />
+      <SourceBody state={state} templateImages={templateImages} />
     </div>
   )
 }

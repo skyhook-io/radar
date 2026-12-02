@@ -411,6 +411,179 @@ describe('WorkloadSourceSection', () => {
     }
   })
 
+  it('does not link the commit when the repository is flagged may_be_inherited from the same origin', () => {
+    const sha = '3bddd44' + '0'.repeat(33)
+    act(() => {
+      root.render(
+        <WorkloadSourceSection
+          state={{
+            status: 'ready',
+            data: makeResponse({
+              images: [
+                makeImage({
+                  container: 'app',
+                  source: {
+                    repository: { value: 'https://github.com/chainguard-images/images', from: 'oci-label', suspect: 'may_be_inherited', suspectBecause: 'names_base_image' },
+                    revision: { value: sha, from: 'oci-label', suspect: 'may_be_inherited', suspectBecause: 'names_base_image' },
+                  },
+                }),
+              ],
+            }),
+          }}
+        />,
+      )
+    })
+    const pill = host.querySelector('[data-commit-pill]')
+    expect(pill).not.toBeNull()
+    expect(pill?.tagName).not.toBe('A')
+    expect(host.querySelector(`a[href*="${sha}"]`)).toBeNull()
+  })
+
+  it('shows setBy on the template-matching newest cohort mid-rollout, not on index 0', () => {
+    const data = makeResponse({
+      deployment: { scope: 'manager', manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'web' }, tool: 'argocd', sources: [] },
+      deploymentUnknown: undefined,
+      imageSetBy: { web: { manager: 'kubectl-client-side-apply' } },
+      images: [
+        makeImage({
+          container: 'web',
+          image: 'ghcr.io/acme/web:v1',
+          digest: 'ghcr.io/acme/web@sha256:' + '1'.repeat(64),
+          pods: 3,
+          newestPodAt: '2026-11-29T00:00:00Z',
+        }),
+        makeImage({
+          container: 'web',
+          image: 'ghcr.io/acme/web:v2',
+          digest: 'ghcr.io/acme/web@sha256:' + '2'.repeat(64),
+          pods: 1,
+          newestPodAt: '2026-11-29T01:00:00Z',
+        }),
+      ],
+    })
+    act(() => {
+      root.render(
+        <WorkloadSourceSection
+          state={{ status: 'ready', data }}
+          templateImages={{ web: 'ghcr.io/acme/web:v2' }}
+        />,
+      )
+    })
+    const rows = [...host.querySelectorAll('[data-container-kind="container"]')]
+    expect(rows).toHaveLength(2)
+    expect(rows[0].textContent).not.toContain('image set')
+    expect(rows[1].textContent).toContain('image set outside Argo CD (kubectl)')
+    expect(host.querySelector('[data-template-setter]')).toBeNull()
+  })
+
+  it('picks the newest matching cohort on a mutable-tag rollout', () => {
+    const data = makeResponse({
+      imageSetBy: { web: { manager: 'argocd-controller' } },
+      images: [
+        makeImage({
+          container: 'web',
+          image: 'ghcr.io/acme/web:latest',
+          digest: 'ghcr.io/acme/web@sha256:' + '1'.repeat(64),
+          pods: 3,
+          newestPodAt: '2026-11-29T00:00:00Z',
+        }),
+        makeImage({
+          container: 'web',
+          image: 'ghcr.io/acme/web:latest',
+          digest: 'ghcr.io/acme/web@sha256:' + '2'.repeat(64),
+          pods: 1,
+          newestPodAt: '2026-11-29T01:00:00Z',
+        }),
+      ],
+    })
+    act(() => {
+      root.render(
+        <WorkloadSourceSection
+          state={{ status: 'ready', data }}
+          templateImages={{ web: 'ghcr.io/acme/web:latest' }}
+        />,
+      )
+    })
+    const rows = [...host.querySelectorAll('[data-container-kind="container"]')]
+    expect(rows).toHaveLength(2)
+    expect(rows[0].textContent).not.toContain('image set')
+    expect(rows[1].textContent).toContain('image set by Argo CD')
+  })
+
+  it('shows setBy at container level when no running row matches the current template image', () => {
+    const data = makeResponse({
+      deployment: { scope: 'manager', manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'web' }, tool: 'argocd', sources: [] },
+      deploymentUnknown: undefined,
+      imageSetBy: { web: { manager: 'kubectl-client-side-apply' } },
+      images: [
+        makeImage({
+          container: 'web',
+          image: 'ghcr.io/acme/web:v1',
+          digest: 'ghcr.io/acme/web@sha256:' + '1'.repeat(64),
+          pods: 3,
+        }),
+      ],
+    })
+    act(() => {
+      root.render(
+        <WorkloadSourceSection
+          state={{ status: 'ready', data }}
+          templateImages={{ web: 'ghcr.io/acme/web:v2' }}
+        />,
+      )
+    })
+    const rows = [...host.querySelectorAll('[data-container-kind="container"]')]
+    expect(rows).toHaveLength(1)
+    expect(rows[0].textContent).not.toContain('image set')
+    const containerSetter = host.querySelector('[data-template-setter="web"]')
+    expect(containerSetter).not.toBeNull()
+    expect(containerSetter?.textContent).toContain('web')
+    expect(containerSetter?.textContent).toContain('image set outside Argo CD (kubectl)')
+  })
+
+  it('matches digest-pinned template images across multi-arch rows of the newest cohort', () => {
+    const newDigest = 'sha256:' + '2'.repeat(64)
+    const data = makeResponse({
+      imageSetBy: { web: { manager: 'argocd-controller' } },
+      images: [
+        makeImage({
+          container: 'web',
+          image: 'ghcr.io/acme/web:v1',
+          digest: 'ghcr.io/acme/web@sha256:' + '1'.repeat(64),
+          platform: 'linux/amd64',
+          pods: 3,
+        }),
+        makeImage({
+          container: 'web',
+          image: 'ghcr.io/acme/web:v2',
+          digest: `ghcr.io/acme/web@${newDigest}`,
+          platform: 'linux/amd64',
+          pods: 1,
+        }),
+        makeImage({
+          container: 'web',
+          image: 'ghcr.io/acme/web:v2',
+          digest: `ghcr.io/acme/web@${newDigest}`,
+          platform: 'linux/arm64',
+          pods: 1,
+        }),
+      ],
+    })
+    act(() => {
+      root.render(
+        <WorkloadSourceSection
+          state={{ status: 'ready', data }}
+          templateImages={{ web: `ghcr.io/acme/web@${newDigest}` }}
+        />,
+      )
+    })
+    const rows = [...host.querySelectorAll('[data-container-kind="container"]')]
+    expect(rows).toHaveLength(3)
+    expect(rows[0].textContent).not.toContain('image set')
+    expect(rows[1].textContent).toContain('image set by Argo CD')
+    expect(rows[2].textContent).toContain('image set by Argo CD')
+  })
+
   it('shows digest instead of repeating the same commit on a same-commit rebuild', () => {
     const sha = '3bddd44' + '0'.repeat(33)
     const data = makeResponse({

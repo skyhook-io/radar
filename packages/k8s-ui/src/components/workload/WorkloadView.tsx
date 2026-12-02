@@ -1334,7 +1334,11 @@ export function WorkloadView({
                 eventsError={resourceFocusedK8sError}
                 updatesError={resourceFocusedUpdatesError}
                 sourceSection={effectiveWorkloadSource && !drawerSpec ? (
-                  <WorkloadSourceSection state={effectiveWorkloadSource} variant="section" />
+                  <WorkloadSourceSection
+                    state={effectiveWorkloadSource}
+                    variant="section"
+                    templateImages={extractTemplateImages(resource, selectedResource.kind)}
+                  />
                 ) : undefined}
                 mainFooter={renderOverviewExtraForState && renderOverviewExtraForState({ kind, namespace, name, group, context: 'drawer' })}
               />
@@ -2386,7 +2390,11 @@ function InfoTab({
           eventsError={eventsError}
           updatesError={updatesError}
           sourceSection={workloadSource ? (
-            <WorkloadSourceSection state={workloadSource} variant="section" />
+            <WorkloadSourceSection
+              state={workloadSource}
+              variant="section"
+              templateImages={extractTemplateImages(resource, selectedResource.kind)}
+            />
           ) : undefined}
           eventsHint={onSwitchToTimeline && (
             <button
@@ -3309,7 +3317,11 @@ function CurrentStateCard({ resource, apiKind, readiness, workloadSource }: { re
       </div>
       {workloadSource && (
         <div className="mt-3 border-t border-theme-border-subtle pt-3">
-          <WorkloadSourceSection state={workloadSource} variant="inline" />
+          <WorkloadSourceSection
+            state={workloadSource}
+            variant="inline"
+            templateImages={extractTemplateImages(resource, apiKind)}
+          />
         </div>
       )}
     </OverviewCard>
@@ -3318,9 +3330,25 @@ function CurrentStateCard({ resource, apiKind, readiness, workloadSource }: { re
 
 function getPodTemplateSpec(resource: any, apiKind: string) {
   const spec = resource?.spec || {}
-  return apiKind.toLowerCase() === 'cronjobs'
+  const k = apiKind.toLowerCase()
+  return k === 'cronjobs' || k === 'cronjob'
     ? spec.jobTemplate?.spec?.template?.spec
     : spec.template?.spec
+}
+
+function extractTemplateImages(resource: any, apiKind: string): Record<string, string> | undefined {
+  const templateSpec = getPodTemplateSpec(resource, apiKind)
+  if (!templateSpec) return undefined
+  const out: Record<string, string> = {}
+  for (const list of [templateSpec.containers, templateSpec.initContainers]) {
+    if (!Array.isArray(list)) continue
+    for (const c of list) {
+      if (typeof c?.name === 'string' && c.name && typeof c?.image === 'string' && c.image.trim()) {
+        out[c.name] = c.image.trim()
+      }
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined
 }
 
 export function jobPhase(job: any): 'Complete' | 'Failed' | 'Held by Kueue' | 'Suspended' | 'Running' | 'Pending' {
@@ -3468,7 +3496,11 @@ function RuntimeCard({
 
         {workloadSource && (
           <div className="border-t border-theme-border pt-3">
-            <WorkloadSourceSection state={workloadSource} variant="inline" />
+            <WorkloadSourceSection
+              state={workloadSource}
+              variant="inline"
+              templateImages={extractTemplateImages(resource, apiKind)}
+            />
           </div>
         )}
 
