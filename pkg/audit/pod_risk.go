@@ -52,8 +52,8 @@ type PodRisk struct {
 // unlike the checks, which audit the whole spec, it isn't read. The rules and
 // words are the checks' own (checkPodSpecSecurity, checkPodSpecVolumes),
 // except that an explicit runAsUser of 0 reads as runs as root rather than
-// may. A Windows Pod (spec.os, or a node selector for Windows nodes) has no
-// root or privilege escalation factor: its user is runAsUserName, and
+// may. A Windows Pod (spec.os, or a node selector or required node affinity
+// for Windows nodes) has no root or privilege escalation factor: its user is runAsUserName, and
 // allowPrivilegeEscalation can't be set there.
 func PodRisks(spec corev1.PodSpec) []PodRisk {
 	var out []PodRisk
@@ -76,7 +76,7 @@ func PodRisks(spec corev1.PodSpec) []PodRisk {
 		}
 	}
 	mounted := map[string]bool{}
-	windows := (spec.OS != nil && spec.OS.Name == corev1.Windows) || spec.NodeSelector[corev1.LabelOSStable] == string(corev1.Windows)
+	windows := forWindows(spec)
 	for i := range running {
 		c := &running[i]
 		for _, m := range c.VolumeMounts {
@@ -114,6 +114,24 @@ func PodRisks(spec corev1.PodSpec) []PodRisk {
 		}
 	}
 	return out
+}
+
+func forWindows(spec corev1.PodSpec) bool {
+	if (spec.OS != nil && spec.OS.Name == corev1.Windows) || spec.NodeSelector[corev1.LabelOSStable] == string(corev1.Windows) {
+		return true
+	}
+	if spec.Affinity == nil || spec.Affinity.NodeAffinity == nil || spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution == nil {
+		return false
+	}
+	// Terms are ORed, so every one must pin Windows; a term's expressions
+	// are ANDed, so one that does pins the term.
+	terms := spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+	return len(terms) > 0 && !slices.ContainsFunc(terms, func(t corev1.NodeSelectorTerm) bool {
+		return !slices.ContainsFunc(t.MatchExpressions, func(r corev1.NodeSelectorRequirement) bool {
+			return r.Key == corev1.LabelOSStable && r.Operator == corev1.NodeSelectorOpIn && len(r.Values) > 0 &&
+				!slices.ContainsFunc(r.Values, func(v string) bool { return v != string(corev1.Windows) })
+		})
+	})
 }
 
 const (

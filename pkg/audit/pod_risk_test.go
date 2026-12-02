@@ -100,6 +100,29 @@ func TestPodRisks(t *testing.T) {
 			name: "a Pod for Windows nodes has no root factor",
 			spec: corev1.PodSpec{NodeSelector: map[string]string{corev1.LabelOSStable: "windows"}, Containers: []corev1.Container{{Name: "app"}}},
 		},
+		{
+			name: "a Pod whose required node affinity pins Windows has no root factor",
+			spec: corev1.PodSpec{Affinity: requiredNodeAffinity(osTerm("windows")), Containers: []corev1.Container{{Name: "app"}}},
+		},
+		{
+			name: "a Pod whose node affinity also admits Linux nodes may run as root",
+			spec: corev1.PodSpec{Affinity: requiredNodeAffinity(osTerm("windows", "linux")), Containers: []corev1.Container{{Name: "app"}}},
+			want: []risk{{PodRiskMayRunAsRoot, "runAsRoot", `Container "app" may run as root (runAsNonRoot not set)`}},
+		},
+		{
+			name: "a Pod with another node affinity term that doesn't pin Windows may run as root",
+			spec: corev1.PodSpec{Affinity: requiredNodeAffinity(osTerm("windows"), corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{
+				{Key: "pool", Operator: corev1.NodeSelectorOpIn, Values: []string{"batch"}},
+			}}), Containers: []corev1.Container{{Name: "app"}}},
+			want: []risk{{PodRiskMayRunAsRoot, "runAsRoot", `Container "app" may run as root (runAsNonRoot not set)`}},
+		},
+		{
+			name: "a preferred Windows node affinity doesn't make a Windows Pod",
+			spec: corev1.PodSpec{Affinity: &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+				PreferredDuringSchedulingIgnoredDuringExecution: []corev1.PreferredSchedulingTerm{{Weight: 1, Preference: osTerm("windows")}},
+			}}, Containers: []corev1.Container{{Name: "app"}}},
+			want: []risk{{PodRiskMayRunAsRoot, "runAsRoot", `Container "app" may run as root (runAsNonRoot not set)`}},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -200,9 +223,22 @@ func TestPodRisksWindowsHasNoEscalation(t *testing.T) {
 	for _, spec := range []corev1.PodSpec{
 		{OS: &corev1.PodOS{Name: corev1.Windows}, Containers: []corev1.Container{{Name: "app"}}},
 		{NodeSelector: map[string]string{corev1.LabelOSStable: "windows"}, Containers: []corev1.Container{{Name: "app"}}},
+		{Affinity: requiredNodeAffinity(osTerm("windows")), Containers: []corev1.Container{{Name: "app"}}},
 	} {
 		if got := PodRisks(spec); len(got) != 0 {
 			t.Errorf("PodRisks = %+v, want none", got)
 		}
 	}
+}
+
+func osTerm(values ...string) corev1.NodeSelectorTerm {
+	return corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{
+		{Key: corev1.LabelOSStable, Operator: corev1.NodeSelectorOpIn, Values: values},
+	}}
+}
+
+func requiredNodeAffinity(terms ...corev1.NodeSelectorTerm) *corev1.Affinity {
+	return &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+		RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: terms},
+	}}
 }
