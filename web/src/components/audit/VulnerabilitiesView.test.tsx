@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { readSettles, useVulnerabilities, type VulnerabilitiesResponse, type VulnerabilityWorkloadRef } from '../../api/vulnerabilities'
+import { readSettles, useVulnerabilities, vulnerabilitiesRefetchInterval, type VulnerabilitiesResponse, type VulnerabilityWorkloadRef } from '../../api/vulnerabilities'
 import { VulnerabilitiesView } from './VulnerabilitiesView'
 import { ApiError } from '../../api/client'
 
@@ -259,11 +259,48 @@ describe('VulnerabilitiesView', () => {
     expect(readSettles(new ApiError('none', 503, { error_code: 'kev_unavailable' }))).toBe(false)
   })
 
-  it('drops a shared Known exploited filter that Radar refuses without the catalog', () => {
-    const unavailable = { kev: { state: 'loading' as const }, epss: { state: 'loading' as const } }
+  it('keeps a refused Known exploited link, says why, and refuses the CSV', () => {
+    const unavailable = { kev: { state: 'unavailable' as const, error: "couldn't reach Radar Cloud: this Radar hasn't connected to it yet" }, epss: { state: 'unavailable' as const } }
     vi.mocked(useVulnerabilities).mockImplementation((p) => (p.kev
       ? { data: undefined, isLoading: false, isFetching: false, isPlaceholderData: false, error: new ApiError('KEV data unavailable', 503, { error_code: 'kev_unavailable' }), dataUpdatedAt: 0, refetch: vi.fn() }
       : { data: response(p.view, true, unavailable), isLoading: false, isFetching: false, isPlaceholderData: false, error: null, dataUpdatedAt: 0, refetch: vi.fn() }
+    ) as unknown as ReturnType<typeof useVulnerabilities>)
+    features.current = { vulnerabilityIntel: true, vulnerabilitiesExport: true }
+    try {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
+      act(() => root.render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={['/checks/vulnerabilities?by=cve&kev=1']}>
+            <VulnerabilitiesView namespaces={[]} onNavigateToResource={vi.fn()} />
+            <Probe />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      ))
+      // The link's filter stays; the rows are read without it, and the page says so.
+      expect(urlParams().get('kev')).toBe('1')
+      expect(lastParams().kev).toBe(false)
+      expect(container.textContent).toContain("The Known exploited filter can't be applied, so every row is listed.")
+      expect(container.textContent).toContain("couldn't reach Radar Cloud")
+      // Neither download would honour the filter.
+      act(() => container.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!.click())
+      const downloads = Array.from(document.querySelectorAll('[role="menuitem"]')).filter((el) => el.textContent?.includes('as CSV'))
+      expect(downloads).toHaveLength(2)
+      for (const d of downloads) {
+        expect(d.getAttribute('aria-disabled')).toBe('true')
+        expect(document.getElementById(d.getAttribute('aria-describedby') ?? '')?.textContent).toContain('the file would list every row')
+      }
+      act(() => button('Remove the filter')!.click())
+      expect(urlParams().get('kev')).toBeNull()
+      expect(container.textContent).not.toContain("can't be applied")
+    } finally {
+      features.current = { vulnerabilityIntel: true }
+    }
+  })
+
+  it('applies a refused Known exploited link again once a newer answer has the catalog, without looping', () => {
+    vi.mocked(useVulnerabilities).mockImplementation((p) => (p.kev
+      ? { data: undefined, isLoading: false, isFetching: true, isPlaceholderData: false, error: new ApiError('KEV data unavailable', 503, { error_code: 'kev_unavailable' }), errorUpdatedAt: 100, dataUpdatedAt: 0, refetch: vi.fn() }
+      : { data: response(p.view, true, readyIntel), isLoading: false, isFetching: false, isPlaceholderData: false, error: null, dataUpdatedAt: 200, refetch: vi.fn() }
     ) as unknown as ReturnType<typeof useVulnerabilities>)
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
     act(() => root.render(
@@ -274,9 +311,41 @@ describe('VulnerabilitiesView', () => {
         </MemoryRouter>
       </QueryClientProvider>,
     ))
-    expect(urlParams().get('kev')).toBeNull()
-    expect(lastParams().kev).toBe(false)
-    expect(container.textContent).toContain('Loading KEV data')
+    // Refused at 100, read without it, ready at 200: asked again, and the
+    // cached refusal from 100 doesn't count a second time.
+    expect(lastParams().kev).toBe(true)
+    expect(urlParams().get('kev')).toBe('1')
+    expect(container.textContent).not.toContain("can't be applied")
+  })
+
+  it('waits for a scan before showing the Known exploited chip and its count', () => {
+    vi.mocked(useVulnerabilities).mockImplementation((p) => {
+      const data = response(p.view, true, readyIntel)
+      data.summary = { ...data.summary, imagesScanned: 0, imagesUnscanned: 2, kevCves: 0 }
+      return { data, isLoading: false, isFetching: false, isPlaceholderData: false, error: null, dataUpdatedAt: 0, refetch: vi.fn() } as unknown as ReturnType<typeof useVulnerabilities>
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
+    act(() => root.render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/checks/vulnerabilities?by=cve']}>
+          <VulnerabilitiesView namespaces={[]} onNavigateToResource={vi.fn()} />
+          <Probe />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    ))
+    expect(container.textContent).not.toContain('Known exploited')
+  })
+
+  it("says the Known exploited count comes from Trivy's findings", () => {
+    vi.useFakeTimers()
+    try {
+      render('/checks/vulnerabilities?by=cve', true, readyIntel)
+      act(() => button('Known exploited')!.focus())
+      act(() => { vi.advanceTimersByTime(1_000) })
+      expect(document.body.textContent).toContain("The count comes from Trivy's findings, so it can miss some.")
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('leaves out the KEV chip and EPSS column for a Radar that predates them', () => {
@@ -288,13 +357,15 @@ describe('VulnerabilitiesView', () => {
       features.current = { vulnerabilityIntel: true }
       localStorage.removeItem('radar-vulnerability-columns')
     }
-    // A shared link's kev=1 isn't sent to a Radar that would ignore it.
+    // A shared link's kev=1 isn't sent to a Radar that would ignore it, and
+    // the page says the filter isn't applied, naming no product.
     expect(lastParams().kev).toBe(false)
     expect(button('Known exploited')).toBeUndefined()
     expect(container.textContent).not.toContain('EPSS')
     expect(container.textContent).not.toContain('KEV')
+    expect(container.textContent).toContain("The Known exploited filter can't be applied, so every row is listed. This Radar has no data on known exploited CVEs.")
     // Outside Radar Cloud there is nothing to upgrade to for KEV.
-    expect(container.textContent).not.toContain('Known exploited')
+    expect(container.textContent).not.toContain('Radar Cloud')
   })
 
   it('shows nothing about KEV on a Radar without Radar Cloud', () => {
@@ -315,5 +386,16 @@ describe('VulnerabilitiesView', () => {
     }
     expect(container.textContent).toContain('Known exploited CVEs and EPSS scores need')
     expect(container.textContent).toContain('on this cluster')
+  })
+
+  it('never polls for KEV: a loading answer gets one look, then the usual interval', () => {
+    const loading = response('cve', false, { kev: { state: 'loading' }, epss: { state: 'loading' } })
+    const ready = response('cve', false, readyIntel)
+    expect(vulnerabilitiesRefetchInterval({ view: 'cve' }, ready, 1)).toBe(300_000)
+    expect(vulnerabilitiesRefetchInterval({ view: 'cve' }, loading, 1)).toBe(45_000)
+    expect(vulnerabilitiesRefetchInterval({ view: 'cve' }, loading, 2)).toBe(300_000)
+    expect(vulnerabilitiesRefetchInterval({ view: 'summary' }, loading, 1)).toBe(45_000)
+    expect(vulnerabilitiesRefetchInterval({ view: 'summary' }, loading, 2)).toBe(60_000)
+    expect(vulnerabilitiesRefetchInterval({ view: 'cve' }, response('cve', false), 1)).toBe(300_000)
   })
 })

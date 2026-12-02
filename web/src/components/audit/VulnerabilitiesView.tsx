@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { WithTooltip } from '../ui/Tooltip'
 import { useSearchParams } from 'react-router-dom'
@@ -171,7 +171,14 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
   // kev=1 goes only to a Radar that filters by it: an older one would answer
   // every row under a shared link's Known exploited filter.
   const { support: intelSupport, upgrade: intelUpgrade } = useRadarFeature('vulnerabilityIntel')
-  const kevOnly = params.get('kev') === '1' && intelSupport === 'supported'
+  const kevRequested = params.get('kev') === '1'
+  // When Radar refused kev=1 for want of the catalog: the page then reads
+  // without it, keeps it in the URL and says it isn't applied. retriedAt is
+  // the ready answer that applied it again, so the cached refusal from
+  // before it doesn't count twice.
+  const [kevRefusal, setKevRefusal] = useState<{ at: number | null; retriedAt: number }>({ at: null, retriedAt: -Infinity })
+  const kevRefusedAt = kevRefusal.at
+  const kevOnly = kevRequested && intelSupport === 'supported' && kevRefusedAt === null
   // In Radar Cloud (the host that owns upgrades, or a Radar in Cloud mode),
   // a cluster whose Radar predates KEV gets a quiet line where the Known
   // exploited chip would be.
@@ -188,17 +195,22 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
     setParams(next, { replace: !push })
   }
   const tableParams: VulnerabilitiesParams = { view, namespaces, severities, fixableOnly, exposed: exposedOnly, osEndOfLife: eolOnly, risk: risks, kev: kevOnly, query, workload }
-  const { data, isLoading, isFetching, isPlaceholderData, error, dataUpdatedAt, refetch } = useVulnerabilities(tableParams, !reportsAbsent)
+  const { data, isLoading, isFetching, isPlaceholderData, error, dataUpdatedAt, errorUpdatedAt, refetch } = useVulnerabilities(tableParams, !reportsAbsent)
   const hasReports = !reportsAbsent && (hasVulnerabilityReports(resources) || !!data)
   // A shared link's Known exploited filter on a Radar without the catalog
   // (no Radar Cloud, or Radar Cloud's copy isn't available) is refused with
-  // 503 kev_unavailable: drop the filter so the page shows its rows and the
-  // chip says why. While the catalog is on its way the answer is
-  // kev_loading, which is retried (readSettles) with the filter kept.
-  const kevRefused = error instanceof ApiError && error.data?.error_code === 'kev_unavailable'
-  useEffect(() => {
-    if (kevRefused) setParams((p) => { const next = new URLSearchParams(p); next.delete('kev'); return next }, { replace: true })
-  }, [kevRefused, setParams])
+  // 503 kev_unavailable: the page then shows every row and says the filter
+  // isn't applied, and refuses the CSV, which would list every row too.
+  // While the catalog is on its way the answer is kev_loading, which is
+  // retried (readSettles) with the filter kept. An answer read after the
+  // refusal whose catalog is ready applies the filter again; answers from
+  // before don't, or the two would take turns. Set during render, as
+  // React's derived state is, so the refused request isn't sent twice.
+  const kevRefusedNow = error instanceof ApiError && error.data?.error_code === 'kev_unavailable'
+  const refusalAt = errorUpdatedAt ?? 0
+  if (kevRefusedNow && kevRefusedAt === null && refusalAt > kevRefusal.retriedAt) setKevRefusal({ at: refusalAt, retriedAt: kevRefusal.retriedAt })
+  if (kevRefusedAt !== null && feedReady(data?.intel?.kev) && dataUpdatedAt > kevRefusedAt) setKevRefusal({ at: null, retriedAt: dataUpdatedAt })
+  const kevNotApplied = kevRequested && (intelSupport === 'unsupported' || kevRefusedAt !== null)
   const trivySearch = new URLSearchParams({ by: 'cve', q: JAVA4SHELL_CVE })
   for (const key of ['namespace', 'namespaces']) {
     const value = params.get(key)
@@ -271,6 +283,10 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
   // An older Radar carries no intel and ignores kev=1.
   const intel = data.intel
   const kevReady = feedReady(intel?.kev)
+  // Before any image is scanned there is nothing to count, and "0" would
+  // read as none; a link that sets the filter still shows it.
+  const kevChip = !!intel && (data.summary.imagesScanned > 0 || kevRequested)
+  const kevNotAppliedWhy = kevNotApplied ? kevNotAppliedReason(intel) : undefined
   const filtered = severities.length > 0 || (fixableOnly && view !== 'fix') || (exposedOnly && !!exposure) || (eolOnly && eolCount !== undefined) || (risks.length > 0 && !!podRisk) || (kevOnly && !!intel) || query !== '' || !!workload
   // Narrowed only to a workload whose images are all clean or unscanned:
   // the folds below list them, so "nothing matches" would mislead.
@@ -306,6 +322,7 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
             <FreshnessControl mode="auto" dataUpdatedAt={dataUpdatedAt} isFetching={isFetching} onRefresh={() => refetch()} connectionState={connection.state} />
             <PageMenu
               params={tableParams}
+              downloadBlocked={kevRequested && !kevOnly ? KEV.downloadBlocked : undefined}
               cluster={connection.clusterName || connection.context}
               columns={data.view === view ? availableColumns(view, data).map((c) => ({ key: c.key, label: c.label, shown: optional.shown.has(c.key), ...(c.key === 'workload.owner' ? ownerMenu : {}) })) : []}
               onToggleColumn={optional.toggle}
@@ -352,7 +369,7 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
               onClick={() => toggleSeverity(s.key)}
             />
           ))}
-          {known && (fixChip || exposure || seriousChip || eolChip || riskChip || intel) && <span aria-hidden className="mx-1.5 h-5 w-px bg-theme-border" />}
+          {known && (fixChip || exposure || seriousChip || eolChip || riskChip || kevChip) && <span aria-hidden className="mx-1.5 h-5 w-px bg-theme-border" />}
           {fixChip && <FilterPill label="Fix available" tooltip="Only findings the scanner lists a fixed release for" active={fixableOnly} onClick={() => update((p) => (fixableOnly ? p.delete('fixable') : p.set('fixable', '1')))} />}
           {exposure && (
             <FilterPill
@@ -363,11 +380,11 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
               onClick={() => update((p) => (exposedOnly ? p.delete('exposed') : p.set('exposed', '1')))}
             />
           )}
-          {intel && (
+          {kevChip && intel && (
             <KnownExploitedChip
               intel={intel}
               active={kevOnly}
-              count={kevReady ? data.summary.kevCves : undefined}
+              count={kevReady && data.summary.imagesScanned > 0 ? data.summary.kevCves : undefined}
               onClick={() => update((p) => (kevOnly ? p.delete('kev') : p.set('kev', '1')))}
             />
           )}
@@ -434,7 +451,13 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
             onClear: clearFilters,
           } : undefined}
         />
-        {error && <p className="text-xs text-warning-text">Couldn't refresh: {error instanceof Error ? error.message : 'request failed'}. Showing the last answer.</p>}
+        {kevNotAppliedWhy && (
+          <p className="text-xs text-warning-text">
+            {KEV.notApplied} {kevNotAppliedWhy}{' '}
+            <button type="button" onClick={() => { setKevRefusal((r) => ({ ...r, at: null })); update((p) => p.delete('kev')) }} className="text-accent-text hover:underline">Remove the filter</button>
+          </p>
+        )}
+        {error && !kevRefusedNow && <p className="text-xs text-warning-text">Couldn't refresh: {error instanceof Error ? error.message : 'request failed'}. Showing the last answer.</p>}
       </div>
 
       {/* A view switched to for the first time shows the last answer's
@@ -498,8 +521,10 @@ const VIEW_NAMES: Partial<Record<VulnerabilityView, string>> = { fix: 'By fix', 
 // or a ticket import wants). Each lists every row and every value the table
 // shortens. Below them, a checkbox for each of the view's optional columns,
 // then one for each optional filter chip, each group after a divider.
-function PageMenu({ params, cluster, columns: columnChoices, onToggleColumn, filters, onToggleFilter }: {
+function PageMenu({ params, downloadBlocked, cluster, columns: columnChoices, onToggleColumn, filters, onToggleFilter }: {
   params: VulnerabilitiesParams
+  /** Why the downloads are off: the file would be wider than the link asks for. */
+  downloadBlocked?: string
   cluster: string
   /** The view's optional columns this answer has data for. */
   columns: { key: string; label: string; shown: boolean; hint?: string; tooltip?: string }[]
@@ -517,8 +542,8 @@ function PageMenu({ params, cluster, columns: columnChoices, onToggleColumn, fil
   })
   const pending = download.isPending ? download.variables?.as : undefined
   const downloads: RowActionItem[] = support !== 'supported' ? [] : [
-    { key: 'view', label: `Download ${VIEW_NAMES[params.view] ?? 'this view'} as CSV`, icon: FileSpreadsheet, pending: pending === params.view, disabled: !!pending, onClick: () => download.mutate({ params, as: params.view, cluster }) },
-    { key: 'findings', label: 'Download all findings as CSV', icon: FileSpreadsheet, pending: pending === 'findings', disabled: !!pending, onClick: () => download.mutate({ params, as: 'findings', cluster }) },
+    { key: 'view', label: `Download ${VIEW_NAMES[params.view] ?? 'this view'} as CSV`, icon: FileSpreadsheet, pending: pending === params.view, disabled: !!pending || !!downloadBlocked, disabledReason: downloadBlocked, onClick: () => download.mutate({ params, as: params.view, cluster }) },
+    { key: 'findings', label: 'Download all findings as CSV', icon: FileSpreadsheet, pending: pending === 'findings', disabled: !!pending || !!downloadBlocked, disabledReason: downloadBlocked, onClick: () => download.mutate({ params, as: 'findings', cluster }) },
   ]
   const columns: RowActionItem[] = columnChoices.map((c) => ({
     key: c.key, label: `Show ${c.label}`, hint: c.hint, tooltip: c.tooltip, checked: c.shown, onClick: () => onToggleColumn(c.key),
@@ -1420,6 +1445,12 @@ function UnscannedList({ data, onOpen }: { data: VulnerabilitiesResponse; onOpen
   )
 }
 
+// Why a link's Known exploited filter can't be applied. Without intel (an
+// older Radar, or one without Radar Cloud) the reason names no product.
+function kevNotAppliedReason(intel?: VulnerabilityIntel): string {
+  return (intel && feedNote('KEV', intel.kev)) || KEV.noCatalog
+}
+
 // The Known exploited chip, on a Radar that gets KEV from Radar Cloud.
 // Without the catalog it can't filter: it stays visible, inert, and says
 // why, so a cluster without it never reads as one with no known exploited
@@ -1454,7 +1485,7 @@ function KnownExploitedChip({ intel, active, count, onClick }: { intel: Vulnerab
       icon={intel.kev.stale ? AlertTriangle : KEV.icon}
       tone="danger"
       count={count}
-      tooltip={[KEV.chipTip, status].filter(Boolean).join(' ')}
+      tooltip={[KEV.chipTip, KEV.countTip, status].filter(Boolean).join(' ')}
       active={active}
       onClick={onClick}
       className={intel.kev.stale && !active ? 'text-warning-text' : undefined}

@@ -604,8 +604,12 @@ export const KEV = {
   chip: 'Known exploited',
   badge: 'KEV',
   chipTip: "Only CVEs in CISA's Known Exploited Vulnerabilities catalog (KEV): exploited in the wild. US federal agencies must fix these by the catalog's due date (BOD 22-01).",
+  countTip: "The count comes from Trivy's findings, so it can miss some.",
   noData: 'no data',
   loading: 'Loading KEV data',
+  notApplied: "The Known exploited filter can't be applied, so every row is listed.",
+  noCatalog: 'This Radar has no data on known exploited CVEs.',
+  downloadBlocked: "The Known exploited filter can't be applied, so the file would list every row. Remove the filter to download them all.",
 }
 
 /** A feed's copy is usable: entries missing from it are not listed. */

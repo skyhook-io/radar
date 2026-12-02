@@ -602,6 +602,24 @@ export function ownerLookup(owners: VulnerabilityWorkloadOwner[] | undefined): O
   return (w) => byKey.get(`${w.namespace}/${w.group ?? ''}/${w.kind}/${w.name}`)
 }
 
+// Radar reports a feed as loading for at most 30 seconds after it starts
+// asking Radar Cloud, then as ready or unavailable.
+const INTEL_LOADING_RECHECK = 45_000
+
+/**
+ * How soon a read refreshes. The tab's tables can run to megabytes and scans
+ * change hourly, so they refresh every five minutes; Home's totals and one
+ * workload's rows are small and stay at a minute. KEV and EPSS never make it
+ * poll: a first answer whose feeds are still loading gets one look once
+ * Radar has stopped reporting them as loading, then the usual interval.
+ */
+export function vulnerabilitiesRefetchInterval(p: Pick<VulnerabilitiesParams, 'view' | 'workload'>, data: VulnerabilitiesResponse | undefined, answers: number): number {
+  const normal = p.view === 'summary' || p.workload ? 60_000 : 300_000
+  const intel = data?.intel
+  const loading = !!intel && (intel.kev.state === 'loading' || intel.epss.state === 'loading')
+  return loading && answers <= 1 ? Math.min(normal, INTEL_LOADING_RECHECK) : normal
+}
+
 export function useVulnerabilities(p: VulnerabilitiesParams, enabled = true) {
   const { guard, gatedKey } = useRadarFeature('vulnerabilities')
   const path = vulnerabilitiesPath(p)
@@ -614,16 +632,7 @@ export function useVulnerabilities(p: VulnerabilitiesParams, enabled = true) {
     // loading state rather than an error.
     retry: (failures, error) => (readSettles(error) ? failures < 8 : shouldRetryRadarQuery(failures, error)),
     staleTime: 30_000,
-    // The tab's tables can run to megabytes and scans change hourly, so they
-    // refresh every five minutes; Home's totals and one workload's rows are
-    // small and stay at a minute.
-    // KEV and EPSS load on the first read, so a loading feed is asked
-    // again in seconds rather than at the next refresh.
-    refetchInterval: (query) => {
-      const intel = query.state.data?.intel
-      if (intel && (intel.kev.state === 'loading' || intel.epss.state === 'loading')) return 3_000
-      return p.view === 'summary' || p.workload ? 60_000 : 300_000
-    },
+    refetchInterval: (query) => vulnerabilitiesRefetchInterval(p, query.state.data, query.state.dataUpdateCount),
     refetchIntervalInBackground: false,
     // Keep showing the last answer, dimmed, while the tab's filters or view
     // change (the summary is the same in every view; a caller shows rows
