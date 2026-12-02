@@ -51,6 +51,11 @@ type Config struct {
 	// Format: rhc_<random>.
 	Token string
 
+	// APIOrigin is Radar Cloud's HTTPS API origin, for calls Radar makes
+	// besides the tunnel (see CurrentHubAPI). Empty means the URL's origin;
+	// enrollment sets it, because its agent URL can be on another host.
+	APIOrigin string
+
 	// ClusterID stably identifies this cluster to Cloud. Derived from the
 	// token on the Cloud side; sent as a query param for clarity and logging.
 	ClusterID string
@@ -209,6 +214,7 @@ func Run(ctx context.Context, cfg Config) error {
 
 		log.Printf("[cloud] connected to Radar Cloud; serving streams")
 		connectedAt := time.Now()
+		publishHubAPI(cfg)
 		if cfg.OnConnected != nil {
 			cfg.OnConnected()
 		}

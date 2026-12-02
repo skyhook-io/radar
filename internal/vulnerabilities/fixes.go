@@ -42,6 +42,7 @@ func (j *rollup) fixes(ctx context.Context, f Filter) ([]Fix, error) {
 	imageWorkloads := map[string][]WorkloadRef{}
 	imageExposed := map[string]bool{}
 	imageUnknown := map[string]bool{}
+	imageRisk := map[string]riskBits{}
 	for _, agg := range j.sortedImages() {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -55,6 +56,9 @@ func (j *rollup) fixes(ctx context.Context, f Filter) ([]Fix, error) {
 		distinct := withoutContainers(workloads)
 		imageExposed[r.imageID] = slices.ContainsFunc(distinct, j.exposed)
 		imageUnknown[r.imageID] = j.exposureUnknown(distinct)
+		for _, w := range distinct {
+			imageRisk[r.imageID] |= j.riskOf(w)
+		}
 		shown := m.listed(distinct, j.lim.workloadsPerAffected)
 		rowMatched := m.rowMatches(agg.searchText(), workloads)
 		packages := map[string]*imagePackage{}
@@ -142,6 +146,9 @@ func (j *rollup) fixes(ctx context.Context, f Filter) ([]Fix, error) {
 		ids := make([]string, 0, len(a.cves))
 		for id, sev := range a.cves {
 			ids = append(ids, id)
+			if j.inKEV(id) {
+				row.KEVCVEs++
+			}
 			bump(&row.Counts, sev)
 			if severityRank(sev) > severityRank(row.Severity) || row.Severity == "" {
 				row.Severity = sev
@@ -160,17 +167,26 @@ func (j *rollup) fixes(ctx context.Context, f Filter) ([]Fix, error) {
 			return nil, j.stopped()
 		}
 		row.ExposureUnknown = row.ExposedTotal == 0 && slices.ContainsFunc(imageIDs, func(id string) bool { return imageUnknown[id] })
+		row.RiskFactors = imageRisks(imageIDs, imageRisk)
+		markedImage := func(id string) riskBits { return m.marked(imageRisk[id]) }
 		slices.SortStableFunc(row.Affected, func(x, y FixImage) int {
-			return cmp.Or(compareBool(imageExposed[y.ImageID], imageExposed[x.ImageID]), cmp.Compare(y.WorkloadsTotal, x.WorkloadsTotal), cmp.Compare(x.Image, y.Image))
+			return cmp.Or(
+				compareBool(imageExposed[y.ImageID], imageExposed[x.ImageID]),
+				compareBool(markedImage(y.ImageID) != 0, markedImage(x.ImageID) != 0),
+				cmp.Compare(y.WorkloadsTotal, x.WorkloadsTotal),
+				cmp.Compare(x.Image, y.Image),
+			)
 		})
-		row.Affected = row.Affected[:min(len(row.Affected), j.lim.affectedPerCVE)]
+		row.Affected = capAffected(row.Affected, j.lim.affectedPerCVE, func(a FixImage) riskBits { return markedImage(a.ImageID) })
 		rows = append(rows, row)
 	}
-	// Most severe first, exposed first within each severity (see
-	// exposureTier), then most exposed workloads, then most workloads.
+	// Most severe first; within each severity fixes that clear a KEV CVE,
+	// then exposed first (see exposureTier), then most exposed workloads,
+	// then most workloads.
 	slices.SortFunc(rows, func(x, y Fix) int {
 		return cmp.Or(
 			cmp.Compare(severityRank(y.Severity), severityRank(x.Severity)),
+			compareBool(y.KEVCVEs > 0, x.KEVCVEs > 0),
 			cmp.Compare(exposureTier(y.ExposedTotal > 0, y.ExposureUnknown), exposureTier(x.ExposedTotal > 0, x.ExposureUnknown)),
 			cmp.Compare(y.ExposedTotal, x.ExposedTotal),
 			cmp.Compare(y.Workloads, x.Workloads),

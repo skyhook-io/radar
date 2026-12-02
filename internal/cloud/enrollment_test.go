@@ -264,6 +264,11 @@ func TestEnrollmentJoinsAndServesTheTunnelWithTheTokenInMemory(t *testing.T) {
 	if cfg.ClusterName != "nkp-api.prod-eu.example.com" {
 		t.Fatalf("tunnel name %q, want the name Radar picked", cfg.ClusterName)
 	}
+	// Radar Cloud's other calls go to the origin Radar enrolled with, not
+	// the agent URL's host.
+	if cfg.APIOrigin != hub.srv.URL {
+		t.Fatalf("tunnel API origin %q, want %q", cfg.APIOrigin, hub.srv.URL)
+	}
 	req := hub.requests()[0]
 	if req.AgentUID != testClusterUID || req.Namespace != testNamespace || req.Release != "radar" || req.Name != "nkp-api.prod-eu.example.com" || req.NameSource != NameSourceAPIServer {
 		t.Fatalf("enroll request = %+v", req)

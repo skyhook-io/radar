@@ -317,6 +317,7 @@ func (e *enroller) serveTunnel(ctx context.Context, res *EnrollResult) (bool, er
 	tunnel.ClusterID = res.ClusterID
 	tunnel.ClusterName = e.name
 	tunnel.CA = e.cfg.CA
+	tunnel.APIOrigin = e.cfg.HubOrigin
 	tunnel.Enrolled = true
 	var connected atomic.Bool
 	tunnel.OnConnected = func() { connected.Store(true) }
