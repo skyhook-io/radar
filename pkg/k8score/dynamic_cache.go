@@ -56,10 +56,18 @@ type informerKey struct {
 // informerEntry is one running informer plus its lifecycle handle. synced is
 // guarded by DynamicResourceCache.mu.
 type informerEntry struct {
-	informer  cache.SharedIndexInformer
+	informer  entryInformer
 	cancel    context.CancelFunc
 	synced    bool
 	startedAt time.Time
+}
+
+// entryInformer is what reads use of an entry's informer: a client-go
+// informer, or an emptyKindWatch standing in for one.
+type entryInformer interface {
+	HasSynced() bool
+	GetIndexer() cache.Indexer
+	AddEventHandler(handler cache.ResourceEventHandler) (cache.ResourceEventHandlerRegistration, error)
 }
 
 type retainedObservation struct {
@@ -553,7 +561,7 @@ func (d *DynamicResourceCache) ensureWatchingContext(ctx context.Context, gvr sc
 			return nil, scopeError(gvr, err)
 		}
 		for _, scopeNS := range scopes {
-			if err := d.startWatchingScope(gvr, scopeNS, keepNamespaceWatches && o.failedOpen); errors.Is(err, errNamespaceWatchesKept) {
+			if err := d.startWatchingScope(gvr, scopeNS, keepNamespaceWatches && o.failedOpen, o.emptyRV); errors.Is(err, errNamespaceWatchesKept) {
 				kept = true
 				return nil, scopeError(gvr, errScopeProbeIncomplete)
 			} else if err != nil {
@@ -612,7 +620,7 @@ func (d *DynamicResourceCache) hasCoveringInformer(gvr schema.GroupVersionResour
 // so a cluster-wide watch can cancel the namespace informers it supersedes
 // while Stop() still tears them all down.
 func (d *DynamicResourceCache) startWatching(gvr schema.GroupVersionResource, scopeNS string) error {
-	return d.startWatchingScope(gvr, scopeNS, false)
+	return d.startWatchingScope(gvr, scopeNS, false, "")
 }
 
 // errNamespaceWatchesKept refuses a cluster-wide watch that would replace
@@ -621,8 +629,10 @@ var errNamespaceWatchesKept = errors.New("namespace watches kept")
 
 // startWatchingScope is startWatching; keepNamespaceWatches refuses a
 // cluster-wide watch that would replace namespace watches, deciding under
-// the same lock that would replace them.
-func (d *DynamicResourceCache) startWatchingScope(gvr schema.GroupVersionResource, scopeNS string, keepNamespaceWatches bool) error {
+// the same lock that would replace them. A non-empty emptyRV, from a
+// cluster-wide list that held nothing, starts an emptyKindWatch instead of
+// an informer.
+func (d *DynamicResourceCache) startWatchingScope(gvr schema.GroupVersionResource, scopeNS string, keepNamespaceWatches bool, emptyRV string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -662,8 +672,21 @@ func (d *DynamicResourceCache) startWatchingScope(gvr schema.GroupVersionResourc
 				d.informerGeneration++
 			}
 		}
+		if emptyRV != "" {
+			d.startEmptyKindWatchLocked(gvr, emptyRV)
+			return nil
+		}
 	}
+	d.startInformerLocked(gvr, scopeNS, false)
+	return nil
+}
 
+// startInformerLocked starts the informer for key (gvr, scopeNS), which must
+// be free. promoted marks one replacing an emptyKindWatch: everything its
+// first list delivers was created after the kind was seen empty, so those
+// adds go out as live changes. Caller holds d.mu.
+func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResource, scopeNS string, promoted bool) {
+	key := informerKey{gvr: gvr, ns: scopeNS}
 	factory := d.factoryForNs(scopeNS)
 	informer := factory.ForResource(gvr).Informer()
 	// Apply the dynamic-cache transform BEFORE informer.Run so every
@@ -679,13 +702,7 @@ func (d *DynamicResourceCache) startWatchingScope(gvr schema.GroupVersionResourc
 	// must build a fresh factory: this one would hand back a stopped informer
 	// that reports synced. Without an index, reads of it from this GVR fail
 	// rather than miss.
-	indexers := cache.Indexers{}
-	if !isEventResource(gvr) {
-		maps.Copy(indexers, ownerUIDIndexers)
-	}
-	maps.Copy(indexers, gitopsMembersIndexers[gvr.GroupResource()])
-	maps.Copy(indexers, kueueQueueIndexers[gvr.GroupResource()])
-	maps.Copy(indexers, relations.ReferrerIndexers[gvr.GroupResource()])
+	indexers := dynamicIndexers(gvr)
 	for name := range informer.GetIndexer().GetIndexers() {
 		delete(indexers, name)
 	}
@@ -700,6 +717,7 @@ func (d *DynamicResourceCache) startWatchingScope(gvr schema.GroupVersionResourc
 	d.informers[key] = &informerEntry{
 		informer:  informer,
 		cancel:    cancel,
+		synced:    promoted,
 		startedAt: time.Now().UTC(),
 	}
 	delete(d.observations, gvr)
@@ -745,7 +763,19 @@ func (d *DynamicResourceCache) startWatchingScope(gvr schema.GroupVersionResourc
 		}
 		d.mu.Unlock()
 	}()
-	return nil
+}
+
+// dynamicIndexers are the indexes every informer of gvr carries beyond the
+// namespace index.
+func dynamicIndexers(gvr schema.GroupVersionResource) cache.Indexers {
+	indexers := cache.Indexers{}
+	if !isEventResource(gvr) {
+		maps.Copy(indexers, ownerUIDIndexers)
+	}
+	maps.Copy(indexers, gitopsMembersIndexers[gvr.GroupResource()])
+	maps.Copy(indexers, kueueQueueIndexers[gvr.GroupResource()])
+	maps.Copy(indexers, relations.ReferrerIndexers[gvr.GroupResource()])
+	return indexers
 }
 
 // nsCtxExpired reports whether a probe error is a context deadline/cancel —
@@ -844,6 +874,9 @@ type probeOutcome struct {
 	// failedOpen marks a cluster-wide scope chosen because the cluster-wide
 	// check failed for a reason other than a refusal, not because it passed.
 	failedOpen bool
+	// emptyRV is the resourceVersion of a cluster-wide list that held no
+	// objects, set only with WatchEmptyKindsLazily.
+	emptyRV string
 }
 
 func (d *DynamicResourceCache) walkScopes(gvr schema.GroupVersionResource, preferredNS string) probeOutcome {
@@ -903,7 +936,7 @@ func (d *DynamicResourceCache) walkScopesContext(parent context.Context, gvr sch
 	}
 
 	// Cluster-wide first — one informer then serves every namespace.
-	err := d.listProbe(ctx, gvr, "")
+	emptyRV, err := d.clusterListProbe(ctx, gvr)
 	if probeUnanswered(err) {
 		var unanswered []string
 		if preferredNS != "" {
@@ -913,7 +946,7 @@ func (d *DynamicResourceCache) walkScopesContext(parent context.Context, gvr sch
 	}
 	clusterAnswered = true
 	if err == nil {
-		return probeOutcome{scopes: []string{""}, complete: true, fullWalk: true, answered: []string{""}}
+		return probeOutcome{scopes: []string{""}, complete: true, fullWalk: true, answered: []string{""}, emptyRV: emptyRV}
 	}
 	if apierrors.IsUnauthorized(err) {
 		return probeOutcome{complete: true, fullWalk: true, err: err}
@@ -1278,7 +1311,7 @@ func (d *DynamicResourceCache) retryOnce(ctx context.Context, gvr schema.GroupVe
 		for _, scope := range o.scopes {
 			// A cluster-wide check that failed, rather than passed, is no
 			// reason to replace namespace watches that work: try again.
-			if err := d.startWatchingScope(gvr, scope, o.failedOpen); errors.Is(err, errNamespaceWatchesKept) {
+			if err := d.startWatchingScope(gvr, scope, o.failedOpen, o.emptyRV); errors.Is(err, errNamespaceWatchesKept) {
 				return false
 			} else if err != nil {
 				return true
@@ -2585,7 +2618,7 @@ func (d *DynamicResourceCache) WarmupParallel(gvrs []schema.GroupVersionResource
 		}
 		allStarted := true
 		for _, scope := range r.scopes {
-			if err := d.startWatching(r.gvr, scope); err == nil {
+			if err := d.startWatchingScope(r.gvr, scope, false, r.outcome.emptyRV); err == nil {
 				started = append(started, informerKey{gvr: r.gvr, ns: scope})
 			} else {
 				allStarted = false
