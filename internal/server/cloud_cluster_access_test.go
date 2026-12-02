@@ -131,8 +131,7 @@ func TestCloudClusterAccessSecretReviewsUseConnectionCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	k8s.ResetTestDynamicState()
-	t.Cleanup(k8s.ResetTestDynamicState)
+	t.Cleanup(k8s.SnapshotTestConnection())
 	conn := k8s.InstallTestConnection("cluster-access-check", cfg, client, nil)
 	t.Cleanup(k8s.SetTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected}))
 	for _, user := range []*auth.User{
