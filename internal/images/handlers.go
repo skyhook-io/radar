@@ -279,6 +279,7 @@ func (h *Handlers) inspectionRequest(w http.ResponseWriter, r *http.Request, ima
 	}
 	req.nodeOnly = c.nodeOnly
 	req.guarded = true
+	req.strictAddressPolicy = true
 	canUseSecret := func(secretName string) bool {
 		if shared {
 			// Everyone reaching a shared listener acts as Radar's ServiceAccount,

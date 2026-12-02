@@ -42,8 +42,10 @@ type InspectRequest struct {
 	PullSecretNames []string // Optional: explicit pull secret names
 	keychain        authn.Keychain
 	// guarded sends every registry request through the network guard; set
-	// for authenticated callers.
+	// for signed-in callers and shared listeners without authentication.
 	guarded bool
+	// strictAddressPolicy refuses loopback registries even out of cluster.
+	strictAddressPolicy bool
 	// nodeOnly: the Pod's node holds this image without having pulled it
 	// from a registry.
 	nodeOnly bool
