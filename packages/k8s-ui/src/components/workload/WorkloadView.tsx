@@ -46,13 +46,14 @@ import { WorkflowShutdownBadge } from '../shared/WorkflowStopDialog'
 import type { TimelineEvent, ResourceRef, Relationships, SelectedResource, ResolvedEnvFrom, Topology, TopologyNode, HPADiagnosis, WorkloadPodInfo, CertificateSigningRequestDetails } from '../../types'
 import type { GitOpsStatus } from '../../types/gitops'
 import type { ReadGap } from '../../types/read-coverage'
-import { workloadHistoryNotes, type WorkloadHistoryCoverage } from '../../utils/workload-history-notes'
+import { workloadHistoryBoundary, workloadHistoryNotes, type WorkloadHistoryCoverage } from '../../utils/workload-history-notes'
 import { isFetchError } from '../../types/fetch-error'
 import type { NavigateToResource } from '../../utils/navigation'
 import { refToSelectedResource, pluralToKind, knownKindForPluralWithGroup, kindToPlural, kindToPluralWithGroup, apiVersionToGroup } from '../../utils/navigation'
 import { jobSetMemberRunKey, neighborhoodFor, seedNodeIds, topologyNodeResourceKind } from '../../utils/topology-neighborhood'
 import { TopologyGraph } from '../topology/TopologyGraph'
 import { gitOpsOwnerFromRelationships, managerChipCoversGroup, managerChipPresentation, managerListing, type GitOpsOwnerRef } from '../../utils/gitops-owner'
+import { normalizeGitOpsManager, type GitOpsManager } from '../../utils/app-code'
 import { gitOpsRouteForResource } from '../../utils/gitops-route'
 import { buildResourceHierarchy, getAllEventsFromHierarchy, isProblematicEvent, type ResourceLane } from '../../utils/resource-hierarchy'
 import { TimelineSwimlanes, type TimeWindow } from '../timeline/TimelineSwimlanes'
@@ -1333,7 +1334,11 @@ export function WorkloadView({
                 eventsError={resourceFocusedK8sError}
                 updatesError={resourceFocusedUpdatesError}
                 sourceSection={effectiveWorkloadSource && !drawerSpec ? (
-                  <WorkloadSourceSection state={effectiveWorkloadSource} variant="section" />
+                  <WorkloadSourceSection
+                    state={effectiveWorkloadSource}
+                    variant="section"
+                    templateImages={extractTemplateImages(resource, selectedResource.kind)}
+                  />
                 ) : undefined}
                 mainFooter={renderOverviewExtraForState && renderOverviewExtraForState({ kind, namespace, name, group, context: 'drawer' })}
               />
@@ -1640,6 +1645,7 @@ export function WorkloadView({
                   : `Changes to this ${displayKindName(apiKind, resource?.kind)}.`}
                 incomplete={historyIncomplete}
                 historyCoverage={historyCoverage}
+                gitopsManager={!helmOwner && gitopsOwner ? normalizeGitOpsManager(gitopsOwner.tool) : undefined}
                 historyGaps={historyGaps}
                 error={historyError}
                 onRetry={onRetryHistory}
@@ -1954,6 +1960,7 @@ function EventsTab({
   incomplete,
   historyCoverage,
   historyGaps,
+  gitopsManager,
   error,
   onRetry,
   selectedEventId,
@@ -1973,6 +1980,7 @@ function EventsTab({
   incomplete?: boolean
   historyCoverage?: WorkloadHistoryCoverage | null
   historyGaps?: ReadGap[] | null
+  gitopsManager?: GitOpsManager
   error?: Error | null
   onRetry?: () => void
   selectedEventId: string | null
@@ -2103,8 +2111,12 @@ function EventsTab({
     )
   }
 
-  const notes = workloadHistoryNotes(historyCoverage, historyGaps)
-  const historySince = historyCoverage?.complete_since
+  // With events listed, the dated start of the held history is a divider in
+  // the list (shown only when something older is listed), not a note on top.
+  const listing = cleanEvents.length > 0
+  const historyBoundary = listing ? workloadHistoryBoundary(historyCoverage) : null
+  const notes = workloadHistoryNotes(historyCoverage, historyGaps, { boundaryInList: listing })
+  const historySince = historyBoundary ? undefined : historyCoverage?.complete_since
   const historyDetails = (
     <ul className="space-y-1">
       {incomplete && <li>Some past runs or related resources may be missing.</li>}
@@ -2234,6 +2246,8 @@ function EventsTab({
             <TimelineList
               compact
               events={cleanEvents}
+              historyBoundary={historyBoundary ?? undefined}
+              gitopsManager={gitopsManager}
               isLoading={false}
               onResourceClick={onResourceClick}
               selectedEventId={selectedEventId}
@@ -2376,7 +2390,11 @@ function InfoTab({
           eventsError={eventsError}
           updatesError={updatesError}
           sourceSection={workloadSource ? (
-            <WorkloadSourceSection state={workloadSource} variant="section" />
+            <WorkloadSourceSection
+              state={workloadSource}
+              variant="section"
+              templateImages={extractTemplateImages(resource, selectedResource.kind)}
+            />
           ) : undefined}
           eventsHint={onSwitchToTimeline && (
             <button
@@ -3299,7 +3317,11 @@ function CurrentStateCard({ resource, apiKind, readiness, workloadSource }: { re
       </div>
       {workloadSource && (
         <div className="mt-3 border-t border-theme-border-subtle pt-3">
-          <WorkloadSourceSection state={workloadSource} variant="inline" />
+          <WorkloadSourceSection
+            state={workloadSource}
+            variant="inline"
+            templateImages={extractTemplateImages(resource, apiKind)}
+          />
         </div>
       )}
     </OverviewCard>
@@ -3308,9 +3330,25 @@ function CurrentStateCard({ resource, apiKind, readiness, workloadSource }: { re
 
 function getPodTemplateSpec(resource: any, apiKind: string) {
   const spec = resource?.spec || {}
-  return apiKind.toLowerCase() === 'cronjobs'
+  const k = apiKind.toLowerCase()
+  return k === 'cronjobs' || k === 'cronjob'
     ? spec.jobTemplate?.spec?.template?.spec
     : spec.template?.spec
+}
+
+function extractTemplateImages(resource: any, apiKind: string): Record<string, string> | undefined {
+  const templateSpec = getPodTemplateSpec(resource, apiKind)
+  if (!templateSpec) return undefined
+  const out: Record<string, string> = {}
+  for (const list of [templateSpec.containers, templateSpec.initContainers]) {
+    if (!Array.isArray(list)) continue
+    for (const c of list) {
+      if (typeof c?.name === 'string' && c.name && typeof c?.image === 'string' && c.image.trim()) {
+        out[c.name] = c.image.trim()
+      }
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined
 }
 
 export function jobPhase(job: any): 'Complete' | 'Failed' | 'Held by Kueue' | 'Suspended' | 'Running' | 'Pending' {
@@ -3458,7 +3496,11 @@ function RuntimeCard({
 
         {workloadSource && (
           <div className="border-t border-theme-border pt-3">
-            <WorkloadSourceSection state={workloadSource} variant="inline" />
+            <WorkloadSourceSection
+              state={workloadSource}
+              variant="inline"
+              templateImages={extractTemplateImages(resource, apiKind)}
+            />
           </div>
         )}
 

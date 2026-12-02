@@ -79,6 +79,15 @@ describe('workload history, whose flag shipped with its endpoint', () => {
   })
 })
 
+describe('runningCodeHistory capability flag', () => {
+  it('reports supported only when advertised, unsupported when omitted or false, and unknown before capabilities load', () => {
+    expect(radarFeatureSupport('runningCodeHistory', { features: { runningCodeHistory: true } }, undefined)).toBe('supported')
+    expect(radarFeatureSupport('runningCodeHistory', { features: { runningCodeHistory: false } }, 'v99.0.0')).toBe('unsupported')
+    expect(radarFeatureSupport('runningCodeHistory', { features: { workloadHistory: true } }, 'v99.0.0')).toBe('unsupported')
+    expect(radarFeatureSupport('runningCodeHistory', undefined, 'v99.0.0')).toBe('unknown')
+  })
+})
+
 // A behavior change on endpoints every Radar serves: only the flag tells.
 describe('Argo CD rollback and auto-sync, gated on argoRollbackSync', () => {
   it.each(['argoRollback', 'argoAutoSyncEnable'] as const)('%s trusts the flag and reads its absence as too old', (feature) => {

@@ -54,6 +54,9 @@ const (
 	SourceUnknownIdentityUnknown = "image_identity_unknown"
 	SourceUnknownBudgetExhausted = "budget_exhausted"
 	SourceUnknownPlatformUnknown = "platform_unknown"
+	// SourceUnknownNotRead marks an image a CacheOnly read found nothing cached
+	// for; only CacheOnly reads report it.
+	SourceUnknownNotRead = "not_read"
 )
 
 const (
@@ -109,6 +112,38 @@ type ImageSource struct {
 	Source          imagesource.Evidence `json:"source"`
 	Provenance      string               `json:"provenance"`
 	Unknown         *SourceUnknown       `json:"unknown,omitempty"`
+	// RunningSince is when this digest started running in the workload, as
+	// RFC3339; RunningSinceFrom names the rule that answered it
+	// (RunningSinceRecorded or RunningSinceReplicaSet). Set by the workload
+	// source assembly, never by the reader.
+	RunningSince     string `json:"runningSince,omitempty"`
+	RunningSinceFrom string `json:"runningSinceFrom,omitempty"`
+	// Previous is what the container ran before, from the same recorded change
+	// that answered RunningSince.
+	Previous *PreviousImage `json:"previous,omitempty"`
+}
+
+const (
+	// RunningSinceRecorded dates the digest by the newest readable
+	// RunningCodeChanged row for the container (observed live, or a
+	// non-approximate rebuilt ReplicaSet row when the caller can get
+	// replicasets).
+	RunningSinceRecorded = "recorded"
+	// RunningSinceReplicaSet dates the digest by the creation of the one
+	// digest-pinned, never-reused Deployment ReplicaSet whose Pods run it.
+	RunningSinceReplicaSet = "replicaset"
+)
+
+// PreviousImage is the old side of a recorded code change, emitted only with
+// RunningSinceRecorded when the old side had a single unambiguous digest
+// (len(old) == 1 and omittedOld == 0). Revision and Repository are present
+// only when the recorded facts were not suspect and differ from the current
+// commit.
+type PreviousImage struct {
+	Revision   string `json:"revision,omitempty"`
+	Repository string `json:"repository,omitempty"`
+	Image      string `json:"image,omitempty"`
+	Digest     string `json:"digest,omitempty"`
 }
 
 // SourceUnknown explains why an image's source could not be resolved.
@@ -130,6 +165,18 @@ type SourceRequest struct {
 	// proxies only) even when Radar is running outside a cluster — used when auth
 	// is enabled or the server is bound to a shared listener.
 	StrictAddressPolicy bool
+	// Budget optionally tightens the total registry read deadline below the
+	// reader's default (rows not reached before it expires report
+	// budget_exhausted). Values <= 0 or larger than the reader default are ignored.
+	Budget time.Duration
+	// Deadline optionally sets an absolute cutoff for registry reads (tightened
+	// against the reader's default budget). An already-elapsed Deadline skips
+	// uncached network work and reports budget_exhausted for unreached rows.
+	Deadline time.Time
+	// CacheOnly answers from entries cached under the caller's credentials and
+	// from Pod facts, never contacting a registry; images with nothing cached
+	// report not_read.
+	CacheOnly bool
 }
 
 type backoffKey struct {
@@ -164,11 +211,117 @@ type SourceReader struct {
 	inflight   map[string]*inflightSourceFetch
 }
 
+type inflightFetchKey struct{}
+
+type inflightWaiter struct {
+	deadline    time.Time
+	hasDeadline bool
+}
+
+func newInflightWaiter(ctx context.Context) *inflightWaiter {
+	d, ok := ctx.Deadline()
+	return &inflightWaiter{deadline: d, hasDeadline: ok}
+}
+
 type inflightSourceFetch struct {
-	done    chan struct{}
-	res     sourceFetchResult
-	waiters int
-	cancel  context.CancelFunc
+	done          chan struct{}
+	res           sourceFetchResult
+	cancel        context.CancelFunc
+	fetchDeadline time.Time
+
+	mu         sync.Mutex
+	waiterSet  map[*inflightWaiter]struct{}
+	provCancel context.CancelFunc
+	provTimer  *time.Timer
+	timerGen   uint64
+	partial    sourceFetchResult
+	hasPartial bool
+}
+
+func (f *inflightSourceFetch) effectiveDeadlineLocked() time.Time {
+	if len(f.waiterSet) == 0 {
+		return f.fetchDeadline
+	}
+	var maxD time.Time
+	for w := range f.waiterSet {
+		if !w.hasDeadline {
+			return f.fetchDeadline
+		}
+		if w.deadline.After(maxD) {
+			maxD = w.deadline
+		}
+	}
+	if !maxD.IsZero() && maxD.Before(f.fetchDeadline) {
+		return maxD
+	}
+	return f.fetchDeadline
+}
+
+func (f *inflightSourceFetch) rescheduleProvenanceMarginLocked() {
+	if f.provTimer != nil {
+		f.provTimer.Stop()
+		f.provTimer = nil
+	}
+	f.timerGen++
+	if f.provCancel == nil {
+		return
+	}
+	remaining := time.Until(f.effectiveDeadlineLocked())
+	if remaining <= 40*time.Millisecond {
+		cancel := f.provCancel
+		f.provCancel = nil
+		cancel()
+		return
+	}
+	margin := min(200*time.Millisecond, remaining/4)
+	gen := f.timerGen
+	f.provTimer = time.AfterFunc(remaining-margin, func() {
+		f.mu.Lock()
+		if f.timerGen != gen || f.provCancel == nil {
+			f.mu.Unlock()
+			return
+		}
+		cancel := f.provCancel
+		f.provCancel = nil
+		f.provTimer = nil
+		f.mu.Unlock()
+		cancel()
+	})
+}
+
+func (f *inflightSourceFetch) addWaiter(w *inflightWaiter) {
+	f.mu.Lock()
+	f.waiterSet[w] = struct{}{}
+	f.rescheduleProvenanceMarginLocked()
+	f.mu.Unlock()
+}
+
+func (f *inflightSourceFetch) removeWaiter(w *inflightWaiter) (int, sourceFetchResult, bool) {
+	f.mu.Lock()
+	delete(f.waiterSet, w)
+	remaining := len(f.waiterSet)
+	partial, hasPartial := f.partial, f.hasPartial
+	if remaining > 0 {
+		f.rescheduleProvenanceMarginLocked()
+	} else {
+		f.timerGen++
+		if f.provTimer != nil {
+			f.provTimer.Stop()
+			f.provTimer = nil
+		}
+	}
+	f.mu.Unlock()
+	return remaining, partial, hasPartial
+}
+
+func (f *inflightSourceFetch) setPartial(res sourceFetchResult) {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	f.partial = res
+	f.hasPartial = true
+	f.mu.Unlock()
 }
 
 type cachedSource struct {
@@ -190,6 +343,7 @@ type sourceFetchResult struct {
 	provenanceFailureReason string
 	resolvedPlatform        v1.Platform
 	platformResolved        bool
+	platformSpecific        bool
 	failureReason           string
 	blockedPrivateHost      bool
 	skipped                 bool
@@ -291,7 +445,22 @@ func (r *SourceReader) Read(ctx context.Context, req SourceRequest) []ImageSourc
 	if budget <= 0 {
 		budget = sourceReadBudget
 	}
-	readCtx, cancel := context.WithTimeout(ctx, budget)
+	if req.Budget > 0 && req.Budget < budget {
+		budget = req.Budget
+	}
+	var (
+		readCtx context.Context
+		cancel  context.CancelFunc
+	)
+	if !req.Deadline.IsZero() {
+		deadline := req.Deadline
+		if maxDeadline := time.Now().Add(budget); maxDeadline.Before(deadline) {
+			deadline = maxDeadline
+		}
+		readCtx, cancel = context.WithDeadline(ctx, deadline)
+	} else {
+		readCtx, cancel = context.WithTimeout(ctx, budget)
+	}
 	defer cancel()
 
 	// Resolve RegistryAccess once per distinct (namespace, pull-secret set)
@@ -336,10 +505,17 @@ func (r *SourceReader) Read(ctx context.Context, req SourceRequest) []ImageSourc
 		access := unionGroupAccess(g.podsList, accessByKey)
 		creds := r.credentials(readCtx, g.ref, access)
 		if cached, hit := r.lookupCachedGroup(g, req.StrictAddressPolicy, creds); hit {
-			if cached.failureReason == "" || readCtx.Err() == nil {
+			if cached.failureReason == "" || readCtx.Err() == nil || req.CacheOnly {
 				results[i] = cached
 				continue
 			}
+		}
+		if req.CacheOnly {
+			results[i] = sourceFetchResult{
+				provenanceStatus: ProvenanceNotChecked,
+				failureReason:    SourceUnknownNotRead,
+			}
+			continue
 		}
 		if readCtx.Err() != nil {
 			results[i] = sourceFetchResult{
@@ -797,6 +973,89 @@ func imageRefWithoutTagOrDigest(specImage string) string {
 	return beforeDigest
 }
 
+// CachedSource answers a spec image pinned by digest from what earlier reads
+// left in the cache, and never contacts a registry: an image named by tag, or
+// a digest no read has cached, answers false. Entries count only under the
+// credentials access allows, as Read would use them, and for any platform as
+// long as every cached platform names the same source.
+func (r *SourceReader) CachedSource(ctx context.Context, specImage string, access RegistryAccess, strictPolicy bool) (ImageSource, bool) {
+	ref, err := name.ParseReference(specImage)
+	if err != nil {
+		return ImageSource{}, false
+	}
+	digest, ok := ref.(name.Digest)
+	if !ok {
+		return ImageSource{}, false
+	}
+	creds := r.credentials(ctx, digest, access)
+	prefix := digest.Name() + "|"
+
+	var keys []string
+	r.mu.Lock()
+	for key := range r.cache {
+		rest, ok := strings.CutPrefix(key, prefix)
+		if !ok {
+			continue
+		}
+		allowed := false
+		for _, c := range creds {
+			if platformPart, ok := strings.CutSuffix(rest, "|"+c.id()); ok {
+				allowed = strings.HasSuffix(platformPart, "|strict") == strictPolicy
+				break
+			}
+		}
+		if allowed {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	var hits []sourceFetchResult
+	for _, key := range keys {
+		if res, hit := r.getCachedLocked(key); hit && !res.skipped && res.failureReason == "" && !res.platformSpecific {
+			hits = append(hits, res)
+		}
+	}
+	r.mu.Unlock()
+	if len(hits) == 0 {
+		return ImageSource{}, false
+	}
+
+	var row ImageSource
+	for i, res := range hits {
+		ev := imagesource.Resolve(imagesource.Inputs{
+			Labels:        res.labels,
+			ImageEnv:      res.imageEnv,
+			Tag:           imageTag(specImage),
+			ImageRef:      imageRefWithoutTagOrDigest(specImage),
+			ConfigCreated: res.configCreated,
+			Provenance:    res.provenance,
+		})
+		if i > 0 && (!sameFact(ev.Repository, row.Source.Repository) || !sameFact(ev.Revision, row.Source.Revision)) {
+			return ImageSource{}, false
+		}
+		if i == 0 {
+			provStatus := res.provenanceStatus
+			if provStatus == "" {
+				provStatus = ProvenanceNotChecked
+			}
+			row = ImageSource{Image: specImage, Digest: digest.Name(), Source: ev, Provenance: provStatus}
+		}
+	}
+	if row.Source.Repository == nil && row.Source.Revision == nil && row.Source.RevisionCandidate == nil {
+		row.Unknown = &SourceUnknown{Reason: SourceUnknownNoMetadata}
+	}
+	return row, true
+}
+
+// sameFact compares what a reader would be told: one platform's verified
+// commit and another's possibly inherited one with the same value disagree.
+func sameFact(a, b *imagesource.Fact) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Value == b.Value && a.Suspect == b.Suspect
+}
+
 // credentials orders lookup credentials the same way Java4Shell does:
 // anonymous first, then each allowed pull secret that has credentials for ref,
 // then Radar's own ambient credentials when authorized.
@@ -977,6 +1236,8 @@ func (r *SourceReader) fetchSingleflight(ctx context.Context, ref name.Reference
 		timeout = sourceReadBudget
 	}
 
+	waiter := newInflightWaiter(ctx)
+
 	// Fast path: cache hit or attach to an already-admitted in-flight lookup
 	// without consuming a registry slot.
 	r.mu.Lock()
@@ -986,9 +1247,9 @@ func (r *SourceReader) fetchSingleflight(ctx context.Context, ref name.Reference
 	}
 	f := r.inflight[cacheKey]
 	if f != nil {
-		f.waiters++
+		f.addWaiter(waiter)
 		r.mu.Unlock()
-		return r.waitSingleflight(ctx, cacheKey, f)
+		return r.waitSingleflight(ctx, cacheKey, f, waiter)
 	}
 	r.mu.Unlock()
 
@@ -1007,10 +1268,10 @@ func (r *SourceReader) fetchSingleflight(ctx context.Context, ref name.Reference
 		return cached, false
 	}
 	if existing := r.inflight[cacheKey]; existing != nil {
-		existing.waiters++
+		existing.addWaiter(waiter)
 		r.mu.Unlock()
 		<-r.slots
-		return r.waitSingleflight(ctx, cacheKey, existing)
+		return r.waitSingleflight(ctx, cacheKey, existing, waiter)
 	}
 	if r.rateLimitedLocked(registry, c.id() != "anonymous") {
 		r.mu.Unlock()
@@ -1026,12 +1287,15 @@ func (r *SourceReader) fetchSingleflight(ctx context.Context, ref name.Reference
 		return sourceFetchResult{}, true
 	}
 
-	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	fetchDeadline := time.Now().Add(timeout)
+	fetchCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), fetchDeadline)
 	f = &inflightSourceFetch{
-		done:    make(chan struct{}),
-		waiters: 1,
-		cancel:  cancel,
+		done:          make(chan struct{}),
+		cancel:        cancel,
+		fetchDeadline: fetchDeadline,
+		waiterSet:     map[*inflightWaiter]struct{}{waiter: {}},
 	}
+	fetchCtx = context.WithValue(fetchCtx, inflightFetchKey{}, f)
 	r.inflight[cacheKey] = f
 	r.mu.Unlock()
 
@@ -1068,23 +1332,26 @@ func (r *SourceReader) fetchSingleflight(ctx context.Context, ref name.Reference
 		r.mu.Unlock()
 	}()
 
-	return r.waitSingleflight(ctx, cacheKey, f)
+	return r.waitSingleflight(ctx, cacheKey, f, waiter)
 }
 
-func (r *SourceReader) waitSingleflight(ctx context.Context, cacheKey string, f *inflightSourceFetch) (sourceFetchResult, bool) {
+func (r *SourceReader) waitSingleflight(ctx context.Context, cacheKey string, f *inflightSourceFetch, w *inflightWaiter) (sourceFetchResult, bool) {
 	select {
 	case <-f.done:
 		return f.res, false
 	case <-ctx.Done():
 		r.mu.Lock()
-		f.waiters--
-		if f.waiters == 0 {
+		remaining, partial, hasPartial := f.removeWaiter(w)
+		if remaining == 0 {
 			f.cancel()
 			if r.inflight[cacheKey] == f {
 				delete(r.inflight, cacheKey)
 			}
 		}
 		r.mu.Unlock()
+		if hasPartial && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return partial, false
+		}
 		return sourceFetchResult{}, true
 	}
 }
@@ -1233,6 +1500,22 @@ func (r *SourceReader) roundTripper(strictPolicy, authenticated bool) (http.Roun
 }
 
 func armProvenanceMargin(ctx context.Context, cancelLookup context.CancelFunc) func() {
+	if f, _ := ctx.Value(inflightFetchKey{}).(*inflightSourceFetch); f != nil {
+		f.mu.Lock()
+		f.provCancel = cancelLookup
+		f.rescheduleProvenanceMarginLocked()
+		f.mu.Unlock()
+		return func() {
+			f.mu.Lock()
+			f.provCancel = nil
+			f.timerGen++
+			if f.provTimer != nil {
+				f.provTimer.Stop()
+				f.provTimer = nil
+			}
+			f.mu.Unlock()
+		}
+	}
 	deadline, ok := ctx.Deadline()
 	if !ok {
 		return func() {}
@@ -1300,7 +1583,9 @@ func (r *SourceReader) fetchImageSource(ctx context.Context, ref name.Reference,
 			failureReason:    SourceUnknownPlatformUnknown,
 		}, false, false, nil
 	case platformSelectMultiple:
-		return r.fetchMultiArchAgreement(ctx, lookupCtx, cancelLookup, ref, idx, idxManifest.Manifests, sel.candidates)
+		res, provRL, provInt, err := r.fetchMultiArchAgreement(ctx, lookupCtx, cancelLookup, ref, idx, idxManifest.Manifests, sel.candidates)
+		res.platformSpecific = sel.platformSpecific
+		return res, provRL, provInt, err
 	}
 
 	childDesc := sel.descriptor
@@ -1319,12 +1604,24 @@ func (r *SourceReader) fetchImageSource(ctx context.Context, ref name.Reference,
 		platformKnown = true
 	}
 
+	if f, _ := ctx.Value(inflightFetchKey{}).(*inflightSourceFetch); f != nil {
+		partial := derivedFromConfig(cfg, nil, ProvenanceUnreadable)
+		partial.provenanceFailureReason = SourceUnknownBudgetExhausted
+		partial.platformSpecific = sel.platformSpecific
+		if platformAssumed && platformKnown && resolvedPlatform.OS != "" && resolvedPlatform.Architecture != "" {
+			partial.resolvedPlatform = resolvedPlatform
+			partial.platformResolved = true
+		}
+		f.setPartial(partial)
+	}
+
 	stopMargin := armProvenanceMargin(ctx, cancelLookup)
 	prov, provStatus, provRateLimited, provInterrupted := readIndexProvenance(lookupCtx, idx, idxManifest.Manifests, childDesc.Digest)
 	stopMargin()
 
 	res := derivedFromConfig(cfg, prov, provStatus)
 	res.provenanceFailureReason = provenanceFailureReason(provStatus, provRateLimited, provInterrupted)
+	res.platformSpecific = sel.platformSpecific
 	if platformAssumed && platformKnown && resolvedPlatform.OS != "" && resolvedPlatform.Architecture != "" {
 		res.resolvedPlatform = resolvedPlatform
 		res.platformResolved = true
@@ -1367,6 +1664,27 @@ func (r *SourceReader) fetchMultiArchAgreement(ctx, lookupCtx context.Context, c
 		cfgs[i] = cfg
 	}
 
+	imageRef := ref.Context().Name()
+	if f, _ := ctx.Value(inflightFetchKey{}).(*inflightSourceFetch); f != nil {
+		partialResults := make([]sourceFetchResult, len(cfgs))
+		partialEvs := make([]imagesource.Evidence, len(cfgs))
+		for i, cfg := range cfgs {
+			res := derivedFromConfig(cfg, nil, ProvenanceUnreadable)
+			partialResults[i] = res
+			partialEvs[i] = imagesource.Resolve(imagesource.Inputs{
+				Labels:        res.labels,
+				ImageEnv:      res.imageEnv,
+				ImageRef:      imageRef,
+				ConfigCreated: res.configCreated,
+			})
+		}
+		if childrenEvidenceAgree(partialEvs) {
+			partial := mergeMultiArchEvidence(partialResults, partialEvs, true)
+			partial.provenanceFailureReason = SourceUnknownBudgetExhausted
+			f.setPartial(partial)
+		}
+	}
+
 	stopMargin := armProvenanceMargin(ctx, cancelLookup)
 	defer stopMargin()
 
@@ -1375,7 +1693,6 @@ func (r *SourceReader) fetchMultiArchAgreement(ctx, lookupCtx context.Context, c
 	anyRateLimited := false
 	anyInterrupted := false
 	anyUnreadable := false
-	imageRef := ref.Context().Name()
 
 	for i, childDesc := range candidates {
 		var prov *imagesource.Provenance
@@ -1606,6 +1923,8 @@ func mergeMultiArchEvidence(childResults []sourceFetchResult, childEvs []imageso
 		}
 		if fact.Suspect == imagesource.SuspectMayBeInherited {
 			copyInheritedHints(&merged, setLabel, childResults[revIdx])
+		} else if fact.Suspect == "" && merged.configCreated.IsZero() && !childResults[revIdx].configCreated.IsZero() {
+			merged.configCreated = childResults[revIdx].configCreated
 		}
 	}
 
@@ -1654,6 +1973,7 @@ type platformSelection struct {
 	descriptor       v1.Descriptor
 	resolvedPlatform v1.Platform
 	platformKnown    bool
+	platformSpecific bool
 	candidates       []v1.Descriptor
 }
 
@@ -1725,8 +2045,9 @@ func selectPlatformDescriptor(manifests []v1.Descriptor, target v1.Platform, pla
 	}
 	if len(matches) > 1 {
 		return platformSelection{
-			kind:       platformSelectMultiple,
-			candidates: matches,
+			kind:             platformSelectMultiple,
+			candidates:       matches,
+			platformSpecific: len(runnable) > len(matches),
 		}
 	}
 	d := matches[0]
@@ -1735,6 +2056,7 @@ func selectPlatformDescriptor(manifests []v1.Descriptor, target v1.Platform, pla
 		descriptor:       d,
 		resolvedPlatform: *d.Platform,
 		platformKnown:    true,
+		platformSpecific: len(runnable) > 1,
 	}
 }
 

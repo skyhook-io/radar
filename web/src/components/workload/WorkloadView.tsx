@@ -326,6 +326,9 @@ interface WorkloadViewProps {
   pushTabHistory?: boolean
   breadcrumb?: ReactNode
   extraTabs?: WorkloadExtraTab[]
+  /** Shown at the top of the Overview tab, after operational issues (an
+   *  application's Environments panel). */
+  overviewLead?: ReactNode
   tabOrder?: string[]
   subheader?: ReactNode
   specTab?: { label?: string; icon?: ReactNode; lead?: ReactNode; render?: () => ReactNode }
@@ -624,6 +627,7 @@ export function WorkloadView({
   name,
   expanded = true,
   pushTabHistory = false,
+  overviewLead,
   ...rest
 }: WorkloadViewProps) {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -1635,9 +1639,10 @@ export function WorkloadView({
             rowChanges={issueRowNotes.rowChanges}
             onVisibleIssuesChange={issueRowNotes.onVisibleIssuesChange}
           />
+          {overviewLead}
           </div>
         )}
-        hasOverviewLead={hasOperationalIssues || Boolean(schedulingEvidence && schedulingEvidence.state !== 'reported') || nodeCertificateContextVisible(certificateEvidence, hasCertificateIssue)}
+        hasOverviewLead={Boolean(overviewLead) || hasOperationalIssues || Boolean(schedulingEvidence && schedulingEvidence.state !== 'reported') || nodeCertificateContextVisible(certificateEvidence, hasCertificateIssue)}
         hasOperationalIssues={hasOperationalIssues}
         operationalIssuesPending={issuesPending}
         // A manager answer's chip links only managers the server found; a

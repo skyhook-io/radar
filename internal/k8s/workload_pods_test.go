@@ -640,3 +640,40 @@ func TestWorkloadPodsRefusesDynamicRootsOutsideTheWatchedNamespace(t *testing.T)
 		}
 	}
 }
+
+func TestWorkloadTemplateContainersReadsOnlyTheDeclaredTemplate(t *testing.T) {
+	spec := func(names ...string) corev1.PodSpec {
+		var s corev1.PodSpec
+		for _, n := range names {
+			s.Containers = append(s.Containers, corev1.Container{Name: n, Image: n + ":1"})
+		}
+		return s
+	}
+	withInit := spec("api")
+	withInit.InitContainers = []corev1.Container{{Name: "migrate", Image: "migrate:1"}}
+	cache := newOwnershipCache(t,
+		map[string]bool{k8score.Pods: true, k8score.Deployments: true, k8score.CronJobs: true, k8score.Jobs: true},
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "api"}, Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: withInit}}},
+		&batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "nightly"}, Spec: batchv1.CronJobSpec{JobTemplate: batchv1.JobTemplateSpec{Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: spec("report", "uploader")}}}}},
+		// The Pod carries an injected mesh proxy; the template does not.
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "api-1"}, Spec: spec("api", "istio-proxy")},
+	)
+
+	for _, tc := range []struct {
+		kind, name string
+		want       []string
+		ok         bool
+	}{
+		{"deployments", "api", []string{"migrate", "api"}, true},
+		{"cronjob", "nightly", []string{"report", "uploader"}, true},
+		{"deployment", "missing", nil, false},
+		{"workflow", "w", nil, false},
+	} {
+		t.Run(tc.kind+"/"+tc.name, func(t *testing.T) {
+			got, ok := WorkloadTemplateContainers(cache, tc.kind, "shop", tc.name)
+			if ok != tc.ok || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("WorkloadTemplateContainers = %v, %v; want %v, %v", got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}

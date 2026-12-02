@@ -903,6 +903,14 @@ func (s *PostgresStore) Stats() StoreStats {
 	return stats
 }
 
+// RetentionConfig implements timeline.RetentionConfig without querying Postgres.
+func (s *PostgresStore) RetentionConfig() (time.Duration, int) {
+	s.cleanupMu.RLock()
+	age := s.retentionAge
+	s.cleanupMu.RUnlock()
+	return age, 0
+}
+
 // Cleanup removes events older than the given duration.
 func (s *PostgresStore) Cleanup(ctx context.Context, maxAge time.Duration) (int64, error) {
 	ctx, cancel := withPostgresOperationTimeout(ctx)

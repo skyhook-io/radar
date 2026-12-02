@@ -216,6 +216,8 @@ export interface FeatureCapabilities {
   policyResource?: boolean
   workloadHistory?: boolean
   workloadSource?: boolean
+  /** This Radar records running-code changes (RunningCodeChanged timeline rows). */
+  runningCodeHistory?: boolean
   cnpgWorkspace?: boolean
   cnpgProtectionSetup?: boolean
   cnpgPostureChecks?: boolean

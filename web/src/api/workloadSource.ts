@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { useQuery, type QueryClient, type UseQueryResult } from '@tanstack/react-query'
+import { useQueries, useQuery, useQueryClient, type QueryClient, type UseQueryResult } from '@tanstack/react-query'
 import {
   getRadarUpgradeRequirement,
   type RadarUpgradeRequirement,
@@ -183,10 +183,25 @@ export function createWorkloadSourceInvalidator(
   }
 }
 
+function shouldDropCachedSourceOnError(error: unknown): boolean {
+  const status = (error as { status?: number } | null)?.status
+  return status === 401 || status === 403 || status === 404
+}
+
 export type WorkloadSourceQueryResult = UseQueryResult<WorkloadSourceResponse, Error> & {
   support: RadarFeatureSupport
   upgrade: RadarUpgradeRequirement | null
   cachedData?: WorkloadSourceResponse
+}
+
+// Evicts cached data on the existing query entry without deleting the entry
+// (removeQueries on a mounted query triggers a fresh refetch) and without
+// calling setQueryData(undefined) (which is a no-op in TanStack Query v5).
+function evictCachedWorkloadSource(queryClient: QueryClient, queryKey: readonly unknown[]) {
+  queryClient.getQueryCache().find({ queryKey, exact: true })?.setState({
+    data: undefined,
+    dataUpdatedAt: 0,
+  })
 }
 
 export function useWorkloadSource(
@@ -212,16 +227,26 @@ export function useWorkloadSource(
       ? last.data
       : undefined
 
+  const queryClient = useQueryClient()
   const { guard, gatedKey, support, upgrade } = useRadarFeature('workloadSource')
   const query = useQuery<WorkloadSourceResponse, Error>({
     queryKey: ['workload-source', apiBase, normalizedKind, namespace, name, normalizedUid, ...gatedKey],
-    queryFn: ({ signal }) =>
-      guard(() =>
-        fetchJSON<WorkloadSourceResponse>(
-          `/workloads/${encodeURIComponent(normalizedKind)}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/source`,
-          signal,
-        ),
-      ),
+    queryFn: async ({ signal, queryKey }) => {
+      try {
+        return await guard(() =>
+          fetchJSON<WorkloadSourceResponse>(
+            `/workloads/${encodeURIComponent(normalizedKind)}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/source`,
+            signal,
+          ),
+        )
+      } catch (err) {
+        if (shouldDropCachedSourceOnError(err)) {
+          lastSuccessRef.current = null
+          evictCachedWorkloadSource(queryClient, queryKey)
+        }
+        throw err
+      }
+    },
     placeholderData: () => sameWorkloadCached,
     staleTime: 60_000,
     // Fallback for large clusters where namespace-scoped SSE streams filter out
@@ -235,13 +260,17 @@ export function useWorkloadSource(
     enabled: enabled && Boolean(normalizedKind && namespace && name),
   })
 
+  const dropCached = shouldDropCachedSourceOnError(query.error)
+
   useEffect(() => {
-    if (query.data && !query.isPlaceholderData) {
+    if (dropCached) {
+      lastSuccessRef.current = null
+    } else if (query.data && !query.isPlaceholderData) {
       lastSuccessRef.current = { base: workloadBase, uid: normalizedUid, data: query.data }
     } else if (lastSuccessRef.current && !sameWorkloadCached) {
       lastSuccessRef.current = null
     }
-  }, [query.data, query.isPlaceholderData, workloadBase, normalizedUid, sameWorkloadCached])
+  }, [dropCached, query.data, query.isPlaceholderData, workloadBase, normalizedUid, sameWorkloadCached])
 
   const { error, refetch } = query
   useEffect(() => {
@@ -254,7 +283,7 @@ export function useWorkloadSource(
     ...query,
     support,
     upgrade,
-    cachedData: query.data ?? sameWorkloadCached,
+    cachedData: dropCached ? undefined : (query.data ?? sameWorkloadCached),
   }
 }
 
@@ -265,7 +294,7 @@ export function toWorkloadSourceState(query: WorkloadSourceQueryResult): Workloa
       upgrade: getRadarUpgradeRequirement(query.error) ?? query.upgrade ?? undefined,
     }
   }
-  const data = query.data ?? query.cachedData
+  const data = shouldDropCachedSourceOnError(query.error) ? undefined : (query.data ?? query.cachedData)
   if (data) {
     if (query.error) {
       return {
@@ -289,4 +318,91 @@ export function toWorkloadSourceState(query: WorkloadSourceQueryResult): Workloa
     }
   }
   return { status: 'loading' }
+}
+
+export interface WorkloadSourceTargetRef {
+  kind: string
+  group?: string
+  namespace: string
+  name: string
+}
+
+export type WorkloadSourcesRead =
+  | { status: 'loading' }
+  | { status: 'unreadable'; denied: boolean; message?: string }
+  | { status: 'ready'; source: WorkloadSourceResponse; stale?: boolean }
+
+// The most workloads one page reads source for at once. Past this limit across
+// environments, cross-environment comparison is skipped while the viewed
+// environment's own workloads are still read when they fit within the limit.
+export const WORKLOAD_SOURCES_MAX = 24
+
+/** Source reads for several workloads, sharing the per-workload cache and
+ *  invalidation of useWorkloadSource. Returns null when the feature is
+ *  unsupported, disabled, or there are more than WORKLOAD_SOURCES_MAX targets. */
+export function useWorkloadSources(targets: WorkloadSourceTargetRef[], enabled = true): Map<string, WorkloadSourcesRead> | null {
+  const apiBase = getApiBase()
+  const queryClient = useQueryClient()
+  const { guard, gatedKey, support } = useRadarFeature('workloadSource')
+  const usable = enabled && support === 'supported' && targets.length > 0 && targets.length <= WORKLOAD_SOURCES_MAX
+  const resolved = targets.map((t) => ({ ...t, plural: kindToPluralWithGroup(t.kind, t.group ?? '').toLowerCase() }))
+  const results = useQueries({
+    queries: resolved.map((t) => ({
+      // Not 'workload-source': the per-Pod SSE invalidation that keeps one
+      // workload's Source section current would refetch every workload of every
+      // environment on each Pod change. These follow the poll instead.
+      queryKey: ['app-workload-source', apiBase, t.plural, t.namespace, t.name, ...gatedKey],
+      queryFn: async ({ signal, queryKey }: { signal: AbortSignal; queryKey: readonly unknown[] }) => {
+        try {
+          return await guard(() =>
+            fetchJSON<WorkloadSourceResponse>(
+              `/workloads/${encodeURIComponent(t.plural)}/${encodeURIComponent(t.namespace)}/${encodeURIComponent(t.name)}/source`,
+              signal,
+            ),
+          )
+        } catch (err) {
+          if (shouldDropCachedSourceOnError(err)) {
+            evictCachedWorkloadSource(queryClient, queryKey)
+          }
+          throw err
+        }
+      },
+      staleTime: 60_000,
+      refetchInterval: (q: { state: { error: Error | null } }) =>
+        isRadarFeatureUnsupported(q.state.error, 'workloadSource') ? false : WORKLOAD_SOURCE_REFETCH_INTERVAL_MS,
+      refetchIntervalInBackground: false,
+      retry: shouldRetryRadarQuery,
+      enabled: usable && supportsWorkloadSource(t.plural, t.group),
+    })),
+  })
+  const resultsRef = useRef(results)
+  resultsRef.current = results
+  const hasUnsupportedError = results.some((r) => r.error instanceof RadarFeatureUnsupportedError)
+  useEffect(() => {
+    if (support !== 'supported' || !hasUnsupportedError) return
+    for (const r of resultsRef.current) {
+      if (r.error instanceof RadarFeatureUnsupportedError) {
+        void r.refetch()
+      }
+    }
+  }, [support, hasUnsupportedError])
+  if (!usable) return null
+  if (results.some((r) => isRadarFeatureUnsupported(r.error, 'workloadSource'))) return null
+  const out = new Map<string, WorkloadSourcesRead>()
+  resolved.forEach((t, i) => {
+    const r = results[i]
+    const key = workloadSourceTargetKey(t)
+    const status = (r.error as { status?: number } | null)?.status
+    const denied = status === 403
+    const dropCached = shouldDropCachedSourceOnError(r.error)
+    // Auth loss, refusal, or missing workload outranks the cached answer.
+    if (r.data && !dropCached) out.set(key, { status: 'ready', source: r.data, ...(r.error ? { stale: true } : {}) })
+    else if (r.error) out.set(key, { status: 'unreadable', denied, message: r.error.message })
+    else out.set(key, { status: 'loading' })
+  })
+  return out
+}
+
+export function workloadSourceTargetKey(t: WorkloadSourceTargetRef): string {
+  return `${(t.group ?? '').toLowerCase()}/${t.kind.toLowerCase()}/${t.namespace}/${t.name}`
 }

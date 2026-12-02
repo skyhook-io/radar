@@ -28,6 +28,11 @@ import {
   deploymentInventoryFromGitOps,
   deploymentInventoryFromHelm,
   buildAppMembershipIndex,
+  appCodeChangesFromEvents,
+  rolloutSummaryForApps,
+  servingReadiness,
+  summarizeEnv,
+  type AppCodeEnv,
   buildApplicationHistoryItems,
   eventsForApplication,
   memberRef,
@@ -53,18 +58,24 @@ import {
   useGitOpsTree,
   useHelmRelease,
   useIssues,
+  useRadarFeature,
   useTopology,
+  useWorkloadHistory,
   type IssuesResponse,
 } from "../../api/client";
+import { formatBoundaryTime, workloadHistoryBoundary } from "@skyhook-io/k8s-ui/utils/workload-history-notes";
 import { useConnection } from "../../context/ConnectionContext";
 import { useTimelineSource } from "../../context/TimelineSource";
 import { apiVersionToGroup, kindToPluralWithGroup, relatedResourcePath, withCrossViewParams } from "../../utils/navigation";
+import { supportsWorkloadSource, useWorkloadSources, WORKLOAD_SOURCES_MAX, workloadSourceTargetKey, type WorkloadSourcesRead } from "../../api/workloadSource";
 import { WorkloadView } from "../workload/WorkloadView";
 import { ApplicationCostTab } from "../cost/ApplicationCostTab";
 import { ArgoSyncDetails } from "./ArgoSyncDetails";
 import { WorkloadRevisionsButton } from "../workload/WorkloadRevisionsButton";
 import { useTimelineRetentionNote } from "../../context/TimelineCustomization";
 import { isOpenCostWorkloadKind } from "../cost/kinds";
+
+const CODE_HISTORY_KINDS = new Set(["Deployment", "StatefulSet", "DaemonSet"]);
 
 type ApplicationRouteView = ApplicationView | "cost";
 
@@ -284,7 +295,7 @@ function AppDetailRoute({
   const [searchParams, setSearchParams] = useSearchParams();
   const viewParam = searchParams.get("view");
   const selectedWorkloadParam = searchParams.get("workload");
-  const appWorkloads = app.workloads ?? [];
+  const appWorkloads = useMemo(() => app.workloads ?? [], [app.workloads]);
   const singleWorkloadKey =
     appWorkloads.length === 1 ? workloadKey(appWorkloads[0]) : null;
   const selectedWorkloadKey = singleWorkloadKey ?? selectedWorkloadParam;
@@ -335,8 +346,9 @@ function AppDetailRoute({
           )
         ? retainedHistoryRange
         : historyRangeOptions[0].value;
+  // Deploys reads the same events for the running-code changes it interleaves.
   const historyTimelineEnabled =
-    !selectedWorkloadKey && selectedView === "history";
+    (!selectedWorkloadKey && selectedView === "history") || requestedDeploys;
   const retentionNote = useTimelineRetentionNote();
   const historyTimelineQuery = timelineSource.useEvents({
     namespaces: appHistoryNamespaces,
@@ -620,6 +632,87 @@ function AppDetailRoute({
       }));
   }, [apps, app]);
 
+  // Which code each environment runs: every workload of every environment
+  // instance (or of this app alone), read through the per-workload source route.
+  const codeApps = useMemo<AppRow[]>(() => {
+    if (!identityInstances) return [app];
+    return identityInstances
+      .filter((inst) => !inst.aggregate)
+      .map((inst) => apps.find((a) => a.key === inst.appKey))
+      .filter((a): a is AppRow => !!a);
+  }, [app, apps, identityInstances]);
+  const sourceWorkloads = useCallback(
+    (a: AppRow) => a.workloads.filter((w) => supportsWorkloadSource(kindToPluralWithGroup(w.kind, w.group ?? ""), w.group)),
+    [],
+  );
+  const allCodeTargets = useMemo(
+    () => codeApps.flatMap((a) => sourceWorkloads(a).map((w) => ({ kind: w.kind, group: w.group, namespace: w.namespace, name: w.name }))),
+    [codeApps, sourceWorkloads],
+  );
+  const viewedCodeTargets = useMemo(
+    () => sourceWorkloads(app).map((w) => ({ kind: w.kind, group: w.group, namespace: w.namespace, name: w.name })),
+    [app, sourceWorkloads],
+  );
+  const overCrossEnvLimit = allCodeTargets.length > WORKLOAD_SOURCES_MAX;
+  // Past the read limit across environments we skip cross-environment
+  // comparison, but still read the viewed environment's own targets when they
+  // fit so its header Code fact and Workloads Code column keep working.
+  const codeTargets = useMemo(
+    () => (overCrossEnvLimit ? (viewedCodeTargets.length <= WORKLOAD_SOURCES_MAX ? viewedCodeTargets : []) : allCodeTargets),
+    [overCrossEnvLimit, viewedCodeTargets, allCodeTargets],
+  );
+  const sourceReads = useWorkloadSources(codeTargets);
+  const { support: sourceSupport } = useRadarFeature("workloadSource");
+  const { support: runningCodeHistorySupport } = useRadarFeature("runningCodeHistory");
+  const recordsCodeHistory = runningCodeHistorySupport === "supported";
+  const tooManyForCode = sourceSupport === "supported" && overCrossEnvLimit;
+  const environmentCode = useMemo<AppCodeEnv[] | null>(() => {
+    const summarizeWithReads = (a: AppRow, reads: Map<string, WorkloadSourcesRead>) => {
+      const supported = sourceWorkloads(a);
+      const rollout = rolloutSummaryForApps([a]);
+      const { ready, desired } = servingReadiness(a.workloads);
+      return summarizeEnv({
+        appKey: a.key,
+        env: a.identity?.env ?? a.name,
+        health: a.health,
+        ready,
+        desired,
+        complete: supported.length === a.workloads.length,
+        rolloutNote: a.workloads.some((w) => w.rollout?.phase === "stalled") ? rollout?.label : undefined,
+        workloads: supported.map((w) => {
+          const workload = { kind: w.kind, group: w.group, namespace: w.namespace, name: w.name };
+          const read = reads.get(workloadSourceTargetKey(workload)) ?? { status: "loading" as const };
+          return { workload, ...read };
+        }),
+        stale: supported.some((w) => {
+          const read = reads.get(workloadSourceTargetKey(w));
+          return read?.status === "ready" && read.stale === true;
+        }),
+        workloadCount: a.workloads.length,
+      });
+    };
+    if (tooManyForCode) {
+      return codeApps.map((a) => {
+        if (a.key === app.key && sourceReads) {
+          return summarizeWithReads(a, sourceReads);
+        }
+        const { ready, desired } = servingReadiness(a.workloads);
+        return summarizeEnv({
+          appKey: a.key,
+          env: a.identity?.env ?? a.name,
+          health: a.health,
+          ready,
+          desired,
+          complete: false,
+          workloads: [],
+          workloadCount: a.workloads.length,
+        });
+      });
+    }
+    if (!sourceReads) return null;
+    return codeApps.map((a) => summarizeWithReads(a, sourceReads));
+  }, [app.key, codeApps, sourceReads, sourceWorkloads, tooManyForCode]);
+
   // Position-preserving env switch: carry the selected workload + tab into the
   // sibling when a matching workload exists there (exact kind+name, else the
   // env-affix-stripped stem); otherwise land on the instance overview and say
@@ -685,8 +778,66 @@ function AppDetailRoute({
     [apps],
   );
 
+  const codeChanges = useMemo(
+    () => appCodeChangesFromEvents(historyTimelineQuery.data ?? [], app.workloads ?? []),
+    [app.workloads, historyTimelineQuery.data],
+  );
+  // When recording started is process-wide, so one tracked workload's history
+  // coverage dates it for Deploys. Pick the oldest tracked workload: one
+  // created after Radar started omits historyCoverage because its own history
+  // is complete. A retained store keeps code rows across agent restarts, so
+  // the agent's start is no boundary there.
+  const boundaryWorkload = useMemo(() => {
+    if (!requestedDeploys || !recordsCodeHistory || timelineSource.capabilities.mode === "retained") return undefined;
+    const tracked = appWorkloads.filter((w) => CODE_HISTORY_KINDS.has(w.kind) && (w.group ?? "apps") === "apps");
+    if (tracked.length === 0) return undefined;
+    const parseTimestamp = (ts?: string) => {
+      if (!ts) return Number.POSITIVE_INFINITY;
+      const ms = Date.parse(ts);
+      return Number.isFinite(ms) ? ms : Number.POSITIVE_INFINITY;
+    };
+    let oldest = tracked[0];
+    let oldestMs = parseTimestamp(oldest.creationTimestamp);
+    for (let i = 1; i < tracked.length; i++) {
+      const ms = parseTimestamp(tracked[i].creationTimestamp);
+      if (ms < oldestMs) {
+        oldest = tracked[i];
+        oldestMs = ms;
+      }
+    }
+    return oldest;
+  }, [requestedDeploys, recordsCodeHistory, timelineSource.capabilities.mode, appWorkloads]);
+  const boundaryHistory = useWorkloadHistory(
+    boundaryWorkload ? kindToPluralWithGroup(boundaryWorkload.kind, boundaryWorkload.group ?? "") : "",
+    boundaryWorkload?.namespace ?? "",
+    boundaryWorkload?.name ?? "",
+    boundaryWorkload?.group,
+    Boolean(boundaryWorkload),
+  );
+  // Name the ReplicaSet rebuild only when rebuilt rows are actually listed.
+  const rebuiltListed = codeChanges.some((c) => c.reconstructed);
+  const deploysBoundary = useMemo(() => {
+    if (!recordsCodeHistory) return null;
+    const coverage = boundaryHistory.data?.historyCoverage;
+    const boundary = workloadHistoryBoundary(coverage);
+    if (!boundary || !coverage?.reasons.includes("observation_started_late")) return boundary;
+    const earlier = rebuiltListed ? "earlier ones come only from ReplicaSet history" : "earlier code changes may be missing";
+    return { ...boundary, label: `Radar started recording code changes at ${formatBoundaryTime(boundary.atMs)} · ${earlier}` };
+  }, [recordsCodeHistory, boundaryHistory.data?.historyCoverage, rebuiltListed]);
+  const codeChangesNote = !recordsCodeHistory
+    ? ""
+    : historyTimelineQuery.isError
+      ? "Recorded code changes could not be loaded."
+      : historyTimelineQuery.isLoading
+        ? ""
+        : [
+          historyTimelineQuery.truncated ? "Older events are not loaded, so earlier code changes may be missing." : null,
+          timelineSource.capabilities.mode === "retained" && (historyTimelineQuery.coverage?.length ?? 0) > 0
+            ? "Recording coverage is incomplete for part of this range."
+            : null,
+        ].filter(Boolean).join(" ");
   const renderDeploys = deliverySource && (deliveryRecords.length > 0 || requestedDeploys)
-    ? () => <ApplicationDeploys source={deliverySource} records={deliveryRecords} loading={historyQuery.isLoading} unavailable={historyQuery.isError} partialSources={partialSources} onOpenSource={openSource} />
+    ? () => <ApplicationDeploys source={deliverySource} records={deliveryRecords} loading={historyQuery.isLoading} unavailable={historyQuery.isError} partialSources={partialSources} onOpenSource={openSource} codeChanges={codeChanges} multiWorkload={appWorkloads.length > 1} codeChangesNote={codeChangesNote} historyBoundary={deploysBoundary} codeHistoryRecorded={recordsCodeHistory} />
     : needsDeploySource && (historyQuery.isError || sourceUnavailable)
       ? () => <AlertBanner className="m-4" variant="warning" title={sourceUnavailable ? "Delivery records are unavailable" : "Delivery records could not be refreshed"} items={partialSources} />
       : undefined;
@@ -705,6 +856,8 @@ function AppDetailRoute({
         topologyLoading={topologyLoading}
         deploymentInventory={deploymentInventory}
         identityInstances={identityInstances}
+        environmentCode={environmentCode}
+        environmentCodeLimit={tooManyForCode ? WORKLOAD_SOURCES_MAX : undefined}
         onSwitchInstance={switchInstance}
         discoveredEnvs={discoveredEnvs}
         onNavigateToResource={onOpenResource}

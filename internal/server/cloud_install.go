@@ -1135,10 +1135,10 @@ func (s *Server) cloudConnectDriverEnabled() bool {
 		!s.cloudConnectCfg.CloudTunnelConfigured
 }
 
-// sharedListener reports whether Radar answers beyond loopback, meaning
-// someone other than the operator could reach the approval flow.
+// sharedListener reports whether Radar answers beyond loopback — either bound
+// to a non-loopback address or connected through a Cloud tunnel.
 func (s *Server) sharedListener() bool {
-	return !cloud.IsLoopbackHostname(s.listenAddress)
+	return !cloud.IsLoopbackHostname(s.listenAddress) || s.cloudConnectCfg.CloudTunnelConfigured
 }
 
 func (s *Server) requireCloudConnectDriver(w http.ResponseWriter) bool {
