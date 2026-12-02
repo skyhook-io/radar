@@ -602,7 +602,9 @@ func main() {
 
 	rootCtx, rootCancel := startServer(srv, startupStart)
 	defer rootCancel()
-	go k8s.RunImpersonationProbeLoop(rootCtx)
+	if cfg.AuthConfig.Enabled() {
+		go k8s.RunImpersonationProbeLoop(rootCtx)
+	}
 
 	// Open browser — server is confirmed ready to accept connections
 	if !cfg.NoBrowser {
