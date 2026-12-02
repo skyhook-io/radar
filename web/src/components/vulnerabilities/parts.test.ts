@@ -85,6 +85,17 @@ describe('vulnerabilities helpers', () => {
     expect(summaryNames([w('c', 'app', 'other')], exposure).names[0].exposed).toBeUndefined()
   })
 
+  it('names the workload behind a risk mark, after the exposed one', () => {
+    const exposure = exposureLookup([{ kind: 'Deployment', group: 'apps', namespace: 'shop', name: 'c', routes: [route] }])
+    const marked = (x: { name: string }) => x.name === 'e'
+    const names = summaryNames([w('a'), w('b'), w('c'), w('d'), w('e')], exposure, 2, marked)
+    expect(names.names.map((n) => n.name)).toEqual(['c', 'e'])
+    expect(names.rest).toBe(3)
+    // Already named: nothing moves.
+    expect(summaryNames([w('e'), w('a'), w('b')], undefined, 2, marked).names.map((n) => n.name)).toEqual(['e', 'a'])
+    expect(summaryNames([w('a'), w('e')], undefined, 2, marked).names.map((n) => n.name)).toEqual(['a', 'e'])
+  })
+
   it('says how many of a count have a route, listing the first few', () => {
     const exposed = ['a', 'b', 'c', 'd'].map((name) => ({ kind: 'Deployment', group: 'apps', namespace: 'shop', name, routes: [route] }))
     const tip = exposedCountTip(exposed, 5, 9)

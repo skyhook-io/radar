@@ -10,11 +10,12 @@ import { RISK_FACTORS, RISK_ORDER } from './parts'
 
 const PANEL_WIDTH = 272
 
-/** "Risk factors", or "Risk: Host port +1" once some are selected. */
+/** "Risk factors", "Risk: Host port" for one selected, "Risk: 3 factors" for more. */
 export function riskFilterLabel(selected: VulnerabilityRiskFactor[]): string {
-  const first = RISK_ORDER.find((f) => selected.includes(f))
-  if (!first) return 'Risk factors'
-  return `Risk: ${RISK_FACTORS[first].label}${selected.length > 1 ? ` +${selected.length - 1}` : ''}`
+  const chosen = RISK_ORDER.filter((f) => selected.includes(f))
+  if (chosen.length === 0) return 'Risk factors'
+  if (chosen.length === 1) return `Risk: ${RISK_FACTORS[chosen[0]].label}`
+  return `Risk: ${chosen.length} factors`
 }
 
 /**

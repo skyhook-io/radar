@@ -49,6 +49,9 @@ export interface OptionalFilter {
 // The chip row's optional filters, in menu order. The view renders each chip.
 export const OPTIONAL_FILTERS: OptionalFilter[] = [
   { key: 'eol', label: 'OS end of life', param: 'eol', defaultOn: true },
+  // The Serious risk chip covers the common question; the full checklist is
+  // there for the rest. A link that selects other factors shows it.
+  { key: 'risk', label: 'Risk factors', param: 'risk' },
 ]
 
 const FILTERS_KEY = 'radar-vulnerability-filters'

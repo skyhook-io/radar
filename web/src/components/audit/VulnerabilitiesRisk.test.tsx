@@ -84,6 +84,13 @@ function render(path: string, withRisk = true, counts?: Parameters<typeof respon
 }
 
 const riskChip = () => Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="menu"]')).find((b) => /^Risk/.test(b.textContent?.trim() ?? ''))
+const seriousChip = () => Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')).find((b) => b.textContent?.trim() === 'Serious risk')
+const menuButton = () => container.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')
+const menuItem = (label: string) => Array.from(container.querySelectorAll<HTMLButtonElement>('[role="menu"] [role^="menuitem"]')).find((b) => b.textContent === label)
+const showRiskFactors = () => {
+  act(() => menuButton()!.click())
+  act(() => menuItem('Show Risk factors filter')!.click())
+}
 const pick = (label: string) => Array.from(document.body.querySelectorAll('label')).find((l) => l.textContent?.startsWith(label))!.querySelector<HTMLInputElement>('input[type="checkbox"]')!
 const rows = () => Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]:not([aria-haspopup])'))
 const plus = (el: Element) => Array.from(el.querySelectorAll('[aria-label^="Also:"]')).map((m) => m.textContent)
@@ -106,6 +113,9 @@ afterEach(() => {
 describe('risky Pod settings', () => {
   it('filters through one checklist chip with a count per factor, kept in the URL', () => {
     render('/checks/vulnerabilities?by=image&severity=critical')
+    // Optional: off until the page menu shows it.
+    expect(riskChip()).toBeUndefined()
+    showRiskFactors()
     expect(riskChip()!.textContent).toBe('Risk factors')
     act(() => riskChip()!.click())
     const labels = Array.from(document.body.querySelectorAll('label')).map((l) => l.textContent)
@@ -117,7 +127,8 @@ describe('risky Pod settings', () => {
     expect(riskChip()!.textContent).toBe('Risk: Host port')
     act(() => pick('Privileged').click())
     expect(urlParams().get('risk')).toBe('privileged,hostPort')
-    expect(riskChip()!.textContent).toBe('Risk: Privileged +1')
+    // Says what is selected, not the first of it.
+    expect(riskChip()!.textContent).toBe('Risk: 2 factors')
     expect(container.textContent).toMatch(/1 image match/)
     act(() => Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'Clear filters')!.click())
     expect(urlParams().has('risk')).toBe(false)
@@ -151,14 +162,57 @@ describe('risky Pod settings', () => {
 
   const none = { privileged: 0, hostAccess: 0, runsAsRoot: 0, mayRunAsRoot: 0, dangerousCapabilities: 0, privilegeEscalation: 0, hostPort: 0 }
 
-  it('hides the chip when no workload in scope has a risk factor', () => {
+  it('hides the chips when no workload in scope has a risk factor', () => {
+    localStorage.setItem('radar-vulnerability-filters', JSON.stringify({ risk: true }))
     render('/checks/vulnerabilities?by=image', true, none)
     expect(riskChip()).toBeUndefined()
+    expect(seriousChip()).toBeUndefined()
   })
 
-  it('still shows the chip a link sets, whatever the counts', () => {
+  it('still shows the checklist a link sets with other factors, whatever the counts', () => {
     render('/checks/vulnerabilities?by=image&risk=privileged', true, none)
     expect(riskChip()!.textContent).toBe('Risk: Privileged')
+    expect(seriousChip()).toBeUndefined()
+  })
+
+  it('turns the serious factors on and off with one chip, leaving the common ones out', () => {
+    render('/checks/vulnerabilities?by=image&severity=critical&exposed=1')
+    expect(riskChip()).toBeUndefined()
+    expect(seriousChip()!.getAttribute('aria-pressed')).toBe('false')
+    act(() => seriousChip()!.click())
+    expect(urlParams().get('risk')).toBe('privileged,hostAccess,runsAsRoot')
+    expect(urlParams().get('severity')).toBe('critical')
+    expect(urlParams().get('exposed')).toBe('1')
+    expect(lastParams()).toMatchObject({ risk: ['privileged', 'hostAccess', 'runsAsRoot'] })
+    expect(seriousChip()!.getAttribute('aria-pressed')).toBe('true')
+    // Its own selection doesn't bring the checklist in.
+    expect(riskChip()).toBeUndefined()
+    act(() => seriousChip()!.click())
+    expect(urlParams().has('risk')).toBe(false)
+  })
+
+  it('is on exactly when the URL selects the serious factors and nothing else', () => {
+    render('/checks/vulnerabilities?by=image&risk=runsAsRoot,privileged,hostAccess')
+    expect(seriousChip()!.getAttribute('aria-pressed')).toBe('true')
+    showRiskFactors()
+    expect(riskChip()!.textContent).toBe('Risk: 3 factors')
+    act(() => riskChip()!.click())
+    act(() => pick('Host port').click())
+    expect(urlParams().get('risk')).toBe('privileged,hostAccess,runsAsRoot,hostPort')
+    expect(seriousChip()!.getAttribute('aria-pressed')).toBe('false')
+    // Turning it on replaces the selection with the serious factors.
+    act(() => seriousChip()!.click())
+    expect(urlParams().get('risk')).toBe('privileged,hostAccess,runsAsRoot')
+  })
+
+  it('shows the serious chip only when a workload has a serious factor, or the URL sets it', () => {
+    const common = { ...none, mayRunAsRoot: 2, privilegeEscalation: 2 }
+    render('/checks/vulnerabilities?by=image', true, common)
+    expect(seriousChip()).toBeUndefined()
+    act(() => root.unmount())
+    root = createRoot(container)
+    render('/checks/vulnerabilities?by=image&risk=privileged,hostAccess,runsAsRoot', true, common)
+    expect(seriousChip()!.getAttribute('aria-pressed')).toBe('true')
   })
 
   it('keeps same-named workloads of different API groups apart', () => {
@@ -173,9 +227,12 @@ describe('risky Pod settings', () => {
     expect(lookup.get('argoproj.io/Rollout/shop/web')?.factors).toEqual(['privileged'])
   })
 
-  it('shows no chip or mark when Radar sends no podRisk', () => {
+  it('shows no chip, menu item or mark when Radar sends no podRisk', () => {
     render('/checks/vulnerabilities?by=image&risk=privileged', false)
     expect(riskChip()).toBeUndefined()
+    expect(seriousChip()).toBeUndefined()
+    // The Risk factors item is all this answer's menu would hold.
+    expect(menuButton()).toBeNull()
     expect(marksIn(container)).toEqual([])
   })
 })

@@ -204,22 +204,31 @@ export function ExposedMark({ exposed, tip }: { exposed?: ExposedWorkload; tip?:
 
 /**
  * Up to `shown` distinct workload names for a collapsed row, exposed ones
- * first, and how many more names there are.
+ * first, and how many more names there are. When `marked` says which
+ * workloads carry a risk mark, the first of them is named too, so the row's
+ * marks and exposure each have a name beside them.
  */
-export function summaryNames(workloads: VulnerabilityWorkloadRef[], exposure?: ExposureLookup, shown = 2): { names: { name: string; exposed?: ExposedWorkload }[]; rest: number } {
-  const byName = new Map<string, ExposedWorkload | undefined>()
+export function summaryNames(workloads: VulnerabilityWorkloadRef[], exposure?: ExposureLookup, shown = 2, marked?: (w: VulnerabilityWorkloadRef) => boolean): { names: { name: string; exposed?: ExposedWorkload }[]; rest: number } {
+  const byName = new Map<string, { exposed?: ExposedWorkload; marked: boolean }>()
   for (const w of workloads) {
     const exposed = routesFor(exposure, w)
-    if (!byName.has(w.name) || (exposed && !byName.get(w.name))) byName.set(w.name, exposed)
+    const prev = byName.get(w.name)
+    byName.set(w.name, { exposed: prev?.exposed ?? exposed, marked: !!prev?.marked || !!marked?.(w) })
   }
-  const all = [...byName].map(([name, exposed]) => ({ name, exposed }))
+  const all = [...byName].map(([name, n]) => ({ name, ...n }))
   const ordered = [...all.filter((n) => n.exposed), ...all.filter((n) => !n.exposed)]
-  return { names: ordered.slice(0, shown), rest: Math.max(0, ordered.length - shown) }
+  const names = ordered.slice(0, shown)
+  // Every name fits when the list isn't full, the marked one included; else
+  // it takes the last place, after the exposed names ahead of it.
+  const firstMarked = ordered.find((n) => n.marked)
+  if (firstMarked && names.length > 0 && !names.some((n) => n.marked)) names[names.length - 1] = firstMarked
+  return { names: names.map(({ name, exposed }) => ({ name, exposed })), rest: Math.max(0, ordered.length - names.length) }
 }
 
 /** "checkout, worker +4" for a list of workloads, each named once, exposed ones first with the mark. */
 export function WorkloadSummary({ workloads, exposure, suffix }: { workloads: VulnerabilityWorkloadRef[]; exposure?: ExposureLookup; suffix?: string }) {
-  const { names, rest } = summaryNames(workloads, exposure)
+  const risk = useContext(RiskContext)
+  const { names, rest } = summaryNames(workloads, exposure, 2, risk && ((w) => isMarked(risk.lookup.get(riskKey(w))?.factors, risk.selected)))
   return (
     <span className="flex min-w-0 items-baseline text-theme-text-secondary">
       <span className="truncate">
@@ -309,6 +318,11 @@ export const RISK_ORDER = Object.keys(RISK_FACTORS) as VulnerabilityRiskFactor[]
  */
 export const SERIOUS_RISKS: VulnerabilityRiskFactor[] = ['privileged', 'hostAccess', 'runsAsRoot']
 
+/** Whether a workload's factors include one that shows as a mark. */
+export function isMarked(factors: VulnerabilityRiskFactor[] | undefined, selected: ReadonlySet<VulnerabilityRiskFactor> | undefined): boolean {
+  return !!factors?.some((f) => SERIOUS_RISKS.includes(f) || selected?.has(f))
+}
+
 /** The answer's risky workloads by group/kind/namespace/name; any container of one matches. */
 export type RiskLookup = Map<string, RiskyWorkload>
 
@@ -344,7 +358,7 @@ export function RiskMarks({ factors, settings, className }: { factors?: Vulnerab
   const shown = present.filter((f) => SERIOUS_RISKS.includes(f) || selected?.has(f))
   const rest = present.filter((f) => !shown.includes(f))
   if (shown.length === 0) return null
-  const restTip = `Also: ${rest.map((f) => RISK_FACTORS[f].label).join(', ')}. Select one under Risk factors to mark it.`
+  const restTip = `Also: ${rest.map((f) => RISK_FACTORS[f].label).join(', ')}. Select one under Risk factors to mark it. The page menu shows that filter.`
   return (
     <span className={clsx('inline-flex flex-wrap items-center gap-1', className)}>
       {shown.map((f) => {

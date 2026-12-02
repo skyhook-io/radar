@@ -93,6 +93,7 @@ import {
   RiskContext,
   RISK_ORDER,
   RiskMarks,
+  SERIOUS_RISKS,
   WorkloadRiskMarks,
   riskLookup,
 } from '../vulnerabilities/parts'
@@ -223,11 +224,18 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
   const eolChip = eolCount !== undefined && (eolOnly || (optionalFilters.shown('eol') && eolCount > 0))
   // An older Radar ignores risk= and sends no podRisk.
   const podRisk = data.podRisk
-  // Hidden, never an empty-looking chip, when no workload in scope has a
-  // risk factor; a link that sets it still shows it.
-  const riskChip = !!podRisk?.counts && (risks.length > 0 || Object.values(podRisk.counts).some((n) => n > 0))
-  // Optional filters this Radar can apply: an older one sends no end-of-life count.
-  const filterAvailable = (key: string) => key !== 'eol' || eolCount !== undefined
+  const riskCounts = podRisk?.counts
+  // Serious risk is on exactly when the URL selects the serious factors and
+  // nothing else.
+  const seriousOnly = new Set(risks).size === SERIOUS_RISKS.length && SERIOUS_RISKS.every((f) => risks.includes(f))
+  // Chips are hidden, never empty-looking, when no workload in scope has
+  // what they filter to; a link that sets one still shows it. The full
+  // checklist is optional, and shown for a link that selects other factors.
+  const seriousChip = !!riskCounts && (seriousOnly || SERIOUS_RISKS.some((f) => (riskCounts[f] ?? 0) > 0))
+  const riskChip = !!riskCounts && ((risks.length > 0 && !seriousOnly) || (optionalFilters.shown('risk') && Object.values(riskCounts).some((n) => n > 0)))
+  // Optional filters this Radar can apply: an older one sends no end-of-life
+  // count or podRisk.
+  const filterAvailable = (key: string) => (key === 'eol' ? eolCount !== undefined : key === 'risk' ? !!riskCounts : true)
   const filtered = severities.length > 0 || (fixableOnly && view !== 'fix') || (exposedOnly && !!exposure) || (eolOnly && eolCount !== undefined) || (risks.length > 0 && !!podRisk) || query !== '' || !!workload
   // Narrowed only to a workload whose images are all clean or unscanned:
   // the folds below list them, so "nothing matches" would mislead.
@@ -305,7 +313,7 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
               onClick={() => toggleSeverity(s.key)}
             />
           ))}
-          {known && (fixChip || exposure || eolChip || riskChip) && <span aria-hidden className="mx-1.5 h-5 w-px bg-theme-border" />}
+          {known && (fixChip || exposure || seriousChip || eolChip || riskChip) && <span aria-hidden className="mx-1.5 h-5 w-px bg-theme-border" />}
           {fixChip && <FilterPill label="Fix available" tooltip="Only findings the scanner lists a fixed release for" active={fixableOnly} onClick={() => update((p) => (fixableOnly ? p.delete('fixable') : p.set('fixable', '1')))} />}
           {exposure && (
             <FilterPill
@@ -314,6 +322,14 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
               tooltip={EXPOSURE.chipTip}
               active={exposedOnly}
               onClick={() => update((p) => (exposedOnly ? p.delete('exposed') : p.set('exposed', '1')))}
+            />
+          )}
+          {seriousChip && (
+            <FilterPill
+              label="Serious risk"
+              tooltip="Only rows affecting a workload that is privileged, has host access or runs as root. Leaves out may run as root and privilege escalation, which mark most workloads."
+              active={seriousOnly}
+              onClick={() => update((p) => (seriousOnly ? p.delete('risk') : p.set('risk', SERIOUS_RISKS.join(','))))}
             />
           )}
           {eolChip && (
@@ -325,9 +341,9 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
               onClick={() => update((p) => (eolOnly ? p.delete('eol') : p.set('eol', '1')))}
             />
           )}
-          {riskChip && podRisk && (
+          {riskChip && riskCounts && (
             <RiskFilter
-              counts={podRisk.counts}
+              counts={riskCounts}
               selected={risks}
               onChange={(next) => update((p) => (next.length > 0 ? p.set('risk', next.join(',')) : p.delete('risk')))}
             />
