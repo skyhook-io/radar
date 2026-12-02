@@ -71,8 +71,11 @@ func TestWorkloadImageSetterIndex_CaptureAndDelete(t *testing.T) {
 	idx.capture(depCopy)
 
 	got := idx.load("dep-uid", "10")
-	if len(got) != 2 || got["api"].Manager != "ci-deployer" || got["sidecar"].Manager != "sidecar-injector" {
-		t.Fatalf("load(dep-uid, 10) = %+v, want api=ci-deployer and sidecar=sidecar-injector", got)
+	if len(got) != 1 || got["sidecar"].Manager != "sidecar-injector" {
+		t.Fatalf("load(dep-uid, 10) = %+v, want only sidecar=sidecar-injector (shared api image ownership must be omitted)", got)
+	}
+	if _, hasAPI := got["api"]; hasAPI {
+		t.Fatalf("load(dep-uid, 10) unexpectedly attributed shared api image owner: %+v", got["api"])
 	}
 	if idx.load("dep-uid", "99") != nil {
 		t.Fatalf("load with mismatched resourceVersion = %+v, want nil", idx.load("dep-uid", "99"))
@@ -131,8 +134,8 @@ func TestWorkloadImageSetterIndex_CaptureAndDelete(t *testing.T) {
 	if got := idx.load("dep-uid", "11"); got["api"].Manager != "kubectl-set-image" {
 		t.Fatalf("load(dep-uid, 11) = %+v, want kubectl-set-image", got)
 	}
-	if got := idx.load("dep-uid", "10"); got["api"].Manager != "ci-deployer" {
-		t.Fatalf("load(dep-uid, 10) after update = %+v, want ci-deployer", got)
+	if got := idx.load("dep-uid", "10"); len(got) != 1 || got["sidecar"].Manager != "sidecar-injector" {
+		t.Fatalf("load(dep-uid, 10) after update = %+v, want only sidecar=sidecar-injector", got)
 	}
 
 	// Delete cleans the map entry.
@@ -284,5 +287,37 @@ func TestImageFieldManager_DotOwnershipIsNotLeaf(t *testing.T) {
 	}
 	if got := ImageFieldManager(dotAncestor, "app"); got != nil {
 		t.Fatalf("ImageFieldManager for '.'-only ancestor = %+v, want nil", got)
+	}
+}
+
+func TestImageFieldManager_SharedOwnershipAmbiguousSameManagerAllowed(t *testing.T) {
+	t0 := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+	t1 := t0.Add(5 * time.Minute)
+
+	shared := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "prod", Name: "api", UID: "dep-shared",
+			ManagedFields: []metav1.ManagedFieldsEntry{
+				testManagedEntry("kubectl-set", metav1.ManagedFieldsOperationUpdate, t0, testImageManagedFields("api"), ""),
+				testManagedEntry("argocd-controller", metav1.ManagedFieldsOperationApply, t1, testImageManagedFields("api"), ""),
+			},
+		},
+	}
+	if got := ImageFieldManager(shared, "api"); got != nil {
+		t.Fatalf("ImageFieldManager for shared f:image = %+v, want nil", got)
+	}
+
+	sameManager := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "prod", Name: "api", UID: "dep-same",
+			ManagedFields: []metav1.ManagedFieldsEntry{
+				testManagedEntry("argocd-controller", metav1.ManagedFieldsOperationUpdate, t0, testImageManagedFields("api"), ""),
+				testManagedEntry("argocd-controller", metav1.ManagedFieldsOperationApply, t1, testImageManagedFields("api"), ""),
+			},
+		},
+	}
+	got := ImageFieldManager(sameManager, "api")
+	if got == nil || got.Manager != "argocd-controller" || got.Time == nil || !got.Time.Equal(t1) {
+		t.Fatalf("ImageFieldManager for duplicate same-manager entries = %+v, want argocd-controller at %v", got, t1)
 	}
 }

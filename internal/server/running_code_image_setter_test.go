@@ -65,13 +65,12 @@ func TestReadImageSetter(t *testing.T) {
 		}
 	})
 
-	t.Run("the latest of several owners set it", func(t *testing.T) {
+	t.Run("shared ownership by several managers is ambiguous and answers nothing", func(t *testing.T) {
 		shared := append(managed[:0:0], managed...)
 		shared = append(shared, managedEntry("ci-deployer", metav1.ManagedFieldsOperationApply, t1.Add(10*time.Minute), imageFields("api"), ""))
 		client := fake.NewClientset(setterDeployment("ghcr.io/acme/api:v42", shared...))
-		got := readImageSetter(context.Background(), client, setterRoot, "api", "ghcr.io/acme/api:v42", seen)
-		if got == nil || got.Manager != "ci-deployer" {
-			t.Fatalf("setter = %+v, want ci-deployer", got)
+		if got := readImageSetter(context.Background(), client, setterRoot, "api", "ghcr.io/acme/api:v42", seen); got != nil {
+			t.Fatalf("setter = %+v, want nil when multiple managers share f:image", got)
 		}
 	})
 

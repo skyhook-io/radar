@@ -29,10 +29,9 @@ type ImageFieldOwner struct {
 	Time    *time.Time
 }
 
-// ImageFieldManager names the field manager that owns container's image in
-// obj's pod template, from its managedFields. When several managers share the
-// field (for example after server-side apply wrote the same value), the latest
-// write wins.
+// ImageFieldManager names the sole field manager that owns container's image in
+// obj's pod template, from its managedFields. When more than one manager shares
+// ownership of the image field, ownership is ambiguous and nil is returned.
 func ImageFieldManager(obj metav1.Object, container string) *ImageFieldOwner {
 	if obj == nil || container == "" {
 		return nil
@@ -80,12 +79,26 @@ func imageFieldOwnersForNames(managedFields []metav1.ManagedFieldsEntry, contain
 		want[name] = struct{}{}
 	}
 	var out map[string]ImageFieldOwner
+	var ambiguous map[string]bool
 	record := func(container string, mf metav1.ManagedFieldsEntry, at *time.Time) {
+		if ambiguous[container] {
+			return
+		}
 		if out == nil {
 			out = make(map[string]ImageFieldOwner, len(containers))
 		}
-		if cur, ok := out[container]; ok && !laterOwner(at, mf.Manager, &cur) {
-			return
+		if cur, ok := out[container]; ok {
+			if cur.Manager != mf.Manager {
+				if ambiguous == nil {
+					ambiguous = make(map[string]bool)
+				}
+				ambiguous[container] = true
+				delete(out, container)
+				return
+			}
+			if !laterOwner(at, mf.Manager, &cur) {
+				return
+			}
 		}
 		out[container] = ImageFieldOwner{
 			Manager: mf.Manager,
