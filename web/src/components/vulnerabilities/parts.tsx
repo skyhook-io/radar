@@ -1,5 +1,6 @@
-import { createContext, useContext } from 'react'
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { clsx } from 'clsx'
 import { Flame, Globe, ShieldAlert } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
@@ -7,10 +8,13 @@ import { Tooltip, WithTooltip } from '../ui/Tooltip'
 import { Badge } from '@skyhook-io/k8s-ui/components/ui/Badge'
 import { CertaintyGlyph, gapReasonText, VULN_SEVERITY_BAR, VULN_SEVERITY_TEXT, type Certainty } from '@skyhook-io/k8s-ui'
 import { SEVERITY_TEXT } from '@skyhook-io/k8s-ui/utils/badge-colors'
+import { TRANSITION_MENU, overlayExitMs, overlayTransitionStyle } from '@skyhook-io/k8s-ui/utils/animation'
+import { useAnimatedUnmount } from '../../hooks/useAnimatedUnmount'
 import type {
   ExposedWorkload,
   RiskyWorkload,
   VulnerabilityRiskFactor,
+  VulnerabilityRiskSetting,
   VulnerabilitiesResponse,
   VulnerabilityCounts,
   VulnerabilityEPSS,
@@ -32,21 +36,22 @@ export const SEVERITIES: { key: VulnerabilitySeverity; label: string; letter: st
 
 const upper = (s: VulnerabilitySeverity) => s.toUpperCase()
 
-const InsideButtonContext = createContext(false)
+const InRowSummaryContext = createContext(false)
 
 /**
- * Marks content drawn inside a button, such as a row's toggle. A tooltip's
- * trigger there must not take focus, which nests one control in another and
- * stops Tab inside the row, nor carry its tip as a label, which would become
- * part of the button's name. The tip still shows on hover.
+ * Marks a row's summary: the content beside its toggle, which the toggle
+ * takes its name from. A tooltip's trigger there doesn't take focus, which
+ * would add a Tab stop for every tip in every row, nor carry its tip as a
+ * label, which would become part of the toggle's name. The tip still shows
+ * on hover.
  */
-export function InsideButton({ children }: { children: ReactNode }) {
-  return <InsideButtonContext.Provider value>{children}</InsideButtonContext.Provider>
+export function InRowSummary({ children }: { children: ReactNode }) {
+  return <InRowSummaryContext.Provider value>{children}</InRowSummaryContext.Provider>
 }
 
-/** A tooltip trigger's focus and label: none inside a button, where its text alone counts. */
+/** A tooltip trigger's focus and label: none in a row's summary, where its text alone counts. */
 export function useTipTarget(label?: string): { tabIndex?: number; 'aria-label'?: string } {
-  if (useContext(InsideButtonContext)) return {}
+  if (useContext(InRowSummaryContext)) return {}
   return label ? { tabIndex: 0, 'aria-label': label } : { tabIndex: 0 }
 }
 
@@ -347,9 +352,10 @@ export function riskLookup(podRisk: VulnerabilitiesResponse['podRisk']): RiskLoo
 
 /**
  * The view's risk lookup, so a workload name anywhere in the tables can carry
- * its marks, and the factors the risk filter selects, which show as marks too.
+ * its marks, the factors the risk filter selects, which show as marks too,
+ * and how to open a workload the risk badge's popover names.
  */
-export const RiskContext = createContext<{ lookup: RiskLookup; selected: ReadonlySet<VulnerabilityRiskFactor> } | undefined>(undefined)
+export const RiskContext = createContext<{ lookup: RiskLookup; selected: ReadonlySet<VulnerabilityRiskFactor>; onOpen?: (w: RiskKey) => void } | undefined>(undefined)
 
 export function useWorkloadRisk(w: RiskKey): RiskyWorkload | undefined {
   return useContext(RiskContext)?.lookup.get(riskKey(w))
@@ -363,64 +369,289 @@ export function riskBadgeLabel(factors: VulnerabilityRiskFactor[] | undefined, s
   return present.length > 1 ? `${RISK_FACTORS[lead].label} +${present.length - 1}` : RISK_FACTORS[lead].label
 }
 
+/** The risk badge's name: "Privileged and 5 more risky settings", or null for no badge. */
+export function riskBadgeSummary(factors: VulnerabilityRiskFactor[] | undefined, selected?: ReadonlySet<VulnerabilityRiskFactor>): string | null {
+  const present = RISK_ORDER.filter((f) => factors?.includes(f))
+  const lead = present.find((f) => SERIOUS_RISKS.includes(f) || selected?.has(f))
+  if (!lead) return null
+  const more = present.length - 1
+  return more > 0 ? `${RISK_FACTORS[lead].label} and ${more} more risky ${more === 1 ? 'setting' : 'settings'}` : RISK_FACTORS[lead].label
+}
+
+/**
+ * A factor's name in the risk popover, and one short line on why it matters.
+ * The longer explanations stay with the risk filter and the docs.
+ */
+export const RISK_WHY: Record<VulnerabilityRiskFactor, { label: string; why: string }> = {
+  privileged: { label: 'Privileged', why: 'Full access to the node if compromised' },
+  hostAccess: { label: 'Host access', why: "Shares the node's network, processes or files" },
+  runsAsRoot: { label: 'Runs as root', why: 'Root inside the container' },
+  mayRunAsRoot: { label: 'May run as root', why: 'No user set, so the image decides' },
+  dangerousCapabilities: { label: 'Dangerous capabilities', why: 'Kernel powers beyond the default set' },
+  privilegeEscalation: { label: 'Privilege escalation', why: 'A process can gain more privileges' },
+  hostPort: { label: 'Host port', why: 'Listens directly on a node port' },
+}
+
+// What the factor itself states, whatever the workload: each factor's rule
+// (pkg/audit PodRisks) admits only this setting.
+const RISK_RULE: Partial<Record<VulnerabilityRiskFactor, string>> = {
+  runsAsRoot: 'runAsUser 0',
+  mayRunAsRoot: 'runAsNonRoot not set',
+  privilegeEscalation: 'not disabled',
+}
+
+const HOST_NAMESPACES: Record<string, string> = { hostNetwork: 'hostNetwork', hostPID: 'hostPID', hostIPC: 'hostIPC' }
+
+// The key setting in one of the checks' messages, such as "Volume "x" mounts
+// sensitive host path /etc" → "hostPath /etc"; null where there is none.
+function settingKey(s: VulnerabilityRiskSetting): string | null {
+  switch (s.factor) {
+    case 'hostAccess': {
+      if (s.check && HOST_NAMESPACES[s.check]) return HOST_NAMESPACES[s.check]
+      if (/root filesystem/.test(s.message)) return 'hostPath /'
+      const path = s.message.match(/\s(\/\S*)$/)?.[1]
+      return path ? `hostPath ${path}` : null
+    }
+    case 'dangerousCapabilities':
+      return s.message.match(/capability (\S+)$/)?.[1] ?? null
+    case 'hostPort':
+      return s.message.match(/host port (\d+)/)?.[1] ?? null
+    default:
+      return null
+  }
+}
+
+const MAX_EVIDENCE = 3
+
+/**
+ * The specific settings behind a factor on these workloads, short: "hostNetwork,
+ * hostPID", "SYS_ADMIN", "9100". Read from the settings the answer carries,
+ * which come only for the serious factors and the ones the risk filter
+ * selects; a factor whose rule admits one setting says it without them.
+ * Empty for Privileged, whose evidence is the workloads, and where nothing
+ * specific is known.
+ */
+export function riskEvidence(factor: VulnerabilityRiskFactor, workloads: RiskyWorkload[]): string[] {
+  if (RISK_RULE[factor]) return [RISK_RULE[factor]!]
+  const keys = workloads.flatMap((w) => w.settings.filter((s) => s.factor === factor).map(settingKey))
+  const distinct = [...new Set(keys.filter((k): k is string => !!k))]
+  return distinct.length > MAX_EVIDENCE ? [...distinct.slice(0, MAX_EVIDENCE), `+${distinct.length - MAX_EVIDENCE} more`] : distinct
+}
+
+export interface RiskEntry {
+  factor: VulnerabilityRiskFactor
+  label: string
+  why: string
+  serious: boolean
+  /** The settings behind it, short; see riskEvidence. */
+  evidence: string[]
+  /** The workloads to name with it, carrying the factor; empty when the popover is one workload's and its settings say enough. */
+  workloads: RiskyWorkload[]
+}
+
+/**
+ * The risk popover's entries: one per factor, serious first, then the
+ * others in RISK_ORDER. own: the popover is one workload's, so it names
+ * the workload only where nothing else says what was found.
+ */
+export function riskEntries(factors: VulnerabilityRiskFactor[] | undefined, workloads: RiskyWorkload[], own = false): RiskEntry[] {
+  const present = RISK_ORDER.filter((f) => factors?.includes(f))
+  const ordered = [...present.filter((f) => SERIOUS_RISKS.includes(f)), ...present.filter((f) => !SERIOUS_RISKS.includes(f))]
+  return ordered.map((f) => {
+    const carrying = workloads.filter((w) => w.factors.includes(f))
+    const evidence = f === 'privileged' ? [] : riskEvidence(f, carrying)
+    const named = f === 'privileged' || evidence.length === 0 || !own
+    return { factor: f, ...RISK_WHY[f], serious: SERIOUS_RISKS.includes(f), evidence, workloads: named ? carrying : [] }
+  })
+}
+
+const POPOVER_WIDTH = 288
+
 /**
  * A row's or workload's risk factors as one small gray badge: the most
  * serious factor and a count of the rest, "Privileged +2". Only a serious
  * factor, or one the risk filter selects, brings it up: the common ones
- * alone would put it on nearly every row. Its tooltip lists every factor,
- * in the checks' words when the workload's settings are given, else with
- * what the factor means.
+ * alone would put it on nearly every row. It is a button: a click opens a
+ * popover with every factor, what was found and why it matters, each
+ * workload named a link to it. workloads are the risky workloads behind the
+ * badge; own marks a workload's own badge.
  */
-export function RiskBadge({ factors, settings, className }: { factors?: VulnerabilityRiskFactor[]; settings?: RiskyWorkload['settings']; className?: string }) {
-  const selected = useContext(RiskContext)?.selected
-  const label = riskBadgeLabel(factors, selected)
-  const lines = RISK_ORDER.filter((f) => factors?.includes(f)).map((f) => {
-    const { label: name, tip } = RISK_FACTORS[f]
-    const said = (settings ?? []).filter((s) => s.factor === f).map((s) => s.message)
-    return { f, name, text: said.length > 0 ? `${said.join('. ')}. ${tip}` : tip }
-  })
-  const target = useTipTarget(`Risk factors: ${lines.map((l) => `${l.name}: ${l.text}`).join(' ')}`)
+export function RiskBadge({ factors, workloads = [], own = false, className }: { factors?: VulnerabilityRiskFactor[]; workloads?: RiskyWorkload[]; own?: boolean; className?: string }) {
+  const risk = useContext(RiskContext)
+  const label = riskBadgeLabel(factors, risk?.selected)
+  const summary = riskBadgeSummary(factors, risk?.selected)
+  const [open, setOpen] = useState(false)
+  const { shouldRender, isOpen } = useAnimatedUnmount(open, overlayExitMs('menu'))
+  const buttonRef = useRef<HTMLButtonElement | null>(null)
+  const panelRef = useRef<HTMLDivElement | null>(null)
+  const [anchor, setAnchor] = useState<{ left: number; top: number } | null>(null)
+  const panelId = useId()
+
+  const placed = anchor !== null
+
+  const close = (refocus = true) => {
+    setOpen(false)
+    if (refocus) buttonRef.current?.focus()
+  }
+
+  // Runs again once the popover is drawn (placed), to measure its height.
+  useLayoutEffect(() => {
+    if (!open) return
+    const place = () => {
+      const r = buttonRef.current?.getBoundingClientRect()
+      if (!r) return
+      const height = panelRef.current?.offsetHeight ?? 0
+      const below = r.bottom + 4
+      // Above the badge when it wouldn't fit below, as near a page's end.
+      const top = height > 0 && below + height > window.innerHeight - 8 && r.top - 4 - height >= 8 ? r.top - 4 - height : below
+      setAnchor({ left: Math.max(8, Math.min(r.left, window.innerWidth - POPOVER_WIDTH - 8)), top })
+    }
+    place()
+    window.addEventListener('scroll', place, true)
+    window.addEventListener('resize', place)
+    return () => {
+      window.removeEventListener('scroll', place, true)
+      window.removeEventListener('resize', place)
+    }
+  }, [open, shouldRender, placed])
+
+  useEffect(() => {
+    if (open && placed && shouldRender) panelRef.current?.focus()
+  }, [open, placed, shouldRender])
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Node
+      if (buttonRef.current?.contains(t) || panelRef.current?.contains(t)) return
+      // Focus in the popover goes back to the badge; a control clicked
+      // outside takes it next, as a click does.
+      close(!!panelRef.current?.contains(document.activeElement))
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.stopPropagation()
+      close()
+    }
+    window.addEventListener('pointerdown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('pointerdown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
   if (!label) return null
+  const entries = riskEntries(factors, workloads, own)
+
+  // Drawn at the end of the page, so tabbing past either end of it goes
+  // back to the badge rather than to the end of the document.
+  const onPanelKey = (e: React.KeyboardEvent) => {
+    if (e.key !== 'Tab') return
+    const focusable = Array.from(panelRef.current?.querySelectorAll<HTMLElement>('button:not([disabled])') ?? [])
+    const active = document.activeElement
+    const leaving = e.shiftKey ? active === panelRef.current || active === focusable[0] : focusable.length === 0 || active === focusable[focusable.length - 1]
+    if (leaving) {
+      e.preventDefault()
+      close()
+    }
+  }
+
+  const openWorkload = (w: RiskyWorkload) => {
+    close()
+    risk?.onOpen?.(w)
+  }
+
   return (
-    <Tooltip
-      delay={300}
-      content={
-        <ul className="flex flex-col gap-1.5">
-          {lines.map((l) => <li key={l.f}><span className="font-medium">{l.name}:</span> {l.text}</li>)}
-        </ul>
-      }
-    >
-      <span className={clsx('inline-flex h-4 min-w-0 shrink-0 items-center font-sans', className)} data-risk-badge {...target}>
-        <Badge severity="neutral" size="sm" className="min-w-0 whitespace-nowrap py-0 leading-4">
+    <>
+      <button
+        ref={buttonRef}
+        type="button"
+        data-risk-badge
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={shouldRender ? panelId : undefined}
+        aria-label={summary ?? undefined}
+        onClick={() => setOpen((o) => !o)}
+        className={clsx('inline-flex h-4 shrink-0 items-center rounded font-sans focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-text-primary/20', className)}
+      >
+        <Badge severity="neutral" size="sm" className={clsx('whitespace-nowrap py-0 leading-4 transition-colors hover:text-theme-text-primary', open && 'text-theme-text-primary')}>
           <ShieldAlert className="h-3 w-3" aria-hidden />
-          <span className="truncate">{label}</span>
+          {label}
         </Badge>
-      </span>
-    </Tooltip>
+      </button>
+      {shouldRender && anchor && createPortal(
+        <div
+          ref={panelRef}
+          id={panelId}
+          role="dialog"
+          aria-label="Risky settings"
+          tabIndex={-1}
+          inert={!open}
+          onKeyDown={onPanelKey}
+          style={{ position: 'fixed', left: anchor.left, top: anchor.top, width: POPOVER_WIDTH, ...overlayTransitionStyle(isOpen, 'menu') }}
+          className={clsx(
+            'z-50 origin-top-left rounded-md border border-theme-border bg-theme-surface p-3 text-xs shadow-theme-lg focus:outline-none',
+            TRANSITION_MENU,
+            isOpen ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 -translate-y-1 scale-[0.97]',
+            !open && 'pointer-events-none',
+          )}
+        >
+          <ul className="flex flex-col gap-2">
+            {entries.map((e) => (
+              <li key={e.factor} data-risk-factor={e.factor} className="flex flex-col gap-0.5">
+                <span className={e.serious ? 'text-theme-text-primary' : 'text-theme-text-secondary'}>
+                  <span className="font-medium">{e.label}</span>
+                  {(e.evidence.length > 0 || e.workloads.length > 0) && ': '}
+                  {e.evidence.join(', ')}
+                  {e.workloads.length > 0 && (
+                    <>
+                      {e.evidence.length > 0 && ' in '}
+                      {risk?.onOpen ? (
+                        <button type="button" onClick={() => openWorkload(e.workloads[0])} className="text-accent-text hover:underline">{e.workloads[0].name}</button>
+                      ) : e.workloads[0].name}
+                      {e.workloads.length > 1 && <span className="text-theme-text-tertiary">{` +${e.workloads.length - 1} more`}</span>}
+                    </>
+                  )}
+                </span>
+                <span className="text-theme-text-tertiary">{e.why}</span>
+              </li>
+            ))}
+          </ul>
+        </div>,
+        document.body,
+      )}
+    </>
   )
 }
 
-/** A workload's risk badge, from the view's lookup. */
+/** A workload's own risk badge, from the view's lookup. */
 export function WorkloadRiskBadge({ workload, className }: { workload: RiskKey; className?: string }) {
   const risk = useWorkloadRisk(workload)
-  return risk ? <RiskBadge factors={risk.factors} settings={risk.settings} className={className} /> : null
+  return risk ? <RiskBadge factors={risk.factors} workloads={[risk]} own className={className} /> : null
+}
+
+/** A row's risk badge: its factors, and the risky workloads among those it lists. */
+export function RowRiskBadge({ factors, workloads, className }: { factors?: VulnerabilityRiskFactor[]; workloads: VulnerabilityWorkloadRef[]; className?: string }) {
+  const lookup = useContext(RiskContext)?.lookup
+  const risky = distinctWorkloads(workloads).map((w) => lookup?.get(riskKey(w))).filter((w): w is RiskyWorkload => !!w)
+  return <RiskBadge factors={factors} workloads={risky} className={className} />
 }
 
 /**
- * A row's workloads on one line: how many, how many of them are exposed,
- * and its risk badge, "6 · 4 exposed". The names are on the count's
- * tooltip, exposed and badged workloads first, and in the expanded row.
- * total is the row's workload count; without one the count is read from
- * the listed workloads, a floor when capped.
+ * A row's workloads on one line: how many and how many of them are
+ * exposed, "6 · 4 exposed". The names are on the count's tooltip, exposed
+ * and badged workloads first, and in the expanded row. total is the row's
+ * workload count; without one the count is read from the listed workloads,
+ * a floor when capped.
  */
-export function WorkloadsCell({ workloads, total, capped = false, exposed, exposedTotal, exposureUnknown, riskFactors }: {
+export function WorkloadsCell({ workloads, total, capped = false, exposed, exposedTotal, exposureUnknown }: {
   workloads: VulnerabilityWorkloadRef[]
   total?: number
   capped?: boolean
   exposed?: ExposedWorkload[]
   exposedTotal?: number
   exposureUnknown?: boolean
-  riskFactors?: VulnerabilityRiskFactor[]
 }) {
   const risk = useContext(RiskContext)
   const exposedLookup = exposureLookup(exposed)
@@ -453,7 +684,6 @@ export function WorkloadsCell({ workloads, total, capped = false, exposed, expos
           <ExposedCount exposed={exposed} total={exposedTotal} workloads={atLeast ? undefined : count} unknown={exposureUnknown} />
         </>
       )}
-      <RiskBadge factors={riskFactors} className="ml-0.5" />
     </span>
   )
 }
@@ -704,12 +934,13 @@ export function kevTip(kev: VulnerabilityKEV): string {
 export function KevBadge({ kev }: { kev?: VulnerabilityKEV }) {
   const target = useTipTarget(kev && `Known exploited. ${kevTip(kev)}`)
   if (!kev) return null
+  // The tooltip's wrapper is the flex item on a name's line: it keeps its width.
   return (
-    <WithTooltip tip={kevTip(kev)}>
+    <Tooltip content={kevTip(kev)} delay={300} wrapperClassName="h-4 shrink-0">
       <span className="inline-flex h-4 shrink-0 items-center" {...target}>
-        <Badge severity="error" size="sm" className="py-0 leading-4">{KEV.badge}{kev.ransomwareUse === 'known' ? ' · ransomware' : ''}</Badge>
+        <Badge severity="error" size="sm" className="whitespace-nowrap py-0 leading-4">{KEV.badge}{kev.ransomwareUse === 'known' ? ' · ransomware' : ''}</Badge>
       </span>
-    </WithTooltip>
+    </Tooltip>
   )
 }
 
@@ -719,11 +950,11 @@ export function KevCount({ count, what = 'of these CVEs' }: { count?: number; wh
   const target = useTipTarget(tip)
   if (!count) return null
   return (
-    <WithTooltip tip={tip}>
+    <Tooltip content={tip} delay={300} wrapperClassName="h-4 shrink-0">
       <span className="inline-flex h-4 shrink-0 items-center" {...target}>
-        <Badge severity="error" size="sm" className="py-0 leading-4">{count} {KEV.badge}</Badge>
+        <Badge severity="error" size="sm" className="whitespace-nowrap py-0 leading-4">{count} {KEV.badge}</Badge>
       </span>
-    </WithTooltip>
+    </Tooltip>
   )
 }
 

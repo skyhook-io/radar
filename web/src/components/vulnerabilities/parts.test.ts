@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '../../api/client'
 import { hasVulnerabilityReports, isKindUnknown, parseWorkloadParam, vulnerabilitiesPath, workloadParam } from '../../api/vulnerabilities'
-import { exposedCountTip, exposureGapSentence, exposureUnknownIn, feedNote, feedStatusText, findingsCertainty, intelNotes, gapSentence, imageParts, riskBadgeLabel, routesTip, workloadNamesTip } from './parts'
+import { exposedCountTip, exposureGapSentence, exposureUnknownIn, feedNote, feedStatusText, findingsCertainty, intelNotes, gapSentence, imageParts, riskBadgeLabel, riskBadgeSummary, riskEntries, riskEvidence, RISK_WHY, routesTip, workloadNamesTip } from './parts'
 import { moreFiltersLabel, severityFilterLabel } from './filters'
+import type { RiskyWorkload } from '../../api/vulnerabilities'
 
 describe('vulnerabilities helpers', () => {
   it('builds the request from filters', () => {
@@ -91,6 +92,73 @@ describe('vulnerabilities helpers', () => {
     expect(riskBadgeLabel(['mayRunAsRoot', 'hostPort'])).toBeNull()
     expect(riskBadgeLabel(['mayRunAsRoot', 'hostPort'], new Set(['hostPort']))).toBe('Host port +1')
     expect(riskBadgeLabel(undefined)).toBeNull()
+  })
+
+  it('names the risk badge for what it holds, one factor or how many more', () => {
+    expect(riskBadgeSummary(['privileged'])).toBe('Privileged')
+    expect(riskBadgeSummary(['privileged', 'hostPort'])).toBe('Privileged and 1 more risky setting')
+    expect(riskBadgeSummary(['mayRunAsRoot', 'privileged', 'hostPort', 'hostAccess', 'runsAsRoot', 'privilegeEscalation'])).toBe('Privileged and 5 more risky settings')
+    expect(riskBadgeSummary(['mayRunAsRoot', 'hostPort'])).toBeNull()
+    expect(riskBadgeSummary(['mayRunAsRoot', 'hostPort'], new Set(['hostPort']))).toBe('Host port and 1 more risky setting')
+  })
+
+  // Settings in the words pkg/audit's PodRisks writes them.
+  const agent: RiskyWorkload = {
+    kind: 'DaemonSet', group: 'apps', namespace: 'kube-system', name: 'node-agent',
+    factors: ['privileged', 'hostAccess', 'runsAsRoot', 'dangerousCapabilities', 'privilegeEscalation', 'hostPort'],
+    settings: [
+      { factor: 'privileged', check: 'privileged', message: 'Container "agent" runs in privileged mode' },
+      { factor: 'hostAccess', check: 'hostNetwork', message: 'Pod uses host network' },
+      { factor: 'hostAccess', check: 'hostPID', message: 'Pod uses host PID namespace' },
+      { factor: 'hostAccess', check: 'dockerSocketMount', message: 'Volume "sock" mounts container runtime socket /var/run/docker.sock' },
+      { factor: 'hostAccess', check: 'sensitiveHostPath', message: 'Volume "root" mounts the entire host root filesystem' },
+      { factor: 'runsAsRoot', check: 'runAsRoot', message: 'Container "agent" runs as root (runAsUser: 0)' },
+      { factor: 'dangerousCapabilities', check: 'dangerousCapabilities', message: 'Container "agent" adds dangerous capability SYS_ADMIN' },
+      { factor: 'dangerousCapabilities', check: 'insecureCapabilities', message: 'Container "agent" adds insecure capability NET_RAW' },
+      { factor: 'privilegeEscalation', check: 'privilegeEscalation', message: 'Container "agent" allows privilege escalation' },
+      { factor: 'hostPort', message: 'Container "agent" binds host port 9100' },
+    ],
+  }
+  const exporter: RiskyWorkload = {
+    kind: 'DaemonSet', group: 'apps', namespace: 'monitoring', name: 'node-exporter',
+    factors: ['hostAccess', 'mayRunAsRoot', 'dangerousCapabilities', 'hostPort'],
+    settings: [
+      { factor: 'hostAccess', check: 'hostPID', message: 'Pod uses host PID namespace' },
+      { factor: 'hostAccess', check: 'sensitiveHostPath', message: 'Volume "proc" mounts sensitive host path /proc' },
+      { factor: 'hostPort', message: 'Container "exporter" binds host port 9100' },
+    ],
+  }
+
+  it('shortens each setting behind a factor to its key setting', () => {
+    expect(riskEvidence('hostAccess', [agent])).toEqual(['hostNetwork', 'hostPID', 'hostPath /var/run/docker.sock', '+1 more'])
+    expect(riskEvidence('hostAccess', [exporter])).toEqual(['hostPID', 'hostPath /proc'])
+    expect(riskEvidence('dangerousCapabilities', [agent])).toEqual(['SYS_ADMIN', 'NET_RAW'])
+    expect(riskEvidence('hostPort', [agent, exporter])).toEqual(['9100'])
+    // What the factor's rule admits, with or without its settings.
+    expect(riskEvidence('runsAsRoot', [])).toEqual(['runAsUser 0'])
+    expect(riskEvidence('mayRunAsRoot', [])).toEqual(['runAsNonRoot not set'])
+    expect(riskEvidence('privilegeEscalation', [])).toEqual(['not disabled'])
+    // No settings sent (a common factor the filter doesn't select): nothing to say.
+    expect(riskEvidence('dangerousCapabilities', [exporter])).toEqual([])
+  })
+
+  it('lists every factor in the popover, serious first, with its evidence, workloads and why', () => {
+    const row = riskEntries(['hostPort', 'mayRunAsRoot', 'privileged', 'hostAccess', 'dangerousCapabilities'], [agent, exporter])
+    expect(row.map((e) => [e.label, e.evidence, e.workloads.map((w) => w.name), e.serious])).toEqual([
+      ['Privileged', [], ['node-agent'], true],
+      ['Host access', ['hostNetwork', 'hostPID', 'hostPath /var/run/docker.sock', '+2 more'], ['node-agent', 'node-exporter'], true],
+      ['May run as root', ['runAsNonRoot not set'], ['node-exporter'], false],
+      ['Dangerous capabilities', ['SYS_ADMIN', 'NET_RAW'], ['node-agent', 'node-exporter'], false],
+      ['Host port', ['9100'], ['node-agent', 'node-exporter'], false],
+    ])
+    // A workload's own popover names it only where nothing else says what was found.
+    const own = riskEntries(['privileged', 'dangerousCapabilities', 'privilegeEscalation'], [{ ...exporter, factors: ['privileged', 'dangerousCapabilities', 'privilegeEscalation'] }], true)
+    expect(own.map((e) => [e.label, e.evidence, e.workloads.map((w) => w.name)])).toEqual([
+      ['Privileged', [], ['node-exporter']],
+      ['Dangerous capabilities', [], ['node-exporter']],
+      ['Privilege escalation', ['not disabled'], []],
+    ])
+    expect(Object.values(RISK_WHY).map((r) => r.why).join(' ')).not.toMatch(/—/)
   })
 
   it('labels the severity and More filters chips by what is on', () => {

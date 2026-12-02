@@ -61,6 +61,7 @@ function response(view: VulnerabilitiesResponse['view'], withRisk: boolean, coun
   }
 }
 
+const navigate = vi.fn()
 let container: HTMLDivElement
 let root: Root
 function Probe() {
@@ -76,7 +77,7 @@ function render(path: string, withRisk = true, counts?: Parameters<typeof respon
   act(() => root.render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
-        <VulnerabilitiesView namespaces={[]} onNavigateToResource={vi.fn()} />
+        <VulnerabilitiesView namespaces={[]} onNavigateToResource={navigate} />
         <Probe />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -92,30 +93,22 @@ const riskLabels = () => {
   return section ? Array.from(section.querySelectorAll('label')).map((l) => l.textContent) : undefined
 }
 const pick = (label: string) => Array.from(document.body.querySelectorAll('[role="dialog"] label')).find((l) => l.textContent?.startsWith(label))!.querySelector<HTMLInputElement>('input[type="checkbox"]')!
-const rows = () => Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]:not([aria-haspopup])'))
+// A table row's summary: a click anywhere on it, off its controls, toggles the row.
+const rows = () => Array.from(container.querySelectorAll<HTMLElement>('[data-row-summary]'))
+const toggleOf = (row: Element) => row.querySelector<HTMLButtonElement>('button[aria-expanded]:not([aria-haspopup])')!
+// The open risk popover, and its entries: the factor's line and its why line.
+const popover = () => Array.from(document.body.querySelectorAll<HTMLElement>('[role="dialog"][aria-label="Risky settings"]')).find((p) => !p.hasAttribute('inert'))
+const entries = () => Array.from(popover()!.querySelectorAll('li')).map((li) => Array.from(li.children).map((c) => c.textContent))
 const lastParams = () => vi.mocked(useVulnerabilities).mock.calls.at(-1)![0]
 // The one risk badge in an element: its words, or none.
 const badgesIn = (el: Element) => Array.from(el.querySelectorAll('[data-risk-badge]')).map((m) => m.textContent)
-// What a tooltip says, brought up the way a pointer does.
-function tipOf(el: Element): string | undefined {
-  vi.useFakeTimers()
-  try {
-    act(() => { el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
-    act(() => { vi.advanceTimersByTime(1_000) })
-    return document.body.querySelector('[role="tooltip"]')?.textContent ?? undefined
-  } finally {
-    act(() => { el.dispatchEvent(new MouseEvent('mouseout', { bubbles: true })) })
-    act(() => { vi.advanceTimersByTime(1_000) })
-    vi.useRealTimers()
-  }
-}
-
 beforeEach(() => {
   localStorage.clear()
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
   vi.mocked(useVulnerabilities).mockReset()
+  navigate.mockReset()
 })
 
 afterEach(() => {
@@ -152,29 +145,94 @@ describe('risky Pod settings', () => {
     const row = rows()[0]
     expect(badgesIn(row)).toEqual(['Privileged +2'])
     // Gray with a mark: never a status colour.
-    const badge = row.querySelector('[data-risk-badge] .badge-sm')!
-    expect(badge.className).toContain('text-theme-text-secondary')
+    const badge = row.querySelector<HTMLButtonElement>('[data-risk-badge]')!
+    expect(badge.querySelector('.badge-sm')!.className).toContain('text-theme-text-secondary')
     expect(badge.querySelector('svg')).not.toBeNull()
-    // Its tooltip lists every factor, not only the one it names.
-    const label = tipOf(badge)!
-    expect(label).toContain('Privileged: ')
-    expect(label).toContain('May run as root: ')
-    expect(label).toContain('Host port: ')
-    act(() => row.click())
+    // Named for what it holds, which the "+2" only counts.
+    expect(badge.getAttribute('aria-label')).toBe('Privileged and 2 more risky settings')
+    act(() => toggleOf(row).click())
     const items = Array.from(container.querySelectorAll('li'))
     const web = items.find((li) => li.textContent?.startsWith('web'))!
     const worker = items.find((li) => li.textContent?.startsWith('worker'))!
     expect(badgesIn(web)).toEqual(['Privileged +1'])
+    expect(web.querySelector('[data-risk-badge]')!.getAttribute('aria-label')).toBe('Privileged and 1 more risky setting')
     // Only common factors: no badge.
     expect(badgesIn(worker)).toEqual([])
-    // The tooltip says which container, in the check's words.
-    expect(web.querySelector('[aria-label^="Risk factors:"]')!.getAttribute('aria-label')).toContain('Privileged: Container "app" runs in privileged mode. ')
   })
 
-  it('puts the risk badge on the one-line workloads cell', () => {
+  it('opens a popover from the badge, not the row, with each factor, what was found and why', () => {
     render('/checks/vulnerabilities?by=image')
-    const cell = Array.from(rows()[0].querySelectorAll('span.font-mono')).find((e) => e.textContent === '2')!.closest('span.flex')!
-    expect(badgesIn(cell)).toEqual(['Privileged +2'])
+    const row = rows()[0]
+    const badge = row.querySelector<HTMLButtonElement>('[data-risk-badge]')!
+    expect(badge.tagName).toBe('BUTTON')
+    expect(badge.getAttribute('aria-haspopup')).toBe('dialog')
+    act(() => badge.click())
+    expect(badge.getAttribute('aria-expanded')).toBe('true')
+    expect(toggleOf(row).getAttribute('aria-expanded')).toBe('false')
+    const panel = popover()!
+    expect(document.activeElement).toBe(panel)
+    // Serious first, then the others, muted.
+    expect(entries()).toEqual([
+      ['Privileged: web', 'Full access to the node if compromised'],
+      ['May run as root: runAsNonRoot not set in web +1 more', 'No user set, so the image decides'],
+      // No settings come for an unselected common factor: the workload is named.
+      ['Host port: worker', 'Listens directly on a node port'],
+    ])
+    const lines = Array.from(panel.querySelectorAll('li')).map((li) => li.firstElementChild!.className)
+    expect(lines[0]).toContain('text-theme-text-primary')
+    expect(lines.slice(1).every((c) => c.includes('text-theme-text-secondary'))).toBe(true)
+    // Escape closes it and gives focus back to the badge.
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) })
+    expect(badge.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(badge)
+    // So does a click outside it, while focus is in it.
+    act(() => badge.click())
+    expect(document.activeElement).toBe(popover())
+    act(() => { document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })) })
+    expect(badge.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(badge)
+    // A click inside it keeps it open; the badge again closes it.
+    act(() => badge.click())
+    act(() => { popover()!.querySelector('li span')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })) })
+    expect(badge.getAttribute('aria-expanded')).toBe('true')
+    act(() => badge.click())
+    expect(badge.getAttribute('aria-expanded')).toBe('false')
+    expect(toggleOf(row).getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('opens a workload the popover names, and a click in the popover never toggles the row', () => {
+    render('/checks/vulnerabilities?by=image')
+    const row = rows()[0]
+    const badge = row.querySelector<HTMLButtonElement>('[data-risk-badge]')!
+    act(() => badge.click())
+    act(() => { popover()!.querySelector('li')!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(toggleOf(row).getAttribute('aria-expanded')).toBe('false')
+    const link = Array.from(popover()!.querySelectorAll('button')).find((b) => b.textContent === 'web')!
+    act(() => link.click())
+    expect(navigate).toHaveBeenCalledWith({ kind: 'Deployment', group: 'apps', namespace: 'shop', name: 'web' })
+    expect(badge.getAttribute('aria-expanded')).toBe('false')
+    expect(toggleOf(row).getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('names a workload\'s own settings in its popover, and the workload only where they say nothing', () => {
+    render('/checks/vulnerabilities?by=workload&risk=hostPort')
+    const [web, worker] = rows()
+    act(() => web.querySelector<HTMLButtonElement>('[data-risk-badge]')!.click())
+    expect(entries()).toEqual([
+      ['Privileged: web', 'Full access to the node if compromised'],
+      ['May run as root: runAsNonRoot not set', 'No user set, so the image decides'],
+    ])
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) })
+    act(() => worker.querySelector<HTMLButtonElement>('[data-risk-badge]')!.click())
+    expect(entries()).toContainEqual(['Host port: worker', 'Listens directly on a node port'])
+  })
+
+  it('puts the risk badge after the name, not in the workloads cell', () => {
+    render('/checks/vulnerabilities?by=image')
+    const cells = rows()[0].querySelector('div.grid')!.children
+    expect(badgesIn(cells[0].firstElementChild!)).toEqual(['Privileged +2'])
+    const count = Array.from(rows()[0].querySelectorAll('span.font-mono')).find((e) => e.textContent === '2')!.closest('span.flex')!
+    expect(badgesIn(count)).toEqual([])
   })
 
   it('brings up the badge for a common factor once the filter selects it', () => {

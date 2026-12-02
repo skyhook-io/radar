@@ -74,7 +74,8 @@ const menuItems = () => Array.from(container.querySelectorAll<HTMLButtonElement>
 const menuItem = (label: string) => menuItems().find((b) => b.textContent === label)
 const heads = () => Array.from(container.querySelectorAll('.uppercase')).map((h) => h.textContent ?? '')
 const lastParams = () => vi.mocked(useVulnerabilities).mock.calls.at(-1)![0]
-const rowButtons = () => Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]:not([aria-haspopup])'))
+// A table row's summary: a click anywhere on it, off its controls, toggles the row.
+const rowButtons = () => Array.from(container.querySelectorAll<HTMLElement>('[data-row-summary]'))
 const moreChip = () => Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="dialog"]')).find((b) => b.textContent?.startsWith('More filters'))
 const panelCheck = (label: string) => Array.from(document.body.querySelectorAll('[role="dialog"] label')).find((l) => l.textContent?.startsWith(label))?.querySelector<HTMLInputElement>('input[type="checkbox"]')
 const openMore = () => act(() => moreChip()!.click())

@@ -100,7 +100,8 @@ const button = (label: string) => Array.from(container.querySelectorAll('button'
 const lastParams = () => vi.mocked(useVulnerabilities).mock.calls.at(-1)![0]
 const marks = () => container.querySelectorAll('svg[aria-label^="Exposed via"]')
 // Table rows, not the filter chips that open a panel.
-const rowButtons = () => Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]:not([aria-haspopup])'))
+// A table row's summary: a click anywhere on it, off its controls, toggles the row.
+const rowButtons = () => Array.from(container.querySelectorAll<HTMLElement>('[data-row-summary]'))
 const panelLabels = () => Array.from(document.body.querySelectorAll('[role="dialog"] label')).map((l) => l.textContent)
 const check = (label: string) => Array.from(document.body.querySelectorAll('[role="dialog"] label')).find((l) => l.textContent?.startsWith(label))!.querySelector<HTMLInputElement>('input[type="checkbox"]')!
 // What a tooltip says, brought up the way a pointer does.
@@ -118,6 +119,32 @@ function tipOf(el: Element): string | undefined {
 }
 // Elements Tab stops on inside an element: none may sit inside a row's toggle.
 const tabStops = (el: Element) => Array.from(el.querySelectorAll<HTMLElement>('*')).filter((e) => e.tabIndex >= 0)
+const toggleOf = (row: Element) => row.querySelector<HTMLButtonElement>('button[aria-expanded]:not([aria-haspopup])')!
+const VIEW_KEYS = ['image', 'fix', 'cve', 'workload'] as const
+// Every view with a KEV pill and a privileged workload on each row.
+function renderWithBadges(by: string) {
+  const container3 = (name: string) => ({ name, image: `example.com/shop/${name}:1`, scanned: true, counts: { ...zero, critical: 1 } })
+  vi.mocked(useVulnerabilities).mockImplementation((p) => {
+    const data = response(p.view, true, readyIntel)
+    data.images = data.images!.map((i) => ({ ...i, kevCves: 1, riskFactors: ['privileged' as const] }))
+    data.cves = data.cves!.map((c) => ({ ...c, exposureUnknown: true, riskFactors: ['privileged' as const], affected: [{ imageId: 'img', image: 'example.com/shop/app:1', packages: [], workloads: [ref('web')], workloadsTotal: 1 }] }))
+    data.fixes = data.fixes!.map((f) => ({ ...f, kevCves: 1, riskFactors: ['privileged' as const] }))
+    data.workloads = data.workloads!.map((w) => ({ ...w, kevCves: 1, riskFactors: ['privileged' as const], containers: [container3('a'), container3('b'), container3('c')] }))
+    data.podRisk = {
+      counts: { privileged: 1, hostAccess: 0, runsAsRoot: 0, mayRunAsRoot: 0, dangerousCapabilities: 0, privilegeEscalation: 0, hostPort: 0 },
+      workloads: data.workloads.map((w) => ({ kind: w.kind, group: w.group, namespace: w.namespace, name: w.name, factors: ['privileged' as const], settings: [] })),
+    }
+    return { data, isLoading: false, isFetching: false, isPlaceholderData: false, error: null, dataUpdatedAt: 0, refetch: vi.fn() } as unknown as ReturnType<typeof useVulnerabilities>
+  })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
+  act(() => root.render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter key={by} initialEntries={[`/checks/vulnerabilities?by=${by}`]}>
+        <VulnerabilitiesView namespaces={[]} onNavigateToResource={vi.fn()} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  ))
+}
 const chip = (prefix: string) => Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="dialog"]')).find((b) => b.textContent?.startsWith(prefix))
 
 beforeEach(() => {
@@ -235,47 +262,97 @@ describe('VulnerabilitiesView', () => {
     }
   })
 
-  it('puts nothing Tab stops on inside a collapsed row\'s toggle, in every view', () => {
+  it('gives each row one toggle, a real button that holds no control, with the risk badge beside it, in every view', () => {
     localStorage.setItem('radar-vulnerability-columns', JSON.stringify(['cve.epss']))
-    const container3 = (name: string) => ({ name, image: `example.com/shop/${name}:1`, scanned: true, counts: { ...zero, critical: 1 } })
-    vi.mocked(useVulnerabilities).mockImplementation((p) => {
-      const data = response(p.view, true, readyIntel)
-      data.images = data.images!.map((i) => ({ ...i, kevCves: 1, riskFactors: ['privileged' as const] }))
-      data.cves = data.cves!.map((c) => ({ ...c, exposureUnknown: true, riskFactors: ['privileged' as const] }))
-      data.fixes = data.fixes!.map((f) => ({ ...f, kevCves: 1, riskFactors: ['privileged' as const] }))
-      data.workloads = data.workloads!.map((w) => ({ ...w, kevCves: 1, riskFactors: ['privileged' as const], containers: [container3('a'), container3('b'), container3('c')] }))
-      data.podRisk = {
-        counts: { privileged: 1, hostAccess: 0, runsAsRoot: 0, mayRunAsRoot: 0, dangerousCapabilities: 0, privilegeEscalation: 0, hostPort: 0 },
-        workloads: data.workloads.map((w) => ({ kind: w.kind, group: w.group, namespace: w.namespace, name: w.name, factors: ['privileged' as const], settings: [] })),
-      }
-      return { data, isLoading: false, isFetching: false, isPlaceholderData: false, error: null, dataUpdatedAt: 0, refetch: vi.fn() } as unknown as ReturnType<typeof useVulnerabilities>
-    })
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
     try {
-      for (const by of ['image', 'fix', 'cve', 'workload']) {
-        act(() => root.render(
-          <QueryClientProvider client={client}>
-            <MemoryRouter key={by} initialEntries={[`/checks/vulnerabilities?by=${by}`]}>
-              <VulnerabilitiesView namespaces={[]} onNavigateToResource={vi.fn()} />
-            </MemoryRouter>
-          </QueryClientProvider>,
-        ))
+      for (const by of VIEW_KEYS) {
+        renderWithBadges(by)
         const rows = rowButtons()
         expect(rows.length).toBeGreaterThan(0)
-        for (const row of rows) expect(tabStops(row), by).toEqual([])
-        // The row's name is its text, not every tooltip in it.
-        expect(rows[0].textContent).toContain(by === 'workload' ? 'and 2 more containers' : by === 'cve' ? 'KEV' : 'Privileged')
-        for (const row of rows) expect(row.querySelector('[aria-label]:not(svg)'), by).toBeNull()
+        for (const row of rows) {
+          const toggle = toggleOf(row)
+          expect(toggle.tagName, by).toBe('BUTTON')
+          expect(toggle.getAttribute('aria-expanded'), by).toBe('false')
+          // No control inside a button.
+          expect(row.querySelectorAll('button button, button a, button input, button [tabindex]'), by).toHaveLength(0)
+          // Tab stops on the toggle, then only on the row's controls: its risk badge.
+          const stops = tabStops(row)
+          expect(stops[0], by).toBe(toggle)
+          expect(stops.slice(1).every((e) => e.hasAttribute('data-risk-badge')), by).toBe(true)
+          expect(stops.slice(1), by).toHaveLength(1)
+          // Tooltips in the summary carry no label, so the toggle's name is the row's text.
+          expect(row.querySelector('[aria-label]:not(svg):not([data-risk-badge])'), by).toBeNull()
+        }
+        const name = document.getElementById(toggleOf(rows[0]).getAttribute('aria-labelledby')!)!.textContent
+        expect(name).toContain(by === 'workload' ? 'and 2 more containers' : by === 'cve' ? 'KEV' : 'Privileged')
         if (by === 'image') {
-          // Expanded, a workload's badge is outside the toggle and takes focus again.
-          act(() => rows[0].click())
-          const expanded = document.getElementById(rows[0].getAttribute('aria-controls')!)!
+          // Expanded, a workload's badge takes focus too.
+          act(() => toggleOf(rows[0]).click())
+          const expanded = document.getElementById(toggleOf(rows[0]).getAttribute('aria-controls')!)!
           expect(tabStops(expanded).some((e) => e.hasAttribute('data-risk-badge'))).toBe(true)
         }
       }
     } finally {
       localStorage.removeItem('radar-vulnerability-columns')
     }
+  })
+
+  it('puts the KEV pill and the risk badge right after the name on its first line, in every view', () => {
+    const names: Record<string, string> = { image: 'app:1', fix: 'zlib', cve: 'CVE-2023-44487', workload: 'web' }
+    for (const by of VIEW_KEYS) {
+      renderWithBadges(by)
+      const row = rowButtons()[0]
+      const cells = row.querySelector('div.grid')!.children
+      const nameLine = cells[0].firstElementChild!
+      const parts = Array.from(nameLine.children)
+      expect(parts[0].textContent, by).toContain(names[by])
+      // The name gives way first; the badges keep their width.
+      expect(parts[0].className, by).toMatch(/min-w-0|truncate/)
+      expect(parts.at(-2)!.textContent, by).toMatch(/KEV/)
+      expect(parts.at(-2)!.className, by).toContain('shrink-0')
+      expect(parts.at(-1)!.hasAttribute('data-risk-badge'), by).toBe(true)
+      expect(parts.at(-1)!.textContent, by).toBe('Privileged')
+      expect(parts.at(-1)!.className, by).toContain('shrink-0')
+      // No taller than the line, so rows with badges line up with rows without.
+      for (const badge of parts.slice(-2)) expect(badge.className, by).toContain('h-4')
+      // Nowhere else in the row: not in the Workloads cell, not on the line below.
+      expect(row.querySelectorAll('[data-risk-badge]'), by).toHaveLength(1)
+      expect(Array.from(row.querySelectorAll('.badge-sm')).filter((b) => b.textContent?.includes('KEV')), by).toHaveLength(1)
+      expect(cells[0].children[1]?.textContent ?? '', by).not.toMatch(/KEV|Privileged/)
+    }
+  })
+
+  it('toggles a row from a click anywhere on its summary, but not after a drag that selected text, nor from its expanded part', () => {
+    render('/checks/vulnerabilities?by=workload')
+    const row = rowButtons()[0]
+    const toggle = toggleOf(row)
+    const expanded = () => toggle.getAttribute('aria-expanded')
+    const findings = row.querySelector('div.grid')!.children[1]
+    const click = (el: Element) => act(() => { el.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    click(findings)
+    expect(expanded()).toBe('true')
+    click(findings)
+    expect(expanded()).toBe('false')
+    // The chevron toggles once per click, not once for it and once for the row.
+    act(() => toggle.click())
+    expect(expanded()).toBe('true')
+    act(() => toggle.click())
+    expect(expanded()).toBe('false')
+    // A drag that selected text in the row leaves it as it was.
+    const selection = vi.spyOn(window, 'getSelection').mockReturnValue({ isCollapsed: false, toString: () => 'web', anchorNode: findings, focusNode: findings } as unknown as Selection)
+    try {
+      click(findings)
+      expect(expanded()).toBe('false')
+    } finally {
+      selection.mockRestore()
+    }
+    // Links and text in the expanded part keep their own action.
+    click(findings)
+    expect(expanded()).toBe('true')
+    act(() => button('Open web')!.click())
+    expect(expanded()).toBe('true')
+    click(document.getElementById(toggle.getAttribute('aria-controls')!)!.querySelector('span')!)
+    expect(expanded()).toBe('true')
   })
 
   it('reads a shared link\'s severities into the dropdown', () => {

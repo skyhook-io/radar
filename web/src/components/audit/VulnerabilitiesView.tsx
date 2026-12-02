@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { WithTooltip } from '../ui/Tooltip'
 import { useSearchParams } from 'react-router-dom'
@@ -90,7 +90,7 @@ import {
   uncheckedRoutesSentence,
   EXPOSURE,
   KEV,
-  InsideButton,
+  InRowSummary,
   KevBadge,
   KevCount,
   EpssValue,
@@ -102,6 +102,7 @@ import {
   RiskContext,
   RISK_ORDER,
   SERIOUS_RISKS,
+  RowRiskBadge,
   WorkloadRiskBadge,
   useTipTarget,
   WorkloadsCell,
@@ -436,7 +437,7 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
       {data.view !== view ? (
         <PaneLoader label="Reading vulnerability reports…" className="min-h-48" />
       ) : (
-        <RiskContext.Provider value={{ lookup: riskLookup(podRisk), selected: new Set(risks) }}>
+        <RiskContext.Provider value={{ lookup: riskLookup(podRisk), selected: new Set(risks), onOpen: (w) => onNavigateToResource(toResource(w)) }}>
         <OwnerProvider info={ownerInfo(data)}>
         {rows.length === 0 ? (
           <EmptyState
@@ -755,15 +756,54 @@ function Paged<T>({ rows, children }: { rows: T[]; children: (rows: T[]) => Reac
   )
 }
 
+// What keeps its own action in a row's summary: a click there doesn't toggle the row.
+const ROW_CONTROLS = 'a[href], button, input, select, textarea, label, summary, [role="button"], [role="link"], [role="menuitem"], [contenteditable="true"]'
+
+/**
+ * A table row that opens to show more. A click anywhere on its summary
+ * toggles it, except on a control there (the risk badge, a link), on
+ * content drawn outside it (the risk popover), or at the end of a drag
+ * that selected text. For the keyboard the toggle is the chevron, a real
+ * button named by the summary, the row's one Tab stop besides its controls:
+ * a button can't hold the controls, so it doesn't wrap the summary.
+ */
 function Disclosure({ summary, children, flush = false }: { summary: React.ReactNode; children: React.ReactNode | ((open: boolean) => React.ReactNode); flush?: boolean }) {
   const [open, setOpen] = useState(false)
   const { panelId, buttonProps } = useDisclosure(open)
+  const summaryId = useId()
+  const rowRef = useRef<HTMLDivElement | null>(null)
+  const onRowClick = (e: React.MouseEvent) => {
+    const row = rowRef.current
+    const target = e.target as Element
+    // React passes on clicks from a portal drawn from inside the row.
+    if (!row || !row.contains(target)) return
+    const control = target.closest(ROW_CONTROLS)
+    if (control && row.contains(control)) return
+    const selection = window.getSelection()
+    if (selection && !selection.isCollapsed && selection.toString() !== '' && (row.contains(selection.anchorNode) || row.contains(selection.focusNode))) return
+    setOpen((o) => !o)
+  }
   return (
     <div className="border-b border-theme-border last:border-0">
-      <button {...buttonProps} type="button" onClick={() => setOpen(!open)} className="flex w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-theme-hover">
-        <CollapseChevron open={open} className="h-4 w-4 shrink-0 text-theme-text-tertiary" />
-        <InsideButton>{summary}</InsideButton>
-      </button>
+      <div
+        ref={rowRef}
+        data-row-summary
+        onClick={onRowClick}
+        className="flex w-full cursor-pointer items-center gap-3 px-3 py-2.5 text-left hover:bg-theme-hover has-[>button:focus-visible]:bg-theme-hover"
+      >
+        <button
+          {...buttonProps}
+          type="button"
+          aria-labelledby={summaryId}
+          onClick={() => setOpen((o) => !o)}
+          className="-m-1 shrink-0 rounded p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-text-primary/20"
+        >
+          <CollapseChevron open={open} className="h-4 w-4 text-theme-text-tertiary" />
+        </button>
+        <div id={summaryId} className="flex min-w-0 flex-1">
+          <InRowSummary>{summary}</InRowSummary>
+        </div>
+      </div>
       <Collapse open={open} id={panelId} mountLazily>
         <div className={clsx('border-t border-theme-border bg-theme-base', flush ? 'py-2' : 'px-3 py-3 pl-10')}>{typeof children === 'function' ? children(open) : children}</div>
       </Collapse>
@@ -869,20 +909,20 @@ function ImageTable({ images, columns, onOpen, onOpenReport }: { images: Vulnera
               summary={
                 <div className="grid flex-1 items-center gap-4 text-sm" style={grid}>
                   <span className="flex min-w-0 flex-col">
-                    {/* The OS sits on the name's line, or in its column when that is on. */}
-                    <span className="flex min-w-0 items-baseline gap-1.5">
-                      <ImageName image={img.image} digest={img.digest} className="text-theme-text-primary" />
-                      {!columns.os && <OsLabel os={img.os} endOfLife={img.osEndOfLife} lead />}
+                    {/* The OS sits on the name's line, or in its column when that is on;
+                        the badges follow, and the name gives way before them. */}
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="flex min-w-0 items-baseline gap-1.5">
+                        <ImageName image={img.image} digest={img.digest} className="text-theme-text-primary" />
+                        {!columns.os && <OsLabel os={img.os} endOfLife={img.osEndOfLife} lead />}
+                      </span>
+                      {!img.findingsUnread && <KevCount count={img.kevCves} what="of its CVEs" />}
+                      <RowRiskBadge factors={img.riskFactors} workloads={img.workloads} />
                     </span>
                     {imageParts(img.image).path && <span className="truncate font-mono text-xs text-theme-text-tertiary">{imageParts(img.image).path}</span>}
                   </span>
                   {columns.os && (img.os || img.osEndOfLife ? <OsLabel os={img.os} endOfLife={img.osEndOfLife} /> : <span className="text-xs text-theme-text-tertiary">—</span>)}
-                  {img.findingsUnread ? <span className="text-xs text-warning-text">Findings not read</span> : (
-                    <span className="flex min-w-0 items-center gap-2">
-                      <SeverityBar counts={img.counts} className="max-w-[280px] flex-1" />
-                      <KevCount count={img.kevCves} what="of its CVEs" />
-                    </span>
-                  )}
+                  {img.findingsUnread ? <span className="text-xs text-warning-text">Findings not read</span> : <SeverityBar counts={img.counts} className="max-w-[280px]" />}
                   <WithTooltip tip={img.findingsUnread ? undefined : `${fixable} of ${total} findings have a fixed release`}>
                     <Num>{img.findingsUnread ? '—' : <>{fixable}<span className="text-theme-text-tertiary"> of {total}</span></>}</Num>
                   </WithTooltip>
@@ -927,7 +967,6 @@ function ImageWorkloads({ img }: { img: VulnerableImage }) {
       exposed={img.exposed}
       exposedTotal={img.exposedTotal}
       exposureUnknown={img.exposureUnknown}
-      riskFactors={img.riskFactors}
     />
   )
 }
@@ -992,7 +1031,11 @@ function FixTable({ fixes, onOpen, onShowCVE }: { fixes: VulnerabilityFix[]; onO
                 summary={
                   <div className={clsx('grid flex-1 items-center gap-4 text-sm', FIX_COLS)}>
                     <span className="flex min-w-0 flex-col">
-                      <span className="truncate font-mono text-theme-text-primary">{f.package}</span>
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate font-mono text-theme-text-primary">{f.package}</span>
+                        <KevCount count={f.kevCves} what="of the CVEs it clears" />
+                        <RowRiskBadge factors={f.riskFactors} workloads={runners} />
+                      </span>
                       {f.packageType && <span className="truncate text-xs text-theme-text-tertiary">{ecosystemLabel(f.packageType)}</span>}
                     </span>
                     <WithTooltip tip={f.to ? `${f.from.join(', ')} → ${f.to}` : "Radar can't pick one release that fixes every CVE here: it can't order this package's versions, or no listed release is above the installed one. These are the fixed releases the scanner lists."}>
@@ -1005,10 +1048,7 @@ function FixTable({ fixes, onOpen, onShowCVE }: { fixes: VulnerabilityFix[]; onO
                           : <span className="min-w-0 truncate text-theme-text-secondary">fixed in {(f.fixedVersions ?? []).join(', ')}</span>}
                       </span>
                     </WithTooltip>
-                    <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-                      <SeverityCounts counts={f.counts} />
-                      <KevCount count={f.kevCves} what="of the CVEs it clears" />
-                    </span>
+                    <SeverityCounts counts={f.counts} />
                     <Num>{f.images}</Num>
                     <WorkloadsCell
                       workloads={runners}
@@ -1016,7 +1056,6 @@ function FixTable({ fixes, onOpen, onShowCVE }: { fixes: VulnerabilityFix[]; onO
                       exposed={f.exposed}
                       exposedTotal={f.exposedTotal}
                       exposureUnknown={f.exposureUnknown}
-                      riskFactors={f.riskFactors}
                     />
                   </div>
                 }
@@ -1076,6 +1115,7 @@ function CVETable({ cves, columns, intel, onOpen }: { cves: VulnerabilityCVE[]; 
                     <span className="flex min-w-0 items-center gap-1.5">
                       <span className="truncate font-mono text-theme-text-primary">{c.id}</span>
                       <KevBadge kev={c.kev} />
+                      <RowRiskBadge factors={c.riskFactors} workloads={c.affected.flatMap((a) => a.workloads)} />
                     </span>
                     {c.title && <span className="truncate text-xs text-theme-text-tertiary">{c.title}</span>}
                   </span>
@@ -1093,7 +1133,6 @@ function CVETable({ cves, columns, intel, onOpen }: { cves: VulnerabilityCVE[]; 
                     exposed={c.exposed}
                     exposedTotal={c.exposedTotal}
                     exposureUnknown={c.exposureUnknown}
-                    riskFactors={c.riskFactors}
                   />
                 </div>
               }
@@ -1154,12 +1193,12 @@ function WorkloadTable({ workloads, columns, exposure, severities, query, namesp
             summary={
               <div className="grid flex-1 items-start gap-4 text-sm" style={grid}>
                 <span className="flex min-w-0 flex-col gap-0.5">
-                  <span className="truncate text-theme-text-primary">{w.name}</span>
-                  <span className="flex min-w-0 items-center gap-1.5 text-xs text-theme-text-tertiary">
-                    <span className="truncate">{w.kind} · {w.namespace}</span>
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span className="truncate text-theme-text-primary">{w.name}</span>
                     <KevCount count={w.kevCves} what="of the CVEs in its images" />
                     <WorkloadRiskBadge workload={w} />
                   </span>
+                  <span className="truncate text-xs text-theme-text-tertiary">{w.kind} · {w.namespace}</span>
                 </span>
                 {columns.owner && <OwnerCell workload={w} />}
                 <WorkloadFindings workload={w} />
@@ -1270,8 +1309,8 @@ function WorkloadUpgrades({ workload: w, grid, ownerColumn, routeColumn, active,
       <button type="button" onClick={() => onOpen(ref)} className="text-accent-text hover:underline">Open {w.name}</button>
       {total > 0 && <button type="button" onClick={() => onShow(ref, 'cve')} className="text-accent-text hover:underline">{filtered ? 'Its CVEs' : 'All its CVEs'}</button>}
       {fixes.length > MAX_WORKLOAD_UPGRADES && <button type="button" onClick={() => onShow(ref, 'fix')} className="text-accent-text hover:underline">All {fixes.length} upgrades</button>}
-      {/* Here, not on the row: the row is the toggle's button, and a link
-          inside it would be unreachable as a control. */}
+      {/* Here, with the workload's other actions, rather than on the row
+          the user clicks to open and close. */}
       {(w.routes?.length ?? 0) > 0 && <SeeTrafficLink workload={ref} />}
     </span>
   )
