@@ -1,14 +1,19 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  CLOUD_SENTENCE_VISITS,
   MAX_LISTED_IDS,
+  RECORD_MAX_AGE_MS,
   ONSET_MARGIN_MS,
   VISIT_GAP_MS,
   advanceVisit,
+  cloudSentenceAllowed,
   formatVisitTime,
   hashId,
   lastLookAt,
+  noteCloudSentence,
   noteListed,
+  pruneVisitRecords,
   readVisit,
   resetVisitMemory,
   sinceRowShowsCloudLine,
@@ -230,5 +235,32 @@ describe('storage', () => {
     expect(readVisit('k')).toBeUndefined()
     window.localStorage.setItem('radar:since-last-visit:k', 'not json')
     expect(readVisit('k')).toBeUndefined()
+  })
+})
+
+describe('housekeeping', () => {
+  it('drops records not active for a month, and keeps the rest', () => {
+    updateVisit('old', () => ({ lastActiveAt: t0 - RECORD_MAX_AGE_MS - 1 }))
+    updateVisit('recent', () => ({ lastActiveAt: t0 - 1000 }))
+    turnSinceRowOff('alice')
+    noteCloudSentence('alice', t0)
+    pruneVisitRecords(t0)
+    expect(readVisit('old')).toBeUndefined()
+    expect(readVisit('recent')?.lastActiveAt).toBe(t0 - 1000)
+    expect(sinceRowTurnedOff('alice')).toBe(true)
+    expect(cloudSentenceAllowed('alice', t0)).toBe(true)
+  })
+
+  it('shows the Radar Cloud sentence on the first few visits only', () => {
+    const anchors = Array.from({ length: CLOUD_SENTENCE_VISITS }, (_, i) => t0 + i)
+    for (const a of anchors) {
+      expect(cloudSentenceAllowed('bob', a)).toBe(true)
+      noteCloudSentence('bob', a)
+    }
+    // A visit it already showed on keeps it, for as long as that visit lasts.
+    expect(cloudSentenceAllowed('bob', anchors[0])).toBe(true)
+    expect(cloudSentenceAllowed('bob', t0 + 100)).toBe(false)
+    // Per person.
+    expect(cloudSentenceAllowed('carol', t0 + 100)).toBe(true)
   })
 })

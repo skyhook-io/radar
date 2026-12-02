@@ -45,6 +45,8 @@ import {
   sinceRowShowsCloudLine,
   startedSince,
   turnSinceRowOff,
+  cloudSentenceAllowed,
+  noteCloudSentence,
   updateVisit,
   useSinceLastVisit,
   useTrackVisit,
@@ -295,7 +297,13 @@ export function IssuesPane({
     anchor !== undefined && newIds.size > 0 && !since.turnedOff && since.record?.closedAnchor !== anchor;
   // At most one Radar Cloud line on this page: while this row shows its
   // sentence, the shared-install AI line waits.
-  const cloudLine = sinceRowShowsCloudLine({ rowVisible: sinceRowVisible, cloudEnabled: cloudHints });
+  const cloudLine =
+    sinceRowShowsCloudLine({ rowVisible: sinceRowVisible, cloudEnabled: cloudHints }) &&
+    anchor !== undefined &&
+    cloudSentenceAllowed(since.user, anchor);
+  useEffect(() => {
+    if (cloudLine && anchor !== undefined) noteCloudSentence(since.user, anchor);
+  }, [cloudLine, anchor, since.user]);
   const [onlyNew, setOnlyNew] = useState(false);
   // The filter lives in the row: once the row is gone, so is the filter.
   const filterNew = onlyNew && sinceRowVisible;

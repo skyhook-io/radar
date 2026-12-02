@@ -176,6 +176,12 @@ export function formatVisitTime(anchor: number, now: number, locale?: string): s
 
 const RECORD_PREFIX = "radar:since-last-visit:";
 const OFF_PREFIX = "radar:since-last-visit:off:";
+const CLOUD_PREFIX = "radar:since-last-visit:cloud:";
+// Records for a cluster, person or Radar version not seen in this long are
+// dropped: every upgrade and every context starts a record of its own.
+export const RECORD_MAX_AGE_MS = 30 * 24 * 60 * 60_000;
+// The Radar Cloud sentence is shown on this many visits, then not again.
+export const CLOUD_SENTENCE_VISITS = 3;
 
 function readStorage(): Storage | undefined {
   try {
@@ -274,6 +280,45 @@ export function updateVisit(key: string, change: (r: VisitRecord | undefined) =>
   emit();
 }
 
+/** Drops visit records last active more than RECORD_MAX_AGE_MS before now. */
+export function pruneVisitRecords(now: number) {
+  const s = readStorage();
+  if (!s) return;
+  const stale: string[] = [];
+  try {
+    for (let i = 0; i < s.length; i++) {
+      const key = s.key(i);
+      if (!key?.startsWith(RECORD_PREFIX) || key.startsWith(OFF_PREFIX) || key.startsWith(CLOUD_PREFIX)) continue;
+      const record = parseRecord(s.getItem(key) ?? undefined);
+      if (!record || now - record.lastActiveAt > RECORD_MAX_AGE_MS) stale.push(key);
+    }
+    for (const key of stale) s.removeItem(key);
+  } catch { /* nothing to prune */ }
+  for (const key of stale) parsed.delete(key.slice(RECORD_PREFIX.length));
+}
+
+function cloudVisits(user: string): number[] {
+  try {
+    const v: unknown = JSON.parse(getRaw(CLOUD_PREFIX + user) ?? "[]");
+    return Array.isArray(v) ? v.filter((x): x is number => typeof x === "number") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Whether the row's Radar Cloud sentence may show on the visit since `anchor`: one of the first few, or one it already showed on. */
+export function cloudSentenceAllowed(user: string, anchor: number): boolean {
+  const seen = cloudVisits(user);
+  return seen.includes(anchor) || seen.length < CLOUD_SENTENCE_VISITS;
+}
+
+/** Counts the visit since `anchor` as one the Radar Cloud sentence showed on. */
+export function noteCloudSentence(user: string, anchor: number) {
+  const seen = cloudVisits(user);
+  if (seen.includes(anchor) || seen.length >= CLOUD_SENTENCE_VISITS) return;
+  setRaw(CLOUD_PREFIX + user, JSON.stringify([...seen, anchor]));
+}
+
 // "Don't show again" belongs to the person, on every cluster.
 export function sinceRowTurnedOff(user: string): boolean {
   return getRaw(OFF_PREFIX + user) === "1";
@@ -288,6 +333,7 @@ export function turnSinceRowOff(user: string) {
 export function resetVisitMemory() {
   memory.clear();
   parsed.clear();
+  pruned = false;
 }
 
 function subscribe(listener: () => void) {
@@ -321,9 +367,15 @@ function useVisitIdentity(): VisitIdentity {
 }
 
 /** Keeps the visit going while the Issues list is on screen. */
+let pruned = false;
+
 export function useTrackVisit(key: string | null) {
   useEffect(() => {
     if (!key) return;
+    if (!pruned) {
+      pruned = true;
+      pruneVisitRecords(Date.now());
+    }
     const tick = () => {
       if (document.visibilityState === "visible") updateVisit(key, (r) => advanceVisit(r, Date.now()));
     };
