@@ -279,6 +279,14 @@ describe('No data', () => {
     expect(container.textContent).toContain('1 scanned image has no reported CVEs')
   })
 
+  it('leaves clean images out of the count under a filter on findings', () => {
+    render('/checks/vulnerabilities?by=image&severity=critical', 3, (r) => ({
+      ...r, images: [], clean: [{ id: 'sha256:clean', image: 'acme/new:1', scannedAt: '2026-11-01T00:00:00Z', workloads: [{ kind: 'Deployment', group: 'apps', namespace: 'shop', name: 'web' }], workloadsTotal: 1, report: { kind: 'VulnerabilityReport', group: 'aquasecurity.github.io', namespace: 'shop', name: 'r' } }],
+    }))
+    expect(container.textContent).toContain('Nothing matches these filters')
+    expect(container.textContent).toContain('0 images match')
+  })
+
   it('offers no column the answer has no data for, and draws none a browser had on', () => {
     localStorage.setItem('radar-vulnerability-columns', JSON.stringify(['image.scanner', 'image.os']))
     // An older Radar: no scanner, no purls, no end-of-life count.

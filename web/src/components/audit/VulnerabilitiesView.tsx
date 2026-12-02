@@ -222,8 +222,10 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
     ((data.unscanned ?? []).length > 0 || (data.clean ?? []).length > 0 || (data.cleanWorkloads ?? []).length > 0)
   const rows = view === 'cve' ? data.cves ?? [] : view === 'workload' ? data.workloads ?? [] : view === 'fix' ? data.fixes ?? [] : data.images ?? []
   // The clean fold lists the scanned images (or workloads) the filters keep
-  // that have no reported CVEs: they match too.
-  const cleanMatches = cleanCount(data, view)
+  // that have no reported CVEs: they match too. A filter on findings hides
+  // the fold, since a clean image has none to match.
+  const cleanShown = !severities.length && !fixableOnly
+  const cleanMatches = cleanShown ? cleanCount(data, view) : 0
 
   // With nothing scanned or readable there are no counts to show or filter.
   const known = findingsCertainty(data) !== 'unknown'
@@ -392,7 +394,7 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
           <p className="text-xs text-theme-text-tertiary">{data.coverage.rowsOmitted} more rows not shown. Narrow with a filter or the namespace picker.</p>
         )}
 
-        {!severities.length && !fixableOnly && (view === 'image' || view === 'workload') && (
+        {cleanShown && (view === 'image' || view === 'workload') && (
           <CleanList data={data} view={view} onOpen={(w) => onNavigateToResource(toResource(w))} />
         )}
         <UnscannedList data={data} onOpen={(w) => onNavigateToResource(toResource(w))} />
