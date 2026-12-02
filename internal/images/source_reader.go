@@ -1918,6 +1918,8 @@ func mergeMultiArchEvidence(childResults []sourceFetchResult, childEvs []imageso
 		}
 		if fact.Suspect == imagesource.SuspectMayBeInherited {
 			copyInheritedHints(&merged, setLabel, childResults[revIdx])
+		} else if fact.Suspect == "" && merged.configCreated.IsZero() && !childResults[revIdx].configCreated.IsZero() {
+			merged.configCreated = childResults[revIdx].configCreated
 		}
 	}
 

@@ -102,6 +102,8 @@ function suspectText(suspect: ImageSourceSuspect, field?: ImageSourceAlternative
       if (field === 'repository') return 'Repository from a different source than the commit'
       if (field === 'revision') return 'Commit from a different source than the repository'
       return 'Repository and commit come from different sources'
+    case 'no_build_timestamp':
+      return 'Reported by image label; image has no build timestamp to check whether it was inherited'
   }
 }
 

@@ -25,9 +25,10 @@ const (
 )
 
 const (
-	SuspectMayBeInherited = "may_be_inherited"
-	SuspectDirtyCheckout  = "dirty_checkout"
-	SuspectUnpaired       = "unpaired"
+	SuspectMayBeInherited   = "may_be_inherited"
+	SuspectDirtyCheckout    = "dirty_checkout"
+	SuspectUnpaired         = "unpaired"
+	SuspectNoBuildTimestamp = "no_build_timestamp"
 )
 
 // Reasons a fact is SuspectMayBeInherited, most specific first: when several
@@ -157,6 +158,7 @@ func Resolve(in Inputs) Evidence {
 	imgEnvRepo, imgEnvRev := parseImageEnv(in.ImageEnv)
 	podEnvRepo, podEnvRev := parseEnvMap(in.PodEnv)
 
+	usableConfigCreated := hasUsableConfigCreated(in.ConfigCreated)
 	createdStale := isCreatedLabelStale(in.Labels, in.ConfigCreated)
 	baseName := ""
 	if in.Labels != nil {
@@ -198,6 +200,8 @@ func Resolve(in Inputs) Evidence {
 				because = inheritedReason(provRev != "" && !revisionsAgree(c.rev, provRev), baseMatch, createdStale)
 				if because != "" {
 					suspect = SuspectMayBeInherited
+				} else if provRev == "" && !usableConfigCreated {
+					suspect = SuspectNoBuildTimestamp
 				}
 			}
 			f := Fact{Value: c.rev, Origin: c.origin, Suspect: suspect, SuspectBecause: because}
@@ -238,7 +242,7 @@ func Resolve(in Inputs) Evidence {
 				target = ev.Repository
 			}
 		}
-		if target != nil && target.Suspect == "" {
+		if target != nil && (target.Suspect == "" || target.Suspect == SuspectNoBuildTimestamp) {
 			target.Suspect = SuspectUnpaired
 		}
 	}
@@ -300,7 +304,7 @@ func (ev *Evidence) applyFact(field string, f Fact, same func(a, b string) bool)
 	// A non-suspect pod-env fact (operator-set on the Pod spec, never inherited
 	// across FROM) outranks an inheritable fact flagged may_be_inherited; keep
 	// the displaced suspect fact in alternatives so the disagreement stays visible.
-	if f.Origin == OriginPodEnv && f.Suspect == "" && (*slot).Suspect == SuspectMayBeInherited {
+	if f.Origin == OriginPodEnv && f.Suspect == "" && ((*slot).Suspect == SuspectMayBeInherited || (*slot).Suspect == SuspectNoBuildTimestamp) {
 		prev := **slot
 		*slot = &f
 		// Drop any existing alternative for this field that agrees with the new winner.
@@ -458,8 +462,12 @@ func parseEnvMap(env map[string]string) (repo, rev string) {
 	return repo, rev
 }
 
+func hasUsableConfigCreated(t time.Time) bool {
+	return !t.IsZero() && t.Unix() > 0
+}
+
 func isCreatedLabelStale(labels map[string]string, configCreated time.Time) bool {
-	if labels == nil || configCreated.IsZero() {
+	if labels == nil || !hasUsableConfigCreated(configCreated) {
 		return false
 	}
 	raw := labels[labelOCICreated]

@@ -1063,3 +1063,24 @@ func TestRunningCodeEntry_ActionableFailureKeptWithTagCandidate(t *testing.T) {
 		})
 	}
 }
+
+func TestRunningCodeEntry_NoBuildTimestampMovesToUnverified(t *testing.T) {
+	img := images.ImageSource{
+		Container: "api",
+		Kind:      images.ContainerKindContainer,
+		Source: imagesource.Evidence{
+			Repository: &imagesource.Fact{Value: "https://github.com/acme/api", Origin: imagesource.OriginOCILabel},
+			Revision:   &imagesource.Fact{Value: "abcdef1234567890abcdef1234567890abcdef12", Origin: imagesource.OriginOCILabel, Suspect: imagesource.SuspectNoBuildTimestamp},
+		},
+	}
+	got := runningCodeEntry(img)
+	if got.Commit != "" {
+		t.Fatalf("commit = %q, want empty when revision has no_build_timestamp", got.Commit)
+	}
+	if got.Unverified == nil || got.Unverified.Value != "abcdef1" || got.Unverified.Reason != imagesource.SuspectNoBuildTimestamp {
+		t.Fatalf("unverified = %+v, want {abcdef1, no_build_timestamp}", got.Unverified)
+	}
+	if got.Repo != "github.com/acme/api" {
+		t.Fatalf("repo = %q, want github.com/acme/api", got.Repo)
+	}
+}

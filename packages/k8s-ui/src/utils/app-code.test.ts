@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { WorkloadImageSource, WorkloadSourceResponse } from '../types/workload-source'
+import type { ImageSourceSuspect, WorkloadImageSource, WorkloadSourceResponse } from '../types/workload-source'
 import {
   appCodeChangesFromEvents,
   codeSetter,
@@ -14,6 +14,7 @@ import {
   compareEnvironments,
   envCommitLabel,
   summarizeEnv,
+  unknownReasonLabel,
   type AppCodeEnvInput,
   type AppCodeWorkloadRead,
 } from './app-code'
@@ -22,7 +23,7 @@ const SHA_A = 'a'.repeat(40)
 const SHA_B = 'b'.repeat(40)
 const REPO = 'https://github.com/acme/api'
 
-function row(over: Partial<WorkloadImageSource> & { revision?: string; repo?: string; suspect?: 'may_be_inherited' }): WorkloadImageSource {
+function row(over: Partial<WorkloadImageSource> & { revision?: string; repo?: string; suspect?: ImageSourceSuspect }): WorkloadImageSource {
   const { revision, repo = REPO, suspect, ...rest } = over
   return {
     container: 'app',
@@ -112,6 +113,19 @@ describe('summarizeEnv', () => {
     const e = env('prod', 'prod', [ready('api', [{ ...row({}), source: { revisionCandidate: { value: SHA_A, from: 'image-tag' } } }])])
     expect(e.status).toBe('unknown')
     expect(envCommitLabel(e)).toBeNull()
+  })
+
+  it('does not claim same code across different digests when label revision lacks a build timestamp', () => {
+    const staging = env('s', 'staging', [ready('api', [
+      row({ digest: 'sha256:' + '1'.repeat(64), platform: 'linux/amd64', revision: SHA_A, suspect: 'no_build_timestamp' }),
+    ])])
+    const prod = env('p', 'prod', [ready('api', [
+      row({ digest: 'sha256:' + '2'.repeat(64), platform: 'linux/amd64', revision: SHA_A, suspect: 'no_build_timestamp' }),
+    ])])
+    const [cmp] = compareEnvironments([staging, prod], 's')
+    expect(cmp.verdict).toBe('unknown')
+    expect(staging.workloads[0].unknownReasons).toEqual([{ container: 'app', reason: 'no_build_timestamp' }])
+    expect(unknownReasonLabel('no_build_timestamp')).toBe('image has no build timestamp to verify its commit label')
   })
 
   it('shows a count while a rollout runs two commits', () => {

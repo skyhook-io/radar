@@ -8,7 +8,7 @@ export type ImageSourceOrigin =
   | 'image-env'
   | 'image-tag'
 
-export type ImageSourceSuspect = 'may_be_inherited' | 'dirty_checkout' | 'unpaired'
+export type ImageSourceSuspect = 'may_be_inherited' | 'dirty_checkout' | 'unpaired' | 'no_build_timestamp'
 
 /** Which rule flagged a fact as may_be_inherited. */
 export type ImageSourceSuspectBecause =

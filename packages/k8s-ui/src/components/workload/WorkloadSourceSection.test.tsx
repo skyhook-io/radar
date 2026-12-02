@@ -212,6 +212,26 @@ describe('WorkloadSourceSection', () => {
     const dirtyPill = [...dirtyRow.querySelectorAll('[data-commit-pill]')].find((el) => el.textContent?.startsWith('abcdef1'))
     expect(dirtyPill?.getAttribute('data-commit-pill')).toBe('unverified')
     expect(dirtyPill?.tagName).not.toBe('A')
+
+    const noTs = makeResponse({
+      images: [
+        makeImage({
+          container: 'repro',
+          digest: 'sha256:333',
+          source: {
+            repository: { value: 'https://github.com/acme/app', from: 'oci-label' },
+            revision: { value: 'fedcba9876543210', from: 'oci-label', suspect: 'no_build_timestamp' },
+          },
+        }),
+      ],
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: noTs }} />)
+    })
+    expect(host.textContent).toContain('fedcba9')
+    expect(host.textContent).toContain('no build timestamp')
+    const reproPill = [...host.querySelectorAll('[data-commit-pill]')].find((el) => el.textContent?.startsWith('fedcba9'))
+    expect(reproPill?.getAttribute('data-commit-pill')).toBe('unverified')
   })
 
   it('names the rule that flagged an inherited commit, and offers the fix for it', () => {

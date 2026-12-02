@@ -125,6 +125,7 @@ const UNKNOWN_REASON_LABEL: Record<string, string> = {
   may_be_inherited: 'commit label may come from the base image',
   unpaired: "repository and commit come from different sources",
   dirty_checkout: 'built from a modified checkout',
+  no_build_timestamp: 'image has no build timestamp to verify its commit label',
   tag_only: 'only a tag, unverified',
   not_resolved: "commit wasn't read when the change was recorded",
 }

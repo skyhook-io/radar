@@ -2867,7 +2867,7 @@ func TestSourceReader_MultiArchConservativeEvidenceMerge(t *testing.T) {
 		armImg := makeImageWithConfig(t, map[string]string{
 			"org.opencontainers.image.source":   wantRepo,
 			"org.opencontainers.image.revision": wantRev,
-		}, nil, time.Time{})
+		}, nil, time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC))
 
 		idx := mutate.AppendManifests(
 			mutate.IndexMediaType(empty.Index, types.OCIImageIndex),

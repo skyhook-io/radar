@@ -31,6 +31,7 @@ func TestResolve(t *testing.T) {
 		{
 			name: "oci labels both without provenance",
 			in: Inputs{
+				ConfigCreated: baseTime,
 				Labels: map[string]string{
 					"org.opencontainers.image.source":   "https://github.com/acme/api.git",
 					"org.opencontainers.image.revision": "ABCDEF1234567",
@@ -278,6 +279,7 @@ func TestResolve(t *testing.T) {
 		{
 			name: "base.name conservative: same forge owner-only mismatch is not suspect",
 			in: Inputs{
+				ConfigCreated: baseTime,
 				Labels: map[string]string{
 					"org.opencontainers.image.base.name": "ghcr.io/chainguard-images/static:latest",
 					"org.opencontainers.image.source":    "https://github.com/chainguard-images/images",
@@ -304,6 +306,7 @@ func TestResolve(t *testing.T) {
 		{
 			name: "label-schema only",
 			in: Inputs{
+				ConfigCreated: baseTime,
 				Labels: map[string]string{
 					"org.label-schema.vcs-url": "git@github.com:acme/legacy.git",
 					"org.label-schema.vcs-ref": "1234abc",
@@ -317,6 +320,7 @@ func TestResolve(t *testing.T) {
 		{
 			name: "image env DD_GIT_* only (last duplicate entry wins)",
 			in: Inputs{
+				ConfigCreated: baseTime,
 				ImageEnv: []string{
 					"DD_GIT_REPOSITORY_URL=https://github.com/acme/base",
 					"DD_GIT_REPOSITORY_URL=https://github.com/acme/api",
@@ -345,6 +349,7 @@ func TestResolve(t *testing.T) {
 		{
 			name: "pod env outranks image env and disagreeing image env becomes alternative",
 			in: Inputs{
+				ConfigCreated: baseTime,
 				ImageEnv: []string{
 					"DD_GIT_REPOSITORY_URL=https://github.com/acme/from-image",
 					"DD_GIT_COMMIT_SHA=1111111",
@@ -405,7 +410,8 @@ func TestResolve(t *testing.T) {
 		{
 			name: "tag ignored when labels already provide revision",
 			in: Inputs{
-				Tag: "sha-3f2a1bc",
+				ConfigCreated: baseTime,
+				Tag:           "sha-3f2a1bc",
 				Labels: map[string]string{
 					"org.opencontainers.image.revision": "abcdef1",
 				},
@@ -901,5 +907,46 @@ func TestResolveSuspectBecauseOnlyWithMayBeInherited(t *testing.T) {
 				t.Errorf("json = %s, want no suspectBecause key", b)
 			}
 		})
+	}
+}
+
+func TestResolveLabelOnlyWithoutUsableConfigCreated(t *testing.T) {
+	shaA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	labels := map[string]string{
+		"org.opencontainers.image.source":   "https://github.com/acme/api",
+		"org.opencontainers.image.revision": shaA,
+	}
+
+	for _, tc := range []struct {
+		name    string
+		created time.Time
+		want    string
+	}{
+		{"missing (zero) config created", time.Time{}, "no_build_timestamp"},
+		{"unix epoch config created", time.Unix(0, 0).UTC(), "no_build_timestamp"},
+		{"usable config created", time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ev := Resolve(Inputs{Labels: labels, ConfigCreated: tc.created})
+			if ev.Revision == nil {
+				t.Fatal("expected Revision fact")
+			}
+			if ev.Revision.Suspect != tc.want {
+				t.Fatalf("revision suspect = %q, want %q", ev.Revision.Suspect, tc.want)
+			}
+			if ev.Revision.SuspectBecause != "" {
+				t.Fatalf("suspectBecause = %q, want empty", ev.Revision.SuspectBecause)
+			}
+		})
+	}
+
+	// Provenance stays verified even when config created is epoch/zero (reproducible builds).
+	provEv := Resolve(Inputs{
+		Labels:        labels,
+		ConfigCreated: time.Unix(0, 0).UTC(),
+		Provenance:    &Provenance{Source: "https://github.com/acme/api", Revision: shaA},
+	})
+	if provEv.Revision == nil || provEv.Revision.Suspect != "" {
+		t.Fatalf("provenance revision = %+v, want unflagged", provEv.Revision)
 	}
 }
