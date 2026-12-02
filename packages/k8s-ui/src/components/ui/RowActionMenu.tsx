@@ -144,8 +144,10 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
             ) : (
               <span className="h-3.5 w-3.5 shrink-0" aria-hidden />
             )}
-            <span className="truncate">{item.label}</span>
-            {item.hint && <span className="ml-auto shrink-0 pl-3 text-theme-text-tertiary">{item.hint}</span>}
+            {/* With a hint, neither part may shrink: the menu is as wide as its
+                widest item, and a truncatable label would collapse to nothing. */}
+            <span className={item.hint ? 'shrink-0 whitespace-nowrap' : 'truncate'}>{item.label}</span>
+            {item.hint && <span className="ml-auto shrink-0 whitespace-nowrap pl-3 text-theme-text-tertiary">{item.hint}</span>}
           </button>
         )
         return (
