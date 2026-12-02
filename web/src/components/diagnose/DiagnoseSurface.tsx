@@ -689,9 +689,9 @@ export function DiagnoseSurface({
       : null,
   );
   const maximizedRef = useRef(maximized);
-  maximizedRef.current = maximized;
 
   useLayoutEffect(() => {
+    maximizedRef.current = maximized;
     if (maximized) return;
     const surface = surfaceRef.current;
     if (surface && !surface.contains(document.activeElement)) {
@@ -701,9 +701,9 @@ export function DiagnoseSurface({
 
   useLayoutEffect(() => {
     const surface = surfaceRef.current;
+    const opener = openerRef.current;
     return () => {
       if (maximizedRef.current) return;
-      const opener = openerRef.current;
       if (
         opener?.isConnected &&
         surface?.contains(document.activeElement)
