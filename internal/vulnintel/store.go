@@ -74,9 +74,10 @@ type Config struct {
 	// Hub returns Radar Cloud's API and credentials, or false before the
 	// tunnel first connects.
 	Hub func() (Hub, bool)
-	// Poll is how often Radar asks Radar Cloud whether its copy changed;
-	// RetryAfter how soon after a failure; Wait how soon to look again
-	// while there are no credentials yet or Radar Cloud is still loading.
+	// Poll is how long a check holds: a read after it asks Radar Cloud
+	// again whether its copy changed. RetryAfter is how long after a
+	// failure; Wait how long while there are no credentials yet or Radar
+	// Cloud is still loading. Nothing asks between reads.
 	Poll       time.Duration
 	RetryAfter time.Duration
 	Wait       time.Duration
@@ -88,25 +89,35 @@ type Config struct {
 	clock      func() time.Time
 }
 
-// Store keeps Radar Cloud's copy of the feeds, starting on the first
-// Snapshot so a Radar nobody opens the Vulnerabilities page on never asks
-// for them. It asks Radar Cloud every Poll whether a copy changed and
-// downloads only a copy it doesn't hold. A failed check keeps the last good
-// copy. One loop does every request, so concurrent reads share them.
+// Store keeps Radar Cloud's copy of the feeds. It asks Radar Cloud only
+// when a read finds the last check older than Poll, so a Radar nobody opens
+// the Vulnerabilities page on never asks. A read answers at once with the
+// copy held and the check runs in the background, one at a time, so
+// concurrent reads share it. Only a copy this Radar doesn't hold is
+// downloaded, and a failed check keeps the last good copy.
 type Store struct {
-	cfg   Config
-	start sync.Once
-	stop  context.CancelFunc
-	done  chan struct{}
+	cfg       Config
+	start     sync.Once
+	closeOnce sync.Once
+	ctx       context.Context
+	stop      context.CancelFunc
+	checks    sync.WaitGroup
+	done      chan struct{}
+	firstDone sync.Once
 
 	// created is when the store was made, about when Radar started;
-	// started when the first Snapshot started the loop.
+	// started when the first read did.
 	created, started time.Time
 
 	mu        sync.RWMutex
 	kev, epss feed
 	// lastOK is when Radar Cloud last answered a check.
 	lastOK time.Time
+	// due is when the next read starts a check; checking is set while one
+	// runs; closed once Close was called.
+	due      time.Time
+	checking bool
+	closed   bool
 	// loaded fires after the first check.
 	loaded chan struct{}
 }
@@ -132,7 +143,7 @@ type feed struct {
 // NewStore returns a store that hasn't asked for anything yet.
 func NewStore(cfg Config) *Store {
 	if cfg.Poll <= 0 {
-		cfg.Poll = time.Hour
+		cfg.Poll = 5 * time.Minute
 	}
 	if cfg.RetryAfter <= 0 {
 		cfg.RetryAfter = 5 * time.Minute
@@ -167,11 +178,12 @@ const (
 	waitCopy    = "Radar Cloud is still loading its copy"
 )
 
-// Snapshot returns the feeds as held so far, starting the loop on the first
-// call. A feed that has read as loading for LoadingFor reads as
-// unavailable, with why.
+// Snapshot returns the feeds as held so far, and starts a check in the
+// background when the last one is older than its hold. A feed that has read
+// as loading for LoadingFor reads as unavailable, with why.
 func (s *Store) Snapshot() Snapshot {
 	s.ensureStarted()
+	s.checkIfDue()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	snap := Snapshot{KEVStatus: s.kev.status, EPSSStatus: s.epss.status}
@@ -204,6 +216,7 @@ func (s *Store) Snapshot() Snapshot {
 // WaitLoaded waits for the first check, or ctx.
 func (s *Store) WaitLoaded(ctx context.Context) {
 	s.ensureStarted()
+	s.checkIfDue()
 	select {
 	case <-s.loaded:
 	case <-s.done:
@@ -211,41 +224,53 @@ func (s *Store) WaitLoaded(ctx context.Context) {
 	}
 }
 
-// Close stops the loop.
+// Close cancels a running check and waits for it.
 func (s *Store) Close() {
-	s.start.Do(func() { close(s.done) })
-	if s.stop != nil {
-		s.stop()
-		<-s.done
-	}
+	s.closeOnce.Do(func() {
+		s.start.Do(func() {})
+		s.mu.Lock()
+		s.closed = true
+		s.mu.Unlock()
+		if s.stop != nil {
+			s.stop()
+		}
+		s.checks.Wait()
+		close(s.done)
+	})
 }
 
 func (s *Store) ensureStarted() {
 	s.start.Do(func() {
+		s.ctx, s.stop = context.WithCancel(context.Background())
 		s.mu.Lock()
 		s.started = s.cfg.clock()
 		s.mu.Unlock()
-		ctx, cancel := context.WithCancel(context.Background())
-		s.stop = cancel
-		go s.run(ctx)
 	})
 }
 
-func (s *Store) run(ctx context.Context) {
-	defer close(s.done)
-	first := true
-	for {
-		wait := s.check(ctx)
-		if first {
-			close(s.loaded)
-			first = false
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(wait):
-		}
+// checkIfDue starts a check in the background unless one is running or the
+// last one still holds.
+func (s *Store) checkIfDue() {
+	if s.ctx == nil {
+		return
 	}
+	s.mu.Lock()
+	if s.closed || s.checking || s.cfg.clock().Before(s.due) {
+		s.mu.Unlock()
+		return
+	}
+	s.checking = true
+	s.checks.Add(1)
+	s.mu.Unlock()
+	go func() {
+		defer s.checks.Done()
+		wait := s.check(s.ctx)
+		s.mu.Lock()
+		s.due = s.cfg.clock().Add(wait)
+		s.checking = false
+		s.mu.Unlock()
+		s.firstDone.Do(func() { close(s.loaded) })
+	}()
 }
 
 // remoteFeed is one feed in Radar Cloud's status answer.
