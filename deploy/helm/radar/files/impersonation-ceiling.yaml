@@ -1,0 +1,386 @@
+# The ceiling for auth.impersonation.mode=constrained: what Radar may do when
+# it acts as a person. templates/_impersonation.tpl renders each rule with its
+# verbs as impersonate-on:user-info:<verb>.
+#
+# The read entries are an inventory of every request Radar's code sends as
+# the person (through UserRESTConfig, internal/k8s/user_config.go), with the
+# call site. Requests Radar makes as itself (informer cache, its own access
+# reviews, discovery outside Helm) are not here. When code starts calling a
+# new kind as the person, add it here or the call is refused in constrained
+# mode. A rule with `collection` renders only when rbac.crdGroups.<collection>
+# is on.
+#
+# Never here: get on "*", and any exec, attach, portforward or proxy
+# subresource in read (get on pods/exec opens a terminal over WebSocket).
+
+# Every constrained install, whatever the profile.
+always:
+  # Discovery, version and API schema. Helm's RESTMapper and validation
+  # (internal/helm/rest_config_getter.go:55-93), Helm reachability /version
+  # (internal/helm/client.go:535), YAML editor schemas
+  # (internal/server/yaml_schemas.go:229,279), /apis/scheduling.k8s.io/v1alpha2
+  # (internal/upgrade/collectors.go:172).
+  - nonResourceURLs: ["/api", "/api/*", "/apis", "/apis/*", "/version", "/openapi/*"]
+    verbs: [get]
+  # Radar's startup and periodic check: a SelfSubjectReview as
+  # radar:impersonation-probe.
+  - groups: ["authentication.k8s.io"]
+    resources: ["selfsubjectreviews"]
+    verbs: [create]
+
+read:
+  # Bound cluster-wide.
+  cluster:
+    # Permission checks: pod debug access (internal/server/pod_debug_access.go:51),
+    # resource-action access (internal/server/resource_action_access.go:166),
+    # rightsizing inventory (pkg/k8score/capabilities.go:46), reachability test
+    # (internal/reachability/runner.go:253), whoami (internal/server/rbac_handlers.go:490),
+    # MCP get_subject_permissions (internal/mcp/tools_rbac.go:142).
+    - groups: ["authorization.k8s.io"]
+      resources: ["selfsubjectaccessreviews", "selfsubjectrulesreviews", "subjectaccessreviews"]
+      verbs: [create]
+    # Drain plan and pod environment (pkg/k8score/drain_plan.go:243,
+    # internal/server/pod_environment.go:143), terminal node OS
+    # (internal/server/exec.go:162), upgrade scan (internal/upgrade/collectors.go:34).
+    - groups: [""]
+      resources: ["nodes"]
+      verbs: [get, list]
+    # Node usage (internal/server/node_metrics.go:44).
+    - groups: ["metrics.k8s.io"]
+      resources: ["nodes"]
+      verbs: [list]
+    # CNPG operator verdict (internal/cnpg/operator_diagnosis.go:416,428),
+    # upgrade webhooks (internal/upgrade/collectors.go:247).
+    - groups: ["admissionregistration.k8s.io"]
+      resources: ["mutatingwebhookconfigurations", "validatingwebhookconfigurations"]
+      verbs: [get, list]
+    # Upgrade impact (internal/upgrade/collectors.go:34,127,131,155,168,316):
+    # the cluster-scoped kinds it lists. Lists only.
+    - groups: ["apiextensions.k8s.io"]
+      resources: ["customresourcedefinitions"]
+      verbs: [list]
+    - groups: ["apiregistration.k8s.io"]
+      resources: ["apiservices"]
+      verbs: [list]
+    - groups: ["storage.k8s.io"]
+      resources: ["csidrivers"]
+      verbs: [list]
+    - groups: ["networking.k8s.io"]
+      resources: ["ingressclasses"]
+      verbs: [list]
+    - groups: ["node.k8s.io"]
+      resources: ["runtimeclasses"]
+      verbs: [list]
+    - groups: ["policy"]
+      resources: ["podsecuritypolicies"]
+      verbs: [list]
+    - groups: ["flowcontrol.apiserver.k8s.io"]
+      resources: ["flowschemas", "prioritylevelconfigurations"]
+      verbs: [list]
+    - groups: ["rbac.authorization.k8s.io"]
+      resources: ["clusterroles", "clusterrolebindings"]
+      verbs: [list]
+
+  # Bound like Radar's own ClusterRole: cluster-wide, or in rbac.namespaces.
+  namespaced:
+    # Logs: pod and workload logs, JobSet, MCP, Helm hooks, CNPG
+    # (pkg/k8score/logs.go:40, internal/podlogs/snapshot.go:221,
+    # internal/server/workload_logs.go:712, internal/mcp/tools.go:2395,
+    # internal/helm/hook_evidence.go:408, internal/cnpg/logs.go:266);
+    # reachability test results (internal/reachability/runner.go:584).
+    - groups: [""]
+      resources: ["pods/log"]
+      verbs: [get]
+    # Pod environment and ports (internal/server/pod_environment.go:50,
+    # internal/server/portforward.go:630), rightsizing and metrics scope
+    # (internal/server/workload_rightsizing_scope.go:223), Helm hooks
+    # (internal/helm/hook_evidence.go:127,236), CNPG (internal/cnpg/recovery.go:235),
+    # drain plan across namespaces (pkg/k8score/drain_plan.go:246), upgrade scan.
+    - groups: [""]
+      resources: ["pods"]
+      verbs: [get, list]
+    # Pod environment sources (internal/server/pod_environment.go:169,181),
+    # GitOps destination kubeConfig (internal/server/gitops_destination.go:80,83),
+    # Helm release Secrets (internal/helm/client.go:1748,
+    # internal/helm/issue_releases.go:292), live detail of a Helm release
+    # Secret (internal/server/server.go:3541), CNPG certificate expiry
+    # (internal/cnpg/cluster_ha.go:770), CAPI kubeconfig (internal/server/server.go:5074).
+    - groups: [""]
+      resources: ["configmaps", "secrets"]
+      verbs: [get, list]
+    # Helm hooks and CNPG (internal/helm/hook_evidence.go:284,
+    # internal/cnpg/recovery.go:273); Service ports and upgrade webhook
+    # backends (internal/server/portforward.go:649, internal/upgrade/collectors.go:270);
+    # CNPG report (internal/cnpg/report.go:235); Rollout workloadRef
+    # (pkg/rollouts/rollouts.go:175); upgrade scan.
+    - groups: [""]
+      resources: ["events", "services", "endpoints", "persistentvolumeclaims", "podtemplates"]
+      verbs: [get, list]
+    # Revisions, images, rightsizing (pkg/k8score/workload.go:1033,1093,1268,
+    # pkg/k8score/workload_images.go:161,192, internal/server/workload_rightsizing_inventory.go:196),
+    # apply warnings (pkg/k8score/apply_warnings.go:369), Cloud Connect self
+    # (internal/cloudinstall/discovery.go:133), upgrade scan.
+    - groups: ["apps"]
+      resources: ["deployments", "statefulsets", "daemonsets", "replicasets", "controllerrevisions"]
+      verbs: [get, list]
+    # Helm hooks and CNPG (internal/helm/hook_evidence.go:116,
+    # internal/cnpg/recovery.go:216), upgrade scan.
+    - groups: ["batch"]
+      resources: ["jobs", "cronjobs"]
+      verbs: [get, list]
+    # Rightsizing scope (internal/server/workload_rightsizing_scope.go:376),
+    # drain plan and evict preview (pkg/k8score/drain_plan.go:284,
+    # internal/resourceactions/evict.go:64), CNPG HA (internal/cnpg/cluster_ha.go:544,711),
+    # and the namespaced kinds of the upgrade scan.
+    - groups: ["autoscaling"]
+      resources: ["horizontalpodautoscalers"]
+      verbs: [list]
+    - groups: ["policy"]
+      resources: ["poddisruptionbudgets"]
+      verbs: [list]
+    - groups: ["coordination.k8s.io"]
+      resources: ["leases"]
+      verbs: [get]
+    - groups: ["discovery.k8s.io"]
+      resources: ["endpointslices"]
+      verbs: [list]
+    - groups: ["networking.k8s.io"]
+      resources: ["ingresses", "networkpolicies"]
+      verbs: [list]
+    - groups: ["storage.k8s.io"]
+      resources: ["csistoragecapacities"]
+      verbs: [list]
+    - groups: ["rbac.authorization.k8s.io"]
+      resources: ["roles", "rolebindings"]
+      verbs: [list]
+    - groups: ["scheduling.k8s.io"]
+      resources: ["workloads", "podgroups"]
+      verbs: [list]
+    # JobSet pod usage (internal/server/jobset_resources.go:147).
+    - groups: ["metrics.k8s.io"]
+      resources: ["pods"]
+      verbs: [list]
+    # Rollouts revisions and analysis runs (pkg/rollouts/revisions.go:104,
+    # pkg/rollouts/analysisruns.go:51); GitOps destination and write evidence
+    # (internal/server/gitops_destination.go:66, internal/server/gitops_write_evidence.go:226).
+    - groups: ["argoproj.io"]
+      resources: ["rollouts", "analysisruns", "applications"]
+      verbs: [get, list]
+      collection: argo
+    # GitOps capabilities and destination (internal/server/gitops_capabilities.go:193,211).
+    - groups: ["source.toolkit.fluxcd.io", "kustomize.toolkit.fluxcd.io", "helm.toolkit.fluxcd.io", "notification.toolkit.fluxcd.io"]
+      resources: ["gitrepositories", "ocirepositories", "helmrepositories", "helmcharts", "buckets", "kustomizations", "helmreleases", "alerts"]
+      verbs: [get]
+      collection: flux
+    # RayCluster pods tab (internal/server/raycluster_pods.go:45).
+    - groups: ["ray.io"]
+      resources: ["rayclusters"]
+      verbs: [get]
+      collection: kuberay
+    # Kueue pending position (internal/kueuevisibility/position.go:217).
+    - groups: ["visibility.kueue.x-k8s.io"]
+      resources: ["localqueues/pendingworkloads"]
+      verbs: [get]
+      collection: kueue
+    # Velero run detail and deletion status (internal/server/velero_results.go:212,
+    # internal/server/velero_delete.go:208,242).
+    - groups: ["velero.io"]
+      resources: ["backups", "restores", "deletebackuprequests"]
+      verbs: [get, list]
+      collection: velero
+    # CNPG tabs, report and capabilities (internal/cnpg/report.go:276,374,
+    # internal/cnpg/actions.go:721,978,1081, internal/cnpg/cluster_ha.go:407).
+    - groups: ["postgresql.cnpg.io", "barmancloud.cnpg.io"]
+      resources: ["clusters", "backups", "scheduledbackups", "poolers", "databases", "publications", "subscriptions", "failoverquorums", "objectstores"]
+      verbs: [get, list]
+      collection: cloudnativePg
+
+  # A read that writes: Velero run messages, contents, logs and volumes create,
+  # poll and delete a DownloadRequest (internal/server/velero_results.go:265,288,374).
+  # Bound only in auth.impersonation.velero.namespaces.
+  veleroDownload:
+    - groups: ["velero.io"]
+      resources: ["downloadrequests"]
+      verbs: [create, get, delete]
+      collection: velero
+
+# Built-in types the edit tier and helm-restricted act on. Never RBAC,
+# ServiceAccounts, Secrets, webhooks, CRDs, or exec/attach/portforward/proxy.
+catalogue:
+  - configmaps
+  - endpoints
+  - persistentvolumeclaims
+  - pods
+  - replicationcontrollers
+  - services
+  - deployments.apps
+  - daemonsets.apps
+  - replicasets.apps
+  - statefulsets.apps
+  - horizontalpodautoscalers.autoscaling
+  - jobs.batch
+  - cronjobs.batch
+  - poddisruptionbudgets.policy
+  - ingresses.networking.k8s.io
+  - networkpolicies.networking.k8s.io
+
+tiers:
+  # Profile operate, in auth.impersonation.namespaces. Write verbs are
+  # limited to auth.impersonation.actions; types in resources.exclude drop out.
+  operate:
+    # Restart, scale, pause/resume, rollback, set image
+    # (pkg/k8score/workload.go:892,1546, pkg/k8score/workload_patch.go:106,
+    # pkg/k8score/workload_rollback.go:398,459, pkg/k8score/workload_images.go:482).
+    # Scale patches the workload, not /scale.
+    - groups: ["apps"]
+      resources: ["deployments", "statefulsets", "daemonsets"]
+      verbs: [patch]
+    # CronJob suspend/resume and trigger (pkg/k8score/workload.go:818,836,857).
+    - groups: ["batch"]
+      resources: ["cronjobs"]
+      verbs: [patch]
+    - groups: ["batch"]
+      resources: ["jobs"]
+      verbs: [create]
+    # Pod evict (pkg/k8score/pod_eviction.go:200).
+    - groups: [""]
+      resources: ["pods/eviction"]
+      verbs: [create]
+    # Rollouts restart, scale, rollback, set image (pkg/rollouts/operations.go:471,
+    # pkg/rollouts/revisions.go:239) and abort/retry/promote/skip-step on the
+    # status subresource (pkg/rollouts/rollouts.go:242).
+    - groups: ["argoproj.io"]
+      resources: ["rollouts", "rollouts/status"]
+      verbs: [patch]
+      collection: argo
+    # Argo Workflows stop and submit from template
+    # (internal/server/workflow_stop.go:73, internal/server/workflow_template_submit.go:107,123).
+    - groups: ["argoproj.io"]
+      resources: ["workflows", "workflowtemplates"]
+      verbs: [get, patch, create]
+      collection: argo
+  # In auth.impersonation.shell.namespaces. Terminals, MCP exec_pod and the
+  # file browser go through pods/exec: WebSocket first (get), SPDY fallback
+  # (create) (pkg/k8score/exec.go:49, pkg/remotecommand/remotecommand.go:17,21,
+  # internal/server/copy.go:81). Pod debug containers (pkg/k8score/ephemeral.go:95).
+  # Radar sends no attach requests, and port-forward stays off.
+  shell:
+    - groups: [""]
+      resources: ["pods/exec"]
+      verbs: [get, create]
+    - groups: [""]
+      resources: ["pods/ephemeralcontainers"]
+      verbs: [update]
+  # In auth.impersonation.gitops.namespaces. Argo CD sync, refresh,
+  # terminate, suspend, resume, rollback (pkg/gitops/operations.go:448,680-699,939,1090);
+  # Flux reconcile, suspend, resume, sync-with-source (pkg/gitops/operations.go:1431,1464,1525).
+  gitops:
+    - groups: ["argoproj.io"]
+      resources: ["applications"]
+      verbs: [get, patch]
+      collection: argo
+    - groups: ["source.toolkit.fluxcd.io", "kustomize.toolkit.fluxcd.io", "helm.toolkit.fluxcd.io", "notification.toolkit.fluxcd.io"]
+      resources: ["gitrepositories", "ocirepositories", "helmrepositories", "helmcharts", "buckets", "kustomizations", "helmreleases", "alerts"]
+      verbs: [get, patch]
+      collection: flux
+  # Cluster-wide. Cordon, uncordon (pkg/k8score/node_ops.go:82,96,122) and
+  # drain's evictions in every namespace (pkg/k8score/node_ops.go:360).
+  nodes:
+    - groups: [""]
+      resources: ["nodes"]
+      verbs: [patch]
+    - groups: [""]
+      resources: ["pods/eviction"]
+      verbs: [create]
+  # Cluster-wide. Kubelet /metrics and /configz (internal/upgrade/collectors_live.go:369,504).
+  nodeRuntime:
+    - groups: [""]
+      resources: ["nodes/proxy"]
+      verbs: [get]
+  # API server /metrics (internal/upgrade/collectors_live.go:112).
+  upgradeMetrics:
+    - nonResourceURLs: ["/metrics"]
+      verbs: [get]
+  # In auth.impersonation.namespaces. Trace probes (pkg/probe/probe.go:618,651),
+  # the in-cluster reachability test Job (internal/reachability/runner.go:213,225),
+  # and CNPG runtime metrics through the pod proxy (internal/cnpg/proxy.go:140).
+  probes:
+    - groups: [""]
+      resources: ["services/proxy", "pods/proxy"]
+      verbs: [get]
+    - groups: ["batch"]
+      resources: ["jobs"]
+      verbs: [create, delete]
+  # In auth.impersonation.nodeDebug.namespace. Privileged node debug pod and
+  # its terminal (pkg/k8score/node_debug.go:118,145,219, pkg/k8score/exec.go:49).
+  nodeDebug:
+    - groups: [""]
+      resources: ["pods"]
+      verbs: [create, get, delete]
+    - groups: [""]
+      resources: ["pods/exec"]
+      verbs: [get, create]
+  # helm-restricted, in auth.impersonation.namespaces: release storage is
+  # always the Secrets driver (internal/helm/client.go:263), and hooks watch
+  # their Jobs and Pods (helm kube/client.go:775).
+  helmStorage:
+    - groups: [""]
+      resources: ["secrets"]
+      verbs: [get, list, create, update, delete]
+    - groups: [""]
+      resources: ["pods"]
+      verbs: [list, watch]
+    - groups: ["batch"]
+      resources: ["jobs"]
+      verbs: [list, watch]
+
+# Groups refused in auth.impersonation.crdGroups: built-in types come from
+# the catalogue, and these groups hold RBAC, Secrets, webhooks and CRDs.
+builtinGroups:
+  - ""
+  - core
+  - admissionregistration.k8s.io
+  - apiextensions.k8s.io
+  - apiregistration.k8s.io
+  - apps
+  - authentication.k8s.io
+  - authorization.k8s.io
+  - autoscaling
+  - batch
+  - certificates.k8s.io
+  - coordination.k8s.io
+  - discovery.k8s.io
+  - events.k8s.io
+  - extensions
+  - flowcontrol.apiserver.k8s.io
+  - internal.apiserver.k8s.io
+  - networking.k8s.io
+  - node.k8s.io
+  - policy
+  - rbac.authorization.k8s.io
+  - resource.k8s.io
+  - scheduling.k8s.io
+  - storage.k8s.io
+  - storagemigration.k8s.io
+
+# Namespaced built-in types outside the catalogue, refused in
+# auth.impersonation.clusterScoped (the catalogue is refused too).
+namespacedTypes:
+  - bindings
+  - events
+  - limitranges
+  - podtemplates
+  - resourcequotas
+  - secrets
+  - serviceaccounts
+  - controllerrevisions.apps
+  - localsubjectaccessreviews.authorization.k8s.io
+  - leases.coordination.k8s.io
+  - endpointslices.discovery.k8s.io
+  - events.events.k8s.io
+  - csistoragecapacities.storage.k8s.io
+  - roles.rbac.authorization.k8s.io
+  - rolebindings.rbac.authorization.k8s.io
+  - podcertificaterequests.certificates.k8s.io
+  - resourceclaims.resource.k8s.io
+  - resourceclaimtemplates.resource.k8s.io
