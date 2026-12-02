@@ -6446,20 +6446,27 @@ func (s *Server) handleDebugEventsDiagnose(w http.ResponseWriter, r *http.Reques
 
 	// RBAC + cluster scoping both run inside GetDiagnosis before recommendations:
 	// the request's connection's timeline context scopes the store query and the
-	// stamped drop history to that cluster, and `allow` authorizes each returned row per-kind using
-	// its own apiVersion (disambiguating a Kind that collides with a builtin — a
+	// stamped drop history to that cluster, and `filter` authorizes each returned
+	// row per-kind (plus per-reason gates like RunningCodeChanged) using its own
+	// apiVersion (disambiguating a Kind that collides with a builtin — a
 	// namespaced CRD Kind=Node must not ride the caller's `list nodes`). Auth off →
 	// nil filter → no-op.
 	conn := k8s.BoundOrCurrent(r.Context())
-	var allow func(kind, apiVersion, namespace string) bool
+	var filter *timeline.DiagnosisFilter
 	if user := auth.UserFromContext(r.Context()); user != nil && s.permCache != nil {
-		authz := s.changeAuthorizerForCtx(r.Context())
+		ctx := r.Context()
+		authz := s.changeAuthorizerForCtx(ctx)
 		disc := conn.Discovery()
-		allow = func(kind, apiVersion, namespace string) bool {
-			return disc.ChangeReadAllowed(kind, apiVersion, namespace, authz)
+		filter = &timeline.DiagnosisFilter{
+			Allow: func(kind, apiVersion, namespace string) bool {
+				return disc.ChangeReadAllowed(kind, apiVersion, namespace, authz)
+			},
+			FilterEvents: func(events []timeline.TimelineEvent) []timeline.TimelineEvent {
+				return s.filterTimelineEventsByRBAC(ctx, events)
+			},
 		}
 	}
-	response := timeline.GetDiagnosis(kind, namespace, name, k8s.TimelineClusterContext(conn.ContextName()), allow)
+	response := timeline.GetDiagnosis(kind, namespace, name, k8s.TimelineClusterContext(conn.ContextName()), filter)
 	s.writeJSON(w, response)
 }
 

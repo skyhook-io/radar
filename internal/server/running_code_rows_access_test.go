@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -56,6 +57,7 @@ func TestRunningCodeRowsRequireGetPods(t *testing.T) {
 		"workload history":      "/api/workloads/deployments/prod/api/history",
 		"dashboard":             "/api/dashboard?namespaces=prod",
 		"issues":                "/api/issues?namespaces=prod",
+		"debug events diagnose": "/api/debug/events/diagnose?kind=Deployment&namespace=prod&name=api",
 	}
 	for name, path := range paths {
 		t.Run(name, func(t *testing.T) {
@@ -110,4 +112,81 @@ func TestRunningCodeRowsRequireGetPods(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestDebugEventsDiagnose_RunningCodeRequiresGetPods(t *testing.T) {
+	dep, rs, pod := makeTestDeploymentAndPod("prod", "api", "ghcr.io/acme/api:v1", "ghcr.io/acme/api@sha256:"+strings.Repeat("a", 64), "")
+	initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, pod), nil)
+	store := useMemoryTimeline(t)
+	now := time.Now().Add(-time.Minute)
+	code := codeChangeRow("code-only", string(dep.UID), "app", now, k8s.RunningCodeSide{Digest: "ghcr.io/acme/api@sha256:" + strings.Repeat("b", 64)})
+	code.Owner = &timeline.OwnerInfo{Kind: "Application", Name: "my-app"}
+	code.Diff.Summary = "app: secret-commit-digest"
+	if err := store.Append(context.Background(), code); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+
+	env := newAuthTestServer(t)
+	for user, pods := range map[string]bool{"deploy-only": false, "pod-reader": true} {
+		perms := &auth.UserPermissions{AllowedNamespaces: []string{"prod"}}
+		for _, verb := range []string{"get", "list"} {
+			perms.SetCanI(verb, "apps", "deployments", "prod", true)
+			perms.SetCanI(verb, "apps", "replicasets", "prod", true)
+			perms.SetCanI(verb, "", "pods", "prod", pods)
+		}
+		env.srv.seedUserPerms(user, nil, perms)
+	}
+
+	path := "/api/debug/events/diagnose?kind=Deployment&namespace=prod&name=api"
+	decode := func(t *testing.T, body string) timeline.DiagnoseResponse {
+		t.Helper()
+		var out timeline.DiagnoseResponse
+		if err := json.Unmarshal([]byte(body), &out); err != nil {
+			t.Fatalf("unmarshal diagnose response: %v\nbody: %s", err, body)
+		}
+		return out
+	}
+
+	// Pod-denied user sees neither the RunningCodeChanged row nor recommendations derived from it.
+	resp := env.authGet(t, path, "deploy-only", "")
+	body := readBody(t, resp)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("deploy-only status %d: %s", resp.StatusCode, body)
+	}
+	denied := decode(t, body)
+	if len(denied.TimelineEvents) != 0 {
+		t.Fatalf("deploy-only received RunningCodeChanged rows: %+v", denied.TimelineEvents)
+	}
+	for _, rec := range denied.Recommendations {
+		if strings.Contains(rec, "managed resource") {
+			t.Fatalf("deploy-only recommendation leaked filtered RunningCodeChanged row: %v", denied.Recommendations)
+		}
+	}
+	if len(denied.Recommendations) == 0 || !strings.Contains(denied.Recommendations[0], "No events found") {
+		t.Fatalf("deploy-only expected empty-timeline recommendation, got %v", denied.Recommendations)
+	}
+
+	// Pod-allowed user sees the row and its derived recommendation.
+	resp = env.authGet(t, path, "pod-reader", "")
+	body = readBody(t, resp)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("pod-reader status %d: %s", resp.StatusCode, body)
+	}
+	allowed := decode(t, body)
+	if len(allowed.TimelineEvents) != 1 || allowed.TimelineEvents[0].ID != "code-only" {
+		t.Fatalf("pod-reader timeline events = %+v, want [code-only]", allowed.TimelineEvents)
+	}
+
+	// Auth off returns the RunningCodeChanged row unchanged.
+	noAuthSrv := &Server{}
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	rec := httptest.NewRecorder()
+	noAuthSrv.handleDebugEventsDiagnose(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("auth-off status %d: %s", rec.Code, rec.Body.String())
+	}
+	open := decode(t, rec.Body.String())
+	if len(open.TimelineEvents) != 1 || open.TimelineEvents[0].ID != "code-only" {
+		t.Fatalf("auth-off timeline events = %+v, want [code-only]", open.TimelineEvents)
+	}
 }
