@@ -3,12 +3,15 @@ package k8s
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/skyhook-io/radar/internal/imageid"
@@ -130,6 +133,9 @@ func DeploymentReplicaSetSince(cache *ResourceCache, deploymentUID types.UID, po
 	running := map[rsKey]bool{}
 	mixed := map[rsKey]bool{}
 	for _, pod := range pods {
+		if pod == nil {
+			continue
+		}
 		owner := metav1.GetControllerOf(pod)
 		if owner == nil || owner.Kind != "ReplicaSet" {
 			continue
@@ -169,15 +175,61 @@ func DeploymentReplicaSetSince(cache *ResourceCache, deploymentUID types.UID, po
 	// A mutable tag can move and be re-pulled under the same ReplicaSet long
 	// after it was created, so only a digest-pinned template image may be dated
 	// by the ReplicaSet's creation timestamp.
-	if !replicaSetContainerPinnedByDigest(&rs.Spec.Template.Spec, container) {
+	rsDigest, pinned := replicaSetContainerPinnedDigest(&rs.Spec.Template.Spec, container)
+	if !pinned {
+		return time.Time{}, false
+	}
+	rev, hasRev, revValid := parseReplicaSetRevision(rs)
+	if !revValid {
+		return time.Time{}, false
+	}
+	siblings, err := cache.ReplicaSets().ReplicaSets(key.namespace).List(labels.Everything())
+	if err != nil {
+		return time.Time{}, false
+	}
+	foundPrevRev := false
+	for _, other := range siblings {
+		if other == nil || other.UID == rs.UID {
+			continue
+		}
+		otherOwner := metav1.GetControllerOf(other)
+		if otherOwner == nil || otherOwner.Kind != "Deployment" || otherOwner.UID != deploymentUID {
+			continue
+		}
+		if otherDigest, otherPinned := replicaSetContainerPinnedDigest(&other.Spec.Template.Spec, container); otherPinned &&
+			(SameImageDigest(otherDigest, rsDigest) || SameImageDigest(otherDigest, digest)) {
+			return time.Time{}, false
+		}
+		if hasRev && rev > 1 {
+			if otherRev, ok, valid := parseReplicaSetRevision(other); ok && valid && otherRev == rev-1 {
+				foundPrevRev = true
+			}
+		}
+	}
+	if hasRev && rev > 1 && !foundPrevRev {
 		return time.Time{}, false
 	}
 	return rs.CreationTimestamp.UTC(), true
 }
 
-func replicaSetContainerPinnedByDigest(spec *corev1.PodSpec, container string) bool {
+func parseReplicaSetRevision(rs *appsv1.ReplicaSet) (rev int64, present, valid bool) {
+	if rs == nil {
+		return 0, false, false
+	}
+	raw := strings.TrimSpace(rs.Annotations[deploymentRevisionAnnotation])
+	if raw == "" {
+		return 0, false, true
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 1 {
+		return 0, true, false
+	}
+	return n, true, true
+}
+
+func replicaSetContainerPinnedDigest(spec *corev1.PodSpec, container string) (string, bool) {
 	if spec == nil {
-		return false
+		return "", false
 	}
 	for _, list := range [][]corev1.Container{spec.Containers, spec.InitContainers} {
 		for _, c := range list {
@@ -186,11 +238,14 @@ func replicaSetContainerPinnedByDigest(spec *corev1.PodSpec, container string) b
 			}
 			ref, err := name.ParseReference(c.Image)
 			if err != nil {
-				return false
+				return "", false
 			}
-			_, pinned := ref.(name.Digest)
-			return pinned
+			d, pinned := ref.(name.Digest)
+			if !pinned {
+				return "", false
+			}
+			return d.DigestStr(), true
 		}
 	}
-	return false
+	return "", false
 }

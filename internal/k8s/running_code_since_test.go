@@ -53,8 +53,9 @@ func TestDeploymentReplicaSetSince(t *testing.T) {
 	want := "ghcr.io/acme/api@" + sinceDigest("a")
 	fresh := sinceReplicaSet("api-new", created, want, map[string]string{deploymentRevisionAnnotation: "5"})
 	mutableTag := sinceReplicaSet("api-tag", created, "ghcr.io/acme/api:v1.2.3", map[string]string{deploymentRevisionAnnotation: "5"})
-	older := sinceReplicaSet("api-old", created.Add(-time.Hour), "ghcr.io/acme/api@"+sinceDigest("b"), nil)
+	older := sinceReplicaSet("api-old", created.Add(-time.Hour), "ghcr.io/acme/api@"+sinceDigest("b"), map[string]string{deploymentRevisionAnnotation: "4"})
 	reused := sinceReplicaSet("api-reused", created.Add(-2*time.Hour), want, map[string]string{deploymentRevisionHistoryAnnotation: "1,3"})
+	reused.OwnerReferences[0].UID = "dep-reused-uid"
 	if err := InitTestResourceCache(fake.NewClientset([]runtime.Object{fresh, mutableTag, older, reused}...)); err != nil {
 		t.Fatal(err)
 	}
@@ -62,20 +63,21 @@ func TestDeploymentReplicaSetSince(t *testing.T) {
 	cache := GetResourceCache()
 
 	cases := []struct {
-		name string
-		pods []*corev1.Pod
-		ok   bool
+		name   string
+		depUID types.UID
+		pods   []*corev1.Pod
+		ok     bool
 	}{
-		{"one fresh digest-pinned ReplicaSet runs it", []*corev1.Pod{sincePod("a", fresh, sinceDigest("a")), sincePod("b", older, sinceDigest("b"))}, true},
-		{"mutable tag ReplicaSet omits runningSince", []*corev1.Pod{sincePod("a", mutableTag, sinceDigest("a"))}, false},
-		{"two ReplicaSets run it", []*corev1.Pod{sincePod("a", fresh, sinceDigest("a")), sincePod("b", older, sinceDigest("a"))}, false},
-		{"a Pod of the ReplicaSet runs another digest", []*corev1.Pod{sincePod("a", fresh, sinceDigest("a")), sincePod("b", fresh, sinceDigest("b"))}, false},
-		{"a reused ReplicaSet", []*corev1.Pod{sincePod("a", reused, sinceDigest("a"))}, false},
-		{"no Pod runs it", []*corev1.Pod{sincePod("a", fresh, sinceDigest("b"))}, false},
+		{"one fresh digest-pinned ReplicaSet runs it", "dep-uid", []*corev1.Pod{sincePod("a", fresh, sinceDigest("a")), sincePod("b", older, sinceDigest("b"))}, true},
+		{"mutable tag ReplicaSet omits runningSince", "dep-uid", []*corev1.Pod{sincePod("a", mutableTag, sinceDigest("a"))}, false},
+		{"two ReplicaSets run it", "dep-uid", []*corev1.Pod{sincePod("a", fresh, sinceDigest("a")), sincePod("b", older, sinceDigest("a"))}, false},
+		{"a Pod of the ReplicaSet runs another digest", "dep-uid", []*corev1.Pod{sincePod("a", fresh, sinceDigest("a")), sincePod("b", fresh, sinceDigest("b"))}, false},
+		{"a reused ReplicaSet", "dep-reused-uid", []*corev1.Pod{sincePod("a", reused, sinceDigest("a"))}, false},
+		{"no Pod runs it", "dep-uid", []*corev1.Pod{sincePod("a", fresh, sinceDigest("b"))}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			at, ok := DeploymentReplicaSetSince(cache, "dep-uid", tc.pods, "app", want)
+			at, ok := DeploymentReplicaSetSince(cache, tc.depUID, tc.pods, "app", want)
 			if ok != tc.ok || (ok && !at.Equal(created)) {
 				t.Fatalf("got (%s, %v), want ok=%v at %s", at, ok, tc.ok, created)
 			}
@@ -84,6 +86,52 @@ func TestDeploymentReplicaSetSince(t *testing.T) {
 	if _, ok := DeploymentReplicaSetSince(cache, "other-dep", []*corev1.Pod{sincePod("a", fresh, sinceDigest("a"))}, "app", want); ok {
 		t.Fatal("a ReplicaSet of another Deployment answered")
 	}
+}
+
+func TestDeploymentReplicaSetSince_NonImageRolloutAndContinuity(t *testing.T) {
+	base := time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC)
+	digestA := "ghcr.io/acme/api@" + sinceDigest("a")
+	digestB := "ghcr.io/acme/api@" + sinceDigest("b")
+
+	t.Run("restart or config edit keeping same digest omits runningSince", func(t *testing.T) {
+		rs1 := sinceReplicaSet("api-1", base, digestA, map[string]string{deploymentRevisionAnnotation: "1"})
+		rs2 := sinceReplicaSet("api-2", base.Add(time.Hour), digestA, map[string]string{deploymentRevisionAnnotation: "2"})
+		if err := InitTestResourceCache(fake.NewClientset([]runtime.Object{rs1, rs2}...)); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(ResetResourceCache)
+
+		if at, ok := DeploymentReplicaSetSince(GetResourceCache(), "dep-uid", []*corev1.Pod{sincePod("p2", rs2, sinceDigest("a"))}, "app", digestA); ok {
+			t.Fatalf("got (%s, true), want false when an earlier ReplicaSet pins the same digest", at)
+		}
+	})
+
+	t.Run("pruned previous revision omits runningSince", func(t *testing.T) {
+		rs2 := sinceReplicaSet("api-2", base.Add(time.Hour), digestA, map[string]string{deploymentRevisionAnnotation: "2"})
+		if err := InitTestResourceCache(fake.NewClientset([]runtime.Object{rs2}...)); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(ResetResourceCache)
+
+		if at, ok := DeploymentReplicaSetSince(GetResourceCache(), "dep-uid", []*corev1.Pod{sincePod("p2", rs2, sinceDigest("a"))}, "app", digestA); ok {
+			t.Fatalf("got (%s, true), want false when revision 1 is missing from cache", at)
+		}
+	})
+
+	t.Run("genuine image change with previous revision dates new ReplicaSet creation", func(t *testing.T) {
+		rs1 := sinceReplicaSet("api-1", base, digestB, map[string]string{deploymentRevisionAnnotation: "1"})
+		rs2At := base.Add(time.Hour)
+		rs2 := sinceReplicaSet("api-2", rs2At, digestA, map[string]string{deploymentRevisionAnnotation: "2"})
+		if err := InitTestResourceCache(fake.NewClientset([]runtime.Object{rs1, rs2}...)); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(ResetResourceCache)
+
+		at, ok := DeploymentReplicaSetSince(GetResourceCache(), "dep-uid", []*corev1.Pod{nil, sincePod("p2", rs2, sinceDigest("a"))}, "app", digestA)
+		if !ok || !at.Equal(rs2At) {
+			t.Fatalf("got (%s, %v), want (%s, true)", at, ok, rs2At)
+		}
+	})
 }
 
 func TestRecentRunningCodeChanges(t *testing.T) {

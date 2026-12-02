@@ -276,7 +276,13 @@ func TestWorkloadSource_RunningSinceFromReplicaSet(t *testing.T) {
 		dep, rs, pod := makeTestDeploymentAndPod("prod", "api", digestRef, digestRef, "")
 		rs.CreationTimestamp = created
 		rs.Annotations = map[string]string{"deployment.kubernetes.io/revision": "4"}
-		initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, pod), nil)
+		prevRS := rs.DeepCopy()
+		prevRS.Name = rs.Name + "-prev"
+		prevRS.UID = "rs-prev-uid"
+		prevRS.CreationTimestamp = metav1.NewTime(created.Add(-time.Hour))
+		prevRS.Annotations = map[string]string{"deployment.kubernetes.io/revision": "3"}
+		prevRS.Spec.Template.Spec.Containers[0].Image = host + "/acme/api@sha256:" + strings.Repeat("9", 64)
+		initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, prevRS, rs, pod), nil)
 		useMemoryTimeline(t)
 
 		img := getWorkloadSource(t).Images[0]
@@ -288,7 +294,7 @@ func TestWorkloadSource_RunningSinceFromReplicaSet(t *testing.T) {
 	t.Run("a mutable-tag ReplicaSet omits runningSince rather than date a re-pull", func(t *testing.T) {
 		dep, rs, pod := makeTestDeploymentAndPod("prod", "api", host+"/acme/api:v1.2.3", digestRef, "")
 		rs.CreationTimestamp = created
-		rs.Annotations = map[string]string{"deployment.kubernetes.io/revision": "4"}
+		rs.Annotations = map[string]string{"deployment.kubernetes.io/revision": "1"}
 		initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, pod), nil)
 		useMemoryTimeline(t)
 
