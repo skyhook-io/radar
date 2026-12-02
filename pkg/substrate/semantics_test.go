@@ -198,6 +198,12 @@ func TestServiceVerdictsAddRowsWhereDefinite(t *testing.T) {
 			t.Errorf("A pool verdict was unknown: %+v", c)
 		}
 	}
+	in.Service = &Service{Read: true, Nodes: map[string]NodeService{"node-a": {Verdict: ServiceUnknown}}}
+	for _, c := range Checks(in) {
+		if c.Rule == RuleNodeUploadsOverdue && (c.Ran || c.Why != "Prometheus node upload verdicts are incomplete") {
+			t.Errorf("all node verdicts were unknown: %+v", c)
+		}
+	}
 	in.Service = &Service{Why: "Prometheus is not connected"}
 	for _, c := range Checks(in) {
 		if c.Rule == RuleNodeUploadsOverdue && (c.Ran || c.Why != "Prometheus is not connected" || c.Collecting) {

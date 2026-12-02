@@ -321,6 +321,9 @@ type PoolPods struct {
 	// Terminating counts the Pods being deleted, which a Deployment's ready
 	// count leaves out even while they are Ready.
 	Terminating int `json:"terminating"`
+	// OldestNotReadySince is the start of the longest current spell of
+	// unreadiness among non-terminating worker Pods.
+	OldestNotReadySince time.Time `json:"oldestNotReadySince,omitzero"`
 }
 
 // ReadyWorkers is how many of the pool's worker Pods are ready: counted from

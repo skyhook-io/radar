@@ -58,6 +58,7 @@ func TestWorkerImpactOf(t *testing.T) {
 		{"unavailable: still recorded running", on(StateRunning, 3), worker(WorkerUnavailable, 3), nil, ImpactUnavailable, "still records this actor as running."},
 		{"draining: crashed when the Pod goes", on(StateRunning, 3), worker(WorkerDraining, 3), nil, ImpactDraining, "marks every actor still assigned to it crashed"},
 		{"restarted: the sandbox is gone", on(StateRunning, 3), worker(WorkerActive, 4), nil, ImpactRestarted, "its sandbox is gone"},
+		{"assignment without a running epoch has no restart impact", on(StateUnknown, 0), worker(WorkerActive, 4), nil, "", ""},
 		{"a resuming actor is restored again, not crashed", on(StateResuming, 0), worker(WorkerActive, 4), nil, "", ""},
 		{"restart wins over unavailable", on(StateRunning, 3), worker(WorkerUnavailable, 4), nil, ImpactRestarted, ""},
 		{"a deleting actor's lost sandbox needs no revert", on(StateDeleting, 3), worker(WorkerActive, 4), nil, ImpactRestarted, "its sandbox is gone"},
@@ -74,7 +75,7 @@ func TestWorkerImpactOf(t *testing.T) {
 		}
 	}
 	named := Actor{Atespace: "a", Name: "x", State: StateRunning, Assignment: &Assignment{Worker: "w1", Epoch: 3}}
-	if got := WorkerImpactOf(named, worker(WorkerDraining, 3), nil); got.Command != "kubectl ate suspend actor x -a a" || got.NextStep == "" {
+	if got := WorkerImpactOf(named, worker(WorkerDraining, 3), nil); got.Command != "kubectl ate suspend actor x -a a --mode sync" || !strings.Contains(got.NextStep, "object storage") {
 		t.Errorf("draining step = %+v", got)
 	}
 	if got := WorkerImpactOf(named, worker(WorkerActive, 4), nil); got.Command != "kubectl ate revert actor x -a a" || got.NextStep == "" {
@@ -148,9 +149,9 @@ func TestWorkerReadingOf(t *testing.T) {
 	on := func(epoch int64, state string) Actor {
 		return Actor{State: state, Assignment: &Assignment{Worker: "w2", Epoch: epoch}}
 	}
-	assigned := []Actor{on(3, StateRunning), on(3, StateRunning), on(3, StateRunning), on(0, StateResuming), on(4, StateRunning)}
+	assigned := []Actor{on(3, StateRunning), on(3, StateRunning), on(3, StateRunning), on(0, StateResuming), on(4, StateRunning), on(0, StateUnknown)}
 	r := WorkerReadingOf(w, assigned, true, nil)
-	if r == nil || r.Kind != WorkerReconciling || *r.Lost != 3 || *r.Assigned != 5 || !strings.HasPrefix(r.Reading, "3 actors lost their sandboxes when its process restarted") {
+	if r == nil || r.Kind != WorkerReconciling || *r.Lost != 3 || *r.Assigned != 6 || !strings.HasPrefix(r.Reading, "3 actors lost their sandboxes when its process restarted") {
 		t.Errorf("reconciling with lost actors = %+v", r)
 	}
 	if r := WorkerReadingOf(w, assigned[4:], true, nil); r.Lost == nil || *r.Lost != 0 || !strings.Contains(r.Reading, "No actor still assigned ran under the earlier process") {
@@ -164,7 +165,7 @@ func TestWorkerReadingOf(t *testing.T) {
 		t.Errorf("an active, reconciled worker has no reading: %+v", r)
 	}
 	w.State = WorkerUnavailable
-	r = WorkerReadingOf(w, assigned[4:], true, WorkerPods{"agents/w2-pod": {Ready: false}})
+	r = WorkerReadingOf(w, assigned[4:5], true, WorkerPods{"agents/w2-pod": {Ready: false}})
 	if r.Kind != WorkerUnavailable || !strings.HasPrefix(r.Reading, "1 actor is still assigned. Its Pod is not Ready") {
 		t.Errorf("unavailable = %+v", r)
 	}
@@ -232,5 +233,13 @@ func TestWorkerRemediesForKagentUseTheAppropriateOwner(t *testing.T) {
 	}
 	if step, command := lostActorsStep([]Actor{chat, chat}); command != "" || strings.Contains(step, "deletes or reverts") || !strings.Contains(step, "kagent") {
 		t.Errorf("only kagent sessions were lost: %q, %q", step, command)
+	}
+}
+
+func TestActorWithoutRunningEpochIsExcludedFromRestartFinding(t *testing.T) {
+	a := Actor{Name: "new", Atespace: "a", State: StateUnknown, Assignment: &Assignment{Worker: "w"}}
+	row := Attention{Rule: RuleWorkerRestarting, key: "w", epoch: 2}
+	if out := ActorAttention([]Attention{row}, a, nil, now); len(out) != 0 {
+		t.Fatalf("an actor that never ran appeared in the restart finding: %+v", out)
 	}
 }

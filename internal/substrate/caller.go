@@ -48,7 +48,17 @@ const callerMintTimeout = 10 * time.Second
 // caller has asked about for that long gets here.
 const callerTokenGrace = time.Minute
 
-const callerRejectionCooldown = 30 * time.Second
+const (
+	callerRejectionCooldown = 30 * time.Second
+	// A short refusal cache avoids minting on every viewer poll while letting
+	// a newly granted caller prove their access within a minute.
+	callerRefusalTTL = time.Minute
+)
+
+type callerRefusal struct {
+	until time.Time
+	err   *TierError
+}
 
 // callerToken is the token minted for IdentitySharedAsCaller, for one cluster
 // capture. Every caller reads as the same principal, so one token serves the
@@ -65,7 +75,8 @@ type callerToken struct {
 	retryRejectedAt time.Time
 	// proofs is when each caller's own client last minted a token, by
 	// Caller.Identity.
-	proofs map[string]time.Time
+	proofs   map[string]time.Time
+	refusals map[string]callerRefusal
 }
 
 // callerProofFor is how long one caller's successful mint lets them read
@@ -74,7 +85,7 @@ const callerProofFor = tokenLifetime - tokenRefreshBefore
 
 // clearLocked drops the token and every proof; t.mu is held.
 func (t *callerToken) clearLocked() {
-	t.token, t.expires, t.proofs = "", time.Time{}, nil
+	t.token, t.expires, t.proofs, t.refusals = "", time.Time{}, nil, nil
 	t.rejected, t.retryRejectedAt = false, time.Time{}
 }
 
@@ -95,8 +106,8 @@ func (m *Manager) ensureCallerToken(ctx context.Context, c Caller) *TierError {
 		return &TierError{Code: CodeMintDenied, Message: "Radar could not act as you in Kubernetes, so it cannot create Substrate's token for you."}
 	}
 	t := &m.callerTok
-	if t.proofFresh(c.Identity, m.Now()) {
-		return nil
+	if ready, refusal := t.cachedProof(c.Identity, m.Now()); ready || refusal != nil {
+		return refusal
 	}
 
 	ctx, release := portforward.WithLifetime(ctx, m.lifetime)
@@ -117,26 +128,45 @@ func (m *Manager) ensureCallerToken(ctx context.Context, c Caller) *TierError {
 		return mintError(err)
 	}
 	now := m.Now()
-	if t.proofFresh(c.Identity, now) {
-		return nil
+	if ready, refusal := t.cachedProof(c.Identity, now); ready || refusal != nil {
+		return refusal
 	}
 	t.mu.Lock()
-	if t.rejectionRetryDue(now) {
-		t.retryRejectedAt = now.Add(callerRejectionCooldown)
-	}
+	retrying := t.rejectionRetryDue(now)
 	t.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, callerMintTimeout)
 	defer cancel()
 	token, expires, err := mintShared(ctx, c.Client, m.Now())
-	if err != nil {
-		return mintError(err)
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if m.Closed() {
 		return errRetired
+	}
+	finished := m.Now()
+	for identity, refusal := range t.refusals {
+		if !finished.Before(refusal.until) {
+			delete(t.refusals, identity)
+		}
+	}
+	var failure *TierError
+	if err != nil {
+		failure = mintError(err)
+		if failure.Code == CodeMintDenied {
+			if t.refusals == nil {
+				t.refusals = make(map[string]callerRefusal)
+			}
+			t.refusals[c.Identity] = callerRefusal{until: finished.Add(callerRefusalTTL), err: failure}
+			delete(t.proofs, c.Identity)
+			return failure
+		}
+	}
+	if retrying {
+		t.retryRejectedAt = finished.Add(callerRejectionCooldown)
+	}
+	if failure != nil {
+		return failure
 	}
 	if t.rejected || expires.After(t.expires) {
 		t.rejected = false
@@ -158,12 +188,15 @@ func (m *Manager) ensureCallerToken(ctx context.Context, c Caller) *TierError {
 	return nil
 }
 
-func (t *callerToken) proofFresh(identity string, now time.Time) bool {
+func (t *callerToken) cachedProof(identity string, now time.Time) (bool, *TierError) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if refusal, denied := t.refusals[identity]; denied && now.Before(refusal.until) {
+		return false, refusal.err
+	}
 	proof, proven := t.proofs[identity]
 	return proven && now.Sub(proof) < callerProofFor &&
-		t.token != "" && t.expires.Sub(now) > tokenRefreshBefore && !t.rejectionRetryDue(now)
+		t.token != "" && t.expires.Sub(now) > tokenRefreshBefore && !t.rejectionRetryDue(now), nil
 }
 
 // rejectionRetryDue is called with t.mu held.

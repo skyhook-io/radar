@@ -323,6 +323,8 @@ export interface SubstratePoolPods {
   ready: number
   /** Being deleted; a Deployment's ready count leaves them out even while Ready. */
   terminating: number
+  /** Earliest Ready transition, or creation when unavailable, among current unready worker Pods. */
+  oldestNotReadySince?: string
 }
 
 export interface SubstrateK8sPool {
@@ -1254,10 +1256,6 @@ export function useUpdateSubstrateConnection() {
         }
         return (await resp.json()) as SubstrateConnection
       }),
-    meta: {
-      errorMessage: 'Failed to save the Substrate connection',
-      successMessage: 'Substrate connection saved',
-    },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['substrate', getApiBase()] })
     },

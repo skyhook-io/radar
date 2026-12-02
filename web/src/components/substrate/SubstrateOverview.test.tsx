@@ -280,6 +280,21 @@ describe('Agent Substrate status line beside the inventory', () => {
     expect(facts.filter((f) => f.tone === 'healthy').map((f) => f.label)).toEqual(['Resumes (1h)'])
   })
 
+  it('shows a partial zero as unknown and a positive partial count as a lower bound', async () => {
+    const { serviceFacts } = await import('./SubstrateOverview')
+    const summary = { pools: { total: 2, short: 0, full: 0, noRoom: 0 } }
+    const crashFact = (crashes: number, poolsUnknown: number) => serviceFacts({
+      service: { read: true, crashes, poolsUnknown, nodesOverdue: 0, nodesUnknown: 0 },
+      summary, needsAttention: [],
+    }).find((f) => f.label === 'Crashes (1h)')!
+
+    const partial = crashFact(0, 1)
+    expect(partial.tone).toBe('unknown')
+    expect(renderToStaticMarkup(<>{partial.value}</>)).toContain('unknown')
+    expect(crashFact(2, 1)).toMatchObject({ value: '2', tone: 'unhealthy', lowerBound: true })
+    expect(crashFact(0, 0)).toMatchObject({ value: '0', tone: 'healthy', lowerBound: false })
+  })
+
   it('reads a condition in its row’s tone: an unavailable worker, a template no pool matches, an overdue upload are alerts', async () => {
     const { overviewFacts, serviceFacts } = await import('./SubstrateOverview')
     const base = workspace()

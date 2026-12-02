@@ -116,11 +116,6 @@ interface SettingsDialogProps {
   onClose: () => void
   initialSection?: SettingsSectionId
   onNavigateToResource?: (resource: ResourceRef) => void
-  /**
-   * The sections this host offers; all when absent. Radar Hub embeds Radar
-   * without its local controls, so it offers Agent Substrate only.
-   */
-  sections?: SettingsSectionId[]
 }
 
 // The settings surface splits into three honest apply buckets:
@@ -156,7 +151,6 @@ export function SettingsDialog({
   onClose,
   initialSection = 'overview',
   onNavigateToResource,
-  sections,
 }: SettingsDialogProps) {
   const queryClient = useQueryClient()
   const dialogRef = useRef<HTMLDivElement>(null)
@@ -357,11 +351,9 @@ export function SettingsDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, isSwitching, settingsCluster?.context, settingsApiBase, draftFrozen, reloadVersion])
 
-  // A host that offers some sections only opens one of them, whatever it was asked for.
-  const sectionAllowed = useCallback((id: SettingsSectionId) => !sections || sections.includes(id), [sections])
   useEffect(() => {
-    if (open) setSection(sectionAllowed(initialSection) ? initialSection : sections?.[0] ?? 'overview')
-  }, [open, initialSection, sectionAllowed, sections])
+    if (open) setSection(initialSection)
+  }, [open, initialSection])
 
   const { data: apiResources } = useAPIResources()
   const { support: substrateSupport } = useRadarFeature('substrateWorkspace')
@@ -387,8 +379,8 @@ export function SettingsDialog({
     capabilities.substrateLocalConnection === false || substrateLeftover.isFetched)
   // A cluster without Substrate has no section to stay on.
   useEffect(() => {
-    if (open && section === 'substrate' && substrateKnown && !showSubstrate && sectionAllowed('overview')) setSection('overview')
-  }, [open, section, substrateKnown, showSubstrate, sectionAllowed])
+    if (open && section === 'substrate' && substrateKnown && !showSubstrate) setSection('overview')
+  }, [open, section, substrateKnown, showSubstrate])
 
   useEffect(() => {
     if (!open || diag.agents.length === 0) return
@@ -620,8 +612,7 @@ export function SettingsDialog({
     { id: 'ai', label: 'AI investigations', icon: Sparkles, ownerOnly: false, dirty: aiDirty },
     { id: 'privacy', label: 'Privacy', icon: EyeOff, ownerOnly: false, dirty: false },
     { id: 'advanced', label: 'Advanced', icon: SlidersHorizontal, ownerOnly: true, dirty: advancedDirty },
-  ] as NavItemDef[]).filter((item) => sectionAllowed(item.id) && (item.id !== 'substrate' || showSubstrate))
-  const showNav = navItems.length > 1
+  ] as NavItemDef[]).filter((item) => item.id !== 'substrate' || showSubstrate)
 
   const showFooter = shouldShowSettingsFooter({
     canEditConfig,
@@ -696,7 +687,7 @@ export function SettingsDialog({
         {/* Body: sidebar + content */}
         <div className="flex flex-col sm:flex-row flex-1 min-h-0">
           {/* Sidebar (sm+) */}
-          {showNav && <nav
+          <nav
             role="tablist"
             aria-orientation="vertical"
             className="hidden sm:flex sm:flex-col gap-0.5 w-[200px] shrink-0 overflow-y-auto border-r border-theme-border p-3"
@@ -710,10 +701,10 @@ export function SettingsDialog({
                 onSelect={() => setSection(i.id)}
               />
             ))}
-          </nav>}
+          </nav>
 
           {/* Tab strip (below sm) */}
-          {showNav && <div role="tablist" className="sm:hidden flex gap-1 overflow-x-auto border-b border-theme-border p-2 shrink-0">
+          <div role="tablist" className="sm:hidden flex gap-1 overflow-x-auto border-b border-theme-border p-2 shrink-0">
             {navItems.map((i) => (
               <NavItem
                 key={i.id}
@@ -724,7 +715,7 @@ export function SettingsDialog({
                 onSelect={() => setSection(i.id)}
               />
             ))}
-          </div>}
+          </div>
 
           {/* Content pane — stable scrollbar gutter so switching between a
               scrolling tab and a short one doesn't shift content sideways. */}

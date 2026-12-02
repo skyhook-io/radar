@@ -222,6 +222,7 @@ interface WorkloadViewRouteProps {
 }
 
 export function WorkloadViewRoute({ onNavigateToResource }: WorkloadViewRouteProps) {
+  const { support: substrateWorkspace } = useRadarFeature('substrateWorkspace')
   const location = useLocation()
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
@@ -281,7 +282,7 @@ export function WorkloadViewRoute({ onNavigateToResource }: WorkloadViewRoutePro
     )
   }
 
-  const detailPath = resourceDetailRedirect({ kind, group, namespace, name }, searchParams)
+  const detailPath = resourceDetailRedirect({ kind, group, namespace, name }, searchParams, { substrateWorkspace })
   if (detailPath) return <Navigate replace to={detailPath} state={location.state} />
 
   return (
@@ -717,7 +718,8 @@ export function WorkloadView({
   // '' whenever a link left ?apiGroup out.
   const identityGroup = resource?.apiVersion ? resourceGroup : effectiveGroup
   const isNode = apiKind === 'nodes' && !effectiveGroup
-  const substratePodPool = apiKind === 'pods' ? resource?.metadata?.labels?.[SUBSTRATE_WORKER_POOL_LABEL] : undefined
+  const { support: substrateWorkspace } = useRadarFeature('substrateWorkspace')
+  const substratePodPool = apiKind === 'pods' && substrateWorkspace !== 'unsupported' ? resource?.metadata?.labels?.[SUBSTRATE_WORKER_POOL_LABEL] : undefined
   const isSubstrateWorkerPool = apiKind === 'workerpools' && effectiveGroup === SUBSTRATE_GROUP
   // Substrate's node charts are asked of Prometheus only on a cluster that serves it.
   const { data: apiResources } = useAPIResources()
@@ -1472,7 +1474,7 @@ export function WorkloadView({
             viewNamespaces={viewNamespaces}
           />
         )}
-        {...resourceDetailSlots({ kind: apiKind, group: identityGroup, namespace, name }, rest.extraTabs)}
+        {...resourceDetailSlots({ kind: apiKind, group: identityGroup, namespace, name }, rest.extraTabs, { substrateWorkspace })}
         onSelectTopologyMember={batchExecution && batchKind === 'JobSet' ? handleSelectTopologyMember : undefined}
         renderExpandedOverview={({ kind: k, apiKind, namespace: ns, name: n, resource: res, leadContent }) =>
           supportsBatchExecution(k, apiKind, effectiveGroup, res?.apiVersion) &&
@@ -1567,7 +1569,9 @@ export function WorkloadView({
         actionsBarProps={actionsBarProps}
         rendererOverrides={resourceRendererOverrides}
         specTab={isSubstrateWorkerPool && resource ? { render: () => <PoolSpecStatus resource={resource} onNavigate={rest.onNavigateToResource} /> } : rest.specTab}
-        renderOverviewIntro={isNode && resource?.metadata?.uid
+        renderOverviewIntro={isSubstrateWorkerPool && substrateWorkspace === 'unsupported'
+          ? ({ namespace: ns, name: n }) => <SubstrateVerdictLine target={{ kind: 'workerpool', namespace: ns, name: n }} onOpenMetrics={expanded ? () => handleTabChange('metrics') : undefined} />
+          : isNode && resource?.metadata?.uid
             ? () => (
               <div className="space-y-3">
                 <NodeDrainStatus name={name} nodeUID={resource.metadata.uid} />
@@ -1934,10 +1938,11 @@ function PodLogsTab({
     }
   }, [initialContainer, containers, onConsumeInitialContainer])
 
+  const { support: substrateWorkspace } = useRadarFeature('substrateWorkspace')
   const pool = resource?.metadata?.labels?.[SUBSTRATE_WORKER_POOL_LABEL]
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {pool && <div className="border-b-subtle px-4 py-2"><SubstrateWorkerPodScope namespace={namespace} pool={pool} pod={name} tab="logs" /></div>}
+      {pool && substrateWorkspace !== 'unsupported' && <div className="border-b-subtle px-4 py-2"><SubstrateWorkerPodScope namespace={namespace} pool={pool} pod={name} tab="logs" /></div>}
       <div className="min-h-0 flex-1">
         <LogsViewer
           namespace={namespace}

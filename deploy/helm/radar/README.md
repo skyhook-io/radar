@@ -933,7 +933,7 @@ no shared/Cloud settings writes or operator token Secrets.
 The values map to `RADAR_SUBSTRATE_API` (`enabled`/`disabled`),
 `RADAR_SUBSTRATE_ENDPOINT`, `RADAR_SUBSTRATE_SERVER_NAME`,
 `RADAR_SUBSTRATE_ATESPACES` (comma list) and, when mounted,
-`RADAR_SUBSTRATE_CA_FILE=/etc/radar/substrate-ca/ca.crt`. An eligible caller sees `invalidSettings` for invalid installation settings.
+`RADAR_SUBSTRATE_CA_FILE=/etc/radar/substrate-ca/ca.crt`. The volume is optional so Radar starts if the ConfigMap or key is missing. An eligible caller sees `invalidSettings` for the missing CA file.
 The gate reports `apiDisabled` when the operator turns reads off, or
 `sharedRadar` when a shared installation has no sign-in, before it checks the
 installation's endpoint and trust settings.

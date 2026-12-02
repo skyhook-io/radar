@@ -263,11 +263,11 @@ export function serviceFacts(data: Pick<SubstrateWorkspace, 'service' | 'summary
       lowerBound: resume.length > 0 && svc.poolsUnknown > 0,
     })
     const crashes = svc.crashes !== undefined ? Math.round(svc.crashes) : undefined
+    const partialZero = crashes === 0 && svc.poolsUnknown > 0
     facts.push({
       label: `Crashes (${window})`,
-      value: crashes !== undefined ? countText(crashes) : <Unread>unknown</Unread>,
-      // Crashed actors in the inventory are definite: they colour the fact even when Prometheus counted none.
-      tone: (crashes ?? 0) > 0 || crashedNow > 0 ? 'unhealthy' : crashes === undefined ? 'unknown' : 'healthy',
+      value: crashes !== undefined && !partialZero ? countText(crashes) : <Unread>unknown</Unread>,
+      tone: partialZero ? 'unknown' : (crashes ?? 0) > 0 || crashedNow > 0 ? 'unhealthy' : crashes === undefined ? 'unknown' : 'healthy',
       title: crashedNow > 0 && (crashes ?? 0) === 0 ? `Prometheus counts ${crashes ?? 'no'} crashes in the last ${window}; Substrate’s API lists ${crashedNow} crashed ${crashedNow === 1 ? 'actor' : 'actors'} now.` : undefined,
       lowerBound: (crashes ?? 0) > 0 && svc.poolsUnknown > 0,
     })

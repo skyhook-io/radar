@@ -230,3 +230,66 @@ func TestCallerTokenLateRejectionKeepsReplacement(t *testing.T) {
 		t.Errorf("late rejection triggered another mint: %d requests, %v", len(requests), err)
 	}
 }
+
+func TestCallerMintRefusalIsCachedPerIdentity(t *testing.T) {
+	for name, refusal := range map[string]error{
+		"403": apierrors.NewForbidden(schema.GroupResource{Resource: "serviceaccounts/token"}, ClientServiceAccount, nil),
+		"401": apierrors.NewUnauthorized("token expired"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := NewManager(nil, fixedKube(), DefaultInstallationSettings())
+			t.Cleanup(func() { _ = m.Close() })
+			now := time.Now()
+			m.Now = func() time.Time { return now }
+			client := fake.NewClientset()
+			var requests []*authv1.TokenRequest
+			tokenReactor(client, m.Now, &requests, refusal)
+			poll := func(identity string, wantRequests int) {
+				t.Helper()
+				err := m.ensureCallerToken(t.Context(), Caller{Identity: identity, Client: client})
+				if err == nil || err.Code != CodeMintDenied || len(client.Actions()) != wantRequests {
+					t.Fatalf("%s: %v after %d TokenRequests, want mintDenied after %d", identity, err, len(client.Actions()), wantRequests)
+				}
+			}
+			for range 5 {
+				poll("first", 1)
+			}
+			poll("second", 2)
+			now = now.Add(callerRefusalTTL - time.Second)
+			poll("first", 2)
+			now = now.Add(time.Second)
+			poll("first", 3)
+		})
+	}
+}
+
+func TestCallerMintRefusalDoesNotDelaySharedTokenRecovery(t *testing.T) {
+	m := NewManager(nil, fixedKube(), DefaultInstallationSettings())
+	t.Cleanup(func() { _ = m.Close() })
+	authorized, denied := fake.NewClientset(), fake.NewClientset()
+	var tokens, refused []*authv1.TokenRequest
+	tokenReactor(authorized, m.Now, &tokens, nil)
+	tokenReactor(denied, m.Now, &refused, apierrors.NewForbidden(schema.GroupResource{Resource: "serviceaccounts/token"}, ClientServiceAccount, nil))
+	reader := Caller{Identity: "reader", Client: authorized}
+	viewer := Caller{Identity: "viewer", Client: denied}
+	if err := m.ensureCallerToken(t.Context(), reader); err != nil {
+		t.Fatal(err)
+	}
+
+	source := callerSource{m: m}
+	_ = source.recordRejection(t.Context(), "", nil, nil, nil, func(ctx context.Context, _ string, _, _ any, _ *grpc.ClientConn, _ ...grpc.CallOption) error {
+		if _, err := source.token(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return status.Error(codes.Unauthenticated, "token was rejected")
+	})
+	if err := m.ensureCallerToken(t.Context(), viewer); err == nil || err.Code != CodeMintDenied {
+		t.Fatalf("viewer after rejection = %v", err)
+	}
+	if err := m.ensureCallerToken(t.Context(), reader); err != nil || len(tokens) != 2 {
+		t.Fatalf("authorized caller could not retry immediately: %v after %d mints", err, len(tokens))
+	}
+	if got, err := source.token(t.Context()); err != nil || got != "token-2" {
+		t.Fatalf("shared token = %q, %v", got, err)
+	}
+}

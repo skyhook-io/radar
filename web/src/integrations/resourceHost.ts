@@ -51,15 +51,15 @@ export function hostSupport(host: ResourceHost, features: HostFeatures): RadarFe
 
 function resourceKey(name: string, group: string): string { return `${group}\u0000${name}` }
 
-export function hostsForResource(hosts: readonly ResourceHost[], resource: HostResource): ResourceHost[] {
+export function hostsForResource(hosts: readonly ResourceHost[], resource: HostResource, features: HostFeatures = {}): ResourceHost[] {
   // An unresolved group must not select a colliding CRD, or be treated as core.
   if (resource.group === undefined) return []
   const plural = kindToPluralWithGroup(resource.kind, resource.group)
-  return hosts.filter(host => host.resources?.some(kind => kind.name === plural && kind.group === resource.group))
+  return hosts.filter(host => hostSupport(host, features) !== 'unsupported' && host.resources?.some(kind => kind.name === plural && kind.group === resource.group))
 }
 
-export function resourceHostForSlot(hosts: readonly ResourceHost[], resource: HostResource, slot: ExclusiveDetailSlot): ResourceHost | undefined {
-  return hostsForResource(hosts, resource).find(host => host.detailOwnership?.includes(slot))
+export function resourceHostForSlot(hosts: readonly ResourceHost[], resource: HostResource, slot: ExclusiveDetailSlot, features?: HostFeatures): ResourceHost | undefined {
+  return hostsForResource(hosts, resource, features).find(host => host.detailOwnership?.includes(slot))
 }
 
 export function composeResourceHosts(hosts: readonly ResourceHost[]): RendererOverrides {

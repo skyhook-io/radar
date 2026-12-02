@@ -192,6 +192,9 @@ func filterLine(line string, f LogFilter, kubeletTime time.Time, collectEvidence
 			continue
 		}
 		if name, ok := labels[logActorNameKey].(string); ok && name != "" {
+			if uid, _ := labels[logActorUIDKey].(string); f.UID != "" && uid != "" && uid != f.UID {
+				return LogLine{}, false, false
+			}
 			emitter.Name = name
 			emitter.Atespace, _ = labels[logAtespaceKey].(string)
 			container, _ = labels[logContainerNameKey].(string)

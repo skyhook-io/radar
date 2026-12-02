@@ -21,6 +21,26 @@ tests:
           path: spec.template.spec.volumes
           content: {name: substrate-ca}
           any: true
+  - it: uses chart defaults when reusing values without the Substrate key
+    set:
+      substrate: null
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: RADAR_SUBSTRATE_API, value: enabled}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: RADAR_SUBSTRATE_ENDPOINT, value: 'api.ate-system.svc:443'}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: RADAR_SUBSTRATE_SERVER_NAME, value: api.ate-system.svc}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: RADAR_SUBSTRATE_ATESPACES, value: ""}
+      - notContains:
+          path: spec.template.spec.volumes
+          content: {name: substrate-ca}
+          any: true
   - it: operator can disable API access with a blank endpoint and a leftover CA
     set:
       substrate.api.enabled: false
@@ -75,6 +95,7 @@ tests:
             name: substrate-ca
             configMap:
               name: substrate-trust
+              optional: true
               items: [{key: roots.pem, path: ca.crt}]
   - it: rejects port zero
     set:

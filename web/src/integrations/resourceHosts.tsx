@@ -88,12 +88,12 @@ export const resourceHosts: readonly ResourceHost[] = [
 
 export const resourceRendererOverrides = composeResourceHosts(resourceHosts)
 
-export function resourceExpandedPath(resource: HostResource, context?: string, tab?: 'yaml'): string | null {
-  return resourceHostForSlot(resourceHosts, resource, 'destination')?.expandedPath?.(resource, context, tab) ?? null
+export function resourceExpandedPath(resource: HostResource, context?: string, tab?: 'yaml', features?: HostFeatures): string | null {
+  return resourceHostForSlot(resourceHosts, resource, 'destination', features)?.expandedPath?.(resource, context, tab) ?? null
 }
 
-export function resourceDetailRedirect(resource: HostResource, search: URLSearchParams): string | null {
-  return resourceHostForSlot(resourceHosts, resource, 'destination')?.detailRedirect?.(resource, search) ?? null
+export function resourceDetailRedirect(resource: HostResource, search: URLSearchParams, features?: HostFeatures): string | null {
+  return resourceHostForSlot(resourceHosts, resource, 'destination', features)?.detailRedirect?.(resource, search) ?? null
 }
 
 export function resourceIssueDetail(resource: HostResource, props: { issue: { kind?: string; reason?: string }; resource: any }) {
@@ -104,8 +104,8 @@ export function resourceIssueDetail(resource: HostResource, props: { issue: { ki
   return null
 }
 
-export function resourceDetailSlots(resource: HostResource, inheritedTabs?: WorkloadExtraTab[]): DetailSlots {
-  const slots = hostsForResource(resourceHosts, resource)
+export function resourceDetailSlots(resource: HostResource, inheritedTabs?: WorkloadExtraTab[], features?: HostFeatures): DetailSlots {
+  const slots = hostsForResource(resourceHosts, resource, features)
     .map(host => ({ id: host.id, slots: host.detailSlots?.(resource) }))
   return composeDetailSlots(slots, inheritedTabs)
 }

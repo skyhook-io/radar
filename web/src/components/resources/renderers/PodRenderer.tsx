@@ -12,7 +12,7 @@ import { useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useOpenTerminal, useOpenLogs } from '../../dock'
 import { useCapabilitiesContext, useNamespacedCapabilities, useIsLocalDeployment } from '../../../contexts/CapabilitiesContext'
-import { getVisibleLiveMetrics, isLiveMetricsUnavailable, shouldFetchLiveMetrics, usePodEnvironment, usePodMetrics, usePodMetricsHistory, usePrometheusResourceMetrics, usePrometheusStatus, useResourceEvents, useResources, useRevealPodEnvironment } from '../../../api/client'
+import { getVisibleLiveMetrics, isLiveMetricsUnavailable, shouldFetchLiveMetrics, usePodEnvironment, usePodMetrics, usePodMetricsHistory, usePrometheusResourceMetrics, usePrometheusStatus, useRadarFeature, useResourceEvents, useResources, useRevealPodEnvironment } from '../../../api/client'
 import { toSecretsStoreRead } from '../../../api/secretsStore'
 import {
   SECRETS_STORE_GROUP, SECRET_PROVIDER_CLASSES, SECRET_PROVIDER_CLASS_POD_STATUSES, getSecretsStoreVolumes,
@@ -39,6 +39,7 @@ interface PodRendererProps {
 export function PodRenderer({ data, expanded, onCopy, copied, onNavigate, onOpenLogs, resolvedEnvFrom }: PodRendererProps) {
   const namespace = data.metadata?.namespace
   const podName = data.metadata?.name
+  const { support: substrateWorkspace } = useRadarFeature('substrateWorkspace')
   const substratePool = data.metadata?.labels?.[SUBSTRATE_WORKER_POOL_LABEL]
   const isTerminal = data.status?.phase === 'Succeeded' || data.status?.phase === 'Failed'
   const environmentEnabled = [...(data.spec?.initContainers ?? []), ...(data.spec?.containers ?? [])]
@@ -110,7 +111,7 @@ export function PodRenderer({ data, expanded, onCopy, copied, onNavigate, onOpen
   return (
     <BasePodRenderer
       data={data}
-      substrateWorkerContext={substratePool && namespace && podName ? <SubstrateWorkerPodContext namespace={namespace} pool={substratePool} pod={podName} resource={data} framed={expanded} /> : undefined}
+      substrateWorkerContext={substrateWorkspace !== 'unsupported' && substratePool && namespace && podName ? <SubstrateWorkerPodContext namespace={namespace} pool={substratePool} pod={podName} resource={data} framed={expanded} /> : undefined}
       onCopy={onCopy}
       copied={copied}
       onNavigate={onNavigate}

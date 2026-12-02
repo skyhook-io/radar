@@ -49,6 +49,7 @@ import (
 	"github.com/skyhook-io/radar/internal/integration"
 	"github.com/skyhook-io/radar/internal/k8s"
 	substrateapi "github.com/skyhook-io/radar/internal/substrate"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	model "github.com/skyhook-io/radar/pkg/substrate"
 )
@@ -488,6 +489,27 @@ func TestSubstrateStatusNotConfigured(t *testing.T) {
 	var ws substrateWorkspaceResponse
 	if rec := call(t, s, s.handleSubstrateWorkspace, substrateCall{path: "/api/substrate/workspace"}, &ws); rec.Code != http.StatusOK || ws.Coverage.SnapshotCoverage != nil || ws.ActorStates != nil {
 		t.Errorf("workspace without the API answers 200 with no API sections: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestSubstrateStatusLeavesServiceUnknownOutsideCacheScope(t *testing.T) {
+	t.Cleanup(func() {
+		k8s.ResetResourceCache()
+		if err := k8s.InitTestResourceCache(testFakeClient); err != nil {
+			t.Fatalf("restore shared test cache: %v", err)
+		}
+	})
+	s := substrateTestServer(t, substrateapi.Kube{})
+	k8s.ResetResourceCache()
+	cacheClient := fake.NewClientset()
+	if err := k8s.InitScopedTestResourceCache(cacheClient, map[string]k8score.ResourceScope{
+		"services": {Enabled: true, Namespace: "elsewhere"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var resp substrateStatusResponse
+	if rec := call(t, s, s.handleSubstrateStatus, substrateCall{path: "/api/substrate/status"}, &resp); rec.Code != http.StatusOK || resp.APIService.Found != nil {
+		t.Errorf("status with an out-of-scope Service = %d %s", rec.Code, rec.Body)
 	}
 }
 
@@ -1698,13 +1720,17 @@ func TestSubstratePoolReportedReadinessOnWire(t *testing.T) {
 func TestSubstratePoolCountsWorkerPods(t *testing.T) {
 	s := substrateTestServer(t, substrateapi.Kube{})
 	prev := substrateNamespaceWorkerPods
+	now := time.Now().Truncate(time.Second)
+	unreadySince := now.Add(-time.Hour)
+	pendingSince := now.Add(-2 * time.Hour)
 	ready := func(name string, ready bool, deleting bool) *corev1.Pod {
 		p := workerPod("agents", name, "node-1")
 		status := corev1.ConditionFalse
 		if ready {
 			status = corev1.ConditionTrue
 		}
-		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: status}}
+		p.CreationTimestamp = metav1.NewTime(now.Add(-3 * time.Hour))
+		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: status, LastTransitionTime: metav1.NewTime(unreadySince)}}
 		if deleting {
 			now := metav1.Now()
 			p.DeletionTimestamp = &now
@@ -1714,19 +1740,27 @@ func TestSubstratePoolCountsWorkerPods(t *testing.T) {
 	substrateNamespaceWorkerPods = func(_ context.Context, ns string) ([]*corev1.Pod, bool) {
 		other := ready("other-0", true, false)
 		other.Labels[substrateWorkerPodLabel] = "other-pool"
-		return []*corev1.Pod{ready("w-0", true, false), ready("w-1", false, false), ready("w-2", true, true), other}, true
+		terminating := ready("w-2", false, true)
+		terminating.Status.Conditions[0].LastTransitionTime = metav1.NewTime(now.Add(-5 * time.Hour))
+		pending := workerPod("agents", "pending-0", "node-1")
+		pending.Labels[substrateWorkerPodLabel] = "pending-pool"
+		pending.CreationTimestamp = metav1.NewTime(pendingSince)
+		return []*corev1.Pod{ready("w-0", true, false), ready("w-1", false, false), terminating, other, pending}, true
 	}
 	t.Cleanup(func() { substrateNamespaceWorkerPods = prev })
-	pools := []model.Pool{{Namespace: "agents", Name: "agent-pool", ReportedReady: new(int64(3))}, {Namespace: "agents", Name: "empty-pool"}}
+	pools := []model.Pool{{Namespace: "agents", Name: "agent-pool", ReportedReady: new(int64(3))}, {Namespace: "agents", Name: "empty-pool"}, {Namespace: "agents", Name: "pending-pool"}}
 	s.withPoolPods(httptest.NewRequest(http.MethodGet, "/", nil), pools)
 	if ready, known := pools[0].ReadyWorkers(); !known || ready != 1 {
 		t.Errorf("agent-pool readiness = %d, known %t", ready, known)
 	}
-	if got := pools[0].Pods; got == nil || *got != (model.PoolPods{Created: 2, Ready: 1, Terminating: 1}) {
+	if got := pools[0].Pods; got == nil || *got != (model.PoolPods{Created: 2, Ready: 1, Terminating: 1, OldestNotReadySince: unreadySince}) {
 		t.Errorf("agent-pool pods = %+v", got)
 	}
 	if got := pools[1].Pods; got == nil || *got != (model.PoolPods{}) {
 		t.Errorf("a pool with no Pods counts 0 when Pods were read: %+v", got)
+	}
+	if got := pools[2].Pods; got == nil || *got != (model.PoolPods{Created: 1, OldestNotReadySince: pendingSince}) {
+		t.Errorf("a pending Pod without a Ready condition uses its creation time: %+v", got)
 	}
 	// The lister answers nil for a namespace with no worker Pods left.
 	substrateNamespaceWorkerPods = func(context.Context, string) ([]*corev1.Pod, bool) { return nil, true }
@@ -2203,7 +2237,12 @@ func TestSubstrateActorDetailRefreshesStaleWorker(t *testing.T) {
 	f := defaultFake()
 	f.pointWorkers = defaultFake().workers
 	f.pointWorkers[0].Status.State = ateapi.WorkerState_WORKER_STATE_UNAVAILABLE
-	f.pointWorkers[0].Status.RegisteredEpoch = 1
+	f.pointWorkers[0].Status.RegisteredEpoch = 2
+	for _, a := range f.actors {
+		if a.GetMetadata().GetName() == "lit-0201" {
+			a.GetStatus().GetWorkerAssignment().WorkerEpoch = 1
+		}
+	}
 	currentTestIntegrations().Substrate.Now = func() time.Time { return time.Now().Add(-2 * substrateapi.Freshness) }
 	connectFake(t, s, f, fullToken)
 	settledStatus(t, s)

@@ -95,6 +95,21 @@ func TestLogLineOutputMatchesKubectlAte(t *testing.T) {
 	}
 }
 
+func TestLabelEnvelopeExcludesEarlierIncarnationOfActor(t *testing.T) {
+	f, _ := NewLogFilter(target, LogSourceAll, "")
+	f.UID = "recreated"
+	if _, displayed, evidence := FilterLineWithEvidence(containerLine, f, time.Time{}); displayed || evidence {
+		t.Fatal("displayed a container record from the former actor")
+	}
+	lifecycle := `{"message":"Actor started","logging.googleapis.com/labels":{"ate.atespace":"research","ate.actor.name":"lit-0193","ate.actor.uid":"old"}}`
+	if _, displayed, evidence := FilterLineWithEvidence(lifecycle, f, time.Time{}); displayed || evidence {
+		t.Fatal("used a lifecycle record from the former actor")
+	}
+	if _, displayed, evidence := FilterLineWithEvidence(strings.Replace(lifecycle, `"old"`, `"recreated"`, 1), f, time.Time{}); !displayed || !evidence {
+		t.Fatalf("current actor's lifecycle record: displayed=%t, evidence=%t", displayed, evidence)
+	}
+}
+
 func TestKubeletTimestampFallback(t *testing.T) {
 	stamp, rest, ok := SplitKubeletTimestamp("2026-11-17T15:49:00.123456789Z " + `{"message":"x","labels":{"ate.atespace":"research","ate.actor.name":"lit-0193"}}`)
 	if !ok {
@@ -127,7 +142,7 @@ func TestWorkerLinesByActorUID(t *testing.T) {
 		}
 		f.UID = "uid-0193"
 		var out []LogLine
-		for _, l := range []string{containerLine, lifecycleLine, memoryKill, sandboxDied, otherUIDDied, beforeResolve, workerOwnLine} {
+		for _, l := range []string{strings.Replace(containerLine, "u1", "uid-0193", 1), lifecycleLine, memoryKill, sandboxDied, otherUIDDied, beforeResolve, workerOwnLine} {
 			if got, ok := FilterLine(l, f, time.Time{}); ok {
 				out = append(out, got)
 			}

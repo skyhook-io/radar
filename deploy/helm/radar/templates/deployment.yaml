@@ -1,3 +1,11 @@
+{{- $substrateAPI := dig "api" dict (.Values.substrate | default dict) | default dict }}
+{{- $substrateCA := dig "caConfigMap" dict $substrateAPI | default dict }}
+{{- $substrateEnabled := dig "enabled" true $substrateAPI }}
+{{- $substrateEndpoint := dig "endpoint" "api.ate-system.svc:443" $substrateAPI }}
+{{- $substrateServerName := dig "serverName" "api.ate-system.svc" $substrateAPI }}
+{{- $substrateAtespaces := dig "atespaces" (list) $substrateAPI }}
+{{- $substrateCAName := dig "name" "" $substrateCA }}
+{{- $substrateCAKey := dig "key" "ca.crt" $substrateCA }}
 {{- $mcpOAuth := dig "oauth" "enabled" false (.Values.mcp | default dict) }}
 {{- if $mcpOAuth }}
 {{- if not .Values.mcp.enabled }}
@@ -358,14 +366,14 @@ spec:
               protocol: TCP
           env:
             - name: RADAR_SUBSTRATE_API
-              value: {{ ternary "enabled" "disabled" .Values.substrate.api.enabled | quote }}
+              value: {{ ternary "enabled" "disabled" $substrateEnabled | quote }}
             - name: RADAR_SUBSTRATE_ENDPOINT
-              value: {{ .Values.substrate.api.endpoint | quote }}
+              value: {{ $substrateEndpoint | quote }}
             - name: RADAR_SUBSTRATE_SERVER_NAME
-              value: {{ .Values.substrate.api.serverName | quote }}
+              value: {{ $substrateServerName | quote }}
             - name: RADAR_SUBSTRATE_ATESPACES
-              value: {{ join "," .Values.substrate.api.atespaces | quote }}
-            {{- if and .Values.substrate.api.enabled .Values.substrate.api.caConfigMap.name }}
+              value: {{ join "," $substrateAtespaces | quote }}
+            {{- if and $substrateEnabled $substrateCAName }}
             - name: RADAR_SUBSTRATE_CA_FILE
               value: /etc/radar/substrate-ca/ca.crt
             {{- end }}
@@ -540,7 +548,7 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
-            {{- if and .Values.substrate.api.enabled .Values.substrate.api.caConfigMap.name }}
+            {{- if and $substrateEnabled $substrateCAName }}
             - name: substrate-ca
               mountPath: /etc/radar/substrate-ca
               readOnly: true
@@ -572,12 +580,13 @@ spec:
             {{- toYaml . | nindent 12 }}
             {{- end }}
       volumes:
-        {{- if and .Values.substrate.api.enabled .Values.substrate.api.caConfigMap.name }}
+        {{- if and $substrateEnabled $substrateCAName }}
         - name: substrate-ca
           configMap:
-            name: {{ .Values.substrate.api.caConfigMap.name | quote }}
+            name: {{ $substrateCAName | quote }}
+            optional: true
             items:
-              - key: {{ .Values.substrate.api.caConfigMap.key | quote }}
+              - key: {{ $substrateCAKey | quote }}
                 path: ca.crt
         {{- end }}
         {{- if not .Values.cloud.enabled }}

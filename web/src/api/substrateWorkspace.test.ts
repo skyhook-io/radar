@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { useQuery } from '@tanstack/react-query'
-import { useSubstrateActor, useSubstrateActorLogs, useSubstrateActors, useSubstrateStatus } from './substrateWorkspace'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { useSubstrateActor, useSubstrateActorLogs, useSubstrateActors, useSubstrateStatus, useUpdateSubstrateConnection } from './substrateWorkspace'
 
 vi.mock('@tanstack/react-query', () => ({ useQuery: vi.fn(() => ({})), useMutation: vi.fn(), useQueryClient: vi.fn() }))
 const feature = vi.hoisted(() => ({ support: 'unsupported', gatedKey: ['radar-feature-unsupported'] }))
@@ -64,4 +64,9 @@ it('reads a new log window after a crash and leaves last-node polling off', () =
   expect(running.refetchInterval).toBe(15_000)
   expect(crashed.queryKey).not.toEqual(running.queryKey)
   expect(crashed.refetchInterval).toBe(false)
+})
+
+it('leaves save and disconnect feedback to the connection form', () => {
+  useUpdateSubstrateConnection()
+  expect(vi.mocked(useMutation).mock.calls.at(-1)?.[0].meta).toBeUndefined()
 })

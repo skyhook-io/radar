@@ -412,13 +412,29 @@ func TestNewPoolShortIsNotCritical(t *testing.T) {
 		want string
 	}{
 		{"pending pool", Pool{Namespace: "agents", Name: "p", Desired: &desired, ReportedReady: i64(0), Health: "degraded", HealthReason: "Pending"}, SeverityWarning},
-		{"scaling pool", Pool{Namespace: "agents", Name: "p", Desired: &desired, ReportedReady: i64(0), HealthReason: "Scaling", CreateTime: ago(time.Hour)}, SeverityWarning},
+		{"scaling pool with unread Pods", Pool{Namespace: "agents", Name: "p", Desired: &desired, ReportedReady: i64(0), HealthReason: "Scaling", CreateTime: ago(time.Hour)}, SeverityWarning},
+		{"old pool scaling with a recent unready Pod", Pool{Namespace: "agents", Name: "p", Desired: &desired, HealthReason: "Scaling", CreateTime: ago(time.Hour),
+			Pods: &PoolPods{Created: 1, OldestNotReadySince: ago(time.Minute)}}, SeverityWarning},
+		{"scaling pool with a stuck unready Pod", Pool{Namespace: "agents", Name: "p", Desired: &desired, HealthReason: "Scaling", CreateTime: ago(2 * time.Hour),
+			Pods: &PoolPods{Created: 1, OldestNotReadySince: ago(time.Hour)}}, SeverityCritical},
+		{"old pool scaling up before its new Pods exist", Pool{Namespace: "agents", Name: "p", Desired: &desired, HealthReason: "Scaling", CreateTime: ago(2 * time.Hour),
+			Pods: &PoolPods{}}, SeverityWarning},
 		{"young pool", Pool{Namespace: "agents", Name: "p", Desired: &desired, ReportedReady: i64(0), HealthReason: "Provisioning stalled", CreateTime: ago(time.Minute)}, SeverityWarning},
 		{"settled pool with none", Pool{Namespace: "agents", Name: "p", Desired: &desired, ReportedReady: i64(0), HealthReason: "Provisioning stalled", CreateTime: ago(time.Hour)}, SeverityCritical},
 	} {
 		r := find(t, NeedsAttention(Inputs{Pools: []Pool{tc.pool}, PoolsUsable: true, PoolsComplete: true, Now: now}), "poolShort:agents/p")
 		if r.Severity != tc.want || r.Count != 1 {
 			t.Errorf("%s: severity %s count %d, want %s with the shortfall kept", tc.name, r.Severity, r.Count, tc.want)
+		}
+		if pods := tc.pool.Pods; pods != nil && !pods.OldestNotReadySince.IsZero() {
+			want := "1h"
+			if tc.want == SeverityWarning {
+				want = "1m"
+			}
+			if !strings.Contains(r.Reading, "not Ready for "+want) ||
+				strings.Contains(r.Reading, "may be temporary") != (tc.want == SeverityWarning) {
+				t.Errorf("%s: %s", tc.name, r.Reading)
+			}
 		}
 	}
 }
@@ -544,7 +560,7 @@ func TestPoolFindingUsesControllerDiagnosis(t *testing.T) {
 
 func TestWorkerAttentionUsesStrongestFindingOnce(t *testing.T) {
 	w := Worker{Name: "w", Namespace: "ns", Pool: "p", Pod: "pod", State: WorkerDraining, UpdateTime: now.Add(-time.Minute)}
-	assigned := []Actor{{Name: "a", State: StateRunning, Assignment: &Assignment{Worker: w.Name}}}
+	assigned := []Actor{{Name: "a", State: StateRunning, Assignment: &Assignment{Worker: w.Name, Epoch: 1}}}
 	in := Inputs{Now: now, ActorsRead: true, WorkersRead: true, Actors: assigned, Workers: []Worker{w}}
 	if row := WorkerAttention(in, w, assigned); row == nil || row.Severity != SeverityInfo {
 		t.Fatalf("in-budget drain = %+v", row)

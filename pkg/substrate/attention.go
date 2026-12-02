@@ -1074,17 +1074,21 @@ var workerUnavailableStep = map[string]workerStep{
 	PodUnread:   {"Check whether the worker Pod is Ready; if it is, read Substrate's controller log.", getPodFmt},
 }
 
-// PoolSettleAfter is how long a new pool has to bring up its workers before a
-// shortfall is critical.
+// PoolSettleAfter allows time for new pools and scaling workers to become ready.
 const PoolSettleAfter = 5 * time.Minute
 
 // convergingReasons are pkg/health's WorkerPool readings of a controller still
 // working toward the spec, not stuck.
-var convergingReasons = map[string]string{"Pending": "pending", "Resolving": "resolving its sandbox classes", "Scaling": "scaling", "Scaling down": "scaling down"}
+var convergingReasons = map[string]string{"Pending": "pending", "Resolving": "resolving its sandbox classes", "Scaling down": "scaling down"}
 
 // poolConverging reports a pool whose shortfall is expected for now: its
 // health says it is converging, or it is younger than PoolSettleAfter.
 func poolConverging(p Pool, now time.Time) (bool, string) {
+	if p.HealthReason == "Scaling" {
+		// No unready Pod yet: the controller is still creating the new ones.
+		return p.Pods == nil || p.Pods.OldestNotReadySince.IsZero() ||
+			HeldFor(p.Pods.OldestNotReadySince, now) < PoolSettleAfter, "scaling"
+	}
 	if why, ok := convergingReasons[p.HealthReason]; ok {
 		return true, why
 	}
@@ -1130,6 +1134,9 @@ func PoolAttention(in Inputs, r PoolRow) *Attention {
 		severity := SeverityWarning
 		reading := fmt.Sprintf("%d of %d desired workers are %s.", taking, desired, source)
 		if pods := r.Kubernetes.Pods; pods != nil {
+			if !pods.OldestNotReadySince.IsZero() {
+				reading += " A worker Pod has been not Ready for " + timeutil.FormatAgeShort(HeldFor(pods.OldestNotReadySince, in.Now)) + "."
+			}
 			if int64(pods.Created) < desired {
 				reading += fmt.Sprintf(" Kubernetes has created %d of %d worker Pods.", pods.Created, desired)
 			}
@@ -1534,7 +1541,16 @@ func Checks(in Inputs) []Check {
 		}
 		poolSvc.why = "Prometheus pool verdicts are incomplete"
 	}
-	nodes := req{ok: serviceRead(in) && len(in.Service.Nodes) > 0, why: "no node holding actor state was known"}
+	nodes := req{ok: svc.ok && len(in.Service.Nodes) > 0, why: "no node holding actor state was known"}
+	if nodes.ok {
+		for _, node := range in.Service.Nodes {
+			if node.Verdict == "" || node.Verdict == ServiceUnknown {
+				nodes.ok = false
+				nodes.why = "Prometheus node upload verdicts are incomplete"
+				break
+			}
+		}
+	}
 	return []Check{
 		need(RuleCrashedActors, "Crashed actors", actors),
 		need(RuleStuckTransition, "Actors stuck resuming, suspending, reverting or deleting", actors),
@@ -1610,7 +1626,7 @@ func covers(r Attention, a Actor, now time.Time) bool {
 	case RuleWorkerUnavailable, RuleWorkerDraining:
 		return worker != "" && worker == r.key && a.State != StateSuspended
 	case RuleWorkerRestarting:
-		return worker != "" && worker == r.key && epoch < r.epoch && a.State != StateResuming && a.State != StateSuspended
+		return worker != "" && worker == r.key && epoch > 0 && epoch < r.epoch && a.State != StateResuming && a.State != StateSuspended
 	}
 	return false
 }

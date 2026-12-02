@@ -169,7 +169,7 @@ func WorkerImpactKind(a Actor, w Worker) string {
 	}
 	// A resuming actor is restored again by its resume when the process it
 	// was placed under is gone, so only a started actor has lost its sandbox.
-	if a.State != StateResuming && w.RegisteredEpoch > a.Assignment.Epoch {
+	if a.State != StateResuming && a.Assignment.Epoch > 0 && w.RegisteredEpoch > a.Assignment.Epoch {
 		return ImpactRestarted
 	}
 	switch w.State {
@@ -199,7 +199,7 @@ func WorkerImpactOf(a Actor, w Worker, pods WorkerPods) *WorkerImpact {
 		step, command := "Wait for the actor's current phase to finish before acting on it.", ""
 		switch a.State {
 		case StateRunning, StateSuspending:
-			step, command = "Suspend it before its worker Pod is gone to keep its state.", forActor(suspendCommand, a)
+			step, command = "Suspend it and wait for the snapshot to reach object storage before its worker Pod is gone.", forActor(suspendCommand+" --mode sync", a)
 			switch {
 			case isKagentSandbox(a):
 				step, command = "This actor looks like a kagent sandbox. Suspend it through kagent's SandboxService before its worker Pod is gone.", ""

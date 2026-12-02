@@ -214,6 +214,16 @@ func (s *Server) withPoolPods(r *http.Request, pools []model.Pool) {
 							c.Ready++
 						default:
 							c.Created++
+							since := pod.CreationTimestamp.Time
+							for _, condition := range pod.Status.Conditions {
+								if condition.Type == corev1.PodReady && !condition.LastTransitionTime.IsZero() {
+									since = condition.LastTransitionTime.Time
+									break
+								}
+							}
+							if !since.IsZero() && (c.OldestNotReadySince.IsZero() || since.Before(c.OldestNotReadySince)) {
+								c.OldestNotReadySince = since
+							}
 						}
 					}
 				}
@@ -333,7 +343,8 @@ func (s *Server) handleSubstrateStatus(w http.ResponseWriter, r *http.Request) {
 	if d := k8s.BoundOrCurrent(r.Context()).Discovery(); d != nil {
 		_, resp.Installed = d.GetResourceWithGroup("WorkerPool", "ate.dev")
 	}
-	if cache := k8s.BoundOrCurrent(r.Context()).ResourceCache(); cache != nil && cache.Services() != nil && s.canRead(r, "", "services", substrateapi.SystemNamespace, "get") {
+	if cache := k8s.BoundOrCurrent(r.Context()).ResourceCache(); cache != nil && cache.Services() != nil && cache.IsKindReady("services") &&
+		cache.KindCoversNamespace("services", substrateapi.SystemNamespace) && s.canRead(r, "", "services", substrateapi.SystemNamespace, "get") {
 		_, err := cache.Services().Services(substrateapi.SystemNamespace).Get(substrateapi.APIService)
 		found := err == nil
 		resp.APIService.Found = &found
@@ -649,11 +660,14 @@ func (s *Server) podListableWorkers(r *http.Request, workers []model.Worker) []m
 // read only after the caller proves their Substrate access. Tests replace it.
 var substrateWorkerPods = func(ctx context.Context, workers []model.Worker) model.WorkerPods {
 	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
-	if cache == nil || cache.Pods() == nil {
+	if cache == nil || cache.Pods() == nil || !cache.IsKindReady("pods") {
 		return nil
 	}
 	out := make(model.WorkerPods, len(workers))
 	for _, w := range workers {
+		if !cache.KindCoversNamespace("pods", w.Namespace) {
+			continue
+		}
 		if pod := cachedPod(ctx, w.Namespace, w.Pod); pod != nil && (w.PodUID == "" || string(pod.UID) == w.PodUID) {
 			out[w.Namespace+"/"+w.Pod] = workerPodOf(pod)
 		}
@@ -717,7 +731,7 @@ func (s *Server) substrateService(r *http.Request, rows []model.PoolRow, in mode
 // list Nodes or the cache does not hold them, so the rule says unknown.
 func (s *Server) substrateNodeReady(r *http.Request) map[string]bool {
 	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
-	if cache == nil || cache.Nodes() == nil || !s.canRead(r, "", "nodes", "", "list") {
+	if cache == nil || cache.Nodes() == nil || !cache.IsKindReady("nodes") || !s.canRead(r, "", "nodes", "", "list") {
 		return nil
 	}
 	nodes, err := cache.Nodes().List(labels.Everything())
@@ -1628,7 +1642,7 @@ const substrateLastNodeMaxPods = 6
 // replace it.
 var substrateWorkerPodsOn = func(ctx context.Context, node string) (out []*corev1.Pod, complete bool) {
 	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
-	if cache == nil || cache.Pods() == nil {
+	if cache == nil || cache.Pods() == nil || !cache.IsKindReady("pods") {
 		return nil, false
 	}
 	selector, err := labels.Parse(substrateWorkerPodLabel)
@@ -1644,7 +1658,7 @@ var substrateWorkerPodsOn = func(ctx context.Context, node string) (out []*corev
 			out = append(out, p)
 		}
 	}
-	return out, cache.IsKindReady("pods") && cache.IsKindClusterWide("pods")
+	return out, cache.IsKindClusterWide("pods")
 }
 
 // substrateWorkerPodLabel is the label Substrate's controller puts on every
