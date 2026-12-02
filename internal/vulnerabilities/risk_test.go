@@ -214,6 +214,90 @@ func TestCapsKeepTheRiskyWorkload(t *testing.T) {
 	}
 }
 
+// With no filter a capped list still names the workloads behind the row's
+// marks: serious factors lead, ahead of the common ones, so the privileged
+// workload is named and the answer carries its settings.
+func TestCapsNameTheMarkedWorkload(t *testing.T) {
+	items, targets := sharedImage(MaxWorkloadsPerRow+20, []vuln{{"CVE-1", "HIGH", "openssl", "1", "2"}})
+	for i := range targets {
+		targets[i] = risky(targets[i], mayRootRisk)
+	}
+	last := len(targets) - 1
+	targets[last] = risky(targets[last], privilegedRisk, mayRootRisk)
+	privileged := targets[last].workload.Name
+	for _, view := range []View{ViewImage, ViewFix, ViewCVE} {
+		resp := mustBuild(t, items, targets, view, Filter{})
+		var listed []WorkloadRef
+		switch view {
+		case ViewImage:
+			listed = resp.Images[0].Workloads
+		case ViewFix:
+			listed = resp.Fixes[0].Affected[0].Workloads
+		case ViewCVE:
+			listed = resp.CVEs[0].Affected[0].Workloads
+		}
+		if len(listed) == 0 || listed[0].Name != privileged {
+			t.Fatalf("%s: listed %+v, want %s first", view, listed, privileged)
+		}
+		i := slices.IndexFunc(resp.PodRisk.Workloads, func(w RiskyWorkload) bool { return w.Name == privileged })
+		if i < 0 || len(resp.PodRisk.Workloads[i].Settings) != 1 || resp.PodRisk.Workloads[i].Settings[0].Factor != RiskPrivileged {
+			t.Fatalf("%s: named %+v", view, resp.PodRisk.Workloads)
+		}
+	}
+}
+
+// Where the exposed workloads alone fill the cap, the first workload with a
+// marked factor still takes a place, and so does the first exposed one when
+// marked workloads fill it.
+func TestCapsNameEveryMark(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mark func(i int, t target) target
+	}{
+		{"exposed fill the cap", func(i int, t target) target {
+			if i < MaxWorkloadsPerRow+5 {
+				return exposedTarget(t, lbRoute)
+			}
+			return t
+		}},
+		{"runs as root fills the cap", func(i int, t target) target {
+			if i < MaxWorkloadsPerRow+5 {
+				return risky(t, rootRisk)
+			}
+			return t
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items, targets := sharedImage(MaxWorkloadsPerRow+20, []vuln{{"CVE-1", "HIGH", "openssl", "1", "2"}})
+			for i := range targets {
+				targets[i] = tc.mark(i, targets[i])
+			}
+			// Host access and an exposure on workloads past the others.
+			hostIdx, exposedIdx := len(targets)-1, len(targets)-2
+			targets[hostIdx] = risky(targets[hostIdx], hostNetRisk)
+			targets[exposedIdx] = exposedTarget(targets[exposedIdx], lbRoute)
+			resp := mustBuild(t, items, targets, ViewImage, Filter{})
+			listed := resp.Images[0].Workloads
+			if len(listed) != MaxWorkloadsPerRow {
+				t.Fatalf("listed %d", len(listed))
+			}
+			names := map[string]bool{}
+			for _, w := range listed {
+				names[w.Name] = true
+			}
+			if !names[targets[hostIdx].workload.Name] {
+				t.Errorf("host access not named: %v", names)
+			}
+			if !slices.ContainsFunc(resp.Images[0].Exposed, func(e ExposedWorkload) bool { return names[e.Name] }) {
+				t.Errorf("no exposed workload named: %v", names)
+			}
+			if tc.name == "runs as root fills the cap" && !names["w0"] {
+				t.Errorf("runs as root not named: %v", names)
+			}
+		})
+	}
+}
+
 // The answer names only the risky workloads its rows name: trimmed rows
 // (MCP) leave the others out.
 func TestKeepNamedRisksFollowsTrimmedRows(t *testing.T) {

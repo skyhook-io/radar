@@ -743,14 +743,24 @@ func (m matcher) workloadKept(workloads []WorkloadRef) bool {
 	if m.f.Workload == nil && !m.f.ExposedOnly && m.riskMask == 0 {
 		return true
 	}
-	return slices.ContainsFunc(workloads, func(w WorkloadRef) bool {
-		return (m.f.Workload == nil || m.wanted(w)) && (!m.f.ExposedOnly || m.isExposed(w)) && (m.riskMask == 0 || m.isRisky(w))
-	})
+	return slices.ContainsFunc(workloads, m.passes)
+}
+
+func (m matcher) passes(w WorkloadRef) bool {
+	return (m.f.Workload == nil || m.wanted(w)) && (!m.f.ExposedOnly || m.isExposed(w)) && (m.riskMask == 0 || m.isRisky(w))
 }
 
 // isRisky is whether a workload has a factor the risk filter names.
 func (m matcher) isRisky(w WorkloadRef) bool {
 	return m.risk != nil && m.risk(w)&m.riskMask != 0
+}
+
+// riskOf is a workload's risk factors, none without a lookup.
+func (m matcher) riskOf(w WorkloadRef) riskBits {
+	if m.risk == nil {
+		return 0
+	}
+	return m.risk(w)
 }
 
 // imageKept is whether an image passes the image filters: the OS end of
@@ -764,16 +774,67 @@ func (m matcher) wanted(w WorkloadRef) bool {
 	return want != nil && strings.EqualFold(w.Kind, want.Kind) && w.Namespace == want.Namespace && w.Name == want.Name && (want.Group == "" || w.Group == want.Group)
 }
 
-// listed is the first n of a row's workloads. Narrowed to one workload, its
-// own containers come first, then the exposed ones, then under the risk
-// filter the ones it keeps the row for, so no cap, here or a client's, drops
-// the one asked about or the reason the row sorts first or is kept.
+// listed is the first n of a row's workloads, so no cap, here or a
+// client's, drops the one asked about or the reason the row is kept, sorts
+// first or carries a mark. Narrowed to one workload, its own containers come
+// first, then those every workload filter keeps, the exposed ones, those with
+// a factor the screen marks (SeriousRisks and what the risk filter selects),
+// and those with another factor. Where the cap would still leave a mark or
+// the exposure with no workload named, the first workload carrying it takes
+// a place from the end.
 func (m matcher) listed(workloads []WorkloadRef, n int) []WorkloadRef {
+	marked := shown | m.riskMask
 	workloads = slices.Clone(workloads)
 	slices.SortStableFunc(workloads, func(a, b WorkloadRef) int {
-		return cmp.Or(compareBool(!m.wanted(a), !m.wanted(b)), compareBool(!m.isExposed(a), !m.isExposed(b)), compareBool(!m.isRisky(a), !m.isRisky(b)))
+		return cmp.Or(
+			compareBool(!m.wanted(a), !m.wanted(b)),
+			compareBool(!m.passes(a), !m.passes(b)),
+			compareBool(!m.isExposed(a), !m.isExposed(b)),
+			compareBool(m.riskOf(a)&marked == 0, m.riskOf(b)&marked == 0),
+			compareBool(m.riskOf(a) == 0, m.riskOf(b) == 0),
+		)
 	})
-	return workloads[:min(len(workloads), n)]
+	if len(workloads) <= n {
+		return workloads
+	}
+	picked := make([]bool, len(workloads))
+	left := n
+	pick := func(carries func(WorkloadRef) bool) {
+		for i, w := range workloads {
+			if picked[i] && carries(w) {
+				return
+			}
+		}
+		if i := slices.IndexFunc(workloads, carries); i >= 0 && left > 0 {
+			picked[i] = true
+			left--
+		}
+	}
+	for i, w := range workloads {
+		if left > 0 && m.wanted(w) {
+			picked[i] = true
+			left--
+		}
+	}
+	pick(m.isExposed)
+	for _, r := range riskOrder {
+		if marked&r.bit != 0 {
+			pick(func(w WorkloadRef) bool { return m.riskOf(w).normalized()&r.bit != 0 })
+		}
+	}
+	for i := range workloads {
+		if left > 0 && !picked[i] {
+			picked[i] = true
+			left--
+		}
+	}
+	out := make([]WorkloadRef, 0, n)
+	for i, w := range workloads {
+		if picked[i] {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 // exposureOf gathers each workload's routes from outside the cluster across
