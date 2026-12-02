@@ -52,10 +52,26 @@ func (s *Server) handleAgentSandboxWorkspace(w http.ResponseWriter, r *http.Requ
 	if !s.requireConnected(w) {
 		return
 	}
+	conn := k8s.BoundOrCurrent(r.Context())
+	var cache *k8s.ResourceCache
+	var discovery *k8s.ResourceDiscovery
+	var dynamicCache *k8s.DynamicResourceCache
+	var clusterContext, target string
+	var forceScope bool
+	captured := k8s.CaptureClusterReads(func() {
+		cache, discovery, dynamicCache = conn.ResourceCache(), conn.Discovery(), conn.DynamicResourceCache()
+		clusterContext = k8s.TimelineClusterContext(conn.ContextName())
+		forceScope, target = k8s.ForceNamespaceScope, conn.NamespaceScopeTarget()
+	})
+	if !captured || cache == nil {
+		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
+		return
+	}
+
 	namespaces := parseNamespaces(r.URL.Query())
 	forced := ""
-	if k8s.ForceNamespaceScope {
-		forced = k8s.GetNamespaceScopeTarget()
+	if forceScope {
+		forced = target
 		switch {
 		case forced == "":
 			namespaces = []string{}
@@ -66,18 +82,12 @@ func (s *Server) handleAgentSandboxWorkspace(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
-	cache := k8s.GetResourceCache()
-	if cache == nil {
-		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
-		return
-	}
-
 	resp := AgentSandboxWorkspaceResponse{
-		Context:    k8s.ActiveClusterContext(),
+		Context:    clusterContext,
 		Namespaces: append([]string{}, namespaces...), ForcedNamespace: forced,
 		Coverage: map[string]integration.KindCoverage{},
 	}
-	if discovery := k8s.GetResourceDiscovery(); discovery != nil {
+	if discovery != nil {
 		for _, k := range agentSandboxKinds {
 			if _, ok := discovery.GetGVRWithGroup(k.Kind, k.Group); ok {
 				resp.Installed = true
@@ -87,6 +97,7 @@ func (s *Server) handleAgentSandboxWorkspace(w http.ResponseWriter, r *http.Requ
 
 	reads := map[string]agentsandbox.Objects{}
 	budget := newSyncBudget(r.Context())
+	budget.bound, budget.discovery, budget.dynamicCache = true, discovery, dynamicCache
 	// Summarize keeps nothing of the objects past the request and never
 	// mutates them, so the reads need no copies.
 	budget.readOnly = true
@@ -111,7 +122,7 @@ func (s *Server) handleAgentSandboxWorkspace(w http.ResponseWriter, r *http.Requ
 	}
 	controller := agentsandbox.Controller{State: agentsandbox.ControllerNotInstalled, Namespace: agentsandbox.ControllerNamespace, Name: agentsandbox.ControllerName}
 	if resp.Installed {
-		controller = s.agentSandboxController(r, cache)
+		controller = s.agentSandboxController(r, conn, cache)
 	}
 	resp.Summary = agentsandbox.Summarize(agentsandbox.Input{
 		Now:        time.Now().UTC(),
@@ -126,9 +137,9 @@ func (s *Server) handleAgentSandboxWorkspace(w http.ResponseWriter, r *http.Requ
 
 // agentSandboxController reads the controller Deployment as the caller.
 // Anything short of reading it where it should be is unread, never stopped.
-func (s *Server) agentSandboxController(r *http.Request, cache *k8s.ResourceCache) agentsandbox.Controller {
+func (s *Server) agentSandboxController(r *http.Request, conn *k8s.Connection, cache *k8s.ResourceCache) agentsandbox.Controller {
 	ns, name := agentsandbox.ControllerNamespace, agentsandbox.ControllerName
-	if outsideNamespacePin(ns) != nil {
+	if outsideNamespacePin(conn, ns) != nil {
 		return agentsandbox.ControllerNotRead(readreason.OutsideNamespacePin)
 	}
 	if !s.canRead(r, "apps", "deployments", ns, "get") {

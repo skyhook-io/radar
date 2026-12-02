@@ -203,7 +203,7 @@ func TestAgentSandboxWorkspace_DeniedKind(t *testing.T) {
 		allow(perms, k.Group, k.Resource, "agents", ok)
 	}
 	perms.SetCanI("get", "apps", "deployments", agentsandbox.ControllerNamespace, false)
-	env.srv.permCache.Set("claims-only", nil, perms)
+	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), env.srv.permCache).Set("claims-only", nil, perms)
 
 	got := getAgentSandboxWorkspace(t, env.authGet(t, "/api/agentsandbox/workspace?namespaces=agents", "claims-only", ""))
 	if got.Coverage["sandboxes"].State != integration.KindCoverageDenied || got.Coverage["claims"].State != integration.KindCoverageFull {
@@ -242,7 +242,7 @@ func TestAgentSandboxWorkspace_PartialClaimsLeaveServedUnknown(t *testing.T) {
 		allow(perms, k.Group, k.Resource, "team-a", true)
 		allow(perms, k.Group, k.Resource, "team-b", k.Resource != "sandboxclaims")
 	}
-	env.srv.permCache.Set("split", nil, perms)
+	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), env.srv.permCache).Set("split", nil, perms)
 
 	got := getAgentSandboxWorkspace(t, env.authGet(t, "/api/agentsandbox/workspace?namespaces=team-a,team-b", "split", ""))
 	cov := got.Coverage["claims"]
