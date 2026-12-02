@@ -65,6 +65,12 @@ describe('isLoopbackHostname', () => {
 })
 
 describe('cloudViewUrl', () => {
+  it('drops the local context pin', () => {
+    expect(cloudViewUrl('https://app.radarhq.io/c/abc', '/cnpg/clusters/db/pg?ctx=kind-dev&tab=backups')).toBe(
+      'https://app.radarhq.io/c/abc/cnpg/clusters/db/pg?tab=backups',
+    )
+  })
+
   it('opens the same path and query under the cluster page', () => {
     expect(cloudViewUrl('https://app.radarhq.io/c/abc', '/resources/pods?resource=shop%2Fa&namespaces=shop')).toBe(
       'https://app.radarhq.io/c/abc/resources/pods?resource=shop%2Fa&namespaces=shop',

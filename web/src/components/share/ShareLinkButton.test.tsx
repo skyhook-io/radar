@@ -11,6 +11,8 @@ const state = vi.hoisted(() => ({
   embedded: false,
   connected: [] as { clusterUrl?: string }[],
   pending: false,
+  fetching: false,
+  desktop: false,
   discoverEnabled: [] as boolean[],
   copyOk: true,
 }))
@@ -24,7 +26,7 @@ vi.mock('../../api/client', () => ({
   useCloudInstallDiscover: (enabled: boolean) => {
     state.discoverEnabled.push(enabled)
     const pending = enabled && state.pending
-    return { data: enabled && !pending ? { connected: state.connected, partialScan: false } : undefined, isError: false, isPending: pending }
+    return { data: enabled && !pending ? { connected: state.connected, partialScan: false } : undefined, isError: false, isPending: pending, isFetching: enabled && (pending || state.fetching) }
   },
 }))
 vi.mock('../../api/usage-data', () => ({ recordUsageEvent }))
@@ -33,6 +35,9 @@ vi.mock('../../context/NavCustomization', () => ({ useNavCustomization: () => ({
 vi.mock('../ui/Tooltip', () => ({ Tooltip: ({ children }: { children: ReactNode }) => children }))
 vi.mock('@skyhook-io/k8s-ui/utils/clipboard', () => ({ copyText }))
 vi.mock('./openShareInCloud', () => ({ openShareInCloud }))
+const openExternal = vi.hoisted(() => vi.fn())
+vi.mock('../../utils/navigation', () => ({ openExternal }))
+vi.mock('../../utils/desktop-download', () => ({ isDesktopApp: async () => state.desktop }))
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -48,6 +53,9 @@ beforeEach(() => {
   state.embedded = false
   state.connected = []
   state.pending = false
+  state.fetching = false
+  state.desktop = false
+  openExternal.mockClear()
   state.discoverEnabled = []
   state.copyOk = true
   copyText.mockClear()
@@ -157,6 +165,25 @@ describe('ShareLinkButton', () => {
     expect(menu()?.textContent).not.toContain('Open in Radar Cloud')
     await click(item('Checking whether this cluster is connected'))
     expect(openShareInCloud).not.toHaveBeenCalled()
+  })
+
+  it('holds the item still while a cached answer is checked again', async () => {
+    state.connected = [{ clusterUrl: 'https://cloud.example/c/abc' }]
+    state.fetching = true
+    render()
+    await click(trigger())
+    expect(menu()?.textContent).toContain('Checking whether this cluster is connected')
+    expect(menu()?.querySelector('a[href^="https://cloud.example"]')).toBeNull()
+  })
+
+  it('opens Radar Cloud in the system browser from the desktop app', async () => {
+    state.desktop = true
+    state.connected = [{ clusterUrl: 'https://cloud.example/c/abc' }]
+    render()
+    await click(trigger())
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+    await click(item('Open in Radar Cloud'))
+    expect(openExternal).toHaveBeenCalledWith('https://cloud.example/c/abc/resources/pods?namespaces=shop&resource=shop%2Fcheckout-0')
   })
 
   it('does not ask a connected cluster without a page link to connect', async () => {

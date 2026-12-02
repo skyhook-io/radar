@@ -89,7 +89,11 @@ export function cloudViewUrl(clusterUrl: string, path: string): string | null {
   const url = new URL(base.origin)
   url.pathname = `${cluster}${target.pathname === '/' ? '' : target.pathname}`
   const params = new URLSearchParams(base.search)
-  target.searchParams.forEach((value, key) => params.set(key, value))
+  // ctx pins a view to the local kubeconfig context; the cluster in Radar
+  // Cloud reports its own context, and a page would refuse the local one.
+  target.searchParams.forEach((value, key) => {
+    if (key !== 'ctx') params.set(key, value)
+  })
   url.search = params.toString()
   return url.toString()
 }

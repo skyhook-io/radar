@@ -12,6 +12,8 @@ import { Tooltip } from '../ui/Tooltip'
 import { TRANSITION_MENU, overlayExitMs, overlayTransitionStyle } from '../../utils/animation'
 import { useCloudHintsEnabled } from '../cloudHints/cloudHints'
 import { openShareInCloud } from './openShareInCloud'
+import { isDesktopApp } from '../../utils/desktop-download'
+import { openExternal } from '../../utils/navigation'
 import { cloudViewUrl, hideCloudShare, isCloudShareHidden, isLoopbackHostname, subscribeCloudShareHidden, type ShareSubject } from './shareLink'
 
 const COPIED_MS = 1500
@@ -251,10 +253,21 @@ function CloudShareItem({ path, onOpenCloud, onConnect, onHide }: { path: string
   const discovered = useCloudInstallDiscover(lookup, clusterInfo.data?.context)
   const connected = discovered.isError ? undefined : discovered.data?.connected[0]
   const cloudHref = connected?.clusterUrl ? cloudViewUrl(connected.clusterUrl, path) : null
+  // The menu stops clicks from reaching the issue row, which also keeps them
+  // from the desktop app's window handler that sends links to the system
+  // browser, so this link does that itself there.
+  const [desktop, setDesktop] = useState(false)
+  useEffect(() => {
+    let live = true
+    void isDesktopApp().then((d) => live && setDesktop(d))
+    return () => {
+      live = false
+    }
+  }, [])
 
   return (
     <div className="relative">
-      {lookup && discovered.isPending ? (
+      {lookup && (discovered.isPending || discovered.isFetching) ? (
         // Held still until the lookup answers, so the item a click lands on
         // is the one that was read.
         <div role="menuitem" aria-disabled="true" className={clsx(ITEM_CLASS, 'pr-9 cursor-default hover:bg-transparent')}>
@@ -262,7 +275,20 @@ function CloudShareItem({ path, onOpenCloud, onConnect, onHide }: { path: string
           <span className="block text-xs text-theme-text-tertiary">Checking whether this cluster is connected…</span>
         </div>
       ) : cloudHref ? (
-        <a role="menuitem" href={cloudHref} target="_blank" rel="noopener noreferrer" onClick={onOpenCloud} className={clsx(ITEM_CLASS, 'pr-9')}>
+        <a
+          role="menuitem"
+          href={cloudHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => {
+            if (desktop) {
+              e.preventDefault()
+              openExternal(cloudHref)
+            }
+            onOpenCloud()
+          }}
+          className={clsx(ITEM_CLASS, 'pr-9')}
+        >
           <span className="flex items-center gap-1.5 text-sm font-medium text-theme-text-primary">
             Open in Radar Cloud <ExternalLink className="h-3 w-3 text-theme-text-tertiary" aria-hidden />
           </span>
