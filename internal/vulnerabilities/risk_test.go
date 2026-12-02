@@ -3,6 +3,7 @@ package vulnerabilities
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"regexp"
@@ -463,5 +464,67 @@ func TestOptionalRiskFactors(t *testing.T) {
 	}
 	if _, err := ParseRiskFactors("root"); err == nil {
 		t.Fatal("an unknown factor is refused")
+	}
+}
+
+// A CVE or fix spread over more images than its row lists still names an
+// image, and in it the workload, behind each of the row's marks: images with
+// a marked factor rank after the exposed ones, and when exposed images alone
+// fill the cap, the first image carrying a mark takes a place.
+func TestImageCapsNameTheMarkedImage(t *testing.T) {
+	for _, exposedFill := range []bool{false, true} {
+		t.Run(fmt.Sprintf("exposed fill the cap=%v", exposedFill), func(t *testing.T) {
+			var items []*unstructured.Unstructured
+			var targets []target
+			last := MaxAffectedPerCVE + 4
+			privileged := ""
+			for i := range last + 1 {
+				digest := fmt.Sprintf("sha256:%03d", i)
+				owner := fmt.Sprintf("rs-%03d", i)
+				items = append(items, vulnReport(reportSpec{name: "r-" + owner, ns: "shop", ownerKind: "ReplicaSet", ownerName: owner, container: "app", uid: uidOf(owner),
+					repo: "acme/img", tag: fmt.Sprint(i), digest: digest, scanned: "2026-11-01T00:00:00Z", vulns: []vuln{{"CVE-1", "HIGH", "openssl", "1", "2"}}}))
+				n := 3
+				if i == last {
+					n = 1
+				}
+				for k := range n {
+					w := WorkloadRef{Kind: "Deployment", Group: "apps", Namespace: "shop", Name: fmt.Sprintf("w-%03d-%02d", i, k)}
+					tg := running(liveTarget("shop", "ReplicaSet", owner, "app", fmt.Sprintf("acme/img:%d", i), uidOf(owner), w), digest)
+					if exposedFill && i < last {
+						tg = exposedTarget(tg, lbRoute)
+					}
+					if i == last {
+						tg = risky(tg, privilegedRisk)
+						privileged = w.Name
+					}
+					targets = append(targets, tg)
+				}
+			}
+			for _, view := range []View{ViewCVE, ViewFix} {
+				resp := mustBuild(t, items, targets, view, Filter{})
+				var named bool
+				var listed int
+				if view == ViewCVE {
+					listed = len(resp.CVEs[0].Affected)
+					for _, a := range resp.CVEs[0].Affected {
+						named = named || slices.ContainsFunc(a.Workloads, func(w WorkloadRef) bool { return w.Name == privileged })
+					}
+				} else {
+					listed = len(resp.Fixes[0].Affected)
+					for _, a := range resp.Fixes[0].Affected {
+						named = named || slices.ContainsFunc(a.Workloads, func(w WorkloadRef) bool { return w.Name == privileged })
+					}
+				}
+				if listed != MaxAffectedPerCVE {
+					t.Fatalf("%s: listed %d images, want %d", view, listed, MaxAffectedPerCVE)
+				}
+				if !named {
+					t.Errorf("%s: privileged workload %s not named in any listed image", view, privileged)
+				}
+				if !slices.ContainsFunc(resp.PodRisk.Workloads, func(w RiskyWorkload) bool { return w.Name == privileged }) {
+					t.Errorf("%s: privileged workload missing from podRisk: %+v", view, resp.PodRisk.Workloads)
+				}
+			}
+		})
 	}
 }

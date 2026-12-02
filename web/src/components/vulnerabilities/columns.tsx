@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { clsx } from 'clsx'
-import { Badge } from '@skyhook-io/k8s-ui'
+import { CalendarX } from 'lucide-react'
 import { WithTooltip } from '../ui/Tooltip'
 import type { VulnerabilitiesResponse, VulnerabilityView } from '../../api/vulnerabilities'
 
@@ -36,55 +36,6 @@ export const OPTIONAL_COLUMNS: Partial<Record<VulnerabilityView, OptionalColumn[
   workload: [
     { key: 'workload.owner', label: 'Owner', tip: 'The Helm release, or the Argo CD or Flux app and its repository, that deploys the workload, and its team from the team label on the workload or its namespace. Blank when Radar found none of these, and Not checked when your access kept Radar from looking everywhere. It names the app, not the file that sets the image tag.', track: 'minmax(160px,1fr)', hasData: (d) => !!d.ownership },
   ],
-}
-
-/** A filter chip someone can add to, or remove from, the chip row from the
- *  page's menu ("Show <label> filter"). It applies in every view. */
-export interface OptionalFilter {
-  key: string
-  label: string
-  /** The URL parameter the chip sets: a link that carries it shows the chip
-   *  whatever this browser chose, so shared links work. */
-  param: string
-  /** On until this browser turns it off. */
-  defaultOn?: boolean
-}
-
-// The chip row's optional filters, in menu order. The view renders each chip.
-export const OPTIONAL_FILTERS: OptionalFilter[] = [
-  { key: 'eol', label: 'OS end of life', param: 'eol', defaultOn: true },
-  // The Serious risk chip covers the common question; the full checklist is
-  // there for the rest. A link that selects other factors shows it.
-  { key: 'risk', label: 'Risk factors', param: 'risk' },
-]
-
-const FILTERS_KEY = 'radar-vulnerability-filters'
-
-function readFilterChoices(): Record<string, boolean> {
-  try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(FILTERS_KEY) ?? '{}')
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-    return Object.fromEntries(Object.entries(parsed).filter((e): e is [string, boolean] => typeof e[1] === 'boolean'))
-  } catch {
-    return {}
-  }
-}
-
-/** Which optional filters this browser shows in the chip row: its own
- *  choice, else the filter's default. */
-export function useOptionalFilters() {
-  const [choices, setChoices] = useState(readFilterChoices)
-  const shown = (key: string) => choices[key] ?? !!OPTIONAL_FILTERS.find((f) => f.key === key)?.defaultOn
-  const toggle = (key: string) => {
-    const next = { ...choices, [key]: !shown(key) }
-    setChoices(next)
-    try {
-      localStorage.setItem(FILTERS_KEY, JSON.stringify(next))
-    } catch {
-      // Private windows and blocked storage: the choice lasts this visit.
-    }
-  }
-  return { shown, toggle }
 }
 
 const STORAGE_KEY = 'radar-vulnerability-columns'
@@ -152,11 +103,30 @@ export function isoDate(iso: string): string {
   return Number.isFinite(t) ? new Date(t).toISOString().slice(0, 10) : iso
 }
 
-/** Trivy's end-of-life word for an OS, as a small badge. */
-export function EndOfLifeBadge() {
+/**
+ * An image's OS as quiet text, "debian 10.9 · end of life", the end-of-life
+ * part only when Trivy says so. lead puts a separator before it, for the
+ * image name's line.
+ */
+export function OsLabel({ os, endOfLife, lead = false, className }: { os?: string; endOfLife?: boolean; lead?: boolean; className?: string }) {
+  if (!os && !endOfLife) return null
+  return (
+    <span className={clsx('flex min-w-0 items-baseline gap-1.5 whitespace-nowrap text-xs text-theme-text-tertiary', className)}>
+      {os && <span className="min-w-0 truncate font-mono">{lead && <span aria-hidden>· </span>}{os}</span>}
+      {endOfLife && <EndOfLifeNote lead={lead || !!os} />}
+    </span>
+  )
+}
+
+/** Trivy's end-of-life word for an OS: gray, with a mark, never a status colour. */
+export function EndOfLifeNote({ lead = false }: { lead?: boolean }) {
   return (
     <WithTooltip tip="Trivy reports this OS release as end of life.">
-      <span className="inline-flex shrink-0 font-sans"><Badge severity="warning" size="sm">OS end of life</Badge></span>
+      <span className="inline-flex shrink-0 items-baseline gap-1 font-sans text-xs text-theme-text-tertiary">
+        {lead && <span aria-hidden>·</span>}
+        <CalendarX className="h-3 w-3 self-center" aria-hidden />
+        end of life
+      </span>
     </WithTooltip>
   )
 }
