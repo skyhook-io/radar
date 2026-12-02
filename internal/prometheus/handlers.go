@@ -74,6 +74,10 @@ func (h Routes) handleStatus(w http.ResponseWriter, r *http.Request) {
 	var st prom.Status
 	if client, connectionErr := h.Capture(r.Context()); connectionErr != nil {
 		st = prom.Status{Available: false, Error: connectionErr.Error()}
+	} else if r.URL.Query().Get("check") == "true" {
+		// Settings asks this when it opens, so a metrics relay whose backend
+		// went down while nothing queried it doesn't still read as connected.
+		st = client.CheckStatus(r.Context())
 	} else {
 		st = client.GetStatus()
 	}
