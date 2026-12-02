@@ -163,11 +163,12 @@ describe('VulnerabilitiesView', () => {
   })
 
   it('says how many rows match the filters and clears them, keeping the view', () => {
-    render('/checks/vulnerabilities?by=cve&severity=critical&exposed=1')
+    render('/checks/vulnerabilities?by=cve&severity=critical&exposed=1&resource=Deployment%2Fshop%2Fweb')
     expect(container.textContent).toMatch(/\d+ CVEs? match/)
     expect(container.textContent).not.toContain('Totals ignore the filters')
     act(() => button('Clear filters')!.click())
     expect(urlParams().get('by')).toBe('cve')
+    expect(urlParams().get('resource')).toBe('Deployment/shop/web')
     expect(urlParams().has('severity')).toBe(false)
     expect(urlParams().has('exposed')).toBe(false)
     expect(button('Clear filters')).toBeUndefined()

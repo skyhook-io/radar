@@ -308,10 +308,10 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
         <CoverageNotes
           data={data}
           view={view}
-          matches={filtered && data.view === view ? {
+          matches={filtered && known && data.view === view ? {
             count: rows.length + (data.coverage.rowsOmitted ?? 0),
             // Every filter lives in the URL; the view and the namespace scope aren't filters.
-            onClear: () => update((p) => { for (const key of [...p.keys()]) if (!KEEP_ON_CLEAR.has(key)) p.delete(key) }, true),
+            onClear: () => update((p) => { for (const key of FILTER_KEYS) p.delete(key) }, true),
           } : undefined}
         />
         {error && <p className="text-xs text-warning-text">Couldn't refresh: {error instanceof Error ? error.message : 'request failed'}. Showing the last answer.</p>}
@@ -475,8 +475,9 @@ function sortRule(view: VulnerabilityView): string {
   return `Most severe first. Within each severity, exposed rows come first, then those whose exposure is unknown.${tiebreak}`
 }
 
-// URL keys that clearing the filters keeps: the view and the namespace scope.
-const KEEP_ON_CLEAR = new Set(['by', 'namespace', 'namespaces'])
+// The page's own filter keys: Clear filters removes these and leaves the
+// view, the namespace scope and app state such as an open drawer.
+const FILTER_KEYS = ['severity', 'fixable', 'exposed', 'q', 'workload']
 
 const ROW_NOUNS: Partial<Record<VulnerabilityView, [string, string]>> = {
   fix: ['fix', 'fixes'], image: ['image', 'images'], cve: ['CVE', 'CVEs'], workload: ['workload', 'workloads'],
