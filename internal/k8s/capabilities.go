@@ -307,6 +307,13 @@ type FeatureCapabilities struct {
 	// GET/DELETE /api/integrations/openobserve, POST .../setup and DELETE
 	// .../cluster: local Radar's OpenObserve setup in Settings → Metrics.
 	OpenObserveLocalSetup bool `json:"openobserveLocalSetup"`
+
+	// Capabilities' impersonation and reasons, error_code radar_ceiling,
+	// impersonation_identity_unsupported and impersonation_unavailable, and
+	// reasonCode on the dedicated permission checks.
+	ConstrainedImpersonation bool `json:"constrainedImpersonation"`
+	// GET /api/resources/{kind}/{namespace}/{name}/delete-access
+	ResourceDeleteAccess bool `json:"resourceDeleteAccess"`
 }
 
 // WorkloadWritePermissions records the permissions used by workload actions.
@@ -1897,5 +1904,28 @@ func clonePermissionCheckResult(result *PermissionCheckResult) *PermissionCheckR
 		ScopeCandidates:          append([]string(nil), result.ScopeCandidates...),
 		ScopeCandidatesTruncated: result.ScopeCandidatesTruncated,
 		DeniedNamespaces:         deniedCopy,
+	}
+}
+
+// MergeCapabilityReasons folds a namespace's reasons into the merged
+// capabilities: a capability that ends up true has no reason, and one that
+// ends up false takes the namespace's reason when it has one.
+func MergeCapabilityReasons(caps *Capabilities, ns *NamespaceCapabilities) {
+	if ns.Reasons == nil {
+		return
+	}
+	flags := map[string]bool{"exec": caps.Exec, "podDebug": caps.PodDebug, "logs": caps.Logs, "portForward": caps.PortForward, "helmWrite": caps.HelmWrite}
+	for _, w := range workloadWriteChecks {
+		flags[w.key] = *w.permission(&caps.WorkloadWrites)
+	}
+	if caps.Reasons == nil {
+		caps.Reasons = map[string]AccessReason{}
+	}
+	for key, allowed := range flags {
+		if allowed {
+			delete(caps.Reasons, key)
+		} else if reason, ok := ns.Reasons[key]; ok {
+			caps.Reasons[key] = reason
+		}
 	}
 }

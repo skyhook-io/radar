@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	authv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -335,5 +336,28 @@ func TestOnlyUserRESTConfigBuildsImpersonatedClients(t *testing.T) {
 	}
 	if len(offenders) > 0 {
 		t.Fatalf("impersonated clients built outside UserRESTConfig:\n%s", strings.Join(offenders, "\n"))
+	}
+}
+
+func TestImpersonationCapabilityJSON(t *testing.T) {
+	no := false
+	for _, tc := range []struct {
+		name string
+		cap  ImpersonationCapability
+		want string
+	}{
+		{"legacy", ImpersonationCapability{Mode: pkgauth.ImpersonationLegacy}, `{"mode":"legacy"}`},
+		{"legacy on 1.36", ImpersonationCapability{Mode: pkgauth.ImpersonationLegacy, ClusterSupportsConstrained: true}, `{"clusterSupportsConstrained":true,"mode":"legacy"}`},
+		{"not checked yet", ImpersonationCapability{Mode: pkgauth.ImpersonationConstrained, Profile: "read"}, `{"available":null,"mode":"constrained","profile":"read","tiers":[]}`},
+		{"unavailable", ImpersonationCapability{Mode: pkgauth.ImpersonationConstrained, Profile: "operate", Tiers: []string{"shell"}, Availability: ImpersonationAvailability{Available: &no, CheckedAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC), Message: ImpersonationUnavailableMessage}},
+			`{"available":false,"checkedAt":"2026-12-01T10:00:00Z","message":"` + ImpersonationUnavailableMessage + `","mode":"constrained","profile":"operate","tiers":["shell"]}`},
+	} {
+		got, err := json.Marshal(tc.cap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != tc.want {
+			t.Errorf("%s:\n got %s\nwant %s", tc.name, got, tc.want)
+		}
 	}
 }
