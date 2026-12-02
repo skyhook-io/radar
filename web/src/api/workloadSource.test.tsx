@@ -694,6 +694,71 @@ describe('useWorkloadSource capability gating', () => {
       vi.useRealTimers()
     }
   })
+
+  it.each([401, 403, 404])(
+    'evicts cached source on %i so a later 500 cannot resurrect forbidden/deleted data',
+    async (evictStatus) => {
+      let step: 200 | 401 | 403 | 404 | 500 = 200
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL) => {
+          const url = String(input)
+          requested.push(url)
+          if (url.endsWith('/workloads/deployments/shop/web/source')) {
+            if (step === 200) {
+              return Promise.resolve(
+                Response.json({
+                  workload: { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'web' },
+                  observedAt: '2026-11-29T00:00:00Z',
+                  images: [
+                    {
+                      container: 'web',
+                      kind: 'container',
+                      image: 'ghcr.io/skyhook-io/web:v1',
+                      pods: 1,
+                      source: { revision: { value: 'aaaaaaa1111111', from: 'provenance' } },
+                      provenance: 'read',
+                    },
+                  ],
+                }),
+              )
+            }
+            return Promise.resolve(Response.json({ error: `status ${step}` }, { status: step }))
+          }
+          return new Promise<Response>(() => {})
+        }),
+      )
+
+      client.setQueryData(['capabilities'], { features: { workloadSource: true } })
+      client.setQueryData(['version-check', getApiBase()], {})
+
+      await render(<Probe uid="uid-1" />)
+      await vi.waitFor(() => {
+        expect(element.querySelector('[data-status]')?.textContent).toBe('ready')
+        expect(element.querySelector('[data-rev]')?.textContent).toBe('aaaaaaa1111111')
+      })
+
+      step = evictStatus as 401 | 403 | 404
+      await act(async () => {
+        await client.invalidateQueries({ queryKey: ['workload-source'] })
+      })
+      await vi.waitFor(() => {
+        expect(element.querySelector('[data-status]')?.textContent).toBe('error')
+        expect(element.querySelector('[data-error]')?.textContent).toContain(`status ${evictStatus}`)
+        expect(element.querySelector('[data-rev]')).toBeNull()
+      })
+
+      step = 500
+      await act(async () => {
+        await client.invalidateQueries({ queryKey: ['workload-source'] })
+      })
+      await vi.waitFor(() => {
+        expect(element.querySelector('[data-status]')?.textContent).toBe('error')
+        expect(element.querySelector('[data-error]')?.textContent).toContain('status 500')
+        expect(element.querySelector('[data-rev]')).toBeNull()
+      })
+    },
+  )
 })
 
 describe('createWorkloadSourceInvalidator', () => {
@@ -1031,6 +1096,44 @@ describe('useWorkloadSources', () => {
     })
     await vi.waitFor(() =>
       expect(element.querySelector('[data-reads]')?.textContent).toBe('["ready:stale","ready:stale"]'),
+    )
+  })
+
+  it('evicts cached source on 403 so a later 500 cannot resurrect forbidden data (200 -> 403 -> 500)', async () => {
+    let stagingStatus: 200 | 403 | 500 = 200
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/workloads/deployments/staging/api/source')) {
+        if (stagingStatus === 200) {
+          return Promise.resolve(Response.json({ workload: targets[0], observedAt: '2026-11-29T00:00:00Z', images: [] }))
+        }
+        return Promise.resolve(Response.json({ error: `status ${stagingStatus}` }, { status: stagingStatus }))
+      }
+      if (url.endsWith('/workloads/deployments/prod/api/source')) {
+        return Promise.resolve(Response.json({ workload: targets[1], observedAt: '2026-11-29T00:00:00Z', images: [] }))
+      }
+      return new Promise<Response>(() => {})
+    }))
+
+    await act(async () => {
+      root.render(<QueryClientProvider client={client}><Probe /></QueryClientProvider>)
+    })
+    await vi.waitFor(() => expect(element.querySelector('[data-reads]')?.textContent).toBe('["ready","ready"]'))
+
+    stagingStatus = 403
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ['app-workload-source'] })
+    })
+    await vi.waitFor(() =>
+      expect(element.querySelector('[data-reads]')?.textContent).toBe('["unreadable:true","ready"]'),
+    )
+
+    stagingStatus = 500
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ['app-workload-source'] })
+    })
+    await vi.waitFor(() =>
+      expect(element.querySelector('[data-reads]')?.textContent).toBe('["unreadable:false","ready"]'),
     )
   })
 })

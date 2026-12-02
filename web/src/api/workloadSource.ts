@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { useQueries, useQuery, type QueryClient, type UseQueryResult } from '@tanstack/react-query'
+import { useQueries, useQuery, useQueryClient, type QueryClient, type UseQueryResult } from '@tanstack/react-query'
 import {
   getRadarUpgradeRequirement,
   type RadarUpgradeRequirement,
@@ -194,6 +194,16 @@ export type WorkloadSourceQueryResult = UseQueryResult<WorkloadSourceResponse, E
   cachedData?: WorkloadSourceResponse
 }
 
+// Evicts cached data on the existing query entry without deleting the entry
+// (removeQueries on a mounted query triggers a fresh refetch) and without
+// calling setQueryData(undefined) (which is a no-op in TanStack Query v5).
+function evictCachedWorkloadSource(queryClient: QueryClient, queryKey: readonly unknown[]) {
+  queryClient.getQueryCache().find({ queryKey, exact: true })?.setState({
+    data: undefined,
+    dataUpdatedAt: 0,
+  })
+}
+
 export function useWorkloadSource(
   kind: string,
   namespace: string,
@@ -217,16 +227,26 @@ export function useWorkloadSource(
       ? last.data
       : undefined
 
+  const queryClient = useQueryClient()
   const { guard, gatedKey, support, upgrade } = useRadarFeature('workloadSource')
   const query = useQuery<WorkloadSourceResponse, Error>({
     queryKey: ['workload-source', apiBase, normalizedKind, namespace, name, normalizedUid, ...gatedKey],
-    queryFn: ({ signal }) =>
-      guard(() =>
-        fetchJSON<WorkloadSourceResponse>(
-          `/workloads/${encodeURIComponent(normalizedKind)}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/source`,
-          signal,
-        ),
-      ),
+    queryFn: async ({ signal, queryKey }) => {
+      try {
+        return await guard(() =>
+          fetchJSON<WorkloadSourceResponse>(
+            `/workloads/${encodeURIComponent(normalizedKind)}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/source`,
+            signal,
+          ),
+        )
+      } catch (err) {
+        if (shouldDropCachedSourceOnError(err)) {
+          lastSuccessRef.current = null
+          evictCachedWorkloadSource(queryClient, queryKey)
+        }
+        throw err
+      }
+    },
     placeholderData: () => sameWorkloadCached,
     staleTime: 60_000,
     // Fallback for large clusters where namespace-scoped SSE streams filter out
@@ -322,6 +342,7 @@ export const WORKLOAD_SOURCES_MAX = 24
  *  unsupported, disabled, or there are more than WORKLOAD_SOURCES_MAX targets. */
 export function useWorkloadSources(targets: WorkloadSourceTargetRef[], enabled = true): Map<string, WorkloadSourcesRead> | null {
   const apiBase = getApiBase()
+  const queryClient = useQueryClient()
   const { guard, gatedKey, support } = useRadarFeature('workloadSource')
   const usable = enabled && support !== 'unsupported' && targets.length > 0 && targets.length <= WORKLOAD_SOURCES_MAX
   const resolved = targets.map((t) => ({ ...t, plural: kindToPluralWithGroup(t.kind, t.group ?? '').toLowerCase() }))
@@ -331,13 +352,21 @@ export function useWorkloadSources(targets: WorkloadSourceTargetRef[], enabled =
       // workload's Source section current would refetch every workload of every
       // environment on each Pod change. These follow the poll instead.
       queryKey: ['app-workload-source', apiBase, t.plural, t.namespace, t.name, ...gatedKey],
-      queryFn: ({ signal }: { signal: AbortSignal }) =>
-        guard(() =>
-          fetchJSON<WorkloadSourceResponse>(
-            `/workloads/${encodeURIComponent(t.plural)}/${encodeURIComponent(t.namespace)}/${encodeURIComponent(t.name)}/source`,
-            signal,
-          ),
-        ),
+      queryFn: async ({ signal, queryKey }: { signal: AbortSignal; queryKey: readonly unknown[] }) => {
+        try {
+          return await guard(() =>
+            fetchJSON<WorkloadSourceResponse>(
+              `/workloads/${encodeURIComponent(t.plural)}/${encodeURIComponent(t.namespace)}/${encodeURIComponent(t.name)}/source`,
+              signal,
+            ),
+          )
+        } catch (err) {
+          if (shouldDropCachedSourceOnError(err)) {
+            evictCachedWorkloadSource(queryClient, queryKey)
+          }
+          throw err
+        }
+      },
       staleTime: 60_000,
       refetchInterval: (q: { state: { error: Error | null } }) =>
         isRadarFeatureUnsupported(q.state.error, 'workloadSource') ? false : WORKLOAD_SOURCE_REFETCH_INTERVAL_MS,
