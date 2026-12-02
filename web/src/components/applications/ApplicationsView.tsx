@@ -295,7 +295,7 @@ function AppDetailRoute({
   const [searchParams, setSearchParams] = useSearchParams();
   const viewParam = searchParams.get("view");
   const selectedWorkloadParam = searchParams.get("workload");
-  const appWorkloads = app.workloads ?? [];
+  const appWorkloads = useMemo(() => app.workloads ?? [], [app.workloads]);
   const singleWorkloadKey =
     appWorkloads.length === 1 ? workloadKey(appWorkloads[0]) : null;
   const selectedWorkloadKey = singleWorkloadKey ?? selectedWorkloadParam;
@@ -789,12 +789,16 @@ function AppDetailRoute({
     if (!requestedDeploys || timelineSource.capabilities.mode === "retained") return undefined;
     const tracked = appWorkloads.filter((w) => CODE_HISTORY_KINDS.has(w.kind) && (w.group ?? "apps") === "apps");
     if (tracked.length === 0) return undefined;
+    const parseTimestamp = (ts?: string) => {
+      if (!ts) return Number.POSITIVE_INFINITY;
+      const ms = Date.parse(ts);
+      return Number.isFinite(ms) ? ms : Number.POSITIVE_INFINITY;
+    };
     let oldest = tracked[0];
-    let oldestMs = oldest.creationTimestamp ? Date.parse(oldest.creationTimestamp) : Number.POSITIVE_INFINITY;
+    let oldestMs = parseTimestamp(oldest.creationTimestamp);
     for (let i = 1; i < tracked.length; i++) {
-      const ts = tracked[i].creationTimestamp;
-      const ms = ts ? Date.parse(ts) : Number.POSITIVE_INFINITY;
-      if (Number.isFinite(ms) && ms < oldestMs) {
+      const ms = parseTimestamp(tracked[i].creationTimestamp);
+      if (ms < oldestMs) {
         oldest = tracked[i];
         oldestMs = ms;
       }

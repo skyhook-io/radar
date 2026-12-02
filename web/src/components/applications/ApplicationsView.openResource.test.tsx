@@ -315,6 +315,15 @@ it('dates the Deploys history start from the oldest Deployment, StatefulSet or D
   expect(historyReads).toHaveLength(0)
 })
 
+it('ignores an unparseable creationTimestamp when picking the oldest Deploys boundary workload', async () => {
+  const unparseable = { ...deployment('worker'), creationTimestamp: 'not-a-date' }
+  const valid = { ...deployment('web'), creationTimestamp: '2026-11-20T12:00:00Z' }
+  apps = [{ ...app('shop/app', []), workloads: [unparseable, valid] }]
+  await renderAt('/applications?app=shop%2Fapp&view=deploys')
+  expect(historyReads.length).toBeGreaterThan(0)
+  expect(historyReads.every((r) => r.kind === 'deployments' && r.name === 'web')).toBe(true)
+})
+
 it('says the Deploys divider\'s earlier changes come from ReplicaSet history only when rebuilt rows are listed', async () => {
   const now = Date.now()
   const since = new Date(now - 2 * 3600_000).toISOString()
