@@ -2380,3 +2380,166 @@ func TestRunningCodeTracker_OverflowPreservesPerWorkloadOrder(t *testing.T) {
 	tracker.finishWorkloadJob(key)
 	tracker.finishWorkloadJob(fillKey)
 }
+
+func TestRunningCodeTracker_UnwatchedReplicaSetsDoNotStashOrSpin(t *testing.T) {
+	prevResolver := SetRunningCodeResolver(nil)
+	t.Cleanup(func() { SetRunningCodeResolver(prevResolver) })
+
+	for _, tc := range []struct {
+		name   string
+		scopes map[string]k8score.ResourceScope
+		podNS  string
+	}{
+		{
+			name: "replicasets disabled",
+			scopes: map[string]k8score.ResourceScope{
+				"pods":        {Enabled: true},
+				"replicasets": {Enabled: false},
+			},
+			podNS: "default",
+		},
+		{
+			name: "replicasets does not cover pod namespace",
+			scopes: map[string]k8score.ResourceScope{
+				"pods":        {Enabled: true},
+				"replicasets": {Enabled: true, Namespace: "watched"},
+			},
+			podNS: "unwatched",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 1000}); err != nil {
+				t.Fatalf("InitStore: %v", err)
+			}
+			t.Cleanup(timeline.ResetStore)
+			binding := timeline.CaptureStore()
+
+			core, err := k8score.NewResourceCache(k8score.CacheConfig{
+				Client:         fake.NewSimpleClientset(),
+				ResourceScopes: tc.scopes,
+			})
+			if err != nil {
+				t.Fatalf("NewResourceCache: %v", err)
+			}
+			t.Cleanup(core.Stop)
+
+			var synced atomic.Bool
+			tracker := newRunningCodeTrackerWithOptions(&ResourceCache{ResourceCache: core}, synced.Load, binding, "test-ctx", runningCodeTrackerOptions{
+				rollbackCheckInterval: 5 * time.Millisecond,
+			})
+			t.Cleanup(tracker.stop)
+
+			digestA := testDigest("a")
+			podBefore := testDeploymentPod(tc.podNS, "api-before", "pod-before", "api-rs1", "rs-1", "api", "ghcr.io/acme/api:v1", "docker-pullable://"+digestA, true)
+			tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-before"}, podBefore, nil)
+
+			synced.Store(true)
+			tracker.flushPendingReplicaSets()
+			if got := tracker.pendingRSCount.Load(); got != 0 {
+				t.Fatalf("pendingRSCount after sync = %d, want 0 (unwatched RS must be dropped, not spin)", got)
+			}
+
+			podAfter := testDeploymentPod(tc.podNS, "api-after", "pod-after", "api-rs2", "rs-2", "api", "ghcr.io/acme/api:v1", "docker-pullable://"+digestA, true)
+			tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-after"}, podAfter, nil)
+			if got := tracker.pendingRSCount.Load(); got != 0 {
+				t.Fatalf("pendingRSCount after post-sync pod = %d, want 0 (must not stash when RS informer is unavailable for namespace)", got)
+			}
+		})
+	}
+}
+
+func TestRunningCodeTracker_RescansCachedPodsAfterReplicaSetSyncBeyondPendingCap(t *testing.T) {
+	prevResolver := SetRunningCodeResolver(nil)
+	t.Cleanup(func() { SetRunningCodeResolver(prevResolver) })
+
+	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 1000}); err != nil {
+		t.Fatalf("InitStore: %v", err)
+	}
+	t.Cleanup(timeline.ResetStore)
+	binding := timeline.CaptureStore()
+
+	digestA := testDigest("a")
+	digestB := testDigest("b")
+	controller := true
+
+	pod1 := testDeploymentPod("default", "api1-a", "pod-1a", "api1-rs1", "rs-1", "api", "ghcr.io/acme/api:v1", "docker-pullable://"+digestA, true)
+	pod2 := testDeploymentPod("default", "api2-a", "pod-2a", "api2-rs1", "rs-2", "api", "ghcr.io/acme/api:v1", "docker-pullable://"+digestA, true)
+	rs1 := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default", Name: "api1-rs1", UID: "rs-1",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1", Kind: "Deployment", Name: "api1", UID: "dep-1", Controller: &controller,
+			}},
+		},
+	}
+	rs2 := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default", Name: "api2-rs1", UID: "rs-2",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1", Kind: "Deployment", Name: "api2", UID: "dep-2", Controller: &controller,
+			}},
+		},
+	}
+
+	client := fake.NewSimpleClientset(pod1, pod2, rs1, rs2)
+	// Start cache with replicasets delayed so pods sync before replicasets, simulating Phase 1 -> Phase 2.
+	core, err := k8score.NewResourceCache(k8score.CacheConfig{
+		Client: client,
+		ResourceScopes: map[string]k8score.ResourceScope{
+			"deployments": {Enabled: true},
+			"replicasets": {Enabled: true},
+			"pods":        {Enabled: true},
+		},
+		DeferredTypes:   map[string]bool{"replicasets": true},
+		DebugSyncDelays: map[string]time.Duration{"replicasets": 150 * time.Millisecond},
+	})
+	if err != nil {
+		t.Fatalf("NewResourceCache: %v", err)
+	}
+	t.Cleanup(core.Stop)
+
+	clock := newTestClock(time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC))
+	var synced atomic.Bool
+	tracker := newRunningCodeTrackerWithOptions(&ResourceCache{ResourceCache: core}, synced.Load, binding, "test-ctx", runningCodeTrackerOptions{
+		now:                   clock.Now,
+		rollbackCheckInterval: 10 * time.Millisecond,
+	})
+	// Tight pending cap so pod2 is dropped from the pending buffer during startup.
+	tracker.mu.Lock()
+	tracker.maxPendingPods = 1
+	tracker.mu.Unlock()
+	t.Cleanup(tracker.stop)
+
+	// Feed both pods during initial sync while replicasets is still unsynced.
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: string(pod1.UID)}, pod1, nil)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: string(pod2.UID)}, pod2, nil)
+	synced.Store(true)
+
+	// Wait for replicasets informer to sync and the baseline rescan to populate dep-2.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		tracker.mu.Lock()
+		_, hasPod2 := tracker.pods[pod2.UID]
+		tracker.mu.Unlock()
+		if hasPod2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("pod2 dropped by pending cap was not recovered into baseline after ReplicaSets synced")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	assertNoRunningCodeEvents(t, binding)
+
+	// Now roll out dep-2 to digestB; because pod2's baseline was recovered, A -> B must be emitted.
+	clock.Advance(time.Minute)
+	pod2b := testDeploymentPod("default", "api2-b", "pod-2b", "api2-rs1", "rs-2", "api", "ghcr.io/acme/api:v2", "docker-pullable://"+digestB, true)
+	pod2b.CreationTimestamp = metav1.NewTime(clock.Now())
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: string(pod2b.UID)}, pod2b, nil)
+
+	events := waitRunningCodeEvents(t, binding, 1)
+	_, oldSides, newSide := decodeFieldSides(t, events[0])
+	if events[0].Name != "api2" || len(oldSides) != 1 || oldSides[0].Digest != digestA || newSide.Digest != digestB {
+		t.Fatalf("expected api2 A->B after baseline rescan, got name=%s old=%+v new=%+v", events[0].Name, oldSides, newSide)
+	}
+}

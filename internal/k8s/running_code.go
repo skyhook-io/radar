@@ -16,6 +16,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	toolscache "k8s.io/client-go/tools/cache"
@@ -277,19 +278,20 @@ type runningCodeTracker struct {
 	resolveBudget         time.Duration
 	beforeStashPending    func() // test hook invoked between RS cache lookup and stash
 
-	mu               sync.Mutex
-	roots            map[string]*runningRootState
-	pods             map[types.UID]trackedPodState
-	pendingByRS      map[types.UID]map[types.UID]*pendingPodEntry
-	pendingPodRS     map[types.UID]types.UID
-	pendingRollbacks map[pendingRollbackKey]*pendingRollback
-	pendingRSCount   atomic.Int32
-	syncedDrainDone  atomic.Bool
-	rootCapDrops     int64
-	podCapDrops      int64
-	rootCapLogged    bool
-	podCapLogged     bool
-	observationTick  int
+	mu                   sync.Mutex
+	roots                map[string]*runningRootState
+	pods                 map[types.UID]trackedPodState
+	pendingByRS          map[types.UID]map[types.UID]*pendingPodEntry
+	pendingPodRS         map[types.UID]types.UID
+	pendingRollbacks     map[pendingRollbackKey]*pendingRollback
+	pendingRSCount       atomic.Int32
+	syncedDrainDone      atomic.Bool
+	rsBaselineRescanDone atomic.Bool
+	rootCapDrops         int64
+	podCapDrops          int64
+	rootCapLogged        bool
+	podCapLogged         bool
+	observationTick      int
 
 	queueMu              sync.Mutex
 	queue                []RunningCodeJob
@@ -404,6 +406,7 @@ func (t *runningCodeTracker) observeChange(_ kubernetes.Interface, change Resour
 	case "Pod":
 		t.observePod(change.Operation, obj, oldObj)
 	case "ReplicaSet":
+		t.maybeRescanBaselineOnReplicaSetSync()
 		// Zero-lock fast path when no Pods are waiting on an unseen ReplicaSet.
 		if t.pendingRSCount.Load() == 0 {
 			return
@@ -1246,6 +1249,7 @@ func (t *runningCodeTracker) runTicker() {
 		case <-t.ctx.Done():
 			return
 		case <-ticker.C:
+			t.maybeRescanBaselineOnReplicaSetSync()
 			t.flushPendingReplicaSets()
 			t.flushPendingRollbacks()
 			t.maybeStartReconstruction()
@@ -1254,14 +1258,108 @@ func (t *runningCodeTracker) runTicker() {
 }
 
 func (t *runningCodeTracker) maybeDrainPendingOnSync() {
-	if t.syncedDrainDone.Load() || !t.isSynced() {
+	if !t.isSynced() {
 		return
 	}
 	if t.coreCache.Load() == nil {
 		return
 	}
-	if t.syncedDrainDone.CompareAndSwap(false, true) {
+	t.maybeRescanBaselineOnReplicaSetSync()
+	if !t.syncedDrainDone.Load() && t.syncedDrainDone.CompareAndSwap(false, true) {
 		t.flushPendingReplicaSets()
+	}
+}
+
+// maybeRescanBaselineOnReplicaSetSync rebuilds Deployment Pod baselines from
+// the Pod informer cache once ReplicaSets finish syncing, so Pods dropped by
+// the pending-buffer cap during startup are not silently lost.
+func (t *runningCodeTracker) maybeRescanBaselineOnReplicaSetSync() {
+	if t.rsBaselineRescanDone.Load() || !t.isSynced() || t.stopped.Load() {
+		return
+	}
+	core := t.coreCache.Load()
+	if core == nil {
+		return
+	}
+	if core.ReplicaSets() == nil {
+		t.rsBaselineRescanDone.Store(true)
+		return
+	}
+	if synced, known := core.InformerSynced("replicasets"); known && !synced {
+		return
+	}
+	if !t.rsBaselineRescanDone.CompareAndSwap(false, true) {
+		return
+	}
+	if core.Pods() == nil {
+		return
+	}
+	pods, err := core.Pods().List(labels.Everything())
+	if err != nil {
+		t.rsBaselineRescanDone.Store(false)
+		return
+	}
+	type baselinePod struct {
+		pod     *corev1.Pod
+		root    RunningCodeRoot
+		entries map[string]runningContainerEntry
+	}
+	var candidates []baselinePod
+	for _, pod := range pods {
+		if pod == nil || pod.UID == "" {
+			continue
+		}
+		owner := metav1.GetControllerOf(pod)
+		if owner == nil || owner.Kind != "ReplicaSet" || owner.UID == "" || resourceid.GroupFromAPIVersion(owner.APIVersion) != "apps" {
+			continue
+		}
+		entries := extractRunningContainers(pod)
+		if len(entries) == 0 {
+			continue
+		}
+		root, found, validDeployment := t.resolveReplicaSetFromCache(pod.Namespace, owner.Name, owner.UID)
+		if !found || !validDeployment {
+			continue
+		}
+		candidates = append(candidates, baselinePod{pod: pod, root: root, entries: entries})
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	slices.SortFunc(candidates, func(a, b baselinePod) int {
+		at, bt := a.pod.CreationTimestamp.Time, b.pod.CreationTimestamp.Time
+		if !at.Equal(bt) {
+			if at.Before(bt) {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(string(a.pod.UID), string(b.pod.UID))
+	})
+	now := t.now()
+	var jobs []RunningCodeJob
+	t.mu.Lock()
+	for _, c := range candidates {
+		if _, exists := t.pods[c.pod.UID]; exists {
+			continue
+		}
+		// Confirm the Pod is still live in the cache before adding it so a
+		// concurrent delete is not resurrected.
+		if cur, err := core.Pods().Pods(c.pod.Namespace).Get(c.pod.Name); err != nil || cur == nil || cur.UID != c.pod.UID {
+			continue
+		}
+		baseline := c.pod.CreationTimestamp.IsZero() || !c.pod.CreationTimestamp.Time.After(t.startedAt)
+		if rsUID, ok := t.pendingPodRS[c.pod.UID]; ok {
+			if entry := t.pendingByRS[rsUID][c.pod.UID]; entry != nil {
+				baseline = entry.fromInitialSync
+			}
+			t.removePendingPodLocked(c.pod.UID)
+		}
+		jobs = append(jobs, t.applyPodEntriesLocked(c.pod.UID, c.root, c.entries, baseline, now)...)
+	}
+	t.mu.Unlock()
+	for _, job := range jobs {
+		t.enqueueJob(job)
 	}
 }
 
@@ -1720,7 +1818,13 @@ func cachedRootObject(cache *ResourceCache, root RunningCodeRoot) any {
 
 func (t *runningCodeTracker) resolveReplicaSetFromCache(namespace, rsName string, rsUID types.UID) (root RunningCodeRoot, found bool, validDeployment bool) {
 	core := t.coreCache.Load()
-	if core == nil || core.ReplicaSets() == nil {
+	if core == nil {
+		return RunningCodeRoot{}, false, false
+	}
+	if core.ReplicaSets() == nil || !core.KindCoversNamespace("replicasets", namespace) {
+		if t.isSynced() {
+			return RunningCodeRoot{}, true, false
+		}
 		return RunningCodeRoot{}, false, false
 	}
 	rs, err := core.ReplicaSets().ReplicaSets(namespace).Get(rsName)
