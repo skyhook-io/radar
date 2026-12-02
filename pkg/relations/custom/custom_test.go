@@ -33,14 +33,12 @@ rules:
     target: {group: "", kind: Service}
 - name: app-routes
   source: {group: platform.acme.io, kind: InternalApp}
-  edge: routes-to
+  label: routes to
   ref:
     path: .spec.backend
-    format: namespace/name
     target: {group: "", kind: Service}
 - name: pipeline-outputs
   source: {group: platform.acme.io, kind: InternalApp}
-  edge: manages
   ref:
     path: .spec.outputs[*]
     targets:
@@ -150,7 +148,34 @@ func TestDeclaredSkipsMissingAndReportsMalformed(t *testing.T) {
 		t.Fatal("a number is not a name; want an error")
 	}
 	if _, err := declared(t, f, internalApp(map[string]any{"serviceName": "a/b"})); err == nil {
-		t.Fatal(`"a/b" is not a bare name; want an error`)
+		t.Fatal(`"a/b" names another namespace without crossNamespace; want an error`)
+	}
+	for _, bad := range []string{"/b", "a/", "a/b/c"} {
+		if _, err := declared(t, f, internalApp(map[string]any{"serviceName": bad})); err == nil {
+			t.Fatalf("%q is not a name or namespace/name; want an error", bad)
+		}
+	}
+	got, err = declared(t, f, internalApp(map[string]any{"serviceName": "shop/api"}))
+	if err != nil || len(got) != 1 {
+		t.Fatalf(`"shop/api" in its own namespace: got %q, err %v`, got, err)
+	}
+	ns := family(t, mustCompile(t, `
+version: 1
+rules:
+- name: app-namespace
+  source: {group: platform.acme.io, kind: InternalApp}
+  ref:
+    path: .spec.home
+    target: {group: "", kind: Namespace}
+`), "app-namespace")
+	if got, err := declared(t, ns, internalApp(map[string]any{"home": "shop/x"})); err == nil {
+		t.Fatalf(`"shop/x" for a cluster-scoped target must not link Namespace x: got %q`, got)
+	}
+	if got, err := declared(t, ns, internalApp(map[string]any{"home": map[string]any{"name": "x", "namespace": "shop"}})); err == nil {
+		t.Fatalf("an object naming a namespace for a cluster-scoped target must not link Namespace x: got %q", got)
+	}
+	if got, err := declared(t, ns, internalApp(map[string]any{"home": "x"})); err != nil || len(got) != 1 {
+		t.Fatalf(`"x" names Namespace x: got %q, err %v`, got, err)
 	}
 }
 
@@ -160,7 +185,6 @@ version: 1
 rules:
 - name: outputs
   source: {group: platform.acme.io, kind: Pipeline}
-  edge: manages
   ref:
     path: .spec.outputs[*]
     targets:
@@ -206,7 +230,7 @@ version: 1
 rules:
 - name: deploy-owner-app
   source: {group: apps, kind: Deployment}
-  edge: configures
+  label: configured by
   ref:
     path: .metadata.annotations.acme\.io/config
     target: {group: "", kind: ConfigMap}
@@ -216,9 +240,9 @@ rules:
 	if err != nil || len(got) != 1 || !strings.Contains(got[0], "web-config") {
 		t.Fatalf("got %q, err %v", got, err)
 	}
-	f := family(t, set, "deploy-owner-app")
-	if !f.Projection.Rules[0].Reverse || f.Projection.Rules[0].Edge != EdgeConfigures {
-		t.Fatalf("configures projects from the declared object: %+v", f.Projection)
+	r := family(t, set, "deploy-owner-app").Projection.Rules[0]
+	if r.Reverse || r.Edge != Edge || r.Label != "configured by" {
+		t.Fatalf("every rule draws a labelled reference from the declaring object: %+v", r)
 	}
 }
 
@@ -240,13 +264,13 @@ func TestParseRejects(t *testing.T) {
 		"unknown field": "version: 1\nrules:\n- name: a\n  source: {kind: X}\n  ref: {path: .a, target: {kind: Service}}\n  extra: 1",
 		"bad name":      "version: 1\nrules:\n- name: Bad_Name\n  source: {kind: X}\n  ref: {path: .a, target: {kind: Service}}",
 		"duplicate":     "version: 1\nrules:\n- name: a\n  source: {kind: X}\n  ref: {path: .a, target: {kind: Service}}\n- name: a\n  source: {kind: X}\n  ref: {path: .b, target: {kind: Service}}",
-		"protects":      "version: 1\nrules:\n- name: a\n  source: {kind: X}\n  edge: protects\n  ref: {path: .a, target: {kind: Service}}",
+		"edge":          "version: 1\nrules:\n- name: a\n  source: {kind: X}\n  edge: uses\n  ref: {path: .a, target: {kind: Service}}",
 		"no dot":        "version: 1\nrules:\n- name: a\n  source: {kind: X}\n  ref: {path: spec.a, target: {kind: Service}}",
 		"braces":        "version: 1\nrules:\n- name: a\n  source: {kind: X}\n  ref: {path: '.a}{.b', target: {kind: Service}}",
 		"descent":       "version: 1\nrules:\n- name: a\n  source: {kind: X}\n  ref: {path: ..name, target: {kind: Service}}",
 		"both targets":  "version: 1\nrules:\n- name: a\n  source: {kind: X}\n  ref: {path: .a, target: {kind: Service}, targets: [{kind: Pod}]}",
 		"no target":     "version: 1\nrules:\n- name: a\n  source: {kind: X}\n  ref: {path: .a}",
-		"format+list":   "version: 1\nrules:\n- name: a\n  source: {kind: X}\n  ref: {path: .a, format: name, targets: [{kind: Pod}]}",
+		"format":        "version: 1\nrules:\n- name: a\n  source: {kind: X}\n  ref: {path: .a, format: name, target: {kind: Service}}",
 		"no source":     "version: 1\nrules:\n- name: a\n  source: {group: x}\n  ref: {path: .a, target: {kind: Service}}",
 		"not yaml":      "version: [1",
 	}

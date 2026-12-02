@@ -47,6 +47,40 @@ function RelationshipsWithTruncatedChildren() {
   return <RelatedResourcesSection relationships={{ children: [{ kind: 'Pod', namespace: 'shop', name: 'web-0' }], ownership: { children: { complete: false, truncated: true } } }} />
 }
 
+describe('RelatedResourcesSection relationship rules', () => {
+  it('lists what a rule links as References and Referenced By', () => {
+    const svc = { kind: 'Service', namespace: 'shop', name: 'checkout-svc' }
+    const app = { kind: 'InternalApp', group: 'platform.acme.io', namespace: 'shop', name: 'checkout' }
+    const html = renderToString(<RelatedResourcesSection relationships={{ references: [svc], referencedBy: [app] }} onNavigate={() => {}} />)
+    expect(html).toContain('References')
+    expect(html).toContain('checkout-svc')
+    expect(html).toContain('Referenced By')
+    expect(html).toContain('checkout')
+  })
+
+  it('names each rule link by its label', () => {
+    const svc = { kind: 'Service', namespace: 'shop', name: 'checkout-svc', label: 'backend' }
+    const cm = { kind: 'ConfigMap', namespace: 'shop', name: 'checkout-config', label: 'config' }
+    const html = renderToString(<RelatedResourcesSection relationships={{ references: [svc, cm] }} onNavigate={() => {}} />)
+    expect(html).toContain('References · backend')
+    expect(html).toContain('References · config')
+  })
+
+  it('leaves out a reference to an older revision already listed under Children', () => {
+    const old = { kind: 'ReplicaSet', group: 'apps', namespace: 'shop', name: 'web-1' }
+    const html = renderToString(<RelatedResourcesSection relationships={{ olderRevisions: [old], references: [old] }} onNavigate={() => {}} />)
+    expect(html).not.toContain('>References<')
+  })
+
+  it('leaves out a referrer another group already lists', () => {
+    const scaler = { kind: 'ScaledObject', group: 'keda.sh', namespace: 'shop', name: 'web-scaler' }
+    const html = renderToString(<RelatedResourcesSection relationships={{ scalers: [scaler], referencedBy: [scaler] }} onNavigate={() => {}} />)
+    expect(html).toContain('Autoscaler')
+    expect(html).not.toContain('Referenced By')
+    expect(html.match(/web-scaler/g)).toHaveLength(1)
+  })
+})
+
 describe('RelatedResourcesSection ownership', () => {
   const rs = { kind: 'ReplicaSet', group: 'apps', namespace: 'shop', name: 'web-7d9f8' }
   const cm = { kind: 'ConfigMap', namespace: 'shop', name: 'web-config' }

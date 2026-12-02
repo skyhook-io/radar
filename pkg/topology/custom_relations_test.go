@@ -25,6 +25,7 @@ version: 1
 rules:
 - name: backing-service
   source: {group: platform.acme.io, kind: InternalApp}
+  label: backend
   ref: {path: .spec.serviceName, target: {group: "", kind: Service}}
 - name: dependencies
   source: {group: platform.acme.io, kind: InternalApp}
@@ -75,8 +76,8 @@ func TestCustomRelationEdgesDrawSourceAndEdges(t *testing.T) {
 	}
 	var ids []string
 	for _, e := range edges[1:] {
-		if e.Type != EdgeUses || e.Source != app.ID {
-			t.Errorf("edge %+v: want uses from %s", e, app.ID)
+		if e.Type != EdgeReferences || e.Source != app.ID {
+			t.Errorf("edge %+v: want references from %s", e, app.ID)
 		}
 		ids = append(ids, e.ID)
 	}
@@ -148,37 +149,44 @@ func TestRelatedResourcesAnswerCustomRules(t *testing.T) {
 	appRef, svcRef := projectionRef(app), projectionRef(svc)
 
 	rel, _ := RelationsAnswerWithExtras(s, access, access, ownership.NewView(s, access), appRef, app, nil, nil)
-	if !slices.ContainsFunc(rel.Dependencies, func(r ResourceRef) bool { return r.Kind == "Service" && r.Name == "checkout-svc" }) {
-		t.Fatalf("app dependencies = %+v, want the Service", rel.Dependencies)
+	if !slices.ContainsFunc(rel.References, func(r ResourceRef) bool {
+		return r.Kind == "Service" && r.Name == "checkout-svc" && r.Label == "backend"
+	}) {
+		t.Fatalf("app references = %+v, want the Service", rel.References)
+	}
+	if len(rel.Dependencies) > 0 {
+		t.Fatalf("a rule's link is a reference, not a dependency: %+v", rel.Dependencies)
 	}
 	rel, _ = RelationsAnswerWithExtras(s, access, access, ownership.NewView(s, access), svcRef, svc, nil, nil)
-	if !slices.ContainsFunc(rel.Dependents, func(r ResourceRef) bool { return r.Kind == "InternalApp" && r.Name == "checkout" }) {
-		t.Fatalf("service dependents = %+v, want the InternalApp", rel.Dependents)
+	if !slices.ContainsFunc(rel.Referrers, func(r ResourceRef) bool {
+		return r.Kind == "InternalApp" && r.Name == "checkout" && r.Label == "backend"
+	}) {
+		t.Fatalf("service referrers = %+v, want the InternalApp", rel.Referrers)
+	}
+	if len(rel.Dependents) > 0 {
+		t.Fatalf("a rule's link is a reference, not a dependency: %+v", rel.Dependents)
 	}
 }
 
-// Each edge type's declared fields are the ones the relationship graph
-// fills, for a CRD naming another CRD and a CRD naming a Service.
-func TestCustomEdgeTypesProjectTheirDeclaredFields(t *testing.T) {
-	for _, edge := range []string{custom.EdgeUses, custom.EdgeConfigures, custom.EdgeManages, custom.EdgeExposes, custom.EdgeRoutesTo} {
-		set, err := custom.Compile([]byte(`
+// A rule's declared fields are the ones the relationship graph fills, for a
+// CRD naming another CRD and a CRD naming a Service.
+func TestCustomRulesProjectTheirDeclaredFields(t *testing.T) {
+	set, err := custom.Compile([]byte(`
 version: 1
 rules:
 - name: r
   source: {group: platform.acme.io, kind: InternalApp}
-  edge: ` + edge + `
   ref:
     path: .spec.target
     targets: [{group: platform.acme.io, kind: WorkerPool}, {group: "", kind: Service}]
 `))
-		if err != nil {
-			t.Fatal(err)
-		}
-		f := set.Families()[0]
-		hits := make([]bool, len(f.Projection.Rules))
-		for _, target := range f.Targets {
-			checkDispositionPair(t, f.Name, f.Projection, f.Sources[0].Kind, target, hits, func(s, d resourceid.Ref) (relationEdge, bool) { return edgeFor(f, s, d) })
-		}
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := set.Families()[0]
+	hits := make([]bool, len(f.Projection.Rules))
+	for _, target := range f.Targets {
+		checkDispositionPair(t, f.Name, f.Projection, f.Sources[0].Kind, target, hits, func(s, d resourceid.Ref) (relationEdge, bool) { return edgeFor(f, s, d) })
 	}
 }
 
@@ -268,5 +276,107 @@ func TestCustomRelationNodeCapIsStable(t *testing.T) {
 	slices.Reverse(apps)
 	if again := drawnNames(); !slices.Equal(first, again) {
 		t.Fatal("a different list order drew different objects")
+	}
+}
+
+// A rule's link never names an object the caller may not read: a referrer
+// of a denied kind is left out, and a denied target the subject's own spec
+// names is marked denied rather than shown as readable.
+func TestRuleReferencesRespectAccess(t *testing.T) {
+	useCustomFamilies(t, customTestFamilies(t))
+	app := customTestApp("checkout", "shop", map[string]any{"serviceName": "checkout-svc"})
+	svc := projectionObject(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "checkout-svc"}}, "", "Service")
+	s := newProjectionSession(t, app, svc)
+
+	rel := projectionAnswer(t, s, svc, projectionAccess{denied: []string{"InternalApp"}}, projectionAccess{denied: []string{"InternalApp"}})
+	if rel != nil && len(rel.Referrers) > 0 {
+		t.Fatalf("a referrer of a denied kind leaked: %+v", rel.Referrers)
+	}
+	rel = projectionAnswer(t, s, app, projectionAccess{denied: []string{"Service"}}, projectionAccess{denied: []string{"Service"}})
+	if rel != nil {
+		for _, r := range rel.References {
+			if r.Kind == "Service" && r.State != ResourceStateDenied {
+				t.Fatalf("a denied target is shown as readable: %+v", r)
+			}
+		}
+	}
+}
+
+// The default neighborhood an agent reads follows a rule's link both ways.
+func TestWalkNeighborhoodFollowsRuleReferences(t *testing.T) {
+	useCustomFamilies(t, customTestFamilies(t))
+	app := customTestApp("checkout", "shop", map[string]any{"serviceName": "checkout-svc"})
+	svc := projectionObject(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "checkout-svc"}}, "", "Service")
+	s := newProjectionSession(t, app, svc)
+	has := func(sub *Subgraph, name string) bool {
+		return slices.ContainsFunc(sub.Nodes, func(n Node) bool { return n.Name == name })
+	}
+	if sub := walkTestNeighborhood(t, s, app, NeighborhoodOptions{}); !has(sub, "checkout-svc") {
+		t.Fatalf("from the app, the Service is missing: %+v", sub.Nodes)
+	}
+	if sub := walkTestNeighborhood(t, s, svc, NeighborhoodOptions{}); !has(sub, "checkout") {
+		t.Fatalf("from the Service, the app is missing: %+v", sub.Nodes)
+	}
+}
+
+// Two rules linking the same pair keep both meanings: the object is listed
+// once, with both labels.
+func TestRuleReferencesKeepEveryLabelForOnePair(t *testing.T) {
+	set, err := custom.Compile([]byte(`
+version: 1
+rules:
+- name: primary
+  source: {group: platform.acme.io, kind: InternalApp}
+  label: primary
+  ref: {path: .spec.primary, target: {group: "", kind: Service}}
+- name: fallback
+  source: {group: platform.acme.io, kind: InternalApp}
+  label: fallback
+  ref: {path: .spec.fallback, target: {group: "", kind: Service}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	useCustomFamilies(t, set.Families())
+	app := customTestApp("checkout", "shop", map[string]any{"primary": "checkout-svc", "fallback": "checkout-svc"})
+	svc := projectionObject(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "checkout-svc"}}, "", "Service")
+	s := newProjectionSession(t, app, svc)
+	access := ownership.Unrestricted()
+	rel, _ := RelationsAnswerWithExtras(s, access, access, ownership.NewView(s, access), projectionRef(app), app, nil, nil)
+	if len(rel.References) != 1 || rel.References[0].Label != "fallback, primary" {
+		t.Fatalf("app references = %+v, want the Service once with both labels", rel.References)
+	}
+	rel, _ = RelationsAnswerWithExtras(s, access, access, ownership.NewView(s, access), projectionRef(svc), svc, nil, nil)
+	if len(rel.Referrers) != 1 || rel.Referrers[0].Label != "fallback, primary" {
+		t.Fatalf("service referrers = %+v, want the app once with both labels", rel.Referrers)
+	}
+}
+
+// A label never makes two different targets' edges look alike.
+func TestRuleReferenceLabelsNeverMergeDifferentTargets(t *testing.T) {
+	set, err := custom.Compile([]byte(`
+version: 1
+rules:
+- name: a
+  source: {group: platform.acme.io, kind: InternalApp}
+  label: backup-blue
+  ref: {path: .spec.a, target: {group: "", kind: Service}}
+- name: b
+  source: {group: platform.acme.io, kind: InternalApp}
+  label: blue
+  ref: {path: .spec.b, target: {group: "", kind: Service}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	useCustomFamilies(t, set.Families())
+	app := customTestApp("checkout", "shop", map[string]any{"a": "api", "b": "api-backup"})
+	api := projectionObject(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "api"}}, "", "Service")
+	backup := projectionObject(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "api-backup"}}, "", "Service")
+	s := newProjectionSession(t, app, api, backup)
+	access := ownership.Unrestricted()
+	rel, _ := RelationsAnswerWithExtras(s, access, access, ownership.NewView(s, access), projectionRef(app), app, nil, nil)
+	if len(rel.References) != 2 {
+		t.Fatalf("app references = %+v, want both Services", rel.References)
 	}
 }
