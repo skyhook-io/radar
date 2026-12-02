@@ -90,6 +90,11 @@ hostname, to allowedHosts.
 {{- end }}
 {{- if include "radar.constrainedImpersonation" . | eq "true" }}
 
-Constrained impersonation: profile {{ .Values.auth.impersonation.profile }}, tiers: {{ .Values.auth.impersonation.tiers | default (list "none") | join ", " }}.
+Constrained impersonation. Radar may read as each person, and also:
+{{- range $name, $grant := .Values.auth.impersonation.grants | default dict }}
+  {{ $name }}: {{ join ", " $grant.allow }} {{ if $grant.namespaces }}in {{ join ", " $grant.namespaces }}{{ else }}cluster-wide{{ end }}
+{{- else }}
+  nothing else (no grants).
+{{- end }}
 Constrained mode only holds if nothing else grants Radar's service account impersonation or admin rights. Check: kubectl auth can-i impersonate users --as=system:serviceaccount:{{ $ns }}:{{ include "radar.serviceAccountName" . }}
 {{- end }}

@@ -5,7 +5,7 @@ set:
   auth.mode: proxy
   auth.impersonation.mode: constrained
 tests:
-  - it: renders with only sign-in and the read profile
+  - it: renders with only sign-in and no grants
     asserts:
       - notFailedTemplate: {}
 
@@ -252,27 +252,6 @@ tests:
       - failedTemplate:
           errorPattern: "would be granted to Radar's ServiceAccount itself"
 
-  - it: refuses an empty CRD group
-    set:
-      auth.impersonation.crdGroups: [""]
-    asserts:
-      - failedTemplate:
-          errorPattern: "auth.impersonation.crdGroups has \"\""
-
-  - it: refuses a wildcard CRD group
-    set:
-      auth.impersonation.crdGroups: ["*"]
-    asserts:
-      - failedTemplate:
-          errorPattern: "crdGroups has \"\\*\""
-
-  - it: refuses a built-in group as a CRD group
-    set:
-      auth.impersonation.crdGroups: ["rbac.authorization.k8s.io"]
-    asserts:
-      - failedTemplate:
-          errorPattern: "built-in groups"
-
   - it: refuses a namespaced type in clusterScoped
     set:
       auth.impersonation.clusterScoped:
@@ -308,20 +287,6 @@ tests:
     asserts:
       - notFailedTemplate: {}
 
-  - it: refuses a subresource in helmRestricted.resources
-    set:
-      auth.impersonation.helmRestricted.resources: [pods/exec]
-    asserts:
-      - failedTemplate:
-          errorPattern: "helmRestricted.resources has \"pods/exec\""
-
-  - it: refuses a wildcard in helmRestricted.resources
-    set:
-      auth.impersonation.helmRestricted.resources: ["*.apps"]
-    asserts:
-      - failedTemplate:
-          errorPattern: "helmRestricted.resources has \"\\*.apps\""
-
   - it: refuses a wildcard verb in clusterScoped
     set:
       auth.impersonation.clusterScoped:
@@ -331,98 +296,100 @@ tests:
       - failedTemplate:
           errorPattern: "clusterScoped verb \"\\*\" is not allowed"
 
-  - it: refuses operate with no namespaces
+  - it: refuses an unknown capability
     set:
-      auth.impersonation.profile: operate
+      auth.impersonation.grants.prod: {allow: [operate, admin], namespaces: [shop]}
     asserts:
       - failedTemplate:
-          errorPattern: "auth.impersonation.namespaces is empty, but profile operate acts in it"
+          errorPattern: "grants.prod allows unknown capability \"admin\". Use operate, edit, shell, secrets or nodes"
 
-  - it: refuses each namespaced write tier with no namespaces
+  - it: refuses read, which is always on
     set:
-      auth.impersonation.tiers: [edit, probes]
+      auth.impersonation.grants.prod: {allow: [read], namespaces: [shop]}
     asserts:
       - failedTemplate:
-          errorPattern: "but tier edit, tier probes acts in it"
+          errorPattern: "grants.prod allows read, which is always on and can't be narrowed. Remove it from allow"
 
-  - it: refuses helm tiers with no namespaces
+  - it: refuses a grant that allows nothing
     set:
-      auth.impersonation.tiers: [helm-restricted]
+      auth.impersonation.grants.prod: {allow: [], namespaces: [shop]}
     asserts:
       - failedTemplate:
-          errorPattern: "tier helm-restricted acts in it"
+          errorPattern: "grants.prod allows nothing"
 
-  - it: refuses shell with no shell namespaces
+  - it: refuses nodes with namespaces
     set:
-      auth.impersonation.tiers: [shell]
+      auth.impersonation.grants.platform: {allow: [nodes], namespaces: [shop]}
     asserts:
       - failedTemplate:
-          errorPattern: "shell.namespaces is empty"
+          errorPattern: "grants.platform allows nodes with namespaces, but nodes is cluster-wide.*Move nodes to a grant of its own with no namespaces"
 
-  - it: refuses gitops with no gitops namespaces
+  - it: refuses nodes mixed with a namespaced capability in one grant with namespaces
     set:
-      auth.impersonation.tiers: [gitops]
+      auth.impersonation.grants.ops: {allow: [operate, nodes], namespaces: [shop]}
     asserts:
       - failedTemplate:
-          errorPattern: "gitops.namespaces is empty"
+          errorPattern: "grants.ops allows nodes with namespaces"
 
-  - it: refuses node-debug with no debug namespace
+  - it: refuses a namespaced capability with no namespaces
     set:
-      auth.impersonation.tiers: [node-debug]
-      auth.impersonation.nodeDebug.namespace: ""
+      auth.impersonation.grants.prod: {allow: [operate, secrets]}
     asserts:
       - failedTemplate:
-          errorPattern: "nodeDebug.namespace is empty"
+          errorPattern: "grants.prod allows operate, secrets but lists no namespaces.*never everywhere"
 
-  - it: accepts nodes and node-runtime with no namespaces
+  - it: refuses a namespaced capability beside nodes with no namespaces
     set:
-      auth.impersonation.tiers: [nodes, node-runtime, upgrade-metrics]
+      auth.impersonation.grants.ops: {allow: [nodes, shell]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "grants.ops allows shell but lists no namespaces"
+
+  - it: accepts nodes with no namespaces
+    set:
+      auth.impersonation.grants.platform: {allow: [nodes]}
     asserts:
       - notFailedTemplate: {}
 
-  - it: refuses Radar's own namespace as a write namespace
+  - it: refuses Radar's own namespace in a grant
     release:
       namespace: radar
     set:
-      auth.impersonation.profile: operate
-      auth.impersonation.namespaces: [shop, radar]
+      auth.impersonation.grants.prod: {allow: [operate], namespaces: [shop, radar]}
     asserts:
       - failedTemplate:
-          errorPattern: "auth.impersonation.namespaces must not include Radar's own namespace radar"
+          errorPattern: "grants.prod must not include Radar's own namespace radar.*Install Radar in a namespace of its own"
 
-  - it: refuses Radar's own namespace as a shell namespace
+  - it: refuses Radar's own namespace even for secrets alone
     release:
       namespace: radar
     set:
-      auth.impersonation.tiers: [shell]
-      auth.impersonation.shell.namespaces: [radar]
+      auth.impersonation.grants.readers: {allow: [secrets], namespaces: [radar]}
     asserts:
       - failedTemplate:
-          errorPattern: "shell.namespaces must not include Radar's own namespace"
+          errorPattern: "grants.readers must not include Radar's own namespace radar"
 
-  - it: refuses a write namespace outside rbac.namespaces
+  - it: refuses nodes when Radar runs in default, where node debug pods are created
+    release:
+      namespace: default
+    set:
+      auth.impersonation.grants.platform: {allow: [nodes]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "grants.platform allows nodes, which creates node debug pods in default, Radar's own namespace"
+
+  - it: refuses a namespace outside rbac.namespaces
     set:
       rbac.namespaces: [shop]
-      auth.impersonation.profile: operate
-      auth.impersonation.namespaces: [shop, payments]
+      auth.impersonation.grants.prod: {allow: [operate], namespaces: [shop, payments]}
     asserts:
       - failedTemplate:
-          errorPattern: "auth.impersonation.namespaces has payments, which is outside rbac.namespaces"
+          errorPattern: "grants.prod has namespace payments, which is outside rbac.namespaces. Radar is limited to those namespaces; add it there too, or remove it here"
 
-  - it: refuses a gitops namespace outside rbac.namespaces
-    set:
-      rbac.namespaces: [shop]
-      auth.impersonation.tiers: [gitops]
-      auth.impersonation.gitops.namespaces: [argocd]
-    asserts:
-      - failedTemplate:
-          errorPattern: "gitops.namespaces has argocd, which is outside rbac.namespaces"
-
-  - it: accepts write namespaces inside rbac.namespaces
+  - it: accepts namespaces inside rbac.namespaces
     set:
       rbac.namespaces: [shop, payments]
-      auth.impersonation.profile: operate
-      auth.impersonation.namespaces: [shop]
+      auth.impersonation.grants.prod: {allow: [operate], namespaces: [shop]}
     asserts:
       - notFailedTemplate: {}
 

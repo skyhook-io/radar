@@ -84,24 +84,18 @@ false
 
 {{- /*
 Everything constrained mode renders, as JSON: rules for the cluster-wide role,
-the namespaced read role (bound like Radar's own role), and each namespaced
-tier role with the namespaces it is bound in.
+the namespaced read role (bound like Radar's own role), one role per
+capability, and the bindings the grants ask for.
 */ -}}
 {{- define "radar.impersonationCeiling" -}}
 {{- $data := .Files.Get "files/impersonation-ceiling.yaml" | fromYaml -}}
 {{- $imp := .Values.auth.impersonation -}}
-{{- $tiers := $imp.tiers | default list -}}
-{{- $actions := $imp.actions | default list -}}
-{{- $excluded := $imp.resources.exclude | default list -}}
-{{- $scoped := .Values.rbac.namespaces -}}
+{{- $caps := $data.capabilities -}}
 
 {{- $cluster := list -}}
 {{- $cluster = append $cluster (dict "apiGroups" (list "authentication.k8s.io") "resources" (list "users" "groups") "verbs" (list "impersonate:user-info")) -}}
 {{- $cluster = concat $cluster (include "radar.ceilingRules" (dict "root" . "rules" $data.always) | fromJsonArray) -}}
 {{- $cluster = concat $cluster (include "radar.ceilingRules" (dict "root" . "rules" $data.read.cluster) | fromJsonArray) -}}
-{{- if has "nodes" $tiers }}{{ $cluster = concat $cluster (include "radar.ceilingRules" (dict "root" . "rules" $data.tiers.nodes "write" true) | fromJsonArray) }}{{ end -}}
-{{- if has "node-runtime" $tiers }}{{ $cluster = concat $cluster (include "radar.ceilingRules" (dict "root" . "rules" $data.tiers.nodeRuntime "write" true) | fromJsonArray) }}{{ end -}}
-{{- if has "upgrade-metrics" $tiers }}{{ $cluster = concat $cluster (include "radar.ceilingRules" (dict "root" . "rules" $data.tiers.upgradeMetrics "write" true) | fromJsonArray) }}{{ end -}}
 {{- range $imp.clusterScoped -}}
 {{- $cluster = concat $cluster (include "radar.ceilingTypeRules" (dict "types" (list .resource) "verbs" .verbs) | fromJsonArray) -}}
 {{- end -}}
@@ -109,64 +103,52 @@ tier role with the namespaces it is bound in.
 
 {{- $read := include "radar.ceilingRules" (dict "root" . "rules" $data.read.namespaced) | fromJsonArray -}}
 
-{{- /* The write role: operate, edit, helm-* and probes share `namespaces`. */ -}}
-{{- $catalogue := list -}}
-{{- range $data.catalogue }}{{ if not (has . $excluded) }}{{ $catalogue = append $catalogue . }}{{ end }}{{ end -}}
-{{- $write := list -}}
-{{- if eq $imp.profile "operate" -}}
-{{- range $data.tiers.operate -}}
-{{- if or (not .collection) (eq (toString (index $.Values.rbac.crdGroups .collection)) "true") -}}
-{{- $resources := list -}}
-{{- $group := index .groups 0 -}}
-{{- range .resources -}}
-{{- $type := ternary (printf "%s.%s" (regexReplaceAll "/.*" . "") $group) (regexReplaceAll "/.*" . "") (ne $group "") -}}
-{{- if not (has $type $excluded) }}{{ $resources = append $resources . }}{{ end -}}
-{{- end -}}
-{{- $verbs := list -}}
-{{- range .verbs }}{{ if or (has . $actions) (has . (list "get" "list" "watch")) }}{{ $verbs = append $verbs . }}{{ end }}{{ end -}}
-{{- if and $resources $verbs -}}
-{{- $write = append $write (include "radar.ceilingRule" (dict "groups" .groups "resources" $resources "verbs" $verbs "write" true) | fromJson) -}}
+{{- $operate := include "radar.ceilingRules" (dict "root" . "rules" $caps.operate "write" true) | fromJsonArray -}}
+{{- $editVerbs := list "get" "list" "watch" "create" "update" "patch" "delete" -}}
+{{- $edit := concat $operate (include "radar.ceilingTypeRules" (dict "types" $data.catalogue "verbs" $editVerbs) | fromJsonArray) -}}
+{{- $groups := list -}}
+{{- range $collection, $collectionGroups := $data.collections -}}
+{{- if eq (toString (index $.Values.rbac.crdGroups $collection)) "true" -}}
+{{- range $collectionGroups }}{{ if not (has . $data.builtinGroups) }}{{ $groups = append $groups . }}{{ end }}{{ end -}}
 {{- end -}}
 {{- end -}}
-{{- end -}}
-{{- end -}}
-{{- if and (has "edit" $tiers) $actions -}}
-{{- $editVerbs := concat (list "get" "list" "watch") $actions -}}
-{{- $write = concat $write (include "radar.ceilingTypeRules" (dict "types" $catalogue "verbs" $editVerbs) | fromJsonArray) -}}
-{{- with $imp.crdGroups -}}
-{{- $write = append $write (include "radar.ceilingRule" (dict "groups" . "resources" (list "*") "verbs" $editVerbs "write" true) | fromJson) -}}
-{{- end -}}
-{{- end -}}
-{{- if has "helm-admin" $tiers -}}
-{{- $write = append $write (include "radar.ceilingRule" (dict "groups" (list "*") "resources" (list "*") "verbs" (list "get" "list" "watch" "create" "update" "patch" "delete")) | fromJson) -}}
-{{- else if has "helm-restricted" $tiers -}}
-{{- $helmVerbs := concat (list "get" "list" "watch") $actions -}}
-{{- if $imp.helmRestricted.resources -}}
-{{- $write = concat $write (include "radar.ceilingTypeRules" (dict "types" $imp.helmRestricted.resources "verbs" $helmVerbs) | fromJsonArray) -}}
-{{- else -}}
-{{- $write = concat $write (include "radar.ceilingTypeRules" (dict "types" $catalogue "verbs" $helmVerbs) | fromJsonArray) -}}
-{{- with $imp.crdGroups -}}
-{{- $write = append $write (include "radar.ceilingRule" (dict "groups" . "resources" (list "*") "verbs" $helmVerbs "write" true) | fromJson) -}}
-{{- end -}}
-{{- end -}}
-{{- $write = concat $write (include "radar.ceilingRules" (dict "root" . "rules" $data.tiers.helmStorage "write" true) | fromJsonArray) -}}
-{{- end -}}
-{{- if has "probes" $tiers }}{{ $write = concat $write (include "radar.ceilingRules" (dict "root" . "rules" $data.tiers.probes "write" true) | fromJsonArray) }}{{ end -}}
-
-{{- $velero := list -}}
-{{- $veleroNamespaces := list -}}
-{{- if eq (toString .Values.rbac.crdGroups.velero) "true" -}}
-{{- $velero = include "radar.ceilingRules" (dict "root" . "rules" $data.read.veleroDownload "write" true) | fromJsonArray -}}
-{{- range $imp.velero.namespaces }}{{ if or (not $scoped) (has . $scoped) }}{{ $veleroNamespaces = append $veleroNamespaces . }}{{ end }}{{ end -}}
+{{- with $groups | uniq | sortAlpha -}}
+{{- $edit = append $edit (include "radar.ceilingRule" (dict "groups" . "resources" (list "*") "verbs" $editVerbs) | fromJson) -}}
 {{- end -}}
 
-{{- $roles := list -}}
-{{- $roles = append $roles (dict "suffix" "write" "rules" $write "namespaces" ($imp.namespaces | default list)) -}}
-{{- $roles = append $roles (dict "suffix" "shell" "rules" (ternary (include "radar.ceilingRules" (dict "root" . "rules" $data.tiers.shell "write" true) | fromJsonArray) list (has "shell" $tiers)) "namespaces" ($imp.shell.namespaces | default list)) -}}
-{{- $roles = append $roles (dict "suffix" "gitops" "rules" (ternary (include "radar.ceilingRules" (dict "root" . "rules" $data.tiers.gitops "write" true) | fromJsonArray) list (has "gitops" $tiers)) "namespaces" ($imp.gitops.namespaces | default list)) -}}
-{{- $roles = append $roles (dict "suffix" "node-debug" "rules" (ternary (include "radar.ceilingRules" (dict "root" . "rules" $data.tiers.nodeDebug "write" true) | fromJsonArray) list (has "node-debug" $tiers)) "namespaces" (compact (list $imp.nodeDebug.namespace))) -}}
-{{- $roles = append $roles (dict "suffix" "velero" "rules" $velero "namespaces" $veleroNamespaces) -}}
-{{- toJson (dict "cluster" $cluster "read" $read "roles" $roles) -}}
+{{- $roles := dict
+  "operate" $operate
+  "edit" $edit
+  "shell" (include "radar.ceilingRules" (dict "root" . "rules" $caps.shell "write" true) | fromJsonArray)
+  "secrets" (include "radar.ceilingRules" (dict "root" . "rules" $caps.secrets) | fromJsonArray)
+  "helm" (include "radar.ceilingRules" (dict "root" . "rules" $caps.helm "write" true) | fromJsonArray)
+  "nodes" (include "radar.ceilingRules" (dict "root" . "rules" $caps.nodes "write" true) | fromJsonArray)
+  "node-debug" (include "radar.ceilingRules" (dict "root" . "rules" $caps.nodeDebug "write" true) | fromJsonArray) -}}
+
+{{- /* namespace -> capabilities, merged across grants. Edit holds operate's
+       rules, so a namespace with edit gets no operate binding; helm is bound
+       where edit and secrets meet. */ -}}
+{{- $byNs := dict -}}
+{{- $nodes := false -}}
+{{- range $name, $grant := $imp.grants | default dict -}}
+{{- if has "nodes" $grant.allow }}{{ $nodes = true }}{{ end -}}
+{{- range $ns := $grant.namespaces | default list -}}
+{{- $_ := set $byNs $ns (concat (index $byNs $ns | default list) (without $grant.allow "nodes")) -}}
+{{- end -}}
+{{- end -}}
+{{- $bindings := list -}}
+{{- range $ns := keys $byNs | sortAlpha -}}
+{{- $have := index $byNs $ns | uniq -}}
+{{- if has "edit" $have }}{{ $have = without $have "operate" }}{{ end -}}
+{{- if and (has "edit" $have) (has "secrets" $have) }}{{ $have = append $have "helm" }}{{ end -}}
+{{- range $cap := list "operate" "edit" "shell" "secrets" "helm" -}}
+{{- if has $cap $have }}{{ $bindings = append $bindings (dict "namespace" $ns "role" $cap) }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- if and $nodes (or (not .Values.rbac.namespaces) (has "default" .Values.rbac.namespaces)) -}}
+{{- $bindings = append $bindings (dict "namespace" "default" "role" "node-debug") -}}
+{{- end -}}
+{{- toJson (dict "cluster" $cluster "read" $read "roles" $roles "bindings" $bindings "nodes" $nodes) -}}
 {{- end -}}
 
 {{- /* Refuse settings that would undo the ceiling, each with its reason. */ -}}
@@ -174,7 +156,6 @@ tier role with the namespaces it is bound in.
 {{- if include "radar.constrainedImpersonation" . | eq "true" -}}
 {{- $data := .Files.Get "files/impersonation-ceiling.yaml" | fromYaml -}}
 {{- $imp := .Values.auth.impersonation -}}
-{{- $tiers := $imp.tiers | default list -}}
 {{- $p := "auth.impersonation.mode=constrained" -}}
 {{- if include "radar.userTokenMode" . | eq "true" -}}
 {{- fail (printf "%s cannot be used with auth.kubernetesCredentials=user-token: in user-token mode Radar calls Kubernetes with each person's own token and does not impersonate anyone. Choose one." $p) -}}
@@ -186,23 +167,45 @@ tier role with the namespaces it is bound in.
 {{- if and (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$" $tag) (semverCompare "<1.23.0-0" $tag) -}}
 {{- fail (printf "%s requires Radar 1.23.0 or later, but image.tag pins %s. Unset image.tag to use the chart's version, or pin 1.23.0 or later." $p $tag) -}}
 {{- end -}}
-{{- if not (has (toString $imp.profile) (list "read" "operate")) -}}
-{{- fail (printf "auth.impersonation.profile must be read or operate, not %q." (toString $imp.profile)) -}}
+{{- if not (kindIs "map" ($imp.grants | default dict)) -}}
+{{- fail "auth.impersonation.grants must be a map of named grants, e.g. grants: {prod: {allow: [operate], namespaces: [shop]}}." -}}
 {{- end -}}
-{{- range $tiers -}}
-{{- if not (has . (list "shell" "gitops" "edit" "nodes" "helm-restricted" "helm-admin" "probes" "node-debug" "node-runtime" "upgrade-metrics")) -}}
-{{- fail (printf "auth.impersonation.tiers has unknown tier %q. Known tiers: shell, gitops, edit, nodes, helm-restricted, helm-admin, probes, node-debug, node-runtime, upgrade-metrics." (toString .)) -}}
+{{- range $name, $grant := $imp.grants | default dict -}}
+{{- $allow := $grant.allow | default list -}}
+{{- $namespaces := $grant.namespaces | default list -}}
+{{- if not $allow -}}
+{{- fail (printf "auth.impersonation.grants.%s allows nothing. List capabilities in allow: operate, edit, shell, secrets or nodes." $name) -}}
+{{- end -}}
+{{- range $allow -}}
+{{- if eq (toString .) "read" -}}
+{{- fail (printf "auth.impersonation.grants.%s allows read, which is always on and can't be narrowed. Remove it from allow." $name) -}}
+{{- end -}}
+{{- if not (has (toString .) (list "operate" "edit" "shell" "secrets" "nodes")) -}}
+{{- fail (printf "auth.impersonation.grants.%s allows unknown capability %q. Use operate, edit, shell, secrets or nodes." $name (toString .)) -}}
 {{- end -}}
 {{- end -}}
-{{- range $imp.actions | default list -}}
-{{- if not (has . (list "patch" "update" "create" "delete")) -}}
-{{- fail (printf "auth.impersonation.actions has %q. Allowed actions: patch, update, create, delete." (toString .)) -}}
+{{- if and (has "nodes" $allow) $namespaces -}}
+{{- fail (printf "auth.impersonation.grants.%s allows nodes with namespaces, but nodes is cluster-wide: drain evicts pods in every namespace. Move nodes to a grant of its own with no namespaces." $name) -}}
+{{- end -}}
+{{- if and (without $allow "nodes") (not $namespaces) -}}
+{{- fail (printf "auth.impersonation.grants.%s allows %s but lists no namespaces. List the namespaces where Radar may do it; no namespaces means nowhere, never everywhere." $name (without $allow "nodes" | join ", ")) -}}
+{{- end -}}
+{{- range $namespaces -}}
+{{- if eq . $.Release.Namespace -}}
+{{- fail (printf "auth.impersonation.grants.%s must not include Radar's own namespace %s: people who can change things there could use Radar's ServiceAccount and step outside the ceiling. Install Radar in a namespace of its own." $name .) -}}
+{{- end -}}
+{{- if and $.Values.rbac.namespaces (not (has . $.Values.rbac.namespaces)) -}}
+{{- fail (printf "auth.impersonation.grants.%s has namespace %s, which is outside rbac.namespaces. Radar is limited to those namespaces; add it there too, or remove it here." $name .) -}}
+{{- end -}}
+{{- end -}}
+{{- if and (has "nodes" $allow) (eq $.Release.Namespace "default") -}}
+{{- fail (printf "auth.impersonation.grants.%s allows nodes, which creates node debug pods in default, Radar's own namespace: people who can create pods there could use Radar's ServiceAccount. Install Radar in a namespace of its own." $name) -}}
 {{- end -}}
 {{- end -}}
 
 {{- /* Ambient ServiceAccount grants reach past the ceiling: Radar's own identity is never checked against it. */ -}}
 {{- if and .Values.rbac.create .Values.rbac.podExec (not .Values.disableExec) -}}
-{{- fail (printf "%s cannot be used with rbac.podExec=true: it lets Radar's ServiceAccount open a terminal in any pod, outside the ceiling. Set rbac.podExec=false and use the shell tier for terminals." $p) -}}
+{{- fail (printf "%s cannot be used with rbac.podExec=true: it lets Radar's ServiceAccount open a terminal in any pod, outside the ceiling. Set rbac.podExec=false and grant shell for terminals." $p) -}}
 {{- end -}}
 {{- if and .Values.rbac.create .Values.rbac.portForward -}}
 {{- fail (printf "%s cannot be used with rbac.portForward=true: it lets Radar's ServiceAccount port-forward to any pod, outside the ceiling. Set rbac.portForward=false; port-forward stays off in constrained mode." $p) -}}
@@ -211,7 +214,7 @@ tier role with the namespaces it is bound in.
 {{- fail (printf "%s cannot be used with rbac.selfUpgrade=true: it lets Radar's ServiceAccount change its own Deployment, and so its own permissions and image, outside the ceiling. Set rbac.selfUpgrade=false and upgrade with Helm." $p) -}}
 {{- end -}}
 {{- if and .Values.rbac.create .Values.rbac.viewNodeRuntime -}}
-{{- fail (printf "%s cannot be used with rbac.viewNodeRuntime=true: nodes/proxy gives Radar's ServiceAccount the kubelet API on every node, outside the ceiling. Set rbac.viewNodeRuntime=false and use the node-runtime tier." $p) -}}
+{{- fail (printf "%s cannot be used with rbac.viewNodeRuntime=true: nodes/proxy gives Radar's ServiceAccount the kubelet API on every node, outside the ceiling. Set rbac.viewNodeRuntime=false and grant nodes, which includes node runtime data." $p) -}}
 {{- end -}}
 {{- if and .Values.rbac.create (eq (toString .Values.rbac.crdGroups.all) "true") -}}
 {{- fail (printf "%s cannot be used with rbac.crdGroups.all=true: get on every resource also opens pod terminals over WebSocket for Radar's ServiceAccount, outside the ceiling. Set rbac.crdGroups.all=false and turn on the groups Radar should read." $p) -}}
@@ -246,19 +249,13 @@ tier role with the namespaces it is bound in.
 {{- range .resources -}}
 {{- $r := toString . -}}
 {{- if and $coreOrAll (or (eq $r "*") (regexMatch "/(exec|attach|portforward|proxy)$" $r)) -}}
-{{- fail (printf "rbac.additionalRules has a rule on %q: it gives Radar's ServiceAccount pod terminals, port-forward or proxy access outside the ceiling under %s. Use the shell, probes or node-runtime tiers." $r $p) -}}
+{{- fail (printf "rbac.additionalRules has a rule on %q: it gives Radar's ServiceAccount pod terminals, port-forward or proxy access outside the ceiling under %s. Grant shell, operate (which includes probes) or nodes (which includes node runtime data)." $r $p) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
 
-{{- range $imp.crdGroups | default list -}}
-{{- $g := toString . -}}
-{{- if or (not $g) (contains "*" $g) (has $g $data.builtinGroups) -}}
-{{- fail (printf "auth.impersonation.crdGroups has %q. List CRD API groups by exact name; empty names, \"*\" and built-in groups (where RBAC, Secrets and ServiceAccounts live) are refused. Built-in types come from the catalogue." $g) -}}
-{{- end -}}
-{{- end -}}
 {{- range $imp.clusterScoped | default list -}}
 {{- $type := include "radar.ceilingType" .resource | fromJson -}}
 {{- if or (not $type.resource) (contains "*" (toString .resource)) -}}
@@ -266,7 +263,7 @@ tier role with the namespaces it is bound in.
 {{- end -}}
 {{- $base := regexReplaceAll "/.*" $type.resource "" -}}
 {{- if has (ternary (printf "%s.%s" $base $type.group) $base (ne $type.group "")) (concat $data.namespacedTypes $data.catalogue) -}}
-{{- fail (printf "auth.impersonation.clusterScoped has %s, which is a namespaced type: a cluster-wide entry would allow it in every namespace. Use the edit tier and auth.impersonation.namespaces." (toString .resource)) -}}
+{{- fail (printf "auth.impersonation.clusterScoped has %s, which is a namespaced type: a cluster-wide entry would allow it in every namespace. Grant edit in the namespaces where it should be allowed." (toString .resource)) -}}
 {{- end -}}
 {{- if not .verbs -}}
 {{- fail (printf "auth.impersonation.clusterScoped entry %s lists no verbs." (toString .resource)) -}}
@@ -274,42 +271,6 @@ tier role with the namespaces it is bound in.
 {{- range .verbs -}}
 {{- if not (has (toString .) (list "get" "list" "watch" "create" "update" "patch" "delete" "deletecollection")) -}}
 {{- fail (printf "auth.impersonation.clusterScoped verb %q is not allowed. Use get, list, watch, create, update, patch, delete or deletecollection." (toString .)) -}}
-{{- end -}}
-{{- end -}}
-{{- end -}}
-{{- range $imp.helmRestricted.resources | default list -}}
-{{- if or (contains "*" (toString .)) (contains "/" (toString .)) -}}
-{{- fail (printf "auth.impersonation.helmRestricted.resources has %q. Name whole types as <resource>.<group>, without wildcards or subresources: get on pods/exec opens a terminal, and a wildcard includes it." (toString .)) -}}
-{{- end -}}
-{{- end -}}
-
-{{- /* Writes always need a namespace list; nodes and node-runtime are cluster-wide by nature. */ -}}
-{{- $needNs := list -}}
-{{- if eq $imp.profile "operate" }}{{ $needNs = append $needNs "profile operate" }}{{ end -}}
-{{- range list "edit" "helm-restricted" "helm-admin" "probes" }}{{ if has . $tiers }}{{ $needNs = append $needNs (printf "tier %s" .) }}{{ end }}{{ end -}}
-{{- if and $needNs (empty $imp.namespaces) -}}
-{{- fail (printf "auth.impersonation.namespaces is empty, but %s acts in it. List the namespaces where Radar may make changes; empty means none, never everywhere." (join ", " $needNs)) -}}
-{{- end -}}
-{{- if and (has "shell" $tiers) (empty $imp.shell.namespaces) -}}
-{{- fail "auth.impersonation.shell.namespaces is empty, but the shell tier is on. List the namespaces where terminals may open." -}}
-{{- end -}}
-{{- if and (has "gitops" $tiers) (empty $imp.gitops.namespaces) -}}
-{{- fail "auth.impersonation.gitops.namespaces is empty, but the gitops tier is on. List the namespaces holding your Argo CD Applications and Flux objects, e.g. argocd, flux-system." -}}
-{{- end -}}
-{{- if and (has "node-debug" $tiers) (not $imp.nodeDebug.namespace) -}}
-{{- fail "auth.impersonation.nodeDebug.namespace is empty, but the node-debug tier is on. Radar creates node debug pods in default." -}}
-{{- end -}}
-
-{{- $lists := list (dict "key" "auth.impersonation.namespaces" "ns" ($imp.namespaces | default list)) (dict "key" "auth.impersonation.shell.namespaces" "ns" ($imp.shell.namespaces | default list)) (dict "key" "auth.impersonation.gitops.namespaces" "ns" ($imp.gitops.namespaces | default list)) -}}
-{{- if has "node-debug" $tiers }}{{ $lists = append $lists (dict "key" "auth.impersonation.nodeDebug.namespace" "ns" (list $imp.nodeDebug.namespace)) }}{{ end -}}
-{{- range $lists -}}
-{{- $key := .key -}}
-{{- range .ns -}}
-{{- if eq . $.Release.Namespace -}}
-{{- fail (printf "%s must not include Radar's own namespace %s: people who can change things there could use Radar's ServiceAccount and step outside the ceiling. Install Radar in a namespace of its own." $key .) -}}
-{{- end -}}
-{{- if and $.Values.rbac.namespaces (not (has . $.Values.rbac.namespaces)) -}}
-{{- fail (printf "%s has %s, which is outside rbac.namespaces. Radar is limited to those namespaces; add it there too, or remove it here." $key .) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

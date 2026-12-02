@@ -518,7 +518,7 @@ trend charts remain unavailable for Kubecost.
 | `argocd.token` | Inline Argo CD API token (dev only — lands in the release state) | `""` |
 | `argocd.url` | Explicit `argocd-server` URL; blank auto-discovers in-cluster | `""` |
 | `argocd.insecureTls` | Skip TLS verification for a self-signed `argocd-server` | `false` |
-| `auth.impersonation.mode` | `legacy` or `constrained`: whether Kubernetes holds Radar to a ceiling when it acts as a signed-in person. See [Constrained impersonation](#constrained-impersonation) for `profile`, `tiers` and the lists | `legacy` |
+| `auth.impersonation.mode` | `legacy` or `constrained`: whether Kubernetes holds Radar to a ceiling when it acts as a signed-in person. See [Constrained impersonation](#constrained-impersonation) for `grants` | `legacy` |
 | `disableExec` | Turn off pod exec through Radar for everyone on this cluster. See [Turning exec off](#turning-exec-off) | `false` |
 | `mcp.execTools` | Opt in to `exec_pod` (`--mcp-exec-tools`); requires pods/exec. With auth off, every reachable client shares Radar’s ServiceAccount permissions. Ignored with `--disable-exec` or `--mcp-read-only` | `false` |
 | `mcp.httpTools` | Opt in to in-cluster `curl_service` (`--mcp-http-tools`); requires get services/proxy. With auth off, every reachable client shares Radar’s ServiceAccount permissions. Ignored with disabled or read-only MCP; independent of exec | `false` |
@@ -635,99 +635,134 @@ In constrained mode you set a ceiling and Kubernetes enforces it: every request 
 
 Requirements: Kubernetes 1.36 or later (or 1.35 with the `ConstrainedImpersonation` feature gate on), Radar 1.23.0 or later, and `auth.kubernetesCredentials: impersonate`.
 
-Operate in `shop` and `payments`, no terminals:
+Reading is always on. Everything else is a grant: a capability allowed in a list of namespaces. Grants are a map keyed by a name you pick, so values files merge grant by grant.
 
 ```yaml
 auth:
   mode: oidc
   impersonation:
     mode: constrained
-    profile: operate
-    namespaces: [shop, payments]
+    grants:
+      prod:
+        allow: [operate]
+        namespaces: [shop, payments]
+      staging:
+        allow: [edit, secrets]
+        namespaces: [staging]
+      gitops:
+        allow: [operate]
+        namespaces: [argocd]      # Argo CD's Secrets stay hidden
+      platform:
+        allow: [nodes]            # no namespaces: cluster-wide
 ```
 
-Add YAML editing and terminals in `shop` only:
+Grant in the namespace where the object you act on lives: `argocd` for Argo CD Applications, `velero` for Velero schedules and backups. Where the controller's effects land doesn't matter to the ceiling.
+
+#### Capabilities
+
+| Capability | What Radar may do as a person | Risk it carries |
+|---|---|---|
+| read (always on) | The reads Radar makes as the person: logs, Helm lists, revisions, metrics, upgrade impact, node details, Velero backup details (logs, resource list, volumes), permission checks, discovery and API schema. Never Secret values, and never "read everything" | Reads what the person can read, within that list |
+| `operate` | Restart, scale, roll back, set image, pause and resume, CronJob trigger and suspend, pod evict, network-trace probes, and the actions of Argo CD, Flux, Argo Rollouts, Argo Workflows, Velero and CloudNativePG | Code runs in those namespaces, as any ServiceAccount there |
+| `edit` | `operate`, plus YAML apply, edit, delete and dry-run on the built-in catalogue (below) and on the CRD groups of the `rbac.crdGroups` collections that are on | Creating objects, including Pods with any ServiceAccount there |
+| `shell` | Pod terminals, the file browser, pod debug containers, CloudNativePG sessions | Code runs in any pod there |
+| `secrets` | Secret values: the Secret page and YAML, pod environment values from Secrets, Helm values, status and history, the Cluster API kubeconfig, CloudNativePG certificate expiry. Off unless granted | Reads every Secret the person can read there |
+| `nodes` | Cordon, uncordon, drain, node debug pods and node runtime data (kubelet `/metrics` and `/configz`). Cluster-wide: list no namespaces | Can disrupt the cluster; node debug is root on the node |
+
+Helm install, upgrade, rollback and uninstall need `edit` and `secrets` in the same namespace: Helm stores releases in Secrets, so the chart adds create, update and delete on Secrets (`<release>-ceiling-helm`) where both meet. Destroying a CloudNativePG instance deletes or detaches its PVCs, so it needs `edit`. Port-forward stays off in constrained mode.
+
+The catalogue: `configmaps`, `endpoints`, `persistentvolumeclaims`, `pods`, `replicationcontrollers`, `services`; `deployments`, `daemonsets`, `replicasets`, `statefulsets` (apps); `horizontalpodautoscalers` (autoscaling); `jobs`, `cronjobs` (batch); `poddisruptionbudgets` (policy); `ingresses`, `networkpolicies` (networking.k8s.io). RBAC, ServiceAccounts, Secrets, webhooks, CRDs and terminal or proxy access are never in it, and neither are built-in groups a collection names (`resource.k8s.io`, `apiregistration.k8s.io`).
+
+#### What each page needs
+
+| Page or feature | Needs | When refused |
+|---|---|---|
+| Restart, scale, rollback, set image, pause | `operate` | Disabled, naming `operate` and the namespace |
+| YAML edit, apply, delete | `edit` | Same |
+| Helm install, upgrade, rollback, uninstall | `edit` + `secrets` | Same, naming what is missing |
+| Argo CD, Flux, Rollouts, Velero, CloudNativePG actions | `operate`, where the object lives | Same |
+| Terminals, pod debug | `shell` | Same |
+| Cordon, drain, node debug, node runtime data | `nodes` | Same |
+| Secret detail page and YAML | `secrets` | Values hidden, with the reason |
+| Pod environment values from Secrets | `secrets` | Secret and key shown, not the value |
+| Helm values, status, history | `secrets` | The Helm list comes from object labels, as [without access to Secrets](../../../docs/helm.md#without-access-to-secrets) |
+| Cluster API kubeconfig download | `secrets` | Withheld, with the reason |
+| Logs, Velero backup details, upgrade impact, node details | read | Never refused by the ceiling |
+| Topology, timeline, issues, search, audit, resource lists (the Secrets list included) | none | Unchanged: these read Radar's own cache |
+
+#### Use cases
+
+| Use case | `grants:` |
+|---|---|
+| Look but don't touch: people browse, read logs and Helm lists; nobody changes anything through Radar | `{}` |
+| Day-to-day operations in production: restart, scale and roll back in shop and payments, no YAML edits | `prod: {allow: [operate], namespaces: [shop, payments]}` |
+| Full editing in staging, operations only in production | `staging: {allow: [edit, secrets], namespaces: [staging]}` · `prod: {allow: [operate], namespaces: [shop, payments]}` |
+| Terminals only where debugging is allowed | `prod: {allow: [operate], namespaces: [shop, payments]}` · `debug: {allow: [shell], namespaces: [shop]}` |
+| Sync Argo CD apps without seeing its credentials (repo and cluster Secrets stay hidden) | `gitops: {allow: [operate], namespaces: [argocd]}` |
+| Teams run Helm in their own namespaces | `team-a: {allow: [edit, secrets], namespaces: [team-a]}` |
+| Trigger Velero backups and restores | `backups: {allow: [operate], namespaces: [velero]}` |
+| Platform team drains and cordons nodes | `platform: {allow: [nodes]}` |
+| Radar Cloud: Hub users operate a customer cluster, and Hub can never go past what the customer allowed | The same grants, in the agent's values next to `cloud.enabled: true` |
+
+#### Namespaces that come and go
+
+Each namespace in a grant gets a RoleBinding, so it must exist when you install or upgrade; a missing one fails with Kubernetes' `namespaces "x" not found`. RBAC can't say "every namespace except kube-system", and Radar can't create bindings for new namespaces itself without the power to write RBAC, which is what the ceiling takes away.
+
+For namespaces created on the fly, bind them with your platform's own tools. The capability roles have stable names, `<release>-ceiling-operate`, `-edit`, `-shell`, `-secrets` and `-helm`, and are rendered even when no grant uses them. A RoleBinding in the new namespace to one of them, for Radar's ServiceAccount, is all a grant does:
 
 ```yaml
-auth:
-  impersonation:
-    mode: constrained
-    profile: operate
-    namespaces: [shop, payments]
-    tiers: [edit, shell]
-    shell:
-      namespaces: [shop]
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: radar-ceiling-operate
+  namespace: team-b             # the new namespace
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: radar-ceiling-operate   # <release>-ceiling-<capability>
+subjects:
+  - kind: ServiceAccount
+    name: radar                 # Radar's ServiceAccount
+    namespace: radar            # Radar's namespace
 ```
 
-#### Profiles and tiers
-
-Pick a profile, then add tiers. Each tier that makes changes needs its namespace list, except `nodes` and `node-runtime`, which act on the whole cluster by nature.
-
-| Profile or tier | What Radar may do as a person | Risk it carries |
-|---|---|---|
-| `read` (profile) | Only the reads Radar makes as the person: logs, Helm history, pod environment, revisions, Rollouts, metrics, upgrade-readiness lists, permission checks and integration results, plus discovery, version and API schema. Never "read everything" | Reads credential-holding objects as anyone |
-| `operate` (profile) | `read`, plus restart, rollback, set image, scale, pause and resume, CronJob trigger and suspend, and Argo Rollouts actions in `namespaces` | Code runs in those namespaces, as any ServiceAccount there |
-| `shell` | Terminals and pod debug containers in `shell.namespaces` | Code runs in any pod there |
-| `gitops` | Argo CD and Flux actions on the objects in `gitops.namespaces` (where the Applications and Flux objects live, often `argocd` and `flux-system`) | Reaches as far as the controller's permissions; Argo CD prune can delete namespaces |
-| `edit` | YAML apply, edit, delete and dry-run on the catalogue (below) and `crdGroups` in `namespaces` | `patch` and `create` can create objects |
-| `nodes` | Cordon, uncordon and drain. Cluster-wide: drain lists and evicts pods in every namespace | Can disrupt the cluster |
-| `helm-restricted` | Helm install, upgrade, rollback and uninstall in `namespaces`, limited to `helmRestricted.resources` (default: the catalogue and `crdGroups`) and Helm's release Secrets. Charts with other types fail | Bounded by the type list, but can create, change and delete any Secret in those namespaces, whatever `actions` says: Helm stores releases in Secrets and RBAC can't narrow that |
-| `helm-admin` | Helm with no type limit in `namespaces` | Effectively legacy in those namespaces, terminals included |
-| `probes` | Network-trace probes through the services and pods proxy in `namespaces` | Reaches in-cluster services |
-| `node-debug` | Privileged debug pods on nodes, created in `nodeDebug.namespace` (Radar uses `default`) | Root on the node |
-| `node-runtime` | Kubelet data through the node proxy. Cluster-wide | Root on the node |
-| `upgrade-metrics` | The API server's `/metrics` for upgrade checks. Without it, the upgrade report says what it couldn't see | Low |
-
-Port-forward stays off in constrained mode.
-
-#### The lists underneath
-
-Profiles and tiers fill these lists; you can fine-tune them:
-
-| Value | Meaning |
-|---|---|
-| `auth.impersonation.namespaces` | Where operate, edit, helm-restricted, helm-admin and probes act. Empty means no changes anywhere, never "everywhere". Each namespace gets a RoleBinding: RBAC can't say "all except kube-system", and Radar can't create the bindings itself without the power to write RBAC, which is what the ceiling takes away. Add namespaces as they appear |
-| `auth.impersonation.actions` | Verbs allowed there for operate, edit and helm-restricted: `patch`, `update`, `create`, `delete`. Server-side apply creates a missing object with `patch` alone, so leave `patch` out wherever creating isn't wanted |
-| `auth.impersonation.resources.exclude` | Types removed from the catalogue, as `<resource>.<group>` (`networkpolicies.networking.k8s.io`) or `<resource>` for the core group (`pods`). Operate loses its actions on them too |
-| `auth.impersonation.crdGroups` | CRD API groups edit and helm-restricted may also act on, by exact name. Integration actions (CloudNativePG, Velero) need their group here and the `edit` tier |
-| `auth.impersonation.shell.namespaces` | Where the shell tier opens terminals |
-| `auth.impersonation.gitops.namespaces` | Where the GitOps objects live (not where they deploy to) |
-| `auth.impersonation.helmRestricted.resources` | Types helm-restricted may read, create, change and delete, as whole types (no wildcards or subresources) |
-| `auth.impersonation.nodeDebug.namespace` | Where node debug pods are created. Radar uses `default` |
-| `auth.impersonation.velero.namespaces` | Where Velero runs, e.g. `[velero]`. Showing a backup's or restore's logs, contents and volumes creates a DownloadRequest there, so list it for those views to work (with `rbac.crdGroups.velero`, and only inside `rbac.namespaces` when set). Empty by default, since a RoleBinding needs the namespace to exist |
-| `auth.impersonation.clusterScoped` | Cluster-level actions, empty by default, e.g. `{resource: namespaces, verbs: [delete]}`. Built-in namespaced types are refused, but the chart can't tell a namespaced CRD apart: one named here would be allowed in every namespace |
-| `auth.impersonation.extraRules` | Raw ceiling rules for experts, bound cluster-wide, with verbs written as `impersonate-on:user-info:<verb>` |
-
-The catalogue: `configmaps`, `endpoints`, `persistentvolumeclaims`, `pods`, `replicationcontrollers`, `services`; `deployments`, `daemonsets`, `replicasets`, `statefulsets` (apps); `horizontalpodautoscalers` (autoscaling); `jobs`, `cronjobs` (batch); `poddisruptionbudgets` (policy); `ingresses`, `networkpolicies` (networking.k8s.io). RBAC, ServiceAccounts, Secrets, webhooks, CRDs and terminal or proxy access are never in it.
-
-The read profile is an exact list of what Radar's code reads as a person, kept with the code each entry comes from in [`files/impersonation-ceiling.yaml`](files/impersonation-ceiling.yaml). Topology, timeline, issues, resource lists and audit read Radar's own cache and don't depend on it. The MCP `wait_for` tool reads any kind it's given as the person, so waiting on a kind outside the list is refused; add a rule in `extraRules` if you need one.
+A Kyverno generate rule or your namespace provisioning can create it. `-edit` already includes everything in `-operate`; for Helm bind `-edit`, `-secrets` and `-helm`.
 
 #### What the chart renders
 
 - No plain `impersonate` grant anywhere: Kubernetes falls back to it when the ceiling refuses, which would bypass the ceiling. Upgrading from legacy rewrites the same ClusterRoles without it.
-- `<release>-ceiling-cluster` (ClusterRole and ClusterRoleBinding): who Radar may act as (`impersonate:user-info` on users and groups), discovery and API schema, the startup check (a SelfSubjectReview as `radar:impersonation-probe`), cluster-scoped reads, `nodes`, `node-runtime`, `upgrade-metrics`, `clusterScoped` and `extraRules`.
-- `<release>-ceiling-read`: namespaced reads, bound like Radar's own role (cluster-wide, or in `rbac.namespaces`).
-- `<release>-ceiling-write`, `-shell`, `-gitops`, `-node-debug`, `-velero`: ClusterRoles bound by one RoleBinding per listed namespace. Every listed namespace must exist, or the install fails.
-- Every write grant (operate, the write tiers, `clusterScoped`, `crdGroups`, helm-restricted) also allows `get` on the same types and namespaces: Radar reads an object before it changes or deletes it.
-- The Radar container gets `RADAR_IMPERSONATION_MODE`, `RADAR_IMPERSONATION_PROFILE` and `RADAR_IMPERSONATION_TIERS`.
+- `<release>-ceiling-cluster` (ClusterRole and ClusterRoleBinding): who Radar may act as (`impersonate:user-info` on users and groups), discovery and API schema, the startup check (a SelfSubjectReview as `radar:impersonation-probe`), cluster-scoped reads, `/metrics`, `clusterScoped` and `extraRules`.
+- `<release>-ceiling-read`: namespaced reads, bound like Radar's own role (cluster-wide, or in `rbac.namespaces`). The rule data, with the code each entry comes from, is in [`files/impersonation-ceiling.yaml`](files/impersonation-ceiling.yaml).
+- One ClusterRole per capability: `-operate`, `-edit`, `-shell`, `-secrets`, `-helm`, `-nodes`, and `-node-debug` (the node debug pods `nodes` creates in `default`).
+- One RoleBinding per namespace and capability, however many grants list it. A namespace with `edit` gets no `-operate` binding; one with `edit` and `secrets` also gets `-helm`.
+- `nodes`: a ClusterRoleBinding to `-nodes`, and a RoleBinding to `-node-debug` in `default` (left out when `rbac.namespaces` is set without `default`, so node debug is then refused).
+- Every write rule also allows `get` on the same types: Radar reads an object before it changes or deletes it.
+- The Radar container gets `RADAR_IMPERSONATION_MODE=constrained`. Legacy renders exactly as before.
 
 #### What the chart refuses in constrained mode
 
 - `auth.kubernetesCredentials: user-token`, or no sign-in and no Radar Cloud.
+- A grant with an unknown capability, with `read` (always on), or with nothing in `allow`.
+- `nodes` with namespaces, or a namespaced capability (`operate`, `edit`, `shell`, `secrets`) with none.
+- A namespace that is Radar's own, or outside `rbac.namespaces` when that is set; `nodes` when Radar runs in `default`, where node debug pods are created.
 - A rule with the verb `impersonate` or a wildcard verb in `rbac.additionalRules` or `extraRules`; any other `impersonate…` verb in `rbac.additionalRules`; an `extraRules` verb that isn't `impersonate-on:user-info:<verb>`.
 - An `rbac.additionalRules` rule in the core group or every group on an `exec`, `attach`, `portforward` or `proxy` subresource, or on every resource. Other `rbac.additionalRules` are Radar's own access and sit outside the ceiling.
-- A `crdGroups` entry that is empty, a wildcard or a built-in group; a `helmRestricted.resources` entry with a wildcard or a subresource.
 - A `clusterScoped` entry naming a built-in namespaced type or a subresource of one.
-- A write, shell, GitOps or node-debug namespace that is Radar's own namespace or outside `rbac.namespaces`.
-- `operate` or a tier that makes changes with an empty namespace list.
 - ServiceAccount grants that would get around the ceiling: `rbac.podExec`, `rbac.portForward`, `rbac.selfUpgrade`, `rbac.viewNodeRuntime`, `rbac.crdGroups.all`, and an empty or wildcard `rbac.additionalCrdGroups` entry.
 - An `image.tag` older than 1.23.0.
 
+Every refusal says how to fix it.
+
+#### Experts: `clusterScoped` and `extraRules`
+
+- `auth.impersonation.clusterScoped`: cluster-level actions, empty by default, so deleting a namespace is impossible unless named, e.g. `{resource: namespaces, verbs: [delete]}`. Built-in namespaced types are refused, but the chart can't tell a namespaced CRD apart: one named here would be allowed in every namespace.
+- `auth.impersonation.extraRules`: raw ceiling rules, bound cluster-wide, with verbs written as `impersonate-on:user-info:<verb>`. The MCP `wait_for` tool reads any kind it's given as the person, so waiting on a kind outside the read list is refused; add a rule here if you need one.
+
 #### What it doesn't promise
 
-- Radar's own reads are outside the ceiling, including every Secret in the cluster when sign-in is on.
+- Radar's own reads are outside the ceiling, including every Secret in the cluster when sign-in is on. The `secrets` capability decides what Radar shows people, not what Radar's cache holds.
 - Allowing workload changes in a namespace allows code to run there, as any ServiceAccount in that namespace.
-- GitOps controllers act with their own power.
+- GitOps controllers act with their own power: an Argo CD sync allowed in `argocd` deploys wherever the Application points, and prune can delete namespaces.
 - Constrained mode doesn't limit who Radar can act as; user-token mode does that. People in `system:masters` can't be impersonated in this mode, and Radar refuses ServiceAccount users.
 - Kubernetes takes up to 10 seconds to apply a tightened ceiling.
 - Permissions granted outside this chart can undo the ceiling. Constrained mode only holds if nothing else grants Radar's service account impersonation or admin rights. Check:

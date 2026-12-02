@@ -439,83 +439,32 @@ auth:
     # ServiceAccount impersonation or admin rights. Radar's own reads (its
     # cache, which holds every Secret when auth is on) are outside it.
     mode: legacy
-    # Preset for what Radar may do as a person (constrained only):
-    # "read": only the reads Radar makes as the person (logs, Helm history,
-    #   pod environment, revisions, metrics, upgrade checks, integration
-    #   results, permission checks), plus discovery, version and API schema.
-    #   Never "read everything".
-    # "operate": read, plus restart, rollback, set image, scale, pause and
-    #   resume, CronJob trigger and suspend, and Argo Rollouts actions, in
-    #   `namespaces`. Changing a workload runs code there as any
-    #   ServiceAccount in that namespace.
-    profile: read
-    # Opt-in additions on top of the profile (constrained only). Each needs
-    # its namespace list, except nodes and node-runtime, which act on the
-    # whole cluster by nature.
-    #   shell            pod terminals and pod debug containers, in shell.namespaces
-    #   gitops           Argo CD and Flux actions on the objects in gitops.namespaces. The
-    #                    controllers act with their own power (Argo prune can delete namespaces)
-    #   edit             YAML apply, edit, delete and dry-run on the resource types below, in `namespaces`
-    #   nodes            cordon, uncordon and drain (drain lists and evicts pods in every namespace)
-    #   helm-restricted  Helm install, upgrade, rollback and uninstall in `namespaces`, limited
-    #                    to helmRestricted.resources; charts with other types fail
-    #   helm-admin       Helm with no type limit in `namespaces`: effectively legacy there,
-    #                    pod terminals included
-    #   probes           network-trace probes through the services and pods proxy, in `namespaces`
-    #   node-debug       privileged debug pods on nodes (root on the node), in nodeDebug.namespace
-    #   node-runtime     kubelet data through the node proxy (root on the node), cluster-wide
-    #   upgrade-metrics  the API server's /metrics for upgrade checks
-    tiers: []
-    # Namespaces where operate, edit, helm-restricted, helm-admin and probes
-    # act. Empty means no writes anywhere, never "everywhere". Each namespace
-    # gets a RoleBinding, so add namespaces as they appear. Must not include
-    # Radar's own namespace, and must be inside rbac.namespaces when set.
-    namespaces: []
-    # Verbs allowed in those namespaces for operate, edit and helm-restricted.
-    # "patch" also lets server-side apply create objects that don't exist yet.
-    actions: [patch, update, create, delete]
-    resources:
-      # Types removed from the built-in catalogue that edit and
-      # helm-restricted act on (operate loses its actions on them too), as
-      # <resource>.<group>, or <resource> for the core group, e.g.
-      # [networkpolicies.networking.k8s.io, pods]. The catalogue: configmaps,
-      # endpoints, persistentvolumeclaims, pods, replicationcontrollers,
-      # services, {deployments,daemonsets,replicasets,statefulsets}.apps,
-      # horizontalpodautoscalers.autoscaling, {jobs,cronjobs}.batch,
-      # poddisruptionbudgets.policy, {ingresses,networkpolicies}.networking.k8s.io.
-      # RBAC, ServiceAccounts, Secrets, webhooks, CRDs and terminal or proxy
-      # access are never in it.
-      exclude: []
-    # CRD API groups edit and helm-restricted may also act on, by exact name,
-    # e.g. [postgresql.cnpg.io, velero.io]. Integration actions (CloudNativePG,
-    # Velero) need their group here and the edit tier. Built-in groups, empty
-    # names and "*" are refused.
-    crdGroups: []
-    shell:
-      # Namespaces where the shell tier opens terminals.
-      namespaces: []
-    gitops:
-      # Namespaces holding the Argo CD Applications and Flux objects Radar
-      # acts on (not where they deploy to), e.g. [argocd, flux-system].
-      namespaces: []
-    helmRestricted:
-      # Types Helm may read, create, change and delete under helm-restricted,
-      # as <resource>.<group> or <resource>. Empty means the catalogue (minus
-      # resources.exclude) plus crdGroups. Helm stores releases in Secrets, so
-      # this tier always allows creating, changing and deleting every Secret
-      # in `namespaces`, whatever `actions` says: RBAC can't narrow it to
-      # release Secrets. Wildcards and subresources are refused.
-      resources: []
-    nodeDebug:
-      # Namespace Radar creates node debug pods in. Radar uses "default".
-      namespace: default
-    velero:
-      # Namespaces Velero runs in, e.g. [velero]. Showing a backup's or
-      # restore's logs, contents and volumes creates a DownloadRequest there,
-      # so list them for those views to work under any profile. Each gets a
-      # RoleBinding, so the namespace must exist. Rendered only with
-      # rbac.crdGroups.velero, and only inside rbac.namespaces when set.
-      namespaces: []
+    # What Radar may do as a person beyond reading (constrained only), as
+    # named grants. A map, so values files merge grant by grant. Each grant
+    # allows capabilities in namespaces; grants add up. Grant in the namespace
+    # where the object you click lives (argocd for Argo CD Applications,
+    # velero for Velero). Reading (logs, Helm lists, revisions, metrics,
+    # upgrade checks, Velero backup details) is always on.
+    #   operate  restart, scale, rollback, set image, pause, CronJob trigger,
+    #            and Argo CD, Flux, Rollouts, Velero and CloudNativePG actions,
+    #            plus network-trace probes. Code runs in those namespaces as
+    #            any ServiceAccount there
+    #   edit     operate, plus YAML apply, edit and delete on built-in workload
+    #            types and the CRD groups of the rbac.crdGroups collections on
+    #   shell    pod terminals and debug containers
+    #   secrets  Secret values: the Secret page and YAML, pod environment
+    #            values, Helm values, status and history. Off unless granted.
+    #            Helm actions need edit and secrets in the same namespace
+    #   nodes    cordon, drain, node debug pods (in default) and node runtime
+    #            data. Cluster-wide: list no namespaces
+    # Each namespace gets a RoleBinding to <release>-ceiling-<capability>, so
+    # it must exist. Not Radar's own namespace, and inside rbac.namespaces when
+    # set. Example:
+    #   grants:
+    #     prod: {allow: [operate], namespaces: [shop, payments]}
+    #     staging: {allow: [edit, secrets], namespaces: [staging]}
+    #     platform: {allow: [nodes]}
+    grants: {}
     # Cluster-level actions. Empty by default, so deleting a namespace is
     # impossible unless named here. Each entry names a cluster-scoped type and
     # its verbs, e.g. {resource: namespaces, verbs: [delete]} or
