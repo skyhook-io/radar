@@ -144,7 +144,7 @@ export function SubstrateView({ namespaces, selectedResource, onOpenResource, on
   const screen = (() => {
     if (route.actor) return <SubstrateActorPage actor={route.actor} onOpenSubject={openSubject} />
     if (route.template) return <SubstrateTemplatePage template={route.template} onOpenSubject={openSubject} />
-    if (route.pool) return <SubstratePoolPage pool={route.pool} onOpenResource={onOpenResource} />
+    if (route.pool) return <SubstratePoolPage pool={route.pool} onOpenResource={inspectResource} />
     return (
       <SubstrateScreenGate query={workspace} discoveryPending={discoveryPending} discovered={discovered}>
         {(data) => {
