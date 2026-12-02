@@ -1506,8 +1506,8 @@ a rule with the same name, the file first by name wins.
 ### Rules from Radar Cloud
 
 An organization owner can save one rules document for the whole organization in
-Radar Cloud, under **Settings → Relationship rules**: upload a `.yaml`, `.yml`
-or `.json` file, or paste the document. A document Radar can't use is refused
+Radar Cloud, in the **Relationship rules** section of **Settings → Organization**:
+upload a `.yaml`, `.yml` or `.json` file, or paste the document. A document Radar can't use is refused
 there with each problem named by rule and field, and nothing changes. Members
 can view and download the saved document.
 
