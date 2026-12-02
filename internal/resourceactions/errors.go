@@ -7,6 +7,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
+	"github.com/skyhook-io/radar/internal/k8s"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/workloadrestart"
 )
@@ -97,6 +98,19 @@ func ErrForbidden(msg string, cause error) *Error {
 	return newError(http.StatusForbidden, pkgactions.ErrCodeForbidden, msg, pkgactions.RetryNone, pkgactions.DispatchNotDispatched, "rejected", cause)
 }
 
+// errForbidden keeps the refusal Radar's constrained impersonation wrote
+// (the operator's ceiling, or an account Radar won't act for): saying the
+// caller lacks permission would mislead a cluster admin.
+func errForbidden(err error, callerDenied string) *Error {
+	if status, ok := err.(apierrors.APIStatus); ok || errors.As(err, &status) {
+		switch string(status.Status().Reason) {
+		case k8s.ErrorCodeRadarCeiling, k8s.ErrorCodeIdentityUnsupported:
+			return ErrForbidden(status.Status().Message, err)
+		}
+	}
+	return ErrForbidden(callerDenied, err)
+}
+
 func ErrActionNotFound(id ActionID) *Error {
 	return newError(http.StatusNotFound, pkgactions.ErrCodeActionNotFound, "unknown resource action "+string(id), pkgactions.RetryNone, pkgactions.DispatchNotDispatched, "rejected", nil)
 }
@@ -154,7 +168,7 @@ func ClassifyReadError(err error, targetDesc string) *Error {
 	case apierrors.IsNotFound(err):
 		return ErrTargetNotFound(targetDesc+" was not found", err)
 	case apierrors.IsForbidden(err):
-		return ErrForbidden("caller is not permitted to read "+targetDesc, err)
+		return errForbidden(err, "caller is not permitted to read "+targetDesc)
 	case apierrors.IsUnauthorized(err):
 		return ErrIdentityRequired(http.StatusUnauthorized, "Kubernetes rejected caller credentials while reading "+targetDesc)
 	case apierrors.IsTooManyRequests(err):
@@ -187,7 +201,7 @@ func ClassifyPreconditionedWriteError(err error, targetDesc string) *Error {
 	case apierrors.IsNotFound(err):
 		return ErrTargetNotFound(targetDesc+" was not found", err)
 	case apierrors.IsForbidden(err):
-		return ErrForbidden("caller is not permitted to modify "+targetDesc, err)
+		return errForbidden(err, "caller is not permitted to modify "+targetDesc)
 	case apierrors.IsUnauthorized(err):
 		return ErrIdentityRequired(http.StatusUnauthorized, "Kubernetes rejected caller credentials")
 	case workloadrestart.IsImmutableUID(err):
