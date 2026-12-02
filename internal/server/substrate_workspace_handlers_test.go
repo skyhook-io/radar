@@ -39,11 +39,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	fakediscovery "k8s.io/client-go/discovery/fake"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/integration"
 	"github.com/skyhook-io/radar/internal/k8s"
 	substrateapi "github.com/skyhook-io/radar/internal/substrate"
@@ -328,42 +330,43 @@ func useTestCluster(t *testing.T, host string) {
 	t.Cleanup(func() { k8s.SetTestConfig(old) })
 }
 
-// substrateTestServer is a local Radar on loopback with a Substrate manager
-// reading settings from a temporary store. Unless kube names a binding, the
-// manager's capture follows the current profile target, as in production.
 func substrateTestServer(t *testing.T, kube substrateapi.Kube) *Server {
 	t.Helper()
+	t.Cleanup(k8s.SnapshotTestConnection())
 	t.Cleanup(k8s.SetTestLocalMode())
 	t.Cleanup(k8s.SetTestProfileSource("/fixture/substrate", "dev", "developer"))
 	useTestCluster(t, "https://cluster-a")
-	store := substrateapi.NewStore(filepath.Join(t.TempDir(), "config.json"))
-	m := substrateapi.NewManager(store, func() (substrateapi.Kube, error) {
-		k := kube
-		if k.Binding == "" {
-			target, err := k8s.CurrentProfileTarget()
-			if err != nil {
-				return k, err
-			}
-			k.Binding, k.Fingerprint, k.Context = target.Binding, target.Fingerprint, target.Context
+	runtime := connectionruntime.New(nil, connectionruntime.Settings{})
+	runtime.SubstrateStore = substrateapi.NewStore(filepath.Join(t.TempDir(), "config.json"))
+	t.Cleanup(k8s.SetTestIntegrations(nil))
+	admitTestIntegrations(t, runtime)
+	t.Cleanup(k8s.RetireServingConnection)
+	if kube.Client != nil {
+		target, err := k8s.CurrentProfileTarget()
+		if err != nil {
+			t.Fatal(err)
 		}
-		return k, nil
-	})
-	t.Cleanup(m.Reset)
-	return &Server{listenAddress: "127.0.0.1", substrate: m}
+		kube.Binding, kube.Fingerprint, kube.Context = target.Binding, target.Fingerprint, target.Context
+		set := currentTestIntegrations()
+		set.Substrate = substrateapi.NewManager(runtime.SubstrateStore, kube, runtime.SubstrateInstallation.Settings)
+		t.Cleanup(k8s.SetTestIntegrations(&set))
+	}
+	return &Server{listenAddress: "127.0.0.1", integrationRuntime: runtime}
 }
 
-// saveTestSettings saves settings for whatever the manager captures now.
 func saveTestSettings(t *testing.T, s *Server, settings *substrateapi.Settings) {
 	t.Helper()
-	k, err := s.substrate.Kube()
+	target, err := k8s.CurrentProfileTarget()
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, revision, err := s.substrate.Store.GetRevision(k.Binding)
+	_, _, revision, err := s.integrationRuntime.SubstrateStore.GetRevision(target.Binding)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.substrate.SaveRevision(context.Background(), substrateapi.Target{Binding: k.Binding, Context: k.Context, Fingerprint: k.Fingerprint}, revision, settings); err != nil {
+	if err := currentTestIntegrations().Substrate.SaveRevision(context.Background(), substrateapi.Target{
+		Binding: target.Binding, Context: target.Context, Fingerprint: target.Fingerprint,
+	}, revision, settings); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -409,7 +412,7 @@ func putConnection(t *testing.T, s *Server, settings map[string]any, out any) *h
 // older view does.
 func putConnectionFor(t *testing.T, s *Server, target k8s.ProfileTarget, settings map[string]any, out any) *httptest.ResponseRecorder {
 	t.Helper()
-	_, _, revision, err := s.substrate.Store.GetRevision(target.Binding)
+	_, _, revision, err := s.integrationRuntime.SubstrateStore.GetRevision(target.Binding)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +449,7 @@ func call(t *testing.T, s *Server, h http.HandlerFunc, c substrateCall, out any)
 		req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
 	}
 	rec := httptest.NewRecorder()
-	h(rec, req)
+	bindRequestConnection(h).ServeHTTP(rec, req)
 	if out != nil && rec.Code == http.StatusOK {
 		if err := json.Unmarshal(rec.Body.Bytes(), out); err != nil {
 			t.Fatalf("decode %s: %v\n%s", c.path, err, rec.Body.String())
@@ -740,7 +743,8 @@ func TestSubstrateSharedListenerRefusesConnection(t *testing.T) {
 	if status.CanConfigure || status.APITier.State != substrateapi.TierDisabled || status.APITier.Code != substrateapi.CodeSharedRadar {
 		t.Errorf("status = %+v", status)
 	}
-	if saved, _, _ := s.substrate.SavedSettings(); saved != nil {
+	target, _ := k8s.CurrentProfileTarget()
+	if _, saved, _ := s.integrationRuntime.SubstrateStore.Get(target.Binding); saved {
 		t.Error("refused PUT saved settings")
 	}
 }
@@ -753,7 +757,8 @@ func TestSubstrateCrossSitePutRefused(t *testing.T) {
 	if rec.Code != http.StatusForbidden || substrateErrorCode(t, rec) != "cross_origin_refused" {
 		t.Errorf("cross-site PUT = %d %s", rec.Code, rec.Body)
 	}
-	if saved, _, _ := s.substrate.SavedSettings(); saved != nil {
+	target, _ := k8s.CurrentProfileTarget()
+	if _, saved, _ := s.integrationRuntime.SubstrateStore.Get(target.Binding); saved {
 		t.Error("cross-site PUT saved settings")
 	}
 }
@@ -807,6 +812,7 @@ func TestSubstrateConnectionBoundToReviewedTarget(t *testing.T) {
 	call(t, s, s.handleGetSubstrateConnection, substrateCall{path: "/api/substrate/connection"}, &onA)
 
 	useTestCluster(t, "https://cluster-b")
+	admitTestIntegrations(t, s.integrationRuntime)
 	rec := putConnectionFor(t, s, onA.Target, map[string]any{"identity": "tokenFile", "tokenFile": tokenFile(t, fullToken)}, nil)
 	if rec.Code != http.StatusConflict || substrateErrorCode(t, rec) != substrateapi.CodeTargetChanged {
 		t.Fatalf("save reviewed on A, sent after a switch to B = %d %s", rec.Code, rec.Body)
@@ -816,13 +822,14 @@ func TestSubstrateConnectionBoundToReviewedTarget(t *testing.T) {
 	if onB.Saved || onB.Target.Fingerprint == onA.Target.Fingerprint {
 		t.Errorf("B after the refused save = %+v", onB)
 	}
-	if _, ok, _ := s.substrate.Store.Get(onA.Target.Binding); ok {
+	if _, ok, _ := s.integrationRuntime.SubstrateStore.Get(onA.Target.Binding); ok {
 		t.Error("the refused save wrote settings")
 	}
 
 	// A disconnect reviewed on B, sent after a switch back to A, is refused
 	// too, and leaves A's settings in place.
 	useTestCluster(t, "https://cluster-a")
+	admitTestIntegrations(t, s.integrationRuntime)
 	if rec := putConnection(t, s, fakeConnection(t, fullToken), nil); rec.Code != http.StatusOK {
 		t.Fatalf("save on A = %d %s", rec.Code, rec.Body)
 	}
@@ -862,13 +869,10 @@ func TestSubstrateActorsReachBeyondTheSnapshot(t *testing.T) {
 }
 
 func TestSubstrateSettingsForAnotherClusterAreNotUsed(t *testing.T) {
-	kube := substrateapi.Kube{Binding: "b", Fingerprint: "cluster-a", Context: "ctx"}
-	s := substrateTestServer(t, kube)
+	s := substrateTestServer(t, substrateapi.Kube{})
 	connectFake(t, s, defaultFake(), fullToken)
-	s.substrate.Kube = func() (substrateapi.Kube, error) {
-		kube.Fingerprint = "cluster-b"
-		return kube, nil
-	}
+	useTestCluster(t, "https://cluster-b")
+	admitTestIntegrations(t, s.integrationRuntime)
 	var status substrateStatusResponse
 	call(t, s, s.handleSubstrateStatus, substrateCall{path: "/api/substrate/status"}, &status)
 	if status.APITier.Code != substrateapi.CodeTargetChanged {
@@ -1002,21 +1006,20 @@ func TestSubstrateLogScanSkipsOversizedLines(t *testing.T) {
 	}
 }
 
-func TestSubstrateCaptureRefusedDuringContextOperation(t *testing.T) {
-	t.Cleanup(k8s.SetTestContextOperationInProgress(true))
-	if _, err := currentSubstrateKube(); !errors.Is(err, substrateapi.ErrClusterChanging) {
-		t.Fatalf("capture during a context operation = %v, want ErrClusterChanging", err)
-	}
+func TestSubstrateRetirementCannotServeCachedActors(t *testing.T) {
 	s := substrateTestServer(t, substrateapi.Kube{})
-	s.substrate.Kube = currentSubstrateKube
-	var status substrateStatusResponse
-	call(t, s, s.handleSubstrateStatus, substrateCall{path: "/api/substrate/status"}, &status)
-	if status.APITier.Code != substrateapi.CodeContextChanged {
-		t.Errorf("tier during a switch = %+v", status.APITier)
+	connectFake(t, s, defaultFake(), fullToken)
+	if snap, _ := currentTestIntegrations().Substrate.Snapshot(t.Context()); snap == nil {
+		t.Fatal("failed to warm Substrate")
 	}
-	rec := call(t, s, s.handleSubstrateActors, substrateCall{path: "/api/substrate/actors"}, nil)
-	if rec.Code != http.StatusConflict || substrateErrorCode(t, rec) != substrateapi.CodeContextChanged {
-		t.Errorf("actors during a switch = %d %s", rec.Code, rec.Body)
+	ctx := k8s.CaptureConnection(t.Context())
+	member := connectionruntime.Capture(ctx).Substrate
+	k8s.RetireServingConnection()
+	if snap, tier := member.Snapshot(ctx); snap != nil || tier.Code != substrateapi.CodeContextChanged {
+		t.Fatalf("retired member served a snapshot: %+v, %+v", snap, tier)
+	}
+	if connectionruntime.Capture(ctx).Substrate != nil {
+		t.Fatal("retired admission still publishes a member")
 	}
 }
 
@@ -1196,10 +1199,6 @@ func TestSubstrateEveryAPIRouteRejectsSharedRadar(t *testing.T) {
 	for _, mode := range []string{"shared-listener", "auth", "cloud"} {
 		t.Run(mode, func(t *testing.T) {
 			s := substrateTestServer(t, substrateapi.Kube{})
-			s.substrate.Kube = func() (substrateapi.Kube, error) {
-				t.Error("the API-tier manager was reached in " + mode)
-				return substrateapi.Kube{}, nil
-			}
 			switch mode {
 			case "shared-listener":
 				s.listenAddress = "0.0.0.0"
@@ -1386,7 +1385,7 @@ func TestSubstrateActorLogsFromLastNode(t *testing.T) {
 	connectFake(t, s, f, fullToken)
 	setPods := func(pods ...*corev1.Pod) {
 		prev := substrateWorkerPodsOn
-		substrateWorkerPodsOn = func(node string) ([]*corev1.Pod, bool) {
+		substrateWorkerPodsOn = func(_ context.Context, node string) ([]*corev1.Pod, bool) {
 			if node != "node-1" {
 				t.Errorf("searched node %s, want the actor's assigned node", node)
 			}
@@ -1481,7 +1480,7 @@ func TestSubstrateActorLogsFromLastNode(t *testing.T) {
 	})
 	t.Run("none found in a cache without every namespace's Pods proves nothing", func(t *testing.T) {
 		prev := substrateWorkerPodsOn
-		substrateWorkerPodsOn = func(string) ([]*corev1.Pod, bool) { return nil, false }
+		substrateWorkerPodsOn = func(context.Context, string) ([]*corev1.Pod, bool) { return nil, false }
 		t.Cleanup(func() { substrateWorkerPodsOn = prev })
 		nodeGone(false)
 		if resp := read(); resp.ReasonCode != "podsNotCollected" || strings.Contains(resp.Reason, "is gone") {
@@ -1569,7 +1568,7 @@ func TestSubstrateRowsCarryWorkerImpact(t *testing.T) {
 	f.workers[0].Status.State = ateapi.WorkerState_WORKER_STATE_UNAVAILABLE
 	f.actors = append(f.actors, fakeActor("research", "stuck-1", "lang", ateapi.ActorState_ACTOR_STATE_RESUMING, time.Now().Add(-time.Hour)))
 	prev := substrateWorkerPods
-	substrateWorkerPods = func([]model.Worker) model.WorkerPods {
+	substrateWorkerPods = func(context.Context, []model.Worker) model.WorkerPods {
 		return model.WorkerPods{"agents/agent-pool-abc": {Ready: true, HasIP: true}}
 	}
 	t.Cleanup(func() { substrateWorkerPods = prev })
@@ -1712,7 +1711,7 @@ func TestSubstratePoolCountsWorkerPods(t *testing.T) {
 		}
 		return p
 	}
-	substrateNamespaceWorkerPods = func(ns string) ([]*corev1.Pod, bool) {
+	substrateNamespaceWorkerPods = func(_ context.Context, ns string) ([]*corev1.Pod, bool) {
 		other := ready("other-0", true, false)
 		other.Labels[substrateWorkerPodLabel] = "other-pool"
 		return []*corev1.Pod{ready("w-0", true, false), ready("w-1", false, false), ready("w-2", true, true), other}, true
@@ -1730,13 +1729,13 @@ func TestSubstratePoolCountsWorkerPods(t *testing.T) {
 		t.Errorf("a pool with no Pods counts 0 when Pods were read: %+v", got)
 	}
 	// The lister answers nil for a namespace with no worker Pods left.
-	substrateNamespaceWorkerPods = func(string) ([]*corev1.Pod, bool) { return nil, true }
+	substrateNamespaceWorkerPods = func(context.Context, string) ([]*corev1.Pod, bool) { return nil, true }
 	gone := []model.Pool{{Namespace: "agents", Name: "agent-pool", ReportedReady: new(int64(3))}}
 	s.withPoolPods(httptest.NewRequest(http.MethodGet, "/", nil), gone)
 	if ready, known := gone[0].ReadyWorkers(); !known || ready != 0 || gone[0].Pods == nil || *gone[0].Pods != (model.PoolPods{}) {
 		t.Errorf("a read namespace with no worker Pods counts 0: %+v", gone[0])
 	}
-	substrateNamespaceWorkerPods = func(string) ([]*corev1.Pod, bool) { return nil, false }
+	substrateNamespaceWorkerPods = func(context.Context, string) ([]*corev1.Pod, bool) { return nil, false }
 	unread := []model.Pool{{Namespace: "agents", Name: "agent-pool", ReportedReady: new(int64(3))}}
 	s.withPoolPods(httptest.NewRequest(http.MethodGet, "/", nil), unread)
 	if ready, known := unread[0].ReadyWorkers(); !known || ready != 3 || unread[0].Pods != nil {
@@ -1915,7 +1914,7 @@ func TestSubstrateSettingsCodesSplit(t *testing.T) {
 	if rec := putConnection(t, s, map[string]any{"identity": "root"}, nil); substrateErrorCode(t, rec) != substrateapi.CodeInvalidSettings {
 		t.Errorf("a bad request = %s", substrateErrorCode(t, rec))
 	}
-	if err := os.WriteFile(s.substrate.Store.Path, []byte("{not json"), 0600); err != nil {
+	if err := os.WriteFile(s.integrationRuntime.SubstrateStore.Path, []byte("{not json"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var status substrateStatusResponse
@@ -2045,7 +2044,7 @@ func TestSubstrateWorkerPodFactsFollowPodAccess(t *testing.T) {
 	connectFake(t, s, defaultFake(), fullToken)
 	var asked []string
 	prev := substrateWorkerPods
-	substrateWorkerPods = func(workers []model.Worker) model.WorkerPods {
+	substrateWorkerPods = func(_ context.Context, workers []model.Worker) model.WorkerPods {
 		out := model.WorkerPods{}
 		for _, w := range workers {
 			asked = append(asked, w.Namespace+"/"+w.Pod)
@@ -2112,10 +2111,15 @@ func TestSubstrateConnectionFailuresSayWhere(t *testing.T) {
 // snapshot, and is marked like it: its crash step names kagent, never a
 // kubectl ate command.
 func TestSubstrateKagentSessionActorPage(t *testing.T) {
-	prev := substrateKagentServed
-	substrateKagentServed = func() bool { return true }
-	t.Cleanup(func() { substrateKagentServed = prev })
-	s := substrateTestServer(t, substrateapi.Kube{KagentServed: true})
+	discovery := fake.NewClientset().Discovery().(*fakediscovery.FakeDiscovery)
+	discovery.Resources = []*metav1.APIResourceList{{GroupVersion: "api.kagent.dev/v1alpha1",
+		APIResources: []metav1.APIResource{{Name: "agents", Kind: "Agent", Namespaced: true, Verbs: metav1.Verbs{"get", "list"}}}}}
+	restore, err := k8s.SetTestResourceDiscovery(discovery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
+	s := substrateTestServer(t, substrateapi.Kube{})
 	f := defaultFake()
 	const session = "session-01a1faa2-b3e3-7dd3-ae2d-3114122d4291"
 	crashed := fakeActor("research", session, "lang", ateapi.ActorState_ACTOR_STATE_CRASHED, time.Now().Add(-4*time.Minute))
@@ -2138,10 +2142,15 @@ func TestSubstrateKagentSessionActorPage(t *testing.T) {
 // template's name, so its step deletes it through kagent's SandboxService
 // rather than recovering a chat it does not have.
 func TestSubstrateKagentSandboxActorPage(t *testing.T) {
-	prev := substrateKagentServed
-	substrateKagentServed = func() bool { return true }
-	t.Cleanup(func() { substrateKagentServed = prev })
-	s := substrateTestServer(t, substrateapi.Kube{KagentServed: true})
+	discovery := fake.NewClientset().Discovery().(*fakediscovery.FakeDiscovery)
+	discovery.Resources = []*metav1.APIResourceList{{GroupVersion: "api.kagent.dev/v1alpha1",
+		APIResources: []metav1.APIResource{{Name: "agents", Kind: "Agent", Namespaced: true, Verbs: metav1.Verbs{"get", "list"}}}}}
+	restore, err := k8s.SetTestResourceDiscovery(discovery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
+	s := substrateTestServer(t, substrateapi.Kube{})
 	f := defaultFake()
 	const name = "session-01a1faa2-b3e3-7dd3-ae2d-3114122d4291"
 	crashed := fakeActor("research", name, "sandbox-0123456789abcdef0123456789abcdef01234567", ateapi.ActorState_ACTOR_STATE_CRASHED, time.Now().Add(-4*time.Minute))
@@ -2167,22 +2176,22 @@ func TestSubstrateScopedReadsShareAnActorBudget(t *testing.T) {
 	s := substrateTestServer(t, substrateapi.Kube{})
 	connectFake(t, s, defaultFake(), fullToken)
 	ctx := context.Background()
-	first, cov, err := s.substrate.AtespaceActors(ctx, "research")
+	first, cov, err := currentTestIntegrations().Substrate.AtespaceActors(ctx, "research")
 	if err != nil || len(first) != 2 || cov.Code != substrateapi.CodeCapExceeded {
 		t.Fatalf("first scoped read: %d, %+v, %+v", len(first), cov, err)
 	}
-	second, cov, err := s.substrate.AtespaceActors(ctx, "support")
+	second, cov, err := currentTestIntegrations().Substrate.AtespaceActors(ctx, "support")
 	if err != nil || len(second) != 0 || cov.State != substrateapi.CoveragePartial || cov.Code != substrateapi.CodeCapExceeded ||
 		cov.Count != nil || !slices.Equal(cov.UnreadAtespaces, []string{"support"}) {
 		t.Errorf("budget exhaustion must leave the next atespace unread: %d, %+v, %+v", len(second), cov, err)
 	}
 	now := time.Now().Add(2 * substrateapi.Freshness)
-	s.substrate.Now = func() time.Time { return now }
-	afterExpiry, cov, err := s.substrate.AtespaceActors(ctx, "support")
+	currentTestIntegrations().Substrate.Now = func() time.Time { return now }
+	afterExpiry, cov, err := currentTestIntegrations().Substrate.AtespaceActors(ctx, "support")
 	if err != nil || len(afterExpiry) != 1 || cov.State != substrateapi.CoverageFull {
 		t.Errorf("expired reads must release their budget: %d, %+v, %+v", len(afterExpiry), cov, err)
 	}
-	remaining, cov, err := s.substrate.AtespaceActors(ctx, "research")
+	remaining, cov, err := currentTestIntegrations().Substrate.AtespaceActors(ctx, "research")
 	if err != nil || len(remaining) != 1 || cov.Cap != 1 || cov.Code != substrateapi.CodeCapExceeded ||
 		!strings.Contains(cov.Message, "shared atespace actor budget") {
 		t.Errorf("a scoped reader takes the remaining shared capacity: %d, %+v, %+v", len(remaining), cov, err)
@@ -2195,7 +2204,7 @@ func TestSubstrateActorDetailRefreshesStaleWorker(t *testing.T) {
 	f.pointWorkers = defaultFake().workers
 	f.pointWorkers[0].Status.State = ateapi.WorkerState_WORKER_STATE_UNAVAILABLE
 	f.pointWorkers[0].Status.RegisteredEpoch = 1
-	s.substrate.Now = func() time.Time { return time.Now().Add(-2 * substrateapi.Freshness) }
+	currentTestIntegrations().Substrate.Now = func() time.Time { return time.Now().Add(-2 * substrateapi.Freshness) }
 	connectFake(t, s, f, fullToken)
 	settledStatus(t, s)
 	var detail substrateActorDetail
@@ -2210,7 +2219,7 @@ func TestSubstrateActorDetailExcludesAStaleWorkerConfirmedGone(t *testing.T) {
 	s := substrateTestServer(t, substrateapi.Kube{})
 	f := defaultFake()
 	f.getWorkerErr = status.Error(codes.NotFound, "worker not found")
-	s.substrate.Now = func() time.Time { return time.Now().Add(-2 * substrateapi.Freshness) }
+	currentTestIntegrations().Substrate.Now = func() time.Time { return time.Now().Add(-2 * substrateapi.Freshness) }
 	connectFake(t, s, f, fullToken)
 	settledStatus(t, s)
 	var detail substrateActorDetail

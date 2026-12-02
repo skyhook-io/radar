@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/k8s"
 	substrateapi "github.com/skyhook-io/radar/internal/substrate"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
@@ -70,12 +71,12 @@ func TestSubstrateGateMatrix(t *testing.T) {
 			f := defaultFake()
 			connectFake(t, s, f, fullToken)
 			// A warm local snapshot must not bypass the managed caller proof.
-			if _, tier := s.substrate.Snapshot(context.Background()); tier.State != substrateapi.TierConnected {
+			if _, tier := currentTestIntegrations().Substrate.Snapshot(context.Background()); tier.State != substrateapi.TierConnected {
 				t.Fatalf("warm: %+v", tier)
 			}
-			k, _ := s.substrate.Kube()
-			saved, _, _ := s.substrate.Store.Get(k.Binding)
-			s.substrate.CallerDial = saved.Settings
+			k, _ := k8s.CurrentProfileTarget()
+			saved, _, _ := s.integrationRuntime.SubstrateStore.Get(k.Binding)
+			currentTestIntegrations().Substrate.CallerDial = saved.Settings
 			switch tc.mode {
 			case "shared":
 				s.listenAddress = "0.0.0.0"
@@ -90,19 +91,13 @@ func TestSubstrateGateMatrix(t *testing.T) {
 			if tc.disabled {
 				t.Setenv("RADAR_SUBSTRATE_API", "disabled")
 			}
-			s.substrateInstallation()
+			s.integrationRuntime.SubstrateInstallation = substrateapi.InstallationFromEnv()
 			mints := &mintRecorder{t: t, expires: time.Now().Add(time.Hour), deny: map[string]bool{"caller": tc.deny}}
 			mints.install(t)
 			if tc.noClient {
 				substrateCallerClient = func(*Server, *http.Request) kubernetes.Interface { return nil }
 			}
 			earlyRefusal := tc.code != "" && !tc.deny
-			if earlyRefusal {
-				s.substrate.Kube = func() (substrateapi.Kube, error) {
-					t.Error("refused caller reached manager (file/dial/cache)")
-					return substrateapi.Kube{}, errors.New("must not run")
-				}
-			}
 			var user *auth.User
 			if !tc.noUser && tc.mode != "local" && tc.mode != "shared" && tc.mode != "in-cluster" {
 				user = hubUser("caller", tc.role)
@@ -145,10 +140,10 @@ func TestSubstrateGateMatrix(t *testing.T) {
 
 func TestSubstrateManagedViewAndInvalidInstallation(t *testing.T) {
 	s, mints := cloudSubstrate(t)
-	c := s.substrateInstallation()
-	c.Settings = s.substrate.CallerDial
+	c := s.integrationRuntime.SubstrateInstallation
+	c.Settings = currentTestIntegrations().Substrate.CallerDial
 	c.Settings.Atespaces = []string{"research"}
-	s.substrateInstallationConfig = c
+	s.integrationRuntime.SubstrateInstallation = c
 	user := hubUser("member", "member")
 	call(t, s, s.handleSubstrateActors, substrateCall{path: "/api/substrate/actors", user: user}, nil)
 	var view substrateConnectionView
@@ -160,7 +155,7 @@ func TestSubstrateManagedViewAndInvalidInstallation(t *testing.T) {
 		t.Fatal("CA path disclosed")
 	}
 	before, _ := mints.count()
-	s.substrateInstallationConfig.Err = errors.New("invalid installation settings")
+	s.integrationRuntime.SubstrateInstallation.Err = errors.New("invalid installation settings")
 	view = substrateConnectionView{}
 	rec = call(t, s, s.handleGetSubstrateConnection, substrateCall{path: "/api/substrate/connection", user: user}, &view)
 	if view.Access.Code != substrateapi.CodeInvalidSettings || view.Managed.Atespaces != nil {
@@ -175,7 +170,7 @@ func TestSubstrateDisabledConnectionOmitsEndpointAndServerName(t *testing.T) {
 	t.Setenv("RADAR_SUBSTRATE_API", "disabled")
 	t.Setenv("RADAR_SUBSTRATE_ENDPOINT", "internal-endpoint")
 	t.Setenv("RADAR_SUBSTRATE_SERVER_NAME", "internal-server-name")
-	s := &Server{listenAddress: "0.0.0.0"}
+	s := &Server{listenAddress: "0.0.0.0", integrationRuntime: connectionruntime.New(nil, connectionruntime.Settings{})}
 	var view substrateConnectionView
 	rec := call(t, s, s.handleGetSubstrateConnection, substrateCall{path: "/api/substrate/connection"}, &view)
 	if rec.Code != http.StatusOK || view.Access.Code != substrateapi.CodeAPIDisabled || view.Managed == nil {
@@ -198,9 +193,9 @@ func TestSubstrateConnectionRevisionReconfirmAndConsent(t *testing.T) {
 		return call(t, s, s.handlePutSubstrateConnection, substrateCall{method: http.MethodPut, path: "/api/substrate/connection", body: string(data)}, nil)
 	}
 	// An unrelated process save invalidates the reviewed revision before a probe.
-	saved, _, _ := s.substrate.Store.Get(first.Target.Binding)
+	saved, _, _ := s.integrationRuntime.SubstrateStore.Get(first.Target.Binding)
 	saved.Context = "changed by Desktop"
-	if _, err := s.substrate.Store.Update(context.Background(), first.Revision, first.Target.Binding, &saved); err != nil {
+	if _, err := s.integrationRuntime.SubstrateStore.Update(context.Background(), first.Revision, first.Target.Binding, &saved); err != nil {
 		t.Fatal(err)
 	}
 	if rec := send(first, initial, "save", false); rec.Code != 409 || substrateErrorCode(t, rec) != substrateapi.CodeConflict {
@@ -217,13 +212,21 @@ func TestSubstrateConnectionRevisionReconfirmAndConsent(t *testing.T) {
 	if f.atespaceCalls.Load() != 0 {
 		t.Fatal("token-bearing RPC sent before destination consent")
 	}
+	member, admission := currentTestIntegrations().Substrate, k8s.ServingConnectionID()
 	if rec := send(first, candidate, "save", true); rec.Code != 200 {
 		t.Fatalf("consented: %d %s", rec.Code, rec.Body)
 	}
 	if f.atespaceCalls.Load() == 0 {
 		t.Fatal("consented destination not probed")
 	}
+	if snap, tier := member.Snapshot(t.Context()); snap == nil || tier.Endpoint != endpoint || f.atespaceCalls.Load() < 2 {
+		t.Fatalf("read did not use the saved endpoint: %+v", tier)
+	}
+	if k8s.ServingConnectionID() != admission || currentTestIntegrations().Substrate != member {
+		t.Fatal("saving on the same admission replaced the Substrate member")
+	}
 	useTestCluster(t, "https://changed-cluster")
+	admitTestIntegrations(t, s.integrationRuntime)
 	var changed substrateConnectionView
 	call(t, s, s.handleGetSubstrateConnection, substrateCall{path: "/api/substrate/connection"}, &changed)
 	if !changed.TargetChanged || changed.Access.Code != substrateapi.CodeTargetChanged {
@@ -235,7 +238,7 @@ func TestSubstrateConnectionRevisionReconfirmAndConsent(t *testing.T) {
 	if rec := send(changed, candidate, "reconfirm", false); rec.Code != 200 {
 		t.Fatalf("reconfirm: %d %s", rec.Code, rec.Body)
 	}
-	got, _, _ := s.substrate.Store.Get(changed.Target.Binding)
+	got, _, _ := s.integrationRuntime.SubstrateStore.Get(changed.Target.Binding)
 	if got.Target != changed.Target.Fingerprint || got.Identity != changed.Target.Identity {
 		t.Fatalf("target identity not saved: %+v", got)
 	}
@@ -318,7 +321,7 @@ func TestSubstrateEveryCredentialDestinationChangeNeedsConsent(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				_, _, revision, err := s.substrate.Store.GetRevision(target.Binding)
+				_, _, revision, err := s.integrationRuntime.SubstrateStore.GetRevision(target.Binding)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -330,10 +333,6 @@ func TestSubstrateEveryCredentialDestinationChangeNeedsConsent(t *testing.T) {
 					next.CAFile = "/different/ca.pem"
 				case "serverName":
 					next.ServerName = "different.example"
-				}
-				s.substrate.Kube = func() (substrateapi.Kube, error) {
-					t.Fatal("unconfirmed destination reached probe/mint/dial")
-					return substrateapi.Kube{}, nil
 				}
 				body, _ := json.Marshal(map[string]any{"target": target, "revision": revision, "settings": next})
 				rec := call(t, s, s.handlePutSubstrateConnection, substrateCall{method: http.MethodPut, path: "/api/substrate/connection", body: string(body)}, nil)
@@ -347,9 +346,9 @@ func TestSubstrateEveryCredentialDestinationChangeNeedsConsent(t *testing.T) {
 
 func TestSubstrateManagedRuntimeCAFailureNeverDisclosesPath(t *testing.T) {
 	s, _ := cloudSubstrate(t)
-	c := s.substrateInstallation()
-	c.Settings = s.substrate.CallerDial
-	s.substrateInstallationConfig = c
+	c := s.integrationRuntime.SubstrateInstallation
+	c.Settings = currentTestIntegrations().Substrate.CallerDial
+	s.integrationRuntime.SubstrateInstallation = c
 	if err := os.WriteFile(c.Settings.CAFile, []byte("rotated file without a certificate"), 0600); err != nil {
 		t.Fatal(err)
 	}

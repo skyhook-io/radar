@@ -197,10 +197,10 @@ func TestActorBudgetSpansEveryAtespace(t *testing.T) {
 
 func TestStaleWhileRefresh(t *testing.T) {
 	clock := t0
-	m, k, s := stubManager(t, fixedKube)
+	m, _, s := stubManager(t, fixedKube())
 	m.Now = func() time.Time { return clock }
 	ctl := &stubControl{}
-	m.conn = &conn{key: connKey(k, s), client: ctl}
+	m.conn = &conn{key: connKey(s), client: ctl}
 	first, tier := m.Snapshot(context.Background())
 	if tier.State != TierConnected || first == nil || !tier.ReadAt.Equal(clock) {
 		t.Fatalf("first read = %+v", tier)
@@ -239,9 +239,9 @@ func TestStaleWhileRefresh(t *testing.T) {
 }
 
 func TestPeekNeverWaitsOnAFirstRead(t *testing.T) {
-	m, k, s := stubManager(t, fixedKube)
+	m, _, s := stubManager(t, fixedKube())
 	ctl := &stubControl{entered: make(chan struct{}), release: make(chan struct{})}
-	m.conn = &conn{key: connKey(k, s), client: ctl}
+	m.conn = &conn{key: connKey(s), client: ctl}
 	done := make(chan APITier, 1)
 	go func() {
 		_, tier := m.Peek(context.Background())
@@ -271,10 +271,10 @@ func waitFor(t *testing.T, cond func() bool) {
 }
 
 func TestRefreshWithNoUsableKindKeepsLastGoodSnapshot(t *testing.T) {
-	m, k, settings := stubManager(t, fixedKube)
+	m, _, settings := stubManager(t, fixedKube())
 	clock := t0
 	m.Now = func() time.Time { return clock }
-	key := connKey(k, settings)
+	key := connKey(settings)
 	m.conn = &conn{key: key, client: &stubControl{}}
 	first, tier := m.Snapshot(t.Context())
 	if first == nil || tier.State != TierConnected {

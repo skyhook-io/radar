@@ -19,7 +19,7 @@ func stubSubstrateCollection(t *testing.T, release <-chan struct{}) (calls map[s
 	t.Helper()
 	calls, peak, mu = map[string]int{}, &atomic.Int32{}, &sync.Mutex{}
 	var running atomic.Int32
-	hold := func(key string) {
+	hold := func(ctx context.Context, key string) {
 		mu.Lock()
 		calls[key]++
 		mu.Unlock()
@@ -30,27 +30,22 @@ func stubSubstrateCollection(t *testing.T, release <-chan struct{}) (calls map[s
 				break
 			}
 		}
-		<-release
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
 		running.Add(-1)
 	}
-	prevPool, prevNode, prevConn := substrateCollectPool, substrateCollectNode, substrateStillConnected
-	substrateCollectPool = func(_ context.Context, _ *Client, p substrate.PoolRef) substrate.PoolService {
-		hold("p:" + p.Key())
+	prevPool, prevNode := substrateCollectPool, substrateCollectNode
+	substrateCollectPool = func(ctx context.Context, _ *Client, p substrate.PoolRef) substrate.PoolService {
+		hold(ctx, "p:"+p.Key())
 		return substrate.PoolService{Verdict: substrate.ServiceFreeActorSlots}
 	}
-	substrateCollectNode = func(_ context.Context, _ *Client, n string) substrate.NodeService {
-		hold("n:" + n)
+	substrateCollectNode = func(ctx context.Context, _ *Client, n string) substrate.NodeService {
+		hold(ctx, "n:"+n)
 		return substrate.NodeService{Verdict: substrate.ServiceNoUploadsOverdue}
 	}
-	substrateStillConnected = func(*Client, uint64, uint64) bool { return true }
-	t.Cleanup(func() {
-		substrateCollectPool, substrateCollectNode, substrateStillConnected = prevPool, prevNode, prevConn
-		substrateSummaryMu.Lock()
-		substrateSummaryCache = map[string]substrateSubjectEntry{}
-		substrateSummaryInFlight = map[string]bool{}
-		substrateSummarySlots = map[string]chan struct{}{}
-		substrateSummaryMu.Unlock()
-	})
+	t.Cleanup(func() { substrateCollectPool, substrateCollectNode = prevPool, prevNode })
 	return calls, peak, mu
 }
 
@@ -62,13 +57,13 @@ func pools(names ...string) []substrate.PoolRef {
 	return out
 }
 
-func waitCollected(t *testing.T) {
+func waitCollected(t *testing.T, c *Client) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		substrateSummaryMu.Lock()
-		n := len(substrateSummaryInFlight)
-		substrateSummaryMu.Unlock()
+		c.substrateSummary.mu.Lock()
+		n := c.substrateSummary.workers
+		c.substrateSummary.mu.Unlock()
 		if n == 0 {
 			return
 		}
@@ -83,14 +78,14 @@ func waitCollected(t *testing.T) {
 func TestSubstrateServiceSharesSubjectsUnderOneBound(t *testing.T) {
 	release := make(chan struct{})
 	calls, peak, mu := stubSubstrateCollection(t, release)
-	client := &Client{}
+	client := summaryTestClient(t)
 
 	var callers [][]substrate.PoolRef
 	for i := range 8 {
 		callers = append(callers, pools(fmt.Sprintf("p%d", i), fmt.Sprintf("p%d", i+1), "shared"))
 	}
 	for _, c := range callers {
-		if svc := substrateServiceFor(client, 1, 1, c, nil); svc.Read || svc.Why != substrateCollecting || !svc.Collecting {
+		if svc := client.SubstrateService(c, nil); svc.Read || svc.Why != substrateCollecting || !svc.Collecting {
 			t.Fatalf("before any answer = %+v", svc)
 		}
 	}
@@ -99,7 +94,7 @@ func TestSubstrateServiceSharesSubjectsUnderOneBound(t *testing.T) {
 		t.Errorf("%d subjects collected at once, bound %d", got, substrateSummaryParallel)
 	}
 	close(release)
-	waitCollected(t)
+	waitCollected(t, client)
 	mu.Lock()
 	for key, n := range calls {
 		if n != 1 {
@@ -108,7 +103,7 @@ func TestSubstrateServiceSharesSubjectsUnderOneBound(t *testing.T) {
 	}
 	mu.Unlock()
 
-	svc := substrateServiceFor(client, 1, 1, pools("p0", "unknown"), []string{"node-a"})
+	svc := client.SubstrateService(pools("p0", "unknown"), []string{"node-a"})
 	if !svc.Read || !slices.Equal(slices.Sorted(maps.Keys(svc.Pools)), []string{"ns/p0", "ns/unknown"}) {
 		t.Fatalf("a caller gets exactly its subjects: %+v", svc)
 	}
@@ -119,8 +114,83 @@ func TestSubstrateServiceSharesSubjectsUnderOneBound(t *testing.T) {
 		t.Error("readAt is the oldest answer used")
 	}
 	// Another connection's answers are not reused.
-	if other := substrateServiceFor(&Client{}, 1, 1, pools("p0"), nil); other.Read {
+	otherClient := summaryTestClient(t)
+	if other := otherClient.SubstrateService(pools("p0"), nil); other.Read {
 		t.Errorf("a new client reused the old one's answer: %+v", other)
 	}
-	waitCollected(t)
+	waitCollected(t, client)
+}
+
+func summaryTestClient(t *testing.T) *Client {
+	t.Helper()
+	lifetime, cancel := context.WithCancel(context.Background())
+	c := &Client{lifetime: lifetime, cancel: cancel}
+	t.Cleanup(func() {
+		_ = c.Close()
+		waitCollected(t, c)
+	})
+	return c
+}
+
+func TestSubstrateSummaryQueueAndCacheEndWithClient(t *testing.T) {
+	release := make(chan struct{})
+	stubSubstrateCollection(t, release)
+	c := summaryTestClient(t)
+
+	close(release)
+	c.SubstrateService(pools("old", "stale"), nil)
+	waitCollected(t, c)
+	release = make(chan struct{})
+	// Use fresh collectors for the second batch. Existing entries survive
+	// while a refresh waits, except for entries past the retention limit.
+	calls, peak, mu := stubSubstrateCollection(t, release)
+	t.Cleanup(func() { _ = c.Close(); waitCollected(t, c) })
+	s := &c.substrateSummary
+	s.mu.Lock()
+	old := s.entries["p:ns/old"]
+	old.at = time.Now().Add(-substrateSummaryKeep)
+	s.entries["p:ns/old"] = old
+	stale := s.entries["p:ns/stale"]
+	stale.at = time.Now().Add(-substrateSummaryTTL)
+	s.entries["p:ns/stale"] = stale
+	s.mu.Unlock()
+
+	names := make([]string, 4*substrateSummaryQueue)
+	for i := range names {
+		names[i] = fmt.Sprintf("pool-%d", i)
+	}
+	asked := append(pools("old", "stale"), pools(names...)...)
+	for range 2 {
+		view := c.SubstrateService(asked, nil)
+		if !view.Read || view.Pools["ns/old"].Verdict != substrate.ServiceUnknown ||
+			view.Pools["ns/stale"].Verdict != substrate.ServiceFreeActorSlots {
+			t.Fatalf("expired and refreshing entries: %+v, %+v", view.Pools["ns/old"], view.Pools["ns/stale"])
+		}
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for peak.Load() < substrateSummaryParallel && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if peak.Load() != substrateSummaryParallel {
+		t.Fatalf("parallel collectors = %d", peak.Load())
+	}
+	s.mu.Lock()
+	queued, pending := len(s.queue), len(s.pending)
+	s.mu.Unlock()
+	if queued > substrateSummaryQueue || pending != queued+substrateSummaryParallel {
+		t.Fatalf("queued = %d, pending = %d", queued, pending)
+	}
+	_ = c.Close()
+	waitCollected(t, c)
+	mu.Lock()
+	started := len(calls)
+	mu.Unlock()
+	if started != substrateSummaryParallel {
+		t.Errorf("%d jobs started when closing, want just the active jobs", started)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.entries)+len(s.pending)+len(s.queue) != 0 {
+		t.Error("closed Client retained Substrate summary work or answers")
+	}
 }

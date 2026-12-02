@@ -91,15 +91,15 @@ func TestStoreChecksRevisionUnderLock(t *testing.T) {
 	}
 }
 
-func TestSelectionRetiresGenerationOnExternalEdit(t *testing.T) {
+func TestExternalEditInvalidatesSelectedSettings(t *testing.T) {
 	for _, entry := range []string{"Snapshot", "Peek", "Call", "AtespaceActors"} {
 		t.Run(entry, func(t *testing.T) {
-			m, k, s := stubManager(t, fixedKube)
-			m.conn = &conn{key: connKey(k, s), client: &stubControl{actor: "old"}}
+			m, _, s := stubManager(t, fixedKube())
+			m.conn = &conn{key: connKey(s), client: &stubControl{actor: "old"}}
 			if _, tier := m.Snapshot(context.Background()); tier.State != TierConnected {
 				t.Fatalf("seed: %+v", tier)
 			}
-			gen, ctx := m.generation()
+			selection := m.selection
 			data, _ := os.ReadFile(m.Store.Path)
 			data = []byte(strings.Replace(string(data), "cluster-a", "cluster-b", 1))
 			if err := os.WriteFile(m.Store.Path, data, 0600); err != nil {
@@ -121,9 +121,8 @@ func TestSelectionRetiresGenerationOnExternalEdit(t *testing.T) {
 			if tier == nil || tier.Code != CodeTargetChanged {
 				t.Fatalf("served stale cache: %+v", tier)
 			}
-			next, _ := m.generation()
-			if next == gen || ctx.Err() == nil || m.good != nil || m.conn != nil {
-				t.Fatal("old generation not retired")
+			if selection.ctx.Err() == nil || m.good != nil || m.conn != nil {
+				t.Fatal("old settings still in use")
 			}
 		})
 	}

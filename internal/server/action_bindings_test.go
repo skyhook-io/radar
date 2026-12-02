@@ -77,6 +77,7 @@ var nonActionAPIRoutes = map[string]string{
 	"PUT /api/integrations/cost":                   "settings: persist cost source setting",
 	"PUT /api/integrations/argocd":                 "settings: persist Argo CD integration config",
 	"PUT /api/integrations/connections":            "settings: persist local integration connection",
+	"PUT /api/substrate/connection":                "settings: persist the local Agent Substrate connection",
 	"POST /api/integrations/openobserve/setup":     "settings: configure local OpenObserve connection",
 	"DELETE /api/integrations/openobserve":         "settings: remove local OpenObserve connections",
 	"DELETE /api/integrations/openobserve/cluster": "settings: remove cluster OpenObserve mapping",

@@ -3,6 +3,7 @@ package connectionruntime
 import (
 	"context"
 	"io"
+	"log"
 	"reflect"
 	"sync/atomic"
 
@@ -13,16 +14,19 @@ import (
 	"github.com/skyhook-io/radar/internal/opencost"
 	"github.com/skyhook-io/radar/internal/openobserve"
 	"github.com/skyhook-io/radar/internal/prometheus"
+	"github.com/skyhook-io/radar/internal/substrate"
 	"github.com/skyhook-io/radar/pkg/prom"
 )
 
 type Runtime struct {
-	Resolver          *connections.Resolver
-	settings          atomic.Pointer[Settings]
-	scopeCleared      atomic.Bool
-	scopeConfigured   bool
-	launchBinding     string
-	launchFingerprint string
+	Resolver              *connections.Resolver
+	SubstrateStore        *substrate.Store
+	SubstrateInstallation substrate.InstallationConfig
+	settings              atomic.Pointer[Settings]
+	scopeCleared          atomic.Bool
+	scopeConfigured       bool
+	launchBinding         string
+	launchFingerprint     string
 }
 
 func (s *Settings) SetMetrics(metrics prom.Connection) {
@@ -35,6 +39,11 @@ func (s *Settings) SetMetrics(metrics prom.Connection) {
 func New(resolver *connections.Resolver, startup Settings) *Runtime {
 	launch := k8s.Current()
 	r := &Runtime{Resolver: resolver, launchBinding: launch.ContextBinding(), scopeConfigured: startup.Scope.SingleCluster || len(startup.Scope.ClusterLabels) != 0}
+	r.SubstrateStore = substrate.NewStore(config.Path())
+	r.SubstrateInstallation = substrate.InstallationFromEnv()
+	if err := r.SubstrateInstallation.Err; err != nil {
+		log.Printf("[substrate] Invalid installation settings: %v", err)
+	}
 	if startup.ArgoEnv && startup.ArgoCD.URL == "" && startup.ArgoCD.Token != "" {
 		startup.ArgoTokenBinding = r.launchBinding
 		if k8s.IsInCluster() {
@@ -91,7 +100,7 @@ func (r *Runtime) Build(_ context.Context, conn *k8s.Connection) (io.Closer, fun
 	if settings.scopeCleared {
 		r.clearLaunchScope()
 	}
-	s := build(conn, settings, nil, nil)
+	s := r.build(conn, settings, nil, nil)
 	return s, func() { s.start(nil) }
 }
 
@@ -158,7 +167,7 @@ func (r *Runtime) prepare(edit *Edit, settings Settings, rebuild []config.Integr
 	}
 	edit.after = edit.before
 	if len(rebuild) != 0 || edit.before == nil || !sameSettings(settings, edit.before.settings, edit.before.observe) {
-		edit.after = build(edit.conn, settings, edit.before, rebuild)
+		edit.after = r.build(edit.conn, settings, edit.before, rebuild)
 	}
 }
 

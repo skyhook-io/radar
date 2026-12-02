@@ -2,9 +2,7 @@ package substrate
 
 import (
 	"context"
-	"errors"
 	"log"
-	"strconv"
 	"sync"
 	"time"
 
@@ -95,48 +93,40 @@ func identityOf(s Settings) *Identity {
 	return id
 }
 
-// Manager owns Radar's one client per (context, settings) and its snapshot.
-//
-// Work runs under a generation. Reset (a context switch, a settings save)
-// starts a new one and cancels the old one's dials and reads; a result from
-// a retired generation is discarded, never published or served.
+// Manager owns one admission's Substrate client, read caches and caller proofs.
 type Manager struct {
-	Store *Store
-	// Kube captures the current cluster connection: its identity and its
-	// clients together, consistent with context switches.
-	Kube func() (Kube, error)
-	Now  func() time.Time
-	// CallerDial is where IdentitySharedAsCaller connects: endpoint, CA file
-	// and server name. Zero dials the API's Service in the cluster.
-	CallerDial  Settings
-	selectionMu sync.Mutex
-	selection   localSelection
-	callerTok   callerToken
+	Store      *Store
+	kube       Kube
+	Now        func() time.Time
+	CallerDial Settings
 
-	// dialMu serializes dials: every conn shares Radar's one Substrate
-	// port-forward, so two racing dials would tear down each other's tunnel.
-	dialMu sync.Mutex
-	mu     sync.Mutex
-	gen    uint64
-	genCtx context.Context
-	cancel context.CancelFunc
-	conn   *conn
-	// callerTokenVersion advances when a managed caller installs a token.
-	callerTokenVersion uint64
-	// good is the newest successful read of this generation; failed is the
-	// newest read when it failed after good.
-	good   *cachedRead
-	failed *cachedRead
-	flight singleflight.Group
-	// scoped caches per-atespace actor reads, by generation, key and atespace.
+	lifetime  context.Context
+	cancel    context.CancelFunc
+	dialSlot  chan struct{}
+	callerTok callerToken
+
+	selectionMu          sync.Mutex
+	mu                   sync.Mutex
+	selection            *readSelection
+	conn                 *conn
+	callerTokenVersion   uint64
+	good, failed         *cachedRead
 	scoped               map[string]*scopedRead
 	scopedActorsInFlight int
 	scopedActorsCached   int
 	scopedReaders        int
 }
 
+// A settings change ends reads using the previous credential and keeps new
+// requests from joining its flights, even if the settings later change back.
+type readSelection struct {
+	key    string
+	ctx    context.Context
+	cancel context.CancelFunc
+	flight singleflight.Group
+}
+
 type cachedRead struct {
-	gen  uint64
 	key  string
 	at   time.Time
 	snap *Snapshot
@@ -153,153 +143,139 @@ type readResult struct {
 	err  *TierError
 }
 
-func NewManager(store *Store, kube func() (Kube, error)) *Manager {
-	m := &Manager{Store: store, Kube: kube, Now: time.Now, CallerDial: DefaultInstallationSettings()}
-	m.genCtx, m.cancel = context.WithCancel(context.Background())
-	return m
+func NewManager(store *Store, kube Kube, callerDial Settings) *Manager {
+	lifetime, cancel := context.WithCancel(context.Background())
+	return &Manager{Store: store, kube: kube, Now: time.Now, CallerDial: callerDial,
+		lifetime: lifetime, cancel: cancel, dialSlot: make(chan struct{}, 1), callerTok: callerToken{minting: make(chan struct{}, 1)}}
+}
+
+func (m *Manager) Closed() bool { return m == nil || m.lifetime.Err() != nil }
+
+func (m *Manager) Close() error {
+	if m == nil {
+		return nil
+	}
+	m.cancel()
+	m.mu.Lock()
+	m.clearSelectionLocked()
+	m.callerTok.mu.Lock()
+	m.callerTok.clearLocked()
+	m.callerTok.mu.Unlock()
+	m.mu.Unlock()
+	return nil
 }
 
 var errRetired = &TierError{Code: CodeContextChanged, Message: "The cluster connection or Substrate's settings changed during the read; try again."}
 
-// Reset retires the current generation: its client, its cached snapshot and
-// any dial or read still running. A context switch and a settings save call it.
-func (m *Manager) Reset() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.gen++
-	m.cancel()
-	m.genCtx, m.cancel = context.WithCancel(context.Background())
-	// Closed under mu, so no dial of the new generation can have started a
-	// port-forward that this close would stop.
+func (m *Manager) clearSelectionLocked() {
+	if m.selection != nil {
+		m.selection.cancel()
+	}
 	m.conn.close()
-	m.conn, m.good, m.failed, m.scoped = nil, nil, nil, nil
+	m.selection, m.conn, m.good, m.failed, m.scoped = nil, nil, nil, nil, nil
 	m.scopedActorsCached = 0
-	m.callerTok.mu.Lock()
-	m.callerTok.clearLocked("")
-	m.callerTok.mu.Unlock()
 }
 
-func (m *Manager) generation() (uint64, context.Context) {
+func (m *Manager) selectSettings(key string) *readSelection {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.gen, m.genCtx
-}
-
-func (m *Manager) current(gen uint64) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.gen == gen
-}
-
-// stillCaptured reports whether the cluster connection is the one k captured.
-func (m *Manager) stillCaptured(k Kube) bool {
-	if k.Operation != nil && k.Operation.Err() != nil {
-		return false
+	if m.Closed() {
+		return nil
 	}
-	now, err := m.Kube()
-	return err == nil && now.Binding == k.Binding && now.Fingerprint == k.Fingerprint && now.Generation == k.Generation
+	if m.selection == nil || m.selection.key != key {
+		m.clearSelectionLocked()
+		ctx, cancel := context.WithCancel(m.lifetime)
+		m.selection = &readSelection{key: key, ctx: ctx, cancel: cancel}
+	}
+	return m.selection
 }
 
-// settings returns the settings to read with, or a tier state that says why
-// there are none: for a request served as IdentitySharedAsCaller (WithCaller)
-// the implicit ones, with the token minted for it; otherwise the current
-// context's saved settings and the generation selected with them.
-func (m *Manager) settings(ctx context.Context) (Kube, *Settings, *APITier, uint64, context.Context) {
-	c, isCaller := callerFrom(ctx)
-	// A caller's tier names its identity in every state, failures included,
-	// so the UI can tell it has no settings to change.
-	var callerTier APITier
-	if isCaller {
+func (m *Manager) settings(ctx context.Context) (*Settings, *APITier, *readSelection) {
+	if m == nil {
+		return nil, &APITier{State: TierFailed, Code: CodeUnreachable, Reason: "Not connected to Kubernetes."}, nil
+	}
+	if m.Closed() {
+		return nil, &APITier{State: TierFailed, Code: errRetired.Code, Reason: errRetired.Message}, nil
+	}
+	if c, ok := callerFrom(ctx); ok {
 		s := m.callerSettings()
-		callerTier = APITier{Identity: identityOf(s), Endpoint: endpointLabel(s)}
+		tier := &APITier{Identity: identityOf(s), Endpoint: endpointLabel(s)}
+		if err := m.ensureCallerToken(ctx, c); err != nil {
+			tier.State, tier.Code, tier.Reason = TierFailed, err.Code, err.Message
+			return nil, tier, nil
+		}
+		return &s, tier, m.selectSettings(connKey(s))
 	}
-	k, err := m.Kube()
-	if errors.Is(err, ErrClusterChanging) {
-		tier := callerTier
-		tier.State, tier.Code, tier.Reason = TierFailed, CodeContextChanged, err.Error()
-		return k, nil, &tier, 0, nil
+
+	if err := m.kube.TargetError; err != nil {
+		return nil, &APITier{State: TierFailed, Code: CodeUnreachable, Reason: "Not connected to Kubernetes: " + err.Error()}, nil
+	}
+	m.selectionMu.Lock()
+	defer m.selectionMu.Unlock()
+	saved, ok, revision, err := m.Store.GetRevision(m.kube.Binding)
+	if err != nil || !ok || saved.Target != m.kube.Fingerprint {
+		m.mu.Lock()
+		m.clearSelectionLocked()
+		m.mu.Unlock()
 	}
 	if err != nil {
-		m.Reset()
-		tier := callerTier
-		tier.State, tier.Code, tier.Reason = TierFailed, CodeUnreachable, "Not connected to Kubernetes: "+err.Error()
-		return k, nil, &tier, 0, nil
-	}
-	if isCaller {
-		s := m.callerSettings()
-		tier := &callerTier
-		gen, genCtx := m.generation()
-		if tierErr := m.ensureCallerToken(ctx, k, c); tierErr != nil {
-			tier.State, tier.Code, tier.Reason = TierFailed, tierErr.Code, tierErr.Message
-			return k, nil, tier, 0, nil
-		}
-		return k, &s, tier, gen, genCtx
-	}
-	saved, ok, settingsErr, gen, genCtx := m.selectLocal(k)
-	if settingsErr != nil {
-		return k, nil, &APITier{State: TierFailed, Code: CodeSettingsFile, Reason: settingsErr.Error()}, 0, nil
+		return nil, &APITier{State: TierFailed, Code: CodeSettingsFile, Reason: err.Error()}, nil
 	}
 	if !ok {
-		return k, nil, &APITier{State: TierNotConfigured, Code: CodeNotConfigured, Reason: "Choose who Radar reads Substrate's API as."}, 0, nil
+		return nil, &APITier{State: TierNotConfigured, Code: CodeNotConfigured, Reason: "Choose who Radar reads Substrate's API as."}, nil
 	}
 	tier := &APITier{Identity: identityOf(saved.Settings), Endpoint: endpointLabel(saved.Settings)}
-	if saved.Target != k.Fingerprint {
+	if saved.Target != m.kube.Fingerprint {
 		tier.State, tier.Code = TierFailed, CodeTargetChanged
 		tier.Reason = "This context now points at a different cluster than the one these settings were saved for. Save them again to use them here."
-		return k, nil, tier, 0, nil
+		return nil, tier, nil
 	}
-	s := saved.Settings
-	return k, &s, tier, gen, genCtx
+	return &saved.Settings, tier, m.selectSettings(revision)
 }
 
-// ErrClusterChanging is returned by a Kube capture taken while a context
-// operation runs.
-var ErrClusterChanging = errors.New("the cluster connection is changing; try again in a moment")
-
-// client returns the conn for k and s under generation gen, dialing a new one
-// when either changed or its port-forward dropped. A dial that finishes after
-// its generation retired, or after the cluster connection moved, is closed
-// rather than published.
-func (m *Manager) client(ctx context.Context, k Kube, s Settings, gen uint64) (*conn, error) {
-	key := connKey(k, s)
-	m.dialMu.Lock()
-	defer m.dialMu.Unlock()
+func (m *Manager) client(ctx context.Context, s Settings, selection *readSelection) (*conn, error) {
+	select {
+	case m.dialSlot <- struct{}{}:
+		defer func() { <-m.dialSlot }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	m.mu.Lock()
-	if m.gen != gen {
+	if selection.ctx.Err() != nil {
 		m.mu.Unlock()
 		return nil, errRetired
 	}
+	if err := ctx.Err(); err != nil {
+		m.mu.Unlock()
+		return nil, err
+	}
+	key := connKey(s)
 	if m.conn != nil && m.conn.key == key && m.conn.alive() {
 		c := m.conn
 		m.mu.Unlock()
 		return c, nil
 	}
-	old := m.conn
+	m.conn.close()
 	m.conn = nil
-	old.close()
 	m.mu.Unlock()
 
 	var caller *callerSource
 	if s.Identity == IdentitySharedAsCaller {
-		caller = &callerSource{m: m, key: callerTokenKey(k)}
+		caller = &callerSource{m: m}
 	}
-	c, err := dial(ctx, k, s, caller)
-	if err != nil {
-		m.closeUnpublished(c)
-		if ctx.Err() != nil && !m.current(gen) {
-			return nil, errRetired
-		}
-		return nil, err
-	}
-	if !m.stillCaptured(k) {
-		c.close()
-		return nil, errRetired
-	}
+	c, err := dial(ctx, m.kube, s, caller)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.gen != gen {
+	if selection.ctx.Err() != nil {
 		c.close()
 		return nil, errRetired
+	}
+	if err != nil || ctx.Err() != nil {
+		c.close()
+		if err == nil {
+			err = ctx.Err()
+		}
+		return nil, err
 	}
 	m.conn = c
 	return c, nil
@@ -318,7 +294,7 @@ func (m *Manager) dropIf(c *conn) {
 // served as it is. An older one, up to MaxStale, is served marked
 // refreshing while a refresh runs in the background, and after that refresh
 // fails, with its error. With nothing usable the caller waits for the read.
-// Concurrent callers of one generation and settings share one read, and each
+// Concurrent callers with the same settings share one read, and each
 // gets that read's own result. The snapshot is nil unless the tier is
 // connected.
 func (m *Manager) Snapshot(ctx context.Context) (*Snapshot, APITier) {
@@ -338,24 +314,17 @@ func (m *Manager) CachedSnapshot(ctx context.Context) (*Snapshot, APITier) {
 }
 
 func (m *Manager) snapshot(ctx context.Context, wait, refresh bool) (*Snapshot, APITier) {
-	k, s, tier, gen, genCtx := m.settings(ctx)
+	s, tier, selection := m.settings(ctx)
 	if s == nil {
 		return nil, *tier
 	}
-	key := connKey(k, *s)
 	m.mu.Lock()
-	if m.gen != gen {
+	if selection == nil || selection.ctx.Err() != nil {
 		m.mu.Unlock()
 		return nil, withRead(*tier, nil, errRetired)
 	}
 	now := m.Now()
 	good, failed := m.good, m.failed
-	if good != nil && (good.gen != gen || good.key != key) {
-		good = nil
-	}
-	if failed != nil && (failed.gen != gen || failed.key != key) {
-		failed = nil
-	}
 	m.mu.Unlock()
 
 	if good != nil && now.Sub(good.at) < Freshness && failed == nil {
@@ -364,7 +333,7 @@ func (m *Manager) snapshot(ctx context.Context, wait, refresh bool) (*Snapshot, 
 	recentFailure := failed != nil && now.Sub(failed.at) < Freshness
 	var result <-chan singleflight.Result
 	if refresh {
-		result = m.startRead(k, *s, key, gen, genCtx, recentFailure)
+		result = m.startRead(*s, selection, recentFailure)
 	}
 	if good != nil && now.Sub(good.at) < MaxStale {
 		served := withRead(*tier, good.snap, nil)
@@ -393,37 +362,37 @@ func (m *Manager) snapshot(ctx context.Context, wait, refresh bool) (*Snapshot, 
 		return nil, *tier
 	}
 	select {
+	case <-selection.ctx.Done():
+		return nil, withRead(*tier, nil, errRetired)
 	case r := <-result:
 		res := r.Val.(readResult)
+		if selection.ctx.Err() != nil {
+			return nil, withRead(*tier, nil, errRetired)
+		}
 		return res.snap, withRead(*tier, res.snap, res.err)
 	case <-ctx.Done():
 		return nil, APITier{State: TierFailed, Code: CodeUnreachable, Reason: "The request ended before Substrate's API answered.", Identity: tier.Identity, Endpoint: tier.Endpoint}
 	}
 }
 
-// startRead joins or starts the read for (gen, key); with skip, a read that
-// failed under Freshness ago is not retried yet and nothing starts.
-func (m *Manager) startRead(k Kube, s Settings, key string, gen uint64, genCtx context.Context, skip bool) <-chan singleflight.Result {
+func (m *Manager) startRead(s Settings, selection *readSelection, skip bool) <-chan singleflight.Result {
 	if skip {
 		return nil
 	}
-	// The generation is part of the key, so a caller after Reset never joins
-	// a retired flight.
-	return m.flight.DoChan(strconv.FormatUint(gen, 10)+"\x00"+key, func() (any, error) {
+	return selection.flight.DoChan("snapshot", func() (any, error) {
 		m.mu.Lock()
 		tokenVersion := m.callerTokenVersion
 		m.mu.Unlock()
-		// Detached from any one request, so a caller that goes away does not
-		// cancel the read others wait on; Reset cancels it through genCtx.
-		readCtx, cancel := context.WithTimeout(genCtx, readTimeout+5*time.Second)
+		// The refresh serves other callers even if the initiating request ends.
+		readCtx, cancel := context.WithTimeout(selection.ctx, readTimeout+5*time.Second)
 		defer cancel()
-		snap, tierErr := m.read(readCtx, k, s, gen)
+		snap, tierErr := m.read(readCtx, s, selection)
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		if m.gen != gen {
+		if selection.ctx.Err() != nil {
 			return readResult{err: errRetired}, nil
 		}
-		entry := &cachedRead{gen: gen, key: key, at: m.Now(), snap: snap, err: tierErr}
+		entry := &cachedRead{key: connKey(s), at: m.Now(), snap: snap, err: tierErr}
 		if tierErr != nil {
 			// A read already in flight can fail after a replacement was installed.
 			if s.Identity != IdentitySharedAsCaller || tierErr.Code != CodeUnauthenticated || tokenVersion == m.callerTokenVersion {
@@ -448,24 +417,19 @@ func withRead(tier APITier, snap *Snapshot, err *TierError) APITier {
 	return tier
 }
 
-func (m *Manager) read(ctx context.Context, k Kube, s Settings, gen uint64) (*Snapshot, *TierError) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	if k.Operation != nil {
-		defer context.AfterFunc(k.Operation, cancel)()
-	}
-	c, err := m.client(ctx, k, s, gen)
+func (m *Manager) read(ctx context.Context, s Settings, selection *readSelection) (*Snapshot, *TierError) {
+	c, err := m.client(ctx, s, selection)
 	if err != nil {
 		code, msg := classify(err, nil)
 		return nil, &TierError{Code: code, Message: msg}
 	}
 	snap, tierErr := readSnapshot(ctx, c, m.Now(), s.Atespaces)
-	if !m.current(gen) || !m.stillCaptured(k) {
+	if selection.ctx.Err() != nil {
 		return nil, errRetired
 	}
 	if snap != nil {
 		snap.ReadAt = m.Now()
-		model.MarkKagentSessions(snap.Actors, k.KagentServed)
+		model.MarkKagentSessions(snap.Actors, m.kube.servesKagent())
 	}
 	if tierErr != nil {
 		if !tierErr.keepConn {
@@ -482,25 +446,28 @@ const MaxScopedReads = 16
 // AtespaceActors reads one atespace's actors directly, for a query the shared
 // snapshot cannot answer in full. A read under Freshness old is reused.
 func (m *Manager) AtespaceActors(ctx context.Context, atespace string) ([]model.Actor, Coverage, *APITier) {
-	k, s, tier, gen, genCtx := m.settings(ctx)
+	s, tier, selection := m.settings(ctx)
 	if s == nil {
 		return nil, Coverage{}, tier
 	}
-	key := connKey(k, *s)
-	cacheKey := strconv.FormatUint(gen, 10) + "\x00" + key + "\x00" + atespace
 	m.mu.Lock()
-	if e := m.scoped[cacheKey]; e != nil && m.Now().Sub(e.at) < Freshness {
+	if selection == nil || selection.ctx.Err() != nil {
+		m.mu.Unlock()
+		retired := withRead(*tier, nil, errRetired)
+		return nil, Coverage{}, &retired
+	}
+	if e := m.scoped[atespace]; e != nil && m.Now().Sub(e.at) < Freshness {
 		m.mu.Unlock()
 		return e.result.items, e.result.coverage, nil
 	}
 	m.mu.Unlock()
-	ch := m.flight.DoChan("atespace\x00"+cacheKey, func() (any, error) {
+	ch := selection.flight.DoChan("atespace\x00"+atespace, func() (any, error) {
 		m.mu.Lock()
-		if m.gen != gen {
+		if selection.ctx.Err() != nil {
 			m.mu.Unlock()
 			return kindResult[model.Actor]{tierErr: errRetired}, nil
 		}
-		if e := m.scoped[cacheKey]; e != nil && m.Now().Sub(e.at) < Freshness {
+		if e := m.scoped[atespace]; e != nil && m.Now().Sub(e.at) < Freshness {
 			m.mu.Unlock()
 			return e.result, nil
 		}
@@ -529,23 +496,23 @@ func (m *Manager) AtespaceActors(ctx context.Context, atespace string) ([]model.
 		reserve := func() bool {
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			if m.gen != gen || m.scopedActorsInFlight+m.scopedActorsCached >= MaxActors {
+			if selection.ctx.Err() != nil || m.scopedActorsInFlight+m.scopedActorsCached >= MaxActors {
 				return false
 			}
 			m.scopedActorsInFlight++
 			held++
 			return true
 		}
-		readCtx, cancel := context.WithTimeout(genCtx, readTimeout+5*time.Second)
+		readCtx, cancel := context.WithTimeout(selection.ctx, readTimeout+5*time.Second)
 		defer cancel()
-		c, err := m.client(readCtx, k, *s, gen)
+		c, err := m.client(readCtx, *s, selection)
 		if err != nil {
 			code, msg := classify(err, nil)
 			return kindResult[model.Actor]{tierErr: &TierError{Code: code, Message: msg}}, nil
 		}
 		r := readAtespaceActors(readCtx, c, atespace, reserve)
-		model.MarkKagentSessions(r.items, k.KagentServed)
-		if !m.current(gen) || !m.stillCaptured(k) {
+		model.MarkKagentSessions(r.items, m.kube.servesKagent())
+		if selection.ctx.Err() != nil {
 			return kindResult[model.Actor]{tierErr: errRetired}, nil
 		}
 		if r.tierErr != nil {
@@ -554,7 +521,7 @@ func (m *Manager) AtespaceActors(ctx context.Context, atespace string) ([]model.
 		}
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		if m.gen != gen {
+		if selection.ctx.Err() != nil {
 			return kindResult[model.Actor]{tierErr: errRetired}, nil
 		}
 		if r.coverage.Code == CodeCapExceeded && len(r.items) == 0 {
@@ -575,13 +542,19 @@ func (m *Manager) AtespaceActors(ctx context.Context, atespace string) ([]model.
 			m.scopedActorsCached -= len(m.scoped[oldest].result.items)
 			delete(m.scoped, oldest)
 		}
-		m.scoped[cacheKey] = &scopedRead{at: m.Now(), result: r}
+		m.scoped[atespace] = &scopedRead{at: m.Now(), result: r}
 		m.scopedActorsCached += len(r.items)
 		return r, nil
 	})
 	select {
+	case <-selection.ctx.Done():
+		retired := withRead(*tier, nil, errRetired)
+		return nil, Coverage{}, &retired
 	case res := <-ch:
 		r := res.Val.(kindResult[model.Actor])
+		if selection.ctx.Err() != nil {
+			r.tierErr = errRetired
+		}
 		if r.tierErr != nil {
 			tier.State, tier.Code, tier.Reason = TierFailed, r.tierErr.Code, r.tierErr.Message
 			return nil, Coverage{}, tier
@@ -595,32 +568,34 @@ func (m *Manager) AtespaceActors(ctx context.Context, atespace string) ([]model.
 
 // Call runs one RPC on the current client, for reads outside the snapshot
 // (an actor's detail). It returns the tier when the call could not be made,
-// and maps a failed RPC to a code and a scrubbed message. Reset cancels it.
+// and maps a failed RPC to a code and a scrubbed message.
 func (m *Manager) Call(ctx context.Context, fn func(ctx context.Context, client ateapi.ControlClient) error) (*APITier, string, string) {
-	k, s, tier, gen, genCtx := m.settings(ctx)
+	s, tier, selection := m.settings(ctx)
 	if s == nil {
 		return tier, "", ""
 	}
+	if selection == nil {
+		retired := withRead(*tier, nil, errRetired)
+		return &retired, "", ""
+	}
+	ctx, release := portforward.WithLifetime(ctx, selection.ctx)
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
-	stop := context.AfterFunc(genCtx, cancel)
-	defer stop()
-	if k.Operation != nil {
-		defer context.AfterFunc(k.Operation, cancel)()
+	c, err := m.client(ctx, *s, selection)
+	if selection.ctx.Err() != nil {
+		retired := withRead(*tier, nil, errRetired)
+		return &retired, "", ""
 	}
-	retired := func() (*APITier, string, string) {
-		tier.State, tier.Code, tier.Reason = TierFailed, errRetired.Code, errRetired.Message
-		return tier, "", ""
-	}
-	c, err := m.client(ctx, k, *s, gen)
 	if err != nil {
 		code, msg := classify(err, nil)
 		tier.State, tier.Code, tier.Reason = TierFailed, code, msg
 		return tier, "", ""
 	}
 	err = fn(ctx, c.client)
-	if !m.current(gen) || !m.stillCaptured(k) {
-		return retired()
+	if selection.ctx.Err() != nil {
+		retired := withRead(*tier, nil, errRetired)
+		return &retired, "", ""
 	}
 	if err != nil {
 		code, msg := classify(err, c.creds)
@@ -637,35 +612,29 @@ func (m *Manager) Call(ctx context.Context, fn func(ctx context.Context, client 
 // ProbeTimeout bounds the check a save makes before it persists.
 const ProbeTimeout = 10 * time.Second
 
-// Probe dials k with s, on a client of its own that is never published, and
-// makes one cheap read: the first page of atespaces. PermissionDenied counts
-// as success: Substrate authenticated the identity and reached its policy,
-// as it does for a token scoped to some atespaces. It returns nil, or a
-// TierError whose code says what failed.
-//
-// It holds dialMu throughout: the probe's port-forward is Radar's one
-// Substrate forward, so a dial running beside it could have the forward it
-// is starting replaced, or stopped by the probe's close. It ends with k's
-// context operation, so a probe for a context being left cannot replace the
-// next context's forward.
-func (m *Manager) Probe(ctx context.Context, k Kube, s Settings) *TierError {
+// Probe makes one cheap read on an independent client and tunnel.
+// PermissionDenied confirms Substrate authenticated the identity.
+func (m *Manager) Probe(ctx context.Context, s Settings) *TierError {
+	if m.Closed() {
+		return errRetired
+	}
+	ctx, release := portforward.WithLifetime(ctx, m.lifetime)
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, ProbeTimeout)
 	defer cancel()
-	if k.Operation != nil {
-		defer context.AfterFunc(k.Operation, cancel)()
-	}
-	m.dialMu.Lock()
-	defer m.dialMu.Unlock()
-	if !m.stillCaptured(k) {
-		return &TierError{Code: CodeContextChanged, Message: ErrClusterChanging.Error()}
-	}
-	c, err := dial(ctx, k, s, nil)
-	defer m.closeUnpublished(c)
+	c, err := dial(ctx, m.kube, s, nil)
+	defer c.close()
 	if err != nil {
+		if m.Closed() {
+			return errRetired
+		}
 		code, msg := classify(err, nil)
 		return &TierError{Code: code, Message: msg}
 	}
 	_, err = c.client.ListAtespaces(ctx, &ateapi.ListAtespacesRequest{Options: &ateapi.ListOptions{PageSize: 1}})
+	if m.Closed() {
+		return errRetired
+	}
 	if err == nil {
 		return nil
 	}
@@ -674,22 +643,6 @@ func (m *Manager) Probe(ctx context.Context, k Kube, s Settings) *TierError {
 		return nil
 	}
 	return &TierError{Code: code, Message: msg}
-}
-
-// closeUnpublished closes a probe or failed dial. Its port-forward is stopped
-// only when no published client uses it.
-func (m *Manager) closeUnpublished(c *conn) {
-	if c.cc != nil {
-		c.cc.Close()
-	}
-	if c.forwardPort == 0 {
-		return
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.conn == nil || m.conn.forwardPort != c.forwardPort {
-		portforward.StopIfAddress(portforward.OwnerSubstrate, forwardAddress(c.forwardPort))
-	}
 }
 
 // Target is the context a connection grant is saved for: the binding and
@@ -703,10 +656,8 @@ type Target struct {
 	Identity    config.TargetIdentity
 }
 
-// SaveRevision saves (nil removes) target's settings and retires the current
-// generation, so the next read uses them. It does not capture the cluster
-// itself: the caller holds the configuration guard, under which a capture
-// would be refused.
+// SaveRevision saves (nil removes) the target's settings. The caller holds
+// the cluster-configuration guard and verifies the reviewed target.
 func (m *Manager) SaveRevision(ctx context.Context, target Target, revision string, s *Settings) error {
 	var saved *Saved
 	if s != nil {
@@ -717,55 +668,14 @@ func (m *Manager) SaveRevision(ctx context.Context, target Target, revision stri
 	}
 	m.selectionMu.Lock()
 	defer m.selectionMu.Unlock()
-	nextRevision, err := m.Store.Update(ctx, revision, target.Binding, saved)
+	next, err := m.Store.Update(ctx, revision, target.Binding, saved)
 	if err != nil {
 		return err
 	}
-	m.Reset()
-	if m.selection.binding == target.Binding && m.selection.fingerprint == target.Fingerprint {
-		m.selection.revision, m.selection.errorText = nextRevision, ""
+	if next != revision {
+		m.selectSettings(next)
 	}
 	return nil
 }
 
-// SavedSettings returns the current context's saved settings, if any, and
-// whether they were saved for the cluster the context points at now.
-func (m *Manager) SavedSettings() (*Saved, bool, error) {
-	k, err := m.Kube()
-	if err != nil {
-		return nil, false, err
-	}
-	saved, ok, err := m.Store.Get(k.Binding)
-	if err != nil || !ok {
-		return nil, false, err
-	}
-	return &saved, saved.Target == k.Fingerprint, nil
-}
-
-// Select retires work when the selected file or Kubernetes target changes.
-// It never calls the runtime refresh hook: activation may hold its lock.
-func (m *Manager) Select(k Kube) { m.selectLocal(k) }
-
-type localSelection struct {
-	binding, fingerprint, generation, revision, errorText string
-}
-
-func (m *Manager) selectLocal(k Kube) (Saved, bool, error, uint64, context.Context) {
-	m.selectionMu.Lock()
-	defer m.selectionMu.Unlock()
-	saved, exists, revision, err := m.Store.GetRevision(k.Binding)
-	errorText := ""
-	if err != nil {
-		errorText = err.Error()
-	}
-	selection := localSelection{
-		binding: k.Binding, fingerprint: k.Fingerprint, generation: k.Generation,
-		revision: revision, errorText: errorText,
-	}
-	if m.selection != selection {
-		m.Reset()
-		m.selection = selection
-	}
-	gen, genCtx := m.generation()
-	return saved, exists, err, gen, genCtx
-}
+func (k Kube) servesKagent() bool { return k.KagentServed != nil && k.KagentServed() }

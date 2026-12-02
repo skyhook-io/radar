@@ -9,9 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +26,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/portforward"
 	pfpkg "github.com/skyhook-io/radar/pkg/portforward"
 )
@@ -55,39 +54,25 @@ const (
 
 // Kube is the cluster connection Radar reads Substrate through.
 type Kube struct {
-	Client  kubernetes.Interface
-	Config  *rest.Config
-	Context string
-	// Binding and Fingerprint identify the context and the cluster behind it
-	// (k8s.ProfileTarget). Generation changes with every client rebuild and
-	// context operation, so work captured under one is not used under another.
-	Binding     string
-	Fingerprint string
-	Generation  string
-	// Operation is the context operation the capture belongs to; it is
-	// cancelled when that operation ends. Nil in tests that build a Kube.
-	Operation context.Context
-	// KagentServed: the cluster serves kagent's API, so actors kagent names
-	// are marked as its sessions (model.MarkKagentSessions).
-	KagentServed bool
+	Client       kubernetes.Interface
+	Config       *rest.Config
+	Context      string
+	Binding      string
+	Fingerprint  string
+	TargetError  error
+	Forwards     *portforward.Manager
+	KagentServed func() bool
 }
 
 // conn is one gRPC client for one (context, settings).
 type conn struct {
-	key    string
-	cc     *grpc.ClientConn
-	client ateapi.ControlClient
-	creds  *bearerCreds
-	// forwardPort is the local port of Radar's port-forward; 0 when dialing
-	// an endpoint directly.
-	forwardPort int
-	// endpoint is what the status line shows: the Service or the endpoint.
-	endpoint string
+	key     string
+	cc      *grpc.ClientConn
+	client  ateapi.ControlClient
+	creds   *bearerCreds
+	forward *portforward.Handle
 }
 
-// close closes the client and its port-forward, only while the forward is
-// still the one it dialed: Radar has one Substrate forward, and a later dial
-// may have replaced it.
 func (c *conn) close() {
 	if c == nil {
 		return
@@ -95,27 +80,15 @@ func (c *conn) close() {
 	if c.cc != nil {
 		c.cc.Close()
 	}
-	if c.forwardPort != 0 {
-		portforward.StopIfAddress(portforward.OwnerSubstrate, forwardAddress(c.forwardPort))
-	}
+	c.forward.Stop()
 }
 
-func forwardAddress(port int) string { return fmt.Sprintf("http://localhost:%d", port) }
-
-// alive reports whether the port-forward this conn dials is still up.
 func (c *conn) alive() bool {
-	if c.forwardPort == 0 {
-		return true
-	}
-	info := portforward.GetConnectionInfo(portforward.OwnerSubstrate)
-	return info.Connected && info.LocalPort == c.forwardPort
+	return c.forward == nil || c.forward.Alive()
 }
 
-func connKey(k Kube, s Settings) string {
-	data, _ := json.Marshal(struct {
-		Binding, Fingerprint, Generation string
-		Settings                         Settings
-	}{k.Binding, k.Fingerprint, k.Generation, s})
+func connKey(s Settings) string {
+	data, _ := json.Marshal(s)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
@@ -129,18 +102,17 @@ func endpointLabel(s Settings) string {
 }
 
 // dial connects with s. caller is the token source of IdentitySharedAsCaller,
-// nil for the other identities. On error the caller releases the partial conn
-// because only the manager knows whether its port-forward is shared.
+// nil for the other identities. The caller releases the partial conn on error.
 func dial(ctx context.Context, k Kube, s Settings, caller *callerSource) (*conn, error) {
-	c := &conn{key: connKey(k, s), endpoint: endpointLabel(s)}
+	c := &conn{key: connKey(s)}
 	target := s.Endpoint
 	if target == "" {
-		port, err := startForward(ctx, k)
+		forward, err := startForward(ctx, k)
 		if err != nil {
 			return c, err
 		}
-		c.forwardPort = port
-		target = net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+		c.forward = forward
+		target = strings.TrimPrefix(forward.Address(), "http://")
 	}
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS13, ServerName: APIServerName}
 	if s.ServerName != "" {
@@ -220,26 +192,27 @@ func clusterTrustPool(ctx context.Context, client kubernetes.Interface) (*x509.C
 	opts := metav1.ListOptions{LabelSelector: liveBundleSelector}
 	type bundle struct{ name, signer, pem string }
 	var bundles []bundle
-	switch servedVersion(client) {
-	case "v1":
-		list, err := client.CertificatesV1().ClusterTrustBundles().List(ctx, opts)
-		if err != nil {
-			return nil, trustListError(err)
-		}
+	list, err := client.CertificatesV1().ClusterTrustBundles().List(ctx, opts)
+	switch {
+	case err == nil:
 		for _, b := range list.Items {
 			bundles = append(bundles, bundle{b.Name, b.Spec.SignerName, b.Spec.TrustBundle})
 		}
-	case "v1beta1":
-		list, err := client.CertificatesV1beta1().ClusterTrustBundles().List(ctx, opts)
+	case apierrors.IsNotFound(err):
+		beta, err := client.CertificatesV1beta1().ClusterTrustBundles().List(ctx, opts)
+		if apierrors.IsNotFound(err) {
+			return nil, &TierError{Code: CodeTLS, Message: "this cluster serves no ClusterTrustBundle API, so Radar cannot verify Substrate's API; set an endpoint with a CA file"}
+		}
 		if err != nil {
 			return nil, trustListError(err)
 		}
-		for _, b := range list.Items {
+		for _, b := range beta.Items {
 			bundles = append(bundles, bundle{b.Name, b.Spec.SignerName, b.Spec.TrustBundle})
 		}
 	default:
-		return nil, &TierError{Code: CodeTLS, Message: "this cluster serves no ClusterTrustBundle API, so Radar cannot verify Substrate's API; set an endpoint with a CA file"}
+		return nil, trustListError(err)
 	}
+
 	pool := x509.NewCertPool()
 	found := false
 	for _, b := range bundles {
@@ -257,21 +230,6 @@ func clusterTrustPool(ctx context.Context, client kubernetes.Interface) (*x509.C
 	return pool, nil
 }
 
-func servedVersion(client kubernetes.Interface) string {
-	for _, version := range []string{"v1", "v1beta1"} {
-		list, err := client.Discovery().ServerResourcesForGroupVersion("certificates.k8s.io/" + version)
-		if err != nil {
-			continue
-		}
-		for _, r := range list.APIResources {
-			if r.Name == "clustertrustbundles" {
-				return version
-			}
-		}
-	}
-	return ""
-}
-
 func trustListError(err error) error {
 	if apierrors.IsForbidden(err) {
 		return &TierError{Code: CodeTLS, Message: "Kubernetes denied list clustertrustbundles, which Radar needs to verify Substrate's API"}
@@ -281,29 +239,29 @@ func trustListError(err error) error {
 
 // startForward forwards a local port to Service ate-system/api port 443,
 // resolving the Service port to its container port as kubectl does.
-func startForward(ctx context.Context, k Kube) (int, error) {
+func startForward(ctx context.Context, k Kube) (*portforward.Handle, error) {
 	if k.Client == nil || k.Config == nil {
-		return 0, &TierError{Code: CodeUnreachable, Message: "not connected to Kubernetes"}
+		return nil, &TierError{Code: CodeUnreachable, Message: "not connected to Kubernetes"}
 	}
 	svc, err := k.Client.CoreV1().Services(SystemNamespace).Get(ctx, APIService, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			return 0, &TierError{Code: CodeNotInstalled, Message: fmt.Sprintf("Service %s/%s does not exist; Substrate's API is not installed here", SystemNamespace, APIService)}
+			return nil, &TierError{Code: CodeNotInstalled, Message: fmt.Sprintf("Service %s/%s does not exist; Substrate's API is not installed here", SystemNamespace, APIService)}
 		}
-		return 0, &TierError{Code: CodeUnreachable, Message: fmt.Sprintf("cannot read Service %s/%s: %v", SystemNamespace, APIService, err)}
+		return nil, &TierError{Code: CodeUnreachable, Message: fmt.Sprintf("cannot read Service %s/%s: %v", SystemNamespace, APIService, err)}
 	}
 	targetPort, err := resolveTargetPort(ctx, k.Client, svc)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	info, err := portforward.StartWithClients(portforward.OwnerSubstrate, ctx, SystemNamespace, APIService, targetPort, k.Context, k.Client, k.Config)
+	info, err := k.Forwards.Start(ctx, portforward.OwnerSubstrate, SystemNamespace, APIService, targetPort)
 	if err != nil {
 		if errors.Is(err, portforward.ErrAutoDisabled) {
-			return 0, &TierError{Code: CodeUnreachable, Message: "automatic port-forwarding is turned off; set an endpoint that reaches Substrate's API"}
+			return nil, &TierError{Code: CodeUnreachable, Message: "automatic port-forwarding is turned off; set an endpoint that reaches Substrate's API"}
 		}
-		return 0, &TierError{Code: CodeUnreachable, Message: "cannot port-forward to Substrate's API: " + err.Error()}
+		return nil, &TierError{Code: CodeUnreachable, Message: "cannot port-forward to Substrate's API: " + err.Error()}
 	}
-	return info.LocalPort, nil
+	return info, nil
 }
 
 func resolveTargetPort(ctx context.Context, client kubernetes.Interface, svc *corev1.Service) (int, error) {
@@ -485,4 +443,14 @@ func (f *fileToken) token(context.Context) (string, error) {
 		return "", &TierError{Code: CodeInvalidSettings, Message: fmt.Sprintf("the token file %s is empty", f.path)}
 	}
 	return t, nil
+}
+
+// ServesKagent reports whether this connection discovered the API whose
+// sessions are backed by Substrate actors.
+func ServesKagent(conn *k8s.Connection) bool {
+	if discovery := conn.Discovery(); discovery != nil {
+		_, ok := discovery.GetResourceWithGroup("Agent", "api.kagent.dev")
+		return ok
+	}
+	return false
 }

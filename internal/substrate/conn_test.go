@@ -43,12 +43,14 @@ func testCertPEM(t *testing.T, cn string) (string, *x509.Certificate) {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), cert
 }
 
-// serving makes the fake discovery serve clustertrustbundles in the given
-// certificates.k8s.io versions.
 func serving(c *fake.Clientset, versions ...string) {
-	for _, v := range versions {
-		c.Resources = append(c.Resources, &metav1.APIResourceList{GroupVersion: "certificates.k8s.io/" + v, APIResources: []metav1.APIResource{{Name: "clustertrustbundles"}}})
-	}
+	c.PrependReactor("list", "clustertrustbundles", func(action ktesting.Action) (bool, runtime.Object, error) {
+		resource := action.GetResource()
+		if slices.Contains(versions, resource.Version) {
+			return false, nil, nil
+		}
+		return true, nil, apierrors.NewNotFound(resource.GroupResource(), "")
+	})
 }
 
 func TestClusterTrustPoolSelectsLiveServiceDNSBundles(t *testing.T) {
@@ -88,7 +90,11 @@ func TestClusterTrustPoolSelectsLiveServiceDNSBundles(t *testing.T) {
 	})
 
 	for name, c := range map[string]*fake.Clientset{
-		"no API served": fake.NewClientset(),
+		"no API served": func() *fake.Clientset {
+			c := fake.NewClientset()
+			serving(c)
+			return c
+		}(),
 		"no live bundle for the signer": func() *fake.Clientset {
 			c := fake.NewClientset(&certsv1.ClusterTrustBundle{ObjectMeta: metav1.ObjectMeta{Name: "canary", Labels: map[string]string{"podcert.ate.dev/canarying": "next"}},
 				Spec: certsv1.ClusterTrustBundleSpec{SignerName: serviceDNSSignerName, TrustBundle: notLive}})

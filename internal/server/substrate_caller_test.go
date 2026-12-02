@@ -88,7 +88,7 @@ func cloudSubstrate(t *testing.T) (*Server, *mintRecorder) {
 	s := substrateTestServer(t, substrateapi.Kube{})
 	t.Setenv("RADAR_CLOUD_MODE", "true")
 	endpoint, caFile := startFakeSubstrate(t, defaultFake())
-	s.substrate.CallerDial = substrateapi.Settings{Endpoint: endpoint, CAFile: caFile}
+	currentTestIntegrations().Substrate.CallerDial = substrateapi.Settings{Endpoint: endpoint, CAFile: caFile}
 	m := &mintRecorder{t: t, expires: time.Now().Add(time.Hour)}
 	m.install(t)
 	return s, m
@@ -124,7 +124,7 @@ func TestSubstrateHubOwnerReadsAsTheSharedIdentityMintedAsThemselves(t *testing.
 	s, mints := cloudSubstrate(t)
 	clock := time.Now()
 	var clockMu sync.Mutex
-	s.substrate.Now = func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return clock }
+	currentTestIntegrations().Substrate.Now = func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return clock }
 	alice, bob := hubUser("alice", "owner"), hubUser("bob", "owner")
 
 	var ws substrateWorkspaceResponse
@@ -220,7 +220,7 @@ func TestSubstrateHubOwnerWhoCannotMint(t *testing.T) {
 // the UI never offers settings the owner does not have.
 func TestSubstrateHubOwnerFailuresNameTheIdentity(t *testing.T) {
 	s, _ := cloudSubstrate(t)
-	s.substrate.CallerDial = substrateapi.Settings{Endpoint: "127.0.0.1:1"}
+	currentTestIntegrations().Substrate.CallerDial = substrateapi.Settings{Endpoint: "127.0.0.1:1"}
 	var ws substrateWorkspaceResponse
 	call(t, s, s.handleSubstrateWorkspace, substrateCall{path: "/api/substrate/workspace", user: hubUser("o", "owner")}, &ws)
 	if ws.APITier.State != substrateapi.TierFailed || ws.APITier.Identity == nil || ws.APITier.Identity.Mode != substrateapi.IdentitySharedAsCaller {
@@ -303,7 +303,7 @@ func TestSubstrateCallerRemintsAfterRemoteRejection(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s, mints := cloudSubstrate(t)
 			mints.firstToken = "rejected-token"
-			m := s.substrateManager()
+			m := currentTestIntegrations().Substrate
 			now := time.Now()
 			m.Now = func() time.Time { return now }
 			ctx := auth.ContextWithUser(t.Context(), hubUser("alice", "owner"))
@@ -330,7 +330,7 @@ func TestSubstrateCallerRemintsAfterRemoteRejection(t *testing.T) {
 func TestSubstrateCallerBoundsMintsDuringPersistentRejection(t *testing.T) {
 	s, mints := cloudSubstrate(t)
 	mints.token = "always-rejected"
-	m := s.substrateManager()
+	m := currentTestIntegrations().Substrate
 	now := time.Now()
 	var elapsed atomic.Int64
 	m.Now = func() time.Time { return now.Add(time.Duration(elapsed.Load())) }

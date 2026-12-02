@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +16,7 @@ import (
 	"k8s.io/client-go/rest"
 	ktesting "k8s.io/client-go/testing"
 
+	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/k8s"
 	substrateapi "github.com/skyhook-io/radar/internal/substrate"
 )
@@ -25,6 +25,7 @@ import (
 // no kubeconfig context and so no profile binding.
 func inClusterRadar(t *testing.T) {
 	t.Helper()
+	t.Cleanup(k8s.SnapshotTestConnection())
 	old := k8s.ForceInCluster
 	k8s.ForceInCluster = true
 	t.Cleanup(func() { k8s.ForceInCluster = old })
@@ -34,6 +35,7 @@ func inClusterRadar(t *testing.T) {
 	t.Cleanup(func() { k8s.SetTestConfig(prevCfg) })
 	prevClient := k8s.SetTestClient(kubernetes.NewForConfigOrDie(&rest.Config{Host: "http://127.0.0.1:1"}))
 	t.Cleanup(func() { k8s.SetTestClient(prevClient) })
+	t.Cleanup(k8s.SetTestIntegrations(nil))
 	if target, err := k8s.CurrentProfileTarget(); err == nil || target.Binding != "" {
 		t.Fatalf("fixture has a profile binding %q (err %v); an in-cluster Radar has none", target.Binding, err)
 	}
@@ -63,14 +65,12 @@ func mintingCaller(fail error) (substrateapi.Caller, *int) {
 // is told so, rather than both failing before the mint for want of a
 // kubeconfig context.
 func TestInClusterCallerReachesTheirOwnMint(t *testing.T) {
+	runtime := connectionruntime.New(nil, connectionruntime.Settings{})
+	runtime.SubstrateInstallation.Settings.Endpoint = "127.0.0.1:1"
 	inClusterRadar(t)
-	k, err := currentSubstrateKube()
-	if err != nil || k.Client == nil || k.Fingerprint == "" || k.Binding != "" {
-		t.Fatalf("in-cluster capture = %+v, %v", k, err)
-	}
-
-	m := substrateapi.NewManager(substrateapi.NewStore(filepath.Join(t.TempDir(), "substrate.json")), currentSubstrateKube)
-	t.Cleanup(m.Reset)
+	admitTestIntegrations(t, runtime)
+	t.Cleanup(k8s.RetireServingConnection)
+	m := currentTestIntegrations().Substrate
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -94,7 +94,10 @@ func TestLocalCaptureNeedsAContext(t *testing.T) {
 	inClusterRadar(t)
 	k8s.ForceInCluster = false
 	t.Cleanup(k8s.SetTestLocalMode())
-	if _, err := currentSubstrateKube(); err == nil {
-		t.Error("a local Radar without a kubeconfig context captured a cluster")
+	admitTestIntegrations(t, connectionruntime.New(nil, connectionruntime.Settings{}))
+	t.Cleanup(k8s.RetireServingConnection)
+	_, tier := currentTestIntegrations().Substrate.Snapshot(t.Context())
+	if tier.Code != substrateapi.CodeUnreachable {
+		t.Errorf("a local Radar without a kubeconfig context: %+v", tier)
 	}
 }

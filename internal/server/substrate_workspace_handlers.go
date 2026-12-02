@@ -20,10 +20,9 @@ import (
 	"go.ate.dev/substrate/api/ateapi/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/rest"
 
 	"github.com/skyhook-io/radar/internal/auth"
-	"github.com/skyhook-io/radar/internal/config"
+	"github.com/skyhook-io/radar/internal/connectionruntime"
 	integration "github.com/skyhook-io/radar/internal/integration"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/prometheus"
@@ -46,82 +45,13 @@ import (
 // not show one person what another's identity may see. substrateGate decides
 // per request; the Kubernetes side (WorkerPools, worker Pods, logs) is read as
 // the caller everywhere.
-func (s *Server) substrateManager() *substrateapi.Manager {
-	s.substrateOnce.Do(func() {
-		if s.substrate == nil {
-			s.substrate = substrateapi.NewManager(substrateapi.NewStore(config.Path()), currentSubstrateKube)
-			s.substrate.CallerDial = s.substrateInstallation().Settings
-		}
-	})
-	return s.substrate
-}
-
-// currentSubstrateKube captures the context's identity and its clients in one
-// read consistent with context switches, so settings saved for one cluster are
-// never paired with another cluster's clients.
-func currentSubstrateKube() (substrateapi.Kube, error) {
-	if !k8s.IsConnected() {
-		return substrateapi.Kube{}, errors.New("not connected to a cluster")
-	}
-	var target k8s.ProfileTarget
-	var targetErr error
-	var client kubernetes.Interface
-	var cfg *rest.Config
-	var inCluster bool
-	var operation context.Context
-	if !k8s.CaptureClusterReads(func() {
-		operation = k8s.OperationContext()
-		target, targetErr = k8s.CurrentProfileTarget()
-		conn := k8s.Current()
-		client, cfg, inCluster = conn.ClientInterface(), conn.Config(), k8s.IsInCluster()
-	}) {
-		return substrateapi.Kube{}, substrateapi.ErrClusterChanging
-	}
-	generation := strconv.FormatUint(target.ClientGeneration, 10) + "." + strconv.FormatUint(target.OperationGeneration, 10)
-	if targetErr != nil {
-		// In-cluster there is no kubeconfig context, so nothing is saved per
-		// context; Radar reads only as signed-in callers, who need just the
-		// live clients, told apart by the API server they reach.
-		if !inCluster || client == nil || cfg == nil || cfg.Host == "" {
-			return substrateapi.Kube{}, targetErr
-		}
-		return substrateapi.Kube{
-			Client: client, Config: cfg, Context: target.Context, Fingerprint: "in-cluster " + cfg.Host,
-			Generation: generation, Operation: operation, KagentServed: substrateKagentServed(),
-		}, nil
-	}
-	return substrateapi.Kube{
-		Client: client, Config: cfg, Context: target.Context, Binding: target.Binding, Fingerprint: target.Fingerprint,
-		Generation: generation, Operation: operation, KagentServed: substrateKagentServed(),
-	}, nil
-}
-
-// substrateKagentServed reports whether the cluster serves kagent's API,
-// whose sessions run as Substrate actors that kagent recovers itself.
-var substrateKagentServed = kagentServed
-
-// freshSubstrateActor converts an actor read directly from Substrate (an
-// actor page, its logs, an exact-name search), marked as a kagent session as
-// the shared read marks it.
-func freshSubstrateActor(raw *ateapi.Actor) model.Actor {
+// freshSubstrateActor marks kagent sessions the same way as the shared read.
+func freshSubstrateActor(ctx context.Context, raw *ateapi.Actor) model.Actor {
 	a := substrateapi.ActorOf(raw)
-	if substrateKagentServed() {
+	if substrateapi.ServesKagent(k8s.BoundOrCurrent(ctx)) {
 		a.Kagent = model.KagentSessionOf(a.Name, a.Template.Name)
 	}
 	return a
-}
-
-func kagentServed() bool {
-	d := k8s.GetResourceDiscovery()
-	if d == nil {
-		return false
-	}
-	_, ok := d.GetResourceWithGroup("Agent", "api.kagent.dev")
-	return ok
-}
-
-func (s *Server) resetSubstrate() {
-	s.substrateManager().Reset()
 }
 
 // substrateLocal: local CLI or Desktop, auth off, loopback listener. Only
@@ -131,18 +61,6 @@ func (s *Server) substrateLocal() bool {
 }
 
 const substrateSharedReason = "This Radar has no sign-in, so it cannot tell who is asking to read Substrate's API. Enabling sign-in turns on access for people whose own Kubernetes access can mint ate-client's token."
-
-// substrateInstallation is how an in-cluster Radar or Radar Hub reads
-// Substrate, from the environment Helm sets; read once, as flags are.
-func (s *Server) substrateInstallation() substrateapi.InstallationConfig {
-	s.substrateInstallationOnce.Do(func() {
-		s.substrateInstallationConfig = substrateapi.InstallationFromEnv()
-		if err := s.substrateInstallationConfig.Err; err != nil {
-			log.Printf("[substrate] Invalid installation settings: %v", err)
-		}
-	})
-	return s.substrateInstallationConfig
-}
 
 func substrateSharedTier() substrateapi.APITier {
 	return substrateapi.APITier{State: substrateapi.TierDisabled, Code: substrateapi.CodeSharedRadar, Reason: substrateSharedReason}
@@ -168,7 +86,7 @@ func (s *Server) substrateGate(r *http.Request) (*http.Request, *substrateapi.AP
 	if s.substrateLocal() {
 		return r, nil
 	}
-	installation := s.substrateInstallation()
+	installation := s.integrationRuntime.SubstrateInstallation
 	if !installation.Enabled {
 		return r, &substrateapi.APITier{State: substrateapi.TierDisabled, Code: substrateapi.CodeAPIDisabled, Reason: "Substrate API access is disabled by the operator (Helm substrate.api.enabled=false)."}
 	}
@@ -207,7 +125,7 @@ func (s *Server) substrateSnapshot(w http.ResponseWriter, r *http.Request) (*sub
 		s.writeSubstrateTier(w, *denied)
 		return nil, *denied, r, false
 	}
-	snap, tier := s.substrateManager().Snapshot(r.Context())
+	snap, tier := connectionruntime.Capture(r.Context()).Substrate.Snapshot(r.Context())
 	if snap == nil {
 		s.writeSubstrateTier(w, tier)
 		return nil, tier, r, false
@@ -235,7 +153,7 @@ var workerPoolKind = integration.WorkspaceKind{Key: "workerpools", Group: "ate.d
 // namespace pin or of the caller's namespaces is complete only there, while
 // templates are cluster-wide, so only clusterWide may say no pool matches one.
 func (s *Server) substratePools(r *http.Request) (pools []model.Pool, cov integration.KindCoverage, clusterWide bool) {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 	if cache == nil {
 		return nil, integration.KindCoverage{State: integration.KindCoverageSyncing}, false
 	}
@@ -252,8 +170,8 @@ func (s *Server) substratePools(r *http.Request) (pools []model.Pool, cov integr
 // substrateNamespaceWorkerPods lists the worker Pods in namespace from
 // Radar's cache; read is false when the cache does not list Pods there, and
 // a read with none is a known zero. Tests replace it.
-var substrateNamespaceWorkerPods = func(namespace string) (pods []*corev1.Pod, read bool) {
-	cache := k8s.GetResourceCache()
+var substrateNamespaceWorkerPods = func(ctx context.Context, namespace string) (pods []*corev1.Pod, read bool) {
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	// An informer that doesn't watch namespace lists nothing there, which is
 	// not zero Pods.
 	if cache == nil || cache.Pods() == nil || !cache.IsKindReady("pods") || !cache.KindCoversNamespace("pods", namespace) {
@@ -280,7 +198,7 @@ func (s *Server) withPoolPods(r *http.Request, pools []model.Pool) {
 		counts, seen := byNamespace[ns]
 		if !seen {
 			if substratePodsListable(s, r, ns) {
-				if pods, read := substrateNamespaceWorkerPods(ns); read {
+				if pods, read := substrateNamespaceWorkerPods(r.Context(), ns); read {
 					counts = map[string]*model.PoolPods{}
 					for _, pod := range pods {
 						c := counts[pod.Labels[substrateWorkerPodLabel]]
@@ -329,7 +247,7 @@ func poolsComplete(c integration.KindCoverage, clusterWide bool) bool {
 // substrateWorkerPoolGet reads one WorkerPool, confirming a cache miss with
 // the API; tests replace it.
 var substrateWorkerPoolGet = func(r *http.Request, ref model.PoolRef) (*unstructured.Unstructured, error) {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 	if cache == nil {
 		return nil, errors.New("Radar's cache is not ready")
 	}
@@ -412,10 +330,10 @@ func (s *Server) handleSubstrateStatus(w http.ResponseWriter, r *http.Request) {
 		APIService:   substrateAPIService{Namespace: substrateapi.SystemNamespace, Name: substrateapi.APIService, Port: substrateapi.APIPort},
 		CanConfigure: s.substrateLocal(),
 	}
-	if d := k8s.GetResourceDiscovery(); d != nil {
+	if d := k8s.BoundOrCurrent(r.Context()).Discovery(); d != nil {
 		_, resp.Installed = d.GetResourceWithGroup("WorkerPool", "ate.dev")
 	}
-	if cache := k8s.GetResourceCache(); cache != nil && cache.Services() != nil && s.canRead(r, "", "services", substrateapi.SystemNamespace, "get") {
+	if cache := k8s.BoundOrCurrent(r.Context()).ResourceCache(); cache != nil && cache.Services() != nil && s.canRead(r, "", "services", substrateapi.SystemNamespace, "get") {
 		_, err := cache.Services().Services(substrateapi.SystemNamespace).Get(substrateapi.APIService)
 		found := err == nil
 		resp.APIService.Found = &found
@@ -424,7 +342,7 @@ func (s *Server) handleSubstrateStatus(w http.ResponseWriter, r *http.Request) {
 	if gated, denied := s.substrateGate(r); denied != nil {
 		resp.APITier = *denied
 	} else {
-		_, resp.APITier = s.substrateManager().Peek(gated.Context())
+		_, resp.APITier = connectionruntime.Capture(gated.Context()).Substrate.Peek(gated.Context())
 	}
 	s.writeJSON(w, resp)
 }
@@ -491,10 +409,10 @@ func (s *Server) substrateConnectionView(r *http.Request) (substrateConnectionVi
 	if denied != nil {
 		view.Access = *denied
 	} else {
-		snap, view.Access = s.substrateManager().Peek(gated.Context())
+		snap, view.Access = connectionruntime.Capture(gated.Context()).Substrate.Peek(gated.Context())
 	}
 	if !s.substrateLocal() {
-		c := s.substrateInstallation()
+		c := s.integrationRuntime.SubstrateInstallation
 		enabled := c.Enabled && (cloudMode() || s.authConfig.Enabled())
 		readsAs := "none"
 		if enabled {
@@ -512,11 +430,11 @@ func (s *Server) substrateConnectionView(r *http.Request) (substrateConnectionVi
 		}
 		return view, nil
 	}
-	target, err := k8s.CurrentProfileTarget()
+	target, err := k8s.ProfileTargetFor(k8s.BoundOrCurrent(r.Context()))
 	if err != nil {
 		return view, err
 	}
-	saved, ok, revision, err := s.substrateManager().Store.GetRevision(target.Binding)
+	saved, ok, revision, err := s.integrationRuntime.SubstrateStore.GetRevision(target.Binding)
 	if err != nil {
 		return view, err
 	}
@@ -600,12 +518,14 @@ func (s *Server) handlePutSubstrateConnection(w http.ResponseWriter, r *http.Req
 		s.writeErrorCode(w, http.StatusBadRequest, substrateapi.CodeInvalidSettings, "the request must carry the target GET /api/substrate/connection returned")
 		return
 	}
-	current, err := k8s.CurrentProfileTarget()
+	conn := k8s.BoundOrCurrent(r.Context())
+	member := connectionruntime.SetFor(conn).Substrate
+	current, err := k8s.ProfileTargetFor(conn)
 	if err != nil || !current.Same(req.Target) {
 		s.writeErrorCode(w, http.StatusConflict, substrateapi.CodeTargetChanged, errSubstrateTargetChanged.Error())
 		return
 	}
-	saved, exists, revision, err := s.substrateManager().Store.GetRevision(current.Binding)
+	saved, exists, revision, err := s.integrationRuntime.SubstrateStore.GetRevision(current.Binding)
 	if err != nil {
 		s.writeErrorCode(w, http.StatusInternalServerError, substrateapi.CodeSettingsFile, err.Error())
 		return
@@ -644,29 +564,23 @@ func (s *Server) handlePutSubstrateConnection(w http.ResponseWriter, r *http.Req
 		// Probe with the submitted settings before persisting them, outside the
 		// configuration lock so a slow API cannot hold up a context switch. The
 		// target is checked again under the lock before the save.
-		k, err := s.substrateManager().Kube()
-		if err != nil {
-			s.writeErrorCode(w, http.StatusConflict, substrateapi.CodeContextChanged, err.Error())
-			return
-		}
-		if k.Binding != req.Target.Binding || k.Fingerprint != req.Target.Fingerprint {
-			s.writeErrorCode(w, http.StatusConflict, substrateapi.CodeTargetChanged, errSubstrateTargetChanged.Error())
-			return
-		}
-		if tierErr := s.substrateManager().Probe(r.Context(), k, *settings); tierErr != nil {
+		if tierErr := member.Probe(r.Context(), *settings); tierErr != nil {
 			s.writeErrorCode(w, http.StatusBadGateway, tierErr.Code, "Radar could not read Substrate's API with these settings, so nothing was saved: "+tierErr.Message)
 			return
 		}
 	}
 	err = k8s.TryClusterConfiguration(func() error {
-		current, err := k8s.CurrentProfileTarget()
+		current, err := k8s.ProfileTargetFor(conn)
 		if err != nil {
 			return err
 		}
 		if !current.Same(req.Target) {
 			return errSubstrateTargetChanged
 		}
-		return s.substrateManager().SaveRevision(r.Context(), substrateapi.Target{Binding: current.Binding, Context: current.Context, Fingerprint: current.Fingerprint, Identity: current.Identity}, req.Revision, settings)
+		if member.Closed() {
+			return k8s.ErrContextConfigurationBusy
+		}
+		return member.SaveRevision(r.Context(), substrateapi.Target{Binding: current.Binding, Context: current.Context, Fingerprint: current.Fingerprint, Identity: current.Identity}, req.Revision, settings)
 	})
 	if err != nil {
 		var tier *substrateapi.TierError
@@ -705,7 +619,7 @@ func (s *Server) substrateInputs(r *http.Request, snap *substrateapi.Snapshot, p
 		in.TemplatesComplete = snap.Coverage.Templates.State == substrateapi.CoverageFull
 		in.Workers, in.WorkersRead = snap.Workers, snap.Coverage.Workers.Usable()
 		in.WorkersComplete = snap.Coverage.Workers.State == substrateapi.CoverageFull
-		in.WorkerPods = substrateWorkerPods(s.podListableWorkers(r, snap.Workers))
+		in.WorkerPods = substrateWorkerPods(r.Context(), s.podListableWorkers(r, snap.Workers))
 	}
 	return in
 }
@@ -733,14 +647,14 @@ func (s *Server) podListableWorkers(r *http.Request, workers []model.Worker) []m
 // the worker's name but another UID is a later Pod, not the worker's, and is
 // left out. nil when the cache does not list Pods. The Substrate API tier is
 // read only after the caller proves their Substrate access. Tests replace it.
-var substrateWorkerPods = func(workers []model.Worker) model.WorkerPods {
-	cache := k8s.GetResourceCache()
+var substrateWorkerPods = func(ctx context.Context, workers []model.Worker) model.WorkerPods {
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil || cache.Pods() == nil {
 		return nil
 	}
 	out := make(model.WorkerPods, len(workers))
 	for _, w := range workers {
-		if pod := cachedPod(w.Namespace, w.Pod); pod != nil && (w.PodUID == "" || string(pod.UID) == w.PodUID) {
+		if pod := cachedPod(ctx, w.Namespace, w.Pod); pod != nil && (w.PodUID == "" || string(pod.UID) == w.PodUID) {
 			out[w.Namespace+"/"+w.Pod] = workerPodOf(pod)
 		}
 	}
@@ -759,9 +673,18 @@ func workerPodOf(pod *corev1.Pod) model.WorkerPod {
 	return wp
 }
 
-// substrateServiceSource reads Substrate's metrics; tests replace it, since
-// the Prometheus client is process-wide.
-var substrateServiceSource = prometheus.SubstrateService
+// substrateServiceSource reads Substrate's metrics from the request's client.
+var substrateServiceSource = func(ctx context.Context, pools []model.PoolRef, nodes []string) *model.Service {
+	client, err := connectionruntime.CaptureMetrics(ctx)
+	if err != nil {
+		why := "Prometheus is not connected"
+		if !errors.Is(err, prometheus.ErrPrometheusUnavailable) {
+			why = "Prometheus is not usable: " + err.Error()
+		}
+		return &model.Service{Why: why}
+	}
+	return client.SubstrateService(pools, nodes)
+}
 
 // substrateService asks Prometheus for Substrate's verdicts on the pools the
 // caller read as WorkerPools and on the nodes running workers, when the
@@ -793,7 +716,7 @@ func (s *Server) substrateService(r *http.Request, rows []model.PoolRow, in mode
 // for the upload rule's "node NotReady or gone". Nil when the caller may not
 // list Nodes or the cache does not hold them, so the rule says unknown.
 func (s *Server) substrateNodeReady(r *http.Request) map[string]bool {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 	if cache == nil || cache.Nodes() == nil || !s.canRead(r, "", "nodes", "", "list") {
 		return nil
 	}
@@ -918,7 +841,7 @@ func (s *Server) handleSubstrateWorkspace(w http.ResponseWriter, r *http.Request
 	if denied != nil {
 		tier = *denied
 	} else {
-		snap, tier = s.substrateManager().Snapshot(gated.Context())
+		snap, tier = connectionruntime.Capture(gated.Context()).Substrate.Snapshot(gated.Context())
 	}
 	now := time.Now()
 	in := s.substrateInputs(r, snap, pools, poolsCov, poolsClusterWide, now)
@@ -1151,7 +1074,7 @@ func (s *Server) handleSubstrateActors(w http.ResponseWriter, r *http.Request) {
 
 	actors := snap.Index().Newest
 	if atespace != "" && snapshotMissesAtespace(snap.Coverage.Actors, atespace) {
-		direct, cov, tierErr := s.substrateManager().AtespaceActors(r.Context(), atespace)
+		direct, cov, tierErr := connectionruntime.Capture(r.Context()).Substrate.AtespaceActors(r.Context(), atespace)
 		if tierErr != nil {
 			s.writeSubstrateTier(w, *tierErr)
 			return
@@ -1214,7 +1137,7 @@ func (s *Server) handleSubstrateActors(w http.ResponseWriter, r *http.Request) {
 	total := len(matched)
 	resp.Total, resp.Counts, resp.AttentionCount = &total, &counts, &attentionCount
 	rc := model.NewResumeContext(snap.Templates, snap.Workers, snap.Coverage.Workers.State == substrateapi.CoverageFull)
-	pods := substrateWorkerPods(s.podListableWorkers(r, snap.Workers))
+	pods := substrateWorkerPods(r.Context(), s.podListableWorkers(r, snap.Workers))
 	for _, a := range matched[min(offset, total):min(offset+limit, total)] {
 		row := model.RowOf(a, now, rc)
 		if as := a.Assignment; as != nil {
@@ -1306,7 +1229,7 @@ func sortedNewest(actors []model.Actor) []model.Actor {
 // or the read fails.
 func (s *Server) substrateExactActor(r *http.Request, ref model.Ref) *model.Actor {
 	var actor *ateapi.Actor
-	tierErr, code, _ := s.substrateManager().Call(r.Context(), func(ctx context.Context, c ateapi.ControlClient) error {
+	tierErr, code, _ := connectionruntime.Capture(r.Context()).Substrate.Call(r.Context(), func(ctx context.Context, c ateapi.ControlClient) error {
 		var err error
 		actor, err = c.GetActor(ctx, &ateapi.GetActorRequest{Actor: &ateapi.ObjectRef{Atespace: ref.Atespace, Name: ref.Name}})
 		return err
@@ -1314,7 +1237,7 @@ func (s *Server) substrateExactActor(r *http.Request, ref model.Ref) *model.Acto
 	if tierErr != nil || code != "" || actor == nil {
 		return nil
 	}
-	a := freshSubstrateActor(actor)
+	a := freshSubstrateActor(r.Context(), actor)
 	return &a
 }
 
@@ -1364,7 +1287,7 @@ type substrateDetailCoverage struct {
 
 func (s *Server) readSubstrateActor(w http.ResponseWriter, r *http.Request, target model.Ref) (*ateapi.Actor, bool) {
 	var actor *ateapi.Actor
-	tierErr, code, msg := s.substrateManager().Call(r.Context(), func(ctx context.Context, c ateapi.ControlClient) error {
+	tierErr, code, msg := connectionruntime.Capture(r.Context()).Substrate.Call(r.Context(), func(ctx context.Context, c ateapi.ControlClient) error {
 		var err error
 		actor, err = c.GetActor(ctx, &ateapi.GetActorRequest{Actor: &ateapi.ObjectRef{Atespace: target.Atespace, Name: target.Name}})
 		return err
@@ -1400,7 +1323,7 @@ func snapshotTemplate(snap *substrateapi.Snapshot, ref model.Ref) (model.Templat
 }
 
 func (s *Server) readSubstrateTemplate(r *http.Request, ref model.Ref) (raw *ateapi.ActorTemplate, tier *substrateapi.APITier, code, msg string) {
-	tier, code, msg = s.substrateManager().Call(r.Context(), func(ctx context.Context, c ateapi.ControlClient) error {
+	tier, code, msg = connectionruntime.Capture(r.Context()).Substrate.Call(r.Context(), func(ctx context.Context, c ateapi.ControlClient) error {
 		var err error
 		raw, err = c.GetActorTemplate(ctx, &ateapi.GetActorTemplateRequest{ActorTemplate: &ateapi.ObjectRef{Atespace: ref.Atespace, Name: ref.Name}})
 		return err
@@ -1433,13 +1356,13 @@ func (s *Server) handleSubstrateActor(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	snap, tier := s.substrateManager().CachedSnapshot(r.Context())
+	snap, tier := connectionruntime.Capture(r.Context()).Substrate.CachedSnapshot(r.Context())
 	if tier.Code != "" {
 		s.writeSubstrateTier(w, tier)
 		return
 	}
 	tier.State = substrateapi.TierConnected
-	actor := freshSubstrateActor(raw)
+	actor := freshSubstrateActor(r.Context(), raw)
 	now := time.Now()
 	pools, poolsCov, poolsClusterWide := s.substratePools(r)
 	detailCoverage := substrateapi.Coverage{State: substrateapi.CoveragePartial, Code: substrateapi.CodeIncomplete,
@@ -1451,7 +1374,7 @@ func (s *Server) handleSubstrateActor(w http.ResponseWriter, r *http.Request) {
 		resp.Coverage.Actors, resp.Coverage.Templates, resp.Coverage.Workers = snap.Coverage.Actors, snap.Coverage.Templates, snap.Coverage.Workers
 	}
 
-	tierErr, code, msg := s.substrateManager().Call(r.Context(), func(ctx context.Context, c ateapi.ControlClient) error {
+	tierErr, code, msg := connectionruntime.Capture(r.Context()).Substrate.Call(r.Context(), func(ctx context.Context, c ateapi.ControlClient) error {
 		policy, err := c.GetActorEgressPolicy(ctx, &ateapi.GetActorEgressPolicyRequest{Actor: &ateapi.ObjectRef{Atespace: target.Atespace, Name: target.Name}, Name: "default"})
 		if err == nil {
 			resp.Egress = substrateapi.EgressOf(policy)
@@ -1489,7 +1412,7 @@ func (s *Server) handleSubstrateActor(w http.ResponseWriter, r *http.Request) {
 			workerActorCoverage = detailCoverage
 			in.WorkersComplete = false
 			var rawWorker *ateapi.Worker
-			workerTier, workerCode, workerMsg := s.substrateManager().Call(r.Context(), func(ctx context.Context, c ateapi.ControlClient) error {
+			workerTier, workerCode, workerMsg := connectionruntime.Capture(r.Context()).Substrate.Call(r.Context(), func(ctx context.Context, c ateapi.ControlClient) error {
 				var err error
 				rawWorker, err = c.GetWorker(ctx, &ateapi.GetWorkerRequest{Worker: &ateapi.ObjectRef{Name: as.Worker}})
 				return err
@@ -1509,7 +1432,7 @@ func (s *Server) handleSubstrateActor(w http.ResponseWriter, r *http.Request) {
 				worker = &wk
 				in.Workers = slices.DeleteFunc(slices.Clone(in.Workers), func(w model.Worker) bool { return w.Name == wk.Name })
 				in.Workers = append(in.Workers, wk)
-				in.WorkerPods = substrateWorkerPods(s.podListableWorkers(r, in.Workers))
+				in.WorkerPods = substrateWorkerPods(r.Context(), s.podListableWorkers(r, in.Workers))
 				in.WorkersRead = true
 			}
 		}
@@ -1703,8 +1626,8 @@ const substrateLastNodeMaxPods = 6
 // their pool) on node, from Radar's cache; complete is false when the cache
 // does not hold Pods in every namespace, so none found proves nothing. Tests
 // replace it.
-var substrateWorkerPodsOn = func(node string) (out []*corev1.Pod, complete bool) {
-	cache := k8s.GetResourceCache()
+var substrateWorkerPodsOn = func(ctx context.Context, node string) (out []*corev1.Pod, complete bool) {
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil || cache.Pods() == nil {
 		return nil, false
 	}
@@ -1775,7 +1698,7 @@ func (s *Server) handleSubstrateActorLogs(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	actor := freshSubstrateActor(raw)
+	actor := freshSubstrateActor(r.Context(), raw)
 	filter.UID = actor.UID
 	resp := substrateLogsResponse{Actor: target, State: actor.State, Source: filter.Source, Origin: substrateLogOriginNone,
 		Lines: []substrateLogLine{}, Searched: []substrateSearchedPod{}}
@@ -1789,7 +1712,7 @@ func (s *Server) handleSubstrateActorLogs(w http.ResponseWriter, r *http.Request
 		resp.Origin, resp.Node = substrateLogOriginWorker, as.Node
 		resp.Worker = &model.WorkerPodRef{Worker: as.Worker, Namespace: as.Namespace, Pool: as.Pool, Pod: as.Pod}
 		// The log is read directly, not through the pinned cache.
-		if failure := outsideNamespacePin(as.Namespace); failure != nil {
+		if failure := outsideNamespacePin(k8s.BoundOrCurrent(r.Context()), as.Namespace); failure != nil {
 			s.writeReadFailure(w, "pods", failure, nil)
 			return
 		}
@@ -1827,7 +1750,7 @@ func (s *Server) handleSubstrateActorLogs(w http.ResponseWriter, r *http.Request
 		return
 	}
 	resp.Origin, resp.Node = substrateLogOriginLastNode, node
-	onNode, complete := substrateWorkerPodsOn(node)
+	onNode, complete := substrateWorkerPodsOn(r.Context(), node)
 	// Candidates come only from namespaces where the caller may list Pods, so
 	// Pods they can't see neither take the search's places nor are named.
 	listable := map[string]bool{}
@@ -2152,7 +2075,7 @@ func (s *Server) handleSubstrateWorkers(w http.ResponseWriter, r *http.Request) 
 	poolNS, poolName := splitRef(r.URL.Query().Get("pool"))
 	counts := model.WorkerCounts{}
 	resp.Counts = &counts
-	pods := substrateWorkerPods(s.podListableWorkers(r, snap.Workers))
+	pods := substrateWorkerPods(r.Context(), s.podListableWorkers(r, snap.Workers))
 	for _, wk := range snap.Workers {
 		if poolName != "" && (wk.Pool != poolName || poolNS != "" && wk.Namespace != poolNS) {
 			continue
@@ -2322,7 +2245,7 @@ func (s *Server) handleSubstratePool(w http.ResponseWriter, r *http.Request) {
 	ref := model.PoolRef{Namespace: chi.URLParam(r, "namespace"), Name: chi.URLParam(r, "name")}
 	// Before any Kubernetes read: the direct get below would otherwise reach
 	// past the pinned cache.
-	if failure := outsideNamespacePin(ref.Namespace); failure != nil {
+	if failure := outsideNamespacePin(k8s.BoundOrCurrent(r.Context()), ref.Namespace); failure != nil {
 		s.writeReadFailure(w, "workerpools", failure, nil)
 		return
 	}

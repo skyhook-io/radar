@@ -13,6 +13,8 @@ import (
 	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/kubernetes"
+
+	"github.com/skyhook-io/radar/internal/portforward"
 )
 
 // Caller is a request served as IdentitySharedAsCaller: Radar mints the
@@ -55,9 +57,8 @@ const callerRejectionCooldown = 30 * time.Second
 type callerToken struct {
 	// minting serializes mints. mu guards cached tokens and proofs so warm
 	// requests never wait for a mint.
-	minting         sync.Mutex
+	minting         chan struct{}
 	mu              sync.Mutex
-	key             string
 	token           string
 	expires         time.Time
 	rejected        bool
@@ -72,13 +73,9 @@ type callerToken struct {
 const callerProofFor = tokenLifetime - tokenRefreshBefore
 
 // clearLocked drops the token and every proof; t.mu is held.
-func (t *callerToken) clearLocked(key string) {
-	t.key, t.token, t.expires, t.proofs = key, "", time.Time{}, nil
+func (t *callerToken) clearLocked() {
+	t.token, t.expires, t.proofs = "", time.Time{}, nil
 	t.rejected, t.retryRejectedAt = false, time.Time{}
-}
-
-func callerTokenKey(k Kube) string {
-	return k.Binding + "\x00" + k.Fingerprint + "\x00" + k.Generation
 }
 
 // callerSettings are the implicit settings of IdentitySharedAsCaller: the
@@ -93,35 +90,43 @@ func (m *Manager) callerSettings() Settings {
 // caller minted one within callerProofFor, the shared token has more than
 // tokenRefreshBefore left and a rejection does not need a retry. It runs only
 // on a caller's own request; background reads use the shared token and never mint.
-func (m *Manager) ensureCallerToken(ctx context.Context, k Kube, c Caller) *TierError {
+func (m *Manager) ensureCallerToken(ctx context.Context, c Caller) *TierError {
 	if c.Client == nil {
 		return &TierError{Code: CodeMintDenied, Message: "Radar could not act as you in Kubernetes, so it cannot create Substrate's token for you."}
 	}
 	t := &m.callerTok
-	key := callerTokenKey(k)
-	if t.proofFresh(key, c.Identity, m.Now()) {
+	if t.proofFresh(c.Identity, m.Now()) {
 		return nil
 	}
 
-	t.minting.Lock()
-	defer t.minting.Unlock()
+	ctx, release := portforward.WithLifetime(ctx, m.lifetime)
+	defer release()
+	select {
+	case t.minting <- struct{}{}:
+		defer func() { <-t.minting }()
+	case <-ctx.Done():
+		if m.Closed() {
+			return errRetired
+		}
+		return mintError(ctx.Err())
+	}
+	if err := ctx.Err(); err != nil {
+		if m.Closed() {
+			return errRetired
+		}
+		return mintError(err)
+	}
 	now := m.Now()
-	if t.proofFresh(key, c.Identity, now) {
+	if t.proofFresh(c.Identity, now) {
 		return nil
 	}
 	t.mu.Lock()
-	if t.key != key {
-		t.clearLocked(key)
-	}
 	if t.rejectionRetryDue(now) {
 		t.retryRejectedAt = now.Add(callerRejectionCooldown)
 	}
 	t.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, callerMintTimeout)
 	defer cancel()
-	if k.Operation != nil {
-		defer context.AfterFunc(k.Operation, cancel)()
-	}
 	token, expires, err := mintShared(ctx, c.Client, m.Now())
 	if err != nil {
 		return mintError(err)
@@ -130,15 +135,14 @@ func (m *Manager) ensureCallerToken(ctx context.Context, k Kube, c Caller) *Tier
 	defer m.mu.Unlock()
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.key != key {
-		// Reset ran during the mint: this capture is retired.
+	if m.Closed() {
 		return errRetired
 	}
 	if t.rejected || expires.After(t.expires) {
 		t.rejected = false
 		t.token, t.expires = token, expires
 		m.callerTokenVersion++
-		if failed := m.failed; failed != nil && failed.err.Code == CodeUnauthenticated && failed.key == connKey(k, m.callerSettings()) {
+		if failed := m.failed; failed != nil && failed.err.Code == CodeUnauthenticated && failed.key == connKey(m.callerSettings()) {
 			m.failed = nil
 		}
 	}
@@ -154,11 +158,11 @@ func (m *Manager) ensureCallerToken(ctx context.Context, k Kube, c Caller) *Tier
 	return nil
 }
 
-func (t *callerToken) proofFresh(key, identity string, now time.Time) bool {
+func (t *callerToken) proofFresh(identity string, now time.Time) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	proof, proven := t.proofs[identity]
-	return t.key == key && proven && now.Sub(proof) < callerProofFor &&
+	return proven && now.Sub(proof) < callerProofFor &&
 		t.token != "" && t.expires.Sub(now) > tokenRefreshBefore && !t.rejectionRetryDue(now)
 }
 
@@ -184,8 +188,7 @@ func mintError(err error) *TierError {
 
 // callerSource sends the token cached for its cluster capture.
 type callerSource struct {
-	m   *Manager
-	key string
+	m *Manager
 }
 
 type callerTokenUseKey struct{}
@@ -194,7 +197,7 @@ func (s callerSource) token(ctx context.Context) (string, error) {
 	t := &s.m.callerTok
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.key != s.key || t.token == "" || t.expires.Sub(s.m.Now()) < callerTokenGrace {
+	if t.token == "" || t.expires.Sub(s.m.Now()) < callerTokenGrace {
 		return "", &TierError{Code: CodeUnauthenticated, Message: "Radar's token for Substrate's API has expired; the next signed-in request mints a new one"}
 	}
 	token := t.token
@@ -212,7 +215,7 @@ func (s callerSource) recordRejection(ctx context.Context, method string, req, r
 	if status.Code(err) == codes.Unauthenticated && rejected != nil {
 		t := &s.m.callerTok
 		t.mu.Lock()
-		if t.key == s.key && t.token == *rejected {
+		if t.token == *rejected {
 			t.rejected = true
 		}
 		t.mu.Unlock()

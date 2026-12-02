@@ -62,7 +62,6 @@ import (
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/internal/settings"
-	substrateapi "github.com/skyhook-io/radar/internal/substrate"
 	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/internal/updater"
 	"github.com/skyhook-io/radar/internal/upgrade"
@@ -128,12 +127,6 @@ type Server struct {
 	mcpOAuth                *auth.MCPOAuthServer
 	saveFileFunc            func(defaultFilename string, data []byte) (string, error)
 	saveFileStreamFunc      func(defaultFilename string, r io.Reader) (string, error)
-	// substrate is the Agent Substrate API client, built on first use by
-	// substrateManager; tests inject one.
-	substrate                   *substrateapi.Manager
-	substrateOnce               sync.Once
-	substrateInstallationOnce   sync.Once
-	substrateInstallationConfig substrateapi.InstallationConfig
 	// newExecutor builds the exec client for pod file transfers. Nil in
 	// production, where the package default is used; tests substitute a fake so
 	// the transfer can be driven end to end without a cluster.
@@ -429,13 +422,6 @@ func New(cfg Config) *Server {
 	}
 
 	s.setupRoutes()
-	s.substrateInstallation()
-	if s.localRuntime != nil && s.substrateLocal() {
-		s.localRuntime.SetSubstrateSelection(func(target k8s.ProfileTarget) {
-			s.substrateManager().Select(substrateapi.Kube{Binding: target.Binding, Fingerprint: target.Fingerprint,
-				Generation: strconv.FormatUint(target.ClientGeneration, 10) + "." + strconv.FormatUint(target.OperationGeneration, 10)})
-		})
-	}
 	return s
 }
 
