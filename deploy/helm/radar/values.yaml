@@ -452,11 +452,11 @@ auth:
     # Opt-in additions on top of the profile (constrained only). Each needs
     # its namespace list, except nodes and node-runtime, which act on the
     # whole cluster by nature.
-    #   shell            pod terminals, attach and pod debug containers, in shell.namespaces
+    #   shell            pod terminals and pod debug containers, in shell.namespaces
     #   gitops           Argo CD and Flux actions on the objects in gitops.namespaces. The
     #                    controllers act with their own power (Argo prune can delete namespaces)
     #   edit             YAML apply, edit, delete and dry-run on the resource types below, in `namespaces`
-    #   nodes            cordon, uncordon and drain (drain evicts pods in every namespace)
+    #   nodes            cordon, uncordon and drain (drain lists and evicts pods in every namespace)
     #   helm-restricted  Helm install, upgrade, rollback and uninstall in `namespaces`, limited
     #                    to helmRestricted.resources; charts with other types fail
     #   helm-admin       Helm with no type limit in `namespaces`: effectively legacy there,
@@ -501,8 +501,10 @@ auth:
     helmRestricted:
       # Types Helm may read, create, change and delete under helm-restricted,
       # as <resource>.<group> or <resource>. Empty means the catalogue (minus
-      # resources.exclude) plus crdGroups. Helm's release Secrets are always
-      # included, since Helm stores releases in them.
+      # resources.exclude) plus crdGroups. Helm stores releases in Secrets, so
+      # this tier always allows creating, changing and deleting every Secret
+      # in `namespaces`, whatever `actions` says: RBAC can't narrow it to
+      # release Secrets. Wildcards and subresources are refused.
       resources: []
     nodeDebug:
       # Namespace Radar creates node debug pods in. Radar uses "default".
@@ -517,7 +519,9 @@ auth:
     # Cluster-level actions. Empty by default, so deleting a namespace is
     # impossible unless named here. Each entry names a cluster-scoped type and
     # its verbs, e.g. {resource: namespaces, verbs: [delete]} or
-    # {resource: storageclasses.storage.k8s.io, verbs: [patch]}.
+    # {resource: storageclasses.storage.k8s.io, verbs: [patch]}. Built-in
+    # namespaced types are refused, but the chart can't tell a namespaced CRD
+    # apart: one named here would be allowed in every namespace.
     clusterScoped: []
     # Raw ceiling rules for experts, bound cluster-wide, in RBAC rule form
     # with verbs written as impersonate-on:user-info:<verb>. The "impersonate"

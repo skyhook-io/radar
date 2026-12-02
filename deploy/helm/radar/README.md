@@ -667,11 +667,11 @@ Pick a profile, then add tiers. Each tier that makes changes needs its namespace
 |---|---|---|
 | `read` (profile) | Only the reads Radar makes as the person: logs, Helm history, pod environment, revisions, Rollouts, metrics, upgrade-readiness lists, permission checks and integration results, plus discovery, version and API schema. Never "read everything" | Reads credential-holding objects as anyone |
 | `operate` (profile) | `read`, plus restart, rollback, set image, scale, pause and resume, CronJob trigger and suspend, and Argo Rollouts actions in `namespaces` | Code runs in those namespaces, as any ServiceAccount there |
-| `shell` | Terminals, attach and pod debug containers in `shell.namespaces` | Code runs in any pod there |
+| `shell` | Terminals and pod debug containers in `shell.namespaces` | Code runs in any pod there |
 | `gitops` | Argo CD and Flux actions on the objects in `gitops.namespaces` (where the Applications and Flux objects live, often `argocd` and `flux-system`) | Reaches as far as the controller's permissions; Argo CD prune can delete namespaces |
 | `edit` | YAML apply, edit, delete and dry-run on the catalogue (below) and `crdGroups` in `namespaces` | `patch` and `create` can create objects |
-| `nodes` | Cordon, uncordon and drain. Cluster-wide: drain evicts pods in every namespace | Can disrupt the cluster |
-| `helm-restricted` | Helm install, upgrade, rollback and uninstall in `namespaces`, limited to `helmRestricted.resources` (default: the catalogue and `crdGroups`) and Helm's release Secrets. Charts with other types fail | Bounded by the type list; writes Secrets for release storage |
+| `nodes` | Cordon, uncordon and drain. Cluster-wide: drain lists and evicts pods in every namespace | Can disrupt the cluster |
+| `helm-restricted` | Helm install, upgrade, rollback and uninstall in `namespaces`, limited to `helmRestricted.resources` (default: the catalogue and `crdGroups`) and Helm's release Secrets. Charts with other types fail | Bounded by the type list, but can create, change and delete any Secret in those namespaces, whatever `actions` says: Helm stores releases in Secrets and RBAC can't narrow that |
 | `helm-admin` | Helm with no type limit in `namespaces` | Effectively legacy in those namespaces, terminals included |
 | `probes` | Network-trace probes through the services and pods proxy in `namespaces` | Reaches in-cluster services |
 | `node-debug` | Privileged debug pods on nodes, created in `nodeDebug.namespace` (Radar uses `default`) | Root on the node |
@@ -692,15 +692,15 @@ Profiles and tiers fill these lists; you can fine-tune them:
 | `auth.impersonation.crdGroups` | CRD API groups edit and helm-restricted may also act on, by exact name. Integration actions (CloudNativePG, Velero) need their group here and the `edit` tier |
 | `auth.impersonation.shell.namespaces` | Where the shell tier opens terminals |
 | `auth.impersonation.gitops.namespaces` | Where the GitOps objects live (not where they deploy to) |
-| `auth.impersonation.helmRestricted.resources` | Types helm-restricted may read, create, change and delete |
+| `auth.impersonation.helmRestricted.resources` | Types helm-restricted may read, create, change and delete, as whole types (no wildcards or subresources) |
 | `auth.impersonation.nodeDebug.namespace` | Where node debug pods are created. Radar uses `default` |
 | `auth.impersonation.velero.namespaces` | Where Velero runs, e.g. `[velero]`. Showing a backup's or restore's logs, contents and volumes creates a DownloadRequest there, so list it for those views to work (with `rbac.crdGroups.velero`, and only inside `rbac.namespaces` when set). Empty by default, since a RoleBinding needs the namespace to exist |
-| `auth.impersonation.clusterScoped` | Cluster-level actions, empty by default, e.g. `{resource: namespaces, verbs: [delete]}` |
+| `auth.impersonation.clusterScoped` | Cluster-level actions, empty by default, e.g. `{resource: namespaces, verbs: [delete]}`. Built-in namespaced types are refused, but the chart can't tell a namespaced CRD apart: one named here would be allowed in every namespace |
 | `auth.impersonation.extraRules` | Raw ceiling rules for experts, bound cluster-wide, with verbs written as `impersonate-on:user-info:<verb>` |
 
 The catalogue: `configmaps`, `endpoints`, `persistentvolumeclaims`, `pods`, `replicationcontrollers`, `services`; `deployments`, `daemonsets`, `replicasets`, `statefulsets` (apps); `horizontalpodautoscalers` (autoscaling); `jobs`, `cronjobs` (batch); `poddisruptionbudgets` (policy); `ingresses`, `networkpolicies` (networking.k8s.io). RBAC, ServiceAccounts, Secrets, webhooks, CRDs and terminal or proxy access are never in it.
 
-The read profile is an exact list of what Radar's code reads as a person, kept with the code each entry comes from in [`files/impersonation-ceiling.yaml`](files/impersonation-ceiling.yaml). Topology, timeline, issues, resource lists and audit read Radar's own cache and don't depend on it.
+The read profile is an exact list of what Radar's code reads as a person, kept with the code each entry comes from in [`files/impersonation-ceiling.yaml`](files/impersonation-ceiling.yaml). Topology, timeline, issues, resource lists and audit read Radar's own cache and don't depend on it. The MCP `wait_for` tool reads any kind it's given as the person, so waiting on a kind outside the list is refused; add a rule in `extraRules` if you need one.
 
 #### What the chart renders
 
@@ -715,11 +715,11 @@ The read profile is an exact list of what Radar's code reads as a person, kept w
 
 - `auth.kubernetesCredentials: user-token`, or no sign-in and no Radar Cloud.
 - A rule with the verb `impersonate` or a wildcard verb in `rbac.additionalRules` or `extraRules`; any other `impersonate…` verb in `rbac.additionalRules`; an `extraRules` verb that isn't `impersonate-on:user-info:<verb>`.
-- A `crdGroups` entry that is empty, a wildcard or a built-in group.
-- A `clusterScoped` entry naming a namespaced type.
+- A `crdGroups` entry that is empty, a wildcard or a built-in group; a `helmRestricted.resources` entry with a wildcard or a subresource.
+- A `clusterScoped` entry naming a built-in namespaced type or a subresource of one.
 - A write, shell, GitOps or node-debug namespace that is Radar's own namespace or outside `rbac.namespaces`.
 - `operate` or a tier that makes changes with an empty namespace list.
-- ServiceAccount grants that would get around the ceiling: `rbac.podExec`, `rbac.portForward`, `rbac.selfUpgrade`, `rbac.viewNodeRuntime`, `rbac.crdGroups.all`.
+- ServiceAccount grants that would get around the ceiling: `rbac.podExec`, `rbac.portForward`, `rbac.selfUpgrade`, `rbac.viewNodeRuntime`, `rbac.crdGroups.all`, and an empty or wildcard `rbac.additionalCrdGroups` entry.
 - An `image.tag` older than 1.23.0.
 
 #### What it doesn't promise

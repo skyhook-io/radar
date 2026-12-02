@@ -100,6 +100,26 @@ tests:
       - failedTemplate:
           errorPattern: "rbac.crdGroups.all=true: get on every resource also opens pod terminals"
 
+  - it: refuses a wildcard group in rbac.additionalCrdGroups
+    set:
+      rbac.additionalCrdGroups: ["*"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.additionalCrdGroups entry \"\\*\": get on every resource"
+
+  - it: refuses the core group in rbac.additionalCrdGroups
+    set:
+      rbac.additionalCrdGroups: [""]
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.additionalCrdGroups entry \"\": get on every resource"
+
+  - it: keeps named rbac.additionalCrdGroups
+    set:
+      rbac.additionalCrdGroups: [mycompany.io]
+    asserts:
+      - notFailedTemplate: {}
+
   - it: refuses plain impersonate in rbac.additionalRules
     set:
       rbac.additionalRules:
@@ -207,6 +227,37 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "clusterScoped has secrets, which is a namespaced type"
+
+  - it: refuses a subresource of a namespaced type in clusterScoped
+    set:
+      auth.impersonation.clusterScoped:
+        - resource: deployments/scale.apps
+          verbs: [patch]
+    asserts:
+      - failedTemplate:
+          errorPattern: "clusterScoped has deployments/scale.apps, which is a namespaced type"
+
+  - it: accepts a cluster-scoped type in clusterScoped
+    set:
+      auth.impersonation.clusterScoped:
+        - resource: storageclasses.storage.k8s.io
+          verbs: [patch]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses a subresource in helmRestricted.resources
+    set:
+      auth.impersonation.helmRestricted.resources: [pods/exec]
+    asserts:
+      - failedTemplate:
+          errorPattern: "helmRestricted.resources has \"pods/exec\""
+
+  - it: refuses a wildcard in helmRestricted.resources
+    set:
+      auth.impersonation.helmRestricted.resources: ["*.apps"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "helmRestricted.resources has \"\\*.apps\""
 
   - it: refuses a wildcard verb in clusterScoped
     set:

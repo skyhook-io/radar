@@ -216,6 +216,13 @@ tier role with the namespaces it is bound in.
 {{- if and .Values.rbac.create (eq (toString .Values.rbac.crdGroups.all) "true") -}}
 {{- fail (printf "%s cannot be used with rbac.crdGroups.all=true: get on every resource also opens pod terminals over WebSocket for Radar's ServiceAccount, outside the ceiling. Set rbac.crdGroups.all=false and turn on the groups Radar should read." $p) -}}
 {{- end -}}
+{{- if .Values.rbac.create -}}
+{{- range .Values.rbac.additionalCrdGroups | default list -}}
+{{- if or (not (toString .)) (contains "*" (toString .)) -}}
+{{- fail (printf "%s cannot be used with rbac.additionalCrdGroups entry %q: get on every resource of the core group or of every group opens pod terminals over WebSocket for Radar's ServiceAccount, outside the ceiling. List CRD groups by exact name." $p (toString .)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- range $source, $rules := dict "rbac.additionalRules" (.Values.rbac.additionalRules | default list) "auth.impersonation.extraRules" ($imp.extraRules | default list) -}}
 {{- range $rules -}}
 {{- range .verbs -}}
@@ -247,7 +254,8 @@ tier role with the namespaces it is bound in.
 {{- if or (not $type.resource) (contains "*" (toString .resource)) -}}
 {{- fail (printf "auth.impersonation.clusterScoped has resource %q. Name one type as <resource>.<group>, without wildcards." (toString .resource)) -}}
 {{- end -}}
-{{- if has (regexReplaceAll "/.*" (toString .resource) "") (concat $data.namespacedTypes $data.catalogue) -}}
+{{- $base := regexReplaceAll "/.*" $type.resource "" -}}
+{{- if has (ternary (printf "%s.%s" $base $type.group) $base (ne $type.group "")) (concat $data.namespacedTypes $data.catalogue) -}}
 {{- fail (printf "auth.impersonation.clusterScoped has %s, which is a namespaced type: a cluster-wide entry would allow it in every namespace. Use the edit tier and auth.impersonation.namespaces." (toString .resource)) -}}
 {{- end -}}
 {{- if not .verbs -}}
@@ -257,6 +265,11 @@ tier role with the namespaces it is bound in.
 {{- if not (has (toString .) (list "get" "list" "watch" "create" "update" "patch" "delete" "deletecollection")) -}}
 {{- fail (printf "auth.impersonation.clusterScoped verb %q is not allowed. Use get, list, watch, create, update, patch, delete or deletecollection." (toString .)) -}}
 {{- end -}}
+{{- end -}}
+{{- end -}}
+{{- range $imp.helmRestricted.resources | default list -}}
+{{- if or (contains "*" (toString .)) (contains "/" (toString .)) -}}
+{{- fail (printf "auth.impersonation.helmRestricted.resources has %q. Name whole types as <resource>.<group>, without wildcards or subresources: get on pods/exec opens a terminal, and a wildcard includes it." (toString .)) -}}
 {{- end -}}
 {{- end -}}
 
