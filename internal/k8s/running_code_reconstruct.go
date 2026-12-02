@@ -550,6 +550,32 @@ func formatReconstructedSummary(container string, oldSide, newSide RunningCodeSi
 	return fmt.Sprintf("%s: %s → %s%s", container, oldLabel, newLabel, suffix)
 }
 
+// RunningCodeReconstructed reports whether a RunningCodeChanged row was rebuilt
+// from ReplicaSet history rather than observed live on Pods.
+func RunningCodeReconstructed(e timeline.TimelineEvent) bool {
+	if e.Reason != timeline.ReasonRunningCodeChanged {
+		return false
+	}
+	if e.Source == timeline.SourceHistorical {
+		return true
+	}
+	if e.Diff == nil {
+		return false
+	}
+	for _, field := range e.Diff.Fields {
+		if !strings.HasPrefix(field.Path, "running.") {
+			continue
+		}
+		var side struct {
+			Reconstructed bool `json:"reconstructed"`
+		}
+		if remarshal(field.NewValue, &side) && side.Reconstructed {
+			return true
+		}
+	}
+	return false
+}
+
 // RunningCodeTimeApproximate reports whether a RunningCodeChanged row's time
 // is only a lower bound: a change rebuilt from a ReplicaSet a rollback reused.
 func RunningCodeTimeApproximate(e timeline.TimelineEvent) bool {

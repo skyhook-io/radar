@@ -288,6 +288,9 @@ type Viewer struct {
 	// CanReadPods gates Pod-derived names, stale-env evidence, and
 	// RunningCodeChanged rows.
 	CanReadPods func(namespace string) bool
+	// CanReadReplicaSets gates RunningCodeChanged rows rebuilt from ReplicaSet
+	// history.
+	CanReadReplicaSets func(namespace string) bool
 	// CanReadConsumer gates each workload named in consumed_by and
 	// running_previous_value, checked as a change row of that kind.
 	CanReadConsumer func(issuesapi.RecentChange) bool
@@ -298,6 +301,13 @@ func (v Viewer) canReadPods(namespace string) bool {
 		return true
 	}
 	return namespace != "" && v.CanReadPods(namespace)
+}
+
+func (v Viewer) canReadReplicaSets(namespace string) bool {
+	if v.CanReadReplicaSets == nil {
+		return true
+	}
+	return namespace != "" && v.CanReadReplicaSets(namespace)
 }
 
 func (v Viewer) canNameConsumer(kind, group, namespace string) bool {
@@ -936,7 +946,10 @@ func rankedChanges(ctx context.Context, events []timeline.TimelineEvent, q Query
 	out := make([]issuesapi.RecentChange, 0, len(events))
 	// A running-code row holds what Pods run (digests, and commits read with
 	// registry credentials): it needs get pods, not only a read of the workload.
+	// Rebuilt rows also derive images and times from ReplicaSets, so they need
+	// get replicasets as well.
 	podReads := map[string]bool{}
+	rsReads := map[string]bool{}
 	for _, e := range events {
 		if q.Name != "" && e.Name != q.Name {
 			continue
@@ -949,6 +962,16 @@ func rankedChanges(ctx context.Context, events []timeline.TimelineEvent, q Query
 			}
 			if !allowed {
 				continue
+			}
+			if k8s.RunningCodeReconstructed(e) {
+				rsAllowed, rsChecked := rsReads[e.Namespace]
+				if !rsChecked {
+					rsAllowed = q.Viewer.canReadReplicaSets(e.Namespace)
+					rsReads[e.Namespace] = rsAllowed
+				}
+				if !rsAllowed {
+					continue
+				}
 			}
 		}
 		change := fromEvent(cache, e, q.FieldLimit)

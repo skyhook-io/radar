@@ -4480,13 +4480,16 @@ func (s *Server) filterEventsByRBAC(r *http.Request, events []timeline.TimelineE
 // the ctx user can't get Pods. Those rows hold what Pods run (digests, and
 // commits Radar read with its own or the Pods' registry credentials), the
 // same facts /source gates on get pods; reading the workload isn't enough.
-// One check per namespace per call. Auth off → unchanged.
+// Rebuilt rows also derive images and times from ReplicaSets, so they require
+// get apps/replicasets as well. One check per namespace per call. Auth off →
+// unchanged.
 func (s *Server) dropUnreadableRunningCode(ctx context.Context, events []timeline.TimelineEvent) []timeline.TimelineEvent {
 	user := auth.UserFromContext(ctx)
 	if user == nil {
 		return events
 	}
 	canGetPods := map[string]bool{}
+	canGetReplicaSets := map[string]bool{}
 	out := events[:0]
 	for _, e := range events {
 		if e.Reason == timeline.ReasonRunningCodeChanged {
@@ -4497,6 +4500,16 @@ func (s *Server) dropUnreadableRunningCode(ctx context.Context, events []timelin
 			}
 			if !allowed {
 				continue
+			}
+			if k8s.RunningCodeReconstructed(e) {
+				rsAllowed, rsChecked := canGetReplicaSets[e.Namespace]
+				if !rsChecked {
+					rsAllowed = e.Namespace != "" && s.canReadUser(ctx, user, "apps", "replicasets", e.Namespace, "get")
+					canGetReplicaSets[e.Namespace] = rsAllowed
+				}
+				if !rsAllowed {
+					continue
+				}
 			}
 		}
 		out = append(out, e)

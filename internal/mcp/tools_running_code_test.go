@@ -538,6 +538,85 @@ func TestRunningCodeRowsRequireGetPodsOverMCP(t *testing.T) {
 	}
 }
 
+func TestRebuiltRunningCodeRowsRequireGetReplicaSetsOverMCP(t *testing.T) {
+	dep, rs, pod := makeRunningCodeTestWorkload("prod", "api", "", []runningCodeTestContainer{
+		{name: "app", image: "registry.invalid/acme/api:v2", imageID: "registry.invalid/acme/api@sha256:" + strings.Repeat("b", 64)},
+	})
+	initMCPWorkloadSourceCaches(t, []runtime.Object{dep, rs, pod}, nil)
+	getPermCache().Invalidate()
+	t.Cleanup(getPermCache().Invalidate)
+	timeline.ResetStore()
+	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 100}); err != nil {
+		t.Fatalf("InitStore: %v", err)
+	}
+	t.Cleanup(timeline.ResetStore)
+	store := timeline.GetStore()
+	now := time.Now().Add(-time.Minute)
+
+	liveEvent := timeline.TimelineEvent{
+		ID: "live-code", Timestamp: now, Source: timeline.SourceInformer, ClusterContext: k8s.ActiveClusterContext(),
+		Kind: "Deployment", APIVersion: "apps/v1", Namespace: "prod", Name: "api", UID: string(dep.UID), EventType: timeline.EventTypeUpdate,
+		Reason: timeline.ReasonRunningCodeChanged,
+		Diff: &timeline.DiffInfo{
+			Summary: "app: live-code-marker",
+			Fields: []timeline.FieldChange{{
+				Path:     "running.app",
+				OldValue: []k8s.RunningCodeSide{{Digest: "registry.invalid/acme/api@sha256:" + strings.Repeat("a", 64)}},
+				NewValue: k8s.RunningCodeSide{Digest: "registry.invalid/acme/api@sha256:" + strings.Repeat("b", 64), Transition: "started"},
+			}},
+		},
+	}
+	rebuiltEvent := timeline.TimelineEvent{
+		ID: "rebuilt-code", Timestamp: now.Add(-10 * time.Second), Source: timeline.SourceHistorical, ClusterContext: k8s.ActiveClusterContext(),
+		Kind: "Deployment", APIVersion: "apps/v1", Namespace: "prod", Name: "api", UID: string(dep.UID), EventType: timeline.EventTypeUpdate,
+		Reason:  timeline.ReasonRunningCodeChanged,
+		Message: "app: rebuilt-code-marker (from ReplicaSet history)",
+		Diff: &timeline.DiffInfo{
+			Summary: "app: rebuilt-code-marker (from ReplicaSet history)",
+			Fields: []timeline.FieldChange{{
+				Path:     "running.app",
+				OldValue: []k8s.RunningCodeSide{{Image: "registry.invalid/acme/api:v1"}},
+				NewValue: k8s.RunningCodeSide{Image: "registry.invalid/acme/api:v2", Reconstructed: true, Transition: "started"},
+			}},
+		},
+	}
+	for _, e := range []timeline.TimelineEvent{rebuiltEvent, liveEvent} {
+		if err := store.Append(context.Background(), e); err != nil {
+			t.Fatalf("append %s: %v", e.ID, err)
+		}
+	}
+
+	for user, canRS := range map[string]bool{"no-rs": false, "with-rs": true} {
+		ctx := withRestrictedUser(t, user, []string{"prod"})
+		perms := getPermCache().Get(user, nil)
+		for _, verb := range []string{"get", "list"} {
+			perms.SetCanI(verb, "apps", "deployments", "prod", true)
+			perms.SetCanI(verb, "", "pods", "prod", true)
+			perms.SetCanI(verb, "apps", "replicasets", "prod", canRS)
+		}
+
+		changesRes, _, err := handleGetChanges(ctx, nil, getChangesInput{Namespace: "prod"})
+		if err != nil {
+			t.Fatalf("%s: handleGetChanges: %v", user, err)
+		}
+		changesBody := extractText(t, changesRes)
+		if strings.Contains(changesBody, "rebuilt-code-marker") != canRS {
+			t.Fatalf("%s: get_changes rebuilt present=%v, want %v: %s", user, !canRS, canRS, changesBody)
+		}
+		if !strings.Contains(changesBody, "live-code-marker") {
+			t.Fatalf("%s: get_changes missing live running-code row: %s", user, changesBody)
+		}
+
+		_, resBody := getRunningCode(t, ctx, getResourceInput{Kind: "Deployment", Namespace: "prod", Name: "api", Include: "changes"})
+		if strings.Contains(resBody, "rebuilt-code-marker") != canRS {
+			t.Fatalf("%s: get_resource include=changes rebuilt present=%v, want %v: %s", user, !canRS, canRS, resBody)
+		}
+		if !strings.Contains(resBody, "live-code-marker") {
+			t.Fatalf("%s: get_resource include=changes missing live running-code row: %s", user, resBody)
+		}
+	}
+}
+
 func TestMCPRunningCodeCompactCommitNewestAndNotRead(t *testing.T) {
 	// compactCommit / shortCommitRevision shorten only 40- or 64-char hex SHAs.
 	sha40 := "8d2a797" + strings.Repeat("a", 33)

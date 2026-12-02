@@ -245,3 +245,112 @@ func TestRecentLeavesOutRebuiltChangesWithApproximateTime(t *testing.T) {
 		t.Fatalf("resource changes = %+v, want only the exactly timed one", forResource)
 	}
 }
+
+func TestRecentRebuiltCodeChangesRequireGetReplicaSets(t *testing.T) {
+	timeline.ResetStore()
+	t.Cleanup(timeline.ResetStore)
+	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 50}); err != nil {
+		t.Fatalf("InitStore: %v", err)
+	}
+	store := timeline.GetStore()
+	now := time.Now().UTC()
+
+	live := timeline.TimelineEvent{
+		ID:             "live-row",
+		Timestamp:      now.Add(-5 * time.Minute),
+		Source:         timeline.SourceInformer,
+		ClusterContext: k8s.ActiveClusterContext(),
+		Kind:           "Deployment",
+		APIVersion:     "apps/v1",
+		Namespace:      "shop",
+		Name:           "api",
+		UID:            "dep-api",
+		EventType:      timeline.EventTypeUpdate,
+		Reason:         timeline.ReasonRunningCodeChanged,
+		Message:        "api: live-marker",
+		Diff: &timeline.DiffInfo{
+			Summary: "api: live-marker",
+			Fields: []timeline.FieldChange{{
+				Path:     "running.api",
+				OldValue: []k8s.RunningCodeSide{{Digest: "ghcr.io/acme/api@sha256:" + strings.Repeat("a", 64)}},
+				NewValue: k8s.RunningCodeSide{Digest: "ghcr.io/acme/api@sha256:" + strings.Repeat("b", 64), Transition: string(k8s.RunningCodeTransitionStarted)},
+			}},
+		},
+	}
+	rebuiltRow := func(id string, at time.Time, tag string) timeline.TimelineEvent {
+		return timeline.TimelineEvent{
+			ID:             id,
+			Timestamp:      at,
+			Source:         timeline.SourceHistorical,
+			ClusterContext: k8s.ActiveClusterContext(),
+			Kind:           "Deployment",
+			APIVersion:     "apps/v1",
+			Namespace:      "shop",
+			Name:           "api",
+			UID:            "dep-api",
+			EventType:      timeline.EventTypeUpdate,
+			Reason:         timeline.ReasonRunningCodeChanged,
+			Message:        "api: " + tag + " (from ReplicaSet history)",
+			Diff: &timeline.DiffInfo{
+				Summary: "api: " + tag + " (from ReplicaSet history)",
+				Fields: []timeline.FieldChange{{
+					Path:     "running.api",
+					OldValue: []k8s.RunningCodeSide{{Image: "ghcr.io/acme/api:prev"}},
+					NewValue: k8s.RunningCodeSide{Image: "ghcr.io/acme/api:" + tag, Reconstructed: true, Transition: string(k8s.RunningCodeTransitionStarted)},
+				}},
+			},
+		}
+	}
+	for _, e := range []timeline.TimelineEvent{
+		live,
+		rebuiltRow("rebuilt-1", now.Add(-2*time.Hour), "v41"),
+		rebuiltRow("rebuilt-2", now.Add(-time.Hour), "v42"),
+	} {
+		if err := store.Append(context.Background(), e); err != nil {
+			t.Fatalf("append %s: %v", e.ID, err)
+		}
+	}
+
+	rsChecks := map[string]int{}
+	denied, err := Recent(context.Background(), Query{
+		Namespaces: []string{"shop"},
+		Kinds:      []string{"Deployment"},
+		Name:       "api",
+		Since:      24 * time.Hour,
+		Limit:      10,
+		Viewer: Viewer{
+			CanReadPods: func(string) bool { return true },
+			CanReadReplicaSets: func(ns string) bool {
+				rsChecks[ns]++
+				return false
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Recent (denied): %v", err)
+	}
+	if rsChecks["shop"] != 1 {
+		t.Fatalf("ReplicaSet checks = %v, want 1 cached check for shop", rsChecks)
+	}
+	if len(denied.Changes) != 1 || denied.Changes[0].Summary != "api: live-marker" {
+		t.Fatalf("denied changes = %+v, want only live-marker", denied.Changes)
+	}
+
+	allowed, err := Recent(context.Background(), Query{
+		Namespaces: []string{"shop"},
+		Kinds:      []string{"Deployment"},
+		Name:       "api",
+		Since:      24 * time.Hour,
+		Limit:      10,
+		Viewer: Viewer{
+			CanReadPods:        func(string) bool { return true },
+			CanReadReplicaSets: func(string) bool { return true },
+		},
+	})
+	if err != nil {
+		t.Fatalf("Recent (allowed): %v", err)
+	}
+	if len(allowed.Changes) != 3 {
+		t.Fatalf("allowed changes = %d (%+v), want 3", len(allowed.Changes), allowed.Changes)
+	}
+}

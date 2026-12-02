@@ -190,3 +190,76 @@ func TestDebugEventsDiagnose_RunningCodeRequiresGetPods(t *testing.T) {
 		t.Fatalf("auth-off timeline events = %+v, want [code-only]", open.TimelineEvents)
 	}
 }
+
+func TestRebuiltRunningCodeRowsRequireGetReplicaSets(t *testing.T) {
+	dep, rs, pod := makeTestDeploymentAndPod("prod", "api", "ghcr.io/acme/api:v2", "ghcr.io/acme/api@sha256:"+strings.Repeat("b", 64), "")
+	initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, pod), nil)
+	store := useMemoryTimeline(t)
+	now := time.Now().Add(-time.Minute)
+
+	live := codeChangeRow("live-code-row", string(dep.UID), "app", now, k8s.RunningCodeSide{Digest: "ghcr.io/acme/api@sha256:" + strings.Repeat("b", 64)})
+	live.Diff.Summary = "app: live-code-marker"
+
+	rebuilt := codeChangeRow("rebuilt-code-row", string(dep.UID), "app", now.Add(-10*time.Second), k8s.RunningCodeSide{
+		Image:         "ghcr.io/acme/api:v2",
+		Reconstructed: true,
+		Transition:    string(k8s.RunningCodeTransitionStarted),
+	})
+	rebuilt.Source = timeline.SourceHistorical
+	rebuilt.Message = "app: rebuilt-code-marker (from ReplicaSet history)"
+	rebuilt.Diff.Summary = rebuilt.Message
+
+	for _, e := range []timeline.TimelineEvent{rebuilt, live} {
+		if err := store.Append(context.Background(), e); err != nil {
+			t.Fatalf("append %s: %v", e.ID, err)
+		}
+	}
+
+	env := newAuthTestServer(t)
+	for user, canRS := range map[string]bool{"no-rs": false, "with-rs": true} {
+		perms := &auth.UserPermissions{AllowedNamespaces: []string{"prod"}}
+		for _, verb := range []string{"get", "list"} {
+			perms.SetCanI(verb, "apps", "deployments", "prod", true)
+			perms.SetCanI(verb, "", "pods", "prod", true)
+			perms.SetCanI(verb, "", "events", "prod", true)
+			perms.SetCanI(verb, "apps", "replicasets", "prod", canRS)
+		}
+		env.srv.seedUserPerms(user, nil, perms)
+	}
+
+	paths := map[string]string{
+		"changes":               "/api/changes?namespaces=prod&include_managed=true",
+		"timeline events":       fmt.Sprintf("/api/timeline/events?namespaces=prod&includeManaged=true&from=%d&to=%d", now.Add(-time.Hour).UnixMilli(), time.Now().Add(time.Minute).UnixMilli()),
+		"timeline events delta": fmt.Sprintf("/api/timeline/events?namespaces=prod&since=%d:0", timeline.ObservationStart().UnixNano()),
+		"workload history":      "/api/workloads/deployments/prod/api/history",
+		"dashboard":             "/api/dashboard?namespaces=prod",
+		"issues":                "/api/issues?namespaces=prod",
+		"debug events diagnose": "/api/debug/events/diagnose?kind=Deployment&namespace=prod&name=api",
+	}
+	for name, path := range paths {
+		t.Run(name, func(t *testing.T) {
+			read := func(user string) string {
+				resp := env.authGet(t, path, user, "")
+				body := readBody(t, resp)
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("%s: status %d: %s", user, resp.StatusCode, body)
+				}
+				return body
+			}
+			withRS := read("with-rs")
+			if !strings.Contains(withRS, "rebuilt-code-marker") {
+				t.Fatalf("with-rs: rebuilt row missing: %s", withRS)
+			}
+			if !strings.Contains(withRS, "live-code-marker") {
+				t.Fatalf("with-rs: live row missing: %s", withRS)
+			}
+			withoutRS := read("no-rs")
+			if strings.Contains(withoutRS, "rebuilt-code-marker") || strings.Contains(withoutRS, "rebuilt-code-row") {
+				t.Fatalf("no-rs: rebuilt row served without get replicasets: %s", withoutRS)
+			}
+			if !strings.Contains(withoutRS, "live-code-marker") {
+				t.Fatalf("no-rs: live running-code row unexpectedly dropped: %s", withoutRS)
+			}
+		})
+	}
+}
