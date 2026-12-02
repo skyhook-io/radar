@@ -226,7 +226,6 @@ func newInflightWaiter(ctx context.Context) *inflightWaiter {
 type inflightSourceFetch struct {
 	done          chan struct{}
 	res           sourceFetchResult
-	waiters       int // guarded by SourceReader.mu
 	cancel        context.CancelFunc
 	fetchDeadline time.Time
 
@@ -1247,7 +1246,6 @@ func (r *SourceReader) fetchSingleflight(ctx context.Context, ref name.Reference
 	}
 	f := r.inflight[cacheKey]
 	if f != nil {
-		f.waiters++
 		f.addWaiter(waiter)
 		r.mu.Unlock()
 		return r.waitSingleflight(ctx, cacheKey, f, waiter)
@@ -1269,7 +1267,6 @@ func (r *SourceReader) fetchSingleflight(ctx context.Context, ref name.Reference
 		return cached, false
 	}
 	if existing := r.inflight[cacheKey]; existing != nil {
-		existing.waiters++
 		existing.addWaiter(waiter)
 		r.mu.Unlock()
 		<-r.slots
@@ -1293,7 +1290,6 @@ func (r *SourceReader) fetchSingleflight(ctx context.Context, ref name.Reference
 	fetchCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), fetchDeadline)
 	f = &inflightSourceFetch{
 		done:          make(chan struct{}),
-		waiters:       1,
 		cancel:        cancel,
 		fetchDeadline: fetchDeadline,
 		waiterSet:     map[*inflightWaiter]struct{}{waiter: {}},
@@ -1344,7 +1340,6 @@ func (r *SourceReader) waitSingleflight(ctx context.Context, cacheKey string, f 
 		return f.res, false
 	case <-ctx.Done():
 		r.mu.Lock()
-		f.waiters--
 		remaining, partial, hasPartial := f.removeWaiter(w)
 		if remaining == 0 {
 			f.cancel()
@@ -1664,6 +1659,27 @@ func (r *SourceReader) fetchMultiArchAgreement(ctx, lookupCtx context.Context, c
 		cfgs[i] = cfg
 	}
 
+	imageRef := ref.Context().Name()
+	if f, _ := ctx.Value(inflightFetchKey{}).(*inflightSourceFetch); f != nil {
+		partialResults := make([]sourceFetchResult, len(cfgs))
+		partialEvs := make([]imagesource.Evidence, len(cfgs))
+		for i, cfg := range cfgs {
+			res := derivedFromConfig(cfg, nil, ProvenanceUnreadable)
+			partialResults[i] = res
+			partialEvs[i] = imagesource.Resolve(imagesource.Inputs{
+				Labels:        res.labels,
+				ImageEnv:      res.imageEnv,
+				ImageRef:      imageRef,
+				ConfigCreated: res.configCreated,
+			})
+		}
+		if childrenEvidenceAgree(partialEvs) {
+			partial := mergeMultiArchEvidence(partialResults, partialEvs, true)
+			partial.provenanceFailureReason = SourceUnknownBudgetExhausted
+			f.setPartial(partial)
+		}
+	}
+
 	stopMargin := armProvenanceMargin(ctx, cancelLookup)
 	defer stopMargin()
 
@@ -1672,7 +1688,6 @@ func (r *SourceReader) fetchMultiArchAgreement(ctx, lookupCtx context.Context, c
 	anyRateLimited := false
 	anyInterrupted := false
 	anyUnreadable := false
-	imageRef := ref.Context().Name()
 
 	for i, childDesc := range candidates {
 		var prov *imagesource.Provenance
