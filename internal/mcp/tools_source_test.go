@@ -720,7 +720,7 @@ func TestGetResourceIncludeSource_UnavailableAuthAndConnectionBinding(t *testing
 		}
 	})
 
-	t.Run("pre-bound stale connection A does not bypass RBAC on serving connection B", func(t *testing.T) {
+	t.Run("pre-bound stale connection A is rejected without rebinding to serving connection B", func(t *testing.T) {
 		dep, rs, pod := makeMCPTestDeploymentAndPod("prod", "api", "unused:v1", "", "")
 		initMCPWorkloadSourceCaches(t, []runtime.Object{dep, rs, pod}, nil)
 		k8s.SetTestClient(newMCPSARClient(t, func(authv1.ResourceAttributes) (allowed, fail bool) {
@@ -751,14 +751,14 @@ func TestGetResourceIncludeSource_UnavailableAuthAndConnectionBinding(t *testing
 		res := map[string]any{}
 		attachWorkloadSource(ctx, k8s.GetResourceCache(), res, "Deployment", "apps", "prod", "api", dep.UID)
 		if res["source"] != nil {
-			t.Fatalf("stale connection A bypassed connB RBAC: %+v", res["source"])
+			t.Fatalf("stale connection A returned source on connB: %+v", res["source"])
 		}
 		errMsg, _ := res["sourceError"].(string)
-		if !strings.Contains(errMsg, "no access") {
-			t.Fatalf("sourceError = %q, want denial from connB RBAC", errMsg)
+		if !strings.Contains(errMsg, "changed during read") {
+			t.Fatalf("sourceError = %q, want connection changed error without rebinding", errMsg)
 		}
-		if sarOnB.Load() == 0 {
-			t.Fatal("expected RBAC SubjectAccessReview to run against serving connection B")
+		if sarOnB.Load() != 0 {
+			t.Fatalf("expected stale admission A to be rejected before running SARs on connB, got %d SARs", sarOnB.Load())
 		}
 	})
 

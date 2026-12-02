@@ -353,8 +353,12 @@ func readWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, kind, gro
 		return nil, "resource cache not available"
 	}
 
-	admission, err := k8s.CaptureServingConnection()
+	_, wasBound := k8s.AdmissionFrom(ctx)
+	admission, boundCtx, err := k8s.BoundServingAdmission(ctx)
 	if err != nil {
+		if wasBound {
+			return nil, "cluster connection changed during read"
+		}
 		return nil, "cluster connection not serving"
 	}
 	// One deadline covers the entire include=source facet (admission/Pod/Node
@@ -363,7 +367,6 @@ func readWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, kind, gro
 	// separately so pre-registry timeouts fail with a timeout sourceError while
 	// budget exhaustion during registry reads yields budget_exhausted rows.
 	facetDeadline := time.Now().Add(mcpWorkloadSourceBudget)
-	boundCtx := admission.Bind(ctx)
 	readCtx, cancelRead := context.WithCancel(boundCtx)
 	defer cancelRead()
 	if done := admission.Done(); done != nil {

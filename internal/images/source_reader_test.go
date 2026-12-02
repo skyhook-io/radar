@@ -4046,3 +4046,162 @@ func TestSourceReader_AuthenticatedReadNeverTakesAChallengeOverHTTP(t *testing.T
 		t.Fatalf("authenticated read used plain HTTP: registry=%d token=%d", registryHits.Load(), tokenHits.Load())
 	}
 }
+
+func TestSourceReader_ShortCallerDeadlinePreservesConfigLabelsAndKeepsSharedFetchAlive(t *testing.T) {
+	t.Run("solo caller with budget shorter than fetch timeout returns config labels when provenance hangs", func(t *testing.T) {
+		var hangAtt atomic.Bool
+		var attDigest atomic.Value
+
+		host, rt := newSourceTestRegistry(t, func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if hangAtt.Load() {
+					if d, ok := attDigest.Load().(string); ok && strings.Contains(r.URL.Path, d) {
+						<-r.Context().Done()
+						return
+					}
+				}
+				next.ServeHTTP(w, r)
+			})
+		})
+		child := makeImageWithConfig(t, map[string]string{
+			"org.opencontainers.image.source":   "https://github.com/acme/short-budget",
+			"org.opencontainers.image.revision": "fedcba9",
+		}, nil, time.Time{})
+		childDigest, _ := child.Digest()
+		provLayer := static.NewLayer(loadRadarProvenanceForDigest(t, childDigest), types.MediaType("application/vnd.in-toto+json"))
+		att := buildAttestationManifest(t, mutate.Addendum{
+			Layer:       provLayer,
+			MediaType:   types.MediaType("application/vnd.in-toto+json"),
+			Annotations: map[string]string{"in-toto.io/predicate-type": "https://slsa.dev/provenance/v1"},
+		})
+		aDigest, _ := att.Digest()
+		attDigest.Store(aDigest.String())
+		indexDigest, _, _ := pushIndexWithAttestation(t, host, "acme/shortbudget", "v1", child, att)
+		hangAtt.Store(true)
+
+		reader := newTestSourceReader(rt)
+		reader.readBudget = 4 * time.Second
+		reader.fetchTimeout = 4 * time.Second
+		pod := makePod("prod", "p1", "node-1", "app", host+"/acme/shortbudget:v1", indexDigest)
+
+		start := time.Now()
+		got := reader.Read(context.Background(), SourceRequest{
+			Pods:     []*corev1.Pod{pod},
+			Platform: amd64Platform,
+			Budget:   300 * time.Millisecond,
+		})
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("short-budget Read took %v, expected <= 1s", elapsed)
+		}
+		if len(got) != 1 || got[0].Unknown != nil {
+			t.Fatalf("short-budget Read = %+v, want preserved config labels instead of budget_exhausted", got)
+		}
+		if got[0].Provenance != ProvenanceUnreadable {
+			t.Fatalf("Provenance = %q, want %q", got[0].Provenance, ProvenanceUnreadable)
+		}
+		if got[0].Source.Revision == nil || got[0].Source.Revision.Value != "fedcba9" {
+			t.Fatalf("config labels lost on short-budget provenance timeout: %+v", got[0].Source)
+		}
+	})
+
+	t.Run("short caller shares fetch with longer waiter without aborting provenance for longer waiter", func(t *testing.T) {
+		var delayAtt atomic.Bool
+		var attDigest atomic.Value
+		var attHits atomic.Int32
+		attEntered := make(chan struct{}, 1)
+		releaseAtt := make(chan struct{})
+
+		host, rt := newSourceTestRegistry(t, func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if delayAtt.Load() {
+					if d, ok := attDigest.Load().(string); ok && strings.Contains(r.URL.Path, d) {
+						attHits.Add(1)
+						select {
+						case attEntered <- struct{}{}:
+						default:
+						}
+						select {
+						case <-releaseAtt:
+						case <-r.Context().Done():
+							return
+						}
+					}
+				}
+				next.ServeHTTP(w, r)
+			})
+		})
+		child := makeImageWithConfig(t, map[string]string{
+			"org.opencontainers.image.source":   "https://github.com/acme/shared-short",
+			"org.opencontainers.image.revision": "fedcba9",
+		}, nil, time.Time{})
+		childDigest, _ := child.Digest()
+		provLayer := static.NewLayer(loadRadarProvenanceForDigest(t, childDigest), types.MediaType("application/vnd.in-toto+json"))
+		att := buildAttestationManifest(t, mutate.Addendum{
+			Layer:       provLayer,
+			MediaType:   types.MediaType("application/vnd.in-toto+json"),
+			Annotations: map[string]string{"in-toto.io/predicate-type": "https://slsa.dev/provenance/v1"},
+		})
+		aDigest, _ := att.Digest()
+		attDigest.Store(aDigest.String())
+		indexDigest, _, _ := pushIndexWithAttestation(t, host, "acme/sharedshort", "v1", child, att)
+		delayAtt.Store(true)
+
+		reader := newTestSourceReader(rt)
+		reader.readBudget = 4 * time.Second
+		reader.fetchTimeout = 4 * time.Second
+		pod := makePod("prod", "p1", "node-1", "app", host+"/acme/sharedshort:v1", indexDigest)
+
+		shortDone := make(chan []ImageSource, 1)
+		go func() {
+			shortDone <- reader.Read(context.Background(), SourceRequest{
+				Pods:     []*corev1.Pod{pod},
+				Platform: amd64Platform,
+				Budget:   350 * time.Millisecond,
+			})
+		}()
+
+		select {
+		case <-attEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for attestation fetch to start")
+		}
+
+		longDone := make(chan []ImageSource, 1)
+		go func() {
+			longDone <- reader.Read(context.Background(), SourceRequest{
+				Pods:     []*corev1.Pod{pod},
+				Platform: amd64Platform,
+				Budget:   3 * time.Second,
+			})
+		}()
+
+		// Wait for the short caller's budget to expire while the longer waiter keeps the shared fetch alive.
+		var shortGot []ImageSource
+		select {
+		case shortGot = <-shortDone:
+		case <-time.After(2 * time.Second):
+			close(releaseAtt)
+			t.Fatal("timed out waiting for short caller")
+		}
+		if len(shortGot) != 1 || shortGot[0].Unknown != nil || shortGot[0].Provenance != ProvenanceUnreadable ||
+			shortGot[0].Source.Revision == nil || shortGot[0].Source.Revision.Value != "fedcba9" {
+			close(releaseAtt)
+			t.Fatalf("short caller = %+v, want preserved config labels with provenance=unreadable", shortGot)
+		}
+
+		// Now let provenance complete for the longer waiter.
+		close(releaseAtt)
+		var longGot []ImageSource
+		select {
+		case longGot = <-longDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for long caller")
+		}
+		if len(longGot) != 1 || longGot[0].Unknown != nil || longGot[0].Provenance != ProvenanceRead {
+			t.Fatalf("long caller = %+v, want full provenance=read from shared fetch", longGot)
+		}
+		if attHits.Load() != 1 {
+			t.Fatalf("attestation hits = %d, want 1 shared fetch", attHits.Load())
+		}
+	})
+}

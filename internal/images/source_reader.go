@@ -206,11 +206,118 @@ type SourceReader struct {
 	inflight   map[string]*inflightSourceFetch
 }
 
+type inflightFetchKey struct{}
+
+type inflightWaiter struct {
+	deadline    time.Time
+	hasDeadline bool
+}
+
+func newInflightWaiter(ctx context.Context) *inflightWaiter {
+	d, ok := ctx.Deadline()
+	return &inflightWaiter{deadline: d, hasDeadline: ok}
+}
+
 type inflightSourceFetch struct {
-	done    chan struct{}
-	res     sourceFetchResult
-	waiters int
-	cancel  context.CancelFunc
+	done          chan struct{}
+	res           sourceFetchResult
+	waiters       int // guarded by SourceReader.mu
+	cancel        context.CancelFunc
+	fetchDeadline time.Time
+
+	mu         sync.Mutex
+	waiterSet  map[*inflightWaiter]struct{}
+	provCancel context.CancelFunc
+	provTimer  *time.Timer
+	timerGen   uint64
+	partial    sourceFetchResult
+	hasPartial bool
+}
+
+func (f *inflightSourceFetch) effectiveDeadlineLocked() time.Time {
+	if len(f.waiterSet) == 0 {
+		return f.fetchDeadline
+	}
+	var maxD time.Time
+	for w := range f.waiterSet {
+		if !w.hasDeadline {
+			return f.fetchDeadline
+		}
+		if w.deadline.After(maxD) {
+			maxD = w.deadline
+		}
+	}
+	if !maxD.IsZero() && maxD.Before(f.fetchDeadline) {
+		return maxD
+	}
+	return f.fetchDeadline
+}
+
+func (f *inflightSourceFetch) rescheduleProvenanceMarginLocked() {
+	if f.provTimer != nil {
+		f.provTimer.Stop()
+		f.provTimer = nil
+	}
+	f.timerGen++
+	if f.provCancel == nil {
+		return
+	}
+	remaining := time.Until(f.effectiveDeadlineLocked())
+	if remaining <= 40*time.Millisecond {
+		cancel := f.provCancel
+		f.provCancel = nil
+		cancel()
+		return
+	}
+	margin := min(200*time.Millisecond, remaining/4)
+	gen := f.timerGen
+	f.provTimer = time.AfterFunc(remaining-margin, func() {
+		f.mu.Lock()
+		if f.timerGen != gen || f.provCancel == nil {
+			f.mu.Unlock()
+			return
+		}
+		cancel := f.provCancel
+		f.provCancel = nil
+		f.provTimer = nil
+		f.mu.Unlock()
+		cancel()
+	})
+}
+
+func (f *inflightSourceFetch) addWaiter(w *inflightWaiter) {
+	f.mu.Lock()
+	f.waiterSet[w] = struct{}{}
+	f.rescheduleProvenanceMarginLocked()
+	f.mu.Unlock()
+}
+
+func (f *inflightSourceFetch) removeWaiter(w *inflightWaiter) (int, sourceFetchResult, bool) {
+	f.mu.Lock()
+	delete(f.waiterSet, w)
+	remaining := len(f.waiterSet)
+	partial, hasPartial := f.partial, f.hasPartial
+	if remaining > 0 {
+		f.rescheduleProvenanceMarginLocked()
+	} else {
+		f.timerGen++
+		if f.provTimer != nil {
+			f.provTimer.Stop()
+			f.provTimer = nil
+		}
+	}
+	f.mu.Unlock()
+	return remaining, partial, hasPartial
+}
+
+func (f *inflightSourceFetch) setPartial(res sourceFetchResult) {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	f.partial = res
+	f.hasPartial = true
+	f.mu.Unlock()
 }
 
 type cachedSource struct {
@@ -1124,6 +1231,8 @@ func (r *SourceReader) fetchSingleflight(ctx context.Context, ref name.Reference
 		timeout = sourceReadBudget
 	}
 
+	waiter := newInflightWaiter(ctx)
+
 	// Fast path: cache hit or attach to an already-admitted in-flight lookup
 	// without consuming a registry slot.
 	r.mu.Lock()
@@ -1134,8 +1243,9 @@ func (r *SourceReader) fetchSingleflight(ctx context.Context, ref name.Reference
 	f := r.inflight[cacheKey]
 	if f != nil {
 		f.waiters++
+		f.addWaiter(waiter)
 		r.mu.Unlock()
-		return r.waitSingleflight(ctx, cacheKey, f)
+		return r.waitSingleflight(ctx, cacheKey, f, waiter)
 	}
 	r.mu.Unlock()
 
@@ -1155,9 +1265,10 @@ func (r *SourceReader) fetchSingleflight(ctx context.Context, ref name.Reference
 	}
 	if existing := r.inflight[cacheKey]; existing != nil {
 		existing.waiters++
+		existing.addWaiter(waiter)
 		r.mu.Unlock()
 		<-r.slots
-		return r.waitSingleflight(ctx, cacheKey, existing)
+		return r.waitSingleflight(ctx, cacheKey, existing, waiter)
 	}
 	if r.rateLimitedLocked(registry, c.id() != "anonymous") {
 		r.mu.Unlock()
@@ -1173,12 +1284,16 @@ func (r *SourceReader) fetchSingleflight(ctx context.Context, ref name.Reference
 		return sourceFetchResult{}, true
 	}
 
-	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	fetchDeadline := time.Now().Add(timeout)
+	fetchCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), fetchDeadline)
 	f = &inflightSourceFetch{
-		done:    make(chan struct{}),
-		waiters: 1,
-		cancel:  cancel,
+		done:          make(chan struct{}),
+		waiters:       1,
+		cancel:        cancel,
+		fetchDeadline: fetchDeadline,
+		waiterSet:     map[*inflightWaiter]struct{}{waiter: {}},
 	}
+	fetchCtx = context.WithValue(fetchCtx, inflightFetchKey{}, f)
 	r.inflight[cacheKey] = f
 	r.mu.Unlock()
 
@@ -1215,23 +1330,27 @@ func (r *SourceReader) fetchSingleflight(ctx context.Context, ref name.Reference
 		r.mu.Unlock()
 	}()
 
-	return r.waitSingleflight(ctx, cacheKey, f)
+	return r.waitSingleflight(ctx, cacheKey, f, waiter)
 }
 
-func (r *SourceReader) waitSingleflight(ctx context.Context, cacheKey string, f *inflightSourceFetch) (sourceFetchResult, bool) {
+func (r *SourceReader) waitSingleflight(ctx context.Context, cacheKey string, f *inflightSourceFetch, w *inflightWaiter) (sourceFetchResult, bool) {
 	select {
 	case <-f.done:
 		return f.res, false
 	case <-ctx.Done():
 		r.mu.Lock()
 		f.waiters--
-		if f.waiters == 0 {
+		remaining, partial, hasPartial := f.removeWaiter(w)
+		if remaining == 0 {
 			f.cancel()
 			if r.inflight[cacheKey] == f {
 				delete(r.inflight, cacheKey)
 			}
 		}
 		r.mu.Unlock()
+		if hasPartial && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return partial, false
+		}
 		return sourceFetchResult{}, true
 	}
 }
@@ -1380,6 +1499,22 @@ func (r *SourceReader) roundTripper(strictPolicy, authenticated bool) (http.Roun
 }
 
 func armProvenanceMargin(ctx context.Context, cancelLookup context.CancelFunc) func() {
+	if f, _ := ctx.Value(inflightFetchKey{}).(*inflightSourceFetch); f != nil {
+		f.mu.Lock()
+		f.provCancel = cancelLookup
+		f.rescheduleProvenanceMarginLocked()
+		f.mu.Unlock()
+		return func() {
+			f.mu.Lock()
+			f.provCancel = nil
+			f.timerGen++
+			if f.provTimer != nil {
+				f.provTimer.Stop()
+				f.provTimer = nil
+			}
+			f.mu.Unlock()
+		}
+	}
 	deadline, ok := ctx.Deadline()
 	if !ok {
 		return func() {}
@@ -1464,6 +1599,16 @@ func (r *SourceReader) fetchImageSource(ctx context.Context, ref name.Reference,
 	if !platformKnown && platformAssumed && cfg != nil && cfg.OS != "" && cfg.Architecture != "" {
 		resolvedPlatform = v1.Platform{OS: cfg.OS, Architecture: cfg.Architecture, Variant: cfg.Variant}
 		platformKnown = true
+	}
+
+	if f, _ := ctx.Value(inflightFetchKey{}).(*inflightSourceFetch); f != nil {
+		partial := derivedFromConfig(cfg, nil, ProvenanceUnreadable)
+		partial.provenanceFailureReason = SourceUnknownBudgetExhausted
+		if platformAssumed && platformKnown && resolvedPlatform.OS != "" && resolvedPlatform.Architecture != "" {
+			partial.resolvedPlatform = resolvedPlatform
+			partial.platformResolved = true
+		}
+		f.setPartial(partial)
 	}
 
 	stopMargin := armProvenanceMargin(ctx, cancelLookup)
