@@ -5799,6 +5799,9 @@ export function ResourcesView({
     onKindFiltersChange(selectedKind, kindFiltersSearch)
   }, [filtersKind, selectedKindIdentity, kindFiltersSearch, selectedKind, onKindFiltersChange])
 
+  // Must run after the saved-filters effect: on mount that effect clears
+  // filtersArrivedRef, and a 'url' set here first would be lost, so the
+  // resolved kind's saved filters would be overwritten with none.
   useEffect(() => {
     if (!apiResources) return
     const canonicalKind = canonicalizeSelectedKind(selectedKind, resourcesToCount, apiResources)
