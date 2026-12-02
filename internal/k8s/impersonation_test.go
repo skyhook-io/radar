@@ -1,0 +1,339 @@
+package k8s
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	authv1 "k8s.io/api/authorization/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+)
+
+func setConstrained(t *testing.T) {
+	t.Helper()
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained, Profile: "operate", Tiers: []string{}})
+	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
+}
+
+// ceilingAPIServer plays an API server under constrained impersonation.
+// ceiling holds the "verb resource namespace" tuples Radar's ceiling allows,
+// user those the impersonated user may do. A request passes only when both
+// allow it, as Kubernetes enforces; SelfSubjectAccessReviews answer for the
+// user when impersonated and for Radar's ceiling otherwise.
+type ceilingAPIServer struct {
+	*httptest.Server
+	ceiling, user map[string]bool
+	probeStatus   atomic.Int32
+	mu            sync.Mutex
+	requests      []string
+}
+
+func newCeilingAPIServer(t *testing.T, ceiling, user map[string]bool) *ceilingAPIServer {
+	t.Helper()
+	s := &ceilingAPIServer{ceiling: ceiling, user: user}
+	s.probeStatus.Store(http.StatusCreated)
+	s.Server = httptest.NewServer(http.HandlerFunc(s.serve))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func tuple(verb string, a *authv1.ResourceAttributes) string {
+	return verb + " " + a.Resource + " " + a.Namespace
+}
+
+func (s *ceilingAPIServer) serve(w http.ResponseWriter, r *http.Request) {
+	impersonated := r.Header.Get("Impersonate-User") != ""
+	s.mu.Lock()
+	s.requests = append(s.requests, r.Method+" "+r.URL.Path)
+	s.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	writeStatus := func(code int, msg string) {
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure, Code: int32(code), Message: msg, Reason: metav1.StatusReasonForbidden})
+	}
+	switch {
+	case strings.HasSuffix(r.URL.Path, "/selfsubjectreviews"):
+		if code := int(s.probeStatus.Load()); code != http.StatusCreated {
+			writeStatus(code, "users \"radar:impersonation-probe\" is forbidden")
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"apiVersion":"authentication.k8s.io/v1","kind":"SelfSubjectReview","status":{"userInfo":{"username":"radar:impersonation-probe"}}}`))
+		return
+	case strings.HasSuffix(r.URL.Path, "/selfsubjectaccessreviews"):
+		var review authv1.SelfSubjectAccessReview
+		body, _ := io.ReadAll(r.Body)
+		if _, _, err := scheme.Codecs.UniversalDeserializer().Decode(body, nil, &review); err != nil || review.Spec.ResourceAttributes == nil {
+			writeStatus(http.StatusBadRequest, "bad review")
+			return
+		}
+		a := review.Spec.ResourceAttributes
+		if impersonated {
+			review.Status.Allowed = s.user[tuple(a.Verb, a)]
+		} else {
+			verb, ok := strings.CutPrefix(a.Verb, "impersonate-on:user-info:")
+			review.Status.Allowed = ok && s.ceiling[tuple(verb, a)]
+		}
+		review.APIVersion, review.Kind = "authorization.k8s.io/v1", "SelfSubjectAccessReview"
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(review)
+		return
+	}
+	info, err := requestInfoFactory.NewRequestInfo(r)
+	if err != nil {
+		writeStatus(http.StatusBadRequest, err.Error())
+		return
+	}
+	a := &authv1.ResourceAttributes{Resource: info.Resource, Namespace: info.Namespace}
+	if info.Resource == "namespaces" {
+		a.Namespace = info.Name
+	}
+	if !s.ceiling[tuple(info.Verb, a)] {
+		writeStatus(http.StatusForbidden, `User "system:serviceaccount:radar:radar" cannot impersonate-on:user-info:`+info.Verb)
+		return
+	}
+	if !s.user[tuple(info.Verb, a)] {
+		writeStatus(http.StatusForbidden, `User "alice" cannot `+info.Verb)
+		return
+	}
+	_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Success"}`))
+}
+
+func (s *ceilingAPIServer) seen() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.requests...)
+}
+
+func userClient(t *testing.T, srv *ceilingAPIServer, user *pkgauth.User) kubernetes.Interface {
+	t.Helper()
+	client, err := kubernetes.NewForConfig(UserRESTConfig(&rest.Config{Host: srv.URL, BearerToken: "radar-sa"}, user))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+var alice = &pkgauth.User{Username: "alice", Groups: []string{"devs"}}
+
+func TestConstrainedTransportRefusesUnsupportedIdentities(t *testing.T) {
+	setConstrained(t)
+	srv := newCeilingAPIServer(t, map[string]bool{"delete deployments shop": true}, map[string]bool{"delete deployments shop": true})
+	for _, tc := range []struct {
+		name string
+		user *pkgauth.User
+		want string
+	}{
+		{"system:masters", &pkgauth.User{Username: "alice", Groups: []string{"devs", "system:masters"}}, MastersRefusalMessage},
+		{"service account", &pkgauth.User{Username: "system:serviceaccount:shop:default"}, ServiceAccountRefusalMessage},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := userClient(t, srv, tc.user).AppsV1().Deployments("shop").Delete(context.Background(), "web", metav1.DeleteOptions{})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+			if code, status, _ := ImpersonationErrorCode(err.Error()); code != ErrorCodeIdentityUnsupported || status != http.StatusForbidden {
+				t.Fatalf("code = %q/%d", code, status)
+			}
+			if AccessReasonForError(err) != ReasonIdentityUnsupported {
+				t.Fatalf("reason = %q", AccessReasonForError(err))
+			}
+		})
+	}
+	if got := srv.seen(); len(got) != 0 {
+		t.Fatalf("refused identities reached the API server: %v", got)
+	}
+}
+
+func TestLegacyModeLeavesImpersonationUnchanged(t *testing.T) {
+	srv := newCeilingAPIServer(t, map[string]bool{}, map[string]bool{})
+	base := &rest.Config{Host: srv.URL, BearerToken: "radar-sa"}
+	masters := &pkgauth.User{Username: "alice", Groups: []string{"system:masters"}}
+	cfg := UserRESTConfig(base, masters)
+	if cfg.WrapTransport != nil {
+		t.Fatal("legacy mode must not wrap the user's transport")
+	}
+	if cfg.Impersonate.UserName != "alice" || len(cfg.Impersonate.Groups) != 1 {
+		t.Fatalf("impersonation = %+v", cfg.Impersonate)
+	}
+	if IdentityRefusal(masters) != "" || ImpersonationBlockReason(context.Background(), masters) != "" {
+		t.Fatal("legacy mode refuses no identity")
+	}
+	if got := ImpersonationSystemGroups("alice", []string{"devs"}); len(got) != 1 {
+		t.Fatalf("legacy SAR groups changed: %v", got)
+	}
+	if ok, err := CeilingAllows(context.Background(), authv1.ResourceAttributes{Verb: "delete", Resource: "namespaces"}); !ok || err != nil {
+		t.Fatalf("legacy has no ceiling: %v %v", ok, err)
+	}
+	// A refusal keeps the API server's own text.
+	err := userClient(t, srv, alice).CoreV1().Namespaces().Delete(context.Background(), "shop", metav1.DeleteOptions{})
+	if err == nil || strings.Contains(err.Error(), RadarCeilingMessage) {
+		t.Fatalf("legacy err = %v", err)
+	}
+}
+
+func TestConstrainedTransportExplainsRefusals(t *testing.T) {
+	setConstrained(t)
+	srv := newCeilingAPIServer(t,
+		map[string]bool{"delete deployments shop": true, "get deployments payments": true},
+		map[string]bool{"delete namespaces shop": true, "delete deployments shop": true, "delete deployments other": true},
+	)
+	client := userClient(t, srv, alice)
+	ctx := context.Background()
+
+	err := client.CoreV1().Namespaces().Delete(ctx, "shop", metav1.DeleteOptions{})
+	if !apierrors.IsForbidden(err) || apierrors.ReasonForError(err) != metav1.StatusReason(ErrorCodeRadarCeiling) {
+		t.Fatalf("namespace delete err = %v", err)
+	}
+	if code, _, _ := ImpersonationErrorCode(err.Error()); code != ErrorCodeRadarCeiling {
+		t.Fatalf("namespace delete: code %q from %q", code, err.Error())
+	}
+	if !strings.Contains(err.Error(), `delete namespaces "shop"`) {
+		t.Fatalf("message should name the request: %q", err.Error())
+	}
+
+	if err := client.AppsV1().Deployments("shop").Delete(ctx, "web", metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("delete in shop: %v", err)
+	}
+	if err := client.AppsV1().Deployments("other").Delete(ctx, "web", metav1.DeleteOptions{}); AccessReasonForError(err) != ReasonRadarCeiling {
+		t.Fatalf("delete in other: %v", err)
+	}
+
+	// The ceiling allows it but the user can't: the API server's answer stands.
+	_, err = client.AppsV1().Deployments("payments").Get(ctx, "web", metav1.GetOptions{})
+	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), `User "alice" cannot get`) {
+		t.Fatalf("user refusal rewritten: %v", err)
+	}
+	if _, _, ok := ImpersonationErrorCode(err.Error()); ok {
+		t.Fatalf("user refusal classified: %v", err)
+	}
+}
+
+func TestConstrainedTransportAppliesCeilingToReviews(t *testing.T) {
+	setConstrained(t)
+	srv := newCeilingAPIServer(t,
+		map[string]bool{"delete deployments shop": true},
+		map[string]bool{"delete deployments shop": true, "delete namespaces ": true},
+	)
+	client := userClient(t, srv, alice)
+	review := func(a authv1.ResourceAttributes) authv1.SubjectAccessReviewStatus {
+		t.Helper()
+		out, err := client.AuthorizationV1().SelfSubjectAccessReviews().Create(context.Background(), &authv1.SelfSubjectAccessReview{Spec: authv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &a}}, metav1.CreateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.Status
+	}
+	if s := review(authv1.ResourceAttributes{Verb: "delete", Group: "apps", Resource: "deployments", Namespace: "shop", Name: "web"}); !s.Allowed || ReviewStatusReason(s) != "" {
+		t.Fatalf("both allow: %+v", s)
+	}
+	if s := review(authv1.ResourceAttributes{Verb: "delete", Resource: "namespaces", Name: "shop"}); s.Allowed || ReviewStatusReason(s) != ReasonRadarCeiling {
+		t.Fatalf("ceiling refuses: %+v", s)
+	}
+	if s := review(authv1.ResourceAttributes{Verb: "patch", Group: "apps", Resource: "deployments", Namespace: "shop"}); s.Allowed || ReviewStatusReason(s) != ReasonUserDenied {
+		t.Fatalf("user refuses: %+v", s)
+	}
+}
+
+func TestImpersonationProbe(t *testing.T) {
+	setConstrained(t)
+	srv := newCeilingAPIServer(t, map[string]bool{"get deployments shop": true}, map[string]bool{"get deployments shop": true})
+	base := &rest.Config{Host: srv.URL, BearerToken: "radar-sa"}
+
+	if impersonationUnavailable(base) {
+		t.Fatal("unchecked must not block")
+	}
+	probeImpersonation(context.Background(), base)
+	state := impersonationProbeEntryFor(base).state
+	if state.Available == nil || !*state.Available || state.CheckedAt.IsZero() {
+		t.Fatalf("available state = %+v", state)
+	}
+	if !strings.Contains(strings.Join(srv.seen(), ","), "POST /apis/authentication.k8s.io/v1/selfsubjectreviews") {
+		t.Fatalf("probe request not sent: %v", srv.seen())
+	}
+
+	srv.probeStatus.Store(http.StatusForbidden)
+	probeImpersonation(context.Background(), base)
+	state = impersonationProbeEntryFor(base).state
+	if state.Available == nil || *state.Available || state.Message != ImpersonationUnavailableMessage {
+		t.Fatalf("unavailable state = %+v", state)
+	}
+	_, err := userClient(t, srv, alice).AppsV1().Deployments("shop").Get(context.Background(), "web", metav1.GetOptions{})
+	if code, status, _ := ImpersonationErrorCode(errString(err)); code != ErrorCodeImpersonationUnavailable || status != http.StatusServiceUnavailable {
+		t.Fatalf("unavailable must fail fast, got %v", err)
+	}
+
+	// No answer at all keeps the last state.
+	dead := &rest.Config{Host: "http://127.0.0.1:1", BearerToken: "radar-sa"}
+	probeImpersonation(context.Background(), dead)
+	if s := impersonationProbeEntryFor(dead).state; s.Available != nil {
+		t.Fatalf("unanswered probe settled availability: %+v", s)
+	}
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func TestServerSupportsConstrainedImpersonation(t *testing.T) {
+	for v, want := range map[string]bool{"v1.36.4": true, "v1.37.0-gke.1": true, "1.36": true, "v1.35.8": false, "v1.9.0": false, "v2.0.0": true, "": false, "garbage": false} {
+		if got := ServerSupportsConstrainedImpersonation(v); got != want {
+			t.Errorf("%q = %v, want %v", v, got, want)
+		}
+	}
+}
+
+// Every impersonated client must come from UserRESTConfig, where constrained
+// mode refuses unsupported identities; a second builder would bypass it.
+func TestOnlyUserRESTConfigBuildsImpersonatedClients(t *testing.T) {
+	allowed := map[string]bool{"internal/k8s/user_config.go": true, "internal/k8s/impersonation.go": true}
+	root := filepath.Join("..", "..")
+	var offenders []string
+	for _, dir := range []string{"internal", "cmd"} {
+		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			rel, _ := filepath.Rel(root, path)
+			rel = filepath.ToSlash(rel)
+			src, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			for _, needle := range []string{"ImpersonatedConfig(", "ImpersonatedClient(", "ImpersonatedDynamicClient(", "rest.ImpersonationConfig", "Impersonate-User"} {
+				if strings.Contains(string(src), needle) && !allowed[rel] {
+					offenders = append(offenders, rel+": "+needle)
+				}
+			}
+			return nil
+		})
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+	if len(offenders) > 0 {
+		t.Fatalf("impersonated clients built outside UserRESTConfig:\n%s", strings.Join(offenders, "\n"))
+	}
+}

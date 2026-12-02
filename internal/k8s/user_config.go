@@ -29,14 +29,20 @@ import (
 )
 
 // UserRESTConfig returns the config Radar uses for a user's Kubernetes calls.
-// In impersonate mode it impersonates the user. In user-token mode it never
+// In impersonate mode it impersonates the user; in constrained mode its
+// requests also go through constrainedTransport, which refuses users Radar
+// can't act for. Every impersonated client is built here. In user-token mode it never
 // does: a user with a token gets a config carrying only that token, an
 // allow-listed system identity gets Radar's own credentials behind a
 // SubjectAccessReview of every request, and anyone else gets a config whose
 // every request is refused.
 func UserRESTConfig(base *rest.Config, user *pkgauth.User) *rest.Config {
 	if !pkgauth.UserTokenMode() {
-		return pkgauth.ImpersonatedConfig(base, user.Username, user.Groups)
+		cfg := pkgauth.ImpersonatedConfig(base, user.Username, user.Groups)
+		if pkgauth.ConstrainedImpersonation() {
+			cfg.Wrap(func(rt http.RoundTripper) http.RoundTripper { return newConstrainedTransport(rt, base, user) })
+		}
+		return cfg
 	}
 	if user.Token != "" {
 		cfg := rest.AnonymousClientConfig(base)
