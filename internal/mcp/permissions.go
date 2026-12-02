@@ -106,6 +106,21 @@ func recentChangeViewer(ctx context.Context) meaningfulchanges.Viewer {
 	}
 }
 
+// runningCodeChangesWithheld reports whether RunningCodeChanged rows for
+// group/kind in namespace would be stripped for viewer (checked upfront without
+// consulting stored rows so the coverage bit cannot leak hidden history).
+func runningCodeChangesWithheld(group, kind, namespace string, viewer meaningfulchanges.Viewer) bool {
+	if group != "apps" {
+		return false
+	}
+	switch kind {
+	case "Deployment", "StatefulSet", "DaemonSet":
+		return viewer.CanReadPods != nil && !viewer.CanReadPods(namespace)
+	default:
+		return false
+	}
+}
+
 // callerReadsAllNamespaces reports whether the caller is unrestricted by
 // namespace. Store-wide facts, such as when Radar's held history becomes
 // complete, go only to such callers.

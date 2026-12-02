@@ -11,6 +11,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	authv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -21,6 +22,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/server"
 	"github.com/skyhook-io/radar/internal/timeline"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/imagesource"
 	"github.com/skyhook-io/radar/pkg/resourceid"
@@ -1082,5 +1084,85 @@ func TestRunningCodeEntry_NoBuildTimestampMovesToUnverified(t *testing.T) {
 	}
 	if got.Repo != "github.com/acme/api" {
 		t.Fatalf("repo = %q, want github.com/acme/api", got.Repo)
+	}
+}
+
+func TestRunningCodeChangesCoverageLimitedWithoutGetPods(t *testing.T) {
+	dep, rs, pod := makeMCPTestDeploymentAndPod("prod", "api", "ghcr.io/acme/api:v1", "ghcr.io/acme/api@sha256:"+strings.Repeat("a", 64), "")
+	initMCPWorkloadSourceCaches(t, []runtime.Object{dep, rs, pod}, nil)
+
+	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 100}); err != nil {
+		t.Fatalf("InitStore: %v", err)
+	}
+	t.Cleanup(timeline.ResetStore)
+
+	k8s.SetTestClient(newMCPSARClient(t, func(attr authv1.ResourceAttributes) (allowed, fail bool) {
+		if attr.Resource == "pods" && attr.Verb == "get" {
+			return false, false
+		}
+		return true, false
+	}))
+	invalidateTestPermCache()
+	t.Cleanup(invalidateTestPermCache)
+
+	deniedCtx := pkgauth.ContextWithUser(t.Context(), &pkgauth.User{Username: "no-get-pods"})
+
+	res, _, err := handleGetResource(deniedCtx, nil, getResourceInput{
+		Kind:      "Deployment",
+		Namespace: "prod",
+		Name:      "api",
+		Include:   "changes",
+	})
+	if err != nil {
+		t.Fatalf("get_resource include=changes: %v", err)
+	}
+	var gotRes struct {
+		RecentChangesCoverageLimited bool `json:"recentChangesCoverageLimited"`
+	}
+	if err := json.Unmarshal([]byte(extractText(t, res)), &gotRes); err != nil {
+		t.Fatalf("unmarshal get_resource: %v", err)
+	}
+	if !gotRes.RecentChangesCoverageLimited {
+		t.Fatal("get_resource include=changes: recentChangesCoverageLimited = false, want true without get pods")
+	}
+
+	diagRes, _, err := handleDiagnose(deniedCtx, nil, diagnoseInput{
+		Kind:      "Deployment",
+		Namespace: "prod",
+		Name:      "api",
+	})
+	if err != nil {
+		t.Fatalf("diagnose: %v", err)
+	}
+	var gotDiag struct {
+		RecentChangesCoverageLimited bool `json:"recentChangesCoverageLimited"`
+	}
+	if err := json.Unmarshal([]byte(extractText(t, diagRes)), &gotDiag); err != nil {
+		t.Fatalf("unmarshal diagnose: %v", err)
+	}
+	if !gotDiag.RecentChangesCoverageLimited {
+		t.Fatal("diagnose: recentChangesCoverageLimited = false, want true without get pods")
+	}
+
+	// Control: a caller with get pods gets recentChangesCoverageLimited=false.
+	k8s.SetTestClient(newMCPSARClient(t, func(authv1.ResourceAttributes) (allowed, fail bool) {
+		return true, false
+	}))
+	invalidateTestPermCache()
+	allowedCtx := pkgauth.ContextWithUser(t.Context(), &pkgauth.User{Username: "with-get-pods"})
+	resAllowed, _, err := handleGetResource(allowedCtx, nil, getResourceInput{
+		Kind: "Deployment", Namespace: "prod", Name: "api", Include: "changes",
+	})
+	if err != nil {
+		t.Fatalf("allowed get_resource: %v", err)
+	}
+	var gotAllowed struct {
+		RecentChangesCoverageLimited bool `json:"recentChangesCoverageLimited"`
+	}
+	if err := json.Unmarshal([]byte(extractText(t, resAllowed)), &gotAllowed); err != nil {
+		t.Fatalf("unmarshal allowed get_resource: %v", err)
+	}
+	if gotAllowed.RecentChangesCoverageLimited {
+		t.Fatal("get_resource include=changes: recentChangesCoverageLimited = true, want false with get pods")
 	}
 }

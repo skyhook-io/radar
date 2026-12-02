@@ -1263,13 +1263,14 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 			// saturation becomes a side channel for unreadable history.
 			recentChangesCoverageLimited = true
 		} else {
-			changesResult, err := meaningfulchanges.RecentForResourceDetailed(ctx, kind, namespace, name, meaningfulchanges.DefaultSince, meaningfulchanges.ResourceLimit, meaningfulchanges.DefaultFieldLimit, recentChangeViewer(ctx))
+			viewer := recentChangeViewer(ctx)
+			changesResult, err := meaningfulchanges.RecentForResourceDetailed(ctx, kind, namespace, name, meaningfulchanges.DefaultSince, meaningfulchanges.ResourceLimit, meaningfulchanges.DefaultFieldLimit, viewer)
 			recentChangesSaturated = changesResult.OutputCapped || changesResult.FetchSaturated
 			if err != nil {
 				changesErr = err.Error()
 			} else {
 				recentChanges = filterRecentChangesRBAC(ctx, changesResult.Changes)
-				recentChangesCoverageLimited = len(recentChanges) < len(changesResult.Changes)
+				recentChangesCoverageLimited = len(recentChanges) < len(changesResult.Changes) || runningCodeChangesWithheld(gvk.Group, gvk.Kind, namespace, viewer)
 			}
 		}
 	}

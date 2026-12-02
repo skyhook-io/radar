@@ -525,6 +525,7 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 		return gvk.GroupVersion().String()
 	}
 	disc := k8s.BoundOrCurrent(ctx).Discovery()
+	viewer := recentChangeViewer(ctx)
 	changesResult, changesCoverageLimited, changesErr := meaningfulchanges.RecentForWorkloadAndConfigMapsAuthorizedDetailed(
 		ctx,
 		obj,
@@ -542,9 +543,9 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 				mcpChangeAuthorizer(ctx),
 			)
 		},
-		recentChangeViewer(ctx),
+		viewer,
 	)
-	resp.RecentChangesCoverageLimited = changesCoverageLimited
+	resp.RecentChangesCoverageLimited = changesCoverageLimited || runningCodeChangesWithheld(gvk.Group, canonicalKind, input.Namespace, viewer)
 	resp.RecentChangesSaturated = changesResult.OutputCapped || changesResult.FetchSaturated
 	if changesErr != nil {
 		resp.RecentChangesError = changesErr.Error()
