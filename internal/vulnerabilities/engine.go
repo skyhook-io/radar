@@ -836,6 +836,44 @@ func (m matcher) riskOf(w WorkloadRef) riskBits {
 	return m.risk(w)
 }
 
+// marked is the factors of b the screen marks: the serious ones and those
+// the risk filter selects.
+func (m matcher) marked(b riskBits) riskBits { return b.normalized() & (shown | m.riskMask) }
+
+// capAffected keeps the first n of a row's ranked images. Where that would
+// leave a factor the row marks with no image carrying it, the first image
+// past the cap that carries it takes the place of the lowest-ranked kept
+// image whose marked factors another kept image also carries.
+func capAffected[T any](items []T, n int, marked func(T) riskBits) []T {
+	if len(items) <= n {
+		return items
+	}
+	kept := slices.Clone(items[:n])
+	var carried riskBits
+	for _, x := range kept {
+		carried |= marked(x)
+	}
+	for _, x := range items[n:] {
+		if marked(x)&^carried == 0 {
+			continue
+		}
+		for i := len(kept) - 1; i >= 0; i-- {
+			var others riskBits
+			for k, y := range kept {
+				if k != i {
+					others |= marked(y)
+				}
+			}
+			if marked(kept[i])&^others == 0 {
+				kept[i] = x
+				carried = others | marked(x)
+				break
+			}
+		}
+	}
+	return kept
+}
+
 // imageKept is whether an image passes the image filters: the OS end of
 // life one.
 func (m matcher) imageKept(r *report) bool { return !m.f.OSEndOfLifeOnly || r.osEOL }
@@ -1131,10 +1169,12 @@ type cveAgg struct {
 }
 
 // keepAffected keeps n images (MaxAffectedPerCVE for a list read): those an
-// exposed workload runs, then the most widely run, so a CVE in thousands of
-// images holds a bounded list that still shows why it sorts where it does
-// and where it runs most.
-func (c *cveAgg) keepAffected(a CVEImage, n int, exposed func(imageID string) bool) {
+// exposed workload runs, then those carrying a factor the screen marks, then
+// the most widely run, so a CVE in thousands of images holds a bounded list
+// that still shows why it sorts where it does and where it runs most. The
+// last kept image carrying a marked factor is never dropped, so the row's
+// mark always names an image and a workload.
+func (c *cveAgg) keepAffected(a CVEImage, n int, exposed func(imageID string) bool, marked func(imageID string) riskBits) {
 	// An image's findings arrive together, so a second package of the same
 	// image joins its entry.
 	if n := len(c.row.Affected); n > 0 && c.row.Affected[n-1].ImageID == a.ImageID {
@@ -1151,15 +1191,44 @@ func (c *cveAgg) keepAffected(a CVEImage, n int, exposed func(imageID string) bo
 		return
 	}
 	wider := func(x, y CVEImage) int {
-		return cmp.Or(compareBool(exposed(x.ImageID), exposed(y.ImageID)), cmp.Compare(x.WorkloadsTotal, y.WorkloadsTotal))
+		return cmp.Or(
+			compareBool(exposed(x.ImageID), exposed(y.ImageID)),
+			compareBool(marked(x.ImageID) != 0, marked(y.ImageID) != 0),
+			cmp.Compare(x.WorkloadsTotal, y.WorkloadsTotal),
+		)
 	}
-	least := 0
+	var carriers [8]int
+	var carried riskBits
+	for _, x := range c.row.Affected {
+		b := marked(x.ImageID)
+		carried |= b
+		for i := range carriers {
+			if b&(1<<i) != 0 {
+				carriers[i]++
+			}
+		}
+	}
+	soleCarrier := func(b riskBits) bool {
+		for i := range carriers {
+			if b&(1<<i) != 0 && carriers[i] == 1 {
+				return true
+			}
+		}
+		return false
+	}
+	least := -1
 	for i, x := range c.row.Affected {
-		if wider(x, c.row.Affected[least]) < 0 {
+		if soleCarrier(marked(x.ImageID)) {
+			continue
+		}
+		if least < 0 || wider(x, c.row.Affected[least]) < 0 {
 			least = i
 		}
 	}
-	if wider(a, c.row.Affected[least]) > 0 {
+	if least < 0 {
+		return
+	}
+	if wider(a, c.row.Affected[least]) > 0 || marked(a.ImageID)&^carried != 0 {
 		delete(c.at, c.row.Affected[least].ImageID)
 		c.at[a.ImageID] = least
 		c.row.Affected[least] = a
@@ -1239,6 +1308,7 @@ func (j *rollup) cves(ctx context.Context, f Filter) ([]CVE, error) {
 	imageUnknown := map[string]bool{}
 	imageRisk := map[string]riskBits{}
 	exposedImage := func(id string) bool { return imageExposed[id] }
+	markedImage := func(id string) riskBits { return m.marked(imageRisk[id]) }
 	for _, agg := range j.sortedImages() {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -1298,7 +1368,7 @@ func (j *rollup) cves(ctx context.Context, f Filter) ([]CVE, error) {
 				ImageID: r.imageID, Image: cmp.Or(r.image, r.digest),
 				Packages:  []AffectedPackage{{Package: fd.Package, InstalledVersion: fd.InstalledVersion, FixedVersion: fd.FixedVersion, FixTarget: fd.FixTarget}},
 				Workloads: listed, WorkloadsTotal: len(distinct),
-			}, j.lim.affectedPerCVE, exposedImage)
+			}, j.lim.affectedPerCVE, exposedImage, markedImage)
 		}
 	}
 	workloadsBySet := map[string]int{}
@@ -1324,9 +1394,14 @@ func (j *rollup) cves(ctx context.Context, f Filter) ([]CVE, error) {
 		c.row.Images = len(ids)
 		c.row.Packages = sortedKeys(c.packages)
 		slices.SortStableFunc(c.row.Affected, func(a, b CVEImage) int {
-			return cmp.Or(compareBool(imageExposed[b.ImageID], imageExposed[a.ImageID]), cmp.Compare(b.WorkloadsTotal, a.WorkloadsTotal), cmp.Compare(a.Image, b.Image))
+			return cmp.Or(
+				compareBool(imageExposed[b.ImageID], imageExposed[a.ImageID]),
+				compareBool(markedImage(b.ImageID) != 0, markedImage(a.ImageID) != 0),
+				cmp.Compare(b.WorkloadsTotal, a.WorkloadsTotal),
+				cmp.Compare(a.Image, b.Image),
+			)
 		})
-		c.row.Affected = c.row.Affected[:min(len(c.row.Affected), j.lim.affectedPerCVE)]
+		c.row.Affected = capAffected(c.row.Affected, j.lim.affectedPerCVE, func(a CVEImage) riskBits { return markedImage(a.ImageID) })
 		rows = append(rows, c.row)
 	}
 	// Most severe first; within each severity KEV CVEs, then exposed first

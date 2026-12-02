@@ -685,7 +685,7 @@ function CoverageNotes({ data, view, matches }: {
         {matches && (
           <>
             <span aria-hidden>·</span>
-            <span className="text-theme-text-secondary">{matches.count.toLocaleString('en-US')} {matches.count === 1 ? one : many} match</span>
+            <span className="text-theme-text-secondary">{matches.count.toLocaleString('en-US')} {matches.count === 1 ? `${one} matches` : `${many} match`}</span>
             <button type="button" onClick={matches.onClear} className="text-accent-text hover:underline">Clear filters</button>
           </>
         )}
