@@ -650,7 +650,38 @@ When auth is enabled, Radar's ServiceAccount needs two additional permissions (a
 
 The ServiceAccount's existing read permissions (list pods, watch deployments, etc.) continue to power the shared cache. Impersonation is used for every call made on a user's behalf rather than served from the cache: writes, exec, logs, port-forward, and Helm release reads.
 
-**Treat the ServiceAccount as privileged.** Kubernetes RBAC can't limit `impersonate` to a subset of users or groups. Radar enforces the reserved-identity rule above where it accepts identities, but anyone holding the ServiceAccount's token can call the API server directly as any user or group, which is effectively cluster-admin. Run Radar in a dedicated namespace, restrict network access to it with NetworkPolicies, and make your auth proxy or ingress the only path to it.
+**Treat the ServiceAccount as privileged.** Kubernetes RBAC can't limit `impersonate` to a subset of users or groups. Radar enforces the reserved-identity rule above where it accepts identities, but anyone holding the ServiceAccount's token can call the API server directly as any user or group, which is effectively cluster-admin. Run Radar in a dedicated namespace, restrict network access to it with NetworkPolicies, and make your auth proxy or ingress the only path to it. [Constrained impersonation](#constrained-impersonation) caps what that power can do.
+
+<a id="constrained-impersonation"></a>
+## Constrained impersonation
+
+With sign-in on, Radar acts as each user, so by default it can do anything any user can, up to full admin. Constrained impersonation adds a ceiling the operator sets and Kubernetes enforces: every request Radar sends for a user must pass both the ceiling and that user's own permissions.
+
+**What it promises.** While acting as users, Radar can't go past the ceiling. That holds for admins, and it holds even if the Radar pod is compromised. Example: Alice is a cluster admin and can delete namespaces with her own credentials. Through Radar with a ceiling that doesn't list namespace deletion, that delete is refused; deleting a Deployment in a namespace the ceiling allows works, and in any other namespace it's refused.
+
+**What it doesn't promise:**
+
+- Radar's own reads are outside the ceiling. The ServiceAccount still fills the shared cache, including every Secret in the cluster when sign-in is on.
+- Allowing workload changes in a namespace means allowing code to run there, as any service account in that namespace. "Change" also allows creating, through server-side apply.
+- GitOps controllers act with their own power: a sync Radar is allowed to start can do whatever the controller can.
+- Permissions granted to Radar's ServiceAccount outside the chart can undo the ceiling. A leftover plain `impersonate` grant bypasses it entirely.
+- It doesn't limit *who* Radar can act as. [User-token mode](#user-token-mode) does that.
+
+**Profiles.** The chart turns the ceiling on and renders it from a named profile (`read` or `operate`) plus opt-in tiers (shell, GitOps, edit, nodes, Helm, probes, node debug and others). Writes always need a list of namespaces, except the node tiers, which are cluster-wide by nature. The chart README's constrained impersonation section lists every profile and tier and what each risks. The chart passes the choice to Radar as `RADAR_IMPERSONATION_MODE` (`legacy` or `constrained`), `RADAR_IMPERSONATION_PROFILE` and `RADAR_IMPERSONATION_TIERS`; Radar reports them but doesn't enforce them. Unset means legacy, today's behaviour.
+
+**Requirements.** Kubernetes 1.36 or newer, or 1.35 with the `ConstrainedImpersonation` feature gate on. At startup, and every five minutes after, Radar impersonates `radar:impersonation-probe` and creates a SelfSubjectReview through the ceiling. If that fails, Radar refuses every call it would make as a user with `impersonation_unavailable` (503), and the UI shows "Constrained impersonation isn't available on this cluster (Kubernetes 1.36+, or the feature enabled)." A 1.36+ cluster still in legacy mode gets a quiet, dismissible note.
+
+**Check it holds.** The ceiling only holds if nothing else grants Radar's ServiceAccount plain impersonation or admin rights. This must answer `no`:
+
+```bash
+kubectl auth can-i impersonate users --as=system:serviceaccount:<namespace>:<serviceaccount>
+```
+
+**Unsupported identities.** Radar refuses, before sending any request, users in the `system:masters` group (Kubernetes never lets constrained impersonation act as that group) and Kubernetes service accounts (usernames starting `system:serviceaccount:`, which need rules the chart doesn't grant). Each gets its own message and the error code `impersonation_identity_unsupported` (403). Sign in with another account.
+
+**How Radar explains a refusal.** Buttons, MCP tools and the dedicated permission endpoints (`/api/capabilities`, Rollouts, GitOps, pod debug, resource actions, delete) check both the user's permission and the ceiling for the exact resource, namespace and name, and say why an action is off: `user_denied`, `radar_ceiling` ("Not enabled for Radar on this cluster"), `identity_unsupported` or `check_failed`. When a request is refused anyway, Radar asks Kubernetes whether the ceiling refused it, with a SelfSubjectAccessReview by its own ServiceAccount for `impersonate-on:user-info:<verb>` on the request's attributes, and answers `radar_ceiling` (403) if so; it never reads the API server's error text. Otherwise the original error stands.
+
+**Freshness.** Kubernetes can take up to 10 seconds to apply a tightened ceiling, and Radar caches permission answers for up to a minute, so a changed ceiling can show the old answer briefly. Kubernetes still enforces the current one on every request.
 
 ## Session Cookies
 
