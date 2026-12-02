@@ -180,7 +180,7 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 	var endpointSlices []*discoveryv1.EndpointSlice
 	var additionalServices []*corev1.Service
 	var nodeRuntimeEvidence []upgradereadiness.NodeRuntimeEvidence
-	var nodeProxyForbidden bool
+	var nodeProxyForbidden, nodeProxyRadarCeiling bool
 	var csiDrivers []*storagev1.CSIDriver
 	var schedulingV1Alpha2Objects []*unstructured.Unstructured
 	var schedulingV1Alpha2UnavailableKinds []string
@@ -225,7 +225,7 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 			nodes, _ := cache.Nodes().List(labels.Everything())
 			nodeRuntimeCtx, cancelNodeRuntimeCollection := context.WithTimeout(ctx, upgradeNodeRuntimeCollectionTimeout)
 			var observedForbidden bool
-			nodeRuntimeEvidence, observedForbidden = collectUpgradeNodeRuntimeEvidence(nodeRuntimeCtx, nodes, collect137Evidence)
+			nodeRuntimeEvidence, observedForbidden, nodeProxyRadarCeiling = collectUpgradeNodeRuntimeEvidence(nodeRuntimeCtx, nodes, collect137Evidence)
 			nodeProxyForbidden = nodeProxyForbidden || observedForbidden
 			cancelNodeRuntimeCollection()
 		}
@@ -254,6 +254,7 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 		EventNamespaces:                      eventNamespaces,
 		CanReadNodes:                         canReadNodes,
 		NodeProxyForbidden:                   nodeProxyForbidden,
+		NodeProxyRadarCeiling:                nodeProxyRadarCeiling,
 		CanReadPersistentVolumes:             !noAccess && canListEvidence(authz, "", "persistentvolumes", ""),
 		SourceObjects:                        sourceObjects,
 		SourceObjectUnavailableKinds:         sourceObjectUnavailableKinds,

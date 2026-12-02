@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	dto "github.com/prometheus/client_model/go"
@@ -108,6 +109,9 @@ func collectDeprecatedAPIRequestsWithClient(ctx context.Context, client rest.Int
 	defer cancel()
 	stream, err := client.Get().AbsPath("/metrics").Stream(metricsCtx)
 	if err != nil {
+		if code, _, _ := k8s.RadarRefusal(err); code == k8s.ErrorCodeRadarCeiling {
+			return nil, "", upgradereadiness.APIMetricsRadarCeiling
+		}
 		if apierrors.IsForbidden(err) {
 			return nil, "", upgradereadiness.APIMetricsForbidden
 		}
@@ -365,16 +369,20 @@ func listSyncedUpgradeResources(cache upgradeResourceLister, gvr schema.GroupVer
 	return rules, err == nil, err
 }
 
-func collectUpgradeNodeRuntimeEvidence(ctx context.Context, nodes []*corev1.Node, includeConfig bool) ([]upgradereadiness.NodeRuntimeEvidence, bool) {
+// collectUpgradeNodeRuntimeEvidence also reports whether a nodes/proxy
+// request was forbidden, and whether a forbidden one was the ceiling
+// constrained impersonation puts on Radar.
+func collectUpgradeNodeRuntimeEvidence(ctx context.Context, nodes []*corev1.Node, includeConfig bool) ([]upgradereadiness.NodeRuntimeEvidence, bool, bool) {
 	client := k8s.ClientFromContext(ctx)
 	if client == nil || client.CoreV1().RESTClient() == nil {
-		return nil, false
+		return nil, false, false
 	}
 	return collectUpgradeNodeRuntimeEvidenceWithClient(ctx, client.CoreV1().RESTClient(), nodes, includeConfig)
 }
 
-func collectUpgradeNodeRuntimeEvidenceWithClient(ctx context.Context, client rest.Interface, nodes []*corev1.Node, includeConfig bool) ([]upgradereadiness.NodeRuntimeEvidence, bool) {
+func collectUpgradeNodeRuntimeEvidenceWithClient(ctx context.Context, client rest.Interface, nodes []*corev1.Node, includeConfig bool) ([]upgradereadiness.NodeRuntimeEvidence, bool, bool) {
 	results := make([]upgradereadiness.NodeRuntimeEvidence, len(nodes))
+	var ceilingObserved atomic.Bool
 	forbiddenByNode := make([]bool, len(nodes))
 	failureCountByNode := make([]int, len(nodes))
 	firstFailureByNode := make([]error, len(nodes))
@@ -406,6 +414,9 @@ func collectUpgradeNodeRuntimeEvidenceWithClient(ctx context.Context, client res
 						if err != nil {
 							forbidden := apierrors.IsForbidden(err)
 							if forbidden {
+								if code, _, _ := k8s.RadarRefusal(err); code == k8s.ErrorCodeRadarCeiling {
+									ceilingObserved.Store(true)
+								}
 								err = nil
 							}
 							metricsCh <- nodeRuntimeFetch{forbidden: forbidden, err: err}
@@ -424,6 +435,9 @@ func collectUpgradeNodeRuntimeEvidenceWithClient(ctx context.Context, client res
 						if err != nil {
 							forbidden := apierrors.IsForbidden(err)
 							if forbidden {
+								if code, _, _ := k8s.RadarRefusal(err); code == k8s.ErrorCodeRadarCeiling {
+									ceilingObserved.Store(true)
+								}
 								err = nil
 							}
 							configCh <- nodeRuntimeFetch{forbidden: forbidden, err: err}
@@ -495,7 +509,7 @@ dispatch:
 	if failedRequests > 0 {
 		log.Printf("[upgrade-impact] node runtime evidence had %d non-authorization failures across %d/%d nodes (first: %v)", failedRequests, failedNodes, len(nodes), firstFailure)
 	}
-	return results, forbiddenObserved
+	return results, forbiddenObserved, ceilingObserved.Load()
 }
 
 func fetchUpgradeNodeEvidence(ctx context.Context, client rest.Interface, nodeName, endpoint string) ([]byte, error) {

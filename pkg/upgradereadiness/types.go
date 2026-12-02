@@ -14,7 +14,10 @@ import (
 type APIMetricsFailure string
 
 const (
-	APIMetricsForbidden     APIMetricsFailure = "forbidden"
+	APIMetricsForbidden APIMetricsFailure = "forbidden"
+	// APIMetricsRadarCeiling is a refusal by the ceiling constrained
+	// impersonation puts on Radar, not by the user's own access.
+	APIMetricsRadarCeiling  APIMetricsFailure = "radar_ceiling"
 	APIMetricsTooLarge      APIMetricsFailure = "too_large"
 	APIMetricsUnreadable    APIMetricsFailure = "unreadable"
 	APIMetricsResponseLimit                   = 256 << 20
@@ -102,6 +105,9 @@ type Input struct {
 	// NodeProxyForbidden records that authorization or an observed request
 	// denied access to kubelet metrics or effective configuration.
 	NodeProxyForbidden bool
+	// NodeProxyRadarCeiling records that an observed nodes/proxy refusal
+	// came from the ceiling constrained impersonation puts on Radar.
+	NodeProxyRadarCeiling bool
 	// NodeRuntimeEvidence is nil when kubelet metrics and configuration could not be inspected.
 	NodeRuntimeEvidence []NodeRuntimeEvidence
 

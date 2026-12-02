@@ -377,6 +377,8 @@ func scanDeprecatedAPIRequests(input *Input, target *utilversion.Version) Check 
 		case APIMetricsTooLarge:
 			check.Summary = "API usage metrics are too large; Radar could not inspect deprecated API requests."
 			check.Caveat = fmt.Sprintf("The API server /metrics response exceeded Radar's size limit: %d MiB for the full response or %d KiB for a metric line.", APIMetricsResponseLimit>>20, APIMetricsLineLimit>>10)
+		case APIMetricsRadarCeiling:
+			check.Caveat = "Not enabled for Radar on this cluster: its constrained impersonation doesn't allow reading the API server /metrics. The operator can enable the upgrade-metrics tier."
 		case APIMetricsForbidden:
 			check.Caveat = "Grant get on the API server /metrics non-resource URL to the current identity to enable this evidence. Radar Cloud's default role intentionally omits this broader read."
 			check.References = append(check.References, cloudMetricsPermissionReference)
@@ -1210,6 +1212,9 @@ func appendCaveat(existing, addition string) string {
 func nodeRuntimeCoverageCaveat(input *Input, unavailable string) string {
 	if input.Nodes == nil || !input.NodeProxyForbidden {
 		return unavailable
+	}
+	if input.NodeProxyRadarCeiling {
+		return appendCaveat(unavailable, "Not enabled for Radar on this cluster: its constrained impersonation doesn't allow nodes/proxy, so kubelet metrics and effective configuration weren't inspected. The operator can enable the node-runtime tier.")
 	}
 	return appendCaveat(unavailable, "At least one nodes/proxy request was forbidden; ask a cluster administrator to grant the current identity get access to nodes/proxy to inspect kubelet metrics and effective configuration.")
 }
