@@ -103,6 +103,13 @@ file before starting Radar, even when passing overrides.
 Malformed or unreadable config files stop CLI, Desktop and standalone
 investigation startup rather than falling back to full MCP. For example,
 `"mcpReadOnly": "true"` is invalid: use the JSON boolean `true` without quotes.
+The settings API also rejects contradictory MCP settings before saving them.
+
+In read-only mode, use `http://localhost:9280/mcp-readonly` in client
+configurations. Radar's setup dialog, settings and interactive investigation
+handoffs select this endpoint automatically. Existing client configurations
+using `/mcp` must be updated. Startup output and `/api/capabilities`
+(`mcpEnabled`, `mcpReadOnly`) describe the effective mode.
 
 ### Per-request feature disabling
 
@@ -122,16 +129,18 @@ honors it without a trust check and advertises support via the
 - `checks` omits `get_cluster_audit`, `list_vulnerabilities`, and
   `get_cluster_upgrade_readiness`, drops mentions of them from tool
   descriptions and server instructions, omits `auditSummary` from `get_resource`
-  and `diagnose`, and returns a tool error if any of them is called.
+  and `diagnose`, suppresses Trivy CVE/findings matching and CEL `report`
+  projection in `search`, and returns a tool error if any of the omitted tools
+  is called.
 - `capacity` has no dedicated MCP tool; REST endpoints under `/api/capacity`
   are refused with HTTP 403 (`code: "feature_not_granted"`).
-The settings API also rejects contradictory MCP settings before saving them.
 
-In read-only mode, use `http://localhost:9280/mcp-readonly` in client
-configurations. Radar's setup dialog, settings and interactive investigation
-handoffs select this endpoint automatically. Existing client configurations
-using `/mcp` must be updated. Startup output and `/api/capabilities`
-(`mcpEnabled`, `mcpReadOnly`) describe the effective mode.
+**Boundary:** turning a feature off refuses that feature's pages, endpoints,
+MCP tools, and the summaries Radar derives from it. It does not change what
+Kubernetes RBAC lets someone read through generic surfaces (such as raw
+resource reads of Trivy report objects or raw PromQL). Automatic org-level AI
+investigations use every tool; their transcripts remain visible per the
+existing investigation visibility rules.
 
 ## curl_service
 

@@ -466,7 +466,9 @@ Because this header only removes endpoints, composite sections, and MCP tools—
 
 - `cost`: refuses `/api/opencost/*` with HTTP 403 (`{"error": "...", "code": "feature_not_granted", "feature": "cost"}`) and omits `get_cost` from MCP. Right-sizing (`/api/prometheus/rightsizing*`, `get_rightsizing`) stays available.
 - `capacity`: refuses `/api/capacity*` with HTTP 403 (`feature_not_granted`) and omits Karpenter capacity state from `/api/capabilities`.
-- `checks`: refuses `/api/audit*`, `/api/settings/audit`, `/api/upgrade-readiness`, and `/api/vulnerabilities*` with HTTP 403 (`feature_not_granted`), omits `audit` and `cluster.upgradeReviewedThrough` from `/api/dashboard` (and audit summaries from AI/CNPG composite responses), and omits `get_cluster_audit`, `list_vulnerabilities`, and `get_cluster_upgrade_readiness` from MCP.
+- `checks`: refuses `/api/audit*`, `/api/settings/audit`, `/api/upgrade-readiness`, and `/api/vulnerabilities*` with HTTP 403 (`feature_not_granted`), omits `audit` and `cluster.upgradeReviewedThrough` from `/api/dashboard` (and audit summaries from AI/CNPG composite responses), suppresses Trivy CVE/findings matching and CEL `report` projection in `/api/search` and MCP `search`, and omits `get_cluster_audit`, `list_vulnerabilities`, and `get_cluster_upgrade_readiness` from MCP.
+
+**Boundary:** turning a feature off refuses that feature's pages, endpoints, MCP tools, and the summaries Radar derives from it. It does not change what Kubernetes RBAC lets someone read through generic surfaces (for example, raw resource reads of Trivy report objects or raw PromQL queries). Automatic org-level AI investigations use every tool; their transcripts remain visible per the existing investigation visibility rules.
 
 <a id="user-token-mode"></a>
 #### User-token mode (no impersonation)
