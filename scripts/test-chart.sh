@@ -477,7 +477,7 @@ echo
 # verb, which Kubernetes falls back to and which bypasses the ceiling.
 CONSTRAINED_ALL=(--set auth.impersonation.mode=constrained
   --set 'auth.impersonation.grants.all.allow={operate,edit,shell,secrets}' --set 'auth.impersonation.grants.all.namespaces={shop}'
-  --set 'auth.impersonation.grants.platform.allow={nodes}')
+  --set 'auth.impersonation.grants.platform.allow={nodes,node-debug}')
 render "constrained, every capability, sign-in" -n radar --set auth.mode=oidc "${CONSTRAINED_ALL[@]}"
 assert_not_contains '^ *- "?impersonate"?$|verbs: \["impersonate"\]'  "no plain impersonate in any template"
 assert_contains 'impersonate:user-info'                                "identity rule rendered"

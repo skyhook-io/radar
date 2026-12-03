@@ -120,10 +120,12 @@ capability, and the bindings the grants ask for.
        where edit and secrets meet. */ -}}
 {{- $byNs := dict -}}
 {{- $nodes := false -}}
+{{- $nodeDebug := false -}}
 {{- range $name, $grant := $imp.grants | default dict -}}
 {{- if has "nodes" $grant.allow }}{{ $nodes = true }}{{ end -}}
+{{- if has "node-debug" $grant.allow }}{{ $nodeDebug = true }}{{ end -}}
 {{- range $ns := $grant.namespaces | default list -}}
-{{- $_ := set $byNs $ns (concat (index $byNs $ns | default list) (without $grant.allow "nodes")) -}}
+{{- $_ := set $byNs $ns (concat (index $byNs $ns | default list) (without $grant.allow "nodes" "node-debug")) -}}
 {{- end -}}
 {{- end -}}
 {{- $bindings := list -}}
@@ -135,7 +137,7 @@ capability, and the bindings the grants ask for.
 {{- if has $cap $have }}{{ $bindings = append $bindings (dict "namespace" $ns "role" $cap) }}{{ end -}}
 {{- end -}}
 {{- end -}}
-{{- if and $nodes (or (not .Values.rbac.namespaces) (has "default" .Values.rbac.namespaces)) -}}
+{{- if and $nodeDebug (or (not .Values.rbac.namespaces) (has "default" .Values.rbac.namespaces)) -}}
 {{- $bindings = append $bindings (dict "namespace" "default" "role" "node-debug") -}}
 {{- end -}}
 {{- toJson (dict "cluster" $cluster "read" $read "roles" $roles "bindings" $bindings "nodes" $nodes) -}}
@@ -164,21 +166,24 @@ capability, and the bindings the grants ask for.
 {{- $allow := $grant.allow | default list -}}
 {{- $namespaces := $grant.namespaces | default list -}}
 {{- if not $allow -}}
-{{- fail (printf "auth.impersonation.grants.%s allows nothing. List capabilities in allow: operate, edit, shell, secrets or nodes." $name) -}}
+{{- fail (printf "auth.impersonation.grants.%s allows nothing. List capabilities in allow: operate, edit, shell, secrets, nodes or node-debug." $name) -}}
 {{- end -}}
 {{- range $allow -}}
 {{- if eq (toString .) "read" -}}
 {{- fail (printf "auth.impersonation.grants.%s allows read, which is always on and can't be narrowed. Remove it from allow." $name) -}}
 {{- end -}}
-{{- if not (has (toString .) (list "operate" "edit" "shell" "secrets" "nodes")) -}}
-{{- fail (printf "auth.impersonation.grants.%s allows unknown capability %q. Use operate, edit, shell, secrets or nodes." $name (toString .)) -}}
+{{- if not (has (toString .) (list "operate" "edit" "shell" "secrets" "nodes" "node-debug")) -}}
+{{- fail (printf "auth.impersonation.grants.%s allows unknown capability %q. Use operate, edit, shell, secrets, nodes or node-debug." $name (toString .)) -}}
 {{- end -}}
 {{- end -}}
 {{- if and (has "nodes" $allow) $namespaces -}}
 {{- fail (printf "auth.impersonation.grants.%s allows nodes with namespaces, but nodes is cluster-wide: drain evicts pods in every namespace. Move nodes to a grant of its own with no namespaces." $name) -}}
 {{- end -}}
-{{- if and (without $allow "nodes") (not $namespaces) -}}
-{{- fail (printf "auth.impersonation.grants.%s allows %s but lists no namespaces. List the namespaces where Radar may do it; no namespaces means nowhere, never everywhere." $name (without $allow "nodes" | join ", ")) -}}
+{{- if and (has "node-debug" $allow) $namespaces -}}
+{{- fail (printf "auth.impersonation.grants.%s allows node-debug with namespaces, but node-debug is cluster-wide: its pods reach any node, and Radar always creates them in default. Move node-debug to a grant of its own with no namespaces." $name) -}}
+{{- end -}}
+{{- if and (without $allow "nodes" "node-debug") (not $namespaces) -}}
+{{- fail (printf "auth.impersonation.grants.%s allows %s but lists no namespaces. List the namespaces where Radar may do it; no namespaces means nowhere, never everywhere." $name (without $allow "nodes" "node-debug" | join ", ")) -}}
 {{- end -}}
 {{- range $namespaces -}}
 {{- if eq . $.Release.Namespace -}}
@@ -188,8 +193,11 @@ capability, and the bindings the grants ask for.
 {{- fail (printf "auth.impersonation.grants.%s has namespace %s, which is outside rbac.namespaces. Radar is limited to those namespaces; add it there too, or remove it here." $name .) -}}
 {{- end -}}
 {{- end -}}
-{{- if and (has "nodes" $allow) (eq $.Release.Namespace "default") -}}
-{{- fail (printf "auth.impersonation.grants.%s allows nodes, which creates node debug pods in default, Radar's own namespace: people who can create pods there could use Radar's ServiceAccount. Install Radar in a namespace of its own." $name) -}}
+{{- if and $.Values.disableExec (or (has "shell" $allow) (has "node-debug" $allow)) -}}
+{{- fail (printf "auth.impersonation.grants.%s allows %s, but disableExec=true turns off pod exec for everyone. Remove it from the grant, or set disableExec=false." $name (has "shell" $allow | ternary "shell" "node-debug")) -}}
+{{- end -}}
+{{- if and (has "node-debug" $allow) (eq $.Release.Namespace "default") -}}
+{{- fail (printf "auth.impersonation.grants.%s allows node-debug, which creates node debug pods in default, Radar's own namespace: people who can create pods there could use Radar's ServiceAccount. Install Radar in a namespace of its own." $name) -}}
 {{- end -}}
 {{- end -}}
 
@@ -204,7 +212,7 @@ capability, and the bindings the grants ask for.
 {{- fail (printf "%s cannot be used with rbac.selfUpgrade=true: it lets Radar's ServiceAccount change its own Deployment, and so its own permissions and image, outside the ceiling. Set rbac.selfUpgrade=false and upgrade with Helm." $p) -}}
 {{- end -}}
 {{- if and .Values.rbac.create .Values.rbac.viewNodeRuntime -}}
-{{- fail (printf "%s cannot be used with rbac.viewNodeRuntime=true: nodes/proxy gives Radar's ServiceAccount the kubelet API on every node, outside the ceiling. Set rbac.viewNodeRuntime=false and grant nodes, which includes node runtime data." $p) -}}
+{{- fail (printf "%s cannot be used with rbac.viewNodeRuntime=true: nodes/proxy gives Radar's ServiceAccount the kubelet API on every node, outside the ceiling. Set rbac.viewNodeRuntime=false: in constrained mode Radar reads kubelet metrics and configuration itself, through nodes/metrics and nodes/configz, for people who may read them." $p) -}}
 {{- end -}}
 {{- if and .Values.rbac.create (eq (toString .Values.rbac.crdGroups.all) "true") -}}
 {{- fail (printf "%s cannot be used with rbac.crdGroups.all=true: get on every resource also opens pod terminals over WebSocket for Radar's ServiceAccount, outside the ceiling. Set rbac.crdGroups.all=false and turn on the groups Radar should read." $p) -}}
@@ -238,7 +246,7 @@ capability, and the bindings the grants ask for.
 {{- range .resources -}}
 {{- $r := toString . -}}
 {{- if and $coreOrAll (or (eq $r "*") (regexMatch "/(exec|attach|portforward|proxy)$" $r)) -}}
-{{- fail (printf "%s has a rule on %q: it gives Radar pod terminals, port-forward or proxy access outside the ceiling under %s. Grant shell, operate (which includes probes) or nodes (which includes node runtime data)." $source $r $p) -}}
+{{- fail (printf "%s has a rule on %q: it gives Radar pod terminals, port-forward or proxy access outside the ceiling under %s. Grant shell, or operate (which includes probes)." $source $r $p) -}}
 {{- end -}}
 {{- end -}}
 {{- $rbacWrite := and (or (has "rbac.authorization.k8s.io" $groups) (has "*" $groups)) (or (has "create" .verbs) (has "update" .verbs) (has "patch" .verbs) (has "bind" .verbs) (has "escalate" .verbs) (has "impersonate-on:user-info:create" .verbs) (has "impersonate-on:user-info:update" .verbs) (has "impersonate-on:user-info:patch" .verbs) (has "impersonate-on:user-info:bind" .verbs) (has "impersonate-on:user-info:escalate" .verbs)) -}}

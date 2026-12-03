@@ -84,3 +84,12 @@ tests:
             apiGroups: [""]
             resources: ["nodes/proxy"]
             verbs: ["get"]
+
+  - it: grants kubelet subresources only in constrained mode
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^nodes/(metrics|configz)$"

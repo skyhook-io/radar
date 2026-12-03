@@ -445,19 +445,21 @@ auth:
     # allows capabilities in namespaces; grants add up. Grant in the namespace
     # where the object you click lives (argocd for Argo CD Applications,
     # velero for Velero). Reading (logs, Helm lists, revisions, metrics,
-    # upgrade checks, Velero backup details) is always on.
+    # upgrade checks) is always on.
     #   operate  restart, scale, rollback, set image, pause, CronJob trigger,
     #            and Argo CD, Flux, Rollouts, Velero and CloudNativePG actions,
-    #            plus network-trace probes. Code runs in those namespaces as
-    #            any ServiceAccount there
+    #            plus network-trace probes, Velero backup details and Agent
+    #            Substrate's API. Code runs in those namespaces as any
+    #            ServiceAccount there
     #   edit     operate, plus YAML apply, edit and delete on built-in workload
     #            types and the CRD groups of the rbac.crdGroups collections on
     #   shell    pod terminals and debug containers
     #   secrets  Secret values: the Secret page and YAML, pod environment
     #            values, Helm values, status and history. Off unless granted.
     #            Helm actions need edit and secrets in the same namespace
-    #   nodes    cordon, drain, node debug pods (in default) and node runtime
-    #            data. Cluster-wide: list no namespaces
+    #   nodes    cordon, uncordon and drain. Cluster-wide: list no namespaces
+    #   node-debug  node debug pods (created in default), root on the node.
+    #            Cluster-wide: list no namespaces
     # Each namespace gets a RoleBinding to <release>-ceiling-<capability>, so
     # it must exist. Not Radar's own namespace, and inside rbac.namespaces when
     # set. Example:
