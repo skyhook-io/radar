@@ -103,7 +103,8 @@ type Input struct {
 	CustomResourceDefinitions   []*unstructured.Unstructured
 	APIServices                 []*unstructured.Unstructured
 	// NodeProxyForbidden records that authorization or an observed request
-	// denied access to kubelet metrics or effective configuration.
+	// denied access to kubelet metrics or effective configuration, or that
+	// NodeProxyRadarCeiling kept Radar from asking.
 	NodeProxyForbidden bool
 	// NodeProxyRadarCeiling records that the ceiling constrained
 	// impersonation puts on Radar kept kubelet evidence out: Radar doesn't
