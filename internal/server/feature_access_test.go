@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/skyhook-io/radar/internal/featureaccess"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/settings"
 )
 
 func TestDisabledFeaturesRESTRoutes(t *testing.T) {
@@ -219,4 +221,106 @@ func TestDisabledFeaturesAIResourceAuditOmitted(t *testing.T) {
 		t.Errorf("expected nil auditSummary and rows when checks disabled, got %+v, %d rows", sum, len(rows))
 	}
 	_ = sumEnabled
+}
+
+func TestDisabledFeaturesSettingsOmitsAudit(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	if err := settings.Save(settings.Settings{
+		Theme: "dark",
+		Audit: &settings.AuditConfig{
+			IgnoredNamespaces: []string{"kube-system"},
+			DisabledChecks:    []string{"run-as-root"},
+		},
+	}); err != nil {
+		t.Fatalf("seed settings: %v", err)
+	}
+
+	srv := New(Config{DevMode: true})
+
+	// GET without header includes audit.
+	reqGet := httptest.NewRequest(http.MethodGet, "/api/settings", nil)
+	recGet := httptest.NewRecorder()
+	srv.router.ServeHTTP(recGet, reqGet)
+	if recGet.Code != http.StatusOK {
+		t.Fatalf("GET /api/settings status = %d, body = %s", recGet.Code, recGet.Body.String())
+	}
+	var rawGet map[string]any
+	if err := json.Unmarshal(recGet.Body.Bytes(), &rawGet); err != nil {
+		t.Fatalf("decode GET settings: %v", err)
+	}
+	if _, hasAudit := rawGet["audit"]; !hasAudit {
+		t.Fatalf("expected GET /api/settings to include audit when header absent, got %v", rawGet)
+	}
+
+	// GET with checks disabled omits audit, keeps other fields.
+	reqGetDisabled := httptest.NewRequest(http.MethodGet, "/api/settings", nil)
+	reqGetDisabled.Header.Set(featureaccess.HeaderName, featureaccess.FeatureChecks)
+	recGetDisabled := httptest.NewRecorder()
+	srv.router.ServeHTTP(recGetDisabled, reqGetDisabled)
+	if recGetDisabled.Code != http.StatusOK {
+		t.Fatalf("GET /api/settings (checks disabled) status = %d, body = %s", recGetDisabled.Code, recGetDisabled.Body.String())
+	}
+	var rawGetDisabled map[string]any
+	if err := json.Unmarshal(recGetDisabled.Body.Bytes(), &rawGetDisabled); err != nil {
+		t.Fatalf("decode GET settings (checks disabled): %v", err)
+	}
+	if _, hasAudit := rawGetDisabled["audit"]; hasAudit {
+		t.Errorf("expected GET /api/settings to omit audit when checks disabled, got %v", rawGetDisabled["audit"])
+	}
+	if rawGetDisabled["theme"] != "dark" {
+		t.Errorf("expected theme preserved, got %v", rawGetDisabled["theme"])
+	}
+
+	// GET with only another feature disabled still includes audit.
+	reqGetCost := httptest.NewRequest(http.MethodGet, "/api/settings", nil)
+	reqGetCost.Header.Set(featureaccess.HeaderName, featureaccess.FeatureCost)
+	recGetCost := httptest.NewRecorder()
+	srv.router.ServeHTTP(recGetCost, reqGetCost)
+	if recGetCost.Code != http.StatusOK {
+		t.Fatalf("GET /api/settings (cost disabled) status = %d, body = %s", recGetCost.Code, recGetCost.Body.String())
+	}
+	var rawGetCost map[string]any
+	if err := json.Unmarshal(recGetCost.Body.Bytes(), &rawGetCost); err != nil {
+		t.Fatalf("decode GET settings (cost disabled): %v", err)
+	}
+	if _, hasAudit := rawGetCost["audit"]; !hasAudit {
+		t.Errorf("expected GET /api/settings to include audit when only cost disabled")
+	}
+
+	// PUT with checks disabled omits audit from response without erasing persisted audit.
+	reqPutDisabled := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"theme":"light"}`))
+	reqPutDisabled.Header.Set(featureaccess.HeaderName, featureaccess.FeatureChecks)
+	recPutDisabled := httptest.NewRecorder()
+	srv.router.ServeHTTP(recPutDisabled, reqPutDisabled)
+	if recPutDisabled.Code != http.StatusOK {
+		t.Fatalf("PUT /api/settings (checks disabled) status = %d, body = %s", recPutDisabled.Code, recPutDisabled.Body.String())
+	}
+	var rawPutDisabled map[string]any
+	if err := json.Unmarshal(recPutDisabled.Body.Bytes(), &rawPutDisabled); err != nil {
+		t.Fatalf("decode PUT settings (checks disabled): %v", err)
+	}
+	if _, hasAudit := rawPutDisabled["audit"]; hasAudit {
+		t.Errorf("expected PUT /api/settings to omit audit when checks disabled, got %v", rawPutDisabled["audit"])
+	}
+	if rawPutDisabled["theme"] != "light" {
+		t.Errorf("expected PUT response theme = light, got %v", rawPutDisabled["theme"])
+	}
+
+	// Persisted audit stays intact and is returned on PUT without header.
+	reqPutEnabled := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"theme":"dark"}`))
+	recPutEnabled := httptest.NewRecorder()
+	srv.router.ServeHTTP(recPutEnabled, reqPutEnabled)
+	if recPutEnabled.Code != http.StatusOK {
+		t.Fatalf("PUT /api/settings status = %d, body = %s", recPutEnabled.Code, recPutEnabled.Body.String())
+	}
+	var rawPutEnabled map[string]any
+	if err := json.Unmarshal(recPutEnabled.Body.Bytes(), &rawPutEnabled); err != nil {
+		t.Fatalf("decode PUT settings: %v", err)
+	}
+	if _, hasAudit := rawPutEnabled["audit"]; !hasAudit {
+		t.Errorf("expected PUT /api/settings to include preserved audit when header absent")
+	}
 }

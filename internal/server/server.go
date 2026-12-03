@@ -6011,6 +6011,9 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		loaded.Theme = ""
 		loaded.PinnedKinds = nil
 	}
+	if featureDisabled(r.Context(), featureaccess.FeatureChecks) {
+		loaded.Audit = nil
+	}
 	s.writeJSON(w, loaded)
 }
 
@@ -6050,6 +6053,9 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if cloudMode() {
 		result.Theme = ""
 		result.PinnedKinds = nil
+	}
+	if featureDisabled(r.Context(), featureaccess.FeatureChecks) {
+		result.Audit = nil
 	}
 	s.writeJSON(w, result)
 }
