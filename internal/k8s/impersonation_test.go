@@ -312,7 +312,9 @@ func TestServerSupportsConstrainedImpersonation(t *testing.T) {
 // Every impersonated client must come from UserRESTConfig, where constrained
 // mode refuses unsupported identities; a second builder would bypass it.
 func TestOnlyUserRESTConfigBuildsImpersonatedClients(t *testing.T) {
-	allowed := map[string]bool{"internal/k8s/user_config.go": true, "internal/k8s/impersonation.go": true}
+	// secret_access.go only reads the header, to let a person's request past
+	// the guard on Radar's own Secret reads; it builds no client.
+	allowed := map[string]bool{"internal/k8s/user_config.go": true, "internal/k8s/impersonation.go": true, "internal/k8s/secret_access.go": true}
 	root := filepath.Join("..", "..")
 	var offenders []string
 	for _, dir := range []string{"internal", "cmd"} {
