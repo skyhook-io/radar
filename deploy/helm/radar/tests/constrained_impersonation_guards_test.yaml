@@ -301,7 +301,7 @@ tests:
       auth.impersonation.grants.prod: {allow: [operate, admin], namespaces: [shop]}
     asserts:
       - failedTemplate:
-          errorPattern: "grants.prod allows unknown capability \"admin\". Use operate, edit, shell, secrets or nodes"
+          errorPattern: "grants.prod allows unknown capability \"admin\". Use operate, edit, shell, secrets, nodes or node-debug"
 
   - it: refuses read, which is always on
     set:
@@ -351,6 +351,19 @@ tests:
     asserts:
       - notFailedTemplate: {}
 
+  - it: refuses node-debug with namespaces
+    set:
+      auth.impersonation.grants.debug: {allow: [node-debug], namespaces: [shop]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "grants.debug allows node-debug with namespaces, but node-debug is cluster-wide.*Move node-debug to a grant of its own with no namespaces"
+
+  - it: accepts node-debug with no namespaces
+    set:
+      auth.impersonation.grants.debug: {allow: [node-debug]}
+    asserts:
+      - notFailedTemplate: {}
+
   - it: refuses Radar's own namespace in a grant
     release:
       namespace: radar
@@ -369,14 +382,22 @@ tests:
       - failedTemplate:
           errorPattern: "grants.readers must not include Radar's own namespace radar"
 
-  - it: refuses nodes when Radar runs in default, where node debug pods are created
+  - it: refuses node-debug when Radar runs in default, where node debug pods are created
+    release:
+      namespace: default
+    set:
+      auth.impersonation.grants.platform: {allow: [node-debug]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "grants.platform allows node-debug, which creates node debug pods in default, Radar's own namespace"
+
+  - it: accepts nodes when Radar runs in default, since nodes creates no pods
     release:
       namespace: default
     set:
       auth.impersonation.grants.platform: {allow: [nodes]}
     asserts:
-      - failedTemplate:
-          errorPattern: "grants.platform allows nodes, which creates node debug pods in default, Radar's own namespace"
+      - notFailedTemplate: {}
 
   - it: refuses a namespace outside rbac.namespaces
     set:

@@ -681,7 +681,8 @@ Grant in the namespace where the object you act on lives: `argocd` for Argo CD A
 | `edit` | `operate`, plus YAML apply, edit, delete and dry-run on the built-in catalogue (below) and on the CRD groups of the `rbac.crdGroups` collections that are on | Creating objects, including Pods with any ServiceAccount there |
 | `shell` | Pod terminals, the file browser, pod debug containers, CloudNativePG sessions | Code runs in any pod there |
 | `secrets` | Secret values: the Secret page and YAML, pod environment values from Secrets, Helm values, status and history, the Cluster API kubeconfig, CloudNativePG certificate expiry. Off unless granted | Reads every Secret the person can read there |
-| `nodes` | Cordon, uncordon, drain and node debug pods. Cluster-wide: list no namespaces | Can disrupt the cluster; node debug is root on the node |
+| `nodes` | Cordon, uncordon and drain. Cluster-wide: list no namespaces | Can disrupt the cluster |
+| `node-debug` | Node debug pods, which Radar creates in `default`. Cluster-wide: list no namespaces | Root on every node |
 
 Helm install, upgrade, rollback and uninstall need `edit` and `secrets` in the same namespace: Helm stores releases in Secrets, so the chart adds create, update and delete on Secrets (`<release>-ceiling-helm`) where both meet. Charts that create ServiceAccounts or RBAC are refused: neither is in the catalogue. Destroying a CloudNativePG instance deletes or detaches its PVCs, so it needs `edit`. Port-forward stays off in constrained mode.
 
@@ -698,7 +699,8 @@ The catalogue: `configmaps`, `endpoints`, `persistentvolumeclaims`, `pods`, `rep
 | Velero backup details (logs, resource list, volumes) | `operate` in Velero's namespace | Refused, naming `operate` and the namespace |
 | Agent Substrate actors, templates, worker status and actor logs (from Substrate's API) | `operate` in `ate-system` | Same. WorkerPools come from Kubernetes and need nothing |
 | Terminals, pod debug | `shell` | Same |
-| Cordon, drain, node debug | `nodes` | Same |
+| Cordon, drain | `nodes` | Same |
+| Node debug | `node-debug` | Same |
 | Secret detail page and YAML | `secrets` | Values hidden, with the reason |
 | Pod environment values from Secrets | `secrets` | Secret and key shown, not the value |
 | Helm values, status, history | `secrets` | The Helm list comes from object labels, as [without access to Secrets](../../../docs/helm.md#without-access-to-secrets) |
@@ -720,6 +722,7 @@ The catalogue: `configmaps`, `endpoints`, `persistentvolumeclaims`, `pods`, `rep
 | Trigger Velero backups and read their logs and resource lists | `backups: {allow: [operate], namespaces: [velero]}` |
 | Read Agent Substrate's actors and templates | `substrate: {allow: [operate], namespaces: [ate-system]}` |
 | Platform team drains and cordons nodes | `platform: {allow: [nodes]}` |
+| Platform team also debugs nodes as root | `platform: {allow: [nodes, node-debug]}` |
 | Radar Cloud: Hub users operate a customer cluster, and Hub can never go past what the customer allowed | The same grants, in the agent's values next to `cloud.enabled: true` |
 
 #### Namespaces that come and go
@@ -751,9 +754,10 @@ A Kyverno generate rule or your namespace provisioning can create it. `-edit` al
 - No plain `impersonate` grant anywhere: Kubernetes falls back to it when the ceiling refuses, which would bypass the ceiling. Upgrading from legacy rewrites the same ClusterRoles without it.
 - `<release>-ceiling-cluster` (ClusterRole and ClusterRoleBinding): who Radar may act as (`impersonate:user-info` on users and groups), discovery and API schema, the startup check (a SelfSubjectReview as `radar:impersonation-probe`), cluster-scoped reads, `/metrics`, `clusterScoped` and `extraRules`.
 - `<release>-ceiling-read`: namespaced reads, bound like Radar's own role (cluster-wide, or in `rbac.namespaces`). The rule data, with the code each entry comes from, is in [`files/impersonation-ceiling.yaml`](files/impersonation-ceiling.yaml).
-- One ClusterRole per capability: `-operate`, `-edit`, `-shell`, `-secrets`, `-helm`, `-nodes`, and `-node-debug` (the node debug pods `nodes` creates in `default`).
+- One ClusterRole per capability: `-operate`, `-edit`, `-shell`, `-secrets`, `-helm`, `-nodes` and `-node-debug`.
 - One RoleBinding per namespace and capability, however many grants list it. A namespace with `edit` gets no `-operate` binding; one with `edit` and `secrets` also gets `-helm`.
-- `nodes`: a ClusterRoleBinding to `-nodes`, and a RoleBinding to `-node-debug` in `default` (left out when `rbac.namespaces` is set without `default`, so node debug is then refused).
+- `nodes`: a ClusterRoleBinding to `-nodes`.
+- `node-debug`: a RoleBinding to `-node-debug` in `default`, where Radar creates node debug pods (left out when `rbac.namespaces` is set without `default`, so node debug is then refused).
 - Every write rule also allows `get` on the same types: Radar reads an object before it changes or deletes it.
 - The Radar container gets `RADAR_IMPERSONATION_MODE=constrained`. Legacy renders exactly as before.
 
@@ -761,8 +765,8 @@ A Kyverno generate rule or your namespace provisioning can create it. `-edit` al
 
 - `auth.kubernetesCredentials: user-token`, or no sign-in and no Radar Cloud.
 - A grant with an unknown capability, with `read` (always on), or with nothing in `allow`.
-- `nodes` with namespaces, or a namespaced capability (`operate`, `edit`, `shell`, `secrets`) with none.
-- A namespace that is Radar's own, or outside `rbac.namespaces` when that is set; `nodes` when Radar runs in `default`, where node debug pods are created.
+- `nodes` or `node-debug` with namespaces, or a namespaced capability (`operate`, `edit`, `shell`, `secrets`) with none.
+- A namespace that is Radar's own, or outside `rbac.namespaces` when that is set; `node-debug` when Radar runs in `default`, where node debug pods are created.
 - A rule with the verb `impersonate` or a wildcard verb in `rbac.additionalRules` or `extraRules`; any other `impersonate…` verb in `rbac.additionalRules`; an `extraRules` verb that isn't `impersonate-on:user-info:<verb>`.
 - An `rbac.additionalRules` rule in the core group or every group on an `exec`, `attach`, `portforward` or `proxy` subresource, or on every resource. Other `rbac.additionalRules` are Radar's own access and sit outside the ceiling.
 - A `clusterScoped` entry naming a built-in namespaced type or a subresource of one.

@@ -504,9 +504,21 @@ tests:
       auth.impersonation.grants.platform: {allow: [nodes]}
     asserts:
       - hasDocuments:
-          count: 13
+          count: 12
       - containsDocument: {kind: ClusterRoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-nodes, any: true}
       - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-node-debug, namespace: default, any: true}
+        not: true
+
+  - it: "use case: node debug pods, root on the node, granted on their own"
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.grants.debug: {allow: [node-debug]}
+    asserts:
+      - hasDocuments:
+          count: 12
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-node-debug, namespace: default, any: true}
+      - containsDocument: {kind: ClusterRoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-nodes, any: true}
+        not: true
 
   - it: "use case: Radar Cloud takes the same grants"
     template: templates/clusterrole-impersonation.yaml
@@ -576,7 +588,7 @@ tests:
     template: templates/clusterrole-impersonation.yaml
     set:
       rbac.namespaces: [shop]
-      auth.impersonation.grants.platform: {allow: [nodes]}
+      auth.impersonation.grants.platform: {allow: [nodes, node-debug]}
     asserts:
       - containsDocument: {kind: ClusterRoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-nodes, any: true}
       - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-node-debug, namespace: default, any: true}
@@ -586,7 +598,7 @@ tests:
     template: templates/clusterrole-impersonation.yaml
     set:
       rbac.namespaces: [shop, default]
-      auth.impersonation.grants.platform: {allow: [nodes]}
+      auth.impersonation.grants.platform: {allow: [node-debug]}
     asserts:
       - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-node-debug, namespace: default, any: true}
 
@@ -660,7 +672,7 @@ tests:
     template: templates/clusterrole-impersonation.yaml
     set:
       auth.impersonation.grants.all: {allow: [operate, edit, shell, secrets], namespaces: [shop]}
-      auth.impersonation.grants.platform: {allow: [nodes]}
+      auth.impersonation.grants.platform: {allow: [nodes, node-debug]}
     asserts:
       - notMatchRegex:
           path: rules[*].verbs[*]

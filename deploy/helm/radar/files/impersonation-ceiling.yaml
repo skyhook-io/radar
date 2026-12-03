@@ -417,7 +417,8 @@ capabilities:
     - groups: [""]
       resources: ["pods/eviction"]
       verbs: [create]
-  # Part of nodes, bound only in default, where Radar creates node debug pods:
+  # The node-debug capability, bound only in default, where Radar creates node
+  # debug pods. Root on any node, so granted apart from nodes:
   # the privileged pod and its terminal (pkg/k8score/node_debug.go:118,145,219,
   # pkg/k8score/exec.go:49).
   nodeDebug:

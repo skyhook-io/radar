@@ -337,7 +337,7 @@
             "mode": { "type": "string", "enum": ["legacy", "constrained"] },
             "grants": {
               "type": "object",
-              "description": "Named grants: each allows capabilities (operate, edit, shell, secrets, nodes) in namespaces.",
+              "description": "Named grants: each allows capabilities (operate, edit, shell, secrets, nodes, node-debug) in namespaces.",
               "additionalProperties": {
                 "type": "object",
                 "additionalProperties": false,
