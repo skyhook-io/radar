@@ -525,10 +525,10 @@ describe('object pages', () => {
         onOpen={open}
       />,
     )
-    expect(out.replace(/<[^>]+>/g, '')).toContain('Tools asked: missing-tool (missing)')
+    const doc = new DOMParser().parseFromString(out, 'text/html')
+    expect(doc.body.textContent).toContain('Tools asked: missing-tool (missing)')
     expect(out).toContain('Not offered: missing-tool')
     expect(out).toContain('Tools offered (2)')
-    const doc = new DOMParser().parseFromString(out, 'text/html')
     expect([...doc.querySelectorAll('li .truncate')].map((tool) => tool.textContent)).toEqual(['get-pods', 'get-events'])
     expect(out).not.toContain('Filter offered tools')
     expect(out).toContain('aria-expanded="false"')

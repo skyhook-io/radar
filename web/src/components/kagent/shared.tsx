@@ -258,23 +258,12 @@ export function useKagentRuntime(namespaces: string[], enabled = true) {
   const feature = useRadarFeature('kagentWorkspace')
   const status = useSubstrateStatus(enabled && feature.support === 'supported')
   const summary = useKagentSessionSummary(namespaces, enabled && status.data?.apiTier.state === 'connected')
+  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = summary
+  const pageCount = summary.data?.pages.length
   useEffect(() => {
-    if (
-      enabled &&
-      status.data?.apiTier.state === 'connected' &&
-      summary.hasNextPage &&
-      !summary.isFetchingNextPage &&
-      !summary.isFetchNextPageError
-    )
-      void summary.fetchNextPage()
-  }, [
-    enabled,
-    status.data?.apiTier.state,
-    summary.hasNextPage,
-    summary.isFetchingNextPage,
-    summary.isFetchNextPageError,
-    summary.data?.pages.length,
-  ])
+    if (enabled && status.data?.apiTier.state === 'connected' && hasNextPage && !isFetchingNextPage && !isFetchNextPageError)
+      void fetchNextPage()
+  }, [enabled, status.data?.apiTier.state, hasNextPage, isFetchingNextPage, isFetchNextPageError, pageCount, fetchNextPage])
   const currentTier = status.data?.apiTier
   const pages = currentTier && currentTier.state !== 'connected' ? undefined : summary.data?.pages
   const rows = [...new Map((pages?.flatMap((p) => p.rows) ?? []).map((row) => [`${row.agent.namespace}/${row.agent.name}`, row])).values()]
