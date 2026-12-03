@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -47,7 +48,7 @@ type kagentWorkspaceResponse struct {
 // full list access within the process namespace pin. A switch invalidates the
 // entire answer rather than joining objects from different connections.
 func (s *Server) handleKagentWorkspace(w http.ResponseWriter, r *http.Request) {
-	if !s.requireConnected(w) {
+	if !s.requireConnected(w) || s.writeIfDiscoveryPending(w, r) {
 		return
 	}
 	conn := k8s.BoundOrCurrent(r.Context())
@@ -152,6 +153,23 @@ func (s *Server) handleKagentWorkspace(w http.ResponseWriter, r *http.Request) {
 		resp.ReferenceCoverage[kind.Key] = access.Coverage()
 		resp.Coverage[kind.Key] = selected.Coverage()
 		complete[kind.Kind] = absentKind || selected.State == integration.KindCoverageFull
+	}
+
+	if discovery != nil {
+		if _, served := discovery.GetGVRWithGroup(workerPoolKind.Kind, workerPoolKind.Group); served {
+			poolNamespaces := map[string]bool{}
+			for _, harness := range inv.Kinds[kagent.KindHarness].Items {
+				poolNamespaces[harness.GetNamespace()] = true
+			}
+			if len(poolNamespaces) > 0 {
+				access, pools := s.readWorkspaceKind(r, cache, workerPoolKind, slices.Sorted(maps.Keys(poolNamespaces)), []string{workerPoolKind.Group}, budget)
+				if objectCount+len(pools) > kagentWorkspaceObjectLimit {
+					s.writeError(w, http.StatusServiceUnavailable, "kagent workspace exceeds the 10000-object composition limit")
+					return
+				}
+				inv.Kinds[kagent.KindWorkerPool] = kagent.Objects{Items: pools, Read: access.Covers, State: access.State}
+			}
+		}
 	}
 
 	inv.NamespaceLabels = func(ns string) (map[string]string, bool) {

@@ -4,8 +4,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
 import type { KagentWorkspace } from '../../api/kagent'
 import { ApiError } from '../../api/client'
+import type { SubstrateAPITier, SubstratePoolRow } from '../../api/substrateWorkspace'
+import { toneFillClass } from '@skyhook-io/k8s-ui'
 import { KagentGate, CoverageNotice, SessionValue, type KagentRuntime } from './shared'
-import { KagentOverview } from './KagentOverview'
+import { KagentAttention, KagentOverview } from './KagentOverview'
 import { KagentAgentsTable, KagentMCPServers, KagentModels } from './KagentLists'
 import { KagentAgentOverview, KagentDependencyOverview } from './KagentPages'
 import { agent, blockedWorkspace, ref, workspace } from './workspace.fixtures'
@@ -19,6 +21,10 @@ const state = vi.hoisted(() => ({
   wide: true,
   sessionSupport: 'supported',
   substrateSupport: 'supported',
+  substrateTier: undefined as SubstrateAPITier | undefined,
+  pools: [] as SubstratePoolRow[],
+  poolError: null as unknown,
+  poolRequests: [] as unknown[],
 }))
 vi.mock('../../api/kagent', async (original) => ({
   ...(await original<typeof import('../../api/kagent')>()),
@@ -31,7 +37,11 @@ vi.mock('../../api/kagent', async (original) => ({
 }))
 vi.mock('../../api/substrateWorkspace', async (original) => ({
   ...(await original<typeof import('../../api/substrateWorkspace')>()),
-  useSubstratePool: () => ({ isLoading: false }),
+  useSubstrateWorkspace: () => ({ data: state.substrateTier && { apiTier: state.substrateTier, pools: state.pools } }),
+  useSubstratePool: (pool: unknown) => {
+    if (pool) state.poolRequests.push(pool)
+    return { isLoading: false, error: pool ? state.poolError : null }
+  },
 }))
 vi.mock('../../api/client', async (original) => ({
   ...(await original<typeof import('../../api/client')>()),
@@ -39,7 +49,7 @@ vi.mock('../../api/client', async (original) => ({
     state.resourceEnabled.push(options.enabled)
     return { data: state.resourceData, error: state.resourceError, isLoading: false }
   },
-  useRadarFeature: (feature: string) => ({ support: feature === 'kagentSessionSummary' ? state.sessionSupport : feature === 'substrateWorkspace' ? state.substrateSupport : 'supported' }),
+  useRadarFeature: (feature: string) => ({ support: feature === 'kagentWorkspace' ? state.sessionSupport : feature === 'substrateWorkspace' ? state.substrateSupport : 'supported' }),
 }))
 vi.mock('../../context/ConnectionContext', () => ({
   useConnection: () => ({ connection: { context: 'test' } }),
@@ -75,6 +85,10 @@ beforeEach(() => {
   state.wide = true
   state.sessionSupport = 'supported'
   state.substrateSupport = 'supported'
+  state.substrateTier = undefined
+  state.pools = []
+  state.poolError = null
+  state.poolRequests = []
 })
 
 describe('workspace loading, empty and version states', () => {
@@ -171,6 +185,39 @@ describe('Overview evidence and folding', () => {
     expect(out.indexOf('Affects ')).toBeLessThan(out.indexOf('Next step:'))
     expect(out.indexOf('Next step:')).toBeLessThan(out.indexOf('kagent&#x27;s message'))
     expect(out).not.toContain('healthy conversations')
+  })
+  it('shows the sharing finding only on Agents with a refused reference', () => {
+    const w = blockedWorkspace()
+    const refused = w.agents[0]
+    const permitted = agent('permitted')
+    const model = w.models[0].ref
+    const r = refused.references[0]
+    r.state = 'notPermitted'
+    permitted.references = [{ ...r, from: permitted.ref, state: 'present' }]
+    w.agents.push(permitted)
+    w.findings = [{
+      id: 'sharing', subject: model, reason: 'KagentDependencyNotPermitted', severity: 'warning',
+      message: 'Sharing policy refuses the reference', action: 'Allow the namespace.',
+    }]
+    w.groups = [{ id: 'sharing', findings: ['sharing'], severity: 'warning' }]
+    expect(html(<KagentAttention data={w} agent={refused.ref} onOpen={open} />)).toContain('Sharing policy refuses the reference')
+    expect(html(<KagentAttention data={w} agent={permitted.ref} onOpen={open} />)).toBe('')
+  })
+  it("shows unique kagent messages on separate lines", () => {
+    const w = blockedWorkspace()
+    const other = agent('other')
+    const third = agent('third')
+    w.agents[0].reading.message = 'Repeated compiler detail'
+    w.models[0].reading.message = 'Repeated compiler detail'
+    other.reading.message = 'Distinct compiler detail'
+    third.reading.message = 'Distinct compiler detail'
+    w.agents.push(other, third)
+    for (const a of [other, third]) {
+      w.findings.push({ ...w.findings[0], id: a.ref.name, subject: a.ref })
+      w.groups[0].folded!.push({ finding: a.ref.name, under: 'model' })
+    }
+    const out = html(<KagentAttention data={w} onOpen={open} />)
+    expect(out).toMatch(/whitespace-pre-line[^>]*>Repeated compiler detail\nDistinct compiler detail<\/div>/)
   })
   it('qualifies an empty partial answer and names missing list permission', () => {
     const w = workspace()
@@ -647,4 +694,33 @@ it('does not repeat an unused dependency in a separate Used by table', () => {
   expect(out).not.toContain('Used by →')
   expect(out).not.toContain('kagent-used-by"><section')
   expect(out).toContain('No Agent uses')
+})
+
+describe('WorkerPool references on the Agent page', () => {
+  function renderPool() {
+    const a = agent()
+    const pool = { ...ref('WorkerPool', 'worker-pool'), group: 'ate.dev' }
+    a.references = [{ from: ref('Harness', 'harness'), target: pool, role: 'workerPool', field: 'spec.substrate.workerPoolRef', state: 'declared' }]
+    state.data = workspace()
+    state.data.agents = [a]
+    return html(<KagentAgentOverview resource={{ metadata: a.ref }} onOpen={open} />)
+  }
+
+  it('reads Kubernetes readiness without requesting the API-tier point read while disconnected', () => {
+    state.substrateTier = { state: 'notConfigured', code: 'notConfigured' }
+    state.pools = [{ namespace: 'agents', name: 'worker-pool', kubernetes: {
+      namespace: 'agents', name: 'worker-pool', desired: 1, reportedReady: 1, health: 'healthy', healthReason: 'Ready',
+    } }]
+    const out = renderPool()
+    expect(out).toContain('1 ready of 1 · from Kubernetes')
+    expect(state.poolRequests).toEqual([])
+  })
+
+  it('shows a point-read 404 as an unhealthy missing WorkerPool', () => {
+    state.substrateTier = { state: 'connected' }
+    state.poolError = new ApiError('no WorkerPool in Kubernetes or Substrate', 404, { error_code: 'notFound' })
+    const out = renderPool()
+    expect(out).toContain('WorkerPool missing')
+    expect(out).toContain(toneFillClass('unhealthy'))
+  })
 })

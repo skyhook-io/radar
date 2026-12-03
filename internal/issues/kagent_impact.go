@@ -3,6 +3,7 @@ package issues
 import (
 	"cmp"
 	"slices"
+	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -51,10 +52,7 @@ func enrichKagentImpact(in []Issue, p Provider, f Filters) []Issue {
 		return in
 	}
 	canRead := func(read EvidenceRead) bool {
-		if f.CanReadEvidence == nil {
-			return f.AllowUnfilteredEvidence
-		}
-		return f.CanReadEvidence(read)
+		return f.CanReadEvidence == nil || f.CanReadEvidence(read)
 	}
 	inv, ok := kagentImpactInventory(p, f.Namespaces, canRead)
 	if !ok {
@@ -62,30 +60,88 @@ func enrichKagentImpact(in []Issue, p Provider, f Filters) []Issue {
 	}
 	ws := kagent.Compose(inv)
 	for _, i := range deps {
-		iss := in[i]
-		target := kagent.ObjectRef{Group: kagent.Group, Kind: iss.Kind, Namespace: iss.Namespace, Name: iss.Name}
-		var refs []Ref
-		reads := map[EvidenceRead]bool{}
-		for _, a := range ws.AffectedAgents(target, iss.Reason) {
-			if required, ok := kagentUseReads(a, canRead); ok {
-				for _, read := range required {
-					reads[read] = true
-				}
-				refs = append(refs, Ref{Group: kagent.Group, Kind: kagent.KindAgent, Namespace: a.Agent.Namespace, Name: a.Agent.Name})
-			}
-		}
-		if len(refs) == 0 {
-			continue
-		}
-		slices.SortFunc(refs, func(a, b Ref) int { return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name)) })
-		in[i].Degraded = &DegradedFinding{Message: iss.Message, Cause: iss.Cause, Action: iss.Action, KeepSubjectOnset: true}
-		for read := range reads {
-			in[i].RequiredReads = append(in[i].RequiredReads, read)
-		}
-		in[i].AffectedRefs = append(slices.Clone(iss.AffectedRefs), refs...)
-		in[i].DiagnosticContext = withFact(iss.DiagnosticContext, affectedRefsFact(factKagentAffectedAgents, kagentAffectedAgentsMessage[iss.Kind], refs))
+		in[i] = withKagentImpact(in[i], ws, canRead)
 	}
 	return in
+}
+
+func withKagentImpact(iss Issue, ws *kagent.Workspace, canRead func(EvidenceRead) bool) Issue {
+	target := kagent.ObjectRef{Group: kagent.Group, Kind: iss.Kind, Namespace: iss.Namespace, Name: iss.Name}
+	var refs []Ref
+	reads := map[EvidenceRead]bool{}
+	for _, a := range ws.AffectedAgents(target, iss.Reason) {
+		if required, ok := kagentUseReads(a, canRead); ok {
+			for _, read := range required {
+				reads[read] = true
+			}
+			refs = append(refs, Ref{Group: kagent.Group, Kind: kagent.KindAgent, Namespace: a.Agent.Namespace, Name: a.Agent.Name})
+		}
+	}
+	if len(refs) == 0 {
+		return iss
+	}
+	slices.SortFunc(refs, func(a, b Ref) int { return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name)) })
+	iss.Degraded = &DegradedFinding{Message: iss.Message, Cause: iss.Cause, Action: iss.Action, KeepSubjectOnset: true}
+	for read := range reads {
+		iss.RequiredReads = append(iss.RequiredReads, read)
+	}
+	iss.AffectedRefs = append(slices.Clone(iss.AffectedRefs), refs...)
+	iss.DiagnosticContext = withFact(iss.DiagnosticContext, affectedRefsFact(factKagentAffectedAgents, kagentAffectedAgentsMessage[iss.Kind], refs))
+	return iss
+}
+
+type watchedResourceReader interface {
+	getWatchedResource(gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, error)
+}
+
+func relatedKagentDependencyIssues(p Provider, opts RelatedIssueOptions, group, kind, namespace, name string) []Issue {
+	reader, ok := p.(watchedResourceReader)
+	if !ok || group != kagent.Group || !strings.EqualFold(kind, kagent.KindAgent) || namespace == "" ||
+		opts.CanReadSubject == nil || opts.CanReadEvidence == nil {
+		return nil
+	}
+	inv, ok := kagentImpactInventory(p, []string{namespace}, opts.CanReadEvidence)
+	if !ok {
+		return nil
+	}
+	agents := inv.Kinds[kagent.KindAgent]
+	agents.Items = slices.DeleteFunc(agents.Items, func(u *unstructured.Unstructured) bool { return u.GetName() != name })
+	if len(agents.Items) == 0 {
+		return nil
+	}
+	inv.Kinds[kagent.KindAgent] = agents
+	ws := kagent.Compose(inv)
+	if len(ws.Agents) == 0 {
+		return nil
+	}
+	gvrs := map[string]schema.GroupVersionResource{}
+	for _, gvr := range p.WatchedDynamic() {
+		if gvr.Group != kagent.Group {
+			continue
+		}
+		if kind := p.KindForGVR(gvr); kagentAffectedAgentsMessage[kind] != "" {
+			gvrs[kind] = gvr
+		}
+	}
+	var out []Issue
+	seen := map[kagent.ObjectRef]bool{}
+	for _, ref := range ws.Agents[0].References {
+		t := ref.Target
+		gvr, watched := gvrs[t.Kind]
+		if !watched || t.Group != kagent.Group || t.Namespace == namespace || seen[t] ||
+			!opts.CanReadSubject(Ref{Group: t.Group, Kind: t.Kind, Namespace: t.Namespace, Name: t.Name}) {
+			continue
+		}
+		seen[t] = true
+		u, err := reader.getWatchedResource(gvr, t.Namespace, t.Name)
+		if err != nil || u == nil {
+			continue
+		}
+		for _, iss := range detectKagentIssues(gvr, t.Kind, u, inv.Now) {
+			out = append(out, withKagentImpact(iss, ws, opts.CanReadEvidence))
+		}
+	}
+	return out
 }
 
 func kagentUseReads(a kagent.AffectedAgent, canRead func(EvidenceRead) bool) ([]EvidenceRead, bool) {

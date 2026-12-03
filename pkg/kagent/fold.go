@@ -160,7 +160,9 @@ func CountsOf(w *Workspace, groups []AttentionGroup, complete func(kind string) 
 		findingsComplete = findingsComplete && w.consumersComplete(KindModelConfig)
 	}
 	for _, a := range w.Agents {
-		if a.Incomplete {
+		if a.Incomplete || slices.ContainsFunc(a.References, func(r Reference) bool {
+			return r.Role == RoleWorkerPool && r.State == RefUnread
+		}) {
 			findingsComplete = false
 		}
 	}

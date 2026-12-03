@@ -15,7 +15,7 @@ import (
 // coordinate has its own Issue.
 const (
 	// ReasonDependencyMissing: Agents name an AgentTemplate, Harness,
-	// ModelConfig or RemoteMCPServer that the caller's read proves absent.
+	// ModelConfig, RemoteMCPServer or WorkerPool that the caller's read proves absent.
 	ReasonDependencyMissing = "KagentDependencyMissing"
 	// ReasonDependencyNotPermitted: the target's allowedNamespaces refuses
 	// the namespace of Agents that name it.
@@ -306,6 +306,7 @@ type Workspace struct {
 
 type use struct {
 	agent   ObjectRef
+	state   string
 	role    string
 	through []string
 }
@@ -360,7 +361,7 @@ func Compose(inv Inventory) *Workspace {
 		}
 		w.agents[ref.Key()] = state
 		for _, r := range walk.refs {
-			w.uses[r.Target.Key()] = append(w.uses[r.Target.Key()], use{agent: ref, role: r.Role, through: through(r)})
+			w.uses[r.Target.Key()] = append(w.uses[r.Target.Key()], use{agent: ref, state: r.State, role: r.Role, through: through(r)})
 		}
 	}
 
@@ -517,6 +518,9 @@ func (w *Workspace) impact(target ObjectRef, reason string, limit int) Impact {
 	first := map[string]bool{}
 	var order []string
 	for _, u := range w.uses[target.Key()] {
+		if reason == ReasonDependencyNotPermitted && u.state != RefNotPermitted {
+			continue
+		}
 		key := u.agent.Key()
 		a := byAgent[key]
 		if a == nil {
@@ -552,7 +556,7 @@ func (w *Workspace) impact(target ObjectRef, reason string, limit int) Impact {
 		switch {
 		case state != nil && state.cause != nil && state.cause.Target == target && state.cause.Form == formFor(reason):
 			a.Effect = EffectBlocked
-		case server && serverFailing && state != nil && state.prepared:
+		case reason != ReasonDependencyNotPermitted && server && serverFailing && state != nil && state.prepared:
 			a.Effect = EffectMayRunWithoutTools
 		default:
 			a.Effect = EffectUsesIt
@@ -596,7 +600,7 @@ func (w *Workspace) consumersComplete(kind string) bool {
 	if !w.ix.complete(KindAgent) || !w.ix.complete(KindAgentTemplate) {
 		return false
 	}
-	if kind == KindModelConfig && !w.ix.complete(KindHarness) {
+	if (kind == KindModelConfig || kind == KindWorkerPool) && !w.ix.complete(KindHarness) {
 		return false
 	}
 	for _, walk := range w.walks {
@@ -619,7 +623,7 @@ func (w *Workspace) coordinateFindings() []ObjectFinding {
 	for _, walk := range w.walks {
 		for _, r := range walk.refs {
 			switch {
-			case r.State == RefAbsent && r.Target.Group == Group && r.Target.Kind != KindEgressPolicy:
+			case r.State == RefAbsent && (r.Target.Group == Group && r.Target.Kind != KindEgressPolicy || r.Role == RoleWorkerPool):
 				missing[r.Target.Key()] = r.Target
 			case r.State == RefNotPermitted:
 				n := notPermitted[r.Target.Key()]

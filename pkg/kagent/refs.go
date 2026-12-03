@@ -12,10 +12,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// The kinds an Agent's references name besides kagent's own. Radar reads none
-// of them for the workspace: kagent's ModelConfig and RemoteMCPServer
-// conditions report a missing Secret or ConfigMap, and the WorkerPool is
-// Substrate's.
+// kagent can refer to Secrets, ConfigMaps and Substrate WorkerPools. Only
+// WorkerPools can be read for configuration findings. Credential and prompt
+// references are coordinates, with failures reported by kagent's conditions.
 const (
 	KindSecret     = "Secret"
 	KindConfigMap  = "ConfigMap"
@@ -58,7 +57,7 @@ const (
 	// RefNotPermitted: the target exists, and its allowedNamespaces refuses
 	// references from the declaring object's namespace.
 	RefNotPermitted = "notPermitted"
-	// RefDeclared: a Secret, ConfigMap or WorkerPool, which Radar does not
+	// RefDeclared: a Secret, ConfigMap or WorkerPool that this inventory does not
 	// read here.
 	RefDeclared = "declared"
 )
@@ -152,9 +151,13 @@ type index struct {
 func newIndex(inv Inventory) *index {
 	ix := &index{inv: inv, objects: map[string]map[string]*unstructured.Unstructured{}}
 	for kind, objs := range inv.Kinds {
+		group := Group
+		if kind == KindWorkerPool {
+			group = WorkerPoolGroup
+		}
 		byName := map[string]*unstructured.Unstructured{}
 		for _, u := range objs.Items {
-			if u == nil || groupOf(u.GetAPIVersion()) != Group || u.GetKind() != kind {
+			if u == nil || groupOf(u.GetAPIVersion()) != group || u.GetKind() != kind {
 				continue
 			}
 			byName[u.GetNamespace()+"/"+u.GetName()] = u
@@ -474,7 +477,12 @@ func (ix *index) walkHarness(w *agentWalk, h *unstructured.Unstructured) {
 		}
 	}
 	if pool, _, _ := unstructured.NestedString(spec, "substrate", "workerPoolRef", "name"); pool != "" {
-		w.add(Reference{Role: RoleWorkerPool, Target: ObjectRef{Group: WorkerPoolGroup, Kind: KindWorkerPool, Namespace: ns, Name: pool}, From: from, Field: "spec.substrate.workerPoolRef", State: RefDeclared})
+		target := ObjectRef{Group: WorkerPoolGroup, Kind: KindWorkerPool, Namespace: ns, Name: pool}
+		state, unread := RefDeclared, ""
+		if _, read := ix.inv.Kinds[KindWorkerPool]; read {
+			_, state, unread = ix.resolve(target)
+		}
+		w.add(Reference{Role: RoleWorkerPool, Target: target, From: from, Field: "spec.substrate.workerPoolRef", State: state, Unread: unread})
 	}
 	if w.harnessType != "kagent" {
 		return

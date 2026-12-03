@@ -1,8 +1,8 @@
 import { Link, useSearchParams } from 'react-router-dom'
-import { useSubstratePool, substrateErrorCode } from '../../api/substrateWorkspace'
+import { useSubstratePool, useSubstrateWorkspace, substrateErrorCode } from '../../api/substrateWorkspace'
 import { useConnection } from '../../context/ConnectionContext'
 import { substratePoolPath } from '../substrate/routes'
-import { definitiveFailure, poolReadFailure, poolReading, tierReading } from '../substrate/readings'
+import { definitiveFailure, poolReadFailure, poolReading, poolReadyPods, tierReading } from '../substrate/readings'
 import {
   FactGrid,
   FactRow,
@@ -139,9 +139,26 @@ function ReferenceLine({
   })
   const { connection } = useConnection()
   const substrateFeature = useRadarFeature('substrateWorkspace')
-  const poolQuery = useSubstratePool(ref.kind === 'WorkerPool' && substrateFeature.support === 'supported' ? ref : null)
+  const readPool = ref.kind === 'WorkerPool' && substrateFeature.support === 'supported'
+  const substrate = useSubstrateWorkspace(readPool)
+  const tier = substrate.data?.apiTier
+  const poolQuery = useSubstratePool(readPool && tier?.state === 'connected' ? ref : null)
   const poolCode = substrateErrorCode(poolQuery.error)
-  const pool = definitiveFailure(poolCode) || poolCode === 'incomplete' ? undefined : poolQuery.data
+  const missingPool = poolCode === 'notFound' || reference.state === 'absent' && ref.kind === 'WorkerPool'
+  const pool = tier?.state !== 'connected' || definitiveFailure(poolCode) || poolCode === 'incomplete' ? undefined : poolQuery.data
+  const kubePool = !missingPool && !substrate.error
+    ? (pool?.pool.kubernetes ?? substrate.data?.pools.find((p) => p.namespace === ref.namespace && p.name === ref.name)?.kubernetes)
+    : undefined
+  const ready = kubePool && poolReadyPods(kubePool)
+  const poolLoading = readPool && (substrate.isLoading || poolQuery.isLoading)
+  const poolTone = missingPool ? 'unhealthy' : pool?.pool.capacity
+    ? mapHealthToTone(poolReading(pool.pool).severity)
+    : mapHealthToTone(kubePool?.health ?? 'unknown')
+  const poolLabel = missingPool ? 'WorkerPool missing' : pool?.pool.capacity
+    ? (pool.pool.capacity === 'free' ? 'Active workers available' : poolReading(pool.pool).label)
+    : kubePool
+      ? `${ready === undefined ? (kubePool.healthReason || 'Readiness unreported') : `${ready} ready${kubePool.desired === undefined ? '' : ` of ${kubePool.desired}`}`} · from Kubernetes`
+      : poolLoading ? 'Reading worker pool…' : "Substrate's pools aren't readable with this connection."
   const direct =
     reference.unread !== 'outside_namespace_pin' && !isForbiddenError(query.error) && !isNotFoundError(query.error) && query.data
       ? redactKagentLiterals(query.data)
@@ -179,9 +196,7 @@ function ReferenceLine({
               <StatusDot
                 tone={
                   ref.kind === 'WorkerPool'
-                    ? pool?.pool.capacity
-                      ? mapHealthToTone(poolReading(pool.pool).severity)
-                      : 'unknown'
+                    ? poolTone
                     : state === 'present'
                       ? 'neutral'
                       : 'unknown'
@@ -189,13 +204,7 @@ function ReferenceLine({
               />
             )}
             {ref.kind === 'WorkerPool' ? (
-              pool ? (
-                pool.pool.capacity === 'free' ? 'Active workers available' : poolReading(pool.pool).label
-              ) : poolQuery.isLoading ? (
-                'Reading worker pool…'
-              ) : (
-                "Substrate's pools aren't readable with this connection."
-              )
+              poolLabel
             ) : ref.kind === 'Harness' && state === 'present' ? (
               harness?.type ? (
                 `${harness.type} runtime`
@@ -245,7 +254,7 @@ function ReferenceLine({
             via {reference.from.kind === 'AgentTemplate' ? 'template' : reference.from.kind} {reference.from.name} · {reference.from.namespace}
           </Sub>
         )}
-        {state === 'unread' && (
+        {state === 'unread' && ref.kind !== 'WorkerPool' && (
           <p className="text-xs text-theme-text-secondary">
             {query.isLoading ? (
               'Reading this object directly…'
@@ -269,13 +278,11 @@ function ReferenceLine({
         )}
         {ref.kind === 'WorkerPool' && (
           <Sub>
-            {pool
-              ? pool.apiTier.state !== 'connected'
-                ? tierReading(pool.apiTier).detail
-                : undefined
-              : poolQuery.isLoading
-                ? undefined
-                : poolReadFailure(poolQuery.error, ref.namespace)}
+            {poolQuery.error
+              ? poolReadFailure(poolQuery.error, ref.namespace)
+              : tier && tier.state !== 'connected'
+                ? tierReading(tier).detail
+                : undefined}
           </Sub>
         )}
         {reference.policyUnknown && (

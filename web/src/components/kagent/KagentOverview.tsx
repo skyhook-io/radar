@@ -31,7 +31,7 @@ export function KagentAttention({ data, onOpen, agent }: { data: KagentWorkspace
       rows.push(finding)
       foldedByLead.set(folded.under, rows)
     }
-  const references = new Set(data.agents.find((a) => agent && refKey(a.ref) === refKey(agent))?.references.map((r) => refKey(r.target)))
+  const references = data.agents.find((a) => agent && refKey(a.ref) === refKey(agent))?.references
   const groups = data.groups.filter(
     (g) =>
       !agent ||
@@ -40,7 +40,7 @@ export function KagentAttention({ data, onOpen, agent }: { data: KagentWorkspace
         return (
           f &&
           (refKey(f.subject) === refKey(agent) ||
-            references.has(refKey(f.subject)) ||
+            references?.some((r) => refKey(r.target) === refKey(f.subject) && (f.reason !== 'KagentDependencyNotPermitted' || r.state === 'notPermitted')) ||
             f.affects?.agents.some((a) => refKey(a.agent) === refKey(agent)))
         )
       }),
@@ -66,12 +66,13 @@ export function KagentAttention({ data, onOpen, agent }: { data: KagentWorkspace
           ...(g.severity === 'critical' ? { tone: 'unhealthy' as const } : {}),
         }
         const folded = foldedByLead.get(id) ?? []
-        const messages = [problem.rawDetail, ...folded.map((f) => readings.get(refKey(f.subject))?.message)].filter(Boolean)
+        const messages = [...new Set([problem.rawDetail, ...folded.map((f) => readings.get(refKey(f.subject))?.message)].map((message) => message?.trim()).filter(Boolean))]
         const impact = finding.affects
         return <WorkspaceProblemCallout
           key={id}
           rootKind="kagent"
           subjectFirst
+          preserveRawDetailLineBreaks
           hideOrigin
           subjectIsSelf={!!agent && refKey(agent) === refKey(finding.subject)}
           onNavigate={r => onOpen({ ...r, group: r.group ?? '' })}
@@ -135,7 +136,7 @@ export function KagentOverview({
   onOpen: (ref: KagentRef) => void
 }) {
   const { search } = useLocation()
-  const sessionFeature = useRadarFeature('kagentSessionSummary')
+  const sessionFeature = useRadarFeature('kagentWorkspace')
   const states = data.counts.agentsByLatestChange
   const bound = data.counts.agents.lowerBound
   const unread = (key: 'agents' | 'models' | 'mcpServers') => ['denied', 'uncached', 'syncing', 'error'].includes(data.coverage[key].state)

@@ -160,6 +160,7 @@ export function WorkspaceProblemCallout({
   action,
   subjectIsSelf,
   subjectFirst = false,
+  preserveRawDetailLineBreaks = false,
   hideOrigin,
 }: {
   problem: WorkspaceProblem
@@ -170,6 +171,7 @@ export function WorkspaceProblemCallout({
   /** The callout sits on the subject's own page, so linking to it would loop. */
   subjectIsSelf?: boolean
   subjectFirst?: boolean
+  preserveRawDetailLineBreaks?: boolean
   hideOrigin?: boolean
 }) {
   const severity = healthToSeverity(problem.tone)
@@ -189,7 +191,7 @@ export function WorkspaceProblemCallout({
           {problem.nextStep}
         </div>
       )}
-      {problem.rawDetail && <FoldSection title={problem.rawDetailLabel ?? "Original evidence"} summary="" attention={false}><div className="break-words text-xs text-theme-text-secondary">{problem.rawDetail}</div></FoldSection>}
+      {problem.rawDetail && <FoldSection title={problem.rawDetailLabel ?? "Original evidence"} summary="" attention={false}><div className={clsx("break-words text-xs text-theme-text-secondary", preserveRawDetailLineBreaks && "whitespace-pre-line")}>{problem.rawDetail}</div></FoldSection>}
       {!subjectFirst && <ProblemMeta problem={problem} rootKind={rootKind} onNavigate={onNavigate} subjectIsSelf={subjectIsSelf} hideOrigin={hideOrigin}>
         {action || more ? <>{action}{more}</> : undefined}
       </ProblemMeta>}

@@ -667,3 +667,33 @@ func TestAgentDescriptionComesFromReadableRootTemplate(t *testing.T) {
 		t.Fatalf("unread template supplied a description: %+v", got)
 	}
 }
+
+func TestSharingFindingOnlyAffectsRefusedConsumers(t *testing.T) {
+	agent := func(ns string) unstructured.Unstructured {
+		return unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": Group + "/v1alpha3", "kind": KindAgent,
+			"metadata": map[string]any{"namespace": ns, "name": "helper"},
+			"spec": map[string]any{"template": map[string]any{"inline": map[string]any{
+				"modelConfig": map[string]any{"namespace": "permitted", "name": "shared"},
+			}}},
+		}}
+	}
+	model := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": Group + "/v1alpha3", "kind": KindModelConfig,
+		"metadata": map[string]any{"namespace": "permitted", "name": "shared"},
+	}}
+	w := Compose(inventoryOf(impactVector{Now: time.Now(), Objects: []unstructured.Unstructured{agent("permitted"), agent("refused"), model}}))
+	if used := w.Models[0].UsedBy; used.Count != 2 {
+		t.Fatalf("Used by must keep both declared consumers: %+v", used)
+	}
+	for _, finding := range w.Findings {
+		if finding.Reason == ReasonDependencyNotPermitted {
+			a := finding.Affects
+			if a == nil || a.Count != 1 || len(a.Agents) != 1 || a.Agents[0].Agent.Namespace != "refused" {
+				t.Fatalf("sharing impact = %+v", a)
+			}
+			return
+		}
+	}
+	t.Fatal("missing sharing refusal finding")
+}

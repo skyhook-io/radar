@@ -36,7 +36,7 @@ func seedKagentWorkspace(t *testing.T) {
 		map[string]any{"url": "https://user:URL_LITERAL@example.invalid/mcp?token=QUERY_LITERAL", "headersFrom": []any{map[string]any{"name": "Authorization", "value": "Bearer HEADER_LITERAL"}}},
 		map[string]any{"observedGeneration": int64(1), "conditions": []any{map[string]any{"type": "Accepted", "status": "False", "reason": "DiscoveryFailed", "message": "Post https://example.invalid/mcp?token=MESSAGE_LITERAL: connection refused", "observedGeneration": int64(1)}}})
 	objs := []runtime.Object{a, m, server}
-	seedCNPGWorkspace(t, kinds, objs...)
+	seedSyncedCNPGWorkspace(t, kinds, objs...)
 	seedNamespaces(t, "agents", "models")
 }
 
@@ -180,4 +180,68 @@ func TestKagentWorkspaceBoundsComposition(t *testing.T) {
 	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(raw), "composition limit") {
 		t.Fatalf("status=%d body=%s", resp.StatusCode, raw)
 	}
+}
+
+func TestKagentWorkspaceReportsProvenMissingWorkerPool(t *testing.T) {
+	kinds := []k8s.APIResource{
+		cnpgTestResource(kagent.Group, kagent.KindAgent, "agents", true),
+		cnpgTestResource(kagent.Group, kagent.KindHarness, "harnesses", true),
+		cnpgTestResource(kagent.WorkerPoolGroup, kagent.KindWorkerPool, "workerpools", true),
+	}
+	a := agentSandboxObj(kagent.Group, kagent.KindAgent, "agents", "helper", time.Hour,
+		map[string]any{"harnessRef": map[string]any{"name": "runtime"}}, nil)
+	h := agentSandboxObj(kagent.Group, kagent.KindHarness, "agents", "runtime", time.Hour,
+		map[string]any{"substrate": map[string]any{"workerPoolRef": map[string]any{"name": "mistyped"}}}, nil)
+	seedSyncedCNPGWorkspace(t, kinds, a, h)
+	seedNamespaces(t, "agents")
+	path := "/api/kagent/workspace?namespaces=agents"
+	for _, tc := range []struct {
+		name, state string
+		canList     bool
+	}{
+		{"readable", kagent.RefAbsent, true}, {"denied", kagent.RefUnread, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newAuthTestServer(t)
+			perms := &auth.UserPermissions{AllowedNamespaces: []string{"agents"}}
+			for _, kind := range kinds {
+				perms.SetCanI("list", kind.Group, kind.Name, "agents", kind.Name != "workerpools" || tc.canList)
+			}
+			k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), env.srv.permCache).Set(tc.name, nil, perms)
+			resp := getKagentWorkspace(t, env.authGet(t, path, tc.name, ""))
+			for _, r := range resp.Agents[0].References {
+				if r.Role == kagent.RoleWorkerPool && r.State != tc.state {
+					t.Fatalf("WorkerPool reference = %+v, want %s", r, tc.state)
+				}
+			}
+			found := false
+			for _, f := range resp.Findings {
+				if f.Reason == kagent.ReasonDependencyMissing && f.Subject.Kind == kagent.KindWorkerPool {
+					found = f.Subject.Name == "mistyped" && f.Affects != nil && f.Affects.Count == 1
+				}
+			}
+			if found != tc.canList {
+				t.Fatalf("missing WorkerPool finding=%v, want %v; findings %+v", found, tc.canList, resp.Findings)
+			}
+		})
+	}
+}
+
+func TestKagentRelatedResourceIssuesIncludeSharedDependency(t *testing.T) {
+	seedKagentWorkspace(t)
+	resp, err := http.Get(testServer.URL + "/api/issues/resource/Agent/agents/blocked?group=api.kagent.dev&coverage=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out ResourceIssuesResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d, decode: %v", resp.StatusCode, err)
+	}
+	for _, i := range out.Issues {
+		if i.Kind == kagent.KindModelConfig && i.Namespace == "models" && i.Reason == kagent.ReasonAPIKeySecretMissing {
+			return
+		}
+	}
+	t.Fatalf("missing shared dependency among Agent's Issues: %+v", out.Issues)
 }
