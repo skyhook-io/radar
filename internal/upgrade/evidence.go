@@ -179,6 +179,7 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 
 	var manifestResources []upgradereadiness.ManifestResource
 	var helmUnavailableNamespaces []string
+	var helmCeiling helmManifestCeiling
 	var helmScopedNamespaces []string
 	var manifestParseErrors int
 	var deprecatedRequests []upgradereadiness.DeprecatedAPIRequest
@@ -209,7 +210,7 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 	canGetNodeProxy, nodeProxyForbidden, nodeProxyRadarCeiling = nodeRuntimeAccess(authz, noAccess, canReadNodes, pkgauth.ConstrainedImpersonation())
 	if !noAccess {
 		if helmNamespaces, ok := ResolveHelmNamespaces(ctx, authz, namespaces); ok {
-			manifestResources, helmUnavailableNamespaces, manifestParseErrors = collectUpgradeHelmManifests(ctx, helmNamespaces)
+			manifestResources, helmUnavailableNamespaces, manifestParseErrors, helmCeiling = collectUpgradeHelmManifests(ctx, helmNamespaces)
 			if !sameNamespaceScope(namespaces, helmNamespaces) {
 				helmScopedNamespaces = make([]string, len(helmNamespaces))
 				copy(helmScopedNamespaces, helmNamespaces)
@@ -253,6 +254,8 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 		ManifestResources:                    manifestResources,
 		HelmUnavailableNamespaces:            helmUnavailableNamespaces,
 		HelmScopedNamespaces:                 helmScopedNamespaces,
+		HelmRadarCeiling:                     helmCeiling.refused,
+		HelmRadarCeilingNamespaces:           helmCeiling.namespaces,
 		ManifestParseErrors:                  manifestParseErrors,
 		DeprecatedAPIRequests:                deprecatedRequests,
 		DeprecatedAPIMetricsWindow:           deprecatedMetricsWindow,

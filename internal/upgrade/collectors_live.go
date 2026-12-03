@@ -65,19 +65,35 @@ func sameNamespaceScope(a, b []string) bool {
 	return slices.Equal(a, b)
 }
 
-func collectUpgradeHelmManifests(ctx context.Context, namespaces []string) ([]upgradereadiness.ManifestResource, []string, int) {
+// helmManifestCeiling is a refusal by Radar's constrained impersonation
+// ceiling of the Helm release Secrets the manifest check reads.
+type helmManifestCeiling struct {
+	refused bool
+	// namespaces is nil when the ceiling refused the one cluster-wide read.
+	namespaces []string
+}
+
+func collectUpgradeHelmManifests(ctx context.Context, namespaces []string) ([]upgradereadiness.ManifestResource, []string, int, helmManifestCeiling) {
 	ctx = k8s.CaptureConnection(ctx)
 	client := helm.GetClient(ctx)
 	if client == nil {
-		return nil, nil, 0
+		return nil, nil, 0, helmManifestCeiling{}
 	}
-	resources, unavailableNamespaces, parseErrors, err := client.ListManifestResourcesAcrossNamespaces(ctx, namespaces, auth.UserFromContext(ctx))
+	resources, unavailableNamespaces, ceilingRefused, parseErrors, err := client.ListManifestResourcesAcrossNamespaces(ctx, namespaces, auth.UserFromContext(ctx))
+	return upgradeHelmManifests(ctx, resources, unavailableNamespaces, ceilingRefused, parseErrors, err)
+}
+
+func upgradeHelmManifests(ctx context.Context, resources []helm.ReleaseManifestResource, unavailableNamespaces, ceilingRefused []string, parseErrors int, err error) ([]upgradereadiness.ManifestResource, []string, int, helmManifestCeiling) {
+	ceiling := helmManifestCeiling{refused: len(ceilingRefused) > 0, namespaces: ceilingRefused}
 	if err != nil {
 		if !helm.IsForbiddenError(err) && !errors.Is(ctx.Err(), context.Canceled) {
 			log.Printf("[upgrade-impact] failed to inspect Helm manifests: %v", err)
 		}
 		if len(unavailableNamespaces) == 0 {
-			return nil, nil, parseErrors
+			if code, _, _ := k8s.RadarRefusal(err); code == k8s.ErrorCodeRadarCeiling {
+				ceiling = helmManifestCeiling{refused: true}
+			}
+			return nil, nil, parseErrors, ceiling
 		}
 	}
 	result := make([]upgradereadiness.ManifestResource, 0, len(resources))
@@ -93,7 +109,7 @@ func collectUpgradeHelmManifests(ctx context.Context, namespaces []string) ([]up
 			Object:          resource.Object,
 		})
 	}
-	return result, unavailableNamespaces, parseErrors
+	return result, unavailableNamespaces, parseErrors, ceiling
 }
 
 func collectDeprecatedAPIRequests(ctx context.Context) ([]upgradereadiness.DeprecatedAPIRequest, string, upgradereadiness.APIMetricsFailure) {

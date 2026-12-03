@@ -26,6 +26,8 @@ type Options struct {
 	ManifestResources                    []upgradereadiness.ManifestResource
 	HelmUnavailableNamespaces            []string
 	HelmScopedNamespaces                 []string
+	HelmRadarCeiling                     bool
+	HelmRadarCeilingNamespaces           []string
 	ManifestParseErrors                  int
 	DeprecatedAPIRequests                []upgradereadiness.DeprecatedAPIRequest
 	DeprecatedAPIMetricsWindow           string
@@ -78,6 +80,8 @@ func RunFromCache(cache *k8s.ResourceCache, namespaces []string, opts Options) (
 		ManifestResources:                    opts.ManifestResources,
 		HelmUnavailableNamespaces:            opts.HelmUnavailableNamespaces,
 		HelmScopedNamespaces:                 opts.HelmScopedNamespaces,
+		HelmRadarCeiling:                     opts.HelmRadarCeiling,
+		HelmRadarCeilingNamespaces:           opts.HelmRadarCeilingNamespaces,
 		ManifestParseErrors:                  opts.ManifestParseErrors,
 		DeprecatedAPIRequests:                opts.DeprecatedAPIRequests,
 		DeprecatedAPIMetricsWindow:           opts.DeprecatedAPIMetricsWindow,

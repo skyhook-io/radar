@@ -573,3 +573,24 @@ func TestUpgradeEvidenceNamesRadarsCeiling(t *testing.T) {
 		t.Fatalf("constrained = %q %v %v, want the ceiling", failure, forbidden, ceiling)
 	}
 }
+
+// Only a refusal by Radar's ceiling, recognized by its Status reason, is
+// reported as the ceiling; the person's own denial and other failures aren't.
+func TestUpgradeHelmManifestsReportTheCeiling(t *testing.T) {
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained})
+	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
+	ceilingErr := &apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: 403, Reason: metav1.StatusReason(k8s.ErrorCodeRadarCeiling), Message: k8s.RadarCeilingMessage + ": needs secrets."}}
+	userErr := apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "", nil)
+
+	manifests, _, _, ceiling := upgradeHelmManifests(t.Context(), nil, nil, nil, 0, ceilingErr)
+	if manifests != nil || !ceiling.refused || ceiling.namespaces != nil {
+		t.Fatalf("cluster-wide ceiling refusal = %v, %+v", manifests, ceiling)
+	}
+	if _, _, _, ceiling := upgradeHelmManifests(t.Context(), nil, nil, nil, 0, userErr); ceiling.refused {
+		t.Fatalf("the person's own denial read as the ceiling: %+v", ceiling)
+	}
+	manifests, unavailable, _, ceiling := upgradeHelmManifests(t.Context(), nil, []string{"payments", "web"}, []string{"payments"}, 0, nil)
+	if manifests == nil || len(unavailable) != 2 || !ceiling.refused || len(ceiling.namespaces) != 1 || ceiling.namespaces[0] != "payments" {
+		t.Fatalf("per-namespace refusal = %v, %v, %+v", manifests, unavailable, ceiling)
+	}
+}

@@ -482,25 +482,29 @@ func sortHelmReleases(releases []HelmRelease) {
 // ListManifestResourcesAcrossNamespaces returns resource declarations from the
 // latest stored manifest of each visible Helm release. It follows the same
 // namespace and impersonation rules as ListReleasesAcrossNamespaces.
-func (c *Client) ListManifestResourcesAcrossNamespaces(ctx context.Context, namespaces []string, user *pkgauth.User) ([]ReleaseManifestResource, []string, int, error) {
+// ceilingRefused is the subset of unavailable that Radar's constrained
+// impersonation ceiling refused, rather than the person's own access or a
+// failure; a cluster-wide read reports its refusal through err.
+func (c *Client) ListManifestResourcesAcrossNamespaces(ctx context.Context, namespaces []string, user *pkgauth.User) (resources []ReleaseManifestResource, unavailable, ceilingRefused []string, parseErrors int, err error) {
 	c, ctx = c.capture(ctx)
 	if namespaces == nil {
 		resources, parseErrors, err := c.listManifestResourcesAsUser(ctx, "", user)
-		return resources, nil, parseErrors, err
+		return resources, nil, nil, parseErrors, err
 	}
 	all := []ReleaseManifestResource{}
-	var unavailable []string
 	var firstError error
-	parseErrors := 0
 	for index, namespace := range namespaces {
 		if err := ctx.Err(); err != nil {
 			unavailable = append(unavailable, namespaces[index:]...)
-			return all, unavailable, parseErrors, err
+			return all, unavailable, ceilingRefused, parseErrors, err
 		}
 		resources, namespaceParseErrors, err := c.listManifestResourcesAsUser(ctx, namespace, user)
 		parseErrors += namespaceParseErrors
 		if err != nil {
 			unavailable = append(unavailable, namespace)
+			if code, _, _ := k8s.RadarRefusal(err); code == k8s.ErrorCodeRadarCeiling {
+				ceilingRefused = append(ceilingRefused, namespace)
+			}
 			if IsForbiddenError(err) {
 				continue
 			}
@@ -526,7 +530,7 @@ func (c *Client) ListManifestResourcesAcrossNamespaces(ctx context.Context, name
 			Name: all[j].Resource.Name, Namespace: all[j].Resource.Namespace,
 		})
 	})
-	return all, unavailable, parseErrors, firstError
+	return all, unavailable, ceilingRefused, parseErrors, firstError
 }
 
 func (c *Client) listManifestResourcesAsUser(ctx context.Context, namespace string, user *pkgauth.User) ([]ReleaseManifestResource, int, error) {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -1220,14 +1221,28 @@ func nodeRuntimeCoverageCaveat(input *Input, unavailable string) string {
 }
 
 func appendSourceManifestCoverageCaveats(check *Check, input *Input, lastAppliedParseErrors int) {
-	if input.ManifestResources == nil {
-		if input.SourceObjects == nil {
-			check.Caveat = appendCaveat(check.Caveat, "Stored Helm release manifests and kubectl last-applied configuration were unavailable.")
-		} else {
-			check.Caveat = appendCaveat(check.Caveat, "Stored Helm release manifests were unavailable; only kubectl last-applied configuration was inspected.")
+	unavailable := input.HelmUnavailableNamespaces
+	if input.HelmRadarCeiling {
+		refusal := "Not enabled for Radar on this cluster: needs secrets in each Helm release's namespace, so stored Helm release manifests weren't inspected."
+		if len(input.HelmRadarCeilingNamespaces) > 0 {
+			refusal = "Not enabled for Radar on this cluster: needs secrets in " + formatBoundedList(input.HelmRadarCeilingNamespaces, ", ") + ", so stored Helm release manifests weren't inspected there."
 		}
-	} else if len(input.HelmUnavailableNamespaces) > 0 {
-		check.Caveat = appendCaveat(check.Caveat, "Stored Helm release manifests could not be read in: "+formatBoundedList(input.HelmUnavailableNamespaces, ", ")+".")
+		check.Caveat = appendCaveat(check.Caveat, refusal)
+		unavailable = slices.DeleteFunc(slices.Clone(unavailable), func(namespace string) bool {
+			return slices.Contains(input.HelmRadarCeilingNamespaces, namespace)
+		})
+	}
+	switch {
+	case input.ManifestResources == nil && input.HelmRadarCeiling && input.SourceObjects == nil:
+		check.Caveat = appendCaveat(check.Caveat, "The kubectl last-applied configuration was unavailable too.")
+	case input.ManifestResources == nil && input.HelmRadarCeiling:
+		check.Caveat = appendCaveat(check.Caveat, "Only kubectl last-applied configuration was inspected.")
+	case input.ManifestResources == nil && input.SourceObjects == nil:
+		check.Caveat = appendCaveat(check.Caveat, "Stored Helm release manifests and kubectl last-applied configuration were unavailable.")
+	case input.ManifestResources == nil:
+		check.Caveat = appendCaveat(check.Caveat, "Stored Helm release manifests were unavailable; only kubectl last-applied configuration was inspected.")
+	case len(unavailable) > 0:
+		check.Caveat = appendCaveat(check.Caveat, "Stored Helm release manifests could not be read in: "+formatBoundedList(unavailable, ", ")+".")
 	}
 	if input.HelmScopedNamespaces != nil {
 		check.Caveat = appendCaveat(check.Caveat, scopedCoverageNote(input.HelmScopedNamespaces, "stored Helm release manifests"))

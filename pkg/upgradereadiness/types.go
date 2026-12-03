@@ -128,7 +128,14 @@ type Input struct {
 	// HelmScopedNamespaces records a Secret-RBAC ceiling narrower than the
 	// workload scan scope.
 	HelmScopedNamespaces []string
-	ManifestParseErrors  int
+	// HelmRadarCeiling records that the ceiling constrained impersonation
+	// puts on Radar refused reading stored Helm releases (Secrets), rather
+	// than the person's own access or a failure.
+	HelmRadarCeiling bool
+	// HelmRadarCeilingNamespaces names the namespaces it refused; nil when it
+	// refused the one cluster-wide read.
+	HelmRadarCeilingNamespaces []string
+	ManifestParseErrors        int
 
 	// DeprecatedAPIRequests is nil when /metrics could not be read. An empty,
 	// non-nil slice means the sampled API server process had no active series.
