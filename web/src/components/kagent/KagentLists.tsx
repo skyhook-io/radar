@@ -224,7 +224,7 @@ export function KagentMCPServers({ data, onOpen }: { data: KagentWorkspace; onOp
             width: wide ? '21%' : '23%',
             cell: (s) => {
               if (!s.toolsOfferedKnown) return 'Unknown'
-              return s.askedNotOffered?.map((t) => t.tool).join(', ') || <span title="No requested tools were found missing">—</span>
+              return s.askedNotOffered?.map((t) => t.tool).join(', ') || <Tooltip content="No requested tools were found missing"><span>—</span></Tooltip>
             },
           },
           ...(wide
