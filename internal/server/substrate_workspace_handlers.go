@@ -1145,7 +1145,8 @@ func (s *Server) handleSubstrateActors(w http.ResponseWriter, r *http.Request) {
 	search := strings.ToLower(rawSearch)
 
 	actors := snap.Index().Newest
-	if atespace != "" && snapshotMissesAtespace(snap.Coverage.Actors, atespace) {
+	directAtespace := atespace != "" && snapshotMissesAtespace(snap.Coverage.Actors, atespace)
+	if directAtespace {
 		direct, cov, tierErr := connectionruntime.Capture(r.Context()).Substrate.AtespaceActors(r.Context(), atespace)
 		if tierErr != nil {
 			s.writeSubstrateTier(w, *tierErr)
@@ -1169,6 +1170,10 @@ func (s *Server) handleSubstrateActors(w http.ResponseWriter, r *http.Request) {
 	}
 	if kagent.Served {
 		resp.KagentAgents, kagentIx = kagent.coverage(), kagent.index(snap)
+		if directAtespace {
+			byTemplate := model.GroupByTemplate(actors)
+			kagentIx.WithSessionActors(func(t model.Ref) []model.Actor { return byTemplate[t] })
+		}
 	}
 	if !resp.Coverage.Usable() {
 		s.writeJSON(w, resp)
@@ -1614,15 +1619,7 @@ func (s *Server) handleSubstrateActor(w http.ResponseWriter, r *http.Request) {
 	in.Templates, in.TemplatesRead, in.TemplatesComplete = templates, found, templateMissing
 	resp.Attention = model.ActorDetailAttention(in, actor, worker)
 	if kagent := s.substrateKagentIn(r, actor.Template.Atespace); kagent.Served {
-		ix := kagent.index(snap, templates...)
-		var byTemplate map[model.Ref][]model.Actor
-		if snap != nil {
-			byTemplate = snap.Index().ByTemplate
-		}
-		cachedSessions := model.SessionsOn(byTemplate)
-		ix.WithSessions(func(t model.Ref) bool {
-			return (actor.Kagent != nil && actor.Atespace == t.Atespace && actor.Template == t) || cachedSessions(t)
-		})
+		ix := kagent.indexForActor(snap, actor, templates...)
 		resp.Coverage.KagentAgents = kagent.coverage()
 		resp.Row.Kagent = ix.Actor(actor)
 		if resp.Template != nil {
@@ -2003,10 +2000,8 @@ func (s *Server) kagentMemoryKill(r *http.Request, actor model.Actor, kill *subs
 		return kill
 	}
 	if kagent := s.substrateKagentIn(r, actor.Template.Atespace); kagent.Served {
-		// The shared read's templates prove an earlier revision; never wait
-		// for one here.
 		snap, _ := connectionruntime.Capture(r.Context()).Substrate.CachedSnapshot(r.Context())
-		kill.NextStep = model.KagentStepForAgent(kill.NextStep, kagent.index(snap).Actor(actor))
+		kill.NextStep = model.KagentStepForAgent(kill.NextStep, kagent.indexForActor(snap, actor).Actor(actor))
 	}
 	return kill
 }

@@ -357,15 +357,31 @@ func TestSubstrateKagentNotServed(t *testing.T) {
 	}
 }
 
-// With creation times on both sides, a session on an earlier revision whose
-// template Substrate created after the Agent counts as the Agent's: the
-// shape a kagent Helm change leaves, every Agent on a new revision.
-func TestSubstrateKagentEarlierRevisionWithCreationTimes(t *testing.T) {
+func TestSubstrateKagentEarlierRevisionWithSessionTime(t *testing.T) {
+	t.Run("snapshot", func(t *testing.T) {
+		testSubstrateKagentEarlierRevisionWithSessionTime(t, false)
+	})
+	t.Run("direct atespace", func(t *testing.T) {
+		old := substrateapi.MaxActors
+		substrateapi.MaxActors = 4
+		t.Cleanup(func() { substrateapi.MaxActors = old })
+		testSubstrateKagentEarlierRevisionWithSessionTime(t, true)
+	})
+}
+
+func testSubstrateKagentEarlierRevisionWithSessionTime(t *testing.T, direct bool) {
+	t.Helper()
 	setSubstrateKagentDiscovery(t, true)
 	s := substrateTestServer(t, substrateapi.Kube{})
 	f := kagentFake()
 	created := time.Now().Add(-48 * time.Hour)
-	f.templates = append(f.templates, &ateapi.ActorTemplate{Metadata: &ateapi.ResourceMetadata{Atespace: "kagent", Name: "k8s-helper-0123456789ab", CreateTime: timestamppb.New(created.Add(time.Minute))}})
+	const earlierTemplate = "k8s-helper-0123456789ab"
+	f.templates = append(f.templates, &ateapi.ActorTemplate{Metadata: &ateapi.ResourceMetadata{Atespace: "kagent", Name: earlierTemplate, CreateTime: timestamppb.New(created.Add(time.Second))}})
+	for _, a := range f.actors {
+		if a.GetMetadata().GetName() == earlierSession {
+			a.Metadata.CreateTime = timestamppb.New(created.Add(time.Minute))
+		}
+	}
 	connectFake(t, s, f, fullToken)
 	prevAgents := substrateKagentAgents
 	t.Cleanup(func() { substrateKagentAgents = prevAgents })
@@ -376,6 +392,9 @@ func TestSubstrateKagentEarlierRevisionWithCreationTimes(t *testing.T) {
 	}
 	var detail substrateActorDetail
 	call(t, s, s.handleSubstrateActor, substrateCall{path: "/a", params: map[string]string{"atespace": "kagent", "name": earlierSession}}, &detail)
+	if detail.Coverage.Actors.Code != substrateapi.CodeIncomplete {
+		t.Fatalf("expected the actor detail to run before the snapshot is read, got %+v", detail.Coverage.Actors)
+	}
 	if detail.Row.Kagent == nil || !detail.Row.Kagent.EarlierRevision || detail.Template == nil ||
 		detail.Template.Kagent == nil || !detail.Template.Kagent.EarlierRevision {
 		t.Fatalf("earlier revision in a point read = actor %+v, template %+v", detail.Row.Kagent, detail.Template)
@@ -391,6 +410,24 @@ func TestSubstrateKagentEarlierRevisionWithCreationTimes(t *testing.T) {
 	call(t, s, s.handleSubstrateKagentAgentSessions, substrateCall{path: "/s", params: map[string]string{"namespace": "kagent", "name": "k8s-helper"}}, &resp)
 	if resp.Sessions.Total != 3 || resp.OnEarlierRevisions != 1 || resp.HintedEarlierRevisions != 0 {
 		t.Errorf("sessions = %+v", resp.KagentAgentSessions)
+	}
+	if direct {
+		if !slices.Equal(resp.Sources, []string{"atespace"}) || !slices.Equal(actors.Sources, resp.Sources) {
+			t.Errorf("expected direct atespace reads, got summary %v and actors %v", resp.Sources, actors.Sources)
+		}
+		return
+	}
+	var templates substrateTemplatesResponse
+	call(t, s, s.handleSubstrateTemplates, substrateCall{path: "/api/substrate/templates"}, &templates)
+	if !slices.ContainsFunc(templates.Templates, func(row model.TemplateRow) bool {
+		return row.Name == earlierTemplate && row.Kagent != nil && row.Kagent.EarlierRevision && row.Actors != nil && row.Actors.Total == 1
+	}) {
+		t.Errorf("templates do not include the attributed earlier revision with one session: %+v", templates.Templates)
+	}
+	var summary kagentSessionSummaryResponse
+	call(t, s, s.handleSubstrateKagentSummary, substrateCall{path: "/api/substrate/kagent/summary?namespaces=kagent"}, &summary)
+	if len(summary.Rows) != 1 || summary.Rows[0].Sessions.Total != 3 || summary.Rows[0].OnOtherRevisions != 1 || summary.Rows[0].HintedEarlierRevisions != 0 {
+		t.Errorf("runtime summary = %+v", summary)
 	}
 }
 

@@ -52,9 +52,14 @@ Actors filtered to that Agent. A session opens its Substrate actor page with an
 **Agent: <name>** return link. Recover through kagent, never by moving or reverting
 its actor directly. Revisions distinguish desired, new-sessions, earlier and
 ambiguous/unprovable attribution; template creation and golden-snapshot state are
-labelled as Substrate facts, with no invented preparation age. Earlier-revision
-attribution requires the template’s creation time. Substrate’s golden timestamp
-records the end of warm-up, which can follow the creation of a replacement Agent.
+labelled as Substrate facts, with no invented preparation age. A template named
+for exactly one readable Agent can count as its earlier revision if Substrate
+created the template or a session actor on it at least two seconds after the
+Agent’s creation timestamp. The template name must also pass the prefix rule
+described in [Which Agent a session belongs to](substrate.md#which-agent-a-session-belongs-to).
+A checkpoint forked after its Agent is deleted and recreated under the same name
+starts a new actor on the original revision, which can count toward the replacement
+([kagent’s checkpoint fork](https://github.com/kagent-dev/kagent/blob/v1.0.1/go/core/internal/service/checkpoint/service.go#L332-L383)).
 
 Spec & status and the projected chains redact credential literals. The YAML
 view shows the object as stored to whoever may read it, under the exact-kind
@@ -194,8 +199,8 @@ revision; `onEarlierRevisions` keeps the attribution contract's narrower meaning
 A row’s `complete:false` means its counts are lower bounds. The summary’s overall `lowerBound` also covers requested namespaces excluded by Radar’s namespace gate. A failed namespace access check returns 503. Entirely unread
 actors return 503 rather than a fabricated zero. Coverage and `apiTier` timestamps
 explain the snapshot's age and refresh failures separately from the fresh
-Kubernetes Agent read. Missing templates leave earlier sessions as hints; they
-are not counted as proven attribution.
+Kubernetes Agent read. When neither a template nor its sessions provide the
+creation-time evidence, those earlier-revision hints stay out of the counts.
 
 `placement` uses the **latest successful revision's actual Substrate template**
 and active workers' unbooked resources through `HasRoomFor`. It returns `unknown`,
