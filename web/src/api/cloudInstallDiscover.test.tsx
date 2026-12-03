@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,18 +11,25 @@ let host: HTMLDivElement
 let client: QueryClient
 let calls = 0
 
+const firstRenders: string[] = []
+
 function Probe({ maxAgeMs }: { maxAgeMs?: number }) {
   const q = useCloudInstallDiscover(true, 'kind-dev', maxAgeMs === undefined ? undefined : { maxAgeMs })
-  return <span>{q.data ? 'ready' : 'pending'}</span>
+  const shown = q.data ? 'ready' : 'pending'
+  // Recorded during the first render itself: read after act() instead, the
+  // fetch may already have resolved, depending on how busy the machine is.
+  const recorded = useRef(false)
+  if (!recorded.current) {
+    recorded.current = true
+    firstRenders.push(shown)
+  }
+  return <span>{shown}</span>
 }
-
-const firstRenders: string[] = []
 
 async function mountProbe(maxAgeMs?: number) {
   await act(async () => {
     root.render(<QueryClientProvider client={client}><Probe maxAgeMs={maxAgeMs} /></QueryClientProvider>)
   })
-  firstRenders.push(host.textContent ?? '')
   await vi.waitFor(() => expect(host.textContent).toBe('ready'))
   await act(async () => root.unmount())
   root = createRoot(host)
