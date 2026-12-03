@@ -1214,7 +1214,7 @@ func nodeRuntimeCoverageCaveat(input *Input, unavailable string) string {
 		return unavailable
 	}
 	if input.NodeProxyRadarCeiling {
-		return appendCaveat(unavailable, "Not enabled for Radar on this cluster: needs nodes, so kubelet metrics and effective configuration weren't inspected.")
+		return appendCaveat(unavailable, "Radar doesn't collect kubelet metrics and configuration in constrained impersonation mode.")
 	}
 	return appendCaveat(unavailable, "At least one nodes/proxy request was forbidden; ask a cluster administrator to grant the current identity get access to nodes/proxy to inspect kubelet metrics and effective configuration.")
 }

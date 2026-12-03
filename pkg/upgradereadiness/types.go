@@ -105,8 +105,9 @@ type Input struct {
 	// NodeProxyForbidden records that authorization or an observed request
 	// denied access to kubelet metrics or effective configuration.
 	NodeProxyForbidden bool
-	// NodeProxyRadarCeiling records that an observed nodes/proxy refusal
-	// came from the ceiling constrained impersonation puts on Radar.
+	// NodeProxyRadarCeiling records that the ceiling constrained
+	// impersonation puts on Radar kept kubelet evidence out: Radar doesn't
+	// request it in that mode, since nodes/proxy also opens exec to every pod.
 	NodeProxyRadarCeiling bool
 	// NodeRuntimeEvidence is nil when kubelet metrics and configuration could not be inspected.
 	NodeRuntimeEvidence []NodeRuntimeEvidence

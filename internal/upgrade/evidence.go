@@ -15,6 +15,7 @@ import (
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/upgradereadiness"
 )
 
@@ -48,6 +49,21 @@ type EvidenceAuthorizer interface {
 type EvidenceAuthorizationDecision struct {
 	Allowed       bool
 	Authoritative bool
+}
+
+// nodeRuntimeAccess decides whether to request kubelet metrics and
+// configuration through nodes/proxy. That also opens exec to every pod on the
+// node, so constrained impersonation never grants it: Radar requests nothing
+// there and reports the evidence as not collected for that reason.
+func nodeRuntimeAccess(authz EvidenceAuthorizer, noAccess, canReadNodes, constrained bool) (collect, forbidden, constrainedMode bool) {
+	if noAccess {
+		return false, false, false
+	}
+	if constrained {
+		return false, canReadNodes, canReadNodes
+	}
+	decision := authz.CanGetSubresource("", "nodes", "proxy")
+	return decision.Allowed, canReadNodes && decision.Authoritative && !decision.Allowed, false
 }
 
 func canListEvidence(authz EvidenceAuthorizer, group, resource, namespace string) bool {
@@ -189,12 +205,8 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 	persistentVolumeClaimNamespaces := cloneStrings(namespaces)
 	eventNamespaces := cloneStrings(namespaces)
 	canReadNodes := !noAccess && canListEvidence(authz, "", "nodes", "")
-	nodeProxyDecision := EvidenceAuthorizationDecision{}
-	if !noAccess {
-		nodeProxyDecision = authz.CanGetSubresource("", "nodes", "proxy")
-	}
-	canGetNodeProxy := nodeProxyDecision.Allowed
-	nodeProxyForbidden = canReadNodes && nodeProxyDecision.Authoritative && !nodeProxyDecision.Allowed
+	var canGetNodeProxy bool
+	canGetNodeProxy, nodeProxyForbidden, nodeProxyRadarCeiling = nodeRuntimeAccess(authz, noAccess, canReadNodes, pkgauth.ConstrainedImpersonation())
 	if !noAccess {
 		if helmNamespaces, ok := ResolveHelmNamespaces(ctx, authz, namespaces); ok {
 			manifestResources, helmUnavailableNamespaces, manifestParseErrors = collectUpgradeHelmManifests(ctx, helmNamespaces)
