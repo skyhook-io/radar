@@ -409,3 +409,33 @@ func TestManualSecretRecheckProbesCollectedNamespacesFirst(t *testing.T) {
 		t.Fatalf("collected %v after the scan ran out of time, want ns-0200's revoked grant applied", collected)
 	}
 }
+
+// A reload that fails after a Secret access change leaves the connection
+// disconnected with the error, so the usual retry takes it; a reload a newer
+// operation superseded leaves the status to that operation.
+func TestManualSecretReloadFailureDisconnects(t *testing.T) {
+	ResetTestState()
+	t.Cleanup(ResetTestState)
+	t.Cleanup(func() { setRuntimeAuthReconnect(nil) })
+
+	reload := func(err error) ConnectionStatus {
+		t.Helper()
+		// Where a reload leaves the status: it retired the serving connection.
+		SetConnectionStatus(ConnectionStatus{State: StateConnecting, Context: "prod"})
+		setRuntimeAuthReconnect(func(string, uint64) error { return err })
+		check := productionManualSecretCheck()
+		check.collected()
+		if got := check.reconnect(manualSecretScan{}); !errors.Is(got, err) {
+			t.Fatalf("reconnect = %v, want %v", got, err)
+		}
+		return GetConnectionStatus()
+	}
+
+	failed := errors.New("subsystem init failed: context deadline exceeded")
+	if s := reload(failed); s.State != StateDisconnected || s.Context != "prod" || s.Error != failed.Error() {
+		t.Fatalf("status after a failed reload = %+v, want disconnected with its error", s)
+	}
+	if s := reload(ErrReconnectSuperseded); s.State != StateConnecting {
+		t.Fatalf("status after a superseded reload = %+v, want it left to the newer operation", s)
+	}
+}
