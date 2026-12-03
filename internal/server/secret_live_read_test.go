@@ -470,6 +470,28 @@ func TestLiveSecretCertExpiryAsThePerson(t *testing.T) {
 	}
 }
 
+// When the expiry read fails in one namespace, the Expires column gets a
+// failure, not a partial answer whose missing TLS Secrets read as having no
+// certificate.
+func TestLiveSecretCertExpiryFailsOnAPartialRead(t *testing.T) {
+	env := newAuthTestServer(t)
+	useUncollectedSecrets(t, "alpha", "gamma")
+	certPEM, _ := sealingCertWithValidity(time.Now().Add(-time.Hour), time.Now().Add(-time.Minute))
+	tlsSecret := func(namespace string) corev1.Secret {
+		return corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "web-tls"}, Type: corev1.SecretTypeTLS, Data: map[string][]byte{"tls.crt": certPEM, "tls.key": []byte("key")}}
+	}
+	serveSecretAPI(t, map[string][]corev1.Secret{"alpha": {tlsSecret("alpha")}, "gamma": {tlsSecret("gamma")}}, "gamma")
+	seedSecretReader(env, "alice", []string{"alpha", "gamma"}, "alpha", "gamma")
+
+	resp := env.authGet(t, "/api/secrets/certificate-expiry", "alice", "")
+	var body resourceapi.ReadError
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusOK || body.ErrorCode != readreason.UserForbidden {
+		t.Fatalf("expiry with gamma refused: %d %+v, want a user_forbidden failure", resp.StatusCode, body)
+	}
+}
+
 // chunkRecorder discards a response body, keeping its length and the largest
 // single write.
 type chunkRecorder struct {

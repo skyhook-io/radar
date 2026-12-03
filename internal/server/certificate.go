@@ -342,6 +342,17 @@ func (s *Server) writeLiveSecretCertExpiry(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	list, err := liveSecretListRead(r.Context(), namespaces, k8s.LiveSecretListDefaultMax)
+	if err == nil && len(list.gaps) > 0 {
+		// A namespace that failed would show its TLS Secrets with no expiry,
+		// which reads like no certificate rather than an unknown one.
+		codes := make([]readreason.Code, len(list.gaps))
+		for i, gap := range list.gaps {
+			codes[i] = gap.Code
+		}
+		failure := readFailuref(readreason.Primary(codes), "Radar couldn't read certificate expiry in every namespace; refresh to retry")
+		failure.gaps = list.gaps
+		err = failure
+	}
 	if err != nil {
 		s.writeLiveSecretFailure(w, err, nil)
 		return
