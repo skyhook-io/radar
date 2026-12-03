@@ -193,6 +193,9 @@ capability, and the bindings the grants ask for.
 {{- fail (printf "auth.impersonation.grants.%s has namespace %s, which is outside rbac.namespaces. Radar is limited to those namespaces; add it there too, or remove it here." $name .) -}}
 {{- end -}}
 {{- end -}}
+{{- if and $.Values.disableExec (or (has "shell" $allow) (has "node-debug" $allow)) -}}
+{{- fail (printf "auth.impersonation.grants.%s allows %s, but disableExec=true turns off pod exec for everyone. Remove it from the grant, or set disableExec=false." $name (has "shell" $allow | ternary "shell" "node-debug")) -}}
+{{- end -}}
 {{- if and (has "node-debug" $allow) (eq $.Release.Namespace "default") -}}
 {{- fail (printf "auth.impersonation.grants.%s allows node-debug, which creates node debug pods in default, Radar's own namespace: people who can create pods there could use Radar's ServiceAccount. Install Radar in a namespace of its own." $name) -}}
 {{- end -}}

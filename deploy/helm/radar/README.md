@@ -766,6 +766,7 @@ A Kyverno generate rule or your namespace provisioning can create it. `-edit` al
 - `auth.kubernetesCredentials: user-token`, or no sign-in and no Radar Cloud.
 - A grant with an unknown capability, with `read` (always on), or with nothing in `allow`.
 - `nodes` or `node-debug` with namespaces, or a namespaced capability (`operate`, `edit`, `shell`, `secrets`) with none.
+- `shell` or `node-debug` in a grant when `disableExec` is true.
 - A namespace that is Radar's own, or outside `rbac.namespaces` when that is set; `node-debug` when Radar runs in `default`, where node debug pods are created.
 - A rule with the verb `impersonate` or a wildcard verb in `rbac.additionalRules` or `extraRules`; any other `impersonate…` verb in `rbac.additionalRules`; an `extraRules` verb that isn't `impersonate-on:user-info:<verb>`.
 - An `rbac.additionalRules` rule in the core group or every group on an `exec`, `attach`, `portforward` or `proxy` subresource, or on every resource. Other `rbac.additionalRules` are Radar's own access and sit outside the ceiling.

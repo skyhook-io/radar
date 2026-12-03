@@ -351,6 +351,30 @@ tests:
     asserts:
       - notFailedTemplate: {}
 
+  - it: refuses shell when disableExec turns exec off
+    set:
+      disableExec: true
+      auth.impersonation.grants.debug: {allow: [shell], namespaces: [shop]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "grants.debug allows shell, but disableExec=true turns off pod exec for everyone. Remove it from the grant, or set disableExec=false"
+
+  - it: refuses node-debug when disableExec turns exec off
+    set:
+      disableExec: true
+      auth.impersonation.grants.debug: {allow: [node-debug]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "grants.debug allows node-debug, but disableExec=true"
+
+  - it: accepts other grants with disableExec
+    set:
+      disableExec: true
+      auth.impersonation.grants.prod: {allow: [operate, edit, secrets], namespaces: [shop]}
+      auth.impersonation.grants.platform: {allow: [nodes]}
+    asserts:
+      - notFailedTemplate: {}
+
   - it: refuses node-debug with namespaces
     set:
       auth.impersonation.grants.debug: {allow: [node-debug], namespaces: [shop]}
