@@ -167,7 +167,7 @@ function SnapshotCell({ row, session = false }: { row: SubstrateActorRow; sessio
   return (
     <Tooltip content={`Generation ${s.generation}, ${session && s.fidelity === 'volumes' ? 'saved files on attached volumes, without process memory' : fidelityLabel(s.fidelity)}: ${d.title} ${resumeSentence(row)}`} wrapperClassName="min-w-0 w-full">
       <span className="block min-w-0 text-[12.5px]">
-        <span className="block whitespace-nowrap">{session ? `Snapshot generation ${s.generation}` : <>gen {s.generation} · {s.fidelity === 'rootfs' ? 'root fs' : fidelityLabel(s.fidelity)}</>}</span>
+        <span className="block">{session ? `Snapshot generation ${s.generation}` : <>gen {s.generation} · {s.fidelity === 'rootfs' ? 'root fs' : fidelityLabel(s.fidelity)}</>}</span>
         {d.tone !== 'healthy' && <span className={clsx('block text-xs leading-4', toneTextClass(d.tone))}>{short}</span>}
       </span>
     </Tooltip>
@@ -181,11 +181,7 @@ function SnapshotCell({ row, session = false }: { row: SubstrateActorRow; sessio
  */
 function ActorName({ row }: { row: SubstrateActorRow }) {
   if (row.kagent) {
-    return (
-      <Tooltip content={row.name}>
-        <span className="whitespace-nowrap font-mono text-[12.5px]">session {shortSessionId(row.kagent.sessionId)}</span>
-      </Tooltip>
-    )
+    return <TruncatedText text={`session ${shortSessionId(row.kagent.sessionId)}`} tooltip={row.name} className="font-mono text-[12.5px]" />
   }
   return <TruncatedText text={row.name} className="font-mono text-xs font-medium" />
 }
@@ -228,7 +224,7 @@ export function stateCellReading(row: SubstrateActorRow): { text: string; hover:
 function StateCell({ row }: { row: SubstrateActorRow }) {
   const { text, hover } = stateCellReading(row)
   const line = text ? <span className={clsx('line-clamp-2 min-w-0 text-xs leading-4', row.state === 'crashed' ? 'text-theme-text-secondary' : 'text-theme-text-tertiary')}>{text}</span> : null
-  const place = 'min-w-[8rem] flex-1 pt-0.5'
+  const place = 'min-w-0 basis-full pt-0.5'
   return (
     <span className="flex min-w-0 flex-wrap items-start gap-x-1.5 gap-y-0.5">
       <span className="shrink-0 basis-full"><ActorStateBadge state={row.state} impact={row.workerImpact} updateTime={row.updateTime} /></span>
@@ -251,16 +247,13 @@ function WorkerCell({ row }: { row: SubstrateActorRow }) {
 }
 
 /**
- * One line per row, so a screen holds a dozen actors; the rest of each value
- * is on hover and in the drawer. State gets the width to say its reading
- * whole: the atespace rides beside the name rather than in a column of its
- * own. Narrow folds the atespace and template under the name.
+ * Identity takes the space left after the other columns and the fixed Open
+ * action. Narrow folds the atespace and template under the name.
  */
 function actorColumns(wide: boolean, onOpen: (ref: SubstrateRef) => void, agent?: { onAgent?: (agent: KagentAgentRef) => void; coverage?: SubstratePoolsCoverage; revisionOnly?: boolean }): TableColumn<SubstrateActorRow>[] {
   return [
     {
       header: agent?.revisionOnly ? 'Session' : 'Actor',
-      width: agent?.revisionOnly ? (wide ? '18%' : '23%') : agent ? (wide ? '13%' : '23%') : (wide ? '15%' : '26%'),
       cell: (r) => (
         <>
           <ActorName row={r} />
@@ -268,17 +261,17 @@ function actorColumns(wide: boolean, onOpen: (ref: SubstrateRef) => void, agent?
         </>
       ),
     },
-    { header: 'State', width: wide ? '24%' : '29%', cell: (r) => <StateCell row={r} /> },
-    ...(wide && !agent?.revisionOnly ? [{ header: 'Template', width: '16%', cell: (r: SubstrateActorRow) => <Line title={r.template.name} className="font-mono text-[12px]">{r.template.name}</Line> }] : []),
-    ...(agent ? [{ header: agent.revisionOnly ? 'Revision' : 'kagent Agent', width: agent.revisionOnly ? '16%' : wide ? '13%' : '16%', cell: (r: SubstrateActorRow) => agent.revisionOnly ? (
-      <span className="text-xs">{r.kagent?.kind === 'agentSession' ? <>{r.kagent.newSessions ? 'Current' : r.kagent.earlierRevision ? 'Earlier' : 'Latest change'}<span className="block font-mono text-theme-text-tertiary">{shortRevision(r.kagent.revision)}</span></> : 'Unattributed'}</span>
+    { header: 'State', width: wide ? (agent ? '19%' : '24%') : (agent ? '23%' : '28%'), cell: (r) => <StateCell row={r} /> },
+    ...(wide && !agent?.revisionOnly ? [{ header: 'Template', width: agent ? '13%' : '17%', cell: (r: SubstrateActorRow) => <Line title={r.template.name} className="font-mono text-[12px]">{r.template.name}</Line> }] : []),
+    ...(agent ? [{ header: agent.revisionOnly ? 'Revision' : 'kagent Agent', width: wide ? (agent.revisionOnly ? '14%' : '12%') : '15%', cell: (r: SubstrateActorRow) => agent.revisionOnly ? (
+      <span className="text-xs">{r.kagent?.kind === 'agentSession' ? <>{r.kagent.newSessions ? 'Current' : r.kagent.earlierRevision ? 'Earlier' : 'Latest change'}<span className="block break-words font-mono text-theme-text-tertiary">{shortRevision(r.kagent.revision)}</span></> : 'Unattributed'}</span>
     ) : <AgentCell row={r} onAgent={agent.onAgent} coverage={agent.coverage} /> }] : []),
-    { header: 'Worker or last node', width: wide ? '14%' : '20%', cell: (r) => <WorkerCell row={r} /> },
-    { header: agent?.revisionOnly ? 'Saved session state' : 'Newest snapshot', width: wide ? '15%' : '21%', cell: (r) => <SnapshotCell row={r} session={agent?.revisionOnly} /> },
+    { header: 'Worker or last node', width: wide ? '13%' : '18%', cell: (r) => <WorkerCell row={r} /> },
+    { header: agent?.revisionOnly ? 'Saved session state' : 'Newest snapshot', width: wide ? (agent?.revisionOnly ? '18%' : '13%') : '19%', cell: (r) => <SnapshotCell row={r} session={agent?.revisionOnly} /> },
     ...(wide
       ? [{
           header: agent?.revisionOnly ? 'Updated' : 'Last updated',
-          width: '12%',
+          width: '9%',
           cell: (r: SubstrateActorRow) =>
             r.updateTime ? (
               <span className="text-xs"><When iso={r.updateTime} hint="Substrate’s last change to the actor: the current state has held at least since" /></span>
@@ -595,6 +588,7 @@ export function ActorsTable({
         inspected={openActor ? actorRowResource(openActor) : null}
         empty={empty}
         minWidth={wide ? 900 : 720}
+        wrapHeaders
         footer={
           total !== undefined && total > 0 ? (
             <div className="flex flex-wrap items-center gap-3">

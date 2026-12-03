@@ -195,6 +195,16 @@ describe('Needs attention on an actor’s page', () => {
 })
 
 describe('Workers by pool', () => {
+  it('shows zero reservations for idle workers and keeps unreported capacity unknown', async () => {
+    const { workerColumns } = await import('./SubstrateWorkers')
+    const cols = workerColumns(() => {}, true).slice(2, 5)
+    const readings = (row: SubstrateWorkerRow) => cols.map((c) =>
+      new DOMParser().parseFromString(renderToStaticMarkup(<>{c.cell(row)}</>), 'text/html').body.textContent,
+    )
+    expect(readings(worker(0, { allocated: undefined }))).toEqual(['0 of 4', '0 of 16', '0 of 64Gi'])
+    expect(readings(worker(0, { allocated: undefined, capacity: undefined }))).toEqual(['unknown', 'unknown', 'unknown'])
+  })
+
   it('sorts the worst state first, then full workers, then by name', async () => {
     const { sortWorkers } = await import('./SubstrateWorkers')
     const order = sortWorkers([

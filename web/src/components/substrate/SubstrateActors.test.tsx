@@ -60,6 +60,18 @@ function screen(path = '/substrate/actors', ws = workspace()) {
 }
 
 describe('Actors list', () => {
+  it.each([false, true])('fits the session name and wraps headings (Agent Sessions: %s)', (revisionOnly) => {
+    const name = 'session-01a23b38-7a02-7365-be44-f36204342710'
+    const row = actorRow({ name, kagent: { kind: 'agentSession', agent: { namespace: 'agents', name: 'helper' }, sessionId: name.slice(8), revision: 'abcdef012345' } })
+    const html = renderToStaticMarkup(
+      <MemoryRouter><ActorsTable data={actors({ rows: [row] })} revisionOnly={revisionOnly} page={0} onPage={() => {}} onOpenActor={() => {}} openActor={null} /></MemoryRouter>,
+    )
+    expect(html).toMatch(/class="[^"]*truncate[^"]*"[^>]*>session /)
+    expect(html).toMatch(/<th class="[^"]*whitespace-normal[^"]*">Worker or last node<\/th>/)
+    const widths = [...html.matchAll(/<col style="width:(\d+)%"/g)].map(([, width]) => Number(width))
+    expect(widths.reduce((total, width) => total + width, 0)).toBeLessThanOrEqual(100)
+  })
+
   it('counts each segment from Substrate’s counts, not the page', () => {
     state.actors = actors()
     const html = screen()

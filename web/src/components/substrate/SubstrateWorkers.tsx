@@ -43,9 +43,10 @@ function Reserved({ children }: { children: ReactNode }) {
 }
 
 function usage(allocated: SubstrateResources | undefined, capacity: SubstrateResources | undefined, dim: keyof SubstrateResources, fmt: (n: number) => string) {
-  if (!allocated || !capacity) return <Unread>unknown</Unread>
-  if (dim === 'actors' && capacity.actors === 0) return <Tooltip content="Substrate counts an unreported actor capacity as zero: this worker takes no actors."><span className="whitespace-nowrap">{allocated.actors} of 0</span></Tooltip>
-  return <span className="whitespace-nowrap">{fmt(allocated[dim])} of {fmt(capacity[dim])}</span>
+  if (!capacity) return <Unread>unknown</Unread>
+  const used = allocated?.[dim] ?? 0
+  if (dim === 'actors' && capacity.actors === 0) return <Tooltip content="Substrate counts an unreported actor capacity as zero: this worker takes no actors."><span className="whitespace-nowrap">{used} of 0</span></Tooltip>
+  return <span className="whitespace-nowrap">{fmt(used)} of {fmt(capacity[dim])}</span>
 }
 
 /** Wide: every column. Narrow: CPU and memory under the slots, the node under the Pod. */
