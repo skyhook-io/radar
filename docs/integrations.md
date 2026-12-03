@@ -2501,9 +2501,9 @@ Volcano Job, the Volcano/KAI Queues and PodGroups, and KAITO Workspaces share ki
 
 ---
 
-## Agent runtimes: Agent Sandbox and Agent Substrate
+## Agent runtimes: Agent Sandbox, Agent Substrate and kagent
 
-Two projects run AI agents on Kubernetes, and Radar reads both: [Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) (Kubernetes SIG Apps) gives each agent its own sandboxed Pod, and [Agent Substrate](https://github.com/agent-substrate/substrate) (CNCF Sandbox) runs many mostly idle agents on a small pool of warm worker Pods. Radar reads their status the way their controllers mean it, with status badges, table columns, status filters, Issues and sidebar grouping. Each also has a workspace, described [below](#agent-sandbox-workspace), and their main kinds open on an Overview of the object, with the standard spec and status beside it.
+Radar reads three projects that run AI agents on Kubernetes. [Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) gives each agent a sandboxed Pod. [Agent Substrate](https://github.com/agent-substrate/substrate) runs many mostly idle agents on a small pool of warm worker Pods. [kagent](https://github.com/kagent-dev/kagent) defines agents, models and MCP tools on top of Agent Substrate. Radar gives each runtime a workspace with status, Issues and an Overview for its main kinds.
 
 | Resource | Group | Status source |
 |----------|-------|---------------|
@@ -2574,7 +2574,7 @@ Only Short of workers needs the controller's `ate.workerpool.desired_workers`. S
 
 ### Agent Sandbox workspace
 
-When the `agents.x-k8s.io` CRDs are discovered, Agent Sandbox joins the **Agents** row in **Resources → Integrations**, which it shares with [Agent Substrate](#agent-substrate-workspace). The runtimes present are named beneath the row, and its badge counts what needs attention across them; hover for each runtime's count and scope. The namespace filter applies to Agent Sandbox, since its objects live in the namespaces that use them. [kagent](#kagent) adds its own heading to the row, with an Agents destination.
+When the `agents.x-k8s.io` CRDs are discovered, Agent Sandbox joins the **Agents** row in **Resources → Integrations**, which it shares with [Agent Substrate](#agent-substrate-workspace). The runtimes present are named beneath the row, and its badge counts what needs attention across them; hover for each runtime's count and scope. The namespace filter applies to Agent Sandbox, since its objects live in the namespaces that use them. [kagent](#kagent) adds a **kagent** section with **Overview**, **Agents**, **MCP servers** and **Models**. Older Radars show a single **Agents** destination for kagent.
 
 | Screen | What it answers |
 |---|---|
@@ -2602,86 +2602,26 @@ When the `ate.dev` CRDs are discovered, the **Agents** row in **Resources → In
 
 ### kagent
 
-[kagent](https://github.com/kagent-dev/kagent) (CNCF) runs AI agents on Kubernetes: an Agent pairs a template (its prompt, model and tools) with a Harness (the runtime and the Substrate WorkerPool it runs on), and kagent prepares each revision as a golden snapshot before sessions start on it. Radar reads kagent 1.x's `api.kagent.dev/v1alpha3` kinds, read-only. kagent 0.x's `kagent.dev` group gets generic discovery only.
+[kagent](https://github.com/kagent-dev/kagent) (CNCF) runs AI agents on Kubernetes. An Agent pairs a template for its prompt, model and MCP tools with a Harness that defines its runtime and [Agent Substrate](#agent-substrate-workspace) WorkerPool. kagent prepares each revision as a golden snapshot before starting new sessions on it. Radar gives kagent 1.x (`api.kagent.dev/v1alpha3`) read-only workspace views. kagent 0.x (`kagent.dev`) appears through generic resource discovery.
 
-| Resource | Radar reads | Status source |
-|---|---|---|
-| Agent | Status, Issues, a drawer, the Agents list | `Ready`, `ResolvedRefs`, `Compatible`, `EgressPoliciesApplied`; `desiredRevision`, `latestSuccessfulRevision`, `workloadImage`, `warnings` |
-| SandboxTemplate | Status, Issues (exact-kind access, below) | `Ready`, `EgressPoliciesApplied` |
-| ModelConfig | Status, Issues (exact-kind access, below) | `Accepted`, `ResolvedRefs` |
-| ModelProviderConfig | Status | `Ready`, which no kagent 1.0 controller writes: an empty status reads **No status** (neutral) and is never an Issue |
-| RemoteMCPServer | Status, Issues, discovered tool count (exact-kind access, below) | `Accepted` and its reason; `discoveredTools` |
-| Harness | Generic drawer and printer columns (exact-kind access, below) | — (spec only; Radar makes no health claim) |
-| AgentTemplate, EgressPolicy | Generic drawer and printer columns | — (spec only; Radar makes no health claim) |
+When kagent’s Agent kind is discovered, kagent joins the **Agents** row in **Resources → Integrations**. The namespace picker narrows configuration inventory and findings. kagent’s badge counts configuration findings. Substrate’s badge counts runtime problems such as crashes and exhausted pools.
 
-One reading per kind in `pkg/kagent` serves Issues and AI summaries; k8s-ui's `resource-utils-kagent.ts` mirrors it for the table's status column, its filters, the drawer header and the generic renderer, and `pkg/kagent/testdata/status.json` pins both. Every check matches the exact `api.kagent.dev` group: Elastic's `Agent` (`agent.k8s.elastic.co`) and Agent Sandbox's `SandboxTemplate` (`extensions.agents.x-k8s.io`) keep their own handling.
+| Screen | What it shows |
+|---|---|
+| **Overview** (`/kagent`) | Prepared and blocked Agents, configuration findings grouped by dependency, affected Agents, and session counts linked to Substrate’s Actors list |
+| **Agents** (`/kagent/agents`) | Latest-change status, revision new sessions use, model, MCP tools, and session and crash counts. Each Agent has **Sessions** and **Revisions** tabs |
+| **MCP servers** (`/kagent/mcpservers`) | Each RemoteMCPServer’s controller discovery status, offered tools when known, and Agent consumers |
+| **Models** (`/kagent/models`) | ModelConfig resolution and credential status, provider and model, Secret and key names, Agent consumers, and ModelProviderConfigs |
 
-**Agent and SandboxTemplate.** kagent marks every condition after a failed stage `Blocked` (`ResolvedRefs` → `Compatible` → `Ready`), so Radar reads the stage that failed:
+A broken edit can leave the last prepared revision serving new sessions. Radar shows the latest change and the revision new sessions use, and reports critical preparation failures when no session can start. Session evidence comes from Agent Substrate when connected. kagent’s **Ready** condition says it can start sessions. **Conversation outcomes are unavailable in Radar.**
 
-| Facts | Radar says | Issue |
-|---|---|---|
-| `deletionTimestamp` set | Deleting | None (a stuck finalizer is the generic stuck-deletion finding) |
-| No `Ready` condition | Not reported | Warning `NotReported` 30 minutes after creation |
-| Status written for an older generation | Updating: "Status not yet updated for the latest change", with what it last said | None; a failure it last reported stays an Issue, as a warning qualified with the generations, since a spec edit is not a recovery |
-| `Ready=True` | Ready (to start sessions / sandboxes) | None |
-| `Ready=False`, `ActorTemplatePending` (a SandboxTemplate's `Preparing` too) | Preparing revision X; with a prior revision, "new sessions still start on revision Y", else "no session can start until it is ready" | None, and no duration claimed: Kubernetes keeps Ready's transition time across a reason change, so an Agent blocked for an hour and then fixed would otherwise read "preparing for 1h" |
-| `Ready=False`, `ActorTemplateRetrying`: a golden build failed and kagent retries it | Retrying a failed build of revision X (orange) | Warning at once |
-| `ResolvedRefs=False` (`ReferenceResolutionFailed`, `WorkerPoolNotFound`, `InvalidKind`); `Ready` then reads `Blocked`, "blocked by ResolvedRefs" | "Latest change blocked: " and kagent's message naming the reference; "new sessions still start on revision Y" when `latestSuccessfulRevision` is set, else "no session can start". kagent clears `desiredRevision` and `workloadImage` on a blocked edit and keeps `latestSuccessfulRevision`; existing and new sessions run on it (observed on 1.0.1), so the reading depends on that field alone | Warning with a prior revision, critical without; the next step names the missing object when kagent's message does ("Create ModelConfig agents/gpt-4o or point the agent at an existing one") |
-| `Compatible=False`, or `Ready=False` with `ActorTemplateRejected`, `ActorTemplateConflict` or `RuntimePreparationFailed` | Failed: kagent's message, then "new sessions still start on revision Y" or "no session can start" | As for Blocked: warning with a prior revision (kagent retries `RuntimePreparationFailed`, and a broken edit leaves new sessions on the last good revision), critical without |
-| SandboxTemplate `WorkerPoolNotFound` | Blocked: WorkerPool ns/name not found. For an edited template (`metadata.generation > 1`), the latest change is blocked and an earlier prepared revision may still serve new sandboxes | Critical on generation 1, warning after edits |
-| SandboxTemplate `PreparationFailed` | Failed: kagent's message, with the same qualification for an edited template. kagent retains its last successful revision, but the Kubernetes status names no revision | Critical on generation 1, warning after edits |
-| Any other `Ready=False` reason | The reason (orange) | Warning |
-| `EgressPoliciesApplied=False` (`EgressPolicyNotFound`, `InvalidEgressPolicy`, `EgressGrantConflict`) | Egress not applied: kagent's message, which names the policy. On a Ready object the badge says so | Warning, its own Issue beside any other: kagent reports grants apart from readiness and the runtime runs without them |
+**Credentials and permissions**
 
-Each Issue's `message` is the cause, in kagent's words; its one next step is in `action`. Issues use Radar's own reasons (`pkg/kagent.Reason*`), titled by what they mean for sessions ("No session can start", "Latest change blocked", "Latest change failed", "API key Secret missing", "Tool discovery failed", "Egress grants not applied"…), in the `agent_configuration` category (Configuration); kagent's own reason stays on the condition. The generic Ready-condition walk leaves these five kinds to these rules, so one problem is one Issue and a Preparing agent inside its window raises none. The drawer, REST and MCP keep every condition as kagent wrote it.
+- With authentication enabled, `RemoteMCPServer`, `ModelConfig`, `Harness` and `SandboxTemplate` in `api.kagent.dev` require exact-kind Kubernetes access across lists, details, search, Issues, MCP and AI context. [Authentication](authentication.md#cluster-rbac-for-the-radar-serviceaccount)
+- The Helm chart enables `rbac.crdGroups.kagent` by default. It collects those four credential-bearing kinds only when the installation grants Secrets through `rbac.secrets`, `rbac.helm`, authentication or cloud mode. Radar Cloud’s caller baseline withholds them. [Cloud RBAC baseline](cloud-rbac-baseline.md)
+- Radar redacts inline headers, tokens, environment values, URL credentials and queries, and credential-bearing command arguments in rendered views and summaries. The raw YAML is available to callers with permission to read the object.
 
-**ModelConfig, ModelProviderConfig, RemoteMCPServer.** Their Issues are warnings: an Agent that uses a broken one reports its own blocked reference, with the severity its sessions warrant.
-
-- ModelConfig: Accepted (healthy) when both conditions are True; Rejected (`Accepted=False`, e.g. `ModelConfigMissing`); Blocked (`ResolvedRefs=False`: `APIKeySecretNotFound`, `APIKeySecretKeyNotFound` and the other Secret and ConfigMap reasons; the next step names the Secret, and the key when one is missing).
-- ModelProviderConfig: Ready, or the `Ready=False` reason, should a controller write it; kagent 1.0.1 leaves `status` empty (observed), which reads **No status**: "kagent doesn't report status for this kind".
-- RemoteMCPServer: its only condition is `Accepted`. Ready with "Discovered N tools"; **Discovery off** (neutral, not a failure) for `DiscoveryDisabled`, set by the `kagent.dev/discovery` label or `actorJwt`, when each runtime discovers tools itself; Discovery failed for `DiscoveryFailed` (unreachable or not an MCP server, observed) and `InvalidDiscovery` (in the source). An Agent that binds a server whose discovery failed, or a tool name the server doesn't offer, still reads Ready (observed on 1.0.1). That status is the controller's discovery; each agent runtime discovers tools again on every invocation and omits a server's tools when its own attempt fails (`failed to discover MCP tools; omitting toolset for this invocation` in its log), which Radar can't see. The server's Issue says so, and the Agent's drawer shows each bound server's status (below); Radar raises no Issue on the Agent for it.
-
-**Agent drawer.** The reading with kagent's words leads. Then the revisions: which one new sessions start on (`latestSuccessfulRevision`, 12-hex, full value on hover) and the latest change (`desiredRevision`, absent while kagent can't compile it), the workload image, kagent's warnings (first 10), and **Conversation outcomes: not visible to Radar**: Ready means kagent can start sessions, not that conversations succeed. If kagent's controller could not discover a bound RemoteMCPServer's tools, a banner says since when, and that the runtime omits a server's tools when its own discovery fails. When the drawer shows the Agent's Issues, the reading's banner is left to the Issue card, and the Reading row shows only for a Ready agent. Then the dependencies the current spec declares, each a link: the template (inline or the AgentTemplate), its model, the Harness with its type, WorkerPool (`ate.dev`), image override, summarizer and memory models, egress policies, MCP servers with each one's own status, their selected tools (and any kagent's controller didn't discover) and whether approval is required, subagents and skills; lists stop at 8 with "+N more". The drawer reads the AgentTemplate, the Harness, the ModelConfigs they name (each with its status badge; a missing one is named, not linked) and up to 8 RemoteMCPServers as the caller, through the ordinary resource GET, and a row it couldn't read says so (not read, not found, or not readable) rather than showing nothing. A reference to another group's kind is shown with its group and not linked. These rows say what is declared, not that each object exists: kagent's status names what it couldn't resolve. The renderer takes a `sessions` slot, filled by the host with the existing per-Agent session summary. The workspace re-homes this declaration renderer under Spec & status. Code: `packages/k8s-ui/src/components/resources/renderers/KagentAgentRenderer.tsx`, host wrapper `web/src/components/kagent/`.
-
-**Workspace and sidebar.** The Agents row's kagent section now opens Overview,
-Agents, MCP servers and Models. The Overview’s session counts link to the
-attributed sessions in Agent Substrate’s Actors list. A separate link includes
-unattributed sessions. The namespace picker narrows configuration inventory and findings; the
-badge counts atomic configuration findings, qualified as lower bounds when
-partial. Dependency failures show the Agents they affect and whether each is
-blocked (first reported cause), may run without its tools, or only declares the
-dependency. Object pages pin the context and separate latest-change declarations
-from the revision new sessions run. Sessions and Revisions tabs expose attributed
-runtime evidence; conversation outcomes stay not visible. The new pages retain
-raw YAML under the same read policy as the generic resource views. Older Radars keep the
-existing generic list and drawer. Screen routes, coverage and evidence rules:
-[kagent.md](kagent.md#screens-and-navigation).
-The curated lists for ModelConfig, ModelProviderConfig, RemoteMCPServer and SandboxTemplate show Radar's Status along with provider and model, provider and endpoint, redacted URL and discovered tool count, or WorkerPool, respectively.
-
-**Credentials.** Audit of the eight kinds' Go types (kagent v1.0.1 and main; full field list with file:line in the PR):
-
-| Kind | Where a credential can sit as a literal | Read policy |
-|---|---|---|
-| RemoteMCPServer | `spec.headersFrom[].value` (request headers; `valueFrom` names a Secret or ConfigMap instead); `spec.url` (no pattern: user info or a query token); discovery errors quoted in `status.conditions[].message` | Exact kind access |
-| ModelConfig | `spec.defaultHeaders` values; `spec.azureOpenAI.azureAdToken` (v1.0.1 only); the provider URLs `spec.{openAI,anthropic,mistral,gemini}.baseUrl`, `azureOpenAI.azureEndpoint`, `ollama.host` (may be scheme-less), `sapAICore.{baseUrl,authUrl}`, `foundry.endpoint`. API keys are Secret references (`apiKeySecret`). `status.secretHash` is an unsalted SHA-256 of the referenced Secrets' bytes, which confirms a guessed key | Exact kind access |
-| Harness | `spec.env[].value`: literal runtime environment, which kagent has no Secret reference for yet; `spec.workload.{command,args}`; `spec.substrate.snapshotPolicy.location` | Exact kind access |
-| SandboxTemplate | `spec.env[].value`, as Harness; `spec.substrate.snapshotPolicy.location` | Exact kind access |
-| AgentTemplate (and an Agent's inline template) | Skill and plugin sources' `git.url` and `bucket.s3.endpoint` (user info, a presigned query); free text in `systemPrompt` and descriptions | Namespace visibility |
-| ModelProviderConfig | None by field: credentials are Secret references and `spec.endpoint`'s pattern forbids user info and a query | Namespace visibility |
-| EgressPolicy | None by field: `authentication.secretKeyRef` names a Secret; `prefix` is meant for `Bearer ` | Namespace visibility |
-| Agent | None beyond its inline template | Namespace visibility |
-
-RemoteMCPServers, ModelConfigs, Harnesses and SandboxTemplates in `api.kagent.dev` use the exact-kind read policy (`internal/k8s/kagent_credentials.go`). With authentication on, lists, details, counts, search, AI context, MCP and Issues need the caller's own `list` or `get` permission on the kind in the namespace. Topology omits these kinds because its frames are authorized by namespace. Agent Sandbox's `extensions.agents.x-k8s.io` SandboxTemplate keeps namespace visibility.
-
-Redaction is structural, not by key name, and runs before the generic pass in AI context (`pkg/ai/context/redact_kagent.go`) and in the generic drawer (`redactKagentLiterals` in k8s-ui): literal header, token and environment values are blanked ("Set inline (not shown)" in the drawer); the URL fields above lose their user info, query and fragment; any other URL in spec or status text, condition messages and kagent's warnings included, loses its user info and the entire query and fragment, including values under parameter names such as `code`; the user info is also blanked in a scheme-less `user:password@host` (an Ollama host can be written so; an e-mail address or image digest is left alone); a Harness's (or SandboxTemplate's) workload command and args are redacted element by element, without parsing shell text: an element that mentions a credential (token, secret, password, api key, authorization, bearer, cookie, private or access key) or holds a URL with user info reads "[redacted: may hold a credential]", so does the element after a bare credential flag (`--token x`), and any other element keeps its text with its URLs' user info and query removed. A `sh -c` payload is one element, so a nested or chained command is covered without parsing it; a harmless `--key-file=/x` is over-redacted, which is accepted since the YAML still shows it; curated URL cells and server-provided printer-column cells use the same rule; `status.secretHash` and the last-applied annotation are dropped. Names, Secret references and digests stay. The URL and argument rules live in `pkg/kagent/redact.go`, mirrored in k8s-ui, and `pkg/kagent/testdata/redaction.json` pins both. Issues and AI summaries quote condition messages with the same URL rule. This is presentation: the YAML tab shows the object to whoever may read it.
-
-**The four ways Radar runs.** Locally (auth off) every read is the kubeconfig user's own. In-cluster with authentication, the shared cache holds the kinds and each read is checked as above; the Agent drawer reads the template and Harness through the ordinary GET, as the caller. Radar Hub's newest UI reads status from the object itself, so it works against any Radar; the exact-kind gate is the server's, so an older Radar can serve these kinds by namespace visibility, while the UI still blanks their literal values. Shared without authentication (the chart's default), the chart collects the four credential-bearing kinds only when it grants Secrets, so by default they are not read at all; when it does, anyone who reaches Radar can read them, as with Secrets. The configuration workspace uses the same collection ceiling and a redacted projection; runtime endpoints refuse shared access without sign-in ([kagent.md](kagent.md#run-modes)).
-
-**Chart RBAC.** `rbac.crdGroups.kagent`, on by default like the other agent runtimes, grants `get/list/watch` on Agents, AgentTemplates, ModelProviderConfigs and EgressPolicies; RemoteMCPServers, ModelConfigs, Harnesses and SandboxTemplates come with the Secrets grant (`rbac.secrets`, `rbac.helm`, authentication or cloud mode), as MetalLB BGPPeers do. Without the grant, the drawer still shows declared references and says which ones it could not read. Issues for uncollected kinds are unavailable. Radar Cloud's caller baseline grants Agents, AgentTemplates, EgressPolicies and ModelProviderConfigs and withholds the rest ([cloud-rbac-baseline.md](cloud-rbac-baseline.md)).
-
-**Workspace backend:** `GET /api/kagent/workspace` composes caller-readable configuration, declared references, dependency impact and findings with per-kind coverage; `GET /api/substrate/kagent/summary` supplies bounded runtime counts, and `kagent=sessions` selects Agent sessions plus unattributed actors. See [kagent.md](kagent.md) for their evidence and count contracts, and [substrate.md](substrate.md#which-agent-a-session-belongs-to) for attribution. The workspace screens negotiate these capabilities independently.
-
-**Not covered:** conversation contents and outcomes (kagent keeps them in its database), kagent UI links, authoring, and relationships beyond the drawer's declared dependencies (topology shows generic owner edges only).
+Status rules, credential audit and workspace contracts are in [kagent.md](kagent.md). Runtime attribution is in [Agent Substrate](substrate.md#which-agent-a-session-belongs-to).
 
 ## Local runtime evidence: RabbitMQ, NATS and Vault
 
