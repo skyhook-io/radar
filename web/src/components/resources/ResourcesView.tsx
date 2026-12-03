@@ -297,6 +297,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   })
 
   // Map to ResourceQueryResult shape
+  const refetchSelectedKind = selectedKindQuery.refetch
   const selectedKindQueryResult: ResourceQueryResult | undefined = useMemo(() => {
     if (!selectedKind) return undefined
     return {
@@ -307,11 +308,11 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       isLoading: waitingForGuardCount || selectedKindQuery.isLoading,
       error: selectedKindQueryBlocked ? undefined : selectedKindQuery.error,
       refetch: selectedKindReadLive
-        ? () => { void selectedKindQuery.refetch(); void refetchCertExpiry() }
-        : selectedKindQuery.refetch,
+        ? () => { void refetchSelectedKind(); void refetchCertExpiry() }
+        : refetchSelectedKind,
       dataUpdatedAt: selectedKindQuery.dataUpdatedAt,
     }
-  }, [selectedKind, selectedKindQueryBlocked, waitingForGuardCount, selectedKindQuery.data?.items, selectedKindQuery.data?.coverage, selectedKindQuery.isLoading, selectedKindQuery.error, selectedKindQuery.refetch, selectedKindQuery.dataUpdatedAt, selectedKindReadLive, refetchCertExpiry])
+  }, [selectedKind, selectedKindQueryBlocked, waitingForGuardCount, selectedKindQuery.data?.items, selectedKindQuery.data?.coverage, selectedKindQuery.isLoading, selectedKindQuery.error, refetchSelectedKind, selectedKindQuery.dataUpdatedAt, selectedKindReadLive, refetchCertExpiry])
 
   // An empty filtered list reads as "there are none" unless it says what the
   // filter hides. Under --namespace-scope the cache holds no other namespace,
