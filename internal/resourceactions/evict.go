@@ -126,6 +126,9 @@ func registerPodEvictAction(e *Engine) error {
 					err,
 				)
 			}
+			if refusal := radarRefusal(err); refusal != nil {
+				return nil, refusal
+			}
 			return nil, ErrDispatchUnknown("eviction request for "+targetDesc+" did not return an accepted confirmation; inspect the Pod and PDB before retrying", err)
 		}
 		return &ExecuteResult{

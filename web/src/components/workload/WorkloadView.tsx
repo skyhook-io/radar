@@ -42,6 +42,9 @@ import {
   setImageWrites,
   setImageSelectionKey,
   gitOpsWriteEvidencePaths,
+  isRadarAccessReason,
+  type AccessReason,
+  offeredWorkloadWrites,
   type SetImageSelection,
   type WorkloadImageTarget,
 } from '@skyhook-io/k8s-ui'
@@ -89,6 +92,7 @@ import {
   useRollbackWorkload,
   useRolloutAction,
   useRolloutCapabilities,
+  type RolloutCapabilities,
   useWorkloadPods,
   useFluxReconcile,
   useFluxSyncWithSource,
@@ -105,6 +109,7 @@ import {
   useNodeDrainActivity,
   useDrainPlan,
   useCascadeDeletePreview,
+  useDeleteAccess,
   useResourceEvents,
   useResource,
   useWorkloadRuns,
@@ -358,6 +363,16 @@ interface ImageTargetOwnershipContext {
   response: ResourceWithRelationships<Record<string, unknown>>
 }
 
+// rolloutActionAccess is the capabilities endpoint's verdict for the actions
+// that may write the Rollout's workloadRef target rather than the Rollout.
+function rolloutActionAccess(caps: RolloutCapabilities) {
+  const access: Partial<Record<'setImage' | 'restart' | 'rollback', { allowed: boolean; reason?: AccessReason }>> = {}
+  for (const action of ['setImage', 'restart', 'rollback'] as const) {
+    if (caps[action] !== undefined) access[action] = { allowed: caps[action] === true, reason: caps.reasons?.[action] }
+  }
+  return access
+}
+
 function useActionsBarProps(
   kind: string,
   namespace: string,
@@ -370,13 +385,16 @@ function useActionsBarProps(
 ) {
   const [deletePreviewOpen, setDeletePreviewOpen] = useState(false)
   const { showCopied } = useToast()
-  const { features } = useCapabilitiesContext()
+  const { features, impersonation } = useCapabilitiesContext()
   const openTerminal = useOpenTerminal()
   const openLogs = useOpenLogs()
   const openWorkloadLogs = useOpenWorkloadLogs()
   const openNodeTerminal = useOpenNodeTerminal()
   const nsCaps = useNamespacedCapabilities(namespace)
-  const { canViewLogs, canPortForward, workloadWrites, workloadWritesPending } = nsCaps
+  const { canViewLogs, canPortForward, workloadWritesPending } = nsCaps
+  // A write the Radar ceiling refuses stays offered; the actions bar shows it
+  // disabled with the reason instead of hiding it like the user's own denial.
+  const workloadWrites = offeredWorkloadWrites(nsCaps.workloadWrites, nsCaps)
   const { canExec, debugImage, unverifiedReview, debugDenial, reviewStatus } = usePodDetailAccess(pod, nsCaps)
   const queryClient = useQueryClient()
   // Live forward when local+RBAC; otherwise (in-cluster/Cloud) still surface the
@@ -407,11 +425,11 @@ function useActionsBarProps(
   // Restart and Rollback are the generic workload buttons, so a Rollout has to
   // withhold the callback the way promote-full does. Permissive until the probe
   // answers — withholding while it loads would flicker the shared buttons.
-  const rolloutAllows = (verb: 'restart' | 'rollback') =>
-    !isRollout || !rolloutCapabilities || rolloutCapabilities[verb]
+  const rolloutAllows = (verb: 'restart' | 'rollback' | 'setImage') =>
+    !isRollout || !rolloutCapabilities || rolloutCapabilities[verb] === true || isRadarAccessReason(rolloutCapabilities.reasons?.[verb])
   const imageUpdatesSupported = features?.workloadImages === true
   const canSetImages = isRolloutShape
-    ? imageUpdatesSupported && isRollout && !rolloutCapabilitiesPending && rolloutCapabilities?.setImage === true
+    ? imageUpdatesSupported && isRollout && !rolloutCapabilitiesPending && Boolean(rolloutCapabilities) && rolloutAllows('setImage')
     : !workloadWritesPending && canSetWorkloadImages({ name: kind, group }, workloadWrites, imageUpdatesSupported)
   const { support: replicaSetLogSupport } = useRadarFeature('replicaSetLogs')
   const isAppsReplicaSet = kind === 'replicasets' && group === 'apps'
@@ -471,6 +489,8 @@ function useActionsBarProps(
     cascadeEnabled && deletePreviewOpen,
   )
 
+  const { data: deleteAccess } = useDeleteAccess(kind, namespace, name, group, !isVeleroBackupKind(kind, group))
+
   const canNodeWrite = useCanNodeWrite()
   const cordonMutation = useCordonNode()
   const uncordonMutation = useUncordonNode()
@@ -515,6 +535,13 @@ function useActionsBarProps(
           callbacks?: { onSuccess?: () => void },
         ) => deleteMutation.mutate(params, { onSuccess: result => { if (!result.outcomeUnknown) callbacks?.onSuccess?.() } }),
     isDeleting: deleteMutation.isPending,
+    deleteAccess,
+    impersonation,
+    // Until the namespace answer arrives, the cluster-wide reasons would wrongly
+    // disable actions the namespace allows.
+    capabilityReasons: workloadWritesPending ? undefined : nsCaps.reasons,
+    capabilityNeeds: workloadWritesPending ? undefined : nsCaps.needs,
+    workloadActionAccess: isRollout && rolloutCapabilities ? rolloutActionAccess(rolloutCapabilities) : undefined,
     onDeletePreviewOpenChange: setDeletePreviewOpen,
     cascadeDetail: cascadePreview,
     cascadeDependents: cascadePreview?.dependents,
@@ -801,6 +828,7 @@ export function WorkloadView({
   )
   const certificateInfo = resourceResponse?.certificateInfo
   const certificateSigningRequest = resourceResponse?.certificateSigningRequest
+  const secretValuesWithheld = resourceResponse?.secretValuesWithheld
   const hpaDiagnosis = resourceResponse?.hpaDiagnosis
   const activeImageTargetOwnership = useMemo(
     () =>
@@ -1425,6 +1453,7 @@ export function WorkloadView({
         onOpenApplication={handleOpenApplication}
         certificateInfo={certificateInfo}
         certificateSigningRequest={certificateSigningRequest}
+        secretValuesWithheld={secretValuesWithheld}
         hpaDiagnosis={hpaDiagnosis}
         workloadPods={supportsWorkloadPods ? workloadPodsQuery.data?.pods : undefined}
         onEvaluateCapacity={

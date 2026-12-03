@@ -13,10 +13,14 @@ import (
 	"google.golang.org/grpc/status"
 	authv1 "k8s.io/api/authentication/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
 	ktesting "k8s.io/client-go/testing"
+
+	"github.com/skyhook-io/radar/internal/k8s"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 )
 
 // A caller's request mints; what reads after it, a background refresh
@@ -291,5 +295,17 @@ func TestCallerMintRefusalDoesNotDelaySharedTokenRecovery(t *testing.T) {
 	}
 	if got, err := source.token(t.Context()); err != nil || got != "token-2" {
 		t.Fatalf("shared token = %q, %v", got, err)
+	}
+}
+
+// A mint the ceiling refuses keeps Radar's message, which names the grant
+// (operate in ate-system), instead of blaming the person's own access.
+func TestMintErrorKeepsTheCeilingRefusal(t *testing.T) {
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained})
+	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
+	message := k8s.RadarCeilingMessage + ": needs operate in ate-system."
+	err := mintError(&apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: 403, Reason: metav1.StatusReason(k8s.ErrorCodeRadarCeiling), Message: message}})
+	if err.Code != CodeMintDenied || err.Message != message {
+		t.Fatalf("mintError = %+v", err)
 	}
 }

@@ -2,6 +2,7 @@ package helm
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,8 +14,8 @@ import (
 // InstallFreshAsUser refuses all existing release history and requires a locally
 // configured source. Unlike the UI's recovery workflow, an agent's install never
 // implicitly upgrades or replaces a failed/uninstalled release.
-func (c *Client) InstallFreshAsUser(req *InstallRequest, user *pkgauth.User) (*HelmRelease, error) {
-	cfg, err := c.getActionConfigForUser(req.Namespace, user)
+func (c *Client) InstallFreshAsUser(ctx context.Context, req *InstallRequest, user *pkgauth.User) (*HelmRelease, error) {
+	cfg, err := c.actionConfigForRequest(ctx, req.Namespace, user)
 	if err != nil {
 		return nil, err
 	}

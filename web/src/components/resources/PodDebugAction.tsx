@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Bug } from 'lucide-react'
-import { ActionConfirmDialog, getDefaultContainerName, getExecContainerNames, useOpenTerminal, type ActionConfirmResult } from '@skyhook-io/k8s-ui'
+import { accessReasonCopy, ActionConfirmDialog, getDefaultContainerName, getExecContainerNames, isRadarAccessReason, useOpenTerminal, type AccessReason, type ActionConfirmResult, type ImpersonationCapability } from '@skyhook-io/k8s-ui'
 import { PodDebugPermission, PodDebugPermissionScope, usePodDebugContext } from './PodDebugPermission'
 import { Tooltip } from '../ui/Tooltip'
 import { actionDialogResult } from '../../api/actions'
@@ -53,11 +53,16 @@ export function debugAccessMessage(readOnly: boolean, error: unknown, state: str
   return <>{reason} permission to <PodDebugPermissionScope pod={pod?.metadata} />.</>
 }
 
+// Copy for a debug refusal that comes from Radar, not the user's role.
+function radarDenialCopy(reason: AccessReason | undefined, impersonation?: ImpersonationCapability): string | undefined {
+  return isRadarAccessReason(reason) ? accessReasonCopy(reason, impersonation) : undefined
+}
+
 export function usePodDetailAccess(pod: PodDebugTarget | undefined, namespace: {
   canExec: boolean; canOpenEphemeralTerminal: boolean; podDebugImage?: string
 }) {
   const { embedded } = useNavCustomization()
-  const { deployment } = useCapabilitiesContext()
+  const { deployment, impersonation } = useCapabilitiesContext()
   const eligible = pod?.apiVersion === 'v1' && pod.kind === 'Pod' && pod.status.phase === 'Running' && !pod.metadata.deletionTimestamp
   const execOnly = !!embedded || deployment?.mode === 'cloud' || !pod || !runningPodDebugTargets(pod)?.length
   const { query, unverifiedImage, unverifiedReview, recheckAccess } = usePodDebugAccess(pod?.metadata.namespace ?? '', pod?.metadata.name ?? '', pod?.metadata.uid ?? '',
@@ -72,13 +77,13 @@ export function usePodDetailAccess(pod: PodDebugTarget | undefined, namespace: {
     debugImage,
     reviewStatus: { message: debugAccessMessage(readOnly, query.error, named?.state, pod), refusal: readOnly ? undefined : query.data?.refusedAttempt?.message,
       recheck: readOnly ? undefined : recheckAccess, checking: query.isFetching },
-    debugDenial: !execOnly && named?.state === 'denied' ? { refusal: named.refusedAttempt?.message } : undefined,
+    debugDenial: !execOnly && named?.state === 'denied' ? { refusal: named.refusedAttempt?.message, reason: radarDenialCopy(named.reasonCode, impersonation) } : undefined,
     unverifiedReview: namespace.podDebugImage ? undefined : unverifiedReview,
   }
 }
 
 export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedReview, debugDenial, reviewStatus, hideLauncher }: {
-  pod: PodDebugTarget; defaultImage?: string; hideLauncher?: boolean; failedContainer?: string; debugDenial?: { refusal?: string }; unverifiedReview?: ReturnType<typeof usePodDebugAccess>['unverifiedReview']; reviewStatus?: ReturnType<typeof usePodDetailAccess>['reviewStatus']
+  pod: PodDebugTarget; defaultImage?: string; hideLauncher?: boolean; failedContainer?: string; debugDenial?: { refusal?: string; reason?: string }; unverifiedReview?: ReturnType<typeof usePodDebugAccess>['unverifiedReview']; reviewStatus?: ReturnType<typeof usePodDetailAccess>['reviewStatus']
 }) {
   const openTerminal = useOpenTerminal()
   const eligibleTargets = runningPodDebugTargets(pod)
@@ -155,13 +160,13 @@ export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedR
 
   if (!draft && (!targets.length || (!defaultImage && !debugDenial))) return null
   return <>
-    {!hideLauncher && targets.length > 0 && (debugDenial ? <Tooltip content="View the permission needed to debug this Pod">
+    {!hideLauncher && targets.length > 0 && (debugDenial ? <Tooltip content={debugDenial.reason ?? 'View the permission needed to debug this Pod'}>
       <button type="button" className="btn-secondary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium" onClick={show}><Bug className="h-3.5 w-3.5" />Debug</button>
     </Tooltip> : defaultImage && <button type="button" className={`${failedContainer ? 'btn-brand' : 'btn-secondary'} flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium`} onClick={show}>
       <Bug className="h-3.5 w-3.5" />{unverifiedReview ? recheckRequired ? 'Review debug refusal' : refused ? 'Review another debug attempt' : 'Review debug container' : failedContainer ? 'Start a debug container' : 'Debug'}
     </button>)}
     <ActionConfirmDialog open={!!draft} title="Debug Pod" context={draft?.context} writes={canReview ? [{ summary: `Update pods/ephemeralcontainers on ${namespace}/${name}` }] : []} subject={{ kind: 'Pod', namespace, name }}
-      effect={blockedMessage || (debugDenial ? <PodDebugPermission namespace={namespace} name={name} /> : 'Start an ephemeral container and open a terminal in it. Its entry stays on the Pod until the Pod is deleted.')}
+      effect={blockedMessage || (debugDenial ? debugDenial.reason ?? <PodDebugPermission namespace={namespace} name={name} /> : 'Start an ephemeral container and open a terminal in it. Its entry stays on the Pod until the Pod is deleted.')}
       onClose={() => {
         if (submitting.current) return
         setDraft(undefined)

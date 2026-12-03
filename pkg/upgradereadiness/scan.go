@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -377,6 +378,8 @@ func scanDeprecatedAPIRequests(input *Input, target *utilversion.Version) Check 
 		case APIMetricsTooLarge:
 			check.Summary = "API usage metrics are too large; Radar could not inspect deprecated API requests."
 			check.Caveat = fmt.Sprintf("The API server /metrics response exceeded Radar's size limit: %d MiB for the full response or %d KiB for a metric line.", APIMetricsResponseLimit>>20, APIMetricsLineLimit>>10)
+		case APIMetricsRadarCeiling:
+			check.Caveat = "Not enabled for Radar on this cluster: its ceiling doesn't allow reading the API server /metrics, which read includes. Upgrade the Radar Helm chart so its ceiling covers it."
 		case APIMetricsForbidden:
 			check.Caveat = "Grant get on the API server /metrics non-resource URL to the current identity to enable this evidence. Radar Cloud's default role intentionally omits this broader read."
 			check.References = append(check.References, cloudMetricsPermissionReference)
@@ -1211,18 +1214,35 @@ func nodeRuntimeCoverageCaveat(input *Input, unavailable string) string {
 	if input.Nodes == nil || !input.NodeProxyForbidden {
 		return unavailable
 	}
+	if input.NodeProxyRadarCeiling {
+		return appendCaveat(unavailable, "Radar doesn't collect kubelet metrics and configuration in constrained impersonation mode.")
+	}
 	return appendCaveat(unavailable, "At least one nodes/proxy request was forbidden; ask a cluster administrator to grant the current identity get access to nodes/proxy to inspect kubelet metrics and effective configuration.")
 }
 
 func appendSourceManifestCoverageCaveats(check *Check, input *Input, lastAppliedParseErrors int) {
-	if input.ManifestResources == nil {
-		if input.SourceObjects == nil {
-			check.Caveat = appendCaveat(check.Caveat, "Stored Helm release manifests and kubectl last-applied configuration were unavailable.")
-		} else {
-			check.Caveat = appendCaveat(check.Caveat, "Stored Helm release manifests were unavailable; only kubectl last-applied configuration was inspected.")
+	unavailable := input.HelmUnavailableNamespaces
+	if input.HelmRadarCeiling {
+		refusal := "Not enabled for Radar on this cluster: needs secrets in each Helm release's namespace, so stored Helm release manifests weren't inspected."
+		if len(input.HelmRadarCeilingNamespaces) > 0 {
+			refusal = "Not enabled for Radar on this cluster: needs secrets in " + formatBoundedList(input.HelmRadarCeilingNamespaces, ", ") + ", so stored Helm release manifests weren't inspected there."
 		}
-	} else if len(input.HelmUnavailableNamespaces) > 0 {
-		check.Caveat = appendCaveat(check.Caveat, "Stored Helm release manifests could not be read in: "+formatBoundedList(input.HelmUnavailableNamespaces, ", ")+".")
+		check.Caveat = appendCaveat(check.Caveat, refusal)
+		unavailable = slices.DeleteFunc(slices.Clone(unavailable), func(namespace string) bool {
+			return slices.Contains(input.HelmRadarCeilingNamespaces, namespace)
+		})
+	}
+	switch {
+	case input.ManifestResources == nil && input.HelmRadarCeiling && input.SourceObjects == nil:
+		check.Caveat = appendCaveat(check.Caveat, "The kubectl last-applied configuration was unavailable too.")
+	case input.ManifestResources == nil && input.HelmRadarCeiling:
+		check.Caveat = appendCaveat(check.Caveat, "Only kubectl last-applied configuration was inspected.")
+	case input.ManifestResources == nil && input.SourceObjects == nil:
+		check.Caveat = appendCaveat(check.Caveat, "Stored Helm release manifests and kubectl last-applied configuration were unavailable.")
+	case input.ManifestResources == nil:
+		check.Caveat = appendCaveat(check.Caveat, "Stored Helm release manifests were unavailable; only kubectl last-applied configuration was inspected.")
+	case len(unavailable) > 0:
+		check.Caveat = appendCaveat(check.Caveat, "Stored Helm release manifests could not be read in: "+formatBoundedList(unavailable, ", ")+".")
 	}
 	if input.HelmScopedNamespaces != nil {
 		check.Caveat = appendCaveat(check.Caveat, scopedCoverageNote(input.HelmScopedNamespaces, "stored Helm release manifests"))

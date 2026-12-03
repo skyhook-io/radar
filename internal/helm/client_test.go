@@ -1708,8 +1708,8 @@ func TestCompareVersions(t *testing.T) {
 func TestListManifestResourcesAcrossNamespacesHonorsCancellationBetweenNamespaces(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	resources, unavailable, parseErrors, err := (&Client{}).ListManifestResourcesAcrossNamespaces(ctx, []string{"default"}, nil)
-	if !errors.Is(err, context.Canceled) || len(resources) != 0 || !equalStringSlices(unavailable, []string{"default"}) || parseErrors != 0 {
+	resources, unavailable, refused, parseErrors, err := (&Client{}).ListManifestResourcesAcrossNamespaces(ctx, []string{"default"}, nil)
+	if !errors.Is(err, context.Canceled) || len(resources) != 0 || !equalStringSlices(unavailable, []string{"default"}) || len(refused) != 0 || parseErrors != 0 {
 		t.Fatalf("canceled collection = resources=%v unavailable=%v parseErrors=%d err=%v", resources, unavailable, parseErrors, err)
 	}
 }

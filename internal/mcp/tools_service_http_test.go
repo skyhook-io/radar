@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/servicehttp"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	authv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -139,4 +141,15 @@ func enableHTTPToolsForTest(t *testing.T) {
 	SetHTTPToolsEnabled(true)
 	k8s.ForceInCluster = true
 	t.Cleanup(func() { SetHTTPToolsEnabled(previous); k8s.ForceInCluster = priorMode })
+}
+
+func TestCurlServiceNamesConstrainedRefusal(t *testing.T) {
+	enableHTTPToolsForTest(t)
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained})
+	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
+	ctx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: "root", Groups: []string{"system:masters"}})
+	_, _, err := handleCurlService(ctx, nil, curlServiceInput{Namespace: "team-a", Name: "app", Port: "8080"})
+	if err == nil || err.Error() != k8s.MastersRefusalMessage+" (error_code: impersonation_identity_unsupported)" {
+		t.Fatalf("err = %v", err)
+	}
 }

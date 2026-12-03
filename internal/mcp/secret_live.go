@@ -48,7 +48,7 @@ func listSecretsLive(ctx context.Context, conn *k8s.Connection, started *k8s.Res
 	for code, namespaces := range list.Failed {
 		gaps.add(code, liveSecretListError(ctx, list.FirstErr[code], namespaces), namespaces...)
 	}
-	if readable != nil && len(list.Read) == 0 {
+	if list.Read != nil && len(list.Read) == 0 {
 		return nil, nil, withListCoverage(ctx, gaps.failure(), k8score.Secrets, target, false)
 	}
 	objs := make([]runtime.Object, 0, len(list.Items))
@@ -68,7 +68,7 @@ func listSecretsLive(ctx context.Context, conn *k8s.Connection, started *k8s.Res
 	if !resourceReadCacheIsCurrent(conn, started) {
 		return nil, nil, errConnectionChanged()
 	}
-	return listResult(ctx, k8score.Secrets, results, listCoverageFor(false, target, list.Read, readable == nil, gaps.gaps(ctx, resourceapi.MCPSetLimit, false)))
+	return listResult(ctx, k8score.Secrets, results, listCoverageFor(false, target, list.Read, list.Read == nil, gaps.gaps(ctx, resourceapi.MCPSetLimit, false)))
 }
 
 // attachLiveSecretContext adds the issue summary a cached list carries to
@@ -90,6 +90,8 @@ func liveSecretListError(ctx context.Context, err error, namespaces []string) er
 		scope = namespaceForError(namespaces)
 	}
 	switch code := k8s.LiveSecretErrorCode(err); {
+	case code == readreason.RadarCeiling:
+		return readErrorf(code, "%s: needs secrets in %s.", k8s.RadarCeilingMessage, scope)
 	case code == readreason.ListTooLarge:
 		return readErrorf(code, "There are more Secrets in this scope than Radar reads at once (%d), so it returned none. Call list_resources again with namespace set.", k8s.LiveSecretListDefaultMax)
 	case code == readreason.UserForbidden:
@@ -118,6 +120,8 @@ func getSecretLive(ctx context.Context, namespace, name string) (runtime.Object,
 		return nil, userTokenRequiredError(err)
 	case isObjectNotFound(err):
 		return nil, resourceGetError(ctx, err, k8score.Secrets, namespace, name)
+	case k8s.LiveSecretErrorCode(err) == readreason.RadarCeiling:
+		return nil, readErrorf(readreason.RadarCeiling, "%s: needs secrets in %s.", k8s.RadarCeilingMessage, namespace)
 	case k8s.LiveSecretErrorCode(err) == readreason.UserForbidden:
 		return nil, resourcePermissionError(ctx, true, "get", "", k8score.Secrets, namespace)
 	default:

@@ -174,6 +174,49 @@ export interface Capabilities {
   // An access check errored, so a false above may be unanswered rather than
   // denied. Older Radars never send it.
   checksIncomplete?: boolean
+  /** How Radar impersonates users. Absent without sign-in, in user-token mode, and from older Radars. */
+  impersonation?: ImpersonationCapability
+  /** Why each false capability is false, keyed by its JSON name ("exec", "workloadWrites.deployments"). Constrained impersonation only. */
+  reasons?: Record<string, AccessReason>
+  /** What the operator would grant to allow each capability the Radar ceiling refused, keyed like reasons. */
+  needs?: Record<string, CeilingNeed>
+}
+
+/** Capabilities Radar's ceiling must grant, in namespace when set ("operate in shop"). */
+export interface CeilingNeed {
+  capabilities: string[]
+  namespace?: string
+}
+
+/** Why an action isn't available through Radar. */
+export type AccessReason =
+  | 'user_denied'
+  | 'radar_ceiling'
+  | 'identity_unsupported'
+  | 'check_failed'
+  | 'impersonation_unavailable'
+  | 'radar_disabled'
+
+export interface ImpersonationCapability {
+  mode: 'legacy' | 'constrained'
+  /** Constrained only; null until Radar's startup check has answered. */
+  available?: boolean | null
+  checkedAt?: string
+  message?: string
+  /** Legacy only: the cluster (1.36+) supports constrained impersonation. */
+  clusterSupportsConstrained?: boolean
+}
+
+/** One permission answer; allowed null means it couldn't be checked. */
+export interface AccessAnswer {
+  allowed: boolean | null
+  reasonCode?: AccessReason
+}
+
+/** GET /api/resources/{kind}/{namespace}/{name}/delete-access */
+export interface DeleteAccess {
+  delete?: AccessAnswer
+  forceDelete?: AccessAnswer
 }
 
 // CloudConnectCapability picks the Cloud funnel's connect lane: 'driver'
@@ -277,6 +320,8 @@ export interface FeatureCapabilities {
   sealedSecretsCert?: boolean // GET /api/sealedsecrets/cert
   workflowStop?: boolean // POST /api/workflows/{namespace}/{name}/stop
   workflowTemplateSubmit?: boolean // POST /api/workflowtemplates/{namespace}/{name}/submit
+  constrainedImpersonation?: boolean // capabilities.impersonation and capabilities.reasons
+  resourceDeleteAccess?: boolean // GET /api/resources/{kind}/{namespace}/{name}/delete-access
 }
 
 // DeploymentMode is the closed set of topologies Radar can run in.
@@ -1076,6 +1121,14 @@ export interface ResourceWithRelationships<T = unknown> {
   hpaDiagnosis?: HPADiagnosis
   /** Absent from Radar versions that predate CertificateSigningRequest decoding. */
   certificateSigningRequest?: CertificateSigningRequestDetails
+  /** Set when a Secret was served without its values, saying why. */
+  secretValuesWithheld?: SecretValuesWithheld
+}
+
+export interface SecretValuesWithheld {
+  error_code: string
+  error: string
+  ceiling?: CeilingNeed
 }
 
 // API Resource (from discovery endpoint)

@@ -14,6 +14,7 @@ import (
 	"time"
 	"unsafe"
 
+	authv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -109,6 +110,10 @@ func LiveSecretReadAvailable(user *pkgauth.User) bool {
 	return ForceDisableSecretCollection && user != nil && user.Username != "" && !user.System && !pkgauth.IsBackgroundUsername(user.Username)
 }
 
+// errLiveSecretCeilingUnchecked is a namespace whose ceiling check failed, so
+// Radar didn't list it.
+var errLiveSecretCeilingUnchecked = errors.New("Radar couldn't check whether its ceiling allows listing Secrets here")
+
 // ErrLiveSecretListTooLarge is a live Secret list over its item or byte budget.
 var ErrLiveSecretListTooLarge = fmt.Errorf("%w: too many Secrets to read live", k8score.ErrResourceListTooLarge)
 
@@ -130,8 +135,11 @@ type LiveSecretList struct {
 }
 
 // LiveSecretErrorCode classifies a failed live Secret read. The request ran
-// as the person, so a refusal is theirs.
+// as the person, so a refusal is theirs, unless Radar's ceiling made it.
 func LiveSecretErrorCode(err error) readreason.Code {
+	if code, _, _ := RadarRefusal(err); code == ErrorCodeRadarCeiling {
+		return readreason.RadarCeiling
+	}
 	switch {
 	case apierrors.IsForbidden(err), apierrors.IsUnauthorized(err):
 		return readreason.UserForbidden
@@ -254,6 +262,15 @@ func ListSecretsLive(ctx context.Context, namespaces []string, maxItems int) (Li
 	defer cancel()
 	budget := &liveSecretBudget{items: maxItems, bytes: liveSecretByteBudget, cancel: cancel, settled: make(chan struct{})}
 
+	var refused, unchecked []string
+	if namespaces == nil && pkgauth.ConstrainedImpersonation() {
+		// The ceiling grants Secrets per namespace, so a cluster-wide list as
+		// the person is refused even for a cluster admin. List where the
+		// ceiling allows and report the rest without sending them.
+		all := slices.Sorted(slices.Values(BoundOrCurrent(ctx).AllNamespaceNames()))
+		namespaces, refused, unchecked = PartitionNamespacesByCeiling(ctx, "", "secrets", "list", all)
+	}
+
 	if namespaces == nil {
 		items, err := listSecretNamespace(ctx, client, metav1.NamespaceAll, budget)
 		if budget.exceeded() {
@@ -272,6 +289,12 @@ func ListSecretsLive(ctx context.Context, namespaces []string, maxItems int) (Li
 		result = LiveSecretList{Read: []string{}, Failed: map[readreason.Code][]string{}, FirstErr: map[readreason.Code]error{}}
 		slots  = make(chan struct{}, liveSecretConcurrency)
 	)
+	for _, ns := range refused {
+		result.fail(ns, CeilingRefusalError(authv1.ResourceAttributes{Namespace: ns, Resource: "secrets", Verb: "list"}))
+	}
+	for _, ns := range unchecked {
+		result.fail(ns, errLiveSecretCeilingUnchecked)
+	}
 	for _, ns := range namespaces {
 		wg.Add(1)
 		go func() {

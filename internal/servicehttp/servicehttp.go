@@ -99,8 +99,10 @@ func friendlyDialError(err error) string {
 // authorizeCurl checks the caller may reach the Service. Direct-dial bypasses the
 // apiserver, so we re-create the authorization it would have enforced for
 // services/proxy as the calling user, or as Radar's ServiceAccount on an
-// unauthenticated MCP listener. The no-auth UI retains operator access.
-func authorizeCurl(ctx context.Context, conn *k8s.Connection, namespace, name string, requireServiceAccountPermission bool) (bool, error) {
+// unauthenticated MCP listener. The no-auth UI retains operator access. A
+// refusal by Radar's constrained impersonation, not the caller's own
+// permissions, comes back as its error code.
+func authorizeCurl(ctx context.Context, conn *k8s.Connection, namespace, name string, requireServiceAccountPermission bool) (allowed bool, refusalCode string, err error) {
 	user := auth.UserFromContext(ctx)
 	attrs := &authv1.ResourceAttributes{
 		Namespace:   namespace,
@@ -113,39 +115,47 @@ func authorizeCurl(ctx context.Context, conn *k8s.Connection, namespace, name st
 		// The existing no-auth UI uses the operator's network access. External
 		// agents additionally need an explicit services/proxy grant to Radar.
 		if !requireServiceAccountPermission {
-			return true, nil
+			return true, "", nil
 		}
 		client := conn.Client()
 		if client == nil {
-			return false, fmt.Errorf("k8s client not initialized")
+			return false, "", fmt.Errorf("k8s client not initialized")
 		}
 		result, err := client.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authv1.SelfSubjectAccessReview{Spec: authv1.SelfSubjectAccessReviewSpec{ResourceAttributes: attrs}}, metav1.CreateOptions{})
 		if err != nil {
-			return false, err
+			return false, "", err
 		}
-		return result.Status.Allowed, nil
+		return result.Status.Allowed, "", nil
 	}
 	if pkgauth.UserTokenMode() && !user.System {
 		// No impersonation to fall back on: a person reaches a Service only
 		// with their own token, and the API server answers as them.
 		if user.Token == "" {
-			return false, nil
+			return false, "", nil
 		}
 		client := k8s.ClientFromContext(ctx)
 		if client == nil {
-			return false, fmt.Errorf("k8s client not initialized")
+			return false, "", fmt.Errorf("k8s client not initialized")
 		}
 		result, err := client.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authv1.SelfSubjectAccessReview{
 			Spec: authv1.SelfSubjectAccessReviewSpec{ResourceAttributes: attrs},
 		}, metav1.CreateOptions{})
 		if err != nil {
-			return false, err
+			return false, "", err
 		}
-		return result.Status.Allowed, nil
+		return result.Status.Allowed, "", nil
+	}
+	// Radar dials the Service itself, so in constrained mode the operator's
+	// ceiling must allow what the user would have done through the proxy.
+	switch k8s.ImpersonationBlockReason(ctx, user) {
+	case k8s.ReasonIdentityUnsupported:
+		return false, k8s.ErrorCodeIdentityUnsupported, nil
+	case k8s.ReasonImpersonationUnavailable:
+		return false, k8s.ErrorCodeImpersonationUnavailable, nil
 	}
 	client := conn.Client()
 	if client == nil {
-		return false, fmt.Errorf("k8s client not initialized")
+		return false, "", fmt.Errorf("k8s client not initialized")
 	}
 	review := &authv1.SubjectAccessReview{
 		Spec: authv1.SubjectAccessReviewSpec{
@@ -155,16 +165,35 @@ func authorizeCurl(ctx context.Context, conn *k8s.Connection, namespace, name st
 		},
 	}
 	result, err := client.AuthorizationV1().SubjectAccessReviews().Create(ctx, review, metav1.CreateOptions{})
-	if err != nil {
-		return false, err
+	if err != nil || !result.Status.Allowed {
+		return false, "", err
 	}
-	return result.Status.Allowed, nil
+	if allowed, err = k8s.CeilingAllows(ctx, *attrs); err != nil || allowed {
+		return allowed, "", err
+	}
+	return false, k8s.ErrorCodeRadarCeiling, nil
 }
 
-// Error carries the REST status; MCP renders Message as a tool error.
+func impersonationRefusal(code string, user *auth.User, namespace string) *Error {
+	switch code {
+	case k8s.ErrorCodeIdentityUnsupported:
+		return &Error{Status: http.StatusForbidden, Message: k8s.IdentityRefusal(user), Code: code}
+	case k8s.ErrorCodeImpersonationUnavailable:
+		return &Error{Status: http.StatusServiceUnavailable, Message: k8s.ImpersonationUnavailableMessage, Code: code}
+	}
+	message := k8s.RadarCeilingMessage + ": Radar isn't allowed to reach this Service (get services/proxy)."
+	if need, ok := k8s.CeilingNeedFor(authv1.ResourceAttributes{Namespace: namespace, Resource: "services", Subresource: "proxy", Verb: "get"}); ok {
+		message = k8s.RadarCeilingMessage + ": needs " + need.String() + "."
+	}
+	return &Error{Status: http.StatusForbidden, Message: message, Code: code}
+}
+
+// Error carries the REST status; MCP renders Message as a tool error. Code is
+// set when Radar's constrained impersonation refused the request.
 type Error struct {
 	Status  int
 	Message string
+	Code    string
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -230,9 +259,11 @@ func do(ctx context.Context, req Request, send func(context.Context, string, str
 	}
 
 	conn := k8s.BoundOrCurrent(ctx)
-	if allowed, err := authorizeCurl(ctx, conn, req.Namespace, req.Name, mcpRequest); err != nil {
+	if allowed, refusal, err := authorizeCurl(ctx, conn, req.Namespace, req.Name, mcpRequest); err != nil {
 		log.Printf("[servicehttp] Failed to authorize curl %s/%s: %v", req.Namespace, req.Name, err)
 		return Response{}, &Error{Status: http.StatusInternalServerError, Message: "authorization check failed"}
+	} else if refusal != "" {
+		return Response{}, impersonationRefusal(refusal, auth.UserFromContext(ctx), req.Namespace)
 	} else if !allowed {
 		if mcpRequest && auth.UserFromContext(ctx) == nil {
 			return Response{}, &Error{Status: http.StatusForbidden, Message: "Radar's ServiceAccount lacks get services/proxy on this Service; ask the operator to configure that permission."}

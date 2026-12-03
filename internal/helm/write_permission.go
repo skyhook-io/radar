@@ -36,6 +36,13 @@ func CheckWritePermission(ctx context.Context, namespace string) (int, error) {
 			return http.StatusServiceUnavailable, fmt.Errorf("couldn't verify your Kubernetes permissions for Helm; try again")
 		}
 		if !caps.HelmWrite {
+			var need *k8s.CeilingNeed
+			if n, ok := caps.Needs["helmWrite"]; ok {
+				need = &n
+			}
+			if refusal := k8s.RefusalForReason(caps.Reasons["helmWrite"], need, user); refusal != nil {
+				return refusal.Status, refusal
+			}
 			return http.StatusForbidden, fmt.Errorf("You don't have permission to manage Helm releases in namespace %q. Helm stores each release as a Secret there, and your Kubernetes RBAC doesn't allow creating Secrets in it.", namespace)
 		}
 		return 0, nil

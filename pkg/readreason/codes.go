@@ -41,6 +41,10 @@ const (
 	// RadarNamespaceNotCollected: the target reaches namespaces Radar
 	// does not collect.
 	RadarNamespaceNotCollected Code = "radar_namespace_not_collected"
+	// RadarCeiling: the ceiling constrained impersonation puts on Radar
+	// refused a read Radar makes as the user. Whoever runs Radar grants it;
+	// the user's own access doesn't help.
+	RadarCeiling Code = "radar_ceiling"
 
 	// KindSyncPending: the kind is still loading.
 	KindSyncPending Code = "kind_sync_pending"
@@ -140,6 +144,7 @@ var actions = map[Code]Action{
 	RadarForbidden:             ActionRadarConfig,
 	RadarCredentialsRejected:   ActionRadarConfig,
 	RadarNamespaceNotCollected: ActionRadarConfig,
+	RadarCeiling:               ActionRadarConfig,
 	KindSyncPending:            ActionRetry,
 	KindSyncTimedOut:           ActionWait,
 	RadarKindNotCollected:      ActionRadarConfig,
@@ -209,7 +214,7 @@ var precedence = []Code{
 	KindSyncPending, UserPermissionCheckFailed,
 	UserForbidden, UserNoNamespaceAccess, UserNamespaceNotVisible, NamespaceNotFound,
 	OutsideNamespacePin,
-	RadarCredentialsRejected, RadarForbidden, RadarKindNotCollected,
+	RadarCeiling, RadarCredentialsRejected, RadarForbidden, RadarKindNotCollected,
 	KindSyncTimedOut, RadarNamespaceNotCollected, FilterEvalFailed, FindingsScanIncomplete, ReadError,
 	LegacyGroupOnly, ObjectNotFound,
 }

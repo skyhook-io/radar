@@ -20,6 +20,9 @@ const (
 	// authenticates user calls, so a control plane that relays user tokens
 	// never sends them to an agent that would ignore them and impersonate.
 	kubernetesCredentialsHeader = "X-Radar-Kubernetes-Credentials"
+	// impersonationModeHeader reports the configured impersonation mode:
+	// what the chart set, not proof that the cluster enforces it.
+	impersonationModeHeader = "X-Radar-Impersonation-Mode"
 )
 
 // dial establishes a WebSocket to Radar Cloud, authenticates with the
@@ -72,6 +75,9 @@ func cloudHandshakeHeaders(cfg Config, selfUpgrade bool) http.Header {
 	headers.Set("X-Radar-Version", Version)
 	headers.Set(selfUpgradeAvailableHeader, strconv.FormatBool(selfUpgrade))
 	headers.Set(kubernetesCredentialsHeader, string(pkgauth.CurrentCredentialMode()))
+	if !pkgauth.UserTokenMode() {
+		headers.Set(impersonationModeHeader, string(pkgauth.CurrentImpersonationConfig().Mode))
+	}
 	if cfg.Namespace != "" {
 		headers.Set("X-Radar-Namespace", cfg.Namespace)
 	}

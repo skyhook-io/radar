@@ -8,6 +8,7 @@ import {
   useWorkloadPods,
   type RolloutAction,
 } from '../../../api/client'
+import { useCapabilitiesContext } from '../../../contexts/CapabilitiesContext'
 
 interface RolloutRendererProps {
   data: any
@@ -19,6 +20,7 @@ export function RolloutRenderer({ data, onNavigate, sourceSection }: RolloutRend
   const namespace = data?.metadata?.namespace ?? ''
   const name = data?.metadata?.name ?? ''
   const { data: capabilities } = useRolloutCapabilities(namespace, name)
+  const { impersonation } = useCapabilitiesContext()
   const action = useRolloutAction()
   const { data: analysisRunsResponse, error: analysisRunsError } = useRolloutAnalysisRuns(namespace, name)
   const { data: revisions } = useWorkloadRevisions('rollouts', namespace, name)
@@ -29,6 +31,7 @@ export function RolloutRenderer({ data, onNavigate, sourceSection }: RolloutRend
       data={data}
       onNavigate={onNavigate}
       capabilities={capabilities}
+      impersonation={impersonation}
       onAction={(next: RolloutAction) => action.mutate({ action: next, namespace, name })}
       pendingAction={action.isPending ? action.variables?.action ?? null : null}
       analysisRunHistory={analysisRunsResponse?.items}

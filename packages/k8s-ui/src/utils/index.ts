@@ -64,3 +64,4 @@ export {
   resourceActionLockKey,
   supportsReviewedAction,
 } from './resource-actions'
+export * from './access-reason'

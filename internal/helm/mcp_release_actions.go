@@ -2,6 +2,7 @@ package helm
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -73,8 +74,8 @@ type liveAnnotationReader func(renderedResource) liveRead
 
 // RollbackForMCPAsUser previews (DryRun) or executes a rollback as the caller.
 // ExpectedRevision refuses a stale latest revision; it is not a lock.
-func (c *Client) RollbackForMCPAsUser(req MCPRollbackRequest, user *pkgauth.User) (*MCPRollbackResult, error) {
-	cfg, err := c.getActionConfigForUser(req.Namespace, user)
+func (c *Client) RollbackForMCPAsUser(ctx context.Context, req MCPRollbackRequest, user *pkgauth.User) (*MCPRollbackResult, error) {
+	cfg, err := c.actionConfigForRequest(ctx, req.Namespace, user)
 	if err != nil {
 		return nil, err
 	}

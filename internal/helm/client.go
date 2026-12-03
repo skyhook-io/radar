@@ -246,16 +246,24 @@ func (c *Client) getActionConfig(namespace string) (*action.Configuration, error
 // getActionConfigForUser creates an action configuration with K8s impersonation set.
 // Used for write operations when auth is enabled.
 func (c *Client) getActionConfigForUser(namespace string, user *pkgauth.User) (*action.Configuration, error) {
+	return c.actionConfigForRequest(context.Background(), namespace, user)
+}
+
+// actionConfigForRequest is getActionConfigForUser for a request that
+// records Radar's impersonation refusals in ctx.
+func (c *Client) actionConfigForRequest(ctx context.Context, namespace string, user *pkgauth.User) (*action.Configuration, error) {
 	cfg := c.config()
 	if cfg == nil {
 		return nil, fmt.Errorf("helm: no resolved rest.Config available")
 	}
-	return initActionConfig(newRESTConfigGetter(cfg, namespace, user), namespace, user)
+	getter := newRESTConfigGetter(cfg, namespace, user)
+	getter.bindRefusals = func(cfg *rest.Config) *rest.Config { return k8s.BindImpersonationRefusals(ctx, cfg) }
+	return initActionConfig(getter, namespace, user)
 }
 
 func (c *Client) actionConfigForWrite(ctx context.Context, namespace string) (*action.Configuration, error) {
 	c, _ = c.capture(ctx)
-	return c.getActionConfigForUser(namespace, pkgauth.UserFromContext(ctx))
+	return c.actionConfigForRequest(ctx, namespace, pkgauth.UserFromContext(ctx))
 }
 
 // initActionConfig builds an action configuration whose release storage is
@@ -296,7 +304,7 @@ func (c *Client) ListReleasesAsUser(ctx context.Context, namespace string, user 
 	if user == nil {
 		return c.ListReleases(ctx, namespace, access)
 	}
-	actionConfig, err := c.getActionConfigForUser(namespace, user)
+	actionConfig, err := c.actionConfigForRequest(ctx, namespace, user)
 	if err != nil {
 		return nil, err
 	}
@@ -480,25 +488,29 @@ func sortHelmReleases(releases []HelmRelease) {
 // ListManifestResourcesAcrossNamespaces returns resource declarations from the
 // latest stored manifest of each visible Helm release. It follows the same
 // namespace and impersonation rules as ListReleasesAcrossNamespaces.
-func (c *Client) ListManifestResourcesAcrossNamespaces(ctx context.Context, namespaces []string, user *pkgauth.User) ([]ReleaseManifestResource, []string, int, error) {
+// ceilingRefused is the subset of unavailable that Radar's constrained
+// impersonation ceiling refused, rather than the person's own access or a
+// failure; a cluster-wide read reports its refusal through err.
+func (c *Client) ListManifestResourcesAcrossNamespaces(ctx context.Context, namespaces []string, user *pkgauth.User) (resources []ReleaseManifestResource, unavailable, ceilingRefused []string, parseErrors int, err error) {
 	c, ctx = c.capture(ctx)
 	if namespaces == nil {
 		resources, parseErrors, err := c.listManifestResourcesAsUser(ctx, "", user)
-		return resources, nil, parseErrors, err
+		return resources, nil, nil, parseErrors, err
 	}
 	all := []ReleaseManifestResource{}
-	var unavailable []string
 	var firstError error
-	parseErrors := 0
 	for index, namespace := range namespaces {
 		if err := ctx.Err(); err != nil {
 			unavailable = append(unavailable, namespaces[index:]...)
-			return all, unavailable, parseErrors, err
+			return all, unavailable, ceilingRefused, parseErrors, err
 		}
 		resources, namespaceParseErrors, err := c.listManifestResourcesAsUser(ctx, namespace, user)
 		parseErrors += namespaceParseErrors
 		if err != nil {
 			unavailable = append(unavailable, namespace)
+			if code, _, _ := k8s.RadarRefusal(err); code == k8s.ErrorCodeRadarCeiling {
+				ceilingRefused = append(ceilingRefused, namespace)
+			}
 			if IsForbiddenError(err) {
 				continue
 			}
@@ -524,7 +536,7 @@ func (c *Client) ListManifestResourcesAcrossNamespaces(ctx context.Context, name
 			Name: all[j].Resource.Name, Namespace: all[j].Resource.Namespace,
 		})
 	})
-	return all, unavailable, parseErrors, firstError
+	return all, unavailable, ceilingRefused, parseErrors, firstError
 }
 
 func (c *Client) listManifestResourcesAsUser(ctx context.Context, namespace string, user *pkgauth.User) ([]ReleaseManifestResource, int, error) {
@@ -533,7 +545,7 @@ func (c *Client) listManifestResourcesAsUser(ctx context.Context, namespace stri
 	if user == nil {
 		actionConfig, err = c.getActionConfig(namespace)
 	} else {
-		actionConfig, err = c.getActionConfigForUser(namespace, user)
+		actionConfig, err = c.actionConfigForRequest(ctx, namespace, user)
 	}
 	if err != nil {
 		return nil, 0, err
@@ -619,7 +631,7 @@ func (c *Client) GetReleaseAsUser(ctx context.Context, namespace, name string, u
 	if user == nil {
 		return c.GetRelease(ctx, namespace, name, access)
 	}
-	actionConfig, err := c.getActionConfigForUser(namespace, user)
+	actionConfig, err := c.actionConfigForRequest(ctx, namespace, user)
 	if err != nil {
 		return nil, err
 	}
@@ -2603,8 +2615,8 @@ func (c *Client) rollbackWith(actionConfig *action.Configuration, name string, r
 }
 
 // UninstallAsUser removes a release with K8s impersonation.
-func (c *Client) UninstallAsUser(namespace, name string, user *pkgauth.User) error {
-	actionConfig, err := c.getActionConfigForUser(namespace, user)
+func (c *Client) UninstallAsUser(ctx context.Context, namespace, name string, user *pkgauth.User) error {
+	actionConfig, err := c.actionConfigForRequest(ctx, namespace, user)
 	if err != nil {
 		return err
 	}

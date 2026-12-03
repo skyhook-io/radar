@@ -1,6 +1,7 @@
 package helm
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 
@@ -50,8 +51,8 @@ type MCPUpgradeResult struct {
 // UpgradeForMCPAsUser previews or executes an upgrade without round-tripping
 // stored credentials. DryRun renders with caller-authorized cluster lookups but
 // does not execute hooks, mutate workloads, or prove admission/readiness.
-func (c *Client) UpgradeForMCPAsUser(req MCPUpgradeRequest, user *pkgauth.User) (*MCPUpgradeResult, error) {
-	cfg, err := c.getActionConfigForUser(req.Namespace, user)
+func (c *Client) UpgradeForMCPAsUser(ctx context.Context, req MCPUpgradeRequest, user *pkgauth.User) (*MCPUpgradeResult, error) {
+	cfg, err := c.actionConfigForRequest(ctx, req.Namespace, user)
 	if err != nil {
 		return nil, err
 	}

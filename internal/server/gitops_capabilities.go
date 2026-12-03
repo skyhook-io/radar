@@ -52,6 +52,9 @@ type gitOpsActionCapability struct {
 	Denied      []gitOpsPermission `json:"denied,omitempty"`
 	Unsupported bool               `json:"unsupported,omitempty"`
 	Reason      string             `json:"reason,omitempty"`
+	// ReasonCode is set when constrained impersonation, not the caller's own
+	// permissions, refused a denied operation.
+	ReasonCode k8s.AccessReason `json:"reasonCode,omitempty"`
 }
 
 type gitOpsAccessReview func(context.Context, authv1.ResourceAttributes) (bool, error)
@@ -86,7 +89,7 @@ func (s *Server) handleGitOpsCapabilities(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	review := func(ctx context.Context, attrs authv1.ResourceAttributes) (bool, error) {
+	reviewGitOpsAccess := func(ctx context.Context, attrs authv1.ResourceAttributes) (bool, error) {
 		if kubeClient == nil {
 			return false, fmt.Errorf("cluster client not available")
 		}
@@ -116,6 +119,21 @@ func (s *Server) handleGitOpsCapabilities(w http.ResponseWriter, r *http.Request
 		}
 		return result.Status.Allowed, nil
 	}
+	ceilingRefused := map[gitOpsPermission]k8s.AccessReason{}
+	review := func(ctx context.Context, attrs authv1.ResourceAttributes) (bool, error) {
+		allowed, err := reviewGitOpsAccess(ctx, attrs)
+		if err != nil || !allowed || useToken {
+			return allowed, err
+		}
+		ok, reason := ceilingVerdict(ctx, user, attrs)
+		switch {
+		case reason == k8s.ReasonCheckFailed:
+			return false, fmt.Errorf("couldn't check what this cluster allows Radar to do")
+		case !ok:
+			ceilingRefused[gitOpsPermission{Verb: attrs.Verb, Group: attrs.Group, Resource: attrs.Resource, Namespace: attrs.Namespace, Name: attrs.Name}] = reason
+		}
+		return ok, nil
+	}
 	capabilities, err := gitOpsCapabilities(r.Context(), client, kind, chi.URLParam(r, "namespace"), chi.URLParam(r, "name"), review)
 	if errors.Is(err, errGitOpsCapabilitiesClientUnavailable) {
 		s.writeError(w, http.StatusServiceUnavailable, err.Error())
@@ -124,6 +142,15 @@ func (s *Server) handleGitOpsCapabilities(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		s.writeGitOpsError(w, err, "gitops", "capabilities", chi.URLParam(r, "namespace"), chi.URLParam(r, "name"))
 		return
+	}
+	for action, capability := range capabilities {
+		for _, denied := range capability.Denied {
+			if reason, ok := ceilingRefused[gitOpsPermission{Verb: denied.Verb, Group: denied.Group, Resource: denied.Resource, Namespace: denied.Namespace, Name: denied.Name}]; ok {
+				capability.ReasonCode = reason
+				capabilities[action] = capability
+				break
+			}
+		}
 	}
 	s.writeJSON(w, map[string]any{"actions": capabilities})
 }
