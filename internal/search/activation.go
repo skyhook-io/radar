@@ -40,7 +40,8 @@ func unstructuredActivation(u *unstructured.Unstructured, kind, group string, fi
 	if group != trivyGroup {
 		return sanitizedActivation(u.DeepCopy().Object, kind), true
 	}
-	if !findings.allow() {
+	disabled := findings != nil && findings.disabled
+	if !disabled && !findings.allow() {
 		return nil, false
 	}
 	rest := make(map[string]any, len(u.Object))
@@ -52,6 +53,9 @@ func unstructuredActivation(u *unstructured.Unstructured, kind, group string, fi
 	m := runtime.DeepCopyJSON(rest)
 	normalizeNumbers(m)
 	out := assembleActivation(m, kind)
+	if disabled {
+		return out, true
+	}
 	projection, ok := trivyReportProjection(asMap(u.Object["report"]), findings)
 	if !ok {
 		return nil, false

@@ -115,6 +115,9 @@ func TestDisabledFeaturesMCPCatalogAndCalls(t *testing.T) {
 	if !strings.Contains(seen["top_resources"].Description, "get_rightsizing") {
 		t.Errorf("top_resources description should keep get_rightsizing")
 	}
+	if strings.Contains(seen["search"].Description, "CVE ID") || strings.Contains(seen["search"].Description, "Trivy reports") {
+		t.Errorf("search description must omit Trivy/CVE matching when checks disabled:\n%s", seen["search"].Description)
+	}
 
 	// 2. initialize and server/discover instructions drop get_cluster_audit when checks disabled.
 	for _, proto := range []string{"2025-11-25", discoverProtocolVersion} {

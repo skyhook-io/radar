@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/skyhook-io/radar/internal/featureaccess"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 )
 
@@ -323,15 +324,22 @@ type findingsScan struct {
 	ctx      context.Context
 	deadline time.Time
 	spent    bool
+	disabled bool
 }
 
 func newFindingsScan(ctx context.Context) *findingsScan {
-	return &findingsScan{ctx: ctx}
+	return &findingsScan{
+		ctx:      ctx,
+		disabled: featureaccess.IsDisabled(ctx, featureaccess.FeatureChecks),
+	}
 }
 
 // allow reports whether the next report's findings may be searched, starting
 // the budget on first use.
 func (f *findingsScan) allow() bool {
+	if f != nil && f.disabled {
+		return false
+	}
 	if f != nil && f.deadline.IsZero() {
 		f.deadline = time.Now().Add(findingsBudget)
 	}
@@ -344,7 +352,7 @@ func (f *findingsScan) within() bool {
 	if f == nil {
 		return true
 	}
-	if f.spent {
+	if f.disabled || f.spent {
 		return false
 	}
 	if f.ctx.Err() != nil || (!f.deadline.IsZero() && time.Now().After(f.deadline)) {

@@ -51,6 +51,10 @@ func toolDescriptionFor(name string, includeWrites bool, disabled featureaccess.
 		if disabled.Has(featureaccess.FeatureChecks) {
 			return diagnoseDescriptionFor(includeWrites, disabled), true
 		}
+	case "search":
+		if disabled.Has(featureaccess.FeatureChecks) {
+			return searchDescriptionFor(disabled), true
+		}
 	}
 	return "", false
 }
@@ -241,4 +245,31 @@ func queryPrometheusDescriptionFor(disabled featureaccess.Disabled) string {
 		"High-cardinality queries must be wrapped in topk(5, ...): oversized results return a " +
 		"summary with a suggested rewrite instead of data. " +
 		"OpenObserve is cluster-scoped; elsewhere filter by cluster label."
+}
+
+func searchDescriptionFor(disabled featureaccess.Disabled) string {
+	trivyHint := "Trivy reports match by CVE ID, package or SBOM component. "
+	if disabled.Has(featureaccess.FeatureChecks) {
+		trivyHint = ""
+	}
+	return "Find resources by content/term match when you do not know which object " +
+		"contains a string, config key, env ref, image, label/annotation value, " +
+		"ConfigMap data, CRD field, or status message. Tokens are AND'd. " +
+		"Secret content is intentionally not indexed — Secret names match by " +
+		"metadata, but data values won't appear in snippets to avoid leaking " +
+		"secret material through search results. " +
+		"Examples: `readinessProbe user-service`, `image:flagd`, `kind:Pod label:app=cart error`. " +
+		"An IP or ip:port from a log matches only that whole address; site ip:<role> marks a Pod, Service or Node " +
+		"holding it (podIP, hostNetworkPod, clusterIP, nodeInternalIP...; exitedPodIP is a finished pod's old IP, " +
+		"possibly reused); other sites only mention it. " +
+		"Use the namespace parameter for structured namespace scoping. Modifiers such as " +
+		"kind:Pod, ns:foo, label:app=bar, and image:redis narrow a " +
+		"term match; modifier-only queries are enumeration, so use list_resources when " +
+		"you already know the kind/namespace. Returns ranked hits with snippets and " +
+		"summaryContext. managedBy is the controller or manager to inspect next. It is a lead, not an edit target and not necessarily " +
+		"the only manager (omitted can qualify it): read get_resource resourceContext.manager before choosing where to edit, and " +
+		"never infer unmanaged from its absence. Covers what you can list and Radar collects; big CRDs need kind:. " +
+		trivyHint +
+		"coverage.status=partial: absence unproven, see coverageHint. " +
+		"crossplanePause: requested=exact annotation true; acknowledged=that plus stored Synced=False/ReconcilePaused. Neither state establishes readiness, and absence does not rule out other pause mechanisms."
 }
