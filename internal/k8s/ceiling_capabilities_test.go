@@ -119,6 +119,7 @@ func TestCeilingNeedFor(t *testing.T) {
 		{"drain pod list", authv1.ResourceAttributes{Verb: "list", Resource: "pods"}, "nodes", true},
 		{"node debug pod", authv1.ResourceAttributes{Verb: "create", Resource: "pods", Namespace: "default"}, "edit in default", true},
 		{"logs", authv1.ResourceAttributes{Verb: "get", Resource: "pods", Subresource: "log", Namespace: "shop"}, "", false},
+		{"substrate token", authv1.ResourceAttributes{Verb: "create", Resource: "serviceaccounts", Subresource: "token", Name: "ate-client", Namespace: "ate-system"}, "operate in ate-system", true},
 		{"velero download", authv1.ResourceAttributes{Verb: "create", Group: "velero.io", Resource: "downloadrequests", Namespace: "velero"}, "operate in velero", true},
 		{"pod list in a namespace", authv1.ResourceAttributes{Verb: "list", Resource: "pods", Namespace: "shop"}, "", false},
 		{"namespace delete", authv1.ResourceAttributes{Verb: "delete", Resource: "namespaces", Name: "shop"}, "", false},

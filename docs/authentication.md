@@ -181,6 +181,9 @@ kubectl auth can-i create serviceaccounts/ate-client --subresource=token \
   -n ate-system --as=alice --as-group=radar:member --as-group=system:authenticated
 ```
 
+With [constrained impersonation](#constrained-impersonation), these reads also need
+`operate` in `ate-system`.
+
 To turn Substrate API reads off for everyone on an in-cluster Radar or Radar Hub,
 set `substrate.api.enabled=false`. A private local Radar's saved connection is not
 affected.
