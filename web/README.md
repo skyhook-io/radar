@@ -46,7 +46,7 @@ Pass `navSlots.disabledFeatures` (`Array<'cost' | 'capacity' | 'checks'>`) to tu
 - Home omits the matching cards, rows, and links (`cost`: Cost card; `capacity`: Capacity card; `checks`: Audit card, Vulnerabilities row, and Upgrade impact link).
 - When `'cost'` is disabled, Applications omits its Cost tab, while a workload's `cost` tab keeps its tab id (`?tab=cost`), is labelled `"Rightsizing"`, and renders only the rightsizing panel without OpenCost figures.
 - In-app routes for a disabled feature (`/cost`, `/capacity*`, `/checks*`, `/audit`) render a `"Not available"` empty state instead of fetching (`/cost/rightsizing` remains available).
-- Include the disabled set in `<RadarApp>`'s `key` if it can change mid-session so remounting drops previously cached query data; search and raw resource reads are not affected by `disabledFeatures`.
+- Include the disabled set in `<RadarApp>`'s `key` if it can change mid-session so remounting drops previously cached query data. Remounting only drops cached data for `RadarApp`'s own query client; a host that passes its own `queryClient` must clear the affected queries itself. Search and raw resource reads are not affected by `disabledFeatures`.
 
 The package can be newer than the Radar it talks to. Features that need a newer Radar show an inline "needs Radar vX or newer" note instead of an error. Radar decides this from the `features` block of `/api/capabilities`, or from the Radar's version when it predates a flag. Pass `radarVersion` so Radar can skip those calls before `/api/version-check` answers. Pass `onRequestRadarUpgrade` to run your own upgrade flow from the note's "Upgrade Radar" button. Without it, the note links to the upgrade instructions.
 
