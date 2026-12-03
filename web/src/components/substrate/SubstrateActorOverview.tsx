@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { clsx } from 'clsx'
-import { DimensionValue, FactGrid, FactRow, FoldSection, WorkspaceCard, WorkspaceProblemCallout, formatAge, toneFillClass, toneTextClass, type WorkspaceProblem } from '@skyhook-io/k8s-ui'
+import { DimensionValue, FactGrid, Tooltip, FactRow, FoldSection, WorkspaceCard, WorkspaceProblemCallout, formatAge, toneFillClass, toneTextClass, type WorkspaceProblem } from '@skyhook-io/k8s-ui'
 import {
   substrateErrorCode,
   useSubstrateActorLogs,
@@ -12,7 +12,7 @@ import {
   type SubstrateRef,
 } from '../../api/substrateWorkspace'
 import { type OpenSubject, SubjectLink } from './SubstrateAttentionList'
-import { ACTOR_STATE_LABEL, DISCARD_WHY, definitiveFailure, killLineLabel, killTie, killTiming, memoryKillText, attentionTone, bytesText, coverageReason, cpuText, fidelityLabel, refText, resumeConditionSentence, resumeSentence, revertCommand, localTime, relativeTime, servingEvidence, splitReading, withoutRepeats, workerImpactTone } from './readings'
+import { ACTOR_STATE_LABEL, KAGENT_OUTCOME, kagentRecoverStep, kagentUnattributedText, shortSessionId, DISCARD_WHY, definitiveFailure, killLineLabel, killTie, killTiming, memoryKillText, attentionTone, bytesText, coverageReason, cpuText, fidelityLabel, refText, resumeConditionSentence, resumeSentence, revertCommand, localTime, relativeTime, servingEvidence, splitReading, withoutRepeats, workerImpactTone } from './readings'
 import { CommandChip, Unread, When } from './shared'
 import { RefreshFailedNotice } from '../workspace/layout'
 
@@ -25,7 +25,8 @@ function crashPlan(detail: SubstrateActorDetail, kill?: SubstrateActorLogs['memo
   const crash = detail.attention.find((a) => a.rule === 'crashedActors')
   const remedy = kill?.current && kill.nextStep ? kill : crash
   if (remedy) return { text: remedy.nextStep, command: remedy.command, thenCommand: 'thenCommand' in remedy ? remedy.thenCommand : undefined }
-  return recovery && !actor.kagent ? { text: 'Fix the crash cause, then revert the actor.', command: revertCommand(actor) } : undefined
+  if (recovery && actor.kagent) return { text: kagentRecoverStep({ ...actor.kagent, ...detail.row.kagent }) }
+  return recovery ? { text: 'Fix the crash cause, then revert the actor.', command: revertCommand(actor) } : undefined
 }
 
 function actorProblem(detail: SubstrateActorDetail, logs?: SubstrateActorLogs): { problem: WorkspaceProblem; additional: SubstrateAttention[] } | undefined {
@@ -133,10 +134,34 @@ export function egressText(e: SubstrateEgress): { text: ReactNode; tone: 'neutra
   }
 }
 
+function KagentFact({ detail, session, onOpenSubject }: { detail: SubstrateActorDetail; session: NonNullable<SubstrateActorDetail['actor']['kagent']>; onOpenSubject?: OpenSubject }) {
+  const k = detail.row.kagent
+  return (
+    <FactRow label="kagent">
+      <Tooltip content={`kagent session ${session.sessionId}`}>
+        <span>session <span className="font-mono">{shortSessionId(session.sessionId)}</span></span>
+      </Tooltip>
+      {k?.kind === 'agentSession' ? (
+        <div>
+          Agent <SubjectLink subject={{ kind: 'Agent', namespace: k.agent.namespace, name: k.agent.name }} label={`${k.agent.namespace}/${k.agent.name}`} onOpen={onOpenSubject} withKind={false} />
+          {k.earlierRevision && <span className="text-xs text-theme-text-secondary"> · on an earlier revision ({k.revision}) than the one new sessions start on</span>}
+          {!k.earlierRevision && !k.newSessions && k.desired && <span className="text-xs text-theme-text-secondary"> · on its desired revision</span>}
+        </div>
+      ) : k?.kind === 'sandbox' ? (
+        <div className="text-xs text-theme-text-secondary">A kagent sandbox, from a SandboxTemplate: a standalone environment, not an Agent’s chat.</div>
+      ) : k ? (
+        <div className="text-xs text-theme-text-secondary">{kagentUnattributedText(k, detail.actor.atespace, detail.coverage.kagentAgents)}</div>
+      ) : null}
+      {!session.sandbox && k?.kind !== 'sandbox' && <div className="text-xs text-theme-text-tertiary">{KAGENT_OUTCOME}</div>}
+    </FactRow>
+  )
+}
+
 function ActorAbout({ detail, onOpenSubject }: { detail: SubstrateActorDetail; onOpenSubject?: OpenSubject }) {
   const { actor, template } = detail
   return (
     <FactGrid>
+      {actor.kagent && <KagentFact detail={detail} session={actor.kagent} onOpenSubject={onOpenSubject} />}
       <FactRow label="Template">
         <SubjectLink subject={{ kind: 'ActorTemplate', ...actor.template }} onOpen={onOpenSubject} withKind={false} />
         {template && <div className="text-xs text-theme-text-tertiary">

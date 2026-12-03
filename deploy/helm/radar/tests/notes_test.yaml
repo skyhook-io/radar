@@ -153,7 +153,7 @@ tests:
       - notMatchRegexRaw:
           pattern: Warning
 
-  - it: proxy auth without an ingress or route prints only the proxy note
+  - it: proxy auth without an ingress or route prints the proxy note and Radar's Secret access
     set:
       auth:
         mode: proxy
@@ -164,6 +164,11 @@ tests:
             which forwards their identity to Radar via HTTP headers. The auth proxy should
             be the only path to Radar.
             Setup: https://radarhq.io/docs/configuration/authentication
+
+            Radar's ServiceAccount can read Secrets in every namespace.
+            Each person still sees only the Secrets their own RBAC allows. To remove this
+            access, set rbac.secretAccess=none, or manual to grant it yourself in the
+            namespaces you choose.
 
   - it: proxy auth on a LoadBalancer Service does not print a port-forward
     set:
@@ -273,3 +278,50 @@ tests:
         clusterName: prod-eu
         token: SHOULD-NOT-APPEAR
     asserts: *noCredentials
+
+  - it: no-auth installs don't print the Secret access line
+    asserts:
+      - notMatchRegexRaw:
+          pattern: rbac.secretAccess
+
+  - it: Radar Cloud prints that Radar's ServiceAccount reads Secrets and how to stop it
+    set:
+      cloud:
+        enabled: true
+        url: wss://cloud.example/agent
+        clusterName: test
+        existingSecret: radar-cloud-config
+    asserts:
+      - matchRegexRaw:
+          pattern: "Radar's ServiceAccount can read Secrets in every namespace.\nEach person still sees only the Secrets their own RBAC allows. To remove this\naccess, set rbac.secretAccess=none, or manual to grant it yourself in the\nnamespaces you choose.\n$"
+
+  - it: the Secret access line names rbac.namespaces when Radar is limited to them
+    set:
+      auth:
+        mode: oidc
+      rbac:
+        namespaces: [app]
+    asserts:
+      - matchRegexRaw:
+          pattern: "Radar's ServiceAccount can read Secrets in the namespaces in rbac.namespaces."
+
+  - it: the Secret access line goes away with rbac.secretAccess=none
+    set:
+      auth:
+        mode: oidc
+      rbac:
+        secretAccess: none
+        traffic: false
+    asserts:
+      - notMatchRegexRaw:
+          pattern: can read Secrets
+
+  - it: the Secret access line goes away when the chart creates no RBAC
+    set:
+      auth:
+        mode: oidc
+      rbac:
+        create: false
+    asserts:
+      - notMatchRegexRaw:
+          pattern: can read Secrets

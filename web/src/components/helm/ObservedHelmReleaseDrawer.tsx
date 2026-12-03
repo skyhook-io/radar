@@ -38,6 +38,8 @@ const stampedFact = (value: string | undefined, label: string, whenMissing: stri
 
 interface ObservedHelmReleaseDrawerProps {
   release: SelectedHelmRelease
+  /** Helm's storage went unread because Radar's Secret collection is off, not the caller's access. */
+  notCollected?: boolean
   onClose: () => void
   onNavigateToResource?: NavigateToResource
 }
@@ -47,7 +49,7 @@ interface ObservedHelmReleaseDrawerProps {
  * Helm's storage. It issues no read of Helm's release routes, and what only
  * those routes know stays visibly unknown.
  */
-export function ObservedHelmReleaseDrawer({ release, onClose, onNavigateToResource }: ObservedHelmReleaseDrawerProps) {
+export function ObservedHelmReleaseDrawer({ release, notCollected, onClose, onNavigateToResource }: ObservedHelmReleaseDrawerProps) {
   const navigate = useNavigate()
   const [activeTab, setActiveTab] = useState<TabId>('overview')
   const { data, isLoading, error, refetch: refetchRelease } = useObservedHelmRelease(release.namespace, release.name)
@@ -131,7 +133,7 @@ export function ObservedHelmReleaseDrawer({ release, onClose, onNavigateToResour
       </div>
 
       <div className="flex-1 overflow-y-auto">
-        <ObservedHelmDrawerNote coverage={data?.objectCoverage} refreshFailed={Boolean(data && error && !isStableClientError(error))} />
+        <ObservedHelmDrawerNote coverage={data?.objectCoverage} notCollected={notCollected} refreshFailed={Boolean(data && error && !isStableClientError(error))} />
         {!data || isStableClientError(error) ? (
           <FetchResult loading={isLoading} error={error} notFoundMessage="No release found on the objects you can read" className="h-32" />
         ) : shownTab === 'overview' ? (

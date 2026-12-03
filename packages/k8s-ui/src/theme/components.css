@@ -338,3 +338,27 @@
   .reach-node-testing,
   .reach-label-testing { animation: none; }
 }
+
+/* cloud-glow: highlights the header's Radar Cloud button while the poll's
+   thank-you mentions it. A soft halo breathes and a ring ripples outward on
+   the same beat; both hold still for reduced motion. */
+@keyframes cloud-glow-halo {
+  0%, 100% { opacity: 0.5; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.2); }
+}
+@keyframes cloud-glow-ring {
+  0% { opacity: 0.9; transform: scale(1); }
+  70%, 100% { opacity: 0; transform: scale(1.7); }
+}
+.cloud-glow-halo {
+  animation: cloud-glow-halo 2.4s ease-in-out infinite;
+}
+.cloud-glow-ring {
+  animation: cloud-glow-ring 2.4s ease-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .cloud-glow-halo,
+  .cloud-glow-ring {
+    animation: none;
+  }
+}

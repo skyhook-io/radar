@@ -5,6 +5,7 @@ import { startViewTransitionSafe } from '@skyhook-io/k8s-ui/utils/view-transitio
 import { englishPlural } from '@skyhook-io/k8s-ui/utils/pluralize'
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useLocation, useSearchParams, useNavigationType, NavigationType } from 'react-router-dom'
+import { issueSubjectParams } from './components/share/shareLink'
 import { HomeView } from './components/home/HomeView'
 import { DebugOverlay } from './components/DebugOverlay'
 import { GlobalDiagnoseButton } from './components/diagnose/LocalDiagnoseAction'
@@ -73,6 +74,8 @@ import { useUsageData, useUsageRecording } from './api/usage-data'
 import { UsageDataPrompt } from './components/usage-data/UsageDataPrompt'
 import { ProductHuntNotice } from './components/product-hunt/ProductHuntNotice'
 import { useProductHuntRailEntry } from './components/product-hunt/useProductHuntRailEntry'
+import { OssPoll } from './components/poll/OssPoll'
+import { useNudgeVisible } from './components/nudges/activeNudges'
 import { ShortcutHelpOverlay } from './components/ui/ShortcutHelpOverlay'
 import { DiagnosticsOverlay, type DiagnosticsFocus } from './components/ui/DiagnosticsOverlay'
 import { useEventSource } from './hooks/useEventSource'
@@ -149,7 +152,7 @@ const FLEET_MODE_KINDS = new Set<NodeKind>([
 
 // Convert API resource name back to topology node ID prefix
 // Extended MainView type that includes traffic and cost
-type ExtendedMainView = MainView | 'traffic' | 'cost' | 'capacity' | 'cnpg' | 'velero' | 'substrate' | 'agent-sandbox' | 'workload' | 'checks' | 'gitops' | 'compare' | 'helmCompare' | 'issues' | 'applications' | 'investigations'
+type ExtendedMainView = MainView | 'traffic' | 'cost' | 'capacity' | 'cnpg' | 'velero' | 'substrate' | 'agent-sandbox' | 'kagent' | 'workload' | 'checks' | 'gitops' | 'compare' | 'helmCompare' | 'issues' | 'applications' | 'investigations'
 
 // Views that have been laid out for phone width (640px and below). The rest
 // keep their desktop width on a phone and scroll sideways; add a view here in
@@ -891,7 +894,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     navigate({ pathname: `/resources/${pluralKind}`, search: newParams.toString() })
   }, [searchParams, navigate])
 
-  const navigateToHelmRelease = useCallback((namespace: string, name: string, storageNamespace?: string, investigationRunID?: string | null, observed?: boolean) => {
+  const navigateToHelmRelease = useCallback((namespace: string, name: string, storageNamespace?: string, investigationRunID?: string | null, observed?: boolean, storageNotCollected?: boolean) => {
     const newParams = new URLSearchParams()
     const globalNamespaces = searchParams.get('namespaces')
     if (globalNamespaces) {
@@ -902,7 +905,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       newParams.set('releaseStorage', storageNamespace)
     }
     if (investigationRunID) newParams.set('ai-run', investigationRunID)
-    setSelectedHelmRelease({ namespace, name, storageNamespace, observed })
+    setSelectedHelmRelease({ namespace, name, storageNamespace, observed, storageNotCollected })
     if (mainView === 'helm') {
       setSearchParams(newParams, { replace: true })
       return
@@ -985,7 +988,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     gitops: 'g o', checks: 'g u', cost: 'g c', capacity: 'g p',
     // Non-rail views (reachable via deep links / actions, not the rail) get no
     // dedicated mnemonic — listed for exhaustiveness so the type stays total.
-    workload: '', compare: '', helmCompare: '', investigations: '', cnpg: '', velero: '', substrate: '', 'agent-sandbox': '',
+    workload: '', compare: '', helmCompare: '', investigations: '', cnpg: '', velero: '', substrate: '', 'agent-sandbox': '', kagent: '',
   }
   const views = Object.keys(VIEW_SHORTCUT_KEYS).filter(
     (v): v is ExtendedMainView => VIEW_SHORTCUT_KEYS[v as ExtendedMainView] !== '',
@@ -1195,6 +1198,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   }>({ changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null })
   const cnpgInvalidationPendingRef = useRef(false)
   const veleroInvalidationPendingRef = useRef(false)
+  const kagentInvalidationPendingRef = useRef(false)
   // Traefik route facts scan every visible IngressRoute per request, so an open
   // drawer refreshes at most once per batch of this length.
   const traefikInvalidationRef = useRef<{ timer: number | null }>({ timer: null })
@@ -1239,6 +1243,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
     if (event.group?.endsWith('.cnpg.io')) cnpgInvalidationPendingRef.current = true
     if (event.group === 'velero.io') veleroInvalidationPendingRef.current = true
+    if (event.group === 'api.kagent.dev' || event.kind === 'Namespace') kagentInvalidationPendingRef.current = true
 
     const fast = fastInvalidationRef.current
     fast.changedKinds.add(kind)
@@ -1300,6 +1305,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           veleroInvalidationPendingRef.current = false
           queryClient.invalidateQueries({ queryKey: ['velero', 'workspace'] })
           queryClient.invalidateQueries({ queryKey: ['velero', 'schedule-activity'] })
+        }
+        if (kagentInvalidationPendingRef.current) {
+          kagentInvalidationPendingRef.current = false
+          queryClient.invalidateQueries({ queryKey: ['kagent', 'workspace'] })
+          queryClient.invalidateQueries({ queryKey: ['substrate', getApiBase()], predicate: q => q.queryKey[3] === 'kagent-summary' })
         }
         fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
       }, 3000)
@@ -2333,7 +2343,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             namespaces={namespaces}
             fallbackClusterLoadState={showHomeClusterLoadFallback ? clusterLoadState : undefined}
             onNavigateToView={setMainView}
-            onNavigateToIssue={takeover.issues ? undefined : (id) => setMainView('issues', { issue: id })}
+            onNavigateToIssue={takeover.issues ? undefined : (issue) => setMainView('issues', { issue: issue.id, ...issueSubjectParams(issue) })}
             onNavigateToHelmRelease={navCustomization.embedded ? undefined : navigateToHelmRelease}
             onNavigateToManagerPath={navCustomization.embedded || takeover.gitops ? undefined : navigateToPath}
             // Upgrade impact lives under /checks, which a Cloud host takes
@@ -2553,7 +2563,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           <HelmView
             namespaces={namespaces}
             selectedRelease={selectedHelmRelease}
-            onReleaseClick={(namespace, name, storageNamespace, observed) => navigateToHelmRelease(namespace, name, storageNamespace, undefined, observed)}
+            onReleaseClick={(namespace, name, storageNamespace, observed, storageNotCollected) => navigateToHelmRelease(namespace, name, storageNamespace, undefined, observed, storageNotCollected)}
           />
         )}
 
@@ -2691,7 +2701,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           onNavigate={(res) => navigateToResource(res)}
           canCollapseToDrawer={!isMobile}
           onExpand={(res, opts) => {
-            const detailPath = resourceExpandedPath(res, connection.context || undefined, opts?.yaml ? 'yaml' : undefined, { substrateWorkspace: hostFeatures.substrateWorkspace })
+            const detailPath = resourceExpandedPath(res, connection.context || undefined, opts?.yaml ? 'yaml' : undefined, { substrateWorkspace: hostFeatures.substrateWorkspace, kagentWorkspace: hostFeatures.kagentWorkspace })
             if (detailPath) {
               navigate(
                 detailPath,
@@ -2813,6 +2823,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       {!navCustomization.embedded && <WhatsNew onNavigate={navigateToPath} usageData={usageData.data} />}
       {!navCustomization.embedded && <UsageDataPrompt status={usageData.data} />}
       {!navCustomization.embedded && <ProductHuntNotice usageData={usageData.data} usageDataPending={usageData.isPending} />}
+      {/* The OSS poll is a nudge to standalone users only; never inside a host app. */}
+      {!navCustomization.embedded && <OssPoll />}
 
       {/* Bottom Dock for Terminal/Logs */}
       <BottomDock viewNamespaces={namespaces} />
@@ -2905,6 +2917,13 @@ function GitHubStarButton() {
   const [showCallout, setShowCallout] = useState(false)
   const calloutRef = useRef<HTMLDivElement>(null)
   const buttonRef = useRef<HTMLAnchorElement>(null)
+  // The button is hidden in narrow windows; a callout nobody can see is not a
+  // nudge, and must not hold the others back.
+  const [calloutOnScreen, setCalloutOnScreen] = useState(false)
+  useEffect(() => {
+    setCalloutOnScreen(showCallout && (buttonRef.current?.getClientRects().length ?? 0) > 0)
+  }, [showCallout])
+  useNudgeVisible('github-star', calloutOnScreen)
 
   useEffect(() => {
     // Fetch star count from GitHub public API

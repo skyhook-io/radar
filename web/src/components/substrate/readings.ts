@@ -2,6 +2,10 @@ import { formatDuration, toneFillClass, type BadgeSeverity, type StatusTone } fr
 import { isForbiddenError } from '../../api/client'
 import { substrateErrorCode } from '../../api/substrateWorkspace'
 import type {
+  KagentActor,
+  KagentAgentRef,
+  KagentAttribution,
+  KagentUnattributed,
   SubstrateAPITier,
   SubstrateActorState,
   SubstrateAttention,
@@ -15,6 +19,7 @@ import type {
   SubstrateTemplateRow,
   SubstratePoolRow,
   SubstrateK8sPool,
+  SubstratePoolsCoverage,
   SubstrateLacking,
   SubstrateWorkerImpact,
   SubstrateWorkerRow,
@@ -278,6 +283,136 @@ export function memoryRebuildStep(crashed: number): string {
     : 'Recreate with more memory and identical volumes, mounts and snapshot location. Revert the actors, move them over, then resume. The move may keep only volumes.'
 }
 
+/** The recovery step for a kagent session's actor, which kagent recovers itself (pkg/substrate kagentActorStep). */
+export const KAGENT_RECOVER_STEP = 'This actor looks like a kagent session. Recover it through kagent (its RevertSession API, or Recover on the chat where offered) or delete the chat there. Moved to another template with kubectl ate, it can’t be recovered.'
+
+/** The step for a standalone kagent sandbox's actor, which has no chat to recover (pkg/substrate kagentSandboxStep). */
+export const KAGENT_SANDBOX_STEP = 'This actor looks like a kagent sandbox. If so, delete the sandbox through kagent (its SandboxService) and create a new one; don’t move or revert it with kubectl ate.'
+
+/**
+ * kagent's step for an actor it runs: a sandbox's, else a session's, naming the Agent when the session
+ * is attributed to one (pkg/substrate KagentStepForAgent).
+ */
+export function kagentRecoverStep(k?: { sandbox?: boolean } & Partial<KagentActor>): string {
+  if (k?.sandbox || k?.kind === 'sandbox') return KAGENT_SANDBOX_STEP
+  return k?.kind === 'agentSession' && k.agent
+    ? KAGENT_RECOVER_STEP.replace('This actor looks like a kagent session', `This actor is a session of kagent Agent ${agentText(k.agent)}`)
+    : KAGENT_RECOVER_STEP
+}
+
+/** What Radar can't see of a kagent session: its chat. */
+export const KAGENT_OUTCOME = 'Conversation outcome: not visible to Radar. kagent keeps chats in its own database, and a suspended actor can follow a failed model call.'
+
+export function agentText(a: KagentAgentRef): string {
+  return `${a.namespace}/${a.name}`
+}
+
+/** The /actors `agent` parameter for an Agent. */
+export function agentFilterValue(a: KagentAgentRef): string {
+  return agentText(a)
+}
+
+/**
+ * A kagent session id short enough for a row. kagent's ids are UUIDv7, whose
+ * leading digits are a timestamp shared by sessions started together, so the
+ * short form is the random tail.
+ */
+export function shortSessionId(id: string): string {
+  const hex = id.replace(/-/g, '')
+  return hex.length > 8 ? `…${hex.slice(-8)}` : id
+}
+
+function agentList(agents: KagentAgentRef[] | undefined): string {
+  const names = (agents ?? []).map(agentText)
+  return names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
+}
+
+/**
+ * Why a kagent session is tied to no Agent, in a sentence; atespace is the actor's, which kagent makes
+ * its Agent's namespace.
+ */
+export function kagentUnattributedText(k: KagentUnattributed, atespace: string, coverage?: SubstratePoolsCoverage): string {
+  switch (k.reason) {
+    case 'earlierRevision':
+      return `Not tied to an Agent: its template is named for ${agentList(k.candidates) || 'an Agent'}, but for neither of its current revisions. It may be an earlier session of it, or of a deleted Agent with the same name.`
+    case 'agentNotReadable':
+      return `Not tied to an Agent: Radar didn’t read kagent Agents in namespace ${atespace} (${kagentUnreadWhy(coverage, atespace)}).`
+    case 'noAgent':
+      return `Not tied to an Agent: no kagent Agent in namespace ${atespace} has a revision with this template.`
+    case 'ambiguous':
+      return `Not tied to an Agent: ${agentList(k.candidates)} each make a template with this name.`
+    case 'templateUnknown':
+      return 'Not tied to an Agent: kagent did not name its template.'
+    default:
+      return 'Not tied to an Agent.'
+  }
+}
+
+/** The failed golden snapshot step for a kagent Agent's template, which kagent owns and rebuilds (pkg/substrate KagentGoldenStep). */
+export function kagentGoldenStep(agent: KagentAgentRef, memory: boolean): string {
+  return memory
+    ? `Raise config.runtimeDefaults.memory in kagent’s Helm values; Agent ${agentText(agent)} then gets a new revision and template. Don’t recreate this one.`
+    : `Fix the cause on Agent ${agentText(agent)}: kagent owns this template and rebuilds it itself. The Agent’s Ready condition says when it retries.`
+}
+
+/** What a template is to kagent, in a few words; undefined for a template kagent doesn't own. */
+export function kagentTemplateText(k?: KagentAttribution): string | undefined {
+  if (k?.kind === 'agentSession') {
+    const which = k.earlierRevision
+      ? `an earlier revision${k.revision ? ` (${k.revision})` : ''}, before the one new sessions start on`
+      : k.newSessions ? 'the revision new sessions start on' : k.desired ? 'its desired revision, not yet the one new sessions start on' : 'a current revision'
+    return `kagent Agent ${agentText(k.agent)}’s template for ${which}`
+  }
+  return k?.kind === 'sandbox' ? 'A kagent sandbox’s template' : undefined
+}
+
+/**
+ * An actor as a compact list shows it: a kagent session by its short id, with its Agent's name (or that
+ * it is a sandbox) beside it; anything else by its name.
+ */
+export function compactActorLabel(a: { name: string; kagent?: KagentActor }): { name: string; agent?: string } {
+  if (!a.kagent) return { name: a.name }
+  const k = a.kagent
+  const agent = k.kind === 'agentSession' ? `Agent ${k.agent.name}` : k.kind === 'sandbox' ? 'kagent sandbox' : undefined
+  return { name: `session ${shortSessionId(k.sessionId)}`, agent }
+}
+
+/**
+ * Why Radar couldn't read the kagent Agents in a namespace, from the Agents' coverage: a few words for
+ * "Radar couldn't read kagent Agents in <ns> (…)".
+ */
+export function kagentUnreadWhy(cov: SubstratePoolsCoverage | undefined, namespace: string): string {
+  if (!cov) return 'not read'
+  if (cov.state === 'denied' || cov.deniedNamespaces?.includes(namespace)) return 'you can’t list them'
+  if (cov.state === 'syncing') return 'still syncing'
+  if (cov.state === 'uncached' || cov.uncachedNamespaces?.includes(namespace)) return 'Radar doesn’t collect them there'
+  if (cov.state === 'error') return 'the read failed'
+  return 'not read'
+}
+
+/** What a kagent-filtered list can't say where the Agents weren't read, in a sentence; undefined when they all were. */
+export function kagentUnreadText(unread: string[] | undefined, cov: SubstratePoolsCoverage | undefined): string | undefined {
+  if (!unread?.length) return undefined
+  const where = unread.map((ns) => `${ns} (${kagentUnreadWhy(cov, ns)})`).join(', ')
+  return `Radar couldn’t read kagent Agents in ${where}, so a session there could be any Agent’s: counts of an Agent’s sessions are lower bounds, and a session not tied to an Agent may belong to one.`
+}
+
+/** A short label for a table cell: the Agent, a sandbox, or why neither. */
+export function kagentCellText(k: KagentAttribution): string {
+  if (k.kind === 'agentSession') return agentText(k.agent)
+  if (k.kind === 'sandbox') return 'kagent sandbox'
+  switch (k.reason) {
+    case 'earlierRevision':
+      return 'earlier revision'
+    case 'agentNotReadable':
+      return 'Agent unknown'
+    case 'ambiguous':
+      return 'ambiguous'
+    default:
+      return 'no Agent'
+  }
+}
+
 /** `kubectl ate revert actor`, which returns a crashed actor to suspended at its newest stored snapshot. */
 export function revertCommand(ref: SubstrateRef): string {
   return `kubectl ate revert actor ${ref.name} -a ${ref.atespace}`
@@ -354,6 +489,7 @@ export function subjectLabel(s: SubstrateSubject, count?: number): string {
     case 'WorkerPool':
     case 'Pod':
     case 'Worker':
+    case 'Agent':
       return `${s.namespace ?? ''} / ${s.name ?? ''}`
     default:
       return s.name ?? ''
@@ -368,6 +504,7 @@ export const SUBJECT_KIND_LABEL: Record<SubstrateSubject['kind'], string> = {
   Node: 'Node',
   Pod: 'Pod',
   Actors: 'Actors',
+  Agent: 'Agent',
 }
 
 /** Coverage that is not a full read: counts over it are lower bounds, and its empty list proves nothing. */
@@ -580,11 +717,14 @@ export interface GoldenReading {
  * A template's golden snapshot as the reader should take it. A build no pool
  * can run never finishes (Substrate retries it), so it reads as blocked.
  */
-export function goldenReading(t: Pick<SubstrateTemplateRow, 'golden' | 'matchingPools' | 'matchingPoolsComplete'>): GoldenReading {
+export function goldenReading(t: Pick<SubstrateTemplateRow, 'golden' | 'matchingPools' | 'matchingPoolsComplete' | 'kagent'>): GoldenReading {
   switch (t.golden.state) {
     case 'ready':
       return { label: 'Ready', severity: 'success', meaning: 'New actors start from the golden snapshot.' }
     case 'failed':
+      if (t.kagent?.kind === 'agentSession') {
+        return { label: 'Failed', severity: 'warning', meaning: `New actors without a seed tag start from a cold boot. ${kagentGoldenStep(t.kagent.agent, t.golden.cause === 'memoryLimit')}` }
+      }
       // New actors boot cold; nothing is lost: the warning of its Needs attention row.
       return { label: 'Failed', severity: 'warning', meaning: 'The build failed and Substrate does not retry it: new actors not seeded from a tag start from a cold boot, not a prepared snapshot. Templates can’t be edited: recreate it to build again.' }
     case 'disabled':

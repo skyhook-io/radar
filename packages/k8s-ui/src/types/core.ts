@@ -140,6 +140,8 @@ export interface Capabilities {
   portForward: boolean    // Port forwarding (pods/portforward)
   secrets: boolean        // List secrets
   secretsUpdate: boolean  // Update secrets (inline editing)
+  /** Whether Radar collects Secrets with its own identity. Absent from older Radars: read as 'enabled'. */
+  secretCollection?: 'enabled' | 'manual' | 'disabled-by-policy'
   helmWrite: boolean      // Helm write operations (install, upgrade, rollback, uninstall, apply values)
   nodeWrite: boolean      // Node write operations (cordon, uncordon, drain)
   workloadWrites?: WorkloadWritePermissions
@@ -226,6 +228,8 @@ export interface CloudConnectCapability {
   // the server decided this deployment must not fetch — consumers render their
   // compiled-in copy instead.
   apiUrl?: string
+  // Hide the in-app Radar Cloud hints; the Radar Cloud button stays.
+  hintsOff?: boolean
 }
 
 export interface FeatureCapabilities {
@@ -234,6 +238,8 @@ export interface FeatureCapabilities {
   cloudClusterAccess?: boolean
  helmSourceIdentity?: boolean
   helmInventory?: boolean
+  /** With secretCollection 'disabled-by-policy', a signed-in person's Secrets list and Secret page are read live as them. */
+  secretLiveRead?: boolean
   datadogRightsizing?: boolean
   datadogAgentPresence?: boolean
   openobserveCollectorPresence?: boolean
@@ -249,6 +255,9 @@ export interface FeatureCapabilities {
   substrateHealthMetrics?: boolean
   /** GET /api/substrate/* and PUT /api/substrate/connection. */
   substrateWorkspace?: boolean
+  /** kagent Agent attribution on Substrate's actors, the actors list's agent and kagent filters, and the per-Agent sessions summary. */
+  kagentAttribution?: boolean
+  kagentWorkspace?: boolean
   resourceIssues?: boolean
   resourceIssueCoverage?: boolean
   // GET /api/issues/resource/... with ?correlate=<issueID>
@@ -1498,6 +1507,10 @@ export interface HelmInventory {
   releases: HelmRelease[]
   observed: ObservedHelmRelease[]
   storageDenied?: ReadGapSet<string>
+  // True when Helm's storage went unread because Radar's Secret collection is
+  // turned off, not because the caller was refused; storageDenied is then
+  // every namespace. Older Radars never send it.
+  storageNotCollected?: boolean
   objectCoverage?: SearchCoverage
 }
 
@@ -1509,6 +1522,9 @@ export interface SelectedHelmRelease {
   // Opened from a row built without Helm's release Secrets, so the full release
   // read would only be refused. A shared link has no such hint.
   observed?: boolean
+  // That row's list said Radar doesn't collect Helm's storage (Secret
+  // collection is off), not that the caller was refused.
+  storageNotCollected?: boolean
 }
 
 // Upgrade availability info

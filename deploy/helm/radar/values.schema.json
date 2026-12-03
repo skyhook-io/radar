@@ -119,7 +119,8 @@
         "additionalRules": { "type": "array", "items": { "type": "object" } },
         "namespaces": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" }, "description": "Limit Radar's ServiceAccount and the Radar Cloud bindings to these namespaces. Leave unset for cluster-wide access." },
         "helm": { "type": "boolean", "description": "Allow Helm write operations. Grants broad permissions." },
-        "secrets": { "type": "boolean", "description": "Allow reading Secret contents. Also granted by rbac.helm, by auth (auth.mode != none), and in cloud mode, where reads are re-checked per user." },
+        "secrets": { "type": "boolean", "description": "Allow reading Secret contents. Also granted by rbac.helm, by auth (auth.mode != none), and in cloud mode, where reads are re-checked per user. Does not control Radar's own Secret reads under auth or cloud mode; see rbac.secretAccess." },
+        "secretAccess": { "type": "string", "enum": ["auto", "manual", "none"], "description": "Radar's own access to Secrets. none and manual remove every Secret grant this chart gives Radar's ServiceAccount and radar:system, plus VictoriaMetrics VMAgent/VMCluster/VMSingle and MetalLB BGPPeer reads. none also makes Radar refuse to read Secrets; manual lets it read them wherever a cluster admin grants access outside the chart." },
         "viewAdmissionPolicies": { "type": "boolean", "description": "Allow reading native validating and mutating admission policies and bindings. Auto-enabled under auth or cloud mode." },
         "podExec": { "type": "boolean", "description": "Allow pod exec (terminal feature)." },
         "podLogs": { "type": "boolean" },
@@ -156,6 +157,7 @@
             "gcpMonitoring": { "type": "boolean" },
             "grafana": { "type": "boolean" },
             "istio": { "type": "boolean" },
+            "kagent": { "type": "boolean" },
             "karpenter": { "type": "boolean" },
             "keda": { "type": "boolean" },
             "knative": { "type": "boolean" },
@@ -190,6 +192,8 @@
       }
     },
     "disableExec": { "type": "boolean", "description": "Turn off pod exec through Radar for everyone on this cluster. Wins over rbac.podExec and mcp.execTools." },
+    "disableHelmWrite": { "type": "boolean", "description": "Turn off Helm release install, upgrade, rollback and uninstall through Radar for everyone on this cluster. Can't be combined with rbac.helm." },
+    "disableSelfUpgrade": { "type": "boolean", "description": "Turn off upgrading Radar from Radar Cloud on this cluster, whatever Radar's RBAC allows. Can't be combined with rbac.selfUpgrade." },
     "podAnnotations": { "type": "object", "additionalProperties": { "type": "string" } },
     "podLabels": { "type": "object", "additionalProperties": { "type": "string" } },
     "podSecurityContext": { "type": "object" },
@@ -514,6 +518,7 @@
         "enabled": { "type": ["boolean", "null"] }
       }
     },
+    "hideCloudHints": { "type": "boolean" },
     "mcp": {
       "type": "object",
       "additionalProperties": true,

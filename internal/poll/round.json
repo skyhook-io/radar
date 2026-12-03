@@ -1,0 +1,350 @@
+{
+  "id": "2026-12",
+  "endsAt": "2027-03-01T00:00:00Z",
+  "questions": [
+    {
+      "id": "q1",
+      "kind": "multi",
+      "title": "What do you mostly use Radar for?",
+      "hint": "Pick any.",
+      "textOption": "other",
+      "options": [
+        {
+          "id": "debug",
+          "label": "Debugging incidents and broken workloads"
+        },
+        {
+          "id": "browse",
+          "label": "Day-to-day browsing and editing resources"
+        },
+        {
+          "id": "understand",
+          "label": "Understanding a cluster I don't know well"
+        },
+        {
+          "id": "helm_gitops",
+          "label": "Helm and GitOps operations: upgrades, syncs, rollbacks"
+        },
+        {
+          "id": "ai_context",
+          "label": "Giving AI agents cluster context (MCP, investigations)"
+        },
+        {
+          "id": "security",
+          "label": "Security checks and vulnerabilities"
+        },
+        {
+          "id": "cost",
+          "label": "Cost and rightsizing"
+        },
+        {
+          "id": "other",
+          "label": "Something else"
+        }
+      ]
+    },
+    {
+      "id": "role",
+      "kind": "single",
+      "screen": "about_you",
+      "screenTitle": "A bit about you",
+      "title": "Your role",
+      "options": [
+        {
+          "id": "developer",
+          "label": "Developer"
+        },
+        {
+          "id": "devops_sre",
+          "label": "DevOps or SRE"
+        },
+        {
+          "id": "platform",
+          "label": "Platform engineering"
+        },
+        {
+          "id": "manager",
+          "label": "Engineering manager or lead"
+        },
+        {
+          "id": "student",
+          "label": "Student or hobbyist"
+        },
+        {
+          "id": "other",
+          "label": "Other"
+        }
+      ]
+    },
+    {
+      "id": "clusters",
+      "kind": "single",
+      "screen": "about_you",
+      "title": "How many clusters do you work with in a typical week?",
+      "options": [
+        {
+          "id": "one",
+          "label": "One"
+        },
+        {
+          "id": "two_three",
+          "label": "Two or three"
+        },
+        {
+          "id": "four_ten",
+          "label": "Four to ten"
+        },
+        {
+          "id": "more_ten",
+          "label": "More than ten"
+        }
+      ]
+    },
+    {
+      "id": "company",
+      "kind": "single",
+      "screen": "work",
+      "screenTitle": "About where you work",
+      "title": "How many engineers work at your company?",
+      "options": [
+        {
+          "id": "just_me",
+          "label": "Just me"
+        },
+        {
+          "id": "2_10",
+          "label": "2 to 10"
+        },
+        {
+          "id": "11_50",
+          "label": "11 to 50"
+        },
+        {
+          "id": "51_200",
+          "label": "51 to 200"
+        },
+        {
+          "id": "201_1000",
+          "label": "201 to 1,000"
+        },
+        {
+          "id": "1000_plus",
+          "label": "More than 1,000"
+        }
+      ]
+    },
+    {
+      "id": "others",
+      "kind": "single",
+      "screen": "work",
+      "title": "Who else at work uses Radar?",
+      "options": [
+        {
+          "id": "just_me",
+          "label": "Just me"
+        },
+        {
+          "id": "few",
+          "label": "A few teammates"
+        },
+        {
+          "id": "most_team",
+          "label": "Most of my team"
+        },
+        {
+          "id": "other_teams",
+          "label": "Other teams too"
+        },
+        {
+          "id": "not_sure",
+          "label": "I'm not sure"
+        }
+      ]
+    },
+    {
+      "id": "better",
+      "kind": "text",
+      "title": "What would make Radar better for you?",
+      "textPlaceholder": "A missing integration, a slow screen, something you keep going back to kubectl for…",
+      "options": []
+    },
+    {
+      "id": "pains",
+      "kind": "multi",
+      "title": "Which of these happened to you in the past month?",
+      "hint": "Pick any.",
+      "exclusive": "none",
+      "shuffle": true,
+      "options": [
+        {
+          "id": "dig",
+          "label": "I dug through pods, events and logs to find why something failed"
+        },
+        {
+          "id": "kubectl",
+          "label": "I switched to kubectl for something Radar couldn't do"
+        },
+        {
+          "id": "slow",
+          "label": "Pages loaded slowly on a large cluster"
+        },
+        {
+          "id": "found_late",
+          "label": "I found out something broke only because someone looked"
+        },
+        {
+          "id": "events_gone",
+          "label": "The events I needed were gone by the time I looked"
+        },
+        {
+          "id": "screenshots",
+          "label": "I sent screenshots to show a teammate what I saw"
+        },
+        {
+          "id": "kubeconfig",
+          "label": "I shared a kubeconfig so someone could take a look"
+        },
+        {
+          "id": "one_by_one",
+          "label": "I checked clusters one by one to find where something was running"
+        },
+        {
+          "id": "none",
+          "label": "None of these"
+        }
+      ]
+    },
+    {
+      "id": "discover",
+      "kind": "multi",
+      "title": "Anything here you didn't know Radar could do?",
+      "hint": "Pick any.",
+      "exclusive": "knew_all",
+      "shuffle": true,
+      "options": [
+        {
+          "id": "mcp",
+          "label": "A built-in MCP server to connect your AI agents"
+        },
+        {
+          "id": "investigations",
+          "label": "AI investigations that find why something broke, run by your local agent CLI (Claude Code, Codex or OpenCode)"
+        },
+        {
+          "id": "reachability",
+          "label": "Find where traffic to a service breaks"
+        },
+        {
+          "id": "upgrade",
+          "label": "See what breaks before a Kubernetes upgrade"
+        },
+        {
+          "id": "compare",
+          "label": "Compare two resources, like staging and prod"
+        },
+        {
+          "id": "image_files",
+          "label": "Browse files inside a container image"
+        },
+        {
+          "id": "audit",
+          "label": "Scan the cluster for security and reliability problems"
+        },
+        {
+          "id": "rbac",
+          "label": "See what a service account can do"
+        },
+        {
+          "id": "drain",
+          "label": "Preview what a node drain will evict or block"
+        },
+        {
+          "id": "gitops_revert",
+          "label": "See whether Argo CD or Flux would revert your edit"
+        },
+        {
+          "id": "knew_all",
+          "label": "I knew all of these"
+        }
+      ]
+    },
+    {
+      "id": "cloud",
+      "kind": "single",
+      "screen": "cloud",
+      "title": "Last one. Have you heard of Radar Cloud, our hosted service for teams?",
+      "options": [
+        {
+          "id": "first_heard",
+          "label": "No, this is the first I've heard of it"
+        },
+        {
+          "id": "heard",
+          "label": "Heard of it, haven't looked"
+        },
+        {
+          "id": "looked",
+          "label": "Looked into it, haven't tried it"
+        },
+        {
+          "id": "tried",
+          "label": "Tried it, don't use it now"
+        },
+        {
+          "id": "use",
+          "label": "We use it"
+        }
+      ]
+    },
+    {
+      "id": "cloud_blocker",
+      "kind": "multi",
+      "screen": "cloud",
+      "title": "What's held you back?",
+      "hint": "Pick any.",
+      "textOption": "missing",
+      "showIf": {
+        "question": "cloud",
+        "anyOf": [
+          "heard",
+          "looked",
+          "tried"
+        ]
+      },
+      "options": [
+        {
+          "id": "oss_enough",
+          "label": "Open-source Radar covers what I need"
+        },
+        {
+          "id": "not_relevant",
+          "label": "Didn't seem relevant to me"
+        },
+        {
+          "id": "cant_connect",
+          "label": "Our clusters can't connect to a hosted service (policy, security or air-gapped)"
+        },
+        {
+          "id": "not_comfortable",
+          "label": "I'm not comfortable connecting our clusters to a hosted service"
+        },
+        {
+          "id": "price",
+          "label": "The price"
+        },
+        {
+          "id": "no_time",
+          "label": "Haven't had time"
+        },
+        {
+          "id": "buy_in",
+          "label": "Needs buy-in from my team or manager"
+        },
+        {
+          "id": "missing",
+          "label": "Something's missing (tell us)"
+        }
+      ]
+    }
+  ]
+}

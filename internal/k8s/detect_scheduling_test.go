@@ -728,3 +728,32 @@ func TestDiagnoseUnschedulable_PersistentVolumeNodeAffinity(t *testing.T) {
 		t.Fatalf("message=%q action=%q, want the volume conflict named", message, action)
 	}
 }
+
+func TestMissingNodeSelectorBlockerRequiresExactProof(t *testing.T) {
+	nodes := []NodeFacts{{Labels: map[string]string{"env": "prod"}}, {Labels: map[string]string{"env": "prod", "reserved": ""}}}
+	for _, tc := range []struct {
+		name     string
+		selector map[string]string
+		total    int
+		wantKey  string
+	}{
+		{"single failed pair", map[string]string{"env": "prod", "tier": "special"}, 2, "tier"},
+		{"multiple failed pairs", map[string]string{"env": "dev", "tier": "special"}, 2, ""},
+		{"different node coverage", map[string]string{"tier": "special"}, 3, ""},
+		{"empty value matches present label", map[string]string{"reserved": ""}, 2, ""},
+		{"empty value does not match absent label", map[string]string{"missing": ""}, 2, "missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := missingNodeSelectorBlocker(tc.selector, tc.total, nodes)
+			if tc.wantKey == "" {
+				if got != nil {
+					t.Fatalf("unexpected blocker: %+v", got)
+				}
+				return
+			}
+			if got == nil || got.Key != tc.wantKey || got.Value != tc.selector[tc.wantKey] {
+				t.Fatalf("wanted blocker for %q, got %+v", tc.wantKey, got)
+			}
+		})
+	}
+}

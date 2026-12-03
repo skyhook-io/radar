@@ -9,6 +9,7 @@ import { cnpgResourceHost } from '../components/cnpg/host'
 import { veleroResourceHost } from '../components/velero/host'
 import { substrateResourceHost } from '../components/substrate/host'
 import { agentSandboxResourceHost } from '../components/agentsandbox/host'
+import { kagentResourceHost } from '../components/kagent/host'
 import { crdResourceHost } from '../components/resources/crd/host'
 import {
   composeDetailSlots, composeResourceHosts, hostsForResource, hostSupport, resourceHostForSlot,
@@ -81,6 +82,7 @@ export const resourceHosts: readonly ResourceHost[] = [
   { id: 'longhorn', renderers: { LonghornVolumeRenderer } },
   substrateResourceHost,
   agentSandboxResourceHost,
+  kagentResourceHost,
   { id: 'flux', renderers: { FluxHelmReleaseRenderer } },
   { id: 'secrets-store-csi', renderers: { SecretProviderClassRenderer } },
   { id: 'admission-policy', renderers: { ValidatingAdmissionPolicyRenderer, ValidatingAdmissionPolicyBindingRenderer, MutatingAdmissionPolicyRenderer, MutatingAdmissionPolicyBindingRenderer } },
@@ -133,7 +135,8 @@ export function useResourceHostFeatures(): HostFeatures {
   const { support: cnpgWorkspace } = useRadarFeature('cnpgWorkspace')
   const { support: veleroWorkspace } = useRadarFeature('veleroWorkspace')
   const { support: substrateWorkspace } = useRadarFeature('substrateWorkspace')
-  return useMemo(() => ({ cnpgWorkspace, veleroWorkspace, substrateWorkspace }), [cnpgWorkspace, veleroWorkspace, substrateWorkspace])
+  const { support: kagentWorkspace } = useRadarFeature('kagentWorkspace')
+  return useMemo(() => ({ cnpgWorkspace, veleroWorkspace, substrateWorkspace, kagentWorkspace }), [cnpgWorkspace, veleroWorkspace, substrateWorkspace, kagentWorkspace])
 }
 
 

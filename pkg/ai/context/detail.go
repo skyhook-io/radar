@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/skyhook-io/radar/pkg/prune"
@@ -18,6 +19,11 @@ func minifyDetail(obj runtime.Object) (map[string]any, error) {
 	// Handle Secrets specially — never include data/stringData
 	if secret, ok := obj.(*corev1.Secret); ok {
 		return minifySecretDetail(secret), nil
+	}
+	// A dynamic object read through the typed path still needs the CRD
+	// redaction, which only the unstructured path runs.
+	if u, ok := obj.(*unstructured.Unstructured); ok {
+		return minifyDetailUnstructured(u.DeepCopy().Object), nil
 	}
 
 	data, err := json.Marshal(obj)
@@ -48,6 +54,11 @@ func minifyDetailUnstructured(obj map[string]any) map[string]any {
 func redactUnstructuredSecrets(obj map[string]any) {
 	stripK3sHelmValues(obj)
 	redactUpgradePlanEnvs(obj)
+	apiVersion, _ := obj["apiVersion"].(string)
+	if resourceid.GroupFromAPIVersion(apiVersion) == kagentGroup {
+		kind, _ := obj["kind"].(string)
+		RedactKagentLiterals(obj, kind)
+	}
 	if spec, ok := obj["spec"]; ok {
 		RedactInlineSecrets(spec)
 	}

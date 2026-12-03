@@ -180,6 +180,12 @@ func loadPodEnvironmentSources(r *http.Request, client kubernetes.Interface, pod
 				}
 			}
 		case "Secret":
+			if k8s.OwnSecretReadBlocked(auth.UserFromContext(r.Context())) {
+				source.State = envresolve.SourceUnavailable
+				source.Message = k8s.SecretCollectionDisabledMessage + "."
+				partial = true
+				break
+			}
 			secret, err := client.CoreV1().Secrets(pod.Namespace).Get(r.Context(), id.Name, metav1.GetOptions{})
 			sourceErr = err
 			if err != nil {

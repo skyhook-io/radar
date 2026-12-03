@@ -230,6 +230,7 @@ interface WorkloadViewRouteProps {
 
 export function WorkloadViewRoute({ onNavigateToResource }: WorkloadViewRouteProps) {
   const { support: substrateWorkspace } = useRadarFeature('substrateWorkspace')
+  const { support: kagentWorkspace } = useRadarFeature('kagentWorkspace')
   const location = useLocation()
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
@@ -289,7 +290,7 @@ export function WorkloadViewRoute({ onNavigateToResource }: WorkloadViewRoutePro
     )
   }
 
-  const detailPath = resourceDetailRedirect({ kind, group, namespace, name }, searchParams, { substrateWorkspace })
+  const detailPath = resourceDetailRedirect({ kind, group, namespace, name }, searchParams, { substrateWorkspace, kagentWorkspace })
   if (detailPath) return <Navigate replace to={detailPath} state={location.state} />
 
   return (
@@ -926,6 +927,7 @@ export function WorkloadView({
   // RBAC
   const canUpdateSecrets = useCanUpdateSecrets()
   const { features, karpenter } = useCapabilitiesContext()
+  const { support: kagentWorkspace } = useRadarFeature('kagentWorkspace')
   const { canPortForward } = useNamespacedCapabilities(namespace)
   const isLocalDeployment = useIsLocalDeployment()
   const showServingPortForward = canPortForward || !isLocalDeployment
@@ -1431,7 +1433,7 @@ export function WorkloadView({
     [servingRefs, servingQueries],
   )
 
-  const detailSlots = resourceDetailSlots({ kind: apiKind, group: identityGroup, namespace, name }, rest.extraTabs, { substrateWorkspace })
+  const detailSlots = resourceDetailSlots({ kind: apiKind, group: identityGroup, namespace, name }, rest.extraTabs, { substrateWorkspace, kagentWorkspace })
   return (
     <>
       <BaseWorkloadView

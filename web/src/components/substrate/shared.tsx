@@ -61,10 +61,10 @@ export { IMPACT_LABEL }
  * actor's last change is known: a transition held past the stuck threshold
  * then says "stuck" in amber, and one in flight stays quiet.
  */
-export function ActorStateBadge({ state, impact, updateTime }: { state: SubstrateActorState; impact?: SubstrateWorkerImpact; updateTime?: string }) {
+export function ActorStateBadge({ state, impact, updateTime, wrap = false }: { state: SubstrateActorState; impact?: SubstrateWorkerImpact; updateTime?: string; wrap?: boolean }) {
   const r = actorStateReading(state, { impact, updateTime })
-  const badge = <Badge severity={r.severity} size="sm" className="whitespace-nowrap">{r.label}</Badge>
-  return r.title ? <Tooltip content={r.title}><span>{badge}</span></Tooltip> : badge
+  const badge = <Badge severity={r.severity} size="sm" className={wrap ? 'whitespace-normal' : 'whitespace-nowrap'}>{r.label}</Badge>
+  return r.title ? <Tooltip content={r.title}><span className="min-w-0">{badge}</span></Tooltip> : badge
 }
 
 /** What the workspace is, in one line, at the top of its Overview. */

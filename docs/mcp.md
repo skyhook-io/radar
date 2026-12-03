@@ -1119,7 +1119,7 @@ namespace whose informer has synced is read even while another is loading. A
 namespace you name that Radar doesn't collect, or was refused in, is a gap too;
 on an unscoped request those namespaces narrow it (`namespace_collection`) instead.
 
-Secrets, Roles, RoleBindings, LimitRanges, Trivy Operator reports and MetalLB BGPPeers need your exact permission
+Secrets, Roles, RoleBindings, LimitRanges, Trivy Operator reports, MetalLB BGPPeers and kagent RemoteMCPServers, ModelConfigs, Harnesses and SandboxTemplates need your exact permission
 on that kind, not just namespace visibility: namespaces you can see but can't
 list them in are a `user_forbidden` gap (or `user_permission_check_failed`
 when the check didn't complete), and a get needs `get` in the namespace. A
@@ -1253,6 +1253,24 @@ For `get_cost` and `get_rightsizing`, see [Cost and rightsizing evidence limits]
 | `get_cost` | Estimated costs from OpenCost or Kubecost: namespace summary, workload/node breakdown, or summarized trend. Hourly rates and 730-hour projections; availability, scope and missing evidence are explicit. See [evidence limits](#cost-and-rightsizing-evidence-limits). | `view` (summary default, workloads, nodes, trend), `namespace` (required for workloads; filters summary/trend), `kind` + `name` (one workload), `name` (one node), `range` (trend: 6h, 24h default, 7d), `include_points` (trend only, default false), `limit` (row views: 1–100, default 20) |
 | `get_rightsizing` | CPU/memory request recommendations using a 7-day Prometheus lookback. Workload scope is cheap; namespace/cluster scans run in the background for up to three minutes. Running responses include `scanId`, `scanStatus`, and `nextCall`; follow that call to retrieve progress without restarting completed batches. Scans are retained up to 15 minutes; use `refresh=true` after changes. Results prioritize evidenced safety risks, then increases, reductions, and routine reviews; ties use replica-weighted request delta. Check confidence and manual-review reasons; reductions do not directly imply bill savings. | `scope` (required: workload, namespace, cluster), `kind` + `name` (workload), `namespace` (workload or namespace scope), `namespaces` (namespace scope only, nonempty array; mutually exclusive with namespace), `include_all` (default false; workload always returns all), `classification` (scan only: reduction, increase, review, need_data, in_range), `limit` (scan only: 1–100, default 20), `scan_id` (retrieve one scan with the same scope/namespaces), `refresh` (scan only; start fresh, cannot combine with scan_id) |
 
+Use `view: "blockers"` on `issues` (or `view=blockers` on `GET /api/issues`)
+to combine workload issues that share a verified scheduling blocker on this
+cluster. The response sets `scheduling_blocker_view` and returns summaries in
+`scheduling_blockers` alongside the ordinary `issues` rows. Both count toward
+the response limit. Namespace, kind, and CEL narrow workload issues first. A
+severity filter applies to the resulting summaries and ordinary issues. Each
+summary counts matching workloads backed by readable Pod and workload evidence.
+Use CEL such as `severity == 'warning'` to narrow workload membership by
+severity before grouping.
+An inconclusive selector or unavailable Node inventory leaves the workload
+issues visible.
+To see a summary's workloads, use the same view and filters with its ID in
+`blocker`. Send the returned `next_member_after` as `after` for the next page.
+Use `get_resource` with `include: "scheduling-blocker"` (or `view=blockers`
+on the REST resource issues route) to see local issues with the verified
+blocker ID attached. That read concerns the requested resource. An absent ID means
+Radar did not verify shared blocker membership for that issue.
+
 API group is part of a resource's identity. Radar infers the canonical group for built-in kinds, but callers should pass `group` for a supported CRD or whenever a Kind can exist in more than one group. For example, diagnose an Argo Rollout with:
 
 ```json
@@ -1260,6 +1278,9 @@ API group is part of a resource's identity. Radar infers the canonical group for
 ```
 
 This selects the Argo Rollout workload path; it does not imply that `diagnose` supports arbitrary custom resource shapes.
+
+Missing ConfigMaps and Secrets referenced by direct Pod volumes appear in
+`issues` only when a regular, init, or ephemeral container mounts that volume.
 
 Running, non-terminating Pods blocked by a declared readiness gate appear as `readiness_failed`
 after five minutes with `Ready=False/ReadinessGatesNotReady` and
@@ -1542,7 +1563,7 @@ Readiness is judged per namespace: a namespace whose watch is still loading repo
 hits from namespaces that are ready.
 
 Ordinary namespaced kinds, including dynamic CRDs, use the same namespace visibility
-policy as resource lists. Secrets, Roles, RoleBindings, LimitRanges, Trivy reports and MetalLB BGPPeers
+policy as resource lists. Secrets, Roles, RoleBindings, LimitRanges, Trivy reports, MetalLB BGPPeers and kagent RemoteMCPServers, ModelConfigs, Harnesses and SandboxTemplates
 use exact caller list gates. These gates try one cluster-wide check, then bounded parallel namespace
 checks only after a denial. Cluster-scoped kinds use an exact cluster-scoped check.
 
@@ -1555,8 +1576,8 @@ alongside the existing `kind`,
 and `report`: a Trivy report's findings, empty for every other object.
 Shortcuts project from that same object, preserving fields such as node placement,
 Pod IPs, UIDs, generations, finalizers and environment values. Core Secret
-`data`/`stringData` are structurally absent; CEL does not apply Detail pruning or
-environment-value redaction.
+`data`/`stringData` are structurally absent. For `api.kagent.dev` objects, free-text
+matches, snippets and CEL filters all use [kagent's credential redaction](integrations.md#kagent).
 `metadata.namespace` is `""` for cluster-scoped objects. Other missing fields retain
 CEL's normal error semantics; no optional-type extensions are enabled.
 
@@ -1580,7 +1601,7 @@ Surviving hits remain available. A valid false predicate is an ordinary non-matc
 
 Issue `hazard`, when present, warns what the suggested or most obvious action could destroy or take over. Today GitOps issues set it when a sync would prune every managed resource or take over another Application's resource. Keep it visible alongside any replacement diagnosis or next step. The complete `action` retains the warning for text consumers. Optional `action_primary`, `action_secondary_title`, and `action_secondary` separate progressive guidance; for `SharedResourceWarning`, secondary entries are ordered move steps, starting with checking `FailOnSharedResource=true` before pausing the current tracker. Stop if takeover is not intended and allowed.
 
-For `issues`, `unchecked_sources` lists the issue sources Radar couldn't check for this answer, so their issues may be missing; don't read the response as healthy for them. Sources: `helm` (failed or stuck Helm releases), `resources` (built-in kinds such as Pods, workloads, PVCs, HPAs and Nodes), `custom_resources` (failing conditions on custom resources), `karpenter` (NodePools, NodeClasses, NodeClaims) and `kueue` (runs Kueue won't admit or stopped, and queues that admit nothing). Reasons: `read_failed` (the read, or a permission check it depended on, failed; also used when one entry's namespaces failed for different reasons), `kind_sync_pending` (still loading, for example right after Radar starts; ask again shortly), `kind_sync_failed` (loading stalled), `collector_access_denied` (Kubernetes refused Radar's own identity, so the caller's permissions can't fix it), and `caller_access_denied` (a check needs kinds the caller may not read). `get_resource`'s `resourceContext.issueSummary.unchecked` carries the gaps Radar attributes to that resource (count can then be 0): its empty issue list is not established. Its absence is not a completeness guarantee. An entry may carry `kinds` (the input kinds that couldn't be read or checked; findings on resources that depend on them may be missing too) and `namespaces` (the gap is limited to those namespaces, whether their read failed, was refused, or wasn't attempted because the caller can't read there; the rest are complete). Treat any other source or reason as unchecked too. Read `timing_summary` when present; it explains timing combinations that are easy to misread without schema context. The raw provenance fields remain available for filtering. `first_seen` is an evidence-backed lower bound, `onset_unknown` means no contributing signal has a known onset, and `resource_created_at` is resource-age context rather than issue age. A missing `first_seen` is exposed to CEL as `0`; require `first_seen != 0` for any age filter, and also require `onset_coverage_unknown == 0` when the whole row must have exact timing.
+For `issues`, `unchecked_sources` lists the issue sources Radar couldn't check for this answer, so their issues may be missing; don't read the response as healthy for them. Sources: `helm` (failed or stuck Helm releases), `resources` (built-in kinds such as Pods, workloads, PVCs, HPAs and Nodes), `custom_resources` (failing conditions on custom resources), `karpenter` (NodePools, NodeClasses, NodeClaims) and `kueue` (runs Kueue won't admit or stopped, and queues that admit nothing). Reasons: `read_failed` (the read, or a permission check it depended on, failed; also used when one entry's namespaces failed for different reasons), `kind_sync_pending` (still loading, for example right after Radar starts; ask again shortly), `kind_sync_failed` (loading stalled), `collector_access_denied` (Kubernetes refused Radar's own identity, so the caller's permissions can't fix it), `collection_disabled_by_policy` (an operator turned off Radar's Secret access with `rbac.secretAccess: none`, so Helm releases stored in Secrets aren't checked for background callers), and `caller_access_denied` (a check needs kinds the caller may not read). `get_resource`'s `resourceContext.issueSummary.unchecked` carries the gaps Radar attributes to that resource (count can then be 0): its empty issue list is not established. Its absence is not a completeness guarantee. An entry may carry `kinds` (the input kinds that couldn't be read or checked; findings on resources that depend on them may be missing too) and `namespaces` (the gap is limited to those namespaces, whether their read failed, was refused, or wasn't attempted because the caller can't read there; the rest are complete). Treat any other source or reason as unchecked too. Read `timing_summary` when present; it explains timing combinations that are easy to misread without schema context. The raw provenance fields remain available for filtering. `first_seen` is an evidence-backed lower bound, `onset_unknown` means no contributing signal has a known onset, and `resource_created_at` is resource-age context rather than issue age. A missing `first_seen` is exposed to CEL as `0`; require `first_seen != 0` for any age filter, and also require `onset_coverage_unknown == 0` when the whole row must have exact timing.
 
 Admission webhook configurations list declared in-cluster Service backends in
 `dependencies`, even when a readable target is absent. A core Service lists

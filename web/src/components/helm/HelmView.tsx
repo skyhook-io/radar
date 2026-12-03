@@ -25,7 +25,7 @@ type ViewTab = 'releases' | 'charts'
 interface HelmViewProps {
   namespaces: string[]
   selectedRelease?: SelectedHelmRelease | null
-  onReleaseClick?: (namespace: string, name: string, storageNamespace?: string, observed?: boolean) => void
+  onReleaseClick?: (namespace: string, name: string, storageNamespace?: string, observed?: boolean, storageNotCollected?: boolean) => void
 }
 
 export function HelmView({ namespaces, selectedRelease, onReleaseClick }: HelmViewProps) {
@@ -37,6 +37,7 @@ export function HelmView({ namespaces, selectedRelease, onReleaseClick }: HelmVi
   const releases = inventory?.releases
   const observed = inventory?.observed
   const degraded = Boolean(inventory?.storageDenied)
+  const storageNotCollected = Boolean(inventory?.storageNotCollected)
   // Revision and update time exist only on rows from Helm's storage.
   const showHelmColumns = !degraded || Boolean(releases?.length)
   const rowCount = inventory ? inventory.releases.length + inventory.observed.length : undefined
@@ -173,7 +174,7 @@ export function HelmView({ namespaces, selectedRelease, onReleaseClick }: HelmVi
       scope: 'helm',
       handler: () => {
         const row = getHighlightedRelease()
-        if (row) onReleaseClick?.(row.release.namespace, row.release.name, row.release.storageNamespace, row.observed)
+        if (row) onReleaseClick?.(row.release.namespace, row.release.name, row.release.storageNamespace, row.observed, row.observed && storageNotCollected)
       },
       enabled: highlightedIndex >= 0,
     },
@@ -356,7 +357,7 @@ export function HelmView({ namespaces, selectedRelease, onReleaseClick }: HelmVi
                           selectedRelease?.name === release.name &&
                           (selectedRelease?.storageNamespace || selectedRelease?.namespace) === (release.storageNamespace || release.namespace),
                         isHighlighted: index === highlightedIndex,
-                        onClick: () => onReleaseClick?.(release.namespace, release.name, release.storageNamespace, row.observed),
+                        onClick: () => onReleaseClick?.(release.namespace, release.name, release.storageNamespace, row.observed, row.observed && storageNotCollected),
                         onMouseEnter: () => setHighlightedIndex(-1),
                       }
                       return row.observed ? (

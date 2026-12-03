@@ -164,7 +164,12 @@ func markClusterNotConnected(w http.ResponseWriter) {
 // behind sign-in, or on a listener others can reach. Its configuration then
 // decides for everyone, and nobody is asked.
 func (s *Server) usageShared() bool {
-	return deploymentMode() != k8s.DeploymentModeLocal ||
+	return s.sharedIn(deploymentMode())
+}
+
+// sharedIn is usageShared for a given deployment mode.
+func (s *Server) sharedIn(mode k8s.DeploymentMode) bool {
+	return mode != k8s.DeploymentModeLocal ||
 		s.configManagement() != "local" ||
 		!cloud.IsLoopbackHostname(s.listenAddress)
 }

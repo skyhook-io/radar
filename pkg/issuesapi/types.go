@@ -64,10 +64,14 @@ const (
 	// not establish that the run's Pods ever ran.
 	CategoryBatchRunStopped Category = "batch_run_stopped"
 
-	CategoryMissingConfigRef         Category = "missing_config_ref"
-	CategoryInvalidConfiguration     Category = "invalid_configuration"
-	CategoryPDBBlocksEvictions       Category = "pdb_blocks_evictions"
-	CategorySecretSyncFailed         Category = "secret_sync_failed"
+	CategoryMissingConfigRef     Category = "missing_config_ref"
+	CategoryInvalidConfiguration Category = "invalid_configuration"
+	CategoryPDBBlocksEvictions   Category = "pdb_blocks_evictions"
+	CategorySecretSyncFailed     Category = "secret_sync_failed"
+	// CategoryAgentConfiguration is an AI agent runtime object (kagent's
+	// api.kagent.dev kinds) whose configuration, or a model, MCP server or
+	// egress policy it uses, its controller reports a problem with.
+	CategoryAgentConfiguration       Category = "agent_configuration"
 	CategoryServiceNoEndpoints       Category = "service_no_endpoints"
 	CategoryServiceMixedBackends     Category = "service_mixed_backends"
 	CategoryIngressBackendMissing    Category = "ingress_backend_missing"
@@ -155,6 +159,7 @@ var categoryGroup = map[Category]CategoryGroup{
 	CategoryInvalidConfiguration:     GroupConfiguration,
 	CategoryPDBBlocksEvictions:       GroupConfiguration,
 	CategorySecretSyncFailed:         GroupConfiguration,
+	CategoryAgentConfiguration:       GroupConfiguration,
 	CategoryServiceNoEndpoints:       GroupNetworking,
 	CategoryServiceMixedBackends:     GroupNetworking,
 	CategoryIngressBackendMissing:    GroupNetworking,
@@ -550,7 +555,33 @@ type FinalizerRemoval struct {
 	Kubectl string `json:"kubectl"`
 }
 
+// SchedulingBlocker names a placement predicate that no observed node satisfies.
+type SchedulingBlocker struct {
+	Kind  string `json:"kind"`
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+const MissingNodeSelectorBlocker = "missing_node_selector"
+
+// SchedulingBlockerSummary counts matching visible workload issues in one cluster.
+type SchedulingBlockerSummary struct {
+	ID                string            `json:"id"`
+	Blocker           SchedulingBlocker `json:"blocker"`
+	Severity          Severity          `json:"severity"`
+	FirstSeen         *time.Time        `json:"first_seen,omitempty"`
+	AffectedWorkloads int               `json:"affected_workloads"`
+}
+
+type SchedulingBlockerMembership struct {
+	ID string `json:"id"`
+	SchedulingBlocker
+}
+
 type Issue struct {
+	SchedulingBlocker *SchedulingBlockerMembership `json:"scheduling_blocker,omitempty"`
+	SchedulingPodUID  string                       `json:"-"`
+
 	// Degraded replaces the message, cause and action for a caller who can't
 	// make RequiredReads. Evidence-derived onset is withheld too, unless the
 	// degraded form preserves independently readable subject timing. Without
@@ -817,6 +848,12 @@ type NoRecentChangesMarker struct {
 const NoRecentChangesScopeAdmissionPolicy = "admission_policy"
 
 type Response struct {
+	SchedulingBlockerView bool                       `json:"scheduling_blocker_view,omitempty"`
+	SchedulingBlockers    []SchedulingBlockerSummary `json:"scheduling_blockers,omitempty"`
+	SchedulingScope       *resourceapi.Scope         `json:"scheduling_scope,omitempty"`
+	SchedulingNodeGap     readreason.Code            `json:"scheduling_node_gap,omitempty"`
+	NextMemberAfter       string                     `json:"next_member_after,omitempty"`
+
 	Issues              []Issue         `json:"issues"`
 	Total               int             `json:"total"`
 	TotalMatched        int             `json:"total_matched"`
@@ -979,6 +1016,11 @@ const (
 	// not read, so Radar does not answer it for them. Radar's other answers
 	// are unaffected.
 	UncheckedReasonCallerAccessDenied UncheckedReason = "caller_access_denied"
+	// UncheckedReasonCollectionDisabledByPolicy: the check reads data Radar
+	// was configured not to collect (Secrets, with rbac.secretAccess: none),
+	// so its own identities never read it. Granting access does not help;
+	// whoever runs Radar would have to turn collection back on.
+	UncheckedReasonCollectionDisabledByPolicy UncheckedReason = "collection_disabled_by_policy"
 )
 
 type BindingType string

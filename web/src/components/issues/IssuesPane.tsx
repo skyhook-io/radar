@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useApplications, useIssues, useSubjectIssues, type SubjectIssuesResponse } from "../../api/client";
 import {
@@ -9,6 +9,7 @@ import { useCapabilitiesContext } from "../../contexts/CapabilitiesContext";
 import { useConnection } from "../../context/ConnectionContext";
 import type { SelectedResource } from "../../types";
 import {
+  Badge,
   EmptyState,
   IssuesView,
   PaneLoader,
@@ -20,9 +21,13 @@ import {
   type Issue,
   type IssueResourceRef,
   type IssueSeverity,
+  type SchedulingBlockerSummary,
   type SummaryTone,
+  formatRelativeAgeTime,
 } from "@skyhook-io/k8s-ui";
+import { Tooltip } from "../ui/Tooltip";
 import { buildIssueAppIndex } from "@skyhook-io/k8s-ui/components/issues";
+import { gapReasonText } from "@skyhook-io/k8s-ui/utils/read-actions";
 import { builtinGroupForKind } from "@skyhook-io/k8s-ui/utils/api-resources";
 import { AlertTriangle } from "lucide-react";
 import { IssueDiagnoseButton } from "../diagnose/LocalDiagnoseAction";
@@ -34,6 +39,23 @@ import { uncheckedSourceLines, uncheckedSubjectWhy } from "./uncheckedSources";
 import { UncheckedSourceHelp } from "./UncheckedSourceHelp";
 import { useClearLinkedIssue } from "../../utils/page-links";
 import { useIssueExpansion, useIssueRowNotes } from "./useIssueExpansion";
+import {
+  advanceVisit,
+  formatVisitTime,
+  lastLookAt,
+  noteListed,
+  sinceRowShowsCloudLine,
+  startedSince,
+  turnSinceRowOff,
+  cloudSentenceAllowed,
+  noteCloudSentence,
+  updateVisit,
+  useSinceLastVisit,
+  useTrackVisit,
+  visibilityKey,
+} from "./sinceLastVisit";
+import { ClusterSchedulingBlockerRow } from "./ClusterSchedulingBlockerRow";
+import { SinceLastVisitRow } from "./SinceLastVisitRow";
 import { ShareLinkButton } from "../share/ShareLinkButton";
 import { issueSharePath } from "../share/shareLink";
 
@@ -178,6 +200,8 @@ interface IssuesPaneProps {
   showNamespace?: { mode: "add" | "switch"; show: (namespace: string) => void };
 }
 
+const NO_BLOCKERS: readonly SchedulingBlockerSummary[] = [];
+
 // The per-cluster Issues surface. Renders the same shared triage queue
 // (IssuesView) the Hub fleet view uses — single cluster here, so no cluster
 // label and in-app (client-side) resource navigation. Classification +
@@ -195,8 +219,10 @@ export function IssuesPane({
   const clearLinkedIssue = useClearLinkedIssue();
   const linkedIssueId = searchParams.get("issue") || undefined;
   const subject = useMemo(() => issueSubjectFromParams(searchParams), [searchParams]);
+  // A subjectless issue link addresses a workload issue ID the blocker view may have folded.
+  const view = linkedIssueId ? undefined : "blockers";
   const { data, isLoading, isFetching, error, dataUpdatedAt, refetch } =
-    useIssues(namespaces, !subject);
+    useIssues(namespaces, !subject, undefined, view);
   const canGroup = !subject && (data?.issues.length ?? 0) > 1;
   const { data: inventory } = useApplications(namespaces, { enabled: canGroup });
   const appForIssue = useMemo(() => canGroup && inventory
@@ -243,16 +269,77 @@ export function IssuesPane({
     ? subjectHidden ? undefined : related.data?.visibility
     : data?.visibility;
   const pageIssues = useMemo(() => data?.issues ?? [], [data]);
+  const blockers = subject ? NO_BLOCKERS : data?.scheduling_blockers ?? NO_BLOCKERS;
+  const pageRowCount = pageIssues.length + blockers.length;
+  const capped = data?.total_matched != null && data.total_matched > pageRowCount;
+  const singleNamespace = namespaces.length === 1 ? namespaces[0] : undefined;
+  const visitRows = useMemo(() => [...pageIssues, ...blockers.map(blocker => ({
+    id: blocker.id,
+    first_seen: blocker.first_seen,
+    namespace: singleNamespace,
+  }))], [pageIssues, blockers, singleNamespace]);
+
+  // Issues that started since this person last looked at this list. Counted
+  // from the list this page shows, so the namespace filter and the caller's
+  // RBAC already apply.
+  const since = useSinceLastVisit();
+  useTrackVisit(subject ? null : since.key);
+  // Each refresh the person is shown counts as a look at this list; one that
+  // lands in a hidden tab counts once the tab is back.
+  const namespaceKey = namespaces.join(",");
+  useEffect(() => {
+    if (!since.key || subject || !data || document.visibilityState !== "visible") return;
+    const complete =
+      !capped &&
+      !(data.unchecked_sources?.length);
+    const listed = { namespaces: namespaceKey ? namespaceKey.split(",") : [], complete, visibility: visibilityKey(data.visibility) };
+    const ids = visitRows.map((i) => i.id);
+    const now = Date.now();
+    updateVisit(since.key, (r) => noteListed(advanceVisit(r, now), ids, Math.min(dataUpdatedAt || now, now), listed));
+    // dataUpdatedAt too: an unchanged refresh keeps the same data object.
+    // since.now moves when the tab comes back into view.
+  }, [since.key, subject, data, dataUpdatedAt, namespaceKey, since.now, capped, visitRows]);
+  const anchor = subject ? undefined : since.record?.anchor;
+  const previouslyListed = since.record?.prev;
+  const previousCover = since.record?.prevCover;
+  const currentVisibility = visibilityKey(data?.visibility);
+  const newIds = useMemo(() => {
+    if (anchor === undefined) return new Set<string>();
+    const last = { listed: new Set(previouslyListed ?? []), cover: previousCover, visibility: currentVisibility };
+    return new Set(visitRows.filter((i) => startedSince(i, last)).map((i) => i.id));
+  }, [anchor, previouslyListed, previousCover, currentVisibility, visitRows]);
+  // The row's time holds for every issue it counts: the earliest of their last looks.
+  const lookedAt = (issue: Pick<Issue, "namespace">) => lastLookAt(issue, previousCover, currentVisibility);
+  const rowLookAt = Math.min(...visitRows.filter((i) => newIds.has(i.id)).map((i) => lookedAt(i) ?? Infinity));
+  const lastVisit = Number.isFinite(rowLookAt) ? formatVisitTime(rowLookAt, since.now) : "";
+  const sinceRowVisible =
+    anchor !== undefined && newIds.size > 0 && !since.turnedOff && since.record?.closedAnchor !== anchor;
+  // At most one Radar Cloud line on this page: while this row shows its
+  // sentence, the shared-install AI line waits.
+  const cloudLine =
+    sinceRowShowsCloudLine({ rowVisible: sinceRowVisible, cloudEnabled: cloudHints }) &&
+    anchor !== undefined &&
+    cloudSentenceAllowed(since.user, anchor);
+  useEffect(() => {
+    if (cloudLine && anchor !== undefined) noteCloudSentence(since.user, anchor);
+  }, [cloudLine, anchor, since.user]);
+  const [onlyNew, setOnlyNew] = useState(false);
+  // The filter lives in the row: once the row is gone, so is the filter.
+  const filterNew = onlyNew && sinceRowVisible;
   const uncheckedLines = subject ? [] : uncheckedSourceLines(data?.unchecked_sources);
   // With a subject set, the tiles and the list both describe the subject.
   const scopeIssues = subjectState
     ? subjectState.state === "found" ? subjectState.issues : []
     : pageIssues;
+  const issueCount = scopeIssues.length + blockers.length;
   const totals: Record<IssueSeverity, number> = { critical: 0, warning: 0 };
   for (const i of scopeIssues) totals[i.severity] = (totals[i.severity] ?? 0) + 1;
-  const shown = severityFilter.size
-    ? scopeIssues.filter((i) => severityFilter.has(i.severity))
-    : scopeIssues;
+  for (const blocker of blockers) totals[blocker.severity]++;
+  const matchesFilters = (i: { severity: IssueSeverity; id: string }) =>
+    (!severityFilter.size || severityFilter.has(i.severity)) && (!filterNew || newIds.has(i.id));
+  const shown = scopeIssues.filter(matchesFilters);
+  const shownBlockers = blockers.filter(matchesFilters);
+  const shownCount = shown.length + shownBlockers.length;
   const clearSubject = () =>
     setSearchParams(
       (prev) => {
@@ -315,11 +402,11 @@ export function IssuesPane({
               }}
               connectionState={connection.state}
             />}
-            {scopeIssues.length > 0 && (
+            {issueCount > 0 && (
               <>
                 <SummaryTile
-                  label={scopeIssues.length === 1 ? "issue" : "issues"}
-                  value={scopeIssues.length}
+                  label={issueCount === 1 ? "issue" : "issues"}
+                  value={issueCount}
                 />
                 {ISSUE_SEVERITIES.map((s) =>
                   totals[s] > 0 || severityFilter.has(s) ? (
@@ -339,7 +426,28 @@ export function IssuesPane({
         }
       />
 
-      {sharedInstallAi && <SharedInstallAiLine />}
+      {sinceRowVisible && anchor !== undefined && (
+        <SinceLastVisitRow
+          count={newIds.size}
+          atLeast={capped}
+          lastVisit={lastVisit}
+          showingOnlyNew={filterNew}
+          onToggleOnlyNew={() => {
+            clearLinkedIssue();
+            setOnlyNew(!filterNew);
+          }}
+          cloud={cloudLine}
+          onClose={() => {
+            setOnlyNew(false);
+            if (since.key) updateVisit(since.key, (r) => ({ ...advanceVisit(r, Date.now()), closedAnchor: anchor }));
+          }}
+          onTurnOff={() => {
+            setOnlyNew(false);
+            turnSinceRowOff(since.user);
+          }}
+        />
+      )}
+      {sharedInstallAi && !cloudLine && <SharedInstallAiLine />}
 
       {!subject && linkedIssueId && data && !pageIssues.some((issue) => issue.id === linkedIssueId) && (
         <p className="text-sm text-theme-text-secondary">The linked issue is outside the current results.</p>
@@ -368,7 +476,7 @@ export function IssuesPane({
       {/* Unchecked-source honesty: the rows can't include issues from a
           source Radar couldn't check. With no rows the empty state below says
           it instead. */}
-      {scopeIssues.length > 0 && uncheckedLines.length > 0 && (
+      {issueCount > 0 && uncheckedLines.length > 0 && (
         <div className="flex items-start gap-2 rounded-lg border border-theme-border bg-theme-elevated px-3 py-2 text-xs text-theme-text-secondary">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
           <div className="min-w-0 flex-1">
@@ -380,13 +488,17 @@ export function IssuesPane({
 
       {/* Truncation honesty: when more issues matched than were returned, say
           so — don't present a capped list as the complete picture. */}
-      {!subject && data?.total_matched != null &&
-        data.total_matched > (data.issues?.length ?? 0) && (
-          <p className="text-xs text-theme-text-tertiary">
-            Showing {data.issues?.length ?? 0} of {data.total_matched} issues
-            (capped) — narrow by namespace to see the rest.
-          </p>
-        )}
+      {!subject && data?.scheduling_node_gap && (
+        <p className="text-xs text-theme-text-secondary">
+          Node inventory unavailable ({gapReasonText(data.scheduling_node_gap)}). Scheduling issues are shown by workload.
+        </p>
+      )}
+      {!subject && capped && (
+        <p className="text-xs text-theme-text-tertiary">
+          Showing {pageRowCount} of {data?.total_matched} issues
+          (capped) — narrow by namespace to see the rest.
+        </p>
+      )}
 
       {subject && subjectState && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-theme-text-secondary">
@@ -435,18 +547,18 @@ export function IssuesPane({
       {/* Filtered-empty is NOT the healthy empty state: when a severity filter
           hides every row but issues still exist, say "no matches" rather than
           letting IssuesView render its "nothing broken" terminal state. */}
-      {subject && scopeIssues.length === 0 ? null : severityFilter.size > 0 && scopeIssues.length > 0 && shown.length === 0 ? (
+      {subject && issueCount === 0 ? null : (severityFilter.size > 0 || filterNew) && issueCount > 0 && shownCount === 0 ? (
         <div className="flex flex-col items-center gap-2 py-12 text-center text-sm text-theme-text-secondary">
-          <p>No issues match the selected severity.</p>
+          <p>{filterNew ? "No issue that started since your last visit has the selected severity." : "No issues match the selected severity."}</p>
           <button
             type="button"
-            onClick={() => { clearLinkedIssue(); setSeverityFilter(new Set()); }}
+            onClick={() => { clearLinkedIssue(); setSeverityFilter(new Set()); setOnlyNew(false); }}
             className="text-xs text-skyhook-600 hover:text-skyhook-500 dark:text-skyhook-400"
           >
             Clear filter
           </button>
         </div>
-      ) : uncheckedLines.length > 0 && scopeIssues.length === 0 ? (
+      ) : uncheckedLines.length > 0 && issueCount === 0 ? (
         <EmptyState
           tone="neutral"
           variant="card"
@@ -454,7 +566,7 @@ export function IssuesPane({
           body={uncheckedLines.join(" ")}
           action={<UncheckedSourceHelp onRetry={() => { void refetch({ cancelRefetch: false }); }} isRefreshing={isFetching} />}
         />
-      ) : !subject && error && scopeIssues.length === 0 ? (
+      ) : !subject && error && issueCount === 0 ? (
         <EmptyState
           tone="neutral"
           variant="card"
@@ -466,6 +578,19 @@ export function IssuesPane({
            list then means "nothing broken" rather than "not connected". */
         <IssuesView
           issues={shown}
+          blockerRows={shownBlockers.map((blocker) => ({
+            id: blocker.id,
+            severity: blocker.severity,
+            content: (
+              <ClusterSchedulingBlockerRow
+                key={`${connection.connectionId ?? connection.context ?? ""}:${namespaceKey}`}
+                blocker={blocker}
+                namespaces={namespaces}
+                onResourceClick={onResourceClick}
+                isNew={newIds.has(blocker.id)}
+              />
+            ),
+          }))}
           appForIssue={appForIssue}
           renderAppLink={(key, label) => {
             const params = new URLSearchParams({ app: key });
@@ -480,6 +605,17 @@ export function IssuesPane({
           expandedIssue={expansion.expandedIssue}
           timelineLinks={expansion.timelineLinks}
           rowChanges={rowNotes.rowChanges}
+          renderBadges={({ issue }) =>
+            newIds.has(issue.id) ? (
+              <Tooltip
+                content={`Started ${formatRelativeAgeTime(issue.first_seen)}, after you last checked (${formatVisitTime(lookedAt(issue) ?? 0, since.now)})`}
+                delay={200}
+                wrapperClassName="shrink-0 self-center"
+              >
+                <Badge tone="note" size="sm">New</Badge>
+              </Tooltip>
+            ) : null
+          }
           onVisibleIssuesChange={rowNotes.onVisibleIssuesChange}
           renderActions={({ issue, open }) => {
             const capacityHref = capacityHrefForIssue(issue, hasKarpenter);
@@ -488,7 +624,7 @@ export function IssuesPane({
                 {/* Only on the open issue: a link icon on every row would be noise. */}
                 {open && issue.id && (
                   <ShareLinkButton
-                    path={issueSharePath(issue.id, location)}
+                    path={issueSharePath(issue.id, location, issue)}
                     subject={{ kind: issue.kind, group: issue.group, namespace: issue.namespace, name: issue.name }}
                     size="sm"
                   />

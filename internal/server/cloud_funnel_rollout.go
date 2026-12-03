@@ -42,6 +42,16 @@ func cloudFunnelInCohort() bool {
 	return cloudFunnelBucketVerdict()
 }
 
+// cloudHintsOff reports RADAR_CLOUD_HINTS=off: the operator keeps the Radar
+// Cloud button but hides the in-app hints.
+func cloudHintsOff() bool {
+	switch strings.ToLower(os.Getenv("RADAR_CLOUD_HINTS")) {
+	case "off", "0", "false":
+		return true
+	}
+	return false
+}
+
 // Memoized: the bucket verdict cannot change within a process (the key is
 // sticky and the percent is compiled in), and capabilities are requested per
 // page load — no reason to re-read the settings file each time. The env

@@ -23,7 +23,12 @@ import (
 	"github.com/skyhook-io/radar/internal/imageutil"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/logsafe"
+	"github.com/skyhook-io/radar/pkg/readreason"
 )
+
+// selfUpgradeDisabledCode is the error_code of the refusal under
+// --disable-self-upgrade.
+const selfUpgradeDisabledCode = "self_upgrade_disabled"
 
 var radarImageTagPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$`)
 
@@ -64,6 +69,22 @@ func (s *Server) handleSelfUpgrade(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[self-upgrade] Cloud role %q denied agent upgrade: %q", role, r.URL.Path)
 		s.writeErrorCode(w, http.StatusForbidden, auth.ErrCodeCloudRoleInsufficient,
 			"Your Radar Cloud role ("+role.String()+") cannot upgrade the Radar agent. Requires owner.")
+		return
+	}
+
+	// The operator's switch wins over RBAC: refuse even when Radar's
+	// ServiceAccount could patch its own Deployment.
+	if k8s.ForceDisableSelfUpgrade {
+		s.writeErrorCode(w, http.StatusServiceUnavailable, selfUpgradeDisabledCode,
+			"Self-upgrade is turned off on this cluster (disableSelfUpgrade). Upgrade Radar with Helm.")
+		return
+	}
+
+	// The apply body comes from the Helm release manifest, which Helm keeps
+	// in Secrets that Radar may not read under --secret-access=none.
+	if k8s.ForceDisableSecretCollection {
+		s.writeErrorCode(w, readStatusFor(readreason.RadarKindNotCollected), string(readreason.RadarKindNotCollected),
+			"Radar can't upgrade itself on this cluster, because the upgrade reads Radar's Helm release from Secrets. "+k8s.SecretCollectionDisabledMessage+". Upgrade Radar with helm upgrade instead.")
 		return
 	}
 

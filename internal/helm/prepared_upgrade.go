@@ -141,6 +141,11 @@ type CloudUpgradeValuesSummary struct {
 	ImageTag            string
 	EffectiveImageTag   string
 	RBAC                map[string]bool
+	// DisableSelfUpgrade and SecretAccess are the release's disableSelfUpgrade
+	// and rbac.secretAccess. The chart refuses rbac.selfUpgrade=true with
+	// disableSelfUpgrade=true or with rbac.secretAccess=none.
+	DisableSelfUpgrade bool
+	SecretAccess       string
 }
 
 // PreparedChartSummary is the verified identity of a chart archive resolved
@@ -196,6 +201,28 @@ func (p *PreparedUpgrade) Deployment() DeploymentRef                { return p.t
 func (p *PreparedUpgrade) CurrentManifest() string                  { return p.currentManifest }
 func (p *PreparedUpgrade) TargetManifest() string                   { return p.targetManifest }
 func (p *PreparedUpgrade) CurrentValues() CloudUpgradeValuesSummary { return p.currentValues.clone() }
+
+// CloudReleaseValues summarizes a deployed release's effective values, so a
+// caller can choose the values it adopts the release with before
+// PrepareCloudUpgrade renders them.
+func (c *Client) CloudReleaseValues(namespace, name string) (CloudUpgradeValuesSummary, error) {
+	if c == nil {
+		return CloudUpgradeValuesSummary{}, errors.New("read cloud release values: nil helm client")
+	}
+	actionConfig, err := c.getActionConfig(namespace)
+	if err != nil {
+		return CloudUpgradeValuesSummary{}, err
+	}
+	return cloudReleaseValuesWith(actionConfig, name)
+}
+
+func cloudReleaseValuesWith(actionConfig *action.Configuration, name string) (CloudUpgradeValuesSummary, error) {
+	current, err := action.NewGet(actionConfig).Run(name)
+	if err != nil {
+		return CloudUpgradeValuesSummary{}, fmt.Errorf("get deployed Radar release: %w", err)
+	}
+	return summarizeCloudUpgradeValues(current)
+}
 
 // PrepareCloudUpgrade inspects a deployed official Radar release, resolves the
 // latest eligible stable chart by default (or req.Version when supplied), and
@@ -615,6 +642,8 @@ func summarizeCloudUpgradeValues(rel *release.Release) (CloudUpgradeValuesSummar
 		ImageTag:            stringValue(effective, "image", "tag"),
 		EffectiveImageTag:   imageTag,
 		RBAC:                map[string]bool{},
+		DisableSelfUpgrade:  boolValue(effective, "disableSelfUpgrade"),
+		SecretAccess:        stringValue(effective, "rbac", "secretAccess"),
 	}
 	if summary.AuthMode == "" {
 		summary.AuthMode = "none"

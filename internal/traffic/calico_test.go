@@ -767,6 +767,26 @@ func TestCalicoDialsGoldmaneWithWhiskerCertificate(t *testing.T) {
 	}
 }
 
+// With Secret collection off, Radar never reads Whisker's client certificate
+// and says why it can't connect.
+func TestCalicoSkipsWhiskerSecretWhenSecretCollectionDisabled(t *testing.T) {
+	prev := k8s.ForceDisableSecretCollection
+	k8s.ForceDisableSecretCollection = true
+	t.Cleanup(func() { k8s.ForceDisableSecretCollection = prev })
+
+	certPEM, keyPEM, _ := whiskerCert(t, time.Now().Add(time.Hour))
+	client := fake.NewSimpleClientset(append(goldmaneObjects(true), whiskerObjects(certPEM, keyPEM)...)...)
+	_, err := NewCalicoSource(client).loadClientTLS(context.Background(), "calico-system")
+	if err == nil || !strings.Contains(err.Error(), "rbac.secretAccess: none") {
+		t.Fatalf("err = %v, want the Secret collection policy", err)
+	}
+	for _, action := range client.Actions() {
+		if action.GetResource().Resource == "secrets" {
+			t.Fatalf("read a Secret with collection disabled: %v", action)
+		}
+	}
+}
+
 func TestCalicoRecommendation(t *testing.T) {
 	tests := []struct {
 		name         string

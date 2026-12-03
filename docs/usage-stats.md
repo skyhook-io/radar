@@ -66,6 +66,12 @@ receiver rejects anything that isn't a report like the one above, and stores
 each report in our product analytics (PostHog) under a new random ID, without
 your IP address or its location. It is not used for sales.
 
+The same host has one other address, `usage.radarhq.io/poll`, for the in-app
+feedback poll. That is not usage stats: it sends only the answers you give,
+each time you move to the next screen. An email you add at the end, to set up
+a call, goes to our CRM so we can reach you. Blocking `usage.radarhq.io` blocks both. See
+[What Radar sends](configuration.md#what-radar-sends).
+
 ## Turning it off
 
 | Where | How |

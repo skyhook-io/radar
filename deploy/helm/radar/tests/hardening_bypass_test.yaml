@@ -1,0 +1,92 @@
+suite: hardening values can't be bypassed
+templates:
+  - deployment.yaml
+  - clusterrole.yaml
+tests:
+  - it: refuses a templated --secret-access override in extraArgs
+    template: deployment.yaml
+    set:
+      rbac:
+        secretAccess: none
+        traffic: false
+      extraArgs: ['{{ printf "--secret-access=auto" }}']
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --secret-access=auto conflicts with rbac.secretAccess=none, which sets --secret-access=none. Remove it from extraArgs."
+  - it: refuses a templated --disable-exec override in extraArgs
+    template: deployment.yaml
+    set:
+      disableExec: true
+      extraArgs: ['{{ printf "--disable-exec=false" }}']
+    asserts:
+      - failedTemplate:
+          errorPattern: "^extraArgs --disable-exec=false conflicts with disableExec=true"
+  - it: refuses a templated --disable-helm-write override in extraArgs
+    template: deployment.yaml
+    set:
+      disableHelmWrite: true
+      extraArgs: ['{{ printf "--disable-helm-write=false" }}']
+    asserts:
+      - failedTemplate:
+          errorPattern: "^extraArgs --disable-helm-write=false conflicts with disableHelmWrite=true"
+  - it: refuses secretAccess none with an image that predates the flag
+    template: deployment.yaml
+    set:
+      image:
+        tag: "1.22.2"
+      rbac:
+        secretAccess: none
+        traffic: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "^rbac.secretAccess=none requires Radar 1.23.0 or later"
+  - it: allows secretAccess none with a non-release image tag
+    template: deployment.yaml
+    set:
+      image:
+        tag: "abc1234"
+      rbac:
+        secretAccess: none
+        traffic: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --secret-access=none
+  - it: refuses an additional rule on VictoriaMetrics objects
+    template: clusterrole.yaml
+    set:
+      rbac:
+        secretAccess: none
+        traffic: false
+        additionalRules:
+          - apiGroups: ["operator.victoriametrics.com"]
+            resources: ["*"]
+            verbs: ["get", "list", "watch"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "^rbac.additionalRules has a rule that covers Secrets or objects that can hold credentials inline"
+  - it: refuses an additional rule on MetalLB BGPPeers
+    template: clusterrole.yaml
+    set:
+      rbac:
+        secretAccess: none
+        traffic: false
+        additionalRules:
+          - apiGroups: ["metallb.io"]
+            resources: ["bgppeers"]
+            verbs: ["get"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "^rbac.additionalRules has a rule that covers Secrets or objects that can hold credentials inline"
+  - it: allows an additional rule on an unrelated group
+    template: clusterrole.yaml
+    set:
+      rbac:
+        secretAccess: none
+        traffic: false
+        additionalRules:
+          - apiGroups: ["metallb.io"]
+            resources: ["ipaddresspools"]
+            verbs: ["get"]
+    asserts:
+      - notFailedTemplate: {}
