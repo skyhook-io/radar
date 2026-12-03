@@ -185,7 +185,7 @@ func productionManualSecretCheck() manualSecretCheck {
 			return conn.manualSecretRecheckScan(ctx, conn.Dynamic(), current)
 		},
 		reconnect: func(scan manualSecretScan) error {
-			handOff := &handedOffSecretScan{contextName: conn.ContextName(), scan: scan}
+			handOff := &handedOffSecretScan{key: conn.secretScanKey(), scan: scan}
 			pendingManualSecretScan.Store(handOff)
 			defer pendingManualSecretScan.CompareAndSwap(handOff, nil)
 			return reloadAfterSecretAccessChange(status.Context, gen)
@@ -264,16 +264,31 @@ func (c *Connection) manualSecretNewNamespacesScan(ctx context.Context, dyn dyna
 // starts. Scanning every namespace again would cost the rebuild minutes on a
 // large cluster, and could come back short.
 type handedOffSecretScan struct {
-	contextName string
-	scan        manualSecretScan
+	key  secretScanKey
+	scan manualSecretScan
+}
+
+// secretScanKey is what a manual scan was computed for. Another rebuild that
+// starts first, such as a --namespace-scope change, has a different key and
+// scans for itself.
+type secretScanKey struct {
+	contextName    string
+	forceNamespace bool
+	target         string
+}
+
+func (c *Connection) secretScanKey() secretScanKey {
+	inputs := c.namespaceListInputs()
+	return secretScanKey{contextName: c.ContextName(), forceNamespace: inputs.forceNamespace, target: inputs.target}
 }
 
 var pendingManualSecretScan atomic.Pointer[handedOffSecretScan]
 
-// takeManualSecretScan returns the scan handed off for contextName, once.
-func takeManualSecretScan(contextName string) *manualSecretScan {
+// takeManualSecretScan returns the scan handed off for c's context and
+// namespace scope, once.
+func takeManualSecretScan(c *Connection) *manualSecretScan {
 	h := pendingManualSecretScan.Load()
-	if h == nil || h.contextName != contextName || !pendingManualSecretScan.CompareAndSwap(h, nil) {
+	if h == nil || h.key != c.secretScanKey() || !pendingManualSecretScan.CompareAndSwap(h, nil) {
 		return nil
 	}
 	return &h.scan

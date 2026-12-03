@@ -198,7 +198,7 @@ func TestManualSecretScanOnALargeThrottledCluster(t *testing.T) {
 		probe, err := probeCachePermissions(context.Background(), func(ctx context.Context, retry bool) permissionProbe {
 			var handedOff *manualSecretScan
 			if !retry {
-				handedOff = takeManualSecretScan(conn.ContextName())
+				handedOff = takeManualSecretScan(conn)
 			}
 			return conn.probeResourcePermissionsWith(ctx, retry, dyn, handedOff)
 		})
@@ -225,7 +225,7 @@ func TestManualSecretScanOnALargeThrottledCluster(t *testing.T) {
 		},
 		reconnect: func(scan manualSecretScan) error {
 			rebuilds++
-			pendingManualSecretScan.Store(&handedOffSecretScan{contextName: conn.ContextName(), scan: scan})
+			pendingManualSecretScan.Store(&handedOffSecretScan{key: conn.secretScanKey(), scan: scan})
 			mu.Lock()
 			before := secretLists
 			mu.Unlock()
@@ -467,5 +467,31 @@ func TestManualSecretLocalReloadFailureDisconnects(t *testing.T) {
 	}
 	if s := GetConnectionStatus(); s.State != StateDisconnected || s.Error == "" {
 		t.Fatalf("status after a failed local reload = %+v, want disconnected with its error", s)
+	}
+}
+
+// Under --namespace-scope, a rebuild for another namespace, such as a
+// namespace change that won the lock, doesn't take a scan handed off for the
+// previous one: it scans for itself. The rebuild it was meant for still does.
+func TestHandedOffSecretScanMatchesNamespaceScope(t *testing.T) {
+	clientMu.Lock()
+	previousForce := ForceNamespaceScope
+	ForceNamespaceScope = true
+	clientMu.Unlock()
+	t.Cleanup(func() {
+		clientMu.Lock()
+		ForceNamespaceScope = previousForce
+		clientMu.Unlock()
+	})
+	t.Cleanup(func() { pendingManualSecretScan.Store(nil) })
+
+	previous := &Connection{contextName: "prod", scopeOverride: "team-a"}
+	pendingManualSecretScan.Store(&handedOffSecretScan{key: previous.secretScanKey(), scan: manualSecretScan{granted: []string{"team-a"}}})
+
+	if got := takeManualSecretScan(&Connection{contextName: "prod", scopeOverride: "team-b"}); got != nil {
+		t.Fatalf("rebuild for team-b took the scan made for team-a: %+v", got)
+	}
+	if got := takeManualSecretScan(&Connection{contextName: "prod", scopeOverride: "team-a"}); got == nil || !slices.Equal(got.granted, []string{"team-a"}) {
+		t.Fatalf("rebuild for team-a got %+v, want the scan handed off for it", got)
 	}
 }
