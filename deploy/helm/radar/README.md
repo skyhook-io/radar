@@ -840,7 +840,7 @@ retain their finite grants.
 | `gcpMonitoring` | `monitoring.googleapis.com` |
 | `grafana` | `monitoring.grafana.com`, `tempo.grafana.com`, `loki.grafana.com`, `grafana.integreatly.org` |
 | `istio` | `networking.istio.io`, `security.istio.io` |
-| `kagent` | `api.kagent.dev` (`agents`, `agenttemplates`, `harnesses`, `modelproviderconfigs`, `sandboxtemplates`, `egresspolicies`; `remotemcpservers` and `modelconfigs` only when Secrets are granted, see below). On by default like the other agent runtimes; kagent 0.x's `kagent.dev` is not granted |
+| `kagent` | `api.kagent.dev` (`agents`, `agenttemplates`, `modelproviderconfigs`, `egresspolicies`; `remotemcpservers`, `modelconfigs`, `harnesses` and `sandboxtemplates` only when Secrets are granted, see below). On by default like the other agent runtimes; kagent 0.x's `kagent.dev` is not granted |
 | `karpenter` | `karpenter.sh`, `karpenter.k8s.aws`, `karpenter.azure.com`, `karpenter.k8s.gcp`, `eks.amazonaws.com` |
 | `keda` | `keda.sh` |
 | `knative` | `serving.knative.dev`, `eventing.knative.dev`, `sources.knative.dev`, `messaging.knative.dev`, `flows.knative.dev`, `networking.internal.knative.dev`, and `jobsinks` in `sinks.knative.dev` |
