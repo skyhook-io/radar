@@ -402,3 +402,50 @@ tests:
       - notFailedTemplate: {}
       - hasDocuments:
           count: 0
+
+  - it: refuses an old image pinned with a digest or build metadata
+    set:
+      image.tag: "1.22.0@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    asserts:
+      - failedTemplate:
+          errorPattern: "requires Radar 1.23.0 or later, but image.tag pins 1.22.0"
+
+  - it: refuses clusterScoped RBAC, webhook and proxy types
+    set:
+      auth.impersonation.clusterScoped:
+        - {resource: clusterrolebindings.rbac.authorization.k8s.io, verbs: [create]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "RBAC, webhooks, CRDs, API services, certificates and proxy access"
+
+  - it: refuses clusterScoped nodes/proxy
+    set:
+      auth.impersonation.clusterScoped:
+        - {resource: nodes/proxy, verbs: [get]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "RBAC, webhooks, CRDs, API services, certificates and proxy access"
+
+  - it: refuses an extraRules wildcard read that would open terminals
+    set:
+      auth.impersonation.extraRules:
+        - {apiGroups: ["*"], resources: ["*"], verbs: ["impersonate-on:user-info:get"]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "auth.impersonation.extraRules has a rule on \"\\*\""
+
+  - it: refuses RBAC writes in extraRules
+    set:
+      auth.impersonation.extraRules:
+        - {apiGroups: [rbac.authorization.k8s.io], resources: [clusterrolebindings], verbs: ["impersonate-on:user-info:create"]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "writes, binds or escalates RBAC"
+
+  - it: refuses bind and escalate in rbac.additionalRules
+    set:
+      rbac.additionalRules:
+        - {apiGroups: [rbac.authorization.k8s.io], resources: [clusterroles], verbs: [bind, escalate]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "writes, binds or escalates RBAC"

@@ -237,6 +237,20 @@ tests:
         contains:
           path: rules
           content:
+            apiGroups: ["apps"]
+            resources: ["replicasets"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]
+      - documentIndex: 4
+        contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["podtemplates"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]
+      - documentIndex: 4
+        contains:
+          path: rules
+          content:
             apiGroups: ["argoproj.io"]
             resources: ["applications"]
             verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]
