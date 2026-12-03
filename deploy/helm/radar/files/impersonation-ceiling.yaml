@@ -34,6 +34,14 @@ always:
 read:
   # Bound cluster-wide.
   cluster:
+    # Agent Substrate: the token each signed-in person mints for Substrate's
+    # shared reader, so their own access decides (internal/substrate/conn.go:416).
+    # Named, so no other ServiceAccount's token can be minted.
+    - groups: [""]
+      resources: ["serviceaccounts/token"]
+      resourceNames: ["ate-client"]
+      verbs: [create]
+      collection: agentSubstrate
     # Permission checks: pod debug access (internal/server/pod_debug_access.go:51),
     # resource-action access (internal/server/resource_action_access.go:166),
     # rightsizing inventory (pkg/k8score/capabilities.go:46), reachability test

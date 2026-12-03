@@ -676,7 +676,7 @@ Grant in the namespace where the object you act on lives: `argocd` for Argo CD A
 
 | Capability | What Radar may do as a person | Risk it carries |
 |---|---|---|
-| read (always on) | The reads Radar makes as the person: logs, Helm lists, revisions, metrics, upgrade impact, node details, Velero backup details (logs, resource list, volumes), permission checks, discovery and API schema. Never Secret values, and never "read everything" | Reads what the person can read, within that list |
+| read (always on) | The reads Radar makes as the person: logs, Helm lists, revisions, metrics, upgrade impact, node details, Velero backup details (logs, resource list, volumes), the Agent Substrate token for people who may mint it, permission checks, discovery and API schema. Never Secret values, and never "read everything" | Reads what the person can read, within that list |
 | `operate` | Restart, scale, roll back, set image, pause and resume, CronJob trigger and suspend, pod evict, network-trace probes, and the actions of Argo CD, Flux, Argo Rollouts, Argo Workflows, Velero and CloudNativePG | Code runs in those namespaces, as any ServiceAccount there |
 | `edit` | `operate`, plus YAML apply, edit, delete and dry-run on the built-in catalogue (below) and on the CRD groups of the `rbac.crdGroups` collections that are on | Creating objects, including Pods with any ServiceAccount there |
 | `shell` | Pod terminals, the file browser, pod debug containers, CloudNativePG sessions | Code runs in any pod there |
