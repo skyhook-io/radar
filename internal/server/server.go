@@ -1649,7 +1649,6 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		SubstrateWorkspace:           true,
 		KagentAttribution:            true,
 		KagentWorkspace:              true,
-		KagentSessionSummary:         true,
 		ResourceIssues:               true,
 		ResourceIssueCoverage:        true,
 		IssueCorrelation:             true,

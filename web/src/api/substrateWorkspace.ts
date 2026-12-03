@@ -1101,13 +1101,11 @@ export interface SubstrateWorkers {
   coverage: { workers: SubstrateCoverage; actors: SubstrateCoverage }
   counts?: SubstrateWorkerCounts
   workers: SubstrateWorkerRow[]
-  /** The caller's read of kagent's Agents the assigned actors' kagent comes from; absent without kagent. */
-  kagentAgents?: SubstratePoolsCoverage
 }
 
 export interface SubstrateTemplates {
   apiTier: SubstrateAPITier
-  coverage: { templates: SubstrateCoverage; actors: SubstrateCoverage; workers: SubstrateCoverage; pools: SubstratePoolsCoverage; kagentAgents?: SubstratePoolsCoverage }
+  coverage: { templates: SubstrateCoverage; actors: SubstrateCoverage; workers: SubstrateCoverage; pools: SubstratePoolsCoverage }
   templates: SubstrateTemplateRow[]
 }
 
@@ -1145,7 +1143,7 @@ export interface SubstrateTemplate {
   spec?: SubstrateTemplateSpec
   specUnavailable?: string
   /** Coverage of the reads its actor counts and eligible pools come from. */
-  coverage: { templates: SubstrateCoverage; actors: SubstrateCoverage; workers: SubstrateCoverage; pools: SubstratePoolsCoverage; kagentAgents?: SubstratePoolsCoverage }
+  coverage: { templates: SubstrateCoverage; actors: SubstrateCoverage; workers: SubstrateCoverage; pools: SubstratePoolsCoverage }
 }
 
 export interface SubstratePool {
@@ -1157,7 +1155,7 @@ export interface SubstratePool {
   workers: SubstrateWorkerRow[]
   /** Templates whose selector matches this pool; absent when templates were not read, [] when none. */
   templates?: SubstrateRef[]
-  coverage: { workers: SubstrateCoverage; actors: SubstrateCoverage; templates: SubstrateCoverage; pools: SubstratePoolsCoverage; kagentAgents?: SubstratePoolsCoverage }
+  coverage: { workers: SubstrateCoverage; actors: SubstrateCoverage; templates: SubstrateCoverage; pools: SubstratePoolsCoverage }
 }
 
 /** One current revision of a kagent Agent and its template. */
@@ -1193,7 +1191,7 @@ export interface KagentAgentSessions {
   hintShared?: boolean
   sources: ('snapshot' | 'atespace')[]
   /** templates: a partial template read can leave a session a hint, so counts with hints are then lower bounds. */
-  coverage: { actors: SubstrateCoverage; templates: SubstrateCoverage; kagentAgents: SubstratePoolsCoverage }
+  coverage: { actors: SubstrateCoverage; templates: SubstrateCoverage }
 }
 
 /** The error_code of a failed substrate request, when it carries one. */

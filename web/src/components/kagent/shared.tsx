@@ -250,7 +250,7 @@ export function KagentGate({
   return <>{children}</>
 }
 export function useKagentRuntime(namespaces: string[], enabled = true) {
-  const feature = useRadarFeature('kagentSessionSummary')
+  const feature = useRadarFeature('kagentWorkspace')
   const status = useSubstrateStatus(enabled && feature.support === 'supported')
   const summary = useKagentSessionSummary(namespaces, enabled && status.data?.apiTier.state === 'connected')
   useEffect(() => {

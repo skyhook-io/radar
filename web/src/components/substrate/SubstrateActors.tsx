@@ -323,7 +323,7 @@ export function SubstrateActorsScreen({ workspace, status, onOpenActor, openActo
   const sessionAtespaces = kagentKind === 'sessions' || kagentKind === 'agentSession' ? params.get('atespaces') || undefined : undefined
   // An older Radar ignores the agent and kagent filters and lists every actor, so they are sent only to one that serves them.
   const attributionFeature = useRadarFeature('kagentAttribution')
-  const summaryFeature = useRadarFeature('kagentSessionSummary')
+  const summaryFeature = useRadarFeature('kagentWorkspace')
   const kagentFeature = kagentKind === 'sessions' || sessionAtespaces ? summaryFeature : attributionFeature
   const kagentFilters = kagentFeature.support === 'supported'
   const kagentRequested = !!(agent || kagentKind)

@@ -41,7 +41,7 @@ function sessions(overrides: Partial<Sessions> = {}): Sessions {
     onEarlierRevisions: 0,
     hintedEarlierRevisions: 0,
     sources: ['snapshot'],
-    coverage: { actors: { state: 'full' }, templates: { state: 'full' }, kagentAgents: { state: 'full' } },
+    coverage: { actors: { state: 'full' }, templates: { state: 'full' } },
     ...overrides,
   }
 }
@@ -107,7 +107,7 @@ describe('KagentAgentSessions', () => {
 
   it('reads counts as lower bounds when Substrate’s actors were not all read', () => {
     reset()
-    state.data = sessions({ complete: false, coverage: { actors: { state: 'partial', code: 'capExceeded' }, templates: { state: 'full' }, kagentAgents: { state: 'full' } } })
+    state.data = sessions({ complete: false, coverage: { actors: { state: 'partial', code: 'capExceeded' }, templates: { state: 'full' } } })
     const html = render()
     expect(html).toContain('at least 3 sessions')
     expect(html).toContain('Lower bounds')
@@ -115,7 +115,7 @@ describe('KagentAgentSessions', () => {
 
   it('attributes a lower bound to unread templates when all actors were read', () => {
     reset()
-    state.data = sessions({ complete: false, hintedEarlierRevisions: 1, coverage: { actors: { state: 'full' }, templates: { state: 'partial' }, kagentAgents: { state: 'full' } } })
+    state.data = sessions({ complete: false, hintedEarlierRevisions: 1, coverage: { actors: { state: 'full' }, templates: { state: 'partial' } } })
     expect(render()).toContain('Some templates were unread')
     expect(render()).not.toContain('did not read every actor')
   })

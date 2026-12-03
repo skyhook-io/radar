@@ -48,7 +48,7 @@ beforeEach(() => {
   }))
   const page: KagentSessionSummary = {
     apiTier: connectedTier,
-    coverage: { actors: { state: 'full' }, templates: { state: 'full' }, workers: { state: 'full' }, atespaces: { state: 'full' }, kagentAgents: { state: 'full' } },
+    coverage: { actors: { state: 'full' }, templates: { state: 'full' }, workers: { state: 'full' }, atespaces: { state: 'full' } },
     rows: rows.slice(0, 1000), total: 1001, limit: 1000, offset: 0, lowerBound: false,
   }
   state.pages = [page, { ...page, rows: rows.slice(1000), offset: 1000 }]

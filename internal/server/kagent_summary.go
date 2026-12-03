@@ -23,16 +23,13 @@ type kagentSessionSummaryRow struct {
 }
 
 type kagentSessionSummaryResponse struct {
-	APITier  substrateapi.APITier `json:"apiTier"`
-	Coverage struct {
-		*substrateapi.SnapshotCoverage
-		KagentAgents integration.KindCoverage `json:"kagentAgents"`
-	} `json:"coverage"`
-	Rows       []kagentSessionSummaryRow `json:"rows"`
-	Total      int                       `json:"total"`
-	LowerBound bool                      `json:"lowerBound"`
-	Limit      int                       `json:"limit"`
-	Offset     int                       `json:"offset"`
+	APITier    substrateapi.APITier          `json:"apiTier"`
+	Coverage   substrateapi.SnapshotCoverage `json:"coverage"`
+	Rows       []kagentSessionSummaryRow     `json:"rows"`
+	Total      int                           `json:"total"`
+	LowerBound bool                          `json:"lowerBound"`
+	Limit      int                           `json:"limit"`
+	Offset     int                           `json:"offset"`
 }
 
 // handleSubstrateKagentSummary uses exactly the sessions endpoint's API-tier
@@ -57,11 +54,11 @@ func (s *Server) handleSubstrateKagentSummary(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
+	requested := parseNamespaces(r.URL.Query())
 	if k8s.ForceNamespaceScope {
 		conn := k8s.BoundOrCurrent(r.Context())
-		namespaces := parseNamespaces(r.URL.Query())
-		if len(namespaces) > 0 && !slices.Contains(namespaces, conn.NamespaceScopeTarget()) {
-			s.writeReadFailure(w, "agents", outsideNamespacePin(conn, namespaces[0]), nil)
+		if len(requested) > 0 && !slices.Contains(requested, conn.NamespaceScopeTarget()) {
+			s.writeReadFailure(w, "agents", outsideNamespacePin(conn, requested[0]), nil)
 			return
 		}
 	}
@@ -69,18 +66,26 @@ func (s *Server) handleSubstrateKagentSummary(w http.ResponseWriter, r *http.Req
 		s.writeErrorCode(w, http.StatusServiceUnavailable, snap.Coverage.Actors.Code, "Radar could not read Substrate's actors")
 		return
 	}
-	agents := s.substrateKagent(r)
+	namespaces, namespaceCheckFailed := s.parseNamespacesForUserWithStatus(r)
+	if namespaceCheckFailed {
+		s.writeErrorCode(w, http.StatusServiceUnavailable, substrateapi.CodeFailed, "could not check your namespace access")
+		return
+	}
+	agents := substrateKagentAgents(s, r, namespaces)
 	if !agents.Served {
 		s.writeErrorCode(w, http.StatusNotFound, substrateapi.CodeNotFound, "this cluster does not serve kagent's Agents (api.kagent.dev)")
 		return
 	}
-	if agents.Access.State == integration.KindCoverageDenied {
+	if agents.Access.State == integration.KindCoverageDenied || namespaces != nil && len(namespaces) == 0 {
 		s.writeError(w, http.StatusForbidden, "no access to list kagent Agents")
 		return
 	}
-	resp := kagentSessionSummaryResponse{APITier: tier, Rows: []kagentSessionSummaryRow{}, Total: len(agents.Agents), LowerBound: agents.Access.State != integration.KindCoverageFull,
-		Limit: boundedInt(r.URL.Query().Get("limit"), 1000, 1, 1000), Offset: boundedInt(r.URL.Query().Get("offset"), 0, 0, substrateapi.MaxActors)}
-	resp.Coverage.SnapshotCoverage, resp.Coverage.KagentAgents = &snap.Coverage, agents.Access.Coverage()
+	narrowed := namespaces != nil && slices.ContainsFunc(requested, func(ns string) bool {
+		return !slices.Contains(namespaces, ns)
+	})
+	resp := kagentSessionSummaryResponse{APITier: tier, Rows: []kagentSessionSummaryRow{}, Total: len(agents.Agents), Coverage: snap.Coverage,
+		LowerBound: agents.Access.State != integration.KindCoverageFull || narrowed,
+		Limit:      boundedInt(r.URL.Query().Get("limit"), 1000, 1, 1000), Offset: boundedInt(r.URL.Query().Get("offset"), 0, 0, substrateapi.MaxActors)}
 	ix := agents.index(snap)
 	byTemplate, prefixes := snap.Index().ByTemplate, snap.Index().KagentTemplates
 	rc := model.NewResumeContext(snap.Templates, snap.Workers, snap.Coverage.Workers.State == substrateapi.CoverageFull)

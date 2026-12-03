@@ -8,7 +8,6 @@ import type {
   KagentAgentSessions,
   SubstrateAPITier,
   SubstrateCoverage,
-  SubstratePoolsCoverage,
   SubstratePoolRef,
   SubstrateRef,
 } from './substrateWorkspace'
@@ -183,7 +182,6 @@ export interface KagentSessionSummary {
     templates: SubstrateCoverage
     workers: SubstrateCoverage
     atespaces: SubstrateCoverage
-    kagentAgents: SubstratePoolsCoverage
   }
   rows: KagentSessionRow[]
   total: number
@@ -208,7 +206,7 @@ export function useKagentWorkspace(namespaces: string[], enabled = true) {
 }
 
 export function useKagentSessionSummary(namespaces: string[], enabled = true) {
-  const feature = useRadarFeature('kagentSessionSummary')
+  const feature = useRadarFeature('kagentWorkspace')
   const { data: cluster } = useClusterInfo()
   const scope = [...namespaces].sort().join(',')
   return useInfiniteQuery({

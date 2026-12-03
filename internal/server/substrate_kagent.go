@@ -135,8 +135,7 @@ type substrateKagentSessionsResponse struct {
 		Actors substrateapi.Coverage `json:"actors"`
 		// Templates: an earlier revision is proven by its template's
 		// createTime, so a partial template read leaves some sessions hints.
-		Templates    substrateapi.Coverage    `json:"templates"`
-		KagentAgents integration.KindCoverage `json:"kagentAgents"`
+		Templates substrateapi.Coverage `json:"templates"`
 	} `json:"coverage"`
 }
 
@@ -190,7 +189,7 @@ func (s *Server) handleSubstrateKagentAgentSessions(w http.ResponseWriter, r *ht
 	}
 
 	resp := substrateKagentSessionsResponse{APITier: tier, Sources: []string{"snapshot"}}
-	resp.Coverage.Actors, resp.Coverage.KagentAgents = snap.Coverage.Actors, agents.Access.Coverage()
+	resp.Coverage.Actors = snap.Coverage.Actors
 	byTemplate, prefixes := snap.Index().ByTemplate, snap.Index().KagentTemplates
 	complete := !snapshotMissesAtespace(snap.Coverage.Actors, ref.Namespace)
 	if !complete {

@@ -20,7 +20,7 @@ import { changeText, revisionText } from './shared'
 
 export function KagentSessionsTab({ agent }: { agent: KagentAgentRef }) {
   const [page, setPage] = useState(0)
-  const feature = useRadarFeature('kagentSessionSummary')
+  const feature = useRadarFeature('kagentWorkspace')
   const navigate = useWorkspaceNavigate()
   const location = useLocation()
   const { connection } = useConnection()
@@ -86,7 +86,7 @@ function TemplateCreated({ template }: { template: SubstrateTemplateRow }) {
 }
 export function KagentRevisions({ agent, latestChange }: { agent: KagentAgentRef; latestChange?: string }) {
   const summary = useKagentAgentSessions(agent)
-  const feature = useRadarFeature('kagentSessionSummary')
+  const feature = useRadarFeature('kagentWorkspace')
   const templates = useSubstrateTemplates(feature.support === 'supported' && !!summary.data)
   const navigate = useWorkspaceNavigate()
   const data = summary.data

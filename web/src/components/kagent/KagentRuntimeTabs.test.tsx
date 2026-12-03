@@ -73,7 +73,7 @@ it('labels desired and prepared revisions separately and keeps unprovable sessio
     attention: [],
     hintedEarlierRevisions: 3,
     sources: ['snapshot'],
-    coverage: { actors: { state: 'partial' }, templates: { state: 'partial' }, kagentAgents: { state: 'full' } },
+    coverage: { actors: { state: 'partial' }, templates: { state: 'partial' } },
   }
   const out = render(<KagentRevisions agent={agent} />)
   for (const heading of ['Revision', 'Role', 'Template created', 'Golden snapshot', 'Sessions']) expect(out).toContain(heading)
@@ -105,7 +105,7 @@ it.each(['notReported', 'notProcessed', 'unknown', 'deleting', 'preparing'])('do
   state.data = {
     apiTier: connectedTier, agent, revisions: [], sessions: counts({}), complete: true,
     onEarlierRevisions: 0, needAttention: 0, attention: [], hintedEarlierRevisions: 0, sources: ['snapshot'],
-    coverage: { actors: { state: 'full' }, templates: { state: 'full' }, kagentAgents: { state: 'full' } },
+    coverage: { actors: { state: 'full' }, templates: { state: 'full' } },
   }
   const out = render(<KagentRevisions agent={agent} latestChange={latestChange} />)
   expect(out).toContain('Not reported')
@@ -117,7 +117,7 @@ it('includes the latest-change row in the revision display limit and total', () 
     apiTier: connectedTier, agent, sessions: counts({}), complete: true,
     revisions: Array.from({ length: 51 }, (_, i) => ({ revision: `revision-${i}`, template: { atespace: 'agents', name: `template-${i}` }, sessions: 0 })),
     onEarlierRevisions: 0, needAttention: 0, attention: [], hintedEarlierRevisions: 0, sources: ['snapshot'],
-    coverage: { actors: { state: 'full' }, templates: { state: 'full' }, kagentAgents: { state: 'full' } },
+    coverage: { actors: { state: 'full' }, templates: { state: 'full' } },
   }
   const out = render(<KagentRevisions agent={agent} latestChange="blocked" />)
   expect(out).toContain('Showing 50 of 52 revisions.')
