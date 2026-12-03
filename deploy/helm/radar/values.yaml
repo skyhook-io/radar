@@ -670,8 +670,8 @@ cloud:
 usageReporting:
   enabled: null
 
-# Hide the Radar Cloud button and links in the UI.
-hideRadarCloud: false
+# Hide Radar Cloud tips in the UI. The Radar Cloud button stays.
+hideCloudHints: false
 
 # MCP (Model Context Protocol) server for AI tools
 mcp:

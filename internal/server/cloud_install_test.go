@@ -633,6 +633,18 @@ func TestCloudInstallEndpointGating(t *testing.T) {
 		}
 	})
 
+	t.Run("RADAR_CLOUD_HINTS=off keeps the capability and hides hints", func(t *testing.T) {
+		t.Setenv("RADAR_CLOUD_FUNNEL", "on")
+		srv := newSrv("127.0.0.1")
+		if cap := srv.cloudConnectCapability(); cap == nil || cap.HintsOff {
+			t.Fatalf("default capability = %+v, want hints on", cap)
+		}
+		t.Setenv("RADAR_CLOUD_HINTS", "off")
+		if cap := srv.cloudConnectCapability(); cap == nil || !cap.HintsOff {
+			t.Fatalf("capability = %+v, want present with hintsOff", cap)
+		}
+	})
+
 	t.Run("out-of-cohort rollout hides the capability", func(t *testing.T) {
 		t.Setenv("RADAR_CLOUD_FUNNEL", "off")
 		srv := newSrv("127.0.0.1")

@@ -1613,7 +1613,8 @@ open from it name that hint (below, and `utm_term` on the links).
 
 | Variable | Effect |
 |---|---|
-| `RADAR_CLOUD_FUNNEL=off` | Removes the Cloud button and every in-app Radar Cloud hint (Helm: `hideRadarCloud: true`). `on` forces them on. |
+| `RADAR_CLOUD_FUNNEL=off` | Removes the Cloud button and every in-app Radar Cloud hint. `on` forces them on. |
+| `RADAR_CLOUD_HINTS=off` | Removes the in-app Radar Cloud hints and keeps the Cloud button (Helm: `hideCloudHints: true`). |
 | `RADAR_HUB_URL` | Connect to your own Radar Cloud Self-Managed control plane instead of the hosted service. |
 | `RADAR_HUB_APP_URL` | That control plane's web origin, when it differs from `RADAR_HUB_URL`. |
 

@@ -109,11 +109,13 @@ export function withCloudHintEntry(url: string, entry: CloudHintEntry | null | u
 // The same rule the top-bar button follows: the server decides whether there
 // is anything to point at (cloudConnect is absent in cloud mode, on a
 // tunneled install, out of the rollout cohort, or with RADAR_CLOUD_FUNNEL=off),
-// and embedded hosts never show Radar Cloud hints.
+// and embedded hosts never show Radar Cloud hints. An operator can hide the
+// hints alone (hintsOff) and keep the button.
 export function useCloudHintsEnabled(): boolean {
   const { embedded } = useNavCustomization()
   const capabilities = useCapabilities()
-  return !embedded && !!capabilities.data?.cloudConnect
+  const cloudConnect = capabilities.data?.cloudConnect
+  return !embedded && !!cloudConnect && !cloudConnect.hintsOff
 }
 
 export type CloudHintSurface = 'ai-shared'

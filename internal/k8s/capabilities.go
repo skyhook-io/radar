@@ -186,6 +186,9 @@ type CloudConnectCapability struct {
 	// absence as "render the compiled-in copy", so disabling the fetch is a
 	// server-side decision rather than client policy.
 	APIURL string `json:"apiUrl,omitempty"`
+	// HintsOff hides the in-app Radar Cloud hints (RADAR_CLOUD_HINTS=off)
+	// while the Radar Cloud button stays.
+	HintsOff bool `json:"hintsOff,omitempty"`
 }
 
 // FeatureCapabilities advertises endpoints by meaning rather than by version,
