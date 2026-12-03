@@ -22,6 +22,28 @@ tests:
             resources: ["users", "groups"]
             verbs: ["impersonate"]
 
+  - it: lets Radar's own ServiceAccount read kubelet metrics and configuration, never nodes/proxy
+    template: templates/clusterrole.yaml
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["nodes/metrics", "nodes/configz"]
+            verbs: ["get"]
+      - notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^nodes/proxy$"
+
+  - it: no rendered ceiling role grants nodes/proxy
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.grants.platform: {allow: [nodes]}
+    asserts:
+      - notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^nodes/proxy$"
+
   - it: drops plain impersonate from the -cluster role under rbac.namespaces
     template: templates/clusterrole-cluster.yaml
     set:
@@ -388,7 +410,6 @@ tests:
             - {apiGroups: [""], resources: ["nodes"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]}
             - {apiGroups: [""], resources: ["pods"], verbs: ["impersonate-on:user-info:list"]}
             - {apiGroups: [""], resources: ["pods/eviction"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create"]}
-            - {apiGroups: [""], resources: ["nodes/proxy"], verbs: ["impersonate-on:user-info:get"]}
       - documentIndex: 10
         equal:
           path: rules

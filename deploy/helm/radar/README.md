@@ -681,7 +681,7 @@ Grant in the namespace where the object you act on lives: `argocd` for Argo CD A
 | `edit` | `operate`, plus YAML apply, edit, delete and dry-run on the built-in catalogue (below) and on the CRD groups of the `rbac.crdGroups` collections that are on | Creating objects, including Pods with any ServiceAccount there |
 | `shell` | Pod terminals, the file browser, pod debug containers, CloudNativePG sessions | Code runs in any pod there |
 | `secrets` | Secret values: the Secret page and YAML, pod environment values from Secrets, Helm values, status and history, the Cluster API kubeconfig, CloudNativePG certificate expiry. Off unless granted | Reads every Secret the person can read there |
-| `nodes` | Cordon, uncordon, drain, node debug pods and node runtime data (kubelet `/metrics` and `/configz`). Cluster-wide: list no namespaces | Can disrupt the cluster; node debug is root on the node |
+| `nodes` | Cordon, uncordon, drain and node debug pods. Cluster-wide: list no namespaces | Can disrupt the cluster; node debug is root on the node |
 
 Helm install, upgrade, rollback and uninstall need `edit` and `secrets` in the same namespace: Helm stores releases in Secrets, so the chart adds create, update and delete on Secrets (`<release>-ceiling-helm`) where both meet. Charts that create ServiceAccounts or RBAC are refused: neither is in the catalogue. Destroying a CloudNativePG instance deletes or detaches its PVCs, so it needs `edit`. Port-forward stays off in constrained mode.
 
@@ -698,12 +698,13 @@ The catalogue: `configmaps`, `endpoints`, `persistentvolumeclaims`, `pods`, `rep
 | Velero backup details (logs, resource list, volumes) | `operate` in Velero's namespace | Refused, naming `operate` and the namespace |
 | Agent Substrate actors, templates, worker status and actor logs (from Substrate's API) | `operate` in `ate-system` | Same. WorkerPools come from Kubernetes and need nothing |
 | Terminals, pod debug | `shell` | Same |
-| Cordon, drain, node debug, node runtime data | `nodes` | Same |
+| Cordon, drain, node debug | `nodes` | Same |
 | Secret detail page and YAML | `secrets` | Values hidden, with the reason |
 | Pod environment values from Secrets | `secrets` | Secret and key shown, not the value |
 | Helm values, status, history | `secrets` | The Helm list comes from object labels, as [without access to Secrets](../../../docs/helm.md#without-access-to-secrets) |
 | Cluster API kubeconfig download | `secrets` | Withheld, with the reason |
-| Logs, upgrade impact, node details | read | Never refused by the ceiling, except upgrade impact's kubelet checks, which need `nodes` |
+| Logs, upgrade impact, node details | read | Never refused by the ceiling |
+| Upgrade impact's kubelet checks (kubelet metrics and configuration) | The person's own `get` on `nodes/metrics` and `nodes/configz`, no grant | Not collected, with the reason |
 | Topology, timeline, issues, search, audit, resource lists (the Secrets list included) | none | Unchanged: these read Radar's own cache |
 
 #### Use cases
@@ -775,6 +776,10 @@ Every refusal says how to fix it.
 - `auth.impersonation.clusterScoped`: cluster-level actions, empty by default, so deleting a namespace is impossible unless named, e.g. `{resource: namespaces, verbs: [delete]}`. Built-in namespaced types are refused, but the chart can't tell a namespaced CRD apart: one named here would be allowed in every namespace.
 - `auth.impersonation.extraRules`: raw ceiling rules, bound cluster-wide, with verbs written as `impersonate-on:user-info:<verb>`. The MCP `wait_for` tool reads any kind it's given as the person, so waiting on a kind outside the read list is refused; add a rule here if you need one.
 
+#### Kubelet metrics and configuration
+
+Upgrade impact reads each kubelet's `/metrics` and `/configz`. The usual path, `nodes/proxy`, also opens a terminal in every pod on the node, so constrained mode never grants it. Instead Radar reads those two endpoints from the kubelet itself, as its own ServiceAccount, which the chart gives `get` on `nodes/metrics` and `nodes/configz` and nothing more. It does this only for people whose own access includes those two, and it checks the kubelet's certificate against the cluster CA before sending anything; a kubelet it can't verify or reach reads as not collected, with the reason. Kubelets authorize `/configz` through `nodes/configz` from Kubernetes 1.33 (fine-grained kubelet authorization).
+
 #### Example: Velero backups
 
 Reading a backup's log, resource list or volume details creates a download request in Velero's namespace. A download request can also fetch the full backup, including its Secrets. This is true with or without Radar; the Velero CLI works the same way.
@@ -831,7 +836,7 @@ Disabled by default for security:
 | RBAC view | `rbac.viewRBAC: true` | Show ClusterRoles, ClusterRoleBindings, Roles, RoleBindings and CertificateSigningRequests in the resource browser. Off by default — cache-served reads bypass per-user RBAC, so this exposes the cluster's authorization graph to every authenticated Radar user. Auto-enabled under auth or cloud mode (every read is re-checked per user there). |
 | Webhooks view | `rbac.viewWebhooks: true` | Show MutatingWebhookConfigurations and ValidatingWebhookConfigurations in the resource browser. Off by default — the configurations reveal which admission controls are enforced (Gatekeeper / Kyverno policies, image scanners, DLP) and where the gaps are, which is recon value for a low-trust viewer. Auto-enabled under auth or cloud mode. |
 | Admission policies view | `rbac.viewAdmissionPolicies: true` | Show native validating and mutating admission policies and bindings in the resource browser. Off by default for no-auth installs because the declarations expose admission-control coverage and gaps. Auto-enabled under auth or cloud mode, where reads are re-checked per user. |
-| Node runtime evidence | `rbac.viewNodeRuntime: true` | Let upgrade-impact checks inspect kubelet metrics and effective configuration through `nodes/proxy`. Off by default because this exposes node-level runtime and configuration details to anyone who can reach a no-auth Radar install. Under auth, grant `get` on `nodes/proxy` to each Kubernetes identity that should inspect this evidence. |
+| Node runtime evidence | `rbac.viewNodeRuntime: true` | Let upgrade-impact checks inspect kubelet metrics and effective configuration through `nodes/proxy`. Off by default because this exposes node-level runtime and configuration details to anyone who can reach a no-auth Radar install. Under auth, grant `get` on `nodes/proxy` to each Kubernetes identity that should inspect this evidence (with [constrained impersonation](#kubelet-metrics-and-configuration), `get` on `nodes/metrics` and `nodes/configz` instead). |
 
 For Pod Debug, bind the extra `pods/ephemeralcontainers` permission in the target namespace. With authentication off, bind Radar’s ServiceAccount. With per-user authentication, grant the signed-in user or their group. Pod Debug is available in standalone and in-cluster Radar. The Radar Hub UI omits both the Pod action and the missing-shell recovery action.
 

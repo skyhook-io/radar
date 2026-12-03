@@ -456,8 +456,8 @@ auth:
     #   secrets  Secret values: the Secret page and YAML, pod environment
     #            values, Helm values, status and history. Off unless granted.
     #            Helm actions need edit and secrets in the same namespace
-    #   nodes    cordon, drain, node debug pods (in default) and node runtime
-    #            data. Cluster-wide: list no namespaces
+    #   nodes    cordon, drain and node debug pods (in default). Cluster-wide:
+    #            list no namespaces
     # Each namespace gets a RoleBinding to <release>-ceiling-<capability>, so
     # it must exist. Not Radar's own namespace, and inside rbac.namespaces when
     # set. Example:

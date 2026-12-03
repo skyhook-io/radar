@@ -204,7 +204,7 @@ capability, and the bindings the grants ask for.
 {{- fail (printf "%s cannot be used with rbac.selfUpgrade=true: it lets Radar's ServiceAccount change its own Deployment, and so its own permissions and image, outside the ceiling. Set rbac.selfUpgrade=false and upgrade with Helm." $p) -}}
 {{- end -}}
 {{- if and .Values.rbac.create .Values.rbac.viewNodeRuntime -}}
-{{- fail (printf "%s cannot be used with rbac.viewNodeRuntime=true: nodes/proxy gives Radar's ServiceAccount the kubelet API on every node, outside the ceiling. Set rbac.viewNodeRuntime=false and grant nodes, which includes node runtime data." $p) -}}
+{{- fail (printf "%s cannot be used with rbac.viewNodeRuntime=true: nodes/proxy gives Radar's ServiceAccount the kubelet API on every node, outside the ceiling. Set rbac.viewNodeRuntime=false: in constrained mode Radar reads kubelet metrics and configuration itself, through nodes/metrics and nodes/configz, for people who may read them." $p) -}}
 {{- end -}}
 {{- if and .Values.rbac.create (eq (toString .Values.rbac.crdGroups.all) "true") -}}
 {{- fail (printf "%s cannot be used with rbac.crdGroups.all=true: get on every resource also opens pod terminals over WebSocket for Radar's ServiceAccount, outside the ceiling. Set rbac.crdGroups.all=false and turn on the groups Radar should read." $p) -}}
@@ -238,7 +238,7 @@ capability, and the bindings the grants ask for.
 {{- range .resources -}}
 {{- $r := toString . -}}
 {{- if and $coreOrAll (or (eq $r "*") (regexMatch "/(exec|attach|portforward|proxy)$" $r)) -}}
-{{- fail (printf "%s has a rule on %q: it gives Radar pod terminals, port-forward or proxy access outside the ceiling under %s. Grant shell, operate (which includes probes) or nodes (which includes node runtime data)." $source $r $p) -}}
+{{- fail (printf "%s has a rule on %q: it gives Radar pod terminals, port-forward or proxy access outside the ceiling under %s. Grant shell, or operate (which includes probes)." $source $r $p) -}}
 {{- end -}}
 {{- end -}}
 {{- $rbacWrite := and (or (has "rbac.authorization.k8s.io" $groups) (has "*" $groups)) (or (has "create" .verbs) (has "update" .verbs) (has "patch" .verbs) (has "bind" .verbs) (has "escalate" .verbs) (has "impersonate-on:user-info:create" .verbs) (has "impersonate-on:user-info:update" .verbs) (has "impersonate-on:user-info:patch" .verbs) (has "impersonate-on:user-info:bind" .verbs) (has "impersonate-on:user-info:escalate" .verbs)) -}}
