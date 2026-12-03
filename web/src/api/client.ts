@@ -2677,14 +2677,22 @@ export interface CloudInstallDiscovered {
   partialScan: boolean
 }
 
-// Keyed by context: a switch must not describe the previous cluster.
-export function useCloudInstallDiscover(enabled: boolean, contextName: string | undefined) {
+// Keyed by context: a switch must not describe the previous cluster. The
+// lookup lists Deployments across the cluster, so a caller that only words a
+// hint can reuse an answer up to maxAgeMs old. Those answers are cached under
+// their own key: the Cloud dialog passes none and must never show an old
+// answer while it asks again.
+export function useCloudInstallDiscover(
+  enabled: boolean,
+  contextName: string | undefined,
+  { maxAgeMs = 0 }: { maxAgeMs?: number } = {},
+) {
   return useQuery<CloudInstallDiscovered>({
-    queryKey: ['cloud-install-discover', contextName],
+    queryKey: maxAgeMs > 0 ? ['cloud-install-discover', contextName, 'reusable'] : ['cloud-install-discover', contextName],
     queryFn: () => fetchJSON('/cloud/install/discover'),
     enabled,
-    staleTime: 0,
-    gcTime: 0,
+    staleTime: maxAgeMs,
+    gcTime: maxAgeMs,
     retry: false,
   })
 }

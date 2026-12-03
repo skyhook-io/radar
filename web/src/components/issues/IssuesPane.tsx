@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useApplications, useIssues, useSubjectIssues, type SubjectIssuesResponse } from "../../api/client";
 import {
   useAPIResources,
@@ -53,6 +53,8 @@ import {
   visibilityKey,
 } from "./sinceLastVisit";
 import { SinceLastVisitRow } from "./SinceLastVisitRow";
+import { ShareLinkButton } from "../share/ShareLinkButton";
+import { issueSharePath } from "../share/shareLink";
 
 // A capacity-relevant issue links to its Karpenter diagnosis. Karpenter is
 // always single-cluster (unlike Argo hub-and-spoke), so the issue and the
@@ -221,6 +223,7 @@ export function IssuesPane({
     : undefined, [canGroup, inventory, namespaces.length]);
   const { connection } = useConnection();
   const navigate = useNavigate();
+  const location = useLocation();
   const cloudHints = useCloudHintsEnabled();
   const diagnose = useDiagnose();
   const sharedInstallAi =
@@ -577,10 +580,18 @@ export function IssuesPane({
             ) : null
           }
           onVisibleIssuesChange={rowNotes.onVisibleIssuesChange}
-          renderActions={({ issue }) => {
+          renderActions={({ issue, open }) => {
             const capacityHref = capacityHrefForIssue(issue, hasKarpenter);
             return (
               <div className="flex items-center gap-2">
+                {/* Only on the open issue: a link icon on every row would be noise. */}
+                {open && issue.id && (
+                  <ShareLinkButton
+                    path={issueSharePath(issue.id, location)}
+                    subject={{ kind: issue.kind, group: issue.group, namespace: issue.namespace, name: issue.name }}
+                    size="sm"
+                  />
+                )}
                 {capacityHref && (
                   <button
                     type="button"

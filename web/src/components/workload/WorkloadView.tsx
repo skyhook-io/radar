@@ -167,6 +167,8 @@ import { useDesktopDownload } from '../../hooks/useDesktopDownload'
 import { useCompareLauncher } from '../compare/useCompareLauncher'
 import { useDiagnoseCustomization } from '../../context/DiagnoseCustomization'
 import { NodeDrainStatus } from './NodeDrainStatus'
+import { ShareLinkButton } from '../share/ShareLinkButton'
+import { drawerSharePath } from '../share/shareLink'
 import { SubstrateHealthCharts } from '../resource/SubstrateHealthCharts'
 import { SubstrateVerdictLine } from '../resource/SubstrateVerdictLine'
 import { useAPIResources } from '../../api/apiResources'
@@ -340,6 +342,9 @@ interface WorkloadViewProps {
   onRefresh?: () => Promise<unknown>
   hideKindBadge?: boolean
   truncateName?: boolean
+  /** 'page' (default): the address names this resource, so Copy link copies it.
+   *  'drawer': the resource drawer, which is in the address only on /resources. */
+  shareLink?: 'page' | 'drawer'
 }
 
 interface ImageTargetOwnershipContext {
@@ -628,10 +633,15 @@ export function WorkloadView({
   expanded = true,
   pushTabHistory = false,
   overviewLead,
+  shareLink = 'page',
   ...rest
 }: WorkloadViewProps) {
   const [searchParams, setSearchParams] = useSearchParams()
   const location = useLocation()
+  const sharePath =
+    shareLink === 'drawer'
+      ? drawerSharePath({ kind: kindProp, group: rest.group, namespace, name }, location)
+      : `${location.pathname}${location.search}`
   const viewNamespacesKey = namespacesFromSearch(searchParams).join(',')
   const viewNamespaces = useMemo(() => (viewNamespacesKey ? viewNamespacesKey.split(',') : []), [viewNamespacesKey])
   const apiKind = kindToPluralWithGroup(kindProp, rest.group ?? '')
@@ -1402,6 +1412,9 @@ export function WorkloadView({
         name={name}
         expanded={expanded}
         {...rest}
+        renderShareAction={() => (
+          <ShareLinkButton path={sharePath} subject={{ kind: resource?.kind ?? pluralToKind(apiKind), group: effectiveGroup, namespace, name }} />
+        )}
         group={effectiveGroup}
         // Data
         resource={resource}
