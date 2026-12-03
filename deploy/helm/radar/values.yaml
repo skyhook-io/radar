@@ -433,7 +433,7 @@ auth:
     # person can, up to cluster-admin.
     # "constrained": Kubernetes also checks every request Radar sends as a
     # person against the ceiling set below, so Radar can't go past it, even
-    # for admins or if the Radar pod is compromised. Needs Kubernetes 1.36+
+    # for admins. Needs Kubernetes 1.36+
     # (or 1.35 with the ConstrainedImpersonation feature gate) and Radar
     # 1.23.0 or later. Not with kubernetesCredentials=user-token.
     # The ceiling only holds if nothing outside this chart grants Radar's

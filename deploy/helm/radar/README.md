@@ -645,7 +645,7 @@ The chart refuses Radar's own namespace in the list when auth or Radar Cloud is 
 
 With sign-in on (`auth.mode` proxy or oidc) or Radar Cloud, Radar acts as each person by impersonating them. By default (`auth.impersonation.mode: legacy`) Radar may impersonate anyone and do anything that person can, up to cluster-admin.
 
-In constrained mode you set a ceiling and Kubernetes enforces it: every request Radar sends as a person must pass both the ceiling and that person's own permissions. Radar can't go past the ceiling, even for an admin, and even if the Radar pod is compromised. An admin who can delete namespaces with their own credentials can't delete one through Radar unless the ceiling names it.
+In constrained mode you set a ceiling and Kubernetes enforces it: every request Radar sends as a person must pass both the ceiling and that person's own permissions. Radar can't go past the ceiling, even for an admin. An admin who can delete namespaces with their own credentials can't delete one through Radar unless the ceiling names it.
 
 Requirements: Kubernetes 1.36 or later (or 1.35 with the `ConstrainedImpersonation` feature gate on), Radar 1.23.0 or later, and `auth.kubernetesCredentials: impersonate`.
 
@@ -683,7 +683,7 @@ Grant in the namespace where the object you act on lives: `argocd` for Argo CD A
 | `secrets` | Secret values: the Secret page and YAML, pod environment values from Secrets, Helm values, status and history, the Cluster API kubeconfig, CloudNativePG certificate expiry. Off unless granted | Reads every Secret the person can read there |
 | `nodes` | Cordon, uncordon, drain, node debug pods and node runtime data (kubelet `/metrics` and `/configz`). Cluster-wide: list no namespaces | Can disrupt the cluster; node debug is root on the node |
 
-Helm install, upgrade, rollback and uninstall need `edit` and `secrets` in the same namespace: Helm stores releases in Secrets, so the chart adds create, update and delete on Secrets (`<release>-ceiling-helm`) where both meet. Destroying a CloudNativePG instance deletes or detaches its PVCs, so it needs `edit`. Port-forward stays off in constrained mode.
+Helm install, upgrade, rollback and uninstall need `edit` and `secrets` in the same namespace: Helm stores releases in Secrets, so the chart adds create, update and delete on Secrets (`<release>-ceiling-helm`) where both meet. Charts that create ServiceAccounts or RBAC are refused: neither is in the catalogue. Destroying a CloudNativePG instance deletes or detaches its PVCs, so it needs `edit`. Port-forward stays off in constrained mode.
 
 The catalogue: `configmaps`, `endpoints`, `persistentvolumeclaims`, `pods`, `replicationcontrollers`, `services`; `deployments`, `daemonsets`, `replicasets`, `statefulsets` (apps); `horizontalpodautoscalers` (autoscaling); `jobs`, `cronjobs` (batch); `poddisruptionbudgets` (policy); `ingresses`, `networkpolicies` (networking.k8s.io). RBAC, ServiceAccounts, Secrets, webhooks, CRDs and terminal or proxy access are never in it, and neither are built-in groups a collection names (`resource.k8s.io`, `apiregistration.k8s.io`).
 
@@ -701,7 +701,7 @@ The catalogue: `configmaps`, `endpoints`, `persistentvolumeclaims`, `pods`, `rep
 | Pod environment values from Secrets | `secrets` | Secret and key shown, not the value |
 | Helm values, status, history | `secrets` | The Helm list comes from object labels, as [without access to Secrets](../../../docs/helm.md#without-access-to-secrets) |
 | Cluster API kubeconfig download | `secrets` | Withheld, with the reason |
-| Logs, Velero backup details, upgrade impact, node details | read | Never refused by the ceiling |
+| Logs, Velero backup details, upgrade impact, node details | read | Never refused by the ceiling, except upgrade impact's kubelet checks, which need `nodes` |
 | Topology, timeline, issues, search, audit, resource lists (the Secrets list included) | none | Unchanged: these read Radar's own cache |
 
 #### Use cases
@@ -714,7 +714,7 @@ The catalogue: `configmaps`, `endpoints`, `persistentvolumeclaims`, `pods`, `rep
 | Terminals only where debugging is allowed | `prod: {allow: [operate], namespaces: [shop, payments]}` · `debug: {allow: [shell], namespaces: [shop]}` |
 | Sync Argo CD apps without seeing its credentials (repo and cluster Secrets stay hidden) | `gitops: {allow: [operate], namespaces: [argocd]}` |
 | Teams run Helm in their own namespaces | `team-a: {allow: [edit, secrets], namespaces: [team-a]}` |
-| Trigger Velero backups and restores | `backups: {allow: [operate], namespaces: [velero]}` |
+| Trigger Velero backups | `backups: {allow: [operate], namespaces: [velero]}` |
 | Platform team drains and cordons nodes | `platform: {allow: [nodes]}` |
 | Radar Cloud: Hub users operate a customer cluster, and Hub can never go past what the customer allowed | The same grants, in the agent's values next to `cloud.enabled: true` |
 

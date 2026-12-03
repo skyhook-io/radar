@@ -12,16 +12,6 @@ false
 {{- end -}}
 {{- end -}}
 
-{{- /* Whether Radar impersonates people at all: the condition the legacy
-       impersonate grant has always rendered under. */ -}}
-{{- define "radar.impersonates" -}}
-{{- if and (or (ne .Values.auth.mode "none") .Values.cloud.enabled) (include "radar.userTokenMode" . | eq "false") -}}
-true
-{{- else -}}
-false
-{{- end -}}
-{{- end -}}
-
 {{- /* "deployments.apps" -> {"group":"apps","resource":"deployments"}; "pods" -> core. */ -}}
 {{- define "radar.ceilingType" -}}
 {{- $parts := regexSplit "\\." (toString .) 2 -}}
@@ -163,7 +153,7 @@ capability, and the bindings the grants ask for.
 {{- if and (eq .Values.auth.mode "none") (not .Values.cloud.enabled) -}}
 {{- fail (printf "%s needs auth.mode=proxy or oidc, or cloud.enabled=true: without sign-in Radar acts as its ServiceAccount and never impersonates anyone, so there is nothing to constrain." $p) -}}
 {{- end -}}
-{{- $tag := toString .Values.image.tag -}}
+{{- $tag := regexReplaceAll "[+@].*$" (toString .Values.image.tag) "" -}}
 {{- if and (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$" $tag) (semverCompare "<1.23.0-0" $tag) -}}
 {{- fail (printf "%s requires Radar 1.23.0 or later, but image.tag pins %s. Unset image.tag to use the chart's version, or pin 1.23.0 or later." $p $tag) -}}
 {{- end -}}
@@ -243,15 +233,17 @@ capability, and the bindings the grants ask for.
 {{- fail (printf "auth.impersonation.extraRules has a rule with verb %q. Ceiling rules use impersonate-on:user-info:<verb>; any other verb would be granted to Radar's ServiceAccount itself, outside the ceiling. Use rbac.additionalRules for Radar's own access." $verb) -}}
 {{- end -}}
 {{- end -}}
-{{- if eq $source "rbac.additionalRules" -}}
 {{- $groups := .apiGroups | default list -}}
 {{- $coreOrAll := or (has "" $groups) (has "*" $groups) -}}
 {{- range .resources -}}
 {{- $r := toString . -}}
 {{- if and $coreOrAll (or (eq $r "*") (regexMatch "/(exec|attach|portforward|proxy)$" $r)) -}}
-{{- fail (printf "rbac.additionalRules has a rule on %q: it gives Radar's ServiceAccount pod terminals, port-forward or proxy access outside the ceiling under %s. Grant shell, operate (which includes probes) or nodes (which includes node runtime data)." $r $p) -}}
+{{- fail (printf "%s has a rule on %q: it gives Radar pod terminals, port-forward or proxy access outside the ceiling under %s. Grant shell, operate (which includes probes) or nodes (which includes node runtime data)." $source $r $p) -}}
 {{- end -}}
 {{- end -}}
+{{- $rbacWrite := and (or (has "rbac.authorization.k8s.io" $groups) (has "*" $groups)) (or (has "create" .verbs) (has "update" .verbs) (has "patch" .verbs) (has "bind" .verbs) (has "escalate" .verbs) (has "impersonate-on:user-info:create" .verbs) (has "impersonate-on:user-info:update" .verbs) (has "impersonate-on:user-info:patch" .verbs) (has "impersonate-on:user-info:bind" .verbs) (has "impersonate-on:user-info:escalate" .verbs)) -}}
+{{- if $rbacWrite -}}
+{{- fail (printf "%s has a rule that writes, binds or escalates RBAC: Radar could grant its own ServiceAccount plain impersonation and step outside the ceiling under %s. Remove it." $source $p) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -260,6 +252,9 @@ capability, and the bindings the grants ask for.
 {{- $type := include "radar.ceilingType" .resource | fromJson -}}
 {{- if or (not $type.resource) (contains "*" (toString .resource)) -}}
 {{- fail (printf "auth.impersonation.clusterScoped has resource %q. Name one type as <resource>.<group>, without wildcards." (toString .resource)) -}}
+{{- end -}}
+{{- if or (has $type.group (list "rbac.authorization.k8s.io" "admissionregistration.k8s.io" "apiextensions.k8s.io" "apiregistration.k8s.io" "certificates.k8s.io")) (hasSuffix "/proxy" $type.resource) -}}
+{{- fail (printf "auth.impersonation.clusterScoped has %s: RBAC, webhooks, CRDs, API services, certificates and proxy access would let Radar step outside the ceiling." (toString .resource)) -}}
 {{- end -}}
 {{- $base := regexReplaceAll "/.*" $type.resource "" -}}
 {{- if has (ternary (printf "%s.%s" $base $type.group) $base (ne $type.group "")) (concat $data.namespacedTypes $data.catalogue) -}}

@@ -258,6 +258,16 @@ capabilities:
     - groups: ["apps"]
       resources: ["deployments", "statefulsets", "daemonsets"]
       verbs: [patch]
+    # A workloadRef Rollout's rollback and set image patch the ReplicaSet or
+    # PodTemplate it names (pkg/rollouts/revisions.go:239).
+    - groups: ["apps"]
+      resources: ["replicasets"]
+      verbs: [patch]
+      collection: argo
+    - groups: [""]
+      resources: ["podtemplates"]
+      verbs: [patch]
+      collection: argo
     # CronJob suspend/resume and trigger (pkg/k8score/workload.go:818,836,857).
     - groups: ["batch"]
       resources: ["cronjobs"]

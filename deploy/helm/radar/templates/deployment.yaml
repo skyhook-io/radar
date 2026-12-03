@@ -428,7 +428,7 @@ spec:
               value: "/tmp/helm/config"
             - name: HELM_DATA_HOME
               value: "/tmp/helm/data"
-            {{- if and (include "radar.impersonates" . | eq "true") (include "radar.constrainedImpersonation" . | eq "true") }}
+            {{- if include "radar.constrainedImpersonation" . | eq "true" }}
             {{- /* An env var, not a flag: older images exit on an unknown flag.
                    Unset means legacy, so legacy installs render as before. */}}
             - name: RADAR_IMPERSONATION_MODE
