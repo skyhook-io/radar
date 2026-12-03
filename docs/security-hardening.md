@@ -129,7 +129,7 @@ Turn off the tier bindings on this cluster and bind the people or groups you cho
 |---|---|
 | `radar:email:<email in lowercase>` | `radar:email:alice@example.com` |
 | `radar:user:<user id>` | the `user_id` from the organization members API |
-| `radar:idp:<group>` | a group from your identity provider, when it sends groups |
+| `radar:idp:<group>` | a group from your identity provider, when it sends groups. Google sends none at sign-in: on a self-hosted Radar Hub, turn on `auth.oidc.googleGroups` |
 
 ```yaml
 cloud:
