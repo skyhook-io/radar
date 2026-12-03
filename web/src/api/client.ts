@@ -774,6 +774,17 @@ export function maskDisabledQuery<TData, TError>(
   } as UseQueryResult<TData, TError>;
 }
 
+function stripDashboardChecks(data: DashboardResponse): DashboardResponse {
+  if (data.audit == null && data.cluster?.upgradeReviewedThrough === undefined) {
+    return data;
+  }
+  return {
+    ...data,
+    audit: null,
+    cluster: { ...data.cluster, upgradeReviewedThrough: undefined },
+  };
+}
+
 export function useDashboard(
   namespaces: string[] = [],
   options?: { enabled?: boolean },
@@ -781,25 +792,14 @@ export function useDashboard(
   const checksDisabled = useIsFeatureDisabled("checks");
   const params =
     namespaces.length > 0 ? `?namespaces=${namespaces.join(",")}` : "";
-  const query = useQuery<DashboardResponse>({
+  return useQuery<DashboardResponse>({
     queryKey: ["dashboard", namespaces],
     queryFn: () => fetchJSON(`/dashboard${params}`),
     enabled: options?.enabled ?? true,
     staleTime: 15000, // 15 seconds
     refetchInterval: DASHBOARD_REFRESH_INTERVAL_MS,
+    select: checksDisabled ? stripDashboardChecks : undefined,
   });
-  const data = useMemo(() => {
-    if (!checksDisabled || !query.data) return query.data;
-    if (query.data.audit === undefined && query.data.cluster?.upgradeReviewedThrough === undefined) {
-      return query.data;
-    }
-    return {
-      ...query.data,
-      audit: undefined,
-      cluster: { ...query.data.cluster, upgradeReviewedThrough: undefined },
-    };
-  }, [checksDisabled, query.data]);
-  return data === query.data ? query : ({ ...query, data } as UseQueryResult<DashboardResponse>);
 }
 
 // Best practices

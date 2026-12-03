@@ -1,5 +1,4 @@
-import { useMemo } from 'react'
-import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { CNPGKindCoverage, CNPGSchedulePreview, CNPGWorkspaceResponse, Grant, TimelineEvent } from '@skyhook-io/k8s-ui'
 import { fetchJSON, useRadarFeature } from './client'
 import { useIsFeatureDisabled } from '../context/NavCustomization'
@@ -16,10 +15,14 @@ import { actionErrorCode, type ActionCapability, type ActionErrorCode, type Acti
 // CNPG issues on them and the no-schedule audit finding. One query feeds the
 // workspace screens, the Resources sidebar counts and the composed summaries,
 // so they can never disagree about what they count.
+function stripCNPGWorkspaceAudit(data: CNPGWorkspaceResponse): CNPGWorkspaceResponse {
+  return data.audit?.length ? { ...data, audit: [] } : data
+}
+
 export function useCNPGWorkspace(namespaces: string[], options?: { enabled?: boolean }) {
   const ns = [...namespaces].sort().join(',')
   const checksDisabled = useIsFeatureDisabled('checks')
-  const query = useQuery<CNPGWorkspaceResponse>({
+  return useQuery<CNPGWorkspaceResponse>({
     queryKey: ['cnpg', 'workspace', ns ],
     queryFn: ({ signal }) => fetchJSON<CNPGWorkspaceResponse>(`/cnpg/workspace${ns ? `?namespaces=${encodeURIComponent(ns)}` : ''}`, signal),
     enabled: options?.enabled ?? true,
@@ -27,12 +30,8 @@ export function useCNPGWorkspace(namespaces: string[], options?: { enabled?: boo
     refetchInterval: 30_000,
     placeholderData: (prev) => prev,
     retry: shouldRetryRadarQuery,
+    select: checksDisabled ? stripCNPGWorkspaceAudit : undefined,
   })
-  const data = useMemo(
-    () => (checksDisabled && query.data?.audit?.length ? { ...query.data, audit: [] } : query.data),
-    [checksDisabled, query.data],
-  )
-  return data === query.data ? query : ({ ...query, data } as UseQueryResult<CNPGWorkspaceResponse>)
 }
 
 /** The operator's Deployments and Services are read with the same per-kind coverage as the workspace. */
