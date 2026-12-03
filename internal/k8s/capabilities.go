@@ -236,6 +236,8 @@ type FeatureCapabilities struct {
 	// /api/substrate/kagent/agents/{namespace}/{name}/sessions. An older
 	// Radar ignores the filters and lists every actor.
 	KagentAttribution bool `json:"kagentAttribution"`
+	// GET /api/kagent/workspace, GET /api/substrate/kagent/summary and kagent=sessions on the actors list.
+	KagentWorkspace bool `json:"kagentWorkspace"`
 	// The workspace and its read/action surfaces, excluding protection setup.
 	CNPGWorkspace       bool `json:"cnpgWorkspace"`
 	CNPGProtectionSetup bool `json:"cnpgProtectionSetup"`

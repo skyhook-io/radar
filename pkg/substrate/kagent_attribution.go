@@ -124,8 +124,8 @@ const (
 const (
 	// KagentEarlierRevision: the template is named for an Agent the caller
 	// can read, but for neither of its current revisions, and Radar can't
-	// prove it is that Agent's: the template predates the Agent, a time is
-	// missing, or the name was cut so another Agent could share it. A deleted
+	// prove it is that Agent's: neither the template nor a session on it
+	// establishes a match by time, or the name could be shared. A deleted
 	// Agent of the same name leaves templates like this, whose revisions
 	// differ because they digest its UID. Candidates name the Agents as a
 	// hint, never as a match.
@@ -202,6 +202,7 @@ type KagentIndex struct {
 	// hasSession reports whether a kagent session's actor runs on a
 	// template; nil when no actors were given (WithSessions).
 	hasSession func(Ref) bool
+	actorsOn   func(Ref) []Actor
 }
 
 // WithSessions tells the index which templates a kagent session's actor
@@ -214,12 +215,24 @@ func (ix *KagentIndex) WithSessions(hasSession func(Ref) bool) *KagentIndex {
 	return ix
 }
 
+// WithSessionActors gives the index the actors read on each template. It
+// uses their presence and creation times as evidence for earlier revisions.
+func (ix *KagentIndex) WithSessionActors(actorsOn func(Ref) []Actor) *KagentIndex {
+	ix.actorsOn = actorsOn
+	clear(ix.memo)
+	return ix
+}
+
 // SessionsOn is a WithSessions predicate from actors by template: a kagent
 // session's actor runs on the template, in its atespace.
 func SessionsOn(byTemplate map[Ref][]Actor) func(Ref) bool {
 	return func(t Ref) bool {
-		return slices.ContainsFunc(byTemplate[t], func(a Actor) bool { return a.Kagent != nil && a.Atespace == t.Atespace })
+		return slices.ContainsFunc(byTemplate[t], func(a Actor) bool { return isKagentSessionOn(a, t) })
 	}
+}
+
+func isKagentSessionOn(a Actor, t Ref) bool {
+	return a.Kagent != nil && a.Atespace == t.Atespace && a.Template == t
 }
 
 // templateAttribution is Template for a template judged on its own, not
@@ -227,16 +240,23 @@ func SessionsOn(byTemplate map[Ref][]Actor) func(Ref) bool {
 // session runs on it, else it is a hint at most.
 func (ix *KagentIndex) templateAttribution(t Ref) KagentAttribution {
 	got := ix.Template(t)
-	if got.EarlierRevision && (ix.hasSession == nil || !ix.hasSession(t)) {
+	if got.EarlierRevision && !ix.sessionOn(t) {
 		return KagentAttribution{Kind: KagentUnattributed, Reason: KagentEarlierRevision, Candidates: []AgentRef{*got.Agent}}
 	}
 	return got
 }
 
+func (ix *KagentIndex) sessionOn(t Ref) bool {
+	if ix.actorsOn != nil {
+		return slices.ContainsFunc(ix.actorsOn(t), func(a Actor) bool { return isKagentSessionOn(a, t) })
+	}
+	return ix.hasSession != nil && ix.hasSession(t)
+}
+
 // NewKagentIndex indexes agents. readable reports whether every Agent in a
 // namespace was read for this caller; only there can Radar say none
-// produces a template. templates are the templates read, whose creation
-// times prove an earlier revision's template is an Agent's.
+// produces a template. Creation times from templates and WithSessionActors
+// can establish that a template is an Agent's earlier revision.
 func NewKagentIndex(agents []KagentAgent, readable func(namespace string) bool, templates []Template) *KagentIndex {
 	ix := &KagentIndex{
 		byTemplate: map[Ref][]kagentMatch{}, byPrefix: map[string][]AgentRef{}, agents: make(map[string]KagentAgent, len(agents)),
@@ -333,7 +353,7 @@ func (ix *KagentIndex) template(t Ref) KagentAttribution {
 }
 
 // kagentCreationMargin is how much later than an Agent's creationTimestamp
-// Substrate must have created a template for it to be that Agent's. The
+// Substrate must have created a template or a session actor on it. The
 // timestamp is truncated to the second, so an Agent deleted and recreated
 // within one second can carry a time earlier than its predecessor's last
 // template; and the two times come from different clocks (Substrate's API
@@ -342,10 +362,13 @@ func (ix *KagentIndex) template(t Ref) KagentAttribution {
 const kagentCreationMargin = 2 * time.Second
 
 // earlier attributes a template named for readable Agents but for none of
-// their current revisions. It is exactly an Agent's when Substrate created it
-// at least kagentCreationMargin after that Agent was created and no other
-// Agent could have named it: a deleted Agent's templates were created before
-// its deletion, so before any Agent that took its name later.
+// their current revisions. For exactly one named Agent, it counts as an
+// earlier revision if Substrate created the template or any session actor
+// on it at least kagentCreationMargin after the Agent was created.
+// A checkpoint forked after the Agent is deleted and recreated under the
+// same name creates a new actor on the original revision, so it can count
+// toward the replacement (kagent v1.0.1, go/core/internal/service/checkpoint/
+// service.go:332–383 and go/core/internal/service/session/workflow.go:135–161).
 //
 // The prefix must also stay clear of kagent's 50-character cut. At 50, a
 // deleted Agent whose name only began with this one's (A's name plus "-old")
@@ -355,13 +378,15 @@ const kagentCreationMargin = 2 * time.Second
 // more hyphens up to the 50th character. Radar does not try to exclude it.
 func (ix *KagentIndex) earlier(t Ref, parsed KagentTemplateName, named []AgentRef) KagentAttribution {
 	hint := KagentAttribution{Kind: KagentUnattributed, Reason: KagentEarlierRevision, Candidates: slices.Clone(named)}
-	created, ok := ix.created[t]
-	if !ok {
-		return hint
-	}
+	created := ix.created[t]
 	var after []KagentAgent
 	for _, ref := range named {
-		if a := ix.agents[ref.Key()]; !a.Created.IsZero() && !created.Before(a.Created.Add(kagentCreationMargin)) {
+		a := ix.agents[ref.Key()]
+		if a.Created.IsZero() {
+			continue
+		}
+		since := a.Created.Add(kagentCreationMargin)
+		if !created.IsZero() && !created.Before(since) || ix.hasSessionCreatedSince(t, since) {
 			after = append(after, a)
 		}
 	}
@@ -377,6 +402,12 @@ func (ix *KagentIndex) earlier(t Ref, parsed KagentTemplateName, named []AgentRe
 		return KagentAttribution{Kind: KagentAgentSession, Agent: &agent, Revision: parsed.Revision, EarlierRevision: true}
 	}
 	return hint
+}
+
+func (ix *KagentIndex) hasSessionCreatedSince(t Ref, since time.Time) bool {
+	return ix.actorsOn != nil && slices.ContainsFunc(ix.actorsOn(t), func(a Actor) bool {
+		return isKagentSessionOn(a, t) && !a.CreateTime.IsZero() && !a.CreateTime.Before(since)
+	})
 }
 
 // Actor attributes a kagent session's actor; nil for any other actor. kagent

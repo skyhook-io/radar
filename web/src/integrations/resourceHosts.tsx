@@ -135,7 +135,8 @@ export function useResourceHostFeatures(): HostFeatures {
   const { support: cnpgWorkspace } = useRadarFeature('cnpgWorkspace')
   const { support: veleroWorkspace } = useRadarFeature('veleroWorkspace')
   const { support: substrateWorkspace } = useRadarFeature('substrateWorkspace')
-  return useMemo(() => ({ cnpgWorkspace, veleroWorkspace, substrateWorkspace }), [cnpgWorkspace, veleroWorkspace, substrateWorkspace])
+  const { support: kagentWorkspace } = useRadarFeature('kagentWorkspace')
+  return useMemo(() => ({ cnpgWorkspace, veleroWorkspace, substrateWorkspace, kagentWorkspace }), [cnpgWorkspace, veleroWorkspace, substrateWorkspace, kagentWorkspace])
 }
 
 

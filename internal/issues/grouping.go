@@ -37,6 +37,7 @@ func RelatedIssues(p Provider, opts RelatedIssueOptions, group, kind, namespace,
 			opts.OnUnchecked(gaps)
 		}
 	}
+	flat = append(flat, relatedKagentDependencyIssues(p, opts, group, kind, namespace, name)...)
 	grouped := GroupIssues(flat)
 	// Run the grouped-mode enrichment (mirrors the cluster path) so the grouped
 	// issues get coverage-gated incident_parent pointers — GroupIssues alone only
@@ -152,6 +153,9 @@ func RelatedIssuesFrom(flat, grouped []Issue, opts RelatedIssueOptions, group, k
 	}
 	matched := make(map[string]bool) // grouped issue IDs the resource touches
 	for _, g := range grouped {      // as the grouped SUBJECT (owner-collapsed)
+		if g.Group == "api.kagent.dev" && g.Degraded != nil && ViewEvidence(g.RequiredReads, g.Degraded, false, opts.CanReadEvidence, opts.AllowUnfilteredEvidence) == EvidenceDegraded {
+			g = stripKagentImpact(g)
+		}
 		if matchSubject(g) && canReadSubject(g) && CanReadIssueRelatedRefs(g, opts.CanReadRelated) && canReadEvidence(g) {
 			matched[g.ID] = true
 		}

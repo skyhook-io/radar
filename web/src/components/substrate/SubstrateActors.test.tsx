@@ -4,6 +4,7 @@ import { KubectlTargetContext } from './shared'
 import { describe, expect, it, vi } from 'vitest'
 import type { KagentAgentAttribution, SubstrateActorLogs, SubstrateActors, SubstrateActorsQuery } from '../../api/substrateWorkspace'
 import { ApiError } from '../../api/client'
+import * as mediaQuery from '../../hooks/useMediaQuery'
 import { ActorsTable, SubstrateActorsScreen, stateCellReading } from './SubstrateActors'
 import { SubstrateActorOverview } from './SubstrateActorOverview'
 import { actorDetail, actorRow, actors, connection, counts, apiDisabledTier, minutesAgo, poolShortRow, notConnectedWorkspace, status, workspace } from './substrate.fixtures'
@@ -60,6 +61,33 @@ function screen(path = '/substrate/actors', ws = workspace()) {
 }
 
 describe('Actors list', () => {
+  it.each([false, true])('fits the session name and wraps headings in the wide layout (Agent Sessions: %s)', (revisionOnly) => {
+    const name = 'session-01a23b38-7a02-7365-be44-f36204342710'
+    const row = actorRow({
+      name,
+      state: 'running',
+      workerImpact: { kind: 'unavailable', reading: 'Worker is unavailable', nextStep: 'Check the worker' },
+      kagent: { kind: 'agentSession', agent: { namespace: 'agents', name: 'helper' }, sessionId: name.slice(8), revision: 'abcdef012345' },
+    })
+    const wide = vi.spyOn(mediaQuery, 'useMediaQuery').mockReturnValue(true)
+    let html: string
+    try {
+      html = renderToStaticMarkup(
+        <MemoryRouter><ActorsTable data={actors({ rows: [row] })} revisionOnly={revisionOnly} page={0} onPage={() => {}} onOpenActor={() => {}} openActor={null} /></MemoryRouter>,
+      )
+    } finally {
+      wide.mockRestore()
+    }
+    expect(html).toMatch(/class="[^"]*truncate[^"]*"[^>]*>session …04342710<\/span>/)
+    expect(html).toMatch(/class="[^"]*whitespace-normal[^"]*"[^>]*>Running · worker unavailable<\/span>/)
+    expect(html).toMatch(/<th class="[^"]*whitespace-normal[^"]*">Worker or last node<\/th>/)
+    const widths = [...html.matchAll(/<col style="width:(\d+)%"/g)].map(([, width]) => Number(width))
+    const identityShare = 1 - widths.reduce((total, width) => total + width, 0) / 100
+    const actionWidth = Number(html.match(/<col style="width:(\d+)px"/)?.[1])
+    // Leave room for 17 monospace characters at 12.5px and 12px padding on each side.
+    expect(900 * identityShare - actionWidth - 24).toBeGreaterThanOrEqual(128)
+  })
+
   it('counts each segment from Substrate’s counts, not the page', () => {
     state.actors = actors()
     const html = screen()
@@ -77,6 +105,21 @@ describe('Actors list', () => {
     expect(state.lastQuery).toMatchObject({ node: 'ip-10-0-4-57', nodeHas: 'localSnapshot' })
     screen('/substrate/actors?state=inProgress')
     expect(state.lastQuery?.state).toEqual(['resuming', 'suspending', 'reverting', 'deleting'])
+  })
+
+  it('sends the kagent sessions union and namespace scope only with its capability', () => {
+    state.kagentSupport = 'supported'
+    state.actors = actors()
+    expect(screen('/substrate/actors?kagent=sessions&atespaces=research&namespaces=other')).toContain('Atespaces: research')
+    expect(state.lastQuery).toMatchObject({ kagent: 'sessions', namespaces: 'research' })
+    screen('/substrate/actors?kagent=agentSession&atespaces=research&namespaces=other')
+    expect(state.lastQuery).toMatchObject({ kagent: 'agentSession', namespaces: 'research' })
+    screen('/substrate/actors?kagent=sessions&namespaces=other')
+    expect(state.lastQuery?.namespaces).toBeUndefined()
+    state.kagentSupport = 'unsupported'
+    screen('/substrate/actors?kagent=sessions')
+    expect(state.queryEnabled).toBe(false)
+    state.kagentSupport = 'supported'
   })
 
   it('shows each actor’s state, reason, worker and what its newest snapshot resumes with', () => {
@@ -929,7 +972,7 @@ describe('kagent sessions in the Actors list', () => {
     expect(html).toContain('earlier revision')
     // A session's actor reads as its short id, not session-<uuid> over four lines.
     expect(html).toContain('session …122d4291')
-    expect(html.replace(/<[^>]+>/g, '')).not.toContain('session-01a1faa2-b3e3')
+    expect(raw).not.toMatch(/>[^<]*session-01a1faa2-b3e3/)
     expect(raw).toContain('aria-label="Open actor session-01a1faa2-b3e3-7dd3-ae2d-3114122d4291"')
     // A hint names the Agent only in the hover, never in the cell.
     state.actors = actors({ kagentAgents: { state: 'full' }, rows: [

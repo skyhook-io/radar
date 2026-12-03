@@ -43,9 +43,10 @@ function Reserved({ children }: { children: ReactNode }) {
 }
 
 function usage(allocated: SubstrateResources | undefined, capacity: SubstrateResources | undefined, dim: keyof SubstrateResources, fmt: (n: number) => string) {
-  if (!allocated || !capacity) return <Unread>unknown</Unread>
-  if (dim === 'actors' && capacity.actors === 0) return <Tooltip content="Substrate counts an unreported actor capacity as zero: this worker takes no actors."><span className="whitespace-nowrap">{allocated.actors} of 0</span></Tooltip>
-  return <span className="whitespace-nowrap">{fmt(allocated[dim])} of {fmt(capacity[dim])}</span>
+  if (!capacity) return <Unread>unknown</Unread>
+  const used = allocated?.[dim] ?? 0
+  if (dim === 'actors' && capacity.actors === 0) return <Tooltip content="Substrate counts an unreported actor capacity as zero: this worker takes no actors."><span className="whitespace-nowrap">{used} of 0</span></Tooltip>
+  return <span className="whitespace-nowrap">{fmt(used)} of {fmt(capacity[dim])}</span>
 }
 
 /** Wide: every column. Narrow: CPU and memory under the slots, the node under the Pod. */
@@ -217,7 +218,7 @@ function WorkerActors({ w, onOpenSubject, partial }: { w: SubstrateWorkerRow; on
         {w.actors.map((a) => (
           <li key={`${a.atespace}/${a.name}`} className="flex min-w-0 items-center gap-2 text-xs">
             <span className="shrink-0 whitespace-nowrap"><ActorStateBadge state={a.state} impact={a.workerImpact} updateTime={a.updateTime} /></span>
-            <button type="button" title={a.name} onClick={() => onOpenSubject({ kind: 'Actor', atespace: a.atespace, name: a.name })} className="min-w-0 truncate font-mono text-accent-text hover:underline">{compactActorLabel(a).name}</button>
+            <Tooltip content={a.name} wrapperClassName="min-w-0"><button type="button" onClick={() => onOpenSubject({ kind: 'Actor', atespace: a.atespace, name: a.name })} className="min-w-0 max-w-full truncate font-mono text-accent-text hover:underline">{compactActorLabel(a).name}</button></Tooltip>
             <span className="min-w-0 truncate text-theme-text-tertiary">{[a.atespace, compactActorLabel(a).agent].filter(Boolean).join(' · ')}</span>
           </li>
         ))}

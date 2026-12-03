@@ -782,6 +782,13 @@ func (p *CacheProvider) ListDynamic(gvr schema.GroupVersionResource, namespace s
 	return p.dynamic.List(gvr, namespace)
 }
 
+func (p *CacheProvider) getWatchedResource(gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, error) {
+	if k8s.ForceNamespaceScope && namespace != p.conn.NamespaceScopeTarget() {
+		return nil, nil
+	}
+	return p.dynamic.GetWatched(gvr, namespace, name)
+}
+
 // NamespaceDeployments are a namespace's Deployments where Radar holds them in
 // full; read=false otherwise, so an empty list is never mistaken for none.
 func (p *CacheProvider) NamespaceDeployments(namespace string) ([]*appsv1.Deployment, bool) {

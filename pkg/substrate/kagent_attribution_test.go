@@ -320,6 +320,66 @@ func TestKagentEarlierRevisionAtTheCutStaysAHint(t *testing.T) {
 	}
 }
 
+func TestKagentEarlierRevisionUsesSessionCreation(t *testing.T) {
+	agent := helper
+	agent.Created = ago(48 * time.Hour)
+	old := Template{Atespace: agent.Namespace, Name: "k8s-helper-0123456789ab", CreateTime: agent.Created.Add(time.Second)}
+	early := session(kagentSession, old.Name, StateSuspended)
+	early.CreateTime = agent.Created.Add(kagentCreationMargin - time.Millisecond)
+	late := session(kagentOther, old.Name, StateCrashed)
+	late.CreateTime = agent.Created.Add(kagentCreationMargin)
+	predecessor := old
+	predecessor.CreateTime = agent.Created.Add(-time.Minute)
+	predecessorSession := early
+	predecessorSession.CreateTime = agent.Created.Add(-time.Second)
+	withoutTime := old
+	withoutTime.CreateTime = time.Time{}
+	unrelated := late
+	unrelated.Kagent = nil
+	elsewhere := late
+	elsewhere.Atespace = "other"
+
+	for _, tc := range []struct {
+		name     string
+		template Template
+		actors   []Actor
+		earlier  bool
+		hints    int
+	}{
+		{"first revision with a qualifying session", old, []Actor{early, late}, true, 0},
+		{"first revision with only early sessions", old, []Actor{early}, false, 1},
+		{"predecessor revision with only older sessions", predecessor, []Actor{predecessorSession}, false, 1},
+		{"first revision with no actors", old, nil, false, 0},
+		{"template without a creation time", withoutTime, []Actor{late}, true, 0},
+		{"unrelated or cross-atespace actors cannot prove a revision", old, []Actor{early, unrelated, elsewhere}, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			byTemplate := GroupByTemplate(tc.actors)
+			actorsOn := func(t Ref) []Actor { return byTemplate[t] }
+			ix := NewKagentIndex([]KagentAgent{agent}, everyNamespace, []Template{tc.template}).WithSessionActors(actorsOn)
+			attr := ix.Template(old.Ref())
+			if tc.earlier {
+				if attr.Kind != KagentAgentSession || !attr.EarlierRevision || attr.Agent == nil || *attr.Agent != agent.Ref() || attr.Revision != "0123456789ab" {
+					t.Errorf("earlier revision attribution = %+v", attr)
+				}
+			} else if attr.Kind != KagentUnattributed || attr.Reason != KagentEarlierRevision {
+				t.Errorf("expected an earlier revision hint, got %+v", attr)
+			}
+			if tpl := ix.KagentTemplate(old.Ref()); (tpl != nil) != tc.earlier {
+				t.Errorf("template row attribution = %+v, want earlier revision %t", tpl, tc.earlier)
+			}
+			want := 0
+			if tc.earlier {
+				want = len(tc.actors)
+			}
+			sum := ix.AgentSessions(agent, actorsOn, []Ref{old.Ref()}, true, now, ResumeContext{})
+			if sum.Sessions.Total != want || sum.OnEarlierRevisions != want || sum.HintedEarlierRevisions != tc.hints {
+				t.Errorf("summary = %+v, want %d earlier sessions and %d hints", sum, want, tc.hints)
+			}
+		})
+	}
+}
+
 // What Radar can't prove stays a hint: a template older than the Agent (a
 // deleted Agent of the same name made it), a time missing on either side, a
 // name kagent cut, and two Agents the template postdates.

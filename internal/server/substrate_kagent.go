@@ -35,20 +35,34 @@ type substrateKagentRead struct {
 
 // index matches actors against the Agents read; namespaces whose Agents
 // were not all read stay unknown (agentNotReadable). The snapshot's
-// templates (and extra, read on their own) give the creation times that
-// prove an earlier revision's template, and its actors say which templates
-// a kagent session runs on. snap may be nil.
+// templates (and extra, read on their own) and session actors provide
+// creation times for earlier-revision attribution. snap may be nil.
 func (k substrateKagentRead) index(snap *substrateapi.Snapshot, extra ...model.Template) *model.KagentIndex {
 	var templates []model.Template
-	var sessions func(model.Ref) bool
+	var byTemplate map[model.Ref][]model.Actor
 	if snap != nil {
 		templates = snap.Templates
-		sessions = model.SessionsOn(snap.Index().ByTemplate)
+		byTemplate = snap.Index().ByTemplate
 	}
 	if len(extra) > 0 {
 		templates = append(slices.Clone(templates), extra...)
 	}
-	return model.NewKagentIndex(k.Agents, k.Access.Covers, templates).WithSessions(sessions)
+	return model.NewKagentIndex(k.Agents, k.Access.Covers, templates).WithSessionActors(func(t model.Ref) []model.Actor { return byTemplate[t] })
+}
+
+func (k substrateKagentRead) indexForActor(snap *substrateapi.Snapshot, actor model.Actor, extra ...model.Template) *model.KagentIndex {
+	var byTemplate map[model.Ref][]model.Actor
+	if snap != nil {
+		byTemplate = snap.Index().ByTemplate
+	}
+	actors := slices.DeleteFunc(slices.Clone(byTemplate[actor.Template]), func(a model.Actor) bool { return a.Ref() == actor.Ref() })
+	actors = append(actors, actor)
+	return k.index(snap, extra...).WithSessionActors(func(t model.Ref) []model.Actor {
+		if t == actor.Template {
+			return actors
+		}
+		return byTemplate[t]
+	})
 }
 
 // coverage is the Agents' coverage for a response; nil when kagent is not
@@ -133,10 +147,8 @@ type substrateKagentSessionsResponse struct {
 	Coverage struct {
 		// Actors is the coverage of the source that answered.
 		Actors substrateapi.Coverage `json:"actors"`
-		// Templates: an earlier revision is proven by its template's
-		// createTime, so a partial template read leaves some sessions hints.
-		Templates    substrateapi.Coverage    `json:"templates"`
-		KagentAgents integration.KindCoverage `json:"kagentAgents"`
+		// Templates can prove an earlier revision when session times don't.
+		Templates substrateapi.Coverage `json:"templates"`
 	} `json:"coverage"`
 }
 
@@ -190,7 +202,7 @@ func (s *Server) handleSubstrateKagentAgentSessions(w http.ResponseWriter, r *ht
 	}
 
 	resp := substrateKagentSessionsResponse{APITier: tier, Sources: []string{"snapshot"}}
-	resp.Coverage.Actors, resp.Coverage.KagentAgents = snap.Coverage.Actors, agents.Access.Coverage()
+	resp.Coverage.Actors = snap.Coverage.Actors
 	byTemplate, prefixes := snap.Index().ByTemplate, snap.Index().KagentTemplates
 	complete := !snapshotMissesAtespace(snap.Coverage.Actors, ref.Namespace)
 	if !complete {
@@ -201,6 +213,7 @@ func (s *Server) handleSubstrateKagentAgentSessions(w http.ResponseWriter, r *ht
 		}
 		resp.Coverage.Actors, resp.Sources = cov, []string{"atespace"}
 		byTemplate = model.GroupByTemplate(sortedNewest(direct))
+		ix.WithSessionActors(func(t model.Ref) []model.Actor { return byTemplate[t] })
 		refs := make([]model.Ref, 0, len(byTemplate))
 		for t := range byTemplate {
 			refs = append(refs, t)

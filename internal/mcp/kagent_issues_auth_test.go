@@ -73,6 +73,26 @@ func TestMCPResourceAndIssuesToolsGateKagentCredentialKinds(t *testing.T) {
 			Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"},
 		})
 	}
+	sharedModel := failing("ModelConfig", "shared", map[string]any{
+		"type": "ResolvedRefs", "status": "False", "reason": "APIKeySecretNotFound", "message": "secret shared-key not found",
+		"observedGeneration": int64(1), "lastTransitionTime": since,
+	})
+	sharedModel.SetNamespace("models")
+	sharedModel.Object["spec"] = map[string]any{"allowedNamespaces": map[string]any{"from": "All"}}
+	agent := failing("Agent", "helper", map[string]any{
+		"type": "Ready", "status": "False", "reason": "Blocked",
+		"observedGeneration": int64(1), "lastTransitionTime": since,
+	})
+	agent.Object["spec"] = map[string]any{"template": map[string]any{"inline": map[string]any{
+		"modelConfig": map[string]any{"namespace": "models", "name": "shared"},
+	}}}
+	agentGVR := schema.GroupVersionResource{Group: "api.kagent.dev", Version: "v1alpha3", Resource: "agents"}
+	listKinds[agentGVR] = "AgentList"
+	objects = append(objects, agent, sharedModel)
+	resources = append(resources, k8s.APIResource{
+		Group: agentGVR.Group, Version: agentGVR.Version, Name: agentGVR.Resource, Kind: "Agent",
+		Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"},
+	})
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, objects...)
 	if err := k8s.InitTestDynamicResourceCache(client, resources); err != nil {
 		t.Fatal(err)
@@ -144,6 +164,35 @@ func TestMCPResourceAndIssuesToolsGateKagentCredentialKinds(t *testing.T) {
 			}
 		}
 	}
+	t.Run("related cross-namespace model requires exact get", func(t *testing.T) {
+		perms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"agents", "models"}}
+		perms.SetCanI("list", "api.kagent.dev", "agents", "agents", true)
+		getPermCache().Set("kagent-reader", nil, perms)
+		for _, canGet := range []bool{false, true} {
+			perms.SetCanI("get", "api.kagent.dev", "modelconfigs", "models", canGet)
+			result, _, err := handleGetResource(ctx, nil, getResourceInput{
+				Kind: "Agent", Group: "api.kagent.dev", Namespace: "agents", Name: "helper", Include: "issues",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var response struct {
+				Issues []issuesapi.Issue `json:"relatedIssues"`
+			}
+			if err := json.Unmarshal([]byte(extractText(t, result)), &response); err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, i := range response.Issues {
+				if i.Kind == "ModelConfig" && i.Namespace == "models" && i.Name == "shared" {
+					found = true
+				}
+			}
+			if found != canGet {
+				t.Fatalf("cross-namespace ModelConfig visible=%v with get=%v: %+v", found, canGet, response.Issues)
+			}
+		}
+	})
 }
 
 func mcpKagentText(t *testing.T, result *mcp.CallToolResult) string {

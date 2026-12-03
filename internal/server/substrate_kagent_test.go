@@ -249,7 +249,7 @@ func TestSubstrateKagentDetailWorkersTemplates(t *testing.T) {
 			t.Errorf("a non-kagent assigned actor = %+v", a)
 		}
 	}
-	if !found || workers.KagentAgents == nil {
+	if !found {
 		t.Errorf("assigned actors = %+v", workers.Workers[0].Actors)
 	}
 
@@ -282,9 +282,6 @@ func TestSubstrateKagentDetailWorkersTemplates(t *testing.T) {
 		if r.Subject.Name == helperTemplate && (recreate || !strings.Contains(r.NextStep, "kagent/k8s-helper")) || r.Subject.Name != helperTemplate && !recreate {
 			t.Errorf("golden row %s = %q", r.Subject.Name, r.NextStep)
 		}
-	}
-	if ws.Coverage.KagentAgents == nil {
-		t.Errorf("workspace agents coverage absent")
 	}
 }
 
@@ -360,15 +357,31 @@ func TestSubstrateKagentNotServed(t *testing.T) {
 	}
 }
 
-// With creation times on both sides, a session on an earlier revision whose
-// template Substrate created after the Agent counts as the Agent's: the
-// shape a kagent Helm change leaves, every Agent on a new revision.
-func TestSubstrateKagentEarlierRevisionWithCreationTimes(t *testing.T) {
+func TestSubstrateKagentEarlierRevisionWithSessionTime(t *testing.T) {
+	t.Run("snapshot", func(t *testing.T) {
+		testSubstrateKagentEarlierRevisionWithSessionTime(t, false)
+	})
+	t.Run("direct atespace", func(t *testing.T) {
+		old := substrateapi.MaxActors
+		substrateapi.MaxActors = 4
+		t.Cleanup(func() { substrateapi.MaxActors = old })
+		testSubstrateKagentEarlierRevisionWithSessionTime(t, true)
+	})
+}
+
+func testSubstrateKagentEarlierRevisionWithSessionTime(t *testing.T, direct bool) {
+	t.Helper()
 	setSubstrateKagentDiscovery(t, true)
 	s := substrateTestServer(t, substrateapi.Kube{})
 	f := kagentFake()
 	created := time.Now().Add(-48 * time.Hour)
-	f.templates = append(f.templates, &ateapi.ActorTemplate{Metadata: &ateapi.ResourceMetadata{Atespace: "kagent", Name: "k8s-helper-0123456789ab", CreateTime: timestamppb.New(created.Add(time.Minute))}})
+	const earlierTemplate = "k8s-helper-0123456789ab"
+	f.templates = append(f.templates, &ateapi.ActorTemplate{Metadata: &ateapi.ResourceMetadata{Atespace: "kagent", Name: earlierTemplate, CreateTime: timestamppb.New(created.Add(time.Second))}})
+	for _, a := range f.actors {
+		if a.GetMetadata().GetName() == earlierSession {
+			a.Metadata.CreateTime = timestamppb.New(created.Add(time.Minute))
+		}
+	}
 	connectFake(t, s, f, fullToken)
 	prevAgents := substrateKagentAgents
 	t.Cleanup(func() { substrateKagentAgents = prevAgents })
@@ -379,6 +392,9 @@ func TestSubstrateKagentEarlierRevisionWithCreationTimes(t *testing.T) {
 	}
 	var detail substrateActorDetail
 	call(t, s, s.handleSubstrateActor, substrateCall{path: "/a", params: map[string]string{"atespace": "kagent", "name": earlierSession}}, &detail)
+	if detail.Coverage.Actors.Code != substrateapi.CodeIncomplete {
+		t.Fatalf("expected the actor detail to run before the snapshot is read, got %+v", detail.Coverage.Actors)
+	}
 	if detail.Row.Kagent == nil || !detail.Row.Kagent.EarlierRevision || detail.Template == nil ||
 		detail.Template.Kagent == nil || !detail.Template.Kagent.EarlierRevision {
 		t.Fatalf("earlier revision in a point read = actor %+v, template %+v", detail.Row.Kagent, detail.Template)
@@ -394,6 +410,24 @@ func TestSubstrateKagentEarlierRevisionWithCreationTimes(t *testing.T) {
 	call(t, s, s.handleSubstrateKagentAgentSessions, substrateCall{path: "/s", params: map[string]string{"namespace": "kagent", "name": "k8s-helper"}}, &resp)
 	if resp.Sessions.Total != 3 || resp.OnEarlierRevisions != 1 || resp.HintedEarlierRevisions != 0 {
 		t.Errorf("sessions = %+v", resp.KagentAgentSessions)
+	}
+	if direct {
+		if !slices.Equal(resp.Sources, []string{"atespace"}) || !slices.Equal(actors.Sources, resp.Sources) {
+			t.Errorf("expected direct atespace reads, got summary %v and actors %v", resp.Sources, actors.Sources)
+		}
+		return
+	}
+	var templates substrateTemplatesResponse
+	call(t, s, s.handleSubstrateTemplates, substrateCall{path: "/api/substrate/templates"}, &templates)
+	if !slices.ContainsFunc(templates.Templates, func(row model.TemplateRow) bool {
+		return row.Name == earlierTemplate && row.Kagent != nil && row.Kagent.EarlierRevision && row.Actors != nil && row.Actors.Total == 1
+	}) {
+		t.Errorf("templates do not include the attributed earlier revision with one session: %+v", templates.Templates)
+	}
+	var summary kagentSessionSummaryResponse
+	call(t, s, s.handleSubstrateKagentSummary, substrateCall{path: "/api/substrate/kagent/summary?namespaces=kagent"}, &summary)
+	if len(summary.Rows) != 1 || summary.Rows[0].Sessions.Total != 3 || summary.Rows[0].OnOtherRevisions != 1 || summary.Rows[0].HintedEarlierRevisions != 0 {
+		t.Errorf("runtime summary = %+v", summary)
 	}
 }
 
@@ -456,5 +490,221 @@ func TestSubstrateKagentAgentSessionsNeedEveryTemplateForHints(t *testing.T) {
 	call(t, s, s.handleSubstrateActors, substrateCall{path: "/api/substrate/actors?agent=kagent/k8s-helper"}, &actors)
 	if !actors.KagentTemplatesPartial || actors.Total == nil || *actors.Total != 2 {
 		t.Errorf("Agent-filtered list missed its template coverage: partial %v, total %v", actors.KagentTemplatesPartial, actors.Total)
+	}
+}
+
+func TestSubstrateKagentSessionsUnion(t *testing.T) {
+	s, _ := kagentServer(t, map[string][]string{"": {"kagent"}})
+	for _, tc := range []struct {
+		query string
+		want  int
+	}{
+		{"kagent=sessions", 3},
+		{"kagent=sessions&namespaces=kagent", 3},
+		{"kagent=sessions&namespaces=other", 0},
+		{"kagent=sessions&namespace=other", 0},
+		{"kagent=sessions&atespace=other", 0},
+		{"kagent=sessions&state=crashed", 1},
+		{"kagent=sessions&agent=kagent/k8s-helper", 2},
+		{"kagent=agentSession&namespaces=kagent", 2},
+		{"kagent=agentSession&namespaces=kagent&state=crashed", 1},
+		{"kagent=agentSession&namespaces=other", 0},
+	} {
+		var got substrateActorsResponse
+		rec := call(t, s, s.handleSubstrateActors, substrateCall{path: "/api/substrate/actors?" + tc.query}, &got)
+		if rec.Code != http.StatusOK || got.Total == nil || *got.Total != tc.want {
+			t.Fatalf("%s: status %d total=%v", tc.query, rec.Code, got.Total)
+		}
+		for _, row := range got.Rows {
+			if row.Kagent == nil || row.Kagent.Kind == model.KagentSandbox {
+				t.Fatalf("non-session row %+v", row)
+			}
+		}
+	}
+}
+
+func TestSubstrateKagentSummaryPerCallerAndPaging(t *testing.T) {
+	s, _ := kagentServer(t, map[string][]string{"admin": {"kagent"}, "viewer": {}})
+	var got kagentSessionSummaryResponse
+	rec := call(t, s, s.handleSubstrateKagentSummary, substrateCall{path: "/api/substrate/kagent/summary", user: admin}, &got)
+	if rec.Code != http.StatusOK || len(got.Rows) != 1 {
+		t.Fatalf("summary status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	row := got.Rows[0]
+	if row.Sessions.Total != 2 || row.Crashed != 1 || row.OnNewSessionsRevision != 2 || row.OnOtherRevisions != 0 || row.HintedEarlierRevisions != 1 || row.Placement.Template == nil || row.Placement.Template.Name != helperTemplate {
+		t.Fatalf("summary %+v", row)
+	}
+	rec = call(t, s, s.handleSubstrateKagentSummary, substrateCall{path: "/api/substrate/kagent/summary", user: viewer}, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("denied summary=%d", rec.Code)
+	}
+	got = kagentSessionSummaryResponse{}
+	rec = call(t, s, s.handleSubstrateKagentSummary, substrateCall{path: "/api/substrate/kagent/summary?limit=1&offset=1", user: admin}, &got)
+	if rec.Code != http.StatusOK || got.Total != 1 || len(got.Rows) != 0 {
+		t.Fatalf("paged summary %+v", got)
+	}
+}
+
+func TestSubstrateKagentSummaryNamespaceNarrowing(t *testing.T) {
+	s, _ := kagentServer(t, map[string][]string{"viewer": {"kagent"}})
+	s.permCache = auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
+	s.seedUserPerms(viewer.Username, viewer.Groups, &auth.UserPermissions{AllowedNamespaces: []string{"kagent"}})
+	substrateKagentAgents = func(_ *Server, _ *http.Request, namespaces []string) substrateKagentRead {
+		read := substrateKagentRead{Served: true, Access: integration.AccessFromScope(namespaces, false)}
+		if slices.Contains(namespaces, "kagent") {
+			read.Agents = []model.KagentAgent{kagentHelper}
+		}
+		return read
+	}
+	for _, tc := range []struct {
+		requested  string
+		lowerBound bool
+	}{
+		{"kagent", false},
+		{"kagent,other", true},
+	} {
+		var got kagentSessionSummaryResponse
+		path := "/api/substrate/kagent/summary?namespaces=" + tc.requested
+		rec := call(t, s, s.handleSubstrateKagentSummary, substrateCall{path: path, user: viewer}, &got)
+		if rec.Code != http.StatusOK || got.LowerBound != tc.lowerBound || len(got.Rows) != 1 || !got.Rows[0].Complete {
+			t.Fatalf("summary for %s: %d %s", tc.requested, rec.Code, rec.Body)
+		}
+	}
+	path := "/api/substrate/kagent/summary?namespaces=other"
+	rec := call(t, s, s.handleSubstrateKagentSummary, substrateCall{path: path, user: viewer}, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("none of the requested namespaces was admitted: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestSubstrateKagentSummaryNamespaceCheckFailure(t *testing.T) {
+	s, asked := kagentServer(t, map[string][]string{"viewer": {"kagent"}})
+	s.permCache = auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
+	previous := k8s.SetTestClient(nil)
+	t.Cleanup(func() { k8s.SetTestClient(previous) })
+	rec := call(t, s, s.handleSubstrateKagentSummary, substrateCall{path: "/api/substrate/kagent/summary?namespaces=kagent", user: viewer}, nil)
+	if rec.Code != http.StatusServiceUnavailable || substrateErrorCode(t, rec) != substrateapi.CodeFailed || len(*asked) != 0 {
+		t.Fatalf("namespace authorization not checked: %d %s (Agents reads %v)", rec.Code, rec.Body, *asked)
+	}
+}
+
+func TestSubstrateKagentFilteredActorsShareSessionFallback(t *testing.T) {
+	old := substrateapi.MaxActors
+	substrateapi.MaxActors = 4
+	t.Cleanup(func() { substrateapi.MaxActors = old })
+	s, _ := kagentServer(t, map[string][]string{"": {"kagent"}})
+	var summary substrateKagentSessionsResponse
+	rec := call(t, s, s.handleSubstrateKagentAgentSessions, substrateCall{path: "/s", params: map[string]string{"namespace": "kagent", "name": "k8s-helper"}}, &summary)
+	if rec.Code != http.StatusOK || !summary.Complete || summary.Sessions.Total != 2 || !slices.Equal(summary.Sources, []string{"atespace"}) {
+		t.Fatalf("fixture should force a complete atespace fallback: %d %s", rec.Code, rec.Body)
+	}
+	var actors substrateActorsResponse
+	rec = call(t, s, s.handleSubstrateActors, substrateCall{path: "/api/substrate/actors?agent=kagent/k8s-helper"}, &actors)
+	if rec.Code != http.StatusOK || len(actors.Rows) != summary.Sessions.Total || !slices.Equal(actors.Sources, summary.Sources) {
+		t.Fatalf("filtered actors diverged from the Agent summary: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestSubstrateKagentAgentsCoverageIsOnlyOnActors(t *testing.T) {
+	s, _ := kagentServer(t, map[string][]string{"": {"kagent"}})
+	for _, tc := range []struct {
+		path     string
+		handler  http.HandlerFunc
+		params   map[string]string
+		coverage bool
+	}{
+		{"/workspace", s.handleSubstrateWorkspace, nil, false},
+		{"/workers", s.handleSubstrateWorkers, nil, false},
+		{"/templates", s.handleSubstrateTemplates, nil, false},
+		{"/template", s.handleSubstrateTemplate, map[string]string{"atespace": "kagent", "name": helperTemplate}, false},
+		{"/workerpool", s.handleSubstratePool, map[string]string{"namespace": "agents", "name": "agent-pool"}, false},
+		{"/kagent/summary", s.handleSubstrateKagentSummary, nil, false},
+		{"/kagent/sessions", s.handleSubstrateKagentAgentSessions, map[string]string{"namespace": "kagent", "name": "k8s-helper"}, false},
+		{"/actors", s.handleSubstrateActors, nil, true},
+		{"/actor", s.handleSubstrateActor, map[string]string{"atespace": "kagent", "name": helperSession}, true},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			rec := call(t, s, tc.handler, substrateCall{path: "/api/substrate" + tc.path, params: tc.params}, nil)
+			if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"kagentAgents"`) != tc.coverage {
+				t.Fatalf("status %d, want kagentAgents present: %v; body %s", rec.Code, tc.coverage, rec.Body)
+			}
+		})
+	}
+}
+
+func TestSubstrateKagentSummarySharesAPITierGate(t *testing.T) {
+	s := substrateTestServer(t, substrateapi.Kube{})
+	s.listenAddress = "0.0.0.0"
+	for _, handler := range []func(http.ResponseWriter, *http.Request){s.handleSubstrateKagentSummary, s.handleSubstrateActors} {
+		if rec := call(t, s, handler, substrateCall{path: "/api/substrate/kagent/summary?kagent=sessions"}, nil); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), substrateapi.CodeSharedRadar) {
+			t.Fatalf("shared no-auth: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestSubstrateKagentSummaryRefusesOutsideNamespacePin(t *testing.T) {
+	s, _ := kagentServer(t, map[string][]string{"": {"kagent"}})
+	oldForce, oldTarget := k8s.ForceNamespaceScope, k8s.GetNamespaceScopeTarget()
+	k8s.ForceNamespaceScope = true
+	k8s.SetFallbackNamespace("kagent")
+	t.Cleanup(func() { k8s.ForceNamespaceScope = oldForce; k8s.SetFallbackNamespace(oldTarget) })
+	rec := call(t, s, s.handleSubstrateKagentSummary, substrateCall{path: "/api/substrate/kagent/summary?namespaces=other"}, nil)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "outside_namespace_pin") {
+		t.Fatalf("outside pin summary=%d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSubstrateKagentSummaryRejectsContextSwitch(t *testing.T) {
+	s, _ := kagentServer(t, map[string][]string{"": {"kagent"}})
+	previous := substrateKagentAgents
+	t.Cleanup(func() { substrateKagentAgents = previous })
+	substrateKagentAgents = func(s *Server, r *http.Request, ns []string) substrateKagentRead {
+		got := previous(s, r, ns)
+		k8s.CancelOngoingOperations()
+		return got
+	}
+	rec := call(t, s, s.handleSubstrateKagentSummary, substrateCall{path: "/api/substrate/kagent/summary"}, nil)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), substrateapi.CodeContextChanged) {
+		t.Fatalf("switched summary=%d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSubstrateKagentSummaryPartialActorsRemainLowerBounds(t *testing.T) {
+	old := substrateapi.MaxActors
+	substrateapi.MaxActors = 1
+	t.Cleanup(func() { substrateapi.MaxActors = old })
+	s, _ := kagentServer(t, map[string][]string{"": {"kagent"}})
+	var got kagentSessionSummaryResponse
+	rec := call(t, s, s.handleSubstrateKagentSummary, substrateCall{path: "/api/substrate/kagent/summary"}, &got)
+	if rec.Code != http.StatusOK || len(got.Rows) != 1 || got.Rows[0].Complete || got.Coverage.Actors.Code != substrateapi.CodeCapExceeded {
+		t.Fatalf("partial summary=%d %+v", rec.Code, got)
+	}
+}
+
+func TestSubstrateKagentSummaryAmbiguousTemplateIsNotUnread(t *testing.T) {
+	setSubstrateKagentDiscovery(t, true)
+	s := substrateTestServer(t, substrateapi.Kube{})
+	prefix := strings.Repeat("a", 50)
+	template := prefix + "-" + helperRevision[:12]
+	f := kagentFake()
+	f.templates = append(f.templates, &ateapi.ActorTemplate{Metadata: &ateapi.ResourceMetadata{Atespace: "kagent", Name: template}})
+	connectFake(t, s, f, fullToken)
+	oldAgents := substrateKagentAgents
+	t.Cleanup(func() { substrateKagentAgents = oldAgents })
+	substrateKagentAgents = func(*Server, *http.Request, []string) substrateKagentRead {
+		return substrateKagentRead{Served: true, Access: integration.KindAccess{State: integration.KindCoverageFull, All: true}, Agents: []model.KagentAgent{
+			{Namespace: "kagent", Name: prefix + "-one", LatestSuccessfulRevision: helperRevision},
+			{Namespace: "kagent", Name: prefix + "-two", LatestSuccessfulRevision: helperRevision},
+		}}
+	}
+	var got kagentSessionSummaryResponse
+	rec := call(t, s, s.handleSubstrateKagentSummary, substrateCall{path: "/api/substrate/kagent/summary"}, &got)
+	if rec.Code != http.StatusOK || len(got.Rows) != 2 {
+		t.Fatalf("ambiguous summary %d %+v", rec.Code, got)
+	}
+	for _, row := range got.Rows {
+		if row.Placement.State != "unknown" || row.Placement.Template == nil || !strings.Contains(row.Placement.Reading, "attributed") || !row.Revisions[0].Ambiguous {
+			t.Fatalf("ambiguous template %+v", row)
+		}
 	}
 }
