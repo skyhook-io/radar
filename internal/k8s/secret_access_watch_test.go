@@ -416,6 +416,15 @@ func TestManualSecretRecheckProbesCollectedNamespacesFirst(t *testing.T) {
 func TestManualSecretReloadFailureDisconnects(t *testing.T) {
 	ResetTestState()
 	t.Cleanup(ResetTestState)
+	clientMu.Lock()
+	previousMode := kubeconfigMode
+	kubeconfigMode = "in-cluster"
+	clientMu.Unlock()
+	t.Cleanup(func() {
+		clientMu.Lock()
+		kubeconfigMode = previousMode
+		clientMu.Unlock()
+	})
 	t.Cleanup(func() { setRuntimeAuthReconnect(nil) })
 
 	reload := func(err error) ConnectionStatus {
@@ -437,5 +446,26 @@ func TestManualSecretReloadFailureDisconnects(t *testing.T) {
 	}
 	if s := reload(ErrReconnectSuperseded); s.State != StateConnecting {
 		t.Fatalf("status after a superseded reload = %+v, want it left to the newer operation", s)
+	}
+}
+
+// Locally the reload is a context switch, which starts an operation of its
+// own; a failure after it retired the serving connection still ends
+// disconnected with the error.
+func TestManualSecretLocalReloadFailureDisconnects(t *testing.T) {
+	_, tornDown := setupCheckedSwitch(t, "https://target.invalid", true)
+	previousDeadline := ContextSwitchTimeout
+	ContextSwitchTimeout = 2 * time.Second
+	t.Cleanup(func() { ContextSwitchTimeout = previousDeadline })
+
+	err := reloadAfterSecretAccessChange("current", currentOperationGen())
+	if err == nil || errors.Is(err, ErrContextSwitchPreflight) {
+		t.Fatalf("reload of an unreachable cluster = %v, want a failure after teardown", err)
+	}
+	if !tornDown() {
+		t.Fatal("expected the reload to retire the serving connection")
+	}
+	if s := GetConnectionStatus(); s.State != StateDisconnected || s.Error == "" {
+		t.Fatalf("status after a failed local reload = %+v, want disconnected with its error", s)
 	}
 }
