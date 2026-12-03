@@ -8,9 +8,8 @@ import "github.com/skyhook-io/radar/pkg/investigation"
 // (pkg/investigation/guidance.go), with the write-tool routing only where the
 // write tools are registered.
 func serverInstructions(includeWrites bool) string {
-	return serverInstructionsFor(includeWrites, true, false)
-}
-
-func serverInstructionsFor(includeWrites, includeExec, omitChecks bool) string {
-	return investigation.GeneralGuidanceFor(includeWrites, includeExec && execToolsEnabled.Load(), omitChecks)
+	if includeWrites && execToolsEnabled.Load() {
+		return investigation.GeneralGuidanceExec
+	}
+	return investigation.GeneralGuidance(includeWrites)
 }

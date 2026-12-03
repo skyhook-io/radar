@@ -10,7 +10,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
 
-	"github.com/skyhook-io/radar/internal/featureaccess"
 	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readplan"
@@ -28,23 +27,15 @@ const (
 	overviewHotspots  = 5
 )
 
-var clusterOverviewDescription = clusterOverviewDescriptionFor(featureaccess.Disabled{})
-
-func clusterOverviewDescriptionFor(disabled featureaccess.Disabled) string {
-	routing := "Routing: what's broken and why -> issues; " +
-		"one workload's failure -> diagnose; events -> get_events; Helm -> list_helm_releases; live CPU and " +
-		"memory -> top_resources; recent changes -> get_changes; namespaces -> list_namespaces; lists and content -> list_resources or " +
-		"search; dependencies -> get_topology"
-	if !disabled.Has(featureaccess.FeatureChecks) {
-		routing += "; posture -> get_cluster_audit; upgrades -> get_cluster_upgrade_readiness"
-	}
-	return "Use first to orient on a cluster or namespace: which cluster this is (name, platform, Kubernetes version), " +
-		"how big it is (nodes, workloads, pods), what this caller can and cannot see (coverage), and a summary of live issues " +
-		"from the same engine as issues: counts by severity and category, the namespaces with the most critical issues, and up to 5 " +
-		"headlines. It is a summary, not the list: call issues for every issue with its cause. " + routing + ". Pass namespace " +
-		"to scope it; omit it for the whole cluster as far as your access reaches. A count missing, or named in a coverage gap, " +
-		"was not read: never read it as zero."
-}
+const clusterOverviewDescription = "Use first to orient on a cluster or namespace: which cluster this is (name, platform, Kubernetes version), " +
+	"how big it is (nodes, workloads, pods), what this caller can and cannot see (coverage), and a summary of live issues " +
+	"from the same engine as issues: counts by severity and category, the namespaces with the most critical issues, and up to 5 " +
+	"headlines. It is a summary, not the list: call issues for every issue with its cause. Routing: what's broken and why -> issues; " +
+	"one workload's failure -> diagnose; events -> get_events; Helm -> list_helm_releases; live CPU and " +
+	"memory -> top_resources; recent changes -> get_changes; namespaces -> list_namespaces; lists and content -> list_resources or " +
+	"search; dependencies -> get_topology; posture -> get_cluster_audit; upgrades -> get_cluster_upgrade_readiness. Pass namespace " +
+	"to scope it; omit it for the whole cluster as far as your access reaches. A count missing, or named in a coverage gap, " +
+	"was not read: never read it as zero."
 
 // mcpChange is a recent change in the shape issues and get_changes return.
 type mcpChange = issuesapi.RecentChange

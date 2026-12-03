@@ -40,7 +40,6 @@ func newServer(includeWrites, includeExec bool, instructions string) *mcpsdk.Ser
 	// name is an unrecoverable dead end for an agent. See toolparams.go.
 	server.AddReceivingMiddleware(paramRepairMiddlewareFor(paramRegistry))
 	server.AddReceivingMiddleware(hideVulnerabilitiesWithoutTrivy)
-	server.AddReceivingMiddleware(filterDisabledFeaturesMiddleware(includeWrites, includeExec))
 	// Each call wraps the handler built so far, so this one runs first and every
 	// middleware above it, the vulnerability filter included, reads the same
 	// connection as the tool.
