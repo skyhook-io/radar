@@ -1555,8 +1555,8 @@ alongside the existing `kind`,
 and `report`: a Trivy report's findings, empty for every other object.
 Shortcuts project from that same object, preserving fields such as node placement,
 Pod IPs, UIDs, generations, finalizers and environment values. Core Secret
-`data`/`stringData` are structurally absent; CEL does not apply Detail pruning or
-environment-value redaction.
+`data`/`stringData` are structurally absent. For `api.kagent.dev` objects, free-text
+matches, snippets and CEL filters all use [kagent's credential redaction](integrations.md#kagent).
 `metadata.namespace` is `""` for cluster-scoped objects. Other missing fields retain
 CEL's normal error semantics; no optional-type extensions are enabled.
 

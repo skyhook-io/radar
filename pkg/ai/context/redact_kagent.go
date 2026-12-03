@@ -1,9 +1,6 @@
 package context
 
-import (
-	"github.com/skyhook-io/radar/pkg/kagent"
-	"github.com/skyhook-io/radar/pkg/resourceid"
-)
+import "github.com/skyhook-io/radar/pkg/kagent"
 
 const kagentGroup = kagent.Group
 
@@ -21,8 +18,8 @@ var kagentURLFields = map[string][][]string{
 	kagent.KindSandboxTemplate:     {{"substrate", "snapshotPolicy", "location"}},
 }
 
-// redactKagentLiterals removes what in a kagent object can carry a credential
-// under any name, so the key-name redaction that follows is not relied on:
+// RedactKagentLiterals removes credential-bearing values from an api.kagent.dev
+// object in place. The caller supplies the kind and must own the object map.
 //   - literal values: a RemoteMCPServer's spec.headersFrom[].value, a
 //     ModelConfig's spec.defaultHeaders values and kagent 1.0.x's
 //     spec.azureOpenAI.azureAdToken, and a Harness's or SandboxTemplate's
@@ -36,19 +33,14 @@ var kagentURLFields = map[string][][]string{
 //     bytes (go/core/internal/controller/modelconfig.go:110), which confirms
 //     a guessed key.
 //
-// Names, Secret references and digests stay, so the model still sees what is
+// Names, Secret references and digests stay, so readers still see what is
 // configured and where a credential comes from.
-func redactKagentLiterals(obj map[string]any) {
-	apiVersion, _ := obj["apiVersion"].(string)
-	if resourceid.GroupFromAPIVersion(apiVersion) != kagentGroup {
-		return
-	}
+func RedactKagentLiterals(obj map[string]any, kind string) {
 	if meta, ok := obj["metadata"].(map[string]any); ok {
 		if annotations, ok := meta["annotations"].(map[string]any); ok {
 			delete(annotations, "kubectl.kubernetes.io/last-applied-configuration")
 		}
 	}
-	kind, _ := obj["kind"].(string)
 	spec, _ := obj["spec"].(map[string]any)
 	status, _ := obj["status"].(map[string]any)
 	// Free text first: the URL fields below then lose their whole query.
