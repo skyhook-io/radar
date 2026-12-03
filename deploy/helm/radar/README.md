@@ -676,8 +676,8 @@ Grant in the namespace where the object you act on lives: `argocd` for Argo CD A
 
 | Capability | What Radar may do as a person | Risk it carries |
 |---|---|---|
-| read (always on) | The reads Radar makes as the person: logs, Helm lists, revisions, metrics, upgrade impact, node details, the Agent Substrate token for people who may mint it, permission checks, discovery and API schema. Never Secret values, and never "read everything" | Reads what the person can read, within that list |
-| `operate` | Restart, scale, roll back, set image, pause and resume, CronJob trigger and suspend, pod evict, network-trace probes, the actions of Argo CD, Flux, Argo Rollouts, Argo Workflows, Velero and CloudNativePG, and Velero backup details (logs, resource list, volumes) | Code runs in those namespaces, as any ServiceAccount there; in Velero's namespace, downloading whole backups, Secrets included |
+| read (always on) | The reads Radar makes as the person: logs, Helm lists, revisions, metrics, upgrade impact, node details, permission checks, discovery and API schema. Never Secret values, and never "read everything" | Reads what the person can read, within that list |
+| `operate` | Restart, scale, roll back, set image, pause and resume, CronJob trigger and suspend, pod evict, network-trace probes, the actions of Argo CD, Flux, Argo Rollouts, Argo Workflows, Velero and CloudNativePG, Velero backup details (logs, resource list, volumes), and the Agent Substrate token for people who may mint it | Code runs in those namespaces, as any ServiceAccount there; in Velero's namespace, downloading whole backups, Secrets included; in Substrate's namespace, Substrate's full power |
 | `edit` | `operate`, plus YAML apply, edit, delete and dry-run on the built-in catalogue (below) and on the CRD groups of the `rbac.crdGroups` collections that are on | Creating objects, including Pods with any ServiceAccount there |
 | `shell` | Pod terminals, the file browser, pod debug containers, CloudNativePG sessions | Code runs in any pod there |
 | `secrets` | Secret values: the Secret page and YAML, pod environment values from Secrets, Helm values, status and history, the Cluster API kubeconfig, CloudNativePG certificate expiry. Off unless granted | Reads every Secret the person can read there |
@@ -696,6 +696,7 @@ The catalogue: `configmaps`, `endpoints`, `persistentvolumeclaims`, `pods`, `rep
 | Helm install, upgrade, rollback, uninstall | `edit` + `secrets` | Same, naming what is missing |
 | Argo CD, Flux, Rollouts, Velero, CloudNativePG actions | `operate`, where the object lives | Same |
 | Velero backup details (logs, resource list, volumes) | `operate` in Velero's namespace | Refused, naming `operate` and the namespace |
+| Agent Substrate actors, templates, worker status and actor logs (from Substrate's API) | `operate` in `ate-system` | Same. WorkerPools come from Kubernetes and need nothing |
 | Terminals, pod debug | `shell` | Same |
 | Cordon, drain, node debug, node runtime data | `nodes` | Same |
 | Secret detail page and YAML | `secrets` | Values hidden, with the reason |
@@ -716,6 +717,7 @@ The catalogue: `configmaps`, `endpoints`, `persistentvolumeclaims`, `pods`, `rep
 | Sync Argo CD apps without seeing its credentials (repo and cluster Secrets stay hidden) | `gitops: {allow: [operate], namespaces: [argocd]}` |
 | Teams run Helm in their own namespaces | `team-a: {allow: [edit, secrets], namespaces: [team-a]}` |
 | Trigger Velero backups and read their logs and resource lists | `backups: {allow: [operate], namespaces: [velero]}` |
+| Read Agent Substrate's actors and templates | `substrate: {allow: [operate], namespaces: [ate-system]}` |
 | Platform team drains and cordons nodes | `platform: {allow: [nodes]}` |
 | Radar Cloud: Hub users operate a customer cluster, and Hub can never go past what the customer allowed | The same grants, in the agent's values next to `cloud.enabled: true` |
 
@@ -1118,6 +1120,8 @@ with `substrate.api.enabled=false`. Check the intended person's actual access:
 kubectl auth can-i create serviceaccounts/ate-client --subresource=token \
   -n ate-system --as=alice --as-group=radar:member --as-group=system:authenticated
 ```
+
+With [constrained impersonation](#constrained-impersonation), these reads also need `operate` in `ate-system`.
 
 These Substrate values add **no token-mint RBAC** for Radar's ServiceAccount or its users.
 A cluster operator can apply this Role and bind it to the intended team:

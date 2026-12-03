@@ -85,13 +85,9 @@ tests:
             resources: ["selfsubjectreviews"]
             verbs: ["impersonate-on:user-info:create"]
       - documentIndex: 0
-        contains:
-          path: rules
-          content:
-            apiGroups: [""]
-            resources: ["serviceaccounts/token"]
-            resourceNames: ["ate-client"]
-            verbs: ["impersonate-on:user-info:create"]
+        notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^serviceaccounts/token$"
 
   - it: grants the identity, discovery and startup-check rules cluster-wide (bindings)
     template: templates/clusterrole-impersonation.yaml
@@ -724,16 +720,26 @@ tests:
       - matchRegexRaw:
           pattern: "nothing else \\(no grants\\)"
 
-  - it: leaves out the Agent Substrate token without the collection
+  - it: operate, bound in Substrate's namespace, mints only the ate-client token
     template: templates/clusterrole-impersonation.yaml
     set:
-      rbac.crdGroups.agentSubstrate: false
+      auth.impersonation.grants.substrate: {allow: [operate], namespaces: [ate-system]}
     asserts:
-      - documentIndex: 0
-        notContains:
+      - documentIndex: 4
+        contains:
           path: rules
           content:
             apiGroups: [""]
             resources: ["serviceaccounts/token"]
             resourceNames: ["ate-client"]
-            verbs: ["impersonate-on:user-info:create"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create"]
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-operate, namespace: ate-system, any: true}
+
+  - it: leaves out the Agent Substrate token without the collection
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      rbac.crdGroups.agentSubstrate: false
+    asserts:
+      - notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^serviceaccounts/token$"
