@@ -19,6 +19,7 @@
       "./src/components/resources/*.ts",
       "./src/components/resources/*.tsx"
     ],
+    "./components/resources/ResourcesView": "./src/components/resources/ResourcesView.tsx",
     "./components/resources/KueueAdmissionSection": "./src/components/resources/KueueAdmissionSection.tsx",
     "./components/kueue/AdmissionPath": "./src/components/kueue/AdmissionPath.tsx",
     "./components/kueue/QueueEvidence": "./src/components/kueue/QueueEvidence.tsx",
@@ -83,7 +84,7 @@
     "@monaco-editor/react": "^4.7.0",
     "html-to-image": "^1.11.0",
     "monaco-yaml": "5.5.1",
-    "react-virtuoso": "^4.18.16",
+    "react-virtuoso": "^4.18.24",
     "shiki": "^4.6.0"
   },
   "peerDependencies": {
@@ -103,7 +104,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-search": "^0.16.0",
@@ -116,8 +117,8 @@
     "jsdom": "^31.0.1",
     "lucide-react": "^1.48.0",
     "monaco-editor": "0.57.0",
-    "react": "^19.3.0",
-    "react-dom": "^19.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^6.0.2",
     "vitest": "^5.1.0",
     "yaml": "^2.9.1"

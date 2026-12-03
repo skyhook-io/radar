@@ -286,11 +286,14 @@ func TestToolCatalogContextBudget(t *testing.T) {
 		// query_prometheus's warning that Radar adds no cluster filter in a
 		// multi-cluster store adds 83.
 		// manage_cronjob adds 120 for an optional Job name.
-		// Measured 75,478; retain 33 bytes headroom.
+		// list_vulnerabilities' Known exploited filter adds 121.
+		// get_resource's runningCode and configRevision contract adds 240.
+		// get_changes naming the running-code changes it returns adds 23.
+		// Measured 76,252; retain 33 bytes headroom.
 		// Every tool description and schema is sent to each MCP client and spends
 		// its context, so the cap makes any growth a deliberate choice.
 		// Opt-in Service curl and exec remain a separate allowance below.
-		maxCatalogBytes         = 75609
+		maxCatalogBytes         = 76285
 		maxToolDescriptionBytes = 3200
 	)
 
@@ -478,8 +481,8 @@ func TestRegisteredToolAnnotations(t *testing.T) {
 		if tool.Annotations == nil {
 			t.Fatalf("tool %q missing annotations", tool.Name)
 		}
-		if tool.Annotations.OpenWorldHint == nil || *tool.Annotations.OpenWorldHint != (tool.Name == "exec_pod" || tool.Name == "manage_helm" || tool.Name == "get_helm_release" || tool.Name == "get_helm_chart" || tool.Name == "curl_service") {
-			t.Errorf("tool %q openWorldHint should be true only for tools that reach outside the cluster API: exec_pod, manage_helm, get_helm_release and get_helm_chart (chart source versions), curl_service", tool.Name)
+		if tool.Annotations.OpenWorldHint == nil || *tool.Annotations.OpenWorldHint != (tool.Name == "exec_pod" || tool.Name == "get_resource" || tool.Name == "manage_helm" || tool.Name == "get_helm_release" || tool.Name == "get_helm_chart" || tool.Name == "curl_service") {
+			t.Errorf("tool %q openWorldHint should be true only for tools that reach outside the cluster API: exec_pod, get_resource (include=source reads image registries), manage_helm, get_helm_release and get_helm_chart (chart source versions), curl_service", tool.Name)
 		}
 		if writeTools[tool.Name] {
 			seenWriteTools[tool.Name] = true

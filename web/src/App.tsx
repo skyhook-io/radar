@@ -59,6 +59,7 @@ import { SyncProgressPanel } from './components/SyncProgressPanel'
 import { NoClusterAccessBanner } from './components/NoClusterAccessBanner'
 import { APIUnreachableBanner } from './components/APIUnreachableBanner'
 import { CapabilitiesProvider, useCapabilitiesContext } from './contexts/CapabilitiesContext'
+import { RegistryAccessModeProvider } from './contexts/RegistryAccessMode'
 import { RadarUpgradeProvider } from './context/RadarUpgrade'
 import { UserMenu } from './components/UserMenu'
 import { COMMUNITY_SLACK_URL } from './components/community'
@@ -89,6 +90,7 @@ import { useTheme } from './context/ThemeContext'
 import { Tooltip } from './components/ui/Tooltip'
 import { LargeClusterNamespacePicker } from './components/shared/LargeClusterNamespacePicker'
 import { SettingsDialog, type SettingsSectionId } from './components/settings/SettingsDialog'
+
 import type { APIResource, TopologyNode, GroupingMode, MainView, SelectedResource, SelectedHelmRelease, NodeKind, TopologyMode, Topology, K8sEvent } from './types'
 import { createViewMemory } from './utils/viewMemory'
 import { createKindFilterStore } from './utils/kindFilterStore'
@@ -145,7 +147,7 @@ const FLEET_MODE_KINDS = new Set<NodeKind>([
 
 // Convert API resource name back to topology node ID prefix
 // Extended MainView type that includes traffic and cost
-type ExtendedMainView = MainView | 'traffic' | 'cost' | 'capacity' | 'cnpg' | 'velero' | 'workload' | 'checks' | 'gitops' | 'compare' | 'helmCompare' | 'issues' | 'applications' | 'investigations'
+type ExtendedMainView = MainView | 'traffic' | 'cost' | 'capacity' | 'cnpg' | 'velero' | 'substrate' | 'agent-sandbox' | 'workload' | 'checks' | 'gitops' | 'compare' | 'helmCompare' | 'issues' | 'applications' | 'investigations'
 
 // Views that have been laid out for phone width (640px and below). The rest
 // keep their desktop width on a phone and scroll sideways; add a view here in
@@ -745,6 +747,12 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // Owner-key (pathname + ?app) a non-URL-backed peek was opened on; see
   // navigateToResource and peekOwnerKey.
   const peekOwnerKeyRef = useRef<string | null>(null)
+  // The router's location, readable from memoized callbacks. Never use
+  // window.location for route comparisons: under a host basename (Radar Hub's
+  // /c/<id>) it carries the prefix the router strips, and under the memory
+  // router it is the host page's URL.
+  const locationRef = useRef(location)
+  locationRef.current = location
   const currentResourceKindSlug = normalizedResourcesKindSlug.toLowerCase()
   const currentResourceGroup = searchParams.get('apiGroup') ?? ''
   const selectedResourceKindSlug = selectedResource ? kindToPluralWithGroup(selectedResource.kind, selectedResource.group ?? '').toLowerCase() : ''
@@ -778,6 +786,14 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     (resourcesKindRouteChanged && selectedResourceRouteMismatch) || peekRouteOrphaned || appsInlineWorkloadActive
       ? null
       : selectedResource
+
+  // Clear orphaned peek state after hiding it at render time, so browser
+  // Forward back to the old owner URL doesn't revive a dismissed peek drawer.
+  useEffect(() => {
+    if (!peekRouteOrphaned) return
+    peekOwnerKeyRef.current = null
+    setSelectedResource(null)
+  }, [peekRouteOrphaned])
 
   useEffect(() => {
     if (mainView !== 'resources') {
@@ -828,10 +844,9 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     // Record the page this peek was opened on. Outside /resources the drawer is
     // not URL-backed, so this ref is what lets the render-time gate below close
     // the peek when the page under it changes (e.g. browser Back off a GitOps
-    // detail page, or Applications detail → list via ?app). window.location is
-    // read (not the `location` closure) so the value is always current
-    // regardless of this callback's memoization.
-    peekOwnerKeyRef.current = peekOwnerKey(window.location.pathname, window.location.search)
+    // detail page, or Applications detail → list via ?app). Read through the
+    // ref so the value is current regardless of this callback's memoization.
+    peekOwnerKeyRef.current = peekOwnerKey(locationRef.current.pathname, locationRef.current.search)
     const update = () => { setDrawerInitialTab(tab); setSelectedResource(res) }
     // Skip the cross-fade animation entirely on first open (no
     // `selectedResource`); otherwise route through
@@ -967,7 +982,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     gitops: 'g o', checks: 'g u', cost: 'g c', capacity: 'g p',
     // Non-rail views (reachable via deep links / actions, not the rail) get no
     // dedicated mnemonic — listed for exhaustiveness so the type stays total.
-    workload: '', compare: '', helmCompare: '', investigations: '', cnpg: '', velero: '',
+    workload: '', compare: '', helmCompare: '', investigations: '', cnpg: '', velero: '', substrate: '', 'agent-sandbox': '',
   }
   const views = Object.keys(VIEW_SHORTCUT_KEYS).filter(
     (v): v is ExtendedMainView => VIEW_SHORTCUT_KEYS[v as ExtendedMainView] !== '',
@@ -2567,12 +2582,12 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
               // the inline workload selection so the app graph (not a second
               // detail panel) sits behind the peek. Search-only change keeps the
               // pathname — and thus the peek's owner-path — intact.
-              const params = new URLSearchParams(window.location.search)
+              const params = new URLSearchParams(locationRef.current.search)
               if (params.has('workload') || params.has('tab') || params.has('run')) {
                 params.delete('workload')
                 params.delete('tab')
                 params.delete('run')
-                navigate({ pathname: window.location.pathname, search: params.toString() }, { replace: true })
+                navigate({ pathname: locationRef.current.pathname, search: params.toString() }, { replace: true })
               }
               navigateToResource(resource)
             }}
@@ -2670,7 +2685,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           onNavigate={(res) => navigateToResource(res)}
           canCollapseToDrawer={!isMobile}
           onExpand={(res, opts) => {
-            const detailPath = resourceExpandedPath(res, connection.context || undefined, opts?.yaml ? 'yaml' : undefined)
+            const detailPath = resourceExpandedPath(res, connection.context || undefined, opts?.yaml ? 'yaml' : undefined, { substrateWorkspace: hostFeatures.substrateWorkspace })
             if (detailPath) {
               navigate(
                 detailPath,
@@ -2854,6 +2869,7 @@ function App({ manageDocumentTitle = false, documentTitleSuffix, onClusterLoadSt
     <TerminalPreferences>
     <ConnectionProvider>
       <CapabilitiesProvider>
+        <RegistryAccessModeProvider>
         <RadarUpgradeProvider>
           <ContextSwitchProvider>
             <DockProvider connectionId={connectionHeaderValue}>
@@ -2867,6 +2883,7 @@ function App({ manageDocumentTitle = false, documentTitleSuffix, onClusterLoadSt
             </DockProvider>
           </ContextSwitchProvider>
         </RadarUpgradeProvider>
+        </RegistryAccessModeProvider>
       </CapabilitiesProvider>
     </ConnectionProvider>
     </TerminalPreferences>

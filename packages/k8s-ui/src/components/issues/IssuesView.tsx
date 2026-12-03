@@ -252,7 +252,9 @@ export function useOpenIssueNotice(
   openRef.current = open;
   const notify = useRef(onOpenIssueChange);
   notify.current = onOpenIssueChange;
-  const noticeKey = open ? `${rowKey(open)}#${issueOccurrence(open)}` : null;
+  // The subject is part of the key: a grouped issue can move to another
+  // member (a Job series when its oldest run is deleted).
+  const noticeKey = open ? `${rowKey(open)}#${issueOccurrence(open)}#${open.kind}/${open.namespace}/${open.name}` : null;
   useEffect(() => {
     notify.current?.(openRef.current);
     // Covers the list unmounting with a row open (a filter that empties it,

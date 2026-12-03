@@ -8,12 +8,21 @@ export type ImageSourceOrigin =
   | 'image-env'
   | 'image-tag'
 
-export type ImageSourceSuspect = 'may_be_inherited' | 'dirty_checkout' | 'unpaired'
+export type ImageSourceSuspect = 'may_be_inherited' | 'dirty_checkout' | 'unpaired' | 'no_build_timestamp'
+
+/** Which rule flagged a fact as may_be_inherited. */
+export type ImageSourceSuspectBecause =
+  | 'provenance_differs'
+  | 'label_older_than_image'
+  | 'names_base_image'
+  | (string & {})
 
 export interface ImageSourceFact {
   value: string
   from: ImageSourceOrigin
   suspect?: ImageSourceSuspect
+  /** Set with suspect "may_be_inherited" by a Radar that names the rule. */
+  suspectBecause?: ImageSourceSuspectBecause
 }
 
 export type ImageSourceAlternativeField = 'repository' | 'revision'
@@ -65,6 +74,23 @@ export interface WorkloadImageSource {
   source: ImageSourceEvidence
   provenance: ImageProvenanceStatus
   unknown?: ImageSourceUnknown
+  /** When this digest started running in the workload (RFC3339). Absent when
+   *  not known, and from an older Radar. */
+  runningSince?: string
+  /** Where runningSince came from: a recorded running-code change (including
+   *  non-approximate rebuilt ReplicaSet rows when the caller can get
+   *  replicasets), or the creation of the digest-pinned, never-reused
+   *  ReplicaSet that runs this digest. */
+  runningSinceFrom?: 'recorded' | 'replicaset' | (string & {})
+  /** What the container ran before, from that same recorded change (only with
+   *  runningSinceFrom: 'recorded' and a single unambiguous old digest).
+   *  revision and repository are present only when verified and different. */
+  previous?: { revision?: string; repository?: string; image?: string; digest?: string }
+}
+
+/** The field manager that owns a container's image in the workload's template. */
+export interface ImageSetBy {
+  manager: string
 }
 
 export interface WorkloadSourceRef {
@@ -119,6 +145,15 @@ export interface WorkloadSourceResponse {
   images: WorkloadImageSource[]
   deployment?: WorkloadDeploymentSource
   deploymentUnknown?: WorkloadDeploymentUnknown
+  /** Containers and init containers declared in the workload's own Pod
+   *  template. Image rows for other containers were added to the Pods by
+   *  something else (a service-mesh injector). Absent when unreadable. */
+  templateContainers?: string[]
+  /** Who owns each regular container's image in the workload's template now,
+   *  keyed by container (init containers and native sidecars are not included).
+   *  Captured from managedFields in the informer cache. Absent when unavailable
+   *  or from an older Radar. */
+  imageSetBy?: Record<string, ImageSetBy>
 }
 
 export type WorkloadSourceState =

@@ -36,6 +36,7 @@ type (
 	StoreStats       = pkgtimeline.StoreStats
 	CompiledFilter   = pkgtimeline.CompiledFilter
 	EvictionBoundary = pkgtimeline.EvictionBoundary
+	RetentionConfig  = pkgtimeline.RetentionConfig
 
 	// Config types
 	StoreType   = pkgtimeline.StoreType
@@ -76,7 +77,8 @@ const (
 	EventTypeWarning = pkgtimeline.EventTypeWarning
 
 	// Reason constants
-	ReasonRecreated = pkgtimeline.ReasonRecreated
+	ReasonRecreated          = pkgtimeline.ReasonRecreated
+	ReasonRunningCodeChanged = pkgtimeline.ReasonRunningCodeChanged
 
 	// HealthState constants
 	HealthHealthy   = pkgtimeline.HealthHealthy

@@ -176,3 +176,12 @@ it('shows registered Helm tools independently of target namespace permissions', 
   const html = renderToStaticMarkup(<MCPSetupDialog open helmTools vulnerabilityTools mcpUrl={mcpEndpointUrl()} onClose={() => {}} />)
   expect(html).toContain('manage_helm')
 })
+
+describe('MCP setup dialog Cloud line slot', () => {
+  it('renders the host-supplied line inside the endpoint section, before the client setup', () => {
+    const html = renderToStaticMarkup(<MCPSetupDialog open mcpUrl={mcpEndpointUrl()} onClose={() => {}} cloudLine={<p data-testid="cloud-line">cloud line</p>} />)
+    const line = html.indexOf('data-testid="cloud-line"')
+    expect(line).toBeGreaterThan(html.indexOf('>Endpoint<'))
+    expect(line).toBeLessThan(html.indexOf('Connect your AI tool'))
+  })
+})

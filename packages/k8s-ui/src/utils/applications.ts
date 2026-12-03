@@ -31,6 +31,7 @@ export interface AppWorkload {
   reason?: string;
   rollout?: WorkloadRolloutActivity;
   batch?: AppBatchSummary;
+  creationTimestamp?: string;
 }
 
 export interface AppRolloutSummary {
@@ -169,6 +170,7 @@ export interface AppHistoryAnchor {
   message?: string;
   source?: string;
   initiatedBy?: string;
+  startedAt?: string;
   timestamp?: string;
 }
 

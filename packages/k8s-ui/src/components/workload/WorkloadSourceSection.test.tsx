@@ -4,7 +4,8 @@ import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WorkloadImageSource, WorkloadSourceResponse, WorkloadSourceState } from '../../types/workload-source'
-import { WorkloadSourceSection } from './WorkloadSourceSection'
+import { WorkloadSourceSection, originLabel } from './WorkloadSourceSection'
+import { RegistryAccessModeContext } from '../code/RegistryAccessContext'
 import { WorkloadView } from './WorkloadView'
 import { WorkloadRenderer } from '../resources/renderers/WorkloadRenderer'
 import { Section } from '../ui/drawer-components'
@@ -110,7 +111,7 @@ describe('WorkloadSourceSection', () => {
     ])
     expect(host.textContent).toContain('skyhook-io/radar')
     expect(host.textContent).toContain('a1b2c3d')
-    expect(host.textContent).toContain('build provenance')
+    expect(host.textContent).toContain('· from build provenance')
   })
 
   it('renders repo + commit unknown when only a repository label exists', () => {
@@ -126,7 +127,7 @@ describe('WorkloadSourceSection', () => {
     const html = renderToStaticMarkup(<WorkloadSourceSection state={{ status: 'ready', data }} />)
     expect(html).toContain('skyhook-io/radar')
     expect(html).toContain('commit unknown')
-    expect(html).toContain('image label')
+    expect(html).toContain('· from the image&#x27;s labels')
   })
 
   it('renders plain-word origins for label-schema, DD_GIT_* env, and unverified image-tag candidates', () => {
@@ -155,17 +156,33 @@ describe('WorkloadSourceSection', () => {
             revisionCandidate: { value: 'feedface99', from: 'image-tag' },
           },
         }),
+        makeImage({
+          container: 'repo-and-tag',
+          digest: 'sha256:ddd',
+          source: {
+            repository: { value: 'https://github.com/acme/repo-and-tag', from: 'oci-label' },
+            revisionCandidate: { value: 'abcdef99', from: 'image-tag' },
+          },
+        }),
       ],
     })
     act(() => {
       root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
     })
-    expect(host.textContent).toContain('image label (label-schema)')
-    expect(host.textContent).toContain('repo: Pod DD_GIT_* variable · commit: image DD_GIT_* variable')
+    expect(host.textContent).toContain("· from the image's label-schema labels")
+    expect(host.textContent).toContain("· repo from the Pod's DD_GIT_* variables · commit from the image's DD_GIT_* variables")
     expect(host.textContent).toContain('feedfac')
-    expect(host.textContent).toContain('tag looks like a commit (unverified)')
+    expect(host.textContent).toContain('· tag looks like a commit (unverified)')
+    expect(host.textContent).toContain("· repo from the image's labels · tag looks like a commit (unverified)")
     // Unverified tag candidate must never be linked as a confirmed commit.
     expect(host.querySelector('a[href*="feedface99"]')).toBeNull()
+
+    expect(originLabel('provenance')).toBe('from build provenance')
+    expect(originLabel('oci-label')).toBe("from the image's labels")
+    expect(originLabel('label-schema')).toBe("from the image's label-schema labels")
+    expect(originLabel('pod-env')).toBe("from the Pod's DD_GIT_* variables")
+    expect(originLabel('image-env')).toBe("from the image's DD_GIT_* variables")
+    expect(originLabel('image-tag')).toBe('tag looks like a commit (unverified)')
   })
 
   it('renders suspect warnings visibly for inherited values and dirty checkouts', () => {
@@ -206,6 +223,135 @@ describe('WorkloadSourceSection', () => {
     })
     expect(host.textContent).toContain('This value may come from the base image')
     expect(host.textContent).toContain('Built from a modified checkout')
+    // A commit from a modified checkout is not one Radar can vouch for.
+    const dirtyRow = host.querySelector('[data-container-kind] ~ [data-container-kind]') ?? host
+    const dirtyPill = [...dirtyRow.querySelectorAll('[data-commit-pill]')].find((el) => el.textContent?.startsWith('abcdef1'))
+    expect(dirtyPill?.getAttribute('data-commit-pill')).toBe('unverified')
+    expect(dirtyPill?.tagName).not.toBe('A')
+
+    const noTs = makeResponse({
+      images: [
+        makeImage({
+          container: 'repro',
+          digest: 'sha256:333',
+          source: {
+            repository: { value: 'https://github.com/acme/app', from: 'oci-label' },
+            revision: { value: 'fedcba9876543210', from: 'oci-label', suspect: 'no_build_timestamp' },
+          },
+        }),
+      ],
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: noTs }} />)
+    })
+    expect(host.textContent).toContain('fedcba9')
+    expect(host.textContent).toContain('no build timestamp')
+    const reproPill = [...host.querySelectorAll('[data-commit-pill]')].find((el) => el.textContent?.startsWith('fedcba9'))
+    expect(reproPill?.getAttribute('data-commit-pill')).toBe('unverified')
+  })
+
+  it('does not render "was <same tag>" on a mutable-tag re-push without a verified commit', () => {
+    const data = makeResponse({
+      images: [
+        makeImage({
+          container: 'api',
+          image: 'ghcr.io/acme/api:latest',
+          digest: 'sha256:' + '2'.repeat(64),
+          source: {},
+          unknown: { reason: 'no_source_metadata' },
+          runningSince: '2026-11-30T10:00:00Z',
+          runningSinceFrom: 'recorded',
+          previous: {
+            image: 'ghcr.io/acme/api:latest',
+            digest: 'sha256:' + '1'.repeat(64),
+          },
+        }),
+      ],
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
+    })
+    const sinceLine = host.querySelector('[data-running-since]')?.textContent ?? ''
+    expect(sinceLine).not.toContain('was latest')
+    expect(sinceLine).toContain('was 111111111111')
+  })
+
+  it('names the rule that flagged an inherited commit, and offers the fix for it', () => {
+    const inherited = (because?: 'provenance_differs' | 'label_older_than_image' | 'names_base_image') =>
+      makeResponse({
+        images: [
+          makeImage({
+            container: 'app',
+            source: {
+              repository: { value: 'https://github.com/stefanprodan/podinfo', from: 'oci-label', suspect: 'may_be_inherited', suspectBecause: because },
+              revision: { value: '6b7aab8' + '0'.repeat(33), from: 'oci-label', suspect: 'may_be_inherited', suspectBecause: because },
+            },
+          }),
+        ],
+      })
+    const cases = [
+      ['label_older_than_image', "Probably the base image's commit, not yours: its label was set more than a day before this image was built"],
+      ['provenance_differs', "Probably the base image's commit, not yours: build provenance names a different commit"],
+      ['names_base_image', "Probably the base image's commit, not yours: it names the base image's own repository"],
+    ] as const
+    for (const [because, text] of cases) {
+      act(() => {
+        root.render(<WorkloadSourceSection state={{ status: 'ready', data: inherited(because) }} />)
+      })
+      expect(host.textContent).toContain(text)
+      expect(host.textContent).not.toContain('This value may come from the base image')
+      expect(host.querySelector('[data-commit-pill="suspect"]')).not.toBeNull()
+    }
+    // The provenance rule names the field it flagged.
+    act(() => {
+      root.render(
+        <WorkloadSourceSection
+          state={{
+            status: 'ready',
+            data: makeResponse({
+              images: [makeImage({
+                container: 'app',
+                source: {
+                  repository: { value: 'https://github.com/stefanprodan/podinfo', from: 'oci-label', suspect: 'may_be_inherited', suspectBecause: 'provenance_differs' },
+                  revision: { value: 'a'.repeat(40), from: 'provenance' },
+                },
+              })],
+            }),
+          }}
+        />,
+      )
+    })
+    expect(host.textContent).toContain("Probably the base image's repository, not yours: build provenance names a different repository")
+    // An older Radar names no rule: today's sentence stays.
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: inherited() }} />)
+    })
+    expect(host.textContent).toContain('This value may come from the base image')
+
+    const toggle = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('How to record your own commit'))
+    expect(toggle).toBeDefined()
+    expect([...host.querySelectorAll('button')].some((b) => b.textContent?.includes('How to add commits'))).toBe(false)
+    act(() => toggle!.click())
+    expect(host.textContent).toContain('on your final build stage (docker/metadata-action does), or keep BuildKit provenance on.')
+  })
+
+  it('offers no commit fix for an inherited commit on a sidecar', () => {
+    act(() => {
+      root.render(
+        <WorkloadSourceSection
+          state={{
+            status: 'ready',
+            data: makeResponse({
+              images: [
+                makeImage({ container: 'app', source: { repository: { value: 'https://github.com/acme/app', from: 'provenance' }, revision: { value: 'a'.repeat(40), from: 'provenance' } } }),
+                makeImage({ container: 'proxy', kind: 'sidecar', source: { revision: { value: 'b'.repeat(40), from: 'oci-label', suspect: 'may_be_inherited' } } }),
+              ],
+            }),
+          }}
+        />,
+      )
+    })
+    expect([...host.querySelectorAll('button')].some((b) => /How to (record|add)/.test(b.textContent ?? ''))).toBe(false)
   })
 
   it('refuses cross-origin commit links when either fact is may_be_inherited', () => {
@@ -250,12 +396,380 @@ describe('WorkloadSourceSection', () => {
     expect(rows[0].textContent).toContain('This value may come from the base image')
     expect(rows[0].textContent).toContain('Commit from a different source than the repository')
 
-    expect([...rows[1].querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual([
-      'https://github.com/chainguard-images/images',
-    ])
+    // The inherited repository is muted text, not a link; the provenance
+    // commit, with no suspect of its own, is a verified pill without a link.
+    expect(rows[1].querySelectorAll('a')).toHaveLength(0)
+    expect(rows[1].textContent).toContain('chainguard-images/images')
     expect(rows[1].querySelector(`a[href*="${appSha}"]`)).toBeNull()
+    expect(rows[1].querySelector('[data-commit-pill]')?.getAttribute('data-commit-pill')).toBe('verified')
     expect(rows[1].textContent).toContain('This value may come from the base image')
     expect(rows[1].textContent).toContain('Repository from a different source than the commit')
+  })
+
+  it('shows a pod-env commit beside an inherited label repository as verified, as the app header does', () => {
+    const sha = '3bddd44' + '0'.repeat(33)
+    act(() => {
+      root.render(
+        <WorkloadSourceSection
+          state={{
+            status: 'ready',
+            data: makeResponse({
+              images: [makeImage({
+                container: 'app',
+                source: {
+                  repository: { value: 'https://github.com/stefanprodan/podinfo', from: 'oci-label', suspect: 'may_be_inherited' },
+                  revision: { value: sha, from: 'pod-env' },
+                },
+              })],
+            }),
+          }}
+        />,
+      )
+    })
+    const pill = host.querySelector('[data-commit-pill]')
+    expect(pill?.getAttribute('data-commit-pill')).toBe('verified')
+    expect(pill?.tagName).not.toBe('A')
+    expect(host.querySelector('a[href="https://github.com/stefanprodan/podinfo"]')).toBeNull()
+    expect(host.textContent).toContain('stefanprodan/podinfo')
+    expect(host.textContent).toContain('This value may come from the base image')
+  })
+
+  it('says since when each image runs, what ran before, and who set the image', () => {
+    const since = new Date(Date.now() - 3 * 3600_000).toISOString()
+    const data = makeResponse({
+      deployment: { scope: 'manager', manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'web' }, tool: 'argocd', sources: [] },
+      deploymentUnknown: undefined,
+      imageSetBy: { web: { manager: 'kubectl-set' }, proxy: { manager: 'my-operator' } },
+      images: [
+        makeImage({
+          container: 'web',
+          runningSince: since,
+          runningSinceFrom: 'recorded',
+          previous: { revision: '8d2a797' + '0'.repeat(33), repository: 'https://github.com/acme/web', digest: 'r@sha256:1' },
+          source: { repository: { value: 'https://github.com/acme/web', from: 'provenance' }, revision: { value: '3bddd44' + '0'.repeat(33), from: 'provenance' } },
+        }),
+        makeImage({ container: 'proxy', kind: 'sidecar', previous: { image: 'ghcr.io/acme/proxy:v41' } }),
+      ],
+    })
+    vi.useFakeTimers()
+    try {
+      act(() => {
+        root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
+      })
+      const lines = [...host.querySelectorAll('[data-running-since]')]
+      expect(lines).toHaveLength(2)
+      expect(lines[0].textContent).toContain('running since 3h ago')
+      expect(lines[0].textContent).toContain('was 8d2a797')
+      expect(lines[0].textContent).toContain('image set outside Argo CD (kubectl)')
+      expect(lines[1].textContent).toBe('was v41·image set outside Argo CD (my-operator)')
+      const sinceEl = [...lines[0].querySelectorAll<HTMLElement>('span[tabindex="0"]')].find((el) => el.textContent?.startsWith('running since'))!
+      act(() => sinceEl.focus())
+      act(() => { vi.advanceTimersByTime(350) })
+      const tip = document.body.querySelector('[role="tooltip"]')?.textContent ?? ''
+      expect(tip).toContain(new Date(since).toLocaleString())
+      expect(tip).toContain('from a running-code change Radar recorded')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not link the commit when the repository is flagged may_be_inherited from the same origin', () => {
+    const sha = '3bddd44' + '0'.repeat(33)
+    act(() => {
+      root.render(
+        <WorkloadSourceSection
+          state={{
+            status: 'ready',
+            data: makeResponse({
+              images: [
+                makeImage({
+                  container: 'app',
+                  source: {
+                    repository: { value: 'https://github.com/chainguard-images/images', from: 'oci-label', suspect: 'may_be_inherited', suspectBecause: 'names_base_image' },
+                    revision: { value: sha, from: 'oci-label', suspect: 'may_be_inherited', suspectBecause: 'names_base_image' },
+                  },
+                }),
+              ],
+            }),
+          }}
+        />,
+      )
+    })
+    const pill = host.querySelector('[data-commit-pill="suspect"]')
+    expect(pill).not.toBeNull()
+    expect(pill?.tagName).not.toBe('A')
+    expect(pill?.className).toContain('border-dashed')
+    expect(host.querySelector(`a[href*="${sha}"]`)).toBeNull()
+  })
+
+  it('does not link the commit when the revision is flagged may_be_inherited even if repository is not', () => {
+    const sha = '4ceee55' + '0'.repeat(33)
+    act(() => {
+      root.render(
+        <WorkloadSourceSection
+          state={{
+            status: 'ready',
+            data: makeResponse({
+              images: [
+                makeImage({
+                  container: 'app',
+                  source: {
+                    repository: { value: 'https://github.com/argoproj/argo-cd', from: 'oci-label' },
+                    revision: { value: sha, from: 'oci-label', suspect: 'may_be_inherited', suspectBecause: 'label_older_than_image' },
+                  },
+                }),
+              ],
+            }),
+          }}
+        />,
+      )
+    })
+    const pill = host.querySelector('[data-commit-pill="suspect"]')
+    expect(pill).not.toBeNull()
+    expect(pill?.tagName).not.toBe('A')
+    expect(pill?.className).toContain('border-dashed')
+    expect(host.querySelector(`a[href*="${sha}"]`)).toBeNull()
+    // The non-inherited repository still links to the repo itself.
+    expect(host.querySelector('a[href="https://github.com/argoproj/argo-cd"]')).not.toBeNull()
+  })
+
+  it('shows setBy on the template-matching newest cohort mid-rollout, not on index 0', () => {
+    const data = makeResponse({
+      deployment: { scope: 'manager', manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'web' }, tool: 'argocd', sources: [] },
+      deploymentUnknown: undefined,
+      imageSetBy: { web: { manager: 'kubectl-set' } },
+      images: [
+        makeImage({
+          container: 'web',
+          image: 'ghcr.io/acme/web:v1',
+          digest: 'ghcr.io/acme/web@sha256:' + '1'.repeat(64),
+          pods: 3,
+          newestPodAt: '2026-11-29T00:00:00Z',
+        }),
+        makeImage({
+          container: 'web',
+          image: 'ghcr.io/acme/web:v2',
+          digest: 'ghcr.io/acme/web@sha256:' + '2'.repeat(64),
+          pods: 1,
+          newestPodAt: '2026-11-29T01:00:00Z',
+        }),
+      ],
+    })
+    act(() => {
+      root.render(
+        <WorkloadSourceSection
+          state={{ status: 'ready', data }}
+          templateImages={{ web: 'ghcr.io/acme/web:v2' }}
+        />,
+      )
+    })
+    const rows = [...host.querySelectorAll('[data-container-kind="container"]')]
+    expect(rows).toHaveLength(2)
+    expect(rows[0].textContent).not.toContain('image set')
+    expect(rows[1].textContent).toContain('image set outside Argo CD (kubectl)')
+    expect(host.querySelector('[data-template-setter]')).toBeNull()
+  })
+
+  it('picks the newest matching cohort on a mutable-tag rollout', () => {
+    const data = makeResponse({
+      imageSetBy: { web: { manager: 'argocd-controller' } },
+      images: [
+        makeImage({
+          container: 'web',
+          image: 'ghcr.io/acme/web:latest',
+          digest: 'ghcr.io/acme/web@sha256:' + '1'.repeat(64),
+          pods: 3,
+          newestPodAt: '2026-11-29T00:00:00Z',
+        }),
+        makeImage({
+          container: 'web',
+          image: 'ghcr.io/acme/web:latest',
+          digest: 'ghcr.io/acme/web@sha256:' + '2'.repeat(64),
+          pods: 1,
+          newestPodAt: '2026-11-29T01:00:00Z',
+        }),
+      ],
+    })
+    act(() => {
+      root.render(
+        <WorkloadSourceSection
+          state={{ status: 'ready', data }}
+          templateImages={{ web: 'ghcr.io/acme/web:latest' }}
+        />,
+      )
+    })
+    const rows = [...host.querySelectorAll('[data-container-kind="container"]')]
+    expect(rows).toHaveLength(2)
+    expect(rows[0].textContent).not.toContain('image set')
+    expect(rows[1].textContent).toContain('image set by Argo CD')
+  })
+
+  it('shows setBy at container level when no running row matches the current template image', () => {
+    const data = makeResponse({
+      deployment: { scope: 'manager', manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'web' }, tool: 'argocd', sources: [] },
+      deploymentUnknown: undefined,
+      imageSetBy: { web: { manager: 'kubectl-set' } },
+      images: [
+        makeImage({
+          container: 'web',
+          image: 'ghcr.io/acme/web:v1',
+          digest: 'ghcr.io/acme/web@sha256:' + '1'.repeat(64),
+          pods: 3,
+        }),
+      ],
+    })
+    act(() => {
+      root.render(
+        <WorkloadSourceSection
+          state={{ status: 'ready', data }}
+          templateImages={{ web: 'ghcr.io/acme/web:v2' }}
+        />,
+      )
+    })
+    const rows = [...host.querySelectorAll('[data-container-kind="container"]')]
+    expect(rows).toHaveLength(1)
+    expect(rows[0].textContent).not.toContain('image set')
+    const containerSetter = host.querySelector('[data-template-setter="web"]')
+    expect(containerSetter).not.toBeNull()
+    expect(containerSetter?.textContent).toContain('web')
+    expect(containerSetter?.textContent).toContain('image set outside Argo CD (kubectl)')
+  })
+
+  it('matches webhook-pinned digests and Docker Hub short names when placing setBy on a row', () => {
+    const digestA = 'sha256:' + 'a'.repeat(64)
+    const data = makeResponse({
+      imageSetBy: { web: { manager: 'argocd-controller' }, proxy: { manager: 'argocd-controller' } },
+      images: [
+        makeImage({
+          container: 'web',
+          image: `index.docker.io/library/nginx:1.25@${digestA}`,
+          digest: `index.docker.io/library/nginx@${digestA}`,
+          pods: 1,
+        }),
+        makeImage({
+          container: 'proxy',
+          image: 'docker.io/library/busybox:latest',
+          digest: `docker.io/library/busybox@${digestA}`,
+          pods: 1,
+        }),
+      ],
+    })
+    act(() => {
+      root.render(
+        <WorkloadSourceSection
+          state={{ status: 'ready', data }}
+          templateImages={{ web: 'nginx:1.25', proxy: 'busybox' }}
+        />,
+      )
+    })
+    const rows = [...host.querySelectorAll('[data-container-kind="container"]')]
+    expect(rows).toHaveLength(2)
+    expect(rows[0].textContent).toContain('image set by Argo CD')
+    expect(rows[1].textContent).toContain('image set by Argo CD')
+    expect(host.querySelector('[data-template-setter]')).toBeNull()
+  })
+
+  it('matches digest-pinned template images across multi-arch rows of the newest cohort', () => {
+    const newDigest = 'sha256:' + '2'.repeat(64)
+    const data = makeResponse({
+      imageSetBy: { web: { manager: 'argocd-controller' } },
+      images: [
+        makeImage({
+          container: 'web',
+          image: 'ghcr.io/acme/web:v1',
+          digest: 'ghcr.io/acme/web@sha256:' + '1'.repeat(64),
+          platform: 'linux/amd64',
+          pods: 3,
+        }),
+        makeImage({
+          container: 'web',
+          image: 'ghcr.io/acme/web:v2',
+          digest: `ghcr.io/acme/web@${newDigest}`,
+          platform: 'linux/amd64',
+          pods: 1,
+        }),
+        makeImage({
+          container: 'web',
+          image: 'ghcr.io/acme/web:v2',
+          digest: `ghcr.io/acme/web@${newDigest}`,
+          platform: 'linux/arm64',
+          pods: 1,
+        }),
+      ],
+    })
+    act(() => {
+      root.render(
+        <WorkloadSourceSection
+          state={{ status: 'ready', data }}
+          templateImages={{ web: `ghcr.io/acme/web@${newDigest}` }}
+        />,
+      )
+    })
+    const rows = [...host.querySelectorAll('[data-container-kind="container"]')]
+    expect(rows).toHaveLength(3)
+    expect(rows[0].textContent).not.toContain('image set')
+    expect(rows[1].textContent).toContain('image set by Argo CD')
+    expect(rows[2].textContent).toContain('image set by Argo CD')
+  })
+
+  it('shows digest instead of repeating the same commit on a same-commit rebuild', () => {
+    const sha = '3bddd44' + '0'.repeat(33)
+    const data = makeResponse({
+      images: [
+        makeImage({
+          container: 'web',
+          image: 'ghcr.io/acme/web:latest',
+          digest: 'ghcr.io/acme/web@sha256:' + 'b'.repeat(64),
+          runningSince: new Date(Date.now() - 3600_000).toISOString(),
+          runningSinceFrom: 'recorded',
+          previous: { revision: sha, repository: 'https://github.com/acme/web', image: 'ghcr.io/acme/web:latest', digest: 'ghcr.io/acme/web@sha256:' + 'a'.repeat(64) },
+          source: { repository: { value: 'https://github.com/acme/web', from: 'provenance' }, revision: { value: sha, from: 'provenance' } },
+        }),
+      ],
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
+    })
+    const line = host.querySelector('[data-running-since]')
+    expect(line?.textContent).not.toContain('was 3bddd44')
+    expect(line?.textContent).toContain('was aaaaaaaaaaaa')
+  })
+
+  it('shows no since line when an older Radar sends none of those fields', () => {
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: makeResponse({ images: [makeImage({ source: { revision: { value: 'a'.repeat(40), from: 'provenance' } } })] }) }} />)
+    })
+    expect(host.querySelector('[data-running-since]')).toBeNull()
+  })
+
+  it('adds the private-registry fix only when the host knows how Radar reaches registries', () => {
+    const ecr = '123456789012.dkr.ecr.us-east-1.amazonaws.com/acme/web'
+    const data = makeResponse({
+      images: [
+        makeImage({ container: 'private', image: `${ecr}:v1`, digest: `${ecr}@sha256:1`, unknown: { reason: 'registry_auth_required' } }),
+        makeImage({ container: 'limited', digest: 'sha256:2', unknown: { reason: 'rate_limited' } }),
+        // Needs access too, but on GHCR: the EKS fix doesn't apply to it.
+        makeImage({ container: 'ghcr', image: 'ghcr.io/acme/web:v1', digest: 'sha256:3', unknown: { reason: 'registry_auth_required' } }),
+      ],
+    })
+    act(() => {
+      root.render(
+        <RegistryAccessModeContext.Provider value="eks">
+          <WorkloadSourceSection state={{ status: 'ready', data }} />
+        </RegistryAccessModeContext.Provider>,
+      )
+    })
+    const hints = [...host.querySelectorAll('[data-registry-howto]')]
+    expect(hints).toHaveLength(1)
+    expect(hints[0].textContent).toContain("Give Radar's ServiceAccount ECR read (IRSA) and set RADAR_ECR_REGISTRIES.")
+    expect(hints[0].closest('[data-container-kind]')?.textContent).toContain('private')
+    expect(host.textContent).toContain('Learn more')
+
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
+    })
+    expect(host.querySelector('[data-registry-howto]')).toBeNull()
+    expect(host.textContent).toContain('Learn more')
   })
 
   it('shows a muted note when provenance is unreadable and image metadata evidence is shown', () => {
@@ -425,11 +939,11 @@ describe('WorkloadSourceSection', () => {
     expect(groups.map((g) => g.getAttribute('data-alternative-group'))).toEqual(['repository', 'revision'])
     expect(groups[0].textContent).toContain('Repository')
     expect(groups[0].textContent).toContain('base/image')
-    expect(groups[0].textContent).toContain('image label')
+    expect(groups[0].textContent).toContain("(from the image's labels)")
     expect(groups[1].textContent).toContain('Commit')
     expect(groups[1].textContent).toContain('2222222')
     expect(groups[1].textContent).toContain('3333333')
-    expect(groups[1].textContent).toContain('image DD_GIT_* variable')
+    expect(groups[1].textContent).toContain("(from the image's DD_GIT_* variables)")
   })
 
   it('keeps distinct rows and shows platform badges when the same digest runs on multiple platforms', () => {
@@ -1152,9 +1666,13 @@ describe('WorkloadSourceSection', () => {
       expect(managerEl).toBeDefined()
       expect(focusAndReadTooltip(managerEl!)).toContain('argocd-prod')
 
-      // Truncated non-link SHAs: CommitValue, AlternativeRow, DeploymentRevisionValue, LatestRevisionSpan.
+      // The unverified commit pill carries its suffix in text and tooltip.
+      const pillEl = host.querySelector<HTMLElement>('[data-commit-pill="unverified"]')
+      expect(pillEl?.textContent).toBe('abcdef0 unverified')
+      expect(focusAndReadTooltip(pillEl!)).toBe(`${fullUnverifiedSha} (unverified)`)
+
+      // Truncated non-link SHAs: AlternativeRow, DeploymentRevisionValue, LatestRevisionSpan.
       for (const [short, full] of [
-        ['abcdef0', fullUnverifiedSha],
         ['9999999', fullAltSha],
         ['8888888', fullDeploySha],
         ['7777777', fullComparedSha],

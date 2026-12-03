@@ -44,7 +44,7 @@ func admitRuntime(t *testing.T, runtime *Runtime) Set {
 		t.Fatal("could not admit the fixture")
 	}
 	set := SetFor(k8s.Current())
-	if set.ArgoCD == nil || set.Cost == nil || set.Currency == nil || set.Traffic == nil || set.Helm == nil || set.Upgrade == nil {
+	if set.ArgoCD == nil || set.Cost == nil || set.Currency == nil || set.Traffic == nil || set.Helm == nil || set.Upgrade == nil || set.Substrate == nil {
 		t.Fatal("the first capture did not see all integration members")
 	}
 	return set
@@ -328,7 +328,8 @@ func TestSwitchFencesLateDiscoveryAndReadmissionCreatesFreshMembers(t *testing.T
 	installTestBuild(t, &rest.Config{Host: b.URL})
 	next := admitRuntime(t, runtime)
 	if !old.Metrics.Closed() || next.Metrics == old.Metrics || next.ArgoCD == old.ArgoCD ||
-		next.Cost == old.Cost || next.Traffic == old.Traffic || next.Currency == old.Currency || next.Helm == old.Helm {
+		next.Cost == old.Cost || next.Traffic == old.Traffic || next.Currency == old.Currency || next.Helm == old.Helm ||
+		next.Substrate == old.Substrate || !old.Substrate.Closed() {
 		t.Fatal("switch left an old integration member in use")
 	}
 	_, _, _ = next.Metrics.EnsureConnected(t.Context())
@@ -342,7 +343,7 @@ func TestSwitchFencesLateDiscoveryAndReadmissionCreatesFreshMembers(t *testing.T
 	}
 	installTestBuild(t, &rest.Config{Host: a.URL})
 	again := admitRuntime(t, runtime)
-	if again.Metrics == old.Metrics || again.Helm == old.Helm || originalID == k8s.ServingConnectionID() {
+	if again.Metrics == old.Metrics || again.Helm == old.Helm || again.Substrate == old.Substrate || originalID == k8s.ServingConnectionID() {
 		t.Fatal("returning to A resurrected its retired admission")
 	}
 }
@@ -499,8 +500,8 @@ func TestRefreshProfilesKeepsMembersAfterOpenObserveRecordsIDMatch(t *testing.T)
 	}
 	runtime.RefreshProfiles(config.IntegrationArgoCD)
 	if got := SetFor(conn); got.ArgoCD == initial.ArgoCD || got.Metrics != initial.Metrics || got.Traffic != initial.Traffic ||
-		got.Cost != initial.Cost || got.Currency != initial.Currency {
-		t.Fatal("an Argo CD rebuild did not preserve the active metrics and dependent members")
+		got.Cost != initial.Cost || got.Currency != initial.Currency || got.Substrate != initial.Substrate || got.Substrate.Closed() {
+		t.Fatal("an Argo CD rebuild displaced another member")
 	}
 
 	if _, err := config.Update(func(c *config.Config) {

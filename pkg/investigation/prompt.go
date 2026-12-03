@@ -160,16 +160,54 @@ const SystemPrompt = "You are a senior Kubernetes SRE investigating one resource
 // TaskPrompt opens an investigation of target framed by Radar's own signal.
 func TaskPrompt(target Target, health *HealthSignal, opts Options) string {
 	toolGuidance := ""
-	switch strings.ToLower(strings.TrimSpace(target.Kind)) {
+	kindLower := strings.ToLower(strings.TrimSpace(target.Kind))
+	switch kindLower {
 	case "pod", "pods", "deployment", "deployments", "statefulset", "statefulsets",
 		"daemonset", "daemonsets", "rollout", "rollouts":
 		toolGuidance = " Start with Radar's `diagnose` tool for this workload, then use targeted Radar tools only where you need to deepen or verify its evidence."
+	}
+	if isPod, isWorkload, supportsDiagnose := workloadSourcePromptRole(target.Kind, target.Group); isPod {
+		toolGuidance += " `diagnose` already carries cached `runningCode` (the Pod's owning workload cohorts) and `configRevision` when readable. When a problem started around a rollout, if `get_resource` lists `source` among its `include` values, call it with `include=source` on the Pod's verified owning workload (not the Pod) for image-source and GitOps evidence observed at collection time; treat `may_be_inherited`, `unpaired`, `dirty_checkout`, or `no_build_timestamp` suspects and `image-tag` candidates as unverified, and treat the `deployment` block as the manager's last recorded deployment (not per-Pod proof)."
+	} else if isWorkload {
+		prefix := " `get_resource` already carries cached `runningCode` and `configRevision` when readable."
+		if supportsDiagnose {
+			prefix = " `diagnose` and `get_resource` already carry cached `runningCode` and `configRevision` when readable."
+		}
+		toolGuidance += prefix + " When a problem started around a rollout, if `get_resource` lists `source` among its `include` values, call it with `include=source` for image-source and GitOps evidence observed at collection time; treat `may_be_inherited`, `unpaired`, `dirty_checkout`, or `no_build_timestamp` suspects and `image-tag` candidates as unverified, and treat the `deployment` block as the manager's last recorded deployment (not per-Pod proof)."
 	}
 	if target.Group != "" {
 		toolGuidance += fmt.Sprintf(" Pass `group=%s` to every Radar tool that accepts an API group so same-kind resources cannot be confused.", target.Group)
 	}
 	prompt := taskOpening(target.Label(), health) + toolGuidance + " " + answerFormatInstruction + verdictContract(opts.Citations) + storyGuidance
 	return withMetrics(prompt, opts.Metrics)
+}
+
+func workloadSourcePromptRole(kind, group string) (isPod, isSupportedWorkload, supportsDiagnose bool) {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	g := strings.ToLower(strings.TrimSpace(group))
+	switch k {
+	case "pod", "pods":
+		return g == "", false, g == ""
+	// Workload kinds accepted by both diagnose and get_resource include=source.
+	case "deployment", "deployments", "statefulset", "statefulsets", "daemonset", "daemonsets":
+		ok := g == "" || g == "apps"
+		return false, ok, ok
+	case "job", "jobs":
+		ok := g == "" || g == "batch"
+		return false, ok, ok
+	case "rollout", "rollouts":
+		ok := g == "" || g == "argoproj.io"
+		return false, ok, ok
+	// Workload kinds supported by get_resource include=source but rejected by diagnose.
+	case "replicaset", "replicasets":
+		return false, g == "" || g == "apps", false
+	case "cronjob", "cronjobs":
+		return false, g == "" || g == "batch", false
+	case "workflow", "workflows":
+		return false, g == "" || g == "argoproj.io", false
+	default:
+		return false, false, false
+	}
 }
 
 // FollowUpPrompt asks question in a resumed session. The contract is restated

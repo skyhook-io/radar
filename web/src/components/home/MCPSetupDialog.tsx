@@ -1,4 +1,4 @@
-import { useRef, useEffect, useState, useCallback } from 'react'
+import { useRef, useEffect, useState, useCallback, type ReactNode } from 'react'
 import { X, Copy, Check, Radio, Terminal, MessageSquare, Code2, Pin } from 'lucide-react'
 import { apiUrl, getAuthHeaders, getCredentialsMode } from '../../api/config'
 import { MCP_TOOL_CATALOG } from './mcpToolCatalog'
@@ -22,6 +22,8 @@ interface MCPSetupDialogProps {
   mcpUrl: string
   /** Opens Radar's own investigation composer. Omit where investigations can't run. */
   onInvestigate?: () => void
+  /** A line under the endpoint about Radar Cloud's endpoint; it gates itself. */
+  cloudLine?: ReactNode
 }
 
 function CopyButton({ text }: { text: string }) {
@@ -61,7 +63,7 @@ function CodeBlock({ children }: { children: string }) {
   )
 }
 
-export function MCPSetupDialog({ open, onClose, mcpUrl, readOnly = false, execTools, httpTools, helmTools, vulnerabilityTools = false, onInvestigate, applicationEvidenceAvailable = false }: MCPSetupDialogProps) {
+export function MCPSetupDialog({ open, onClose, mcpUrl, readOnly = false, execTools, httpTools, helmTools, vulnerabilityTools = false, onInvestigate, applicationEvidenceAvailable = false, cloudLine }: MCPSetupDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null)
   const [isDesktop, setIsDesktop] = useState(false)
   const [portPinned, setPortPinned] = useState(false)
@@ -298,6 +300,8 @@ export function MCPSetupDialog({ open, onClose, mcpUrl, readOnly = false, execTo
                 </button>.
               </p>
             )}
+
+            {cloudLine}
           </div>
 
           {/* Setup instructions */}
