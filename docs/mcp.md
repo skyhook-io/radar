@@ -119,28 +119,29 @@ ignored, and an absent or empty header disables nothing). Radar Cloud (Hub)
 sets this header on proxied REST and MCP requests to enforce organization
 feature-access rules by role, stripping any client-supplied value first.
 
-Because the header can only remove tools and data—never widen access—Radar
-honors it without a trust check and advertises support via the
-`features.disabledFeaturesHeader` capability flag. On MCP requests:
+Because the header can only remove data—never widen access—Radar honors it
+without a trust check and advertises support via the
+`features.disabledFeaturesHeader` capability flag. Hiding the gated MCP tools
+from `tools/list` and refusing calls to them is done by Radar Cloud (Hub);
+Radar leaves disabled data out of REST responses and MCP tool results and
+refuses the feature's REST endpoints with HTTP 403 (`code: "feature_not_granted"`):
 
-- `cost` omits `get_cost` from `tools/list`, drops `get_cost` guidance from
-  other tools' descriptions, and returns a tool error if `get_cost` is called.
-  Rightsizing (`get_rightsizing`) stays available.
-- `checks` omits `get_cluster_audit`, `list_vulnerabilities`, and
-  `get_cluster_upgrade_readiness`, drops mentions of them from tool
-  descriptions and server instructions, omits `auditSummary` from `get_resource`
-  and `diagnose`, suppresses Trivy CVE/findings matching and CEL `report`
-  projection in `search`, and returns a tool error if any of the omitted tools
-  is called.
-- `capacity` has no dedicated MCP tool; REST endpoints under `/api/capacity`
-  are refused with HTTP 403 (`code: "feature_not_granted"`).
+- `cost`: Radar Cloud hides and refuses `get_cost` (rightsizing
+  `get_rightsizing` stays available); Radar refuses `/api/opencost/*`.
+- `checks`: Radar Cloud hides and refuses `get_cluster_audit`,
+  `list_vulnerabilities`, and `get_cluster_upgrade_readiness`; Radar omits
+  `auditSummary` from `get_resource` and `diagnose` results and refuses
+  `/api/audit*`, `/api/settings/audit`, `/api/upgrade-readiness`, and
+  `/api/vulnerabilities*`.
+- `capacity`: has no dedicated MCP tool; Radar refuses `/api/capacity*` and
+  omits Karpenter capacity state from `/api/capabilities`.
 
-**Boundary:** turning a feature off refuses that feature's pages, endpoints,
-MCP tools, and the summaries Radar derives from it. It does not change what
-Kubernetes RBAC lets someone read through generic surfaces (such as raw
-resource reads of Trivy report objects or raw PromQL). Automatic org-level AI
-investigations use every tool; their transcripts remain visible per the
-existing investigation visibility rules.
+**Boundary:** turning a feature off refuses that feature's pages, REST
+endpoints, gated MCP tools (in Radar Cloud), and Radar-derived summaries.
+Search (`search` and `/api/search`), raw resource reads, and raw PromQL
+queries are not affected and continue to follow Kubernetes RBAC. Automatic
+org-level AI investigations use every tool; their transcripts remain visible
+per the existing investigation visibility rules.
 
 ## curl_service
 

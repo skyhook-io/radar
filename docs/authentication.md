@@ -462,13 +462,15 @@ A `radar:member` attempting to install a chart that bundles its own RBAC will ge
 
 Radar Cloud (Hub) can turn off `cost`, `capacity`, and `checks` per organization role by sending `X-Radar-Disabled-Features` (comma-separated feature IDs; unknown IDs ignored; absent or empty disables nothing) on proxied REST and MCP requests after stripping any client-supplied value.
 
-Because this header only removes endpoints, composite sections, and MCP tools—never grants access—Radar honors it per request without a trust check and advertises support via `features.disabledFeaturesHeader` in `/api/capabilities`:
+Because this header only removes endpoints and derived data—never grants access—Radar honors it per request without a trust check and advertises support via `features.disabledFeaturesHeader` in `/api/capabilities`:
 
-- `cost`: refuses `/api/opencost/*` with HTTP 403 (`{"error": "...", "code": "feature_not_granted", "feature": "cost"}`) and omits `get_cost` from MCP. Rightsizing (`/api/prometheus/rightsizing*`, `get_rightsizing`) stays available.
+- `cost`: refuses `/api/opencost/*` with HTTP 403 (`{"error": "...", "code": "feature_not_granted", "feature": "cost"}`). Rightsizing (`/api/prometheus/rightsizing*`, `get_rightsizing`) stays available.
 - `capacity`: refuses `/api/capacity*` with HTTP 403 (`feature_not_granted`) and omits Karpenter capacity state from `/api/capabilities`.
-- `checks`: refuses `/api/audit*`, `/api/settings/audit`, `/api/upgrade-readiness`, and `/api/vulnerabilities*` with HTTP 403 (`feature_not_granted`), omits `audit` and `cluster.upgradeReviewedThrough` from `/api/dashboard` (and audit summaries from AI/CNPG composite responses), suppresses Trivy CVE/findings matching and CEL `report` projection in `/api/search` and MCP `search`, and omits `get_cluster_audit`, `list_vulnerabilities`, and `get_cluster_upgrade_readiness` from MCP.
+- `checks`: refuses `/api/audit*`, `/api/settings/audit`, `/api/upgrade-readiness`, and `/api/vulnerabilities*` with HTTP 403 (`feature_not_granted`), omits `audit` from `/api/settings`, omits `audit` and `cluster.upgradeReviewedThrough` from `/api/dashboard`, and omits audit summaries from AI/CNPG composite responses and MCP `get_resource`/`diagnose` results.
 
-**Boundary:** turning a feature off refuses that feature's pages, endpoints, MCP tools, and the summaries Radar derives from it. It does not change what Kubernetes RBAC lets someone read through generic surfaces (for example, raw resource reads of Trivy report objects or raw PromQL queries). Automatic org-level AI investigations use every tool; their transcripts remain visible per the existing investigation visibility rules.
+Hiding and refusing the gated MCP tools (`get_cost`, `get_cluster_audit`, `list_vulnerabilities`, `get_cluster_upgrade_readiness`) is enforced by Radar Cloud (Hub).
+
+**Boundary:** turning a feature off refuses that feature's pages, REST endpoints, and Radar-derived summaries (and Radar Cloud hides and refuses its gated MCP tools). Search (`/api/search` and MCP `search`), raw resource reads, and raw PromQL queries are not affected and continue to follow Kubernetes RBAC. Automatic org-level AI investigations use every tool; their transcripts remain visible per the existing investigation visibility rules.
 
 <a id="user-token-mode"></a>
 #### User-token mode (no impersonation)
