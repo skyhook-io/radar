@@ -9,6 +9,7 @@ import (
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/skyhook-io/radar/internal/featureaccess"
 	"github.com/skyhook-io/radar/internal/investigationrefs"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/version"
@@ -39,6 +40,7 @@ func newServer(includeWrites, includeExec bool, instructions string) *mcpsdk.Ser
 	// name is an unrecoverable dead end for an agent. See toolparams.go.
 	server.AddReceivingMiddleware(paramRepairMiddlewareFor(paramRegistry))
 	server.AddReceivingMiddleware(hideVulnerabilitiesWithoutTrivy)
+	server.AddReceivingMiddleware(filterDisabledFeaturesMiddleware(includeWrites, includeExec))
 	// Each call wraps the handler built so far, so this one runs first and every
 	// middleware above it, the vulnerability filter included, reads the same
 	// connection as the tool.
@@ -247,10 +249,10 @@ func handlerForServerSelector(selectServer func(*http.Request) *mcpsdk.Server) h
 		log.Printf("[mcp] WARNING: DNS-rebinding Host check DISABLED via env (bench mode)")
 	}
 
-	handler := runtimeLocalCaller(withHTTPRequestContext(mcpsdk.NewStreamableHTTPHandler(
+	handler := featureaccess.Middleware(runtimeLocalCaller(withHTTPRequestContext(mcpsdk.NewStreamableHTTPHandler(
 		selectServer,
 		streamOpts,
-	)))
+	))))
 
 	// go-sdk v1.6 removed the implicit cross-origin protection default;
 	// wrap the handler so a malicious page can't drive the local MCP server.
