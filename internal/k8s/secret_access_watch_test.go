@@ -369,3 +369,43 @@ func TestManualSecretNewNamespaceProbesOnlyIt(t *testing.T) {
 		t.Fatalf("probed %v, want only the new namespaces", probed)
 	}
 }
+
+// When the re-check runs out of time before reaching every namespace, the
+// namespaces Radar collects Secrets in were probed first: a grant revoked in
+// the last namespace alphabetically still takes effect.
+func TestManualSecretRecheckProbesCollectedNamespacesFirst(t *testing.T) {
+	setManualSecretAccess(t, true)
+	names := make([]string, 200)
+	for i := range names {
+		names[i] = fmt.Sprintf("ns-%04d", i+1)
+	}
+	prevClient := SetTestClient(namespaceListServer(t, names, http.StatusOK))
+	t.Cleanup(func() { SetTestClient(prevClient) })
+	prevBase, prevPer := manualSecretScanBase, manualSecretScanPerNamespace
+	manualSecretScanBase, manualSecretScanPerNamespace = 50*time.Millisecond, 0
+	t.Cleanup(func() { manualSecretScanBase, manualSecretScanPerNamespace = prevBase, prevPer })
+
+	// Every Secret LIST is slow and refused: ns-0200's grant was revoked.
+	dyn := fakeDynListReactor(t, func(gvr schema.GroupVersionResource, namespace string) (runtime.Object, error) {
+		if gvr.Resource != "secrets" {
+			return nil, nil
+		}
+		time.Sleep(20 * time.Millisecond)
+		return nil, apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "", errors.New("denied"))
+	})
+	conn := Current()
+	collected := []string{"ns-0200"}
+	check := manualSecretCheck{
+		collected: func() ([]string, bool) { return collected, true },
+		probe: func(ctx context.Context, current []string) (manualSecretScan, bool) {
+			return conn.manualSecretRecheckScan(ctx, dyn, current)
+		},
+		reconnect: func(scan manualSecretScan) error {
+			collected = scan.collected()
+			return nil
+		},
+	}
+	if !recheckManualSecretAccess(context.Background(), check) || len(collected) != 0 {
+		t.Fatalf("collected %v after the scan ran out of time, want ns-0200's revoked grant applied", collected)
+	}
+}

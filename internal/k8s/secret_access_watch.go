@@ -202,7 +202,7 @@ func (c *Connection) manualSecretRecheckScan(ctx context.Context, dyn dynamic.In
 		return manualSecretScan{}, false
 	}
 	if inputs.forceNamespace {
-		return c.scanManualSecretAccess(ctx, dyn, inputs, nil, []string{inputs.target}), true
+		return c.scanManualSecretAccess(ctx, dyn, inputs, nil, []string{inputs.target}, nil), true
 	}
 	fallback, _ := mergeScopeCandidateLists(c.contextNamespace, inputs.candidates, nil, false)
 	for _, ns := range current {
@@ -210,7 +210,9 @@ func (c *Connection) manualSecretRecheckScan(ctx context.Context, dyn dynamic.In
 			fallback = append(fallback, ns)
 		}
 	}
-	return c.scanManualSecretAccess(ctx, dyn, inputs, fallback, nil), true
+	// The namespaces Radar collects Secrets in go first: if the scan runs out
+	// of time, a revoked grant still gets its answer.
+	return c.scanManualSecretAccess(ctx, dyn, inputs, fallback, nil, current), true
 }
 
 // manualSecretNewNamespacesScan probes only added, namespaces that appeared

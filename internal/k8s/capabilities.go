@@ -1368,7 +1368,7 @@ func (c *Connection) probeResourcePermissionsWith(ctx context.Context, bypassCac
 			if inputs.forceNamespace {
 				forced = scopeNamespaces[:min(1, len(scopeNamespaces))]
 			}
-			scan = c.scanManualSecretAccess(ctx, dyn, inputs, scopeNamespaces, forced)
+			scan = c.scanManualSecretAccess(ctx, dyn, inputs, scopeNamespaces, forced, nil)
 		}
 		applyManualSecretScan(probe.result, scan)
 		if scan.hadErrors {
@@ -1910,8 +1910,8 @@ func (s manualSecretScan) collected() []string {
 // past the scope-candidate cap: an admin's grant in any namespace must be
 // found. fallback is probed when the namespace list is incomplete, and the
 // scan then counts as having errors. forced is the namespace probed under
-// --namespace-scope.
-func (c *Connection) scanManualSecretAccess(ctx context.Context, dyn dynamic.Interface, inputs namespaceListInputs, fallback, forced []string) manualSecretScan {
+// --namespace-scope. first is probed before the rest.
+func (c *Connection) scanManualSecretAccess(ctx context.Context, dyn dynamic.Interface, inputs namespaceListInputs, fallback, forced, first []string) manualSecretScan {
 	namespaces := forced
 	listIncomplete := false
 	if !inputs.forceNamespace {
@@ -1927,7 +1927,7 @@ func (c *Connection) scanManualSecretAccess(ctx context.Context, dyn dynamic.Int
 	}
 	scanCtx, cancel := manualSecretScanContext(ctx, len(namespaces))
 	defer cancel()
-	scan := probeSecretNamespaces(scanCtx, dyn, namespaces, inputs.forceNamespace)
+	scan := probeSecretNamespacesFirst(scanCtx, dyn, namespaces, inputs.forceNamespace, first)
 	if listIncomplete && !(scan.scope.Enabled && scan.scope.Namespace == "") {
 		// Only cluster-wide access is a full answer without the namespace list.
 		scan.hadErrors = true
@@ -1988,6 +1988,13 @@ func applyManualSecretScan(result *PermissionCheckResult, scan manualSecretScan)
 // probeSecretNamespaces lists Secrets cluster-wide, then, when that is
 // forbidden, in each of namespaces.
 func probeSecretNamespaces(ctx context.Context, dyn dynamic.Interface, namespaces []string, forceNamespace bool) manualSecretScan {
+	return probeSecretNamespacesFirst(ctx, dyn, namespaces, forceNamespace, nil)
+}
+
+// probeSecretNamespacesFirst is probeSecretNamespaces probing the namespaces
+// in first before the others, so they get an answer when the scan runs out
+// of time. The scan keeps the order of namespaces.
+func probeSecretNamespacesFirst(ctx context.Context, dyn dynamic.Interface, namespaces []string, forceNamespace bool, first []string) manualSecretScan {
 	scan := manualSecretScan{namespaces: namespaces, perNamespace: true}
 	p := resourceProbe{key: k8score.Secrets, gvr: secretsGVR}
 	if !forceNamespace {
@@ -2009,9 +2016,21 @@ func probeSecretNamespaces(ctx context.Context, dyn dynamic.Interface, namespace
 		err             error
 	}
 	outcomes := make([]outcome, len(namespaces))
+	order := make([]int, 0, len(namespaces))
+	for i, ns := range namespaces {
+		if slices.Contains(first, ns) {
+			order = append(order, i)
+		}
+	}
+	for i, ns := range namespaces {
+		if !slices.Contains(first, ns) {
+			order = append(order, i)
+		}
+	}
 	sem := make(chan struct{}, manualSecretProbeConcurrency)
 	var wg sync.WaitGroup
-	for i, ns := range namespaces {
+	for _, i := range order {
+		ns := namespaces[i]
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
