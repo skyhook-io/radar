@@ -57,8 +57,8 @@ import {
 import { clsx } from 'clsx'
 import { ResourceBar } from '../ui/ResourceBar'
 import type { SelectedResource, APIResource, Capabilities } from '../../types'
-import { SECRETS_NOT_COLLECTED_BODY, SECRETS_NOT_COLLECTED_TITLE, secretsCollectedManually, secretsNotCollectedByPolicy } from '../../utils/secret-collection'
-import { isForbiddenError } from '../../types/fetch-error'
+import { SECRETS_LIVE_READ_NOTE, SECRETS_NOT_COLLECTED_BODY, SECRETS_NOT_COLLECTED_TITLE, isSecretsNotCollectedError, secretsCollectedManually, secretsNotCollectedByPolicy } from '../../utils/secret-collection'
+import { isForbiddenError, isUserTokenRequiredError } from '../../types/fetch-error'
 import { apiVersionToGroup, type NavigateToResource } from '../../utils/navigation'
 import { categorizeResources, CORE_RESOURCES, findAPIResourceForRoute, supportsWorkloadLogAction } from '../../utils/api-resources'
 import { copyText } from '../../utils/clipboard'
@@ -4015,6 +4015,8 @@ interface ResourcesViewProps {
   emptyScopeHint?: React.ReactNode
   /** The capabilities' secretCollection. With 'disabled-by-policy' the Secrets list says Radar doesn't collect them. */
   secretCollection?: Capabilities['secretCollection']
+  /** The connected Radar reads Secrets live as the signed-in person when it doesn't collect them (feature secretLiveRead). */
+  secretLiveRead?: boolean
   // Bulk operations
   onBulkDelete?: (items: BulkResourceItem[], options?: { force?: boolean; onSuccess?: () => void }) => void
   isBulkDeleting?: boolean
@@ -4233,6 +4235,7 @@ export function ResourcesView({
   onApplyNamespacesToAllSections,
   emptyScopeHint,
   secretCollection,
+  secretLiveRead = false,
   onBulkDelete,
   isBulkDeleting = false,
   onBulkRestart,
@@ -5791,10 +5794,14 @@ export function ResourcesView({
     return resourceUnavailableProp.filter(key => counts[key] == null)
   }, [resourceUnavailableProp, counts])
 
-  // Track which resource kinds returned 403 Forbidden
+  // Track which resource kinds returned 403 Forbidden. Secrets read live as
+  // the person aren't counted from the cache, so its denial isn't theirs.
+  const secretsCountedLive = secretLiveRead && secretsNotCollectedByPolicy(secretCollection)
   const forbiddenKinds = useMemo(() => {
     if (useNewCountsMode) {
-      return new Set(resourceForbiddenProp ?? [])
+      const result = new Set(resourceForbiddenProp ?? [])
+      if (secretsCountedLive) result.delete('Secret')
+      return result
     }
     // Legacy: derive from full query errors
     const result = new Set<string>()
@@ -5804,7 +5811,7 @@ export function ResourcesView({
       }
     })
     return result
-  }, [useNewCountsMode, resourceForbiddenProp, resourcesToCount, resourceQueries])
+  }, [useNewCountsMode, resourceForbiddenProp, resourcesToCount, resourceQueries, secretsCountedLive])
 
   // Render the restricted state when EITHER the list query 403s (namespaced
   // denials) OR the selected kind is in the counts `forbidden` set. Denied
@@ -5818,12 +5825,12 @@ export function ResourcesView({
   // entry: a kind whose sync deadline fired is reported unavailable by counts,
   // but the list knows it failed to load — that is not an RBAC answer.
   const selectedHasRows = Array.isArray(resources) && resources.length > 0
-  const isSelectedForbidden =
-    isForbiddenError(selectedQueryError) ||
-    (!selectedHasRows && !selectedQueryError && forbiddenKinds.has(selectedKindCountKey))
-  // With Secret collection off by policy, the core Secrets list can't be
-  // trusted as complete: say why above any rows, and in place of the
-  // access or empty state when there are none.
+  // With Secret collection off by policy, the core Secrets list can't come
+  // from Radar's cache. A Radar that reads them live as the signed-in person
+  // answers the list itself, and says it doesn't collect them only to a
+  // caller it can't read as. Otherwise the list can't be trusted as complete:
+  // say why above any rows, and in place of the access or empty state when
+  // there are none.
   const secretsOffByPolicy = selectedKind?.kind === 'Secret' && !selectedKind.group && secretsNotCollectedByPolicy(secretCollection)
   // Under rbac.secretAccess: manual, Radar's own ServiceAccount being denied
   // Secrets is the admin's choice, not the caller's RBAC: say how to grant it.
@@ -5832,6 +5839,13 @@ export function ResourcesView({
     !selectedKind.group &&
     secretsCollectedManually(secretCollection) &&
     resourceReasons?.[selectedKindCountKey] === 'unavailable'
+  const secretsReadLive = secretsOffByPolicy && secretLiveRead && !selectedQueryError && Array.isArray(resources)
+  const secretsPolicyNotice = secretsOffByPolicy && (!secretLiveRead || isSecretsNotCollectedError(selectedQueryError))
+  // The counts still come from the cache, which has no Secrets: a live
+  // answer, even an empty one, beats their entry.
+  const isSelectedForbidden =
+    (isForbiddenError(selectedQueryError) && !isUserTokenRequiredError(selectedQueryError)) ||
+    (!selectedHasRows && !selectedQueryError && !secretsReadLive && forbiddenKinds.has(selectedKindCountKey))
 
   // On a kind change, restore that kind's remembered filters, or start empty (but not when syncing from URL navigation)
   // Track previous kind to skip on mount (where the effect fires but kind hasn't actually changed)
@@ -7505,7 +7519,11 @@ export function ResourcesView({
           {/* The list is SSE-invalidated (near-real-time), so it reads
               "Auto-updating" with no refresh button — the stream keeps it
               current, so a manual refresh would only undercut the claim. */}
-          <FreshnessControl mode="auto" connectionState={connectionState} />
+          {/* Secrets read live have no stream behind them: they are as of
+              their last read, refreshed from the note above the list. */}
+          {secretsReadLive
+            ? <FreshnessControl mode="snapshot" dataUpdatedAt={selectedQuery?.dataUpdatedAt} connectionState={connectionState} />
+            : <FreshnessControl mode="auto" connectionState={connectionState} />}
         </div>
 
         {/* Bulk actions bar */}
@@ -7561,9 +7579,25 @@ export function ResourcesView({
           </div>
         )}
 
-        {!isLoading && secretsOffByPolicy && selectedHasRows && (
+        {!isLoading && secretsPolicyNotice && selectedHasRows && (
           <div role="status" className="px-4 py-2 text-xs text-warning-text border-b border-theme-border bg-theme-surface">
             <span className="font-medium">{SECRETS_NOT_COLLECTED_TITLE}.</span> {SECRETS_NOT_COLLECTED_BODY}
+          </div>
+        )}
+
+        {!isLoading && secretsReadLive && (
+          <div role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2 text-xs text-theme-text-tertiary border-b border-theme-border bg-theme-surface">
+            <span>{SECRETS_LIVE_READ_NOTE}</span>
+            {selectedQuery?.refetch && (
+              <button
+                type="button"
+                onClick={() => void selectedQuery.refetch?.()}
+                className="flex shrink-0 items-center gap-1 text-theme-text-secondary hover:text-theme-text-primary"
+              >
+                <RefreshCw className="w-3 h-3" />
+                Refresh
+              </button>
+            )}
           </div>
         )}
 
@@ -7606,7 +7640,7 @@ export function ResourcesView({
         >
           {isLoading ? (
             <PaneLoader className="absolute inset-0" />
-          ) : secretsOffByPolicy && !selectedHasRows ? (
+          ) : secretsPolicyNotice && !selectedHasRows ? (
             <div className="absolute inset-0 overflow-y-auto">
               <div className="min-h-full flex items-center justify-center">
                 <RestrictedState kindLabel={selectedKind.kind} reason="secrets-disabled-by-policy" />
@@ -7622,7 +7656,9 @@ export function ResourcesView({
                   kindLabel={selectedKind.kind}
                   group={selectedKind.group}
                   resource={selectedKind.name}
-                  reason={secretsManualNoAccess ? 'secrets-manual-no-access' : resourceReasons?.[selectedKindCountKey]}
+                  // A live Secrets read ran as the person, so its refusal is
+                  // theirs; the counts' reason describes Radar's collection.
+                  reason={secretsOffByPolicy && secretLiveRead ? 'rbac_denied' : secretsManualNoAccess ? 'secrets-manual-no-access' : resourceReasons?.[selectedKindCountKey]}
                 />
               </div>
             </div>

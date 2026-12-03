@@ -196,6 +196,8 @@ export interface FeatureCapabilities {
   cloudClusterAccess?: boolean
  helmSourceIdentity?: boolean
   helmInventory?: boolean
+  /** With secretCollection 'disabled-by-policy', a signed-in person's Secrets list and Secret page are read live as them. */
+  secretLiveRead?: boolean
   datadogRightsizing?: boolean
   datadogAgentPresence?: boolean
   openobserveCollectorPresence?: boolean

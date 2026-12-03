@@ -205,7 +205,10 @@ type FeatureCapabilities struct {
 	HelmSourceIdentity bool `json:"helmSourceIdentity"`
 	// GET /api/helm/inventory and /api/helm/inventory/{namespace}/{name}, and
 	// error_code release_read_denied on a Helm release read.
-	HelmInventory        bool `json:"helmInventory"`
+	HelmInventory bool `json:"helmInventory"`
+	// With Secret collection off (secretCollection disabled-by-policy), a
+	// signed-in person's Secrets list and Secret page are read live as them.
+	SecretLiveRead       bool `json:"secretLiveRead"`
 	DatadogRightsizing   bool `json:"datadogRightsizing"`
 	DatadogAgentPresence bool `json:"datadogAgentPresence"`
 	ResourceReadCoverage bool `json:"resourceReadCoverage"`
@@ -671,13 +674,24 @@ func CheckCapabilities(ctx context.Context) (*Capabilities, error) {
 }
 
 // applySecretCollection records the Secret collection setting. With
-// collection off, Radar serves no Secret views, so the Secret capabilities are
-// off whatever the identity's RBAC allows.
+// collection off, Radar's own identity gets no Secret capabilities, whatever
+// its RBAC allows.
 func applySecretCollection(caps *Capabilities) {
 	caps.SecretCollection = CurrentSecretCollection()
 	if ForceDisableSecretCollection {
 		caps.Secrets = false
 		caps.SecretsUpdate = false
+	}
+}
+
+// applyPersonSecretCollection is applySecretCollection for a person's own
+// capabilities. With collection off, a signed-in person reads and saves
+// Secrets live as themselves, so their own RBAC decides.
+func applyPersonSecretCollection(caps *Capabilities, username string) {
+	list, update := caps.Secrets, caps.SecretsUpdate
+	applySecretCollection(caps)
+	if LiveSecretReadAvailable(&pkgauth.User{Username: username}) {
+		caps.Secrets, caps.SecretsUpdate = list, update
 	}
 }
 
@@ -938,7 +952,7 @@ func (state *permissionState) checkCapabilitiesForUser(conn *Connection, fallbac
 	if disableExec {
 		caps.Exec = false
 	}
-	applySecretCollection(caps)
+	applyPersonSecretCollection(caps, username)
 
 	ttl := userCapabilitiesTTL
 	if caps.ChecksIncomplete {

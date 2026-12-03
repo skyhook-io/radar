@@ -318,7 +318,12 @@ func (s *Server) handleSecretCertExpiry(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// Cert expiry is read from TLS Secrets — gate by per-user secrets RBAC.
-	result, err := topology.GetCertificateExpiry(provider, s.secretReadableNamespaces(r, namespaces))
+	readable := s.secretReadableNamespaces(r, namespaces)
+	if liveSecretRead(r, "secrets", "") {
+		s.writeLiveSecretCertExpiry(w, r, readable)
+		return
+	}
+	result, err := topology.GetCertificateExpiry(provider, readable)
 	if err != nil {
 		log.Printf("[certificate] Failed to get certificate expiry: %v", err)
 		s.writeError(w, http.StatusInternalServerError, "Failed to list secrets")
@@ -326,6 +331,33 @@ func (s *Server) handleSecretCertExpiry(w http.ResponseWriter, r *http.Request) 
 	}
 
 	s.writeJSON(w, result)
+}
+
+// writeLiveSecretCertExpiry answers handleSecretCertExpiry from the Secrets
+// the caller can read live. namespaces are the ones they may list Secrets in
+// (nil: the whole cluster).
+func (s *Server) writeLiveSecretCertExpiry(w http.ResponseWriter, r *http.Request, namespaces []string) {
+	if namespaces != nil && len(namespaces) == 0 {
+		s.writeJSON(w, map[string]CertExpiry{})
+		return
+	}
+	list, err := liveSecretListRead(r.Context(), namespaces, k8s.LiveSecretListDefaultMax)
+	if err == nil && len(list.gaps) > 0 {
+		// A namespace that failed would show its TLS Secrets with no expiry,
+		// which reads like no certificate rather than an unknown one.
+		codes := make([]readreason.Code, len(list.gaps))
+		for i, gap := range list.gaps {
+			codes[i] = gap.Code
+		}
+		failure := readFailuref(readreason.Primary(codes), "Radar couldn't read certificate expiry in every namespace; refresh to retry")
+		failure.gaps = list.gaps
+		err = failure
+	}
+	if err != nil {
+		s.writeLiveSecretFailure(w, err, nil)
+		return
+	}
+	s.writeJSON(w, topology.CertificateExpiryOf(list.items, nil))
 }
 
 // DashboardCertificateHealth holds aggregate certificate health for the dashboard.

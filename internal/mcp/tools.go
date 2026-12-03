@@ -948,6 +948,9 @@ func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input li
 		}
 		gaps.merge(secretGaps)
 	}
+	if liveSecretRead(ctx, kind, group) && !clusterScoped {
+		return listSecretsLive(ctx, conn, started, target, readable, gaps, input.Context)
+	}
 	cache, plan, err := planResourceInventory(ctx, kind, group, readable, target.explicit)
 	if err == nil && cache != started {
 		err = errConnectionChanged()
@@ -1123,7 +1126,12 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 		return nil, nil, errNotConnected()
 	}
 	var loaded runtime.Object
-	if gvr, builtin := k8s.BuiltinGVRAnyGroup(kind); builtin && (group == "" || group == gvr.Group) && k8s.TypedKindOwnsGroup(kind, gvr.Group) {
+	if liveSecretRead(ctx, kind, group) && !clusterScoped {
+		var err error
+		if loaded, err = getSecretLive(ctx, namespace, name); err != nil {
+			return nil, nil, err
+		}
+	} else if gvr, builtin := k8s.BuiltinGVRAnyGroup(kind); builtin && (group == "" || group == gvr.Group) && k8s.TypedKindOwnsGroup(kind, gvr.Group) {
 		loaded, _ = cache.CachedObject(gvr.Resource, namespace, name)
 	}
 	var plan *typedRead
