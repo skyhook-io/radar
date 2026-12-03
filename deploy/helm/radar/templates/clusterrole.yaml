@@ -229,17 +229,6 @@ rules:
     verbs: ["get"]
   {{- end }}
 
-  {{- if include "radar.constrainedImpersonation" . | eq "true" }}
-  # Constrained impersonation: Radar reads kubelet metrics and effective
-  # configuration itself, for people a SubjectAccessReview allows, so neither
-  # it nor the ceiling needs nodes/proxy, which also opens exec to every pod.
-  - apiGroups: [""]
-    resources:
-      - nodes/metrics
-      - nodes/configz
-    verbs: ["get"]
-  {{- end }}
-
   {{- if .Values.rbac.podLogs }}
   # Pod logs (opt-in - enables log viewer)
   - apiGroups: [""]

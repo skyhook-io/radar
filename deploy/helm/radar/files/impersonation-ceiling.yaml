@@ -405,8 +405,8 @@ capabilities:
   # drain's evictions in every namespace (pkg/k8score/node_ops.go:360). Drain
   # lists the node's pods across all namespaces (pkg/k8score/node_ops.go:127,284),
   # which the read role can't grant when bound only in rbac.namespaces.
-  # Never nodes/proxy: it also opens exec to every pod on the node. Radar reads
-  # kubelet /metrics and /configz itself (templates/clusterrole.yaml).
+  # Never nodes/proxy: it also opens exec to every pod on the node, so kubelet
+  # /metrics and /configz aren't collected in constrained mode.
   nodes:
     - groups: [""]
       resources: ["nodes"]

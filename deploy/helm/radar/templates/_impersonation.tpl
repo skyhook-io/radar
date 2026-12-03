@@ -212,7 +212,7 @@ capability, and the bindings the grants ask for.
 {{- fail (printf "%s cannot be used with rbac.selfUpgrade=true: it lets Radar's ServiceAccount change its own Deployment, and so its own permissions and image, outside the ceiling. Set rbac.selfUpgrade=false and upgrade with Helm." $p) -}}
 {{- end -}}
 {{- if and .Values.rbac.create .Values.rbac.viewNodeRuntime -}}
-{{- fail (printf "%s cannot be used with rbac.viewNodeRuntime=true: nodes/proxy gives Radar's ServiceAccount the kubelet API on every node, outside the ceiling. Set rbac.viewNodeRuntime=false: in constrained mode Radar reads kubelet metrics and configuration itself, through nodes/metrics and nodes/configz, for people who may read them." $p) -}}
+{{- fail (printf "%s cannot be used with rbac.viewNodeRuntime=true: nodes/proxy gives Radar's ServiceAccount the kubelet API on every node, outside the ceiling. Set rbac.viewNodeRuntime=false: in constrained mode Radar doesn't collect kubelet metrics and configuration." $p) -}}
 {{- end -}}
 {{- if and .Values.rbac.create (eq (toString .Values.rbac.crdGroups.all) "true") -}}
 {{- fail (printf "%s cannot be used with rbac.crdGroups.all=true: get on every resource also opens pod terminals over WebSocket for Radar's ServiceAccount, outside the ceiling. Set rbac.crdGroups.all=false and turn on the groups Radar should read." $p) -}}
