@@ -872,9 +872,6 @@ func (noopUpgradeAuthorizer) CanList(string, string, string) upgrade.EvidenceAut
 func (noopUpgradeAuthorizer) CanGetSubresource(string, string, string) upgrade.EvidenceAuthorizationDecision {
 	return upgrade.EvidenceAuthorizationDecision{}
 }
-func (noopUpgradeAuthorizer) PersonCanGetSubresource(string, string, string) upgrade.EvidenceAuthorizationDecision {
-	return upgrade.EvidenceAuthorizationDecision{}
-}
 func (noopUpgradeAuthorizer) FilterNamespacesByCanList(string, string, []string) ([]string, bool) {
 	return nil, true
 }
