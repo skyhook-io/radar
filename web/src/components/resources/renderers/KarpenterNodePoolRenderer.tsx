@@ -14,7 +14,8 @@ interface KarpenterNodePoolRendererProps {
 export function KarpenterNodePoolRenderer({ data, onNavigate }: KarpenterNodePoolRendererProps) {
   const navigate = useNavigate()
   const capacityDisabled = useIsFeatureDisabled('capacity')
-  const karpenterAvailable = !capacityDisabled && useCapabilitiesContext().karpenter?.state === 'available'
+  const karpenterState = useCapabilitiesContext().karpenter?.state
+  const karpenterAvailable = !capacityDisabled && karpenterState === 'available'
   const name = data?.metadata?.name
 
   return (

@@ -55,7 +55,8 @@ export function PodRenderer({ data, expanded, onCopy, copied, onNavigate, onOpen
   // Unscheduled pod on a Karpenter cluster -> bridge into the Capacity Demand
   // view (the purpose-built surface for "why is this pod pending").
   const capacityDisabled = useIsFeatureDisabled('capacity')
-  const karpenterAvailable = !capacityDisabled && useCapabilitiesContext().karpenter?.state === 'available'
+  const karpenterState = useCapabilitiesContext().karpenter?.state
+  const karpenterAvailable = !capacityDisabled && karpenterState === 'available'
   const awaitsScheduling = podAwaitsScheduling(data)
 
   // Capabilities (namespace-scoped: re-checks RBAC if globally denied)
