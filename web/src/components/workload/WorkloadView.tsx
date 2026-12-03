@@ -1023,6 +1023,7 @@ export function WorkloadView({
   }, [certificateEvidence, handleTabChange])
   const costDisabled = useIsFeatureDisabled('cost')
   const checksDisabled = useIsFeatureDisabled('checks')
+  const capacityDisabled = useIsFeatureDisabled('capacity')
   const { data: auditFindings } = useResourceAudit(apiKind, namespace, name, effectiveGroup, !checksDisabled)
   const hasOperationalIssues = Boolean(liveIssues?.length)
   const openIssueResource = issueResourceOpener(rest.onNavigateToResource)
@@ -1371,6 +1372,7 @@ export function WorkloadView({
       ? toWorkloadSourceState(workloadSourceQuery)
       : undefined
   const workloadAwaitsCapacity =
+    !capacityDisabled &&
     karpenter?.state === 'available' &&
     (workloadPodsQuery.data?.pods ?? []).some(workloadPodAwaitsScheduling)
   const servingRefs = useMemo(() => collectServingRefs(relationships), [relationships])

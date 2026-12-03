@@ -6,6 +6,7 @@ import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react
 import { DockProvider, ToastProvider } from '@skyhook-io/k8s-ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NavCustomizationProvider, type DisabledFeature } from '../../context/NavCustomization'
+import { CapabilitiesProvider } from '../../contexts/CapabilitiesContext'
 import { WorkloadViewRoute } from './WorkloadView'
 
 const openCostSpy = vi.fn()
@@ -147,6 +148,62 @@ describe('WorkloadView disabledFeatures', () => {
 
       await renderAt(['checks'])
       expect(host.textContent).not.toContain('Container runs as root')
+    } finally {
+      router.dispose()
+    }
+  })
+
+  it('hides the capacity demand link when capacity is disabled', async () => {
+    client.setQueryData(['capabilities'], {
+      exec: true,
+      localTerminal: false,
+      logs: true,
+      portForward: true,
+      secrets: true,
+      secretsUpdate: true,
+      helmWrite: true,
+      nodeWrite: true,
+      karpenter: { state: 'available' },
+    })
+    client.setQueryData(['workload-pods', 'deployments', 'shop', 'api', 0], {
+      pods: [
+        {
+          name: 'api-pending-1',
+          namespace: 'shop',
+          phase: 'Pending',
+          nodeName: '',
+          ready: false,
+          restartCount: 0,
+          containers: [{ name: 'api', ready: false, restartCount: 0, state: 'waiting' }],
+        },
+      ],
+    })
+    const router = createMemoryRouter([{ path: '*', element: <WorkloadViewRoute /> }], {
+      initialEntries: [{ pathname: '/workload/deployments/shop/api', search: '?apiGroup=apps' }],
+    })
+    const renderAt = async (disabledFeatures?: DisabledFeature[]) => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={client}>
+            <CapabilitiesProvider>
+              <ToastProvider>
+                <DockProvider>
+                  <NavCustomizationProvider value={{ embedded: true, disabledFeatures }}>
+                    <RouterProvider router={router} />
+                  </NavCustomizationProvider>
+                </DockProvider>
+              </ToastProvider>
+            </CapabilitiesProvider>
+          </QueryClientProvider>,
+        )
+      })
+    }
+    try {
+      await renderAt(undefined)
+      expect(host.textContent).toContain('Evaluate pending pods against Karpenter NodePools')
+
+      await renderAt(['capacity'])
+      expect(host.textContent).not.toContain('Evaluate pending pods against Karpenter NodePools')
     } finally {
       router.dispose()
     }
