@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/skyhook-io/radar/internal/filter"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 )
 
@@ -17,6 +18,7 @@ func TestSchedulingBlockerListGroupsBeforeCap(t *testing.T) {
 		})
 	}
 	members = append(members, Issue{ID: "other", Severity: SeverityWarning})
+	members[0].Severity = SeverityWarning
 	resp := schedulingBlockerList(members, ComposeStats{}, nil, 2, "", "")
 	if resp.Total != 2 || resp.TotalMatched != 2 || len(resp.Issues) != 1 || len(resp.SchedulingBlockers) != 1 {
 		t.Fatalf("blocker did not free a result slot: %+v", resp)
@@ -28,6 +30,18 @@ func TestSchedulingBlockerListGroupsBeforeCap(t *testing.T) {
 	page := schedulingBlockerList(members, ComposeStats{}, nil, 2, summary.ID, "member-000")
 	if len(page.Issues) != 2 || page.TotalMatched != 720 || page.Issues[0].ID != "member-001" || page.Issues[1].ID != "member-002" {
 		t.Fatalf("member pagination lost the original issue IDs: %+v", page)
+	}
+	criticalPage := schedulingBlockerList(members, ComposeStats{}, []Severity{SeverityCritical}, 1, summary.ID, "")
+	if len(criticalPage.Issues) != 1 || criticalPage.Issues[0].Severity != SeverityWarning || criticalPage.TotalMatched != 720 {
+		t.Fatalf("group severity must carry through to its member page: %+v", criticalPage)
+	}
+	cel, err := filter.CachedIssueFilter("ns == 'test-0' && severity == 'warning'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	narrowed := ProjectSchedulingBlockerList(members, ComposeStats{}, Filters{Filter: cel, Limit: 1}, nil, &CacheProvider{}, "", "")
+	if len(narrowed.SchedulingBlockers) != 1 || narrowed.SchedulingBlockers[0].AffectedWorkloads != 1 || narrowed.SchedulingBlockers[0].Severity != SeverityWarning {
+		t.Fatalf("CEL must narrow members before aggregation: %+v", narrowed)
 	}
 }
 

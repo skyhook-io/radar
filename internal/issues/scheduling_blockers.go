@@ -97,6 +97,10 @@ func (p *CacheProvider) foldSchedulingAvailability(rows []Issue, canRead func(Ev
 			if SeverityRank(row.Severity) > SeverityRank(rows[pod].Severity) {
 				rows[pod].Severity = row.Severity
 			}
+			if row.IssueTiming != "" && rows[pod].IssueTiming == "" {
+				rows[pod].IssueTiming = row.IssueTiming
+				rows[pod].IssueTimingBasis = "owner_condition"
+			}
 		}
 		folded[i] = true
 	}

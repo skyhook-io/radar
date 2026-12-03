@@ -25,6 +25,7 @@ import (
 	"k8s.io/client-go/metadata"
 
 	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/gkedisk"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
@@ -439,6 +440,12 @@ func ReadSchedulingNodeFacts(ctx context.Context) ([]NodeFacts, readreason.Code)
 	defer cancel()
 	nodes, err := client.Resource(corev1.SchemeGroupVersion.WithResource("nodes")).List(ctx, metav1.ListOptions{Limit: 5000})
 	if err != nil {
+		if status, ok := err.(apierrors.APIStatus); ok && status.Status().Reason == metav1.StatusReasonForbidden {
+			if pkgauth.UserFromContext(ctx) == nil || strings.Contains(status.Status().Message, "cannot impersonate") {
+				return nil, readreason.RadarForbidden
+			}
+			return nil, readreason.UserForbidden
+		}
 		return nil, readreason.ReadError
 	}
 	if nodes.Continue != "" {

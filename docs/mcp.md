@@ -1260,6 +1260,8 @@ cluster. The response sets `scheduling_blocker_view` and returns summaries in
 the response limit. Namespace, kind, and CEL narrow workload issues first. A
 severity filter applies to the resulting summaries and ordinary issues. Each
 summary counts matching workloads backed by readable Pod and workload evidence.
+Use CEL such as `severity == 'warning'` to narrow workload membership by
+severity before grouping.
 An inconclusive selector or unavailable Node inventory leaves the workload
 issues visible.
 To see a summary's workloads, use the same view and filters with its ID in
