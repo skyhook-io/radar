@@ -1,11 +1,12 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { QueryClient, useInfiniteQuery, useQuery } from '@tanstack/react-query'
-import { fetchJSON } from './client'
+import { ApiError, fetchJSON } from './client'
 import { useKagentSessionSummary, useKagentWorkspace } from './kagent'
 const state = vi.hoisted(() => ({ workspace: 'supported', context: 'one', base: '/api' }))
 vi.mock('@tanstack/react-query', async (original) => ({ ...(await original<typeof import('@tanstack/react-query')>()), useQuery: vi.fn(() => ({})), useInfiniteQuery: vi.fn(() => ({})) }))
 vi.mock('./config', () => ({ getApiBase: () => state.base }))
-vi.mock('./client', () => ({
+vi.mock('./client', async (original) => ({
+  ...(await original<typeof import('./client')>()),
   fetchJSON: vi.fn(),
   useClusterInfo: () => ({ data: { context: state.context } }),
   useRadarFeature: (feature: string) => ({
@@ -28,6 +29,16 @@ it('gates configuration and runtime on the workspace capability, including durin
     useKagentSessionSummary([])
     expect(vi.mocked(useInfiniteQuery).mock.calls.at(-1)![0].enabled).toBe(false)
   }
+})
+it('keeps retrying pending discovery and keeps the ordinary error budget', () => {
+  useKagentWorkspace([])
+  const options = vi.mocked(useQuery).mock.calls.at(-1)![0]
+  const retry = options.retry as (count: number, error: unknown) => boolean
+  const delay = options.retryDelay as (count: number, error: unknown) => number
+  const pending = new ApiError('discovery is running', 503, { error_code: 'kind_sync_pending' })
+  expect(retry(10, pending)).toBe(true)
+  expect(delay(10, pending)).toBe(2000)
+  expect(retry(1, new ApiError('unavailable', 503))).toBe(false)
 })
 it('separates namespaces, contexts and API hosts and carries cancellation', async () => {
   useKagentWorkspace(['b', 'a'])

@@ -15,6 +15,7 @@ import { agent, blockedWorkspace, ref, workspace } from './workspace.fixtures'
 const state = vi.hoisted(() => ({
   data: undefined as KagentWorkspace | undefined,
   loading: false,
+  workspaceError: null as unknown,
   resourceError: null as unknown,
   resourceData: undefined as any,
   resourceEnabled: [] as boolean[],
@@ -31,7 +32,7 @@ vi.mock('../../api/kagent', async (original) => ({
   useKagentWorkspace: () => ({
     data: state.data,
     isLoading: state.loading,
-    error: null,
+    error: state.workspaceError,
     dataUpdatedAt: 1,
   }),
 }))
@@ -79,6 +80,7 @@ const open = vi.fn()
 beforeEach(() => {
   state.data = undefined
   state.loading = false
+  state.workspaceError = null
   state.resourceError = null
   state.resourceData = undefined
   state.resourceEnabled = []
@@ -101,6 +103,16 @@ describe('workspace loading, empty and version states', () => {
           </KagentGate>,
         ),
       ).toContain('Reading kagent configuration')
+  })
+  it.each(['kind_sync_pending', 'cluster_connecting'])('keeps the workspace and detail views loading during %s', (code) => {
+    const error = new ApiError('Kubernetes API discovery is still running', 503, { error_code: code })
+    const out = html(<KagentGate support="supported" loading={false} error={error}>table</KagentGate>)
+    expect(out).toContain('Reading kagent configuration')
+    expect(out).not.toContain('Could not read kagent')
+    state.workspaceError = error
+    expect(html(<KagentAgentOverview resource={{ metadata: agent().ref }} onOpen={open} />)).toContain('Reading Agent configuration')
+    const model = { kind: 'ModelConfig', metadata: ref('ModelConfig', 'shared') }
+    expect(html(<KagentDependencyOverview resource={model} onOpen={open} />)).toContain('Reading dependency configuration')
   })
   it('keeps old Radar on its existing views', () => {
     const out = html(

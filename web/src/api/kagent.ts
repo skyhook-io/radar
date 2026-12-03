@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import type { HealthLevel } from '@skyhook-io/k8s-ui'
-import { fetchJSON, useClusterInfo, useRadarFeature } from './client'
+import { fetchJSON, isStillLoadingError, useClusterInfo, useRadarFeature } from './client'
 import { getApiBase } from './config'
 import { shouldRetryRadarQuery } from './radarFeatures'
 import type { WorkspaceKindCoverage } from '../components/workspace/coverage'
@@ -201,7 +201,8 @@ export function useKagentWorkspace(namespaces: string[], enabled = true) {
     enabled: enabled && feature.support === 'supported',
     staleTime: 10_000,
     refetchInterval: 30_000,
-    retry: shouldRetryRadarQuery,
+    retry: (count, error) => isStillLoadingError(error) || shouldRetryRadarQuery(count, error),
+    retryDelay: (count, error) => isStillLoadingError(error) ? 2000 : Math.min(1000 * 2 ** count, 30_000),
   })
 }
 

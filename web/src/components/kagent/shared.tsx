@@ -2,7 +2,7 @@ import { shortRevision } from '@skyhook-io/k8s-ui/components/resources/resource-
 import { useEffect, type ReactNode } from 'react'
 import { Bot } from 'lucide-react'
 import { CertaintyGlyph, FactValue, PaneLoader, StatusDot, TruncatedText, type WorkspaceProblem } from '@skyhook-io/k8s-ui'
-import { useRadarFeature } from '../../api/client'
+import { isStillLoadingError, useRadarFeature } from '../../api/client'
 import {
   useKagentSessionSummary,
   type KagentCount,
@@ -228,7 +228,7 @@ export function KagentGate({
   children: ReactNode
 }) {
   const navigate = useWorkspaceNavigate()
-  if ((support === 'unknown' && checking) || (support === 'supported' && loading))
+  if ((support === 'unknown' && checking) || (support === 'supported' && (loading || isStillLoadingError(error))))
     return <PaneLoader label="Reading kagent configuration…" className="flex-1" />
   if (support !== 'supported')
     return (

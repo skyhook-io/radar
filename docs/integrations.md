@@ -2617,7 +2617,7 @@ A broken edit can leave the last prepared revision serving new sessions. Radar s
 
 **Credentials and permissions**
 
-- With authentication enabled, `RemoteMCPServer`, `ModelConfig`, `Harness` and `SandboxTemplate` in `api.kagent.dev` require exact-kind Kubernetes access across lists, details, search, Issues, MCP and AI context. [Authentication](authentication.md#cluster-rbac-for-the-radar-serviceaccount)
+- With authentication enabled, `RemoteMCPServer`, `ModelConfig`, `Harness` and `SandboxTemplate` in `api.kagent.dev` require exact-kind Kubernetes access across lists, details, search, Issues, MCP and AI context. [Authentication](authentication.md#read-granularity-namespace-level)
 - The Helm chart enables `rbac.crdGroups.kagent` by default. It collects those four credential-bearing kinds only when the installation grants Secrets through `rbac.secrets`, `rbac.helm`, authentication or cloud mode. Radar Cloud’s caller baseline withholds them. [Cloud RBAC baseline](cloud-rbac-baseline.md)
 - Radar redacts inline headers, tokens, environment values, URL credentials and queries, and credential-bearing command arguments in rendered views and summaries. The raw YAML is available to callers with permission to read the object.
 

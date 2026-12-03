@@ -25,7 +25,7 @@ import {
   redactKagentURLsInText,
   redactKagentLiterals,
 } from '@skyhook-io/k8s-ui/components/resources/resource-utils-kagent'
-import { useResource, useRadarFeature, isForbiddenError, isNotFoundError } from '../../api/client'
+import { useResource, useRadarFeature, isForbiddenError, isNotFoundError, isStillLoadingError } from '../../api/client'
 import {
   useKagentWorkspace,
   type KagentImpact,
@@ -355,7 +355,7 @@ export function KagentAgentOverview({ resource, onOpen }: { resource: any; onOpe
   const harness = useResource<any>('harnesses', harnessRef?.namespace ?? namespace, harnessRef?.name ?? '', 'api.kagent.dev', {
     enabled: !!harnessRef && harnessReference?.unread !== 'outside_namespace_pin',
   })
-  if (!data && query.isLoading) return <PaneLoader label="Reading Agent configuration…" />
+  if (!data && (query.isLoading || isStillLoadingError(query.error))) return <PaneLoader label="Reading Agent configuration…" />
   if (!agent || !data)
     return (
       <div className="space-y-4">
@@ -563,7 +563,7 @@ export function KagentAgentOverview({ resource, onOpen }: { resource: any; onOpe
 export function KagentDependencyOverview({ resource, onOpen }: { resource: any; onOpen: Open }) {
   const query = useKagentWorkspace([])
   const data = query.data
-  if (!data && query.isLoading) return <PaneLoader label="Reading dependency configuration…" />
+  if (!data && (query.isLoading || isStillLoadingError(query.error))) return <PaneLoader label="Reading dependency configuration…" />
   const ref: KagentRef = {
     kind: resource.kind,
     group: 'api.kagent.dev',
