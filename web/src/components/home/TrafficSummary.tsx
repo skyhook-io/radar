@@ -14,6 +14,7 @@ const SOURCE_NAMES: Record<string, string> = {
   hubble: 'Hubble',
   beyla: 'Beyla',
   caretta: 'Caretta',
+  calico: 'Calico',
   istio: 'Istio',
 }
 

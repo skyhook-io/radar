@@ -4,6 +4,7 @@ import { CheckCircle2, XCircle, AlertTriangle, Copy, ExternalLink, ArrowRight, A
 import { AlertBanner, assetUrl, PaneLoader } from '@skyhook-io/k8s-ui'
 import radarLoadingIcon from '@skyhook-io/k8s-ui/assets/radar/radar-icon-loading.svg'
 import { InstallWizard } from '../helm/InstallWizard'
+import { trafficSourceName } from '../home/TrafficSummary'
 
 const radarLoadingIconUrl = assetUrl(radarLoadingIcon)
 
@@ -213,6 +214,11 @@ export function TrafficWizard({
                 // capitalize class, which an AlertBanner title (a plain string) cannot.
                 title={`${source.name.charAt(0).toUpperCase()}${source.name.slice(1)}${source.version ? ` ${source.version}` : ''} is installed but not usable`}
                 message={source.message}
+                action={source.docsUrl ? (
+                  <a className="text-xs text-accent hover:underline" href={source.docsUrl} target="_blank" rel="noopener noreferrer">
+                    How to fix this
+                  </a>
+                ) : undefined}
               />
             ))}
 
@@ -236,7 +242,7 @@ export function TrafficWizard({
                       className="w-full flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded btn-brand"
                     >
                       <Package className="h-4 w-4" />
-                      Install {recommendation.name} with Helm
+                      Install {trafficSourceName(recommendation.name)} with Helm
                     </button>
                   ) : (
                     <button
