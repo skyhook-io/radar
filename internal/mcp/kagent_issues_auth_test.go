@@ -78,6 +78,7 @@ func TestMCPResourceAndIssuesToolsGateKagentCredentialKinds(t *testing.T) {
 		"observedGeneration": int64(1), "lastTransitionTime": since,
 	})
 	sharedModel.SetNamespace("models")
+	sharedModel.Object["spec"] = map[string]any{"allowedNamespaces": map[string]any{"from": "All"}}
 	agent := failing("Agent", "helper", map[string]any{
 		"type": "Ready", "status": "False", "reason": "Blocked",
 		"observedGeneration": int64(1), "lastTransitionTime": since,

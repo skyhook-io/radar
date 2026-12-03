@@ -511,15 +511,30 @@ func TestSubstrateKagentSummaryPerCallerAndPaging(t *testing.T) {
 func TestSubstrateKagentSummaryNamespaceNarrowing(t *testing.T) {
 	s, _ := kagentServer(t, map[string][]string{"viewer": {"kagent"}})
 	s.permCache = auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
-	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), s.permCache).Set(viewer.Username, viewer.Groups, &auth.UserPermissions{AllowedNamespaces: []string{"kagent"}})
-	path := "/api/substrate/kagent/summary?namespaces=kagent,other"
-	var got kagentSessionSummaryResponse
-	rec := call(t, s, s.handleSubstrateKagentSummary, substrateCall{path: path, user: viewer}, &got)
-	if rec.Code != http.StatusOK || !got.LowerBound || len(got.Rows) != 1 || !got.Rows[0].Complete {
-		t.Fatalf("summary for narrowed namespaces: %d %s", rec.Code, rec.Body)
+	s.seedUserPerms(viewer.Username, viewer.Groups, &auth.UserPermissions{AllowedNamespaces: []string{"kagent"}})
+	substrateKagentAgents = func(_ *Server, _ *http.Request, namespaces []string) substrateKagentRead {
+		read := substrateKagentRead{Served: true, Access: integration.AccessFromScope(namespaces, false)}
+		if slices.Contains(namespaces, "kagent") {
+			read.Agents = []model.KagentAgent{kagentHelper}
+		}
+		return read
 	}
-	path = "/api/substrate/kagent/summary?namespaces=other"
-	rec = call(t, s, s.handleSubstrateKagentSummary, substrateCall{path: path, user: viewer}, nil)
+	for _, tc := range []struct {
+		requested  string
+		lowerBound bool
+	}{
+		{"kagent", false},
+		{"kagent,other", true},
+	} {
+		var got kagentSessionSummaryResponse
+		path := "/api/substrate/kagent/summary?namespaces=" + tc.requested
+		rec := call(t, s, s.handleSubstrateKagentSummary, substrateCall{path: path, user: viewer}, &got)
+		if rec.Code != http.StatusOK || got.LowerBound != tc.lowerBound || len(got.Rows) != 1 || !got.Rows[0].Complete {
+			t.Fatalf("summary for %s: %d %s", tc.requested, rec.Code, rec.Body)
+		}
+	}
+	path := "/api/substrate/kagent/summary?namespaces=other"
+	rec := call(t, s, s.handleSubstrateKagentSummary, substrateCall{path: path, user: viewer}, nil)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("none of the requested namespaces was admitted: %d %s", rec.Code, rec.Body)
 	}
