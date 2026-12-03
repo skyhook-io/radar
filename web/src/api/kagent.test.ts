@@ -21,14 +21,12 @@ beforeEach(() => {
   state.context = 'one'
   state.base = '/api'
 })
-it('gates configuration and runtime on the workspace capability, including during capability loading', () => {
-  for (const support of ['unsupported', 'unknown']) {
-    state.workspace = support
-    useKagentWorkspace([])
-    expect(vi.mocked(useQuery).mock.calls.at(-1)![0].enabled).toBe(false)
-    useKagentSessionSummary([])
-    expect(vi.mocked(useInfiniteQuery).mock.calls.at(-1)![0].enabled).toBe(false)
-  }
+it.each(['unsupported', 'unknown'])('gates configuration and runtime on the workspace capability while it is %s', (support) => {
+  state.workspace = support
+  useKagentWorkspace([])
+  expect(vi.mocked(useQuery).mock.calls.at(-1)![0].enabled).toBe(false)
+  useKagentSessionSummary([])
+  expect(vi.mocked(useInfiniteQuery).mock.calls.at(-1)![0].enabled).toBe(false)
 })
 it('keeps retrying pending discovery and keeps the ordinary error budget', () => {
   useKagentWorkspace([])
@@ -43,26 +41,20 @@ it('keeps retrying pending discovery and keeps the ordinary error budget', () =>
 it('separates namespaces, contexts and API hosts and carries cancellation', async () => {
   useKagentWorkspace(['b', 'a'])
   const first = vi.mocked(useQuery).mock.calls.at(-1)![0]
-  await (first.queryFn as Function)({ signal: new AbortController().signal })
+  await (first.queryFn as (context: { signal: AbortSignal }) => Promise<unknown>)({ signal: new AbortController().signal })
   expect(fetchJSON).toHaveBeenCalledWith('/kagent/workspace?namespaces=a%2Cb', expect.any(AbortSignal))
-  for (const change of [
-    () => {
-      state.context = 'two'
-    },
-    () => {
-      state.base = '/other'
-    },
-  ]) {
-    change()
-    useKagentWorkspace(['a', 'b'])
-    expect(vi.mocked(useQuery).mock.calls.at(-1)![0].queryKey).not.toEqual(first.queryKey)
-  }
+  state.context = 'two'
+  useKagentWorkspace(['a', 'b'])
+  expect(vi.mocked(useQuery).mock.calls.at(-1)![0].queryKey).not.toEqual(first.queryKey)
+  state.base = '/other'
+  useKagentWorkspace(['a', 'b'])
+  expect(vi.mocked(useQuery).mock.calls.at(-1)![0].queryKey).not.toEqual(first.queryKey)
   expect(first.placeholderData).toBeUndefined()
 })
 it('pages the fleet summary instead of treating its first 1000 Agents as the fleet', () => {
   useKagentSessionSummary([])
   const options = vi.mocked(useInfiniteQuery).mock.calls.at(-1)![0]
-  const next = options.getNextPageParam as Function
+  const next = options.getNextPageParam as (lastPage: { offset: number; rows: unknown[]; total: number }) => number | undefined
   expect(next({ offset: 0, rows: Array(1000), total: 1001 })).toBe(1000)
   expect(next({ offset: 1000, rows: [1], total: 1001 })).toBeUndefined()
   expect(next({ offset: 0, rows: [], total: 1001 })).toBeUndefined()
