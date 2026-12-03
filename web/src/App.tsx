@@ -43,6 +43,7 @@ import { ContextSwitcher } from './components/ContextSwitcher'
 import { useContextSwitchFlow, useContextSwitchOutcome } from './components/useContextSwitchFlow'
 import { NamespaceSwitcher, type NamespaceSwitcherHandle } from './components/NamespaceSwitcher'
 import { CloudFunnelButton } from './components/CloudFunnelButton'
+import { resolveFleetTakeovers } from './utils/fleetTakeovers'
 import { useNavCustomization } from './context/NavCustomization'
 import { PrimaryNavRail } from './components/nav/PrimaryNavRail'
 import { resourceExpandedPath, resourceKindListNamespaceFilterTooltip, resourceKindListTitle, useResourceHostFeatures } from './integrations/resourceHosts'
@@ -407,15 +408,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // callbacks aren't guaranteed idempotent (scope / flags / signed URLs can
   // shift between calls). undefined = not taken over → Radar renders the view
   // itself.
-  const takeover = useMemo(
-    () => ({
-      issues: navCustomization.fleetTakeoverHref?.('issues'),
-      gitops: navCustomization.fleetTakeoverHref?.('gitops'),
-      checks: navCustomization.fleetTakeoverHref?.('checks'),
-      certs: navCustomization.fleetTakeoverHref?.('certs'),
-    }),
-    [navCustomization],
-  )
+  const takeover = useMemo(() => resolveFleetTakeovers(navCustomization), [navCustomization])
   const rightsizingTakeover = useMemo(
     () => isRightsizingScanPath(location.pathname)
       ? navCustomization.fleetTakeoverHref?.('rightsizing', location.search)
