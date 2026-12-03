@@ -177,7 +177,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   const checksDisabled = useIsFeatureDisabled('checks')
   const audit = useAuditBadges(namespaces, { enabled: !checksDisabled })
   const auditBadges = useMemo(() => {
-    if (!selectedKind || !audit.data?.findings) return undefined
+    if (checksDisabled || !selectedKind || !audit.data?.findings) return undefined
     const wantGroup = selectedKind.group
     const map: Record<string, { danger: number; warning: number; messages: AuditBadgeMessage[] }> = {}
     for (const f of audit.data.findings) {
@@ -194,7 +194,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       cur.messages.sort((a, b) => (a.severity === 'danger' ? 0 : 1) - (b.severity === 'danger' ? 0 : 1))
     }
     return map
-  }, [audit.data?.findings, audit.data?.checks, selectedKind, selectedKindCanonical])
+  }, [checksDisabled, audit.data?.findings, audit.data?.checks, selectedKind, selectedKindCanonical])
 
   const selectedCountKey = selectedKind && selectedKindCanonical
     ? resourceCountKey({ ...selectedKind, kind: selectedKindCanonical })

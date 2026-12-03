@@ -110,4 +110,45 @@ describe('WorkloadView disabledFeatures', () => {
       router.dispose()
     }
   })
+
+  it('hides cached resource audit findings immediately when checks becomes disabled in an open session', async () => {
+    client.setQueryData(['audit', 'resource', 'deployments', 'apps', 'shop', 'api', ''], [
+      {
+        checkID: 'run-as-root',
+        kind: 'Deployment',
+        group: 'apps',
+        namespace: 'shop',
+        name: 'api',
+        severity: 'warning',
+        message: 'Container runs as root',
+      },
+    ])
+    const router = createMemoryRouter([{ path: '*', element: <WorkloadViewRoute /> }], {
+      initialEntries: [{ pathname: '/workload/deployments/shop/api', search: '?apiGroup=apps' }],
+    })
+    const renderAt = async (disabledFeatures?: DisabledFeature[]) => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={client}>
+            <ToastProvider>
+              <DockProvider>
+                <NavCustomizationProvider value={{ embedded: true, disabledFeatures }}>
+                  <RouterProvider router={router} />
+                </NavCustomizationProvider>
+              </DockProvider>
+            </ToastProvider>
+          </QueryClientProvider>,
+        )
+      })
+    }
+    try {
+      await renderAt(undefined)
+      expect(host.textContent).toContain('Container runs as root')
+
+      await renderAt(['checks'])
+      expect(host.textContent).not.toContain('Container runs as root')
+    } finally {
+      router.dispose()
+    }
+  })
 })

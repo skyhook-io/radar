@@ -1,6 +1,8 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMemo } from 'react'
+import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import type { CNPGKindCoverage, CNPGSchedulePreview, CNPGWorkspaceResponse, Grant, TimelineEvent } from '@skyhook-io/k8s-ui'
 import { fetchJSON, useRadarFeature } from './client'
+import { useIsFeatureDisabled } from '../context/NavCustomization'
 import { apiUrl } from './config'
 import { useReviewedActionMutation } from './reviewedActionMutation'
 import { shouldRetryRadarQuery } from './radarFeatures'
@@ -16,7 +18,8 @@ import { actionErrorCode, type ActionCapability, type ActionErrorCode, type Acti
 // so they can never disagree about what they count.
 export function useCNPGWorkspace(namespaces: string[], options?: { enabled?: boolean }) {
   const ns = [...namespaces].sort().join(',')
-  return useQuery<CNPGWorkspaceResponse>({
+  const checksDisabled = useIsFeatureDisabled('checks')
+  const query = useQuery<CNPGWorkspaceResponse>({
     queryKey: ['cnpg', 'workspace', ns ],
     queryFn: ({ signal }) => fetchJSON<CNPGWorkspaceResponse>(`/cnpg/workspace${ns ? `?namespaces=${encodeURIComponent(ns)}` : ''}`, signal),
     enabled: options?.enabled ?? true,
@@ -25,6 +28,11 @@ export function useCNPGWorkspace(namespaces: string[], options?: { enabled?: boo
     placeholderData: (prev) => prev,
     retry: shouldRetryRadarQuery,
   })
+  const data = useMemo(
+    () => (checksDisabled && query.data?.audit?.length ? { ...query.data, audit: [] } : query.data),
+    [checksDisabled, query.data],
+  )
+  return data === query.data ? query : ({ ...query, data } as UseQueryResult<CNPGWorkspaceResponse>)
 }
 
 /** The operator's Deployments and Services are read with the same per-kind coverage as the workspace. */

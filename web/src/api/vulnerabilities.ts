@@ -2,7 +2,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ReadGap } from '@skyhook-io/k8s-ui/types/read-coverage'
 import type { ResourceReadCoverage } from '@skyhook-io/k8s-ui/types/resource-coverage'
 import type { APIResource } from '../types'
-import { ApiError, apiFetch, fetchJSON, useRadarFeature } from './client'
+import { ApiError, apiFetch, fetchJSON, maskDisabledQuery, useRadarFeature } from './client'
+import { useIsFeatureDisabled } from '../context/NavCustomization'
 import { readActionFor } from '@skyhook-io/k8s-ui/utils/read-actions'
 import { apiUrl, getApiBase } from './config'
 import { httpStatusMessage, readErrorResponse } from './httpErrors'
@@ -430,6 +431,7 @@ export interface Java4ShellResult {
 }
 
 export function useJava4ShellCheck(namespaces: string[], context: string, workload?: VulnerabilityWorkloadRef) {
+  const checksDisabled = useIsFeatureDisabled('checks')
   const { guard } = useRadarFeature('runtimeAdvisoryChecks')
   const { guard: guardProgress, support: progressSupport } = useRadarFeature('runtimeAdvisoryProgress')
   const client = useQueryClient()
@@ -472,8 +474,8 @@ export function useJava4ShellCheck(namespaces: string[], context: string, worklo
     enabled: false,
     retry: false,
   })
-  const cancel = activeScan ? () => activeScan.abort(new DOMException('Java4Shell check canceled.', 'AbortError')) : undefined
-  return { ...check, progress, cancel }
+  const cancel = !checksDisabled && activeScan ? () => activeScan.abort(new DOMException('Java4Shell check canceled.', 'AbortError')) : undefined
+  return { ...maskDisabledQuery(check, checksDisabled), progress: checksDisabled ? undefined : progress, cancel }
 }
 
 interface Java4ShellProgress {
@@ -621,12 +623,13 @@ export function vulnerabilitiesRefetchInterval(p: Pick<VulnerabilitiesParams, 'v
 }
 
 export function useVulnerabilities(p: VulnerabilitiesParams, enabled = true) {
+  const checksDisabled = useIsFeatureDisabled('checks')
   const { guard, gatedKey } = useRadarFeature('vulnerabilities')
   const path = vulnerabilitiesPath(p)
-  return useQuery<VulnerabilitiesResponse>({
+  const query = useQuery<VulnerabilitiesResponse>({
     queryKey: ['vulnerabilities', path, ...gatedKey],
     queryFn: ({ signal }) => guard(() => fetchJSON<VulnerabilitiesResponse>(path, signal)),
-    enabled,
+    enabled: !checksDisabled && enabled,
     // A read that settles by itself (the kind still syncing on a cold start,
     // the connection just changed) keeps retrying, so callers show their
     // loading state rather than an error.
@@ -638,8 +641,11 @@ export function useVulnerabilities(p: VulnerabilitiesParams, enabled = true) {
     // change (the summary is the same in every view; a caller shows rows
     // only once data.view matches), but never carry one workload's or
     // namespace scope's answer to another.
-    placeholderData: (prev, prevQuery) => (subjectOfPath(prevQuery?.queryKey[1]) === subjectOfPath(path) ? prev : undefined),
+    placeholderData: checksDisabled
+      ? undefined
+      : (prev, prevQuery) => (subjectOfPath(prevQuery?.queryKey[1]) === subjectOfPath(path) ? prev : undefined),
   })
+  return maskDisabledQuery(query, checksDisabled)
 }
 
 // Whether a failed read settles by itself: Radar still loading the kind or

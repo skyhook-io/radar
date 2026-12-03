@@ -1946,8 +1946,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // view that badges resources has them on arrival.
   const audit = useAuditBadges(namespaces, { enabled: !checksDisabled })
   const auditSeverityMap = useMemo(
-    () => buildAuditSeverityMap(audit.data?.findings, audit.data?.checks),
-    [audit.data?.findings, audit.data?.checks],
+    () => (checksDisabled ? new Map() : buildAuditSeverityMap(audit.data?.findings, audit.data?.checks)),
+    [checksDisabled, audit.data?.findings, audit.data?.checks],
   )
   const topologyWithAudit = useMemo((): Topology | null => {
     if (!filteredTopology) return null

@@ -1,5 +1,6 @@
 import type { OpenCostSummary } from '../../api/client'
 import { useOpenCostSummary } from '../../api/client'
+import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { Coins } from 'lucide-react'
 import { ClusterScopeNote } from '@skyhook-io/k8s-ui/components/ui/ClusterScopeNote'
 import type { ClusterScope } from '@skyhook-io/k8s-ui/types/cluster-scope'
@@ -13,7 +14,9 @@ import {
 import { costFreshnessLabel, costWithheldScope } from '../cost/source'
 
 export function CostCard({ namespaces, onNavigate }: { namespaces?: string[]; onNavigate?: () => void }) {
-  const { data } = useOpenCostSummary(true, namespaces)
+  const costDisabled = useIsFeatureDisabled('cost')
+  const { data } = useOpenCostSummary(!costDisabled, namespaces)
+  if (costDisabled) return null
 
   // Costs withheld in a shared metrics store say why; any other unavailable
   // answer shows no placeholder card.

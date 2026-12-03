@@ -38,7 +38,7 @@ import type {
   YamlDocumentIdentity,
   YamlSchemaLoadResult,
 } from '@skyhook-io/k8s-ui'
-import { focusManager, onlineManager, useInfiniteQuery, useIsFetching, useQuery, useMutation, useQueryClient, skipToken, type QueryClient } from '@tanstack/react-query'
+import { focusManager, onlineManager, useInfiniteQuery, useIsFetching, useQuery, useMutation, useQueryClient, skipToken, type QueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { showApiError, showApiSuccess, showApiNotice } from '../components/ui/Toast'
 import { useIsAuthEnabled, useNamespacedCapabilities } from '../contexts/CapabilitiesContext'
 import { applyTabPick, cleanPick, ownsTabPick, pruneTabPick, withActives, writeTabPick } from '../utils/namespacePick'
@@ -98,6 +98,7 @@ import {
   type RadarFeature,
 } from './radarFeatures'
 import { useRadarUpgradeHost } from '../context/RadarUpgradeHost'
+import { useIsFeatureDisabled } from '../context/NavCustomization'
 import { isGitOpsActionTarget, gitOpsActionPermissions, gitOpsDisabledReasons, type GitOpsActionCapabilities } from './gitOpsPermissions'
 import { apiVersionToGroup } from '../utils/navigation'
 import type { CloudHintEntry } from '../components/cloudHints/cloudHints'
@@ -756,30 +757,61 @@ export interface DashboardCRDsResponse {
   topCRDs: DashboardCRDCount[];
 }
 
+// React Query keeps cached data when enabled flips to false; hide cached
+// feature data immediately if a feature becomes disabled in an open session.
+export function maskDisabledQuery<TData, TError>(
+  query: UseQueryResult<TData, TError>,
+  disabled: boolean,
+): UseQueryResult<TData, TError> {
+  if (!disabled) return query;
+  return {
+    ...query,
+    data: undefined,
+    isSuccess: false,
+    isPlaceholderData: false,
+    status: "pending",
+    fetchStatus: "idle",
+  } as UseQueryResult<TData, TError>;
+}
+
 export function useDashboard(
   namespaces: string[] = [],
   options?: { enabled?: boolean },
 ) {
+  const checksDisabled = useIsFeatureDisabled("checks");
   const params =
     namespaces.length > 0 ? `?namespaces=${namespaces.join(",")}` : "";
-  return useQuery<DashboardResponse>({
+  const query = useQuery<DashboardResponse>({
     queryKey: ["dashboard", namespaces],
     queryFn: () => fetchJSON(`/dashboard${params}`),
     enabled: options?.enabled ?? true,
     staleTime: 15000, // 15 seconds
     refetchInterval: DASHBOARD_REFRESH_INTERVAL_MS,
   });
+  const data = useMemo(() => {
+    if (!checksDisabled || !query.data) return query.data;
+    if (query.data.audit === undefined && query.data.cluster?.upgradeReviewedThrough === undefined) {
+      return query.data;
+    }
+    return {
+      ...query.data,
+      audit: undefined,
+      cluster: { ...query.data.cluster, upgradeReviewedThrough: undefined },
+    };
+  }, [checksDisabled, query.data]);
+  return data === query.data ? query : ({ ...query, data } as UseQueryResult<DashboardResponse>);
 }
 
 // Best practices
 export function useAudit(namespaces: string[] = []) {
+  const checksDisabled = useIsFeatureDisabled("checks");
   const params =
     namespaces.length > 0 ? `?namespaces=${namespaces.join(",")}` : "";
   // Without the connection check a mounted view keeps polling a cluster that
   // is down.
   const connected = useClusterConnected();
   const queryClient = useQueryClient();
-  return useQuery<AuditResponse>({
+  const query = useQuery<AuditResponse>({
     queryKey: ["audit", namespaces],
     queryFn: async () => {
       const audit = await fetchJSON<AuditResponse>(`/audit${params}`);
@@ -795,11 +827,12 @@ export function useAudit(namespaces: string[] = []) {
       void queryClient.invalidateQueries({ queryKey: badges, exact: true });
       return audit;
     },
-    enabled: connected,
+    enabled: !checksDisabled && connected,
     staleTime: 30000,
     refetchInterval: AUDIT_REFRESH_INTERVAL_MS,
-    placeholderData: (prev) => prev,
+    placeholderData: checksDisabled ? undefined : (prev) => prev,
   });
+  return maskDisabledQuery(query, checksDisabled);
 }
 
 export type AuditBadges = Pick<AuditResponse, "findings" | "checks">;
@@ -821,21 +854,24 @@ export function useAuditBadges(
   namespaces: string[] = [],
   options: { enabled?: boolean } = {},
 ) {
+  const checksDisabled = useIsFeatureDisabled("checks");
   const params = new URLSearchParams({ include: "badges" });
   if (namespaces.length > 0) params.set("namespaces", namespaces.join(","));
   const connected = useClusterConnected();
-  return useQuery<AuditBadges>({
+  const query = useQuery<AuditBadges>({
     queryKey: ["audit", namespaces, "badges"],
     // The signal lets a superseded request stop downloading, not just lose.
     queryFn: async ({ signal }) => projectAuditBadges(await fetchJSON<AuditBadges>(`/audit?${params}`, signal)),
-    enabled: connected && (options.enabled ?? true),
+    enabled: !checksDisabled && connected && (options.enabled ?? true),
     staleTime: 30000,
     refetchInterval: AUDIT_REFRESH_INTERVAL_MS,
-    placeholderData: (prev) => prev,
+    placeholderData: checksDisabled ? undefined : (prev) => prev,
   });
+  return maskDisabledQuery(query, checksDisabled);
 }
 
 export function useUpgradeReadiness(target?: string) {
+  const checksDisabled = useIsFeatureDisabled("checks");
   // The server memoizes scans per caller (~60s). Ordinary and background
   // refetches read that memo; only the explicit manual refresh passes
   // refresh=true to force a fresh live scan (e.g. after fixing a finding).
@@ -851,15 +887,17 @@ export function useUpgradeReadiness(target?: string) {
       const qs = params.toString()
       return guard(() => fetchJSON<UpgradeReadinessResponse>(`/upgrade-readiness${qs ? `?${qs}` : ''}`, signal))
     },
+    enabled: !checksDisabled,
     retry: shouldRetryRadarQuery,
     staleTime: 30000,
-    placeholderData: (previous) => previous,
+    placeholderData: checksDisabled ? undefined : (previous) => previous,
   })
   const refreshScan = () => {
+    if (checksDisabled) return Promise.resolve(maskDisabledQuery(query, true))
     forceRefresh.current = true
     return query.refetch()
   }
-  return { ...query, refreshScan }
+  return { ...maskDisabledQuery(query, checksDisabled), refreshScan }
 }
 
 // Live cluster Issues — the grouped triage queue (radar's /api/issues =
@@ -952,16 +990,18 @@ export function useResourceAudit(
   group?: string,
   enabled = true,
 ) {
+  const checksDisabled = useIsFeatureDisabled("checks");
   const { segment: emptyNamespaceSegment, pending: capabilitiesPending } = useEmptyNamespaceSegment();
   const params = new URLSearchParams();
   if (group) params.set("group", group);
   const query = params.toString();
-  return useQuery<AuditFinding[]>({
+  const result = useQuery<AuditFinding[]>({
     queryKey: ["audit", "resource", kind, group ?? "", namespace, name, namespace ? "" : emptyNamespaceSegment],
     queryFn: () => fetchJSON(`/audit/resource/${resourcePathSegments(kind, namespace, name, emptyNamespaceSegment)}${query ? `?${query}` : ""}`),
-    enabled: enabled && (namespace !== "" || !capabilitiesPending),
+    enabled: !checksDisabled && enabled && (namespace !== "" || !capabilitiesPending),
     staleTime: 30000,
   });
+  return maskDisabledQuery(result, checksDisabled);
 }
 
 // Live Issues that touch ONE resource — its own issues plus, for a workload, its
@@ -1278,11 +1318,14 @@ export interface AuditSettings {
 }
 
 export function useAuditSettings() {
-  return useQuery<AuditSettings>({
+  const checksDisabled = useIsFeatureDisabled("checks");
+  const query = useQuery<AuditSettings>({
     queryKey: ["audit-settings"],
     queryFn: () => fetchJSON("/settings/audit"),
+    enabled: !checksDisabled,
     staleTime: 60000,
   });
+  return maskDisabledQuery(query, checksDisabled);
 }
 
 export function useUpdateAuditSettings() {
@@ -1450,20 +1493,22 @@ function costRefetchInterval(
 }
 
 export function useOpenCostSummary(enabled = true, namespaces: string[] = []) {
+  const costDisabled = useIsFeatureDisabled("cost");
   const clusterInfo = useClusterInfo();
   const params =
     namespaces.length > 0 ? `?namespaces=${namespaces.join(",")}` : "";
-  return useQuery<OpenCostSummary>({
+  const query = useQuery<OpenCostSummary>({
     queryKey: ["opencost-summary", namespaces],
-    enabled,
+    enabled: !costDisabled && enabled,
     queryFn: () => fetchJSON(`/opencost/summary${params}`),
     refetchInterval: costRefetchInterval(
       COST_REFRESH_INTERVAL_MS,
       clusterInfo.data?.context,
     ),
     staleTime: 30000,
-    placeholderData: (prev) => prev, // Keep previous data visible during refetch
+    placeholderData: costDisabled ? undefined : (prev) => prev, // Keep previous data visible during refetch
   });
+  return maskDisabledQuery(query, costDisabled);
 }
 
 // Workload-level cost breakdown for a namespace
@@ -1504,20 +1549,22 @@ export function useOpenCostWorkloads(
   namespace: string,
   options?: { enabled?: boolean },
 ) {
+  const costDisabled = useIsFeatureDisabled("cost");
   const clusterInfo = useClusterInfo();
-  return useQuery<OpenCostWorkloadResponse>({
+  const query = useQuery<OpenCostWorkloadResponse>({
     queryKey: ["opencost-workloads", namespace],
     queryFn: () =>
       fetchJSON(
         `/opencost/workloads?namespace=${encodeURIComponent(namespace)}`,
       ),
-    enabled: (options?.enabled ?? true) && Boolean(namespace),
+    enabled: !costDisabled && (options?.enabled ?? true) && Boolean(namespace),
     refetchInterval: costRefetchInterval(
       COST_REFRESH_INTERVAL_MS,
       clusterInfo.data?.context,
     ),
     staleTime: 30000,
   });
+  return maskDisabledQuery(query, costDisabled);
 }
 
 export interface OpenCostWorkloadDetailResponse {
@@ -1544,20 +1591,22 @@ export function useOpenCostWorkload(
   name: string,
   options?: { enabled?: boolean },
 ) {
+  const costDisabled = useIsFeatureDisabled("cost");
   const clusterInfo = useClusterInfo();
-  return useQuery<OpenCostWorkloadDetailResponse>({
+  const query = useQuery<OpenCostWorkloadDetailResponse>({
     queryKey: ["opencost-workload", kind, namespace, name],
     queryFn: () =>
       fetchJSON(
         `/opencost/workload/${encodeURIComponent(kind)}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`,
       ),
-    enabled: (options?.enabled ?? true) && Boolean(kind && namespace && name),
+    enabled: !costDisabled && (options?.enabled ?? true) && Boolean(kind && namespace && name),
     staleTime: 30000,
     refetchInterval: costRefetchInterval(
       COST_REFRESH_INTERVAL_MS,
       clusterInfo.data?.context,
     ),
   });
+  return maskDisabledQuery(query, costDisabled);
 }
 
 // Cost trend over time
@@ -1588,17 +1637,20 @@ export interface OpenCostTrendResponse {
 }
 
 export function useOpenCostTrend(range_: CostTimeRange = "24h") {
+  const costDisabled = useIsFeatureDisabled("cost");
   const clusterInfo = useClusterInfo();
-  return useQuery<OpenCostTrendResponse>({
+  const query = useQuery<OpenCostTrendResponse>({
     queryKey: ["opencost-trend", range_],
     queryFn: () => fetchJSON(`/opencost/trend?range=${range_}`),
+    enabled: !costDisabled,
     staleTime: 60000,
     refetchInterval: costRefetchInterval(
       COST_TREND_REFRESH_INTERVAL_MS,
       clusterInfo.data?.context,
     ),
-    placeholderData: (prev) => prev,
+    placeholderData: costDisabled ? undefined : (prev) => prev,
   });
+  return maskDisabledQuery(query, costDisabled);
 }
 
 export interface OpenCostWorkloadTrendResponse {
@@ -1623,20 +1675,22 @@ export function useOpenCostWorkloadTrend(
   range_: CostTimeRange = "24h",
   options?: { enabled?: boolean },
 ) {
+  const costDisabled = useIsFeatureDisabled("cost");
   const clusterInfo = useClusterInfo();
-  return useQuery<OpenCostWorkloadTrendResponse>({
+  const query = useQuery<OpenCostWorkloadTrendResponse>({
     queryKey: ["opencost-workload-trend", kind, namespace, name, range_],
     queryFn: () =>
       fetchJSON(
         `/opencost/workload/${encodeURIComponent(kind)}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/trend?range=${range_}`,
       ),
-    enabled: (options?.enabled ?? true) && Boolean(kind && namespace && name),
+    enabled: !costDisabled && (options?.enabled ?? true) && Boolean(kind && namespace && name),
     staleTime: 60000,
     refetchInterval: costRefetchInterval(
       COST_TREND_REFRESH_INTERVAL_MS,
       clusterInfo.data?.context,
     ),
   });
+  return maskDisabledQuery(query, costDisabled);
 }
 
 export interface OpenCostApplicationWorkloadRef {
@@ -1736,9 +1790,10 @@ export function useOpenCostApplicationCost(
   workloads: OpenCostApplicationWorkloadRef[],
   options?: { enabled?: boolean },
 ) {
+  const costDisabled = useIsFeatureDisabled("cost");
   const clusterInfo = useClusterInfo();
   const refs = stableOpenCostWorkloadRefs(workloads);
-  return useQuery<OpenCostApplicationCostResponse>({
+  const query = useQuery<OpenCostApplicationCostResponse>({
     queryKey: ["opencost-application", refs],
     queryFn: ({ signal }) =>
       fetchJSON("/opencost/application", {
@@ -1747,13 +1802,14 @@ export function useOpenCostApplicationCost(
         body: JSON.stringify({ workloads: refs }),
         signal,
       }),
-    enabled: (options?.enabled ?? true) && refs.length > 0,
+    enabled: !costDisabled && (options?.enabled ?? true) && refs.length > 0,
     staleTime: 30000,
     refetchInterval: costRefetchInterval(
       COST_REFRESH_INTERVAL_MS,
       clusterInfo.data?.context,
     ),
   });
+  return maskDisabledQuery(query, costDisabled);
 }
 
 export function useOpenCostApplicationCostTrend(
@@ -1761,9 +1817,10 @@ export function useOpenCostApplicationCostTrend(
   range_: CostTimeRange = "24h",
   options?: { enabled?: boolean },
 ) {
+  const costDisabled = useIsFeatureDisabled("cost");
   const clusterInfo = useClusterInfo();
   const refs = stableOpenCostWorkloadRefs(workloads);
-  return useQuery<OpenCostApplicationCostTrendResponse>({
+  const query = useQuery<OpenCostApplicationCostTrendResponse>({
     queryKey: ["opencost-application-trend", refs, range_],
     queryFn: ({ signal }) =>
       fetchJSON("/opencost/application/trend", {
@@ -1772,13 +1829,14 @@ export function useOpenCostApplicationCostTrend(
         body: JSON.stringify({ workloads: refs, range: range_ }),
         signal,
       }),
-    enabled: (options?.enabled ?? true) && refs.length > 0,
+    enabled: !costDisabled && (options?.enabled ?? true) && refs.length > 0,
     staleTime: 60000,
     refetchInterval: costRefetchInterval(
       COST_TREND_REFRESH_INTERVAL_MS,
       clusterInfo.data?.context,
     ),
   });
+  return maskDisabledQuery(query, costDisabled);
 }
 
 // Node cost breakdown
@@ -1804,17 +1862,20 @@ export interface OpenCostNodeResponse {
 }
 
 export function useOpenCostNodes() {
+  const costDisabled = useIsFeatureDisabled("cost");
   const clusterInfo = useClusterInfo();
-  return useQuery<OpenCostNodeResponse>({
+  const query = useQuery<OpenCostNodeResponse>({
     queryKey: ["opencost-nodes"],
     queryFn: () => fetchJSON("/opencost/nodes"),
+    enabled: !costDisabled,
     staleTime: 60000,
     refetchInterval: costRefetchInterval(
       COST_TREND_REFRESH_INTERVAL_MS,
       clusterInfo.data?.context,
     ),
-    placeholderData: (prev) => prev,
+    placeholderData: costDisabled ? undefined : (prev) => prev,
   });
+  return maskDisabledQuery(query, costDisabled);
 }
 
 // ============================================================================
@@ -1862,9 +1923,10 @@ export function capacityRefetchInterval(
 }
 
 export function useCapacityOverview(options?: CapacityQueryOptions) {
-  const enabled = options?.enabled ?? true;
+  const capacityDisabled = useIsFeatureDisabled("capacity");
+  const enabled = !capacityDisabled && (options?.enabled ?? true);
   const { guard, gatedKey } = useRadarFeature("capacity");
-  return useQuery<CapacityOverviewResponse>({
+  const query = useQuery<CapacityOverviewResponse>({
     queryKey: ["capacity", "overview", ...gatedKey],
     queryFn: ({ signal }) =>
       guard(() =>
@@ -1878,15 +1940,17 @@ export function useCapacityOverview(options?: CapacityQueryOptions) {
     refetchInterval: capacityRefetchInterval(options, enabled),
     retry: shouldRetryCapacityQuery,
   });
+  return maskDisabledQuery(query, capacityDisabled);
 }
 
 export function useCapacityPools(options?: CapacityPageQueryOptions) {
-  const enabled = options?.enabled ?? true;
+  const capacityDisabled = useIsFeatureDisabled("capacity");
+  const enabled = !capacityDisabled && (options?.enabled ?? true);
   const limit = options?.limit;
   const cursor = options?.cursor;
   const queryKey = ["capacity", "pools", limit, cursor];
   const { guard, gatedKey } = useRadarFeature("capacity");
-  return useQuery<CapacityPoolListResponse>({
+  const query = useQuery<CapacityPoolListResponse>({
     queryKey: [...queryKey, ...gatedKey],
     queryFn: ({ signal }) =>
       guard(() =>
@@ -1899,20 +1963,24 @@ export function useCapacityPools(options?: CapacityPageQueryOptions) {
     staleTime: 15_000,
     refetchInterval: capacityRefetchInterval(options, enabled, options?.cursor),
     retry: shouldRetryCapacityQuery,
-    placeholderData: (previous, previousQuery) => {
-      const previousKey = previousQuery?.queryKey;
-      return previousKey?.[2] === limit ? previous : undefined;
-    },
+    placeholderData: capacityDisabled
+      ? undefined
+      : (previous, previousQuery) => {
+          const previousKey = previousQuery?.queryKey;
+          return previousKey?.[2] === limit ? previous : undefined;
+        },
   });
+  return maskDisabledQuery(query, capacityDisabled);
 }
 
 export function useCapacityPoolDetail(
   name: string | undefined,
   options?: CapacityQueryOptions,
 ) {
-  const enabled = Boolean(name) && (options?.enabled ?? true);
+  const capacityDisabled = useIsFeatureDisabled("capacity");
+  const enabled = !capacityDisabled && Boolean(name) && (options?.enabled ?? true);
   const { guard, gatedKey } = useRadarFeature("capacity");
-  return useQuery<CapacityPoolDetailResponse>({
+  const query = useQuery<CapacityPoolDetailResponse>({
     queryKey: ["capacity", "pool", name, ...gatedKey],
     queryFn: ({ signal }) =>
       guard(() =>
@@ -1930,6 +1998,7 @@ export function useCapacityPoolDetail(
     retry: (failureCount, error) =>
       !isNotFoundError(error) && shouldRetryCapacityQuery(failureCount, error),
   });
+  return maskDisabledQuery(query, capacityDisabled);
 }
 
 export function useCapacityPoolMembers(
@@ -1937,14 +2006,15 @@ export function useCapacityPoolMembers(
   type: CapacityMemberType,
   options?: CapacityPageQueryOptions,
 ) {
-  const enabled = Boolean(name) && (options?.enabled ?? true);
+  const capacityDisabled = useIsFeatureDisabled("capacity");
+  const enabled = !capacityDisabled && Boolean(name) && (options?.enabled ?? true);
   const limit = options?.limit;
   const cursor = options?.cursor;
   const pageQuery = capacityPageQuery(options);
   const separator = pageQuery ? "&" : "?";
   const queryKey = ["capacity", "pool", name, "members", type, limit, cursor];
   const { guard, gatedKey } = useRadarFeature("capacity");
-  return useQuery<CapacityMemberListResponse>({
+  const query = useQuery<CapacityMemberListResponse>({
     queryKey: [...queryKey, ...gatedKey],
     queryFn: ({ signal }) =>
       guard(() =>
@@ -1957,15 +2027,18 @@ export function useCapacityPoolMembers(
     staleTime: 15_000,
     refetchInterval: capacityRefetchInterval(options, enabled, options?.cursor),
     retry: shouldRetryCapacityQuery,
-    placeholderData: (previous, previousQuery) => {
-      const previousKey = previousQuery?.queryKey;
-      return previousKey?.[2] === name &&
-        previousKey?.[4] === type &&
-        previousKey?.[5] === limit
-        ? previous
-        : undefined;
-    },
+    placeholderData: capacityDisabled
+      ? undefined
+      : (previous, previousQuery) => {
+          const previousKey = previousQuery?.queryKey;
+          return previousKey?.[2] === name &&
+            previousKey?.[4] === type &&
+            previousKey?.[5] === limit
+            ? previous
+            : undefined;
+        },
   });
+  return maskDisabledQuery(query, capacityDisabled);
 }
 
 export interface CapacityDemandQueryOptions extends CapacityPageQueryOptions {
@@ -1982,7 +2055,8 @@ export interface CapacityDemandQueryOptions extends CapacityPageQueryOptions {
 }
 
 export function useCapacityDemand(options?: CapacityDemandQueryOptions) {
-  const enabled = options?.enabled ?? true;
+  const capacityDisabled = useIsFeatureDisabled("capacity");
+  const enabled = !capacityDisabled && (options?.enabled ?? true);
   const params = new URLSearchParams();
   if (options?.limit !== undefined) params.set("limit", String(options.limit));
   if (options?.cursor) params.set("cursor", options.cursor);
@@ -2002,7 +2076,7 @@ export function useCapacityDemand(options?: CapacityDemandQueryOptions) {
     options?.pod,
   ];
   const { guard, gatedKey } = useRadarFeature("capacity");
-  return useQuery<CapacityDemandResponse>({
+  const result = useQuery<CapacityDemandResponse>({
     queryKey: [...queryKey, ...gatedKey],
     queryFn: ({ signal }) =>
       guard(() =>
@@ -2015,8 +2089,9 @@ export function useCapacityDemand(options?: CapacityDemandQueryOptions) {
     staleTime: 15_000,
     refetchInterval: capacityRefetchInterval(options, enabled, options?.cursor),
     retry: shouldRetryCapacityQuery,
-    placeholderData: (previous) => previous, // Keep previous data visible during refetch
+    placeholderData: capacityDisabled ? undefined : (previous) => previous, // Keep previous data visible during refetch
   });
+  return maskDisabledQuery(result, capacityDisabled);
 }
 
 export interface CapacityActivityQueryOptions extends CapacityPageQueryOptions {
@@ -2028,7 +2103,8 @@ export interface CapacityActivityQueryOptions extends CapacityPageQueryOptions {
 }
 
 export function useCapacityActivity(options?: CapacityActivityQueryOptions) {
-  const enabled = options?.enabled ?? true;
+  const capacityDisabled = useIsFeatureDisabled("capacity");
+  const enabled = !capacityDisabled && (options?.enabled ?? true);
   const params = new URLSearchParams();
   if (options?.limit !== undefined) params.set("limit", String(options.limit));
   if (options?.cursor) params.set("cursor", options.cursor);
@@ -2050,7 +2126,7 @@ export function useCapacityActivity(options?: CapacityActivityQueryOptions) {
     options?.type,
   ];
   const { guard, gatedKey } = useRadarFeature("capacity");
-  return useQuery<CapacityActivityResponse>({
+  const result = useQuery<CapacityActivityResponse>({
     queryKey: [...queryKey, ...gatedKey],
     queryFn: ({ signal }) =>
       guard(() =>
@@ -2063,8 +2139,9 @@ export function useCapacityActivity(options?: CapacityActivityQueryOptions) {
     staleTime: 15_000,
     refetchInterval: capacityRefetchInterval(options, enabled, options?.cursor),
     retry: shouldRetryCapacityQuery,
-    placeholderData: (previous) => previous, // Keep previous data visible during refetch
+    placeholderData: capacityDisabled ? undefined : (previous) => previous, // Keep previous data visible during refetch
   });
+  return maskDisabledQuery(result, capacityDisabled);
 }
 
 // Cluster info
