@@ -94,9 +94,10 @@ function areaTone(data: SubstrateWorkspace, area: AttentionArea, base: StatusTon
 }
 
 /**
- * The actor-slot fact. Free slots on a pool whose workers lack the CPU or
- * memory for an actor of its templates are not room: the line says so rather
- * than reading them as free capacity.
+ * The actor-slot fact. Free slots are not counted out as room: Substrate's
+ * per-worker actor cap (1,000 by default) usually far exceeds what the
+ * workers' CPU and memory hold, so a free count would overstate capacity.
+ * Pools whose workers lack the CPU or memory for another actor are named.
  */
 function slotsFact(slots: NonNullable<SubstrateWorkspace['summary']['slots']>, freeSlots: SubstrateWorkspace['summary']['freeSlots'], partial: boolean): Omit<Fact, 'label'> {
   if (partial) return {
@@ -109,22 +110,17 @@ function slotsFact(slots: NonNullable<SubstrateWorkspace['summary']['slots']>, f
   const title = 'Over active workers, the only ones Substrate places actors on.'
   const free = slots.total - slots.used
   if (free <= 0) return { value: used, tone: 'degraded', title }
-  const roomy = (freeSlots ?? []).filter((f) => !f.lacking)
   const blocked = (freeSlots ?? []).filter((f) => f.lacking)
   const blockedFree = blocked.reduce((n, f) => n + f.free, 0)
   const lacking = new Set(blocked.map((f) => f.lacking))
   const what = lacking.size === 1 ? lackingText([...lacking][0]) : 'CPU or memory'
-  const unfit = `${blocked.length === 1 ? `${blocked[0].pool.name}’s workers have` : 'their workers have'} no ${what} left for an actor`
+  const unfit = `${blocked.length === 1 ? `${blocked[0].pool.name}’s workers have` : `${blocked.length} pools’ workers have`} no ${what} left for an actor`
   const fitTitle = `${title} Slots count actors only: placement also books each actor’s CPU and memory.`
   if (blockedFree > 0 && blockedFree >= free) {
-    return { value: `${used} (${countText(free)} free, but ${unfit})`, tone: 'degraded', title: fitTitle }
+    return { value: `${used} · ${unfit}`, tone: 'degraded', title: fitTitle }
   }
-  const top = roomy[0]
-  const where = top && roomy.length > 1 ? `, ${top.free} of them on ${top.pool.name}` : top ? ` on ${top.pool.name}` : ''
-  if (blockedFree > 0) {
-    return { value: `${used} (${countText(free - blockedFree)} free${where}; ${countText(blockedFree)} more where ${unfit})`, tone: 'healthy', title: fitTitle }
-  }
-  return { value: `${used} (${countText(free)} free${where})`, tone: 'healthy', title }
+  if (blockedFree > 0) return { value: `${used} · ${unfit}`, tone: 'healthy', title: fitTitle }
+  return { value: used, tone: 'healthy', title: fitTitle }
 }
 
 /** The status line: pools, workers, slots, actors, templates. A value Radar did not read says so, never 0. */

@@ -47,7 +47,8 @@ describe('Agent Substrate overview, connected', () => {
     const html = render(workspace())
     expect(html).toContain('3 pools · 1 short of workers · 1 full')
     expect(html).toContain('18 active · 1 draining · 1 unavailable')
-    expect(html).toContain('212 of 236 actor slots used (24 free, 21 of them on batch-pool)')
+    expect(html).toContain('212 of 236 actor slots used')
+    expect(html).not.toContain('free,')
     const doc = new DOMParser().parseFromString(html, 'text/html')
     const poolsLink = [...doc.querySelectorAll('button')].find((b) => b.textContent === 'Pools →')
     expect(poolsLink?.parentElement?.textContent).toContain('18 active')
@@ -334,7 +335,7 @@ describe('Agent Substrate status line beside the inventory', () => {
     ])
   })
 
-  it('never reads free slots as free capacity when no worker has the CPU or memory for an actor', async () => {
+  it('never counts free slots as room, and names pools with no CPU or memory for another actor', async () => {
     const { overviewFacts } = await import('./SubstrateOverview')
     const slotLine = (data: ReturnType<typeof workspace>) => {
       const f = overviewFacts(data).find((f) => words(renderToStaticMarkup(<>{f.label}</>)) === 'Actor slots')!
@@ -344,15 +345,17 @@ describe('Agent Substrate status line beside the inventory', () => {
     const pool = { namespace: 'kagent', name: 'agent-pool' }
     // The live case: one worker, 1,000 slots, 1 used, and not the CPU for a second actor.
     const live = { ...base, summary: { ...base.summary, pools: { total: 1, short: 0, full: 0, noRoom: 1 }, slots: { used: 1, total: 1000 }, freeSlots: [{ pool, free: 999, lacking: 'cpu' as const }] } }
-    expect(slotLine(live)).toEqual({ value: '1 of 1,000 actor slots used (999 free, but agent-pool’s workers have no CPU left for an actor)', tone: 'degraded' })
+    expect(slotLine(live)).toEqual({ value: '1 of 1,000 actor slots used · agent-pool’s workers have no CPU left for an actor', tone: 'degraded' })
     const poolsFact = overviewFacts(live).find((f) => words(renderToStaticMarkup(<>{f.label}</>)) === 'Worker pools')!
     expect(poolsFact.value).toBe('1 pool · 1 with no room for an actor')
     expect(poolsFact.tone).not.toBe('healthy')
-    // Mixed: the free count is the room that is left; the rest is named, not added in.
+    // Mixed: the pool without room is named; the others' free slots are not counted out as room.
     const mixed = { ...base, summary: { ...base.summary, freeSlots: [{ pool: { namespace: 'batch', name: 'batch-pool' }, free: 21, lacking: 'memory' as const }, { pool: { namespace: 'agent-ns', name: 'agent-pool' }, free: 3 }] } }
-    expect(slotLine(mixed)).toEqual({ value: '212 of 236 actor slots used (3 free on agent-pool; 21 more where batch-pool’s workers have no memory left for an actor)', tone: 'healthy' })
-    // An older Radar sends no lacking: the line reads as it always did.
-    expect(slotLine(base)).toEqual({ value: '212 of 236 actor slots used (24 free, 21 of them on batch-pool)', tone: 'healthy' })
+    expect(slotLine(mixed)).toEqual({ value: '212 of 236 actor slots used · batch-pool’s workers have no memory left for an actor', tone: 'healthy' })
+    const two = { ...base, summary: { ...base.summary, freeSlots: [{ pool: { namespace: 'batch', name: 'batch-pool' }, free: 11, lacking: 'memory' as const }, { pool, free: 10, lacking: 'cpu' as const }, { pool: { namespace: 'agent-ns', name: 'agent-pool' }, free: 3 }] } }
+    expect(slotLine(two)).toEqual({ value: '212 of 236 actor slots used · 2 pools’ workers have no CPU or memory left for an actor', tone: 'healthy' })
+    // No pool short of CPU or memory (or an older Radar that sends no lacking): just the count.
+    expect(slotLine(base)).toEqual({ value: '212 of 236 actor slots used', tone: 'healthy' })
   })
 
   it('folds an unmeasured Prometheus into one unknown fact', async () => {
