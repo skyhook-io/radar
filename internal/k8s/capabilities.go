@@ -293,6 +293,7 @@ type FeatureCapabilities struct {
 	VulnerabilityIntel      bool `json:"vulnerabilityIntel"`      // /api/vulnerabilities carries KEV and EPSS when Radar Cloud provides them, and answers kev=1
 	// GET /api/sealedsecrets/controller
 	SealedSecretsController bool `json:"sealedSecretsController"`
+	LoggingPodShipping      bool `json:"loggingPodShipping"` // GET /api/logging/pods/{namespace}/{name}
 	// GET /api/traefik/routes
 	TraefikRoutes bool `json:"traefikRoutes"`
 	// POST /api/cronjobs/{namespace}/{name}/trigger accepts {"jobName": ...};
