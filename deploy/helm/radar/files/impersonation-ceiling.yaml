@@ -34,14 +34,6 @@ always:
 read:
   # Bound cluster-wide.
   cluster:
-    # Agent Substrate: the token each signed-in person mints for Substrate's
-    # shared reader, so their own access decides (internal/substrate/conn.go:416).
-    # Named, so no other ServiceAccount's token can be minted.
-    - groups: [""]
-      resources: ["serviceaccounts/token"]
-      resourceNames: ["ate-client"]
-      verbs: [create]
-      collection: agentSubstrate
     # Permission checks: pod debug access (internal/server/pod_debug_access.go:51),
     # resource-action access (internal/server/resource_action_access.go:166),
     # rightsizing inventory (pkg/k8score/capabilities.go:46), reachability test
@@ -364,6 +356,18 @@ capabilities:
       resources: ["pods"]
       verbs: [delete]
       collection: cloudnativePg
+    # Agent Substrate: the token each signed-in person mints for Substrate's
+    # shared reader, so their own access decides (internal/substrate/conn.go:416).
+    # Named, so no other ServiceAccount's token can be minted. Here rather than
+    # in read, which is bound cluster-wide and would match an ate-client in any
+    # namespace; the token usually has full rights in Substrate, and operate in
+    # Substrate's namespace already reaches that power (it can patch
+    # Substrate's Deployments), so this adds none.
+    - groups: [""]
+      resources: ["serviceaccounts/token"]
+      resourceNames: ["ate-client"]
+      verbs: [create]
+      collection: agentSubstrate
   # Edit is operate plus every write verb on the catalogue (below) and on the
   # groups of the rbac.crdGroups collections Radar collects (collections,
   # below): YAML apply, edit, delete and dry-run.
