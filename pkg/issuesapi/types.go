@@ -550,7 +550,33 @@ type FinalizerRemoval struct {
 	Kubectl string `json:"kubectl"`
 }
 
+// SchedulingBlocker names a placement predicate that no observed node satisfies.
+type SchedulingBlocker struct {
+	Kind  string `json:"kind"`
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+const MissingNodeSelectorBlocker = "missing_node_selector"
+
+// SchedulingBlockerSummary counts matching visible workload issues in one cluster.
+type SchedulingBlockerSummary struct {
+	ID                string            `json:"id"`
+	Blocker           SchedulingBlocker `json:"blocker"`
+	Severity          Severity          `json:"severity"`
+	FirstSeen         *time.Time        `json:"first_seen,omitempty"`
+	AffectedWorkloads int               `json:"affected_workloads"`
+}
+
+type SchedulingBlockerMembership struct {
+	ID string `json:"id"`
+	SchedulingBlocker
+}
+
 type Issue struct {
+	SchedulingBlocker *SchedulingBlockerMembership `json:"scheduling_blocker,omitempty"`
+	SchedulingPodUID  string                       `json:"-"`
+
 	// Degraded replaces the message, cause and action for a caller who can't
 	// make RequiredReads. Evidence-derived onset is withheld too, unless the
 	// degraded form preserves independently readable subject timing. Without
@@ -817,6 +843,12 @@ type NoRecentChangesMarker struct {
 const NoRecentChangesScopeAdmissionPolicy = "admission_policy"
 
 type Response struct {
+	SchedulingBlockerView bool                       `json:"scheduling_blocker_view,omitempty"`
+	SchedulingBlockers    []SchedulingBlockerSummary `json:"scheduling_blockers,omitempty"`
+	SchedulingScope       *resourceapi.Scope         `json:"scheduling_scope,omitempty"`
+	SchedulingNodeGap     readreason.Code            `json:"scheduling_node_gap,omitempty"`
+	NextMemberAfter       string                     `json:"next_member_after,omitempty"`
+
 	Issues              []Issue         `json:"issues"`
 	Total               int             `json:"total"`
 	TotalMatched        int             `json:"total_matched"`

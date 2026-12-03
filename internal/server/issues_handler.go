@@ -91,6 +91,9 @@ func (s *Server) recentChangeViewer(ctx context.Context) meaningfulchanges.Viewe
 //	filter=    optional CEL predicate over each row (bindings include source)
 //	limit=     default 200, max 1000 (counts issue groups, not member objects)
 //	view=      flat → raw pre-fold evidence rows (debug); default → grouped
+//	           blockers → one row per verified shared scheduling blocker
+//	blocker=   with view=blockers, list the blocker’s workload issues
+//	after=     continue a blocker member page after this workload issue ID
 func (s *Server) handleIssues(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
@@ -103,6 +106,11 @@ func (s *Server) handleIssues(w http.ResponseWriter, r *http.Request) {
 	}
 
 	q := r.URL.Query()
+	blockerView := q.Get("view") == "blockers"
+	if err := issues.ValidateSchedulingBlockerQuery(blockerView, q.Get("blocker"), q.Get("after")); err != nil {
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	// Auth-filter the requested namespaces. nil = "all namespaces" (user
 	// is unrestricted); non-nil empty = "user has no access to anything
@@ -116,7 +124,7 @@ func (s *Server) handleIssues(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusForbidden, "no access to the requested namespace(s)")
 			return
 		}
-		s.writeJSON(w, map[string]any{"issues": []any{}, "total": 0, "total_matched": 0})
+		s.writeJSON(w, issuesapi.Response{Issues: []issuesapi.Issue{}, SchedulingBlockerView: blockerView})
 		return
 	}
 
@@ -149,21 +157,29 @@ func (s *Server) handleIssues(w http.ResponseWriter, r *http.Request) {
 	}
 
 	composeFilters := filters
+	if blockerView {
+		provider.ReadSchedulingBlockerEvidence(r.Context())
+		composeFilters.Severities = nil
+		composeFilters.FoldSchedulingAvailability = true
+	}
 	composeFilters.Limit = issues.NoLimit
 	composeFilters.Filter = nil
 	out, stats := issues.ComposeWithStats(provider, composeFilters)
 	helmIssues, _, helmUnchecked, helmIncomplete := s.nativeHelmIssuesForRequest(r, nil, filters.Kinds, "")
-	out, stats = issues.MergeExternalIssues(out, stats, filters, helmIssues)
-	// Shared base response shape (issues.ListResponse); surfaces add their
-	// own enrichments after this point.
-	resp := issues.NewListResponse(out, stats)
+	var resp issues.ListResponse
+	if blockerView {
+		resp = issues.ProjectSchedulingBlockerList(out, stats, filters, helmIssues, provider, q.Get("blocker"), q.Get("after"))
+	} else {
+		out, stats = issues.MergeExternalIssues(out, stats, filters, helmIssues)
+		resp = issues.NewListResponse(out, stats)
+	}
 	if helmIncomplete {
 		resp.UncheckedSources = append(resp.UncheckedSources, helmUnchecked)
 	}
 	resp.ClusterContext = provider.ClusterContextForIssues(namespaces, func(group, resource string) bool {
 		return len(s.getUserNamespaces(r, []string{"kube-system"})) > 0 && s.canRead(r, group, resource, "kube-system", "list")
 	})
-	if len(namespaces) == 1 && stats.TotalMatched == len(out) && meaningfulchanges.IssueChangesQueryEligible(q.Get("kind"), q.Get("filter"), q.Get("severity")) {
+	if !blockerView && len(namespaces) == 1 && stats.TotalMatched == len(out) && meaningfulchanges.IssueChangesQueryEligible(q.Get("kind"), q.Get("filter"), q.Get("severity")) {
 		if recentChangesReason := meaningfulchanges.IssueChangesReason(out); recentChangesReason != "" {
 			recentResult, err := meaningfulchanges.Recent(r.Context(), meaningfulchanges.Query{
 				Namespaces: []string{namespaces[0]},
@@ -189,6 +205,10 @@ func (s *Server) handleIssues(w http.ResponseWriter, r *http.Request) {
 		if visibility := k8s.BuildVisibilitySummary(result, k8s.VisibilityNamespace(namespaces)); visibility != nil {
 			resp.Visibility = visibility
 		}
+	}
+	if blockerView && !k8s.StillBound(r.Context()) {
+		s.writeReadFailure(w, "", errReadHandlesChanged, nil)
+		return
 	}
 	s.writeJSON(w, resp)
 }
@@ -299,6 +319,7 @@ func (s *Server) nativeHelmIssuesForRequest(r *http.Request, namespaces []string
 // request naming it pays for the read. A native Helm release (kind
 // HelmRelease, group helm.sh) is composed from its storage read as the
 // caller, and that one read also serves its history.
+// ?view=blockers attaches verified shared blocker membership to local issues.
 func (s *Server) handleResourceIssues(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
@@ -314,6 +335,9 @@ func (s *Server) handleResourceIssues(w http.ResponseWriter, r *http.Request) {
 		namespace = ""
 	}
 	correlateID := r.URL.Query().Get("correlate")
+	if namespace != "" && r.URL.Query().Get("view") == "blockers" {
+		provider.ReadSchedulingBlockerEvidence(r.Context())
+	}
 	var correlate []string
 	if correlateID != "" {
 		correlate = []string{correlateID}

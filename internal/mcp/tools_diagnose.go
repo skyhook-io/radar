@@ -398,7 +398,7 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 	if podsErr != nil && !podsNotListable && !podsCacheWarming {
 		return nil, podsErr
 	}
-	issueSummary, issueRows, _ := computeMCPIssueContext(ctx, cache, canonicalGroup, canonicalKind, input.Namespace, input.Name, true)
+	issueSummary, issueRows, _ := computeMCPIssueContext(ctx, cache, canonicalGroup, canonicalKind, input.Namespace, input.Name, true, false)
 	resCtx := buildMCPResourceContextWithStaleChecks(
 		ctx,
 		obj,

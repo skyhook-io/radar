@@ -3,6 +3,8 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -12,13 +14,70 @@ import (
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/karpenter"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 )
+
+func TestSchedulingBlockerMCPMemberPage(t *testing.T) {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "first", Namespace: "team"},
+		Spec:       corev1.PodSpec{NodeSelector: map[string]string{"tier": "special"}},
+		Status: corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{{
+			Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable,
+			Message: "0/1 nodes are available: 1 node(s) didn't match Pod's node affinity/selector.",
+		}}},
+	}
+	second := pod.DeepCopy()
+	second.Name = "second"
+	if err := k8s.InitTestResourceCache(fake.NewClientset(pod, second)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetResourceCache)
+	nodes := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/nodes" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"kind":"PartialObjectMetadataList","apiVersion":"meta.k8s.io/v1","items":[{"metadata":{"name":"worker"}}]}`))
+	}))
+	t.Cleanup(nodes.Close)
+	previous := k8s.SetTestConfig(&rest.Config{Host: nodes.URL})
+	t.Cleanup(func() { k8s.SetTestConfig(previous) })
+	read := func(input issuesInput) issuesapi.Response {
+		t.Helper()
+		result, _, err := handleIssuesTool(t.Context(), nil, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var resp issuesapi.Response
+		if err := json.Unmarshal([]byte(extractText(t, result)), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	input := issuesInput{View: "blockers", Kind: "Pod", Limit: 1}
+	summary := read(input)
+	if !summary.SchedulingBlockerView || len(summary.SchedulingBlockers) != 1 || summary.SchedulingBlockers[0].AffectedWorkloads != 2 {
+		t.Fatalf("unexpected summary: %+v", summary)
+	}
+	input.Blocker = summary.SchedulingBlockers[0].ID
+	page := read(input)
+	if len(page.Issues) != 1 || page.NextMemberAfter != page.Issues[0].ID {
+		t.Fatalf("unexpected first page: %+v", page)
+	}
+	input.After = page.NextMemberAfter
+	last := read(input)
+	if len(last.Issues) != 1 || last.Issues[0].ID == page.Issues[0].ID || last.NextMemberAfter != "" {
+		t.Fatalf("unexpected last page: %+v", last)
+	}
+}
 
 func TestMCPRelatedIssuesAuthorizeNodeClassSubject(t *testing.T) {
 	initMCPRelatedIssueAuthDiscovery(t)

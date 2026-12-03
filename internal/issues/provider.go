@@ -19,6 +19,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/cnpg"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/timeutil"
 )
 
@@ -44,6 +45,8 @@ type CacheProvider struct {
 	webhookRefs        []k8s.AdmissionWebhookServiceReference
 	podTemplateSources podTemplateSources
 	detectScope        *k8s.DetectScope
+	schedulingNodes    func() []k8s.NodeFacts
+	schedulingNodeRead readreason.Code
 }
 
 // NewCacheProviderFor returns a Provider over conn's caches, or
@@ -127,7 +130,7 @@ func (p *CacheProvider) DetectMissingRefs(namespaces []string) []k8s.Detection {
 // flattenNamespacedProblems convention applies unchanged.
 func (p *CacheProvider) DetectScheduling(namespaces []string) []k8s.Detection {
 	detect := func(ns string) []k8s.Detection {
-		out := k8s.DetectSchedulingProblems(p.cache, ns)
+		out := k8s.DetectSchedulingProblemsWithNodes(p.cache, ns, p.schedulingNodes)
 		out = append(out, k8s.DetectAdmissionProblems(p.cache, ns)...)
 		return out
 	}
@@ -143,6 +146,18 @@ func (p *CacheProvider) DetectScheduling(namespaces []string) []k8s.Detection {
 	out := flattenNamespacedProblems(perNs)
 	out = append(out, k8s.DetectPostBindProblemsForNamespaces(p.cache, namespaces)...)
 	return out
+}
+
+func (p *CacheProvider) ReadSchedulingBlockerEvidence(ctx context.Context) {
+	p.schedulingNodes = sync.OnceValue(func() []k8s.NodeFacts {
+		facts, code := k8s.ReadSchedulingNodeFacts(ctx)
+		p.schedulingNodeRead = code
+		return facts
+	})
+}
+
+func (p *CacheProvider) SchedulingNodeReadError() readreason.Code {
+	return p.schedulingNodeRead
 }
 
 func (p *CacheProvider) DetectCAPIProblems(namespaces []string) []k8s.Detection {

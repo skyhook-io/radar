@@ -1253,6 +1253,21 @@ For `get_cost` and `get_rightsizing`, see [Cost and rightsizing evidence limits]
 | `get_cost` | Estimated costs from OpenCost or Kubecost: namespace summary, workload/node breakdown, or summarized trend. Hourly rates and 730-hour projections; availability, scope and missing evidence are explicit. See [evidence limits](#cost-and-rightsizing-evidence-limits). | `view` (summary default, workloads, nodes, trend), `namespace` (required for workloads; filters summary/trend), `kind` + `name` (one workload), `name` (one node), `range` (trend: 6h, 24h default, 7d), `include_points` (trend only, default false), `limit` (row views: 1–100, default 20) |
 | `get_rightsizing` | CPU/memory request recommendations using a 7-day Prometheus lookback. Workload scope is cheap; namespace/cluster scans run in the background for up to three minutes. Running responses include `scanId`, `scanStatus`, and `nextCall`; follow that call to retrieve progress without restarting completed batches. Scans are retained up to 15 minutes; use `refresh=true` after changes. Results prioritize evidenced safety risks, then increases, reductions, and routine reviews; ties use replica-weighted request delta. Check confidence and manual-review reasons; reductions do not directly imply bill savings. | `scope` (required: workload, namespace, cluster), `kind` + `name` (workload), `namespace` (workload or namespace scope), `namespaces` (namespace scope only, nonempty array; mutually exclusive with namespace), `include_all` (default false; workload always returns all), `classification` (scan only: reduction, increase, review, need_data, in_range), `limit` (scan only: 1–100, default 20), `scan_id` (retrieve one scan with the same scope/namespaces), `refresh` (scan only; start fresh, cannot combine with scan_id) |
 
+Use `view: "blockers"` on `issues` (or `view=blockers` on `GET /api/issues`)
+to combine workload issues that share a verified scheduling blocker on this
+cluster. The response sets `scheduling_blocker_view` and returns summaries in
+`scheduling_blockers` alongside the ordinary `issues` rows. Both count toward
+the response limit. Namespace, kind, and CEL narrow workload issues first. A
+severity filter applies to the resulting summaries and ordinary issues. Each
+summary counts matching workloads backed by readable Pod and workload evidence.
+An inconclusive selector or unavailable Node inventory leaves the workload
+issues visible.
+To see a summary's workloads, use the same view and filters with its ID in
+`blocker`. Send the returned `next_member_after` as `after` for the next page.
+Use `get_resource` with `include: "scheduling-blocker"` (or `view=blockers`
+on the REST resource issues route) to see local issues with the verified
+blocker ID attached. That read concerns the requested resource.
+
 API group is part of a resource's identity. Radar infers the canonical group for built-in kinds, but callers should pass `group` for a supported CRD or whenever a Kind can exist in more than one group. For example, diagnose an Argo Rollout with:
 
 ```json

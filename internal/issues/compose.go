@@ -214,6 +214,9 @@ func ComposeWithStats(p Provider, f Filters) ([]Issue, ComposeStats) {
 	out = dedupeHPAOverMissingTarget(out)
 	out = dedupeRepeatedCronJobFailureOverChild(out)
 	out = dedupeWorkloadDegradedOverChild(out)
+	if provider, ok := p.(*CacheProvider); ok && f.FoldSchedulingAvailability {
+		out = provider.foldSchedulingAvailability(out, f.CanReadEvidence)
+	}
 	out = dedupeConditionOverMissingRef(out)
 	out = dedupePVCPendingOverMissingRef(out)
 

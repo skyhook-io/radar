@@ -91,13 +91,16 @@ func (a mcpPolicyReportLookupAdapter) FindingsFor(group, kind, namespace, name s
 // Pascal-singular kind required: the composer's Filters.Kinds matcher
 // case-folds both sides but doesn't plural-to-singular convert. Callers
 // pass canonicalKind from obj's TypeMeta.
-func computeMCPIssueContext(ctx context.Context, cache *k8s.ResourceCache, group, kind, namespace, name string, includeFacts bool) (*resourcecontext.IssueSummary, []issues.Issue, *k8s.NodeCertificateReport) {
+func computeMCPIssueContext(ctx context.Context, cache *k8s.ResourceCache, group, kind, namespace, name string, includeFacts, includeBlocker bool) (*resourcecontext.IssueSummary, []issues.Issue, *k8s.NodeCertificateReport) {
 	if cache == nil {
 		return nil, nil, nil
 	}
 	provider := issues.NewCacheProviderFor(k8s.BoundOrCurrent(ctx))
 	if provider == nil {
 		return nil, nil, nil
+	}
+	if namespace != "" && includeBlocker {
+		provider.ReadSchedulingBlockerEvidence(ctx)
 	}
 	namespaces := issueNamespacesForResource(namespace)
 	// RelatedIssues is owner-aware and uncapped: get_resource on a workload

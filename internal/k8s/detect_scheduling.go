@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -15,16 +16,20 @@ import (
 	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/client-go/metadata"
 
 	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
 	"github.com/skyhook-io/radar/pkg/gkedisk"
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/karpenter"
+	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/scheduling"
 	"github.com/skyhook-io/radar/pkg/timeutil"
@@ -259,7 +264,7 @@ func countNodesMatchingExpr(nodes []NodeFacts, e MatchExpr) int {
 func countNodesWithLabel(nodes []NodeFacts, key, val string) int {
 	n := 0
 	for _, node := range nodes {
-		if node.Labels[key] == val {
+		if value, present := node.Labels[key]; present && value == val {
 			n++
 		}
 	}
@@ -309,6 +314,13 @@ func sortedKeys(m map[string]string) []string {
 // all namespaces. Post-bind (ContainerCreating/CNI/volume) and admission
 // (quota with no Pod) failures are handled by separate detectors.
 func DetectSchedulingProblems(cache *ResourceCache, namespace string) []Detection {
+	return DetectSchedulingProblemsWithNodes(cache, namespace, nil)
+}
+
+// DetectSchedulingProblemsWithNodes uses the optional fresh, authorized Node
+// inventory only to establish shared blockers. Cached facts can explain an
+// individual issue but cannot establish that no node in the cluster matches.
+func DetectSchedulingProblemsWithNodes(cache *ResourceCache, namespace string, freshNodes func() []NodeFacts) []Detection {
 	if cache == nil {
 		return nil
 	}
@@ -368,11 +380,75 @@ func DetectSchedulingProblems(cache *ResourceCache, namespace string) []Detectio
 				CapacityRelevant:           podRequiresKarpenterNodePool(pod),
 				CapacityRelevantCorrelated: podEvaluatedAgainstKarpenterPools(pod, karpenterPools()),
 			}
+			if freshNodes != nil && vol == nil && selectorBlockerCandidate(pod, total, reasons) {
+				detection.SchedulingBlocker = missingNodeSelectorBlocker(pod.Spec.NodeSelector, total, freshNodes())
+				if detection.SchedulingBlocker != nil {
+					detection.SchedulingPodUID = string(pod.UID)
+				}
+			}
 			setDetectionOnset(&detection, now, cond.LastTransitionTime.Time)
 			problems = append(problems, detection)
 		}
 	}
 	return problems
+}
+
+func selectorBlockerCandidate(pod *corev1.Pod, total int, reasons []SchedulingReason) bool {
+	if total <= 0 || len(pod.Spec.NodeSelector) == 0 || !usesDefaultScheduler(pod) || hasLaterFilterReason(reasons) {
+		return false
+	}
+	selectorMismatch := false
+	for _, reason := range reasons {
+		switch reason.Class {
+		case SchedVolumeBinding, SchedVolumeNodeAffinity, SchedVolumeCount, SchedOther:
+			return false
+		case SchedNodeAffinitySelector:
+			selectorMismatch = selectorMismatch || reason.NodeCount > 0
+		}
+	}
+	return selectorMismatch
+}
+
+func missingNodeSelectorBlocker(selector map[string]string, total int, nodes []NodeFacts) *issuesapi.SchedulingBlocker {
+	if len(nodes) == 0 || len(nodes) != total {
+		return nil
+	}
+	var blocker *issuesapi.SchedulingBlocker
+	for key, value := range selector {
+		if countNodesWithLabel(nodes, key, value) > 0 {
+			continue
+		}
+		if blocker != nil {
+			return nil
+		}
+		blocker = &issuesapi.SchedulingBlocker{Kind: issuesapi.MissingNodeSelectorBlocker, Key: key, Value: value}
+	}
+	return blocker
+}
+
+func ReadSchedulingNodeFacts(ctx context.Context) ([]NodeFacts, readreason.Code) {
+	config := ConfigFromContext(ctx)
+	if config == nil {
+		return nil, readreason.ClusterDisconnected
+	}
+	client, err := metadata.NewForConfig(config)
+	if err != nil {
+		return nil, readreason.ReadError
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	nodes, err := client.Resource(corev1.SchemeGroupVersion.WithResource("nodes")).List(ctx, metav1.ListOptions{Limit: 5000})
+	if err != nil {
+		return nil, readreason.ReadError
+	}
+	if nodes.Continue != "" {
+		return nil, readreason.ListTooLarge
+	}
+	facts := make([]NodeFacts, 0, len(nodes.Items))
+	for _, node := range nodes.Items {
+		facts = append(facts, NodeFacts{Name: node.Name, Labels: node.Labels})
+	}
+	return facts, ""
 }
 
 func podScheduledCondition(pod *corev1.Pod) *corev1.PodCondition {

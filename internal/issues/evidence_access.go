@@ -1,6 +1,10 @@
 package issues
 
-import "time"
+import (
+	"time"
+
+	"github.com/skyhook-io/radar/pkg/resourceid"
+)
 
 // EvidenceView is how a finding that rests on RequiredReads reaches a caller.
 type EvidenceView int
@@ -100,10 +104,28 @@ func applyEvidenceAccess(list []Issue, canRead func(EvidenceRead) bool, allowUnf
 }
 
 func forEvidence(issue Issue, canRead func(EvidenceRead) bool, allowUnfiltered bool) (Issue, EvidenceView) {
+	if issue.SchedulingBlocker != nil && !canReadSchedulingBlocker(issue, canRead, allowUnfiltered) {
+		issue.SchedulingBlocker = nil
+	}
 	view := ViewEvidence(issue.RequiredReads, issue.Degraded, issue.ExpectedWhenVerified, canRead, allowUnfiltered)
 	if view == EvidenceDegraded {
 		issue = degradeIssue(issue)
 		issue.ExpectedWhenVerified = false
 	}
 	return issue, view
+}
+
+func canReadSchedulingBlocker(issue Issue, canRead func(EvidenceRead) bool, allowUnfiltered bool) bool {
+	reads := []EvidenceRead{
+		{Resource: "nodes", Verb: "list"},
+		{Resource: "pods", Namespace: issue.Namespace, Verb: "list", Exact: true},
+	}
+	if issue.Owner.Kind != "" {
+		owner, ok := resourceid.BuiltinForKind(issue.Owner.Kind)
+		if !ok || owner.Group != issue.Owner.Group {
+			return false
+		}
+		reads = append(reads, EvidenceRead{Group: owner.Group, Resource: owner.Resource, Namespace: issue.Owner.Namespace, Verb: "get", Exact: true})
+	}
+	return ViewEvidence(reads, nil, false, canRead, allowUnfiltered) == EvidenceFull
 }
