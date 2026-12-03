@@ -35,6 +35,9 @@ func (f *fakeUpgradeAuthorizer) CanGetSubresource(group, resource, subresource s
 	}
 	return EvidenceAuthorizationDecision{Authoritative: true}
 }
+func (f *fakeUpgradeAuthorizer) PersonCanGetSubresource(group, resource, subresource string) EvidenceAuthorizationDecision {
+	return f.CanGetSubresource(group, resource, subresource)
+}
 func (f *fakeUpgradeAuthorizer) FilterNamespacesByCanList(group, resource string, namespaces []string) ([]string, bool) {
 	f.filterCalls = append(f.filterCalls, group+"/"+resource)
 	return f.filtered, !f.filterUnchecked

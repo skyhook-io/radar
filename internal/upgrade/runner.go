@@ -40,6 +40,8 @@ type Options struct {
 	CanReadNodes                         bool
 	NodeProxyForbidden                   bool
 	NodeProxyRadarCeiling                bool
+	NodeRuntimeDirect                    bool
+	NodeRuntimeFailures                  []upgradereadiness.NodeRuntimeFailure
 	CanReadPersistentVolumes             bool
 	SourceObjects                        []metav1.Object
 	AdmissionWebhookConfigurations       []*unstructured.Unstructured
@@ -72,6 +74,8 @@ func RunFromCache(cache *k8s.ResourceCache, namespaces []string, opts Options) (
 		APIServices:                          opts.APIServices,
 		NodeProxyForbidden:                   opts.NodeProxyForbidden,
 		NodeProxyRadarCeiling:                opts.NodeProxyRadarCeiling,
+		NodeRuntimeDirect:                    opts.NodeRuntimeDirect,
+		NodeRuntimeFailures:                  opts.NodeRuntimeFailures,
 		NodeRuntimeEvidence:                  opts.NodeRuntimeEvidence,
 		SourceObjects:                        opts.SourceObjects,
 		SourceObjectUnavailableKinds:         opts.SourceObjectUnavailableKinds,

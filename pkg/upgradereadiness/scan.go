@@ -1209,9 +1209,24 @@ func appendCaveat(existing, addition string) string {
 	return existing + " " + addition
 }
 
+var nodeRuntimeFailureCaveats = map[NodeRuntimeFailure]string{
+	NodeRuntimeKubeletUntrusted:   "Radar couldn't verify a kubelet's serving certificate against the cluster CA, so it sent that kubelet nothing.",
+	NodeRuntimeKubeletUnreachable: "Radar's pod couldn't reach a kubelet.",
+	NodeRuntimeKubeletForbidden:   "A kubelet refused Radar's ServiceAccount, which needs get on nodes/metrics and nodes/configz.",
+}
+
 func nodeRuntimeCoverageCaveat(input *Input, unavailable string) string {
-	if input.Nodes == nil || !input.NodeProxyForbidden {
+	if input.Nodes == nil {
 		return unavailable
+	}
+	for _, failure := range input.NodeRuntimeFailures {
+		unavailable = appendCaveat(unavailable, nodeRuntimeFailureCaveats[failure])
+	}
+	if !input.NodeProxyForbidden {
+		return unavailable
+	}
+	if input.NodeRuntimeDirect {
+		return appendCaveat(unavailable, "The current identity can't get nodes/metrics and nodes/configz, so kubelet metrics and effective configuration weren't inspected.")
 	}
 	if input.NodeProxyRadarCeiling {
 		return appendCaveat(unavailable, "Not enabled for Radar on this cluster: needs nodes, so kubelet metrics and effective configuration weren't inspected.")

@@ -2,6 +2,7 @@ package upgrade
 
 import (
 	"context"
+	"log"
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
@@ -15,6 +16,7 @@ import (
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/upgradereadiness"
 )
 
@@ -37,6 +39,11 @@ type EvidenceAuthorizer interface {
 	// CanGetSubresource authorizes a cluster-scoped subresource get
 	// (nodes/proxy for kubelet metrics and effective configuration).
 	CanGetSubresource(group, resource, subresource string) EvidenceAuthorizationDecision
+	// PersonCanGetSubresource asks only whether the person may get a
+	// cluster-scoped subresource, without the ceiling: for evidence Radar reads
+	// as its own identity on their behalf (kubelet metrics and configuration in
+	// constrained mode).
+	PersonCanGetSubresource(group, resource, subresource string) EvidenceAuthorizationDecision
 	// FilterNamespacesByCanList returns the subset of namespaces where the
 	// identity can list the resource. complete is false when some namespace's
 	// check couldn't be answered, so it was left out without being denied.
@@ -181,6 +188,8 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 	var additionalServices []*corev1.Service
 	var nodeRuntimeEvidence []upgradereadiness.NodeRuntimeEvidence
 	var nodeProxyForbidden, nodeProxyRadarCeiling bool
+	var nodeRuntimeFailures []upgradereadiness.NodeRuntimeFailure
+	nodeRuntimeDirect := pkgauth.ConstrainedImpersonation()
 	var csiDrivers []*storagev1.CSIDriver
 	var schedulingV1Alpha2Objects []*unstructured.Unstructured
 	var schedulingV1Alpha2UnavailableKinds []string
@@ -190,7 +199,14 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 	eventNamespaces := cloneStrings(namespaces)
 	canReadNodes := !noAccess && canListEvidence(authz, "", "nodes", "")
 	nodeProxyDecision := EvidenceAuthorizationDecision{}
-	if !noAccess {
+	switch {
+	case noAccess:
+	case nodeRuntimeDirect:
+		nodeProxyDecision = authz.PersonCanGetSubresource("", "nodes", "metrics")
+		if nodeProxyDecision.Allowed && collect137Evidence {
+			nodeProxyDecision = authz.PersonCanGetSubresource("", "nodes", "configz")
+		}
+	default:
 		nodeProxyDecision = authz.CanGetSubresource("", "nodes", "proxy")
 	}
 	canGetNodeProxy := nodeProxyDecision.Allowed
@@ -224,9 +240,18 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 		if canReadNodes && canGetNodeProxy && cache.Nodes() != nil {
 			nodes, _ := cache.Nodes().List(labels.Everything())
 			nodeRuntimeCtx, cancelNodeRuntimeCollection := context.WithTimeout(ctx, upgradeNodeRuntimeCollectionTimeout)
-			var observedForbidden bool
-			nodeRuntimeEvidence, observedForbidden, nodeProxyRadarCeiling = collectUpgradeNodeRuntimeEvidence(nodeRuntimeCtx, nodes, collect137Evidence)
-			nodeProxyForbidden = nodeProxyForbidden || observedForbidden
+			if nodeRuntimeDirect {
+				if fetch, err := newKubeletFetcher(conn.Config()); err != nil {
+					nodeRuntimeFailures = []upgradereadiness.NodeRuntimeFailure{upgradereadiness.NodeRuntimeKubeletUntrusted}
+					log.Printf("[upgrade-impact] not reading kubelets directly: %v", err)
+				} else {
+					nodeRuntimeEvidence, _, _, nodeRuntimeFailures = collectNodeRuntimeEvidence(nodeRuntimeCtx, nodes, collect137Evidence, fetch)
+				}
+			} else {
+				var observedForbidden bool
+				nodeRuntimeEvidence, observedForbidden, nodeProxyRadarCeiling = collectUpgradeNodeRuntimeEvidence(nodeRuntimeCtx, nodes, collect137Evidence)
+				nodeProxyForbidden = nodeProxyForbidden || observedForbidden
+			}
 			cancelNodeRuntimeCollection()
 		}
 	}
@@ -255,6 +280,8 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 		CanReadNodes:                         canReadNodes,
 		NodeProxyForbidden:                   nodeProxyForbidden,
 		NodeProxyRadarCeiling:                nodeProxyRadarCeiling,
+		NodeRuntimeDirect:                    nodeRuntimeDirect,
+		NodeRuntimeFailures:                  nodeRuntimeFailures,
 		CanReadPersistentVolumes:             !noAccess && canListEvidence(authz, "", "persistentvolumes", ""),
 		SourceObjects:                        sourceObjects,
 		SourceObjectUnavailableKinds:         sourceObjectUnavailableKinds,

@@ -428,6 +428,28 @@ func TestNodeRuntimeCoverageExplainsMissingNodeProxyPermission(t *testing.T) {
 	}
 }
 
+// Read directly, a denial is the person's missing nodes/metrics and
+// nodes/configz, and a kubelet Radar couldn't verify or reach says so.
+func TestNodeRuntimeCoverageWhenRadarReadsKubeletsDirectly(t *testing.T) {
+	input := completeInput()
+	input.NodeRuntimeDirect = true
+	input.NodeProxyForbidden = true
+	input.NodeRuntimeEvidence = nil
+	check := checkByID(t, scan137(t, input), "removed-feature-gates")
+	if !strings.Contains(check.Caveat, "can't get nodes/metrics and nodes/configz") || strings.Contains(check.Caveat, "nodes/proxy") {
+		t.Fatalf("denied caveat = %q", check.Caveat)
+	}
+
+	input = completeInput()
+	input.NodeRuntimeDirect = true
+	input.NodeRuntimeEvidence = nil
+	input.NodeRuntimeFailures = []NodeRuntimeFailure{NodeRuntimeKubeletUntrusted, NodeRuntimeKubeletUnreachable}
+	check = checkByID(t, scan137(t, input), "removed-feature-gates")
+	if check.Status != CheckUnknown || !strings.Contains(check.Caveat, "couldn't verify a kubelet's serving certificate against the cluster CA") || !strings.Contains(check.Caveat, "couldn't reach a kubelet") {
+		t.Fatalf("failure caveat = %+v", check)
+	}
+}
+
 func TestNodeRuntimeCoverageDoesNotBlameNodeProxyWhenNodesAreUnavailable(t *testing.T) {
 	input := completeInput()
 	input.Nodes = nil
