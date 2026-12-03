@@ -4,7 +4,6 @@ import { fetchJSON } from './client'
 import { useCNPGClusterActivity, useCNPGOperator, useCNPGWorkspace, useCNPGRuntime } from './cnpg'
 import { guardRadarFeature, radarFeatureSupport } from './radarFeatures'
 
-vi.mock('../context/NavCustomization', () => ({ useIsFeatureDisabled: () => false }))
 vi.mock('@tanstack/react-query', () => ({ useQuery: vi.fn(), useMutation: vi.fn(), useQueryClient: vi.fn() }))
 vi.mock('./client', () => ({
   fetchJSON: vi.fn(),

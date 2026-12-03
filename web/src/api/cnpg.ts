@@ -1,7 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { CNPGKindCoverage, CNPGSchedulePreview, CNPGWorkspaceResponse, Grant, TimelineEvent } from '@skyhook-io/k8s-ui'
 import { fetchJSON, useRadarFeature } from './client'
-import { useIsFeatureDisabled } from '../context/NavCustomization'
 import { apiUrl } from './config'
 import { useReviewedActionMutation } from './reviewedActionMutation'
 import { shouldRetryRadarQuery } from './radarFeatures'
@@ -15,13 +14,8 @@ import { actionErrorCode, type ActionCapability, type ActionErrorCode, type Acti
 // CNPG issues on them and the no-schedule audit finding. One query feeds the
 // workspace screens, the Resources sidebar counts and the composed summaries,
 // so they can never disagree about what they count.
-function stripCNPGWorkspaceAudit(data: CNPGWorkspaceResponse): CNPGWorkspaceResponse {
-  return data.audit?.length ? { ...data, audit: [] } : data
-}
-
 export function useCNPGWorkspace(namespaces: string[], options?: { enabled?: boolean }) {
   const ns = [...namespaces].sort().join(',')
-  const checksDisabled = useIsFeatureDisabled('checks')
   return useQuery<CNPGWorkspaceResponse>({
     queryKey: ['cnpg', 'workspace', ns ],
     queryFn: ({ signal }) => fetchJSON<CNPGWorkspaceResponse>(`/cnpg/workspace${ns ? `?namespaces=${encodeURIComponent(ns)}` : ''}`, signal),
@@ -30,7 +24,6 @@ export function useCNPGWorkspace(namespaces: string[], options?: { enabled?: boo
     refetchInterval: 30_000,
     placeholderData: (prev) => prev,
     retry: shouldRetryRadarQuery,
-    select: checksDisabled ? stripCNPGWorkspaceAudit : undefined,
   })
 }
 
