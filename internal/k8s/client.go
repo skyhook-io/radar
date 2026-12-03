@@ -363,6 +363,7 @@ func doInit(opts InitOptions) error {
 	// This is safe for a read-only visibility tool
 	config.QPS = 50
 	config.Burst = 100
+	guardOwnSecretRequests(config)
 
 	clients, err := newSharedKubernetesClients(config)
 	if err != nil {
@@ -2043,6 +2044,7 @@ func prepareContext(name string) (*preparedContext, error) {
 	// severe client-side throttling during CRD discovery after context switch.
 	config.QPS = 50
 	config.Burst = 100
+	guardOwnSecretRequests(config)
 
 	clients, err := newSharedKubernetesClients(config)
 	if err != nil {

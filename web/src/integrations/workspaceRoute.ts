@@ -9,7 +9,7 @@ export interface WorkspaceScreenProps {
 }
 
 export interface WorkspaceRoute {
-  id: 'cnpg' | 'capacity' | 'velero' | 'substrate' | 'agent-sandbox'
+  id: 'cnpg' | 'capacity' | 'velero' | 'substrate' | 'agent-sandbox' | 'kagent'
   path: string
   label: string
   navView: 'resources' | 'capacity'

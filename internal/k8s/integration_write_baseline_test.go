@@ -204,7 +204,7 @@ func TestIntegrationWriteOwnerSwitch(t *testing.T) {
 		{name: "customer-managed RBAC", overrides: "cloud.defaultRbac.create=false,cloud.defaultRbac.integrationWrite.argocd.owner=true"},
 		{name: "owner tier off", overrides: "cloud.defaultRbac.owner=false,cloud.defaultRbac.integrationWrite.argocd.owner=true"},
 		{name: "OSS", overrides: "cloud.enabled=false,cloud.defaultRbac.integrationWrite.argocd.owner=true"},
-		{name: "RBAC disabled", overrides: "rbac.create=false,cloud.defaultRbac.integrationWrite.argocd.owner=true"},
+		{name: "RBAC disabled", overrides: "rbac.create=false,cloud.defaultRbac.create=false,cloud.defaultRbac.integrationWrite.argocd.owner=true"},
 		{name: "Argo collection off", overrides: "rbac.crdGroups.argo=false,cloud.defaultRbac.integrationWrite.argocd.owner=true"},
 		{name: "Argo collection off, all on", overrides: "rbac.crdGroups.argo=false,rbac.crdGroups.all=true,cloud.defaultRbac.integrationWrite.argocd.owner=true", granted: true},
 		{name: "member and viewer tiers off", overrides: "cloud.defaultRbac.member=false,cloud.defaultRbac.viewer=false,cloud.defaultRbac.integrationWrite.argocd.owner=true", granted: true},

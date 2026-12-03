@@ -13,7 +13,7 @@ const state = vi.hoisted(() => ({
   fleet: { data: undefined as IssuesResponse | undefined, isLoading: false, error: null as Error | null, dataUpdatedAt: 0, refetch: vi.fn() },
   subject: { data: undefined as SubjectIssuesResponse | undefined, isLoading: false, error: null as Error | null, dataUpdatedAt: 0, refetch: vi.fn() },
 }))
-vi.mock('../../api/client', () => ({ useCapabilities: () => ({ data: undefined }), useApplications: state.applications, useIssues: () => state.fleet, useSubjectIssues: () => state.subject, useIssueCorrelation: () => ({ data: undefined, error: null, isFetching: false, dataUpdatedAt: 0, refetch: vi.fn() }), useIssueRowChanges: () => undefined, useClusterInfo: () => ({ data: undefined }) }))
+vi.mock('../../api/client', () => ({ useCapabilities: () => ({ data: undefined }), useApplications: state.applications, useIssues: () => state.fleet, useSchedulingBlockerMembers: () => ({ isPending: true }), useSubjectIssues: () => state.subject, useIssueCorrelation: () => ({ data: undefined, error: null, isFetching: false, dataUpdatedAt: 0, refetch: vi.fn() }), useIssueRowChanges: () => undefined, useClusterInfo: () => ({ data: undefined }), useAuthMe: () => ({ isPending: false, data: undefined }), useRadarVersion: () => undefined }))
 // The Radar Cloud hints are off here; their gating has its own tests.
 vi.mock('../cloudHints/cloudHints', () => ({ useCloudHintsEnabled: () => false }))
 vi.mock('../diagnose/DiagnoseContext', () => ({ useDiagnose: () => ({ setupState: 'ready', unavailableReason: '' }) }))
@@ -218,5 +218,37 @@ describe('Helm notice in subject mode', () => {
     const html = render()
     expect(html).toContain('The selected Pod keeps crashing')
     expect(html).not.toContain('Helm releases couldn')
+  })
+})
+
+describe('shared scheduling blockers', () => {
+  const blocker = {
+    id: 'missing-pool',
+    blocker: { kind: 'missing_node_selector' as const, key: 'workload-pool', value: 'batch' },
+    severity: 'warning' as const,
+    affected_workloads: 720,
+  }
+
+  it('counts a blocker once and keeps critical workload issues ahead of a warning blocker', () => {
+    state.fleet.data = { issues: [issue], scheduling_blockers: [blocker], total: 2, total_matched: 2 }
+    const html = render('/issues')
+    expect(html).toContain('720 workloads affected')
+    expect(html.indexOf(issue.message)).toBeLessThan(html.indexOf('720 workloads affected'))
+    expect(html).not.toContain('(capped)')
+  })
+
+  it('keeps a blocker-only list out of the empty state and counts both kinds of rows at the cap', () => {
+    state.fleet.data = { issues: [], scheduling_blockers: [blocker], total: 1, total_matched: 2 }
+    const html = render('/issues')
+    expect(html).toContain('Showing 1 of 2 issues')
+    expect(html).not.toContain('No issues detected')
+    expect(html).toContain('720 workloads affected')
+  })
+
+  it('renders the selected resource issue in a resource-scoped view', () => {
+    state.fleet.data = { issues: [], scheduling_blockers: [blocker], total: 1, total_matched: 1 }
+    const html = render(subjectUrl)
+    expect(html).toContain(issue.message)
+    expect(html).not.toContain('workloads affected')
   })
 })

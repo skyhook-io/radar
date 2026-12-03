@@ -600,6 +600,7 @@ import type {
   Check,
   Issue,
   IssueRecentChange,
+  SchedulingBlockerSummary,
 } from "@skyhook-io/k8s-ui";
 export type DashboardAudit = AuditCardData;
 export type { AuditFinding, ResourceGroup, CheckMeta, Check };
@@ -871,6 +872,9 @@ export function useUpgradeReadiness(target?: string) {
 // that honestly rather than presenting a capped list as if it were complete.
 export interface IssuesResponse {
   issues: Issue[]
+  scheduling_blockers?: SchedulingBlockerSummary[]
+  scheduling_node_gap?: string
+  next_member_after?: string
   total?: number
   total_matched?: number
   recent_changes?: IssueRecentChange[]
@@ -909,16 +913,34 @@ export interface UncheckedSource {
   namespaces?: string[];
 }
 
-export function useIssues(namespaces: string[] = [], enabled = true, kind?: string) {
+export function useIssues(namespaces: string[] = [], enabled = true, kind?: string, view?: 'blockers') {
   const params = new URLSearchParams();
   if (namespaces.length) params.set('namespaces', namespaces.join(','));
   if (kind) { params.set('kind', kind); params.set('limit', '1000'); }
+  if (view) params.set('view', view);
   const query = params.toString();
+  const key = kind ? ["issues", namespaces, kind] : ["issues", namespaces];
   return useQuery<IssuesResponse>({
-    queryKey: kind ? ["issues", namespaces, kind] : ["issues", namespaces],
-    queryFn: () => fetchJSON(`/issues${query ? `?${query}` : ''}`),
+    queryKey: view ? [...key, view] : key,
+    queryFn: ({ signal }) => fetchJSON(`/issues${query ? `?${query}` : ''}`, signal),
     staleTime: 30000,
     refetchInterval: ISSUES_REFRESH_INTERVAL_MS,
+    enabled,
+  });
+}
+
+export function useSchedulingBlockerMembers(blocker: SchedulingBlockerSummary, namespaces: string[], enabled: boolean) {
+  return useInfiniteQuery({
+    queryKey: ["issues", namespaces, "blockers", blocker.id, blocker.affected_workloads],
+    queryFn: ({ pageParam, signal }) => {
+      const params = new URLSearchParams({ view: "blockers", blocker: blocker.id, limit: "25" });
+      if (namespaces.length) params.set("namespaces", namespaces.join(","));
+      if (pageParam) params.set("after", pageParam);
+      return fetchJSON<IssuesResponse>(`/issues?${params}`, signal);
+    },
+    initialPageParam: "",
+    getNextPageParam: (page) => page.next_member_after,
+    staleTime: ISSUES_REFRESH_INTERVAL_MS,
     enabled,
   });
 }
@@ -1295,7 +1317,9 @@ export interface CertExpiry {
   expired?: boolean;
 }
 
-export function useSecretCertExpiry(namespaces: string[] = [], enabled = true) {
+// With readLive the expiry is read live from the person's Secrets, like the
+// Secrets list it sits in, so it refreshes with that list rather than on a timer.
+export function useSecretCertExpiry(namespaces: string[] = [], enabled = true, readLive = false) {
   const params =
     namespaces.length > 0 ? `?namespaces=${namespaces.join(",")}` : "";
   return useQuery<Record<string, CertExpiry>>({
@@ -1303,7 +1327,7 @@ export function useSecretCertExpiry(namespaces: string[] = [], enabled = true) {
     queryFn: () => fetchJSON(`/secrets/certificate-expiry${params}`),
     enabled,
     staleTime: 30000,
-    refetchInterval: 60000,
+    refetchInterval: readLive ? false : 60000,
   });
 }
 
@@ -2169,6 +2193,13 @@ function versionCheckQueryOptions(apiBase: string) {
     staleTime: 60 * 60 * 1000, // 1 hour
     retry: false, // Don't retry on failure
   };
+}
+
+/** The connected Radar's version, from the version check the app already runs; undefined until known. */
+export function useRadarVersion(): string | undefined {
+  const { data } = useQuery<VersionInfo>(versionCheckQueryOptions(getApiBase()))
+  const { radarVersion } = useRadarUpgradeHost()
+  return data?.currentVersion || radarVersion || undefined
 }
 
 export function useVersionCheck() {
@@ -5007,6 +5038,10 @@ export function useAvailablePorts(
 export function useUpdateResource() {
   const queryClient = useQueryClient();
   const { segment: emptyNamespaceSegment } = useEmptyNamespaceSegment();
+  const { data: capabilities } = useCapabilities();
+  const secretsReadLive =
+    radarFeatureSupport("secretLiveRead", capabilities, undefined) === "supported" &&
+    capabilities?.secretCollection === "disabled-by-policy";
 
   return useMutation({
     mutationFn: async ({
@@ -5091,6 +5126,16 @@ export function useUpdateResource() {
             variables.name,
           ],
         });
+      }
+      if (secretsReadLive && ["secret", "secrets"].includes(variables.kind.toLowerCase())) {
+        // Radar doesn't collect Secrets here, so no watch lags behind the
+        // write: the page reads the API server as this person. Read the
+        // saved Secret back rather than trusting the seed alone, and the
+        // certificate expiry, which no longer polls.
+        queryClient.invalidateQueries({
+          queryKey: ["resource", variables.kind, variables.namespace, variables.name],
+        });
+        queryClient.invalidateQueries({ queryKey: ["secret-cert-expiry"] });
       }
       queryClient.invalidateQueries({
         queryKey: ["resources", variables.kind],
@@ -6901,6 +6946,13 @@ export function isHelmReleaseReadDenied(error: unknown): boolean {
   return isForbiddenError(error) && (error as ApiError).data?.error_code === "release_read_denied";
 }
 
+// Radar didn't read Helm's storage because its Secret collection is turned off
+// (rbac.secretAccess: none). Granting the caller more access won't change this,
+// and an older Radar never sends it.
+export function isHelmReleaseNotCollected(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 503 && error.data?.error_code === "radar_kind_not_collected";
+}
+
 // Each observed read walks every object the caller can see, so an open drawer
 // follows the list's schedule while objects settle and otherwise refreshes
 // once a minute. A retryable error retries sooner.
@@ -6931,9 +6983,12 @@ export function useHelmRelease(
     queryFn: () => fetchJSON(`/helm/releases/${namespace}/${name}`),
     enabled: Boolean(namespace && name) && (options?.enabled ?? true),
     staleTime: 5000,
+    // A release Radar doesn't collect stays uncollected until an admin changes
+    // the chart, so neither a retry nor a poll would change the answer.
+    retry: (failureCount, error) => !isHelmReleaseNotCollected(error) && shouldRetryRadarQuery(failureCount, error),
     // Poll for live resource status updates (post-upgrade/rollback); a refusal
     // would only repeat.
-    refetchInterval: (query) => (isForbiddenError(query.state.error) ? false : 10000),
+    refetchInterval: (query) => (isForbiddenError(query.state.error) || isHelmReleaseNotCollected(query.state.error) ? false : 10000),
   });
 }
 

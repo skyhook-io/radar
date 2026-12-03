@@ -98,3 +98,10 @@ Constrained impersonation. Radar may read as each person, and also:
 {{- end }}
 Constrained mode only holds if nothing else grants Radar's service account impersonation or admin rights. Check: kubectl auth can-i impersonate users --as=system:serviceaccount:{{ $ns }}:{{ include "radar.serviceAccountName" . }}
 {{- end }}
+{{- if and .Values.rbac.create (or .Values.cloud.enabled (ne $mode "none")) (include "radar.secretAccessRestricted" . | eq "false") }}
+
+Radar's ServiceAccount can read Secrets in {{ if .Values.rbac.namespaces }}the namespaces in rbac.namespaces{{ else }}every namespace{{ end }}.
+Each person still sees only the Secrets their own RBAC allows. To remove this
+access, set rbac.secretAccess=none, or manual to grant it yourself in the
+namespaces you choose.
+{{- end }}

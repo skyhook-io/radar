@@ -1,14 +1,20 @@
 import { SlidersHorizontal } from 'lucide-react'
 import { SubstrateStateBar } from './SubstrateStateBar'
+import { shortRevision } from '@skyhook-io/k8s-ui/components/resources/resource-utils-kagent'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { clsx } from 'clsx'
 import { useSearchParams } from 'react-router-dom'
 import { Collapse, Input, SelectMenu, Tooltip, TruncatedText, WorkspaceCard, toneTextClass, useDisclosure, type SelectMenuOption } from '@skyhook-io/k8s-ui'
+import { useRadarFeature } from '../../api/client'
 import {
   useSubstrateActors,
   useSubstrateTemplates,
+  type KagentActor,
+  type KagentAgentRef,
+  type KagentAttribution,
   type SubstrateAPITier,
   type SubstrateActorRow,
+  type SubstratePoolsCoverage,
   type SubstrateActorState,
   type SubstrateActors as SubstrateActorsResponse,
   type SubstrateStatus,
@@ -21,6 +27,12 @@ import { FilterChips, Notice, RefreshFailedNotice, ScreenBody, Segments, Section
 import {
   ACTOR_SEGMENTS,
   ACTOR_STATE_LABEL,
+  agentFilterValue,
+  agentText,
+  kagentCellText,
+  kagentUnreadText,
+  kagentUnattributedText,
+  shortSessionId,
   coverageInPart,
   coverageReason,
   definitiveFailure,
@@ -34,7 +46,7 @@ import {
   type ActorSegment,
 } from './readings'
 import { SubstrateConnectNotice, SubstrateTierBanner } from './SubstrateConnect'
-import { ActorStateBadge, SUBSTRATE_WIDE, SubstrateHeader, SubstrateSourceLine, Unread, When } from './shared'
+import { ActorStateBadge, Name, SUBSTRATE_WIDE, SubstrateHeader, SubstrateSourceLine, Unread, When } from './shared'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 
 export const ACTORS_PAGE_SIZE = 50
@@ -64,6 +76,67 @@ export function sourcesNote(sources: ('snapshot' | 'atespace' | 'actor')[]): str
   return ''
 }
 
+/** The kagent filter's choices: which kagent sessions to list. */
+const KAGENT_FILTER_LABEL: Record<KagentAttribution['kind'] | 'sessions', string> = {
+  sessions: 'kagent sessions',
+  agentSession: 'Agent sessions',
+  sandbox: 'kagent sandboxes',
+  unattributed: 'Not tied to an Agent',
+}
+const KAGENT_OPTIONS: SelectMenuOption[] = [
+  { value: '', label: 'Any kagent link' },
+  ...(Object.keys(KAGENT_FILTER_LABEL) as (KagentAttribution['kind'] | 'sessions')[]).map((k) => ({ value: k, label: KAGENT_FILTER_LABEL[k] })),
+]
+
+/**
+ * Why a kagent-filtered list isn't asked for: support is still being checked (capabilities loading), the
+ * check failed (support unknown with an upgrade note, as useRadarFeature reports a failed check), or this
+ * Radar is too old. failed: the capabilities read settled without an answer.
+ */
+export function kagentSupportText(support: 'supported' | 'unsupported' | 'unknown', failed: boolean): string {
+  if (support === 'unsupported') return 'Listing actors by kagent Agent needs a newer Radar in this cluster.'
+  return failed
+    ? 'Radar couldn’t check whether this Radar supports kagent filters, so it doesn’t apply them.'
+    : 'Checking whether this Radar supports kagent filters…'
+}
+
+/** The support check is over, so the filters stay unapplied and can only be cleared. */
+export function kagentSupportSettled(support: 'supported' | 'unsupported' | 'unknown', failed: boolean): boolean {
+  return support === 'unsupported' || (support === 'unknown' && failed)
+}
+
+/**
+ * A row's kagent Agent: a button that lists that Agent's sessions, or what the session is instead.
+ * Only exact attributions name an Agent; a hint stays in the hover. The Agent's namespace is the
+ * actor's atespace, shown under its name, so the cell names the Agent alone.
+ */
+function AgentCell({ row, onAgent, coverage }: { row: SubstrateActorRow; onAgent?: (agent: KagentAgentRef) => void; coverage?: SubstratePoolsCoverage }) {
+  const k: KagentActor | undefined = row.kagent
+  if (!k) return <span className="text-theme-text-tertiary">—</span>
+  const session = `kagent session ${shortSessionId(k.sessionId)}`
+  if (k.kind === 'agentSession') {
+    const agent = k.agent
+    // Wraps after a hyphen, never mid-word, as the template column does.
+    const label = <Name name={agent.name} className="text-[12px]" />
+    const hover = `${session} of Agent ${agentText(agent)}${k.earlierRevision ? `, on an earlier revision (${k.revision}) than the one new sessions start on` : ''}.${onAgent ? ' Click to list its sessions.' : ''}`
+    return (
+      <Tooltip content={hover} wrapperClassName="min-w-0 w-full">
+        <span className="block min-w-0">
+          {onAgent ? (
+            <button type="button" onClick={(e) => { e.stopPropagation(); onAgent(agent) }} className="text-left text-accent-text hover:underline">{label}</button>
+          ) : label}
+          <span className="block text-xs leading-4 text-theme-text-tertiary">{k.newSessions ? 'new sessions' : k.earlierRevision ? 'earlier revision' : k.desired ? 'desired revision' : 'revision'} · {shortRevision(k.revision) || 'not reported'}</span>
+        </span>
+      </Tooltip>
+    )
+  }
+  return (
+    <Line title={k.kind === 'sandbox' ? `${session}: a kagent sandbox, not an Agent’s chat.` : `${session}. ${kagentUnattributedText(k, row.atespace, coverage)}`} className="text-xs text-theme-text-tertiary">
+      {kagentCellText(k)}
+    </Line>
+  )
+}
+
 /** An actor as the workspace tables' row identity. Actors are not Kubernetes objects; the drawer this opens is Substrate's own. */
 export const ACTOR_ROW_KIND = 'SubstrateActor'
 
@@ -85,20 +158,32 @@ function Line({ children, title, className }: { children: ReactNode; title?: Rea
   return title ? <Tooltip content={title} wrapperClassName="min-w-0 w-full">{line}</Tooltip> : line
 }
 
-function SnapshotCell({ row }: { row: SubstrateActorRow }) {
+function SnapshotCell({ row, session = false }: { row: SubstrateActorRow; session?: boolean }) {
   const s = row.newestSnapshot
   if (!s) return <Line title="No snapshot yet: it boots fresh." className="text-theme-text-tertiary">none yet · boots fresh</Line>
   const d = durableText(s)
   const short = s.durable === 'none' && s.locality ? 'only on its node' : d.text
   // Stored is the expected case; a snapshot at risk says so on a second line, so the warning is never cut off.
   return (
-    <Tooltip content={`Generation ${s.generation}, ${fidelityLabel(s.fidelity)}: ${d.title} ${resumeSentence(row)}`} wrapperClassName="min-w-0 w-full">
+    <Tooltip content={`Generation ${s.generation}, ${session && s.fidelity === 'volumes' ? 'saved files on attached volumes, without process memory' : fidelityLabel(s.fidelity)}: ${d.title} ${resumeSentence(row)}`} wrapperClassName="min-w-0 w-full">
       <span className="block min-w-0 text-[12.5px]">
-        <span className="block whitespace-nowrap">gen {s.generation} · {s.fidelity === 'rootfs' ? 'root fs' : fidelityLabel(s.fidelity)}</span>
+        <span className="block">{session ? `Snapshot generation ${s.generation}` : <>gen {s.generation} · {s.fidelity === 'rootfs' ? 'root fs' : fidelityLabel(s.fidelity)}</>}</span>
         {d.tone !== 'healthy' && <span className={clsx('block text-xs leading-4', toneTextClass(d.tone))}>{short}</span>}
       </span>
     </Tooltip>
   )
+}
+
+/**
+ * An actor's name in a row. A kagent session's is session-<UUID>, which would wrap over several lines:
+ * it reads "session <random tail>" (shortSessionId), the whole name on hover. Search still matches the
+ * whole name.
+ */
+function ActorName({ row }: { row: SubstrateActorRow }) {
+  if (row.kagent) {
+    return <TruncatedText text={`session ${shortSessionId(row.kagent.sessionId)}`} tooltip={row.name} className="font-mono text-[12.5px]" />
+  }
+  return <TruncatedText text={row.name} className="font-mono text-xs font-medium" />
 }
 
 /** The worker-impact filter a link can carry, as its chip reads. */
@@ -139,10 +224,10 @@ export function stateCellReading(row: SubstrateActorRow): { text: string; hover:
 function StateCell({ row }: { row: SubstrateActorRow }) {
   const { text, hover } = stateCellReading(row)
   const line = text ? <span className={clsx('line-clamp-2 min-w-0 text-xs leading-4', row.state === 'crashed' ? 'text-theme-text-secondary' : 'text-theme-text-tertiary')}>{text}</span> : null
-  const place = 'min-w-[8rem] flex-1 pt-0.5'
+  const place = 'min-w-0 basis-full pt-0.5'
   return (
     <span className="flex min-w-0 flex-wrap items-start gap-x-1.5 gap-y-0.5">
-      <span className="shrink-0 basis-full"><ActorStateBadge state={row.state} impact={row.workerImpact} updateTime={row.updateTime} /></span>
+      <span className="min-w-0 basis-full"><ActorStateBadge state={row.state} impact={row.workerImpact} updateTime={row.updateTime} wrap /></span>
       {line && (hover ? <Tooltip content={hover} wrapperClassName={place}>{line}</Tooltip> : <span className={place}>{line}</span>)}
     </span>
   )
@@ -162,31 +247,31 @@ function WorkerCell({ row }: { row: SubstrateActorRow }) {
 }
 
 /**
- * One line per row, so a screen holds a dozen actors; the rest of each value
- * is on hover and in the drawer. State gets the width to say its reading
- * whole: the atespace rides beside the name rather than in a column of its
- * own. Narrow folds the atespace and template under the name.
+ * Identity takes the space left after the other columns and the fixed Open
+ * action. Narrow folds the atespace and template under the name.
  */
-function actorColumns(wide: boolean, onOpen: (ref: SubstrateRef) => void): TableColumn<SubstrateActorRow>[] {
+function actorColumns(wide: boolean, onOpen: (ref: SubstrateRef) => void, agent?: { onAgent?: (agent: KagentAgentRef) => void; coverage?: SubstratePoolsCoverage; revisionOnly?: boolean }): TableColumn<SubstrateActorRow>[] {
   return [
     {
-      header: 'Actor',
-      width: wide ? '15%' : '26%',
+      header: agent?.revisionOnly ? 'Session' : 'Actor',
       cell: (r) => (
         <>
-          <TruncatedText text={r.name} className="font-mono text-xs font-medium" />
-          <Sub>{r.atespace}{!wide && <> · {r.template.name}</>}</Sub>
+          <ActorName row={r} />
+          {!agent?.revisionOnly && <Sub>{r.atespace}{!wide && <> · {r.template.name}</>}</Sub>}
         </>
       ),
     },
-    { header: 'State', width: wide ? '24%' : '29%', cell: (r) => <StateCell row={r} /> },
-    ...(wide ? [{ header: 'Template', width: '16%', cell: (r: SubstrateActorRow) => <Line title={r.template.name} className="font-mono text-[12px]">{r.template.name}</Line> }] : []),
-    { header: 'Worker or last node', width: wide ? '14%' : '20%', cell: (r) => <WorkerCell row={r} /> },
-    { header: 'Newest snapshot', width: wide ? '15%' : '21%', cell: (r) => <SnapshotCell row={r} /> },
+    { header: 'State', width: wide ? (agent?.revisionOnly ? '19%' : agent ? '16%' : '24%') : (agent ? '23%' : '28%'), cell: (r) => <StateCell row={r} /> },
+    ...(wide && !agent?.revisionOnly ? [{ header: 'Template', width: agent ? '11%' : '17%', cell: (r: SubstrateActorRow) => <Line title={r.template.name} className="font-mono text-[12px]">{r.template.name}</Line> }] : []),
+    ...(agent ? [{ header: agent.revisionOnly ? 'Revision' : 'kagent Agent', width: wide ? (agent.revisionOnly ? '14%' : '12%') : '15%', cell: (r: SubstrateActorRow) => agent.revisionOnly ? (
+      <span className="text-xs">{r.kagent?.kind === 'agentSession' ? <>{r.kagent.newSessions ? 'Current' : r.kagent.earlierRevision ? 'Earlier' : 'Latest change'}<span className="block break-words font-mono text-theme-text-tertiary">{shortRevision(r.kagent.revision)}</span></> : 'Unattributed'}</span>
+    ) : <AgentCell row={r} onAgent={agent.onAgent} coverage={agent.coverage} /> }] : []),
+    { header: 'Worker or last node', width: wide ? '13%' : '18%', cell: (r) => <WorkerCell row={r} /> },
+    { header: agent?.revisionOnly ? 'Saved session state' : 'Newest snapshot', width: wide ? (agent?.revisionOnly ? '18%' : '13%') : '19%', cell: (r) => <SnapshotCell row={r} session={agent?.revisionOnly} /> },
     ...(wide
       ? [{
-          header: 'Last updated',
-          width: '12%',
+          header: agent?.revisionOnly ? 'Updated' : 'Last updated',
+          width: '9%',
           cell: (r: SubstrateActorRow) =>
             r.updateTime ? (
               <span className="text-xs"><When iso={r.updateTime} hint="Substrate’s last change to the actor: the current state has held at least since" /></span>
@@ -225,6 +310,16 @@ export function SubstrateActorsScreen({ workspace, status, onOpenActor, openActo
   const rawImpact = params.get('impact')
   const impact = rawImpact && rawImpact in IMPACT_FILTER_LABEL ? (rawImpact as keyof typeof IMPACT_FILTER_LABEL) : undefined
   const node = params.get('node') ?? ''
+  const agent = params.get('agent') ?? ''
+  const rawKagent = params.get('kagent')
+  const kagentKind = rawKagent && rawKagent in KAGENT_FILTER_LABEL ? (rawKagent as KagentAttribution['kind'] | 'sessions') : undefined
+  const sessionAtespaces = kagentKind === 'sessions' || kagentKind === 'agentSession' ? params.get('atespaces') || undefined : undefined
+  // An older Radar ignores the agent and kagent filters and lists every actor, so they are sent only to one that serves them.
+  const attributionFeature = useRadarFeature('kagentAttribution')
+  const summaryFeature = useRadarFeature('kagentWorkspace')
+  const kagentFeature = kagentKind === 'sessions' || sessionAtespaces ? summaryFeature : attributionFeature
+  const kagentFilters = kagentFeature.support === 'supported'
+  const kagentRequested = !!(agent || kagentKind)
   const sort = (params.get('sort') as ActorSort | null) ?? 'attention'
   const nodeHas: NodeHas = params.get('nodeHas') === 'localSnapshot' ? 'localSnapshot' : 'running'
   // One write per change: filters reset the page, and the drawer's ?actor= stays.
@@ -242,7 +337,7 @@ export function SubstrateActorsScreen({ workspace, status, onOpenActor, openActo
   const [search, setSearch] = useState(q)
   const [filtersOpen, setFiltersOpen] = useState(false)
   const filterDisclosure = useDisclosure(filtersOpen)
-  const filterCount = [atespace, template, pool, sort !== 'attention'].filter(Boolean).length
+  const filterCount = [atespace, template, pool, kagentKind, sort !== 'attention'].filter(Boolean).length
   useEffect(() => setSearch(q), [q])
   useEffect(() => {
     if (search === q) return
@@ -252,7 +347,7 @@ export function SubstrateActorsScreen({ workspace, status, onOpenActor, openActo
   }, [search]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const states = segmentStates(phase, linkedState)
-  const actorsEnabled = !workspace || workspace.apiTier.state === 'connected'
+  const actorsEnabled = (!workspace || workspace.apiTier.state === 'connected') && (!kagentRequested || kagentFilters)
   const query = useSubstrateActors({
     atespace: atespace || undefined,
     template: template || undefined,
@@ -264,6 +359,9 @@ export function SubstrateActorsScreen({ workspace, status, onOpenActor, openActo
     state: states,
     attention: attentionOnly ? 1 : undefined,
     q: q || undefined,
+    agent: kagentFilters ? agent || undefined : undefined,
+    kagent: kagentFilters ? kagentKind : undefined,
+    namespaces: kagentFilters ? sessionAtespaces : undefined,
     sort,
     limit: ACTORS_PAGE_SIZE,
     offset: page * ACTORS_PAGE_SIZE,
@@ -314,20 +412,26 @@ export function SubstrateActorsScreen({ workspace, status, onOpenActor, openActo
   // A filter from a link that the menus don't list still shows, and can be cleared.
   const extra = (options: SelectMenuOption[], value: string) => (value && !options.some((o) => o.value === value) ? [...options, { value, label: value }] : options)
 
+  const showKagent = !!data?.kagentAgents || !!data?.rows.some((r) => r.kagent)
+  const actorsPartial = coverageInPart(data?.coverage) || !!data?.kagentUnread?.length || !!data?.kagentTemplatesPartial
+  const kagentUnread = kagentUnreadText(data?.kagentUnread, data?.kagentAgents)
   const chips = [
     ...(worker ? [{ label: `Worker: ${worker}`, onClear: () => update({ worker: '' }) }] : []),
     ...(impact ? [{ label: IMPACT_FILTER_LABEL[impact], onClear: () => update({ impact: '' }) }] : []),
     ...(node ? [{ label: `Node: ${node}`, onClear: () => update({ node: '', nodeHas: '' }) }] : []),
+    ...(kagentKind ? [{ label: `kagent: ${KAGENT_FILTER_LABEL[kagentKind]}`, onClear: () => update({ kagent: '', atespaces: '' }) }] : []),
+    ...(sessionAtespaces ? [{ label: `Atespaces: ${sessionAtespaces}`, onClear: () => update({ atespaces: '' }) }] : []),
+    ...(agent ? [{ label: `kagent Agent: ${agent}`, onClear: () => update({ agent: '' }) }] : []),
     ...(linkedState && linkedState in ACTOR_STATE_LABEL && (phase === 'inProgress' || phase === 'all') ? [{ label: `Phase: ${ACTOR_STATE_LABEL[linkedState as SubstrateActorState]}`, onClear: () => setSegment(phase) }] : []),
   ]
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <SubstrateHeader title="Actors" intro={atespace ? <>Atespace: {atespace}</> : 'Cluster-wide · all atespaces'} />
+      <SubstrateHeader title="Actors" intro={atespace ? <>Atespace: {atespace}</> : sessionAtespaces ? <>Atespaces: {sessionAtespaces}</> : 'Cluster-wide · all atespaces'} />
       <ScreenBody>
         {!notConnected && data?.counts && (
           <WorkspaceCard title="Reported phases">
-            <SubstrateStateBar counts={data.counts} partial={coverageInPart(data.coverage)} onSelectState={(state) => update({ state, attention: '' })} />
+            <SubstrateStateBar counts={data.counts} partial={actorsPartial} onSelectState={(state) => update({ state, attention: '' })} />
           </WorkspaceCard>
         )}
         {node && !notConnected && (
@@ -359,7 +463,7 @@ export function SubstrateActorsScreen({ workspace, status, onOpenActor, openActo
                 ...ACTOR_SEGMENTS.slice(1).map((s) => ({ id: s.id, label: s.label })),
               ].map((s) => {
                 const n = s.id === 'attention' ? data?.attentionCount : segmentCount(data?.counts, s.id)
-                const partial = coverageInPart(data?.coverage) || (s.id === 'attention' && coverageInPart(data?.workerCoverage))
+                const partial = actorsPartial || (s.id === 'attention' && coverageInPart(data?.workerCoverage))
                 return { ...s, count: n === undefined ? undefined : partial ? (n > 0 ? `≥${n.toLocaleString('en-US')}` : undefined) : n.toLocaleString('en-US') }
               })}
             />
@@ -380,12 +484,28 @@ export function SubstrateActorsScreen({ workspace, status, onOpenActor, openActo
               <SelectMenu ariaLabel="Atespace" value={atespace} options={extra(atespaceOptions, atespace)} onChange={(v) => update({ atespace: v, ...(template && v && !template.startsWith(`${v}/`) ? { template: '' } : {}) })} className="min-w-[10rem]" />
               <SelectMenu ariaLabel="Template" value={template} options={extra(templateOptions, template)} onChange={(v) => update({ template: v })} className="min-w-[12rem]" searchPlaceholder="Search templates" />
               <SelectMenu ariaLabel="Pool" value={pool} options={extra(poolOptions, pool)} onChange={(v) => update({ pool: v })} className="min-w-[10rem]" />
+              {(showKagent || kagentRequested) && kagentFilters && (
+                <SelectMenu ariaLabel="kagent" value={kagentKind ?? ''} options={KAGENT_OPTIONS.filter(o => o.value !== 'sessions' || summaryFeature.support === 'supported')} onChange={(v) => update({ kagent: v, agent: '', atespaces: v === 'sessions' || v === 'agentSession' ? sessionAtespaces ?? '' : '' })} className="min-w-[12rem]" />
+              )}
               <SelectMenu ariaLabel="Sort" value={sort} options={SORT_OPTIONS} onChange={(v) => update({ sort: v === 'attention' ? '' : v })} className="min-w-[11rem]" />
             </div>
           </Collapse>
           <FilterChips chips={chips} />
         </div>}
-        {attentionOnly && data && data.attentionCount === undefined ? (
+        {kagentUnread && (
+          <p className="text-xs text-theme-text-secondary">{kagentUnread}</p>
+        )}
+        {data?.kagentTemplatesPartial && (
+          <p className="text-xs text-theme-text-secondary">Some templates were unread. More sessions may belong to an Agent’s earlier revisions.</p>
+        )}
+        {kagentRequested && !kagentFilters ? (
+          <Notice>
+            {kagentSupportText(kagentFeature.support, !!kagentFeature.upgrade)}
+            {kagentSupportSettled(kagentFeature.support, !!kagentFeature.upgrade) && (
+              <>{' '}<button type="button" onClick={() => update({ agent: '', kagent: '' })} className="text-accent-text hover:underline">Clear kagent filters</button></>
+            )}
+          </Notice>
+        ) : attentionOnly && data && data.attentionCount === undefined ? (
           <Notice>Filtering actors that need attention requires a newer Radar.</Notice>
         ) : notConnected && tier ? (
           <>
@@ -397,7 +517,7 @@ export function SubstrateActorsScreen({ workspace, status, onOpenActor, openActo
         ) : (
           <>
             <RefreshFailedNotice queries={[query]} />
-            <ActorsTable sort={sort} data={data} workerFilterPartial={(attentionOnly || !!impact) && coverageInPart(data?.workerCoverage)} loading={query.isLoading} placeholder={query.isPlaceholderData} page={page} onPage={setPage} onOpenActor={onOpenActor} openActor={openActor} />
+            <ActorsTable sort={sort} data={data} workerFilterPartial={(attentionOnly || !!impact) && coverageInPart(data?.workerCoverage)} loading={query.isLoading} placeholder={query.isPlaceholderData} page={page} onPage={setPage} onOpenActor={onOpenActor} openActor={openActor} onAgent={kagentFilters ? (a) => update({ agent: agentFilterValue(a), kagent: '', atespaces: '' }) : undefined} />
           </>
         )}
         {attentionOnly && <p className="text-xs text-theme-text-tertiary">Includes reported crashes, lost sandboxes, unavailable workers and stuck transitions. Failed golden builds also have a template finding.</p>}
@@ -417,6 +537,8 @@ export function ActorsTable({
   onPage,
   onOpenActor,
   openActor,
+  onAgent,
+  revisionOnly,
 }: {
   sort?: ActorSort
   workerFilterPartial?: boolean
@@ -428,6 +550,9 @@ export function ActorsTable({
   onPage: (page: number) => void
   onOpenActor: (ref: SubstrateRef) => void
   openActor: SubstrateRef | null
+  /** Lists an Agent's sessions; absent where the Radar can't filter by Agent. */
+  onAgent?: (agent: KagentAgentRef) => void
+  revisionOnly?: boolean
 }) {
   const wide = useMediaQuery(SUBSTRATE_WIDE)
   const rows = data?.rows ?? []
@@ -435,7 +560,9 @@ export function ActorsTable({
   const from = (data?.offset ?? page * ACTORS_PAGE_SIZE) + 1
   const to = (data?.offset ?? 0) + rows.length
   const cov = data?.coverage
-  const partial = coverageInPart(cov) || workerFilterPartial
+  // A kagent filter judged where the Agents weren't read: an Agent's count is a lower bound.
+  const agentsUnread = !!data?.kagentUnread?.length
+  const partial = coverageInPart(cov) || workerFilterPartial || agentsUnread || data?.kagentTemplatesPartial
   const empty = loading
     ? 'Loading actors…'
     : !data
@@ -446,12 +573,14 @@ export function ActorsTable({
           ? 'No matching actors observed. Some worker disruptions could not be assessed.'
           : coverageInPart(cov)
           ? `No actors match in what Radar could read (${coverageReason(cov, 'actors')}).`
-          : 'No actors match.'
+          : agentsUnread
+            ? `No actors match where Radar could read kagent’s Agents; it couldn’t read them in ${data!.kagentUnread!.join(', ')}.`
+            : data.kagentTemplatesPartial ? 'No matching sessions observed. More may match once their templates are read.' : 'No actors match.'
   const pages = total !== undefined ? Math.ceil(total / ACTORS_PAGE_SIZE) : undefined
   return (
     <div aria-busy={placeholder || undefined} className={placeholder ? 'opacity-60' : undefined}>
       <SectionTable
-        columns={actorColumns(wide, onOpenActor)}
+        columns={actorColumns(wide, onOpenActor, revisionOnly || data?.kagentAgents || rows.some((r) => r.kagent) ? { onAgent, coverage: data?.kagentAgents, revisionOnly } : undefined)}
         rows={rows}
         rowKey={(r) => `${r.atespace}/${r.name}`}
         rowResource={(r) => actorRowResource(r)}
@@ -459,6 +588,7 @@ export function ActorsTable({
         inspected={openActor ? actorRowResource(openActor) : null}
         empty={empty}
         minWidth={wide ? 900 : 720}
+        wrapHeaders
         footer={
           total !== undefined && total > 0 ? (
             <div className="flex flex-wrap items-center gap-3">

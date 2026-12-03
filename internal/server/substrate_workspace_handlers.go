@@ -894,6 +894,9 @@ func (s *Server) handleSubstrateWorkspace(w http.ResponseWriter, r *http.Request
 		return
 	}
 	resp.Coverage.SnapshotCoverage = &snap.Coverage
+	if kagent := s.substrateKagent(r); kagent.Served {
+		model.KagentAttention(resp.NeedsAttention, snap.Templates, kagent.index(snap))
+	}
 	if in.WorkersRead {
 		p := model.PlacementOf(snap.Workers)
 		resp.Summary.Workers, resp.Summary.Slots = &p.Workers, &p.Slots
@@ -1026,6 +1029,18 @@ type substrateActorsResponse struct {
 	Rows           []model.ActorRow   `json:"rows"`
 	Limit          int                `json:"limit"`
 	Offset         int                `json:"offset"`
+	// KagentAgents is the caller's read of kagent's Agents that rows'
+	// kagent attributions and the agent and kagent filters were judged
+	// against; absent when the cluster doesn't serve kagent's API.
+	KagentAgents *integration.KindCoverage `json:"kagentAgents,omitempty"`
+	// KagentUnread, with an agent or kagent filter other than sandbox, are
+	// the atespaces holding kagent sessions whose Agents were not read for
+	// the caller (kagentAgents says why). There, a session could be any
+	// Agent's: Total and Counts for an Agent's sessions are lower bounds, and
+	// an unattributed session may belong to an Agent. Absent when none.
+	KagentUnread []string `json:"kagentUnread,omitempty"`
+	// Unread templates could establish more earlier-revision matches for the filter.
+	KagentTemplatesPartial bool `json:"kagentTemplatesPartial,omitempty"`
 }
 
 func splitRef(value string) (string, string) {
@@ -1082,12 +1097,56 @@ func (s *Server) handleSubstrateActors(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "node needs nodeHas=running or nodeHas=localSnapshot")
 		return
 	}
+	var agentFilter *model.AgentRef
+	if v := q.Get("agent"); v != "" {
+		ns, name, ok := strings.Cut(v, "/")
+		if !ok || ns == "" || name == "" || strings.Contains(name, "/") {
+			s.writeError(w, http.StatusBadRequest, "agent must be <namespace>/<name>")
+			return
+		}
+		agentFilter = &model.AgentRef{Namespace: ns, Name: name}
+	}
+	kagentFilter := q.Get("kagent")
+	switch kagentFilter {
+	case "", "sessions", model.KagentAgentSession, model.KagentSandbox, model.KagentUnattributed:
+	default:
+		s.writeError(w, http.StatusBadRequest, "kagent must be sessions, agentSession, sandbox or unattributed")
+		return
+	}
 	atespace := q.Get("atespace")
+	if agentFilter != nil && atespace == "" {
+		atespace = agentFilter.Namespace
+		if failure := outsideNamespacePin(k8s.BoundOrCurrent(r.Context()), atespace); failure != nil {
+			s.writeReadFailure(w, "actors", failure, nil)
+			return
+		}
+	}
+	var sessionNamespaces []string
+	if kagentFilter == "sessions" || kagentFilter == model.KagentAgentSession {
+		sessionNamespaces = parseNamespaces(q)
+		if k8s.ForceNamespaceScope && (kagentFilter == "sessions" || sessionNamespaces != nil) {
+			conn := k8s.BoundOrCurrent(r.Context())
+			pin := conn.NamespaceScopeTarget()
+			if failure := outsideNamespacePin(conn, atespace); failure != nil {
+				s.writeReadFailure(w, "actors", failure, nil)
+				return
+			}
+			if pin != "" && sessionNamespaces != nil && !slices.Contains(sessionNamespaces, pin) {
+				s.writeReadFailure(w, "actors", outsideNamespacePin(conn, sessionNamespaces[0]), nil)
+				return
+			}
+			sessionNamespaces = []string{}
+			if pin != "" {
+				sessionNamespaces = []string{pin}
+			}
+		}
+	}
 	rawSearch := strings.TrimSpace(q.Get("q"))
 	search := strings.ToLower(rawSearch)
 
 	actors := snap.Index().Newest
-	if atespace != "" && snapshotMissesAtespace(snap.Coverage.Actors, atespace) {
+	directAtespace := atespace != "" && snapshotMissesAtespace(snap.Coverage.Actors, atespace)
+	if directAtespace {
 		direct, cov, tierErr := connectionruntime.Capture(r.Context()).Substrate.AtespaceActors(r.Context(), atespace)
 		if tierErr != nil {
 			s.writeSubstrateTier(w, *tierErr)
@@ -1102,6 +1161,20 @@ func (s *Server) handleSubstrateActors(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	var kagentIx *model.KagentIndex
+	var kagent substrateKagentRead
+	if agentFilter != nil {
+		kagent = s.substrateKagentIn(r, agentFilter.Namespace)
+	} else {
+		kagent = s.substrateKagent(r)
+	}
+	if kagent.Served {
+		resp.KagentAgents, kagentIx = kagent.coverage(), kagent.index(snap)
+		if directAtespace {
+			byTemplate := model.GroupByTemplate(actors)
+			kagentIx.WithSessionActors(func(t model.Ref) []model.Actor { return byTemplate[t] })
+		}
+	}
 	if !resp.Coverage.Usable() {
 		s.writeJSON(w, resp)
 		return
@@ -1111,8 +1184,12 @@ func (s *Server) handleSubstrateActors(w http.ResponseWriter, r *http.Request) {
 	attentionCount := 0
 	now := time.Now()
 	workers := snap.Index().Workers
+	unread := map[string]bool{}
 	var matched []model.Actor
 	for _, a := range actors {
+		if sessionNamespaces != nil && !slices.Contains(sessionNamespaces, a.Atespace) {
+			continue
+		}
 		if atespace != "" && a.Atespace != atespace {
 			continue
 		}
@@ -1134,6 +1211,35 @@ func (s *Server) handleSubstrateActors(w http.ResponseWriter, r *http.Request) {
 		if search != "" && !strings.Contains(strings.ToLower(a.Name), search) {
 			continue
 		}
+		if agentFilter != nil || kagentFilter != "" {
+			k := kagentRow(kagentIx, a)
+			if k != nil && k.Reason == model.KagentEarlierRevision &&
+				(agentFilter == nil || slices.Contains(k.Candidates, *agentFilter)) &&
+				(kagentFilter == "" || kagentFilter == model.KagentAgentSession) &&
+				snapshotMissesAtespace(snap.Coverage.Templates, a.Template.Atespace) {
+				resp.KagentTemplatesPartial = true
+			}
+			// Where the Agents were not read, a session could be any Agent's:
+			// an Agent's count is a lower bound there, and an unattributed one
+			// may belong to an Agent. A sandbox needs no Agent.
+			if k != nil && k.Reason == model.KagentAgentNotReadable && kagentFilter != model.KagentSandbox &&
+				(agentFilter == nil || a.Template.Atespace == agentFilter.Namespace) {
+				unread[a.Template.Atespace] = true
+			}
+			if k == nil {
+				continue
+			}
+			if kagentFilter == "sessions" {
+				if k.Kind != model.KagentAgentSession && k.Kind != model.KagentUnattributed {
+					continue
+				}
+			} else if kagentFilter != "" && k.Kind != kagentFilter {
+				continue
+			}
+			if agentFilter != nil && (k.Agent == nil || *k.Agent != *agentFilter) {
+				continue
+			}
+		}
 		counts.Add(a.State)
 		needsAttention := actorAttentionRank(a, now, workers) < 3
 		if needsAttention {
@@ -1150,6 +1256,9 @@ func (s *Server) handleSubstrateActors(w http.ResponseWriter, r *http.Request) {
 	sortActors(matched, sortBy, now, workers)
 	total := len(matched)
 	resp.Total, resp.Counts, resp.AttentionCount = &total, &counts, &attentionCount
+	if len(unread) > 0 {
+		resp.KagentUnread = slices.Sorted(maps.Keys(unread))
+	}
 	rc := model.NewResumeContext(snap.Templates, snap.Workers, snap.Coverage.Workers.State == substrateapi.CoverageFull)
 	pods := substrateWorkerPods(r.Context(), s.podListableWorkers(r, snap.Workers))
 	for _, a := range matched[min(offset, total):min(offset+limit, total)] {
@@ -1159,6 +1268,7 @@ func (s *Server) handleSubstrateActors(w http.ResponseWriter, r *http.Request) {
 				row.WorkerImpact = model.WorkerImpactOf(a, wk, pods)
 			}
 		}
+		row.Kagent = kagentRow(kagentIx, a)
 		resp.Rows = append(resp.Rows, row)
 	}
 	s.writeJSON(w, resp)
@@ -1297,6 +1407,10 @@ type substrateDetailCoverage struct {
 	Templates substrateapi.Coverage    `json:"templates"`
 	Workers   substrateapi.Coverage    `json:"workers"`
 	Pools     integration.KindCoverage `json:"pools"`
+	// KagentAgents is the caller's read of kagent's Agents the actor's and
+	// template's attributions come from; absent when the cluster doesn't
+	// serve kagent's API.
+	KagentAgents *integration.KindCoverage `json:"kagentAgents,omitempty"`
 }
 
 func (s *Server) readSubstrateActor(w http.ResponseWriter, r *http.Request, target model.Ref) (*ateapi.Actor, bool) {
@@ -1493,7 +1607,7 @@ func (s *Server) handleSubstrateActor(w http.ResponseWriter, r *http.Request) {
 			model.Subject{Kind: model.SubjectWorkerPool, Namespace: as.Namespace, Name: as.Pool},
 			model.Subject{Kind: model.SubjectPod, Namespace: as.Namespace, Name: as.Pod})
 		if worker != nil {
-			row := substrateWorkerRowOf(*worker, assigned, workerActorCoverage, in.WorkerPods)
+			row := substrateWorkerRowOf(*worker, assigned, workerActorCoverage, in.WorkerPods, nil)
 			row.Actors = nil
 			resp.Worker = &row
 			resp.Row.WorkerImpact = model.WorkerImpactOf(actor, *worker, in.WorkerPods)
@@ -1504,6 +1618,18 @@ func (s *Server) handleSubstrateActor(w http.ResponseWriter, r *http.Request) {
 	}
 	in.Templates, in.TemplatesRead, in.TemplatesComplete = templates, found, templateMissing
 	resp.Attention = model.ActorDetailAttention(in, actor, worker)
+	if kagent := s.substrateKagentIn(r, actor.Template.Atespace); kagent.Served {
+		ix := kagent.indexForActor(snap, actor, templates...)
+		resp.Coverage.KagentAgents = kagent.coverage()
+		resp.Row.Kagent = ix.Actor(actor)
+		if resp.Template != nil {
+			resp.Template.Kagent = ix.KagentTemplate(actor.Template)
+		}
+		model.KagentAttention(resp.Attention, in.Templates, ix)
+		for i := range resp.Attention {
+			resp.Attention[i].NextStep = model.KagentStepForAgent(resp.Attention[i].NextStep, resp.Row.Kagent)
+		}
+	}
 	s.writeJSON(w, resp)
 }
 
@@ -1748,7 +1874,7 @@ func (s *Server) handleSubstrateActorLogs(w http.ResponseWriter, r *http.Request
 		if resp.Lines == nil {
 			resp.Lines = []substrateLogLine{}
 		}
-		resp.MemoryKill = memoryKillOf(actor, read.evidence)
+		resp.MemoryKill = s.kagentMemoryKill(r, actor, memoryKillOf(actor, read.evidence))
 		s.writeJSON(w, resp)
 		return
 	}
@@ -1845,7 +1971,7 @@ func (s *Server) handleSubstrateActorLogs(w http.ResponseWriter, r *http.Request
 	}
 	resp.Lines = append(resp.Lines, all...)
 	slices.SortStableFunc(evidence, byTime)
-	resp.MemoryKill = memoryKillOf(actor, evidence)
+	resp.MemoryKill = s.kagentMemoryKill(r, actor, memoryKillOf(actor, evidence))
 	switch {
 	case readable == 0 && len(readablePods) > 0:
 		s.writeErrorCode(w, http.StatusBadGateway, substrateapi.CodeLogsUnavailable, "Radar could not read any worker Pod log on node "+node+".")
@@ -1865,6 +1991,19 @@ func (s *Server) handleSubstrateActorLogs(w http.ResponseWriter, r *http.Request
 		resp.Reason += fmt.Sprintf(" Radar read %s; other worker Pod logs on the node were unavailable or left unsearched.", plural(readable, "worker Pod log", "worker Pod logs"))
 	}
 	s.writeJSON(w, resp)
+}
+
+// kagentMemoryKill names the Agent in a kagent session's memory-limit step
+// when the caller can read it. Agents are read only when that step is shown.
+func (s *Server) kagentMemoryKill(r *http.Request, actor model.Actor, kill *substrateMemoryKill) *substrateMemoryKill {
+	if kill == nil || kill.NextStep == "" || actor.Kagent == nil {
+		return kill
+	}
+	if kagent := s.substrateKagentIn(r, actor.Template.Atespace); kagent.Served {
+		snap, _ := connectionruntime.Capture(r.Context()).Substrate.CachedSnapshot(r.Context())
+		kill.NextStep = model.KagentStepForAgent(kill.NextStep, kagent.indexForActor(snap, actor).Actor(actor))
+	}
+	return kill
 }
 
 func plural(n int, one, many string) string {
@@ -2023,11 +2162,16 @@ type substrateAssignedActor struct {
 	// WorkerImpact is what this worker's state means for the actor; absent
 	// when it means nothing.
 	WorkerImpact *model.WorkerImpact `json:"workerImpact,omitempty"`
+	// Kagent is a kagent session's attribution for the caller; absent for
+	// other actors.
+	Kagent *model.KagentActor `json:"kagent,omitempty"`
 }
 
 // substrateWorkerRowOf reads one worker; assigned is its actors from the
-// snapshot's index, used only when actor coverage is usable.
-func substrateWorkerRowOf(wk model.Worker, assigned []model.Actor, actors substrateapi.Coverage, pods model.WorkerPods) substrateWorkerRow {
+// snapshot's index, used only when actor coverage is usable. kagent
+// attributes kagent sessions among them; nil when the cluster doesn't
+// serve kagent's API.
+func substrateWorkerRowOf(wk model.Worker, assigned []model.Actor, actors substrateapi.Coverage, pods model.WorkerPods, kagent *model.KagentIndex) substrateWorkerRow {
 	row := substrateWorkerRow{Worker: wk, HasFreeSlot: model.HasFreeSlot(wk)}
 	if !wk.UpdateTime.IsZero() {
 		held := int64(model.HeldFor(wk.UpdateTime, time.Now()).Seconds())
@@ -2045,7 +2189,8 @@ func substrateWorkerRowOf(wk model.Worker, assigned []model.Actor, actors substr
 	if actors.Usable() {
 		row.Actors = make([]substrateAssignedActor, 0, len(assigned))
 		for _, a := range assigned {
-			row.Actors = append(row.Actors, substrateAssignedActor{Atespace: a.Atespace, Name: a.Name, State: a.State, Template: a.Template, UpdateTime: a.UpdateTime, WorkerImpact: model.WorkerImpactOf(a, wk, pods)})
+			row.Actors = append(row.Actors, substrateAssignedActor{Atespace: a.Atespace, Name: a.Name, State: a.State, Template: a.Template, UpdateTime: a.UpdateTime,
+				WorkerImpact: model.WorkerImpactOf(a, wk, pods), Kagent: kagentRow(kagent, a)})
 		}
 	}
 	return row
@@ -2089,6 +2234,10 @@ func (s *Server) handleSubstrateWorkers(w http.ResponseWriter, r *http.Request) 
 	poolNS, poolName := splitRef(r.URL.Query().Get("pool"))
 	counts := model.WorkerCounts{}
 	resp.Counts = &counts
+	var kagentIx *model.KagentIndex
+	if kagent := s.substrateKagent(r); kagent.Served {
+		kagentIx = kagent.index(snap)
+	}
 	pods := substrateWorkerPods(r.Context(), s.podListableWorkers(r, snap.Workers))
 	for _, wk := range snap.Workers {
 		if poolName != "" && (wk.Pool != poolName || poolNS != "" && wk.Namespace != poolNS) {
@@ -2103,7 +2252,7 @@ func (s *Server) handleSubstrateWorkers(w http.ResponseWriter, r *http.Request) 
 		case model.WorkerUnavailable:
 			resp.Counts.Unavailable++
 		}
-		resp.Workers = append(resp.Workers, substrateWorkerRowOf(wk, snap.Index().ByWorker[wk.Name], snap.Coverage.Actors, pods))
+		resp.Workers = append(resp.Workers, substrateWorkerRowOf(wk, snap.Index().ByWorker[wk.Name], snap.Coverage.Actors, pods, kagentIx))
 	}
 	slices.SortFunc(resp.Workers, func(a, b substrateWorkerRow) int {
 		return strings.Compare(a.Namespace+"/"+a.Pool+"/"+a.Pod, b.Namespace+"/"+b.Pool+"/"+b.Pod)
@@ -2134,16 +2283,24 @@ func substrateActorAttention(actors []model.Actor, now time.Time, workers map[st
 	return total, counts
 }
 
-func (s *Server) substrateTemplateRows(r *http.Request, snap *substrateapi.Snapshot, templates []model.Template) ([]model.TemplateRow, integration.KindCoverage) {
+// substrateTemplateRows reads templates into rows, with the kagent Agent
+// each belongs to for the caller.
+func (s *Server) substrateTemplateRows(r *http.Request, snap *substrateapi.Snapshot, templates []model.Template) (rows []model.TemplateRow, poolsCov integration.KindCoverage) {
 	pools, poolsCov, poolsClusterWide := s.substratePools(r)
 	in := s.substrateInputs(r, snap, pools, poolsCov, poolsClusterWide, time.Now())
 	poolRows := model.JoinPools(in)
-	rows := model.TemplateRows(templates, in.Actors, in.ActorsRead, model.KnownPools(pools, in.Workers), in.PoolsUsable || in.WorkersRead, in.PoolsComplete, poolRows)
+	rows = model.TemplateRows(templates, in.Actors, in.ActorsRead, model.KnownPools(pools, in.Workers), in.PoolsUsable || in.WorkersRead, in.PoolsComplete, poolRows)
 	if in.ActorsRead {
 		_, counts := substrateActorAttention(in.Actors, in.Now, snap.Index().Workers)
 		for i := range rows {
 			n := counts[model.Ref{Atespace: rows[i].Atespace, Name: rows[i].Name}]
 			rows[i].AttentionCount = &n
+		}
+	}
+	if kagent := s.substrateKagent(r); kagent.Served {
+		ix := kagent.index(snap, templates...)
+		for i := range rows {
+			rows[i].Kagent = ix.KagentTemplate(model.Ref{Atespace: rows[i].Atespace, Name: rows[i].Name})
 		}
 	}
 	return rows, poolsCov
@@ -2320,10 +2477,14 @@ func (s *Server) handleSubstratePool(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.Coverage.Pools = poolsCov
 	resp.Coverage.Workers, resp.Coverage.Actors, resp.Coverage.Templates = snap.Coverage.Workers, snap.Coverage.Actors, snap.Coverage.Templates
+	var kagentIx *model.KagentIndex
+	if kagent := s.substrateKagent(r); kagent.Served {
+		kagentIx = kagent.index(snap)
+	}
 	if in.WorkersRead {
 		for _, wk := range snap.Workers {
 			if wk.PoolRef() == ref {
-				resp.Workers = append(resp.Workers, substrateWorkerRowOf(wk, snap.Index().ByWorker[wk.Name], snap.Coverage.Actors, in.WorkerPods))
+				resp.Workers = append(resp.Workers, substrateWorkerRowOf(wk, snap.Index().ByWorker[wk.Name], snap.Coverage.Actors, in.WorkerPods, kagentIx))
 			}
 		}
 		slices.SortFunc(resp.Workers, func(a, b substrateWorkerRow) int { return strings.Compare(a.Pod, b.Pod) })

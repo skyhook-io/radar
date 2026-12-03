@@ -116,13 +116,22 @@ func TestAdoptionRollbackGuidanceIncludesHubCleanup(t *testing.T) {
 
 func TestPreparedInstallPlanUsesDeploymentNeutralOwnerCopy(t *testing.T) {
 	var out bytes.Buffer
-	printPreparedInstallPlan(&out, &cloudinstall.PreparedProvision{}, false, false)
+	printPreparedInstallPlan(&out, &cloudinstall.PreparedProvision{}, false)
 	got := out.String()
 	if !strings.Contains(got, "enabled for organization owners") {
 		t.Fatalf("install plan omitted the self-upgrade authorization boundary:\n%s", got)
 	}
 	if strings.Contains(got, "Radar Cloud") {
 		t.Fatalf("install plan hard-codes the hosted product name:\n%s", got)
+	}
+}
+
+func TestPreparedInstallPlanSaysWhySelfUpgradeStaysOff(t *testing.T) {
+	if got := selfUpgradePlan(true, "rbac.secretAccess: none"); got != "disabled because the existing release sets rbac.secretAccess: none" {
+		t.Fatalf("default off = %q, want it to name the release setting", got)
+	}
+	if got := selfUpgradePlan(true, ""); got != "disabled by --no-self-upgrade" {
+		t.Fatalf("explicit off = %q", got)
 	}
 }
 

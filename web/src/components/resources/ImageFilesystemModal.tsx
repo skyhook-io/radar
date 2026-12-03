@@ -13,6 +13,7 @@ import { apiUrl, getAuthHeaders, getCredentialsMode } from '../../api/config'
 import { readErrorBody } from '../../api/httpErrors'
 import { Input } from '@skyhook-io/k8s-ui'
 import { useIsAuthEnabled } from '../../contexts/CapabilitiesContext'
+import { SECRETS_NOT_COLLECTED_TITLE } from '@skyhook-io/k8s-ui/utils/secret-collection'
 
 const radarLoadingIconUrl = assetUrl(radarLoadingIcon)
 
@@ -75,8 +76,13 @@ export function ImageFilesystemModal({
     refetch: refetchMetadata,
   } = useImageMetadata(image, namespace, podName, pullSecrets, open)
 
-  // Detect auth errors from metadata fetch
-  const isAuthError = metadataError instanceof ApiError && metadataError.status === 401
+  // Detect auth errors from metadata fetch. A 401 because Radar's Secret
+  // access is off isn't fixed by registry auth, so it gets its own notice.
+  const isUnauthorized = metadataError instanceof ApiError && metadataError.status === 401
+  const pullSecretsNotCollectedMessage = isUnauthorized && metadataError.data?.reason === 'radar_kind_not_collected'
+    ? metadataError.message
+    : undefined
+  const isAuthError = isUnauthorized && pullSecretsNotCollectedMessage === undefined
   const registryType = isAuthError ? (metadataError.data?.registryType as string) : undefined
   const unavailable = metadataError instanceof ApiError ? registryUnavailable(metadataError.data) : undefined
 
@@ -222,6 +228,13 @@ export function ImageFilesystemModal({
             />
           )}
 
+          {pullSecretsNotCollectedMessage !== undefined && (
+            <PullSecretsNotCollected
+              message={pullSecretsNotCollectedMessage}
+              liveFilesLinkShown={Boolean(onSwitchToPodFiles)}
+            />
+          )}
+
           {unavailable && (
             <RegistryUnavailable
               {...unavailable}
@@ -231,7 +244,7 @@ export function ImageFilesystemModal({
           )}
 
           {/* Other errors keep the existing red error box */}
-          {error && !isAuthError && !unavailable && (
+          {error && !isAuthError && pullSecretsNotCollectedMessage === undefined && !unavailable && (
             <div className="p-4 bg-red-500/10 border border-red-500/30 rounded-lg">
               <div className="flex items-start gap-3">
                 <AlertTriangle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
@@ -549,6 +562,32 @@ function registryUnavailable(data: Record<string, unknown> | undefined): Registr
   const registry = typeof data?.registry === 'string' ? data.registry : ''
   if (reason === 'node_only' || reason === 'registry_unreachable') return { reason, registry }
   return undefined
+}
+
+interface PullSecretsNotCollectedProps {
+  message: string
+  liveFilesLinkShown: boolean
+}
+
+// The Pod has pull Secrets, but Radar's access to Secrets is turned off, so
+// they were never tried. The server's message names that cause.
+function PullSecretsNotCollected({ message, liveFilesLinkShown }: PullSecretsNotCollectedProps) {
+  return (
+    <div className="flex flex-col items-center justify-center py-8">
+      <Shield className="w-16 h-16 text-amber-400 mb-4" />
+      <h4 className="text-lg font-medium text-theme-text-primary mb-2">
+        {SECRETS_NOT_COLLECTED_TITLE}
+      </h4>
+      <p className="text-sm text-theme-text-secondary text-center max-w-md mb-2">
+        {message}
+      </p>
+      {liveFilesLinkShown && (
+        <p className="text-xs text-theme-text-tertiary text-center max-w-md mb-2">
+          To see the files now, use Browse live files from running pod below.
+        </p>
+      )}
+    </div>
+  )
 }
 
 interface RegistryUnavailableProps extends RegistryUnavailableInfo {

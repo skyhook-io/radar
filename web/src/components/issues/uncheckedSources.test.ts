@@ -34,6 +34,14 @@ describe('uncheckedSourceLines', () => {
       .toEqual(["Helm releases couldn't be checked because Radar's service account isn't allowed to impersonate users, so failed or stuck releases may be missing."])
   })
 
+  it('says Secret collection is off by policy, not that someone lacks access', () => {
+    const lines = uncheckedSourceLines([{ source: 'helm', reason: 'collection_disabled_by_policy' }])
+    expect(lines).toEqual([
+      "Helm releases weren't checked because Secrets aren't collected on this cluster (rbac.secretAccess: none), so failed or stuck releases may be missing.",
+    ])
+    expect(uncheckedSourceLines([{ source: 'helm', reason: 'caller_access_denied' }])[0]).not.toContain("aren't collected")
+  })
+
   it('says a Kueue queue check was skipped because the caller cannot read ClusterQueues', () => {
     expect(uncheckedSourceLines([{
       source: 'kueue', reason: 'caller_access_denied', kinds: [{ group: 'kueue.x-k8s.io', kind: 'ClusterQueue' }],

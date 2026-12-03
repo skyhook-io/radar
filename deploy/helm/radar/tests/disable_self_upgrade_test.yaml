@@ -1,0 +1,104 @@
+suite: Turning upgrades from Radar Cloud off
+templates:
+  - deployment.yaml
+  - clusterrole.yaml
+  - selfupgrade-role.yaml
+  - selfupgrade-rolebinding.yaml
+tests:
+  - it: leaves self-upgrade on by default
+    template: deployment.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --disable-self-upgrade
+
+  - it: passes the flag when turned off
+    template: deployment.yaml
+    set:
+      disableSelfUpgrade: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --disable-self-upgrade
+
+  - it: refuses an image that predates --disable-self-upgrade
+    template: deployment.yaml
+    set:
+      image.tag: "1.22.2"
+      disableSelfUpgrade: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "^disableSelfUpgrade=true requires Radar 1.23.0 or later, but image.tag pins 1.22.2"
+
+  - it: accepts an image that knows --disable-self-upgrade
+    template: deployment.yaml
+    set:
+      image.tag: "1.23.0"
+      disableSelfUpgrade: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --disable-self-upgrade
+
+  - it: rejects a string value at install time
+    template: deployment.yaml
+    set:
+      disableSelfUpgrade: "true"
+    asserts:
+      - failedTemplate: {}
+
+  - it: survives a values file carried over from an older chart
+    template: deployment.yaml
+    set:
+      disableSelfUpgrade: null
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --disable-self-upgrade
+
+  - it: refuses rbac.selfUpgrade with self-upgrade off
+    template: clusterrole.yaml
+    set:
+      disableSelfUpgrade: true
+      rbac.selfUpgrade: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "rbac.selfUpgrade=true conflicts with disableSelfUpgrade=true: rbac.selfUpgrade grants what upgrading Radar from Radar Cloud needs. Set rbac.selfUpgrade=false and upgrade Radar with Helm."
+
+  - it: still renders the self-upgrade Role and binding with rbac.selfUpgrade when self-upgrade is on
+    set:
+      rbac.selfUpgrade: true
+    asserts:
+      - hasDocuments:
+          count: 1
+        template: selfupgrade-role.yaml
+      - hasDocuments:
+          count: 1
+        template: selfupgrade-rolebinding.yaml
+
+  - it: refuses --disable-self-upgrade=false in extraArgs with self-upgrade off
+    template: deployment.yaml
+    set:
+      disableSelfUpgrade: true
+      extraArgs: ["--disable-self-upgrade=false"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --disable-self-upgrade=false conflicts with disableSelfUpgrade=true, which sets --disable-self-upgrade. Remove it from extraArgs."
+
+  - it: refuses the single-dash form in extraArgs with self-upgrade off
+    template: deployment.yaml
+    set:
+      disableSelfUpgrade: true
+      extraArgs: ["-disable-self-upgrade"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "^extraArgs -disable-self-upgrade conflicts with disableSelfUpgrade=true"
+
+  - it: leaves --disable-self-upgrade in extraArgs alone when the value is off
+    template: deployment.yaml
+    set:
+      extraArgs: ["--disable-self-upgrade"]
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].args[-1]
+          value: --disable-self-upgrade

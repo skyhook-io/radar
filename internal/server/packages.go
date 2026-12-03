@@ -19,6 +19,7 @@ import (
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/health"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/packages"
 	"github.com/skyhook-io/radar/pkg/subject"
 )
@@ -120,6 +121,9 @@ const (
 	ErrCodeTimedOut     = "timed_out"
 	ErrCodeUnconfigured = "unconfigured"
 	ErrCodeAuthRequired = "auth_required"
+	// ErrCodeCollectionDisabledByPolicy: Radar doesn't read Helm's release
+	// Secrets because --secret-access=none turned its own Secret reads off.
+	ErrCodeCollectionDisabledByPolicy = "collection_disabled_by_policy"
 )
 
 // errorCodeForHelm classifies a Helm error string + status into a
@@ -130,6 +134,10 @@ const (
 func errorCodeForHelm(err string, statusCode int) string {
 	e := strings.ToLower(err)
 	switch {
+	// First: the policy sentence names rbac.secretAccess, which the RBAC
+	// case below would otherwise claim.
+	case strings.Contains(err, k8s.SecretCollectionDisabledMessage):
+		return ErrCodeCollectionDisabledByPolicy
 	case statusCode == http.StatusUnauthorized,
 		strings.Contains(e, "unauthorized"),
 		strings.Contains(e, "credentials expired"),
@@ -463,6 +471,21 @@ func computePackagesInternal(ctx context.Context, cache *k8s.ResourceCache, name
 	return rows, errs, nil
 }
 
+// manualHelmStorageScope splits the namespaces Radar can see into those whose
+// Helm storage it may read and those it was refused. Tests replace it.
+var manualHelmStorageScope = helm.ResolveNoAuthStorageScope
+
+// manualSecretsGrantedNowhere reports whether, under manual, Radar collects
+// Secrets in no namespace, and the namespaces it can see. Tests replace it.
+var manualSecretsGrantedNowhere = func(ctx context.Context) (namespaces []string, nowhere bool) {
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
+	if cache == nil || cache.KindReadinessFor(k8score.Secrets) != k8s.KindUnavailable {
+		return nil, false
+	}
+	namespaces, _ = k8s.GetAccessibleNamespaces(ctx)
+	return namespaces, true
+}
+
 // collectHelmReleases reads Helm releases for the requested namespace
 // scope, attributing per-source errors. RBAC denials are non-fatal —
 // they surface as a SourceError with StatusCode 403 so the caller can
@@ -491,18 +514,40 @@ func collectHelmReleases(ctx context.Context, namespaces []string, user *auth.Us
 		}}
 	}
 	scopes := []string{""}
+	var forbiddenNamespaces []string
 	switch {
 	case len(namespaces) == 1:
 		scopes = []string{namespaces[0]}
 	case len(namespaces) > 1:
 		scopes = namespaces
+	case namespaces == nil && user == nil && k8s.ManualSecretAccess:
+		// Under manual the admin grants Radar Secrets per namespace, so a
+		// cluster-wide list would be refused and hide every grant. Read the
+		// namespaces Radar's Secret scan found readable; the ones it saw
+		// refused are reported below like any other refused namespace.
+		if read, skipped := manualHelmStorageScope(ctx); len(read) > 0 {
+			scopes = read
+			forbiddenNamespaces = skipped
+		} else if refused, nowhere := manualSecretsGrantedNowhere(ctx); nowhere && len(refused) > 0 {
+			// No grant anywhere: every namespace is refused, so name them
+			// rather than report one cluster-wide refusal.
+			scopes = nil
+			forbiddenNamespaces = refused
+		}
 	}
 	var out []packages.HelmRelease
-	var forbiddenNamespaces []string
 	var otherErrNamespaces []string
 	var otherErrs []error
 	for _, ns := range scopes {
 		releases, err := hClient.ListReleasesAsUser(ctx, ns, user, status)
+		if errors.Is(err, k8s.ErrSecretCollectionDisabled) {
+			// Every namespace would refuse the same way: one entry says so.
+			return nil, []SourceError{{
+				Source: packages.SourceHelm,
+				Error:  err.Error(),
+				Code:   ErrCodeCollectionDisabledByPolicy,
+			}}
+		}
 		if err == nil {
 			for _, h := range releases {
 				out = append(out, packages.HelmRelease{

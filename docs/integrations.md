@@ -763,7 +763,8 @@ and VMSingle (`vmagents`, `vmclusters`, `vmsingles` in
 `operator.victoriametrics.com`) whenever it grants cluster-wide Secrets reads:
 `rbac.secrets: true`, `rbac.helm: true`, auth enabled (`auth.mode != none`), or
 cloud mode. These objects can carry inline credentials, so they share the same
-grant decision as Secrets. There is no separate VictoriaMetrics setting.
+grant decision as Secrets, and `rbac.secretAccess: none` removes both. There is
+no separate VictoriaMetrics setting.
 
 This rule excludes VMUser/VMAuth, alerting and scrape/probe resources, and the
 Logs, Traces, Distributed and Anomaly families. The wildcard
@@ -912,7 +913,7 @@ The section reads `GET /api/sealedsecrets/controller?sealedSecretNamespace=<Seal
 
 Radar reads only `/v1/cert.pem` on the Service named like the controller Deployment. It uses the `http` port or the only TCP port. The Service must select pods. In-cluster Radar connects directly. Other modes use the API server’s services proxy. With auth on, the caller needs `get services/proxy` on the same `http:<service>:<port-name>` resource that kubeseal uses. A human caller in user-token mode must supply their Kubernetes token. Fetches time out after five seconds, carry a 64 KiB limit and follow no redirects.
 
-The `sealedSecretsCert` capability signals endpoint support. A 404 from a supported agent distinguishes `notInstalled`, `notFound` and `serviceNotFound`. Overlapping or unknown controller scope yields 409 `ambiguous` or `unknown`. Invalid namespaces yield 400. A refused permission yields 403. In user-token mode a missing person’s token yields 403 with `reason: user_token_required`. A switched connection yields 409 `connection_changed`. A namespace outside collection yields 409 `radar_namespace_not_collected`. Pending, timed-out or disabled collection is reported with its standard Radar read error code. A bad upstream response yields 502 `upstream`.
+The `sealedSecretsCert` capability signals endpoint support. A 404 from a supported Radar version distinguishes `notInstalled`, `notFound` and `serviceNotFound`. Overlapping or unknown controller scope yields 409 `ambiguous` or `unknown`. Invalid namespaces yield 400. A refused permission yields 403. In user-token mode a missing person’s token yields 403 with `reason: user_token_required`. A switched connection yields 409 `connection_changed`. A namespace outside collection yields 409 `radar_namespace_not_collected`. Pending, timed-out or disabled collection is reported with its standard Radar read error code. A bad upstream response yields 502 `upstream`.
 
 ### Supported CRDs
 
@@ -2158,7 +2159,7 @@ MetalLB reports the largest 64-bit count for an IPv6 range with 62 or more host 
 | BGPPeer | `metallb.io/v1beta2`, `v1beta1` | — | Yes | Yes |
 | ConfigurationState | `metallb.io/v1beta1` | — | Yes | Yes |
 
-**Helm:** `rbac.crdGroups.metallb` (default on) grants read on these resources only. BGPPeers can hold the session password inline, so the chart reads them only when it also reads Secrets (`rbac.secrets`, `rbac.helm`, authentication enabled, or cloud mode), like VictoriaMetrics; otherwise the BGPPeer list is not collected. BFD profiles, communities and the ServiceL2Status / ServiceBGPStatus resources are not read. Radar Cloud's default integration-read role grants pools, advertisements and ConfigurationStates, and withholds BGPPeers because `spec.password` can hold the session password inline; see [the default read policy](cloud-rbac-baseline.md).
+**Helm:** `rbac.crdGroups.metallb` (default on) grants read on these resources only. BGPPeers can hold the session password inline, so the chart reads them only when it also reads Secrets (`rbac.secrets`, `rbac.helm`, authentication enabled, or cloud mode, and never with `rbac.secretAccess: none`), like VictoriaMetrics; otherwise the BGPPeer list is not collected. BFD profiles, communities and the ServiceL2Status / ServiceBGPStatus resources are not read. Radar Cloud's default integration-read role grants pools, advertisements and ConfigurationStates, and withholds BGPPeers because `spec.password` can hold the session password inline; see [the default read policy](cloud-rbac-baseline.md).
 
 **Access:** with authentication, BGPPeers are one of the kinds Radar checks per user, like Secrets: seeing `metallb-system` is not enough to list, open, count or search them; the caller needs their own `list` (or `get`) on BGPPeers there. See [Authentication](authentication.md).
 
@@ -2501,9 +2502,9 @@ Volcano Job, the Volcano/KAI Queues and PodGroups, and KAITO Workspaces share ki
 
 ---
 
-## Agent runtimes: Agent Sandbox and Agent Substrate
+## Agent runtimes: Agent Sandbox, Agent Substrate and kagent
 
-Two projects run AI agents on Kubernetes, and Radar reads both: [Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) (Kubernetes SIG Apps) gives each agent its own sandboxed Pod, and [Agent Substrate](https://github.com/agent-substrate/substrate) (CNCF Sandbox) runs many mostly idle agents on a small pool of warm worker Pods. Radar reads their status the way their controllers mean it, with status badges, table columns, status filters, Issues and sidebar grouping. Each also has a workspace, described [below](#agent-sandbox-workspace), and their main kinds open on an Overview of the object, with the standard spec and status beside it.
+Radar reads three projects that run AI agents on Kubernetes. [Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) gives each agent a sandboxed Pod. [Agent Substrate](https://github.com/agent-substrate/substrate) runs many mostly idle agents on a small pool of warm worker Pods. [kagent](https://github.com/kagent-dev/kagent) defines agents, models and MCP tools on top of Agent Substrate. Radar gives each runtime a workspace with status, Issues and an Overview for its main kinds.
 
 | Resource | Group | Status source |
 |----------|-------|---------------|
@@ -2568,13 +2569,13 @@ Only Short of workers needs the controller's `ate.workerpool.desired_workers`. S
 - **Accuracy.** Each family's cluster identity is checked over the chart's range (ambiguous and mismatched identities are reported, not charted). A partial or warning answer from Prometheus is an error, not a chart. A family that is summed or averaged and arrives through more than one scrape job is reported instead of being counted twice, and copies that differ only by an HA Prometheus pair's or a deduplicating store's replica label (`prometheus`, `prometheus_replica`, `replica`, `__replica__`) are collapsed. On a Node, duplicate scrape jobs are judged within that node's series. A chart that combines two families is drawn only when both resolve to the same cluster identity, and a Node's attribution is decided within this cluster's series.
 - **Access.** `GET /api/prometheus/substrate/workerpools/{namespace}/{name}` requires `get` on that WorkerPool; `GET /api/prometheus/substrate/nodes/{name}` requires `get` on Nodes. A Node's verdict and charts count every actor Substrate places on that node, including actors of WorkerPools in namespaces the caller cannot read: they show counts, timings and overdue state, never actor or pool names, the same policy as the Node's CPU and memory charts. Both take `range` (`10m` … `14d`, default `1h`; an unknown value is served as `1h` and the response's `range` says so), are read-only, and are advertised by the `substrateHealthMetrics` capability, so Radar Hub asks only a Radar that serves them.
 
-**Not covered:** kagent's `api.kagent.dev` kinds are grouped in the sidebar's Agents category (suffixed with `kagent` under Other kinds) but otherwise use generic discovery; the chart does not collect them by default. Topology shows the generic owner edges only (WorkerPool → Deployment → Pods; Sandbox → Pod).
+**Not covered:** kagent is read on its own, [below](#kagent). Topology shows the generic owner edges only (WorkerPool → Deployment → Pods; Sandbox → Pod).
 
 **Chart RBAC.** `rbac.crdGroups.agentSandbox` (`agents.x-k8s.io`, `extensions.agents.x-k8s.io`) and `rbac.crdGroups.agentSubstrate` (`ate.dev`) grant read access and are on by default. Sandboxes and SandboxTemplates carry Pod templates, which can hold inline environment values; with authentication on, users see them in namespaces they can read, like the Pods and Deployments there.
 
 ### Agent Sandbox workspace
 
-When the `agents.x-k8s.io` CRDs are discovered, Agent Sandbox joins the **Agents** row in **Resources → Integrations**, which it shares with [Agent Substrate](#agent-substrate-workspace). The runtimes present are named beneath the row, and its badge counts what needs attention across them; hover for each runtime's count and scope. The namespace filter applies to Agent Sandbox, since its objects live in the namespaces that use them.
+When the `agents.x-k8s.io` CRDs are discovered, Agent Sandbox joins the **Agents** row in **Resources → Integrations**, which it shares with [Agent Substrate](#agent-substrate-workspace). The runtimes present are named beneath the row, and its badge counts what needs attention across them; hover for each runtime's count and scope. The namespace filter applies to Agent Sandbox, since its objects live in the namespaces that use them. [kagent](#kagent) adds a **kagent** section with **Overview**, **Agents**, **MCP servers** and **Models**. Older Radars show a single **Agents** destination for kagent.
 
 | Screen | What it answers |
 |---|---|
@@ -2599,6 +2600,29 @@ The rules behind each reading are in [agent-sandbox.md](agent-sandbox.md).
 ### Agent Substrate workspace
 
 When the `ate.dev` CRDs are discovered, the **Agents** row in **Resources → Integrations** opens the Agent Substrate workspace (`/substrate`): an Overview of what needs attention, then Actors, Templates, Workers and Pools, with a page for each actor, template and WorkerPool. It is read-only. Actors, templates, workers and atespaces live in Substrate's own API server, not in Kubernetes, so Radar needs to know who to read them as: set this up in **Settings → Agent Substrate** on a local Radar ([configuration](configuration.md#agent-substrate-connection)); on an in-cluster Radar or Radar Hub, people who sign in read with their own Kubernetes access ([authentication](authentication.md#agent-substrate-api)). Without that, the workspace shows the Kubernetes and Prometheus readings only.
+
+### kagent
+
+[kagent](https://github.com/kagent-dev/kagent) (CNCF) runs AI agents on Kubernetes. An Agent pairs a template for its prompt, model and MCP tools with a Harness that defines its runtime and [Agent Substrate](#agent-substrate-workspace) WorkerPool. kagent prepares each revision as a golden snapshot before starting new sessions on it. Radar gives kagent 1.x (`api.kagent.dev/v1alpha3`) read-only workspace views. kagent 0.x (`kagent.dev`) appears through generic resource discovery.
+
+When kagent’s Agent kind is discovered, kagent joins the **Agents** row in **Resources → Integrations**. The namespace picker narrows configuration inventory and findings. kagent’s badge counts configuration findings. Substrate’s badge counts runtime problems such as crashes and exhausted pools.
+
+| Screen | What it shows |
+|---|---|
+| **Overview** (`/kagent`) | Prepared and blocked Agents, configuration findings grouped by dependency, affected Agents, and session counts linked to Substrate’s Actors list |
+| **Agents** (`/kagent/agents`) | Latest-change status, revision new sessions use, model, MCP tools, and session and crash counts. Each Agent has **Sessions** and **Revisions** tabs |
+| **MCP servers** (`/kagent/mcpservers`) | Each RemoteMCPServer’s controller discovery status, offered tools when known, and Agent consumers |
+| **Models** (`/kagent/models`) | ModelConfig resolution and credential status, provider and model, Secret and key names, Agent consumers, and ModelProviderConfigs |
+
+A broken edit can leave the last prepared revision serving new sessions. Radar shows the latest change and the revision new sessions use, and reports critical preparation failures when no session can start. Session evidence comes from Agent Substrate when connected. kagent’s **Ready** condition says it can start sessions. **Conversation outcomes are unavailable in Radar.**
+
+**Credentials and permissions**
+
+- With authentication enabled, `RemoteMCPServer`, `ModelConfig`, `Harness` and `SandboxTemplate` in `api.kagent.dev` require exact-kind Kubernetes access across lists, details, search, Issues, MCP and AI context. [Authentication](authentication.md#read-granularity-namespace-level)
+- The Helm chart enables `rbac.crdGroups.kagent` by default. It collects those four credential-bearing kinds only when the installation grants Secrets through `rbac.secrets`, `rbac.helm`, authentication or cloud mode. Radar Cloud’s caller baseline withholds them. [Cloud RBAC baseline](cloud-rbac-baseline.md)
+- Radar redacts inline headers, tokens, environment values, URL credentials and queries, and credential-bearing command arguments in rendered views and summaries. The raw YAML is available to callers with permission to read the object.
+
+Status rules, credential audit and workspace contracts are in [kagent.md](kagent.md). Runtime attribution is in [Agent Substrate](substrate.md#which-agent-a-session-belongs-to).
 
 ## Local runtime evidence: RabbitMQ, NATS and Vault
 

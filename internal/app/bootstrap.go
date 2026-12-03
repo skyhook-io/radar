@@ -64,6 +64,8 @@ type AppConfig struct {
 	FakeInCluster               bool
 	DisableHelmWrite            bool
 	DisableExec                 bool
+	DisableSelfUpgrade          bool
+	SecretAccess                k8s.SecretAccess
 	DisableAutoPortForward      bool
 	DisableLocalTerminal        bool
 	PodShellDefault             string
@@ -124,6 +126,17 @@ func SetGlobals(cfg AppConfig) {
 	mcppkg.SetHTTPToolsEnabled(cfg.MCPEnabled && cfg.MCPHTTPTools && !cfg.MCPReadOnly && k8s.IsInCluster())
 	k8s.ForceDisableHelmWrite = cfg.DisableHelmWrite
 	k8s.ForceDisableExec = cfg.DisableExec
+	k8s.ForceDisableSelfUpgrade = cfg.DisableSelfUpgrade
+	k8s.ForceDisableSecretCollection = cfg.SecretAccess == k8s.SecretAccessNone
+	if k8s.ForceDisableSecretCollection {
+		log.Printf("[secrets] --secret-access=none: Radar does not read Secrets with its own identities")
+	}
+	k8s.ManualSecretAccess = cfg.SecretAccess == k8s.SecretAccessManual
+	if k8s.ManualSecretAccess {
+		log.Printf("[secrets] --secret-access=manual: Radar reads Secrets only where a cluster admin granted its ServiceAccount access")
+		k8s.StartManualSecretWatch()
+	}
+	mcppkg.SetAuthEnabled(cfg.AuthConfig.Enabled())
 	portforward.SetAutoDisabled(cfg.DisableAutoPortForward)
 	if cfg.DisableAutoPortForward {
 		log.Printf("[portforward] Automatic port-forwarding is turned off: metrics, traffic, cost, Argo CD and Agent Substrate will not open port-forwards")

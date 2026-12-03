@@ -15,6 +15,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/readreason"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
@@ -77,7 +78,7 @@ func (h *Handlers) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		errLower := strings.ToLower(err.Error())
 		if strings.Contains(errLower, "unauthorized") || strings.Contains(errLower, "denied") {
-			writeAuthError(w, image)
+			writeAuthError(w, req, image)
 			return
 		}
 		if strings.Contains(errLower, "not found") || strings.Contains(errLower, "manifest unknown") {
@@ -119,7 +120,7 @@ func (h *Handlers) handleInspect(w http.ResponseWriter, r *http.Request) {
 		}
 		errLower := strings.ToLower(err.Error())
 		if strings.Contains(errLower, "unauthorized") || strings.Contains(errLower, "denied") {
-			writeAuthError(w, image)
+			writeAuthError(w, req, image)
 			return
 		}
 		if strings.Contains(errLower, "not found") || strings.Contains(errLower, "manifest unknown") {
@@ -172,7 +173,7 @@ func (h *Handlers) handleGetFile(w http.ResponseWriter, r *http.Request) {
 		}
 		errLower := strings.ToLower(err.Error())
 		if strings.Contains(errLower, "unauthorized") || strings.Contains(errLower, "denied") {
-			writeAuthError(w, image)
+			writeAuthError(w, req, image)
 			return
 		}
 		if strings.Contains(errLower, "not found") {
@@ -211,6 +212,7 @@ func (h *Handlers) inspectionRequest(w http.ResponseWriter, r *http.Request, ima
 			if len(req.PullSecretNames) == 0 {
 				req.PullSecretNames = podPullSecrets(r.Context(), cache, pod)
 			}
+			req.pullSecretsUncollected = k8s.ForceDisableSecretCollection && len(req.PullSecretNames) > 0
 			if c, ok := findContainerImage(cache, pod, image); ok {
 				req.nodeOnly = c.nodeOnly
 				req = pinToPulledDigest(req, c.pinned)
@@ -271,6 +273,7 @@ func (h *Handlers) inspectionRequest(w http.ResponseWriter, r *http.Request, ima
 	}
 	req.nodeOnly = c.nodeOnly
 	req.guarded = true
+	req.pullSecretsUncollected = k8s.ForceDisableSecretCollection && len(pod.Spec.ImagePullSecrets) > 0
 	canUseSecret := func(secretName string) bool {
 		if h.authorizeSecret == nil {
 			return false
@@ -505,10 +508,16 @@ func writeJSON(w http.ResponseWriter, data any) {
 	}
 }
 
-func writeAuthError(w http.ResponseWriter, image string) {
-	writeErrorFields(w, http.StatusUnauthorized, "Authentication required for this image", map[string]string{
-		"registryType": string(DetectRegistryType(image)),
-	})
+func writeAuthError(w http.ResponseWriter, req InspectRequest, image string) {
+	fields := map[string]string{"registryType": string(DetectRegistryType(image))}
+	message := "Authentication required for this image"
+	if req.pullSecretsUncollected {
+		// The Pod's own credentials exist but were never tried, so the
+		// generic registry-auth help would send the reader the wrong way.
+		message = "Authentication required for this image. Radar couldn't use the Pod's image pull Secrets: a cluster admin turned off its access to Secrets (rbac.secretAccess: none)"
+		fields["reason"] = string(readreason.RadarKindNotCollected)
+	}
+	writeErrorFields(w, http.StatusUnauthorized, message, fields)
 }
 
 func writeBlockedError(w http.ResponseWriter, err error) {

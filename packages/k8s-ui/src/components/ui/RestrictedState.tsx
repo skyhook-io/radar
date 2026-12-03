@@ -2,6 +2,12 @@ import { useState } from 'react'
 import { clsx } from 'clsx'
 import { Shield, Copy, Check } from 'lucide-react'
 import { Collapse, CollapseChevron, useDisclosure } from './Collapse'
+import {
+  SECRETS_MANUAL_NO_ACCESS_BODY,
+  SECRETS_MANUAL_NO_ACCESS_TITLE,
+  SECRETS_NOT_COLLECTED_BODY,
+  SECRETS_NOT_COLLECTED_TITLE,
+} from '../../utils/secret-collection'
 
 // RestrictedState is the shared "you can't see this because of Kubernetes RBAC"
 // surface — distinct from EmptyState (which covers healthy / filtered / no-data).
@@ -23,8 +29,12 @@ interface Props {
   /** Why the kind is hidden. "rbac_denied" (default): Radar can read it but the
    *  user's RBAC can't — show the grant request. "unavailable": Radar's
    *  ServiceAccount can't read it at all (not installed / SA RBAC / feature off)
-   *  — a user grant won't help, so show a different message and no snippet. */
-  reason?: 'rbac_denied' | 'unavailable' | string
+   *  — a user grant won't help, so show a different message and no snippet.
+   *  "secrets-disabled-by-policy": a cluster admin turned off Radar's Secret
+   *  collection — say so, with no snippet. "secrets-manual-no-access": a
+   *  cluster admin picks where Radar reads Secrets and granted none — say how
+   *  to grant it, with no user snippet. */
+  reason?: 'rbac_denied' | 'unavailable' | 'secrets-disabled-by-policy' | 'secrets-manual-no-access' | string
   /** Tightens spacing for inline/embedded use (topology overlay, etc.). */
   compact?: boolean
   className?: string
@@ -65,6 +75,8 @@ export function RestrictedState({ kindLabel, group = '', resource, reason, compa
   const accessDisclosure = useDisclosure(expanded)
   const [copied, setCopied] = useState(false)
   const isUnavailable = reason === 'unavailable'
+  const isSecretsPolicy = reason === 'secrets-disabled-by-policy'
+  const isSecretsManual = reason === 'secrets-manual-no-access'
 
   // RBAC `resources` must be the lowercase API plural. selectedKind.name is
   // that in normal use, but a CRD deep-link can transiently carry the Kind
@@ -93,7 +105,17 @@ export function RestrictedState({ kindLabel, group = '', resource, reason, compa
       )}
     >
       <Shield className="w-8 h-8 text-amber-400 mb-2" />
-      {isUnavailable ? (
+      {isSecretsPolicy ? (
+        <>
+          <p className="text-theme-text-secondary font-medium">{SECRETS_NOT_COLLECTED_TITLE}</p>
+          <p className="text-sm mt-1 max-w-md">{SECRETS_NOT_COLLECTED_BODY}</p>
+        </>
+      ) : isSecretsManual ? (
+        <>
+          <p className="text-theme-text-secondary font-medium">{SECRETS_MANUAL_NO_ACCESS_TITLE}</p>
+          <p className="text-sm mt-1 max-w-md">{SECRETS_MANUAL_NO_ACCESS_BODY}</p>
+        </>
+      ) : isUnavailable ? (
         // Radar's ServiceAccount can't read this kind — a user grant won't help.
         <>
           <p className="text-theme-text-secondary font-medium">{kindLabel} isn't available here</p>

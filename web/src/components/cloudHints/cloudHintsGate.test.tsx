@@ -58,6 +58,11 @@ describe('Radar Cloud hint gate', () => {
     expect(await gate(true)).toBe('off')
   })
 
+  it('stays off when the operator hid the hints but kept the button', async () => {
+    capabilities = { cloudConnect: { lane: 'wizard', appUrl: 'https://cloud.example', hintsOff: true } }
+    expect(await gate(false)).toBe('off')
+  })
+
   it('stays off when the server offers nothing (RADAR_CLOUD_FUNNEL=off, cloud mode, tunneled)', async () => {
     capabilities = {}
     expect(await gate(false)).toBe('off')

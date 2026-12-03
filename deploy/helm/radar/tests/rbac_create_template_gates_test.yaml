@@ -1,0 +1,32 @@
+suite: rbac.create gates on the Radar Cloud bindings and self-upgrade objects
+# Without clusterrole.yaml in the suite, its refusal doesn't run, so this
+# checks each template's own gate.
+templates:
+  - cloud-rbac.yaml
+  - selfupgrade-role.yaml
+  - selfupgrade-rolebinding.yaml
+set:
+  cloud.enabled: true
+  cloud.token: dummy
+  cloud.url: "wss://cloud.example"
+  cloud.clusterName: test-cluster
+  rbac.selfUpgrade: true
+tests:
+  - it: renders the bindings and the self-upgrade Role with chart RBAC on
+    asserts:
+      - hasDocuments:
+          count: 3
+        template: cloud-rbac.yaml
+      - isKind:
+          of: Role
+        template: selfupgrade-role.yaml
+      - isKind:
+          of: RoleBinding
+        template: selfupgrade-rolebinding.yaml
+
+  - it: renders none of them with chart RBAC off
+    set:
+      rbac.create: false
+    asserts:
+      - hasDocuments:
+          count: 0

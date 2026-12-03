@@ -533,3 +533,11 @@ export interface IssueRestartLoop {
   readiness_probe_failure?: IssueProbeFailure;
   startup_probe_failure?: IssueProbeFailure;
 }
+
+export interface SchedulingBlockerSummary {
+  id: string;
+  blocker: { kind: 'missing_node_selector'; key: string; value: string };
+  severity: IssueSeverity;
+  first_seen?: string;
+  affected_workloads: number;
+}

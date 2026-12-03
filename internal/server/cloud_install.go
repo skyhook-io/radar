@@ -1293,9 +1293,10 @@ func (s *Server) cloudConnectCapability() *k8s.CloudConnectCapability {
 		lane = "driver"
 	}
 	return &k8s.CloudConnectCapability{
-		Lane:   lane,
-		AppURL: s.cloudConnectCfg.HubAppURL,
-		APIURL: s.cloudConnectCfg.HubAPIURL,
+		Lane:     lane,
+		AppURL:   s.cloudConnectCfg.HubAppURL,
+		APIURL:   s.cloudConnectCfg.HubAPIURL,
+		HintsOff: cloudHintsOff(),
 	}
 }
 

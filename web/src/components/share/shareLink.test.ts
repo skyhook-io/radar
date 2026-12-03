@@ -34,6 +34,13 @@ describe('drawerSharePath', () => {
 })
 
 describe('issueSharePath', () => {
+  it('addresses a workload issue within the resource while keeping the namespace view', () => {
+    const path = issueSharePath('abc123', { pathname: '/issues', search: '?namespaces=shop' }, {
+      kind: 'Deployment', group: 'apps', namespace: 'shop', name: 'checkout',
+    })
+    expect(path).toBe('/issues?namespaces=shop&kind=Deployment&apiGroup=apps&resource=shop%2Fcheckout&issue=abc123')
+  })
+
   it('keeps the Issues page filters and adds the issue', () => {
     expect(issueSharePath('abc123', { pathname: '/issues', search: '?namespaces=shop&severity=critical' })).toBe(
       '/issues?namespaces=shop&severity=critical&issue=abc123',

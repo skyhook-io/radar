@@ -18,10 +18,11 @@ type CELFilter = filter.Filter
 // leaf with no dependency on the CEL implementation; HTTP/MCP own compilation.
 type Filters struct {
 	// Count-only and reduced-output callers do not need pod/template comparisons.
-	SkipPodTemplateContext bool
-	Namespaces             []string
-	Severities             []Severity
-	Kinds                  []string
+	SkipPodTemplateContext     bool
+	FoldSchedulingAvailability bool
+	Namespaces                 []string
+	Severities                 []Severity
+	Kinds                      []string
 	// IncludeClusterScopedKarpenter keeps cluster-scoped Karpenter rows when
 	// Namespaces is non-empty. Public namespace-filtered issue queries leave this
 	// false; mixed-scope internal projections such as Capacity opt in explicitly.

@@ -34,6 +34,9 @@ function helmLine({ reason, namespaces }: UncheckedSource): string {
   if (reason === "collector_access_denied") {
     return `Helm releases ${where}couldn't be checked because Radar's service account isn't allowed to impersonate users, so ${missing}.`;
   }
+  if (reason === "collection_disabled_by_policy") {
+    return `Helm releases ${where}weren't checked because Secrets aren't collected on this cluster (rbac.secretAccess: none), so ${missing}.`;
+  }
   if (reason === "caller_access_denied") {
     return `Radar can't read Helm's release Secrets ${where ? where.trim() : "here"}, so ${missing}.`;
   }

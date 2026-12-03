@@ -88,6 +88,9 @@ var nonActionAPIRoutes = map[string]string{
 	"POST /api/github/star":                        "local-management: trigger GitHub star helper",
 	"POST /api/github/dismiss":                     "local-management: dismiss GitHub star banner",
 	"POST /api/whats-new/seen":                     "local-management: record seen release notes version",
+	"POST /api/poll/shown":                         "local-management: record that the feedback poll card showed",
+	"POST /api/poll/dismiss":                       "local-management: snooze or turn off the feedback poll",
+	"POST /api/poll/submit":                        "local-management: relay feedback poll answers the user sent",
 
 	// Desktop OS helpers.
 	"POST /api/desktop/open-url":     "local-management: desktop open external URL",

@@ -77,7 +77,8 @@ type ComposeStats struct {
 	TotalMatched int
 	// Unchecked lists the sources Compose couldn't fully read for this
 	// caller, so their issues may be missing from the result.
-	Unchecked []issuesapi.UncheckedSource
+	Unchecked              []issuesapi.UncheckedSource
+	schedulingAvailability map[string]string
 }
 
 // ListResponse is the canonical base /api/issues + MCP `issues` response shape.
@@ -214,6 +215,10 @@ func ComposeWithStats(p Provider, f Filters) ([]Issue, ComposeStats) {
 	out = dedupeHPAOverMissingTarget(out)
 	out = dedupeRepeatedCronJobFailureOverChild(out)
 	out = dedupeWorkloadDegradedOverChild(out)
+	var schedulingAvailability map[string]string
+	if provider, ok := p.(*CacheProvider); ok && f.FoldSchedulingAvailability {
+		schedulingAvailability = provider.schedulingAvailabilityCauses(out, f.CanReadEvidence)
+	}
 	out = dedupeConditionOverMissingRef(out)
 	out = dedupePVCPendingOverMissingRef(out)
 
@@ -238,6 +243,7 @@ func ComposeWithStats(p Provider, f Filters) ([]Issue, ComposeStats) {
 
 	out, stats := finalizeShapedIssues(out, f, !f.Grouped, uncapped)
 	stats.Unchecked = unchecked.list()
+	stats.schedulingAvailability = schedulingAvailability
 	return out, stats
 }
 

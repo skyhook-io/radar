@@ -216,6 +216,13 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 		}
 		return nil, nil, fmt.Errorf("can't read Helm's records for release %s/%s: access to its Secrets is denied, which doesn't mean it's missing, and %s. Inspect objects with list_resources or search: %w", input.Namespace, input.Name, why, err)
 	}
+	if errors.Is(err, k8s.ErrSecretCollectionDisabled) {
+		observed, why := observedHelmReleaseResult(ctx, input)
+		if observed != nil {
+			return toJSONResult(observed)
+		}
+		return nil, nil, fmt.Errorf("can't read Helm's records for release %s/%s: %s. That doesn't mean it's missing, and %s. Inspect objects with list_resources or search", input.Namespace, input.Name, k8s.SecretCollectionDisabledMessage, why)
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("release %s/%s not found: %w", input.Namespace, input.Name, err)
 	}

@@ -45,7 +45,7 @@ import { HOVER_REVEAL_ACTION, HOVER_REVEAL_HIT, HOVER_REVEAL_REST } from '../../
 interface HomeViewProps {
   namespaces: string[]
   onNavigateToView: (view: ExtendedMainView, params?: Record<string, string>) => void
-  onNavigateToIssue?: (id: string) => void
+  onNavigateToIssue?: (issue: Issue) => void
   onNavigateToResourceKind: (kind: string, group?: string, filters?: Record<string, string[]>) => void
   onNavigateToResource: (resource: SelectedResource) => void
   fallbackClusterLoadState?: ClusterLoadState
@@ -325,7 +325,7 @@ interface ProblemsPanelProps {
   error: unknown
   totalReturned: number
   onNavigateToIssues: () => void
-  onNavigateToIssue?: (id: string) => void
+  onNavigateToIssue?: (issue: Issue) => void
   onResourceClick: (resource: SelectedResource) => void
 }
 
@@ -460,7 +460,7 @@ export function ProblemsPanel({
                         onClick={() => {
                           recordUsageEvent({ type: 'ui', name: 'issue_action:open' })
                           if (onNavigateToIssue) {
-                            onNavigateToIssue(issue.id)
+                            onNavigateToIssue(issue)
                             return
                           }
                           onResourceClick({

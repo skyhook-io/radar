@@ -5,7 +5,7 @@ import { AlertTriangle, X } from 'lucide-react'
 import { Tooltip, formatUpdatedAgo, grantParts, toneTextClass, type Grant } from '@skyhook-io/k8s-ui'
 import type { SelectedResource } from '../../types'
 import { sameSelectedResource } from '../../utils/drawer-trail'
-import { ROW_HOVER, TABLE_HEAD, TABLE_WRAP, TBODY, TD, TH } from './table'
+import { ROW_HOVER, TABLE_HEAD, TABLE_WRAP, TBODY, TD, TH, TH_BASE } from './table'
 
 export function Notice({ children }: { children: ReactNode }) {
   return (
@@ -126,6 +126,7 @@ export function SectionTable<T>({
   inspected,
   empty,
   minWidth = 760,
+  wrapHeaders = false,
   framed = true,
   footer,
 }: {
@@ -140,6 +141,7 @@ export function SectionTable<T>({
   inspected?: SelectedResource | null
   empty: ReactNode
   minWidth?: number
+  wrapHeaders?: boolean
   framed?: boolean
   footer?: ReactNode
 }) {
@@ -165,7 +167,7 @@ export function SectionTable<T>({
               <thead className={TABLE_HEAD}>
                 <tr>
                   {columns.map((c, i) => (
-                    <th key={i} className={TH}>{c.header}</th>
+                    <th key={i} className={wrapHeaders ? `${TH_BASE} whitespace-normal` : TH}>{c.header}</th>
                   ))}
                 </tr>
               </thead>

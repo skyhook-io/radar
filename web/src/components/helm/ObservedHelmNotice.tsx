@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { Info } from 'lucide-react'
 import { Disclosure } from '@skyhook-io/k8s-ui/components/ui/Disclosure'
 import { gapReasonText } from '@skyhook-io/k8s-ui/utils/read-actions'
+import { SECRETS_NOT_COLLECTED_BODY, SECRETS_NOT_COLLECTED_TITLE } from '@skyhook-io/k8s-ui/utils/secret-collection'
 import type { HelmInventory, ObservedHelmReleaseDetail } from '../../types'
 
 const TITLE = 'Built from labels and annotations, not Helm’s own records'
@@ -82,13 +83,13 @@ function coverageSentence(coverage: HelmInventory['objectCoverage'], subject: st
   return `Some objects weren’t read (${reasons.join(', ')}), so ${subject} may be missing more than usual.`
 }
 
-function NoticeCard({ children }: { children: ReactNode }) {
+function NoticeCard({ title = TITLE, children }: { title?: string; children: ReactNode }) {
   return (
-    <section aria-label={TITLE} className="mx-4 mt-4 rounded-xl border border-theme-border bg-theme-surface p-4 shadow-theme-sm [contain:inline-size]">
+    <section aria-label={title} className="mx-4 mt-4 rounded-xl border border-theme-border bg-theme-surface p-4 shadow-theme-sm [contain:inline-size]">
       <div className="flex items-start gap-3">
         <Info className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden />
         <div className="min-w-0 flex-1">
-          <h2 className="text-sm font-semibold text-theme-text-primary">{TITLE}</h2>
+          <h2 className="text-sm font-semibold text-theme-text-primary">{title}</h2>
           <div className="mt-1 text-sm text-theme-text-secondary">{children}</div>
         </div>
       </div>
@@ -97,21 +98,33 @@ function NoticeCard({ children }: { children: ReactNode }) {
 }
 
 /** The callout above a Helm list that isn't entirely from Helm's storage. */
+// Radar not collecting Secrets is an admin's chart setting, so more access for
+// the reader wouldn't help: the notice says so instead of how to get access.
 export function ObservedHelmNotice({ inventory }: { inventory: HelmInventory }) {
   const coverage = coverageSentence(inventory.objectCoverage, 'this list')
   const mixed = inventory.releases.length > 0
+  const notCollected = Boolean(inventory.storageNotCollected)
   return (
-    <NoticeCard>
-      <p>
-        {deniedScope(inventory)}, so {mixed ? 'releases there come' : 'this list comes'} from labels and annotations on deployed
-        objects. Those Secrets are the source of truth Helm itself uses, so this view can miss things, and a failed release can look fine.
-      </p>
+    <NoticeCard title={notCollected ? SECRETS_NOT_COLLECTED_TITLE : TITLE}>
+      {notCollected ? (
+        <p>
+          {SECRETS_NOT_COLLECTED_BODY} Helm keeps its releases in Secrets, so this list comes from labels and annotations on deployed
+          objects. It can miss releases, and a failed release can look fine.
+        </p>
+      ) : (
+        <p>
+          {deniedScope(inventory)}, so {mixed ? 'releases there come' : 'this list comes'} from labels and annotations on deployed
+          objects. Those Secrets are the source of truth Helm itself uses, so this view can miss things, and a failed release can look fine.
+        </p>
+      )}
       {coverage && <p className="mt-1">{coverage}</p>}
-      <p className="mt-2">
-        <span className="font-medium text-theme-text-primary">How to get the full view:</span> get and list access to Secrets in the
-        namespace where Helm stores a release, usually the release’s namespace. That opens every Secret there to whoever holds it. Without
-        sign-in, Radar’s own identity holds it, so it reaches everyone who can open Radar.
-      </p>
+      {!notCollected && (
+        <p className="mt-2">
+          <span className="font-medium text-theme-text-primary">How to get the full view:</span> get and list access to Secrets in the
+          namespace where Helm stores a release, usually the release’s namespace. That opens every Secret there to whoever holds it. Without
+          sign-in, Radar’s own identity holds it, so it reaches everyone who can open Radar.
+        </p>
+      )}
       <Disclosure summary="What’s affected" className="mt-3" summaryClassName="font-medium text-accent-text">
         <div className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(15rem,1fr))] gap-x-8 gap-y-5 border-t border-theme-border pt-3">
           {AFFECTED.map(({ heading, items }) => (
@@ -133,12 +146,21 @@ export function ObservedHelmNotice({ inventory }: { inventory: HelmInventory }) 
 }
 
 /** The drawer's short form: the list carries the detail. */
-export function ObservedHelmDrawerNote({ coverage, refreshFailed }: { coverage?: ObservedHelmReleaseDetail['objectCoverage']; refreshFailed?: boolean }) {
+export function ObservedHelmDrawerNote({ coverage, notCollected, refreshFailed }: { coverage?: ObservedHelmReleaseDetail['objectCoverage']; notCollected?: boolean; refreshFailed?: boolean }) {
   const gaps = coverageSentence(coverage, 'this release')
   return (
-    <NoticeCard>
-      Radar can’t read Helm’s release Secrets here, Helm’s source of truth, so this view can miss things, and a failed release can look
-      fine. Helm’s history, manifest, values and hooks aren’t available.
+    <NoticeCard title={notCollected ? SECRETS_NOT_COLLECTED_TITLE : TITLE}>
+      {notCollected ? (
+        <>
+          {SECRETS_NOT_COLLECTED_BODY} Helm keeps this release in a Secret, so it comes from labels and annotations on its objects, and a
+          failed release can look fine. Helm’s history, manifest, values and hooks aren’t available.
+        </>
+      ) : (
+        <>
+          Radar can’t read Helm’s release Secrets here, Helm’s source of truth, so this view can miss things, and a failed release can look
+          fine. Helm’s history, manifest, values and hooks aren’t available.
+        </>
+      )}
       {gaps && <p className="mt-1">{gaps}</p>}
       {refreshFailed && <p className="mt-1">Radar couldn’t refresh this, so it shows the last read.</p>}
     </NoticeCard>

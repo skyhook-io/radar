@@ -22,7 +22,7 @@ vi.mock('../../api/client', () => ({
   useImageMetadata: () => state.showMetadata ? ({
     data: { image: state.metadataImage, digest: 'sha256:abc', platform: 'linux/amd64', totalSize: 1024, layerCount: 1, authMethod: 'google', cached: false },
     refetch: state.refetch,
-  }) : ({ error: new ApiError('Authentication required', 401), refetch: state.refetch }),
+  }) : ({ error: new ApiError(typeof state.errorData.error === 'string' ? state.errorData.error : 'Authentication required', state.errorStatus), refetch: state.refetch }),
 }))
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -105,6 +105,26 @@ it.each(['node_only', 'registry_unreachable'])('explains a %s image instead of a
     await act(async () => retry?.click())
     expect(refetch).toHaveBeenCalledTimes(1)
   }
+})
+
+it('explains pull Secrets Radar may not read, with the server message and no registry sign-in help', async () => {
+  // The body writeAuthError sends with --secret-access=none.
+  const message = "Authentication required for this image. Radar couldn't use the Pod's image pull Secrets: a cluster admin turned off its access to Secrets (rbac.secretAccess: none)"
+  state.errorData = { error: message, registryType: 'google', reason: 'radar_kind_not_collected' }
+  const text = await renderModal({ onSwitchToPodFiles: () => {} })
+  expect(text).toContain("Secrets aren't collected on this cluster")
+  expect(text).toContain(message)
+  expect(text).toContain('Browse live files from running pod below')
+  expect(text).not.toContain('Authentication Required')
+  expect(text).not.toContain('Failed to inspect image')
+  expect(text).not.toContain('gcloud')
+})
+
+it('keeps registry sign-in help for a 401 without a reason', async () => {
+  state.errorData = { error: 'Authentication required for this image', registryType: 'google' }
+  const text = await renderModal()
+  expect(text).toContain('Authentication Required')
+  expect(text).not.toContain("Secrets aren't collected on this cluster")
 })
 
 it('keeps the generic error box for an error without a known reason', async () => {

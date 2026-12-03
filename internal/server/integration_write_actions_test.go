@@ -29,7 +29,7 @@ var (
 	// connections, and read-only queries sent as POST.
 	nonIntegrationRouteFamilies = []string{
 		"agent", "application-evidence", "cloud", "cluster", "config", "connection", "contexts", "cronjobs", "curl",
-		"desktop", "diagnose", "github", "helm", "integrations", "nodes", "opencost", "pods",
+		"desktop", "diagnose", "github", "helm", "integrations", "nodes", "opencost", "pods", "poll",
 		"portforwards", "prometheus", "resources", "settings", "trace", "traffic", "usage-data",
 		"version-check", "whats-new",
 	}

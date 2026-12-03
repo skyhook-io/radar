@@ -1,6 +1,6 @@
 # Agent Sandbox workspace
 
-The engineering reference for Radar's Agent Sandbox workspace (`/agent-sandbox`): where it lives, what the server summary claims and what it refuses to, every Needs attention rule, and the kind lists. What each resource's status means, and the Issues it raises, is in [integrations.md](integrations.md#agent-runtimes-agent-sandbox-and-agent-substrate).
+The engineering reference for Radar's Agent Sandbox workspace (`/agent-sandbox`): where it lives, what the server summary claims and what it refuses to, every Needs attention rule, and the kind lists. What each resource's status means, and the Issues it raises, is in [integrations.md](integrations.md#agent-runtimes-agent-sandbox-agent-substrate-and-kagent).
 
 Code: rules in `pkg/agentsandbox` (pure, shared with Issues through `internal/issues/source_agent_sandbox.go`), handler `internal/server/agentsandbox_workspace.go`, screens in `web/src/components/agentsandbox/`.
 
