@@ -258,7 +258,13 @@ func (c *Client) actionConfigForWrite(ctx context.Context, namespace string) (*a
 	return c.getActionConfigForUser(namespace, pkgauth.UserFromContext(ctx))
 }
 
+// initActionConfig builds an action configuration whose release storage is
+// Helm's Secrets. With Secret collection turned off it refuses Radar's own
+// identities, since every action reads that storage.
 func initActionConfig(getter genericclioptions.RESTClientGetter, namespace string, user *pkgauth.User) (*action.Configuration, error) {
+	if k8s.OwnSecretReadBlocked(user) {
+		return nil, k8s.ErrSecretCollectionDisabled
+	}
 	actionConfig := new(action.Configuration)
 	if err := actionConfig.Init(getter, namespace, "secrets", log.Printf); err != nil {
 		if user != nil {
@@ -1718,8 +1724,12 @@ type helmReleaseStorageSnapshot struct {
 
 // storageClient reads Helm release Secrets on the same cluster as c's action
 // configurations: the explicit rest.Config when c has one, else Radar's
-// captured connection.
+// captured connection. With Secret collection turned off it refuses Radar's
+// own identities.
 func (c *Client) storageClient(user *pkgauth.User) (kubernetes.Interface, error) {
+	if k8s.OwnSecretReadBlocked(user) {
+		return nil, k8s.ErrSecretCollectionDisabled
+	}
 	if c.restConfig == nil && user == nil {
 		if client := c.conn.ClientInterface(); client != nil {
 			return client, nil
@@ -3184,10 +3194,17 @@ func (c *Client) locateChartPath(actionConfig *action.Configuration, chartURL, v
 		return c.chartPathLocator(actionConfig, chartURL, version)
 	}
 	if actionConfig == nil {
-		var err error
-		actionConfig, err = c.getActionConfig("")
-		if err != nil {
-			return "", err
+		if k8s.ForceDisableSecretCollection {
+			// Finding and downloading a chart never touches release storage,
+			// so it doesn't need the storage-backed configuration Radar can't
+			// build for itself with Secret collection off.
+			actionConfig = new(action.Configuration)
+		} else {
+			var err error
+			actionConfig, err = c.getActionConfig("")
+			if err != nil {
+				return "", err
+			}
 		}
 	}
 	locator := action.NewInstall(actionConfig)

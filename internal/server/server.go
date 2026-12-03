@@ -1730,7 +1730,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	caps.MCPReadOnly = s.mcpReadOnly()
 	caps.MCPExecTools = s.mcpHandler != nil && s.mcpExecTools
 	caps.MCPHTTPTools = s.mcpHandler != nil && s.mcpHTTPTools
-	caps.MCPHelmTools = s.mcpHandler != nil && !k8s.ForceDisableHelmWrite
+	caps.MCPHelmTools = s.mcpHandler != nil && k8s.HelmWriteAvailable(s.authConfig.Enabled())
 	caps.MCPApplicationEvidence = s.mcpApplicationEvidenceAvailable(r)
 	caps.Deployment = k8s.DeploymentInfo{Mode: deploymentMode()}
 	if cloudMode() && !pkgauth.UserTokenMode() && cloud.OwnerAccessConfigured() {
@@ -2598,7 +2598,11 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plan, err := typedReadCoverage(cache, key, namespaces, clusterScoped, target.explicit)
-	if len(plan.collected) > 0 {
+	// Under rbac.secretAccess: manual an admin chose where Radar collects
+	// Secrets, so the rest is a gap the answer names, not a narrowing.
+	if gap, ok := manualSecretCollectionGap(cache, key, namespaces, plan); ok && err == nil {
+		plan.gaps = append(plan.gaps, gap)
+	} else if len(plan.collected) > 0 {
 		target = target.narrowedByCollection(plan.collected, plan.uncovered)
 	}
 	if err != nil {
@@ -5189,6 +5193,10 @@ func (s *Server) handleCAPIClusterKubeconfig(w http.ResponseWriter, r *http.Requ
 
 	// CAPI stores workload cluster kubeconfig in a Secret named "{cluster-name}-kubeconfig"
 	secretName := name + "-kubeconfig"
+	if k8s.OwnSecretReadBlocked(auth.UserFromContext(r.Context())) {
+		s.writeErrorCode(w, readStatusFor(readreason.RadarKindNotCollected), string(readreason.RadarKindNotCollected), fmt.Sprintf("Radar can't read kubeconfig Secret %q in namespace %q. %s.", secretName, ns, k8s.SecretCollectionDisabledMessage))
+		return
+	}
 	secret, err := client.CoreV1().Secrets(ns).Get(r.Context(), secretName, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) || errors.Is(err, k8score.ErrResourceNotFound) {
@@ -5259,6 +5267,10 @@ func (s *Server) handleCAPIClusterConnect(w http.ResponseWriter, r *http.Request
 
 	// Fetch the kubeconfig Secret
 	secretName := name + "-kubeconfig"
+	if k8s.OwnSecretReadBlocked(auth.UserFromContext(r.Context())) {
+		s.writeErrorCode(w, readStatusFor(readreason.RadarKindNotCollected), string(readreason.RadarKindNotCollected), fmt.Sprintf("Radar can't read kubeconfig Secret %q in namespace %q. %s.", secretName, ns, k8s.SecretCollectionDisabledMessage))
+		return
+	}
 	secret, err := client.CoreV1().Secrets(ns).Get(r.Context(), secretName, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) || errors.Is(err, k8score.ErrResourceNotFound) {

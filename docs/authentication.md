@@ -558,7 +558,7 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
 ```
 
-For more control, create a custom ClusterRole:
+For more control, create a custom ClusterRole. The example below lets people restart and scale workloads and, through its last rule, open terminals. For read-only access, drop both of those rules or use `view`. [Hardening Radar's permissions](security-hardening.md) lists every grant the chart makes and how to remove it.
 
 ### Step 1: Create a ClusterRole with the permissions you want
 

@@ -763,7 +763,8 @@ and VMSingle (`vmagents`, `vmclusters`, `vmsingles` in
 `operator.victoriametrics.com`) whenever it grants cluster-wide Secrets reads:
 `rbac.secrets: true`, `rbac.helm: true`, auth enabled (`auth.mode != none`), or
 cloud mode. These objects can carry inline credentials, so they share the same
-grant decision as Secrets. There is no separate VictoriaMetrics setting.
+grant decision as Secrets, and `rbac.secretAccess: none` removes both. There is
+no separate VictoriaMetrics setting.
 
 This rule excludes VMUser/VMAuth, alerting and scrape/probe resources, and the
 Logs, Traces, Distributed and Anomaly families. The wildcard
@@ -2158,7 +2159,7 @@ MetalLB reports the largest 64-bit count for an IPv6 range with 62 or more host 
 | BGPPeer | `metallb.io/v1beta2`, `v1beta1` | — | Yes | Yes |
 | ConfigurationState | `metallb.io/v1beta1` | — | Yes | Yes |
 
-**Helm:** `rbac.crdGroups.metallb` (default on) grants read on these resources only. BGPPeers can hold the session password inline, so the chart reads them only when it also reads Secrets (`rbac.secrets`, `rbac.helm`, authentication enabled, or cloud mode), like VictoriaMetrics; otherwise the BGPPeer list is not collected. BFD profiles, communities and the ServiceL2Status / ServiceBGPStatus resources are not read. Radar Cloud's default integration-read role grants pools, advertisements and ConfigurationStates, and withholds BGPPeers because `spec.password` can hold the session password inline; see [the default read policy](cloud-rbac-baseline.md).
+**Helm:** `rbac.crdGroups.metallb` (default on) grants read on these resources only. BGPPeers can hold the session password inline, so the chart reads them only when it also reads Secrets (`rbac.secrets`, `rbac.helm`, authentication enabled, or cloud mode, and never with `rbac.secretAccess: none`), like VictoriaMetrics; otherwise the BGPPeer list is not collected. BFD profiles, communities and the ServiceL2Status / ServiceBGPStatus resources are not read. Radar Cloud's default integration-read role grants pools, advertisements and ConfigurationStates, and withholds BGPPeers because `spec.password` can hold the session password inline; see [the default read policy](cloud-rbac-baseline.md).
 
 **Access:** with authentication, BGPPeers are one of the kinds Radar checks per user, like Secrets: seeing `metallb-system` is not enough to list, open, count or search them; the caller needs their own `list` (or `get`) on BGPPeers there. See [Authentication](authentication.md).
 

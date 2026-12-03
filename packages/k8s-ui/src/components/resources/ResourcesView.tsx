@@ -56,7 +56,8 @@ import {
 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { ResourceBar } from '../ui/ResourceBar'
-import type { SelectedResource, APIResource } from '../../types'
+import type { SelectedResource, APIResource, Capabilities } from '../../types'
+import { SECRETS_NOT_COLLECTED_BODY, SECRETS_NOT_COLLECTED_TITLE, secretsCollectedManually, secretsNotCollectedByPolicy } from '../../utils/secret-collection'
 import { isForbiddenError } from '../../types/fetch-error'
 import { apiVersionToGroup, type NavigateToResource } from '../../utils/navigation'
 import { categorizeResources, CORE_RESOURCES, findAPIResourceForRoute, supportsWorkloadLogAction } from '../../utils/api-resources'
@@ -4012,6 +4013,8 @@ interface ResourcesViewProps {
   onApplyNamespacesToAllSections?: (namespaces: string[]) => Promise<unknown> | void
   /** Host-rendered note in the empty state about what the namespace filter hides. Replaces the "Searching in" line. */
   emptyScopeHint?: React.ReactNode
+  /** The capabilities' secretCollection. With 'disabled-by-policy' the Secrets list says Radar doesn't collect them. */
+  secretCollection?: Capabilities['secretCollection']
   // Bulk operations
   onBulkDelete?: (items: BulkResourceItem[], options?: { force?: boolean; onSuccess?: () => void }) => void
   isBulkDeleting?: boolean
@@ -4229,6 +4232,7 @@ export function ResourcesView({
   onKindFiltersChange,
   onApplyNamespacesToAllSections,
   emptyScopeHint,
+  secretCollection,
   onBulkDelete,
   isBulkDeleting = false,
   onBulkRestart,
@@ -5817,6 +5821,17 @@ export function ResourcesView({
   const isSelectedForbidden =
     isForbiddenError(selectedQueryError) ||
     (!selectedHasRows && !selectedQueryError && forbiddenKinds.has(selectedKindCountKey))
+  // With Secret collection off by policy, the core Secrets list can't be
+  // trusted as complete: say why above any rows, and in place of the
+  // access or empty state when there are none.
+  const secretsOffByPolicy = selectedKind?.kind === 'Secret' && !selectedKind.group && secretsNotCollectedByPolicy(secretCollection)
+  // Under rbac.secretAccess: manual, Radar's own ServiceAccount being denied
+  // Secrets is the admin's choice, not the caller's RBAC: say how to grant it.
+  const secretsManualNoAccess =
+    selectedKind?.kind === 'Secret' &&
+    !selectedKind.group &&
+    secretsCollectedManually(secretCollection) &&
+    resourceReasons?.[selectedKindCountKey] === 'unavailable'
 
   // On a kind change, restore that kind's remembered filters, or start empty (but not when syncing from URL navigation)
   // Track previous kind to skip on mount (where the effect fires but kind hasn't actually changed)
@@ -7546,6 +7561,12 @@ export function ResourcesView({
           </div>
         )}
 
+        {!isLoading && secretsOffByPolicy && selectedHasRows && (
+          <div role="status" className="px-4 py-2 text-xs text-warning-text border-b border-theme-border bg-theme-surface">
+            <span className="font-medium">{SECRETS_NOT_COLLECTED_TITLE}.</span> {SECRETS_NOT_COLLECTED_BODY}
+          </div>
+        )}
+
         {!isLoading && !selectedQueryError && resourceCoverageNotice(selectedQuery?.coverage, isEnglishPlural(selectedKind.kind) ? selectedKind.kind : englishPlural(selectedKind.kind)) && (
           <div role="status" className="px-4 py-2 text-xs text-warning-text border-b border-theme-border bg-theme-surface">
             {resourceCoverageNotice(selectedQuery?.coverage, isEnglishPlural(selectedKind.kind) ? selectedKind.kind : englishPlural(selectedKind.kind))}
@@ -7585,6 +7606,12 @@ export function ResourcesView({
         >
           {isLoading ? (
             <PaneLoader className="absolute inset-0" />
+          ) : secretsOffByPolicy && !selectedHasRows ? (
+            <div className="absolute inset-0 overflow-y-auto">
+              <div className="min-h-full flex items-center justify-center">
+                <RestrictedState kindLabel={selectedKind.kind} reason="secrets-disabled-by-policy" />
+              </div>
+            </div>
           ) : isSelectedForbidden ? (
             // overflow-y-auto + min-h-full: centered when the panel is short
             // (collapsed), scrollable (no top clip) when the RBAC snippet is
@@ -7595,7 +7622,7 @@ export function ResourcesView({
                   kindLabel={selectedKind.kind}
                   group={selectedKind.group}
                   resource={selectedKind.name}
-                  reason={resourceReasons?.[selectedKindCountKey]}
+                  reason={secretsManualNoAccess ? 'secrets-manual-no-access' : resourceReasons?.[selectedKindCountKey]}
                 />
               </div>
             </div>

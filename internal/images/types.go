@@ -50,6 +50,9 @@ type InspectRequest struct {
 	// tagFallback is the request for the tag the caller named, used when the
 	// registry no longer has the digest Image was pinned to.
 	tagFallback *InspectRequest
+	// pullSecretsUncollected: the Pod names pull Secrets that Radar could not
+	// use because Secret collection is turned off.
+	pullSecretsUncollected bool
 }
 
 // ImageMetadata contains lightweight metadata about an image (without downloading layers)

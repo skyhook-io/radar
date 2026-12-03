@@ -1016,6 +1016,11 @@ const (
 	// not read, so Radar does not answer it for them. Radar's other answers
 	// are unaffected.
 	UncheckedReasonCallerAccessDenied UncheckedReason = "caller_access_denied"
+	// UncheckedReasonCollectionDisabledByPolicy: the check reads data Radar
+	// was configured not to collect (Secrets, with rbac.secretAccess: none),
+	// so its own identities never read it. Granting access does not help;
+	// whoever runs Radar would have to turn collection back on.
+	UncheckedReasonCollectionDisabledByPolicy UncheckedReason = "collection_disabled_by_policy"
 )
 
 type BindingType string

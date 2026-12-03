@@ -195,18 +195,30 @@ render "cloud.enabled=true alone — does NOT auto-enable self-upgrade" \
 assert_not_contains 'radar-self-upgrade'            "no Role/RoleBinding without explicit opt-in"
 echo
 
-render "rbac.create=false + rbac.selfUpgrade=true — feature still works" \
-  --set rbac.create=false --set rbac.selfUpgrade=true
-# `rbac.create` is the master switch for the big cluster-wide ClusterRole —
-# a BYO-RBAC user needs that to live outside the chart. The self-upgrade
-# Role is narrow (get+patch on THIS Deployment by resourceNames), so it
-# doesn't belong under that switch; cloud-rbac.yaml already follows the
-# same "feature gates itself, independent of rbac.create" pattern. Either
-# the feature is on end-to-end or it's off end-to-end — no silent 403.
-assert_contains '^kind: Role$'                      "Role still emitted — narrow scope, independent of rbac.create"
-assert_contains '^kind: RoleBinding$'               "RoleBinding still emitted"
-assert_not_contains '^kind: ClusterRole$'           "no ClusterRole when rbac.create=false (big ClusterRole still suppressed)"
-assert_contains 'MY_POD_NAMESPACE'                  "env vars injected — feature is fully wired"
+echo "  Case: rbac.create=false + rbac.selfUpgrade=true is refused"
+# rbac.create=false means the chart renders no RBAC object at all, so a
+# self-upgrade Role would have to come from the operator. Refusing the pair
+# keeps the feature from shipping wired but unable to patch its Deployment.
+if OUT=$(helm template radar "$CHART_DIR" --set rbac.create=false --set rbac.selfUpgrade=true 2>&1); then
+  fail "rbac.create=false with rbac.selfUpgrade=true rendered"
+else
+  assert_contains 'rbac.selfUpgrade'                "error names rbac.selfUpgrade"
+fi
+echo
+
+render "disableSelfUpgrade=true in cloud mode — flag set, no self-upgrade RBAC" \
+  --set disableSelfUpgrade=true \
+  --set cloud.enabled=true --set cloud.url=wss://x --set cloud.token=t --set cloud.clusterName=c
+assert_contains '- --disable-self-upgrade$'         "flag passed to Radar"
+assert_not_contains 'radar-self-upgrade'            "no self-upgrade Role/RoleBinding"
+echo
+
+echo "  Case: disableSelfUpgrade=true + rbac.selfUpgrade=true is refused"
+if OUT=$(helm template radar "$CHART_DIR" --set disableSelfUpgrade=true --set rbac.selfUpgrade=true 2>&1); then
+  fail "disableSelfUpgrade=true with rbac.selfUpgrade=true rendered"
+else
+  assert_contains 'rbac.selfUpgrade=true conflicts with disableSelfUpgrade=true' "error names both values"
+fi
 echo
 
 render "defaults — no helm-write footprint"

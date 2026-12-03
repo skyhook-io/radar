@@ -533,6 +533,10 @@ trend charts remain unavailable for Kubecost.
 | `argocd.url` | Explicit `argocd-server` URL; blank auto-discovers in-cluster | `""` |
 | `argocd.insecureTls` | Skip TLS verification for a self-signed `argocd-server` | `false` |
 | `disableExec` | Turn off pod exec through Radar for everyone on this cluster. See [Turning exec off](#turning-exec-off) | `false` |
+| `disableHelmWrite` | Turn off Helm release install, upgrade, rollback and uninstall through Radar for everyone on this cluster (`--disable-helm-write`). Refuses to render with `rbac.helm: true` | `false` |
+| `disableSelfUpgrade` | Turn off upgrading Radar from Radar Cloud on this cluster, whatever Radar's RBAC allows (`--disable-self-upgrade`). Radar Cloud offers no one-click upgrade; upgrade with Helm. Refuses to render with `rbac.selfUpgrade: true` | `false` |
+| `rbac.secretAccess` | `none` and `manual` remove every Secret read this chart gives Radar's ServiceAccount and `radar:system`, and the VictoriaMetrics, MetalLB BGPPeer and kagent RemoteMCPServer, ModelConfig, Harness and SandboxTemplate reads that share it. Both require `rbac.traffic: false`. With `none` Radar never reads Secrets; with `manual` it reads them wherever you grant its ServiceAccount access yourself, for example only in its own and cert-manager's namespaces. See [Hardening Radar's permissions](../../../docs/security-hardening.md#choosing-who-grants-radars-secret-access) | `auto` |
+| `rbac.create` | `false` renders no Role, ClusterRole or binding, for Radar or for people; you supply them (see Hardening Radar's permissions in the docs). Requires `cloud.defaultRbac.create: false` and `rbac.selfUpgrade: false` | `true` |
 | `mcp.execTools` | Opt in to `exec_pod` (`--mcp-exec-tools`); requires pods/exec. With auth off, every reachable client shares Radar’s ServiceAccount permissions. Ignored with `--disable-exec` or `--mcp-read-only` | `false` |
 | `mcp.httpTools` | Opt in to in-cluster `curl_service` (`--mcp-http-tools`); requires get services/proxy. With auth off, every reachable client shares Radar’s ServiceAccount permissions. Ignored with disabled or read-only MCP; independent of exec | `false` |
 | `usageReporting.enabled` | Anonymous daily usage stats: views, actions and MCP tools used, plus this cluster's version, platform, node-count range and known integrations. Off unless `true`; Radar never asks in a cluster ([what is sent](https://radarhq.io/docs/configuration/usage-stats)) | unset |
@@ -667,7 +671,7 @@ Disabled by default for security:
 
 | Feature | Value | Description |
 |---------|-------|-------------|
-| Secrets | `rbac.secrets: true` | View secrets in resource list. Also granted by `rbac.helm` (Helm stores releases in Secrets), by auth (`auth.mode` other than `none`), and in cloud mode, where every Secret read is re-checked against the requesting user's own RBAC. The grant is cluster-wide `get/list/watch` on all Secrets; `rbac.secrets: false` does not remove it in those modes. |
+| Secrets | `rbac.secrets: true` | View secrets in resource list. Also granted by `rbac.helm` (Helm stores releases in Secrets), by auth (`auth.mode` other than `none`), and in cloud mode, where every Secret read is re-checked against the requesting user's own RBAC. The grant is cluster-wide `get/list/watch` on all Secrets; `rbac.secrets: false` does not remove it in those modes. `rbac.secretAccess: none` or `manual` does. |
 | Terminal | `rbac.podExec: true` | Shell access to pods |
 | Pod Debug | A namespaced grant to `update` core `pods/ephemeralcontainers`, in addition to terminal access and `get pods` | Add an ephemeral toolbox container and open its terminal |
 | Port Forward | `rbac.portForward: true` | Port forwarding to pods. Also the fallback for traffic sources (Hubble/Calico/Caretta): Radar dials the relay/Goldmane/metrics Service directly first, so in-cluster installs only need this when a NetworkPolicy or routing blocks Radar's namespace from reaching the service |
@@ -799,6 +803,8 @@ It creates a namespace-scoped Role (not a ClusterRole) with `get` + `patch` on t
 --set rbac.selfUpgrade=true
 ```
 
+To keep in-app upgrades off even where Radar's ServiceAccount could patch its own Deployment, for example with RBAC you manage yourself, set `disableSelfUpgrade: true` (with `rbac.selfUpgrade: false`).
+
 ### CRD Access
 
 Radar discovers CRDs in your cluster. Common CRD groups are enabled by default; Flagger, the k3s Helm controller and system-upgrade-controller are explicitly opt-in. Granting RBAC for CRDs that don't exist has no effect.
@@ -875,7 +881,8 @@ on VMAgent, VMCluster and VMSingle (`vmagents`, `vmclusters`, `vmsingles` in
 `operator.victoriametrics.com`) whenever it grants cluster-wide Secrets reads:
 `rbac.secrets: true`, `rbac.helm: true`, auth enabled (`auth.mode != none`), or
 cloud mode. These objects can carry inline credentials, so they share the same
-grant decision as Secrets. There is no separate VictoriaMetrics setting.
+grant decision as Secrets, and `rbac.secretAccess: none` or `manual` removes them with it.
+There is no separate VictoriaMetrics setting.
 
 This rule excludes all other VictoriaMetrics operator kinds, including
 VMUser/VMAuth, alerting and scrape/probe resources, and the Logs, Traces,
@@ -890,8 +897,8 @@ password inline, so Radar reads BGPPeers only when the chart grants Secrets.
 **kagent RemoteMCPServers, ModelConfigs, Harnesses and SandboxTemplates**
 (`api.kagent.dev`) follow the same rule when `rbac.crdGroups.kagent` is on.
 Their request headers and runtime environment values can hold inline
-credentials, so Radar reads these kinds only when the chart grants Secrets.
-Without that grant the Agent drawer shows declared references and says which
+credentials, so Radar reads these kinds only when the chart grants Secrets,
+and `rbac.secretAccess: none` or `manual` removes them with it. Without that grant the Agent drawer shows declared references and says which
 ones could not be read. Issues for uncollected kinds are unavailable.
 
 **Disable groups:** `--set rbac.crdGroups.calico=false`

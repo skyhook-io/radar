@@ -1,0 +1,195 @@
+# Hardening Radar's permissions
+
+This page lists what the Helm chart lets Radar and its users do in a cluster, why, and which value removes each grant. It ends with checks that show what a running install can actually do.
+
+Kubernetes RBAC only adds permissions. Turning off a grant here removes the chart's grant, not one that another role or binding in the cluster gives the same identity. Check the effective result with the commands in [Check the result](#check-the-result).
+
+## Who acts in the cluster
+
+| Identity | Used for |
+|---|---|
+| Radar's ServiceAccount | Collecting resources into Radar's cache, access reviews, traffic sources, and acting as a signed-in person (impersonation) when auth or Radar Cloud is on |
+| A signed-in person | Every read and action they start, checked against their own RBAC. With auth or Radar Cloud on, Radar's ServiceAccount impersonates them, or forwards their token with `auth.kubernetesCredentials: user-token` |
+| `radar:system` (Radar Cloud) | Background alerts and timeline collection |
+| `radar:ai:reader` (Radar Cloud) | Automatic Diagnose runs. Manual runs act as the person who started them |
+
+## Grants and the value that removes them
+
+| Grant | Identity | Why | Remove with | What stops working |
+|---|---|---|---|---|
+| Secrets get/list/watch, cluster-wide. Also VictoriaMetrics CRs, MetalLB BGPPeers and kagent RemoteMCPServers, ModelConfigs, Harnesses and SandboxTemplates, which can hold credentials inline | ServiceAccount | Secrets list, certificates found in TLS Secrets, image pull Secret checks, Helm release storage. On whenever auth or Radar Cloud is on, whatever `rbac.secrets` says | `rbac.secretAccess: none`, or `manual` to grant it yourself where you choose (see [below](#choosing-who-grants-radars-secret-access)) | With `none`, Radar no longer collects Secrets. Those views show "Secrets aren't collected on this cluster". People who can read Secrets themselves still read them as themselves, for example Helm release details. Without auth or Radar Cloud, Helm release and repository changes are off. Radar Cloud can't upgrade Radar; upgrade it with Helm |
+| `get` on Secrets named `hubble-relay-client-certs` and `whisker-backend-key-pair`, in any namespace | ServiceAccount | TLS client certificates for the Hubble and Calico traffic sources | `rbac.traffic: false` | Live traffic from Hubble and Calico. Required with `rbac.secretAccess: none` or `manual` |
+| Secrets get/list/watch, cluster-wide | `radar:system` | Helm release alerts and Secret changes in the timeline | `rbac.secretAccess: none` or `manual` (or `cloud.systemRbac: false` to drop all of its grants) | Helm release alerts report the release as unchecked instead of resolving it. Secret changes leave the timeline |
+| Impersonate any user and group | ServiceAccount | Acting as each signed-in person, so their own RBAC decides what they see and do | `auth.kubernetesCredentials: user-token` (Radar Cloud with a token-capable hub and an API server that trusts your identity provider) | Nothing for people, but each cluster must accept their tokens |
+| `create` on `pods/exec` | ServiceAccount | Only with `rbac.podExec: true` | `rbac.podExec: false` (default), and `rbac.helm: false` (see the Helm row) | |
+| `create` on `pods/portforward` | ServiceAccount | Only with `rbac.portForward: true` | `rbac.portForward: false` (default), and `rbac.helm: false` (see the Helm row) | |
+| Create, change and delete any resource, exec and port-forward included | ServiceAccount | Only with `rbac.helm: true` while auth and Radar Cloud are off: Radar installs Helm releases as itself | `rbac.helm: false` | Helm release install, upgrade, rollback and uninstall |
+| Terminals, debug shells, file copy, database sessions, for everyone | Radar itself | | `disableExec: true` | Those features, for every role, whatever their RBAC |
+| Helm release install, upgrade, rollback, uninstall | Radar itself and the Helm add-on roles | | `disableHelmWrite: true`. Also needs `rbac.helm: false` | Those Helm actions. Without auth, Helm repository changes too; signed-in people still manage repositories. Release status and history stay readable for signed-in people who can read Secrets, and without auth only with `rbac.secrets: true`; otherwise the Helm view lists releases from labels on deployed objects |
+| Upgrading Radar from Radar Cloud | Radar itself | | `disableSelfUpgrade: true`. Also needs `rbac.selfUpgrade: false` | One-click upgrades from Radar Cloud, even where Radar's RBAC allows them. Upgrade Radar with Helm |
+| Wildcard read of every API group | ServiceAccount | Only with `rbac.crdGroups.all: true` | `rbac.crdGroups.all: false` (default) | Collection of CRDs outside the named groups |
+| `admin`, `edit`, `view` for the owner, member and viewer tiers | Radar Cloud people | Default access by role | `cloud.defaultRbac.<tier>ClusterRole`, or `cloud.defaultRbac.<tier>: false`, or `cloud.defaultRbac.create: false` | |
+| Argo CD, Velero, CloudNativePG write actions | Radar Cloud owners | Integration actions | `cloud.defaultRbac.integrationWrite.<name>.owner: false` | Those actions for owners |
+| Node cordon and drain | Radar Cloud owners | Only with `cloud.defaultRbac.nodeOps: true` | `cloud.defaultRbac.nodeOps: false` (default) | |
+| Cluster-scoped and integration reads | Radar Cloud people | Nodes, PVs, CRDs and curated integrations that `view` doesn't cover. See [the default read policy](cloud-rbac-baseline.md) | `cloud.defaultRbac.clusterScopedRead.<tier>`, `cloud.defaultRbac.integrationRead.<tier>` | Those views for that tier |
+| `view` plus the read add-ons | `radar:ai:reader` | Automatic Diagnose | `cloud.aiRbac: false` | Automatic Diagnose reads |
+
+`rbac.secretAccess: none` refuses to render while any other value would grant Secrets back: `rbac.secrets`, `rbac.traffic`, `rbac.helm` without auth or Radar Cloud (with them, it only grants people Helm roles they use as themselves), `rbac.crdGroups.all`, an `rbac.additionalRules` rule covering Secrets, every resource in the core group or one of the credential-bearing kinds above, or an `rbac.additionalCrdGroups` entry for `*`, the core group, `operator.victoriametrics.com`, `metallb.io` or `api.kagent.dev`.
+
+Typed values can't be undone through `extraArgs`. The chart refuses to render if `extraArgs` repeats `--disable-exec`, `--disable-helm-write`, `--disable-self-upgrade` or `--secret-access` against the typed value.
+
+## Choosing who grants Radar's Secret access
+
+`rbac.secretAccess` decides who grants Radar's own identities access to Secrets, and whether Radar refuses to use access it has.
+
+| `rbac.secretAccess` | What the chart grants Radar's ServiceAccount and `radar:system` | Does Radar refuse to read Secrets? | What people see |
+|---|---|---|---|
+| `auto` (default) | Secrets get/list/watch cluster-wide whenever `rbac.secrets`, `rbac.helm`, auth or Radar Cloud is on, plus the VictoriaMetrics, BGPPeer and kagent credential-bearing reads | No | Secrets, certificates from TLS Secrets and Helm release checks in every namespace, filtered by each person's own access |
+| `manual` | No Secret read and no VictoriaMetrics, BGPPeer or kagent credential-bearing reads. You grant what you choose with your own Role, ClusterRole or `rbac.additionalRules` | No: Radar reads Secrets wherever your grant allows | The same views, from the namespaces you granted. They name every other namespace as not collected, so a missing Secret or certificate there isn't read as absent |
+| `none` | No Secret read and no VictoriaMetrics, BGPPeer or kagent credential-bearing reads | Yes: Radar's own identities never read Secrets, even where other RBAC allows it | Those views say Secrets aren't collected on this cluster |
+
+Under `manual`, the Secrets list and certificates show what Radar collected, filtered by each person's own access. A person who can read Secrets in a namespace you didn't grant Radar doesn't see them there in those views. What Radar does as the person, such as reading Helm release details with auth or Radar Cloud on, uses their own access, as in every mode.
+
+Radar checks every namespace, however many the cluster has. It checks again every 5 minutes and whenever a namespace is created, so a grant you add or remove is picked up within 5 minutes, with no restart: Radar reloads its caches, and stops serving Secrets from a namespace whose grant you removed.
+
+For example, to let Radar read Secrets only in its own namespace (`radar` here) and in `cert-manager`:
+
+```yaml
+rbac:
+  secretAccess: manual
+  traffic: false
+```
+
+```yaml
+# Apply once per namespace: radar and cert-manager.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: radar-secrets-read
+  namespace: cert-manager
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: radar-secrets-read
+  namespace: cert-manager
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: radar-secrets-read
+subjects:
+  - kind: ServiceAccount
+    name: radar       # Radar's ServiceAccount: kubectl -n radar get deploy radar -o jsonpath='{.spec.template.spec.serviceAccountName}'
+    namespace: radar
+```
+
+With `manual`, the chart refuses to render with `rbac.secrets`, `rbac.traffic` or `rbac.crdGroups.all`, which would grant Secrets back cluster-wide, and with `rbac.helm` without auth or Radar Cloud, whose write grant covers Secrets in every namespace. `rbac.additionalRules`, `rbac.additionalCrdGroups` and `rbac.selfUpgrade` stay allowed: they are ways to grant Radar what you choose. Upgrades from Radar Cloud also need `list` on Secrets in Radar's namespace, which the example above grants.
+
+## Recipes
+
+### Radar with no Secret access
+
+```yaml
+rbac:
+  secretAccess: none
+  traffic: false
+```
+
+### Read-only for everyone in Radar Cloud
+
+```yaml
+disableExec: true
+disableHelmWrite: true
+rbac:
+  helm: false
+cloud:
+  defaultRbac:
+    ownerClusterRole: view
+    memberClusterRole: view
+    viewerClusterRole: view
+    nodeOps: false
+    integrationWrite:
+      argocd: {owner: false}
+      velero: {owner: false}
+      cnpg: {owner: false}
+      velero-download: {owner: false}
+```
+
+Mapping the tiers to `view` alone leaves the owner integration-write grants in place.
+
+### Only some people on this cluster
+
+Turn off the tier bindings on this cluster and bind the people or groups you choose. With the default `auth.kubernetesCredentials: impersonate`, Radar Cloud sends each person to Kubernetes as these groups. With `user-token`, Kubernetes sees the identity in each person's token instead, so bind the usernames and groups your API server accepts from your identity provider.
+
+| Group | Example |
+|---|---|
+| `radar:email:<email in lowercase>` | `radar:email:alice@example.com` |
+| `radar:user:<user id>` | the `user_id` from the organization members API |
+| `radar:idp:<group>` | a group from your identity provider, when it sends groups |
+
+```yaml
+cloud:
+  defaultRbac:
+    create: false
+```
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: radar-prod-readers
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: view
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: radar:email:alice@example.com
+```
+
+This controls what those people can read and do in this cluster. Radar Cloud still lists the cluster for everyone in the organization.
+
+An email binding follows the address: if it is renamed or given to someone else, update the binding. A `radar:user:` binding follows the person.
+
+### Bring your own RBAC
+
+```yaml
+rbac:
+  create: false
+  selfUpgrade: false
+cloud:
+  defaultRbac:
+    create: false
+```
+
+With `rbac.create: false` the chart creates no Role, ClusterRole or binding of any kind, for Radar or for people. The chart refuses to render while `cloud.defaultRbac.create` or `rbac.selfUpgrade` still asks for one. You then supply everything below. A missing grant doesn't stop Radar from starting; the feature that needs it stops working.
+
+| Who | What to grant | Without it |
+|---|---|---|
+| Radar's ServiceAccount: collection | `get`, `list`, `watch` on each kind you want Radar to show, cluster-wide or per namespace. Render the chart with `rbac.create: true` and your other values to see the full list for your version. The built-in `view` role is not enough: it leaves out nodes, other cluster-scoped kinds and CRDs | Those kinds are missing from every view |
+| Radar's ServiceAccount: access checks | `create` on `selfsubjectaccessreviews`; with auth or Radar Cloud, also `create` on `subjectaccessreviews`. Cluster-wide: a namespace RoleBinding can't grant these | Radar can't tell what each person may do, and refuses |
+| Radar's ServiceAccount: acting as people | `impersonate` on `users` and `groups`, with auth or Radar Cloud. Not needed with `auth.kubernetesCredentials: user-token` | Every read and action made for a person fails |
+| Radar Cloud people | Bindings for the groups `radar:owner`, `radar:member` and `radar:viewer` (the chart uses `admin`, `edit` and `view`), or per person as shown in [Only some people on this cluster](#only-some-people-on-this-cluster). Nodes, CRDs and add-on kinds need separate read rules for the same groups | People see the cluster in Radar Cloud but can read nothing in it |
+| `radar:system` (Radar Cloud) | `view` or an equivalent read role for this group, plus Secret `get`, `list`, `watch` for Helm release alerts unless `rbac.secretAccess: none` | Background alerts and timeline collection lose coverage |
+| `radar:ai:reader` (Radar Cloud) | Read-only workload and log access for this group, no Secrets | Automatic Diagnose can't read the cluster. Manual runs act as the person who starts them |
+| Upgrades from Radar Cloud | `get` and `patch` on Radar's own Deployment (`resourceNames`), and `list` on Secrets in Radar's namespace, for Radar's ServiceAccount. Radar checks for these at startup. Not possible with `rbac.secretAccess: none` | Radar Cloud doesn't offer to upgrade this Radar; upgrade it with Helm |
+
+Moving an existing install to your own RBAC: create your grants under different names, check them with the commands below, then upgrade with the values above. The upgrade deletes the chart's ClusterRoles and bindings, so doing it the other way round leaves Radar and people without access in between.
+
+## Check the result
+
+Each command proves one thing. Run them against the live cluster, not the rendered chart.
+
+| Command | What it shows | What it doesn't |
+|---|---|---|
+| `kubectl auth can-i --list --as=system:serviceaccount:<namespace>:<serviceaccount>` | Every permission Radar's ServiceAccount holds directly, from any binding | What it can reach by impersonating someone |
+| `kubectl auth can-i get secret hubble-relay-client-certs -n kube-system --as=system:serviceaccount:<namespace>:<serviceaccount>` | Whether a named Secret get remains. `can-i list secrets -A` doesn't cover it | |
+| `kubectl auth can-i --list --as=radar:system --as-group=radar:system` | What background collection can read | |
+| `kubectl auth can-i patch deployments.apps -n <namespace> --as=<user id> --as-group=radar:viewer --as-group=radar:email:<email> --as-group=system:authenticated` (add every group the person has) | What one person can do through Radar | What other bindings give the same groups later |
+
+After removing a grant, restart Radar. It keeps serving what it already cached until the cache is rebuilt.

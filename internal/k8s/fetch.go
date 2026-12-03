@@ -342,6 +342,9 @@ func FetchResourceList(cache *ResourceCache, kind string, namespaces []string) (
 			},
 		)
 	case "secrets":
+		if ForceDisableSecretCollection {
+			return nil, ErrSecretCollectionDisabled
+		}
 		if cache.Secrets() == nil {
 			return nil, fmt.Errorf("forbidden: secrets")
 		}
@@ -716,6 +719,9 @@ func FetchResource(cache *ResourceCache, kind, namespace, name string) (runtime.
 		}
 		return cache.ConfigMaps().ConfigMaps(namespace).Get(name)
 	case "secrets":
+		if ForceDisableSecretCollection {
+			return nil, ErrSecretCollectionDisabled
+		}
 		if cache.Secrets() == nil {
 			return nil, fmt.Errorf("forbidden: secrets")
 		}

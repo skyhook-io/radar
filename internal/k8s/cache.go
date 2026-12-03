@@ -2580,13 +2580,17 @@ func bootstrapResourcePermissions(ctx context.Context, probe func(context.Contex
 	return first, nil
 }
 
+// permissionProbeBudget bounds the startup access probes. Under
+// --secret-access=manual the Secret scan has its own budget instead.
+var permissionProbeBudget = 15 * time.Second
+
 // Credential plugins can block past request cancellation. Only the caller
 // publishes a probe or builds informers, so a late worker cannot install them.
 func probeCachePermissions(ctx context.Context, probe func(context.Context, bool) permissionProbe) (permissionProbe, error) {
 	if err := ctx.Err(); err != nil {
 		return permissionProbe{}, err
 	}
-	rbacCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	rbacCtx, cancel := context.WithTimeoutCause(ctx, permissionProbeBudget, errPermissionProbeBudget)
 	defer cancel()
 	type result struct {
 		probe permissionProbe
@@ -2608,9 +2612,15 @@ func probeCachePermissions(ctx context.Context, probe func(context.Context, bool
 // freshResourcePermissions is the startup probe. It publishes nothing: startup
 // publishes the result it picks. A retry bypasses the cached result, which may
 // hold the very rejection being retried, without replacing it, so
-// the first result can still be published if the retry is discarded.
+// the first result can still be published if the retry is discarded. The
+// first probe uses a manual Secret scan handed off by the re-check that
+// started this rebuild, if there is one.
 func (c *Connection) freshResourcePermissions(ctx context.Context, retry bool) permissionProbe {
-	return c.probeResourcePermissions(ctx, retry, c.InformerDynamicClient())
+	var handedOff *manualSecretScan
+	if !retry {
+		handedOff = takeManualSecretScan(c.ContextName())
+	}
+	return c.probeResourcePermissionsWith(ctx, retry, c.InformerDynamicClient(), handedOff)
 }
 
 // credentialsRejectedEverywhere reports a probe in which no kind

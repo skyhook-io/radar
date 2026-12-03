@@ -1,0 +1,219 @@
+package k8s
+
+import (
+	"context"
+	"log"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
+
+	"github.com/skyhook-io/radar/pkg/k8score"
+)
+
+var secretsGVR = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+
+// Under --secret-access=manual a cluster admin grants Radar Secrets with
+// their own Roles, and can change them at any time. Radar's informers are
+// built from the startup probe, so a grant or revoke made later is picked up
+// by re-running that probe and rebuilding the connection when the set of
+// namespaces changed: a revoked namespace then stops being served.
+const (
+	manualSecretRecheckInterval = 5 * time.Minute
+	// manualSecretNamespacePoll compares the cached namespace list, with no
+	// API call, so a new namespace is checked without waiting for the timer.
+	manualSecretNamespacePoll = 15 * time.Second
+)
+
+// allSecretNamespaces stands for cluster-wide Secret collection in a set.
+const allSecretNamespaces = "*"
+
+var manualSecretWatchStarted atomic.Bool
+
+// StartManualSecretWatch starts the re-check loop once per process. It does
+// nothing unless --secret-access=manual.
+func StartManualSecretWatch() {
+	if !ManualSecretAccess || !manualSecretWatchStarted.CompareAndSwap(false, true) {
+		return
+	}
+	go runManualSecretWatch()
+}
+
+func runManualSecretWatch() {
+	recheck := time.NewTicker(manualSecretRecheckInterval)
+	defer recheck.Stop()
+	poll := time.NewTicker(manualSecretNamespacePoll)
+	defer poll.Stop()
+	var seen []string
+	for {
+		select {
+		case <-recheck.C:
+		case <-poll.C:
+			names, ok := cachedNamespaceNames(Current().ResourceCache())
+			if !ok {
+				continue
+			}
+			slices.Sort(names)
+			grew := seen != nil && slices.ContainsFunc(names, func(ns string) bool { return !slices.Contains(seen, ns) })
+			seen = names
+			if !grew {
+				continue
+			}
+		}
+		recheckManualSecretAccess(context.Background(), productionManualSecretCheck())
+	}
+}
+
+// manualSecretCheck is what one re-check reads and does, so tests can drive
+// it without a cluster.
+type manualSecretCheck struct {
+	// collected is the set the serving caches collect Secrets in; ok is
+	// false when nothing is serving.
+	collected func() (namespaces []string, ok bool)
+	// probe scans where Radar may collect Secrets now, including current, the
+	// namespaces it collects them in; ok is false when it could not run.
+	probe func(ctx context.Context, current []string) (scan manualSecretScan, ok bool)
+	// reconnect rebuilds the connection, using scan as the rebuild's
+	// manual Secret scan.
+	reconnect func(scan manualSecretScan) error
+}
+
+// recheckManualSecretAccess rebuilds the connection when the namespaces Radar
+// may collect Secrets in differ from the ones it collects. Returns whether it
+// asked for a rebuild.
+func recheckManualSecretAccess(ctx context.Context, check manualSecretCheck) bool {
+	current, ok := check.collected()
+	if !ok {
+		return false
+	}
+	scan, ok := check.probe(ctx, current)
+	if !ok {
+		return false
+	}
+	// Only definite answers count: a namespace the scan missed would read as
+	// a revoke.
+	scan, ok = scan.settle(current)
+	if !ok {
+		return false
+	}
+	added, removed := diffNamespaceSets(current, scan.collected())
+	if len(added) == 0 && len(removed) == 0 {
+		return false
+	}
+	log.Printf("[secrets] Radar's Secret access changed (rbac.secretAccess: manual): added %s, removed %s; reloading its caches",
+		describeNamespaceSet(added), describeNamespaceSet(removed))
+	if err := check.reconnect(scan); err != nil {
+		log.Printf("[secrets] Reloading after a Secret access change failed: %v", err)
+	}
+	return true
+}
+
+func diffNamespaceSets(current, next []string) (added, removed []string) {
+	for _, ns := range next {
+		if !slices.Contains(current, ns) {
+			added = append(added, ns)
+		}
+	}
+	for _, ns := range current {
+		if !slices.Contains(next, ns) {
+			removed = append(removed, ns)
+		}
+	}
+	return added, removed
+}
+
+func describeNamespaceSet(namespaces []string) string {
+	if len(namespaces) == 0 {
+		return "none"
+	}
+	out := make([]string, len(namespaces))
+	for i, ns := range namespaces {
+		if ns == allSecretNamespaces {
+			out[i] = "every namespace"
+		} else {
+			out[i] = SanitizeForLog(ns)
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+// collectedSecretNamespaces is the set a cache collects Secrets in.
+func collectedSecretNamespaces(rc *ResourceCache) []string {
+	if rc.KindReadinessFor(k8score.Secrets) == KindUnavailable {
+		return []string{}
+	}
+	namespaces := rc.KindNamespaces(k8score.Secrets)
+	if namespaces == nil {
+		return []string{allSecretNamespaces}
+	}
+	return namespaces
+}
+
+func productionManualSecretCheck() manualSecretCheck {
+	conn := Current()
+	var status ConnectionStatus
+	var gen uint64
+	return manualSecretCheck{
+		collected: func() ([]string, bool) {
+			status = GetConnectionStatus()
+			gen = currentOperationGen()
+			rc := conn.ResourceCache()
+			if status.State != StateConnected || rc == nil || conn != Current() {
+				return nil, false
+			}
+			return collectedSecretNamespaces(rc), true
+		},
+		probe: func(ctx context.Context, current []string) (manualSecretScan, bool) {
+			return conn.manualSecretRecheckScan(ctx, conn.Dynamic(), current)
+		},
+		reconnect: func(scan manualSecretScan) error {
+			handOff := &handedOffSecretScan{contextName: conn.ContextName(), scan: scan}
+			pendingManualSecretScan.Store(handOff)
+			defer pendingManualSecretScan.CompareAndSwap(handOff, nil)
+			return reconnectRuntimeAuth(status.Context, gen)
+		},
+	}
+}
+
+// manualSecretRecheckScan scans what startup would, plus current, the
+// namespaces Radar collects Secrets in now. Without permission to list
+// namespaces startup falls back to the operator-named ones; current keeps a
+// revoked grant outside those visible to the re-check.
+func (c *Connection) manualSecretRecheckScan(ctx context.Context, dyn dynamic.Interface, current []string) (manualSecretScan, bool) {
+	inputs := c.namespaceListInputs()
+	if dyn == nil || inputs.forceNamespace && inputs.target == "" {
+		return manualSecretScan{}, false
+	}
+	if inputs.forceNamespace {
+		return c.scanManualSecretAccess(ctx, dyn, inputs, nil, []string{inputs.target}), true
+	}
+	fallback, _ := mergeScopeCandidateLists(c.contextNamespace, inputs.candidates, nil, false)
+	for _, ns := range current {
+		if ns != allSecretNamespaces && !slices.Contains(fallback, ns) {
+			fallback = append(fallback, ns)
+		}
+	}
+	return c.scanManualSecretAccess(ctx, dyn, inputs, fallback, nil), true
+}
+
+// A re-check that finds a change hands its scan to the rebuild it
+// starts. Scanning every namespace again would cost the rebuild minutes on a
+// large cluster, and could come back short.
+type handedOffSecretScan struct {
+	contextName string
+	scan        manualSecretScan
+}
+
+var pendingManualSecretScan atomic.Pointer[handedOffSecretScan]
+
+// takeManualSecretScan returns the scan handed off for contextName, once.
+func takeManualSecretScan(contextName string) *manualSecretScan {
+	h := pendingManualSecretScan.Load()
+	if h == nil || h.contextName != contextName || !pendingManualSecretScan.CompareAndSwap(h, nil) {
+		return nil
+	}
+	return &h.scan
+}

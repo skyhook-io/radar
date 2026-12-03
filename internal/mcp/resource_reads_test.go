@@ -2872,3 +2872,22 @@ func TestRBACResourceReadsRequireExactNamespaceAccess(t *testing.T) {
 		}
 	}
 }
+
+// With Secret collection turned off, Secret reads keep the not-collected code
+// and say it was a policy setting, not a missing grant to fix.
+func TestResourceReadsReportSecretCollectionDisabledByPolicy(t *testing.T) {
+	prev := k8s.ForceDisableSecretCollection
+	k8s.ForceDisableSecretCollection = true
+	t.Cleanup(func() { k8s.ForceDisableSecretCollection = prev })
+	if err := k8s.InitScopedTestResourceCache(fake.NewClientset(), map[string]k8score.ResourceScope{"pods": {Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestState)
+	_, _, listErr := handleListResources(context.Background(), nil, listResourcesInput{Kind: "secrets"})
+	_, _, getErr := handleGetResource(context.Background(), nil, getResourceInput{Kind: "secrets", Namespace: "default", Name: "db"})
+	for verb, err := range map[string]error{"list": listErr, "get": getErr} {
+		if err == nil || !strings.HasPrefix(err.Error(), "radar_kind_not_collected: ") || !strings.Contains(err.Error(), "rbac.secretAccess: none") {
+			t.Fatalf("%s: want the policy not-collected error, got %v", verb, err)
+		}
+	}
+}

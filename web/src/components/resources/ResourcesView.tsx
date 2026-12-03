@@ -416,6 +416,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       emptyScopeHint={emptyHint && selectedKindCanonical
         ? <EmptyNamespaceHint hint={emptyHint} namespaces={namespaces} kind={selectedKindCanonical} onShowAll={namespaceScope?.canClearNamespace ? onClearNamespaces : undefined} />
         : undefined}
+      secretCollection={capabilities?.secretCollection}
       // Injected data
       apiResources={apiResources}
       // Lightweight counts for sidebar (replaces 233 parallel queries)

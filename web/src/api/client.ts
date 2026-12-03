@@ -6930,6 +6930,13 @@ export function isHelmReleaseReadDenied(error: unknown): boolean {
   return isForbiddenError(error) && (error as ApiError).data?.error_code === "release_read_denied";
 }
 
+// Radar didn't read Helm's storage because its Secret collection is turned off
+// (rbac.secretAccess: none). Granting the caller more access won't change this,
+// and an older Radar never sends it.
+export function isHelmReleaseNotCollected(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 503 && error.data?.error_code === "radar_kind_not_collected";
+}
+
 // Each observed read walks every object the caller can see, so an open drawer
 // follows the list's schedule while objects settle and otherwise refreshes
 // once a minute. A retryable error retries sooner.
@@ -6960,9 +6967,12 @@ export function useHelmRelease(
     queryFn: () => fetchJSON(`/helm/releases/${namespace}/${name}`),
     enabled: Boolean(namespace && name) && (options?.enabled ?? true),
     staleTime: 5000,
+    // A release Radar doesn't collect stays uncollected until an admin changes
+    // the chart, so neither a retry nor a poll would change the answer.
+    retry: (failureCount, error) => !isHelmReleaseNotCollected(error) && shouldRetryRadarQuery(failureCount, error),
     // Poll for live resource status updates (post-upgrade/rollback); a refusal
     // would only repeat.
-    refetchInterval: (query) => (isForbiddenError(query.state.error) ? false : 10000),
+    refetchInterval: (query) => (isForbiddenError(query.state.error) || isHelmReleaseNotCollected(query.state.error) ? false : 10000),
   });
 }
 
