@@ -1683,6 +1683,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		AgentSigninCheck:             true,
 		HelmSourceIdentity:           true,
 		HelmInventory:                true,
+		SecretLiveRead:               true,
 		ClusterScopedPlaceholder:     true,
 		KueuePendingPosition:         true,
 		RayClusterPods:               true,
@@ -2597,6 +2598,10 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 		s.writeResourceList(w, r, cache, tableMode, kind, group, result, coverage)
 		return
 	}
+	if liveSecretRead(r, kind, group) {
+		s.writeLiveSecretList(w, r, conn, cache, includeSummary, target, namespaces, limit)
+		return
+	}
 	plan, err := typedReadCoverage(cache, key, namespaces, clusterScoped, target.explicit)
 	// Under rbac.secretAccess: manual an admin chose where Radar collects
 	// Secrets, so the rest is a gap the answer names, not a narrowing.
@@ -3194,6 +3199,11 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		// Distinguish an authorized resource lookup from an upstream 404.
 		w.Header().Set("X-Radar-Resource-Read", "true")
+	}
+
+	if liveSecretRead(r, kind, group) {
+		s.writeLiveSecret(w, r, conn, cache, namespace, name)
+		return
 	}
 
 	// A found object proves existence before its store can prove a miss.

@@ -21,3 +21,12 @@ export const SECRETS_MANUAL_NO_ACCESS_BODY =
 export function secretsCollectedManually(secretCollection: string | undefined): boolean {
   return secretCollection === 'manual'
 }
+
+/** The note over a Secrets list Radar read live as the signed-in person, because it doesn't collect Secrets. */
+export const SECRETS_LIVE_READ_NOTE =
+  "Read live with your access. Refresh to see changes."
+
+/** Radar answered that it doesn't collect the kind (error_code radar_kind_not_collected). */
+export function isSecretsNotCollectedError(error: unknown): boolean {
+  return (error as { data?: { error_code?: unknown } } | null | undefined)?.data?.error_code === 'radar_kind_not_collected'
+}

@@ -7,6 +7,7 @@ import { ResourcesView } from './ResourcesView'
 import { KeyboardShortcutProvider } from '../../hooks/useKeyboardShortcuts'
 import type { APIResource, Capabilities } from '../../types'
 import {
+  SECRETS_LIVE_READ_NOTE,
   SECRETS_MANUAL_NO_ACCESS_TITLE,
   SECRETS_NOT_COLLECTED_BODY,
   SECRETS_NOT_COLLECTED_TITLE,
@@ -38,6 +39,10 @@ function render(options: {
   secretCollection?: Capabilities['secretCollection']
   rows?: unknown[]
   forbidden?: boolean
+  secretLiveRead?: boolean
+  error?: unknown
+  refetch?: () => void
+  dataUpdatedAt?: number
 }) {
   const resource = options.resource ?? secrets
   const path = `/resources/${resource.name}`
@@ -55,12 +60,13 @@ function render(options: {
             resourceCounts={{ [resource.kind]: options.rows?.length ?? 0 }}
             resourceForbidden={options.forbidden ? [resource.kind] : []}
             resourceReasons={options.forbidden ? { [resource.kind]: 'unavailable' } : {}}
-            selectedKindQuery={{ isLoading: false, data: options.rows ?? [], resourceName: resource.name, group: '' }}
+            selectedKindQuery={{ isLoading: false, data: options.error ? undefined : options.rows ?? [], error: options.error as Error | undefined, refetch: options.refetch, dataUpdatedAt: options.dataUpdatedAt, resourceName: resource.name, group: '' }}
             locationPathname={path}
             locationSearch=""
             onNavigate={() => {}}
             onClearNamespaces={() => {}}
             secretCollection={options.secretCollection}
+            secretLiveRead={options.secretLiveRead}
           />
         </KeyboardShortcutProvider>
       </VirtuosoMockContext.Provider>,
@@ -124,5 +130,94 @@ describe('Secrets list when a cluster admin picks where Radar reads Secrets', ()
     render({ resource: configMaps, secretCollection: 'manual', forbidden: true })
     expect(host!.textContent).not.toContain(SECRETS_MANUAL_NO_ACCESS_TITLE)
     expect(host!.textContent).toContain("isn't available here")
+  })
+
+  it('never reads Secrets live, even from a Radar that can', () => {
+    render({ secretCollection: 'manual', secretLiveRead: true, forbidden: true })
+    expect(host!.textContent).toContain(SECRETS_MANUAL_NO_ACCESS_TITLE)
+    expect(host!.textContent).not.toContain(SECRETS_LIVE_READ_NOTE)
+    act(() => root?.unmount())
+    host?.remove()
+    render({ secretCollection: 'manual', secretLiveRead: true, rows: [secretRow], forbidden: true })
+    expect(host!.textContent).not.toContain(SECRETS_LIVE_READ_NOTE)
+    expect(host!.textContent).toContain('Auto-updating')
+    expect(host!.querySelector('svg.lucide-shield')).not.toBeNull()
+  })
+})
+
+describe('Secrets list read live as the signed-in person', () => {
+  const notCollected = Object.assign(new Error("Radar doesn't collect Secrets on this cluster"), {
+    status: 503,
+    data: { error: "Radar doesn't collect Secrets on this cluster", error_code: 'radar_kind_not_collected' },
+  })
+
+  it('renders the rows with the live note and a Refresh that re-reads the list', () => {
+    const refetch = vi.fn()
+    render({ secretCollection: 'disabled-by-policy', secretLiveRead: true, rows: [secretRow], forbidden: true, refetch })
+    expect(host!.textContent).toContain('db-creds')
+    expect(host!.textContent).toContain(SECRETS_LIVE_READ_NOTE)
+    expect(host!.textContent).not.toContain(SECRETS_NOT_COLLECTED_TITLE)
+    const refresh = [...host!.querySelectorAll('button')].find((b) => b.textContent?.includes('Refresh'))
+    act(() => refresh!.click())
+    expect(refetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('answers an empty live list as empty, not as unavailable from the cache counts', () => {
+    render({ secretCollection: 'disabled-by-policy', secretLiveRead: true, rows: [], forbidden: true })
+    expect(host!.textContent).toContain(SECRETS_LIVE_READ_NOTE)
+    expect(host!.textContent).not.toContain(SECRETS_NOT_COLLECTED_TITLE)
+    expect(host!.textContent).not.toContain("isn't available here")
+  })
+
+  it('shows a refusal of the live read as the caller\'s own access', () => {
+    const denied = Object.assign(new Error('Kubernetes doesn\'t allow you to list Secrets across the cluster'), {
+      status: 403,
+      data: { error_code: 'user_forbidden' },
+    })
+    render({ secretCollection: 'disabled-by-policy', secretLiveRead: true, error: denied, forbidden: true })
+    expect(host!.textContent).not.toContain(SECRETS_NOT_COLLECTED_TITLE)
+    expect(host!.textContent).not.toContain("isn't available here")
+    expect(host!.textContent).toContain("You don't have access to Secret")
+  })
+
+  it('says a session without a user token needs one, rather than that access is denied', () => {
+    const message = 'Live actions need a user token, which only single sign-on sessions carry; this request has none.'
+    const tokenRequired = Object.assign(new Error(message), { status: 403, data: { error: message, reason: 'user_token_required' } })
+    render({ secretCollection: 'disabled-by-policy', secretLiveRead: true, error: tokenRequired, forbidden: true })
+    expect(host!.textContent).toContain(message)
+    expect(host!.textContent).not.toContain("You don't have access to Secret")
+    expect(host!.textContent).not.toContain(SECRETS_NOT_COLLECTED_TITLE)
+  })
+
+  it("keeps today's notice when Radar can't read them as the caller", () => {
+    render({ secretCollection: 'disabled-by-policy', secretLiveRead: true, error: notCollected })
+    expect(host!.textContent).toContain(SECRETS_NOT_COLLECTED_TITLE)
+    expect(host!.textContent).not.toContain(SECRETS_LIVE_READ_NOTE)
+  })
+
+  it('says when the list was read instead of claiming it auto-updates', () => {
+    render({ secretCollection: 'disabled-by-policy', secretLiveRead: true, rows: [secretRow], dataUpdatedAt: Date.now() - 3 * 60_000 })
+    expect(host!.textContent).toContain('Updated 3m ago')
+    expect(host!.textContent).not.toContain('Auto-updating')
+    act(() => root?.unmount())
+    host?.remove()
+    render({ secretCollection: 'enabled', rows: [secretRow], dataUpdatedAt: Date.now() - 3 * 60_000 })
+    expect(host!.textContent).toContain('Auto-updating')
+  })
+
+  it("doesn't mark Secrets restricted in the sidebar from the cache counts", () => {
+    const sidebarShield = () => host!.querySelector('svg.lucide-shield')
+    render({ secretCollection: 'disabled-by-policy', secretLiveRead: true, rows: [secretRow], forbidden: true })
+    expect(sidebarShield()).toBeNull()
+    act(() => root?.unmount())
+    host?.remove()
+    render({ secretCollection: 'disabled-by-policy', secretLiveRead: false, rows: [secretRow], forbidden: true })
+    expect(sidebarShield()).not.toBeNull()
+  })
+
+  it("keeps today's notice on a Radar without the live read", () => {
+    render({ secretCollection: 'disabled-by-policy', secretLiveRead: false, rows: [secretRow] })
+    expect(host!.querySelector('[role="status"]')?.textContent).toContain(SECRETS_NOT_COLLECTED_TITLE)
+    expect(host!.textContent).not.toContain(SECRETS_LIVE_READ_NOTE)
   })
 })

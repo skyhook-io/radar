@@ -205,7 +205,10 @@ type FeatureCapabilities struct {
 	HelmSourceIdentity bool `json:"helmSourceIdentity"`
 	// GET /api/helm/inventory and /api/helm/inventory/{namespace}/{name}, and
 	// error_code release_read_denied on a Helm release read.
-	HelmInventory        bool `json:"helmInventory"`
+	HelmInventory bool `json:"helmInventory"`
+	// With Secret collection off (secretCollection disabled-by-policy), a
+	// signed-in person's Secrets list and Secret page are read live as them.
+	SecretLiveRead       bool `json:"secretLiveRead"`
 	DatadogRightsizing   bool `json:"datadogRightsizing"`
 	DatadogAgentPresence bool `json:"datadogAgentPresence"`
 	ResourceReadCoverage bool `json:"resourceReadCoverage"`

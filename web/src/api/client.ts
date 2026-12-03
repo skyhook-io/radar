@@ -1317,7 +1317,9 @@ export interface CertExpiry {
   expired?: boolean;
 }
 
-export function useSecretCertExpiry(namespaces: string[] = [], enabled = true) {
+// With readLive the expiry is read live from the person's Secrets, like the
+// Secrets list it sits in, so it refreshes with that list rather than on a timer.
+export function useSecretCertExpiry(namespaces: string[] = [], enabled = true, readLive = false) {
   const params =
     namespaces.length > 0 ? `?namespaces=${namespaces.join(",")}` : "";
   return useQuery<Record<string, CertExpiry>>({
@@ -1325,7 +1327,7 @@ export function useSecretCertExpiry(namespaces: string[] = [], enabled = true) {
     queryFn: () => fetchJSON(`/secrets/certificate-expiry${params}`),
     enabled,
     staleTime: 30000,
-    refetchInterval: 60000,
+    refetchInterval: readLive ? false : 60000,
   });
 }
 
@@ -5036,6 +5038,10 @@ export function useAvailablePorts(
 export function useUpdateResource() {
   const queryClient = useQueryClient();
   const { segment: emptyNamespaceSegment } = useEmptyNamespaceSegment();
+  const { data: capabilities } = useCapabilities();
+  const secretsReadLive =
+    radarFeatureSupport("secretLiveRead", capabilities, undefined) === "supported" &&
+    capabilities?.secretCollection === "disabled-by-policy";
 
   return useMutation({
     mutationFn: async ({
@@ -5120,6 +5126,16 @@ export function useUpdateResource() {
             variables.name,
           ],
         });
+      }
+      if (secretsReadLive && ["secret", "secrets"].includes(variables.kind.toLowerCase())) {
+        // Radar doesn't collect Secrets here, so no watch lags behind the
+        // write: the page reads the API server as this person. Read the
+        // saved Secret back rather than trusting the seed alone, and the
+        // certificate expiry, which no longer polls.
+        queryClient.invalidateQueries({
+          queryKey: ["resource", variables.kind, variables.namespace, variables.name],
+        });
+        queryClient.invalidateQueries({ queryKey: ["secret-cert-expiry"] });
       }
       queryClient.invalidateQueries({
         queryKey: ["resources", variables.kind],
