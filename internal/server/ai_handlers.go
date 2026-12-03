@@ -47,6 +47,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/internal/auditcontext"
+	"github.com/skyhook-io/radar/internal/featureaccess"
 	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/kueuevisibility"
@@ -743,11 +744,17 @@ func computeIssueSummaryAndRows(conn *k8s.Connection, cache *k8s.ResourceCache, 
 }
 
 func (s *Server) computeAuditSummaryForResource(r *http.Request, cache *k8s.ResourceCache, group, kind, namespace, name string) *resourcecontext.AuditSummary {
+	if featureDisabled(r.Context(), featureaccess.FeatureChecks) {
+		return nil
+	}
 	sum, _ := auditcontext.SummarizeResource(cache, group, kind, namespace, name, s.auditOptions(r))
 	return sum
 }
 
 func (s *Server) computeAuditSummaryAndRows(r *http.Request, cache *k8s.ResourceCache, group, kind, namespace, name string) (*resourcecontext.AuditSummary, []bpaudit.Finding) {
+	if featureDisabled(r.Context(), featureaccess.FeatureChecks) {
+		return nil, nil
+	}
 	return auditcontext.SummarizeResource(cache, group, kind, namespace, name, s.auditOptions(r))
 }
 

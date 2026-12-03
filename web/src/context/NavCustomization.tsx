@@ -9,9 +9,21 @@ import type { ReactNode } from 'react';
  */
 export type FleetTakeoverTarget = 'issues' | 'gitops' | 'checks' | 'certs' | 'rightsizing';
 
+/** Feature IDs an embedding host can turn off for the current user. */
+export type DisabledFeature = 'cost' | 'capacity' | 'checks';
+
 export interface NavCustomization {
   /** Radar Hub owns all chrome; Radar renders only the active view. */
   embedded?: boolean;
+  /**
+   * Features turned off for the current user (e.g. by Radar Cloud's per-role
+   * feature access settings). Matching Home cards/rows/links and Applications'
+   * Cost tab are omitted, and in-app routes for disabled features render a
+   * "Not available" empty state instead of fetching. Rightsizing stays
+   * available when 'cost' is disabled: the workload `cost` tab keeps its id,
+   * is labelled "Rightsizing", and renders only the rightsizing panel.
+   */
+  disabledFeatures?: Array<DisabledFeature>;
   /** The host's metrics status endpoint explicitly identifies the rightsizing provider. */
   rightsizingProviderStatus?: boolean;
   /**
@@ -83,4 +95,9 @@ export function NavCustomizationProvider({
 
 export function useNavCustomization(): NavCustomization {
   return useContext(NavCustomizationContext);
+}
+
+export function useIsFeatureDisabled(feature: DisabledFeature): boolean {
+  const { disabledFeatures } = useNavCustomization();
+  return disabledFeatures?.includes(feature) ?? false;
 }

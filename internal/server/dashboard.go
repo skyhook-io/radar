@@ -21,6 +21,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/connectionruntime"
+	"github.com/skyhook-io/radar/internal/featureaccess"
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -438,7 +439,9 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	} else {
 		resp.NetworkPolicyCoverage = s.getDashboardNetworkPolicyCoverage(r, cache, namespaces)
 	}
-	resp.Audit = s.getDashboardAudit(r, cache, namespaces)
+	if !featureDisabled(r.Context(), featureaccess.FeatureChecks) {
+		resp.Audit = s.getDashboardAudit(r, cache, namespaces)
+	}
 	resp.GitOpsControllers = s.getDashboardGitOpsControllers(cache, namespaces)
 
 	// A zero would read as an empty cluster, so a kind that neither the caller
@@ -542,7 +545,11 @@ func (s *Server) getDashboardCluster(ctx context.Context) DashboardCluster {
 	if err != nil {
 		return DashboardCluster{Connected: false}
 	}
-	return dashboardClusterFromInfo(info)
+	dc := dashboardClusterFromInfo(info)
+	if featureDisabled(ctx, featureaccess.FeatureChecks) {
+		dc.UpgradeReviewedThrough = ""
+	}
+	return dc
 }
 
 func dashboardClusterFromInfo(info *k8s.ClusterInfo) DashboardCluster {

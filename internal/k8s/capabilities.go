@@ -149,7 +149,7 @@ type Capabilities struct {
 	Username               string                                `json:"username,omitempty"`        // Authenticated username (when auth enabled)
 	Resources              *ResourcePermissions                  `json:"resources,omitempty"`       // Per-resource-type permissions
 	Visibility             *VisibilitySummary                    `json:"visibility,omitempty"`      // Present when resource visibility is limited enough to make diagnostics incomplete
-	Karpenter              IntegrationCapability                 `json:"karpenter"`                 // Per-request Karpenter discovery + NodePool read state; populated by the HTTP layer after user SAR.
+	Karpenter              *IntegrationCapability                `json:"karpenter,omitempty"`       // Per-request Karpenter discovery + NodePool read state; populated by the HTTP layer after user SAR.
 	PolicyReports          *PolicyReportStatus                   `json:"policyReports,omitempty"`   // Why the Kyverno PolicyReport index is (or is not) populated, so an empty policy view can say which.
 	CloudConnect           *CloudConnectCapability               `json:"cloudConnect,omitempty"`
 
@@ -320,6 +320,8 @@ type FeatureCapabilities struct {
 	// GET/DELETE /api/integrations/openobserve, POST .../setup and DELETE
 	// .../cluster: local Radar's OpenObserve setup in Settings → Metrics.
 	OpenObserveLocalSetup bool `json:"openobserveLocalSetup"`
+	// Honors the per-request X-Radar-Disabled-Features header on REST and MCP.
+	DisabledFeaturesHeader bool `json:"disabledFeaturesHeader"`
 }
 
 // WorkloadWritePermissions records the permissions used by workload actions.

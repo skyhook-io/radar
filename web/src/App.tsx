@@ -43,6 +43,7 @@ import { ContextSwitcher } from './components/ContextSwitcher'
 import { useContextSwitchFlow, useContextSwitchOutcome } from './components/useContextSwitchFlow'
 import { NamespaceSwitcher, type NamespaceSwitcherHandle } from './components/NamespaceSwitcher'
 import { CloudFunnelButton } from './components/CloudFunnelButton'
+import { resolveFleetTakeovers } from './utils/fleetTakeovers'
 import { useNavCustomization } from './context/NavCustomization'
 import { PrimaryNavRail } from './components/nav/PrimaryNavRail'
 import { resourceExpandedPath, resourceKindListNamespaceFilterTooltip, resourceKindListTitle, useResourceHostFeatures } from './integrations/resourceHosts'
@@ -380,6 +381,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const capabilities = useCapabilitiesContext()
   const openLocalTerminal = useOpenLocalTerminal()
   const navCustomization = useNavCustomization()
+  const checksDisabled = navCustomization.disabledFeatures?.includes('checks') ?? false
   // The AI panel is an absolute slot in the body frame (the column under the header):
   // it reserves a right gutter on the CONTENT only, so the navbar + nav rail stay
   // static. contentGutter is the docked panel width (0 when closed/overlay/maximized).
@@ -406,15 +408,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // callbacks aren't guaranteed idempotent (scope / flags / signed URLs can
   // shift between calls). undefined = not taken over → Radar renders the view
   // itself.
-  const takeover = useMemo(
-    () => ({
-      issues: navCustomization.fleetTakeoverHref?.('issues'),
-      gitops: navCustomization.fleetTakeoverHref?.('gitops'),
-      checks: navCustomization.fleetTakeoverHref?.('checks'),
-      certs: navCustomization.fleetTakeoverHref?.('certs'),
-    }),
-    [navCustomization],
-  )
+  const takeover = useMemo(() => resolveFleetTakeovers(navCustomization), [navCustomization])
   const rightsizingTakeover = useMemo(
     () => isRightsizingScanPath(location.pathname)
       ? navCustomization.fleetTakeoverHref?.('rightsizing', location.search)
@@ -1943,10 +1937,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // Only badge-worthy findings, small next to the full scan (they grow with
   // broken references, not with the cluster), so they stay loaded app-wide: a
   // view that badges resources has them on arrival.
-  const audit = useAuditBadges(namespaces)
+  const audit = useAuditBadges(namespaces, { enabled: !checksDisabled })
   const auditSeverityMap = useMemo(
-    () => buildAuditSeverityMap(audit.data?.findings, audit.data?.checks),
-    [audit.data?.findings, audit.data?.checks],
+    () => (checksDisabled ? new Map() : buildAuditSeverityMap(audit.data?.findings, audit.data?.checks)),
+    [checksDisabled, audit.data?.findings, audit.data?.checks],
   )
   const topologyWithAudit = useMemo((): Topology | null => {
     if (!filteredTopology) return null
@@ -2341,7 +2335,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             // Upgrade impact lives under /checks, which a Cloud host takes
             // over wholesale — its fleet pages have no upgrade sub-route, so
             // the version line stays plain text there.
-            onNavigateToUpgradeImpact={takeover.checks ? undefined : () => {
+            onNavigateToUpgradeImpact={takeover.checks || checksDisabled ? undefined : () => {
               const newParams = new URLSearchParams()
               const globalNamespaces = searchParams.get('namespaces')
               if (globalNamespaces) newParams.set('namespaces', globalNamespaces)

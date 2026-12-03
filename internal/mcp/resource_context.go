@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/skyhook-io/radar/internal/auditcontext"
+	"github.com/skyhook-io/radar/internal/featureaccess"
 	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
@@ -210,6 +211,9 @@ func issueRelatedResourceAccess(ctx context.Context) func(issues.Ref) bool {
 }
 
 func computeMCPAuditSummary(ctx context.Context, cache *k8s.ResourceCache, group, kind, namespace, name string) *resourcecontext.AuditSummary {
+	if featureaccess.IsDisabled(ctx, featureaccess.FeatureChecks) {
+		return nil
+	}
 	summary, _ := auditcontext.SummarizeResource(cache, group, kind, namespace, name, auditOptions(ctx))
 	return summary
 }

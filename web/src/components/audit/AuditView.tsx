@@ -7,6 +7,8 @@ import { ShieldCheck, Settings } from 'lucide-react'
 import { AuditSettingsDialog } from './AuditSettingsDialog'
 import { Tooltip } from '../ui/Tooltip'
 import { useConnection } from '../../context/ConnectionContext'
+import { useIsFeatureDisabled } from '../../context/NavCustomization'
+import { FeatureUnavailableState } from '../ui/FeatureUnavailableState'
 import { ChecksViewTabs } from './ChecksViewTabs'
 import { UpgradeReadinessView } from './UpgradeReadinessView'
 import { VulnerabilitiesView } from './VulnerabilitiesView'
@@ -24,6 +26,15 @@ interface AuditViewProps {
 // them.
 export function AuditView({ namespaces, onNavigateToResource }: AuditViewProps) {
   const { pathname } = useLocation()
+  const checksDisabled = useIsFeatureDisabled('checks')
+  if (checksDisabled) {
+    const label = pathname.startsWith('/checks/upgrade')
+      ? 'Upgrade impact'
+      : pathname.startsWith('/checks/vulnerabilities')
+        ? 'Vulnerabilities'
+        : 'Checks'
+    return <FeatureUnavailableState feature={label} />
+  }
   if (pathname.startsWith('/checks/upgrade')) {
     return <UpgradeReadinessView namespaces={namespaces} onNavigateToResource={onNavigateToResource} />
   }

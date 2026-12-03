@@ -41,7 +41,8 @@ import { kindToPlural, openExternal } from '../../utils/navigation'
 import { clusterCloudConsoleLink, nodeCloudConsoleLink } from './cloud-console'
 import { RightsizingScanView } from '../rightsizing/RightsizingScanView'
 import { CostViewTabs } from './CostViewTabs'
-import { useNavCustomization } from '../../context/NavCustomization'
+import { useIsFeatureDisabled, useNavCustomization } from '../../context/NavCustomization'
+import { FeatureUnavailableState } from '../ui/FeatureUnavailableState'
 import { CostConnectionAction } from './CostConnectionAction'
 import { ClusterScopeNote } from '@skyhook-io/k8s-ui/components/ui/ClusterScopeNote'
 import {
@@ -65,8 +66,12 @@ const STORAGE_UNKNOWN_HINT =
 
 export function CostView(props: CostViewProps) {
   const { pathname } = useLocation()
+  const costDisabled = useIsFeatureDisabled('cost')
   if (isRightsizingScanPath(pathname)) {
     return <RightsizingScanView namespaces={props.namespaces} />
+  }
+  if (costDisabled) {
+    return <FeatureUnavailableState feature="Cost" />
   }
   return <CostOverview {...props} />
 }
