@@ -11,7 +11,7 @@ import type { ClusterScope } from '@skyhook-io/k8s-ui/types/cluster-scope'
 import type { WorkloadHistoryCoverage } from '@skyhook-io/k8s-ui/utils/workload-history-notes'
 import { knownKindForPluralWithGroup, pluralToKind } from '@skyhook-io/k8s-ui/utils/navigation'
 import { useEffect, useRef, useCallback, useMemo, useState } from 'react'
-import { argoSyncOptionsForRequest, issueOccurrence, issueRowKey, type IssueRowChange } from '@skyhook-io/k8s-ui'
+import { argoSyncOptionsForRequest, issueOccurrence, issueRowKey, radarCapabilityCopy, type IssueRowChange } from '@skyhook-io/k8s-ui'
 import { useClusterConnected } from '../context/clusterConnected'
 import type { KueueAdmissionResponse, KueuePositionResponse } from '@skyhook-io/k8s-ui/types/scheduling'
 import type { KueueQueueMembership, KueueQueueWorkloadsResponse } from '@skyhook-io/k8s-ui/types/kueue-queues'
@@ -2866,8 +2866,13 @@ export function useCloudRole() {
  * needs the chart's rbac.helm=true.
  */
 export function useCanHelmAct(namespace?: string): { allowed: boolean; reason?: string } {
-  const { canHelmWrite, helmWriteUnknown } = useNamespacedCapabilities(namespace);
+  const { canHelmWrite, helmWriteUnknown, reasons, needs, impersonation } = useNamespacedCapabilities(namespace);
   const authEnabled = useIsAuthEnabled();
+  // An operator switch or Radar's ceiling decides before the person's own RBAC.
+  const radarReason = radarCapabilityCopy({ reasons, needs, impersonation }, 'helmWrite');
+  if (!canHelmWrite && radarReason) {
+    return { allowed: false, reason: radarReason };
+  }
   // Without a namespace answer (still loading, or the check failed) the global
   // value only says the user can create Secrets somewhere, which would enable
   // actions the server then refuses.

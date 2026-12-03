@@ -51,6 +51,9 @@ const (
 	ReasonIdentityUnsupported      AccessReason = "identity_unsupported"
 	ReasonCheckFailed              AccessReason = "check_failed"
 	ReasonImpersonationUnavailable AccessReason = "impersonation_unavailable"
+	// ReasonRadarDisabled: an operator switch on this Radar (such as
+	// --disable-helm-write) turned the action off, whatever the permissions.
+	ReasonRadarDisabled AccessReason = "radar_disabled"
 )
 
 // RadarRefusal recognizes a refusal Radar's constrained transport made, by

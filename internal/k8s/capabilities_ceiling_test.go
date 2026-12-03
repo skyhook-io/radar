@@ -208,3 +208,33 @@ func TestMergeCapabilityReasonsDropsClusterWideReasonsTheNamespaceDoesNotHave(t 
 		t.Fatalf("reasons = %v, want none: the namespace allowed deployments and gave logs no reason", caps.Reasons)
 	}
 }
+
+// --disable-helm-write turns Helm writes off whatever the ceiling says, and
+// that reason wins over naming a grant that wouldn't help.
+func TestDisableHelmWriteReasonWinsOverTheCeiling(t *testing.T) {
+	setConstrained(t)
+	prev := ForceDisableHelmWrite
+	ForceDisableHelmWrite = true
+	t.Cleanup(func() { ForceDisableHelmWrite = prev })
+	installReviewServer(t, adminEverywhere, map[string]bool{})
+
+	caps, err := CheckCapabilitiesForUser(t.Context(), "alice", []string{"devs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, named := caps.Needs["helmWrite"]; caps.HelmWrite || caps.Reasons["helmWrite"] != ReasonRadarDisabled || named {
+		t.Fatalf("cluster-wide helmWrite = %v, reason %q, needs %v", caps.HelmWrite, caps.Reasons["helmWrite"], caps.Needs)
+	}
+	shop, err := CheckNamespaceCapabilitiesForUser(t.Context(), "alice", []string{"devs"}, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, named := shop.Needs["helmWrite"]; shop.HelmWrite || shop.Reasons["helmWrite"] != ReasonRadarDisabled || named {
+		t.Fatalf("shop helmWrite = %v, reason %q, needs %v", shop.HelmWrite, shop.Reasons["helmWrite"], shop.Needs)
+	}
+	merged := &Capabilities{Reasons: caps.Reasons, Needs: caps.Needs}
+	MergeCapabilityReasons(merged, shop)
+	if merged.Reasons["helmWrite"] != ReasonRadarDisabled {
+		t.Fatalf("merged reason = %q", merged.Reasons["helmWrite"])
+	}
+}

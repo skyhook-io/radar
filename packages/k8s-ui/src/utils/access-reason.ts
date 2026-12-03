@@ -3,6 +3,7 @@ import type { AccessAnswer, AccessReason, Capabilities, CeilingNeed, Impersonati
 export const RADAR_CEILING_COPY = 'Not enabled for Radar on this cluster'
 export const IMPERSONATION_UNAVAILABLE_COPY = "Constrained impersonation isn't available on this cluster: it needs Kubernetes 1.36 or later, or the feature gate turned on."
 const IDENTITY_UNSUPPORTED_COPY = "Your account can't be used through Radar on this cluster"
+export const RADAR_DISABLED_COPY = 'Turned off on this Radar by its operator'
 
 /** Copy for why an action isn't available through Radar. */
 export function accessReasonCopy(reason: AccessReason | undefined, impersonation?: ImpersonationCapability, need?: CeilingNeed): string | undefined {
@@ -17,6 +18,8 @@ export function accessReasonCopy(reason: AccessReason | undefined, impersonation
       return "Couldn't check permissions"
     case 'impersonation_unavailable':
       return impersonation?.message || IMPERSONATION_UNAVAILABLE_COPY
+    case 'radar_disabled':
+      return RADAR_DISABLED_COPY
     default:
       return undefined
   }
@@ -24,7 +27,7 @@ export function accessReasonCopy(reason: AccessReason | undefined, impersonation
 
 /** True for reasons that come from how Radar runs, not from the user's own permissions. */
 export function isRadarAccessReason(reason: AccessReason | undefined): boolean {
-  return reason === 'radar_ceiling' || reason === 'identity_unsupported' || reason === 'impersonation_unavailable'
+  return reason === 'radar_ceiling' || reason === 'identity_unsupported' || reason === 'impersonation_unavailable' || reason === 'radar_disabled'
 }
 
 /** The reason a capability ("exec", "workloadWrites.deployments") is off, if the server gave one. */

@@ -195,6 +195,7 @@ export type AccessReason =
   | 'identity_unsupported'
   | 'check_failed'
   | 'impersonation_unavailable'
+  | 'radar_disabled'
 
 export interface ImpersonationCapability {
   mode: 'legacy' | 'constrained'

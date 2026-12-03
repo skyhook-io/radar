@@ -997,6 +997,7 @@ func (state *permissionState) checkCapabilitiesForUser(conn *Connection, fallbac
 
 	if disableHelmWrite {
 		caps.HelmWrite = false
+		disabledByOperator(&caps.Reasons, caps.Needs, "helmWrite")
 	}
 	if disableExec {
 		caps.Exec = false
@@ -1126,6 +1127,9 @@ func CheckNamespaceCapabilitiesForUser(ctx context.Context, username string, gro
 				addCeilingNeed(&result.Needs, c.key, reasons[i], namespace, c.group, c.resource, c.verb)
 			}
 		}
+	}
+	if ForceDisableHelmWrite {
+		disabledByOperator(&result.Reasons, result.Needs, "helmWrite")
 	}
 
 	ttl := userCapabilitiesTTL
@@ -2309,6 +2313,16 @@ func MergeCapabilityReasons(caps *Capabilities, ns *NamespaceCapabilities) {
 		}
 	}
 	caps.Reasons, caps.Needs = reasons, needs
+}
+
+// disabledByOperator records that an operator switch, not permissions or the
+// ceiling, turned a capability off, so no grant is named for it.
+func disabledByOperator(reasons *map[string]AccessReason, needs map[string]CeilingNeed, key string) {
+	if *reasons == nil {
+		*reasons = map[string]AccessReason{}
+	}
+	(*reasons)[key] = ReasonRadarDisabled
+	delete(needs, key)
 }
 
 // addCeilingNeed records what would let the ceiling allow a capability it
