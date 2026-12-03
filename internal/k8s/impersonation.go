@@ -299,7 +299,7 @@ func (t *constrainedTransport) explainForbidden(req *http.Request, resp *http.Re
 	var details *metav1.StatusDetails
 	var needed *CeilingNeed
 	if spec.ResourceAttributes != nil {
-		if n, ok := CeilingNeedFor(*spec.ResourceAttributes); ok {
+		if n, ok := ceilingNeedForRequest(req.Context(), *spec.ResourceAttributes); ok {
 			message = RadarCeilingMessage + ": needs " + n.String() + "."
 			details, needed = ceilingNeedDetails(n), &n
 			log.Printf("[auth] Ceiling refused %s; needs %s", SanitizeForLog(what), SanitizeForLog(n.String()))

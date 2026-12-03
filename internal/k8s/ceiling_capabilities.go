@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"context"
 	"slices"
 
 	authv1 "k8s.io/api/authorization/v1"
@@ -19,11 +20,12 @@ const (
 	CapabilityShell   Capability = "shell"
 	CapabilitySecrets Capability = "secrets"
 	CapabilityNodes   Capability = "nodes"
+	// CapabilityNodeDebug is cluster-wide like nodes, though the chart binds it
+	// only in default, where Radar creates node debug pods.
+	CapabilityNodeDebug Capability = "node-debug"
 
-	// Rendered by the chart but never granted on their own: helm where edit
-	// and secrets meet, node debug as part of nodes (in default only).
-	capabilityHelm      Capability = "helm"
-	capabilityNodeDebug Capability = "node-debug"
+	// Rendered by the chart where edit and secrets meet, never granted on its own.
+	capabilityHelm Capability = "helm"
 )
 
 type ceilingCapabilityRule struct {
@@ -45,9 +47,8 @@ var ceilingCapabilityRules = []ceilingCapabilityRule{
 	{CapabilityNodes, []string{""}, []string{"nodes"}, []string{"patch"}},
 	{CapabilityNodes, []string{""}, []string{"pods"}, []string{"list"}},
 	{CapabilityNodes, []string{""}, []string{"pods/eviction"}, []string{"create"}},
-	{CapabilityNodes, []string{""}, []string{"nodes/proxy"}, []string{"get"}},
-	{capabilityNodeDebug, []string{""}, []string{"pods"}, []string{"create", "get", "delete"}},
-	{capabilityNodeDebug, []string{""}, []string{"pods/exec"}, []string{"get", "create"}},
+	{CapabilityNodeDebug, []string{""}, []string{"pods"}, []string{"create", "get", "delete"}},
+	{CapabilityNodeDebug, []string{""}, []string{"pods/exec"}, []string{"get", "create"}},
 	{CapabilityOperate, []string{"apps"}, []string{"deployments", "statefulsets", "daemonsets"}, []string{"patch"}},
 	{CapabilityOperate, []string{"apps"}, []string{"replicasets"}, []string{"patch"}},
 	{CapabilityOperate, []string{""}, []string{"podtemplates"}, []string{"patch"}},
@@ -151,8 +152,9 @@ func CeilingNeedFor(a authv1.ResourceAttributes) (CeilingNeed, bool) {
 		switch rule.capability {
 		case CapabilityRead:
 			return CeilingNeed{}, false
-		case capabilityNodeDebug:
-			// Node debug pods overlap edit and shell; those name the need.
+		case CapabilityNodeDebug:
+			// The same requests from YAML apply or a terminal need edit or
+			// shell; only a request marked as node debug names node-debug.
 			continue
 		case CapabilityNodes:
 			// Nodes also grants namespaced kinds across every namespace, for
@@ -177,4 +179,27 @@ func CeilingNeedFor(a authv1.ResourceAttributes) (CeilingNeed, bool) {
 		return need(a.Namespace, CapabilityEdit), true
 	}
 	return CeilingNeed{}, false
+}
+
+type nodeDebugRequestKey struct{}
+
+// WithNodeDebugRequest marks ctx as creating or removing a node debug pod, so
+// the ceiling's refusal names node-debug rather than edit or shell.
+func WithNodeDebugRequest(ctx context.Context) context.Context {
+	return context.WithValue(ctx, nodeDebugRequestKey{}, true)
+}
+
+func ceilingNeedForRequest(ctx context.Context, a authv1.ResourceAttributes) (CeilingNeed, bool) {
+	if marked, _ := ctx.Value(nodeDebugRequestKey{}).(bool); marked {
+		resource := a.Resource
+		if a.Subresource != "" {
+			resource += "/" + a.Subresource
+		}
+		for _, rule := range ceilingCapabilityRules {
+			if rule.capability == CapabilityNodeDebug && slices.Contains(rule.groups, a.Group) && slices.Contains(rule.resources, resource) && slices.Contains(rule.verbs, a.Verb) {
+				return need("", CapabilityNodeDebug), true
+			}
+		}
+	}
+	return CeilingNeedFor(a)
 }

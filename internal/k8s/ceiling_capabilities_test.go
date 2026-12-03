@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"context"
 	"os"
 	"slices"
 	"testing"
@@ -53,7 +54,7 @@ func TestCeilingCapabilitiesMatchChart(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &chart); err != nil {
 		t.Fatal(err)
 	}
-	sections := map[string]Capability{"operate": CapabilityOperate, "shell": CapabilityShell, "secrets": CapabilitySecrets, "helm": capabilityHelm, "nodes": CapabilityNodes, "nodeDebug": capabilityNodeDebug}
+	sections := map[string]Capability{"operate": CapabilityOperate, "shell": CapabilityShell, "secrets": CapabilitySecrets, "helm": capabilityHelm, "nodes": CapabilityNodes, "nodeDebug": CapabilityNodeDebug}
 	want := map[ceilingTuple]bool{}
 	for _, rules := range [][]chartCeilingRule{chart.Always, chart.Read.Cluster, chart.Read.Namespaced} {
 		for _, r := range rules {
@@ -115,7 +116,7 @@ func TestCeilingNeedFor(t *testing.T) {
 		{"secret value", authv1.ResourceAttributes{Verb: "get", Resource: "secrets", Namespace: "argocd"}, "secrets in argocd", true},
 		{"helm release write", authv1.ResourceAttributes{Verb: "create", Resource: "secrets", Namespace: "staging"}, "edit and secrets in staging", true},
 		{"cordon", authv1.ResourceAttributes{Verb: "patch", Resource: "nodes", Name: "n1"}, "nodes", true},
-		{"node runtime", authv1.ResourceAttributes{Verb: "get", Resource: "nodes", Subresource: "proxy", Name: "n1"}, "nodes", true},
+		{"node proxy", authv1.ResourceAttributes{Verb: "get", Resource: "nodes", Subresource: "proxy", Name: "n1"}, "", false},
 		{"drain pod list", authv1.ResourceAttributes{Verb: "list", Resource: "pods"}, "nodes", true},
 		{"node debug pod", authv1.ResourceAttributes{Verb: "create", Resource: "pods", Namespace: "default"}, "edit in default", true},
 		{"logs", authv1.ResourceAttributes{Verb: "get", Resource: "pods", Subresource: "log", Namespace: "shop"}, "", false},
@@ -134,6 +135,21 @@ func TestCeilingNeedFor(t *testing.T) {
 				t.Fatalf("CeilingNeedFor = %q, %v; want %q, %v", need.String(), ok, tc.want, tc.ok)
 			}
 		})
+	}
+}
+
+// The node debug handlers mark their requests; the same pod create from YAML
+// apply still needs edit.
+func TestCeilingNeedForNodeDebugRequest(t *testing.T) {
+	create := authv1.ResourceAttributes{Verb: "create", Resource: "pods", Namespace: "default"}
+	if need, ok := ceilingNeedForRequest(WithNodeDebugRequest(context.Background()), create); !ok || need.String() != "node-debug" {
+		t.Fatalf("marked = %q, %v", need.String(), ok)
+	}
+	if need, ok := ceilingNeedForRequest(context.Background(), create); !ok || need.String() != "edit in default" {
+		t.Fatalf("unmarked = %q, %v", need.String(), ok)
+	}
+	if need, ok := ceilingNeedForRequest(WithNodeDebugRequest(context.Background()), authv1.ResourceAttributes{Verb: "patch", Group: "apps", Resource: "deployments", Namespace: "default"}); !ok || need.String() != "operate in default" {
+		t.Fatalf("marked, not a node debug request = %q, %v", need.String(), ok)
 	}
 }
 
