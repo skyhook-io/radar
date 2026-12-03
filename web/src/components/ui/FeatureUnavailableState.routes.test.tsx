@@ -58,6 +58,8 @@ describe('disabled feature routes render Not available without fetching', () => 
   it('renders Not available on /cost without fetching when cost is disabled', async () => {
     await renderRoute('/cost', ['cost'], <CostView namespaces={[]} onBack={vi.fn()} />)
     expect(container.textContent).toContain('Not available')
+    expect(container.textContent).toContain("Cost isn't available.")
+    expect(container.textContent).not.toContain('for your role')
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 
@@ -72,15 +74,24 @@ describe('disabled feature routes render Not available without fetching', () => 
     async (path) => {
       await renderRoute(path, ['capacity'], <CapacityView onOpenResource={vi.fn()} />)
       expect(container.textContent).toContain('Not available')
+      expect(container.textContent).toContain("Capacity isn't available.")
+      expect(container.textContent).not.toContain('for your role')
       expect(fetchSpy).not.toHaveBeenCalled()
     },
   )
 
-  it.each(['/checks', '/audit', '/checks/upgrade', '/checks/vulnerabilities'])(
+  it.each([
+    ['/checks', 'Checks'],
+    ['/audit', 'Checks'],
+    ['/checks/upgrade', 'Upgrade impact'],
+    ['/checks/vulnerabilities', 'Vulnerabilities'],
+  ])(
     'renders Not available on %s without fetching when checks is disabled',
-    async (path) => {
+    async (path, label) => {
       await renderRoute(path, ['checks'], <AuditView namespaces={[]} onNavigateToResource={vi.fn()} />)
       expect(container.textContent).toContain('Not available')
+      expect(container.textContent).toContain(`${label} isn't available.`)
+      expect(container.textContent).not.toContain('for your role')
       expect(fetchSpy).not.toHaveBeenCalled()
     },
   )

@@ -13,7 +13,7 @@ export function FeatureUnavailableState({ feature }: FeatureUnavailableStateProp
         variant="card"
         icon={Lock}
         headline="Not available"
-        body={`${feature} is not available for your role.`}
+        body={`${feature} isn't available.`}
         className="max-w-md w-full"
       />
     </div>
