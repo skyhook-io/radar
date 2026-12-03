@@ -2618,7 +2618,7 @@ func probeCachePermissions(ctx context.Context, probe func(context.Context, bool
 func (c *Connection) freshResourcePermissions(ctx context.Context, retry bool) permissionProbe {
 	var handedOff *manualSecretScan
 	if !retry {
-		handedOff = takeManualSecretScan(c.ContextName())
+		handedOff = takeManualSecretScan(c)
 	}
 	return c.probeResourcePermissionsWith(ctx, retry, c.InformerDynamicClient(), handedOff)
 }
