@@ -320,6 +320,8 @@ type FeatureCapabilities struct {
 	// GET/DELETE /api/integrations/openobserve, POST .../setup and DELETE
 	// .../cluster: local Radar's OpenObserve setup in Settings → Metrics.
 	OpenObserveLocalSetup bool `json:"openobserveLocalSetup"`
+	// Honors the per-request X-Radar-Disabled-Features header on REST and MCP.
+	DisabledFeaturesHeader bool `json:"disabledFeaturesHeader"`
 }
 
 // WorkloadWritePermissions records the permissions used by workload actions.

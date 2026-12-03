@@ -1,0 +1,222 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/skyhook-io/radar/internal/featureaccess"
+	"github.com/skyhook-io/radar/internal/k8s"
+)
+
+func TestDisabledFeaturesRESTRoutes(t *testing.T) {
+	srv := New(Config{DevMode: true})
+
+	cases := []struct {
+		method  string
+		path    string
+		feature string
+	}{
+		// cost
+		{http.MethodGet, "/api/opencost/summary", featureaccess.FeatureCost},
+		{http.MethodGet, "/api/opencost/workloads?namespace=default", featureaccess.FeatureCost},
+		{http.MethodGet, "/api/opencost/trend", featureaccess.FeatureCost},
+		{http.MethodGet, "/api/opencost/nodes", featureaccess.FeatureCost},
+		{http.MethodPost, "/api/opencost/application", featureaccess.FeatureCost},
+		{http.MethodPost, "/api/opencost/application/trend", featureaccess.FeatureCost},
+		{http.MethodGet, "/api/opencost/workload/Deployment/default/web", featureaccess.FeatureCost},
+		{http.MethodGet, "/api/opencost/workload/Deployment/default/web/trend", featureaccess.FeatureCost},
+		// capacity
+		{http.MethodGet, "/api/capacity", featureaccess.FeatureCapacity},
+		{http.MethodGet, "/api/capacity/pools", featureaccess.FeatureCapacity},
+		{http.MethodGet, "/api/capacity/pools/default", featureaccess.FeatureCapacity},
+		{http.MethodGet, "/api/capacity/pools/default/members", featureaccess.FeatureCapacity},
+		{http.MethodGet, "/api/capacity/demand", featureaccess.FeatureCapacity},
+		{http.MethodGet, "/api/capacity/activity", featureaccess.FeatureCapacity},
+		// checks
+		{http.MethodGet, "/api/audit", featureaccess.FeatureChecks},
+		{http.MethodGet, "/api/audit/resource/Deployment/default/web", featureaccess.FeatureChecks},
+		{http.MethodGet, "/api/settings/audit", featureaccess.FeatureChecks},
+		{http.MethodPut, "/api/settings/audit", featureaccess.FeatureChecks},
+		{http.MethodGet, "/api/upgrade-readiness", featureaccess.FeatureChecks},
+		{http.MethodGet, "/api/vulnerabilities", featureaccess.FeatureChecks},
+		{http.MethodGet, "/api/vulnerabilities/export", featureaccess.FeatureChecks},
+		{http.MethodGet, "/api/vulnerabilities/java4shell", featureaccess.FeatureChecks},
+		{http.MethodGet, "/api/vulnerabilities/java4shell/stream", featureaccess.FeatureChecks},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.method+" "+tc.path+" refused when "+tc.feature+" disabled", func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			req.Header.Set(featureaccess.HeaderName, tc.feature)
+			rec := httptest.NewRecorder()
+			srv.router.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusForbidden, rec.Body.String())
+			}
+			var body map[string]string
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode error body: %v (raw=%s)", err, rec.Body.String())
+			}
+			if body["code"] != featureaccess.ErrCodeFeatureNotGranted {
+				t.Errorf("code = %q, want %q", body["code"], featureaccess.ErrCodeFeatureNotGranted)
+			}
+			if body["feature"] != tc.feature {
+				t.Errorf("feature = %q, want %q", body["feature"], tc.feature)
+			}
+			if body["error"] == "" {
+				t.Errorf("expected non-empty error message")
+			}
+		})
+
+		t.Run(tc.method+" "+tc.path+" not feature-refused when header absent", func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			rec := httptest.NewRecorder()
+			srv.router.ServeHTTP(rec, req)
+
+			var body map[string]string
+			_ = json.Unmarshal(rec.Body.Bytes(), &body)
+			if rec.Code == http.StatusForbidden && body["code"] == featureaccess.ErrCodeFeatureNotGranted {
+				t.Fatalf("unexpected feature_not_granted without header: %s", rec.Body.String())
+			}
+		})
+
+		t.Run(tc.method+" "+tc.path+" not feature-refused when other feature disabled", func(t *testing.T) {
+			other := featureaccess.FeatureCost
+			if tc.feature == featureaccess.FeatureCost {
+				other = featureaccess.FeatureChecks
+			}
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			req.Header.Set(featureaccess.HeaderName, other+",unknown_feature")
+			rec := httptest.NewRecorder()
+			srv.router.ServeHTTP(rec, req)
+
+			var body map[string]string
+			_ = json.Unmarshal(rec.Body.Bytes(), &body)
+			if rec.Code == http.StatusForbidden && body["code"] == featureaccess.ErrCodeFeatureNotGranted {
+				t.Fatalf("unexpected feature_not_granted when only %s disabled: %s", other, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestDisabledFeaturesDoesNotGateRightsizing(t *testing.T) {
+	srv := New(Config{DevMode: true})
+
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/prometheus/rightsizing/scan"},
+		{http.MethodGet, "/api/prometheus/rightsizing/Deployment/default/web"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set(featureaccess.HeaderName, "cost,capacity,checks")
+		rec := httptest.NewRecorder()
+		srv.router.ServeHTTP(rec, req)
+
+		var body map[string]string
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		if rec.Code == http.StatusForbidden && body["code"] == featureaccess.ErrCodeFeatureNotGranted {
+			t.Fatalf("%s %s must not be gated by disabled features: %s", tc.method, tc.path, rec.Body.String())
+		}
+	}
+}
+
+func TestDisabledFeaturesDashboardOmitsChecks(t *testing.T) {
+	// With header absent, dashboard includes audit and upgradeReviewedThrough.
+	reqEnabled := httptest.NewRequest(http.MethodGet, "/api/dashboard", nil)
+	recEnabled := httptest.NewRecorder()
+	testServerSrv.router.ServeHTTP(recEnabled, reqEnabled)
+	if recEnabled.Code != http.StatusOK {
+		t.Fatalf("enabled dashboard status = %d, body = %s", recEnabled.Code, recEnabled.Body.String())
+	}
+	var enabledResp DashboardResponse
+	if err := json.Unmarshal(recEnabled.Body.Bytes(), &enabledResp); err != nil {
+		t.Fatalf("decode enabled dashboard: %v", err)
+	}
+	if enabledResp.Audit == nil {
+		t.Fatal("expected dashboard audit to be populated when checks is enabled")
+	}
+	if enabledResp.Cluster.UpgradeReviewedThrough == "" {
+		t.Fatal("expected dashboard cluster.upgradeReviewedThrough when checks is enabled")
+	}
+
+	// With checks disabled, dashboard omits audit and upgradeReviewedThrough.
+	reqDisabled := httptest.NewRequest(http.MethodGet, "/api/dashboard", nil)
+	reqDisabled.Header.Set(featureaccess.HeaderName, "checks")
+	recDisabled := httptest.NewRecorder()
+	testServerSrv.router.ServeHTTP(recDisabled, reqDisabled)
+	if recDisabled.Code != http.StatusOK {
+		t.Fatalf("disabled dashboard status = %d, body = %s", recDisabled.Code, recDisabled.Body.String())
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(recDisabled.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("decode raw dashboard: %v", err)
+	}
+	if _, hasAudit := raw["audit"]; hasAudit {
+		t.Errorf("expected dashboard response to omit audit when checks disabled, got %v", raw["audit"])
+	}
+	clusterMap, _ := raw["cluster"].(map[string]any)
+	if _, hasUpgrade := clusterMap["upgradeReviewedThrough"]; hasUpgrade {
+		t.Errorf("expected dashboard cluster to omit upgradeReviewedThrough when checks disabled, got %v", clusterMap["upgradeReviewedThrough"])
+	}
+}
+
+func TestDisabledFeaturesCapabilities(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/api/capabilities", nil)
+	rec := httptest.NewRecorder()
+	testServerSrv.router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("capabilities status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var caps k8s.Capabilities
+	if err := json.Unmarshal(rec.Body.Bytes(), &caps); err != nil {
+		t.Fatalf("decode capabilities: %v", err)
+	}
+	if !caps.Features.DisabledFeaturesHeader {
+		t.Errorf("expected features.disabledFeaturesHeader to be true")
+	}
+	if caps.Karpenter.State == "" {
+		t.Errorf("expected karpenter state to be populated when capacity is enabled")
+	}
+
+	reqCapOff := httptest.NewRequest(http.MethodGet, "/api/capabilities", nil)
+	reqCapOff.Header.Set(featureaccess.HeaderName, "capacity")
+	recCapOff := httptest.NewRecorder()
+	testServerSrv.router.ServeHTTP(recCapOff, reqCapOff)
+	if recCapOff.Code != http.StatusOK {
+		t.Fatalf("capabilities (capacity disabled) status = %d", recCapOff.Code)
+	}
+	var capsOff k8s.Capabilities
+	if err := json.Unmarshal(recCapOff.Body.Bytes(), &capsOff); err != nil {
+		t.Fatalf("decode capabilities (capacity disabled): %v", err)
+	}
+	if !capsOff.Features.DisabledFeaturesHeader {
+		t.Errorf("expected features.disabledFeaturesHeader to stay true when capacity is disabled")
+	}
+	if capsOff.Karpenter.State != "" {
+		t.Errorf("expected karpenter state empty when capacity disabled, got %q", capsOff.Karpenter.State)
+	}
+}
+
+func TestDisabledFeaturesAIResourceAuditOmitted(t *testing.T) {
+	cache := k8s.GetResourceCache()
+	if cache == nil {
+		t.Fatal("expected test resource cache")
+	}
+	reqEnabled := httptest.NewRequest(http.MethodGet, "/api/ai/resources/deployments/default/nginx", nil)
+	sumEnabled, _ := testServerSrv.computeAuditSummaryAndRows(reqEnabled, cache, "apps", "Deployment", "default", "nginx")
+
+	reqDisabled := httptest.NewRequest(http.MethodGet, "/api/ai/resources/deployments/default/nginx", nil)
+	reqDisabled = reqDisabled.WithContext(featureaccess.WithDisabled(reqDisabled.Context(), featureaccess.ParseHeader("checks")))
+	if sum := testServerSrv.computeAuditSummaryForResource(reqDisabled, cache, "apps", "Deployment", "default", "nginx"); sum != nil {
+		t.Errorf("expected nil auditSummary when checks disabled, got %+v", sum)
+	}
+	if sum, rows := testServerSrv.computeAuditSummaryAndRows(reqDisabled, cache, "apps", "Deployment", "default", "nginx"); sum != nil || len(rows) != 0 {
+		t.Errorf("expected nil auditSummary and rows when checks disabled, got %+v, %d rows", sum, len(rows))
+	}
+	_ = sumEnabled
+}

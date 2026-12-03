@@ -52,6 +52,7 @@ import (
 	"github.com/skyhook-io/radar/internal/config"
 	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/connections"
+	"github.com/skyhook-io/radar/internal/featureaccess"
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/images"
 	"github.com/skyhook-io/radar/internal/investigationrefs"
@@ -512,6 +513,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 	r.Use(middleware.Recoverer)
 	r.Use(s.usageMiddleware)
 	r.Use(s.protectUnauthenticatedHost)
+	r.Use(featureaccess.Middleware)
 	// Note: Timeout middleware is applied per-group below to exempt streaming endpoints
 
 	// gzip response compression (content-type aware: JSON yes, SSE/WS no).
@@ -610,7 +612,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 		// AI investigation event stream via SSE — long-lived; lives outside the
 		// 60s timeout group. The run keeps going server-side after disconnect.
 		r.Get("/diagnose/runs/{id}/stream", s.handleDiagnoseRunStream)
-		r.Get("/vulnerabilities/java4shell/stream", s.handleJava4ShellStream)
+		r.With(s.requireFeature(featureaccess.FeatureChecks)).Get("/vulnerabilities/java4shell/stream", s.handleJava4ShellStream)
 
 		// Node drain — outside the 60s timeout group: it may wait minutes for PDB backoff
 		// and, by default, for the evicted pods to finish terminating.
@@ -652,12 +654,15 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/capabilities", s.handleCapabilities)
 			r.Get("/cloud/owner-access/review", s.handleOwnerAccessReview)
 			r.Get("/cloud/cluster-access", s.handleCloudClusterAccess)
-			r.Get("/capacity", s.handleCapacityOverview)
-			r.Get("/capacity/pools", s.handleCapacityPools)
-			r.Get("/capacity/pools/{name}", s.handleCapacityPool)
-			r.Get("/capacity/pools/{name}/members", s.handleCapacityPoolMembers)
-			r.Get("/capacity/demand", s.handleCapacityDemand)
-			r.Get("/capacity/activity", s.handleCapacityActivity)
+			r.Group(func(r chi.Router) {
+				r.Use(s.requireFeature(featureaccess.FeatureCapacity))
+				r.Get("/capacity", s.handleCapacityOverview)
+				r.Get("/capacity/pools", s.handleCapacityPools)
+				r.Get("/capacity/pools/{name}", s.handleCapacityPool)
+				r.Get("/capacity/pools/{name}/members", s.handleCapacityPoolMembers)
+				r.Get("/capacity/demand", s.handleCapacityDemand)
+				r.Get("/capacity/activity", s.handleCapacityActivity)
+			})
 
 			// In-product Cloud Connect driver lane; every handler re-checks
 			// the gate (local + no auth + no tunnel). prepare/start are
@@ -777,8 +782,11 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/certificates", s.handleCertificates)
 
 			// Cluster audit
-			r.Get("/audit", s.handleAudit)
-			r.Get("/audit/resource/{kind}/{namespace}/{name}", s.handleAuditResource)
+			r.Group(func(r chi.Router) {
+				r.Use(s.requireFeature(featureaccess.FeatureChecks))
+				r.Get("/audit", s.handleAudit)
+				r.Get("/audit/resource/{kind}/{namespace}/{name}", s.handleAuditResource)
+			})
 
 			// Policy findings for one resource. Separate from /audit so it can
 			// carry its own coverage state: an empty list here means one of four
@@ -787,11 +795,14 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			// The inverse: every resource one policy recorded an outcome for.
 			r.Get("/policy/policies/{policy}", s.handlePolicyCoverage)
 			r.Get("/policy/policies/{policy}/queued", s.handlePolicyQueued)
-			r.Get("/upgrade-readiness", s.handleUpgradeReadiness)
-			// Scanner findings rolled up to the images that run now.
-			r.Get("/vulnerabilities", s.handleVulnerabilities)
-			r.Get("/vulnerabilities/export", s.handleVulnerabilitiesExport)
-			r.Get("/vulnerabilities/java4shell", s.handleJava4Shell)
+			r.Group(func(r chi.Router) {
+				r.Use(s.requireFeature(featureaccess.FeatureChecks))
+				r.Get("/upgrade-readiness", s.handleUpgradeReadiness)
+				// Scanner findings rolled up to the images that run now.
+				r.Get("/vulnerabilities", s.handleVulnerabilities)
+				r.Get("/vulnerabilities/export", s.handleVulnerabilitiesExport)
+				r.Get("/vulnerabilities/java4shell", s.handleJava4Shell)
+			})
 
 			// Network path trace - path-shaped diagnosis for Service /
 			// Ingress / HTTPRoute / GRPCRoute / Gateway. See internal/trace.
@@ -831,8 +842,11 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/issues", s.handleIssues)
 			r.Get("/issues/resource/{kind}/{namespace}/{name}", s.handleResourceIssues)
 			r.Get("/issues/recent-changes", s.handleIssueRecentChanges)
-			r.Get("/settings/audit", s.handleGetAuditSettings)
-			r.Put("/settings/audit", s.handlePutAuditSettings)
+			r.Group(func(r chi.Router) {
+				r.Use(s.requireFeature(featureaccess.FeatureChecks))
+				r.Get("/settings/audit", s.handleGetAuditSettings)
+				r.Put("/settings/audit", s.handlePutAuditSettings)
+			})
 			r.Get("/events", s.handleEvents)
 			r.Get("/changes", s.handleChanges)
 			// The shared timeline wire contract (NDJSON + terminal record) —
@@ -965,11 +979,14 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/agent/workload-metrics-scope/{kind}/{namespace}/{name}", s.handleWorkloadMetricsScope)
 
 			// OpenCost routes
-			r.Post("/opencost/application", s.handleOpenCostApplication)
-			r.Post("/opencost/application/trend", s.handleOpenCostApplicationTrend)
-			r.Get("/opencost/workload/{kind}/{namespace}/{name}", s.handleOpenCostWorkload)
-			r.Get("/opencost/workload/{kind}/{namespace}/{name}/trend", s.handleOpenCostWorkloadTrend)
-			opencost.RegisterRoutes(r, s.openCostRouteScope())
+			r.Group(func(r chi.Router) {
+				r.Use(s.requireFeature(featureaccess.FeatureCost))
+				r.Post("/opencost/application", s.handleOpenCostApplication)
+				r.Post("/opencost/application/trend", s.handleOpenCostApplicationTrend)
+				r.Get("/opencost/workload/{kind}/{namespace}/{name}", s.handleOpenCostWorkload)
+				r.Get("/opencost/workload/{kind}/{namespace}/{name}/trend", s.handleOpenCostWorkloadTrend)
+				opencost.RegisterRoutes(r, s.openCostRouteScope())
+			})
 
 			// FluxCD routes
 			s.bindActions(r, http.MethodPost, "/flux/{kind}/{namespace}/{name}/reconcile", resourceactions.FluxActionIDs("reconcile"), s.bindWrite(s.handleFluxReconcile))
@@ -1702,6 +1719,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 
 		OpenObserveCollectorPresence: true,
 		OpenObserveLocalSetup:        true,
+		DisabledFeaturesHeader:       true,
 	}
 }
 
@@ -1823,7 +1841,9 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 		caps.Visibility = k8s.BuildVisibilitySummary(result, r.URL.Query().Get("namespace"))
 	}
 
-	caps.Karpenter = s.karpenterCapability(r, conn)
+	if !featureDisabled(r.Context(), featureaccess.FeatureCapacity) {
+		caps.Karpenter = s.karpenterCapability(r, conn)
+	}
 
 	// Report the PolicyReport index state so the frontend can say WHY a policy
 	// view is empty. Omitted when Kyverno isn't installed at all — there is
