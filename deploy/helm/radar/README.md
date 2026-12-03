@@ -706,7 +706,7 @@ The catalogue: `configmaps`, `endpoints`, `persistentvolumeclaims`, `pods`, `rep
 | Helm values, status, history | `secrets` | The Helm list comes from object labels, as [without access to Secrets](../../../docs/helm.md#without-access-to-secrets) |
 | Cluster API kubeconfig download | `secrets` | Withheld, with the reason |
 | Logs, upgrade impact, node details | read | Never refused by the ceiling |
-| Upgrade impact's kubelet checks (kubelet metrics and configuration) | The person's own `get` on `nodes/metrics` and `nodes/configz`, no grant | Not collected, with the reason |
+| Upgrade impact's kubelet checks (kubelet metrics and configuration) | Not collected in constrained mode | Not collected, with the reason |
 | Topology, timeline, issues, search, audit, resource lists (the Secrets list included) | none | Unchanged: these read Radar's own cache |
 
 #### Use cases
@@ -783,7 +783,7 @@ Every refusal says how to fix it.
 
 #### Kubelet metrics and configuration
 
-Upgrade impact reads each kubelet's `/metrics` and `/configz`. The usual path, `nodes/proxy`, also opens a terminal in every pod on the node, so constrained mode never grants it. Instead Radar reads those two endpoints from the kubelet itself, as its own ServiceAccount, which the chart gives `get` on `nodes/metrics` and `nodes/configz` and nothing more. It does this only for people whose own access includes those two, and it checks the kubelet's certificate against the cluster CA before sending anything; a kubelet it can't verify or reach reads as not collected, with the reason. Kubelets authorize `/configz` through `nodes/configz` from Kubernetes 1.33 (fine-grained kubelet authorization).
+Upgrade impact reads each kubelet's `/metrics` and `/configz` through `nodes/proxy`, which also opens a terminal in every pod on the node. So constrained mode never grants it, and Radar doesn't collect kubelet metrics and configuration there: the checks that need them read as not collected, with that reason.
 
 #### Example: Velero backups
 
@@ -842,7 +842,7 @@ Disabled by default for security:
 | RBAC view | `rbac.viewRBAC: true` | Show ClusterRoles, ClusterRoleBindings, Roles, RoleBindings and CertificateSigningRequests in the resource browser. Off by default — cache-served reads bypass per-user RBAC, so this exposes the cluster's authorization graph to every authenticated Radar user. Auto-enabled under auth or cloud mode (every read is re-checked per user there). |
 | Webhooks view | `rbac.viewWebhooks: true` | Show MutatingWebhookConfigurations and ValidatingWebhookConfigurations in the resource browser. Off by default — the configurations reveal which admission controls are enforced (Gatekeeper / Kyverno policies, image scanners, DLP) and where the gaps are, which is recon value for a low-trust viewer. Auto-enabled under auth or cloud mode. |
 | Admission policies view | `rbac.viewAdmissionPolicies: true` | Show native validating and mutating admission policies and bindings in the resource browser. Off by default for no-auth installs because the declarations expose admission-control coverage and gaps. Auto-enabled under auth or cloud mode, where reads are re-checked per user. |
-| Node runtime evidence | `rbac.viewNodeRuntime: true` | Let upgrade-impact checks inspect kubelet metrics and effective configuration through `nodes/proxy`. Off by default because this exposes node-level runtime and configuration details to anyone who can reach a no-auth Radar install. Under auth, grant `get` on `nodes/proxy` to each Kubernetes identity that should inspect this evidence (with [constrained impersonation](#kubelet-metrics-and-configuration), `get` on `nodes/metrics` and `nodes/configz` instead). |
+| Node runtime evidence | `rbac.viewNodeRuntime: true` | Let upgrade-impact checks inspect kubelet metrics and effective configuration through `nodes/proxy`. Off by default because this exposes node-level runtime and configuration details to anyone who can reach a no-auth Radar install. Under auth, grant `get` on `nodes/proxy` to each Kubernetes identity that should inspect this evidence. Not collected with [constrained impersonation](#kubelet-metrics-and-configuration). |
 
 For Pod Debug, bind the extra `pods/ephemeralcontainers` permission in the target namespace. With authentication off, bind Radar’s ServiceAccount. With per-user authentication, grant the signed-in user or their group. Pod Debug is available in standalone and in-cluster Radar. The Radar Hub UI omits both the Pod action and the missing-shell recovery action.
 

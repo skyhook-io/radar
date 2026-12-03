@@ -22,18 +22,12 @@ tests:
             resources: ["users", "groups"]
             verbs: ["impersonate"]
 
-  - it: lets Radar's own ServiceAccount read kubelet metrics and configuration, never nodes/proxy
+  - it: gives Radar's own ServiceAccount no kubelet access
     template: templates/clusterrole.yaml
     asserts:
-      - contains:
-          path: rules
-          content:
-            apiGroups: [""]
-            resources: ["nodes/metrics", "nodes/configz"]
-            verbs: ["get"]
       - notMatchRegex:
           path: rules[*].resources[*]
-          pattern: "^nodes/proxy$"
+          pattern: "^nodes/(proxy|metrics|configz)$"
 
   - it: no rendered ceiling role grants nodes/proxy
     template: templates/clusterrole-impersonation.yaml
