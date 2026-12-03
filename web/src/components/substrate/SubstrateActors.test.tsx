@@ -4,6 +4,7 @@ import { KubectlTargetContext } from './shared'
 import { describe, expect, it, vi } from 'vitest'
 import type { KagentAgentAttribution, SubstrateActorLogs, SubstrateActors, SubstrateActorsQuery } from '../../api/substrateWorkspace'
 import { ApiError } from '../../api/client'
+import * as mediaQuery from '../../hooks/useMediaQuery'
 import { ActorsTable, SubstrateActorsScreen, stateCellReading } from './SubstrateActors'
 import { SubstrateActorOverview } from './SubstrateActorOverview'
 import { actorDetail, actorRow, actors, connection, counts, apiDisabledTier, minutesAgo, poolShortRow, notConnectedWorkspace, status, workspace } from './substrate.fixtures'
@@ -60,16 +61,31 @@ function screen(path = '/substrate/actors', ws = workspace()) {
 }
 
 describe('Actors list', () => {
-  it.each([false, true])('fits the session name and wraps headings (Agent Sessions: %s)', (revisionOnly) => {
+  it.each([false, true])('fits the session name and wraps headings in the wide layout (Agent Sessions: %s)', (revisionOnly) => {
     const name = 'session-01a23b38-7a02-7365-be44-f36204342710'
-    const row = actorRow({ name, kagent: { kind: 'agentSession', agent: { namespace: 'agents', name: 'helper' }, sessionId: name.slice(8), revision: 'abcdef012345' } })
-    const html = renderToStaticMarkup(
-      <MemoryRouter><ActorsTable data={actors({ rows: [row] })} revisionOnly={revisionOnly} page={0} onPage={() => {}} onOpenActor={() => {}} openActor={null} /></MemoryRouter>,
-    )
-    expect(html).toMatch(/class="[^"]*truncate[^"]*"[^>]*>session /)
+    const row = actorRow({
+      name,
+      state: 'running',
+      workerImpact: { kind: 'unavailable', reading: 'Worker is unavailable', nextStep: 'Check the worker' },
+      kagent: { kind: 'agentSession', agent: { namespace: 'agents', name: 'helper' }, sessionId: name.slice(8), revision: 'abcdef012345' },
+    })
+    const wide = vi.spyOn(mediaQuery, 'useMediaQuery').mockReturnValue(true)
+    let html: string
+    try {
+      html = renderToStaticMarkup(
+        <MemoryRouter><ActorsTable data={actors({ rows: [row] })} revisionOnly={revisionOnly} page={0} onPage={() => {}} onOpenActor={() => {}} openActor={null} /></MemoryRouter>,
+      )
+    } finally {
+      wide.mockRestore()
+    }
+    expect(html).toMatch(/class="[^"]*truncate[^"]*"[^>]*>session …04342710<\/span>/)
+    expect(html).toMatch(/class="[^"]*whitespace-normal[^"]*"[^>]*>Running · worker unavailable<\/span>/)
     expect(html).toMatch(/<th class="[^"]*whitespace-normal[^"]*">Worker or last node<\/th>/)
     const widths = [...html.matchAll(/<col style="width:(\d+)%"/g)].map(([, width]) => Number(width))
-    expect(widths.reduce((total, width) => total + width, 0)).toBeLessThanOrEqual(100)
+    const identityShare = 1 - widths.reduce((total, width) => total + width, 0) / 100
+    const actionWidth = Number(html.match(/<col style="width:(\d+)px"/)?.[1])
+    // Leave room for 17 monospace characters at 12.5px and 12px padding on each side.
+    expect(900 * identityShare - actionWidth - 24).toBeGreaterThanOrEqual(128)
   })
 
   it('counts each segment from Substrate’s counts, not the page', () => {

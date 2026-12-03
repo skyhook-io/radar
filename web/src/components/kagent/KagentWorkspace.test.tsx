@@ -287,6 +287,18 @@ describe('Overview evidence and folding', () => {
     expect(out).toMatch(/<p[^>]*>lookup tools\.invalid: no such host \(\[REDACTED\]\)<\/p>/)
     expect(out).not.toContain('aria-expanded')
   })
+  it('shows the DNS cause in a long MCP discovery preview and keeps the full chain in the disclosure', () => {
+    const w = workspace()
+    const mcp = server('spike-unreachable-mcp')
+    const message = 'Failed to connect to MCP server: failed to connect MCP client: calling "initialize": sending "initialize": rejected by transport: Post "http://no-such-mcp.radar-kagent-spike.svc.cluster.local:9999/mcp": dial tcp: lookup no-such-mcp.radar-kagent-spike.svc.cluster.local on 172.20.0.10:53: no such host'
+    mcp.reading = { ...mcp.reading, state: 'failed', message }
+    w.mcpServers = [mcp]
+    w.findings = [{ id: 'mcp', subject: mcp.ref, reason: 'KagentToolDiscoveryFailed', severity: 'warning', message, action: 'Check the server URL.' }]
+    w.groups = [{ id: 'mcp', severity: 'warning', findings: ['mcp'] }]
+    const doc = new DOMParser().parseFromString(html(<KagentAttention data={w} agent={mcp.ref} onOpen={open} />), 'text/html')
+    expect(doc.querySelector('p.break-words')?.textContent).toBe('Failed to connect to MCP server: failed to connect MCP client … lookup no-such-mcp.radar-kagent-spike.svc.cluster.local on 172.20.0.10:53: no such host')
+    expect(doc.querySelector('.whitespace-pre-line')?.textContent).toBe(message)
+  })
   it('qualifies an empty partial answer and names missing list permission', () => {
     const w = workspace()
     w.counts.findings.lowerBound = true
@@ -516,7 +528,8 @@ describe('object pages', () => {
     expect(out.replace(/<[^>]+>/g, '')).toContain('Tools asked: missing-tool (missing)')
     expect(out).toContain('Not offered: missing-tool')
     expect(out).toContain('Tools offered (2)')
-    expect(out).toMatch(/<li[^>]*>get-pods<\/li><li[^>]*>get-events<\/li>/)
+    const doc = new DOMParser().parseFromString(out, 'text/html')
+    expect([...doc.querySelectorAll('li .truncate')].map((tool) => tool.textContent)).toEqual(['get-pods', 'get-events'])
     expect(out).not.toContain('Filter offered tools')
     expect(out).toContain('aria-expanded="false"')
   })
@@ -744,7 +757,8 @@ it.each([
 
 it('filters a long tool list inside its disclosure', () => {
   state.data = workspace()
-  const mcp = server('tools', [...Array.from({ length: 20 }, (_, i) => `get-resource-${i}`), 'list-events'])
+  const longTool = 'argo_verify_argo_rollouts_controller_install'
+  const mcp = server('tools', [...Array.from({ length: 20 }, (_, i) => `get-resource-${i}`), longTool])
   state.data.mcpServers = [mcp]
   const host = document.createElement('div')
   const root = createRoot(host)
@@ -756,8 +770,8 @@ it('filters a long tool list inside its disclosure', () => {
     act(() => toggle.click())
     const panel = host.querySelector(`[id="${toggle.getAttribute('aria-controls')}"]`)!
     expect(panel.querySelectorAll('li')).toHaveLength(21)
-    enterSearch(panel.querySelector<HTMLInputElement>('[aria-label="Filter offered tools"]')!, 'EVENTS')
-    expect([...panel.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['list-events'])
+    enterSearch(panel.querySelector<HTMLInputElement>('[aria-label="Filter offered tools"]')!, 'CONTROLLER')
+    expect([...panel.querySelectorAll('li .truncate')].map((tool) => tool.textContent)).toEqual([longTool])
   } finally {
     act(() => root.unmount())
     vi.unstubAllGlobals()

@@ -14,6 +14,7 @@ import {
   DimensionValue,
   TimeValue,
   StatusDot,
+  TruncatedText,
   mapHealthToTone,
   formatRelativeAgeTime,
 } from '@skyhook-io/k8s-ui'
@@ -78,8 +79,8 @@ function OfferedTools({ tools }: { tools: string[] }) {
     <FoldSection title={`Tools offered (${tools.length})`} summary="" attention={false}>
       {filterable && <Input aria-label="Filter offered tools" placeholder="Filter tools…" value={search} onChange={(e) => setSearch(e.target.value)} className="mb-2 h-8 max-w-52 rounded-md border border-theme-border bg-theme-elevated px-3" />}
       {shown.length > 0 ? (
-        <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-x-4 gap-y-1 font-mono text-xs text-theme-text-secondary">
-          {shown.map((tool, i) => <li key={i} className="break-words">{tool}</li>)}
+        <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,44ch),1fr))] gap-x-4 gap-y-1 font-mono text-xs text-theme-text-secondary">
+          {shown.map((tool, i) => <li key={i} className="min-w-0"><TruncatedText text={tool} /></li>)}
         </ul>
       ) : <p className="text-xs text-theme-text-tertiary">No tools match your filter.</p>}
     </FoldSection>

@@ -227,7 +227,7 @@ function StateCell({ row }: { row: SubstrateActorRow }) {
   const place = 'min-w-0 basis-full pt-0.5'
   return (
     <span className="flex min-w-0 flex-wrap items-start gap-x-1.5 gap-y-0.5">
-      <span className="shrink-0 basis-full"><ActorStateBadge state={row.state} impact={row.workerImpact} updateTime={row.updateTime} /></span>
+      <span className="min-w-0 basis-full"><ActorStateBadge state={row.state} impact={row.workerImpact} updateTime={row.updateTime} wrap /></span>
       {line && (hover ? <Tooltip content={hover} wrapperClassName={place}>{line}</Tooltip> : <span className={place}>{line}</span>)}
     </span>
   )
@@ -261,8 +261,8 @@ function actorColumns(wide: boolean, onOpen: (ref: SubstrateRef) => void, agent?
         </>
       ),
     },
-    { header: 'State', width: wide ? (agent ? '19%' : '24%') : (agent ? '23%' : '28%'), cell: (r) => <StateCell row={r} /> },
-    ...(wide && !agent?.revisionOnly ? [{ header: 'Template', width: agent ? '13%' : '17%', cell: (r: SubstrateActorRow) => <Line title={r.template.name} className="font-mono text-[12px]">{r.template.name}</Line> }] : []),
+    { header: 'State', width: wide ? (agent?.revisionOnly ? '19%' : agent ? '16%' : '24%') : (agent ? '23%' : '28%'), cell: (r) => <StateCell row={r} /> },
+    ...(wide && !agent?.revisionOnly ? [{ header: 'Template', width: agent ? '11%' : '17%', cell: (r: SubstrateActorRow) => <Line title={r.template.name} className="font-mono text-[12px]">{r.template.name}</Line> }] : []),
     ...(agent ? [{ header: agent.revisionOnly ? 'Revision' : 'kagent Agent', width: wide ? (agent.revisionOnly ? '14%' : '12%') : '15%', cell: (r: SubstrateActorRow) => agent.revisionOnly ? (
       <span className="text-xs">{r.kagent?.kind === 'agentSession' ? <>{r.kagent.newSessions ? 'Current' : r.kagent.earlierRevision ? 'Earlier' : 'Latest change'}<span className="block break-words font-mono text-theme-text-tertiary">{shortRevision(r.kagent.revision)}</span></> : 'Unattributed'}</span>
     ) : <AgentCell row={r} onAgent={agent.onAgent} coverage={agent.coverage} /> }] : []),

@@ -19,6 +19,21 @@ import {
   type KagentRuntime,
 } from './shared'
 
+function messagePreview(line: string) {
+  const limit = 160
+  if (line.length <= limit) return line
+
+  const headLimit = 64
+  const separator = ' … '
+  const head = line.slice(0, headLimit)
+  const tail = line.slice(-(limit - headLimit - separator.length))
+  const headBoundary = head.lastIndexOf(': ')
+  const tailBoundary = tail.indexOf(': ')
+  const start = headBoundary >= 24 ? head.slice(0, headBoundary) : head
+  const end = tailBoundary >= 0 && tailBoundary < 20 ? tail.slice(tailBoundary + 2) : tail
+  return `${start.trimEnd()}${separator}${end.trimStart()}`
+}
+
 export function KagentAttention({ data, onOpen, agent }: { data: KagentWorkspace; onOpen: (ref: KagentRef) => void; agent?: KagentRef }) {
   const byId = new Map(data.findings.map((f) => [f.id, f]))
   const readings = new Map([...data.agents, ...data.models, ...data.mcpServers].map((o) => [refKey(o.ref), o.reading]))
@@ -69,9 +84,8 @@ export function KagentAttention({ data, onOpen, agent }: { data: KagentWorkspace
         const messages = [...new Set([problem.rawDetail, ...folded.map((f) => readings.get(refKey(f.subject))?.message)].map((message) => message?.trim()).filter(Boolean))]
         const message = messages.join('\n')
         const [firstLine, ...remainingLines] = message.split(/\r?\n/)
-        const truncated = firstLine.length > 160
-        const preview = truncated ? `${firstLine.slice(0, 160).trimEnd()}…` : firstLine
-        const rawDetail = truncated || remainingLines.some((line) => line.trim()) ? message : undefined
+        const preview = messagePreview(firstLine)
+        const rawDetail = preview !== firstLine || remainingLines.some((line) => line.trim()) ? message : undefined
         const impact = finding.affects
         return <WorkspaceProblemCallout
           key={id}
