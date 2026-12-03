@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -87,7 +88,7 @@ func liveSecretListRead(ctx context.Context, namespaces []string, limit int) (li
 	for _, code := range codes {
 		rows.gaps = append(rows.gaps, gapOf(code, list.Failed[code]))
 	}
-	if namespaces != nil && len(list.Read) == 0 {
+	if list.Read != nil && len(list.Read) == 0 {
 		primary := readreason.Primary(codes)
 		failure := liveSecretFailure(list.FirstErr[primary], list.Failed[primary], limit)
 		failure.gaps = rows.gaps
@@ -117,6 +118,8 @@ func liveSecretFailure(err error, namespaces []string, limit int) *resourceReadF
 		where = "in the requested namespaces"
 	}
 	switch code := k8s.LiveSecretErrorCode(err); {
+	case code == readreason.RadarCeiling:
+		return ceilingReadFailure(err, namespaces)
 	case code == readreason.ListTooLarge:
 		return &resourceReadFailure{code: code, message: "Too many Secrets to load; select fewer namespaces", limit: limit}
 	case code == readreason.UserForbidden:
@@ -162,10 +165,31 @@ func (s *Server) writeLiveSecretGetError(w http.ResponseWriter, err error, names
 	switch code := k8s.LiveSecretErrorCode(err); code {
 	case readreason.ObjectNotFound:
 		s.writeErrorCode(w, http.StatusNotFound, string(code), fmt.Sprintf("Secret %q not found in namespace %q", name, namespace))
+	case readreason.RadarCeiling:
+		s.writeReadFailure(w, "secrets", ceilingReadFailure(err, []string{namespace}), nil)
 	case readreason.UserForbidden:
 		s.writeReadFailure(w, "secrets", readFailuref(code, "Kubernetes doesn't allow you to get Secret %q in namespace %q", name, namespace), nil)
 	default:
 		log.Printf("[resources] Failed to read Secret %s/%s live: %v", namespace, name, err)
 		s.writeReadFailure(w, "secrets", readFailuref(readreason.ReadError, "Radar couldn't read Secret %q in namespace %q from Kubernetes", name, namespace), nil)
 	}
+}
+
+// ceilingReadFailure is a live Secret read Radar's ceiling refused in
+// namespaces, with what to grant.
+func ceilingReadFailure(err error, namespaces []string) *resourceReadFailure {
+	failure := readFailuref(readreason.RadarCeiling, "%s: needs secrets in %s.", k8s.RadarCeilingMessage, boundedNamespaces(namespaces))
+	if need, ok := k8s.RadarCeilingNeed(err); ok {
+		failure.ceiling = &need
+	}
+	return failure
+}
+
+// boundedNamespaces names the first few namespaces and counts the rest.
+func boundedNamespaces(namespaces []string) string {
+	const shown = 5
+	if len(namespaces) <= shown {
+		return strings.Join(namespaces, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(namespaces[:shown], ", "), len(namespaces)-shown)
 }

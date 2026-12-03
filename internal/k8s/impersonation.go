@@ -183,6 +183,59 @@ func CeilingDecision(ctx context.Context, attrs authv1.ResourceAttributes) (bool
 	return true, ""
 }
 
+// ceilingCheckConcurrency bounds the ceiling checks PartitionNamespacesByCeiling
+// runs at once.
+const ceilingCheckConcurrency = 8
+
+// PartitionNamespacesByCeiling splits namespaces by whether the ceiling lets
+// Radar do verb on group/resource there as a person, without sending the
+// request: allowed, refused, and unchecked (the check failed or ctx ended).
+// Checks are Radar's own cached reviews, a few at a time. Each part is sorted.
+func PartitionNamespacesByCeiling(ctx context.Context, group, resource, verb string, namespaces []string) (allowed, refused, unchecked []string) {
+	allowed, refused, unchecked = []string{}, []string{}, []string{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, ceilingCheckConcurrency)
+	for _, ns := range namespaces {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ok, err := false, ctx.Err()
+			if err == nil {
+				slots <- struct{}{}
+				ok, err = CeilingAllows(ctx, authv1.ResourceAttributes{Namespace: ns, Group: group, Resource: resource, Verb: verb})
+				<-slots
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err != nil:
+				unchecked = append(unchecked, ns)
+			case ok:
+				allowed = append(allowed, ns)
+			default:
+				refused = append(refused, ns)
+			}
+		}()
+	}
+	wg.Wait()
+	slices.Sort(allowed)
+	slices.Sort(refused)
+	slices.Sort(unchecked)
+	return allowed, refused, unchecked
+}
+
+// CeilingRefusalError is the error the constrained transport gives a request
+// the ceiling refuses, for one Radar decided not to send.
+func CeilingRefusalError(attrs authv1.ResourceAttributes) error {
+	status := metav1.Status{Status: metav1.StatusFailure, Code: http.StatusForbidden, Reason: metav1.StatusReason(ErrorCodeRadarCeiling), Message: RadarCeilingMessage + "."}
+	if n, ok := CeilingNeedFor(attrs); ok {
+		status.Message = RadarCeilingMessage + ": needs " + n.String() + "."
+		status.Details = ceilingNeedDetails(n)
+	}
+	return &apierrors.StatusError{ErrStatus: status}
+}
+
 func ceilingAllows(ctx context.Context, base *rest.Config, spec authv1.SelfSubjectAccessReviewSpec) (bool, error) {
 	if a := spec.ResourceAttributes; a != nil {
 		c := *a
