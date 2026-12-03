@@ -766,6 +766,7 @@ A Kyverno generate rule or your namespace provisioning can create it. `-edit` al
 - `node-debug`: a RoleBinding to `-node-debug` in `default`, where Radar creates node debug pods.
 - Every write rule also allows `get` on the same types: Radar reads an object before it changes or deletes it.
 - The Radar container gets `RADAR_IMPERSONATION_MODE=constrained`. Legacy renders exactly as before.
+- With `rbac.create: false` none of this is rendered: you own the ceiling's roles and bindings, and without them every request Radar makes as a person is refused.
 
 #### What the chart refuses in constrained mode
 
