@@ -84,6 +84,14 @@ tests:
             apiGroups: ["authentication.k8s.io"]
             resources: ["selfsubjectreviews"]
             verbs: ["impersonate-on:user-info:create"]
+      - documentIndex: 0
+        contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["serviceaccounts/token"]
+            resourceNames: ["ate-client"]
+            verbs: ["impersonate-on:user-info:create"]
 
   - it: grants the identity, discovery and startup-check rules cluster-wide (bindings)
     template: templates/clusterrole-impersonation.yaml
@@ -713,3 +721,17 @@ tests:
     asserts:
       - matchRegexRaw:
           pattern: "nothing else \\(no grants\\)"
+
+  - it: leaves out the Agent Substrate token without the collection
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      rbac.crdGroups.agentSubstrate: false
+    asserts:
+      - documentIndex: 0
+        notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["serviceaccounts/token"]
+            resourceNames: ["ate-client"]
+            verbs: ["impersonate-on:user-info:create"]
