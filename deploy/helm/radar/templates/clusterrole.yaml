@@ -107,6 +107,13 @@ rules:
     resources: ["bgppeers"]
     verbs: ["get", "list", "watch"]
   {{- end }}
+  {{- if .Values.rbac.crdGroups.kagent }}
+  # These kagent kinds can hold credentials in request headers or runtime
+  # environment values.
+  - apiGroups: ["api.kagent.dev"]
+    resources: ["remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
   {{- end }}
 
   # Workload resources (read-only)
@@ -569,6 +576,12 @@ rules:
   {{- if .Values.rbac.crdGroups.kaiScheduler }}
   - apiGroups: ["scheduling.run.ai", "kai.scheduler"]
     resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.kagent }}
+  # kagent 1.x. Credential-bearing kinds are granted with Secrets above.
+  - apiGroups: ["api.kagent.dev"]
+    resources: ["agents", "agenttemplates", "modelproviderconfigs", "egresspolicies"]
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.kaito }}

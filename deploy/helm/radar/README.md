@@ -841,6 +841,7 @@ retain their finite grants.
 | `gcpMonitoring` | `monitoring.googleapis.com` |
 | `grafana` | `monitoring.grafana.com`, `tempo.grafana.com`, `loki.grafana.com`, `grafana.integreatly.org` |
 | `istio` | `networking.istio.io`, `security.istio.io` |
+| `kagent` | `api.kagent.dev` (`agents`, `agenttemplates`, `modelproviderconfigs`, `egresspolicies`; `remotemcpservers`, `modelconfigs`, `harnesses` and `sandboxtemplates` only when Secrets are granted, see below). On by default like the other agent runtimes; kagent 0.x's `kagent.dev` is not granted |
 | `karpenter` | `karpenter.sh`, `karpenter.k8s.aws`, `karpenter.azure.com`, `karpenter.k8s.gcp`, `eks.amazonaws.com` |
 | `keda` | `keda.sh` |
 | `knative` | `serving.knative.dev`, `eventing.knative.dev`, `sources.knative.dev`, `messaging.knative.dev`, `flows.knative.dev`, `networking.internal.knative.dev`, and `jobsinks` in `sinks.knative.dev` |
@@ -885,6 +886,13 @@ permissions are additive, and these exclusions are not deny rules.
 **MetalLB BGPPeers** (`bgppeers` in `metallb.io`) follow the same rule when
 `rbac.crdGroups.metallb` is on: `spec.password` can hold the BGP session
 password inline, so Radar reads BGPPeers only when the chart grants Secrets.
+
+**kagent RemoteMCPServers, ModelConfigs, Harnesses and SandboxTemplates**
+(`api.kagent.dev`) follow the same rule when `rbac.crdGroups.kagent` is on.
+Their request headers and runtime environment values can hold inline
+credentials, so Radar reads these kinds only when the chart grants Secrets.
+Without that grant the Agent drawer shows declared references and says which
+ones could not be read. Issues for uncollected kinds are unavailable.
 
 **Disable groups:** `--set rbac.crdGroups.calico=false`
 
