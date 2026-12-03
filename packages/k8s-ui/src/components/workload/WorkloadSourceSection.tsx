@@ -8,6 +8,7 @@ import type {
   ImageSourceContainerKind,
   ImageSourceOrigin,
   ImageSourceSuspect,
+  ImageSourceSuspectBecause,
   WorkloadDeploymentSource,
   WorkloadDeploymentUnknown,
   WorkloadImageSource,
@@ -27,6 +28,10 @@ import { Disclosure } from '../ui/Disclosure'
 import { RadarUpgradeNote } from '../ui/RadarUpgradeNote'
 import { Tooltip } from '../ui/Tooltip'
 import { Section } from '../ui/drawer-components'
+import { CommitPill, type CommitPillVariant } from '../code/CommitPill'
+import { CodeSetterNote, codeSideText } from '../code/CodeChangeBadge'
+import { useRegistryAccessHowTo } from '../code/RegistryAccessContext'
+import { codeSetter, imageMatchesTemplate, normalizeGitOpsManager, type AppCodeSetter, type GitOpsManager } from '../../utils/app-code'
 import { stripTrailingSlashes } from '../../utils/url-path'
 
 const DOCS_URL = 'https://github.com/skyhook-io/radar/blob/main/docs/workload-source.md'
@@ -38,6 +43,8 @@ export interface WorkloadSourceSectionProps {
   state?: WorkloadSourceState
   variant?: 'inline' | 'card' | 'section'
   className?: string
+  /** Current container images declared in the workload's Pod template, keyed by container name. */
+  templateImages?: Record<string, string>
 }
 
 const CONTAINER_KIND_RANK: Record<ImageSourceContainerKind, number> = {
@@ -56,30 +63,47 @@ const CONTAINER_KIND_BADGE: Partial<Record<ImageSourceContainerKind, string>> = 
 export function originLabel(from: ImageSourceOrigin): string {
   switch (from) {
     case 'provenance':
-      return 'build provenance'
+      return 'from build provenance'
     case 'oci-label':
-      return 'image label'
+      return "from the image's labels"
     case 'label-schema':
-      return 'image label (label-schema)'
+      return "from the image's label-schema labels"
     case 'pod-env':
-      return 'Pod DD_GIT_* variable'
+      return "from the Pod's DD_GIT_* variables"
     case 'image-env':
-      return 'image DD_GIT_* variable'
+      return "from the image's DD_GIT_* variables"
     case 'image-tag':
       return 'tag looks like a commit (unverified)'
   }
 }
 
-function suspectText(suspect: ImageSourceSuspect, field?: ImageSourceAlternativeField): string {
+function inheritedBecause(because: ImageSourceSuspectBecause, field: ImageSourceAlternativeField): string | undefined {
+  switch (because) {
+    case 'provenance_differs':
+      return `build provenance names a different ${field === 'repository' ? 'repository' : 'commit'}`
+    case 'label_older_than_image':
+      return 'its label was set more than a day before this image was built'
+    case 'names_base_image':
+      return "it names the base image's own repository"
+  }
+  return undefined
+}
+
+function suspectText(suspect: ImageSourceSuspect, field?: ImageSourceAlternativeField, because?: ImageSourceSuspectBecause): string {
   switch (suspect) {
-    case 'may_be_inherited':
-      return 'This value may come from the base image'
+    case 'may_be_inherited': {
+      const reason = because ? inheritedBecause(because, field ?? 'revision') : undefined
+      if (!reason) return 'This value may come from the base image'
+      return `Probably the base image's ${field === 'repository' ? 'repository' : 'commit'}, not yours: ${reason}`
+    }
     case 'dirty_checkout':
       return 'Built from a modified checkout'
     case 'unpaired':
       if (field === 'repository') return 'Repository from a different source than the commit'
       if (field === 'revision') return 'Commit from a different source than the repository'
       return 'Repository and commit come from different sources'
+    case 'no_build_timestamp':
+      return 'Reported by image label; image has no build timestamp to check whether it was inherited'
   }
 }
 
@@ -234,6 +258,10 @@ function orderImageRows(images: WorkloadImageSource[]): WorkloadImageSource[] {
     .map((entry) => entry.row)
 }
 
+function qualifiedOrigin(label: 'repo' | 'commit', origin: string): string {
+  return origin.startsWith('from ') ? `${label} ${origin}` : `${label}: ${origin}`
+}
+
 function rowOriginSummary(row: WorkloadImageSource): string | null {
   const repo = row.source.repository
   const rev = row.source.revision
@@ -244,10 +272,10 @@ function rowOriginSummary(row: WorkloadImageSource): string | null {
     const revOrigin = originLabel(rev.from)
     return repoOrigin === revOrigin
       ? repoOrigin
-      : `repo: ${repoOrigin} · commit: ${revOrigin}`
+      : `${qualifiedOrigin('repo', repoOrigin)} · ${qualifiedOrigin('commit', revOrigin)}`
   }
   if (repo && candidate) {
-    return `repo: ${originLabel(repo.from)} · ${originLabel(candidate.from)}`
+    return `${qualifiedOrigin('repo', originLabel(repo.from))} · ${originLabel(candidate.from)}`
   }
   if (repo) return originLabel(repo.from)
   if (rev) return originLabel(rev.from)
@@ -255,12 +283,21 @@ function rowOriginSummary(row: WorkloadImageSource): string | null {
   return null
 }
 
-function collectWarningSuspects(row: WorkloadImageSource): Array<Exclude<ImageSourceSuspect, 'unpaired'>> {
-  const seen = new Set<Exclude<ImageSourceSuspect, 'unpaired'>>()
-  for (const fact of [row.source.repository, row.source.revision]) {
-    if (fact?.suspect && fact.suspect !== 'unpaired') seen.add(fact.suspect)
+// One warning line per suspect code. A commit's rule wins over the
+// repository's: the commit is what a reader acts on.
+function collectWarningSuspects(row: WorkloadImageSource): string[] {
+  const lines: string[] = []
+  const seen = new Set<ImageSourceSuspect>()
+  const facts = [
+    { fact: row.source.revision, field: 'revision' as const },
+    { fact: row.source.repository, field: 'repository' as const },
+  ]
+  for (const { fact, field } of facts) {
+    if (!fact?.suspect || fact.suspect === 'unpaired' || seen.has(fact.suspect)) continue
+    seen.add(fact.suspect)
+    lines.push(suspectText(fact.suspect, field, fact.suspectBecause))
   }
-  return Array.from(seen)
+  return lines
 }
 
 function crossOriginPairingState(row: WorkloadImageSource): {
@@ -317,37 +354,17 @@ function ExternalLinkAnchor({ href, children, className }: { href: string; child
 function CommitValue({
   repoURL,
   revision,
-  unverified = false,
+  variant = 'verified',
+  noLink = false,
   muted = false,
 }: {
   repoURL?: string
   revision: string
-  unverified?: boolean
+  variant?: CommitPillVariant
+  noLink?: boolean
   muted?: boolean
 }) {
-  const short = shortCommitSha(revision)
-  const commitUrl = unverified ? null : buildCommitBrowseUrl(repoURL, revision)
-  const needsTooltip = short !== revision
-
-  const node = commitUrl ? (
-    <ExternalLinkAnchor href={commitUrl} className="font-mono text-xs">
-      {short}
-    </ExternalLinkAnchor>
-  ) : (
-    <span
-      tabIndex={needsTooltip ? 0 : undefined}
-      className={clsx(
-        'font-mono text-xs',
-        unverified || muted ? 'text-theme-text-secondary' : 'text-theme-text-primary',
-        needsTooltip && FOCUSABLE_TOOLTIP_CLASS,
-      )}
-    >
-      {short}
-    </span>
-  )
-
-  if (!needsTooltip) return node
-  return <Tooltip content={revision}>{node}</Tooltip>
+  return <CommitPill revision={revision} repository={repoURL} variant={variant} noLink={noLink} muted={muted} />
 }
 
 const ALTERNATIVE_FIELD_ORDER: ImageSourceAlternativeField[] = ['repository', 'revision']
@@ -399,7 +416,7 @@ function AlternativeRow({ alt }: { alt: ImageSourceAlternative }) {
       <span className="text-theme-text-tertiary">({originLabel(alt.from)})</span>
       {alt.suspect && (
         <span className={alt.suspect === 'unpaired' ? 'text-theme-text-tertiary' : 'text-warning-text'}>
-          · {suspectText(alt.suspect, alt.field)}
+          · {suspectText(alt.suspect, alt.field, alt.suspectBecause)}
         </span>
       )}
     </li>
@@ -431,16 +448,79 @@ function RowDetailsTooltip({ row }: { row: WorkloadImageSource }) {
   )
 }
 
+const SINCE_FROM: Record<string, string> = {
+  recorded: 'from a running-code change Radar recorded',
+  replicaset: "from when the ReplicaSet running this image was created",
+}
+
+// What runs now, since when, what ran before, and who set the image. Each
+// piece shows only when the server sent it (an older Radar sends none).
+function RunningSinceLine({ row, setBy, gitopsManager }: { row: WorkloadImageSource; setBy?: AppCodeSetter; gitopsManager?: GitOpsManager }) {
+  const since = row.runningSince && Number.isFinite(Date.parse(row.runningSince)) ? row.runningSince : undefined
+  const prev = row.previous
+  const curRev = row.source.revision && !row.source.revision.suspect ? row.source.revision.value.toLowerCase() : undefined
+  const prevRev = prev?.revision?.toLowerCase()
+  const sameCommitRebuild = Boolean(
+    curRev && prevRev && (curRev === prevRev || curRev.startsWith(prevRev) || prevRev.startsWith(curRev)),
+  )
+  const showPrevRevision = Boolean(prev?.revision && !sameCommitRebuild)
+  const sameImageText = Boolean(
+    prev?.image &&
+      row.image &&
+      (prev.image === row.image || codeSideText({ image: prev.image }).text === codeSideText({ image: row.image }).text),
+  )
+  const prevText = prev && !showPrevRevision
+    ? codeSideText({
+      image: sameImageText ? undefined : prev.image,
+      digest: prev.digest === row.digest ? undefined : prev.digest,
+    }).text
+    : undefined
+  const pieces: ReactNode[] = []
+  if (since) {
+    const from = row.runningSinceFrom ? SINCE_FROM[row.runningSinceFrom] : undefined
+    pieces.push(
+      <Tooltip key="since" content={<span>{new Date(since).toLocaleString()}{from ? <span className="block text-theme-text-tertiary">{from}</span> : null}</span>}>
+        <span tabIndex={0} className={clsx('underline decoration-dotted underline-offset-2', FOCUSABLE_TOOLTIP_CLASS)}>
+          running since {formatRelativeAgeTime(since)}
+        </span>
+      </Tooltip>,
+    )
+  }
+  if (showPrevRevision && prev?.revision) {
+    pieces.push(<span key="was" className="inline-flex items-center gap-1">was <CommitPill revision={prev.revision} repository={prev.repository} muted /></span>)
+  } else if (prevText && prevText !== 'image') {
+    pieces.push(<span key="was">was <span className="font-mono">{prevText}</span></span>)
+  }
+  if (setBy) pieces.push(<CodeSetterNote key="set" setBy={setBy} gitopsManager={gitopsManager} />)
+  if (pieces.length === 0) return null
+  return (
+    <div data-running-since="" className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-theme-text-tertiary">
+      {pieces.map((piece, i) => (
+        <span key={i} className="inline-flex items-center gap-x-1.5">
+          {i > 0 && <span aria-hidden>·</span>}
+          {piece}
+        </span>
+      ))}
+    </div>
+  )
+}
+
 function ImageSourceRow({
   row,
   showPodCount,
   showPlatform,
   showLatestRun,
+  setBy,
+  gitopsManager,
 }: {
   row: WorkloadImageSource
   showPodCount: boolean
   showPlatform: boolean
   showLatestRun: boolean
+  /** Who set this container's image, on the cohort matching the current template. */
+  setBy?: AppCodeSetter
+  /** The workload's GitOps manager (Argo CD or Flux). */
+  gitopsManager?: GitOpsManager
 }) {
   const isSecondary = row.kind !== 'container'
   const kindBadge = CONTAINER_KIND_BADGE[row.kind]
@@ -450,9 +530,12 @@ function ImageSourceRow({
   const repoUnpaired = repo?.suspect === 'unpaired'
   const revUnpaired = rev?.suspect === 'unpaired'
   const { crossOriginSuspect } = crossOriginPairingState(row)
-  const blockCommitLink = repoUnpaired || revUnpaired || crossOriginSuspect
+  // A repository or revision the base image may have set is not linked as this image's own.
+  const repoInherited = repo?.suspect === 'may_be_inherited'
+  const revInherited = rev?.suspect === 'may_be_inherited'
+  const blockCommitLink = repoUnpaired || revUnpaired || crossOriginSuspect || repoInherited || revInherited
   const repoDisplay = repo ? formatRepoDisplayName(repo.value) : ''
-  const repoUrl = repo && !repoUnpaired ? buildForgeRepoBrowseUrl(repo.value) : null
+  const repoUrl = repo && !repoUnpaired && !repoInherited ? buildForgeRepoBrowseUrl(repo.value) : null
   const hasCodeFacts = Boolean(repo || rev || candidate)
   const originText = hasCodeFacts ? rowOriginSummary(row) : null
   const newestPodAt = showLatestRun ? row.newestPodAt?.trim() || '' : ''
@@ -462,6 +545,8 @@ function ImageSourceRow({
       ? new Date(newestPodAt).toLocaleString()
       : newestPodAt
   const warningSuspects = collectWarningSuspects(row)
+  const registryHowToFor = useRegistryAccessHowTo()
+  const registryHowTo = row.unknown?.reason === 'registry_auth_required' ? registryHowToFor([row.image]) : null
   const unpairedMessage = unpairedNote(row)
   const showProvenanceUnreadable = row.provenance === 'unreadable' && hasCodeFacts
   const alternatives = row.source.alternatives ?? []
@@ -520,7 +605,7 @@ function ImageSourceRow({
                 <span
                   className={clsx(
                     'break-all font-mono text-xs',
-                    repoUnpaired || isSecondary ? 'text-theme-text-secondary' : 'text-theme-text-primary',
+                    repoUnpaired || repoInherited || isSecondary ? 'text-theme-text-secondary' : 'text-theme-text-primary',
                   )}
                 >
                   {repoDisplay}
@@ -530,18 +615,19 @@ function ImageSourceRow({
 
             {rev ? (
               <>
-                {repo && <span className="text-theme-text-tertiary">@</span>}
                 <CommitValue
-                  repoURL={blockCommitLink ? undefined : repo?.value}
+                  repoURL={repo?.value}
                   revision={rev.value}
-                  unverified={revUnpaired || crossOriginSuspect}
+                  // Only the commit's own suspect weakens it; a suspect
+                  // repository beside it just withholds the commit link.
+                  variant={rev.suspect === 'may_be_inherited' ? 'suspect' : rev.suspect ? 'unverified' : 'verified'}
+                  noLink={blockCommitLink}
                   muted={isSecondary}
                 />
               </>
             ) : candidate ? (
               <>
-                {repo && <span className="text-theme-text-tertiary">@</span>}
-                <CommitValue revision={candidate.value} unverified muted={isSecondary} />
+                <CommitValue revision={candidate.value} variant="unverified" muted={isSecondary} />
               </>
             ) : repo ? (
               <span className="text-theme-text-tertiary">commit unknown</span>
@@ -566,12 +652,14 @@ function ImageSourceRow({
       </div>
 
       {/* Inline per-row qualifier for a fact (e.g. modified checkout or inherited), not a problem banner. */}
-      {warningSuspects.map((s) => (
-        <div key={s} className="flex items-start gap-1.5 text-xs text-warning-text">
+      {warningSuspects.map((text) => (
+        <div key={text} className="flex items-start gap-1.5 text-xs text-warning-text">
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
-          <span>{suspectText(s)}</span>
+          <span>{text}</span>
         </div>
       ))}
+
+      <RunningSinceLine row={row} setBy={setBy} gitopsManager={gitopsManager} />
 
       {unpairedMessage && (
         <div className="text-xs text-theme-text-tertiary">
@@ -588,6 +676,9 @@ function ImageSourceRow({
       {unknown ? (
         <div className="text-xs text-theme-text-tertiary">
           <span>{unknown.content}</span>
+          {registryHowTo && (
+            <span data-registry-howto="">{' '}{registryHowTo}</span>
+          )}
           {!unknown.howTo && unknown.docsUrl && (
             <>
               {' '}
@@ -953,10 +1044,11 @@ function DeploymentSourceLine({
 }
 
 // One CI hint per workload: shown when an app container (not a sidecar or init
-// image, which teams usually don't build) has no verified commit.
+// image, which teams usually don't build) has no verified commit, or reports a
+// commit its base image may have set.
 function CommitHowTo({ rows }: { rows: WorkloadImageSource[] }) {
   const copy = unknownReasonCopy('no_source_metadata')
-  const needed = rows.some(
+  const missing = rows.some(
     (row) =>
       row.kind === 'container' &&
       !row.source.revision &&
@@ -964,15 +1056,28 @@ function CommitHowTo({ rows }: { rows: WorkloadImageSource[] }) {
       // A registry failure means Radar didn't see the labels, not that they're missing.
       (row.unknown ? row.unknown.reason === 'no_source_metadata' : Boolean(row.source.revisionCandidate)),
   )
-  if (!needed || !copy.howTo) return null
+  const inherited = !missing && rows.some(
+    (row) => row.kind === 'container' && row.source.revision?.suspect === 'may_be_inherited',
+  )
+  if ((!missing && !inherited) || !copy.howTo) return null
   return (
     <Disclosure
-      summary="How to add commits to your images"
+      summary={inherited ? 'How to record your own commit' : 'How to add commits to your images'}
       summaryClassName="text-xs text-theme-text-tertiary hover:text-theme-text-secondary"
       chevronClassName="h-3 w-3"
     >
       <div className="mt-1 pl-4 text-xs text-theme-text-tertiary">
-        {copy.howTo}
+        {inherited ? (
+          <>
+            Set{' '}
+            <code className="font-mono text-[11px] text-theme-text-secondary">org.opencontainers.image.source</code>{' '}
+            and{' '}
+            <code className="font-mono text-[11px] text-theme-text-secondary">.revision</code>{' '}
+            on your final build stage (docker/metadata-action does), or keep BuildKit provenance on.
+          </>
+        ) : (
+          copy.howTo
+        )}
         {copy.docsUrl && (
           <>
             {' '}
@@ -986,7 +1091,117 @@ function CommitHowTo({ rows }: { rows: WorkloadImageSource[] }) {
   )
 }
 
-function SourceBody({ state }: { state: WorkloadSourceState }) {
+function rowMatchesTemplateImage(row: WorkloadImageSource, templateImage: string | undefined): boolean {
+  return imageMatchesTemplate(row.image, row.digest, templateImage)
+}
+
+function pickNewestCohortIndices(rows: WorkloadImageSource[], indices: number[]): number[] | null {
+  if (indices.length <= 1) return indices
+  const cohorts = new Map<string, { indices: number[]; newestMs: number }>()
+  for (const idx of indices) {
+    const row = rows[idx]
+    const key = row.digest || row.image
+    const ms = row.newestPodAt ? Date.parse(row.newestPodAt) : NaN
+    const existing = cohorts.get(key)
+    if (!existing) {
+      cohorts.set(key, { indices: [idx], newestMs: ms })
+    } else {
+      existing.indices.push(idx)
+      if (Number.isFinite(ms) && (!Number.isFinite(existing.newestMs) || ms > existing.newestMs)) {
+        existing.newestMs = ms
+      }
+    }
+  }
+  if (cohorts.size === 1) return indices
+
+  let bestMs = -Infinity
+  let bestIndices: number[] | null = null
+  let ties = 0
+  for (const cohort of cohorts.values()) {
+    if (!Number.isFinite(cohort.newestMs)) return null
+    if (cohort.newestMs > bestMs) {
+      bestMs = cohort.newestMs
+      bestIndices = cohort.indices
+      ties = 1
+    } else if (cohort.newestMs === bestMs) {
+      ties += 1
+    }
+  }
+  return ties === 1 ? bestIndices : null
+}
+
+function resolveSetByPlacement(
+  orderedImages: WorkloadImageSource[],
+  imageSetBy: Record<string, { manager: string }> | undefined,
+  templateImages: Record<string, string> | undefined,
+): { rowSetBy: Map<number, AppCodeSetter>; containerSetBy: Map<string, AppCodeSetter> } {
+  const rowSetBy = new Map<number, AppCodeSetter>()
+  const containerSetBy = new Map<string, AppCodeSetter>()
+  if (!imageSetBy) return { rowSetBy, containerSetBy }
+
+  const indicesByContainer = new Map<string, number[]>()
+  orderedImages.forEach((row, idx) => {
+    const list = indicesByContainer.get(row.container)
+    if (list) list.push(idx)
+    else indicesByContainer.set(row.container, [idx])
+  })
+
+  for (const [container, entry] of Object.entries(imageSetBy)) {
+    const setter = codeSetter(entry?.manager)
+    if (!setter) continue
+    const containerIndices = indicesByContainer.get(container) ?? []
+    if (containerIndices.length === 0) {
+      containerSetBy.set(container, setter)
+      continue
+    }
+
+    const tmpl = templateImages?.[container]?.trim()
+    let targetIndices: number[] | null
+    if (tmpl) {
+      const matched = containerIndices.filter((idx) => rowMatchesTemplateImage(orderedImages[idx], tmpl))
+      targetIndices = matched.length > 0 ? pickNewestCohortIndices(orderedImages, matched) : null
+    } else {
+      targetIndices = pickNewestCohortIndices(orderedImages, containerIndices)
+    }
+
+    if (targetIndices && targetIndices.length > 0) {
+      for (const idx of targetIndices) rowSetBy.set(idx, setter)
+    } else {
+      containerSetBy.set(container, setter)
+    }
+  }
+
+  return { rowSetBy, containerSetBy }
+}
+
+function ContainerSetterLine({
+  container,
+  setBy,
+  gitopsManager,
+}: {
+  container: string
+  setBy: AppCodeSetter
+  gitopsManager?: GitOpsManager
+}) {
+  return (
+    <div
+      data-template-setter={container}
+      className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-theme-text-tertiary"
+    >
+      <span className="font-mono text-theme-text-secondary">{container}</span>
+      <span>template:</span>
+      <CodeSetterNote setBy={setBy} gitopsManager={gitopsManager} />
+    </div>
+  )
+}
+
+function SourceBody({
+  state,
+  templateImages,
+}: {
+  state: WorkloadSourceState
+  templateImages?: Record<string, string>
+}) {
   if (state.status === 'loading') {
     return <SourceSkeleton />
   }
@@ -1019,16 +1234,21 @@ function SourceBody({ state }: { state: WorkloadSourceState }) {
   const orderedImages = orderImageRows(state.data.images ?? [])
   const containerCounts = new Map<string, number>()
   const containerDigestCounts = new Map<string, number>()
-  for (const row of orderedImages) {
+  const lastRowIndexByContainer = new Map<string, number>()
+  orderedImages.forEach((row, index) => {
     containerCounts.set(row.container, (containerCounts.get(row.container) ?? 0) + 1)
+    lastRowIndexByContainer.set(row.container, index)
     if (row.digest) {
       const key = `${row.container}:${row.digest}`
       containerDigestCounts.set(key, (containerDigestCounts.get(key) ?? 0) + 1)
     }
-  }
+  })
   const isBatchWorkload = BATCH_WORKLOAD_KINDS.has(state.data.workload.kind)
   const showBatchSampleNote = isBatchWorkload && orderedImages.length > 0
   const hasDeployment = Boolean(state.data.deployment)
+  const gitopsManager = normalizeGitOpsManager(state.data.deployment?.tool)
+  const { rowSetBy, containerSetBy } = resolveSetByPlacement(orderedImages, state.data.imageSetBy, templateImages)
+  const orphanContainerSetters = [...containerSetBy.entries()].filter(([c]) => !lastRowIndexByContainer.has(c))
 
   return (
     <div className="space-y-2.5">
@@ -1037,22 +1257,41 @@ function SourceBody({ state }: { state: WorkloadSourceState }) {
           {hasDeployment && (
             <div className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">Running code</div>
           )}
-          {orderedImages.map((row) => (
-            <ImageSourceRow
-              key={`${row.kind}:${row.container}:${row.digest || row.image}:${row.platform ?? ''}`}
-              row={row}
-              showPodCount={(containerCounts.get(row.container) ?? 0) > 1}
-              showPlatform={Boolean(row.digest && (containerDigestCounts.get(`${row.container}:${row.digest}`) ?? 0) > 1)}
-              showLatestRun={isBatchWorkload}
-            />
+          {orderedImages.map((row, index) => {
+            const containerSetter =
+              lastRowIndexByContainer.get(row.container) === index ? containerSetBy.get(row.container) : undefined
+            const rowKey = `${row.kind}:${row.container}:${row.digest || row.image}:${row.platform ?? ''}`
+            return (
+              <div key={rowKey} className="space-y-1">
+                <ImageSourceRow
+                  row={row}
+                  showPodCount={(containerCounts.get(row.container) ?? 0) > 1}
+                  showPlatform={Boolean(row.digest && (containerDigestCounts.get(`${row.container}:${row.digest}`) ?? 0) > 1)}
+                  showLatestRun={isBatchWorkload}
+                  setBy={rowSetBy.get(index)}
+                  gitopsManager={gitopsManager}
+                />
+                {containerSetter && (
+                  <ContainerSetterLine container={row.container} setBy={containerSetter} gitopsManager={gitopsManager} />
+                )}
+              </div>
+            )
+          })}
+          {orphanContainerSetters.map(([container, setter]) => (
+            <ContainerSetterLine key={`setter:${container}`} container={container} setBy={setter} gitopsManager={gitopsManager} />
           ))}
           <CommitHowTo rows={orderedImages} />
         </div>
       ) : (
-        <div className="text-xs text-theme-text-tertiary">
-          {isBatchWorkload
-            ? 'No pods to inspect for running code.'
-            : 'No active pods to inspect for running code.'}
+        <div className="space-y-1.5">
+          <div className="text-xs text-theme-text-tertiary">
+            {isBatchWorkload
+              ? 'No pods to inspect for running code.'
+              : 'No active pods to inspect for running code.'}
+          </div>
+          {orphanContainerSetters.map(([container, setter]) => (
+            <ContainerSetterLine key={`setter:${container}`} container={container} setBy={setter} gitopsManager={gitopsManager} />
+          ))}
         </div>
       )}
 
@@ -1089,13 +1328,14 @@ export function WorkloadSourceSection({
   state,
   variant = 'inline',
   className,
+  templateImages,
 }: WorkloadSourceSectionProps) {
   if (!state) return null
 
   if (variant === 'section') {
     const section = (
       <Section title="Source" icon={GitCommitHorizontal} defaultExpanded={true}>
-        <SourceBody state={state} />
+        <SourceBody state={state} templateImages={templateImages} />
       </Section>
     )
     return className ? <div className={className}>{section}</div> : section
@@ -1115,7 +1355,7 @@ export function WorkloadSourceSection({
             Source
           </h2>
         </div>
-        <SourceBody state={state} />
+        <SourceBody state={state} templateImages={templateImages} />
       </section>
     )
   }
@@ -1123,7 +1363,7 @@ export function WorkloadSourceSection({
   return (
     <div className={clsx('min-w-0', className)}>
       <div className="mb-2 text-xs font-medium text-theme-text-tertiary">Source</div>
-      <SourceBody state={state} />
+      <SourceBody state={state} templateImages={templateImages} />
     </div>
   )
 }

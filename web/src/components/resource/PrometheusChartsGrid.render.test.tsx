@@ -90,6 +90,15 @@ describe('Expanded metrics recovery and scope', () => {
     expect(ranges).toEqual([])
   })
 
+  it('waits while Radar checks OpenObserve instead of offering Prometheus setup', () => {
+    openobserve = 'local'
+    source = { kind: 'openobserve', via: 'local', pending: true, warning: 'Checking…' }
+    const html = render()
+    expect(html).toContain('Checking OpenObserve…')
+    expect(html).not.toContain('Prometheus not connected')
+    expect(ranges).toEqual([])
+  })
+
   it('offers standalone setup without losing the backend error or retry', () => {
     const html = render()
     expect(html).toContain('Backend query failed')

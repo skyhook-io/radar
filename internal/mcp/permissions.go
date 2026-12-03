@@ -89,9 +89,35 @@ func recentChangeViewer(ctx context.Context) meaningfulchanges.Viewer {
 	if pkgauth.UserFromContext(ctx) == nil {
 		return meaningfulchanges.Viewer{}
 	}
+	canGetPods := map[string]bool{}
 	return meaningfulchanges.Viewer{
-		CanReadPods:     func(namespace string) bool { return canReadInNamespace(ctx, "", "pods", namespace, "get") },
+		CanReadPods: func(namespace string) bool {
+			if namespace == "" {
+				return false
+			}
+			allowed, checked := canGetPods[namespace]
+			if !checked {
+				allowed = canReadInNamespace(ctx, "", "pods", namespace, "get")
+				canGetPods[namespace] = allowed
+			}
+			return allowed
+		},
 		CanReadConsumer: recentChangeReadFilter(ctx),
+	}
+}
+
+// runningCodeChangesWithheld reports whether RunningCodeChanged rows for
+// group/kind in namespace would be stripped for viewer (checked upfront without
+// consulting stored rows so the coverage bit cannot leak hidden history).
+func runningCodeChangesWithheld(group, kind, namespace string, viewer meaningfulchanges.Viewer) bool {
+	if group != "apps" {
+		return false
+	}
+	switch kind {
+	case "Deployment", "StatefulSet", "DaemonSet":
+		return viewer.CanReadPods != nil && !viewer.CanReadPods(namespace)
+	default:
+		return false
 	}
 }
 

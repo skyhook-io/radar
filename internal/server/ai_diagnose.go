@@ -226,13 +226,24 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 	// gate the engine uses. It's true even when no agent is installed, so the UI
 	// can tell "install an agent to enable this" (eligible && !enabled) from "not
 	// available in this deployment", where nudging an install wouldn't help.
+	// unavailableReason says which: "shared" for a team installation (auth or
+	// operator-managed config), where the answer is local Radar or Radar Cloud;
+	// "no-mcp" when the MCP mount the agent works through is missing.
 	eligible := s.aiDeploymentSupported()
+	unavailableReason := ""
+	switch {
+	case s.authConfig.Enabled() || s.configManagement() == "operator":
+		unavailableReason = "shared"
+	case !eligible:
+		unavailableReason = "no-mcp"
+	}
 	s.writeJSON(w, map[string]any{
-		"agents":      agents,
-		"enabled":     enabled,
-		"eligible":    eligible,
-		"cliOverride": strings.TrimSpace(os.Getenv("RADAR_AI_CLI_BIN")) != "",
-		"consented":   currentConsents(),
+		"agents":            agents,
+		"enabled":           enabled,
+		"eligible":          eligible,
+		"unavailableReason": unavailableReason,
+		"cliOverride":       strings.TrimSpace(os.Getenv("RADAR_AI_CLI_BIN")) != "",
+		"consented":         currentConsents(),
 	})
 }
 

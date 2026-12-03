@@ -29,7 +29,7 @@ installed version. Several flags also take a persistent default from `~/.radar/c
 | `--disable-exec` | `false` | Disable pod terminal, debug shells, pod file browsing, CloudNativePG sessions and MCP `exec_pod` |
 | `--disable-helm-write` | `false` | Disable release writes, per-release source updates, values previews and `manage_helm`; also global repository/OCI changes without auth. Signed-in global source management and Cloud install/upgrade continue |
 | `--disable-local-terminal` | `false` | Disable the host local terminal |
-| `--disable-auto-port-forward` | `false` | Never open a port-forward on Radar's own initiative (metrics, traffic, cost and Argo CD discovery). Port-forwards you start still work. See [Automatic port-forwarding](#automatic-port-forwarding) |
+| `--disable-auto-port-forward` | `false` | Never open a port-forward on Radar's own initiative (metrics, traffic, cost, Argo CD and Agent Substrate). Port-forwards you start still work. See [Automatic port-forwarding](#automatic-port-forwarding) |
 | `--debug-image` | `busybox:latest` | Default image for ephemeral debug containers and node debug pods. On a running Pod, **Debug** opens a target container and image chooser. The chooser shows this default. Leave it unchanged or clear the field to use the server setting. If built-in restricted PodSecurity rejects the default pod debug container, Radar retries with a restricted-compatible Linux security context using the target/pod non-root UID, or UID `65532` by default; point at a compatible mirror for air-gapped / private-registry clusters. |
 | `--list-page-size` | `0` (off) | Paginate the initial LIST of high-cardinality kinds (Pods, ReplicaSets) at this size. Helps very large clusters that fail to sync; only used when WatchList streaming is unavailable. Try `2000`. |
 | `--context-switch-timeout` | See description | Overrides the target connectivity check (normally 5s, or 11s with a kubeconfig exec credential plugin). Synchronous switches and in-cluster recovery use a 30s initialization deadline by default. Setting this option overrides that deadline too. Widen on high-latency control planes — see [Tuning for slow clusters](#tuning-for-slow-or-high-latency-clusters). Env: `RADAR_CONTEXT_SWITCH_TIMEOUT`. |
@@ -387,8 +387,9 @@ restarted. The startup line names the path.
 ## Persistent Configuration
 
 Local CLI and Desktop Radar store machine defaults (`config.json`), personal
-preferences (`settings.json`), and per-context integration connections
-(`clusters.json`) under `~/.radar/`.
+preferences (`settings.json`), per-context integration connections
+(`clusters.json`) and Agent Substrate connections (`substrate.json`, see
+[below](#agent-substrate-connection)) under `~/.radar/`.
 Shared OSS installations (in-cluster or authentication-enabled) expose these
 installation settings read-only; configure them through Helm values or startup
 configuration instead. See [installation settings](in-cluster.md#installation-settings)
@@ -924,18 +925,22 @@ supported; local config persistence is not a replacement for deployment configur
 #### Automatic port-forwarding
 
 Running locally, Radar reaches the services it discovers in a cluster (Prometheus,
-Hubble Relay, Caretta's metrics store, Kubecost, Argo CD) through a port-forward when
+Hubble Relay, Calico Goldmane, Caretta's metrics store, Kubecost, Argo CD) through a port-forward when
 it can't reach them directly. Each port-forward is a `pods/portforward` request, which
 some clusters audit or alert on.
 
 To stop this, start Radar with `--disable-auto-port-forward`, or set
 `"disableAutoPortForward": true` in the config file. It applies to every context for
 the whole run. Prometheus, Hubble and Argo CD discovery still try a direct
-connection to the Service. Caretta and Kubecost discovery have no direct path from
-your machine. An integration Radar can't reach shows as unavailable and says why.
+connection to the Service. Calico, Caretta and Kubecost discovery have no direct path
+from your machine. An integration Radar can't reach shows as unavailable and says why.
 For metrics (which Caretta traffic also reads), Kubecost and Argo CD, save the URL
 for that cluster in Settings to use it. Hubble has no URL setting, so it needs a
 direct route to the `hubble-relay` Service.
+
+Agent Substrate's API is reached through a port-forward whenever no endpoint is
+saved; there is no direct attempt first. With port-forwarding off, save an endpoint
+in [Settings → Agent Substrate](#agent-substrate-connection).
 
 Port-forwards you start from the UI, and evidence collection you trigger from the UI
 or an AI agent, still open port-forwards.
@@ -1105,6 +1110,53 @@ dedicated one for Radar; Radar only reads.
 Settings, ignores the entry and logs
 `Ignoring the OpenObserve entry in ~/.radar/config.json: OpenObserve connections are local only`.
 For Radar Cloud, connect OpenObserve in Radar Hub instead.
+
+### Agent Substrate connection
+
+Agent Substrate keeps its actors, templates and workers in its own API server,
+not in Kubernetes. A private local Radar (CLI or Desktop, authentication off,
+loopback listener) reads that API once you choose who it reads as, in
+**Settings → Agent Substrate**. The section appears for clusters that serve
+Substrate (`ate.dev`), and for clusters that still have a saved connection so
+you can disconnect it.
+
+- **Shared** reads as `ate-system/ate-client`, minting its token the way
+  `kubectl ate` does without `--token-file`. You need `create
+  serviceaccounts/token` in `ate-system`.
+- **Token file** sends the bearer token from a file on your machine. Radar reads
+  the file on every call, so a rotated token is picked up without reconnecting.
+- **Atespaces** (optional) names up to 64 atespaces to read one by one, for an
+  identity that may read them but not list them.
+- **Advanced:** by default Radar port-forwards to Service `ate-system/api`, which
+  needs your Kubernetes access to forward to its Pod, and verifies the server's
+  certificate against Substrate's ClusterTrustBundles in the cluster, which you
+  need access to list. An **Endpoint** (`host:port`) dials directly instead.
+  It still verifies against those bundles unless you give a **CA file** (PEM),
+  and checks the name `api.ate-system.svc` unless you set a **Server name**.
+  With `--disable-auto-port-forward`, set an endpoint.
+
+The choice is saved per context in `~/.radar/substrate.json`. It is a separate
+file from `clusters.json` because older Radar versions reject integration types
+they don't know in `clusters.json`, which CLI and Desktop share. It holds file
+paths, never a token. Save it from Settings rather than editing it by hand.
+
+Each saved connection records the cluster it was saved for. If the context later
+points at a different cluster, the connection pauses until you review the new
+target in Settings and reconfirm it, or disconnect. Changing where a saved
+credential is sent (endpoint, CA file or server name) also asks you to confirm
+before Radar sends it.
+
+On in-cluster Radar and Radar Hub, **Settings → Agent Substrate** is read-only:
+it shows the installation's settings and whether you can read. Operators set
+`substrate.api.*` in the Helm chart (see
+[installation settings](in-cluster.md#installation-settings)) or the matching
+environment variables: `RADAR_SUBSTRATE_API_ENABLED` (default `true`),
+`RADAR_SUBSTRATE_ENDPOINT` (default `api.ate-system.svc:443`),
+`RADAR_SUBSTRATE_SERVER_NAME` (default `api.ate-system.svc`),
+`RADAR_SUBSTRATE_CA_FILE` (a PEM file; unset uses Substrate's ClusterTrustBundles)
+and `RADAR_SUBSTRATE_ATESPACES` (a comma-separated fallback for when listing
+atespaces is denied). Who may read is described in
+[Authentication](authentication.md#agent-substrate-api).
 
 ## Workload metrics overrides by run mode
 
@@ -1403,8 +1455,7 @@ version: 1
 rules:
 - name: app-backing-service          # unique; lowercase letters, digits, dashes
   source: {group: platform.acme.io, kind: InternalApp}
-  edge: uses                         # uses (default), configures, manages, exposes, routes-to
-  label: backend                     # optional edge label, up to 40 characters
+  label: backend                     # optional link label, up to 40 characters
   ref:
     path: .spec.serviceName          # client-go JSONPath, without braces
     target: {group: "", kind: Service}
@@ -1416,7 +1467,7 @@ rules:
     target: {group: "", kind: Service}
 - name: pipeline-outputs
   source: {group: platform.acme.io, kind: Pipeline}
-  edge: manages
+  label: outputs
   ref:
     path: .spec.outputs[*]           # objects naming their own kind
     targets:                         # the kinds a value may name; others are skipped
@@ -1429,7 +1480,8 @@ rules:
 finds can be:
 
 - a bare name, looked up in the source's namespace;
-- a `namespace/name` string, when the rule sets `format: namespace/name`;
+- a `namespace/name` string (object names can't contain `/`, so a value with
+  one always names a namespace);
 - an object with `name` and an optional `namespace` (`fields` renames the keys
   read from it);
 - with `targets`, an object that also carries `kind`, and `group` or
@@ -1437,32 +1489,34 @@ finds can be:
 
 A value naming another namespace is reported as an error unless the rule sets
 `crossNamespace: true`. A cluster-scoped source naming a namespaced target
-always needs it. Radar treats a target kind that isn't built in as namespaced;
+always needs it. A value that names a namespace for a cluster-scoped target,
+such as `shop/x` for a Namespace, is an error. Radar treats a target kind
+that isn't built in as namespaced;
 for a cluster-scoped custom kind, set `scope: cluster` on the target, or its
 names are looked up in the source's namespace and never match.
 
-`edge` decides the arrow's direction and where the link is listed:
-
-| `edge` | Drawn | Related Resources on the source | on the target |
-|---|---|---|---|
-| `uses` | source → target | Dependencies | Dependents |
-| `configures` | target → source | Config | Consumers |
-| `manages` | source → target | Manages | Managed by |
-| `exposes` | source → target | Backends | Routed from |
-| `routes-to` | source → target | Backends | Routed from |
-
-`protects` isn't accepted, because Radar reads it as network-policy coverage.
+A rule records only that a field of the source names the target. Radar
+draws the link from source to target and lists it as **References** on the
+source and **Referenced By** on the target. It doesn't read more into it: a
+rule's link never appears as a dependency, a backend or management, and it
+never takes part in ownership. Use `label` to say what the link means; Radar
+shows it on the link in the topology, beside References in Related
+Resources, and to AI agents.
 
 ### Where links appear
 
-- **Related Resources** on the source and on the target, in the sections the
-  table names.
-- **The resources topology.** A CRD object is drawn when it links to something
-  already drawn, up to 50 per kind, and only when CRDs are shown. The traffic
+- **Related Resources**: References on the source and Referenced By on the
+  target, named by the rule's label, such as "References · backend" (both
+  labels when two rules link the same pair). An
+  object Radar already lists in another section, such as a ScaledObject
+  under Autoscaler, isn't listed again.
+- **The resources topology**, as a dotted teal edge with the rule's label. A
+  CRD object is drawn when it links to something already drawn, up to 50 per
+  kind, and only when CRDs are shown. The traffic
   view doesn't draw these links yet, and neither does the resources topology
   for a rule whose source is a built-in kind such as a Deployment.
-- **The AI resource context and MCP tools.** `uses` links are listed as
-  dependencies and dependents; `configures` links aren't included.
+- **The AI resource context and MCP tools**, as `ruleReferences` on the source
+  and `ruleReferrers` on the target, each with the rule's `label`.
 
 Application grouping doesn't use these rules.
 
@@ -1542,9 +1596,24 @@ Radar is free and fully functional without an account. A Cloud button in the
 header offers to connect the cluster to [Radar Cloud](https://app.radarhq.io) —
 optional, and nothing else depends on it.
 
+A few places also mention Radar Cloud where it adds something the local app
+can't do:
+
+- The AI setup screen lists Radar Cloud after the local agents, when no agent
+  is installed.
+- In a shared installation, where local AI investigations can't run, a line
+  above the issue list says so and names Radar Cloud. Its X hides it for good.
+  The Settings AI tab says the same.
+- A GitOps app that deploys to another cluster links to Radar Cloud, where both
+  clusters can be seen together.
+
+Each one opens the same Cloud dialog. None of them sends anything on its own.
+When one opens the Cloud dialog, the dialog's copy request and the links you
+open from it name that hint (below, and `utm_term` on the links).
+
 | Variable | Effect |
 |---|---|
-| `RADAR_CLOUD_FUNNEL=off` | Removes the Cloud button entirely. `on` forces it on. |
+| `RADAR_CLOUD_FUNNEL=off` | Removes the Cloud button and every in-app Radar Cloud hint. `on` forces them on. |
 | `RADAR_HUB_URL` | Connect to your own Radar Cloud Self-Managed control plane instead of the hosted service. |
 | `RADAR_HUB_APP_URL` | That control plane's web origin, when it differs from `RADAR_HUB_URL`. |
 
@@ -1584,8 +1653,11 @@ request, all to Skyhook, none containing your resources, logs or events:
   release-only lookups when fetching release metadata.
 - **[Anonymous usage stats](usage-stats.md)**: once a day, strictly opt-in.
 - **Cloud dialog copy** — only when you *open* the Cloud dialog, to fetch the
-  current terms shown in it. No identifiers are sent. `RADAR_CLOUD_FUNNEL=off`
-  stops this request from ever happening.
+  current terms shown in it. It names which kind of setup footer the dialog
+  shows, whether Radar runs locally or in-cluster, and, when an in-app hint
+  opened the dialog, which one (a fixed name such as `ai-setup`). No
+  identifiers are sent. `RADAR_CLOUD_FUNNEL=off` stops this request from ever
+  happening.
 
 Disable automatic version checks with `--no-version-check`,
 `RADAR_DISABLE_VERSION_CHECK=1` (or `true`), or `"noVersionCheck": true` in

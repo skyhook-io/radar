@@ -16,20 +16,11 @@ import (
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
-// projections are what each edge type fills, read in declaration direction
-// (the rule's source declares, its target is declared). configures runs from
-// the declared object to the declaring one, as a ConfigMap configures the Pod
-// that mounts it.
-var projections = map[string]struct {
-	reverse               bool
-	references, referrers []string
-}{
-	EdgeUses:       {false, []string{"Dependencies"}, []string{"Dependents"}},
-	EdgeConfigures: {true, []string{"ConfigRefs"}, []string{"Consumers"}},
-	EdgeManages:    {false, []string{"Manages"}, []string{"Managers"}},
-	EdgeExposes:    {false, []string{"Backends"}, []string{"RoutedFrom"}},
-	EdgeRoutesTo:   {false, []string{"Backends"}, []string{"RoutedFrom"}},
-}
+// Edge is the edge every rule draws. A rule says only that a field names an
+// object, not what the link means, so it never fills a field a built-in
+// family's meaning fills (Managed By, Backends, Depends On): it fills
+// References on the declaring object and Referenced By on the declared one.
+const Edge = "references"
 
 // compile turns one validated rule into a relation family.
 func compile(r Rule) (*relations.Family, error) {
@@ -44,7 +35,6 @@ func compile(r Rule) (*relations.Family, error) {
 		_ = p.Parse(expr)
 		return p
 	}}
-	p := projections[edgeOf(r)]
 	var gks []resourceid.GroupKind
 	for _, t := range targets(r) {
 		gks = append(gks, t.resourceID())
@@ -53,8 +43,8 @@ func compile(r Rule) (*relations.Family, error) {
 	return &relations.Family{
 		Name: FamilyPrefix + r.Name,
 		Projection: relations.Disposition{Rules: []relations.ProjectionRule{{
-			Edge: edgeOf(r), Reverse: p.reverse, Label: r.Label,
-			ReferenceFields: p.references, ReferrerFields: p.referrers,
+			Edge: Edge, Label: r.Label,
+			ReferenceFields: []string{"References"}, ReferrerFields: []string{"Referrers"},
 		}}},
 		Sources:        []relations.Source{{Kind: r.Source.resourceID()}},
 		Targets:        gks,
@@ -167,17 +157,14 @@ func (x *extractor) resolve(v any, sourceNamespace string) (resourceid.Ref, bool
 		if ref.Target == nil {
 			return resourceid.Ref{}, false, fmt.Errorf("value %q is a string, but this rule's targets are read from objects naming their kind", val)
 		}
+		// An object name can't contain "/", so a value with one is
+		// namespace/name.
 		namespace, name := "", val
-		if ref.Format == FormatNamespaceName {
-			if ns, n, found := strings.Cut(val, "/"); found {
-				if ns == "" {
-					return resourceid.Ref{}, false, fmt.Errorf("value %q has an empty namespace", val)
-				}
-				namespace, name = ns, n
-			}
+		if ns, n, found := strings.Cut(val, "/"); found {
+			namespace, name = ns, n
 		}
-		if name == "" || strings.Contains(name, "/") {
-			return resourceid.Ref{}, false, fmt.Errorf("value %q is not a %s", val, formatName(ref.Format))
+		if (namespace == "" && name != val) || name == "" || strings.Contains(name, "/") {
+			return resourceid.Ref{}, false, fmt.Errorf("value %q is not a name or namespace/name", val)
 		}
 		return x.place(*ref.Target, namespace, name, sourceNamespace)
 	case map[string]any:
@@ -241,6 +228,9 @@ func (x *extractor) pick(val map[string]any, fields *Fields) (Target, bool, erro
 
 func (x *extractor) place(t Target, namespace, name, sourceNamespace string) (resourceid.Ref, bool, error) {
 	if t.clusterScoped() {
+		if namespace != "" {
+			return resourceid.Ref{}, false, fmt.Errorf("%s %s is cluster-scoped, but the value names namespace %s", t.Kind, name, namespace)
+		}
 		return resourceid.NewRef(t.Group, t.Kind, "", name), true, nil
 	}
 	if namespace == "" {
@@ -268,11 +258,4 @@ func fieldName(override, def string) string {
 func stringField(val map[string]any, override, def string) string {
 	s, _ := val[fieldName(override, def)].(string)
 	return s
-}
-
-func formatName(format string) string {
-	if format == FormatNamespaceName {
-		return `"namespace/name"`
-	}
-	return "name"
 }

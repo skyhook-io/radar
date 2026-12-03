@@ -145,9 +145,12 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"`application_configuration_change: true` marks an application configuration edit; it is a ranking hint, " +
 			"not proof of cause, and unflagged changes may still matter. " +
 			"Failures return {error, error_code, next?, coverage?}; only object_not_found means it is absent. " +
+			"A workload's runningCode gives each container's commit from cached evidence only (not_read: include=source reads registries and gives full evidence); " +
+			"configRevision is its GitOps manager's last recorded config deploy, not the running code. " +
 			"crossplanePause: requested=exact annotation true; acknowledged=that plus stored Synced=False/ReconcilePaused. Neither state establishes readiness, and absence does not rule out other pause mechanisms. " + autoInstrumentationContract,
-		Annotations: readOnly,
-	}, logToolCall("get_resource", handleGetResource))
+		// include=source reads image manifests, configs and provenance from container registries outside the cluster API.
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: boolPtr(true)},
+	}, logToolCall("get_resource", stopsWhenCallerLeaves(handleGetResource)))
 
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "get_topology",
@@ -214,7 +217,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		"Use for CrashLoopBackOff, OOMKilled, image-pull, readiness, scheduling, GitOps sync/health, " +
 		"or traffic not reaching a service, route or ingress. Pod, Deployment, StatefulSet, DaemonSet and Argo Rollout " +
 		"bundle resource context, selected/capped current and previous logs, Warning events, startup blockers, " +
-		"related issues and recent workload/ConfigMap changes. OpenTelemetryCollector and Flagger Canary return root reconciliation and owned-workload evidence. Canary separates its `declaredTarget`. " +
+		"related issues and recent workload/ConfigMap changes. Workloads (and Pods, scoped to the owning workload's cohorts) include cached runningCode and GitOps configRevision. OpenTelemetryCollector and Flagger Canary return root reconciliation and owned-workload evidence. Canary separates its `declaredTarget`. " +
 		"For sidecar Collectors, diagnose application Pods. " +
 		autoInstrumentationContract + " " +
 		"Warning events are a capped sample for the observed resource and Pods; an event without a UID may belong to an earlier object of the same name. Use get_events for a broader, dedicated event read, including history. " +
@@ -262,7 +265,8 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		Name: "get_changes",
 		Description: "Use when the symptom is 'this worked earlier' or 'something broke " +
 			"after a deploy/config change.' Returns recent meaningful changes ranked with " +
-			"spec/config changes first, including field-level diffs for Deployment env/probes " +
+			"spec/config changes first, including field-level diffs for Deployment env/probes, " +
+			"running-code changes (old → new commit per container) " +
 			"and structured ConfigMap data when available. " +
 			"Secret data updates appear when referenced by a workload template or current Pod spec at query time; kind=Secret lists all. " +
 			"consumed_by means referenced by; running_previous_value names Pods likely still on the earlier env value (absence means not established); *_withheld counts names you can't read. " +
@@ -364,8 +368,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"scanner reports (Trivy Operator). view=image ranks images; view=fix ranks package upgrades by what they " +
 			"clear (target version per ecosystem); view=cve ranks CVEs; view=workload lists containers. Only images a Pod " +
 			"or unsuspended CronJob runs count. unscanned: running images with no report yet, unknown not " +
-			"clean. coverage.gaps: what wasn't read (kinds) and where. Rows sort most severe first, then exposed (a route " +
-			"from outside the cluster), then exposureUnknown, then most workloads.",
+			"clean. coverage.gaps: what wasn't read (kinds) and where. Rows sort most severe first, then kev, then exposed (a " +
+			"route from outside the cluster), then exposureUnknown, then most workloads. CVEs carry kev (CISA Known Exploited) " +
+			"and epss; unless intel says a feed is ready, a missing entry is unknown.",
 		Annotations: readOnly,
 	}, logToolCall("list_vulnerabilities", handleListVulnerabilities))
 
@@ -774,7 +779,7 @@ type getResourceInput struct {
 	Group        string `json:"group,omitempty" jsonschema:"API group when the kind is ambiguous (e.g. cluster.x-k8s.io for CAPI Cluster vs CNPG Cluster)"`
 	Namespace    string `json:"namespace,omitempty" jsonschema:"namespace for namespaced kinds. Leave empty for cluster-scoped kinds (Node, ClusterRole, ClusterRoleBinding, IngressClass, PriorityClass, StorageClass, etc.)."`
 	Name         string `json:"name" jsonschema:"resource name"`
-	Include      string `json:"include,omitempty" jsonschema:"comma-separated: events, metrics, changes, revisions, issues, drain-plan, identity (observed uid + resourceVersion). Before manage_workload rollback, get revisions for Deployment/StatefulSet/DaemonSet/Rollout; isStable is the Rollout abort target. issues adds up to 3 relatedIssues; pod/template differences in them are context, not proof of admission mutation. drain-plan (Node only) is a read-only estimate for a drain with force, DaemonSets ignored and emptyDir data deleted (see its options), not eviction history; a default manage_node drain doesn't force, so unmanaged pods it lists as evicted would stay behind and leave that drain incomplete. Independent of context. Logs: get_pod_logs, get_workload_logs or diagnose."`
+	Include      string `json:"include,omitempty" jsonschema:"comma-separated: events, metrics, changes, revisions, issues, drain-plan, identity (observed uid + resourceVersion), source (repo/commit, GitOps rev). Before manage_workload rollback, get revisions for Deployment/StatefulSet/DaemonSet/Rollout; isStable is the Rollout abort target. issues adds up to 3 relatedIssues; pod/template differences in them are context, not proof of admission mutation. drain-plan (Node only) is a read-only estimate for a drain with force, DaemonSets ignored and emptyDir data deleted (see its options), not eviction history; a default manage_node drain doesn't force, so unmanaged pods it lists as evicted would stay behind and leave that drain incomplete. Independent of context. Logs: get_pod_logs, get_workload_logs or diagnose."`
 	Relationship string `json:"relationship,omitempty" jsonschema:"a field a partial-preview warning named, e.g. dependents: returns up to 200 of it"`
 	Context      string `json:"context,omitempty" jsonschema:"resourceContext tier: 'basic' (default; attaches relationships and available resource-specific summaries) or 'none' (bare minified resource, wrapped as {resource, ...} when warnings note Pod/template divergence or staleEnv lists env holding a pre-write Secret/ConfigMap value). For full diagnostic tier with logs + events bundled, use the diagnose tool for supported kinds."`
 }
@@ -1258,13 +1263,14 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 			// saturation becomes a side channel for unreadable history.
 			recentChangesCoverageLimited = true
 		} else {
-			changesResult, err := meaningfulchanges.RecentForResourceDetailed(ctx, kind, namespace, name, meaningfulchanges.DefaultSince, meaningfulchanges.ResourceLimit, meaningfulchanges.DefaultFieldLimit, recentChangeViewer(ctx))
+			viewer := recentChangeViewer(ctx)
+			changesResult, err := meaningfulchanges.RecentForResourceDetailed(ctx, kind, namespace, name, meaningfulchanges.DefaultSince, meaningfulchanges.ResourceLimit, meaningfulchanges.DefaultFieldLimit, viewer)
 			recentChangesSaturated = changesResult.OutputCapped || changesResult.FetchSaturated
 			if err != nil {
 				changesErr = err.Error()
 			} else {
 				recentChanges = filterRecentChangesRBAC(ctx, changesResult.Changes)
-				recentChangesCoverageLimited = len(recentChanges) < len(changesResult.Changes)
+				recentChangesCoverageLimited = len(recentChanges) < len(changesResult.Changes) || runningCodeChangesWithheld(gvk.Group, gvk.Kind, namespace, viewer)
 			}
 		}
 	}
@@ -1338,6 +1344,16 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 		attachResourceExtras(ctx, cache, result, includes, canonicalKind, canonicalGroup, namespace, name, objectMeta.GetUID(), types.UID(objectMeta.GetAnnotations()[corev1.MirrorPodAnnotationKey]))
 		if !resourceReadCacheIsCurrent(conn, cache) {
 			return nil, nil, errConnectionChanged()
+		}
+	}
+	if resourceCtx != nil && !includes["source"] {
+		gvk := rawObj.GetObjectKind().GroupVersionKind()
+		runningKind := kind
+		if gvk.Kind != "" {
+			runningKind = gvk.Kind
+		}
+		if objectMeta, err := meta.Accessor(rawObj); err == nil {
+			attachRunningCode(ctx, cache, result, runningKind, gvk.Group, namespace, name, objectMeta.GetUID())
 		}
 	}
 	return toJSONResult(result)
@@ -1556,6 +1572,10 @@ func attachResourceExtras(ctx context.Context, cache *k8s.ResourceCache, result 
 		}
 	}
 
+	if includes["source"] {
+		attachWorkloadSource(ctx, cache, result, kind, group, namespace, name, uid)
+	}
+
 	// include=logs was dropped from get_resource (it was Pod-only and lacked
 	// container/previous/since/grep). Signal it explicitly rather than silently
 	// no-op'ing, so a client on a stale schema is redirected instead of seeing
@@ -1571,14 +1591,14 @@ func attachResourceExtras(ctx context.Context, cache *k8s.ResourceCache, result 
 	var unknown []string
 	for tok := range includes {
 		switch tok {
-		case "events", "metrics", "logs", "changes", "revisions", "issues", "drain-plan", "identity":
+		case "events", "metrics", "logs", "changes", "revisions", "issues", "drain-plan", "identity", "source":
 		default:
 			unknown = append(unknown, tok)
 		}
 	}
 	if len(unknown) > 0 {
 		sort.Strings(unknown)
-		result["includeError"] = fmt.Sprintf("unknown include value(s): %s (valid: events, metrics, changes, revisions, issues, drain-plan, identity)", strings.Join(unknown, ", "))
+		result["includeError"] = fmt.Sprintf("unknown include value(s): %s (valid: events, metrics, changes, revisions, issues, drain-plan, identity, source)", strings.Join(unknown, ", "))
 	}
 
 }

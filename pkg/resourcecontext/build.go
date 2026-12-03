@@ -418,6 +418,10 @@ func Build(ctx context.Context, obj runtime.Object, opts Options) *ResourceConte
 	}
 
 	rc.Dependencies, rc.Dependents = dependencyContext(ctx, obj, ident, rel, opts, omitted)
+	if rel != nil {
+		rc.RuleReferences = filterBoundedRefs(ctx, opts.AccessChecker, toContextRefs(rel.References), "ruleReferences", omitted)
+		rc.RuleReferrers = filterBoundedRefs(ctx, opts.AccessChecker, toContextRefs(rel.Referrers), "ruleReferrers", omitted)
+	}
 	rc.Omitted = omitted.collect()
 	return rc
 }
@@ -1530,7 +1534,7 @@ func runsOnCandidate(pod *corev1.Pod, rel *topology.Relationships, extras *topol
 }
 
 func toContextRef(r topology.ResourceRef) ContextRef {
-	return ContextRef{Kind: r.Kind, Group: r.Group, Namespace: r.Namespace, Name: r.Name}
+	return ContextRef{Kind: r.Kind, Group: r.Group, Namespace: r.Namespace, Name: r.Name, Label: r.Label}
 }
 
 // toContextRefs translates a slice of topology.ResourceRef into ContextRefs.
@@ -1680,7 +1684,7 @@ func compareRefIdentity(a, b ContextRef) int {
 var relationshipPreviewFields = map[string]bool{
 	"dependencies": true, "dependents": true, "exposedBy": true, "backends": true, "exposes": true,
 	"selectedBy": true, "protects": true, "healthChecks": true, "stagedPolicies": true, "monitors": true,
-	"monitorTargets": true, "scaledBy": true, "managedBy": true,
+	"monitorTargets": true, "scaledBy": true, "managedBy": true, "ruleReferences": true, "ruleReferrers": true,
 	"ingressSummary.backendServices": true, "cronJobSummary.activeJobs": true,
 }
 

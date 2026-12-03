@@ -163,6 +163,10 @@ type Capabilities struct {
 	// Needs names, for each capability the ceiling refused, what the operator
 	// would grant to allow it ("operate in shop"), keyed like Reasons.
 	Needs map[string]CeilingNeed `json:"needs,omitempty"`
+
+	// SubstrateLocalConnection allows reading and editing the saved connection on a private local Radar.
+	SubstrateLocalConnection bool `json:"substrateLocalConnection"`
+
 	// ChecksIncomplete: an access check errored, so a false above may be a
 	// failed check rather than a denial. The server re-checks after a short
 	// TTL; the UI should refetch soon.
@@ -232,10 +236,15 @@ type FeatureCapabilities struct {
 	PolicyResource   bool `json:"policyResource"`  // GET /api/policy/resource/{kind}/{namespace}/{name}
 	WorkloadHistory  bool `json:"workloadHistory"` // GET /api/workloads/{kind}/{namespace}/{name}/history
 	WorkloadSource   bool `json:"workloadSource"`  // GET /api/workloads/{kind}/{ns}/{name}/source
+	// Substrate workspace routes, including /api/substrate/workerpools/{namespace}/{name}.
+	SubstrateWorkspace bool `json:"substrateWorkspace"`
+	RunningCodeHistory bool `json:"runningCodeHistory"`
 	// The workspace and its read/action surfaces, excluding protection setup.
 	CNPGWorkspace       bool `json:"cnpgWorkspace"`
 	CNPGProtectionSetup bool `json:"cnpgProtectionSetup"`
 	CNPGPostureChecks   bool `json:"cnpgPostureChecks"` // Cluster posture Checks in the workspace's audit findings
+	// GET /api/agentsandbox/workspace
+	AgentSandboxWorkspace bool `json:"agentSandboxWorkspace"`
 	// GET /api/velero/workspace and GET /api/velero/schedules/{namespace}/{name}/activity
 	VeleroWorkspace     bool `json:"veleroWorkspace"`
 	VeleroBackupNow     bool `json:"veleroBackupNow"`     // POST /api/velero/schedules/{namespace}/{name}/backup
@@ -255,6 +264,7 @@ type FeatureCapabilities struct {
 	TrafficRecords               bool `json:"trafficRecords"`           // GET /api/traffic/flows/records
 	GitOpsWriteEvidence          bool `json:"gitopsWriteEvidence"`      // POST /api/gitops/write-evidence
 	OwnerAccessGrantReview       bool `json:"ownerAccessGrantReview"`   // GET /api/cloud/owner-access/review
+	CloudClusterAccess           bool `json:"cloudClusterAccess"`       // GET /api/cloud/cluster-access
 	GitOpsActionCapabilities     bool `json:"gitopsActionCapabilities"` // GET /api/gitops/capabilities/{kind}/{namespace}/{name}
 	AgentSigninCheck             bool `json:"agentSigninCheck"`         // GET /api/agents/signin
 	// POST /api/argo/applications/{namespace}/{name}/rollback starts a sync to
@@ -291,6 +301,7 @@ type FeatureCapabilities struct {
 	VulnerabilitiesExport   bool `json:"vulnerabilitiesExport"`   // GET /api/vulnerabilities/export
 	RuntimeAdvisoryChecks   bool `json:"runtimeAdvisoryChecks"`   // GET /api/vulnerabilities/java4shell
 	RuntimeAdvisoryProgress bool `json:"runtimeAdvisoryProgress"` // GET /api/vulnerabilities/java4shell/stream
+	VulnerabilityIntel      bool `json:"vulnerabilityIntel"`      // /api/vulnerabilities carries KEV and EPSS when Radar Cloud provides them, and answers kev=1
 	// GET /api/sealedsecrets/controller
 	SealedSecretsController bool `json:"sealedSecretsController"`
 	// GET /api/traefik/routes

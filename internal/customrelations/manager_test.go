@@ -111,7 +111,7 @@ func TestLocalFilesAreCheckedOneByOne(t *testing.T) {
 	m, changes := newManager(t)
 	dir := t.TempDir()
 	writeRules(t, dir, "apps.yaml", fileDoc)
-	writeRules(t, dir, "broken.yaml", "version: 1\nrules:\n- name: x\n  edge: protects\n")
+	writeRules(t, dir, "broken.yaml", "version: 1\nrules:\n- name: x\n  source: {kind: X}\n")
 	writeRules(t, dir, "notes.txt", "not a rule file")
 	writeRules(t, dir, ".apps.yaml.swp", "editor swap file")
 	m.LoadDir(dir)

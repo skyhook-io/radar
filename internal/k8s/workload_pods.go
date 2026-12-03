@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -439,4 +441,93 @@ func ControllerMatchesIdentity(owner *metav1.OwnerReference, kind, name, group s
 	}
 	gv, err := schema.ParseGroupVersion(owner.APIVersion)
 	return err == nil && gv.Group == group
+}
+
+func workloadTemplateSpec(cache *ResourceCache, kind, namespace, name string) *corev1.PodSpec {
+	canonical := CanonicalWorkloadKind(kind)
+	if canonical == "" || cache == nil || cache.ResourceCache == nil {
+		return nil
+	}
+	var spec *corev1.PodSpec
+	if _, typed := lookupTypedBuiltinGVR(canonical); typed {
+		obj, err := FetchResource(cache, canonical, namespace, name)
+		if err != nil || obj == nil {
+			return nil
+		}
+		switch o := obj.(type) {
+		case *appsv1.Deployment:
+			spec = &o.Spec.Template.Spec
+		case *appsv1.StatefulSet:
+			spec = &o.Spec.Template.Spec
+		case *appsv1.DaemonSet:
+			spec = &o.Spec.Template.Spec
+		case *appsv1.ReplicaSet:
+			spec = &o.Spec.Template.Spec
+		case *batchv1.Job:
+			spec = &o.Spec.Template.Spec
+		case *batchv1.CronJob:
+			spec = &o.Spec.JobTemplate.Spec.Template.Spec
+		}
+	} else if canonical == "Rollout" {
+		conn := cache.connection()
+		discovery, dynamicCache := conn.Discovery(), conn.DynamicResourceCache()
+		if discovery == nil || dynamicCache == nil {
+			return nil
+		}
+		gvr, found := discovery.GetGVRWithGroup(canonical, "argoproj.io")
+		if !found || !dynamicCache.HasCoveringInformer(gvr, namespace) {
+			return nil
+		}
+		u, err := dynamicCache.GetWatched(gvr, namespace, name)
+		if err != nil || u == nil {
+			return nil
+		}
+		template, hasTemplate := rolloutPodTemplate(u)
+		if !hasTemplate {
+			return nil
+		}
+		spec = &template.Spec
+	}
+	if spec == nil || len(spec.Containers) == 0 {
+		return nil
+	}
+	return spec
+}
+
+// WorkloadTemplateContainers returns the names of the containers and init
+// containers declared in a workload's own Pod template, read from the cache.
+// Containers an admission webhook injects into Pods (service-mesh proxies,
+// agents) are absent from the template. ok=false when the workload or its
+// template can't be read from the cache: a Workflow, a Rollout that references
+// another workload's template, or an absent object.
+func WorkloadTemplateContainers(cache *ResourceCache, kind, namespace, name string) ([]string, bool) {
+	spec := workloadTemplateSpec(cache, kind, namespace, name)
+	if spec == nil {
+		return nil, false
+	}
+	names := make([]string, 0, len(spec.Containers)+len(spec.InitContainers))
+	for _, c := range spec.InitContainers {
+		names = append(names, c.Name)
+	}
+	for _, c := range spec.Containers {
+		names = append(names, c.Name)
+	}
+	return names, true
+}
+
+// WorkloadTemplateImages returns the declared image string per container and
+// init container in a workload's own Pod template, read from the cache.
+func WorkloadTemplateImages(cache *ResourceCache, kind, namespace, name string) (map[string]string, bool) {
+	spec := workloadTemplateSpec(cache, kind, namespace, name)
+	if spec == nil {
+		return nil, false
+	}
+	imgs := make(map[string]string, len(spec.Containers)+len(spec.InitContainers))
+	for _, c := range spec.InitContainers {
+		imgs[c.Name] = c.Image
+	}
+	for _, c := range spec.Containers {
+		imgs[c.Name] = c.Image
+	}
+	return imgs, true
 }

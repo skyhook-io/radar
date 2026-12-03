@@ -158,6 +158,9 @@ const (
 	EdgeUses       EdgeType = "uses"
 	EdgeProtects   EdgeType = "protects"
 	EdgeConfigures EdgeType = "configures"
+	// EdgeReferences is a user-declared relationship rule's link: a field of
+	// the source names the target, with no further meaning.
+	EdgeReferences EdgeType = "references"
 )
 
 // Node represents a node in the topology graph
@@ -511,6 +514,9 @@ type ResourceRef struct {
 	// is known then, not whether the target exists or its state. Empty means
 	// no qualifier was recorded, which is not proof the target exists.
 	State string `json:"state,omitempty"`
+	// Label is the label of the relationship rule that linked this object,
+	// set only on References and Referrers.
+	Label string `json:"label,omitempty"`
 }
 
 // The values of ResourceRef.State.
@@ -583,8 +589,13 @@ type Relationships struct {
 	// a cert-manager Issuer or a KEDA TriggerAuthentication; Dependents are
 	// the reverse. A relation can fill these and ConfigRefs/Consumers at
 	// once, so clients that show both drop the overlap.
-	Dependencies    []ResourceRef `json:"dependencies,omitempty"`
-	Dependents      []ResourceRef `json:"dependents,omitempty"`
+	Dependencies []ResourceRef `json:"dependencies,omitempty"`
+	Dependents   []ResourceRef `json:"dependents,omitempty"`
+	// References are what this object names through a user-declared
+	// relationship rule, and Referrers the objects that name this one
+	// through one.
+	References      []ResourceRef `json:"references,omitempty"`
+	Referrers       []ResourceRef `json:"referencedBy,omitempty"`
 	Scalers         []ResourceRef `json:"scalers,omitempty"`         // HPA/ScaledObject/ScaledJob scaling this
 	StorageRefs     []ResourceRef `json:"storageRefs,omitempty"`     // PersistentVolumeClaims used by this workload
 	ScaleTarget     *ResourceRef  `json:"scaleTarget,omitempty"`     // For HPA/ScaledObject: what it scales

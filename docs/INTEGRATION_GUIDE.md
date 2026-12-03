@@ -290,7 +290,13 @@ A workspace is a set of screens for several related kinds (CloudNativePG at
 spans objects: fleet health, a chain such as Backup → ObjectStore → Cluster, or
 actions that need facts from more than one object. With fewer kinds, or no
 cross-object question, a renderer plus Issues plus the detail slots is enough.
-The batch kinds, for example, use only the detail seams.
+The batch kinds, for example, use only the detail seams. Agent Substrate
+(`/substrate`, [substrate.md](substrate.md)) is the example of a workspace whose
+main objects live outside Kubernetes. A private local Radar reads them from
+the project's API with the context's saved identity. When enabled on a managed
+installation, the same reads use `ate-client` after the signed-in caller's
+Kubernetes access proves it can mint the token. The workspace labels where
+each value came from.
 
 The pieces below are shared and should be imported, not copied. Read
 [DESIGN.md](../DESIGN.md#unknown-partial-and-denied-values) for the rules on
@@ -301,7 +307,12 @@ unknown, partial and denied values first: every piece here exists to keep them.
   `api-resources.ts`), or a top-level page when the subject is cluster-wide.
   A category workspace is listed under **Integrations**: give it a `label`
   naming the job it does (the category name, the tool, shows beneath), an
-  `icon`, and a `count` for its row that counts each problem once. A
+  `icon`, and a `count` for its row that counts each problem once. Tools
+  doing one job share a category and so one row: Agent Substrate and Agent
+  Sandbox both return a workspace for "Agents", naming themselves in `tools`
+  and their destinations' `section`; `useMergedSidebarWorkspaces`
+  (`web/src/components/workspace/sidebar.ts`) lists both tools beneath, their
+  destinations under a heading each, and adds up their counts. A
   destination that is a kind's list names that `kind`, so the kind is
   highlighted and pinned through it and not listed again under Other kinds.
   Say whether the namespace filter applies, and why.

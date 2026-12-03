@@ -5,6 +5,7 @@ import { notReadyTooltip } from '../diagnose/LocalDiagnoseAction'
 import { useNavCustomization } from '../../context/NavCustomization'
 import { Tooltip } from '../ui/Tooltip'
 import { MCPSetupDialog } from './MCPSetupDialog'
+import { McpCloudLine } from './McpCloudLine'
 
 // The Home card's AI entry: start an investigation with the user's own agent,
 // and connect an agent to this Radar's MCP server. The investigation line
@@ -66,6 +67,7 @@ export function HomeAgentBlock({
         vulnerabilityTools={vulnerabilityTools}
         onInvestigate={showInvestigate && d.available ? () => openComposer(d) : undefined}
         applicationEvidenceAvailable={applicationEvidenceAvailable}
+        cloudLine={<McpCloudLine onBeforeOpen={() => setMcpDialogOpen(false)} />}
       />
     </div>
   )

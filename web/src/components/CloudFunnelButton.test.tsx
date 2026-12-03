@@ -4,7 +4,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConnectionStateType } from '../context/ConnectionContext'
-import { CloudFunnelButton } from './CloudFunnelButton'
+import { CloudFunnelButton, openCloudFunnel } from './CloudFunnelButton'
+import { OPEN_CLOUD_FUNNEL_EVENT } from './cloudHints/cloudHints'
 
 const connection = vi.hoisted(() => ({ state: 'connecting' as ConnectionStateType }))
 vi.mock('../context/ConnectionContext', () => ({ useConnection: () => ({ connection }) }))
@@ -12,12 +13,22 @@ vi.mock('./ui/Tooltip', () => ({ Tooltip: ({ children }: { children: ReactNode }
 const toast = vi.hoisted(() => ({ showApiError: vi.fn() }))
 vi.mock('./ui/Toast', () => toast)
 vi.mock('./CloudConnectFlow', () => ({
-  CloudConnectFlow: ({ status, blocked, onExit }: { status: { state: string; prepareStep?: string }; blocked: unknown; onExit: () => void }) => (
-    <div>
-      Install flow [{blocked ? 'blocked' : status.state} {status.prepareStep ?? '-'}]
-      <button onClick={onExit}>Leave flow</button>
-    </div>
-  ),
+  CloudConnectFlow: ({ status, blocked, onExit, connectedAction }: {
+    status: { state: string; prepareStep?: string; connected?: { clusterUrl: string } }
+    blocked: unknown
+    onExit: () => void
+    connectedAction?: (connected: { clusterUrl: string }) => { label: string; href: string } | null
+  }) => {
+    // The connected card's main link, as the real one picks it.
+    const action = status.connected && connectedAction?.(status.connected)
+    return (
+      <div>
+        Install flow [{blocked ? 'blocked' : status.state} {status.prepareStep ?? '-'}]
+        {status.connected && <a href={action?.href ?? status.connected.clusterUrl}>{action?.label ?? 'Open in Radar Cloud'}</a>}
+        <button onClick={onExit}>Leave flow</button>
+      </div>
+    )
+  },
 }))
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -106,6 +117,11 @@ async function startConnect() {
   await until(() => expect(button('Connect this cluster…')?.disabled).toBe(false))
   await act(async () => { button('Connect this cluster…')!.click() })
 }
+
+function closeButton() {
+  return document.querySelector<HTMLButtonElement>('[aria-label="Close"]')!
+}
+
 
 function button(text: string) {
   return Array.from(document.querySelectorAll('button')).find(element => element.textContent === text)
@@ -324,5 +340,175 @@ describe('Cloud connect preparation progress', () => {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
     expect(document.body.textContent).toContain('Install flow [preparing prepare]')
     expect(toast.showApiError).not.toHaveBeenCalled()
+  })
+})
+
+describe('Cloud dialog opened from an in-context hint', () => {
+  async function renderReady() {
+    await render()
+    await until(() => expect(document.querySelector('[aria-label="Radar Cloud"]')).not.toBeNull())
+  }
+
+  function signupLink() {
+    return document.querySelector<HTMLAnchorElement>('a[href*="wizard-signup-button"]')
+  }
+
+  it('tags the links the person opens with the hint, and only for that open', async () => {
+    lane = 'wizard'
+    await renderReady()
+    await act(async () => openCloudFunnel('ai-setup'))
+    await until(() => expect(signupLink()).not.toBeNull())
+    expect(new URL(signupLink()!.href).searchParams.get('utm_term')).toBe('ai-setup')
+
+    await act(async () => { closeButton().click() })
+    await act(async () => { (document.querySelector('[aria-label="Radar Cloud"]') as HTMLButtonElement).click() })
+    await until(() => expect(signupLink()).not.toBeNull())
+    expect(new URL(signupLink()!.href).searchParams.has('utm_term')).toBe(false)
+  })
+
+  it('names the hint on the copy fetch, and nothing when the globe button opens it', async () => {
+    lane = 'wizard'
+    await renderReady()
+    await act(async () => openCloudFunnel('settings-ai'))
+    await until(() => expect(requests.some(r => r.startsWith('/api/connect/info') && r.includes('entry=settings-ai'))).toBe(true))
+    await act(async () => { closeButton().click() })
+    requests.length = 0
+    await act(async () => { (document.querySelector('[aria-label="Radar Cloud"]') as HTMLButtonElement).click() })
+    await until(() => expect(requests.some(r => r.startsWith('/api/connect/info'))).toBe(true))
+    expect(requests.filter(r => r.startsWith('/api/connect/info')).every(r => !r.includes('entry='))).toBe(true)
+  })
+
+  it('ignores a forged hint name from another script', async () => {
+    lane = 'wizard'
+    await renderReady()
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(OPEN_CLOUD_FUNNEL_EVENT, { detail: { entry: 'evil"&x=1' } }))
+    })
+    await until(() => expect(signupLink()).not.toBeNull())
+    expect(new URL(signupLink()!.href).searchParams.has('utm_term')).toBe(false)
+  })
+
+  it('opens Self-Managed when asked even while a hosted install awaits approval, and Back returns to it', async () => {
+    connection.state = 'connected'
+    flowState = 'awaiting_approval'
+    await render()
+    await until(() => expect(document.querySelector('[aria-label="Radar Cloud"]')).not.toBeNull())
+    await act(async () => openCloudFunnel('oss-poll', undefined, 'self-managed'))
+    await until(() => expect(document.querySelector('a[href*="self-managed-signup"]')).not.toBeNull())
+    expect(document.body.textContent).not.toContain('Install flow')
+    await act(async () => { button('Back to Radar Cloud')!.click() })
+    await until(() => expect(document.body.textContent).toContain('Install flow [awaiting_approval -]'))
+  })
+
+  it('opens the poll on Self-Managed, and its links name the poll as the campaign', async () => {
+    lane = 'wizard'
+    await renderReady()
+    await act(async () => openCloudFunnel('oss-poll', undefined, 'self-managed'))
+    const selfManagedLink = () => document.querySelector<HTMLAnchorElement>('a[href*="self-managed-signup"]')
+    await until(() => expect(selfManagedLink()).not.toBeNull())
+    const url = new URL(selfManagedLink()!.href)
+    expect(url.searchParams.get('utm_campaign')).toBe('oss-poll')
+    expect(url.searchParams.get('utm_content')).toBe('self-managed-signup')
+    expect(url.searchParams.get('utm_term')).toBe('oss-poll')
+    expect(url.searchParams.get('intent')).toBe('self-hosting')
+    expect(signupLink()).toBeNull()
+
+    // The poll's hosted line opens the pitch, still under the poll's campaign.
+    await act(async () => { document.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click() })
+    await act(async () => openCloudFunnel('oss-poll'))
+    await until(() => expect(signupLink()).not.toBeNull())
+    expect(new URL(signupLink()!.href).searchParams.get('utm_campaign')).toBe('oss-poll')
+
+    // Any other entry, and the globe button, keep the dialog's own campaign.
+    await act(async () => { closeButton().click() })
+    await act(async () => openCloudFunnel('settings-ai'))
+    await until(() => expect(signupLink()).not.toBeNull())
+    expect(new URL(signupLink()!.href).searchParams.get('utm_campaign')).toBe('cloud-modal')
+  })
+
+  it('shows the resource being shared instead of the general pitch', async () => {
+    lane = 'wizard'
+    await renderReady()
+    await act(async () =>
+      openCloudFunnel('share', { intent: 'share', kind: 'Pod', name: 'api-1', namespace: 'shop', context: 'test-cluster' }),
+    )
+    await until(() => expect(document.body.textContent).toContain('Share api-1 with your team'))
+    const text = document.body.textContent ?? ''
+    expect(text).toContain('Pod api-1')
+    expect(text).toContain('namespace shop')
+    expect(text).toContain('Connecting the cluster lets Radar Cloud store its event history, changes and investigation results.')
+    expect(text).not.toContain('Meet Radar Cloud')
+    expect(new URL(signupLink()!.href).searchParams.get('utm_term')).toBe('share')
+    // A feature dialog stays about the feature: no assurance ticks, so no
+    // free-tier line, and nothing tucked behind a disclosure.
+    expect(text).not.toContain('clusters free')
+    expect(text).not.toContain('SOC 2')
+  })
+})
+
+describe('Cloud dialog actions for a cluster already in Radar Cloud', () => {
+  it('shares the resource: the team link, under a share headline', async () => {
+    connection.state = 'connected'
+    discovery.connected = [{ namespace: 'radar', deployment: 'radar', clusterUrl: 'https://cloud.example/c/cl_123' }]
+    await render()
+    await until(() => expect(document.querySelector('[aria-label="Radar Cloud"]')).not.toBeNull())
+    await act(async () =>
+      openCloudFunnel('share', { intent: 'share', kind: 'Deployment', group: 'apps', name: 'checkout-api', namespace: 'shop', context: 'test-cluster' }),
+    )
+    await until(() => expect(document.body.textContent).toContain('This cluster is already connected to Radar Cloud.'))
+    const link = Array.from(document.querySelectorAll('a')).find((a) => a.textContent === 'Open checkout-api in Radar Cloud')
+    expect(new URL(link!.href).pathname).toBe('/c/cl_123/resources/deployments')
+    expect(new URL(link!.href).searchParams.get('utm_term')).toBe('share')
+    expect(document.body.textContent).toContain('Share checkout-api with your team')
+    expect(document.body.textContent).not.toContain('Connecting the cluster lets Radar Cloud store')
+  })
+
+  it('links the cluster, not the resource, when Radar has moved to another context', async () => {
+    connection.state = 'connected'
+    discovery.connected = [{ namespace: 'radar', deployment: 'radar', clusterUrl: 'https://cloud.example/c/cl_123' }]
+    await render()
+    await until(() => expect(document.querySelector('[aria-label="Radar Cloud"]')).not.toBeNull())
+    await act(async () =>
+      openCloudFunnel('share', { intent: 'share', kind: 'Deployment', group: 'apps', name: 'checkout-api', namespace: 'shop', context: 'another-cluster' }),
+    )
+    await until(() => expect(document.body.textContent).toContain('This cluster is already connected to Radar Cloud.'))
+    const links = Array.from(document.querySelectorAll('a'))
+    expect(links.find((a) => a.textContent === 'Open checkout-api in Radar Cloud')).toBeUndefined()
+    // The share body names the other cluster's resource, so it gives way to the pitch.
+    expect(document.body.textContent).not.toContain('Share checkout-api with your team')
+    expect(new URL(links.find((a) => a.textContent === 'Open in Radar Cloud')!.href).pathname).toBe('/c/cl_123')
+  })
+  // An install flow keeps the cluster it started on across a context switch,
+  // so its Cloud cluster is the subject's only when the flow ran on the
+  // subject's context, whatever context Radar is on now.
+  const connectedFlow = (contextName: string) => ({
+    state: 'connected',
+    flowId: 'f1',
+    plan: { mode: 'fresh', contextName, namespace: 'radar', release: 'radar', defaultClusterName: 'a', targetChartVersion: '1.0.0' },
+    connected: { clusterId: 'cl_a', clusterUrl: 'https://cloud.example/c/cl_a', trackCommand: 'kubectl get pods -n radar' },
+  })
+  const share = { intent: 'share' as const, kind: 'Deployment', group: 'apps', name: 'checkout-api', namespace: 'shop', context: 'test-cluster' }
+  const cloudLinks = () => Array.from(document.querySelectorAll('a')).filter((a) => a.href.startsWith('https://cloud.example/c/'))
+
+  it('links the resource from an install that ran on its cluster', async () => {
+    connection.state = 'connected'
+    statusBody = connectedFlow('test-cluster')
+    await render()
+    await until(() => expect(document.querySelector('[aria-label="Radar Cloud"]')).not.toBeNull())
+    await act(async () => openCloudFunnel('share', share))
+    await until(() => expect(cloudLinks().length).toBeGreaterThan(0))
+    const link = Array.from(document.querySelectorAll('a')).find((a) => a.textContent?.includes('Open checkout-api in Radar Cloud'))
+    expect(new URL(link!.href).pathname).toBe('/c/cl_a/resources/deployments')
+  })
+
+  it('links only the cluster when the install ran on another cluster', async () => {
+    connection.state = 'connected'
+    statusBody = connectedFlow('cluster-a')
+    await render()
+    await until(() => expect(document.querySelector('[aria-label="Radar Cloud"]')).not.toBeNull())
+    await act(async () => openCloudFunnel('share', share))
+    await until(() => expect(cloudLinks().length).toBeGreaterThan(0))
+    expect(cloudLinks().some((a) => new URL(a.href).pathname.includes('/resources/'))).toBe(false)
+    expect(document.body.textContent).not.toContain('Open checkout-api in Radar Cloud')
   })
 })

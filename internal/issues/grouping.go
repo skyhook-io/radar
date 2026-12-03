@@ -83,11 +83,15 @@ func SummarySubject(i Issue, group, kind, namespace, name string) *resourceconte
 
 // Concerns reports whether an issue is about the resource: its own subject,
 // or the owner a member row folds into (a Pod row under its Deployment). The
-// group is compared the way RelatedIssuesFrom compares it.
+// group is compared the way RelatedIssuesFrom compares it, and so is a run of
+// a Job series (the series issue names one run).
 func Concerns(i Issue, group, kind, namespace, name string) bool {
 	wantGroup := resolveGroup(group, kind)
+	queryJob := strings.EqualFold(kind, "Job")
+	queryKey := identityKey(Ref{Group: wantGroup, Kind: "Job", Namespace: namespace, Name: name})
 	same := func(g, k, ns, n string) bool {
-		return strings.EqualFold(k, kind) && ns == namespace && n == name && resolveGroup(g, k) == wantGroup
+		return strings.EqualFold(k, kind) && ns == namespace && n == name && resolveGroup(g, k) == wantGroup ||
+			queryJob && identityKey(Ref{Group: g, Kind: k, Namespace: ns, Name: n}) == queryKey
 	}
 	return same(i.Group, i.Kind, i.Namespace, i.Name) ||
 		(i.Owner.Kind != "" && same(i.Owner.Group, i.Owner.Kind, i.Owner.Namespace, i.Owner.Name))
@@ -128,9 +132,27 @@ func RelatedIssuesFrom(flat, grouped []Issue, opts RelatedIssueOptions, group, k
 		_, ok := forEvidence(i)
 		return ok
 	}
+	// A run of a Job series matches the series issue, which names one run.
+	queryJob := strings.EqualFold(kind, "Job")
+	queryKey := identityKey(Ref{Group: wantGroup, Kind: "Job", Namespace: namespace, Name: name})
+	ownRun := func(g Issue) bool {
+		if !opts.OwnRunOnly {
+			return true
+		}
+		for _, f := range flat {
+			if f.ID == g.ID && (match(f.Group, f.Kind, f.Namespace, f.Name) || match(f.Owner.Group, f.Owner.Kind, f.Owner.Namespace, f.Owner.Name)) {
+				return true
+			}
+		}
+		return false
+	}
+	matchSubject := func(g Issue) bool {
+		return match(g.Group, g.Kind, g.Namespace, g.Name) ||
+			queryJob && identityKey(Ref{Group: g.Group, Kind: g.Kind, Namespace: g.Namespace, Name: g.Name}) == queryKey && ownRun(g)
+	}
 	matched := make(map[string]bool) // grouped issue IDs the resource touches
 	for _, g := range grouped {      // as the grouped SUBJECT (owner-collapsed)
-		if match(g.Group, g.Kind, g.Namespace, g.Name) && canReadSubject(g) && CanReadIssueRelatedRefs(g, opts.CanReadRelated) && canReadEvidence(g) {
+		if matchSubject(g) && canReadSubject(g) && CanReadIssueRelatedRefs(g, opts.CanReadRelated) && canReadEvidence(g) {
 			matched[g.ID] = true
 		}
 		// A finding about another subject matches every resource it affects,

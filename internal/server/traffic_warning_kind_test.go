@@ -150,3 +150,22 @@ func TestTrafficFlowsPayloadDropsClusterNoteWhenFilteringRemovedEverything(t *te
 		t.Errorf("warningClusterScope = %v, want true", got)
 	}
 }
+
+// The banner's "How to fix this" link is the only way a setup warning names
+// its fix, so the docs link has to travel with the warning.
+func TestTrafficFlowsPayloadKeepsWarningDocsURL(t *testing.T) {
+	response := &traffic.FlowsResponse{
+		Source:         "calico",
+		Flows:          []traffic.Flow{},
+		Warning:        "Calico isn't sending flows to Goldmane, so there is no traffic to show.",
+		WarningKind:    traffic.WarningSetup,
+		WarningDocsURL: "https://example.com/docs#run-the-setup-again",
+	}
+	if got := trafficFlowsPayload(response, response.Flows, false)["warningDocsUrl"]; got != response.WarningDocsURL {
+		t.Errorf("warningDocsUrl = %v, want %q", got, response.WarningDocsURL)
+	}
+	plain := &traffic.FlowsResponse{Source: "caretta", Flows: []traffic.Flow{}, Warning: "port-forward not ready"}
+	if _, ok := trafficFlowsPayload(plain, plain.Flows, false)["warningDocsUrl"]; ok {
+		t.Error("warningDocsUrl should be absent when the source did not set one")
+	}
+}
