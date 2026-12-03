@@ -188,20 +188,31 @@ func productionManualSecretCheck() manualSecretCheck {
 			handOff := &handedOffSecretScan{contextName: conn.ContextName(), scan: scan}
 			pendingManualSecretScan.Store(handOff)
 			defer pendingManualSecretScan.CompareAndSwap(handOff, nil)
-			err := getRuntimeAuthReconnect()(status.Context, gen)
-			if err != nil && !errors.Is(err, ErrReconnectSuperseded) {
-				publishFailedManualSecretReload(status.Context, gen, err)
-			}
-			return err
+			return reloadAfterSecretAccessChange(status.Context, gen)
 		},
 	}
 }
 
-// publishFailedManualSecretReload marks the connection disconnected after a
-// failed reload. The reload already retired the serving connection, and this
-// watch only runs while connected, so without it Radar would stay
-// "connecting" with nothing to retry it; disconnected hands it to the usual
-// retry. A newer operation owns the status instead.
+// reloadAfterSecretAccessChange rebuilds the connection and, when that fails
+// after the serving connection was retired, marks it disconnected with the
+// error. This watch only runs while connected, so without that Radar would
+// stay "connecting" with nothing to retry it; disconnected hands it to the
+// usual retry. A newer operation owns the status instead.
+func reloadAfterSecretAccessChange(contextName string, gen uint64) error {
+	if !IsInCluster() {
+		// As a local Retry does: a checked switch publishes its own failure
+		// under the operation it started.
+		return performContextSwitch(contextName, gen, true, &checkedSwitch{ctx: context.Background()})
+	}
+	err := getRuntimeAuthReconnect()(contextName, gen)
+	if err != nil && !errors.Is(err, ErrReconnectSuperseded) {
+		publishFailedManualSecretReload(contextName, gen, err)
+	}
+	return err
+}
+
+// publishFailedManualSecretReload publishes a failed in-cluster reload, which
+// starts no operation of its own, unless a newer operation started since.
 func publishFailedManualSecretReload(contextName string, gen uint64, err error) {
 	contextOpMu.Lock()
 	defer contextOpMu.Unlock()
