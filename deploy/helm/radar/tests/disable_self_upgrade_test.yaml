@@ -21,6 +21,25 @@ tests:
           path: spec.template.spec.containers[0].args
           content: --disable-self-upgrade
 
+  - it: refuses an image that predates --disable-self-upgrade
+    template: deployment.yaml
+    set:
+      image.tag: "1.22.2"
+      disableSelfUpgrade: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "^disableSelfUpgrade=true requires Radar 1.23.0 or later, but image.tag pins 1.22.2"
+
+  - it: accepts an image that knows --disable-self-upgrade
+    template: deployment.yaml
+    set:
+      image.tag: "1.23.0"
+      disableSelfUpgrade: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --disable-self-upgrade
+
   - it: rejects a string value at install time
     template: deployment.yaml
     set:

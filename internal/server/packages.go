@@ -19,6 +19,7 @@ import (
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/health"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/packages"
 	"github.com/skyhook-io/radar/pkg/subject"
 )
@@ -474,6 +475,17 @@ func computePackagesInternal(ctx context.Context, cache *k8s.ResourceCache, name
 // Helm storage it may read and those it was refused. Tests replace it.
 var manualHelmStorageScope = helm.ResolveNoAuthStorageScope
 
+// manualSecretsGrantedNowhere reports whether, under manual, Radar collects
+// Secrets in no namespace, and the namespaces it can see. Tests replace it.
+var manualSecretsGrantedNowhere = func(ctx context.Context) (namespaces []string, nowhere bool) {
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
+	if cache == nil || cache.KindReadinessFor(k8score.Secrets) != k8s.KindUnavailable {
+		return nil, false
+	}
+	namespaces, _ = k8s.GetAccessibleNamespaces(ctx)
+	return namespaces, true
+}
+
 // collectHelmReleases reads Helm releases for the requested namespace
 // scope, attributing per-source errors. RBAC denials are non-fatal —
 // they surface as a SourceError with StatusCode 403 so the caller can
@@ -516,6 +528,11 @@ func collectHelmReleases(ctx context.Context, namespaces []string, user *auth.Us
 		if read, skipped := manualHelmStorageScope(ctx); len(read) > 0 {
 			scopes = read
 			forbiddenNamespaces = skipped
+		} else if refused, nowhere := manualSecretsGrantedNowhere(ctx); nowhere && len(refused) > 0 {
+			// No grant anywhere: every namespace is refused, so name them
+			// rather than report one cluster-wide refusal.
+			scopes = nil
+			forbiddenNamespaces = refused
 		}
 	}
 	var out []packages.HelmRelease
