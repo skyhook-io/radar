@@ -194,6 +194,13 @@ func TestIssuesAPISchedulingBlockerUsesAuthorizedNodeList(t *testing.T) {
 			if memberID != response.SchedulingBlockers[0].ID {
 				t.Fatalf("expected the same blocker key on the local scheduling issue: %s", local.Body)
 			}
+			filtered := httptest.NewRecorder()
+			s.handleIssues(filtered, requestWithUser(http.MethodGet, "/api/issues?view=blockers&kind=Deployment&filter=source%20%3D%3D%20%27problem%27", &auth.User{Username: user}))
+			var problemOnly issuesapi.Response
+			if err := json.Unmarshal(filtered.Body.Bytes(), &problemOnly); err != nil || filtered.Code != http.StatusOK || len(problemOnly.SchedulingBlockers) != 0 ||
+				len(problemOnly.Issues) != 1 || problemOnly.Issues[0].Reason != "0/1 available" || problemOnly.Issues[0].Severity != issuesapi.SeverityCritical {
+				t.Fatalf("filtered scheduling evidence must leave the critical Deployment issue: status=%d body=%s error=%v", filtered.Code, filtered.Body, err)
+			}
 		} else if user == "partial" {
 			if len(response.Issues) != 1 || response.Issues[0].Reason != "0/2 available" ||
 				len(response.SchedulingBlockers) != 1 || response.SchedulingBlockers[0].Severity != issuesapi.SeverityWarning {
@@ -209,7 +216,7 @@ func TestIssuesAPISchedulingBlockerUsesAuthorizedNodeList(t *testing.T) {
 			}
 		}
 	}
-	if lists.Load() != 5 {
+	if lists.Load() != 6 {
 		t.Fatalf("expected one Node list per request, got %d", lists.Load())
 	}
 }

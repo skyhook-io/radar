@@ -67,6 +67,7 @@ func ProjectSchedulingBlockerList(in []Issue, stats ComposeStats, filters Filter
 	filters.Limit = NoLimit
 	filters.Severities = nil
 	members, stats := MergeExternalIssues(in, stats, filters, extras)
+	members = foldSchedulingAvailability(members, stats.schedulingAvailability)
 	resp := schedulingBlockerList(members, stats, severities, limit, blockerID, after)
 	resp.SchedulingNodeGap = provider.SchedulingNodeReadError()
 	resp.SchedulingScope = &resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces}
@@ -76,15 +77,15 @@ func ProjectSchedulingBlockerList(in []Issue, stats ComposeStats, filters Filter
 	return resp
 }
 
-func (p *CacheProvider) foldSchedulingAvailability(rows []Issue, canRead func(EvidenceRead) bool) []Issue {
+func (p *CacheProvider) schedulingAvailabilityCauses(rows []Issue, canRead func(EvidenceRead) bool) map[string]string {
 	members := map[Ref][]int{}
 	for i, row := range rows {
 		if row.SchedulingBlocker != nil && row.Owner.Kind == "Deployment" && row.Owner.Group == "apps" {
 			members[row.Owner] = append(members[row.Owner], i)
 		}
 	}
-	folded := make(map[int]bool)
-	for i, row := range rows {
+	causes := make(map[string]string)
+	for _, row := range rows {
 		if row.Category != issuesapi.CategoryWorkloadDegraded || row.Kind != "Deployment" || row.Group != "apps" {
 			continue
 		}
@@ -93,16 +94,40 @@ func (p *CacheProvider) foldSchedulingAvailability(rows []Issue, canRead func(Ev
 			!p.schedulingExplainsDeploymentAvailability(row, rows, pods) {
 			continue
 		}
-		for _, pod := range pods {
-			if SeverityRank(row.Severity) > SeverityRank(rows[pod].Severity) {
-				rows[pod].Severity = row.Severity
-			}
-			if row.IssueTiming != "" && rows[pod].IssueTiming == "" {
-				rows[pod].IssueTiming = row.IssueTiming
-				rows[pod].IssueTimingBasis = "owner_condition"
-			}
+		causes[row.ID] = rows[pods[0]].SchedulingBlocker.ID
+	}
+	return causes
+}
+
+// Keep availability rows that member filters admitted when they excluded the
+// scheduling issue that would otherwise explain the same shortfall.
+func foldSchedulingAvailability(rows []Issue, causes map[string]string) []Issue {
+	if len(causes) == 0 {
+		return rows
+	}
+	type membership struct {
+		subject Ref
+		blocker string
+	}
+	members := map[membership]int{}
+	for index, row := range rows {
+		if row.SchedulingBlocker != nil {
+			members[membership{subjectRef(row), row.SchedulingBlocker.ID}] = index
 		}
-		folded[i] = true
+	}
+	folded := make(map[int]bool, len(causes))
+	for index, row := range rows {
+		if memberIndex, ok := members[membership{subjectRef(row), causes[row.ID]}]; ok {
+			member := &rows[memberIndex]
+			if SeverityRank(row.Severity) > SeverityRank(member.Severity) {
+				member.Severity = row.Severity
+			}
+			if row.IssueTiming != "" && member.IssueTiming == "" {
+				member.IssueTiming = row.IssueTiming
+				member.IssueTimingBasis = "owner_condition"
+			}
+			folded[index] = true
+		}
 	}
 	out := rows[:0]
 	for index, row := range rows {
