@@ -136,7 +136,7 @@ tests:
           path: rules[*].resources[*]
           pattern: "^secrets$"
 
-  - it: read includes Velero backup details, which create a DownloadRequest
+  - it: read includes Velero run detail but not DownloadRequests, which can fetch whole backups
     template: templates/clusterrole-impersonation.yaml
     asserts:
       - documentIndex: 2
@@ -147,12 +147,9 @@ tests:
             resources: ["backups", "restores", "deletebackuprequests"]
             verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]
       - documentIndex: 2
-        contains:
-          path: rules
-          content:
-            apiGroups: ["velero.io"]
-            resources: ["downloadrequests"]
-            verbs: ["impersonate-on:user-info:create", "impersonate-on:user-info:get", "impersonate-on:user-info:delete"]
+        notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^downloadrequests$"
 
   - it: read includes the API server /metrics for upgrade checks
     template: templates/clusterrole-impersonation.yaml
@@ -164,10 +161,8 @@ tests:
             nonResourceURLs: ["/metrics"]
             verbs: ["impersonate-on:user-info:get"]
 
-  - it: read writes nothing outside Velero's DownloadRequests
+  - it: read writes nothing
     template: templates/clusterrole-impersonation.yaml
-    set:
-      rbac.crdGroups.velero: false
     asserts:
       - documentIndex: 2
         notMatchRegex:
@@ -283,6 +278,13 @@ tests:
             apiGroups: ["velero.io"]
             resources: ["backups"]
             verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create"]
+      - documentIndex: 4
+        contains:
+          path: rules
+          content:
+            apiGroups: ["velero.io"]
+            resources: ["downloadrequests"]
+            verbs: ["impersonate-on:user-info:create", "impersonate-on:user-info:get", "impersonate-on:user-info:delete"]
       - documentIndex: 4
         contains:
           path: rules

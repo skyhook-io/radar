@@ -676,8 +676,8 @@ Grant in the namespace where the object you act on lives: `argocd` for Argo CD A
 
 | Capability | What Radar may do as a person | Risk it carries |
 |---|---|---|
-| read (always on) | The reads Radar makes as the person: logs, Helm lists, revisions, metrics, upgrade impact, node details, Velero backup details (logs, resource list, volumes), the Agent Substrate token for people who may mint it, permission checks, discovery and API schema. Never Secret values, and never "read everything" | Reads what the person can read, within that list |
-| `operate` | Restart, scale, roll back, set image, pause and resume, CronJob trigger and suspend, pod evict, network-trace probes, and the actions of Argo CD, Flux, Argo Rollouts, Argo Workflows, Velero and CloudNativePG | Code runs in those namespaces, as any ServiceAccount there |
+| read (always on) | The reads Radar makes as the person: logs, Helm lists, revisions, metrics, upgrade impact, node details, the Agent Substrate token for people who may mint it, permission checks, discovery and API schema. Never Secret values, and never "read everything" | Reads what the person can read, within that list |
+| `operate` | Restart, scale, roll back, set image, pause and resume, CronJob trigger and suspend, pod evict, network-trace probes, the actions of Argo CD, Flux, Argo Rollouts, Argo Workflows, Velero and CloudNativePG, and Velero backup details (logs, resource list, volumes) | Code runs in those namespaces, as any ServiceAccount there; in Velero's namespace, downloading whole backups, Secrets included |
 | `edit` | `operate`, plus YAML apply, edit, delete and dry-run on the built-in catalogue (below) and on the CRD groups of the `rbac.crdGroups` collections that are on | Creating objects, including Pods with any ServiceAccount there |
 | `shell` | Pod terminals, the file browser, pod debug containers, CloudNativePG sessions | Code runs in any pod there |
 | `secrets` | Secret values: the Secret page and YAML, pod environment values from Secrets, Helm values, status and history, the Cluster API kubeconfig, CloudNativePG certificate expiry. Off unless granted | Reads every Secret the person can read there |
@@ -695,13 +695,14 @@ The catalogue: `configmaps`, `endpoints`, `persistentvolumeclaims`, `pods`, `rep
 | YAML edit, apply, delete | `edit` | Same |
 | Helm install, upgrade, rollback, uninstall | `edit` + `secrets` | Same, naming what is missing |
 | Argo CD, Flux, Rollouts, Velero, CloudNativePG actions | `operate`, where the object lives | Same |
+| Velero backup details (logs, resource list, volumes) | `operate` in Velero's namespace | Refused, naming `operate` and the namespace |
 | Terminals, pod debug | `shell` | Same |
 | Cordon, drain, node debug, node runtime data | `nodes` | Same |
 | Secret detail page and YAML | `secrets` | Values hidden, with the reason |
 | Pod environment values from Secrets | `secrets` | Secret and key shown, not the value |
 | Helm values, status, history | `secrets` | The Helm list comes from object labels, as [without access to Secrets](../../../docs/helm.md#without-access-to-secrets) |
 | Cluster API kubeconfig download | `secrets` | Withheld, with the reason |
-| Logs, Velero backup details, upgrade impact, node details | read | Never refused by the ceiling, except upgrade impact's kubelet checks, which need `nodes` |
+| Logs, upgrade impact, node details | read | Never refused by the ceiling, except upgrade impact's kubelet checks, which need `nodes` |
 | Topology, timeline, issues, search, audit, resource lists (the Secrets list included) | none | Unchanged: these read Radar's own cache |
 
 #### Use cases
@@ -714,7 +715,7 @@ The catalogue: `configmaps`, `endpoints`, `persistentvolumeclaims`, `pods`, `rep
 | Terminals only where debugging is allowed | `prod: {allow: [operate], namespaces: [shop, payments]}` · `debug: {allow: [shell], namespaces: [shop]}` |
 | Sync Argo CD apps without seeing its credentials (repo and cluster Secrets stay hidden) | `gitops: {allow: [operate], namespaces: [argocd]}` |
 | Teams run Helm in their own namespaces | `team-a: {allow: [edit, secrets], namespaces: [team-a]}` |
-| Trigger Velero backups | `backups: {allow: [operate], namespaces: [velero]}` |
+| Trigger Velero backups and read their logs and resource lists | `backups: {allow: [operate], namespaces: [velero]}` |
 | Platform team drains and cordons nodes | `platform: {allow: [nodes]}` |
 | Radar Cloud: Hub users operate a customer cluster, and Hub can never go past what the customer allowed | The same grants, in the agent's values next to `cloud.enabled: true` |
 
@@ -771,6 +772,12 @@ Every refusal says how to fix it.
 
 - `auth.impersonation.clusterScoped`: cluster-level actions, empty by default, so deleting a namespace is impossible unless named, e.g. `{resource: namespaces, verbs: [delete]}`. Built-in namespaced types are refused, but the chart can't tell a namespaced CRD apart: one named here would be allowed in every namespace.
 - `auth.impersonation.extraRules`: raw ceiling rules, bound cluster-wide, with verbs written as `impersonate-on:user-info:<verb>`. The MCP `wait_for` tool reads any kind it's given as the person, so waiting on a kind outside the read list is refused; add a rule here if you need one.
+
+#### Example: Velero backups
+
+Reading a backup's log, resource list or volume details creates a download request in Velero's namespace. A download request can also fetch the full backup, including its Secrets. This is true with or without Radar; the Velero CLI works the same way.
+
+So these screens need `operate` in Velero's namespace. Grant it only to people who may fetch whole backups, or turn off the Velero integration (`rbac.crdGroups.velero: false`) to keep Velero out of Radar's reach entirely.
 
 #### What it doesn't promise
 
