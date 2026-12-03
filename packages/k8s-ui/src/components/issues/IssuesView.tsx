@@ -60,6 +60,8 @@ export interface IssuesViewProps {
   /** Grouped live issues — one row per subject+category. Typically flattened
    *  across the fleet by the host (the hub) or a single cluster (OSS). */
   issues: Issue[];
+  /** Shared scheduling blockers in the same queue, with host-owned drilldown. */
+  blockerRows?: readonly { id: string; severity: IssueSeverity; content: ReactNode }[];
   /** Optional application ownership for the cluster-wide queue. */
   appForIssue?: (issue: Issue) => Pick<AppRow, 'key' | 'name'> | undefined;
   /** A single app's already-scoped issues, shown under an Issues heading. */
@@ -111,7 +113,7 @@ export interface IssuesViewProps {
 // The queue list. Filtering/faceting is the host page's job (FleetPageShell on
 // the hub, a thin wrapper in OSS) — this renders the rows + the healthy /
 // no-data terminal states only.
-export function IssuesView({ issues, appForIssue: resolveAppForIssue, application, renderAppLink, linkedIssueId, onManualIssueToggle, anyData, resourceHref, onResourceClick, clusterLabel, emptyAction, renderActions, renderBadges, onOpenIssueChange, expandedIssue, rowChanges, onVisibleIssuesChange, timelineLinks }: IssuesViewProps) {
+export function IssuesView({ issues, blockerRows, appForIssue: resolveAppForIssue, application, renderAppLink, linkedIssueId, onManualIssueToggle, anyData, resourceHref, onResourceClick, clusterLabel, emptyAction, renderActions, renderBadges, onOpenIssueChange, expandedIssue, rowChanges, onVisibleIssuesChange, timelineLinks }: IssuesViewProps) {
   // Single-open accordion: opening a row collapses the previous one, so the
   // queue stays scannable and you never lose your place to a wall of expansions.
   const [openId, setOpenId] = useState<string | null>(null);
@@ -147,7 +149,7 @@ export function IssuesView({ issues, appForIssue: resolveAppForIssue, applicatio
     }
   }, [linkedKey, linkedApp, listRef]);
 
-  if (sorted.length === 0) {
+  if (sorted.length === 0 && !blockerRows?.length) {
     return anyData ? (
       <EmptyState
         tone="healthy"
@@ -162,7 +164,7 @@ export function IssuesView({ issues, appForIssue: resolveAppForIssue, applicatio
   }
 
   return (
-    <AppIssueRows layout={layout} applicationOverview={!!application} renderAppLink={renderAppLink} listRef={listRef} issueKey={issueRowKey}
+    <AppIssueRows layout={layout} applicationOverview={!!application} renderAppLink={renderAppLink} listRef={listRef} issueKey={issueRowKey} blockerRows={blockerRows}
       onCollapse={(appKey, hidden) => {
         if (hidden.some(issue => issueRowKey(issue) === openId)) setOpenId(null);
         if (linkedApp === appKey) onManualIssueToggle?.();

@@ -40,20 +40,23 @@ export function drawerSharePath(subject: ShareSubject, location: RouterLocation)
   return resourcePath({ kind: subject.kind, group: subject.group, namespace: subject.namespace ?? '', name: subject.name })
 }
 
-/**
- * The link for one issue. On the Issues page it keeps that page's filters and
- * adds the issue, which opens and scrolls to it. Anywhere else it is the Issues
- * page with that issue and the current namespace view.
- */
-export function issueSharePath(issueId: string, location: RouterLocation): string {
-  const current = new URLSearchParams(location.search)
-  if (location.pathname === '/issues') {
-    current.set('issue', issueId)
-    return withSearch('/issues', current)
+export function issueSubjectParams(subject: ShareSubject) {
+  return {
+    kind: subject.kind,
+    apiGroup: subject.group ?? '',
+    resource: subject.namespace ? `${subject.namespace}/${subject.name}` : subject.name,
   }
-  const params = new URLSearchParams()
+}
+
+/** Share a workload issue with its resource identity and the current namespace selection. */
+export function issueSharePath(issueId: string, location: RouterLocation, subject?: ShareSubject): string {
+  const current = new URLSearchParams(location.search)
+  const params = location.pathname === '/issues' ? current : new URLSearchParams()
   const namespaces = current.get('namespaces')
   if (namespaces) params.set('namespaces', namespaces)
+  if (subject) {
+    for (const [key, value] of Object.entries(issueSubjectParams(subject))) params.set(key, value)
+  }
   params.set('issue', issueId)
   return withSearch('/issues', params)
 }

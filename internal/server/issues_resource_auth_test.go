@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/readreason"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -27,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 )
 
 func resourceIssuesRequest(t *testing.T, s *Server, path string) *httptest.ResponseRecorder {
@@ -94,6 +97,127 @@ func TestIssuesAPICompletedPodsRemainQuiet(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestIssuesAPISchedulingBlockerUsesAuthorizedNodeList(t *testing.T) {
+	objects := testNamespaces("visible", "partial", "hidden")
+	now := metav1.Now()
+	for _, namespace := range []string{"visible", "partial", "hidden"} {
+		replicas := int32(1)
+		if namespace == "partial" {
+			replicas = 2
+		}
+		deployment := &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: "blocked", Namespace: namespace, UID: types.UID(namespace + "-deployment"), Generation: 1, Annotations: map[string]string{"deployment.kubernetes.io/revision": "1"}},
+			Spec:       appsv1.DeploymentSpec{Replicas: &replicas},
+			Status:     appsv1.DeploymentStatus{ObservedGeneration: 1, Replicas: replicas, UpdatedReplicas: replicas, UnavailableReplicas: replicas},
+		}
+		replicaSet := &appsv1.ReplicaSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "blocked-rs", Namespace: namespace, UID: types.UID(namespace + "-rs"),
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(deployment, appsv1.SchemeGroupVersion.WithKind("Deployment"))},
+				Annotations:     map[string]string{"deployment.kubernetes.io/revision": "1"}},
+			Spec: appsv1.ReplicaSetSpec{Replicas: &replicas},
+		}
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "pending", Namespace: namespace, UID: types.UID(namespace + "-pod"), CreationTimestamp: now,
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(replicaSet, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))}},
+			Spec: corev1.PodSpec{NodeSelector: map[string]string{"tier": "special"}},
+			Status: corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{{
+				Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable,
+				Message: "0/1 nodes are available: 1 node(s) didn't match Pod's node affinity/selector.", LastTransitionTime: now,
+			}}},
+		}
+		objects = append(objects, deployment, replicaSet, pod)
+	}
+	useTestResourceCache(t, fake.NewClientset(objects...))
+	var lists atomic.Int32
+	kube := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/nodes" {
+			http.NotFound(w, r)
+			return
+		}
+		lists.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Header.Get("Impersonate-User") {
+		case "paged":
+			_, _ = w.Write([]byte(`{"kind":"PartialObjectMetadataList","apiVersion":"meta.k8s.io/v1","metadata":{"continue":"next"},"items":[{"metadata":{"name":"node"}}]}`))
+			return
+		case "allowed", "partial":
+		default:
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"kind":"PartialObjectMetadataList","apiVersion":"meta.k8s.io/v1","items":[{"metadata":{"name":"node","labels":{"tier":"ordinary"}}}]}`))
+	}))
+	t.Cleanup(kube.Close)
+	previous := k8s.SetTestConfig(&rest.Config{Host: kube.URL})
+	t.Cleanup(func() { k8s.SetTestConfig(previous) })
+
+	s := newAuthServer(auth.Config{Mode: "proxy"})
+	for _, user := range []string{"allowed", "partial", "denied", "paged"} {
+		namespace := "visible"
+		if user == "partial" {
+			namespace = "partial"
+		}
+		permissions := &auth.UserPermissions{AllowedNamespaces: []string{namespace}}
+		permissions.SetCanI("list", "", "nodes", "", user != "denied")
+		permissions.SetCanI("list", "", "pods", namespace, true)
+		permissions.SetCanI("get", "apps", "deployments", namespace, true)
+		permissions.SetCanI("get", "apps", "replicasets", namespace, true)
+		s.seedUserPerms(user, nil, permissions)
+		w := httptest.NewRecorder()
+		s.handleIssues(w, requestWithUser(http.MethodGet, "/api/issues?view=blockers&kind=Deployment", &auth.User{Username: user}))
+		var response issuesapi.Response
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || w.Code != http.StatusOK || !response.SchedulingBlockerView {
+			t.Fatalf("%s: status=%d body=%s error=%v", user, w.Code, w.Body, err)
+		}
+		if user == "allowed" {
+			if len(response.Issues) != 0 || len(response.SchedulingBlockers) != 1 || response.SchedulingBlockers[0].AffectedWorkloads != 1 || response.SchedulingBlockers[0].Severity != issuesapi.SeverityCritical {
+				t.Fatalf("expected one visible manifestation in the blocker: %s", w.Body)
+			}
+			rt := chi.NewRouter()
+			rt.Get("/api/issues/resource/{kind}/{namespace}/{name}", s.handleResourceIssues)
+			local := httptest.NewRecorder()
+			rt.ServeHTTP(local, requestWithUser(http.MethodGet, "/api/issues/resource/Deployment/visible/blocked?group=apps&view=blockers", &auth.User{Username: user}))
+			var localIssues []issuesapi.Issue
+			if err := json.Unmarshal(local.Body.Bytes(), &localIssues); err != nil || local.Code != http.StatusOK || len(localIssues) != 2 {
+				t.Fatalf("expected the local issue with the same blocker key: status=%d body=%s error=%v", local.Code, local.Body, err)
+			}
+			var memberID string
+			for _, issue := range localIssues {
+				if issue.SchedulingBlocker != nil {
+					memberID = issue.SchedulingBlocker.ID
+				}
+			}
+			if memberID != response.SchedulingBlockers[0].ID {
+				t.Fatalf("expected the same blocker key on the local scheduling issue: %s", local.Body)
+			}
+			filtered := httptest.NewRecorder()
+			s.handleIssues(filtered, requestWithUser(http.MethodGet, "/api/issues?view=blockers&kind=Deployment&filter=source%20%3D%3D%20%27problem%27", &auth.User{Username: user}))
+			var problemOnly issuesapi.Response
+			if err := json.Unmarshal(filtered.Body.Bytes(), &problemOnly); err != nil || filtered.Code != http.StatusOK || len(problemOnly.SchedulingBlockers) != 0 ||
+				len(problemOnly.Issues) != 1 || problemOnly.Issues[0].Reason != "0/1 available" || problemOnly.Issues[0].Severity != issuesapi.SeverityCritical {
+				t.Fatalf("filtered scheduling evidence must leave the critical Deployment issue: status=%d body=%s error=%v", filtered.Code, filtered.Body, err)
+			}
+		} else if user == "partial" {
+			if len(response.Issues) != 1 || response.Issues[0].Reason != "0/2 available" ||
+				len(response.SchedulingBlockers) != 1 || response.SchedulingBlockers[0].Severity != issuesapi.SeverityWarning {
+				t.Fatalf("some failed replicas are unexplained, so the availability issue must remain: %s", w.Body)
+			}
+		} else {
+			wantGap := readreason.UserForbidden
+			if user == "paged" {
+				wantGap = readreason.ListTooLarge
+			}
+			if len(response.Issues) != 2 || len(response.SchedulingBlockers) != 0 || response.Issues[0].SchedulingBlocker != nil || response.SchedulingNodeGap != wantGap {
+				t.Fatalf("expected the original workload issues and %s when Node evidence is unavailable: %s", wantGap, w.Body)
+			}
+		}
+	}
+	if lists.Load() != 6 {
+		t.Fatalf("expected one Node list per request, got %d", lists.Load())
 	}
 }
 

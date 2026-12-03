@@ -127,7 +127,7 @@ describe('issues started since the last visit', () => {
     // an issue it withholds can't be counted.
     state.issues = { ...state.issues, data: { issues: [fresh[0], ...notNew] } }
     await render('/issues', ['db'])
-    expect(state.useIssues).toHaveBeenCalledWith(['db'], true)
+    expect(state.useIssues).toHaveBeenCalledWith(['db'], true, undefined, 'blockers')
     expect(row()?.textContent).toContain('1 issue started since')
   })
 

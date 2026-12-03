@@ -286,8 +286,12 @@ func foldGroup(members []Issue) Issue {
 		Degraded:          rep.Degraded,
 	}
 	reads := map[EvidenceRead]bool{}
+	g.SchedulingBlocker = rep.SchedulingBlocker
 	g.ExpectedWhenVerified = true
 	for _, member := range members {
+		if g.SchedulingBlocker != nil && (member.SchedulingBlocker == nil || *member.SchedulingBlocker != *g.SchedulingBlocker) {
+			g.SchedulingBlocker = nil
+		}
 		g.ExpectedWhenVerified = g.ExpectedWhenVerified && member.ExpectedWhenVerified
 		for _, read := range member.RequiredReads {
 			if !reads[read] {

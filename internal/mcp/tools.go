@@ -779,7 +779,7 @@ type getResourceInput struct {
 	Group        string `json:"group,omitempty" jsonschema:"API group when the kind is ambiguous (e.g. cluster.x-k8s.io for CAPI Cluster vs CNPG Cluster)"`
 	Namespace    string `json:"namespace,omitempty" jsonschema:"namespace for namespaced kinds. Leave empty for cluster-scoped kinds (Node, ClusterRole, ClusterRoleBinding, IngressClass, PriorityClass, StorageClass, etc.)."`
 	Name         string `json:"name" jsonschema:"resource name"`
-	Include      string `json:"include,omitempty" jsonschema:"comma-separated: events, metrics, changes, revisions, issues, drain-plan, identity (observed uid + resourceVersion), source (repo/commit, GitOps rev). Before manage_workload rollback, get revisions for Deployment/StatefulSet/DaemonSet/Rollout; isStable is the Rollout abort target. issues adds up to 3 relatedIssues; pod/template differences in them are context, not proof of admission mutation. drain-plan (Node only) is a read-only estimate for a drain with force, DaemonSets ignored and emptyDir data deleted (see its options), not eviction history; a default manage_node drain doesn't force, so unmanaged pods it lists as evicted would stay behind and leave that drain incomplete. Independent of context. Logs: get_pod_logs, get_workload_logs or diagnose."`
+	Include      string `json:"include,omitempty" jsonschema:"comma-separated: events, metrics, changes, revisions, issues, scheduling-blocker (local issues with verified blocker membership), drain-plan, identity (observed uid + resourceVersion), source (repo/commit, GitOps rev). Before manage_workload rollback, get revisions for Deployment/StatefulSet/DaemonSet/Rollout; isStable is the Rollout abort target. issues adds up to 3 relatedIssues; pod/template differences in them are context, not proof of admission mutation. drain-plan (Node only) is a read-only estimate for a drain with force, DaemonSets ignored and emptyDir data deleted (see its options), not eviction history; a default manage_node drain doesn't force, so unmanaged pods it lists as evicted would stay behind and leave that drain incomplete. Independent of context. Logs: get_pod_logs, get_workload_logs or diagnose."`
 	Relationship string `json:"relationship,omitempty" jsonschema:"a field a partial-preview warning named, e.g. dependents: returns up to 200 of it"`
 	Context      string `json:"context,omitempty" jsonschema:"resourceContext tier: 'basic' (default; attaches relationships and available resource-specific summaries) or 'none' (bare minified resource, wrapped as {resource, ...} when warnings note Pod/template divergence or staleEnv lists env holding a pre-write Secret/ConfigMap value). For full diagnostic tier with logs + events bundled, use the diagnose tool for supported kinds."`
 }
@@ -826,6 +826,9 @@ type searchInput struct {
 }
 
 type issuesInput struct {
+	View      string `json:"view,omitempty" jsonschema:"blockers groups workloads sharing a verified scheduling blocker before limiting results"`
+	Blocker   string `json:"blocker,omitempty" jsonschema:"with view=blockers, return workload issues for this blocker ID"`
+	After     string `json:"after,omitempty" jsonschema:"with blocker, continue after this workload issue ID"`
 	Namespace string `json:"namespace,omitempty" jsonschema:"filter to one namespace"`
 	Severity  string `json:"severity,omitempty" jsonschema:"comma-separated: critical,warning"`
 	Kind      string `json:"kind,omitempty" jsonschema:"comma-separated kind filter (e.g. Deployment,Pod)"`
@@ -1210,9 +1213,9 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 	var issueSummary *resourcecontext.IssueSummary
 	var issueRows []issues.Issue
 	var nodeCertificateReport *k8s.NodeCertificateReport
-	if !skipContext || includes["issues"] {
+	if !skipContext || includes["issues"] || includes["scheduling-blocker"] {
 		gvk := rawObj.GetObjectKind().GroupVersionKind()
-		issueSummary, issueRows, nodeCertificateReport = computeMCPIssueContext(ctx, cache, gvk.Group, gvk.Kind, namespace, name, includes["issues"])
+		issueSummary, issueRows, nodeCertificateReport = computeMCPIssueContext(ctx, cache, gvk.Group, gvk.Kind, namespace, name, includes["issues"], includes["scheduling-blocker"])
 	}
 	if nodeCertificateReport != nil {
 		node, ok := rawObj.(*corev1.Node)
@@ -1295,7 +1298,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 	if nodeCertificateReport != nil {
 		result["nodeCertificateReport"] = nodeCertificateReport
 	}
-	if includes["issues"] {
+	if includes["issues"] || includes["scheduling-blocker"] {
 		attachRelatedIssueDetails(result, issueRows)
 	}
 	if resourceCtx != nil {
@@ -1591,14 +1594,14 @@ func attachResourceExtras(ctx context.Context, cache *k8s.ResourceCache, result 
 	var unknown []string
 	for tok := range includes {
 		switch tok {
-		case "events", "metrics", "logs", "changes", "revisions", "issues", "drain-plan", "identity", "source":
+		case "events", "metrics", "logs", "changes", "revisions", "issues", "scheduling-blocker", "drain-plan", "identity", "source":
 		default:
 			unknown = append(unknown, tok)
 		}
 	}
 	if len(unknown) > 0 {
 		sort.Strings(unknown)
-		result["includeError"] = fmt.Sprintf("unknown include value(s): %s (valid: events, metrics, changes, revisions, issues, drain-plan, identity, source)", strings.Join(unknown, ", "))
+		result["includeError"] = fmt.Sprintf("unknown include value(s): %s (valid: events, metrics, changes, revisions, issues, scheduling-blocker, drain-plan, identity, source)", strings.Join(unknown, ", "))
 	}
 
 }
@@ -2637,6 +2640,10 @@ func handleListNamespaces(ctx context.Context, req *mcp.CallToolRequest, input s
 }
 
 func handleIssuesTool(ctx context.Context, _ *mcp.CallToolRequest, input issuesInput) (*mcp.CallToolResult, any, error) {
+	blockerView := input.View == "blockers"
+	if err := issues.ValidateSchedulingBlockerQuery(blockerView, input.Blocker, input.After); err != nil {
+		return nil, nil, err
+	}
 	conn := k8s.BoundOrCurrent(ctx)
 	provider := issues.NewCacheProviderFor(conn)
 	if provider == nil {
@@ -2653,7 +2660,7 @@ func handleIssuesTool(ctx context.Context, _ *mcp.CallToolRequest, input issuesI
 	} else {
 		allowedNamespaces = filterNamespacesForUser(ctx, nil)
 		if allowedNamespaces != nil && len(allowedNamespaces) == 0 {
-			return toJSONResult(map[string]any{"issues": []issues.Issue{}, "total": 0, "total_matched": 0})
+			return toJSONResult(issuesapi.Response{Issues: []issuesapi.Issue{}, SchedulingBlockerView: input.View == "blockers"})
 		}
 	}
 	severities, err := parseSeverityList(input.Severity)
@@ -2684,14 +2691,22 @@ func handleIssuesTool(ctx context.Context, _ *mcp.CallToolRequest, input issuesI
 		filters.Filter = f
 	}
 	composeFilters := filters
+	if blockerView {
+		provider.ReadSchedulingBlockerEvidence(ctx)
+		composeFilters.Severities = nil
+		composeFilters.FoldSchedulingAvailability = true
+	}
 	composeFilters.Limit = issues.NoLimit
 	composeFilters.Filter = nil
 	out, stats := issues.ComposeWithStats(provider, composeFilters)
 	helmIssues, helmUnchecked, helmIncomplete := nativeHelmIssuesForContext(ctx, input.Namespace, filters)
-	out, stats = issues.MergeExternalIssues(out, stats, filters, helmIssues)
-	// Shared base response shape (issues.ListResponse), then MCP-specific
-	// enrichments below.
-	resp := issues.NewListResponse(out, stats)
+	var resp issues.ListResponse
+	if blockerView {
+		resp = issues.ProjectSchedulingBlockerList(out, stats, filters, helmIssues, provider, input.Blocker, input.After)
+	} else {
+		out, stats = issues.MergeExternalIssues(out, stats, filters, helmIssues)
+		resp = issues.NewListResponse(out, stats)
+	}
 	if helmIncomplete {
 		resp.UncheckedSources = append(resp.UncheckedSources, helmUnchecked)
 	}
@@ -2705,10 +2720,10 @@ func handleIssuesTool(ctx context.Context, _ *mcp.CallToolRequest, input issuesI
 	// global recent_changes list can't bind to individual issues. It runs
 	// first because it can withdraw an issue's timing, which the
 	// recent_changes reason below reads.
-	if len(allowedNamespaces) == 1 {
+	if len(allowedNamespaces) == 1 && (!blockerView || input.Blocker != "") {
 		attachIssueChangeCorrelation(ctx, &resp)
 	}
-	if len(allowedNamespaces) == 1 && stats.TotalMatched == len(out) && meaningfulchanges.IssueChangesQueryEligible(input.Kind, input.Filter, input.Severity) {
+	if !blockerView && len(allowedNamespaces) == 1 && stats.TotalMatched == len(out) && meaningfulchanges.IssueChangesQueryEligible(input.Kind, input.Filter, input.Severity) {
 		if recentChangesReason := meaningfulchanges.IssueChangesReason(out); recentChangesReason != "" {
 			recentResult, err := meaningfulchanges.Recent(ctx, meaningfulchanges.Query{
 				Namespaces: []string{allowedNamespaces[0]},
@@ -2734,10 +2749,10 @@ func handleIssuesTool(ctx context.Context, _ *mcp.CallToolRequest, input issuesI
 		}
 	}
 	// Steering hint when the issue list was capped (MCP-only).
-	if stats.TotalMatched > len(out) {
+	if input.Blocker == "" && resp.TotalMatched > resp.Total {
 		resp.NarrowHint = fmt.Sprintf(
 			"returned %d of %d issues — narrow with namespace=, kind=, severity=critical, add filter= CEL, or raise limit (cap 1000)",
-			len(out), stats.TotalMatched,
+			resp.Total, resp.TotalMatched,
 		)
 	}
 	if resp.ClusterContext != nil && resp.ClusterContext.DNSConfig != nil && resp.ClusterContext.DNSConfig.Hint != "" {
@@ -2750,6 +2765,9 @@ func handleIssuesTool(ctx context.Context, _ *mcp.CallToolRequest, input issuesI
 		if visibility := k8s.BuildVisibilitySummary(result, k8s.VisibilityNamespace(allowedNamespaces)); visibility != nil {
 			resp.Visibility = visibility
 		}
+	}
+	if blockerView && !k8s.StillBound(ctx) {
+		return nil, nil, errConnectionChanged()
 	}
 	return toJSONResult(resp)
 }
