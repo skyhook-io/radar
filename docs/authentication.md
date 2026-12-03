@@ -697,7 +697,8 @@ With sign-in on, Radar acts as each user, so by default it can do anything any u
 **What it doesn't promise:**
 
 - Radar's own reads are outside the ceiling. The ServiceAccount still fills the shared cache, including every Secret in the cluster when sign-in is on. Radar serves a Secret's values from that cache only where the ceiling allows reading Secrets (see below); lists, topology, timeline, issues and search show Secrets as before.
-- Allowing workload changes in a namespace means allowing code to run there, as any service account in that namespace. "Change" also allows creating, through server-side apply.
+- Allowing workload changes in a namespace means allowing code to run there, as any service account in that namespace.
+- Patch also creates missing objects through server-side apply, so `operate` and `edit` can create the types they may change.
 - GitOps controllers act with their own power: a sync Radar is allowed to start can do whatever the controller can.
 - Permissions granted to Radar's ServiceAccount outside the chart can undo the ceiling. A leftover plain `impersonate` grant bypasses it entirely.
 - It doesn't limit *who* Radar can act as. [User-token mode](#user-token-mode) does that.
