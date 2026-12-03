@@ -665,12 +665,12 @@ auth:
         namespaces: [staging]
       gitops:
         allow: [operate]
-        namespaces: [argocd]      # Argo CD's Secrets stay hidden
+        namespaces: [argocd]
       platform:
         allow: [nodes]            # no namespaces: cluster-wide
 ```
 
-Grant in the namespace where the object you act on lives: `argocd` for Argo CD Applications, `velero` for Velero schedules and backups. Where the controller's effects land doesn't matter to the ceiling.
+Grant in the namespace where the object you act on lives: `argocd` for Argo CD Applications, `velero` for Velero schedules and backups. The ceiling checks only Radar's request; what the controller then does, it does with its own account (see [What it doesn't promise](#what-it-doesnt-promise)).
 
 #### Capabilities
 
@@ -717,7 +717,7 @@ The catalogue: `configmaps`, `endpoints`, `persistentvolumeclaims`, `pods`, `rep
 | Day-to-day operations in production: restart, scale and roll back in shop and payments, no YAML edits | `prod: {allow: [operate], namespaces: [shop, payments]}` |
 | Full editing in staging, operations only in production | `staging: {allow: [edit, secrets], namespaces: [staging]}` · `prod: {allow: [operate], namespaces: [shop, payments]}` |
 | Terminals only where debugging is allowed | `prod: {allow: [operate], namespaces: [shop, payments]}` · `debug: {allow: [shell], namespaces: [shop]}` |
-| Sync Argo CD apps without seeing its credentials (repo and cluster Secrets stay hidden) | `gitops: {allow: [operate], namespaces: [argocd]}` |
+| Sync Argo CD apps. `operate` in `argocd` can also change Argo CD's own workloads, so treat it as Argo CD's full power | `gitops: {allow: [operate], namespaces: [argocd]}` |
 | Teams run Helm in their own namespaces | `team-a: {allow: [edit, secrets], namespaces: [team-a]}` |
 | Trigger Velero backups and read their logs and resource lists | `backups: {allow: [operate], namespaces: [velero]}` |
 | Read Agent Substrate's actors and templates | `substrate: {allow: [operate], namespaces: [ate-system]}` |
@@ -796,7 +796,7 @@ So these screens need `operate` in Velero's namespace. Grant it only to people w
 - Radar's own reads are outside the ceiling, including every Secret in the cluster when sign-in is on. The `secrets` capability decides what Radar shows people, not what Radar's cache holds.
 - Allowing workload changes in a namespace allows code to run there, as any ServiceAccount in that namespace.
 - Patch can create: server-side apply makes an object that doesn't exist yet, so `operate` and `edit` can create the types they may change.
-- GitOps controllers act with their own power: an Argo CD sync allowed in `argocd` deploys wherever the Application points, and prune can delete namespaces.
+- GitOps objects act with the controller's power. An Argo CD Application or Flux object that `operate` or `edit` may change in a namespace, including team namespaces under Argo CD apps-in-any-namespace or Flux tenants, deploys with the controller's account, cluster-admin by default. Lock the controller down to change that: Flux's multi-tenancy flags such as `--no-cross-namespace-refs` and `--default-service-account`, or Argo CD AppProjects that limit sources, destinations and kinds. Prune can delete namespaces.
 - Constrained mode doesn't limit who Radar can act as; user-token mode does that. People in `system:masters` can't be impersonated in this mode, and Radar refuses ServiceAccount users.
 - Kubernetes takes up to 10 seconds to apply a tightened ceiling.
 - Permissions granted outside this chart can undo the ceiling. Constrained mode only holds if nothing else grants Radar's service account impersonation or admin rights. Check:

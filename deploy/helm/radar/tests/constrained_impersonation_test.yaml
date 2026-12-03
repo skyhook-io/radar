@@ -467,7 +467,7 @@ tests:
       - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-shell, namespace: payments, any: true}
         not: true
 
-  - it: "use case: sync Argo CD apps without seeing its credentials"
+  - it: "use case: sync Argo CD apps, with no Secret values in argocd"
     template: templates/clusterrole-impersonation.yaml
     set:
       auth.impersonation.grants.gitops: {allow: [operate], namespaces: [argocd]}
