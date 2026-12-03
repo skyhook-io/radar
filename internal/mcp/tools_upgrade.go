@@ -141,11 +141,6 @@ func (a mcpUpgradeAuthorizer) CanGetSubresource(group, resource, subresource str
 	return upgrade.EvidenceAuthorizationDecision{Allowed: allowed, Authoritative: true}
 }
 
-// PersonCanGetSubresource is CanGetSubresource: neither applies the ceiling here.
-func (a mcpUpgradeAuthorizer) PersonCanGetSubresource(group, resource, subresource string) upgrade.EvidenceAuthorizationDecision {
-	return a.CanGetSubresource(group, resource, subresource)
-}
-
 func (a mcpUpgradeAuthorizer) FilterNamespacesByCanList(group, resource string, namespaces []string) ([]string, bool) {
 	return filterNamespacesByCanReadDecision(a.ctx, group, resource, "list", namespaces)
 }

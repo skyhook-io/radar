@@ -121,23 +121,6 @@ func (a httpUpgradeAuthorizer) CanGetSubresource(group, resource, subresource st
 	return upgrade.EvidenceAuthorizationDecision{Allowed: allowed, Authoritative: authoritative}
 }
 
-func (a httpUpgradeAuthorizer) PersonCanGetSubresource(group, resource, subresource string) upgrade.EvidenceAuthorizationDecision {
-	user := auth.UserFromContext(a.r.Context())
-	if user == nil {
-		return upgrade.EvidenceAuthorizationDecision{Allowed: true, Authoritative: true}
-	}
-	client := k8s.BoundOrCurrent(a.r.Context()).Client()
-	if client == nil {
-		return upgrade.EvidenceAuthorizationDecision{}
-	}
-	allowed, err := auth.SubjectCanISubresource(a.r.Context(), client, user.Username, user.Groups, "", group, resource, subresource, "get")
-	if err != nil {
-		log.Printf("[upgrade-impact] authorization failed for get on %s/%s: %v", resource, subresource, err)
-		return upgrade.EvidenceAuthorizationDecision{}
-	}
-	return upgrade.EvidenceAuthorizationDecision{Allowed: allowed, Authoritative: true}
-}
-
 func (a httpUpgradeAuthorizer) FilterNamespacesByCanList(group, resource string, namespaces []string) ([]string, bool) {
 	return a.s.filterNamespacesByCanReadDecision(a.r, group, resource, "list", namespaces)
 }

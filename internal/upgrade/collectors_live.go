@@ -381,27 +381,8 @@ func collectUpgradeNodeRuntimeEvidence(ctx context.Context, nodes []*corev1.Node
 }
 
 func collectUpgradeNodeRuntimeEvidenceWithClient(ctx context.Context, client rest.Interface, nodes []*corev1.Node, includeConfig bool) ([]upgradereadiness.NodeRuntimeEvidence, bool, bool) {
-	evidence, forbidden, ceiling, _ := collectNodeRuntimeEvidence(ctx, nodes, includeConfig, func(ctx context.Context, node *corev1.Node, endpoint string) ([]byte, error) {
-		return fetchUpgradeNodeEvidence(ctx, client, node.Name, endpoint)
-	})
-	return evidence, forbidden, ceiling
-}
-
-// collectNodeRuntimeEvidence also reports why kubelets read directly gave
-// nothing (fetch returns a *kubeletError for those).
-func collectNodeRuntimeEvidence(ctx context.Context, nodes []*corev1.Node, includeConfig bool, fetch func(context.Context, *corev1.Node, string) ([]byte, error)) ([]upgradereadiness.NodeRuntimeEvidence, bool, bool, []upgradereadiness.NodeRuntimeFailure) {
 	results := make([]upgradereadiness.NodeRuntimeEvidence, len(nodes))
 	var ceilingObserved atomic.Bool
-	var failuresMu sync.Mutex
-	failures := map[upgradereadiness.NodeRuntimeFailure]bool{}
-	recordKubeletFailure := func(err error) {
-		var kerr *kubeletError
-		if errors.As(err, &kerr) {
-			failuresMu.Lock()
-			failures[kerr.failure] = true
-			failuresMu.Unlock()
-		}
-	}
 	forbiddenByNode := make([]bool, len(nodes))
 	failureCountByNode := make([]int, len(nodes))
 	firstFailureByNode := make([]error, len(nodes))
@@ -429,9 +410,8 @@ func collectNodeRuntimeEvidence(ctx context.Context, nodes []*corev1.Node, inclu
 					metricsCh <- nodeRuntimeFetch{}
 				} else {
 					go func() {
-						raw, err := fetch(ctx, job.node, "metrics")
+						raw, err := fetchUpgradeNodeEvidence(ctx, client, job.node.Name, "metrics")
 						if err != nil {
-							recordKubeletFailure(err)
 							forbidden := apierrors.IsForbidden(err)
 							if forbidden {
 								if code, _, _ := k8s.RadarRefusal(err); code == k8s.ErrorCodeRadarCeiling {
@@ -451,9 +431,8 @@ func collectNodeRuntimeEvidence(ctx context.Context, nodes []*corev1.Node, inclu
 				}
 				if includeConfig {
 					go func() {
-						raw, err := fetch(ctx, job.node, "configz")
+						raw, err := fetchUpgradeNodeEvidence(ctx, client, job.node.Name, "configz")
 						if err != nil {
-							recordKubeletFailure(err)
 							forbidden := apierrors.IsForbidden(err)
 							if forbidden {
 								if code, _, _ := k8s.RadarRefusal(err); code == k8s.ErrorCodeRadarCeiling {
@@ -530,12 +509,7 @@ dispatch:
 	if failedRequests > 0 {
 		log.Printf("[upgrade-impact] node runtime evidence had %d non-authorization failures across %d/%d nodes (first: %v)", failedRequests, failedNodes, len(nodes), firstFailure)
 	}
-	var failureList []upgradereadiness.NodeRuntimeFailure
-	for failure := range failures {
-		failureList = append(failureList, failure)
-	}
-	slices.Sort(failureList)
-	return results, forbiddenObserved, ceilingObserved.Load(), failureList
+	return results, forbiddenObserved, ceilingObserved.Load()
 }
 
 func fetchUpgradeNodeEvidence(ctx context.Context, client rest.Interface, nodeName, endpoint string) ([]byte, error) {

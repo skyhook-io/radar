@@ -24,19 +24,6 @@ const (
 	APIMetricsLineLimit                       = 64 << 10
 )
 
-// NodeRuntimeFailure is why Radar couldn't read a kubelet directly.
-type NodeRuntimeFailure string
-
-const (
-	// NodeRuntimeKubeletUntrusted: the kubelet's serving certificate isn't
-	// signed by the cluster CA, so Radar sent it nothing.
-	NodeRuntimeKubeletUntrusted NodeRuntimeFailure = "kubelet_certificate_untrusted"
-	// NodeRuntimeKubeletUnreachable: Radar's pod couldn't reach the kubelet.
-	NodeRuntimeKubeletUnreachable NodeRuntimeFailure = "kubelet_unreachable"
-	// NodeRuntimeKubeletForbidden: the kubelet refused Radar's own identity.
-	NodeRuntimeKubeletForbidden NodeRuntimeFailure = "kubelet_forbidden"
-)
-
 type Verdict string
 
 const (
@@ -121,12 +108,6 @@ type Input struct {
 	// NodeProxyRadarCeiling records that an observed nodes/proxy refusal
 	// came from the ceiling constrained impersonation puts on Radar.
 	NodeProxyRadarCeiling bool
-	// NodeRuntimeDirect records that Radar read kubelets itself, as its own
-	// identity, after checking the person may get nodes/metrics and
-	// nodes/configz; NodeProxyForbidden then means that check denied them.
-	NodeRuntimeDirect bool
-	// NodeRuntimeFailures says why kubelets Radar read directly gave nothing.
-	NodeRuntimeFailures []NodeRuntimeFailure
 	// NodeRuntimeEvidence is nil when kubelet metrics and configuration could not be inspected.
 	NodeRuntimeEvidence []NodeRuntimeEvidence
 
