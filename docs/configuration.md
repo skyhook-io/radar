@@ -1646,8 +1646,8 @@ output) for plain text. URLs, tokens, and suggested commands remain unstyled.
 
 ### What Radar sends
 
-Until you connect a cluster to Cloud, Radar makes three kinds of outbound
-request, all to Skyhook, none containing your resources, logs or events:
+Until you connect a cluster to Cloud, Radar makes these outbound requests,
+all to Skyhook, none containing your resources, logs or events:
 
 - **Update check** — to `releases.skyhook.io`, with the Radar version, OS/arch,
   install method, whether it is running locally or in-cluster, and the
@@ -1661,6 +1661,27 @@ request, all to Skyhook, none containing your resources, logs or events:
   opened the dialog, which one (a fixed name such as `ai-setup`). No
   identifiers are sent. `RADAR_CLOUD_FUNNEL=off` stops this request from ever
   happening.
+- **Poll answers**: only while you answer the in-app "help us improve Radar
+  OSS" poll, to `usage.radarhq.io/poll`. Answers are sent each time you move
+  to the next screen, so they count even if you stop partway; closing the
+  poll sends nothing more. Every send
+  carries all your answers so far, a random ID made for that one response, and
+  coarse facts about the install: Radar version, OS, install method, local or
+  in-cluster, and install age in three buckets. A changed or skipped answer
+  replaces the earlier one. It carries no install or browser identifier. Your
+  IP is not stored with the answers, though the server sees it in transit.
+  Free-text answers are sent exactly as written, so leave out anything you
+  wouldn't want to share. An email is sent only if you add it on the last
+  screen and ask for a call. The email is linked to
+  that response so we can reply, and stored in our CRM marked as coming from
+  the poll. It does not sign you up for marketing email. The poll is offered
+  at most once every 90 days, and not before two weeks and five separate days
+  of use, and only until the round's end date, which is built into Radar. A
+  shared Radar (in a cluster, behind sign-in, or on an address others can
+  reach) offers it to each viewer separately, whatever its usage-stats
+  setting, and offers the call only behind sign-in. It is never offered on
+  development builds, in Radar Cloud or with `--cloud-url`. `RADAR_POLL=off`
+  turns it off (in-cluster, set it through the chart's `env` value).
 
 Disable automatic version checks with `--no-version-check`,
 `RADAR_DISABLE_VERSION_CHECK=1` (or `true`), or `"noVersionCheck": true` in

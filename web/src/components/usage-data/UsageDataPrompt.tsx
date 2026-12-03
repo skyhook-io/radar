@@ -8,6 +8,7 @@ import { launchNoticeHoldsCorner, resolveLaunch } from '../product-hunt/launchWi
 import { UsageDataAnswered, UsageDataBlurb } from './UsageDataAsk'
 import { useAnimatedUnmount } from '../../hooks/useAnimatedUnmount'
 import { TRANSITION_MENU, overlayExitMs, overlayTransitionStyle } from '../../utils/animation'
+import { useNudgeVisible } from '../nudges/activeNudges'
 
 // Long enough that the first thing a new user sees is their cluster, not a
 // question about it.
@@ -90,6 +91,7 @@ export function UsageDataPrompt({ status }: { status: UsageDataStatus | undefine
   }, [answer])
 
   const show = latched && !dismissed && cardStillAsking(status, answer)
+  useNudgeVisible('usage-prompt', show)
   useEffect(() => {
     if (!show) return
     promptOnScreen = true

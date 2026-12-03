@@ -72,6 +72,8 @@ import { useUsageData, useUsageRecording } from './api/usage-data'
 import { UsageDataPrompt } from './components/usage-data/UsageDataPrompt'
 import { ProductHuntNotice } from './components/product-hunt/ProductHuntNotice'
 import { useProductHuntRailEntry } from './components/product-hunt/useProductHuntRailEntry'
+import { OssPoll } from './components/poll/OssPoll'
+import { useNudgeVisible } from './components/nudges/activeNudges'
 import { ShortcutHelpOverlay } from './components/ui/ShortcutHelpOverlay'
 import { DiagnosticsOverlay, type DiagnosticsFocus } from './components/ui/DiagnosticsOverlay'
 import { useEventSource } from './hooks/useEventSource'
@@ -2815,6 +2817,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       {!navCustomization.embedded && <WhatsNew onNavigate={navigateToPath} usageData={usageData.data} />}
       {!navCustomization.embedded && <UsageDataPrompt status={usageData.data} />}
       {!navCustomization.embedded && <ProductHuntNotice usageData={usageData.data} usageDataPending={usageData.isPending} />}
+      {/* The OSS poll is a nudge to standalone users only; never inside a host app. */}
+      {!navCustomization.embedded && <OssPoll />}
 
       {/* Bottom Dock for Terminal/Logs */}
       <BottomDock viewNamespaces={namespaces} />
@@ -2907,6 +2911,13 @@ function GitHubStarButton() {
   const [showCallout, setShowCallout] = useState(false)
   const calloutRef = useRef<HTMLDivElement>(null)
   const buttonRef = useRef<HTMLAnchorElement>(null)
+  // The button is hidden in narrow windows; a callout nobody can see is not a
+  // nudge, and must not hold the others back.
+  const [calloutOnScreen, setCalloutOnScreen] = useState(false)
+  useEffect(() => {
+    setCalloutOnScreen(showCallout && (buttonRef.current?.getClientRects().length ?? 0) > 0)
+  }, [showCallout])
+  useNudgeVisible('github-star', calloutOnScreen)
 
   useEffect(() => {
     // Fetch star count from GitHub public API
