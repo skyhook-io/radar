@@ -328,11 +328,11 @@ configured, including the namespace limit and whether Radar disables pod
 exec. Configure these through the Radar install. For an install managed by
 GitOps, update the values or manifests in Git.
 
-**Check permissions** asks Kubernetes whether the Radar agent can list or
-watch Secrets across all namespaces, or get any Secret. It does not read
-Secret objects. A denied check does not rule out grants in particular
-namespaces or on particular names. People and background identities have
-separate authorization. Older agents can still use supported managed grants
+**Radar’s Secret access** automatically asks Kubernetes whether the Radar
+ServiceAccount can list or watch Secrets across all namespaces, or get any
+Secret. It reads no Secret objects. Namespace-specific and named-Secret grants
+can still apply. People and background jobs use their own Kubernetes
+permissions. Older Radar installs can still use supported managed grants
 while the installed settings and Secret checks show as unavailable.
 
 ### Cloud Owner permissions
@@ -368,7 +368,7 @@ permission, check that chart-managed Owner RBAC and the matching collection
 `rbac.crdGroups.velero`) are enabled. `rbac.crdGroups.all=true` also enables them.
 
 If Access can change a grant but cannot verify it on an older Radar version,
-update the agent. If the cluster already approves the grant and Kubernetes
+update Radar. If the cluster already approves the grant and Kubernetes
 reports missing permissions, check the installed Radar role bindings.
 You can also give people access directly through Kubernetes role bindings.
 Access switches apply only to the managed grants.
@@ -467,7 +467,7 @@ Auto mode uses working OpenCost-compatible Prometheus metrics first, then a
 Kubecost 3 Aggregator in the connected cluster. Radar tries the Aggregator's
 named `tcp-api` port 9004 first. Without an API key, an authentication rejection
 can fall back to the same Service's `tcp-api-rbac` port 9008 for SAML/OIDC-enabled
-Kubecost. Configuring a key disables that bypass. A federated agent-only cluster
+Kubecost. Configuring a key disables that bypass. A federated cluster without a local Aggregator
 has no local Aggregator, so configure its central endpoint and cluster ID:
 
 ```bash
@@ -517,7 +517,7 @@ trend charts remain unavailable for Kubecost.
 | `persistence.enabled` | Enable PVC for SQLite | `false` |
 | `cost.source` | Cost source: `auto`, `prometheus`, or `kubecost`; controls stay editable only when this and the Kubecost URL, cluster ID, and Secret are empty | `""` |
 | `cost.currency` | Optional ISO 4217 override for OpenCost/Kubecost values; empty auto-detects, then uses USD | `""` |
-| `cost.kubecost.url` | Kubecost 3 Aggregator URL; blank discovers local `tcp-api:9004` and may fall back to `tcp-api-rbac:9008` without a key; agent-only clusters need their central URL | `""` |
+| `cost.kubecost.url` | Kubecost 3 Aggregator URL; blank discovers local `tcp-api:9004` and may fall back to `tcp-api-rbac:9008` without a key; clusters without a local Aggregator need the central URL | `""` |
 | `cost.kubecost.clusterId` | Cluster ID filter; blank detects literal `CLUSTER_ID` from the local FinOps Agent/Aggregator | `""` |
 | `cost.kubecost.existingSecret` | Secret holding an optional Kubecost service-account API key; setting it disables automatic port-9008 auth bypass | `""` |
 | `cost.kubecost.existingSecretKey` | Key within `cost.kubecost.existingSecret`; sent as `X-API-KEY` | `api-key` |
@@ -789,7 +789,7 @@ Logs, port-forward, workload actions, Helm and alerts don't depend on exec. This
 setting only affects Radar: anyone Kubernetes RBAC allows can still use
 `kubectl exec`.
 
-### In-app Agent Upgrades (opt-in, for Radar Cloud users)
+### In-app Radar upgrades (opt-in, for Radar Cloud users)
 
 `rbac.selfUpgrade: true` lets a Radar Cloud organization owner trigger one-click upgrades from the web UI — no terminal or cloud credentials needed. It does not upgrade anything automatically. Disabled by default; only needed when connecting to Radar Cloud (the install wizard sets this automatically).
 
