@@ -1261,6 +1261,9 @@ API group is part of a resource's identity. Radar infers the canonical group for
 
 This selects the Argo Rollout workload path; it does not imply that `diagnose` supports arbitrary custom resource shapes.
 
+Missing ConfigMaps and Secrets referenced by direct Pod volumes appear in
+`issues` only when a regular, init, or ephemeral container mounts that volume.
+
 Running, non-terminating Pods blocked by a declared readiness gate appear as `readiness_failed`
 after five minutes with `Ready=False/ReadinessGatesNotReady` and
 `ContainersReady=True`. Each transition gets that grace, so a long startup does

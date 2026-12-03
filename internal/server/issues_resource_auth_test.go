@@ -97,6 +97,55 @@ func TestIssuesAPICompletedPodsRemainQuiet(t *testing.T) {
 	}
 }
 
+func TestIssuesAPISkipsUnusedConfigMapVolume(t *testing.T) {
+	running := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "running", Namespace: "default"},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "app"}},
+			Volumes: []corev1.Volume{{
+				Name: "config",
+				VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{Name: "absent"},
+				}},
+			}},
+		},
+		Status: corev1.PodStatus{
+			Phase:      corev1.PodRunning,
+			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+		},
+	}
+	pending := running.DeepCopy()
+	pending.Name = "pending"
+	pending.Status = corev1.PodStatus{Phase: corev1.PodPending}
+	pending.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "config", MountPath: "/config"}}
+	objects := append(testNamespaces("default"), running, pending)
+	useTestResourceCache(t, fake.NewClientset(objects...))
+	deadline := time.Now().Add(5 * time.Second)
+	cache := k8s.GetResourceCache()
+	for time.Now().Before(deadline) && !cache.IsKindReady("configmaps") {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	s := newAuthServer(auth.Config{Mode: "none"})
+	w := resourceIssuesRequest(t, s, "/api/issues?namespace=default&kind=Pod")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var response issuesapi.Response
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	var missingConfig []issuesapi.Issue
+	for _, issue := range response.Issues {
+		if issue.Category == issuesapi.CategoryMissingConfigRef {
+			missingConfig = append(missingConfig, issue)
+		}
+	}
+	if len(missingConfig) != 1 || missingConfig[0].Name != pending.Name || missingConfig[0].Severity != issues.SeverityCritical {
+		t.Fatalf("expected only the Pod mounting the missing ConfigMap to report a critical config issue, got %+v", missingConfig)
+	}
+}
+
 // Namespaced issues follow the drawer: namespace access opens a Deployment,
 // so it opens the Deployment's issues too, with no per-kind check.
 // Fixture: TestMain seeds Deployment broken/stuck-app with no available replicas.
