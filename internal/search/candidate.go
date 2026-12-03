@@ -42,7 +42,7 @@ func fromObject(obj runtime.Object, kind string) (candidate, bool) {
 // caller (we don't trust the unstructured's Kind since informers strip
 // TypeMeta). A Trivy report's scanned image is part of identity, for image:
 // modifiers.
-func identityFromUnstructured(u *unstructured.Unstructured, kind, group string, allowTrivyReport bool) candidate {
+func identityFromUnstructured(u *unstructured.Unstructured, kind, group string) candidate {
 	c := candidate{
 		Kind:        kind,
 		Group:       group,
@@ -52,7 +52,7 @@ func identityFromUnstructured(u *unstructured.Unstructured, kind, group string, 
 		Annotations: u.GetAnnotations(),
 	}
 	c.Images = imagesFromUnstructured(u)
-	if group == trivyGroup && allowTrivyReport {
+	if group == trivyGroup {
 		if img := aicontext.TrivyArtifactImage(asMap(u.Object["report"])); img != "" {
 			c.Images = append(c.Images, img)
 		}

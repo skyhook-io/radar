@@ -364,7 +364,7 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 				}
 			}
 			pending = append(pending, pendingHit{
-				hit: buildHit(score, matched, snippets, c, opts.Include, obj, nil, findings.disabled),
+				hit: buildHit(score, matched, snippets, c, opts.Include, obj, nil),
 				obj: obj,
 				c:   c,
 			})
@@ -645,7 +645,7 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 				}
 				continue
 			}
-			c := identityFromUnstructured(u, kind, gvr.Group, !findings.disabled)
+			c := identityFromUnstructured(u, kind, gvr.Group)
 			c.Resource = gvr.Resource
 			if inScope != nil && !inScope[c.Namespace] {
 				continue
@@ -690,7 +690,7 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 				}
 			}
 			pending = append(pending, pendingHit{
-				hit: buildHit(score, matched, snippets, c, opts.Include, nil, u, findings.disabled),
+				hit: buildHit(score, matched, snippets, c, opts.Include, nil, u),
 				u:   u,
 				c:   c,
 			})
@@ -892,7 +892,7 @@ func isClusterScopedKind(kind string) bool {
 // done here — it happens in Search's post-truncation loop so the
 // expensive topology lookups + issue-index reads only run for the hits
 // that survive sort + Limit truncation.
-func buildHit(score int, matched []MatchedField, snippets []MatchSnippet, c candidate, mode IncludeMode, obj runtime.Object, u *unstructured.Unstructured, checksDisabled bool) Hit {
+func buildHit(score int, matched []MatchedField, snippets []MatchSnippet, c candidate, mode IncludeMode, obj runtime.Object, u *unstructured.Unstructured) Hit {
 	h := Hit{
 		Score:     score,
 		Kind:      c.Kind,
@@ -910,11 +910,7 @@ func buildHit(score int, matched []MatchedField, snippets []MatchSnippet, c cand
 				h.Summary = s
 			}
 		} else if u != nil {
-			target := u
-			if checksDisabled && c.Group == trivyGroup && u.Object["report"] != nil {
-				target = unstructuredWithoutReport(u)
-			}
-			h.Summary = aicontext.MinifyUnstructured(target, aicontext.LevelSummary)
+			h.Summary = aicontext.MinifyUnstructured(u, aicontext.LevelSummary)
 		}
 	case IncludeRaw:
 		if obj != nil {
@@ -927,16 +923,6 @@ func buildHit(score int, matched []MatchedField, snippets []MatchSnippet, c cand
 		}
 	}
 	return h
-}
-
-func unstructuredWithoutReport(u *unstructured.Unstructured) *unstructured.Unstructured {
-	rest := make(map[string]any, len(u.Object))
-	for k, v := range u.Object {
-		if k != "report" {
-			rest[k] = v
-		}
-	}
-	return &unstructured.Unstructured{Object: rest}
 }
 
 func namespacesOf(items []*unstructured.Unstructured) []string {

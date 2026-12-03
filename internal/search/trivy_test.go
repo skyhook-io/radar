@@ -11,7 +11,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
-	"github.com/skyhook-io/radar/internal/featureaccess"
 	"github.com/skyhook-io/radar/internal/filter"
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/readreason"
@@ -397,105 +396,6 @@ func TestSearch_SbomAndFailedChecksAreSearchable(t *testing.T) {
 		if got := reportHitNames(res); !slices.Equal(got, want) {
 			t.Errorf("%q: hits = %v, want %v", q, got, want)
 		}
-	}
-}
-
-func TestSearch_ChecksDisabledSuppressesTrivyMatchingAndCEL(t *testing.T) {
-	vr := vulnReport("shop", "report-alpha", "library/php", "8.3.10-apache",
-		vuln("CVE-2026-109618", "php", "8.3.10", "8.3.36", "CRITICAL"))
-	sbom := trivyReport("SbomReport", "shop", "sbom-alpha", map[string]any{
-		"components": map[string]any{"components": []any{map[string]any{"name": "php-cli", "version": "8.3.10"}}},
-	})
-	audit := trivyReport("ConfigAuditReport", "shop", "audit-alpha", map[string]any{
-		"checks": []any{map[string]any{"checkID": "KSV014", "success": false}},
-	})
-	p := &fakeProvider{
-		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
-			vulnGVR:  {vr},
-			sbomGVR:  {sbom},
-			auditGVR: {audit},
-		},
-		kinds: map[schema.GroupVersionResource]string{
-			vulnGVR:  "VulnerabilityReport",
-			sbomGVR:  "SbomReport",
-			auditGVR: "ConfigAuditReport",
-		},
-	}
-
-	checksOff := featureaccess.WithDisabled(context.Background(), featureaccess.ParseHeader("checks"))
-	costOnlyOff := featureaccess.WithDisabled(context.Background(), featureaccess.ParseHeader("cost"))
-
-	// Baseline: header absent or only cost disabled still matches CVEs.
-	for name, ctx := range map[string]context.Context{"enabled": context.Background(), "cost-only": costOnlyOff} {
-		res, err := Search(ctx, p, Parse("CVE-2026-109618"), Options{Include: IncludeNone})
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		if got := reportHitNames(res); !slices.Equal(got, []string{"shop/report-alpha"}) {
-			t.Fatalf("%s: hits = %v, want shop/report-alpha", name, got)
-		}
-	}
-
-	// Free-text findings and report.artifact image: matching must return no hits when checks is disabled.
-	for _, q := range []string{
-		"CVE-2026-109618",
-		"php",
-		"php-cli 8.3.10",
-		"KSV014",
-		"image:php kind:VulnerabilityReport",
-	} {
-		res, err := Search(checksOff, p, Parse(q), Options{Include: IncludeNone})
-		if err != nil {
-			t.Fatalf("%q: %v", q, err)
-		}
-		if len(res.Hits) != 0 {
-			t.Errorf("%q with checks disabled: hits = %v, want none", q, reportHitNames(res))
-		}
-		for _, g := range res.Coverage.Gaps {
-			if g.Code == readreason.FindingsScanIncomplete {
-				t.Errorf("%q with checks disabled: unexpected FindingsScanIncomplete gap", q)
-			}
-		}
-	}
-
-	// CEL filters that inspect report.* or object.report must not match vulnerability data.
-	for _, expr := range []string{
-		`has(report.vulnerabilities) && report.vulnerabilities.exists(v, v.vulnerabilityID == "CVE-2026-109618")`,
-		`report.vulnerabilities.exists(v, v.vulnerabilityID == "CVE-2026-109618")`,
-		`has(report.summary) && report.summary.criticalCount > 0`,
-		`has(object.report)`,
-	} {
-		f, err := filter.CompileObjectFilter(expr)
-		if err != nil {
-			t.Fatalf("compile %q: %v", expr, err)
-		}
-		res, err := Search(checksOff, p, Parse("kind:VulnerabilityReport"), Options{Include: IncludeNone, Filter: f})
-		if err != nil {
-			t.Fatalf("filter %q: %v", expr, err)
-		}
-		if len(res.Hits) != 0 {
-			t.Errorf("filter %q with checks disabled: hits = %v, want none", expr, reportHitNames(res))
-		}
-	}
-
-	// Generic metadata/kind lookup still finds the object with empty report binding
-	// and without Radar-derived vulnerability summary counts.
-	fEmpty, err := filter.CompileObjectFilter(`size(report) == 0 && metadata.name == "report-alpha"`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res, err := Search(checksOff, p, Parse("kind:VulnerabilityReport"), Options{Include: IncludeSummary, Filter: fEmpty})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := reportHitNames(res); !slices.Equal(got, []string{"shop/report-alpha"}) {
-		t.Fatalf("metadata filter with checks disabled: hits = %v, want shop/report-alpha", got)
-	}
-	if summary, _ := res.Hits[0].Summary.(fmt.Stringer); summary != nil && strings.Contains(summary.String(), "critical") {
-		t.Errorf("summary leaked vulnerability count: %s", summary.String())
-	}
-	if raw := fmt.Sprintf("%+v", res.Hits[0].Summary); strings.Contains(raw, "critical") || strings.Contains(raw, "library/php") {
-		t.Errorf("summary leaked Trivy report fields when checks disabled: %s", raw)
 	}
 }
 

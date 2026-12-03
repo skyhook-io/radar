@@ -15,7 +15,6 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 
-	"github.com/skyhook-io/radar/internal/featureaccess"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/search"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
@@ -113,46 +112,5 @@ func TestHandleSearch_TrivyReportsFollowPerKindRBAC(t *testing.T) {
 	seedTestPermCache("bob", nil, bob)
 	if got := searchHitNamespaces(t, ctx, q); !slices.Equal(got, []string{"team-b"}) {
 		t.Fatalf("cluster-wide pod reader with report RBAC in team-b: hits in %v", got)
-	}
-}
-
-func TestHandleSearch_ChecksDisabledBlocksCVEMatchingAndCEL(t *testing.T) {
-	setupTrivyReports(t)
-
-	// Header absent: both free-text CVE search and CEL report filter match.
-	if got := searchHitNamespaces(t, context.Background(), "CVE-2026-109618"); !slices.Equal(got, []string{"team-a", "team-b"}) {
-		t.Fatalf("enabled CVE search: hits in %v", got)
-	}
-
-	checksOff := featureaccess.WithDisabled(context.Background(), featureaccess.ParseHeader("checks"))
-	if got := searchHitNamespaces(t, checksOff, "CVE-2026-109618"); len(got) != 0 {
-		t.Fatalf("checks disabled CVE search: hits in %v, want none", got)
-	}
-	if got := searchHitNamespaces(t, checksOff, "image:php kind:VulnerabilityReport"); len(got) != 0 {
-		t.Fatalf("checks disabled image: search: hits in %v, want none", got)
-	}
-
-	celExpr := `report.vulnerabilities.exists(v, v.vulnerabilityID == "CVE-2026-109618")`
-	runFilter := func(ctx context.Context) int {
-		result, _, err := handleSearch(ctx, nil, searchInput{
-			Query:   "kind:VulnerabilityReport",
-			Filter:  celExpr,
-			Context: "none",
-			Include: "none",
-		})
-		if err != nil {
-			t.Fatalf("handleSearch filter: %v", err)
-		}
-		var res search.Result
-		if err := json.Unmarshal([]byte(extractText(t, result)), &res); err != nil {
-			t.Fatal(err)
-		}
-		return len(res.Hits)
-	}
-	if n := runFilter(context.Background()); n != 2 {
-		t.Fatalf("enabled CEL filter: got %d hits, want 2", n)
-	}
-	if n := runFilter(checksOff); n != 0 {
-		t.Fatalf("checks disabled CEL filter: got %d hits, want 0", n)
 	}
 }
