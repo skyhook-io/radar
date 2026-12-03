@@ -458,6 +458,16 @@ Under cloud-mode (`RADAR_CLOUD_MODE=true`, set automatically by the chart when `
 
 A `radar:member` attempting to install a chart that bundles its own RBAC will get a typed `rbac_preflight` 403 with an actionable "ask an owner" message. Day-to-day app charts and operator-CRD installs still work for members.
 
+#### Per-request disabled features (`X-Radar-Disabled-Features`)
+
+Radar Cloud (Hub) can turn off `cost`, `capacity`, and `checks` per organization role by sending `X-Radar-Disabled-Features` (comma-separated feature IDs; unknown IDs ignored; absent or empty disables nothing) on proxied REST and MCP requests after stripping any client-supplied value.
+
+Because this header only removes endpoints, composite sections, and MCP tools—never grants access—Radar honors it per request without a trust check and advertises support via `features.disabledFeaturesHeader` in `/api/capabilities`:
+
+- `cost`: refuses `/api/opencost/*` with HTTP 403 (`{"error": "...", "code": "feature_not_granted", "feature": "cost"}`) and omits `get_cost` from MCP. Right-sizing (`/api/prometheus/rightsizing*`, `get_rightsizing`) stays available.
+- `capacity`: refuses `/api/capacity*` with HTTP 403 (`feature_not_granted`) and omits Karpenter capacity state from `/api/capabilities`.
+- `checks`: refuses `/api/audit*`, `/api/settings/audit`, `/api/upgrade-readiness`, and `/api/vulnerabilities*` with HTTP 403 (`feature_not_granted`), omits `audit` and `cluster.upgradeReviewedThrough` from `/api/dashboard` (and audit summaries from AI/CNPG composite responses), and omits `get_cluster_audit`, `list_vulnerabilities`, and `get_cluster_upgrade_readiness` from MCP.
+
 <a id="user-token-mode"></a>
 #### User-token mode (no impersonation)
 

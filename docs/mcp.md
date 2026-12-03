@@ -103,6 +103,28 @@ file before starting Radar, even when passing overrides.
 Malformed or unreadable config files stop CLI, Desktop and standalone
 investigation startup rather than falling back to full MCP. For example,
 `"mcpReadOnly": "true"` is invalid: use the JSON boolean `true` without quotes.
+
+### Per-request feature disabling
+
+Radar honors the `X-Radar-Disabled-Features` HTTP header per request (a
+comma-separated list from `cost`, `capacity`, `checks`; unknown values are
+ignored, and an absent or empty header disables nothing). Radar Cloud (Hub)
+sets this header on proxied REST and MCP requests to enforce organization
+feature-access rules by role, stripping any client-supplied value first.
+
+Because the header can only remove tools and data—never widen access—Radar
+honors it without a trust check and advertises support via the
+`features.disabledFeaturesHeader` capability flag. On MCP requests:
+
+- `cost` omits `get_cost` from `tools/list`, drops `get_cost` guidance from
+  other tools' descriptions, and returns a tool error if `get_cost` is called.
+  Right-sizing (`get_rightsizing`) stays available.
+- `checks` omits `get_cluster_audit`, `list_vulnerabilities`, and
+  `get_cluster_upgrade_readiness`, drops mentions of them from tool
+  descriptions and server instructions, omits `auditSummary` from `get_resource`
+  and `diagnose`, and returns a tool error if any of them is called.
+- `capacity` has no dedicated MCP tool; REST endpoints under `/api/capacity`
+  are refused with HTTP 403 (`code: "feature_not_granted"`).
 The settings API also rejects contradictory MCP settings before saving them.
 
 In read-only mode, use `http://localhost:9280/mcp-readonly` in client
