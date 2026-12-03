@@ -7,6 +7,7 @@ import {
 } from "../../api/apiResources";
 import { useCapabilitiesContext } from "../../contexts/CapabilitiesContext";
 import { useConnection } from "../../context/ConnectionContext";
+import { useIsFeatureDisabled } from "../../context/NavCustomization";
 import type { SelectedResource } from "../../types";
 import {
   Badge,
@@ -238,10 +239,13 @@ export function IssuesPane({
     diagnose.setupState === "off" &&
     diagnose.unavailableReason === "shared";
   const apiResources = useAPIResources();
-  const hasKarpenter = karpenterCapacityAvailable(
-    useCapabilitiesContext().karpenter,
-    apiResources.data,
-  );
+  const capacityDisabled = useIsFeatureDisabled("capacity");
+  const hasKarpenter =
+    !capacityDisabled &&
+    karpenterCapacityAvailable(
+      useCapabilitiesContext().karpenter,
+      apiResources.data,
+    );
   const [severityFilter, setSeverityFilter] = useState<Set<IssueSeverity>>(
     new Set(),
   );

@@ -1,0 +1,113 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { createMemoryRouter, RouterProvider } from 'react-router-dom'
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { DockProvider, ToastProvider } from '@skyhook-io/k8s-ui'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { NavCustomizationProvider, type DisabledFeature } from '../../context/NavCustomization'
+import { WorkloadViewRoute } from './WorkloadView'
+
+const openCostSpy = vi.fn()
+const rightsizingSpy = vi.fn()
+
+vi.mock('../cost/WorkloadCostTab', () => ({
+  WorkloadCostTab: ({ kind, namespace, name }: { kind: string; namespace: string; name: string }) => {
+    openCostSpy(kind, namespace, name)
+    return <div data-testid="workload-cost-tab">OpenCost figures</div>
+  },
+}))
+
+vi.mock('../resource/DatadogWorkloadCharts', () => ({
+  WorkloadCostRightsizing: ({ kind, namespace, name }: { kind: string; namespace: string; name: string }) => {
+    rightsizingSpy(kind, namespace, name)
+    return <div data-testid="workload-rightsizing-panel">Rightsizing panel</div>
+  },
+  DatadogSetupHint: () => null,
+  DatadogWorkloadCharts: () => null,
+  useDatadogWorkloadCharts: () => ({ charts: {}, rightsizing: null, checking: false, configured: false }),
+}))
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+
+let host: HTMLDivElement
+let root: ReturnType<typeof createRoot>
+let client: QueryClient
+let wasOnline: boolean
+
+beforeEach(() => {
+  openCostSpy.mockClear()
+  rightsizingSpy.mockClear()
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client.setQueryData(['resource', 'deployments', 'shop', 'api', 'apps'], {
+    resource: {
+      apiVersion: 'apps/v1',
+      kind: 'Deployment',
+      metadata: { namespace: 'shop', name: 'api', uid: 'dep-1' },
+      spec: { replicas: 1, selector: { matchLabels: { app: 'api' } }, template: { spec: { containers: [{ name: 'api', image: 'nginx:1.25' }] } } },
+    },
+  })
+  wasOnline = onlineManager.isOnline()
+  onlineManager.setOnline(false)
+})
+
+afterEach(async () => {
+  await act(async () => root.unmount())
+  host.remove()
+  client.clear()
+  onlineManager.setOnline(wasOnline)
+})
+
+async function renderDeploymentAtCostTab(disabledFeatures?: DisabledFeature[]) {
+  const router = createMemoryRouter([{ path: '*', element: <WorkloadViewRoute /> }], {
+    initialEntries: [{ pathname: '/workload/deployments/shop/api', search: '?tab=cost&apiGroup=apps' }],
+  })
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={client}>
+        <ToastProvider>
+          <DockProvider>
+            <NavCustomizationProvider value={{ embedded: true, disabledFeatures }}>
+              <RouterProvider router={router} />
+            </NavCustomizationProvider>
+          </DockProvider>
+        </ToastProvider>
+      </QueryClientProvider>,
+    )
+  })
+  return router
+}
+
+describe('WorkloadView disabledFeatures', () => {
+  it('labels tab Cost and renders both rightsizing and OpenCost when cost is enabled', async () => {
+    const router = await renderDeploymentAtCostTab(undefined)
+    try {
+      const selected = host.querySelector('[role="tab"][aria-selected="true"]')
+      expect(selected?.textContent?.trim()).toBe('Cost')
+      expect(host.querySelector('[data-testid="workload-rightsizing-panel"]')).not.toBeNull()
+      expect(host.querySelector('[data-testid="workload-cost-tab"]')).not.toBeNull()
+      expect(rightsizingSpy).toHaveBeenCalledWith('Deployment', 'shop', 'api')
+      expect(openCostSpy).toHaveBeenCalledWith('Deployment', 'shop', 'api')
+    } finally {
+      router.dispose()
+    }
+  })
+
+  it('keeps tab id cost, labels it Right-sizing, and renders only the right-sizing panel when cost is disabled', async () => {
+    const router = await renderDeploymentAtCostTab(['cost'])
+    try {
+      const selected = host.querySelector('[role="tab"][aria-selected="true"]')
+      expect(selected?.textContent?.trim()).toBe('Right-sizing')
+      expect(router.state.location.search).toContain('tab=cost')
+      expect(host.querySelector('[data-testid="workload-rightsizing-panel"]')).not.toBeNull()
+      expect(host.querySelector('[data-testid="workload-cost-tab"]')).toBeNull()
+      expect(rightsizingSpy).toHaveBeenCalledWith('Deployment', 'shop', 'api')
+      expect(openCostSpy).not.toHaveBeenCalled()
+    } finally {
+      router.dispose()
+    }
+  })
+})

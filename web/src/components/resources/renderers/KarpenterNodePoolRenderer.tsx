@@ -1,6 +1,7 @@
 import { KarpenterNodePoolRenderer as BaseKarpenterNodePoolRenderer } from '@skyhook-io/k8s-ui/components/resources/renderers/KarpenterNodePoolRenderer'
 import { useNavigate } from 'react-router-dom'
 import { useCapabilitiesContext } from '../../../contexts/CapabilitiesContext'
+import { useIsFeatureDisabled } from '../../../context/NavCustomization'
 
 interface KarpenterNodePoolRendererProps {
   data: any
@@ -12,7 +13,8 @@ interface KarpenterNodePoolRendererProps {
 // the Capacity view is actually reachable for this user.
 export function KarpenterNodePoolRenderer({ data, onNavigate }: KarpenterNodePoolRendererProps) {
   const navigate = useNavigate()
-  const karpenterAvailable = useCapabilitiesContext().karpenter?.state === 'available'
+  const capacityDisabled = useIsFeatureDisabled('capacity')
+  const karpenterAvailable = !capacityDisabled && useCapabilitiesContext().karpenter?.state === 'available'
   const name = data?.metadata?.name
 
   return (

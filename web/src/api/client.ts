@@ -950,6 +950,7 @@ export function useResourceAudit(
   namespace: string,
   name: string,
   group?: string,
+  enabled = true,
 ) {
   const { segment: emptyNamespaceSegment, pending: capabilitiesPending } = useEmptyNamespaceSegment();
   const params = new URLSearchParams();
@@ -958,7 +959,7 @@ export function useResourceAudit(
   return useQuery<AuditFinding[]>({
     queryKey: ["audit", "resource", kind, group ?? "", namespace, name, namespace ? "" : emptyNamespaceSegment],
     queryFn: () => fetchJSON(`/audit/resource/${resourcePathSegments(kind, namespace, name, emptyNamespaceSegment)}${query ? `?${query}` : ""}`),
-    enabled: namespace !== "" || !capabilitiesPending,
+    enabled: enabled && (namespace !== "" || !capabilitiesPending),
     staleTime: 30000,
   });
 }

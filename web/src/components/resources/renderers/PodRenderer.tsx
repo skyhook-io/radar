@@ -12,6 +12,7 @@ import { useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useOpenTerminal, useOpenLogs } from '../../dock'
 import { useCapabilitiesContext, useNamespacedCapabilities, useIsLocalDeployment } from '../../../contexts/CapabilitiesContext'
+import { useIsFeatureDisabled } from '../../../context/NavCustomization'
 import { getVisibleLiveMetrics, isLiveMetricsUnavailable, shouldFetchLiveMetrics, usePodEnvironment, usePodMetrics, usePodMetricsHistory, usePrometheusResourceMetrics, usePrometheusStatus, useRadarFeature, useResourceEvents, useResources, useRevealPodEnvironment } from '../../../api/client'
 import { toSecretsStoreRead } from '../../../api/secretsStore'
 import {
@@ -53,7 +54,8 @@ export function PodRenderer({ data, expanded, onCopy, copied, onNavigate, onOpen
 
   // Unscheduled pod on a Karpenter cluster -> bridge into the Capacity Demand
   // view (the purpose-built surface for "why is this pod pending").
-  const karpenterAvailable = useCapabilitiesContext().karpenter?.state === 'available'
+  const capacityDisabled = useIsFeatureDisabled('capacity')
+  const karpenterAvailable = !capacityDisabled && useCapabilitiesContext().karpenter?.state === 'available'
   const awaitsScheduling = podAwaitsScheduling(data)
 
   // Capabilities (namespace-scoped: re-checks RBAC if globally denied)

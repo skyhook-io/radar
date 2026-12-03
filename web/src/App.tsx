@@ -380,6 +380,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const capabilities = useCapabilitiesContext()
   const openLocalTerminal = useOpenLocalTerminal()
   const navCustomization = useNavCustomization()
+  const checksDisabled = navCustomization.disabledFeatures?.includes('checks') ?? false
   // The AI panel is an absolute slot in the body frame (the column under the header):
   // it reserves a right gutter on the CONTENT only, so the navbar + nav rail stay
   // static. contentGutter is the docked panel width (0 when closed/overlay/maximized).
@@ -1943,7 +1944,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // Only badge-worthy findings, small next to the full scan (they grow with
   // broken references, not with the cluster), so they stay loaded app-wide: a
   // view that badges resources has them on arrival.
-  const audit = useAuditBadges(namespaces)
+  const audit = useAuditBadges(namespaces, { enabled: !checksDisabled })
   const auditSeverityMap = useMemo(
     () => buildAuditSeverityMap(audit.data?.findings, audit.data?.checks),
     [audit.data?.findings, audit.data?.checks],
@@ -2341,7 +2342,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             // Upgrade impact lives under /checks, which a Cloud host takes
             // over wholesale — its fleet pages have no upgrade sub-route, so
             // the version line stays plain text there.
-            onNavigateToUpgradeImpact={takeover.checks ? undefined : () => {
+            onNavigateToUpgradeImpact={takeover.checks || checksDisabled ? undefined : () => {
               const newParams = new URLSearchParams()
               const globalNamespaces = searchParams.get('namespaces')
               if (globalNamespaces) newParams.set('namespaces', globalNamespaces)

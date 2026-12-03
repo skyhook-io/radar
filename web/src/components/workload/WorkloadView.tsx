@@ -10,7 +10,7 @@ import { useMemo, useEffect, useCallback, useRef, useState, type ReactNode } fro
 import { useQueries, useQueryClient } from '@tanstack/react-query'
 import { Navigate, useNavigate, useLocation, useSearchParams } from 'react-router-dom'
 import { workloadPodAwaitsScheduling } from '../capacity/podDemandGate'
-import { Stethoscope } from 'lucide-react'
+import { Gauge, Stethoscope } from 'lucide-react'
 import {
   WorkloadView as BaseWorkloadView,
   WorkloadSourceSection,
@@ -118,7 +118,7 @@ import { PrometheusChartsGrid } from '../resource/PrometheusChartsGrid'
 import { DatadogSetupHint, DatadogWorkloadCharts, useDatadogWorkloadCharts, WorkloadCostRightsizing } from '../resource/DatadogWorkloadCharts'
 import { PodDebugAction, usePodDetailAccess, type PodDebugTarget } from '../resources/PodDebugAction'
 import { PodEvictAction, podEvictAccessKey, type PodEvictTarget } from '../resources/PodEvictAction'
-import { useNavCustomization } from '../../context/NavCustomization'
+import { useIsFeatureDisabled, useNavCustomization } from '../../context/NavCustomization'
 import { RestartEventLane } from '../resource/RestartChart'
 import { WorkloadCostTab } from '../cost/WorkloadCostTab'
 import { isOpenCostWorkloadKind } from '../cost/kinds'
@@ -1021,7 +1021,9 @@ export function WorkloadView({
     setReportTimelineFocus(certificateEvidence?.event_id ? { uid: certificateEvidence.uid, id: certificateEvidence.event_id } : undefined)
     handleTabChange('timeline')
   }, [certificateEvidence, handleTabChange])
-  const { data: auditFindings } = useResourceAudit(apiKind, namespace, name, effectiveGroup)
+  const costDisabled = useIsFeatureDisabled('cost')
+  const checksDisabled = useIsFeatureDisabled('checks')
+  const { data: auditFindings } = useResourceAudit(apiKind, namespace, name, effectiveGroup, !checksDisabled)
   const hasOperationalIssues = Boolean(liveIssues?.length)
   const openIssueResource = issueResourceOpener(rest.onNavigateToResource)
   const {
@@ -1554,10 +1556,12 @@ export function WorkloadView({
             {isNode && servesSubstrate && <div className="pt-4"><SubstrateHealthCharts target={{ kind: 'node', name: n }} collapsible={!expanded} /></div>}
           </>
         )}
+        costTabLabel={costDisabled ? 'Right-sizing' : undefined}
+        costTabIcon={costDisabled ? <Gauge className="w-4 h-4" /> : undefined}
         renderCostTab={({ kind, namespace: ns, name: n }) => (
           <div className="space-y-4">
             <WorkloadCostRightsizing kind={kind} namespace={ns} name={n} />
-            <WorkloadCostTab kind={kind} namespace={ns} name={n} />
+            {!costDisabled && <WorkloadCostTab kind={kind} namespace={ns} name={n} />}
           </div>
         )}
         reachableVia={servingServices}
@@ -1629,10 +1633,12 @@ export function WorkloadView({
               data={resourceResponse?.relatedFindings}
               onResourceClick={openIssueResource}
             />
-            <AuditOverviewSection
-              findings={auditFindings ?? []}
-              onViewAll={() => navigateRouter('/checks')}
-            />
+            {!checksDisabled && (
+              <AuditOverviewSection
+                findings={auditFindings ?? []}
+                onViewAll={() => navigateRouter('/checks')}
+              />
+            )}
           </>
           )
         }}
