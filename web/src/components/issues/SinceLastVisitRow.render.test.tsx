@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
   openCloudFunnel: vi.fn(),
   version: '1.22.1' as string | undefined,
   aiSetup: 'ready' as 'ready' | 'off',
+  authFailed: false,
 }))
 vi.mock('../../api/client', () => ({
   useApplications: () => ({}),
@@ -24,7 +25,9 @@ vi.mock('../../api/client', () => ({
   useIssueCorrelation: () => ({ data: undefined, error: null, isFetching: false, dataUpdatedAt: 0, refetch: () => {} }),
   useIssueRowChanges: () => undefined,
   useCapabilities: () => ({ data: state.cloudConnect ? { cloudConnect: { lane: 'wizard' } } : {} }),
-  useAuthMe: () => ({ isPending: false, data: { authEnabled: true, username: 'ana' } }),
+  useAuthMe: () => (state.authFailed
+    ? { isPending: false, isError: true, data: undefined }
+    : { isPending: false, data: { authEnabled: true, username: 'ana' } }),
   useClusterInfo: () => ({ data: { context: 'kind-a' } }),
   useRadarVersion: () => state.version,
 }))
@@ -88,6 +91,7 @@ beforeEach(() => {
   state.embedded = false
   state.version = '1.22.1'
   state.aiSetup = 'ready'
+  state.authFailed = false
   updateVisit(key(), () => ({ lastActiveAt: Date.now(), anchor, prev: [hashId('listed-before')], prevCover: { allAt: anchor } }))
 })
 
@@ -157,6 +161,13 @@ describe('issues started since the last visit', () => {
     state.version = undefined
     await render()
     expect(row()).toBeNull()
+  })
+
+  it('compares and records nothing when the signed-in user is unknown', async () => {
+    state.authFailed = true
+    await render()
+    expect(row()).toBeNull()
+    expect(readVisit(JSON.stringify([getApiBase(), 'kind-a', '', state.version]))).toBeFalsy()
   })
 
   it('does not count a list that loaded in a hidden tab as seen', async () => {

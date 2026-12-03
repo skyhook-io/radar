@@ -361,8 +361,10 @@ function useVisitIdentity(): VisitIdentity {
   const auth = useAuthMe();
   const version = useRadarVersion();
   const user = auth.data?.username ?? "";
-  // Without a version an upgrade can't be told apart, so nothing is compared.
-  const key = !context || auth.isPending || !version ? null : JSON.stringify([getApiBase(), context, user, version]);
+  // Without a version an upgrade can't be told apart, and without the identity
+  // (still loading, or /auth/me failed) users can't be told apart: either way
+  // nothing is compared.
+  const key = !context || !auth.data || !version ? null : JSON.stringify([getApiBase(), context, user, version]);
   return { key, user };
 }
 
