@@ -114,7 +114,7 @@ sharing are separate concerns; this chart change does not redefine them.
 
 The chart binds each approved grant to a dedicated
 `radar:owner-access:<grant>` group. Hub forwards the active groups for an
-eligible Owner on direct cluster requests, including MCP. The agent accepts only
+eligible Owner on direct cluster requests, including MCP. Radar accepts only
 groups its Helm release approves. Kubernetes enforces the resulting resource
 permissions alongside the caller’s other bindings.
 

@@ -1032,7 +1032,7 @@ Add the ID label so the match can't break:
   `external_labels: { radar_cluster_uid: "<kube-system UID>" }`
   (kube-prometheus-stack: `prometheus.prometheusSpec.externalLabels`).
   `kubectl get namespace kube-system -o jsonpath='{.metadata.uid}'` prints the UID.
-- OpenObserve collector: its agent already sends the UID. Give each cluster a
+- OpenObserve: its collector already sends the UID. Give each cluster a
   unique cluster name instead of `cluster1` (the `k8s.cluster.name` resource
   attribute); until then Radar refuses the metrics that carry only the name
   (kube-state metrics such as restarts and HPA, and scraped disk metrics).
@@ -1179,7 +1179,7 @@ Istio traffic map when it reads a metrics store you configured. See
 | Local CLI / `kubectl radar` | Supply the flag on each launch that needs it. These overrides have no `config.json` key or environment-variable equivalent. |
 | Desktop | Automatic matching is supported; these overrides are not exposed in Desktop's flag parser or Settings. Use standalone CLI Radar if an explicit override is required. |
 | In-cluster OSS | The operator supplies `traffic.prometheusSingleCluster` or `traffic.prometheusClusterLabels` through Helm/GitOps, which applies them at process startup. |
-| Radar Cloud | The installation's operator configures the same agent Helm values; this is not a viewer preference or a Hub authentication setting. |
+| Radar Cloud | The installation's operator configures the same Radar Helm values; this is not a viewer preference or a Hub authentication setting. |
 
 Changing the Kubernetes connection, logical metrics backend or headers clears
 an active override and resumes automatic matching. A new local port-forward to
@@ -1634,7 +1634,7 @@ radar cloud status --context my-cluster
 radar cloud status --context my-cluster --namespace radar --release radar
 ```
 
-The command reports installation ownership, chart and image, agent readiness,
+The command reports installation ownership, chart and image, Radar readiness,
 and Cloud configuration without printing the connection token. Passing both
 `--namespace` and `--release` selects an exact installation. Live tunnel status
 is reported by Radar Cloud using the token in the referenced Kubernetes Secret.
@@ -1683,7 +1683,7 @@ A standalone Radar sends your cluster's data nowhere: it talks to your
 Kubernetes API directly and keeps everything it reads on your machine.
 
 Connecting a cluster to Cloud is what changes that, and it is the point of
-connecting — the cluster's agent opens an outbound tunnel to the Hub so the
+connecting — Radar opens an outbound tunnel to the Hub so the
 team can reach the same views without each person holding kubeconfig access.
 Deciding whether to connect is a separate question from the requests above.
 
