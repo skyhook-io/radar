@@ -1842,7 +1842,8 @@ func manualSecretScanContext(ctx context.Context, n int) (context.Context, conte
 // includes them, as startup collects a kind optimistically on a transient
 // error. hadErrors marks a scan that did not get an answer for every
 // namespace. perNamespace is set when the scan probed namespace by namespace,
-// after a refused cluster-wide list or under --namespace-scope.
+// after a refused cluster-wide list or under --namespace-scope. onlyNamespaces
+// is set when it probed only namespaces, not every namespace Radar can see.
 type manualSecretScan struct {
 	namespaces      []string
 	scope           k8score.ResourceScope
@@ -1852,6 +1853,7 @@ type manualSecretScan struct {
 	probeErr        error
 	hadErrors       bool
 	perNamespace    bool
+	onlyNamespaces  bool
 }
 
 // settle applies the scan's definite answers to current, the namespaces Radar
@@ -1867,7 +1869,7 @@ func (s manualSecretScan) settle(current []string) (manualSecretScan, bool) {
 	if !s.perNamespace {
 		return s, false
 	}
-	if !s.hadErrors {
+	if !s.hadErrors && !s.onlyNamespaces {
 		return s, true
 	}
 	answered := func(ns string) bool { return slices.Contains(s.granted, ns) && !slices.Contains(s.failed, ns) }

@@ -49,6 +49,7 @@ func runManualSecretWatch() {
 	defer poll.Stop()
 	var seen []string
 	for {
+		check := productionManualSecretCheck()
 		select {
 		case <-recheck.C:
 		case <-poll.C:
@@ -57,13 +58,26 @@ func runManualSecretWatch() {
 				continue
 			}
 			slices.Sort(names)
-			grew := seen != nil && slices.ContainsFunc(names, func(ns string) bool { return !slices.Contains(seen, ns) })
+			var added []string
+			if seen != nil {
+				for _, ns := range names {
+					if !slices.Contains(seen, ns) {
+						added = append(added, ns)
+					}
+				}
+			}
 			seen = names
-			if !grew {
+			if len(added) == 0 {
 				continue
 			}
+			// Only a new namespace can hold a grant the last full check
+			// missed: probe those, not every namespace again.
+			conn := Current()
+			check.probe = func(ctx context.Context, current []string) (manualSecretScan, bool) {
+				return conn.manualSecretNewNamespacesScan(ctx, conn.Dynamic(), current, added)
+			}
 		}
-		recheckManualSecretAccess(context.Background(), productionManualSecretCheck())
+		recheckManualSecretAccess(context.Background(), check)
 	}
 }
 
@@ -197,6 +211,21 @@ func (c *Connection) manualSecretRecheckScan(ctx context.Context, dyn dynamic.In
 		}
 	}
 	return c.scanManualSecretAccess(ctx, dyn, inputs, fallback, nil), true
+}
+
+// manualSecretNewNamespacesScan probes only added, namespaces that appeared
+// since the last poll. ok is false when that can't change anything: Radar
+// already collects Secrets everywhere, or --namespace-scope pins one
+// namespace, which the full re-check covers.
+func (c *Connection) manualSecretNewNamespacesScan(ctx context.Context, dyn dynamic.Interface, current, added []string) (manualSecretScan, bool) {
+	if dyn == nil || len(added) == 0 || slices.Contains(current, allSecretNamespaces) || c.namespaceListInputs().forceNamespace {
+		return manualSecretScan{}, false
+	}
+	scanCtx, cancel := manualSecretScanContext(ctx, len(added))
+	defer cancel()
+	scan := probeSecretNamespaces(scanCtx, dyn, added, true)
+	scan.onlyNamespaces = true
+	return scan, true
 }
 
 // A re-check that finds a change hands its scan to the rebuild it

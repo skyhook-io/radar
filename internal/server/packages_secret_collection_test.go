@@ -142,6 +142,20 @@ func TestPackagesHelmUnderManualReadsGrantedNamespaces(t *testing.T) {
 		t.Fatalf("errors %+v, want one %s naming web", errs, ErrCodeRBACDenied)
 	}
 
+	// With no grant anywhere, nothing is read and every namespace is named.
+	manualHelmStorageScope = func(context.Context) ([]string, []string) { return nil, nil }
+	prevNowhere := manualSecretsGrantedNowhere
+	manualSecretsGrantedNowhere = func(context.Context) ([]string, bool) { return []string{"shop", "web"}, true }
+	t.Cleanup(func() { manualSecretsGrantedNowhere = prevNowhere })
+	paths = useRecordingHelmStorage(t)
+	_, errs = collectHelmReleases(context.Background(), nil, nil, helm.NamespaceStatusScope{})
+	if len(*paths) != 0 {
+		t.Fatalf("Secret reads %v with no grant anywhere, want none", *paths)
+	}
+	if len(errs) != 1 || errs[0].Code != ErrCodeRBACDenied || !slices.Equal(errs[0].AffectedNamespaces, []string{"shop", "web"}) {
+		t.Fatalf("errors %+v, want one %s naming shop and web", errs, ErrCodeRBACDenied)
+	}
+
 	k8s.ManualSecretAccess = false
 	paths = useRecordingHelmStorage(t)
 	collectHelmReleases(context.Background(), nil, nil, helm.NamespaceStatusScope{})

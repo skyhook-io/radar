@@ -321,3 +321,51 @@ func TestManualSecretRecheckWithoutNamespaceList(t *testing.T) {
 		t.Fatalf("collected %v (rebuilt=%v), want ns-a's revoked grant applied", collected, rebuilt)
 	}
 }
+
+// A new namespace is checked on its own: only it is probed, a grant there is
+// added to the ones Radar holds, and no grant means no rebuild.
+func TestManualSecretNewNamespaceProbesOnlyIt(t *testing.T) {
+	setManualSecretAccess(t, true)
+	var mu sync.Mutex
+	var probed []string
+	dyn := fakeDynListReactor(t, func(gvr schema.GroupVersionResource, namespace string) (runtime.Object, error) {
+		if gvr.Resource != "secrets" {
+			return nil, nil
+		}
+		mu.Lock()
+		probed = append(probed, namespace)
+		mu.Unlock()
+		if namespace == "ns-new-granted" {
+			return nil, nil
+		}
+		return nil, apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "", errors.New("denied"))
+	})
+	conn := Current()
+	collected := []string{"ns-a"}
+	rebuilds := 0
+	check := func(added []string) manualSecretCheck {
+		return manualSecretCheck{
+			collected: func() ([]string, bool) { return collected, true },
+			probe: func(ctx context.Context, current []string) (manualSecretScan, bool) {
+				return conn.manualSecretNewNamespacesScan(ctx, dyn, current, added)
+			},
+			reconnect: func(scan manualSecretScan) error {
+				rebuilds++
+				collected = scan.collected()
+				return nil
+			},
+		}
+	}
+
+	if recheckManualSecretAccess(context.Background(), check([]string{"ns-new-denied"})) || rebuilds != 0 {
+		t.Fatalf("rebuilt %d times for a new namespace with no grant", rebuilds)
+	}
+	if !recheckManualSecretAccess(context.Background(), check([]string{"ns-new-granted"})) || !slices.Equal(collected, []string{"ns-a", "ns-new-granted"}) {
+		t.Fatalf("collected %v, want ns-a kept and ns-new-granted added", collected)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(probed, []string{"ns-new-denied", "ns-new-granted"}) {
+		t.Fatalf("probed %v, want only the new namespaces", probed)
+	}
+}
