@@ -88,6 +88,8 @@ export interface IssuesViewProps {
   /** Per-row trailing action, rendered after the severity badge — e.g. the
    *  "Investigate with AI" button in OSS. Omit to render no per-row action. */
   renderActions?: (ctx: IssueRowSlotContext) => ReactNode;
+  /** Badges after the row's category, such as a host's "New" marker. */
+  renderBadges?: (ctx: IssueRowSlotContext) => ReactNode;
   /** Told which row is open (list copy) or that none is, so the host can fetch
    *  for that one issue. Fires when the open row changes or leaves the list. */
   onOpenIssueChange?: (issue: Issue | null) => void;
@@ -109,7 +111,7 @@ export interface IssuesViewProps {
 // The queue list. Filtering/faceting is the host page's job (FleetPageShell on
 // the hub, a thin wrapper in OSS) — this renders the rows + the healthy /
 // no-data terminal states only.
-export function IssuesView({ issues, appForIssue: resolveAppForIssue, application, renderAppLink, linkedIssueId, onManualIssueToggle, anyData, resourceHref, onResourceClick, clusterLabel, emptyAction, renderActions, onOpenIssueChange, expandedIssue, rowChanges, onVisibleIssuesChange, timelineLinks }: IssuesViewProps) {
+export function IssuesView({ issues, appForIssue: resolveAppForIssue, application, renderAppLink, linkedIssueId, onManualIssueToggle, anyData, resourceHref, onResourceClick, clusterLabel, emptyAction, renderActions, renderBadges, onOpenIssueChange, expandedIssue, rowChanges, onVisibleIssuesChange, timelineLinks }: IssuesViewProps) {
   // Single-open accordion: opening a row collapses the previous one, so the
   // queue stays scannable and you never lose your place to a wall of expansions.
   const [openId, setOpenId] = useState<string | null>(null);
@@ -182,6 +184,7 @@ export function IssuesView({ issues, appForIssue: resolveAppForIssue, applicatio
             resourceHref={resourceHref}
             onResourceClick={onResourceClick}
             renderActions={renderActions}
+            renderBadges={renderBadges}
             rowChange={rowChanges?.get(rowKey)}
             timelineLinks={timelineLinks}
           />
