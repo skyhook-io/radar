@@ -29,6 +29,12 @@ type Handlers struct {
 	authorize       func(*http.Request, string) (allowed, authoritative bool)
 	authorizeExec   func(*http.Request, string) (allowed, authoritative bool)
 	authorizeSecret func(*http.Request, string, string) (allowed, authoritative bool)
+	// SharedWithoutAuth reports whether a request arrived on a shared listener
+	// or tunnel with authentication off. A request there has no user, but it is
+	// not the machine's owner either: it gets the signed-in rules (a Pod's
+	// image, the network guard, the Pod's pull Secrets) and never Radar's own
+	// registry credentials, which can be the host's or the cloud identity's.
+	SharedWithoutAuth func(*http.Request) bool
 }
 
 // NewHandlers creates a new Handlers instance
@@ -202,7 +208,9 @@ func (h *Handlers) inspectionRequest(w http.ResponseWriter, r *http.Request, ima
 		PodName:   r.URL.Query().Get("pod"),
 	}
 	conn := k8s.BoundOrCurrent(r.Context())
-	if auth.UserFromContext(r.Context()) == nil {
+	noUser := auth.UserFromContext(r.Context()) == nil
+	shared := noUser && h.SharedWithoutAuth != nil && h.SharedWithoutAuth(r)
+	if noUser && !shared {
 		if pullSecrets := r.URL.Query().Get("pullSecrets"); pullSecrets != "" {
 			req.PullSecretNames = strings.Split(pullSecrets, ",")
 		}
@@ -223,7 +231,7 @@ func (h *Handlers) inspectionRequest(w http.ResponseWriter, r *http.Request, ima
 	// it from inside the cluster network. Binding every authenticated request
 	// to a Pod they can read limits the registry host to that Pod's image.
 	if req.PodName == "" || req.Namespace == "" {
-		writeError(w, http.StatusBadRequest, "pod and namespace are required when authentication is enabled")
+		writeError(w, http.StatusBadRequest, "pod and namespace are required unless Radar runs locally without authentication")
 		return req, false
 	}
 	if h.authorize == nil {
@@ -271,7 +279,13 @@ func (h *Handlers) inspectionRequest(w http.ResponseWriter, r *http.Request, ima
 	}
 	req.nodeOnly = c.nodeOnly
 	req.guarded = true
+	req.strictAddressPolicy = true
 	canUseSecret := func(secretName string) bool {
+		if shared {
+			// Everyone reaching a shared listener acts as Radar's ServiceAccount,
+			// which can read the Pod's pull Secrets.
+			return true
+		}
 		if h.authorizeSecret == nil {
 			return false
 		}
@@ -283,7 +297,7 @@ func (h *Handlers) inspectionRequest(w http.ResponseWriter, r *http.Request, ima
 	// the digest the kubelet already pulled for this container: a tag can move,
 	// and a Pod that never pulled its image proves nothing. The tag fallback
 	// keeps the credentials every other caller gets.
-	if c.pinned != "" && h.authorizeExec != nil {
+	if c.pinned != "" && !shared && h.authorizeExec != nil {
 		if allowed, authoritative := h.authorizeExec(r, req.Namespace); allowed && authoritative {
 			req = pinToPulledDigest(req, c.pinned)
 			req.keychain = getPodKeychain(cache, req.Namespace, pod, true, canUseSecret)

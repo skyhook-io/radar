@@ -48,7 +48,7 @@ type Inspector struct {
 	cacheMu  sync.RWMutex
 	// newGuard builds the transport for a guarded request, one per request so
 	// connections never carry over between them.
-	newGuard func() *guardedTransport
+	newGuard func(strict bool) *guardedTransport
 }
 
 // NewInspector creates a new image inspector
@@ -57,7 +57,7 @@ func NewInspector() *Inspector {
 
 	i := &Inspector{
 		cacheDir: cacheDir,
-		newGuard: func() *guardedTransport { return newLayerTransport(k8s.IsInCluster()) },
+		newGuard: func(strict bool) *guardedTransport { return newLayerTransport(strict || k8s.IsInCluster()) },
 	}
 
 	// Clean cache directory on startup
@@ -453,8 +453,8 @@ func (i *Inspector) fetchImageBruteForce(ctx context.Context, req InspectRequest
 }
 
 // newLayerTransport is the network guard for whole-image reads.
-func newLayerTransport(inCluster bool) *guardedTransport {
-	g := newGuardedTransport(inCluster)
+func newLayerTransport(strict bool) *guardedTransport {
+	g := newGuardedTransport(strict)
 	g.uncapped = true
 	g.anyPrivate = true
 	g.tlsForCredentials = true
@@ -462,14 +462,15 @@ func newLayerTransport(inCluster bool) *guardedTransport {
 	return g
 }
 
-// fetchGuarded is fetchImageBruteForce for an authenticated caller. The image
-// comes from a Pod spec, which anyone who can create a Pod controls, so every
-// request, redirects and token endpoints included, goes through the network
-// guard the runtime inventory uses, and credentials are only sent over HTTPS,
-// as the node's container runtime does by default.
+// fetchGuarded is fetchImageBruteForce for a guarded caller (signed-in or
+// shared listener without authentication). The image comes from a Pod spec,
+// which anyone who can create a Pod controls, so every request, redirects and
+// token endpoints included, goes through the network guard the runtime
+// inventory uses, and credentials are only sent over HTTPS, as the node's
+// container runtime does by default.
 func (i *Inspector) fetchGuarded(ctx context.Context, ref name.Reference, req InspectRequest) (v1.Image, string, func(), error) {
 	ctx = withRegistryHost(ctx, ref.Context().RegistryStr())
-	anonymous, release := i.guardFor()
+	anonymous, release := i.guardFor(req.strictAddressPolicy)
 	img, err := remote.Image(ref,
 		remote.WithContext(ctx),
 		remote.WithTransport(anonymous),
@@ -490,7 +491,7 @@ func (i *Inspector) fetchGuarded(ctx context.Context, ref name.Reference, req In
 		return nil, "", nil, &registryFetchError{err: err}
 	}
 	log.Printf("Anonymous auth failed for %s, trying with credentials: %v", k8s.SanitizeForLog(req.Image), k8s.SanitizeForLog(err.Error()))
-	credentialed, release := i.guardFor()
+	credentialed, release := i.guardFor(req.strictAddressPolicy)
 	anonErr := err
 	img, err = remote.Image(ref,
 		remote.WithContext(ctx),
@@ -506,11 +507,11 @@ func (i *Inspector) fetchGuarded(ctx context.Context, ref name.Reference, req In
 
 // guardFor returns a fresh guarded transport and the func that closes its
 // connections.
-func (i *Inspector) guardFor() (http.RoundTripper, func()) {
+func (i *Inspector) guardFor(strict bool) (http.RoundTripper, func()) {
 	if testRegistryTransport != nil && testing.Testing() {
 		return testRegistryTransport, func() {}
 	}
-	g := i.newGuard()
+	g := i.newGuard(strict)
 	return g, g.closeIdle
 }
 

@@ -83,8 +83,7 @@ Artifact Registry on GKE. Denied or non-authoritative checks drop the credential
 with anonymous fallback. The `pullSecrets` query parameter and ServiceAccount pull
 secrets are ignored. Every registry request, including redirects and token
 endpoints, is checked before Radar connects: link-local addresses (cloud metadata)
-are refused, and loopback is refused in-cluster (locally it is allowed only for the
-registry the Pod's image names). Private addresses are allowed, because self-hosted
+and loopback addresses are refused. Private addresses are allowed, because self-hosted
 registries often serve tokens or layers from a second internal host. Credentials
 are sent only over HTTPS, as the node's container runtime does by default; a
 registry that needs credentials over plain HTTP can't be inspected. Behind an HTTP
@@ -93,8 +92,13 @@ than left to the proxy. A refused request returns 403. Downloaded layers are cac
 for a few minutes and shared by all users, keyed by the image's repository and
 digest, so a cached image is only served after the caller has read its manifest
 from that same repository.
-Without an authenticated user, local image inspection keeps its existing
-credential discovery and network behavior.
+Without authentication on a loopback listener, image inspection keeps its
+existing credential discovery and network behavior: the only user is the
+machine's owner. On a shared listener without authentication, requests follow the
+rules above, with the Pod's pull Secrets always usable (everyone there acts as
+Radar's ServiceAccount) and Radar's own registry credentials never used: they
+can be the host's Docker login or the cloud identity of the node or Pod, which
+reach beyond Radar's Kubernetes identity.
 
 ### Java4Shell registry access
 
@@ -217,6 +221,10 @@ Two things still hold on a shared listener without authentication:
      flags), not from the UI;
    - saved Prometheus credentials are sent only to the server they were
      configured for;
+   - image inspection reads only images a Pod runs, through the Pod's pull
+     Secrets and the network guard (refusing loopback and link-local addresses),
+     never with Radar's own registry credentials; MCP `get_runtime_versions`
+     likewise withholds Radar's own registry credentials;
    - connecting the cluster to Radar Cloud, which outlasts the request, needs an
      explicit acknowledgement.
 

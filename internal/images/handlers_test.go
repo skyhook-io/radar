@@ -544,7 +544,7 @@ func serveGuardedImage(t *testing.T, image string, inCluster bool, route string,
 	pod.Spec.Containers[0].Image = image
 	pod.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "registry-secret"}}
 	imageTestCache(t, append(objects, pod)...)
-	inspector := &Inspector{cacheDir: t.TempDir(), newGuard: func() *guardedTransport { return newLayerTransport(inCluster) }}
+	inspector := &Inspector{cacheDir: t.TempDir(), newGuard: func(bool) *guardedTransport { return newLayerTransport(inCluster) }}
 	h := &Handlers{inspector: inspector,
 		authorize:       func(*http.Request, string) (bool, bool) { return true, true },
 		authorizeSecret: func(*http.Request, string, string) (bool, bool) { return true, true }}
@@ -763,7 +763,7 @@ func TestImageCacheNeedsTheImagesOwnRepository(t *testing.T) {
 	}
 	victim, victimBlobs := serve(false)
 	replay, _ := serve(true)
-	inspector := &Inspector{cacheDir: t.TempDir(), newGuard: func() *guardedTransport { return newLayerTransport(false) }}
+	inspector := &Inspector{cacheDir: t.TempDir(), newGuard: newLayerTransport}
 	ctx := context.Background()
 
 	victimFS, err := inspector.Inspect(ctx, InspectRequest{Image: victim, guarded: true})
@@ -1103,7 +1103,7 @@ func TestImageRoutesPulledDigestGone(t *testing.T) {
 				pod.Status.ContainerStatuses[0].ImageID = host + "/team/app@" + goneDigest
 				imageTestCache(t, pod)
 				h := &Handlers{
-					inspector:       &Inspector{cacheDir: t.TempDir(), newGuard: func() *guardedTransport { return newLayerTransport(false) }},
+					inspector:       &Inspector{cacheDir: t.TempDir(), newGuard: func(bool) *guardedTransport { return newLayerTransport(false) }},
 					authorize:       func(*http.Request, string) (bool, bool) { return true, true },
 					authorizeExec:   func(*http.Request, string) (bool, bool) { return true, true },
 					authorizeSecret: func(*http.Request, string, string) (bool, bool) { return false, true },
@@ -1301,12 +1301,113 @@ func TestImageTagFallbackAfterCredentialResolveFailure(t *testing.T) {
 	if err := remote.Write(ref, img); err != nil {
 		t.Fatal(err)
 	}
-	inspector := &Inspector{cacheDir: t.TempDir(), newGuard: func() *guardedTransport { return newLayerTransport(false) }}
+	inspector := &Inspector{cacheDir: t.TempDir(), newGuard: newLayerTransport}
 	req := pinToPulledDigest(InspectRequest{Image: tag, guarded: true, keychain: failingImageKeychain{}}, host+"/team/app@sha256:"+strings.Repeat("d", 64))
 	result, used, err := withTagFallback(req, func(req InspectRequest) (*ImageMetadata, error) {
 		return inspector.GetMetadata(context.Background(), req)
 	})
 	if err != nil || result.Image != tag || used.Image != tag {
 		t.Fatalf("got %+v via %q, err %v; want the tag's image", result, used.Image, err)
+	}
+}
+
+// With authentication off on a shared listener, requests have no user but are
+// not the machine's owner: they get the signed-in rules and never Radar's own
+// registry credentials.
+func TestImageRoutesSharedWithoutAuth(t *testing.T) {
+	dockerDir := t.TempDir()
+	t.Setenv("DOCKER_CONFIG", dockerDir)
+	if err := os.WriteFile(filepath.Join(dockerDir, "config.json"), []byte(`{"auths":{"gcr.io":{"auth":"YW1iaWVudDpzZWNyZXQ="},"ambient.example":{"auth":"YW1iaWVudDpzZWNyZXQ="}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	previousGoogle := google.Keychain
+	google.Keychain = rejectingImageKeychain{t}
+	t.Cleanup(func() { google.Keychain = previousGoogle })
+	pod := imageTestPod()
+	imageTestCache(t, pod,
+		imageTestSecret("team", "pod-secret", "gcr.io", "pod-user"),
+		imageTestSecret("team", "other-secret", "other.example", "query-user"),
+	)
+	shared := func(*http.Request) bool { return true }
+	for _, route := range []string{"metadata", "inspect", "file"} {
+		t.Run(route+"/requires a Pod", func(t *testing.T) {
+			f := &fakeImageInspector{}
+			h := &Handlers{inspector: f, SharedWithoutAuth: shared, authorize: func(*http.Request, string) (bool, bool) { return true, true }}
+			w := serveImageTest(h, route, url.Values{"image": {"10.0.0.5:8080/x:1"}, "pullSecrets": {"other-secret"}, "path": {"/file.txt"}}, false)
+			if w.Code != http.StatusBadRequest || f.calls != 0 {
+				t.Fatalf("got %d %s, calls=%d", w.Code, w.Body.String(), f.calls)
+			}
+		})
+		t.Run(route+"/Pod pull Secrets only", func(t *testing.T) {
+			f := &fakeImageInspector{check: func(req InspectRequest) {
+				if !req.guarded || len(req.PullSecretNames) != 0 {
+					t.Fatalf("shared request not guarded or kept query secrets: %+v", req)
+				}
+				assertImageCredentials(t, req.keychain, req.Image, "pod-user")
+				assertImageCredentials(t, req.keychain, "other.example/app:v1", "")
+				assertImageCredentials(t, req.keychain, "ambient.example/app:v1", "")
+			}}
+			h := &Handlers{
+				inspector:         f,
+				SharedWithoutAuth: shared,
+				authorize:         func(*http.Request, string) (bool, bool) { return true, true },
+				authorizeExec: func(*http.Request, string) (bool, bool) {
+					t.Fatal("exec check on a shared listener: Radar's credentials must never be offered")
+					return true, true
+				},
+			}
+			w := serveImageTest(h, route, url.Values{"image": {pod.Spec.Containers[0].Image}, "namespace": {"team"}, "pod": {"app"}, "pullSecrets": {"other-secret"}, "path": {"/file.txt"}}, false)
+			if w.Code != 200 || f.calls != 1 {
+				t.Fatalf("got %d %s, calls=%d", w.Code, w.Body.String(), f.calls)
+			}
+		})
+	}
+}
+
+func TestImageRoutesLoopbackRefusedWhenGuarded(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	for _, tc := range []struct {
+		name          string
+		authenticated bool
+		shared        bool
+		wantAllowed   bool
+	}{
+		{"shared without auth", false, true, false},
+		{"signed-in out of cluster", true, false, false},
+		{"loopback without auth", false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			image, _, hits := guardTestRegistry(t, nil)
+			pod := imageTestPod()
+			pod.Spec.Containers[0].Image = image
+			pod.Spec.ImagePullSecrets = nil
+			imageTestCache(t, pod)
+			t.Cleanup(k8s.SetTestLocalMode())
+			if k8s.IsInCluster() {
+				t.Fatal("precondition: expected out-of-cluster mode")
+			}
+			h := &Handlers{
+				inspector:         NewInspector(),
+				SharedWithoutAuth: func(*http.Request) bool { return tc.shared },
+				authorize:         func(*http.Request, string) (bool, bool) { return true, true },
+				authorizeSecret:   func(*http.Request, string, string) (bool, bool) { return true, true },
+			}
+			routes := []string{"metadata", "inspect", "file"}
+			if tc.wantAllowed {
+				routes = []string{"metadata", "inspect"}
+			}
+			for _, route := range routes {
+				w := serveImageTest(h, route, url.Values{"image": {image}, "namespace": {"team"}, "pod": {"app"}, "path": {"/missing"}}, tc.authenticated)
+				if tc.wantAllowed {
+					if w.Code != http.StatusOK || hits.Load() == 0 {
+						t.Fatalf("%s: got %d %s, hits=%d", route, w.Code, w.Body.String(), hits.Load())
+					}
+					continue
+				}
+				if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "doesn't connect to this registry address") || hits.Load() != 0 {
+					t.Fatalf("%s: got %d %s, hits=%d", route, w.Code, w.Body.String(), hits.Load())
+				}
+			}
+		})
 	}
 }

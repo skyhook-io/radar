@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,9 +13,13 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/google/go-containerregistry/pkg/registry"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/images"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/k8score"
@@ -260,6 +265,82 @@ func TestImageRoutesNonAuthoritativeSecretChecksNotCached(t *testing.T) {
 			}
 			if _, cached := perms.CanI("get", "", "secrets/pod-secret", "team"); cached {
 				t.Fatal("non-authoritative result cached")
+			}
+		})
+	}
+}
+
+func TestImageRoutesSharedListenerWithoutAuth(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	restoreFixtureCache(t)
+	k8s.ResetResourceCache()
+
+	var hits atomic.Int32
+	var armed atomic.Bool
+	reg := registry.New(registry.Logger(log.New(io.Discard, "", 0)))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if armed.Load() {
+			hits.Add(1)
+		}
+		reg.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	image := strings.TrimPrefix(srv.URL, "http://") + "/team/app:v1"
+	ref, err := name.ParseReference(image, name.Insecure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.Write(ref, empty.Image); err != nil {
+		t.Fatal(err)
+	}
+	armed.Store(true)
+
+	for _, tc := range []struct {
+		name           string
+		listenAddress  string
+		cloudTunnel    bool
+		viaTunnel      bool
+		wantPodRefusal bool
+	}{
+		{"shared 0.0.0.0 requires Pod", "0.0.0.0", false, false, true},
+		{"cloud tunnel requires Pod", "127.0.0.1", true, false, true},
+		{"authenticated tunnel request requires Pod", "127.0.0.1", false, true, true},
+		{"loopback 127.0.0.1 keeps local behavior", "127.0.0.1", false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hits.Store(0)
+			s := &Server{
+				listenAddress:   tc.listenAddress,
+				authConfig:      auth.Config{Mode: "none"},
+				cloudConnectCfg: CloudConnectConfig{CloudTunnelConfigured: tc.cloudTunnel},
+			}
+			s.authConfig.Defaults()
+			router := chi.NewRouter()
+			s.setupAppRoutes(router)
+			var handler http.Handler = router
+			if tc.viaTunnel {
+				handler = cloud.AuthenticatedTunnelHandler(handler)
+			}
+
+			routes := []string{"metadata", "inspect", "file"}
+			if !tc.wantPodRefusal {
+				routes = []string{"metadata", "inspect"}
+			}
+			for _, route := range routes {
+				r := httptest.NewRequest(http.MethodGet, "/api/images/"+route+"?image="+image+"&path=/file.txt", nil)
+				r.Host = "127.0.0.1:9280"
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				if tc.wantPodRefusal {
+					if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "pod and namespace are required") || hits.Load() != 0 {
+						t.Fatalf("%s: got %d %s, hits=%d", route, w.Code, w.Body.String(), hits.Load())
+					}
+					continue
+				}
+				if w.Code != http.StatusOK || hits.Load() == 0 {
+					t.Fatalf("%s: got %d %s, hits=%d", route, w.Code, w.Body.String(), hits.Load())
+				}
 			}
 		})
 	}
