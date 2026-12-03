@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
-import { Activity, BellOff, Bot, Boxes, Braces, Bug, ChartLine, Database, Download, GitBranch, GitCompareArrows, HardDrive, History, Hourglass, Layers, MessageCircleQuestionMark, Network, RefreshCcw, Scale, ScanSearch, ScrollText, Search, ShieldAlert, SlidersHorizontal, Undo2, Zap } from 'lucide-react'
+import { Activity, BellOff, Bot, Boxes, Braces, Bug, ChartLine, Database, Download, GitBranch, GitCommitHorizontal, GitCompareArrows, HardDrive, History, Hourglass, Layers, Link2, MessageCircleQuestionMark, Network, RefreshCcw, Scale, ScanSearch, ScrollText, Search, ShieldAlert, SlidersHorizontal, Undo2, Zap } from 'lucide-react'
 import { compareVersions } from '../../utils/version'
 
 export interface ReleaseHighlight {
@@ -48,6 +48,80 @@ export const CHANGELOG_URL = 'https://radarhq.io/changelog'
 // major release must have its own entry: scripts/check-whats-new.sh refuses to
 // release one without it.
 export const RELEASE_NOTES: ReleaseNotes[] = [
+  {
+    version: 'v1.23.0',
+    highlights: [
+      {
+        id: 'running-code',
+        icon: GitCommitHorizontal,
+        title: 'See which commit each workload runs',
+        description: 'Workloads name the commit each image runs and how Radar knows. Applications compare commits across environments; Deploys mark code changes.',
+        leadDescription: "A new Source section names the repository and commit each container runs, says how Radar knows, and shows the revision Argo CD or Flux last deployed beside it. Applications compare running commits across environments, Deploys and Timeline show which deploys changed the code and who set the image, and MCP agents get the same answers. When an image doesn't record its commit, Radar says so and shows how to add it.",
+        importance: 8,
+        path: '/applications',
+        cta: 'Open Applications',
+      },
+      {
+        id: 'agent-runtime-workspaces',
+        icon: Bot,
+        title: 'Workspaces for kagent, Agent Sandbox and Agent Substrate',
+        description: "See which kagent Agents can't start and why, which Sandboxes and claims are broken, and where each Substrate actor runs and what it holds.",
+        importance: 7,
+      },
+      {
+        id: 'vulnerability-pod-risk',
+        icon: ShieldAlert,
+        title: 'Find the CVEs that put workloads at risk',
+        description: 'Filter Vulnerabilities by Pod risk, such as privileged or running as root, or by OS end of life, and see who owns each affected workload.',
+        importance: 7,
+        path: '/checks/vulnerabilities',
+        cta: 'Open Vulnerabilities',
+      },
+      {
+        id: 'issues-new-and-grouped',
+        icon: Activity,
+        title: 'New issues marked, repeat issues grouped',
+        description: 'Issues marks what started since your last visit. One scheduling blocker, or a Job that fails on every run, is now one issue instead of many.',
+        importance: 6,
+        path: '/issues',
+        cta: 'Open Issues',
+      },
+      {
+        id: 'calico-live-traffic',
+        icon: Network,
+        title: 'Calico in Live Traffic',
+        description: 'On Calico 3.30+, Live Traffic reads flows from Goldmane: bytes each way, the Service used, and the policy that denied a connection.',
+        importance: 6,
+        path: '/traffic',
+        cta: 'Open Live Traffic',
+      },
+      {
+        id: 'reviewed-actions-evict',
+        icon: ScanSearch,
+        title: 'Know what manages a workload before you change it, and evict Pods',
+        description: 'Scale, restart, rollback and CronJob controls warn when an HPA, KEDA, Argo CD or Flux manages the target. Pods get Evict, which respects PDBs.',
+        importance: 6,
+      },
+      {
+        id: 'custom-relationship-rules',
+        icon: Link2,
+        title: 'Link your own CRDs with relationship rules',
+        description: 'Say which field of your CRD names another object, and Radar shows the link in Related Resources, Topology and MCP.',
+        importance: 6,
+      },
+    ],
+    improvements: [
+      // The grid fills row by row: pair lines of similar length.
+      'Topology routes edges around cards with readable labels, and shows ReplicaSets that nothing owns',
+      'Radar says when the API server stops answering, and ends logs and terminals whose connection closed',
+      'NetworkPolicy drawers show one card per rule; Reachability names the policy that refused its probe Pod',
+      'Fewer false alarms for CoreDNS rewrite rules, unused Pod volumes and single-listener NGINX Gateways',
+      'MCP: get_cluster_overview replaces get_dashboard and reads its problems from Issues',
+      'Codex can apply a confirmed Diagnose fix, and AI answers no longer load remote images',
+      'Copy a link to any resource or open issue from its header',
+      'Caretta Live Traffic shows bytes for the selected time range',
+    ],
+  },
   {
     version: 'v1.22.0',
     highlights: [
