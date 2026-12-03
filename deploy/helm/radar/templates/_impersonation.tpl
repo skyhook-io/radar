@@ -199,6 +199,9 @@ capability, and the bindings the grants ask for.
 {{- if and (has "node-debug" $allow) (eq $.Release.Namespace "default") -}}
 {{- fail (printf "auth.impersonation.grants.%s allows node-debug, which creates node debug pods in default, Radar's own namespace: people who can create pods there could use Radar's ServiceAccount. Install Radar in a namespace of its own." $name) -}}
 {{- end -}}
+{{- if and (has "node-debug" $allow) $.Values.rbac.namespaces (not (has "default" $.Values.rbac.namespaces)) -}}
+{{- fail (printf "auth.impersonation.grants.%s allows node-debug, which creates node debug pods in default, but rbac.namespaces doesn't include default. Add default to rbac.namespaces, or remove node-debug from the grant." $name) -}}
+{{- end -}}
 {{- end -}}
 
 {{- /* Ambient ServiceAccount grants reach past the ceiling: Radar's own identity is never checked against it. */ -}}

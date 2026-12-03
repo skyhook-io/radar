@@ -415,6 +415,14 @@ tests:
       - failedTemplate:
           errorPattern: "grants.platform allows node-debug, which creates node debug pods in default, Radar's own namespace"
 
+  - it: refuses node-debug when rbac.namespaces leaves out default, where node debug pods are created
+    set:
+      rbac.namespaces: [shop]
+      auth.impersonation.grants.platform: {allow: [node-debug]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "grants.platform allows node-debug, which creates node debug pods in default, but rbac.namespaces doesn't include default"
+
   - it: accepts nodes when Radar runs in default, since nodes creates no pods
     release:
       namespace: default
