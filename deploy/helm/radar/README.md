@@ -795,6 +795,7 @@ So these screens need `operate` in Velero's namespace. Grant it only to people w
 
 - Radar's own reads are outside the ceiling, including every Secret in the cluster when sign-in is on. The `secrets` capability decides what Radar shows people, not what Radar's cache holds.
 - Allowing workload changes in a namespace allows code to run there, as any ServiceAccount in that namespace.
+- Patch can create: server-side apply makes an object that doesn't exist yet, so `operate` and `edit` can create the types they may change.
 - GitOps controllers act with their own power: an Argo CD sync allowed in `argocd` deploys wherever the Application points, and prune can delete namespaces.
 - Constrained mode doesn't limit who Radar can act as; user-token mode does that. People in `system:masters` can't be impersonated in this mode, and Radar refuses ServiceAccount users.
 - Kubernetes takes up to 10 seconds to apply a tightened ceiling.
