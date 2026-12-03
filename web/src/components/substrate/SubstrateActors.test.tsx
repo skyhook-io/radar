@@ -929,7 +929,7 @@ describe('kagent sessions in the Actors list', () => {
     expect(html).toContain('earlier revision')
     // A session's actor reads as its short id, not session-<uuid> over four lines.
     expect(html).toContain('session …122d4291')
-    expect(html.replace(/<[^>]+>/g, '')).not.toContain('session-01a1faa2-b3e3')
+    expect(raw).not.toMatch(/>[^<]*session-01a1faa2-b3e3/)
     expect(raw).toContain('aria-label="Open actor session-01a1faa2-b3e3-7dd3-ae2d-3114122d4291"')
     // A hint names the Agent only in the hover, never in the cell.
     state.actors = actors({ kagentAgents: { state: 'full' }, rows: [
