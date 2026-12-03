@@ -19,9 +19,9 @@ export interface NavCustomization {
    * Features turned off for the current user (e.g. by Radar Cloud's per-role
    * feature access settings). Matching Home cards/rows/links and Applications'
    * Cost tab are omitted, and in-app routes for disabled features render a
-   * "Not available" empty state instead of fetching. Right-sizing stays
+   * "Not available" empty state instead of fetching. Rightsizing stays
    * available when 'cost' is disabled: the workload `cost` tab keeps its id,
-   * is labelled "Right-sizing", and renders only the right-sizing panel.
+   * is labelled "Rightsizing", and renders only the rightsizing panel.
    */
   disabledFeatures?: Array<DisabledFeature>;
   /** The host's metrics status endpoint explicitly identifies the rightsizing provider. */

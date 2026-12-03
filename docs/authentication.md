@@ -464,7 +464,7 @@ Radar Cloud (Hub) can turn off `cost`, `capacity`, and `checks` per organization
 
 Because this header only removes endpoints, composite sections, and MCP tools—never grants access—Radar honors it per request without a trust check and advertises support via `features.disabledFeaturesHeader` in `/api/capabilities`:
 
-- `cost`: refuses `/api/opencost/*` with HTTP 403 (`{"error": "...", "code": "feature_not_granted", "feature": "cost"}`) and omits `get_cost` from MCP. Right-sizing (`/api/prometheus/rightsizing*`, `get_rightsizing`) stays available.
+- `cost`: refuses `/api/opencost/*` with HTTP 403 (`{"error": "...", "code": "feature_not_granted", "feature": "cost"}`) and omits `get_cost` from MCP. Rightsizing (`/api/prometheus/rightsizing*`, `get_rightsizing`) stays available.
 - `capacity`: refuses `/api/capacity*` with HTTP 403 (`feature_not_granted`) and omits Karpenter capacity state from `/api/capabilities`.
 - `checks`: refuses `/api/audit*`, `/api/settings/audit`, `/api/upgrade-readiness`, and `/api/vulnerabilities*` with HTTP 403 (`feature_not_granted`), omits `audit` and `cluster.upgradeReviewedThrough` from `/api/dashboard` (and audit summaries from AI/CNPG composite responses), suppresses Trivy CVE/findings matching and CEL `report` projection in `/api/search` and MCP `search`, and omits `get_cluster_audit`, `list_vulnerabilities`, and `get_cluster_upgrade_readiness` from MCP.
 

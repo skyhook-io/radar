@@ -449,7 +449,7 @@ type WorkloadViewBaseProps = {
   reachableVia?: { kind: string; namespace?: string; name: string }[]
   /** Render the cost tab content */
   renderCostTab?: (props: { kind: string; namespace: string; name: string }) => ReactNode
-  /** Optional override for the `cost` tab label (e.g. "Right-sizing" when cost is disabled). */
+  /** Optional override for the `cost` tab label (e.g. "Rightsizing" when cost is disabled). */
   costTabLabel?: string
   /** Optional override for the `cost` tab icon. */
   costTabIcon?: ReactNode

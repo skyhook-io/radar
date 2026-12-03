@@ -1558,7 +1558,7 @@ export function WorkloadView({
             {isNode && servesSubstrate && <div className="pt-4"><SubstrateHealthCharts target={{ kind: 'node', name: n }} collapsible={!expanded} /></div>}
           </>
         )}
-        costTabLabel={costDisabled ? 'Right-sizing' : undefined}
+        costTabLabel={costDisabled ? 'Rightsizing' : undefined}
         costTabIcon={costDisabled ? <Gauge className="w-4 h-4" /> : undefined}
         renderCostTab={({ kind, namespace: ns, name: n }) => (
           <div className="space-y-4">

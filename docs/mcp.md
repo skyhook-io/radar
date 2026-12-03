@@ -125,7 +125,7 @@ honors it without a trust check and advertises support via the
 
 - `cost` omits `get_cost` from `tools/list`, drops `get_cost` guidance from
   other tools' descriptions, and returns a tool error if `get_cost` is called.
-  Right-sizing (`get_rightsizing`) stays available.
+  Rightsizing (`get_rightsizing`) stays available.
 - `checks` omits `get_cluster_audit`, `list_vulnerabilities`, and
   `get_cluster_upgrade_readiness`, drops mentions of them from tool
   descriptions and server instructions, omits `auditSummary` from `get_resource`

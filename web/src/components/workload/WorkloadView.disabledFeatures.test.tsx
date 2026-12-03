@@ -97,11 +97,11 @@ describe('WorkloadView disabledFeatures', () => {
     }
   })
 
-  it('keeps tab id cost, labels it Right-sizing, and renders only the right-sizing panel when cost is disabled', async () => {
+  it('keeps tab id cost, labels it Rightsizing, and renders only the rightsizing panel when cost is disabled', async () => {
     const router = await renderDeploymentAtCostTab(['cost'])
     try {
       const selected = host.querySelector('[role="tab"][aria-selected="true"]')
-      expect(selected?.textContent?.trim()).toBe('Right-sizing')
+      expect(selected?.textContent?.trim()).toBe('Rightsizing')
       expect(router.state.location.search).toContain('tab=cost')
       expect(host.querySelector('[data-testid="workload-rightsizing-panel"]')).not.toBeNull()
       expect(host.querySelector('[data-testid="workload-cost-tab"]')).toBeNull()
