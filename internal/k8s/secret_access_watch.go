@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"context"
+	"errors"
 	"log"
 	"slices"
 	"strings"
@@ -187,9 +188,27 @@ func productionManualSecretCheck() manualSecretCheck {
 			handOff := &handedOffSecretScan{contextName: conn.ContextName(), scan: scan}
 			pendingManualSecretScan.Store(handOff)
 			defer pendingManualSecretScan.CompareAndSwap(handOff, nil)
-			return reconnectRuntimeAuth(status.Context, gen)
+			err := getRuntimeAuthReconnect()(status.Context, gen)
+			if err != nil && !errors.Is(err, ErrReconnectSuperseded) {
+				publishFailedManualSecretReload(status.Context, gen, err)
+			}
+			return err
 		},
 	}
+}
+
+// publishFailedManualSecretReload marks the connection disconnected after a
+// failed reload. The reload already retired the serving connection, and this
+// watch only runs while connected, so without it Radar would stay
+// "connecting" with nothing to retry it; disconnected hands it to the usual
+// retry. A newer operation owns the status instead.
+func publishFailedManualSecretReload(contextName string, gen uint64, err error) {
+	contextOpMu.Lock()
+	defer contextOpMu.Unlock()
+	if currentOperationGen() != gen {
+		return
+	}
+	SetConnectionStatus(ConnectionStatus{State: StateDisconnected, Context: contextName, Error: err.Error(), ErrorType: ClassifyError(err)})
 }
 
 // manualSecretRecheckScan scans what startup would, plus current, the
