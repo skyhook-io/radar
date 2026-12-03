@@ -14,7 +14,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 
-	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
@@ -102,6 +101,7 @@ func (conn *Connection) initDynamicResourceCache(changeCh chan k8score.ResourceC
 
 		cfg := k8score.DynamicCacheConfig{
 			RequiredWatchKinds:          relationshipWatchKinds(),
+			ExtraWatchKinds:             customRelationWatchKinds,
 			DynamicClient:               client,
 			DirectClient:                directClient,
 			Discovery:                   sharedDiscovery,
@@ -113,6 +113,7 @@ func (conn *Connection) initDynamicResourceCache(changeCh chan k8score.ResourceC
 			Namespace:                   scope.target,
 			SyncStallAfter:              dynamicSyncStallAfter,
 			ObjectReadSyncWait:          dynamicObjectReadSyncWait,
+			WatchEmptyKindsLazily:       true,
 			DebugEvents:                 DebugEvents,
 		}
 		conn.configureDynamicCallbacks(&cfg)
@@ -129,7 +130,10 @@ func (conn *Connection) configureDynamicCallbacks(cfg *k8score.DynamicCacheConfi
 	lifetime := conn.dynamicCacheState().lifetime
 	history := conn.cacheState()
 	cluster := TimelineClusterContext(conn.ContextName())
-	binding := timeline.CaptureStore()
+	binding := conn.captureTimeline()
+	if binding == nil {
+		return
+	}
 	cfg.ComputeDiff = func(kind string, oldObj, newObj any) *DiffInfo {
 		if lifetime.Err() != nil {
 			return nil

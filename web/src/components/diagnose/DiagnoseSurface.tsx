@@ -51,6 +51,8 @@ import {
   statusWord,
 } from "./Home";
 import { AgentSetupNotice } from "./AgentSetupNotice";
+import { AgentSetupCloudRow } from "../cloudHints/AgentSetupCloudRow";
+import { useCloudHintsEnabled } from "../cloudHints/cloudHints";
 import {
   EXAMPLE_INVESTIGATION_ID,
   EXAMPLE_INVESTIGATION_RUN,
@@ -113,7 +115,7 @@ function buildConfigLine(cfg: {
 //   run           nothing to take a resource or question from.
 //   running/stopping human starts reuse the live run. Automatic investigations
 //                 are immutable, so they retain a separate fresh human start.
-//   stale         the original session is closed after a cluster switch;
+//   stale         the cluster connection it ran on has closed;
 //                 the resource may not exist in the active context. Do not
 //                 silently start a different-cluster investigation from here.
 //   needsConsent  the consent card owns the surface until it's answered.
@@ -464,6 +466,7 @@ export function DiagnoseSurface({
   // Feature is eligible here but not runnable yet (no agent installed, or one
   // found that investigations couldn't start with): Home leads with the setup
   // notice instead of an empty list.
+  const cloudHints = useCloudHintsEnabled();
   const setupPending =
     d.setupState === "needs-install" || d.setupState === "needs-restart";
 
@@ -620,6 +623,7 @@ export function DiagnoseSurface({
     <div className="flex-1 overflow-y-auto">
       <AgentSetupNotice
         setupState={d.setupState}
+        cloudOption={cloudHints ? <AgentSetupCloudRow /> : undefined}
         cliOverride={d.cliOverride}
         checkingAgents={d.checkingAgents}
         agentsCheckFailed={d.agentsCheckFailed}
@@ -652,6 +656,7 @@ export function DiagnoseSurface({
     <div className="mx-auto w-full max-w-3xl px-4 py-8 sm:px-6">
       <AgentSetupNotice
         setupState={d.setupState}
+        cloudOption={cloudHints ? <AgentSetupCloudRow /> : undefined}
         cliOverride={d.cliOverride}
         checkingAgents={d.checkingAgents}
         agentsCheckFailed={d.agentsCheckFailed}
@@ -680,6 +685,39 @@ export function DiagnoseSurface({
       ? d.view === "home" || !historyCollapsed
       : historyOverlay);
 
+  // Capture the opener before child layout effects can move focus, so closing
+  // the docked panel restores focus cleanly instead of dropping it to body.
+  const openerRef = useRef<HTMLElement | null>(
+    typeof document !== "undefined" &&
+      document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null,
+  );
+  const maximizedRef = useRef(maximized);
+
+  useLayoutEffect(() => {
+    maximizedRef.current = maximized;
+    if (maximized) return;
+    const surface = surfaceRef.current;
+    if (surface && !surface.contains(document.activeElement)) {
+      surface.focus({ preventScroll: true });
+    }
+  }, [maximized]);
+
+  useLayoutEffect(() => {
+    const surface = surfaceRef.current;
+    const opener = openerRef.current;
+    return () => {
+      if (maximizedRef.current) return;
+      if (
+        opener?.isConnected &&
+        surface?.contains(document.activeElement)
+      ) {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  }, []);
+
   useLayoutEffect(() => {
     if (
       !historyVisible &&
@@ -692,6 +730,7 @@ export function DiagnoseSurface({
   return (
     <div
       ref={surfaceRef}
+      tabIndex={-1}
       role="dialog"
       aria-label="AI investigations"
       onKeyDownCapture={(event) => {
@@ -701,7 +740,24 @@ export function DiagnoseSurface({
           dismissHistory();
         }
       }}
-      className={DIAGNOSE_SURFACE_FRAME_CLASS}
+      // Bubble phase, so a menu or picker inside the panel that consumes its
+      // own Escape keeps the panel open. React also bubbles events from
+      // portaled children (dialogs), which the DOM check leaves to them. The
+      // maximized surface is the workspace page, where close() navigates away.
+      onKeyDown={(event) => {
+        if (
+          event.key !== "Escape" ||
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing ||
+          maximized ||
+          !surfaceRef.current?.contains(event.target as Node)
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        d.close();
+      }}
+      className={`${DIAGNOSE_SURFACE_FRAME_CLASS} focus:outline-none`}
       style={{
         ...positionStyle,
         animation: "slide-in-from-right 0.22s cubic-bezier(0.32,0.72,0,1)",

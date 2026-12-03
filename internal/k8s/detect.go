@@ -76,8 +76,8 @@ type NodeStartupCorroboration struct {
 // layer: each reads the live cache and returns []Detection. internal/issues is
 // the layer ABOVE them —
 // it classifies each Detection into a symptom Category, resolves its Subject,
-// and folds replica fan-out into the public grouped Issue model; the home
-// dashboard and MCP also consume Detections directly. So this is the bottom
+// and folds replica fan-out into the public grouped Issue model; the Home
+// dashboard also consumes Detections directly. So this is the bottom
 // tier of the pipeline (detectors → classify/group → render) — the generalized
 // successor to the v0 standalone "problems" feature, NOT a parallel surface to
 // issues.

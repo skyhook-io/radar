@@ -97,6 +97,8 @@ credential discovery and network behavior.
 
 ### Java4Shell registry access
 
+[Workload source](workload-source.md) lookups (`GET /api/workloads/{kind}/{namespace}/{name}/source`) use Radar's guarded registry transport with always-blocked metadata/NAT64/`0.0.0.0/8` addresses and allow a second private token or blob host only when authenticated against a private named registry (public registries cannot pivot into private/CGNAT space). Java4Shell reads only the image manifest and config and keeps its existing credential rule unchanged. Because workload source lookups return only repository and commit values, their credential rule is looser for signed-in users: anyone who can `get` the Pod may use Radar's own credentials and the Pod's cached pull Secrets for it, without `get` on the Secret or `create pods/exec`. Upgrading an installation that already configures `RADAR_ECR_REGISTRIES` (or `RADAR_JAVA4SHELL_ECR_REGISTRIES`) or GKE Workload Identity ADC therefore extends that ambient metadata access to signed-in Pod readers for workload source lookups.
+
 A running Pod tells Radar which image the node pulled. To check its Java version,
 Radar makes a separate request to the registry for the manifest and image config.
 A node can pull an image with its own IAM role even when Radar has no access to
@@ -124,9 +126,15 @@ To run the check in a signed-in Radar UI, configure the installation once.
 
    ```yaml
    env:
-     - name: RADAR_JAVA4SHELL_ECR_REGISTRIES
+     - name: RADAR_ECR_REGISTRIES
        value: "123456789012.dkr.ecr.us-east-1.amazonaws.com"
    ```
+
+   Radar also reads this setting's earlier name, `RADAR_JAVA4SHELL_ECR_REGISTRIES`,
+   when `RADAR_ECR_REGISTRIES` is unset (setting `RADAR_ECR_REGISTRIES=""`
+   explicitly overrides the earlier name). The same hosts also let Radar read
+   private ECR images for a workload's [Source](workload-source.md) (for any
+   signed-in Pod reader).
 
 3. Once the updated Radar Pod is running, rerun the check as a signed-in user
    with the Pod read and exec permissions above.
@@ -145,6 +153,37 @@ Two consequences worth knowing before you deploy:
 
 - A Role scoped with `resourceNames` doesn't pass the check, which needs the whole kind. It fails closed, so the user sees less rather than more.
 - Radar queries Prometheus with its own credentials; only the *authorization* is per user. If several tenants share one Prometheus, that backend needs its own isolation — Radar's gate isn't what separates them.
+
+## Agent Substrate API
+
+Agent Substrate's actors, templates and workers come from Substrate's own API,
+which authorizes by its own roles. With sign-in, Radar reads it as
+`ate-system/ate-client`, and only for a person whose own Kubernetes access can
+create a token for that ServiceAccount. Radar creates the token as that person
+(impersonated, or with their own token in user-token mode) and never falls back
+to its own ServiceAccount, so the chart grants Radar no token permission.
+Radar Hub roles don't decide this access; Kubernetes RBAC does.
+
+`ate-client` is usually a global owner in Substrate. Radar calls only
+Substrate's read APIs, but anyone who can create its token can also use it
+directly with `kubectl ate`, so grant that access accordingly.
+
+Kubernetes's built-in `edit` role includes `create serviceaccounts/token`, and
+`admin` inherits it, so people with either role in `ate-system` already qualify.
+Under Radar Hub's default role bindings that includes members and owners,
+wherever those bindings cover `ate-system`. The `view` role does not. To let
+someone read without `edit`, bind a Role in `ate-system` granting `create` on
+`serviceaccounts/token` with `resourceNames: [ate-client]`. Check a person's
+access, adding `--as-group` for each of their groups:
+
+```bash
+kubectl auth can-i create serviceaccounts/ate-client --subresource=token \
+  -n ate-system --as=alice --as-group=radar:member --as-group=system:authenticated
+```
+
+To turn Substrate API reads off for everyone on an in-cluster Radar or Radar Hub,
+set `substrate.api.enabled=false`. A private local Radar's saved connection is not
+affected.
 
 ## Without authentication
 
@@ -170,6 +209,7 @@ Two things still hold on a shared listener without authentication:
    connections and `/mcp`.
 2. **Radar grants no more than its Kubernetes identity.** It gives no access to
    the machine or process it runs in:
+   - Agent Substrate API reads are off: without sign-in, Radar cannot tell who is asking, and it never lends its own access;
    - the host local terminal is unavailable;
    - profiling is off unless `RADAR_PPROF` turns it on;
    - in a cluster, integration settings are set by the operator (Helm values or
@@ -405,7 +445,7 @@ Under cloud-mode (`RADAR_CLOUD_MODE=true`, set automatically by the chart when `
 - Requires cluster-admin-equivalent authority or `escalate` on ClusterRoles to create or update the AI/system aggregated roles, in addition to normal chart installation permissions. Restricted installers can set `cloud.aiRbac=false` and `cloud.systemRbac=false` and supply their own read-only group bindings.
 - Uses the Cloud role (`radar:owner` / `radar:member` / `radar:viewer`) to gate Radar's own configuration (settings, integrations, audit settings, registered OCI chart sources, self-upgrade), which runs as Radar's ServiceAccount. A Cloud request with no role group (such as the Hub's `radar:system` background identity) is refused there. Operations that run as the impersonated user — Helm reads and writes, in-cluster probe pods — are decided by Kubernetes RBAC alone.
 - Does **not** grant `PodCertificateRequest` or `CertificateSigningRequest` access through the default Cloud tier bindings. Radar surfaces both APIs (PodCertificateRequests when Kubernetes 1.37 serves them), but a Cloud user can browse requests only when their Kubernetes RBAC independently grants `get/list` access. To opt in, bind a Role or ClusterRole granting `get/list/watch` on `certificates.k8s.io/podcertificaterequests` or a ClusterRole granting it on `certificates.k8s.io/certificatesigningrequests` to the intended `radar:*` groups. This stays separate because certificate-request metadata, including the requester's username, groups and authenticator extra data, is more sensitive than ordinary workload inventory.
-- Restricts the ordinary pod/ClusterIP TCP listener to `/api/health`; the full handler is served only over yamux streams from the outbound Cloud tunnel. Cloud mode also omits `/debug/pprof/*` and narrows auth exemptions to health only.
+- Restricts the ordinary pod/ClusterIP TCP listener to `/api/health` and a static page linking to Radar Cloud (no cluster data, no request data reflected); the full handler is served only over yamux streams from the outbound Cloud tunnel. Cloud mode also omits `/debug/pprof/*` and narrows auth exemptions to health only.
 
 <a id="cloud-mode-helm-bindings"></a>
 **Optional Upgrade impact metrics evidence.** The default Cloud bindings deliberately omit the broader API server `/metrics` endpoint and kubelet `nodes/proxy` access. Upgrade impact reports checks that depend on those sources as **Incomplete**. To enable deprecated-API request evidence for a tier, bind a separate ClusterRole granting `get` on `nonResourceURLs: ["/metrics"]` to its canonical `radar:viewer`, `radar:member`, or `radar:owner` group. Keep this opt-in separate from the default cluster-read role so operators can make the broader disclosure decision explicitly.

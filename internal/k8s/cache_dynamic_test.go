@@ -204,3 +204,44 @@ func TestListDynamicReadOnlyWithGroupStartsControllerRevisionWatch(t *testing.T)
 		t.Fatal("borrowed object was not stripped")
 	}
 }
+
+// The cache keeps SBOM reports without component properties and the
+// dependency graph, so reading one report must return the live object.
+func TestGetDynamicWithGroupReadsSBOMReportLive(t *testing.T) {
+	defer ResetTestDynamicState()
+
+	gvr := schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "sbomreports"}
+	report := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "aquasecurity.github.io/v1alpha1",
+		"kind":       "SbomReport",
+		"metadata":   map[string]any{"name": "replicaset-api-api", "namespace": "default"},
+		"report": map[string]any{"components": map[string]any{
+			"components": []any{map[string]any{
+				"name":       "openssl",
+				"properties": []any{map[string]any{"name": "aquasecurity:trivy:PkgType", "value": "alpine"}},
+			}},
+			"dependencies": []any{map[string]any{"ref": "root"}},
+		}},
+	}}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
+		runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{gvr: "SbomReportList"},
+		report,
+	)
+	if err := InitTestDynamicResourceCache(dyn, []APIResource{{
+		Group: gvr.Group, Version: gvr.Version, Kind: "SbomReport", Name: gvr.Resource, Namespaced: true,
+	}}); err != nil {
+		t.Fatalf("InitTestDynamicResourceCache: %v", err)
+	}
+
+	got, err := (&ResourceCache{}).GetDynamicWithGroup(context.Background(), "SbomReport", "default", "replicaset-api-api", gvr.Group)
+	if err != nil {
+		t.Fatalf("GetDynamicWithGroup: %v", err)
+	}
+	if _, found, _ := unstructured.NestedSlice(got.Object, "report", "components", "dependencies"); !found {
+		t.Fatal("SbomReport read lost its dependency graph")
+	}
+	if count := GetDynamicResourceCache().GetInformerCount(); count != 0 {
+		t.Fatalf("GetDynamicWithGroup(SbomReport) started %d dynamic informer(s), want direct GET", count)
+	}
+}

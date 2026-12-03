@@ -26,6 +26,15 @@ export * from './gitops-route'
 export * from './rbac-badges'
 export * from './git-provider-urls'
 export * from './applications'
+export {
+  appCodeChangesFromEvents,
+  summarizeEnv,
+  type AppCodeEnv,
+} from './app-code'
+export {
+  registryAccessMode,
+  type RegistryAccessMode,
+} from './registry-access'
 export * from './topology-neighborhood'
 export * from './application-topology'
 export * from './application-history'
@@ -43,3 +52,15 @@ export * from './read-actions'
 export * from './grant'
 export * from './label-selector'
 export * from './flux-report'
+export {
+  RESOURCE_ACTION_IDS,
+  buildResourceActionTarget,
+  isConnectionChangedError,
+  isResourceActionDispatchUncertain,
+  parseResourceActionId,
+  previewHasWarnings,
+  readResourceActionError,
+  requiresReapproval,
+  resourceActionLockKey,
+  supportsReviewedAction,
+} from './resource-actions'

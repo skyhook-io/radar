@@ -93,6 +93,8 @@ func TestPodDebugAccessScopeAndMode(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("RADAR_CLOUD_MODE", tc.cloud)
+			t.Cleanup(k8s.SnapshotTestConnection())
+			k8s.SetTestClient(nil)
 			oldPin, oldDisabled := k8s.ForceNamespaceScope, k8s.ForceDisableExec
 			k8s.ForceNamespaceScope, k8s.ForceDisableExec = tc.pin, tc.disabled
 			t.Cleanup(func() { k8s.ForceNamespaceScope, k8s.ForceDisableExec = oldPin, oldDisabled })

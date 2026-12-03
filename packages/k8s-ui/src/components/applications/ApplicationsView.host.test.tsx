@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 //
-// Hosts can add an action next to an app and move selected apps to the top.
+// Hosts can add an action next to an app, a control before the search box, and move
+// selected apps to the top.
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -187,9 +188,83 @@ describe('ApplicationsView pinned section', () => {
     ])
   })
 
+  it('names the remaining rows with restTitle', () => {
+    const { host } = show([app('alpha'), app('zulu')], { pinnedSection: { ...pinnedSection, restTitle: 'Not following' } })
+    const rows = [...host.querySelectorAll('tbody tr')].map((row) => row.textContent)
+    expect(rows).toEqual(['Following', expect.stringContaining('zulu'), 'Not following', expect.stringContaining('alpha')])
+  })
+
   it('omits empty sections', () => {
     const { host } = show([app('alpha')], { pinnedSection })
     expect(host.querySelectorAll('tbody tr')).toHaveLength(1)
     expect(host.querySelector('tbody')?.textContent).toContain('alpha')
+  })
+})
+
+describe('ApplicationsView toolbarLeading', () => {
+  it('keeps focus in a field while the user types j or presses an arrow', () => {
+    const { host } = show([app('checkout'), app('orders')], {
+      toolbarLeading: (
+        <>
+          <input data-testid="field" />
+          <select data-testid="choice"><option>a</option><option>b</option></select>
+        </>
+      ),
+    })
+    for (const id of ['field', 'choice']) {
+      const control = host.querySelector<HTMLElement>(`[data-testid="${id}"]`)!
+      act(() => control.focus())
+      for (const key of ['j', 'ArrowDown']) {
+        act(() => { control.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+        expect(document.activeElement).toBe(control)
+      }
+    }
+    expect(host.querySelectorAll('tbody tr.selection')).toHaveLength(0)
+  })
+
+  it('lets the search box shrink below its minimum in a narrow pane', () => {
+    const { host } = show([app('checkout')], { toolbarLeading: <button type="button">Following</button> })
+    expect(host.querySelector('input')!.closest('.relative')!.className).toContain('min-w-[min(12rem,100%)]')
+  })
+
+  const toolbar = (host: Element) => host.querySelector('input[type="text"], input:not([type])')!.closest('div.border-b')!
+
+  it('renders before the search box in the toolbar row', () => {
+    const { host } = show([app('checkout')], { toolbarLeading: <button type="button" data-testid="following">Following</button> })
+    const control = host.querySelector('[data-testid="following"]')!
+    const search = host.querySelector('input')!
+    expect(toolbar(host).contains(control)).toBe(true)
+    expect(control.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('leaves the toolbar as it was when the host passes nothing', () => {
+    const { host } = show([app('checkout')], { toolbarLeading: null })
+    const withNull = toolbar(host).innerHTML
+    act(() => root?.unmount())
+    document.body.innerHTML = ''
+    const { host: plain } = show([app('checkout')])
+    expect(withNull).toBe(toolbar(plain).innerHTML)
+    expect(toolbar(plain).children).toHaveLength(1)
+  })
+
+  it('keeps Enter on the control instead of opening the highlighted row', () => {
+    const pressed = vi.fn()
+    const { host, onSelect } = show([app('checkout')], { toolbarLeading: <button type="button" data-testid="following" onClick={pressed}>Following</button> })
+    act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true })) })
+    expect(host.querySelectorAll('tbody tr.selection')).toHaveLength(1)
+    act(() => { host.querySelector('[data-testid="following"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it('keeps focus on a toolbar button when a modifier key is held with a row-move key', () => {
+    const { host } = show([app('checkout'), app('orders')], {
+      toolbarLeading: <button type="button" data-testid="following">Following</button>,
+    })
+    const btn = host.querySelector<HTMLElement>('[data-testid="following"]')!
+    act(() => btn.focus())
+    act(() => { btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true })) })
+    expect(document.activeElement).toBe(btn)
+    act(() => { btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', ctrlKey: true, bubbles: true, cancelable: true })) })
+    expect(document.activeElement).toBe(btn)
   })
 })

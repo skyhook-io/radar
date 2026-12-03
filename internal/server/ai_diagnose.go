@@ -226,13 +226,24 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 	// gate the engine uses. It's true even when no agent is installed, so the UI
 	// can tell "install an agent to enable this" (eligible && !enabled) from "not
 	// available in this deployment", where nudging an install wouldn't help.
+	// unavailableReason says which: "shared" for a team installation (auth or
+	// operator-managed config), where the answer is local Radar or Radar Cloud;
+	// "no-mcp" when the MCP mount the agent works through is missing.
 	eligible := s.aiDeploymentSupported()
+	unavailableReason := ""
+	switch {
+	case s.authConfig.Enabled() || s.configManagement() == "operator":
+		unavailableReason = "shared"
+	case !eligible:
+		unavailableReason = "no-mcp"
+	}
 	s.writeJSON(w, map[string]any{
-		"agents":      agents,
-		"enabled":     enabled,
-		"eligible":    eligible,
-		"cliOverride": strings.TrimSpace(os.Getenv("RADAR_AI_CLI_BIN")) != "",
-		"consented":   currentConsents(),
+		"agents":            agents,
+		"enabled":           enabled,
+		"eligible":          eligible,
+		"unavailableReason": unavailableReason,
+		"cliOverride":       strings.TrimSpace(os.Getenv("RADAR_AI_CLI_BIN")) != "",
+		"consented":         currentConsents(),
 	})
 }
 
@@ -522,10 +533,15 @@ func (s *Server) handleDiagnoseStart(w http.ResponseWriter, r *http.Request) {
 	// Authoritatively detect whether a GitOps/Helm controller owns this resource, so
 	// the Apply confirmation can warn that a direct change will be reverted — rather
 	// than relying on the agent to self-report it. Best effort: "" (unknown) on miss.
+	var lease ai.ConnectionLease
+	if admitted, ok := k8s.AdmissionFrom(r.Context()); ok {
+		lease = admitted
+	}
 	spec := ai.StartSpec{
 		Kind: kind, Group: group, Namespace: namespace, Name: name,
 		Question: question, Namespaces: namespaces, LookBack: lookBack, AskedAt: askedAt,
 		Agent: agent, Profile: profile, Model: model, Effort: effort,
+		Lease: lease,
 	}
 	if targeted {
 		spec.ManagedBy = s.detectManagedBy(r.Context(), kind, group, namespace, name)
@@ -638,15 +654,19 @@ func (s *Server) handleDiagnoseTurn(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "apply requires the confirmed fix text")
 		return
 	}
+	var lease ai.ConnectionLease
+	if admitted, ok := k8s.AdmissionFrom(r.Context()); ok {
+		lease = admitted
+	}
 	var err error
 	if body.ExplainAssessment != nil {
 		if body.Apply || body.Verify || body.Question != "" || body.Fix != "" {
 			s.writeError(w, http.StatusBadRequest, "explanation cannot be combined with a question, apply, fix, or verification")
 			return
 		}
-		err = runs.AddExplanation(id, *body.ExplainAssessment)
+		err = runs.AddExplanation(id, *body.ExplainAssessment, lease)
 	} else {
-		err = runs.AddTurn(id, strings.TrimSpace(body.Question), body.Apply, body.Fix, body.Verify)
+		err = runs.AddTurn(id, strings.TrimSpace(body.Question), body.Apply, body.Fix, body.Verify, lease)
 	}
 	switch {
 	case errors.Is(err, ai.ErrRunNotFound):

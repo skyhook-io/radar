@@ -88,6 +88,7 @@ import {
   type RunSummary,
 } from "../../api/diagnose";
 import { useDiagnose } from "./DiagnoseContext";
+import { useDiagnoseCustomization } from "../../context/DiagnoseCustomization";
 import {
   ExampleInvestigationProvider,
   replayExampleInvestigation,
@@ -267,6 +268,22 @@ export function InvestigationStatusCheckNotice({
   );
 }
 
+function focusFindingsSection(
+  scroller: HTMLElement,
+  section: HTMLElement,
+  behavior: ScrollBehavior,
+) {
+  section.focus({ preventScroll: true });
+  scroller.scrollTo({
+    top:
+      scroller.scrollTop +
+      section.getBoundingClientRect().top -
+      scroller.getBoundingClientRect().top -
+      12,
+    behavior,
+  });
+}
+
 function captureEvidenceCardLayout(container: HTMLElement) {
   const containerTop = container.getBoundingClientRect().top;
   return new Map(
@@ -357,6 +374,7 @@ export function InvestigationView({
   onHandoffAllowedChange?: (allowed: boolean) => void;
 }) {
   const { kind, namespace, name } = run;
+  const { renderFindingsFooter } = useDiagnoseCustomization();
   const {
     refreshRuns,
     openInvestigation,
@@ -454,6 +472,9 @@ export function InvestigationView({
   const evidenceScrollTopRef = useRef(0);
   const evidenceContentRef = useRef<HTMLDivElement>(null);
   const nextStepsRef = useRef<HTMLElement>(null);
+  const assessmentRef = useRef<HTMLElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const [focusTarget, setFocusTarget] = useState<HTMLElement | null>(null);
   const evidenceCardLayoutRef = useRef(
     new Map<string, { top: number; height: number }>(),
   );
@@ -925,6 +946,10 @@ export function InvestigationView({
   const readOnly = unavailable || !canContinue;
   const endedEarly = investigationEndedBeforeConclusion(run.status, lastTurn);
   const rebuildingReplay = !streamReady && turns.length === 0;
+  // Mount a host footer after replay so inserting the restored Findings above
+  // it cannot move a deep-link landing. A permanent history error is settled.
+  const findingsSettled =
+    !rebuildingReplay || (historyUnavailable && !historyUnavailable.retryable);
   const historyUnavailablePresentation = historyUnavailable
     ? investigationHistoryUnavailablePresentation(historyUnavailable)
     : null;
@@ -935,6 +960,8 @@ export function InvestigationView({
     readOnly,
     verificationPending,
   });
+
+  const canAskQuestion = !example && !canStop && !interactionsBlocked;
 
   const submitFollowup = () => {
     const q = input.trim();
@@ -1488,15 +1515,22 @@ export function InvestigationView({
     (domId: string, evidence: boolean) => {
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
-          const marker = document.getElementById(domId);
+          const container = evidence
+            ? evidenceScrollRef.current
+            : scrollRef.current;
+          const marker =
+            (evidence && container
+              ? Array.from(
+                  container.querySelectorAll<HTMLElement>(
+                    `[id="${domId.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"]`,
+                  ),
+                ).find((candidate) => !candidate.closest("[inert]"))
+              : undefined) ?? document.getElementById(domId);
           const target = evidence
             ? ((marker?.closest(
                 "[data-evidence-card], [data-evidence-source-container]",
               ) as HTMLElement | null) ?? marker)
             : marker;
-          const container = evidence
-            ? evidenceScrollRef.current
-            : scrollRef.current;
           if (target && container) {
             const containerRect = container.getBoundingClientRect();
             const targetRect = target.getBoundingClientRect();
@@ -1557,6 +1591,38 @@ export function InvestigationView({
       );
     },
     [focusAfterPaneSwitch],
+  );
+
+  const evidenceLink = useCallback(
+    (ref: string) => {
+      // A proposed change can cite an earlier turn. Resolve exactly one
+      // complete read across this run, even after a newer assessment arrives.
+      const [link] = resolveInvestigationRootCauseEvidence(
+        projection,
+        { status: "linked", refs: [ref] },
+        turns.length - 1,
+      ).links;
+      if (!link) return undefined;
+      const source = link.source;
+      // A grouped Findings card opens its latest read. Older citations should
+      // open their own saved payload, including when both reads look alike.
+      const currentCard = projection.groups.some(
+        (group) =>
+          group.id === link.originalGroupId &&
+          visibleEvidenceGroupIds.has(group.id) &&
+          group.latest.source.id === source.id,
+      );
+      return currentCard
+        ? () => viewEvidenceSource(source.id)
+        : () => viewActivitySource(source.id);
+    },
+    [
+      projection,
+      turns.length,
+      visibleEvidenceGroupIds,
+      viewEvidenceSource,
+      viewActivitySource,
+    ],
   );
 
   const verificationRunning = turns.some(
@@ -1806,6 +1872,33 @@ export function InvestigationView({
       setUnreadEvidence(false);
     }
   };
+  // An external link can resolve its card while Findings is hidden. Select
+  // the pane first, then position and focus in its post-commit layout.
+  const revealInFindings = useCallback((element: HTMLElement) => {
+    paneSelectionTouchedRef.current = true;
+    setNarrowPane("evidence");
+    setUnreadEvidence(false);
+    setFocusTarget(element);
+  }, []);
+  const viewAssessment = useCallback(() => {
+    if (assessmentRef.current) revealInFindings(assessmentRef.current);
+  }, [revealInFindings]);
+  const askQuestion = useCallback(() => {
+    if (!composerRef.current || composerRef.current.disabled) return;
+    paneSelectionTouchedRef.current = true;
+    setNarrowPane("activity");
+    setFocusTarget(composerRef.current);
+  }, []);
+  useLayoutEffect(() => {
+    if (!focusTarget) return;
+    const scroller = evidenceScrollRef.current;
+    if (scroller?.contains(focusTarget)) {
+      focusFindingsSection(scroller, focusTarget, "instant");
+    } else if (focusTarget === composerRef.current) {
+      focusTarget.focus({ preventScroll: true });
+    }
+    setFocusTarget(null);
+  }, [focusTarget]);
   const viewActivity = () => {
     paneSelectionTouchedRef.current = true;
     setNarrowPane("activity");
@@ -1896,6 +1989,7 @@ export function InvestigationView({
       ) : (
         <div className="flex items-end gap-2">
           <textarea
+            ref={composerRef}
             value={input}
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={(event) => {
@@ -1905,13 +1999,7 @@ export function InvestigationView({
               }
             }}
             rows={1}
-            disabled={
-              !streamReady ||
-              readOnly ||
-              busy ||
-              requestPending ||
-              verificationPending
-            }
+            disabled={!canAskQuestion}
             placeholder={
               !streamReady
                 ? historyUnavailablePresentation?.loading
@@ -2032,8 +2120,8 @@ export function InvestigationView({
                 {parseContextName(run.context).clusterName}
               </span>
             </Tooltip>
-            . It is read-only because its agent session was closed after a
-            cluster switch.
+            . It is read-only because the cluster connection it ran on has
+            closed.
           </span>
         </div>
       ) : null}
@@ -2506,6 +2594,9 @@ export function InvestigationView({
           <div
             ref={evidenceScrollRef}
             data-investigation-findings-scroll
+            // A linked footer can reserve one visible pane of scroll room so a
+            // short card's heading also lands at the top, above its controls.
+            style={renderFindingsFooter ? { containerType: "size" } : undefined}
             onScroll={(event) => {
               if (event.currentTarget.offsetParent === null) return;
               evidenceScrollTopRef.current = event.currentTarget.scrollTop;
@@ -2547,8 +2638,10 @@ export function InvestigationView({
                       not a fifth, and it fills the pane it is given. */}
                   <div className="space-y-3">
                     <section
+                      ref={assessmentRef}
+                      tabIndex={-1}
                       aria-labelledby={`${viewId}-assessment-heading`}
-                      className="investigation-assessment rounded-xl border p-3"
+                      className="investigation-assessment rounded-xl border p-3 outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                     >
                       <div className="flex flex-wrap items-center gap-1.5">
                         {/* A label for the block, not its headline: the
@@ -2633,17 +2726,11 @@ export function InvestigationView({
                                   const section = nextStepsRef.current;
                                   const scroller = evidenceScrollRef.current;
                                   if (!section || !scroller) return;
-                                  section.focus({ preventScroll: true });
-                                  scroller.scrollTo({
-                                    top:
-                                      scroller.scrollTop +
-                                      section.getBoundingClientRect().top -
-                                      scroller.getBoundingClientRect().top -
-                                      12,
-                                    behavior: prefersReducedMotion()
-                                      ? "auto"
-                                      : "smooth",
-                                  });
+                                  focusFindingsSection(
+                                    scroller,
+                                    section,
+                                    prefersReducedMotion() ? "auto" : "smooth",
+                                  );
                                 }}
                               />
                             ) : null
@@ -2805,6 +2892,16 @@ export function InvestigationView({
                   />
                 </div>
               )}
+              {!example && !gone && findingsSettled &&
+                renderFindingsFooter?.({
+                  run,
+                  revealInFindings,
+                  evidenceLink,
+                  viewAssessment: currentAssessment?.diagnosis
+                    ? viewAssessment
+                    : undefined,
+                  askQuestion: canAskQuestion ? askQuestion : undefined,
+                })}
             </div>
           </div>
         </section>

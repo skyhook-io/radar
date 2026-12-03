@@ -30,6 +30,7 @@ vi.mock('./ui/Tooltip', () => ({
   Tooltip: ({ children }: { children: ReactNode }) => children,
 }))
 
+import { NavCustomizationProvider } from '../context/NavCustomization'
 import {
   ConnectionErrorView,
   CopyableCommand,
@@ -177,8 +178,7 @@ describe('ConnectionErrorView kubeconfig guidance', () => {
   it('keeps the actionable error and context switch visible for a broken context', () => {
     const markup = renderError('config', 'prod')
 
-    expect(markup).toContain('Cannot Load Cluster Configuration')
-    expect(markup).toContain('Kubeconfig Problem')
+    expect(markup).toMatch(/<h2[^>]*>Kubeconfig Problem<\/h2>/)
     expect(markup).toContain('aria-expanded="false"')
     expect(markup).toContain('id="connection-raw-error"')
     expect(markup).toContain('safe error')
@@ -317,5 +317,66 @@ describe('ConnectionErrorView credential plugin failure on a non-cloud context',
     )
     expect(markup).not.toContain('in the background')
     expect(markup).toContain('Retry Connection')
+  })
+})
+
+// The class of the button that comes first, and of the one with a given label.
+function firstButtonClass(markup: string): string {
+  return markup.match(/<button[^>]*class="([^"]*)"[^>]*>(?:(?!<\/button>).)*?(Authenticate in terminal|Retry Connection|Back to [^<]*)/s)?.[1] ?? ''
+}
+function buttonClass(markup: string, label: string): string {
+  const at = markup.indexOf(label)
+  const open = markup.lastIndexOf('<button', at)
+  return markup.slice(open, at).match(/class="([^"]*)"/)?.[1] ?? ''
+}
+
+describe('ConnectionErrorView next step', () => {
+  it('leads a refused switch with the way back, says what still works, and keeps Retry', () => {
+    const markup = renderToStaticMarkup(
+      <ConnectionErrorView
+        connection={{ state: 'disconnected', context: 'staging-eu', errorType: 'timeout', error: 'safe error' }}
+        onRetry={() => {}}
+        isRetrying={false}
+        back={{ label: 'prod-us', onBack: () => {} }}
+        variant="switch"
+      />,
+    )
+    expect(markup).toContain('Couldn&#x27;t switch to')
+    expect(markup).toContain('You&#x27;re still on')
+    expect(firstButtonClass(markup)).toContain('btn-brand')
+    expect(buttonClass(markup, 'Back to prod-us')).toContain('btn-brand')
+    expect(buttonClass(markup, 'Retry Connection')).toContain('btn-secondary')
+    expect(markup.indexOf('Back to prod-us')).toBeLessThan(markup.indexOf('What to check'))
+    expect(markup).not.toContain('Switch context')
+  })
+
+  it('keeps Switch context beside Back when the host hides the header picker', () => {
+    const markup = renderToStaticMarkup(
+      <NavCustomizationProvider value={{ embedded: true }}>
+        <ConnectionErrorView
+          connection={{ state: 'disconnected', context: 'staging-eu', errorType: 'timeout', error: 'safe error' }}
+          onRetry={() => {}}
+          isRetrying={false}
+          back={{ label: 'prod-us', onBack: () => {} }}
+          variant="switch"
+        />
+      </NavCustomizationProvider>,
+    )
+    expect(markup).toContain('Back to prod-us')
+    expect(markup).toContain('Switch context')
+  })
+
+  it('leads expired credentials with the login, before the details, as the only primary button', () => {
+    const markup = renderError('auth', 'gke_project_us-east1_prod')
+    expect(buttonClass(markup, 'Authenticate in terminal')).toContain('btn-brand')
+    expect(buttonClass(markup, 'Retry Connection')).toContain('btn-secondary')
+    expect(markup.match(/btn-brand/g)).toHaveLength(1)
+    expect(markup.indexOf('Authenticate in terminal')).toBeLessThan(markup.indexOf('How to fix'))
+  })
+
+  it('leads with Retry when there is nothing to run and nowhere to go back to', () => {
+    const markup = renderError('timeout', 'prod')
+    expect(buttonClass(markup, 'Retry Connection')).toContain('btn-brand')
+    expect(markup.indexOf('Retry Connection')).toBeLessThan(markup.indexOf('What to check'))
   })
 })

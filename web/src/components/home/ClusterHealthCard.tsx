@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import type { DashboardResponse, DashboardMetrics, DashboardCRDCount } from '../../api/client'
+import type { ReadNameSet } from '@skyhook-io/k8s-ui/types/read-coverage'
 import { HealthRing } from './HealthRing'
 import {
   AlertTriangle, CheckCircle, XCircle,
@@ -10,7 +11,7 @@ import { clsx } from 'clsx'
 import { formatCPUMillicores, formatMemoryMiB } from '../../utils/format'
 import { useCapabilitiesContext } from '../../contexts/CapabilitiesContext'
 import { HomeAgentBlock } from './HomeAgentBlock'
-import { assetUrl, pluralize, parseContextName, CertaintyGlyph, MiddleEllipsis } from '@skyhook-io/k8s-ui'
+import { assetUrl, pluralize, parseContextName, CertaintyGlyph, MiddleEllipsis, TruncatedText } from '@skyhook-io/k8s-ui'
 import { Tooltip } from '../ui/Tooltip'
 import { mcpEndpointUrl } from '../../api/config'
 import { parseMajorMinor } from '../../utils/version'
@@ -28,6 +29,7 @@ interface ClusterHealthCardProps {
   cluster: DashboardResponse['cluster']
   metrics: DashboardMetrics | null
   metricsServerAvailable: boolean
+  selectedNamespaces?: string[]
   topCRDs?: DashboardCRDCount[] // Loaded lazily, may be undefined
   issueCount: number
   hasCriticalIssues: boolean
@@ -135,6 +137,7 @@ export function ClusterHealthCard({
   cluster,
   metrics,
   metricsServerAvailable,
+  selectedNamespaces,
   topCRDs: _topCRDs,
   issueCount,
   hasCriticalIssues,
@@ -227,6 +230,10 @@ export function ClusterHealthCard({
   // its top bar.
   const { raw: rawName, location, headline: rawHeadline } = clusterIdentity(cluster)
   const headlineName = isInCluster ? platformInfo.name : rawHeadline
+
+  const requestsScope = resolveRequestsScope(metrics?.requestsNamespaces, selectedNamespaces)
+  const requestsScopeLabel = requestsScope && requestsScope.count > 0 ? formatRequestsScopeLabel(requestsScope) : undefined
+  const requestsScopeTooltip = requestsScope ? formatRequestsScopeTooltip(requestsScope) : undefined
 
   return (
     <div className="rounded-xl bg-theme-surface shadow-theme-sm overflow-hidden">
@@ -408,17 +415,26 @@ export function ClusterHealthCard({
                   {metricsServerAvailable && (
                     <ResourceBar
                       label="Used"
+                      scope={requestsScope ? 'whole cluster' : undefined}
                       used={formatCPUMillicores(metrics.cpu.usageMillis)}
                       total={formatCPUMillicores(metrics.cpu.capacityMillis)}
                       percent={metrics.cpu.usagePercent}
                     />
                   )}
-                  <ResourceBar
-                    label="Requested"
-                    used={formatCPUMillicores(metrics.cpu.requestsMillis)}
-                    total={formatCPUMillicores(metrics.cpu.capacityMillis)}
-                    percent={metrics.cpu.requestPercent}
-                  />
+                  {requestsScope && requestsScope.count === 0 ? (
+                    <div className="text-[10px] text-theme-text-tertiary">
+                      Requested: unavailable (no pods read in this scope)
+                    </div>
+                  ) : (
+                    <ResourceBar
+                      label="Requested"
+                      scope={requestsScopeLabel}
+                      scopeTooltip={requestsScopeTooltip}
+                      used={formatCPUMillicores(metrics.cpu.requestsMillis)}
+                      total={formatCPUMillicores(metrics.cpu.capacityMillis)}
+                      percent={metrics.cpu.requestPercent}
+                    />
+                  )}
                 </div>
               )}
               {metrics?.memory && (
@@ -430,17 +446,26 @@ export function ClusterHealthCard({
                   {metricsServerAvailable && (
                     <ResourceBar
                       label="Used"
+                      scope={requestsScope ? 'whole cluster' : undefined}
                       used={formatMemoryMiB(metrics.memory.usageMillis)}
                       total={formatMemoryMiB(metrics.memory.capacityMillis)}
                       percent={metrics.memory.usagePercent}
                     />
                   )}
-                  <ResourceBar
-                    label="Requested"
-                    used={formatMemoryMiB(metrics.memory.requestsMillis)}
-                    total={formatMemoryMiB(metrics.memory.capacityMillis)}
-                    percent={metrics.memory.requestPercent}
-                  />
+                  {requestsScope && requestsScope.count === 0 ? (
+                    <div className="text-[10px] text-theme-text-tertiary">
+                      Requested: unavailable (no pods read in this scope)
+                    </div>
+                  ) : (
+                    <ResourceBar
+                      label="Requested"
+                      scope={requestsScopeLabel}
+                      scopeTooltip={requestsScopeTooltip}
+                      used={formatMemoryMiB(metrics.memory.requestsMillis)}
+                      total={formatMemoryMiB(metrics.memory.capacityMillis)}
+                      percent={metrics.memory.requestPercent}
+                    />
+                  )}
                 </div>
               )}
               {!metricsServerAvailable && (isRestricted('nodes') ? (
@@ -633,13 +658,45 @@ function RestrictedRing({ label }: { label: string }) {
   )
 }
 
+function resolveRequestsScope(
+  serverScope: ReadNameSet | undefined,
+  selectedNamespaces?: string[],
+): ReadNameSet | null {
+  if (serverScope) return serverScope
+  // An older Radar omits requestsNamespaces; fall back to the picker selection
+  // the UI sent so picked namespaces still show their scope.
+  if (selectedNamespaces && selectedNamespaces.length > 0) {
+    const unique = [...new Set(selectedNamespaces)].sort()
+    return { count: unique.length, names: unique }
+  }
+  return null
+}
+
+function formatRequestsScopeLabel(scope: ReadNameSet): string {
+  if (scope.count === 1 && scope.names?.length === 1) {
+    return `in ${scope.names[0]}`
+  }
+  return `in ${pluralize(scope.count, 'namespace')}`
+}
+
+function formatRequestsScopeTooltip(scope: ReadNameSet): string | undefined {
+  if (!scope.names || scope.names.length <= 1) return undefined
+  const maxShown = 8
+  if (scope.names.length <= maxShown) return scope.names.join(', ')
+  return `${scope.names.slice(0, maxShown).join(', ')} and ${scope.count - maxShown} more`
+}
+
 function ResourceBar({
   label,
+  scope,
+  scopeTooltip,
   used,
   total,
   percent,
 }: {
   label: string
+  scope?: string
+  scopeTooltip?: string
   used: string
   total: string
   percent: number
@@ -648,10 +705,27 @@ function ResourceBar({
 
   return (
     <div>
-      <div className="flex justify-between items-baseline mb-0.5">
-        <span className="text-[10px] text-theme-text-tertiary font-mono">{label}: {used} / {total}</span>
-        <span className="text-[10px] font-medium text-theme-text-secondary font-mono">{percent}%</span>
-      </div>
+      {scope ? (
+        <div className="mb-0.5 space-y-0.5">
+          <TruncatedText
+            text={`${label} (${scope})`}
+            tooltip={scopeTooltip}
+            className="text-[10px] text-theme-text-secondary"
+          >
+            <span>{label}</span>{' '}
+            <span className="text-theme-text-tertiary">({scope})</span>
+          </TruncatedText>
+          <div className="flex justify-between items-baseline">
+            <span className="text-[10px] text-theme-text-tertiary font-mono">{used} / {total}</span>
+            <span className="text-[10px] font-medium text-theme-text-secondary font-mono">{percent}%</span>
+          </div>
+        </div>
+      ) : (
+        <div className="flex justify-between items-baseline mb-0.5">
+          <span className="text-[10px] text-theme-text-tertiary font-mono">{label}: {used} / {total}</span>
+          <span className="text-[10px] font-medium text-theme-text-secondary font-mono">{percent}%</span>
+        </div>
+      )}
       <div className="h-2 bg-theme-border rounded overflow-hidden">
         <div
           className={clsx('h-full transition-all', barColor)}

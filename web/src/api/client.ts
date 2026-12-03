@@ -1,11 +1,11 @@
-import { hasPrometheusCharts, metricsSourceUnavailable } from './prometheusCharts'
+import { hasPrometheusCharts, metricsSourceChecking, metricsSourceUnavailable } from './prometheusCharts'
 import type { RightsizingRow, WorkloadRightsizingEvidence } from '@skyhook-io/k8s-ui/types/rightsizing'
 import { followSwitch, switchFinished, switchInProgress, type ContextSwitchOperation } from './contextSwitch'
 import { createListRefetchInterval, normalizeResourceList, type ResourceListBody, type ResourceListResult } from './resourceLists'
 import type { CascadeDetail } from '@skyhook-io/k8s-ui/components/ui/ForceDeleteConfirmDialog'
 import { canonicalResourceGroup } from '@skyhook-io/k8s-ui/utils/api-resources'
 import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
-import type { ReadGap, ReadGapSet } from '@skyhook-io/k8s-ui/types/read-coverage'
+import type { ReadGap, ReadGapSet, ReadNameSet } from '@skyhook-io/k8s-ui/types/read-coverage'
 import type { ClusterScope } from '@skyhook-io/k8s-ui/types/cluster-scope'
 import type { WorkloadHistoryCoverage } from '@skyhook-io/k8s-ui/utils/workload-history-notes'
 import { knownKindForPluralWithGroup, pluralToKind } from '@skyhook-io/k8s-ui/utils/navigation'
@@ -38,7 +38,7 @@ import type {
   YamlDocumentIdentity,
   YamlSchemaLoadResult,
 } from '@skyhook-io/k8s-ui'
-import { focusManager, onlineManager, useInfiniteQuery, useQuery, useMutation, useQueryClient, skipToken, type QueryClient } from '@tanstack/react-query'
+import { focusManager, onlineManager, useInfiniteQuery, useIsFetching, useQuery, useMutation, useQueryClient, skipToken, type QueryClient } from '@tanstack/react-query'
 import { showApiError, showApiSuccess, showApiNotice } from '../components/ui/Toast'
 import { useIsAuthEnabled, useNamespacedCapabilities } from '../contexts/CapabilitiesContext'
 import { applyTabPick, cleanPick, ownsTabPick, pruneTabPick, withActives, writeTabPick } from '../utils/namespacePick'
@@ -100,6 +100,7 @@ import {
 import { useRadarUpgradeHost } from '../context/RadarUpgradeHost'
 import { isGitOpsActionTarget, gitOpsActionPermissions, gitOpsDisabledReasons, type GitOpsActionCapabilities } from './gitOpsPermissions'
 import { apiVersionToGroup } from '../utils/navigation'
+import type { CloudHintEntry } from '../components/cloudHints/cloudHints'
 import { isBadgeWorthy } from '../utils/auditBadges'
 import type { DeploymentMode } from '../types'
 
@@ -199,11 +200,17 @@ export function apiFetch(
       }
 
       let authMode: string | undefined;
+      let errorCode: string | undefined;
       try {
         const body = await response.clone().json();
         authMode = body.authMode;
+        if (typeof body.code === "string") errorCode = body.code;
       } catch {
         console.warn("Authentication required (unable to determine auth mode)");
+      }
+
+      if (!authMode && errorCode === "identity_required") {
+        return response;
       }
 
       if (authMode === "oidc") {
@@ -496,6 +503,9 @@ export interface DashboardMetrics {
   // When false, only requests/capacity are meaningful — live usage (from
   // metrics-server) is unavailable and usage fields are zero.
   usageAvailable: boolean;
+  // Namespaces whose pods were summed into requestsMillis/requestPercent.
+  // Omitted when requests cover the whole cluster or from an older Radar.
+  requestsNamespaces?: ReadNameSet;
 }
 
 export interface MetricSummary {
@@ -689,6 +699,8 @@ export interface DashboardNetworkPolicyCoverage {
   // Workloads left out of totalWorkloads.
   ignoredNamespaceWorkloads?: number;
   hostNetworkWorkloads?: number;
+  // Kubernetes kind and API group of the counted policies. Older Radars omit it.
+  policyKinds?: { kind: string; group: string }[];
 }
 
 export interface DashboardGitOpsControllers {
@@ -2558,19 +2570,21 @@ export interface CloudConnectInfo {
 
 // Deliberately a bare cross-origin GET: no credentials, no identifiers. The
 // Hub learns what any HTTP request reveals plus `about`, below: the lane the
-// footer renders and this deployment's mode, both closed enums, so nothing
-// about the cluster or the person rides along. Part of the query key so a
-// lane change (a driver install that just became tunneled, say) refetches
-// instead of reusing the other lane's copy.
+// footer renders, this deployment's mode, and which in-app hint opened the
+// dialog, all closed enums, so nothing about the cluster or the person rides
+// along. Part of the query key so a lane change (a driver install that just
+// became tunneled, say) or a different hint refetches instead of reusing the
+// other's copy.
 export function useCloudConnectInfo(
   apiUrl: string | undefined,
   enabled: boolean,
-  about: { lane: "driver" | "wizard"; mode?: DeploymentMode },
+  about: { lane: "driver" | "wizard"; mode?: DeploymentMode; entry?: CloudHintEntry | null },
 ) {
   const params = new URLSearchParams({ lane: about.lane });
   if (about.mode) params.set("mode", about.mode);
+  if (about.entry) params.set("entry", about.entry);
   return useQuery<CloudConnectInfo>({
-    queryKey: ["cloud-connect-info", apiUrl, about.lane, about.mode],
+    queryKey: ["cloud-connect-info", apiUrl, about.lane, about.mode, about.entry ?? null],
     queryFn: async () => {
       const res = await fetch(`${apiUrl}/api/connect/info?${params}`, {
         credentials: "omit",
@@ -2656,14 +2670,22 @@ export interface CloudInstallDiscovered {
   partialScan: boolean
 }
 
-// Keyed by context: a switch must not describe the previous cluster.
-export function useCloudInstallDiscover(enabled: boolean, contextName: string | undefined) {
+// Keyed by context: a switch must not describe the previous cluster. The
+// lookup lists Deployments across the cluster, so a caller that only words a
+// hint can reuse an answer up to maxAgeMs old. Those answers are cached under
+// their own key: the Cloud dialog passes none and must never show an old
+// answer while it asks again.
+export function useCloudInstallDiscover(
+  enabled: boolean,
+  contextName: string | undefined,
+  { maxAgeMs = 0 }: { maxAgeMs?: number } = {},
+) {
   return useQuery<CloudInstallDiscovered>({
-    queryKey: ['cloud-install-discover', contextName],
+    queryKey: maxAgeMs > 0 ? ['cloud-install-discover', contextName, 'reusable'] : ['cloud-install-discover', contextName],
     queryFn: () => fetchJSON('/cloud/install/discover'),
     enabled,
-    staleTime: 0,
-    gcTime: 0,
+    staleTime: maxAgeMs,
+    gcTime: maxAgeMs,
     retry: false,
   })
 }
@@ -4388,6 +4410,48 @@ export function usePrometheusStatus(enabled = true) {
   });
 }
 
+const PROM_STATUS_CHECK_KEY = ["prometheus-status-check"];
+
+/**
+ * Settings opening on a metrics relay (OpenObserve) asks Radar to send it one
+ * query and wait, so a backend that went down while nothing queried it reads
+ * as unavailable rather than connected. Radar never queries it on its own.
+ */
+export function useMetricsRelayCheck(open: boolean) {
+  const queryClient = useQueryClient();
+  const { data: status } = usePrometheusStatus(open);
+  const relay = status?.source?.kind === "openobserve" && !!(status.source.matchedBy || status.source.unavailable);
+  const checked = useRef(false);
+  useEffect(() => {
+    if (!open) {
+      checked.current = false;
+      void queryClient.cancelQueries({ queryKey: PROM_STATUS_CHECK_KEY });
+      return;
+    }
+    if (checked.current || !relay) return;
+    checked.current = true;
+    queryClient
+      .fetchQuery({
+        queryKey: PROM_STATUS_CHECK_KEY,
+        // The check only updates what Radar knows. The status is read after
+        // it rather than taken from its reply, so a newer status this tab
+        // received meanwhile is never replaced by an older one.
+        queryFn: async ({ signal }) => {
+          await fetchJSON("/prometheus/status?check=true", signal);
+          await queryClient.refetchQueries({ queryKey: ["prometheus-status"], exact: true });
+          return true;
+        },
+        staleTime: 0,
+      })
+      .catch(() => {});
+  }, [open, relay, queryClient]);
+}
+
+/** A metrics relay check Settings asked for is waiting on its answer. */
+export function useMetricsRelayChecking(): boolean {
+  return useIsFetching({ queryKey: PROM_STATUS_CHECK_KEY }) > 0;
+}
+
 export interface ArgoStatus {
   // configured = a URL or token is set; connected = a probe has landed and the
   // client is live. The two differ right after a restart (configured, reconnecting).
@@ -4510,6 +4574,7 @@ export function useAutoPromConnect(): void {
   const { data: status, isLoading: statusLoading } = usePrometheusStatus();
   const chartsAvailable = hasPrometheusCharts(status);
   const sourceUnavailable = metricsSourceUnavailable(status);
+  const sourceChecking = metricsSourceChecking(status);
   const attemptedRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -4530,6 +4595,9 @@ export function useAutoPromConnect(): void {
     // An OpenObserve connection that can't answer is the source in use;
     // discovering Prometheus would not stand in for it.
     if (sourceUnavailable) return;
+    // Until Radar knows whether OpenObserve serves this cluster, discovering
+    // Prometheus would race the answer.
+    if (sourceChecking) return;
     if (attemptedRef.current === context) return;
     let cached: string | null = null;
     try {
@@ -4543,13 +4611,15 @@ export function useAutoPromConnect(): void {
     // Cached path probes immediately; first-time path defers briefly so the
     // initial UI render isn't competing with the cluster network call.
     const delay = cached === "1" ? 0 : PROM_FIRSTLAUNCH_PROBE_DELAY_MS;
+    // The server only reports discovering once the run has started; mark it
+    // now so the view shows progress from the start instead of the manual CTA
+    // until the request lands.
+    queryClient.setQueryData<PrometheusStatus>(["prometheus-status"], (prev) =>
+      prev ? { ...prev, discovering: true } : prev,
+    );
+    let sent = false;
     const timeout = window.setTimeout(() => {
-      // The server only reports discovering once the run has started; mark it
-      // here first so the view shows progress instead of the manual CTA for the
-      // whole duration of this request.
-      queryClient.setQueryData<PrometheusStatus>(["prometheus-status"], (prev) =>
-        prev ? { ...prev, discovering: true } : prev,
-      );
+      sent = true;
       // Direct apiFetch (not via the usePrometheusConnect mutation) so the
       // meta-driven toast handler stays silent — the user didn't click anything.
       apiFetch(`${getApiBase()}/prometheus/connect?optional=true`, {
@@ -4581,8 +4651,18 @@ export function useAutoPromConnect(): void {
           attemptedRef.current = null;
         });
     }, delay);
-    return () => window.clearTimeout(timeout);
-  }, [clusterInfo?.context, chartsAvailable, sourceUnavailable, statusLoading, queryClient]);
+    return () => {
+      window.clearTimeout(timeout);
+      if (sent) return;
+      // Canceled before it was sent (an OpenObserve check began, say): forget
+      // the attempt so the probe runs once this context is eligible again.
+      attemptedRef.current = null;
+      queryClient.setQueryData<PrometheusStatus>(
+        ["prometheus-status"],
+        (prev) => (prev?.discovering ? { ...prev, discovering: false } : prev),
+      );
+    };
+  }, [clusterInfo?.context, chartsAvailable, sourceUnavailable, sourceChecking, statusLoading, queryClient]);
 }
 
 // Fetch Prometheus metrics for a resource

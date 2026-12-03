@@ -63,6 +63,20 @@ describe('application resource hosts', () => {
     expect(resourceDetailRedirect({ ...cluster, group: '' }, new URLSearchParams('tab=events'))).toBeNull()
   })
 
+  it('keeps WorkerPool paths on generic detail when the Radar lacks Substrate workspace routes', () => {
+    const pool = { kind: 'WorkerPool', group: 'ate.dev', namespace: 'agents', name: 'pool' }
+    const search = new URLSearchParams('apiGroup=ate.dev')
+    const older = { substrateWorkspace: 'unsupported' } as const
+    const current = { substrateWorkspace: 'supported' } as const
+
+    expect(resourceExpandedPath(pool, undefined, undefined, older)).toBeNull()
+    expect(resourceDetailRedirect(pool, search, older)).toBeNull()
+    expect(resourceDetailSlots(pool, undefined, older)).toEqual({})
+    expect(resourceExpandedPath(pool, undefined, undefined, current)).toBe('/substrate/workerpools/agents/pool')
+    expect(resourceDetailRedirect(pool, search, current)).toBe('/substrate/workerpools/agents/pool')
+    expect(resourceDetailSlots(pool, undefined, current).renderSummary).toBeDefined()
+  })
+
   it('owns the LocalQueue header badge and nothing for other Kueue kinds', () => {
     expect(resourceDetailSlots({ kind: 'LocalQueue', group: 'kueue.x-k8s.io', namespace: 'team', name: 'q' }).renderStatusBadge).toBeTypeOf('function')
     expect(resourceDetailSlots({ kind: 'ClusterQueue', group: 'kueue.x-k8s.io', namespace: '', name: 'q' }).renderStatusBadge).toBeUndefined()

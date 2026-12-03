@@ -40,10 +40,8 @@ const (
 // nodes from the new one, or cluster-A metadata over cluster-B data.
 //
 // Membership rule: the tuple must CHANGE whenever the cluster behind the
-// process globals changes. Every context switch or reconnect runs
-// ResetAllSubsystems, which constructs new objects for each pointer member
-// here — so the members are the reset-swapped singletons (SAR client, the
-// three caches, metrics history, timeline store) plus the naming stamp.
+// process globals changes. A context switch or reconnect replaces the cache,
+// metrics history and timeline handles even on the same context name.
 // Globals a loader reads that are NOT members (connection status, the
 // timeline observation start, the namespace-scope target) are still covered:
 // nothing changes what they describe without a reset that swaps the members,
@@ -131,9 +129,8 @@ type capacityLoadResult struct {
 //     binding are stamped from it, never re-read from the globals.
 //  3. FINAL EQUALITY. Pointer identity is what proves the reads were
 //     consistent. The loaders do re-fetch globals rather than thread the
-//     captured handles, but any switch or reconnect runs ResetAllSubsystems,
-//     which constructs NEW objects for every pointer member — so a loader that
-//     fetched across one implies the live tuple no longer equals the captured
+//     captured handles. A switch or reconnect replaces the cache handles, so
+//     a loader that fetched across one implies the live tuple differs from the captured
 //     one, and this check fires. Recycled addresses cannot forge a match: the
 //     captured tuple itself keeps the old objects alive, so no later reset can
 //     allocate at a captured address.

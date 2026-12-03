@@ -1,6 +1,12 @@
 import type { Node } from '@xyflow/react'
 import type { TopologyNode, GroupingMode, NodeKind, HealthStatus } from '../../types'
-import { NODE_DIMENSIONS } from './K8sResourceNode'
+import { NODE_DIMENSIONS, DEFAULT_NODE_DIMENSIONS } from './K8sResourceNode'
+
+// The size a node is laid out at must be the size K8sResourceNode renders it
+// at, or kinds without an entry (CRDs) overflow into the gap between layers.
+function nodeDimensions(kind: NodeKind): { width: number; height: number } {
+  return NODE_DIMENSIONS[kind] ?? DEFAULT_NODE_DIMENSIONS
+}
 
 // --- 3-level display system types ---
 export type GroupDisplayLevel = 'chip' | 'cardGrid' | 'topology'
@@ -74,7 +80,49 @@ interface LayoutResult {
     height: number
   }>
   groupPositions: Array<[string, { x: number; y: number }]>
+  // Routes ELK drew for edges inside a group, relative to the group.
+  edgeRoutes: GroupEdgeRoute[]
   error?: string
+}
+
+/** An edge's orthogonal route from ELK, and where its label goes. */
+export interface EdgeRoute {
+  points: Array<{ x: number; y: number }>
+  label?: { x: number; y: number }
+}
+
+interface GroupEdgeRoute extends EdgeRoute {
+  id: string
+  groupId: string
+}
+
+// The graph Phase 2 lays groups and ungrouped nodes out in. Its routes are the
+// corridors between them, already absolute.
+export const META_ROOT = 'meta-root'
+
+// ELK's edge labels are sized up front so the layout leaves room for them;
+// these match the label text React Flow renders on an edge.
+const EDGE_LABEL_CHAR_WIDTH = 6
+const EDGE_LABEL_PADDING = 12
+const EDGE_LABEL_HEIGHT = 16
+
+/** The route and label centre ELK returned for each edge of a laid-out group. */
+export function extractEdgeRoutes(groupId: string, layout: { edges?: Array<{ id: string; sections?: Array<{ startPoint: { x: number; y: number }; endPoint: { x: number; y: number }; bendPoints?: Array<{ x: number; y: number }> }>; labels?: Array<{ x?: number; y?: number; width?: number; height?: number }> }> }): GroupEdgeRoute[] {
+  const out: GroupEdgeRoute[] = []
+  for (const e of layout.edges ?? []) {
+    const section = e.sections?.[0]
+    if (!section) continue
+    const label = e.labels?.[0]
+    out.push({
+      id: e.id,
+      groupId,
+      points: [section.startPoint, ...(section.bendPoints ?? []), section.endPoint],
+      label: label && label.x !== undefined && label.y !== undefined
+        ? { x: label.x + (label.width ?? 0) / 2, y: label.y + (label.height ?? 0) / 2 }
+        : undefined,
+    })
+  }
+  return out
 }
 
 // ELK algorithm options (shared between worker and main-thread engines)
@@ -178,6 +226,7 @@ async function runLayoutOnMainThread(
 
   const groupLayouts: LayoutResult['groupLayouts'] = []
   const ungroupedNodes: LayoutResult['ungroupedNodes'] = []
+  const edgeRoutes: GroupEdgeRoute[] = []
   // Map each node to its group once. Serves both the intra-group edge bucketing
   // here (filtering all edges per group would be O(groups × edges)) and the
   // node→group lookup for Phase 2's inter-group edges below.
@@ -217,6 +266,7 @@ async function runLayoutOnMainThread(
         edges: intraGroupEdges,
       }) as any
 
+      edgeRoutes.push(...extractEdgeRoutes(child.id, layoutResult))
       groupLayouts.push({
         groupId: child.id,
         groupKey,
@@ -252,7 +302,7 @@ async function runLayoutOnMainThread(
   const interGroupEdges = buildInterGroupEdges(elkGraph.edges, nodeToGroup, metaIds)
 
   const metaResult = await elk.layout({
-    id: 'meta-root',
+    id: META_ROOT,
     layoutOptions: elkOptionsGroupLayout,
     children: [
       ...groupLayouts.map(g => ({ id: g.groupId, width: g.width, height: g.height })),
@@ -263,8 +313,9 @@ async function runLayoutOnMainThread(
 
   const groupPositions: Array<[string, { x: number; y: number }]> =
     (metaResult.children || []).map((c: any) => [c.id, { x: c.x || 0, y: c.y || 0 }])
+  edgeRoutes.push(...extractEdgeRoutes(META_ROOT, metaResult))
 
-  return { groupLayouts, ungroupedNodes, groupPositions }
+  return { groupLayouts, ungroupedNodes, groupPositions, edgeRoutes }
 }
 
 // ---------------------------------------------------------------------------
@@ -306,6 +357,7 @@ interface ElkEdge {
   id: string
   sources: string[]
   targets: string[]
+  labels?: Array<{ text: string; width: number; height: number }>
 }
 
 interface ElkGraph {
@@ -509,7 +561,7 @@ export function isGroupEffectivelyCollapsed(
 // Build hierarchical ELK graph with groups containing children
 export function buildHierarchicalElkGraph(
   topologyNodes: TopologyNode[],
-  edges: Array<{ id: string; source: string; target: string; type: string }>,
+  edges: Array<{ id: string; source: string; target: string; type: string; label?: string }>,
   groupingMode: GroupingMode,
   collapsedGroups: Set<string>,
   groupLevels?: Map<string, GroupDisplayLevel>,
@@ -558,7 +610,7 @@ export function buildHierarchicalElkGraph(
     // No grouping - all nodes as direct children of root
     for (const node of topologyNodes) {
       const kind = node.kind as NodeKind
-      const dims = NODE_DIMENSIONS[kind] || { width: 200, height: 56 }
+      const dims = nodeDimensions(kind)
       children.push({
         id: node.id,
         width: dims.width,
@@ -620,7 +672,7 @@ export function buildHierarchicalElkGraph(
           const node = nodeMapForGroups.get(nodeId)
           if (node) {
             const kind = node.kind as NodeKind
-            const dims = NODE_DIMENSIONS[kind] || { width: 200, height: 56 }
+            const dims = nodeDimensions(kind)
             groupChildren.push({
               id: nodeId,
               width: dims.width,
@@ -659,7 +711,7 @@ export function buildHierarchicalElkGraph(
     for (const node of topologyNodes) {
       if (!processedNodes.has(node.id)) {
         const kind = node.kind as NodeKind
-        const dims = NODE_DIMENSIONS[kind] || { width: 200, height: 56 }
+        const dims = nodeDimensions(kind)
         children.push({
           id: node.id,
           width: dims.width,
@@ -716,6 +768,7 @@ export function buildHierarchicalElkGraph(
       id: edge.id,
       sources: [source],
       targets: [target],
+      ...(edge.label ? { labels: [{ text: edge.label, width: edge.label.length * EDGE_LABEL_CHAR_WIDTH + EDGE_LABEL_PADDING, height: EDGE_LABEL_HEIGHT }] } : {}),
     })
   }
 
@@ -905,6 +958,293 @@ function computeGridDimensions(cardCount: number, groupKey: string): { width: nu
 
 // Two-phase layout: first layout groups internally, then position groups based on connections
 // Layout runs via the active engine — a Web Worker when available, else inline
+type Box = { x: number; y: number; width: number; height: number }
+type Point = { x: number; y: number }
+
+/**
+ * Routes for edges ELK's per-group layouts never see: edges between two
+ * groups, or to or from a node laid out outside any group. Phase 2 laid the
+ * groups and ungrouped nodes out as boxes and routed a corridor between each
+ * connected pair around the other boxes; each edge follows its pair's
+ * corridor. Inside a group, the edge finds its own way between the cards to
+ * the gutter beside the group (see leaveGroup), and on the other end comes
+ * back in the same way. A pair with no corridor gets no route and is drawn as
+ * a step.
+ */
+export function addInterGroupRoutes(
+  routes: Map<string, EdgeRoute>,
+  elkGraph: ElkGraph,
+  groupLayouts: LayoutResult['groupLayouts'],
+  ungroupedNodes: LayoutResult['ungroupedNodes'],
+  groupPositions: Map<string, { x: number; y: number }>,
+  corridors: Map<string, Point[]>,
+  padding: { top: number; bottom: number },
+): void {
+  const JOG = 12
+  const groupBox = new Map<string, Box>()
+  const nodeBox = new Map<string, Box>()
+  const nodeGroup = new Map<string, string>()
+  const members = new Map<string, Box[]>()
+  const sizes = new Map<string, { width: number; height: number }>()
+  for (const child of elkGraph.children) {
+    for (const c of child.children ?? []) sizes.set(c.id, { width: c.width ?? 0, height: c.height ?? 0 })
+  }
+  for (const g of groupLayouts) {
+    const pos = groupPositions.get(g.groupId)
+    if (!pos || g.isCollapsed) continue
+    groupBox.set(g.groupId, { x: pos.x, y: pos.y, width: g.width, height: g.height })
+    const boxes: Box[] = []
+    for (const c of g.children) {
+      const size = sizes.get(c.id)
+      if (!size) continue
+      const box = { x: pos.x + c.x, y: pos.y + c.y, ...size }
+      nodeBox.set(c.id, box)
+      nodeGroup.set(c.id, g.groupId)
+      boxes.push(box)
+    }
+    members.set(g.groupId, boxes)
+  }
+  for (const n of ungroupedNodes) {
+    const pos = groupPositions.get(n.id)
+    if (pos) nodeBox.set(n.id, { x: pos.x, y: pos.y, width: n.width, height: n.height })
+  }
+  const laneCache = new Map<string, GroupLanes>()
+  const sharedLanes = new Map<string, Map<number, number>>()
+  const sharedFor = (key: string) => {
+    let m = sharedLanes.get(key)
+    if (!m) { m = new Map(); sharedLanes.set(key, m) }
+    return m
+  }
+  const labelled = new Map<string, Array<{ route: EdgeRoute; text: string; width: number }>>()
+
+  for (const e of elkGraph.edges) {
+    const sourceId = e.sources[0]
+    const targetId = e.targets[0]
+    const s = nodeBox.get(sourceId)
+    const t = nodeBox.get(targetId)
+    const sourceGroup = nodeGroup.get(sourceId)
+    const targetGroup = nodeGroup.get(targetId)
+    const from = sourceGroup ?? sourceId
+    const to = targetGroup ?? targetId
+    if (!s || !t || from === to) continue
+    const corridor = corridors.get(`${from}->${to}`)
+    if (!corridor || corridor.length < 2) continue
+
+    // The corridor attaches on a group's side. The hop from the edge's lane to
+    // the corridor's height is made in the gutter just outside that side,
+    // within the group's own height, so it meets no other group.
+    const first = corridor[0]
+    const last = corridor[corridor.length - 1]
+    let head: Point[] = [first]
+    let tail: Point[] = [last]
+    if (sourceGroup) {
+      const g = groupBox.get(sourceGroup)!
+      const gutterX = sideGutter(g, first.x, JOG)
+      if (gutterX === undefined) continue
+      const start = { x: s.x + s.width, y: s.y + s.height / 2 }
+      head = leaveGroup(start, gutterX, first.y, lanesFor(sourceGroup, false), JOG, sharedFor(`${sourceGroup}\u0000${gutterX}\u0000${first.y}`))
+    }
+    if (targetGroup) {
+      const g = groupBox.get(targetGroup)!
+      const gutterX = sideGutter(g, last.x, JOG)
+      if (gutterX === undefined) continue
+      // Entering is leaving backwards: mirror the group left to right, leave
+      // from the target's left side, and turn the path around.
+      const end = { x: -t.x, y: t.y + t.height / 2 }
+      tail = leaveGroup(end, -gutterX, last.y, lanesFor(targetGroup, true), JOG, sharedFor(`${targetGroup}\u0000${gutterX}\u0000${last.y}`)).map(p => ({ x: -p.x, y: p.y })).reverse()
+    }
+    const route: EdgeRoute = { points: [...head, ...corridor.slice(1, -1), ...tail] }
+    routes.set(e.id, route)
+    const text = e.labels?.[0]?.text
+    if (text) {
+      const key = `${from}->${to}`
+      const list = labelled.get(key) ?? []
+      list.push({ route, text, width: e.labels![0].width })
+      labelled.set(key, list)
+    }
+  }
+
+  // Edges that share a corridor would put their labels on the same spot. Edges
+  // with the same label run together along the corridor, so their labels go
+  // to one spot on it and read as one; the distinct labels are packed along
+  // the corridor's segments, each with room for its text.
+  for (const [key, list] of labelled) {
+    const byLabel = new Map<string, { width: number; routes: EdgeRoute[] }>()
+    for (const l of list) {
+      const entry = byLabel.get(l.text) ?? { width: l.width, routes: [] }
+      entry.routes.push(l.route)
+      byLabel.set(l.text, entry)
+    }
+    const spots = packLabels(corridors.get(key)!, [...byLabel.values()].map(v => v.width))
+    ;[...byLabel.values()].forEach(({ routes: rs }, i) => {
+      for (const r of rs) r.label = spots[i]
+    })
+  }
+
+  // The free horizontal lanes of a group, computed once per group and side.
+  function lanesFor(groupId: string, mirrored: boolean): GroupLanes {
+    const key = `${groupId}\u0000${mirrored}`
+    let lanes = laneCache.get(key)
+    if (!lanes) {
+      const g = groupBox.get(groupId)!
+      const boxes = members.get(groupId)!.map(b => mirrored ? { ...b, x: -b.x - b.width } : b)
+      lanes = groupLanes(boxes, g.y + padding.top - JOG, g.y + g.height - padding.bottom / 2, JOG)
+      laneCache.set(key, lanes)
+    }
+    return lanes
+  }
+}
+
+// Centres for labels of the given widths along a path's segments: each label
+// goes on the longest segment that still has room for it plus a gap. Labels
+// that fit nowhere go on the segment with the most room left, starting after
+// the labels that fit there; every centre stays on its segment.
+export function packLabels(path: Point[], widths: number[]): Point[] {
+  const GAP = 8
+  const segments = path.slice(1).map((b, i) => ({ a: path[i], b, len: Math.hypot(b.x - path[i].x, b.y - path[i].y), horizontal: path[i].y === b.y }))
+    .filter(seg => seg.len > 0)
+    .sort((p, q) => q.len - p.len)
+  if (segments.length === 0) return widths.map(() => ({ ...path[0] }))
+  const size = (si: number, w: number) => (segments[si].horizontal ? w : EDGE_LABEL_HEIGHT) + GAP
+  const fitted: number[][] = segments.map(() => [])
+  const used = segments.map(() => 0)
+  const overflow: number[] = []
+  widths.forEach((w, i) => {
+    const si = segments.findIndex((seg, k) => used[k] + size(k, w) <= seg.len - GAP)
+    if (si < 0) { overflow.push(i); return }
+    used[si] += size(si, w)
+    fitted[si].push(i)
+  })
+  const out: Point[] = []
+  const at = (si: number, f: number) => {
+    const { a, b } = segments[si]
+    return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f }
+  }
+  // The segment overflowing labels go on, if any: its fitting labels start at
+  // its beginning and the overflow takes the room after them.
+  const spill = overflow.length ? segments.reduce((best, seg, k) => seg.len - used[k] > segments[best].len - used[best] ? k : best, 0) : -1
+  segments.forEach((seg, si) => {
+    let offset = si === spill ? 0 : (seg.len - used[si]) / 2
+    for (const i of fitted[si]) {
+      const s = size(si, widths[i])
+      out[i] = at(si, (offset + s / 2) / seg.len)
+      offset += s
+    }
+  })
+  if (spill >= 0) {
+    // Each starts where the previous label ends and runs toward the segment's
+    // end; its centre stays on the segment, so the canvas draws it there.
+    const len = segments[spill].len
+    let offset = used[spill]
+    for (const i of overflow) {
+      const s = size(spill, widths[i])
+      out[i] = at(spill, Math.min(offset + s / 2, len) / len)
+      offset += s
+    }
+  }
+  return out
+}
+
+export interface GroupLanes {
+  boxes: Box[]
+  // Candidate heights for a horizontal run, each with the cards it would cross.
+  lanes: Array<{ y: number; blockers: Box[] }>
+  channel: number
+}
+
+// Keeps a run this far from a card's edge.
+const CLEARANCE = 4
+
+export function groupLanes(boxes: Box[], top: number, channel: number, gap: number): GroupLanes {
+  const ys = new Set<number>([channel])
+  for (const b of boxes) {
+    ys.add(b.y - gap)
+    ys.add(b.y + b.height + gap)
+  }
+  const lanes = [...ys]
+    .filter(y => y >= top && y <= channel)
+    .map(y => ({ y, blockers: boxes.filter(b => y > b.y - CLEARANCE && y < b.y + b.height + CLEARANCE) }))
+  return { boxes, lanes, channel }
+}
+
+function runClear(blockers: Box[], x1: number, x2: number): boolean {
+  const lo = Math.min(x1, x2)
+  const hi = Math.max(x1, x2)
+  return blockers.every(b => b.x + b.width + CLEARANCE <= lo || b.x - CLEARANCE >= hi)
+}
+
+/**
+ * The path inside a group from a point on a card's right side to the gutter
+ * beside the group, ending at the corridor's height: out to the right, along
+ * a free lane between rows of cards (or the bottom margin), and over to the
+ * gutter. Groups pack their disconnected parts side by side, so cards don't
+ * line up in columns and a run straight down beside the card would cross
+ * whatever was packed below it. Picks the shortest path, counting each bend,
+ * that touches no card, preferring a lane another edge to the same exit
+ * already uses (shared); without one, runs along the bottom margin.
+ */
+export function leaveGroup(start: Point, gutterX: number, exitY: number, group: GroupLanes, gap: number, shared: Map<number, number> = new Map()): Point[] {
+  const BEND = 40
+  const { boxes, lanes, channel } = group
+  // Cards in the start's row to its right; the run out goes right.
+  const startRow = boxes.filter(b => b.x + b.width > start.x + 0.5 && start.y > b.y - CLEARANCE && start.y < b.y + b.height + CLEARANCE)
+  let best: { cost: number; points: Point[] } | undefined
+  const consider = (cost: number, points: Point[]) => {
+    if (!best || cost < best.cost) best = { cost, points }
+  }
+
+  if (gutterX > start.x && runClear(startRow, start.x + 1, gutterX)) {
+    consider(gutterX - start.x + Math.abs(exitY - start.y) + BEND, [start, { x: gutterX, y: start.y }, { x: gutterX, y: exitY }])
+  }
+
+  const xs = [...new Set([start.x + gap, ...boxes.map(b => b.x + b.width + gap)])]
+    .filter(x => x >= start.x + gap)
+    .sort((a, b) => a - b)
+  for (const x of xs) {
+    // Further right only if the run along the card's row can get there.
+    if (!runClear(startRow, start.x + 1, x)) break
+    let up = -Infinity
+    let down = Infinity
+    for (const b of boxes) {
+      if (x <= b.x - CLEARANCE || x >= b.x + b.width + CLEARANCE) continue
+      if (b.y + b.height <= start.y) up = Math.max(up, b.y + b.height + CLEARANCE)
+      else if (b.y >= start.y) down = Math.min(down, b.y - CLEARANCE)
+      else { up = Infinity; break }
+    }
+    if (up === Infinity) continue
+    for (const lane of lanes) {
+      if (lane.y <= up || lane.y >= down || lane.y === start.y) continue
+      if (!runClear(lane.blockers, x, gutterX)) continue
+      // A lane another edge to the same exit already runs along costs only
+      // the part not yet drawn, so such edges join one lane instead of each
+      // drawing its own line across the group.
+      const drawn = shared.get(lane.y)
+      const run = Math.abs(gutterX - x)
+      const cost = (x - start.x) + Math.abs(lane.y - start.y) +
+        (drawn === undefined ? run + Math.abs(exitY - lane.y) + BEND : Math.max(0, run - drawn)) + 2 * BEND
+      consider(cost, [start, { x, y: start.y }, { x, y: lane.y }, { x: gutterX, y: lane.y }, { x: gutterX, y: exitY }])
+    }
+  }
+  if (best) {
+    const points = best.points
+    if (points.length === 5) {
+      const lane = points[2].y
+      shared.set(lane, Math.max(shared.get(lane) ?? 0, Math.abs(gutterX - points[2].x)))
+    }
+    return points
+  }
+  const x = start.x + gap
+  return [start, { x, y: start.y }, { x, y: channel }, { x: gutterX, y: channel }, { x: gutterX, y: exitY }]
+}
+
+// Just outside the side of box a corridor attaches to, or undefined when it
+// attaches to the top or bottom.
+function sideGutter(box: Box, x: number, gap: number): number | undefined {
+  if (Math.abs(x - (box.x + box.width)) < 2) return box.x + box.width + gap
+  if (Math.abs(x - box.x) < 2) return box.x - gap
+  return undefined
+}
+
 export async function applyHierarchicalLayout(
   elkGraph: ElkGraph,
   topologyNodes: TopologyNode[],
@@ -919,7 +1259,7 @@ export async function applyHierarchicalLayout(
   },
   hideGroupHeader: boolean = false,
   groupLevels?: Map<string, GroupDisplayLevel>
-): Promise<{ nodes: Node[]; positions: Map<string, { x: number; y: number }>; error?: string }> {
+): Promise<{ nodes: Node[]; positions: Map<string, { x: number; y: number }>; edgeRoutes: Map<string, EdgeRoute>; error?: string }> {
   try {
     const padding = hideGroupHeader ? GROUP_PADDING_NO_HEADER : GROUP_PADDING
 
@@ -927,7 +1267,7 @@ export async function applyHierarchicalLayout(
     const workerResult = await runLayout(elkGraph, groupingMode, hideGroupHeader, padding)
 
     if (workerResult.error) {
-      return { nodes: [], positions: new Map(), error: workerResult.error }
+      return { nodes: [], positions: new Map(), edgeRoutes: new Map(), error: workerResult.error }
     }
 
     // Build position map from worker result
@@ -1049,10 +1389,26 @@ export async function applyHierarchicalLayout(
       }
     }
 
-    return { nodes, positions }
+    const edgeRoutes = new Map<string, EdgeRoute>()
+    const corridors = new Map<string, Point[]>()
+    for (const r of workerResult.edgeRoutes ?? []) {
+      if (r.groupId === META_ROOT) corridors.set(r.id.replace(/^inter-/, ''), r.points)
+    }
+    addInterGroupRoutes(edgeRoutes, elkGraph, workerResult.groupLayouts, workerResult.ungroupedNodes, groupPositions, corridors, padding)
+    for (const r of workerResult.edgeRoutes ?? []) {
+      if (r.groupId === META_ROOT) continue
+      const pos = groupPositions.get(r.groupId)
+      if (!pos) continue
+      edgeRoutes.set(r.id, {
+        points: r.points.map(p => ({ x: pos.x + p.x, y: pos.y + p.y })),
+        label: r.label ? { x: pos.x + r.label.x, y: pos.y + r.label.y } : undefined,
+      })
+    }
+
+    return { nodes, positions, edgeRoutes }
   } catch (err) {
     const errorMessage = err instanceof Error ? err.message : String(err)
     console.error('ELK hierarchical layout error:', err)
-    return { nodes: [], positions: new Map(), error: `Layout failed: ${errorMessage}` }
+    return { nodes: [], positions: new Map(), edgeRoutes: new Map(), error: `Layout failed: ${errorMessage}` }
   }
 }

@@ -22,12 +22,12 @@ func TestWorkspaceAndPanelViews(t *testing.T) {
 }
 
 func TestIssueActionsAndWorkspaceCrashes(t *testing.T) {
-	for _, v := range []string{"issue_action:open", "issue_action:investigate", "issue_action:capacity", "ui_error:CloudNativePG", "ui_error:Capacity"} {
+	for _, v := range []string{"issue_action:open", "issue_action:investigate", "issue_action:capacity", "share:copy-link", "share:cloud", "ui_error:CloudNativePG", "ui_error:Capacity"} {
 		if !IsAllowedUIEvent(v) {
 			t.Errorf("%q should be countable", v)
 		}
 	}
-	for _, v := range []string{"issue_action:", "issue_action:delete", "issue_action:prod-db", "ui_error:cnpg"} {
+	for _, v := range []string{"issue_action:", "issue_action:delete", "issue_action:prod-db", "share:", "share:prod-db", "ui_error:cnpg"} {
 		if IsAllowedUIEvent(v) {
 			t.Errorf("%q should be rejected", v)
 		}

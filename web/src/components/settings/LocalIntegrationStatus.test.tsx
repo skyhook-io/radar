@@ -7,6 +7,7 @@ import { LocalIntegrationStatus } from './LocalIntegrationStatus'
 vi.mock('../../api/client', () => ({
   usePrometheusStatus: () => ({}),
   useOpenCostSummary: () => ({}),
+  useMetricsRelayChecking: () => false,
 }))
 
 const profile: IntegrationProfile = {

@@ -166,6 +166,17 @@ func isNativeHelm(iss *issuesapi.Issue) bool {
 	return iss.Kind == "HelmRelease" && iss.Group == issues.NativeHelmGroup
 }
 
+func tracksRunningCode(kind, group string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "deployment", "deployments", "statefulset", "statefulsets", "daemonset", "daemonsets":
+		return group == "" || group == "apps"
+	case "pod", "pods":
+		return group == ""
+	default:
+		return false
+	}
+}
+
 // Correlate reads one issue's correlated changes. It does not modify iss.
 // Requests run sequentially, and slices it returns are its own.
 func Correlate(ctx context.Context, iss issuesapi.Issue, opts Options, access Access) Result {
@@ -236,6 +247,15 @@ func (c *run) correlate() Result {
 				log.Printf("[issuecorrelation] Failed to read changes for %s %s/%s: %v", iss.Kind, iss.Namespace, iss.Name, err)
 				c.addUnknown(issuesapi.CorrelationUnknownReadError, iss.Group, iss.Kind)
 				return res
+			}
+			// Running-code rows on tracked workloads are hidden without get
+			// pods, so absence cannot be claimed regardless of whether hidden
+			// rows exist.
+			if tracksRunningCode(iss.Kind, iss.Group) {
+				if c.access.Viewer.CanReadPods != nil && !c.access.Viewer.CanReadPods(iss.Namespace) {
+					sourcesKnown = false
+					c.addUnknown(issuesapi.CorrelationUnknownUserForbidden, "", "Pod")
+				}
 			}
 		}
 		changes = c.visible(result.Changes)
@@ -462,7 +482,9 @@ func (c *run) visible(changes []issuesapi.RecentChange) []issuesapi.RecentChange
 }
 
 func isEvidence(change issuesapi.RecentChange) bool {
-	return change.ChangeCategory == issuesapi.ChangeCategorySpecConfig || change.ChangeCategory == issuesapi.ChangeCategoryLifecycle
+	return change.ChangeCategory == issuesapi.ChangeCategorySpecConfig ||
+		change.ChangeCategory == issuesapi.ChangeCategoryLifecycle ||
+		meaningfulchanges.IsRunningCodeChange(change)
 }
 
 func (c *run) helmHistory() ([]issuesapi.RecentChange, error) {

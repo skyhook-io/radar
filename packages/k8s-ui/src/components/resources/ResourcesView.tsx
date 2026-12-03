@@ -57,7 +57,7 @@ import { clsx } from 'clsx'
 import { ResourceBar } from '../ui/ResourceBar'
 import type { SelectedResource, APIResource } from '../../types'
 import { isForbiddenError } from '../../types/fetch-error'
-import type { NavigateToResource } from '../../utils/navigation'
+import { apiVersionToGroup, type NavigateToResource } from '../../utils/navigation'
 import { categorizeResources, CORE_RESOURCES, findAPIResourceForRoute, supportsWorkloadLogAction } from '../../utils/api-resources'
 import { copyText } from '../../utils/clipboard'
 import {
@@ -250,6 +250,9 @@ import { ResourcesSidebar } from './ResourcesSidebar'
 import type { SelectedKindInfo, SidebarCategoryWorkspace, SidebarDisplayState } from './ResourcesSidebar'
 import { CompareTray, togglePick, pickIndex, refToParam, SIDE_TONES, type CompareTrayPick, type NamespacedRef } from '../compare'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
+import { BulkReviewedActionDialog, type BulkReviewedTargetItem } from '../shared/BulkReviewedActionDialog'
+import type { ResourceActionClientAdapter } from '../../types/resource-actions'
+import { deriveResourceActionId, resolveReviewedActionMode } from '../../utils/resource-actions'
 
 // Pod problem filter options (special multi-select, not a single column value)
 const POD_PROBLEMS = ['CrashLoopBackOff', 'ImagePullBackOff', 'OOMKilled', 'Unschedulable', 'Not Ready', 'High Restarts', 'Init Failed', 'Exit Code Error', 'Failed', 'Other'] as const
@@ -3424,7 +3427,7 @@ const CURATED_COLUMN_GROUPS: Record<string, readonly string[]> = {
   trainjobs: ['trainer.kubeflow.org'],
 }
 
-function getColumnsForKind(kind: string, group?: string): Column[] {
+export function getColumnsForKind(kind: string, group?: string): Column[] {
   // Ahead of the curated lookup: a provider ships one CRD per service, so a
   // managed resource routinely collides with a curated plural (acm's
   // Certificate, s3's Service). Resolving the collision the other way would
@@ -3958,6 +3961,7 @@ interface ResourcesViewProps {
   isBulkRestarting?: boolean
   onBulkScale?: (items: BulkResourceItem[], replicas: number, options?: { onSuccess?: () => void }) => void
   isBulkScaling?: boolean
+  resourceActionAdapter?: ResourceActionClientAdapter
 }
 
 // Default selected kind
@@ -4173,6 +4177,7 @@ export function ResourcesView({
   isBulkRestarting = false,
   onBulkScale,
   isBulkScaling = false,
+  resourceActionAdapter,
 }: ResourcesViewProps) {
   const initialFilters = getInitialFiltersFromURL()
   const [selectedKind, setSelectedKind] = useState<SelectedKindInfo>(() => getInitialKindFromURL(basePath, defaultKind, locationPathname, locationSearch))
@@ -4210,6 +4215,7 @@ export function ResourcesView({
     setShowBulkDeleteConfirm(false)
     setShowBulkRestartConfirm(false)
     setShowBulkScaleDialog(false)
+    setBulkReviewedDraft(null)
     setBulkForceDelete(false)
   }, [selectedKind.name, selectedKind.group, tableActive])
   const [searchTerm, setSearchTerm] = useState(initialFilters.search)
@@ -4292,6 +4298,15 @@ export function ResourcesView({
   const [showBulkDeleteConfirm, setShowBulkDeleteConfirm] = useState(false)
   const [showBulkRestartConfirm, setShowBulkRestartConfirm] = useState(false)
   const [showBulkScaleDialog, setShowBulkScaleDialog] = useState(false)
+  const [bulkReviewedDraft, setBulkReviewedDraft] = useState<{
+    mode: 'restart' | 'scale'
+    kindLabel: string
+    actionId: string
+    items: BulkReviewedTargetItem[]
+    connectionId?: string
+    initialReplicas: number
+    commonCurrentReplicas: number | null
+  } | null>(null)
   const [bulkForceDelete, setBulkForceDelete] = useState(false)
   const [bulkScaleReplicas, setBulkScaleReplicas] = useState(0)
 
@@ -4926,7 +4941,7 @@ export function ResourcesView({
       kind: selectedKind.name,
       namespace: resource.metadata.namespace || '',
       name: resource.metadata.name,
-      group: selectedKind.group,
+      group: selectedKind.group || apiVersionToGroup(resource.apiVersion),
     }
     onResourceClick?.(isSelected ? null : stripped)
   }, [onRowSelect, onResourceClick, selectedKind.name, selectedKind.group])
@@ -5024,7 +5039,12 @@ export function ResourcesView({
         const res = getHighlightedResource()
         if (!res?.metadata?.name) return
         const cb = onResourceClickYaml || onResourceClick
-        cb?.({ kind: selectedKind.name, namespace: res.metadata.namespace || '', name: res.metadata.name, group: selectedKind.group })
+        cb?.({
+          kind: selectedKind.name,
+          namespace: res.metadata.namespace || '',
+          name: res.metadata.name,
+          group: selectedKind.group || apiVersionToGroup(res.apiVersion),
+        })
       },
       enabled: highlightedIndex >= 0 && !compareMode,
     },
@@ -6298,7 +6318,7 @@ export function ResourcesView({
     return filteredResources.filter(r => checkedResources.has(getResourceKey(r)))
   }, [filteredResources, checkedResources, getResourceKey])
 
-  const checkedBulkItems = useMemo(() => {
+  const checkedBulkItems = useMemo<BulkResourceItem[]>(() => {
     return checkedItems.map(r => ({
       kind: selectedKind.name,
       group: selectedKind.group,
@@ -6319,17 +6339,73 @@ export function ResourcesView({
   const canBulkSelect = !isPhone && (onBulkDelete != null || canBulkRestartSelectedKind || canBulkScaleSelectedKind)
   const isBulkMutating = isBulkDeleting || isBulkRestarting || isBulkScaling
 
-  const openBulkScaleDialog = useCallback(() => {
-    const replicas = checkedItems[0]?.spec?.replicas
-    setBulkScaleReplicas(typeof replicas === 'number' ? replicas : 0)
-    setShowBulkScaleDialog(true)
-  }, [checkedItems])
-
   const commonBulkScaleReplicas = useMemo(() => {
     if (checkedItems.length === 0) return null
     const first = checkedItems[0]?.spec?.replicas ?? 0
     return checkedItems.every(r => (r.spec?.replicas ?? 0) === first) ? first : null
   }, [checkedItems])
+
+  const bulkRestartActionId = deriveResourceActionId({
+    kind: selectedKind.name,
+    group: selectedKind.group,
+    verb: 'restart',
+  })
+  const bulkScaleActionId = deriveResourceActionId({
+    kind: selectedKind.name,
+    group: selectedKind.group,
+    verb: 'scale',
+  })
+  const bulkRestartMode = resolveReviewedActionMode(resourceActionAdapter, bulkRestartActionId)
+  const bulkScaleMode = resolveReviewedActionMode(resourceActionAdapter, bulkScaleActionId)
+  const bulkRestartUnknown = bulkRestartMode === 'unknown'
+  const bulkScaleUnknown = bulkScaleMode === 'unknown'
+  const useReviewedBulkRestart = bulkRestartMode === 'd4'
+  const useReviewedBulkScale = bulkScaleMode === 'd4'
+  const bulkSupportUnknownReason = resourceActionAdapter?.blockedReason ?? "Checking this cluster's Radar…"
+
+  const snapshotBulkReviewedItems = useCallback((): BulkReviewedTargetItem[] => (
+    checkedBulkItems.map((item, idx) => {
+      const uid = checkedItems[idx]?.metadata?.uid
+      return typeof uid === 'string' && uid ? { ...item, uid } : { ...item }
+    })
+  ), [checkedBulkItems, checkedItems])
+
+  const openBulkRestartDialog = useCallback(() => {
+    if (bulkRestartUnknown) return
+    if (useReviewedBulkRestart && bulkRestartActionId && resourceActionAdapter) {
+      setBulkReviewedDraft({
+        mode: 'restart',
+        kindLabel: selectedKind.kind,
+        actionId: bulkRestartActionId,
+        items: snapshotBulkReviewedItems(),
+        connectionId: resourceActionAdapter.getConnectionId?.(),
+        initialReplicas: 0,
+        commonCurrentReplicas: null,
+      })
+      return
+    }
+    setShowBulkRestartConfirm(true)
+  }, [bulkRestartUnknown, useReviewedBulkRestart, bulkRestartActionId, resourceActionAdapter, selectedKind.kind, snapshotBulkReviewedItems])
+
+  const openBulkScaleDialog = useCallback(() => {
+    if (bulkScaleUnknown) return
+    const replicas = checkedItems[0]?.spec?.replicas
+    const initialReplicas = typeof replicas === 'number' ? replicas : 0
+    if (useReviewedBulkScale && bulkScaleActionId && resourceActionAdapter) {
+      setBulkReviewedDraft({
+        mode: 'scale',
+        kindLabel: selectedKind.kind,
+        actionId: bulkScaleActionId,
+        items: snapshotBulkReviewedItems(),
+        connectionId: resourceActionAdapter.getConnectionId?.(),
+        initialReplicas,
+        commonCurrentReplicas: commonBulkScaleReplicas,
+      })
+      return
+    }
+    setBulkScaleReplicas(initialReplicas)
+    setShowBulkScaleDialog(true)
+  }, [bulkScaleUnknown, checkedItems, useReviewedBulkScale, bulkScaleActionId, resourceActionAdapter, selectedKind.kind, snapshotBulkReviewedItems, commonBulkScaleReplicas])
 
   const allVisibleChecked = filteredResources.length > 0 && checkedItems.length === filteredResources.length
 
@@ -7364,26 +7440,30 @@ export function ResourcesView({
               {checkedItems.length} selected
             </span>
             {canBulkRestartSelectedKind && (
-              <button
-                type="button"
-                onClick={() => setShowBulkRestartConfirm(true)}
-                disabled={checkedItems.length === 0 || isBulkMutating}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium btn-brand-muted disabled:opacity-50 disabled:pointer-events-none rounded-lg transition-colors"
-              >
-                <RefreshCw className={clsx('w-3.5 h-3.5', isBulkRestarting && 'animate-spin')} />
-                {isBulkRestarting ? 'Restarting...' : 'Restart'}
-              </button>
+              <Tooltip content={bulkSupportUnknownReason} disabled={!bulkRestartUnknown} delay={150}>
+                <button
+                  type="button"
+                  onClick={openBulkRestartDialog}
+                  disabled={checkedItems.length === 0 || isBulkMutating || bulkRestartUnknown}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium btn-brand-muted disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors"
+                >
+                  <RefreshCw className={clsx('w-3.5 h-3.5', isBulkRestarting && 'animate-spin')} />
+                  {isBulkRestarting ? 'Restarting...' : 'Restart'}
+                </button>
+              </Tooltip>
             )}
             {canBulkScaleSelectedKind && (
-              <button
-                type="button"
-                onClick={openBulkScaleDialog}
-                disabled={checkedItems.length === 0 || isBulkMutating}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-theme-elevated hover:bg-theme-hover disabled:opacity-50 disabled:pointer-events-none text-theme-text-primary border border-theme-border rounded-lg transition-colors"
-              >
-                <Scale className="w-3.5 h-3.5" />
-                {isBulkScaling ? 'Scaling...' : 'Scale'}
-              </button>
+              <Tooltip content={bulkSupportUnknownReason} disabled={!bulkScaleUnknown} delay={150}>
+                <button
+                  type="button"
+                  onClick={openBulkScaleDialog}
+                  disabled={checkedItems.length === 0 || isBulkMutating || bulkScaleUnknown}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-theme-elevated hover:bg-theme-hover disabled:opacity-50 disabled:cursor-not-allowed text-theme-text-primary border border-theme-border rounded-lg transition-colors"
+                >
+                  <Scale className="w-3.5 h-3.5" />
+                  {isBulkScaling ? 'Scaling...' : 'Scale'}
+                </button>
+              </Tooltip>
             )}
             {onBulkDelete && (
               <button
@@ -7977,6 +8057,24 @@ export function ResourcesView({
         </p>
       </div>
     </ConfirmDialog>
+    {bulkReviewedDraft && resourceActionAdapter && (
+      <BulkReviewedActionDialog
+        open={tableActive}
+        mode={bulkReviewedDraft.mode}
+        kindLabel={bulkReviewedDraft.kindLabel}
+        actionId={bulkReviewedDraft.actionId}
+        items={bulkReviewedDraft.items}
+        connectionId={bulkReviewedDraft.connectionId}
+        adapter={resourceActionAdapter}
+        initialReplicas={bulkReviewedDraft.initialReplicas}
+        commonCurrentReplicas={bulkReviewedDraft.commonCurrentReplicas}
+        onClose={() => setBulkReviewedDraft(null)}
+        onCompleted={() => {
+          clearBulkSelection()
+          setBulkReviewedDraft(null)
+        }}
+      />
+    )}
     </ResourcesViewDataContext.Provider>
   )
 }

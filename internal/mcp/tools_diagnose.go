@@ -14,6 +14,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -24,6 +25,7 @@ import (
 	"github.com/skyhook-io/radar/internal/meaningfulchanges"
 	"github.com/skyhook-io/radar/internal/reachability"
 	collector "github.com/skyhook-io/radar/internal/runtimeevidence"
+	"github.com/skyhook-io/radar/internal/server"
 	"github.com/skyhook-io/radar/internal/trace"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
@@ -130,6 +132,11 @@ type diagnoseResponse struct {
 	// GitOpsDiagnosis is set only for GitOps reconcilers (Argo Application /
 	// Flux Kustomization / HelmRelease), which have no pods — see gitopsDiagnosis.
 	GitOpsDiagnosis *gitopsDiagnosis `json:"gitopsDiagnosis,omitempty"`
+	// RunningCode and ConfigRevision are get_resource's cache-only summary of
+	// the commits the containers run and the GitOps revision last deployed,
+	// for the diagnosed workload or, for a Pod, the workload that owns it.
+	RunningCode    *mcpRunningCode    `json:"runningCode,omitempty"`
+	ConfigRevision *mcpConfigRevision `json:"configRevision,omitempty"`
 	// Metrics is the workload's cpu/memory/restarts over the diagnose window
 	// for the same pod set the rest of the bundle covers. Omitted when no
 	// Prometheus is configured, the pod set is empty, or the caller cannot get
@@ -518,6 +525,7 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 		return gvk.GroupVersion().String()
 	}
 	disc := k8s.BoundOrCurrent(ctx).Discovery()
+	viewer := recentChangeViewer(ctx)
 	changesResult, changesCoverageLimited, changesErr := meaningfulchanges.RecentForWorkloadAndConfigMapsAuthorizedDetailed(
 		ctx,
 		obj,
@@ -535,9 +543,9 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 				mcpChangeAuthorizer(ctx),
 			)
 		},
-		recentChangeViewer(ctx),
+		viewer,
 	)
-	resp.RecentChangesCoverageLimited = changesCoverageLimited
+	resp.RecentChangesCoverageLimited = changesCoverageLimited || runningCodeChangesWithheld(gvk.Group, canonicalKind, input.Namespace, viewer)
 	resp.RecentChangesSaturated = changesResult.OutputCapped || changesResult.FetchSaturated
 	if changesErr != nil {
 		resp.RecentChangesError = changesErr.Error()
@@ -552,6 +560,14 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 		candidates := collector.ResolveCandidates(ctx, deps, collector.Subject{Kind: canonicalKind, Group: canonicalGroup, Namespace: input.Namespace, Name: input.Name})
 		if candidates.SubjectUID != "" && candidates.SubjectUID == string(objectMeta.GetUID()) {
 			resp.ApplicationEvidenceActions = applicationActions(ctx, deps, candidates)
+		}
+	}
+	if target, ok := runningCodeTarget(ctx, cache, obj, canonicalGroup, canonicalKind, input.Namespace, input.Name); ok {
+		resp.RunningCode, resp.ConfigRevision = readRunningCode(ctx, cache, target.ref.Kind, target.ref.Group, target.ref.Namespace, target.ref.Name, target.uid)
+		if resp.RunningCode != nil && target.owner {
+			resp.RunningCode.Scope = runningCodeScopeOwningWorkloadCohorts
+			resp.RunningCode.Workload = &target.ref
+			resp.RunningCode.More = runningCodeMoreHint(target.ref)
 		}
 	}
 	resp.DNSContext = dnsContextForDiagnose(ctx, cache, obj, pods, resp.LogsCurrent, resp.LogsPrevious, resp.Events)
@@ -1310,4 +1326,51 @@ func diagnosePodNames(pods []*corev1.Pod) ([]string, bool) {
 		return names[:diagnoseMetricsMaxPods], true
 	}
 	return names, false
+}
+
+type runningCodeWorkload struct {
+	ref   resourceid.Ref
+	uid   types.UID
+	owner bool
+}
+
+// runningCodeTarget is the workload whose running code diagnose reports: the
+// diagnosed workload itself, or for a Pod the workload at the top of its
+// controller chain (a Deployment or Rollout above its ReplicaSet). The chain
+// is read from the cache, and only through a ReplicaSet the caller may get:
+// its controller reference is otherwise not theirs to learn. readRunningCode
+// applies the caller's gates to whatever workload it names.
+func runningCodeTarget(ctx context.Context, cache *k8s.ResourceCache, obj runtime.Object, group, kind, namespace, name string) (runningCodeWorkload, bool) {
+	m, err := meta.Accessor(obj)
+	if err != nil {
+		return runningCodeWorkload{}, false
+	}
+	if kind != "Pod" {
+		return runningCodeWorkload{ref: resourceid.NewRef(group, kind, namespace, name), uid: m.GetUID()}, true
+	}
+	ctrl := metav1.GetControllerOfNoCopy(m)
+	if ctrl == nil {
+		return runningCodeWorkload{}, false
+	}
+	ownerGroup := resourceid.GroupFromAPIVersion(ctrl.APIVersion)
+	target := runningCodeWorkload{ref: resourceid.NewRef(ownerGroup, ctrl.Kind, namespace, ctrl.Name), uid: ctrl.UID, owner: true}
+	if ctrl.Kind == "ReplicaSet" && ownerGroup == "apps" {
+		if !canReadInNamespace(ctx, "apps", "replicasets", namespace, "get") {
+			return runningCodeWorkload{}, false
+		}
+	}
+	if ctrl.Kind == "ReplicaSet" && ownerGroup == "apps" && cache != nil && cache.ReplicaSets() != nil {
+		if rs, err := cache.ReplicaSets().ReplicaSets(namespace).Get(ctrl.Name); err == nil && rs.UID == ctrl.UID {
+			if top := metav1.GetControllerOfNoCopy(rs); top != nil {
+				topGroup := resourceid.GroupFromAPIVersion(top.APIVersion)
+				if _, _, ok := server.WorkloadSourceTarget(top.Kind, topGroup); ok {
+					target.ref, target.uid = resourceid.NewRef(topGroup, top.Kind, namespace, top.Name), top.UID
+				}
+			}
+		}
+	}
+	if _, _, ok := server.WorkloadSourceTarget(target.ref.Kind, target.ref.Group); !ok {
+		return runningCodeWorkload{}, false
+	}
+	return target, true
 }

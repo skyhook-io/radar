@@ -33,7 +33,8 @@ Once a day, and only if Radar was used:
   is in use, from a fixed list.
 - How often each view, action and MCP tool was used, how often the command
   palette and search were opened, which buttons on an issue were used (such as
-  Investigate), which requests failed, and which screens crashed. Actions are
+  Investigate), how often a link was copied or Radar Cloud was opened from the
+  share menu, which requests failed, and which screens crashed. Actions are
   named by Radar's own route, never by what they acted on, for example
   `POST /api/helm/releases/{namespace}/{name}/rollback`. A failed request
   carries its status code when it is a common one, such as `403` or `503`, and

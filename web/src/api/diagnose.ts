@@ -2,6 +2,7 @@
 // on the user's own machine/subscription against Radar's MCP; this just starts
 // the investigation and consumes its SSE event stream.
 import { getApiBase, getAuthHeaders, getCredentialsMode } from "./config";
+import { connectionHeaderValue, connectionHeaders } from "./connectionBinding";
 
 export interface AgentInfo {
   name: string;
@@ -34,6 +35,10 @@ export interface AgentsResponse {
   // "install an agent to enable this" (eligible && !enabled) apart from "not
   // available here" (auth/cloud/--no-mcp). Absent on older servers / embed hosts.
   eligible?: boolean;
+  // Why investigations can't run here when not eligible: "shared" for a team
+  // installation (auth or operator-managed config), "no-mcp" when the MCP
+  // mount is off. Empty when eligible; absent on older servers.
+  unavailableReason?: "" | "shared" | "no-mcp";
   // cliOverride: RADAR_AI_CLI_BIN is set, pinning the engine to one CLI. With
   // CLIs detected and investigations still off, that variable is what's broken.
   // Absent on older servers and embed hosts.
@@ -343,6 +348,13 @@ export interface DiagnoseRefusal {
 // The sentence to show is `detail` when a host sends one, else `error`. A
 // host's machine-readable code is `code`, or `error` when that is not the
 // sentence itself.
+const connectionRefusals: Record<string, string> = {
+  context_changed:
+    "The cluster changed since this view loaded. Check which cluster you're on and ask again.",
+  cluster_unavailable:
+    "Radar isn't connected to a cluster right now. Ask again once it reconnects.",
+};
+
 async function diagnoseError(res: Response): Promise<DiagnoseError> {
   let body: Record<string, unknown> | null = null;
   try {
@@ -355,7 +367,10 @@ async function diagnoseError(res: Response): Promise<DiagnoseError> {
     typeof v === "string" && v.trim() !== "" ? v : undefined;
   const detail = str(body?.detail);
   const error = str(body?.error);
-  const message = detail ?? error ?? `request failed (${res.status})`;
+  // The connection check refuses before Diagnose runs; its general wording is
+  // about writes ("Nothing was changed"), which reads oddly for an investigation.
+  const refusal = connectionRefusals[str(body?.error_code) ?? ""];
+  const message = refusal ?? detail ?? error ?? `request failed (${res.status})`;
   return new DiagnoseError(res.status, message, {
     code: str(body?.code) ?? (detail && error !== detail ? error : undefined),
     reason: str(body?.reason),
@@ -477,7 +492,7 @@ export async function createRun(
   const res = await fetch(RUNS(), {
     method: "POST",
     credentials: getCredentialsMode(),
-    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    headers: { "Content-Type": "application/json", ...getAuthHeaders(), ...connectionHeaders(connectionHeaderValue()) },
     body: JSON.stringify({ ...target, ...opts }),
   });
   if (!res.ok) throw await diagnoseError(res);
@@ -555,7 +570,7 @@ export async function addTurn(
   const res = await fetch(`${RUNS()}/${id}/turns`, {
     method: "POST",
     credentials: getCredentialsMode(),
-    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    headers: { "Content-Type": "application/json", ...getAuthHeaders(), ...connectionHeaders(connectionHeaderValue()) },
     body: JSON.stringify(body),
   });
   if (!res.ok) throw await diagnoseError(res);

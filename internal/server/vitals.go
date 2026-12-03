@@ -14,6 +14,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/health"
+	"github.com/skyhook-io/radar/pkg/resourceapi"
 )
 
 // GET /api/vitals — a cluster's vital signs: a compact scale + capacity
@@ -37,8 +38,12 @@ type VitalsResponse struct {
 	// True only when live usage came from metrics-server; requests/capacity
 	// are informer-derived and present regardless (same semantics as the
 	// dashboard's flag).
-	MetricsServerAvailable bool               `json:"metricsServerAvailable"`
-	Completeness           VitalsCompleteness `json:"completeness"`
+	MetricsServerAvailable bool `json:"metricsServerAvailable"`
+	// RequestsNamespaces names the namespaces whose pods were summed into
+	// CPU/Memory requests. Omitted when requests cover the whole cluster or
+	// when neither CPU nor Memory is returned.
+	RequestsNamespaces *resourceapi.NameSet `json:"requestsNamespaces,omitempty"`
+	Completeness       VitalsCompleteness   `json:"completeness"`
 }
 
 // VitalsPodCount is ResourceCount without omitempty — fleet consumers want
@@ -260,8 +265,6 @@ func (s *Server) handleVitals(w http.ResponseWriter, r *http.Request) {
 		// Context switches clear the memo wholesale (finalizePostContextSwitch).
 		nodes, _ := cache.Nodes().List(labels.Everything())
 		cr := computeCapacityRequests(nodes, scopedPods)
-		cpuCap, memCapBytes := cr.cpuCapMillis, cr.memCapBytes
-		cpuReq, memReqBytes := cr.cpuReqMillis, cr.memReqBytes
 
 		username := ""
 		if user := auth.UserFromContext(r.Context()); user != nil {
@@ -277,27 +280,13 @@ func (s *Server) handleVitals(w http.ResponseWriter, r *http.Request) {
 			return vitalsMetricsEntry{cpuMillis: cpu, memBytes: mem, ok: avail}
 		})
 
-		if cpuCap > 0 {
-			resp.CPU = &MetricSummary{
-				UsageMillis:    usage.cpuMillis,
-				RequestsMillis: cpuReq,
-				CapacityMillis: cpuCap,
-				UsagePercent:   int(usage.cpuMillis * 100 / cpuCap),
-				RequestPercent: int(cpuReq * 100 / cpuCap),
+		resp.CPU, resp.Memory = buildMetricSummaries(cr, usage.cpuMillis, usage.memBytes)
+		if resp.CPU != nil || resp.Memory != nil {
+			effectiveNS := podNamespaces
+			if !podsReadable {
+				effectiveNS = []string{}
 			}
-		}
-		if memCapBytes > 0 {
-			memCapMiB := memCapBytes / (1024 * 1024)
-			memUseMiB := usage.memBytes / (1024 * 1024)
-			memReqMiB := memReqBytes / (1024 * 1024)
-			m := &MetricSummary{
-				UsageMillis:    memUseMiB,
-				RequestsMillis: memReqMiB,
-				CapacityMillis: memCapMiB,
-				UsagePercent:   int(memUseMiB * 100 / memCapMiB),
-				RequestPercent: int(memReqMiB * 100 / memCapMiB),
-			}
-			resp.Memory = m
+			resp.RequestsNamespaces = requestsScopeNamespaces(cache, effectiveNS)
 		}
 		resp.MetricsServerAvailable = usage.ok
 	}

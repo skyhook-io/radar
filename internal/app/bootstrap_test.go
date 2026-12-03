@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,7 @@ import (
 	"github.com/skyhook-io/radar/internal/settings"
 	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/prom"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
 
@@ -660,5 +662,90 @@ func TestInitializeClusterKeepsTimeoutWhenEndpointDoesNotAnswer(t *testing.T) {
 	}
 	if k8s.RuntimeAuthRecoveryOwed() {
 		t.Fatal("an unreachable endpoint was handed to the sign-in recovery loop")
+	}
+}
+
+func TestInitializeClusterClosesFailedCandidate(t *testing.T) {
+	for _, scenario := range []string{"access", "subsystems", "admission"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Cleanup(k8s.SnapshotTestConnection())
+			k8s.ResetTestState()
+			t.Cleanup(k8s.ResetTestState)
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`)
+			}))
+			t.Cleanup(api.Close)
+			cfg := &rest.Config{Host: api.URL}
+			build := k8s.InstallTestConnection("startup", cfg, kubernetes.NewForConfigOrDie(cfg), nil)
+			t.Cleanup(build.Close)
+			var typed *k8s.ResourceCache
+			k8s.RegisterIntegrationBuilder(func(context.Context, *k8s.Connection) (io.Closer, func()) {
+				typed = build.ResourceCache()
+				return nil, nil
+			})
+			t.Cleanup(func() { k8s.RegisterIntegrationBuilder(nil) })
+			binding := make(chan *timeline.StoreBinding, 1)
+			k8s.RegisterTimelineInit(func(b *timeline.StoreBinding) error {
+				binding <- b
+				if scenario == "subsystems" {
+					return errors.New("cannot initialize timeline")
+				}
+				return nil
+			})
+			t.Cleanup(func() { k8s.RegisterTimelineInit(nil) })
+			previousProbe := clusterConnectionProbe
+			t.Cleanup(func() { clusterConnectionProbe = previousProbe })
+			clusterConnectionProbe = func(ctx context.Context) error {
+				if scenario == "access" {
+					return errors.New("connection refused")
+				}
+				return nil
+			}
+			if scenario == "admission" {
+				k8s.CloseConnectionAdmissions()
+			}
+
+			startupDone := make(chan struct{})
+			go func() {
+				InitializeCluster()
+				close(startupDone)
+			}()
+			select {
+			case <-startupDone:
+			case <-time.After(5 * time.Second):
+				t.Fatal("startup did not finish after the failed candidate")
+			}
+			if scenario == "access" {
+				// Subsystem init waits for the access check, so the timeline never opened.
+				select {
+				case <-binding:
+					t.Fatal("startup opened the timeline before the access check passed")
+				default:
+				}
+			} else if !(<-binding).Retired() {
+				t.Fatal("startup failure left the timeline open")
+			}
+			if k8s.Current() != build || !build.PortForwards().Closed() || build.ID() != "" ||
+				k8s.ServingConnectionID() != "" {
+				t.Fatal("startup failure left the candidate open or lost its identity")
+			}
+			if promoted, syncing := build.SnapshotCaches(); promoted != nil || syncing != nil {
+				t.Fatal("startup failure left a cache attached")
+			}
+			if scenario == "admission" {
+				if typed == nil {
+					t.Fatal("startup never built the cache before admission failed")
+				}
+				select {
+				case <-typed.Done():
+				default:
+					t.Fatal("admission rejection left the startup cache running")
+				}
+			} else if status := k8s.GetConnectionStatus(); status.State != k8s.StateDisconnected || status.Context != "startup" {
+				t.Fatalf("startup failure status = %+v", status)
+			}
+		})
 	}
 }

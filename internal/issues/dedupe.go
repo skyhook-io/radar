@@ -437,9 +437,9 @@ func severityForRank(r int) Severity {
 	return SeverityWarning
 }
 
-// subjectKeyOf is the canonical string key for a subject Ref — the same
-// group|kind|namespace|name key the ID hash and audit deep-links use, so dedup
-// can't drift from grouping.
+// subjectKeyOf is the canonical string key for a subject Ref — the same key the
+// ID hash uses (identityKey, so a Job series is one subject), so dedup can't
+// drift from grouping.
 func subjectKeyOf(r Ref) string {
-	return resourceKey(r.Group, r.Kind, r.Namespace, r.Name)
+	return identityKey(r)
 }

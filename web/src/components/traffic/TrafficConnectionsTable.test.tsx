@@ -74,6 +74,15 @@ describe('TrafficConnectionsTable', () => {
     act(() => root.render(<TrafficConnectionsTable flows={[{ ...tcp, connections: 2 }]} isRateBased selection={null} onSelect={vi.fn()} onFocus={vi.fn()} />))
     expect(container.querySelector('[role="row"]')!.textContent).toContain('2.03 KB')
   })
+
+  it('shows unmeasured count and orders by bytes when hasVolumeCounts is false', () => {
+    const busy = { ...tcp, destination: { ...tcp.destination, name: 'busy-db' }, bytesSent: 50000, bytesRecv: 50000 }
+    act(() => root.render(<TrafficConnectionsTable flows={[tcp, busy]} isRateBased={false} hasVolumeCounts={false} selection={null} onSelect={vi.fn()} onFocus={vi.fn()} />))
+    const rows = Array.from(container.querySelectorAll('[role="row"]'))
+    expect(rows[0].textContent).toContain('busy-db')
+    expect(rows[0].textContent).toContain('—97.7 KB')
+    expect(rows[1].textContent).toContain('—3 KB')
+  })
 })
 
 describe('TrafficConnectionsTable ports taken from a Service', () => {

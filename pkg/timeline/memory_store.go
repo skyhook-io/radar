@@ -306,6 +306,11 @@ func (m *MemoryStore) EvictedThrough() time.Time {
 	return m.evictedThrough
 }
 
+// RetentionConfig implements RetentionConfig without scanning the ring.
+func (m *MemoryStore) RetentionConfig() (time.Duration, int) {
+	return 0, m.maxSize
+}
+
 // Close releases any resources held by the store
 func (m *MemoryStore) Close() error {
 	m.closed.Store(true)

@@ -96,6 +96,7 @@ type AppConfig struct {
 	PrometheusSavedURL          string
 	LocalConnections            *connections.Resolver
 	IntegrationRuntime          *connectionruntime.Runtime
+	recordLastContext           func(string)
 	operatorSettingsLoaded      bool
 	BeylaJobSelector            string
 	WorkloadMetricsScope        prom.WorkloadMetricsScope
@@ -111,6 +112,7 @@ type AppConfig struct {
 	HubAPIURL                   string // Hub API origin override ("" = hosted default)
 	HubAppURL                   string // Hub frontend origin override ("" = derived)
 	CloudTunnelConfigured       bool   // --cloud-url was set on this process
+	JoinedHubOrigin             string // origin of the Hub this process joins in Cloud mode ("" = none)
 }
 
 // SetGlobals applies debug/test flags to global state.
@@ -126,7 +128,7 @@ func SetGlobals(cfg AppConfig) {
 	k8s.ForceDisableExec = cfg.DisableExec
 	portforward.SetAutoDisabled(cfg.DisableAutoPortForward)
 	if cfg.DisableAutoPortForward {
-		log.Printf("[portforward] Automatic port-forwarding is turned off: metrics, traffic, cost and Argo CD discovery will not open port-forwards")
+		log.Printf("[portforward] Automatic port-forwarding is turned off: metrics, traffic, cost, Argo CD and Agent Substrate will not open port-forwards")
 	}
 	k8s.ForceDisableLocalTerminal = cfg.DisableLocalTerminal
 	k8s.ListPageSize = cfg.ListPageSize
@@ -351,10 +353,10 @@ func RegisterCallbacks(cfg AppConfig, timelineStoreCfg timeline.StoreConfig) App
 		log.Print(openobserve.IgnoredInClusterMessage)
 	}
 
-	RegisterLastContextMemory(cfg)
+	cfg.recordLastContext = RegisterLastContextMemory(cfg)
 
-	k8s.RegisterTimelineFuncs(timeline.ResetStore, func() error {
-		if err := timeline.ReinitStore(timelineStoreCfg); err != nil {
+	k8s.RegisterTimelineInit(func(binding *timeline.StoreBinding) error {
+		if err := binding.InitStore(timelineStoreCfg); err != nil {
 			log.Printf("Warning: timeline init failed, continuing degraded: %v", err)
 		}
 		return nil
@@ -391,16 +393,7 @@ func RegisterCallbacks(cfg AppConfig, timelineStoreCfg timeline.StoreConfig) App
 	}
 	cfg.IntegrationRuntime = connectionruntime.New(cfg.LocalConnections, startup)
 	k8s.RegisterIntegrationBuilder(cfg.IntegrationRuntime.Build)
-	k8s.OnBeforeContextSwitch(clearLaunchScopeOnContextSwitch(cfg.IntegrationRuntime))
 	return cfg
-}
-
-func clearLaunchScopeOnContextSwitch(runtime *connectionruntime.Runtime) k8s.ContextSwitchCallback {
-	return func(next string) {
-		if next != k8s.GetContextName() {
-			runtime.ClearLaunchScope()
-		}
-	}
 }
 
 func persistKubecostContextBindings(cfg AppConfig) AppConfig {
@@ -509,6 +502,7 @@ func CreateServer(cfg AppConfig) *server.Server {
 		PrometheusHeaderFlags: cfg.PrometheusHeaderFlags,
 		LocalConnections:      cfg.LocalConnections,
 		IntegrationRuntime:    cfg.IntegrationRuntime,
+		RecordLastContext:     cfg.recordLastContext,
 		OpenCostCurrency:      cfg.OpenCostCurrency,
 		OpenCostManaged:       cfg.OpenCostFlagSet,
 		DiagConfig: &server.DiagConfig{
@@ -531,6 +525,7 @@ func CreateServer(cfg AppConfig) *server.Server {
 			HubAppURL:             cfg.HubAppURL,
 			Kubeconfig:            cfg.Kubeconfig,
 			CloudTunnelConfigured: cfg.CloudTunnelConfigured,
+			JoinedHubOrigin:       cfg.JoinedHubOrigin,
 		},
 	}
 
@@ -638,6 +633,9 @@ func InitializeCluster() {
 			ErrorType: errorType,
 		})
 		log.Printf("[ops] InitializeCluster FAILED: %v (errorType=%s, %v elapsed)", err, errorType, time.Since(clusterStart))
+		// Subsystem init never started, so nothing is opening: close the
+		// candidate now. A Retry waits for the same Close before reopening.
+		build.Close()
 		return
 	}
 	k8s.LogTiming(" Cluster access check: %v", time.Since(clusterStart))
@@ -656,6 +654,7 @@ func InitializeCluster() {
 			ProgressMsg: msg,
 		})
 	}); err != nil {
+		build.Close()
 		k8s.SetConnectionStatusIfCurrent(operation, k8s.ConnectionStatus{
 			State:     k8s.StateDisconnected,
 			Context:   k8s.GetContextName(),
@@ -667,14 +666,11 @@ func InitializeCluster() {
 	}
 	k8s.LogTiming(" Total cluster init: %v", time.Since(clusterStart))
 
-	if !k8s.AdmitStartup(operation, build, k8s.ConnectionStatus{
+	k8s.AdmitStartup(operation, build, k8s.ConnectionStatus{
 		State:       k8s.StateConnected,
 		Context:     build.ContextName(),
 		ClusterName: build.ClusterName(),
-	}) {
-		return
-	}
-
+	})
 }
 
 // mcpPortFileDisabled suppresses port-file writes AND removals — an ephemeral
@@ -739,11 +735,15 @@ func mcpPortFilePath() string {
 func Shutdown(srv *server.Server) {
 	log.Println("Shutting down...")
 	RemoveMCPPortFile()
+	srv.StopInvestigations()
 	// Closed first, so nothing stopped below can admit a connection.
 	k8s.CloseConnectionAdmissions()
 	k8s.CancelOngoingOperations()
 	srv.Stop()
 	k8s.ResetAllSubsystems()
+	// A switch may still be closing the previous connection's timeline store;
+	// waiting here keeps the process from exiting mid-flush.
+	timeline.ResetStore()
 }
 
 // CheckClusterAccess verifies connectivity to the Kubernetes cluster.

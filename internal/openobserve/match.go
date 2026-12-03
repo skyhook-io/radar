@@ -37,6 +37,8 @@ type decision struct {
 	// (OpenObserve before v1.1, or a version that couldn't be read), so they
 	// are refused.
 	labelValuesUnscoped bool
+	// storeVersion is the version read from the store, "" when it couldn't be.
+	storeVersion string
 	// reason explains an unmatched or unreachable outcome.
 	reason string
 }
@@ -94,6 +96,7 @@ func resolve(ctx context.Context, conn oo.Connection, cfg config.OpenObserveConf
 	}
 	d.legacyStore = b.LegacyFilter
 	d.labelValuesUnscoped = b.LabelValuesUnscoped
+	d.storeVersion = b.Version
 	if b.LegacyFilter && b.LegacyKnown {
 		d.versionWarning = oo.VersionWarning
 	}

@@ -317,9 +317,11 @@ export function ResourceDetailDrawer({ resource, onClose, onNavigate, initialTab
             )
           }
           // Idle (or the visible collapsed layer during prewarm): fills the container.
+          // Inactive while closing, so a drawer animating out can't rewrite the
+          // URL of the page it navigated to (its tab fallback reads that URL).
           return (
             <div key={layerExpanded ? 'expanded' : 'collapsed'} className="absolute inset-0">
-              {renderLayer(layerExpanded, true)}
+              {renderLayer(layerExpanded, isOpen)}
             </div>
           )
         }

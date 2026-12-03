@@ -1,0 +1,328 @@
+{
+  "meta": {
+    "totalPages": "1",
+    "totalResults": "6"
+  },
+  "flows": [
+    {
+      "id": "2",
+      "flow": {
+        "Key": {
+          "sourceName": "konnectivity-agent-79df7cbb4d-*",
+          "sourceNamespace": "kube-system",
+          "sourceType": "WorkloadEndpoint",
+          "destName": "pvt",
+          "destNamespace": "-",
+          "destType": "Network",
+          "destPort": "10250",
+          "destServiceName": "-",
+          "destServiceNamespace": "-",
+          "destServicePortName": "-",
+          "proto": "tcp",
+          "reporter": "Src",
+          "action": "Allow",
+          "policies": {
+            "enforcedPolicies": [
+              {
+                "kind": "Profile",
+                "name": "kns.kube-system",
+                "action": "Allow"
+              }
+            ],
+            "pendingPolicies": [
+              {
+                "kind": "Profile",
+                "name": "kns.kube-system",
+                "action": "Allow"
+              }
+            ]
+          }
+        },
+        "startTime": "1796131650",
+        "endTime": "1796131665",
+        "sourceLabels": [
+          "k8s-app=konnectivity-agent",
+          "pod-template-hash=79df7cbb4d",
+          "projectcalico.org/namespace=kube-system",
+          "projectcalico.org/orchestrator=k8s",
+          "projectcalico.org/serviceaccount=konnectivity-agent",
+          "topology.kubernetes.io/region=us-east1",
+          "topology.kubernetes.io/zone=us-east1-b"
+        ],
+        "packetsIn": "2316",
+        "packetsOut": "785",
+        "bytesIn": "1058660",
+        "bytesOut": "43701",
+        "numConnectionsStarted": "1",
+        "numConnectionsLive": "1"
+      }
+    },
+    {
+      "id": "3",
+      "flow": {
+        "Key": {
+          "sourceName": "client-65c5d568cf-*",
+          "sourceNamespace": "demo",
+          "sourceType": "WorkloadEndpoint",
+          "destName": "pub",
+          "destNamespace": "-",
+          "destType": "Network",
+          "destPort": "443",
+          "destServiceName": "-",
+          "destServiceNamespace": "-",
+          "destServicePortName": "-",
+          "proto": "tcp",
+          "reporter": "Src",
+          "action": "Allow",
+          "policies": {
+            "enforcedPolicies": [
+              {
+                "kind": "Profile",
+                "name": "kns.demo",
+                "action": "Allow"
+              }
+            ],
+            "pendingPolicies": [
+              {
+                "kind": "Profile",
+                "name": "kns.demo",
+                "action": "Allow"
+              }
+            ]
+          }
+        },
+        "startTime": "1796131650",
+        "endTime": "1796131665",
+        "sourceLabels": [
+          "app=client",
+          "pod-template-hash=65c5d568cf",
+          "topology.kubernetes.io/region=us-east1",
+          "topology.kubernetes.io/zone=us-east1-b"
+        ],
+        "packetsIn": "75",
+        "packetsOut": "72",
+        "bytesIn": "376155",
+        "bytesOut": "7220",
+        "numConnectionsStarted": "4",
+        "numConnectionsCompleted": "2",
+        "numConnectionsLive": "4"
+      }
+    },
+    {
+      "id": "4",
+      "flow": {
+        "Key": {
+          "sourceName": "konnectivity-agent-79df7cbb4d-*",
+          "sourceNamespace": "kube-system",
+          "sourceType": "WorkloadEndpoint",
+          "destName": "pvt",
+          "destNamespace": "-",
+          "destType": "Network",
+          "destPort": "8132",
+          "destServiceName": "-",
+          "destServiceNamespace": "-",
+          "destServicePortName": "-",
+          "proto": "tcp",
+          "reporter": "Src",
+          "action": "Allow",
+          "policies": {
+            "enforcedPolicies": [
+              {
+                "kind": "Profile",
+                "name": "kns.kube-system",
+                "action": "Allow"
+              }
+            ],
+            "pendingPolicies": [
+              {
+                "kind": "Profile",
+                "name": "kns.kube-system",
+                "action": "Allow"
+              }
+            ]
+          }
+        },
+        "startTime": "1796131650",
+        "endTime": "1796131665",
+        "sourceLabels": [
+          "k8s-app=konnectivity-agent",
+          "pod-template-hash=79df7cbb4d",
+          "topology.kubernetes.io/region=us-east1",
+          "topology.kubernetes.io/zone=us-east1-b"
+        ],
+        "packetsIn": "24",
+        "packetsOut": "30",
+        "bytesIn": "7052",
+        "bytesOut": "7408",
+        "numConnectionsStarted": "2",
+        "numConnectionsCompleted": "1",
+        "numConnectionsLive": "2"
+      }
+    },
+    {
+      "id": "5",
+      "flow": {
+        "Key": {
+          "sourceName": "client-65c5d568cf-*",
+          "sourceNamespace": "demo",
+          "sourceType": "WorkloadEndpoint",
+          "destName": "web-768666cfcc-*",
+          "destNamespace": "demo",
+          "destType": "WorkloadEndpoint",
+          "destPort": "80",
+          "destServiceName": "web",
+          "destServiceNamespace": "demo",
+          "destServicePortName": "-",
+          "destServicePort": "80",
+          "proto": "tcp",
+          "reporter": "Src",
+          "action": "Allow",
+          "policies": {
+            "enforcedPolicies": [
+              {
+                "kind": "Profile",
+                "name": "kns.demo",
+                "action": "Allow"
+              }
+            ],
+            "pendingPolicies": [
+              {
+                "kind": "Profile",
+                "name": "kns.demo",
+                "action": "Allow"
+              }
+            ]
+          }
+        },
+        "startTime": "1796131650",
+        "endTime": "1796131665",
+        "sourceLabels": [
+          "app=client",
+          "pod-template-hash=65c5d568cf",
+          "topology.kubernetes.io/region=us-east1",
+          "topology.kubernetes.io/zone=us-east1-b"
+        ],
+        "destLabels": [
+          "app=web",
+          "pod-template-hash=768666cfcc",
+          "topology.kubernetes.io/region=us-east1",
+          "topology.kubernetes.io/zone=us-east1-b"
+        ],
+        "packetsIn": "25",
+        "packetsOut": "35",
+        "bytesIn": "5605",
+        "bytesOut": "2220",
+        "numConnectionsStarted": "5",
+        "numConnectionsCompleted": "5",
+        "numConnectionsLive": "5"
+      }
+    },
+    {
+      "id": "6",
+      "flow": {
+        "Key": {
+          "sourceName": "client-65c5d568cf-*",
+          "sourceNamespace": "demo",
+          "sourceType": "WorkloadEndpoint",
+          "destName": "web-768666cfcc-*",
+          "destNamespace": "demo",
+          "destType": "WorkloadEndpoint",
+          "destPort": "80",
+          "destServiceName": "web",
+          "destServiceNamespace": "demo",
+          "destServicePortName": "-",
+          "destServicePort": "80",
+          "proto": "tcp",
+          "reporter": "Dst",
+          "action": "Allow",
+          "policies": {
+            "enforcedPolicies": [
+              {
+                "kind": "Profile",
+                "name": "kns.demo",
+                "action": "Allow"
+              }
+            ],
+            "pendingPolicies": [
+              {
+                "kind": "Profile",
+                "name": "kns.demo",
+                "action": "Allow"
+              }
+            ]
+          }
+        },
+        "startTime": "1796131650",
+        "endTime": "1796131665",
+        "sourceLabels": [
+          "app=client",
+          "pod-template-hash=65c5d568cf",
+          "topology.kubernetes.io/region=us-east1",
+          "topology.kubernetes.io/zone=us-east1-b"
+        ],
+        "destLabels": [
+          "app=web",
+          "pod-template-hash=768666cfcc",
+          "topology.kubernetes.io/region=us-east1",
+          "topology.kubernetes.io/zone=us-east1-b"
+        ],
+        "packetsIn": "35",
+        "packetsOut": "25",
+        "bytesIn": "2220",
+        "bytesOut": "5605",
+        "numConnectionsStarted": "5",
+        "numConnectionsCompleted": "5",
+        "numConnectionsLive": "5"
+      }
+    },
+    {
+      "id": "1",
+      "flow": {
+        "Key": {
+          "sourceName": "client-65c5d568cf-*",
+          "sourceNamespace": "demo",
+          "sourceType": "WorkloadEndpoint",
+          "destName": "pub",
+          "destNamespace": "-",
+          "destType": "Network",
+          "destPort": "53",
+          "destServiceName": "-",
+          "destServiceNamespace": "-",
+          "destServicePortName": "-",
+          "proto": "udp",
+          "reporter": "Src",
+          "action": "Allow",
+          "policies": {
+            "enforcedPolicies": [
+              {
+                "kind": "Profile",
+                "name": "kns.demo",
+                "action": "Allow"
+              }
+            ],
+            "pendingPolicies": [
+              {
+                "kind": "Profile",
+                "name": "kns.demo",
+                "action": "Allow"
+              }
+            ]
+          }
+        },
+        "startTime": "1796131650",
+        "endTime": "1796131665",
+        "sourceLabels": [
+          "app=client",
+          "pod-template-hash=65c5d568cf",
+          "topology.kubernetes.io/region=us-east1",
+          "topology.kubernetes.io/zone=us-east1-b"
+        ],
+        "packetsOut": "72",
+        "bytesOut": "5416",
+        "numConnectionsStarted": "36",
+        "numConnectionsCompleted": "16",
+        "numConnectionsLive": "36"
+      }
+    }
+  ]
+}

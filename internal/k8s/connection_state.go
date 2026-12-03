@@ -47,6 +47,13 @@ type ConnectionStatus struct {
 	// app, after repeated failures) and waits for the user to retry. Set by
 	// the publisher; callers leave it false.
 	AutoRetryStopped bool `json:"autoRetryStopped,omitempty"`
+
+	// APIUnreachableSince is set while the serving connection's API server has
+	// stopped answering (RFC 3339, UTC). The connection stays connected and
+	// keeps serving its last known state; the field clears when the server
+	// answers again. Absent means no signal: reachable, or an older Radar.
+	// Set by the publisher; callers leave it empty.
+	APIUnreachableSince string `json:"apiUnreachableSince,omitempty"`
 }
 
 var (
@@ -105,10 +112,12 @@ func RetireServingConnection() {
 		status.State = StateConnecting
 	}
 	status.ConnectionID = ""
+	status.APIUnreachableSince = ""
 	connectionStatus = status
 	connectionStatusMu.Unlock()
 	if set != nil {
-		_ = set.Close()
+		// A panicking member must not stop the teardown that follows retirement.
+		safeReset("integrations", func() { _ = set.Close() })
 	}
 	notifyConnectionChange(status)
 }
@@ -162,6 +171,28 @@ func RegisterIntegrationBuilder(build func(context.Context, *Connection) (io.Clo
 	buildIntegrations = build
 }
 
+type AdmissionReason uint8
+
+const (
+	AdmissionStartup AdmissionReason = iota
+	AdmissionSwitch
+	AdmissionRescope
+)
+
+type AdmissionEvent struct {
+	Reason   AdmissionReason
+	Context  string
+	SwitchID string
+}
+
+var admissionEffect func(AdmissionEvent)
+
+// RegisterAdmissionEffect is called during process setup. The effect runs under
+// the operation gate, so it must not start another synchronous context operation.
+func RegisterAdmissionEffect(effect func(AdmissionEvent)) {
+	admissionEffect = effect
+}
+
 // ReplaceIntegrations publishes a prepared replacement for the serving build.
 // Settings writers hold the context operation gate. Retirement also takes
 // connectionStatusMu, since shutdown does not wait for that gate.
@@ -182,17 +213,19 @@ var buildIntegrations func(context.Context, *Connection) (io.Closer, func())
 func AdmitStartup(operation context.Context, conn *Connection, status ConnectionStatus) bool {
 	contextOpMu.Lock()
 	defer contextOpMu.Unlock()
-	return Admit(operation, conn, status)
+	return Admit(operation, conn, status, AdmissionStartup, "")
 }
 
 // Admit publishes the exact build initialized for this operation. The caller
-// holds the context operation gate.
-func Admit(operation context.Context, conn *Connection, status ConnectionStatus) bool {
-	return admit(operation, conn, status, buildIntegrations)
+// holds the context operation gate through the effect and status notification.
+// A rejected candidate is closed.
+func Admit(operation context.Context, conn *Connection, status ConnectionStatus, reason AdmissionReason, switchID string) bool {
+	return admit(operation, conn, status, reason, switchID, buildIntegrations)
 }
 
-func admit(operation context.Context, conn *Connection, status ConnectionStatus, build func(context.Context, *Connection) (io.Closer, func())) bool {
+func admit(operation context.Context, conn *Connection, status ConnectionStatus, reason AdmissionReason, switchID string, build func(context.Context, *Connection) (io.Closer, func())) bool {
 	if conn == nil || operation.Err() != nil {
+		conn.Close()
 		return false
 	}
 	var set io.Closer
@@ -207,23 +240,32 @@ func admit(operation context.Context, conn *Connection, status ConnectionStatus,
 		connectionStatusMu.Unlock()
 		clientMu.RUnlock()
 		if set != nil {
-			_ = set.Close()
+			safeReset("integrations", func() { _ = set.Close() })
 		}
+		conn.Close()
 		return false
 	}
 	conn.integrations.Store(&integrationSlot{set: set})
 	connectionAdmissions++
 	conn.id = bootNonce + "-" + strconv.FormatUint(connectionAdmissions, 10)
 	conn.done = make(chan struct{})
+	conn.apiUnreachableSince = time.Time{}
 	serving = conn
+	id, done := conn.id, conn.done
 	status, changed := updateConnectionStatusLocked(status)
 	connectionStatusMu.Unlock()
 	clientMu.RUnlock()
+	if admissionEffect != nil {
+		admissionEffect(AdmissionEvent{Reason: reason, Context: status.Context, SwitchID: switchID})
+	}
 	if changed {
 		connectionStatusChanged(status)
 	}
 	if start != nil {
 		start()
+	}
+	if settings := reachabilitySettings.Load(); settings != nil {
+		go watchReachability(conn, id, done, *settings)
 	}
 	return true
 }
@@ -253,6 +295,7 @@ func updateConnectionStatusLocked(status ConnectionStatus) (ConnectionStatus, bo
 	status.DisconnectedAt = outageStart(connectionStatus, status, time.Now())
 	status.ConnectionID = servingIDLocked()
 	status.AutoRetryStopped = status.State == StateDisconnected && automaticRetriesStopped()
+	status.APIUnreachableSince = apiUnreachableSinceLocked(status)
 	if connectionStatus == status {
 		return status, false
 	}
@@ -306,16 +349,15 @@ func notifyConnectionChange(status ConnectionStatus) {
 	}
 }
 
-// MarkDisconnectedIfClusterUnreachable updates the shared connection state when
-// a live Kubernetes request proves that the current cluster endpoint is gone.
-func MarkDisconnectedIfClusterUnreachable(message string) bool {
+// FlagIfClusterUnreachable flags the serving connection's API server as
+// unreachable when a live Kubernetes request failed in transport and a fresh
+// check confirms the endpoint is gone. The connection stays connected; the
+// reachability watcher clears the flag once the server answers again.
+func FlagIfClusterUnreachable(message string) bool {
 	if isAuthClassification(ClassifyError(errors.New(message))) {
 		// Credential loss must go through the demotion pipeline — it confirms
 		// with a fresh probe, gates on endpoint reachability, and quiesces
-		// cluster-backed work. Publishing disconnected directly would skip
-		// the teardown AND disarm the pipeline (candidate intake requires
-		// StateConnected), leaving informers hammering the dead credential
-		// for the whole outage.
+		// cluster-backed work.
 		generation := Current().ClientGeneration()
 		reportRuntimeAuthFailure(generation, errors.New(message))
 		return false
@@ -323,48 +365,39 @@ func MarkDisconnectedIfClusterUnreachable(message string) bool {
 	if !isClusterUnreachableMessage(message) {
 		return false
 	}
-	var current ConnectionStatus
-	var operation context.Context
-	if !CaptureClusterReads(func() {
-		operation = OperationContext()
-		current = GetConnectionStatus()
-	}) || current.ErrorType == switchStoppedErrorType {
+	admission, ok := ServingAdmission()
+	// Without the reachability watcher nothing would ever clear the flag.
+	if !ok || reachabilitySettings.Load() == nil {
 		return false
 	}
-	if current.State == StateDisconnected && current.Error == message {
+	if admission.APIUnreachable() {
 		return true
 	}
-	if clusterReachableNow(2 * time.Second) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	err := clusterLivenessProbe(ctx)
+	cancel()
+	// Only a check that reached the network and failed confirms an outage: a
+	// probe that couldn't be set up (an unreadable CA file) proves nothing, and
+	// the watcher could never clear a flag raised on it.
+	if err == nil || errors.Is(err, errProbeSetup) {
 		return false
 	}
-
-	status := ConnectionStatus{
-		State:       StateDisconnected,
-		Context:     current.Context,
-		ClusterName: current.ClusterName,
-		Error:       message,
-		ErrorType:   ClassifyError(errors.New(message)),
-	}
-	return SetConnectionStatusIfCurrent(operation, status)
+	setAPIUnreachable(admission.ID(), true)
+	return admission.APIUnreachable()
 }
 
-func clusterReachableNow(timeout time.Duration) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	return clusterLivenessProbe(ctx) == nil
-}
-
+// defaultClusterLivenessProbe checks the serving connection's endpoint without
+// credentials, so a hung exec plugin can't hold it past its deadline.
 func defaultClusterLivenessProbe(ctx context.Context) error {
-	client := GetClient()
-	if client == nil {
-		return errors.New("kubernetes client is not initialized")
+	admission, ok := ServingAdmission()
+	if !ok {
+		return errors.New("no serving connection")
 	}
-	restClient := client.Discovery().RESTClient()
-	if restClient == nil {
-		return errors.New("kubernetes discovery client is not initialized")
+	probeConfig, err := endpointProbeConfig(admission.Connection().Config())
+	if err != nil {
+		return err
 	}
-	_, err := restClient.Get().AbsPath("/version").Do(ctx).Raw()
-	return err
+	return defaultReachabilityProbe(ctx, probeConfig)
 }
 
 func isClusterUnreachableMessage(message string) bool {
