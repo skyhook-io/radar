@@ -32,6 +32,7 @@ import { SubstratePoolPage } from './SubstratePoolPage'
 import { SubstrateTemplatePage, SubstrateTemplatesScreen } from './SubstrateTemplates'
 import { SubstrateWorkersScreen } from './SubstrateWorkers'
 import { KubectlTargetContext, substrateKubectlTarget, SubstrateScreenGate } from './shared'
+import { KAGENT_GROUP } from '../kagent/routes'
 import { substrateDiscovered } from './useSubstrateSidebarWorkspace'
 
 /**
@@ -131,6 +132,9 @@ export function SubstrateView({ namespaces, selectedResource, onOpenResource, on
           return
         case 'Node':
           inspectResource(refToSelectedResource({ kind: 'Node', group: '', namespace: '', name: s.name ?? '' }))
+          return
+        case 'Agent':
+          inspectResource(refToSelectedResource({ kind: 'Agent', group: KAGENT_GROUP, namespace: s.namespace ?? '', name: s.name ?? '' }))
       }
     },
     [navigate, route.actor, openFull, setActorDrawer, inspectResource, connection.context],

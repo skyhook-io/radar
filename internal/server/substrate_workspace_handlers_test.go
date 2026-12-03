@@ -39,7 +39,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	fakediscovery "k8s.io/client-go/discovery/fake"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
@@ -1173,10 +1172,10 @@ func TestSubstrateKnownEmptyVersusUnknown(t *testing.T) {
 		}
 		return m
 	}
-	if got, ok := fields(substrateWorkerRowOf(model.Worker{Name: "empty"}, nil, substrateapi.Coverage{State: substrateapi.CoverageFull}, nil))["actors"]; !ok || len(got.([]any)) != 0 {
+	if got, ok := fields(substrateWorkerRowOf(model.Worker{Name: "empty"}, nil, substrateapi.Coverage{State: substrateapi.CoverageFull}, nil, nil))["actors"]; !ok || len(got.([]any)) != 0 {
 		t.Errorf("actors read and none assigned must encode as [], got %v (present %v)", got, ok)
 	}
-	if _, ok := fields(substrateWorkerRowOf(model.Worker{Name: "w"}, nil, substrateapi.Coverage{}, nil))["actors"]; ok {
+	if _, ok := fields(substrateWorkerRowOf(model.Worker{Name: "w"}, nil, substrateapi.Coverage{}, nil, nil))["actors"]; ok {
 		t.Error("actors not read must be absent")
 	}
 	if got, ok := fields(substratePoolResponse{Templates: []model.Ref{}})["templates"]; !ok || len(got.([]any)) != 0 {
@@ -1230,7 +1229,7 @@ func TestSubstrateEveryAPIRouteRejectsSharedRadar(t *testing.T) {
 				s.cloudConnectCfg.CloudTunnelConfigured = true
 			}
 			for _, h := range []http.HandlerFunc{s.handlePutSubstrateConnection, s.handleSubstrateActors, s.handleSubstrateActor,
-				s.handleSubstrateActorLogs, s.handleSubstrateWorkers, s.handleSubstrateTemplates, s.handleSubstrateTemplate, s.handleSubstratePool} {
+				s.handleSubstrateActorLogs, s.handleSubstrateWorkers, s.handleSubstrateTemplates, s.handleSubstrateTemplate, s.handleSubstratePool, s.handleSubstrateKagentAgentSessions} {
 				if rec := call(t, s, h, substrateCall{path: "/api/substrate/x"}, nil); rec.Code != http.StatusForbidden {
 					t.Errorf("API-tier route = %d %s", rec.Code, rec.Body)
 				}
@@ -1887,6 +1886,10 @@ func TestSubstrateReadsHonorTheNamespacePin(t *testing.T) {
 	if rec.Code != readStatusFor(readreason.OutsideNamespacePin) || substrateErrorCode(t, rec) != string(readreason.OutsideNamespacePin) {
 		t.Errorf("worker log outside the pin = %d %s", rec.Code, rec.Body)
 	}
+	rec = call(t, s, s.handleSubstrateKagentAgentSessions, substrateCall{path: "/sessions", params: map[string]string{"namespace": "agents", "name": "agent"}}, nil)
+	if rec.Code != readStatusFor(readreason.OutsideNamespacePin) || substrateErrorCode(t, rec) != string(readreason.OutsideNamespacePin) {
+		t.Errorf("Agent sessions outside the pin = %d %s", rec.Code, rec.Body)
+	}
 }
 
 func TestSubstratePoolDetailAbsence(t *testing.T) {
@@ -1935,10 +1938,10 @@ func TestSubstrateWorkerHeldForAbsentWithoutUpdateTime(t *testing.T) {
 		_ = json.Unmarshal(b, &m)
 		return m
 	}
-	if _, ok := fields(substrateWorkerRowOf(model.Worker{Name: "w"}, nil, substrateapi.Coverage{}, nil))["heldForSeconds"]; ok {
+	if _, ok := fields(substrateWorkerRowOf(model.Worker{Name: "w"}, nil, substrateapi.Coverage{}, nil, nil))["heldForSeconds"]; ok {
 		t.Error("no update time: how long the state held is unknown, not 0")
 	}
-	if got := fields(substrateWorkerRowOf(model.Worker{Name: "w", UpdateTime: time.Now().Add(-time.Minute)}, nil, substrateapi.Coverage{}, nil))["heldForSeconds"]; got == nil {
+	if got := fields(substrateWorkerRowOf(model.Worker{Name: "w", UpdateTime: time.Now().Add(-time.Minute)}, nil, substrateapi.Coverage{}, nil, nil))["heldForSeconds"]; got == nil {
 		t.Error("with an update time, heldForSeconds is set")
 	}
 }
@@ -2145,14 +2148,7 @@ func TestSubstrateConnectionFailuresSayWhere(t *testing.T) {
 // snapshot, and is marked like it: its crash step names kagent, never a
 // kubectl ate command.
 func TestSubstrateKagentSessionActorPage(t *testing.T) {
-	discovery := fake.NewClientset().Discovery().(*fakediscovery.FakeDiscovery)
-	discovery.Resources = []*metav1.APIResourceList{{GroupVersion: "api.kagent.dev/v1alpha1",
-		APIResources: []metav1.APIResource{{Name: "agents", Kind: "Agent", Namespaced: true, Verbs: metav1.Verbs{"get", "list"}}}}}
-	restore, err := k8s.SetTestResourceDiscovery(discovery)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(restore)
+	setSubstrateKagentDiscovery(t, true)
 	s := substrateTestServer(t, substrateapi.Kube{})
 	f := defaultFake()
 	const session = "session-01a1faa2-b3e3-7dd3-ae2d-3114122d4291"
@@ -2176,14 +2172,7 @@ func TestSubstrateKagentSessionActorPage(t *testing.T) {
 // template's name, so its step deletes it through kagent's SandboxService
 // rather than recovering a chat it does not have.
 func TestSubstrateKagentSandboxActorPage(t *testing.T) {
-	discovery := fake.NewClientset().Discovery().(*fakediscovery.FakeDiscovery)
-	discovery.Resources = []*metav1.APIResourceList{{GroupVersion: "api.kagent.dev/v1alpha1",
-		APIResources: []metav1.APIResource{{Name: "agents", Kind: "Agent", Namespaced: true, Verbs: metav1.Verbs{"get", "list"}}}}}
-	restore, err := k8s.SetTestResourceDiscovery(discovery)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(restore)
+	setSubstrateKagentDiscovery(t, true)
 	s := substrateTestServer(t, substrateapi.Kube{})
 	f := defaultFake()
 	const name = "session-01a1faa2-b3e3-7dd3-ae2d-3114122d4291"
