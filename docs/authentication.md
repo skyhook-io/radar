@@ -698,6 +698,7 @@ With sign-in on, Radar acts as each user, so by default it can do anything any u
 - GitOps controllers act with their own power: a sync Radar is allowed to start can do whatever the controller can.
 - Permissions granted to Radar's ServiceAccount outside the chart can undo the ceiling. A leftover plain `impersonate` grant bypasses it entirely.
 - It doesn't limit *who* Radar can act as. [User-token mode](#user-token-mode) does that.
+- Velero backup details need `operate` in Velero's namespace: they come from download requests, and a download request can also fetch the whole backup, Secrets included. See "Example: Velero backups" in the chart README's constrained impersonation section.
 
 **Grants.** The chart turns the ceiling on and renders it from named grants: each allows one or more capabilities in a list of namespaces. Reading is always on and needs no grant. The capabilities are `operate` (restart, scale, roll back, suspend, sync, run jobs, evict, probe), `edit` (create, change and delete resources; includes operate), `shell` (exec and debug containers), `secrets` (read Secret values) and `nodes` (cordon, drain, node debug and kubelet reads; cluster-wide, so it takes no namespaces). Helm actions need `edit` and `secrets` in the release's namespace. The chart README's constrained impersonation section lists what each page needs and the use cases. The chart passes only the mode to Radar, as `RADAR_IMPERSONATION_MODE` (`legacy` or `constrained`); what the ceiling allows is the RBAC the chart rendered. Unset means legacy, today's behaviour.
 

@@ -65,6 +65,7 @@ var ceilingCapabilityRules = []ceilingCapabilityRule{
 	{CapabilityOperate, []string{"velero.io"}, []string{"backups"}, []string{"create"}},
 	{CapabilityOperate, []string{"velero.io"}, []string{"schedules"}, []string{"patch"}},
 	{CapabilityOperate, []string{"velero.io"}, []string{"deletebackuprequests"}, []string{"create"}},
+	{CapabilityOperate, []string{"velero.io"}, []string{"downloadrequests"}, []string{"create", "get", "delete"}},
 	{CapabilityOperate, []string{"postgresql.cnpg.io"}, []string{"clusters", "clusters/status", "scheduledbackups", "poolers"}, []string{"patch"}},
 	{CapabilityOperate, []string{"postgresql.cnpg.io"}, []string{"backups", "clusters"}, []string{"create"}},
 	{CapabilityOperate, []string{""}, []string{"pods"}, []string{"delete"}},
@@ -108,7 +109,6 @@ var ceilingCapabilityRules = []ceilingCapabilityRule{
 	{CapabilityRead, []string{"velero.io"}, []string{"backups", "restores", "deletebackuprequests"}, []string{"get", "list"}},
 	{CapabilityRead, []string{"postgresql.cnpg.io"}, []string{"clusters", "backups", "scheduledbackups", "poolers", "databases", "publications", "subscriptions", "failoverquorums"}, []string{"get", "list"}},
 	{CapabilityRead, []string{"barmancloud.cnpg.io"}, []string{"objectstores"}, []string{"get", "list"}},
-	{CapabilityRead, []string{"velero.io"}, []string{"downloadrequests"}, []string{"create", "get", "delete"}},
 }
 
 // ceilingCatalogue and ceilingBuiltinGroups mirror the chart's catalogue and
