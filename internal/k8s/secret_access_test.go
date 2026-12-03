@@ -127,13 +127,18 @@ func TestCapabilitiesReportSecretCollection(t *testing.T) {
 		wantField   string
 	}{
 		{disabled: false, user: "alice", wantSecrets: true, wantField: `"secretCollection":"enabled"`},
-		{disabled: true, user: "bob", wantSecrets: false, wantField: `"secretCollection":"disabled-by-policy"`},
+		// With collection off a person reads Secrets live, so their own RBAC
+		// decides; Radar's background identities never read live.
+		{disabled: true, user: "bob", wantSecrets: true, wantField: `"secretCollection":"disabled-by-policy"`},
+		{disabled: true, user: "refused", wantSecrets: false, wantField: `"secretCollection":"disabled-by-policy"`},
+		{disabled: true, user: "radar:system:alerts", wantSecrets: false, wantField: `"secretCollection":"disabled-by-policy"`},
 		{manual: true, user: "carol", wantSecrets: true, wantField: `"secretCollection":"manual"`},
 	} {
-		t.Run(tc.wantField, func(t *testing.T) {
+		t.Run(tc.user, func(t *testing.T) {
 			setSecretCollectionDisabled(t, tc.disabled)
 			setManualSecretAccess(t, tc.manual)
-			useSARServer(t)
+			refused := "refused"
+			useSARServer(t).refuseSecrets.Store(&refused)
 			caps, err := CheckCapabilitiesForUser(t.Context(), tc.user, nil)
 			if err != nil {
 				t.Fatal(err)
