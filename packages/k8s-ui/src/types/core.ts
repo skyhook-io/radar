@@ -184,6 +184,8 @@ export interface CloudConnectCapability {
   // the server decided this deployment must not fetch — consumers render their
   // compiled-in copy instead.
   apiUrl?: string
+  // Hide the in-app Radar Cloud hints; the Radar Cloud button stays.
+  hintsOff?: boolean
 }
 
 export interface FeatureCapabilities {

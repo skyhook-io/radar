@@ -480,6 +480,7 @@
         "enabled": { "type": ["boolean", "null"] }
       }
     },
+    "hideCloudHints": { "type": "boolean" },
     "mcp": {
       "type": "object",
       "additionalProperties": true,
