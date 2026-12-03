@@ -303,6 +303,10 @@ func main() {
 		log.Printf("[auth] Kubernetes credentials: user-token (no impersonation)")
 	}
 	pkgauth.SetCredentialMode(credentialMode)
+	if *showVersion {
+		fmt.Printf("radar %s\n", version)
+		os.Exit(0)
+	}
 	impersonation, err := pkgauth.ImpersonationConfigFromEnv(os.Getenv)
 	if err != nil {
 		log.Fatalf("%v", err)
@@ -310,10 +314,6 @@ func main() {
 	pkgauth.SetImpersonationConfig(impersonation)
 	if pkgauth.ConstrainedImpersonation() {
 		log.Printf("[auth] Impersonation: constrained")
-	}
-	if *showVersion {
-		fmt.Printf("radar %s\n", version)
-		os.Exit(0)
 	}
 
 	// Suppress verbose client-go logs (reflector errors, traces, etc.)

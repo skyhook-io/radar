@@ -10,9 +10,9 @@ describe('identityRefusalMessage', () => {
     expect(identityRefusalMessage(new ApiError(masters, 403, { error: masters, error_code: 'impersonation_identity_unsupported' }))).toBe(masters)
   })
 
-  it('reads the older disallowed-principal refusal', () => {
+  it('explains the older disallowed-principal refusal in plain words', () => {
     expect(identityRefusalMessage(new ApiError('identity asserts a disallowed principal', 403, { error: 'identity asserts a disallowed principal' })))
-      .toBe('identity asserts a disallowed principal')
+      .toBe("Radar won't act for Kubernetes system accounts or groups (names starting with system:). Sign in with a regular user account.")
   })
 
   it('ignores every other failure', () => {

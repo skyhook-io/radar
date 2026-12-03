@@ -470,6 +470,24 @@ func ImpersonationAvailabilityFor(conn *Connection) ImpersonationAvailability {
 	return state
 }
 
+// impersonationUnchecked reports whether constrained mode's startup check
+// has not answered yet for conn: until it does, a cluster without the
+// feature still allows every ceiling check, so answers are kept briefly.
+func impersonationUnchecked(conn *Connection) bool {
+	base := conn.Config()
+	if base == nil || !pkgauth.ConstrainedImpersonation() {
+		return false
+	}
+	e, ok := impersonationProbes.Load(reviewerKey(base))
+	if !ok {
+		return true
+	}
+	entry := e.(*impersonationProbeEntry)
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	return entry.state.Available == nil
+}
+
 func impersonationUnavailable(base *rest.Config) bool {
 	e, ok := impersonationProbes.Load(reviewerKey(base))
 	if !ok {

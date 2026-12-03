@@ -25,7 +25,7 @@ import { ForceDeleteConfirmDialog, type CascadeDependent, type CascadeDetail } f
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { AlertBanner } from '../ui/drawer-components'
 import { DialogPortal } from '../ui/DialogPortal'
-import type { AccessReason, DeleteAccess, ImpersonationCapability, SelectedResource, WorkloadRevision } from '../../types'
+import type { AccessReason, CeilingNeed, DeleteAccess, ImpersonationCapability, SelectedResource, WorkloadRevision } from '../../types'
 import { accessReasonCopy, deniedAccessCopy, isRadarAccessReason, radarCapabilityCopy } from '../../utils/access-reason'
 import type { RadarUpgradeRequirement } from '../../types/fetch-error'
 import { displayKindName } from '../ui/drawer-components'
@@ -124,6 +124,8 @@ interface ResourceActionsBarProps {
   impersonation?: ImpersonationCapability
   /** Capabilities.reasons for this resource's namespace; a Radar-side reason disables the matching action with its copy. */
   capabilityReasons?: Record<string, AccessReason>
+  /** Capabilities.needs for the same namespace, naming what the operator would grant. */
+  capabilityNeeds?: Record<string, CeilingNeed>
   /** Per-action verdicts that override capabilityReasons, for a workload whose actions target more than itself (a Rollout's workloadRef). */
   workloadActionAccess?: Partial<Record<'setImage' | 'restart' | 'rollback', { allowed: boolean; reason?: AccessReason }>>
   cascadeDependents?: CascadeDependent[]
@@ -256,7 +258,7 @@ export function ResourceActionsBar({
   canExec, canViewLogs, canPortForward,
   onOpenTerminal, onOpenLogs: openLogs, onOpenWorkloadLogs: openWorkloadLogs, replicaSetLogs, onCopyCommand,
   renderPortForward,
-  onDelete, isDeleting, deleteAccess, impersonation, capabilityReasons, workloadActionAccess, onDeletePreviewOpenChange, cascadeDetail, cascadeDependents, cascadeLoading, cascadeRootResolved, cascadePreviewFailed,
+  onDelete, isDeleting, deleteAccess, impersonation, capabilityReasons, capabilityNeeds, workloadActionAccess, onDeletePreviewOpenChange, cascadeDetail, cascadeDependents, cascadeLoading, cascadeRootResolved, cascadePreviewFailed,
   onRestart, isRestarting, resourceActionAdapter,
   onPauseDeployment, onResumeDeployment, isPausingDeployment, isResumingDeployment,
   onLoadImages, onSetImages, isSettingImages, imageOwnership,
@@ -412,7 +414,7 @@ export function ResourceActionsBar({
   const restartMode = resolveReviewedActionMode(resourceActionAdapter, restartActionId)
   const restartUnknown = restartMode === 'unknown'
   const radarBlocked = (key: string | undefined) =>
-    key ? radarCapabilityCopy({ reasons: capabilityReasons, impersonation }, key) : undefined
+    key ? radarCapabilityCopy({ reasons: capabilityReasons, needs: capabilityNeeds, impersonation }, key) : undefined
   const workloadWriteBlocked = radarBlocked(WORKLOAD_WRITE_KEYS[kind])
   const workloadActionBlocked = (action: 'setImage' | 'restart' | 'rollback') => {
     const verdict = workloadActionAccess?.[action]

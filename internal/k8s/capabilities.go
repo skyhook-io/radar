@@ -952,6 +952,9 @@ func (state *permissionState) checkCapabilitiesForUser(conn *Connection, fallbac
 		ttl = capabilitiesErrorTTL
 		log.Printf("Warning: capability checks for user %s had API errors, using short cache TTL (%v)", SanitizeForLog(username), ttl)
 	}
+	if impersonationUnchecked(conn) {
+		ttl = capabilitiesErrorTTL
+	}
 	entry := &userCapEntry{caps: caps, expiresAt: time.Now().Add(ttl)}
 	if caps.ChecksIncomplete {
 		if prev, ok := state.userCapabilitiesCache.Load(identityKey); ok {
@@ -1074,6 +1077,9 @@ func CheckNamespaceCapabilitiesForUser(ctx context.Context, username string, gro
 	if hadErrors.Load() {
 		ttl = capabilitiesErrorTTL
 		log.Printf("Warning: namespace %s capability checks for user %s had API errors, using short cache TTL (%v)", SanitizeForLog(namespace), SanitizeForLog(username), ttl)
+	}
+	if impersonationUnchecked(conn) {
+		ttl = capabilitiesErrorTTL
 	}
 	state.userNamespaceCapabilitiesCache.Store(cacheKey, &userNSCapEntry{
 		caps:      *result,
@@ -1925,37 +1931,37 @@ func clonePermissionCheckResult(result *PermissionCheckResult) *PermissionCheckR
 	}
 }
 
-// MergeCapabilityReasons folds a namespace's reasons into the merged
-// capabilities: a capability that ends up true has no reason, and one that
-// ends up false takes the namespace's reason when it has one.
+// MergeCapabilityReasons replaces the cluster-wide reasons and needs with the
+// namespace's, as the namespace's values replace the cluster-wide values: a
+// capability that ends up true has no reason, and one that ends up false
+// takes the namespace's reason, or none when the namespace gave none.
 func MergeCapabilityReasons(caps *Capabilities, ns *NamespaceCapabilities) {
-	if ns.Reasons == nil {
-		return
-	}
 	flags := map[string]bool{"exec": caps.Exec, "podDebug": caps.PodDebug, "logs": caps.Logs, "portForward": caps.PortForward, "helmWrite": caps.HelmWrite}
 	for _, w := range workloadWriteChecks {
 		flags[w.key] = *w.permission(&caps.WorkloadWrites)
 	}
-	// caps is a copy of a cached result, and the map is shared with it.
-	caps.Reasons = maps.Clone(caps.Reasons)
-	if caps.Reasons == nil {
-		caps.Reasons = map[string]AccessReason{}
-	}
-	caps.Needs = maps.Clone(caps.Needs)
+	// caps is a copy of a cached result, and the maps are shared with it.
+	reasons, needs := maps.Clone(caps.Reasons), maps.Clone(caps.Needs)
 	for key, allowed := range flags {
-		delete(caps.Needs, key)
+		delete(reasons, key)
+		delete(needs, key)
 		if allowed {
-			delete(caps.Reasons, key)
-		} else if reason, ok := ns.Reasons[key]; ok {
-			caps.Reasons[key] = reason
-			if need, ok := ns.Needs[key]; ok {
-				if caps.Needs == nil {
-					caps.Needs = map[string]CeilingNeed{}
-				}
-				caps.Needs[key] = need
+			continue
+		}
+		if reason, ok := ns.Reasons[key]; ok {
+			if reasons == nil {
+				reasons = map[string]AccessReason{}
 			}
+			reasons[key] = reason
+		}
+		if need, ok := ns.Needs[key]; ok {
+			if needs == nil {
+				needs = map[string]CeilingNeed{}
+			}
+			needs[key] = need
 		}
 	}
+	caps.Reasons, caps.Needs = reasons, needs
 }
 
 // addCeilingNeed records what would let the ceiling allow a capability it
@@ -1966,7 +1972,8 @@ func addCeilingNeed(needs *map[string]CeilingNeed, key string, reason AccessReas
 	}
 	baseResource, subresource, _ := strings.Cut(resource, "/")
 	need, ok := CeilingNeedFor(authv1.ResourceAttributes{Namespace: namespace, Group: group, Resource: baseResource, Subresource: subresource, Verb: verb})
-	if !ok {
+	// Without a namespace, a namespaced capability has nowhere to be granted.
+	if !ok || (namespace == "" && !slices.Contains(need.Capabilities, string(CapabilityNodes))) {
 		return
 	}
 	if *needs == nil {

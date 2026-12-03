@@ -8,7 +8,7 @@ import { formatAge, getRolloutStep, analysisPhaseLevel, healthColors } from '../
 import { CanaryStepTimeline, BlueGreenTimeline } from './rollout/CanaryStepTimeline'
 import { ReplicaSetProgression } from './rollout/ReplicaSetProgression'
 import { LookupFailureNote } from './LookupFailureNote'
-import type { AccessReason, WorkloadRevision, WorkloadPodInfo } from '../../../types'
+import type { AccessReason, ImpersonationCapability, WorkloadRevision, WorkloadPodInfo } from '../../../types'
 import { accessReasonCopy, isRadarAccessReason } from '../../../utils/access-reason'
 import { formatRelativeAgeTime } from '../../../utils/format'
 
@@ -61,6 +61,7 @@ interface RolloutRendererProps {
   data: any
   onNavigate?: (ref: { kind: string; namespace: string; name: string }) => void
   capabilities?: RolloutCapabilities
+  impersonation?: ImpersonationCapability
   onAction?: (action: RolloutAction) => void
   pendingAction?: RolloutAction | null
   // Host-fetched — full AnalysisRun history (not just the 4 "active" slots
@@ -100,11 +101,11 @@ function controllerCaughtUp(data: any): boolean {
 // A denied capability omits the verb entirely; `blocked` covers wrong-state
 // only, except a verb Radar itself can't perform on this cluster, which shows
 // disabled with that reason so the user knows it isn't their role.
-export function rolloutActions(data: any, capabilities?: RolloutCapabilities): RolloutActionSpec[] {
+export function rolloutActions(data: any, capabilities?: RolloutCapabilities, impersonation?: ImpersonationCapability): RolloutActionSpec[] {
   if (!capabilities) return []
   const radarBlocked = (verb: keyof NonNullable<RolloutCapabilities['reasons']>) => {
     const reason = capabilities.reasons?.[verb]
-    return isRadarAccessReason(reason) ? accessReasonCopy(reason) : undefined
+    return isRadarAccessReason(reason) ? accessReasonCopy(reason, impersonation) : undefined
   }
   const offered = (verb: 'promote' | 'promoteFull' | 'skipStep' | 'retry' | 'abort') => capabilities[verb] || Boolean(radarBlocked(verb))
 
@@ -378,7 +379,7 @@ function analysisStatusClass(status?: string): string {
   return healthColors[analysisPhaseLevel(status)]
 }
 
-export function RolloutRenderer({ data, onNavigate, capabilities, onAction, pendingAction, analysisRunHistory, analysisRunHistoryError, revisions, pods, sourceSection }: RolloutRendererProps) {
+export function RolloutRenderer({ data, onNavigate, capabilities, impersonation, onAction, pendingAction, analysisRunHistory, analysisRunHistoryError, revisions, pods, sourceSection }: RolloutRendererProps) {
   const [confirming, setConfirming] = useState<RolloutActionSpec | null>(null)
   const status = data.status || {}
   const spec = data.spec || {}
@@ -406,7 +407,7 @@ export function RolloutRenderer({ data, onNavigate, capabilities, onAction, pend
 
   const analysisRuns = rolloutAnalysisRuns(status)
   const problems = rolloutProblems(data)
-  const actions = onAction ? rolloutActions(data, capabilities) : []
+  const actions = onAction ? rolloutActions(data, capabilities, impersonation) : []
   const blueGreenPhaseList = blueGreenStrategy ? blueGreenPhases(data) : []
 
   // Phase badge color

@@ -34,7 +34,7 @@ export function MissingShellDebug(props: RecoveryTarget) {
 
 function DebugOptions({ namespace, name, uid, target, connection, base, pod }: RecoveryTarget & {pod: PodDebugTarget}) {
   const { embedded } = useNavCustomization()
-  const { deployment } = useCapabilitiesContext()
+  const { deployment, impersonation } = useCapabilitiesContext()
   const { podDebugImage, canOpenEphemeralTerminal } = useNamespacedCapabilities(namespace)
   const execOnly = !!embedded || deployment?.mode === 'cloud'
   const current = () => getApiBase() === base && connectionHeaderValue() === connection
@@ -55,7 +55,7 @@ function DebugOptions({ namespace, name, uid, target, connection, base, pod }: R
   return <div className="flex w-full min-w-0 max-w-md flex-col items-center gap-2 text-xs text-theme-text-secondary">
     {renderOptions()}
     <PodDebugAction pod={pod} defaultImage={image} failedContainer={target} unverifiedReview={image ? unverifiedReview : undefined}
-      debugDenial={canCreate && denied ? { refusal: access.refusedAttempt?.message, reason: isRadarAccessReason(access.reasonCode) ? accessReasonCopy(access.reasonCode) : undefined } : undefined}
+      debugDenial={canCreate && denied ? { refusal: access.refusedAttempt?.message, reason: isRadarAccessReason(access.reasonCode) ? accessReasonCopy(access.reasonCode, impersonation) : undefined } : undefined}
       hideLauncher={!image || (!!unverifiedReview?.refused && !unverifiedReview.refused.rechecked)}
       reviewStatus={{ message: accessMessage, refusal: query.data?.refusedAttempt?.message,
         recheck: execOnly ? undefined : recheckAccess, checking: query.isFetching }} />

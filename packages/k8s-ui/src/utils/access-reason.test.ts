@@ -20,8 +20,9 @@ describe('accessReasonCopy', () => {
     expect(accessReasonCopy('identity_unsupported')).toBe("Your account can't be used through Radar on this cluster")
     expect(accessReasonCopy(undefined)).toBeUndefined()
   })
-  it('uses the identity refusal message when given', () => {
-    expect(accessReasonCopy('identity_unsupported', { mode: 'constrained', identityRefusal: { code: 'system_masters', message: 'masters msg' } })).toBe('masters msg')
+  it('names what the ceiling needs when known', () => {
+    expect(accessReasonCopy('radar_ceiling', undefined, { capabilities: ['operate'], namespace: 'shop' })).toBe('Not enabled for Radar on this cluster: needs operate in shop.')
+    expect(accessReasonCopy('radar_ceiling', undefined, { capabilities: ['edit', 'secrets'] })).toBe('Not enabled for Radar on this cluster: needs edit and secrets.')
   })
 })
 
@@ -35,6 +36,7 @@ describe('capability reasons', () => {
     expect(radarCapabilityCopy(caps, 'exec')).toBe(RADAR_CEILING_COPY)
     expect(radarCapabilityCopy(caps, 'logs')).toBeUndefined()
     expect(radarCapabilityCopy({}, 'exec')).toBeUndefined()
+    expect(radarCapabilityCopy({ ...caps, needs: { exec: { capabilities: ['operate'], namespace: 'shop' } } }, 'exec')).toBe('Not enabled for Radar on this cluster: needs operate in shop.')
   })
 })
 
@@ -61,9 +63,6 @@ describe('impersonationNotice', () => {
   it('warns when the startup check failed', () => {
     expect(impersonationNotice({ mode: 'constrained', available: false })).toEqual({ kind: 'unavailable', message: IMPERSONATION_UNAVAILABLE_COPY })
     expect(impersonationNotice({ mode: 'constrained', available: false, message: 'server msg' })?.message).toBe('server msg')
-  })
-  it('explains an identity refusal', () => {
-    expect(impersonationNotice({ mode: 'constrained', available: true, identityRefusal: { code: 'service_account', message: 'sa msg' } })).toEqual({ kind: 'identity', message: 'sa msg' })
   })
   it('notes legacy mode on a cluster that supports constrained', () => {
     expect(impersonationNotice({ mode: 'legacy', clusterSupportsConstrained: true })).toEqual({ kind: 'legacy-supported', message: LEGACY_SUPPORTED_COPY })

@@ -199,3 +199,12 @@ func TestMergeCapabilityReasonsLeavesTheCachedAnswerAlone(t *testing.T) {
 		t.Fatal("merging a namespace changed the cached cluster-wide reasons")
 	}
 }
+
+func TestMergeCapabilityReasonsDropsClusterWideReasonsTheNamespaceDoesNotHave(t *testing.T) {
+	caps := &Capabilities{Reasons: map[string]AccessReason{"workloadWrites.deployments": ReasonRadarCeiling, "logs": ReasonRadarCeiling}}
+	caps.WorkloadWrites.Deployments = true
+	MergeCapabilityReasons(caps, &NamespaceCapabilities{})
+	if len(caps.Reasons) != 0 {
+		t.Fatalf("reasons = %v, want none: the namespace allowed deployments and gave logs no reason", caps.Reasons)
+	}
+}

@@ -3,15 +3,15 @@ import { ApiError } from '../api/client'
 
 // The older refusal, from a Radar that names no reason.
 const DISALLOWED_PRINCIPAL = 'identity asserts a disallowed principal'
+const SYSTEM_PRINCIPAL_COPY = "Radar won't act for Kubernetes system accounts or groups (names starting with system:). Sign in with a regular user account."
 
 // Radar refuses every request from an account it won't act as (system:masters,
 // or a service account in constrained mode), so the app would otherwise wait
 // on "Connecting to cluster" forever. Returns the server's message.
 export function identityRefusalMessage(error: unknown): string | undefined {
   if (!(error instanceof ApiError) || error.status !== 403) return undefined
-  if (error.data?.error_code === 'impersonation_identity_unsupported' || error.data?.error === DISALLOWED_PRINCIPAL) {
-    return error.message
-  }
+  if (error.data?.error_code === 'impersonation_identity_unsupported') return error.message
+  if (error.data?.error === DISALLOWED_PRINCIPAL) return SYSTEM_PRINCIPAL_COPY
   return undefined
 }
 

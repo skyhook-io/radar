@@ -176,6 +176,14 @@ export interface Capabilities {
   impersonation?: ImpersonationCapability
   /** Why each false capability is false, keyed by its JSON name ("exec", "workloadWrites.deployments"). Constrained impersonation only. */
   reasons?: Record<string, AccessReason>
+  /** What the operator would grant to allow each capability the Radar ceiling refused, keyed like reasons. */
+  needs?: Record<string, CeilingNeed>
+}
+
+/** Capabilities Radar's ceiling must grant, in namespace when set ("operate in shop"). */
+export interface CeilingNeed {
+  capabilities: string[]
+  namespace?: string
 }
 
 /** Why an action isn't available through Radar. */
@@ -188,16 +196,12 @@ export type AccessReason =
 
 export interface ImpersonationCapability {
   mode: 'legacy' | 'constrained'
-  profile?: string
-  tiers?: string[]
   /** Constrained only; null until Radar's startup check has answered. */
   available?: boolean | null
   checkedAt?: string
   message?: string
   /** Legacy only: the cluster (1.36+) supports constrained impersonation. */
   clusterSupportsConstrained?: boolean
-  /** Constrained only: why Radar won't act for the signed-in user. */
-  identityRefusal?: { code: 'system_masters' | 'service_account'; message: string }
 }
 
 /** One permission answer; allowed null means it couldn't be checked. */
@@ -1107,6 +1111,14 @@ export interface ResourceWithRelationships<T = unknown> {
   hpaDiagnosis?: HPADiagnosis
   /** Absent from Radar versions that predate CertificateSigningRequest decoding. */
   certificateSigningRequest?: CertificateSigningRequestDetails
+  /** Set when a Secret was served without its values, saying why. */
+  secretValuesWithheld?: SecretValuesWithheld
+}
+
+export interface SecretValuesWithheld {
+  error_code: string
+  error: string
+  ceiling?: CeilingNeed
 }
 
 // API Resource (from discovery endpoint)

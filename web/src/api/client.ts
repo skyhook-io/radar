@@ -7900,7 +7900,7 @@ export function useGitOpsActionCapabilities(kind: string, group: string | undefi
     data,
     permissions,
     permissionCheckUnavailable,
-    disabledReasons: active ? gitOpsDisabledReasons(support, data, featureUnsupported) : {},
+    disabledReasons: active ? gitOpsDisabledReasons(support, data, featureUnsupported, queryClient.getQueryData<Capabilities>(["capabilities"])?.impersonation) : {},
   };
 }
 

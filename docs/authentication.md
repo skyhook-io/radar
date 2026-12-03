@@ -689,7 +689,7 @@ The ServiceAccount's existing read permissions (list pods, watch deployments, et
 
 With sign-in on, Radar acts as each user, so by default it can do anything any user can, up to full admin. Constrained impersonation adds a ceiling the operator sets and Kubernetes enforces: every request Radar sends for a user must pass both the ceiling and that user's own permissions.
 
-**What it promises.** While acting as users, Radar can't go past the ceiling. That holds for admins, and it holds even if the Radar pod is compromised. Example: Alice is a cluster admin and can delete namespaces with her own credentials. Through Radar with a ceiling that doesn't list namespace deletion, that delete is refused; deleting a Deployment in a namespace the ceiling allows works, and in any other namespace it's refused.
+**What it promises.** While acting as users, Radar can't go past the ceiling. That holds for admins too. Example: Alice is a cluster admin and can delete namespaces with her own credentials. Through Radar with a ceiling that doesn't list namespace deletion, that delete is refused; deleting a Deployment in a namespace the ceiling allows works, and in any other namespace it's refused.
 
 **What it doesn't promise:**
 

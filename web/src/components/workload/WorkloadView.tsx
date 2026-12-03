@@ -539,6 +539,7 @@ function useActionsBarProps(
     // Until the namespace answer arrives, the cluster-wide reasons would wrongly
     // disable actions the namespace allows.
     capabilityReasons: workloadWritesPending ? undefined : nsCaps.reasons,
+    capabilityNeeds: workloadWritesPending ? undefined : nsCaps.needs,
     workloadActionAccess: isRollout && rolloutCapabilities ? rolloutActionAccess(rolloutCapabilities) : undefined,
     onDeletePreviewOpenChange: setDeletePreviewOpen,
     cascadeDetail: cascadePreview,
@@ -826,6 +827,7 @@ export function WorkloadView({
   )
   const certificateInfo = resourceResponse?.certificateInfo
   const certificateSigningRequest = resourceResponse?.certificateSigningRequest
+  const secretValuesWithheld = resourceResponse?.secretValuesWithheld
   const hpaDiagnosis = resourceResponse?.hpaDiagnosis
   const activeImageTargetOwnership = useMemo(
     () =>
@@ -1449,6 +1451,7 @@ export function WorkloadView({
         onOpenApplication={handleOpenApplication}
         certificateInfo={certificateInfo}
         certificateSigningRequest={certificateSigningRequest}
+        secretValuesWithheld={secretValuesWithheld}
         hpaDiagnosis={hpaDiagnosis}
         workloadPods={supportsWorkloadPods ? workloadPodsQuery.data?.pods : undefined}
         onEvaluateCapacity={

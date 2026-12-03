@@ -174,14 +174,18 @@ func authorizeCurl(ctx context.Context, conn *k8s.Connection, namespace, name st
 	return false, k8s.ErrorCodeRadarCeiling, nil
 }
 
-func impersonationRefusal(code string, user *auth.User) *Error {
+func impersonationRefusal(code string, user *auth.User, namespace string) *Error {
 	switch code {
 	case k8s.ErrorCodeIdentityUnsupported:
 		return &Error{Status: http.StatusForbidden, Message: k8s.IdentityRefusal(user), Code: code}
 	case k8s.ErrorCodeImpersonationUnavailable:
 		return &Error{Status: http.StatusServiceUnavailable, Message: k8s.ImpersonationUnavailableMessage, Code: code}
 	}
-	return &Error{Status: http.StatusForbidden, Message: k8s.RadarCeilingMessage + ": Radar isn't allowed to reach this Service (get services/proxy).", Code: code}
+	message := k8s.RadarCeilingMessage + ": Radar isn't allowed to reach this Service (get services/proxy)."
+	if need, ok := k8s.CeilingNeedFor(authv1.ResourceAttributes{Namespace: namespace, Resource: "services", Subresource: "proxy", Verb: "get"}); ok {
+		message = k8s.RadarCeilingMessage + ": needs " + need.String() + "."
+	}
+	return &Error{Status: http.StatusForbidden, Message: message, Code: code}
 }
 
 // Error carries the REST status; MCP renders Message as a tool error. Code is
@@ -259,7 +263,7 @@ func do(ctx context.Context, req Request, send func(context.Context, string, str
 		log.Printf("[servicehttp] Failed to authorize curl %s/%s: %v", req.Namespace, req.Name, err)
 		return Response{}, &Error{Status: http.StatusInternalServerError, Message: "authorization check failed"}
 	} else if refusal != "" {
-		return Response{}, impersonationRefusal(refusal, auth.UserFromContext(ctx))
+		return Response{}, impersonationRefusal(refusal, auth.UserFromContext(ctx), req.Namespace)
 	} else if !allowed {
 		if mcpRequest && auth.UserFromContext(ctx) == nil {
 			return Response{}, &Error{Status: http.StatusForbidden, Message: "Radar's ServiceAccount lacks get services/proxy on this Service; ask the operator to configure that permission."}

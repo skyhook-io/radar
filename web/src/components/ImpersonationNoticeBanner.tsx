@@ -14,9 +14,8 @@ function readDismissed(): boolean {
 }
 
 // How Radar impersonates users on this cluster, when it needs saying: the
-// constrained-mode startup check failed, the signed-in account can't be used
-// in constrained mode, or a cluster that supports constrained mode still runs
-// legacy (a quiet, dismissible note). Older Radars omit the field: nothing.
+// constrained-mode startup check failed, or a cluster that supports
+// constrained mode still runs legacy (a quiet, dismissible note). Older Radars omit the field: nothing.
 export function ImpersonationNoticeBanner() {
   const { impersonation } = useCapabilitiesContext()
   const [dismissed, setDismissed] = useState(readDismissed)
@@ -56,7 +55,7 @@ export function ImpersonationNoticeBanner() {
         variant="warning"
         icon={ShieldAlert}
         className="mb-0"
-        title={notice.kind === 'unavailable' ? 'Radar can’t act as users on this cluster' : 'Radar can’t act for your account'}
+        title="Radar can’t act as users on this cluster"
         message={notice.message}
       />
     </div>

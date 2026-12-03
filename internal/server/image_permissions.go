@@ -24,7 +24,19 @@ func (s *Server) imageExecDecision(r *http.Request, namespace string) (bool, boo
 	return s.grantDecision(r, Grant{Verb: "create", Resource: "pods", Subresource: "exec", Namespace: namespace})
 }
 
+// imagePullSecretDecision is whether Radar may use a cached pull Secret's
+// credentials for the user. They come from Radar's cache, so in constrained
+// mode the ceiling on reading Secret values applies too.
 func (s *Server) imagePullSecretDecision(r *http.Request, namespace, secretName string) (bool, bool) {
+	allowed, authoritative := s.userPullSecretDecision(r, namespace, secretName)
+	if !allowed {
+		return allowed, authoritative
+	}
+	ok, reason := ceilingVerdict(r.Context(), auth.UserFromContext(r.Context()), authv1.ResourceAttributes{Verb: "get", Resource: "secrets", Namespace: namespace, Name: secretName})
+	return ok, authoritative && reason != k8s.ReasonCheckFailed && reason != k8s.ReasonImpersonationUnavailable
+}
+
+func (s *Server) userPullSecretDecision(r *http.Request, namespace, secretName string) (bool, bool) {
 	user := auth.UserFromContext(r.Context())
 	if user == nil || s.permCache == nil {
 		return false, false

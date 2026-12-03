@@ -80,7 +80,8 @@ export function ForceDeleteConfirmDialog({
   forceDisabledReason,
   actionLabel,
 }: ForceDeleteConfirmDialogProps) {
-  const [forceDelete, setForceDelete] = useState(false)
+  const [forceChecked, setForceDelete] = useState(false)
+  const forceDelete = allowForce && !forceDisabledReason && forceChecked
   const orphaning = cascadeDetail?.propagation === 'Orphan' && !forceDelete
   const isNamespace = resourceKind.toLowerCase() === 'namespace'
   const isCRD = ['customresourcedefinition', 'customresourcedefinitions'].includes(resourceKind.toLowerCase())
@@ -91,7 +92,7 @@ export function ForceDeleteConfirmDialog({
   }
 
   function handleConfirm() {
-    onConfirm(allowForce && !forceDisabledReason && forceDelete)
+    onConfirm(forceDelete)
   }
 
   return (
@@ -168,7 +169,7 @@ export function ForceDeleteConfirmDialog({
         {allowForce && <label className={`flex items-center gap-2 text-sm text-theme-text-secondary${forceDisabledReason ? ' opacity-60' : ''}`} title={forceDisabledReason}>
           <input
             type="checkbox"
-            checked={forceDelete && !forceDisabledReason}
+            checked={forceDelete}
             disabled={!!forceDisabledReason}
             onChange={(e) => setForceDelete(e.target.checked)}
             className="w-4 h-4 rounded border-theme-border bg-theme-base text-red-600 focus:ring-red-500 focus:ring-offset-0"

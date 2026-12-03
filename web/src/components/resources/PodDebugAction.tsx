@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Bug } from 'lucide-react'
-import { accessReasonCopy, ActionConfirmDialog, getDefaultContainerName, getExecContainerNames, isRadarAccessReason, useOpenTerminal, type AccessReason, type ActionConfirmResult } from '@skyhook-io/k8s-ui'
+import { accessReasonCopy, ActionConfirmDialog, getDefaultContainerName, getExecContainerNames, isRadarAccessReason, useOpenTerminal, type AccessReason, type ActionConfirmResult, type ImpersonationCapability } from '@skyhook-io/k8s-ui'
 import { PodDebugPermission, PodDebugPermissionScope, usePodDebugContext } from './PodDebugPermission'
 import { Tooltip } from '../ui/Tooltip'
 import { actionDialogResult } from '../../api/actions'
@@ -54,15 +54,15 @@ export function debugAccessMessage(readOnly: boolean, error: unknown, state: str
 }
 
 // Copy for a debug refusal that comes from Radar, not the user's role.
-function radarDenialCopy(reason: AccessReason | undefined): string | undefined {
-  return isRadarAccessReason(reason) ? accessReasonCopy(reason) : undefined
+function radarDenialCopy(reason: AccessReason | undefined, impersonation?: ImpersonationCapability): string | undefined {
+  return isRadarAccessReason(reason) ? accessReasonCopy(reason, impersonation) : undefined
 }
 
 export function usePodDetailAccess(pod: PodDebugTarget | undefined, namespace: {
   canExec: boolean; canOpenEphemeralTerminal: boolean; podDebugImage?: string
 }) {
   const { embedded } = useNavCustomization()
-  const { deployment } = useCapabilitiesContext()
+  const { deployment, impersonation } = useCapabilitiesContext()
   const eligible = pod?.apiVersion === 'v1' && pod.kind === 'Pod' && pod.status.phase === 'Running' && !pod.metadata.deletionTimestamp
   const execOnly = !!embedded || deployment?.mode === 'cloud' || !pod || !runningPodDebugTargets(pod)?.length
   const { query, unverifiedImage, unverifiedReview, recheckAccess } = usePodDebugAccess(pod?.metadata.namespace ?? '', pod?.metadata.name ?? '', pod?.metadata.uid ?? '',
@@ -77,7 +77,7 @@ export function usePodDetailAccess(pod: PodDebugTarget | undefined, namespace: {
     debugImage,
     reviewStatus: { message: debugAccessMessage(readOnly, query.error, named?.state, pod), refusal: readOnly ? undefined : query.data?.refusedAttempt?.message,
       recheck: readOnly ? undefined : recheckAccess, checking: query.isFetching },
-    debugDenial: !execOnly && named?.state === 'denied' ? { refusal: named.refusedAttempt?.message, reason: radarDenialCopy(named.reasonCode) } : undefined,
+    debugDenial: !execOnly && named?.state === 'denied' ? { refusal: named.refusedAttempt?.message, reason: radarDenialCopy(named.reasonCode, impersonation) } : undefined,
     unverifiedReview: namespace.podDebugImage ? undefined : unverifiedReview,
   }
 }
