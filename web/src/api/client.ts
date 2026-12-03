@@ -600,6 +600,7 @@ import type {
   Check,
   Issue,
   IssueRecentChange,
+  SchedulingBlockerSummary,
 } from "@skyhook-io/k8s-ui";
 export type DashboardAudit = AuditCardData;
 export type { AuditFinding, ResourceGroup, CheckMeta, Check };
@@ -871,6 +872,9 @@ export function useUpgradeReadiness(target?: string) {
 // that honestly rather than presenting a capped list as if it were complete.
 export interface IssuesResponse {
   issues: Issue[]
+  scheduling_blockers?: SchedulingBlockerSummary[]
+  scheduling_node_gap?: string
+  next_member_after?: string
   total?: number
   total_matched?: number
   recent_changes?: IssueRecentChange[]
@@ -909,16 +913,34 @@ export interface UncheckedSource {
   namespaces?: string[];
 }
 
-export function useIssues(namespaces: string[] = [], enabled = true, kind?: string) {
+export function useIssues(namespaces: string[] = [], enabled = true, kind?: string, view?: 'blockers') {
   const params = new URLSearchParams();
   if (namespaces.length) params.set('namespaces', namespaces.join(','));
   if (kind) { params.set('kind', kind); params.set('limit', '1000'); }
+  if (view) params.set('view', view);
   const query = params.toString();
+  const key = kind ? ["issues", namespaces, kind] : ["issues", namespaces];
   return useQuery<IssuesResponse>({
-    queryKey: kind ? ["issues", namespaces, kind] : ["issues", namespaces],
-    queryFn: () => fetchJSON(`/issues${query ? `?${query}` : ''}`),
+    queryKey: view ? [...key, view] : key,
+    queryFn: ({ signal }) => fetchJSON(`/issues${query ? `?${query}` : ''}`, signal),
     staleTime: 30000,
     refetchInterval: ISSUES_REFRESH_INTERVAL_MS,
+    enabled,
+  });
+}
+
+export function useSchedulingBlockerMembers(blocker: string, namespaces: string[], enabled: boolean) {
+  return useInfiniteQuery({
+    queryKey: ["issues", namespaces, "blockers", blocker],
+    queryFn: ({ pageParam, signal }) => {
+      const params = new URLSearchParams({ view: "blockers", blocker, limit: "25" });
+      if (namespaces.length) params.set("namespaces", namespaces.join(","));
+      if (pageParam) params.set("after", pageParam);
+      return fetchJSON<IssuesResponse>(`/issues?${params}`, signal);
+    },
+    initialPageParam: "",
+    getNextPageParam: (page) => page.next_member_after,
+    staleTime: ISSUES_REFRESH_INTERVAL_MS,
     enabled,
   });
 }

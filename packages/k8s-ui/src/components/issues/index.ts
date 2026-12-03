@@ -5,6 +5,8 @@
 export { IssueRow, IssuesView, issueRowKey } from './IssuesView';
 export type { IssueDiagnosisSource, IssueRowProps, IssueRowSlotContext, IssuesViewProps } from './IssuesView';
 export { ResourceIssuesSection } from './ResourceIssuesSection';
+export { SchedulingBlockerRow } from './SchedulingBlockerRow';
+export type { SchedulingBlockerSummary } from './types';
 export { issueFirstSeenTitle, issueResourceCreatedTitle, issueTiming, issueTimingForDisplay } from './issue-timing';
 export type { IssueTimingDisplay, IssueTimingDisplayKind } from './issue-timing';
 export {
