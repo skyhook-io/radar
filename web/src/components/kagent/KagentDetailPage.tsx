@@ -8,7 +8,7 @@ import { ScreenEmptyState } from '../workspace/layout'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { useContextPin } from '../substrate/contextPin'
 import { KAGENT_GROUP, KAGENT_KINDS, type KagentTarget } from './routes'
-import { readKagent } from '@skyhook-io/k8s-ui/components/resources/resource-utils-kagent'
+import { getKagentAgentRevisions, readKagent } from '@skyhook-io/k8s-ui/components/resources/resource-utils-kagent'
 import { KagentAgentRenderer as AgentSpec } from '@skyhook-io/k8s-ui/components/resources/renderers/KagentAgentRenderer'
 import { KagentRevisions, KagentSessionsTab } from './KagentRuntimeTabs'
 
@@ -56,7 +56,13 @@ export function KagentDetailPage({
             label: 'Revisions',
             after: 'overview',
             icon: <History className="h-4 w-4" />,
-            render: () => <KagentRevisions agent={target} latestChange={latestChange} />,
+            render: () => (
+              <KagentRevisions
+                agent={target}
+                agentRevisions={agent.data ? getKagentAgentRevisions(agent.data) : undefined}
+                latestChange={latestChange}
+              />
+            ),
           },
         ]
       : undefined

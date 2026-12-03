@@ -1,9 +1,12 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, expect, it, vi } from 'vitest'
 import type { KagentAgentSessions } from '../../api/substrateWorkspace'
 import { ApiError } from '../../api/client'
-import { actorRow, actors, connectedTier, counts } from '../substrate/substrate.fixtures'
+import { actorRow, actors, connectedTier, counts, status } from '../substrate/substrate.fixtures'
 import { KagentRevisions, KagentSessionsTab } from './KagentRuntimeTabs'
 const state = vi.hoisted(() => ({
   support: 'supported',
@@ -11,6 +14,9 @@ const state = vi.hoisted(() => ({
   error: null as unknown,
   data: undefined as KagentAgentSessions | undefined,
   enabled: false,
+  sessionReads: [] as unknown[],
+  templatesEnabled: false,
+  status: undefined as ReturnType<typeof status> | undefined,
   crashed: false,
   haveActors: false,
 }))
@@ -20,12 +26,19 @@ vi.mock('../../api/client', async (original) => ({
 }))
 vi.mock('../../api/substrateWorkspace', async (original) => ({
   ...(await original<typeof import('../../api/substrateWorkspace')>()),
-  useKagentAgentSessions: () => ({ data: state.data, isLoading: state.loading, error: state.error }),
-  useSubstrateActors: (_query: unknown, enabled: boolean) => {
+  useSubstrateStatus: () => ({ data: state.status, isLoading: !state.status }),
+  useKagentAgentSessions: (ref: unknown) => {
+    if (ref) state.sessionReads.push(ref)
+    return { data: state.data, isLoading: state.loading, error: state.error }
+  },
+  useSubstrateActors: (_query: unknown, enabled = true) => {
     state.enabled = enabled
     return { data: state.haveActors ? actors({ rows: [actorRow({ state: state.crashed ? 'crashed' : 'suspended', kagent: { kind: 'agentSession', agent: { namespace: 'agents', name: 'helper' }, sessionId: 'session-123', revision: 'abcdef0123456789', newSessions: true } })] }) : undefined, error: state.error, isLoading: state.loading }
   },
-  useSubstrateTemplates: () => ({ data: { templates: [], coverage: { actors: { state: 'full' } } } }),
+  useSubstrateTemplates: (enabled: boolean) => {
+    state.templatesEnabled = enabled
+    return { data: { templates: [], coverage: { actors: { state: 'full' } } } }
+  },
   useSubstrateTemplate: () => ({ data: undefined }),
 }))
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ connection: { context: 'test' } }) }))
@@ -36,6 +49,10 @@ beforeEach(() => {
   state.loading = false
   state.error = null
   state.data = undefined
+  state.enabled = false
+  state.sessionReads = []
+  state.templatesEnabled = false
+  state.status = status({ apiTier: connectedTier })
   state.haveActors = false
   state.crashed = false
 })
@@ -45,13 +62,62 @@ it('shows unavailable tiers and never asks an old Radar for filtered actors', ()
   expect(state.enabled).toBe(false)
   expect(render(<KagentRevisions agent={agent} />)).toContain('Revisions from Substrate need a newer Radar')
 })
-it('renders revision loading and an unavailable Substrate tier explicitly', () => {
+it('renders revision loading and a session read failure explicitly', () => {
   state.loading = true
   expect(render(<KagentRevisions agent={agent} />)).toContain('Reading revisions')
   state.loading = false
   state.error = new ApiError('not configured', 409, { error_code: 'notConfigured' })
   expect(render(<KagentRevisions agent={agent} />)).toContain('can’t count')
   expect(render(<KagentSessionsTab agent={agent} />)).not.toContain('0 sessions')
+})
+it('offers one connection notice in Sessions without requesting runtime data', async () => {
+  state.status = status({ canConfigure: true, apiTier: { state: 'notConfigured', code: 'notConfigured' } })
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  const openSettings = vi.fn()
+  window.addEventListener('radar:open-settings', openSettings)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  try {
+    await act(async () => root.render(<MemoryRouter><KagentSessionsTab agent={agent} /></MemoryRouter>))
+    expect(host.textContent?.match(/not connected/gi)).toHaveLength(1)
+    expect(state.enabled).toBe(false)
+    expect(state.sessionReads).toEqual([])
+    const settings = [...host.querySelectorAll('button')].filter((button) => button.textContent === 'Open Substrate settings')
+    expect(settings).toHaveLength(1)
+    act(() => settings[0].click())
+    expect(openSettings).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ detail: { section: 'substrate' } }))
+  } finally {
+    act(() => root.unmount())
+    window.removeEventListener('radar:open-settings', openSettings)
+    vi.unstubAllGlobals()
+  }
+})
+it('shows desired and latest successful revisions from Kubernetes with Substrate disconnected', () => {
+  state.status = status({ canConfigure: true, apiTier: { state: 'notConfigured', code: 'notConfigured' } })
+  const out = render(
+    <KagentRevisions agent={agent} agentRevisions={{ desired: '1111111111112222', latestSuccessful: 'abcdef0123456789' }} latestChange="preparing" />,
+  )
+  expect(out).toContain('111111111111')
+  expect(out).toContain('Latest change, processing')
+  expect(out).toContain('abcdef012345')
+  expect(out).toContain('New sessions start here')
+  expect(out).toContain('Open Substrate settings')
+  expect(out).not.toContain('Template created')
+  expect(state.sessionReads).toEqual([])
+  expect(state.templatesEnabled).toBe(false)
+})
+it('waits for the first runtime read when Substrate is connecting', () => {
+  state.status = status({ apiTier: { state: 'connecting' } })
+  state.loading = true
+  const sessions = render(<KagentSessionsTab agent={agent} />)
+  expect(sessions).toContain('Reading this Agent’s sessions')
+  expect(sessions).not.toContain('Open Substrate settings')
+  expect(state.enabled).toBe(true)
+  const revisions = render(<KagentRevisions agent={agent} agentRevisions={{ latestSuccessful: 'abcdef0123456789' }} />)
+  expect(revisions).toContain('abcdef012345')
+  expect(revisions).not.toContain('Open Substrate settings')
+  expect(state.sessionReads).toEqual([agent, agent])
+  expect(state.templatesEnabled).toBe(false)
 })
 it('labels desired and prepared revisions separately and keeps unprovable sessions as hints', () => {
   state.data = {
@@ -76,6 +142,8 @@ it('labels desired and prepared revisions separately and keeps unprovable sessio
     coverage: { actors: { state: 'partial' }, templates: { state: 'partial' } },
   }
   const out = render(<KagentRevisions agent={agent} />)
+  expect(state.sessionReads).toEqual([agent])
+  expect(state.templatesEnabled).toBe(true)
   for (const heading of ['Revision', 'Role', 'Template created', 'Golden snapshot', 'Sessions']) expect(out).toContain(heading)
   expect(out).toContain('111111111111')
   expect(out).toContain('abcdef012345')
@@ -91,6 +159,7 @@ it('labels desired and prepared revisions separately and keeps unprovable sessio
 it('shows recovery guidance only for a crashed session and gives this Agent a Revision column', () => {
   state.haveActors = true
   const calm = render(<KagentSessionsTab agent={agent} />)
+  expect(state.enabled).toBe(true)
   expect(calm).not.toContain('Recover crashed sessions')
   expect(calm).not.toContain('kagent Agent</th>')
   expect(calm).toContain('Revision</th>')

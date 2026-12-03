@@ -1,39 +1,67 @@
 import { useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { PaneLoader, TimeValue } from '@skyhook-io/k8s-ui'
+import type { KagentAgentRevisions } from '@skyhook-io/k8s-ui/components/resources/resource-utils-kagent'
 import { useRadarFeature } from '../../api/client'
 import {
   useKagentAgentSessions,
   useSubstrateActors,
+  useSubstrateStatus,
   useSubstrateTemplate,
   useSubstrateTemplates,
   type KagentAgentRef,
+  type SubstrateStatus,
   type SubstrateTemplateRow,
 } from '../../api/substrateWorkspace'
 import { useConnection } from '../../context/ConnectionContext'
 import { ActorsTable } from '../substrate/SubstrateActors'
+import { openSubstrateSettings, showsConnectNotice } from '../substrate/SubstrateConnect'
+import { tierReading } from '../substrate/readings'
 import { substrateActorPath, substrateActorsPath } from '../substrate/routes'
-import { Notice, RefreshFailedNotice, SectionTable, Sub } from '../workspace/layout'
+import { Notice, RefreshFailedNotice, SectionTable, Sub, type TableColumn } from '../workspace/layout'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { KagentAgentSessions, sessionsFailure } from './KagentAgentSessions'
 import { changeText, revisionText } from './shared'
 
 export function KagentSessionsTab({ agent }: { agent: KagentAgentRef }) {
-  const [page, setPage] = useState(0)
   const feature = useRadarFeature('kagentWorkspace')
-  const navigate = useWorkspaceNavigate()
-  const location = useLocation()
-  const { connection } = useConnection()
-  const query = useSubstrateActors(
-    { agent: `${agent.namespace}/${agent.name}`, sort: 'attention', limit: 50, offset: page * 50 },
-    feature.support === 'supported',
-  )
+  const status = useSubstrateStatus(feature.support === 'supported')
   if (feature.support !== 'supported')
     return (
       <div className="p-5">
         <Notice>Sessions need a newer Radar in this cluster.</Notice>
       </div>
     )
+  if (status.isLoading) return <PaneLoader label="Checking Substrate connection…" className="flex-1" />
+  if (!status.data || showsConnectNotice(status.data.apiTier))
+    return (
+      <div className="p-4">
+        <SubstrateRuntimeNotice status={status.data} />
+      </div>
+    )
+  return <SubstrateSessions agent={agent} />
+}
+
+function SubstrateRuntimeNotice({ status }: { status?: SubstrateStatus }) {
+  if (!status) return <Notice>Could not read the Substrate connection status.</Notice>
+  const reading = tierReading(status.apiTier)
+  return (
+    <Notice>
+      <p>Substrate API · {reading.title}</p>
+      {reading.detail && <p>{reading.detail}</p>}
+      <button type="button" onClick={openSubstrateSettings} className="mt-1 text-sm font-medium text-accent-text hover:underline">
+        {status.canConfigure ? 'Open Substrate settings' : 'Connection settings'}
+      </button>
+    </Notice>
+  )
+}
+
+function SubstrateSessions({ agent }: { agent: KagentAgentRef }) {
+  const [page, setPage] = useState(0)
+  const navigate = useWorkspaceNavigate()
+  const location = useLocation()
+  const { connection } = useConnection()
+  const query = useSubstrateActors({ agent: `${agent.namespace}/${agent.name}`, sort: 'attention', limit: 50, offset: page * 50 })
   return (
     <div className="space-y-4 p-4">
       <KagentAgentSessions framed agent={agent} />
@@ -84,127 +112,146 @@ function TemplateCreated({ template }: { template: SubstrateTemplateRow }) {
     </span>
   )
 }
-export function KagentRevisions({ agent, latestChange }: { agent: KagentAgentRef; latestChange?: string }) {
-  const summary = useKagentAgentSessions(agent)
+export function KagentRevisions({
+  agent,
+  agentRevisions,
+  latestChange,
+}: {
+  agent: KagentAgentRef
+  agentRevisions?: KagentAgentRevisions
+  latestChange?: string
+}) {
   const feature = useRadarFeature('kagentWorkspace')
-  const templates = useSubstrateTemplates(feature.support === 'supported' && !!summary.data)
+  const supported = feature.support === 'supported'
+  const status = useSubstrateStatus(supported)
+  const canReadRuntime = supported && !!status.data && !showsConnectNotice(status.data.apiTier)
+  const summary = useKagentAgentSessions(canReadRuntime ? agent : null)
+  const data = canReadRuntime ? summary.data : undefined
+  const templates = useSubstrateTemplates(!!data)
   const navigate = useWorkspaceNavigate()
-  const data = summary.data
-  if (feature.support !== 'supported')
-    return (
-      <div className="p-5">
-        <Notice>Revisions from Substrate need a newer Radar in this cluster.</Notice>
-      </div>
-    )
-  if (!data && summary.isLoading) return <PaneLoader label="Reading revisions…" className="flex-1" />
-  if (!data)
-    return (
-      <div className="p-5">
-        <Notice>{sessionsFailure(summary.error, agent)}</Notice>
-      </div>
-    )
-  const attributed =
-    templates.data?.templates.filter(
-      (t) => t.kagent?.kind === 'agentSession' && t.kagent.agent.namespace === agent.namespace && t.kagent.agent.name === agent.name,
-    ) ?? []
-  const revisions = new Map(data.revisions.map((r) => [r.revision, r]))
+  const current = agentRevisions ? agentRevisions.latestSuccessful : data?.agent.latestSuccessfulRevision
+  const desired = agentRevisions ? agentRevisions.desired : data?.agent.desiredRevision
+  const runtimeRevisions = data?.revisions ?? []
+  const attributed = data
+    ? (templates.data?.templates.filter(
+        (t) => t.kagent?.kind === 'agentSession' && t.kagent.agent.namespace === agent.namespace && t.kagent.agent.name === agent.name,
+      ) ?? [])
+    : []
+  const revisions = new Map(runtimeRevisions.map((r) => [r.revision, r]))
   const digests = [
     ...new Set(
       [
-        data.agent.latestSuccessfulRevision,
-        data.agent.desiredRevision,
-        ...data.revisions.map((r) => r.revision),
+        current,
+        desired,
+        ...runtimeRevisions.map((r) => r.revision),
         ...attributed.map((t) => (t.kagent?.kind === 'agentSession' ? t.kagent.revision : undefined)),
       ].filter((r): r is string => !!r),
     ),
   ]
-  const changeWithoutRevision = !!latestChange && latestChange !== 'prepared' && !data.agent.desiredRevision
+  const changeWithoutRevision = !!latestChange && latestChange !== 'prepared' && !desired
   const rows = digests.slice(0, changeWithoutRevision ? 49 : 50).map((revision) => ({
     revision,
     evidence: revisions.get(revision),
     template: attributed.find((t) => t.kagent?.kind === 'agentSession' && t.kagent.revision === revision),
-    current: revision === data.agent.latestSuccessfulRevision,
-    desired: revision === data.agent.desiredRevision,
+    current: revision === current,
+    desired: revision === desired,
   }))
   if (changeWithoutRevision)
     rows.unshift({ revision: '', evidence: undefined, template: undefined, current: false, desired: true })
   const total = digests.length + Number(changeWithoutRevision)
+  const readingRuntime = supported && (status.isLoading || (canReadRuntime && summary.isLoading))
+  if (!rows.length && readingRuntime) return <PaneLoader label="Reading revisions…" className="flex-1" />
+  const columns: TableColumn<(typeof rows)[number]>[] = [
+    {
+      header: 'Revision',
+      width: data ? '19%' : '30%',
+      cell: (r) => (
+        <span className="font-mono text-xs">
+          {r.revision ? revisionText(r.revision) : latestChange === 'blocked' || latestChange === 'failed' ? 'Not compiled' : 'Not reported'}
+        </span>
+      ),
+    },
+    {
+      header: 'Role',
+      width: data ? '28%' : '70%',
+      cell: (r) => (
+        <span>
+          {r.evidence?.ambiguous
+            ? 'Ambiguous — not counted for this Agent'
+            : r.current
+              ? 'New sessions start here'
+              : r.desired
+                ? `Latest change${latestChange ? `, ${changeText(latestChange).toLowerCase()}` : ''}`
+                : 'Earlier'}
+          {r.current && r.desired && <Sub>Latest change</Sub>}
+        </span>
+      ),
+    },
+  ]
+  if (data)
+    columns.push(
+      {
+        header: 'Template created',
+        width: '20%',
+        cell: (r) =>
+          r.template ? (
+            <TemplateCreated template={r.template} />
+          ) : (
+            <span className="text-xs text-theme-text-tertiary">
+              {r.desired && !r.current ? 'No prepared template read' : 'Not reported or unread'}
+            </span>
+          ),
+      },
+      { header: 'Golden snapshot', width: '19%', cell: (r) => r.template?.golden.state ?? 'Unknown' },
+      {
+        header: 'Sessions',
+        width: '14%',
+        cell: (r) =>
+          r.evidence?.ambiguous ? (
+            'Not counted'
+          ) : r.evidence ? (
+            <>
+              {!data.complete ? '≥' : ''}
+              {r.evidence.sessions}
+            </>
+          ) : r.template?.actors ? (
+            <>
+              {templates.data?.coverage.actors.state !== 'full' ? '≥' : ''}
+              {r.template.actors.total}
+            </>
+          ) : (
+            'Not read'
+          ),
+      },
+    )
   return (
     <div className="space-y-4 p-5">
-      <RefreshFailedNotice queries={[summary, templates]} />
+      {!supported && <Notice>Revisions from Substrate need a newer Radar in this cluster.</Notice>}
+      {supported && !canReadRuntime && !status.isLoading && <SubstrateRuntimeNotice status={status.data} />}
+      {canReadRuntime && summary.error && !data && <Notice>{sessionsFailure(summary.error, agent)}</Notice>}
+      {data && <RefreshFailedNotice queries={[summary, templates]} />}
       <SectionTable
         rows={rows}
         rowKey={(r) => r.revision || 'latest-change'}
         minWidth={0}
         empty={
-          templates.isLoading
-            ? 'Reading templates…'
-            : templates.error
-              ? 'Templates could not be read.'
-              : 'No attributed templates in what Radar can read.'
+          !data
+            ? 'No revisions reported in the Agent’s status.'
+            : templates.isLoading
+              ? 'Reading templates…'
+              : templates.error
+                ? 'Templates could not be read.'
+                : 'No attributed templates in what Radar can read.'
         }
-        columns={[
-          {
-            header: 'Revision',
-            width: '19%',
-            cell: (t) => <span className="font-mono text-xs">{t.revision ? revisionText(t.revision) : latestChange === 'blocked' || latestChange === 'failed' ? 'Not compiled' : 'Not reported'}</span>,
-          },
-          {
-            header: 'Role',
-            width: '28%',
-            cell: (r) => (
-              <span>
-                {r.evidence?.ambiguous
-                  ? 'Ambiguous — not counted for this Agent'
-                  : r.current
-                    ? 'New sessions start here'
-                    : r.desired
-                      ? `Latest change${latestChange ? `, ${changeText(latestChange).toLowerCase()}` : ''}`
-                      : 'Earlier'}
-                {r.current && r.desired && <Sub>Latest change</Sub>}
-              </span>
-            ),
-          },
-          {
-            header: 'Template created',
-            width: '20%',
-            cell: (r) =>
-              r.template ? (
-                <TemplateCreated template={r.template} />
-              ) : (
-                <span className="text-xs text-theme-text-tertiary">
-                  {r.desired && !r.current ? 'No prepared template read' : 'Not reported or unread'}
-                </span>
-              ),
-          },
-          { header: 'Golden snapshot', width: '19%', cell: (r) => r.template?.golden.state ?? 'Unknown' },
-          {
-            header: 'Sessions',
-            width: '14%',
-            cell: (r) =>
-              r.evidence?.ambiguous ? (
-                'Not counted'
-              ) : r.evidence ? (
-                <>
-                  {!data.complete ? '≥' : ''}
-                  {r.evidence.sessions}
-                </>
-              ) : r.template?.actors ? (
-                <>
-                  {templates.data?.coverage.actors.state !== 'full' ? '≥' : ''}
-                  {r.template.actors.total}
-                </>
-              ) : (
-                'Not read'
-              ),
-          },
-        ]}
+        columns={columns}
         footer={total > rows.length ? `Showing ${rows.length} of ${total} revisions.` : undefined}
       />
-      <p className="text-xs text-theme-text-tertiary">
-        A template’s creation time is when Substrate created it. kagent reports no time when a revision became prepared.
-      </p>
-      {data.revisions
+      {data && (
+        <p className="text-xs text-theme-text-tertiary">
+          A template’s creation time is when Substrate created it. kagent reports no time when a revision became prepared.
+        </p>
+      )}
+      {runtimeRevisions
         .filter((r) => r.ambiguous || !attributed.some((t) => t.atespace === r.template.atespace && t.name === r.template.name))
         .map((r) => (
           <Notice key={r.revision}>
@@ -215,7 +262,7 @@ export function KagentRevisions({ agent, latestChange }: { agent: KagentAgentRef
             .
           </Notice>
         ))}
-      {data.hintedEarlierRevisions > 0 && (
+      {data && data.hintedEarlierRevisions > 0 && (
         <Notice>
           {data.complete ? '' : 'At least '}
           {data.hintedEarlierRevisions}{' '}
