@@ -1842,7 +1842,8 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !featureDisabled(r.Context(), featureaccess.FeatureCapacity) {
-		caps.Karpenter = s.karpenterCapability(r, conn)
+		kc := s.karpenterCapability(r, conn)
+		caps.Karpenter = &kc
 	}
 
 	// Report the PolicyReport index state so the frontend can say WHY a policy

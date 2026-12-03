@@ -174,6 +174,13 @@ func TestDisabledFeaturesCapabilities(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("capabilities status = %d, body = %s", rec.Code, rec.Body.String())
 	}
+	var raw map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("decode raw capabilities: %v", err)
+	}
+	if _, hasKarpenter := raw["karpenter"]; !hasKarpenter {
+		t.Errorf("expected karpenter key to be present when capacity is enabled")
+	}
 	var caps k8s.Capabilities
 	if err := json.Unmarshal(rec.Body.Bytes(), &caps); err != nil {
 		t.Fatalf("decode capabilities: %v", err)
@@ -181,8 +188,8 @@ func TestDisabledFeaturesCapabilities(t *testing.T) {
 	if !caps.Features.DisabledFeaturesHeader {
 		t.Errorf("expected features.disabledFeaturesHeader to be true")
 	}
-	if caps.Karpenter.State == "" {
-		t.Errorf("expected karpenter state to be populated when capacity is enabled")
+	if caps.Karpenter == nil || caps.Karpenter.State == "" {
+		t.Errorf("expected karpenter state to be populated when capacity is enabled, got %+v", caps.Karpenter)
 	}
 
 	reqCapOff := httptest.NewRequest(http.MethodGet, "/api/capabilities", nil)
@@ -192,6 +199,13 @@ func TestDisabledFeaturesCapabilities(t *testing.T) {
 	if recCapOff.Code != http.StatusOK {
 		t.Fatalf("capabilities (capacity disabled) status = %d", recCapOff.Code)
 	}
+	var rawOff map[string]any
+	if err := json.Unmarshal(recCapOff.Body.Bytes(), &rawOff); err != nil {
+		t.Fatalf("decode raw capabilities (capacity disabled): %v", err)
+	}
+	if _, hasKarpenter := rawOff["karpenter"]; hasKarpenter {
+		t.Errorf("expected karpenter key to be omitted when capacity is disabled, got %v", rawOff["karpenter"])
+	}
 	var capsOff k8s.Capabilities
 	if err := json.Unmarshal(recCapOff.Body.Bytes(), &capsOff); err != nil {
 		t.Fatalf("decode capabilities (capacity disabled): %v", err)
@@ -199,8 +213,8 @@ func TestDisabledFeaturesCapabilities(t *testing.T) {
 	if !capsOff.Features.DisabledFeaturesHeader {
 		t.Errorf("expected features.disabledFeaturesHeader to stay true when capacity is disabled")
 	}
-	if capsOff.Karpenter.State != "" {
-		t.Errorf("expected karpenter state empty when capacity disabled, got %q", capsOff.Karpenter.State)
+	if capsOff.Karpenter != nil {
+		t.Errorf("expected karpenter to be nil when capacity disabled, got %+v", capsOff.Karpenter)
 	}
 }
 

@@ -41,7 +41,7 @@ func TestCapabilitiesReportsIntegrationsFromBoundConnection(t *testing.T) {
 	if caps.Resources == nil || !caps.Resources.Pods {
 		t.Errorf("resources = %+v, want the bound connection's pod permission", caps.Resources)
 	}
-	if caps.Karpenter.State != capacityapi.IntegrationAvailable {
+	if caps.Karpenter == nil || caps.Karpenter.State != capacityapi.IntegrationAvailable {
 		t.Errorf("karpenter = %+v, want available", caps.Karpenter)
 	}
 	if caps.PolicyReports == nil || caps.PolicyReports.Status != k8s.KyvernoStatusReady {
