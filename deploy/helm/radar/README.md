@@ -705,8 +705,9 @@ The catalogue: `configmaps`, `endpoints`, `persistentvolumeclaims`, `pods`, `rep
 | Pod environment values from Secrets | `secrets` | Secret and key shown, not the value |
 | Helm values, status, history | `secrets` | The Helm list comes from object labels, as [without access to Secrets](../../../docs/helm.md#without-access-to-secrets) |
 | Cluster API kubeconfig download | `secrets` | Withheld, with the reason |
-| Logs, upgrade impact, node details | read | Never refused by the ceiling |
+| Logs, upgrade impact (except the two rows below), node details | read | Never refused by the ceiling |
 | Upgrade impact's kubelet checks (kubelet metrics and configuration) | Not collected in constrained mode | Not collected, with the reason |
+| Upgrade impact's Helm manifest check (stored Helm release manifests) | `secrets` in each release's namespace, since Helm stores releases in Secrets | That check reads unknown, naming `secrets` and the namespaces |
 | Topology, timeline, issues, search, audit, resource lists (the Secrets list included) | none | Unchanged: these read Radar's own cache |
 
 #### Use cases
