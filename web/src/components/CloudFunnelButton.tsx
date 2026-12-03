@@ -376,6 +376,7 @@ export function CloudFunnelButton() {
           onClick={() => openModal()}
           aria-label="Radar Cloud"
           aria-haspopup="dialog"
+          data-radar-cloud-button
           className="relative p-1.5 rounded-md bg-theme-elevated hover:bg-theme-hover text-theme-text-secondary hover:text-theme-text-primary transition-colors"
         >
           <Cloud className="w-4 h-4" />

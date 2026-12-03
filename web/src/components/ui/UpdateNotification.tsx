@@ -18,6 +18,7 @@ import { useAnimatedUnmount } from '../../hooks/useAnimatedUnmount'
 import { IN_CLUSTER_UPGRADE_URL } from '../../utils/version'
 import { LAUNCH_NOTICE_DISMISSED_EVENT, launchNoticeHoldsCorner, launchPhase, resolveLaunch } from '../product-hunt/launchWindow'
 import { USAGE_PROMPT_VISIBILITY_EVENT, usagePromptOnScreen } from '../usage-data/UsageDataPrompt'
+import { useNudgeVisible } from '../nudges/activeNudges'
 
 const DISMISSED_KEY = 'radar-update-dismissed'
 
@@ -194,6 +195,7 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
   const show = available && deploymentMode !== 'in-cluster' && (inSettings ? expanded : !dismissed && !launchHoldsCorner && !usagePromptShowing)
   // Presence outlives `show` by the menu exit so a dismiss fades the chip out
   // instead of snapping it away; the enter runs the same transition in reverse.
+  useNudgeVisible('update-notice', show)
   const { shouldRender, isOpen } = useAnimatedUnmount(show, overlayExitMs('menu'))
   if ((!inSettings && !shouldRender) || (inSettings && !available) || !versionInfo) {
     return null

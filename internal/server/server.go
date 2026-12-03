@@ -1040,6 +1040,12 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/connection", s.handleConnectionStatus)
 			r.Post("/connection/retry", s.handleConnectionRetry)
 
+			// In-product "help us improve Radar OSS" poll.
+			r.Get("/poll", s.handlePollStatus)
+			r.Post("/poll/shown", s.handlePollShown)
+			r.Post("/poll/dismiss", s.handlePollDismiss)
+			r.Post("/poll/submit", s.handlePollSubmit)
+
 			// GitHub star status and action
 			r.Get("/github/starred", s.handleGitHubStarStatus)
 			r.Post("/github/star", s.handleGitHubStar)
