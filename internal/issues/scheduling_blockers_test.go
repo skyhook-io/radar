@@ -3,6 +3,7 @@ package issues
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/skyhook-io/radar/internal/filter"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
@@ -42,6 +43,21 @@ func TestSchedulingBlockerListGroupsBeforeCap(t *testing.T) {
 	narrowed := ProjectSchedulingBlockerList(members, ComposeStats{}, Filters{Filter: cel, Limit: 1}, nil, &CacheProvider{}, "", "")
 	if len(narrowed.SchedulingBlockers) != 1 || narrowed.SchedulingBlockers[0].AffectedWorkloads != 1 || narrowed.SchedulingBlockers[0].Severity != SeverityWarning {
 		t.Fatalf("CEL must narrow members before aggregation: %+v", narrowed)
+	}
+}
+
+func TestSchedulingBlockerSortsByCreationWhenOnsetIsUnknown(t *testing.T) {
+	created := time.Unix(100, 0)
+	blocker := schedulingBlockerMembership(&issuesapi.SchedulingBlocker{
+		Kind: issuesapi.MissingNodeSelectorBlocker, Key: "workload-pool", Value: "batch",
+	})
+	members := []Issue{
+		{ID: "blocked", Severity: SeverityCritical, Source: SourceScheduling, SchedulingBlocker: blocker, ResourceCreatedAt: created},
+		{ID: "other", Severity: SeverityCritical, Source: SourceScheduling, FirstSeen: created.Add(-time.Minute)},
+	}
+	resp := schedulingBlockerList(members, ComposeStats{}, nil, 1, "", "")
+	if len(resp.SchedulingBlockers) != 1 || resp.SchedulingBlockers[0].FirstSeen != nil {
+		t.Fatalf("incomplete onset must preserve the creation-time sort without claiming first seen: %+v", resp)
 	}
 }
 

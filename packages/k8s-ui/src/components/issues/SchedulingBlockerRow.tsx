@@ -7,7 +7,7 @@ import { ISSUE_SEVERITY_BADGE_CLASS, ISSUE_SEVERITY_LABEL, ISSUE_SEVERITY_RAIL_C
 import { subjectRef, type Issue, type IssueResourceRef, type SchedulingBlockerSummary } from './types';
 
 export function SchedulingBlockerRow({
-  blocker, clusterLabel, open, onToggle, workloads, status, onRetry,
+  blocker, clusterLabel, open, onToggle, workloads, status, visibility, onRetry,
   loadingMore, onLoadMore, resourceHref, onResourceClick, isNew,
 }: {
   blocker: SchedulingBlockerSummary;
@@ -16,6 +16,7 @@ export function SchedulingBlockerRow({
   onToggle: () => void;
   workloads: readonly Issue[];
   status: 'loading' | 'incomplete' | 'ready';
+  visibility?: string;
   onRetry: () => void;
   loadingMore: boolean;
   onLoadMore?: () => void;
@@ -58,6 +59,7 @@ export function SchedulingBlockerRow({
             ) : workloads.length === 0 ? (
               <p className="px-2 py-1 text-xs text-theme-text-secondary">No matching workloads in the latest read.</p>
             ) : null}
+            {visibility && <p className="px-2 py-1 text-xs text-theme-text-secondary">Limited visibility — {visibility}</p>}
             <ul className="divide-y divide-theme-border">
               {workloads.map(issue => (
                 <ResourceLine key={issue.id} compact refForLink={subjectRef(issue)}

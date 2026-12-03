@@ -27,6 +27,7 @@ import {
 } from "@skyhook-io/k8s-ui";
 import { Tooltip } from "../ui/Tooltip";
 import { buildIssueAppIndex } from "@skyhook-io/k8s-ui/components/issues";
+import { gapReasonText } from "@skyhook-io/k8s-ui/utils/read-actions";
 import { builtinGroupForKind } from "@skyhook-io/k8s-ui/utils/api-resources";
 import { AlertTriangle } from "lucide-react";
 import { IssueDiagnoseButton } from "../diagnose/LocalDiagnoseAction";
@@ -290,7 +291,7 @@ export function IssuesPane({
     if (!since.key || subject || !data || document.visibilityState !== "visible") return;
     const complete =
       !capped &&
-      !(data.unchecked_sources?.length) && !data.scheduling_node_gap;
+      !(data.unchecked_sources?.length);
     const listed = { namespaces: namespaceKey ? namespaceKey.split(",") : [], complete, visibility: visibilityKey(data.visibility) };
     const ids = visitRows.map((i) => i.id);
     const now = Date.now();
@@ -489,7 +490,7 @@ export function IssuesPane({
           so — don't present a capped list as the complete picture. */}
       {!subject && data?.scheduling_node_gap && (
         <p className="text-xs text-theme-text-secondary">
-          Node labels could not be verified. Scheduling issues are shown by workload.
+          Node inventory unavailable ({gapReasonText(data.scheduling_node_gap)}). Scheduling issues are shown by workload.
         </p>
       )}
       {!subject && capped && (
@@ -623,7 +624,7 @@ export function IssuesPane({
                 {/* Only on the open issue: a link icon on every row would be noise. */}
                 {open && issue.id && (
                   <ShareLinkButton
-                    path={issueSharePath(issue.id, location)}
+                    path={issueSharePath(issue.id, location, issue)}
                     subject={{ kind: issue.kind, group: issue.group, namespace: issue.namespace, name: issue.name }}
                     size="sm"
                   />

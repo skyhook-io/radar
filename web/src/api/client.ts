@@ -929,11 +929,11 @@ export function useIssues(namespaces: string[] = [], enabled = true, kind?: stri
   });
 }
 
-export function useSchedulingBlockerMembers(blocker: string, namespaces: string[], enabled: boolean) {
+export function useSchedulingBlockerMembers(blocker: SchedulingBlockerSummary, namespaces: string[], enabled: boolean) {
   return useInfiniteQuery({
-    queryKey: ["issues", namespaces, "blockers", blocker],
+    queryKey: ["issues", namespaces, "blockers", blocker.id, blocker.affected_workloads],
     queryFn: ({ pageParam, signal }) => {
-      const params = new URLSearchParams({ view: "blockers", blocker, limit: "25" });
+      const params = new URLSearchParams({ view: "blockers", blocker: blocker.id, limit: "25" });
       if (namespaces.length) params.set("namespaces", namespaces.join(","));
       if (pageParam) params.set("after", pageParam);
       return fetchJSON<IssuesResponse>(`/issues?${params}`, signal);

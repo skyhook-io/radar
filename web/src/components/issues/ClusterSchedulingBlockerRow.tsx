@@ -11,9 +11,10 @@ export function ClusterSchedulingBlockerRow({
   isNew: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const query = useSchedulingBlockerMembers(blocker.id, namespaces, open);
+  const query = useSchedulingBlockerMembers(blocker, namespaces, open);
   const pages = query.data?.pages ?? [];
-  const incomplete = query.isError || pages.some(page => page.scheduling_node_gap || page.visibility?.impact);
+  const incomplete = query.isError || pages.some(page => page.scheduling_node_gap);
+  const visibility = pages.find(page => page.visibility?.impact)?.visibility?.impact;
   const workloads = [...new Map(pages.flatMap(page => page.issues).map(issue => [issue.id, issue])).values()];
 
   return (
@@ -23,6 +24,7 @@ export function ClusterSchedulingBlockerRow({
       onToggle={() => setOpen(!open)}
       workloads={workloads}
       status={query.isPending ? "loading" : incomplete ? "incomplete" : "ready"}
+      visibility={visibility}
       onRetry={() => { void query.refetch(); }}
       loadingMore={query.isFetchingNextPage}
       onLoadMore={query.hasNextPage && !incomplete ? () => { void query.fetchNextPage(); } : undefined}

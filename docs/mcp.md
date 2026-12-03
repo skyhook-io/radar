@@ -1268,7 +1268,8 @@ To see a summary's workloads, use the same view and filters with its ID in
 `blocker`. Send the returned `next_member_after` as `after` for the next page.
 Use `get_resource` with `include: "scheduling-blocker"` (or `view=blockers`
 on the REST resource issues route) to see local issues with the verified
-blocker ID attached. That read concerns the requested resource.
+blocker ID attached. That read concerns the requested resource. An absent ID means
+Radar did not verify shared blocker membership for that issue.
 
 API group is part of a resource's identity. Radar infers the canonical group for built-in kinds, but callers should pass `group` for a supported CRD or whenever a Kind can exist in more than one group. For example, diagnose an Argo Rollout with:
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -43,8 +44,8 @@ func schedulingBlockerMembership(blocker *issuesapi.SchedulingBlocker) *issuesap
 	return &issuesapi.SchedulingBlockerMembership{ID: schedulingBlockerID(*blocker), SchedulingBlocker: *blocker}
 }
 
-func summarizeSchedulingBlocker(blocker issuesapi.SchedulingBlocker, members []Issue) issuesapi.SchedulingBlockerSummary {
-	firstSeen, unknown, coverage, _ := foldIssueOnset(members)
+func summarizeSchedulingBlocker(blocker issuesapi.SchedulingBlocker, members []Issue) (issuesapi.SchedulingBlockerSummary, time.Time) {
+	firstSeen, unknown, coverage, resourceCreatedAt := foldIssueOnset(members)
 	summary := issuesapi.SchedulingBlockerSummary{
 		ID: schedulingBlockerID(blocker), Blocker: blocker, AffectedWorkloads: len(members),
 	}
@@ -56,7 +57,7 @@ func summarizeSchedulingBlocker(blocker issuesapi.SchedulingBlocker, members []I
 			summary.Severity = member.Severity
 		}
 	}
-	return summary
+	return summary, resourceCreatedAt
 }
 
 func ProjectSchedulingBlockerList(in []Issue, stats ComposeStats, filters Filters, extras []Issue, provider *CacheProvider, blockerID, after string) ListResponse {
@@ -199,7 +200,7 @@ func schedulingBlockerList(members []Issue, stats ComposeStats, severities []Sev
 			}
 		}
 		if len(severities) != 0 && len(result) != 0 {
-			summary := summarizeSchedulingBlocker(result[0].SchedulingBlocker.SchedulingBlocker, result)
+			summary, _ := summarizeSchedulingBlocker(result[0].SchedulingBlocker.SchedulingBlocker, result)
 			if !slices.Contains(severities, summary.Severity) {
 				result = nil
 			}
@@ -240,11 +241,11 @@ func schedulingBlockerList(members []Issue, stats ComposeStats, severities []Sev
 		}
 	}
 	for blocker, group := range groups {
-		summary := summarizeSchedulingBlocker(blocker, group)
+		summary, resourceCreatedAt := summarizeSchedulingBlocker(blocker, group)
 		if len(severities) > 0 && !slices.Contains(severities, summary.Severity) {
 			continue
 		}
-		entry := row{blocker: &summary, anchor: &Issue{Severity: summary.Severity, Source: SourceScheduling, ID: summary.ID}}
+		entry := row{blocker: &summary, anchor: &Issue{Severity: summary.Severity, Source: SourceScheduling, ID: summary.ID, ResourceCreatedAt: resourceCreatedAt}}
 		if summary.FirstSeen != nil {
 			entry.anchor.FirstSeen = *summary.FirstSeen
 		}
