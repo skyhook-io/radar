@@ -522,6 +522,10 @@ spec:
               value: {{ ternary "on" "off" $usage | quote }}
             {{- end }}
             {{- end }}
+            {{- if .Values.hideRadarCloud }}
+            - name: RADAR_CLOUD_FUNNEL
+              value: "off"
+            {{- end }}
             {{- with .Values.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

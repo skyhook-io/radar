@@ -670,6 +670,9 @@ cloud:
 usageReporting:
   enabled: null
 
+# Hide the Radar Cloud button and links in the UI.
+hideRadarCloud: false
+
 # MCP (Model Context Protocol) server for AI tools
 mcp:
   # Opt in to exec_pod; requires pods/exec permission (rbac.podExec for Radar

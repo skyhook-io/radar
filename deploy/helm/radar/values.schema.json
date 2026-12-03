@@ -480,6 +480,7 @@
         "enabled": { "type": ["boolean", "null"] }
       }
     },
+    "hideRadarCloud": { "type": "boolean" },
     "mcp": {
       "type": "object",
       "additionalProperties": true,
