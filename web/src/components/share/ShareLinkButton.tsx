@@ -89,6 +89,7 @@ export function ShareLinkButton({ path, subject, size = 'md' }: ShareLinkButtonP
   const [copyFailed, setCopyFailed] = useState(false)
   const [copied, setCopied] = useState(false)
   const [anchor, setAnchor] = useState<{ top: number; right: number } | null>(null)
+  const placed = anchor !== null
   const triggerRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   // One copy at a time, and nothing after this control is gone: a late answer
@@ -135,7 +136,7 @@ export function ShareLinkButton({ path, subject, size = 'md' }: ShareLinkButtonP
       window.removeEventListener('scroll', place, true)
     }
     // Placed again once the popup is in the page and its height is known.
-  }, [open, shouldRender, anchor !== null, withCloud, copyFailed])
+  }, [open, shouldRender, placed, withCloud, copyFailed])
 
   useEffect(() => {
     if (!open) return
