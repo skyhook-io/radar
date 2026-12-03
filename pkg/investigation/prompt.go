@@ -133,9 +133,8 @@ const (
 
 // Options tune the read-only turn prompts to the product driving the agent.
 type Options struct {
-	Citations  CitationPolicy
-	Metrics    MetricsAvailability
-	OmitChecks bool
+	Citations CitationPolicy
+	Metrics   MetricsAvailability
 }
 
 // ResultDiscipline is what a Radar result does and does not prove. It is part
@@ -179,7 +178,7 @@ func TaskPrompt(target Target, health *HealthSignal, opts Options) string {
 	if target.Group != "" {
 		toolGuidance += fmt.Sprintf(" Pass `group=%s` to every Radar tool that accepts an API group so same-kind resources cannot be confused.", target.Group)
 	}
-	prompt := taskOpening(target.Label(), health) + toolGuidance + " " + answerFormatInstruction + verdictContract(opts.Citations) + storyGuidanceFor(opts.OmitChecks)
+	prompt := taskOpening(target.Label(), health) + toolGuidance + " " + answerFormatInstruction + verdictContract(opts.Citations) + storyGuidance
 	return withMetrics(prompt, opts.Metrics)
 }
 
@@ -215,14 +214,14 @@ func workloadSourcePromptRole(kind, group string) (isPod, isSupportedWorkload, s
 // on every read-only turn: some agent hosts compress resumed context, and a
 // verdict must never silently lose the shape established on the opening turn.
 func FollowUpPrompt(question string, opts Options) string {
-	prompt := question + "\n\n" + followUpInstruction(opts.Citations) + verdictContract(opts.Citations) + storyGuidanceFor(opts.OmitChecks)
+	prompt := question + "\n\n" + followUpInstruction(opts.Citations) + verdictContract(opts.Citations) + storyGuidance
 	return withMetrics(prompt, opts.Metrics)
 }
 
 // VerificationPrompt re-checks the resource after a change, answering as a
 // fresh assessment.
 func VerificationPrompt(question string, opts Options) string {
-	prompt := question + "\n\n" + verifyInstruction + answerFormatInstruction + verdictContract(opts.Citations) + storyGuidanceFor(opts.OmitChecks)
+	prompt := question + "\n\n" + verifyInstruction + answerFormatInstruction + verdictContract(opts.Citations) + storyGuidance
 	return withMetrics(prompt, opts.Metrics)
 }
 
@@ -361,24 +360,9 @@ func verdictContract(policy CitationPolicy) string {
 		"revises_assessment: false on an initial or verification turn. confidence: 0..1. "
 }
 
-const (
-	storyGuidanceHead      = "STORY: prose an on-call engineer reads top to bottom, after the verdict block. Its job is the why: how the evidence leads to the headline, what else was checked, and what the evidence does not cover. It need not repeat the summary; open with whatever the reader must see first, knowing they will look for the result behind the headline. Length and shape are yours: as short as the case allows, never a bullet list restating results. An on-call reader gives it about a minute, so most cases fit in 150-250 words and only a case with several moving parts needs more; a healthy story stops once present health, the limit of any adverse signal, and what would reopen the question are clear. A healthy story says how long the target has been in this state only when a cited result shows it (a pod's start time, a rollout's completion, an event's age); restart or rollout age alone does not establish continuous health, so otherwise say it is healthy at the time of this check and that how long is unknown. "
-	storyGuidanceAuditNote = "Radar's audit findings are posture, not part of the story unless one bears on the cause. "
-	storyGuidanceCardsHead = "PLACING A CARD: put [[radar:evidence=N]] alone on a line, where N is the 0-based index into evidence (the index belongs only in this marker, never in a ref field; and the marker takes the index, never the ev_ reference: [[radar:evidence-ref=...]] is the ledger's marker on a tool result and must not appear in the story, the summary or root_cause), and Radar renders that result's card there; [[radar:evidence=N|compact]] renders its header and your role label, without your note; log cards also retain the last two selected log lines, and a chart starts folded unless you call it the cause or the symptom; the same marker inside a sentence places the card under that paragraph if nothing else places it, and otherwise is a reference back to the card; prefer the own-line form, which lets you choose where the card lands. A marker inside a code span, code block or blockquote is literal text; the story holds no ```json fence of its own. Two or three cards is typical; 6 is the ceiling, not a target. " +
-		"Only results Radar renders as cards can be placed: diagnose, get_resource, list_resources, list_namespaces, list_helm_releases, list_packages or search with at least one row, get_events, get_pod_logs, get_workload_logs, get_changes, get_neighborhood, get_topology, get_helm_release (with its hooks, history and values), get_subject_permissions (with its effective rules), get_prometheus_rules, query_prometheus, discover_metrics, issues"
-	storyGuidanceCardsChecks   = ", top_resources (a ranking; the workload's own row is marked), and get_cluster_audit or get_cluster_upgrade_readiness (only the findings about this resource or its relations become a card; a scan with none becomes a receipt)"
-	storyGuidanceCardsNoChecks = ", and top_resources (a ranking; the workload's own row is marked)"
-	storyGuidanceTail          = "; an empty listing or get_cluster_overview (get_dashboard on older Radars) can be cited in evidence but has no card, so never place it. WHEN TO PLACE: your judgement. Place a card where seeing the result changes how the sentence lands: the log line that names the error, the spec field that is wrong, the chart that shows when. Not every claim needs a card. Every result about this resource that Radar captured is listed under Captured results regardless, and every read is in Activity, so cite a result in evidence without placing it when a card would interrupt the reading, or place it compact when the reader needs the fact but not the detail. Close with what would change the answer, or one clause saying nothing open would, unless that is already plain. "
-)
-
-const storyGuidance = storyGuidanceHead + storyGuidanceAuditNote + storyGuidanceCardsHead + storyGuidanceCardsChecks + storyGuidanceTail
-
-func storyGuidanceFor(omitChecks bool) string {
-	if !omitChecks {
-		return storyGuidance
-	}
-	return storyGuidanceHead + storyGuidanceCardsHead + storyGuidanceCardsNoChecks + storyGuidanceTail
-}
+const storyGuidance = "STORY: prose an on-call engineer reads top to bottom, after the verdict block. Its job is the why: how the evidence leads to the headline, what else was checked, and what the evidence does not cover. It need not repeat the summary; open with whatever the reader must see first, knowing they will look for the result behind the headline. Length and shape are yours: as short as the case allows, never a bullet list restating results. An on-call reader gives it about a minute, so most cases fit in 150-250 words and only a case with several moving parts needs more; a healthy story stops once present health, the limit of any adverse signal, and what would reopen the question are clear. A healthy story says how long the target has been in this state only when a cited result shows it (a pod's start time, a rollout's completion, an event's age); restart or rollout age alone does not establish continuous health, so otherwise say it is healthy at the time of this check and that how long is unknown. Radar's audit findings are posture, not part of the story unless one bears on the cause. " +
+	"PLACING A CARD: put [[radar:evidence=N]] alone on a line, where N is the 0-based index into evidence (the index belongs only in this marker, never in a ref field; and the marker takes the index, never the ev_ reference: [[radar:evidence-ref=...]] is the ledger's marker on a tool result and must not appear in the story, the summary or root_cause), and Radar renders that result's card there; [[radar:evidence=N|compact]] renders its header and your role label, without your note; log cards also retain the last two selected log lines, and a chart starts folded unless you call it the cause or the symptom; the same marker inside a sentence places the card under that paragraph if nothing else places it, and otherwise is a reference back to the card; prefer the own-line form, which lets you choose where the card lands. A marker inside a code span, code block or blockquote is literal text; the story holds no ```json fence of its own. Two or three cards is typical; 6 is the ceiling, not a target. " +
+	"Only results Radar renders as cards can be placed: diagnose, get_resource, list_resources, list_namespaces, list_helm_releases, list_packages or search with at least one row, get_events, get_pod_logs, get_workload_logs, get_changes, get_neighborhood, get_topology, get_helm_release (with its hooks, history and values), get_subject_permissions (with its effective rules), get_prometheus_rules, query_prometheus, discover_metrics, issues, top_resources (a ranking; the workload's own row is marked), and get_cluster_audit or get_cluster_upgrade_readiness (only the findings about this resource or its relations become a card; a scan with none becomes a receipt); an empty listing or get_cluster_overview (get_dashboard on older Radars) can be cited in evidence but has no card, so never place it. WHEN TO PLACE: your judgement. Place a card where seeing the result changes how the sentence lands: the log line that names the error, the spec field that is wrong, the chart that shows when. Not every claim needs a card. Every result about this resource that Radar captured is listed under Captured results regardless, and every read is in Activity, so cite a result in evidence without placing it when a card would interrupt the reading, or place it compact when the reader needs the fact but not the detail. Close with what would change the answer, or one clause saying nothing open would, unless that is already plain. "
 
 // followUpInstruction keeps Findings stable across ordinary questions.
 // Saved runs show agents restating the root cause on most answers; without an

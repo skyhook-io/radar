@@ -48,7 +48,7 @@ func QuestionTaskPrompt(q Question, opts Options) string {
 	prompt := questionOpening(q) +
 		" Start with Radar's `issues` and `get_changes`" + changesWindow(q) + " " + whereToStart(q) + ", and `search` for any resource names in the description." +
 		" If the description is a lookup rather than a problem, answer it briefly in the summary and story, with healthy=true only for what you verified." +
-		" " + answerFormatInstruction + verdictContract(opts.Citations) + storyGuidanceFor(opts.OmitChecks)
+		" " + answerFormatInstruction + verdictContract(opts.Citations) + storyGuidance
 	return withMetrics(prompt, opts.Metrics)
 }
 
@@ -65,7 +65,7 @@ func TargetQuestionPrompt(target Target, health *HealthSignal, q Question, opts 
 		" They asked about " + target.Label() + "; start there, and follow the evidence to adjacent objects when it points elsewhere." +
 		alsoLookIn(q) + targetChanges(q) +
 		" What Radar currently records for it, as context only: " + healthFrame(target.Label(), health) +
-		toolGuidance + " " + answerFormatInstruction + verdictContract(opts.Citations) + storyGuidanceFor(opts.OmitChecks)
+		toolGuidance + " " + answerFormatInstruction + verdictContract(opts.Citations) + storyGuidance
 	return withMetrics(prompt, opts.Metrics)
 }
 
