@@ -204,7 +204,7 @@ const REASON_TITLE: Record<string, string> = {
   KagentNotReported: 'kagent has not reported on it',
   KagentEgressNotApplied: 'Egress grants not applied',
   KagentModelConfigRejected: 'ModelConfig not accepted',
-  KagentAPIKeySecretMissing: 'API key Secret missing',
+  KagentAPIKeySecretMissing: 'API key Secret or key missing',
   KagentModelConfigReferenceMissing: 'ModelConfig reference missing',
   KagentToolDiscoveryFailed: 'Tool discovery failed',
 };

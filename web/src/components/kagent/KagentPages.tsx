@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useSubstratePool, useSubstrateWorkspace, substrateErrorCode } from '../../api/substrateWorkspace'
 import { useConnection } from '../../context/ConnectionContext'
@@ -7,6 +8,7 @@ import {
   FactGrid,
   FactRow,
   FoldSection,
+  Input,
   PaneLoader,
   WorkspaceCard,
   DimensionValue,
@@ -66,6 +68,24 @@ const PLURAL: Record<string, string> = {
   WorkerPool: 'workerpools',
 }
 type Open = (ref: KagentRef) => void
+
+function OfferedTools({ tools }: { tools: string[] }) {
+  const [search, setSearch] = useState('')
+  const filterable = tools.length > 20
+  const query = filterable ? search.trim().toLowerCase() : ''
+  const shown = query ? tools.filter((tool) => tool.toLowerCase().includes(query)) : tools
+  return (
+    <FoldSection title={`Tools offered (${tools.length})`} summary="" attention={false}>
+      {filterable && <Input aria-label="Filter offered tools" placeholder="Filter tools…" value={search} onChange={(e) => setSearch(e.target.value)} className="mb-2 h-8 max-w-52 rounded-md border border-theme-border bg-theme-elevated px-3" />}
+      {shown.length > 0 ? (
+        <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-x-4 gap-y-1 font-mono text-xs text-theme-text-secondary">
+          {shown.map((tool, i) => <li key={i} className="break-words">{tool}</li>)}
+        </ul>
+      ) : <p className="text-xs text-theme-text-tertiary">No tools match your filter.</p>}
+    </FoldSection>
+  )
+}
+
 function UsedBy({ impact, data, onOpen, server }: { impact: KagentImpact; data: KagentWorkspace; onOpen: Open; server?: KagentMCPServer }) {
   const agents = new Map(data.agents.map((a) => [refKey(a.ref), a]))
   return (
@@ -220,8 +240,8 @@ function ReferenceLine({
                   text={
                     ref.kind === 'ModelConfig'
                       ? modelStatus(reading)
-                      : ref.kind === 'RemoteMCPServer' && server
-                        ? mcpStatus(server)
+                      : ref.kind === 'RemoteMCPServer'
+                        ? mcpStatus(reading, server?.failing)
                         : reading.text
                   }
                 />
@@ -321,9 +341,7 @@ function ReferenceLine({
               .
             </p>
             {offeredKnown && offered?.length ? (
-              <FoldSection title={`Tools offered (${offered.length})`} summary="" attention={false}>
-                <p className="break-words text-xs text-theme-text-secondary">{offered.join(', ')}</p>
-              </FoldSection>
+              <OfferedTools tools={offered} />
             ) : (
               <p className="text-xs text-theme-text-secondary">Tools offered: {offeredKnown ? 'none' : 'unknown'}.</p>
             )}
@@ -572,7 +590,8 @@ export function KagentDependencyOverview({ resource, onOpen }: { resource: any; 
   }
   const object = data && (ref.kind === 'ModelConfig' ? data.models : data.mcpServers).find((o) => refKey(o.ref) === refKey(ref))
   const reading = object?.reading ?? readKagent(resource)
-  const model = object && ref.kind === 'ModelConfig' ? (object as KagentModel) : undefined
+  const isModel = ref.kind === 'ModelConfig'
+  const model = object && isModel ? (object as KagentModel) : undefined
   const server = object && ref.kind === 'RemoteMCPServer' ? (object as KagentMCPServer) : undefined
   const storedURL = resource.spec?.url
   const url = storedURL ? stripKagentURLCredentials(storedURL) : undefined
@@ -589,7 +608,7 @@ export function KagentDependencyOverview({ resource, onOpen }: { resource: any; 
         <FactGrid>
           <FactRow label="Status">
             <DimensionValue tone={reading?.tone ?? 'unknown'} source="Reported by kagent">
-              {model ? modelStatus(model.reading) : server ? mcpStatus(server) : (reading?.text ?? 'Not reported')}
+              {reading ? (isModel ? modelStatus(reading) : mcpStatus(reading, server?.failing)) : 'Not reported'}
             </DimensionValue>
           </FactRow>
           {ref.kind === 'ModelConfig' ? (
@@ -607,11 +626,7 @@ export function KagentDependencyOverview({ resource, onOpen }: { resource: any; 
               <DimensionValue tone={tools ? 'neutral' : 'unknown'} source="Tools discovered by kagent">
                 {tools ? `${tools.length} tools` : 'Unknown — controller discovery did not publish a tool list'}
               </DimensionValue>
-              {tools && (
-                <FoldSection title="Tools offered" summary="" attention={false}>
-                  <p className="text-xs">{tools.join(', ') || 'None'}</p>
-                </FoldSection>
-              )}
+              {!!tools?.length && <OfferedTools tools={tools} />}
             </FactRow>
           )}
           <FactRow label="Used by">

@@ -16,6 +16,7 @@ import {
 import { useConnection } from '../../context/ConnectionContext'
 import { ActorsTable } from '../substrate/SubstrateActors'
 import { openSubstrateSettings, showsConnectNotice } from '../substrate/SubstrateConnect'
+import { GoldenBadge } from '../substrate/SubstrateTemplates'
 import { tierReading } from '../substrate/readings'
 import { substrateActorPath, substrateActorsPath } from '../substrate/routes'
 import { Notice, RefreshFailedNotice, SectionTable, Sub, type TableColumn } from '../workspace/layout'
@@ -202,7 +203,7 @@ export function KagentRevisions({
             </span>
           ),
       },
-      { header: 'Golden snapshot', width: '19%', cell: (r) => r.template?.golden.state ?? 'Unknown' },
+      { header: 'Golden snapshot', width: '19%', cell: (r) => r.template ? <GoldenBadge template={r.template} /> : 'Unknown' },
       {
         header: 'Sessions',
         width: '14%',

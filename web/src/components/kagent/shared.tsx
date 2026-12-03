@@ -115,13 +115,20 @@ export function ModelCredentialText({ spec, namespace }: { spec: Record<string, 
     : { mode: 'actorJwt' in spec ? 'actorJwt' : spec.tokenPassthrough === true ? 'tokenPassthrough' : 'none' }
   return <CredentialText credential={credential} />
 }
-export function CredentialText({ credential }: { credential: KagentCredential }) {
-  return credential.secret ? (
-    <span className="break-words font-mono text-xs">
-      {refName(credential.secret)}
-      {credential.key ? ` · key ${credential.key}` : ' · key not named'}
-    </span>
-  ) : (
+export function CredentialText({ credential, stacked }: { credential: KagentCredential; stacked?: boolean }) {
+  if (credential.secret) {
+    const secret = refName(credential.secret)
+    const key = credential.key ? `key ${credential.key}` : 'key not named'
+    return stacked ? (
+      <div className="break-words font-mono text-xs">
+        {secret}
+        <Sub>{key}</Sub>
+      </div>
+    ) : (
+      <span className="break-words font-mono text-xs">{secret} · {key}</span>
+    )
+  }
+  return (
     <span>
       {{
         actorJwt: 'Actor identity',
@@ -203,9 +210,7 @@ export function findingProblem(finding: KagentFinding, readingsByRef?: ReadonlyM
         ? 'Declared dependency missing'
         : finding.reason === 'KagentDependencyNotPermitted'
           ? 'Reference not permitted'
-          : finding.kagentReason === 'APIKeySecretKeyNotFound'
-            ? 'API key Secret key missing'
-            : (issueReasonTitle(finding.reason) ?? finding.subject.kind + ' needs attention'),
+          : (issueReasonTitle(finding.reason) ?? finding.subject.kind + ' needs attention'),
     detail: detail + impact,
     nextStep: finding.action,
     rawDetail: finding.reason.startsWith('KagentDependency') ? undefined : (reading?.message ?? finding.message),

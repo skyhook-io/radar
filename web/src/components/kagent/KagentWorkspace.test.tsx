@@ -1,8 +1,10 @@
+// @vitest-environment jsdom
+import { act, type ReactNode } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ReactNode } from 'react'
-import type { KagentWorkspace } from '../../api/kagent'
+import type { KagentMCPServer, KagentWorkspace } from '../../api/kagent'
 import { ApiError } from '../../api/client'
 import type { SubstrateAPITier, SubstratePoolRow } from '../../api/substrateWorkspace'
 import { toneFillClass } from '@skyhook-io/k8s-ui'
@@ -77,6 +79,25 @@ function runtime(): KagentRuntime {
 }
 const html = (node: ReactNode) => renderToStaticMarkup(<MemoryRouter>{node}</MemoryRouter>).replace(/<!-- -->/g, '')
 const open = vi.fn()
+
+function enterSearch(input: HTMLInputElement, value: string) {
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
+function server(name: string, toolsOffered: string[] = []): KagentMCPServer {
+  return {
+    ref: ref('RemoteMCPServer', name),
+    reading: { state: 'ready', tone: 'healthy', text: 'Ready', summary: 'Tools discovered' },
+    failing: false,
+    toolsOffered,
+    toolsOfferedKnown: true,
+    usedBy: { consumers: 'none', agents: [], count: 0, lowerBound: false },
+  }
+}
+
 beforeEach(() => {
   state.data = undefined
   state.loading = false
@@ -167,7 +188,7 @@ describe('Overview evidence and folding', () => {
     w.coverage.agents.state = 'partial'
     w.counts.agentsByLatestChange = { failed: 2, preparing: 3 }
     w.models[0].usedBy.lowerBound = true
-    w.models[0].usedBy.byRole = { model: 1 }
+    w.models[0].usedBy.byRole = { model: 1, summarizer: 1 }
     const overview = html(<KagentOverview data={w} runtime={runtime()} onOpen={open} />)
     expect(overview).toContain('≥2 failed')
     expect(overview).toContain('≥3 processing')
@@ -185,7 +206,31 @@ describe('Overview evidence and folding', () => {
     w.groups = []
     w.models[0].reading.state = 'stale'
     const out = html(<KagentOverview data={w} runtime={runtime()} onOpen={open} />)
-    expect(out).toContain('0</span></span><span class="text-theme-text-secondary">Models with credential problems</span></a>')
+    expect(out).toContain('0</span> of 1</span><span class="text-theme-text-secondary">Models with credential problems</span></a>')
+  })
+  it('shows inventory totals alongside counts and omits partial denominators', () => {
+    const w = blockedWorkspace()
+    w.counts.agents.n = 4
+    w.counts.agentsByLatestChange = { prepared: 3, blocked: 1 }
+    w.counts.mcpServers.n = 5
+    w.counts.mcpServersFailing.n = 3
+    w.counts.models.n = 5
+    const card = (label: string) => {
+      const d = new DOMParser().parseFromString(html(<KagentOverview data={w} runtime={runtime()} onOpen={open} />), 'text/html')
+      return [...d.querySelectorAll('[aria-label="kagent status"] > a')].find((link) => link.textContent?.includes(label))
+    }
+    expect(card('Agents')?.textContent).toBe('4Agents3 prepared1 blocked')
+    expect(card('Failing MCP servers')?.textContent).toBe('3 of 5Failing MCP servers')
+    expect(card('Models with credential problems')?.textContent).toBe('1 of 5Models with credential problems')
+    w.coverage.mcpServers.state = 'partial'
+    w.counts.mcpServers.lowerBound = true
+    w.counts.mcpServersFailing.lowerBound = true
+    w.coverage.models.state = 'partial'
+    w.counts.models.lowerBound = true
+    for (const label of ['Failing MCP servers', 'Models with credential problems']) {
+      expect(card(label)?.textContent).not.toContain(' of ')
+      expect(card(label)?.querySelector('[aria-label="Lower bound"]')).not.toBeNull()
+    }
   })
   it('keeps a matched Agent beneath the model and presents impact and next step', () => {
     const out = html(<KagentOverview data={blockedWorkspace()} runtime={runtime()} onOpen={open} />)
@@ -215,7 +260,7 @@ describe('Overview evidence and folding', () => {
     expect(html(<KagentAttention data={w} agent={refused.ref} onOpen={open} />)).toContain('Sharing policy refuses the reference')
     expect(html(<KagentAttention data={w} agent={permitted.ref} onOpen={open} />)).toBe('')
   })
-  it("shows unique kagent messages on separate lines", () => {
+  it("shows the first kagent message inline and folds the remaining unique lines", () => {
     const w = blockedWorkspace()
     const other = agent('other')
     const third = agent('third')
@@ -229,7 +274,18 @@ describe('Overview evidence and folding', () => {
       w.groups[0].folded!.push({ finding: a.ref.name, under: 'model' })
     }
     const out = html(<KagentAttention data={w} onOpen={open} />)
+    expect(out).toMatch(/<p[^>]*>Repeated compiler detail<\/p>/)
     expect(out).toMatch(/whitespace-pre-line[^>]*>Repeated compiler detail\nDistinct compiler detail<\/div>/)
+    expect(out.match(/Distinct compiler detail/g)).toHaveLength(1)
+    expect(out.indexOf('Repeated compiler detail')).toBeLessThan(out.indexOf('Affects '))
+  })
+  it("shows a short, single-line redacted kagent message without a disclosure", () => {
+    const w = blockedWorkspace()
+    w.groups[0].folded = []
+    w.models[0].reading.message = 'lookup tools.invalid: no such host ([REDACTED])'
+    const out = html(<KagentAttention data={w} onOpen={open} />)
+    expect(out).toMatch(/<p[^>]*>lookup tools\.invalid: no such host \(\[REDACTED\]\)<\/p>/)
+    expect(out).not.toContain('aria-expanded')
   })
   it('qualifies an empty partial answer and names missing list permission', () => {
     const w = workspace()
@@ -252,7 +308,8 @@ describe('Overview evidence and folding', () => {
     w.counts.agentsByLatestChange = { prepared: 1 }
     const out = html(<KagentOverview data={w} runtime={runtime()} onOpen={open} />)
     expect(out).toContain('Nothing needs attention')
-    expect(out).toContain('1</span><span class="text-theme-text-secondary">Prepared Agents</span>')
+    expect(out).toContain('1</span><span class="text-theme-text-secondary">Agents</span>')
+    expect(out).toContain('1 prepared')
     expect(out).toContain('Substrate is not connected')
     expect(out).not.toContain('0 sessions')
   })
@@ -289,7 +346,7 @@ describe.each([true, false])('inventory tables, wide=%s', (wide) => {
       },
     ]
     const out = html(<KagentMCPServers data={w} onOpen={open} />)
-    expect(out).toContain('Controller discovery failing')
+    expect(out).toContain('Discovery failed')
     expect(out).toContain('Unknown')
     expect(out).toContain('No Agent consumers seen')
   })
@@ -298,6 +355,7 @@ describe.each([true, false])('inventory tables, wide=%s', (wide) => {
     const out = html(<KagentModels data={blockedWorkspace()} onOpen={open} />)
     expect(out).toContain('models/missing')
     expect(out).toContain('OPENAI_API_KEY')
+    expect(out).not.toContain('Agent model: 1')
     expect(out).toContain('kagent 1.0.1 does not report')
   })
 })
@@ -458,6 +516,8 @@ describe('object pages', () => {
     expect(out.replace(/<[^>]+>/g, '')).toContain('Tools asked: missing-tool (missing)')
     expect(out).toContain('Not offered: missing-tool')
     expect(out).toContain('Tools offered (2)')
+    expect(out).toMatch(/<li[^>]*>get-pods<\/li><li[^>]*>get-events<\/li>/)
+    expect(out).not.toContain('Filter offered tools')
     expect(out).toContain('aria-expanded="false"')
   })
   it('explains a blocked latest change without reconstructing the prepared configuration', () => {
@@ -511,6 +571,16 @@ describe('object pages', () => {
     expect(out).toContain('Agent model')
     expect(out).toContain('models/missing')
   })
+  it('uses the shared credential Issue title and omits a single finding’s Secret heading', () => {
+    const w = blockedWorkspace()
+    state.data = w
+    w.findings[1].kagentReason = 'APIKeySecretKeyNotFound'
+    w.models[0].reading.reason = 'APIKeySecretKeyNotFound'
+    w.groups[0].secret = w.models[0].credential.secret
+    const out = html(<KagentDependencyOverview resource={{ kind: 'ModelConfig', metadata: w.models[0].ref }} onOpen={open} />)
+    expect(out).toContain('API key Secret or key missing')
+    expect(out).not.toContain('API key Secret:</')
+  })
   it('leaves absent runtime rows unknown after all summary pages arrive', () => {
     const r = runtime()
     r.completePage = true
@@ -520,11 +590,12 @@ describe('object pages', () => {
 
 it('shows a model sharing refusal ahead of its own healthy reading and names a denied list grant', () => {
   const w = blockedWorkspace()
+  w.agents[0].model!.reading = { state: 'ready', tone: 'healthy', text: 'Accepted', summary: 'Accepted' }
+  expect(html(<KagentAgentsTable data={w} runtime={runtime()} onOpen={open} />)).toContain('References resolved')
   w.agents[0].model!.state = 'notPermitted'
-  w.agents[0].model!.reading = { state: 'ready', tone: 'healthy', text: 'Accepted', summary: 'Resolved' }
   const refused = html(<KagentAgentsTable data={w} runtime={runtime()} onOpen={open} />)
   expect(refused).toContain('Not permitted by allowedNamespaces')
-  expect(refused).not.toContain('Resolved')
+  expect(refused).not.toContain('References resolved')
   w.agents[0].model!.state = 'unread'
   w.agents[0].model!.unread = 'denied'
   expect(html(<KagentAgentsTable data={w} runtime={runtime()} onOpen={open} />)).toContain('list modelconfigs (api.kagent.dev)')
@@ -591,8 +662,9 @@ it('keeps one copy of a dependency finding and labels URL removal only when it c
   const model = state.data.models[0]
   model.reading.message = 'Unique controller message'
   const out = html(<KagentDependencyOverview resource={{ kind: model.ref.kind, metadata: model.ref }} onOpen={open} />)
+  expect(out.match(/<p[^>]*>Unique controller message<\/p>/g)).toHaveLength(1)
+  expect(out.match(/whitespace-pre-line[^>]*>Unique controller message\n/g)).toHaveLength(1)
   expect(out.match(/kagent&#x27;s message/g)).toHaveLength(1)
-  expect(out.match(/Unique controller message/g)).toHaveLength(1)
   state.data = workspace()
   for (const [url, label] of [
     ['https://mcp.example/path', 'URL'],
@@ -638,6 +710,58 @@ it('links overview problems to filtered lists and filters to the matching findin
   )
   expect(filtered).toContain('broken-model')
   expect(filtered).not.toContain('healthy-model')
+})
+
+it.each([
+  ['Search Agents', 'BROKEN-MODEL', 'blocked-edit', 'other-agent', 1],
+  ['Search MCP servers', 'GET-EVENTS', 'matching-server', 'other-server', 0],
+  ['Search models', 'MISSING', 'broken-model', 'other-model', 1],
+] as const)('%s matches fields and updates both segment counts', (label, query, match, other, problems) => {
+  const w = blockedWorkspace()
+  w.agents.push(agent('other-agent'))
+  w.mcpServers = [server('matching-server', ['get-events']), server('other-server')]
+  w.models.push({ ...w.models[0], ref: ref('ModelConfig', 'other-model'), credential: { mode: 'none' } })
+  const view = label === 'Search Agents' ? <KagentAgentsTable data={w} runtime={runtime()} onOpen={open} />
+    : label === 'Search MCP servers' ? <KagentMCPServers data={w} onOpen={open} />
+    : <KagentModels data={w} onOpen={open} />
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  try {
+    act(() => root.render(<MemoryRouter>{view}</MemoryRouter>))
+    const tabs = () => [...host.querySelectorAll('[role="tab"]')].map((t) => t.textContent)
+    expect(tabs()).toEqual(['All2', `Problems${problems}`])
+    expect(host.textContent).toContain(other)
+    enterSearch(host.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!, ` ${query} `)
+    expect(tabs()).toEqual(['All1', `Problems${problems}`])
+    expect(host.textContent).toContain(match)
+    expect(host.textContent).not.toContain(other)
+  } finally {
+    act(() => root.unmount())
+    vi.unstubAllGlobals()
+  }
+})
+
+it('filters a long tool list inside its disclosure', () => {
+  state.data = workspace()
+  const mcp = server('tools', [...Array.from({ length: 20 }, (_, i) => `get-resource-${i}`), 'list-events'])
+  state.data.mcpServers = [mcp]
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  try {
+    act(() => root.render(<MemoryRouter><KagentDependencyOverview resource={{ kind: 'RemoteMCPServer', metadata: mcp.ref }} onOpen={open} /></MemoryRouter>))
+    const toggle = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('Tools offered (21)'))!
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    act(() => toggle.click())
+    const panel = host.querySelector(`[id="${toggle.getAttribute('aria-controls')}"]`)!
+    expect(panel.querySelectorAll('li')).toHaveLength(21)
+    enterSearch(panel.querySelector<HTMLInputElement>('[aria-label="Filter offered tools"]')!, 'EVENTS')
+    expect([...panel.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['list-events'])
+  } finally {
+    act(() => root.unmount())
+    vi.unstubAllGlobals()
+  }
 })
 
 it('preserves namespace and investigation selection on every overview configuration card', () => {

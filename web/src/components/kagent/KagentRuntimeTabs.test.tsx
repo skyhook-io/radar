@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, expect, it, vi } from 'vitest'
-import type { KagentAgentSessions } from '../../api/substrateWorkspace'
+import type { KagentAgentSessions, SubstrateTemplateRow } from '../../api/substrateWorkspace'
 import { ApiError } from '../../api/client'
 import { actorRow, actors, connectedTier, counts, status } from '../substrate/substrate.fixtures'
 import { KagentRevisions, KagentSessionsTab } from './KagentRuntimeTabs'
@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
   enabled: false,
   sessionReads: [] as unknown[],
   templatesEnabled: false,
+  templates: [] as SubstrateTemplateRow[],
   status: undefined as ReturnType<typeof status> | undefined,
   crashed: false,
   haveActors: false,
@@ -37,7 +38,7 @@ vi.mock('../../api/substrateWorkspace', async (original) => ({
   },
   useSubstrateTemplates: (enabled: boolean) => {
     state.templatesEnabled = enabled
-    return { data: { templates: [], coverage: { actors: { state: 'full' } } } }
+    return { data: { templates: state.templates, coverage: { actors: { state: 'full' } } } }
   },
   useSubstrateTemplate: () => ({ data: undefined }),
 }))
@@ -52,6 +53,7 @@ beforeEach(() => {
   state.enabled = false
   state.sessionReads = []
   state.templatesEnabled = false
+  state.templates = []
   state.status = status({ apiTier: connectedTier })
   state.haveActors = false
   state.crashed = false
@@ -168,6 +170,29 @@ it('shows recovery guidance only for a crashed session and gives this Agent a Re
   const crashed = render(<KagentSessionsTab agent={agent} />)
   expect(crashed).toContain('Recover crashed sessions')
   expect(crashed.indexOf('Recover crashed sessions')).toBeLessThan(crashed.indexOf('<table'))
+})
+
+it('shows a proven earlier revision with its sessions and golden snapshot badge', () => {
+  const revision = '0123456789ab'
+  const sessions = counts({ suspended: 2 })
+  state.data = {
+    apiTier: connectedTier, agent, revisions: [], sessions, complete: true,
+    onEarlierRevisions: 2, needAttention: 0, attention: [], hintedEarlierRevisions: 0, sources: ['snapshot'],
+    coverage: { actors: { state: 'full' }, templates: { state: 'full' } },
+  }
+  state.templates = [{
+    atespace: agent.namespace, name: `helper-${revision}`, actors: sessions,
+    golden: { state: 'ready' }, matchingPools: null, matchingPoolsComplete: false, preferredFidelity: 'memory',
+    kagent: { kind: 'agentSession', agent, revision, earlierRevision: true },
+  }]
+  const out = render(<KagentRevisions agent={agent} />)
+  const doc = new DOMParser().parseFromString(out, 'text/html')
+  expect([...doc.querySelectorAll('tbody td')].map((cell) => cell.textContent)).toEqual([
+    revision, 'Earlier', 'Not reported or unread', 'Ready', '2',
+  ])
+  expect(doc.querySelector('tbody .badge-sm')?.textContent).toBe('Ready')
+  expect(out).not.toContain('unprovable earlier revision')
+  expect(render(<KagentSessionsTab agent={agent} />)).toContain('2 on other revisions')
 })
 
 it.each(['notReported', 'notProcessed', 'unknown', 'deleting', 'preparing'])('does not infer compilation failure from an unreported digest (%s)', (latestChange) => {

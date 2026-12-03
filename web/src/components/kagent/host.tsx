@@ -11,7 +11,7 @@ import { DrawerTrailBack } from '../workspace/DrawerTrailBack'
 import { RefreshFailedNotice, ScreenBody } from '../workspace/layout'
 import { KagentAgentRenderer } from './KagentAgentRenderer'
 import { KagentAgentOverview, KagentDependencyOverview } from './KagentPages'
-import { KagentAgentsTable, KagentMCPServers, KagentModels, modelStatus } from './KagentLists'
+import { KagentAgentsTable, KagentMCPServers, KagentModels, modelStatus, mcpStatus } from './KagentLists'
 import { CoverageNotice, KagentGate, useKagentRuntime, changeText, revisionText } from './shared'
 import { KAGENT_GROUP, KAGENT_KINDS, kagentPath } from './routes'
 import { veleroKindListMode } from '../velero/routes'
@@ -104,8 +104,8 @@ export const kagentResourceHost: ResourceHost = {
           ? `Latest change ${r.state === 'ready' ? 'prepared' : changeText(r.state === 'stale' ? 'notProcessed' : r.state).toLowerCase()}`
           : resource.kind === 'ModelConfig'
             ? modelStatus(r)
-            : resource.kind === 'RemoteMCPServer' && r.state === 'ready'
-              ? 'Controller discovery OK'
+            : resource.kind === 'RemoteMCPServer'
+              ? mcpStatus(r)
               : r.text
       return <><Badge severity={healthToSeverity(r.tone)}>{label}</Badge>{resource.kind === 'Agent' && <Badge tone="structural">New sessions {resource.status?.latestSuccessfulRevision ? `revision ${revisionText(resource.status.latestSuccessfulRevision)}` : 'none prepared'}</Badge>}</>
     },

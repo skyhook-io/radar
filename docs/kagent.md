@@ -13,11 +13,11 @@ reads); runtime crashes and pool capacity remain in Substrate's badge.
 
 | Screen | Route | What it shows |
 |---|---|---|
-| Overview | `/kagent` | Prepared/blocked Agents, failing MCP servers, models with credential problems, separate Substrate session context, folded Needs attention groups, then the Agents table. Each finding names its object, Radar's reading, observed affected Agents and their effects, a next step, and kagent's message folded last. Unused broken dependencies follow findings with observed consumers in a folded, lower-priority section. |
+| Overview | `/kagent` | Agent totals and latest-change states, failing MCP servers and models with credential problems against their inventory totals when those totals are exact, separate Substrate session context, folded Needs attention groups, then the Agents table. Each finding names its object, Radar's reading, observed affected Agents and their effects, the first line of kagent's redacted message, and a next step. Longer messages have a disclosure. Unused broken dependencies follow findings with observed consumers in a folded, lower-priority section. |
 | Agents | `/kagent/agents` | Description from the latest change’s root template (inline or read AgentTemplate), latest-change state, the 12-hex new-sessions revision, model and its reading, MCP declarations/failures, sessions/crashes or the unavailable tier, and namespace. |
 | Agent page | `/kagent/agents/<namespace>/<name>?ctx=` | Its own and folded dependency callouts; At a glance verdicts linking to their details; Configuration of the latest change, explicitly qualified when blocked or unprocessed; About and folded kagent conditions. The compact configuration rows show model/credential, tools, subagents, Harness/worker-pool, Harness-model and egress chains, with provenance only for indirect references. Placement describes the prepared template, never a blocked edit's new declarations. Sessions and Revisions tables supplement Spec & status and the generic history/events. |
 | MCP servers | `/kagent/mcpservers` | Controller discovery state, known offered tools, consumers, requested tools not offered, and namespace. Unknown discovery never reads as zero tools. |
-| MCP server page | `/kagent/remotemcpservers/<namespace>/<name>?ctx=` | Problem callouts and At a glance verdicts, About with the redacted URL and header source coordinates, Used by with each Agent's tools and latest-change state, then folded conditions. Offered tools are folded. |
+| MCP server page | `/kagent/remotemcpservers/<namespace>/<name>?ctx=` | Problem callouts and At a glance verdicts, About with the redacted URL and header source coordinates, Used by with each Agent's tools and latest-change state, then folded conditions. The offered-tools disclosure lists names and has a filter for more than 20 tools. |
 | Models | `/kagent/models` | Resolution or credential failure, provider/model, Secret/key coordinates, consumers and roles, namespace, then ModelProviderConfigs (status not reported in kagent 1.0.1). |
 | Model page | `/kagent/modelconfigs/<namespace>/<name>?ctx=` | Problem callouts and At a glance verdicts, About with provider/model and namespace, Used by with roles and effects, then folded conditions. Credential coordinates never include values. |
 
@@ -31,7 +31,9 @@ get-authorized dependency reads, including against older Radars. Get-only access
 useful when the workspace's list reads cannot compose a chain.
 
 Below 1280px tables move secondary facts beneath the name or the fact they
-qualify rather than clipping columns. Loading, not-installed, partial, denied
+qualify rather than clipping columns. The Agents, MCP servers and Models lists
+search the inventory already read, and All and Problems count the matching rows.
+Loading, not-installed, partial, denied
 and failed reads remain distinct. Denied dependencies name the missing list or
 get grant. `kagentWorkspace` advertises the workspace, runtime summary and `kagent=sessions` filter.
 `kagentAttribution` advertises per-Agent sessions and the original attribution filters.
@@ -50,7 +52,9 @@ Actors filtered to that Agent. A session opens its Substrate actor page with an
 **Agent: <name>** return link. Recover through kagent, never by moving or reverting
 its actor directly. Revisions distinguish desired, new-sessions, earlier and
 ambiguous/unprovable attribution; template creation and golden-snapshot state are
-labelled as Substrate facts, with no invented preparation age.
+labelled as Substrate facts, with no invented preparation age. Earlier-revision
+attribution requires the template’s creation time. Substrate’s golden timestamp
+records the end of warm-up, which can follow the creation of a replacement Agent.
 
 Spec & status and the projected chains redact credential literals. The YAML
 view shows the object as stored to whoever may read it, under the exact-kind
@@ -249,11 +253,11 @@ One reading per kind in `pkg/kagent` serves Issues and AI summaries; k8s-ui's `r
 | Any other `Ready=False` reason | The reason (orange) | Warning |
 | `EgressPoliciesApplied=False` (`EgressPolicyNotFound`, `InvalidEgressPolicy`, `EgressGrantConflict`) | Egress not applied: kagent's message, which names the policy. On a Ready object the badge says so | Warning, its own Issue beside any other: kagent reports grants apart from readiness and the runtime runs without them |
 
-Each Issue's `message` is the cause, in kagent's words; its one next step is in `action`. Issues use Radar's own reasons (`pkg/kagent.Reason*`), titled by what they mean for sessions ("No session can start", "Latest change blocked", "Latest change failed", "API key Secret missing", "Tool discovery failed", "Egress grants not applied"…), in the `agent_configuration` category (Configuration); kagent's own reason stays on the condition. The generic Ready-condition walk leaves these five kinds to these rules, so one problem is one Issue and a Preparing agent inside its window raises none. The drawer, REST and MCP keep every condition as kagent wrote it.
+Each Issue's `message` is the cause, in kagent's words; its one next step is in `action`. Issues use Radar's own reasons (`pkg/kagent.Reason*`), titled by what they mean for sessions ("No session can start", "Latest change blocked", "Latest change failed", "API key Secret or key missing", "Tool discovery failed", "Egress grants not applied"…), in the `agent_configuration` category (Configuration); kagent's own reason stays on the condition. The generic Ready-condition walk leaves these five kinds to these rules, so one problem is one Issue and a Preparing agent inside its window raises none. The drawer, REST and MCP keep every condition as kagent wrote it.
 
 **ModelConfig, ModelProviderConfig, RemoteMCPServer.** Their Issues are warnings: an Agent that uses a broken one reports its own blocked reference, with the severity its sessions warrant.
 
-- ModelConfig: Accepted (healthy) when both conditions are True; Rejected (`Accepted=False`, e.g. `ModelConfigMissing`); Blocked (`ResolvedRefs=False`: `APIKeySecretNotFound`, `APIKeySecretKeyNotFound` and the other Secret and ConfigMap reasons; the next step names the Secret, and the key when one is missing).
+- ModelConfig: Accepted (healthy) when both conditions are True. The workspace labels this “References resolved”. Provider authentication is untested. The reading is Rejected for `Accepted=False` (for example `ModelConfigMissing`) and Blocked for `ResolvedRefs=False` (`APIKeySecretNotFound`, `APIKeySecretKeyNotFound` and the other Secret and ConfigMap reasons). The next step names the Secret and identifies a missing key when applicable.
 - ModelProviderConfig: Ready, or the `Ready=False` reason, should a controller write it; kagent 1.0.1 leaves `status` empty (observed), which reads **No status**: "kagent doesn't report status for this kind".
 - RemoteMCPServer: its only condition is `Accepted`. Ready with "Discovered N tools"; **Discovery off** (neutral, not a failure) for `DiscoveryDisabled`, set by the `kagent.dev/discovery` label or `actorJwt`, when each runtime discovers tools itself; Discovery failed for `DiscoveryFailed` (unreachable or not an MCP server, observed) and `InvalidDiscovery` (in the source). An Agent that binds a server whose discovery failed, or a tool name the server doesn't offer, still reads Ready (observed on 1.0.1). That status is the controller's discovery; each agent runtime discovers tools again on every invocation and omits a server's tools when its own attempt fails (`failed to discover MCP tools; omitting toolset for this invocation` in its log), which Radar can't see. The server's Issue says so, and the Agent's drawer shows each bound server's status (below); Radar raises no Issue on the Agent for it.
 

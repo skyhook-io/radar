@@ -52,7 +52,7 @@ export function KagentAttention({ data, onOpen, agent }: { data: KagentWorkspace
   if (!ordered.length) return agent ? null : <p className="text-sm text-theme-text-secondary">{data.counts.findings.lowerBound ? 'Nothing in what Radar can read needs attention.' : 'Nothing needs attention.'}</p>
   const renderGroup = (g: (typeof ordered)[number]) => (
     <div key={g.id} className="space-y-2">
-      {g.secret && (
+      {g.secret && (agent?.kind !== 'ModelConfig' || g.findings.length > 1) && (
         <p className="mb-2 text-sm font-medium text-theme-text-primary">
           {g.findings.length > 1 ? 'Shared API key Secret' : 'API key Secret'}:{' '}
           <span className="font-mono text-xs">{refName(g.secret)}</span>
@@ -67,6 +67,11 @@ export function KagentAttention({ data, onOpen, agent }: { data: KagentWorkspace
         }
         const folded = foldedByLead.get(id) ?? []
         const messages = [...new Set([problem.rawDetail, ...folded.map((f) => readings.get(refKey(f.subject))?.message)].map((message) => message?.trim()).filter(Boolean))]
+        const message = messages.join('\n')
+        const [firstLine, ...remainingLines] = message.split(/\r?\n/)
+        const truncated = firstLine.length > 160
+        const preview = truncated ? `${firstLine.slice(0, 160).trimEnd()}…` : firstLine
+        const rawDetail = truncated || remainingLines.some((line) => line.trim()) ? message : undefined
         const impact = finding.affects
         return <WorkspaceProblemCallout
           key={id}
@@ -76,12 +81,17 @@ export function KagentAttention({ data, onOpen, agent }: { data: KagentWorkspace
           hideOrigin
           subjectIsSelf={!!agent && refKey(agent) === refKey(finding.subject)}
           onNavigate={r => onOpen({ ...r, group: r.group ?? '' })}
-          problem={{ ...problem, rawDetail: messages.join('\n') || undefined }}
-          action={impact && impact.count > 0 ? <div className="w-full text-xs text-theme-text-secondary">
-            <p>Affects {consumersText(impact)}:</p>
-            <ul className="mt-1 flex flex-wrap gap-x-4 gap-y-1">{impact.agents.slice(0, 8).map(a => <li key={refKey(a.agent)} className="flex flex-wrap items-baseline gap-x-2"><KagentName object={a.agent} onOpen={onOpen} /><span>{a.agent.namespace} · {effectText(a.effect)}{folded.some(f => refKey(f.subject) === refKey(a.agent) && f.reason === 'KagentNoPreparedRevision') ? ' · no session can start' : ''}</span></li>)}</ul>
-            {impact.count > 8 && <p>and {impact.count - 8} more Agents.</p>}
-          </div> : undefined}
+          problem={{ ...problem, rawDetail }}
+          action={<>
+            {preview && <p className="mt-1 break-words text-xs text-theme-text-secondary">{preview}</p>}
+            {impact && impact.count > 0 && (
+              <div className="w-full text-xs text-theme-text-secondary">
+                <p>Affects {consumersText(impact)}:</p>
+                <ul className="mt-1 flex flex-wrap gap-x-4 gap-y-1">{impact.agents.slice(0, 8).map(a => <li key={refKey(a.agent)} className="flex flex-wrap items-baseline gap-x-2"><KagentName object={a.agent} onOpen={onOpen} /><span>{a.agent.namespace} · {effectText(a.effect)}{folded.some(f => refKey(f.subject) === refKey(a.agent) && f.reason === 'KagentNoPreparedRevision') ? ' · no session can start' : ''}</span></li>)}</ul>
+                {impact.count > 8 && <p>and {impact.count - 8} more Agents.</p>}
+              </div>
+            )}
+          </>}
         />
       })}
     </div>
@@ -158,20 +168,31 @@ export function KagentOverview({
   </>
   return (
     <>
-      <div className="grid grid-cols-2 gap-3 text-sm text-theme-text-primary xl:grid-cols-4" aria-label="kagent status">
+      <div className="grid grid-cols-2 gap-3 text-sm text-theme-text-primary lg:grid-cols-4" aria-label="kagent status">
         <Link to={withCrossViewParams('/kagent/agents', search)} className={cardClass}>
-          <span className={numberClass}>{unread('agents') ? 'Unknown' : `${bound ? '≥' : ''}${states.prepared ?? 0}`}</span>
-          <span className="text-theme-text-secondary">Prepared Agents</span>
+          <span className={numberClass}>{unread('agents') ? 'Unknown' : countText(data.counts.agents)}</span>
+          <span className="text-theme-text-secondary">Agents</span>
+          {!unread('agents') && <span className="mt-1 block text-xs text-theme-text-secondary">{bound ? '≥' : ''}{states.prepared ?? 0} prepared</span>}
           {!unread('agents') && <span className={`mt-1 block text-xs ${toneTextClass(states.blocked || states.failed ? 'unhealthy' : 'neutral')}`}>{bound ? '≥' : ''}{states.blocked ?? 0} blocked{states.failed ? ` · ${bound ? '≥' : ''}${states.failed} failed` : ''}</span>}
           {!!states.preparing && <span className="block text-xs text-theme-text-tertiary">{bound ? '≥' : ''}{states.preparing} processing</span>}
           {Object.entries(states).filter(([state, count]) => !['prepared', 'blocked', 'failed', 'preparing'].includes(state) && count > 0).map(([state, count]) => <span key={state} className="block text-xs text-theme-text-tertiary">{bound ? '≥' : ''}{count} {changeText(state).toLowerCase()}</span>)}
         </Link>
         <Link to={withCrossViewParams('/kagent/mcpservers?status=problems', search)} className={cardClass}>
-          <span className={`${numberClass} ${data.counts.mcpServersFailing.n ? toneTextClass('alert') : ''}`}>{unread('mcpServers') ? 'Unknown' : <KagentCountValue count={data.counts.mcpServersFailing} />}</span>
+          <span className={`${numberClass} ${data.counts.mcpServersFailing.n ? toneTextClass('alert') : ''}`}>
+            {unread('mcpServers') ? 'Unknown' : <>
+              <KagentCountValue count={data.counts.mcpServersFailing} />
+              {!data.counts.mcpServers.lowerBound && <> of {countText(data.counts.mcpServers)}</>}
+            </>}
+          </span>
           <span className="text-theme-text-secondary">Failing MCP servers</span>
         </Link>
         <Link to={withCrossViewParams('/kagent/models?status=problems', search)} className={cardClass}>
-          <span className={`${numberClass} ${credentialProblems.n ? toneTextClass('alert') : ''}`}>{unread('models') ? 'Unknown' : <KagentCountValue count={credentialProblems} />}</span>
+          <span className={`${numberClass} ${credentialProblems.n ? toneTextClass('alert') : ''}`}>
+            {unread('models') ? 'Unknown' : <>
+              <KagentCountValue count={credentialProblems} />
+              {!data.counts.models.lowerBound && <> of {countText(data.counts.models)}</>}
+            </>}
+          </span>
           <span className="text-theme-text-secondary">Models with credential problems</span>
         </Link>
         <div className={cardClass}>
