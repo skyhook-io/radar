@@ -367,6 +367,70 @@
     "now": "2026-11-23T12:00:00Z"
   },
   {
+    "name": "missing WorkerPool folds the blocked Agent into one critical group",
+    "readWorkerPools": true,
+    "objects": [
+      {
+        "apiVersion": "api.kagent.dev/v1alpha3",
+        "kind": "Agent",
+        "metadata": { "namespace": "agents", "name": "helper", "generation": 1 },
+        "spec": { "harnessRef": { "name": "standard" }, "template": { "inline": {} } },
+        "status": {
+          "conditions": [
+            {
+              "type": "ResolvedRefs",
+              "status": "False",
+              "observedGeneration": 1,
+              "reason": "WorkerPoolNotFound",
+              "message": "WorkerPool \"agents/pool\" not found"
+            },
+            {
+              "type": "Ready",
+              "status": "False",
+              "observedGeneration": 1,
+              "reason": "Blocked",
+              "message": "blocked by ResolvedRefs"
+            }
+          ]
+        }
+      },
+      {
+        "apiVersion": "api.kagent.dev/v1alpha3",
+        "kind": "Harness",
+        "metadata": { "namespace": "agents", "name": "standard" },
+        "spec": { "substrate": { "workerPoolRef": { "name": "pool" } } }
+      }
+    ],
+    "want": {
+      "findings": [
+        {
+          "id": "Agent/agents/helper/KagentNoPreparedRevision",
+          "severity": "critical",
+          "cause": { "target": "WorkerPool/agents/pool", "role": "workerPool", "form": "notFound" }
+        },
+        {
+          "id": "WorkerPool/agents/pool/KagentDependencyMissing",
+          "severity": "warning",
+          "affects": {
+            "agents": { "agents/helper": "blocked" },
+            "count": 1,
+            "lowerBound": false,
+            "consumers": "seen"
+          }
+        }
+      ],
+      "groups": [
+        {
+          "findings": ["WorkerPool/agents/pool/KagentDependencyMissing"],
+          "severity": "critical",
+          "folded": [["Agent/agents/helper/KagentNoPreparedRevision", "WorkerPool/agents/pool/KagentDependencyMissing"]]
+        }
+      ],
+      "counts": { "groups": 1 }
+    },
+    "now": "2026-11-23T12:00:00Z"
+  },
+  {
     "name": "one missing Secret breaks two ModelConfigs",
     "objects": [
       {

@@ -45,6 +45,7 @@ type impactVector struct {
 	Name            string                       `json:"name"`
 	Now             time.Time                    `json:"now"`
 	Objects         []unstructured.Unstructured  `json:"objects"`
+	ReadWorkerPools bool                         `json:"readWorkerPools"`
 	Unread          map[string]string            `json:"unread"`
 	NamespaceLabels map[string]map[string]string `json:"namespaceLabels"`
 	Want            struct {
@@ -88,6 +89,9 @@ func inventoryOf(v impactVector) Inventory {
 	inv := Inventory{Now: v.Now, Kinds: map[string]Objects{}}
 	for _, kind := range Kinds {
 		inv.Kinds[kind] = Objects{Read: func(string) bool { return true }, Complete: true, State: "full"}
+	}
+	if v.ReadWorkerPools {
+		inv.Kinds[KindWorkerPool] = Objects{Read: func(string) bool { return true }, Complete: true, State: "full"}
 	}
 	for i := range v.Objects {
 		u := &v.Objects[i]
@@ -368,6 +372,7 @@ func TestMatchCauseForms(t *testing.T) {
 	refs := []Reference{
 		{Role: RoleTemplate, Target: kagentRef(KindAgentTemplate, "agents", "base")},
 		{Role: RoleHarness, Target: kagentRef(KindHarness, "agents", "default")},
+		{Role: RoleWorkerPool, Target: ObjectRef{Group: WorkerPoolGroup, Kind: KindWorkerPool, Namespace: "agents", Name: "pool"}},
 		{Role: RoleModel, Target: kagentRef(KindModelConfig, "agents", "gpt")},
 		{Role: RoleSubagentModel, Target: kagentRef(KindModelConfig, "shared", "small")},
 		{Role: RoleSummarizer, Target: kagentRef(KindModelConfig, "agents", "summarizer")},
@@ -393,6 +398,7 @@ func TestMatchCauseForms(t *testing.T) {
 		{"ResolvedRefs", `resolve AgentTemplate "agents/base": not found`, "AgentTemplate/agents/base", RoleTemplate, FormNotFound},
 		{"ResolvedRefs", `resolve AgentTemplate "researcher": not found`, "AgentTemplate/agents/researcher", RoleSubagentTemplate, FormNotFound},
 		{"ResolvedRefs", `resolve Harness "agents/default": not found`, "Harness/agents/default", RoleHarness, FormNotFound},
+		{"ResolvedRefs", `WorkerPool "agents/pool" not found`, "WorkerPool/agents/pool", RoleWorkerPool, FormNotFound},
 		{"ResolvedRefs", `resolve RemoteMCPServer "github": not found`, "RemoteMCPServer/tools/github", RoleMCPServer, FormNotFound},
 		{"ResolvedRefs", `resolve RemoteMCPServer "jira": not found`, "RemoteMCPServer/agents/jira", RoleSubagentMCPServer, FormNotFound},
 		{"ResolvedRefs", `resolve RemoteMCPServer "tools/github": reference from namespace "agents" denied by allowedNamespaces`, "RemoteMCPServer/tools/github", RoleMCPServer, FormNotPermitted},
@@ -409,8 +415,8 @@ func TestMatchCauseForms(t *testing.T) {
 		{"ResolvedRefs", `resolve RemoteMCPServer "dup": not found`},
 		// Only quoting a recognized form is not one.
 		{"ResolvedRefs", `failed: resolve ModelConfig "agents/gpt": not found`},
-		// A WorkerPool is Substrate's, not a kagent dependency Radar reads.
-		{"ResolvedRefs", `WorkerPool "agents/pool" not found`},
+		{"ResolvedRefs", `WorkerPool "other/pool" not found`},
+		{"Ready", `WorkerPool "agents/pool" not found`},
 		{"Compatible", `AgentTemplate tool cycle includes "base"`},
 		{"Compatible", `resolve ModelConfig "agents/gpt": not found`},
 		{"Ready", `resolve ModelConfig "agents/gpt": not found`},

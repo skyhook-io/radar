@@ -45,7 +45,8 @@ var (
 	// resolve AgentTemplate "name": not found, a subagent's (compiler.go:237).
 	causeSubagentTemplate = regexp.MustCompile(`^resolve AgentTemplate "([^"/]+)": not found$`)
 	// resolve Harness "ns/name": not found (compiler.go:126).
-	causeHarness = regexp.MustCompile(`^resolve Harness "([^"/]+)/([^"]+)": not found$`)
+	causeHarness    = regexp.MustCompile(`^resolve Harness "([^"/]+)/([^"]+)": not found$`)
+	causeWorkerPool = regexp.MustCompile(`^WorkerPool "([^"/]+)/([^"]+)" not found$`)
 	// resolve RemoteMCPServer "name": not found (compiler.go:284).
 	causeMCPMissing = regexp.MustCompile(`^resolve RemoteMCPServer "([^"/]+)": not found$`)
 	// resolve RemoteMCPServer "ns/name": reference from namespace … (compiler.go:287).
@@ -122,6 +123,9 @@ func matchCause(condition, message string, refs []Reference) *Cause {
 	}
 	if m := causeHarness.FindStringSubmatch(message); m != nil {
 		return pick(FormNotFound, named(KindHarness, m[1], m[2], RoleHarness))
+	}
+	if m := causeWorkerPool.FindStringSubmatch(message); m != nil {
+		return pick(FormNotFound, named(KindWorkerPool, m[1], m[2], RoleWorkerPool))
 	}
 	if m := causeMCPMissing.FindStringSubmatch(message); m != nil {
 		return pick(FormNotFound, func(r Reference) bool {
