@@ -87,7 +87,8 @@ here. Other roles, vendor aggregation or custom bindings may still authorize it.
 
 | Setting | Effect on the new baseline |
 |---|---|
-| `cloud.enabled=false`, `rbac.create=false`, or `cloud.defaultRbac.create=false` | No new roles/bindings |
+| `cloud.enabled=false` or `cloud.defaultRbac.create=false` | No new roles/bindings |
+| `rbac.create=false` | No roles or bindings at all, for Radar or for people. The chart refuses to render it while `cloud.defaultRbac.create` or `rbac.selfUpgrade` is on, so set those to `false` too ([details](security-hardening.md)) |
 | `cloud.defaultRbac.<tier>=false` | No integration bindings for that tier |
 | `cloud.defaultRbac.integrationRead.<tier>=false` | No new integration bindings for that tier; does not remove existing add-ons |
 | `cloud.defaultRbac.clusterScopedRead.<tier>=false` | No new cluster-scoped integration binding; namespaced baseline remains |

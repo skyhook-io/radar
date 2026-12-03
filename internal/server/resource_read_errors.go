@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/skyhook-io/radar/internal/k8s"
 	"log"
 	"net/http"
 	"slices"
@@ -85,6 +86,13 @@ func permissionFailure(checked bool, denial string) *resourceReadFailure {
 // was replaced while it ran, so its rows may mix two clusters.
 var errReadHandlesChanged = errors.New("Radar's cluster connection changed during this read; confirm which cluster Radar is connected to, then retry")
 
+// credentialBearingKinds are the kinds the chart stops granting with
+// rbac.secretAccess: none or manual because they can hold credentials inline.
+var credentialBearingKinds = map[string]bool{
+	"vmagents": true, "vmclusters": true, "vmsingles": true, "bgppeers": true,
+	"remotemcpservers": true, "modelconfigs": true, "harnesses": true, "sandboxtemplates": true,
+}
+
 func collectionFailure(resource string, err error) *resourceReadFailure {
 	code, _ := readplan.CollectorErrorCode(err)
 	switch {
@@ -98,6 +106,10 @@ func collectionFailure(resource string, err error) *resourceReadFailure {
 		return readFailuref(readreason.ReadError, "Kubernetes read did not finish within the request budget; retry with fewer namespaces")
 	case code == readreason.RadarCredentialsRejected:
 		return readFailuref(code, "Kubernetes rejected Radar's collector credentials")
+	case code == readreason.RadarForbidden && k8s.ForceDisableSecretCollection && credentialBearingKinds[resource]:
+		return readFailuref(code, "Radar doesn't read %s on this cluster: they can hold credentials, and a cluster admin turned off Radar's access to Secrets (rbac.secretAccess: none)", resource)
+	case code == readreason.RadarForbidden && k8s.ManualSecretAccess && credentialBearingKinds[resource]:
+		return readFailuref(code, "Radar doesn't read %s here: they can hold credentials, so with rbac.secretAccess: manual the chart doesn't grant them. A cluster admin can grant them to Radar's ServiceAccount", resource)
 	case code == readreason.RadarForbidden:
 		return readFailuref(code, "Radar's collector cannot read %s in the requested scope", resource)
 	case code == readreason.KindUnknown:

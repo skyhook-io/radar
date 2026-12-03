@@ -278,6 +278,8 @@ func cnpgHAClusterDenied(g auth.Grant) integration.ReadSource {
 // to the caller: its meaning differs per object.
 func cnpgHAReadError(err error, g auth.Grant, namespace string) integration.ReadSource {
 	switch {
+	case errors.Is(err, k8s.ErrSecretCollectionDisabled):
+		return integration.ReadSource{State: cnpgHAStateUnavailable, Reason: k8s.SecretCollectionDisabledMessage}
 	case apierrors.IsForbidden(err):
 		return cnpgHADenied(g, namespace)
 	case apierrors.IsNotFound(err):

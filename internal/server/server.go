@@ -1683,6 +1683,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		AgentSigninCheck:             true,
 		HelmSourceIdentity:           true,
 		HelmInventory:                true,
+		SecretLiveRead:               true,
 		ClusterScopedPlaceholder:     true,
 		KueuePendingPosition:         true,
 		RayClusterPods:               true,
@@ -1730,7 +1731,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	caps.MCPReadOnly = s.mcpReadOnly()
 	caps.MCPExecTools = s.mcpHandler != nil && s.mcpExecTools
 	caps.MCPHTTPTools = s.mcpHandler != nil && s.mcpHTTPTools
-	caps.MCPHelmTools = s.mcpHandler != nil && !k8s.ForceDisableHelmWrite
+	caps.MCPHelmTools = s.mcpHandler != nil && k8s.HelmWriteAvailable(s.authConfig.Enabled())
 	caps.MCPApplicationEvidence = s.mcpApplicationEvidenceAvailable(r)
 	caps.Deployment = k8s.DeploymentInfo{Mode: deploymentMode()}
 	if cloudMode() && !pkgauth.UserTokenMode() && cloud.OwnerAccessConfigured() {
@@ -2597,8 +2598,16 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 		s.writeResourceList(w, r, cache, tableMode, kind, group, result, coverage)
 		return
 	}
+	if liveSecretRead(r, kind, group) {
+		s.writeLiveSecretList(w, r, conn, cache, includeSummary, target, namespaces, limit)
+		return
+	}
 	plan, err := typedReadCoverage(cache, key, namespaces, clusterScoped, target.explicit)
-	if len(plan.collected) > 0 {
+	// Under rbac.secretAccess: manual an admin chose where Radar collects
+	// Secrets, so the rest is a gap the answer names, not a narrowing.
+	if gap, ok := manualSecretCollectionGap(cache, key, namespaces, plan); ok && err == nil {
+		plan.gaps = append(plan.gaps, gap)
+	} else if len(plan.collected) > 0 {
 		target = target.narrowedByCollection(plan.collected, plan.uncovered)
 	}
 	if err != nil {
@@ -3190,6 +3199,11 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		// Distinguish an authorized resource lookup from an upstream 404.
 		w.Header().Set("X-Radar-Resource-Read", "true")
+	}
+
+	if liveSecretRead(r, kind, group) {
+		s.writeLiveSecret(w, r, conn, cache, namespace, name)
+		return
 	}
 
 	// A found object proves existence before its store can prove a miss.
@@ -5189,6 +5203,10 @@ func (s *Server) handleCAPIClusterKubeconfig(w http.ResponseWriter, r *http.Requ
 
 	// CAPI stores workload cluster kubeconfig in a Secret named "{cluster-name}-kubeconfig"
 	secretName := name + "-kubeconfig"
+	if k8s.OwnSecretReadBlocked(auth.UserFromContext(r.Context())) {
+		s.writeErrorCode(w, readStatusFor(readreason.RadarKindNotCollected), string(readreason.RadarKindNotCollected), fmt.Sprintf("Radar can't read kubeconfig Secret %q in namespace %q. %s.", secretName, ns, k8s.SecretCollectionDisabledMessage))
+		return
+	}
 	secret, err := client.CoreV1().Secrets(ns).Get(r.Context(), secretName, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) || errors.Is(err, k8score.ErrResourceNotFound) {
@@ -5259,6 +5277,10 @@ func (s *Server) handleCAPIClusterConnect(w http.ResponseWriter, r *http.Request
 
 	// Fetch the kubeconfig Secret
 	secretName := name + "-kubeconfig"
+	if k8s.OwnSecretReadBlocked(auth.UserFromContext(r.Context())) {
+		s.writeErrorCode(w, readStatusFor(readreason.RadarKindNotCollected), string(readreason.RadarKindNotCollected), fmt.Sprintf("Radar can't read kubeconfig Secret %q in namespace %q. %s.", secretName, ns, k8s.SecretCollectionDisabledMessage))
+		return
+	}
 	secret, err := client.CoreV1().Secrets(ns).Get(r.Context(), secretName, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) || errors.Is(err, k8score.ErrResourceNotFound) {

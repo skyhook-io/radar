@@ -1,0 +1,105 @@
+suite: rbac.create=false renders no RBAC
+templates:
+  - clusterrole.yaml
+  - clusterrolebinding.yaml
+  - clusterrole-cluster.yaml
+  - clusterrole-helm.yaml
+  - clusterrole-helm-admin.yaml
+  - cloud-rbac.yaml
+  - cloud-rbac-ai.yaml
+  - cloud-rbac-cluster-read.yaml
+  - cloud-rbac-helm.yaml
+  - cloud-rbac-integration-read.yaml
+  - cloud-rbac-integration-write.yaml
+  - cloud-rbac-node-ops.yaml
+  - cloud-rbac-system.yaml
+  - selfupgrade-role.yaml
+  - selfupgrade-rolebinding.yaml
+set:
+  cloud.token: dummy
+  cloud.url: "wss://cloud.example"
+  cloud.clusterName: test-cluster
+tests:
+  # Every gate that adds RBAC is turned on, so a template missing the
+  # rbac.create gate shows up here.
+  - it: renders no Role, ClusterRole or binding in cloud mode with every RBAC feature on
+    set:
+      rbac:
+        create: false
+        helm: true
+        selfUpgrade: false
+      cloud:
+        enabled: true
+        systemRbac: true
+        aiRbac: true
+        defaultRbac:
+          create: false
+          nodeOps: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no RBAC with auth on and rbac.namespaces set
+    set:
+      auth.mode: proxy
+      rbac:
+        create: false
+        helm: true
+        namespaces: [app]
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: refuses the Radar Cloud role bindings without chart RBAC
+    template: clusterrole.yaml
+    set:
+      rbac.create: false
+      cloud.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "^rbac.create=false renders no RBAC, but cloud.defaultRbac.create=true asks for the Radar Cloud role bindings. Bind the radar:owner, radar:member and radar:viewer groups yourself first"
+
+  - it: refuses in-app upgrades without chart RBAC
+    template: clusterrole.yaml
+    set:
+      rbac:
+        create: false
+        selfUpgrade: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "^rbac.create=false renders no RBAC, but rbac.selfUpgrade=true asks for the Role that lets Radar upgrade itself. Set rbac.selfUpgrade=false. To keep upgrades from Radar Cloud"
+
+  - it: keeps the ServiceAccount's role and binding by default
+    asserts:
+      - hasDocuments:
+          count: 1
+        template: clusterrole.yaml
+      - hasDocuments:
+          count: 1
+        template: clusterrolebinding.yaml
+      - hasDocuments:
+          count: 0
+        template: cloud-rbac.yaml
+
+  - it: keeps the Radar Cloud bindings and self-upgrade Role by default in cloud mode
+    set:
+      cloud.enabled: true
+      rbac.selfUpgrade: true
+    asserts:
+      - hasDocuments:
+          count: 3
+        template: cloud-rbac.yaml
+      - equal:
+          path: roleRef.name
+          value: admin
+        template: cloud-rbac.yaml
+        documentIndex: 0
+      - hasDocuments:
+          count: 4
+        template: cloud-rbac-system.yaml
+      - hasDocuments:
+          count: 1
+        template: selfupgrade-role.yaml
+      - hasDocuments:
+          count: 1
+        template: selfupgrade-rolebinding.yaml

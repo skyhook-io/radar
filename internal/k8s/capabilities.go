@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -133,6 +134,7 @@ type Capabilities struct {
 	PortForward            bool                                  `json:"portForward"`        // Can create pods/portforward
 	Secrets                bool                                  `json:"secrets"`            // Can list secrets
 	SecretsUpdate          bool                                  `json:"secretsUpdate"`      // Can update secrets (inline editing)
+	SecretCollection       SecretCollection                      `json:"secretCollection"`   // Whether Radar collects Secrets (--secret-access)
 	HelmWrite              bool                                  `json:"helmWrite"`          // Helm write ops (detected via secrets/create as sentinel RBAC check)
 	NodeWrite              bool                                  `json:"nodeWrite"`          // Can patch nodes (cordon/uncordon/drain)
 	WorkloadWrites         WorkloadWritePermissions              `json:"workloadWrites"`     // Permissions for workload actions
@@ -203,7 +205,10 @@ type FeatureCapabilities struct {
 	HelmSourceIdentity bool `json:"helmSourceIdentity"`
 	// GET /api/helm/inventory and /api/helm/inventory/{namespace}/{name}, and
 	// error_code release_read_denied on a Helm release read.
-	HelmInventory        bool `json:"helmInventory"`
+	HelmInventory bool `json:"helmInventory"`
+	// With Secret collection off (secretCollection disabled-by-policy), a
+	// signed-in person's Secrets list and Secret page are read live as them.
+	SecretLiveRead       bool `json:"secretLiveRead"`
 	DatadogRightsizing   bool `json:"datadogRightsizing"`
 	DatadogAgentPresence bool `json:"datadogAgentPresence"`
 	ResourceReadCoverage bool `json:"resourceReadCoverage"`
@@ -507,7 +512,20 @@ var (
 	ForceDisableExec bool
 	// ForceDisableLocalTerminal turns the local terminal off (--disable-local-terminal)
 	ForceDisableLocalTerminal bool
+	// ForceDisableSelfUpgrade turns off upgrading Radar from Radar Cloud
+	// (--disable-self-upgrade): the capability is advertised as unavailable and
+	// the self-upgrade endpoint refuses, whatever Radar's RBAC allows.
+	ForceDisableSelfUpgrade bool
 )
+
+// HelmWriteAvailable reports whether Helm writes can run at all, before any
+// RBAC check. authEnabled says whether callers are signed-in people, whose
+// writes run as them; without it Radar's own identity does the writes, and
+// those can't run with Secret collection off because Helm stores each
+// release as a Secret.
+func HelmWriteAvailable(authEnabled bool) bool {
+	return !ForceDisableHelmWrite && (authEnabled || !ForceDisableSecretCollection)
+}
 
 type nsCapEntry struct {
 	caps   NamespaceCapabilities
@@ -534,14 +552,18 @@ func CheckCapabilities(ctx context.Context) (*Capabilities, error) {
 	if conn.Client() == nil {
 		// Return all false if client not initialized (fail closed)
 		log.Printf("Warning: K8s client not initialized, returning restricted capabilities")
-		return &Capabilities{HelmWriteUnavailable: true}, nil
+		caps := &Capabilities{HelmWriteUnavailable: true}
+		applySecretCollection(caps)
+		return caps, nil
 	}
 
 	// Don't start RBAC checks when disconnected — the exec credential plugin
 	// serializes all API calls per-process, so browser-polled capability checks
 	// would block retry/context-switch connectivity tests.
 	if GetConnectionStatus().State == StateDisconnected {
-		return &Capabilities{HelmWriteUnavailable: true}, nil
+		caps := &Capabilities{HelmWriteUnavailable: true}
+		applySecretCollection(caps)
+		return caps, nil
 	}
 
 	// Use the operation context so RBAC checks are canceled on context switch.
@@ -558,7 +580,8 @@ func CheckCapabilities(ctx context.Context) (*Capabilities, error) {
 	// Track API errors to avoid caching transient failures for the full TTL.
 	inCluster := IsInCluster()
 	localTerminal := !inCluster && !ForceDisableLocalTerminal
-	disableHelmWrite, disableExec := ForceDisableHelmWrite, ForceDisableExec
+	// Radar's own identity does the Helm writes these capabilities describe.
+	disableHelmWrite, disableExec := !HelmWriteAvailable(false), ForceDisableExec
 	fallbackNs := conn.capabilityProbeNamespace()
 	var hadErrors atomic.Bool
 
@@ -632,6 +655,7 @@ func CheckCapabilities(ctx context.Context) (*Capabilities, error) {
 	if disableExec {
 		caps.Exec = false
 	}
+	applySecretCollection(caps)
 
 	// Cache the result. Use a short TTL if API errors caused fail-closed results,
 	// so transient K8s API failures don't hide UI controls for a full minute.
@@ -647,6 +671,28 @@ func CheckCapabilities(ctx context.Context) (*Capabilities, error) {
 	state.capabilitiesMu.Unlock()
 
 	return caps, nil
+}
+
+// applySecretCollection records the Secret collection setting. With
+// collection off, Radar's own identity gets no Secret capabilities, whatever
+// its RBAC allows.
+func applySecretCollection(caps *Capabilities) {
+	caps.SecretCollection = CurrentSecretCollection()
+	if ForceDisableSecretCollection {
+		caps.Secrets = false
+		caps.SecretsUpdate = false
+	}
+}
+
+// applyPersonSecretCollection is applySecretCollection for a person's own
+// capabilities. With collection off, a signed-in person reads and saves
+// Secrets live as themselves, so their own RBAC decides.
+func applyPersonSecretCollection(caps *Capabilities, username string) {
+	list, update := caps.Secrets, caps.SecretsUpdate
+	applySecretCollection(caps)
+	if LiveSecretReadAvailable(&pkgauth.User{Username: username}) {
+		caps.Secrets, caps.SecretsUpdate = list, update
+	}
 }
 
 // canI checks if the current user/service account can perform an action.
@@ -732,7 +778,7 @@ func CheckNamespaceCapabilities(ctx context.Context, namespace string) (*Namespa
 	for _, w := range workloadWriteChecks {
 		checks = append(checks, capCheck{group: w.group, resource: w.resource, verb: w.verb, result: w.permission(&result.WorkloadWrites), apiError: w.apiError(&result.Errors.WorkloadWrites)})
 	}
-	if !ForceDisableHelmWrite {
+	if HelmWriteAvailable(false) {
 		checks = append(checks, capCheck{resource: "secrets", verb: "create", result: &result.HelmWrite, apiError: &result.Errors.HelmWrite})
 	}
 
@@ -837,12 +883,10 @@ func CheckCapabilitiesForUser(ctx context.Context, username string, groups []str
 
 func (state *permissionState) checkCapabilitiesForUser(conn *Connection, fallbackNs, identityKey, username string, groups []string) *Capabilities {
 	k8sClient := conn.Client()
-	if k8sClient == nil {
-		return &Capabilities{}
-	}
-
-	if GetConnectionStatus().State == StateDisconnected {
-		return &Capabilities{}
+	if k8sClient == nil || GetConnectionStatus().State == StateDisconnected {
+		caps := &Capabilities{}
+		applySecretCollection(caps)
+		return caps
 	}
 
 	checkCtx, cancel := NewOperationContext(10 * time.Second)
@@ -908,6 +952,7 @@ func (state *permissionState) checkCapabilitiesForUser(conn *Connection, fallbac
 	if disableExec {
 		caps.Exec = false
 	}
+	applyPersonSecretCollection(caps, username)
 
 	ttl := userCapabilitiesTTL
 	if caps.ChecksIncomplete {
@@ -1294,6 +1339,12 @@ type permissionProbe struct {
 }
 
 func (c *Connection) probeResourcePermissions(ctx context.Context, bypassCache bool, dyn dynamic.Interface) permissionProbe {
+	return c.probeResourcePermissionsWith(ctx, bypassCache, dyn, nil)
+}
+
+// probeResourcePermissionsWith uses handedOff, when set, as the manual Secret
+// scan instead of probing every namespace again.
+func (c *Connection) probeResourcePermissionsWith(ctx context.Context, bypassCache bool, dyn dynamic.Interface, handedOff *manualSecretScan) permissionProbe {
 	state := c.permissions()
 	probe := permissionProbe{conn: c, state: state}
 	state.resourcePermsMu.RLock()
@@ -1322,6 +1373,22 @@ func (c *Connection) probeResourcePermissions(ctx context.Context, bypassCache b
 
 	probe.result, probe.hadErrors = probeResourceAccess(ctx, dyn, scopeNamespaces, inputs.forceNamespace)
 	probe.result.ScopeCandidatesTruncated = incomplete
+	if ManualSecretAccess {
+		var scan manualSecretScan
+		if handedOff != nil {
+			scan = *handedOff
+		} else {
+			forced := scopeNamespaces
+			if inputs.forceNamespace {
+				forced = scopeNamespaces[:min(1, len(scopeNamespaces))]
+			}
+			scan = c.scanManualSecretAccess(ctx, dyn, inputs, scopeNamespaces, forced, nil)
+		}
+		applyManualSecretScan(probe.result, scan)
+		if scan.hadErrors {
+			probe.hadErrors = true
+		}
+	}
 	probe.unpublished = true
 	return probe
 }
@@ -1494,6 +1561,13 @@ func pickPrimaryNs(scopeNamespaces []string, scopes map[string]k8score.ResourceS
 func probeResourceAccess(ctx context.Context, dyn dynamic.Interface, scopeNamespaces []string, forceNamespace bool) (*PermissionCheckResult, bool) {
 	perms := &ResourcePermissions{}
 	probes := resourceProbeTargets(perms)
+	if ForceDisableSecretCollection || ManualSecretAccess {
+		// Leaving Secrets out of the scope map, rather than recording them as
+		// denied, is what makes reads report the kind as not collected instead
+		// of Radar being forbidden. Under manual, probeManualSecretAccess
+		// probes them separately, in every namespace.
+		probes = slices.DeleteFunc(probes, func(p resourceProbe) bool { return p.key == k8score.Secrets })
+	}
 
 	type probeOutcome struct {
 		scope            k8score.ResourceScope
@@ -1745,6 +1819,269 @@ func probeResourceAccess(ctx context.Context, dyn dynamic.Interface, scopeNamesp
 		ScopeCandidates:      append([]string(nil), scopeNamespaces...),
 		DeniedNamespaces:     deniedNamespacesByKind,
 	}, hadErrors.Load()
+}
+
+// manualSecretProbeConcurrency bounds the per-namespace Secret probes under
+// --secret-access=manual, which can run once per namespace on a large cluster.
+const manualSecretProbeConcurrency = 16
+
+// The manual Secret scan's own budget: listing namespaces, then one request
+// per namespace. At the client's 50 requests a second, 1,000 namespaces take
+// about 20 seconds; the budget allows three times that.
+var (
+	manualSecretScanBase         = 30 * time.Second
+	manualSecretScanPerNamespace = 60 * time.Millisecond
+)
+
+// errPermissionProbeBudget is the cause set when the startup probe budget runs
+// out. It fits the general probes; the manual Secret scan outlives it.
+var errPermissionProbeBudget = errors.New("resource access probe budget exhausted")
+
+// manualSecretScanContext gives the manual Secret scan a deadline sized for n
+// namespaces. It still ends when ctx is cancelled, or hits a deadline other
+// than the startup probe budget.
+func manualSecretScanContext(ctx context.Context, n int) (context.Context, context.CancelFunc) {
+	scanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), manualSecretScanBase+time.Duration(n)*manualSecretScanPerNamespace)
+	stop := context.AfterFunc(ctx, func() {
+		if !errors.Is(context.Cause(ctx), errPermissionProbeBudget) {
+			cancel()
+		}
+	})
+	return scanCtx, func() { stop(); cancel() }
+}
+
+// manualSecretScan is one probe of the namespaces Radar may list Secrets in
+// under --secret-access=manual. granted and denied keep the order of
+// namespaces. failed lists the namespaces whose probe got no answer; granted
+// includes them, as startup collects a kind optimistically on a transient
+// error. hadErrors marks a scan that did not get an answer for every
+// namespace. perNamespace is set when the scan probed namespace by namespace,
+// after a refused cluster-wide list or under --namespace-scope. onlyNamespaces
+// is set when it probed only namespaces, not every namespace Radar can see.
+type manualSecretScan struct {
+	namespaces      []string
+	scope           k8score.ResourceScope
+	granted, denied []string
+	failed          []string
+	nsErrors        map[string]error
+	probeErr        error
+	hadErrors       bool
+	perNamespace    bool
+	onlyNamespaces  bool
+}
+
+// settle applies the scan's definite answers to current, the namespaces Radar
+// collects Secrets in now. A namespace that answered is added or removed; one
+// whose probe failed, or that the scan didn't reach, keeps its state, so a
+// confirmed revocation takes effect even when other probes failed, and a
+// failed probe never adds a grant. ok is false when the scan answered nothing
+// definite.
+func (s manualSecretScan) settle(current []string) (manualSecretScan, bool) {
+	if s.scope.Enabled && s.scope.Namespace == "" {
+		return s, !s.hadErrors
+	}
+	if !s.perNamespace {
+		return s, false
+	}
+	if !s.hadErrors && !s.onlyNamespaces {
+		return s, true
+	}
+	answered := func(ns string) bool { return slices.Contains(s.granted, ns) && !slices.Contains(s.failed, ns) }
+	var next []string
+	for _, ns := range current {
+		if ns != allSecretNamespaces && !slices.Contains(s.denied, ns) && !answered(ns) {
+			next = append(next, ns)
+		}
+	}
+	for _, ns := range s.granted {
+		if answered(ns) {
+			next = append(next, ns)
+		}
+	}
+	slices.Sort(next)
+	settled := s
+	settled.granted = next
+	settled.scope = k8score.ResourceScope{}
+	if len(next) > 0 {
+		settled.scope = k8score.ResourceScope{Enabled: true, Namespace: next[0]}
+	}
+	return settled, true
+}
+
+// collected is the scan's granted set in the form collectedSecretNamespaces
+// reports a cache's.
+func (s manualSecretScan) collected() []string {
+	switch {
+	case !s.scope.Enabled:
+		return []string{}
+	case s.scope.Namespace == "":
+		return []string{allSecretNamespaces}
+	}
+	return s.granted
+}
+
+// scanManualSecretAccess probes Secrets in every namespace Radar can see,
+// past the scope-candidate cap: an admin's grant in any namespace must be
+// found. fallback is probed when the namespace list is incomplete, and the
+// scan then counts as having errors. forced is the namespace probed under
+// --namespace-scope. first is probed before the rest.
+func (c *Connection) scanManualSecretAccess(ctx context.Context, dyn dynamic.Interface, inputs namespaceListInputs, fallback, forced, first []string) manualSecretScan {
+	namespaces := forced
+	listIncomplete := false
+	if !inputs.forceNamespace {
+		listCtx, cancel := manualSecretScanContext(ctx, 0)
+		accessible, source := c.accessibleNamespaces(listCtx, inputs)
+		cancel()
+		namespaces = fallback
+		if source.Complete() {
+			namespaces = accessible
+		} else {
+			listIncomplete = true
+		}
+	}
+	scanCtx, cancel := manualSecretScanContext(ctx, len(namespaces))
+	defer cancel()
+	scan := probeSecretNamespacesFirst(scanCtx, dyn, namespaces, inputs.forceNamespace, first)
+	if listIncomplete && !(scan.scope.Enabled && scan.scope.Namespace == "") {
+		// Only cluster-wide access is a full answer without the namespace list.
+		scan.hadErrors = true
+	}
+	return scan
+}
+
+// applyManualSecretScan records a manual Secret scan in result.
+func applyManualSecretScan(result *PermissionCheckResult, scan manualSecretScan) {
+	scope := scan.scope
+	result.Scopes[k8score.Secrets] = scope
+	result.Perms.Secrets = scope.Enabled
+	if scope.Enabled && scope.Namespace != "" {
+		result.NamespaceScoped = true
+	}
+	setOrDelete := func(m map[string][]string, v []string) {
+		if len(v) > 0 {
+			m[k8score.Secrets] = v
+		} else {
+			delete(m, k8score.Secrets)
+		}
+	}
+	if result.ScopeNamespaces == nil {
+		result.ScopeNamespaces = map[string][]string{}
+	}
+	if result.DeniedNamespaces == nil {
+		result.DeniedNamespaces = map[string][]string{}
+	}
+	if len(scan.granted) > 1 {
+		setOrDelete(result.ScopeNamespaces, scan.granted)
+	} else {
+		setOrDelete(result.ScopeNamespaces, nil)
+	}
+	setOrDelete(result.DeniedNamespaces, scan.denied)
+	if result.NamespaceProbeErrors == nil {
+		result.NamespaceProbeErrors = map[string]map[string]error{}
+	}
+	if len(scan.nsErrors) > 0 {
+		result.NamespaceProbeErrors[k8score.Secrets] = scan.nsErrors
+	} else {
+		delete(result.NamespaceProbeErrors, k8score.Secrets)
+	}
+	if result.ProbeErrors == nil {
+		result.ProbeErrors = map[string]error{}
+	}
+	if !scope.Enabled && scan.probeErr != nil {
+		result.ProbeErrors[k8score.Secrets] = scan.probeErr
+	} else {
+		delete(result.ProbeErrors, k8score.Secrets)
+	}
+	if scope.Enabled && scope.Namespace != "" {
+		log.Printf("RBAC: Secrets collected in %d of %d namespaces (rbac.secretAccess: manual)", len(scan.granted), len(scan.namespaces))
+	} else if !scope.Enabled {
+		log.Printf("RBAC: Secrets granted in none of %d namespaces (rbac.secretAccess: manual)", len(scan.namespaces))
+	}
+}
+
+// probeSecretNamespaces lists Secrets cluster-wide, then, when that is
+// forbidden, in each of namespaces.
+func probeSecretNamespaces(ctx context.Context, dyn dynamic.Interface, namespaces []string, forceNamespace bool) manualSecretScan {
+	return probeSecretNamespacesFirst(ctx, dyn, namespaces, forceNamespace, nil)
+}
+
+// probeSecretNamespacesFirst is probeSecretNamespaces probing the namespaces
+// in first before the others, so they get an answer when the scan runs out
+// of time. The scan keeps the order of namespaces.
+func probeSecretNamespacesFirst(ctx context.Context, dyn dynamic.Interface, namespaces []string, forceNamespace bool, first []string) manualSecretScan {
+	scan := manualSecretScan{namespaces: namespaces, perNamespace: true}
+	p := resourceProbe{key: k8score.Secrets, gvr: secretsGVR}
+	if !forceNamespace {
+		allowed, forbidden, transient := probeKindAccess(ctx, dyn, p, "")
+		switch {
+		case apierrors.IsUnauthorized(transient):
+			scan.probeErr, scan.hadErrors, scan.perNamespace = transient, true, false
+			return scan
+		case allowed:
+			scan.scope, scan.hadErrors, scan.perNamespace = k8score.ResourceScope{Enabled: true}, transient != nil, false
+			return scan
+		case !forbidden:
+			scan.hadErrors, scan.perNamespace = transient != nil, false
+			return scan
+		}
+	}
+	type outcome struct {
+		allowed, denied bool
+		err             error
+	}
+	outcomes := make([]outcome, len(namespaces))
+	order := make([]int, 0, len(namespaces))
+	for i, ns := range namespaces {
+		if slices.Contains(first, ns) {
+			order = append(order, i)
+		}
+	}
+	for i, ns := range namespaces {
+		if !slices.Contains(first, ns) {
+			order = append(order, i)
+		}
+	}
+	sem := make(chan struct{}, manualSecretProbeConcurrency)
+	var wg sync.WaitGroup
+	for _, i := range order {
+		ns := namespaces[i]
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer func() { <-sem; wg.Done() }()
+			if ctx.Err() != nil {
+				outcomes[i].err = ctx.Err()
+				return
+			}
+			allowed, forbidden, transient := probeKindAccess(ctx, dyn, p, ns)
+			outcomes[i] = outcome{allowed: allowed, denied: !allowed && forbidden && transient == nil, err: transient}
+		}()
+	}
+	wg.Wait()
+	for i, ns := range namespaces {
+		o := outcomes[i]
+		switch {
+		case o.allowed:
+			scan.granted = append(scan.granted, ns)
+		case o.denied:
+			scan.denied = append(scan.denied, ns)
+		}
+		if o.err != nil {
+			scan.hadErrors = true
+			scan.failed = append(scan.failed, ns)
+			if apierrors.IsUnauthorized(o.err) {
+				if scan.nsErrors == nil {
+					scan.nsErrors = map[string]error{}
+				}
+				scan.nsErrors[ns] = o.err
+				scan.probeErr = o.err
+			}
+		}
+	}
+	if len(scan.granted) > 0 {
+		scan.scope = k8score.ResourceScope{Enabled: true, Namespace: scan.granted[0]}
+	}
+	return scan
 }
 
 // GetCachedPermissionResult returns the cached permission check result, if

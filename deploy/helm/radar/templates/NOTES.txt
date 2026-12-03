@@ -88,3 +88,10 @@ other hostname users open Radar at, such as a Gateway listener or load balancer
 hostname, to allowedHosts.
 {{- end }}
 {{- end }}
+{{- if and .Values.rbac.create (or .Values.cloud.enabled (ne $mode "none")) (include "radar.secretAccessRestricted" . | eq "false") }}
+
+Radar's ServiceAccount can read Secrets in {{ if .Values.rbac.namespaces }}the namespaces in rbac.namespaces{{ else }}every namespace{{ end }}.
+Each person still sees only the Secrets their own RBAC allows. To remove this
+access, set rbac.secretAccess=none, or manual to grant it yourself in the
+namespaces you choose.
+{{- end }}

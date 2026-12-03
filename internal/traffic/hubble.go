@@ -30,6 +30,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/portforward"
 )
 
@@ -159,6 +160,9 @@ func (h *HubbleSource) Detect(ctx context.Context) (*DetectionResult, error) {
 	// Port 443 typically means TLS is required
 	if servicePort == 443 && !useTLS {
 		result.Message = fmt.Sprintf("Hubble Relay requires TLS (port 443) but client certs not found in secret %s/%s", relayNamespace, hubbleRelayCertSecret)
+		if k8s.ForceDisableSecretCollection {
+			result.Message = fmt.Sprintf("Hubble Relay requires TLS (port 443), and Radar can't load its client certificate from Secret %s/%s. %s.", relayNamespace, hubbleRelayCertSecret, k8s.SecretCollectionDisabledMessage)
+		}
 		return result, nil
 	}
 
@@ -210,6 +214,9 @@ func (h *HubbleSource) Detect(ctx context.Context) (*DetectionResult, error) {
 
 // loadTLSConfig attempts to load TLS credentials from the hubble-relay-client-certs secret
 func (h *HubbleSource) loadTLSConfig(ctx context.Context, namespace string) (*tls.Config, bool) {
+	if k8s.ForceDisableSecretCollection {
+		return nil, false
+	}
 	secret, err := h.k8sClient.CoreV1().Secrets(namespace).Get(ctx, hubbleRelayCertSecret, metav1.GetOptions{})
 	if err != nil {
 		log.Printf("[hubble] TLS cert secret not found in %s/%s: %v", namespace, hubbleRelayCertSecret, err)

@@ -22,6 +22,8 @@ type sarServer struct {
 	reviews atomic.Int32
 	failing atomic.Bool
 	gate    atomic.Pointer[chan struct{}]
+	// refuseSecrets names a user refused every Secret verb.
+	refuseSecrets atomic.Pointer[string]
 }
 
 // hold makes reviews wait until the returned release runs (also at cleanup).
@@ -53,7 +55,9 @@ func useSARServer(t *testing.T) *sarServer {
 			http.Error(w, "bad review", http.StatusBadRequest)
 			return
 		}
-		review.Status.Allowed = true
+		ra := review.Spec.ResourceAttributes
+		refused := s.refuseSecrets.Load()
+		review.Status.Allowed = !(refused != nil && review.Spec.User == *refused && ra != nil && ra.Resource == "secrets")
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(review)
 	}))

@@ -18,7 +18,7 @@ import (
 // the two presenters render identical recovery commands.
 type cloudCommandTarget = cloudinstall.CommandTarget
 
-func printPreparedInstallPlan(w io.Writer, prepared *cloudinstall.PreparedProvision, enableCloudFeatures, noSelfUpgrade bool) {
+func printPreparedInstallPlan(w io.Writer, prepared *cloudinstall.PreparedProvision, enableCloudFeatures bool) {
 	fmt.Fprintln(w, cliui.New(w).Bold("Plan:"))
 	fmt.Fprintf(w, "  Kubernetes target: namespace %q, Helm release %q\n", prepared.Namespace(), prepared.ReleaseName())
 	if prepared.Mode() == cloudinstall.ProvisionFresh {
@@ -44,12 +44,20 @@ func printPreparedInstallPlan(w io.Writer, prepared *cloudinstall.PreparedProvis
 		}
 		fmt.Fprintf(w, "  Failure rollback: Helm atomic rollback to the pre-adoption release (currently revision %d)\n", prepared.CurrentRevision())
 	}
-	if noSelfUpgrade {
-		fmt.Fprintln(w, "  Future one-click agent upgrades: disabled by --no-self-upgrade")
-	} else {
-		fmt.Fprintln(w, "  Future one-click agent upgrades: enabled for organization owners; no upgrade runs automatically (opt out with --no-self-upgrade)")
-	}
+	fmt.Fprintf(w, "  Future one-click agent upgrades: %s\n", selfUpgradePlan(prepared.SelfUpgradeDisabled(), prepared.SelfUpgradeOffReason()))
 	fmt.Fprintln(w)
+}
+
+// selfUpgradePlan is the plan's self-upgrade line. offReason is the existing
+// release's setting that kept it off by default.
+func selfUpgradePlan(disabled bool, offReason string) string {
+	switch {
+	case offReason != "":
+		return "disabled because the existing release sets " + offReason
+	case disabled:
+		return "disabled by --no-self-upgrade"
+	}
+	return "enabled for organization owners; no upgrade runs automatically (opt out with --no-self-upgrade)"
 }
 
 func printGitOpsInstallPlan(w io.Writer, plan cloudInstallPlan, target helm.PreparedChartSummary, enableCloudFeatures bool) {

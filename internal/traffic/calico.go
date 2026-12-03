@@ -275,6 +275,9 @@ func imageTag(image string) string {
 // operator renewed is picked up without restarting Radar. Its errors are
 // written for the user.
 func (c *CalicoSource) loadClientTLS(ctx context.Context, namespace string) (*tls.Config, error) {
+	if k8s.ForceDisableSecretCollection {
+		return nil, fmt.Errorf("Radar can't load Calico Whisker's client certificate from Secret %s/%s, so it can't connect to Calico Goldmane. %s.", namespace, whiskerClientSecret, k8s.SecretCollectionDisabledMessage)
+	}
 	secret, err := c.k8sClient.CoreV1().Secrets(namespace).Get(ctx, whiskerClientSecret, metav1.GetOptions{})
 	if err != nil {
 		return nil, whiskerReadError(err, "Secret", namespace, whiskerClientSecret)

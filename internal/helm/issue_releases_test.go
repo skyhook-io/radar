@@ -3,6 +3,7 @@ package helm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/helmhistory"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 
@@ -574,6 +576,7 @@ func TestAddUnreadNamespaces(t *testing.T) {
 		// and nothing was left out; its 403 still isn't the caller's fault.
 		{name: "an unanswered check downgrades a whole denial with nothing left out", unchecked: helmSource(denied), incomplete: true, want: helmSource(failed), wantIncomplete: true},
 		{name: "a complete read stays complete when a check went unanswered", want: issuesapi.UncheckedSource{}},
+		{name: "collection disabled by policy keeps its reason over namespaces left out", unchecked: helmSource(issuesapi.UncheckedReasonCollectionDisabledByPolicy), incomplete: true, unread: []string{"team-b"}, checked: true, want: helmSource(issuesapi.UncheckedReasonCollectionDisabledByPolicy), wantIncomplete: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, incomplete := AddUnreadNamespaces(tc.unchecked, tc.incomplete, tc.unread, tc.checked)
@@ -581,5 +584,40 @@ func TestAddUnreadNamespaces(t *testing.T) {
 				t.Fatalf("got %+v %v, want %+v %v", got, incomplete, tc.want, tc.wantIncomplete)
 			}
 		})
+	}
+}
+
+// With Secret collection off, Radar's own identities never read Helm's
+// storage: the check is reported unchecked for that reason, not as a denial
+// of the caller, while a person's read still goes through their own access.
+func TestIssueReleasesUncheckedWhenSecretCollectionDisabled(t *testing.T) {
+	prev := k8s.ForceDisableSecretCollection
+	k8s.ForceDisableSecretCollection = true
+	t.Cleanup(func() { k8s.ForceDisableSecretCollection = prev })
+
+	// Nothing listens here: a read that does run fails to connect, which is
+	// not the policy error.
+	c := &Client{restConfig: &rest.Config{Host: "http://127.0.0.1:1"}}
+	system := &pkgauth.User{Username: "radar:system:alerts", Groups: []string{"radar:system"}}
+	for name, user := range map[string]*pkgauth.User{"service account": nil, "background identity": system} {
+		t.Run(name, func(t *testing.T) {
+			releases, err := c.ListIssueReleasesAcrossNamespaces(context.Background(), []string{"default"}, user)
+			if releases != nil || !errors.Is(err, k8s.ErrSecretCollectionDisabled) {
+				t.Fatalf("got %v %v, want ErrSecretCollectionDisabled", releases, err)
+			}
+			got, unchecked := ReportIssueRead(context.Background(), err, "", nil, []string{"default"})
+			want := issuesapi.UncheckedSource{Source: issuesapi.UncheckedSourceHelm, Reason: issuesapi.UncheckedReasonCollectionDisabledByPolicy}
+			if !unchecked || !reflect.DeepEqual(got, want) {
+				t.Fatalf("unchecked = %v %+v, want %+v", unchecked, got, want)
+			}
+			if IssueReadDenied(err) {
+				t.Fatal("a policy setting was reported as the caller being denied")
+			}
+		})
+	}
+
+	person := &pkgauth.User{Username: "alice", Groups: []string{"devs"}}
+	if _, err := c.ListIssueReleasesAcrossNamespaces(context.Background(), []string{"default"}, person); errors.Is(err, k8s.ErrSecretCollectionDisabled) {
+		t.Fatal("a person's own read was blocked by the Secret collection setting")
 	}
 }

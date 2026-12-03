@@ -388,6 +388,78 @@ func TestPrepareCloudUpgradePinsReleaseAndUpgradesToChartAppVersion(t *testing.T
 	}
 }
 
+// The chart refuses rbac.selfUpgrade=true on a release that sets
+// disableSelfUpgrade: true or rbac.secretAccess: none. The release values a
+// caller reads first say so, and adopting with selfUpgrade off passes the
+// dry run that selfUpgrade on fails.
+func TestCloudUpgradeSelfUpgradeAgainstReleaseSettings(t *testing.T) {
+	for name, releaseValues := range map[string]map[string]any{
+		"disableSelfUpgrade": {"disableSelfUpgrade": true},
+		"secretAccess none":  {"rbac": map[string]any{"secretAccess": "none", "traffic": false}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := memoryActionConfig(t)
+			currentChart, err := loader.Load("../../deploy/helm/radar")
+			if err != nil {
+				t.Fatal(err)
+			}
+			currentChart.Metadata.Version = "1.23.0"
+			currentChart.Metadata.AppVersion = "1.23.0"
+			current, err := runServerDryRun(context.Background(), cfg, &InstallRequest{
+				ReleaseName: "radar", Namespace: "default", ChartName: "radar", Version: "1.23.0", Repository: "unused",
+				Values: releaseValues,
+			}, currentChart)
+			if err != nil {
+				t.Fatalf("render current release: %v", err)
+			}
+			current.Info.Status = release.StatusDeployed
+			current.Config = releaseValues
+			if err := cfg.Releases.Create(current); err != nil {
+				t.Fatal(err)
+			}
+
+			summary, err := cloudReleaseValuesWith(cfg, "radar")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name == "disableSelfUpgrade" && (!summary.DisableSelfUpgrade || summary.SecretAccess != "auto") {
+				t.Fatalf("summary = %+v, want disableSelfUpgrade and secretAccess auto", summary)
+			}
+			if name == "secretAccess none" && (summary.DisableSelfUpgrade || summary.SecretAccess != "none") {
+				t.Fatalf("summary = %+v, want secretAccess none", summary)
+			}
+
+			targetChart, err := loader.Load("../../deploy/helm/radar")
+			if err != nil {
+				t.Fatal(err)
+			}
+			targetChart.Metadata.Version = "1.24.0"
+			targetChart.Metadata.AppVersion = "1.24.0"
+			server := preparedChartServer(t, targetChart)
+			defer server.Close()
+			prepare := func(selfUpgrade bool) error {
+				_, err := (&Client{}).prepareCloudUpgradeWith(context.Background(), cfg, InstallRequest{
+					ReleaseName: "radar", Namespace: "default", ChartName: "radar", Repository: server.URL,
+					Values: map[string]any{
+						"cloud": map[string]any{
+							"enabled": true, "url": "wss://cloud.invalid/agent",
+							"clusterName": "cluster-id", "existingSecret": "radar-cloud-config",
+						},
+						"rbac": map[string]any{"selfUpgrade": selfUpgrade},
+					},
+				}, "1.5.4")
+				return err
+			}
+			if err := prepare(true); err == nil || !strings.Contains(err.Error(), "rbac.selfUpgrade=true conflicts") {
+				t.Fatalf("selfUpgrade on: err = %v, want the chart's conflict", err)
+			}
+			if err := prepare(false); err != nil {
+				t.Fatalf("selfUpgrade off: %v", err)
+			}
+		})
+	}
+}
+
 func TestResolvePreparedChartSummaryUsesVerifiedArchive(t *testing.T) {
 	loaded, err := loader.Load("../../deploy/helm/radar")
 	if err != nil {

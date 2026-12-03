@@ -38,13 +38,45 @@
 {{- fail "cloud.defaultRbac.nodeOps cannot be used with rbac.namespaces: node operations act on the whole cluster. Set nodeOps to false." }}
 {{- end }}
 {{- range $.Values.extraArgs }}
-{{- if regexMatch "^--?(namespace-scope|rbac-namespaces)(=|$)" (toString .) }}
-{{- fail (printf "extraArgs %s conflicts with rbac.namespaces, which sets Radar's namespaces. Remove it from extraArgs." (toString .)) }}
+{{- $arg := tpl (toString .) $ }}
+{{- if regexMatch "^--?(namespace-scope|rbac-namespaces)(=|$)" $arg }}
+{{- fail (printf "extraArgs %s conflicts with rbac.namespaces, which sets Radar's namespaces. Remove it from extraArgs." $arg) }}
 {{- end }}
 {{- end }}
 {{- $tag := toString $.Values.image.tag }}
 {{- if and (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+" $tag) (semverCompare "<1.19.1-0" $tag) }}
 {{- fail (printf "rbac.namespaces requires Radar 1.19.1 or later, but image.tag pins %s. Unset image.tag to use the chart's version, or pin 1.19.1 or later." $tag) }}
+{{- end }}
+{{- end }}
+{{- $typedFlags := list }}
+{{- if .Values.disableHelmWrite }}
+{{- $typedFlags = append $typedFlags (list "disable-helm-write" "disableHelmWrite=true" "--disable-helm-write") }}
+{{- end }}
+{{- if .Values.disableExec }}
+{{- $typedFlags = append $typedFlags (list "disable-exec" "disableExec=true" "--disable-exec") }}
+{{- end }}
+{{- if .Values.disableSelfUpgrade }}
+{{- $suTag := toString .Values.image.tag }}
+{{- if and (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+" $suTag) (semverCompare "<1.23.0-0" $suTag) }}
+{{- fail (printf "disableSelfUpgrade=true requires Radar 1.23.0 or later, but image.tag pins %s, which doesn't know --disable-self-upgrade and would not start. Unset image.tag to use the chart's version, or pin 1.23.0 or later." $suTag) }}
+{{- end }}
+{{- $typedFlags = append $typedFlags (list "disable-self-upgrade" "disableSelfUpgrade=true" "--disable-self-upgrade") }}
+{{- end }}
+{{- if include "radar.secretAccessRestricted" . | eq "true" }}
+{{- $saValue := toString .Values.rbac.secretAccess }}
+{{- $saTag := toString .Values.image.tag }}
+{{- if and (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+" $saTag) (semverCompare "<1.23.0-0" $saTag) }}
+{{- fail (printf "rbac.secretAccess=%s requires Radar 1.23.0 or later, but image.tag pins %s, which doesn't know --secret-access=%s and would not start. Unset image.tag to use the chart's version, or pin 1.23.0 or later." $saValue $saTag $saValue) }}
+{{- end }}
+{{- $typedFlags = append $typedFlags (list "secret-access" (printf "rbac.secretAccess=%s" $saValue) (printf "--secret-access=%s" $saValue)) }}
+{{- end }}
+{{- range $flag := $typedFlags }}
+{{- range $.Values.extraArgs }}
+{{- /* Evaluate first: extraArgs render through tpl, so a templated value must not slip past the check. */}}
+{{- $arg := tpl (toString .) $ }}
+{{- if regexMatch (printf "^--?%s(=|$)" (index $flag 0)) $arg }}
+{{- fail (printf "extraArgs %s conflicts with %s, which sets %s. Remove it from extraArgs." $arg (index $flag 1) (index $flag 2)) }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- $basePath := include "radar.basePath" . -}}
@@ -234,6 +266,15 @@ spec:
             {{- end }}
             {{- if .Values.disableExec }}
             - --disable-exec
+            {{- end }}
+            {{- if .Values.disableHelmWrite }}
+            - --disable-helm-write
+            {{- end }}
+            {{- if .Values.disableSelfUpgrade }}
+            - --disable-self-upgrade
+            {{- end }}
+            {{- if include "radar.secretAccessRestricted" . | eq "true" }}
+            - --secret-access={{ .Values.rbac.secretAccess }}
             {{- end }}
             {{- if .Values.mcp.httpTools }}
             - --mcp-http-tools
