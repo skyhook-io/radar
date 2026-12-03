@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/skyhook-io/radar/internal/featureaccess"
@@ -55,8 +56,21 @@ func toolDescriptionFor(name string, includeWrites bool, disabled featureaccess.
 		if disabled.Has(featureaccess.FeatureChecks) {
 			return searchDescriptionFor(disabled), true
 		}
+	case "get_runtime_versions":
+		if disabled.Has(featureaccess.FeatureChecks) {
+			return getRuntimeVersionsDescriptionFor(disabled), true
+		}
 	}
 	return "", false
+}
+
+var searchInputSchemaWithoutChecks = searchInputSchemaFor(featureaccess.ParseHeader(featureaccess.FeatureChecks))
+
+func toolInputSchemaFor(name string, disabled featureaccess.Disabled) (any, bool) {
+	if name == "search" && disabled.Has(featureaccess.FeatureChecks) {
+		return searchInputSchemaWithoutChecks, true
+	}
+	return nil, false
 }
 
 func filterDisabledFeaturesMiddleware(includeWrites, includeExec bool) mcpsdk.Middleware {
@@ -88,9 +102,16 @@ func filterDisabledFeaturesMiddleware(includeWrites, includeExec bool) mcpsdk.Mi
 						if feature, gated := disabledToolFeature[tool.Name]; gated && disabled.Has(feature) {
 							continue
 						}
-						if desc, changed := toolDescriptionFor(tool.Name, includeWrites, disabled); changed {
+						desc, descChanged := toolDescriptionFor(tool.Name, includeWrites, disabled)
+						schema, schemaChanged := toolInputSchemaFor(tool.Name, disabled)
+						if descChanged || schemaChanged {
 							clone := *tool
-							clone.Description = desc
+							if descChanged {
+								clone.Description = desc
+							}
+							if schemaChanged {
+								clone.InputSchema = schema
+							}
 							tool = &clone
 						}
 						filtered = append(filtered, tool)
@@ -245,6 +266,40 @@ func queryPrometheusDescriptionFor(disabled featureaccess.Disabled) string {
 		"High-cardinality queries must be wrapped in topk(5, ...): oversized results return a " +
 		"summary with a suggested rewrite instead of data. " +
 		"OpenObserve is cluster-scoped; elsewhere filter by cluster label."
+}
+
+func getRuntimeVersionsDescriptionFor(disabled featureaccess.Disabled) string {
+	trivyHint := ", so also search Trivy reports for the CVE"
+	if disabled.Has(featureaccess.FeatureChecks) {
+		trivyHint = ""
+	}
+	return "Lists which running workloads use which runtime version, for runtime CVEs " +
+		"(PHP, Node, Python, Go, Java, …). Reads the version each running image declares in its " +
+		"config (PHP_VERSION etc., set by Docker official images and inherited by images built " +
+		"FROM them) for the digest the Pod runs: manifest and config only. Declared, not proof; " +
+		"misses runtimes installed from distro packages" + trivyHint + ". Pass runtime and fixed_in to rank images below their branch's fix. A status " +
+		"other than ok means unknown, not absent."
+}
+
+func searchFilterDescriptionFor(disabled featureaccess.Disabled) string {
+	reportBinding := ", report (Trivy findings; the binding matches one finding)"
+	if disabled.Has(featureaccess.FeatureChecks) {
+		reportBinding = ""
+	}
+	return "CEL boolean predicate. Bindings: object (sanitized; no Secret data), kind, apiVersion, metadata, spec, status, labels, annotations" +
+		reportBinding +
+		". Guard fields with has(spec.sources); check map keys with '\"app\" in labels'. Example, Deployments with zero or unreported ready replicas: 'kind == \"Deployment\" && (!has(status.readyReplicas) || status.readyReplicas == 0)'"
+}
+
+func searchInputSchemaFor(disabled featureaccess.Disabled) *jsonschema.Schema {
+	schema, err := jsonschema.For[searchInput](nil)
+	if err != nil {
+		panic(err)
+	}
+	if prop := schema.Properties["filter"]; prop != nil {
+		prop.Description = searchFilterDescriptionFor(disabled)
+	}
+	return schema
 }
 
 func searchDescriptionFor(disabled featureaccess.Disabled) string {

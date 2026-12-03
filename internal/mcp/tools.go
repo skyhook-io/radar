@@ -306,14 +306,8 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 	// --- Runtime versions of running images (read-only) ---
 
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
-		Name: "get_runtime_versions",
-		Description: "Lists which running workloads use which runtime version, for runtime CVEs " +
-			"(PHP, Node, Python, Go, Java, …). Reads the version each running image declares in its " +
-			"config (PHP_VERSION etc., set by Docker official images and inherited by images built " +
-			"FROM them) for the digest the Pod runs: manifest and config only. Declared, not proof; " +
-			"misses runtimes installed from distro packages, so also search Trivy reports for the " +
-			"CVE. Pass runtime and fixed_in to rank images below their branch's fix. A status " +
-			"other than ok means unknown, not absent.",
+		Name:        "get_runtime_versions",
+		Description: getRuntimeVersionsDescriptionFor(featureaccess.Disabled{}),
 		Annotations: readOnly,
 	}, logToolCall("get_runtime_versions", handleGetRuntimeVersions))
 
@@ -408,6 +402,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name:        "search",
 		Description: searchDescriptionFor(featureaccess.Disabled{}),
+		InputSchema: searchInputSchemaFor(featureaccess.Disabled{}),
 		Annotations: readOnly,
 	}, logToolCall("search", handleSearch))
 
@@ -705,7 +700,7 @@ type searchInput struct {
 	Namespace string `json:"namespace,omitempty" jsonschema:"optional namespace scope, as an inline ns: modifier; overrides inline ones. Skips cluster-scoped kinds unless kind: names one"`
 	Limit     int    `json:"limit,omitempty" jsonschema:"max hits returned (default 50, max 500)"`
 	Include   string `json:"include,omitempty" jsonschema:"per-hit detail: summary (default), raw, or none"`
-	Filter    string `json:"filter,omitempty" jsonschema:"CEL boolean predicate. Bindings: object (sanitized; no Secret data), kind, apiVersion, metadata, spec, status, labels, annotations, report (Trivy findings; the binding matches one finding). Guard fields with has(spec.sources); check map keys with '\"app\" in labels'. Example, Deployments with zero or unreported ready replicas: 'kind == \"Deployment\" && (!has(status.readyReplicas) || status.readyReplicas == 0)'"`
+	Filter    string `json:"filter,omitempty"`
 	Context   string `json:"context,omitempty" jsonschema:"per-hit context: 'basic' (default) attaches health, issueCount, crossplanePause and managedBy. 'none' returns bare hits"`
 }
 

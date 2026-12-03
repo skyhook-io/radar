@@ -105,10 +105,24 @@ func TestDisabledFeaturesMCPCatalogAndCalls(t *testing.T) {
 		t.Errorf("tools/list with cost,checks disabled must keep top_resources")
 	}
 	for _, tool := range listResult.Tools {
+		schemaRaw, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatalf("marshal input schema for %q: %v", tool.Name, err)
+		}
+		schemaText := string(schemaRaw)
 		for _, omitted := range omittedTools {
 			if strings.Contains(tool.Description, omitted) {
 				t.Errorf("tool %q description still mentions omitted tool %q when cost,checks disabled:\n%s", tool.Name, omitted, tool.Description)
 			}
+			if strings.Contains(schemaText, omitted) {
+				t.Errorf("tool %q input schema still mentions omitted tool %q when cost,checks disabled:\n%s", tool.Name, omitted, schemaText)
+			}
+		}
+		if strings.Contains(strings.ToLower(tool.Description), "trivy") {
+			t.Errorf("tool %q description still mentions Trivy when checks disabled:\n%s", tool.Name, tool.Description)
+		}
+		if strings.Contains(strings.ToLower(schemaText), "trivy") {
+			t.Errorf("tool %q input schema still mentions Trivy when checks disabled:\n%s", tool.Name, schemaText)
 		}
 	}
 	// top_resources still keeps its get_rightsizing reference.
@@ -117,6 +131,13 @@ func TestDisabledFeaturesMCPCatalogAndCalls(t *testing.T) {
 	}
 	if strings.Contains(seen["search"].Description, "CVE ID") || strings.Contains(seen["search"].Description, "Trivy reports") {
 		t.Errorf("search description must omit Trivy/CVE matching when checks disabled:\n%s", seen["search"].Description)
+	}
+	searchSchemaDisabled, err := json.Marshal(seen["search"].InputSchema)
+	if err != nil {
+		t.Fatalf("marshal search input schema (disabled): %v", err)
+	}
+	if strings.Contains(string(searchSchemaDisabled), ", report") {
+		t.Errorf("search input schema must omit report binding when checks disabled:\n%s", searchSchemaDisabled)
 	}
 
 	// 2. initialize and server/discover instructions drop get_cluster_audit when checks disabled.
@@ -185,6 +206,16 @@ func TestDisabledFeaturesMCPCatalogAndCalls(t *testing.T) {
 	if !strings.Contains(fullSeen["get_cluster_overview"].Description, "get_cluster_audit") ||
 		!strings.Contains(fullSeen["get_cluster_overview"].Description, "get_cluster_upgrade_readiness") {
 		t.Errorf("absent header should keep checks routing in get_cluster_overview description")
+	}
+	if !strings.Contains(fullSeen["get_runtime_versions"].Description, "Trivy reports") {
+		t.Errorf("absent header should keep Trivy hint in get_runtime_versions description")
+	}
+	searchSchemaEnabled, err := json.Marshal(fullSeen["search"].InputSchema)
+	if err != nil {
+		t.Fatalf("marshal search input schema (enabled): %v", err)
+	}
+	if !strings.Contains(string(searchSchemaEnabled), "report (Trivy findings") {
+		t.Errorf("absent header should keep report binding in search input schema:\n%s", searchSchemaEnabled)
 	}
 }
 
