@@ -757,7 +757,7 @@ A Kyverno generate rule or your namespace provisioning can create it. `-edit` al
 - One ClusterRole per capability: `-operate`, `-edit`, `-shell`, `-secrets`, `-helm`, `-nodes` and `-node-debug`.
 - One RoleBinding per namespace and capability, however many grants list it. A namespace with `edit` gets no `-operate` binding; one with `edit` and `secrets` also gets `-helm`.
 - `nodes`: a ClusterRoleBinding to `-nodes`.
-- `node-debug`: a RoleBinding to `-node-debug` in `default`, where Radar creates node debug pods (left out when `rbac.namespaces` is set without `default`, so node debug is then refused).
+- `node-debug`: a RoleBinding to `-node-debug` in `default`, where Radar creates node debug pods.
 - Every write rule also allows `get` on the same types: Radar reads an object before it changes or deletes it.
 - The Radar container gets `RADAR_IMPERSONATION_MODE=constrained`. Legacy renders exactly as before.
 
@@ -767,7 +767,7 @@ A Kyverno generate rule or your namespace provisioning can create it. `-edit` al
 - A grant with an unknown capability, with `read` (always on), or with nothing in `allow`.
 - `nodes` or `node-debug` with namespaces, or a namespaced capability (`operate`, `edit`, `shell`, `secrets`) with none.
 - `shell` or `node-debug` in a grant when `disableExec` is true.
-- A namespace that is Radar's own, or outside `rbac.namespaces` when that is set; `node-debug` when Radar runs in `default`, where node debug pods are created.
+- A namespace that is Radar's own, or outside `rbac.namespaces` when that is set; `node-debug` when Radar runs in `default`, where node debug pods are created, or when `rbac.namespaces` is set without `default`.
 - A rule with the verb `impersonate` or a wildcard verb in `rbac.additionalRules` or `extraRules`; any other `impersonate…` verb in `rbac.additionalRules`; an `extraRules` verb that isn't `impersonate-on:user-info:<verb>`.
 - An `rbac.additionalRules` rule in the core group or every group on an `exec`, `attach`, `portforward` or `proxy` subresource, or on every resource. Other `rbac.additionalRules` are Radar's own access and sit outside the ceiling.
 - A `clusterScoped` entry naming a built-in namespaced type or a subresource of one.
@@ -798,7 +798,7 @@ So these screens need `operate` in Velero's namespace. Grant it only to people w
 - Patch can create: server-side apply makes an object that doesn't exist yet, so `operate` and `edit` can create the types they may change.
 - GitOps objects act with the controller's power. An Argo CD Application or Flux object that `operate` or `edit` may change in a namespace, including team namespaces under Argo CD apps-in-any-namespace or Flux tenants, deploys with the controller's account, cluster-admin by default. Lock the controller down to change that: Flux's multi-tenancy flags such as `--no-cross-namespace-refs` and `--default-service-account`, or Argo CD AppProjects that limit sources, destinations and kinds. Prune can delete namespaces.
 - Constrained mode doesn't limit who Radar can act as; user-token mode does that. People in `system:masters` can't be impersonated in this mode, and Radar refuses ServiceAccount users.
-- Kubernetes takes up to 10 seconds to apply a tightened ceiling.
+- Kubernetes takes up to 10 seconds to apply a tightened ceiling. Agent Substrate reads are the exception: a person who proved access keeps reading for up to 50 minutes after `operate` in Substrate's namespace is removed (see [docs/substrate.md](../../../docs/substrate.md)).
 - Permissions granted outside this chart can undo the ceiling. Constrained mode only holds if nothing else grants Radar's service account impersonation or admin rights. Check:
 
   ```bash

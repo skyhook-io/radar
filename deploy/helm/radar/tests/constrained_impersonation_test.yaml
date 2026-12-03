@@ -578,11 +578,11 @@ tests:
           path: roleRef
           value: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: radar-ceiling-operate}
 
-  - it: leaves out the node debug binding when default is outside rbac.namespaces
+  - it: binds nodes cluster-wide when default is outside rbac.namespaces
     template: templates/clusterrole-impersonation.yaml
     set:
       rbac.namespaces: [shop]
-      auth.impersonation.grants.platform: {allow: [nodes, node-debug]}
+      auth.impersonation.grants.platform: {allow: [nodes]}
     asserts:
       - containsDocument: {kind: ClusterRoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-nodes, any: true}
       - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-node-debug, namespace: default, any: true}
