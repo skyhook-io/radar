@@ -227,14 +227,6 @@ read:
       verbs: [get, list]
       collection: cloudnativePg
 
-    # A read that writes: Velero run messages, contents, logs and volumes
-    # create, poll and delete a DownloadRequest in Velero's namespace
-    # (internal/server/velero_results.go:265,288,374).
-    - groups: ["velero.io"]
-      resources: ["downloadrequests"]
-      verbs: [create, get, delete]
-      collection: velero
-
 # Built-in types edit acts on, with every write verb. Never RBAC,
 # ServiceAccounts, Secrets, webhooks, CRDs, or exec/attach/portforward/proxy.
 catalogue:
@@ -345,6 +337,15 @@ capabilities:
     - groups: ["velero.io"]
       resources: ["deletebackuprequests"]
       verbs: [create]
+      collection: velero
+    # Velero run messages, contents, logs and volumes create, poll and delete a
+    # DownloadRequest in Velero's namespace (internal/server/velero_results.go:265,288,374).
+    # RBAC can't limit what a DownloadRequest fetches, so it can download the
+    # whole backup, Secrets included; operate in Velero's namespace is already
+    # Velero's full power, so this adds none.
+    - groups: ["velero.io"]
+      resources: ["downloadrequests"]
+      verbs: [create, get, delete]
       collection: velero
     # CNPG backup, switchover, restart, reload, fence, hibernate, restore and
     # Pooler and ScheduledBackup actions (internal/cnpg/actions.go:786-792,
