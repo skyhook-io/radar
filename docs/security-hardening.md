@@ -162,7 +162,7 @@ Turn off the tier bindings on this cluster and bind the people or groups you cho
 
 Do it in this order, so nobody loses access in between:
 
-1. Check that the group arrives. In Radar Cloud, a member of the group opens Settings → Sessions and finds it under Directory groups.
+1. Check that the group arrives. A member of the group, signed in, opens Settings → Sessions and finds it under Directory groups. On a self-managed Radar Hub, they open `https://<hub>/api/auth/debug` instead and find it under `idp_groups`.
 2. Bind the group. `view` covers workloads, logs and events. The chart's own read roles add what `view` doesn't: `<release>-cluster-read` for Nodes, PersistentVolumes, StorageClasses and CRDs, and `<release>-integration-read-cluster` and `<release>-integration-read-namespaced` for the integrations Radar shows. None of them grants Secrets, changes or exec. Find their names with `kubectl get clusterrole | grep -E 'cluster-read|integration-read'`. They exist while `cloud.systemRbac` or `cloud.aiRbac` is on, as it is by default.
 
    ```yaml
