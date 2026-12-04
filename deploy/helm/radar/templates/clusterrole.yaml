@@ -17,14 +17,9 @@
 {{- $secretsOff := include "radar.secretAccessRestricted" . | eq "true" }}
 {{- $secretsNone := include "radar.secretAccessNone" . | eq "true" }}
 {{- $secretAccess := toString .Values.rbac.secretAccess }}
-{{- /* With auth or Radar Cloud on, rbac.secrets, rbac.helm and rbac.selfUpgrade
-       grant nothing the restrictive value doesn't already drop, so the
-       restrictive value wins there instead of refusing. Radar Cloud's install
-       command sets all three. */}}
-{{- $signedIn := or (ne .Values.auth.mode "none") .Values.cloud.enabled }}
 {{- if $secretsOff }}
 {{- range $value := list "secrets" "traffic" }}
-{{- if and (index $.Values.rbac $value) (not (and $signedIn (eq $value "secrets"))) }}
+{{- if index $.Values.rbac $value }}
 {{- fail (printf "rbac.%s=true conflicts with rbac.secretAccess=%s: it grants Radar access to Secrets. Set rbac.%s=false." $value $secretAccess $value) }}
 {{- end }}
 {{- end }}
@@ -42,7 +37,7 @@
 {{- end }}
 {{- end }}
 {{- if $secretsNone }}
-{{- if and .Values.rbac.selfUpgrade (not $signedIn) }}
+{{- if .Values.rbac.selfUpgrade }}
 {{- fail "rbac.selfUpgrade=true conflicts with rbac.secretAccess=none: upgrading Radar from Radar Cloud reads the Helm release, which is stored in a Secret. Set rbac.selfUpgrade=false and upgrade Radar with Helm." }}
 {{- end }}
 {{- range .Values.rbac.additionalRules }}
@@ -64,7 +59,7 @@
 {{- end }}
 {{- end }}
 {{- end }}
-{{- if and .Values.disableHelmWrite .Values.rbac.helm (not $signedIn) }}
+{{- if and .Values.disableHelmWrite .Values.rbac.helm }}
 {{- fail "rbac.helm=true conflicts with disableHelmWrite=true: rbac.helm grants what installing, upgrading, rolling back and uninstalling Helm releases through Radar needs. Set rbac.helm=false. With authentication and Radar Cloud off, also set rbac.secrets=true to keep Helm release status and history." }}
 {{- end }}
 {{- if and .Values.disableSelfUpgrade .Values.rbac.selfUpgrade }}

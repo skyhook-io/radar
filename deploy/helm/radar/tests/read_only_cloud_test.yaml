@@ -13,7 +13,7 @@ set:
   rbac.metrics: true
   rbac.selfUpgrade: true
 tests:
-  - it: renders with no Secret access and Helm writes off, granting neither
+  - it: renders the documented read-only recipe, granting no Secrets and no writes
     templates:
       - clusterrole.yaml
     set:
@@ -21,6 +21,9 @@ tests:
       disableHelmWrite: true
       rbac.secretAccess: none
       rbac.traffic: false
+      rbac.secrets: false
+      rbac.selfUpgrade: false
+      rbac.helm: false
     asserts:
       - notContains:
           path: rules
@@ -35,45 +38,39 @@ tests:
             resources: ["*"]
             verbs: ["create", "update", "patch", "delete"]
 
-  - it: drops the self-upgrade Role, which can't work without Secret access
+  - it: renders no self-upgrade Role and no Helm roles with the recipe
     templates:
       - selfupgrade-role.yaml
       - selfupgrade-rolebinding.yaml
-    set:
-      rbac.secretAccess: none
-      rbac.traffic: false
-    asserts:
-      - hasDocuments:
-          count: 0
-
-  - it: drops the people's Helm roles with Helm writes off
-    templates:
       - clusterrole-helm.yaml
       - clusterrole-helm-admin.yaml
       - cloud-rbac-helm.yaml
     set:
       disableHelmWrite: true
+      rbac.secretAccess: none
+      rbac.traffic: false
+      rbac.secrets: false
+      rbac.selfUpgrade: false
+      rbac.helm: false
     asserts:
       - hasDocuments:
           count: 0
 
-  - it: keeps the self-upgrade Role with manual Secret access
-    templates:
-      - selfupgrade-role.yaml
-    set:
-      rbac.secretAccess: manual
-      rbac.secrets: false
-      rbac.traffic: false
-    asserts:
-      - hasDocuments:
-          count: 1
-
-  - it: still refuses traffic, which grants Radar named Secrets
+  - it: refuses the install command's rbac.secrets with no Secret access, as the recipe says
     templates:
       - clusterrole.yaml
     set:
       rbac.secretAccess: none
-      rbac.traffic: true
+      rbac.traffic: false
     asserts:
       - failedTemplate:
-          errorPattern: "rbac.traffic=true conflicts with rbac.secretAccess=none"
+          errorPattern: "rbac.secrets=true conflicts with rbac.secretAccess=none"
+
+  - it: refuses the install command's rbac.helm with Helm writes off, as the recipe says
+    templates:
+      - clusterrole.yaml
+    set:
+      disableHelmWrite: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.helm=true conflicts with disableHelmWrite=true"
