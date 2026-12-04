@@ -2,8 +2,10 @@ package issues
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -85,5 +87,52 @@ func TestSveltosIssues(t *testing.T) {
 				t.Fatalf("issue reasons = %v, want %v", reasons, tc.reasons)
 			}
 		})
+	}
+}
+
+func TestSveltosIssueNamesProfileAndCluster(t *testing.T) {
+	gvr := schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clustersummaries"}
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterSummary",
+		"metadata": map[string]any{"name": "podinfo-sveltos-spoke-b", "namespace": "fleet", "ownerReferences": []any{
+			map[string]any{"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile", "name": "podinfo", "uid": "u1"},
+		}},
+		"spec": map[string]any{"clusterName": "spoke-b", "clusterNamespace": "fleet", "clusterType": "Sveltos"},
+		"status": map[string]any{
+			"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "no chart version found"}},
+			"helmReleaseSummaries": []any{map[string]any{"releaseNamespace": "cache", "releaseName": "redis", "status": "Conflict",
+				"conflictMessage": "ClusterSummary redis-sveltos-spoke-b managing it"}},
+		},
+	}}
+	p := &fakeProvider{
+		dynamic:    map[schema.GroupVersionResource][]*unstructured.Unstructured{gvr: {u}},
+		kinds:      map[schema.GroupVersionResource]string{gvr: "ClusterSummary"},
+		namespaced: map[schema.GroupVersionResource]bool{gvr: true},
+	}
+	got := map[string]Issue{}
+	for _, issue := range Compose(p, Filters{}) {
+		got[issue.Reason] = issue
+	}
+	failed, conflict := got["SveltosFeatureFailed"], got["SveltosHelmConflict"]
+	if failed.Message != "ClusterProfile podinfo on fleet/spoke-b: Helm delivery failed. no chart version found" ||
+		failed.Category != "gitops_operation_failed" {
+		t.Fatalf("feature failure = %q (%s)", failed.Message, failed.Category)
+	}
+	if !strings.HasPrefix(conflict.Message, "ClusterProfile podinfo on fleet/spoke-b: another profile manages Helm release cache/redis") ||
+		conflict.Category != "gitops_sync_failed" {
+		t.Fatalf("conflict = %q (%s)", conflict.Message, conflict.Category)
+	}
+
+	u.Object["spec"].(map[string]any)["clusterProfileSpec"] = map[string]any{"syncMode": "DryRun"}
+	u.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "config.projectsveltos.io/v1beta1", Kind: "Profile", Name: "team-a", UID: "u2"}})
+	u.Object["status"].(map[string]any)["featureSummaries"] = []any{}
+	got = map[string]Issue{}
+	for _, issue := range Compose(p, Filters{}) {
+		got[issue.Reason] = issue
+	}
+	preview := got["SveltosHelmWouldConflict"]
+	if !strings.HasPrefix(preview.Message, "Profile fleet/team-a on fleet/spoke-b: Helm release cache/redis would conflict") ||
+		preview.Category != "gitops_resource_warning" {
+		t.Fatalf("dry-run conflict = %q (%s)", preview.Message, preview.Category)
 	}
 }

@@ -28,19 +28,22 @@ func detectSveltosIssues(gvr schema.GroupVersionResource, kind string, u *unstru
 		connection, _, _ := unstructured.NestedString(u.Object, "status", "connectionStatus")
 		switch {
 		case connection == "Down":
-			message := "Sveltos reports the cluster connection is down."
+			message := fmt.Sprintf("Sveltos can't reach cluster %s/%s, so it can't deliver or update profiles there.", u.GetNamespace(), u.GetName())
 			if failure != "" {
 				message += " " + failure
 			}
 			add("SveltosConnectionDown", message, "")
 		case failure != "":
-			add("SveltosClusterFailure", failure, "")
+			add("SveltosClusterFailure", fmt.Sprintf("Sveltos cluster %s/%s: %s", u.GetNamespace(), u.GetName(), failure), "")
 		}
 		return out
 	}
 
+	// Lead with what failed where; the ClusterSummary's own name only
+	// encodes both.
+	subject := sveltosSummarySubject(u)
 	if failure != "" {
-		add("SveltosSummaryFailure", failure, "")
+		add("SveltosSummaryFailure", subject+": reconciliation failed. "+failure, "")
 	}
 	syncMode, _, _ := unstructured.NestedString(u.Object, "spec", "clusterProfileSpec", "syncMode")
 	releases, _, _ := unstructured.NestedSlice(u.Object, "status", "helmReleaseSummaries")
@@ -52,6 +55,9 @@ func detectSveltosIssues(gvr schema.GroupVersionResource, kind string, u *unstru
 			continue
 		}
 		id, _, _ := unstructured.NestedString(feature, "featureID")
+		if id == "" {
+			id = "Feature"
+		}
 		detail, _, _ := unstructured.NestedString(feature, "failureMessage")
 		if syncMode == "DryRun" && status == "Failed" && detail == "mode is DryRun. Nothing is reconciled" {
 			continue
@@ -59,7 +65,10 @@ func detectSveltosIssues(gvr schema.GroupVersionResource, kind string, u *unstru
 		if id == "Helm" && sveltosHelmConflictExplainsFailure(detail, releases) {
 			continue
 		}
-		message := fmt.Sprintf("Sveltos reports %s for %s.", status, id)
+		message := fmt.Sprintf("%s: %s delivery failed.", subject, id)
+		if status == "FailedNonRetriable" {
+			message = fmt.Sprintf("%s: %s delivery failed and Sveltos will not retry it.", subject, id)
+		}
 		if detail != "" {
 			message += " " + detail
 		}
@@ -74,14 +83,14 @@ func detectSveltosIssues(gvr schema.GroupVersionResource, kind string, u *unstru
 		name, _, _ := unstructured.NestedString(release, "releaseName")
 		namespace, _, _ := unstructured.NestedString(release, "releaseNamespace")
 		ref := namespace + "/" + name
-		message := fmt.Sprintf("Sveltos reports a conflict for Helm release %s.", ref)
+		reason, message := "SveltosHelmConflict", fmt.Sprintf("%s: another profile manages Helm release %s, so this one can't.", subject, ref)
 		if syncMode == "DryRun" {
-			message = fmt.Sprintf("Sveltos reports Helm release %s would conflict if applied.", ref)
+			reason, message = "SveltosHelmWouldConflict", fmt.Sprintf("%s: Helm release %s would conflict with another profile if applied.", subject, ref)
 		}
 		if detail, _, _ := unstructured.NestedString(release, "conflictMessage"); detail != "" {
 			message += " " + detail
 		}
-		add("SveltosHelmConflict", message, ref)
+		add(reason, message, ref)
 	}
 	return out
 }
@@ -102,4 +111,31 @@ func sveltosHelmConflictExplainsFailure(message string, releases []any) bool {
 		}
 	}
 	return false
+}
+
+// sveltosSummarySubject names the profile and target cluster a ClusterSummary
+// reports on, e.g. "ClusterProfile podinfo on fleet/spoke-b". A Profile lives
+// in the summary's namespace.
+func sveltosSummarySubject(u *unstructured.Unstructured) string {
+	profile := "Sveltos profile"
+	for _, owner := range u.GetOwnerReferences() {
+		switch owner.Kind {
+		case "ClusterProfile":
+			profile = "ClusterProfile " + owner.Name
+		case "Profile":
+			profile = "Profile " + u.GetNamespace() + "/" + owner.Name
+		default:
+			continue
+		}
+		break
+	}
+	name, _, _ := unstructured.NestedString(u.Object, "spec", "clusterName")
+	namespace, _, _ := unstructured.NestedString(u.Object, "spec", "clusterNamespace")
+	switch {
+	case name == "":
+		return profile
+	case namespace == "":
+		return profile + " on " + name
+	}
+	return profile + " on " + namespace + "/" + name
 }

@@ -70,7 +70,7 @@ it.each([
     ))
     await vi.waitFor(async () => {
       await act(async () => {})
-      expect(host.textContent).toContain('Provisioned')
+      expect(host.textContent).toContain('Delivered')
     })
     expect(host.textContent).toContain('1/1 delivered')
     const button = (label: string) => Array.from(host.querySelectorAll('button')).find(el => el.textContent === label)!

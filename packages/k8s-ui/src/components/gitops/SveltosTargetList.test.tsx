@@ -1,0 +1,52 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it } from 'vitest'
+import type { ResourceCoverage } from '../../types/resource-coverage'
+import fixture from './fixtures/sveltos-v1.18.json'
+import { indexSveltosSummaries, readSveltosDelivery, type SveltosClusterSummary, type SveltosProfile } from './sveltos'
+import { SveltosTargetList } from './SveltosTargetList'
+
+const { profiles, summaries } = fixture as unknown as { profiles: SveltosProfile[]; summaries: SveltosClusterSummary[] }
+const coverage: ResourceCoverage = { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] }
+const delivery = (name: string, index = indexSveltosSummaries(summaries)) =>
+  readSveltosDelivery(profiles.find(p => p.metadata.name === name)!, index, coverage)
+const render = (props: Partial<Parameters<typeof SveltosTargetList>[0]> & { delivery: ReturnType<typeof readSveltosDelivery> }) =>
+  renderToStaticMarkup(<SveltosTargetList paused={false} renderTarget={ref => <span>{ref.name}</span>} {...props} />)
+
+describe('SveltosTargetList', () => {
+  it('leads with the failing target and its reason, and folds the delivered one', () => {
+    const html = render({ delivery: delivery('podinfo') })
+    expect(html.indexOf('spoke-b')).toBeLessThan(html.indexOf('spoke-a'))
+    expect(html).toContain('Failed')
+    expect(html).toContain('no chart version found for podinfo-99.0.0')
+    expect(html.match(/aria-expanded="true"/g)).toHaveLength(1)
+    expect(html).not.toContain('Filter target clusters')
+  })
+
+  it('opens only a deep-linked target, pinned first, even when it is delivered', () => {
+    const html = render({ delivery: delivery('podinfo'), selected: 'fleet/spoke-a' })
+    expect(html.match(/aria-expanded="true"/g)).toHaveLength(1)
+    expect(html.indexOf('spoke-a')).toBeLessThan(html.indexOf('spoke-b'))
+    expect(render({ delivery: delivery('podinfo'), selected: 'fleet/elsewhere' })).toContain("This profile doesn&#x27;t target fleet/elsewhere.")
+  })
+
+  it('names the failure that decided the state, not a conflict beside it', () => {
+    const base = delivery('podinfo')
+    const failed = base.rows.find(row => row.state === 'failed')!
+    const summary = { ...failed.summary!, status: { ...failed.summary!.status, failureMessage: undefined,
+      helmReleaseSummaries: [{ releaseNamespace: 'cache', releaseName: 'redis', status: 'Conflict', conflictMessage: 'claimed elsewhere' }],
+      featureSummaries: [{ featureID: 'Resources', status: 'Failed', failureMessage: 'apply failed' }] } }
+    const html = render({ delivery: { ...base, rows: [{ ...failed, summary, features: summary.status.featureSummaries }] } })
+    expect(html).toContain('title="Resources: apply failed"')
+  })
+
+  it('offers search and state filters for a large fleet', () => {
+    const base = profiles.find(p => p.metadata.name === 'podinfo')!
+    const many = { ...base, status: { ...base.status, matchingClusters: Array.from({ length: 60 }, (_, i) => ({
+      apiVersion: 'lib.projectsveltos.io/v1beta1', kind: 'SveltosCluster', namespace: 'fleet', name: `spoke-${i}`,
+    })) } }
+    const html = render({ delivery: readSveltosDelivery(many, new Map(), coverage) })
+    expect(html).toContain('Filter target clusters')
+    expect(html).toContain('60 not started')
+    expect(html).toContain('Show 10 more<')
+  })
+})
