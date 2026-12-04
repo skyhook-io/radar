@@ -85,7 +85,7 @@ describe('Sveltos cross-cluster attribution', () => {
         kind: 'Deployment', group: 'apps', namespace: 'workload', name: 'podinfo-web',
         annotations: { 'projectsveltos.io/owner-kind': 'ClusterProfile', 'projectsveltos.io/owner-name': 'baseline' },
       })
-      expect(container.textContent).toContain('Claimed by Sveltos ClusterProfile podinfo on mgmt, in conflict (matched by cluster name)')
+      expect(container.textContent).toContain('Claimed by Sveltos ClusterProfile podinfo on mgmt, in conflict (likely match: same name or certificate)')
       expect(container.textContent).toContain('Another profile manages it.')
     } finally {
       await cleanup()

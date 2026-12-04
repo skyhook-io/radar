@@ -41,7 +41,7 @@ export function CrossClusterManagerLinks({ managers }: { managers: CrossClusterM
       case 'exact':
         break
       case 'inferred':
-        label += ' (matched by cluster name)'
+        label += ' (likely match: same name or certificate)'
         break
       case 'annotated':
         label += " (matched by the object's Sveltos annotation)"

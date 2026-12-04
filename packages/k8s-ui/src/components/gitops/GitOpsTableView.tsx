@@ -1050,6 +1050,9 @@ function GitOpsFilterSidebar({
           <GitOpsFacetButton label="Synced" count={syncCounts.get('Synced') ?? 0} active={syncFilters.has('Synced')} tone="success" onClick={() => onToggleSync('Synced')} />
           <GitOpsFacetButton label="OutOfSync" count={syncCounts.get('OutOfSync') ?? 0} active={syncFilters.has('OutOfSync')} tone="warning" onClick={() => onToggleSync('OutOfSync')} />
           <GitOpsFacetButton label="Reconciling" count={syncCounts.get('Reconciling') ?? 0} active={syncFilters.has('Reconciling')} tone="info" onClick={() => onToggleSync('Reconciling')} />
+          {((syncCounts.get('DryRun') ?? 0) > 0 || syncFilters.has('DryRun')) && (
+            <GitOpsFacetButton label="Dry run" count={syncCounts.get('DryRun') ?? 0} active={syncFilters.has('DryRun')} onClick={() => onToggleSync('DryRun')} />
+          )}
           <GitOpsFacetButton label="Unknown" count={syncCounts.get('Unknown') ?? 0} active={syncFilters.has('Unknown')} onClick={() => onToggleSync('Unknown')} />
         </GitOpsFilterSection>}
 
@@ -1972,7 +1975,7 @@ function urgencyRank(row: GitOpsRow): number {
 }
 
 function syncRank(sync: string) {
-  return ({ OutOfSync: 0, Reconciling: 1, Unknown: 2, Synced: 3 } as Record<string, number>)[sync] ?? 2
+  return ({ OutOfSync: 0, Reconciling: 1, Unknown: 2, DryRun: 3, Synced: 4 } as Record<string, number>)[sync] ?? 2
 }
 
 function modeLabel(mode: GitOpsMode) {

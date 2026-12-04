@@ -177,6 +177,13 @@ describe('Sveltos GitOps rows from controller observations', () => {
     expect(sveltosSyncBucket(readSveltosDelivery(profile('podinfo-upgrade-preview'), index, coverage).worst)).toBe('DryRun')
   })
 
+  it('keeps a dry run in the Dry run bucket before Sveltos reports a target', () => {
+    const preview = profile('podinfo-upgrade-preview')
+    expect(gitOpsSyncState(normalizeSveltosClusterProfile(preview, new Map(), coverage))).toBe('DryRun')
+    const untargeted = { ...preview, status: { ...preview.status, matchingClusters: [] } }
+    expect(gitOpsSyncState(normalizeSveltosClusterProfile(untargeted, new Map(), coverage))).toBe('DryRun')
+  })
+
   it('routes profiles to GitOps only for the config.projectsveltos.io group', () => {
     expect(gitOpsRouteForResource(profile('podinfo'))).toBe('/gitops/detail/clusterprofiles/_/podinfo?apiGroup=config.projectsveltos.io')
     expect(gitOpsRouteForKind('Profile', 'fleet', 'team-a', 'config.projectsveltos.io')).toBe('/gitops/detail/profiles/fleet/team-a?apiGroup=config.projectsveltos.io')
