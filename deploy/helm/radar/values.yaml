@@ -237,6 +237,7 @@ rbac:
     inferenceGateway: true  # inference.networking.k8s.io, inference.networking.x-k8s.io, llm-d.ai (Inference Gateway + llm-d routing APIs)
     externalDns: true       # externaldns.k8s.io
     externalSecrets: true   # external-secrets.io
+    sveltos: true           # Sveltos profiles, delivery summaries and cluster registrations
     flux: true              # *.toolkit.fluxcd.io, source.extensions.fluxcd.io
     fluxOperator: true      # fluxcd.controlplane.io (FluxInstance, FluxReport, ResourceSet, ResourceSetInputProvider)
     gatewayApi: true        # gateway.networking.k8s.io
@@ -785,6 +786,13 @@ traffic:
   #           name: prometheus-auth
   #           key: token
   prometheusHeadersFromEnv: {}
+
+sveltos:
+  destinations:
+    enabled: true
+    # Optional exact kubeconfig Secret names for installations without the
+    # usual Argo destination Secret read grant. Honors rbac.namespaces.
+    secretNames: []
 
 # Argo CD integration (GitOps deep diff)
 # Provisions the Argo CD API connection declaratively so it survives pod

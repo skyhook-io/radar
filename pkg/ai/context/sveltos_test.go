@@ -1,0 +1,62 @@
+package context
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+func TestSveltosInlineConfigIsOmitted(t *testing.T) {
+	for _, kind := range []string{"ClusterProfile", "Profile", "ClusterSummary", "SveltosCluster"} {
+		t.Run(kind, func(t *testing.T) {
+			inline := map[string]any{
+				"helmCharts":        []any{map[string]any{"chartName": "podinfo", "values": "arbitrary: inline-value-secret"}},
+				"patches":           []any{map[string]any{"patch": "patch-inline-secret", "target": map[string]any{"kind": "Deployment"}}},
+				"kustomizationRefs": []any{map[string]any{"values": map[string]any{"custom": "kustomize-inline-secret"}}},
+				"syncMode":          "OneTime",
+			}
+			spec := inline
+			status := map[string]any{"matchingClusters": []any{map[string]any{"name": "spoke-a"}}}
+			group, want, detailWant := "config.projectsveltos.io", "1 matching clusters", "podinfo"
+			if kind == "ClusterSummary" {
+				spec = map[string]any{"clusterProfileSpec": inline, "clusterName": "spoke-a", "clusterNamespace": "fleet"}
+				status = map[string]any{
+					"featureSummaries":     []any{map[string]any{"featureID": "Helm", "status": "Provisioned"}},
+					"helmReleaseSummaries": []any{map[string]any{"releaseName": "podinfo", "status": "Managing"}},
+				}
+				want = "Helm: Provisioned"
+			}
+			if kind == "SveltosCluster" {
+				group, want, detailWant = "lib.projectsveltos.io", "Healthy", "spoke-kubeconfig"
+				spec = map[string]any{"data": map[string]any{"custom": "inline-value-secret"}, "kubeconfigName": "spoke-kubeconfig"}
+				status = map[string]any{"connectionStatus": "Healthy", "ready": true}
+			}
+			u := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": group + "/v1beta1", "kind": kind, "spec": spec, "status": status,
+				"metadata": map[string]any{"name": "example", "annotations": map[string]any{
+					"kubectl.kubernetes.io/last-applied-configuration": "last-applied-inline-secret",
+				}},
+			}}
+			for _, level := range []VerbosityLevel{LevelSummary, LevelDetail, LevelCompact} {
+				raw, err := json.Marshal(MinifyUnstructured(u, level))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, secret := range []string{"inline-value-secret", "patch-inline-secret", "kustomize-inline-secret", "last-applied-inline-secret"} {
+					if strings.Contains(string(raw), secret) {
+						t.Errorf("verbosity %d exposed %s", level, secret)
+					}
+				}
+				expected := detailWant
+				if level == LevelSummary {
+					expected = want
+				}
+				if !strings.Contains(string(raw), expected) {
+					t.Errorf("verbosity %d should retain %q: %s", level, expected, raw)
+				}
+			}
+		})
+	}
+}

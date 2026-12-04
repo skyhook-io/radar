@@ -3,13 +3,17 @@ package cloud
 import (
 	"context"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+
+	"github.com/skyhook-io/radar/internal/clusterid"
 )
 
 // DiscoverAPIServerURL reads `kube-public/cluster-info` and returns the
@@ -24,16 +28,8 @@ import (
 //     by convention but some hardened deployments lock it down)
 //   - the embedded kubeconfig has no clusters or no server URL
 //
-// All of the empty-string cases are fine: the hub falls back to name-based
-// correlation. A non-empty URL just gives correlation a stronger signal.
-//
-// Practical reach: since EKS/GKE/AKS omit cluster-info, URL correlation
-// is dormant on the cloud-K8s majority and only fires for kubeadm-style
-// installs (kind, k3d, on-prem, kubeadm). Closing this gap is a chart-
-// level escape hatch (helm value -> RADAR_API_SERVER_URL env var fed in
-// at install time from the operator's kubeconfig), not an in-cluster
-// discovery problem — pods can't see the external API server URL
-// without external input. Tracked as a follow-up; not blocking.
+// Sveltos correlation can use the fingerprints from
+// DiscoverClusterCAFingerprints even on managed clusters without cluster-info.
 //
 // Caller should pass a short timeout via ctx — a single ConfigMap GET
 // should resolve in well under a second.
@@ -42,6 +38,26 @@ func DiscoverAPIServerURL(ctx context.Context, client kubernetes.Interface) stri
 	// read error is as silent as a missing ConfigMap.
 	u, _ := LookupAPIServerURL(ctx, client)
 	return u
+}
+
+// DiscoverClusterCAFingerprints uses the CA configured for the active
+// Kubernetes connection. In-cluster config sets CAFile to the mounted
+// ServiceAccount ca.crt, while kubeconfig supplies inline CAData or a CAFile.
+func DiscoverClusterCAFingerprints(config *rest.Config) []string {
+	if config == nil || config.Insecure {
+		return nil
+	}
+	if len(config.CAData) != 0 {
+		return clusterid.CAFingerprints(config.CAData)
+	}
+	if config.CAFile == "" {
+		return nil
+	}
+	bundle, err := os.ReadFile(config.CAFile)
+	if err != nil {
+		return nil
+	}
+	return clusterid.CAFingerprints(bundle)
 }
 
 // LookupAPIServerURL is DiscoverAPIServerURL, except that a read that failed

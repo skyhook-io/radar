@@ -637,6 +637,7 @@ func main() {
 	// With a Hub configured, dial out to it and serve the existing router
 	// over yamux-tunneled streams. No behavior change when none is.
 	if cloudStart.mode != cloudOff {
+		conn := k8s.Current()
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
@@ -650,16 +651,17 @@ func main() {
 			// or RBAC denies the read. 3s timeout — the connect path
 			// shouldn't block on a single ConfigMap GET.
 			discoverCtx, cancel := context.WithTimeout(rootCtx, 3*time.Second)
-			apiServerURL := cloud.DiscoverAPIServerURL(discoverCtx, k8s.GetClient())
+			apiServerURL := cloud.DiscoverAPIServerURL(discoverCtx, conn.ClientInterface())
 			cancel()
 			namespace := os.Getenv("MY_POD_NAMESPACE")
 			deploymentName := os.Getenv("MY_DEPLOYMENT_NAME")
 			helmRelease := os.Getenv("RADAR_HELM_RELEASE")
 			tunnel := cloud.Config{
-				Namespace:          namespace,
-				Release:            helmRelease,
-				APIServerURL:       apiServerURL,
-				InsecureSkipVerify: *cloudInsecureSkipVerify,
+				Namespace:             namespace,
+				Release:               helmRelease,
+				APIServerURL:          apiServerURL,
+				ClusterCAFingerprints: cloud.DiscoverClusterCAFingerprints(conn.Config()),
+				InsecureSkipVerify:    *cloudInsecureSkipVerify,
 				// Ask the apiserver whether this ServiceAccount may actually
 				// patch its own Deployment. Env presence is NOT the signal:
 				// identity ships on every install for read-only
@@ -676,7 +678,7 @@ func main() {
 			}
 			var runErr error
 			if cloudStart.mode == cloudEnrollMode {
-				kc := k8s.GetClient()
+				kc := conn.ClientInterface()
 				if kc == nil {
 					log.Printf("[cloud] cannot join the Hub: no Kubernetes client, so this cluster's identity cannot be read")
 					return

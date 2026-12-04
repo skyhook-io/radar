@@ -1,0 +1,41 @@
+# Raw YAML delivered from a ConfigMap. The objects it creates on each spoke
+# carry projectsveltos.io/owner-kind|owner-name annotations (slice 3).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sveltos-fixtures
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: baseline-policies
+  namespace: sveltos-fixtures
+data:
+  baseline.yaml: |
+    apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: platform-baseline
+    ---
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: platform-settings
+      namespace: platform-baseline
+    data:
+      logLevel: info
+      region: demo
+---
+apiVersion: config.projectsveltos.io/v1beta1
+kind: ClusterProfile
+metadata:
+  name: baseline
+spec:
+  clusterSelector:
+    matchLabels:
+      env: demo
+  syncMode: Continuous
+  policyRefs:
+  - kind: ConfigMap
+    name: baseline-policies
+    namespace: sveltos-fixtures

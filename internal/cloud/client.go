@@ -88,6 +88,12 @@ type Config struct {
 	// is empty.
 	APIServerURL string
 
+	// ClusterCAFingerprints contains the sorted sha256:<hex> fingerprints of
+	// the cluster's configured CA certificates, sampled at startup. The Hub
+	// receives them as X-Radar-Cluster-CA-Fingerprints to correlate Sveltos
+	// destinations, including clusters without an advertised APIServerURL.
+	ClusterCAFingerprints []string
+
 	// SelfUpgradeAvailable reports whether this installation has the RBAC
 	// Radar's in-cluster self-upgrade endpoint needs. It is advertised
 	// explicitly on every Cloud tunnel handshake so the Hub never has to infer

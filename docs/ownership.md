@@ -13,7 +13,7 @@ Three kinds of evidence, kept apart:
 |---|---|---|
 | **Owner references** | `metadata.ownerReferences` on the dependent | What Kubernetes' garbage collector links. A reference names its owner's UID; whether it resolves to the owner is a rule's call (`ResolveOwner`). |
 | **Recorded membership** | A GitOps manager's status: an Argo CD Application's `status.resources`, a Flux Kustomization's or HelmRelease's `status.inventory` | That the manager recorded the object: for Argo CD, the objects its last comparison covered (desired objects not yet created, live ones awaiting pruning, objects another Application also tracks); for Flux, its last apply. Not that it applied the object or alone manages it. |
-| **Claims** | Labels and annotations on the object (Argo CD's tracking annotation or label, Flux's `*.toolkit.fluxcd.io/name` labels, Helm's release annotations) | What the object says manages it: a candidate, not a verdict. Argo CD decides membership by its configured tracking method and installation ID, which Radar may not be able to read. Parsed by `pkg/gitops/claims.go`, every candidate kept. |
+| **Claims** | Labels and annotations on the object (Argo CD's tracking annotation or label, Flux's `*.toolkit.fluxcd.io/name` labels, Helm's release annotations, Sveltos owner annotations) | What the object says manages it: a candidate, not a verdict. Argo CD decides membership by its configured tracking method and installation ID, which Radar may not be able to read. Parsed by `pkg/gitops/claims.go`, every candidate kept. |
 
 Answers report what they couldn't read. Even a complete empty answer establishes absence only within its evidence model
 and scope; it never proves that no external controller or writer exists.
@@ -235,7 +235,7 @@ worlds whose objects declare references (`ownershiptest.Object.Declares`), and t
 `View.Manager(ref)` (`pkg/ownership/manager.go`) weighs two kinds of evidence and names no winner they don't support:
 **recorders** (local managers whose status lists name the object) and **claims** (what the object's metadata names,
 each checked against its manager: recorded, omitted, unreadable, remote, missing, not-recording for native Helm,
-unresolved without a namespace, withheld, or unchecked).
+unresolved without a namespace, withheld, unchecked, local, or off-cluster).
 
 The state, first match wins:
 
@@ -252,6 +252,8 @@ The state, first match wins:
 Copied claims (an Argo CD tracking ID naming another object) never count. A native Helm release's claim counts only
 without other evidence, since Flux's helm-controller writes the same annotations. An instance label Argo CD cut to 63
 characters names the tracking ID's Application.
+
+Sveltos writes `projectsveltos.io/owner-kind`, `projectsveltos.io/owner-name` and, when known, `projectsveltos.io/cluster` to objects it delivers as raw manifests or Kustomize output. The claim source is `sveltos-profile`. The optional `registeredCluster` field records the destination's Sveltos registration as named in the annotation. It does not identify the management cluster. A readable ClusterProfile resolves as `local` with a navigation link. If discovery or collection establishes its absence, the claim is `off-cluster` and Radar cannot verify it on the management cluster. An unreadable lookup stays `withheld` or `unchecked`. A namespaced Profile stays `unresolved` because the annotation gives no namespace. Sveltos claims do not add recorded membership. The manager answer still weighs them against any Argo or Flux list that names the object.
 
 When the object's evidence doesn't settle it, the walk follows the controller chain (Pod → ReplicaSet → Deployment) to
 the nearest ancestor whose evidence does: **via**. Weak claims don't stop the walk: copied ones, and metadata a

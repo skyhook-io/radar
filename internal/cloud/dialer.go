@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -80,10 +81,12 @@ func cloudHandshakeHeaders(cfg Config, selfUpgrade bool) http.Header {
 	}
 	// Validate before send — the value comes from a ConfigMap on the
 	// cluster, and a corrupted ConfigMap shouldn't be able to inject
-	// header smuggling. Reject silently on bad shape; hub falls back
-	// to name-based correlation.
+	// header smuggling.
 	if apiURL, err := validateAPIServerURL(cfg.APIServerURL); err == nil && apiURL != "" {
 		headers.Set("X-Radar-API-Server-URL", apiURL)
+	}
+	if len(cfg.ClusterCAFingerprints) != 0 {
+		headers.Set("X-Radar-Cluster-CA-Fingerprints", strings.Join(cfg.ClusterCAFingerprints, ","))
 	}
 	return headers
 }

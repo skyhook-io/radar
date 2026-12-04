@@ -1,4 +1,4 @@
-import { isGitOpsCountGroup } from '@skyhook-io/k8s-ui'
+import { isGitOpsCountGroup, SVELTOS_CONFIG_GROUP } from '@skyhook-io/k8s-ui'
 
 const FLUX_SOURCES = 'source.toolkit.fluxcd.io'
 
@@ -12,6 +12,9 @@ const ROW_KINDS: Record<string, string> = {
   HelmRepository: FLUX_SOURCES,
   OCIRepository: FLUX_SOURCES,
   Bucket: FLUX_SOURCES,
+  ClusterProfile: SVELTOS_CONFIG_GROUP,
+  Profile: SVELTOS_CONFIG_GROUP,
+  ClusterSummary: SVELTOS_CONFIG_GROUP,
 }
 
 /** Whether a resource change can alter a row of the GitOps table (its rows query is ['gitops-rows-main', …]). */
@@ -26,6 +29,8 @@ export function changesGitOpsRow(kind: string, group: string | undefined): boole
 export function gitopsTableChange(kind: string, group: string | undefined, operation: string): { rows: boolean; counts: boolean } {
   return {
     rows: changesGitOpsRow(kind, group),
-    counts: (operation === 'add' || operation === 'delete') && isGitOpsCountGroup(group),
+    counts: (operation === 'add' || operation === 'delete') && (
+      isGitOpsCountGroup(group) || group === SVELTOS_CONFIG_GROUP && (kind === 'ClusterProfile' || kind === 'Profile')
+    ),
   }
 }
