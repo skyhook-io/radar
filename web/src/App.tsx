@@ -22,6 +22,7 @@ import { TimelineView } from './components/timeline/TimelineView'
 import { ResourcesView } from './components/resources/ResourcesView'
 import { serializeColumnFilters } from './components/resources/resource-utils'
 import { ResourceDetailDrawer } from './components/resources/ResourceDetailDrawer'
+import { DrawerHostProvider } from './context/DrawerHost'
 import { WorkloadViewRoute } from './components/workload/WorkloadView'
 import { CompareViewRoute } from './components/compare/CompareViewRoute'
 import { HelmView } from './components/helm/HelmView'
@@ -426,6 +427,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const { pinned: navRailPinned, togglePinned: toggleNavRailPinned } = useNavRailPinned()
   const embedded = navCustomization.embedded === true
   const showNavRail = !embedded
+  // Drawers a screen opens itself (an Agent Substrate actor's) render in the same column as the
+  // resource drawer, with its header height and docked-panel inset.
+  const [drawerColumn, setDrawerColumn] = useState<HTMLDivElement | null>(null)
+  const drawerHost = useMemo(() => ({ element: drawerColumn, headerHeight: embedded ? 0 : undefined, rightInset: contentGutter }), [drawerColumn, embedded, contentGutter])
   // Force the slim rail on narrow windows: a pinned 176px rail needs viewport
   // ≥976 to keep content above its ~800px floor (collapsed needs only ≥856).
   // Below 976 we render collapsed regardless of the pin preference — a
@@ -2020,6 +2025,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   return (
     <TimelineNavigationProvider value={timelineEventLinks}>
     <PortForwardProvider>
+    <DrawerHostProvider value={drawerHost}>
     {/* Preserve the ~800px content floor: the rail is a fixed-width sibling, so
         the outer minimum must include it (176px pinned / 56px collapsed) or the
         content column (min-w-0, shrinkable) would fall below the old desktop
@@ -2053,7 +2059,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           span the content area AFTER the rail rather than the full viewport
           under it. Horizontal clipping keeps translated-offscreen drawers from
           contributing document overflow. `fixed` splashes are unaffected. */}
-      <div className="relative flex flex-col flex-1 min-w-0 h-full overflow-x-clip">
+      <div ref={setDrawerColumn} className="relative flex flex-col flex-1 min-w-0 h-full overflow-x-clip">
       {/* Header — suppressed in chromeless embed; the host owns the chrome.
           @container: the header's responsive layout keys off its OWN width (≈ viewport
           − nav rail), not the viewport, so it collapses gracefully on narrow windows.
@@ -2852,6 +2858,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       {import.meta.env.DEV && showNavRail && <DebugOverlay />}
       </div>
     </div>
+    </DrawerHostProvider>
     </PortForwardProvider>
     </TimelineNavigationProvider>
   )
