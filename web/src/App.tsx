@@ -1312,12 +1312,15 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       }, 3000)
     }
 
-    // Traefik route facts join routes, Middlewares, Services, Pods and Secrets;
-    // only an open drawer's query refetches.
+    // Traefik route facts join routes, Middlewares, Services, Pods and Secrets,
+    // and a Flux root's outside changes read every member's managedFields; only
+    // an open view's query refetches. The header badge keeps the outside-changes
+    // query active on every tab, so it refetches only while its tab is open.
     if (traefikInvalidationRef.current.timer === null) {
       traefikInvalidationRef.current.timer = window.setTimeout(() => {
         traefikInvalidationRef.current = { timer: null }
         queryClient.invalidateQueries({ queryKey: ['traefik'] })
+        queryClient.invalidateQueries({ queryKey: ['gitops-outside-changes'], predicate: (q) => q.meta?.live === true })
       }, 15000)
     }
 

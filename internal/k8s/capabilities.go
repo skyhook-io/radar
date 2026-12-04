@@ -271,6 +271,7 @@ type FeatureCapabilities struct {
 	CloudClusterAccess           bool `json:"cloudClusterAccess"`       // GET /api/cloud/cluster-access
 	GitOpsActionCapabilities     bool `json:"gitopsActionCapabilities"` // GET /api/gitops/capabilities/{kind}/{namespace}/{name}
 	AgentSigninCheck             bool `json:"agentSigninCheck"`         // GET /api/agents/signin
+	GitOpsOutsideChanges         bool `json:"gitopsOutsideChanges"`     // GET /api/gitops/outside-changes/{kind}/{namespace}/{name}
 	// POST /api/argo/applications/{namespace}/{name}/rollback starts a sync to
 	// the history entry (id 0 included), and .../resume also clears
 	// spec.syncPolicy.automated.enabled: false. An older Radar writes an

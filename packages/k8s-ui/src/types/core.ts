@@ -250,6 +250,7 @@ export interface FeatureCapabilities {
   /** /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute,observe} */
   resourceActions?: boolean
   gitopsWriteEvidence?: boolean
+  gitopsOutsideChanges?: boolean
   agentSigninCheck?: boolean
   serviceEndpointSlices?: boolean
   trafficRecords?: boolean
