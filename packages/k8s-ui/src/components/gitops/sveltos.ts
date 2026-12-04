@@ -214,7 +214,7 @@ export function sveltosFeatureFailed(feature: SveltosFeature): boolean {
   return feature.status === 'Failed' || feature.status === 'FailedNonRetriable'
 }
 
-interface SveltosTargetDelivery {
+export interface SveltosTargetDelivery {
   ref: SveltosClusterRef
   state: SveltosTargetState | 'cleanup'
   summary?: SveltosClusterSummary
@@ -340,7 +340,8 @@ function normalizeSveltos(
     labels: metadata.labels ?? {},
     sync: delivery.label,
     sveltosFailedTargets: delivery.attentionTargets,
-    sveltosState: delivery.worst,
+    // A dry run applies nothing, so only a problem it found outranks its mode.
+    sveltosState: spec?.syncMode === 'DryRun' && delivery.worst !== 'failed' && delivery.worst !== 'wouldConflict' ? 'dry-run' : delivery.worst,
     health: '',
     suspended: isSveltosPaused(resource),
     repository: source.includes('{{') ? 'repository set per cluster' : source,

@@ -348,6 +348,9 @@ func TestSveltosInstalledFromDiscovery(t *testing.T) {
 	if got := sveltosInstalled(discoveryWith("lib.projectsveltos.io")); got == nil || !*got {
 		t.Fatalf("Sveltos group served: want installed, got %v", got)
 	}
+	if got := sveltosInstalled(discoveryWith("config.projectsveltos.io")); got == nil || !*got {
+		t.Fatalf("profiles alone can target Cluster API clusters: want installed, got %v", got)
+	}
 	if got := sveltosInstalled(discoveryWith("apps.example.io")); got == nil || *got {
 		t.Fatalf("complete discovery without Sveltos: want absent, got %v", got)
 	}
