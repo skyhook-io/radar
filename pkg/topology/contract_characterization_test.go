@@ -261,7 +261,13 @@ func charCluster() *charFixture {
 	for i := 0; i < 2; i++ {
 		addPod(charPod("shop", fmt.Sprintf("web-7d9f8-%d", i), "node-a", map[string]string{"app": "web"}, charPodSpec("web-config", "web-secret", "web-tls"), charController("apps/v1", "ReplicaSet", webRS.Name, string(webRS.UID))))
 	}
-	addConfigMap(&corev1.ConfigMap{ObjectMeta: charMeta("shop", "web-config", nil)})
+	webConfig := &corev1.ConfigMap{ObjectMeta: charMeta("shop", "web-config", nil)}
+	webConfig.Annotations = map[string]string{
+		"projectsveltos.io/owner-kind": "ClusterProfile",
+		"projectsveltos.io/owner-name": "baseline",
+		"projectsveltos.io/cluster":    "sveltos/fleet/spoke-a",
+	}
+	addConfigMap(webConfig)
 	addSecret(&corev1.Secret{ObjectMeta: charMeta("shop", "web-secret", nil)})
 	addSecret(&corev1.Secret{ObjectMeta: charMeta("shop", "web-tls", nil), Type: corev1.SecretTypeTLS})
 	webSvc := &corev1.Service{ObjectMeta: charMeta("shop", "web", nil), Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "web"}, Ports: []corev1.ServicePort{{Port: 80, TargetPort: intstr.FromInt(8080)}}}}

@@ -116,8 +116,13 @@ export function managerCandidates(answer: ManagerAnswer): ResourceRef[] {
   return dedupeResourceRefs([...(answer.lead ? [answer.lead] : []), ...claims, ...recorders])
 }
 
+export function sveltosManagerClaims(evidence: ManagerEvidence): ManagerClaim[] {
+  return activeManagerClaims(evidence).filter(c => c.source === 'sveltos-profile' && !c.weak)
+}
+
 export function managerRefLabel(ref: ResourceRef): string {
-  return `${ref.kind} ${ref.namespace ? `${ref.namespace}/` : ''}${ref.name}`
+  const tool = ref.group === 'config.projectsveltos.io' && (ref.kind === 'ClusterProfile' || ref.kind === 'Profile') ? 'Sveltos ' : ''
+  return `${tool}${ref.kind} ${ref.namespace ? `${ref.namespace}/` : ''}${ref.name}`
 }
 
 export function managerChipPresentation(answer: ManagerAnswer): { prefix: string; label: string; via?: string; tooltip: string; warning: boolean } | null {
@@ -132,11 +137,13 @@ export function managerChipPresentation(answer: ManagerAnswer): { prefix: string
   // object it doesn't sync (a copy carrying another's tracking ID, a CRD a
   // HelmRelease skips): only a list and the object's metadata agreeing says
   // it manages the object.
-  const prefix = answer.state === 'agree' ? 'Managed by' : answer.state === 'shared' || answer.state === 'listed' ? 'Listed by' : 'Tracked by'
+  const sveltos = answer.state === 'claimed' && claims.length === 1 && claims[0].source === 'sveltos-profile' ? claims[0] : undefined
+  const prefix = sveltos?.check === 'off-cluster' ? 'Managed by' : answer.state === 'agree' ? 'Managed by' : answer.state === 'shared' || answer.state === 'listed' ? 'Listed by' : 'Tracked by'
   const listed = answer.lead && recorders.some(r => resourceRefKey(r) === resourceRefKey(answer.lead!))
     ? dedupeResourceRefs([answer.lead, ...recorders]) : recorders
   const displayed = answer.state === 'disagree' ? claimed : answer.state === 'shared' ? listed : candidates
-  const label = displayed.map(r => r.namespace ? `${r.namespace}/${r.name}` : r.name).join(' and ')
+  const sveltosSuffix = sveltos?.check === 'off-cluster' ? ' (from another cluster)' : sveltos?.check === 'unresolved' ? ' (namespace unknown)' : ''
+  const label = sveltos ? managerRefLabel(sveltos.manager) + sveltosSuffix : displayed.map(r => r.namespace ? `${r.namespace}/${r.name}` : r.name).join(' and ')
   const reasons: Record<ManagerClaim['check'], string> = {
     recorded: 'its status lists this resource',
     omitted: "its status doesn't list this resource",
@@ -147,6 +154,8 @@ export function managerChipPresentation(answer: ManagerAnswer): { prefix: string
     unresolved: 'Radar found no manager of that name listing this resource; it may be managed from another cluster',
     withheld: "you can't view it",
     unchecked: "Radar couldn't check its status",
+    local: 'Radar found the profile on this cluster',
+    'off-cluster': "Radar couldn't verify the profile on the management cluster",
   }
   // Flux's list is its status.inventory, so name it and the usual reasons it disagrees with the labels.
   const fluxReasons: Record<string, Partial<Record<ManagerClaim['check'], string>>> = {
@@ -163,13 +172,17 @@ export function managerChipPresentation(answer: ManagerAnswer): { prefix: string
   const details: string[] = []
   const whose = answer.via ? `${managerRefLabel(evidence.object)}'s` : "This resource's"
   // A newer Radar may send a check this UI doesn't know.
-  const why = (c: ManagerClaim, object: string) => c.check === 'missing'
+  const why = (c: ManagerClaim, object: string) => c.source === 'sveltos-profile' && c.check === 'unresolved'
+    ? 'the annotation gives no profile namespace, so Radar cannot resolve it locally'
+    : c.check === 'missing'
     ? `there's no such ${c.manager.kind} here`
     : (fluxReasons[c.manager.group ?? '']?.[c.check] ?? reasons[c.check] ?? "Radar couldn't confirm its status lists this resource").replace('manager of', `${c.manager.kind} of`).replace('this resource', object)
   // Tracked by names what metadata says, which Radar hasn't confirmed: one
   // claim says why in the same sentence.
   const single = answer.state === 'claimed' && claims.length === 1 && claims[0].check !== 'recorded' ? claims[0] : null
-  if (single) {
+  if (sveltos?.check === 'local') {
+    details.push(`The Sveltos annotation names ${managerRefLabel(sveltos.manager)}. Radar found the profile on this cluster.`)
+  } else if (single) {
     details.push(`${whose} ${single.source.includes('label') ? 'label' : 'annotation'} names ${managerRefLabel(single.manager)}, but ${why(single, answer.via ? subject : 'it')}.`)
   } else if (answer.state === 'claimed') {
     details.push(`${whose} labels or annotations name ${names(claimed)}; Radar hasn't confirmed ${claimed.length === 1 ? 'it manages' : 'they manage'} it.`)
@@ -178,6 +191,7 @@ export function managerChipPresentation(answer: ManagerAnswer): { prefix: string
     if (c.check === 'recorded' || c === single) continue
     details.push(`${managerRefLabel(c.manager)}: ${why(c, subject)}.`)
   }
+  if (sveltos?.registeredCluster) details.push(`Sveltos cluster registration: ${sveltos.registeredCluster}.`)
   if (recorders.length) {
     // A claim its list confirms adds nothing but the agreement.
     const confirmed = claims.some(c => c.check === 'recorded')
@@ -211,7 +225,7 @@ export function managerChoices(answer: ManagerAnswer): ManagerChoice[] {
   const candidates = managerCandidates(answer)
   // A manager is found when any claim naming it read it; a check this UI
   // doesn't know never counts as one.
-  const read: Array<string> = ['recorded', 'omitted', 'unreadable', 'remote']
+  const read: Array<string> = ['recorded', 'omitted', 'unreadable', 'remote', 'local']
   const claimed = new Set<string>()
   const found = new Set<string>()
   for (const c of activeManagerClaims(evidence)) {

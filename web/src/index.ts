@@ -16,7 +16,7 @@ export {
   getAuthHeaders,
   getCredentialsMode,
 } from './api/config';
-export type { NavCustomization, FleetTakeoverTarget, DisabledFeature } from './context/NavCustomization';
+export type { NavCustomization, FleetTakeoverTarget, DisabledFeature, CrossClusterManagerRef, CrossClusterManager } from './context/NavCustomization';
 export type { RadarUpgradeRequest } from './context/RadarUpgradeHost';
 // Timeline data-source selection — lets an embedder back the timeline with a
 // retained-history endpoint instead of Radar's local event store. Additive;

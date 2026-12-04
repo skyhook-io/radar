@@ -1,3 +1,5 @@
+import { SveltosClusterRenderer, SveltosClusterSummaryRenderer, SveltosProfileRenderer } from '../resources/renderers'
+import { isSveltosProfileKind, SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP } from '../gitops/sveltos'
 import { getCRDStatus } from '../resources/resource-utils-crd'
 import { FLUX_OPERATOR_GROUP, FLUX_OPERATOR_PLURALS, getFluxOperatorStatus } from '../resources/resource-utils-flux-operator'
 import { getStrimziConnectorStatus, getStrimziClusterStatus, isStrimziKafka, isStrimziKafkaNodePool } from '../resources/resource-utils-strimzi'
@@ -570,6 +572,7 @@ export interface RendererOverrides {
 const TRAEFIK_PLURALS = ['ingressroutes', 'ingressroutetcps', 'ingressrouteudps', 'middlewares', 'middlewaretcps', 'traefikservices', 'serverstransports', 'serverstransporttcps', 'tlsoptions']
 
 const KNOWN_KINDS = new Set([
+  'clusterprofiles', 'profiles', 'clustersummaries', 'sveltosclusters',
   'customresourcedefinitions',
   'kafkaconnectors', 'kafkas', 'kafkanodepools',
   'volumesnapshots', 'volumesnapshotcontents', 'volumesnapshotclasses',
@@ -869,7 +872,11 @@ export function ResourceRendererDispatch({
   const isTraefikResource = isApiGroup(data?.apiVersion, 'traefik.io') || isApiGroup(data?.apiVersion, 'traefik.containo.us')
   const isFluxOperatorKind = FLUX_OPERATOR_PLURALS.includes(kind)
   const isFluxOperatorResource = isFluxOperatorKind && isApiGroup(data?.apiVersion, FLUX_OPERATOR_GROUP)
+  const sveltosProfile = isSveltosProfileKind(kind, apiVersionToGroup(data?.apiVersion))
+  const sveltosSummary = kind === 'clustersummaries' && isApiGroup(data?.apiVersion, SVELTOS_CONFIG_GROUP)
+  const sveltosCluster = kind === 'sveltosclusters' && isApiGroup(data?.apiVersion, SVELTOS_CLUSTER_GROUP)
   const isGroupGatedKind =
+    ['clusterprofiles', 'profiles', 'clustersummaries', 'sveltosclusters'].includes(kind) ||
     kind === 'customresourcedefinitions' ||
     kind === 'kafkaconnectors' || kind === 'kafkas' || kind === 'kafkanodepools' ||
     ['volumesnapshots', 'volumesnapshotcontents', 'volumesnapshotclasses'].includes(kind) ||
@@ -956,7 +963,7 @@ export function ResourceRendererDispatch({
     || (kind === 'artifactgenerators' && isApiGroup(data?.apiVersion, 'source.extensions.fluxcd.io'))
     || (kind === 'nodes' && isCoreNode(data))
     || (kind === 'volumes' && isApiGroup(data?.apiVersion, LONGHORN_GROUP))
-    || isFluxOperatorResource
+    || isFluxOperatorResource || sveltosProfile || sveltosSummary || sveltosCluster
   const groupGatedFallthrough = isGroupGatedKind && !groupGatedMatched
 
   const calicoApiVersionMatched = isCalicoApiVersion(data?.apiVersion)
@@ -1183,6 +1190,9 @@ export function ResourceRendererDispatch({
         {kind === 'gitrepositories' && isFluxResource && <GitRepositoryRenderer data={data} />}
         {kind === 'externalartifacts' && isApiGroup(data?.apiVersion, 'source.toolkit.fluxcd.io') && <ExternalArtifactRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'artifactgenerators' && isApiGroup(data?.apiVersion, 'source.extensions.fluxcd.io') && <ArtifactGeneratorRenderer data={data} onNavigate={onNavigate} />}
+        {sveltosProfile && <SveltosProfileRenderer data={data} onNavigate={onNavigate} />}
+        {sveltosSummary && <SveltosClusterSummaryRenderer data={data} onNavigate={onNavigate} />}
+        {sveltosCluster && <SveltosClusterRenderer data={data} />}
         {kind === 'fluxinstances' && isFluxOperatorResource && <FluxInstanceRenderer data={data} />}
         {kind === 'fluxreports' && isFluxOperatorResource && <FluxReportRenderer data={data} />}
         {kind === 'resourcesets' && isFluxOperatorResource && <ResourceSetRenderer data={data} onNavigate={onNavigate} />}
@@ -1432,6 +1442,15 @@ export function diagnoseHealthHint(kind: string, data: any): DiagnoseHealthHint 
 export function getResourceStatus(kind: string, data: any): { text: string; color: string } | null {
   if (!data) return null
   const k = kind.toLowerCase()
+  if (k === 'sveltosclusters' && isApiGroup(data.apiVersion, SVELTOS_CLUSTER_GROUP)) {
+    const status = data.status?.connectionStatus
+    if (status === 'Down') return { text: 'Connection down', color: HEALTH_BADGE_COLORS.unhealthy }
+    if (data.status?.failureMessage) return { text: 'Failure reported', color: HEALTH_BADGE_COLORS.degraded }
+    if (status === 'Healthy') return { text: 'Connection healthy', color: HEALTH_BADGE_COLORS.healthy }
+    return null
+  }
+  if (isSveltosProfileKind(k, apiVersionToGroup(data.apiVersion)) ||
+    (k === 'clustersummaries' && isApiGroup(data.apiVersion, SVELTOS_CONFIG_GROUP))) return null
   if (k === 'customresourcedefinitions' && isApiGroup(data.apiVersion, 'apiextensions.k8s.io')) {
     const status = getCRDStatus(data)
     const badge = { text: status.text, color: HEALTH_BADGE_COLORS[status.tone], level: status.tone }

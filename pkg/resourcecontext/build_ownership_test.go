@@ -376,3 +376,27 @@ func TestBuild_ManagedByStopsAtTheFirstGitOpsManager(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildKeepsSveltosOffClusterClaimInAgentContext(t *testing.T) {
+	cm := &corev1.ConfigMap{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+		ObjectMeta: metav1.ObjectMeta{Name: "settings", Namespace: "shop", UID: "settings-uid"},
+	}
+	lead := topology.ResourceRef{Kind: "ClusterProfile", Group: "config.projectsveltos.io", Name: "baseline"}
+	rc := fixtureContext(t.Context(), cm, nil, Options{AccessChecker: allowAllChecker{}, Ownership: func(rel *topology.Relationships, obs ownership.Observation) {
+		rel.Ownership = &topology.OwnershipCoverage{Manager: &topology.ManagerAnswer{
+			State: "claimed", Lead: &lead,
+			Direct: topology.ManagerEvidence{
+				Object: topology.ResourceRef{Kind: obs.Ref.Kind, Namespace: obs.Ref.Namespace, Name: obs.Ref.Name},
+				Claims: []topology.ManagerClaim{{
+					Manager: lead, Source: "sveltos-profile", Check: "off-cluster", RegisteredCluster: "sveltos/fleet/spoke-a",
+				}},
+			},
+		}}
+	}})
+	got := rc.Manager
+	if got == nil || got.Lead == nil || got.Lead.Name != "baseline" || len(got.Claims) != 1 ||
+		got.Claims[0].Check != "off-cluster" || got.Claims[0].RegisteredCluster != "sveltos/fleet/spoke-a" {
+		t.Fatalf("manager = %+v", got)
+	}
+}

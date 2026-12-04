@@ -9,7 +9,7 @@
 // field missing from both can still be in the source. So absence of evidence
 // is "unknown" (may be overwritten), never "safe".
 
-import { activeManagerClaims, gitOpsOwnerFromRef, managerCandidates, managerRefLabel, type GitOpsOwnerRef, type GitOpsOwnerTool } from './gitops-owner'
+import { activeManagerClaims, gitOpsOwnerFromRef, managerCandidates, managerRefLabel, sveltosManagerClaims, type GitOpsOwnerRef, type GitOpsOwnerTool } from './gitops-owner'
 import type { ManagerAnswer, ResourceRef } from '../types/core'
 import { dedupeResourceRefs } from './resource-refs'
 import { gapReasonText, readActionFor } from './read-actions'
@@ -199,9 +199,10 @@ function capitalize(text: string): string {
 }
 
 /** The tool named in acknowledgments: `Argo CD`, `Flux`, `Helm`. */
-export function guardToolLabel(guard: Pick<GitOpsWriteGuard, 'owner' | 'helmRelease'>): string {
+export function guardToolLabel(guard: Pick<GitOpsWriteGuard, 'owner' | 'helmRelease' | 'manager'>): string {
   if (guard.owner) return gitOpsToolLabel(guard.owner.tool)
   if (guard.helmRelease) return 'Helm'
+  if (guard.manager && sveltosManagerClaims(guard.manager.direct).length) return 'Sveltos'
   return 'a GitOps tool'
 }
 
@@ -426,7 +427,7 @@ function classifyWrite(input: GitOpsWriteGuardInput, owner: GitOpsOwnerRef | nul
     const candidates = managerCandidates(manager)
     // A Helm release's annotations on an object answered through an ancestor
     // are its Deployment's, copied onto it.
-    const directClaims = activeManagerClaims(manager.direct).filter(c => !manager.via || c.source !== 'helm-release')
+    const directClaims = activeManagerClaims(manager.direct).filter(c => !manager.via || c.source !== 'helm-release' && !(c.source === 'sveltos-profile' && c.weak))
     const names = dedupeResourceRefs([...candidates, ...(manager.via ? directClaims.map(c => c.manager) : [])]).map(managerRefLabel).join(' and ')
     if (write.scope === 'create-child' && candidates.length) {
       return { level: 'info', reason: `A new object isn't in the GitOps source, so ${names} is not expected to revert it.` }
@@ -441,6 +442,14 @@ function classifyWrite(input: GitOpsWriteGuardInput, owner: GitOpsOwnerRef | nul
     }
     // A walk that couldn't read its chain may have missed a manager above;
     // a controller that recreates the object makes that moot.
+    const sveltos = sveltosManagerClaims(manager.direct)
+    if (sveltos.length && candidates.length === 1 && (write.scope === 'delete' || write.scope === 'metadata' || write.scope === 'spec')) {
+      const profiles = sveltos.map(claim => managerRefLabel(claim.manager)).join(' and ')
+      return {
+        level: 'may-revert',
+        reason: `This resource's annotations name ${profiles}. Its reconciliation policy for this resource is unknown.`,
+      }
+    }
     if (write.scope === 'delete' && chainUnread(manager) && !operatorOwnerOf(input)) {
       return { level: 'may-revert', reason: input.ownershipError! }
     }
@@ -530,7 +539,7 @@ function headline(guard: Pick<GitOpsWriteGuard, 'owner' | 'helmRelease' | 'manag
     ? describeGitOpsOwner(guard.owner)
     : guard.helmRelease
       ? `Helm release ${guard.helmRelease.namespace}/${guard.helmRelease.name}`
-      : 'A GitOps tool'
+      : guard.manager && sveltosManagerClaims(guard.manager.direct).length ? 'Sveltos' : 'A GitOps tool'
   if (level === 'will-revert') return `${who} will revert this change.`
   if (level === 'may-revert') return `${who} may revert this change.`
   // A list alone isn't management: say what the chip says.

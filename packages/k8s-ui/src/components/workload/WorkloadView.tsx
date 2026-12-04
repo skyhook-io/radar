@@ -347,6 +347,9 @@ type WorkloadViewBaseProps = {
    * is rendered as a non-interactive label so the relationship is still
    * visible (useful for hosts that haven't routed the GitOps tab yet).
    */
+  headerManagerLinks?: ReactNode
+  /** The host's links already show a confirmed answer for the manager the chip would name, so the chip would repeat it with weaker evidence. */
+  managerChipConfirmedByHost?: boolean
   onOpenGitOpsResource?: (ref: GitOpsOwnerRef) => void
   /** Owner ref resolved by the host when relationships lack enough detail, e.g. Argo labels without namespace. */
   resolvedGitOpsOwner?: GitOpsOwnerRef | null
@@ -639,6 +642,8 @@ export function WorkloadView({
   // Pod env expansion
   resolvedEnvFrom,
   // GitOps
+  headerManagerLinks,
+  managerChipConfirmedByHost = false,
   onOpenGitOpsResource,
   resolvedGitOpsOwner,
   gitOpsOwnerVerified = true,
@@ -874,7 +879,7 @@ export function WorkloadView({
   const helmOwner = manager
     ? manager.lead?.kind === 'HelmRelease' && !manager.lead.group ? { namespace: manager.lead.namespace, name: manager.lead.name } : null
     : resolvedHelmOwner
-  const showGitOpsChip = manager ? !helmOwner && Boolean(managerChipPresentation(manager)) : Boolean(gitopsOwner)
+  const showGitOpsChip = manager ? !helmOwner && !managerChipConfirmedByHost && Boolean(managerChipPresentation(manager)) : Boolean(gitopsOwner)
   const listing = useMemo(
     () => managerListing(gitopsOwner, relationships?.managers, gitOpsOwnerVerified, !relationships?.ownership?.managers),
     [gitopsOwner, relationships?.managers, relationships?.ownership?.managers, gitOpsOwnerVerified],
@@ -1245,13 +1250,14 @@ export function WorkloadView({
                 <span className="text-xs text-theme-text-tertiary truncate">{namespace}</span>
               )}
             </div>
-            {(showGitOpsChip || helmOwner || (gitOpsResourcePath && onNavigateGitOpsPath) || onOpenLiveTraffic) && (
+            {(showGitOpsChip || helmOwner || headerManagerLinks || (gitOpsResourcePath && onNavigateGitOpsPath) || onOpenLiveTraffic) && (
               <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                {showGitOpsChip && <ManagedByChip manager={manager} owner={gitopsOwner} status={gitOpsOwnerStatus} verified={gitOpsOwnerVerified} pending={gitOpsOwnerPending} source={gitOpsOwnerSource} listing={listing} onOpen={onOpenGitOpsResource} />}
+                {showGitOpsChip && <ManagedByChip manager={manager} owner={gitopsOwner} status={gitOpsOwnerStatus} verified={gitOpsOwnerVerified} pending={gitOpsOwnerPending} source={gitOpsOwnerSource} listing={listing} onOpen={onOpenGitOpsResource} onOpenPath={onNavigateGitOpsPath} />}
                 {helmOwner && <HelmManagedByChip manager={manager} owner={helmOwner} source={helmOwnerSource} onOpen={onOpenHelmRelease} />}
                 {gitOpsResourcePath && onNavigateGitOpsPath && (
                   <OpenInGitOpsChip onClick={() => onNavigateGitOpsPath(gitOpsResourcePath)} />
                 )}
+                {headerManagerLinks}
                 {onOpenLiveTraffic && <LiveTrafficChip onClick={onOpenLiveTraffic} />}
               </div>
             )}
@@ -1506,7 +1512,7 @@ export function WorkloadView({
             </Tooltip>
           ),
           showGitOpsChip && (
-            <ManagedByChip key="gitops" manager={manager} owner={gitopsOwner} status={gitOpsOwnerStatus} verified={gitOpsOwnerVerified} pending={gitOpsOwnerPending} source={gitOpsOwnerSource} listing={listing} onOpen={onOpenGitOpsResource} variant="block" />
+            <ManagedByChip key="gitops" manager={manager} owner={gitopsOwner} status={gitOpsOwnerStatus} verified={gitOpsOwnerVerified} pending={gitOpsOwnerPending} source={gitOpsOwnerSource} listing={listing} onOpen={onOpenGitOpsResource} onOpenPath={onNavigateGitOpsPath} variant="block" />
           ),
           helmOwner && (
             <HelmManagedByChip key="helm" manager={manager} owner={helmOwner} source={helmOwnerSource} onOpen={onOpenHelmRelease} variant="block" />
@@ -1514,6 +1520,7 @@ export function WorkloadView({
           gitOpsResourcePath && onNavigateGitOpsPath && (
             <OpenInGitOpsChip key="open-gitops" onClick={() => onNavigateGitOpsPath(gitOpsResourcePath)} />
           ),
+          headerManagerLinks && <span key="cross-cluster-managers" className="inline-flex flex-wrap gap-1.5">{headerManagerLinks}</span>,
           onOpenLiveTraffic && <LiveTrafficChip key="live-traffic" onClick={onOpenLiveTraffic} />,
           relationships?.owner && !showOwnershipHeading && (
             <span key="owner">Owner: <button onClick={() => onNavigateToResource?.(refToSelectedResource(relationships.owner!))} className="text-blue-500 hover:underline">{relationships.owner.name}</button></span>

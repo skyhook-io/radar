@@ -39,6 +39,13 @@ import {
   normalizeArgoApplicationSet,
   normalizeFluxHelmRelease,
   normalizeFluxKustomization,
+  normalizeSveltosClusterProfile,
+  normalizeSveltosProfile,
+  indexSveltosSummaries,
+  isSveltosProfileKind,
+  SVELTOS_CONFIG_GROUP,
+  type SveltosProfile,
+  type SveltosClusterSummary,
   parseArgoRollbackID,
   radarUpgradeNoteText,
   toggleSet,
@@ -62,6 +69,7 @@ import { GitOpsPermissionRowActions } from './GitOpsPermissionRowActions'
 import { useToast } from '../ui/Toast'
 import { useContextSwitchFlow } from '../useContextSwitchFlow'
 import { FluxOperatorCard } from './FluxOperatorCard'
+import { SveltosProfileDetail } from './SveltosProfileDetail'
 import { useDestinationCluster } from './useDestinationCluster'
 import { destinationToast } from './destination-toast'
 
@@ -140,6 +148,13 @@ interface GitOpsViewProps {
 export function GitOpsView({ namespaces, onOpenResource, onClearNamespaces, onOpenSettings }: GitOpsViewProps) {
   const location = useLocation()
   if (location.pathname.startsWith('/gitops/detail/')) {
+    const [, , kind, ns, rawName] = location.pathname.split('/').filter(Boolean)
+    const group = new URLSearchParams(location.search).get('apiGroup')
+    if (kind && isSveltosProfileKind(kind, group ?? undefined)) {
+      const namespace = ns === '_' ? '' : decodePathPart(ns ?? '')
+      const name = decodePathPart(rawName ?? '')
+      return <SveltosProfileDetail key={location.pathname} kind={kind} namespace={namespace} name={name} namespaces={namespaces} onOpenResource={onOpenResource} />
+    }
     return <GitOpsDetailView namespaces={namespaces} onOpenResource={onOpenResource} onOpenSettings={onOpenSettings} />
   }
   return <GitOpsTableView namespaces={namespaces} onClearNamespaces={onClearNamespaces} />
@@ -190,7 +205,9 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     hasAPIResource(apiResources, 'applications', 'argoproj.io') ||
     hasAPIResource(apiResources, 'applicationsets', 'argoproj.io') ||
     hasAPIResource(apiResources, 'kustomizations', 'kustomize.toolkit.fluxcd.io') ||
-    hasAPIResource(apiResources, 'helmreleases', 'helm.toolkit.fluxcd.io')
+    hasAPIResource(apiResources, 'helmreleases', 'helm.toolkit.fluxcd.io') ||
+    hasAPIResource(apiResources, 'clusterprofiles', SVELTOS_CONFIG_GROUP) ||
+    hasAPIResource(apiResources, 'profiles', SVELTOS_CONFIG_GROUP)
   ), [apiResources])
 
   // Counts come from radar's /api/resource-counts. The extracted
@@ -215,18 +232,19 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const rowsQuery = useQuery({
     queryKey: ['gitops-rows-main', namespaces, apiResources?.length ?? 0],
     queryFn: async () => {
-      const coverage: ResourceCoverage[] = []
+      const coverageByKind: Record<string, ResourceCoverage> = {}
       const failures: unknown[] = []
-      const fetchResourceList = async (kind: string, group: string, namespacesParam: string): Promise<any[]> => {
+      const summariesKey = `${SVELTOS_CONFIG_GROUP}/clustersummaries`
+      const fetchResourceList = async <T = any,>(kind: string, group: string, namespacesParam: string): Promise<T[]> => {
         try {
           // Summary drops status.resources / status.inventory, which the rows
           // never read and which dominate the payload on large fleets.
-          const result = await fetchCoveredResourceList<any>(kind, { group, namespaces: namespacesParam ? namespacesParam.split(',') : [], summary: true })
-          coverage.push(result.coverage)
+          const result = await fetchCoveredResourceList<T>(kind, { group, namespaces: namespacesParam ? namespacesParam.split(',') : [], summary: true })
+          coverageByKind[`${group}/${kind}`] = result.coverage
           return result.items
         } catch (error) {
           if (error instanceof ApiError && error.status === 401) throw error
-          failures.push(error)
+          if (`${group}/${kind}` !== summariesKey) failures.push(error)
           return []
         }
       }
@@ -239,7 +257,10 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
       const hasHelmRepos = hasFluxSources && hasAPIResource(apiResources, 'helmrepositories', 'source.toolkit.fluxcd.io')
       const hasOCIRepos = hasFluxSources && hasAPIResource(apiResources, 'ocirepositories', 'source.toolkit.fluxcd.io')
       const hasBuckets = hasFluxSources && hasAPIResource(apiResources, 'buckets', 'source.toolkit.fluxcd.io')
-      const [applications, applicationSets, kustomizations, helmReleases, gitRepos, helmRepos, ociRepos, buckets] = await Promise.all([
+      const hasClusterProfiles = hasAPIResource(apiResources, 'clusterprofiles', SVELTOS_CONFIG_GROUP)
+      const hasProfiles = hasAPIResource(apiResources, 'profiles', SVELTOS_CONFIG_GROUP)
+      const hasClusterSummaries = (hasClusterProfiles || hasProfiles) && hasAPIResource(apiResources, 'clustersummaries', SVELTOS_CONFIG_GROUP)
+      const [applications, applicationSets, kustomizations, helmReleases, gitRepos, helmRepos, ociRepos, buckets, clusterProfiles, profiles, summaries] = await Promise.all([
         hasApplications ? fetchResourceList('applications', 'argoproj.io', namespacesParam) : Promise.resolve([]),
         hasApplicationSets ? fetchResourceList('applicationsets', 'argoproj.io', namespacesParam) : Promise.resolve([]),
         hasKustomizations ? fetchResourceList('kustomizations', 'kustomize.toolkit.fluxcd.io', namespacesParam) : Promise.resolve([]),
@@ -248,17 +269,24 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         hasHelmRepos ? fetchResourceList('helmrepositories', 'source.toolkit.fluxcd.io', '') : Promise.resolve([]),
         hasOCIRepos ? fetchResourceList('ocirepositories', 'source.toolkit.fluxcd.io', '') : Promise.resolve([]),
         hasBuckets ? fetchResourceList('buckets', 'source.toolkit.fluxcd.io', '') : Promise.resolve([]),
+        hasClusterProfiles ? fetchResourceList<SveltosProfile>('clusterprofiles', SVELTOS_CONFIG_GROUP, '') : Promise.resolve([]),
+        hasProfiles ? fetchResourceList<SveltosProfile>('profiles', SVELTOS_CONFIG_GROUP, namespacesParam) : Promise.resolve([]),
+        hasClusterSummaries ? fetchResourceList<SveltosClusterSummary>('clustersummaries', SVELTOS_CONFIG_GROUP, namespacesParam) : Promise.resolve([]),
       ])
+      const coverage = Object.entries(coverageByKind).filter(([key]) => key !== summariesKey).map(([, value]) => value)
       if (coverage.length === 0 && failures.length > 0) throw failures[0]
       const fluxSourceUrls = buildFluxSourceUrlMap([...gitRepos, ...helmRepos, ...ociRepos, ...buckets])
       // Discovery that finds no row kind is itself a complete answer: nothing
       // was fetched because there is nothing to fetch.
-      const rowKindsDiscovered = hasApplications || hasApplicationSets || hasKustomizations || hasHelmReleases
-      return { coverageStatus: combinedListStatus(coverage, failures.length > 0, apiResources != null && !rowKindsDiscovered), rows: [
+      const sveltosSummaries = indexSveltosSummaries(summaries)
+      const sveltosCoverage = coverageByKind[summariesKey]
+      return { coverageStatus: combinedListStatus(coverage, failures.length > 0, apiResources != null && !hasGitOpsRowResource), rows: [
         ...applications.map((r) => normalizeArgoApplication(r)),
         ...applicationSets.map((r) => normalizeArgoApplicationSet(r)),
         ...kustomizations.map((r) => normalizeFluxKustomization(r, fluxSourceUrls)),
         ...helmReleases.map((r) => normalizeFluxHelmRelease(r, fluxSourceUrls)),
+        ...clusterProfiles.map(r => normalizeSveltosClusterProfile(r, sveltosSummaries, sveltosCoverage)),
+        ...profiles.map(r => normalizeSveltosProfile(r, sveltosSummaries, sveltosCoverage)),
       ] }
     },
     enabled: !apiResourcesLoading,
@@ -316,6 +344,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   }, [rowsQuery.data, rowsQuery.isFetching, rowsQuery.error, apiResourcesLoading, hasGitOpsRowResource])
 
   const handleRowAction = (row: GitOpsRow, action: GitOpsRowAction) => {
+    if (row.tool === 'sveltos') return
     const { kindName: kind, namespace, name, id } = row
     const settle = { onSuccess: refetchTableAfterMutation, onSettled: () => markAction(id, action, false) }
     markAction(id, action, true)
@@ -1212,6 +1241,7 @@ function decodePathPart(value: string): string {
 
 function isGitOpsDetailRef(ref: GitOpsTreeRef | GitOpsInsightRef): boolean {
   const kind = ref.kind.toLowerCase()
+  if (ref.group === SVELTOS_CONFIG_GROUP) return kind === 'clusterprofile' || kind === 'profile'
   if (ref.group === 'argoproj.io') {
     return kind === 'application' || kind === 'applicationset' || kind === 'appproject'
   }
