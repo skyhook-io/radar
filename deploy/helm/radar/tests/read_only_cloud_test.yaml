@@ -1,0 +1,79 @@
+suite: read-only values on top of Radar Cloud's install values
+release:
+  name: radar
+  namespace: radar
+# The values Radar Cloud's Connect cluster command sets.
+set:
+  cloud: {enabled: true, existingSecret: radar-cloud-config, url: "wss://cloud.example", clusterName: test-cluster}
+  auth.mode: proxy
+  rbac.helm: true
+  rbac.secrets: true
+  rbac.podExec: true
+  rbac.portForward: true
+  rbac.metrics: true
+  rbac.selfUpgrade: true
+tests:
+  - it: renders with no Secret access and Helm writes off, granting neither
+    templates:
+      - clusterrole.yaml
+    set:
+      disableExec: true
+      disableHelmWrite: true
+      rbac.secretAccess: none
+      rbac.traffic: false
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [secrets]
+            verbs: ["get", "list", "watch"]
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ["*"]
+            resources: ["*"]
+            verbs: ["create", "update", "patch", "delete"]
+
+  - it: drops the self-upgrade Role, which can't work without Secret access
+    templates:
+      - selfupgrade-role.yaml
+      - selfupgrade-rolebinding.yaml
+    set:
+      rbac.secretAccess: none
+      rbac.traffic: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: drops the people's Helm roles with Helm writes off
+    templates:
+      - clusterrole-helm.yaml
+      - clusterrole-helm-admin.yaml
+      - cloud-rbac-helm.yaml
+    set:
+      disableHelmWrite: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: keeps the self-upgrade Role with manual Secret access
+    templates:
+      - selfupgrade-role.yaml
+    set:
+      rbac.secretAccess: manual
+      rbac.secrets: false
+      rbac.traffic: false
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: still refuses traffic, which grants Radar named Secrets
+    templates:
+      - clusterrole.yaml
+    set:
+      rbac.secretAccess: none
+      rbac.traffic: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.traffic=true conflicts with rbac.secretAccess=none"

@@ -1,0 +1,65 @@
+suite: cloud tier bindings
+templates:
+  - cloud-rbac.yaml
+set:
+  cloud: {enabled: true, token: dummy, url: "wss://cloud.example", clusterName: test-cluster}
+tests:
+  - it: keeps the default names for the default roles
+    asserts:
+      - hasDocuments:
+          count: 3
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-owner
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-member
+        documentIndex: 1
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-viewer
+        documentIndex: 2
+
+  - it: names a binding after a non-default role, so changing the role replaces the binding instead of patching its roleRef
+    set:
+      cloud.defaultRbac.ownerClusterRole: view
+      cloud.defaultRbac.memberClusterRole: view
+    asserts:
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-owner-view
+        documentIndex: 0
+      - equal:
+          path: roleRef.name
+          value: view
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-member-view
+        documentIndex: 1
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-viewer
+        documentIndex: 2
+
+  - it: keeps role names with colons
+    set:
+      cloud.defaultRbac.ownerClusterRole: "example:operator"
+    asserts:
+      - equal:
+          path: metadata.name
+          value: "RELEASE-NAME-radar-cloud-owner-example:operator"
+        documentIndex: 0
+
+  - it: names per-namespace bindings the same way
+    set:
+      rbac.namespaces: [app]
+      cloud.defaultRbac.viewerClusterRole: custom-reader
+    asserts:
+      - isKind:
+          of: RoleBinding
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-viewer-custom-reader
+        documentIndex: 2
