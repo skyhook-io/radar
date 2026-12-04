@@ -65,7 +65,7 @@ func summarizeSveltosDelivery(obj *unstructured.Unstructured) *ResourceSummary {
 			s.Status = fmt.Sprintf("%d matching clusters", len(clusters))
 		}
 		if s.Strategy == "DryRun" {
-			s.Status = "Dry run: no changes"
+			s.Status = "Dry run: nothing applied"
 		}
 		failed, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "status", "failedClusters")
 		if clusters, ok := failed.([]any); ok && len(clusters) > 0 {
@@ -84,7 +84,7 @@ func summarizeSveltosDelivery(obj *unstructured.Unstructured) *ResourceSummary {
 	features, _ := items.([]any)
 	var statuses, problems []string
 	if s.Strategy == "DryRun" {
-		statuses = append(statuses, "Dry run: no changes")
+		statuses = append(statuses, "Dry run: nothing applied")
 	}
 	for _, item := range features {
 		feature, _ := item.(map[string]any)

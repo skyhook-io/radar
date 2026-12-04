@@ -9,11 +9,12 @@ import {
   normalizeSveltosProfile,
   readSveltosDelivery,
   sveltosModeNote,
+  sveltosSyncBucket,
   type SveltosClusterRef,
   type SveltosClusterSummary,
   type SveltosProfile,
 } from './sveltos'
-import { hasSyncPolicy, summarizeGitOpsRows } from './GitOpsTableView'
+import { gitOpsSyncState, hasSyncPolicy, summarizeGitOpsRows } from './GitOpsTableView'
 
 const { profiles, summaries } = fixture as unknown as { profiles: SveltosProfile[]; summaries: SveltosClusterSummary[] }
 const profile = (name: string) => profiles.find(p => p.metadata.name === name)!
@@ -36,8 +37,10 @@ describe('Sveltos GitOps rows from controller observations', () => {
     expect(row.chart).toBe('podinfo/podinfo')
     expect(hasSyncPolicy(row)).toBe(false)
     expect(summarizeGitOpsRows([row]).healthy).toBe(0)
+    expect(summarizeGitOpsRows([row]).outOfSync).toBe(1)
+    expect(gitOpsSyncState(normalizeSveltosClusterProfile(profile('podinfo-monitoring'), index, coverage))).toBe('OutOfSync')
     expect(normalizeSveltosProfile(profile('team-a'), index, coverage)).toMatchObject({
-      namespace: 'fleet', kindName: 'profiles', repository: '1 referenced ConfigMaps/Secrets', sync: '2/2 delivered',
+      namespace: 'fleet', kindName: 'profiles', repository: '1 referenced ConfigMap/Secret', sync: '2/2 delivered',
     })
   })
 
@@ -80,7 +83,8 @@ describe('Sveltos GitOps rows from controller observations', () => {
     const selected = { ...base, status: { matchingClusters: [...base.status!.matchingClusters!, unseen] } }
     const result = readSveltosDelivery(selected, index, coverage)
     expect(result.label).toBe('≥1/3 delivered · ≥1 failed · 1 unknown')
-    expect(result.rows[2].absence).toBe('unknown')
+    expect(result.rows.map(row => row.state)).toEqual(['failed', 'unknown', 'delivered'])
+    expect(result.rows[1].absence).toBe('unknown')
     const notStarted = readSveltosDelivery(base, new Map(), coverage)
     expect(notStarted.rows[0].absence).toBe('not-started')
     expect(notStarted.label).toBe('0/2 delivered · 2 not started')
@@ -89,9 +93,9 @@ describe('Sveltos GitOps rows from controller observations', () => {
     expect(unknown.label).toBe('Delivery count unknown · 2 unknown')
   })
 
-  it('shows DryRun as no changes and qualifies OneTime', () => {
+  it('says a dry run applied nothing, without claiming it would change nothing', () => {
     const preview = readSveltosDelivery(profile('podinfo-upgrade-preview'), index, coverage)
-    expect(preview.label).toBe('Dry run: no changes')
+    expect(preview.label).toBe('Dry run · nothing applied')
     expect(preview.rows.every(row => !row.delivered && !row.needsAttention)).toBe(true)
     expect(preview.rows[0].features[0].status).toBe('Dry run')
     expect(sveltosModeNote('OneTime')).toBe('OneTime: later spec changes are not applied')
@@ -154,10 +158,23 @@ describe('Sveltos GitOps rows from controller observations', () => {
   it('accounts for blocked and provisioning targets without reporting them as failures', () => {
     const monitoring = readSveltosDelivery(profile('podinfo-monitoring'), index, coverage)
     expect(monitoring.label).toBe('1/2 delivered · 1 blocked')
-    expect(monitoring.rows[1]).toMatchObject({ needsAttention: false, delivered: false, features: [{ status: 'Blocked' }] })
-    const [ready, waiting] = monitoring.rows.map(row => row.summary!)
+    expect(monitoring.rows[0]).toMatchObject({ state: 'blocked', needsAttention: false, delivered: false, features: [{ status: 'Blocked' }] })
+    expect(monitoring.worst).toBe('blocked')
+    const [waiting, ready] = monitoring.rows.map(row => row.summary!)
     const provisioning = { ...waiting, status: { featureSummaries: [{ featureID: 'Resources', status: 'Provisioning' }] } }
     expect(readSveltosDelivery(profile('podinfo-monitoring'), indexSveltosSummaries([ready, provisioning]), coverage).label).toBe('1/2 delivered · 1 in progress')
+  })
+
+  it('lists targets worst first and reports the worst state for the board', () => {
+    const podinfo = readSveltosDelivery(profile('podinfo'), index, coverage)
+    expect(podinfo.rows.map(row => row.state)).toEqual(['failed', 'delivered'])
+    expect(podinfo.worst).toBe('failed')
+    expect(sveltosSyncBucket(podinfo.worst)).toBe('OutOfSync')
+    expect(sveltosSyncBucket(readSveltosDelivery(profile('podinfo-rival'), index, coverage).worst)).toBe('OutOfSync')
+    expect(sveltosSyncBucket('blocked')).toBe('OutOfSync')
+    expect(sveltosSyncBucket('provisioning')).toBe('Reconciling')
+    expect(sveltosSyncBucket('delivered')).toBe('Synced')
+    expect(sveltosSyncBucket(readSveltosDelivery(profile('podinfo-upgrade-preview'), index, coverage).worst)).toBe('DryRun')
   })
 
   it('routes profiles to GitOps only for the config.projectsveltos.io group', () => {

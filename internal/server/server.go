@@ -1753,6 +1753,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	caps.CloudConnect = s.cloudConnectCapability()
 	caps.Features = advertisedFeatures()
 	caps.Features.SveltosDestinations = !s.noSveltosDestinations
+	caps.SveltosInstalled = sveltosInstalled(conn.Discovery())
 	caps.ReviewedActions = &pkgactions.ReviewedActionsCapability{
 		ContractVersion: pkgactions.ContractVersion,
 		Actions:         s.resourceActionEngine().ActionIDs(),
