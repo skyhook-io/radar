@@ -15,6 +15,7 @@ import (
 	"k8s.io/apiserver/pkg/registry/rest"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/kagent"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 )
 
@@ -72,15 +73,11 @@ func buildResourceTable(ctx context.Context, listCache *k8s.ResourceCache, kind,
 	if group == "" {
 		return nil, nil
 	}
-	// The rows were read from listCache; the columns are resolved from whatever
-	// the globals point at now. A context switch in between would pair one
-	// cluster's objects with another cluster's column definitions, which the
-	// kind/group identity cannot detect — both clusters call it the same kind.
-	// Same identity check finalizePostContextSwitch's consumers use elsewhere.
-	if listCache != nil && listCache != k8s.GetResourceCache() {
+	conn := k8s.BoundOrCurrent(ctx)
+	if listCache != nil && listCache != conn.ResourceCache() {
 		return nil, nil
 	}
-	discovery := k8s.GetResourceDiscovery()
+	discovery := conn.Discovery()
 	if discovery == nil {
 		return nil, nil
 	}
@@ -89,14 +86,11 @@ func buildResourceTable(ctx context.Context, listCache *k8s.ResourceCache, kind,
 		return nil, nil
 	}
 
-	crd := crdForResource(ctx, gvr)
+	crd := crdForResource(ctx, conn, gvr)
 	if crd == nil {
 		return nil, nil
 	}
-	// Re-checked after the lookup, not only before it: the entry check leaves
-	// discovery and the CRD read inside the window, so a switch starting right
-	// after it would still pair cluster B's definitions with cluster A's rows.
-	if listCache != nil && listCache != k8s.GetResourceCache() {
+	if listCache != nil && listCache != conn.ResourceCache() {
 		return nil, nil
 	}
 
@@ -124,14 +118,14 @@ var crdGVR = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version:
 // from reading the custom resources themselves. The converse is deliberate
 // too — a caller who can list the CRs sees the column definitions even
 // without that grant, since those describe objects they can already read.
-func crdForResource(ctx context.Context, gvr schema.GroupVersionResource) *unstructured.Unstructured {
+func crdForResource(ctx context.Context, conn *k8s.Connection, gvr schema.GroupVersionResource) *unstructured.Unstructured {
 	name := gvr.Resource + "." + gvr.Group
-	if dyn := k8s.GetDynamicResourceCache(); dyn != nil {
+	if dyn := conn.DynamicResourceCache(); dyn != nil {
 		if crd, err := dyn.Get(crdGVR, "", name); err == nil && crd != nil {
 			return crd
 		}
 	}
-	cache := k8s.GetResourceCache()
+	cache := conn.ResourceCache()
 	if cache == nil {
 		return nil
 	}
@@ -222,7 +216,22 @@ func tableFromCRD(ctx context.Context, crd *unstructured.Unstructured, version s
 		}
 		cells[uid] = values
 	}
+	if group, _, _ := unstructured.NestedString(crd.Object, "spec", "group"); kagent.IsGroup(group) {
+		redactKagentCells(columns, cells)
+	}
 	return columns, cells
+}
+
+// redactKagentCells keeps credentials kagent objects can carry in URLs out of
+// the table every client renders (pkg/kagent.RedactPrinterCell).
+func redactKagentCells(columns []printerColumn, cells map[string][]any) {
+	for _, values := range cells {
+		for j, v := range values {
+			if s, ok := v.(string); ok && j < len(columns) {
+				values[j] = kagent.RedactPrinterCell(columns[j].JSONPath, s)
+			}
+		}
+	}
 }
 
 // vendorDescription returns the description the CRD itself declared for the
@@ -339,7 +348,7 @@ func (s *Server) writeResourceList(w http.ResponseWriter, r *http.Request, listC
 	if tableMode {
 		resp.Columns, resp.Cells = buildResourceTable(r.Context(), listCache, kind, group, coerceUnstructured(result))
 		// Resolving the columns can outlast the connection the rows came from.
-		if listCache != readCache() {
+		if listCache != readCache(k8s.BoundOrCurrent(r.Context())) {
 			s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 			return
 		}

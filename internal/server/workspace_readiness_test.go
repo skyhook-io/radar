@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/integration"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/capacityapi"
@@ -38,7 +39,7 @@ func TestWorkspaceTypedSourcesRequireInitialSync(t *testing.T) {
 	release := make(chan struct{})
 	client.PrependReactor("list", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		switch action.GetResource().Resource {
-		case "pods", "nodes", "deployments":
+		case "pods", "nodes", "deployments", "services":
 			select {
 			case <-release:
 			default:
@@ -53,7 +54,7 @@ func TestWorkspaceTypedSourcesRequireInitialSync(t *testing.T) {
 			t.Fatalf("restore package fixture cache: %v", err)
 		}
 	})
-	srv := &Server{}
+	srv := &Server{listenAddress: "127.0.0.1", integrationRuntime: connectionruntime.New(nil, connectionruntime.Settings{})}
 	r := httptest.NewRequest(http.MethodGet, "/api/capacity?namespace=pg", nil)
 	deniedServer := newAuthServer(auth.Config{Mode: "proxy"})
 	permissions := &auth.UserPermissions{AllowedNamespaces: []string{"pg"}}
@@ -62,7 +63,7 @@ func TestWorkspaceTypedSourcesRequireInitialSync(t *testing.T) {
 	permissions.SetCanI("list", "", "pods", "pg", false)
 	permissions.SetCanI("list", "apps", "deployments", "", false)
 	permissions.SetCanI("list", "apps", "deployments", "pg", false)
-	deniedServer.permCache.Set("denied", nil, permissions)
+	deniedServer.seedUserPerms("denied", nil, permissions)
 	deniedRequest := requestWithUser(http.MethodGet, "/api/capacity?namespace=pg", &auth.User{Username: "denied"})
 
 	k8s.ResetResourceCache()
@@ -86,8 +87,18 @@ func TestWorkspaceTypedSourcesRequireInitialSync(t *testing.T) {
 				close(release)
 			}
 			waitFor(t, 45*time.Second, func() bool {
-				return cache.KindReadinessFor("pods") == stage.readiness && cache.KindReadinessFor("nodes") == stage.readiness && cache.KindReadinessFor("deployments") == stage.readiness
+				return cache.KindReadinessFor("pods") == stage.readiness && cache.KindReadinessFor("nodes") == stage.readiness && cache.KindReadinessFor("deployments") == stage.readiness && cache.KindReadinessFor("services") == stage.readiness
 			})
+			nodeReady := srv.substrateNodeReady(r)
+			if (nodeReady != nil) != (stage.readiness == k8s.KindReady) {
+				t.Errorf("Substrate node readings at %s = %+v", stage.name, nodeReady)
+			}
+			var substrateStatus substrateStatusResponse
+			call(t, srv, srv.handleSubstrateStatus, substrateCall{path: "/api/substrate/status"}, &substrateStatus)
+			found := substrateStatus.APIService.Found
+			if (found != nil) != (stage.readiness == k8s.KindReady) || found != nil && *found {
+				t.Errorf("Substrate API Service in the %s cache: %+v", stage.name, substrateStatus.APIService)
+			}
 			vitalsResponse := httptest.NewRecorder()
 			srv.handleVitals(vitalsResponse, httptest.NewRequest(http.MethodGet, "/api/vitals?namespaces=pg", nil))
 			var vitals VitalsResponse

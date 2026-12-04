@@ -61,9 +61,10 @@ var catalogOrder = []Category{
 	CategoryBatchRunStopped,
 	// Configuration
 	CategoryMissingConfigRef, CategoryInvalidConfiguration, CategoryPDBBlocksEvictions, CategorySecretSyncFailed,
+	CategoryAgentConfiguration,
 	// Networking
 	CategoryServiceNoEndpoints, CategoryServiceMixedBackends, CategoryIngressBackendMissing, CategoryIngressClassMissing, CategoryLoadBalancerPending,
-	CategoryGatewayNotReady, CategoryGatewayRouteInvalid, CategoryDNSFailure, CategoryNetworkPolicyDenied,
+	CategoryGatewayNotReady, CategoryGatewayRouteInvalid, CategoryNetworkPolicyDenied,
 	// Storage
 	CategoryPVCPending, CategoryPVCLost, CategoryPVFailed, CategoryPVCResizeFailed,
 	CategoryVolumeMountFailed, CategoryVolumeAccessModeConflict, CategoryVolumeFaulted, CategoryVolumeDegraded,
@@ -87,7 +88,9 @@ var catalogOrder = []Category{
 // imply Radar detects something it can't (you can't hide what never fires).
 // When a detector lands, move the category into catalogOrder + categoryDescription
 // and drop it from here. TestCatalogComplete enforces both directions.
-var categoriesWithoutDetector = map[Category]bool{}
+var categoriesWithoutDetector = map[Category]bool{
+	CategoryDNSFailure: true,
+}
 
 var categoryDescription = map[Category]string{
 	// Scheduling
@@ -115,6 +118,7 @@ var categoryDescription = map[Category]string{
 	CategoryInvalidConfiguration: "A workload contains contradictory or redundant configuration that can make the application behave differently from its manifest's apparent intent.",
 	CategoryPDBBlocksEvictions:   "A PodDisruptionBudget is blocking evictions — node drains and upgrades can't make progress.",
 	CategorySecretSyncFailed:     "A secret-producing controller (e.g. External Secrets Operator, or a SealedSecret) failed to materialize a Secret.",
+	CategoryAgentConfiguration:   "An AI agent's configuration, or a model, MCP server or egress policy it uses, has a problem its controller reports: a missing reference, a revision it can't prepare, or tools it can't discover.",
 	// Networking
 	CategoryServiceNoEndpoints:    "A Service has no ready endpoints — its selector matches no ready pods, so traffic to it fails.",
 	CategoryServiceMixedBackends:  "A Service's selector matches pods of workloads that don't all serve it (different applications, or a port some don't declare), so part of its traffic reaches pods that may not serve it.",
@@ -124,7 +128,6 @@ var categoryDescription = map[Category]string{
 	CategoryGatewayNotReady:       "A Gateway (Gateway API) isn't accepted or programmed — its listeners aren't serving.",
 	CategoryGatewayRouteInvalid:   "An HTTPRoute (or other route) was rejected or not accepted by its parent Gateway.",
 	CategoryNetworkPolicyDenied:   "A NetworkPolicy leaves a Service's pods with no allowed inbound traffic, so new connections to it would be dropped where the network plugin enforces the policy. Existing connections can keep working, so this often shows no symptom at first.",
-	CategoryDNSFailure:            "CoreDNS's Corefile has a rule (an NXDOMAIN template or a rewrite) that can override Kubernetes service DNS — a misconfiguration that risks breaking in-cluster name resolution.",
 	// Storage
 	CategoryPVCPending:               "A PersistentVolumeClaim is stuck Pending — no matching volume and provisioning hasn't completed.",
 	CategoryPVCLost:                  "A PersistentVolumeClaim's bound volume was lost — the underlying PersistentVolume is gone.",

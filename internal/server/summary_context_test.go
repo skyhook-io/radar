@@ -192,7 +192,7 @@ func TestIssueIndexNamespaces_ClusterScopedDropsFilter(t *testing.T) {
 		{"StorageClass", "storage.k8s.io"},
 	}
 	for _, tc := range clusterCases {
-		got := issueIndexNamespaces(userNs, tc.kind, tc.group)
+		got := issueIndexNamespaces(nil, userNs, tc.kind, tc.group)
 		if got != nil {
 			t.Errorf("issueIndexNamespaces(%q, %q) = %v, want nil — cluster-scoped kinds must not be namespace-filtered",
 				tc.kind, tc.group, got)
@@ -210,7 +210,7 @@ func TestIssueIndexNamespaces_ClusterScopedDropsFilter(t *testing.T) {
 		{"ConfigMap", ""},
 	}
 	for _, tc := range namespacedCases {
-		got := issueIndexNamespaces(userNs, tc.kind, tc.group)
+		got := issueIndexNamespaces(nil, userNs, tc.kind, tc.group)
 		if len(got) != len(userNs) {
 			t.Errorf("issueIndexNamespaces(%q, %q) len = %d, want %d (namespace filter must pass through for namespaced kinds)",
 				tc.kind, tc.group, len(got), len(userNs))
@@ -225,7 +225,7 @@ func TestIssueIndexNamespaces_ClusterScopedDropsFilter(t *testing.T) {
 	}
 
 	// Pass-through when caller already provided nil (cluster-wide).
-	if got := issueIndexNamespaces(nil, "Pod", ""); got != nil {
+	if got := issueIndexNamespaces(nil, nil, "Pod", ""); got != nil {
 		t.Errorf("issueIndexNamespaces(nil, Pod) = %v, want nil", got)
 	}
 }

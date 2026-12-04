@@ -35,6 +35,10 @@ type ReleaseInventory struct {
 	// namespaces it asked about. Absent when nothing was denied, the only case
 	// where the list comes entirely from Helm.
 	StorageDenied *resourceapi.NameSet `json:"storageDenied,omitempty"`
+	// StorageNotCollected means Helm's storage went unread because Radar's
+	// Secret collection is turned off, not because the caller was refused.
+	// StorageDenied is then every namespace.
+	StorageNotCollected bool `json:"storageNotCollected,omitempty"`
 	// ObjectCoverage says what the object read reached. Present exactly when
 	// that read ran.
 	ObjectCoverage *resourceapi.SearchCoverage `json:"objectCoverage,omitempty"`
@@ -82,22 +86,30 @@ func (c *Client) ReadInventory(ctx context.Context, req InventoryRequest) (*Rele
 	}
 	if req.StorageNamespaces == nil || len(req.StorageNamespaces) > 0 {
 		client, err := c.storageClient(req.User)
-		if err != nil {
+		switch {
+		case errors.Is(err, k8s.ErrSecretCollectionDisabled):
+			inventory.StorageNotCollected = true
+		case err != nil:
 			return nil, err
-		}
-		var access StatusAccess
-		if req.Scope != nil {
-			access = req.Scope
-		}
-		inventory.Releases, read, denied, err = listReleasesRecordingAccess(ctx, client, c.conn.ContextName(), req.StorageNamespaces, access)
-		if err != nil {
-			return nil, err
-		}
-		if req.StorageNamespaces == nil && len(denied) == 0 {
-			return inventory, nil
+		default:
+			var access StatusAccess
+			if req.Scope != nil {
+				access = req.Scope
+			}
+			inventory.Releases, read, denied, err = c.memo().listReleasesRecordingAccess(ctx, client, req.StorageNamespaces, access)
+			if err != nil {
+				return nil, err
+			}
+			if req.StorageNamespaces == nil && len(denied) == 0 {
+				return inventory, nil
+			}
 		}
 	}
-	inventory.StorageDenied = unreadStorage(c.conn, req, read, denied)
+	if inventory.StorageNotCollected {
+		inventory.StorageDenied = resourceapi.AllNames()
+	} else {
+		inventory.StorageDenied = unreadStorage(c.conn, req, read, denied)
+	}
 	if inventory.StorageDenied == nil {
 		return inventory, nil
 	}
@@ -129,7 +141,13 @@ func (i *ReleaseInventory) Summary() string {
 	} else if i.StorageDenied != nil && i.StorageDenied.Extent == resourceapi.ExtentUnknown {
 		where = "in some namespaces"
 	}
-	summary := fmt.Sprintf("Partial: %d releases read from Helm and %d observed. Helm's release Secrets can't be read %s, so observed rows come from the meta.helm.sh/release-name and meta.helm.sh/release-namespace annotations and the helm.sh/chart and app.kubernetes.io/version labels on objects you can read. Their status, revision, last update, history, values, manifest, notes and hooks are unknown, so don't assume they are deployed or healthy. get_helm_release returns one of them, built the same way, with its objects; inspect those with list_resources or search. Absence proves nothing: a release that failed before creating any object, or whose objects you can't read, isn't listed, and objects kept after an uninstall can still appear. Anyone who can edit an object can set these annotations, so a row is a claim, not proof that a release exists. Helm's records need get and list on Secrets for the identity Radar reads as here, which also exposes every Secret in those namespaces.", len(i.Releases), len(i.Observed), where)
+	unreadWhy := fmt.Sprintf("Helm's release Secrets can't be read %s", where)
+	access := " Helm's records need get and list on Secrets for the identity Radar reads as here, which also exposes every Secret in those namespaces."
+	if i.StorageNotCollected {
+		unreadWhy = k8s.SecretCollectionDisabledMessage + ", so Helm's release Secrets aren't read"
+		access = ""
+	}
+	summary := fmt.Sprintf("Partial: %d releases read from Helm and %d observed. %s, so observed rows come from the meta.helm.sh/release-name and meta.helm.sh/release-namespace annotations and the helm.sh/chart and app.kubernetes.io/version labels on objects you can read. Their status, revision, last update, history, values, manifest, notes and hooks are unknown, so don't assume they are deployed or healthy. get_helm_release returns one of them, built the same way, with its objects; inspect those with list_resources or search. Absence proves nothing: a release that failed before creating any object, or whose objects you can't read, isn't listed, and objects kept after an uninstall can still appear. Anyone who can edit an object can set these annotations, so a row is a claim, not proof that a release exists.%s", len(i.Releases), len(i.Observed), unreadWhy, access)
 	return summary + objectGaps(i.ObjectCoverage, "list_helm_releases")
 }
 
@@ -178,8 +196,8 @@ func RequestedNamespaces(named []string, pin *string) []string {
 // listReleasesRecordingAccess is listReleasesAcrossNamespacesWithClient that
 // also says which scopes were read and which the caller was denied. A complete
 // denial is a result here, not an error.
-func listReleasesRecordingAccess(ctx context.Context, client kubernetes.Interface, contextName string, namespaces []string, access StatusAccess) (rows []HelmRelease, read, denied []string, err error) {
-	rows, err = listReleaseRows(ctx, contextName, namespaces, true, access, false, ReleaseReadDeniedForCaller, func(ctx context.Context, namespace string) (*helmReleaseStorageSnapshot, error) {
+func (m *UninstallMemo) listReleasesRecordingAccess(ctx context.Context, client kubernetes.Interface, namespaces []string, access StatusAccess) (rows []HelmRelease, read, denied []string, err error) {
+	rows, err = m.listReleaseRows(ctx, namespaces, true, access, false, ReleaseReadDeniedForCaller, func(ctx context.Context, namespace string) (*helmReleaseStorageSnapshot, error) {
 		snapshot, readErr := helmReleaseStorageSnapshotWithClient(ctx, client, namespace)
 		switch {
 		case readErr == nil:

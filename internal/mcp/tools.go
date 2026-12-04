@@ -24,7 +24,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 
-	"github.com/skyhook-io/radar/internal/capacity"
 	"github.com/skyhook-io/radar/internal/filter"
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/issues"
@@ -32,23 +31,20 @@ import (
 	"github.com/skyhook-io/radar/internal/kueuevisibility"
 	"github.com/skyhook-io/radar/internal/meaningfulchanges"
 	"github.com/skyhook-io/radar/internal/readscope"
+	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/internal/resourcecontextrefs"
 	"github.com/skyhook-io/radar/internal/search"
 	"github.com/skyhook-io/radar/internal/summarycontext"
-	"github.com/skyhook-io/radar/internal/timeline"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/executioninsight"
-	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
-	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/schedulinginsight"
 	"github.com/skyhook-io/radar/pkg/servinginsight"
-	"github.com/skyhook-io/radar/pkg/timeutil"
 	topology "github.com/skyhook-io/radar/pkg/topology"
 	"github.com/skyhook-io/radar/pkg/upgradereadiness"
 )
@@ -93,22 +89,10 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 	}
 
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
-		Name: "get_dashboard",
-		Description: "Use for inventory-style cluster or namespace health triage, like " +
-			"`kubectl get all` plus detected problems and warning events in one call. " +
-			"Returns resource counts, failing pods, unhealthy workloads, Warning-event " +
-			"groups (warningGroups: up to 20, ordered by lastSeen descending; use " +
-			"lastSeen for liveness, count for cumulative occurrence volume, and " +
-			"objectCount for breadth — objects is a capped sample of up to 3 involved " +
-			"resources, objectsTruncated flags more; if warningGroupsTruncated, more " +
-			"groups exist — use get_events with namespace/kind/name and a higher limit), " +
-			"and Helm release status so you can rank likely suspects before " +
-			"calling get_resource or logs. Routing: unknown broken thing -> issues; " +
-			"content/name search -> search; service routing/dependencies -> get_topology " +
-			"or get_neighborhood; inventory/counts/Helm/events overview -> get_dashboard. " +
-			"Use namespace for app-local triage; omit it when the root may be cluster-scoped.",
+		Name:        "get_cluster_overview",
+		Description: clusterOverviewDescription,
 		Annotations: readOnly,
-	}, logToolCall("get_dashboard", handleGetDashboard))
+	}, logToolCall("get_cluster_overview", handleGetClusterOverview))
 
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "top_resources",
@@ -137,7 +121,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"Returns {summary, next?, coverage, items}: summary says in words what the rows cover and what was not read; " +
 			"next, when present, is what you can do to complete it; coverage holds the same as data. Failures return {error, error_code, next?, coverage?}. " +
 			"For unknown kind/name searches, use search. For broad health triage, use " +
-			"get_dashboard or issues first. " +
+			"get_cluster_overview or issues first. " +
 			"crossplanePause: requested=exact annotation true; acknowledged=that plus stored Synced=False/ReconcilePaused. Neither state establishes readiness, and absence does not rule out other pause mechanisms.",
 		Annotations: readOnly,
 	}, logToolCall("list_resources", stopsWhenCallerLeaves(handleListResources)))
@@ -155,15 +139,18 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"check both). children: direct owner-reference preview; complete covers readable scope, not all runtime. " +
 			"Absent is not empty; coverage is not health. Absent `stale` does not establish freshness. " +
 			"A reference with `state: denied` is one the resource names that you may not read; `state: access_unverified` means Radar couldn't check your access to it; neither says whether it exists. " +
-			"For broad incidents rank with issues, get_dashboard, search or list_resources first. " +
+			"For broad incidents rank with issues, get_cluster_overview, search or list_resources first. " +
 			"Search ConfigMaps, CRD specs, env refs or object content with search. " +
 			"Set group for ambiguous kinds (Knative Service vs core Service). In recentChanges, " +
 			"`application_configuration_change: true` marks an application configuration edit; it is a ranking hint, " +
 			"not proof of cause, and unflagged changes may still matter. " +
 			"Failures return {error, error_code, next?, coverage?}; only object_not_found means it is absent. " +
+			"A workload's runningCode gives each container's commit from cached evidence only (not_read: include=source reads registries and gives full evidence); " +
+			"configRevision is its GitOps manager's last recorded config deploy, not the running code. " +
 			"crossplanePause: requested=exact annotation true; acknowledged=that plus stored Synced=False/ReconcilePaused. Neither state establishes readiness, and absence does not rule out other pause mechanisms. " + autoInstrumentationContract,
-		Annotations: readOnly,
-	}, logToolCall("get_resource", handleGetResource))
+		// include=source reads image manifests, configs and provenance from container registries outside the cluster API.
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: boolPtr(true)},
+	}, logToolCall("get_resource", stopsWhenCallerLeaves(handleGetResource)))
 
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "get_topology",
@@ -219,7 +206,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"filtering and returns only regex matches, like `kubectl logs | grep PATTERN`. " +
 			"Use it when you know an error string, request path, " +
 			"service name, or trace id. For broad incidents, first use issues, " +
-			"get_dashboard, search, list_resources, or get_neighborhood to avoid reading " +
+			"get_cluster_overview, search, list_resources, or get_neighborhood to avoid reading " +
 			"logs from many unrelated pods. If the target is a config value, feature flag, " +
 			"CRD field, env ref, or YAML/spec content, use search rather than logs.",
 		Annotations: readOnly,
@@ -230,7 +217,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		"Use for CrashLoopBackOff, OOMKilled, image-pull, readiness, scheduling, GitOps sync/health, " +
 		"or traffic not reaching a service, route or ingress. Pod, Deployment, StatefulSet, DaemonSet and Argo Rollout " +
 		"bundle resource context, selected/capped current and previous logs, Warning events, startup blockers, " +
-		"related issues and recent workload/ConfigMap changes. OpenTelemetryCollector and Flagger Canary return root reconciliation and owned-workload evidence. Canary separates its `declaredTarget`. " +
+		"related issues and recent workload/ConfigMap changes. Workloads (and Pods, scoped to the owning workload's cohorts) include cached runningCode and GitOps configRevision. OpenTelemetryCollector and Flagger Canary return root reconciliation and owned-workload evidence. Canary separates its `declaredTarget`. " +
 		"For sidecar Collectors, diagnose application Pods. " +
 		autoInstrumentationContract + " " +
 		"Warning events are a capped sample for the observed resource and Pods; an event without a UID may belong to an earlier object of the same name. Use get_events for a broader, dedicated event read, including history. " +
@@ -258,7 +245,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			// readOnlyHint must be told that.
 			Annotations: diagnoseAnno,
 		}
-		addToolWithRegistry(paramRegistry, server, tool, logToolCall("diagnose", handleDiagnose))
+		addActionToolWithRegistry(paramRegistry, server, tool, diagnoseActionBinding(), logToolCall("diagnose", handleDiagnose))
 	} else {
 		addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 			Name:        "diagnose",
@@ -278,7 +265,8 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		Name: "get_changes",
 		Description: "Use when the symptom is 'this worked earlier' or 'something broke " +
 			"after a deploy/config change.' Returns recent meaningful changes ranked with " +
-			"spec/config changes first, including field-level diffs for Deployment env/probes " +
+			"spec/config changes first, including field-level diffs for Deployment env/probes, " +
+			"running-code changes (old → new commit per container) " +
 			"and structured ConfigMap data when available. " +
 			"Secret data updates appear when referenced by a workload template or current Pod spec at query time; kind=Secret lists all. " +
 			"consumed_by means referenced by; running_previous_value names Pods likely still on the earlier env value (absence means not established); *_withheld counts names you can't read. " +
@@ -380,8 +368,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"scanner reports (Trivy Operator). view=image ranks images; view=fix ranks package upgrades by what they " +
 			"clear (target version per ecosystem); view=cve ranks CVEs; view=workload lists containers. Only images a Pod " +
 			"or unsuspended CronJob runs count. unscanned: running images with no report yet, unknown not " +
-			"clean. coverage.gaps: what wasn't read (kinds) and where. Rows sort most severe first, then exposed (a route " +
-			"from outside the cluster), then exposureUnknown, then most workloads.",
+			"clean. coverage.gaps: what wasn't read (kinds) and where. Rows sort most severe first, then kev, then exposed (a " +
+			"route from outside the cluster), then exposureUnknown, then most workloads. CVEs carry kev (CISA Known Exploited) " +
+			"and epss; unless intel says a feed is ready, a missing entry is unknown.",
 		Annotations: readOnly,
 	}, logToolCall("list_vulnerabilities", handleListVulnerabilities))
 
@@ -634,38 +623,38 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		return
 	}
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name:        "collect_application_evidence",
 		Description: "Read RabbitMQ alarms/resource values, NATS JetStream observations or Vault node state from one Pod. Requires operator approval and Pod-read/port-forward permissions; opens a temporary port-forward. Local only. Unavailable evidence is not a health verdict.",
 		InputSchema: applicationEvidenceInputSchema(),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: boolPtr(false), OpenWorldHint: boolPtr(false)},
-	}, logToolCall("collect_application_evidence", handleRuntimeEvidence))
+	}, singleMCPActionBinding(resourceactions.ActionApplicationEvidence), logToolCall("collect_application_evidence", handleRuntimeEvidence))
 
-	if !k8s.ForceDisableHelmWrite {
-		addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	if k8s.HelmWriteAvailable(authEnabled.Load()) {
+		addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 			Name:        "manage_helm",
 			Description: "Install/upgrade/rollback/uninstall native Helm as the caller. Install needs an exact version (get_helm_chart lists them) and configured source; refuses existing history. Upgrade can reuse a complete stored chart without a source; version omission requires latest/deployed agreement. Other upgrades need a confirmed configured source. dry_run previews upgrades (identical merge rules) and rollbacks (live takeover/retention checks; rollback claims existing objects unchecked); expected_revision checks for stale edits, not an atomic lock. Upgrade merges last deployed overrides (latest failed/superseded if none deployed). Latest get_helm_release values may differ: inspect history/values_diff after failure. Maps merge, lists replace; hidden-credential container replacement is refused unless replace_values=true replaces ALL overrides. Change GitOps dependencies in git. Uninstall without confirm previews resources; return the reviewed token to delete. Coordinate writers: Helm has no atomic revision-conditioned uninstall. Hooks may run; operations take minutes and can outlive client timeouts. Inspect get_helm_release before retrying; use wait_for for readiness. Never pass literal credentials.",
 			Annotations: &mcp.ToolAnnotations{DestructiveHint: boolPtr(true), OpenWorldHint: boolPtr(true)},
-		}, logToolCall("manage_helm", handleManageHelm))
+		}, manageHelmActionBinding(), logToolCall("manage_helm", handleManageHelm))
 	}
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "manage_workload",
 		Description: "Perform operations on a Kubernetes workload (Deployment, StatefulSet, DaemonSet, or Argo Rollout). " +
 			"Supported actions: 'restart' triggers a rolling restart, 'scale' changes the replica count " +
 			"(requires 'replicas' parameter), 'rollback' reverts to a previous revision " +
 			"(requires 'revision'; enumerate valid numbers with get_resource include=revisions), " +
 			"'pause' holds a Deployment's rollouts until 'resume' (Deployments only; rollback is refused while paused). " +
-			"Use list_resources or get_dashboard first to identify the target. " +
+			"Use list_resources or get_cluster_overview first to identify the target. " +
 			"Roll back a native Helm release's workload as the release (manage_helm rollback where available); a workload rollback leaves Helm's record stale. " +
 			"On a Rollout, 'rollback' rewrites the pod template and so starts a new rollout that re-runs every " +
 			"canary step, pause, and analysis — to revert traffic now use manage_rollout abort, or follow the " +
 			"rollback with manage_rollout promote-full.",
 		InputSchema: manageWorkloadInputSchema(),
 		Annotations: writeTool,
-	}, logToolCall("manage_workload", handleManageWorkload))
+	}, manageWorkloadActionBinding(), logToolCall("manage_workload", handleManageWorkload))
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "manage_rollout",
 		Description: "Drive an Argo Rollout's progressive delivery (the verbs with no Deployment equivalent). " +
 			"'abort' reverts traffic to the last stable version at once without touching spec, and stays " +
@@ -678,18 +667,18 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"A Rollout paused on InconclusiveAnalysisRun names its AnalysisRun in " +
 			"status.canary/blueGreen — get_resource kind=AnalysisRun for the deciding metric before choosing a verb.",
 		Annotations: writeTool,
-	}, logToolCall("manage_rollout", handleManageRollout))
+	}, manageRolloutActionBinding(), logToolCall("manage_rollout", handleManageRollout))
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "manage_cronjob",
 		Description: "Operate on a Kubernetes CronJob: " +
 			"'trigger' runs a Job now from the CronJob's template (job_name optional), to check a fix without waiting for the schedule when an extra run is safe; " +
 			"'suspend' pauses the schedule (no new Jobs are created); " +
 			"'resume' re-enables a suspended schedule.",
 		Annotations: writeTool,
-	}, logToolCall("manage_cronjob", handleManageCronJob))
+	}, manageCronJobActionBinding(), logToolCall("manage_cronjob", handleManageCronJob))
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "manage_gitops",
 		Description: "Perform operations on GitOps resources (Argo CD or Flux). " +
 			"For Argo CD: actions are 'sync' (trigger deployment), 'refresh', 'terminate', 'rollback', " +
@@ -697,9 +686,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"For Flux: actions are 'reconcile' (trigger sync), 'sync-with-source', 'suspend', 'resume'. " +
 			"Requires 'kind' parameter (kustomization, helmrelease, gitrepository, etc.).",
 		Annotations: writeTool,
-	}, logToolCall("manage_gitops", handleManageGitOps))
+	}, manageGitOpsActionBinding(), logToolCall("manage_gitops", handleManageGitOps))
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "apply_resource",
 		Description: "Create or update a Kubernetes resource from a YAML manifest. " +
 			"In 'apply' mode (default), performs a server-side apply with FieldManager=radar " +
@@ -715,9 +704,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"for workloads, and current related issues; " +
 			"set verify=false only when you need a terse write result.",
 		Annotations: writeTool,
-	}, logToolCall("apply_resource", handleApplyResource))
+	}, singleMCPActionBinding(resourceactions.ActionResourceApply), logToolCall("apply_resource", handleApplyResource))
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "patch_resource",
 		Description: "Patch one existing Kubernetes resource with JSON Patch, JSON Merge Patch, or strategic merge patch. " +
 			"Use this for precise field/list mutations such as removing a bad dnsConfig, hostPort, " +
@@ -731,9 +720,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"dry-run preview diffs; JSON Patch calls also include per-operation field checks. Set " +
 			"verify=false only when you need a terse write result.",
 		Annotations: writeTool,
-	}, logToolCall("patch_resource", handlePatchResource))
+	}, singleMCPActionBinding(resourceactions.ActionResourcePatch), logToolCall("patch_resource", handlePatchResource))
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "delete_resource",
 		Description: "Delete one Kubernetes object as the caller, in two calls: the first returns a server dry-run preview and, " +
 			"when the ownership preview resolves the object, a confirm token; after reviewing it, call again with dry_run=false " +
@@ -745,9 +734,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"unless GC finalizers record a policy. Radar never edits finalizers, so an accepted deletion can stay pending: " +
 			"inspect what blocks it before removing a finalizer with patch_resource.",
 		Annotations: writeTool,
-	}, logToolCall("delete_resource", handleDeleteResource))
+	}, singleMCPActionBinding(resourceactions.ActionResourceDelete), logToolCall("delete_resource", handleDeleteResource))
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "manage_node",
 		Description: "Cordon, uncordon or drain a node. A drain waits until evicted pods are gone; with wait_for_deletion=false " +
 			"it returns outcome started once evictions are accepted, unless the drain is incomplete. Outcome incomplete (status " +
@@ -755,7 +744,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"partial) means their deletion could not be verified. skippedPods with expectedSkip=true were left in place by " +
 			"design. A complete drain does not mean the node is safe to shut down.",
 		Annotations: writeTool,
-	}, logToolCall("manage_node", handleManageNode))
+	}, manageNodeActionBinding(), logToolCall("manage_node", handleManageNode))
 
 	if includeExec && httpToolsEnabled.Load() && k8s.IsInCluster() {
 		registerHTTPTools(server, paramRegistry, &mcp.ToolAnnotations{DestructiveHint: boolPtr(true), OpenWorldHint: boolPtr(true)})
@@ -770,10 +759,6 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 }
 
 // Tool input types
-
-type dashboardInput struct {
-	Namespace string `json:"namespace,omitempty" jsonschema:"filter to a specific namespace. Use when triaging one app/tenant namespace before drilling into individual resources."`
-}
 
 type topResourcesInput struct {
 	Kind      string `json:"kind,omitempty" jsonschema:"what to rank: pods (default), workloads, or nodes"`
@@ -794,7 +779,7 @@ type getResourceInput struct {
 	Group        string `json:"group,omitempty" jsonschema:"API group when the kind is ambiguous (e.g. cluster.x-k8s.io for CAPI Cluster vs CNPG Cluster)"`
 	Namespace    string `json:"namespace,omitempty" jsonschema:"namespace for namespaced kinds. Leave empty for cluster-scoped kinds (Node, ClusterRole, ClusterRoleBinding, IngressClass, PriorityClass, StorageClass, etc.)."`
 	Name         string `json:"name" jsonschema:"resource name"`
-	Include      string `json:"include,omitempty" jsonschema:"optional extras, comma-separated: events, metrics, changes, revisions, issues, drain-plan. revisions lists rollback targets for Deployment/StatefulSet/DaemonSet/Rollout (Rollouts mark isStable, the revision an abort reverts to); fetch it before manage_workload rollback. issues adds up to 3 relatedIssues; pod/template differences in them are context, not proof of admission mutation. drain-plan (Node only) is a read-only estimate for a drain with force, DaemonSets ignored and emptyDir data deleted (see its options), not eviction history; a default manage_node drain doesn't force, so unmanaged pods it lists as evicted would stay behind and leave that drain incomplete. Separate from context. For logs use get_pod_logs / get_workload_logs or diagnose."`
+	Include      string `json:"include,omitempty" jsonschema:"comma-separated: events, metrics, changes, revisions, issues, scheduling-blocker (local issues with verified blocker membership), drain-plan, identity (observed uid + resourceVersion), source (repo/commit, GitOps rev). Before manage_workload rollback, get revisions for Deployment/StatefulSet/DaemonSet/Rollout; isStable is the Rollout abort target. issues adds up to 3 relatedIssues; pod/template differences in them are context, not proof of admission mutation. drain-plan (Node only) is a read-only estimate for a drain with force, DaemonSets ignored and emptyDir data deleted (see its options), not eviction history; a default manage_node drain doesn't force, so unmanaged pods it lists as evicted would stay behind and leave that drain incomplete. Independent of context. Logs: get_pod_logs, get_workload_logs or diagnose."`
 	Relationship string `json:"relationship,omitempty" jsonschema:"a field a partial-preview warning named, e.g. dependents: returns up to 200 of it"`
 	Context      string `json:"context,omitempty" jsonschema:"resourceContext tier: 'basic' (default; attaches relationships and available resource-specific summaries) or 'none' (bare minified resource, wrapped as {resource, ...} when warnings note Pod/template divergence or staleEnv lists env holding a pre-write Secret/ConfigMap value). For full diagnostic tier with logs + events bundled, use the diagnose tool for supported kinds."`
 }
@@ -841,6 +826,9 @@ type searchInput struct {
 }
 
 type issuesInput struct {
+	View      string `json:"view,omitempty" jsonschema:"blockers groups workloads sharing a verified scheduling blocker before limiting results"`
+	Blocker   string `json:"blocker,omitempty" jsonschema:"with view=blockers, return workload issues for this blocker ID"`
+	After     string `json:"after,omitempty" jsonschema:"with blocker, continue after this workload issue ID"`
 	Namespace string `json:"namespace,omitempty" jsonschema:"filter to one namespace"`
 	Severity  string `json:"severity,omitempty" jsonschema:"comma-separated: critical,warning"`
 	Kind      string `json:"kind,omitempty" jsonschema:"comma-separated kind filter (e.g. Deployment,Pod)"`
@@ -849,63 +837,6 @@ type issuesInput struct {
 }
 
 // Tool handlers
-
-func handleGetDashboard(ctx context.Context, req *mcp.CallToolRequest, input dashboardInput) (*mcp.CallToolResult, any, error) {
-	cache := k8s.GetResourceCache()
-	if cache == nil {
-		return nil, nil, errNotConnected()
-	}
-
-	// Dashboard summary doesn't currently take a multi-namespace input, so we
-	// gate on the requested namespace, or on cluster-wide namespaced access
-	// when the caller doesn't pin a namespace. Cluster-scoped dashboard fields
-	// are still gated per kind below. cluster://health answers through this
-	// handler, so these refusals are worded for both.
-	if input.Namespace != "" {
-		allowed, failed := filterNamespacesForUserWithStatus(ctx, []string{input.Namespace})
-		if failed {
-			return nil, nil, errNamespaceCheckFailed()
-		}
-		if allowed != nil && !slices.Contains(allowed, input.Namespace) {
-			return nil, nil, fmt.Errorf("forbidden: no access to namespace %q", input.Namespace)
-		}
-	} else {
-		allowed, failed := filterNamespacesForUserWithStatus(ctx, nil)
-		switch {
-		case failed:
-			return nil, nil, errNamespaceCheckFailed()
-		case allowed != nil && len(allowed) == 0:
-			return nil, nil, fmt.Errorf("forbidden: you can't access any namespace in this cluster, so there is no summary to show %s", namespaceAccessRule)
-		case allowed != nil:
-			return nil, nil, fmt.Errorf("forbidden: the cluster-wide summary requires cluster-wide list pods permission. Namespace-by-namespace grants don't satisfy this check. Call get_dashboard with namespace set to one of yours: %s", namespaceForError(slices.Sorted(slices.Values(allowed))))
-		}
-	}
-
-	dashboard := buildDashboard(ctx, cache, input.Namespace, canReadClusterScopedKind(ctx, "nodes", "", "list"), canReadClusterScopedKind(ctx, "namespaces", "", "list"))
-	// Surface the truncation explicitly so the agent doesn't read the capped
-	// problem list as the full set. The wire shape already carries
-	// TotalProblems + ProblemsBySeverity for richer counts; this hint is
-	// the steering signal that says "you're seeing a subset, narrow with
-	// namespace= for full coverage."
-	if dashboard.TotalProblems > len(dashboard.Problems) {
-		return toJSONResult(getDashboardResponseMCP{
-			mcpDashboard: dashboard,
-			NarrowHint: fmt.Sprintf(
-				"showing %d of %d problems (sorted by severity then recency) — narrow with namespace= for the full list at that scope",
-				len(dashboard.Problems), dashboard.TotalProblems,
-			),
-		})
-	}
-	return toJSONResult(dashboard)
-}
-
-// getDashboardResponseMCP wraps mcpDashboard so the JSON shape stays
-// identical except for the added narrowHint field when the dashboard cap
-// truncated the problem list. Same pattern as get_changes / get_events.
-type getDashboardResponseMCP struct {
-	mcpDashboard
-	NarrowHint string `json:"narrowHint,omitempty"`
-}
 
 func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topResourcesInput) (*mcp.CallToolResult, any, error) {
 	opts := k8s.NormalizeTopMetricsOptions(k8s.TopMetricsOptions{
@@ -943,7 +874,7 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 		}
 	}
 
-	resp := k8s.BuildTopMetrics(opts)
+	resp := k8s.BuildTopMetrics(k8s.BoundOrCurrent(ctx), opts)
 	// Two narrowHint conditions can fire together:
 	//   1. results at/above the limit suggest the cap was reached
 	//   2. some resources were skipped because metrics-server hasn't
@@ -984,15 +915,16 @@ type topResourcesResponseMCP struct {
 }
 
 func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input listResourcesInput) (*mcp.CallToolResult, any, error) {
-	started := currentReadCache()
+	conn := k8s.BoundOrCurrent(ctx)
+	started := currentReadCache(conn)
 	kind := resourceKindName(strings.ToLower(input.Kind), input.Group)
 	group := input.Group
-	refreshDiscoveryForKind(kind, group)
+	refreshDiscoveryForKind(conn, kind, group)
 	var requested []string
 	if input.Namespace != "" {
 		requested = []string{input.Namespace}
 	}
-	clusterScoped, gvrGroup, gvrResource := k8s.ClassifyKindScope(kind, group)
+	clusterScoped, gvrGroup, gvrResource := conn.Discovery().ClassifyKindScope(kind, group)
 	if clusterScoped {
 		granted, checked := canReadClusterScopedKindDecision(ctx, kind, group, "list")
 		if !granted {
@@ -1008,13 +940,16 @@ func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input li
 		}
 	}
 	readable := target.namespaces
-	if exactGroup, resource := k8s.ExactNamespaceAccessResource(kind, group); resource != "" && !clusterScoped {
+	if exactGroup, resource := k8s.ExactNamespaceAccessResource(k8s.BoundOrCurrent(ctx).Discovery(), kind, group); resource != "" && !clusterScoped {
 		var secretGaps gapSet
 		var err error
 		if readable, secretGaps, err = narrowByExactAccess(ctx, readable, exactGroup, resource, "list"); err != nil {
 			return nil, nil, withListCoverage(ctx, err, kind, target, clusterScoped)
 		}
 		gaps.merge(secretGaps)
+	}
+	if liveSecretRead(ctx, kind, group) && !clusterScoped {
+		return listSecretsLive(ctx, conn, started, target, readable, gaps, input.Context)
 	}
 	cache, plan, err := planResourceInventory(ctx, kind, group, readable, target.explicit)
 	if err == nil && cache != started {
@@ -1066,7 +1001,7 @@ func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input li
 			err = errKindLoading(plan.resource)
 		}
 	}
-	if !resourceReadCacheIsCurrent(cache) {
+	if !resourceReadCacheIsCurrent(conn, cache) {
 		return nil, nil, errConnectionChanged()
 	}
 	if err == k8s.ErrUnknownKind {
@@ -1112,7 +1047,7 @@ func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input li
 		summarycontext.AttachToTypedList(results, objs, builder)
 	}
 
-	if !resourceReadCacheIsCurrent(cache) {
+	if !resourceReadCacheIsCurrent(conn, cache) {
 		return nil, nil, errConnectionChanged()
 	}
 	return listResult(ctx, kind, results, listCoverageFor(clusterScoped, target, read, readAll, gaps.gaps(ctx, resourceapi.MCPSetLimit, clusterScoped)))
@@ -1134,13 +1069,14 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 			return nil, nil, fmt.Errorf("relationship needs resourceContext; drop context=none")
 		}
 	}
-	started := currentReadCache()
+	conn := k8s.BoundOrCurrent(ctx)
+	started := currentReadCache(conn)
 	kind := resourceKindName(strings.ToLower(input.Kind), input.Group)
 	group := input.Group
-	refreshDiscoveryForKind(kind, group)
+	refreshDiscoveryForKind(conn, kind, group)
 	namespace := input.Namespace
 	name := input.Name
-	clusterScoped, gvrGroup, gvrResource := k8s.ClassifyKindScope(kind, group)
+	clusterScoped, gvrGroup, gvrResource := conn.Discovery().ClassifyKindScope(kind, group)
 	if clusterScoped {
 		granted, checked := canReadClusterScopedKindDecision(ctx, kind, group, "get")
 		if !granted {
@@ -1150,7 +1086,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 		if namespace == "" {
 			builtinGVR, builtin := k8s.BuiltinGVRAnyGroup(kind)
 			builtin = builtin && (group == "" || group == builtinGVR.Group)
-			discovery := k8s.GetResourceDiscovery()
+			discovery := conn.Discovery()
 			known := builtin
 			if !builtin && discovery != nil {
 				if group != "" {
@@ -1163,7 +1099,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 				if discovery == nil {
 					return nil, nil, errDynamicUnavailable(kind, fmt.Errorf("%w: resource discovery", k8s.ErrDynamicNotReady))
 				}
-				return nil, nil, errKindUnknown(kind, group, nil)
+				return nil, nil, errKindUnknown(conn, kind, group, nil)
 			}
 			return nil, nil, &readError{code: readreason.NamespaceRequired, err: fmt.Errorf("%s live in namespaces, so get_resource needs one.", upperFirst(kind)),
 				next: fmt.Sprintf("Call get_resource again with namespace set. If you don't know it, call search with query %q to find it.", "kind:"+kind+" "+name)}
@@ -1171,7 +1107,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 		if _, err := resolveReadTargetFrom(ctx, started, []string{namespace}); err != nil {
 			return nil, nil, err
 		}
-		if exactGroup, resource := k8s.ExactNamespaceAccessResource(kind, group); resource != "" {
+		if exactGroup, resource := k8s.ExactNamespaceAccessResource(k8s.BoundOrCurrent(ctx).Discovery(), kind, group); resource != "" {
 			granted, checked := canReadInNamespaceDecision(ctx, exactGroup, resource, namespace, "get")
 			if !granted {
 				return nil, nil, resourcePermissionError(ctx, checked, "get", exactGroup, resource, namespace)
@@ -1182,7 +1118,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 	if !clusterScoped {
 		namespaces = []string{namespace}
 	}
-	cache := currentReadCache()
+	cache := currentReadCache(conn)
 	if cache != started {
 		return nil, nil, errConnectionChanged()
 	}
@@ -1190,14 +1126,19 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 		return nil, nil, errNotConnected()
 	}
 	var loaded runtime.Object
-	if gvr, builtin := k8s.BuiltinGVRAnyGroup(kind); builtin && (group == "" || group == gvr.Group) && k8s.TypedKindOwnsGroup(kind, gvr.Group) {
+	if liveSecretRead(ctx, kind, group) && !clusterScoped {
+		var err error
+		if loaded, err = getSecretLive(ctx, namespace, name); err != nil {
+			return nil, nil, err
+		}
+	} else if gvr, builtin := k8s.BuiltinGVRAnyGroup(kind); builtin && (group == "" || group == gvr.Group) && k8s.TypedKindOwnsGroup(kind, gvr.Group) {
 		loaded, _ = cache.CachedObject(gvr.Resource, namespace, name)
 	}
 	var plan *typedRead
 	if loaded == nil {
 		var err error
 		cache, plan, err = planResourceInventory(ctx, kind, group, namespaces, true)
-		if !resourceReadCacheIsCurrent(started) {
+		if !resourceReadCacheIsCurrent(conn, started) {
 			return nil, nil, errConnectionChanged()
 		}
 		if err != nil {
@@ -1237,7 +1178,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 		} else {
 			obj, err = k8s.FetchResource(cache, kind, namespace, name)
 		}
-		if !resourceReadCacheIsCurrent(cache) {
+		if !resourceReadCacheIsCurrent(conn, cache) {
 			return nil, nil, errConnectionChanged()
 		}
 		if err == k8s.ErrUnknownKind {
@@ -1280,9 +1221,9 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 	var issueSummary *resourcecontext.IssueSummary
 	var issueRows []issues.Issue
 	var nodeCertificateReport *k8s.NodeCertificateReport
-	if !skipContext || includes["issues"] {
+	if !skipContext || includes["issues"] || includes["scheduling-blocker"] {
 		gvk := rawObj.GetObjectKind().GroupVersionKind()
-		issueSummary, issueRows, nodeCertificateReport = computeMCPIssueContext(ctx, cache, gvk.Group, gvk.Kind, namespace, name, includes["issues"])
+		issueSummary, issueRows, nodeCertificateReport = computeMCPIssueContext(ctx, cache, gvk.Group, gvk.Kind, namespace, name, includes["issues"], includes["scheduling-blocker"])
 	}
 	if nodeCertificateReport != nil {
 		node, ok := rawObj.(*corev1.Node)
@@ -1293,7 +1234,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 	var resourceCtx *resourcecontext.ResourceContext
 	var warnings []string
 	if !skipContext {
-		resourceCtx = buildMCPResourceContextWithOperatorChildren(ctx, rawObj, kind, namespace, name, tier, k8s.FindStaleSecretEnvChecksForObject(ctx, k8s.GetResourceCache(), rawObj), issueSummary, nil, input.Relationship)
+		resourceCtx = buildMCPResourceContextWithOperatorChildren(ctx, rawObj, kind, namespace, name, tier, k8s.FindStaleSecretEnvChecksForObject(ctx, cache, rawObj), issueSummary, nil, input.Relationship)
 
 		// State-derived advisory warnings (deletionTimestamp, external manager,
 		// terminating namespace, workload health-condition history, PVC stuck
@@ -1328,23 +1269,24 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 			// Treat every other source as incomplete instead of attaching a
 			// same-kind resource's history or claiming that no changes occurred.
 			recentChangesCoverageLimited = true
-		} else if !k8s.ChangeReadAllowed(gvk.Kind, gvk.GroupVersion().String(), namespace, mcpChangeAuthorizer(ctx)) {
+		} else if !conn.Discovery().ChangeReadAllowed(gvk.Kind, gvk.GroupVersion().String(), namespace, mcpChangeAuthorizer(ctx)) {
 			// Authorize the source before querying so neither the coverage bit nor
 			// saturation becomes a side channel for unreadable history.
 			recentChangesCoverageLimited = true
 		} else {
-			changesResult, err := meaningfulchanges.RecentForResourceDetailed(ctx, kind, namespace, name, meaningfulchanges.DefaultSince, meaningfulchanges.ResourceLimit, meaningfulchanges.DefaultFieldLimit, recentChangeViewer(ctx))
+			viewer := recentChangeViewer(ctx)
+			changesResult, err := meaningfulchanges.RecentForResourceDetailed(ctx, kind, namespace, name, meaningfulchanges.DefaultSince, meaningfulchanges.ResourceLimit, meaningfulchanges.DefaultFieldLimit, viewer)
 			recentChangesSaturated = changesResult.OutputCapped || changesResult.FetchSaturated
 			if err != nil {
 				changesErr = err.Error()
 			} else {
 				recentChanges = filterRecentChangesRBAC(ctx, changesResult.Changes)
-				recentChangesCoverageLimited = len(recentChanges) < len(changesResult.Changes)
+				recentChangesCoverageLimited = len(recentChanges) < len(changesResult.Changes) || runningCodeChangesWithheld(gvk.Group, gvk.Kind, namespace, viewer)
 			}
 		}
 	}
 
-	if !resourceReadCacheIsCurrent(cache) {
+	if !resourceReadCacheIsCurrent(conn, cache) {
 		return nil, nil, errConnectionChanged()
 	}
 
@@ -1364,7 +1306,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 	if nodeCertificateReport != nil {
 		result["nodeCertificateReport"] = nodeCertificateReport
 	}
-	if includes["issues"] {
+	if includes["issues"] || includes["scheduling-blocker"] {
 		attachRelatedIssueDetails(result, issueRows)
 	}
 	if resourceCtx != nil {
@@ -1399,12 +1341,30 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to read resource metadata: %w", err)
 		}
+		if includes["identity"] {
+			if objectMeta.GetUID() == "" || objectMeta.GetResourceVersion() == "" {
+				result["identityError"] = "This observation has no complete UID and resourceVersion pair. It cannot guard a change."
+			} else {
+				identity := map[string]any{"uid": string(objectMeta.GetUID()), "resourceVersion": objectMeta.GetResourceVersion()}
+				if generation := objectMeta.GetGeneration(); generation > 0 {
+					identity["generation"] = generation
+				}
+				result["identity"] = identity
+			}
+		}
 		attachResourceExtras(ctx, cache, result, includes, canonicalKind, canonicalGroup, namespace, name, objectMeta.GetUID(), types.UID(objectMeta.GetAnnotations()[corev1.MirrorPodAnnotationKey]))
-		// The drain plan, metrics and revisions resolve the cluster client when
-		// they run, so a switch during them would pair this cluster's resource
-		// with the next cluster's extras.
-		if !resourceReadCacheIsCurrent(cache) {
+		if !resourceReadCacheIsCurrent(conn, cache) {
 			return nil, nil, errConnectionChanged()
+		}
+	}
+	if resourceCtx != nil && !includes["source"] {
+		gvk := rawObj.GetObjectKind().GroupVersionKind()
+		runningKind := kind
+		if gvk.Kind != "" {
+			runningKind = gvk.Kind
+		}
+		if objectMeta, err := meta.Accessor(rawObj); err == nil {
+			attachRunningCode(ctx, cache, result, runningKind, gvk.Group, namespace, name, objectMeta.GetUID())
 		}
 	}
 	return toJSONResult(result)
@@ -1431,7 +1391,7 @@ func buildMCPResourceContext(ctx context.Context, obj runtime.Object, kind, name
 		namespace,
 		name,
 		tier,
-		k8s.FindStaleSecretEnvChecksForObject(ctx, k8s.GetResourceCache(), obj),
+		k8s.FindStaleSecretEnvChecksForObject(ctx, k8s.BoundOrCurrent(ctx).ResourceCache(), obj),
 		issueSummary,
 		nil,
 		"",
@@ -1446,7 +1406,8 @@ func buildMCPResourceContextWithOperatorChildren(ctx context.Context, obj runtim
 	if obj == nil {
 		return nil
 	}
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(ctx)
+	cache := conn.ResourceCache()
 
 	gvk := obj.GetObjectKind().GroupVersionKind()
 	canonicalKind := gvk.Kind
@@ -1461,7 +1422,7 @@ func buildMCPResourceContextWithOperatorChildren(ctx context.Context, obj runtim
 	kueuevisibility.Attach(ctx, scheduling, obj)
 
 	opts := resourcecontext.Options{
-		RelatedFindings: issues.CachedStrimziEvidence(obj, issueRelatedResourceAccess(ctx), func(c *ownership.Catalog) ownership.Access { return ownershipAccess(ctx, c) }),
+		RelatedFindings: issues.CachedStrimziEvidence(conn, obj, issueRelatedResourceAccess(ctx), func(c *ownership.Catalog) ownership.Access { return ownershipAccess(ctx, c) }),
 		Reflections:     k8s.ReflectionLookup{Cache: cache},
 		Tier:            tier,
 		AccessChecker:   newMCPRequestScopedChecker(ctx),
@@ -1479,7 +1440,7 @@ func buildMCPResourceContextWithOperatorChildren(ctx context.Context, obj runtim
 		ContainerCompletionSplit: resourcecontextrefs.ContainerCompletionSplitFromShape(
 			k8s.FindContainerCompletionSplitForObject(cache, obj, time.Now()),
 		),
-		ServiceBackends:    k8s.ServiceBackendLookup{Cache: cache},
+		ServiceBackends:    k8s.ServiceBackendLookup{Cache: cache, Discovery: conn.Discovery()},
 		TemplateDivergence: mcpTemplateDivergence(ctx, obj),
 		ExpandRelationship: expandRelationship,
 	}
@@ -1487,8 +1448,8 @@ func buildMCPResourceContextWithOperatorChildren(ctx context.Context, obj runtim
 	// Wired unconditionally: a nil index is exactly the case that needs to
 	// report WHY it is nil.
 	opts.PolicyReports = mcpPolicyReportLookupAdapter{
-		idx:    k8s.GetPolicyReportIndex(),
-		status: k8s.GetPolicyReportStatus(),
+		idx:    conn.PolicyReportIndex(),
+		status: conn.PolicyReportStatus(),
 		// canReadInNamespace is this package's mirror of Server.canRead, so the
 		// MCP surface authorizes report families against the same table and the
 		// same scope rule the UI does.
@@ -1499,23 +1460,23 @@ func buildMCPResourceContextWithOperatorChildren(ctx context.Context, obj runtim
 
 	access := func(c *ownership.Catalog) ownership.Access { return ownershipAccess(ctx, c) }
 	traverse := func(*ownership.Catalog) ownership.Access { return ownership.Unrestricted() }
-	opts.Relationships, _, opts.RelationshipExtras = k8s.AnswerResourceContextRelationships(cache, obj, access, traverse)
+	opts.Relationships, _, opts.RelationshipExtras = k8s.AnswerResourceContextRelationships(conn, cache, obj, access, traverse)
 	if cache != nil {
 		opts.Provider = k8s.NewTopologyResourceProvider(cache)
-		opts.DynamicProv = k8s.NewTopologyDynamicProvider(k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery())
+		opts.DynamicProv = k8s.NewTopologyDynamicProvider(conn.DynamicResourceCache(), conn.Discovery())
 	}
-	opts.OpenTelemetryAutoInstrumentation, opts.OpenTelemetryAutoInstrumentationUnavailable = k8s.OpenTelemetryAutoInstrumentationForObject(obj, func(group, resource, namespace, verb string) bool {
+	opts.OpenTelemetryAutoInstrumentation, opts.OpenTelemetryAutoInstrumentationUnavailable = k8s.OpenTelemetryAutoInstrumentationForObject(conn, obj, func(group, resource, namespace, verb string) bool {
 		return (namespace == "" || checkNamespaceAccess(ctx, namespace)) && canReadInNamespace(ctx, group, resource, namespace, verb)
 	})
 	if children == nil {
-		children = k8s.OperatorChildrenForObject(obj, func(c *ownership.Catalog) ownership.Access { return ownershipAccess(ctx, c) })
+		children = k8s.OperatorChildrenForObject(conn, obj, func(c *ownership.Catalog) ownership.Access { return ownershipAccess(ctx, c) })
 	}
 	if children != nil {
 		opts.Children = children.Context
 		opts.ChildrenUnavailable = children.Unavailable != ""
 	}
 	opts.Ownership = func(rel *topology.Relationships, fetched ownership.Observation) {
-		k8s.AnswerOwner(rel, fetched, func(c *ownership.Catalog) ownership.Access { return ownershipAccess(ctx, c) })
+		k8s.AnswerOwner(conn, rel, fetched, func(c *ownership.Catalog) ownership.Access { return ownershipAccess(ctx, c) })
 	}
 
 	return resourcecontext.Build(ctx, obj, opts)
@@ -1595,7 +1556,7 @@ func attachResourceExtras(ctx context.Context, cache *k8s.ResourceCache, result 
 
 	if includes["metrics"] {
 		if isPodKind(kind) {
-			if metrics, err := k8s.GetPodMetrics(ctx, namespace, name); err == nil {
+			if metrics, err := k8s.BoundOrCurrent(ctx).GetPodMetrics(ctx, namespace, name); err == nil {
 				result["metrics"] = metrics
 			} else {
 				log.Printf("[mcp] Failed to get pod metrics for %s/%s: %v", namespace, name, err)
@@ -1622,6 +1583,10 @@ func attachResourceExtras(ctx context.Context, cache *k8s.ResourceCache, result 
 		}
 	}
 
+	if includes["source"] {
+		attachWorkloadSource(ctx, cache, result, kind, group, namespace, name, uid)
+	}
+
 	// include=logs was dropped from get_resource (it was Pod-only and lacked
 	// container/previous/since/grep). Signal it explicitly rather than silently
 	// no-op'ing, so a client on a stale schema is redirected instead of seeing
@@ -1637,14 +1602,14 @@ func attachResourceExtras(ctx context.Context, cache *k8s.ResourceCache, result 
 	var unknown []string
 	for tok := range includes {
 		switch tok {
-		case "events", "metrics", "logs", "changes", "revisions", "issues", "drain-plan":
+		case "events", "metrics", "logs", "changes", "revisions", "issues", "scheduling-blocker", "drain-plan", "identity", "source":
 		default:
 			unknown = append(unknown, tok)
 		}
 	}
 	if len(unknown) > 0 {
 		sort.Strings(unknown)
-		result["includeError"] = fmt.Sprintf("unknown include value(s): %s (valid: events, metrics, changes, revisions, issues, drain-plan)", strings.Join(unknown, ", "))
+		result["includeError"] = fmt.Sprintf("unknown include value(s): %s (valid: events, metrics, changes, revisions, issues, scheduling-blocker, drain-plan, identity, source)", strings.Join(unknown, ", "))
 	}
 
 }
@@ -1721,7 +1686,8 @@ func handleGetChanges(ctx context.Context, req *mcp.CallToolRequest, input getCh
 		limit = min(input.Limit, 50)
 	}
 
-	started := currentReadCache()
+	conn := k8s.BoundOrCurrent(ctx)
+	started := currentReadCache(conn)
 	var collection changesCollection
 	if input.Kind != "" {
 		var err error
@@ -1749,7 +1715,7 @@ func handleGetChanges(ctx context.Context, req *mcp.CallToolRequest, input getCh
 		collection = changesCollection{hints: []string{fmt.Sprintf("Changes to %s are cluster-scoped, and get_changes reads history only in the namespaces you can see, so they are not listed here.", collection.clusterScoped)}}
 	}
 	if allowed != nil && len(allowed) == 0 && len(clusterGroups) == 0 {
-		if input.Kind != "" && currentReadCache() != started {
+		if input.Kind != "" && currentReadCache(conn) != started {
 			return nil, nil, errConnectionChanged()
 		}
 		// Wrap the empty result so capped + uncapped + denied agree on wire shape.
@@ -1852,7 +1818,7 @@ func handleGetChanges(ctx context.Context, req *mcp.CallToolRequest, input getCh
 	if input.Name == "" {
 		resp.Changes, resp.Created = meaningfulchanges.CompactCreates(resp.Changes)
 	}
-	if input.Kind != "" && currentReadCache() != started {
+	if input.Kind != "" && currentReadCache(conn) != started {
 		return nil, nil, errConnectionChanged()
 	}
 	return toJSONResult(resp)
@@ -1917,7 +1883,8 @@ func handleGetTopology(ctx context.Context, req *mcp.CallToolRequest, input topo
 		opts.ViewMode = topology.ViewModeTraffic
 	}
 
-	builder := topology.NewBuilder(k8s.NewTopologyResourceProvider(k8s.GetResourceCache())).WithDynamic(k8s.NewTopologyDynamicProvider(k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery()))
+	conn := k8s.BoundOrCurrent(ctx)
+	builder := topology.NewBuilder(k8s.NewTopologyResourceProvider(conn.ResourceCache())).WithDynamic(k8s.NewTopologyDynamicProvider(conn.DynamicResourceCache(), conn.Discovery()))
 	topo, err := builder.Build(opts)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to build topology: %w", err)
@@ -2278,8 +2245,11 @@ func resolveEventTypeFilter(t string) (string, error) {
 }
 
 func handleGetEvents(ctx context.Context, req *mcp.CallToolRequest, input eventsInput) (*mcp.CallToolResult, any, error) {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
+		if !k8s.StillBound(ctx) {
+			return nil, nil, errConnectionChanged()
+		}
 		return nil, nil, errNotConnected()
 	}
 
@@ -2475,7 +2445,7 @@ func handleGetPodLogs(ctx context.Context, req *mcp.CallToolRequest, input podLo
 		return nil, nil, fmt.Errorf("invalid grep regex: %w", err)
 	}
 
-	warnings := computePodLogsWarnings(input.Namespace, input.Name, opts.Container, input.Previous, rawLines)
+	warnings := computePodLogsWarnings(ctx, input.Namespace, input.Name, opts.Container, input.Previous, rawLines)
 	var narrowHint string
 	// Heuristic: if we received tailLines or more raw lines, the kubectl
 	// stream was likely capped (there may be older lines we didn't fetch).
@@ -2508,8 +2478,8 @@ func handleGetPodLogs(ctx context.Context, req *mcp.CallToolRequest, input podLo
 //
 // Best-effort — if the pod can't be fetched, return no warnings rather than
 // failing the logs call (the caller already has whatever logs we returned).
-func computePodLogsWarnings(namespace, name, container string, previous bool, rawLines int) []string {
-	cache := k8s.GetResourceCache()
+func computePodLogsWarnings(ctx context.Context, namespace, name, container string, previous bool, rawLines int) []string {
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil
 	}
@@ -2627,8 +2597,11 @@ type podLogsResponseMCP struct {
 }
 
 func handleListNamespaces(ctx context.Context, req *mcp.CallToolRequest, input struct{}) (*mcp.CallToolResult, any, error) {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
+		if !k8s.StillBound(ctx) {
+			return nil, nil, errConnectionChanged()
+		}
 		return nil, nil, errNotConnected()
 	}
 
@@ -2674,804 +2647,13 @@ func handleListNamespaces(ctx context.Context, req *mcp.CallToolRequest, input s
 	return toJSONResult(result)
 }
 
-// Dashboard builder for MCP (simplified version of server/dashboard.go)
-
-type mcpDashboard struct {
-	Cluster            mcpClusterInfo   `json:"cluster"`
-	Nodes              mcpNodeSummary   `json:"nodes"`
-	VersionSkew        []string         `json:"versionSkew,omitempty"`
-	Health             mcpHealthSummary `json:"health"`
-	Problems           []mcpProblem     `json:"problems"`
-	TotalProblems      int              `json:"totalProblems"`                // count before the dashboard cap was applied
-	ProblemsBySeverity map[string]int   `json:"problemsBySeverity,omitempty"` // critical/high/medium/warning counts across the full set
-	RecentChanges      []mcpChange      `json:"recentChanges,omitempty"`
-	// RecentChangesError is set when the changes could not be read, so a
-	// missing recentChanges is not taken for "nothing changed".
-	RecentChangesError string       `json:"recentChangesError,omitempty"`
-	WarningEvents      int          `json:"warningEvents"`
-	WarningGroups      []mcpWarning `json:"warningGroups"`
-	// TotalWarningGroups counts distinct deduped groups before the
-	// dashboardWarningGroupCap; WarningGroupsTruncated flags that groups
-	// beyond the cap exist, so the consumer knows to narrow via get_events
-	// rather than assume it saw everything.
-	TotalWarningGroups     int                    `json:"totalWarningGroups,omitempty"`
-	WarningGroupsTruncated bool                   `json:"warningGroupsTruncated,omitempty"`
-	HelmReleases           mcpHelmSummary         `json:"helmReleases"`
-	Metrics                *mcpMetrics            `json:"metrics,omitempty"`
-	TopologyNodes          int                    `json:"topologyNodes"`
-	TopologyEdges          int                    `json:"topologyEdges"`
-	ResourceCounts         map[string]int         `json:"resourceCounts"`
-	Visibility             *k8s.VisibilitySummary `json:"visibility,omitempty"`
-}
-
-type mcpChange = issuesapi.RecentChange
-
-type mcpMetrics struct {
-	CPUUsagePercent   int `json:"cpuUsagePercent,omitempty"`
-	CPURequestPercent int `json:"cpuRequestPercent,omitempty"`
-	MemUsagePercent   int `json:"memUsagePercent,omitempty"`
-	MemRequestPercent int `json:"memRequestPercent,omitempty"`
-}
-
-type mcpClusterInfo struct {
-	Name               string `json:"name"`                        // kubeconfig context, or "in-cluster"
-	KubeconfigCluster  string `json:"kubeconfigCluster,omitempty"` // cluster entry the context points at; several contexts can share one
-	Platform           string `json:"platform"`
-	Version            string `json:"version"`
-	CRDDiscoveryStatus string `json:"crdDiscoveryStatus,omitempty"`
-}
-
-type mcpNodeSummary = health.NodeFleetCounts
-
-type mcpHealthSummary struct {
-	HealthyPods int `json:"healthyPods"`
-	WarningPods int `json:"warningPods"`
-	ErrorPods   int `json:"errorPods"`
-}
-
-type mcpProblem struct {
-	Kind                 string `json:"kind"`
-	Namespace            string `json:"namespace,omitempty"`
-	Name                 string `json:"name"`
-	Group                string `json:"group,omitempty"`
-	Severity             string `json:"severity,omitempty"`
-	Reason               string `json:"reason"`
-	Message              string `json:"message,omitempty"`
-	Age                  string `json:"age"`
-	RestartCount         int32  `json:"restartCount,omitempty"`         // Pod problems only
-	LastTerminatedReason string `json:"lastTerminatedReason,omitempty"` // Pod problems only (OOMKilled / Error / Completed)
-	// ageSeconds is for sort tiebreak; not serialized so it doesn't widen
-	// the wire shape callers depend on.
-	ageSeconds int64 `json:"-"`
-	// requiredReads are the detection's evidence, checked like an issue's;
-	// degraded is what a caller who can't make them sees instead.
-	requiredReads []issues.EvidenceRead
-	degraded      *issues.DegradedFinding
-	expected      bool
-}
-
-// problemSeverityRank maps the Problem.Severity vocabulary onto sort order.
-// Lower rank sorts first. Unknown severities fall to the end (rank=99) so a
-// future "info"-tier value doesn't accidentally outrank critical via the
-// Go zero-value (which would happen with map[string]int default lookups).
-func problemSeverityRank(s string) int {
-	switch s {
-	case "critical":
-		return 0
-	case "high":
-		return 1
-	case "medium":
-		return 2
-	case "warning":
-		return 3
-	}
-	return 99
-}
-
-// sortMCPDashboardProblems applies (severity desc, age desc) to the
-// dashboard problem list before the cap, so a critical missing-ref isn't
-// dropped in favour of a medium-severity workload problem that happened
-// to be appended earlier.
-func sortMCPDashboardProblems(problems []mcpProblem) {
-	sort.SliceStable(problems, func(i, j int) bool {
-		ri, rj := problemSeverityRank(problems[i].Severity), problemSeverityRank(problems[j].Severity)
-		if ri != rj {
-			return ri < rj
-		}
-		// Same severity: most recent (lowest ageSeconds) first. Newly-
-		// failed resources are usually more interesting for triage than
-		// the chronic crash-loopers — and chronic ones are already
-		// signaled via the RestartCount field on the row.
-		return problems[i].ageSeconds < problems[j].ageSeconds
-	})
-}
-
-// countBySeverity tallies problems across the full uncapped set so the
-// agent can see the real scale even when only 30 rows are returned.
-func countBySeverity(problems []mcpProblem) map[string]int {
-	if len(problems) == 0 {
-		return nil
-	}
-	out := make(map[string]int, 4)
-	for _, p := range problems {
-		out[p.Severity]++
-	}
-	return out
-}
-
-// warningObjectCap bounds involved-object refs per warningGroups row. The
-// grouping is systemic (reason + normalized message), so one row can span
-// many objects; three named subjects plus objectCount conveys both "who"
-// and "how widespread" without bloating the dashboard.
-const warningObjectCap = 3
-
-// dashboardWarningGroupCap bounds warningGroups rows. 20 matches the
-// historical shared dedup window; the dashboard owns this number so cap
-// changes for other consumers (get_events allows up to 100) never silently
-// resize the dashboard. Truncation past it is signaled via
-// totalWarningGroups/warningGroupsTruncated.
-const dashboardWarningGroupCap = 20
-
-type mcpWarning struct {
-	Reason  string `json:"reason"`
-	Message string `json:"message"`
-	Count   int    `json:"count"`
-	// LastSeen is the most recent occurrence across the group — without it
-	// a consumer cannot tell a stale warning from a live one, and a
-	// long-resolved BackOff reads as current behavior.
-	LastSeen time.Time `json:"lastSeen"`
-	// Objects lists up to warningObjectCap distinct involved objects
-	// (most recent first); ObjectCount is the uncapped distinct total.
-	Objects          []mcpWarningObject `json:"objects,omitempty"`
-	ObjectCount      int                `json:"objectCount,omitempty"`
-	ObjectsTruncated bool               `json:"objectsTruncated,omitempty"`
-}
-
-// mcpWarningObject is one involved object behind a warningGroups row, shaped
-// to feed straight into get_resource/diagnose (kind + group + namespace +
-// name). Group is included because bare kinds collide (core Service vs
-// Knative Service); empty means the core API group — or unknown, when no
-// sighting of the object carried an apiVersion.
-type mcpWarningObject struct {
-	Kind      string `json:"kind"`
-	Group     string `json:"group,omitempty"`
-	Namespace string `json:"namespace,omitempty"`
-	Name      string `json:"name"`
-}
-
-// warningObjectFromRef converts an event's involved-object ref, deriving the
-// API group from apiVersion ("apps/v1" → "apps"; "v1" → core/empty).
-func warningObjectFromRef(ref aicontext.EventObjectRef) mcpWarningObject {
-	return mcpWarningObject{
-		Kind:      ref.Kind,
-		Group:     resourceid.GroupFromAPIVersion(ref.APIVersion),
-		Namespace: ref.Namespace,
-		Name:      ref.Name,
-	}
-}
-
-type mcpHelmSummary struct {
-	Total    int              `json:"total"`
-	Releases []mcpHelmRelease `json:"releases,omitempty"`
-	// Unavailable + UnavailableReason are populated when the Helm read
-	// failed (Helm client not initialized, RBAC denied, network error,
-	// etc.) — distinguishes "this cluster has zero Helm releases" from
-	// "Helm is broken; results aren't an honest count." LLM consumers
-	// should surface UnavailableReason to the user instead of confidently
-	// reporting Total=0.
-	Unavailable       bool   `json:"unavailable,omitempty"`
-	UnavailableReason string `json:"unavailableReason,omitempty"`
-	// UnreadNamespaces are namespaces whose Helm release Secrets weren't read:
-	// the caller was refused there, or the permission check behind that went
-	// unanswered. Their releases are missing from Total and Releases;
-	// list_helm_releases may still find them from objects the caller can read.
-	// Absent when every namespace in scope was read, and when Unavailable.
-	UnreadNamespaces *resourceapi.NameSet `json:"unreadNamespaces,omitempty"`
-}
-
-type mcpHelmRelease struct {
-	Name                     string                  `json:"name"`
-	Namespace                string                  `json:"namespace"`
-	StorageNamespace         string                  `json:"storageNamespace,omitempty"`
-	Chart                    string                  `json:"chart"`
-	ChartVersion             string                  `json:"chartVersion"`
-	Status                   string                  `json:"status"`
-	Revision                 int                     `json:"revision"`
-	Updated                  time.Time               `json:"updated"`
-	ResourceHealth           string                  `json:"resourceHealth,omitempty"`
-	HealthIssue              string                  `json:"healthIssue,omitempty"`
-	HealthSummary            string                  `json:"healthSummary,omitempty"`
-	StatusUnreadCount        int                     `json:"statusUnreadCount,omitempty"`
-	LastOperation            *helm.HelmOperation     `json:"lastOperation,omitempty"`
-	ManagedByFlux            bool                    `json:"managedByFlux,omitempty"`
-	ManagedByFluxHelmRelease string                  `json:"managedByFluxHelmRelease,omitempty"`
-	ManagedByK3s             bool                    `json:"managedByK3s,omitempty"`
-	Controller               *helm.ReleaseController `json:"controller,omitempty"`
-}
-
-func mcpHelmDashboardPriority(r helm.HelmRelease) int {
-	return helm.ReleasePriority(r)
-}
-
-func mcpClusterInfoFromInfo(info *k8s.ClusterInfo) mcpClusterInfo {
-	return mcpClusterInfo{
-		Name:               info.DisplayName(),
-		KubeconfigCluster:  info.KubeconfigCluster(),
-		Platform:           info.Platform,
-		Version:            info.KubernetesVersion,
-		CRDDiscoveryStatus: info.CRDDiscoveryStatus,
-	}
-}
-
-// dashboardRequestTotals sums what the scheduler reserves for each live pod:
-// a pod-level budget (spec.resources) when one is set, otherwise its
-// containers, sidecars and init containers counted the way kube-scheduler does.
-func dashboardRequestTotals(pods []*corev1.Pod) (cpuMillis, memBytes int64) {
-	for _, pod := range pods {
-		if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
-			continue
-		}
-		requests := capacity.EffectivePodRequests(pod)
-		cpuMillis += requests.Cpu().MilliValue()
-		memBytes += requests.Memory().Value()
-	}
-	return cpuMillis, memBytes
-}
-
-func buildDashboard(ctx context.Context, cache *k8s.ResourceCache, namespace string, includeNodes bool, includeNamespaces bool) mcpDashboard {
-	d := mcpDashboard{
-		ResourceCounts: make(map[string]int),
-	}
-	if result := k8s.GetCachedPermissionResult(); result != nil {
-		d.Visibility = k8s.BuildVisibilitySummary(result, namespace)
-	}
-
-	// Cluster info
-	if info, err := k8s.GetClusterInfo(ctx); err == nil {
-		d.Cluster = mcpClusterInfoFromInfo(info)
-	}
-
-	now := time.Now()
-
-	// Collect all problems first (uncapped), sort by severity+age, then
-	// apply the dashboard cap so higher-severity findings cannot be displaced
-	// by lower-severity findings appended earlier in the sequence.
-	var allProblems []mcpProblem
-
-	// Pod health
-	if podLister := cache.Pods(); podLister != nil {
-		var pods []*corev1.Pod
-		if namespace != "" {
-			pods, _ = podLister.Pods(namespace).List(labels.Everything())
-		} else {
-			pods, _ = podLister.List(labels.Everything())
-		}
-		d.ResourceCounts["pods"] = len(pods)
-		for _, pod := range pods {
-			switch health.Pod(pod, now).Level {
-			case health.LevelDegraded, health.LevelUnknown:
-				// unknown = node-lost / unobservable; surface as warning rather than
-				// letting the legacy collapse hide it in the healthy count.
-				d.Health.WarningPods++
-			case health.LevelUnhealthy:
-				d.Health.ErrorPods++
-				severity := "critical"
-				// PodProblemReason returns the kubelet's waiting/terminated
-				// reason; ClassifyPodHealth==error implies the pod is in a
-				// failing state, so critical is the right default.
-				restarts, lastTermReason := health.PodRestartContext(pod)
-				ageDur := now.Sub(pod.CreationTimestamp.Time)
-				allProblems = append(allProblems, mcpProblem{
-					Kind:                 "Pod",
-					Namespace:            pod.Namespace,
-					Name:                 pod.Name,
-					Severity:             severity,
-					Reason:               health.PodProblemReason(pod, now),
-					Age:                  timeutil.FormatAgeShort(ageDur),
-					RestartCount:         restarts,
-					LastTerminatedReason: lastTermReason,
-					ageSeconds:           int64(ageDur.Seconds()),
-				})
-			default: // healthy, neutral
-				d.Health.HealthyPods++
-			}
-		}
-	}
-
-	// DetectProblems emits Pod-level rows (CrashLoopBackOff, not-ready,
-	// etc.) as well as workload/HPA/CronJob/Node ones. The dashboard pod
-	// loop above is the canonical source for pod problems, so skip Pod
-	// here to avoid the same failing pod appearing twice.
-	for _, p := range k8s.DetectProblems(cache, namespace) {
-		if p.Kind == "Pod" {
-			continue
-		}
-		if p.Kind == "Node" && !includeNodes {
-			continue
-		}
-		allProblems = append(allProblems, mcpProblem{
-			Kind:                 p.Kind,
-			Namespace:            p.Namespace,
-			Name:                 p.Name,
-			Group:                p.Group,
-			Severity:             p.Severity,
-			Reason:               p.Reason,
-			Message:              p.Message,
-			Age:                  p.Age,
-			RestartCount:         p.RestartCount,
-			LastTerminatedReason: p.LastTerminatedReason,
-			ageSeconds:           p.AgeSeconds,
-			requiredReads:        p.RequiredReads,
-			degraded:             p.Degraded,
-			expected:             p.ExpectedWhenVerified,
-		})
-	}
-
-	// Scheduling problems: unschedulable pods (with the offending node
-	// constraint named), admission rejections (quota/PodSecurity/webhook —
-	// no Pod exists, so the pod loop above can't see them), and post-bind
-	// CNI/volume stalls. The pod loop only emits "error" pods, so these are
-	// additive; the seenProblem dedup below keys on reason, letting a pod's
-	// scheduling row coexist with a distinct missing-ref row.
-	sched := k8s.DetectSchedulingProblems(cache, namespace)
-	sched = append(sched, k8s.DetectAdmissionProblems(cache, namespace)...)
-	sched = append(sched, k8s.DetectPostBindProblems(cache, namespace)...)
-	for _, p := range sched {
-		allProblems = append(allProblems, mcpProblem{
-			Kind:       p.Kind,
-			Namespace:  p.Namespace,
-			Name:       p.Name,
-			Group:      p.Group,
-			Severity:   p.Severity,
-			Reason:     p.Reason,
-			Message:    p.Message,
-			Age:        p.Age,
-			ageSeconds: p.AgeSeconds,
-		})
-	}
-
-	// Missing-ref problems (Pod→missing CM/Secret/PVC/SA, HPA→missing
-	// target, Ingress→missing backend, PVC→missing SC, RoleBinding→missing
-	// roleRef). Pod rows are intentionally kept here because the pod-error
-	// loop above only catches running-but-broken pods (CrashLoopBackOff,
-	// not-ready); Pods that fail to schedule on a missing PVC stay Pending
-	// without container statuses and would otherwise be invisible. Dedupe
-	// Dedupe exact-duplicate rows, not resource identities. Keying on
-	// (kind, ns, name, reason) lets distinct missing-ref reasons on the
-	// same Pod survive — a Pod missing both PVC and ConfigMap emits two
-	// rows — and prevents a generic kubelet-state row (e.g.
-	// CreateContainerConfigError) from suppressing the underlying
-	// root-cause row (e.g. Missing Secret) for the same resource.
-	seenProblem := make(map[string]bool, len(allProblems))
-	for _, p := range allProblems {
-		seenProblem[p.Kind+"/"+p.Namespace+"/"+p.Name+"/"+p.Reason] = true
-	}
-	missingRefs := k8s.DetectMissingRefs(cache, namespace)
-	missingRefs = append(missingRefs, k8s.DetectMissingWebhookRefs(cache, k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery(), namespace)...)
-	for _, p := range missingRefs {
-		if seenProblem[p.Kind+"/"+p.Namespace+"/"+p.Name+"/"+p.Reason] {
-			continue
-		}
-		allProblems = append(allProblems, mcpProblem{
-			Kind:          p.Kind,
-			Namespace:     p.Namespace,
-			Name:          p.Name,
-			Group:         p.Group,
-			Severity:      p.Severity,
-			Reason:        p.Reason,
-			Message:       p.Message,
-			Age:           p.Age,
-			ageSeconds:    p.AgeSeconds,
-			requiredReads: p.RequiredReads,
-			degraded:      p.Degraded,
-			expected:      p.ExpectedWhenVerified,
-		})
-	}
-
-	// CAPI problems (Cluster API resources)
-	for _, p := range k8s.DetectCAPIProblems(k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery(), namespace) {
-		allProblems = append(allProblems, mcpProblem{
-			Kind:       p.Kind,
-			Namespace:  p.Namespace,
-			Name:       p.Name,
-			Group:      p.Group,
-			Severity:   p.Severity,
-			Reason:     p.Reason,
-			Message:    p.Message,
-			Age:        p.Age,
-			ageSeconds: p.AgeSeconds,
-		})
-	}
-
-	// Sort by severity desc then by age desc (newest first), then cap.
-	// Without this, the cap drops critical missing-refs in favour of
-	// medium-severity workload problems that happened to be appended
-	// earlier — the agent gets a non-representative subset.
-	// Problems follow the issues' read rules: a cluster-scoped problem needs
-	// list on its kind, and a Secret's own problem and one drawn from Secrets
-	// need Secret access.
-	canReadClusterScoped := issueClusterScopedAccess(ctx)
-	canReadSubject, canReadEvidence := issueSubjectAccess(ctx), issueEvidenceAccess(ctx)
-	readable := allProblems[:0]
-	for _, p := range allProblems {
-		if p.Namespace == "" && !canReadClusterScoped(p.Kind, p.Group) {
-			continue
-		}
-		if p.Namespace != "" && !canReadSubject(issues.Ref{Group: p.Group, Kind: p.Kind, Namespace: p.Namespace, Name: p.Name}) {
-			continue
-		}
-		switch issues.ViewEvidence(p.requiredReads, p.degraded, p.expected, canReadEvidence, false) {
-		case issues.EvidenceWithheld, issues.EvidenceExpected:
-			continue
-		case issues.EvidenceDegraded:
-			p.Message = p.degraded.Message
-		}
-		readable = append(readable, p)
-	}
-	allProblems = readable
-	sortMCPDashboardProblems(allProblems)
-	d.TotalProblems = len(allProblems)
-	d.ProblemsBySeverity = countBySeverity(allProblems)
-	const dashboardCap = 30
-	if len(allProblems) > dashboardCap {
-		allProblems = allProblems[:dashboardCap]
-	}
-	d.Problems = allProblems
-
-	// Deployment resource count
-	if depLister := cache.Deployments(); depLister != nil {
-		if namespace != "" {
-			items, _ := depLister.Deployments(namespace).List(labels.Everything())
-			d.ResourceCounts["deployments"] = len(items)
-		} else {
-			items, _ := depLister.List(labels.Everything())
-			d.ResourceCounts["deployments"] = len(items)
-		}
-	}
-
-	// Node health summary (cluster-scoped, not filtered by namespace)
-	if includeNodes {
-		if nodeLister := cache.Nodes(); nodeLister != nil {
-			nodes, _ := nodeLister.List(labels.Everything())
-			d.ResourceCounts["nodes"] = len(nodes)
-			d.Nodes = health.CountNodeFleet(nodes, time.Now())
-
-			// Version skew
-			if skew := k8s.DetectVersionSkew(nodes); skew != nil {
-				for v := range skew.Versions {
-					d.VersionSkew = append(d.VersionSkew, v)
-				}
-				sort.Strings(d.VersionSkew)
-			}
-		}
-	}
-
-	// Simple resource counts for other types
-	countResources(cache, namespace, &d, includeNamespaces)
-
-	// Warning events — deduplicate first, then sort by count
-	if eventLister := cache.Events(); eventLister != nil {
-		var events []*corev1.Event
-		if namespace != "" {
-			events, _ = eventLister.Events(namespace).List(labels.Everything())
-		} else {
-			events, _ = eventLister.List(labels.Everything())
-		}
-
-		var warningValues []corev1.Event
-		for _, e := range events {
-			if e.Type == "Warning" {
-				warningValues = append(warningValues, *e)
-			}
-		}
-		d.WarningEvents = len(warningValues)
-
-		// Deduplicate keeping involved objects. Dedup returns groups
-		// most-recent first with deterministic tie-breakers (recency,
-		// count, reason, message, type — applied before its group cap).
-		//
-		// Emit the full window up to the dashboard-owned cap — no row
-		// selection. Any pick-N heuristic pre-judges what the consumer
-		// needs and creates unrecoverable omissions (an agent can
-		// underweight a returned row; it cannot recover an absent one);
-		// lastSeen makes stale rows self-labeling, so extra rows are
-		// skimmable rather than misleading. Truncation past the cap is
-		// signaled, never silent.
-		deduplicated, totalGroups := aicontext.DeduplicateEventsWithObjects(warningValues, warningObjectCap, dashboardWarningGroupCap)
-		d.TotalWarningGroups = totalGroups
-		d.WarningGroupsTruncated = totalGroups > len(deduplicated)
-		for _, e := range deduplicated {
-			w := mcpWarning{
-				Reason:           e.Reason,
-				Message:          k8s.Truncate(e.Message, 200),
-				Count:            e.Count,
-				LastSeen:         e.LastTimestamp,
-				ObjectCount:      e.ObjectCount,
-				ObjectsTruncated: e.ObjectsTruncated,
-			}
-			for _, o := range e.Objects {
-				w.Objects = append(w.Objects, warningObjectFromRef(o))
-			}
-			d.WarningGroups = append(d.WarningGroups, w)
-		}
-	}
-
-	// Helm releases — sort failed-first before slicing
-	helmCtx := k8s.CaptureConnection(ctx)
-	helmClient := helm.GetClient(helmCtx)
-	if helmClient == nil {
-		d.HelmReleases.Unavailable = true
-		d.HelmReleases.UnavailableReason = "Helm client not initialized."
-	} else {
-		user := userFromContext(helmCtx)
-		// The scope comes first, as in list_helm_releases: its namespace check
-		// caches the answer the resolver then reads.
-		scope := mcpHelmObjectScope(helmCtx, namespace)
-		namespaces, checked, unread := resolveHelmStorageScope(helmCtx, namespace)
-		if namespaces != nil && len(namespaces) == 0 {
-			// No namespace access: leave the zero-value Helm summary.
-		} else {
-			releases, read, denied, err := helmClient.ListReleasesRecordingAccess(helmCtx, namespaces, user, scope)
-			if !checked && ((err == nil && len(read) == 0 && len(denied) > 0) || helm.ReleaseReadDeniedForCaller(err)) {
-				// A permission check went unanswered, so the refusal may be of a
-				// cluster-wide fallback the caller can't make even though some
-				// namespace would allow it.
-				d.HelmReleases.Unavailable = true
-				d.HelmReleases.UnavailableReason = "Couldn't check the caller's access to Helm release secrets (a permission check went unanswered); retry shortly."
-			} else if err == nil && len(read) == 0 && len(denied) > 0 {
-				d.HelmReleases.Unavailable = true
-				d.HelmReleases.UnavailableReason = "RBAC denied: caller cannot list Helm release secrets in this scope. list_helm_releases may find releases from objects the caller can read."
-			} else if err != nil {
-				// Not fatal for the dashboard — a viewer with no helm access
-				// still sees everything else. Surface to LLM consumers via
-				// Unavailable so they don't confidently report "Total=0
-				// releases" when in fact the read failed.
-				if !errors.Is(ctx.Err(), context.Canceled) {
-					log.Printf("[mcp] Dashboard helm list failed: %v", err)
-				}
-				d.HelmReleases.Unavailable = true
-				if helm.ReleaseReadDeniedForCaller(err) {
-					d.HelmReleases.UnavailableReason = "RBAC denied: caller cannot list Helm release secrets in this scope."
-				} else {
-					d.HelmReleases.UnavailableReason = "Helm read failed: " + err.Error()
-				}
-			} else {
-				d.HelmReleases.Total = len(releases)
-				if missing := helm.UnreadStorageNamespaces(unread, denied); len(missing) > 0 {
-					d.HelmReleases.UnreadNamespaces = resourceapi.Names(missing, resourceapi.MCPSetLimit)
-				}
-
-				// Sort: failed/pending first, then operation-signaled Helm rollbacks,
-				// then unhealthy/degraded owned resources.
-				sort.SliceStable(releases, func(i, j int) bool {
-					return mcpHelmDashboardPriority(releases[i]) < mcpHelmDashboardPriority(releases[j])
-				})
-
-				limit := min(len(releases), 5)
-				for _, r := range releases[:limit] {
-					d.HelmReleases.Releases = append(d.HelmReleases.Releases, mcpHelmRelease{
-						Name:                     r.Name,
-						Namespace:                r.Namespace,
-						StorageNamespace:         r.StorageNamespace,
-						Chart:                    r.Chart,
-						ChartVersion:             r.ChartVersion,
-						Status:                   r.Status,
-						Revision:                 r.Revision,
-						Updated:                  r.Updated,
-						ResourceHealth:           r.ResourceHealth,
-						HealthIssue:              r.HealthIssue,
-						HealthSummary:            r.HealthSummary,
-						StatusUnreadCount:        r.StatusUnreadCount,
-						LastOperation:            r.LastOperation,
-						ManagedByFlux:            r.ManagedByFlux,
-						ManagedByFluxHelmRelease: r.ManagedByFluxHelmRelease,
-						ManagedByK3s:             r.ManagedByK3s,
-						Controller:               r.Controller,
-					})
-				}
-			}
-		}
-	}
-
-	// Metrics (best-effort — silently skip if metrics-server unavailable).
-	// Metrics-server forwards the impersonation headers, so a user without
-	// metrics.k8s.io/nodes access gets a 403 here and the field is left empty.
-	if includeNodes {
-		if client := k8s.ClientFromContext(ctx); client != nil {
-			metricsPath, metricsAvailable := k8s.MetricsAPIPath("nodes")
-			if metricsAvailable {
-				data, err := client.CoreV1().RESTClient().Get().
-					AbsPath(metricsPath).
-					DoRaw(ctx)
-				if err == nil {
-					var nodeMetricsList struct {
-						Items []struct {
-							Usage struct {
-								CPU    string `json:"cpu"`
-								Memory string `json:"memory"`
-							} `json:"usage"`
-						} `json:"items"`
-					}
-					if err := json.Unmarshal(data, &nodeMetricsList); err != nil {
-						log.Printf("[mcp] Failed to parse node metrics: %v", err)
-					} else if len(nodeMetricsList.Items) > 0 {
-						if nodeLister := cache.Nodes(); nodeLister != nil {
-							allNodes, _ := nodeLister.List(labels.Everything())
-							var cpuCapMillis, memCapBytes int64
-							for _, n := range allNodes {
-								cpuCapMillis += n.Status.Capacity.Cpu().MilliValue()
-								memCapBytes += n.Status.Capacity.Memory().Value()
-							}
-
-							var cpuUsageMillis, memUsageBytes int64
-							for _, item := range nodeMetricsList.Items {
-								cpuUsageMillis += k8s.ParseCPUToMillis(item.Usage.CPU)
-								memUsageBytes += k8s.ParseMemoryToBytes(item.Usage.Memory)
-							}
-
-							var cpuReqMillis, memReqBytes int64
-							if podLister := cache.Pods(); podLister != nil {
-								allPods, _ := podLister.List(labels.Everything())
-								cpuReqMillis, memReqBytes = dashboardRequestTotals(allPods)
-							}
-
-							if cpuCapMillis > 0 && memCapBytes > 0 {
-								d.Metrics = &mcpMetrics{
-									CPUUsagePercent:   int(cpuUsageMillis * 100 / cpuCapMillis),
-									CPURequestPercent: int(cpuReqMillis * 100 / cpuCapMillis),
-									MemUsagePercent:   int(memUsageBytes * 100 / memCapBytes),
-									MemRequestPercent: int(memReqBytes * 100 / memCapBytes),
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-
-	// Topology summary
-	if includeNodes || namespace != "" {
-		opts := topology.DefaultBuildOptions()
-		if namespace != "" {
-			opts.Namespaces = []string{namespace}
-		}
-		builder := topology.NewBuilder(k8s.NewTopologyResourceProvider(k8s.GetResourceCache())).WithDynamic(k8s.NewTopologyDynamicProvider(k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery()))
-		if topo, err := builder.Build(opts); err == nil {
-			d.TopologyNodes = len(topo.Nodes)
-			d.TopologyEdges = len(topo.Edges)
-		} else {
-			log.Printf("[mcp] Failed to build topology for dashboard: %v", err)
-		}
-	}
-
-	// Correlate recent changes with problems — only show changes for broken resources
-	store := timeline.GetStore()
-	if store == nil && len(d.Problems) > 0 {
-		d.RecentChangesError = timeline.StoreMissingError().Error()
-	}
-	if store != nil && len(d.Problems) > 0 {
-		problemKeys := make(map[string]bool, len(d.Problems))
-		for _, p := range d.Problems {
-			problemKeys[fmt.Sprintf("%s/%s/%s", p.Kind, p.Namespace, p.Name)] = true
-		}
-
-		queryOpts := timeline.QueryOptions{
-			Since:          now.Add(-1 * time.Hour),
-			Limit:          20,
-			FilterPreset:   "workloads",
-			ClusterContext: k8s.ActiveClusterContext(),
-		}
-		if namespace != "" {
-			queryOpts.Namespaces = []string{namespace}
-		}
-		changes, err := store.Query(ctx, queryOpts)
-		if err != nil {
-			log.Printf("[mcp] Failed to query timeline for dashboard changes: %v", err)
-			d.RecentChangesError = err.Error()
-		}
-		if err == nil {
-			// Per-kind RBAC: correlation gates by problem match + namespace, not
-			// by whether the caller can read the changed kind in that namespace.
-			changes = filterTimelineEventsRBAC(ctx, changes)
-			for _, c := range changes {
-				key := fmt.Sprintf("%s/%s/%s", c.Kind, c.Namespace, c.Name)
-				// Also check owner chain (e.g. Pod problem → Deployment change)
-				ownerKey := ""
-				if c.Owner != nil {
-					ownerKey = fmt.Sprintf("%s/%s/%s", c.Owner.Kind, c.Namespace, c.Owner.Name)
-				}
-				if problemKeys[key] || (ownerKey != "" && problemKeys[ownerKey]) {
-					summary := ""
-					if c.Diff != nil && c.Diff.Summary != "" {
-						summary = c.Diff.Summary
-					} else if c.Message != "" {
-						summary = k8s.Truncate(c.Message, 100)
-					}
-					d.RecentChanges = append(d.RecentChanges, mcpChange{
-						Kind:       c.Kind,
-						Namespace:  c.Namespace,
-						Name:       c.Name,
-						ChangeType: string(c.EventType),
-						Summary:    summary,
-						Timestamp:  c.Timestamp.Format(time.RFC3339),
-					})
-					if len(d.RecentChanges) >= 5 {
-						break
-					}
-				}
-			}
-		}
-	}
-
-	return d
-}
-
-func countResources(cache *k8s.ResourceCache, namespace string, d *mcpDashboard, includeNamespaces bool) {
-	if svcLister := cache.Services(); svcLister != nil {
-		if namespace != "" {
-			items, _ := svcLister.Services(namespace).List(labels.Everything())
-			d.ResourceCounts["services"] = len(items)
-		} else {
-			items, _ := svcLister.List(labels.Everything())
-			d.ResourceCounts["services"] = len(items)
-		}
-	}
-	if ingLister := cache.Ingresses(); ingLister != nil {
-		if namespace != "" {
-			items, _ := ingLister.Ingresses(namespace).List(labels.Everything())
-			d.ResourceCounts["ingresses"] = len(items)
-		} else {
-			items, _ := ingLister.List(labels.Everything())
-			d.ResourceCounts["ingresses"] = len(items)
-		}
-	}
-	if ssLister := cache.StatefulSets(); ssLister != nil {
-		if namespace != "" {
-			items, _ := ssLister.StatefulSets(namespace).List(labels.Everything())
-			d.ResourceCounts["statefulsets"] = len(items)
-		} else {
-			items, _ := ssLister.List(labels.Everything())
-			d.ResourceCounts["statefulsets"] = len(items)
-		}
-	}
-	if dsLister := cache.DaemonSets(); dsLister != nil {
-		if namespace != "" {
-			items, _ := dsLister.DaemonSets(namespace).List(labels.Everything())
-			d.ResourceCounts["daemonsets"] = len(items)
-		} else {
-			items, _ := dsLister.List(labels.Everything())
-			d.ResourceCounts["daemonsets"] = len(items)
-		}
-	}
-	if jobLister := cache.Jobs(); jobLister != nil {
-		if namespace != "" {
-			items, _ := jobLister.Jobs(namespace).List(labels.Everything())
-			d.ResourceCounts["jobs"] = len(items)
-		} else {
-			items, _ := jobLister.List(labels.Everything())
-			d.ResourceCounts["jobs"] = len(items)
-		}
-	}
-	if cjLister := cache.CronJobs(); cjLister != nil {
-		if namespace != "" {
-			items, _ := cjLister.CronJobs(namespace).List(labels.Everything())
-			d.ResourceCounts["cronjobs"] = len(items)
-		} else {
-			items, _ := cjLister.List(labels.Everything())
-			d.ResourceCounts["cronjobs"] = len(items)
-		}
-	}
-	if includeNamespaces {
-		if nsLister := cache.Namespaces(); nsLister != nil {
-			items, _ := nsLister.List(labels.Everything())
-			d.ResourceCounts["namespaces"] = len(items)
-		}
-	}
-}
-
 func handleIssuesTool(ctx context.Context, _ *mcp.CallToolRequest, input issuesInput) (*mcp.CallToolResult, any, error) {
-	provider := issues.NewCacheProvider()
+	blockerView := input.View == "blockers"
+	if err := issues.ValidateSchedulingBlockerQuery(blockerView, input.Blocker, input.After); err != nil {
+		return nil, nil, err
+	}
+	conn := k8s.BoundOrCurrent(ctx)
+	provider := issues.NewCacheProviderFor(conn)
 	if provider == nil {
 		return nil, nil, errNotConnected()
 	}
@@ -3486,7 +2668,7 @@ func handleIssuesTool(ctx context.Context, _ *mcp.CallToolRequest, input issuesI
 	} else {
 		allowedNamespaces = filterNamespacesForUser(ctx, nil)
 		if allowedNamespaces != nil && len(allowedNamespaces) == 0 {
-			return toJSONResult(map[string]any{"issues": []issues.Issue{}, "total": 0, "total_matched": 0})
+			return toJSONResult(issuesapi.Response{Issues: []issuesapi.Issue{}, SchedulingBlockerView: input.View == "blockers"})
 		}
 	}
 	severities, err := parseSeverityList(input.Severity)
@@ -3517,19 +2699,27 @@ func handleIssuesTool(ctx context.Context, _ *mcp.CallToolRequest, input issuesI
 		filters.Filter = f
 	}
 	composeFilters := filters
+	if blockerView {
+		provider.ReadSchedulingBlockerEvidence(ctx)
+		composeFilters.Severities = nil
+		composeFilters.FoldSchedulingAvailability = true
+	}
 	composeFilters.Limit = issues.NoLimit
 	composeFilters.Filter = nil
 	out, stats := issues.ComposeWithStats(provider, composeFilters)
 	helmIssues, helmUnchecked, helmIncomplete := nativeHelmIssuesForContext(ctx, input.Namespace, filters)
-	out, stats = issues.MergeExternalIssues(out, stats, filters, helmIssues)
-	// Shared base response shape (issues.ListResponse), then MCP-specific
-	// enrichments below.
-	resp := issues.NewListResponse(out, stats)
+	var resp issues.ListResponse
+	if blockerView {
+		resp = issues.ProjectSchedulingBlockerList(out, stats, filters, helmIssues, provider, input.Blocker, input.After)
+	} else {
+		out, stats = issues.MergeExternalIssues(out, stats, filters, helmIssues)
+		resp = issues.NewListResponse(out, stats)
+	}
 	if helmIncomplete {
 		resp.UncheckedSources = append(resp.UncheckedSources, helmUnchecked)
 	}
 	resp.ClusterContext = provider.ClusterContextForIssues(allowedNamespaces, func(group, resource string) bool {
-		return canReadInNamespace(ctx, group, resource, "kube-system", "list")
+		return checkNamespaceAccess(ctx, "kube-system") && canReadInNamespace(ctx, group, resource, "kube-system", "list")
 	})
 	// Per-issue change correlation (single-namespace responses): each
 	// critical and warning issue (criticals first under a shared cap)
@@ -3538,10 +2728,10 @@ func handleIssuesTool(ctx context.Context, _ *mcp.CallToolRequest, input issuesI
 	// global recent_changes list can't bind to individual issues. It runs
 	// first because it can withdraw an issue's timing, which the
 	// recent_changes reason below reads.
-	if len(allowedNamespaces) == 1 {
+	if len(allowedNamespaces) == 1 && (!blockerView || input.Blocker != "") {
 		attachIssueChangeCorrelation(ctx, &resp)
 	}
-	if len(allowedNamespaces) == 1 && stats.TotalMatched == len(out) && meaningfulchanges.IssueChangesQueryEligible(input.Kind, input.Filter, input.Severity) {
+	if !blockerView && len(allowedNamespaces) == 1 && stats.TotalMatched == len(out) && meaningfulchanges.IssueChangesQueryEligible(input.Kind, input.Filter, input.Severity) {
 		if recentChangesReason := meaningfulchanges.IssueChangesReason(out); recentChangesReason != "" {
 			recentResult, err := meaningfulchanges.Recent(ctx, meaningfulchanges.Query{
 				Namespaces: []string{allowedNamespaces[0]},
@@ -3567,22 +2757,25 @@ func handleIssuesTool(ctx context.Context, _ *mcp.CallToolRequest, input issuesI
 		}
 	}
 	// Steering hint when the issue list was capped (MCP-only).
-	if stats.TotalMatched > len(out) {
+	if input.Blocker == "" && resp.TotalMatched > resp.Total {
 		resp.NarrowHint = fmt.Sprintf(
 			"returned %d of %d issues — narrow with namespace=, kind=, severity=critical, add filter= CEL, or raise limit (cap 1000)",
-			len(out), stats.TotalMatched,
+			resp.Total, resp.TotalMatched,
 		)
 	}
-	if resp.ClusterContext != nil && resp.ClusterContext.DNS != nil && resp.ClusterContext.DNS.Hint != "" {
+	if resp.ClusterContext != nil && resp.ClusterContext.DNSConfig != nil && resp.ClusterContext.DNSConfig.Hint != "" {
 		if resp.NarrowHint != "" {
 			resp.NarrowHint += "; "
 		}
-		resp.NarrowHint += resp.ClusterContext.DNS.Hint
+		resp.NarrowHint += resp.ClusterContext.DNSConfig.Hint
 	}
-	if result := k8s.GetCachedPermissionResult(); result != nil {
+	if result := conn.CachedPermissionResult(); result != nil {
 		if visibility := k8s.BuildVisibilitySummary(result, k8s.VisibilityNamespace(allowedNamespaces)); visibility != nil {
 			resp.Visibility = visibility
 		}
+	}
+	if blockerView && !k8s.StillBound(ctx) {
+		return nil, nil, errConnectionChanged()
 	}
 	return toJSONResult(resp)
 }
@@ -3600,6 +2793,12 @@ func nativeHelmIssuesForContext(ctx context.Context, namespace string, filters i
 	var requested []string
 	if namespace != "" {
 		requested = []string{namespace}
+	}
+	// Helm's storage is read live, not from the cache the --namespace-scope pin
+	// already limits, so the pin applies here explicitly.
+	requested, inPin := clampToNamespacePin(ctx, requested)
+	if !inPin {
+		return nil, unchecked, false
 	}
 	helmNamespaces := filterNamespacesForUser(ctx, requested)
 	checked := true
@@ -3695,7 +2894,8 @@ func mcpSearchKindAccess(ctx context.Context, gate func([]string, string, string
 }
 
 func handleSearch(ctx context.Context, req *mcp.CallToolRequest, input searchInput) (*mcp.CallToolResult, any, error) {
-	provider := search.NewCacheProvider()
+	conn := k8s.BoundOrCurrent(ctx)
+	provider := search.NewCacheProviderFor(conn)
 	if provider == nil {
 		return nil, nil, errNotConnected()
 	}
@@ -3733,7 +2933,7 @@ func handleSearch(ctx context.Context, req *mcp.CallToolRequest, input searchInp
 	}
 	var pin *string
 	if k8s.ForceNamespaceScope {
-		target := k8s.GetNamespaceScopeTarget()
+		target := conn.NamespaceScopeTarget()
 		pin = &target
 	}
 	opts.Selection = search.SelectNamespaces(provider, parsed, readscope.NamespaceAccess{Namespaces: ceiling, Checked: !namespaceCheckFailed}, pin)

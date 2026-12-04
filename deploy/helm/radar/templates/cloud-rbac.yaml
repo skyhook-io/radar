@@ -25,7 +25,7 @@ instead, so a tier's role applies only there.
 Each binding also includes its pre-rename cloud:* subject so rolling hub and
 chart upgrades remain compatible. Remove those subjects in v2.
 */}}
-{{- if and .Values.cloud.enabled .Values.cloud.defaultRbac.create -}}
+{{- if and .Values.cloud.enabled .Values.cloud.defaultRbac.create .Values.rbac.create -}}
 {{- range $tier := list "owner" "member" "viewer" }}
 {{- if index $.Values.cloud.defaultRbac $tier }}
 {{ include "radar.binding" (dict

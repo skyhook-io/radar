@@ -143,7 +143,7 @@ func newManagerFixtureOn(mode cloudinstall.ProvisionMode, planMode cloudinstall.
 		cfg:            CloudConnectConfig{HubAPIURL: "https://api.test.example", HubAppURL: "https://app.test.example"},
 		sharedListener: func() bool { return shared },
 		backend: cloudInstallBackend{
-			captureClients: func() (cloudInstallClients, string, error) {
+			captureClients: func(context.Context) (cloudInstallClients, string, error) {
 				return cloudInstallClients{}, "kind-test", nil
 			},
 			inspectPlan: func(context.Context, cloudInstallClients, string, string) (cloudinstall.InstallPlan, error) {
@@ -633,6 +633,18 @@ func TestCloudInstallEndpointGating(t *testing.T) {
 		}
 	})
 
+	t.Run("RADAR_CLOUD_HINTS=off keeps the capability and hides hints", func(t *testing.T) {
+		t.Setenv("RADAR_CLOUD_FUNNEL", "on")
+		srv := newSrv("127.0.0.1")
+		if cap := srv.cloudConnectCapability(); cap == nil || cap.HintsOff {
+			t.Fatalf("default capability = %+v, want hints on", cap)
+		}
+		t.Setenv("RADAR_CLOUD_HINTS", "off")
+		if cap := srv.cloudConnectCapability(); cap == nil || !cap.HintsOff {
+			t.Fatalf("capability = %+v, want present with hintsOff", cap)
+		}
+	})
+
 	t.Run("out-of-cohort rollout hides the capability", func(t *testing.T) {
 		t.Setenv("RADAR_CLOUD_FUNNEL", "off")
 		srv := newSrv("127.0.0.1")
@@ -956,7 +968,9 @@ func TestGitOpsBlockedCarriesTheVerifiedOwnersMethod(t *testing.T) {
 
 func TestDiscoverConnectedNamesAlreadyCloudDeployments(t *testing.T) {
 	m := newCloudInstallManager(CloudConnectConfig{HubAPIURL: "https://api.test.example", HubAppURL: "https://app.test.example"})
-	m.backend.captureClients = func() (cloudInstallClients, string, error) { return cloudInstallClients{}, "kind-dev", nil }
+	m.backend.captureClients = func(context.Context) (cloudInstallClients, string, error) {
+		return cloudInstallClients{}, "kind-dev", nil
+	}
 	m.backend.discover = func(context.Context, cloudInstallClients) (cloudinstall.DiscoveryResult, error) {
 		return cloudinstall.DiscoveryResult{
 			Namespace: []cloudinstall.RadarTarget{

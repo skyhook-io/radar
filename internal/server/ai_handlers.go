@@ -67,7 +67,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/topology"
 )
 
-// policyReportLookupAdapter wraps internal/k8s.GetPolicyReportIndex() into
+// policyReportLookupAdapter wraps (*k8s.Connection).PolicyReportIndex() into
 // the resourcecontext.PolicyReportLookup interface, translating the
 // richer pkg/policyreports.Finding shape (which carries Severity +
 // Category) into the agent-facing resourcecontext.KyvernoFinding shape
@@ -161,7 +161,8 @@ func (s *Server) handleAIListResources(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
-	started := readCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	started := readCache(conn)
 	kind := normalizeKind(chi.URLParam(r, "kind"))
 	group := r.URL.Query().Get("group")
 	level := parseVerbosity(r, aicontext.LevelSummary)
@@ -173,10 +174,10 @@ func (s *Server) handleAIListResources(w http.ResponseWriter, r *http.Request) {
 	// per-namespace and/or cluster-wide list-secrets SAR for `kind=secrets`).
 	// Caller denials stay explicit before reading or shaping any rows.
 	namespaces, accessCheckFailed := s.parseNamespacesForUserWithStatus(r)
-	clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group)
+	clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group)
 	authz, failure := s.preflightResourceList(r, kind, group, namespaces)
 	target := s.resourceListTarget(r, started, authz.gaps, clusterScoped)
-	if readCache() != started {
+	if readCache(conn) != started {
 		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 		return
 	}
@@ -193,7 +194,7 @@ func (s *Server) handleAIListResources(w http.ResponseWriter, r *http.Request) {
 	}
 	namespaces = authz.namespaces
 
-	cache, ok := s.gateResourceRead(w, kind, group)
+	cache, ok := s.gateResourceRead(w, conn, kind, group)
 	if !ok {
 		return
 	}
@@ -203,7 +204,23 @@ func (s *Server) handleAIListResources(w http.ResponseWriter, r *http.Request) {
 	}
 	var partial []runtime.Object
 	fromStores := false
-	if key := informerKeyForKind(kind); key != "" && (group == "" || k8s.TypedKindOwnsGroup(kind, group)) {
+	if liveSecretRead(r, kind, group) {
+		list, err := liveSecretListRead(r.Context(), namespaces, resourceListHardLimit)
+		if err != nil {
+			s.writeLiveSecretFailure(w, err, &target)
+			return
+		}
+		if len(list.gaps) > 0 {
+			s.writeIncompleteAIList(w, target, list.gaps)
+			return
+		}
+		partial = make([]runtime.Object, 0, len(list.items))
+		for _, secret := range list.items {
+			partial = append(partial, secret)
+		}
+		fromStores = true
+	}
+	if key := informerKeyForKind(kind); !fromStores && key != "" && (group == "" || k8s.TypedKindOwnsGroup(kind, group)) {
 		plan, err := typedReadCoverage(cache, key, namespaces, clusterScoped, target.explicit)
 		if err != nil {
 			s.writeReadFailure(w, kind, err, &target)
@@ -289,7 +306,7 @@ func (s *Server) handleAIListResources(w http.ResponseWriter, r *http.Request) {
 	// preflight RBAC above has already authorized cluster-scoped reads,
 	// so we pass nil here to compose cluster-wide.
 	if !skipContext && level == aicontext.LevelSummary {
-		idxNamespaces := issueIndexNamespaces(namespaces, kind, group)
+		idxNamespaces := issueIndexNamespaces(conn.Discovery(), namespaces, kind, group)
 		builder, cancel := summarycontext.WithBudget(r.Context(), func(ctx context.Context) summarycontext.Builder {
 			return s.newResourceSummaryContextBuilder(r.WithContext(ctx), idxNamespaces)
 		})
@@ -297,7 +314,7 @@ func (s *Server) handleAIListResources(w http.ResponseWriter, r *http.Request) {
 		// MinifyList sets TypeMeta, so attachment can resolve each row's group.
 		summarycontext.AttachToTypedList(results, objs, builder)
 	}
-	if readCache() != cache {
+	if readCache(conn) != cache {
 		s.writeReadFailure(w, kind, errReadHandlesChanged, &target)
 		return
 	}
@@ -310,8 +327,8 @@ func (s *Server) handleAIListResources(w http.ResponseWriter, r *http.Request) {
 // returns nil so cluster-scoped issues (which live at namespace="") are
 // not filtered out by the user's namespace-restricted access set.
 // Namespaced kinds pass through unchanged.
-func issueIndexNamespaces(namespaces []string, kind, group string) []string {
-	clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group)
+func issueIndexNamespaces(disc *k8s.ResourceDiscovery, namespaces []string, kind, group string) []string {
+	clusterScoped, _, _ := disc.ClassifyKindScope(kind, group)
 	if clusterScoped {
 		return nil
 	}
@@ -320,6 +337,7 @@ func issueIndexNamespaces(namespaces []string, kind, group string) []string {
 
 // aiListDynamic handles the CRD/dynamic fallback for AI list.
 func (s *Server) aiListDynamic(w http.ResponseWriter, r *http.Request, cache *k8s.ResourceCache, kind string, target listTarget, namespaces []string, group string, level aicontext.VerbosityLevel, skipContext bool) {
+	conn := k8s.BoundOrCurrent(r.Context())
 	list, err := readDynamicResourceList(r, cache, kind, group, namespaces, target.explicit, resourceListHardLimit)
 	if err != nil {
 		s.writeReadFailure(w, kind, err, &target)
@@ -333,7 +351,7 @@ func (s *Server) aiListDynamic(w http.ResponseWriter, r *http.Request, cache *k8
 		s.writeIncompleteAIList(w, target, list.gaps)
 		return
 	}
-	if readCache() != cache {
+	if readCache(conn) != cache {
 		s.writeReadFailure(w, kind, errReadHandlesChanged, &target)
 		return
 	}
@@ -348,14 +366,14 @@ func (s *Server) aiListDynamic(w http.ResponseWriter, r *http.Request, cache *k8
 	}
 
 	if !skipContext && level == aicontext.LevelSummary {
-		idxNamespaces := issueIndexNamespaces(namespaces, kind, group)
+		idxNamespaces := issueIndexNamespaces(conn.Discovery(), namespaces, kind, group)
 		builder, cancel := summarycontext.WithBudget(r.Context(), func(ctx context.Context) summarycontext.Builder {
 			return s.newResourceSummaryContextBuilder(r.WithContext(ctx), idxNamespaces)
 		})
 		defer cancel()
 		summarycontext.AttachToUnstructuredList(results, allItems, builder)
 	}
-	if readCache() != cache {
+	if readCache(conn) != cache {
 		s.writeReadFailure(w, kind, errReadHandlesChanged, &target)
 		return
 	}
@@ -396,7 +414,8 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 		namespace = ""
 	}
 
-	started := readCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	started := readCache(conn)
 
 	// Run the same RBAC preflight as handleGetResource — the AI endpoint
 	// returns the same resource bytes (just minified) and must gate on the
@@ -408,15 +427,15 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 		s.writeReadFailure(w, kind, failure, nil)
 		return
 	}
-	if failure := outsideNamespacePin(namespace); failure != nil {
-		if readCache() != started {
+	if failure := outsideNamespacePin(conn, namespace); failure != nil {
+		if readCache(conn) != started {
 			failure = readFailuref(readreason.ConnectionChanged, "%s", errReadHandlesChanged)
 		}
 		s.writeReadFailure(w, kind, failure, nil)
 		return
 	}
 
-	cache, ok := s.gateResourceRead(w, kind, group)
+	cache, ok := s.gateResourceRead(w, conn, kind, group)
 	if !ok {
 		return
 	}
@@ -425,8 +444,16 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var readable runtime.Object
-	if key := informerKeyForKind(kind); key != "" && (group == "" || k8s.TypedKindOwnsGroup(kind, group)) {
-		clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group)
+	key := informerKeyForKind(kind)
+	if liveSecretRead(r, kind, group) {
+		secret, err := k8s.GetSecretLive(r.Context(), namespace, name)
+		if err != nil {
+			s.writeLiveSecretGetError(w, err, namespace, name)
+			return
+		}
+		readable = secret
+	} else if key != "" && (group == "" || k8s.TypedKindOwnsGroup(kind, group)) {
+		clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group)
 		target := []string{namespace}
 		if clusterScoped {
 			target = nil
@@ -475,7 +502,7 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if skipContext {
-		if readCache() != cache {
+		if readCache(conn) != cache {
 			s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 			return
 		}
@@ -484,7 +511,7 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rc := s.buildAIResourceContext(r, obj, kind, namespace, name)
-	if readCache() != cache {
+	if readCache(conn) != cache {
 		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 		return
 	}
@@ -493,13 +520,13 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 		"resourceContext": rc,
 	}
 	if node, ok := obj.(*corev1.Node); ok && s.canRead(r, "", "nodes", "", "list") {
-		if provider := issues.NewCacheProvider(); provider != nil {
+		if provider := issues.NewCacheProviderFor(conn); provider != nil {
 			if report := provider.NodeCertificateReport(node.Name); report != nil && report.UID == string(node.UID) {
 				response["nodeCertificateReport"] = report
 			}
 		}
 	}
-	if readCache() != cache {
+	if readCache(conn) != cache {
 		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 		return
 	}
@@ -574,7 +601,8 @@ func (s *Server) buildAIResourceContext(r *http.Request, obj runtime.Object, kin
 	if obj == nil {
 		return nil
 	}
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	cache := conn.ResourceCache()
 
 	// Canonical kind from the resource's own TypeMeta (set at fetch). Pascal
 	// singular — matches what the audit check runner writes into Finding.Kind,
@@ -588,14 +616,14 @@ func (s *Server) buildAIResourceContext(r *http.Request, obj runtime.Object, kin
 	}
 	canonicalGroup := gvk.Group
 
-	issueSum := computeIssueSummaryForResource(cache, s.issueClusterScopedAccess(r), s.issueRelatedResourceAccess(r), s.issueSubjectAccess(r), s.issueEvidenceAccess(r), canonicalGroup, canonicalKind, namespace, name)
+	issueSum := computeIssueSummaryForResource(conn, cache, s.issueClusterScopedAccess(r), s.issueRelatedResourceAccess(r), s.issueSubjectAccess(r), s.issueEvidenceAccess(r), canonicalGroup, canonicalKind, namespace, name)
 	auditSum := s.computeAuditSummaryForResource(r, cache, canonicalGroup, canonicalKind, namespace, name)
 
 	scheduling := schedulinginsight.ForResource(obj, resourcecontext.TierBasic)
 	kueuevisibility.Attach(r.Context(), scheduling, obj)
 
 	opts := resourcecontext.Options{
-		RelatedFindings: issues.CachedStrimziEvidence(obj, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.agentOwnershipAccess(r, c) }),
+		RelatedFindings: issues.CachedStrimziEvidence(conn, obj, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.agentOwnershipAccess(r, c) }),
 		Reflections:     k8s.ReflectionLookup{Cache: cache},
 		Tier:            resourcecontext.TierBasic,
 		AccessChecker:   s.newRequestScopedChecker(r),
@@ -613,8 +641,8 @@ func (s *Server) buildAIResourceContext(r *http.Request, obj runtime.Object, kin
 		ContainerCompletionSplit: resourcecontextrefs.ContainerCompletionSplitFromShape(
 			k8s.FindContainerCompletionSplitForObject(cache, obj, time.Now()),
 		),
-		ServiceBackends: k8s.ServiceBackendLookup{Cache: cache},
-		TemplateDivergence: issues.NewCacheProvider().TemplateDivergence(obj, s.issueClusterScopedAccess(r), s.issueRelatedResourceAccess(r), func(verb, group, resource, namespace string) bool {
+		ServiceBackends: k8s.ServiceBackendLookup{Cache: cache, Discovery: conn.Discovery()},
+		TemplateDivergence: issues.NewCacheProviderFor(conn).TemplateDivergence(obj, s.issueClusterScopedAccess(r), s.issueRelatedResourceAccess(r), func(verb, group, resource, namespace string) bool {
 			return s.canRead(r, group, resource, namespace, verb)
 		}),
 	}
@@ -625,8 +653,8 @@ func (s *Server) buildAIResourceContext(r *http.Request, obj runtime.Object, kin
 	// Wired unconditionally: a nil index is exactly the case that needs to
 	// report WHY it is nil.
 	opts.PolicyReports = policyReportLookupAdapter{
-		idx:    k8s.GetPolicyReportIndex(),
-		status: k8s.GetPolicyReportStatus(),
+		idx:    conn.PolicyReportIndex(),
+		status: conn.PolicyReportStatus(),
 		// Authorized at the subject's own scope, exactly as the UI does it: a
 		// cluster-scoped resource asks about the cluster-scoped report kind,
 		// which is a different grant from the namespaced one.
@@ -635,20 +663,20 @@ func (s *Server) buildAIResourceContext(r *http.Request, obj runtime.Object, kin
 
 	access := func(c *ownership.Catalog) ownership.Access { return s.agentOwnershipAccess(r, c) }
 	traverse := func(*ownership.Catalog) ownership.Access { return ownership.Unrestricted() }
-	opts.Relationships, _, opts.RelationshipExtras = k8s.AnswerResourceContextRelationships(cache, obj, access, traverse)
+	opts.Relationships, _, opts.RelationshipExtras = k8s.AnswerResourceContextRelationships(conn, cache, obj, access, traverse)
 	if cache != nil {
 		opts.Provider = k8s.NewTopologyResourceProvider(cache)
-		opts.DynamicProv = k8s.NewTopologyDynamicProvider(k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery())
+		opts.DynamicProv = k8s.NewTopologyDynamicProvider(conn.DynamicResourceCache(), conn.Discovery())
 	}
-	opts.OpenTelemetryAutoInstrumentation, opts.OpenTelemetryAutoInstrumentationUnavailable = k8s.OpenTelemetryAutoInstrumentationForObject(obj, func(group, resource, namespace, verb string) bool {
+	opts.OpenTelemetryAutoInstrumentation, opts.OpenTelemetryAutoInstrumentationUnavailable = k8s.OpenTelemetryAutoInstrumentationForObject(conn, obj, func(group, resource, namespace, verb string) bool {
 		return (namespace == "" || len(s.getUserNamespaces(r, []string{namespace})) > 0) && s.canRead(r, group, resource, namespace, verb)
 	})
-	if children := k8s.OperatorChildrenForObject(obj, func(c *ownership.Catalog) ownership.Access { return s.agentOwnershipAccess(r, c) }); children != nil {
+	if children := k8s.OperatorChildrenForObject(conn, obj, func(c *ownership.Catalog) ownership.Access { return s.agentOwnershipAccess(r, c) }); children != nil {
 		opts.Children = children.Context
 		opts.ChildrenUnavailable = children.Unavailable != ""
 	}
 	opts.Ownership = func(rel *topology.Relationships, fetched ownership.Observation) {
-		k8s.AnswerOwner(rel, fetched, func(c *ownership.Catalog) ownership.Access { return s.agentOwnershipAccess(r, c) })
+		k8s.AnswerOwner(conn, rel, fetched, func(c *ownership.Catalog) ownership.Access { return s.agentOwnershipAccess(r, c) })
 	}
 
 	return resourcecontext.Build(r.Context(), obj, opts)
@@ -671,19 +699,19 @@ func (s *Server) buildAIResourceContext(r *http.Request, obj runtime.Object, kin
 // summary silently collapses to nil.
 //
 // Returns nil when no issues match — Build then omits the IssueSummary field.
-func computeIssueSummaryForResource(cache *k8s.ResourceCache, canReadClusterScoped func(kind, group string) bool, canReadRelated func(issues.Ref) bool, canReadSubject func(issues.Ref) bool, canReadEvidence func(issues.EvidenceRead) bool, group, kind, namespace, name string) *resourcecontext.IssueSummary {
-	sum, _ := computeIssueSummaryAndRows(cache, canReadClusterScoped, canReadRelated, canReadSubject, canReadEvidence, group, kind, namespace, name, false)
+func computeIssueSummaryForResource(conn *k8s.Connection, cache *k8s.ResourceCache, canReadClusterScoped func(kind, group string) bool, canReadRelated func(issues.Ref) bool, canReadSubject func(issues.Ref) bool, canReadEvidence func(issues.EvidenceRead) bool, group, kind, namespace, name string) *resourcecontext.IssueSummary {
+	sum, _ := computeIssueSummaryAndRows(conn, cache, canReadClusterScoped, canReadRelated, canReadSubject, canReadEvidence, group, kind, namespace, name, false)
 	return sum
 }
 
 // computeIssueSummaryAndRows additionally returns the matched rows sorted by
 // (severity desc, reason asc) — the diagnose health frame shows the actual
 // lines, not just the rollup.
-func computeIssueSummaryAndRows(cache *k8s.ResourceCache, canReadClusterScoped func(kind, group string) bool, canReadRelated func(issues.Ref) bool, canReadSubject func(issues.Ref) bool, canReadEvidence func(issues.EvidenceRead) bool, group, kind, namespace, name string, includeFacts bool) (*resourcecontext.IssueSummary, []issues.Issue) {
+func computeIssueSummaryAndRows(conn *k8s.Connection, cache *k8s.ResourceCache, canReadClusterScoped func(kind, group string) bool, canReadRelated func(issues.Ref) bool, canReadSubject func(issues.Ref) bool, canReadEvidence func(issues.EvidenceRead) bool, group, kind, namespace, name string, includeFacts bool) (*resourcecontext.IssueSummary, []issues.Issue) {
 	if cache == nil {
 		return nil, nil
 	}
-	provider := issues.NewCacheProvider()
+	provider := issues.NewCacheProviderFor(conn)
 	if provider == nil {
 		return nil, nil
 	}

@@ -696,14 +696,14 @@ describe('Calico network policy collision handling', () => {
       }, 'default')
 
       if (kind === 'StagedKubernetesNetworkPolicy') {
-        expect(html).toContain('Target')
-        expect(html).toContain('Ingress Rules')
-        expect(html).toContain('Pod Selector')
+        expect(html).toContain('Applies to')
+        expect(html).toContain('Allowed inbound')
+        expect(html).toContain('Applies to')
         expect(html).toContain('Staged preview')
-        expect(html).toContain('Dashed paths are evaluated but not enforced')
-        expect(html).toContain('stroke-dasharray="4 3"')
+        expect(html).toContain('Evaluated but not enforced')
+        expect(html).toContain('border-dashed')
         expect(html).not.toContain('CalicoStagedKubernetesNetworkPolicy')
-        expect(html).not.toContain('Allow')
+        expect(html).not.toMatch(/>Allow</)
       } else {
         expect(html).toContain(label)
         expect(html).toContain('security')
@@ -722,8 +722,8 @@ describe('Calico network policy collision handling', () => {
       spec: { podSelector: {}, policyTypes: ['Ingress'], ingress: [] },
     }, 'default')
 
-    expect(html).toContain('Pod Selector')
-    expect(html).toContain('Deny all ingress')
+    expect(html).toContain('Applies to')
+    expect(html).toContain('No inbound traffic allowed by this policy')
     expect(html).not.toContain('Calico NetworkPolicy')
   })
 
@@ -739,13 +739,13 @@ describe('Calico network policy collision handling', () => {
       },
     }, 'default')
 
-    expect(html).toContain('Target')
-    expect(html).toContain('Ingress Rules')
-    expect(html).toContain('All sources')
+    expect(html).toContain('Applies to')
+    expect(html).toContain('Allowed inbound')
+    expect(html).toContain('Any source')
     expect(html).toContain('Staged preview')
-    expect(html).toContain('Dashed paths are evaluated but not enforced')
-    expect(html).toContain('stroke-dasharray="4 3"')
-    expect(html).not.toContain('Allow')
+    expect(html).toContain('Evaluated but not enforced')
+    expect(html).toContain('border-dashed')
+    expect(html).not.toMatch(/>Allow</)
   })
 
   it.each([
@@ -1554,3 +1554,49 @@ describe('Plan kind collision (upgrade.cattle.io vs other plans CRDs)', () => {
   })
 })
 
+
+describe('kagent collision handling', () => {
+  const kagentAgent = {
+    apiVersion: 'api.kagent.dev/v1alpha3',
+    kind: 'Agent',
+    metadata: { name: 'triage', namespace: 'agents', generation: 1 },
+    spec: { template: { inline: { modelConfig: { name: 'gpt-4o' } } }, harnessRef: { name: 'default' } },
+    status: {
+      observedGeneration: 1,
+      latestSuccessfulRevision: 'a1b2c3d4e5f6a1b2c3d4e5f6',
+      conditions: [{ type: 'Ready', status: 'True', reason: 'Ready', observedGeneration: 1 }],
+    },
+  }
+
+  it('renders kagent’s Agent with its own renderer and status', () => {
+    const html = renderKind('agents', kagentAgent)
+    expect(html).toContain('Conversation outcomes')
+    expect(html).toContain('Not visible to Radar')
+    expect(html).toContain('revision a1b2c3d4e5f6')
+    expect(getResourceStatus('agents', kagentAgent)?.text).toBe('Ready')
+  })
+
+  it('keeps another group’s Agent generic', () => {
+    const elastic = { apiVersion: 'agent.k8s.elastic.co/v1alpha1', kind: 'Agent', metadata: { name: 'fleet', namespace: 'elastic' }, spec: { mode: 'fleet' }, status: { health: 'green' } }
+    const html = renderKind('agents', elastic)
+    expect(html).toContain('Specification')
+    expect(html).not.toContain('Conversation outcomes')
+    expect(getResourceStatus('agents', elastic)?.text).not.toBe('Ready')
+  })
+
+  it('reads a kagent SandboxTemplate’s status and leaves Agent Sandbox’s alone', () => {
+    const conditions = [{ type: 'Ready', status: 'False', reason: 'WorkerPoolNotFound', message: 'The referenced sandbox WorkerPool does not exist', observedGeneration: 1 }]
+    const kagentTemplate = { apiVersion: 'api.kagent.dev/v1alpha3', kind: 'SandboxTemplate', metadata: { name: 'python', namespace: 'agents', generation: 1 }, spec: { substrate: { workerPoolRef: { name: 'pool' } } }, status: { observedGeneration: 1, conditions } }
+    const sandboxTemplate = { ...kagentTemplate, apiVersion: 'extensions.agents.x-k8s.io/v1beta1' }
+    expect(getResourceStatus('sandboxtemplates', kagentTemplate)?.text).toBe('Blocked')
+    expect(getResourceStatus('sandboxtemplates', sandboxTemplate)?.text).toBe('WorkerPoolNotFound')
+  })
+
+  it('never renders a literal header value in a RemoteMCPServer’s generic drawer', () => {
+    const html = renderKind('remotemcpservers', {
+      apiVersion: 'api.kagent.dev/v1alpha3', kind: 'RemoteMCPServer', metadata: { name: 'github', namespace: 'agents' },
+      spec: { url: 'https://mcp.example.com/', headersFrom: [{ name: 'X-Api-Key', value: 'literal-t0ken' }] },
+    })
+    expect(html).not.toContain('literal-t0ken')
+  })
+})

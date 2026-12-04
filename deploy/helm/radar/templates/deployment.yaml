@@ -1,3 +1,11 @@
+{{- $substrateAPI := dig "api" dict (.Values.substrate | default dict) | default dict }}
+{{- $substrateCA := dig "caConfigMap" dict $substrateAPI | default dict }}
+{{- $substrateEnabled := dig "enabled" true $substrateAPI }}
+{{- $substrateEndpoint := dig "endpoint" "api.ate-system.svc:443" $substrateAPI }}
+{{- $substrateServerName := dig "serverName" "api.ate-system.svc" $substrateAPI }}
+{{- $substrateAtespaces := dig "atespaces" (list) $substrateAPI }}
+{{- $substrateCAName := dig "name" "" $substrateCA }}
+{{- $substrateCAKey := dig "key" "ca.crt" $substrateCA }}
 {{- $mcpOAuth := dig "oauth" "enabled" false (.Values.mcp | default dict) }}
 {{- if $mcpOAuth }}
 {{- if not .Values.mcp.enabled }}
@@ -30,13 +38,45 @@
 {{- fail "cloud.defaultRbac.nodeOps cannot be used with rbac.namespaces: node operations act on the whole cluster. Set nodeOps to false." }}
 {{- end }}
 {{- range $.Values.extraArgs }}
-{{- if regexMatch "^--?(namespace-scope|rbac-namespaces)(=|$)" (toString .) }}
-{{- fail (printf "extraArgs %s conflicts with rbac.namespaces, which sets Radar's namespaces. Remove it from extraArgs." (toString .)) }}
+{{- $arg := tpl (toString .) $ }}
+{{- if regexMatch "^--?(namespace-scope|rbac-namespaces)(=|$)" $arg }}
+{{- fail (printf "extraArgs %s conflicts with rbac.namespaces, which sets Radar's namespaces. Remove it from extraArgs." $arg) }}
 {{- end }}
 {{- end }}
 {{- $tag := toString $.Values.image.tag }}
 {{- if and (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+" $tag) (semverCompare "<1.19.1-0" $tag) }}
 {{- fail (printf "rbac.namespaces requires Radar 1.19.1 or later, but image.tag pins %s. Unset image.tag to use the chart's version, or pin 1.19.1 or later." $tag) }}
+{{- end }}
+{{- end }}
+{{- $typedFlags := list }}
+{{- if .Values.disableHelmWrite }}
+{{- $typedFlags = append $typedFlags (list "disable-helm-write" "disableHelmWrite=true" "--disable-helm-write") }}
+{{- end }}
+{{- if .Values.disableExec }}
+{{- $typedFlags = append $typedFlags (list "disable-exec" "disableExec=true" "--disable-exec") }}
+{{- end }}
+{{- if .Values.disableSelfUpgrade }}
+{{- $suTag := toString .Values.image.tag }}
+{{- if and (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+" $suTag) (semverCompare "<1.23.0-0" $suTag) }}
+{{- fail (printf "disableSelfUpgrade=true requires Radar 1.23.0 or later, but image.tag pins %s, which doesn't know --disable-self-upgrade and would not start. Unset image.tag to use the chart's version, or pin 1.23.0 or later." $suTag) }}
+{{- end }}
+{{- $typedFlags = append $typedFlags (list "disable-self-upgrade" "disableSelfUpgrade=true" "--disable-self-upgrade") }}
+{{- end }}
+{{- if include "radar.secretAccessRestricted" . | eq "true" }}
+{{- $saValue := toString .Values.rbac.secretAccess }}
+{{- $saTag := toString .Values.image.tag }}
+{{- if and (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+" $saTag) (semverCompare "<1.23.0-0" $saTag) }}
+{{- fail (printf "rbac.secretAccess=%s requires Radar 1.23.0 or later, but image.tag pins %s, which doesn't know --secret-access=%s and would not start. Unset image.tag to use the chart's version, or pin 1.23.0 or later." $saValue $saTag $saValue) }}
+{{- end }}
+{{- $typedFlags = append $typedFlags (list "secret-access" (printf "rbac.secretAccess=%s" $saValue) (printf "--secret-access=%s" $saValue)) }}
+{{- end }}
+{{- range $flag := $typedFlags }}
+{{- range $.Values.extraArgs }}
+{{- /* Evaluate first: extraArgs render through tpl, so a templated value must not slip past the check. */}}
+{{- $arg := tpl (toString .) $ }}
+{{- if regexMatch (printf "^--?%s(=|$)" (index $flag 0)) $arg }}
+{{- fail (printf "extraArgs %s conflicts with %s, which sets %s. Remove it from extraArgs." $arg (index $flag 1) (index $flag 2)) }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- $basePath := include "radar.basePath" . -}}
@@ -227,6 +267,15 @@ spec:
             {{- if .Values.disableExec }}
             - --disable-exec
             {{- end }}
+            {{- if .Values.disableHelmWrite }}
+            - --disable-helm-write
+            {{- end }}
+            {{- if .Values.disableSelfUpgrade }}
+            - --disable-self-upgrade
+            {{- end }}
+            {{- if include "radar.secretAccessRestricted" . | eq "true" }}
+            - --secret-access={{ .Values.rbac.secretAccess }}
+            {{- end }}
             {{- if .Values.mcp.httpTools }}
             - --mcp-http-tools
             {{- end }}
@@ -357,6 +406,18 @@ spec:
               containerPort: {{ .Values.service.port }}
               protocol: TCP
           env:
+            - name: RADAR_SUBSTRATE_API_ENABLED
+              value: {{ $substrateEnabled | toString | quote }}
+            - name: RADAR_SUBSTRATE_ENDPOINT
+              value: {{ $substrateEndpoint | quote }}
+            - name: RADAR_SUBSTRATE_SERVER_NAME
+              value: {{ $substrateServerName | quote }}
+            - name: RADAR_SUBSTRATE_ATESPACES
+              value: {{ join "," $substrateAtespaces | quote }}
+            {{- if and $substrateEnabled $substrateCAName }}
+            - name: RADAR_SUBSTRATE_CA_FILE
+              value: /etc/radar/substrate-ca/ca.crt
+            {{- end }}
             {{- if not .Values.cloud.enabled }}
             - name: RADAR_OPERATOR_SETTINGS_FILE
               value: /etc/radar/operator/settings.json
@@ -502,6 +563,10 @@ spec:
               value: {{ ternary "on" "off" $usage | quote }}
             {{- end }}
             {{- end }}
+            {{- if .Values.hideCloudHints }}
+            - name: RADAR_CLOUD_HINTS
+              value: "off"
+            {{- end }}
             {{- with .Values.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -528,6 +593,11 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
+            {{- if and $substrateEnabled $substrateCAName }}
+            - name: substrate-ca
+              mountPath: /etc/radar/substrate-ca
+              readOnly: true
+            {{- end }}
             {{- if not .Values.cloud.enabled }}
             - name: operator-settings
               mountPath: /etc/radar/operator
@@ -555,6 +625,15 @@ spec:
             {{- toYaml . | nindent 12 }}
             {{- end }}
       volumes:
+        {{- if and $substrateEnabled $substrateCAName }}
+        - name: substrate-ca
+          configMap:
+            name: {{ $substrateCAName | quote }}
+            optional: true
+            items:
+              - key: {{ $substrateCAKey | quote }}
+                path: ca.crt
+        {{- end }}
         {{- if not .Values.cloud.enabled }}
         - name: operator-settings
           configMap:

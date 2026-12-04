@@ -2,6 +2,7 @@ import { useState, useMemo, useCallback } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { fetchJSON, useNamespaceScope, isForbiddenError, isKindSyncFailed, isStillLoadingError, useCapabilities, useNamespaceCapabilities, useResources, useSecretCertExpiry, useTopPodMetrics, useTopNodeMetrics, useBulkDeleteResources, useBulkRestartWorkloads, useBulkScaleWorkloads, useAuditBadges, useIssues, fetchResourceList, isListTooLargeError, isUnretryableReadError, useRadarFeature } from '../../api/client'
+import { useResourceActionAdapter } from '../../api/resourceActions'
 import { isBadgeWorthy } from '../../utils/auditBadges'
 import { ISSUE_SEVERITY_RANK } from '@skyhook-io/k8s-ui'
 import type { Issue, AuditBadgeMessage } from '@skyhook-io/k8s-ui'
@@ -12,10 +13,8 @@ import { useConnection } from '../../context/ConnectionContext'
 import { getSecretStoreProviderType } from '@skyhook-io/k8s-ui'
 import { usePinnedKinds } from '../../hooks/useFavorites'
 import { useResourceCounts } from '../../hooks/useResourceCounts'
-import { useCNPGSidebarWorkspace } from '../cnpg/useCNPGSidebarWorkspace'
-import { useVeleroSidebarWorkspace } from '../velero/useVeleroSidebarWorkspace'
+import { useIntegrationSidebars } from '../../integrations/sidebarWorkspaces'
 import { isVeleroBackupKind } from '../velero/routes'
-import { useMergedSidebarWorkspaces } from '../workspace/sidebar'
 import { renderResourceKindList, resourceKindListMode, useResourceHostFeatures } from '../../integrations/resourceHosts'
 import { useOpenLogs, useOpenWorkloadLogs } from '../dock'
 import {
@@ -136,9 +135,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
     }
     return result
   }, [issuesData])
-  const cnpgSidebarWorkspace = useCNPGSidebarWorkspace({ apiResources, namespaces, withMetrics: selectedKind?.group === 'postgresql.cnpg.io' })
-  const veleroSidebarWorkspace = useVeleroSidebarWorkspace({ apiResources })
-  const sidebarCategoryWorkspaces = useMergedSidebarWorkspaces(cnpgSidebarWorkspace, veleroSidebarWorkspace)
+  const sidebarCategoryWorkspaces = useIntegrationSidebars({ apiResources, namespaces, cnpg: { withMetrics: selectedKind?.group === 'postgresql.cnpg.io' } })
   const workloadWrites = namespaces.length === 0
     ? capabilities?.workloadWrites
     : namespaces.length === 1
@@ -250,6 +247,20 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
     : null
 
   const loadingInterval = useMemo(() => createListRefetchInterval(120000), [])
+  const { support: secretLiveReadSupport } = useRadarFeature('secretLiveRead')
+  const secretLiveRead = secretLiveReadSupport === 'supported'
+  // Read live as the person on each request, with no watch behind it: the
+  // list refreshes when they ask, not on a timer.
+  const secretsReadLive = secretLiveRead && capabilities?.secretCollection === 'disabled-by-policy'
+  const viewingSecrets = selectedKind?.kind === 'Secret' && !selectedKind.group
+  const selectedKindReadLive = secretsReadLive && viewingSecrets
+
+  // Certificate expiry for the Secrets list. Read live, it is only fetched
+  // while that list is open, so elsewhere it waits to learn how it is read.
+  const certExpiryQuery = useSecretCertExpiry(namespaces, viewingSecrets || (!capabilitiesPending && !secretsReadLive), secretsReadLive)
+  const certExpiry = certExpiryQuery.data
+  const certExpiryError = certExpiryQuery.isError
+  const refetchCertExpiry = certExpiryQuery.refetch
 
   const selectedKindListsAsTable = resourceKindListMode(selectedKind, hostFeatures, capabilitiesPending) === 'table'
 
@@ -272,7 +283,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
     staleTime: 30000,
     // Safety net — SSE k8s_event drives near-real-time invalidation. A list
     // whose namespaces are still loading is re-read until they finish.
-    refetchInterval: loadingInterval,
+    refetchInterval: selectedKindReadLive ? false : loadingInterval,
     retry: (failureCount: number, error: Error) => {
       if (isForbiddenError(error) || isKindSyncFailed(error) || isUnretryableReadError(error)) return false
       // Cluster still connecting, or this kind's informer still completing
@@ -286,6 +297,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   })
 
   // Map to ResourceQueryResult shape
+  const refetchSelectedKind = selectedKindQuery.refetch
   const selectedKindQueryResult: ResourceQueryResult | undefined = useMemo(() => {
     if (!selectedKind) return undefined
     return {
@@ -295,10 +307,12 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       data: selectedKindQueryBlocked ? [] : selectedKindQuery.data?.items,
       isLoading: waitingForGuardCount || selectedKindQuery.isLoading,
       error: selectedKindQueryBlocked ? undefined : selectedKindQuery.error,
-      refetch: selectedKindQuery.refetch,
+      refetch: selectedKindReadLive
+        ? () => { void refetchSelectedKind(); void refetchCertExpiry() }
+        : refetchSelectedKind,
       dataUpdatedAt: selectedKindQuery.dataUpdatedAt,
     }
-  }, [selectedKind, selectedKindQueryBlocked, waitingForGuardCount, selectedKindQuery.data?.items, selectedKindQuery.data?.coverage, selectedKindQuery.isLoading, selectedKindQuery.error, selectedKindQuery.refetch, selectedKindQuery.dataUpdatedAt])
+  }, [selectedKind, selectedKindQueryBlocked, waitingForGuardCount, selectedKindQuery.data?.items, selectedKindQuery.data?.coverage, selectedKindQuery.isLoading, selectedKindQuery.error, refetchSelectedKind, selectedKindQuery.dataUpdatedAt, selectedKindReadLive, refetchCertExpiry])
 
   // An empty filtered list reads as "there are none" unless it says what the
   // filter hides. Under --namespace-scope the cache holds no other namespace,
@@ -319,8 +333,6 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   const { data: topPodMetrics } = useTopPodMetrics({ enabled: topPodMetricsEnabled, namespaces })
   const { data: topNodeMetrics } = useTopNodeMetrics({ enabled: topNodeMetricsEnabled })
 
-  // Certificate expiry
-  const { data: certExpiry, isError: certExpiryError } = useSecretCertExpiry(namespaces)
 
   // An ExternalSecret names a store; only the store says which backend it reads
   // from. Two list calls per page beat one lookup per row, and the column shows
@@ -358,6 +370,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   const bulkDeleteMutation = useBulkDeleteResources()
   const bulkRestartMutation = useBulkRestartWorkloads()
   const bulkScaleMutation = useBulkScaleWorkloads()
+  const resourceActionAdapter = useResourceActionAdapter()
 
   // Navigation adapter. k8s-ui constructs paths from `basePath` (which
   // includes the router basename so they line up with window.location.pathname
@@ -418,6 +431,8 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       emptyScopeHint={emptyHint && selectedKindCanonical
         ? <EmptyNamespaceHint hint={emptyHint} namespaces={namespaces} kind={selectedKindCanonical} onShowAll={namespaceScope?.canClearNamespace ? onClearNamespaces : undefined} />
         : undefined}
+      secretCollection={capabilities?.secretCollection}
+      secretLiveRead={secretLiveRead}
       // Injected data
       apiResources={apiResources}
       // Lightweight counts for sidebar (replaces 233 parallel queries)
@@ -472,6 +487,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       isBulkRestarting={canBulkRestartSelectedKind && bulkRestartMutation.isPending}
       onBulkScale={canBulkScaleSelectedKind ? (items, replicas, options) => bulkScaleMutation.mutate({ items, replicas }, { onSuccess: options?.onSuccess }) : undefined}
       isBulkScaling={canBulkScaleSelectedKind && bulkScaleMutation.isPending}
+      resourceActionAdapter={resourceActionAdapter}
     />
     <CreateResourceDialog
       open={createDialogOpen}

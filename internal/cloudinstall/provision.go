@@ -71,7 +71,10 @@ type PrepareConfig struct {
 	ChartVersion        string
 	AdoptExisting       bool
 	EnableCloudFeatures bool
-	DisableSelfUpgrade  bool
+	// DisableSelfUpgrade is the operator's explicit choice. Nil keeps the
+	// default: self-upgrade on, except when adopting a release that turns it
+	// off (see adoptionSelfUpgradeOffReason).
+	DisableSelfUpgrade *bool
 }
 
 func (c PrepareConfig) namespace() string {
@@ -112,6 +115,51 @@ type PreparedProvision struct {
 	upgrade             *helm.PreparedUpgrade
 	enableCloudFeatures bool
 	disableSelfUpgrade  bool
+	// selfUpgradeOffReason says why the default left self-upgrade off; empty
+	// when the operator chose, or self-upgrade is on.
+	selfUpgradeOffReason string
+}
+
+// SelfUpgradeDisabled reports whether the prepared values leave Radar's
+// self-upgrade RBAC off.
+func (p *PreparedProvision) SelfUpgradeDisabled() bool { return p != nil && p.disableSelfUpgrade }
+
+// SelfUpgradeOffReason names the existing release's setting that kept
+// self-upgrade off by default, e.g. "disableSelfUpgrade: true". Empty when the
+// operator chose explicitly or self-upgrade is on.
+func (p *PreparedProvision) SelfUpgradeOffReason() string {
+	if p == nil {
+		return ""
+	}
+	return p.selfUpgradeOffReason
+}
+
+// adoptionSelfUpgrade resolves self-upgrade for an adoption: the operator's
+// explicit choice wins, and the chart then refuses a conflicting one. Without
+// one, it is on unless the release sets something the chart refuses it with.
+func adoptionSelfUpgrade(explicit *bool, current func() (helm.CloudUpgradeValuesSummary, error)) (disable bool, offReason string, err error) {
+	if explicit != nil {
+		return *explicit, "", nil
+	}
+	values, err := current()
+	if err != nil {
+		return false, "", err
+	}
+	offReason = adoptionSelfUpgradeOffReason(values)
+	return offReason != "", offReason, nil
+}
+
+// adoptionSelfUpgradeOffReason is the release setting the chart refuses
+// rbac.selfUpgrade=true with, or "" when there is none. Adopting such a
+// release with self-upgrade on would fail the chart's dry run.
+func adoptionSelfUpgradeOffReason(current helm.CloudUpgradeValuesSummary) string {
+	switch {
+	case current.DisableSelfUpgrade:
+		return "disableSelfUpgrade: true"
+	case current.SecretAccess == "none":
+		return "rbac.secretAccess: none"
+	}
+	return ""
 }
 
 type ProvisionMode string
@@ -314,9 +362,18 @@ func Prepare(ctx context.Context, hc *helm.Client, kc kubernetes.Interface, cfg 
 	if err := CheckTokenSecretAvailable(ctx, kc, namespace); err != nil {
 		return nil, err
 	}
-	values := cloudInstallValues(preflightCloudURL, preflightClusterID, cfg.DisableSelfUpgrade)
+	disableSelfUpgrade := cfg.DisableSelfUpgrade != nil && *cfg.DisableSelfUpgrade
+	values := cloudInstallValues(preflightCloudURL, preflightClusterID, disableSelfUpgrade)
 	if cfg.AdoptExisting {
-		values = cloudAdoptionValues(preflightCloudURL, preflightClusterID, cfg.EnableCloudFeatures, cfg.DisableSelfUpgrade)
+		var offReason string
+		var err error
+		disableSelfUpgrade, offReason, err = adoptionSelfUpgrade(cfg.DisableSelfUpgrade, func() (helm.CloudUpgradeValuesSummary, error) {
+			return hc.CloudReleaseValues(namespace, cfg.releaseName())
+		})
+		if err != nil {
+			return nil, err
+		}
+		values = cloudAdoptionValues(preflightCloudURL, preflightClusterID, cfg.EnableCloudFeatures, disableSelfUpgrade)
 		prepared, err := hc.PrepareCloudUpgrade(ctx, &helm.InstallRequest{
 			ReleaseName: cfg.releaseName(), Namespace: namespace,
 			ChartName: chartName, Version: cfg.ChartVersion, Repository: chartRepo,
@@ -340,7 +397,7 @@ func Prepare(ctx context.Context, hc *helm.Client, kc kubernetes.Interface, cfg 
 		}
 		return &PreparedProvision{
 			upgrade: prepared, enableCloudFeatures: cfg.EnableCloudFeatures,
-			disableSelfUpgrade: cfg.DisableSelfUpgrade,
+			disableSelfUpgrade: disableSelfUpgrade, selfUpgradeOffReason: offReason,
 		}, nil
 	}
 
@@ -360,7 +417,7 @@ func Prepare(ctx context.Context, hc *helm.Client, kc kubernetes.Interface, cfg 
 	if err != nil {
 		return nil, err
 	}
-	return &PreparedProvision{install: prepared, disableSelfUpgrade: cfg.DisableSelfUpgrade}, nil
+	return &PreparedProvision{install: prepared, disableSelfUpgrade: disableSelfUpgrade}, nil
 }
 
 // ProvisionPrepared validates final Hub values, creates the token Secret once,

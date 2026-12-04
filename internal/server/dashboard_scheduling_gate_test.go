@@ -14,10 +14,6 @@ import (
 // rollup, not as a warning — while an ungated pod stuck Pending past the threshold
 // still counts as a warning.
 func TestGetDashboardHealth_SchedulingGatedCountsHealthy(t *testing.T) {
-	// The server package deliberately leaves the shared global cache connected
-	// between tests (most cache-using tests re-init rather than reset), so don't
-	// ResetTestState here — tearing it down disconnects the cache for every
-	// later-ordered test that relies on a connected cluster.
 	oldCreate := metav1.NewTime(time.Now().Add(-30 * time.Minute))
 
 	container := []corev1.Container{{Name: "app", Image: "app:1"}}
@@ -31,11 +27,9 @@ func TestGetDashboardHealth_SchedulingGatedCountsHealthy(t *testing.T) {
 		Spec:       corev1.PodSpec{Containers: container},
 		Status:     corev1.PodStatus{Phase: corev1.PodPending},
 	}
-	if err := k8s.InitTestResourceCache(kubernetesfake.NewClientset(gated, ungated)); err != nil {
-		t.Fatalf("InitTestResourceCache: %v", err)
-	}
+	useTestResourceCache(t, kubernetesfake.NewClientset(gated, ungated))
 
-	dh, _ := (&Server{}).getDashboardHealth(k8s.GetResourceCache(), "prod")
+	dh, _ := (&Server{}).getDashboardHealth(k8s.Current(), k8s.GetResourceCache(), "prod")
 	if dh.Healthy != 1 {
 		t.Errorf("Healthy = %d, want 1 (the gated pod counts as healthy)", dh.Healthy)
 	}

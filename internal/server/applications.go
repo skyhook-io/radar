@@ -190,6 +190,7 @@ type appHistoryAnchor struct {
 	Message     string                        `json:"message,omitempty"`
 	Source      string                        `json:"source,omitempty"`
 	InitiatedBy string                        `json:"initiatedBy,omitempty"`
+	StartedAt   string                        `json:"startedAt,omitempty"`
 	Timestamp   string                        `json:"timestamp,omitempty"`
 }
 
@@ -266,7 +267,8 @@ type appWorkload struct {
 	Batch         *appBatchSummary                `json:"batch,omitempty"`
 	// LatestRevisionAt is when the newest retained ReplicaSet or ControllerRevision
 	// was created. A rollback reuses an old revision, so it doesn't move this.
-	LatestRevisionAt string `json:"latestRevisionAt,omitempty"`
+	LatestRevisionAt  string `json:"latestRevisionAt,omitempty"`
+	CreationTimestamp string `json:"creationTimestamp,omitempty"`
 
 	// envLabel is the explicit environment label, when the workload carries
 	// one (see envLabelOf) — app-identity resolver input, not on the wire.
@@ -307,6 +309,8 @@ func (s *Server) handleListApplications(w http.ResponseWriter, r *http.Request) 
 	if !s.requireConnected(w) {
 		return
 	}
+	r = r.WithContext(k8s.CaptureConnection(r.Context()))
+	conn := k8s.BoundOrCurrent(r.Context())
 	namespaces, accessUnknown := s.parseNamespacesForUserWithStatus(r)
 	resp, err := listApplicationsForRequest(r.Context(), namespaces, s.canRead(r, "argoproj.io", "clusterworkflowtemplates", "", "list"))
 	if err != nil {
@@ -319,7 +323,7 @@ func (s *Server) handleListApplications(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	out := *s.filterApplicationsForUser(r, resp)
-	if perms := k8s.GetCachedPermissionResult(); !accessUnknown && perms != nil {
+	if perms := conn.CachedPermissionResult(); !accessUnknown && perms != nil {
 		out.Access = &applicationsAccess{Restricted: applicationsViewRestricted(parseNamespaces(r.URL.Query()), namespaces, perms.ReadsApplicationsInEvery)}
 	}
 	s.writeJSON(w, &out)
@@ -434,7 +438,7 @@ func (s *Server) gitOpsHistoryAnchors(r *http.Request, source *appSourceRef) ([]
 			return nil, []string{fmt.Sprintf("No access to source namespace %q.", source.Namespace)}
 		}
 	}
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 	if cache == nil {
 		return nil, []string{"Resource cache is not available."}
 	}
@@ -474,6 +478,7 @@ func (s *Server) gitOpsHistoryAnchors(r *http.Request, source *appSourceRef) ([]
 			Message:     firstNonEmptyString(item.Message, item.RawMessage),
 			Source:      item.Source,
 			InitiatedBy: item.InitiatedBy,
+			StartedAt:   item.StartedAt,
 			Timestamp:   item.DeployedAt,
 		})
 	}
@@ -598,12 +603,12 @@ func ListApplications(ctx context.Context, namespaces []string) (*applicationsRe
 }
 
 func listApplicationsForRequest(ctx context.Context, namespaces []string, canListClusterWorkflowTemplates bool) (*applicationsResponse, error) {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil, errResourceCacheUnavailable
 	}
 	applicationsCacheMu.Lock()
-	cacheKey := fmt.Sprintf("%d|%s", applicationsCacheGeneration, applicationsCacheKeyFor(namespaces, canListClusterWorkflowTemplates))
+	cacheKey := fmt.Sprintf("%d|%d|%s", applicationsCacheGeneration, cache.Generation(), applicationsCacheKeyFor(namespaces, canListClusterWorkflowTemplates))
 	entry, hit := applicationsCache[cacheKey]
 	applicationsCacheMu.Unlock()
 	if hit && time.Since(entry.at) < applicationsCacheTTL {
@@ -624,6 +629,8 @@ func listApplicationsForRequest(ctx context.Context, namespaces []string, canLis
 		defer stopWaiting()
 		select {
 		case applicationsBuildSlot <- struct{}{}:
+		case <-cache.Done():
+			return nil, fmt.Errorf("%w: cluster cache retired while waiting for Applications build", errResourceCacheUnavailable)
 		case <-queued.Done():
 			return nil, fmt.Errorf("%w: waiting for another Applications build: %v", errResourceCacheUnavailable, queued.Err())
 		}
@@ -855,25 +862,26 @@ func collectAppWorkloads(ctx context.Context, cache *k8s.ResourceCache, namespac
 		}
 		out = append(out, appWorkloadInput{
 			wl: appWorkload{
-				Kind:             kind,
-				Group:            group,
-				Namespace:        ns,
-				Name:             name,
-				WorkloadClass:    classifyWorkload(kind, rels),
-				Image:            image,
-				Version:          imageutil.ImageTag(image),
-				AppVersion:       lbls["app.kubernetes.io/version"],
-				Health:           string(workloadHealth),
-				Ready:            ready,
-				Desired:          desired,
-				Restarts:         restarts,
-				Reason:           reason,
-				Rollout:          rollout,
-				Batch:            batch,
-				LatestRevisionAt: latestRevisionAt,
-				envLabel:         envLabelOf(lbls),
-				nameLabel:        lbls["app.kubernetes.io/name"],
-				appAnnotation:    strings.TrimSpace(anns[appIdentityAnnotation]),
+				Kind:              kind,
+				Group:             group,
+				Namespace:         ns,
+				Name:              name,
+				WorkloadClass:     classifyWorkload(kind, rels),
+				Image:             image,
+				Version:           imageutil.ImageTag(image),
+				AppVersion:        lbls["app.kubernetes.io/version"],
+				Health:            string(workloadHealth),
+				Ready:             ready,
+				Desired:           desired,
+				Restarts:          restarts,
+				Reason:            reason,
+				Rollout:           rollout,
+				Batch:             batch,
+				LatestRevisionAt:  latestRevisionAt,
+				CreationTimestamp: workloadCreatedAt(obj),
+				envLabel:          envLabelOf(lbls),
+				nameLabel:         lbls["app.kubernetes.io/name"],
+				appAnnotation:     strings.TrimSpace(anns[appIdentityAnnotation]),
 			},
 			overlay:      overlay,
 			source:       source,
@@ -2766,6 +2774,15 @@ func eventsForWorkload(byObject map[string][]*corev1.Event, workloadGroup, workl
 func workloadUID(obj any) types.UID {
 	if o, ok := obj.(metav1.Object); ok {
 		return o.GetUID()
+	}
+	return ""
+}
+
+func workloadCreatedAt(obj any) string {
+	if o, ok := obj.(metav1.Object); ok {
+		if ts := o.GetCreationTimestamp().Time; !ts.IsZero() {
+			return ts.UTC().Format(time.RFC3339)
+		}
 	}
 	return ""
 }

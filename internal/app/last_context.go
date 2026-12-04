@@ -39,13 +39,12 @@ func startupContextPreference(cfg AppConfig) (k8s.ContextRef, error) {
 	}, nil
 }
 
-// RegisterLastContextMemory records the initially selected context and every
-// successful switch so the next start comes back on the cluster the user was
-// working in. Recording selections rather than the exit is deliberate — a
-// force-quit or crash would otherwise lose the pick.
-func RegisterLastContextMemory(cfg AppConfig) {
+// RegisterLastContextMemory records the initial selection and returns the
+// recorder for admitted switches. Persisting during the session preserves the
+// pick across a force-quit or crash.
+func RegisterLastContextMemory(cfg AppConfig) func(string) {
 	if !remembersLastContext(cfg) {
-		return
+		return nil
 	}
 
 	preferred, err := startupContextPreference(cfg)
@@ -60,10 +59,10 @@ func RegisterLastContextMemory(cfg AppConfig) {
 	if err != nil || (!preferred.Empty() && !matchedPreference && !knownMissingPreference) {
 		protected = current
 	}
-	k8s.OnContextSwitch(lastContextSwitchRecorder(cfg, protected))
+	return lastContextSwitchRecorder(cfg, protected)
 }
 
-func lastContextSwitchRecorder(cfg AppConfig, protected k8s.ContextRef) k8s.ContextSwitchCallback {
+func lastContextSwitchRecorder(cfg AppConfig, protected k8s.ContextRef) func(string) {
 	return func(name string) {
 		candidate := k8s.ContextSourceFor(name)
 		if !protected.Empty() && candidate.SourceFile == protected.SourceFile && candidate.InFileName == protected.InFileName {

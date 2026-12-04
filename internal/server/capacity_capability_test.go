@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -26,15 +27,15 @@ import (
 func TestKarpenterCapabilityReportsAbsenceBeforeRBACDenial(t *testing.T) {
 	initCapacityContractDynamicState(t, false, false)
 	previousConnection := k8s.GetConnectionStatus()
-	k8s.SetConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
-	defer k8s.SetConnectionStatus(previousConnection)
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	defer k8s.PublishTestConnectionStatus(previousConnection)
 	previousClient := k8s.SetTestClient(&kubernetes.Clientset{})
 	defer k8s.SetTestClient(previousClient)
 
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	perms := &auth.UserPermissions{AllowedNamespaces: nil}
 	perms.SetCanI("list", karpenterGroup, karpenterNodePoolResource, "", false)
-	s.permCache.Set("alice", nil, perms)
+	s.seedUserPerms("alice", nil, perms)
 
 	r := requestWithUser(http.MethodGet, "/api/capabilities", &auth.User{Username: "alice"})
 	got := s.karpenterCapability(r, k8s.Current())
@@ -79,8 +80,8 @@ func TestKarpenterCapabilityShortCircuitsWithoutUsableConnection(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			previousConnection := k8s.GetConnectionStatus()
-			k8s.SetConnectionStatus(tt.connection)
-			defer k8s.SetConnectionStatus(previousConnection)
+			k8s.PublishTestConnectionStatus(tt.connection)
+			defer k8s.PublishTestConnectionStatus(previousConnection)
 			previousClient := k8s.SetTestClient(tt.client)
 			defer k8s.SetTestClient(previousClient)
 
@@ -89,7 +90,7 @@ func TestKarpenterCapabilityShortCircuitsWithoutUsableConnection(t *testing.T) {
 			if tt.seedDenied {
 				perms.SetCanI("list", karpenterGroup, karpenterNodePoolResource, "", false)
 			}
-			s.permCache.Set("alice", nil, perms)
+			s.seedUserPerms("alice", nil, perms)
 			r := requestWithUser(http.MethodGet, "/api/capabilities", &auth.User{Username: "alice"})
 
 			got := s.karpenterCapability(r, k8s.Current())
@@ -138,7 +139,7 @@ func TestLoadCapacityNodeClassesDistinguishesPartialDiscoveryFromAbsentAPI(t *te
 				t.Fatalf("NewResourceDiscovery: %v", err)
 			}
 			discoveryView := &k8s.ResourceDiscovery{ResourceDiscovery: coreDiscovery}
-			meta := newCapacityResponseMeta(now, currentCapacityClusterIdentity())
+			meta := newCapacityResponseMeta(now, currentCapacityClusterIdentity(context.Background()))
 			(&Server{}).loadCapacityNodeClasses(nil, discoveryView, nil, []*unstructured.Unstructured{pool}, &meta, now)
 			coverage := meta.Coverage[capacityapi.CoverageNodeClasses]
 			if coverage.Status != test.wantStatus || coverage.ReasonCode != test.wantReason {
@@ -177,7 +178,7 @@ func TestLoadCapacityNodeClaimsDistinguishesPartialDiscoveryFromAbsentAPI(t *tes
 				t.Fatalf("NewResourceDiscovery: %v", err)
 			}
 			discoveryView := &k8s.ResourceDiscovery{ResourceDiscovery: coreDiscovery}
-			meta := newCapacityResponseMeta(now, currentCapacityClusterIdentity())
+			meta := newCapacityResponseMeta(now, currentCapacityClusterIdentity(context.Background()))
 			request := httptest.NewRequest(http.MethodGet, "/api/capacity", nil)
 			claims := (&Server{}).loadCapacityNodeClaims(request, discoveryView, nil, &meta, now)
 			if len(claims) != 0 {

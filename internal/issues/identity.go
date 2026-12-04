@@ -1,6 +1,8 @@
 package issues
 
 import (
+	"strings"
+
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/subject"
@@ -26,7 +28,7 @@ func enrichIdentity(i *Issue) {
 	}
 	scope := subject.ScopeForKind(subjRef.Kind)
 	i.GroupingScope = issuesapi.Scope(scope)
-	i.ID = subject.StableID(scope, resourceKey(subjRef.Group, subjRef.Kind, subjRef.Namespace, subjRef.Name), discriminator(i))
+	i.ID = subject.StableID(scope, identityKey(subjRef), discriminator(i))
 }
 
 // RebindIdentity regenerates subject-derived fields after a caller replaces an
@@ -53,4 +55,50 @@ func discriminator(i *Issue) string {
 	default:
 		return string(i.Category)
 	}
+}
+
+// identityKey is the grouping key an issue ID is built from: the subject's
+// resourceKey, except for a Job whose name ends in a generated segment
+// (velero's ...-maintain-job-<unix-ms>, trivy's node-collector-<hash>). Those
+// are runs of one series, so they share a key built from the name without that
+// segment. The "JobSeries" kind token keeps it apart from a real Job named like
+// the series. The issue still names a real Job: only the ID changes.
+func identityKey(r Ref) string {
+	if r.Kind == "Job" {
+		if series, ok := JobSeriesName(r.Name); ok {
+			return resourceKey(r.Group, "JobSeries", r.Namespace, series)
+		}
+	}
+	return resourceKey(r.Group, r.Kind, r.Namespace, r.Name)
+}
+
+// JobSeriesName strips one generated last segment from a Job name.
+func JobSeriesName(name string) (string, bool) {
+	idx := strings.LastIndex(name, "-")
+	if idx <= 0 || !generatedSegment(name[idx+1:]) {
+		return "", false
+	}
+	return name[:idx], true
+}
+
+// k8sRandAlphabet is the alphabet of Kubernetes generated name suffixes
+// (k8s.io/apimachinery/pkg/util/rand), which has no vowels.
+const k8sRandAlphabet = "bcdfghjklmnpqrstvwxz2456789"
+
+// generatedSegment reports whether a name segment looks machine-generated:
+// exactly 5 characters of the Kubernetes random alphabet (a generateName
+// suffix, which may have no digit), 8+ digits (timestamps, CronJob run
+// numbers, dates), or 5+ characters of the random alphabet with a digit
+// (hashes encoded with it, like trivy's). A hex ID (a1b2c3d4) is not
+// generated: it may name a tenant or a commit, not a run.
+func generatedSegment(s string) bool {
+	isRand := strings.Trim(s, k8sRandAlphabet) == ""
+	if len(s) == 5 && isRand {
+		return true
+	}
+	if !strings.ContainsAny(s, "0123456789") {
+		return false
+	}
+	isDigits := strings.Trim(s, "0123456789") == ""
+	return len(s) >= 8 && isDigits || len(s) >= 5 && isRand
 }

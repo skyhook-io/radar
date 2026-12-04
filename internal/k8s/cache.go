@@ -122,6 +122,10 @@ type ResourceChange = k8score.ResourceChange
 // informer logic and adds Radar-specific extensions (dynamic cache, resource
 // status, pod workload lookup, timeline integration).
 type ResourceCache struct {
+	observers resourceObservers
+	// owner is the connection that built this cache; detectors read its
+	// discovery and dynamic cache so one scan never mixes two clusters.
+	owner *Connection
 	*k8score.ResourceCache
 	lastClusterInfo     atomic.Pointer[clusterInfoObservation]
 	apiDiscoveryPending atomic.Bool
@@ -137,8 +141,30 @@ type ResourceCache struct {
 	// secretWriteTimes preserves verified Secret data-owner write times that
 	// the shared informer transform intentionally strips before caching.
 	secretWriteTimes *secretDataManagerWriteIndex
+	// workloadImageSetters preserves per-container template image field
+	// managers captured before the informer transform strips managedFields.
+	workloadImageSetters *workloadImageSetterIndex
+	// runningCode tracks per-workload running container image digests and
+	// records RunningCodeChanged timeline rows asynchronously.
+	runningCode *runningCodeTracker
+	// runningCodeStartedAt overrides RunningCodeStartedAt in tests that build a
+	// cache without attaching a runningCodeTracker.
+	runningCodeStartedAt time.Time
 	// generation scopes external memos to this construction, including same-client rebuilds.
 	generation uint64
+}
+
+// Stop halts the cache's background trackers and underlying informers.
+func (c *ResourceCache) Stop() {
+	if c == nil {
+		return
+	}
+	if c.runningCode != nil {
+		c.runningCode.stop()
+	}
+	if c.ResourceCache != nil {
+		c.ResourceCache.Stop()
+	}
 }
 
 // Generation identifies the construction this cache came from. Every
@@ -149,6 +175,27 @@ type ResourceCache struct {
 // cache.
 func (c *ResourceCache) Generation() uint64 {
 	return c.generation
+}
+
+// RunningCodeStartedAt returns when this cache's running-code tracker began
+// tracking Pods, or zero when no tracker is attached.
+func (c *ResourceCache) RunningCodeStartedAt() time.Time {
+	if c == nil {
+		return time.Time{}
+	}
+	if c.runningCode != nil {
+		return c.runningCode.startedAt
+	}
+	return c.runningCodeStartedAt
+}
+
+// SetRunningCodeStartedAtForTest sets the tracker start boundary on a test
+// cache that has no live runningCodeTracker attached.
+func (c *ResourceCache) SetRunningCodeStartedAtForTest(at time.Time) {
+	if c == nil {
+		return
+	}
+	c.runningCodeStartedAt = at
 }
 
 type secretDataManagerWrite struct {
@@ -394,6 +441,24 @@ type connectionCache struct {
 	recreates  recreateStash
 }
 
+// connection is the connection that built c, or the installed one for a cache
+// built without one.
+func (c *ResourceCache) connection() *Connection {
+	if c != nil && c.owner != nil {
+		return c.owner
+	}
+	return Current()
+}
+
+// connectionFor is the connection that built c, else ctx's, so a read on one
+// cluster's cache never takes its dynamic cache or discovery from another.
+func (c *ResourceCache) connectionFor(ctx context.Context) *Connection {
+	if c != nil && c.owner != nil {
+		return c.owner
+	}
+	return BoundOrCurrent(ctx)
+}
+
 func newConnectionCache() *connectionCache {
 	return &connectionCache{tombstones: timeline.NewTombstoneCache(15*time.Minute, 4000)}
 }
@@ -459,6 +524,7 @@ func (conn *Connection) initResourceCache(ctx context.Context) error {
 		}
 
 		secretWriteTimes := newSecretDataManagerWriteIndex()
+		workloadImageSetters := newWorkloadImageSetterIndex()
 		cronJobScheduleObservations := newCronJobScheduleObservationTracker()
 
 		cfg := k8score.CacheConfig{
@@ -474,26 +540,35 @@ func (conn *Connection) initResourceCache(ctx context.Context) error {
 			DeferredSyncTimeout:     3 * time.Minute,
 			ListPageSize:            ListPageSize,
 
-			OnTransform:     secretWriteTimes.capture,
+			OnTransform: func(obj any) {
+				secretWriteTimes.capture(obj)
+				workloadImageSetters.capture(obj)
+			},
 			IsNoisyResource: isNoisyResource,
 		}
-		conn.configureTypedCallbacks(&cfg, observedChangeHandler(client, secretWriteTimes.observeChange, cronJobScheduleObservations.observeChange))
 
 		wrapped := &ResourceCache{
+			owner:                       conn,
 			permissionResult:            clonePermissionCheckResult(permResult),
 			secretsEnabled:              scopes["secrets"].Enabled,
 			argoDrift:                   newArgoDriftTracker(),
 			cronJobScheduleObservations: cronJobScheduleObservations,
 			secretWriteTimes:            secretWriteTimes,
+			workloadImageSetters:        workloadImageSetters,
 			generation:                  clusterBuildSequence.Add(1),
 		}
+		runningCode := newRunningCodeTracker(wrapped, state, conn.captureTimeline(), TimelineClusterContext(conn.ContextName()))
+		wrapped.runningCode = runningCode
+		conn.configureTypedCallbacks(&cfg, observedChangeHandler(client, secretWriteTimes.observeChange, workloadImageSetters.observeChange, cronJobScheduleObservations.observeChange, runningCode.observeChange, wrapped.notifyObservedChanges))
 		// OnInformersStarted runs synchronously inside NewResourceCache, so
 		// wrapped.ResourceCache is visible-before-publication under the lifecycle lock.
 		var stopOnCancel func() bool
 		cfg.OnInformersStarted = func(syncing *k8score.ResourceCache) {
 			stopOnCancel = context.AfterFunc(ctx, syncing.Stop)
 			wrapped.ResourceCache = syncing
+			runningCode.setCoreCache(syncing)
 			if !state.publishSyncing(wrapped) {
+				runningCode.stop()
 				syncing.Stop()
 			}
 		}
@@ -510,6 +585,7 @@ func (conn *Connection) initResourceCache(ctx context.Context) error {
 			err = ctx.Err()
 		}
 		if err != nil {
+			runningCode.stop()
 			state.clearSyncing()
 			initErr = err
 			return
@@ -521,12 +597,14 @@ func (conn *Connection) initResourceCache(ctx context.Context) error {
 		// handlers reading the published wrapper.
 		if wrapped.ResourceCache == nil {
 			wrapped.ResourceCache = core
+			runningCode.setCoreCache(core)
 		}
 
 		if !state.promote(wrapped, core.IsSyncComplete()) {
 			initErr = fmt.Errorf("cluster changed during cache initialization")
 			return
 		}
+		runningCode.maybeDrainPendingOnSync()
 	})
 	return initErr
 }
@@ -534,7 +612,10 @@ func (conn *Connection) initResourceCache(ctx context.Context) error {
 func (conn *Connection) configureTypedCallbacks(cfg *k8score.CacheConfig, observe func(ResourceChange, any, any)) {
 	state := conn.cacheState()
 	cluster := TimelineClusterContext(conn.ContextName())
-	binding := timeline.CaptureStore()
+	binding := conn.captureTimeline()
+	if binding == nil {
+		return
+	}
 	cfg.ComputeDiff = state.computeDiff
 	cfg.SyncProgress = func(synced, total int, minimalReady bool) {
 		state.whileOpen(func() { emitSyncProgress(synced, total, minimalReady) })
@@ -588,14 +669,15 @@ func (s *connectionCache) clearSyncing() {
 
 func (s *connectionCache) promote(cache *ResourceCache, complete bool) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
+		s.mu.Unlock()
 		cache.Stop()
 		return false
 	}
 	s.promoted.Store(cache)
 	s.syncing = nil
 	s.initialSyncComplete.Store(complete)
+	s.mu.Unlock()
 	return true
 }
 
@@ -659,6 +741,12 @@ func (c *ResourceCache) CustomResourcesPending() bool {
 	return c.customResourcesPending(GetDynamicResourceCache())
 }
 
+// CustomResourcesPendingWith reports the typed-only window using the caller's
+// captured dynamic cache rather than the installed connection's.
+func (c *ResourceCache) CustomResourcesPendingWith(dynamicCache *DynamicResourceCache) bool {
+	return c.customResourcesPending(dynamicCache)
+}
+
 func (c *ResourceCache) customResourcesPending(dynamicCache *DynamicResourceCache) bool {
 	return c != nil && c.apiDiscoveryPending.Load() && dynamicCache == nil
 }
@@ -686,7 +774,12 @@ func GetSyncingResourceCache() *ResourceCache {
 // run concurrently with promotion and reset, so loading the two pointers
 // separately could observe promotion half-applied (both set, or neither).
 func SnapshotCaches() (promoted, syncing *ResourceCache) {
-	conn := Current()
+	return Current().SnapshotCaches()
+}
+
+// SnapshotCaches returns this connection's promoted cache and mid-sync handle
+// as one consistent read under its lifecycle lock.
+func (conn *Connection) SnapshotCaches() (promoted, syncing *ResourceCache) {
 	if conn == nil {
 		return nil, nil
 	}
@@ -703,7 +796,12 @@ func SnapshotCaches() (promoted, syncing *ResourceCache) {
 // handle yet (probing, or disconnected) — callers respond "not ready".
 // key is an informer key (lowercase plural, e.g. "pods").
 func ReadableCacheForKind(key string) (*ResourceCache, KindReadiness) {
-	promoted, syncing := SnapshotCaches()
+	return Current().ReadableCacheForKind(key)
+}
+
+// ReadableCacheForKind is ReadableCacheForKind on this connection's caches.
+func (conn *Connection) ReadableCacheForKind(key string) (*ResourceCache, KindReadiness) {
+	promoted, syncing := conn.SnapshotCaches()
 	if promoted != nil {
 		return promoted, promoted.KindReadinessFor(key)
 	}
@@ -726,18 +824,20 @@ func (conn *Connection) closeResourceCache() {
 	s := conn.cacheState()
 	s.closeCallbacks()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.syncing != nil {
-		s.syncing.Stop()
-		s.syncing = nil
-	}
+	syncing := s.syncing
+	s.syncing = nil
 	// Detach before stopping so a new reader won't pick up a retiring cache.
-	if promoted := s.promoted.Swap(nil); promoted != nil {
-		promoted.Stop()
-	}
+	promoted := s.promoted.Swap(nil)
 	s.initialSyncComplete.Store(false)
 	s.recreates.clear()
 	s.tombstones.Clear()
+	s.mu.Unlock()
+	if syncing != nil {
+		syncing.Stop()
+	}
+	if promoted != nil {
+		promoted.Stop()
+	}
 }
 
 // recordK8sEventToTimeline records a K8s Event to the timeline store.
@@ -1568,7 +1668,7 @@ func (c *ResourceCache) getTypedAsUnstructured(ctx context.Context, gvr schema.G
 }
 
 func (c *ResourceCache) typedDirectGet(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, bool, error) {
-	dynamicCache := GetDynamicResourceCache()
+	dynamicCache := c.connectionFor(ctx).DynamicResourceCache()
 	if dynamicCache == nil {
 		return nil, true, fmt.Errorf("dynamic resource cache not initialized")
 	}
@@ -1577,7 +1677,7 @@ func (c *ResourceCache) typedDirectGet(ctx context.Context, gvr schema.GroupVers
 }
 
 func (c *ResourceCache) typedDirectList(ctx context.Context, gvr schema.GroupVersionResource, namespace string) ([]*unstructured.Unstructured, bool, error) {
-	dynamicCache := GetDynamicResourceCache()
+	dynamicCache := c.connectionFor(ctx).DynamicResourceCache()
 	if dynamicCache == nil {
 		return nil, true, fmt.Errorf("dynamic resource cache not initialized")
 	}
@@ -1640,12 +1740,13 @@ func (c *ResourceCache) listDynamicWithGroup(ctx context.Context, kind, namespac
 		}
 	}
 
-	gvr, err := resolveDynamicGVR(kind, group)
+	conn := c.connectionFor(ctx)
+	gvr, err := resolveDynamicGVR(conn.Discovery(), kind, group)
 	if err != nil {
 		return nil, err
 	}
 
-	dynamicCache := GetDynamicResourceCache()
+	dynamicCache := conn.DynamicResourceCache()
 	if dynamicCache == nil {
 		return nil, fmt.Errorf("%w: dynamic cache", ErrDynamicNotReady)
 	}
@@ -1664,19 +1765,19 @@ func (c *ResourceCache) listDynamicWithGroup(ctx context.Context, kind, namespac
 // dynamic kind straight from the API server, never through an informer. It
 // resolves the GVR the same way ListDynamicWithGroup does.
 func (c *ResourceCache) ListDirectSelectedWithGroup(ctx context.Context, kind, namespace, group, labelSelector string, limit int64) ([]*unstructured.Unstructured, bool, error) {
-	gvr, err := resolveDynamicGVR(kind, group)
+	conn := c.connectionFor(ctx)
+	gvr, err := resolveDynamicGVR(conn.Discovery(), kind, group)
 	if err != nil {
 		return nil, false, err
 	}
-	dynamicCache := GetDynamicResourceCache()
+	dynamicCache := conn.DynamicResourceCache()
 	if dynamicCache == nil {
 		return nil, false, fmt.Errorf("%w: dynamic cache", ErrDynamicNotReady)
 	}
 	return dynamicCache.ListDirectSelected(ctx, gvr, namespace, labelSelector, limit)
 }
 
-func resolveDynamicGVR(kind, group string) (schema.GroupVersionResource, error) {
-	discovery := GetResourceDiscovery()
+func resolveDynamicGVR(discovery *ResourceDiscovery, kind, group string) (schema.GroupVersionResource, error) {
 	if discovery == nil {
 		return schema.GroupVersionResource{}, fmt.Errorf("%w: resource discovery", ErrDynamicNotReady)
 	}
@@ -1718,6 +1819,16 @@ func ShouldBypassDynamicInformer(gvr schema.GroupVersionResource) bool {
 	return (gvr.Group == "discovery.k8s.io" && gvr.Resource == "endpointslices") ||
 		(gvr.Group == "coordination.k8s.io" && gvr.Resource == "leases") ||
 		(gvr.Group == "" && gvr.Resource == "endpoints")
+}
+
+// ShouldGetDirect reports whether a read of one gvr object goes to the API
+// server instead of the dynamic cache: kinds Radar doesn't cache, kinds whose
+// cached copy is missing fields (k8score.TransformOmitsFields), and
+// APIServices.
+func ShouldGetDirect(gvr schema.GroupVersionResource) bool {
+	return ShouldBypassDynamicInformer(gvr) ||
+		k8score.TransformOmitsFields(gvr) ||
+		(gvr.Group == "apiregistration.k8s.io" && gvr.Resource == "apiservices")
 }
 
 // ErrUnknownDynamicKind is returned by ListDynamic / GetDynamicWithGroup when
@@ -1774,7 +1885,8 @@ func (c *ResourceCache) getDynamicWithGroup(ctx context.Context, kind string, na
 		}
 	}
 
-	discovery := GetResourceDiscovery()
+	conn := c.connectionFor(ctx)
+	discovery := conn.Discovery()
 	if discovery == nil {
 		return nil, fmt.Errorf("%w: resource discovery", ErrDynamicNotReady)
 	}
@@ -1799,7 +1911,7 @@ func (c *ResourceCache) getDynamicWithGroup(ctx context.Context, kind string, na
 		return nil, fmt.Errorf("%w: %s", ErrUnknownDynamicKind, kind)
 	}
 
-	dynamicCache := GetDynamicResourceCache()
+	dynamicCache := conn.DynamicResourceCache()
 	if dynamicCache == nil {
 		return nil, fmt.Errorf("%w: dynamic cache", ErrDynamicNotReady)
 	}
@@ -1819,11 +1931,7 @@ func (c *ResourceCache) getDynamicWithGroup(ctx context.Context, kind string, na
 	var err error
 	if preserveLastApplied {
 		u, err = dynamicCache.GetDirectPreserveLastApplied(ctx, gvr, namespace, name)
-	} else if forceDirect || ShouldBypassDynamicInformer(gvr) {
-		u, err = dynamicCache.GetDirect(ctx, gvr, namespace, name)
-	} else if gvr.Group == "apiextensions.k8s.io" && gvr.Resource == "customresourcedefinitions" {
-		u, err = dynamicCache.GetDirect(ctx, gvr, namespace, name)
-	} else if gvr.Group == "apiregistration.k8s.io" && gvr.Resource == "apiservices" {
+	} else if forceDirect || ShouldGetDirect(gvr) {
 		u, err = dynamicCache.GetDirect(ctx, gvr, namespace, name)
 	} else {
 		u, err = dynamicCache.Get(gvr, namespace, name)
@@ -2472,13 +2580,17 @@ func bootstrapResourcePermissions(ctx context.Context, probe func(context.Contex
 	return first, nil
 }
 
+// permissionProbeBudget bounds the startup access probes. Under
+// --secret-access=manual the Secret scan has its own budget instead.
+var permissionProbeBudget = 15 * time.Second
+
 // Credential plugins can block past request cancellation. Only the caller
 // publishes a probe or builds informers, so a late worker cannot install them.
 func probeCachePermissions(ctx context.Context, probe func(context.Context, bool) permissionProbe) (permissionProbe, error) {
 	if err := ctx.Err(); err != nil {
 		return permissionProbe{}, err
 	}
-	rbacCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	rbacCtx, cancel := context.WithTimeoutCause(ctx, permissionProbeBudget, errPermissionProbeBudget)
 	defer cancel()
 	type result struct {
 		probe permissionProbe
@@ -2500,9 +2612,15 @@ func probeCachePermissions(ctx context.Context, probe func(context.Context, bool
 // freshResourcePermissions is the startup probe. It publishes nothing: startup
 // publishes the result it picks. A retry bypasses the cached result, which may
 // hold the very rejection being retried, without replacing it, so
-// the first result can still be published if the retry is discarded.
+// the first result can still be published if the retry is discarded. The
+// first probe uses a manual Secret scan handed off by the re-check that
+// started this rebuild, if there is one.
 func (c *Connection) freshResourcePermissions(ctx context.Context, retry bool) permissionProbe {
-	return c.probeResourcePermissions(ctx, retry, c.InformerDynamicClient())
+	var handedOff *manualSecretScan
+	if !retry {
+		handedOff = takeManualSecretScan(c)
+	}
+	return c.probeResourcePermissionsWith(ctx, retry, c.InformerDynamicClient(), handedOff)
 }
 
 // credentialsRejectedEverywhere reports a probe in which no kind

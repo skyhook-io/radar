@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/errorlog"
+	"github.com/skyhook-io/radar/internal/timeline"
 )
 
 func awaitSwitchPhase(t *testing.T, tracker *ContextSwitchTracker, phase string) ContextSwitchStatus {
@@ -65,18 +66,20 @@ func TestTrackedSwitchCancellationPreservesCurrentCluster(t *testing.T) {
 		t.Fatal("couldn't cancel during preflight")
 	}
 	awaitSwitchPhase(t, &tracker, "cancelled")
-	if *stopped || GetConnectionStatus().Context != "current" {
+	if stopped() || GetConnectionStatus().Context != "current" {
 		t.Fatal("cancelled preflight left previous cluster")
 	}
 }
 
 func TestTrackedSwitchRefusalKeepsOldConnection(t *testing.T) {
 	_, stopped := setupCheckedSwitch(t, unreachableServer(t), true)
+	var effects atomic.Int32
+	RegisterAdmissionEffect(func(AdmissionEvent) { effects.Add(1) })
 	var tracker ContextSwitchTracker
 	tracker.Start("target", nil)
 	op := awaitSwitchPhase(t, &tracker, "failed")
-	if op.ErrorType != "network" || *stopped || GetConnectionStatus().State != StateConnected {
-		t.Fatalf("refusal %+v, old sessions stopped: %t", op, *stopped)
+	if op.ErrorType != "network" || stopped() || GetConnectionStatus().State != StateConnected || effects.Load() != 0 {
+		t.Fatalf("refusal %+v, old admission retired: %t", op, stopped())
 	}
 }
 
@@ -88,8 +91,8 @@ func TestTrackedSwitchFinishesAfterPreflightBudget(t *testing.T) {
 	})
 	release := make(chan struct{})
 	entered := make(chan struct{})
-	RegisterTimelineFuncs(nil, func() error { close(entered); <-release; return nil })
-	t.Cleanup(func() { RegisterTimelineFuncs(nil, nil) })
+	RegisterTimelineInit(func(*timeline.StoreBinding) error { close(entered); <-release; return nil })
+	t.Cleanup(func() { RegisterTimelineInit(nil) })
 	var tracker ContextSwitchTracker
 	op, _ := tracker.Start("target", nil)
 	select {
@@ -114,20 +117,22 @@ func TestTrackedSwitchFinishesAfterPreflightBudget(t *testing.T) {
 }
 
 func TestTrackedSwitchInitFailureReportsTargetDisconnected(t *testing.T) {
-	for name, init := range map[string]func() error{
-		"error": func() error { return errors.New("timeline unavailable") },
-		"panic": func() error { panic("callback failed") },
+	for name, init := range map[string]TimelineReinitFunc{
+		"error": func(*timeline.StoreBinding) error { return errors.New("timeline unavailable") },
+		"panic": func(*timeline.StoreBinding) error { panic("callback failed") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			var hits atomic.Int32
 			_, stopped := setupCheckedSwitch(t, versionOnlyServer(t, &hits), true)
-			RegisterTimelineFuncs(nil, init)
-			t.Cleanup(func() { RegisterTimelineFuncs(nil, nil) })
+			var effects atomic.Int32
+			RegisterAdmissionEffect(func(AdmissionEvent) { effects.Add(1) })
+			RegisterTimelineInit(init)
+			t.Cleanup(func() { RegisterTimelineInit(nil) })
 			var tracker ContextSwitchTracker
 			tracker.Start("target", nil)
 			op := awaitSwitchPhase(t, &tracker, "failed")
 			status := GetConnectionStatus()
-			if !*stopped || status.State != StateDisconnected || status.Context != "target" || op.Error == "" || op.Error != status.Error || op.ErrorType != "" {
+			if !stopped() || status.State != StateDisconnected || status.Context != "target" || op.Error == "" || op.Error != status.Error || op.ErrorType != "" || effects.Load() != 0 {
 				t.Fatalf("post-teardown failure: operation %+v, connection %+v", op, status)
 			}
 		})
@@ -138,8 +143,8 @@ func TestRetryCannotReplaceACommittedSwitch(t *testing.T) {
 	var hits atomic.Int32
 	setupCheckedSwitch(t, versionOnlyServer(t, &hits), true)
 	entered, release := make(chan struct{}), make(chan struct{})
-	OnBeforeContextSwitch(func(name string) {
-		if name == "target" {
+	OnContextSwitchProgress(func(message string) {
+		if message == "Stopping caches..." {
 			close(entered)
 			<-release
 		}
@@ -184,11 +189,30 @@ func TestStopCommittedSwitchWhileWaitingForDiscovery(t *testing.T) {
 	unblock := func() { once.Do(func() { close(release) }) }
 	defer unblock()
 	_, sessionsClosed := setupCheckedSwitch(t, api.URL, true)
+	previous := Current()
+	var previousStops atomic.Int32
+	dynamicState := previous.dynamicCacheState()
+	cancelPrevious := dynamicState.cancel
+	dynamicState.cancel = func() {
+		previousStops.Add(1)
+		cancelPrevious()
+	}
+	waiting := make(chan struct{})
+	signalWaiting := sync.OnceFunc(func() { close(waiting) })
+	OnContextSwitchProgress(func(message string) {
+		if message == "Waiting for Kubernetes API discovery…" {
+			signalWaiting()
+		}
+	})
 	var completed atomic.Int32
 	var tracker ContextSwitchTracker
-	OnContextSwitchComplete(func(name, id string) {
-		if tracker.StopSwitch(id, name) {
-			t.Error("accepted Stop after completion callbacks began")
+	RegisterAdmissionEffect(func(event AdmissionEvent) {
+		switchOp := tracker.Snapshot()
+		if want := (AdmissionEvent{Reason: AdmissionSwitch, Context: "target", SwitchID: switchOp.ID}); event != want {
+			t.Errorf("effect = %+v, want %+v", event, want)
+		}
+		if tracker.StopSwitch(event.SwitchID, event.Context) {
+			t.Error("accepted Stop after admission")
 		}
 		completed.Add(1)
 	})
@@ -198,13 +222,16 @@ func TestStopCommittedSwitchWhileWaitingForDiscovery(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("discovery never started")
 	}
-	for deadline := time.Now().Add(5 * time.Second); tracker.Snapshot().Progress != "Waiting for Kubernetes API discovery…"; {
-		if time.Now().After(deadline) {
-			t.Fatalf("discovery wait not reached: %+v", tracker.Snapshot())
-		}
-		time.Sleep(time.Millisecond)
+	select {
+	case <-waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("discovery wait not reached: %+v", tracker.Snapshot())
 	}
-	targetCache := GetResourceCache()
+	candidate := Current()
+	if candidate == previous || candidate.ID() != "" || !sessionsClosed() || previousStops.Load() != 1 {
+		t.Fatal("the previous build must close once before the candidate warms up")
+	}
+	targetCache := candidate.ResourceCache()
 	if targetCache == nil {
 		t.Fatal("expected a promoted target cache during the discovery wait")
 	}
@@ -217,16 +244,20 @@ func TestStopCommittedSwitchWhileWaitingForDiscovery(t *testing.T) {
 	default:
 		t.Fatal("stopped switch left the displaced cache running")
 	}
+	if promoted, syncing := candidate.SnapshotCaches(); promoted != nil || syncing != nil || candidate.ID() != "" ||
+		!candidate.PortForwards().Closed() || previousStops.Load() != 1 {
+		t.Fatal("Stop did not close only the unadmitted candidate")
+	}
 	assertNoSwitchFailureLogged(t, op)
 	status := GetConnectionStatus()
-	if !*sessionsClosed || status.State != StateDisconnected || status.Context != "target" || status.ErrorType != switchStoppedErrorType || RuntimeAuthRecoveryOwed() || completed.Load() != 0 {
-		t.Fatalf("stopped switch: %+v, callbacks %d", status, completed.Load())
+	if !sessionsClosed() || status.State != StateDisconnected || status.Context != "target" || status.ErrorType != switchStoppedErrorType || RuntimeAuthRecoveryOwed() || completed.Load() != 0 {
+		t.Fatalf("stopped switch: %+v, admission effects %d", status, completed.Load())
 	}
 	if GetClient() != nil || GetResourceDiscovery() != nil || GetResourceCache() != nil || GetSyncingResourceCache() != nil {
 		t.Fatal("stopped cluster still has live clients or caches")
 	}
-	if err := RetryCurrentConnection(); !errors.Is(err, ErrReconnectSuperseded) {
-		t.Fatalf("retry after Stop = %v", err)
+	if err := RetryCurrentConnection(); !errors.Is(err, ErrRetryAfterStop) {
+		t.Fatalf("retry after Stop = %v, want ErrRetryAfterStop", err)
 	}
 	next, ok := tracker.Start("target", nil)
 	if !ok || next.ID == op.ID {
@@ -235,7 +266,7 @@ func TestStopCommittedSwitchWhileWaitingForDiscovery(t *testing.T) {
 	awaitSwitchPhase(t, &tracker, "succeeded")
 	unblock()
 	if GetConnectionStatus().State != StateConnected || completed.Load() != 1 || versionHits.Load() != 2 {
-		t.Fatalf("replacement switch: %+v, callbacks %d, probes %d", GetConnectionStatus(), completed.Load(), versionHits.Load())
+		t.Fatalf("replacement switch: %+v, admission effects %d, probes %d", GetConnectionStatus(), completed.Load(), versionHits.Load())
 	}
 }
 
@@ -262,7 +293,7 @@ func TestStopCommittedSwitchDuringConnectivityCheck(t *testing.T) {
 		t.Fatalf("could not stop target connectivity check: %+v", tracker.Snapshot())
 	}
 	awaitSwitchPhase(t, &tracker, "stopped")
-	if !*sessionsClosed || GetConnectionStatus().ErrorType != switchStoppedErrorType || GetClient() != nil {
+	if !sessionsClosed() || GetConnectionStatus().ErrorType != switchStoppedErrorType || GetClient() != nil {
 		t.Fatalf("stopped connectivity check: %+v", GetConnectionStatus())
 	}
 	assertNoSwitchFailureLogged(t, op)
@@ -318,8 +349,8 @@ func TestTrackedSwitchReportsSupersededPreflight(t *testing.T) {
 	CancelOngoingOperations()
 	close(release)
 	op := awaitSwitchPhase(t, &tracker, "failed")
-	if op.Error == "" || *closed || GetConnectionStatus().Context != "current" {
-		t.Fatalf("superseded preflight = %+v, previous sessions closed = %t", op, *closed)
+	if op.Error == "" || closed() || GetConnectionStatus().Context != "current" {
+		t.Fatalf("superseded preflight = %+v, previous admission retired = %t", op, closed())
 	}
 }
 
@@ -415,6 +446,8 @@ func TestLocalRetryWarmupOutlivesSwitchTimeoutAndYieldsToPicker(t *testing.T) {
 			defer unblock()
 			var hits atomic.Int32
 			target, _ := setupCheckedSwitch(t, versionOnlyServer(t, &hits), false)
+			var effects []AdmissionEvent
+			RegisterAdmissionEffect(func(event AdmissionEvent) { effects = append(effects, event) })
 			writeServerKubeconfig(t, filepath.Dir(target), "current.yaml", "current", api.URL)
 			withDeadlinesRestored(t, func() {
 				ConfigureDeadlines(DeadlineOptions{ContextSwitchTimeout: 100 * time.Millisecond, FirstPaintBackstop: 5 * time.Second})
@@ -437,6 +470,9 @@ func TestLocalRetryWarmupOutlivesSwitchTimeoutAndYieldsToPicker(t *testing.T) {
 				unblock()
 				if err := <-done; err != nil {
 					t.Fatalf("slow reachable cluster failed: %v", err)
+				}
+				if want := (AdmissionEvent{Reason: AdmissionSwitch, Context: "current"}); len(effects) != 1 || effects[0] != want {
+					t.Fatalf("Retry effects = %+v, want [%+v]", effects, want)
 				}
 				return
 			}

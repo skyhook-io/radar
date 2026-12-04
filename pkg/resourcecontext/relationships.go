@@ -22,12 +22,13 @@ func addRelationshipOmissions(ident resourceIdentity, extras *topology.Relations
 		"ScalerManagers": {"scaledBy.managedBy"}, "Protects": {"protects"}, "HealthChecks": {"healthChecks"},
 		"StagedPolicies": {"stagedPolicies"}, "Monitors": {"monitors"}, "MonitorTargets": {"monitorTargets"},
 		"Dependencies": {"dependencies"}, "Dependents": {"dependents"}, "ReferencedBy": {"referencedBy"},
+		"References": {"ruleReferences"}, "Referrers": {"ruleReferrers"},
 		"Uses": {"uses.configMaps", "uses.secrets", "uses.pvcs", "uses.serviceAccount"},
 		"Node": {"runsOn"}, "Managers": {"managedBy"},
-		"subject": {"exposes", "exposedBy", "backends", "selectedBy", "scaledBy", "protects", "healthChecks", "stagedPolicies", "monitors", "monitorTargets", "dependencies", "dependents", "referencedBy", "uses.configMaps", "uses.secrets", "uses.pvcs", "uses.serviceAccount", "runsOn"},
+		"subject": {"exposes", "exposedBy", "backends", "selectedBy", "scaledBy", "protects", "healthChecks", "stagedPolicies", "monitors", "monitorTargets", "dependencies", "dependents", "referencedBy", "ruleReferences", "ruleReferrers", "uses.configMaps", "uses.secrets", "uses.pvcs", "uses.serviceAccount", "runsOn"},
 		// No answer at all: every field one fills, but runsOn, which a Pod's
 		// own spec names without one.
-		"answer": {"exposes", "exposedBy", "backends", "selectedBy", "scaledBy", "protects", "healthChecks", "stagedPolicies", "monitors", "monitorTargets", "dependencies", "dependents", "referencedBy", "uses"},
+		"answer": {"exposes", "exposedBy", "backends", "selectedBy", "scaledBy", "protects", "healthChecks", "stagedPolicies", "monitors", "monitorTargets", "dependencies", "dependents", "referencedBy", "ruleReferences", "ruleReferrers", "uses"},
 	}
 	has := topology.AnswerFields(resourceid.GroupKind{Group: ident.Group, Kind: ident.Kind})
 	// A field the subject's kind can have is one some field an answer fills

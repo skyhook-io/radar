@@ -244,7 +244,9 @@ func TestWritePodEnvironmentGetErrorSanitizesLog(t *testing.T) {
 	)
 
 	logged := output.String()
-	if strings.Count(logged, "\n") != 1 || strings.Contains(logged, "\nforged-") || strings.Contains(logged, "\rforged-") {
+	// Count only this handler's lines: an earlier test's cache shutdown logs
+	// from a background goroutine into the same global logger.
+	if strings.Count(logged, "[environment]") != 1 || strings.Contains(logged, "\nforged-") || strings.Contains(logged, "\rforged-") {
 		t.Fatalf("log contains an injected line: %q", logged)
 	}
 }

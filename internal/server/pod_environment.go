@@ -57,7 +57,7 @@ func (s *Server) handlePodEnvironment(w http.ResponseWriter, r *http.Request) {
 	response := envresolve.ResolvePod(pod, sources, node)
 	partial = partial || nodePartial
 	response.Partial = partial
-	changes, coverage := k8s.FindPodEnvChanges(r.Context(), k8s.GetResourceCache(), pod, sources)
+	changes, coverage := k8s.FindPodEnvChanges(r.Context(), k8s.BoundOrCurrent(r.Context()).ResourceCache(), pod, sources)
 	response.Coverage = coverage
 	attachPodEnvironmentEvidence(&response, changes, sources)
 	rowsTruncated := truncatePodEnvironmentRows(&response, maxPodEnvironmentRows)
@@ -178,6 +178,12 @@ func loadPodEnvironmentSources(r *http.Request, client kubernetes.Interface, pod
 				}
 			}
 		case "Secret":
+			if k8s.OwnSecretReadBlocked(auth.UserFromContext(r.Context())) {
+				source.State = envresolve.SourceUnavailable
+				source.Message = k8s.SecretCollectionDisabledMessage + "."
+				partial = true
+				break
+			}
 			secret, err := client.CoreV1().Secrets(pod.Namespace).Get(r.Context(), id.Name, metav1.GetOptions{})
 			if err != nil {
 				source.State = sourceStateForError(err)

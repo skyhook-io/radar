@@ -5,8 +5,12 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // DropUnstructuredManagedFields is the SharedInformer transform used by
@@ -306,21 +310,33 @@ func TestDropManagedFields_TypedStripsLastAppliedConfig(t *testing.T) {
 	}
 }
 
-// Sanity check the asymmetry rule extends to other typed kinds: corev1.Pod is
-// in DropManagedFields' explicit kind list. If the switch ever loses Pod,
-// this test breaks.
-func TestDropManagedFields_TypedStripsLastAppliedFromPod(t *testing.T) {
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "x", Namespace: "default",
-			Annotations: map[string]string{
-				"kubectl.kubernetes.io/last-applied-configuration": "{blob}",
-			},
-		},
+// Every typed kind loses last-applied, including the RBAC and policy kinds the
+// cache serves to the RBAC views.
+func TestDropManagedFields_TypedStripsLastAppliedFromEveryKind(t *testing.T) {
+	meta := func() metav1.ObjectMeta {
+		return metav1.ObjectMeta{Name: "x", Namespace: "default", Annotations: map[string]string{
+			"kubectl.kubernetes.io/last-applied-configuration": "{blob}",
+			"description": "keep me",
+		}}
 	}
-	out, _ := DropManagedFields(pod)
-	if _, present := out.(*corev1.Pod).Annotations["kubectl.kubernetes.io/last-applied-configuration"]; present {
-		t.Errorf("Pod should also have last-applied stripped")
+	for _, obj := range []metav1.Object{
+		&corev1.Pod{ObjectMeta: meta()},
+		&rbacv1.ClusterRole{ObjectMeta: meta()},
+		&rbacv1.RoleBinding{ObjectMeta: meta()},
+		&networkingv1.NetworkPolicy{ObjectMeta: meta()},
+		&corev1.ResourceQuota{ObjectMeta: meta()},
+	} {
+		out, err := DropManagedFields(obj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		annotations := out.(metav1.Object).GetAnnotations()
+		if _, present := annotations["kubectl.kubernetes.io/last-applied-configuration"]; present {
+			t.Errorf("%T kept last-applied", obj)
+		}
+		if annotations["description"] != "keep me" {
+			t.Errorf("%T lost other annotations: %v", obj, annotations)
+		}
 	}
 }
 
@@ -476,5 +492,105 @@ func TestDropUnstructuredManagedFields_LonghornEngine(t *testing.T) {
 	other, _ := DropUnstructuredManagedFields(engine("example.com/v1"))
 	if _, ok := other.(*unstructured.Unstructured).Object["status"].(map[string]any)["snapshots"]; !ok {
 		t.Error("an Engine of another group lost its status")
+	}
+}
+
+func trivySBOM(kind, apiVersion string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": apiVersion, "kind": kind,
+		"metadata": map[string]any{"name": "replicaset-api-api", "namespace": "default"},
+		"report": map[string]any{
+			"artifact": map[string]any{"repository": "library/api", "tag": "1.2"},
+			"summary":  map[string]any{"componentsCount": int64(1), "dependenciesCount": int64(1)},
+			"components": map[string]any{
+				"bomFormat": "CycloneDX", "specVersion": "1.5",
+				"components": []any{map[string]any{
+					"name": "openssl", "version": "3.0.13", "type": "library",
+					"purl":       "pkg:apk/alpine/openssl@3.0.13",
+					"licenses":   []any{map[string]any{"license": map[string]any{"id": "Apache-2.0"}}},
+					"bom-ref":    "pkg:apk/alpine/openssl@3.0.13",
+					"properties": []any{map[string]any{"name": "aquasecurity:trivy:PkgType", "value": "alpine"}},
+				}},
+				"dependencies": []any{map[string]any{"ref": "root", "dependsOn": []any{"pkg:apk/alpine/openssl@3.0.13"}}},
+			},
+		},
+	}}
+}
+
+func TestDropUnstructuredManagedFields_TrivySBOMReport(t *testing.T) {
+	for _, kind := range []string{"SbomReport", "ClusterSbomReport"} {
+		u := trivySBOM(kind, "aquasecurity.github.io/v1alpha1")
+		// Watch-list informers run the transform twice on objects present at
+		// startup.
+		for range 2 {
+			if _, err := DropUnstructuredManagedFields(u); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, found, _ := unstructured.NestedFieldNoCopy(u.Object, "report", "components", "dependencies"); found {
+			t.Errorf("%s kept the dependency graph", kind)
+		}
+		components, _, _ := unstructured.NestedSlice(u.Object, "report", "components", "components")
+		component := components[0].(map[string]any)
+		for _, dropped := range []string{"properties", "bom-ref"} {
+			if _, ok := component[dropped]; ok {
+				t.Errorf("%s component kept %s", kind, dropped)
+			}
+		}
+		for _, kept := range []string{"name", "version", "type", "purl", "licenses"} {
+			if _, ok := component[kept]; !ok {
+				t.Errorf("%s component lost %s", kind, kept)
+			}
+		}
+		if n, _, _ := unstructured.NestedInt64(u.Object, "report", "summary", "dependenciesCount"); n != 1 {
+			t.Errorf("%s lost summary.dependenciesCount", kind)
+		}
+		if format, _, _ := unstructured.NestedString(u.Object, "report", "components", "bomFormat"); format != "CycloneDX" {
+			t.Errorf("%s lost bomFormat", kind)
+		}
+	}
+
+	other := trivySBOM("SbomReport", "example.com/v1")
+	if _, err := DropUnstructuredManagedFields(other); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, _ := unstructured.NestedFieldNoCopy(other.Object, "report", "components", "dependencies"); !found {
+		t.Error("an SbomReport of another group lost its dependency graph")
+	}
+}
+
+// A kind the transform trims must be read live, or its detail view and YAML
+// silently miss fields.
+func TestTransformOmitsFieldsCoversEveryTrimmedKind(t *testing.T) {
+	cases := []struct {
+		gvr schema.GroupVersionResource
+		obj *unstructured.Unstructured
+	}{
+		{schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "sbomreports"}, trivySBOM("SbomReport", "aquasecurity.github.io/v1alpha1")},
+		{schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "clustersbomreports"}, trivySBOM("ClusterSbomReport", "aquasecurity.github.io/v1alpha1")},
+		{schema.GroupVersionResource{Group: "longhorn.io", Version: "v1beta2", Resource: "engines"}, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "longhorn.io/v1beta2", "kind": "Engine",
+			"metadata": map[string]any{"name": "e"}, "status": map[string]any{"snapshots": map[string]any{"s1": map[string]any{}}},
+		}}},
+		{schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
+			"metadata": map[string]any{"name": "widgets.example.com"},
+			"spec":     map[string]any{"conversion": map[string]any{"strategy": "None"}},
+		}}},
+	}
+	for _, tc := range cases {
+		before := tc.obj.DeepCopy()
+		if _, err := DropUnstructuredManagedFields(tc.obj); err != nil {
+			t.Fatal(err)
+		}
+		if equality.Semantic.DeepEqual(before.Object, tc.obj.Object) {
+			t.Fatalf("%s: fixture is not trimmed by the transform", tc.gvr.Resource)
+		}
+		if !TransformOmitsFields(tc.gvr) {
+			t.Errorf("%s is trimmed by the transform but TransformOmitsFields says it is whole", tc.gvr.Resource)
+		}
+	}
+	if TransformOmitsFields(schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "vulnerabilityreports"}) {
+		t.Error("vulnerabilityreports are cached whole")
 	}
 }

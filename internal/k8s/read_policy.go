@@ -12,21 +12,21 @@ import (
 
 // RequiresExactNamespaceAccess reports whether namespace visibility alone is
 // insufficient to read the resolved resource. Trivy findings can quote secrets,
-// and a MetalLB BGPPeer can hold its session password inline.
+// MetalLB BGPPeers can hold session passwords, and some kagent kinds can
+// hold literal request headers or runtime environment credentials.
 func RequiresExactNamespaceAccess(gvr schema.GroupVersionResource) bool {
-	return gvr.Group == aicontext.TrivyGroup ||
-		gvr.Group == metalLBGroup && gvr.Resource == "bgppeers" ||
+	return topology.ExactAccessCRD(gvr) ||
 		gvr.Group == "" && (gvr.Resource == "secrets" || gvr.Resource == "limitranges") ||
 		gvr.Group == "rbac.authorization.k8s.io" && (gvr.Resource == "roles" || gvr.Resource == "rolebindings")
 }
 
 // ExactNamespaceAccessResource resolves the resource needing the caller's own
 // permission beyond namespace visibility. Only resource == "" means no exact gate; an empty group names the core API.
-func ExactNamespaceAccessResource(kind, requestedGroup string) (group, resource string) {
+func ExactNamespaceAccessResource(disc *ResourceDiscovery, kind, requestedGroup string) (group, resource string) {
 	gvr, ok := BuiltinGVRAnyGroup(kind)
 	ok = ok && (requestedGroup == "" || requestedGroup == gvr.Group)
 	if !ok {
-		gvr, ok = ExactAccessCRDGVR(kind, requestedGroup)
+		gvr, ok = ExactAccessCRDGVR(disc, kind, requestedGroup)
 	}
 	if ok && RequiresExactNamespaceAccess(gvr) {
 		return gvr.Group, gvr.Resource
@@ -45,7 +45,7 @@ func ExactNamespaceAccessNode(n *topology.Node) (group, resource string, resolve
 	if resource == "" {
 		kind, _ := n.Data["resourceKind"].(string)
 		b, builtin := resourceid.BuiltinForKind(kind)
-		exact := group == aicontext.TrivyGroup || group == metalLBGroup && strings.EqualFold(kind, "BGPPeer") || builtin && b.Group == group && RequiresExactNamespaceAccess(schema.GroupVersionResource{Group: b.Group, Resource: b.Resource})
+		exact := group == aicontext.TrivyGroup || group == metalLBGroup && strings.EqualFold(kind, "BGPPeer") || isKagentCredentialKind(group, kind) || builtin && b.Group == group && RequiresExactNamespaceAccess(schema.GroupVersionResource{Group: b.Group, Resource: b.Resource})
 		return "", "", !exact
 	}
 	if RequiresExactNamespaceAccess(schema.GroupVersionResource{Group: group, Resource: resource}) {

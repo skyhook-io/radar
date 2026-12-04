@@ -48,7 +48,7 @@ func buildMutationVerification(ctx context.Context, dynClient dynamic.Interface,
 		}
 		gvr := opts.GVR
 		if gvr.Empty() {
-			resolved, _, err := resolveMutationGVR(opts.Kind, opts.Group)
+			resolved, _, err := resolveMutationGVR(ctx, opts.Kind, opts.Group)
 			if err != nil {
 				out["error"] = err.Error()
 				return out
@@ -100,7 +100,7 @@ func buildMutationVerification(ctx context.Context, dynClient dynamic.Interface,
 		out["rollout"] = rollout
 	}
 	cacheSnapshot := false
-	if pods := summarizeSelectedPods(post); len(pods) > 0 {
+	if pods := summarizeSelectedPods(ctx, post); len(pods) > 0 {
 		pods["source"] = "informer_cache"
 		pods["mayBeStale"] = true
 		out["pods"] = pods
@@ -545,8 +545,9 @@ func jsonPath(path []string) string {
 	return "/" + strings.Join(path, "/")
 }
 
-func resolveMutationGVR(kind, group string) (schema.GroupVersionResource, bool, error) {
-	if disc := k8s.GetResourceDiscovery(); disc != nil {
+func resolveMutationGVR(ctx context.Context, kind, group string) (schema.GroupVersionResource, bool, error) {
+	disc := k8s.BoundOrCurrent(ctx).Discovery()
+	if disc != nil {
 		if group != "" {
 			if ar, ok := disc.GetResourceWithGroup(kind, group); ok {
 				return schema.GroupVersionResource{Group: ar.Group, Version: ar.Version, Resource: ar.Name}, ar.Namespaced, nil
@@ -557,12 +558,12 @@ func resolveMutationGVR(kind, group string) (schema.GroupVersionResource, bool, 
 	}
 
 	if gvr, ok := k8s.BuiltinGVR(kind, group); ok {
-		clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group)
+		clusterScoped, _, _ := disc.ClassifyKindScope(kind, group)
 		return gvr, !clusterScoped, nil
 	}
 	if group == "" {
 		if gvr, ok := k8s.BuiltinGVRAnyGroup(kind); ok {
-			clusterScoped, _, _ := k8s.ClassifyKindScope(kind, gvr.Group)
+			clusterScoped, _, _ := disc.ClassifyKindScope(kind, gvr.Group)
 			return gvr, !clusterScoped, nil
 		}
 	}
@@ -666,7 +667,7 @@ func compactConditions(obj *unstructured.Unstructured) []map[string]any {
 	return out
 }
 
-func summarizeSelectedPods(obj *unstructured.Unstructured) map[string]any {
+func summarizeSelectedPods(ctx context.Context, obj *unstructured.Unstructured) map[string]any {
 	if obj == nil || obj.GetNamespace() == "" {
 		return nil
 	}
@@ -682,7 +683,7 @@ func summarizeSelectedPods(obj *unstructured.Unstructured) map[string]any {
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(selectorMap, &selector); err != nil {
 		return map[string]any{"error": fmt.Sprintf("invalid selector: %v", err)}
 	}
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil
 	}
@@ -754,7 +755,7 @@ func relatedIssuesForObject(ctx context.Context, obj *unstructured.Unstructured)
 	if obj == nil {
 		return nil
 	}
-	provider := issues.NewCacheProvider()
+	provider := issues.NewCacheProviderFor(k8s.BoundOrCurrent(ctx))
 	if provider == nil {
 		return nil
 	}

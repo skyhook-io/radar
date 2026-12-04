@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react'
 import { Virtuoso } from 'react-virtuoso'
-import type { TrafficFlow, TrafficEndpoint } from '../../types'
+import type { TrafficFlow, TrafficEndpoint, TrafficPolicyRef } from '../../types'
 import { clsx } from 'clsx'
 import { dedupeHTTPPairs } from './trafficFilters'
 import { ChevronDown, ChevronUp, ShieldCheck } from 'lucide-react'
@@ -410,8 +410,12 @@ function endpointNote(ep: TrafficEndpoint): string {
   return ep.ip ? 'not identified' : ''
 }
 
-function policyRef(p: { kind: string; namespace?: string; name: string }): string {
-  return p.namespace ? `${p.namespace}/${p.name}` : p.name
+/** Kind and name as the reader would look the policy up. Calico's own
+ *  NetworkPolicy shares its kind with the Kubernetes one, so it is named. */
+function policyLabel(p: TrafficPolicyRef): string {
+  const kind = p.group === 'projectcalico.org' && p.kind === 'NetworkPolicy' ? 'Calico NetworkPolicy' : p.kind
+  const name = p.namespace ? `${p.namespace}/${p.name}` : p.name
+  return `${kind} ${name}${p.tierDefault ? " (no rule matched; its tier's default deny)" : ''}`
 }
 
 function PolicyCorrelation({ flow }: { flow: TrafficFlow }) {
@@ -475,12 +479,12 @@ function PolicyCorrelation({ flow }: { flow: TrafficFlow }) {
   // allow on a dropped flow — at another layer (L3 allowed, then dropped at
   // L7) or at the other end — and that is not why the packet was dropped.
   const attribution = hubbleDenied.length > 0
-    ? { text: `Blocked by ${hubbleDenied.map((p) => `${p.kind} ${policyRef(p)}`).join(', ')}`, tone: 'unhealthy' as StatusTone }
+    ? { text: `Blocked by ${hubbleDenied.map(policyLabel).join(', ')}`, tone: 'unhealthy' as StatusTone }
     : withheld > 0
       ? { text: `Blocked by ${withheld === 1 ? 'a policy' : `${withheld} policies`} you don't have permission to read`, tone: 'unhealthy' as StatusTone }
       : null
   const alsoAllowed = hubbleAllowed.length > 0
-    ? `The plugin also recorded ${hubbleAllowed.map((p) => `${p.kind} ${policyRef(p)}`).join(', ')} allowing this flow at another layer or at the other end — not the reason for the drop.`
+    ? `The plugin also recorded ${hubbleAllowed.map(policyLabel).join(', ')} allowing this flow at another layer or at the other end. That is not the reason for the drop.`
     : ''
 
   if (!canQuery && !attribution) {

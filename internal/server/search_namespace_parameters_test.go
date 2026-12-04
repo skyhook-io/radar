@@ -41,9 +41,9 @@ func TestSearchNamespaceParametersMatchNamedTerms(t *testing.T) {
 		t.Fatal("CRD discovery did not complete")
 	}
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("restricted", nil, &auth.UserPermissions{AllowedNamespaces: []string{"default"}})
-	env.srv.permCache.Set("unrestricted", nil, &auth.UserPermissions{})
-	env.srv.permCache.Set("no-access", nil, &auth.UserPermissions{AllowedNamespaces: []string{}})
+	env.srv.seedUserPerms("restricted", nil, &auth.UserPermissions{AllowedNamespaces: []string{"default"}})
+	env.srv.seedUserPerms("unrestricted", nil, &auth.UserPermissions{})
+	env.srv.seedUserPerms("no-access", nil, &auth.UserPermissions{AllowedNamespaces: []string{}})
 
 	for _, tc := range []struct {
 		name, user, pin, terms, value, control string

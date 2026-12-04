@@ -31,7 +31,7 @@ func (s *Server) callerReadsAllNamespaces(r *http.Request) bool {
 	if user == nil || s.permCache == nil {
 		return true
 	}
-	perms := s.permCache.Get(user.Username, user.Groups)
+	perms := k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups)
 	return perms != nil && perms.AllowedNamespaces == nil
 }
 
@@ -43,8 +43,9 @@ func (s *Server) recentChangeReadFilter(ctx context.Context) func(issuesapi.Rece
 		return nil
 	}
 	authz := s.changeAuthorizerForCtx(ctx)
+	disc := k8s.BoundOrCurrent(ctx).Discovery()
 	return func(c issuesapi.RecentChange) bool {
-		return k8s.ChangeReadAllowed(c.Kind, c.APIVersion, c.Namespace, authz)
+		return disc.ChangeReadAllowed(c.Kind, c.APIVersion, c.Namespace, authz)
 	}
 }
 
@@ -55,8 +56,19 @@ func (s *Server) recentChangeViewer(ctx context.Context) meaningfulchanges.Viewe
 	if user == nil {
 		return meaningfulchanges.Viewer{}
 	}
+	canGetPods := map[string]bool{}
 	return meaningfulchanges.Viewer{
-		CanReadPods:     func(namespace string) bool { return s.canReadUser(ctx, user, "", "pods", namespace, "get") },
+		CanReadPods: func(namespace string) bool {
+			if namespace == "" {
+				return false
+			}
+			allowed, checked := canGetPods[namespace]
+			if !checked {
+				allowed = s.canReadUser(ctx, user, "", "pods", namespace, "get")
+				canGetPods[namespace] = allowed
+			}
+			return allowed
+		},
 		CanReadConsumer: s.recentChangeReadFilter(ctx),
 	}
 }
@@ -79,17 +91,26 @@ func (s *Server) recentChangeViewer(ctx context.Context) meaningfulchanges.Viewe
 //	filter=    optional CEL predicate over each row (bindings include source)
 //	limit=     default 200, max 1000 (counts issue groups, not member objects)
 //	view=      flat → raw pre-fold evidence rows (debug); default → grouped
+//	           blockers → one row per verified shared scheduling blocker
+//	blocker=   with view=blockers, list the blocker’s workload issues
+//	after=     continue a blocker member page after this workload issue ID
 func (s *Server) handleIssues(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
-	provider := issues.NewCacheProvider()
+	conn := k8s.BoundOrCurrent(r.Context())
+	provider := issues.NewCacheProviderFor(conn)
 	if provider == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return
 	}
 
 	q := r.URL.Query()
+	blockerView := q.Get("view") == "blockers"
+	if err := issues.ValidateSchedulingBlockerQuery(blockerView, q.Get("blocker"), q.Get("after")); err != nil {
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	// Auth-filter the requested namespaces. nil = "all namespaces" (user
 	// is unrestricted); non-nil empty = "user has no access to anything
@@ -103,7 +124,7 @@ func (s *Server) handleIssues(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusForbidden, "no access to the requested namespace(s)")
 			return
 		}
-		s.writeJSON(w, map[string]any{"issues": []any{}, "total": 0, "total_matched": 0})
+		s.writeJSON(w, issuesapi.Response{Issues: []issuesapi.Issue{}, SchedulingBlockerView: blockerView})
 		return
 	}
 
@@ -136,21 +157,29 @@ func (s *Server) handleIssues(w http.ResponseWriter, r *http.Request) {
 	}
 
 	composeFilters := filters
+	if blockerView {
+		provider.ReadSchedulingBlockerEvidence(r.Context())
+		composeFilters.Severities = nil
+		composeFilters.FoldSchedulingAvailability = true
+	}
 	composeFilters.Limit = issues.NoLimit
 	composeFilters.Filter = nil
 	out, stats := issues.ComposeWithStats(provider, composeFilters)
 	helmIssues, _, helmUnchecked, helmIncomplete := s.nativeHelmIssuesForRequest(r, nil, filters.Kinds, "")
-	out, stats = issues.MergeExternalIssues(out, stats, filters, helmIssues)
-	// Shared base response shape (issues.ListResponse); surfaces add their
-	// own enrichments after this point.
-	resp := issues.NewListResponse(out, stats)
+	var resp issues.ListResponse
+	if blockerView {
+		resp = issues.ProjectSchedulingBlockerList(out, stats, filters, helmIssues, provider, q.Get("blocker"), q.Get("after"))
+	} else {
+		out, stats = issues.MergeExternalIssues(out, stats, filters, helmIssues)
+		resp = issues.NewListResponse(out, stats)
+	}
 	if helmIncomplete {
 		resp.UncheckedSources = append(resp.UncheckedSources, helmUnchecked)
 	}
 	resp.ClusterContext = provider.ClusterContextForIssues(namespaces, func(group, resource string) bool {
-		return s.canRead(r, group, resource, "kube-system", "list")
+		return len(s.getUserNamespaces(r, []string{"kube-system"})) > 0 && s.canRead(r, group, resource, "kube-system", "list")
 	})
-	if len(namespaces) == 1 && stats.TotalMatched == len(out) && meaningfulchanges.IssueChangesQueryEligible(q.Get("kind"), q.Get("filter"), q.Get("severity")) {
+	if !blockerView && len(namespaces) == 1 && stats.TotalMatched == len(out) && meaningfulchanges.IssueChangesQueryEligible(q.Get("kind"), q.Get("filter"), q.Get("severity")) {
 		if recentChangesReason := meaningfulchanges.IssueChangesReason(out); recentChangesReason != "" {
 			recentResult, err := meaningfulchanges.Recent(r.Context(), meaningfulchanges.Query{
 				Namespaces: []string{namespaces[0]},
@@ -172,20 +201,25 @@ func (s *Server) handleIssues(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if result := k8s.GetCachedPermissionResult(); result != nil {
+	if result := conn.CachedPermissionResult(); result != nil {
 		if visibility := k8s.BuildVisibilitySummary(result, k8s.VisibilityNamespace(namespaces)); visibility != nil {
 			resp.Visibility = visibility
 		}
+	}
+	if blockerView && !k8s.StillBound(r.Context()) {
+		s.writeReadFailure(w, "", errReadHandlesChanged, nil)
+		return
 	}
 	s.writeJSON(w, resp)
 }
 
 func (s *Server) issueClusterScopedAccess(r *http.Request) func(kind, group string) bool {
+	conn := k8s.BoundOrCurrent(r.Context())
 	return func(kind, group string) bool {
 		if auth.UserFromContext(r.Context()) == nil {
 			return true
 		}
-		clusterScoped, gvrGroup, gvrResource := k8s.ClassifyKindScope(kind, group)
+		clusterScoped, gvrGroup, gvrResource := conn.Discovery().ClassifyKindScope(kind, group)
 		if !clusterScoped {
 			return false
 		}
@@ -194,6 +228,7 @@ func (s *Server) issueClusterScopedAccess(r *http.Request) func(kind, group stri
 }
 
 func (s *Server) issueRelatedResourceAccess(r *http.Request) func(issues.Ref) bool {
+	conn := k8s.BoundOrCurrent(r.Context())
 	return func(ref issues.Ref) bool {
 		if auth.UserFromContext(r.Context()) == nil {
 			return true
@@ -210,7 +245,7 @@ func (s *Server) issueRelatedResourceAccess(r *http.Request) func(issues.Ref) bo
 			}
 			return true
 		}
-		clusterScoped, group, resource := k8s.ClassifyKindScope(ref.Kind, ref.Group)
+		clusterScoped, group, resource := conn.Discovery().ClassifyKindScope(ref.Kind, ref.Group)
 		return clusterScoped && s.canRead(r, group, resource, "", "get")
 	}
 }
@@ -284,11 +319,13 @@ func (s *Server) nativeHelmIssuesForRequest(r *http.Request, namespaces []string
 // request naming it pays for the read. A native Helm release (kind
 // HelmRelease, group helm.sh) is composed from its storage read as the
 // caller, and that one read also serves its history.
+// ?view=blockers attaches verified shared blocker membership to local issues.
 func (s *Server) handleResourceIssues(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
-	provider := issues.NewCacheProvider()
+	conn := k8s.BoundOrCurrent(r.Context())
+	provider := issues.NewCacheProviderFor(conn)
 	if provider == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return
@@ -298,6 +335,9 @@ func (s *Server) handleResourceIssues(w http.ResponseWriter, r *http.Request) {
 		namespace = ""
 	}
 	correlateID := r.URL.Query().Get("correlate")
+	if namespace != "" && r.URL.Query().Get("view") == "blockers" {
+		provider.ReadSchedulingBlockerEvidence(r.Context())
+	}
 	var correlate []string
 	if correlateID != "" {
 		correlate = []string{correlateID}
@@ -321,7 +361,7 @@ func (s *Server) handleResourceIssues(w http.ResponseWriter, r *http.Request) {
 	withheld.Issues += s.clusterScopedSubjectIssuesWithheld(r, provider, read.related, group, kind, namespace, name)
 	coverage := resourceIssuesCoverageOK
 	if !read.nativeHelm {
-		coverage = resourceIssuesCoverage(kind, group, namespace)
+		coverage = resourceIssuesCoverage(conn, kind, group, namespace)
 	}
 	resp := ResourceIssuesResponse{
 		Issues:            read.related,
@@ -330,7 +370,7 @@ func (s *Server) handleResourceIssues(w http.ResponseWriter, r *http.Request) {
 		CorrelationStatus: read.correlationStatus[correlateID],
 	}
 	if kind == "CronJob" && (group == "batch" || group == "") && namespace != "" && s.canRead(r, "", "events", namespace, "list") {
-		resp.SchedulingReport = k8s.GetCronJobSchedulingEvidence(namespace, name)
+		resp.SchedulingReport = k8s.GetCronJobSchedulingEvidence(conn, namespace, name)
 	}
 	if kind == "Node" && group == "" && namespace == "" && s.canRead(r, "", "nodes", "", "list") {
 		resp.NodeCertificateReport = provider.NodeCertificateReport(name)
@@ -338,18 +378,22 @@ func (s *Server) handleResourceIssues(w http.ResponseWriter, r *http.Request) {
 	if withheld.Issues > 0 {
 		resp.Withheld = &withheld
 	}
-	if result := k8s.GetCachedPermissionResult(); result != nil {
+	if result := conn.CachedPermissionResult(); result != nil {
 		var namespaces []string
 		if namespace != "" {
 			namespaces = []string{namespace}
 		}
 		resp.Visibility = k8s.BuildVisibilitySummary(result, k8s.VisibilityNamespace(namespaces))
 	}
-	if k8s.GetResourceCache() != read.subjectCache {
+	if resourceIssuesHandlesChanged(conn, read.subjectCache, read.subjectDynamic) {
 		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 		return
 	}
 	s.writeJSON(w, resp)
+}
+
+func resourceIssuesHandlesChanged(conn *k8s.Connection, cache *k8s.ResourceCache, dyn *k8s.DynamicResourceCache) bool {
+	return conn.ResourceCache() != cache || (dyn != nil && (conn.DynamicResourceCache() != dyn || dyn.IsStopped()))
 }
 
 // resourceIssuesTarget names the resource a per-resource issues read is
@@ -371,6 +415,7 @@ type resourceIssuesRead struct {
 	evidenceWithheld map[string]bool
 	nativeHelm       bool
 	subjectCache     *k8s.ResourceCache
+	subjectDynamic   *k8s.DynamicResourceCache
 	// correlationStatus is the envelope's correlation_status per correlated
 	// id; empty for an id that was found.
 	correlationStatus map[string]string
@@ -402,8 +447,9 @@ func (s *Server) readResourceIssues(r *http.Request, provider *issues.CacheProvi
 	// passing a plural can't silently get an empty result. Canonical (PascalCase)
 	// input passes straight through the rawKind fallback when discovery can't
 	// resolve it (e.g. not yet connected).
+	conn := k8s.BoundOrCurrent(r.Context())
 	kind := rawKind
-	if disc := k8s.GetResourceDiscovery(); disc != nil {
+	if disc := conn.Discovery(); disc != nil {
 		if gvr, ok := disc.GetGVRWithGroup(rawKind, group); ok {
 			if canonical := disc.GetKindForGVR(gvr); canonical != "" {
 				kind = canonical
@@ -428,7 +474,7 @@ func (s *Server) readResourceIssues(r *http.Request, provider *issues.CacheProvi
 	// the singular and plural route names are matched here.
 	nativeHelm := issues.KindFilterIncludes([]string{rawKind}, "HelmRelease", "helmreleases") && group == issues.NativeHelmGroup && namespace != ""
 
-	subjectCache, _, _ := provider.CacheIdentity()
+	subjectCache, subjectDynamic, _ := provider.CacheIdentity()
 	evidenceWithheld := map[string]bool{}
 	var unchecked []issuesapi.UncheckedSource
 	var related []issues.Issue
@@ -459,14 +505,14 @@ func (s *Server) readResourceIssues(r *http.Request, provider *issues.CacheProvi
 		}, group, kind, namespace, name)
 	}
 	read.kind = kind
-	if k8s.GetResourceCache() != subjectCache {
+	if resourceIssuesHandlesChanged(conn, subjectCache, subjectDynamic) {
 		return read, errReadHandlesChanged
 	}
 	if related == nil {
 		related = []issues.Issue{}
 	}
 	read.related, read.unchecked, read.evidenceWithheld = related, unchecked, evidenceWithheld
-	read.nativeHelm, read.subjectCache = nativeHelm, subjectCache
+	read.nativeHelm, read.subjectCache, read.subjectDynamic = nativeHelm, subjectCache, subjectDynamic
 	for _, id := range correlate {
 		status, history, err := s.correlateResourceIssue(r, related, id, helmReleases)
 		if err != nil {
@@ -530,7 +576,7 @@ func (s *Server) clusterScopedSubjectIssuesWithheld(r *http.Request, provider is
 	if namespace != "" || auth.UserFromContext(r.Context()) == nil {
 		return 0
 	}
-	resolvedGroup, resource, clusterScoped, ok := k8s.ResolveChangeGVR(kind, group)
+	resolvedGroup, resource, clusterScoped, ok := k8s.BoundOrCurrent(r.Context()).Discovery().ResolveChangeGVR(kind, group)
 	if !ok || !clusterScoped || s.issueClusterScopedAccess(r)(kind, resolvedGroup) {
 		return 0
 	}
@@ -571,9 +617,11 @@ func (s *Server) clusterScopedSubjectIssuesWithheld(r *http.Request, provider is
 
 // resourceIssuesCoverage reports whether the issues engine has the subject's
 // kind to read: a typed informer, or a dynamic one synced for its namespace.
-func resourceIssuesCoverage(kind, group, namespace string) string {
-	if cache := k8s.GetResourceCache(); cache != nil {
-		if g, resource, _, ok := k8s.ResolveChangeGVR(kind, group); ok {
+func resourceIssuesCoverage(conn *k8s.Connection, kind, group, namespace string) string {
+	cache := conn.ResourceCache()
+	disc := conn.Discovery()
+	if cache != nil {
+		if g, resource, _, ok := disc.ResolveChangeGVR(kind, group); ok {
 			if b, builtin := resourceid.BuiltinForKind(kind); builtin && b.Group == g {
 				if synced, known := cache.InformerSynced(resource); known {
 					switch {
@@ -587,10 +635,9 @@ func resourceIssuesCoverage(kind, group, namespace string) string {
 			}
 		}
 	}
-	disc := k8s.GetResourceDiscovery()
-	dyn := k8s.GetDynamicResourceCache()
+	dyn := conn.DynamicResourceCache()
 	if disc == nil || dyn == nil {
-		if k8s.GetResourceCache().CustomResourcesPending() {
+		if cache.CustomResourcesPendingWith(dyn) {
 			return resourceIssuesCoverageSyncing
 		}
 		return resourceIssuesCoverageNotWatched
@@ -653,6 +700,7 @@ func (s *Server) issueSubjectAccess(r *http.Request) func(issues.Ref) bool {
 		return func(issues.Ref) bool { return true }
 	}
 	inNamespace := s.callerNamespaces(r)
+	disc := k8s.BoundOrCurrent(r.Context()).Discovery()
 	return func(ref issues.Ref) bool {
 		if ref.Namespace == "" {
 			return true // cluster-scoped rows are CanReadClusterScoped's
@@ -667,6 +715,13 @@ func (s *Server) issueSubjectAccess(r *http.Request) func(issues.Ref) bool {
 			case strings.EqualFold(ref.Kind, "LimitRange"):
 				return s.canRead(r, "", "limitranges", ref.Namespace, "get")
 			}
+			return true
+		}
+		// Custom resources the drawer opens only with the caller's own access
+		// to the kind (a kagent RemoteMCPServer, a MetalLB BGPPeer) open their
+		// issues only with it too.
+		if gvr, ok := k8s.ExactAccessCRDResource(disc, ref.Kind, ref.Group); ok {
+			return s.canRead(r, gvr.Group, gvr.Resource, ref.Namespace, "get")
 		}
 		return true
 	}

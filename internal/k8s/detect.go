@@ -76,8 +76,8 @@ type NodeStartupCorroboration struct {
 // layer: each reads the live cache and returns []Detection. internal/issues is
 // the layer ABOVE them —
 // it classifies each Detection into a symptom Category, resolves its Subject,
-// and folds replica fan-out into the public grouped Issue model; the home
-// dashboard and MCP also consume Detections directly. So this is the bottom
+// and folds replica fan-out into the public grouped Issue model; the Home
+// dashboard also consumes Detections directly. So this is the bottom
 // tier of the pipeline (detectors → classify/group → render) — the generalized
 // successor to the v0 standalone "problems" feature, NOT a parallel surface to
 // issues.
@@ -89,6 +89,8 @@ type Detection struct {
 	TerminatingRemovals        map[string]issuesapi.FinalizerRemoval `json:"-"`
 	ConditionalCleanup         *issuesapi.ConditionalCleanup         `json:"-"`
 	NodeStartupCorroboration   *NodeStartupCorroboration             `json:"-"`
+	SchedulingBlocker          *issuesapi.SchedulingBlocker          `json:"-"`
+	SchedulingPodUID           string                                `json:"-"`
 	MessageBeforeCorroboration string                                `json:"-"`
 	Kind                       string
 	Namespace                  string
@@ -1985,20 +1987,22 @@ func rolloutRWOVolumeDetail(cache *ResourceCache, d *appsv1.Deployment) string {
 		pvcs[0].Name)
 }
 
-// mountedVolumeNames is the set of pod-template volume names actually mounted by
-// a container (main or init). A defined-but-unmounted volume can't cause an
-// attach conflict, so the detector ignores it.
 func mountedVolumeNames(spec corev1.PodSpec) map[string]bool {
 	out := map[string]bool{}
-	add := func(containers []corev1.Container) {
-		for _, c := range containers {
-			for _, m := range c.VolumeMounts {
-				out[m.Name] = true
-			}
+	add := func(mounts []corev1.VolumeMount) {
+		for _, mount := range mounts {
+			out[mount.Name] = true
 		}
 	}
-	add(spec.InitContainers)
-	add(spec.Containers)
+	for _, c := range spec.InitContainers {
+		add(c.VolumeMounts)
+	}
+	for _, c := range spec.Containers {
+		add(c.VolumeMounts)
+	}
+	for _, c := range spec.EphemeralContainers {
+		add(c.VolumeMounts)
+	}
 	return out
 }
 
@@ -2406,8 +2410,9 @@ func scaledToZeroBackingWorkload(cache *ResourceCache, svc *corev1.Service) (sca
 	// best-effort via the dynamic cache. A matching Rollout can be active (vetoes
 	// dormancy), dormant, or unresolvable (a spec.workloadRef we can't follow -
 	// unknown). The dynamic List is a cache read, so a background context suffices.
+	conn := cache.connection()
 	rolloutListOutcome := rolloutLookupConclusive
-	rolloutList, err := cache.ListDynamicWithGroup(context.Background(), "Rollout", svc.Namespace, "argoproj.io")
+	rolloutList, err := cache.ListDynamicWithGroup(WithConnection(context.Background(), conn), "Rollout", svc.Namespace, "argoproj.io")
 	switch {
 	case err == nil:
 		for _, r := range rolloutList {
@@ -2420,7 +2425,7 @@ func scaledToZeroBackingWorkload(cache *ResourceCache, svc *corev1.Service) (sca
 				sawUnknownMatching = true
 			}
 		}
-	case errors.Is(err, ErrDynamicNotReady) && cache.CustomResourcesPending():
+	case errors.Is(err, ErrDynamicNotReady) && cache.CustomResourcesPendingWith(conn.DynamicResourceCache()):
 		rolloutListOutcome = rolloutLookupTransient
 	case errors.Is(err, ErrUnknownDynamicKind) || errors.Is(err, ErrDynamicNotReady):
 		// Absent CRD or dynamic support not wired = a clean no-match (Rollouts
@@ -2453,7 +2458,7 @@ func scaledToZeroBackingWorkload(cache *ResourceCache, svc *corev1.Service) (sca
 	case sawDormantTyped:
 		return true, rolloutLookupConclusive
 	case sawDormantRollout:
-		if rolloutListOutcome == rolloutLookupConclusive && rolloutNamespaceSynced(svc.Namespace) {
+		if rolloutListOutcome == rolloutLookupConclusive && rolloutNamespaceSynced(conn, svc.Namespace) {
 			return true, rolloutLookupConclusive
 		}
 		// An incomplete Rollout scan could be hiding an active sibling, so don't
@@ -2466,7 +2471,7 @@ func scaledToZeroBackingWorkload(cache *ResourceCache, svc *corev1.Service) (sca
 		if rolloutListOutcome != rolloutLookupConclusive {
 			return false, rolloutListOutcome
 		}
-		if !rolloutNamespaceSynced(svc.Namespace) {
+		if !rolloutNamespaceSynced(conn, svc.Namespace) {
 			return false, rolloutLookupTransient
 		}
 		return false, rolloutLookupConclusive
@@ -2575,8 +2580,8 @@ func rolloutDesiredReplicas(r *unstructured.Unstructured) (int64, bool) {
 // forces the caller to stay transient; when sync state is indeterminate (no
 // discovery or dynamic cache wired) we trust the read rather than flap every
 // no-match into "re-check shortly".
-func rolloutNamespaceSynced(namespace string) bool {
-	disc := GetResourceDiscovery()
+func rolloutNamespaceSynced(conn *Connection, namespace string) bool {
+	disc := conn.Discovery()
 	if disc == nil {
 		return true
 	}
@@ -2584,7 +2589,7 @@ func rolloutNamespaceSynced(namespace string) bool {
 	if !ok {
 		return true
 	}
-	dc := GetDynamicResourceCache()
+	dc := conn.DynamicResourceCache()
 	if dc == nil {
 		return true
 	}

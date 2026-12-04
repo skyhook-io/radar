@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,7 +19,20 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/settings"
 	"github.com/skyhook-io/radar/internal/timeline"
+	"github.com/skyhook-io/radar/pkg/prom"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 )
+
+func TestValidateStartupWorkloadMetricsScope(t *testing.T) {
+	if err := validateStartupWorkloadMetricsScope(AppConfig{}.WorkloadMetricsScope); err != nil {
+		t.Fatalf("default startup configuration: %v", err)
+	}
+	invalid := prom.WorkloadMetricsScope{SingleCluster: true, ClusterLabels: map[string]string{"cluster": "dev"}}
+	if err := validateStartupWorkloadMetricsScope(invalid); err == nil {
+		t.Fatal("startup accepted conflicting workload metrics scope flags")
+	}
+}
 
 func TestBuildTimelineStoreConfig(t *testing.T) {
 	t.Run("memory preserves history limit", func(t *testing.T) {
@@ -555,5 +572,116 @@ func TestValidateNamespaceFanout(t *testing.T) {
 	err = validateNamespaceFanout(long, "ns-3", 20)
 	if !errors.As(err, &fanout) || fanout.Listed != 22 || fanout.ContextNamespace != "" || fanout.Candidates() != 22 {
 		t.Fatalf("list longer than the cap: err = %#v", err)
+	}
+}
+
+type startupCloseStore struct {
+	timeline.EventStore
+	release <-chan struct{}
+	closed  chan<- struct{}
+}
+
+func (s startupCloseStore) Close() error {
+	<-s.release
+	defer close(s.closed)
+	return s.EventStore.Close()
+}
+
+func TestInitializeClusterClosesFailedCandidate(t *testing.T) {
+	for _, scenario := range []string{"access", "subsystems", "admission"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Cleanup(k8s.SnapshotTestConnection())
+			k8s.ResetTestState()
+			t.Cleanup(k8s.ResetTestState)
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`)
+			}))
+			t.Cleanup(api.Close)
+			cfg := &rest.Config{Host: api.URL}
+			build := k8s.InstallTestConnection("startup", cfg, kubernetes.NewForConfigOrDie(cfg), nil)
+			t.Cleanup(build.Close)
+			var typed *k8s.ResourceCache
+			k8s.RegisterIntegrationBuilder(func(context.Context, *k8s.Connection) (io.Closer, func()) {
+				typed = build.ResourceCache()
+				return nil, nil
+			})
+			t.Cleanup(func() { k8s.RegisterIntegrationBuilder(nil) })
+			binding := make(chan *timeline.StoreBinding, 1)
+			release, closed := make(chan struct{}), make(chan struct{})
+			releaseClose := sync.OnceFunc(func() { close(release) })
+			defer releaseClose()
+			k8s.RegisterTimelineInit(func(b *timeline.StoreBinding) error {
+				if scenario == "access" {
+					if err := b.InitStore(timeline.DefaultStoreConfig()); err != nil {
+						t.Error(err)
+					} else {
+						timeline.SetStoreForTest(startupCloseStore{b.Store(), release, closed})
+					}
+				}
+				binding <- b
+				if scenario == "subsystems" {
+					return errors.New("cannot initialize timeline")
+				}
+				return nil
+			})
+			t.Cleanup(func() { k8s.RegisterTimelineInit(nil) })
+			previousProbe := clusterConnectionProbe
+			t.Cleanup(func() { clusterConnectionProbe = previousProbe })
+			clusterConnectionProbe = func(ctx context.Context) error {
+				if scenario == "access" {
+					select {
+					case b := <-binding:
+						binding <- b
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+					return errors.New("connection refused")
+				}
+				return nil
+			}
+			if scenario == "admission" {
+				k8s.CloseConnectionAdmissions()
+			}
+
+			startupDone := make(chan struct{})
+			go func() {
+				InitializeCluster()
+				close(startupDone)
+			}()
+			select {
+			case <-startupDone:
+			case <-time.After(5 * time.Second):
+				t.Fatal("startup waited for the failed candidate's timeline to close")
+			}
+			if scenario == "access" {
+				releaseClose()
+				select {
+				case <-closed:
+				case <-time.After(5 * time.Second):
+					t.Fatal("access failure did not close the startup timeline")
+				}
+			}
+			if k8s.Current() != build || !build.PortForwards().Closed() || build.ID() != "" ||
+				!(<-binding).Retired() || k8s.ServingConnectionID() != "" {
+				t.Fatal("startup failure left the candidate open or lost its identity")
+			}
+			if promoted, syncing := build.SnapshotCaches(); promoted != nil || syncing != nil {
+				t.Fatal("startup failure left a cache attached")
+			}
+			if scenario == "admission" {
+				if typed == nil {
+					t.Fatal("startup never built the cache before admission failed")
+				}
+				select {
+				case <-typed.Done():
+				default:
+					t.Fatal("admission rejection left the startup cache running")
+				}
+			} else if status := k8s.GetConnectionStatus(); status.State != k8s.StateDisconnected || status.Context != "startup" {
+				t.Fatalf("startup failure status = %+v", status)
+			}
+		})
 	}
 }

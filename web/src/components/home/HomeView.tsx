@@ -1,8 +1,8 @@
-import { useMemo, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { useCloudConnectSelf, useDashboard, useDashboardCRDs, useDashboardHelm, useIssues, useVersionCheck, type IssuesResponse } from '../../api/client'
 import { useConnection } from '../../context/ConnectionContext'
 import type { ClusterLoadState } from '../../types/clusterLoadState'
-import type { ExtendedMainView, Topology, SelectedResource } from '../../types'
+import type { ExtendedMainView, SelectedResource } from '../../types'
 import { TopologyPreview } from './TopologyPreview'
 import { HelmSummary } from './HelmSummary'
 import { ActivitySummary } from './ActivitySummary'
@@ -44,9 +44,8 @@ import { HOVER_REVEAL_ACTION, HOVER_REVEAL_HIT, HOVER_REVEAL_REST } from '../../
 
 interface HomeViewProps {
   namespaces: string[]
-  topology: Topology | null
   onNavigateToView: (view: ExtendedMainView, params?: Record<string, string>) => void
-  onNavigateToIssue?: (id: string) => void
+  onNavigateToIssue?: (issue: Issue) => void
   onNavigateToResourceKind: (kind: string, group?: string, filters?: Record<string, string[]>) => void
   onNavigateToResource: (resource: SelectedResource) => void
   fallbackClusterLoadState?: ClusterLoadState
@@ -63,7 +62,7 @@ interface HomeViewProps {
   onNavigateToManagerPath?: (path: string) => void
 }
 
-export function HomeView({ namespaces, topology, fallbackClusterLoadState, onNavigateToView, onNavigateToIssue, onNavigateToResourceKind, onNavigateToResource, onNavigateToCerts, onNavigateToUpgradeImpact, onNavigateToHelmRelease, onNavigateToManagerPath }: HomeViewProps) {
+export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToView, onNavigateToIssue, onNavigateToResourceKind, onNavigateToResource, onNavigateToCerts, onNavigateToUpgradeImpact, onNavigateToHelmRelease, onNavigateToManagerPath }: HomeViewProps) {
   // The card itself decides whether the cluster has a capacity story
   // (available, softened-denied, or karpenterless-with-managers/groups) and
   // returns null otherwise — the outer gate only excludes states with nothing
@@ -87,25 +86,6 @@ export function HomeView({ namespaces, topology, fallbackClusterLoadState, onNav
     && getVersionUpdateStatus(versionInfo.currentVersion, versionInfo.latestVersion).tier !== 'none'
   const { data: installationManager, isLoading: installationManagerLoading } = useCloudConnectSelf(showHomeUpgrade)
 
-  // SSE is cluster-wide on small/medium clusters; the picker only narrows the
-  // dashboard summary, so re-apply the filter here or the legend disagrees.
-  const scopedTopology = useMemo<Topology | null>(() => {
-    if (!topology) return null
-    if (namespaces.length === 0) return topology
-    const nsSet = new Set(namespaces)
-    const nodes = topology.nodes.filter(n => {
-      const ns = n.data.namespace as string | undefined
-      return !ns || nsSet.has(ns)
-    })
-    const nodeIds = new Set(nodes.map(n => n.id))
-    const edges = topology.edges.filter(e => nodeIds.has(e.source) && nodeIds.has(e.target))
-    // Carry the frame's own flags through the filter. A large cluster serves an
-    // empty graph flagged requiresNamespaceFilter until SSE picks the pick up
-    // server-side, and a consumer that sees only nodes/edges reads that
-    // declined build as a namespace holding nothing.
-    return { ...topology, nodes, edges }
-  }, [topology, namespaces])
-  const networkPolicyTarget = getNetworkPolicyResourceTarget(scopedTopology)
   // CRDs and Helm load lazily after main dashboard to keep initial load fast
   const { data: crdsData } = useDashboardCRDs(namespaces)
   const { data: helmData } = useDashboardHelm(namespaces)
@@ -175,6 +155,7 @@ export function HomeView({ namespaces, topology, fallbackClusterLoadState, onNav
           cluster={data.cluster}
           metrics={data.metrics}
           metricsServerAvailable={data.metricsServerAvailable}
+          selectedNamespaces={namespaces}
           topCRDs={crdsData?.topCRDs}
           issueCount={issueCount}
           hasCriticalIssues={hasCriticalIssues}
@@ -194,13 +175,11 @@ export function HomeView({ namespaces, topology, fallbackClusterLoadState, onNav
                 These are the richest visuals and the most-used live views, so they get the width. */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
               <TopologyPreview
-                topology={scopedTopology}
-                namespaceSelected={namespaces.length > 0}
+                counts={data.resourceCounts}
                 onNavigate={() => onNavigateToView('topology')}
               />
               <ActivitySummary
                 namespaces={namespaces}
-                topology={scopedTopology}
                 onNavigate={() => onNavigateToView('timeline')}
               />
             </div>
@@ -244,6 +223,7 @@ export function HomeView({ namespaces, topology, fallbackClusterLoadState, onNav
                     <NetworkPolicyCoverageCard
                       data={data.networkPolicyCoverage}
                       onNavigate={() => {
+                        const networkPolicyTarget = getNetworkPolicyResourceTarget(data.networkPolicyCoverage)
                         if (networkPolicyTarget) {
                           onNavigateToResourceKind(networkPolicyTarget.kind, networkPolicyTarget.group)
                         } else {
@@ -345,7 +325,7 @@ interface ProblemsPanelProps {
   error: unknown
   totalReturned: number
   onNavigateToIssues: () => void
-  onNavigateToIssue?: (id: string) => void
+  onNavigateToIssue?: (issue: Issue) => void
   onResourceClick: (resource: SelectedResource) => void
 }
 
@@ -480,7 +460,7 @@ export function ProblemsPanel({
                         onClick={() => {
                           recordUsageEvent({ type: 'ui', name: 'issue_action:open' })
                           if (onNavigateToIssue) {
-                            onNavigateToIssue(issue.id)
+                            onNavigateToIssue(issue)
                             return
                           }
                           onResourceClick({

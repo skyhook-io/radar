@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
-import { useTrafficSources, useTrafficFlows, useTrafficRecords, useTrafficConnect, useSetTrafficSource } from '../../api/traffic'
+import { useTrafficSources, useTrafficFlows, useTrafficRecords, useTrafficConnect, useTrafficConnectionStatus, useSetTrafficSource } from '../../api/traffic'
 import { useClusterInfo, useNamespaceScope } from '../../api/client'
 import { useSearchParams } from 'react-router-dom'
 import type { TrafficWizardState, AggregatedFlow, TrafficFlow } from '../../types'
@@ -12,7 +12,7 @@ import { TrafficFocusSearch } from './TrafficFocusSearch'
 import { TrafficSourcePill } from './TrafficSourcePill'
 import { TrafficGraphTooLarge } from './TrafficGraphTooLarge'
 import { TrafficGraphUnavailable } from './TrafficGraphUnavailable'
-import { useQueryClient } from '@tanstack/react-query'
+import { isCancelledError, useQueryClient } from '@tanstack/react-query'
 import { useDock, useDockReservedHeight } from '../dock'
 import { AlertBanner, EmptyState, PaneLoader, FreshnessControl } from '@skyhook-io/k8s-ui'
 import { useConnection } from '../../context/ConnectionContext'
@@ -20,15 +20,21 @@ import { useDesktopBlobDownload } from '../../hooks/useDesktopDownload'
 import { Tooltip } from '../ui/Tooltip'
 import { SEVERITY_TEXT } from '@skyhook-io/k8s-ui/utils/badge-colors'
 import { DURATION_DOCK } from '@skyhook-io/k8s-ui/utils/animation'
-import { matchesStatusRanges, bucketsFromCounts, bucketsFromStatus, isRateBasedSource, keepAvailable, effectiveThreshold, volumeUnit, type VolumeUnit, isExternalKind, groupAddonFlows, mergeFlowVolume, coverageLabel, type GraphFlow, endpointPair, graphEndpoint, graphEndpointId, mergeRawPairs, mergeEdgePortInto, selectedEdgeMatcher, selectionRawPairs, selectionMatch, graphSize, GRAPH_DRAW_BUDGET, GRAPH_DRAW_CEILING, parseFocus, focusParam, focusId, focusNeighborhood, touchesFocus, endpointSummaries, namespaceSummaries, verdictChoices, type TrafficFocus, warningRetries, warningBannerTitle, emptyWarningHeadline, rateWindowSeconds } from './trafficFilters'
+import { matchesStatusRanges, bucketsFromCounts, bucketsFromStatus, isRateBasedSource, reportsVolumeCounts, keepAvailable, effectiveThreshold, volumeUnit, type VolumeUnit, isExternalKind, groupAddonFlows, mergeFlowVolume, collapseInternetFlows, coverageLabel, type GraphFlow, endpointPair, graphEndpoint, graphEndpointId, mergeRawPairs, mergeEdgePortInto, selectedEdgeMatcher, selectionRawPairs, selectionMatch, graphSize, GRAPH_DRAW_BUDGET, GRAPH_DRAW_CEILING, parseFocus, focusParam, focusId, focusNeighborhood, touchesFocus, endpointSummaries, namespaceSummaries, verdictChoices, type TrafficFocus, warningRetries, warningBannerTitle, emptyWarningHeadline, rateWindowSeconds } from './trafficFilters'
 
 // Where a warning about which cluster the traffic belongs to points: how the map
 // keeps to this cluster in a shared metrics store, and how to set its label.
 const CLUSTER_SCOPE_DOCS_URL = 'https://github.com/skyhook-io/radar/blob/main/docs/configuration.md#traffic-map-in-a-shared-metrics-store'
 
-function ClusterScopeDocsLink() {
+// The docs a flows warning points to: the source's own, else the cluster-scope
+// docs when the warning is about which cluster the traffic belongs to.
+function flowsWarningDocsUrl(data: { warningDocsUrl?: string; warningClusterScope?: boolean } | undefined): string | undefined {
+  return data?.warningDocsUrl || (data?.warningClusterScope ? CLUSTER_SCOPE_DOCS_URL : undefined)
+}
+
+function WarningDocsLink({ href }: { href: string }) {
   return (
-    <a className="text-xs text-accent hover:underline" href={CLUSTER_SCOPE_DOCS_URL} target="_blank" rel="noopener noreferrer">
+    <a className="text-xs text-accent hover:underline" href={href} target="_blank" rel="noopener noreferrer">
       How to fix this
     </a>
   )
@@ -474,9 +480,17 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
   const [isConnecting, setIsConnecting] = useState(false)
   const [connectionError, setConnectionError] = useState<string | null>(null)
   const queryClient = useQueryClient()
-  const connectMutation = useTrafficConnect()
+  const { mutate: connectTraffic } = useTrafficConnect()
+  const checkTrafficStatus = wizardState === 'ready' && !isConnecting
+  const trafficStatus = useTrafficConnectionStatus(checkTrafficStatus)
   const setSourceMutation = useSetTrafficSource()
   const hasAutoConnectedRef = useRef(false)
+  const reconnectStateRef = useRef<'idle' | 'armed' | 'awaiting-status'>('idle')
+  const connectAttemptRef = useRef(0)
+
+  useEffect(() => () => {
+    connectAttemptRef.current++
+  }, [])
 
   // Track cluster context to reset state on cluster change
   const { data: clusterInfo } = useClusterInfo()
@@ -487,9 +501,12 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
     const currentCluster = clusterInfo?.context || null
     if (lastClusterRef.current !== null && lastClusterRef.current !== currentCluster) {
       // Cluster changed - reset wizard state and invalidate traffic queries
+      connectAttemptRef.current++
       setWizardState('detecting')
+      setIsConnecting(false)
       setConnectionError(null)
       hasAutoConnectedRef.current = false
+      reconnectStateRef.current = 'idle'
       queryClient.invalidateQueries({ queryKey: ['traffic-sources'] })
       queryClient.invalidateQueries({ queryKey: ['traffic-flows'] })
       queryClient.invalidateQueries({ queryKey: ['traffic-connection'] })
@@ -507,6 +524,7 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
     data: flowsData,
     isFetching: flowsFetching,
     dataUpdatedAt: flowsUpdatedAt,
+    error: flowsError,
     refetch: refetchFlowsRaw,
   } = useTrafficFlows({
     namespaces,
@@ -518,16 +536,23 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
     enabled: wizardState === 'ready' && !isConnecting && !connectionError,
   })
 
+  useEffect(() => {
+    if (flowsError?.message === 'no traffic source available') {
+      queryClient.invalidateQueries({ queryKey: ['traffic-connection'] })
+    }
+  }, [flowsError, queryClient])
+
   // A partial, incomplete or cluster warning is the source's answer rather than
   // a hiccup, so retrying it is all cost and no progress.
   const warningRetriable = warningRetries(flowsData?.warningKind)
   const coverage = coverageLabel(flowsData?.coveredSince, flowsData?.timestamp)
+  const warningDocsHref = flowsWarningDocsUrl(flowsData)
   const flowsWarning = flowsData?.warning ? (
     <AlertBanner
       variant="warning"
       title={warningBannerTitle(flowsData.warningKind)}
       message={flowsData.warning}
-      action={flowsData.warningClusterScope ? <ClusterScopeDocsLink /> : undefined}
+      action={warningDocsHref ? <WarningDocsLink href={warningDocsHref} /> : undefined}
     />
   ) : null
 
@@ -564,6 +589,8 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
   }, [flowsData?.aggregated])
 
   const isRateBased = isRateBasedSource(sourcesData?.active)
+  // A count threshold would hide every edge of a source that reports no counts.
+  const hasVolumeCounts = reportsVolumeCounts(sourcesData?.active)
 
   // Which L7 filters can return something, so the sidebar never offers a control
   // that matches nothing. Sources differ in what they can report: a rate-based one
@@ -609,7 +636,7 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
     () => keepAvailable(verdicts, l7Capabilities.availableVerdicts),
     [verdicts, l7Capabilities.availableVerdicts])
   const activeDnsPattern = l7Capabilities.hasDNSQueries ? dnsPattern : ''
-  const activeMinConnections = effectiveThreshold(minConnections, minConnectionsUnit, volumeUnit(isRateBased))
+  const activeMinConnections = hasVolumeCounts ? effectiveThreshold(minConnections, minConnectionsUnit, volumeUnit(isRateBased)) : 0
 
   const hasOverlayFlows = useMemo(() => !!flowsData?.aggregated?.some(f => f.likelyOverlay), [flowsData?.aggregated])
 
@@ -880,51 +907,9 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
   }, [graphInputFlows, aggregateExternal, detectServices])
 
   // Collapse inbound internet traffic (external sources → internal destinations)
-  const internetCollapsedFlows = useMemo<GraphFlow[]>(() => {
-    if (!collapseInternet) return processedFlows
-
-    // Group flows where external sources connect to internal destinations
-    const internetFlowsMap = new Map<string, GraphFlow>() // destKey -> aggregated flow
-    const nonInternetFlows: GraphFlow[] = []
-
-    processedFlows.forEach(flow => {
-      const sourceIsExternal = isExternal(flow.source.kind)
-      const destIsInternal = !isExternal(flow.destination.kind)
-
-      // Only collapse external → internal flows (inbound internet traffic)
-      if (sourceIsExternal && destIsInternal) {
-        // Key on destination + port, and on whether the direction is known: this
-        // collapse merges genuinely different external clients, so one of them
-        // arriving unoriented must not take the arrowhead off another's traffic.
-        const orientation = flow.directionUnknown ? '|u' : '|o'
-        const destKey = flow.destination.namespace
-          ? `${flow.destination.namespace}/${flow.destination.name}:${flow.port}${orientation}`
-          : `${flow.destination.name}:${flow.port}${orientation}`
-
-        const existing = internetFlowsMap.get(destKey)
-        if (existing) {
-          mergeFlowVolume(existing, flow)
-          mergeRawPairs(existing, flow)
-          mergeEdgePortInto(existing, flow)
-        } else {
-          // Create new "Internet" → destination flow
-          internetFlowsMap.set(destKey, {
-            ...flow,
-            rawPairs: [...(flow.rawPairs ?? [])],
-            source: {
-              name: 'Internet',
-              namespace: '',
-              kind: 'Internet',
-            },
-          })
-        }
-      } else {
-        nonInternetFlows.push(flow)
-      }
-    })
-
-    return [...nonInternetFlows, ...Array.from(internetFlowsMap.values())]
-  }, [processedFlows, collapseInternet])
+  const internetCollapsedFlows = useMemo<GraphFlow[]>(
+    () => (collapseInternet ? collapseInternetFlows(processedFlows) : processedFlows),
+    [processedFlows, collapseInternet])
 
   // When grouping addons:
   // 1. Aggregate internet → addon into single edge to group
@@ -1199,37 +1184,37 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
       return
     }
 
-    if (!sourcesData) {
-      setWizardState('not_found')
-      return
-    }
-
-    // Only consider sources with status 'available' as ready
-    const availableSources = sourcesData.detected.filter(s => s.status === 'available')
-    if (availableSources.length > 0) {
-      setWizardState('ready')
-    } else {
-      setWizardState('not_found')
-    }
+    setWizardState(sourcesData?.detected.some(s => s.status === 'available') ? 'ready' : 'not_found')
   }, [sourcesData, sourcesLoading])
+
+  useEffect(() => {
+    if (wizardState !== 'not_found') return
+    connectAttemptRef.current++
+    hasAutoConnectedRef.current = false
+    reconnectStateRef.current = 'idle'
+    setIsConnecting(false)
+    setConnectionError(null)
+  }, [wizardState])
 
   // Shared connection handler — used by auto-connect and retry buttons.
   // Deliberately does NOT reset hasAutoConnectedRef on failure: that ref gates
-  // the auto-connect effect, and re-arming it would re-fire auto-connect on
-  // every failed attempt (unbounded loop). Retries come from the explicit
-  // Retry button, which calls handleConnect directly.
+  // the initial auto-connect effect, which would otherwise run again on every
+  // failed attempt. Recovery from source loss has its own guard.
   //
   // The page opens on a detection that may be a couple of minutes old, so the
   // source it names may since have gone. A retry detects again first, which
   // also picks another available source, and the first failed connect gets
   // one such retry on its own.
   const handleConnect = useCallback((redetect: boolean, automatic = false) => {
+    const attemptId = ++connectAttemptRef.current
+    reconnectStateRef.current = 'idle'
     setIsConnecting(true)
     setConnectionError(null)
     queryClient.removeQueries({ queryKey: ['traffic-flows'] })
 
     const attempt = (fresh: boolean) => {
       const fail = (message: string) => {
+        if (attemptId !== connectAttemptRef.current) return
         if (!fresh) {
           attempt(true)
           return
@@ -1239,24 +1224,40 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
       }
       const detected = fresh ? detectSourcesAgain() : Promise.resolve(undefined)
       detected.then(
-        () => connectMutation.mutate({ automatic }, {
-          onSuccess: (data) => {
-            if (!data.connected && data.error) {
-              fail(data.error)
-              return
-            }
+        (sources) => {
+          if (attemptId !== connectAttemptRef.current) return
+          if (sources && !sources.detected.some(s => s.status === 'available')) {
             setIsConnecting(false)
-          },
-          onError: (error) => fail(error.message),
-        }),
+            return
+          }
+          connectTraffic({ automatic }, {
+            onSuccess: (data) => {
+              if (attemptId !== connectAttemptRef.current) return
+              if (!data.connected && data.error) {
+                fail(data.error)
+                return
+              }
+              if (data.connected) {
+                reconnectStateRef.current = 'awaiting-status'
+              }
+              setIsConnecting(false)
+            },
+            onError: (error) => fail(error.message),
+          })
+        },
         (error: Error) => {
+          if (attemptId !== connectAttemptRef.current) return
           setIsConnecting(false)
-          setConnectionError(error.message)
+          if (isCancelledError(error)) {
+            reconnectStateRef.current = 'armed'
+          } else {
+            setConnectionError(error.message)
+          }
         },
       )
     }
     attempt(redetect)
-  }, [connectMutation, queryClient, detectSourcesAgain])
+  }, [connectTraffic, queryClient, detectSourcesAgain])
 
   // The wizard polls without waiting on the answer; a failed detection shows
   // through the sources query's own state.
@@ -1264,15 +1265,27 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
     detectSourcesAgain().catch(() => {})
   }, [detectSourcesAgain])
 
-  // Auto-connect once when a source is first detected. Strictly one-shot per
-  // mount / cluster (the ref resets on cluster change); failures surface a
-  // manual Retry rather than re-arming this effect.
+  // Auto-connect once when a source is first detected or becomes available again.
   useEffect(() => {
     if (wizardState === 'ready' && !hasAutoConnectedRef.current && !isConnecting) {
       hasAutoConnectedRef.current = true
       handleConnect(false, true)
     }
   }, [wizardState, isConnecting, handleConnect])
+
+  // A settings save can replace the traffic manager while this view is open.
+  const trafficConnected = checkTrafficStatus && trafficStatus.isSuccess && !trafficStatus.isFetching
+    ? trafficStatus.data.connected
+    : undefined
+  useEffect(() => {
+    if (connectionError) return
+    // A successful reconnect only ends the loss once the status confirms it.
+    if (trafficConnected === true && reconnectStateRef.current === 'awaiting-status') {
+      reconnectStateRef.current = 'armed'
+    } else if (trafficConnected === false && reconnectStateRef.current === 'armed') {
+      handleConnect(true, true)
+    }
+  }, [trafficConnected, connectionError, handleConnect])
 
   // Show wizard if no traffic source detected
   if (wizardState !== 'ready') {
@@ -1328,6 +1341,7 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
         hasDNSQueries={l7Capabilities.hasDNSQueries}
         availableHTTPMethods={l7Capabilities.availableHTTPMethods}
         isRateBased={isRateBased}
+        hideVolumeFilter={!hasVolumeCounts}
         l7Protocol={l7Protocol}
         setL7Protocol={setL7Protocol}
         l7Methods={l7Methods}
@@ -1363,22 +1377,32 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
             const activeSource = availableSources.find(s => s.name === activeName) || availableSources[0]
 
             const handleSwitchSource = (name: string) => {
+              const attemptId = ++connectAttemptRef.current
               setIsConnecting(true)
               setConnectionError(null)
               hasAutoConnectedRef.current = true
+              reconnectStateRef.current = 'idle'
+              const fail = (error: Error) => {
+                if (attemptId !== connectAttemptRef.current) return
+                setIsConnecting(false)
+                setConnectionError(error.message)
+              }
               setSourceMutation.mutate(name, {
                 onSuccess: () => {
+                  if (attemptId !== connectAttemptRef.current) return
                   queryClient.invalidateQueries({ queryKey: ['traffic-sources'] })
-                  connectMutation.mutate(undefined, {
+                  connectTraffic(undefined, {
                     onSuccess: (data) => {
+                      if (attemptId !== connectAttemptRef.current) return
+                      reconnectStateRef.current = data.connected ? 'awaiting-status' : 'idle'
                       setIsConnecting(false)
                       if (!data.connected && data.error) setConnectionError(data.error)
                       queryClient.invalidateQueries({ queryKey: ['traffic-flows'] })
                     },
-                    onError: (error) => { setIsConnecting(false); setConnectionError(error.message) },
+                    onError: fail,
                   })
                 },
-                onError: (error) => { setIsConnecting(false); setConnectionError(error.message) },
+                onError: fail,
               })
             }
 
@@ -1505,6 +1529,7 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
                   endpoints={focusableEndpoints}
                   onFocus={setFocus}
                   isRateBased={isRateBased}
+                  hasVolumeCounts={hasVolumeCounts}
                   overlayContainer={graphPaneRef.current}
                   flows={focusedFlows}
                   selection={graphSelection}
@@ -1518,6 +1543,7 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
                     <TrafficGraphUnavailable
                       flows={focusedFlows}
                       isRateBased={isRateBased}
+                      hasVolumeCounts={hasVolumeCounts}
                       selection={graphSelection}
                       onSelect={setGraphSelection}
                       onFocus={setFocus}
@@ -1556,7 +1582,7 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
                 onShowSystem={() => setHideSystem(false)}
                 onSwitchNamespace={onSetNamespaces && !namespaceLocked && focus.namespace ? () => onSetNamespaces([focus.namespace!]) : undefined}
                 warning={flowsData.warning}
-                warningClusterScope={flowsData.warningClusterScope}
+                warningDocsUrl={warningDocsHref}
                 onLeave={() => setFocus(null)}
               />
             </div>
@@ -1607,7 +1633,7 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
                   icon={AlertTriangle}
                   headline={emptyWarningHeadline(flowsData.warningKind)}
                   body={flowsData.warning}
-                  action={flowsData.warningClusterScope ? <ClusterScopeDocsLink /> : undefined}
+                  action={warningDocsHref ? <WarningDocsLink href={warningDocsHref} /> : undefined}
                   className="max-w-md"
                 />
               ) : (
@@ -1637,14 +1663,14 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
  * one of them means the workload is quiet: Radar may have hidden its traffic,
  * or never fetched it.
  */
-function FocusNotFound({ focus, hiddenByFilters, systemHidden, hideSystem, outsideNamespaces, window, onShowAll, onShowSystem, onSwitchNamespace, warning, warningClusterScope, onLeave }: {
+function FocusNotFound({ focus, hiddenByFilters, systemHidden, hideSystem, outsideNamespaces, window, onShowAll, onShowSystem, onSwitchNamespace, warning, warningDocsUrl, onLeave }: {
   focus: TrafficFocus
   /** Hide System is on: traffic with system namespaces was never fetched. */
   hideSystem: boolean
   /** The fetch's own warning: with it, absence is not proof of quiet. */
   warning?: string
-  /** The warning is about which cluster the traffic belongs to. */
-  warningClusterScope?: boolean
+  /** Docs that explain how to fix what the warning describes. */
+  warningDocsUrl?: string
   hiddenByFilters: boolean
   systemHidden: boolean
   outsideNamespaces: boolean
@@ -1697,7 +1723,7 @@ function FocusNotFound({ focus, hiddenByFilters, systemHidden, hideSystem, outsi
           >
             Leave focus
           </button>
-          {warningClusterScope && <ClusterScopeDocsLink />}
+          {warningDocsUrl && <WarningDocsLink href={warningDocsUrl} />}
         </div>
       }
       className="max-w-md"

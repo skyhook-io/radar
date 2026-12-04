@@ -23,6 +23,7 @@ import {
 } from './releaseNotes'
 import type { UsageDataStatus } from '../../api/usage-data'
 import { UsageDataAsk } from '../usage-data/UsageDataAsk'
+import { useNudgeVisible } from '../nudges/activeNudges'
 
 const LAST_SEEN_KEY = 'radar-whats-new-seen'
 const PREVIEW_PARAM = 'whats-new'
@@ -162,6 +163,7 @@ export function WhatsNew({ onNavigate, usageData }: WhatsNewProps) {
   const decidedRef = useRef(false)
   const { pathname } = useLocation()
   const titleId = useId()
+  useNudgeVisible('whats-new', open)
 
   const currentVersion = state?.currentVersion
   const previewParam = searchParams.get(PREVIEW_PARAM)

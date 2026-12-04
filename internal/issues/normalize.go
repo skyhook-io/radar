@@ -185,6 +185,8 @@ func fromProblem(p k8s.Detection, now time.Time, source Source) Issue {
 		OperationRetryCount:  p.OperationRetryCount,
 		Stuck:                p.Stuck,
 		CapacityRelevant:     p.CapacityRelevant,
+		SchedulingBlocker:    schedulingBlockerMembership(p.SchedulingBlocker),
+		SchedulingPodUID:     p.SchedulingPodUID,
 		Fingerprint:          p.Fingerprint,
 		FirstSeen:            since,
 		OnsetUnknown:         since.IsZero(),

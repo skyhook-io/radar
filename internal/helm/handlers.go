@@ -119,6 +119,8 @@ type Handlers struct {
 	// the connection the caller names. Injected by the server; nil leaves
 	// them unwrapped.
 	BindWrite func(http.HandlerFunc) http.HandlerFunc
+	// BindAction pairs an installed Helm operation with Radar's action registry.
+	BindAction func(string, http.Handler) http.Handler
 	// AdmitWrite is BindWrite's check for a handler that learns from the body
 	// whether it writes to the cluster. It answers the refusal itself.
 	AdmitWrite func(http.ResponseWriter, *http.Request) (k8s.Admission, bool)
@@ -172,6 +174,14 @@ func (h *Handlers) storageNamespaces(r *http.Request) ([]string, bool, bool, []s
 	return namespaces, ok, true, nil
 }
 
+func (h *Handlers) registerAction(r chi.Router, method, pattern, verb string, handler http.HandlerFunc) {
+	var wrapped http.Handler = h.bind(handler)
+	if h.BindAction != nil {
+		wrapped = h.BindAction(verb, wrapped)
+	}
+	r.Method(method, pattern, wrapped)
+}
+
 // RegisterRoutes registers Helm routes on the given router
 func (h *Handlers) RegisterRoutes(r chi.Router) {
 	r.Route("/helm", func(r chi.Router) {
@@ -184,8 +194,8 @@ func (h *Handlers) RegisterRoutes(r chi.Router) {
 		r.Get("/releases", h.handleListReleases)
 		r.Get("/inventory", h.handleInventory)
 		r.Get("/inventory/{namespace}/{name}", h.handleObservedRelease)
-		r.Post("/releases", h.bind(h.handleInstall))
-		r.Post("/releases/install-stream", h.bind(h.handleInstallStream))
+		h.registerAction(r, http.MethodPost, "/releases", "install", h.handleInstall)
+		h.registerAction(r, http.MethodPost, "/releases/install-stream", "install", h.handleInstallStream)
 		r.Get("/releases/{namespace}/{name}", h.handleGetRelease)
 		r.Get("/releases/{namespace}/{name}/manifest", h.handleGetManifest)
 		r.Get("/releases/{namespace}/{name}/values/diff", h.handleGetValuesDiff)
@@ -199,18 +209,18 @@ func (h *Handlers) RegisterRoutes(r chi.Router) {
 		r.Get("/releases/{namespace}/{name}/source", h.handleSourceStatus)
 		r.Get("/releases/{namespace}/{name}/source/versions", h.handleSourceVersions)
 		r.Get("/upgrade-check", h.handleBatchUpgradeCheck)
-		// Actions (write operations)
-		r.Post("/releases/{namespace}/{name}/rollback", h.bind(h.handleRollback))
-		r.Post("/releases/{namespace}/{name}/rollback-stream", h.bind(h.handleRollbackStream))
-		r.Post("/releases/{namespace}/{name}/upgrade", h.bind(h.handleUpgrade))
-		r.Post("/releases/{namespace}/{name}/upgrade-stream", h.bind(h.handleUpgradeStream))
-		r.Post("/releases/{namespace}/{name}/source/upgrade", h.bind(h.handleUpgrade))
-		r.Post("/releases/{namespace}/{name}/source/upgrade-stream", h.bind(h.handleUpgradeStream))
+		// Actions (write operations, with streaming and source-upgrade transport aliases)
+		h.registerAction(r, http.MethodPost, "/releases/{namespace}/{name}/rollback", "rollback", h.handleRollback)
+		h.registerAction(r, http.MethodPost, "/releases/{namespace}/{name}/rollback-stream", "rollback", h.handleRollbackStream)
+		h.registerAction(r, http.MethodPost, "/releases/{namespace}/{name}/upgrade", "upgrade", h.handleUpgrade)
+		h.registerAction(r, http.MethodPost, "/releases/{namespace}/{name}/upgrade-stream", "upgrade", h.handleUpgradeStream)
+		h.registerAction(r, http.MethodPost, "/releases/{namespace}/{name}/source/upgrade", "upgrade", h.handleUpgrade)
+		h.registerAction(r, http.MethodPost, "/releases/{namespace}/{name}/source/upgrade-stream", "upgrade", h.handleUpgradeStream)
 		r.Post("/releases/{namespace}/{name}/source/preview", h.handlePreviewValues)
 		r.Post("/releases/{namespace}/{name}/values/preview", h.handlePreviewValues)
-		r.Put("/releases/{namespace}/{name}/values", h.bind(h.handleApplyValues))
-		r.Put("/releases/{namespace}/{name}/source", h.bind(h.handleSetSource))
-		r.Delete("/releases/{namespace}/{name}", h.bind(h.handleUninstall))
+		h.registerAction(r, http.MethodPut, "/releases/{namespace}/{name}/values", "apply-values", h.handleApplyValues)
+		h.registerAction(r, http.MethodPut, "/releases/{namespace}/{name}/source", "set-source", h.handleSetSource)
+		h.registerAction(r, http.MethodDelete, "/releases/{namespace}/{name}", "uninstall", h.handleUninstall)
 
 		// Chart browser (local repositories)
 		r.Get("/repositories", h.handleListRepositories)
@@ -1557,7 +1567,17 @@ func writeErrorPayload(w http.ResponseWriter, status int, payload map[string]str
 		writeUserTokenRequired(w, message)
 		return
 	}
-	if status >= 500 && k8s.MarkDisconnectedIfClusterUnreachable(message) {
+	// Handlers flatten the storage error into their own messages, so the
+	// policy refusal is recognised by its text, as the token refusal above is.
+	// It is configuration, not a failure, so it isn't recorded as one.
+	if status >= 500 && strings.Contains(message, k8s.SecretCollectionDisabledMessage) {
+		payload["error_code"] = string(readreason.RadarKindNotCollected)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		json.NewEncoder(w).Encode(payload)
+		return
+	}
+	if status >= 500 && k8s.FlagIfClusterUnreachable(message) {
 		status = http.StatusServiceUnavailable
 	}
 	if status >= 500 {

@@ -13,7 +13,7 @@ when a supported Beyla or Istio source has usable observations.
 Radar Hub offers a Datadog beta for CPU and memory history, with CPU throttling
 when Datadog reports both sets of quota periods for the same containers. An
 organization owner can open Integrations from an empty Metrics tab when a running Datadog Agent is visible under the user’s Pod permissions. The owner connects Datadog once and discovers matching clusters by the
-Kubernetes UID. The connected Radar agent checks workload access and cluster
+Kubernetes UID. Radar in the connected cluster checks workload access and cluster
 identity for each chart read. When both sources are connected, Datadog workload totals appear alongside Prometheus traffic, resource, network and storage charts. Request and limit lines stay on the current-Pod charts where their units and scope match.
 
 ### Google Kubernetes Engine system metrics
@@ -54,29 +54,29 @@ The sizing policy, headroom and staged reductions are shared with Prometheus
 rightsizing. P95 CPU usage supplies the demand estimate. When P99 is unavailable, a proposed CPU cut needs review. Missing restart history can
 withhold a memory reduction. Each container shows its current request, measured demand, coverage and suggested next step when available. Low-confidence reductions, changes that could affect Guaranteed QoS, and proposals without verifiable HPA settings require manual review and are excluded from fleet totals. An evidenced shortage remains a priority even when its proposed increase needs review. The table, workload details and MCP use the same per-resource decision. When Kubernetes metadata identifies a workload manager, Radar displays the tool, its name when available, and the identifying signal.
 
-Radar Hub asks the connected agent for the workload as the signed-in user.
+Radar Hub requests the workload from Radar in the connected cluster as the signed-in user.
 Access requires a named workload GET and permission to list Pods, plus ReplicaSets
 for Deployments or ControllerRevisions for DaemonSets. Fleet discovery additionally
-requires listing workloads of the corresponding kind. Its fleet inventory excludes controllers confirmed at zero desired replicas. The agent reads HPAs as
+requires listing workloads of the corresponding kind. Its fleet inventory excludes controllers confirmed at zero desired replicas. Radar reads HPAs as
 the same user. Unavailable HPA evidence withholds request changes governed by
 that evidence. A rollout, partition, unready replica or a Pod from another
 revision prevents a recommendation. Pod names alone cannot establish ownership.
 When only Datadog charts are enabled, an existing Prometheus connection still supplies rightsizing. Metrics and Cost use the same selected rightsizing provider. An unavailable Datadog mapping or a failed provider lookup leaves sizing unavailable until it recovers. Usage charts can still come from the connected Prometheus backend. The MCP `get_rightsizing` tool uses the cluster’s Prometheus connection.
 
 For Prometheus-backed fleet scans and workload details, Hub shows measurements
-when the agent verifies the cluster, an operator configures exact cluster labels
+when Radar verifies the cluster, an operator configures exact cluster labels
 for a shared store, or an operator explicitly identifies a dedicated backend as
 single-cluster. Those options include history from replaced Pods. On an unlabeled
-store, agents that support current-Pod attribution can instead match cAdvisor
+store, Radar versions that support current-Pod attribution can instead match cAdvisor
 measurements to the Kubernetes UIDs of this cluster's live Pods. That path uses
 only intervals with data from every current replica and excludes replaced Pods.
 Recent rollouts or a store that drops the cAdvisor `id` label can therefore
 leave too little history for a recommendation. Hub withholds measurements it
-cannot attribute to the cluster. Upgrade agents that do not report cluster scope.
+cannot attribute to the cluster. Update Radar on clusters that do not report scope.
 See [Prometheus scope configuration](#optional-operator-override) for the shared
 and dedicated backend examples.
 
-The agent returns container requests and limits without transferring literal
+Radar returns container requests and limits without transferring literal
 environment variables, command arguments or a raw Pod template.
 
 <p align="center">

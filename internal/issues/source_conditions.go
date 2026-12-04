@@ -16,6 +16,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
+	"github.com/skyhook-io/radar/pkg/kagent"
 	"github.com/skyhook-io/radar/pkg/longhorn"
 	"github.com/skyhook-io/radar/pkg/rook"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -78,7 +79,8 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 		// entirely. Match in lowercase (same as applyFilters) so
 		// "Pod"/"pod" and CRD-typed "MyResource"/"myresource" both
 		// compare equal.
-		if len(wantKind) > 0 && !wantKind[strings.ToLower(kind)] && !(gvr.Group == VeleroGroup && veleroInputs[kind]) {
+		kagentImpactInput := gvr.Group == kagent.Group && wantKind["agent"] && (kind == kagent.KindModelConfig || kind == kagent.KindRemoteMCPServer)
+		if len(wantKind) > 0 && !wantKind[strings.ToLower(kind)] && !(gvr.Group == VeleroGroup && veleroInputs[kind]) && !kagentImpactInput {
 			continue
 		}
 		clusterScoped, _, _ := classifyDynamicScope(p, gvr, kind)
@@ -167,6 +169,9 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 		if gvr.Group == cnpgGroup && kind == "ScheduledBackup" {
 			out = append(out, detectCNPGScheduleDestinationIssues(p, gvr, items)...)
 		}
+		if gvr.Group == agentSandboxExtensionsGroup && kind == "SandboxWarmPool" {
+			out = append(out, detectWarmPoolTemplateMissing(p, gvr, items)...)
+		}
 
 		for _, u := range items {
 			if gvr.Group == "" && kind == "Pod" {
@@ -215,7 +220,7 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 			// silent ON PURPOSE — because the object is mid-operation and its
 			// False Ready is expected — has to say so explicitly, or the noise
 			// it just suppressed comes straight back through the generic path.
-			if cnpgSuppressesGenericConditions(gvr.Group, kind, u) || agentSandboxSuppressesGenericConditions(gvr.Group, kind, u) {
+			if cnpgSuppressesGenericConditions(gvr.Group, kind, u) || agentSandboxSuppressesGenericConditions(gvr.Group, kind, u) || kagentSuppressesGenericConditions(gvr.Group, kind) {
 				continue
 			}
 			condTypes := conditions.DefaultFalseConditionTypes
@@ -239,6 +244,9 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 			}
 			condType, reason, msg := condition.Type, condition.Reason, condition.Message
 			severity := SeverityWarning
+			if s, ok := agentSandboxFailedSeverity(gvr.Group, kind, u); ok {
+				severity = s
+			}
 			issReason := condTypeReason(condType, reason)
 			issMsg := msg
 			// issueTransition anchors FirstSeen/LastSeen; timingTransition gates issue_timing.
@@ -296,7 +304,7 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 			out = append(out, iss)
 		}
 	}
-	return foldVeleroLocationRejections(out)
+	return enrichKagentImpact(foldVeleroLocationRejections(out), p, f)
 }
 
 func detectCuratedConditionIssues(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured) []Issue {
@@ -326,11 +334,18 @@ func detectCuratedConditionIssues(gvr schema.GroupVersionResource, kind string, 
 	case "postgresql.cnpg.io":
 		return detectCNPGIssues(gvr, kind, u)
 	case agentSandboxGroup:
-		return detectSandboxSuspensionBlocked(gvr, kind, u)
+		if out := detectSandboxSuspensionBlocked(gvr, kind, u); len(out) > 0 {
+			return out
+		}
+		return detectAgentSandboxNotReported(gvr, kind, u, time.Now())
+	case agentSandboxExtensionsGroup:
+		return detectAgentSandboxNotReported(gvr, kind, u, time.Now())
 	case substrateGroup:
 		if kind == "WorkerPool" {
 			return detectWorkerPoolIssues(gvr, kind, u)
 		}
+	case kagent.Group:
+		return detectKagentIssues(gvr, kind, u, time.Now())
 	}
 	return nil
 }
@@ -435,10 +450,11 @@ func detectGatewayRouteParentIssues(gvr schema.GroupVersionResource, kind string
 	// A controller can leave a status.parents entry behind after its parent was
 	// removed from spec.parentRefs; that stale entry must not raise a warning
 	// while the route's current parent is healthy. Keep only status entries that
-	// still describe a parent the route attaches to (see gatewayStatusParentCounts).
+	// still describe a parent the route attaches to (see gatewayStatusParentMatch).
 	routeNS := u.GetNamespace()
 	specParents, _, _ := unstructured.NestedSlice(u.Object, "spec", "parentRefs")
 	attachedByDefault := routeUsesDefaultGateways(u)
+	generation := u.GetGeneration()
 
 	for _, parent := range parents {
 		pm, ok := parent.(map[string]any)
@@ -446,7 +462,8 @@ func detectGatewayRouteParentIssues(gvr schema.GroupVersionResource, kind string
 			continue
 		}
 		ref, _ := pm["parentRef"].(map[string]any)
-		if !gatewayStatusParentCounts(ref, specParents, routeNS, attachedByDefault) {
+		match := gatewayStatusParentMatch(ref, specParents, routeNS, attachedByDefault)
+		if match == gatewayParentIgnored {
 			continue
 		}
 		gwLabel, gwKey, section := gatewayParentRef(pm)
@@ -465,6 +482,9 @@ func detectGatewayRouteParentIssues(gvr schema.GroupVersionResource, kind string
 			}
 			reason, _ := cm["reason"].(string)
 			if conditions.IsInProgressForIssues(reason) {
+				continue
+			}
+			if match == gatewayParentCurrentConditions && !gatewayConditionObservedAt(cm, generation) {
 				continue
 			}
 			msg, _ := cm["message"].(string)
@@ -518,19 +538,61 @@ func detectGatewayRouteParentIssues(gvr schema.GroupVersionResource, kind string
 	return out
 }
 
-// gatewayStatusParentCounts reports whether a route's status.parents entry still
-// describes a parent the route attaches to. A parent matching a current
-// spec.parentRef always counts. A route that opts into default Gateways also
-// attaches to Gateways it does not name in spec, so an unmatched entry counts
-// only when it could be such a default attachment — i.e. it references a Gateway;
-// an unmatched non-Gateway entry (a mesh Service the spec dropped) is a leftover
-// and is ignored. Mirrors the route-status evidence rule in the shared UI
-// (resource-utils routeParentEvidence).
-func gatewayStatusParentCounts(ref map[string]any, specParents []any, routeNamespace string, attachedByDefault bool) bool {
+type gatewayParentMatch int
+
+const (
+	gatewayParentIgnored gatewayParentMatch = iota
+	gatewayParentAllConditions
+	// Only conditions observed at the route's current generation count.
+	gatewayParentCurrentConditions
+)
+
+// gatewayStatusParentMatch reports whether a route's status.parents entry still
+// describes a parent the route attaches to, and which of its conditions count.
+//
+// A parent matching a current spec.parentRef exactly counts with all its
+// conditions, including ones from an older generation: a slow controller's last
+// failure stays visible. A route that opts into default Gateways also attaches
+// to Gateways it does not name in spec, so an unmatched entry counts when it
+// could be such a default attachment, i.e. it references a Gateway; an unmatched
+// non-Gateway entry (a mesh Service the spec dropped) is a leftover.
+//
+// A listener-scoped entry for a Gateway that the spec names without a listener
+// is how NGINX Gateway Fabric reports a single-listener Gateway, but it is also
+// what a scoped parentRef widened to an unscoped one leaves behind. Only
+// conditions written for the current generation tell the two apart, so only
+// those count.
+//
+// The shared UI route status (resource-utils routeParentEvidence) uses the
+// same membership and listener-scoped rules, but on an exact match it also
+// drops conditions from an older generation.
+func gatewayStatusParentMatch(ref map[string]any, specParents []any, routeNamespace string, attachedByDefault bool) gatewayParentMatch {
 	if configrefs.GatewayParentRefInSpec(ref, specParents, routeNamespace) {
-		return true
+		return gatewayParentAllConditions
 	}
-	return attachedByDefault && len(ref) > 0 && configrefs.GatewayParentIsGateway(ref)
+	if attachedByDefault && len(ref) > 0 && configrefs.GatewayParentIsGateway(ref) {
+		return gatewayParentAllConditions
+	}
+	if configrefs.GatewayParentRefExpandsSpec(ref, specParents, routeNamespace) {
+		return gatewayParentCurrentConditions
+	}
+	return gatewayParentIgnored
+}
+
+// gatewayConditionObservedAt reports whether a condition records the given
+// generation. A missing observedGeneration or generation proves nothing.
+func gatewayConditionObservedAt(cond map[string]any, generation int64) bool {
+	if generation <= 0 {
+		return false
+	}
+	switch v := cond["observedGeneration"].(type) {
+	case int64:
+		return v == generation
+	case float64:
+		return int64(v) == generation
+	default:
+		return false
+	}
 }
 
 // routeUsesDefaultGateways reports whether the route opts into attaching to
@@ -744,7 +806,11 @@ func classifyDynamicScope(p Provider, gvr schema.GroupVersionResource, kind stri
 			return !namespaced, gvr.Group, gvr.Resource
 		}
 	}
-	return k8s.ClassifyKindScope(kind, gvr.Group)
+	var disc *k8s.ResourceDiscovery
+	if cp, ok := p.(*CacheProvider); ok {
+		disc = cp.discovery
+	}
+	return disc.ClassifyKindScope(kind, gvr.Group)
 }
 
 // isCuratedCRDKind reports whether a curated detector already owns this

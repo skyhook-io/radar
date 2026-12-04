@@ -104,9 +104,9 @@ else fail "pod template carries an RBAC checksum — got: $DEFAULT_CHECKSUM"; fi
 rbac_checksum "checksum/rbac — Secrets reads enabled" --set rbac.secrets=true
 SECRETS_CHECKSUM=$CHECKSUM
 assert_differs "$SECRETS_CHECKSUM" "$DEFAULT_CHECKSUM" "enabling Secrets and VictoriaMetrics reads rolls the pod"
-ADDED_RULES=$(yq -o=json -I=0 'select(.kind == "ClusterRole" and .metadata.name == "radar") | .rules | map(select(.apiGroups[0] == "operator.victoriametrics.com" or (.apiGroups[0] == "metallb.io" and .resources[0] == "bgppeers") or (.apiGroups[0] == "" and .resources[0] == "secrets" and .resourceNames == null)))' <<< "$OUT")
-assert_same "$ADDED_RULES" '[{"apiGroups":[""],"resources":["secrets"],"verbs":["get","list","watch"]},{"apiGroups":["operator.victoriametrics.com"],"resources":["vmagents","vmclusters","vmsingles"],"verbs":["get","list","watch"]},{"apiGroups":["metallb.io"],"resources":["bgppeers"],"verbs":["get","list","watch"]}]' "enabling Secrets adds exactly the Secrets, MetalLB BGPPeer and VictoriaMetrics read rules"
-REMAINING_RULES=$(yq -o=json -I=0 'select(.kind == "ClusterRole" and .metadata.name == "radar") | .rules | map(select(.apiGroups[0] != "operator.victoriametrics.com" and (.apiGroups[0] != "metallb.io" or .resources[0] != "bgppeers") and (.apiGroups[0] != "" or .resources[0] != "secrets" or .resourceNames != null)))' <<< "$OUT")
+ADDED_RULES=$(yq -o=json -I=0 'select(.kind == "ClusterRole" and .metadata.name == "radar") | .rules | map(select(.apiGroups[0] == "operator.victoriametrics.com" or (.apiGroups[0] == "metallb.io" and .resources[0] == "bgppeers") or (.apiGroups[0] == "api.kagent.dev" and .resources[0] == "remotemcpservers") or (.apiGroups[0] == "" and .resources[0] == "secrets" and .resourceNames == null)))' <<< "$OUT")
+assert_same "$ADDED_RULES" '[{"apiGroups":[""],"resources":["secrets"],"verbs":["get","list","watch"]},{"apiGroups":["operator.victoriametrics.com"],"resources":["vmagents","vmclusters","vmsingles"],"verbs":["get","list","watch"]},{"apiGroups":["metallb.io"],"resources":["bgppeers"],"verbs":["get","list","watch"]},{"apiGroups":["api.kagent.dev"],"resources":["remotemcpservers","modelconfigs","harnesses","sandboxtemplates"],"verbs":["get","list","watch"]}]' "enabling Secrets adds exactly the Secrets, MetalLB BGPPeer, kagent credential-bearing kinds and VictoriaMetrics read rules"
+REMAINING_RULES=$(yq -o=json -I=0 'select(.kind == "ClusterRole" and .metadata.name == "radar") | .rules | map(select(.apiGroups[0] != "operator.victoriametrics.com" and (.apiGroups[0] != "metallb.io" or .resources[0] != "bgppeers") and (.apiGroups[0] != "api.kagent.dev" or .resources[0] != "remotemcpservers") and (.apiGroups[0] != "" or .resources[0] != "secrets" or .resourceNames != null)))' <<< "$OUT")
 assert_same "$REMAINING_RULES" "$DEFAULT_RULES" "enabling Secrets leaves every other collector rule unchanged"
 rbac_checksum "checksum/rbac — Secrets reads turned back off" --set rbac.secrets=false
 assert_differs "$CHECKSUM" "$SECRETS_CHECKSUM"         "disabling Secrets and VictoriaMetrics reads rolls the pod"
@@ -195,18 +195,30 @@ render "cloud.enabled=true alone — does NOT auto-enable self-upgrade" \
 assert_not_contains 'radar-self-upgrade'            "no Role/RoleBinding without explicit opt-in"
 echo
 
-render "rbac.create=false + rbac.selfUpgrade=true — feature still works" \
-  --set rbac.create=false --set rbac.selfUpgrade=true
-# `rbac.create` is the master switch for the big cluster-wide ClusterRole —
-# a BYO-RBAC user needs that to live outside the chart. The self-upgrade
-# Role is narrow (get+patch on THIS Deployment by resourceNames), so it
-# doesn't belong under that switch; cloud-rbac.yaml already follows the
-# same "feature gates itself, independent of rbac.create" pattern. Either
-# the feature is on end-to-end or it's off end-to-end — no silent 403.
-assert_contains '^kind: Role$'                      "Role still emitted — narrow scope, independent of rbac.create"
-assert_contains '^kind: RoleBinding$'               "RoleBinding still emitted"
-assert_not_contains '^kind: ClusterRole$'           "no ClusterRole when rbac.create=false (big ClusterRole still suppressed)"
-assert_contains 'MY_POD_NAMESPACE'                  "env vars injected — feature is fully wired"
+echo "  Case: rbac.create=false + rbac.selfUpgrade=true is refused"
+# rbac.create=false means the chart renders no RBAC object at all, so a
+# self-upgrade Role would have to come from the operator. Refusing the pair
+# keeps the feature from shipping wired but unable to patch its Deployment.
+if OUT=$(helm template radar "$CHART_DIR" --set rbac.create=false --set rbac.selfUpgrade=true 2>&1); then
+  fail "rbac.create=false with rbac.selfUpgrade=true rendered"
+else
+  assert_contains 'rbac.selfUpgrade'                "error names rbac.selfUpgrade"
+fi
+echo
+
+render "disableSelfUpgrade=true in cloud mode — flag set, no self-upgrade RBAC" \
+  --set disableSelfUpgrade=true \
+  --set cloud.enabled=true --set cloud.url=wss://x --set cloud.token=t --set cloud.clusterName=c
+assert_contains '- --disable-self-upgrade$'         "flag passed to Radar"
+assert_not_contains 'radar-self-upgrade'            "no self-upgrade Role/RoleBinding"
+echo
+
+echo "  Case: disableSelfUpgrade=true + rbac.selfUpgrade=true is refused"
+if OUT=$(helm template radar "$CHART_DIR" --set disableSelfUpgrade=true --set rbac.selfUpgrade=true 2>&1); then
+  fail "disableSelfUpgrade=true with rbac.selfUpgrade=true rendered"
+else
+  assert_contains 'rbac.selfUpgrade=true conflicts with disableSelfUpgrade=true' "error names both values"
+fi
 echo
 
 render "defaults — no helm-write footprint"

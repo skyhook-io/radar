@@ -1,4 +1,4 @@
-import { hasPrometheusCharts, metricsSourceUnavailable } from '../../api/prometheusCharts'
+import { hasPrometheusCharts, metricsSourceChecking, metricsSourceUnavailable } from '../../api/prometheusCharts'
 import { clsx } from "clsx";
 import { useMemo, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -164,11 +164,11 @@ export function PrometheusChartsGrid({
     );
   }
 
-  if (!isConnected && status?.discovering) {
+  if (!isConnected && (status?.discovering || metricsSourceChecking(status))) {
     return (
       <div className="flex items-center justify-center py-12 text-theme-text-tertiary">
         <Loader2 className="w-5 h-5 animate-spin mr-2" />
-        Discovering Prometheus…
+        {metricsSourceChecking(status) ? "Checking OpenObserve…" : "Discovering Prometheus…"}
       </div>
     );
   }

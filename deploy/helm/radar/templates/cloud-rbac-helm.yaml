@@ -17,7 +17,7 @@ Runtime forces --auth-mode=proxy via RADAR_CLOUD_MODE when cloud.enabled
 is set, so the bindings are always meaningful here regardless of the
 chart-values auth.mode.
 */}}
-{{- if and .Values.cloud.enabled .Values.cloud.defaultRbac.create .Values.rbac.create .Values.rbac.helm -}}
+{{- if and .Values.cloud.enabled .Values.cloud.defaultRbac.create .Values.rbac.create .Values.rbac.helm (not .Values.disableHelmWrite) -}}
 {{- $fullname := include "radar.fullname" . }}
 {{- $bindings := list }}
 {{- if .Values.cloud.defaultRbac.owner }}

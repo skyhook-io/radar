@@ -54,3 +54,27 @@ tests:
       - notContains:
           path: spec.template.spec.containers[0].args
           content: --disable-exec
+  - it: refuses --disable-exec=false in extraArgs with exec off
+    template: deployment.yaml
+    set:
+      disableExec: true
+      extraArgs: ["--disable-exec=false"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --disable-exec=false conflicts with disableExec=true, which sets --disable-exec. Remove it from extraArgs."
+  - it: refuses a repeated --disable-exec in extraArgs with exec off
+    template: deployment.yaml
+    set:
+      disableExec: true
+      extraArgs: ["-disable-exec"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "^extraArgs -disable-exec conflicts with disableExec=true"
+  - it: leaves --disable-exec in extraArgs alone when exec is on
+    template: deployment.yaml
+    set:
+      extraArgs: ["--disable-exec"]
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].args[-1]
+          value: --disable-exec

@@ -161,7 +161,7 @@ func TestProxyAuth_KueuePositionGatesBeforeAnyLiveRead(t *testing.T) {
 			env := newAuthTestServer(t)
 			permissions := &auth.UserPermissions{AllowedNamespaces: []string{"default"}}
 			permissions.SetCanI("get", kueueGroup, "workloads", tc.namespace, tc.canGet)
-			env.srv.permCache.Set("alice", nil, permissions)
+			env.srv.seedUserPerms("alice", nil, permissions)
 			response := env.authGet(t, "/api/kueue/position/"+tc.namespace+"/pending", "alice", "")
 			defer response.Body.Close()
 			var body map[string]string
@@ -181,7 +181,7 @@ func TestProxyAuth_KueuePositionReadsAsTheUser(t *testing.T) {
 	env := newAuthTestServer(t)
 	permissions := &auth.UserPermissions{AllowedNamespaces: []string{"default"}}
 	permissions.SetCanI("get", kueueGroup, "workloads", "default", true)
-	env.srv.permCache.Set("alice", nil, permissions)
+	env.srv.seedUserPerms("alice", nil, permissions)
 
 	response := env.authGet(t, "/api/kueue/position/default/pending", "alice", "")
 	defer response.Body.Close()
@@ -208,7 +208,7 @@ func TestProxyAuth_KueuePositionReadsAsTheUser(t *testing.T) {
 	fake.mu.Unlock()
 	permissionsBob := &auth.UserPermissions{AllowedNamespaces: []string{"default"}}
 	permissionsBob.SetCanI("get", kueueGroup, "workloads", "default", true)
-	env.srv.permCache.Set("bob", nil, permissionsBob)
+	env.srv.seedUserPerms("bob", nil, permissionsBob)
 	response = env.authGet(t, "/api/kueue/position/default/pending", "bob", "")
 	defer response.Body.Close()
 	got = decodePosition(t, response)
@@ -225,7 +225,7 @@ func TestProxyAuth_KueuePositionSkipsWorkloadsKueueDoesNotHoldPending(t *testing
 	env := newAuthTestServer(t)
 	permissions := &auth.UserPermissions{AllowedNamespaces: []string{"default"}}
 	permissions.SetCanI("get", kueueGroup, "workloads", "default", true)
-	env.srv.permCache.Set("alice", nil, permissions)
+	env.srv.seedUserPerms("alice", nil, permissions)
 	response := env.authGet(t, "/api/kueue/position/default/admitted", "alice", "")
 	defer response.Body.Close()
 	got := decodePosition(t, response)
@@ -242,7 +242,7 @@ func TestKueuePositionNotServedWithoutAsking(t *testing.T) {
 	env := newAuthTestServer(t)
 	permissions := &auth.UserPermissions{AllowedNamespaces: []string{"default"}}
 	permissions.SetCanI("get", kueueGroup, "workloads", "default", true)
-	env.srv.permCache.Set("alice", nil, permissions)
+	env.srv.seedUserPerms("alice", nil, permissions)
 	response := env.authGet(t, "/api/kueue/position/default/pending", "alice", "")
 	defer response.Body.Close()
 	got := decodePosition(t, response)
@@ -398,7 +398,7 @@ func TestKueuePositionRespectsNamespacePin(t *testing.T) {
 	env := newAuthTestServer(t)
 	permissions := &auth.UserPermissions{AllowedNamespaces: []string{"default"}}
 	permissions.SetCanI("get", kueueGroup, "workloads", "default", true)
-	env.srv.permCache.Set("alice", nil, permissions)
+	env.srv.seedUserPerms("alice", nil, permissions)
 	response := env.authGet(t, "/api/kueue/position/default/pending", "alice", "")
 	defer response.Body.Close()
 	var body map[string]any

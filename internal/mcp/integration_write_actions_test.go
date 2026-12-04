@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"sigs.k8s.io/yaml"
+
+	"github.com/skyhook-io/radar/pkg/rollouts"
 )
 
 // nonIntegrationWriteTools act on built-in kinds or edit arbitrary objects
@@ -61,13 +63,19 @@ func TestIntegrationWriteToolActionsHaveReviewedRows(t *testing.T) {
 		case "manage_gitops":
 			fn := parseHandler(t, "tools_gitops.go", "handleManageGitOps")
 			for gitopsTool, clause := range stringCases(t, findSwitch(t, fn.Body, "tool")) {
+				if gitopsTool == "argocd" {
+					for action := range argoCDActionIDs {
+						required = append(required, "MCP manage_gitops tool=argocd action="+action)
+					}
+					continue
+				}
 				for action := range stringCases(t, findSwitch(t, clause, "action")) {
 					required = append(required, "MCP manage_gitops tool="+gitopsTool+" action="+action)
 				}
 			}
 		case "manage_rollout":
-			for action := range rolloutActions {
-				required = append(required, "MCP manage_rollout action="+action)
+			for _, op := range rollouts.Operations() {
+				required = append(required, "MCP manage_rollout action="+op.Verb)
 			}
 		case "manage_workload":
 			if normalizeWorkloadKind("rollout") != "rollouts" {

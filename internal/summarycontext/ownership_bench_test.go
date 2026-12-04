@@ -45,7 +45,7 @@ func BenchmarkSummaryPageOfOwnerlessDeployments(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		ctx, cancel := context.WithCancel(context.Background())
-		owners := k8s.NewAgentOwnership(func(*ownership.Catalog) ownership.Access { return ownership.Unrestricted() })
+		owners := k8s.NewAgentOwnership(k8s.Current(), func(*ownership.Catalog) ownership.Access { return ownership.Unrestricted() })
 		build := BuilderFromIndexes(ctx, nil, nil, nil, owners)
 		for _, d := range deployments {
 			if got := build(d, nil, "apps", "Deployment", d.Namespace, d.Name); got == nil || len(got.Omitted) != 0 {

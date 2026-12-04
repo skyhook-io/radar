@@ -34,7 +34,7 @@ func informerFor(t *testing.T, d *DynamicResourceCache, gvr schema.GroupVersionR
 	if e == nil {
 		t.Fatalf("no informer for %v in %q", gvr, ns)
 	}
-	return e.informer
+	return e.informer.(cache.SharedIndexInformer)
 }
 
 func TestStopStopsEveryDynamicInformer(t *testing.T) {

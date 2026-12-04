@@ -49,7 +49,7 @@ func TestProxyAuth_SearchTrivyReports_PerKindRBAC(t *testing.T) {
 	}
 
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"default", "broken"}})
+	env.srv.seedUserPerms("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"default", "broken"}})
 	perms := env.srv.permCache.Get("alice", nil)
 	perms.SetCanI("list", gvr.Group, gvr.Resource, "default", true)
 	perms.SetCanI("list", gvr.Group, gvr.Resource, "broken", false)

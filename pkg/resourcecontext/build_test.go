@@ -1980,6 +1980,28 @@ func TestBuildDependencyReferencesAreAuthorized(t *testing.T) {
 	t.Fatalf("denied dependency did not disclose omission: %+v", denied.Omitted)
 }
 
+func TestBuildRuleReferencesAreAuthorized(t *testing.T) {
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "platform.acme.io/v1", "kind": "InternalApp",
+		"metadata": map[string]any{"name": "checkout", "namespace": "shop"},
+	}}
+	rel := &topology.Relationships{
+		References: []topology.ResourceRef{{Kind: "Service", Namespace: "shop", Name: "checkout-svc", Label: "backend"}},
+		Referrers:  []topology.ResourceRef{{Kind: "Pipeline", Group: "platform.acme.io", Namespace: "shop", Name: "release"}},
+	}
+	rc := fixtureContext(context.Background(), obj, nil, Options{Relationships: rel})
+	if len(rc.RuleReferences) != 1 || rc.RuleReferences[0].Name != "checkout-svc" || rc.RuleReferences[0].Label != "backend" || len(rc.RuleReferrers) != 1 || len(rc.Dependencies) != 0 {
+		t.Fatalf("rule reference context = %+v", rc)
+	}
+	denied := fixtureContext(context.Background(), obj, nil, Options{Relationships: rel, AccessChecker: denyChecker{kind: "Service", namespace: "shop"}})
+	if len(denied.RuleReferences) != 0 || len(denied.RuleReferrers) != 1 {
+		t.Fatalf("denied rule reference context = %+v", denied)
+	}
+	if !slices.ContainsFunc(denied.Omitted, func(o OmittedField) bool { return o.Field == "ruleReferences" && o.Reason == OmittedRBACDenied }) {
+		t.Fatalf("denied reference did not disclose omission: %+v", denied.Omitted)
+	}
+}
+
 func TestProjectionDirectionalRoutingContext(t *testing.T) {
 	obj := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "demo"}}
 	upstream := topology.ResourceRef{Kind: "Ingress", Group: "networking.k8s.io", Namespace: "demo", Name: "public"}
@@ -2521,4 +2543,34 @@ func (d kindDecider) DecideRead(_ context.Context, _, kind, _ string) ownership.
 		return d.decision
 	}
 	return ownership.Allowed
+}
+
+// kagent writes a discovery error's URL, query token included, into a
+// RemoteMCPServer's condition message; the status summary MCP get_resource
+// and the REST AI context return carries it redacted. Another group's
+// message is left as written.
+func TestBuild_StatusSummaryRedactsKagentConditionURLs(t *testing.T) {
+	const message = `Failed to connect to MCP server: failed to connect MCP client: calling "initialize": sending "initialize": rejected by transport: Post "http://user:***@no-such-mcp.radar-kagent-spike.svc.cluster.local:9999/mcp?token=FAKEQUERY": dial tcp: lookup no-such-mcp.radar-kagent-spike.svc.cluster.local: no such host`
+	server := func(apiVersion string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]interface{}{
+			"apiVersion": apiVersion,
+			"kind":       "RemoteMCPServer",
+			"metadata":   map[string]interface{}{"name": "spike-literal-header", "namespace": "kagent"},
+			"status": map[string]interface{}{"conditions": []interface{}{
+				map[string]interface{}{"type": "Accepted", "status": "False", "reason": "DiscoveryFailed", "message": message},
+			}},
+		}}
+	}
+	rc := fixtureContext(context.Background(), server("api.kagent.dev/v1alpha3"), nil, Options{Tier: TierBasic, AccessChecker: allowAllChecker{}})
+	if rc.StatusSummary == nil || len(rc.StatusSummary.Conditions) != 1 {
+		t.Fatalf("StatusSummary: %+v", rc.StatusSummary)
+	}
+	got := rc.StatusSummary.Conditions[0].Message
+	if strings.Contains(got, "FAKEQUERY") || strings.Contains(got, "user:") || !strings.Contains(got, "no-such-mcp.radar-kagent-spike.svc.cluster.local:9999/mcp?[REDACTED]") {
+		t.Errorf("kagent message = %q", got)
+	}
+	other := fixtureContext(context.Background(), server("example.com/v1"), nil, Options{Tier: TierBasic, AccessChecker: allowAllChecker{}})
+	if got := other.StatusSummary.Conditions[0].Message; !strings.Contains(got, "user:***@") {
+		t.Errorf("another group's message changed: %q", got)
+	}
 }

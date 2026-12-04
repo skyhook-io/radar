@@ -76,6 +76,10 @@ func FindPodEnvChanges(ctx context.Context, cache *ResourceCache, pod *corev1.Po
 	if len(names) == 0 {
 		return nil, coverage
 	}
+	conn := BoundOrCurrent(ctx)
+	if cache != nil && cache.owner != nil {
+		conn = cache.owner
+	}
 	events, err := store.Query(ctx, timeline.QueryOptions{
 		Namespaces:     []string{pod.Namespace},
 		Kinds:          []string{"ConfigMap", "Secret"},
@@ -83,7 +87,7 @@ func FindPodEnvChanges(ctx context.Context, cache *ResourceCache, pod *corev1.Po
 		Since:          podEnvEvidenceHistorySince(pod, time.Now()),
 		Sources:        []timeline.EventSource{timeline.SourceInformer},
 		EventTypes:     []timeline.EventType{timeline.EventTypeUpdate},
-		ClusterContext: ActiveClusterContext(),
+		ClusterContext: TimelineClusterContext(conn.ContextName()),
 		IncludeManaged: true,
 		Limit:          maxPodEnvSourceHistoryEvents,
 	})

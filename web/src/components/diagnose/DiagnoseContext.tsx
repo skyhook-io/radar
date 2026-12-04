@@ -119,6 +119,9 @@ export type DiagnoseSetup =
 interface DiagnoseCtx {
   available: boolean; // an agent CLI is present (button/entry gate)
   setupState: DiagnoseSetup; // readiness for the setup nudge (see DiagnoseSetup)
+  // Why setupState is "off", when the server says: a team installation
+  // ("shared") versus the MCP mount being off ("no-mcp").
+  unavailableReason: "" | "shared" | "no-mcp";
   // Re-reads the agent list; the server turns investigations on if a CLI was
   // installed since the last check. Resolves once the new state is applied.
   recheckAgents: () => Promise<void>;
@@ -130,7 +133,8 @@ interface DiagnoseCtx {
   cliOverride: boolean;
   agentLabel: string; // label of the selected agent, e.g. "Claude Code"
   hosted: boolean; // selected agent runs on the host's backend, not this machine
-  questions: boolean; // the selected agent's backend opens a run from a question
+  questions: boolean; // the selected agent accepts a question without a resource
+  targetQuestions: boolean; // the agent accepts a question pinned to a resource
   agents: AgentInfo[]; // supported agents detected on PATH (for the picker)
   selectedAgent: string; // name of the chosen backend ("claude"/"codex")
   setSelectedAgent: (name: string) => void;
@@ -470,6 +474,8 @@ function RoutedDiagnoseProvider({
   }, [location]);
   const [available, setAvailable] = useState(false);
   const [eligible, setEligible] = useState(false);
+  const [unavailableReason, setUnavailableReason] =
+    useState<DiagnoseCtx["unavailableReason"]>("");
   const [agentEligibilityResolved, setAgentEligibilityResolved] =
     useState(false);
   const [agents, setAgents] = useState<AgentInfo[]>([]);
@@ -640,6 +646,7 @@ function RoutedDiagnoseProvider({
       setCliOverride(!!r.cliOverride);
       setConsented(r.consented ?? {});
       setEligible(!!r.eligible);
+      setUnavailableReason(r.unavailableReason ?? "");
       const supported = r.agents.filter(
         (a) =>
           a.supported &&
@@ -723,6 +730,8 @@ function RoutedDiagnoseProvider({
     : (selectedAgentInfo?.profiles?.[0] ?? profile);
   const agentLabel = agentLabelFor(selectedAgent, selectedAgentInfo?.label);
   const hosted = !!selectedAgentInfo?.hosted;
+  const questions = selectedAgentInfo?.questions === true;
+  const targetQuestions = questions || selectedAgentInfo?.targetQuestions === true;
   // Hosted Radar uses its existing per-user disclosure surface and supplies its
   // own copy. Local agents use the execution profile as the consent contract.
   const consentSurface = hosted
@@ -946,8 +955,29 @@ function RoutedDiagnoseProvider({
   const startRunRef = useRef<(t: Target) => void>(() => {});
   startRunRef.current = (t: Target) => {
     const seq = ++startSeqRef.current;
+    if (t.question && (!targetQuestions || (!questions && (!t.kind || !t.name)))) {
+      giveQuestionBack(t);
+      setStartFailure({
+        refusal: null,
+        message: targetQuestions
+          ? "Choose a resource to investigate this question."
+          : "This agent does not accept an opening question.",
+      });
+      return;
+    }
     createRun(
-      { ...t, kind: knownKindForPluralWithGroup(t.kind, t.group) ?? t.kind },
+      {
+        kind: knownKindForPluralWithGroup(t.kind, t.group) ?? t.kind,
+        group: t.group,
+        namespace: t.namespace,
+        name: t.name,
+        issueId: t.issueId,
+        fresh: t.fresh,
+        question: t.question,
+        namespaces: t.namespaces,
+        lookBack: t.lookBack,
+        askedAt: t.askedAt,
+      },
       {
         agent: selectedAgent || undefined,
         profile: hosted ? undefined : effectiveProfile,
@@ -1351,13 +1381,15 @@ function RoutedDiagnoseProvider({
   const value: DiagnoseCtx = {
     available,
     setupState,
+    unavailableReason,
     recheckAgents,
     checkingAgents,
     agentsCheckFailed,
     cliOverride,
     agentLabel,
     hosted,
-    questions: selectedAgentInfo?.questions === true,
+    questions,
+    targetQuestions,
     agents,
     selectedAgent,
     setSelectedAgent,

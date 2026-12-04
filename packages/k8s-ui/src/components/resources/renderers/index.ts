@@ -214,3 +214,4 @@ export { CephClusterRenderer, CephBlockPoolRenderer } from './RookCephRenderers'
 export { CustomResourceDefinitionRenderer } from './CustomResourceDefinitionRenderer'
 
 export { CRDSchemaBrowser, type CRDSchemaBrowserProps } from './CRDSchemaBrowser'
+export { KagentAgentRenderer, type KagentAgentRendererProps, type KagentAgentRelated, type KagentRelatedRead } from './KagentAgentRenderer'

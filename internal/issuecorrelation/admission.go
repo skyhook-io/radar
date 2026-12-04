@@ -69,10 +69,14 @@ type admissionBlockerEvidence struct {
 // unknown, which is not the same as there being no blocker.
 type admissionReadError struct{ kind string }
 
+var policyCreatedAtForTest func(kind, namespace, name string) (time.Time, bool)
+
 // policyCreatedAt returns a cached ResourceQuota or LimitRange's
 // creationTimestamp; ok=false when it isn't cached or isn't one of those kinds.
-var policyCreatedAt = func(kind, namespace, name string) (time.Time, bool) {
-	cache := k8s.GetResourceCache()
+func policyCreatedAt(cache *k8s.ResourceCache, kind, namespace, name string) (time.Time, bool) {
+	if policyCreatedAtForTest != nil {
+		return policyCreatedAtForTest(kind, namespace, name)
+	}
 	if cache == nil {
 		return time.Time{}, false
 	}
@@ -96,19 +100,19 @@ var policyCreatedAt = func(kind, namespace, name string) (time.Time, bool) {
 // SetPolicyCreatedAtForTest stands in for the cached policy object's
 // creationTimestamp and returns the function that restores it.
 func SetPolicyCreatedAtForTest(createdAt func(kind, namespace, name string) (time.Time, bool)) func() {
-	prev := policyCreatedAt
-	policyCreatedAt = createdAt
-	return func() { policyCreatedAt = prev }
+	prev := policyCreatedAtForTest
+	policyCreatedAtForTest = createdAt
+	return func() { policyCreatedAtForTest = prev }
 }
 
 // creationTimeKnown reports whether a policy change's recorded time dates it:
 // false for an add recorded well after the object was created, as one listed
 // when its informer (re)synced is.
-func creationTimeKnown(c issuesapi.RecentChange) bool {
+func creationTimeKnown(cache *k8s.ResourceCache, c issuesapi.RecentChange) bool {
 	if c.ChangeType != "add" {
 		return true
 	}
-	created, ok := policyCreatedAt(c.Kind, c.Namespace, c.Name)
+	created, ok := policyCreatedAt(cache, c.Kind, c.Namespace, c.Name)
 	return !ok || changeTime(c).Sub(created) <= admissionRecordLag
 }
 
@@ -177,7 +181,7 @@ func (c *run) admissionBlocker() (*admissionBlockerEvidence, *admissionReadError
 		// A quota Radar can read and collects, that it holds no record of
 		// and that isn't in its cache, is not the one that rejected the
 		// workload as far as Radar can tell.
-		if _, cached := policyCreatedAt("ResourceQuota", iss.Namespace, blocker.Name); ev.complete && !cached && len(c.visible(changes)) == 0 {
+		if _, cached := policyCreatedAt(c.conn.ResourceCache(), "ResourceQuota", iss.Namespace, blocker.Name); ev.complete && !cached && len(c.visible(changes)) == 0 {
 			c.addUnknown(issuesapi.CorrelationUnknownSourcesUnresolved, "", "ResourceQuota")
 			ev.complete = false
 		}
@@ -212,7 +216,7 @@ func (c *run) admissionBlocker() (*admissionBlockerEvidence, *admissionReadError
 				ev.complete = false
 			}
 		}
-		configs := meaningfulchanges.WebhookConfigurationsDeclaring(blocker.WebhookName)
+		configs := meaningfulchanges.WebhookConfigurationsDeclaring(c.conn, blocker.WebhookName)
 		for _, cfg := range configs {
 			if !fetch(cfg.Kind, webhookConfigurationGroup, "", cfg.Name) {
 				return nil, &admissionReadError{kind: cfg.Kind}
@@ -268,7 +272,8 @@ func (c *run) attachAdmissionBlocker(ev *admissionBlockerEvidence, subject []iss
 		return nil, false, false
 	}
 
-	sentence, policyChangedLast := admissionChangeOrder(iss, ev, subject, subjectComplete, absenceKnown, c.windowPhrase())
+	cache := c.conn.ResourceCache()
+	sentence, policyChangedLast := admissionChangeOrder(cache, iss, ev, subject, subjectComplete, absenceKnown, c.windowPhrase())
 	if sentence == "" {
 		return refs, more, true
 	}
@@ -278,7 +283,7 @@ func (c *run) attachAdmissionBlocker(ev *admissionBlockerEvidence, subject []iss
 		// the workload. Only a recorded creation counts (a later update, such
 		// as a CA-bundle injection, doesn't hide it): after an update alone,
 		// an older version of the policy may have blocked it from the start.
-		if createdAt, ok := newestPolicyCreation(ev.changes); ok &&
+		if createdAt, ok := newestPolicyCreation(cache, ev.changes); ok &&
 			createdAt.After(newestWorkloadChange(iss, subject)) &&
 			!iss.FirstSeen.Add(admissionOnsetSlop).Before(createdAt) {
 			iss.IssueTiming, iss.IssueTimingBasis = "", ""
@@ -308,12 +313,12 @@ func (c *run) windowPhrase() string {
 // When both sides have one, each record shows that side was being watched by
 // then, so the order holds however young the store is; a side with none
 // counts as unchanged only when absenceKnown.
-func admissionChangeOrder(iss *issuesapi.Issue, ev *admissionBlockerEvidence, subject []issuesapi.RecentChange, subjectComplete, absenceKnown bool, window string) (string, bool) {
+func admissionChangeOrder(cache *k8s.ResourceCache, iss *issuesapi.Issue, ev *admissionBlockerEvidence, subject []issuesapi.RecentChange, subjectComplete, absenceKnown bool, window string) (string, bool) {
 	workload := iss.Kind + " " + iss.Name
 	// The workload object only, as in newestWorkloadChange.
 	var newestSubject *issuesapi.RecentChange
 	for i := range subject {
-		if subject[i].Kind != iss.Kind || subject[i].Name != iss.Name {
+		if subject[i].Kind != iss.Kind || subject[i].Name != iss.Name || meaningfulchanges.IsRunningCodeChange(subject[i]) {
 			continue
 		}
 		if newestSubject == nil || changeTime(subject[i]).After(changeTime(*newestSubject)) {
@@ -335,7 +340,7 @@ func admissionChangeOrder(iss *issuesapi.Issue, ev *admissionBlockerEvidence, su
 			return fmt.Sprintf("%s and %s: Radar recorded both in the same second, so it can't tell which changed last.", describeChange(policy), describeChange(*newestSubject)), false
 		}
 		if changeTime(policy).After(changeTime(*newestSubject)) {
-			if !subjectComplete || !ev.complete || !creationTimeKnown(policy) {
+			if !subjectComplete || !ev.complete || !creationTimeKnown(cache, policy) {
 				return "", false
 			}
 			return fmt.Sprintf("%s, after %s: the %s changed last.", describeChange(policy), describeChange(*newestSubject), policy.Kind), true
@@ -344,7 +349,7 @@ func admissionChangeOrder(iss *issuesapi.Issue, ev *admissionBlockerEvidence, su
 			return "", false
 		}
 		return fmt.Sprintf("%s, after %s: the workload changed last.", describeChange(*newestSubject), describeChange(policy)), false
-	case len(ev.changes) > 0 && ev.complete && subjectComplete && absenceKnown && creationTimeKnown(ev.changes[0]):
+	case len(ev.changes) > 0 && ev.complete && subjectComplete && absenceKnown && creationTimeKnown(cache, ev.changes[0]):
 		policy := ev.changes[0]
 		return fmt.Sprintf("%s; %s has no recorded change %s: the %s changed last.", describeChange(policy), workload, window, policy.Kind), true
 	case newestSubject != nil && ev.complete && absenceKnown:
@@ -359,7 +364,7 @@ func admissionChangeOrder(iss *issuesapi.Issue, ev *admissionBlockerEvidence, su
 func newestWorkloadChange(iss *issuesapi.Issue, subject []issuesapi.RecentChange) time.Time {
 	var newest time.Time
 	for _, c := range subject {
-		if c.Kind == iss.Kind && c.Name == iss.Name && changeTime(c).After(newest) {
+		if c.Kind == iss.Kind && c.Name == iss.Name && !meaningfulchanges.IsRunningCodeChange(c) && changeTime(c).After(newest) {
 			newest = changeTime(c)
 		}
 	}
@@ -369,14 +374,14 @@ func newestWorkloadChange(iss *issuesapi.Issue, subject []issuesapi.RecentChange
 // newestPolicyCreation is the time of the newest recorded creation among the
 // policy-side changes; ok=false when there is none or its recorded time
 // doesn't date it.
-func newestPolicyCreation(changes []issuesapi.RecentChange) (time.Time, bool) {
+func newestPolicyCreation(cache *k8s.ResourceCache, changes []issuesapi.RecentChange) (time.Time, bool) {
 	var newest *issuesapi.RecentChange
 	for i, c := range changes {
 		if c.ChangeType == "add" && (newest == nil || changeTime(c).After(changeTime(*newest))) {
 			newest = &changes[i]
 		}
 	}
-	if newest == nil || !creationTimeKnown(*newest) {
+	if newest == nil || !creationTimeKnown(cache, *newest) {
 		return time.Time{}, false
 	}
 	return changeTime(*newest), true

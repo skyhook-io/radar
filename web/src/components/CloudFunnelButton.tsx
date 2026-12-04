@@ -7,6 +7,14 @@ import { Tooltip } from './ui/Tooltip'
 import { CloudConnectFlow } from './CloudConnectFlow'
 import { SelfManagedStart } from './SelfManagedStart'
 import {
+  type CloudHintEntry,
+  type CloudHintSubject,
+  OPEN_CLOUD_FUNNEL_EVENT,
+  readOpenRequest,
+  withCloudHintEntry,
+} from './cloudHints/cloudHints'
+import { cloudResourceUrl } from './cloudHints/cloudLinks'
+import {
   type Handoff,
   exitFor,
   handoffForBlocked,
@@ -64,15 +72,8 @@ const DEFAULT_ASSURANCES = [
   'SOC 2 Type II · SSO & SCIM on Enterprise',
   '3 clusters free, no card required',
 ]
-// Other OSS surfaces (a GitOps app that deploys to another cluster, say)
-// point at Radar Cloud by asking this button to open its dialog, so there
-// is one pitch and one flow. The button is mounted whenever Radar runs
-// standalone; embedded hosts never mount it and never dispatch this.
-const OPEN_EVENT = 'radar:open-cloud-funnel'
-
-export function openCloudFunnel() {
-  window.dispatchEvent(new Event(OPEN_EVENT))
-}
+// Other surfaces open this dialog through openCloudFunnel (see cloudHints).
+export { openCloudFunnel } from './cloudHints/cloudHints'
 const ABOUT_URL = 'https://radarhq.io/about'
 const BENCHMARK_URL = 'https://radarhq.io/benchmark'
 const PRICING_URL = 'https://radarhq.io/pricing'
@@ -126,6 +127,11 @@ export function CloudFunnelButton() {
   // and is reset below when the kubeconfig context changes — it must never
   // describe a cluster the user has switched away from.
   const [handoff, setHandoff] = useState<Handoff | null>(null)
+  // Which in-context hint opened the dialog, and for a share the resource it
+  // was about. Both last for one open: the globe button, or the next hint,
+  // starts clean.
+  const [entry, setEntry] = useState<CloudHintEntry | null>(null)
+  const [subject, setSubject] = useState<CloudHintSubject | null>(null)
   const prepareFailed = handoff?.retryable ?? false
 
   const capabilities = useCapabilities()
@@ -138,7 +144,8 @@ export function CloudFunnelButton() {
   // the user opens; Radar sends nothing on its own. Only the blocked card may
   // deep-link the install page (see exitFor); the pitch buttons and the
   // footer link go to signup.
-  const signupUrl = buildSignupUrl(appUrl, 'wizard-signup-button')
+  const tag = (url: string) => withCloudHintEntry(url, entry)
+  const signupUrl = tag(buildSignupUrl(appUrl, 'wizard-signup-button'))
 
   // Only while the dialog is open — never on the capabilities poll. The Hub
   // learns that someone opened it, which is congruent with what the dialog is
@@ -146,6 +153,7 @@ export function CloudFunnelButton() {
   const connectInfo = useCloudConnectInfo(capabilities.data?.cloudConnect?.apiUrl, open, {
     lane: pitchLane,
     mode: capabilities.data?.deployment?.mode,
+    entry,
   })
 
   // In-cluster Radar can't install its own connection, but it knows exactly
@@ -225,9 +233,12 @@ export function CloudFunnelButton() {
     // a running install. Toast explicitly on the paths that are failures.
   })
 
-  const openModal = () => {
+  const openModal = (event?: Event) => {
+    const request = event ? readOpenRequest(event) : { entry: null, subject: null, view: 'pitch' }
+    setEntry(request.entry)
+    setSubject(request.subject)
     setOpen(true)
-    setSelfManaged(false)
+    setSelfManaged(request.view === 'self-managed')
     setSeen(true)
     markSeen()
     // Re-open lands on a live flow if one is running.
@@ -284,8 +295,8 @@ export function CloudFunnelButton() {
   }
 
   useEffect(() => {
-    window.addEventListener(OPEN_EVENT, openModal)
-    return () => window.removeEventListener(OPEN_EVENT, openModal)
+    window.addEventListener(OPEN_CLOUD_FUNNEL_EVENT, openModal)
+    return () => window.removeEventListener(OPEN_CLOUD_FUNNEL_EVENT, openModal)
   })
 
   // Re-attach to a server-owned flow whenever one is observed while the modal
@@ -311,6 +322,28 @@ export function CloudFunnelButton() {
   // capabilities (rather than defaulting to visible) keeps the funnel from
   // flashing at a connected cluster's operator before that answer arrives.
   if (!capabilities.data?.cloudConnect) return null
+
+  const tagExit = (exit: ReturnType<typeof exitFor>) => ({ ...exit, href: tag(exit.href) })
+  // Opened to share one resource: once Radar knows the Radar Cloud cluster
+  // (already connected, or connected just now), the main action goes straight
+  // to that resource in Cloud instead of the cluster's front page. Only when
+  // that Cloud cluster is the subject's own: the same name on another cluster
+  // is a different resource. clusterContext is where clusterUrl came from:
+  // discovery runs on the current context, but an install flow keeps the
+  // context it started on across a switch.
+  const intentAction = (
+    clusterUrl: string | undefined,
+    clusterContext: string | undefined,
+  ): { label: string; href: string } | null => {
+    if (!subject || !clusterUrl || !clusterContext) return null
+    if (subject.context !== clusterContext) return null
+    const href = cloudResourceUrl(clusterUrl, subject)
+    return href ? { label: `Open ${subject.name} in Radar Cloud`, href: tag(href) } : null
+  }
+  const connectedIntent = intentAction(alreadyConnected?.clusterUrl, contextName)
+  // The share body describes the subject's cluster while the footer connects
+  // the current one, so after a switch the dialog falls back to the pitch.
+  const shareSubject = subject && subject.context === contextName ? subject : null
 
   const showFlow = inFlowView && (blocked !== null || prepare.isPending || flowLive)
   // The prepare POST can take tens of seconds (chart download + preflight);
@@ -340,9 +373,10 @@ export function CloudFunnelButton() {
         disabled={open}
       >
         <button
-          onClick={openModal}
+          onClick={() => openModal()}
           aria-label="Radar Cloud"
           aria-haspopup="dialog"
+          data-radar-cloud-button
           className="relative p-1.5 rounded-md bg-theme-elevated hover:bg-theme-hover text-theme-text-secondary hover:text-theme-text-primary transition-colors"
         >
           <Cloud className="w-4 h-4" />
@@ -375,7 +409,9 @@ export function CloudFunnelButton() {
         {/* Only the body scrolls on short viewports — the close control and
             the footer CTA stay pinned so they never scroll away. This matters
             more with the connect flow, whose plan card is the tallest state. */}
-        {showFlow && flowForView ? (
+        {/* A request for the Self-Managed view wins over a hosted install in
+            progress; that install continues, and Back returns to it. */}
+        {!selfManaged && showFlow && flowForView ? (
           <div className="min-h-0 overflow-y-auto">
             <div className="px-8 pt-7">
               <Eyebrow />
@@ -383,7 +419,9 @@ export function CloudFunnelButton() {
             <CloudConnectFlow
               status={flowForView}
               blocked={blocked}
-              exit={exitFor(appUrl, 'driver-blocked-card-browser-link', outcomeOf(flowForView), clusterInfo.data?.context)}
+              exit={tagExit(exitFor(appUrl, 'driver-blocked-card-browser-link', outcomeOf(flowForView), clusterInfo.data?.context))}
+              tagUrl={tag}
+              connectedAction={(connected) => intentAction(connected.clusterUrl, flowForView.plan?.contextName)}
               where={{ context: clusterInfo.data?.context, cluster: clusterInfo.data?.cluster }}
               onStatus={applyStatus}
               onExit={() => exitFlow(outcomeOf(flowForView))}
@@ -394,12 +432,16 @@ export function CloudFunnelButton() {
             <div className="shrink-0 px-8 pt-7">
               <Eyebrow />
             </div>
-            <SelfManagedStart appUrl={appUrl} onBack={() => setSelfManaged(false)} />
+            <SelfManagedStart appUrl={appUrl} tagUrl={tag} onBack={() => setSelfManaged(false)} />
           </>
         ) : (
           <>
             <div className="min-h-0 overflow-y-auto">
-              <PitchBody lane={pitchLane} freeTier={connectInfo.data?.freeTier} />
+              {shareSubject ? (
+                <ShareBody subject={shareSubject} connected={lane === 'driver' && !!alreadyConnected} />
+              ) : (
+                <PitchBody lane={pitchLane} freeTier={connectInfo.data?.freeTier} />
+              )}
             </div>
             <ModalFooter
               lane={lane}
@@ -407,18 +449,20 @@ export function CloudFunnelButton() {
               signupUrl={signupUrl}
               // One link name whether or not an attempt preceded the click; the
               // outcome, when present, is what says an attempt happened.
-              driverBrowserUrl={buildSignupUrl(appUrl, 'driver-footer-browser-link', handoff)}
+              driverBrowserUrl={tag(buildSignupUrl(appUrl, 'driver-footer-browser-link', handoff))}
               prepareFailed={prepareFailed}
               // A prepare error's reason, kept on the pitch after its toast is gone.
               prepareError={handoff?.detail}
               assurances={connectInfo.data?.assurances}
               notice={connectInfo.data?.notice}
-              self={inCluster ? self.data : undefined}
+              self={inCluster && self.data ? { ...self.data, wizardUrl: self.data.wizardUrl && tag(self.data.wizardUrl) } : undefined}
               clusterName={clusterInfo.data?.context}
-              alreadyConnected={alreadyConnected}
+              alreadyConnected={alreadyConnected && { ...alreadyConnected, clusterUrl: alreadyConnected.clusterUrl && tag(alreadyConnected.clusterUrl) }}
+              connectedIntent={connectedIntent}
+              quiet={!!shareSubject}
               connectedCount={alreadyConnected ? (discovered.data?.connected.length ?? 0) : 0}
               discoverPending={discoverPending}
-              clustersUrl={`${appUrl}/clusters`}
+              clustersUrl={tag(`${appUrl}/clusters`)}
               // Also covers the capabilities query: until it resolves, lane
               // defaults to wizard and Radar does not yet know it is
               // in-cluster, so the CTA would escape before classification.
@@ -481,6 +525,8 @@ function ModalFooter({
   connectedCount = 0,
   discoverPending = false,
   clustersUrl,
+  connectedIntent,
+  quiet = false,
   onConnect,
   onSelfManaged,
   onLater,
@@ -514,6 +560,12 @@ function ModalFooter({
   // The configured Hub's clusters list — where to look when an install's
   // settings say it is connected but not where.
   clustersUrl?: string
+  // Opened to share a resource and this cluster is already in Radar Cloud: go
+  // straight to that resource there.
+  connectedIntent?: { label: string; href: string } | null
+  // Opened to share one resource: the dialog stays about that, so it carries
+  // no assurance ticks.
+  quiet?: boolean
   onConnect: () => void
   onSelfManaged: () => void
   onLater: () => void
@@ -606,12 +658,12 @@ function ModalFooter({
           // Another Hub is named, not linked: the link would open ours.
           !alreadyConnected.hubHost && (
             <a
-              href={alreadyConnected.clusterUrl || clustersUrl}
+              href={connectedIntent?.href ?? (alreadyConnected.clusterUrl || clustersUrl)}
               target="_blank"
               rel="noopener noreferrer"
               className="whitespace-nowrap px-6 py-2.5 rounded-[10px] bg-emerald-500 hover:bg-emerald-400 text-emerald-950 text-[14px] font-bold shadow-[0_0_22px_rgba(16,185,129,0.35)] hover:shadow-[0_0_30px_rgba(16,185,129,0.5)] hover:-translate-y-px transition-all"
             >
-              {alreadyConnected.clusterUrl ? 'Open in Radar Cloud' : 'Open Radar Cloud'}
+              {connectedIntent?.label ?? (alreadyConnected.clusterUrl ? 'Open in Radar Cloud' : 'Open Radar Cloud')}
             </a>
           )
         ) : lane === 'driver' && clusterConnected ? (
@@ -688,14 +740,58 @@ function ModalFooter({
           share a single row with the other three at this width, and flex
           wrapping strands it as a 3+1 orphan. Two balanced columns read as a
           designed layout at any chip length the Hub sends. */}
-      <div className="mt-5 grid grid-cols-2 gap-x-3 gap-y-2 text-[11px] text-theme-text-tertiary">
-        {assuranceItems(assurances).map((item) => (
-          <span key={item} className="flex items-center gap-1">
-            <Check className="w-3 h-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
-            {item}
-          </span>
-        ))}
+      {!quiet && (
+        <div className="mt-5 grid grid-cols-2 gap-x-3 gap-y-2 text-[11px] text-theme-text-tertiary">
+          {assuranceItems(assurances).map((item) => (
+            <span key={item} className="flex items-center gap-1">
+              <Check className="w-3 h-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              {item}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// Opened to share one resource: the same dialog and footer, with a body about
+// sharing it instead of the general pitch. It says where the link works and
+// for whom, and nothing about how the connection works; the footer carries
+// that for the lane.
+function ShareBody({ subject, connected }: { subject: CloudHintSubject; connected: boolean }) {
+  const chips = [
+    `${subject.kind} ${subject.name}`,
+    subject.namespace ? `namespace ${subject.namespace}` : undefined,
+    subject.context,
+  ].filter((c): c is string => !!c)
+  return (
+    <div className="px-8 pt-7 pb-4">
+      <Eyebrow />
+      <h3 className="flex items-center gap-2.5 text-[20px] font-semibold leading-tight tracking-tight text-theme-text-primary mb-4">
+        <Users className="w-5 h-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+        {`Share ${subject.name} with your team`}
+      </h3>
+      <div className="card-inner p-3 mb-4">
+        <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-theme-text-tertiary mb-2">Resource</div>
+        <div className="flex flex-wrap gap-1.5">
+          {chips.map((chip) => (
+            <span key={chip} className="rounded-md bg-theme-elevated px-2 py-0.5 text-[12px] text-theme-text-primary">
+              {chip}
+            </span>
+          ))}
+        </div>
       </div>
+      <p className="text-[13.5px] leading-relaxed text-theme-text-secondary">
+        In <b className="font-semibold text-theme-text-primary">Radar Cloud</b>, anyone on your team can open this link. They see what
+        their RBAC allows.
+      </p>
+      {/* Sharing starts by connecting the whole cluster, so say what that keeps,
+          as the general pitch does. */}
+      {!connected && (
+        <p className="mt-2.5 text-[12.5px] leading-relaxed text-theme-text-tertiary">
+          Connecting the cluster lets Radar Cloud store its event history, changes and investigation results.
+        </p>
+      )}
     </div>
   )
 }

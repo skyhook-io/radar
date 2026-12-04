@@ -37,11 +37,6 @@ const (
 )
 
 var (
-	// ErrScanStaleContext is returned when the kubeconfig context
-	// changed between a scan starting (or a memo entry being written) and the
-	// result being returned. A scan whose collectors straddle a context switch
-	// can contain mixed-cluster evidence — failing is safer than serving it.
-	ErrScanStaleContext = errors.New("cluster context changed during the scan — retry the request")
 	// ErrScanNotReady mirrors the cache-not-initialized 503.
 	ErrScanNotReady = errors.New("cluster cache not initialized")
 )
@@ -58,9 +53,8 @@ type ScanOutcome struct {
 }
 
 type upgradeScanEntry struct {
-	done       chan struct{}
-	generation uint64
-	startedAt  time.Time
+	done      chan struct{}
+	startedAt time.Time
 	// Written by the leader before done closes:
 	results     *upgradereadiness.ScanResults
 	err         error
@@ -69,15 +63,12 @@ type upgradeScanEntry struct {
 	expiresAt   time.Time
 }
 
-// upgradeScanMemo memoizes completed ScanResults per (identity, target,
-// namespace-ceiling) with single-flight per key: concurrent callers — refresh
-// included — join the in-flight scan rather than fanning out live collections.
-// The cluster-context generation is part of every entry and revalidated before
-// any result is returned, not just at insertion: invalidation alone would let
-// a racing read serve the previous cluster's scan.
-type upgradeScanMemo struct {
+// Memo memoizes completed ScanResults per (identity, target, namespace-ceiling)
+// for one connection's integration set, with single-flight per key: concurrent
+// callers — refresh included — join the in-flight scan rather than fanning out
+// live collections.
+type Memo struct {
 	mu         sync.Mutex
-	generation uint64
 	entries    map[string]*upgradeScanEntry
 	ttl        time.Duration
 	cooldown   time.Duration
@@ -86,8 +77,8 @@ type upgradeScanMemo struct {
 	now        func() time.Time
 }
 
-func newUpgradeScanMemo() *upgradeScanMemo {
-	return &upgradeScanMemo{
+func NewMemo() *Memo {
+	return &Memo{
 		entries:    map[string]*upgradeScanEntry{},
 		ttl:        upgradeScanMemoTTL,
 		cooldown:   upgradeScanRefreshCooldown,
@@ -95,41 +86,6 @@ func newUpgradeScanMemo() *upgradeScanMemo {
 		scanSlots:  make(chan struct{}, upgradeScanMaxConcurrent),
 		now:        time.Now,
 	}
-}
-
-var (
-	upgradeScanMemoSingleton     *upgradeScanMemo
-	upgradeScanMemoSingletonOnce sync.Once
-)
-
-func getUpgradeScanMemo() *upgradeScanMemo {
-	upgradeScanMemoSingletonOnce.Do(func() {
-		upgradeScanMemoSingleton = newUpgradeScanMemo()
-		// Bump at switch START (old context still active) and again at
-		// completion: a scan straddling any part of the switch window sees a
-		// generation change and is refused, instead of racing the swap of the
-		// global clients and cache mid-collection.
-		k8s.OnBeforeContextSwitch(func(string) {
-			upgradeScanMemoSingleton.invalidate()
-		})
-		k8s.OnContextSwitch(func(string) {
-			upgradeScanMemoSingleton.invalidate()
-		})
-	})
-	return upgradeScanMemoSingleton
-}
-
-func (m *upgradeScanMemo) currentGeneration() uint64 {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.generation
-}
-
-func (m *upgradeScanMemo) invalidate() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.generation++
-	m.entries = map[string]*upgradeScanEntry{}
 }
 
 // upgradeScanKey distinguishes a nil (cluster-wide) ceiling from an empty
@@ -159,29 +115,20 @@ func newUpgradeScanID() string {
 	return "sc_" + hex.EncodeToString(raw)
 }
 
-// get serves the memo under the caller's captured generation. gen must be
-// read via currentGeneration BEFORE any cluster-dependent input (cache,
-// server version, namespace ceiling) was resolved — a switch completing
-// between those reads and this call is then caught here as a mismatch instead
-// of caching inputs from one cluster under the other's generation.
-func (m *upgradeScanMemo) get(ctx context.Context, key string, refresh bool, gen uint64, scan func(context.Context) (*upgradereadiness.ScanResults, error)) (ScanOutcome, error) {
+func (m *Memo) get(ctx context.Context, key string, refresh bool, scan func(context.Context) (*upgradereadiness.ScanResults, error)) (ScanOutcome, error) {
 	m.mu.Lock()
-	if gen != m.generation {
-		m.mu.Unlock()
-		return ScanOutcome{}, ErrScanStaleContext
-	}
 	now := m.now()
 	m.sweepLocked(now)
 	if entry := m.entries[key]; entry != nil {
 		select {
 		case <-entry.done:
-			fresh := entry.err == nil && entry.generation == gen && now.Before(entry.expiresAt)
+			fresh := entry.err == nil && now.Before(entry.expiresAt)
 			if fresh && (!refresh || now.Sub(entry.completedAt) < m.cooldown) {
 				out := m.outcomeLocked(entry, true)
 				m.mu.Unlock()
 				return out, nil
 			}
-			// Expired, stale-generation, or refresh past the cooldown:
+			// Expired or refresh past the cooldown:
 			// fall through and become the leader of a new scan.
 		default:
 			// In-flight: join it. Refresh joins too — a scan already running
@@ -191,7 +138,7 @@ func (m *upgradeScanMemo) get(ctx context.Context, key string, refresh bool, gen
 		}
 	}
 
-	leader := &upgradeScanEntry{done: make(chan struct{}), generation: gen, startedAt: now}
+	leader := &upgradeScanEntry{done: make(chan struct{}), startedAt: now}
 	m.entries[key] = leader
 	m.evictOverCapLocked()
 	m.mu.Unlock()
@@ -200,11 +147,6 @@ func (m *upgradeScanMemo) get(ctx context.Context, key string, refresh bool, gen
 
 	m.mu.Lock()
 	completed := m.now()
-	if err == nil && m.generation != leader.generation {
-		// The context switched while collectors ran; the evidence may mix
-		// clusters. Refuse to serve or cache it.
-		err = ErrScanStaleContext
-	}
 	leader.err = err
 	if err == nil {
 		leader.results = results
@@ -212,8 +154,8 @@ func (m *upgradeScanMemo) get(ctx context.Context, key string, refresh bool, gen
 		leader.completedAt = completed
 		leader.expiresAt = completed.Add(m.ttl)
 	} else if m.entries[key] == leader {
-		// Failed and stale scans are not cached — waiters get the error, the
-		// next caller scans fresh.
+		// Failed scans are not cached — waiters get the error, the next caller
+		// scans fresh.
 		delete(m.entries, key)
 	}
 	out := m.outcomeLocked(leader, false)
@@ -230,15 +172,15 @@ func (m *upgradeScanMemo) get(ctx context.Context, key string, refresh bool, gen
 	return out, nil
 }
 
-// sweepLocked drops completed entries that have expired or belong to a
-// previous generation — without it, distinct keys (the target is
-// caller-controlled) would retain their ScanResults until the next context
-// switch. In-flight entries are left for their leaders to settle.
-func (m *upgradeScanMemo) sweepLocked(now time.Time) {
+// sweepLocked drops expired or failed completed entries — without it, distinct
+// keys (the target is caller-controlled) would retain their ScanResults until
+// the integration set is retired. In-flight entries are left for their leaders
+// to settle.
+func (m *Memo) sweepLocked(now time.Time) {
 	for key, entry := range m.entries {
 		select {
 		case <-entry.done:
-			if entry.err != nil || entry.generation != m.generation || !now.Before(entry.expiresAt) {
+			if entry.err != nil || !now.Before(entry.expiresAt) {
 				delete(m.entries, key)
 			}
 		default:
@@ -250,7 +192,7 @@ func (m *upgradeScanMemo) sweepLocked(now time.Time) {
 // earliest-expiry-first. In-flight entries are never evicted — their leaders
 // hold the done channel — but they carry no results, so their footprint is
 // small and their count is bounded by the scan-slot queue in practice.
-func (m *upgradeScanMemo) evictOverCapLocked() {
+func (m *Memo) evictOverCapLocked() {
 	for len(m.entries) > m.maxEntries {
 		victimKey := ""
 		var victim *upgradeScanEntry
@@ -270,15 +212,12 @@ func (m *upgradeScanMemo) evictOverCapLocked() {
 	}
 }
 
-// runBoundedScan gates the live collection behind the global concurrency
-// slots. Single-flight already dedupes per key; this bounds distinct keys
-// (distinct targets) from fanning out unbounded concurrent collections.
-// Queueing for a slot is not scanning: the generation is re-checked once the
-// slot is acquired so a leader that queued across a context switch bails
-// instead of running a doomed full collection in one of the few slots, and
-// startedAt is re-stamped so ObservedAt reports when evidence collection
-// actually began rather than when the request joined the queue.
-func (m *upgradeScanMemo) runBoundedScan(ctx context.Context, leader *upgradeScanEntry, scan func(context.Context) (*upgradereadiness.ScanResults, error)) (*upgradereadiness.ScanResults, error) {
+// runBoundedScan gates the live collection behind the concurrency slots.
+// Single-flight already dedupes per key; this bounds distinct keys (distinct
+// targets) from fanning out unbounded concurrent collections. startedAt is
+// re-stamped once the slot is acquired so ObservedAt reports when evidence
+// collection actually began rather than when the request joined the queue.
+func (m *Memo) runBoundedScan(ctx context.Context, leader *upgradeScanEntry, scan func(context.Context) (*upgradereadiness.ScanResults, error)) (*upgradereadiness.ScanResults, error) {
 	select {
 	case m.scanSlots <- struct{}{}:
 	case <-ctx.Done():
@@ -286,10 +225,6 @@ func (m *upgradeScanMemo) runBoundedScan(ctx context.Context, leader *upgradeSca
 	}
 	defer func() { <-m.scanSlots }()
 	m.mu.Lock()
-	if leader.generation != m.generation {
-		m.mu.Unlock()
-		return nil, ErrScanStaleContext
-	}
 	// Only the leader writes entry fields before done closes, and waiters
 	// don't read them until it does, so re-stamping under mu is safe.
 	leader.startedAt = m.now()
@@ -297,9 +232,7 @@ func (m *upgradeScanMemo) runBoundedScan(ctx context.Context, leader *upgradeSca
 	return scan(ctx)
 }
 
-// waitForEntry blocks until the in-flight entry completes, then revalidates
-// the context generation before returning its result.
-func (m *upgradeScanMemo) waitForEntry(ctx context.Context, entry *upgradeScanEntry) (ScanOutcome, error) {
+func (m *Memo) waitForEntry(ctx context.Context, entry *upgradeScanEntry) (ScanOutcome, error) {
 	select {
 	case <-entry.done:
 	case <-ctx.Done():
@@ -310,13 +243,10 @@ func (m *upgradeScanMemo) waitForEntry(ctx context.Context, entry *upgradeScanEn
 	if entry.err != nil {
 		return ScanOutcome{}, entry.err
 	}
-	if entry.generation != m.generation {
-		return ScanOutcome{}, ErrScanStaleContext
-	}
 	return m.outcomeLocked(entry, true), nil
 }
 
-func (m *upgradeScanMemo) outcomeLocked(entry *upgradeScanEntry, fromCache bool) ScanOutcome {
+func (m *Memo) outcomeLocked(entry *upgradeScanEntry, fromCache bool) ScanOutcome {
 	return ScanOutcome{
 		Results:    entry.results,
 		ObservedAt: entry.startedAt,
@@ -325,33 +255,27 @@ func (m *upgradeScanMemo) outcomeLocked(entry *upgradeScanEntry, fromCache bool)
 	}
 }
 
-// ScanMemoized validates the target and serves the scan
-// through the shared identity-scoped memo. The HTTP handler and the MCP tool
-// both call this, so an agent's tier-2 expansions hit the tier-1 call's scan
-// and a user's ordinary UI refetch within the TTL is free. Callers map the
-// sentinel errors (upgradereadiness.ErrInvalidTargetVersion / ErrNonForwardTarget /
-// ErrInvalidCurrentVersion, ErrScanNotReady, ErrScanStaleContext)
-// to their surface's error shape.
+// ScanMemoized validates the target and serves the scan through memo, the
+// bound connection's integration-set memo; nil (the set is not installed yet)
+// is ErrScanNotReady. The HTTP handler and the MCP tool share it, so an
+// agent's tier-2 expansions hit the tier-1 call's scan and a user's ordinary
+// UI refetch within the TTL is free. Callers map the sentinel errors
+// (upgradereadiness.ErrInvalidTargetVersion / ErrNonForwardTarget /
+// ErrInvalidCurrentVersion, ErrScanNotReady) to their surface's error shape.
 //
 // ScanMemoized calls newAuthorizer with the captured connection context on
 // every call, including memo hits.
 //
 // Results are shared across callers of the same key — treat the ScanResults
 // as immutable; shape copies, never mutate in place.
-func ScanMemoized(ctx context.Context, newAuthorizer func(context.Context) EvidenceAuthorizer, targetVersion string, refresh bool) (ScanOutcome, error) {
-	// The generation is captured BEFORE any cluster-dependent read below
-	// (cache, server version, namespace ceiling): a context switch completing
-	// after this line is caught as a mismatch in get, so inputs resolved
-	// against one cluster can never be cached or served under the other's
-	// generation.
-	memo := getUpgradeScanMemo()
-	gen := memo.currentGeneration()
+func ScanMemoized(ctx context.Context, memo *Memo, newAuthorizer func(context.Context) EvidenceAuthorizer, targetVersion string, refresh bool) (ScanOutcome, error) {
 	ctx = k8s.CaptureConnection(ctx)
+	conn := k8s.ConnectionFrom(ctx)
 	authz := newAuthorizer(ctx)
-	if k8s.ConnectionFrom(ctx).ResourceCache() == nil {
+	if conn.ResourceCache() == nil {
 		return ScanOutcome{}, ErrScanNotReady
 	}
-	currentVersion := k8s.GetServerVersion()
+	currentVersion := k8s.ServerVersionFor(conn)
 	resolvedTarget, err := upgradereadiness.EffectiveTarget(currentVersion, targetVersion)
 	if err != nil {
 		return ScanOutcome{}, err
@@ -362,8 +286,12 @@ func ScanMemoized(ctx context.Context, newAuthorizer func(context.Context) Evide
 		username, groups = user.Username, user.Groups
 	}
 	namespaces := authz.Namespaces()
-	key := upgradeScanKey(username, groups, targetVersion, namespaces)
-	return memo.get(ctx, key, refresh, gen, func(ctx context.Context) (*upgradereadiness.ScanResults, error) {
+	scan := func(ctx context.Context) (*upgradereadiness.ScanResults, error) {
 		return runUpgradeReadinessScan(ctx, authz, namespaces, currentVersion, targetVersion)
-	})
+	}
+	if memo == nil {
+		return ScanOutcome{}, ErrScanNotReady
+	}
+	key := upgradeScanKey(username, groups, targetVersion, namespaces)
+	return memo.get(ctx, key, refresh, scan)
 }

@@ -8,6 +8,7 @@ import { getOpenTelemetryColumnValue } from './resource-utils-opentelemetry'
 import { getFlaggerColumnValue } from './resource-utils-flagger'
 import { K3S_HELM_GROUP, getK3sHelmChartColumnValue } from './resource-utils-k3s'
 import { getAgentRuntimeSortValue } from './resource-utils-agent-runtimes'
+import { getKagentColumnValue } from './resource-utils-kagent'
 import { UPGRADE_PLAN_GROUP, getUpgradePlanColumnValue } from './resource-utils-upgrade-plan'
 import { FLUX_OPERATOR_GROUP, FLUX_OPERATOR_PLURALS, getFluxOperatorColumnValue, getFluxOperatorStatus } from './resource-utils-flux-operator'
 
@@ -56,9 +57,10 @@ import {
 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { ResourceBar } from '../ui/ResourceBar'
-import type { SelectedResource, APIResource } from '../../types'
-import { isForbiddenError } from '../../types/fetch-error'
-import type { NavigateToResource } from '../../utils/navigation'
+import type { SelectedResource, APIResource, Capabilities } from '../../types'
+import { SECRETS_LIVE_READ_NOTE, SECRETS_NOT_COLLECTED_BODY, SECRETS_NOT_COLLECTED_TITLE, isSecretsNotCollectedError, secretsCollectedManually, secretsNotCollectedByPolicy } from '../../utils/secret-collection'
+import { isForbiddenError, isUserTokenRequiredError } from '../../types/fetch-error'
+import { apiVersionToGroup, type NavigateToResource } from '../../utils/navigation'
 import { categorizeResources, CORE_RESOURCES, findAPIResourceForRoute, supportsWorkloadLogAction } from '../../utils/api-resources'
 import { copyText } from '../../utils/clipboard'
 import {
@@ -217,6 +219,7 @@ import { VolcanoJobCell, VolcanoQueueCell, VolcanoPodGroupCell, JobFlowCell, Job
 import { KaiQueueCell, KaiPodGroupCell } from './renderers/kai-cells'
 import { KaitoWorkspaceCell, RAGEngineCell } from './renderers/kaito-cells'
 import { SandboxCell, SandboxClaimCell, SandboxWarmPoolCell, WorkerPoolCell } from './renderers/agent-runtime-cells'
+import { KagentCell } from './renderers/kagent-cells'
 import { NIMServiceCell, NIMCacheCell, NIMPipelineCell } from './renderers/nim-cells'
 import { AMDDeviceConfigCell } from './renderers/amd-gpu-cells'
 import { PyTorchJobCell, TFJobCell, MPIJobCell, TrainJobCell } from './renderers/kubeflow-training-cells'
@@ -251,6 +254,9 @@ import { ResourcesSidebar } from './ResourcesSidebar'
 import type { SelectedKindInfo, SidebarCategoryWorkspace, SidebarDisplayState } from './ResourcesSidebar'
 import { CompareTray, togglePick, pickIndex, refToParam, SIDE_TONES, type CompareTrayPick, type NamespacedRef } from '../compare'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
+import { BulkReviewedActionDialog, type BulkReviewedTargetItem } from '../shared/BulkReviewedActionDialog'
+import type { ResourceActionClientAdapter } from '../../types/resource-actions'
+import { deriveResourceActionId, resolveReviewedActionMode } from '../../utils/resource-actions'
 
 // Pod problem filter options (special multi-select, not a single column value)
 const POD_PROBLEMS = ['CrashLoopBackOff', 'ImagePullBackOff', 'OOMKilled', 'Unschedulable', 'Not Ready', 'High Restarts', 'Init Failed', 'Exit Code Error', 'Failed', 'Other'] as const
@@ -1435,6 +1441,47 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'warmPool', label: 'Warm pool', width: 'w-40' },
     { key: 'claimedSandbox', label: 'Sandbox', width: 'w-44' },
     { key: 'expires', label: 'Expires', width: 'w-28', tooltip: 'lifecycle.shutdownTime: when the claim and its sandbox expire' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  kagentagents: [
+    { key: 'name', label: 'Name' },
+    { key: 'namespace', label: 'Namespace', width: 'w-36' },
+    { key: 'status', label: 'Status', width: 'w-40', tooltip: 'Radar’s reading of the conditions kagent reports, egress grants included' },
+    { key: 'kagentTemplate', label: 'Template', width: 'w-40', tooltip: 'The AgentTemplate the agent references, or Inline' },
+    { key: 'kagentHarness', label: 'Harness', width: 'w-36' },
+    { key: 'kagentModel', label: 'Model', width: 'w-40', tooltip: 'ModelConfig an inline template names; a referenced AgentTemplate names its own' },
+    { key: 'kagentRevision', label: 'Revision', width: 'w-32', tooltip: 'Latest successful revision: the one new sessions start on' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  kagentmodelconfigs: [
+    { key: 'name', label: 'Name' },
+    { key: 'namespace', label: 'Namespace', width: 'w-36' },
+    { key: 'status', label: 'Status', width: 'w-40' },
+    { key: 'kagentProvider', label: 'Provider', width: 'w-36' },
+    { key: 'kagentModel', label: 'Model', width: 'w-44' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  kagentmodelproviderconfigs: [
+    { key: 'name', label: 'Name' },
+    { key: 'namespace', label: 'Namespace', width: 'w-36' },
+    { key: 'status', label: 'Status', width: 'w-40' },
+    { key: 'kagentProvider', label: 'Provider', width: 'w-36' },
+    { key: 'kagentEndpoint', label: 'Endpoint', width: 'w-56' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  kagentremotemcpservers: [
+    { key: 'name', label: 'Name' },
+    { key: 'namespace', label: 'Namespace', width: 'w-36' },
+    { key: 'status', label: 'Status', width: 'w-40' },
+    { key: 'kagentURL', label: 'URL', width: 'w-56' },
+    { key: 'kagentDiscoveredTools', label: 'Discovered tools', width: 'w-36' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  kagentsandboxtemplates: [
+    { key: 'name', label: 'Name' },
+    { key: 'namespace', label: 'Namespace', width: 'w-36' },
+    { key: 'status', label: 'Status', width: 'w-40' },
+    { key: 'kagentWorkerPool', label: 'Worker pool', width: 'w-40' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
   agentsandboxwarmpools: [
@@ -3046,6 +3093,16 @@ const GROUP_QUALIFIED_COLUMN_KEYS: Record<string, Record<string, string>> = {
   sandboxclaims: { 'extensions.agents.x-k8s.io': 'agentsandboxclaims' },
   sandboxwarmpool: { 'extensions.agents.x-k8s.io': 'agentsandboxwarmpools' },
   sandboxwarmpools: { 'extensions.agents.x-k8s.io': 'agentsandboxwarmpools' },
+  agent: { 'api.kagent.dev': 'kagentagents' },
+  agents: { 'api.kagent.dev': 'kagentagents' },
+  modelconfig: { 'api.kagent.dev': 'kagentmodelconfigs' },
+  modelconfigs: { 'api.kagent.dev': 'kagentmodelconfigs' },
+  modelproviderconfig: { 'api.kagent.dev': 'kagentmodelproviderconfigs' },
+  modelproviderconfigs: { 'api.kagent.dev': 'kagentmodelproviderconfigs' },
+  remotemcpserver: { 'api.kagent.dev': 'kagentremotemcpservers' },
+  remotemcpservers: { 'api.kagent.dev': 'kagentremotemcpservers' },
+  sandboxtemplate: { 'api.kagent.dev': 'kagentsandboxtemplates' },
+  sandboxtemplates: { 'api.kagent.dev': 'kagentsandboxtemplates' },
   workspaces: { 'kaito.sh': 'kaitoworkspaces' },
   services: { 'serving.knative.dev': 'knativeservices' },
   configurations: { 'serving.knative.dev': 'knativeconfigurations' },
@@ -3426,6 +3483,11 @@ const CURATED_COLUMN_GROUPS: Record<string, readonly string[]> = {
   agentsandboxes: ['agents.x-k8s.io'],
   agentsandboxclaims: ['extensions.agents.x-k8s.io'],
   agentsandboxwarmpools: ['extensions.agents.x-k8s.io'],
+  kagentagents: ['api.kagent.dev'],
+  kagentmodelconfigs: ['api.kagent.dev'],
+  kagentmodelproviderconfigs: ['api.kagent.dev'],
+  kagentremotemcpservers: ['api.kagent.dev'],
+  kagentsandboxtemplates: ['api.kagent.dev'],
   ragengines: ['kaito.sh'],
   admissionchecks: ['kueue.x-k8s.io'],
   clusterqueues: ['kueue.x-k8s.io'],
@@ -3453,7 +3515,7 @@ const CURATED_COLUMN_GROUPS: Record<string, readonly string[]> = {
   trainjobs: ['trainer.kubeflow.org'],
 }
 
-function getColumnsForKind(kind: string, group?: string): Column[] {
+export function getColumnsForKind(kind: string, group?: string): Column[] {
   // Ahead of the curated lookup: a provider ships one CRD per service, so a
   // managed resource routinely collides with a curated plural (acm's
   // Certificate, s3's Service). Resolving the collision the other way would
@@ -3980,6 +4042,10 @@ interface ResourcesViewProps {
   onApplyNamespacesToAllSections?: (namespaces: string[]) => Promise<unknown> | void
   /** Host-rendered note in the empty state about what the namespace filter hides. Replaces the "Searching in" line. */
   emptyScopeHint?: React.ReactNode
+  /** The capabilities' secretCollection. With 'disabled-by-policy' the Secrets list says Radar doesn't collect them. */
+  secretCollection?: Capabilities['secretCollection']
+  /** The connected Radar reads Secrets live as the signed-in person when it doesn't collect them (feature secretLiveRead). */
+  secretLiveRead?: boolean
   // Bulk operations
   onBulkDelete?: (items: BulkResourceItem[], options?: { force?: boolean; onSuccess?: () => void }) => void
   isBulkDeleting?: boolean
@@ -3987,6 +4053,7 @@ interface ResourcesViewProps {
   isBulkRestarting?: boolean
   onBulkScale?: (items: BulkResourceItem[], replicas: number, options?: { onSuccess?: () => void }) => void
   isBulkScaling?: boolean
+  resourceActionAdapter?: ResourceActionClientAdapter
 }
 
 // Default selected kind
@@ -4196,12 +4263,15 @@ export function ResourcesView({
   onKindFiltersChange,
   onApplyNamespacesToAllSections,
   emptyScopeHint,
+  secretCollection,
+  secretLiveRead = false,
   onBulkDelete,
   isBulkDeleting = false,
   onBulkRestart,
   isBulkRestarting = false,
   onBulkScale,
   isBulkScaling = false,
+  resourceActionAdapter,
 }: ResourcesViewProps) {
   const initialFilters = getInitialFiltersFromURL()
   const [selectedKind, setSelectedKind] = useState<SelectedKindInfo>(() => getInitialKindFromURL(basePath, defaultKind, locationPathname, locationSearch))
@@ -4239,6 +4309,7 @@ export function ResourcesView({
     setShowBulkDeleteConfirm(false)
     setShowBulkRestartConfirm(false)
     setShowBulkScaleDialog(false)
+    setBulkReviewedDraft(null)
     setBulkForceDelete(false)
   }, [selectedKind.name, selectedKind.group, tableActive])
   const [searchTerm, setSearchTerm] = useState(initialFilters.search)
@@ -4321,6 +4392,15 @@ export function ResourcesView({
   const [showBulkDeleteConfirm, setShowBulkDeleteConfirm] = useState(false)
   const [showBulkRestartConfirm, setShowBulkRestartConfirm] = useState(false)
   const [showBulkScaleDialog, setShowBulkScaleDialog] = useState(false)
+  const [bulkReviewedDraft, setBulkReviewedDraft] = useState<{
+    mode: 'restart' | 'scale'
+    kindLabel: string
+    actionId: string
+    items: BulkReviewedTargetItem[]
+    connectionId?: string
+    initialReplicas: number
+    commonCurrentReplicas: number | null
+  } | null>(null)
   const [bulkForceDelete, setBulkForceDelete] = useState(false)
   const [bulkScaleReplicas, setBulkScaleReplicas] = useState(0)
 
@@ -4955,7 +5035,7 @@ export function ResourcesView({
       kind: selectedKind.name,
       namespace: resource.metadata.namespace || '',
       name: resource.metadata.name,
-      group: selectedKind.group,
+      group: selectedKind.group || apiVersionToGroup(resource.apiVersion),
     }
     onResourceClick?.(isSelected ? null : stripped)
   }, [onRowSelect, onResourceClick, selectedKind.name, selectedKind.group])
@@ -5053,7 +5133,12 @@ export function ResourcesView({
         const res = getHighlightedResource()
         if (!res?.metadata?.name) return
         const cb = onResourceClickYaml || onResourceClick
-        cb?.({ kind: selectedKind.name, namespace: res.metadata.namespace || '', name: res.metadata.name, group: selectedKind.group })
+        cb?.({
+          kind: selectedKind.name,
+          namespace: res.metadata.namespace || '',
+          name: res.metadata.name,
+          group: selectedKind.group || apiVersionToGroup(res.apiVersion),
+        })
       },
       enabled: highlightedIndex >= 0 && !compareMode,
     },
@@ -5738,10 +5823,14 @@ export function ResourcesView({
     return resourceUnavailableProp.filter(key => counts[key] == null)
   }, [resourceUnavailableProp, counts])
 
-  // Track which resource kinds returned 403 Forbidden
+  // Track which resource kinds returned 403 Forbidden. Secrets read live as
+  // the person aren't counted from the cache, so its denial isn't theirs.
+  const secretsCountedLive = secretLiveRead && secretsNotCollectedByPolicy(secretCollection)
   const forbiddenKinds = useMemo(() => {
     if (useNewCountsMode) {
-      return new Set(resourceForbiddenProp ?? [])
+      const result = new Set(resourceForbiddenProp ?? [])
+      if (secretsCountedLive) result.delete('Secret')
+      return result
     }
     // Legacy: derive from full query errors
     const result = new Set<string>()
@@ -5751,7 +5840,7 @@ export function ResourcesView({
       }
     })
     return result
-  }, [useNewCountsMode, resourceForbiddenProp, resourcesToCount, resourceQueries])
+  }, [useNewCountsMode, resourceForbiddenProp, resourcesToCount, resourceQueries, secretsCountedLive])
 
   // Render the restricted state when EITHER the list query 403s (namespaced
   // denials) OR the selected kind is in the counts `forbidden` set. Denied
@@ -5765,9 +5854,27 @@ export function ResourcesView({
   // entry: a kind whose sync deadline fired is reported unavailable by counts,
   // but the list knows it failed to load — that is not an RBAC answer.
   const selectedHasRows = Array.isArray(resources) && resources.length > 0
+  // With Secret collection off by policy, the core Secrets list can't come
+  // from Radar's cache. A Radar that reads them live as the signed-in person
+  // answers the list itself, and says it doesn't collect them only to a
+  // caller it can't read as. Otherwise the list can't be trusted as complete:
+  // say why above any rows, and in place of the access or empty state when
+  // there are none.
+  const secretsOffByPolicy = selectedKind?.kind === 'Secret' && !selectedKind.group && secretsNotCollectedByPolicy(secretCollection)
+  // Under rbac.secretAccess: manual, Radar's own ServiceAccount being denied
+  // Secrets is the admin's choice, not the caller's RBAC: say how to grant it.
+  const secretsManualNoAccess =
+    selectedKind?.kind === 'Secret' &&
+    !selectedKind.group &&
+    secretsCollectedManually(secretCollection) &&
+    resourceReasons?.[selectedKindCountKey] === 'unavailable'
+  const secretsReadLive = secretsOffByPolicy && secretLiveRead && !selectedQueryError && Array.isArray(resources)
+  const secretsPolicyNotice = secretsOffByPolicy && (!secretLiveRead || isSecretsNotCollectedError(selectedQueryError))
+  // The counts still come from the cache, which has no Secrets: a live
+  // answer, even an empty one, beats their entry.
   const isSelectedForbidden =
-    isForbiddenError(selectedQueryError) ||
-    (!selectedHasRows && !selectedQueryError && forbiddenKinds.has(selectedKindCountKey))
+    (isForbiddenError(selectedQueryError) && !isUserTokenRequiredError(selectedQueryError)) ||
+    (!selectedHasRows && !selectedQueryError && !secretsReadLive && forbiddenKinds.has(selectedKindCountKey))
 
   // On a kind change, restore that kind's remembered filters, or start empty (but not when syncing from URL navigation)
   // Track previous kind to skip on mount (where the effect fires but kind hasn't actually changed)
@@ -5895,6 +6002,8 @@ export function ResourcesView({
     if (k3sValue !== undefined) return k3sValue
     const agentRuntimeValue = getAgentRuntimeSortValue(resource, column)
     if (agentRuntimeValue !== undefined) return agentRuntimeValue
+    const kagentValue = getKagentColumnValue(resource, column)
+    if (kagentValue !== undefined) return kagentValue === '-' ? '' : kagentValue
     const planValue = getUpgradePlanColumnValue(resource, column)
     if (planValue !== undefined) return planValue
 
@@ -6329,7 +6438,7 @@ export function ResourcesView({
     return filteredResources.filter(r => checkedResources.has(getResourceKey(r)))
   }, [filteredResources, checkedResources, getResourceKey])
 
-  const checkedBulkItems = useMemo(() => {
+  const checkedBulkItems = useMemo<BulkResourceItem[]>(() => {
     return checkedItems.map(r => ({
       kind: selectedKind.name,
       group: selectedKind.group,
@@ -6350,17 +6459,73 @@ export function ResourcesView({
   const canBulkSelect = !isPhone && (onBulkDelete != null || canBulkRestartSelectedKind || canBulkScaleSelectedKind)
   const isBulkMutating = isBulkDeleting || isBulkRestarting || isBulkScaling
 
-  const openBulkScaleDialog = useCallback(() => {
-    const replicas = checkedItems[0]?.spec?.replicas
-    setBulkScaleReplicas(typeof replicas === 'number' ? replicas : 0)
-    setShowBulkScaleDialog(true)
-  }, [checkedItems])
-
   const commonBulkScaleReplicas = useMemo(() => {
     if (checkedItems.length === 0) return null
     const first = checkedItems[0]?.spec?.replicas ?? 0
     return checkedItems.every(r => (r.spec?.replicas ?? 0) === first) ? first : null
   }, [checkedItems])
+
+  const bulkRestartActionId = deriveResourceActionId({
+    kind: selectedKind.name,
+    group: selectedKind.group,
+    verb: 'restart',
+  })
+  const bulkScaleActionId = deriveResourceActionId({
+    kind: selectedKind.name,
+    group: selectedKind.group,
+    verb: 'scale',
+  })
+  const bulkRestartMode = resolveReviewedActionMode(resourceActionAdapter, bulkRestartActionId)
+  const bulkScaleMode = resolveReviewedActionMode(resourceActionAdapter, bulkScaleActionId)
+  const bulkRestartUnknown = bulkRestartMode === 'unknown'
+  const bulkScaleUnknown = bulkScaleMode === 'unknown'
+  const useReviewedBulkRestart = bulkRestartMode === 'd4'
+  const useReviewedBulkScale = bulkScaleMode === 'd4'
+  const bulkSupportUnknownReason = resourceActionAdapter?.blockedReason ?? "Checking this cluster's Radar…"
+
+  const snapshotBulkReviewedItems = useCallback((): BulkReviewedTargetItem[] => (
+    checkedBulkItems.map((item, idx) => {
+      const uid = checkedItems[idx]?.metadata?.uid
+      return typeof uid === 'string' && uid ? { ...item, uid } : { ...item }
+    })
+  ), [checkedBulkItems, checkedItems])
+
+  const openBulkRestartDialog = useCallback(() => {
+    if (bulkRestartUnknown) return
+    if (useReviewedBulkRestart && bulkRestartActionId && resourceActionAdapter) {
+      setBulkReviewedDraft({
+        mode: 'restart',
+        kindLabel: selectedKind.kind,
+        actionId: bulkRestartActionId,
+        items: snapshotBulkReviewedItems(),
+        connectionId: resourceActionAdapter.getConnectionId?.(),
+        initialReplicas: 0,
+        commonCurrentReplicas: null,
+      })
+      return
+    }
+    setShowBulkRestartConfirm(true)
+  }, [bulkRestartUnknown, useReviewedBulkRestart, bulkRestartActionId, resourceActionAdapter, selectedKind.kind, snapshotBulkReviewedItems])
+
+  const openBulkScaleDialog = useCallback(() => {
+    if (bulkScaleUnknown) return
+    const replicas = checkedItems[0]?.spec?.replicas
+    const initialReplicas = typeof replicas === 'number' ? replicas : 0
+    if (useReviewedBulkScale && bulkScaleActionId && resourceActionAdapter) {
+      setBulkReviewedDraft({
+        mode: 'scale',
+        kindLabel: selectedKind.kind,
+        actionId: bulkScaleActionId,
+        items: snapshotBulkReviewedItems(),
+        connectionId: resourceActionAdapter.getConnectionId?.(),
+        initialReplicas,
+        commonCurrentReplicas: commonBulkScaleReplicas,
+      })
+      return
+    }
+    setBulkScaleReplicas(initialReplicas)
+    setShowBulkScaleDialog(true)
+  }, [bulkScaleUnknown, checkedItems, useReviewedBulkScale, bulkScaleActionId, resourceActionAdapter, selectedKind.kind, snapshotBulkReviewedItems, commonBulkScaleReplicas])
 
   const allVisibleChecked = filteredResources.length > 0 && checkedItems.length === filteredResources.length
 
@@ -7385,7 +7550,11 @@ export function ResourcesView({
           {/* The list is SSE-invalidated (near-real-time), so it reads
               "Auto-updating" with no refresh button — the stream keeps it
               current, so a manual refresh would only undercut the claim. */}
-          <FreshnessControl mode="auto" connectionState={connectionState} />
+          {/* Secrets read live have no stream behind them: they are as of
+              their last read, refreshed from the note above the list. */}
+          {secretsReadLive
+            ? <FreshnessControl mode="snapshot" dataUpdatedAt={selectedQuery?.dataUpdatedAt} connectionState={connectionState} />
+            : <FreshnessControl mode="auto" connectionState={connectionState} />}
         </div>
 
         {/* Bulk actions bar */}
@@ -7395,26 +7564,30 @@ export function ResourcesView({
               {checkedItems.length} selected
             </span>
             {canBulkRestartSelectedKind && (
-              <button
-                type="button"
-                onClick={() => setShowBulkRestartConfirm(true)}
-                disabled={checkedItems.length === 0 || isBulkMutating}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium btn-brand-muted disabled:opacity-50 disabled:pointer-events-none rounded-lg transition-colors"
-              >
-                <RefreshCw className={clsx('w-3.5 h-3.5', isBulkRestarting && 'animate-spin')} />
-                {isBulkRestarting ? 'Restarting...' : 'Restart'}
-              </button>
+              <Tooltip content={bulkSupportUnknownReason} disabled={!bulkRestartUnknown} delay={150}>
+                <button
+                  type="button"
+                  onClick={openBulkRestartDialog}
+                  disabled={checkedItems.length === 0 || isBulkMutating || bulkRestartUnknown}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium btn-brand-muted disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors"
+                >
+                  <RefreshCw className={clsx('w-3.5 h-3.5', isBulkRestarting && 'animate-spin')} />
+                  {isBulkRestarting ? 'Restarting...' : 'Restart'}
+                </button>
+              </Tooltip>
             )}
             {canBulkScaleSelectedKind && (
-              <button
-                type="button"
-                onClick={openBulkScaleDialog}
-                disabled={checkedItems.length === 0 || isBulkMutating}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-theme-elevated hover:bg-theme-hover disabled:opacity-50 disabled:pointer-events-none text-theme-text-primary border border-theme-border rounded-lg transition-colors"
-              >
-                <Scale className="w-3.5 h-3.5" />
-                {isBulkScaling ? 'Scaling...' : 'Scale'}
-              </button>
+              <Tooltip content={bulkSupportUnknownReason} disabled={!bulkScaleUnknown} delay={150}>
+                <button
+                  type="button"
+                  onClick={openBulkScaleDialog}
+                  disabled={checkedItems.length === 0 || isBulkMutating || bulkScaleUnknown}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-theme-elevated hover:bg-theme-hover disabled:opacity-50 disabled:cursor-not-allowed text-theme-text-primary border border-theme-border rounded-lg transition-colors"
+                >
+                  <Scale className="w-3.5 h-3.5" />
+                  {isBulkScaling ? 'Scaling...' : 'Scale'}
+                </button>
+              </Tooltip>
             )}
             {onBulkDelete && (
               <button
@@ -7434,6 +7607,28 @@ export function ResourcesView({
             >
               Clear selection
             </button>
+          </div>
+        )}
+
+        {!isLoading && secretsPolicyNotice && selectedHasRows && (
+          <div role="status" className="px-4 py-2 text-xs text-warning-text border-b border-theme-border bg-theme-surface">
+            <span className="font-medium">{SECRETS_NOT_COLLECTED_TITLE}.</span> {SECRETS_NOT_COLLECTED_BODY}
+          </div>
+        )}
+
+        {!isLoading && secretsReadLive && (
+          <div role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2 text-xs text-theme-text-tertiary border-b border-theme-border bg-theme-surface">
+            <span>{SECRETS_LIVE_READ_NOTE}</span>
+            {selectedQuery?.refetch && (
+              <button
+                type="button"
+                onClick={() => void selectedQuery.refetch?.()}
+                className="flex shrink-0 items-center gap-1 text-theme-text-secondary hover:text-theme-text-primary"
+              >
+                <RefreshCw className="w-3 h-3" />
+                Refresh
+              </button>
+            )}
           </div>
         )}
 
@@ -7476,6 +7671,12 @@ export function ResourcesView({
         >
           {isLoading ? (
             <PaneLoader className="absolute inset-0" />
+          ) : secretsPolicyNotice && !selectedHasRows ? (
+            <div className="absolute inset-0 overflow-y-auto">
+              <div className="min-h-full flex items-center justify-center">
+                <RestrictedState kindLabel={selectedKind.kind} reason="secrets-disabled-by-policy" />
+              </div>
+            </div>
           ) : isSelectedForbidden ? (
             // overflow-y-auto + min-h-full: centered when the panel is short
             // (collapsed), scrollable (no top clip) when the RBAC snippet is
@@ -7486,7 +7687,9 @@ export function ResourcesView({
                   kindLabel={selectedKind.kind}
                   group={selectedKind.group}
                   resource={selectedKind.name}
-                  reason={resourceReasons?.[selectedKindCountKey]}
+                  // A live Secrets read ran as the person, so its refusal is
+                  // theirs; the counts' reason describes Radar's collection.
+                  reason={secretsOffByPolicy && secretLiveRead ? 'rbac_denied' : secretsManualNoAccess ? 'secrets-manual-no-access' : resourceReasons?.[selectedKindCountKey]}
                 />
               </div>
             </div>
@@ -8008,6 +8211,24 @@ export function ResourcesView({
         </p>
       </div>
     </ConfirmDialog>
+    {bulkReviewedDraft && resourceActionAdapter && (
+      <BulkReviewedActionDialog
+        open={tableActive}
+        mode={bulkReviewedDraft.mode}
+        kindLabel={bulkReviewedDraft.kindLabel}
+        actionId={bulkReviewedDraft.actionId}
+        items={bulkReviewedDraft.items}
+        connectionId={bulkReviewedDraft.connectionId}
+        adapter={resourceActionAdapter}
+        initialReplicas={bulkReviewedDraft.initialReplicas}
+        commonCurrentReplicas={bulkReviewedDraft.commonCurrentReplicas}
+        onClose={() => setBulkReviewedDraft(null)}
+        onCompleted={() => {
+          clearBulkSelection()
+          setBulkReviewedDraft(null)
+        }}
+      />
+    )}
     </ResourcesViewDataContext.Provider>
   )
 }
@@ -8667,6 +8888,12 @@ function CellContent({ resource, kind, column, group, majorityNodeMinorVersion, 
       return <SandboxClaimCell resource={resource} column={column} />
     case 'agentsandboxwarmpools':
       return <SandboxWarmPoolCell resource={resource} column={column} />
+    case 'kagentagents':
+    case 'kagentmodelconfigs':
+    case 'kagentmodelproviderconfigs':
+    case 'kagentremotemcpservers':
+    case 'kagentsandboxtemplates':
+      return <KagentCell resource={resource} column={column} />
     // KAITO
     case 'kaitoworkspaces':
       return <KaitoWorkspaceCell resource={resource} column={column} />

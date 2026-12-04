@@ -60,7 +60,7 @@ func setupFakeCacheForFilterTests(t *testing.T) {
 	// Mark connected so handlers don't bail early on requireConnected-style
 	// checks. (The MCP handlers don't use requireConnected directly, but
 	// downstream code paths do.)
-	k8s.SetConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "fake-test"})
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "fake-test"})
 }
 
 // withRestrictedUser primes the perm cache for a namespace-restricted user
@@ -74,7 +74,7 @@ func setupFakeCacheForFilterTests(t *testing.T) {
 func withRestrictedUser(t *testing.T, username string, allowed []string) context.Context {
 	t.Helper()
 	ctx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: username, Groups: nil})
-	getPermCache().Set(username, nil, &pkgauth.UserPermissions{AllowedNamespaces: allowed})
+	seedTestPermCache(username, nil, &pkgauth.UserPermissions{AllowedNamespaces: allowed})
 	return ctx
 }
 
@@ -85,7 +85,7 @@ func withRestrictedUser(t *testing.T, username string, allowed []string) context
 func withClusterAdmin(t *testing.T, username string) context.Context {
 	t.Helper()
 	ctx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: username, Groups: nil})
-	getPermCache().Set(username, nil, &pkgauth.UserPermissions{AllowedNamespaces: nil})
+	seedTestPermCache(username, nil, &pkgauth.UserPermissions{AllowedNamespaces: nil})
 	return ctx
 }
 
@@ -267,34 +267,6 @@ func TestHandleListResources_ClusterWidePodsButNoNodes(t *testing.T) {
 	_, _, err := handleListResources(ctx, nil, listResourcesInput{Kind: "nodes"})
 	if err == nil || !strings.HasPrefix(err.Error(), "user_forbidden: ") {
 		t.Fatalf("expected explicit caller denial, got %v", err)
-	}
-}
-
-func TestHandleGetDashboard_ClusterWidePodsButNoClusterScopedReads(t *testing.T) {
-	setupFakeCacheForFilterTests(t)
-	ctx := withClusterAdmin(t, "dashboard-viewer")
-	denyClusterRead(t, "dashboard-viewer", "/nodes", "/namespaces")
-
-	result, _, err := handleGetDashboard(ctx, nil, dashboardInput{})
-	if err != nil {
-		t.Fatalf("handleGetDashboard: %v", err)
-	}
-
-	var body mcpDashboard
-	if err := json.Unmarshal([]byte(extractText(t, result)), &body); err != nil {
-		t.Fatalf("unmarshal dashboard: %v", err)
-	}
-	if got := body.ResourceCounts["pods"]; got != 3 {
-		t.Fatalf("expected cluster-wide pod count to remain visible, got %d", got)
-	}
-	if got := body.ResourceCounts["nodes"]; got != 0 {
-		t.Fatalf("node count leaked without node read RBAC: %d", got)
-	}
-	if got := body.ResourceCounts["namespaces"]; got != 0 {
-		t.Fatalf("namespace count leaked without namespace read RBAC: %d", got)
-	}
-	if body.Nodes.Total != 0 || len(body.VersionSkew) != 0 || body.TopologyNodes != 0 {
-		t.Fatalf("cluster-scoped dashboard fields leaked: nodes=%+v versionSkew=%v topologyNodes=%d", body.Nodes, body.VersionSkew, body.TopologyNodes)
 	}
 }
 

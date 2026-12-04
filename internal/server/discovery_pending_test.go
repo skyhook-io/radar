@@ -37,7 +37,7 @@ func TestReadsWhileCustomResourcesPending(t *testing.T) {
 		}) {
 			t.Errorf("missing discovery gap in %+v", body.UncheckedSources)
 		}
-		if got := resourceIssuesCoverage("Widget", "example.com", "default"); got != resourceIssuesCoverageSyncing {
+		if got := resourceIssuesCoverage(k8s.Current(), "Widget", "example.com", "default"); got != resourceIssuesCoverageSyncing {
 			t.Errorf("Widget issue coverage = %s, want syncing", got)
 		}
 	})
@@ -52,7 +52,7 @@ func TestReadsWhileCustomResourcesPending(t *testing.T) {
 			t.Errorf("audit missing inputs = %+v", body.Audit)
 		}
 	})
-	for _, path := range []string{"/api/api-resources", "/api/dashboard/crds", "/api/cnpg/workspace", "/api/velero/workspace", "/api/velero/schedules/default/nightly/activity", "/api/velero/runs/backups"} {
+	for _, path := range []string{"/api/api-resources", "/api/dashboard/crds", "/api/cnpg/workspace", "/api/kagent/workspace", "/api/velero/workspace", "/api/velero/schedules/default/nightly/activity", "/api/velero/runs/backups"} {
 		t.Run(path, func(t *testing.T) {
 			resp, err := http.Get(testServer.URL + path)
 			if err != nil {

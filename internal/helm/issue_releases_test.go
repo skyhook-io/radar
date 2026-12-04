@@ -3,6 +3,7 @@ package helm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/helmhistory"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 
@@ -176,11 +178,11 @@ func TestIssueReleasesMatchAFullRead(t *testing.T) {
 	}
 	for scopeName, namespaces := range scopes {
 		t.Run(scopeName, func(t *testing.T) {
-			oldRows, err := listReleasesAcrossNamespacesWithClient(k8s.CaptureConnection(t.Context()), full, "", namespaces, false, nil)
+			oldRows, err := NewUninstallMemo().listReleasesAcrossNamespacesWithClient(k8s.CaptureConnection(t.Context()), full, namespaces, false, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			newRows, err := listIssueReleasesWithClients(context.Background(), fake.NewSimpleClientset(secretsToObjects(secrets)...), metadataClientFor(t, secrets), "", namespaces)
+			newRows, err := NewUninstallMemo().listIssueReleasesWithClients(context.Background(), fake.NewSimpleClientset(secretsToObjects(secrets)...), metadataClientFor(t, secrets), namespaces)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -216,11 +218,11 @@ func TestIssueReleasesFallBackToAFullReadWithoutHelmLabels(t *testing.T) {
 	unlabelled := helmReleaseSecret(t, "apps", helmTestRelease("legacy", "apps", 1, release.StatusFailed, "Release \"legacy\" failed: timed out"), true)
 	secrets = append(secrets, unlabelled)
 
-	oldRows, err := listReleasesAcrossNamespacesWithClient(k8s.CaptureConnection(t.Context()), fake.NewSimpleClientset(secretsToObjects(secrets)...), "", nil, false, nil)
+	oldRows, err := NewUninstallMemo().listReleasesAcrossNamespacesWithClient(k8s.CaptureConnection(t.Context()), fake.NewSimpleClientset(secretsToObjects(secrets)...), nil, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	newRows, err := listIssueReleasesWithClients(context.Background(), fake.NewSimpleClientset(secretsToObjects(secrets)...), metadataClientFor(t, secrets), "", nil)
+	newRows, err := NewUninstallMemo().listIssueReleasesWithClients(context.Background(), fake.NewSimpleClientset(secretsToObjects(secrets)...), metadataClientFor(t, secrets), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +374,7 @@ func TestIssueReleasesSkipOnlyDeniedNamespaces(t *testing.T) {
 				return false, nil, nil
 			})
 			ctx := context.Background()
-			releases, err := listIssueReleasesWithClients(ctx, fake.NewSimpleClientset(secretsToObjects(secrets)...), labels, "", []string{"open", "blocked"})
+			releases, err := NewUninstallMemo().listIssueReleasesWithClients(ctx, fake.NewSimpleClientset(secretsToObjects(secrets)...), labels, []string{"open", "blocked"})
 			if len(releases) != 1 || releases[0].Name != "shop" {
 				t.Fatalf("releases = %v, want the failed release read from the open namespace (err: %v)", releases, err)
 			}
@@ -416,7 +418,7 @@ func TestIssueReleasesFailWholeWhenNoNamespaceWasRead(t *testing.T) {
 		return true, nil, apierrors.NewUnauthorized("Unauthorized")
 	})
 	ctx := context.Background()
-	releases, err := listIssueReleasesWithClients(ctx, fake.NewSimpleClientset(), labels, "", []string{"a", "b"})
+	releases, err := NewUninstallMemo().listIssueReleasesWithClients(ctx, fake.NewSimpleClientset(), labels, []string{"a", "b"})
 	if releases != nil {
 		t.Fatalf("releases = %v, want none", releases)
 	}
@@ -574,6 +576,7 @@ func TestAddUnreadNamespaces(t *testing.T) {
 		// and nothing was left out; its 403 still isn't the caller's fault.
 		{name: "an unanswered check downgrades a whole denial with nothing left out", unchecked: helmSource(denied), incomplete: true, want: helmSource(failed), wantIncomplete: true},
 		{name: "a complete read stays complete when a check went unanswered", want: issuesapi.UncheckedSource{}},
+		{name: "collection disabled by policy keeps its reason over namespaces left out", unchecked: helmSource(issuesapi.UncheckedReasonCollectionDisabledByPolicy), incomplete: true, unread: []string{"team-b"}, checked: true, want: helmSource(issuesapi.UncheckedReasonCollectionDisabledByPolicy), wantIncomplete: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, incomplete := AddUnreadNamespaces(tc.unchecked, tc.incomplete, tc.unread, tc.checked)
@@ -581,5 +584,40 @@ func TestAddUnreadNamespaces(t *testing.T) {
 				t.Fatalf("got %+v %v, want %+v %v", got, incomplete, tc.want, tc.wantIncomplete)
 			}
 		})
+	}
+}
+
+// With Secret collection off, Radar's own identities never read Helm's
+// storage: the check is reported unchecked for that reason, not as a denial
+// of the caller, while a person's read still goes through their own access.
+func TestIssueReleasesUncheckedWhenSecretCollectionDisabled(t *testing.T) {
+	prev := k8s.ForceDisableSecretCollection
+	k8s.ForceDisableSecretCollection = true
+	t.Cleanup(func() { k8s.ForceDisableSecretCollection = prev })
+
+	// Nothing listens here: a read that does run fails to connect, which is
+	// not the policy error.
+	c := &Client{restConfig: &rest.Config{Host: "http://127.0.0.1:1"}}
+	system := &pkgauth.User{Username: "radar:system:alerts", Groups: []string{"radar:system"}}
+	for name, user := range map[string]*pkgauth.User{"service account": nil, "background identity": system} {
+		t.Run(name, func(t *testing.T) {
+			releases, err := c.ListIssueReleasesAcrossNamespaces(context.Background(), []string{"default"}, user)
+			if releases != nil || !errors.Is(err, k8s.ErrSecretCollectionDisabled) {
+				t.Fatalf("got %v %v, want ErrSecretCollectionDisabled", releases, err)
+			}
+			got, unchecked := ReportIssueRead(context.Background(), err, "", nil, []string{"default"})
+			want := issuesapi.UncheckedSource{Source: issuesapi.UncheckedSourceHelm, Reason: issuesapi.UncheckedReasonCollectionDisabledByPolicy}
+			if !unchecked || !reflect.DeepEqual(got, want) {
+				t.Fatalf("unchecked = %v %+v, want %+v", unchecked, got, want)
+			}
+			if IssueReadDenied(err) {
+				t.Fatal("a policy setting was reported as the caller being denied")
+			}
+		})
+	}
+
+	person := &pkgauth.User{Username: "alice", Groups: []string{"devs"}}
+	if _, err := c.ListIssueReleasesAcrossNamespaces(context.Background(), []string{"default"}, person); errors.Is(err, k8s.ErrSecretCollectionDisabled) {
+		t.Fatal("a person's own read was blocked by the Secret collection setting")
 	}
 }

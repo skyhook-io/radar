@@ -20,6 +20,9 @@ import { rowOffset } from './timeline-row-offset'
 import { Collapse, CollapseChevron } from '../ui/Collapse'
 import { DURATION_DISCLOSURE, prefersReducedMotion } from '../../utils/animation'
 import { DiffViewer, DiffBadge } from './DiffViewer'
+import { ApproximateTimeMarker, CodeChangeBadge, CodeSetterNote } from '../code/CodeChangeBadge'
+import { codeChangesOfEvent, type AppCodeChange, type GitOpsManager } from '../../utils/app-code'
+import { formatRepoDisplayName } from '../../utils/git-provider-urls'
 import { TimelineToolbar } from './TimelineToolbar'
 import {
   matchesActivityFilter,
@@ -39,6 +42,10 @@ import { builtinGroupForKind } from '../../utils/api-resources'
 import { kindToPluralWithGroup, refToSelectedResource, apiVersionToGroup } from '../../utils/navigation'
 import { pluralize } from '../../utils/pluralize'
 import { formatCompactAge } from '../../utils/format'
+
+// Tooltip's wrapper is inline-flex; a full-width row needs its display overridden inline.
+const FULL_WIDTH = { display: "flex", width: "100%" } as const;
+
 
 export type { ActivityTypeFilter, ActivityFilterKey }
 
@@ -106,6 +113,19 @@ export interface TimelineListProps {
   // group, whatever their reason. The host uses it for problems on pods and
   // other child resources, so a crash-looping pod is one card, not dozens.
   foldPerResource?: (event: TimelineEvent) => boolean
+  // Where the history the host holds begins (recording started late, or older
+  // events were deleted). Drawn as one divider in the list at that time, and
+  // only when something older than it is listed.
+  historyBoundary?: TimelineHistoryBoundary
+  // Every listed workload is delivered by this GitOps manager, so a code change
+  // set by any other client is flagged as outside the manager.
+  gitopsManager?: GitOpsManager | 'fluxcd'
+}
+
+export interface TimelineHistoryBoundary {
+  atMs: number
+  label: ReactNode
+  tooltip?: ReactNode
 }
 
 // Every row stays mounted in compact mode and at or below this many rows, so
@@ -150,6 +170,10 @@ type ListRow = {
   label: string
   count: number
 } | {
+  type: 'marker'
+  key: string
+  boundary: TimelineHistoryBoundary
+} | {
   type: 'activity'
   key: string
   item: AggregatedItem
@@ -179,7 +203,7 @@ const TIME_RANGES: { value: TimeRange; label: string }[] = [
   { value: 'all', label: 'All' },
 ]
 
-export function TimelineList({ events, isLoading, onRefresh, onQueryChange, hasLimitedAccess, namespaces, onViewChange, currentView = 'list', onResourceClick, initialFilter, initialTimeRange, rangeOptions = TIME_RANGES, hideRangeSelector = false, showDeleted: showDeletedProp, onShowDeletedChange, search: searchProp, onSearchChange, activityFilter: activityFilterProp, onActivityFilterChange, kindFilter: kindFilterProp, onKindFilterChange, onVisibleWindowChange, scrollToMs, compact = false, selectedEventId, onSelectEvent, truncatedAt, isTruncated, truncationMessage, showRoutine = false, onShowRoutineChange, routineEvents, foldPerResource }: TimelineListProps) {
+export function TimelineList({ events, isLoading, onRefresh, onQueryChange, hasLimitedAccess, namespaces, onViewChange, currentView = 'list', onResourceClick, initialFilter, initialTimeRange, rangeOptions = TIME_RANGES, hideRangeSelector = false, showDeleted: showDeletedProp, onShowDeletedChange, search: searchProp, onSearchChange, activityFilter: activityFilterProp, onActivityFilterChange, kindFilter: kindFilterProp, onKindFilterChange, onVisibleWindowChange, scrollToMs, compact = false, selectedEventId, onSelectEvent, truncatedAt, isTruncated, truncationMessage, showRoutine = false, onShowRoutineChange, routineEvents, foldPerResource, historyBoundary, gitopsManager }: TimelineListProps) {
   const [searchInternal, setSearchInternal] = useState('')
   const searchTerm = searchProp ?? searchInternal
   const setSearchTerm = onSearchChange ?? setSearchInternal
@@ -397,6 +421,15 @@ export function TimelineList({ events, isLoading, onRefresh, onQueryChange, hasL
     return groups
   }, [filteredActivity, compact, foldPerResource, selectedEventId])
 
+  // Hosts build the boundary inline; rebuilding the rows for an equal one
+  // would disturb the list's scroll anchoring.
+  const boundaryLabel = historyBoundary?.label
+  const boundaryTooltip = historyBoundary?.tooltip
+  const boundaryAt = historyBoundary?.atMs
+  const boundary = useMemo<TimelineHistoryBoundary | undefined>(
+    () => (boundaryAt === undefined ? undefined : { atMs: boundaryAt, label: boundaryLabel, tooltip: boundaryTooltip }),
+    [boundaryAt, boundaryLabel, boundaryTooltip],
+  )
   const [foldMotion, setFoldMotion] = useState<ReadonlyMap<string, 'opening' | 'closing'>>(() => new Map())
   const listRows = useMemo<ListRow[]>(() => {
     const rows: ListRow[] = []
@@ -437,11 +470,20 @@ export function TimelineList({ events, isLoading, onRefresh, onQueryChange, hasL
         })
       })
     }
+    if (boundary && Number.isFinite(boundary.atMs)) {
+      // Never inside an open fold: its head and children read as one card.
+      const older = rows.findIndex((row) => row.type === 'activity' && Math.max(row.fromMs, row.toMs) < boundary.atMs)
+      if (older >= 0) {
+        // Between time groups, the divider goes above the group's header.
+        const at = older > 0 && rows[older - 1].type === 'header' ? older - 1 : older
+        rows.splice(at, 0, { type: 'marker', key: 'marker:history-start', boundary })
+      }
+    }
     return rows
-  }, [groupedActivity, openFolds, foldMotion])
+  }, [groupedActivity, openFolds, foldMotion, boundary])
   // A row's identity across updates, independent of its index and time group:
   // its oldest event, which newer arrivals joining the row don't change.
-  const anchorId = (row: ListRow) => row.type === 'header' ? row.key
+  const anchorId = (row: ListRow) => row.type === 'header' || row.type === 'marker' ? row.key
     : row.type === 'foldChild' ? `event:${row.eventId}`
     : row.item.type === 'folded' ? `fold:${row.item.others[row.item.others.length - 1].id}`
     : `event:${row.eventId}`
@@ -557,7 +599,7 @@ export function TimelineList({ events, isLoading, onRefresh, onQueryChange, hasL
       for (const row of renderedItems.current) {
         if (row.offset + row.size < top || row.offset > bottom) continue
         const data = row.data
-        if (!data || data.type === 'header') continue
+        if (!data || data.type === 'header' || data.type === 'marker') continue
         if (Number.isFinite(data.fromMs)) fromMs = Math.min(fromMs, data.fromMs)
         if (Number.isFinite(data.toMs)) toMs = Math.max(toMs, data.toMs)
       }
@@ -739,7 +781,7 @@ export function TimelineList({ events, isLoading, onRefresh, onQueryChange, hasL
     let bestIndex = -1
     let bestDelta = Infinity
     listRows.forEach((row, index) => {
-      if (row.type === 'header') return
+      if (row.type === 'header' || row.type === 'marker') return
       const delta = Math.abs(row.fromMs - scrollToMs)
       if (delta < bestDelta) { bestDelta = delta; bestIndex = index }
     })
@@ -761,7 +803,7 @@ export function TimelineList({ events, isLoading, onRefresh, onQueryChange, hasL
   // through rows Virtuoso has yet to measure.
   useEffect(() => {
     if (isLoading || !scroller || !listReady || !selectedEventId) return
-    const index = listRows.findIndex((row) => row.type !== 'header' && row.eventId === selectedEventId)
+    const index = listRows.findIndex((row) => row.type !== 'header' && row.type !== 'marker' && row.eventId === selectedEventId)
     if (index < 0) return
     const rendered = renderedItems.current
     const nearby = rendered.length > 0 && index >= rendered[0].index && index <= rendered[rendered.length - 1].index
@@ -811,8 +853,8 @@ export function TimelineList({ events, isLoading, onRefresh, onQueryChange, hasL
   const toggleExpanded = useCallback((id: string) => setExpandedItem((previous) => (previous === id ? null : id)), [])
   // Rows are memoized on this, so Virtuoso's measuring re-renders skip the cards.
   const rowContext = useMemo<RowContext>(() => ({
-    expandedItem, toggleExpanded, onResourceClick, compact, selectedEventId, onSelectEvent, foldMotion, isFoldOpen, toggleFold,
-  }), [expandedItem, toggleExpanded, onResourceClick, compact, selectedEventId, onSelectEvent, foldMotion, isFoldOpen, toggleFold])
+    expandedItem, toggleExpanded, onResourceClick, compact, selectedEventId, onSelectEvent, foldMotion, isFoldOpen, toggleFold, gitopsManager,
+  }), [expandedItem, toggleExpanded, onResourceClick, compact, selectedEventId, onSelectEvent, foldMotion, isFoldOpen, toggleFold, gitopsManager])
 
   return (
     <div className="flex flex-col h-full w-full">
@@ -945,6 +987,7 @@ interface RowContext {
   foldMotion: ReadonlyMap<string, 'opening' | 'closing'>
   isFoldOpen: (key: string) => boolean
   toggleFold: (key: string) => void
+  gitopsManager?: GitOpsManager | 'fluxcd'
 }
 
 const TimelineRow = memo(function TimelineRow({ row, first, context }: { row: ListRow; first: boolean; context: RowContext }) {
@@ -958,8 +1001,10 @@ const TimelineRow = memo(function TimelineRow({ row, first, context }: { row: Li
       compact={compact}
       selected={selectedEventId === item.id}
       onSelect={() => onSelectEvent?.(selectedEventId === item.id ? null : item.id)}
+      gitopsManager={context.gitopsManager}
     />
   )
+  if (row.type === 'marker') return <HistoryStartDivider boundary={row.boundary} />
   if (row.type === 'header') return (
     <div className={clsx('px-4 pb-3', first ? 'pt-4' : 'pt-6')}>
       <div className="flex items-center gap-2">
@@ -1020,6 +1065,27 @@ const TimelineRow = memo(function TimelineRow({ row, first, context }: { row: Li
   )
 })
 
+function HistoryStartDivider({ boundary }: { boundary: TimelineHistoryBoundary }) {
+  const line = (
+    <div
+      role="separator"
+      aria-label={typeof boundary.label === 'string' ? boundary.label : undefined}
+      tabIndex={boundary.tooltip ? 0 : undefined}
+      data-history-boundary=""
+      className="flex items-center gap-2 text-xs text-theme-text-tertiary rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+    >
+      <span aria-hidden className="flex-1 border-t border-dashed border-theme-border" />
+      <span>{boundary.label}</span>
+      <span aria-hidden className="flex-1 border-t border-dashed border-theme-border" />
+    </div>
+  )
+  return (
+    <div className="px-4 py-2">
+      {boundary.tooltip ? <Tooltip content={boundary.tooltip} wrapperClassName="block" wrapperStyle={FULL_WIDTH}>{line}</Tooltip> : line}
+    </div>
+  )
+}
+
 interface ActivityCardProps {
   item: TimelineEvent
   expanded: boolean
@@ -1028,13 +1094,37 @@ interface ActivityCardProps {
   compact?: boolean
   selected?: boolean
   onSelect?: () => void
+  gitopsManager?: GitOpsManager | 'fluxcd'
 }
 
-function ActivityCard({ item, expanded, onToggle, onResourceClick, compact, selected, onSelect }: ActivityCardProps) {
+// A running-code row's collapsed summary: the change badge where other rows
+// show their diff chip, so a code change stands out from a field change.
+function RunningCodeChips({ changes, gitopsManager }: { changes: AppCodeChange[]; gitopsManager?: GitOpsManager | 'fluxcd' }) {
+  const several = changes.length > 1
+  return (
+    <>
+      {changes.map((change) => (
+        // Its commit and Compare links open pages; they don't select the card.
+        <span key={change.id} onClick={(e) => e.stopPropagation()} className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+          {several && <span className="font-mono text-xs text-theme-text-tertiary">{change.container}</span>}
+          <CodeChangeBadge from={change.from} omittedFrom={change.omittedFrom} to={change.to} rolledBack={change.rolledBack} />
+          {change.to.repository && <span className="text-xs text-theme-text-tertiary">{formatRepoDisplayName(change.to.repository)}</span>}
+          {change.reconstructed && <span className="badge-sm bg-theme-elevated text-theme-text-secondary">From ReplicaSet history</span>}
+          {change.setBy && <CodeSetterNote setBy={change.setBy} gitopsManager={gitopsManager} />}
+          {change.approximateTime && <ApproximateTimeMarker />}
+        </span>
+      ))}
+    </>
+  )
+}
+
+function ActivityCard({ item, expanded, onToggle, onResourceClick, compact, selected, onSelect, gitopsManager }: ActivityCardProps) {
+  const codeChanges = useMemo(() => codeChangesOfEvent(item), [item])
   const isChange = isChangeEvent(item)
   const isHistorical = isHistoricalEvent(item)
   const isWarning = item.eventType === 'Warning'
-  const time = formatTime(item.timestamp, compact)
+  // A rebuilt change's time is a lower bound.
+  const time = `${codeChanges.some((c) => c.approximateTime) ? 'after ' : ''}${formatTime(item.timestamp, compact)}`
 
   // Only expandable if there's a diff to show
   const hasExpandableContent = isChange && !!item.diff
@@ -1142,15 +1232,15 @@ function ActivityCard({ item, expanded, onToggle, onResourceClick, compact, sele
               {isChange ? (
                 <>
                   <span className="text-sm font-medium text-theme-text-primary">
-                    {isHistorical && item.reason ? item.reason : item.eventType}
+                    {isHistorical && item.reason && codeChanges.length === 0 ? item.reason : item.eventType}
                   </span>
-                  {item.diff && <DiffBadge diff={item.diff} />}
+                  {item.diff && (codeChanges.length > 0 ? <RunningCodeChips changes={codeChanges} gitopsManager={gitopsManager} /> : <DiffBadge diff={item.diff} />)}
                   {item.healthState && item.healthState !== 'unknown' && (
                     <span className={clsx('badge-sm', getHealthBadgeColor(item.healthState))}>
                       {item.healthState}
                     </span>
                   )}
-                  {isHistorical && item.message && (
+                  {isHistorical && item.message && codeChanges.length === 0 && (
                     <span className="min-w-0 flex-1 break-words text-sm text-theme-text-secondary">
                       {item.message}
                     </span>
@@ -1197,7 +1287,7 @@ function ActivityCard({ item, expanded, onToggle, onResourceClick, compact, sele
           <Collapse open={expanded} mountLazily>
             <div className="mt-3 pt-3 border-t-subtle">
               <div className="text-xs text-theme-text-tertiary mb-2">Changes:</div>
-              <DiffViewer diff={item.diff} />
+              <DiffViewer diff={item.diff} gitopsManager={gitopsManager} />
             </div>
           </Collapse>
         )}

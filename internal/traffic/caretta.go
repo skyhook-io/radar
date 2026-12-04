@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -18,8 +18,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
-	"github.com/skyhook-io/radar/internal/config"
-	"github.com/skyhook-io/radar/internal/connections"
 	"github.com/skyhook-io/radar/internal/errorlog"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/portforward"
@@ -81,7 +79,9 @@ var metricsServiceLocations = []struct {
 
 // CarettaSource implements TrafficSource for Caretta
 type CarettaSource struct {
+	metrics             *metricsInputs
 	forwards            *portforward.Manager
+	handles             *portforward.Handles
 	forward             *portforward.Handle
 	reconnectAfter      time.Time // nonzero while recovering a previously bound forward
 	reconnectDelay      time.Duration
@@ -94,7 +94,6 @@ type CarettaSource struct {
 	metricsPort         int    // port for port-forward
 	metricsURL          string // manual override URL from --prometheus-url flag
 	headers             map[string]string
-	managedMetrics      bool
 	isConnected         bool
 	currentContext      string // current K8s context name
 	detectedNamespace   string // namespace Caretta itself was detected in
@@ -121,12 +120,6 @@ type CarettaSource struct {
 // tryMetricsEndpointLocked path, which holds c.mu.Lock() and cannot
 // re-enter as a reader — sync.RWMutex isn't reentrant.
 func (c *CarettaSource) applyHeaders(req *http.Request) error {
-	if c.managedMetrics {
-		url, headers := metricsConfig()
-		if url != c.metricsURL || !maps.Equal(headers, c.headers) {
-			return fmt.Errorf("metrics connection changed; retry the request")
-		}
-	}
 	for k, v := range c.headers {
 		req.Header.Set(k, v)
 	}
@@ -284,10 +277,8 @@ func (c *CarettaSource) resultFromPods(pods []corev1.Pod, result *DetectionResul
 
 // GetFlows retrieves flows from Caretta via Prometheus metrics
 func (c *CarettaSource) GetFlows(ctx context.Context, opts FlowOptions) (*FlowsResponse, error) {
-	if c.managedMetrics {
-		if err := connections.Refresh(config.IntegrationMetrics); err != nil {
-			return nil, err
-		}
+	if err := c.metrics.settingsError(); err != nil {
+		return nil, err
 	}
 	c.mu.RLock()
 	connected := c.isConnected
@@ -317,13 +308,16 @@ func (c *CarettaSource) GetFlows(ctx context.Context, opts FlowOptions) (*FlowsR
 		}, nil
 	}
 
-	scope, err := c.resolveClusterScope(ctx)
+	w := rateWindowFor(opts.Since)
+	scope, err := c.resolveClusterScope(ctx, w)
 	if err != nil {
 		return scopeCheckFailed("caretta"), nil
 	}
-	flows, err := c.queryPrometheusForFlows(ctx, endpoint, opts, scope)
+	flows, err := c.queryPrometheusForFlows(ctx, endpoint, opts, scope, w)
 	if err != nil {
-		log.Printf("[caretta] Error querying Prometheus: %v", err)
+		if ctx.Err() == nil {
+			log.Printf("[caretta] Error querying Prometheus: %v", err)
+		}
 		return &FlowsResponse{
 			Source:    "caretta",
 			Timestamp: time.Now(),
@@ -340,7 +334,7 @@ func (c *CarettaSource) GetFlows(ctx context.Context, opts FlowOptions) (*FlowsR
 
 	mismatch := ""
 	if len(flows) == 0 && scope.matchers != "" {
-		if rows, err := c.identityRows(ctx, scope.identityCountQuery(carettaLinksQuery(opts.Namespace, clusterScope{}))); err == nil {
+		if rows, err := c.identityRows(ctx, scope.identityCountQuery(carettaLinksQuery(opts.Namespace, clusterScope{}, w))); err == nil {
 			mismatch = scope.clusterMismatchWarning(rows, "Caretta")
 		}
 	}
@@ -735,33 +729,35 @@ func noBackendWarning(noData, unreachable []string) string {
 	}
 }
 
-// carettaLinksQuery selects Caretta's links, in namespace when set (as either
-// client or server), within the cluster scope.
-func carettaLinksQuery(namespace string, sc clusterScope) string {
-	// caretta_links_observed{client_name, client_namespace, server_name, server_namespace, server_port, ...}
+// carettaLinksQuery selects the increase in bytes observed per Caretta link over
+// w, in namespace when set (as either client or server), within the cluster
+// scope. caretta_links_observed is a cumulative bytes_sent counter whose
+// role="1" series measures client→server and role="2" measures server→client.
+func carettaLinksQuery(namespace string, sc clusterScope, w rateWindow) string {
+	// caretta_links_observed{client_name, client_namespace, server_name, server_namespace, server_port, role, ...}
 	if namespace == "" {
 		if sc.matchers == "" {
-			return "caretta_links_observed"
+			return fmt.Sprintf("increase(caretta_links_observed[%s])", w.promQL)
 		}
-		return "caretta_links_observed{" + sc.matchers + "}"
+		return fmt.Sprintf("increase(caretta_links_observed{%s}[%s])", sc.matchers, w.promQL)
 	}
 	safeNS := prom.SanitizeLabelValue(namespace)
-	return fmt.Sprintf(`caretta_links_observed{%s} or caretta_links_observed{%s}`,
-		sc.with(fmt.Sprintf(`client_namespace="%s"`, safeNS)),
-		sc.with(fmt.Sprintf(`server_namespace="%s"`, safeNS)))
+	return fmt.Sprintf(`increase(caretta_links_observed{%s}[%s]) or increase(caretta_links_observed{%s}[%s])`,
+		sc.with(fmt.Sprintf(`client_namespace="%s"`, safeNS)), w.promQL,
+		sc.with(fmt.Sprintf(`server_namespace="%s"`, safeNS)), w.promQL)
 }
 
 // resolveClusterScope decides the cluster scope of Caretta's queries. Only a
 // store the operator configured can hold several clusters; Caretta's own
 // caretta-vm and any store found in the cluster hold this one.
-func (c *CarettaSource) resolveClusterScope(ctx context.Context) (clusterScope, error) {
-	if c.metricsURL != "" && metricsRelayActive() {
+func (c *CarettaSource) resolveClusterScope(ctx context.Context, w rateWindow) (clusterScope, error) {
+	if c.metricsURL != "" && c.metrics != nil && c.metrics.relayActive != nil && c.metrics.relayActive() {
 		// Caretta reads the configured store directly, but while an
 		// OpenObserve relay serves metrics the shared cluster check answers
 		// for OpenObserve ("one cluster, nothing to filter"), not for this
 		// store. The operator's own scope for the store still applies;
 		// without one, read it unfiltered and say it may hold other clusters'.
-		if scope, ok := operatorScopeDuringRelay(); ok {
+		if scope, ok := c.metrics.operatorScope(); ok {
 			m, err := scope.Matchers()
 			if err != nil {
 				return clusterScope{}, err
@@ -770,7 +766,7 @@ func (c *CarettaSource) resolveClusterScope(ctx context.Context) (clusterScope, 
 		}
 		return clusterScope{mixed: true}, nil
 	}
-	return scopeForMetric(ctx, "caretta_links_observed", "", c.metricsURL != "", 0)
+	return c.metrics.scopeForMetric(ctx, "caretta_links_observed", "", c.metricsURL != "", w.span())
 }
 
 func (c *CarettaSource) identityRows(ctx context.Context, query string) ([]map[string]string, error) {
@@ -785,26 +781,58 @@ func (c *CarettaSource) identityRows(ctx context.Context, query string) ([]map[s
 	return rows, nil
 }
 
+type carettaLinkKey struct {
+	clientName      string
+	clientNamespace string
+	serverName      string
+	serverNamespace string
+	port            int
+}
+
+type carettaLinkAcc struct {
+	key        carettaLinkKey
+	clientKind string
+	serverKind string
+	bytesSent  float64
+	bytesRecv  float64
+}
+
+func preferWorkloadKind(current, candidate, fallback string) string {
+	if candidate == "" {
+		return current
+	}
+	if current == "" || current == fallback {
+		return candidate
+	}
+	return current
+}
+
 // queryPrometheusForFlows queries Prometheus for caretta_links_observed metrics
-func (c *CarettaSource) queryPrometheusForFlows(ctx context.Context, endpoint carettaEndpoint, opts FlowOptions, sc clusterScope) ([]Flow, error) {
-	promResp, err := c.queryMetrics(ctx, endpoint, carettaLinksQuery(opts.Namespace, sc))
+func (c *CarettaSource) queryPrometheusForFlows(ctx context.Context, endpoint carettaEndpoint, opts FlowOptions, sc clusterScope, w rateWindow) ([]Flow, error) {
+	promResp, err := c.queryMetrics(ctx, endpoint, carettaLinksQuery(opts.Namespace, sc, w))
 	if err != nil {
 		return nil, err
 	}
 
-	// Parse results into flows
-	flows := make([]Flow, 0, len(promResp.Data.Result))
+	// Caretta emits role="1" (client socket bytes_sent) and role="2" (server
+	// socket bytes_sent) on separate nodes, often with server_kind="Service" on
+	// role="1" vs the workload kind on role="2". Join them by endpoint names and
+	// port so both directions land on one edge.
+	links := make(map[carettaLinkKey]*carettaLinkAcc, len(promResp.Data.Result))
+	keys := make([]carettaLinkKey, 0, len(promResp.Data.Result))
 	for _, result := range promResp.Data.Result {
 		metric := result.Metric
 
-		// Parse connection count from value
-		connections := int64(1)
-		if len(result.Value) >= 2 {
-			if valStr, ok := result.Value[1].(string); ok {
-				if val, err := strconv.ParseFloat(valStr, 64); err == nil {
-					connections = int64(val)
-				}
-			}
+		if len(result.Value) < 2 {
+			continue
+		}
+		valStr, ok := result.Value[1].(string)
+		if !ok {
+			continue
+		}
+		val, err := strconv.ParseFloat(valStr, 64)
+		if err != nil || math.IsNaN(val) || math.IsInf(val, 0) || val <= 0 {
+			continue
 		}
 
 		// Parse port
@@ -815,25 +843,60 @@ func (c *CarettaSource) queryPrometheusForFlows(ctx context.Context, endpoint ca
 			}
 		}
 
+		key := carettaLinkKey{
+			clientName:      metric["client_name"],
+			clientNamespace: metric["client_namespace"],
+			serverName:      metric["server_name"],
+			serverNamespace: metric["server_namespace"],
+			port:            port,
+		}
+		acc, exists := links[key]
+		if !exists {
+			acc = &carettaLinkAcc{key: key}
+			links[key] = acc
+			keys = append(keys, key)
+		}
+		acc.clientKind = preferWorkloadKind(acc.clientKind, metric["client_kind"], "Pod")
+		acc.serverKind = preferWorkloadKind(acc.serverKind, metric["server_kind"], "Service")
+
+		switch metric["role"] {
+		case "2":
+			acc.bytesRecv += val
+		case "1", "":
+			acc.bytesSent += val
+		}
+	}
+
+	now := time.Now()
+	flows := make([]Flow, 0, len(keys))
+	for _, key := range keys {
+		acc := links[key]
+		sent := int64(math.Round(acc.bytesSent))
+		recv := int64(math.Round(acc.bytesRecv))
+		if sent <= 0 && recv <= 0 {
+			continue
+		}
+
 		flow := Flow{
 			Source: Endpoint{
-				Name:      metric["client_name"],
-				Namespace: metric["client_namespace"],
-				Kind:      metric["client_kind"],
-				Workload:  metric["client_name"], // Caretta typically uses workload names
+				Name:      key.clientName,
+				Namespace: key.clientNamespace,
+				Kind:      acc.clientKind,
+				Workload:  key.clientName, // Caretta typically uses workload names
 			},
 			Destination: Endpoint{
-				Name:      metric["server_name"],
-				Namespace: metric["server_namespace"],
-				Kind:      metric["server_kind"],
-				Port:      port,
-				Workload:  metric["server_name"],
+				Name:      key.serverName,
+				Namespace: key.serverNamespace,
+				Kind:      acc.serverKind,
+				Port:      key.port,
+				Workload:  key.serverName,
 			},
-			Protocol:    "tcp", // Caretta tracks TCP connections
-			Port:        port,
-			Connections: connections,
-			Verdict:     "forwarded",
-			LastSeen:    time.Now(),
+			Protocol:  "tcp", // Caretta tracks TCP connections
+			Port:      key.port,
+			BytesSent: sent,
+			BytesRecv: recv,
+			Verdict:   "forwarded",
+			LastSeen:  now,
 		}
 
 		// Handle external endpoints
@@ -925,10 +988,8 @@ func (c *CarettaSource) Close() error {
 
 // Connect establishes connection to metrics service, starting port-forward if needed
 func (c *CarettaSource) Connect(ctx context.Context, contextName string) (*portforward.ConnectionInfo, error) {
-	if c.managedMetrics {
-		if err := connections.Refresh(config.IntegrationMetrics); err != nil {
-			return nil, err
-		}
+	if err := c.metrics.settingsError(); err != nil {
+		return nil, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1006,11 +1067,15 @@ func (c *CarettaSource) tryConnectLocked(ctx context.Context, contextName string
 	if c.metricsURL != "" {
 		addr := strings.TrimRight(c.metricsURL, "/")
 		if c.tryMetricsEndpointLocked(ctx, addr) {
+			verified := c.carettaMetricsPresentLocked(ctx, addr)
+			if err := ctx.Err(); err != nil {
+				return &portforward.ConnectionInfo{Error: err.Error(), ContextName: contextName}
+			}
 			log.Printf("[caretta] Connected using manual metrics URL: %s", addr)
 			c.prometheusAddr = addr
 			c.metricsBasePath = ""
 			c.boundIsCarettaStore = false
-			c.backendVerified = c.carettaMetricsPresentLocked(ctx, addr)
+			c.backendVerified = verified
 			c.backendWarning = ""
 			return &portforward.ConnectionInfo{
 				Connected:   true,
@@ -1078,6 +1143,9 @@ func (c *CarettaSource) tryConnectLocked(ctx context.Context, contextName string
 		// Start a new managed port-forward
 		log.Printf("[caretta] Starting port-forward to %s/%s:%d (targetPort=%d)", info.namespace, info.name, info.port, info.targetPort)
 		forward, err := c.forwards.Start(ctx, portforward.OwnerTraffic, info.namespace, info.name, info.targetPort)
+		if err == nil && c.handles != nil {
+			err = c.handles.Track(forward)
+		}
 		if err != nil {
 			lastErr = fmt.Sprintf("Failed to start port-forward to %s/%s: %v", info.namespace, info.name, err)
 			log.Printf("[caretta] %s", lastErr)
@@ -1436,12 +1504,9 @@ func (c *CarettaSource) GetMetricsServiceInfo() (namespace, service string, port
 }
 
 // queryPrometheusRaw executes a PromQL query and returns the parsed response.
-// Used by IstioSource to share Prometheus discovery infrastructure.
 func (c *CarettaSource) queryPrometheusRaw(ctx context.Context, query string) (*prometheusResponse, error) {
-	if c.managedMetrics {
-		if err := connections.Refresh(config.IntegrationMetrics); err != nil {
-			return nil, err
-		}
+	if err := c.metrics.settingsError(); err != nil {
+		return nil, err
 	}
 	return c.queryMetrics(ctx, c.metricsEndpoint(ctx), query)
 }

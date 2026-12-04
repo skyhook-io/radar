@@ -14,7 +14,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 
-	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
@@ -102,6 +101,7 @@ func (conn *Connection) initDynamicResourceCache(changeCh chan k8score.ResourceC
 
 		cfg := k8score.DynamicCacheConfig{
 			RequiredWatchKinds:          relationshipWatchKinds(),
+			ExtraWatchKinds:             customRelationWatchKinds,
 			DynamicClient:               client,
 			DirectClient:                directClient,
 			Discovery:                   sharedDiscovery,
@@ -113,6 +113,7 @@ func (conn *Connection) initDynamicResourceCache(changeCh chan k8score.ResourceC
 			Namespace:                   scope.target,
 			SyncStallAfter:              dynamicSyncStallAfter,
 			ObjectReadSyncWait:          dynamicObjectReadSyncWait,
+			WatchEmptyKindsLazily:       true,
 			DebugEvents:                 DebugEvents,
 		}
 		conn.configureDynamicCallbacks(&cfg)
@@ -129,7 +130,10 @@ func (conn *Connection) configureDynamicCallbacks(cfg *k8score.DynamicCacheConfi
 	lifetime := conn.dynamicCacheState().lifetime
 	history := conn.cacheState()
 	cluster := TimelineClusterContext(conn.ContextName())
-	binding := timeline.CaptureStore()
+	binding := conn.captureTimeline()
+	if binding == nil {
+		return
+	}
 	cfg.ComputeDiff = func(kind string, oldObj, newObj any) *DiffInfo {
 		if lifetime.Err() != nil {
 			return nil
@@ -598,6 +602,15 @@ var supportedCRDFallbacks = []supportedCRDResource{
 	{Group: "extensions.agents.x-k8s.io", Versions: []string{"v1beta1"}, Resource: "sandboxclaims", Kind: "SandboxClaim", Namespaced: true},
 	{Group: "extensions.agents.x-k8s.io", Versions: []string{"v1beta1"}, Resource: "sandboxtemplates", Kind: "SandboxTemplate", Namespaced: true},
 	{Group: "extensions.agents.x-k8s.io", Versions: []string{"v1beta1"}, Resource: "sandboxwarmpools", Kind: "SandboxWarmPool", Namespaced: true},
+	// kagent 1.x. Its 0.x group, kagent.dev, is read generically only.
+	{Group: "api.kagent.dev", Versions: []string{"v1alpha3"}, Resource: "agents", Kind: "Agent", Namespaced: true},
+	{Group: "api.kagent.dev", Versions: []string{"v1alpha3"}, Resource: "agenttemplates", Kind: "AgentTemplate", Namespaced: true},
+	{Group: "api.kagent.dev", Versions: []string{"v1alpha3"}, Resource: "harnesses", Kind: "Harness", Namespaced: true},
+	{Group: "api.kagent.dev", Versions: []string{"v1alpha3"}, Resource: "modelconfigs", Kind: "ModelConfig", Namespaced: true},
+	{Group: "api.kagent.dev", Versions: []string{"v1alpha3"}, Resource: "modelproviderconfigs", Kind: "ModelProviderConfig", Namespaced: true},
+	{Group: "api.kagent.dev", Versions: []string{"v1alpha3"}, Resource: "remotemcpservers", Kind: "RemoteMCPServer", Namespaced: true},
+	{Group: "api.kagent.dev", Versions: []string{"v1alpha3"}, Resource: "sandboxtemplates", Kind: "SandboxTemplate", Namespaced: true},
+	{Group: "api.kagent.dev", Versions: []string{"v1alpha3"}, Resource: "egresspolicies", Kind: "EgressPolicy", Namespaced: true},
 	// NOTE: the wgpolicyk8s.io PolicyReport CRDs are intentionally NOT in
 	// this list. They are warmed up conditionally — only when Kyverno is
 	// detected — in policy_reports.go. Adding

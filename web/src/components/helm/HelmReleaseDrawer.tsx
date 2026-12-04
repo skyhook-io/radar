@@ -8,7 +8,7 @@ import { X, Copy, Check, RefreshCw, Package, Code, History, Settings, Link2, Anc
 import yaml from 'yaml'
 import { useNavigate } from 'react-router-dom'
 import { clsx } from 'clsx'
-import { useHelmRelease, useHelmManifest, useHelmValues, useHelmUpgradeInfo, useHelmReleaseVersions, useHelmUninstall, upgradeWithProgress, rollbackWithProgress, useHelmPreviewValues, useHelmSourceVersions, useRadarFeature, HelmSourceSelectionError, isHelmReleaseReadDenied } from '../../api/client'
+import { useHelmRelease, useHelmManifest, useHelmValues, useHelmUpgradeInfo, useHelmReleaseVersions, useHelmUninstall, upgradeWithProgress, rollbackWithProgress, useHelmPreviewValues, useHelmSourceVersions, useRadarFeature, HelmSourceSelectionError, isHelmReleaseReadDenied, isHelmReleaseNotCollected } from '../../api/client'
 import { ValuesDiffPreview } from './ValuesDiffPreview'
 import { useQueryClient } from '@tanstack/react-query'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
@@ -149,14 +149,16 @@ export const DEFAULT_SHOW_EFFECTIVE_VALUES = false
 
 export function HelmReleaseDrawer({ release, onClose, onNavigateToResource, isOpen = true, rightInset = 0 }: HelmReleaseDrawerProps) {
   // A row built without Helm's storage says so, which spares a read that would
-  // only be refused. A shared link doesn't, so it learns from the refusal.
+  // only be refused. A shared link doesn't, so it learns from the refusal:
+  // the caller's own denial, or Radar not collecting Secrets at all.
   const { error } = useHelmRelease(effectiveHelmStorageNamespace(release), release.name, { enabled: !release.observed })
   const { support } = useRadarFeature('helmInventory')
-  const observed = release.observed || (support === 'supported' && isHelmReleaseReadDenied(error))
+  const notCollected = Boolean(release.storageNotCollected) || (support === 'supported' && isHelmReleaseNotCollected(error))
+  const observed = release.observed || notCollected || (support === 'supported' && isHelmReleaseReadDenied(error))
   return (
     <HelmDrawerFrame onClose={onClose} isOpen={isOpen} rightInset={rightInset}>
       {observed ? (
-        <ObservedHelmReleaseDrawer release={release} onClose={onClose} onNavigateToResource={onNavigateToResource} />
+        <ObservedHelmReleaseDrawer release={release} notCollected={notCollected} onClose={onClose} onNavigateToResource={onNavigateToResource} />
       ) : (
         <FullHelmRelease release={release} onClose={onClose} onNavigateToResource={onNavigateToResource} />
       )}
@@ -1556,7 +1558,7 @@ function OverviewTab({ release, onCopy, copied }: OverviewTabProps) {
             </button>
           </div>
           <div className="text-xs bg-theme-base/50 rounded p-3 max-h-96 overflow-auto">
-            <Markdown>{release.readme}</Markdown>
+            <Markdown allowImages>{release.readme}</Markdown>
           </div>
         </div>
       )}

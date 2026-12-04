@@ -160,7 +160,8 @@ func startWorkload(ctx context.Context, c *radarClient, subjects, neighborhoods 
 
 func (c *radarClient) stream(ctx context.Context, stats *workloadCounters) {
 	for ctx.Err() == nil {
-		resp, err := c.get(ctx, "/api/events/stream")
+		// Each consumer is a Topology-screen tab; other tabs don't get the graph.
+		resp, err := c.get(ctx, "/api/events/stream?topology=1")
 		if err == nil {
 			if resp.StatusCode != 200 {
 				err = fmt.Errorf("HTTP %d", resp.StatusCode)
