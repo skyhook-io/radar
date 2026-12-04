@@ -575,10 +575,11 @@ function DemandGroupCard({
                           issue.severity === "critical" ? "error" : "warning"
                         }
                         size="sm"
+                        className="shrink-0"
                       >
                         {issue.severity}
                       </Badge>
-                      <div className="min-w-0 text-theme-text-secondary">
+                      <div className="min-w-0 break-words text-theme-text-secondary">
                         <p>
                           <span className="font-medium text-theme-text-primary">
                             {humanizeCode(issue.reason)}

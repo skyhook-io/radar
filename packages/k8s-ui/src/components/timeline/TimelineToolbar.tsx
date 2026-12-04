@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { RefObject } from 'react'
+import type { ReactNode, RefObject } from 'react'
 import { clsx } from 'clsx'
 import { MultiSelectPicker } from '../ui/MultiSelectPicker'
 import { Tooltip } from '../ui/Tooltip'
@@ -89,9 +89,10 @@ export interface TimelineToolbarProps {
   timeRange?: TimeRange
   onTimeRangeChange?: (range: TimeRange) => void
 
-  // Right-side counts. Render what's given: `resources` is swimlane-only.
+  // Visible counts. `resources` is swimlane-only.
   counts?: { events: number; resources?: number }
   countsFiltered?: boolean
+  routineActivity?: ReactNode
 
   // View toggle
   view?: 'list' | 'swimlane'
@@ -116,9 +117,7 @@ export function TimelineToolbar({
   onSearchChange,
   searchScope = 'timeline',
   searchShortcutId,
-  // Compact static width (single-row layout): the row is shared with the
-  // meta controls, so the search takes a fixed slot; focus and typing can
-  // never move the controls to its right.
+  // Focus and typing keep the search in the same slot.
   searchClassName = 'w-44 shrink-0',
   activityFilter,
   onActivityFilterChange,
@@ -137,6 +136,7 @@ export function TimelineToolbar({
   onTimeRangeChange,
   counts,
   countsFiltered,
+  routineActivity,
   view,
   onViewChange,
   onRefresh,
@@ -162,21 +162,28 @@ export function TimelineToolbar({
     : activitySel.source === 'k8s_events' ? stats.warnings
     : stats.warnings + stats.unhealthy
 
+  const scopeFilters = (
+    <div className="flex flex-wrap items-center gap-2">
+      <KindsMenu kindFilter={kindFilter} onKindFilterChange={onKindFilterChange} kindOptions={kindOptions} />
+      <span className="mx-0.5 h-5 w-px shrink-0 bg-theme-border" aria-hidden />
+      <DeletedEventsToggle showDeleted={showDeleted} onChange={onShowDeletedChange} />
+      {pinnedCount > 0 && onPinnedOnlyChange && (
+        <PinnedOnlyToggle pinnedOnly={pinnedOnly} pinnedCount={pinnedCount} onChange={onPinnedOnlyChange} />
+      )}
+    </div>
+  )
+  const visibleCount = counts && (
+    <span className="ml-auto min-w-0 truncate text-xs text-theme-text-tertiary">
+      Showing {counts.resources !== undefined && `${pluralize(counts.resources, 'resource')} · `}
+      {pluralize(counts.events, 'event')}
+      {countsFiltered && ' (filtered)'}
+    </span>
+  )
+
   return (
-    // ONE control row: search + filter chips left, table controls
-    // right. The former two-row stack was 90% air on its second row. The left
-    // group scrolls within itself when the container is narrower than its
-    // intrinsic width (e.g. the ~800px resource-drawer embed).
-    // @container = inline-size CONTAINMENT (not just a query context): without
-    // it the row's intrinsic min-content width propagates up and widens the
-    // whole timeline pane past the viewport instead of the left group shrinking.
     <div className="@container/toolbar border-b border-theme-border bg-theme-surface/50">
-      <div className="flex items-center gap-3 px-4 py-2">
-        {/* -m-1 p-1: the overflow-x-auto clip box would otherwise shave the
-            search input's 2px focus ring on the left/top edge; the padding gives
-            the ring room and the negative margin cancels the layout shift. The
-            Kinds popover is portaled so this scroll container can't clip it. */}
-        <div className="-m-1 flex min-w-0 items-center gap-2 overflow-x-auto p-1">
+      <div className={clsx('flex flex-wrap items-start gap-3 px-4 py-2', routineActivity && '@min-[1280px]/toolbar:pb-1')}>
+        <div className="flex min-w-0 grow basis-96 flex-wrap items-center gap-2">
           {/* Search — always open, compact static width, FIRST. The `/` shortcut
               still focuses it (SearchBox owns the shortcut) and the clear × stays. */}
           <SearchBox
@@ -192,7 +199,7 @@ export function TimelineToolbar({
               (which stream) plus a PROBLEMS toggle (only the severity slice of
               the picked source). Zero-count chips dim in place rather than
               disappearing — position memory without visual weight. */}
-          <div role="radiogroup" aria-label="Activity source" className="flex shrink-0 items-center gap-1.5">
+          <div role="radiogroup" aria-label="Activity source" className="flex flex-wrap items-center gap-1.5">
             <SourceChip
               active={activitySel.source === 'all'}
               onClick={() => setSource('all')}
@@ -222,53 +229,23 @@ export function TimelineToolbar({
             onClick={toggleProblems}
           />
 
-          {/* Kinds filter — dashed "add a filter" chip beside the type chips. */}
-          <KindsMenu
-            kindFilter={kindFilter}
-            onKindFilterChange={onKindFilterChange}
-            kindOptions={kindOptions}
-          />
+          {!routineActivity && scopeFilters}
+        </div>
 
-          {/* Deleted is SCOPE, not a type: it filters which resources
-              exist, not which events show — so it sits past a divider, out of
-              the type-chip group. */}
-          <span className="mx-0.5 h-5 w-px shrink-0 bg-theme-border" aria-hidden />
-          <DeletedEventsToggle showDeleted={showDeleted} onChange={onShowDeletedChange} />
+        <div className="ml-auto flex max-w-full min-w-0 shrink-0 flex-wrap items-center justify-end gap-2">
+          {!routineActivity && visibleCount}
 
-          {/* Pinned-only — appears only once something is pinned; hidden chrome
-              otherwise. Covers pinned rows of both kinds (resources and apps). */}
-          {pinnedCount > 0 && onPinnedOnlyChange && (
-            <PinnedOnlyToggle pinnedOnly={pinnedOnly} pinnedCount={pinnedCount} onChange={onPinnedOnlyChange} />
-          )}
-
-          {/* Time range — omitted when an external control owns the range */}
           {showRange && (
             <select
+              aria-label="Time range"
               value={timeRange}
               onChange={(e) => onTimeRangeChange!(e.target.value as TimeRange)}
               className="shrink-0 appearance-none bg-theme-elevated text-theme-text-primary text-sm rounded-lg px-3 py-2 border border-theme-border-light focus:outline-none focus:ring-2 focus:ring-skyhook-500"
             >
               {rangeOptions!.map((range) => (
-                <option key={range.value} value={range.value}>
-                  {range.label}
-                </option>
+                <option key={range.value} value={range.value}>{range.label}</option>
               ))}
             </select>
-          )}
-        </div>
-
-        {/* META group — right-aligned: Showing · View (sort + group) · Legend ·
-            view toggle. Its position is width-driven, never interaction. */}
-        <div className="ml-auto flex min-w-0 shrink-0 items-center gap-2">
-          {counts && (
-            <span className="min-w-0 truncate text-xs text-theme-text-tertiary">
-              {/* "Showing": the visible-slice count, worded apart from the
-                  strip's loaded total so the two numbers don't read as one. */}
-              {counts.resources !== undefined && `Showing ${pluralize(counts.resources, 'resource')} · `}
-              {counts.resources === undefined && 'Showing '}
-              {pluralize(counts.events, 'event')}
-              {countsFiltered && ' (filtered)'}
-            </span>
           )}
 
           {/* View menu — Sort + Group as labeled sections behind one trigger:
@@ -341,6 +318,13 @@ export function TimelineToolbar({
           )}
         </div>
       </div>
+      {routineActivity && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 pb-2 @min-[1280px]/toolbar:pb-1">
+          {scopeFilters}
+          {routineActivity}
+          {visibleCount}
+        </div>
+      )}
     </div>
   )
 }
@@ -652,10 +636,8 @@ function KindsMenu({ kindFilter, onKindFilterChange, kindOptions }: KindsMenuPro
   const activeCount = kindFilter.length
   const selected = useMemo(() => new Set(kindFilter), [kindFilter])
 
-  // The chip lives inside the filters row's horizontal scroll container, which
-  // clips absolutely-positioned children. Portal the popover to the body and pin
-  // it to the button with fixed coords so it escapes the clip. Dismiss must treat
-  // BOTH the chip and the portaled panel as "inside".
+  // Keep the popover out of the timeline pane's overflow and treat both the
+  // trigger and portaled panel as inside for dismissal.
   // The anchor is kept through the exit transition (clearing it at logical
   // close would unmount the panel mid-fade) and re-placed on the next open.
   const PANEL_WIDTH = 256

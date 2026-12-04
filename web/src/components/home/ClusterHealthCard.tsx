@@ -236,12 +236,11 @@ export function ClusterHealthCard({
   const requestsScopeTooltip = requestsScope ? formatRequestsScopeTooltip(requestsScope) : undefined
 
   return (
-    <div className="rounded-xl bg-theme-surface shadow-theme-sm overflow-hidden">
-      {/* Main health section - three columns; stacked on phones */}
-      <div className="px-6 py-5 border-b border-theme-border/50 phone:px-4">
-        <div className="flex items-stretch gap-8 phone:flex-col phone:gap-5">
+    <div className="@container/cluster-health rounded-xl bg-theme-surface shadow-theme-sm overflow-hidden">
+      <div className="px-6 py-5 border-b border-theme-border/50 @max-[1160px]/cluster-health:px-4">
+        <div className="flex items-stretch gap-8 @max-[1160px]/cluster-health:gap-4 @max-[700px]/cluster-health:flex-col">
           {/* Left: Cluster info */}
-          <div className="flex flex-col justify-center w-[300px] shrink-0 pr-8 border-r border-theme-border/50 phone:w-auto phone:pr-0 phone:border-r-0">
+          <div className="flex min-w-0 flex-col justify-center w-[300px] shrink-0 pr-8 border-r border-theme-border/50 @max-[1160px]/cluster-health:w-[min(28%,280px)] @max-[1160px]/cluster-health:pr-4 @max-[700px]/cluster-health:w-full @max-[700px]/cluster-health:border-r-0 @max-[700px]/cluster-health:pr-0">
             <div className="flex items-center gap-2 mb-1.5">
               {platformInfo.icon ? (
                 <img src={platformInfo.icon} alt={platformInfo.name} className="w-5 h-5 object-contain" />
@@ -318,19 +317,18 @@ export function ClusterHealthCard({
           </div>
 
           {/* Center: Three health rings */}
-          {/* Phones: the three rings share one row; each ring's status lines stack. */}
-          <div className="flex-1 flex items-center justify-center gap-12 phone:grid phone:grid-cols-3 phone:items-start phone:gap-2">
+          <div className="flex-1 flex items-center justify-center gap-12 @max-[1160px]/cluster-health:grid @max-[1160px]/cluster-health:min-w-0 @max-[1160px]/cluster-health:grid-cols-3 @max-[1160px]/cluster-health:content-center @max-[1160px]/cluster-health:items-start @max-[1160px]/cluster-health:gap-2 @max-[900px]/cluster-health:[&>button>svg]:size-18">
             {/* Pods Ring */}
             {isRestricted('pods') ? (
               <RestrictedRing label="Pods" />
             ) : (
               <button
                 onClick={() => onNavigateToKind('pods')}
-                className="flex flex-col items-center gap-2 phone:min-w-0 hover:-translate-y-1 hover:scale-105 transition-all duration-200"
+                className="flex min-w-0 flex-col items-center gap-2 hover:-translate-y-1 hover:scale-105 transition-all duration-200"
               >
                 <HealthRing segments={podsRingSegments} size={88} strokeWidth={8} label={String(podsTotal)} />
-                <span className="text-sm font-semibold uppercase tracking-wider text-theme-text-secondary phone:text-[11px] phone:tracking-wide">Pods</span>
-                <div className="flex items-center gap-2 text-xs font-mono phone:flex-col phone:gap-0.5">
+                <span className="text-sm font-semibold uppercase tracking-wider text-theme-text-secondary @max-[900px]/cluster-health:text-[11px] @max-[900px]/cluster-health:tracking-wide">Pods</span>
+                <div className="flex items-center gap-2 text-xs font-mono @max-[1160px]/cluster-health:flex-wrap @max-[1160px]/cluster-health:justify-center @max-[1160px]/cluster-health:gap-y-0.5">
                   {health.healthy > 0 && (
                     <span className="flex items-center gap-0.5 text-green-500">
                       <CheckCircle className="w-3 h-3" />
@@ -359,14 +357,14 @@ export function ClusterHealthCard({
             ) : (
               <button
                 onClick={() => onNavigateToKind('deployments')}
-                className="flex flex-col items-center gap-2 phone:min-w-0 hover:-translate-y-1 hover:scale-105 transition-all duration-200"
+                className="flex min-w-0 flex-col items-center gap-2 hover:-translate-y-1 hover:scale-105 transition-all duration-200"
               >
                 <HealthRing segments={deploymentsRingSegments} size={88} strokeWidth={8} label={String(counts.deployments.total)} />
-                <span className="text-sm font-semibold uppercase tracking-wider text-theme-text-secondary phone:text-[11px] phone:tracking-wide">Deployments</span>
-                <div className="flex items-center gap-2 text-xs font-mono phone:flex-col phone:gap-0.5">
-                  <span className="text-green-500">{counts.deployments.available} available</span>
+                <span className="text-sm font-semibold uppercase tracking-wider text-theme-text-secondary @max-[900px]/cluster-health:text-[11px] @max-[900px]/cluster-health:tracking-wide">Deployments</span>
+                <div className="flex items-center gap-2 text-xs font-mono @max-[1160px]/cluster-health:flex-wrap @max-[1160px]/cluster-health:justify-center @max-[1160px]/cluster-health:gap-y-0.5">
+                  <span className="whitespace-nowrap text-green-500">{counts.deployments.available} available</span>
                   {counts.deployments.unavailable > 0 && (
-                    <span className="text-red-500">{counts.deployments.unavailable} unavailable</span>
+                    <span className="whitespace-nowrap text-red-500">{counts.deployments.unavailable} unavailable</span>
                   )}
                 </div>
               </button>
@@ -378,11 +376,11 @@ export function ClusterHealthCard({
             ) : (
               <button
                 onClick={() => onNavigateToKind('nodes')}
-                className="flex flex-col items-center gap-2 phone:min-w-0 hover:-translate-y-1 hover:scale-105 transition-all duration-200"
+                className="flex min-w-0 flex-col items-center gap-2 hover:-translate-y-1 hover:scale-105 transition-all duration-200"
               >
                 <HealthRing segments={nodesRingSegments} size={88} strokeWidth={8} label={String(counts.nodes.total)} />
-                <span className="text-sm font-semibold uppercase tracking-wider text-theme-text-secondary phone:text-[11px] phone:tracking-wide">Nodes</span>
-                <div className="flex items-center gap-2 text-xs font-mono phone:flex-col phone:gap-0.5">
+                <span className="text-sm font-semibold uppercase tracking-wider text-theme-text-secondary @max-[900px]/cluster-health:text-[11px] @max-[900px]/cluster-health:tracking-wide">Nodes</span>
+                <div className="flex items-center gap-2 text-xs font-mono @max-[1160px]/cluster-health:flex-wrap @max-[1160px]/cluster-health:justify-center @max-[1160px]/cluster-health:gap-y-0.5">
                   <span className="text-green-500">{counts.nodes.ready} ready</span>
                   {cordonedCount > 0 && (
                     <span className="text-yellow-500">{cordonedCount} cordoned</span>
@@ -399,7 +397,7 @@ export function ClusterHealthCard({
           </div>
 
           {/* Right: Resource utilization */}
-          <div className="flex flex-col justify-center w-[300px] shrink-0 pl-8 border-l border-theme-border/50 phone:w-auto phone:pl-0 phone:border-l-0">
+          <div className="flex min-w-0 flex-col justify-center w-[300px] shrink-0 pl-8 border-l border-theme-border/50 @max-[1160px]/cluster-health:w-[min(30%,286px)] @max-[1160px]/cluster-health:pl-4 @max-[700px]/cluster-health:w-full @max-[700px]/cluster-health:border-l-0 @max-[700px]/cluster-health:border-t @max-[700px]/cluster-health:pl-0 @max-[700px]/cluster-health:pt-4">
             <div className="flex items-center gap-2 mb-3">
               <Boxes className="w-4 h-4 text-theme-text-tertiary" />
               <span className="text-[10px] uppercase tracking-wider text-theme-text-tertiary">Resource Utilization</span>
@@ -517,7 +515,7 @@ export function ClusterHealthCard({
             <button
               key={res.kind}
               onClick={() => onNavigateToKind(res.kind, res.group)}
-              className="flex items-center gap-1.5 px-2 py-1 rounded hover:bg-theme-hover transition-colors text-sm whitespace-nowrap"
+              className="flex items-center gap-1.5 px-2 py-1 rounded hover:bg-theme-hover transition-colors text-sm whitespace-nowrap @max-[900px]/cluster-health:gap-1 @max-[900px]/cluster-health:px-1 @max-[900px]/cluster-health:text-xs"
             >
               {isRestricted(res.kind) ? (
                 <>
@@ -635,8 +633,8 @@ function RestrictedRing({ label }: { label: string }) {
   const gapLength = circumference - arcLength
   return (
     <div className="flex flex-col items-center gap-2">
-      <div className="relative w-[88px] h-[88px] flex items-center justify-center">
-        <svg width={88} height={88} viewBox="0 0 88 88" className="absolute inset-0">
+      <div className="relative size-22 flex items-center justify-center @max-[900px]/cluster-health:size-18">
+        <svg width={88} height={88} viewBox="0 0 88 88" className="absolute inset-0 size-full">
           <circle
             cx={44}
             cy={44}
@@ -721,8 +719,8 @@ function ResourceBar({
           </div>
         </div>
       ) : (
-        <div className="flex justify-between items-baseline mb-0.5">
-          <span className="text-[10px] text-theme-text-tertiary font-mono">{label}: {used} / {total}</span>
+        <div className="flex justify-between items-baseline mb-0.5 @max-[1160px]/cluster-health:gap-1">
+          <span className="text-[10px] text-theme-text-tertiary font-mono">{label}: <span className="whitespace-nowrap">{used} / {total}</span></span>
           <span className="text-[10px] font-medium text-theme-text-secondary font-mono">{percent}%</span>
         </div>
       )}
