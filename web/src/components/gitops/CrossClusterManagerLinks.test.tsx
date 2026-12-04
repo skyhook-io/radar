@@ -104,13 +104,11 @@ describe('Sveltos cross-cluster attribution', () => {
     }
   })
 
-  it('keeps a routine message in the tooltip and shows a failure inline', async () => {
+  it('shows a failure message inline but not a routine one', async () => {
     const routine: CrossClusterManager = { ...evidence, evidence: 'managing', message: 'ClusterSummary podinfo-sveltos-spoke-a managing it' }
     const failed: CrossClusterManager = { ...evidence, evidence: 'failed', message: 'chart version not found' }
     const { container, cleanup } = await mount({}, <CrossClusterManagerLinks managers={[routine, failed]} />)
     try {
-      const links = container.querySelectorAll('a')
-      expect(links[0].getAttribute('title')).toContain('ClusterSummary podinfo-sveltos-spoke-a managing it')
       expect(container.textContent).not.toContain('ClusterSummary podinfo-sveltos-spoke-a managing it')
       expect(container.textContent).toContain('chart version not found')
     } finally {

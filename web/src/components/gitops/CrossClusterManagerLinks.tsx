@@ -1,4 +1,5 @@
 import { GitBranch } from 'lucide-react'
+import { Tooltip } from '../ui/Tooltip'
 import { useNavCustomization, type CrossClusterManager } from '../../context/NavCustomization'
 import { crossClusterHelmRef, useCrossClusterManagers } from '../../hooks/useCrossClusterManagers'
 
@@ -49,19 +50,20 @@ export function CrossClusterManagerLinks({ managers }: { managers: CrossClusterM
     }
     return (
       <span key={JSON.stringify([manager.managementCluster.id, manager.clusterSummary.namespace, manager.clusterSummary.name, manager.href])} className="inline-flex min-w-0 flex-col items-start gap-0.5 text-xs">
-        <a
-          href={manager.href}
-          title={[`Open Sveltos ${manager.profile.kind} ${manager.profile.name} on ${manager.managementCluster.name}`, manager.message].filter(Boolean).join('\n')}
-          className="inline-flex min-w-0 items-center gap-1 rounded border border-theme-border bg-theme-elevated px-1.5 py-0.5 text-[11px] text-theme-text-secondary hover:border-accent hover:text-accent"
-          onClick={event => {
-            if (!onHostNavigate || event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
-            event.preventDefault()
-            onHostNavigate(manager.href)
-          }}
-        >
-          <GitBranch className="h-3 w-3 shrink-0" />
-          <span>{label}</span>
-        </a>
+        <Tooltip content={<>Open Sveltos {manager.profile.kind} {manager.profile.name} on {manager.managementCluster.name}{manager.message && !showsMessage(manager) && <><br />{manager.message}</>}</>} delay={300} wrapperClassName="inline-flex min-w-0">
+          <a
+            href={manager.href}
+            className="inline-flex min-w-0 items-center gap-1 rounded border border-theme-border bg-theme-elevated px-1.5 py-0.5 text-[11px] text-theme-text-secondary hover:border-accent hover:text-accent"
+            onClick={event => {
+              if (!onHostNavigate || event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+              event.preventDefault()
+              onHostNavigate(manager.href)
+            }}
+          >
+            <GitBranch className="h-3 w-3 shrink-0" />
+            <span>{label}</span>
+          </a>
+        </Tooltip>
         {manager.message && showsMessage(manager) && <span className="break-words text-theme-text-secondary">{manager.message}</span>}
       </span>
     )
