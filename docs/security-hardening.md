@@ -182,7 +182,7 @@ Do it in this order, so nobody loses access in between:
        name: radar:idp:prod-team@example.com
    ```
 
-   Repeat for `radar-cluster-read` and the two integration read roles, using your release's names.
+   Repeat for `radar-cluster-read` and the two integration read roles, using your release's names. With `rbac.namespaces`, use a RoleBinding to `view` and to `radar-integration-read-namespaced` in each listed namespace instead, so the group gets nothing outside the list.
 3. Check the binding: `kubectl auth can-i --list --as=someone --as-group=radar:idp:prod-team@example.com`.
 4. Upgrade with the tier bindings off, keeping the values the cluster runs with (`--reset-then-reuse-values`):
 
