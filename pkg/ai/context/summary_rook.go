@@ -24,14 +24,16 @@ func summarizeCephCluster(obj *unstructured.Unstructured) *ResourceSummary {
 		s.Type = "External"
 	}
 	h := rook.ClusterHealth(obj, now)
+	// Same precedence as rook.ClusterStatus, so the hint names the problem
+	// the status shows.
+	_, reconcileFailed := rook.ClusterReconcileFailure(obj)
 	switch {
 	case h.Current() && h.Status == "HEALTH_ERR":
 		s.Issue = "CephHealthError"
+	case reconcileFailed:
+		s.Issue = "CephClusterReconcileFailed"
 	case h.Current() && h.Status == "HEALTH_WARN":
 		s.Issue = "CephHealthWarning"
-	}
-	if _, failed := rook.ClusterReconcileFailure(obj); failed && s.Issue == "" {
-		s.Issue = "CephClusterReconcileFailed"
 	}
 	// Rook keeps the last capacity when a check reads none, so it is only as
 	// current as the health report.
