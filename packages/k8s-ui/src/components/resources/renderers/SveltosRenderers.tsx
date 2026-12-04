@@ -57,6 +57,12 @@ export function SveltosProfileRenderer({ data, onNavigate }: { data: SveltosProf
   )
 }
 
+function trimTrailingPunctuation(word: string): string {
+  let end = word.length
+  while (end > 0 && (word[end - 1] === '.' || word[end - 1] === ':')) end--
+  return word.slice(0, end)
+}
+
 export function SveltosSummaryFacts({
   summary, features = sveltosFeatures(summary.spec?.clusterProfileSpec, summary), paused, dependsOn, onOpenDependency,
 }: {
@@ -73,7 +79,7 @@ export function SveltosSummaryFacts({
   const dependencies = status?.dependencies?.trim()
   // Offer the prerequisites Sveltos says it waits on; when its message names
   // none of them, every one is a candidate.
-  const words = new Set(dependencies?.split(/[\s,;]+/).map(word => word.replace(/[.:]+$/, '')))
+  const words = new Set(dependencies?.split(/[\s,;]+/).map(trimTrailingPunctuation))
   const named = dependsOn?.filter(name => words.has(name))
   const blockers = named?.length ? named : dependsOn
   const helmFailure = features.find(feature => feature.featureID === 'Helm')?.failureMessage?.trimEnd()
