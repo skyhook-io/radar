@@ -79,7 +79,8 @@ the second half of that command.
 
 GKE Standard clusters with network policy enabled run Calico 3.30 or later
 (`calico-node` in `kube-system`), but GKE doesn't run Goldmane. Radar ships a
-manifest that adds it:
+manifest that adds it. Read the security note below first: this Goldmane runs
+without TLS.
 
 ```sh
 kubectl apply -f https://raw.githubusercontent.com/skyhook-io/radar/main/deploy/calico-goldmane/gke.yaml

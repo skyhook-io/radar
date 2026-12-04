@@ -375,7 +375,7 @@ wire up.
 
 Radar's own authentication stays off (`auth.mode: none`), so everyone who
 passes the ingress password gets the permissions of Radar's ServiceAccount.
-Serve the ingress over HTTPS (add `ingress.tls`, see [With TLS](#with-tls-https)) so the password isn't sent in clear text, and make
+Serve the ingress over HTTPS, as the `tls` block below does (see [With TLS](#with-tls-https) for the certificate), so the password isn't sent in clear text, and make
 sure people can reach Radar only through it: the password doesn't protect the
 Service or the Pod. For per-user permissions, set up
 [authentication](authentication.md).
@@ -410,6 +410,10 @@ Service or the Pod. For per-user permissions, set up
          paths:
            - path: /
              pathType: Prefix
+     tls:
+       - secretName: radar-tls
+         hosts:
+           - radar.your-domain.com
    ```
 
 3. **Deploy:**
