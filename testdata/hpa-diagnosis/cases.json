@@ -271,6 +271,66 @@
     }
   },
   {
+    "name": "scale up rate limited",
+    "expectedState": "scaling_up",
+    "expectedReasons": ["scaling_up"],
+    "expectedSummary": "Scaling up from 4 to 8 replicas",
+    "expectedTableState": "scaling_up",
+    "hpa": {
+      "apiVersion": "autoscaling/v2",
+      "kind": "HorizontalPodAutoscaler",
+      "metadata": { "name": "worker", "namespace": "default", "generation": 1 },
+      "spec": {
+        "scaleTargetRef": { "apiVersion": "apps/v1", "kind": "Deployment", "name": "worker" },
+        "minReplicas": 1,
+        "maxReplicas": 20
+      },
+      "status": {
+        "observedGeneration": 1,
+        "currentReplicas": 4,
+        "desiredReplicas": 8,
+        "conditions": [
+          {
+            "type": "ScalingLimited",
+            "status": "True",
+            "reason": "ScaleUpLimit",
+            "message": "the desired replica count is increasing faster than the maximum scale rate"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "scale down rate limited",
+    "expectedState": "scaling_down",
+    "expectedReasons": ["scaling_down"],
+    "expectedSummary": "Scaling down from 8 to 7 replicas",
+    "expectedTableState": "scaling_down",
+    "hpa": {
+      "apiVersion": "autoscaling/v2",
+      "kind": "HorizontalPodAutoscaler",
+      "metadata": { "name": "worker", "namespace": "default", "generation": 1 },
+      "spec": {
+        "scaleTargetRef": { "apiVersion": "apps/v1", "kind": "Deployment", "name": "worker" },
+        "minReplicas": 1,
+        "maxReplicas": 20
+      },
+      "status": {
+        "observedGeneration": 1,
+        "currentReplicas": 8,
+        "desiredReplicas": 7,
+        "conditions": [
+          {
+            "type": "ScalingLimited",
+            "status": "True",
+            "reason": "ScaleDownLimit",
+            "message": "the desired replica count is decreasing faster than the maximum scale rate"
+          }
+        ]
+      }
+    }
+  },
+  {
     "name": "stale status",
     "expectedState": "stale",
     "expectedReasons": ["stale_status"],
