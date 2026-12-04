@@ -815,6 +815,9 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 			return Result{}, err
 		}
 		hits[i] = pending[i].hit
+		if opts.RedactSnippets && len(hits[i].Snippets) > 0 {
+			hits[i].Snippets = shownSnippets(pending[i])
+		}
 		if opts.SummaryBuilder != nil {
 			c := pending[i].c
 			hits[i].SummaryContext = opts.SummaryBuilder(pending[i].obj, pending[i].u, c.Group, c.Kind, c.Namespace, c.Name)

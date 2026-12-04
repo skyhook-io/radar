@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 )
 
 type applyResourceInput struct {
@@ -69,6 +70,8 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 		if verify && targetErr == nil {
 			targetGVR, before, beforeErr = preReadApplyMutationTarget(ctx, dynClient, target)
 		}
+		desired := applyDocDesiredObject(doc)
+		secretDoc := aicontext.IsCoreSecret(desired)
 		result, err := k8s.ApplyResourceWithClient(ctx, k8s.ApplyResourceOptions{
 			YAML:              doc,
 			Mode:              mode,
@@ -77,6 +80,12 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 			Force:             input.Force,
 		}, dynClient)
 		if err != nil {
+			switch {
+			case secretDoc:
+				err = secretWriteError(err, mode)
+			case desired == nil:
+				err = withoutQuotedScalars(err)
+			}
 			if len(docs) > 1 {
 				results = append(results, applyFailureEntry(i+1, err))
 				partialFailure = true
@@ -101,12 +110,14 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 		}
 		if len(result.Warnings) > 0 {
 			entry["warnings"] = result.Warnings
+			if secretDoc {
+				entry["warnings"] = secretWarnings(result.Warnings)
+			}
 		}
 		if verify {
 			if targetErr != nil {
 				entry["verification"] = map[string]any{"error": targetErr.Error()}
 			} else {
-				desired := applyDocDesiredObject(doc)
 				entry["verification"] = buildMutationVerification(ctx, dynClient, mutationVerificationOptions{
 					Kind:        target.Kind,
 					Group:       target.Group,
