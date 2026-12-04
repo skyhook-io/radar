@@ -28,7 +28,7 @@ tests:
     asserts:
       - equal:
           path: metadata.name
-          value: RELEASE-NAME-radar-cloud-owner-view
+          value: RELEASE-NAME-radar-cloud-owner-role-view
         documentIndex: 0
       - equal:
           path: roleRef.name
@@ -36,7 +36,7 @@ tests:
         documentIndex: 0
       - equal:
           path: metadata.name
-          value: RELEASE-NAME-radar-cloud-member-view
+          value: RELEASE-NAME-radar-cloud-member-role-view
         documentIndex: 1
       - equal:
           path: metadata.name
@@ -49,7 +49,7 @@ tests:
     asserts:
       - equal:
           path: metadata.name
-          value: "RELEASE-NAME-radar-cloud-owner-example:operator"
+          value: "RELEASE-NAME-radar-cloud-owner-role-example:operator"
         documentIndex: 0
 
   - it: names per-namespace bindings the same way
@@ -61,5 +61,32 @@ tests:
           of: RoleBinding
       - equal:
           path: metadata.name
-          value: RELEASE-NAME-radar-cloud-viewer-custom-reader
+          value: RELEASE-NAME-radar-cloud-viewer-role-custom-reader
         documentIndex: 2
+
+  - it: keeps a tier binding clear of the add-on binding names
+    set:
+      cloud.defaultRbac.ownerClusterRole: cluster-read
+    asserts:
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-owner-role-cluster-read
+        documentIndex: 0
+
+  - it: ends a binding name past 253 characters in a hash of the role (x)
+    set:
+      cloud.defaultRbac.ownerClusterRole: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaax
+    asserts:
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-owner-role-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-7a4799a5
+        documentIndex: 0
+
+  - it: ends a binding name past 253 characters in a hash of the role (y)
+    set:
+      cloud.defaultRbac.ownerClusterRole: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaay
+    asserts:
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-owner-role-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-c936c612
+        documentIndex: 0

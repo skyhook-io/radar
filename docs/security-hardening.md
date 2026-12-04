@@ -28,7 +28,7 @@ Kubernetes RBAC only adds permissions. Turning off a grant here removes the char
 | Helm release install, upgrade, rollback, uninstall | Radar itself and the Helm add-on roles | | `disableHelmWrite: true`. Without auth or Radar Cloud, also needs `rbac.helm: false` | Those Helm actions. Without auth, Helm repository changes too; signed-in people still manage repositories. Release status and history stay readable for signed-in people who can read Secrets, and without auth only with `rbac.secrets: true`; otherwise the Helm view lists releases from labels on deployed objects |
 | Upgrading Radar from Radar Cloud | Radar itself | | `disableSelfUpgrade: true`. Also needs `rbac.selfUpgrade: false` | One-click upgrades from Radar Cloud, even where Radar's RBAC allows them. Upgrade Radar with Helm |
 | Wildcard read of every API group | ServiceAccount | Only with `rbac.crdGroups.all: true` | `rbac.crdGroups.all: false` (default) | Collection of CRDs outside the named groups |
-| `admin`, `edit`, `view` for the owner, member and viewer tiers | Radar Cloud people | Default access by role | `cloud.defaultRbac.<tier>ClusterRole`, or `cloud.defaultRbac.<tier>: false`, or `cloud.defaultRbac.create: false` | A tier bound to another role gets a binding named after that role, such as `radar-cloud-owner-view`, so changing the role replaces the binding in the same upgrade without a gap |
+| `admin`, `edit`, `view` for the owner, member and viewer tiers | Radar Cloud people | Default access by role | `cloud.defaultRbac.<tier>ClusterRole`, or `cloud.defaultRbac.<tier>: false`, or `cloud.defaultRbac.create: false` | A tier bound to another role gets a binding named after that role, such as `radar-cloud-owner-role-view`, so changing the role replaces the binding in the same upgrade without a gap |
 | Argo CD, Velero, CloudNativePG write actions | Radar Cloud owners | Integration actions | `cloud.defaultRbac.integrationWrite.<name>.owner: false` | Those actions for owners |
 | Node cordon and drain | Radar Cloud owners | Only with `cloud.defaultRbac.nodeOps: true` | `cloud.defaultRbac.nodeOps: false` (default) | |
 | Cluster-scoped and integration reads | Radar Cloud people | Nodes, PVs, CRDs and curated integrations that `view` doesn't cover. See [the default read policy](cloud-rbac-baseline.md) | `cloud.defaultRbac.clusterScopedRead.<tier>`, `cloud.defaultRbac.integrationRead.<tier>` | Those views for that tier |
@@ -89,7 +89,7 @@ subjects:
     namespace: radar
 ```
 
-With `manual`, the chart refuses to render with `rbac.secrets`, `rbac.traffic` or `rbac.crdGroups.all`, which would grant Secrets back cluster-wide, and with `rbac.helm` without auth or Radar Cloud, whose write grant covers Secrets in every namespace. `rbac.additionalRules`, `rbac.additionalCrdGroups` and `rbac.selfUpgrade` stay allowed: they are ways to grant Radar what you choose. Upgrades from Radar Cloud also need `list` on Secrets in Radar's namespace, which the example above grants.
+With `manual`, the chart refuses to render with `rbac.traffic` or `rbac.crdGroups.all`, which would grant Secrets back cluster-wide, with `rbac.secrets` without auth or Radar Cloud (with them it grants nothing), and with `rbac.helm` without auth or Radar Cloud, whose write grant covers Secrets in every namespace. `rbac.additionalRules`, `rbac.additionalCrdGroups` and `rbac.selfUpgrade` stay allowed: they are ways to grant Radar what you choose. Upgrades from Radar Cloud also need `list` on Secrets in Radar's namespace, which the example above grants.
 
 ## Recipes
 
@@ -148,9 +148,9 @@ Use your release name and namespace. If the chart refuses to render, nothing has
   kubectl delete clusterrolebinding radar-owner-view-tmp radar-member-view-tmp
   ```
 
-  Delete the temporary bindings only after the upgrade succeeds. Until then they keep owners and members reading. With a release other than `radar`, the chart's bindings start with your release name.
+  Delete the temporary bindings only after the upgrade succeeds. Until then they keep owners and members reading. With a release other than `radar`, the chart's bindings start with your release name. With `rbac.namespaces`, they are RoleBindings in each listed namespace: create the temporary bindings and delete the chart's there with `kubectl create rolebinding -n <namespace>` and `kubectl delete rolebinding -n <namespace>`, so owners and members don't gain access outside the list.
 
-Later versions name a tier binding after its role when it isn't the default, so the upgrade adds the new binding and only then removes the old one.
+Later versions name a tier binding after its role when it isn't the default, so the upgrade adds the new binding and only then removes the old one. A tier given another role on 1.23.0 or earlier still has the default binding name, so to move it back to its default role, upgrade to the later version first, then change the role.
 
 ### Only some people on this cluster
 
@@ -160,7 +160,7 @@ Turn off the tier bindings on this cluster and bind the people or groups you cho
 |---|---|
 | `radar:email:<email in lowercase>` | `radar:email:alice@example.com` |
 | `radar:user:<user id>` | the `user_id` from the organization members API |
-| `radar:idp:<group>` | a group from your identity provider, when it sends groups. Google sends none at sign-in: on a self-hosted Radar Hub, turn on `auth.oidc.googleGroups`, and groups arrive as `radar:idp:<group email>` |
+| `radar:idp:<group>` | a group from your identity provider, when it sends groups. Google sends none at sign-in: on a self-hosted Radar Hub, turn on `auth.oidc.googleGroups` ([setup](https://radarhq.io/docs/cloud/self-hosted/auth#google-workspace-groups)), and groups arrive as `radar:idp:<group email>` |
 
 Do it in this order, so nobody loses access in between:
 
@@ -194,7 +194,7 @@ Do it in this order, so nobody loses access in between:
 
 Kubernetes permissions only add up. While the tier bindings exist, everyone in the organization keeps their tier's access, and a group binding adds to it rather than limiting it.
 
-This controls what those people can read and do in this cluster. Radar Cloud still lists the cluster for everyone in the organization.
+This controls what those people can read and do in this cluster. Radar Cloud still lists the cluster for everyone in the organization. Clusters connected later keep the tier bindings unless the organization's cluster access for new clusters is set to IdP groups (`auth.oidc.clusterAccess: idp` on a self-hosted Radar Hub). For the whole path with Google groups, see [Read-only clusters by Google group](https://radarhq.io/docs/cloud/self-hosted/read-only-google-groups).
 
 Bind only specific groups your own organization owns. An identity provider can send every group a person is in, including all-staff groups and groups another organization owns. Those grant nothing until you bind them.
 

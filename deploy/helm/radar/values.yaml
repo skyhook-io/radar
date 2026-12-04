@@ -129,11 +129,12 @@ rbac:
   # list, certificates from TLS Secrets, background Helm release checks) say
   # Secrets aren't collected. A signed-in person still sees what their own
   # RBAC allows, for example their Helm releases.
-  # With manual or none, the chart refuses to render if rbac.secrets,
-  # rbac.traffic or rbac.crdGroups.all is true, or if rbac.helm is true without
-  # auth or Radar Cloud. With none it also refuses rbac.selfUpgrade, and
-  # rbac.additionalRules or rbac.additionalCrdGroups entries that would grant
-  # those reads again.
+  # With manual or none, the chart refuses to render if rbac.traffic or
+  # rbac.crdGroups.all is true, or if rbac.secrets or rbac.helm is true without
+  # auth or Radar Cloud. With none it also refuses rbac.additionalRules or
+  # rbac.additionalCrdGroups entries that would grant those reads again, and
+  # rbac.selfUpgrade without auth or Radar Cloud. With auth or Radar Cloud on,
+  # rbac.secrets and rbac.selfUpgrade grant nothing here instead.
   secretAccess: auto
 
   # Allow reading RBAC objects (Roles, RoleBindings, ClusterRoles, ClusterRoleBindings)
