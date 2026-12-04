@@ -144,9 +144,10 @@ kubectl apply -f https://raw.githubusercontent.com/skyhook-io/radar/main/deploy/
 
 ### What the setup Job can do
 
-To read GKE's Calico version from `calico-node` and to roll Goldmane back, the
-Job gets read access to the `calico-node` DaemonSet in `kube-system` and
-update access to the `goldmane` Deployment.
+To read GKE's Calico version from `calico-node`, point Calico at Goldmane and
+roll Goldmane back, the Job gets read access to the `calico-node` DaemonSet in
+`kube-system`, update access to the `goldmane` Deployment, and read and patch
+access to the cluster-wide `default` FelixConfiguration.
 
 ### Remove it
 

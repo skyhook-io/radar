@@ -307,9 +307,9 @@ ingress forwarding the original `Host`: a controller that rewrites it to the
 Service name or an IP bypasses this check. See
 [HTTP Listener](configuration.md#http-listener).
 
-An ingress host left empty matches every hostname. Find the ingress address
-with `kubectl get ingress radar -n radar`; if it is a hostname rather than an
-IP address, add it to `allowedHosts`.
+An ingress host left empty routes requests for any hostname. Add the hostname
+people open Radar at to `allowedHosts`; opening it by IP address needs no
+entry.
 
 ### Subpath Ingress (No Strip-Prefix)
 
@@ -413,7 +413,10 @@ wire up.
 
 Radar's own authentication stays off (`auth.mode: none`), so everyone who
 passes the ingress password gets the permissions of Radar's ServiceAccount.
-For per-user permissions, set up [authentication](authentication.md).
+Serve the ingress over HTTPS so the password isn't sent in clear text, and make
+sure people can reach Radar only through it: the password doesn't protect the
+Service or the Pod. For per-user permissions, set up
+[authentication](authentication.md).
 
 ### With TLS (HTTPS)
 
@@ -678,7 +681,7 @@ See [Helm Chart README](../deploy/helm/radar/README.md) for all available values
 | `basePath` | URL prefix Radar serves under, e.g. `/radar` for no-strip-prefix subpath ingress | `""` |
 | `mcp.enabled` | Enable MCP server for AI tools | `true` |
 | `mcp.oauth.enabled` | Enable MCP OAuth for single-replica standalone OIDC deployments | `false` |
-| `usageReporting.enabled` | Send anonymous daily usage stats ([what is sent](usage-stats.md)). Radar never asks in a cluster | unset (off) |
+| `usageReporting.enabled` | Send anonymous daily usage stats ([what is sent](usage-stats.md)). Radar never asks in a cluster. Ignored when connected to Radar Cloud | unset (off) |
 | `hideCloudHints` | Hide Radar Cloud tips in the UI. The Radar Cloud button stays | `false` |
 | `debug.image` | Image for ephemeral debug containers and node debug pods. In built-in restricted PodSecurity namespaces, pod debug containers may retry as the target/pod non-root UID, or UID `65532` by default; point at a compatible mirror for air-gapped / private-registry clusters. | `""` (busybox:latest) |
 | `listPageSize` | Paginate the initial LIST of high-cardinality kinds (Pods, ReplicaSets) on very large clusters that fail to sync; `0` = off, try `2000`. Only used when the apiserver lacks WatchList streaming. | `0` |
