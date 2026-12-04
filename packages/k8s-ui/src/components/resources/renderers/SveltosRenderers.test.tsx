@@ -51,3 +51,13 @@ it('shows the dependency message on a blocked target', () => {
   expect(html).toContain('Dependencies')
   expect(html).toContain('ClusterProfile podinfo is a dependency and it is not fully deployed yet')
 })
+
+it('links only the dependency Sveltos says it waits on', () => {
+  const summary = { ...failedInstall, status: { ...failedInstall.status, dependencies: 'ClusterProfile podinfo is a dependency and it is not fully deployed yet.' } }
+  const html = renderToStaticMarkup(<SveltosSummaryFacts summary={summary} dependsOn={['podinfo', 'podinfo-monitoring']} onOpenDependency={() => {}} />)
+
+  expect(html).toContain('Open podinfo on this cluster')
+  expect(html).not.toContain('podinfo-monitoring')
+  expect(renderToStaticMarkup(<SveltosSummaryFacts summary={{ ...summary, status: { ...summary.status, dependencies: `${'.'.repeat(50000)}x` } }}
+    dependsOn={['a', 'b']} onOpenDependency={() => {}} />)).toContain('Open on this cluster:')
+})
