@@ -1,15 +1,15 @@
 import { useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { GitBranch } from 'lucide-react'
 import yaml from 'yaml'
 import {
-  Badge, PageHeader, PaneLoader, gitOpsRouteForOwner, indexSveltosSummaries, kindToPluralWithGroup, readSveltosDelivery,
-  SVELTOS_CONFIG_GROUP, type SelectedResource, type SveltosClusterSummary, type SveltosProfile,
+  PageHeader, PaneLoader, gitOpsRouteForKind, gitOpsRouteForOwner, indexSveltosSummaries, kindToPluralWithGroup, readSveltosDelivery,
+  SVELTOS_CONFIG_GROUP, SveltosTargetList, sveltosTargetParam, type SelectedResource, type SveltosClusterSummary, type SveltosProfile,
 } from '@skyhook-io/k8s-ui'
 import { apiVersionToGroup } from '@skyhook-io/k8s-ui/utils/navigation'
-import { isSveltosPaused, sveltosTargetKey } from '@skyhook-io/k8s-ui/components/gitops/sveltos'
-import { SveltosProfileFacts, SveltosSummaryFacts, SveltosTargetLink } from '@skyhook-io/k8s-ui/components/resources/renderers/SveltosRenderers'
+import { isSveltosPaused } from '@skyhook-io/k8s-ui/components/gitops/sveltos'
+import { SveltosProfileFacts, SveltosTargetLink } from '@skyhook-io/k8s-ui/components/resources/renderers/SveltosRenderers'
 import { ManagedByChip } from '@skyhook-io/k8s-ui'
 import { AlertBanner } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
 import type { ResourceRef } from '@skyhook-io/k8s-ui/types/core'
@@ -28,6 +28,8 @@ export function SveltosProfileDetail({ kind, namespace, name, namespaces, onOpen
   onOpenResource: (resource: SelectedResource) => void
 }) {
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const selectedTarget = searchParams.get('target') ?? undefined
   const [tab, setTab] = useState<(typeof tabs)[number]>('Clusters')
   const resource = useResource<SveltosProfile>(kind, namespace, name, SVELTOS_CONFIG_GROUP)
   const profile = resource.data
@@ -80,46 +82,18 @@ export function SveltosProfileDetail({ kind, namespace, name, namespaces, onOpen
               <>
                 <p className="text-sm font-medium text-theme-text-primary">{delivery.label}</p>
                 {summaries.error && <AlertBanner variant="warning" title="Could not read ClusterSummaries" message={summaries.error.message} />}
-                {delivery.rows.length > 0 && (
-                  <ul className="divide-y divide-theme-border rounded-lg border border-theme-border">
-                    {delivery.rows.map(row => (
-                      <li key={sveltosTargetKey(row.ref)} className="space-y-2.5 p-3">
-                        <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-theme-text-primary">
-                          <SveltosTargetLink target={row.ref} onNavigate={open} />
-                          {!row.summary && isSveltosPaused(profile) && <Badge severity="warning">Paused</Badge>}
-                        </div>
-                        {row.profileFailure && <AlertBanner variant="error" title="Profile reconciliation failed for this cluster" message={row.profileFailure} />}
-                        {row.summary ? (
-                          <SveltosSummaryFacts summary={row.summary} features={row.features} paused={isSveltosPaused(profile)} />
-                        ) : (
-                          <p className="text-xs text-theme-text-secondary">
-                            {summaries.isLoading ? 'Checking for a ClusterSummary…'
-                              : row.absence === 'not-started' ? 'Not started · no ClusterSummary found'
-                              : row.absence === 'paused' ? 'Paused · no ClusterSummary found'
-                              : 'Unknown · Radar could not verify whether this namespace has a ClusterSummary'}
-                          </p>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {delivery.cleanup.length > 0 && (
-                  <section className="space-y-2">
-                    <h2 className="text-sm font-medium text-theme-text-primary">Cleanup</h2>
-                    <ul className="divide-y divide-theme-border rounded-lg border border-theme-border">
-                      {delivery.cleanup.map(({ ref, summary, unmatched }) => (
-                        <li key={summary.metadata.uid ?? summary.metadata.name} className="space-y-2.5 p-3">
-                          <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-theme-text-primary">
-                            <SveltosTargetLink target={ref} onNavigate={open} />
-                            {unmatched && <Badge severity="neutral">No longer matched</Badge>}
-                            {summary.metadata.deletionTimestamp && <Badge severity="warning">Terminating</Badge>}
-                          </div>
-                          <SveltosSummaryFacts summary={summary} paused={isSveltosPaused(profile)} />
-                        </li>
-                      ))}
-                    </ul>
-                  </section>
-                )}
+                <SveltosTargetList
+                  delivery={delivery}
+                  paused={isSveltosPaused(profile)}
+                  loading={summaries.isLoading}
+                  renderTarget={ref => <SveltosTargetLink target={ref} onNavigate={open} />}
+                  selected={selectedTarget}
+                  dependsOn={profile.spec?.dependsOn}
+                  onOpenDependency={(dependency, target) => {
+                    const route = gitOpsRouteForKind(expectedKind, namespace, dependency, SVELTOS_CONFIG_GROUP)
+                    if (route) navigate(`${route}&target=${encodeURIComponent(sveltosTargetParam(target))}`)
+                  }}
+                />
               </>
             )}
           </div>

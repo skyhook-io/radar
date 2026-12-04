@@ -58,16 +58,24 @@ export function SveltosProfileRenderer({ data, onNavigate }: { data: SveltosProf
 }
 
 export function SveltosSummaryFacts({
-  summary, features = sveltosFeatures(summary.spec?.clusterProfileSpec, summary), paused,
+  summary, features = sveltosFeatures(summary.spec?.clusterProfileSpec, summary), paused, dependsOn, onOpenDependency,
 }: {
   summary: SveltosClusterSummary
   features?: ReturnType<typeof sveltosFeatures>
   paused?: boolean
+  /** The profile's dependencies, offered as links when delivery waits on them. */
+  dependsOn?: string[]
+  onOpenDependency?: (profile: string) => void
 }) {
   const { status } = summary
   const isPaused = paused || isSveltosPaused(summary)
   const mode = sveltosModeNote(summary.spec?.clusterProfileSpec?.syncMode)
   const dependencies = status?.dependencies?.trim()
+  // Offer the prerequisites Sveltos says it waits on; when its message names
+  // none of them, every one is a candidate.
+  const words = new Set(dependencies?.split(/[\s,;]+/).map(word => word.replace(/[.:]+$/, '')))
+  const named = dependsOn?.filter(name => words.has(name))
+  const blockers = named?.length ? named : dependsOn
   const helmFailure = features.find(feature => feature.featureID === 'Helm')?.failureMessage?.trimEnd()
   return (
     <div className="space-y-2.5">
@@ -75,7 +83,24 @@ export function SveltosSummaryFacts({
       {mode && <p className="text-xs text-theme-text-secondary">{mode}</p>}
       {status?.failureMessage && <AlertBanner variant="error" title="Reconciliation failed" message={status.failureMessage} />}
       {dependencies && dependencies !== 'no dependencies' && dependencies !== 'All dependencies deployed' && (
-        <Property label="Dependencies" value={dependencies} />
+        <Property label="Dependencies" value={
+          <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span>{dependencies}</span>
+            {onOpenDependency && blockers?.length === 1 && (
+              <button type="button" onClick={() => onOpenDependency(blockers[0])} className="text-accent-text hover:underline">
+                Open {blockers[0]} on this cluster
+              </button>
+            )}
+            {onOpenDependency && blockers && blockers.length > 1 && (
+              <span className="inline-flex flex-wrap items-center gap-x-2">
+                Open on this cluster:
+                {blockers.map(name => (
+                  <button key={name} type="button" onClick={() => onOpenDependency(name)} className="text-accent-text hover:underline">{name}</button>
+                ))}
+              </span>
+            )}
+          </span>
+        } />
       )}
       {features.length > 0 ? (
         <ul className="space-y-2">
@@ -119,7 +144,7 @@ export function SveltosSummaryFacts({
                 <li key={`${release.releaseNamespace}/${release.releaseName}`} className="space-y-1 text-xs text-theme-text-secondary">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="font-mono">{release.releaseNamespace}/{release.releaseName}</span>
-                    <Badge severity={release.status === 'Conflict' || failure ? 'error' : 'neutral'}>{statusLabel}</Badge>
+                    <Badge severity={failure ? 'error' : release.status === 'Conflict' ? (statusLabel === 'Would conflict' ? 'warning' : 'error') : 'neutral'}>{statusLabel}</Badge>
                     {release.chartVersion && <span>Reported chart version {release.chartVersion}</span>}
                     {release.latestVersion && <span>Latest available {release.latestVersion}</span>}
                   </div>

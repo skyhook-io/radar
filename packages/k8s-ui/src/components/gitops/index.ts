@@ -77,3 +77,4 @@ export {
   SVELTOS_CLUSTER_GROUP,
 } from './sveltos'
 export type { SveltosProfile, SveltosClusterSummary } from './sveltos'
+export { SveltosTargetList, sveltosTargetParam } from './SveltosTargetList'
