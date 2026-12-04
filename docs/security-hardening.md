@@ -141,10 +141,10 @@ Use your release name and namespace. If the chart refuses to render, nothing has
 - Kubernetes won't let an upgrade change the role a tier binding points at, so the upgrade fails on the owner and member bindings. Keep people's access while you replace them:
 
   ```bash
-  kubectl create clusterrolebinding radar-owner-view-tmp --clusterrole=view --group=radar:owner
-  kubectl create clusterrolebinding radar-member-view-tmp --clusterrole=view --group=radar:member
-  kubectl delete clusterrolebinding radar-cloud-owner radar-cloud-member
-  helm upgrade radar skyhook/radar -n radar --reset-then-reuse-values -f read-only.yaml
+  kubectl create clusterrolebinding radar-owner-view-tmp --clusterrole=view --group=radar:owner &&
+  kubectl create clusterrolebinding radar-member-view-tmp --clusterrole=view --group=radar:member &&
+  kubectl delete clusterrolebinding radar-cloud-owner radar-cloud-member &&
+  helm upgrade radar skyhook/radar -n radar --reset-then-reuse-values -f read-only.yaml &&
   kubectl delete clusterrolebinding radar-owner-view-tmp radar-member-view-tmp
   ```
 
