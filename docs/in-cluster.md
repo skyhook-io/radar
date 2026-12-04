@@ -27,8 +27,9 @@ helm upgrade --install radar skyhook/radar -n radar --create-namespace
 Access via port-forward:
 ```bash
 kubectl port-forward svc/radar 9280:9280 -n radar
-open http://localhost:9280
 ```
+
+Then open http://localhost:9280 in your browser.
 
 ## Install from OCI and verify the signature
 
@@ -306,6 +307,10 @@ ingress forwarding the original `Host`: a controller that rewrites it to the
 Service name or an IP bypasses this check. See
 [HTTP Listener](configuration.md#http-listener).
 
+An ingress host left empty routes requests for any hostname. Add the hostname
+people open Radar at to `allowedHosts`; opening it by IP address needs no
+entry.
+
 ### Subpath Ingress (No Strip-Prefix)
 
 If your ingress forwards `/radar/...` to the Radar service as `/radar/...`, set `basePath` to the same prefix:
@@ -368,6 +373,13 @@ wire up.
 
 ### With ingress basic authentication
 
+Radar's own authentication stays off (`auth.mode: none`), so everyone who
+passes the ingress password gets the permissions of Radar's ServiceAccount.
+Serve the ingress over HTTPS, as the `tls` block below does (see [With TLS](#with-tls-https) for the certificate), so the password isn't sent in clear text, and make
+sure people can reach Radar only through it: the password doesn't protect the
+Service or the Pod. For per-user permissions, set up
+[authentication](authentication.md).
+
 1. **Create the auth secret:**
    ```bash
    # Install htpasswd if needed: brew install httpd (macOS) or apt install apache2-utils (Linux)
@@ -398,6 +410,10 @@ wire up.
          paths:
            - path: /
              pathType: Prefix
+     tls:
+       - secretName: radar-tls
+         hosts:
+           - radar.your-domain.com
    ```
 
 3. **Deploy:**
@@ -669,6 +685,8 @@ See [Helm Chart README](../deploy/helm/radar/README.md) for all available values
 | `basePath` | URL prefix Radar serves under, e.g. `/radar` for no-strip-prefix subpath ingress | `""` |
 | `mcp.enabled` | Enable MCP server for AI tools | `true` |
 | `mcp.oauth.enabled` | Enable MCP OAuth for single-replica standalone OIDC deployments | `false` |
+| `usageReporting.enabled` | Send anonymous daily usage stats ([what is sent](usage-stats.md)). Radar never asks in a cluster. Ignored when connected to Radar Cloud | unset (off) |
+| `hideCloudHints` | Hide Radar Cloud tips in the UI. The Radar Cloud button stays | `false` |
 | `debug.image` | Image for ephemeral debug containers and node debug pods. In built-in restricted PodSecurity namespaces, pod debug containers may retry as the target/pod non-root UID, or UID `65532` by default; point at a compatible mirror for air-gapped / private-registry clusters. | `""` (busybox:latest) |
 | `listPageSize` | Paginate the initial LIST of high-cardinality kinds (Pods, ReplicaSets) on very large clusters that fail to sync; `0` = off, try `2000`. Only used when the apiserver lacks WatchList streaming. | `0` |
 | `timeline.storage` | Event storage (memory/sqlite/postgres) | `memory` |
