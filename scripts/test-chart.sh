@@ -485,6 +485,36 @@ render "string false must not enable integration write collections" $CLOUD --set
 assert_not_contains 'name: radar-owner-access-argocd$'                 "disabled collections have no write grant"
 echo
 
+# Constrained impersonation: no template may render the plain impersonate
+# verb, which Kubernetes falls back to and which bypasses the ceiling.
+CONSTRAINED_ALL=(--set auth.impersonation.mode=constrained
+  --set 'auth.impersonation.grants.all.allow={operate,edit,shell,secrets}' --set 'auth.impersonation.grants.all.namespaces={shop}'
+  --set 'auth.impersonation.grants.platform.allow={nodes,node-debug}')
+render "constrained, every capability, sign-in" -n radar --set auth.mode=oidc "${CONSTRAINED_ALL[@]}"
+assert_not_contains '^ *- "?impersonate"?$|verbs: \["impersonate"\]'  "no plain impersonate in any template"
+assert_contains 'impersonate:user-info'                                "identity rule rendered"
+echo
+
+render "constrained, every capability, cloud with rbac.namespaces" -n radar $CLOUD --set cloud.defaultRbac.nodeOps=false --set 'rbac.namespaces={shop,argocd,default}' "${CONSTRAINED_ALL[@]}"
+assert_not_contains '^ *- "?impersonate"?$|verbs: \["impersonate"\]'  "no plain impersonate in any template"
+echo
+
+echo "  Case: constrained guards also hold when schema validation is skipped"
+if OUT=$(helm template radar "$CHART_DIR" --skip-schema-validation --set auth.mode=proxy \
+    --set auth.impersonation.mode=constrained --set 'auth.impersonation.grants.x.allow={everything}' \
+    --set 'auth.impersonation.grants.x.namespaces={shop}' 2>&1); then
+  fail "unknown capability rendered"
+else
+  assert_contains 'unknown capability "everything"'                    "unknown capability refused"
+fi
+if OUT=$(helm template radar "$CHART_DIR" --skip-schema-validation --set auth.mode=proxy \
+    --set auth.impersonation.mode=constrained --set 'auth.impersonation.grants={operate}' 2>&1); then
+  fail "grants as a list rendered"
+else
+  assert_contains 'grants must be a map of named grants'               "grants as a list refused"
+fi
+echo
+
 if [[ $FAIL -eq 0 ]]; then
   echo "All chart template tests passed."
   exit 0
