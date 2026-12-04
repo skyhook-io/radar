@@ -43,6 +43,10 @@ type ConnectionStatus struct {
 	// admission of one cluster, unique for this process and across restarts.
 	// Empty while nothing is serving. Set by the publisher; callers leave it empty.
 	ConnectionID string `json:"connectionId,omitempty"`
+	// AutoRetryStopped: Radar has stopped reconnecting on its own (desktop
+	// app, after repeated failures) and waits for the user to retry. Set by
+	// the publisher; callers leave it false.
+	AutoRetryStopped bool `json:"autoRetryStopped,omitempty"`
 
 	// APIUnreachableSince is set while the serving connection's API server has
 	// stopped answering (RFC 3339, UTC). The connection stays connected and
@@ -290,6 +294,7 @@ func SetConnectionStatusIfCurrent(operation context.Context, status ConnectionSt
 func updateConnectionStatusLocked(status ConnectionStatus) (ConnectionStatus, bool) {
 	status.DisconnectedAt = outageStart(connectionStatus, status, time.Now())
 	status.ConnectionID = servingIDLocked()
+	status.AutoRetryStopped = status.State == StateDisconnected && automaticRetriesStopped()
 	status.APIUnreachableSince = apiUnreachableSinceLocked(status)
 	if connectionStatus == status {
 		return status, false
@@ -308,11 +313,28 @@ func updateConnectionStatusLocked(status ConnectionStatus) (ConnectionStatus, bo
 
 func connectionStatusChanged(status ConnectionStatus) {
 	if status.State == StateConnected {
+		resetAutomaticRetries()
 		resetInconclusiveStreak()
 	}
 	if status.State == StateDisconnected && runtimeAuthRecoveryOwed.Load() {
 		startRuntimeAuthRecovery()
 	}
+	notifyConnectionChange(status)
+}
+
+// publishAutomaticRetriesStopped flags the current disconnect so the error
+// screen stops saying Radar keeps checking in the background.
+func publishAutomaticRetriesStopped() {
+	connectionStatusMu.Lock()
+	status := connectionStatus
+	// A Retry may have reset the count after the caller decided to stop.
+	if status.State != StateDisconnected || status.AutoRetryStopped || !automaticRetriesStopped() {
+		connectionStatusMu.Unlock()
+		return
+	}
+	status.AutoRetryStopped = true
+	connectionStatus = status
+	connectionStatusMu.Unlock()
 	notifyConnectionChange(status)
 }
 
