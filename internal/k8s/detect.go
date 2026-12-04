@@ -89,6 +89,8 @@ type Detection struct {
 	TerminatingRemovals        map[string]issuesapi.FinalizerRemoval `json:"-"`
 	ConditionalCleanup         *issuesapi.ConditionalCleanup         `json:"-"`
 	NodeStartupCorroboration   *NodeStartupCorroboration             `json:"-"`
+	SchedulingBlocker          *issuesapi.SchedulingBlocker          `json:"-"`
+	SchedulingPodUID           string                                `json:"-"`
 	MessageBeforeCorroboration string                                `json:"-"`
 	Kind                       string
 	Namespace                  string
@@ -1985,20 +1987,22 @@ func rolloutRWOVolumeDetail(cache *ResourceCache, d *appsv1.Deployment) string {
 		pvcs[0].Name)
 }
 
-// mountedVolumeNames is the set of pod-template volume names actually mounted by
-// a container (main or init). A defined-but-unmounted volume can't cause an
-// attach conflict, so the detector ignores it.
 func mountedVolumeNames(spec corev1.PodSpec) map[string]bool {
 	out := map[string]bool{}
-	add := func(containers []corev1.Container) {
-		for _, c := range containers {
-			for _, m := range c.VolumeMounts {
-				out[m.Name] = true
-			}
+	add := func(mounts []corev1.VolumeMount) {
+		for _, mount := range mounts {
+			out[mount.Name] = true
 		}
 	}
-	add(spec.InitContainers)
-	add(spec.Containers)
+	for _, c := range spec.InitContainers {
+		add(c.VolumeMounts)
+	}
+	for _, c := range spec.Containers {
+		add(c.VolumeMounts)
+	}
+	for _, c := range spec.EphemeralContainers {
+		add(c.VolumeMounts)
+	}
 	return out
 }
 

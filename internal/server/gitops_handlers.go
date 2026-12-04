@@ -1107,8 +1107,9 @@ func (r *insightsResolver) prefetchLive(rows []gitopsinsights.ManagedResourceRow
 				if err != nil {
 					// Unknown-kind misses were already surfaced by the tree
 					// build's response warning; NotFound is a normal state for
-					// Missing resources. Everything else is worth one line.
-					if !apierrors.IsNotFound(err) && !errors.Is(err, k8score.ErrResourceNotFound) && !errors.Is(err, k8s.ErrUnknownDynamicKind) {
+					// Missing resources, and a Secret is never read with
+					// collection off. Everything else is worth one line.
+					if !apierrors.IsNotFound(err) && !errors.Is(err, k8score.ErrResourceNotFound) && !errors.Is(err, k8s.ErrUnknownDynamicKind) && !errors.Is(err, k8s.ErrSecretCollectionDisabled) {
 						log.Printf("[gitops] insights live prefetch %s/%s %s/%s failed: %v", ref.Group, ref.Kind, ref.Namespace, ref.Name, err)
 					}
 					continue
@@ -1153,7 +1154,7 @@ func (r *insightsResolver) GetLive(group, kind, namespace, name string) *unstruc
 	}
 	obj, err := r.cache.GetDynamicWithGroupPreserveLastApplied(r.ctx, kind, namespace, name, group)
 	if err != nil {
-		if !apierrors.IsNotFound(err) {
+		if !apierrors.IsNotFound(err) && !errors.Is(err, k8s.ErrSecretCollectionDisabled) {
 			log.Printf("[gitops] insights GetLive %s/%s %s/%s failed: %v", group, kind, namespace, name, err)
 		}
 		return nil
@@ -1192,6 +1193,7 @@ func (r *insightsResolver) ResourceProblems(group, kind, namespace, name string)
 		CanReadRelated: func(ref issues.Ref) bool {
 			return r.canAccess != nil && r.canAccess(ref.Group, ref.Kind, ref.Namespace, ref.Name)
 		},
+		OwnRunOnly: true,
 	}, group, kind, namespace, name)
 	out := make([]gitopsinsights.ResourceProblem, 0, len(related))
 	for _, iss := range related {

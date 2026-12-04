@@ -64,6 +64,8 @@ type AppConfig struct {
 	FakeInCluster               bool
 	DisableHelmWrite            bool
 	DisableExec                 bool
+	DisableSelfUpgrade          bool
+	SecretAccess                k8s.SecretAccess
 	DisableAutoPortForward      bool
 	DisableLocalTerminal        bool
 	PodShellDefault             string
@@ -110,6 +112,7 @@ type AppConfig struct {
 	HubAPIURL                   string // Hub API origin override ("" = hosted default)
 	HubAppURL                   string // Hub frontend origin override ("" = derived)
 	CloudTunnelConfigured       bool   // --cloud-url was set on this process
+	JoinedHubOrigin             string // origin of the Hub this process joins in Cloud mode ("" = none)
 }
 
 // SetGlobals applies debug/test flags to global state.
@@ -123,9 +126,20 @@ func SetGlobals(cfg AppConfig) {
 	mcppkg.SetHTTPToolsEnabled(cfg.MCPEnabled && cfg.MCPHTTPTools && !cfg.MCPReadOnly && k8s.IsInCluster())
 	k8s.ForceDisableHelmWrite = cfg.DisableHelmWrite
 	k8s.ForceDisableExec = cfg.DisableExec
+	k8s.ForceDisableSelfUpgrade = cfg.DisableSelfUpgrade
+	k8s.ForceDisableSecretCollection = cfg.SecretAccess == k8s.SecretAccessNone
+	if k8s.ForceDisableSecretCollection {
+		log.Printf("[secrets] --secret-access=none: Radar does not read Secrets with its own identities")
+	}
+	k8s.ManualSecretAccess = cfg.SecretAccess == k8s.SecretAccessManual
+	if k8s.ManualSecretAccess {
+		log.Printf("[secrets] --secret-access=manual: Radar reads Secrets only where a cluster admin granted its ServiceAccount access")
+		k8s.StartManualSecretWatch()
+	}
+	mcppkg.SetAuthEnabled(cfg.AuthConfig.Enabled())
 	portforward.SetAutoDisabled(cfg.DisableAutoPortForward)
 	if cfg.DisableAutoPortForward {
-		log.Printf("[portforward] Automatic port-forwarding is turned off: metrics, traffic, cost and Argo CD discovery will not open port-forwards")
+		log.Printf("[portforward] Automatic port-forwarding is turned off: metrics, traffic, cost, Argo CD and Agent Substrate will not open port-forwards")
 	}
 	k8s.ForceDisableLocalTerminal = cfg.DisableLocalTerminal
 	k8s.ListPageSize = cfg.ListPageSize
@@ -522,6 +536,7 @@ func CreateServer(cfg AppConfig) *server.Server {
 			HubAppURL:             cfg.HubAppURL,
 			Kubeconfig:            cfg.Kubeconfig,
 			CloudTunnelConfigured: cfg.CloudTunnelConfigured,
+			JoinedHubOrigin:       cfg.JoinedHubOrigin,
 		},
 	}
 

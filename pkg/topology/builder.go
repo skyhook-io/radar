@@ -7208,10 +7208,14 @@ func genericCRDExcluded(gvr schema.GroupVersionResource, kind string) bool {
 
 // ExactAccessCRD reports custom resources a caller may read only with access
 // to their own kind, not just to their namespace: Trivy reports can quote
-// secrets, and a MetalLB BGPPeer can hold its session password inline. The
-// topology never draws them from namespace visibility alone.
+// secrets, a MetalLB BGPPeer can hold its session password inline, and a
+// kagent RemoteMCPServer, ModelConfig, Harness or SandboxTemplate can hold
+// credentials inline. Topology frames are authorized per namespace, so these
+// kinds are excluded.
 func ExactAccessCRD(gvr schema.GroupVersionResource) bool {
-	return gvr.Group == "aquasecurity.github.io" || gvr.Group == "metallb.io" && gvr.Resource == "bgppeers"
+	return gvr.Group == "aquasecurity.github.io" || gvr.Group == "metallb.io" && gvr.Resource == "bgppeers" ||
+		gvr.Group == "api.kagent.dev" && (gvr.Resource == "remotemcpservers" || gvr.Resource == "modelconfigs" ||
+			gvr.Resource == "harnesses" || gvr.Resource == "sandboxtemplates")
 }
 
 type exactCRDProvider interface {

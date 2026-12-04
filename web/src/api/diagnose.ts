@@ -35,6 +35,10 @@ export interface AgentsResponse {
   // "install an agent to enable this" (eligible && !enabled) apart from "not
   // available here" (auth/cloud/--no-mcp). Absent on older servers / embed hosts.
   eligible?: boolean;
+  // Why investigations can't run here when not eligible: "shared" for a team
+  // installation (auth or operator-managed config), "no-mcp" when the MCP
+  // mount is off. Empty when eligible; absent on older servers.
+  unavailableReason?: "" | "shared" | "no-mcp";
   // cliOverride: RADAR_AI_CLI_BIN is set, pinning the engine to one CLI. With
   // CLIs detected and investigations still off, that variable is what's broken.
   // Absent on older servers and embed hosts.

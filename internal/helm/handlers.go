@@ -1567,6 +1567,16 @@ func writeErrorPayload(w http.ResponseWriter, status int, payload map[string]str
 		writeUserTokenRequired(w, message)
 		return
 	}
+	// Handlers flatten the storage error into their own messages, so the
+	// policy refusal is recognised by its text, as the token refusal above is.
+	// It is configuration, not a failure, so it isn't recorded as one.
+	if status >= 500 && strings.Contains(message, k8s.SecretCollectionDisabledMessage) {
+		payload["error_code"] = string(readreason.RadarKindNotCollected)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		json.NewEncoder(w).Encode(payload)
+		return
+	}
 	if status >= 500 && k8s.FlagIfClusterUnreachable(message) {
 		status = http.StatusServiceUnavailable
 	}

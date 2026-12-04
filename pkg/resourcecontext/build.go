@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/pkg/health"
+	"github.com/skyhook-io/radar/pkg/kagent"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/relations"
@@ -418,6 +419,10 @@ func Build(ctx context.Context, obj runtime.Object, opts Options) *ResourceConte
 	}
 
 	rc.Dependencies, rc.Dependents = dependencyContext(ctx, obj, ident, rel, opts, omitted)
+	if rel != nil {
+		rc.RuleReferences = filterBoundedRefs(ctx, opts.AccessChecker, toContextRefs(rel.References), "ruleReferences", omitted)
+		rc.RuleReferrers = filterBoundedRefs(ctx, opts.AccessChecker, toContextRefs(rel.Referrers), "ruleReferrers", omitted)
+	}
 	rc.Omitted = omitted.collect()
 	return rc
 }
@@ -1337,6 +1342,12 @@ func buildStatusSummary(obj runtime.Object) *StatusSummary {
 		return nil
 	}
 	out := &StatusSummary{}
+	// kagent quotes raw errors, the URL they were for included, into its
+	// condition messages; the same rule as its Issues and AI detail applies.
+	message := func(m string) string { return m }
+	if apiVersion, _ := u["apiVersion"].(string); kagent.IsGroup(resourceid.GroupFromAPIVersion(apiVersion)) {
+		message = kagent.RedactURLsInText
+	}
 	if phase, ok, _ := unstructured.NestedString(status, "phase"); ok {
 		out.Phase = phase
 	}
@@ -1354,7 +1365,7 @@ func buildStatusSummary(obj runtime.Object) *StatusSummary {
 				Type:               stringField(cond, "type"),
 				Status:             stringField(cond, "status"),
 				Reason:             stringField(cond, "reason"),
-				Message:            truncateRunes(stringField(cond, "message"), 300),
+				Message:            truncateRunes(message(stringField(cond, "message")), 300),
 				LastTransitionTime: stringField(cond, "lastTransitionTime"),
 			}
 			if observedGeneration, ok, _ := unstructured.NestedInt64(cond, "observedGeneration"); ok {
@@ -1530,7 +1541,7 @@ func runsOnCandidate(pod *corev1.Pod, rel *topology.Relationships, extras *topol
 }
 
 func toContextRef(r topology.ResourceRef) ContextRef {
-	return ContextRef{Kind: r.Kind, Group: r.Group, Namespace: r.Namespace, Name: r.Name}
+	return ContextRef{Kind: r.Kind, Group: r.Group, Namespace: r.Namespace, Name: r.Name, Label: r.Label}
 }
 
 // toContextRefs translates a slice of topology.ResourceRef into ContextRefs.
@@ -1680,7 +1691,7 @@ func compareRefIdentity(a, b ContextRef) int {
 var relationshipPreviewFields = map[string]bool{
 	"dependencies": true, "dependents": true, "exposedBy": true, "backends": true, "exposes": true,
 	"selectedBy": true, "protects": true, "healthChecks": true, "stagedPolicies": true, "monitors": true,
-	"monitorTargets": true, "scaledBy": true, "managedBy": true,
+	"monitorTargets": true, "scaledBy": true, "managedBy": true, "ruleReferences": true, "ruleReferrers": true,
 	"ingressSummary.backendServices": true, "cronJobSummary.activeJobs": true,
 }
 

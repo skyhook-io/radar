@@ -19,6 +19,15 @@ export function isForbiddenError(error: unknown): boolean {
   return isFetchError(error) && error.status === 403
 }
 
+/**
+ * Radar refused a live call because the session carries no Kubernetes user
+ * token (reason user_token_required). The person's own access may allow it,
+ * so this is not an access refusal; error.message says what to do.
+ */
+export function isUserTokenRequiredError(error: unknown): boolean {
+  return isForbiddenError(error) && (error as { data?: { reason?: unknown } }).data?.reason === 'user_token_required'
+}
+
 // RadarUpgradeRequirement describes a feature the connected Radar is too old to
 // serve. An embedding host (Radar Hub) runs a newer frontend against whatever
 // Radar is installed in the cluster, so "this endpoint does not exist yet" is an

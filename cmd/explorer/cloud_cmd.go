@@ -108,6 +108,8 @@ Flags (install):
                    During adoption, also enable Helm/Secrets/exec/forward/metrics RBAC
   --no-self-upgrade
                    Do not install Radar's in-app self-upgrade Role/RoleBinding
+                   (the default when adopting a release that sets
+                   disableSelfUpgrade: true or rbac.secretAccess: none)
   --hub-url URL    Radar Hub API (default `+defaultHubBase+`; set for Radar Cloud Self-Managed)
   --name NAME      Cluster name shown in Radar (default: selected Kubernetes context)
   --chart-version  Stable chart target (default: latest published, including adoption)
@@ -190,12 +192,16 @@ func cloudInstall(args []string) {
 		os.Exit(2)
 	}
 	explicitNamespace, explicitRelease := false, false
+	// Unset, the default follows an adopted release (see PrepareConfig).
+	var disableSelfUpgrade *bool
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "namespace":
 			explicitNamespace = true
 		case "release":
 			explicitRelease = true
+		case "no-self-upgrade":
+			disableSelfUpgrade = noSelfUpgrade
 		}
 	})
 	*chartVersion = strings.TrimSpace(*chartVersion)
@@ -296,10 +302,10 @@ func cloudInstall(args []string) {
 			ChartVersion:        *chartVersion,
 			AdoptExisting:       plan.Mode == cloudInstallAdopt,
 			EnableCloudFeatures: *enableCloudFeatures,
-			DisableSelfUpgrade:  *noSelfUpgrade,
+			DisableSelfUpgrade:  disableSelfUpgrade,
 		})
 		if err == nil {
-			printPreparedInstallPlan(os.Stdout, prepared, *enableCloudFeatures, *noSelfUpgrade)
+			printPreparedInstallPlan(os.Stdout, prepared, *enableCloudFeatures)
 		}
 	}
 	if err != nil {

@@ -318,6 +318,7 @@ type HistoryItem struct {
 	Condition   bool   `json:"-"`
 	ID          string `json:"id,omitempty"`
 	Revision    string `json:"revision,omitempty"`
+	StartedAt   string `json:"startedAt,omitempty"`
 	DeployedAt  string `json:"deployedAt,omitempty"`
 	Phase       string `json:"phase,omitempty"`
 	Message     string `json:"message,omitempty"`
@@ -1567,7 +1568,7 @@ func buildHistory(root *unstructured.Unstructured, tool string) []HistoryItem {
 					gitSource = &SyncGitSource{RepoURL: repo, Path: gitops.StringValue(source["path"])}
 				}
 			}
-			out = append(out, HistoryItem{Git: gitSource, ID: id, Revision: argoRevisionLabel(m), DeployedAt: gitops.StringValue(m["deployedAt"]), Source: argoSourceLabel(m), InitiatedBy: initiatedBy, Rollbackable: &rollbackable, RollbackMultiSourceWarning: len(currentSources) > 0 || len(sources) > 0 || len(revisions) > 0})
+			out = append(out, HistoryItem{Git: gitSource, ID: id, Revision: argoRevisionLabel(m), StartedAt: gitops.StringValue(m["deployStartedAt"]), DeployedAt: gitops.StringValue(m["deployedAt"]), Source: argoSourceLabel(m), InitiatedBy: initiatedBy, Rollbackable: &rollbackable, RollbackMultiSourceWarning: len(currentSources) > 0 || len(sources) > 0 || len(revisions) > 0})
 		}
 		renderable := gitops.RenderableArgoSyncPairs(root)
 		byID := make(map[int64]HistoryItem, len(out))
@@ -1613,6 +1614,7 @@ func buildHistory(root *unstructured.Unstructured, tool string) []HistoryItem {
 				Phase:       gitops.StringValue(op["phase"]),
 				Message:     msg,
 				RawMessage:  rawMsg,
+				StartedAt:   gitops.StringValue(op["startedAt"]),
 				DeployedAt:  deployedAt,
 				Revision:    argoRevisionLabel(syncResult),
 				InitiatedBy: initiatedBy,

@@ -50,6 +50,14 @@ var execToolsEnabled atomic.Bool
 // afterwards. Call it before NewHandler.
 func SetExecToolsEnabled(enabled bool) { execToolsEnabled.Store(enabled) }
 
+// authEnabled says whether MCP callers are signed-in people, whose Helm
+// writes run as them rather than as Radar.
+var authEnabled atomic.Bool
+
+// SetAuthEnabled records whether auth is on, for servers built afterwards.
+// Call it before NewHandler.
+func SetAuthEnabled(enabled bool) { authEnabled.Store(enabled) }
+
 const (
 	execDefaultTimeout = 30 * time.Second
 	execMaxTimeout     = 45 * time.Second

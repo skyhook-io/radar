@@ -24,6 +24,9 @@ func CheckWritePermission(ctx context.Context, namespace string) (int, error) {
 	if k8s.ForceDisableHelmWrite {
 		return http.StatusForbidden, fmt.Errorf("Helm write operations are disabled by --disable-helm-write")
 	}
+	if user == nil && !k8s.HelmWriteAvailable(false) {
+		return http.StatusForbidden, fmt.Errorf("Radar can't manage Helm releases on this cluster, because Helm stores each release as a Secret. %s. With sign-in turned on, people manage releases with their own access.", k8s.SecretCollectionDisabledMessage)
+	}
 	if user != nil {
 		caps, err := k8s.CheckNamespaceCapabilitiesForUser(ctx, user.Username, user.Groups, namespace)
 		if err != nil {

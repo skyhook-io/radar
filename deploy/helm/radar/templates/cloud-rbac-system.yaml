@@ -4,7 +4,8 @@ Read-only access for Radar Cloud's alerts worker and timeline puller.
 These background services read as radar:system. The default grant is view
 plus the cluster-read and integration-read add-ons and cluster-wide Secret
 read. Helm release alerts and Secret changes in the timeline need Secret read;
-Helm stores releases as Secrets. No writes.
+Helm stores releases as Secrets. rbac.secretAccess none or manual leaves the
+Secret read out; under manual a cluster admin can bind radar:system to their own. No writes.
 
 cloud.systemRbac controls only this chart's default grant, independently of
 cloud.defaultRbac. False or absent creates none and leaves customer bindings
@@ -31,6 +32,7 @@ aggregationRule:
   "roleRef" (printf "%s-cloud-system-read" (include "radar.fullname" .))
   "groups" (list "radar:system")
 ) }}
+{{- if include "radar.secretAccessRestricted" . | eq "false" }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -48,4 +50,5 @@ rules:
   "roleRef" (printf "%s-system-secrets-read" (include "radar.fullname" .))
   "groups" (list "radar:system")
 ) }}
+{{- end }}
 {{- end -}}

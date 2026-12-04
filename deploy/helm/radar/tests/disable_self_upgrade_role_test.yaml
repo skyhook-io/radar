@@ -1,0 +1,20 @@
+suite: The self-upgrade Role's own gate
+# Only these templates render here, so clusterrole.yaml's conflict check
+# (covered in disable_self_upgrade_test.yaml) doesn't stop the render first.
+# This is the gate that holds if that check is ever loosened.
+templates:
+  - selfupgrade-role.yaml
+  - selfupgrade-rolebinding.yaml
+tests:
+  - it: renders no self-upgrade Role or binding with self-upgrade off
+    set:
+      disableSelfUpgrade: true
+      rbac.selfUpgrade: true
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: selfupgrade-role.yaml
+      - hasDocuments:
+          count: 0
+        template: selfupgrade-rolebinding.yaml
+

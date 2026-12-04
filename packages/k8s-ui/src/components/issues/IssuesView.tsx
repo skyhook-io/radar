@@ -60,6 +60,8 @@ export interface IssuesViewProps {
   /** Grouped live issues — one row per subject+category. Typically flattened
    *  across the fleet by the host (the hub) or a single cluster (OSS). */
   issues: Issue[];
+  /** Shared scheduling blockers in the same queue, with host-owned drilldown. */
+  blockerRows?: readonly { id: string; severity: IssueSeverity; content: ReactNode }[];
   /** Optional application ownership for the cluster-wide queue. */
   appForIssue?: (issue: Issue) => Pick<AppRow, 'key' | 'name'> | undefined;
   /** A single app's already-scoped issues, shown under an Issues heading. */
@@ -88,6 +90,8 @@ export interface IssuesViewProps {
   /** Per-row trailing action, rendered after the severity badge — e.g. the
    *  "Investigate with AI" button in OSS. Omit to render no per-row action. */
   renderActions?: (ctx: IssueRowSlotContext) => ReactNode;
+  /** Badges after the row's category, such as a host's "New" marker. */
+  renderBadges?: (ctx: IssueRowSlotContext) => ReactNode;
   /** Told which row is open (list copy) or that none is, so the host can fetch
    *  for that one issue. Fires when the open row changes or leaves the list. */
   onOpenIssueChange?: (issue: Issue | null) => void;
@@ -109,7 +113,7 @@ export interface IssuesViewProps {
 // The queue list. Filtering/faceting is the host page's job (FleetPageShell on
 // the hub, a thin wrapper in OSS) — this renders the rows + the healthy /
 // no-data terminal states only.
-export function IssuesView({ issues, appForIssue: resolveAppForIssue, application, renderAppLink, linkedIssueId, onManualIssueToggle, anyData, resourceHref, onResourceClick, clusterLabel, emptyAction, renderActions, onOpenIssueChange, expandedIssue, rowChanges, onVisibleIssuesChange, timelineLinks }: IssuesViewProps) {
+export function IssuesView({ issues, blockerRows, appForIssue: resolveAppForIssue, application, renderAppLink, linkedIssueId, onManualIssueToggle, anyData, resourceHref, onResourceClick, clusterLabel, emptyAction, renderActions, renderBadges, onOpenIssueChange, expandedIssue, rowChanges, onVisibleIssuesChange, timelineLinks }: IssuesViewProps) {
   // Single-open accordion: opening a row collapses the previous one, so the
   // queue stays scannable and you never lose your place to a wall of expansions.
   const [openId, setOpenId] = useState<string | null>(null);
@@ -145,7 +149,7 @@ export function IssuesView({ issues, appForIssue: resolveAppForIssue, applicatio
     }
   }, [linkedKey, linkedApp, listRef]);
 
-  if (sorted.length === 0) {
+  if (sorted.length === 0 && !blockerRows?.length) {
     return anyData ? (
       <EmptyState
         tone="healthy"
@@ -160,7 +164,7 @@ export function IssuesView({ issues, appForIssue: resolveAppForIssue, applicatio
   }
 
   return (
-    <AppIssueRows layout={layout} applicationOverview={!!application} renderAppLink={renderAppLink} listRef={listRef} issueKey={issueRowKey}
+    <AppIssueRows layout={layout} applicationOverview={!!application} renderAppLink={renderAppLink} listRef={listRef} issueKey={issueRowKey} blockerRows={blockerRows}
       onCollapse={(appKey, hidden) => {
         if (hidden.some(issue => issueRowKey(issue) === openId)) setOpenId(null);
         if (linkedApp === appKey) onManualIssueToggle?.();
@@ -182,6 +186,7 @@ export function IssuesView({ issues, appForIssue: resolveAppForIssue, applicatio
             resourceHref={resourceHref}
             onResourceClick={onResourceClick}
             renderActions={renderActions}
+            renderBadges={renderBadges}
             rowChange={rowChanges?.get(rowKey)}
             timelineLinks={timelineLinks}
           />
@@ -252,7 +257,9 @@ export function useOpenIssueNotice(
   openRef.current = open;
   const notify = useRef(onOpenIssueChange);
   notify.current = onOpenIssueChange;
-  const noticeKey = open ? `${rowKey(open)}#${issueOccurrence(open)}` : null;
+  // The subject is part of the key: a grouped issue can move to another
+  // member (a Job series when its oldest run is deleted).
+  const noticeKey = open ? `${rowKey(open)}#${issueOccurrence(open)}#${open.kind}/${open.namespace}/${open.name}` : null;
   useEffect(() => {
     notify.current?.(openRef.current);
     // Covers the list unmounting with a row open (a filter that empties it,

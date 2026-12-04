@@ -80,6 +80,10 @@ describe('compareIssues', () => {
 })
 
 describe('category/group label fallbacks', () => {
+  it('covers both missing Secret and missing key failures in the credential Issue title', () => {
+    expect(issueTitle({ category: 'agent_configuration', reason: 'KagentAPIKeySecretMissing' })).toBe('API key Secret or key missing')
+  })
+
   it('returns the mapped label, else humanizes (server-added category needs no frontend deploy)', () => {
     expect(categoryLabel('crashloop')).toBe('Crash loop')
     expect(categoryLabel('some_new_future_category')).toBe('Some new future category')

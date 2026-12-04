@@ -67,7 +67,9 @@ serviceAccount:
 # RBAC configuration
 rbac:
   # Radar reads its grants at startup, so changing any rbac value rolls the pod.
-  # Create ClusterRole and ClusterRoleBinding
+  # Create Radar's RBAC. false renders no Role, ClusterRole or binding of any
+  # kind, for Radar or for people: you supply them (docs/security-hardening.md).
+  # Requires cloud.defaultRbac.create=false and rbac.selfUpgrade=false.
   create: true
   # Additional rules to add to the ClusterRole
   additionalRules: []
@@ -104,9 +106,35 @@ rbac:
   # themselves. Like viewRBAC and viewWebhooks, this flag therefore only changes
   # no-auth installs. The grant is cluster-wide get/list/watch on all Secrets, and
   # setting this to false does not remove it in those modes: read the rendered
-  # ClusterRole.
+  # ClusterRole. rbac.secrets does not control Radar's own Secret reads when auth
+  # or cloud mode is on: to remove them, set rbac.secretAccess to none or manual.
   # Also grants VictoriaMetrics VMAgent, VMCluster and VMSingle reads (inline credentials).
   secrets: false
+
+  # Radar's own access to Secrets: auto, manual or none.
+  # auto: the grants described under rbac.secrets, rbac.helm and rbac.traffic,
+  # plus Secret read for Radar Cloud's background services (cloud.systemRbac).
+  # manual: this chart grants Radar's ServiceAccount and radar:system no
+  # Secret read (the same rules none removes), and you grant it yourself where
+  # you choose, for example a Role in Radar's and cert-manager's namespaces.
+  # Radar reads Secrets wherever that allows, and its views name the other
+  # namespaces as not collected. It re-checks every 5 minutes and when a
+  # namespace is created, so grant changes need no restart. rbac.additionalRules and
+  # rbac.additionalCrdGroups may grant Secrets under manual.
+  # none: this chart gives Radar's ServiceAccount and radar:system no Secret
+  # read, and no read on VictoriaMetrics VMAgent/VMCluster/VMSingle, MetalLB
+  # BGPPeers or kagent RemoteMCPServers/ModelConfigs/Harnesses/SandboxTemplates,
+  # which can hold credentials inline. Radar never collects Secrets,
+  # even where other RBAC would let it, so views built from them (the Secrets
+  # list, certificates from TLS Secrets, background Helm release checks) say
+  # Secrets aren't collected. A signed-in person still sees what their own
+  # RBAC allows, for example their Helm releases.
+  # With manual or none, the chart refuses to render if rbac.secrets,
+  # rbac.traffic or rbac.crdGroups.all is true, or if rbac.helm is true without
+  # auth or Radar Cloud. With none it also refuses rbac.selfUpgrade, and
+  # rbac.additionalRules or rbac.additionalCrdGroups entries that would grant
+  # those reads again.
+  secretAccess: auto
 
   # Allow reading RBAC objects (Roles, RoleBindings, ClusterRoles, ClusterRoleBindings)
   # so the resource browser can list them and the per-ServiceAccount "blast radius"
@@ -170,8 +198,9 @@ rbac:
   # already configured on the live container (including private mirrors).
   selfUpgrade: false
 
-  # Traffic visibility (Hubble/Cilium integration)
-  # Grants read access ONLY to hubble-relay-client-certs secret for TLS auth
+  # Traffic visibility (Hubble/Cilium and Calico Goldmane)
+  # Grants read access ONLY to the hubble-relay-client-certs and
+  # whisker-backend-key-pair secrets, the client certificates for TLS auth
   traffic: true
 
   # Metrics (pods/nodes) from metrics-server (metrics.k8s.io API).
@@ -215,6 +244,7 @@ rbac:
     grafana: true           # monitoring.grafana.com, tempo/loki/grafana.integreatly.org
     istio: true             # networking.istio.io, security.istio.io
     jobset: true            # jobset.x-k8s.io
+    kagent: true            # api.kagent.dev (Agents, AgentTemplates, ModelProviderConfigs, EgressPolicies; RemoteMCPServers, ModelConfigs, Harnesses and SandboxTemplates only when Secrets are granted)
     kaiScheduler: true      # scheduling.run.ai, kai.scheduler (KAI Scheduler queues and pod groups)
     kaito: true             # kaito.sh (Workspaces, RAGEngines)
     karpenter: true         # karpenter.sh, karpenter.k8s.aws, karpenter.azure.com, karpenter.k8s.gcp, eks.amazonaws.com (EKS Auto Mode NodeClasses)
@@ -669,6 +699,9 @@ cloud:
 usageReporting:
   enabled: null
 
+# Hide Radar Cloud tips in the UI. The Radar Cloud button stays.
+hideCloudHints: false
+
 # MCP (Model Context Protocol) server for AI tools
 mcp:
   # Opt in to exec_pod; requires pods/exec permission (rbac.podExec for Radar
@@ -698,7 +731,7 @@ cost:
     # Kubecost 3 Aggregator base URL. Empty auto-discovers tcp-api:9004 in the
     # connected cluster and, without an API key, can fall back to the same
     # Service's tcp-api-rbac:9008 when 9004 requires SAML/OIDC. Federated
-    # agent-only clusters need the central URL. Root and /model URLs are accepted.
+    # clusters without a local Aggregator need the central URL. Root and /model URLs are accepted.
     url: ""
     # Cluster ID used to filter central/federated Aggregator results. Empty
     # detects a literal CLUSTER_ID from an active FinOps Agent or Aggregator.
@@ -804,6 +837,19 @@ affinity: {}
 # still decides that.
 disableExec: false
 
+# Turn off Helm release changes through Radar on this cluster for everyone:
+# install, upgrade, rollback, uninstall and values previews, plus the MCP
+# manage_helm tool. Without authentication, repository and OCI source changes
+# are off too. Signed-in people can still manage repositories. The chart
+# refuses to render if rbac.helm is true. helm and kubectl access is unchanged.
+disableHelmWrite: false
+
+# Turn off upgrading Radar from Radar Cloud on this cluster, whatever Radar's
+# RBAC allows. Radar Cloud offers no one-click upgrade and Radar refuses the
+# upgrade request. Upgrade Radar with Helm instead. The chart refuses to render
+# if rbac.selfUpgrade is true.
+disableSelfUpgrade: false
+
 # Additional command-line flags appended to the container args, after the ones
 # the chart derives from the values above. Use it for flags the chart does not
 # expose yet. Each entry is rendered through `tpl`, so Helm templating is
@@ -859,3 +905,18 @@ probes:
     periodSeconds: 10
     timeoutSeconds: 5
     failureThreshold: 3
+
+# Substrate API reads require sign-in and each user's own TokenRequest access.
+substrate:
+  api:
+    # Default Hub members and owners read as ate-client where their edit/admin
+    # grants already let them act as that ServiceAccount. Set this to false
+    # to turn off Substrate API reads for everyone.
+    enabled: true
+    endpoint: api.ate-system.svc:443
+    serverName: api.ate-system.svc
+    # Fallback only when listing atespaces is denied. A successful list is used in full.
+    atespaces: []
+    caConfigMap:
+      name: ""
+      key: ca.crt

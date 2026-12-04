@@ -13,7 +13,7 @@
 {{- $proxyAuth := printf "Authentication: proxy (auth.mode=proxy). Users authenticate through the proxy,\nwhich forwards their identity to Radar via HTTP headers. The auth proxy should\nbe the only path to Radar.\nSetup: %s" $authDocs -}}
 {{- if include "radar.cloudEnrollmentMode" . | eq "true" }}
 The Radar pod joins the Radar Hub (cloud.hubURL) with the enrollment key every time it
-starts. The pod's own listener serves only /api/health; Radar is served over the Cloud tunnel.
+starts. Radar is served over the Cloud tunnel. Its own address shows only a page that links to Radar Cloud.
 
 Its log says whether it joined and, if not, why. Radar keeps trying on its own:
 
@@ -21,7 +21,7 @@ Its log says whether it joined and, if not, why. Radar keeps trying on its own:
 {{- else if .Values.cloud.enabled }}
 The Radar pod dials the Radar Cloud endpoint (cloud.url) over an outbound WebSocket.
 Once connected, the Radar Cloud install page redirects you into the cluster view.
-The pod's own listener serves only /api/health; Radar is served over the Cloud tunnel.
+Radar is served over the Cloud tunnel. Its own address shows only a page that links to Radar Cloud.
 
 If the install page times out, check the Radar pod logs:
 
@@ -87,4 +87,11 @@ Service names and the ingress and HTTPRoute hostnames set in this chart. Add any
 other hostname users open Radar at, such as a Gateway listener or load balancer
 hostname, to allowedHosts.
 {{- end }}
+{{- end }}
+{{- if and .Values.rbac.create (or .Values.cloud.enabled (ne $mode "none")) (include "radar.secretAccessRestricted" . | eq "false") }}
+
+Radar's ServiceAccount can read Secrets in {{ if .Values.rbac.namespaces }}the namespaces in rbac.namespaces{{ else }}every namespace{{ end }}.
+Each person still sees only the Secrets their own RBAC allows. To remove this
+access, set rbac.secretAccess=none, or manual to grant it yourself in the
+namespaces you choose.
 {{- end }}

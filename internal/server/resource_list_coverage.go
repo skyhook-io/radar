@@ -7,6 +7,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readplan"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 )
@@ -160,6 +161,33 @@ func (t listTarget) narrowedByCollection(collected, uncovered []string) listTarg
 	return t
 }
 
+// manualSecretCollectionGap is the gap an implicit Secrets list has under
+// --secret-access=manual: the namespaces of visible (nil: every namespace
+// Radar knows) that Radar doesn't collect Secrets in. ok is false outside
+// that case, or when Radar collects Secrets in all of them.
+func manualSecretCollectionGap(cache *k8s.ResourceCache, resource string, visible []string, plan typedRead) (resourceapi.Gap, bool) {
+	if resource != k8score.Secrets || !k8s.ManualSecretAccess || plan.collected == nil {
+		return resourceapi.Gap{}, false
+	}
+	if visible == nil {
+		visible = namespaceNamesInCache(cache)
+	}
+	collected := make(map[string]bool, len(plan.collected))
+	for _, ns := range plan.collected {
+		collected[ns] = true
+	}
+	var missing []string
+	for _, ns := range visible {
+		if !collected[ns] {
+			missing = append(missing, ns)
+		}
+	}
+	if len(missing) == 0 {
+		return resourceapi.Gap{}, false
+	}
+	return gapOf(readreason.RadarNamespaceNotCollected, missing), true
+}
+
 // typedReadCoverage assesses what of namespaces (nil: every namespace) a typed
 // kind can be read in now, and why the rest can't. It fails only when nothing
 // can be read. Namespaces Radar doesn't collect are gaps when the request
@@ -205,8 +233,14 @@ func typedReadCoverageFrom(cache *k8s.ResourceCache, permissions *k8s.Permission
 	switch code {
 	case readreason.RadarForbidden:
 		message = fmt.Sprintf("Radar's collector cannot list/watch %s", resource)
+		if resource == k8score.Secrets && k8s.ManualSecretAccess {
+			message = k8s.SecretCollectionManualNoAccessMessage
+		}
 	case readreason.RadarKindNotCollected:
 		message = fmt.Sprintf("Radar is not watching %s", resource)
+		if resource == k8score.Secrets && k8s.ForceDisableSecretCollection {
+			message = k8s.SecretCollectionDisabledMessage
+		}
 	case readreason.RadarCredentialsRejected:
 		message = fmt.Sprintf("Kubernetes rejected Radar's collector credentials when it checked its access to %s", resource)
 		if cache.KindReadinessFor(resource) == k8s.KindUnavailable {

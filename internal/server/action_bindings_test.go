@@ -77,6 +77,7 @@ var nonActionAPIRoutes = map[string]string{
 	"PUT /api/integrations/cost":                   "settings: persist cost source setting",
 	"PUT /api/integrations/argocd":                 "settings: persist Argo CD integration config",
 	"PUT /api/integrations/connections":            "settings: persist local integration connection",
+	"PUT /api/substrate/connection":                "settings: persist the local Agent Substrate connection",
 	"POST /api/integrations/openobserve/setup":     "settings: configure local OpenObserve connection",
 	"DELETE /api/integrations/openobserve":         "settings: remove local OpenObserve connections",
 	"DELETE /api/integrations/openobserve/cluster": "settings: remove cluster OpenObserve mapping",
@@ -87,6 +88,9 @@ var nonActionAPIRoutes = map[string]string{
 	"POST /api/github/star":                        "local-management: trigger GitHub star helper",
 	"POST /api/github/dismiss":                     "local-management: dismiss GitHub star banner",
 	"POST /api/whats-new/seen":                     "local-management: record seen release notes version",
+	"POST /api/poll/shown":                         "local-management: record that the feedback poll card showed",
+	"POST /api/poll/dismiss":                       "local-management: snooze or turn off the feedback poll",
+	"POST /api/poll/submit":                        "local-management: relay feedback poll answers the user sent",
 
 	// Desktop OS helpers.
 	"POST /api/desktop/open-url":     "local-management: desktop open external URL",

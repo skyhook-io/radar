@@ -341,6 +341,8 @@ func New(cfg Config) *Server {
 	s.cloudInstall = newCloudInstallManager(cfg.CloudConnect)
 	s.applicationEvidence = newApplicationEvidenceAPI()
 	s.cloudInstall.sharedListener = s.sharedListener
+	k8s.SetRunningCodeResolver(newRunningCodeResolver(s.authConfig.Enabled(), k8s.IsInCluster(), s.sharedListener()))
+	k8s.SetRunningCodeCachedSource(newRunningCodeCachedSource(s.authConfig.Enabled(), k8s.IsInCluster(), s.sharedListener()))
 
 	// Turn on AI investigations if an agent CLI is installed. Later installs are
 	// picked up by refreshAIEngine when a client asks for the agent list.
@@ -649,6 +651,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/cluster-info", s.handleClusterInfo)
 			r.Get("/capabilities", s.handleCapabilities)
 			r.Get("/cloud/owner-access/review", s.handleOwnerAccessReview)
+			r.Get("/cloud/cluster-access", s.handleCloudClusterAccess)
 			r.Get("/capacity", s.handleCapacityOverview)
 			r.Get("/capacity/pools", s.handleCapacityPools)
 			r.Get("/capacity/pools/{name}", s.handleCapacityPool)
@@ -682,6 +685,23 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/rbac/role/{kind}/{namespace}/{name}", s.handleRBACRole)
 			r.Get("/rbac/namespace/{namespace}", s.handleRBACNamespace)
 			r.Get("/rbac/whoami", s.handleRBACWhoami)
+			// Agent Substrate workspace. The API-tier routes serve a local
+			// Radar on a private listener or a signed-in user who can mint;
+			// see substrateGate. Only PUT /connection is local-private.
+			r.Get("/substrate/status", s.handleSubstrateStatus)
+			r.Get("/substrate/connection", s.handleGetSubstrateConnection)
+			r.Put("/substrate/connection", s.handlePutSubstrateConnection)
+			r.Get("/substrate/workspace", s.handleSubstrateWorkspace)
+			r.Get("/substrate/actors", s.handleSubstrateActors)
+			r.Get("/substrate/actors/{atespace}/{name}", s.handleSubstrateActor)
+			r.Get("/substrate/actors/{atespace}/{name}/logs", s.handleSubstrateActorLogs)
+			r.Get("/substrate/workers", s.handleSubstrateWorkers)
+			r.Get("/substrate/templates", s.handleSubstrateTemplates)
+			r.Get("/substrate/templates/{atespace}/{name}", s.handleSubstrateTemplate)
+			r.Get("/substrate/workerpools/{namespace}/{name}", s.handleSubstratePool)
+			r.Get("/substrate/kagent/agents/{namespace}/{name}/sessions", s.handleSubstrateKagentAgentSessions)
+			r.Get("/substrate/kagent/summary", s.handleSubstrateKagentSummary)
+			r.Get("/kagent/workspace", s.handleKagentWorkspace)
 			r.Get("/cnpg/workspace", s.handleCNPGWorkspace)
 			r.Get("/cnpg/operator", s.handleCNPGOperator)
 			r.Get("/cnpg/operator/status", s.handleCNPGOperatorStatus)
@@ -715,6 +735,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/cnpg/poolers/{namespace}/{name}/capabilities", s.handleCNPGPoolerCapabilities)
 			r.Get("/cnpg/poolers/{namespace}/{name}/pgbouncer-state", s.handleCNPGPgBouncerState)
 			s.bindActions(r, http.MethodPost, "/cnpg/poolers/{namespace}/{name}/actions/{action}", resourceactions.CNPGPoolerActionIDs(), s.bindWrite(s.handleCNPGPoolerAction))
+			r.Get("/agentsandbox/workspace", s.handleAgentSandboxWorkspace)
 			r.Get("/velero/workspace", s.handleVeleroWorkspace)
 			r.Get("/velero/schedules/{namespace}/{name}/activity", s.handleVeleroScheduleActivity)
 			r.Get("/velero/backupstoragelocations/{namespace}/{name}/backups", s.handleVeleroStoredBackups)
@@ -1019,6 +1040,12 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/connection", s.handleConnectionStatus)
 			r.Post("/connection/retry", s.handleConnectionRetry)
 
+			// In-product "help us improve Radar OSS" poll.
+			r.Get("/poll", s.handlePollStatus)
+			r.Post("/poll/shown", s.handlePollShown)
+			r.Post("/poll/dismiss", s.handlePollDismiss)
+			r.Post("/poll/submit", s.handlePollSubmit)
+
 			// GitHub star status and action
 			r.Get("/github/starred", s.handleGitHubStarStatus)
 			r.Post("/github/star", s.handleGitHubStar)
@@ -1099,22 +1126,22 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 
 	// MCP server (Model Context Protocol for AI tools)
 	if s.mcpHandler != nil {
-		r.Mount("/mcp", s.refreshIntegrationProfiles(s.mcpHandler))
+		r.Mount("/mcp", s.wrapMCPHandler(s.mcpHandler))
 	} else {
 		r.Mount("/mcp", http.NotFoundHandler())
 	}
 	if s.mcpReadOnlyHandler != nil {
-		r.Mount("/mcp-readonly", s.refreshIntegrationProfiles(s.mcpReadOnlyHandler))
+		r.Mount("/mcp-readonly", s.wrapMCPHandler(s.mcpReadOnlyHandler))
 	} else {
 		r.Mount("/mcp-readonly", http.NotFoundHandler())
 	}
 	if s.mcpApplyHandler != nil {
-		r.Mount("/mcp-apply", s.bindWriteHandler(s.refreshIntegrationProfiles(s.mcpApplyHandler)))
+		r.Mount("/mcp-apply", s.bindWriteHandler(s.wrapMCPHandler(s.mcpApplyHandler)))
 	} else {
 		r.Mount("/mcp-apply", http.NotFoundHandler())
 	}
 	if s.mcpInvestigationHandler != nil {
-		r.Mount("/mcp-investigation", s.bindWriteHandler(s.refreshIntegrationProfiles(s.mcpInvestigationHandler)))
+		r.Mount("/mcp-investigation", s.bindWriteHandler(s.wrapMCPHandler(s.mcpInvestigationHandler)))
 	} else {
 		r.Mount("/mcp-investigation", http.NotFoundHandler())
 	}
@@ -1419,7 +1446,7 @@ func (s *Server) StartWithReady(ready chan<- struct{}) error {
 		close(ready)
 	}
 
-	return http.Serve(ln, localTCPHandler(s.router))
+	return http.Serve(ln, localTCPHandler(s.router, cloudManagedPage(s.cloudConnectCfg.cloudManagedLink(), s.staticFS)))
 }
 
 // listenPreferringPort binds port, or with fallback set and port taken, an
@@ -1440,17 +1467,17 @@ func shouldWarnUnauthenticatedListener(listenAddress string, authEnabled bool) b
 
 // localTCPHandler is the handler exposed on Radar's ordinary pod/host listener.
 // In Cloud mode the full application is served only over the authenticated
-// yamux session; this listener exists solely for kubelet health probes. Without
-// this split, any pod that could reach the ClusterIP Service could spoof the
-// Hub's forwarded identity headers and use Radar as a Kubernetes impersonation
-// deputy.
-func localTCPHandler(next http.Handler) http.Handler {
+// yamux session; this listener serves kubelet health probes and, for anyone
+// else, a static page pointing to Radar Cloud. Without this split, any pod that
+// could reach the ClusterIP Service could spoof the Hub's forwarded identity
+// headers and use Radar as a Kubernetes impersonation deputy.
+func localTCPHandler(next, cloudManaged http.Handler) http.Handler {
 	if !cloud.Mode() {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/health" {
-			http.NotFound(w, r)
+			cloudManaged.ServeHTTP(w, r)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -1625,6 +1652,9 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		WorkloadImages:               true,
 		DeploymentPause:              true,
 		SubstrateHealthMetrics:       true,
+		SubstrateWorkspace:           true,
+		KagentAttribution:            true,
+		KagentWorkspace:              true,
 		ResourceIssues:               true,
 		ResourceIssueCoverage:        true,
 		IssueCorrelation:             true,
@@ -1633,6 +1663,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		PolicyResource:               true,
 		WorkloadHistory:              true,
 		WorkloadSource:               true,
+		RunningCodeHistory:           true,
 		CNPGWorkspace:                true,
 		CNPGProtectionSetup:          true,
 		CNPGPostureChecks:            true,
@@ -1651,12 +1682,14 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		GitOpsWriteEvidence:          true,
 		GitOpsActionCapabilities:     true,
 		OwnerAccessGrantReview:       true,
+		CloudClusterAccess:           true,
 		ArgoRollbackSync:             true,
 		ArgoSyncInheritance:          true,
 		ArgoEnableSelfHealOff:        true,
 		AgentSigninCheck:             true,
 		HelmSourceIdentity:           true,
 		HelmInventory:                true,
+		SecretLiveRead:               true,
 		ClusterScopedPlaceholder:     true,
 		KueuePendingPosition:         true,
 		RayClusterPods:               true,
@@ -1668,8 +1701,10 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		VulnerabilitiesExport:        true,
 		RuntimeAdvisoryChecks:        true,
 		RuntimeAdvisoryProgress:      true,
+		VulnerabilityIntel:           true,
 		CronJobTriggerJobName:        true,
 		WorkflowStop:                 true,
+		AgentSandboxWorkspace:        true,
 		WorkflowTemplateSubmit:       true,
 
 		OpenObserveCollectorPresence: true,
@@ -1702,7 +1737,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	caps.MCPReadOnly = s.mcpReadOnly()
 	caps.MCPExecTools = s.mcpHandler != nil && s.mcpExecTools
 	caps.MCPHTTPTools = s.mcpHandler != nil && s.mcpHTTPTools
-	caps.MCPHelmTools = s.mcpHandler != nil && !k8s.ForceDisableHelmWrite
+	caps.MCPHelmTools = s.mcpHandler != nil && k8s.HelmWriteAvailable(s.authConfig.Enabled())
 	caps.MCPApplicationEvidence = s.mcpApplicationEvidenceAvailable(r)
 	caps.Deployment = k8s.DeploymentInfo{Mode: deploymentMode()}
 	if cloudMode() && !pkgauth.UserTokenMode() && cloud.OwnerAccessConfigured() {
@@ -1718,6 +1753,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	}
 	// handlePodFileUpload refuses in Radar Cloud; hide the control to match.
 	caps.Features.PodFileUpload = !cloudMode()
+	caps.SubstrateLocalConnection = s.substrateLocal()
 	caps.AuthEnabled = s.authConfig.Enabled()
 	caps.ConfigManagement = s.configManagement()
 	status, _ := s.localTerminalUnavailable(r)
@@ -2568,8 +2604,16 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 		s.writeResourceList(w, r, cache, tableMode, kind, group, result, coverage)
 		return
 	}
+	if liveSecretRead(r, kind, group) {
+		s.writeLiveSecretList(w, r, conn, cache, includeSummary, target, namespaces, limit)
+		return
+	}
 	plan, err := typedReadCoverage(cache, key, namespaces, clusterScoped, target.explicit)
-	if len(plan.collected) > 0 {
+	// Under rbac.secretAccess: manual an admin chose where Radar collects
+	// Secrets, so the rest is a gap the answer names, not a narrowing.
+	if gap, ok := manualSecretCollectionGap(cache, key, namespaces, plan); ok && err == nil {
+		plan.gaps = append(plan.gaps, gap)
+	} else if len(plan.collected) > 0 {
 		target = target.narrowedByCollection(plan.collected, plan.uncovered)
 	}
 	if err != nil {
@@ -3161,6 +3205,11 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		// Distinguish an authorized resource lookup from an upstream 404.
 		w.Header().Set("X-Radar-Resource-Read", "true")
+	}
+
+	if liveSecretRead(r, kind, group) {
+		s.writeLiveSecret(w, r, conn, cache, namespace, name)
+		return
 	}
 
 	// A found object proves existence before its store can prove a miss.
@@ -4453,7 +4502,96 @@ func (s *Server) filterEventsByRBAC(r *http.Request, events []timeline.TimelineE
 			filtered = append(filtered, e)
 		}
 	}
-	return filtered
+	return s.dropUnreadableRunningCode(ctx, filtered)
+}
+
+// dropUnreadableRunningCode drops RunningCodeChanged rows from namespaces where
+// the ctx user can't get Pods. Those rows hold what Pods run (digests, and
+// commits Radar read with its own or the Pods' registry credentials), the
+// same facts /source gates on get pods; reading the workload isn't enough.
+// Rebuilt rows also derive images and times from ReplicaSets, so they require
+// get apps/replicasets as well. Checks cluster-wide (namespace "") first so
+// cluster readers short-circuit without per-namespace SARs, and fans out
+// remaining per-namespace checks with bounded concurrency. Auth off → unchanged.
+func (s *Server) dropUnreadableRunningCode(ctx context.Context, events []timeline.TimelineEvent) []timeline.TimelineEvent {
+	user := auth.UserFromContext(ctx)
+	if user == nil {
+		return events
+	}
+	hasRunningCode := false
+	podNamespaces := make(map[string]struct{})
+	rsNamespaces := make(map[string]struct{})
+	for _, e := range events {
+		if e.Reason != timeline.ReasonRunningCodeChanged {
+			continue
+		}
+		hasRunningCode = true
+		if e.Namespace == "" {
+			continue
+		}
+		podNamespaces[e.Namespace] = struct{}{}
+		if k8s.RunningCodeReconstructed(e) {
+			rsNamespaces[e.Namespace] = struct{}{}
+		}
+	}
+	if !hasRunningCode {
+		return events
+	}
+
+	checkNamespaces := func(group, resource string, namespaces map[string]struct{}) (clusterWide bool, perNS map[string]bool) {
+		if len(namespaces) == 0 {
+			return false, nil
+		}
+		if s.canReadUser(ctx, user, group, resource, "", "get") {
+			return true, nil
+		}
+		perNS = make(map[string]bool, len(namespaces))
+		var mu sync.Mutex
+		const maxConcurrent = 16
+		sem := make(chan struct{}, maxConcurrent)
+		var wg sync.WaitGroup
+		for ns := range namespaces {
+			wg.Add(1)
+			go func(ns string) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				ok := s.canReadUser(ctx, user, group, resource, ns, "get")
+				mu.Lock()
+				perNS[ns] = ok
+				mu.Unlock()
+			}(ns)
+		}
+		wg.Wait()
+		return false, perNS
+	}
+
+	clusterPods, canGetPods := checkNamespaces("", "pods", podNamespaces)
+	if !clusterPods && len(rsNamespaces) > 0 {
+		for ns := range rsNamespaces {
+			if !canGetPods[ns] {
+				delete(rsNamespaces, ns)
+			}
+		}
+	}
+	clusterRS, canGetReplicaSets := checkNamespaces("apps", "replicasets", rsNamespaces)
+
+	out := events[:0]
+	for _, e := range events {
+		if e.Reason == timeline.ReasonRunningCodeChanged {
+			if e.Namespace == "" {
+				continue
+			}
+			if !clusterPods && !canGetPods[e.Namespace] {
+				continue
+			}
+			if k8s.RunningCodeReconstructed(e) && !clusterRS && !canGetReplicaSets[e.Namespace] {
+				continue
+			}
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // changeAuthorizerForCtx returns a per-kind authorizer bound to the ctx user, for
@@ -4483,7 +4621,7 @@ func (s *Server) filterTimelineEventsByRBAC(ctx context.Context, events []timeli
 			out = append(out, e)
 		}
 	}
-	return out
+	return s.dropUnreadableRunningCode(ctx, out)
 }
 
 // handleApplyResource creates or updates a Kubernetes resource from YAML.
@@ -5071,6 +5209,10 @@ func (s *Server) handleCAPIClusterKubeconfig(w http.ResponseWriter, r *http.Requ
 
 	// CAPI stores workload cluster kubeconfig in a Secret named "{cluster-name}-kubeconfig"
 	secretName := name + "-kubeconfig"
+	if k8s.OwnSecretReadBlocked(auth.UserFromContext(r.Context())) {
+		s.writeErrorCode(w, readStatusFor(readreason.RadarKindNotCollected), string(readreason.RadarKindNotCollected), fmt.Sprintf("Radar can't read kubeconfig Secret %q in namespace %q. %s.", secretName, ns, k8s.SecretCollectionDisabledMessage))
+		return
+	}
 	secret, err := client.CoreV1().Secrets(ns).Get(r.Context(), secretName, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) || errors.Is(err, k8score.ErrResourceNotFound) {
@@ -5141,6 +5283,10 @@ func (s *Server) handleCAPIClusterConnect(w http.ResponseWriter, r *http.Request
 
 	// Fetch the kubeconfig Secret
 	secretName := name + "-kubeconfig"
+	if k8s.OwnSecretReadBlocked(auth.UserFromContext(r.Context())) {
+		s.writeErrorCode(w, readStatusFor(readreason.RadarKindNotCollected), string(readreason.RadarKindNotCollected), fmt.Sprintf("Radar can't read kubeconfig Secret %q in namespace %q. %s.", secretName, ns, k8s.SecretCollectionDisabledMessage))
+		return
+	}
 	secret, err := client.CoreV1().Secrets(ns).Get(r.Context(), secretName, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) || errors.Is(err, k8score.ErrResourceNotFound) {
@@ -6398,20 +6544,27 @@ func (s *Server) handleDebugEventsDiagnose(w http.ResponseWriter, r *http.Reques
 
 	// RBAC + cluster scoping both run inside GetDiagnosis before recommendations:
 	// the request's connection's timeline context scopes the store query and the
-	// stamped drop history to that cluster, and `allow` authorizes each returned row per-kind using
-	// its own apiVersion (disambiguating a Kind that collides with a builtin — a
+	// stamped drop history to that cluster, and `filter` authorizes each returned
+	// row per-kind (plus per-reason gates like RunningCodeChanged) using its own
+	// apiVersion (disambiguating a Kind that collides with a builtin — a
 	// namespaced CRD Kind=Node must not ride the caller's `list nodes`). Auth off →
 	// nil filter → no-op.
 	conn := k8s.BoundOrCurrent(r.Context())
-	var allow func(kind, apiVersion, namespace string) bool
+	var filter *timeline.DiagnosisFilter
 	if user := auth.UserFromContext(r.Context()); user != nil && s.permCache != nil {
-		authz := s.changeAuthorizerForCtx(r.Context())
+		ctx := r.Context()
+		authz := s.changeAuthorizerForCtx(ctx)
 		disc := conn.Discovery()
-		allow = func(kind, apiVersion, namespace string) bool {
-			return disc.ChangeReadAllowed(kind, apiVersion, namespace, authz)
+		filter = &timeline.DiagnosisFilter{
+			Allow: func(kind, apiVersion, namespace string) bool {
+				return disc.ChangeReadAllowed(kind, apiVersion, namespace, authz)
+			},
+			FilterEvents: func(events []timeline.TimelineEvent) []timeline.TimelineEvent {
+				return s.filterTimelineEventsByRBAC(ctx, events)
+			},
 		}
 	}
-	response := timeline.GetDiagnosis(kind, namespace, name, k8s.TimelineClusterContext(conn.ContextName()), allow)
+	response := timeline.GetDiagnosis(kind, namespace, name, k8s.TimelineClusterContext(conn.ContextName()), filter)
 	s.writeJSON(w, response)
 }
 

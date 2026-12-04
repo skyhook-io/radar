@@ -55,12 +55,26 @@ describe('application resource hosts', () => {
       'RolloutRenderer', 'KyvernoPolicyCoverage', 'KyvernoPolicyQueued', 'CNPGObjectStoreRenderer',
       'VeleroBSLRenderer', 'VeleroBackupRenderer', 'VeleroRestoreRenderer', 'CNPGClusterRenderer',
       'CNPGDatabaseRenderer', 'CNPGPublicationRenderer', 'CNPGSubscriptionRenderer', 'CNPGImageCatalogRenderer',
-      'FluxHelmReleaseRenderer', 'OpenTelemetryCollectorRenderer', 'ValidatingAdmissionPolicyRenderer', 'ValidatingAdmissionPolicyBindingRenderer', 'MutatingAdmissionPolicyRenderer', 'MutatingAdmissionPolicyBindingRenderer', 'SecretProviderClassRenderer', 'UpgradePlanRenderer', 'SealedSecretRenderer', 'K3sHelmChartRenderer', 'TraefikIngressRouteRenderer', 'TraefikMiddlewareRenderer',
+      'FluxHelmReleaseRenderer', 'KagentAgentRenderer', 'OpenTelemetryCollectorRenderer', 'ValidatingAdmissionPolicyRenderer', 'ValidatingAdmissionPolicyBindingRenderer', 'MutatingAdmissionPolicyRenderer', 'MutatingAdmissionPolicyBindingRenderer', 'SecretProviderClassRenderer', 'UpgradePlanRenderer', 'SealedSecretRenderer', 'K3sHelmChartRenderer', 'TraefikIngressRouteRenderer', 'TraefikMiddlewareRenderer',
     ].sort())
     const inherited = [{ id: 'local', label: 'Local', render: () => null }]
     expect(resourceDetailSlots({ kind: 'Pod', group: '', namespace: 'db', name: 'pg-1' }, inherited).extraTabs).toEqual(inherited)
     expect(resourceExpandedPath({ ...cluster, group: undefined })).toBeNull()
     expect(resourceDetailRedirect({ ...cluster, group: '' }, new URLSearchParams('tab=events'))).toBeNull()
+  })
+
+  it('keeps WorkerPool paths on generic detail when the Radar lacks Substrate workspace routes', () => {
+    const pool = { kind: 'WorkerPool', group: 'ate.dev', namespace: 'agents', name: 'pool' }
+    const search = new URLSearchParams('apiGroup=ate.dev')
+    const older = { substrateWorkspace: 'unsupported' } as const
+    const current = { substrateWorkspace: 'supported' } as const
+
+    expect(resourceExpandedPath(pool, undefined, undefined, older)).toBeNull()
+    expect(resourceDetailRedirect(pool, search, older)).toBeNull()
+    expect(resourceDetailSlots(pool, undefined, older)).toEqual({})
+    expect(resourceExpandedPath(pool, undefined, undefined, current)).toBe('/substrate/workerpools/agents/pool')
+    expect(resourceDetailRedirect(pool, search, current)).toBe('/substrate/workerpools/agents/pool')
+    expect(resourceDetailSlots(pool, undefined, current).renderSummary).toBeDefined()
   })
 
   it('owns the LocalQueue header badge and nothing for other Kueue kinds', () => {
@@ -168,4 +182,16 @@ it('registers one CRD renderer and one Schema tab for the exact group', () => {
   expect(resourceDetailSlots({ ...resource, group: 'other.io' })).toEqual({})
   expect(resourceDetailSlots({ ...resource, kind: 'CustomResourceDefinition' }).extraTabs).toHaveLength(1)
   expect(resourceHosts.filter(host => host.renderers?.CustomResourceDefinitionRenderer).map(host => host.id)).toEqual(['crd'])
+})
+
+
+it('gates kagent destinations and composed summaries while keeping the generic renderer', () => {
+  const agent = { kind: 'Agent', group: 'api.kagent.dev', namespace: 'agents', name: 'helper' }
+  for (const kagentWorkspace of ['unknown', 'unsupported'] as const) {
+    expect(resourceExpandedPath(agent, 'test', undefined, { kagentWorkspace })).toBeNull()
+    expect(resourceDetailRedirect(agent, new URLSearchParams(), { kagentWorkspace })).toBeNull()
+    expect(resourceDetailSlots(agent, [], { kagentWorkspace }).renderSummary).toBeUndefined()
+  }
+  expect(resourceExpandedPath(agent, 'test', undefined, { kagentWorkspace: 'supported' })).toBe('/kagent/agents/agents/helper?ctx=test')
+  expect(resourceExpandedPath({ ...agent, group: 'agent.k8s.elastic.co' }, 'test', undefined, { kagentWorkspace: 'supported' })).toBeNull()
 })

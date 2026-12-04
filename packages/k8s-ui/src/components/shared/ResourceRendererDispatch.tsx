@@ -7,6 +7,8 @@ import { getVolumeSnapshotStatus, isVolumeSnapshot, isVolumeSnapshotContent, isV
 import { VolumeSnapshotRenderer, VolumeSnapshotContentRenderer, VolumeSnapshotClassRenderer } from '../resources/renderers/VolumeSnapshotRenderers'
 import { getMetalLBPoolStatus, getMetalLBConfigurationStateStatus, isMetalLBIPAddressPool, isMetalLBL2Advertisement, isMetalLBBGPAdvertisement, isMetalLBBGPPeer, isMetalLBConfigurationState } from '../resources/resource-utils-metallb'
 import { MetalLBIPAddressPoolRenderer, MetalLBL2AdvertisementRenderer, MetalLBBGPAdvertisementRenderer, MetalLBBGPPeerRenderer, MetalLBConfigurationStateRenderer } from '../resources/renderers/MetalLBRenderers'
+import { KagentAgentRenderer } from '../resources/renderers/KagentAgentRenderer'
+import { getKagentStatus, isKagentAgent } from '../resources/resource-utils-kagent'
 import { getOpenTelemetryCollectorStatus, getOpenTelemetryInstrumentationStatus } from '../resources/resource-utils-opentelemetry'
 import { OpenTelemetryCollectorRenderer, OpenTelemetryInstrumentationRenderer } from '../resources/renderers/OpenTelemetryRenderers'
 import { FlaggerCanaryRenderer, FlaggerMetricTemplateRenderer } from '../resources/renderers/FlaggerRenderers'
@@ -355,6 +357,9 @@ import type { ScalerDiagnosis } from '../resources/renderers/WorkloadRenderer'
  * When an override is not provided, the base (shared) renderer is used.
  */
 export interface RendererOverrides {
+  // kagent Agent: the host reads the AgentTemplate and Harness it references,
+  // and may add a Sessions section.
+  KagentAgentRenderer?: React.ComponentType<{ data: any; onNavigate?: (ref: ResourceRef) => void }>
   CustomResourceDefinitionRenderer?: React.ComponentType<{
     data: any
     onNavigate?: (ref: ResourceRef) => void
@@ -375,6 +380,7 @@ export interface RendererOverrides {
     onNavigate?: (ref: ResourceRef) => void
     onOpenLogs?: (podName: string, containerName: string) => void
     resolvedEnvFrom?: ResolvedEnvFrom
+    expanded?: boolean
   }>
   NodeRenderer?: React.ComponentType<{
     data: any; relationships?: Relationships
@@ -555,6 +561,7 @@ const KNOWN_KINDS = new Set([
   'kafkaconnectors', 'kafkas', 'kafkanodepools',
   'volumesnapshots', 'volumesnapshotcontents', 'volumesnapshotclasses',
   'ipaddresspools', 'l2advertisements', 'bgpadvertisements', 'bgppeers', 'configurationstates',
+  'agents',
   'opentelemetrycollectors', 'instrumentations',
   'canaries', 'metrictemplates',
   'helmcharts', 'helmchartconfigs',
@@ -664,6 +671,7 @@ function isCAPITopologyGroup(apiVersion?: string): boolean {
 // ============================================================================
 
 interface ResourceRendererDispatchProps {
+  expanded?: boolean
   /** Whether the containing resource view is active; hosts can pause their reads. */
   active?: boolean
   resource: SelectedResource
@@ -718,6 +726,7 @@ interface ResourceRendererDispatchProps {
 
 export function ResourceRendererDispatch({
   active = true,
+  expanded = false,
   resource,
   data,
   relationships,
@@ -837,6 +846,7 @@ export function ResourceRendererDispatch({
     kind === 'kafkaconnectors' || kind === 'kafkas' || kind === 'kafkanodepools' ||
     ['volumesnapshots', 'volumesnapshotcontents', 'volumesnapshotclasses'].includes(kind) ||
     ['ipaddresspools', 'l2advertisements', 'bgpadvertisements', 'bgppeers', 'configurationstates'].includes(kind) ||
+    kind === 'agents' ||
     ['opentelemetrycollectors', 'instrumentations'].includes(kind) ||
     ['canaries', 'metrictemplates'].includes(kind) ||
     TRAEFIK_PLURALS.includes(kind) ||
@@ -871,6 +881,7 @@ export function ResourceRendererDispatch({
     (kind === 'bgpadvertisements' && isMetalLBBGPAdvertisement(data)) ||
     (kind === 'bgppeers' && isMetalLBBGPPeer(data)) ||
     (kind === 'configurationstates' && isMetalLBConfigurationState(data)) ||
+    (kind === 'agents' && isKagentAgent(data)) ||
     (['opentelemetrycollectors', 'instrumentations'].includes(kind) && isApiGroup(data?.apiVersion, 'opentelemetry.io')) ||
     (['canaries', 'metrictemplates'].includes(kind) && isApiGroup(data?.apiVersion, 'flagger.app')) ||
     (TRAEFIK_PLURALS.includes(kind) && isTraefikResource) ||
@@ -939,6 +950,7 @@ export function ResourceRendererDispatch({
   const isKnownKind = KNOWN_KINDS.has(kind) || isCrossplaneMR || isCrossplaneClaim || isCrossplaneXR
 
   const JobComp = rendererOverrides?.JobRenderer ?? JobRenderer
+  const KagentAgentComp = rendererOverrides?.KagentAgentRenderer ?? KagentAgentRenderer
   const FluxHelmReleaseComp = rendererOverrides?.FluxHelmReleaseRenderer ?? FluxHelmReleaseRenderer
   const JobSetComp = rendererOverrides?.JobSetRenderer ?? JobSetRenderer
   const RayJobComp = rendererOverrides?.RayJobRenderer ?? RayJobRenderer
@@ -1015,7 +1027,7 @@ export function ResourceRendererDispatch({
     <div className={renderSidebar ? 'lg:flex' : ''}>
       <div className={clsx('p-4 space-y-4', renderSidebar && 'lg:flex-1 lg:min-w-0')}>
         {/* Kind-specific content - delegates to modular renderers */}
-        {kind === 'pods' && <PodComp data={data} onCopy={onCopy} copied={copied} onNavigate={onNavigate} onOpenLogs={onOpenLogs} resolvedEnvFrom={resolvedEnvFrom} />}
+        {kind === 'pods' && <PodComp data={data} expanded={expanded} onCopy={onCopy} copied={copied} onNavigate={onNavigate} onOpenLogs={onOpenLogs} resolvedEnvFrom={resolvedEnvFrom} />}
         {['deployments', 'statefulsets', 'daemonsets'].includes(kind) && (
           <WorkloadComp
             kind={kind}
@@ -1270,6 +1282,7 @@ export function ResourceRendererDispatch({
         {kind === 'bgpadvertisements' && isMetalLBBGPAdvertisement(data) && <MetalLBBGPAdvertisementRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'bgppeers' && isMetalLBBGPPeer(data) && <MetalLBBGPPeerRenderer data={data} />}
         {kind === 'configurationstates' && isMetalLBConfigurationState(data) && <MetalLBConfigurationStateRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'agents' && isKagentAgent(data) && <KagentAgentComp data={data} onNavigate={onNavigate} />}
         {kind === 'instrumentations' && isApiGroup(data?.apiVersion, 'opentelemetry.io') && <OpenTelemetryInstrumentationRenderer data={data} />}
         {kind === 'canaries' && isApiGroup(data?.apiVersion, 'flagger.app') && <FlaggerCanaryRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'metrictemplates' && isApiGroup(data?.apiVersion, 'flagger.app') && <FlaggerMetricTemplateRenderer data={data} onNavigate={onNavigate} />}
@@ -1401,6 +1414,7 @@ export function getResourceStatus(kind: string, data: any): { text: string; colo
   if (k === 'sandboxes' && isAgentSandboxResource(data)) return getSandboxStatus(data)
   if (k === 'sandboxclaims' && isAgentSandboxExtensionResource(data)) return getSandboxClaimStatus(data)
   if (k === 'sandboxwarmpools' && isAgentSandboxExtensionResource(data)) return getSandboxWarmPoolStatus(data)
+  if (k === 'agents' && isKagentAgent(data)) return getKagentStatus(data)
   if (k === 'workloads' && data?.apiVersion?.startsWith('kueue.x-k8s.io/')) return getKueueWorkloadStatus(data)
   if (k === 'clusterqueues' && data?.apiVersion?.startsWith('kueue.x-k8s.io/')) return getClusterQueueStatus(data)
   if (k === 'localqueues' && data?.apiVersion?.startsWith('kueue.x-k8s.io/')) return getLocalQueueStatus(data)

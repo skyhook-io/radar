@@ -10,6 +10,7 @@ interface TrafficGraphUnavailableProps {
   /** The view's connections as they are, before addons are grouped for drawing. */
   flows: AggregatedFlow[]
   isRateBased: boolean
+  hasVolumeCounts?: boolean
   selection: TrafficGraphSelection | null
   onSelect: (selection: TrafficGraphSelection | null) => void
   onFocus: (focus: TrafficFocus) => void
@@ -23,7 +24,7 @@ interface TrafficGraphUnavailableProps {
  * what a tab opened before an upgrade gets: says so, offers the reload that
  * fixes it, and lists the connections so the view still answers something.
  */
-export function TrafficGraphUnavailable({ flows, isRateBased, selection, onSelect, onFocus, focusedId, notice }: TrafficGraphUnavailableProps) {
+export function TrafficGraphUnavailable({ flows, isRateBased, hasVolumeCounts, selection, onSelect, onFocus, focusedId, notice }: TrafficGraphUnavailableProps) {
   return (
     <div className="absolute inset-x-0 bottom-0 top-12 flex flex-col px-3 pb-3 gap-2">
       {notice}
@@ -46,6 +47,7 @@ export function TrafficGraphUnavailable({ flows, isRateBased, selection, onSelec
         <TrafficConnectionsTable
           flows={flows}
           isRateBased={isRateBased}
+          hasVolumeCounts={hasVolumeCounts}
           selection={selection}
           onSelect={onSelect}
           onFocus={onFocus}

@@ -23,13 +23,13 @@ import (
 // custom resources; workload and resource-actions routes also accept Argo
 // Rollouts (and any future integration actions registered in the D4 engine).
 var (
-	integrationRouteFamilies = []string{"argo", "flux", "rollouts", "workflows", "workflowtemplates", "velero", "gitops", "cnpg", "policy", "capi", "resource-actions"}
+	integrationRouteFamilies = []string{"argo", "flux", "rollouts", "workflows", "workflowtemplates", "velero", "gitops", "cnpg", "policy", "capi", "resource-actions", "substrate"}
 	// Built-in kinds (cronjobs, nodes, pods), generic edits of any object as
 	// the caller (resources), Helm, Radar's own settings, sessions and
 	// connections, and read-only queries sent as POST.
 	nonIntegrationRouteFamilies = []string{
 		"agent", "application-evidence", "cloud", "cluster", "config", "connection", "contexts", "cronjobs", "curl",
-		"desktop", "diagnose", "github", "helm", "integrations", "nodes", "opencost", "pods",
+		"desktop", "diagnose", "github", "helm", "integrations", "nodes", "opencost", "pods", "poll",
 		"portforwards", "prometheus", "resources", "settings", "trace", "traffic", "usage-data",
 		"version-check", "whats-new",
 	}
@@ -41,6 +41,7 @@ var (
 		"POST /api/resource-actions/{group}/{kind}/{verb}/access",
 		"POST /api/resource-actions/{group}/{kind}/{verb}/preview",
 		"POST /api/resource-actions/{group}/{kind}/{verb}/observe",
+		"PUT /api/substrate/connection",
 	}
 )
 

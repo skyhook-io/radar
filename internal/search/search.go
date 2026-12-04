@@ -29,6 +29,7 @@ import (
 	"github.com/skyhook-io/radar/internal/readscope"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/kagent"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
@@ -655,15 +656,21 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 			if !matchesModifiers(query, c) {
 				continue
 			}
+			matchObject := u
+			if gvr.Group == kagent.Group && (len(q.Tokens) > 0 || opts.Filter != nil) {
+				matchObject = u.DeepCopy()
+				aicontext.RedactKagentLiterals(matchObject.Object, kind)
+				c.Annotations = matchObject.GetAnnotations()
+			}
 			if len(q.Tokens) > 0 {
-				addUnstructuredContent(&c, u, findings)
+				addUnstructuredContent(&c, matchObject, findings)
 			}
 			score, matched, snippets, ok := match(query, c)
 			if !ok {
 				continue
 			}
 			if opts.Filter != nil {
-				act, complete := unstructuredActivation(u, kind, gvr.Group, findings)
+				act, complete := unstructuredActivation(matchObject, kind, gvr.Group, findings)
 				if !complete {
 					// The findings budget ran out before this report: it
 					// is left out, and the kind reported below.

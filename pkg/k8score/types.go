@@ -432,6 +432,12 @@ type DynamicCacheConfig struct {
 	// has loaded. Zero means 2 seconds.
 	ObjectReadSyncWait time.Duration
 
+	// WatchEmptyKindsLazily holds a kind that has no objects cluster-wide with
+	// one watch connection instead of an informer, and starts the informer
+	// when the first object appears. Reads see the kind as synced and empty
+	// meanwhile. Kinds watched per namespace always get an informer.
+	WatchEmptyKindsLazily bool
+
 	// DebugEvents enables verbose debug logging.
 	DebugEvents bool
 }

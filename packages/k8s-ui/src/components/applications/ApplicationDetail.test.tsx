@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
+import { summarizeEnv } from '../../utils/app-code'
 import { ApplicationDetail, type ApplicationDetailProps } from './ApplicationDetail'
 import type { AppHistory, AppRow, AppSourceRef } from '../../utils/applications'
 import { workloadKey } from '../../utils/topology-neighborhood'
@@ -365,6 +366,86 @@ describe("ApplicationDetail shell", () => {
     expect(html).toContain("events retained by this Radar instance");
     expect(html).not.toContain("Current incidents");
   });
+
+  it('flags an outside-manager image edit in the application timeline of a GitOps app', () => {
+    const codeItem = {
+      id: 'event:code',
+      category: 'change' as const,
+      title: 'Running code changed',
+      timestamp: '2026-07-13T09:00:00.000Z',
+      resource: { kind: 'Deployment', namespace: 'prod', name: 'checkout-api' },
+      codeChanges: [{
+        id: 'code/running.app',
+        timestamp: '2026-07-13T09:00:00.000Z',
+        workload: { kind: 'Deployment', group: 'apps', namespace: 'prod', name: 'checkout-api' },
+        container: 'app',
+        from: [{ revision: 'a'.repeat(40) }],
+        omittedFrom: 0,
+        to: { revision: 'b'.repeat(40) },
+        rolledBack: false,
+        setBy: { manager: 'kubectl-set', by: 'kubectl' as const },
+      }],
+    }
+    const props = {
+      selectedView: 'history' as const,
+      onSelectView: () => {},
+      selectedWorkloadKey: null,
+      onSelectWorkload: () => {},
+      historyMode: 'local' as const,
+      historyRange: 'all' as const,
+      historyRangeOptions: [{ value: 'all' as const, label: 'All observed' }],
+      historyItems: [codeItem],
+    }
+    const gitops = renderDetail({ ...props, app: { ...app, sourceRef: { type: 'gitops', tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'checkout' } } })
+    expect(gitops).toContain('image set outside Argo CD (kubectl)')
+    const plain = renderDetail({ ...props, app: { ...app, sourceRef: undefined } })
+    expect(plain).toContain('image set by kubectl')
+    expect(plain).not.toContain('outside')
+  })
+
+  it('shows the From ReplicaSet history marker for rebuilt rows in the application timeline', () => {
+    const rebuiltItem = {
+      id: 'event:rebuilt',
+      category: 'change' as const,
+      title: 'Running code changed',
+      timestamp: '2026-07-13T09:00:00.000Z',
+      resource: { kind: 'Deployment', namespace: 'prod', name: 'checkout-api' },
+      codeChanges: [{
+        id: 'rebuilt/running.app',
+        timestamp: '2026-07-13T09:00:00.000Z',
+        workload: { kind: 'Deployment', group: 'apps', namespace: 'prod', name: 'checkout-api' },
+        container: 'app',
+        from: [{ image: 'ghcr.io/acme/api:v41' }],
+        omittedFrom: 0,
+        to: { image: 'ghcr.io/acme/api:v42' },
+        rolledBack: false,
+        reconstructed: true,
+      }],
+    }
+    const html = renderDetail({
+      selectedView: 'history',
+      onSelectView: () => {},
+      selectedWorkloadKey: null,
+      onSelectWorkload: () => {},
+      historyMode: 'local',
+      historyRange: 'all',
+      historyRangeOptions: [{ value: 'all', label: 'All observed' }],
+      historyItems: [rebuiltItem],
+    })
+    expect(html).toContain('From ReplicaSet history')
+  })
+
+  it('holds back a SHA-like Version while the viewed environment\'s code is loading', () => {
+    const loading = summarizeEnv({ appKey: app.key, env: 'prod', workloads: [{ workload: { kind: 'Deployment', group: 'apps', namespace: 'prod', name: 'checkout-api' }, status: 'loading' }] })
+    const versionFact = (html: string) => html.includes('3bddd44') || html.includes('v2.4.0')
+    const shaTags = renderDetail({ app: { ...app, appVersion: undefined, versions: ['3bddd44'] }, environmentCode: [loading] })
+    expect(versionFact(shaTags)).toBe(false)
+    const named = renderDetail({ app: { ...app, appVersion: undefined, versions: ['v2.4.0'] }, environmentCode: [loading] })
+    expect(versionFact(named)).toBe(true)
+    // Resolved and not one of the commits: shown.
+    const resolved = summarizeEnv({ appKey: app.key, env: 'prod', workloads: [{ workload: { kind: 'Deployment', group: 'apps', namespace: 'prod', name: 'checkout-api' }, status: 'unreadable' }] })
+    expect(versionFact(renderDetail({ app: { ...app, appVersion: undefined, versions: ['3bddd44'] }, environmentCode: [resolved] }))).toBe(true)
+  })
 
   it('reports retained event limits separately from recording gaps', () => {
     const html = renderDetail({

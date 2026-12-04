@@ -12,6 +12,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/skyhook-io/radar/internal/helm"
 )
 
 func TestCloudInstallValues(t *testing.T) {
@@ -68,6 +70,54 @@ func TestCloudAdoptionValuesPreserveFeatureRBACUnlessEnabled(t *testing.T) {
 	}
 	if rbac["selfUpgrade"] != false {
 		t.Errorf("rbac.selfUpgrade = %v, want explicit opt-out", rbac["selfUpgrade"])
+	}
+}
+
+// Adopting a release whose settings the chart refuses self-upgrade with keeps
+// it off by default and says which setting; an explicit choice wins without
+// reading the release, so the chart answers a conflicting one itself.
+func TestAdoptionSelfUpgradeFollowsTheRelease(t *testing.T) {
+	on, off := false, true
+	for _, tc := range []struct {
+		name        string
+		explicit    *bool
+		current     helm.CloudUpgradeValuesSummary
+		wantDisable bool
+		wantReason  string
+	}{
+		{name: "default, plain release", current: helm.CloudUpgradeValuesSummary{SecretAccess: "auto"}},
+		{name: "default, disableSelfUpgrade", current: helm.CloudUpgradeValuesSummary{DisableSelfUpgrade: true}, wantDisable: true, wantReason: "disableSelfUpgrade: true"},
+		{name: "default, secretAccess none", current: helm.CloudUpgradeValuesSummary{SecretAccess: "none"}, wantDisable: true, wantReason: "rbac.secretAccess: none"},
+		{name: "explicit on wins", explicit: &on, current: helm.CloudUpgradeValuesSummary{DisableSelfUpgrade: true}},
+		{name: "explicit off", explicit: &off, wantDisable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := false
+			disable, reason, err := adoptionSelfUpgrade(tc.explicit, func() (helm.CloudUpgradeValuesSummary, error) {
+				read = true
+				return tc.current, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if disable != tc.wantDisable || reason != tc.wantReason {
+				t.Fatalf("got disable=%v reason=%q, want %v %q", disable, reason, tc.wantDisable, tc.wantReason)
+			}
+			if read != (tc.explicit == nil) {
+				t.Fatalf("read the release = %v with explicit %v", read, tc.explicit)
+			}
+			rbac, _ := cloudAdoptionValues("wss://api.radarhq.io/agent", "cluster", false, disable)["rbac"].(map[string]any)
+			if rbac["selfUpgrade"] != !tc.wantDisable {
+				t.Fatalf("adoption rbac.selfUpgrade = %v, want %v", rbac["selfUpgrade"], !tc.wantDisable)
+			}
+		})
+	}
+
+	readErr := errors.New("get deployed Radar release: forbidden")
+	if _, _, err := adoptionSelfUpgrade(nil, func() (helm.CloudUpgradeValuesSummary, error) {
+		return helm.CloudUpgradeValuesSummary{}, readErr
+	}); !errors.Is(err, readErr) {
+		t.Fatalf("read error = %v, want it returned", err)
 	}
 }
 
