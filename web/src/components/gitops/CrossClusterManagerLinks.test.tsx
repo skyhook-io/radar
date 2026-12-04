@@ -138,7 +138,7 @@ describe('Sveltos cross-cluster attribution', () => {
   it.each([
     ['managing', 'Managed by Sveltos ClusterProfile podinfo on mgmt'],
     ['failed', 'Sveltos ClusterProfile podinfo on mgmt: delivery failed'],
-    ['dryRun', 'Sveltos ClusterProfile podinfo on mgmt: dry run, no changes'],
+    ['dryRun', 'Sveltos ClusterProfile podinfo on mgmt: dry run, nothing applied'],
     ['paused', 'Sveltos ClusterProfile podinfo on mgmt: paused'],
     ['removing', 'Sveltos ClusterProfile podinfo on mgmt: removing'],
   ] as const)('uses %s evidence in the link', async (state, label) => {

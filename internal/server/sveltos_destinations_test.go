@@ -17,12 +17,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/skyhook-io/radar/pkg/k8score"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	fakediscovery "k8s.io/client-go/discovery/fake"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
@@ -320,5 +322,33 @@ func TestSveltosDestinationsNoSecretCollection(t *testing.T) {
 	}, target)
 	if got.UnresolvedReason != "secret-unreadable" || len(client.Actions()) != 0 {
 		t.Fatalf("Secret policy ignored: %+v (%v)", got, client.Actions())
+	}
+}
+
+func TestSveltosInstalledFromDiscovery(t *testing.T) {
+	discoveryWith := func(groups ...string) *k8s.ResourceDiscovery {
+		client := fake.NewClientset()
+		fakeDisc := client.Discovery().(*fakediscovery.FakeDiscovery)
+		for _, group := range groups {
+			fakeDisc.Resources = append(fakeDisc.Resources, &metav1.APIResourceList{
+				GroupVersion: group + "/v1beta1",
+				APIResources: []metav1.APIResource{{Name: "widgets", Kind: "Widget", Namespaced: true, Verbs: metav1.Verbs{"list"}}},
+			})
+		}
+		core, err := k8score.NewResourceDiscovery(fakeDisc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &k8s.ResourceDiscovery{ResourceDiscovery: core}
+	}
+
+	if got := sveltosInstalled(nil); got != nil {
+		t.Fatalf("no discovery must be unknown, got %v", *got)
+	}
+	if got := sveltosInstalled(discoveryWith("lib.projectsveltos.io")); got == nil || !*got {
+		t.Fatalf("Sveltos group served: want installed, got %v", got)
+	}
+	if got := sveltosInstalled(discoveryWith("apps.example.io")); got == nil || *got {
+		t.Fatalf("complete discovery without Sveltos: want absent, got %v", got)
 	}
 }

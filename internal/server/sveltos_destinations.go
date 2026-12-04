@@ -351,3 +351,17 @@ func resolveSveltosDestination(ctx context.Context, readSecret func(context.Cont
 	dest.Server, dest.IdentitySource = sanitized, source
 	return dest
 }
+
+// sveltosInstalled reports whether discovery lists Sveltos' registration API.
+// A miss counts as "not installed" only when discovery is complete; otherwise
+// the answer is unknown.
+func sveltosInstalled(discovery *k8s.ResourceDiscovery) *bool {
+	if discovery == nil || discovery.ResourceDiscovery == nil {
+		return nil
+	}
+	installed := discovery.HasGroup("lib.projectsveltos.io")
+	if !installed && !discovery.Complete() {
+		return nil
+	}
+	return &installed
+}

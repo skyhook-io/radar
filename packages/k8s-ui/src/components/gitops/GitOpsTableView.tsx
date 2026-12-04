@@ -40,6 +40,7 @@ import type { RadarUpgradeRequirement } from '../../types/fetch-error'
 import { BoardTableSkeleton, BoardRailSkeleton } from '../ui/BoardSkeleton'
 import { getGitOpsResourceStatus } from './detail-helpers'
 import { SVELTOS_CONFIG_GROUP } from './sveltos'
+import { sveltosSyncBucket, type SveltosTargetState } from './sveltos'
 import { isArgoAutoSyncEnabled, isArgoAutoSyncSwitchedOff, isArgoOperationInProgress, isArgoSuspendedByRadar } from '../resources/resource-utils-argo'
 import { toggleSet } from './GitOpsGraphFilterRail'
 import { useFilterState, defineFilterSchema } from '../../filter-state'
@@ -164,6 +165,8 @@ export interface GitOpsRow {
   sync: string
   /** Targets with controller-reported failures or conflicts in the Sveltos delivery summary. */
   sveltosFailedTargets?: number
+  /** The worst delivery state across a Sveltos profile's targets. */
+  sveltosState?: SveltosTargetState
   health: string
   suspended: boolean
   /**
@@ -467,7 +470,7 @@ export function GitOpsTableView({
     () => countValues(allRows.map((row) => row.namespace || '(cluster)').filter(Boolean)),
     [allRows],
   )
-  const syncCounts = useMemo(() => countMap(allRows.filter(row => row.tool !== 'sveltos').map(row => row.sync)), [allRows])
+  const syncCounts = useMemo(() => countMap(allRows.map(gitOpsSyncState)), [allRows])
   const healthCounts = useMemo(() => countMap(allRows.filter((row) => row.tool !== 'sveltos').map((row) => row.health)), [allRows])
   const toolCounts = useMemo(() => countMap(allRows.map((row) => row.tool)), [allRows])
   const automationCounts = useMemo(() => {
@@ -475,7 +478,7 @@ export function GitOpsTableView({
     return {
       auto: policyRows.filter((row) => row.autoSync).length,
       manual: policyRows.filter((row) => !row.autoSync).length,
-      suspended: policyRows.filter((row) => row.suspended).length,
+      suspended: allRows.filter(canSuspend).filter((row) => row.suspended).length,
     }
   }, [allRows])
   const kindCounts = useMemo(() => ({
@@ -520,16 +523,16 @@ export function GitOpsTableView({
         row.kind,
       ].some((value) => value.toLowerCase().includes(q))) return false
       if (toolFilters.size > 0 && !toolFilters.has(row.tool)) return false
-      if (syncFilters.size > 0 && !syncFilters.has(row.sync)) return false
+      if (syncFilters.size > 0 && !syncFilters.has(gitOpsSyncState(row))) return false
       if (healthFilters.size > 0 && (row.tool === 'sveltos' || !healthFilters.has(row.health))) return false
       if (projectFilters.size > 0 && !projectFilters.has(row.project || '(none)')) return false
       if (namespaceFilters.size > 0 && !namespaceFilters.has(row.namespace || '(cluster)')) return false
       if (activeLabels.length > 0 && !activeLabels.every(({ key, value }) => row.labels[key] === value)) return false
-      if (automationFilters.size > 0 && (!hasSyncPolicy(row) || !(
-        (automationFilters.has('auto') && row.autoSync) ||
-        (automationFilters.has('manual') && !row.autoSync) ||
-        (automationFilters.has('suspended') && row.suspended)
-      ))) return false
+      if (automationFilters.size > 0 && !(
+        (hasSyncPolicy(row) && automationFilters.has('auto') && row.autoSync) ||
+        (hasSyncPolicy(row) && automationFilters.has('manual') && !row.autoSync) ||
+        (canSuspend(row) && automationFilters.has('suspended') && row.suspended)
+      )) return false
       if (lifecycleFilter === 'terminating' && !row.terminating) return false
       if (lifecycleFilter === 'active' && row.terminating) return false
       // Only constrains Argo Application/ApplicationSet rows — Flux kinds
@@ -1327,17 +1330,21 @@ function StatusDistribution({ rows }: { rows: GitOpsRow[] }) {
   // → total > rows.length → flex distorts proportions). Use health for
   // the bar — sync state is visible elsewhere (the OutOfSync summary
   // tile, the Sync column, the filter rail).
-  const healthRows = rows.filter(row => row.tool !== 'sveltos')
-  if (healthRows.length === 0) return null
-  const summary = summarizeGitOpsRows(healthRows)
+  // Sveltos reports delivery, not health: its profiles take a neutral share
+  // of the bar instead of vanishing from it, so the bar cannot read all green
+  // over profiles it knows nothing about.
+  if (rows.length === 0) return null
+  const summary = summarizeGitOpsRows(rows)
+  const noHealth = rows.filter(row => row.tool === 'sveltos').length
   return (
     <DistributionBar
-      ariaLabel="Health distribution"
+      ariaLabel={noHealth ? `Health distribution; ${noHealth} Sveltos ${noHealth === 1 ? 'profile reports' : 'profiles report'} no health` : 'Health distribution'}
       segments={[
         { key: 'degraded', count: summary.degraded, fillClass: 'bg-red-500' },
         { key: 'progressing', count: summary.progressing, fillClass: 'bg-sky-500' },
         { key: 'healthy', count: summary.healthy, fillClass: 'bg-emerald-500' },
-        { key: 'unknown', count: Math.max(0, healthRows.length - summary.healthy - summary.progressing - summary.degraded), fillClass: 'bg-theme-text-tertiary/40' },
+        { key: 'unknown', count: Math.max(0, rows.length - noHealth - summary.healthy - summary.progressing - summary.degraded), fillClass: 'bg-theme-text-tertiary/40' },
+        { key: 'no-health', count: noHealth, fillClass: 'bg-theme-text-tertiary/20' },
       ]}
     />
   )
@@ -1431,7 +1438,7 @@ function GitOpsTable({
                       <div className="truncate font-medium text-theme-text-primary">{row.name}</div>
                     )}
                     <div className="truncate text-xs text-theme-text-tertiary">
-                      {GITOPS_TOOL_LABELS[row.tool]} {row.kind}
+                      {GITOPS_TOOL_LABELS[row.tool]} {row.kind}{row.tool === 'sveltos' && row.namespace ? ` · ${row.namespace}` : ''}
                       {row._cluster && (
                         <span title={row._cluster.name !== shortClusterName(row._cluster.name) ? row._cluster.name : undefined}>
                           {' · '}{shortClusterName(row._cluster.name)}
@@ -1872,13 +1879,13 @@ function TableCell({ children }: { children: ReactNode }) {
 export function summarizeGitOpsRows(rows: GitOpsRow[]) {
   return rows.reduce(
     (summary, row) => {
-      if (row.tool === 'sveltos') return summary
-      if (row.sync === 'OutOfSync') summary.outOfSync++
+      const sync = gitOpsSyncState(row)
+      if (sync === 'OutOfSync') summary.outOfSync++
       if (row.health === 'Degraded') summary.degraded++
       if (row.health === 'Healthy') summary.healthy++
       if (row.health === 'Progressing') summary.progressing++
       if (row.suspended) summary.suspended++
-      if (row.sync === 'Reconciling' || row.health === 'Progressing') summary.reconciling++
+      if (sync === 'Reconciling' || row.health === 'Progressing') summary.reconciling++
       return summary
     },
     { outOfSync: 0, degraded: 0, healthy: 0, progressing: 0, suspended: 0, reconciling: 0 },
@@ -1904,6 +1911,19 @@ export function hasSyncPolicy(row: GitOpsRow): boolean {
   return row.tool !== 'sveltos' && row.kind !== 'ApplicationSet'
 }
 
+// A Sveltos profile has no auto/manual policy, but pausing it is the same act
+// as suspending an Argo CD or Flux object.
+function canSuspend(row: GitOpsRow): boolean {
+  return hasSyncPolicy(row) || row.tool === 'sveltos'
+}
+
+// The Sync bucket a row counts in on the tiles, filters and sort. A Sveltos
+// row's Sync cell reads as delivery counts; its bucket comes from its worst
+// target.
+export function gitOpsSyncState(row: GitOpsRow): string {
+  return row.tool === 'sveltos' ? sveltosSyncBucket(row.sveltosState) : row.sync
+}
+
 // Natural direction per column, used the first time a column is clicked: the
 // urgency-ordered facets default ascending (most-urgent first); recency defaults
 // to newest-first.
@@ -1914,7 +1934,7 @@ const SORT_DEFAULT_DIR: Record<SortKey, SortDir> = { urgency: 'asc', name: 'asc'
 function compareRows(a: GitOpsRow, b: GitOpsRow, sortKey: SortKey) {
   if (sortKey === 'urgency') return urgencyRank(a) - urgencyRank(b) || a.name.localeCompare(b.name)
   if (sortKey === 'health') return healthRank(a) - healthRank(b) || a.name.localeCompare(b.name)
-  if (sortKey === 'sync') return syncRank(a.sync) - syncRank(b.sync) || a.name.localeCompare(b.name)
+  if (sortKey === 'sync') return syncRank(gitOpsSyncState(a)) - syncRank(gitOpsSyncState(b)) || a.name.localeCompare(b.name)
   if (sortKey === 'lastSync') return (Date.parse(a.lastSync || a.createdAt) || 0) - (Date.parse(b.lastSync || b.createdAt) || 0)
   if (sortKey === 'project') return a.project.localeCompare(b.project) || a.name.localeCompare(b.name)
   return a.name.localeCompare(b.name)
@@ -1942,11 +1962,12 @@ function healthRank(row: GitOpsRow): number {
 function urgencyRank(row: GitOpsRow): number {
   if (row.terminating || row.sveltosFailedTargets) return 0
   if (row.health === 'Degraded' || row.health === 'Missing') return 0
-  if (row.sync === 'OutOfSync' && !row.autoSync) return 1
-  if (row.sync === 'OutOfSync') return 2
-  if (row.health === 'Progressing' || row.sync === 'Reconciling') return 3
+  const sync = gitOpsSyncState(row)
+  if (sync === 'OutOfSync' && !row.autoSync) return 1
+  if (sync === 'OutOfSync') return 2
+  if (row.health === 'Progressing' || sync === 'Reconciling') return 3
   if (row.suspended || row.health === 'Suspended') return 5
-  if (row.health === 'Healthy' && row.sync === 'Synced') return 6
+  if (sync === 'Synced' && (row.health === 'Healthy' || row.tool === 'sveltos')) return 6
   return 4
 }
 
@@ -1961,8 +1982,9 @@ function modeLabel(mode: GitOpsMode) {
 function statusStripe(row: GitOpsRow) {
   if (row.terminating) return 'bg-orange-500'
   if (row.sveltosFailedTargets) return 'bg-semantic-error'
+  if (row.sveltosState === 'blocked') return 'bg-amber-500'
   if (row.health === 'Degraded') return 'bg-red-500'
-  if (row.health === 'Progressing' || row.sync === 'Reconciling') return 'bg-sky-500'
+  if (row.health === 'Progressing' || gitOpsSyncState(row) === 'Reconciling') return 'bg-sky-500'
   if (row.sync === 'OutOfSync') return 'bg-amber-500'
   if (row.health === 'Healthy' && row.sync === 'Synced') return 'bg-emerald-500'
   return 'bg-theme-text-tertiary'

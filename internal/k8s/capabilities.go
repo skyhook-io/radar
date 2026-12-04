@@ -154,6 +154,11 @@ type Capabilities struct {
 	Karpenter              IntegrationCapability                 `json:"karpenter"`                 // Per-request Karpenter discovery + NodePool read state; populated by the HTTP layer after user SAR.
 	PolicyReports          *PolicyReportStatus                   `json:"policyReports,omitempty"`   // Why the Kyverno PolicyReport index is (or is not) populated, so an empty policy view can say which.
 	CloudConnect           *CloudConnectCapability               `json:"cloudConnect,omitempty"`
+	// SveltosInstalled says whether this cluster serves Sveltos' APIs, from
+	// Radar's own discovery: absent when discovery is incomplete, so a caller
+	// can tell "no Sveltos here" from "could not tell". Radar Hub uses it to
+	// skip clusters that cannot be Sveltos management clusters.
+	SveltosInstalled *bool `json:"sveltosInstalled,omitempty"`
 
 	// SubstrateLocalConnection allows reading and editing the saved connection on a private local Radar.
 	SubstrateLocalConnection bool `json:"substrateLocalConnection"`

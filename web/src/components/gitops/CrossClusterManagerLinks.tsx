@@ -1,3 +1,4 @@
+import { clsx } from 'clsx'
 import { GitBranch } from 'lucide-react'
 import { Tooltip } from '../ui/Tooltip'
 import { useNavCustomization, type CrossClusterManager } from '../../context/NavCustomization'
@@ -16,7 +17,7 @@ function managerLabel(manager: CrossClusterManager): string | undefined {
     case 'failed':
       return `${ref}: delivery failed`
     case 'dryRun':
-      return `${ref}: dry run, no changes`
+      return `${ref}: dry run, nothing applied`
     case 'paused':
       return `${ref}: paused`
     case 'removing':
@@ -53,7 +54,10 @@ export function CrossClusterManagerLinks({ managers }: { managers: CrossClusterM
         <Tooltip content={<>Open Sveltos {manager.profile.kind} {manager.profile.name} on {manager.managementCluster.name}{manager.message && !showsMessage(manager) && <><br />{manager.message}</>}</>} delay={300} wrapperClassName="inline-flex min-w-0">
           <a
             href={manager.href}
-            className="inline-flex min-w-0 items-center gap-1 rounded border border-theme-border bg-theme-elevated px-1.5 py-0.5 text-[11px] text-theme-text-secondary hover:border-accent hover:text-accent"
+            className={clsx(
+              'inline-flex min-w-0 items-center gap-1 rounded border bg-theme-elevated px-1.5 py-0.5 text-[11px] hover:border-accent hover:text-accent',
+              showsMessage(manager) ? 'border-semantic-error/40 text-semantic-error' : 'border-theme-border text-theme-text-secondary',
+            )}
             onClick={event => {
               if (!onHostNavigate || event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
               event.preventDefault()

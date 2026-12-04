@@ -10,7 +10,8 @@ const failedInstall = summaries.find(summary => summary.metadata.name === 'podin
 it('keeps a duplicated Helm failure under the feature and names the failed install on the release', () => {
   const html = renderToStaticMarkup(<SveltosSummaryFacts summary={failedInstall} />)
 
-  expect(html).toContain('Sveltos reports managing · install failed')
+  expect(html).toContain('Install failed')
+  expect(html).not.toContain('Managing')
   expect(html.match(/no chart version found for podinfo-99\.0\.0/g)).toHaveLength(1)
   expect(html).toContain('chart=podinfo/podinfo, releaseNamespace=podinfo, releaseName=podinfo:')
 })
@@ -29,9 +30,9 @@ it('keeps distinct release failures and does not call an existing release a fail
   }
   const html = renderToStaticMarkup(<SveltosSummaryFacts summary={summary} />)
 
-  expect(html).toContain('Sveltos reports managing · reconciliation failed')
+  expect(html).toContain('Reconciliation failed')
   expect(html).toContain('A separate Helm error')
-  expect(html).not.toContain('install failed')
+  expect(html).not.toContain('Install failed')
 })
 
 it.each([

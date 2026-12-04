@@ -109,18 +109,17 @@ export function SveltosSummaryFacts({
             {status.helmReleaseSummaries.map(release => {
               const failure = release.failureMessage?.trim()
               const repeatsFeatureFailure = !!failure && helmFailure?.endsWith(failure)
-              const installFailed = repeatsFeatureFailure && release.status === 'Managing' && !release.chartVersion &&
+              const installFailed = !!failure && release.status === 'Managing' && !release.chartVersion &&
                 summary.spec?.clusterProfileSpec?.helmCharts?.some(chart => chart.helmChartAction === 'Install' &&
                   chart.releaseName === release.releaseName && chart.releaseNamespace === release.releaseNamespace)
-              const statusLabel = release.status === 'Managing' ? 'Sveltos reports managing'
+              const statusLabel = failure ? (installFailed ? 'Install failed' : 'Reconciliation failed')
+                : release.status === 'Managing' ? 'Managing'
                 : release.status === 'Conflict' && summary.spec?.clusterProfileSpec?.syncMode === 'DryRun' ? 'Would conflict' : release.status
               return (
                 <li key={`${release.releaseNamespace}/${release.releaseName}`} className="space-y-1 text-xs text-theme-text-secondary">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="font-mono">{release.releaseNamespace}/{release.releaseName}</span>
-                    <Badge severity={release.status === 'Conflict' || repeatsFeatureFailure ? 'error' : 'neutral'}>
-                      {statusLabel}{repeatsFeatureFailure && (installFailed ? ' · install failed' : ' · reconciliation failed')}
-                    </Badge>
+                    <Badge severity={release.status === 'Conflict' || failure ? 'error' : 'neutral'}>{statusLabel}</Badge>
                     {release.chartVersion && <span>Reported chart version {release.chartVersion}</span>}
                     {release.latestVersion && <span>Latest available {release.latestVersion}</span>}
                   </div>
