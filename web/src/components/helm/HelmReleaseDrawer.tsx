@@ -1,3 +1,4 @@
+import { HelmCrossClusterManagerLinks } from '../gitops/CrossClusterManagerLinks'
 import { AlertBanner } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { flushSync } from 'react-dom'
@@ -723,6 +724,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
             </Tooltip>
           </div>
           <p className="text-sm text-theme-text-tertiary">{release.namespace}</p>
+          <HelmCrossClusterManagerLinks namespace={release.namespace} name={release.name} />
           {releaseDetail?.managedByFlux && !releaseDetail.managedByFluxHelmRelease && (
             <Tooltip content="The owning Flux HelmRelease's namespace isn't available in this view, or Radar couldn't check your access. Manage this release through Flux; direct Helm changes may be reconciled back." wrapperClassName="mt-1">
             <span className="inline-flex items-center gap-1 mt-1 text-xs text-theme-text-secondary">

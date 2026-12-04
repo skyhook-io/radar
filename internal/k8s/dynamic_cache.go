@@ -272,6 +272,10 @@ type supportedCRDResource struct {
 // drift checks. Only installed catalog entries are warmed, so watch identities
 // stay bounded even when discovery exposes an unbounded CRD set.
 var supportedCRDFallbacks = []supportedCRDResource{
+	{Group: "config.projectsveltos.io", Versions: []string{"v1beta1"}, Resource: "clusterprofiles", Kind: "ClusterProfile"},
+	{Group: "config.projectsveltos.io", Versions: []string{"v1beta1"}, Resource: "profiles", Kind: "Profile", Namespaced: true},
+	{Group: "config.projectsveltos.io", Versions: []string{"v1beta1"}, Resource: "clustersummaries", Kind: "ClusterSummary", Namespaced: true},
+	{Group: "lib.projectsveltos.io", Versions: []string{"v1beta1"}, Resource: "sveltosclusters", Kind: "SveltosCluster", Namespaced: true},
 	{Group: "cilium.io", Versions: []string{"v2"}, Resource: "ciliumclusterwidenetworkpolicies", Kind: "CiliumClusterwideNetworkPolicy", Namespaced: false},
 	{Group: "policy.networking.k8s.io", Versions: []string{"v1beta1", "v1alpha2"}, Resource: "clusternetworkpolicies", Kind: "ClusterNetworkPolicy", Namespaced: false},
 	{Group: "", Versions: []string{"v1"}, Resource: "podtemplates", Kind: "PodTemplate", Namespaced: true},

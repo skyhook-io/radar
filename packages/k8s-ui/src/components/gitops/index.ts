@@ -66,3 +66,14 @@ export { GitOpsHealthSourceNotice, healthSourceNoticeKind, hasRadarFinding, APP_
 export { hasHealthSettingsHint } from './GitOpsHealthSourceNotice'
 export { radarHealthNote, RADAR_HEALTH_NOTE } from './health-provenance'
 export { FluxReportCard } from './FluxReportCard'
+
+export {
+  indexSveltosSummaries,
+  isSveltosProfileKind,
+  normalizeSveltosClusterProfile,
+  normalizeSveltosProfile,
+  readSveltosDelivery,
+  SVELTOS_CONFIG_GROUP,
+  SVELTOS_CLUSTER_GROUP,
+} from './sveltos'
+export type { SveltosProfile, SveltosClusterSummary } from './sveltos'

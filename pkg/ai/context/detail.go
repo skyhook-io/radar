@@ -53,6 +53,7 @@ func minifyDetailUnstructured(obj map[string]any) map[string]any {
 // Middleware basicAuth user) before they go to an LLM.
 func redactUnstructuredSecrets(obj map[string]any) {
 	stripK3sHelmValues(obj)
+	stripSveltosInlineConfig(obj)
 	redactUpgradePlanEnvs(obj)
 	apiVersion, _ := obj["apiVersion"].(string)
 	if resourceid.GroupFromAPIVersion(apiVersion) == kagentGroup {
