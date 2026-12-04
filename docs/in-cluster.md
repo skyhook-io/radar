@@ -373,6 +373,13 @@ wire up.
 
 ### With ingress basic authentication
 
+Radar's own authentication stays off (`auth.mode: none`), so everyone who
+passes the ingress password gets the permissions of Radar's ServiceAccount.
+Serve the ingress over HTTPS (add `ingress.tls`, see [With TLS](#with-tls-https)) so the password isn't sent in clear text, and make
+sure people can reach Radar only through it: the password doesn't protect the
+Service or the Pod. For per-user permissions, set up
+[authentication](authentication.md).
+
 1. **Create the auth secret:**
    ```bash
    # Install htpasswd if needed: brew install httpd (macOS) or apt install apache2-utils (Linux)
@@ -410,13 +417,6 @@ wire up.
    helm upgrade --install radar skyhook/radar \
      -n radar -f values.yaml
    ```
-
-Radar's own authentication stays off (`auth.mode: none`), so everyone who
-passes the ingress password gets the permissions of Radar's ServiceAccount.
-Serve the ingress over HTTPS so the password isn't sent in clear text, and make
-sure people can reach Radar only through it: the password doesn't protect the
-Service or the Pod. For per-user permissions, set up
-[authentication](authentication.md).
 
 ### With TLS (HTTPS)
 

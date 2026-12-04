@@ -151,6 +151,9 @@ access to the cluster-wide `default` FelixConfiguration.
 
 ### Remove it
 
+These commands remove both FelixConfiguration settings the setup wrote. If you
+had set either one before installing, set it back instead.
+
 ```sh
 kubectl patch felixconfigurations.crd.projectcalico.org default --type json \
   -p '[{"op":"remove","path":"/spec/flowLogsGoldmaneServer"},{"op":"remove","path":"/spec/flowLogsFlushInterval"}]'
