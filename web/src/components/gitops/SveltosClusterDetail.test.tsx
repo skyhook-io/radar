@@ -95,7 +95,7 @@ it('shows cluster facts and worst-first profiles, and reads applied inventory on
   const page = await renderCluster()
   try {
     await page.contains('In conflict')
-    expect(page.host.textContent).toContain('Healthy')
+    expect(page.host.textContent).toContain('Connected')
     expect(page.host.textContent).toContain('v1.37.1-eks-91f89a9')
     expect(page.host.textContent).toContain('region=us-east-1')
     const profileLinks = [...page.host.querySelectorAll('li a')]
@@ -150,7 +150,7 @@ it.each([
 ] as const)('shows the correct %s state after a single CAPI configuration GET', async (configurationStatus, message) => {
   const page = await renderCluster({ capi: true, configurationStatus })
   try {
-    await page.contains('Connection unknown')
+    await page.contains('ConnectionUnknown')
     await page.contains(fixture.profiles[0].metadata.name)
     const profile = [...page.host.querySelectorAll('li a')].find(link => link.textContent === fixture.profiles[0].metadata.name)
     expect(profile?.getAttribute('href')).toContain('target=capi%3Afleet%2Fspoke-a')

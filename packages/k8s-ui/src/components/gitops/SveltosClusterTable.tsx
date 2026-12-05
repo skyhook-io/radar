@@ -22,20 +22,22 @@ const filters = [
   { state: 'paused', label: 'paused', tone: 'neutral', matches: (row: SveltosClusterRow) => row.registration?.spec?.paused === true },
 ] as const satisfies readonly { state: string; label: string; tone: StatusTone; matches: (row: SveltosClusterRow) => boolean }[]
 
-const columns = ['Cluster', 'Connection', 'Kubernetes version', 'Mode', 'Profiles', 'Delivery', 'Paused']
+const columns = ['Cluster', 'Connection', 'Kubernetes', 'Mode', 'Profiles', 'Delivery']
 const cellClass = clsx(TABLE_DENSITY.cellClass, 'border-b border-theme-border align-top')
 
+// Readiness and connection status answer one question, whether Sveltos can
+// reach the cluster, so they read as one badge; a pause rides beside it.
 export function SveltosClusterConnectionBadges({ registration }: Pick<SveltosClusterRow, 'registration'>) {
   const status = registration?.status
-  const { disconnected, readiness } = sveltosClusterConnection(registration)
+  const { disconnected, ready, readiness } = sveltosClusterConnection(registration)
+  const label = !registration ? 'Unknown'
+    : status?.connectionStatus === 'Down' ? 'Disconnected'
+    : readiness === false ? 'Not ready'
+    : ready ? 'Connected' : 'Unknown'
   return (
     <div className="flex flex-wrap gap-1">
-      <Badge severity={readiness === false ? 'error' : readiness && !disconnected ? 'success' : 'neutral'}>
-        {readiness == null ? 'Readiness unknown' : readiness ? 'Ready' : 'Not ready'}
-      </Badge>
-      <Badge severity={status?.connectionStatus === 'Down' ? 'error' : status?.connectionStatus === 'Healthy' && !disconnected ? 'success' : 'neutral'}>
-        {status?.connectionStatus || 'Connection unknown'}
-      </Badge>
+      <Badge severity={disconnected ? 'error' : ready ? 'success' : 'neutral'}>{label}</Badge>
+      {registration?.spec?.paused && <Badge severity="warning">Paused</Badge>}
     </div>
   )
 }
@@ -94,7 +96,7 @@ export function SveltosClusterTable({ rows, coverageStatus, renderCluster, onOpe
         </p>
       ) : (
         <div className="min-h-0 flex-1 overflow-auto">
-          <table className="w-full min-w-[850px] border-separate border-spacing-0 text-sm">
+          <table className="w-full min-w-[760px] border-separate border-spacing-0 text-sm">
             <thead className="sticky top-0 z-10 bg-theme-base">
               <tr>{columns.map(column => <th key={column} scope="col" className={TH_CLASS}>{column}</th>)}</tr>
             </thead>
@@ -107,7 +109,7 @@ export function SveltosClusterTable({ rows, coverageStatus, renderCluster, onOpe
                     onClick={onOpenCluster && (event => {
                       if (event.target instanceof Element && !event.target.closest('a, button')) onOpenCluster(row)
                     })}>
-                    <td className={clsx(cellClass, 'font-medium text-theme-text-primary')}>
+                    <td className={clsx(cellClass, 'whitespace-nowrap font-medium text-theme-text-primary')}>
                       {renderCluster(row)}
                       {ref.kind === 'Cluster' && <div className="text-xs text-theme-text-secondary">Cluster API</div>}
                     </td>
@@ -115,11 +117,10 @@ export function SveltosClusterTable({ rows, coverageStatus, renderCluster, onOpe
                       <SveltosClusterConnectionBadges registration={registration} />
                       {reason && <p title={reason} className="mt-1 line-clamp-2 max-w-xs break-words text-xs text-theme-text-secondary">{reason}</p>}
                     </td>
-                    <td className={cellClass}>{registration?.status?.version || 'Unknown'}</td>
+                    <td className={clsx(cellClass, 'whitespace-nowrap')}>{registration?.status?.version || 'Unknown'}</td>
                     <td className={cellClass}><SveltosClusterMode registration={registration} /></td>
                     <td className={cellClass}>{row.profilesIncomplete && !row.profileCount ? 'Unknown' : boundedCountLabel(row.profileCount, row.profilesIncomplete)}</td>
                     <td className={clsx(cellClass, 'min-w-44')}>{row.deliveryLabel}</td>
-                    <td className={cellClass}>{registration?.spec?.paused ? <Badge severity="warning">Paused</Badge> : registration ? 'No' : 'Unknown'}</td>
                   </tr>
                 )
               })}

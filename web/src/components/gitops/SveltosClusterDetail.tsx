@@ -11,7 +11,6 @@ import {
   type ResourceCoverage, type SelectedResource, type SveltosAppliedGroup, type SveltosCluster,
   type SveltosClusterConfiguration, type SveltosClusterRef, type SveltosClusterSummary, type SveltosProfile,
 } from '@skyhook-io/k8s-ui'
-import { Badge } from '@skyhook-io/k8s-ui/components/ui/Badge'
 import { Collapse, CollapseChevron, useDisclosure } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import { TimeValue } from '@skyhook-io/k8s-ui/components/ui/ScheduleValue'
 import { AlertBanner, KeyValueBadgeList, Property, PropertyList } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
@@ -102,7 +101,6 @@ export function SveltosClusterDetail({ target, onOpenResource }: {
               <Property label="Connection" value={<SveltosClusterConnectionBadges registration={registration} />} />
               <Property label="Kubernetes version" value={registration?.status?.version || 'Unknown'} />
               <Property label="Mode" value={<SveltosClusterMode registration={registration} />} />
-              <Property label="Paused" value={registration?.spec?.paused ? <Badge severity="warning">Paused</Badge> : registration ? 'No' : 'Unknown'} />
             </PropertyList>
             <KeyValueBadgeList items={clusterResource?.metadata.labels} />
           </>
