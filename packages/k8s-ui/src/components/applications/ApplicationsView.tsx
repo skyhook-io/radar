@@ -1,10 +1,11 @@
-import { Fragment, useMemo, useState, useEffect, useRef, useCallback } from 'react'
+import { Fragment, useMemo, useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react'
 import type { ReactNode } from 'react'
 import { ChevronRight, Layers, Boxes, HeartPulse, Shapes, Globe, Tag } from 'lucide-react'
 import { CollapseChevron } from '../ui/Collapse'
 import { clsx } from 'clsx'
 import { StatusDot, mapHealthToTone } from '../ui/status-tone'
 import { Tooltip } from '../ui/Tooltip'
+import { TruncatedText } from '../ui/TruncatedText'
 import { EmptyState } from '../ui/EmptyState'
 import { BoardTableSkeleton, BoardRailSkeleton } from '../ui/BoardSkeleton'
 import { SearchBox } from '../ui/SearchBox'
@@ -57,7 +58,7 @@ function ApplicationRuntimeCell({ apps, workloadClass, ready, desired }: { apps:
     return (
       <span className="inline-flex max-w-full items-center gap-3">
         <ReadyBar ready={ready} desired={desired} />
-        <Tooltip content={<RolloutSummaryTooltip summary={rollout} />} delay={150}>
+        <Tooltip content={<RolloutSummaryTooltip summary={rollout} />} delay={150} wrapperClassName="min-w-0">
           <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-theme-text-secondary">
             <StatusDot tone={mapHealthToTone(rollout.health)} />
             <span className="truncate">{rollout.label}</span>
@@ -218,6 +219,20 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
   // {key, dir} view-preference, not a result-narrowing filter, so it isn't
   // forced into the filter vocabulary.
   const filters = useFilterState(APPS_FILTER_SCHEMA)
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const [stackFilters, setStackFilters] = useState(false)
+  useLayoutEffect(() => {
+    const body = bodyRef.current
+    if (!body || typeof ResizeObserver === 'undefined') return
+    const update = () => {
+      const width = body.clientWidth
+      if (width > 0) setStackFilters(width <= 920)
+    }
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(body)
+    return () => observer.disconnect()
+  }, [])
   const textFilter = filters.values.q
   const fHealth = filters.values.health as Set<AppHealth>
   const fEnv = filters.values.env
@@ -449,12 +464,10 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
       </div>
 
       {/* Body: filter sidebar | content (toolbar + table). */}
-      <div className="flex min-w-0 flex-1 overflow-hidden max-[899px]:flex-col">
-        {/* Filters sidebar — titled, with Clear; mirrors the GitOps facet rail.
-            Arbitrary 900px breakpoint (not `sm`) so the collapse is independent of
-            the consuming app's Tailwind breakpoint config (Hub uses defaults). */}
-        <aside className="flex w-52 shrink-0 flex-col overflow-hidden border-r border-theme-border bg-theme-surface/90 max-[899px]:max-h-72 max-[899px]:w-full max-[899px]:border-b max-[899px]:border-r-0">
+      <div ref={bodyRef} className={clsx('flex min-w-0 flex-1 overflow-hidden', stackFilters && 'flex-col')}>
+        <aside className={clsx('flex shrink-0 flex-col overflow-hidden border-theme-border bg-theme-surface/90', stackFilters ? 'w-full border-b' : 'w-52 border-r')}>
           <FilterRailPanel
+            collapsible={stackFilters}
             activeCount={activeFilterCount}
             clear={anyFilterActive && (
               <button type="button" onClick={clearAllFilters} className="text-[10px] font-medium text-blue-500 hover:text-blue-400">Clear</button>
@@ -510,7 +523,7 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
                 pattern) — no separate sort control. */}
           </div>
 
-          <div className="min-w-0 flex-1 overflow-auto bg-theme-base">
+          <div className="@container/app-table min-w-0 flex-1 overflow-auto bg-theme-base">
           {initialLoading ? (
             <BoardTableSkeleton />
           ) : entries.length === 0 ? (
@@ -527,7 +540,17 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
               </div>
             )
           ) : (
-              <table className="w-full text-left text-sm">
+              <table className="w-full text-left text-sm @max-[1200px]/app-table:min-w-[48rem] @max-[1200px]/app-table:table-fixed">
+                <colgroup>
+                  <col className="@max-[1200px]/app-table:w-[21%]" />
+                  <col className="@max-[1200px]/app-table:w-[15%]" />
+                  <col className="@max-[1200px]/app-table:w-[13%]" />
+                  <col className="@max-[1200px]/app-table:w-[11%]" />
+                  <col className="@max-[1200px]/app-table:w-[15%]" />
+                  <col className="@max-[1200px]/app-table:w-[10%]" />
+                  <col className="@max-[1200px]/app-table:w-[11%]" />
+                  <col />
+                </colgroup>
                 <thead className="sticky top-0 z-10 bg-theme-base">
                   <tr>
                     <SortableTh label="Application" sortKey="name" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} />
@@ -570,7 +593,7 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
                       onClick={() => toggleGroup(r.key)}
                     >
                       <td className="py-2.5 pl-3 pr-2">
-                        <span className="flex items-center gap-2">
+                        <span className="flex items-center gap-2 @max-[1200px]/app-table:flex-wrap">
                           {/* Left status stripe (worst-child health) — the row status
                               gutter shared with the GitOps table. */}
                           <Tooltip content={applicationRuntimeLabel(r.members.map((member) => member.row), r.workloadClass, r.health)} delay={150}>
@@ -578,7 +601,7 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
                           </Tooltip>
                           <CollapseChevron open={r.expanded} className="h-3.5 w-3.5" />
                           {renderRowLeading && <HostSlot>{renderRowLeading(r.members[0], r.members)}</HostSlot>}
-                          <span className="truncate font-semibold text-theme-text-primary">{r.label}</span>
+                          <TruncatedText text={r.label} className="font-semibold text-theme-text-primary" />
                           {isHostManagedSource(r.members[0].source) && r.members.every((member) => member.source === r.members[0].source) && (
                             <ProvenanceBadge appKey={r.members[0].row.key} source={r.members[0].source} />
                           )}
@@ -596,7 +619,7 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
                       <td className="px-2 py-2.5">
                         <span className="text-xs text-theme-text-tertiary">{pluralize(r.members.length, 'instance')}</span>
                       </td>
-                      <td className="px-2 py-2.5">
+                      <td className="px-2 py-2.5 @max-[1200px]/app-table:[overflow-wrap:anywhere]">
                         {/* The ladder: env-ordered cells; click drills into that env's instance. */}
                         <span className="flex flex-wrap items-center gap-1">
                           {/* Ladder cells scale-capped: a handful inline, the
@@ -631,7 +654,7 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
                       </td>
                       <td className="px-2 py-2.5"><ClassBadge workloadClass={r.workloadClass} composition={r.classComposition} /></td>
                       <td className="px-2 py-2.5"><ApplicationRuntimeCell apps={r.members.map((member) => member.row)} workloadClass={r.workloadClass} ready={r.ready} desired={r.desired} /></td>
-                      <td className="px-2 py-2.5">
+                      <td className="px-2 py-2.5 @max-[1200px]/app-table:[overflow-wrap:anywhere]">
                         {r.lag ? (
                           <Tooltip content={`Promotion lag: ${r.lag} (${r.cells.filter((c) => c.version).map((c) => `${c.env}=${c.version}`).join(', ')})`} delay={150}>
                             <span className={`${CHIP} ${CHIP_TONE.amber}`}>{r.lag}</span>
@@ -654,13 +677,13 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
                       )}
                       onClick={() => onSelect(e.row.key)}
                     >
-                      <td className={clsx('py-2.5 pr-2', r.child ? 'pl-10' : 'pl-3')}>
-                        <span className="flex items-center gap-2">
+                      <td className={clsx('py-2.5 pr-2', r.child ? 'pl-10 @max-[1200px]/app-table:pl-6' : 'pl-3')}>
+                        <span className="flex items-center gap-2 @max-[1200px]/app-table:flex-wrap">
                           <Tooltip content={applicationRuntimeLabel([e.row], e.workloadClass, e.health)} delay={150}>
                             <span className={clsx('h-8 w-1 shrink-0 rounded-full', HEALTH_META[e.health].bar)} />
                           </Tooltip>
                           {renderRowLeading && <HostSlot>{renderRowLeading(e)}</HostSlot>}
-                          <span className="truncate font-medium text-theme-text-primary">{e.row.name}</span>
+                          <TruncatedText text={e.row.name} className="font-medium text-theme-text-primary" />
                           {e.workloadClass !== 'job' && <BatchSignalChip signal={batchSignalForApp(e.row)} />}
                           <ProvenanceBadge tier={e.row.tier} appKey={e.row.key} confidence={e.row.confidence} source={isHostManagedSource(e.source) ? e.source : undefined} />
                           <CategoryChip category={e.category} addonReason={e.row.addonReason} />
@@ -670,7 +693,7 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
                         <>
                           <td className="px-2 py-2.5">
                             {e.namespace ? (
-                              <span className="truncate font-mono text-xs text-theme-text-secondary">{e.namespace}</span>
+                              <TruncatedText text={e.namespace} className="font-mono text-xs text-theme-text-secondary" />
                             ) : e.namespaces.length > 1 ? (
                               <Tooltip content={e.namespaces.join(', ')} delay={150}>
                                 <span className="text-xs text-theme-text-secondary">{e.namespaces.length} namespaces</span>
@@ -679,7 +702,7 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
                               <span className="text-theme-text-tertiary">—</span>
                             )}
                           </td>
-                          <td className="px-2 py-2.5">
+                          <td className="px-2 py-2.5 @max-[1200px]/app-table:[overflow-wrap:anywhere]">
                             {e.env ? (
                               e.envInferred ? (
                                 <Tooltip content={`Inferred from namespace "${e.namespace || e.env}" — confirm with an environment label.`} delay={150}>
@@ -699,7 +722,7 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
                         <>
                           <td className="px-2 py-2.5">
                             {e.clusters.length === 1 ? (
-                              <span className="truncate text-xs text-theme-text-secondary">{e.clusters[0].name}</span>
+                              <TruncatedText text={e.clusters[0].name} className="text-xs text-theme-text-secondary" />
                             ) : e.clusters.length > 1 ? (
                               <Tooltip content={e.clusters.map((c) => c.name).join(', ')} delay={150}>
                                 <span className="text-xs text-theme-text-secondary">{e.clusters.length} clusters</span>
@@ -708,7 +731,7 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
                               <span className="text-theme-text-tertiary">—</span>
                             )}
                           </td>
-                          <td className="px-2 py-2.5">
+                          <td className="px-2 py-2.5 @max-[1200px]/app-table:[overflow-wrap:anywhere]">
                             {e.envs.length > 0 ? (
                               <span className="flex flex-wrap items-center gap-1">
                                 {e.envs.map((s) =>
@@ -729,7 +752,7 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
                       )}
                       <td className="px-2 py-2.5"><ClassBadge workloadClass={e.workloadClass} composition={e.classComposition} /></td>
                       <td className="px-2 py-2.5"><ApplicationRuntimeCell apps={[e.row]} workloadClass={e.workloadClass} ready={e.ready} desired={e.desired} /></td>
-                      <td className="px-2 py-2.5">
+                      <td className="px-2 py-2.5 @max-[1200px]/app-table:[overflow-wrap:anywhere]">
                         {e.variant === 'fleet' ? (
                           e.versionSkew ? (
                             <Tooltip content={`Version skew across clusters: ${e.versions.join(', ')}`} delay={150}>

@@ -3,26 +3,24 @@ import { SlidersHorizontal } from 'lucide-react'
 import { usePhoneLayout } from '../../hooks/usePhoneLayout'
 import { Collapse, CollapseChevron, useDisclosure } from '../ui/Collapse'
 
-// The header and scrolling body of a facet rail (Applications, GitOps). Below
-// 900px the rail stacks above its list; on a phone that stack fills the first
-// screen, so there the header becomes a "Filters" button with the active count
-// and the facets open in place under it. Elsewhere it renders the plain
-// "Filters" header over the body, as before.
+// A stacked rail can open in place so its facets don't fill the first screen.
 export function FilterRailPanel({
   activeCount,
   clear,
+  collapsible = false,
   children,
 }: {
   activeCount: number
   /** The Clear control for the header's right side; null hides it. */
   clear: ReactNode
+  collapsible?: boolean
   children: ReactNode
 }) {
   const isPhone = usePhoneLayout()
   const [open, setOpen] = useState(false)
   const { panelId, buttonProps } = useDisclosure(open)
 
-  if (!isPhone) {
+  if (!isPhone && !collapsible) {
     return (
       <>
         <div className="flex items-center justify-between border-b border-theme-border px-3 py-2">
