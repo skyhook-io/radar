@@ -41,6 +41,22 @@ export const LAB_OPTIONS = {
     { value: 'two-ink', label: 'Two-ink' },
     { value: 'mixed', label: 'Two-ink light · Paper dark' },
   ],
+  homeTop: [
+    { value: 'current', label: 'Today' },
+    { value: 'new', label: 'Nodes + workloads' },
+  ],
+  homeIssues: [
+    { value: 'right', label: 'Right' },
+    { value: 'left', label: 'Left' },
+  ],
+  homeCards: [
+    { value: 'current', label: 'Today' },
+    { value: 'new', label: 'New cards' },
+  ],
+  homeArt: [
+    { value: 'on', label: 'On' },
+    { value: 'off', label: 'Off' },
+  ],
 } as const
 
 export type LabKey = keyof typeof LAB_OPTIONS
@@ -54,6 +70,10 @@ export const LAB_LABELS: Record<LabKey, string> = {
   num: 'Figures',
   glow: 'Page glow',
   art: 'Page drawings',
+  homeTop: 'Home · top section',
+  homeIssues: 'Home · issues column',
+  homeCards: 'Home · cards',
+  homeArt: 'Home · drawings in new cards',
 }
 
 export const DEFAULT_LAB_STATE = Object.fromEntries(

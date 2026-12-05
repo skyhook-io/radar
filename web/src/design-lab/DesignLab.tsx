@@ -3,6 +3,7 @@ import { FlaskConical, X } from 'lucide-react'
 import { PageArtProvider, type PageArtRenderer } from '@skyhook-io/k8s-ui'
 import { applyLabState, DEFAULT_LAB_STATE, LAB_LABELS, LAB_OPTIONS, loadLabState, saveLabState, type LabKey, type LabState } from './labOptions'
 import { PageDrawing } from './PageDrawing'
+import { LabContext } from './labContext'
 import './design-lab.css'
 
 // Turned on by ?design-lab in the URL or Ctrl+Shift+L (Cmd+Shift+L on a Mac).
@@ -35,10 +36,7 @@ export function DesignLab({ children }: { children: ReactNode }) {
   const render = useCallback<PageArtRenderer>(
     (page) =>
       art === 'off' ? null : art === 'mixed' ? (
-        <>
-          <span className="lab-light-only"><PageDrawing page={page} drawingStyle="two-ink" /></span>
-          <span className="lab-dark-only"><PageDrawing page={page} drawingStyle="paper" /></span>
-        </>
+        <PageDrawing page={page} drawingStyle="mixed" />
       ) : (
         <PageDrawing page={page} drawingStyle={art} />
       ),
@@ -49,7 +47,7 @@ export function DesignLab({ children }: { children: ReactNode }) {
 
   return (
     <PageArtProvider render={render}>
-      {children}
+      <LabContext.Provider value={open ? state : DEFAULT_LAB_STATE}>{children}</LabContext.Provider>
       {open && (
         <div className="fixed bottom-3 right-3 z-[9999] w-72 rounded-lg border border-theme-border bg-theme-raised text-theme-text-primary shadow-theme-lg">
           <div className="flex items-center gap-2 px-3 py-2">
@@ -67,7 +65,7 @@ export function DesignLab({ children }: { children: ReactNode }) {
             </button>
           </div>
           {!collapsed && (
-            <div className="space-y-2.5 border-t border-theme-border px-3 pb-3 pt-2.5">
+            <div className="max-h-[70vh] space-y-2.5 overflow-y-auto border-t border-theme-border px-3 pb-3 pt-2.5">
               {(Object.keys(LAB_OPTIONS) as LabKey[]).map((key) => (
                 <div key={key}>
                   <div className="mb-1 text-xs text-theme-text-tertiary">{LAB_LABELS[key]}</div>

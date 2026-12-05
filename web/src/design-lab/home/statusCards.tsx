@@ -1,0 +1,637 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { useMemo } from 'react'
+import { useWorkspaceNavigate } from '../../components/workspace/useWorkspaceNavigate'
+import { clsx } from 'clsx'
+import { formatCompactAge, parseQuantity } from '@skyhook-io/k8s-ui/utils/format'
+import { getArgoApplicationStatus, getRolloutStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils'
+import { getKustomizationStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils-flux'
+import type { AuditCardVulnerabilities } from '@skyhook-io/k8s-ui'
+import {
+  useCapacityOverview,
+  useChanges,
+  useOpenCostSummary,
+  useResources,
+  type DashboardHelmSummary,
+  type DashboardResponse,
+} from '../../api/client'
+import type { APIResource } from '../../types'
+import { useCNPGFleet, cnpgDiscovered } from '../../components/cnpg/useCNPGSidebarWorkspace'
+import { useVeleroWorkspace } from '../../api/velero'
+import { veleroDiscovered } from '../../components/velero/useVeleroSidebarWorkspace'
+import { veleroAttentionCount } from '../../components/velero/attention'
+import { useAgentSandboxWorkspace } from '../../api/agentSandbox'
+import { agentSandboxDiscovered } from '../../components/agentsandbox/data'
+import { useKagentWorkspace } from '../../api/kagent'
+import { kagentAgentsServed } from '../../components/kagent/useKagentSidebarWorkspace'
+import { useSubstrateWorkspace } from '../../api/substrateWorkspace'
+import { substrateDiscovered } from '../../components/substrate/useSubstrateSidebarWorkspace'
+import { coverageIsLowerBound, humanizeCode } from '../../components/capacity/shared'
+import { withZeros } from './LabHomeTop'
+import { AttentionLine, Figure, LabCard, SplitBar, TONE_FILL, type CardTone } from './LabCard'
+
+const ago = (iso?: string) => (iso ? formatCompactAge(iso) : '')
+const levelTone = (level: string): CardTone =>
+  level === 'unhealthy' ? 'crit' : level === 'alert' ? 'alert' : level === 'degraded' ? 'warn' : level === 'healthy' ? 'ok' : 'quiet'
+const has = (resources: APIResource[] | undefined, group: string, name: string) => !!resources?.some((r) => r.group === group && r.name === name)
+
+// ── Recent changes ───────────────────────────────────────────────────────────
+
+const NOISE_KINDS = new Set(['Pod', 'ReplicaSet', 'Event', 'Endpoints', 'EndpointSlice', 'Lease', 'Node', 'ControllerRevision'])
+// Kinds people change on purpose; they lead the list ahead of controller churn.
+const DELIBERATE_KINDS = new Set(['Deployment', 'StatefulSet', 'DaemonSet', 'CronJob', 'Job', 'ConfigMap', 'Secret', 'Service', 'Ingress', 'HTTPRoute', 'HelmRelease', 'Application', 'Kustomization', 'Rollout', 'HorizontalPodAutoscaler', 'PersistentVolumeClaim', 'NetworkPolicy'])
+const CHANGES_LIMIT = 2000
+
+export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; onNavigate: () => void }) {
+  const { data: events } = useChanges({ namespaces, timeRange: '24h', includeK8sEvents: false, includeManaged: false, limit: CHANGES_LIMIT })
+  const capped = (events?.length ?? 0) >= CHANGES_LIMIT
+  const buckets = useMemo(() => {
+    const now = Date.now()
+    const hours = Array.from({ length: 24 }, () => ({ n: 0, bad: 0 }))
+    for (const e of events ?? []) {
+      if (NOISE_KINDS.has(e.kind)) continue
+      const h = Math.floor((now - new Date(e.timestamp).getTime()) / 3_600_000)
+      if (h < 0 || h > 23) continue
+      hours[23 - h].n++
+      if (e.healthState === 'unhealthy' || e.healthState === 'degraded') hours[23 - h].bad++
+    }
+    return hours
+  }, [events])
+  // The newest changes to things people deploy, from the same 24 hours.
+  const latest = useMemo(
+    () =>
+      (events ?? [])
+        .filter((e) => !NOISE_KINDS.has(e.kind))
+        .sort((a, b) => Number(DELIBERATE_KINDS.has(b.kind)) - Number(DELIBERATE_KINDS.has(a.kind)) || Date.parse(b.timestamp) - Date.parse(a.timestamp))
+        .slice(0, 3),
+    [events],
+  )
+  const total = buckets.reduce((s, b) => s + b.n, 0)
+  const max = Math.max(1, ...buckets.map((b) => b.n))
+  return (
+    <LabCard
+      title="Recent changes"
+      art="changes"
+      tone="info"
+      status={events ? `${capped ? '≥' : ''}${total} in 24h` : undefined}
+      calm={!!events && total === 0}
+      calmText="Radar saw no changes in the last 24 hours."
+      partial={capped ? `the newest ${CHANGES_LIMIT} changes; earlier hours may be missing` : undefined}
+      onNavigate={onNavigate}
+      span={2}
+    >
+      <div className="flex h-14 items-end gap-[3px]" aria-label={`${total} changes in the last 24 hours, by hour`}>
+        {buckets.map((b, i) => (
+          <div key={i} className="flex flex-1 flex-col-reverse overflow-hidden rounded-[3px]" style={{ height: `${Math.max(b.n ? 8 : 3, (b.n / max) * 100)}%` }} title={`${23 - i}h ago: ${b.n} changes`}>
+            <div className={clsx('w-full', b.n ? 'bg-sky-500/70' : 'bg-theme-elevated')} style={{ flex: Math.max(b.n - b.bad, b.n ? 0 : 1) }} />
+            {b.bad > 0 && <div className="w-full bg-amber-500" style={{ flex: b.bad }} />}
+          </div>
+        ))}
+      </div>
+      <div className="mt-1 flex justify-between text-[10px] text-theme-text-tertiary"><span>24h ago</span><span>now</span></div>
+      <div className="mt-2 space-y-1">
+        {latest.map((e) => (
+          <AttentionLine key={e.id} tone={e.healthState === 'unhealthy' || e.healthState === 'degraded' ? 'warn' : 'info'} name={e.name} reason={`${e.kind} · ${e.diff?.summary || e.reason || (e.eventType === 'add' ? 'created' : e.eventType === 'delete' ? 'deleted' : 'updated')}`} age={ago(e.timestamp)} />
+        ))}
+      </div>
+    </LabCard>
+  )
+}
+
+// ── Helm ─────────────────────────────────────────────────────────────────────
+
+export function HelmCard({ data, onNavigate }: { data?: DashboardHelmSummary; onNavigate: () => void }) {
+  if (!data || data.total === 0 && !data.restricted && !data.error) return null
+  if (data.restricted || data.error) {
+    return (
+      <LabCard title="Helm" art="helm" tone="quiet" status="Couldn't check" partial={data.restricted ? "you can’t read Helm’s release records" : data.error} onNavigate={onNavigate}>
+        <div className="text-xs text-theme-text-secondary">Radar couldn't read Helm releases here, so nothing below is a health verdict.</div>
+      </LabCard>
+    )
+  }
+  const failed = data.releases.filter((r) => r.status === 'failed')
+  const pending = data.releases.filter((r) => r.status.startsWith('pending'))
+  const degraded = data.releases.filter((r) => r.status === 'deployed' && r.resourceHealth && r.resourceHealth !== 'healthy' && r.resourceHealth !== 'unknown')
+  const partial = data.releases.length < data.total
+  const plus = (n: number) => (partial && n === data.releases.length ? `${n}+` : n)
+  const bad = [...failed, ...pending, ...degraded]
+  const unread = data.unreadNamespaces ? "some namespaces weren’t read" : data.releases.some((r) => r.statusUnreadCount) ? "some workloads’ live status wasn’t read" : undefined
+  // The dashboard sends the six releases that most need a look; more than that
+  // and the rest are known only by count.
+  const unseen = partial && bad.length === data.releases.length ? `only ${data.releases.length} of ${data.total} releases were listed` : undefined
+  return (
+    <LabCard
+      title="Helm"
+      art="helm"
+      tone={failed.length ? 'crit' : pending.length || degraded.length ? 'warn' : 'ok'}
+      status={failed.length ? `${plus(failed.length)} failed` : pending.length ? `${pending.length} pending` : `${data.total} releases`}
+      calm={bad.length === 0}
+      partial={unread ?? unseen}
+      calmText={<><span className="font-medium text-theme-text-primary">{data.total} releases</span>, all deployed and their workloads healthy.</>}
+      onNavigate={onNavigate}
+    >
+      <div className="flex gap-6">
+        <Figure value={data.total} label="releases" />
+        <Figure value={plus(failed.length)} label="failed" tone={failed.length ? 'crit' : undefined} />
+        <Figure value={pending.length} label="pending" tone={pending.length ? 'warn' : undefined} />
+        {degraded.length > 0 && <Figure value={degraded.length} label="unhealthy" tone="warn" />}
+      </div>
+      <div className="mt-auto space-y-1 pt-3">
+        {bad.slice(0, 3).map((r) => (
+          <AttentionLine key={`${r.namespace}/${r.name}`} tone={r.status === 'failed' ? 'crit' : 'warn'} name={r.name} reason={r.status === 'deployed' ? `resources ${r.resourceHealth}` : `${r.status} · ${r.chart} ${r.chartVersion}`} />
+        ))}
+      </div>
+    </LabCard>
+  )
+}
+
+// ── GitOps ───────────────────────────────────────────────────────────────────
+
+export function GitOpsCard({ data, apiResources, onNavigate }: { data: DashboardResponse; apiResources?: APIResource[]; onNavigate: () => void }) {
+  const argo = has(apiResources, 'argoproj.io', 'applications')
+  const flux = has(apiResources, 'kustomize.toolkit.fluxcd.io', 'kustomizations')
+  const { data: apps } = useResources<any>('applications', undefined, 'argoproj.io', { enabled: argo })
+  const { data: kss } = useResources<any>('kustomizations', undefined, 'kustomize.toolkit.fluxcd.io', { enabled: flux })
+  if (!argo && !flux) return null
+  const rows = [
+    ...(apps ?? []).map((a) => ({ name: a.metadata.name, sync: a.status?.sync?.status as string | undefined, health: a.status?.health?.status as string | undefined, level: getArgoApplicationStatus(a).level })),
+    ...(kss ?? []).map((k) => ({ name: k.metadata.name, sync: undefined, health: undefined, level: getKustomizationStatus(k).level })),
+  ]
+  // Argo applications come first in rows; only they have a sync status.
+  const argoRows = rows.slice(0, (apps ?? []).length)
+  const synced = argoRows.filter((r) => r.sync === 'Synced').length
+  const outOfSync = argoRows.filter((r) => r.sync === 'OutOfSync').length
+  const unknownHealth = rows.filter((r) => r.level === 'neutral' || r.level === 'unknown').length
+  const healthy = rows.filter((r) => r.level === 'healthy').length
+  const unhealthy = rows.filter((r) => r.level === 'unhealthy').length
+  const degraded = rows.filter((r) => r.level === 'degraded' || r.level === 'alert').length
+  const crashing = data.gitopsControllers?.controllers.find((c) => c.status === 'crashing')
+  const controllerDown = data.gitopsControllers?.controllers.find((c) => c.status === 'degraded' || c.status === 'pending')
+  const bad = rows.filter((r) => r.level !== 'healthy' && r.level !== 'neutral' && r.level !== 'unknown').sort((a, b) => (a.level === 'unhealthy' ? -1 : 0) - (b.level === 'unhealthy' ? -1 : 0))
+  const title = argo && flux ? 'GitOps' : argo ? 'Argo CD' : 'Flux'
+  const loaded = (!argo || apps) && (!flux || kss)
+  return (
+    <LabCard
+      title={title}
+      art="gitops"
+      tone={crashing || unhealthy ? 'crit' : degraded || outOfSync ? 'warn' : 'ok'}
+      status={crashing ? `${crashing.name} ${crashing.crashReason ?? 'crashing'}` : controllerDown ? `${controllerDown.name} ${controllerDown.ready}/${controllerDown.total} ready` : bad.length ? `${bad.length} need attention` : `${rows.length} apps`}
+      calm={!!loaded && rows.length > 0 && bad.length === 0 && !crashing && !controllerDown && outOfSync === 0 && unknownHealth === 0}
+      partial={loaded && rows.length === 0 ? 'no applications are readable here' : undefined}
+      calmText={<><span className="font-medium text-theme-text-primary">{rows.length} {argo ? 'applications' : 'Kustomizations'}</span> synced and healthy.</>}
+      onNavigate={onNavigate}
+    >
+      <div className="space-y-2">
+        {argo && (
+          <BarRow label="Sync" value={`${synced}/${argoRows.length}`} parts={[{ value: synced, tone: 'ok' }, { value: outOfSync, tone: 'warn' }, { value: argoRows.length - synced - outOfSync, tone: 'quiet' }]} />
+        )}
+        <BarRow label="Health" value={`${healthy}/${rows.length}`} parts={[{ value: healthy, tone: 'ok' }, { value: degraded, tone: 'warn' }, { value: unhealthy, tone: 'crit' }, { value: rows.length - healthy - degraded - unhealthy, tone: 'quiet' }]} />
+      </div>
+      <div className="mt-auto space-y-1 pt-3">
+        {bad.slice(0, 2).map((r) => (
+          <AttentionLine key={r.name} tone={levelTone(r.level)} name={r.name} reason={[r.health, r.sync].filter(Boolean).join(' · ') || r.level} />
+        ))}
+      </div>
+    </LabCard>
+  )
+}
+
+function BarRow({ label, value, parts }: { label: string; value: string; parts: { value: number; tone: CardTone }[] }) {
+  return (
+    <div className="grid grid-cols-[52px_1fr_auto] items-center gap-3 text-xs">
+      <span className="text-theme-text-secondary">{label}</span>
+      <SplitBar parts={parts} />
+      <span className="num tabular-nums text-theme-text-primary">{value}</span>
+    </div>
+  )
+}
+
+// ── Argo Rollouts ────────────────────────────────────────────────────────────
+
+export function RolloutsCard({ apiResources, onNavigateToKind }: { apiResources?: APIResource[]; onNavigateToKind: (kind: string, group?: string) => void }) {
+  const present = has(apiResources, 'argoproj.io', 'rollouts')
+  const { data: rollouts } = useResources<any>('rollouts', undefined, 'argoproj.io', { enabled: present })
+  if (!present || !rollouts?.length) return null
+  const moving = rollouts.filter((r) => ['Progressing', 'Paused'].includes(r.status?.phase))
+  const degraded = rollouts.filter((r) => getRolloutStatus(r).level === 'unhealthy' || r.status?.phase === 'Degraded')
+  const paused = rollouts.filter((r) => r.status?.phase === 'Paused')
+  const unreported = rollouts.filter((r) => !r.status?.phase)
+  return (
+    <LabCard
+      title="Argo Rollouts"
+      art="rollouts"
+      tone={degraded.length ? 'crit' : moving.length ? 'info' : 'ok'}
+      status={degraded.length ? `${degraded.length} degraded` : moving.length ? `${moving.length} in progress` : `${rollouts.length} rollouts`}
+      calm={moving.length === 0 && degraded.length === 0 && unreported.length === 0}
+      partial={unreported.length ? `${unreported.length} report no phase yet` : undefined}
+      calmText={<><span className="font-medium text-theme-text-primary">{rollouts.length} rollouts</span>, all on their stable version.</>}
+      onNavigate={() => onNavigateToKind('rollouts', 'argoproj.io')}
+    >
+      <div className="space-y-2.5">
+        {[...degraded, ...moving.filter((r) => !degraded.includes(r))].slice(0, 2).map((r) => {
+          const blueGreen = !!r.spec?.strategy?.blueGreen
+          const steps: any[] = r.spec?.strategy?.canary?.steps ?? []
+          const index = Math.min(r.status?.currentStepIndex ?? 0, steps.length)
+          const weight: number | undefined = steps.slice(0, index).reverse().find((step) => step.setWeight !== undefined)?.setWeight
+          const isDegraded = degraded.includes(r)
+          return (
+            <div key={r.metadata.uid ?? r.metadata.name}>
+              <div className="flex items-baseline gap-2 text-xs">
+                <span className="font-medium text-theme-text-primary">{r.metadata.name}</span>
+                <span className="text-theme-text-secondary">{isDegraded ? r.status?.message || 'degraded' : blueGreen ? (r.status?.phase === 'Paused' ? 'blue-green: waiting to promote' : 'blue-green: preview starting') : steps.length ? `step ${index} of ${steps.length}` : r.status?.phase}{weight !== undefined ? ` · set to ${weight}% traffic` : ''}</span>
+                {r.status?.phase === 'Paused' && <span className="ml-auto text-theme-text-tertiary">paused</span>}
+              </div>
+              <div className="mt-1 flex gap-[2px]">
+                {!blueGreen && (steps.length ? steps : [0]).map((_, i) => (
+                  <div key={i} className={clsx('h-1.5 flex-1 rounded-full', isDegraded ? 'bg-red-500/70' : i < index ? 'bg-sky-500' : 'bg-theme-elevated')} />
+                ))}
+              </div>
+            </div>
+          )
+        })}
+      </div>
+      <div className="mt-auto flex gap-6 pt-3">
+        <Figure value={rollouts.length} label="rollouts" />
+        <Figure value={paused.length} label="paused" tone={paused.length ? 'warn' : undefined} />
+        <Figure value={degraded.length} label="degraded" tone={degraded.length ? 'crit' : undefined} />
+      </div>
+    </LabCard>
+  )
+}
+
+// ── CloudNativePG ────────────────────────────────────────────────────────────
+
+export function PostgresCard({ namespaces, apiResources }: { namespaces: string[]; apiResources?: APIResource[] }) {
+  const navigate = useWorkspaceNavigate()
+  const present = cnpgDiscovered(apiResources)
+  const { fleet } = useCNPGFleet(namespaces, present, false)
+  if (!present || !fleet || fleet.rows.length === 0) return null
+  const attention = fleet.rows.filter((r) => r.attention)
+  const protection = fleet.categoryCounts.protection
+  const incomplete = fleet.incompleteKinds.length ? `${fleet.incompleteKinds.join(', ')} not fully read` : undefined
+  return (
+    <LabCard
+      title="Postgres"
+      art="cnpg"
+      tone={attention.some((r) => r.problems.some((p) => p.severity === 'critical')) ? 'crit' : attention.length ? 'warn' : 'ok'}
+      status={attention.length ? `${fleet.attentionCount} need attention` : `${fleet.rows.length} clusters`}
+      calm={attention.length === 0}
+      partial={incomplete}
+      calmText={<><span className="font-medium text-theme-text-primary">{fleet.rows.length} clusters</span>, all instances ready; no backup or archiving failures reported.</>}
+      onNavigate={() => navigate('/cnpg')}
+    >
+      <div className="space-y-1.5">
+        {[...attention, ...fleet.rows.filter((r) => !r.attention)].slice(0, 4).map((r) => {
+          const ready = r.instances.ready ?? 0
+          const desired = r.instances.desired ?? 0
+          return (
+            <div key={r.key} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 text-xs">
+              <span className="truncate font-medium text-theme-text-primary">{r.name}</span>
+              <span className="flex gap-[3px]" title={`${ready} of ${desired} instances ready`}>
+                {r.hibernated ? <span className="text-[11px] text-theme-text-tertiary">hibernated</span> : Array.from({ length: desired }, (_, i) => (
+                  <span key={i} className={clsx('h-2.5 w-2.5 rounded-full', i < ready ? TONE_FILL.ok : TONE_FILL.crit)} />
+                ))}
+              </span>
+                      <span className={clsx('col-span-2 truncate text-[11px]', r.problems.some((p) => p.severity === 'critical') ? 'text-red-600 dark:text-red-400' : r.attention ? 'text-amber-600 dark:text-amber-400' : 'text-theme-text-tertiary')}>
+                {r.attention ? r.problems[0]?.title ?? r.protection.summary.text : r.protection.summary.text}
+              </span>
+            </div>
+          )
+        })}
+      </div>
+      {protection > 0 && <div className="mt-auto pt-2 text-xs text-theme-text-tertiary">{protection} with backup or archiving problems</div>}
+    </LabCard>
+  )
+}
+
+// ── Velero ───────────────────────────────────────────────────────────────────
+
+const LATE_STATES = new Set(['late', 'probablyLate', 'lateOrHeld', 'held', 'rejected', 'cannotRun'])
+
+export function BackupsCard({ apiResources }: { apiResources?: APIResource[] }) {
+  const navigate = useWorkspaceNavigate()
+  const present = veleroDiscovered(apiResources)
+  const { data } = useVeleroWorkspace({ enabled: present })
+  if (!present || !data?.installed || data.schedules.length === 0) return null
+  const attention = veleroAttentionCount(data)
+  const newestGood = data.schedules
+    .map((s) => s.runs.newestCompleted?.completed)
+    .filter((t): t is string => !!t)
+    .sort()
+    .at(-1)
+  const failedNewest = data.schedules.filter((s) => s.runs.newest && /Failed/.test(s.runs.newest.phase ?? ''))
+  const n = attention.count ?? 0
+  const paused = data.schedules.filter((s) => s.state === 'paused').length
+  return (
+    <LabCard
+      title="Backups"
+      art="velero"
+      tone={failedNewest.length ? 'crit' : n ? 'warn' : 'ok'}
+      status={n ? `${attention.lowerBound ? '≥' : ''}${n} need attention` : newestGood ? `Last good ${ago(newestGood)} ago` : undefined}
+      calm={n === 0 && failedNewest.length === 0 && paused === 0}
+      partial={attention.lowerBound ? "some Velero data couldn’t be read" : undefined}
+      calmText={<><span className="font-medium text-theme-text-primary">{data.schedules.length} schedules</span> on time{newestGood ? `; the last good backup finished ${ago(newestGood)} ago.` : '.'}</>}
+      onNavigate={() => navigate('/velero')}
+    >
+      <div className="space-y-1.5">
+        {data.schedules.slice(0, 4).map((s) => {
+          const last = s.runs.newestCompleted?.completed
+          const failed = failedNewest.includes(s)
+          const tone: CardTone = failed ? 'crit' : s.attention || LATE_STATES.has(s.state) ? 'warn' : s.state === 'paused' ? 'quiet' : 'ok'
+          return (
+            <div key={`${s.namespace}/${s.name}`} className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 text-xs">
+              <span className="flex min-w-0 items-center gap-2">
+                <span className={clsx('h-1.5 w-1.5 shrink-0 rounded-full', TONE_FILL[tone])} />
+                <span className="truncate text-theme-text-primary">{s.name}</span>
+                <span className="truncate text-theme-text-tertiary">{s.cron}</span>
+              </span>
+              <span className={clsx('tabular-nums', tone === 'crit' ? 'text-red-600 dark:text-red-400' : tone === 'warn' ? 'text-amber-600 dark:text-amber-400' : 'text-theme-text-secondary')}>
+                {failed ? `${s.runs.newest?.phase}` : s.state === 'paused' ? 'paused' : last ? `${ago(last)} ago` : 'no good run'}
+              </span>
+            </div>
+          )
+        })}
+      </div>
+      {data.schedules.length > 4 && <div className="mt-auto pt-2 text-xs text-theme-text-tertiary">+{data.schedules.length - 4} more schedules</div>}
+    </LabCard>
+  )
+}
+
+// ── AI agents (Agent Substrate, Agent Sandbox, kagent) ────────────────────────
+
+export function AgentsCard({ namespaces, apiResources }: { namespaces: string[]; apiResources?: APIResource[] }) {
+  const navigate = useWorkspaceNavigate()
+  const sub = substrateDiscovered(apiResources)
+  const box = agentSandboxDiscovered(apiResources)
+  const kag = kagentAgentsServed(apiResources)
+  const { data: substrate } = useSubstrateWorkspace(sub, { pollMs: 60_000 })
+  const { data: sandbox } = useAgentSandboxWorkspace(namespaces, { enabled: box })
+  const { data: kagent } = useKagentWorkspace(namespaces, kag)
+  if (!sub && !box && !kag) return null
+  const rows: { key: string; label: string; path: string; figures: string; problem?: string; tone: CardTone }[] = []
+  if (sub && substrate) {
+    const a = substrate.summary.actors
+    const w = substrate.summary.workers
+    const crit = substrate.needsAttention.some((x) => x.severity === 'critical')
+    rows.push({
+      key: 'substrate', label: 'Agent Substrate', path: '/substrate',
+      figures: [a && `${a.total} actors`, w && `${w.active}/${w.total} workers`].filter(Boolean).join(' · '),
+      problem: substrate.needsAttention.length ? `${substrate.needsAttention.length} need attention${a?.crashed ? ` · ${a.crashed} crashed` : ''}` : undefined,
+      tone: crit ? 'crit' : substrate.needsAttention.length ? 'warn' : 'ok',
+    })
+  }
+  if (box && sandbox) {
+    const s = sandbox.counts.sandboxes
+    rows.push({
+      key: 'sandbox', label: 'Agent Sandbox', path: '/agent-sandbox',
+      figures: s ? `${s.running} running of ${s.total}` : '',
+      problem: sandbox.attentionTotal ? `${sandbox.attentionTotal} need attention${s?.unschedulable ? ` · ${s.unschedulable} unschedulable` : ''}` : undefined,
+      tone: sandbox.attentionTotal ? 'warn' : 'ok',
+    })
+  }
+  if (kag && kagent) {
+    const c = kagent.counts
+    rows.push({
+      key: 'kagent', label: 'kagent', path: '/kagent',
+      figures: `${c.agents.n} agents · ${c.mcpServers.n} MCP servers`,
+      problem: c.findings.n ? `${c.findings.n} findings${c.critical.n ? `, ${c.critical.n} critical` : ''}` : undefined,
+      tone: c.critical.n ? 'crit' : c.findings.n ? 'warn' : 'ok',
+    })
+  }
+  const bad = rows.filter((r) => r.problem)
+  const gaps = [
+    sub && !substrate && 'Agent Substrate not read yet',
+    sub && substrate && substrate.apiTier.state !== 'connected' && "Agent Substrate’s API isn’t connected",
+    sub && substrate && substrate.checks.some((c) => !c.ran) && "some Agent Substrate checks didn’t run",
+    box && sandbox && (!sandbox.attentionComplete || sandbox.counts.sandboxes?.lowerBound) && "some sandboxes weren’t read",
+    kag && kagent && (kagent.counts.findings.lowerBound || kagent.counts.agents.lowerBound) && "some kagent objects weren’t read",
+  ].filter(Boolean) as string[]
+  const worst: CardTone = bad.some((r) => r.tone === 'crit') ? 'crit' : bad.length ? 'warn' : 'ok'
+  const only = rows.length === 1 ? rows[0] : undefined
+  return (
+    <LabCard
+      title={only?.label ?? 'AI agents'}
+      art="agents"
+      tone={worst}
+      status={bad.length ? (only ? only.problem : `${bad.length} need attention`) : undefined}
+      calm={rows.length > 0 && bad.length === 0}
+      partial={gaps.length ? gaps.join('; ') : undefined}
+      calmText={<>{rows.map((r) => <div key={r.key}><span className="font-medium text-theme-text-primary">{r.label}</span> · {r.figures}</div>)}<div className="text-theme-text-tertiary">Nothing needs attention.</div></>}
+      onNavigate={() => navigate((bad[0] ?? rows[0])?.path ?? '/')}
+    >
+      <div className="space-y-2.5">
+        {rows.map((r) => (
+          <div key={r.key} className="text-xs">
+            <div className="flex items-baseline gap-2">
+              <span className={clsx('relative top-[-1px] h-1.5 w-1.5 shrink-0 rounded-full', TONE_FILL[r.tone])} />
+              <span className="font-medium text-theme-text-primary">{r.label}</span>
+              <span className="ml-auto text-theme-text-tertiary">{r.figures}</span>
+            </div>
+            {r.problem && <div className={clsx('pl-3.5', r.tone === 'crit' ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400')}>{r.problem}</div>}
+          </div>
+        ))}
+      </div>
+    </LabCard>
+  )
+}
+
+// ── Storage ──────────────────────────────────────────────────────────────────
+
+export function StorageCard({ data, onNavigateToKind }: { data: DashboardResponse; onNavigateToKind: (kind: string) => void }) {
+  const p = withZeros(data.resourceCounts).pvcs
+  if (!p || p.total === 0) return null
+  const lost = p.unbound
+  return (
+    <LabCard
+      title="Storage"
+      art="storage"
+      tone={lost > 0 ? 'crit' : p.pending ? 'warn' : 'ok'}
+      status={lost > 0 ? `${lost} not bound` : p.pending ? `${p.pending} pending` : `${p.total} volumes`}
+      calm={p.pending === 0 && lost === 0}
+      calmText={<><span className="font-medium text-theme-text-primary">{p.total} volume claims</span>, all bound.</>}
+      onNavigate={() => onNavigateToKind('persistentvolumeclaims')}
+    >
+      <SplitBar parts={[{ value: p.bound, tone: 'ok' }, { value: p.pending, tone: 'warn' }, { value: lost, tone: 'crit' }]} />
+      <div className="mt-3 flex gap-6">
+        <Figure value={p.bound} label="bound" />
+        <Figure value={p.pending} label="pending" tone={p.pending ? 'warn' : undefined} />
+        <Figure value={lost} label="lost or released" tone={lost ? 'crit' : undefined} />
+      </div>
+    </LabCard>
+  )
+}
+
+// ── Capacity ─────────────────────────────────────────────────────────────────
+
+export function CapacityLabCard({ enabled, onNavigate }: { enabled: boolean; onNavigate: () => void }) {
+  const { data } = useCapacityOverview({ enabled })
+  if (!enabled || !data || data.groups.length === 0) return null
+  const denied = data.state === 'denied'
+  const actions = data.summary.actions ?? []
+  const worst = actions.find((a) => a.highestSeverity === 'critical') ?? actions.find((a) => a.highestSeverity === 'warning')
+  const pending = data.summary.pendingPodCount ?? 0
+  const pendingFloor = coverageIsLowerBound(data.coverage.pods) ? '≥' : ''
+  const groups = [...data.groups].sort((a, b) => b.nodeCount - a.nodeCount).slice(0, 4)
+  return (
+    <LabCard
+      title="Capacity"
+      art={worst || pending ? 'capacity-alert' : 'capacity'}
+      tone={worst?.highestSeverity === 'critical' ? 'crit' : worst || pending ? 'warn' : 'ok'}
+      status={pending ? `${pendingFloor}${pending} pods waiting` : worst ? humanizeCode(worst.code) : `${data.groups.length} node groups`}
+      partial={denied ? "Karpenter’s objects aren’t readable to you" : undefined}
+      onNavigate={onNavigate}
+    >
+      <div className="space-y-1.5">
+        <div className="grid grid-cols-[minmax(0,92px)_1fr_1fr] gap-3 text-[11px] text-theme-text-tertiary"><span /><span>CPU</span><span>Memory</span></div>
+        {groups.map((g) => {
+          const share = (resource: string) => {
+            const alloc = parseQuantity(g.allocatable?.resources[resource]) ?? 0
+            const req = parseQuantity(g.scheduledRequests?.resources[resource]) ?? 0
+            return alloc ? Math.round((req / alloc) * 100) : undefined
+          }
+          return (
+            <div key={g.id} className="grid grid-cols-[minmax(0,92px)_1fr_1fr] items-center gap-3 text-xs">
+              <span className="truncate text-theme-text-secondary" title={`${g.name} · ${g.readyNodeCount}/${g.nodeCount} nodes ready`}>{g.name}</span>
+              {(['cpu', 'memory'] as const).map((resource) => {
+                const pct = share(resource)
+                return (
+                  <span key={resource} className="flex items-center gap-2">
+                    <span className="h-2 flex-1 rounded-full bg-theme-elevated">
+                      <span className={clsx('block h-full rounded-full', (pct ?? 0) >= 90 ? 'bg-amber-500' : 'bg-sky-500/70')} style={{ width: `${Math.min(100, pct ?? 0)}%` }} />
+                    </span>
+                    <span className="num w-8 text-right tabular-nums text-theme-text-primary">{pct !== undefined ? `${pct}%` : '—'}</span>
+                  </span>
+                )
+              })}
+            </div>
+          )
+        })}
+      </div>
+      <div className="mt-auto pt-2 text-xs text-theme-text-tertiary">Share of each node group already reserved by running pods</div>
+    </LabCard>
+  )
+}
+
+// ── Cost ─────────────────────────────────────────────────────────────────────
+
+export function CostLabCard({ namespaces, onNavigate }: { namespaces: string[]; onNavigate: () => void }) {
+  const { data } = useOpenCostSummary(true, namespaces)
+  if (!data?.available || data.totalHourlyCost === undefined) return null
+  const cur = data.currency === 'USD' || !data.currency ? '$' : `${data.currency} `
+  const perDay = data.totalHourlyCost * 24
+  const idle = data.totalIdleCost !== undefined && data.totalHourlyCost ? (data.totalIdleCost / data.totalHourlyCost) * 100 : undefined
+  const top = [...(data.namespaces ?? [])].sort((a, b) => b.hourlyCost - a.hourlyCost).slice(0, 3)
+  const maxNs = Math.max(0.0001, ...top.map((n) => n.hourlyCost))
+  return (
+    <LabCard title="Cost" art="cost" tone="quiet" status={`≈ ${cur}${Math.round(perDay * 30).toLocaleString()} / month at today's rate`} onNavigate={onNavigate}>
+      <div className="flex gap-6">
+        <Figure value={`${cur}${Math.round(perDay).toLocaleString()}`} label="per day" />
+        {idle !== undefined && !data.efficiencyUnavailable && <Figure value={`${Math.round(idle)}%`} label="idle" tone={idle > 40 ? 'warn' : undefined} />}
+      </div>
+      <div className="mt-3 space-y-1">
+        {top.map((n) => (
+          <div key={n.name} className="grid grid-cols-[minmax(0,96px)_1fr_auto] items-center gap-3 text-xs">
+            <span className="truncate text-theme-text-secondary">{n.name}</span>
+            <div className="h-1.5 rounded-full bg-theme-elevated"><div className="h-full rounded-full bg-theme-text-tertiary/60" style={{ width: `${(n.hourlyCost / maxNs) * 100}%` }} /></div>
+            <span className="num tabular-nums text-theme-text-primary">{cur}{Math.round(n.hourlyCost * 24)}/d</span>
+          </div>
+        ))}
+      </div>
+    </LabCard>
+  )
+}
+
+// ── Checks, vulnerabilities, certificates, network policy ─────────────────────
+
+export function ChecksCard({ data, onNavigate }: { data: DashboardResponse; onNavigate: () => void }) {
+  const a = data.audit
+  if (!a) return null
+  const cats = Object.entries(a.categories).filter(([, c]) => c.danger + c.warning > 0).sort(([, x], [, y]) => y.danger - x.danger || y.warning - x.warning).slice(0, 3)
+  return (
+    <LabCard title="Best practices" art="checks" tone={a.danger ? 'crit' : a.warning ? 'warn' : 'ok'} status={a.danger ? `${a.danger} high` : a.warning ? `${a.warning} medium` : 'All passing'} partial={a.missingInputs?.length ? `${a.missingInputs.join(', ')} not read` : undefined} onNavigate={onNavigate}>
+      <SplitBar parts={[{ value: a.danger, tone: 'crit' }, { value: a.warning, tone: 'warn' }, { value: a.passing, tone: 'ok' }]} />
+      <div className="mt-3 flex gap-6">
+        <Figure value={a.danger} label="high" tone={a.danger ? 'crit' : undefined} />
+        <Figure value={a.warning} label="medium" tone={a.warning ? 'warn' : undefined} />
+        <Figure value={a.passing} label="passing" />
+      </div>
+      <div className="mt-auto space-y-0.5 pt-3">
+        {cats.map(([name, c]) => (
+          <div key={name} className="flex justify-between text-xs">
+            <span className="text-theme-text-secondary">{name}</span>
+            <span className="tabular-nums text-theme-text-tertiary">{[c.danger && `${c.danger} high`, c.warning && `${c.warning} medium`].filter(Boolean).join(' · ')}</span>
+          </div>
+        ))}
+      </div>
+    </LabCard>
+  )
+}
+
+export function VulnerabilitiesCard({ row }: { row?: AuditCardVulnerabilities }) {
+  if (!row) return null
+  if (row.readFailed) {
+    return <LabCard title="Vulnerabilities" art="vulnerabilities" tone="quiet" status="Couldn't check" partial="the scan reports couldn't be read" onNavigate={row.onNavigate} />
+  }
+  const lb = row.certainty === 'lower_bound' ? '≥' : ''
+  return (
+    <LabCard
+      title="Vulnerabilities"
+      art="vulnerabilities"
+      tone={row.imagesWithCritical ? 'crit' : row.fixableCriticalHigh ? 'warn' : 'ok'}
+      status={row.imagesWithCritical ? `${lb}${row.imagesWithCritical} images with critical CVEs` : undefined}
+      calm={row.imagesWithCritical === 0 && row.fixableCriticalHigh === 0}
+      partial={row.certainty !== 'exact' ? "some running images aren’t scanned or their reports aren’t readable" : undefined}
+      calmText="No critical CVEs in the scanned images."
+      onNavigate={row.onNavigate}
+    >
+      <div className="flex gap-6">
+        <Figure value={`${lb}${row.imagesWithCritical}`} label="images with critical" tone={row.imagesWithCritical ? 'crit' : undefined} />
+        <Figure value={`${lb}${row.fixableCriticalHigh}`} label="fixable critical + high" tone={row.fixableCriticalHigh ? 'warn' : undefined} />
+      </div>
+    </LabCard>
+  )
+}
+
+export function CertificatesCard({ data, onNavigate }: { data: DashboardResponse; onNavigate: () => void }) {
+  const c = data.certificateHealth
+  if (!c || c.total === 0) return null
+  const bad = c.expired + c.critical
+  return (
+    <LabCard
+      title="Certificates"
+      art="certificates"
+      tone={bad ? 'crit' : c.warning ? 'warn' : 'ok'}
+      status={c.expired ? `${c.expired} expired` : c.critical ? `${c.critical} expire within a week` : c.warning ? `${c.warning} expiring` : undefined}
+      calm={bad === 0 && c.warning === 0}
+      calmText={<><span className="font-medium text-theme-text-primary">{c.total} certificates</span>, none expiring soon.</>}
+      onNavigate={onNavigate}
+    >
+      <SplitBar parts={[{ value: c.expired, tone: 'crit' }, { value: c.critical, tone: 'alert' }, { value: c.warning, tone: 'warn' }, { value: c.healthy, tone: 'ok' }]} />
+      <div className="mt-3 flex gap-6">
+        <Figure value={c.total} label="certificates" />
+        <Figure value={c.warning} label="expiring soon" tone={c.warning ? 'warn' : undefined} />
+        <Figure value={bad} label="expired or < 7d" tone={bad ? 'crit' : undefined} />
+      </div>
+    </LabCard>
+  )
+}
+
+export function NetworkPolicyCard({ data, onNavigate }: { data: DashboardResponse; onNavigate: () => void }) {
+  const n = data.networkPolicyCoverage
+  if (!n || n.totalWorkloads === 0) return null
+  const pct = Math.round((n.coveredWorkloads / n.totalWorkloads) * 100)
+  const staged = n.coveredWorkloadsIfStaged !== undefined ? Math.round((n.coveredWorkloadsIfStaged / n.totalWorkloads) * 100) : undefined
+  const gain = Math.max(0, (n.coveredWorkloadsIfStaged ?? n.coveredWorkloads) - n.coveredWorkloads)
+  const notCounted = (n.ignoredNamespaceWorkloads ?? 0) + (n.hostNetworkWorkloads ?? 0)
+  return (
+    <LabCard title="Network policy" art={pct < 50 ? 'netpol-alert' : 'netpol'} tone="quiet" status={`${n.totalPolicies} ${n.totalPolicies === 1 ? 'policy' : 'policies'}`} onNavigate={onNavigate}>
+      <div className="flex items-baseline gap-2">
+        <span className="num text-2xl font-semibold leading-none tabular-nums text-theme-text-primary">{pct}%</span>
+        <span className="text-xs text-theme-text-secondary">of workloads matched by an enforced policy</span>
+      </div>
+      <SplitBar className="mt-3" parts={[{ value: n.coveredWorkloads, tone: 'ok' }, { value: gain, tone: 'info' }, { value: n.totalWorkloads - n.coveredWorkloads - gain, tone: 'quiet' }]} />
+      <div className="mt-auto pt-2 text-xs text-theme-text-tertiary">
+        {n.coveredWorkloads} of {n.totalWorkloads} workloads{notCounted ? ` (${notCounted} not counted: system namespaces or host network)` : ''}{staged !== undefined && staged !== pct ? ` · ${staged}% if staged policies enforce` : ''}
+      </div>
+    </LabCard>
+  )
+}

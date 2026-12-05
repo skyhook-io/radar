@@ -41,6 +41,9 @@ import { RadarVersionLine } from './RadarVersionLine'
 import { IssueDiagnoseButton, useIssueDiagnoseShown } from '../diagnose/LocalDiagnoseAction'
 import { recordUsageEvent } from '../../api/usage-data'
 import { HOVER_REVEAL_ACTION, HOVER_REVEAL_HIT, HOVER_REVEAL_REST } from '../../utils/animation'
+import { useLab } from '../../design-lab/labContext'
+import { LabHomeTop } from '../../design-lab/home/LabHomeTop'
+import { LabHomeCards } from '../../design-lab/home/LabHomeCards'
 
 interface HomeViewProps {
   namespaces: string[]
@@ -86,6 +89,8 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
     && getVersionUpdateStatus(versionInfo.currentVersion, versionInfo.latestVersion).tier !== 'none'
   const { data: installationManager, isLoading: installationManagerLoading } = useCloudConnectSelf(showHomeUpgrade)
 
+  const lab = useLab()
+
   // CRDs and Helm load lazily after main dashboard to keep initial load fast
   const { data: crdsData } = useDashboardCRDs(namespaces)
   const { data: helmData } = useDashboardHelm(namespaces)
@@ -128,7 +133,15 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
           </div>
         )}
         {/* Row 1: Cluster Health Card (combined health + resource counts) */}
-        <ClusterHealthCard
+        {lab.homeTop === 'new' ? (
+          <LabHomeTop
+            data={data}
+            namespaces={namespaces}
+            freshness={<FreshnessControl mode="auto" dataUpdatedAt={dataUpdatedAt} onRefresh={() => refetch()} connectionState={connection.state} />}
+            onNavigateToKind={onNavigateToResourceKind}
+            onNavigateToView={onNavigateToView}
+          />
+        ) : <ClusterHealthCard
           vulnerabilityTools={hasVulnerabilityReports(apiResources)}
           // A local install shows its version in Settings and upgrades through
           // the update notification; an in-cluster one is upgraded by whoever
@@ -166,12 +179,27 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
           onNavigateToUpgradeImpact={onNavigateToUpgradeImpact}
           onWarningEventsClick={() => onNavigateToView('timeline', { view: 'list', filter: 'warnings', time: 'all' })}
           onIssuesClick={() => onNavigateToView('issues')}
-        />
+        />}
 
         {/* Row 2: Main content columns - teasers left, issues right */}
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_420px]">
+        <div className={clsx('grid grid-cols-1 gap-6', lab.homeIssues === 'left' ? 'lg:grid-cols-[420px_1fr]' : 'lg:grid-cols-[1fr_420px]')}>
           {/* Left column: teaser cards */}
-          <div className="flex flex-col gap-6 auto-rows-min">
+          {lab.homeCards === 'new' ? (
+            <LabHomeCards
+              className={lab.homeIssues === 'left' ? 'lg:order-2' : undefined}
+              data={data}
+              namespaces={namespaces}
+              helmData={helmData}
+              crdsData={crdsData}
+              apiResources={apiResources}
+              capacityCardPossible={capacityCardPossible}
+              vulnerabilities={vulnerabilitiesRow}
+              onNavigateToView={onNavigateToView}
+              onNavigateToResourceKind={onNavigateToResourceKind}
+              onNavigateToCerts={onNavigateToCerts}
+            />
+          ) : (
+          <div className={clsx('flex flex-col gap-6 auto-rows-min', lab.homeIssues === 'left' && 'lg:order-2')}>
             {/* Live band — Topology + Timeline always render, so a fixed 2-up never strands.
                 These are the richest visuals and the most-used live views, so they get the width. */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
@@ -259,6 +287,7 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
               </div>
             )}
           </div>
+          )}
 
           <ProblemsPanel
             issues={issues}
