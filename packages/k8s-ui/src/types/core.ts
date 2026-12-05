@@ -238,6 +238,7 @@ export interface FeatureCapabilities {
   veleroBackupNow?: boolean
   /** POST /api/velero/schedules/{namespace}/{name}/{pause|resume} */
   veleroSchedulePause?: boolean
+  sveltosProfilePause?: boolean
   /** GET /api/velero/runs/{backups|restores} */
   veleroRuns?: boolean
   /** POST /api/velero/backups/{namespace}/{name}/delete and GET .../deletion */

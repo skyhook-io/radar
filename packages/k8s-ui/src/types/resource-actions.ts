@@ -19,6 +19,10 @@ export type KnownResourceActionID =
   | 'apps/DaemonSet/rollback'
   | 'batch/CronJob/trigger'
   | 'core/Pod/evict'
+  | 'config.projectsveltos.io/ClusterProfile/pause'
+  | 'config.projectsveltos.io/ClusterProfile/resume'
+  | 'config.projectsveltos.io/Profile/pause'
+  | 'config.projectsveltos.io/Profile/resume'
 
 export type ResourceActionID = KnownResourceActionID | (string & {})
 

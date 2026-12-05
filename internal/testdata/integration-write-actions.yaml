@@ -205,6 +205,24 @@ entries:
       - "POST /api/workloads/{kind}/{namespace}/{name}/rollback kind=rollouts"
       - "POST /api/workloads/{kind}/{namespace}/{name}/images kind=rollouts"
       - "MCP manage_workload kind=rollout action=rollback"
+  - group: "config.projectsveltos.io"
+    resources: ["clusterprofiles"]
+    verbs: ["get", "patch"]
+    scope: Cluster
+    reason: "Read the profile and patch only its pause annotation, bound to the reviewed version."
+    source: "internal/server/sveltos_profile_pause.go"
+    actions:
+      - "POST /api/sveltos/clusterprofiles/{namespace}/{name}/pause"
+      - "POST /api/sveltos/clusterprofiles/{namespace}/{name}/resume"
+  - group: "config.projectsveltos.io"
+    resources: ["profiles"]
+    verbs: ["get", "patch"]
+    scope: Namespaced
+    reason: "Read the profile and patch only its pause annotation, bound to the reviewed version."
+    source: "internal/server/sveltos_profile_pause.go"
+    actions:
+      - "POST /api/sveltos/profiles/{namespace}/{name}/pause"
+      - "POST /api/sveltos/profiles/{namespace}/{name}/resume"
   - group: "velero.io"
     resources: ["downloadrequests"]
     verbs: ["create", "get", "delete"]
