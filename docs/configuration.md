@@ -1497,27 +1497,21 @@ finds can be:
 - with `targets`, an object that also carries `kind`, and `group` or
   `apiVersion`, choosing among the listed kinds.
 
-A value naming another namespace isn't linked unless the rule sets
-`crossNamespace: true`; the rule's [status](#check-that-a-rule-works) reports
-it as a `read_error`. A cluster-scoped source naming a namespaced target
-always needs it. A value that names a namespace for a cluster-scoped target,
-such as `shop/x` for a Namespace, is skipped with the same error. Radar treats
-a target kind that isn't built in as namespaced; for a cluster-scoped custom kind, set `scope: cluster` on the target, or its
-names are looked up in the source's namespace and never match.
+A value naming another namespace is skipped, and counted as a `read_error` in
+the rule's [status](#check-that-a-rule-works), unless the rule sets
+`crossNamespace: true`; a cluster-scoped source naming a namespaced target
+always needs it. Radar treats a custom target kind as namespaced: for a
+cluster-scoped one, set `scope: cluster` on the target, or its names never
+match.
 
-A rule records only that a field of the source names the target. Radar
-draws the link from source to target and lists it as **References** on the
-source and **Referenced By** on the target. It doesn't read more into it: a
-rule's link never appears as a dependency, a backend or management, and it
-never takes part in ownership. Use `label` to say what the link means; Radar
-shows it on the link in the topology, beside References in Related
-Resources, and to AI agents.
+A link means only that a field of the source names the target. Radar never
+treats it as a dependency, a backend, management or ownership; use `label` to
+say what it means.
 
 ### Where links appear
 
 - **Related Resources**: References on the source and Referenced By on the
-  target, named by the rule's label, such as "References · backend" (both
-  labels when two rules link the same pair). An
+  target, named by the rule's label, such as "References · backend". An
   object Radar already lists in another section, such as a ScaledObject
   under Autoscaler, isn't listed again.
 - **The resources topology**, as a dotted teal edge with the rule's label. A
@@ -1545,15 +1539,13 @@ curl -s "localhost:$(head -n1 ~/.radar/mcp-port)/api/custom-relations/status"
 
 It lists:
 
-- the folder and each file in it, any file Radar couldn't use with its problems,
-  and rules overridden by a rule with the same name in a file earlier by name;
+- each file, with the problems of any file Radar couldn't use;
 - the rules in effect and the file each came from;
 - for each kind the rules read, whether Radar holds its objects (below);
 - a count per rule: the source objects, the targets they name, how many of
   those Radar holds, one example of a target it doesn't hold, and any values
   it couldn't read (`read_error`). A rule that links nothing usually reads the
-  wrong field, or a field that holds something other than a name, such as a
-  pattern.
+  wrong field.
 
 | Kind state | Meaning |
 |---|---|
