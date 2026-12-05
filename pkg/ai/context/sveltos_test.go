@@ -88,3 +88,18 @@ func TestSveltosDryRunIsNotReportedAsInProgressOrFailed(t *testing.T) {
 		t.Errorf("status %q, issue %q", s.Status, s.Issue)
 	}
 }
+
+func TestSveltosRetryAfterFailureIsAFailure(t *testing.T) {
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterSummary",
+		"metadata": map[string]any{"name": "canary-config-sveltos-spoke-a", "namespace": "fleet"},
+		"spec":     map[string]any{"clusterName": "spoke-a", "clusterNamespace": "fleet"},
+		"status": map[string]any{"featureSummaries": []any{map[string]any{
+			"featureID": "Resources", "status": "Provisioning", "consecutiveFailures": int64(227), "failureMessage": "health check failed",
+		}}},
+	}}
+	s := summarizeSveltosDelivery(u)
+	if s.Status != "Resources: Failed, retrying" || !strings.Contains(s.Issue, "Resources feature failed") {
+		t.Errorf("status %q, issue %q", s.Status, s.Issue)
+	}
+}

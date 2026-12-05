@@ -115,8 +115,9 @@ export function SveltosSummaryFacts({
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                 <span className="font-medium text-theme-text-primary">{feature.featureID}</span>
                 <Badge severity={sveltosFeatureFailed(feature) ? 'error' : feature.status === 'Provisioned' ? 'success' : feature.status === 'Blocked' ? 'warning' : 'neutral'}>
-                  {feature.status || 'Not reported'}
+                  {feature.status === 'Provisioning' && sveltosFeatureFailed(feature) ? 'Failed · retrying' : feature.status || 'Not reported'}
                 </Badge>
+                {(feature.consecutiveFailures ?? 0) > 1 && <span className="text-theme-text-tertiary">{feature.consecutiveFailures} attempts failed in a row</span>}
                 {feature.lastAppliedTime && <span className="text-theme-text-tertiary">Last reconciled <TimeValue timestamp={feature.lastAppliedTime} /></span>}
               </div>
               {(feature.failureMessage || feature.failureReason) && <p className="whitespace-pre-wrap break-words text-xs text-theme-text-secondary">{feature.failureMessage || feature.failureReason}</p>}

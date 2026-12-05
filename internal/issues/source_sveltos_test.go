@@ -48,6 +48,19 @@ func TestSveltosIssues(t *testing.T) {
 			},
 		},
 		{
+			// Live Sveltos v1.18: a failing health check alternates Failed and
+			// Provisioning on every retry, keeping the message and the count.
+			name: "a retry after a failure is still a failure", group: "config.projectsveltos.io", kind: "ClusterSummary", resource: "clustersummaries",
+			status: map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioning", "consecutiveFailures": int64(227),
+				"failureMessage": "health check 'canary-ready' for feature Resources failed"}}},
+			reasons: []string{"SveltosFeatureFailed"},
+		},
+		{
+			name: "dry run retry is not a failure", group: "config.projectsveltos.io", kind: "ClusterSummary", resource: "clustersummaries", syncMode: "DryRun",
+			status: map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Provisioning", "consecutiveFailures": int64(3),
+				"failureMessage": "mode is DryRun. Nothing is reconciled"}}},
+		},
+		{
 			name: "dry run no-op is not a failure", group: "config.projectsveltos.io", kind: "ClusterSummary", resource: "clustersummaries", syncMode: "DryRun",
 			status: map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "mode is DryRun. Nothing is reconciled"}}},
 		},

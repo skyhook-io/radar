@@ -91,6 +91,7 @@ interface SveltosFeature {
   status?: string
   failureReason?: string
   failureMessage?: string
+  consecutiveFailures?: number
   lastAppliedTime?: string
   driftHistory?: {
     lastDetectedTime: string
@@ -213,8 +214,11 @@ function namespaceWasRead(coverage: ResourceCoverage | undefined, namespace: str
   return read?.type === 'all_namespaces' && coverage.status === 'complete' && !coverage.narrowedBy?.length
 }
 
+// A retry sets the feature back to Provisioning but keeps the last failure and
+// its count, so a failing feature reads Provisioning for part of every retry.
 export function sveltosFeatureFailed(feature: SveltosFeature): boolean {
-  return feature.status === 'Failed' || feature.status === 'FailedNonRetriable'
+  return feature.status === 'Failed' || feature.status === 'FailedNonRetriable' ||
+    (feature.status === 'Provisioning' && !!feature.failureMessage && (feature.consecutiveFailures ?? 0) > 0)
 }
 
 export interface SveltosTargetDelivery {
