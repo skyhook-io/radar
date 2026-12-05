@@ -3070,7 +3070,7 @@ function GitHubStarButton() {
       {showCallout && (
         <div
           ref={calloutRef}
-          className="absolute top-full right-0 mt-2 w-64 p-3 bg-theme-surface border border-theme-border rounded-lg shadow-lg z-50"
+          className="absolute top-full right-0 mt-2 w-64 p-3 bg-theme-raised border border-theme-border rounded-lg shadow-lg z-50"
         >
           {/* Arrow */}
           <div className="absolute -top-1.5 right-4 w-3 h-3 bg-theme-surface border-l border-t border-theme-border rotate-45" />

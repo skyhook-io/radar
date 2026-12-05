@@ -3348,7 +3348,7 @@ function ApplicationScopeSelector({
           role="listbox"
           inert={!open}
           className={clsx(
-            "absolute left-0 top-full z-50 mt-1 w-[min(32rem,calc(100vw-2rem))] origin-top-left overflow-hidden rounded-md border border-theme-border bg-theme-surface shadow-theme-md",
+            "absolute left-0 top-full z-50 mt-1 w-[min(32rem,calc(100vw-2rem))] origin-top-left overflow-hidden rounded-md border border-theme-border bg-theme-raised shadow-theme-md",
             TRANSITION_MENU,
             isOpen
               ? "opacity-100 translate-y-0 scale-100"
@@ -3461,7 +3461,7 @@ function TopologyWorkloadLegend({
     : "";
 
   return (
-    <div className="absolute left-4 top-4 z-10 w-[min(18.5rem,calc(100%-2rem))] 2xl:w-[min(22rem,calc(100%-2rem))] overflow-hidden rounded-lg border border-theme-border bg-theme-surface/95 shadow-theme-md backdrop-blur">
+    <div className="absolute left-4 top-4 z-10 w-[min(18.5rem,calc(100%-2rem))] 2xl:w-[min(22rem,calc(100%-2rem))] overflow-hidden rounded-lg border border-theme-border bg-theme-raised/95 shadow-theme-md backdrop-blur">
       <div className="flex items-center justify-between gap-3 border-b border-theme-border bg-theme-base px-3 py-2">
         <span className="text-xs font-semibold text-theme-text-primary">
           Workloads
@@ -3922,7 +3922,7 @@ function EnvSwitcher({
           aria-label="Environments"
           inert={!open}
           className={clsx(
-            "absolute left-0 top-full z-50 mt-1 max-h-80 w-80 origin-top-left overflow-y-auto rounded-md border border-theme-border bg-theme-surface p-1 shadow-theme-md",
+            "absolute left-0 top-full z-50 mt-1 max-h-80 w-80 origin-top-left overflow-y-auto rounded-md border border-theme-border bg-theme-raised p-1 shadow-theme-md",
             TRANSITION_MENU,
             isOpen
               ? "opacity-100 translate-y-0 scale-100"

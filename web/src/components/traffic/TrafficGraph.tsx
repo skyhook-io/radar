@@ -366,7 +366,7 @@ export function TrafficNode({ data }: { data: TrafficNodeData }) {
 function TrafficLegend({ showL7 }: { showL7: boolean }) {
   return (
     // Clears the graph controls, which sit in the same corner.
-    <div className="absolute bottom-2 left-14 bg-theme-surface border border-theme-border rounded-lg p-2.5 text-xs z-10 shadow-lg max-w-xs">
+    <div className="absolute bottom-2 left-14 bg-theme-raised border border-theme-border rounded-lg p-2.5 text-xs z-10 shadow-lg max-w-xs">
       <div className="font-medium text-theme-text-primary mb-2">Legend</div>
       <div className="space-y-1.5">
         <div className="flex items-center gap-2">
@@ -556,7 +556,7 @@ function DetailsPanel({
   } : null
 
   return (
-    <div className="absolute top-2 right-2 w-80 max-h-[calc(100%-1rem)] bg-theme-surface border border-theme-border rounded-lg shadow-xl overflow-hidden flex flex-col z-50">
+    <div className="absolute top-2 right-2 w-80 max-h-[calc(100%-1rem)] bg-theme-raised border border-theme-border rounded-lg shadow-xl overflow-hidden flex flex-col z-50">
       {/* Header */}
       <div className="flex items-center justify-between px-3 py-2 border-b border-theme-border bg-theme-elevated">
         <div className="flex items-center gap-2">

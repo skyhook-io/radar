@@ -211,14 +211,14 @@ html.radar-custom-titlebar .fixed.top-0:not([data-radar-titlebar]) {
 
 /* React Flow Controls */
 .react-flow__controls {
-  background: var(--bg-surface);
+  background: var(--bg-raised);
   border: 1px solid var(--border-default);
   border-radius: 8px;
   box-shadow: var(--shadow-md);
 }
 
 .react-flow__controls-button {
-  background: var(--bg-surface);
+  background: var(--bg-raised);
   border: none;
   border-bottom: 1px solid var(--border-default);
   color: var(--text-tertiary);
@@ -242,7 +242,7 @@ html.radar-custom-titlebar .fixed.top-0:not([data-radar-titlebar]) {
 
 /* React Flow MiniMap */
 .react-flow__minimap {
-  background: var(--bg-surface);
+  background: var(--bg-raised);
   border: 1px solid var(--border-default);
   border-radius: 8px;
 }

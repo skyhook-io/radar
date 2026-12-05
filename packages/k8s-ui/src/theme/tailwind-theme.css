@@ -17,6 +17,7 @@
   --color-theme-base: var(--bg-base);
   --color-theme-surface: var(--bg-surface);
   --color-theme-elevated: var(--bg-elevated);
+  --color-theme-raised: var(--bg-raised);
   --color-theme-hover: var(--bg-hover);
   --color-theme-active: var(--bg-active);
 

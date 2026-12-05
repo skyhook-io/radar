@@ -315,7 +315,7 @@ export function PortForwardButton({
         </button>
 
         {isOpen && (
-          <div className="absolute top-full left-0 mt-1 w-64 bg-theme-surface border border-theme-border rounded-lg shadow-xl z-50 py-1">
+          <div className="absolute top-full left-0 mt-1 w-64 bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50 py-1">
             {/* Listen address toggle - only for local mode */}
             {!inCluster && (
               <div className="px-3 py-2 border-b border-theme-border">

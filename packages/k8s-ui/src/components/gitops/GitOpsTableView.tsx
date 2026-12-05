@@ -1155,7 +1155,7 @@ function GitOpsSortMenu({ sortKey, onChange }: { sortKey: SortKey; onChange: (ke
         <ChevronDown className="h-3 w-3 opacity-60" />
       </button>
       {open && (
-        <div className="absolute right-0 top-full z-50 mt-1 w-40 overflow-hidden rounded-lg border border-theme-border bg-theme-surface py-1 shadow-xl">
+        <div className="absolute right-0 top-full z-50 mt-1 w-40 overflow-hidden rounded-lg border border-theme-border bg-theme-raised py-1 shadow-xl">
           {SORT_OPTIONS.map(([key, label]) => (
             <button
               key={key}
@@ -1225,7 +1225,7 @@ function LabelsDropdown({
         )}
       </button>
       {open && (
-        <div className="absolute right-0 top-full z-50 mt-1 w-80 overflow-hidden rounded-lg border border-theme-border bg-theme-surface shadow-xl">
+        <div className="absolute right-0 top-full z-50 mt-1 w-80 overflow-hidden rounded-lg border border-theme-border bg-theme-raised shadow-xl">
           <div className="border-b border-theme-border p-2">
             <div className="mb-2 text-xs text-theme-text-secondary">
               Selected labels are combined with <span className="font-semibold text-theme-text-primary">AND</span>.
