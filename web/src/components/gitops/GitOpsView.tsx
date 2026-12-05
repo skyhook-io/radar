@@ -1,9 +1,10 @@
 import type { ResourceCoverage } from '@skyhook-io/k8s-ui'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import yaml from 'yaml'
 import { hasHealthSettingsHint } from '@skyhook-io/k8s-ui/components/gitops/GitOpsHealthSourceNotice'
+import { sveltosTargetKey } from '@skyhook-io/k8s-ui/components/gitops/sveltos'
 import { previousSettingsNote, usePreviousIntegrationSettings } from '../../hooks/usePreviousIntegrationSettings'
 import {
   GitOpsActivityInsightView,
@@ -50,7 +51,6 @@ import {
   buildSveltosClusterRows,
   sveltosClusterRef,
   type SveltosCluster,
-  type SveltosClusterRef,
   type SveltosProfile,
   type SveltosClusterSummary,
   parseArgoRollbackID,
@@ -76,9 +76,9 @@ import { GitOpsPermissionRowActions } from './GitOpsPermissionRowActions'
 import { useToast } from '../ui/Toast'
 import { useContextSwitchFlow } from '../useContextSwitchFlow'
 import { FluxOperatorCard } from './FluxOperatorCard'
-import { apiVersionToGroup } from '@skyhook-io/k8s-ui/utils/navigation'
 import { SveltosClusterDetail } from './SveltosClusterDetail'
 import { SveltosProfileDetail } from './SveltosProfileDetail'
+import { gitOpsDetailPath, sveltosClusterLocation } from './gitops-navigation'
 import { useDestinationCluster } from './useDestinationCluster'
 import { destinationToast } from './destination-toast'
 
@@ -86,6 +86,8 @@ import {
   ApiError,
   fetchJSON,
   fetchResourceList as fetchCoveredResourceList,
+  isKindSyncFailed,
+  isUnretryableReadError,
   buildArgoResourceSyncVars,
   useApplyResource,
   useArgoRefresh,
@@ -107,6 +109,7 @@ import {
 } from '../../api/client'
 import { useAPIResources, GITOPS_KINDS } from '../../api/apiResources'
 import { getApiBase } from '../../api/config'
+import { shouldRetryRadarQuery } from '../../api/radarFeatures'
 import { connectionHeaderValue } from '../../api/connectionBinding'
 import { combinedListStatus, lowerBound } from '../../api/resourceLists'
 import { useConnection } from '../../context/ConnectionContext'
@@ -164,7 +167,7 @@ export function GitOpsView({ namespaces, onOpenResource, onClearNamespaces, onOp
       : kind === 'clusters' && group === SVELTOS_CAPI_GROUP ? 'Cluster' : undefined
     if (clusterKind && ns && ns !== '_' && rawName) {
       const target = sveltosClusterRef(clusterKind, decodePathPart(ns), decodePathPart(rawName))
-      return <SveltosClusterDetail key={location.pathname + location.search} target={target} onOpenResource={onOpenResource} />
+      return <SveltosClusterDetail key={sveltosTargetKey(target)} target={target} onOpenResource={onOpenResource} />
     }
     if (kind && isSveltosProfileKind(kind, group ?? undefined)) {
       const namespace = ns === '_' ? '' : decodePathPart(ns ?? '')
@@ -178,6 +181,8 @@ export function GitOpsView({ namespaces, onOpenResource, onClearNamespaces, onOp
 
 function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string[]; onClearNamespaces?: () => void }) {
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const mode = searchParams.get('view') === 'clusters' ? 'clusters' : 'applications'
   const { connection } = useConnection()
   const namespacesParam = namespaces.join(',')
   const { data: apiResources, isLoading: apiResourcesLoading } = useAPIResources()
@@ -255,6 +260,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
       const summariesKey = `${SVELTOS_CONFIG_GROUP}/clustersummaries`
       const registrationsKey = `${SVELTOS_CLUSTER_GROUP}/sveltosclusters`
       const failedKinds = new Set<string>()
+      let retryProfiles = false
       const fetchResourceList = async <T = any,>(kind: string, group: string, namespacesParam: string): Promise<T[]> => {
         const key = `${group}/${kind}`
         try {
@@ -265,6 +271,8 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
           return result.items
         } catch (error) {
           if (error instanceof ApiError && error.status === 401) throw error
+          if ((key === profilesKey || key === clusterProfilesKey) && !isUnretryableReadError(error) &&
+              !isKindSyncFailed(error) && shouldRetryRadarQuery(0, error)) retryProfiles = true
           failedKinds.add(key)
           if (key !== summariesKey && key !== registrationsKey) failures.push(error instanceof Error ? error : new Error(String(error)))
           return []
@@ -311,13 +319,19 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         clusterProfiles: coverageFor(clusterProfilesKey), profiles: coverageFor(profilesKey), summaries: coverageFor(summariesKey),
       }).filter(row => namespaces.length === 0 || namespaces.includes(row.ref.namespace))
       const inventoryKeys = [clusterProfilesKey, profilesKey, registrationsKey]
-      const clusterCoverage = hasSveltosInventory ? combinedListStatus(
-        inventoryKeys.flatMap(key => coverageByKind[key] ? [coverageByKind[key]] : []),
-        inventoryKeys.some(key => failedKinds.has(key)), false,
-      ) : undefined
+      const clusterCoverage = hasSveltosInventory ? {
+        inventory: combinedListStatus(
+          inventoryKeys.flatMap(key => coverageByKind[key] ? [coverageByKind[key]] : []),
+          inventoryKeys.some(key => failedKinds.has(key)), false,
+        ),
+        deliveryIncomplete: combinedListStatus(
+          sveltosCoverage ? [sveltosCoverage] : [], failedKinds.has(summariesKey), !hasClusterSummaries,
+        ) !== 'complete',
+      } : undefined
       return {
         clusterRows,
         clusterCoverage,
+        retryProfiles,
         applicationsError: coverage.length === 0 ? failures[0] : undefined,
         coverageStatus: combinedListStatus(coverage, failures.length > 0, apiResources != null && !hasGitOpsRowResource),
         rows: [
@@ -336,6 +350,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   })
 
   const clusterCoverage = rowsQuery.data?.clusterCoverage
+  const clustersLoading = apiResourcesLoading || rowsQuery.isLoading
   const syncDialogRow = rowsQuery.data?.rows.find((row) => row.id === syncDialogRowId)
   const activeSyncDialog = useActiveSyncDialog(syncDialogRow ? syncSelection : null)
   const { disabledReasons: syncDialogDisabledReasons } = useGitOpsActionCapabilities(
@@ -370,17 +385,31 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   // Reset the budget whenever the cluster (apiResources identity) or namespace
   // scope changes so each switch gets a fresh set of retries.
   const coldRetriesRef = useRef(0)
+  // A recovered partial read doesn't enter React Query's error retry path.
+  const profileRetryUsed = useRef(false)
   // While we're still retrying a cold cache, the view shows a spinner (not the
   // false "No applications found") — so the user sees "loading", not "empty".
   const [coldRetrying, setColdRetrying] = useState(false)
-  useEffect(() => { coldRetriesRef.current = 0; setColdRetrying(false) }, [apiResources, namespacesParam])
+  useEffect(() => {
+    coldRetriesRef.current = 0
+    profileRetryUsed.current = false
+    setColdRetrying(false)
+  }, [apiResources, namespacesParam])
   useEffect(() => {
     if (!hasGitOpsRowResource || rowsQuery.error) { setColdRetrying(false); return }
     if (apiResourcesLoading || rowsQuery.isFetching) return
-    if ((rowsQuery.data?.rows.length ?? 0) > 0) { setColdRetrying(false); return }
-    if (coldRetriesRef.current >= 4) { setColdRetrying(false); return }
-    setColdRetrying(true)
-    const t = window.setTimeout(() => { coldRetriesRef.current += 1; refetchTable() }, 2000)
+    const data = rowsQuery.data
+    if (!data?.retryProfiles) profileRetryUsed.current = false
+    const retryProfiles = data?.retryProfiles && !profileRetryUsed.current
+    const retryEmpty = data?.rows.length === 0 && !data.applicationsError && coldRetriesRef.current < 4
+    setColdRetrying(retryEmpty)
+    if (!retryEmpty && !retryProfiles) return
+    const t = window.setTimeout(() => {
+      if (retryEmpty) coldRetriesRef.current += 1
+      if (retryProfiles) profileRetryUsed.current = true
+      rowsQuery.refetch()
+      if (retryEmpty) countsQuery.refetch()
+    }, 2000)
     return () => window.clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rowsQuery.data, rowsQuery.isFetching, rowsQuery.error, apiResourcesLoading, hasGitOpsRowResource])
@@ -434,21 +463,43 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
       <SharedGitOpsTableView
         headerSlot={fluxReportsServed ? <FluxOperatorCard available refetchInterval={GITOPS_ROWS_REFRESH_INTERVAL_MS} /> : undefined}
         rows={rowsQuery.data?.rows ?? []}
+        mode={mode}
+        onModeChange={next => {
+          if (next === mode) return
+          const params = new URLSearchParams(searchParams)
+          if (next === 'clusters') params.set('view', 'clusters')
+          else params.delete('view')
+          setSearchParams(params)
+        }}
         coverageStatus={rowsQuery.data?.coverageStatus ?? 'unknown'}
         loading={apiResourcesLoading || countsQuery.isLoading || rowsQuery.isLoading || coldRetrying}
         error={rowsQuery.error ?? rowsQuery.data?.applicationsError}
-        clusters={clusterCoverage ? {
+        clusters={clusterCoverage || (mode === 'clusters' && !rowsQuery.data) ? {
           rows: rowsQuery.data?.clusterRows ?? [],
-          coverageStatus: clusterCoverage,
+          coverageStatus: clusterCoverage?.inventory,
           render: (rows, searchInputRef) => <SveltosClusterTable
             rows={rows}
-            coverageStatus={clusterCoverage}
+            coverageStatus={clusterCoverage?.inventory ?? (rowsQuery.isError ? 'unknown' : 'complete')}
+            deliveryIncomplete={clusterCoverage?.deliveryIncomplete}
+            loading={clustersLoading}
+            filter={{
+              query: searchParams.get('q') ?? '',
+              state: searchParams.get('state') ?? undefined,
+              onChange: (query, state) => {
+                const params = new URLSearchParams(searchParams)
+                if (query) params.set('q', query)
+                else params.delete('q')
+                if (state) params.set('state', state)
+                else params.delete('state')
+                setSearchParams(params, { replace: state === (searchParams.get('state') ?? undefined) })
+              },
+            }}
             searchInputRef={searchInputRef}
             onClearNamespaces={namespaces.length > 0 ? onClearNamespaces : undefined}
             renderCluster={({ ref }) => (
-              <Link className="text-accent-text hover:underline" to={sveltosClusterLocation(ref)}>{ref.namespace}/{ref.name}</Link>
+              <Link className="text-accent-text hover:underline" to={sveltosClusterLocation(ref, searchParams)}>{ref.namespace}/{ref.name}</Link>
             )}
-            onOpenCluster={({ ref }) => navigate(sveltosClusterLocation(ref))}
+            onOpenCluster={({ ref }) => navigate(sveltosClusterLocation(ref, searchParams))}
           />,
         } : undefined}
         counts={countsQuery.data?.counts ?? {}}
@@ -1269,17 +1320,6 @@ function normalizeDetailResource(kind: string, group: string, tool: 'argo' | 'fl
   }
 }
 
-
-function gitOpsDetailPath(kind: string, namespace: string, name: string): string {
-  return `/gitops/detail/${encodeURIComponent(kind)}/${encodeURIComponent(namespace || '_')}/${encodeURIComponent(name)}`
-}
-
-function sveltosClusterLocation(ref: SveltosClusterRef) {
-  return {
-    pathname: gitOpsDetailPath(ref.kind === 'Cluster' ? 'clusters' : 'sveltosclusters', ref.namespace, ref.name),
-    search: new URLSearchParams({ apiGroup: apiVersionToGroup(ref.apiVersion) }).toString(),
-  }
-}
 
 function decodePathPart(value: string): string {
   try {

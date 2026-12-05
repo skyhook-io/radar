@@ -1,8 +1,7 @@
 import type { ResourceCoverage } from '../../types/resource-coverage'
-import { apiVersionToGroup } from '../../utils/navigation'
 import {
-  namespaceWasRead, readSveltosDelivery, sveltosTargetKey, sveltosTargetStateRank,
-  SVELTOS_CAPI_GROUP, SVELTOS_TARGET_LABEL, SVELTOS_TARGET_STATE_ORDER,
+  isSveltosClusterTarget, namespaceWasRead, readSveltosDelivery, sveltosTargetKey, sveltosTargetStateRank,
+  SVELTOS_TARGET_LABEL, SVELTOS_TARGET_STATE_ORDER,
   type SveltosCluster, type SveltosClusterRef, type SveltosClusterSummary, type SveltosProfile, type SveltosTargetDelivery,
 } from './sveltos'
 
@@ -34,7 +33,7 @@ export function sveltosClusterConnection(registration: SveltosCluster | undefine
   const readiness = status?.ready ?? (status?.failureMessage ? false : undefined)
   const disconnected = status?.connectionStatus === 'Down' || readiness === false
   const ready = readiness === true && !disconnected
-  return { disconnected, ready, readiness, reason: disconnected ? status?.failureMessage : undefined }
+  return { disconnected, ready, readiness, reason: status?.failureMessage }
 }
 
 export function sveltosClusterReadGaps(coverage: SveltosProfileCoverage, namespace: string) {
@@ -75,7 +74,6 @@ export function sveltosProfilesForCluster(
 function deliveryRollup(rows: SveltosClusterProfileRow[], incomplete: boolean): string {
   const counts = new Map<SveltosTargetDelivery['state'], number>()
   for (const { delivery } of rows) counts.set(delivery.state, (counts.get(delivery.state) ?? 0) + 1)
-  if (!counts.size) return incomplete ? 'Unknown' : '—'
   return ([...SVELTOS_TARGET_STATE_ORDER, 'cleanup'] as const).flatMap(state => {
     const count = counts.get(state)
     if (!count) return []
@@ -98,7 +96,7 @@ export function buildSveltosClusterRows(
   }
   for (const [key, rows] of byTarget) {
     const { ref } = rows[0].delivery
-    if (ref.kind === 'Cluster' && apiVersionToGroup(ref.apiVersion) === SVELTOS_CAPI_GROUP && ref.namespace && ref.name) {
+    if (!targets.has(key) && isSveltosClusterTarget(ref)) {
       targets.set(key, { ref })
     }
   }
@@ -111,7 +109,7 @@ export function buildSveltosClusterRows(
       ...target,
       profileCount: rows.length,
       profilesIncomplete,
-      deliveryLabel: deliveryRollup(rows, profilesIncomplete || gaps.summaries),
+      deliveryLabel: rows.length > 0 ? deliveryRollup(rows, profilesIncomplete || gaps.summaries) : profilesIncomplete ? 'Unknown' : '—',
       hasDeliveryProblem: rows.some(({ delivery }) => ['failed', 'conflict', 'blocked'].includes(delivery.state)),
     }
   })

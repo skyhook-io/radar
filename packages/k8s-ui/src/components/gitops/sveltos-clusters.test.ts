@@ -85,6 +85,28 @@ describe('Sveltos managed clusters', () => {
       .toEqual({ disconnected: true, ready: false, readiness: false, reason: 'Kubeconfig missing' })
   })
 
+  it('keeps readable profile targets without a registration and preserves the registration where readable', () => {
+    const [registration] = clusters
+    const missing = sveltosClusterRef('SveltosCluster', 'unread', 'missing')
+    const profile = { ...profiles[0], status: { matchingClusters: [
+      sveltosClusterRef('SveltosCluster', registration.metadata.namespace!, registration.metadata.name), missing,
+    ] } }
+    const rows = buildSveltosClusterRows([registration], [profile], indexSveltosSummaries([]), coverage)
+    expect(rows.find(row => row.ref.name === 'missing')).toMatchObject({ ref: missing, profileCount: 1 })
+    expect(rows.find(row => row.ref.name === 'missing')?.registration).toBeUndefined()
+    expect(rows.find(row => row.ref.name === registration.metadata.name)?.registration).toBe(registration)
+  })
+
+  it('shows no delivery when complete profile reads prove zero targets despite missing summaries', () => {
+    const [row] = buildSveltosClusterRows([clusters[0]], [], summaries, { ...coverage, summaries: { status: 'unknown' } })
+    expect(row).toMatchObject({ profileCount: 0, profilesIncomplete: false, deliveryLabel: '—' })
+  })
+
+  it('preserves the controller reason even when the registration is connected', () => {
+    const registration = { ...clusters[0], status: { ready: true, connectionStatus: 'Healthy', failureMessage: 'Previous timeout' } }
+    expect(sveltosClusterConnection(registration)).toMatchObject({ ready: true, disconnected: false, reason: 'Previous timeout' })
+  })
+
   it('reads applied objects and Helm charts from the capitalized Features field', () => {
     for (const row of clusters) {
       const name = sveltosClusterConfigurationName(sveltosClusterRef('SveltosCluster', row.metadata.namespace!, row.metadata.name))

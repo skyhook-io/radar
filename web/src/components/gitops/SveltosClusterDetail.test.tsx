@@ -2,7 +2,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { MemoryRouter } from 'react-router-dom'
+import { Link, MemoryRouter } from 'react-router-dom'
 import { expect, it, vi } from 'vitest'
 import fixture from '../../../../packages/k8s-ui/src/components/gitops/fixtures/sveltos-v1.18-eks.json'
 import { GitOpsView } from './GitOpsView'
@@ -18,8 +18,8 @@ vi.mock('../ui/CodeViewer', () => ({
 }))
 
 async function renderCluster({
-  name = 'spoke-a', capi = false, configurationStatus = 200, denyProfiles = false,
-}: { name?: string; capi?: boolean; configurationStatus?: number; denyProfiles?: boolean } = {}) {
+  name = 'spoke-a', capi = false, configurationStatus = 200, denyProfiles = false, pendingProfileReads = 0,
+}: { name?: string; capi?: boolean; configurationStatus?: number; denyProfiles?: boolean; pendingProfileReads?: number } = {}) {
   const registration = fixture.clusters.find(cluster => cluster.metadata.name === name)!
   const configuration = fixture.configurations.find(config => config.metadata.name === `sveltos--${name}`)!
   const local = {
@@ -43,7 +43,13 @@ async function renderCluster({
     if (group === registrationGroup && url.pathname === `/api/resources/sveltosclusters/fleet/${name}`) return Response.json({ resource: registration })
     if (group === capiGroup && url.pathname === `/api/resources/clusters/fleet/${name}`) return Response.json({ error: 'Forbidden' }, { status: 403 })
     if (group === configGroup) {
-      if (url.pathname === '/api/resources/clusterprofiles') return Response.json({ items: clusterProfiles, coverage: complete({ type: 'cluster' }) })
+      if (url.pathname === '/api/resources/clusterprofiles') {
+        if (pendingProfileReads > 0) {
+          pendingProfileReads--
+          return Response.json({ error: 'Syncing', error_code: 'kind_sync_pending' }, { status: 503 })
+        }
+        return Response.json({ items: clusterProfiles, coverage: complete({ type: 'cluster' }) })
+      }
       if (url.pathname === '/api/resources/profiles') return denyProfiles
         ? Response.json({ error: 'Permission denied', error_code: 'user_forbidden' }, { status: 403 })
         : Response.json({ items: fixture.namespacedProfiles, coverage: complete(fleet) })
@@ -66,6 +72,7 @@ async function renderCluster({
   await act(async () => root.render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={client}>
+        <Link to={`?apiGroup=${group}&unrelated=1`}>Change query</Link>
         <GitOpsView namespaces={['other']} onOpenResource={onOpenResource} />
       </QueryClientProvider>
     </MemoryRouter>,
@@ -142,6 +149,32 @@ it('keeps readable delivery visible when a profile read is denied', async () => 
     expect(page.host.textContent).toContain('podinfo is a dependency')
   } finally {
     await page.cleanup()
+  }
+})
+
+it('keeps the selected tab when an unrelated search parameter changes', async () => {
+  const page = await renderCluster()
+  try {
+    await page.contains('In conflict')
+    await page.click('Applied')
+    await page.contains('podinfoClusterProfile1 Helm release')
+    await act(async () => page.host.querySelector<HTMLAnchorElement>('a[href*="unrelated="]')!.click())
+    expect(page.host.querySelector('[aria-label="Cluster view"] [aria-pressed="true"]')?.textContent).toBe('Applied')
+  } finally {
+    await page.cleanup()
+  }
+})
+
+it('keeps polling after three pending informer responses on a deep link', async () => {
+  vi.useFakeTimers()
+  const page = await renderCluster({ pendingProfileReads: 3 })
+  try {
+    await act(async () => { await vi.advanceTimersByTimeAsync(6_050) })
+    expect(page.fetch.mock.calls.filter(([url]) => String(url).includes('/resources/clusterprofiles?'))).toHaveLength(4)
+    expect(page.host.textContent).toContain('podinfoClusterProfile')
+  } finally {
+    await page.cleanup()
+    vi.useRealTimers()
   }
 })
 

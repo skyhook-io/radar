@@ -12,8 +12,8 @@ it('shows the cluster mode with prepared rows, working state and search filters,
   const profiles = [...fixture.profiles, ...fixture.namespacedProfiles] as SveltosProfile[]
   const summaries = indexSveltosSummaries(fixture.summaries as SveltosClusterSummary[])
   const clusters = fixture.clusters as SveltosCluster[]
-  const disconnected = { ...clusters[1], status: { ready: false, connectionStatus: 'Down', failureMessage: 'API timed out' } }
-  const rows = buildSveltosClusterRows([clusters[0], disconnected], profiles, summaries, {})
+  const notReady = { ...clusters[1], status: { ready: false, failureMessage: 'API timed out' } }
+  const rows = buildSveltosClusterRows([clusters[0], notReady], profiles, summaries, {})
   const host = document.createElement('div')
   document.body.append(host)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -24,7 +24,7 @@ it('shows the cluster mode with prepared rows, working state and search filters,
     await act(async () => root.render(<GitOpsTableView {...props} />))
     expect(host.textContent).not.toContain('Clusters')
     await act(async () => root.render(
-      <GitOpsTableView {...props} clusters={{
+      <GitOpsTableView {...props} loading clusters={{
         rows, coverageStatus: 'complete',
         render: (rows, ref) => <SveltosClusterTable rows={rows} coverageStatus="complete" searchInputRef={ref}
           renderCluster={({ ref }) => <a href={`/test/${ref.name}`}>{ref.namespace}/{ref.name}</a>} />,
@@ -36,15 +36,17 @@ it('shows the cluster mode with prepared rows, working state and search filters,
     expect(host.textContent).toContain('API timed out')
     expect(host.textContent).toContain('1 failed · 1 blocked')
     expect(host.textContent).not.toContain('Search applications')
-    await act(async () => button('1 disconnected').click())
+    expect(host.textContent).toContain('Not ready')
+    await act(async () => button('1 not connected').click())
     expect([...host.querySelectorAll('tbody a')].map(link => link.textContent)).toEqual(['fleet/spoke-b'])
-    await act(async () => button('1 disconnected').click())
+    await act(async () => button('1 not connected').click())
     const search = host.querySelector<HTMLInputElement>('input[aria-label="Filter managed clusters"]')!
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'spoke-a')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'tier=1')
       search.dispatchEvent(new Event('input', { bubbles: true }))
     })
     expect([...host.querySelectorAll('tbody a')].map(link => link.textContent)).toEqual(['fleet/spoke-a'])
+    expect([...host.querySelectorAll('th')].map(heading => heading.textContent)).not.toContain('Labels')
     await act(async () => button('Applications0').click())
     expect(host.textContent).not.toContain('API timed out')
   } finally {

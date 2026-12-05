@@ -200,6 +200,14 @@ export function sveltosClusterRef(kind: 'Cluster' | 'SveltosCluster', namespace:
   return { apiVersion: group + '/v1beta1', kind, namespace, name }
 }
 
+export function isSveltosClusterTarget(ref: SveltosClusterRef): boolean {
+  const group = apiVersionToGroup(ref.apiVersion)
+  return Boolean(ref.namespace && ref.name && (
+    (ref.kind === 'SveltosCluster' && group === SVELTOS_CLUSTER_GROUP) ||
+    (ref.kind === 'Cluster' && group === SVELTOS_CAPI_GROUP)
+  ))
+}
+
 export function sveltosSummaryTarget(summary: SveltosClusterSummary): SveltosClusterRef | undefined {
   const spec = summary.spec
   if (!spec?.clusterName || !spec.clusterNamespace) return undefined

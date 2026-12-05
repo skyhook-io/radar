@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Server } from 'lucide-react'
 import yaml from 'yaml'
@@ -17,11 +17,13 @@ import { AlertBanner, KeyValueBadgeList, Property, PropertyList } from '@skyhook
 import { apiVersionToGroup } from '@skyhook-io/k8s-ui/utils/navigation'
 import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
 import {
-  fetchResourceList, isForbiddenError, isNotFoundError, isUnretryableReadError, resourceQueryOptions, useResource,
+  fetchResourceList, isForbiddenError, isKindSyncFailed, isNotFoundError, isStillLoadingError, isUnretryableReadError,
+  resourceQueryOptions, useResource,
 } from '../../api/client'
 import { getApiBase } from '../../api/config'
 import { createListRefetchInterval } from '../../api/resourceLists'
 import { CodeViewer } from '../ui/CodeViewer'
+import { sveltosClustersLocation } from './gitops-navigation'
 
 const tabs = ['Profiles', 'Applied', 'YAML'] as const
 const linkClass = 'text-accent-text hover:underline'
@@ -34,7 +36,9 @@ function useClusterProfileList<T>(kind: string, namespaces: string[], enabled: b
     queryKey: ['resources', kind, 'sveltos-cluster-detail', namespaces, getApiBase()],
     queryFn: ({ signal }) => fetchResourceList<T>(kind, { group: SVELTOS_CONFIG_GROUP, namespaces, summary: true, signal }),
     enabled,
-    retry: (count, error) => !isNotFoundError(error) && !isForbiddenError(error) && !isUnretryableReadError(error) && count < 2,
+    retry: (count, error) => isStillLoadingError(error) ||
+      (!isKindSyncFailed(error) && !isNotFoundError(error) && !isForbiddenError(error) && !isUnretryableReadError(error) && count < 2),
+    retryDelay: (count, error) => isStillLoadingError(error) ? 2000 : Math.min(1000 * 2 ** count, 30_000),
     refetchInterval,
   })
 }
@@ -49,6 +53,7 @@ export function SveltosClusterDetail({ target, onOpenResource }: {
   onOpenResource: (resource: SelectedResource) => void
 }) {
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
   const { namespace, name } = target
   const capi = target.kind === 'Cluster'
   const [tab, setTab] = useState<(typeof tabs)[number]>('Profiles')
@@ -59,7 +64,7 @@ export function SveltosClusterDetail({ target, onOpenResource }: {
   const clusterResource = resource.data?.kind === target.kind && apiVersionToGroup(resource.data.apiVersion) === apiVersionToGroup(target.apiVersion)
     ? resource.data : undefined
   const registration = clusterResource?.kind === 'SveltosCluster' ? clusterResource : undefined
-  const { reason } = sveltosClusterConnection(registration)
+  const { disconnected, reason } = sveltosClusterConnection(registration)
   const clusterProfiles = useClusterProfileList<SveltosProfile>('clusterprofiles', [], tab !== 'YAML')
   const profiles = useClusterProfileList<SveltosProfile>('profiles', [namespace], tab !== 'YAML')
   const summaries = useClusterProfileList<SveltosClusterSummary>('clustersummaries', [namespace], tab === 'Profiles')
@@ -92,10 +97,11 @@ export function SveltosClusterDetail({ target, onOpenResource }: {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
       <header className="space-y-4 border-b border-theme-border px-5 py-4">
-        <PageHeader icon={Server} title={name} description={`Sveltos · ${capi ? 'Cluster API' : 'SveltosCluster'} · ${namespace}`} onBack={() => navigate('/gitops')} />
+        <PageHeader icon={Server} title={name} description={`Sveltos · ${capi ? 'Cluster API' : 'SveltosCluster'} · ${namespace}`} onBack={() => navigate(sveltosClustersLocation(searchParams))} />
         {!capi && resource.isLoading ? <PaneLoader label="Loading cluster registration…" /> : (
           <>
-            {reason && <AlertBanner variant="error" title="Sveltos reported a cluster connection problem" message={reason} />}
+            {reason && <AlertBanner variant={disconnected ? 'error' : 'warning'}
+              title={disconnected ? 'Sveltos reported a cluster connection problem' : 'Sveltos connection message'} message={reason} />}
             {!capi && !registration && <AlertBanner variant="warning" title="Could not read the cluster registration" message={resource.error?.message} />}
             <PropertyList>
               <Property label="Connection" value={<SveltosClusterConnectionBadges registration={registration} />} />

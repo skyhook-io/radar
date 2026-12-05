@@ -71,7 +71,7 @@ import { FilterRailPanel } from '../shared/FilterRailPanel'
 //     undefined; the cells fall back to the standard rendering.
 //   - Optional `crossClusterCount` + destination filter chips render only
 //     when the caller passes them (Hub-only — single-cluster Radar omits)
-//   - All UI state (mode, search, filters, sort, view mode) is owned
+//   - UI state (mode, search, filters, sort, view mode) is owned by default
 //     internally; caller doesn't need to thread state through props
 // =============================================================================
 
@@ -212,6 +212,8 @@ interface SummaryTileSpec {
 export interface GitOpsTableViewProps<ClusterRow = unknown> {
   // Data
   rows: GitOpsRow[]
+  mode?: GitOpsMode
+  onModeChange?: (mode: GitOpsMode) => void
   /** Optional Clusters mode with host-prepared rows. */
   clusters?: {
     rows: readonly ClusterRow[]
@@ -337,8 +339,10 @@ const GITOPS_FILTER_SCHEMA = defineFilterSchema({
   kind: { param: 'kind', type: 'set' },
 })
 
-export function GitOpsTableView<ClusterRow>({
+export function GitOpsTableView<ClusterRow = unknown>({
   rows: allRowsInput,
+  mode: controlledMode,
+  onModeChange,
   clusters,
   loading,
   error,
@@ -369,8 +373,13 @@ export function GitOpsTableView<ClusterRow>({
   filtersSide = 'left',
 }: GitOpsTableViewProps<ClusterRow>) {
   const searchInputRef = useRef<HTMLInputElement>(null)
-  const [selectedMode, setMode] = useState<GitOpsMode>('applications')
-  const hasClustersMode = Boolean(clusters && (clusters.rows.length || clusters.coverageStatus))
+  const [localMode, setLocalMode] = useState<GitOpsMode>('applications')
+  const selectedMode = controlledMode ?? localMode
+  const setMode = (next: GitOpsMode) => {
+    if (controlledMode === undefined) setLocalMode(next)
+    onModeChange?.(next)
+  }
+  const hasClustersMode = Boolean(clusters && (clusters.rows.length || clusters.coverageStatus || controlledMode === 'clusters'))
   const mode = selectedMode === 'clusters' && !hasClustersMode ? 'applications' : selectedMode
   const [viewMode, setViewMode] = useState<GitOpsViewMode>('table')
   // Sync / health / project / automation / labels / lifecycle + search live in
@@ -636,7 +645,8 @@ export function GitOpsTableView<ClusterRow>({
   // treatment: tiles pulse instead of reading "0" (a false zero), the table
   // area renders skeleton rows, and the filter rail holds its loaded height
   // with section stubs — so the settled layout doesn't reflow into place.
-  const initialLoading = Boolean(loading) && allRowsInput.length === 0
+  const applicationsLoading = Boolean(loading) && allRowsInput.length === 0
+  const initialLoading = applicationsLoading && !clusters?.rows.length
 
   // Header tiles unify with the facet rail: each STATUS tile toggles its own
   // dimension and composes with the other facets + search (clicking "Out of
@@ -722,7 +732,7 @@ export function GitOpsTableView<ClusterRow>({
                   value={tile.value}
                   tone={tile.tone}
                   active={tile.active}
-                  loading={initialLoading}
+                  loading={applicationsLoading}
                   onClick={() => {
                     if (tile.active) tile.clear?.()
                     else tile.apply?.()
@@ -877,7 +887,7 @@ export function GitOpsTableView<ClusterRow>({
             <div className={clsx('flex items-center justify-center text-sm text-theme-text-secondary', headerSlot ? 'py-12' : 'h-full')}>
               {modeLabel(mode)} view is queued behind the application list.
             </div>
-          ) : initialLoading ? (
+          ) : applicationsLoading ? (
             <BoardTableSkeleton />
           ) : error ? (
             <div className="p-4 text-sm text-red-500">Failed to load GitOps applications: {error.message}</div>

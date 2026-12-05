@@ -1,6 +1,7 @@
 import { useState, type ReactNode, type Ref } from 'react'
 import { clsx } from 'clsx'
 import { Badge } from '../ui/Badge'
+import { BoardTableSkeleton } from '../ui/BoardSkeleton'
 import { TimeValue } from '../ui/ScheduleValue'
 import { TH_CLASS } from '../ui/SortableTh'
 import { TABLE_DENSITY } from '../ui/table-density'
@@ -12,7 +13,7 @@ import { sveltosClusterConnection, type SveltosClusterRow } from './sveltos-clus
 import { SveltosStateFilter } from './SveltosStateFilter'
 
 const filters = [
-  { state: 'disconnected', label: 'disconnected', tone: 'unhealthy', matches: (row: SveltosClusterRow) => sveltosClusterConnection(row.registration).disconnected },
+  { state: 'disconnected', label: 'not connected', tone: 'unhealthy', matches: (row: SveltosClusterRow) => sveltosClusterConnection(row.registration).disconnected },
   { state: 'delivery', label: 'with delivery problems', tone: 'degraded', matches: (row: SveltosClusterRow) => row.hasDeliveryProblem },
   { state: 'ready', label: 'connected', tone: 'healthy', matches: (row: SveltosClusterRow) => sveltosClusterConnection(row.registration).ready },
   { state: 'unknown', label: 'connection unknown', tone: 'unknown', matches: (row: SveltosClusterRow) => {
@@ -56,19 +57,40 @@ export function SveltosClusterMode({ registration }: Pick<SveltosClusterRow, 're
   )
 }
 
-export function SveltosClusterTable({ rows, coverageStatus, renderCluster, onOpenCluster, searchInputRef, onClearNamespaces }: {
+export function SveltosClusterTable({ rows, coverageStatus, deliveryIncomplete, loading, filter, renderCluster, onOpenCluster, searchInputRef, onClearNamespaces }: {
   rows: readonly SveltosClusterRow[]
   coverageStatus: ResourceCoverage['status']
+  deliveryIncomplete?: boolean
+  loading?: boolean
+  filter?: {
+    query: string
+    state?: string
+    onChange: (query: string, state?: string) => void
+  }
   renderCluster: (row: SveltosClusterRow) => ReactNode
   onOpenCluster?: (row: SveltosClusterRow) => void
   searchInputRef?: Ref<HTMLInputElement>
   onClearNamespaces?: () => void
 }) {
-  const [query, setQuery] = useState('')
-  const [state, setState] = useState<(typeof filters)[number]['state']>()
+  const [localQuery, setLocalQuery] = useState('')
+  const [localState, setLocalState] = useState<(typeof filters)[number]['state']>()
+  const query = filter?.query ?? localQuery
+  const activeFilter = filters.find(item => item.state === (filter ? filter.state : localState))
+  const state = activeFilter?.state
+  const setFilter = (query: string, state?: typeof localState) => {
+    if (filter) filter.onChange(query, state)
+    else {
+      setLocalQuery(query)
+      setLocalState(state)
+    }
+  }
   const needle = query.trim().toLowerCase()
-  const searched = rows.filter(({ ref }) => `${ref.namespace}/${ref.name}${ref.kind === 'Cluster' ? ' CAPI' : ''}`.toLowerCase().includes(needle))
-  const activeFilter = filters.find(filter => filter.state === state)
+  const searched = rows.filter(({ ref, registration }) => {
+    if (!needle) return true
+    const name = `${ref.namespace}/${ref.name}${ref.kind === 'Cluster' ? ' CAPI' : ''}`
+    return name.toLowerCase().includes(needle) || Object.entries(registration?.metadata.labels ?? {})
+      .some(([key, value]) => `${key}=${value}`.toLowerCase().includes(needle))
+  })
   const visible = activeFilter ? searched.filter(activeFilter.matches) : searched
   const filterItems = filters.map(filter => ({ ...filter, count: searched.filter(filter.matches).length }))
     .filter(filter => filter.count || filter.state === state)
@@ -77,19 +99,20 @@ export function SveltosClusterTable({ rows, coverageStatus, renderCluster, onOpe
       <div className={clsx('flex shrink-0 flex-wrap items-center gap-2 border-b border-theme-border bg-theme-surface', TABLE_DENSITY.toolbarClass)}>
         <input
           ref={searchInputRef} type="search" aria-label="Filter managed clusters" placeholder="Filter managed clusters…"
-          value={query} onChange={event => setQuery(event.target.value)}
+          value={query} onChange={event => setFilter(event.target.value, state)}
           className="w-56 rounded border border-theme-border bg-theme-base px-2 py-1 text-sm text-theme-text-primary placeholder:text-theme-text-tertiary"
         />
-        <SveltosStateFilter label="Filter by cluster state" items={filterItems} selected={state} onSelect={setState} />
-        {(query || state) && <button type="button" onClick={() => { setQuery(''); setState(undefined) }} className="text-xs text-accent-text hover:underline">Clear filters</button>}
+        <SveltosStateFilter label="Filter by cluster state" items={filterItems} selected={state} onSelect={state => setFilter(query, state)} />
+        {(query || state) && <button type="button" onClick={() => setFilter('')} className="text-xs text-accent-text hover:underline">Clear filters</button>}
         {onClearNamespaces && <button type="button" onClick={onClearNamespaces} className="text-xs text-accent-text hover:underline">Clear namespace filter</button>}
       </div>
-      {coverageStatus !== 'complete' && (
-        <p role="status" className="border-b border-theme-border px-4 py-2 text-xs text-theme-text-secondary">
-          Cluster inventory may be incomplete. Radar couldn't verify every Sveltos cluster registration or profile.
-        </p>
+      {!loading && (coverageStatus !== 'complete' || deliveryIncomplete) && (
+        <div role="status" className="border-b border-theme-border px-4 py-2 text-xs text-theme-text-secondary">
+          {coverageStatus !== 'complete' && <p>Cluster inventory may be incomplete. Radar couldn't read all Sveltos cluster registrations or profiles.</p>}
+          {deliveryIncomplete && <p>Delivery may be incomplete. Radar couldn't read all ClusterSummaries.</p>}
+        </div>
       )}
-      {visible.length === 0 ? (
+      {loading && rows.length === 0 ? <BoardTableSkeleton /> : visible.length === 0 ? (
         <p className="p-5 text-sm text-theme-text-secondary">
           {rows.length > 0 ? 'No managed clusters match the current filters.'
             : coverageStatus === 'complete' ? 'No managed clusters found in the requested scope.' : 'No managed clusters could be verified.'}
