@@ -51,7 +51,7 @@ func detectSveltosIssues(gvr schema.GroupVersionResource, kind string, u *unstru
 	for _, item := range features {
 		feature, _ := item.(map[string]any)
 		status, _, _ := unstructured.NestedString(feature, "status")
-		if status != "Failed" && status != "FailedNonRetriable" {
+		if !sveltosFeatureFailing(feature) {
 			continue
 		}
 		id, _, _ := unstructured.NestedString(feature, "featureID")
@@ -59,7 +59,7 @@ func detectSveltosIssues(gvr schema.GroupVersionResource, kind string, u *unstru
 			id = "Feature"
 		}
 		detail, _, _ := unstructured.NestedString(feature, "failureMessage")
-		if syncMode == "DryRun" && status == "Failed" && detail == "mode is DryRun. Nothing is reconciled" {
+		if syncMode == "DryRun" && detail == "mode is DryRun. Nothing is reconciled" {
 			continue
 		}
 		if id == "Helm" && sveltosHelmConflictExplainsFailure(detail, releases) {
@@ -138,4 +138,17 @@ func sveltosSummarySubject(u *unstructured.Unstructured) string {
 		return profile + " on " + name
 	}
 	return profile + " on " + namespace + "/" + name
+}
+
+// sveltosFeatureFailing reports a feature whose last attempt failed. A retry
+// sets the status back to Provisioning but keeps the failure and its count, so
+// a failing feature reads Provisioning for part of every retry.
+func sveltosFeatureFailing(feature map[string]any) bool {
+	status, _, _ := unstructured.NestedString(feature, "status")
+	if status == "Failed" || status == "FailedNonRetriable" {
+		return true
+	}
+	detail, _, _ := unstructured.NestedString(feature, "failureMessage")
+	failures, _, _ := unstructured.NestedInt64(feature, "consecutiveFailures")
+	return status == "Provisioning" && detail != "" && failures > 0
 }

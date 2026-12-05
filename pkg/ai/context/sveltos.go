@@ -96,10 +96,16 @@ func summarizeSveltosDelivery(obj *unstructured.Unstructured) *ResourceSummary {
 		if s.Strategy == "DryRun" && (status == "Provisioning" || status == "Failed" && feature["failureMessage"] == "mode is DryRun. Nothing is reconciled") {
 			continue
 		}
+		detail, _, _ := unstructured.NestedString(feature, "failureMessage")
+		failures, _, _ := unstructured.NestedInt64(feature, "consecutiveFailures")
+		// A retry sets the status back to Provisioning but keeps the failure.
+		if status == "Provisioning" && detail != "" && failures > 0 {
+			status = "Failed, retrying"
+		}
 		if id != "" && status != "" {
 			statuses = append(statuses, id+": "+status)
 		}
-		if status == "Failed" || status == "FailedNonRetriable" {
+		if status == "Failed" || status == "Failed, retrying" || status == "FailedNonRetriable" {
 			problems = append(problems, id+" feature failed")
 		}
 	}

@@ -110,6 +110,16 @@ describe('Sveltos GitOps rows from controller observations', () => {
     expect(result.label).toBe('Dry run · nothing applied')
   })
 
+  it('keeps a failing feature failed while Sveltos retries it', () => {
+    const live = eksFixture as unknown as { profiles: SveltosProfile[]; summaries: SveltosClusterSummary[] }
+    const canary = live.profiles.find(p => p.metadata.name === 'canary-config')!
+    const retrying = live.summaries.map(s => s.metadata.ownerReferences?.some(o => o.uid === canary.metadata.uid)
+      ? { ...s, status: { ...s.status, featureSummaries: s.status!.featureSummaries!.map(f => ({ ...f, status: 'Provisioning' })) } } : s)
+    const row = readSveltosDelivery(canary, indexSveltosSummaries(retrying), coverage).rows.find(r => r.ref.name === 'spoke-a')!
+    expect(row.state).toBe('failed')
+    expect(row.features[0].consecutiveFailures).toBeGreaterThan(0)
+  })
+
   it('keeps recorded failures visible while paused and qualifies a missing summary', () => {
     const base = profile('podinfo')
     const paused = { ...base, metadata: { ...base.metadata, annotations: { 'profile.projectsveltos.io/paused': 'true' } } }
