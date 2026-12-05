@@ -1568,8 +1568,12 @@ local files by rule name; a local rule wins. A document Radar can't use leaves
 the previous rules in effect. This is how Radar installed in a cluster gets
 rules, since the chart has no setting for rule files.
 
-There is no settings page for it yet. Save the document with a personal access
-token:
+Edit it in Radar Cloud under **Settings → Integrations → Your resource kinds**,
+with **Add rules** or **Edit rules**. The editor starts from an example and
+points out problems in the document. Connected clusters running Radar 1.22.2 or later
+usually pick up a saved change within seconds; older ones ignore these rules.
+
+To manage the document from a script, use a personal access token:
 
 ```bash
 jq -n --rawfile yaml rules.yaml '{yaml: $yaml}' |
