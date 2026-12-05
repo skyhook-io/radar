@@ -29,6 +29,20 @@ describe('SveltosTargetList', () => {
     expect(render({ delivery: delivery('podinfo'), selected: 'fleet/elsewhere' })).toContain("This profile doesn&#x27;t target fleet/elsewhere.")
   })
 
+  it('tells a Cluster API Cluster from a SveltosCluster of the same name', () => {
+    const base = profiles.find(p => p.metadata.name === 'podinfo')!
+    const twins = { ...base, status: { ...base.status, matchingClusters: [
+      { apiVersion: 'lib.projectsveltos.io/v1beta1', kind: 'SveltosCluster', namespace: 'fleet', name: 'prod' },
+      { apiVersion: 'cluster.x-k8s.io/v1beta1', kind: 'Cluster', namespace: 'fleet', name: 'prod' },
+    ] } }
+    const pinned = (selected: string) => {
+      const html = render({ delivery: readSveltosDelivery(twins, new Map(), coverage), selected, renderTarget: ref => <span>{ref.kind}</span> })
+      return html.slice(html.indexOf('aria-expanded="true"')).match(/(SveltosCluster|Cluster)<\/span>/)?.[0]
+    }
+    expect(pinned('capi:fleet/prod')).toBe('Cluster</span>')
+    expect(pinned('fleet/prod')).toBe('SveltosCluster</span>')
+  })
+
   it('names the failure that decided the state, not a conflict beside it', () => {
     const base = delivery('podinfo')
     const failed = base.rows.find(row => row.state === 'failed')!

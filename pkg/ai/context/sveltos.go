@@ -52,7 +52,8 @@ func summarizeSveltosDelivery(obj *unstructured.Unstructured) *ResourceSummary {
 		Kind: obj.GetKind(), Name: obj.GetName(), Namespace: obj.GetNamespace(),
 		Age: age(obj.GetCreationTimestamp().Time),
 	}
-	paused := obj.GetAnnotations()["profile.projectsveltos.io/paused"] == "true"
+	// Sveltos pauses on the annotation's presence, whatever its value.
+	_, paused := obj.GetAnnotations()["profile.projectsveltos.io/paused"]
 	reportedPaused, _, _ := unstructured.NestedBool(obj.Object, "status", "reconciliationSuspended")
 	if paused || reportedPaused {
 		value := true

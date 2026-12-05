@@ -105,6 +105,7 @@ describe('Sveltos GitOps rows from controller observations', () => {
     const base = profile('podinfo')
     const paused = { ...base, metadata: { ...base.metadata, annotations: { 'profile.projectsveltos.io/paused': 'true' } } }
     expect(isSveltosPaused(paused)).toBe(true)
+    expect(isSveltosPaused({ ...base, metadata: { ...base.metadata, annotations: { 'profile.projectsveltos.io/paused': '' } } })).toBe(true)
     expect(readSveltosDelivery(paused, index, coverage).label).toBe('1/2 delivered · 1 failed · Paused')
     expect(readSveltosDelivery(paused, new Map(), coverage).rows[0].absence).toBe('paused')
   })
