@@ -257,7 +257,7 @@ export function ContinueInAgentButton({
           <p className="mt-3 text-[11px] text-theme-text-tertiary">
             {localTerminal ? "Or paste it" : "Paste it"} where you run {label}:
           </p>
-          <div className="mt-1 flex items-start gap-1 rounded-md border border-theme-border bg-theme-base py-1 pl-2 pr-1">
+          <div className="mt-1 flex items-start gap-1 rounded-md border border-theme-border bg-theme-well py-1 pl-2 pr-1">
             <code
               data-continue-command
               className="max-h-24 min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-all py-0.5 font-mono text-[11px] leading-snug text-theme-text-secondary"

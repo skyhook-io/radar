@@ -271,7 +271,7 @@ export function GraphExportButton({ defaultFilename, title, onExportingChange, o
             ref={inputRef}
             value={filename}
             onChange={(e) => setFilename(e.target.value)}
-            className="w-full px-2 py-1.5 text-sm bg-theme-base border border-theme-border rounded text-theme-text-primary outline-none focus:border-blue-500 mb-3"
+            className="w-full px-2 py-1.5 text-sm bg-theme-field border border-theme-border rounded text-theme-text-primary outline-none focus:border-blue-500 mb-3"
           />
           {hasVisibleArea && (
             <>
@@ -308,7 +308,7 @@ export function GraphExportButton({ defaultFilename, title, onExportingChange, o
               <select
                 value={scale}
                 onChange={(e) => setScale(Number(e.target.value))}
-                className="w-full px-2 py-1.5 text-sm bg-theme-base border border-theme-border rounded text-theme-text-primary outline-none focus:border-blue-500"
+                className="w-full px-2 py-1.5 text-sm bg-theme-field border border-theme-border rounded text-theme-text-primary outline-none focus:border-blue-500"
               >
                 <option value={1}>Standard</option>
                 <option value={2}>High (2x)</option>

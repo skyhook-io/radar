@@ -1108,7 +1108,7 @@ export function ResourceActionsBar({
               spellCheck={false}
               aria-invalid={triggerJobNameError !== null}
               aria-describedby={triggerJobNameError ? triggerJobNameId : undefined}
-              className="mt-1 w-full rounded-lg border border-theme-border bg-theme-base px-3 py-1.5 font-mono text-sm text-theme-text-primary focus:outline-none focus:ring-2 focus:ring-skyhook-500"
+              className="mt-1 w-full rounded-lg border border-theme-border bg-theme-field px-3 py-1.5 font-mono text-sm text-theme-text-primary focus:outline-none focus:ring-2 focus:ring-skyhook-500"
             />
           </label>
           {triggerJobNameError && <p id={triggerJobNameId} className="text-xs text-warning-text">{triggerJobNameError}</p>}

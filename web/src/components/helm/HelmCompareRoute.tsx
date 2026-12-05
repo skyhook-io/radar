@@ -182,7 +182,7 @@ export function HelmCompareRoute() {
             <div className="mt-1 text-sm text-theme-text-tertiary">{releaseRef.namespace}</div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-theme-border bg-theme-base/70 p-2">
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-theme-border bg-theme-well/70 p-2">
             <RevisionSelect
               label="From"
               value={revision1}
@@ -652,7 +652,7 @@ interface MetadataDiffRow {
 
 function MetadataDiffTable({ revision1, revision2, rows }: { revision1: number; revision2: number; rows: MetadataDiffRow[] }) {
   return (
-    <div className="overflow-hidden rounded-lg border border-theme-border bg-theme-base/50">
+    <div className="overflow-hidden rounded-lg border border-theme-border bg-theme-well/50">
       <div className="hidden grid-cols-[7.5rem_minmax(0,1fr)_1.5rem_minmax(0,1fr)_5rem] items-center gap-3 border-b border-theme-border bg-theme-surface/70 px-3 py-2 text-xs font-medium text-theme-text-tertiary md:grid">
         <span>Field</span>
         <span>Rev {revision1}</span>
@@ -779,7 +779,7 @@ function DiffSection({
       ) : !stats.changed ? (
         <EmptyDiffState label={emptyLabel} />
       ) : (
-        <div className="mt-3 max-h-[620px] overflow-auto rounded-lg border border-theme-border bg-theme-base/60 font-mono text-xs">
+        <div className="mt-3 max-h-[620px] overflow-auto rounded-lg border border-theme-border bg-theme-well/60 font-mono text-xs">
           <div className="min-w-max p-3">
             {diff.split('\n').map((line, index) => (
               <DiffLine key={index} line={line} />
@@ -842,7 +842,7 @@ function HookGroup({ title, tone, hooks }: { title: string; tone: DiffTone; hook
       </div>
       <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
         {hooks.map((hook) => (
-          <div key={hookKey(hook)} className="rounded-lg border border-theme-border bg-theme-base/50 p-3">
+          <div key={hookKey(hook)} className="rounded-lg border border-theme-border bg-theme-well/50 p-3">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <span className={clsx('badge-sm', getKindBadgeColor(hook.kind))}>{hook.kind}</span>
               <span className="min-w-0 truncate text-sm font-medium text-theme-text-primary">{hook.name}</span>
@@ -999,7 +999,7 @@ function ModifiedResourceRows({
   const hiddenCount = Math.max(0, explicitFields.length - visibleFields.length) + Math.max(0, change.fieldCount - change.fields.length)
 
   return (
-    <div className="overflow-hidden rounded-lg border border-theme-border bg-theme-base/50">
+    <div className="overflow-hidden rounded-lg border border-theme-border bg-theme-well/50">
       <div className="flex min-w-0 flex-wrap items-center gap-2 border-b border-theme-border px-3 py-2">
         <span className={clsx('badge-sm shrink-0', getKindBadgeColor(change.kind))}>{change.kind}</span>
         <ResourceName resource={change} />
@@ -1142,7 +1142,7 @@ function ResourceChangeList({
 
 function ResourceChangeRow({ resource }: { resource: ResourceDiff['added'][number] }) {
   return (
-    <div className="flex min-w-0 items-start gap-2 rounded-md border border-theme-border bg-theme-base/50 px-2 py-1.5">
+    <div className="flex min-w-0 items-start gap-2 rounded-md border border-theme-border bg-theme-well/50 px-2 py-1.5">
       <span className={clsx('badge-sm shrink-0', getKindBadgeColor(resource.kind))}>{resource.kind}</span>
       <ResourceName resource={resource} />
     </div>
@@ -1205,7 +1205,7 @@ function SectionHeader({
 
 function EmptyDiffState({ label }: { label: string }) {
   return (
-    <div className="mt-3 flex items-center gap-2 rounded-lg border border-theme-border bg-theme-base/50 px-3 py-3 text-sm text-theme-text-secondary">
+    <div className="mt-3 flex items-center gap-2 rounded-lg border border-theme-border bg-theme-well/50 px-3 py-3 text-sm text-theme-text-secondary">
       <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
       {label}
     </div>

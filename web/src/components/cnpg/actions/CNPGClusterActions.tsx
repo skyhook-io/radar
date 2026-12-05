@@ -250,7 +250,7 @@ function SwitchoverContext({ ha, haLoading, target }: { ha?: CNPGClusterHA; haLo
   const quorum = cnpgQuorumFact(q)
   const pdb = cnpgPDBFact(ha.pdbs)
   return (
-    <div className="mt-3 space-y-1 rounded-md border border-theme-border bg-theme-base p-2 text-xs text-theme-text-secondary">
+    <div className="mt-3 space-y-1 rounded-md border border-theme-border bg-theme-well p-2 text-xs text-theme-text-secondary">
       <div>
         <span className="text-theme-text-tertiary">Synchronous replication: </span>
         {q.method || q.number !== undefined
@@ -364,7 +364,7 @@ export function ClusterActionDialog({
                 id="cnpg-backup-method"
                 value={method ? `${method.method}:${method.pluginName ?? ''}` : ''}
                 onChange={(e) => setMethod(backupMethods.find((m) => `${m.method}:${m.pluginName ?? ''}` === e.target.value))}
-                className="rounded-lg border border-theme-border bg-theme-base px-2 py-1 text-sm"
+                className="rounded-lg border border-theme-border bg-theme-field px-2 py-1 text-sm"
               >
                 {backupMethods.map((m) => (
                   <option key={`${m.method}:${m.pluginName ?? ''}`} value={`${m.method}:${m.pluginName ?? ''}`}>
@@ -373,13 +373,13 @@ export function ClusterActionDialog({
                 ))}
               </select>
               <label className="text-xs text-theme-text-secondary" htmlFor="cnpg-backup-target">Target</label>
-              <select id="cnpg-backup-target" value={target} onChange={(e) => setTarget(e.target.value as typeof target)} className="rounded-lg border border-theme-border bg-theme-base px-2 py-1 text-sm">
+              <select id="cnpg-backup-target" value={target} onChange={(e) => setTarget(e.target.value as typeof target)} className="rounded-lg border border-theme-border bg-theme-field px-2 py-1 text-sm">
                 <option value="">{facts.backupTarget ? `Cluster default (${facts.backupTarget})` : 'Cluster default'}</option>
                 <option value="prefer-standby">Prefer a standby</option>
                 <option value="primary">Primary</option>
               </select>
               <label className="text-xs text-theme-text-secondary" htmlFor="cnpg-backup-name">Name</label>
-              <input id="cnpg-backup-name" value={backupName} onChange={(e) => setBackupName(e.target.value)} className="rounded-lg border border-theme-border bg-theme-base px-2 py-1 font-mono text-sm" />
+              <input id="cnpg-backup-name" value={backupName} onChange={(e) => setBackupName(e.target.value)} className="rounded-lg border border-theme-border bg-theme-field px-2 py-1 font-mono text-sm" />
             </div>
           ),
           // A volume snapshot can be recovered without archived WAL, so only
@@ -532,7 +532,7 @@ export function ClusterActionDialog({
             <div className="space-y-1.5">
               <label className="flex items-center gap-2 text-sm">
                 <span className="text-xs text-theme-text-secondary">Instance</span>
-                <select value={fenceSel} onChange={(e) => setFenceSel(e.target.value)} className="rounded-lg border border-theme-border bg-theme-base px-2 py-1 text-sm">
+                <select value={fenceSel} onChange={(e) => setFenceSel(e.target.value)} className="rounded-lg border border-theme-border bg-theme-field px-2 py-1 text-sm">
                   <option value="" disabled>Choose an instance</option>
                   {choices.map((c) => (
                     <option key={c} value={c} disabled={!!refusal(c)}>
@@ -567,7 +567,7 @@ export function ClusterActionDialog({
           body: (
             <label className="flex items-center gap-2 text-sm">
               <span className="text-xs text-theme-text-secondary">Instance</span>
-              <select value={fenceSel} onChange={(e) => setFenceSel(e.target.value)} className="rounded-lg border border-theme-border bg-theme-base px-2 py-1 text-sm">
+              <select value={fenceSel} onChange={(e) => setFenceSel(e.target.value)} className="rounded-lg border border-theme-border bg-theme-field px-2 py-1 text-sm">
                 {choices.map((c) => <option key={c} value={c}>{c === '*' ? 'All fenced instances' : c}</option>)}
               </select>
             </label>

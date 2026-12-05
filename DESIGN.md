@@ -23,7 +23,10 @@ Cool, professional, data-dense. A barely-blue-tinted neutral palette — not gen
 |-------|-------------|-------|------|---------|
 | `bg-theme-base` | `--bg-base` | `#F0F3F9` | `#0B0F1E` | Page background, header, toolbar chrome |
 | `bg-theme-surface` | `--bg-surface` | `#F8FBFE` | `#14192A` | Panels: cards, tables, side panes, graph nodes |
-| `bg-theme-raised` | `--bg-raised` | = surface | = surface | What floats over the page: menus, popovers, dialogs, drawers, chart tooltips, canvas controls |
+| `bg-theme-raised` | `--bg-raised` | = surface | = surface | Small things that float over the page: menus, popovers, dialogs, chart tooltips, canvas controls |
+| `bg-theme-sheet` | `--bg-sheet` | = surface | = surface | Drawers and side sheets. `bg-theme-sheet-expanded` (= base) is a drawer opened to full page |
+| `bg-theme-well` | `--bg-well` | = base | = base | A recessed area inside a panel or sheet: inner cards (`.card-inner`, `.card-inner-lg`), code and log blocks, inline code chips |
+| `bg-theme-field` | `--bg-field` | = base | = base | Text inputs, selects and checkboxes drawn as wells |
 | `bg-theme-elevated` | `--bg-elevated` | `#E6ECF5` | `#1E2338` | Fills inside a panel: inputs, chips, count badges, header strips, subtle hover fills. Never a floating surface |
 | `bg-theme-hover` | `--bg-hover` | `#DDE5F2` | `#282E48` | Hover states on interactive elements |
 | `bg-theme-active` | `--bg-active` | `#D3DCEC` | `#1C2840` | Active/pressed states |
@@ -64,7 +67,7 @@ One place each, so a change of look is a change there, not at every use:
 | Page drawings | The renderer given to `PageArtProvider` (`packages/k8s-ui/src/components/ui/PageArt.tsx`); none by default | `PageHeader` (`page` prop), `WorkspaceHeader`, `PageArtFrame` on headers with their own layout |
 | Primary nav item states | `.nav-rail-item*` in `web/src/index.css` | `PrimaryNavRail` |
 | Typeface of figures | `.num` in `components.css` | Counts and totals shown as figures (Home's rings and counts) |
-| Surfaces | `--bg-sidebar`, `--bg-base`, `--bg-surface`, `--bg-raised`, `--bg-elevated` in `variables.css` | Each surface by its role (Backgrounds above) |
+| Surfaces | `--bg-sidebar`, `--bg-base`, `--bg-surface`, `--bg-raised`, `--bg-sheet`, `--bg-well`, `--bg-field`, `--bg-elevated` in `variables.css` | Each surface by its role (Backgrounds above) |
 | Page floor decoration | `--canvas-decoration` in `variables.css` (`none` by default) | `.app-canvas` on the app shell |
 
 New page headers use `PageHeader` with a `page`, or `WorkspaceHeader` for a workspace screen, so they get the page's drawing when there is one.
@@ -271,7 +274,8 @@ Wider than Tailwind defaults — Radar is a desktop-first tool.
 | Fill | `bg-theme-elevated` | Inputs, chips, badges inside a panel |
 | Raised | `bg-theme-raised`, `shadow-theme-md` | Dropdowns, popovers |
 | Floating | `bg-theme-raised`, `shadow-theme-lg` | Modals, command palette |
-| Drawer | `bg-theme-raised`, `shadow-drawer` | Slide-out resource drawers |
+| Drawer | `bg-theme-sheet`, `shadow-drawer` | Slide-out resource drawers |
+| Inner card | `.card-inner` / `.card-inner-lg` (`bg-theme-well`) | A card inside a panel or drawer |
 
 Dark mode adds heavier shadows with subtle white inset borders for edge definition.
 
@@ -350,7 +354,9 @@ Desktop-first tool. Most views assume 1100px+ viewport. Key patterns:
 Page background:     bg-theme-base
 Panel/card bg:       bg-theme-surface
 Input/chip bg:       bg-theme-elevated
-Menu/popover/drawer: bg-theme-raised
+Menu/popover:        bg-theme-raised
+Drawer:              bg-theme-sheet
+Inner card/code:     .card-inner or bg-theme-well
 Hover state:         bg-theme-hover
 
 Primary text:        text-theme-text-primary

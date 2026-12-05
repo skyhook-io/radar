@@ -2682,7 +2682,7 @@ function WorkloadOverviewTab({
       />
     )
     return (
-      <div className="@container/workload-ov h-full overflow-auto bg-theme-base">
+      <div className="@container/workload-ov h-full overflow-auto bg-theme-sheet-expanded">
         <div className="space-y-4 p-4">
           {leadContent}
           {introContent}
@@ -2755,7 +2755,7 @@ function WorkloadOverviewTab({
   }
 
   return (
-    <div className="@container/workload-ov h-full overflow-auto bg-theme-base">
+    <div className="@container/workload-ov h-full overflow-auto bg-theme-sheet-expanded">
       <div className="space-y-4 p-4">
         {leadContent}
         {introContent}
@@ -3544,7 +3544,7 @@ function RuntimeCard({
           {progress && <RolloutProgressBar progress={progress} state={state} />}
 
           {scalerRefs.length > 0 ? (
-            <div className="rounded-md border border-theme-border bg-theme-base px-3 py-2">
+            <div className="rounded-md border border-theme-border bg-theme-well px-3 py-2">
               <div className="mb-1 text-xs font-medium text-theme-text-tertiary">Controlled by</div>
               <div className="flex flex-wrap gap-1.5">
                 {scalerRefs.slice(0, RELATIONSHIP_REF_LIMIT).map((ref) => (
@@ -3559,7 +3559,7 @@ function RuntimeCard({
               ))}
             </div>
           ) : hpaDiagnosis ? (
-            <div className="rounded-md border border-theme-border bg-theme-base px-3 py-2 text-xs text-theme-text-secondary">
+            <div className="rounded-md border border-theme-border bg-theme-well px-3 py-2 text-xs text-theme-text-secondary">
               {hpaStateLabel(hpaDiagnosis.state)} <span className="text-theme-text-tertiary">{hpaDiagnosis.summary}</span>
             </div>
           ) : null}
@@ -3986,7 +3986,7 @@ function CronJobRunsCard({
                 type="button"
                 onClick={() => onNavigate?.(refToSelectedResource(ref))}
                 className={clsx(
-                  'flex w-full min-w-0 items-center gap-3 rounded-md border border-theme-border bg-theme-base px-3 py-2 text-left',
+                  'flex w-full min-w-0 items-center gap-3 rounded-md border border-theme-border bg-theme-well px-3 py-2 text-left',
                   onNavigate && 'transition-colors hover:bg-theme-hover',
                 )}
               >
@@ -4002,7 +4002,7 @@ function CronJobRunsCard({
           {hiddenJobCount > 0 && <MoreRows count={hiddenJobCount} label="jobs" />}
         </div>
       ) : (
-        <div className="rounded-md border border-theme-border bg-theme-base px-3 py-2 text-sm text-theme-text-tertiary">
+        <div className="rounded-md border border-theme-border bg-theme-well px-3 py-2 text-sm text-theme-text-tertiary">
           {emptyMessage}
         </div>
       )}
@@ -4046,14 +4046,14 @@ function ScalingCard({
             ))}
           </div>
           {scalerDiagnostics?.map((entry) => (
-            <div key={`${entry.ref.kind}/${entry.ref.namespace}/${entry.ref.name}`} className="rounded-md border border-theme-border bg-theme-base px-3 py-2 text-xs text-theme-text-secondary">
+            <div key={`${entry.ref.kind}/${entry.ref.namespace}/${entry.ref.name}`} className="rounded-md border border-theme-border bg-theme-well px-3 py-2 text-xs text-theme-text-secondary">
               {entry.loading ? 'Loading autoscaler diagnosis…' : entry.error ? 'Autoscaler diagnosis unavailable' : entry.diagnosis ? hpaStateLabel(entry.diagnosis.state) : 'Autoscaler status unavailable'}
               {entry.diagnosis?.summary && <span className="ml-1 text-theme-text-tertiary">{entry.diagnosis.summary}</span>}
             </div>
           ))}
         </div>
       ) : hpaDiagnosis ? (
-        <div className="rounded-md border border-theme-border bg-theme-base px-3 py-2 text-xs text-theme-text-secondary">
+        <div className="rounded-md border border-theme-border bg-theme-well px-3 py-2 text-xs text-theme-text-secondary">
           {hpaStateLabel(hpaDiagnosis.state)} <span className="text-theme-text-tertiary">{hpaDiagnosis.summary}</span>
         </div>
       ) : scaling.detail ? (
@@ -4076,7 +4076,7 @@ function RolloutProgressBar({ progress, state }: { progress: RolloutProgressSumm
   const converged = Math.min(progress.updated, progress.ready)
   const percent = progress.desired > 0 ? Math.max(0, Math.min(100, (converged / progress.desired) * 100)) : 0
   return (
-    <div className="rounded-md border border-theme-border bg-theme-base px-3 py-2">
+    <div className="rounded-md border border-theme-border bg-theme-well px-3 py-2">
       <div className="mb-1.5 flex min-w-0 items-center justify-between gap-3 text-xs">
         <span className="font-medium text-theme-text-secondary">Rollout progress</span>
         <span className="min-w-0 truncate text-theme-text-tertiary">
@@ -4418,7 +4418,7 @@ function ActivityCard({
       ) : visibleEvents.length > 0 ? (
         <div className="space-y-2">
           {visibleEvents.map((event, i) => (
-            <div key={`${event.id}-${i}`} className="rounded-md border border-theme-border bg-theme-base px-3 py-2">
+            <div key={`${event.id}-${i}`} className="rounded-md border border-theme-border bg-theme-well px-3 py-2">
               <div className="flex min-w-0 items-start gap-2">
                 <span className={clsx('mt-1 h-2 w-2 shrink-0 rounded-full', isProblematicEvent(event) ? 'bg-amber-500' : 'bg-skyhook-500')} />
                 <div className="min-w-0 flex-1">

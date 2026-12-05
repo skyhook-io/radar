@@ -289,7 +289,7 @@ export function RequestIndicator({ path, onApplyProbePath, testedAt, requestMode
           onKeyDown={(e) => { if (e.key === 'Enter') apply(); else if (e.key === 'Escape') { setDraft(path ?? '/'); setEditing(false) } }}
           onBlur={apply}
           placeholder="/"
-          className="w-36 rounded border border-theme-border bg-theme-base px-1.5 py-0.5 font-mono text-[11px] text-theme-text-primary"
+          className="w-36 rounded border border-theme-border bg-theme-well px-1.5 py-0.5 font-mono text-[11px] text-theme-text-primary"
         />
         <span>↵ applies · esc cancels</span>
       </div>
@@ -364,7 +364,7 @@ function ProbeOptionsMenu({ probePath, onApplyProbePath }: { probePath?: string;
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter') apply(); if (e.key === 'Escape') { setOpen(false); setEditing(false) } }}
                 placeholder="/"
-                className="px-2 py-1 rounded border border-theme-border bg-theme-base font-mono text-theme-text-primary"
+                className="px-2 py-1 rounded border border-theme-border bg-theme-well font-mono text-theme-text-primary"
               />
               <div className="text-[11px] text-theme-text-tertiary">
                 Method GET. A custom path applies to the reachability + in-cluster test; leave &ldquo;/&rdquo; and the in-cluster test uses each route&rsquo;s own declared path.
@@ -477,7 +477,7 @@ export function CopyableCommand({ command }: { command: string }) {
     setTimeout(() => setCopied(false), 1500)
   }, [command])
   return (
-    <div className="mt-1.5 flex items-center gap-2 bg-theme-base rounded px-2 py-1 font-mono text-[11px] text-theme-text-secondary group">
+    <div className="mt-1.5 flex items-center gap-2 bg-theme-well rounded px-2 py-1 font-mono text-[11px] text-theme-text-secondary group">
       <Tooltip content={<span className="font-mono">{command}</span>} wrapperClassName="min-w-0 flex-1">
         <code className="w-full truncate">{command}</code>
       </Tooltip>

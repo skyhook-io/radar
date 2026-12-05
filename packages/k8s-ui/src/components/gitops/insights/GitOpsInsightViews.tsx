@@ -625,7 +625,7 @@ function GitOpsFailureCard({
             </button>
           </div>
           <Collapse open={showRaw}>
-            <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded border border-theme-border bg-theme-base px-3 py-2 font-mono text-[11px] text-theme-text-secondary">
+            <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded border border-theme-border bg-theme-well px-3 py-2 font-mono text-[11px] text-theme-text-secondary">
               {rawControllerMessage}
             </pre>
           </Collapse>
@@ -1087,7 +1087,7 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
           )}
           <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
             {tree && (
-              <div className="flex items-center gap-0.5 rounded-md border border-theme-border bg-theme-base p-0.5 text-[11px]">
+              <div className="flex items-center gap-0.5 rounded-md border border-theme-border bg-theme-well p-0.5 text-[11px]">
                 <Tooltip content="Resources the GitOps controller declares — drift and events are computed only for these." delay={300}>
                   <button
                     type="button"

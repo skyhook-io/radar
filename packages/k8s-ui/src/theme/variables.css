@@ -60,8 +60,15 @@
                 next to it (vs. borrowing contrast from an adjacent surface pane)
      base     = content floor, page bg, header/toolbar chrome (barely-blue gray)
      surface  = panels: cards, tables, side panes, graph nodes (near-white)
-     raised   = what floats over the page: menus, popovers, dialogs, drawers,
-                chart tooltips, canvas controls. Same colour as surface for now
+     raised   = small things that float over the page: menus, popovers,
+                dialogs, chart tooltips, canvas controls. = surface for now
+     sheet    = drawers and side sheets that slide over the page. = surface
+                for now; sheet-expanded is a drawer opened to full page
+                (= base for now)
+     well     = a recessed area inside a panel or sheet: inner cards
+                (.card-inner), code and log blocks, inline code chips.
+                = base for now
+     field    = text inputs, selects, checkboxes painted as wells. = base
      elevated = fills inside a panel: inputs, chips, count badges, table header
                 strips, subtle hover fills. Not for floating surfaces, despite
                 the name: lighter than surface in dark, darker in light */
@@ -70,6 +77,10 @@
   --bg-surface: light-dark(#F8FBFE, #14192A);
   --bg-elevated: light-dark(#E6ECF5, #1E2338);
   --bg-raised: var(--bg-surface);
+  --bg-sheet: var(--bg-surface);
+  --bg-sheet-expanded: var(--bg-base);
+  --bg-well: var(--bg-base);
+  --bg-field: var(--bg-base);
   --bg-hover: light-dark(#DDE5F2, #282E48);
   --bg-active: light-dark(#D3DCEC, #1C2840);
   /* Painted over --bg-base on the app shell (.app-canvas): a background-image

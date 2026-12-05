@@ -196,7 +196,7 @@ export function PrometheusConnectionForm({
                     clearStatus()
                   }}
                   placeholder="Header (e.g. Authorization)"
-                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-theme-base border border-theme-border rounded-md text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:border-skyhook-500"
+                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-theme-field border border-theme-border rounded-md text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:border-skyhook-500"
                 />
                 <input
                   type="password"
@@ -207,7 +207,7 @@ export function PrometheusConnectionForm({
                     clearStatus()
                   }}
                   placeholder="Value (e.g. Bearer …)"
-                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-theme-base border border-theme-border rounded-md text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:border-skyhook-500"
+                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-theme-field border border-theme-border rounded-md text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:border-skyhook-500"
                 />
                 <Tooltip content="Remove header" wrapperClassName="shrink-0">
                   <button
