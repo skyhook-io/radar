@@ -57,6 +57,25 @@ describe('GitOpsDetailLayout', () => {
     expect(html).not.toContain('Limited resource view')
   })
 
+  it('calls out resources needing attention without treating unknown health as healthy', () => {
+    const html = renderToString(
+      <GitOpsDetailLayout
+        {...shell}
+        identity={{ kind: 'applications', group: 'argoproj.io', namespace: 'shop', name: 'wordpress', kindLabel: 'Application' }}
+        isArgoApp
+        insight={{
+          summary: { tool: 'argocd', kind: 'Application', namespace: 'shop', name: 'wordpress' },
+          changes: [
+            { category: 'Synced', health: 'Unknown', hasDesired: true, hasLive: true, partial: false, ref: { kind: 'ConfigMap', name: 'values' } },
+            { category: 'Degraded', health: 'Degraded', hasDesired: true, hasLive: true, partial: false, ref: { kind: 'Deployment', name: 'web' } },
+          ],
+        }}
+      />,
+    )
+    expect(html.replace(/<!-- -->/g, '')).toContain('Resources: 1 degraded')
+    expect(html).not.toContain('1 healthy')
+  })
+
   // A root that is not a GitOps resource gets one state: its name and why
   // there is no GitOps view, with no tool label, facts or operations.
   it('shows only the refusal for a root that is not a GitOps resource', () => {

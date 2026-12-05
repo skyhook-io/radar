@@ -457,6 +457,9 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
             {!terminating && (detail || parts?.revision) && (
               <AppMetadata key={JSON.stringify([identity.namespace, identity.name, identity.kind])} detail={detail} revision={parts?.revision} />
             )}
+            {terminating && detail?.destination && (
+              <div className="min-w-0 text-[11px]"><AppFact label="Destination" value={detail.destination} /></div>
+            )}
             <div className="ml-auto flex max-w-full flex-col items-end gap-1">
               <div className="flex flex-wrap items-center justify-end gap-2">
                 {isArgoApp && argo && (
@@ -679,7 +682,10 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
             ) : (
               renderTabBarCounts?.({ tab: activeTab })
             )}
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+              {!fullscreen && activeTab !== 'changes' && parts?.attention && (
+                <span className="text-right text-[11px] text-theme-text-secondary">Resources: {parts.attention}</span>
+              )}
               {renderTabBarAccessory?.({ tab: activeTab, fullscreen })}
               {activeTab === 'topology' && (
                 <button
@@ -712,7 +718,7 @@ function AppMetadata({ detail, revision }: { detail?: GitOpsDetailMetadata; revi
   const { panelId, buttonProps } = useDisclosure(open)
   const sourcePath = detail?.path || detail?.chart
   const source = detail?.repository
-    ? compactSource([detail.repository, sourcePath].filter(Boolean).join(' · '))
+    ? [compactSource(detail.repository), sourcePath].filter(Boolean).join(' · ')
     : sourcePath
   const sources = detail?.sources ?? []
   const hasDetails = detail?.repository || sourcePath || detail?.project || sources.length > 0

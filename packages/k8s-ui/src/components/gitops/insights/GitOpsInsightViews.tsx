@@ -41,7 +41,7 @@ import {
 import { DriftPanel } from './DriftPanel'
 import { TABLE_DENSITY } from '../../ui/table-density'
 
-const RESOURCE_COLUMNS = 'grid-cols-[minmax(0,1fr)_120px_120px_220px] @max-[900px]/gitops-resources:grid-cols-[minmax(0,1fr)_100px_100px_112px]'
+const RESOURCE_COLUMNS = 'grid-cols-[minmax(0,1fr)_120px_120px_132px] @max-[900px]/gitops-resources:grid-cols-[minmax(0,1fr)_100px_100px_120px]'
 
 interface GitOpsStatusStripProps {
   insight?: GitOpsInsight | null
@@ -121,7 +121,14 @@ export function gitOpsSummaryParts(insight: GitOpsInsight | null | undefined, re
   // A source alone only before the first apply: once Flux recorded an applied
   // revision that Radar can't match to the source, the plain revision line stays.
   const fluxChain = summary.tool === 'fluxcd' && !!(summary.appliedRevision || (summary.sourceRevision && !summary.lastRevision))
+  const resourceCounts = resourceStatusCounts((insight.changes ?? []).filter(change => !change.dependency))
+  const attention = [
+    resourceCounts.degraded ? `${resourceCounts.degraded} degraded` : '',
+    resourceCounts.missing ? `${resourceCounts.missing} missing` : '',
+    resourceCounts.outOfSync ? `${resourceCounts.outOfSync} out of sync` : '',
+  ].filter(Boolean).join(' · ')
   return {
+    attention,
     operation: (
       <>
         {operation && (
@@ -692,7 +699,8 @@ function GitOpsCompactIssueStack({ issues, onSelectIssue }: { issues: GitOpsIssu
   const canExpand = issues.length > 1
   const rawHeadline = headline.rawMessage && headline.rawMessage !== headline.message ? headline.rawMessage : undefined
   const showDetails = !wrapHeadline || !!rawHeadline
-  const drawerGuidance = headlineActionable && !canExpand && headline.action === 'Open the resource drawer for events, logs, and YAML.'
+  const drawerGuidance = showDetails && headlineActionable && !canExpand && headline.scope === 'resource'
+    && (headline.reason === 'ImagePullBackOff' || headline.reason === 'ErrImagePull') && !headline.actionPrimary && !headline.actionSecondary?.length
   // Single click target per row: row toggles when there's a stack to expand,
   // otherwise it opens the resource.
   const headlineAction: 'expand' | 'open' | 'none' =
@@ -709,16 +717,16 @@ function GitOpsCompactIssueStack({ issues, onSelectIssue }: { issues: GitOpsIssu
           disabled={headlineAction === 'none'}
           className={clsx(
             'group flex min-w-0 flex-1 flex-col gap-0.5 py-2 pl-4 pr-2 text-left text-xs transition-colors',
-            headlineAction !== 'none' ? 'hover:bg-theme-hover/50' : 'cursor-default',
+            headlineAction !== 'none' ? 'hover:underline' : 'cursor-default',
           )}
           aria-expanded={canExpand ? expanded : undefined}
         >
-          <div className="flex w-full items-center gap-2 @max-[900px]/issue-headline:items-start">
+          <div className="flex w-full items-center gap-2 @max-[1200px]/issue-headline:items-start">
             {tone.icon}
             <span className={clsx('shrink-0 font-semibold', tone.text)}>{headline.reason}</span>
             <span
               title={wrapHeadline ? undefined : headline.message}
-              className={clsx('min-w-0 flex-1 text-theme-text-secondary', wrapHeadline ? 'whitespace-normal break-words' : 'truncate @max-[900px]/issue-headline:line-clamp-2 @max-[900px]/issue-headline:whitespace-normal @max-[900px]/issue-headline:[overflow-wrap:anywhere]')}
+              className={clsx('min-w-0 flex-1 text-theme-text-secondary', wrapHeadline ? 'whitespace-normal break-words' : 'truncate @max-[1200px]/issue-headline:line-clamp-2 @max-[1200px]/issue-headline:whitespace-normal @max-[1200px]/issue-headline:[overflow-wrap:anywhere]')}
             >
               {headline.message}
             </span>
@@ -732,10 +740,10 @@ function GitOpsCompactIssueStack({ issues, onSelectIssue }: { issues: GitOpsIssu
             )}
             {headlineAction === 'open' && headlineRef && (
               <span
-                title={`Find ${refText(headlineRef)} in Resources`}
+                title={`Show ${refText(headlineRef)} in Resources`}
                 className="shrink-0 text-[11px] font-medium text-theme-text-secondary opacity-70 transition-opacity group-hover:opacity-100 @max-[900px]/issue-headline:max-w-[32%] @max-[900px]/issue-headline:truncate"
               >
-                Find {refText(headlineRef)} →
+                Show in Resources →
               </span>
             )}
             {canExpand && <CollapseChevron open={expanded} className="h-3.5 w-3.5" />}
@@ -798,7 +806,7 @@ function GitOpsCompactIssueStack({ issues, onSelectIssue }: { issues: GitOpsIssu
                   </div>
                   {actionable && ref && (
                     <span className="shrink-0 self-center text-[11px] font-medium text-theme-text-secondary opacity-70 transition-opacity group-hover:opacity-100">
-                      Find {refText(ref)} →
+                      Show in Resources →
                     </span>
                   )}
                 </button>
@@ -1109,7 +1117,7 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
             )}
             {insight.summary.partialReason && !argoDiffAvailable && (
               <Tooltip content={insight.summary.partialReason} delay={120}>
-                <span tabIndex={0} aria-label={insight.summary.partialReason} className="cursor-help text-theme-text-tertiary">
+                <span role="img" tabIndex={0} aria-label={insight.summary.partialReason} className="cursor-help text-theme-text-tertiary">
                   <Info className="h-3.5 w-3.5" />
                 </span>
               </Tooltip>
@@ -1535,7 +1543,7 @@ function ChangeRow({
       onClick={() => { if (!syncResourceDisabledReason) onSyncResource(change.ref) }}
       aria-disabled={!!syncResourceDisabledReason}
       aria-describedby={syncResourceDisabledReason ? syncDisabledReasonId : undefined}
-      className="inline-flex w-full items-center justify-center gap-1.5 whitespace-nowrap rounded border border-theme-border bg-theme-base px-2 py-1 text-[11px] font-medium text-theme-text-secondary transition-colors hover:bg-theme-hover hover:text-theme-text-primary aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+      className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded border border-theme-border bg-theme-base px-2 py-1 text-[11px] font-medium text-theme-text-secondary transition-colors hover:bg-theme-hover hover:text-theme-text-primary aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
     >
       <RefreshCw className="h-3 w-3" />
       Sync resource
@@ -1631,7 +1639,7 @@ function ChangeRow({
             </Tooltip>
           )}
         </div>
-        <div className="self-start space-y-1.5">
+        <div className="flex min-w-0 flex-col items-end gap-1.5 self-start">
           {syncResourceButton && syncResourceDisabledReason ? (
             <>
               <span id={syncDisabledReasonId} className="sr-only">{syncResourceDisabledReason}</span>
@@ -1654,7 +1662,7 @@ function ChangeRow({
               onClick={() => onOpenResource(change.ref)}
               aria-label={`Open resource: ${change.ref.kind} ${change.ref.name}`}
               title={`Open ${change.ref.kind} ${change.ref.name}`}
-              className="block w-full truncate rounded border border-theme-border bg-theme-base px-2 py-0.5 text-left text-[11px] text-theme-text-secondary opacity-70 transition-all hover:bg-theme-hover hover:text-theme-text-primary group-hover:opacity-100"
+              className="rounded px-2 py-1 text-right text-[11px] font-medium text-accent-text hover:bg-theme-hover hover:underline"
             >
               Open resource →
             </button>

@@ -37,7 +37,7 @@ the app identity and controller status above its source, destination, and action
 buttons. Use **App details** for the full repository and path when present.
 The Resources tab groups filtering and inventory scope controls together.
 An issue's **Error details** disclosure shows the full message and raw diagnostic
-when they differ. Coverage warnings appear above the tabs.
+when they differ. Coverage warnings appear above the tabs. Topology and Activity also show resource counts for degraded, missing, and out-of-sync resources when present.
 
 The revision and its controller's activity time are separate facts. Flux Kustomizations show their latest recorded apply: **Last applied** when it succeeded, or **Last apply attempt** when it did not. Flux re-applies on every interval, so a successful re-apply with no changes also moves **Last applied**. A source, dependency or build failure before apply may not add a history entry, so the time can stay on the previous apply while the Kustomization reports a failure. Flux HelmReleases show **Last deployed** for the currently deployed chart, even if a newer upgrade failed. Argo Applications show **Last checked**, when Argo compared the application with Git. These dates are not Git commit ages. Missing dates are left out, including when an older Radar cannot supply the required history.
 
