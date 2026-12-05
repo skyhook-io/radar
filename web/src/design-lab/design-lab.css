@@ -1,0 +1,146 @@
+/* Design lab variants. Each block is keyed on a data-lab-* attribute that
+   DesignLab sets on <html>; with no attribute, today's look applies. The
+   blocks only override the central hooks (brand scale, .nav-rail-item*,
+   .num, --canvas-decoration, page drawings), so a variant that wins can
+   move into those places as is. */
+
+/* ── Brand ─────────────────────────────────────────────── */
+
+html[data-lab-brand^="emerald"] {
+  --brand-50: #ECFDF5;
+  --brand-100: #D1FAE5;
+  --brand-200: #A7F3D0;
+  --brand-300: #6EE7B7;
+  --brand-400: #34D399;
+  --brand-500: #10B981;
+  --brand-600: #059669;
+  --brand-700: #047857;
+  --brand-800: #065F46;
+  --brand-900: #064E3B;
+  --brand-text-on-dark: #6EE7B7;
+  /* White on #10B981 is 2.5:1, so light mode fills one step darker and dark
+     mode puts ink on the bright emerald, as Radar Cloud does. */
+  --color-brand: light-dark(var(--brand-700), var(--brand-500));
+  --color-brand-light: light-dark(var(--brand-800), var(--brand-400));
+  --on-brand: light-dark(#FFFFFF, #04120C);
+}
+
+/* Radar Cloud's dark inks (radar-hub-web index.css). */
+html.dark[data-lab-brand="emerald-ink"] {
+  --bg-base: #050B14;
+  --bg-sidebar: #0E1A2C;
+  --bg-surface: #0E1A2C;
+  --bg-elevated: #16243B;
+  --bg-hover: #1F2F4A;
+  --bg-active: color-mix(in srgb, #283B59 94%, var(--brand-500));
+  --border-default: #22304A;
+  --border-light: #2A3853;
+  --border-subtle: rgba(255, 255, 255, 0.04);
+}
+
+/* ── Nav highlight ─────────────────────────────────────── */
+
+html[data-lab-nav] .nav-rail-item[aria-current="page"] {
+  color: var(--text-primary);
+}
+html[data-lab-nav] .nav-rail-item[aria-current="page"] .nav-rail-item-icon {
+  color: var(--accent-text);
+}
+html[data-lab-nav="neutral"] .nav-rail-item[aria-current="page"],
+html[data-lab-nav="inset"] .nav-rail-item[aria-current="page"] {
+  background-color: var(--bg-active);
+}
+html[data-lab-nav="soft"] .nav-rail-item[aria-current="page"] {
+  background-color: light-dark(
+    color-mix(in srgb, var(--color-brand) 8%, transparent),
+    color-mix(in srgb, var(--color-brand) 12%, transparent)
+  );
+}
+html[data-lab-nav="neutral"] .nav-rail-item-bar,
+html[data-lab-nav="soft"] .nav-rail-item-bar {
+  display: none;
+}
+html[data-lab-nav="inset"] .nav-rail-item-bar {
+  left: 4px;
+  height: 14px;
+  border-radius: 2px;
+  background-color: var(--color-brand);
+}
+
+/* ── Figures ───────────────────────────────────────────── */
+
+html[data-lab-num="mono"] .num {
+  font-family: var(--font-mono);
+}
+html[data-lab-num="sans"] .num {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Page glow ─────────────────────────────────────────── */
+
+html[data-lab-glow="on"] {
+  --canvas-decoration:
+    radial-gradient(600px 300px at 100% 0%, color-mix(in srgb, var(--brand-500) 9%, transparent), transparent 70%),
+    radial-gradient(500px 300px at 0% 100%, color-mix(in srgb, var(--brand-500) 6%, transparent), transparent 70%);
+}
+/* The content panes repaint the page colour over the shell; let the glow through. */
+html[data-lab-glow="on"] .app-canvas .bg-theme-base {
+  background-color: transparent;
+}
+
+/* ── Page drawings ─────────────────────────────────────── */
+
+.lab-art {
+  display: block;
+  width: 44px;
+  height: 44px;
+  overflow: visible;
+}
+
+/* Paper: pastel cut-outs, each with a small shadow. */
+.lab-art-paper :is(.b, .b2, .k, .k2, .hole, .shk) { filter: var(--lab-paper); }
+.lab-art-paper .b { fill: light-dark(color-mix(in srgb, var(--brand-200) 60%, var(--brand-300)), var(--brand-300)); }
+.lab-art-paper .b2 { fill: light-dark(color-mix(in srgb, var(--brand-100) 50%, var(--brand-200)), var(--brand-200)); }
+.lab-art-paper .hole { fill: light-dark(#F4F7FC, color-mix(in srgb, var(--brand-800) 70%, #0B1020)); }
+.lab-art-paper .dt { fill: none; stroke: color-mix(in srgb, var(--brand-700) 85%, #000); stroke-width: 1.4; }
+.lab-art-paper .shk { fill: none; stroke: var(--brand-500); stroke-width: 6; }
+.lab-art-paper .shk.arm { stroke-width: 4; }
+.lab-art-paper .led { fill: #F4F7FC; }
+.lab-art-paper .k { fill: color-mix(in srgb, var(--c) 80%, #fff); }
+.lab-art-paper .k2 { fill: color-mix(in srgb, var(--c) 92%, #000); }
+.lab-art-paper .kd { fill: none; stroke: color-mix(in srgb, var(--c) 60%, #000); stroke-width: 1.5; }
+.lab-art-paper :is(.kd.karc, .kd.legs) { stroke: color-mix(in srgb, var(--c) 85%, #000); stroke-width: 4; filter: var(--lab-paper); }
+.lab-art-paper .dt.dash { stroke: var(--brand-500); stroke-width: 2; }
+.lab-art-paper .sym { fill: color-mix(in srgb, var(--brand-800) 70%, #0B1020); }
+
+/* Duotone: soft tonal bodies. The dark bodies sit well above the page colour. */
+.lab-art-duo {
+  --duo0: light-dark(#FFFFFF, #16243B);
+  --duo1: light-dark(#B9C8DD, #4A6290);
+  --duo2: light-dark(#D3DEEC, #6680B0);
+  --duo3: light-dark(#8EA0BA, rgba(255, 255, 255, 0.35));
+}
+.lab-art-duo .b { fill: var(--duo1); }
+.lab-art-duo .b2 { fill: var(--duo2); }
+.lab-art-duo .hole { fill: var(--duo0); }
+.lab-art-duo .dt { fill: none; stroke: var(--duo3); stroke-width: 1.8; }
+.lab-art-duo .shk { fill: none; stroke: var(--duo1); stroke-width: 6; }
+.lab-art-duo .shk.arm { stroke-width: 4; }
+.lab-art-duo .led { fill: var(--color-brand); }
+.lab-art-duo .k { fill: var(--c); }
+.lab-art-duo .k2 { fill: color-mix(in srgb, var(--c) 70%, #000); }
+.lab-art-duo .kd { fill: none; stroke: rgba(255, 255, 255, 0.55); stroke-width: 2; }
+.lab-art-duo :is(.kd.karc, .kd.legs) { stroke: var(--c); stroke-width: 4.5; }
+.lab-art-duo .dt.dash { stroke: var(--duo1); }
+.lab-art-duo .sym { fill: var(--duo0); }
+
+/* Two-ink: a brand colour layer out of register under an ink outline. */
+.lab-art-two-ink .lay-c * { stroke: none; }
+.lab-art-two-ink .lay-c :is(.b, .b2) { fill: var(--brand-500); fill-opacity: 0.38; }
+.lab-art-two-ink .lay-c .shk { fill: none; stroke: var(--brand-500); stroke-opacity: 0.38; stroke-width: 6; }
+.lab-art-two-ink .lay-c :is(.hole, .dt, .led, .kd, .sym) { display: none; }
+.lab-art-two-ink .lay-c :is(.k, .k2) { fill: var(--c); fill-opacity: 0.85; }
+.lab-art-two-ink .lay-c :is(.kd.karc, .kd.legs) { display: inline; fill: none; stroke: var(--c); stroke-width: 5; }
+.lab-art-two-ink .lay-i * { fill: none; stroke: var(--text-primary); stroke-width: 1.7; }
+.lab-art-two-ink .lay-i :is(.led, .sym) { fill: var(--text-primary); stroke: none; }
