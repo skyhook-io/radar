@@ -106,5 +106,5 @@ function isMaxLimited(item: any): boolean {
   if (item?.status !== 'True') return false
   const reason = String(item?.reason ?? '').toLowerCase()
   const message = String(item?.message ?? '').toLowerCase()
-  return reason.includes('toomany') || message.includes('maximum')
+  return reason.includes('toomany') || message.includes('maximum replica')
 }
