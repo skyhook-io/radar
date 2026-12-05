@@ -226,7 +226,8 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
     if (!body || typeof ResizeObserver === 'undefined') return
     const update = () => {
       const width = body.clientWidth
-      if (width > 0) setStackFilters(width <= 920)
+      // The 13rem filter rail leaves less than the table's 48rem minimum below this width.
+      if (width > 0) setStackFilters(width < 61 * parseFloat(getComputedStyle(body.ownerDocument.documentElement).fontSize))
     }
     update()
     const observer = new ResizeObserver(update)
@@ -540,15 +541,15 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
               </div>
             )
           ) : (
-              <table className="w-full text-left text-sm @max-[1200px]/app-table:min-w-[48rem] @max-[1200px]/app-table:table-fixed">
+              <table className="w-full text-left text-sm @max-[1200px]/app-table:min-w-[48rem] @max-[1200px]/app-table:table-fixed @max-[1200px]/app-table:[&_th]:px-2">
                 <colgroup>
                   <col className="@max-[1200px]/app-table:w-[21%]" />
-                  <col className="@max-[1200px]/app-table:w-[15%]" />
-                  <col className="@max-[1200px]/app-table:w-[13%]" />
+                  <col className="@max-[1200px]/app-table:w-[14%]" />
+                  <col className="@max-[1200px]/app-table:w-[12%]" />
                   <col className="@max-[1200px]/app-table:w-[11%]" />
                   <col className="@max-[1200px]/app-table:w-[15%]" />
-                  <col className="@max-[1200px]/app-table:w-[10%]" />
                   <col className="@max-[1200px]/app-table:w-[11%]" />
+                  <col className="@max-[1200px]/app-table:w-[12%]" />
                   <col />
                 </colgroup>
                 <thead className="sticky top-0 z-10 bg-theme-base">
