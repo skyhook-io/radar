@@ -87,6 +87,9 @@ export const RADAR_FEATURES = {
   resourceActions: { label: 'Resource action preview and execute', flag: 'resourceActions', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   resourceDeletePreconditions: { label: 'Delete only the object you reviewed', flag: 'resourceDeletePreconditions', flagShippedWithEndpoint: true },
   sveltosDestinations: { label: 'Sveltos destinations', flag: 'sveltosDestinations', flagShippedWithEndpoint: true },
+  // An older Radar serves ClusterReports with Secret data in their diffs, so
+  // the UI reads them only from a Radar that says it withholds those.
+  sveltosReportRedaction: { label: 'Sveltos dry-run plans', flag: 'sveltosReportRedaction', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   gitopsWriteEvidence: { label: 'GitOps revert warnings', flag: 'gitopsWriteEvidence', flagShippedWithEndpoint: true },
   serviceEndpointSlices: { label: 'Service EndpointSlice inventories', flag: 'serviceEndpointSlices', flagShippedWithEndpoint: true },
   trafficRecords: { label: 'Flow records for a graph selection', flag: 'trafficRecords', flagShippedWithEndpoint: true },

@@ -147,7 +147,7 @@ interface SveltosAppliedFeature {
 export interface SveltosClusterConfiguration {
   apiVersion: string
   kind: 'ClusterConfiguration'
-  metadata: { name: string; namespace: string }
+  metadata: { name: string; namespace: string; labels?: Record<string, string> }
   status?: {
     clusterProfileResources?: { clusterProfileName: string; Features?: SveltosAppliedFeature[] }[]
     profileResources?: { profileName: string; Features?: SveltosAppliedFeature[] }[]

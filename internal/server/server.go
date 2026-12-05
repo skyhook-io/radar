@@ -1685,6 +1685,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		TrafficRecords:               true,
 		GitOpsWriteEvidence:          true,
 		SveltosDestinations:          true,
+		SveltosReportRedaction:       true,
 		GitOpsActionCapabilities:     true,
 		OwnerAccessGrantReview:       true,
 		CloudClusterAccess:           true,

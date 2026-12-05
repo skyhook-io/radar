@@ -88,3 +88,8 @@ export {
 export type { SveltosClusterRow, SveltosClusterConfiguration, SveltosAppliedGroup } from './sveltos-clusters'
 export { SveltosClusterConnectionBadges, SveltosClusterMode, SveltosClusterTable } from './SveltosClusterTable'
 export { firstSveltosReasonLine, SveltosTargetBadge } from './SveltosTargetList'
+export { SveltosPlanOverview, SveltosTargetEvidence, type SveltosTargetEvidenceSources } from './SveltosTargetEvidence'
+export {
+  indexSveltosConfigurations, indexSveltosReports, groupSveltosPlans, readSveltosPlan, sveltosPlanSummary,
+  type SveltosClusterReport,
+} from './sveltos-evidence'

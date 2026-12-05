@@ -2,6 +2,7 @@ import type { ResourceRef } from '../../../types/core'
 import { apiVersionToGroup } from '../../../utils/navigation'
 import {
   isSveltosPaused,
+  sveltosFeatureDrift,
   sveltosFeatureFailed,
   sveltosFeatures,
   sveltosModeNote,
@@ -121,15 +122,16 @@ export function SveltosSummaryFacts({
                 {feature.lastAppliedTime && <span className="text-theme-text-tertiary">Last reconciled <TimeValue timestamp={feature.lastAppliedTime} /></span>}
               </div>
               {(feature.failureMessage || feature.failureReason) && <p className="whitespace-pre-wrap break-words text-xs text-theme-text-secondary">{feature.failureMessage || feature.failureReason}</p>}
-              {feature.driftHistory && (
-                <Section title="Drift history" defaultExpanded={false}>
-                  <PropertyList>
-                    <Property label="Last detected" value={<TimeValue timestamp={feature.driftHistory.lastDetectedTime} />} />
-                    <Property label="Recorded resources" value={feature.driftHistory.resources?.map(ref => [ref.kind, [ref.namespace, ref.name].filter(Boolean).join('/')].join(' ')).join(', ')} />
-                    {feature.driftHistory.truncated && <p className="text-xs text-theme-text-secondary">Sveltos reports additional drifted resources.</p>}
-                  </PropertyList>
-                </Section>
-              )}
+              {(() => {
+                const drift = sveltosFeatureDrift(feature)
+                return drift && (
+                  <p className="text-xs text-theme-text-secondary">
+                    Drift last detected <TimeValue timestamp={drift.lastDetected} /> on{' '}
+                    {drift.resources.map(ref => `${ref.kind} ${[ref.namespace, ref.name].filter(Boolean).join('/')}`).join(', ')}
+                    {drift.more && ' and more'} · {drift.reconciled ? 'Sveltos has reapplied the profile since' : 'not reapplied yet'}
+                  </p>
+                )
+              })()}
             </li>
           ))}
         </ul>

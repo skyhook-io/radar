@@ -251,6 +251,7 @@ export interface FeatureCapabilities {
   resourceActions?: boolean
   gitopsWriteEvidence?: boolean
   sveltosDestinations?: boolean
+  sveltosReportRedaction?: boolean
   agentSigninCheck?: boolean
   serviceEndpointSlices?: boolean
   trafficRecords?: boolean

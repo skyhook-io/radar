@@ -25,6 +25,8 @@ const STATE_TONE: Record<SveltosTargetState, { badge: BadgeSeverity; dot: Status
   wouldConflict: { badge: 'warning', dot: 'degraded' },
   blocked: { badge: 'warning', dot: 'degraded' },
   provisioning: { badge: 'info', dot: 'neutral' },
+  waiting: { badge: 'neutral', dot: 'neutral' },
+  previous: { badge: 'info', dot: 'neutral' },
   'not-started': { badge: 'neutral', dot: 'unknown' },
   unknown: { badge: 'neutral', dot: 'unknown' },
   paused: { badge: 'neutral', dot: 'unknown' },
@@ -50,7 +52,7 @@ export function firstSveltosReasonLine(text: string | undefined): string | undef
 }
 
 export function SveltosTargetList({
-  delivery, paused, loading = false, renderTarget, renderTargetDetails, targetSearchText, selected, dependsOn, onOpenDependency,
+  delivery, paused, loading = false, renderTarget, renderTargetDetails, targetSearchText, selected, dependsOn, onOpenDependency, renderTargetEvidence,
 }: {
   delivery: ReturnType<typeof readSveltosDelivery>
   paused: boolean
@@ -65,6 +67,8 @@ export function SveltosTargetList({
   selected?: string
   dependsOn?: string[]
   onOpenDependency?: (profile: string, target: SveltosClusterRef) => void
+  /** Rollout, drift, plan and applied-object evidence for an expanded target. */
+  renderTargetEvidence?: (ref: SveltosClusterRef, summary?: SveltosClusterSummary) => ReactNode
 }) {
   const { rows, cleanup } = delivery
   const panelBase = useId()
@@ -130,6 +134,10 @@ export function SveltosTargetList({
 
   return (
     <div className="space-y-3">
+      {delivery.rolloutHaltedBy.length > 0 && (
+        <AlertBanner variant="warning" title="Rollout halted"
+          message={`maxUpdate keeps the other clusters waiting until ${delivery.rolloutHaltedBy.map(ref => ref.name).join(', ')} ${delivery.rolloutHaltedBy.length === 1 ? 'succeeds' : 'succeed'}, and ${delivery.rolloutHaltedBy.length === 1 ? 'its update is' : 'their updates are'} failing.`} />
+      )}
       {selected && !selectedRow && !loading && (
         <p className="text-xs text-theme-text-secondary">
           {delivery.targetsNotEvaluated ? `Sveltos hasn't evaluated this profile's targets, so Radar can't show ${selected}.`
@@ -192,6 +200,7 @@ export function SveltosTargetList({
                       <SveltosSummaryFacts summary={row.summary} features={row.features} paused={paused}
                         dependsOn={dependsOn} onOpenDependency={onOpenDependency && (name => onOpenDependency(name, row.ref))} />
                     ) : reason && reason !== firstSveltosReasonLine(reason) && <p className="whitespace-pre-wrap text-xs text-theme-text-secondary">{reason}</p>}
+                    {renderTargetEvidence?.(row.ref, row.summary)}
                   </div>
                 </Collapse>
               </li>

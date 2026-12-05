@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { ResourceCoverage } from '../../types/resource-coverage'
 import fixture from './fixtures/sveltos-v1.18.json'
+import eksFixture from './fixtures/sveltos-v1.18-eks.json'
 import { indexSveltosSummaries, readSveltosDelivery, sveltosTargetReason, type SveltosClusterSummary, type SveltosProfile } from './sveltos'
 import { SveltosTargetList } from './SveltosTargetList'
 
@@ -41,6 +42,16 @@ describe('SveltosTargetList', () => {
     }
     expect(pinned('capi:fleet/prod')).toBe('Cluster</span>')
     expect(pinned('fleet/prod')).toBe('SveltosCluster</span>')
+  })
+
+  it('names the cluster a waiting target waits for, and a failing wave as a halted rollout', () => {
+    const live = eksFixture as unknown as { profiles: SveltosProfile[]; summaries: SveltosClusterSummary[] }
+    const canary = live.profiles.find(p => p.metadata.name === 'canary-config')!
+    const html = render({ delivery: readSveltosDelivery(canary, indexSveltosSummaries(live.summaries), coverage) })
+    expect(html).toContain('Waiting for rollout')
+    expect(html).toContain('Sveltos is updating spoke-a first')
+    expect(html).toContain('Rollout halted')
+    expect(html).toContain('maxUpdate keeps the other clusters waiting until spoke-a succeeds, and its update is failing.')
   })
 
   it('names the failure that decided the state, not a conflict beside it', () => {

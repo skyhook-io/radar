@@ -60,10 +60,21 @@ describe('Sveltos GitOps rows from controller observations', () => {
   it('keeps a missing configured feature visible and withholds cluster delivery', () => {
     const base = profile('podinfo')
     const configured = { ...base, spec: { ...base.spec, policyRefs: [{ kind: 'ConfigMap' }] } }
-    const result = readSveltosDelivery(configured, index, coverage)
+    // Sveltos copied the new spec into the summaries but hasn't reported the feature.
+    const caughtUp = indexSveltosSummaries(summaries.map(s => s.metadata.ownerReferences?.some(o => o.uid === base.metadata.uid)
+      ? { ...s, spec: { ...s.spec!, clusterProfileSpec: configured.spec } } : s))
+    const result = readSveltosDelivery(configured, caughtUp, coverage)
     expect(result.rows[0].features).toEqual(expect.arrayContaining([{ featureID: 'Resources' }]))
     expect(result.rows[0].delivered).toBe(false)
     expect(result.label).toBe('0/2 delivered · 1 failed · 1 unknown')
+  })
+
+  it('reads a cluster whose summary still holds the older spec as on the previous version', () => {
+    const base = profile('podinfo')
+    const changed = { ...base, spec: { ...base.spec, policyRefs: [{ kind: 'ConfigMap' }] } }
+    const result = readSveltosDelivery(changed, index, coverage)
+    expect(result.rows.find(row => row.ref.name === 'spoke-a')?.state).toBe('previous')
+    expect(result.label).toBe('0/2 delivered · 1 failed · 1 on previous version')
   })
 
   it('uses exact owner UIDs and keeps equal Profile names in separate namespaces', () => {
