@@ -59,8 +59,7 @@ func TestSveltosProfilePauseAndResume(t *testing.T) {
 	} {
 		t.Run(scope.kind, func(t *testing.T) {
 			profile := cnpgObj("config.projectsveltos.io/v1beta1", scope.kind, scope.namespace, "platform", nil, map[string]any{
-				"reconciliationSuspended": true,
-				"suspensionReason":        "Maximum consecutive failures reached",
+				"matchingClusters": []any{map[string]any{"name": "spoke-a", "namespace": "fleet"}},
 			})
 			profile.SetResourceVersion("7")
 			profile.SetAnnotations(map[string]string{"example.org/keep": "yes"})
@@ -117,10 +116,14 @@ func TestSveltosProfilePausePreconditions(t *testing.T) {
 		name, path, body, version string
 		paused, terminating       bool
 		want                      int
+		wantPatch                 bool
 	}{
 		{name: "requires reviewed version", path: sveltosPausePath, body: "{}", version: "7", want: 400},
 		{name: "changed since review", path: sveltosPausePath, body: sveltosReviewedVersion, version: "8", want: 409},
 		{name: "terminating even when otherwise a no-op", path: sveltosPausePath, body: sveltosReviewedVersion, version: "7", paused: true, terminating: true, want: 409},
+		{name: "resume to unblock deletion", path: sveltosResumePath, body: sveltosReviewedVersion, version: "7", paused: true, terminating: true, want: 200, wantPatch: true},
+		{name: "resume during deletion still requires current version", path: sveltosResumePath, body: sveltosReviewedVersion, version: "8", paused: true, terminating: true, want: 409},
+		{name: "terminating without pause cannot be resumed", path: sveltosResumePath, body: sveltosReviewedVersion, version: "7", terminating: true, want: 409},
 		{name: "already paused with an empty annotation", path: sveltosPausePath, body: sveltosReviewedVersion, version: "8", paused: true, want: 200},
 		{name: "already resumed", path: sveltosResumePath, body: sveltosReviewedVersion, version: "8", want: 200},
 		{name: "cluster profile with a namespace", path: "/api/sveltos/clusterprofiles/fleet/platform/pause", body: sveltosReviewedVersion, version: "7", want: 400},
@@ -143,14 +146,25 @@ func TestSveltosProfilePausePreconditions(t *testing.T) {
 			}
 			if tc.want == http.StatusOK {
 				var resp sveltosProfilePauseResponse
-				if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.Paused != tc.paused || resp.ResourceVersion != tc.version {
+				if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.Paused != (tc.paused && !tc.wantPatch) || resp.ResourceVersion != tc.version {
 					t.Errorf("response = %+v (%v)", resp, err)
 				}
 			}
+			var patches []k8stesting.PatchAction
 			for _, action := range dyn.Actions() {
-				if action.GetVerb() == "patch" {
-					t.Fatalf("unexpected patch: %v", action)
+				if patch, ok := action.(k8stesting.PatchAction); ok {
+					patches = append(patches, patch)
 				}
+			}
+			if tc.wantPatch {
+				want := map[string]any{"metadata": map[string]any{
+					"resourceVersion": tc.version, "annotations": map[string]any{sveltosPauseAnnotation: nil},
+				}}
+				if len(patches) != 1 || !reflect.DeepEqual(patchBody(t, patches[0]), want) {
+					t.Fatalf("patches = %v, want one patch with body %v", patches, want)
+				}
+			} else if len(patches) != 0 {
+				t.Fatalf("unexpected patches: %v", patches)
 			}
 		})
 	}
