@@ -172,7 +172,7 @@ function SelectMenu({
           <ul
             role="listbox"
             inert={!open || undefined}
-            className={`absolute left-0 right-0 z-20 mt-1 max-h-72 origin-top overflow-y-auto rounded-md border border-theme-border bg-theme-surface py-1 shadow-theme-lg ${TRANSITION_MENU} ${
+            className={`absolute left-0 right-0 z-20 mt-1 max-h-72 origin-top overflow-y-auto rounded-md border border-theme-border bg-theme-raised py-1 shadow-theme-lg ${TRANSITION_MENU} ${
               isOpen
                 ? "opacity-100 translate-y-0 scale-100"
                 : "opacity-0 -translate-y-1 scale-[0.97]"

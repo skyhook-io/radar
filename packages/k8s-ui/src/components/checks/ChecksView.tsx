@@ -1015,7 +1015,7 @@ function ClusterFilter({
             aria-multiselectable
             inert={!menu}
             className={[
-              'fixed z-[60] max-h-80 w-64 origin-top-left overflow-auto rounded-lg border border-theme-border bg-theme-surface py-1 shadow-xl',
+              'fixed z-[60] max-h-80 w-64 origin-top-left overflow-auto rounded-lg border border-theme-border bg-theme-raised py-1 shadow-xl',
               TRANSITION_MENU,
               isOpen ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 -translate-y-1 scale-[0.97]',
               !menu && 'pointer-events-none',
@@ -1119,7 +1119,7 @@ function RowMenu({ items }: { items: { label: string; onClick: () => void }[] })
             role="menu"
             inert={!menu}
             className={[
-              'fixed z-[60] min-w-48 origin-top-right rounded-lg border border-theme-border bg-theme-surface py-1 shadow-xl',
+              'fixed z-[60] min-w-48 origin-top-right rounded-lg border border-theme-border bg-theme-raised py-1 shadow-xl',
               TRANSITION_MENU,
               isOpen ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 -translate-y-1 scale-[0.97]',
               !menu && 'pointer-events-none',

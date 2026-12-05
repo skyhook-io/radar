@@ -328,7 +328,7 @@ function LastInvestigationPopover({
             onClick={(e) => e.stopPropagation()}
             onKeyDown={onPanelKeyDown}
             className={clsx(
-              "fixed z-50 w-80 max-w-[calc(100vw-2rem)] origin-top-right rounded-lg border border-theme-border bg-theme-surface p-3 text-left shadow-theme-lg",
+              "fixed z-50 w-80 max-w-[calc(100vw-2rem)] origin-top-right rounded-lg border border-theme-border bg-theme-raised p-3 text-left shadow-theme-lg",
               TRANSITION_MENU,
               isOpen ? "scale-100 opacity-100" : "scale-[0.97] opacity-0",
               !open && "pointer-events-none",

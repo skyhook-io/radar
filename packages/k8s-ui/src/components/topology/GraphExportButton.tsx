@@ -261,7 +261,7 @@ export function GraphExportButton({ defaultFilename, title, onExportingChange, o
             maxHeight: anchor?.maxHeight,
             visibility: anchor ? undefined : 'hidden',
           }}
-          className="z-50 overflow-y-auto bg-theme-surface border border-theme-border rounded-lg shadow-2xl p-3"
+          className="z-50 overflow-y-auto bg-theme-raised border border-theme-border rounded-lg shadow-2xl p-3"
           onClick={(e) => e.stopPropagation()}
           onKeyDown={handleDialogKey}
         >
@@ -355,7 +355,7 @@ export function GraphExportButton({ defaultFilename, title, onExportingChange, o
       )}
       {exporting && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40">
-          <div className="bg-theme-surface border border-theme-border rounded-lg px-5 py-4 shadow-2xl">
+          <div className="bg-theme-raised border border-theme-border rounded-lg px-5 py-4 shadow-2xl">
             <div className="text-sm text-theme-text-primary animate-pulse">Exporting…</div>
           </div>
         </div>

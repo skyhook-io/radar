@@ -581,7 +581,7 @@ function ContextMenu({ items }: { items: ContextMenuItem[] }) {
         <MoreHorizontal className="w-4 h-4" />
       </button>
       {open && (
-        <div className="absolute right-0 top-full mt-1 min-w-48 bg-theme-surface border border-theme-border rounded-lg shadow-xl z-50 py-1">
+        <div className="absolute right-0 top-full mt-1 min-w-48 bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50 py-1">
           {items.map((item, i) => (
             <button
               key={i}

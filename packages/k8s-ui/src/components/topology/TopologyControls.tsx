@@ -137,7 +137,7 @@ export function TopologyControls({
             onKeyDown={onGroupMenuKey}
             inert={!groupOpen}
             className={clsx(
-              'absolute right-0 top-full mt-1 z-50 min-w-[160px] origin-top-right rounded-lg border border-theme-border bg-theme-surface py-1 shadow-xl',
+              'absolute right-0 top-full mt-1 z-50 min-w-[160px] origin-top-right rounded-lg border border-theme-border bg-theme-raised py-1 shadow-xl',
               TRANSITION_MENU,
               groupShown ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 -translate-y-1 scale-[0.97]',
               !groupOpen && 'pointer-events-none',

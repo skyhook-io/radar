@@ -741,7 +741,7 @@ function KindsMenu({ kindFilter, onKindFilterChange, kindOptions }: KindsMenuPro
             ...overlayTransitionStyle(isOpen, 'menu'),
           }}
           className={clsx(
-            'z-50 overflow-y-auto rounded-md border border-theme-border bg-theme-surface shadow-theme-lg',
+            'z-50 overflow-y-auto rounded-md border border-theme-border bg-theme-raised shadow-theme-lg',
             anchor.flipUp ? 'origin-bottom-left' : 'origin-top-left',
             TRANSITION_MENU,
             isOpen

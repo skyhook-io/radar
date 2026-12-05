@@ -336,7 +336,7 @@ export const NamespacePicker = forwardRef<NamespacePickerHandle, NamespacePicker
               // The note can push the dropdown past a short screen, and a fixed element can't be scrolled to.
               ...(dropdownNote ? { maxHeight: `calc(100dvh - ${pos.top}px - 8px)`, overflowY: 'auto' } : {}),
             }}
-            className="bg-theme-surface border border-theme-border rounded-md shadow-theme-lg overflow-hidden"
+            className="bg-theme-raised border border-theme-border rounded-md shadow-theme-lg overflow-hidden"
           >
             {scope.cacheScoped ? (
               <>

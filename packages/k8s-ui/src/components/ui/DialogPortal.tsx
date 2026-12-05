@@ -231,7 +231,7 @@ export function DialogPortal({
         onKeyDown={handleDialogKeyDown}
         onFocus={handlePanelFocus}
         className={clsx(
-          'relative bg-theme-surface border border-theme-border rounded-lg shadow-2xl mx-4 outline-none',
+          'relative bg-theme-raised border border-theme-border rounded-lg shadow-2xl mx-4 outline-none',
           TRANSITION_PANEL,
           isOpen ? 'opacity-100 scale-100' : 'opacity-0 scale-95',
           className,

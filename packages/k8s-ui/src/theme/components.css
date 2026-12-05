@@ -83,7 +83,7 @@
   /* ── DIALOG / MODAL ── */
 
   .dialog {
-    background-color: var(--bg-surface);
+    background-color: var(--bg-raised);
     border: 0.5px solid var(--border-default);
     border-radius: 0.875rem;
     box-shadow: var(--shadow-lg);

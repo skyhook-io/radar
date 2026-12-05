@@ -152,7 +152,7 @@ function DateTimeField({ label, valueMs, onChange, nowMs }: {
         <div
           inert={!open}
           className={clsx(
-            'absolute left-0 top-full z-[60] mt-1 w-[232px] origin-top-left rounded-lg border border-theme-border bg-theme-surface p-2.5 shadow-theme-lg',
+            'absolute left-0 top-full z-[60] mt-1 w-[232px] origin-top-left rounded-lg border border-theme-border bg-theme-raised p-2.5 shadow-theme-lg',
             TRANSITION_MENU,
             isOpen ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 -translate-y-1 scale-[0.97]',
             !open && 'pointer-events-none',
@@ -546,7 +546,7 @@ export function TimelineStrip({
             <div
               inert={!pickerOpen}
               className={clsx(
-                'absolute left-0 top-full z-50 mt-2 w-[460px] max-w-[92vw] origin-top-left rounded-xl border border-theme-border bg-theme-surface shadow-theme-lg',
+                'absolute left-0 top-full z-50 mt-2 w-[460px] max-w-[92vw] origin-top-left rounded-xl border border-theme-border bg-theme-raised shadow-theme-lg',
                 TRANSITION_MENU,
                 pickerShown ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 -translate-y-1 scale-[0.97]',
                 !pickerOpen && 'pointer-events-none',
