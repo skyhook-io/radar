@@ -7,6 +7,20 @@
 
 @layer components {
 
+  /* ── APP CANVAS ── the app shell's page floor; --canvas-decoration paints on it. */
+
+  .app-canvas {
+    background-image: var(--canvas-decoration);
+  }
+
+  /* ── FIGURES ── `.num` marks a number shown as a figure (a count, a total, a
+     ratio), so the typeface of figures can be chosen in one place. Elements
+     with Tailwind's `tabular-nums` are figures too. */
+
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+
   /* ── BRAND BUTTONS ── */
 
   .btn-brand {

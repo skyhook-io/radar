@@ -2035,7 +2035,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         of every view with no way to scroll to it. Views without a phone layout
         scroll sideways at desktop width instead (see PHONE_READY_VIEWS). */}
     <div
-      className={`relative flex bg-theme-base ${navCustomization.embedded ? 'h-full min-h-0' : 'h-screen'}`}
+      className={`app-canvas relative flex bg-theme-base ${navCustomization.embedded ? 'h-full min-h-0' : 'h-screen'}`}
       style={{ minWidth: investigationFillsHost || (isMobile && mainView === 'issues')
         ? 0 // Embedded investigations fill the host; mobile issue rows adapt beside the rail.
         : (isMobile ? 360 : 800) + (showNavRail ? (navRailEffectivePinned ? 176 : 56) : 0) }}

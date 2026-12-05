@@ -328,7 +328,7 @@ export function ClusterHealthCard({
               >
                 <HealthRing segments={podsRingSegments} size={88} strokeWidth={8} label={String(podsTotal)} />
                 <span className="text-sm font-semibold uppercase tracking-wider text-theme-text-secondary @max-[900px]/cluster-health:text-[11px] @max-[900px]/cluster-health:tracking-wide">Pods</span>
-                <div className="flex items-center gap-2 text-xs font-mono @max-[1160px]/cluster-health:flex-wrap @max-[1160px]/cluster-health:justify-center @max-[1160px]/cluster-health:gap-y-0.5">
+                <div className="num flex items-center gap-2 text-xs font-mono @max-[1160px]/cluster-health:flex-wrap @max-[1160px]/cluster-health:justify-center @max-[1160px]/cluster-health:gap-y-0.5">
                   {health.healthy > 0 && (
                     <span className="flex items-center gap-0.5 text-green-500">
                       <CheckCircle className="w-3 h-3" />
@@ -361,7 +361,7 @@ export function ClusterHealthCard({
               >
                 <HealthRing segments={deploymentsRingSegments} size={88} strokeWidth={8} label={String(counts.deployments.total)} />
                 <span className="text-sm font-semibold uppercase tracking-wider text-theme-text-secondary @max-[900px]/cluster-health:text-[11px] @max-[900px]/cluster-health:tracking-wide">Deployments</span>
-                <div className="flex items-center gap-2 text-xs font-mono @max-[1160px]/cluster-health:flex-wrap @max-[1160px]/cluster-health:justify-center @max-[1160px]/cluster-health:gap-y-0.5">
+                <div className="num flex items-center gap-2 text-xs font-mono @max-[1160px]/cluster-health:flex-wrap @max-[1160px]/cluster-health:justify-center @max-[1160px]/cluster-health:gap-y-0.5">
                   <span className="whitespace-nowrap text-green-500">{counts.deployments.available} available</span>
                   {counts.deployments.unavailable > 0 && (
                     <span className="whitespace-nowrap text-red-500">{counts.deployments.unavailable} unavailable</span>
@@ -380,7 +380,7 @@ export function ClusterHealthCard({
               >
                 <HealthRing segments={nodesRingSegments} size={88} strokeWidth={8} label={String(counts.nodes.total)} />
                 <span className="text-sm font-semibold uppercase tracking-wider text-theme-text-secondary @max-[900px]/cluster-health:text-[11px] @max-[900px]/cluster-health:tracking-wide">Nodes</span>
-                <div className="flex items-center gap-2 text-xs font-mono @max-[1160px]/cluster-health:flex-wrap @max-[1160px]/cluster-health:justify-center @max-[1160px]/cluster-health:gap-y-0.5">
+                <div className="num flex items-center gap-2 text-xs font-mono @max-[1160px]/cluster-health:flex-wrap @max-[1160px]/cluster-health:justify-center @max-[1160px]/cluster-health:gap-y-0.5">
                   <span className="text-green-500">{counts.nodes.ready} ready</span>
                   {cordonedCount > 0 && (
                     <span className="text-yellow-500">{cordonedCount} cordoned</span>
@@ -492,7 +492,7 @@ export function ClusterHealthCard({
               className="badge status-degraded w-fit gap-1.5 hover:opacity-80 transition-opacity"
             >
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-              <span><span className="font-mono">{health.warningEvents}</span> Warning Events</span>
+              <span><span className="num font-mono">{health.warningEvents}</span> Warning Events</span>
             </button>
             </Tooltip>
           )}
@@ -525,7 +525,7 @@ export function ClusterHealthCard({
               ) : (
                 <>
                   <res.icon className={clsx('w-3.5 h-3.5', res.hasIssues ? 'text-yellow-500' : 'text-theme-text-tertiary')} />
-                  <span className="text-theme-text-primary font-medium font-mono">{res.total}</span>
+                  <span className="num text-theme-text-primary font-medium font-mono">{res.total}</span>
                   <span className="text-theme-text-secondary">{res.label}</span>
                 </>
               )}
@@ -613,7 +613,7 @@ function KubernetesVersionLine({
 // bound, and zero means unknown rather than none.
 export function NamespaceCountLine({ count, restricted }: { count: number; restricted: boolean }) {
   if (!restricted) {
-    return <span><span className="font-mono">{count}</span> namespaces</span>
+    return <span><span className="num font-mono">{count}</span> namespaces</span>
   }
   if (count === 0) {
     return <span>Namespaces restricted</span>
@@ -621,7 +621,7 @@ export function NamespaceCountLine({ count, restricted }: { count: number; restr
   return (
     <span className="flex items-center gap-1">
       <CertaintyGlyph certainty="lower_bound" title="Namespaces can't be listed here, so this counts only the ones in view. The cluster may have more." />
-      <span><span className="font-mono">{count}</span> {count === 1 ? 'namespace' : 'namespaces'}</span>
+      <span><span className="num font-mono">{count}</span> {count === 1 ? 'namespace' : 'namespaces'}</span>
     </span>
   )
 }
@@ -714,7 +714,7 @@ function ResourceBar({
             <span className="text-theme-text-tertiary">({scope})</span>
           </TruncatedText>
           <div className="flex justify-between items-baseline">
-            <span className="text-[10px] text-theme-text-tertiary font-mono">{used} / {total}</span>
+            <span className="num text-[10px] text-theme-text-tertiary font-mono">{used} / {total}</span>
             <span className="text-[10px] font-medium text-theme-text-secondary font-mono">{percent}%</span>
           </div>
         </div>
