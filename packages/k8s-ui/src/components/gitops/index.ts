@@ -73,8 +73,18 @@ export {
   normalizeSveltosClusterProfile,
   normalizeSveltosProfile,
   readSveltosDelivery,
+  sveltosTargetReason,
+  sveltosClusterRef,
+  SVELTOS_CAPI_GROUP,
   SVELTOS_CONFIG_GROUP,
   SVELTOS_CLUSTER_GROUP,
 } from './sveltos'
-export type { SveltosProfile, SveltosClusterSummary } from './sveltos'
+export type { SveltosCluster, SveltosClusterRef, SveltosProfile, SveltosClusterSummary } from './sveltos'
 export { SveltosTargetList, sveltosTargetParam } from './SveltosTargetList'
+export {
+  buildSveltosClusterRows, readSveltosAppliedGroups, sveltosClusterConfigurationName,
+  sveltosClusterConnection, sveltosClusterReadGaps, sveltosProfilesForCluster,
+} from './sveltos-clusters'
+export type { SveltosClusterRow, SveltosClusterConfiguration, SveltosAppliedGroup } from './sveltos-clusters'
+export { SveltosClusterConnectionBadges, SveltosClusterMode, SveltosClusterTable } from './SveltosClusterTable'
+export { firstSveltosReasonLine, SveltosTargetBadge } from './SveltosTargetList'

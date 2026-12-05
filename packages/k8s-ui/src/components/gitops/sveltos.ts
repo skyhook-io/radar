@@ -5,6 +5,7 @@ import { pluralize } from '../../utils/pluralize'
 
 export const SVELTOS_CONFIG_GROUP = 'config.projectsveltos.io'
 export const SVELTOS_CLUSTER_GROUP = 'lib.projectsveltos.io'
+export const SVELTOS_CAPI_GROUP = 'cluster.x-k8s.io'
 const DRY_RUN_MESSAGE = 'mode is DryRun. Nothing is reconciled'
 const PAUSED = 'profile.projectsveltos.io/paused'
 const CLEANUP_STATUSES = new Set(['Removing', 'AgentRemoving', 'Removed'])
@@ -18,10 +19,24 @@ export type SveltosTargetState =
 
 // Worst first: the order targets are listed in and the state a profile row
 // reports for the board.
-const TARGET_STATE_ORDER: readonly SveltosTargetState[] = [
+export const SVELTOS_TARGET_STATE_ORDER: readonly SveltosTargetState[] = [
   'failed', 'conflict', 'wouldConflict', 'blocked', 'provisioning', 'not-started', 'unknown', 'paused', 'dry-run', 'delivered',
 ]
-const targetStateRank = (state: SveltosTargetState) => TARGET_STATE_ORDER.indexOf(state)
+export const sveltosTargetStateRank = (state: SveltosTargetState | 'cleanup') =>
+  state === 'cleanup' ? SVELTOS_TARGET_STATE_ORDER.length : SVELTOS_TARGET_STATE_ORDER.indexOf(state)
+
+export const SVELTOS_TARGET_LABEL: Record<SveltosTargetState, string> = {
+  failed: 'Failed',
+  conflict: 'In conflict',
+  wouldConflict: 'Would conflict',
+  blocked: 'Blocked',
+  provisioning: 'In progress',
+  'not-started': 'Not started',
+  unknown: 'Unknown',
+  paused: 'Paused',
+  'dry-run': 'Dry run',
+  delivered: 'Delivered',
+}
 
 // The Sync bucket a profile counts in on the board's tiles and filters, so a
 // failing profile is "Out of sync" beside Argo CD and Flux rows.
@@ -132,6 +147,8 @@ export interface SveltosClusterSummary {
 }
 
 export interface SveltosCluster {
+  apiVersion: string
+  kind: 'SveltosCluster'
   metadata: SveltosMetadata
   spec?: { paused?: boolean; pullMode?: boolean; kubeconfigName?: string; workloadIdentity?: object }
   status?: {
@@ -178,14 +195,19 @@ export function sveltosFeatures(spec: SveltosProfileSpec | undefined, summary?: 
   return [...features.values()]
 }
 
+export function sveltosClusterRef(kind: 'Cluster' | 'SveltosCluster', namespace: string, name: string): SveltosClusterRef {
+  const group = kind === 'Cluster' ? SVELTOS_CAPI_GROUP : SVELTOS_CLUSTER_GROUP
+  return { apiVersion: group + '/v1beta1', kind, namespace, name }
+}
+
 export function sveltosSummaryTarget(summary: SveltosClusterSummary): SveltosClusterRef | undefined {
   const spec = summary.spec
   if (!spec?.clusterName || !spec.clusterNamespace) return undefined
   if (spec.clusterType === 'Sveltos') {
-    return { apiVersion: SVELTOS_CLUSTER_GROUP + '/v1beta1', kind: 'SveltosCluster', namespace: spec.clusterNamespace, name: spec.clusterName }
+    return sveltosClusterRef('SveltosCluster', spec.clusterNamespace, spec.clusterName)
   }
   if (spec.clusterType === 'Capi') {
-    return { apiVersion: 'cluster.x-k8s.io/v1beta1', kind: 'Cluster', namespace: spec.clusterNamespace, name: spec.clusterName }
+    return sveltosClusterRef('Cluster', spec.clusterNamespace, spec.clusterName)
   }
 }
 
@@ -207,7 +229,7 @@ export function indexSveltosSummaries(summaries: readonly SveltosClusterSummary[
   return byOwner
 }
 
-function namespaceWasRead(coverage: ResourceCoverage | undefined, namespace: string): boolean {
+export function namespaceWasRead(coverage: ResourceCoverage | undefined, namespace: string): boolean {
   if (!coverage || coverage.status === 'unknown' || !namespace) return false
   const read = coverage.read
   if (read?.type === 'namespaces') return read.namespaces?.names?.includes(namespace) === true
@@ -230,6 +252,33 @@ export interface SveltosTargetDelivery {
   profileFailure?: string
   needsAttention: boolean
   delivered: boolean
+}
+
+// Why the row has its state, taken from the evidence that decided it. Full
+// controller output stays in the expanded facts.
+export function sveltosTargetReason(row: SveltosTargetDelivery, loading = false): string | undefined {
+  const status = row.summary?.status
+  const releases = status?.helmReleaseSummaries ?? []
+  if (row.state === 'failed') {
+    if (row.profileFailure) return row.profileFailure
+    if (status?.failureMessage) return status.failureMessage
+    const release = releases.find(release => release.failureMessage)
+    if (release) return `${release.releaseNamespace}/${release.releaseName}: ${release.failureMessage}`
+    const feature = row.features.find(sveltosFeatureFailed)
+    if (feature) return `${feature.featureID}: ${feature.failureMessage || feature.failureReason || feature.status}`
+  }
+  if (row.state === 'conflict' || row.state === 'wouldConflict') {
+    const conflict = releases.find(release => release.status === 'Conflict')
+    if (conflict) return `${conflict.releaseNamespace}/${conflict.releaseName}: ${conflict.conflictMessage || 'claimed by another profile'}`
+  }
+  if (row.state === 'blocked') return status?.dependencies
+  if (!row.summary) {
+    if (loading) return 'Checking for a ClusterSummary…'
+    if (row.absence === 'not-started') return 'No ClusterSummary yet'
+    if (row.absence === 'paused') return 'Paused before Sveltos evaluated this cluster'
+    return 'Radar could not verify whether this namespace has a ClusterSummary'
+  }
+  if (row.state === 'unknown') return 'Delivery status not reported'
 }
 
 export function readSveltosDelivery(
@@ -288,8 +337,7 @@ export function readSveltosDelivery(
     if (state !== 'cleanup') counts[state]++
     return { ref, state, summary, features, absence, profileFailure, needsAttention: failed || conflicts.length > 0, delivered: state === 'delivered' }
   })
-  const rank = (row: SveltosTargetDelivery) => row.state === 'cleanup' ? TARGET_STATE_ORDER.length : targetStateRank(row.state)
-  const rows = unordered.sort((a, b) => rank(a) - rank(b) || a.ref.name.localeCompare(b.ref.name))
+  const rows = unordered.sort((a, b) => sveltosTargetStateRank(a.state) - sveltosTargetStateRank(b.state) || a.ref.name.localeCompare(b.ref.name))
   const worst = rows.find(row => row.state !== 'cleanup')?.state as SveltosTargetState | undefined
   const partial = rows.some(row => !namespaceWasRead(coverage, row.ref.namespace))
   const { delivered, failed, conflict, wouldConflict, blocked, provisioning, unknown } = counts

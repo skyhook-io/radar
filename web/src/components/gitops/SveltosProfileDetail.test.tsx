@@ -21,6 +21,7 @@ it.each([
   { kind: 'Profile', plural: 'profiles', namespace: 'fleet' },
 ])('opens $kind with its manager and target drawer link from generic resource reads', async ({ kind, plural, namespace }) => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  Element.prototype.scrollIntoView ??= () => {}
   const resource = {
     apiVersion: group + '/v1beta1', kind, metadata: { name: 'platform', namespace, uid: 'profile-uid' },
     spec: { syncMode: 'OneTime', tier: 100, policyRefs: [{ kind: 'ConfigMap' }] },
@@ -59,11 +60,11 @@ it.each([
 
   try {
     await act(async () => root.render(
-      <MemoryRouter initialEntries={[`/gitops/detail${path}?apiGroup=${group}`]}>
+      <MemoryRouter initialEntries={[`/gitops/detail${path}?apiGroup=${group}&target=fleet%2Fspoke-a`]}>
         <QueryClientProvider client={client}>
           <Routes>
             <Route path="/gitops/detail/kustomizations/flux-system/platform-addons" element={<p>Flux manager destination</p>} />
-            <Route path="*" element={<GitOpsView namespaces={[]} onOpenResource={onOpenResource} />} />
+            <Route path="*" element={<GitOpsView namespaces={['elsewhere']} onOpenResource={onOpenResource} />} />
           </Routes>
         </QueryClientProvider>
       </MemoryRouter>,
@@ -86,6 +87,9 @@ it.each([
     await act(async () => managerButton!.click())
     expect(host.textContent).toContain('Flux manager destination')
     expect(fetch.mock.calls).toHaveLength(2)
+    const summaryURL = fetch.mock.calls.map(([input]) => new URL(String(input), 'http://radar.example'))
+      .find(url => url.pathname.endsWith('/clustersummaries'))
+    expect(summaryURL?.searchParams.get('namespaces')).toBe(namespace ? 'fleet' : 'elsewhere,fleet')
   } finally {
     await act(async () => root.unmount())
     host.remove()

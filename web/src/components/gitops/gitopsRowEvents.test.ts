@@ -14,6 +14,8 @@ describe('changesGitOpsRow', () => {
     expect(gitopsTableChange('ClusterProfile', 'config.projectsveltos.io', 'add')).toEqual({ rows: true, counts: true })
     expect(gitopsTableChange('Profile', 'config.projectsveltos.io', 'delete')).toEqual({ rows: true, counts: true })
     expect(gitopsTableChange('ClusterSummary', 'config.projectsveltos.io', 'delete')).toEqual({ rows: true, counts: false })
+    expect(gitopsTableChange('SveltosCluster', 'lib.projectsveltos.io', 'update')).toEqual({ rows: true, counts: false })
+    expect(gitopsTableChange('SveltosCluster', 'other.example', 'update')).toEqual({ rows: false, counts: false })
     expect(gitopsTableChange('Profile', 'another.example', 'add')).toEqual({ rows: false, counts: false })
   })
 

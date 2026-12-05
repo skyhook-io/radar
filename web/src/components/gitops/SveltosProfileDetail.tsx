@@ -35,7 +35,10 @@ export function SveltosProfileDetail({ kind, namespace, name, namespaces, onOpen
   const profile = resource.data
   const expectedKind = kind === 'clusterprofiles' ? 'ClusterProfile' : 'Profile'
   const valid = profile?.kind === expectedKind && apiVersionToGroup(profile.apiVersion) === SVELTOS_CONFIG_GROUP
-  const summaryNamespaces = namespace ? [namespace] : namespaces
+  const pinnedNamespace = profile?.status?.matchingClusters?.find(ref => sveltosTargetParam(ref) === selectedTarget)?.namespace
+  const summaryNamespaces = namespace ? [namespace]
+    : pinnedNamespace && namespaces.length > 0 && !namespaces.includes(pinnedNamespace) ? [...namespaces, pinnedNamespace]
+    : namespaces
   const summaries = useQuery({
     queryKey: ['resources', 'clustersummaries', 'sveltos-gitops', summaryNamespaces],
     queryFn: ({ signal }) => fetchResourceList<SveltosClusterSummary>('clustersummaries', {
