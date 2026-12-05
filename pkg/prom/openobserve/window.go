@@ -36,7 +36,7 @@ func gatewayReads(exprs []string, s *scope) ([]gatewayRead, error) {
 	}
 	var reads []gatewayRead
 	for _, q := range exprs {
-		expr, err := parser.ParseExpr(q)
+		expr, err := promqlParser.ParseExpr(q)
 		if err != nil {
 			return nil, err
 		}
