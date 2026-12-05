@@ -5,7 +5,7 @@ import { GitBranch } from 'lucide-react'
 import yaml from 'yaml'
 import {
   PageHeader, PaneLoader, gitOpsRouteForKind, gitOpsRouteForOwner, indexSveltosSummaries, kindToPluralWithGroup, readSveltosDelivery,
-  SVELTOS_CONFIG_GROUP, SveltosTargetList, sveltosTargetParam, type SelectedResource, type SveltosClusterSummary, type SveltosProfile,
+  SVELTOS_CONFIG_GROUP, SveltosTargetList, sveltosTargetParam, type SelectedResource, type SveltosClusterSummary,
 } from '@skyhook-io/k8s-ui'
 import { apiVersionToGroup } from '@skyhook-io/k8s-ui/utils/navigation'
 import { isSveltosPaused } from '@skyhook-io/k8s-ui/components/gitops/sveltos'
@@ -13,7 +13,8 @@ import { SveltosProfileFacts, SveltosTargetLink } from '@skyhook-io/k8s-ui/compo
 import { ManagedByChip } from '@skyhook-io/k8s-ui'
 import { AlertBanner } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
 import type { ResourceRef } from '@skyhook-io/k8s-ui/types/core'
-import { fetchResourceList, isUnretryableReadError, useRadarFeature, useResource } from '../../api/client'
+import { fetchResourceList, isUnretryableReadError, useRadarFeature } from '../../api/client'
+import { useSveltosProfile } from '../../api/resourceActions'
 import { createListRefetchInterval } from '../../api/resourceLists'
 import { CodeViewer } from '../ui/CodeViewer'
 import { SveltosProfilePause } from './SveltosProfilePause'
@@ -33,8 +34,8 @@ export function SveltosProfileDetail({ kind, namespace, name, namespaces, onOpen
   const selectedTarget = searchParams.get('target') ?? undefined
   const [tab, setTab] = useState<(typeof tabs)[number]>('Clusters')
   const { support: pauseSupport } = useRadarFeature('sveltosProfilePause')
-  const resource = useResource<SveltosProfile>(kind, namespace, name, SVELTOS_CONFIG_GROUP)
-  const profile = resource.data
+  const resource = useSveltosProfile(kind, namespace, name)
+  const profile = resource.data?.resource
   const expectedKind = kind === 'clusterprofiles' ? 'ClusterProfile' : 'Profile'
   const valid = profile?.kind === expectedKind && apiVersionToGroup(profile.apiVersion) === SVELTOS_CONFIG_GROUP
   const summaryNamespaces = namespace ? [namespace] : namespaces
@@ -49,7 +50,9 @@ export function SveltosProfileDetail({ kind, namespace, name, namespaces, onOpen
   })
   const index = useMemo(() => indexSveltosSummaries(summaries.data?.items ?? []), [summaries.data?.items])
   const delivery = valid ? readSveltosDelivery(profile, index, summaries.data?.coverage) : undefined
-  const manager = resource.relationships?.ownership?.manager
+  const profileSummaries = profile?.metadata.uid ? index.get(profile.metadata.uid) : undefined
+  const relationships = resource.data?.relationships
+  const manager = relationships?.ownership?.manager
   const open = (ref: ResourceRef) => onOpenResource({
     kind: kindToPluralWithGroup(ref.kind, ref.group ?? ''), namespace: ref.namespace, name: ref.name, group: ref.group,
   })
@@ -62,7 +65,9 @@ export function SveltosProfileDetail({ kind, namespace, name, namespaces, onOpen
           title={name}
           description={['Sveltos', expectedKind, namespace].filter(Boolean).join(' · ')}
           onBack={() => navigate('/gitops')}
-          actions={valid && pauseSupport === 'supported' ? <SveltosProfilePause profile={profile} relationships={resource.relationships} /> : undefined}
+          actions={valid && pauseSupport === 'supported' ? (
+            <SveltosProfilePause profile={profile} relationships={relationships} summaries={profileSummaries} />
+          ) : undefined}
         />
         {valid && (
           <>

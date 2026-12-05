@@ -31,7 +31,9 @@ export function SveltosProfileFacts({ profile, onNavigate }: { profile: SveltosP
   const pauseRequested = profile.metadata.annotations?.[SVELTOS_PAUSE_ANNOTATION] != null
   let reconciliation
   if (status?.reconciliationSuspended) {
-    reconciliation = isSveltosPauseSuspension(status.suspensionReason) ? 'Paused' : 'Suspended'
+    reconciliation = isSveltosPauseSuspension(status.suspensionReason)
+      ? (pauseRequested ? 'Paused' : 'Resume requested')
+      : 'Suspended'
   } else if (pauseRequested) {
     // Sveltos v1.18 never persists a paused Profile's status (its reconciler
     // returns before the deferred status patch), so the annotation is the only

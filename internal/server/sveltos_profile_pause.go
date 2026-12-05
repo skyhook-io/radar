@@ -24,9 +24,10 @@ type sveltosProfilePauseResponse struct {
 }
 
 // handleSveltosProfilePause changes only the pause annotation. Both the read
-// and the version-bound patch run as the caller. On a shared listener without
-// authentication they use Radar's Kubernetes identity, behind the same browser
-// origin guard as other writes.
+// and the version-bound patch run as the caller. A terminating profile can
+// only be resumed while paused, so Sveltos can finish deletion and cleanup.
+// On a shared listener without authentication both operations use Radar's
+// Kubernetes identity, behind the same browser origin guard as other writes.
 func (s *Server) handleSveltosProfilePause(resource string, paused bool) http.HandlerFunc {
 	gvr := schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: resource}
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -77,11 +78,11 @@ func (s *Server) handleSveltosProfilePause(resource string, paused bool) http.Ha
 			s.writeSveltosProfilePauseError(w, err, namespace, name, "read")
 			return
 		}
-		if timestamp := profile.GetDeletionTimestamp(); timestamp != nil && !timestamp.IsZero() {
+		_, currentlyPaused := profile.GetAnnotations()[sveltosPauseAnnotation]
+		if timestamp := profile.GetDeletionTimestamp(); timestamp != nil && !timestamp.IsZero() && (paused || !currentlyPaused) {
 			s.writeError(w, http.StatusConflict, "the profile is being deleted")
 			return
 		}
-		_, currentlyPaused := profile.GetAnnotations()[sveltosPauseAnnotation]
 		if currentlyPaused == paused {
 			s.writeJSON(w, sveltosProfilePauseResponse{ResourceVersion: profile.GetResourceVersion(), Paused: currentlyPaused})
 			return
