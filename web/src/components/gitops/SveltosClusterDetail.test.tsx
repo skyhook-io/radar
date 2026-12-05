@@ -107,7 +107,8 @@ it('shows cluster facts and worst-first profiles, and reads applied inventory on
       .every(([url]) => new URL(String(url), 'http://radar.example').searchParams.get('namespaces') === 'fleet')).toBe(true)
 
     await page.click('Applied')
-    await page.contains('Resources: 0 objects · Helm: 1 chart')
+    await page.contains('podinfoClusterProfile1 Helm release')
+    await page.contains('Nothing recorded as applied by guardrails-next, podinfo-rival')
     expect(page.host.querySelector('button[aria-label="Show applied items for podinfo"]')?.getAttribute('aria-expanded')).toBe('false')
     expect(page.host.textContent).not.toContain('https://stefanprodan.github.io/podinfo')
     expect([...page.host.querySelectorAll('a')].some(link => link.textContent === 'unread-profile')).toBe(false)

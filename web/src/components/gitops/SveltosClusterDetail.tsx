@@ -157,11 +157,17 @@ export function SveltosClusterDetail({ target, onOpenResource }: {
               <AlertBanner variant="error" title="Could not read ClusterConfiguration" message={configuration.error instanceof Error ? configuration.error.message : undefined} />
             ) : (
               <div className="space-y-2">
-                {applied.map(group => {
+                {applied.filter(group => group.resources.length || group.charts.length).map(group => {
                   const path = profilePath(group.kind, group.namespace, group.name, target)
                   return <AppliedProfile key={`${group.kind}/${group.namespace}/${group.name}`} group={group}
                     profileHref={readableProfiles.has(path) ? path : undefined} onOpenResource={onOpenResource} />
                 })}
+                {applied.some(group => !group.resources.length && !group.charts.length) && (
+                  <p className="text-xs text-theme-text-secondary">
+                    Nothing recorded as applied by {applied.filter(group => !group.resources.length && !group.charts.length).map(group => group.name).join(', ')}.
+                    A dry run, a conflict or a failure leaves a profile here with nothing applied.
+                  </p>
+                )}
               </div>
             )
         )}
@@ -197,7 +203,7 @@ function AppliedProfile({ group, profileHref, onOpenResource }: {
           <div className="text-xs font-normal text-theme-text-secondary">{group.kind}{group.namespace && ` · ${group.namespace}`}</div>
         </div>
         <div className="text-right text-xs text-theme-text-secondary">
-          Resources: {pluralize(group.resources.length, 'object')} · Helm: {pluralize(group.charts.length, 'chart')}
+          {[group.charts.length > 0 && pluralize(group.charts.length, 'Helm release'), group.resources.length > 0 && pluralize(group.resources.length, 'object')].filter(Boolean).join(' · ')}
         </div>
       </div>
       <Collapse open={open} id={panelId} mountLazily>
