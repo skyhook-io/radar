@@ -847,7 +847,7 @@ retain their finite grants.
 | `envoyGateway` | `gateway.envoyproxy.io` |
 | `externalDns` | `externaldns.k8s.io` |
 | `externalSecrets` | `external-secrets.io` |
-| `sveltos` | `config.projectsveltos.io` (ClusterProfile, Profile, ClusterSummary, ClusterConfiguration, ClusterReport), `lib.projectsveltos.io` (SveltosCluster). Read-only, on by default. Radar withholds ClusterReport diffs that can carry Secret data. |
+| `sveltos` | `config.projectsveltos.io` (ClusterProfile, Profile, ClusterSummary, ClusterConfiguration, ClusterReport), `lib.projectsveltos.io` (SveltosCluster, Set, ClusterSet). Read-only, on by default. Radar withholds ClusterReport diffs that can carry Secret data. |
 | `flagger` | `flagger.app` (`canaries`, `metrictemplates` only); **off by default**. Enable `rbac.crdGroups.flagger=true` for native browsing and failed-rollout Issues. |
 | `flux` | `*.toolkit.fluxcd.io`, `source.extensions.fluxcd.io` (ArtifactGenerator) |
 | `fluxOperator` | `fluxcd.controlplane.io` (FluxInstance, FluxReport, ResourceSet, ResourceSetInputProvider) |

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Server } from 'lucide-react'
@@ -8,44 +8,35 @@ import {
   firstSveltosReasonLine, gitOpsRouteForKind, indexSveltosSummaries, kindToPluralWithGroup, readSveltosAppliedGroups,
   sveltosClusterConfigurationName, sveltosClusterConnection, sveltosClusterReadGaps, sveltosProfilesForCluster,
   sveltosTargetParam, sveltosTargetReason,
-  type ResourceCoverage, type SelectedResource, type SveltosAppliedGroup, type SveltosCluster,
+  type ResourceCoverage, type SelectedResource, type SveltosAppliedGroup,
   type SveltosClusterConfiguration, type SveltosClusterRef, type SveltosClusterSummary, type SveltosProfile,
 } from '@skyhook-io/k8s-ui'
-import { Collapse, CollapseChevron, useDisclosure } from '@skyhook-io/k8s-ui/components/ui/Collapse'
+import { sveltosTargetKey, type SveltosTargetDelivery } from '@skyhook-io/k8s-ui/components/gitops/sveltos'
+import { explainSveltosTargeting, type SveltosRegistration } from '@skyhook-io/k8s-ui/components/gitops/sveltos-why'
+import { Collapse, CollapseChevron, disclosurePanelId, useDisclosure } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import { TimeValue } from '@skyhook-io/k8s-ui/components/ui/ScheduleValue'
 import { AlertBanner, KeyValueBadgeList, Property, PropertyList } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
 import { apiVersionToGroup } from '@skyhook-io/k8s-ui/utils/navigation'
 import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
-import {
-  fetchResourceList, isForbiddenError, isKindSyncFailed, isNotFoundError, isStillLoadingError, isUnretryableReadError,
-  resourceQueryOptions, useResource,
-} from '../../api/client'
+import { resourceCoverageNotice, resourceNarrowedNotice } from '@skyhook-io/k8s-ui/utils/resource-coverage'
+import { ApiError, isForbiddenError, isNotFoundError, resourceQueryOptions, useResource } from '../../api/client'
 import { getApiBase } from '../../api/config'
-import { createListRefetchInterval } from '../../api/resourceLists'
 import { CodeViewer } from '../ui/CodeViewer'
 import { sveltosClustersLocation } from './gitops-navigation'
+import { SveltosTargetingEvidence, useSveltosProfileList, useSveltosSets } from './SveltosTargeting'
 
 const tabs = ['Profiles', 'Applied', 'YAML'] as const
 const linkClass = 'text-accent-text hover:underline'
 const unknown: ResourceCoverage = { status: 'unknown' }
-type ClusterResource = SveltosCluster | { apiVersion: string; kind: 'Cluster'; metadata: SveltosCluster['metadata'] }
-
-function useClusterProfileList<T>(kind: string, namespaces: string[], enabled: boolean) {
-  const refetchInterval = useMemo(() => createListRefetchInterval(120_000), [])
-  return useQuery({
-    queryKey: ['resources', kind, 'sveltos-cluster-detail', namespaces, getApiBase()],
-    queryFn: ({ signal }) => fetchResourceList<T>(kind, { group: SVELTOS_CONFIG_GROUP, namespaces, summary: true, signal }),
-    enabled,
-    retry: (count, error) => isStillLoadingError(error) ||
-      (!isKindSyncFailed(error) && !isNotFoundError(error) && !isForbiddenError(error) && !isUnretryableReadError(error) && count < 2),
-    retryDelay: (count, error) => isStillLoadingError(error) ? 2000 : Math.min(1000 * 2 ** count, 30_000),
-    refetchInterval,
-  })
-}
+const PAGE = 50
 
 function profilePath(kind: string, namespace: string, name: string, target: SveltosClusterRef) {
   const path = gitOpsRouteForKind(kind, namespace, name, SVELTOS_CONFIG_GROUP)
   return path ? `${path}&target=${encodeURIComponent(sveltosTargetParam(target))}` : undefined
+}
+
+function profileKey({ kind, metadata }: SveltosProfile) {
+  return `${kind}/${metadata.namespace ?? ''}/${metadata.name}`
 }
 
 export function SveltosClusterDetail({ target, onOpenResource }: {
@@ -57,21 +48,68 @@ export function SveltosClusterDetail({ target, onOpenResource }: {
   const { namespace, name } = target
   const capi = target.kind === 'Cluster'
   const [tab, setTab] = useState<(typeof tabs)[number]>('Profiles')
+  const [whyOpen, setWhyOpen] = useState(false)
+  const whyDisclosure = useDisclosure(whyOpen)
+  const [query, setQuery] = useState('')
+  const [shown, setShown] = useState(PAGE)
+  const [explainedKey, setExplainedKey] = useState<string>()
+  const targetPanelBase = useId()
   const cacheScope = getApiBase()
-  const resource = useResource<ClusterResource>(capi ? 'clusters' : 'sveltosclusters', namespace, name, apiVersionToGroup(target.apiVersion), {
-    enabled: !capi || tab === 'YAML', cacheScope,
+  const resource = useResource<SveltosRegistration>(capi ? 'clusters' : 'sveltosclusters', namespace, name, apiVersionToGroup(target.apiVersion), {
+    enabled: !capi || tab === 'YAML' || (tab === 'Profiles' && (whyOpen || explainedKey !== undefined)), cacheScope,
   })
   const clusterResource = resource.data?.kind === target.kind && apiVersionToGroup(resource.data.apiVersion) === apiVersionToGroup(target.apiVersion)
     ? resource.data : undefined
   const registration = clusterResource?.kind === 'SveltosCluster' ? clusterResource : undefined
   const { disconnected, reason } = sveltosClusterConnection(registration)
-  const clusterProfiles = useClusterProfileList<SveltosProfile>('clusterprofiles', [], tab !== 'YAML')
-  const profiles = useClusterProfileList<SveltosProfile>('profiles', [namespace], tab !== 'YAML')
-  const summaries = useClusterProfileList<SveltosClusterSummary>('clustersummaries', [namespace], tab === 'Profiles')
-  const allProfiles = [...(clusterProfiles.data?.items ?? []), ...(profiles.data?.items ?? [])]
+  const clusterProfiles = useSveltosProfileList<SveltosProfile>('clusterprofiles', [], tab !== 'YAML')
+  const profiles = useSveltosProfileList<SveltosProfile>('profiles', [namespace], tab !== 'YAML')
+  const summaries = useSveltosProfileList<SveltosClusterSummary>('clustersummaries', [namespace], tab === 'Profiles')
+  const allProfiles = useMemo(() => [...(clusterProfiles.data?.items ?? []), ...(profiles.data?.items ?? [])],
+    [clusterProfiles.data, profiles.data])
   const summaryCoverage = summaries.isError ? unknown : summaries.data?.coverage ?? unknown
   const index = useMemo(() => indexSveltosSummaries(summaries.data?.items ?? []), [summaries.data?.items])
-  const targetedProfiles = tab === 'Profiles' ? sveltosProfilesForCluster(target, allProfiles, index, summaryCoverage) : []
+  const targetedProfiles = useMemo(() => tab === 'Profiles' ? sveltosProfilesForCluster(target, allProfiles, index, summaryCoverage) : [],
+    [target, allProfiles, index, summaryCoverage, tab])
+  const targetKey = sveltosTargetKey(target)
+  const unrecorded = useMemo(() => allProfiles
+    .filter(profile => profile.kind === 'Profile' ? !profiles.isError : !clusterProfiles.isError)
+    .filter(profile => !profile.status?.matchingClusters?.some(ref => sveltosTargetKey(ref) === targetKey))
+    .sort((a, b) => a.metadata.name.localeCompare(b.metadata.name) || profileKey(a).localeCompare(profileKey(b))),
+  [allProfiles, clusterProfiles.isError, profiles.isError, targetKey])
+  const needle = query.trim().toLowerCase()
+  const matches = needle ? unrecorded.filter(profile =>
+    `${profile.metadata.namespace ?? ''}/${profile.metadata.name}`.toLowerCase().includes(needle)) : unrecorded
+  const shownProfiles = matches.slice(0, shown)
+  const inspected = targetedProfiles.find(row => profileKey(row.profile) === explainedKey)?.profile
+  const relatedProfiles = targetedProfiles.map(row => row.profile)
+    .filter(profile => profile.kind === 'Profile' ? !profiles.isError : !clusterProfiles.isError)
+  const clusterSets = useSveltosSets(undefined, tab === 'Profiles' && (
+    (inspected?.kind === 'ClusterProfile' && !!inspected.spec?.setRefs?.length) ||
+    (whyOpen && shownProfiles.some(profile => profile.kind === 'ClusterProfile' && !!profile.spec?.setRefs?.length))
+  ))
+  const sets = useSveltosSets(namespace, tab === 'Profiles' && (
+    (inspected?.kind === 'Profile' && !!inspected.spec?.setRefs?.length) ||
+    (whyOpen && shownProfiles.some(profile => profile.kind === 'Profile' &&
+      profile.metadata.namespace === namespace && !!profile.spec?.setRefs?.length))
+  ))
+  const explain = (profile: SveltosProfile, delivery?: SveltosTargetDelivery) =>
+    explainSveltosTargeting(profile, target, {
+      ...(profile.kind === 'Profile' ? sets : clusterSets),
+      registration: resource.isError ? undefined : clusterResource,
+      relatedProfiles,
+      delivery,
+    })
+  const profileCoverage = profiles.error instanceof ApiError
+    ? profiles.error.data?.coverage as ResourceCoverage | undefined : profiles.data?.coverage
+  const namespaceGaps = profileCoverage?.status === 'partial' ? profileCoverage.gaps : []
+  const unreadNamespaces = namespaceGaps.reduce((count, gap) => count + (gap.namespaces?.count ?? 0), 0)
+  const bound = namespaceGaps.some(gap => gap.namespaces?.count === undefined) ? 'at least ' : ''
+  const profileNotice = unreadNamespaces > 0 ? `Radar couldn’t read Profiles in ${bound}${pluralize(unreadNamespaces, 'namespace')}.`
+    : resourceCoverageNotice(profileCoverage, 'Profiles') ?? resourceNarrowedNotice(profileCoverage)
+  const checkingEvidence = (profile: SveltosProfile) => resource.isLoading || (
+    !!profile.spec?.setRefs?.length && (profile.kind === 'ClusterProfile' ? clusterSets.isLoading : sets.isLoading)
+  )
   const gaps = sveltosClusterReadGaps({
     clusterProfiles: clusterProfiles.isError ? unknown : clusterProfiles.data?.coverage ?? unknown,
     profiles: profiles.isError ? unknown : profiles.data?.coverage ?? unknown,
@@ -138,18 +176,66 @@ export function SveltosClusterDetail({ target, onOpenResource }: {
                   const { name, namespace = '' } = profile.metadata
                   const path = profilePath(profile.kind, namespace, name, target)
                   const reason = sveltosTargetReason(delivery, summaries.isLoading)
+                  const key = profileKey(profile)
+                  const open = explainedKey === key
+                  const panelId = disclosurePanelId(targetPanelBase, key)
                   return (
-                    <li key={`${profile.kind}/${namespace}/${name}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm">
-                      <div className="min-w-0">
-                        {path ? <Link to={path} className={linkClass}>{name}</Link> : name}
-                        <div className="text-xs text-theme-text-tertiary">{profile.kind}{namespace && ` · ${namespace}`}</div>
+                    <li key={key}>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm">
+                        <button type="button" aria-expanded={open} aria-controls={panelId}
+                          aria-label={`${open ? 'Hide' : 'Show'} targeting details for ${name}`}
+                          onClick={() => setExplainedKey(open ? undefined : key)} className="rounded p-1 hover:bg-theme-hover">
+                          <CollapseChevron open={open} className="h-4 w-4" />
+                        </button>
+                        <div className="min-w-0">
+                          {path ? <Link to={path} className={linkClass}>{name}</Link> : name}
+                          <div className="text-xs text-theme-text-tertiary">{profile.kind}{namespace && ` · ${namespace}`}</div>
+                        </div>
+                        <SveltosTargetBadge state={delivery.state} />
+                        {reason && <p title={reason} className="min-w-0 flex-1 basis-44 truncate text-xs text-theme-text-secondary">{firstSveltosReasonLine(reason)}</p>}
                       </div>
-                      <SveltosTargetBadge state={delivery.state} />
-                      {reason && <p title={reason} className="min-w-0 flex-1 basis-44 truncate text-xs text-theme-text-secondary">{firstSveltosReasonLine(reason)}</p>}
+                      <Collapse open={open} id={panelId} unmountOnExit>
+                        <div className="px-3 pb-3 pl-12">
+                          <RecordedTargetingEvidence loading={checkingEvidence(profile)} explain={() => explain(profile, delivery)} />
+                        </div>
+                      </Collapse>
                     </li>
                   )
                 })}
               </ul>
+            )}
+            {!checkingProfiles && (unrecorded.length > 0 || profileNotice) && (
+              <section className="space-y-2">
+                <button {...whyDisclosure.buttonProps} type="button" onClick={() => setWhyOpen(open => !open)}
+                  className="inline-flex items-center gap-1.5 text-sm font-medium text-theme-text-primary">
+                  <CollapseChevron open={whyOpen} className="h-4 w-4" />
+                  Not targeting this cluster · {unrecorded.length} readable
+                </button>
+                {profileNotice && <p className="text-xs text-theme-text-secondary">{profileNotice}</p>}
+                <Collapse open={whyOpen} id={whyDisclosure.panelId} unmountOnExit>
+                  <div className="space-y-2">
+                    <p className="text-xs text-theme-text-secondary">Sveltos hasn’t recorded these profiles as targeting this cluster.</p>
+                    {unrecorded.length > 0 && (
+                      <input type="search" value={query} onChange={event => { setQuery(event.target.value); setShown(PAGE) }}
+                        aria-label="Filter profiles by name or namespace" placeholder="Filter profiles…"
+                        className="w-56 rounded border border-theme-border bg-theme-base px-2 py-1 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary" />
+                    )}
+                    {matches.length > 0 ? (
+                      <ul className="divide-y divide-theme-border rounded-lg border border-theme-border">
+                        {shownProfiles.map(profile => (
+                          <UnrecordedProfile key={profileKey(profile)} profile={profile} loading={checkingEvidence(profile)}
+                            explain={() => explain(profile)} />
+                        ))}
+                      </ul>
+                    ) : <p className="text-xs text-theme-text-secondary">{query ? 'No profiles match the filter.' : 'No readable profiles to explain.'}</p>}
+                    {matches.length > shown && (
+                      <button type="button" onClick={() => setShown(count => count + PAGE)} className={`${linkClass} text-xs`}>
+                        Show {Math.min(PAGE, matches.length - shown)} more
+                      </button>
+                    )}
+                  </div>
+                </Collapse>
+              </section>
             )}
           </>
         )}
@@ -186,6 +272,44 @@ export function SveltosClusterDetail({ target, onOpenResource }: {
         )}
       </div>
     </div>
+  )
+}
+
+function RecordedTargetingEvidence({ explain, loading }: {
+  explain: () => ReturnType<typeof explainSveltosTargeting>
+  loading: boolean
+}) {
+  return loading ? <PaneLoader label="Checking targeting evidence…" /> : <SveltosTargetingEvidence explanation={explain()} />
+}
+
+function UnrecordedProfile({ profile, explain, loading }: {
+  profile: SveltosProfile
+  explain: () => ReturnType<typeof explainSveltosTargeting>
+  loading: boolean
+}) {
+  const [open, setOpen] = useState(false)
+  const { buttonProps, panelId } = useDisclosure(open)
+  const { name, namespace } = profile.metadata
+  const explanation = loading ? undefined : explain()
+  const reason = !explanation ? 'Checking targeting evidence…'
+    : explanation.recorded === 'not-evaluated' ? 'Paused · targets not evaluated'
+    : explanation.verdict === 'unknown' ? `Can’t tell · ${explanation.reason}`
+    : explanation.disagreement ? `Radar finds a match · ${explanation.reason}` : explanation.reason
+  return (
+    <li>
+      <button {...buttonProps} type="button" onClick={() => setOpen(value => !value)}
+        aria-label={`${open ? 'Hide' : 'Show'} targeting details for ${namespace ? `${namespace}/` : ''}${name}`}
+        className="flex w-full min-w-0 items-center gap-2 px-3 py-2 text-left hover:bg-theme-hover">
+        <CollapseChevron open={open} className="h-4 w-4 shrink-0" />
+        <span className="min-w-0 shrink-0 max-w-[45%] truncate text-sm text-theme-text-primary">{namespace && `${namespace}/`}{name}</span>
+        <span title={reason} className="min-w-0 flex-1 truncate text-xs text-theme-text-secondary">{reason}</span>
+      </button>
+      <Collapse open={open} id={panelId} mountLazily>
+        <div className="px-3 pb-3 pl-9">
+          {explanation ? <SveltosTargetingEvidence explanation={explanation} /> : <PaneLoader label="Checking targeting evidence…" />}
+        </div>
+      </Collapse>
+    </li>
   )
 }
 

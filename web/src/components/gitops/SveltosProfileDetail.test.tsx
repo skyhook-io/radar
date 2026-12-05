@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { expect, it, vi } from 'vitest'
+import fixture from '../../../../packages/k8s-ui/src/components/gitops/fixtures/sveltos-v1.18-eks.json'
 import { resourceQueryOptions } from '../../api/client'
 import { GitOpsView } from './GitOpsView'
 
@@ -121,4 +122,73 @@ it('shows the controller suspension reason in the detail header when targets wer
   expect(page.body.textContent).toContain('Paused · targets not evaluated')
   expect(page.body.textContent).not.toContain('No matching clusters')
   client.clear()
+})
+
+it('lets the operator pick a readable cluster outside the recorded targets and explains its selection', async () => {
+  const profile = fixture.profiles.find(item => item.metadata.name === 'tier1-observability')!
+  const allNamespaces = { type: 'all_namespaces' }
+  const clusterScope = { type: 'cluster' }
+  const coverage = (scope: object) => ({ status: 'complete', scope, read: scope, gaps: [] })
+  const fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://radar.example')
+    const apiGroup = url.searchParams.get('group')
+    if (apiGroup === group && url.pathname.endsWith('/_/tier1-observability')) return Response.json({ resource: profile })
+    if (apiGroup === group && url.pathname.endsWith('/clustersummaries')) {
+      return Response.json({ items: fixture.summaries, coverage: coverage(allNamespaces) })
+    }
+    if (apiGroup === group && url.pathname.endsWith('/clusterprofiles')) {
+      return Response.json({ items: fixture.profiles, coverage: coverage(clusterScope) })
+    }
+    if (apiGroup === clusterGroup && url.pathname.endsWith('/sveltosclusters')) {
+      return Response.json({ items: fixture.clusters, coverage: coverage(allNamespaces) })
+    }
+    if (apiGroup === clusterGroup && url.pathname.endsWith('/clustersets')) {
+      return Response.json({ items: fixture.clusterSets, coverage: coverage(clusterScope) })
+    }
+    return Response.json({ error: 'Unexpected request' }, { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetch)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/tier1-observability?apiGroup=${group}`]}>
+        <QueryClientProvider client={client}>
+          <GitOpsView namespaces={[]} onOpenResource={vi.fn()} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    const button = await vi.waitFor(async () => {
+      await act(async () => {})
+      const result = [...host.querySelectorAll('button')].find(el => el.textContent === 'Why isn’t a cluster targeted?')
+      expect(result).toBeDefined()
+      return result!
+    })
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+    expect(fetch.mock.calls.some(([input]) => String(input).includes('/sveltosclusters?'))).toBe(false)
+    await act(async () => button.click())
+    const picker = await vi.waitFor(async () => {
+      await act(async () => {})
+      const select = host.querySelector<HTMLSelectElement>('select[aria-label="Cluster to explain"]')
+      expect([...select?.options ?? []].map(option => option.text)).toEqual(['Choose a cluster', 'fleet/spoke-b'])
+      return select!
+    })
+    await act(async () => {
+      picker.selectedIndex = 1
+      picker.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('ClusterSet tier-1 did not select this cluster')
+    })
+    expect(host.textContent).toContain('Sveltos’ status No target recorded')
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    client.clear()
+    vi.unstubAllGlobals()
+  }
 })
