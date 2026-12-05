@@ -6,7 +6,12 @@ export const LAB_OPTIONS = {
   brand: [
     { value: 'blue', label: 'Blue' },
     { value: 'emerald', label: 'Emerald' },
-    { value: 'emerald-ink', label: 'Emerald + Cloud inks' },
+  ],
+  surfaces: [
+    { value: 'current', label: 'Today' },
+    { value: 'layered', label: 'Layered' },
+    { value: 'cloud', label: 'Cloud inks (as today)' },
+    { value: 'cloud-layered', label: 'Cloud inks, layered' },
   ],
   nav: [
     { value: 'current', label: 'Tint + bar' },
@@ -37,6 +42,7 @@ export type LabState = { [K in LabKey]: (typeof LAB_OPTIONS)[K][number]['value']
 
 export const LAB_LABELS: Record<LabKey, string> = {
   brand: 'Brand',
+  surfaces: 'Surfaces',
   nav: 'Nav highlight',
   num: 'Figures',
   glow: 'Page glow',

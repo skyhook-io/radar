@@ -51,7 +51,7 @@ export function DesignLab({ children }: { children: ReactNode }) {
     <PageArtProvider render={render}>
       {children}
       {open && (
-        <div className="fixed bottom-3 right-3 z-[9999] w-72 rounded-lg border border-theme-border bg-theme-surface text-theme-text-primary shadow-theme-lg">
+        <div className="fixed bottom-3 right-3 z-[9999] w-72 rounded-lg border border-theme-border bg-theme-raised text-theme-text-primary shadow-theme-lg">
           <div className="flex items-center gap-2 px-3 py-2">
             <FlaskConical className="h-4 w-4 text-accent-text" />
             <button type="button" className="flex-1 text-left text-sm font-semibold" onClick={() => setCollapsed((c) => !c)}>
