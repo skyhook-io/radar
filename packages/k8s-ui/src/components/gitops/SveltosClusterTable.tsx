@@ -14,8 +14,8 @@ import { SveltosStateFilter } from './SveltosStateFilter'
 const filters = [
   { state: 'disconnected', label: 'disconnected', tone: 'unhealthy', matches: (row: SveltosClusterRow) => sveltosClusterConnection(row.registration).disconnected },
   { state: 'delivery', label: 'with delivery problems', tone: 'degraded', matches: (row: SveltosClusterRow) => row.hasDeliveryProblem },
-  { state: 'ready', label: 'ready', tone: 'healthy', matches: (row: SveltosClusterRow) => sveltosClusterConnection(row.registration).ready },
-  { state: 'unknown', label: 'readiness unknown', tone: 'unknown', matches: (row: SveltosClusterRow) => {
+  { state: 'ready', label: 'connected', tone: 'healthy', matches: (row: SveltosClusterRow) => sveltosClusterConnection(row.registration).ready },
+  { state: 'unknown', label: 'connection unknown', tone: 'unknown', matches: (row: SveltosClusterRow) => {
     const { readiness, disconnected } = sveltosClusterConnection(row.registration)
     return readiness == null && !disconnected
   } },
