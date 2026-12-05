@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import fixture from './fixtures/sveltos-v1.18-eks.json'
-import { sveltosFeatureDrift, sveltosRolloutPosition, sveltosTargetKey, type SveltosClusterRef, type SveltosClusterSummary, type SveltosProfile } from './sveltos'
+import { indexSveltosSummaries, readSveltosDelivery, sveltosFeatureDrift, sveltosRolloutPosition, sveltosTargetKey, type SveltosClusterRef, type SveltosClusterSummary, type SveltosProfile } from './sveltos'
 import {
   groupSveltosPlans, indexSveltosConfigurations, indexSveltosReports, readSveltosApplied, readSveltosPlan,
   sveltosPlanSummary, type SveltosClusterReport,
@@ -69,6 +69,51 @@ describe('dry-run plan', () => {
     expect(sveltosPlanSummary(plan)).toBe('Plan pending')
   })
 
+  it('describes what an unchanged report recorded without claiming the plan is current or complete', () => {
+    const p = profile('podinfo-upgrade-preview')
+    const target = spoke('spoke-b')
+    const record = report('podinfo-upgrade-preview', target.name)!
+    const unchanged = { ...record, status: { releaseReports: record.status!.releaseReports!.map(item => ({ ...item, action: 'No Action' })) } }
+    const s = summary('podinfo-upgrade-preview', target.name)!
+    expect(sveltosPlanSummary(readSveltosPlan(p, unchanged, target, s))).toBe('No changes reported')
+    const stillPending = { ...p, spec: { ...p.spec, policyRefs: [{ kind: 'ConfigMap' }] } }
+    expect(sveltosPlanSummary(readSveltosPlan(stillPending, unchanged))).toBe('Plan pending · No changes reported')
+
+    const updated = { ...p, spec: { ...p.spec, tier: 150 } }
+    const retrying = { ...s, status: { featureSummaries: [
+      { featureID: 'Helm', status: 'Provisioning', consecutiveFailures: 2, failureMessage: 'chart could not be rendered' },
+      { featureID: 'Resources', status: 'Failed', failureMessage: 'no longer configured' },
+    ] } }
+    const previous = readSveltosPlan(updated, unchanged, target, retrying)
+    expect(sveltosPlanSummary(previous)).toBe('No changes reported · Computed for the previous profile spec · Plan may be partial (Helm failed)')
+    expect(groupSveltosPlans([
+      { target, plan: previous },
+      { target, plan: readSveltosPlan(p, unchanged, target, s) },
+    ])).toHaveLength(2)
+  })
+
+  it('does not describe an unrecognized action as unchanged', () => {
+    const record = report('podinfo-upgrade-preview', 'spoke-b')!
+    const unknown = { ...record, status: { releaseReports: record.status!.releaseReports!.map(item => ({ ...item, action: undefined })) } }
+    expect(sveltosPlanSummary(readSveltosPlan(profile('podinfo-upgrade-preview'), unknown))).toBe('1 unrecognized action')
+  })
+
+  it('keeps actions from every report array after the sources are removed from the profile', () => {
+    const record = report('podinfo-upgrade-preview', 'spoke-b')!
+    const resource = (name: string) => ({ action: 'Delete', resource: { kind: 'ConfigMap', name } })
+    const deletions = { ...record, status: {
+      releaseReports: record.status!.releaseReports!.map(item => ({ ...item, action: 'Delete' })),
+      helmResourceReports: [resource('rendered-by-helm')],
+      resourceReports: [resource('raw-object')],
+      kustomizeResourceReports: [resource('kustomized-object')],
+    } }
+    const p = { ...profile('podinfo-upgrade-preview'), spec: { syncMode: 'DryRun' } }
+    const plan = readSveltosPlan(p, deletions)
+    expect(plan.pending).toEqual([])
+    expect(plan.entries.map(entry => entry.name)).toEqual(['podinfo-preview', 'rendered-by-helm', 'raw-object', 'kustomized-object'])
+    expect(sveltosPlanSummary(plan)).toBe('4 deletes')
+  })
+
   it('groups targets whose plans are identical', () => {
     const groups = groupSveltosPlans(['spoke-a', 'spoke-b'].map(target => ({ target, plan: readSveltosPlan(profile('podinfo-upgrade-preview'), report('podinfo-upgrade-preview', target)) })))
     expect(groups).toHaveLength(1)
@@ -113,5 +158,30 @@ describe('rollout position', () => {
     expect(p.status?.updatingClusters?.clusters?.map(c => c.name)).toEqual(['spoke-a'])
     expect(sveltosRolloutPosition(p, spoke('spoke-b'), summary('canary-config', 'spoke-b'))).toBe('waiting')
     expect(sveltosRolloutPosition(p, spoke('spoke-a'), summary('canary-config', 'spoke-a'))).toBe('current')
+  })
+
+  it.each([
+    [undefined, undefined],
+    [0, undefined],
+    [2, undefined],
+    ['50%', undefined],
+    ['30%', 'waiting'],
+    ['2', 'waiting'],
+  ])('uses maxUpdate %s against all matching clusters to infer waiting', (maxUpdate, expected) => {
+    const p = profile('canary-config')
+    const configured = { ...p, spec: { ...p.spec, maxUpdate }, status: {
+      ...p.status, matchingClusters: [spoke('spoke-a'), spoke('spoke-b'), spoke('spoke-c')],
+    } }
+    expect(sveltosRolloutPosition(configured, spoke('spoke-b'), summary('canary-config', 'spoke-b'))).toBe(expected)
+  })
+
+  it('keeps OneTime targets delivered when Sveltos retains their original spec', () => {
+    const p = profile('edge')
+    const target = spoke('spoke-a')
+    const s = summary('edge', target.name)!
+    const applied = { ...s, spec: { ...s.spec!, clusterProfileSpec: { ...s.spec?.clusterProfileSpec, syncMode: 'OneTime' } } }
+    const edited = { ...p, spec: { ...p.spec, syncMode: 'OneTime', tier: 150 } }
+    expect(sveltosRolloutPosition(edited, target, applied)).toBeUndefined()
+    expect(readSveltosDelivery(edited, indexSveltosSummaries([applied])).rows.find(row => row.ref.name === target.name)?.state).toBe('delivered')
   })
 })

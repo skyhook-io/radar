@@ -1,7 +1,8 @@
 import { apiVersionToGroup } from '../../utils/navigation'
 import {
-  SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP, sveltosTargetKey,
-  type SveltosClusterRef, type SveltosProfile,
+  SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP, SVELTOS_DRY_RUN_MESSAGE,
+  sveltosConfiguredFeatures, sveltosFeatureFailed, sveltosRolloutPosition, sveltosTargetKey,
+  type SveltosClusterRef, type SveltosClusterSummary, type SveltosProfile,
 } from './sveltos'
 import { readSveltosAppliedGroups, type SveltosAppliedGroup, type SveltosClusterConfiguration } from './sveltos-clusters'
 
@@ -81,7 +82,7 @@ export function indexSveltosReports(items: readonly SveltosClusterReport[]): Map
   return byOwner
 }
 
-export type SveltosPlanSource = 'Helm' | 'Resources' | 'Kustomize'
+export type SveltosPlanSource = ReturnType<typeof sveltosConfiguredFeatures>[number]
 
 export interface SveltosPlanEntry {
   source: SveltosPlanSource
@@ -101,6 +102,8 @@ export interface SveltosPlan {
   pending: SveltosPlanSource[]
   entries: SveltosPlanEntry[]
   changes: number
+  previous: boolean
+  failed: SveltosPlanSource[]
 }
 
 const UNCHANGED = new Set(['No Action'])
@@ -113,13 +116,10 @@ function planMessage(message: string | undefined): Pick<SveltosPlanEntry, 'diff'
   return { note: message }
 }
 
-export function readSveltosPlan(profile: SveltosProfile, report: SveltosClusterReport | undefined): SveltosPlan {
-  const spec = profile.spec
-  const configured: [SveltosPlanSource, boolean][] = [
-    ['Helm', !!spec?.helmCharts?.length],
-    ['Resources', !!spec?.policyRefs?.length],
-    ['Kustomize', !!spec?.kustomizationRefs?.length],
-  ]
+export function readSveltosPlan(
+  profile: SveltosProfile, report: SveltosClusterReport | undefined, target?: SveltosClusterRef, summary?: SveltosClusterSummary,
+): SveltosPlan {
+  const configured = sveltosConfiguredFeatures(profile.spec)
   const status = report?.status
   const resources = (source: SveltosPlanSource, items: SveltosResourceReport[] | undefined) => (items ?? []).map((item): SveltosPlanEntry => ({
     source, action: item.action ?? 'Unknown', kind: item.resource.kind, namespace: item.resource.namespace, name: item.resource.name,
@@ -137,11 +137,17 @@ export function readSveltosPlan(profile: SveltosProfile, report: SveltosClusterR
     Resources: resources('Resources', status?.resourceReports),
     Kustomize: resources('Kustomize', status?.kustomizeResourceReports),
   }
-  const entries = configured.flatMap(([source, on]) => on ? bySource[source] : [])
+  const entries = Object.values(bySource).flat()
+  const previous = entries.length > 0 && !!target && sveltosRolloutPosition(profile, target, summary) === 'previous'
+  const failed = sveltosConfiguredFeatures(summary?.spec?.clusterProfileSpec ?? profile.spec).filter(source =>
+    summary?.status?.featureSummaries?.some(feature =>
+      feature.featureID === source && sveltosFeatureFailed(feature) && feature.failureMessage !== SVELTOS_DRY_RUN_MESSAGE))
   return {
-    pending: configured.filter(([source, on]) => on && bySource[source].length === 0).map(([source]) => source),
+    pending: configured.filter(source => bySource[source].length === 0),
     entries,
     changes: entries.filter(entry => !UNCHANGED.has(entry.action)).length,
+    previous,
+    failed,
   }
 }
 
@@ -152,22 +158,27 @@ const ACTION_LABELS: Record<string, string> = {
 
 // "2 installs · 1 update · 1 conflict" for the changes a plan holds.
 export function sveltosPlanSummary(plan: SveltosPlan): string {
-  if (plan.pending.length) return 'Plan pending'
   const counts = new Map<string, number>()
   for (const entry of plan.entries) {
-    const label = ACTION_LABELS[entry.action]
-    if (label) counts.set(label, (counts.get(label) ?? 0) + 1)
+    if (UNCHANGED.has(entry.action)) continue
+    const label = Object.hasOwn(ACTION_LABELS, entry.action) ? ACTION_LABELS[entry.action] : 'unrecognized action'
+    counts.set(label, (counts.get(label) ?? 0) + 1)
   }
-  if (counts.size === 0) return plan.entries.length ? 'No changes' : 'Plan pending'
-  return [...counts].map(([label, count]) => `${count} ${count === 1 ? label : label === 'values update' ? 'values updates' : label + 's'}`).join(' · ')
+  const actions = [...counts].map(([label, count]) => `${count} ${count === 1 ? label : label + 's'}`)
+  return [
+    (plan.pending.length > 0 || plan.entries.length === 0) && 'Plan pending',
+    plan.entries.length > 0 && actions.length === 0 && 'No changes reported',
+    ...actions,
+    plan.previous && 'Computed for the previous profile spec',
+    plan.failed.length > 0 && `Plan may be partial (${plan.failed.join(' and ')} failed)`,
+  ].filter(Boolean).join(' · ')
 }
 
-// Targets whose plans are identical, so a fleet-wide dry run reads as "same
-// plan on 48 clusters, differs on 2" rather than 50 rows to open.
+// Group targets whose recorded entries and plan qualifications match.
 export function groupSveltosPlans<T>(items: readonly { target: T; plan: SveltosPlan }[]): { plan: SveltosPlan; targets: T[] }[] {
   const groups = new Map<string, { plan: SveltosPlan; targets: T[] }>()
   for (const { target, plan } of items) {
-    const signature = JSON.stringify([plan.pending, plan.entries])
+    const signature = JSON.stringify([plan.pending, plan.entries, plan.previous, plan.failed])
     const group = groups.get(signature)
     if (group) group.targets.push(target)
     else groups.set(signature, { plan, targets: [target] })

@@ -4,7 +4,7 @@ import { Collapse, CollapseChevron, useDisclosure } from '../ui/Collapse'
 import { TimeValue } from '../ui/ScheduleValue'
 import { DiffLine } from '../shared/UnifiedDiff'
 import { pluralize } from '../../utils/pluralize'
-import { sveltosRolloutPosition, sveltosTargetKey, type SveltosClusterRef, type SveltosClusterSummary, type SveltosProfile } from './sveltos'
+import { sveltosRolloutPosition, sveltosTargetKey, type SveltosClusterRef, type SveltosClusterSummary, type SveltosProfile, type SveltosTargetDelivery } from './sveltos'
 import {
   groupSveltosPlans, readSveltosApplied, readSveltosPlan, sveltosPlanSummary,
   type SveltosClusterReport, type SveltosPlanEntry,
@@ -114,18 +114,18 @@ export function SveltosTargetEvidence({ profile, target, summary, sources }: {
 }) {
   const key = sveltosTargetKey(target)
   const dryRun = profile.spec?.syncMode === 'DryRun'
-  const position = sveltosRolloutPosition(profile, target, summary)
+  const previous = !dryRun && sveltosRolloutPosition(profile, target, summary) === 'previous'
   const { configurations, reports } = sources
   const configuration = configurations?.index?.get(key)
   const applied = dryRun ? undefined : readSveltosApplied(configuration, profile)
   const report = profile.metadata.uid ? reports?.index?.get(profile.metadata.uid)?.get(key) : undefined
-  const plan = dryRun && reports?.index ? readSveltosPlan(profile, report) : undefined
+  const plan = dryRun && reports?.index ? readSveltosPlan(profile, report, target, summary) : undefined
 
   return (
     <div className="space-y-2 text-xs">
-      {position === 'previous' && (
+      {previous && (
         <p className="text-theme-text-secondary">
-          This cluster still runs the profile's previous spec: Sveltos hasn't moved it to the current one yet.
+          Sveltos still has the previous profile spec for this cluster.
         </p>
       )}
       {dryRun && (
@@ -152,32 +152,45 @@ export function SveltosTargetEvidence({ profile, target, summary, sources }: {
   )
 }
 
-/**
- * A dry run across the fleet, grouped by identical plans, so "the same plan on
- * 48 clusters, a different one on 2" reads without opening each target.
- */
-export function SveltosPlanOverview({ profile, targets, reports }: {
+/** Groups the visible dry-run evidence across a fleet. */
+export function SveltosPlanOverview({ profile, targets, reportsForTarget }: {
   profile: SveltosProfile
-  targets: readonly SveltosClusterRef[]
-  reports: ReadonlyMap<string, ReadonlyMap<string, SveltosClusterReport>>
+  targets: readonly Pick<SveltosTargetDelivery, 'ref' | 'summary'>[]
+  reportsForTarget: (target: SveltosClusterRef) => SveltosTargetEvidenceSources['reports']
 }) {
-  if (profile.spec?.syncMode !== 'DryRun' || targets.length < 2 || !profile.metadata.uid) return null
-  const owned = reports.get(profile.metadata.uid)
-  const groups = groupSveltosPlans(targets.map(target => ({ target, plan: readSveltosPlan(profile, owned?.get(sveltosTargetKey(target))) })))
+  const uid = profile.metadata.uid
+  if (profile.spec?.syncMode !== 'DryRun' || targets.length < 2 || !uid) return null
+  const plans = targets.flatMap(({ ref, summary }) => {
+    const reports = reportsForTarget(ref)
+    if (!reports?.index || reports.loading || reports.unavailable) return []
+    const report = reports.index.get(uid)?.get(sveltosTargetKey(ref))
+    return [{ target: ref, plan: readSveltosPlan(profile, report, ref, summary) }]
+  })
+  const groups = groupSveltosPlans(plans)
+  const unavailable = targets.length - plans.length
+  const samePlan = plans.length > 1 && groups.length === 1 && groups[0].plan.pending.length === 0 && groups[0].plan.entries.length > 0
   const names = (refs: SveltosClusterRef[]) => refs.length <= 3 ? refs.map(ref => ref.name).join(', ')
     : `${refs.slice(0, 3).map(ref => ref.name).join(', ')} and ${refs.length - 3} more`
   return (
     <div className="space-y-1 rounded-lg border border-theme-border bg-theme-surface px-3 py-2 text-xs">
-      <p className="font-medium text-theme-text-primary">
-        {groups.length === 1 ? `Same plan on all ${targets.length} clusters` : `${groups.length} different plans across ${targets.length} clusters`}
-      </p>
-      <ul className="space-y-0.5 text-theme-text-secondary">
-        {groups.map(({ plan, targets: refs }, index) => (
-          <li key={index}>
-            <span className="text-theme-text-primary">{sveltosPlanSummary(plan)}</span> on {pluralize(refs.length, 'cluster')}: {names(refs)}
-          </li>
-        ))}
-      </ul>
+      {groups.length > 0 && (
+        <>
+          <p className="font-medium text-theme-text-primary">
+            {samePlan ? `Same reported plan on ${unavailable === 0 ? 'all ' : ''}${plans.length} clusters` : `Dry-run plans for ${pluralize(plans.length, 'cluster')}`}
+          </p>
+          <ul className="space-y-0.5 text-theme-text-secondary">
+            {groups.map(({ plan, targets: refs }, index) => (
+              <li key={index}>
+                <span className="text-theme-text-primary">{sveltosPlanSummary(plan)}</span> on {pluralize(refs.length, 'cluster')}: {names(refs)}
+                {refs.length > 1 && plan.entries.some(entry => entry.withheld) && (
+                  <p>Radar skipped withheld diffs in this comparison. Plans may differ across these clusters.</p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {unavailable > 0 && <p className="text-theme-text-secondary">Plan unavailable for {pluralize(unavailable, 'cluster')}</p>}
     </div>
   )
 }

@@ -6,7 +6,7 @@ import { pluralize } from '../../utils/pluralize'
 export const SVELTOS_CONFIG_GROUP = 'config.projectsveltos.io'
 export const SVELTOS_CLUSTER_GROUP = 'lib.projectsveltos.io'
 export const SVELTOS_CAPI_GROUP = 'cluster.x-k8s.io'
-const DRY_RUN_MESSAGE = 'mode is DryRun. Nothing is reconciled'
+export const SVELTOS_DRY_RUN_MESSAGE = 'mode is DryRun. Nothing is reconciled'
 const PAUSED = 'profile.projectsveltos.io/paused'
 const CLEANUP_STATUSES = new Set(['Removing', 'AgentRemoving', 'Removed'])
 // Sveltos writes a dry run's plan to ClusterReport, not to the ClusterSummary,
@@ -105,6 +105,14 @@ export interface SveltosProfile {
   }
 }
 
+interface SveltosDriftedResource {
+  kind: string
+  group?: string
+  namespace?: string
+  name: string
+  detectedTime: string
+}
+
 interface SveltosFeature {
   featureID: string
   status?: string
@@ -114,10 +122,12 @@ interface SveltosFeature {
   lastAppliedTime?: string
   driftHistory?: {
     lastDetectedTime: string
-    resources?: { kind: string; group?: string; namespace?: string; name: string; detectedTime: string }[]
+    resources?: SveltosDriftedResource[]
     truncated?: boolean
   }
 }
+
+type SveltosFeatureID = 'Helm' | 'Resources' | 'Kustomize'
 
 interface SveltosHelmRelease {
   releaseName: string
@@ -178,23 +188,26 @@ export function sveltosModeNote(mode: string | undefined): string | undefined {
   if (mode === 'OneTime') return 'OneTime: later spec changes are not applied'
 }
 
+export function sveltosConfiguredFeatures(spec: SveltosProfileSpec | undefined): SveltosFeatureID[] {
+  const configured: SveltosFeatureID[] = []
+  if (spec?.policyRefs?.length) configured.push('Resources')
+  if (spec?.helmCharts?.length) configured.push('Helm')
+  if (spec?.kustomizationRefs?.length) configured.push('Kustomize')
+  return configured
+}
+
 export function sveltosFeatures(spec: SveltosProfileSpec | undefined, summary?: SveltosClusterSummary): SveltosFeature[] {
   const dryRun = spec?.syncMode === 'DryRun' || summary?.spec?.clusterProfileSpec?.syncMode === 'DryRun'
   const features = new Map(summary?.status?.featureSummaries?.map(feature => [
     feature.featureID,
     // Sveltos re-runs a dry run on every pass and never finishes it: Helm
     // reports this failure and raw objects stay Provisioning.
-    dryRun && (feature.status === 'Provisioning' || (feature.status === 'Failed' && feature.failureMessage === DRY_RUN_MESSAGE))
+    dryRun && (feature.status === 'Provisioning' || (feature.status === 'Failed' && feature.failureMessage === SVELTOS_DRY_RUN_MESSAGE))
       ? { featureID: feature.featureID, status: 'Dry run' }
       : feature,
   ]))
-  const configured = {
-    Resources: spec?.policyRefs?.length,
-    Helm: spec?.helmCharts?.length,
-    Kustomize: spec?.kustomizationRefs?.length,
-  }
-  for (const [featureID, count] of Object.entries(configured)) {
-    if (count && !features.has(featureID)) features.set(featureID, { featureID })
+  for (const featureID of sveltosConfiguredFeatures(spec)) {
+    if (!features.has(featureID)) features.set(featureID, { featureID })
   }
   return [...features.values()]
 }
@@ -250,7 +263,7 @@ export function namespaceWasRead(coverage: ResourceCoverage | undefined, namespa
 
 export interface SveltosDrift {
   lastDetected: string
-  resources: { kind: string; namespace?: string; name: string }[]
+  resources: SveltosDriftedResource[]
   more: boolean
   // Sveltos reapplied the feature after the last detection and it is
   // Provisioned, so the drifted objects were put back.
@@ -293,17 +306,26 @@ function normalizeSpec(value: unknown): unknown {
 
 export type SveltosRolloutPosition = 'current' | 'previous' | 'waiting'
 
+function sveltosMaxUpdate(profile: SveltosProfile): number {
+  const maxUpdate = profile.spec?.maxUpdate
+  if (typeof maxUpdate === 'number') return maxUpdate
+  const percentage = maxUpdate?.match(/^(\d+)%?$/)?.[1]
+  return percentage ? Math.ceil(Number(percentage) * (profile.status?.matchingClusters?.length ?? 0) / 100) : 0
+}
+
 // Where a target stands against the profile's current spec. A ClusterSummary
 // holds a copy of the spec it was last updated to, so a copy that differs from
-// the profile means the cluster still runs the previous version. "waiting"
-// needs evidence of throttling: maxUpdate is set, a wave is in progress
-// (updatingClusters is non-empty) and this cluster is in neither list.
+// the profile means the summary still reflects the previous spec. Throttling
+// requires a full wave and a target outside both rollout lists.
 export function sveltosRolloutPosition(profile: SveltosProfile, ref: SveltosClusterRef, summary: SveltosClusterSummary | undefined): SveltosRolloutPosition | undefined {
+  if (profile.spec?.syncMode === 'OneTime') return undefined
   const status = profile.status
   const key = sveltosTargetKey(ref)
   const listed = (clusters: SveltosClusterRef[] | undefined) => (clusters ?? []).some(cluster => sveltosTargetKey(cluster) === key)
   const updating = status?.updatingClusters?.clusters ?? []
-  const throttled = profile.spec?.maxUpdate != null && updating.length > 0 && !listed(updating) && !listed(status?.updatedClusters?.clusters)
+  const limit = sveltosMaxUpdate(profile)
+  const throttled = limit > 0 && updating.length >= limit && !listed(updating) && !listed(status?.updatedClusters?.clusters) &&
+    !isSveltosPaused(profile) && (!summary || !isSveltosPaused(summary))
   if (throttled) return 'waiting'
   const copy = summary?.spec?.clusterProfileSpec
   if (!copy) return undefined
@@ -342,7 +364,7 @@ export function sveltosTargetReason(row: SveltosTargetDelivery, loading = false)
   }
   if (row.state === 'blocked') return status?.dependencies
   if (row.state === 'waiting' && row.rolloutWave?.length) {
-    return `Sveltos is updating ${row.rolloutWave.map(ref => ref.name).join(', ')} first`
+    return `Waiting for a rollout slot: Sveltos is updating ${row.rolloutWave.map(ref => ref.name).join(', ')}`
   }
   if (!row.summary) {
     if (loading) return 'Checking for a ClusterSummary…'
@@ -442,10 +464,9 @@ export function readSveltosDelivery(
     cleanup.length > 0 && pluralize(cleanup.length, 'cleanup record'),
     paused && !targetsNotEvaluated && counts.paused === 0 && 'Paused',
   ].filter(Boolean).join(' · ')
-  // maxUpdate holds the rest of the fleet until the clusters being updated
-  // succeed, so a failing one stops the rollout.
   const waveKeys = new Set((profile.status?.updatingClusters?.clusters ?? []).map(sveltosTargetKey))
-  const haltedBy = counts.waiting > 0 ? rows.filter(row => row.state === 'failed' && waveKeys.has(sveltosTargetKey(row.ref))).map(row => row.ref) : []
+  const failingWave = counts.waiting > 0 ? rows.filter(row => row.state === 'failed' && waveKeys.has(sveltosTargetKey(row.ref))) : []
+  const haltedBy = failingWave.length === waveKeys.size ? failingWave.map(row => row.ref) : []
   return {
     rows, cleanup, label, targetsNotEvaluated, rolloutHaltedBy: haltedBy, failedTargets: failed, attentionTargets: failed + conflict + wouldConflict,
     worst: targetsNotEvaluated ? undefined : worst,

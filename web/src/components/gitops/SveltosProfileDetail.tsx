@@ -10,7 +10,7 @@ import {
   type SveltosTargetEvidenceSources,
 } from '@skyhook-io/k8s-ui'
 import { apiVersionToGroup } from '@skyhook-io/k8s-ui/utils/navigation'
-import { isSveltosClusterTarget, isSveltosPaused, namespaceWasRead, type SveltosClusterRef } from '@skyhook-io/k8s-ui/components/gitops/sveltos'
+import { isSveltosClusterTarget, isSveltosPaused, namespaceWasRead, sveltosTargetKey, type SveltosClusterRef } from '@skyhook-io/k8s-ui/components/gitops/sveltos'
 import { SveltosProfileFacts, SveltosTargetLink } from '@skyhook-io/k8s-ui/components/resources/renderers/SveltosRenderers'
 import { ManagedByChip } from '@skyhook-io/k8s-ui'
 import { AlertBanner } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
@@ -52,33 +52,42 @@ export function SveltosProfileDetail({ kind, namespace, name, namespaces, onOpen
     refetchInterval: summaryRefetchInterval,
   })
   const index = useMemo(() => indexSveltosSummaries(summaries.data?.items ?? []), [summaries.data?.items])
+  const uid = profile?.metadata.uid
+  const evidenceNamespaces = [...new Set([
+    ...(profile?.status?.matchingClusters ?? []).map(target => target.namespace),
+    ...(uid ? index.get(uid) ?? [] : []).map(summary => summary.spec?.clusterNamespace),
+  ].filter((namespace): namespace is string => !!namespace))].sort()
+  const hasTargets = evidenceNamespaces.length > 0
   const dryRun = profile?.spec?.syncMode === 'DryRun'
   const { support: reportSupport } = useRadarFeature('sveltosReportRedaction')
   const configurations = useQuery({
-    queryKey: ['resources', 'clusterconfigurations', 'sveltos-gitops', summaryNamespaces],
+    queryKey: ['resources', 'clusterconfigurations', 'sveltos-gitops', evidenceNamespaces],
     queryFn: ({ signal }) => fetchResourceList<SveltosClusterConfiguration>('clusterconfigurations', {
-      group: SVELTOS_CONFIG_GROUP, namespaces: summaryNamespaces, signal,
+      group: SVELTOS_CONFIG_GROUP, namespaces: evidenceNamespaces, signal,
     }),
-    enabled: valid && !dryRun,
+    enabled: valid && hasTargets && !dryRun,
     retry: (count, error) => !isUnretryableReadError(error) && count < 2,
     refetchInterval: summaryRefetchInterval,
   })
   const reports = useQuery({
-    queryKey: ['resources', 'clusterreports', 'sveltos-gitops', summaryNamespaces],
+    queryKey: ['resources', 'clusterreports', 'sveltos-gitops', evidenceNamespaces],
     queryFn: ({ signal }) => fetchResourceList<SveltosClusterReport>('clusterreports', {
-      group: SVELTOS_CONFIG_GROUP, namespaces: summaryNamespaces, signal,
+      group: SVELTOS_CONFIG_GROUP, namespaces: evidenceNamespaces, signal,
     }),
-    enabled: valid && dryRun && reportSupport === 'supported',
+    enabled: valid && hasTargets && dryRun && reportSupport === 'supported',
     retry: (count, error) => !isUnretryableReadError(error) && count < 2,
     refetchInterval: summaryRefetchInterval,
   })
   const configurationIndex = useMemo(() => configurations.data && indexSveltosConfigurations(configurations.data.items), [configurations.data])
   const reportIndex = useMemo(() => reports.data && indexSveltosReports(reports.data.items), [reports.data])
-  const evidenceSources = (target: SveltosClusterRef): SveltosTargetEvidenceSources => ({
-    configurations: sourceFor(configurations, configurationIndex, target, 'ClusterConfigurations'),
-    reports: reportSupport === 'unsupported' ? { unavailable: 'this cluster runs a Radar that predates dry-run plans.' }
+  const ownedReports = uid ? reportIndex?.get(uid) : undefined
+  const reportsForTarget = (target: SveltosClusterRef): SveltosTargetEvidenceSources['reports'] =>
+    reportSupport === 'unsupported' ? { unavailable: 'this cluster runs a Radar that predates dry-run plans.' }
       : reportSupport === 'unknown' ? { loading: true }
-      : sourceFor(reports, reportIndex, target, 'ClusterReports'),
+      : sourceFor(reports, reportIndex, target, 'ClusterReports', ownedReports?.has(sveltosTargetKey(target)))
+  const evidenceSources = (target: SveltosClusterRef): SveltosTargetEvidenceSources => ({
+    configurations: sourceFor(configurations, configurationIndex, target, 'ClusterConfigurations', configurationIndex?.has(sveltosTargetKey(target))),
+    reports: reportsForTarget(target),
   })
   const delivery = valid ? readSveltosDelivery(profile, index, summaries.data?.coverage) : undefined
   const manager = resource.relationships?.ownership?.manager
@@ -116,7 +125,7 @@ export function SveltosProfileDetail({ kind, namespace, name, namespaces, onOpen
               <>
                 <p className="text-sm font-medium text-theme-text-primary">{delivery.label}</p>
                 {summaries.error && <AlertBanner variant="warning" title="Could not read ClusterSummaries" message={summaries.error.message} />}
-                {reportIndex && <SveltosPlanOverview profile={profile} targets={delivery.rows.filter(row => row.state !== 'cleanup').map(row => row.ref)} reports={reportIndex} />}
+                <SveltosPlanOverview profile={profile} targets={delivery.rows.filter(row => row.state !== 'cleanup')} reportsForTarget={reportsForTarget} />
                 <SveltosTargetList
                   delivery={delivery}
                   paused={isSveltosPaused(profile)}
@@ -150,9 +159,11 @@ function sourceFor<T>(
   index: T | undefined,
   target: SveltosClusterRef,
   plural: string,
+  found: boolean | undefined,
 ): { index?: T; loading?: boolean; unavailable?: string } {
+  if (found) return { index }
   if (query.isLoading) return { loading: true }
-  if (query.error && !query.data) return { unavailable: query.error.message }
-  if (!namespaceWasRead(query.data?.coverage, target.namespace)) return { unavailable: `Radar couldn't read ${plural} in ${target.namespace}.` }
+  if (query.error) return { unavailable: query.error.message }
+  if (!namespaceWasRead(query.data?.coverage, target.namespace)) return { unavailable: `Radar couldn't verify ${plural} in ${target.namespace}.` }
   return { index }
 }

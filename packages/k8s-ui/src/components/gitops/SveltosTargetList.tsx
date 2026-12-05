@@ -136,7 +136,7 @@ export function SveltosTargetList({
     <div className="space-y-3">
       {delivery.rolloutHaltedBy.length > 0 && (
         <AlertBanner variant="warning" title="Rollout halted"
-          message={`maxUpdate keeps the other clusters waiting until ${delivery.rolloutHaltedBy.map(ref => ref.name).join(', ')} ${delivery.rolloutHaltedBy.length === 1 ? 'succeeds' : 'succeed'}, and ${delivery.rolloutHaltedBy.length === 1 ? 'its update is' : 'their updates are'} failing.`} />
+          message={`Updates are failing on ${delivery.rolloutHaltedBy.map(ref => ref.name).join(', ')}. The rollout has no free slots.`} />
       )}
       {selected && !selectedRow && !loading && (
         <p className="text-xs text-theme-text-secondary">

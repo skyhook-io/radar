@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import fixture from './fixtures/sveltos-v1.18-eks.json'
 import type { SveltosClusterRef, SveltosClusterSummary, SveltosProfile } from './sveltos'
-import { indexSveltosConfigurations, indexSveltosReports, type SveltosClusterReport } from './sveltos-evidence'
+import { indexSveltosConfigurations, indexSveltosReports, SVELTOS_VALUES_DIFF_WITHHELD, type SveltosClusterReport } from './sveltos-evidence'
 import type { SveltosClusterConfiguration } from './sveltos-clusters'
 import { SveltosSummaryFacts } from '../resources/renderers/SveltosRenderers'
 import { SveltosPlanOverview, SveltosTargetEvidence, type SveltosTargetEvidenceSources } from './SveltosTargetEvidence'
@@ -53,13 +53,49 @@ describe('SveltosTargetEvidence', () => {
     expect(html).toContain('Sveltos has reapplied the profile since')
   })
 
-  it('groups a fleet dry run by identical plans', () => {
-    const reports = indexSveltosReports(data.reports)
-    const html = renderToStaticMarkup(<SveltosPlanOverview profile={profile('team-quotas')} targets={[spoke('spoke-a'), spoke('spoke-b')]} reports={reports} />)
-    expect(html).toContain('Same plan on all 2 clusters')
+  it('groups matching report entries and flags withheld Secret diffs', () => {
+    const html = renderToStaticMarkup(<SveltosPlanOverview profile={profile('team-quotas')}
+      targets={[{ ref: spoke('spoke-a') }, { ref: spoke('spoke-b') }]} reportsForTarget={() => sources.reports} />)
+    expect(html).toContain('Same reported plan on all 2 clusters')
     expect(html).toContain('2 updates</span> on 2 clusters: spoke-a, spoke-b')
-    const missing = renderToStaticMarkup(<SveltosPlanOverview profile={profile('team-quotas')} targets={[spoke('spoke-a'), spoke('spoke-c')]} reports={reports} />)
-    expect(missing).toContain('2 different plans across 2 clusters')
-    expect(missing).toContain('Plan pending</span> on 1 cluster: spoke-c')
+    expect(html).toContain('Radar skipped withheld diffs in this comparison. Plans may differ across these clusters.')
+  })
+
+  it('groups unchanged reports without inferring that the dry run found no changes', () => {
+    const records = data.reports.filter(item => item.metadata.ownerReferences?.some(owner => owner.uid === profile('podinfo-upgrade-preview').metadata.uid))
+    const index = indexSveltosReports(records.map(item => ({
+      ...item, status: { releaseReports: item.status?.releaseReports?.map(release => ({ ...release, action: 'No Action' })) },
+    })))
+    const html = renderToStaticMarkup(<SveltosPlanOverview profile={profile('podinfo-upgrade-preview')}
+      targets={[{ ref: spoke('spoke-a') }, { ref: spoke('spoke-b') }]} reportsForTarget={() => ({ index })} />)
+    expect(html).toContain('No changes reported</span> on 2 clusters')
+  })
+
+  it('flags withheld Helm values diffs in a group as well', () => {
+    const records = data.reports.filter(item => item.metadata.ownerReferences?.some(owner => owner.uid === profile('podinfo-upgrade-preview').metadata.uid))
+    const index = indexSveltosReports(records.map(item => ({
+      ...item, status: { releaseReports: item.status?.releaseReports?.map(release => ({ ...release, action: 'Update Values', message: SVELTOS_VALUES_DIFF_WITHHELD })) },
+    })))
+    const html = renderToStaticMarkup(<SveltosPlanOverview profile={profile('podinfo-upgrade-preview')}
+      targets={[{ ref: spoke('spoke-a') }, { ref: spoke('spoke-b') }]} reportsForTarget={() => ({ index })} />)
+    expect(html).toContain('2 clusters: spoke-a, spoke-b')
+    expect(html).toContain('Radar skipped withheld diffs in this comparison. Plans may differ across these clusters.')
+  })
+
+  it('counts failed and loading reads as unavailable and a missing report in a read namespace as pending', () => {
+    const targets = ['spoke-a', 'spoke-c', 'denied', 'loading'].map(name => ({ ref: spoke(name) }))
+    const html = renderToStaticMarkup(<SveltosPlanOverview profile={profile('team-quotas')} targets={targets}
+      reportsForTarget={target => target.name === 'denied' ? { unavailable: 'List denied' }
+        : target.name === 'loading' ? { loading: true } : sources.reports} />)
+    expect(html).toContain('Plan unavailable for 2 clusters')
+    expect(html).toContain('Plan pending</span> on 1 cluster: spoke-c')
+    expect(html).toContain('2 updates</span> on 1 cluster: spoke-a')
+    expect(html).not.toContain(': denied')
+    expect(html).not.toContain(': loading')
+
+    const failed = renderToStaticMarkup(<SveltosPlanOverview profile={profile('team-quotas')} targets={targets}
+      reportsForTarget={() => ({ unavailable: 'Could not list ClusterReports' })} />)
+    expect(failed).toContain('Plan unavailable for 4 clusters')
+    expect(failed).not.toContain('Plan pending')
   })
 })

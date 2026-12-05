@@ -49,9 +49,34 @@ describe('SveltosTargetList', () => {
     const canary = live.profiles.find(p => p.metadata.name === 'canary-config')!
     const html = render({ delivery: readSveltosDelivery(canary, indexSveltosSummaries(live.summaries), coverage) })
     expect(html).toContain('Waiting for rollout')
-    expect(html).toContain('Sveltos is updating spoke-a first')
+    expect(html).toContain('Waiting for a rollout slot: Sveltos is updating spoke-a')
     expect(html).toContain('Rollout halted')
-    expect(html).toContain('maxUpdate keeps the other clusters waiting until spoke-a succeeds, and its update is failing.')
+    expect(html).toContain('Updates are failing on spoke-a. The rollout has no free slots.')
+  })
+
+  it('shows a halt only when all slots are occupied by failing updates', () => {
+    const live = eksFixture as unknown as { profiles: SveltosProfile[]; summaries: SveltosClusterSummary[] }
+    const canary = live.profiles.find(p => p.metadata.name === 'canary-config')!
+    const [first, second] = canary.status!.matchingClusters!
+    const third = { ...second, name: 'spoke-c', uid: 'spoke-c' }
+    const index = indexSveltosSummaries(live.summaries)
+    const fleet = { ...canary, spec: { ...canary.spec, maxUpdate: '50%' }, status: {
+      ...canary.status, matchingClusters: [first, second, third],
+    } }
+
+    const openSlot = render({ delivery: readSveltosDelivery(fleet, index, coverage) })
+    expect(openSlot).not.toContain('Waiting for rollout')
+    expect(openSlot).not.toContain('Rollout halted')
+
+    const full = { ...fleet, status: { ...fleet.status, updatingClusters: { clusters: [first, second] } } }
+    const mixed = render({ delivery: readSveltosDelivery(full, index, coverage) })
+    expect(mixed).toContain('Waiting for a rollout slot: Sveltos is updating spoke-a, spoke-b')
+    expect(mixed).not.toContain('Rollout halted')
+
+    const failed = { ...full, status: { ...full.status, failedClusters: [{ clusterRef: second, failureMessage: 'update failed' }] } }
+    const stopped = render({ delivery: readSveltosDelivery(failed, index, coverage) })
+    expect(stopped).toContain('Rollout halted')
+    expect(stopped).toContain('Updates are failing on spoke-a, spoke-b. The rollout has no free slots.')
   })
 
   it('names the failure that decided the state, not a conflict beside it', () => {

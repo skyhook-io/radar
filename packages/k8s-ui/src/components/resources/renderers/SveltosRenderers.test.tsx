@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import fixture from '../../gitops/fixtures/sveltos-v1.18.json'
 import type { SveltosClusterSummary } from '../../gitops/sveltos'
 import { SveltosSummaryFacts } from './SveltosRenderers'
@@ -60,4 +60,35 @@ it('links only the dependency Sveltos says it waits on', () => {
   expect(html).not.toContain('podinfo-monitoring')
   expect(renderToStaticMarkup(<SveltosSummaryFacts summary={{ ...summary, status: { ...summary.status, dependencies: `${'.'.repeat(50000)}x` } }}
     dependsOn={['a', 'b']} onOpenDependency={() => {}} />)).toContain('Open on this cluster:')
+})
+
+it('ties each drifted object to its own detection time', () => {
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(new Date('2026-12-06T10:00:00Z'))
+    const lastDetectedTime = '2026-12-06T09:50:00Z'
+    const earlier = { kind: 'ConfigMap', namespace: 'fleet', name: 'earlier', detectedTime: '2026-12-04T09:50:00Z' }
+    const resources = [
+      { ...earlier, name: 'latest', detectedTime: lastDetectedTime },
+      { ...earlier, name: 'also-latest', detectedTime: lastDetectedTime },
+      earlier,
+    ]
+    const render = (drifted: typeof resources, truncated: boolean) => renderToStaticMarkup(<SveltosSummaryFacts summary={{
+      ...failedInstall,
+      status: { featureSummaries: [{ featureID: 'Resources', status: 'Provisioned', lastAppliedTime: '2026-12-06T09:55:00Z',
+        driftHistory: { lastDetectedTime, resources: drifted, truncated },
+      }] },
+    }} />)
+    const html = render(resources, true)
+    expect(html).toMatch(/Drift last detected .*?10m ago.*? on ConfigMap fleet\/latest, ConfigMap fleet\/also-latest and more/)
+    expect(html).toMatch(/Earlier: <span>ConfigMap fleet\/earlier, .*?2d ago/)
+    expect(html).toContain('Sveltos has reapplied the profile since')
+
+    const unnamed = render([earlier], false)
+    expect(unnamed).toContain('Drift last detected')
+    expect(unnamed).not.toContain('on ConfigMap fleet/earlier')
+    expect(unnamed).toMatch(/Earlier: <span>ConfigMap fleet\/earlier, .*?2d ago/)
+  } finally {
+    vi.useRealTimers()
+  }
 })
