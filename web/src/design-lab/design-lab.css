@@ -40,6 +40,12 @@ html[data-lab-surfaces="cloud-layered"] {
   --bg-elevated: light-dark(#EBEFF6, #1A2033);
   --bg-hover: light-dark(#E1E7F2, #262D45);
   --bg-active: light-dark(#D3DCEC, #1E2A44);
+  /* Wells and inputs: a small step below the panel, not the page colour,
+     so inner cards read the same in a drawer and in the expanded view. */
+  --bg-well: light-dark(#F1F4F9, #0F1324);
+  --bg-field: light-dark(#F1F4F9, #0F1324);
+  --bg-sheet: var(--bg-surface);
+  --bg-sheet-expanded: var(--bg-sheet);
 }
 
 /* Radar Cloud's dark inks, as radar-hub-web sets them today: the rail is
@@ -58,6 +64,8 @@ html.dark[data-lab-surfaces="cloud-layered"] {
   --bg-surface: #0E1A2C;
   --bg-raised: #17253D;
   --bg-elevated: #142238;
+  --bg-well: #0A1626;
+  --bg-field: #0A1626;
   --bg-hover: #1F2F4A;
   --bg-active: color-mix(in srgb, #283B59 94%, var(--brand-500));
 }
@@ -66,6 +74,12 @@ html.dark:is([data-lab-surfaces="cloud"], [data-lab-surfaces="cloud-layered"]) {
   --border-light: #2A3853;
   --border-subtle: rgba(255, 255, 255, 0.04);
 }
+
+/* Drawer: how far it sits above the panels. */
+html[data-lab-sheet="panel"] { --bg-sheet: var(--bg-surface); }
+html[data-lab-sheet="lighter"] { --bg-sheet: color-mix(in srgb, var(--bg-surface) 65%, var(--bg-raised)); }
+html[data-lab-sheet="raised"] { --bg-sheet: var(--bg-raised); }
+html[data-lab-sheet] { --bg-sheet-expanded: var(--bg-sheet); }
 
 /* ── Nav highlight ─────────────────────────────────────── */
 
