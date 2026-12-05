@@ -1,16 +1,11 @@
 import { clsx } from 'clsx'
-import { ArrowRight, Boxes, LayoutGrid } from 'lucide-react'
 import type { AuditCardVulnerabilities } from '@skyhook-io/k8s-ui'
 import { useApplications, type DashboardCRDsResponse, type DashboardHelmSummary, type DashboardResponse } from '../../api/client'
 import type { APIResource } from '../../types'
 import type { ExtendedMainView } from '../../types'
-import { TopologyPreview } from '../../components/home/TopologyPreview'
-import { TrafficSummary } from '../../components/home/TrafficSummary'
+import { trafficSourceName } from '../../components/home/TrafficSummary'
 import { getNetworkPolicyResourceTarget } from '../../utils/navigation'
-import { useLab } from '../labContext'
-import { Drawing } from '../PageDrawing'
-import { CARD_DRAWINGS } from '../cardDrawings'
-import { TONE_FILL, type CardTone } from './LabCard'
+import { LabCard, TONE_FILL, type CardTone } from './LabCard'
 import { withZeros } from './LabHomeTop'
 import {
   AgentsCard,
@@ -50,7 +45,7 @@ export function LabHomeCards(props: Props) {
   const { className, data, namespaces, helmData, crdsData, apiResources, vulnerabilities, capacityCardPossible, onNavigateToView, onNavigateToResourceKind, onNavigateToCerts } = props
   return (
     <div className={clsx('min-w-0 space-y-6', className)}>
-      <div className="grid grid-flow-row-dense grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-4 [&>*:empty]:hidden">
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-4 [&>*:empty]:hidden">
         <ChangesCard namespaces={namespaces} onNavigate={() => onNavigateToView('timeline')} />
         <HelmCard data={helmData} onNavigate={() => onNavigateToView('helm')} />
         <GitOpsCard data={data} apiResources={apiResources} onNavigate={() => onNavigateToView('gitops')} />
@@ -72,60 +67,43 @@ export function LabHomeCards(props: Props) {
             else onNavigateToView('resources')
           }}
         />
+        <TopologyCard data={data} onNavigate={() => onNavigateToView('topology')} />
+        <TrafficCard data={data} onNavigate={() => onNavigateToView('traffic')} />
+        <ApplicationsCard namespaces={namespaces} onNavigate={() => onNavigateToView('applications')} />
+        <AllResourcesCard data={data} crds={crdsData} onNavigate={() => onNavigateToView('resources')} onNavigateToKind={onNavigateToResourceKind} />
       </div>
-
-      <section>
-        <h2 className="mb-3 text-xs font-medium text-theme-text-tertiary">Explore the cluster</h2>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <Example><TopologyPreview counts={data.resourceCounts} onNavigate={() => onNavigateToView('topology')} /></Example>
-          <Example><TrafficSummary data={data.trafficSummary} onNavigate={() => onNavigateToView('traffic')} /></Example>
-          <ApplicationsCard namespaces={namespaces} onNavigate={() => onNavigateToView('applications')} />
-          <AllResourcesCard data={data} crds={crdsData} onNavigate={() => onNavigateToView('resources')} onNavigateToKind={onNavigateToResourceKind} />
-        </div>
-      </section>
     </div>
   )
 }
 
-// Topology and Live Traffic draw a fixed sketch, not this cluster: say so.
-function Example({ children }: { children: React.ReactNode }) {
+// Topology and Live Traffic used to show a fixed sketch that read as live data;
+// at card size they show the drawing and the facts Radar has instead.
+function TopologyCard({ data, onNavigate }: { data: DashboardResponse; onNavigate: () => void }) {
+  const c = withZeros(data.resourceCounts)
   return (
-    <div className="relative">
-      {children}
-      <span className="pointer-events-none absolute right-4 top-[52px] rounded-full bg-theme-elevated px-2 py-0.5 text-[10px] font-medium text-theme-text-tertiary">Example, not this cluster</span>
-    </div>
+    <LabCard
+      title="Topology"
+      art="topology"
+      tone="info"
+      calm
+      calmText={<><span className="font-medium text-theme-text-primary">{c.services ?? 0} services, {c.deployments.total + c.statefulSets.total + c.daemonSets.total} workloads</span> in {c.namespaces ?? 0} namespaces. See how ingresses, services and workloads connect.</>}
+      onNavigate={onNavigate}
+    />
   )
 }
 
-function ExploreFrame({ icon: Icon, title, fact, art, children, footer, onNavigate }: {
-  icon: typeof Boxes
-  title: string
-  fact?: string
-  art: 'applications' | 'resources'
-  children: React.ReactNode
-  footer: string
-  onNavigate: () => void
-}) {
-  const { homeArt, art: style } = useLab()
+function TrafficCard({ data, onNavigate }: { data: DashboardResponse; onNavigate: () => void }) {
+  const source = data.trafficSummary ? trafficSourceName(data.trafficSummary.source) : undefined
   return (
-    <div className="flex h-[260px] flex-col overflow-hidden rounded-xl bg-theme-surface shadow-theme-sm">
-      <button type="button" onClick={onNavigate} className="flex items-center justify-between gap-3 border-b border-theme-border/50 px-5 py-3 text-left">
-        <span className="flex items-center gap-2">
-          {homeArt === 'on' ? <Drawing drawing={CARD_DRAWINGS[art]} drawingStyle={style === 'off' ? 'mixed' : style} tone="info" size={20} /> : <Icon className="h-4 w-4 text-theme-text-tertiary" />}
-          <span className="text-xs font-semibold uppercase tracking-wider text-theme-text-secondary">{title}</span>
-        </span>
-        {fact && <span className="truncate text-[11px] tabular-nums text-theme-text-tertiary">{fact}</span>}
-      </button>
-      <div className="min-h-0 flex-1 overflow-hidden px-3 py-2">{children}</div>
-      <button
-        type="button"
-        onClick={onNavigate}
-        className="group flex items-center justify-end gap-1.5 border-t border-theme-border/50 px-4 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-theme-text-secondary hover:text-theme-text-primary"
-      >
-        {footer}
-        <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
-      </button>
-    </div>
+    <LabCard
+      title="Live Traffic"
+      art="traffic"
+      tone="info"
+      status={source ? `From ${source}` : undefined}
+      calm
+      calmText={source ? 'See which services talk to each other, on which ports, and how much.' : 'No traffic source detected yet. Connect Hubble, Istio or Beyla to see which services talk to each other.'}
+      onNavigate={onNavigate}
+    />
   )
 }
 
@@ -139,19 +117,19 @@ function ApplicationsCard({ namespaces, onNavigate }: { namespaces: string[]; on
   const sorted = [...apps].sort((a, b) => rank[APP_TONE(a.health)] - rank[APP_TONE(b.health)] || a.name.localeCompare(b.name))
   const bad = apps.filter((a) => ['crit', 'warn'].includes(APP_TONE(a.health))).length
   return (
-    <ExploreFrame icon={LayoutGrid} art="applications" title="Applications" fact={data ? `${apps.length} apps${bad ? ` · ${bad} unhealthy` : ''}` : undefined} footer="Open applications" onNavigate={onNavigate}>
-      <div className="divide-y divide-theme-border/40">
-        {sorted.slice(0, 6).map((a) => (
-          <div key={a.key} className="flex items-center gap-2 px-2 py-1.5 text-xs">
+    <LabCard title="Applications" art="applications" tone={bad ? 'warn' : 'info'} status={data ? `${apps.length} apps${bad ? ` · ${bad} unhealthy` : ''}` : undefined} onNavigate={onNavigate}>
+      <div className="space-y-1">
+        {sorted.slice(0, 5).map((a) => (
+          <div key={a.key} className="flex items-center gap-2 text-xs">
             <span className={clsx('h-1.5 w-1.5 shrink-0 rounded-full', TONE_FILL[APP_TONE(a.health)])} />
             <span className="truncate font-medium text-theme-text-primary">{a.name}</span>
             <span className="truncate text-theme-text-tertiary">{a.namespace ?? `${a.namespaces?.length ?? 0} namespaces`}</span>
             <span className="ml-auto shrink-0 text-theme-text-tertiary">{a.versions?.[0]}</span>
           </div>
         ))}
-        {data && apps.length === 0 && <div className="px-2 py-6 text-xs text-theme-text-tertiary">No applications found in this scope.</div>}
+        {data && apps.length === 0 && <div className="text-xs text-theme-text-tertiary">No applications found in this scope.</div>}
       </div>
-    </ExploreFrame>
+    </LabCard>
   )
 }
 
@@ -167,36 +145,36 @@ function AllResourcesCard({ data, crds, onNavigate, onNavigateToKind }: {
     { label: 'Workloads', value: c.deployments.total + c.statefulSets.total + c.daemonSets.total + c.cronJobs.total, kind: 'deployments' },
     { label: 'Pods', value: c.pods.total, kind: 'pods' },
     { label: 'Services', value: n(c.services), kind: 'services' },
-    { label: 'Ingress & routes', value: n(c.ingresses) + n(c.routes) + n(c.gateways), kind: 'ingresses' },
     { label: 'Config & secrets', value: n(c.configMaps) + n(c.secrets), kind: 'configmaps' },
     { label: 'Namespaces', value: n(c.namespaces), kind: 'namespaces' },
+    { label: 'Volume claims', value: c.pvcs.total, kind: 'persistentvolumeclaims' },
   ]
   // API plumbing, not something people run.
   const top = (crds?.topCRDs ?? []).filter((crd) => crd.kind !== 'APIService')
   return (
-    <ExploreFrame icon={Boxes} art="resources" title="All resources" fact={top.length ? 'Most-used custom kinds below' : undefined} footer="Browse resources" onNavigate={onNavigate}>
-      <div className="grid grid-cols-3 gap-1">
+    <LabCard title="All resources" art="resources" tone="info" linkedBody onNavigate={onNavigate}>
+      <div className="grid grid-cols-3 gap-x-1 gap-y-0.5">
         {groups.map((g) => (
-          <button key={g.label} type="button" onClick={() => onNavigateToKind(g.kind)} className="rounded-md px-2 py-1.5 text-left hover:bg-theme-hover">
-            <div className="num text-lg font-semibold leading-tight tabular-nums text-theme-text-primary">{g.value.toLocaleString()}</div>
+          <button key={g.label} type="button" onClick={() => onNavigateToKind(g.kind)} className="-mx-1 rounded-md px-1 py-1 text-left hover:bg-theme-hover">
+            <div className="num text-base font-semibold leading-tight tabular-nums text-theme-text-primary">{g.value.toLocaleString()}</div>
             <div className="truncate text-[11px] text-theme-text-tertiary">{g.label}</div>
           </button>
         ))}
       </div>
       {top.length > 0 && (
-        <div className="mt-2 flex flex-wrap gap-1.5 px-1">
-          {top.slice(0, 6).map((crd) => (
+        <div className="mt-auto flex flex-wrap gap-1 pt-2">
+          {top.slice(0, 4).map((crd) => (
             <button
               key={`${crd.group}/${crd.name}`}
               type="button"
               onClick={() => onNavigateToKind(crd.name, crd.group)}
-              className="rounded-md bg-theme-elevated px-2 py-0.5 text-[11px] text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary"
+              className="rounded-md bg-theme-elevated px-1.5 py-0.5 text-[11px] text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary"
             >
               {crd.kind} <span className="num tabular-nums text-theme-text-tertiary">{crd.count}</span>
             </button>
           ))}
         </div>
       )}
-    </ExploreFrame>
+    </LabCard>
   )
 }

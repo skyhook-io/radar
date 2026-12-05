@@ -77,9 +77,8 @@ export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; 
       calmText="Radar saw no changes in the last 24 hours."
       partial={capped ? `the newest ${CHANGES_LIMIT} changes; earlier hours may be missing` : undefined}
       onNavigate={onNavigate}
-      span={2}
     >
-      <div className="flex h-14 items-end gap-[3px]" aria-label={`${total} changes in the last 24 hours, by hour`}>
+      <div className="flex h-10 items-end gap-[2px]" aria-label={`${total} changes in the last 24 hours, by hour`}>
         {buckets.map((b, i) => (
           <div key={i} className="flex flex-1 flex-col-reverse overflow-hidden rounded-[3px]" style={{ height: `${Math.max(b.n ? 8 : 3, (b.n / max) * 100)}%` }} title={`${23 - i}h ago: ${b.n} changes`}>
             <div className={clsx('w-full', b.n ? 'bg-sky-500/70' : 'bg-theme-elevated')} style={{ flex: Math.max(b.n - b.bad, b.n ? 0 : 1) }} />
@@ -89,8 +88,14 @@ export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; 
       </div>
       <div className="mt-1 flex justify-between text-[10px] text-theme-text-tertiary"><span>24h ago</span><span>now</span></div>
       <div className="mt-2 space-y-1">
-        {latest.map((e) => (
-          <AttentionLine key={e.id} tone={e.healthState === 'unhealthy' || e.healthState === 'degraded' ? 'warn' : 'info'} name={e.name} reason={`${e.kind} · ${e.diff?.summary || e.reason || (e.eventType === 'add' ? 'created' : e.eventType === 'delete' ? 'deleted' : 'updated')}`} age={ago(e.timestamp)} />
+        {latest.slice(0, 2).map((e) => (
+          <div key={e.id} className="min-w-0 text-xs">
+            <div className="flex items-baseline gap-2">
+              <span className="truncate font-medium text-theme-text-primary">{e.name}</span>
+              <span className="ml-auto shrink-0 tabular-nums text-theme-text-tertiary">{ago(e.timestamp)}</span>
+            </div>
+            <div className="truncate text-theme-text-secondary">{e.kind} · {e.diff?.summary || e.reason || (e.eventType === 'add' ? 'created' : e.eventType === 'delete' ? 'deleted' : 'updated')}</div>
+          </div>
         ))}
       </div>
     </LabCard>

@@ -43,6 +43,7 @@ export function LabCard({
   span = 1,
   children,
   footer,
+  linkedBody,
 }: {
   title: string
   art: CardArtId
@@ -55,50 +56,46 @@ export function LabCard({
   span?: 1 | 2
   children?: ReactNode
   footer?: ReactNode
+  /** The body has its own links, so only the header opens the page. */
+  linkedBody?: boolean
 }) {
   const { homeArt, art: style } = useLab()
   const drawingStyle = style === 'off' ? 'mixed' : style
   const isCalm = !!calm && !partial
-  if (isCalm) {
-    return (
-      <button
-        type="button"
-        onClick={onNavigate}
-        className="group order-last flex w-full items-center gap-3 rounded-xl bg-theme-surface px-4 py-3 text-left shadow-theme-sm transition-shadow hover:shadow-theme-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-      >
-        {homeArt === 'on' && <Drawing drawing={CARD_DRAWINGS[art]} drawingStyle={drawingStyle} tone="quiet" size={40} className="shrink-0" />}
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-semibold text-theme-text-primary">{title}</span>
-            <ChevronRight className="ml-auto h-3.5 w-3.5 shrink-0 text-theme-text-tertiary transition-transform group-hover:translate-x-0.5" />
-          </div>
-          <div className="mt-0.5 text-xs leading-snug text-theme-text-secondary">{calmText}</div>
-        </div>
-      </button>
-    )
-  }
+  const showArt = homeArt === 'on'
+  const Frame = linkedBody ? 'div' : 'button'
+  const Head = linkedBody ? 'button' : 'div'
   return (
-    <button
-      type="button"
-      onClick={onNavigate}
+    <Frame
+      {...(linkedBody ? {} : { type: 'button' as const, onClick: onNavigate })}
       className={clsx(
-        'group flex min-h-[176px] w-full flex-col rounded-xl bg-theme-surface text-left shadow-theme-sm transition-shadow hover:shadow-theme-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+        'group flex min-h-[188px] w-full flex-col rounded-xl bg-theme-surface text-left shadow-theme-sm transition-shadow hover:shadow-theme-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
         span === 2 && 'sm:col-span-2',
-        (tone === 'crit' || tone === 'alert') && 'ring-1 ring-inset ring-red-500/25',
+        !isCalm && (tone === 'crit' || tone === 'alert') && 'ring-1 ring-inset ring-red-500/25',
       )}
     >
-      <div className="flex items-center gap-2 px-4 pt-3.5">
-        <span className="text-sm font-semibold text-theme-text-primary">{title}</span>
-        <span className={clsx('ml-auto truncate text-xs font-medium', TONE_TEXT[tone])}>{status}</span>
-        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-theme-text-tertiary transition-transform group-hover:translate-x-0.5" />
-      </div>
-      <div className="flex min-h-0 flex-1 flex-col px-4 pb-3.5 pt-2.5">{children}</div>
-      {(partial || footer) && (
+      <Head {...(linkedBody ? { type: 'button' as const, onClick: onNavigate } : {})} className="flex w-full items-center gap-3 px-4 pt-3.5 text-left">
+        {showArt && !isCalm && <Drawing drawing={CARD_DRAWINGS[art]} drawingStyle={drawingStyle} tone={tone} size={36} className="shrink-0" />}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-semibold text-theme-text-primary">{title}</span>
+          {status && <span className={clsx('block truncate text-xs font-medium', TONE_TEXT[tone])}>{status}</span>}
+        </span>
+        <ChevronRight className="h-3.5 w-3.5 shrink-0 self-start text-theme-text-tertiary transition-transform group-hover:translate-x-0.5" />
+      </Head>
+      {isCalm ? (
+        <div className="flex flex-1 items-center gap-4 px-4 pb-4 pt-2">
+          {showArt && <Drawing drawing={CARD_DRAWINGS[art]} drawingStyle={drawingStyle} tone="ok" size={72} className="shrink-0" />}
+          <div className="min-w-0 text-[13px] leading-snug text-theme-text-secondary">{calmText}</div>
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col px-4 pb-3.5 pt-2.5">{children}</div>
+      )}
+      {!isCalm && (partial || footer) && (
         <div className="border-t border-theme-border/50 px-4 py-2 text-xs text-theme-text-tertiary">
           {partial ? <span className="text-amber-600 dark:text-amber-400">Partly checked: {partial}</span> : footer}
         </div>
       )}
-    </button>
+    </Frame>
   )
 }
 
