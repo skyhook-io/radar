@@ -47,8 +47,10 @@ const STATE_TONE: Record<SveltosTargetState, { badge: BadgeSeverity; dot: Status
 
 const PROBLEM_STATES = new Set<SveltosTargetState>(['failed', 'conflict', 'wouldConflict', 'blocked'])
 
-export function sveltosTargetParam(ref: Pick<SveltosClusterRef, 'namespace' | 'name'>): string {
-  return `${ref.namespace}/${ref.name}`
+// A Cluster API Cluster and a SveltosCluster can share a namespace and name,
+// so a CAPI target carries a prefix; a SveltosCluster keeps the plain form.
+export function sveltosTargetParam(ref: Pick<SveltosClusterRef, 'kind' | 'namespace' | 'name'>): string {
+  return `${ref.kind === 'Cluster' ? 'capi:' : ''}${ref.namespace}/${ref.name}`
 }
 
 // Why the row has its state, taken from the evidence that decided it. Full

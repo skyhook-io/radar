@@ -60,3 +60,15 @@ func TestSveltosInlineConfigIsOmitted(t *testing.T) {
 		})
 	}
 }
+
+func TestSveltosPauseIsTheAnnotationsPresence(t *testing.T) {
+	for _, value := range []string{"true", "", "false"} {
+		u := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile",
+			"metadata": map[string]any{"name": "p", "annotations": map[string]any{"profile.projectsveltos.io/paused": value}},
+		}}
+		if s := summarizeSveltosDelivery(u); s.Suspended == nil || !*s.Suspended {
+			t.Errorf("paused=%q: Sveltos treats any value as paused", value)
+		}
+	}
+}

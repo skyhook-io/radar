@@ -147,7 +147,8 @@ export function isSveltosProfileKind(kind: string, group: string | undefined): b
 }
 
 export function isSveltosPaused(resource: SveltosProfile | SveltosClusterSummary): boolean {
-  return resource.metadata.annotations?.[PAUSED] === 'true' || resource.status?.reconciliationSuspended === true
+  // Sveltos pauses on the annotation's presence, whatever its value.
+  return resource.metadata.annotations?.[PAUSED] != null || resource.status?.reconciliationSuspended === true
 }
 
 export function sveltosModeNote(mode: string | undefined): string | undefined {
