@@ -103,13 +103,16 @@ export function VeleroDetailPage({ target, onOpenResource, navigation, compactHe
 
   // Where the object lives: Velero / <its kind's list> /.
   const titlePrefix = (
-    <nav aria-label="Location" className="flex shrink-0 items-center gap-1.5 text-sm text-theme-text-tertiary">
-      <CalendarClock className="h-3.5 w-3.5" />
-      <button type="button" onClick={() => navigate('/velero')} className="hover:text-theme-text-primary hover:underline">Velero</button>
-      <span>/</span>
-      <button type="button" onClick={() => navigate(spec.listPath)} className="hover:text-theme-text-primary hover:underline">{spec.label}</button>
-      <span>/</span>
-    </nav>
+    <div className="flex max-w-full shrink-0 flex-wrap items-center gap-x-2 gap-y-1">
+      {navigation}
+      <nav aria-label="Location" className="flex shrink-0 items-center gap-1.5 text-sm text-theme-text-tertiary">
+        <CalendarClock className="h-3.5 w-3.5" />
+        <button type="button" onClick={() => navigate('/velero')} className="hover:text-theme-text-primary hover:underline">Velero</button>
+        <span>/</span>
+        <button type="button" onClick={() => navigate(spec.listPath)} className="hover:text-theme-text-primary hover:underline">{spec.label}</button>
+        <span>/</span>
+      </nav>
+    </div>
   )
 
   return (
@@ -124,7 +127,6 @@ export function VeleroDetailPage({ target, onOpenResource, navigation, compactHe
         onBack={() => (returnLabel ? navigate(-1) : navigate(spec.listPath))}
         hideBackButton
         titlePrefix={titlePrefix}
-        scopeControls={navigation}
         utilityActionsInTabs={compactHeaderActions}
         inlineBadges
         // The crumb names the kind.
