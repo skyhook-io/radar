@@ -1,5 +1,5 @@
 import { shortRevisionForCommit, commitURLForRepo, gitTreeURL } from '../git-source-links'
-import { AlertTriangle, ArrowUpDown, ChevronDown, ChevronRight, ChevronUp, CircleAlert, Clock3, GitBranch, GitCommit, Info, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { AlertTriangle, ArrowUpDown, ChevronDown, ChevronRight, ChevronUp, CircleAlert, Clock3, GitBranch, Info, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { IssueGuidance } from '../../issues/IssueGuidance'
 import { PaneLoader } from '../../ui/PaneLoader'
 import { clsx } from 'clsx'
@@ -10,13 +10,14 @@ import { radarHealthNote } from '../health-provenance'
 import { SEVERITY_BADGE, SEVERITY_TEXT } from '../../../utils/badge-colors'
 import { formatRelativeAgeTime } from '../../../utils/format'
 import { Tooltip } from '../../ui/Tooltip'
+import { TruncatedText } from '../../ui/TruncatedText'
 import { Badge } from '../../ui/Badge'
 import { parseInterval } from '../SyncCountdown'
 import { RadarUpgradeNote, radarUpgradeNoteText } from '../../ui/RadarUpgradeNote'
 import type { RadarUpgradeRequirement } from '../../../types/fetch-error'
 import { SearchBox } from '../../ui/SearchBox'
 import { FilterPill, type FilterPillTone } from '../../ui/FilterPill'
-import { Collapse, CollapseChevron } from '../../ui/Collapse'
+import { Collapse, CollapseChevron, useDisclosure } from '../../ui/Collapse'
 import type { SortDir } from '../../ui/SortableTh'
 import {
   changeHealth,
@@ -39,6 +40,8 @@ import {
 } from './insights-helpers'
 import { DriftPanel } from './DriftPanel'
 import { TABLE_DENSITY } from '../../ui/table-density'
+
+const RESOURCE_COLUMNS = 'grid-cols-[minmax(0,1fr)_120px_120px_132px] @max-[900px]/gitops-resources:grid-cols-[minmax(0,1fr)_100px_100px_120px]'
 
 interface GitOpsStatusStripProps {
   insight?: GitOpsInsight | null
@@ -77,11 +80,35 @@ export function GitOpsStatusStrip({ insight, loading, renderRevisionMeta }: GitO
     return <TerminatingStatusStrip summary={summary} />
   }
 
+  const parts = gitOpsSummaryParts(insight, renderRevisionMeta)
+  const healthSummary = buildHealthSummary(insight.changes ?? [])
+  return (
+    <div className="border-b border-theme-border bg-theme-base px-4 py-2">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+        {parts?.operation}
+        {parts?.progress}
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-theme-text-tertiary">
+          {parts?.revision}
+          {parts?.timing}
+          {healthSummary && (
+            <span className={clsx('inline-flex items-baseline gap-1 font-medium', healthSummary.tone)}>
+              {healthSummary.text}
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export function gitOpsSummaryParts(insight: GitOpsInsight | null | undefined, renderRevisionMeta?: GitOpsStatusStripProps['renderRevisionMeta']) {
+  const summary = insight?.summary
+  if (!summary || summary.terminating) return null
+
   const operation = liveOperationPhase(summary.operationPhase)
   const revision = summary.lastRevision || summary.targetRevision || ''
   const shortRev = shortRevisionForCommit(revision)
   const commitUrl = revision ? commitURLForRepo(summary.source, revision) : null
-  const healthSummary = buildHealthSummary(insight.changes ?? [])
   // STUCK belongs with the operation chip — it's a property of the same
   // state ("failed AND won't self-recover"). Co-locating FAILED + STUCK ·
   // RETRIED N× lets the operator scan the whole operational verdict in
@@ -94,9 +121,16 @@ export function GitOpsStatusStrip({ insight, loading, renderRevisionMeta }: GitO
   // A source alone only before the first apply: once Flux recorded an applied
   // revision that Radar can't match to the source, the plain revision line stays.
   const fluxChain = summary.tool === 'fluxcd' && !!(summary.appliedRevision || (summary.sourceRevision && !summary.lastRevision))
-  return (
-    <div className="border-b border-theme-border bg-theme-base px-4 py-2">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+  const resourceCounts = resourceStatusCounts((insight.changes ?? []).filter(change => !change.dependency))
+  const attention = [
+    resourceCounts.degraded ? `${resourceCounts.degraded} degraded` : '',
+    resourceCounts.missing ? `${resourceCounts.missing} missing` : '',
+    resourceCounts.outOfSync ? `${resourceCounts.outOfSync} out of sync` : '',
+  ].filter(Boolean).join(' · ')
+  return {
+    attention,
+    operation: (
+      <>
         {operation && (
           <Tooltip content={`Last sync operation: ${operation}`} delay={200}>
             <span
@@ -118,57 +152,44 @@ export function GitOpsStatusStrip({ insight, loading, renderRevisionMeta }: GitO
             </span>
           </Tooltip>
         )}
-        {/* When a sync is in flight, surface the live progress message inline
-            so the operator sees what's happening without opening Activity.
-            For *failed* operations the message is intentionally NOT shown
-            here — the GitOpsIssuesBand below owns the failure narrative
-            (parsed cause, retry count, raw message) so the strip stays a
-            calm orientation row instead of duplicating the error three times. */}
-        {operation && summary.operationMessage && isInFlightPhase(operation) && (
-          <Tooltip content={operationTooltipMessage} delay={400} wrapperClassName="min-w-0 max-w-[60ch]">
-            <span className="block truncate text-[11px] text-theme-text-secondary">
-              {summary.operationMessage}
-            </span>
-          </Tooltip>
+      </>
+    ),
+    progress: operation && summary.operationMessage && isInFlightPhase(operation) ? (
+      <Tooltip content={operationTooltipMessage} delay={400} wrapperClassName="min-w-0 max-w-[60ch]">
+        <span className="block truncate text-[11px] text-theme-text-secondary">{summary.operationMessage}</span>
+      </Tooltip>
+    ) : null,
+    revision: (
+      <>
+        {fluxChain && <FluxRevisionChain summary={summary} renderRevisionMeta={renderRevisionMeta} />}
+        {shortRev && !fluxChain && (
+          <span className="inline-flex items-baseline gap-1">
+            <span className="shrink-0">Revision:</span>
+            {commitUrl ? (
+              <Tooltip content={`Open commit ${revision} on the remote`} delay={400}>
+                <a
+                  href={commitUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-mono font-medium text-theme-text-primary underline-offset-2 hover:underline"
+                >
+                  {shortRev}
+                </a>
+              </Tooltip>
+            ) : (
+              <Tooltip content={revision} delay={400}>
+                <span className="font-mono font-medium text-theme-text-primary">{shortRev}</span>
+              </Tooltip>
+            )}
+            {revision && renderRevisionMeta?.(revision)}
+          </span>
         )}
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-theme-text-tertiary">
-          {fluxChain && <FluxRevisionChain summary={summary} renderRevisionMeta={renderRevisionMeta} />}
-          {shortRev && !fluxChain && (
-            <span className="inline-flex items-baseline gap-1">
-              <span className="shrink-0">Revision:</span>
-              {commitUrl ? (
-                <Tooltip content={`Open commit ${revision} on the remote`} delay={400}>
-                  <a
-                    href={commitUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="font-mono font-medium text-theme-text-primary underline-offset-2 hover:underline"
-                  >
-                    {shortRev}
-                  </a>
-                </Tooltip>
-              ) : (
-                <Tooltip content={revision} delay={400}>
-                  <span className="font-mono font-medium text-theme-text-primary">{shortRev}</span>
-                </Tooltip>
-              )}
-              {revision && renderRevisionMeta?.(revision)}
-            </span>
-          )}
-          <SummaryTiming summary={summary} />
-          {healthSummary && (
-            <span className={clsx('inline-flex items-baseline gap-1 font-medium', healthSummary.tone)}>
-              {healthSummary.text}
-            </span>
-          )}
-        </div>
-      </div>
-    </div>
-  )
+      </>
+    ),
+    timing: <SummaryTiming summary={summary} />,
+  }
 }
 
-// FluxRevisionChain reads source → applied → objects. Without a readable
-// source it shows the applied step alone and says nothing about freshness.
 function FluxRevisionChain({ summary, renderRevisionMeta }: { summary: GitOpsInsightSummary; renderRevisionMeta?: (revision: string) => ReactNode }) {
   const applied = summary.appliedRevision || ''
   const nextRun = fluxNextRunMinutes(summary)
@@ -666,60 +687,92 @@ function refText(ref: GitOpsInsightRef | undefined): string {
 
 function GitOpsCompactIssueStack({ issues, onSelectIssue }: { issues: GitOpsIssue[]; onSelectIssue?: (issue: GitOpsIssue) => void }) {
   const [expanded, setExpanded] = useState(false)
+  const [detailsOpen, setDetailsOpen] = useState(false)
+  const detailsDisclosure = useDisclosure(detailsOpen)
   if (issues.length === 0) return null
   const headline = issues[0]!
-  const wrapHeadline = headline.reason === 'RolledBack' || headline.reason === 'RollbackRevisionMismatch' || headline.reason === 'SyncWindowBlocked'
+  const wrapHeadline = headline.reason === 'RolledBack' || headline.reason === 'RollbackRevisionMismatch' || headline.reason === 'SyncWindowBlocked' || headline.reason === 'AutoSyncBlockedEmpty'
   const remaining = issues.length - 1
   const tone = severityTone(headline.severity)
   const headlineRef = headline.refs?.[0]
   const headlineActionable = !!(onSelectIssue && headlineRef)
   const canExpand = issues.length > 1
+  const rawHeadline = headline.rawMessage && headline.rawMessage !== headline.message ? headline.rawMessage : undefined
+  const showDetails = !wrapHeadline || !!rawHeadline
+  const drawerGuidance = showDetails && headlineActionable && !canExpand && headline.scope === 'resource'
+    && (headline.reason === 'ImagePullBackOff' || headline.reason === 'ErrImagePull') && !headline.actionPrimary && !headline.actionSecondary?.length
   // Single click target per row: row toggles when there's a stack to expand,
   // otherwise it opens the resource.
   const headlineAction: 'expand' | 'open' | 'none' =
     canExpand ? 'expand' : headlineActionable ? 'open' : 'none'
   return (
-    <div className={tone.band}>
-      <button
-        type="button"
-        onClick={() => {
-          if (headlineAction === 'expand') setExpanded((v) => !v)
-          else if (headlineAction === 'open') onSelectIssue?.(headline)
-        }}
-        disabled={headlineAction === 'none'}
-        className={clsx(
-          'group flex w-full flex-col gap-0.5 px-4 py-2 text-left text-xs transition-colors',
-          headlineAction !== 'none' ? 'hover:bg-theme-hover/50' : 'cursor-default',
+    <div className={clsx('@container/issue-headline', tone.band)}>
+      <div className="flex items-center gap-2 pr-4">
+        <button
+          type="button"
+          onClick={() => {
+            if (headlineAction === 'expand') setExpanded((v) => !v)
+            else if (headlineAction === 'open') onSelectIssue?.(headline)
+          }}
+          disabled={headlineAction === 'none'}
+          className={clsx(
+            'group flex min-w-0 flex-1 flex-col gap-0.5 py-2 pl-4 pr-2 text-left text-xs transition-colors',
+            headlineAction !== 'none' ? 'hover:underline' : 'cursor-default',
+          )}
+          aria-expanded={canExpand ? expanded : undefined}
+        >
+          <div className="flex w-full items-center gap-2 @max-[1200px]/issue-headline:items-start">
+            {tone.icon}
+            <span className={clsx('shrink-0 font-semibold', tone.text)}>{headline.reason}</span>
+            <span
+              title={wrapHeadline ? undefined : headline.message}
+              className={clsx('min-w-0 flex-1 text-theme-text-secondary', wrapHeadline ? 'whitespace-normal break-words' : 'truncate @max-[1200px]/issue-headline:line-clamp-2 @max-[1200px]/issue-headline:whitespace-normal @max-[1200px]/issue-headline:[overflow-wrap:anywhere]')}
+            >
+              {headline.message}
+            </span>
+            {/* Inline count when there are more issues behind the headline.
+                Lightweight text — pairs with the chevron as a single disclosure
+                unit instead of a separator-bordered count button. */}
+            {remaining > 0 && (
+              <span className="shrink-0 text-[11px] text-theme-text-tertiary">
+                +{remaining} more
+              </span>
+            )}
+            {headlineAction === 'open' && headlineRef && (
+              <span
+                title={`Show ${refText(headlineRef)} in Resources`}
+                className="shrink-0 text-[11px] font-medium text-theme-text-secondary opacity-70 transition-opacity group-hover:opacity-100 @max-[900px]/issue-headline:max-w-[32%] @max-[900px]/issue-headline:truncate"
+              >
+                Show in Resources →
+              </span>
+            )}
+            {canExpand && <CollapseChevron open={expanded} className="h-3.5 w-3.5" />}
+          </div>
+        </button>
+        {showDetails && (
+          <button
+            type="button"
+            {...detailsDisclosure.buttonProps}
+            onClick={() => setDetailsOpen(!detailsOpen)}
+            className="inline-flex shrink-0 items-center gap-1 text-xs text-theme-text-secondary hover:underline"
+          >
+            <CollapseChevron open={detailsOpen} /> Error details
+          </button>
         )}
-        aria-expanded={canExpand ? expanded : undefined}
-      >
-        <div className="flex w-full items-center gap-2">
-          {tone.icon}
-          <span className={clsx('shrink-0 font-semibold', tone.text)}>{headline.reason}</span>
-          <span className={clsx('min-w-0 flex-1 text-theme-text-secondary', wrapHeadline ? 'whitespace-normal break-words' : 'truncate')}>{headline.message}</span>
-          {/* Inline count when there are more issues behind the headline.
-              Lightweight text — pairs with the chevron as a single disclosure
-              unit instead of a separator-bordered count button. */}
-          {remaining > 0 && (
-            <span className="shrink-0 text-[11px] text-theme-text-tertiary">
-              +{remaining} more
-            </span>
-          )}
-          {/* Open-resource pill: only shown when the row's action IS to open
-              (single-issue case). When the row expands, the per-row Open
-              pills live inside the expanded section, scoped to each item. */}
-          {headlineAction === 'open' && headlineRef && (
-            <span className="shrink-0 text-[11px] font-medium text-theme-text-secondary opacity-70 transition-opacity group-hover:opacity-100">
-              Open {refText(headlineRef)} →
-            </span>
-          )}
-          {canExpand && <CollapseChevron open={expanded} className="h-3.5 w-3.5" />}
-        </div>
-      </button>
-      {(headline.cause || headline.action) && (
-        <div className="px-4 pb-2 pl-[38px]">
+      </div>
+      {showDetails && (
+        <Collapse open={detailsOpen} id={detailsDisclosure.panelId}>
+          <div className="space-y-2 px-4 pb-2 pl-[38px] text-xs text-theme-text-secondary">
+            <pre tabIndex={0} className="max-h-48 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{headline.message}</pre>
+            {rawHeadline && <pre tabIndex={0} className="max-h-48 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{rawHeadline}</pre>}
+            {drawerGuidance && <IssueNextStep issue={headline} />}
+          </div>
+        </Collapse>
+      )}
+      {(headline.cause || (headline.action && !drawerGuidance)) && (
+        <div className="px-4 pb-2 pl-[38px] text-theme-text-secondary">
           {headline.cause && <p className="text-[11px] text-theme-text-tertiary">{headline.cause}</p>}
-          <IssueNextStep issue={headline} />
+          {!drawerGuidance && <IssueNextStep issue={headline} />}
         </div>
       )}
       {canExpand && (
@@ -753,7 +806,7 @@ function GitOpsCompactIssueStack({ issues, onSelectIssue }: { issues: GitOpsIssu
                   </div>
                   {actionable && ref && (
                     <span className="shrink-0 self-center text-[11px] font-medium text-theme-text-secondary opacity-70 transition-opacity group-hover:opacity-100">
-                      Open {refText(ref)} →
+                      Show in Resources →
                     </span>
                   )}
                 </button>
@@ -967,6 +1020,8 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
   // to a muted placeholder and explain the cause once. Health stays — it's a
   // live signal that's still knowable and still worth reading.
   const syncUnavailable = isArgoRoot && (insight.summary.sync ?? '').toLowerCase() === 'unknown'
+  const showDiffSetup = totalCount > 0 && isArgoRoot && !!onOpenSettings
+    && !insight.capabilities?.argoDiffAvailable && !insight.capabilities?.argoConnecting && !insight.capabilities?.argoConfigured
   const rolledBack = !!insight.summary.rollbackRevision
   const toggleFacet = (facet: ResourceStatusFacet) => {
     setStatusFilters((prev) => {
@@ -981,56 +1036,98 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
   }
   return (
     <div className="h-full overflow-auto bg-theme-base p-4">
-      <section className="rounded-md border border-theme-border bg-theme-surface">
-        <div className="flex items-center justify-between border-b border-theme-border px-4 py-2.5">
-          <div className="flex items-center gap-2">
-            <GitCommit className="h-4 w-4 text-theme-text-tertiary" />
-            <h2 className="text-sm font-semibold text-theme-text-primary">Resources</h2>
-            {insight.summary.partialReason && (
+      <section className="@container/gitops-resources rounded-md border border-theme-border bg-theme-surface">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-theme-border px-4 py-2">
+          <h2 className="sr-only">Resources</h2>
+          <span className="shrink-0 text-[11px] tabular-nums text-theme-text-tertiary">
+            {filtersActive && displayChanges.length !== totalCount
+              ? `${displayChanges.length} of ${totalCount} resources`
+              : `${totalCount} ${totalCount === 1 ? 'resource' : 'resources'}`}
+          </span>
+          {totalCount > 0 && (
+            <>
+              <SearchBox
+                value={search}
+                onChange={setSearch}
+                scope="gitops"
+                shortcutId="gitops-resources-search"
+                placeholder="Filter resources…" ariaLabel="Filter resources"
+                className="w-56 max-w-full"
+              />
+              {/* Status facets appear only when the app actually has that state
+                  (or the operator has it toggled on) — a healthy app shouldn't
+                  render three "(0)" pills. */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {STATUS_FACETS.map(({ key, label, tone }) =>
+                  counts[key] > 0 || statusFilters.has(key) ? (
+                    <FilterPill
+                      key={key}
+                      label={label}
+                      tone={tone}
+                      active={statusFilters.has(key)}
+                      count={counts[key]}
+                      onClick={() => toggleFacet(key)}
+                    />
+                  ) : null,
+                )}
+              </div>
+              {sort.key !== 'order' && (
+                <button
+                  type="button"
+                  onClick={() => setSort({ key: 'order', dir: 'asc' })}
+                  className="inline-flex items-center gap-1 text-[11px] text-theme-text-tertiary transition-colors hover:text-theme-text-secondary"
+                >
+                  <ArrowUpDown className="h-3 w-3" /> Apply order
+                </button>
+              )}
+            </>
+          )}
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+            {tree && (
+              <div className="flex items-center gap-0.5 rounded-md border border-theme-border bg-theme-base p-0.5 text-[11px]">
+                <Tooltip content="Resources the GitOps controller declares — drift and events are computed only for these." delay={300}>
+                  <button
+                    type="button"
+                    onClick={() => setShowAll(false)}
+                    className={clsx(
+                      'rounded px-2 py-0.5 font-medium transition-colors',
+                      !showAll
+                        ? 'bg-theme-elevated text-theme-text-primary'
+                        : 'text-theme-text-secondary hover:text-theme-text-primary',
+                    )}
+                  >
+                    Declared
+                  </button>
+                </Tooltip>
+                <Tooltip content="Includes generated descendants like Pods and ReplicaSets (matches Argo's default list)." delay={300}>
+                  <button
+                    type="button"
+                    onClick={() => setShowAll(true)}
+                    className={clsx(
+                      'rounded px-2 py-0.5 font-medium transition-colors',
+                      showAll
+                        ? 'bg-theme-elevated text-theme-text-primary'
+                        : 'text-theme-text-secondary hover:text-theme-text-primary',
+                    )}
+                  >
+                    All
+                  </button>
+                </Tooltip>
+              </div>
+            )}
+            {insight.summary.partialReason && !argoDiffAvailable && (
               <Tooltip content={insight.summary.partialReason} delay={120}>
-                <span className="cursor-help text-theme-text-tertiary hover:text-theme-text-secondary">
+                <span role="img" tabIndex={0} aria-label={insight.summary.partialReason} className="cursor-help text-theme-text-tertiary">
                   <Info className="h-3.5 w-3.5" />
                 </span>
               </Tooltip>
             )}
-            <span className="text-[11px] tabular-nums text-theme-text-tertiary">
-              {filtersActive && displayChanges.length !== totalCount
-                ? `${displayChanges.length} of ${totalCount}`
-                : `${totalCount} ${totalCount === 1 ? 'resource' : 'resources'}`}
-            </span>
+            {showDiffSetup && !settingsNote && (
+              <button type="button" onClick={onOpenSettings} className="text-[11px] font-medium text-accent-text hover:underline">
+                Set up Git diff
+              </button>
+            )}
           </div>
-          {tree && (
-            <div className="flex items-center gap-0.5 rounded-md border border-theme-border bg-theme-base p-0.5 text-[11px]">
-              <Tooltip content="Resources the GitOps controller declares — drift and events are computed only for these." delay={300}>
-                <button
-                  type="button"
-                  onClick={() => setShowAll(false)}
-                  className={clsx(
-                    'rounded px-2 py-0.5 font-medium transition-colors',
-                    !showAll
-                      ? 'bg-theme-elevated text-theme-text-primary'
-                      : 'text-theme-text-secondary hover:text-theme-text-primary',
-                  )}
-                >
-                  Declared
-                </button>
-              </Tooltip>
-              <Tooltip content="Includes generated descendants like Pods and ReplicaSets (matches Argo's default list)." delay={300}>
-                <button
-                  type="button"
-                  onClick={() => setShowAll(true)}
-                  className={clsx(
-                    'rounded px-2 py-0.5 font-medium transition-colors',
-                    showAll
-                      ? 'bg-theme-elevated text-theme-text-primary'
-                      : 'text-theme-text-secondary hover:text-theme-text-primary',
-                  )}
-                >
-                  All
-                </button>
-              </Tooltip>
-            </div>
-          )}
         </div>
         {syncUnavailable && totalCount > 0 && (
           <div className="flex items-start gap-2 border-b border-theme-border bg-theme-base/40 px-4 py-2 text-xs text-theme-text-secondary">
@@ -1041,47 +1138,6 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
               (a first refresh may still be in flight; if an error is shown above, resolve it to restore comparison).
               <span className="font-medium text-theme-text-primary"> Health</span> below is still live.
             </span>
-          </div>
-        )}
-        {/* Filter/sort toolbar. The status facets are the primary way to
-            answer "which resources are the problem?" now that the issues band
-            no longer restates every OutOfSync resource above. */}
-        {totalCount > 0 && (
-          <div className="flex flex-wrap items-center gap-2 border-b border-theme-border px-4 py-2">
-            <SearchBox
-              value={search}
-              onChange={setSearch}
-              scope="gitops"
-              shortcutId="gitops-resources-search"
-              placeholder="Filter resources… (press /)"
-              className="w-full min-w-[180px] sm:w-64"
-            />
-            {/* Status facets appear only when the app actually has that state
-                (or the operator has it toggled on) — a healthy app shouldn't
-                render three "(0)" pills. */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              {STATUS_FACETS.map(({ key, label, tone }) =>
-                counts[key] > 0 || statusFilters.has(key) ? (
-                  <FilterPill
-                    key={key}
-                    label={label}
-                    tone={tone}
-                    active={statusFilters.has(key)}
-                    count={counts[key]}
-                    onClick={() => toggleFacet(key)}
-                  />
-                ) : null,
-              )}
-            </div>
-            {sort.key !== 'order' && (
-              <button
-                type="button"
-                onClick={() => setSort({ key: 'order', dir: 'asc' })}
-                className="ml-auto inline-flex items-center gap-1 text-[11px] text-theme-text-tertiary transition-colors hover:text-theme-text-secondary"
-              >
-                <ArrowUpDown className="h-3 w-3" /> Apply order
-              </button>
-            )}
           </div>
         )}
         {/* Honest disclaimer about diff scope. Neither Argo nor Flux exposes
@@ -1104,7 +1160,7 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
             )}
           </div>
         )}
-        {totalCount > 0 && isArgoRoot && !insight.capabilities?.argoDiffAvailable && !insight.capabilities?.argoConnecting && onOpenSettings && (
+        {totalCount > 0 && isArgoRoot && !insight.capabilities?.argoDiffAvailable && !insight.capabilities?.argoConnecting && onOpenSettings && (!showDiffSetup || settingsNote) && (
           <div className="border-b border-theme-border bg-theme-base/40 px-4 py-2 text-[11px] text-theme-text-tertiary">
             {insight.capabilities?.argoConfigured ? (
               <>
@@ -1174,7 +1230,7 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
           </div>
         ) : (
           <>
-            <div className={clsx('grid grid-cols-[minmax(0,1fr)_120px_120px_220px] gap-3 border-b border-theme-border bg-theme-base/40 py-2', TABLE_DENSITY.cellXClass)}>
+            <div className={clsx('grid gap-3 border-b border-theme-border bg-theme-base/40 py-2', RESOURCE_COLUMNS, TABLE_DENSITY.cellXClass)}>
               <ResSortHeader label="Resource" sortKey="name" sort={sort} onSort={onSort} />
               <ResSortHeader label="Sync" sortKey="sync" sort={sort} onSort={onSort} />
               <ResSortHeader label="Health" sortKey="health" sort={sort} onSort={onSort} />
@@ -1477,6 +1533,7 @@ function ChangeRow({
   // live resource to drill into. Missing rows without inline detail are
   // intentionally non-interactive — there's nowhere useful to go.
   const rowInteractive = expandable || (!isAbsent && !!onOpenResource)
+  const ResourceIdentity = rowInteractive ? 'button' : 'div'
   const hookLabel = change.hookPhase || hook
   const canSyncResource = !!onSyncResource && isArgoResourceSyncEligible(change, declared, hookLabel)
   const syncDisabledReasonId = useId()
@@ -1486,7 +1543,7 @@ function ChangeRow({
       onClick={() => { if (!syncResourceDisabledReason) onSyncResource(change.ref) }}
       aria-disabled={!!syncResourceDisabledReason}
       aria-describedby={syncResourceDisabledReason ? syncDisabledReasonId : undefined}
-      className="inline-flex w-full items-center justify-center gap-1.5 rounded border border-theme-border bg-theme-base px-2 py-1 text-[11px] font-medium text-theme-text-secondary transition-colors hover:bg-theme-hover hover:text-theme-text-primary aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+      className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded border border-theme-border bg-theme-base px-2 py-1 text-[11px] font-medium text-theme-text-secondary transition-colors hover:bg-theme-hover hover:text-theme-text-primary aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
     >
       <RefreshCw className="h-3 w-3" />
       Sync resource
@@ -1500,15 +1557,10 @@ function ChangeRow({
         focused && 'bg-amber-500/10 ring-2 ring-inset ring-amber-500/60',
       )}
     >
-      {/* Fixed action-column width so the Sync/Health badges line up
-          across rows regardless of how long "Open <Kind> <name> →" is. With
-          an `auto` last column, each row's 1fr column got a different
-          residual width, pushing the badges to inconsistent offsets. */}
-      <div className={clsx('grid w-full grid-cols-[minmax(0,1fr)_120px_120px_220px] gap-3 text-sm', TABLE_DENSITY.cellClass)}>
-        <button
-          type="button"
-          onClick={handleRowClick}
-          disabled={!rowInteractive}
+      <div className={clsx('grid w-full gap-3 text-sm', RESOURCE_COLUMNS, TABLE_DENSITY.cellClass)}>
+        <ResourceIdentity
+          type={rowInteractive ? 'button' : undefined}
+          onClick={rowInteractive ? handleRowClick : undefined}
           className={clsx(
             'min-w-0 text-left',
             rowInteractive ? 'cursor-pointer hover:text-theme-text-primary' : 'cursor-default',
@@ -1520,7 +1572,7 @@ function ChangeRow({
             ) : (
               <span aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
             )}
-            <div className="min-w-0 truncate font-medium text-theme-text-primary">{change.ref.kind} / {change.ref.name}</div>
+            <TruncatedText text={`${change.ref.kind} / ${change.ref.name}`} className="font-medium text-theme-text-primary" />
             {hookLabel && (
               <Tooltip content={`Sync hook: ${hookLabel}`} delay={200} wrapperClassName="shrink-0">
                 <span className="rounded border border-violet-400/40 bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-violet-700 dark:text-violet-400">
@@ -1567,7 +1619,7 @@ function ChangeRow({
           {!change.syncError && (change.missing || !change.message) && explanation && (
             <div className="ml-[18px] mt-1 text-xs text-theme-text-tertiary">{explanation}</div>
           )}
-        </button>
+        </ResourceIdentity>
         <div className="self-start">
           {syncUnavailable && normalizeSyncStatus(change.sync ?? change.category) === 'Unknown' ? (
             <Tooltip content="Sync unavailable — Argo CD hasn't compared this app against Git yet." delay={200} wrapperClassName="inline-flex">
@@ -1587,7 +1639,7 @@ function ChangeRow({
             </Tooltip>
           )}
         </div>
-        <div className="self-start space-y-1.5">
+        <div className="flex min-w-0 flex-col items-end gap-1.5 self-start">
           {syncResourceButton && syncResourceDisabledReason ? (
             <>
               <span id={syncDisabledReasonId} className="sr-only">{syncResourceDisabledReason}</span>
@@ -1597,7 +1649,7 @@ function ChangeRow({
             </>
           ) : syncResourceButton}
           {/* Three affordance states:
-              - Live resource (not Missing): "Open <kind> <name> →" opens the
+              - Live resource (not Missing): "Open resource →" opens the
                 K8s drawer.
               - Missing resource WITH a recognized Git host: "View in Git →"
                 opens the source directory in a new tab.
@@ -1608,10 +1660,11 @@ function ChangeRow({
             <button
               type="button"
               onClick={() => onOpenResource(change.ref)}
+              aria-label={`Open resource: ${change.ref.kind} ${change.ref.name}`}
               title={`Open ${change.ref.kind} ${change.ref.name}`}
-              className="block w-full truncate rounded border border-theme-border bg-theme-base px-2 py-0.5 text-left text-[11px] text-theme-text-secondary opacity-70 transition-all hover:bg-theme-hover hover:text-theme-text-primary group-hover:opacity-100"
+              className="rounded px-2 py-1 text-right text-[11px] font-medium text-accent-text hover:bg-theme-hover hover:underline"
             >
-              Open {change.ref.kind} {change.ref.name} →
+              Open resource →
             </button>
           )}
           {isAbsent && sourceTreeURL && (
