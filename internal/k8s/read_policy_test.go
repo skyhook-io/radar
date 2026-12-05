@@ -38,6 +38,10 @@ func TestRequiresExactNamespaceAccess(t *testing.T) {
 		{"api.kagent.dev", "v1alpha3", "sandboxtemplates", true},
 		{"extensions.agents.x-k8s.io", "v1alpha1", "sandboxtemplates", false},
 		{"kagent.dev", "v1alpha2", "modelconfigs", false},
+		{"config.projectsveltos.io", "v1beta1", "clusterreports", true},
+		{"config.projectsveltos.io", "v1beta1", "clusterconfigurations", true},
+		{"config.projectsveltos.io", "v1beta1", "clustersummaries", false},
+		{"openreports.io", "v1alpha1", "clusterreports", false},
 		{"", "", "", false},
 	} {
 		gvr := schema.GroupVersionResource{Group: tc.group, Version: tc.version, Resource: tc.resource}
@@ -94,6 +98,11 @@ func TestExactNamespaceAccessNodeFailsClosedWithoutResource(t *testing.T) {
 		{"extensions.agents.x-k8s.io/v1alpha1", "SandboxTemplate", "", "", "", true},
 		{"extensions.agents.x-k8s.io/v1alpha1", "SandboxTemplate", "sandboxtemplates", "", "", true},
 		{"api.kagent.dev/v1alpha3", "Agent", "", "", "", true},
+		{"config.projectsveltos.io/v1beta1", "ClusterReport", "", "", "", false},
+		{"config.projectsveltos.io/v1beta1", "ClusterReport", "clusterreports", "config.projectsveltos.io", "clusterreports", true},
+		{"config.projectsveltos.io/v1beta1", "ClusterConfiguration", "", "", "", false},
+		{"config.projectsveltos.io/v1beta1", "ClusterSummary", "", "", "", true},
+		{"openreports.io/v1alpha1", "ClusterReport", "", "", "", true},
 		{"v1", "ConfigMap", "", "", "", true},
 		{"example.com/v1", "Role", "", "", "", true},
 		{"rbac.authorization.k8s.io/v1", "ClusterRole", "", "", "", true},

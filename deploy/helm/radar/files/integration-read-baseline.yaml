@@ -500,6 +500,20 @@ entries:
     decision: grant
     reason: "GitOps configuration and delivery status; full inline configuration, including the copied profile spec, is intentionally readable."
     source: "internal/k8s/dynamic_cache.go (supportedCRDFallbacks)"
+  - group: "config.projectsveltos.io"
+    resources: ["clusterconfigurations"]
+    scope: Namespaced
+    collection: "sveltos"
+    decision: grant
+    reason: "What each profile applied to one managed cluster: object and chart identities and apply times, no object contents."
+    source: "internal/k8s/sveltos_exact_access.go"
+  - group: "config.projectsveltos.io"
+    resources: ["clusterreports"]
+    scope: Namespaced
+    collection: "sveltos"
+    decision: withhold
+    reason: "Dry-run reports carry unified diffs of whole objects, including Secrets' old and new data and Helm values rendered from Secrets. Radar withholds those diffs from its own readers; a direct grant would expose them."
+    source: "pkg/k8score/sveltos_redact.go"
   - group: "lib.projectsveltos.io"
     resources: ["sveltosclusters"]
     scope: Namespaced

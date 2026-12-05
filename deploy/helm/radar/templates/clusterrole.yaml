@@ -471,8 +471,10 @@ rules:
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.sveltos }}
+  # ClusterReports hold dry-run diffs; Radar withholds the ones that can carry
+  # Secret data before any reader sees them.
   - apiGroups: ["config.projectsveltos.io"]
-    resources: ["clusterprofiles", "profiles", "clustersummaries"]
+    resources: ["clusterprofiles", "profiles", "clustersummaries", "clusterconfigurations", "clusterreports"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["lib.projectsveltos.io"]
     resources: ["sveltosclusters"]
