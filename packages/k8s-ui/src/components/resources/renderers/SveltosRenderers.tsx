@@ -7,6 +7,8 @@ import {
   sveltosModeNote,
   sveltosSummaryTarget,
   sveltosTargetKey,
+  SVELTOS_PAUSE_ANNOTATION,
+  isSveltosPauseSuspension,
   type SveltosCluster,
   type SveltosClusterRef,
   type SveltosClusterSummary,
@@ -24,8 +26,18 @@ export function SveltosTargetLink({ target, onNavigate }: { target: SveltosClust
 }
 
 export function SveltosProfileFacts({ profile, onNavigate }: { profile: SveltosProfile; onNavigate?: Navigate }) {
-  const { spec } = profile
+  const { spec, status } = profile
   const hasSelector = !!(Object.keys(spec?.clusterSelector?.matchLabels ?? {}).length || spec?.clusterSelector?.matchExpressions?.length)
+  const pauseRequested = profile.metadata.annotations?.[SVELTOS_PAUSE_ANNOTATION] != null
+  let reconciliation
+  if (status?.reconciliationSuspended) {
+    reconciliation = isSveltosPauseSuspension(status.suspensionReason) ? 'Paused' : 'Suspended'
+  } else if (pauseRequested) {
+    // Sveltos v1.18 never persists a paused Profile's status (its reconciler
+    // returns before the deferred status patch), so the annotation is the only
+    // evidence for that kind.
+    reconciliation = profile.kind === 'Profile' ? 'Paused' : 'Pause requested'
+  }
   return (
     <PropertyList>
       <Property label="Cluster selector" value={<LabelSelectorDisplay selector={hasSelector ? spec?.clusterSelector : undefined} emptyText="No label selector specified" />} />
@@ -39,8 +51,8 @@ export function SveltosProfileFacts({ profile, onNavigate }: { profile: SveltosP
       <Property label="Sync mode" value={sveltosModeNote(spec?.syncMode) ?? spec?.syncMode} />
       <Property label="Max update" value={spec?.maxUpdate} />
       <Property label="Tier" value={spec?.tier} />
-      <Property label="Reconciliation" value={isSveltosPaused(profile) ? <Badge severity="warning">Paused</Badge> : undefined} />
-      <Property label="Suspension reason" value={profile.status?.suspensionReason} />
+      <Property label="Reconciliation" value={reconciliation ? <Badge severity="warning">{reconciliation}</Badge> : undefined} />
+      <Property label="Suspension reason" value={status?.suspensionReason} />
     </PropertyList>
   )
 }

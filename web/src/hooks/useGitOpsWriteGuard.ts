@@ -37,6 +37,7 @@ export function useGitOpsWriteGuard({
   relationshipsUnavailable = false,
   declaredManager,
   evidencePaths: requestedPaths,
+  checkLiveManager = false,
   enabled = true,
 }: {
   target: GitOpsWriteTarget
@@ -54,6 +55,8 @@ export function useGitOpsWriteGuard({
   /** A manager the server detected on its own (e.g. "Argo CD"). When the
    *  browser can't resolve an owner, ownership is unknown rather than absent. */
   declaredManager?: string | null
+  /** Check the live target even when the cached ownership names no manager. */
+  checkLiveManager?: boolean
   enabled?: boolean
 }): GitOpsWriteGuardState {
   const needsTarget = enabled && !resolved && relationships === undefined
@@ -105,7 +108,7 @@ export function useGitOpsWriteGuard({
   }, [ownership.owner, ownership.helmOwner])
   // An Argo owner without a namespace is still asked about: the server finds
   // the Application whose status lists the object.
-  const canFetchEvidence = (managed || needsManagerEvidence) && !lookupPending && !targetLookupFailed && !ownership.lookupError
+  const canFetchEvidence = !lookupPending && (checkLiveManager || ((managed || needsManagerEvidence) && !targetLookupFailed && !ownership.lookupError))
 
   const evidenceFeature = useRadarFeature('gitopsWriteEvidence')
   const evidenceQuery = useQuery({

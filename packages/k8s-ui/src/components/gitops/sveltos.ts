@@ -6,7 +6,12 @@ import { pluralize } from '../../utils/pluralize'
 export const SVELTOS_CONFIG_GROUP = 'config.projectsveltos.io'
 export const SVELTOS_CLUSTER_GROUP = 'lib.projectsveltos.io'
 const DRY_RUN_MESSAGE = 'mode is DryRun. Nothing is reconciled'
-const PAUSED = 'profile.projectsveltos.io/paused'
+export const SVELTOS_PAUSE_ANNOTATION = 'profile.projectsveltos.io/paused'
+// The reason Sveltos records while the pause annotation is set: "ClusterProfile
+// is paused" or "Profile is paused".
+export function isSveltosPauseSuspension(reason: string | undefined): boolean {
+  return reason === 'ClusterProfile is paused' || reason === 'Profile is paused'
+}
 const CLEANUP_STATUSES = new Set(['Removing', 'AgentRemoving', 'Removed'])
 // Sveltos writes a dry run's plan to ClusterReport, not to the ClusterSummary,
 // so "nothing applied" is the only thing the summary itself proves.
@@ -39,6 +44,7 @@ interface SveltosMetadata {
   name: string
   namespace?: string
   uid?: string
+  resourceVersion?: string
   labels?: Record<string, string>
   annotations?: Record<string, string>
   creationTimestamp?: string
@@ -149,7 +155,7 @@ export function isSveltosProfileKind(kind: string, group: string | undefined): b
 
 export function isSveltosPaused(resource: SveltosProfile | SveltosClusterSummary): boolean {
   // Sveltos pauses on the annotation's presence, whatever its value.
-  return resource.metadata.annotations?.[PAUSED] != null || resource.status?.reconciliationSuspended === true
+  return resource.metadata.annotations?.[SVELTOS_PAUSE_ANNOTATION] != null || resource.status?.reconciliationSuspended === true
 }
 
 export function sveltosModeNote(mode: string | undefined): string | undefined {

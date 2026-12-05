@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
-import { useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import {
   RESOURCE_ACTION_IDS,
   buildResourceActionTarget,
@@ -25,12 +25,39 @@ import {
   type ResourceActionStage,
   type ResourceActionTarget,
 } from '@skyhook-io/k8s-ui'
-import { ApiError, apiFetch, useCapabilities, useRadarFeature } from './client'
+import { SVELTOS_CONFIG_GROUP } from '@skyhook-io/k8s-ui/components/gitops/sveltos'
+import { ApiError, apiFetch, fetchJSON, resourceQueryOptions, useCapabilities, useRadarFeature } from './client'
 import { apiUrl, getApiBase } from './config'
 import { connectionHeaderValue, connectionHeaders } from './connectionBinding'
 import { markShownInline, readErrorResponse } from './httpErrors'
 import { DEFAULT_OUTCOME_RECOVERY_INSTRUCTION, getReviewedActionOutcomeStore } from './reviewedActionMutation'
 import { showApiError, showApiNotice, showApiSuccess } from '../components/ui/Toast'
+
+export function useSveltosProfilePause(pause: boolean) {
+  const queryClient = useQueryClient()
+  const { guard } = useRadarFeature('sveltosProfilePause')
+  return useMutation({
+    mutationFn: ({ kind, namespace, name, resourceVersion }: {
+      kind: 'clusterprofiles' | 'profiles'
+      namespace: string
+      name: string
+      resourceVersion: string
+    }) =>
+      guard(() =>
+        fetchJSON<{ resourceVersion: string; paused: boolean }>(
+          `/sveltos/${kind}/${encodeURIComponent(namespace || '_')}/${encodeURIComponent(name)}/${pause ? 'pause' : 'resume'}`,
+          { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ resourceVersion }) },
+        ),
+      ),
+    meta: {
+      successMessage: pause ? 'Profile pause request accepted' : 'Profile resume request accepted',
+      errorMessage: pause ? 'Could not pause the profile' : 'Could not resume the profile',
+    },
+    onSuccess: (_, { kind, namespace, name }) => {
+      void queryClient.invalidateQueries({ queryKey: resourceQueryOptions(kind, namespace, name, SVELTOS_CONFIG_GROUP).queryKey })
+    },
+  })
+}
 
 export interface ResourceActionRequestOptions {
   apiBase?: string

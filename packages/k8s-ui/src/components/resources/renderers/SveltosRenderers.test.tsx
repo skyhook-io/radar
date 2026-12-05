@@ -1,8 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server'
-import { expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import fixture from '../../gitops/fixtures/sveltos-v1.18.json'
 import type { SveltosClusterSummary } from '../../gitops/sveltos'
-import { SveltosSummaryFacts } from './SveltosRenderers'
+import { SveltosProfileFacts, SveltosSummaryFacts } from './SveltosRenderers'
 
 const summaries = fixture.summaries as unknown as SveltosClusterSummary[]
 const failedInstall = summaries.find(summary => summary.metadata.name === 'podinfo-sveltos-spoke-b')!
@@ -60,4 +60,28 @@ it('links only the dependency Sveltos says it waits on', () => {
   expect(html).not.toContain('podinfo-monitoring')
   expect(renderToStaticMarkup(<SveltosSummaryFacts summary={{ ...summary, status: { ...summary.status, dependencies: `${'.'.repeat(50000)}x` } }}
     dependsOn={['a', 'b']} onOpenDependency={() => {}} />)).toContain('Open on this cluster:')
+})
+
+describe('pause state in profile facts', () => {
+  it.each([
+    ['ClusterProfile', 'ClusterProfile is paused'],
+    ['Profile', 'Profile is paused'],
+  ])('reads Sveltos pause suspension on a %s as Paused', (kind, suspensionReason) => {
+    const html = renderToStaticMarkup(<SveltosProfileFacts profile={{
+      apiVersion: 'config.projectsveltos.io/v1beta1', kind, metadata: { name: 'p', namespace: kind === 'Profile' ? 'fleet' : undefined, annotations: { 'profile.projectsveltos.io/paused': 'true' } },
+      status: { reconciliationSuspended: true, suspensionReason },
+    } as never} />)
+    expect(html).toContain('Paused')
+    expect(html).not.toContain('Suspended')
+  })
+})
+
+it('reads a paused Profile as Paused although Sveltos records no suspension for it', () => {
+  const facts = (kind: string) => renderToStaticMarkup(<SveltosProfileFacts profile={{
+    apiVersion: 'config.projectsveltos.io/v1beta1', kind, metadata: { name: 'p', namespace: 'fleet', annotations: { 'profile.projectsveltos.io/paused': 'true' } },
+    status: { matchingClusters: [] },
+  } as never} />)
+  expect(facts('Profile')).toContain('Paused')
+  expect(facts('Profile')).not.toContain('Pause requested')
+  expect(facts('ClusterProfile')).toContain('Pause requested')
 })

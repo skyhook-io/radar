@@ -13,9 +13,10 @@ import { SveltosProfileFacts, SveltosTargetLink } from '@skyhook-io/k8s-ui/compo
 import { ManagedByChip } from '@skyhook-io/k8s-ui'
 import { AlertBanner } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
 import type { ResourceRef } from '@skyhook-io/k8s-ui/types/core'
-import { fetchResourceList, isUnretryableReadError, useResource } from '../../api/client'
+import { fetchResourceList, isUnretryableReadError, useRadarFeature, useResource } from '../../api/client'
 import { createListRefetchInterval } from '../../api/resourceLists'
 import { CodeViewer } from '../ui/CodeViewer'
+import { SveltosProfilePause } from './SveltosProfilePause'
 
 const tabs = ['Clusters', 'Spec', 'YAML'] as const
 const summaryRefetchInterval = createListRefetchInterval(120_000)
@@ -31,6 +32,7 @@ export function SveltosProfileDetail({ kind, namespace, name, namespaces, onOpen
   const [searchParams] = useSearchParams()
   const selectedTarget = searchParams.get('target') ?? undefined
   const [tab, setTab] = useState<(typeof tabs)[number]>('Clusters')
+  const { support: pauseSupport } = useRadarFeature('sveltosProfilePause')
   const resource = useResource<SveltosProfile>(kind, namespace, name, SVELTOS_CONFIG_GROUP)
   const profile = resource.data
   const expectedKind = kind === 'clusterprofiles' ? 'ClusterProfile' : 'Profile'
@@ -55,7 +57,13 @@ export function SveltosProfileDetail({ kind, namespace, name, namespaces, onOpen
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
       <header className="space-y-4 border-b border-theme-border px-5 py-4">
-        <PageHeader icon={GitBranch} title={name} description={['Sveltos', expectedKind, namespace].filter(Boolean).join(' · ')} onBack={() => navigate('/gitops')} />
+        <PageHeader
+          icon={GitBranch}
+          title={name}
+          description={['Sveltos', expectedKind, namespace].filter(Boolean).join(' · ')}
+          onBack={() => navigate('/gitops')}
+          actions={valid && pauseSupport === 'supported' ? <SveltosProfilePause profile={profile} relationships={resource.relationships} /> : undefined}
+        />
         {valid && (
           <>
             {manager && <ManagedByChip manager={manager} onOpen={owner => navigate(gitOpsRouteForOwner(owner))} />}
