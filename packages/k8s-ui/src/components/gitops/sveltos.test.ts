@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ResourceCoverage } from '../../types/resource-coverage'
 import { gitOpsRouteForKind, gitOpsRouteForResource } from '../../utils/gitops-route'
 import fixture from './fixtures/sveltos-v1.18.json'
+import eksFixture from './fixtures/sveltos-v1.18-eks.json'
 import {
   indexSveltosSummaries,
   isSveltosPaused,
@@ -99,6 +100,14 @@ describe('Sveltos GitOps rows from controller observations', () => {
     expect(preview.rows.every(row => !row.delivered && !row.needsAttention)).toBe(true)
     expect(preview.rows[0].features[0].status).toBe('Dry run')
     expect(sveltosModeNote('OneTime')).toBe('OneTime: later spec changes are not applied')
+  })
+
+  it('reads a raw-object dry run, which Sveltos keeps Provisioning, as a dry run', () => {
+    const live = eksFixture as unknown as { profiles: SveltosProfile[]; summaries: SveltosClusterSummary[] }
+    const guardrails = live.profiles.find(p => p.metadata.name === 'guardrails-next')!
+    const result = readSveltosDelivery(guardrails, indexSveltosSummaries(live.summaries), coverage)
+    expect(result.rows.map(row => row.state)).toEqual(['dry-run', 'dry-run'])
+    expect(result.label).toBe('Dry run · nothing applied')
   })
 
   it('keeps recorded failures visible while paused and qualifies a missing summary', () => {
