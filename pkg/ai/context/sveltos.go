@@ -91,7 +91,9 @@ func summarizeSveltosDelivery(obj *unstructured.Unstructured) *ResourceSummary {
 		feature, _ := item.(map[string]any)
 		id, _, _ := unstructured.NestedString(feature, "featureID")
 		status, _, _ := unstructured.NestedString(feature, "status")
-		if s.Strategy == "DryRun" && status == "Failed" && feature["failureMessage"] == "mode is DryRun. Nothing is reconciled" {
+		// Sveltos never finishes a dry run: Helm reports this failure and raw
+		// objects stay Provisioning on every pass.
+		if s.Strategy == "DryRun" && (status == "Provisioning" || status == "Failed" && feature["failureMessage"] == "mode is DryRun. Nothing is reconciled") {
 			continue
 		}
 		if id != "" && status != "" {

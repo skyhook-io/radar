@@ -72,3 +72,19 @@ func TestSveltosPauseIsTheAnnotationsPresence(t *testing.T) {
 		}
 	}
 }
+
+func TestSveltosDryRunIsNotReportedAsInProgressOrFailed(t *testing.T) {
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterSummary",
+		"metadata": map[string]any{"name": "guardrails-next-sveltos-spoke-a", "namespace": "fleet"},
+		"spec":     map[string]any{"clusterName": "spoke-a", "clusterNamespace": "fleet", "clusterProfileSpec": map[string]any{"syncMode": "DryRun"}},
+		"status": map[string]any{"featureSummaries": []any{
+			map[string]any{"featureID": "Resources", "status": "Provisioning"},
+			map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "mode is DryRun. Nothing is reconciled"},
+		}},
+	}}
+	s := summarizeSveltosDelivery(u)
+	if s.Status != "Dry run: nothing applied" || s.Issue != "" {
+		t.Errorf("status %q, issue %q", s.Status, s.Issue)
+	}
+}

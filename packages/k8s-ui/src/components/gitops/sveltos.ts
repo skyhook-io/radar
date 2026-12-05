@@ -160,7 +160,9 @@ export function sveltosFeatures(spec: SveltosProfileSpec | undefined, summary?: 
   const dryRun = spec?.syncMode === 'DryRun' || summary?.spec?.clusterProfileSpec?.syncMode === 'DryRun'
   const features = new Map(summary?.status?.featureSummaries?.map(feature => [
     feature.featureID,
-    dryRun && feature.status === 'Failed' && feature.failureMessage === DRY_RUN_MESSAGE
+    // Sveltos re-runs a dry run on every pass and never finishes it: Helm
+    // reports this failure and raw objects stay Provisioning.
+    dryRun && (feature.status === 'Provisioning' || (feature.status === 'Failed' && feature.failureMessage === DRY_RUN_MESSAGE))
       ? { featureID: feature.featureID, status: 'Dry run' }
       : feature,
   ]))
