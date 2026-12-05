@@ -309,7 +309,8 @@ Service name or an IP bypasses this check. See
 
 An ingress host left empty routes requests for any hostname. Add the hostname
 people open Radar at to `allowedHosts`; opening it by IP address needs no
-entry.
+entry. `kubectl get ingress radar -n radar` shows the ingress controller's
+address. On EKS that is usually a load balancer hostname, which needs an entry.
 
 ### Subpath Ingress (No Strip-Prefix)
 
