@@ -8,6 +8,7 @@ import { useConnection } from '../../context/ConnectionContext'
 import { refToSelectedResource } from '../../utils/navigation'
 import { FilterChips, Notice, RefreshFailedNotice, ScreenEmptyState, namespaceChip } from '../workspace/layout'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
+import { WorkspaceHeader } from '../workspace/WorkspaceHeader'
 import type { AgentSandboxListKey, AgentSandboxLists, KindRead } from './data'
 import { readingLabel } from './labels'
 import { AGENT_SANDBOX_OVERVIEW } from './routes'
@@ -68,26 +69,14 @@ export function AgentSandboxHeader({
   const chips = [...namespaceChip(namespaces, onClearNamespaces), ...filters]
   const clickableBreadcrumb = title !== AGENT_SANDBOX_OVERVIEW.label
   return (
-    <div className="px-5 pt-4 xl:px-7">
-      <div className="flex flex-wrap items-center gap-x-2">
-        <span className="flex items-center gap-1.5 text-sm text-theme-text-tertiary">
-          <Boxes className="h-3.5 w-3.5" />
-          {clickableBreadcrumb ? (
-            <button
-              type="button"
-              onClick={() => navigateTo(AGENT_SANDBOX_OVERVIEW.path)}
-              className="hover:text-theme-text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded"
-            >
-              {AGENT_SANDBOX_LABEL}
-            </button>
-          ) : (
-            AGENT_SANDBOX_LABEL
-          )}
-          <span>/</span>
-        </span>
-        <h1 className="text-lg font-semibold text-theme-text-primary">{title}</h1>
-        {actions && <div className="ml-auto">{actions}</div>}
-      </div>
+    <WorkspaceHeader
+      page="agent-sandbox"
+      icon={Boxes}
+      workspace={AGENT_SANDBOX_LABEL}
+      onWorkspace={clickableBreadcrumb ? () => navigateTo(AGENT_SANDBOX_OVERVIEW.path) : undefined}
+      title={title}
+      actions={actions}
+    >
       {subtitle && <div className="mt-0.5 text-xs text-theme-text-tertiary">{subtitle}</div>}
       {intro && <p className="mt-1 text-sm text-theme-text-secondary">{intro}</p>}
       {chips.length > 0 && (
@@ -95,7 +84,7 @@ export function AgentSandboxHeader({
           <FilterChips chips={chips} />
         </div>
       )}
-    </div>
+    </WorkspaceHeader>
   )
 }
 

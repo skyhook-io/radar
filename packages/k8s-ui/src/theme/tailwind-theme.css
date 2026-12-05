@@ -42,18 +42,19 @@
   --color-accent-muted: var(--accent-muted);
   --color-accent-text: var(--accent-text);
 
-  /* Skyhook brand (refined blue palette — more saturated) */
-  --color-skyhook: #5088CC;
-  --color-skyhook-50: #EBF2FA;
-  --color-skyhook-100: #D2E2F4;
-  --color-skyhook-200: #A8C7E8;
-  --color-skyhook-300: #7EACDC;
-  --color-skyhook-400: #6A9FE0;
-  --color-skyhook-500: #5088CC;
-  --color-skyhook-600: #4A7CC9;
-  --color-skyhook-700: #3B66A8;
-  --color-skyhook-800: #2D4E82;
-  --color-skyhook-900: #1F365C;
+  /* Brand scale utilities (`bg-skyhook-500/10` …). The values live in
+     variables.css (`--brand-*`), so a hue change there reaches every one. */
+  --color-skyhook: var(--brand-500);
+  --color-skyhook-50: var(--brand-50);
+  --color-skyhook-100: var(--brand-100);
+  --color-skyhook-200: var(--brand-200);
+  --color-skyhook-300: var(--brand-300);
+  --color-skyhook-400: var(--brand-400);
+  --color-skyhook-500: var(--brand-500);
+  --color-skyhook-600: var(--brand-600);
+  --color-skyhook-700: var(--brand-700);
+  --color-skyhook-800: var(--brand-800);
+  --color-skyhook-900: var(--brand-900);
 
   /* K8s resource type colors */
   --color-k8s-internet: #5088CC;

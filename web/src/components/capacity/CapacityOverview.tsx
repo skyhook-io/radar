@@ -36,7 +36,7 @@ import { useCapabilities, type useCapacityOverview } from "../../api/client";
 import { radarFeatureSupport } from "../../api/radarFeatures";
 import type { SelectedResource } from "../../types";
 import { actionSeverity, CapacityFreshness, capacityManagerLabel, coverageHasObservations, coverageIsDenied, coverageIsLowerBound, formatActionReasons, formatQuantity, coverageMessage, DeniedBadge, errorMessage, formatTimestamp, humanizeCode, identityToSelectedResource, InlineEmpty, integrationBlock, InventoryQuantityCell, KpiTile, LinkButton, managerStatusTone, pickWorstPressure, PoolReadyBadge, poolReadinessDetail, RefreshError, relativeTime, ScopeBadges, ScrollableContent, SectionCard, shortResourceLabel, sortedResourceEntries, worstManagerStatus, type CapacityConnectionState } from "./shared";
-import { CertaintyGlyph } from "@skyhook-io/k8s-ui";
+import { CertaintyGlyph, PageArtFrame } from "@skyhook-io/k8s-ui";
 import { Notice, ScreenEmptyState } from "../workspace/layout";
 import { ROW_HOVER, TABLE_HEAD, TABLE_WRAP, TBODY, TD, TH } from "../workspace/table";
 
@@ -384,23 +384,25 @@ export function CapacityOverview({
     <ScrollableContent>
       <div>
         <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
-          <div>
-            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-              <h1 className="text-lg font-semibold text-theme-text-primary">
-                Capacity overview
-              </h1>
-              <span className="text-xs text-theme-text-tertiary">
-                cluster capacity posture · read-only diagnosis
-              </span>
+          <PageArtFrame page="capacity">
+            <div>
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <h1 className="text-lg font-semibold text-theme-text-primary">
+                  Capacity overview
+                </h1>
+                <span className="text-xs text-theme-text-tertiary">
+                  cluster capacity posture · read-only diagnosis
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowExplain(true)}
+                className="mt-1 text-xs font-medium text-accent-text hover:underline phone:text-left"
+              >
+                Scheduling capacity ≠ actual usage — how to read these numbers
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowExplain(true)}
-              className="mt-1 text-xs font-medium text-accent-text hover:underline phone:text-left"
-            >
-              Scheduling capacity ≠ actual usage — how to read these numbers
-            </button>
-          </div>
+          </PageArtFrame>
           <div className="flex items-center gap-2 phone:flex-wrap phone:gap-y-1">
             <ScopeBadges coverage={coverage} />
             <CapacityFreshness

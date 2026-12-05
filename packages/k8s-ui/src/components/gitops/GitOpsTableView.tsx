@@ -680,6 +680,7 @@ export function GitOpsTableView({
       {/* Full-width header on top; the filter facet + content sit below it. */}
       <div className="shrink-0 border-b border-theme-border bg-theme-base px-4 py-4">
         <PageHeader
+          page="gitops"
           icon={GitBranch}
           title="GitOps"
           description="Applications and reconciliations with source, destination, sync, and health state."

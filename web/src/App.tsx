@@ -2071,7 +2071,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         resource details and embedded investigations use the available width.
         On phones, views without a phone layout can scroll inside the shell. */}
     <div
-      className={`relative flex bg-theme-base ${navCustomization.embedded ? 'h-full min-h-0' : 'h-screen'}`}
+      className={`app-canvas relative flex bg-theme-base ${navCustomization.embedded ? 'h-full min-h-0' : 'h-screen'}`}
       style={{ minWidth: investigationFillsHost || mainView === 'workload' || expandedView || (navCustomization.embedded && mainView === 'gpus') || (isMobile && (mainView === 'issues' || mainView === 'gpus'))
         ? 0 // Full-screen details, embedded investigations/GPUs, and mobile issue/GPU views fill available width.
         : (isMobile ? 360 : 800) + (showNavRail ? (navRailEffectivePinned ? 176 : 56) : 0) }}

@@ -23,6 +23,7 @@ import { useConnection } from '../../context/ConnectionContext'
 import { refToSelectedResource } from '../../utils/navigation'
 import { Notice, RefreshFailedNotice, ScreenEmptyState, Segments } from '../workspace/layout'
 import { INCOMPLETE_COVERAGE_STATES, coverageLabel } from '../workspace/coverage'
+import { WorkspaceHeader } from '../workspace/WorkspaceHeader'
 import { VELERO_GROUP } from './routes'
 
 export interface VeleroScreenProps {
@@ -206,15 +207,7 @@ export function inInstallation<T extends { namespace: string }>(rows: T[], insta
 export function VeleroWorkspaceHeader({ title, data, installation, onInstallation }: { title: string } & Pick<VeleroScreenProps, 'data' | 'installation' | 'onInstallation'>) {
   const namespaces = data.installations.map((i) => i.namespace)
   return (
-    <div className="px-5 pt-4 xl:px-7">
-      <div className="flex flex-wrap items-center gap-x-2">
-        <span className="flex items-center gap-1.5 text-sm text-theme-text-tertiary">
-          <Archive className="h-3.5 w-3.5" />
-          Velero
-          <span>/</span>
-        </span>
-        <h1 className="text-lg font-semibold text-theme-text-primary">{title}</h1>
-      </div>
+    <WorkspaceHeader page="velero" icon={Archive} workspace="Velero" title={title}>
       {data.forcedNamespace && (
         <div className="mt-0.5 text-sm text-theme-text-secondary">
           Radar is limited to namespace {data.forcedNamespace}, so only a Velero installation there is shown.
@@ -230,7 +223,7 @@ export function VeleroWorkspaceHeader({ title, data, installation, onInstallatio
           />
         </div>
       )}
-    </div>
+    </WorkspaceHeader>
   )
 }
 

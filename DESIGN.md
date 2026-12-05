@@ -51,7 +51,20 @@ Cool, professional, data-dense. A barely-blue-tinted neutral palette — not gen
 | `bg-accent-muted` | `--accent-muted` | `rgba(74,124,201,0.12)` | `rgba(106,159,224,0.18)` | Subtle accent backgrounds |
 | `text-accent-text` | `--accent-text` | `#3B66A8` | `#8BB5EA` | Accent-colored text |
 
-Full Skyhook brand scale: `--color-skyhook-50` (`#EBF2FA`) through `--color-skyhook-900` (`#1F365C`), centered on `--color-skyhook` (`#5088CC`). Available as `bg-skyhook-*` / `text-skyhook-*` utilities.
+Full brand scale: `--brand-50` (`#EBF2FA`) through `--brand-900` (`#1F365C`) in `variables.css`, available as `bg-skyhook-*` / `text-skyhook-*` utilities. It is the only place the hue is set: `--color-brand`, `--color-brand-light`, the accent, selection and glow tokens, the `skyhook-*` utilities and the topology focus ring all read from it. Never write a brand hex or `rgba(74, 124, 201, …)` elsewhere; mix from the scale (`color-mix(in srgb, var(--brand-600) 12%, transparent)`).
+
+### Where each part of the look is set
+One place each, so a change of look is a change there, not at every use:
+
+| Part | Set in | Used by |
+|---|---|---|
+| Brand hue | `--brand-*` in `packages/k8s-ui/src/theme/variables.css` | Everything brand-coloured (above) |
+| Page drawings | The renderer given to `PageArtProvider` (`packages/k8s-ui/src/components/ui/PageArt.tsx`); none by default | `PageHeader` (`page` prop), `WorkspaceHeader`, `PageArtFrame` on headers with their own layout |
+| Primary nav item states | `.nav-rail-item*` in `web/src/index.css` | `PrimaryNavRail` |
+| Typeface of figures | `.num` (and Tailwind's `tabular-nums`) in `components.css` | Counts and totals shown as figures |
+| Page floor decoration | `--canvas-decoration` in `variables.css` (`none` by default) | `.app-canvas` on the app shell |
+
+New page headers use `PageHeader` with a `page`, or `WorkspaceHeader` for a workspace screen, so they get the page's drawing when there is one.
 
 ### Semantic Status
 | Color | Variable | Hex | Use for |

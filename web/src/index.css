@@ -51,6 +51,29 @@
     background: var(--color-investigation-next-steps);
     border-color: var(--color-investigation-next-steps-border);
   }
+
+  /* Primary nav rail items (PrimaryNavRail.tsx): the colours of the resting,
+     hover and current states, set here only. The item marks the current page
+     with aria-current="page"; layout stays in the component. */
+  .nav-rail-item:not([aria-current="page"]) {
+    @apply text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary;
+  }
+  .nav-rail-item[aria-current="page"] {
+    @apply bg-skyhook-600/10 text-skyhook-700 dark:bg-skyhook-500/15 dark:text-skyhook-300;
+  }
+  /* The left-edge bar: shown on the current item, so it reads even when the row tint is soft. */
+  .nav-rail-item-bar {
+    @apply bg-skyhook-600 opacity-0 dark:bg-skyhook-400;
+  }
+  .nav-rail-item[aria-current="page"] .nav-rail-item-bar {
+    @apply opacity-100;
+  }
+  .nav-rail-item-icon {
+    @apply text-theme-text-tertiary group-hover/item:text-theme-text-secondary;
+  }
+  .nav-rail-item[aria-current="page"] .nav-rail-item-icon {
+    @apply text-skyhook-700 dark:text-skyhook-300;
+  }
 }
 
 /*
