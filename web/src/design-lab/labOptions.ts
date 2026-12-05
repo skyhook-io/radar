@@ -28,6 +28,7 @@ export const LAB_OPTIONS = {
     { value: 'paper', label: 'Paper' },
     { value: 'duo', label: 'Duotone' },
     { value: 'two-ink', label: 'Two-ink' },
+    { value: 'mixed', label: 'Two-ink light · Paper dark' },
   ],
 } as const
 

@@ -98,6 +98,12 @@ html[data-lab-glow="on"] .app-canvas .bg-theme-base {
   overflow: visible;
 }
 
+/* Mixed: each theme gets the style that reads best on it. */
+html:not(.dark) .lab-dark-only,
+html.dark .lab-light-only {
+  display: none;
+}
+
 /* Paper: pastel cut-outs, each with a small shadow. */
 .lab-art-paper :is(.b, .b2, .k, .k2, .hole, .shk) { filter: var(--lab-paper); }
 .lab-art-paper .b { fill: light-dark(color-mix(in srgb, var(--brand-200) 60%, var(--brand-300)), var(--brand-300)); }

@@ -33,7 +33,15 @@ export function DesignLab({ children }: { children: ReactNode }) {
 
   const art = open ? state.art : 'off'
   const render = useCallback<PageArtRenderer>(
-    (page) => (art === 'off' ? null : <PageDrawing page={page} drawingStyle={art} />),
+    (page) =>
+      art === 'off' ? null : art === 'mixed' ? (
+        <>
+          <span className="lab-light-only"><PageDrawing page={page} drawingStyle="two-ink" /></span>
+          <span className="lab-dark-only"><PageDrawing page={page} drawingStyle="paper" /></span>
+        </>
+      ) : (
+        <PageDrawing page={page} drawingStyle={art} />
+      ),
     [art],
   )
 
