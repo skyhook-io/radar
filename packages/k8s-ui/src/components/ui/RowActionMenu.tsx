@@ -197,7 +197,7 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
           role="menu"
           inert={!open}
           className={clsx(
-            'absolute right-0 z-50 min-w-[180px] rounded-lg border border-theme-border bg-theme-surface py-1 shadow-xl',
+            'absolute right-0 z-50 min-w-[180px] rounded-lg border border-theme-border bg-theme-raised py-1 shadow-xl',
             openUp ? 'bottom-full mb-1 origin-bottom-right' : 'top-full mt-1 origin-top-right',
             TRANSITION_MENU,
             isOpen

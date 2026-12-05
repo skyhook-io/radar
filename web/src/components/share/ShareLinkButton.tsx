@@ -250,7 +250,7 @@ export function ShareLinkButton({ path, subject, size = 'md' }: ShareLinkButtonP
           onKeyDown={onMenuKeyDown}
           style={{ position: 'fixed', top: anchor.top, right: anchor.right, width: MENU_WIDTH, ...overlayTransitionStyle(isOpen, 'menu') }}
           className={clsx(
-            'z-[130] origin-top-right rounded-lg border border-theme-border bg-theme-surface p-1 shadow-theme-lg',
+            'z-[130] origin-top-right rounded-lg border border-theme-border bg-theme-raised p-1 shadow-theme-lg',
             TRANSITION_MENU,
             isOpen ? 'scale-100 opacity-100' : 'pointer-events-none scale-95 opacity-0',
           )}

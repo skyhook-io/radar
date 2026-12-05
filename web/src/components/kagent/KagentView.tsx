@@ -1,5 +1,5 @@
 import { useLocation } from 'react-router-dom'
-import { PaneLoader } from '@skyhook-io/k8s-ui'
+import { PageArtFrame, PaneLoader } from '@skyhook-io/k8s-ui'
 import { useAPIResources } from '../../api/apiResources'
 import { useCapabilities, useRadarFeature } from '../../api/client'
 import { useKagentWorkspace, type KagentRef } from '../../api/kagent'
@@ -67,16 +67,18 @@ export function KagentView({ namespaces, onOpenResource }: WorkspaceScreenProps)
           {query.data && (
             <ScreenBody>
               <header className="flex flex-wrap items-baseline justify-between gap-2">
-                <h1 className="text-lg font-semibold text-theme-text-primary">
-                  <span className="font-normal text-theme-text-tertiary">kagent / </span>
-                  {route.screen === 'overview'
-                    ? 'Overview'
-                    : route.screen === 'mcpservers'
-                      ? 'MCP servers'
-                      : route.screen === 'models'
-                        ? 'Models'
-                        : 'Agents'}
-                </h1>
+                <PageArtFrame page="kagent">
+                  <h1 className="text-lg font-semibold text-theme-text-primary">
+                    <span className="font-normal text-theme-text-tertiary">kagent / </span>
+                    {route.screen === 'overview'
+                      ? 'Overview'
+                      : route.screen === 'mcpservers'
+                        ? 'MCP servers'
+                        : route.screen === 'models'
+                          ? 'Models'
+                          : 'Agents'}
+                  </h1>
+                </PageArtFrame>
                 <button
                   type="button"
                   onClick={() => {

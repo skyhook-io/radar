@@ -438,6 +438,7 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
           toolbar). */}
       <div className="shrink-0 border-b border-theme-border px-4 py-4">
         <PageHeader
+          page="applications"
           icon={Boxes}
           title={title}
           description={description}

@@ -2035,7 +2035,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         of every view with no way to scroll to it. Views without a phone layout
         scroll sideways at desktop width instead (see PHONE_READY_VIEWS). */}
     <div
-      className={`relative flex bg-theme-base ${navCustomization.embedded ? 'h-full min-h-0' : 'h-screen'}`}
+      className={`app-canvas relative flex bg-theme-base ${navCustomization.embedded ? 'h-full min-h-0' : 'h-screen'}`}
       style={{ minWidth: investigationFillsHost || (isMobile && mainView === 'issues')
         ? 0 // Embedded investigations fill the host; mobile issue rows adapt beside the rail.
         : (isMobile ? 360 : 800) + (showNavRail ? (navRailEffectivePinned ? 176 : 56) : 0) }}
@@ -3022,7 +3022,7 @@ function GitHubStarButton() {
       {showCallout && (
         <div
           ref={calloutRef}
-          className="absolute top-full right-0 mt-2 w-64 p-3 bg-theme-surface border border-theme-border rounded-lg shadow-lg z-50"
+          className="absolute top-full right-0 mt-2 w-64 p-3 bg-theme-raised border border-theme-border rounded-lg shadow-lg z-50"
         >
           {/* Arrow */}
           <div className="absolute -top-1.5 right-4 w-3 h-3 bg-theme-surface border-l border-t border-theme-border rotate-45" />

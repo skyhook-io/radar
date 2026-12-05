@@ -349,7 +349,7 @@ function ProbeOptionsMenu({ probePath, onApplyProbePath }: { probePath?: string;
         </button>
       </Tooltip>
       {open && (
-        <div className="absolute right-0 mt-1 z-20 w-72 rounded-lg border border-theme-border bg-theme-surface shadow-theme-lg p-1 text-xs">
+        <div className="absolute right-0 mt-1 z-20 w-72 rounded-lg border border-theme-border bg-theme-raised shadow-theme-lg p-1 text-xs">
           {!editing ? (
             <button type="button" onClick={() => setEditing(true)} className="w-full text-left px-2 py-1.5 rounded hover:bg-theme-hover flex items-center gap-2 text-theme-text-primary">
               <Pencil className="w-3.5 h-3.5 shrink-0" /> Customize what we test…

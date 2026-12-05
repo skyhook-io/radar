@@ -210,6 +210,7 @@ export function HelmView({ namespaces, selectedRelease, onReleaseClick }: HelmVi
         {/* Page header — consistent across views; the tabs + search sit below. */}
         <div className="px-4 pt-4 pb-1">
           <PageHeader
+            page="helm"
             icon={Package}
             title="Helm"
             description="Installed Helm releases and the chart catalog for this cluster."
