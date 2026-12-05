@@ -82,7 +82,10 @@ Argo CD and Flux policy for inline configuration. Namespaced reads use
 namespace visibility and ClusterProfile uses the cluster-scoped kind grant.
 `rbac.crdGroups.sveltos` controls collection and the matching default caller
 grants. AI context omits inline Helm values and patches, including those copied
-into a ClusterSummary.
+into a ClusterSummary. ClusterConfigurations (what each profile applied to a
+cluster) are granted. ClusterReports are withheld: their dry-run diffs can hold
+Secret data, which Radar redacts from its own readers but a direct grant would
+return through kubectl.
 
 The table cites the source for each exception. Arbitrary Crossplane MR/XR/Claim
 groups, collector-only integrations and custom `rbac.additionalCrdGroups` are not

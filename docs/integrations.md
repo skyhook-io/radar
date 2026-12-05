@@ -1017,8 +1017,12 @@ are redacted in its column and drawer; the YAML view and MCP show the object as 
 | ClusterProfile, Profile | `config.projectsveltos.io/v1beta1` | Generic | Yes | Rows and profile details |
 | ClusterSummary | `config.projectsveltos.io/v1beta1` | Generic | Yes | Delivery by cluster |
 | SveltosCluster | `lib.projectsveltos.io/v1beta1` | Generic | Yes | Links from delivery targets |
+| ClusterConfiguration | `config.projectsveltos.io/v1beta1` | Generic | No | What each profile applied to a cluster |
+| ClusterReport | `config.projectsveltos.io/v1beta1` | Generic | No | Dry-run plans, with Secret-bearing diffs withheld |
 
 See [Sveltos profiles](gitops.md#sveltos-profiles) for delivery, ownership, Issues and access.
+
+A ClusterReport's dry-run diffs are whole objects, so Sveltos puts a Secret's deployed and proposed data in them, and a Helm "Update Values" diff can hold values rendered from Secrets. Radar replaces those messages with a "withheld" note on every read path (the cache, direct reads, MCP), so the report, its YAML and the AI context never carry them; other diffs stay. `openreports.io` serves its own ClusterReport, which is left alone. In auth-enabled mode, ClusterReports and ClusterConfigurations need the caller's own `list`/`get` of the kind, as Secrets do, because seeing a cluster registration namespace must not reveal other teams' objects on managed clusters. Radar Cloud's default caller roles grant ClusterConfigurations and withhold ClusterReports, which kubectl would return unredacted.
 
 `GET /api/sveltos/destinations` inventories SveltosCluster registrations and Cluster API Clusters named by a profile's current `status.matchingClusters`. Radar uses the registration's `spec.workloadIdentity.endpoint`, or reads a kubeconfig Secret in the registration's namespace and takes the server from its current context. Sveltos defaults to `<name>-sveltos-kubeconfig`. When no key is configured, the Secret must contain exactly one key. Cluster API uses `<name>-kubeconfig`, key `value`. Pull-mode registrations report `pull-mode`.
 
