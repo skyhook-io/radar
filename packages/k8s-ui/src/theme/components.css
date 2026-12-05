@@ -153,14 +153,14 @@
   /* ── INNER CARDS ── */
 
   .card-inner {
-    background: var(--bg-base);
+    background: var(--bg-well);
     border-radius: 0.375rem;
     border: 1px solid var(--border-subtle);
     padding: 0.5rem;
   }
 
   .card-inner-lg {
-    background: var(--bg-base);
+    background: var(--bg-well);
     border-radius: 0.625rem;
     border: 1px solid var(--border-subtle);
     padding: 0.75rem;

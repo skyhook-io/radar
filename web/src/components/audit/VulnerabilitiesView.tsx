@@ -336,7 +336,7 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
               value={queryDraft}
               onChange={(e) => update((p) => (e.target.value ? p.set('q', e.target.value) : p.delete('q')))}
               placeholder="Image, CVE, package or workload"
-              className="w-72 rounded-lg border border-theme-border-light bg-theme-base py-1.5 pl-9 pr-3 text-sm text-theme-text-primary placeholder-theme-text-disabled focus:outline-none focus:ring-2 focus:ring-[var(--color-radar-accent,var(--accent))]"
+              className="w-72 rounded-lg border border-theme-border-light bg-theme-field py-1.5 pl-9 pr-3 text-sm text-theme-text-primary placeholder-theme-text-disabled focus:outline-none focus:ring-2 focus:ring-[var(--color-radar-accent,var(--accent))]"
             />
           </div>
         </div>

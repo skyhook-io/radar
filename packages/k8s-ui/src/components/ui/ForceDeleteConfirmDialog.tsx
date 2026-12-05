@@ -167,7 +167,7 @@ export function ForceDeleteConfirmDialog({
             type="checkbox"
             checked={forceDelete}
             onChange={(e) => setForceDelete(e.target.checked)}
-            className="w-4 h-4 rounded border-theme-border bg-theme-base text-red-600 focus:ring-red-500 focus:ring-offset-0"
+            className="w-4 h-4 rounded border-theme-border bg-theme-field text-red-600 focus:ring-red-500 focus:ring-offset-0"
           />
           <span>Force delete (strips finalizers and bypasses grace period)</span>
         </label>}

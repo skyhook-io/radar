@@ -109,7 +109,7 @@ function SchemaBrowser({ data, theme, onCopy }: CRDSchemaBrowserProps) {
     <div className="sticky top-0 z-10 flex flex-wrap items-center gap-3 border-b border-theme-border bg-theme-surface p-3">
       {mode === 'fields' ? <SchemaFieldFilter value={filter} onChange={setFilter} /> : <p className="min-w-0 flex-1 text-xs text-theme-text-tertiary">The {version?.name} schema exactly as the CRD declares it</p>}
       {versions.length > 1 && <div className="flex items-center gap-2 text-xs text-theme-text-secondary"><span>Version</span><SelectMenu ariaLabel="Schema version" value={version?.name ?? ''} onChange={setPicked} options={versions.map(v => ({ value: v.name, label: v.name, description: [v.storage && 'storage', v.deprecated && 'deprecated', !v.served && 'not served', !v.schema?.openAPIV3Schema && 'schema not received'].filter(Boolean).join(' · ') }))} /></div>}
-      <div className="flex rounded-md border border-theme-border bg-theme-base p-0.5 text-xs">
+      <div className="flex rounded-md border border-theme-border bg-theme-well p-0.5 text-xs">
         {(['fields', 'raw'] as const).map(value => <button key={value} type="button" aria-pressed={mode === value} onClick={() => setMode(value)} className={`rounded px-2 py-1 ${mode === value ? 'bg-theme-elevated text-theme-text-primary' : 'text-theme-text-tertiary hover:text-theme-text-secondary'}`}>{value === 'fields' ? 'Fields' : 'Raw'}</button>)}
       </div>
       {mode === 'fields' && results && <p className="text-xs text-theme-text-tertiary">{results.total} matching {results.total === 1 ? 'field' : 'fields'}{results.total > 200 ? ' — showing 200; narrow the filter' : ''}</p>}

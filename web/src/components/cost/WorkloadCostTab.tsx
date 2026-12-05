@@ -219,7 +219,7 @@ export function WorkloadCostTab({ kind, namespace, name }: WorkloadCostTabProps)
             </div>
             <div className="min-w-0">
               {trendLoading ? (
-                <div className="flex h-[240px] items-center justify-center rounded-md border border-dashed border-theme-border bg-theme-base/60 text-sm text-theme-text-tertiary">
+                <div className="flex h-[240px] items-center justify-center rounded-md border border-dashed border-theme-border bg-theme-well/60 text-sm text-theme-text-tertiary">
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                   Loading historical cost…
                 </div>
@@ -229,7 +229,7 @@ export function WorkloadCostTab({ kind, namespace, name }: WorkloadCostTabProps)
                   currency={trendCurrency}
                 />
               ) : (
-                <div className="flex h-[240px] items-center justify-center rounded-md border border-dashed border-theme-border bg-theme-base/60 px-4 text-sm text-theme-text-tertiary">
+                <div className="flex h-[240px] items-center justify-center rounded-md border border-dashed border-theme-border bg-theme-well/60 px-4 text-sm text-theme-text-tertiary">
                   {trendWithholding ? (
                     <CostTrendWithheldNote withholding={trendWithholding} />
                   ) : (
@@ -243,13 +243,13 @@ export function WorkloadCostTab({ kind, namespace, name }: WorkloadCostTabProps)
       </section>
 
       {state === 'partial_missing_history' && !historyUnsupported && !trendWithholding && (
-        <div className="flex items-start gap-2 rounded-lg border border-theme-border bg-theme-base px-3 py-2 text-sm text-theme-text-secondary">
+        <div className="flex items-start gap-2 rounded-lg border border-theme-border bg-theme-well px-3 py-2 text-sm text-theme-text-secondary">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-theme-text-tertiary" />
           <span>Current cost is available, but historical workload owner metrics are not available for this range.</span>
         </div>
       )}
       {state === 'partial_missing_current' && (
-        <div className="flex items-start gap-2 rounded-lg border border-theme-border bg-theme-base px-3 py-2 text-sm text-theme-text-secondary">
+        <div className="flex items-start gap-2 rounded-lg border border-theme-border bg-theme-well px-3 py-2 text-sm text-theme-text-secondary">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-theme-text-tertiary" />
           <span>
             Historical cost is available, but current workload allocation metrics are not available.

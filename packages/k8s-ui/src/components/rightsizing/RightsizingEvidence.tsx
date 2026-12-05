@@ -122,7 +122,7 @@ function FitCard({
       (!row.recommendationReason || reason !== 'recommendation_withheld'),
   )
   return (
-    <div className="rounded-md border border-theme-border bg-theme-base/60 p-3">
+    <div className="rounded-md border border-theme-border bg-theme-well/60 p-3">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-semibold uppercase tracking-wide text-theme-text-tertiary">
           {row.resource}

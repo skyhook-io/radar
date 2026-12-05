@@ -131,7 +131,7 @@ function DirectionSection({
           No explicit {direction} rules
         </div>
       ) : (
-        <div className="divide-y divide-theme-border-subtle rounded-md border border-theme-border-subtle bg-theme-base/40">
+        <div className="divide-y divide-theme-border-subtle rounded-md border border-theme-border-subtle bg-theme-well/40">
           {rules.map((rule, index) => (
             <FlowRow
               key={index}

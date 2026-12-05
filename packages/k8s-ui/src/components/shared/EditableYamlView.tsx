@@ -450,7 +450,7 @@ export function EditableYamlView({
                   checked={force}
                   disabled={isPending}
                   onChange={(e) => setForce(e.target.checked)}
-                  className="w-3.5 h-3.5 rounded border-theme-border bg-theme-base"
+                  className="w-3.5 h-3.5 rounded border-theme-border bg-theme-well"
                 />
                 Force
               </label>

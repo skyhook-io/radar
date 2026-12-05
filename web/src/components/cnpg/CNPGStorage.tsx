@@ -185,7 +185,7 @@ const CLUSTER_STATE_BADGE: Record<string, 'warning' | 'error' | 'info'> = {
 function VolumeRow({ v, stated, wal }: { v: CNPGStorageVolume; stated: StatedOnce; wal?: CNPGStorageWAL }) {
   const resizing = v.resize.pending || (v.resize.conditions?.length ?? 0) > 0 || !!v.resize.allocatedStatus
   return (
-    <div className="grid gap-1 rounded-lg border border-theme-border bg-theme-base p-3 xl:row-span-3 xl:grid-rows-subgrid">
+    <div className="grid gap-1 rounded-lg border border-theme-border bg-theme-well p-3 xl:row-span-3 xl:grid-rows-subgrid">
       <div className="mb-2 space-y-1">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm font-medium text-theme-text-primary">{roleTitle(v)}</span>
@@ -611,7 +611,7 @@ function ResizeDialog({
           id="cnpg-resize-size"
           value={size}
           onChange={(e) => setSize(e.target.value)}
-          className="w-40 rounded-lg border border-theme-border bg-theme-base px-2 py-1 font-mono text-sm"
+          className="w-40 rounded-lg border border-theme-border bg-theme-field px-2 py-1 font-mono text-sm"
         />
       </div>
     </ActionConfirmDialog>

@@ -110,7 +110,7 @@ export function GitOpsWriteWarning({
     return (
       <div
         className={clsx(
-          'flex items-center gap-2 rounded-lg border border-theme-border bg-theme-base px-3 py-2 text-xs text-theme-text-secondary',
+          'flex items-center gap-2 rounded-lg border border-theme-border bg-theme-well px-3 py-2 text-xs text-theme-text-secondary',
           className,
         )}
       >
@@ -161,7 +161,7 @@ export function GitOpsWriteWarning({
     return (
       <div
         className={clsx(
-          'flex items-start gap-2 rounded-lg border border-theme-border bg-theme-base px-3 py-2 text-xs text-theme-text-secondary',
+          'flex items-start gap-2 rounded-lg border border-theme-border bg-theme-well px-3 py-2 text-xs text-theme-text-secondary',
           className,
         )}
       >

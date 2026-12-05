@@ -46,7 +46,7 @@ export function DNSBody({ data }: { data: EvidenceDataOf<"dns"> }) {
       {rules.map((rule) => (
         <div
           key={`${rule.namespace}-${rule.name}-${rule.key}-${rule.line}`}
-          className="rounded-md border border-theme-border bg-theme-base/40 p-2"
+          className="rounded-md border border-theme-border bg-theme-well/40 p-2"
         >
           <div className="flex flex-wrap gap-1.5">
             {source(rule)}
@@ -76,7 +76,7 @@ export function DNSBody({ data }: { data: EvidenceDataOf<"dns"> }) {
       {(data.dns.coreDNSFindings ?? []).map((finding, index) => (
         <div
           key={`legacy-${finding.namespace}-${finding.name}-${index}`}
-          className="rounded-md border border-theme-border bg-theme-base/40 p-2"
+          className="rounded-md border border-theme-border bg-theme-well/40 p-2"
         >
           <div className="flex flex-wrap gap-1.5">{source(finding)}</div>
           {(finding.reason || finding.message) && (
@@ -105,7 +105,7 @@ export function NetworkBody({ data }: { data: EvidenceDataOf<"network"> }) {
         {stats.map(([label, value]) => (
           <div
             key={label}
-            className="rounded-md border border-theme-border bg-theme-base/40 px-2 py-1.5 text-center"
+            className="rounded-md border border-theme-border bg-theme-well/40 px-2 py-1.5 text-center"
           >
             <div className="font-mono text-sm font-semibold text-theme-text-primary">
               {value}
@@ -117,7 +117,7 @@ export function NetworkBody({ data }: { data: EvidenceDataOf<"network"> }) {
         ))}
       </div>
       {network.diagnosis ? (
-        <div className="rounded-md border border-theme-border bg-theme-base/40 px-2.5 py-2">
+        <div className="rounded-md border border-theme-border bg-theme-well/40 px-2.5 py-2">
           <p className="text-xs font-medium leading-relaxed text-theme-text-primary">
             {network.diagnosis.summary}
           </p>
@@ -137,7 +137,7 @@ export function NetworkBody({ data }: { data: EvidenceDataOf<"network"> }) {
           {network.routes.map((route, index) => (
             <li
               key={`${route.route}-${route.target ?? ""}-${index}`}
-              className="flex min-w-0 items-start gap-2 rounded-md border border-theme-border/70 bg-theme-base/30 px-2.5 py-2"
+              className="flex min-w-0 items-start gap-2 rounded-md border border-theme-border/70 bg-theme-well/30 px-2.5 py-2"
             >
               <StatusDot
                 tone={networkOutcomeTone(route.outcome, route.benign)}
@@ -223,7 +223,7 @@ export function RelationshipsBody({
           {data.nodes.map((node) => (
             <span
               key={node.id}
-              className="inline-flex items-center gap-1 rounded-md border border-theme-border bg-theme-base px-2 py-1 text-xs"
+              className="inline-flex items-center gap-1 rounded-md border border-theme-border bg-theme-well px-2 py-1 text-xs"
             >
               <Badge tone="structural" size="sm">
                 {node.kind}
@@ -242,7 +242,7 @@ export function RelationshipsBody({
               key={
                 edge.id ?? `${edge.source}-${edge.target}-${edge.type}-${index}`
               }
-              className="flex min-w-0 items-center gap-1.5 rounded bg-theme-base/50 px-2 py-1.5 font-mono text-xs text-theme-text-secondary"
+              className="flex min-w-0 items-center gap-1.5 rounded bg-theme-well/50 px-2 py-1.5 font-mono text-xs text-theme-text-secondary"
             >
               <span className="truncate">{edge.source}</span>
               <span className="shrink-0 text-theme-text-tertiary">→</span>
@@ -299,7 +299,7 @@ export function TopologyBody({ data }: { data: EvidenceDataOf<"topology"> }) {
 
 function TopologyStat({ label, value }: { label: string; value: number }) {
   return (
-    <div className="rounded-md border border-theme-border bg-theme-base/40 px-3 py-2">
+    <div className="rounded-md border border-theme-border bg-theme-well/40 px-3 py-2">
       <div className="font-mono text-lg font-semibold text-theme-text-primary">
         {value}
       </div>

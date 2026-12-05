@@ -639,7 +639,7 @@ function InfoStep({
             {showReadme ? 'Hide' : 'Show'} Chart README
           </button>
           {showReadme && (
-            <div className="mt-3 p-4 bg-theme-base/50 rounded-lg text-xs overflow-auto max-h-96">
+            <div className="mt-3 p-4 bg-theme-well/50 rounded-lg text-xs overflow-auto max-h-96">
               <Markdown allowImages>{readme}</Markdown>
             </div>
           )}
@@ -775,7 +775,7 @@ function ValuesStep({ valuesYaml, setValuesYaml, yamlError, setYamlError, chartD
                 }}
               />
             ) : (
-              <div className="flex flex-col items-center justify-center py-8 text-theme-text-tertiary bg-theme-base/30 rounded-lg">
+              <div className="flex flex-col items-center justify-center py-8 text-theme-text-tertiary bg-theme-well/30 rounded-lg">
                 <p className="text-sm">No default values available for this chart</p>
                 <p className="text-xs mt-1 text-theme-text-disabled">
                   {homeUrl ? 'Check the documentation for available options' : 'You can add custom values manually'}
@@ -1064,7 +1064,7 @@ function InstallingStep({
       </div>
 
       {/* Progress logs */}
-      <div className="bg-theme-base rounded-lg border border-theme-border overflow-hidden">
+      <div className="bg-theme-well rounded-lg border border-theme-border overflow-hidden">
         <div className="flex items-center gap-2 px-4 py-2 border-b border-theme-border bg-theme-elevated/50">
           <Terminal className="w-4 h-4 text-theme-text-tertiary" />
           <span className="text-xs font-medium text-theme-text-secondary">Install Progress</span>

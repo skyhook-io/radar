@@ -227,7 +227,7 @@ function CurlResponseDialog({
         </div>
 
         <Collapse open={showHeaders} className="mx-4">
-          <pre className="text-xs bg-theme-base mt-4 rounded p-3 overflow-auto max-h-48 text-theme-text-secondary font-mono whitespace-pre">
+          <pre className="text-xs bg-theme-well mt-4 rounded p-3 overflow-auto max-h-48 text-theme-text-secondary font-mono whitespace-pre">
             {Object.entries(result.headers).map(([k, v]) => `${k}: ${v}`).join('\n') || '(no headers)'}
           </pre>
         </Collapse>
@@ -242,7 +242,7 @@ function CurlResponseDialog({
               <span className="badge-sm bg-theme-elevated text-theme-text-secondary border border-theme-border">{label}</span>
               {result.body && <CopyButton text={text} />}
             </div>
-            <pre className="flex-1 text-xs bg-theme-base rounded p-3 overflow-auto text-theme-text-primary font-mono whitespace-pre">
+            <pre className="flex-1 text-xs bg-theme-well rounded p-3 overflow-auto text-theme-text-primary font-mono whitespace-pre">
               {text || '(empty response body)'}
             </pre>
           </div>
@@ -340,13 +340,13 @@ export function CurlPanel({
         <select
           value={scheme}
           onChange={(e) => setScheme(e.target.value as 'http' | 'https')}
-          className="bg-theme-base border border-theme-border rounded px-2 py-1 text-xs text-theme-text-primary font-mono"
+          className="bg-theme-field border border-theme-border rounded px-2 py-1 text-xs text-theme-text-primary font-mono"
           aria-label="Scheme"
         >
           <option value="http">http</option>
           <option value="https">https</option>
         </select>
-        <div className="flex-1 min-w-0 flex items-center bg-theme-base border border-theme-border rounded px-2 focus-within:border-blue-500">
+        <div className="flex-1 min-w-0 flex items-center bg-theme-field border border-theme-border rounded px-2 focus-within:border-blue-500">
           <span className="text-xs text-theme-text-tertiary font-mono select-none pointer-events-none">/</span>
           <Input
             value={path}
@@ -385,7 +385,7 @@ export function CurlPanel({
           )}
 
           <Collapse open={showHeaders}>
-            <pre className="text-xs bg-theme-base rounded p-2 overflow-auto max-h-32 text-theme-text-secondary font-mono whitespace-pre">
+            <pre className="text-xs bg-theme-well rounded p-2 overflow-auto max-h-32 text-theme-text-secondary font-mono whitespace-pre">
               {Object.entries(result.headers).map(([k, v]) => `${k}: ${v}`).join('\n') || '(no headers)'}
             </pre>
           </Collapse>
@@ -403,7 +403,7 @@ export function CurlPanel({
                   fade signals "more below"; when it fits, no fade and no "view full"
                   (there's nothing more to see). */}
               <div className="relative">
-                <pre ref={peekRef} className="text-xs bg-theme-base rounded p-2 overflow-hidden max-h-24 text-theme-text-primary font-mono whitespace-pre-wrap break-words">
+                <pre ref={peekRef} className="text-xs bg-theme-well rounded p-2 overflow-hidden max-h-24 text-theme-text-primary font-mono whitespace-pre-wrap break-words">
                   {peek.text || '(empty response body)'}
                 </pre>
                 {result.body && peekOverflows && (

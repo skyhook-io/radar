@@ -35,7 +35,7 @@ export function ArgoResourceDiff({ diff, loading, error, fallbackDrift }: ArgoRe
     // own shape reads as "content arriving here" without the page-level radar
     // loader shouting for attention.
     return (
-      <div className="rounded-md border border-theme-border bg-theme-base/50 p-3" aria-busy="true" aria-label="Loading diff">
+      <div className="rounded-md border border-theme-border bg-theme-well/50 p-3" aria-busy="true" aria-label="Loading diff">
         <div className="mb-2 flex items-center gap-1.5 text-[11px] text-theme-text-tertiary">
           <GitCompare className="h-3.5 w-3.5 shrink-0" />
           <span>Loading diff…</span>
@@ -92,7 +92,7 @@ export function ArgoResourceDiff({ diff, loading, error, fallbackDrift }: ArgoRe
       {unchanged ? (
         <p className="text-[11px] text-theme-text-tertiary">No differences between the Git-rendered desired state and live cluster state.</p>
       ) : (
-        <div className="max-h-80 overflow-auto rounded-md border border-theme-border bg-theme-base/50">
+        <div className="max-h-80 overflow-auto rounded-md border border-theme-border bg-theme-well/50">
           <UnifiedDiffBody desired={diff.desired} live={diff.live} />
         </div>
       )}

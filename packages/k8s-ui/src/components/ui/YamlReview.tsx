@@ -207,7 +207,7 @@ export function YamlReview({
           </div>
         </div>
         <div className="ml-auto flex items-center gap-2">
-          <div className="flex rounded-md border border-theme-border bg-theme-base p-0.5 text-xs">
+          <div className="flex rounded-md border border-theme-border bg-theme-well p-0.5 text-xs">
             <button
               type="button"
               onClick={() => {
@@ -236,7 +236,7 @@ export function YamlReview({
               type="checkbox"
               checked={hideUnchanged}
               onChange={(event) => setHideUnchanged(event.target.checked)}
-              className="h-3.5 w-3.5 rounded border-theme-border bg-theme-base"
+              className="h-3.5 w-3.5 rounded border-theme-border bg-theme-field"
             />
             Collapse unchanged
           </label>
@@ -399,7 +399,7 @@ export function YamlReview({
               type="checkbox"
               checked={unavailableAcknowledged}
               onChange={(event) => setUnavailableAcknowledged(event.target.checked)}
-              className="mt-0.5 h-3.5 w-3.5 rounded border-theme-border bg-theme-base"
+              className="mt-0.5 h-3.5 w-3.5 rounded border-theme-border bg-theme-field"
             />
             <span>
               Apply with {unavailable.length} unverified document

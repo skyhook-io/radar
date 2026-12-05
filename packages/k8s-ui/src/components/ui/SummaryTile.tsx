@@ -55,7 +55,7 @@ export function SummaryTile({
   )
   if (!onClick) {
     return (
-      <div className="rounded-md border border-theme-border bg-theme-base px-3 py-2 phone:flex-1 phone:basis-0 phone:whitespace-nowrap phone:px-2 phone:py-1.5">
+      <div className="rounded-md border border-theme-border bg-theme-well px-3 py-2 phone:flex-1 phone:basis-0 phone:whitespace-nowrap phone:px-2 phone:py-1.5">
         {value$}
         {label$}
       </div>

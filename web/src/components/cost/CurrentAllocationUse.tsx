@@ -118,7 +118,7 @@ function AllocationUseItem({
   use: string
 }) {
   return (
-    <div className="flex items-center justify-between gap-3 rounded-md bg-theme-base px-2.5 py-2">
+    <div className="flex items-center justify-between gap-3 rounded-md bg-theme-well px-2.5 py-2">
       <span className="flex items-center gap-2">
         <span className={clsx('h-2.5 w-2.5 rounded-sm', colorClass)} />
         {label}

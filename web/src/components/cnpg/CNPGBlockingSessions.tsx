@@ -181,7 +181,7 @@ function InstanceResources({ namespace, inst }: { namespace: string; inst: CNPGS
     )
   }
   return (
-    <div className="rounded-lg border border-theme-border bg-theme-base px-3 py-2 text-sm">
+    <div className="rounded-lg border border-theme-border bg-theme-well px-3 py-2 text-sm">
       <div className="font-mono text-xs font-semibold">
         {inst.pod} <span className="font-sans font-normal text-theme-text-tertiary">{inst.role}</span>
       </div>
@@ -207,7 +207,7 @@ function SessionRow({ node, depth, namespace, cluster, data }: { node: BlockingN
   const victims = countVictims(node)
   const waiting = s.waitEventType === 'Lock'
   return (
-    <div className="my-1 rounded-lg border border-theme-border bg-theme-base p-3">
+    <div className="my-1 rounded-lg border border-theme-border bg-theme-well p-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
         <span className="font-mono font-semibold">pid {s.pid}</span>
         {depth === 0 && victims > 0 && <span className={clsx('text-xs font-medium', toneTextClass('unhealthy'))}>blocks {victims}</span>}

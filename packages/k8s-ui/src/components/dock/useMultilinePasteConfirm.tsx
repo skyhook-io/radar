@@ -64,7 +64,7 @@ export function useMultilinePasteConfirm(): { confirmPaste: PasteConfirmer; past
           type="checkbox"
           checked={dontAskAgain}
           onChange={(e) => setDontAskAgain(e.target.checked)}
-          className="w-4 h-4 rounded border-theme-border bg-theme-base accent-amber-500"
+          className="w-4 h-4 rounded border-theme-border bg-theme-field accent-amber-500"
         />
         <span>Don&apos;t ask again this session</span>
       </label>

@@ -166,7 +166,7 @@ function LogsTab({ detail }: { detail: SubstrateActorDetail }) {
         {(view === 'all' || view === 'containers') && containers.length > 1 && (
           <label className="flex items-center gap-2 text-xs text-theme-text-secondary">
             Container
-            <select value={container} onChange={(e) => setContainer(e.target.value)} className="rounded border border-theme-border bg-theme-base px-1.5 py-0.5 font-mono text-xs text-theme-text-primary">
+            <select value={container} onChange={(e) => setContainer(e.target.value)} className="rounded border border-theme-border bg-theme-field px-1.5 py-0.5 font-mono text-xs text-theme-text-primary">
               <option value="">every container</option>
               {containers.map((c) => <option key={c} value={c}>{c}</option>)}
             </select>

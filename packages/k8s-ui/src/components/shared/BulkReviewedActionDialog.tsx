@@ -479,7 +479,7 @@ export function BulkReviewedActionDialog({
           </div>
         )}
 
-        <div className="max-h-48 overflow-y-auto rounded-lg border border-theme-border bg-theme-base/60 p-2.5 text-xs">
+        <div className="max-h-48 overflow-y-auto rounded-lg border border-theme-border bg-theme-well/60 p-2.5 text-xs">
           <div className="mb-1.5 font-medium text-theme-text-secondary">Selected targets ({items.length})</div>
           <ul className="space-y-1.5">
             {entries.map((entry) => {

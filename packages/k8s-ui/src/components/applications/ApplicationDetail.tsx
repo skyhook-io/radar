@@ -2672,7 +2672,7 @@ function ApplicationHistoryView({
                         event.target.value as ApplicationHistoryRange,
                       )
                     }
-                    className="h-8 rounded-md border border-theme-border bg-theme-base px-2 text-xs text-theme-text-primary"
+                    className="h-8 rounded-md border border-theme-border bg-theme-well px-2 text-xs text-theme-text-primary"
                   >
                     {rangeOptions.map((option) => (
                       <option key={option.value} value={option.value}>
@@ -3298,7 +3298,7 @@ function ApplicationScopeSelector({
     return selectedWorkload ? (
       <StaticWorkloadScope workload={selectedWorkload} />
     ) : (
-      <span className="inline-flex max-w-[min(48vw,34rem)] items-center gap-2 rounded-md bg-theme-base px-2.5 py-1.5 text-sm ring-1 ring-inset ring-theme-border">
+      <span className="inline-flex max-w-[min(48vw,34rem)] items-center gap-2 rounded-md bg-theme-well px-2.5 py-1.5 text-sm ring-1 ring-inset ring-theme-border">
         <Boxes
           className="h-4 w-4 shrink-0 text-theme-text-secondary"
           aria-hidden
@@ -3386,7 +3386,7 @@ function ApplicationScopeSelector({
               </span>
             </div>
             {workloads.length > 8 && (
-              <label className="mt-2 flex items-center gap-2 rounded-md bg-theme-base px-2 py-1 ring-1 ring-inset ring-theme-border">
+              <label className="mt-2 flex items-center gap-2 rounded-md bg-theme-well px-2 py-1 ring-1 ring-inset ring-theme-border">
                 <Search
                   className="h-3.5 w-3.5 shrink-0 text-theme-text-tertiary"
                   aria-hidden
@@ -3573,7 +3573,7 @@ function DeploymentSourceLogo({ source }: { source: AppSourceRef }) {
 
 function StaticWorkloadScope({ workload }: { workload: AppWorkload }) {
   return (
-    <span className="inline-flex max-w-[min(48vw,34rem)] items-center gap-2 rounded-md bg-theme-base px-2.5 py-1.5 text-sm ring-1 ring-inset ring-theme-border">
+    <span className="inline-flex max-w-[min(48vw,34rem)] items-center gap-2 rounded-md bg-theme-well px-2.5 py-1.5 text-sm ring-1 ring-inset ring-theme-border">
       <WorkloadKindIcon workload={workload} />
       <span className="min-w-0 truncate font-medium text-theme-text-primary">
         {workload.name}

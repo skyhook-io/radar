@@ -376,7 +376,7 @@ export function SetImageDialog({
             Loading current images…
           </div>
         ) : loadError && !inventory ? (
-          <div className="rounded-lg border border-theme-border bg-theme-base px-4 py-6 text-center">
+          <div className="rounded-lg border border-theme-border bg-theme-well px-4 py-6 text-center">
             <p className="text-sm text-theme-text-primary">
               Couldn’t load container images
             </p>
@@ -393,7 +393,7 @@ export function SetImageDialog({
         ) : inventory ? (
           <div className="space-y-4">
             {loadError && (
-              <div className="rounded-md border border-theme-border bg-theme-base px-3 py-2 text-xs">
+              <div className="rounded-md border border-theme-border bg-theme-well px-3 py-2 text-xs">
                 <p className="font-medium text-theme-text-primary">Refresh required</p>
                 <p className="mt-1 text-theme-text-secondary">
                   Radar couldn’t verify the latest images and ownership. {loadError}
@@ -409,7 +409,7 @@ export function SetImageDialog({
               </div>
             )}
             {!ownershipResolved && (
-              <div className="rounded-md border border-theme-border bg-theme-base px-3 py-2 text-xs">
+              <div className="rounded-md border border-theme-border bg-theme-well px-3 py-2 text-xs">
                 <p className="font-medium text-theme-text-primary">Management ownership unavailable</p>
                 <p className="mt-1 text-theme-text-secondary">
                   The host must verify GitOps and Helm ownership before Radar can safely update a live image.
@@ -417,7 +417,7 @@ export function SetImageDialog({
               </div>
             )}
             {targetDiffers && (
-              <div className="rounded-md border border-theme-border bg-theme-base px-3 py-2 text-xs text-theme-text-secondary">
+              <div className="rounded-md border border-theme-border bg-theme-well px-3 py-2 text-xs text-theme-text-secondary">
                 This Rollout reads its Pod template from{' '}
                 <span className="font-mono text-theme-text-primary">
                   {inventory.target.kind} {inventory.target.namespace}/
@@ -574,7 +574,7 @@ function ContainerImageGroup({
                   aria-invalid={empty || undefined}
                   spellCheck={false}
                   className={clsx(
-                    'min-w-0 rounded-md border bg-theme-base px-2.5 py-2 font-mono text-xs text-theme-text-primary outline-none focus:ring-1 disabled:opacity-50',
+                    'min-w-0 rounded-md border bg-theme-field px-2.5 py-2 font-mono text-xs text-theme-text-primary outline-none focus:ring-1 disabled:opacity-50',
                     empty
                       ? 'border-red-500/60 focus:border-red-500 focus:ring-red-500'
                       : 'border-theme-border focus:border-skyhook-500 focus:ring-skyhook-500',

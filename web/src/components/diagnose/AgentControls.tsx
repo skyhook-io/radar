@@ -35,7 +35,7 @@ export function Segmented<T extends string | boolean>({
           {label}
         </div>
       )}
-      <div className="flex gap-1 rounded-lg border border-theme-border bg-theme-base p-1">
+      <div className="flex gap-1 rounded-lg border border-theme-border bg-theme-well p-1">
         {options.map((o) => (
           <button
             key={String(o.value)}
@@ -115,7 +115,7 @@ function TextField({
         value={value}
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full rounded-md border border-theme-border bg-theme-base px-2 py-1.5 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary"
+        className="w-full rounded-md border border-theme-border bg-theme-field px-2 py-1.5 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary"
       />
       {hint && (
         <p className="mt-1 text-[11px] leading-snug text-theme-text-tertiary">
@@ -315,7 +315,7 @@ export function AgentControls({
               )}
             </>
           ) : shownProfile === "safeguarded" ? (
-            <div className="flex items-start gap-1.5 rounded border border-theme-border bg-theme-base p-2 text-[11px] leading-snug text-theme-text-secondary">
+            <div className="flex items-start gap-1.5 rounded border border-theme-border bg-theme-well p-2 text-[11px] leading-snug text-theme-text-secondary">
               <ShieldCheck className="mt-0.5 h-3 w-3 shrink-0 text-accent" />
               <span>
                 Radar always runs this agent with safeguards.

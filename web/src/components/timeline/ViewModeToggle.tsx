@@ -1,6 +1,6 @@
 export function ViewModeToggle({ viewMode, onViewModeChange }: { viewMode: 'list' | 'swimlane', onViewModeChange: (mode: 'list' | 'swimlane') => void }) {
   return (
-    <div className="flex items-center gap-1 bg-theme-base rounded-lg p-0.5 border border-theme-border">
+    <div className="flex items-center gap-1 bg-theme-well rounded-lg p-0.5 border border-theme-border">
       <button
         type="button"
         onClick={() => onViewModeChange('list')}

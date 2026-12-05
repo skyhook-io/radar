@@ -39,7 +39,7 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
 
 function AgentRow({ agent }: { agent: AgentInstall }) {
   return (
-    <div className="rounded-lg border border-theme-border bg-theme-base p-3">
+    <div className="rounded-lg border border-theme-border bg-theme-well p-3">
       <div className="mb-2 flex items-center justify-between gap-2">
         <span className="text-sm font-medium text-theme-text-primary">
           {agent.label}

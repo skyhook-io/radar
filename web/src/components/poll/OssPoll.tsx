@@ -500,7 +500,7 @@ function PollDialog({
                 }}
                 aria-describedby="oss-poll-email-help"
                 aria-invalid={emailMissing || undefined}
-                className="mt-1.5 w-full rounded-md border border-theme-border bg-theme-base px-3 py-2 text-sm text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:ring-2 focus:ring-accent/40"
+                className="mt-1.5 w-full rounded-md border border-theme-border bg-theme-field px-3 py-2 text-sm text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:ring-2 focus:ring-accent/40"
               />
               <p id="oss-poll-email-help" className="mt-1.5 text-xs text-theme-text-secondary">
                 {POLL_COPY.emailHelp}
@@ -731,7 +731,7 @@ function QuestionView({
             rows={question.kind === 'text' ? 4 : 2}
             placeholder={question.textPlaceholder}
             onChange={(e) => onChange({ text: e.target.value })}
-            className="w-full resize-y rounded-md border border-theme-border bg-theme-base px-3 py-2 text-sm text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:ring-2 focus:ring-accent/40"
+            className="w-full resize-y rounded-md border border-theme-border bg-theme-field px-3 py-2 text-sm text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:ring-2 focus:ring-accent/40"
           />
         </div>
       )}
