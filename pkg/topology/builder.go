@@ -7217,7 +7217,8 @@ func ExactAccessCRD(gvr schema.GroupVersionResource) bool {
 	return gvr.Group == "aquasecurity.github.io" || gvr.Group == "metallb.io" && gvr.Resource == "bgppeers" ||
 		gvr.Group == "api.kagent.dev" && (gvr.Resource == "remotemcpservers" || gvr.Resource == "modelconfigs" ||
 			gvr.Resource == "harnesses" || gvr.Resource == "sandboxtemplates") ||
-		gvr.Group == "config.projectsveltos.io" && (gvr.Resource == "clusterreports" || gvr.Resource == "clusterconfigurations")
+		gvr.Group == "config.projectsveltos.io" && (gvr.Resource == "clusterreports" || gvr.Resource == "clusterconfigurations") ||
+		gvr.Group == "lib.projectsveltos.io" && (gvr.Resource == "configurationbundles" || gvr.Resource == "healthcheckreports" || gvr.Resource == "eventreports")
 }
 
 type exactCRDProvider interface {
