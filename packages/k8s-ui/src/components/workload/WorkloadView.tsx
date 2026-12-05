@@ -1396,6 +1396,7 @@ export function WorkloadView({
         </Tooltip>
       </>
     )
+  const wrapHeader = inlineBadges && !truncateName
   const utilityActions = (
     <>
       {diagnoseAction}
@@ -1406,7 +1407,7 @@ export function WorkloadView({
           disabled={isRefreshAnimating}
           className={clsx(
             'p-1.5 hover:bg-theme-elevated rounded disabled:opacity-50 transition-colors duration-500',
-            !utilityActionsInTabs && 'mt-0.5',
+            !utilityActionsInTabs && !wrapHeader && 'mt-0.5',
             refreshPhase === 'success' ? 'text-emerald-400' : 'text-theme-text-secondary hover:text-theme-text-primary'
           )}
           aria-label="Refresh"
@@ -1434,7 +1435,7 @@ export function WorkloadView({
           {namespace && namespace !== '_' && namespaceNote}
         </div>
       }
-      wrapHeader={inlineBadges && !truncateName}
+      wrapHeader={wrapHeader}
       subheader={resourceGone ? undefined : subheader}
       nav={
         breadcrumb || hideBackButton ? undefined : (
@@ -1548,7 +1549,7 @@ export function WorkloadView({
             <Tooltip content="Collapse to drawer" delay={150} position="bottom">
               <button
                 onClick={onCollapseToDrawer}
-                className="p-1.5 mt-0.5 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded-lg transition-colors"
+                className={clsx('p-1.5 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded-lg transition-colors', !wrapHeader && 'mt-0.5')}
                 aria-label="Collapse to drawer"
               >
                 <Minimize2 className="w-5 h-5" />
