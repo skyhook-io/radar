@@ -25,7 +25,7 @@
 
   .btn-brand {
     background-color: var(--color-brand);
-    color: white;
+    color: var(--on-brand);
     border-radius: 0.625rem;
     transition: background-color 0.15s ease;
   }

@@ -59,6 +59,7 @@ One place each, so a change of look is a change there, not at every use:
 | Part | Set in | Used by |
 |---|---|---|
 | Brand hue | `--brand-*` in `packages/k8s-ui/src/theme/variables.css` | Everything brand-coloured (above) |
+| Text on a brand fill | `--on-brand` (`text-on-brand`) in `variables.css` | `.btn-brand`, current-step and count chips on `bg-accent` / `bg-skyhook-*` |
 | Page drawings | The renderer given to `PageArtProvider` (`packages/k8s-ui/src/components/ui/PageArt.tsx`); none by default | `PageHeader` (`page` prop), `WorkspaceHeader`, `PageArtFrame` on headers with their own layout |
 | Primary nav item states | `.nav-rail-item*` in `web/src/index.css` | `PrimaryNavRail` |
 | Typeface of figures | `.num` (and Tailwind's `tabular-nums`) in `components.css` | Counts and totals shown as figures |

@@ -189,7 +189,7 @@ function DateTimeField({ label, valueMs, onChange, nowMs }: {
                   className={clsx(
                     'h-7 rounded text-xs tabular-nums transition-colors',
                     isSelected
-                      ? 'bg-accent font-semibold text-white'
+                      ? 'bg-accent font-semibold text-on-brand'
                       : isToday
                         ? 'font-semibold text-accent-text hover:bg-theme-hover'
                         : 'text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary',
