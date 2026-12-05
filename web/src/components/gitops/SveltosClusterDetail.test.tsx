@@ -62,7 +62,7 @@ async function renderCluster({
   document.body.append(host)
   const root = createRoot(host)
   const group = capi ? capiGroup : registrationGroup
-  const path = `/gitops/detail/${capi ? 'clusters' : 'sveltosclusters'}/fleet/${name}?group=${group}`
+  const path = `/gitops/detail/${capi ? 'clusters' : 'sveltosclusters'}/fleet/${name}?apiGroup=${group}`
   await act(async () => root.render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={client}>

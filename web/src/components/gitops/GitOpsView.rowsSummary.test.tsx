@@ -98,7 +98,7 @@ it('loads registrations and delivery for a discovered Sveltos fleet in the selec
     expect(lists).toHaveBeenCalledWith('sveltosclusters', { group: clusterGroup, namespaces: ['fleet'], summary: true })
     await act(async () => clusterTab()!.click())
     const spokeB = [...host.querySelectorAll('tbody tr')].find(row => row.textContent?.includes('fleet/spoke-b'))
-    expect(spokeB?.querySelector('a')?.getAttribute('href')).toBe(`/gitops/detail/sveltosclusters/fleet/spoke-b?group=${clusterGroup}`)
+    expect(spokeB?.querySelector('a')?.getAttribute('href')).toBe(`/gitops/detail/sveltosclusters/fleet/spoke-b?apiGroup=${clusterGroup}`)
     expect(spokeB?.textContent).toContain('1 failed · 1 blocked')
   } finally {
     await act(async () => root.unmount())

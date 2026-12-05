@@ -160,9 +160,8 @@ export function GitOpsView({ namespaces, onOpenResource, onClearNamespaces, onOp
     const [, , kind, ns, rawName] = location.pathname.split('/').filter(Boolean)
     const params = new URLSearchParams(location.search)
     const group = params.get('apiGroup')
-    const clusterGroup = params.get('group')
-    const clusterKind = kind === 'sveltosclusters' && clusterGroup === SVELTOS_CLUSTER_GROUP ? 'SveltosCluster'
-      : kind === 'clusters' && clusterGroup === SVELTOS_CAPI_GROUP ? 'Cluster' : undefined
+    const clusterKind = kind === 'sveltosclusters' && group === SVELTOS_CLUSTER_GROUP ? 'SveltosCluster'
+      : kind === 'clusters' && group === SVELTOS_CAPI_GROUP ? 'Cluster' : undefined
     if (clusterKind && ns && ns !== '_' && rawName) {
       const target = sveltosClusterRef(clusterKind, decodePathPart(ns), decodePathPart(rawName))
       return <SveltosClusterDetail key={location.pathname + location.search} target={target} onOpenResource={onOpenResource} />
@@ -1278,7 +1277,7 @@ function gitOpsDetailPath(kind: string, namespace: string, name: string): string
 function sveltosClusterLocation(ref: SveltosClusterRef) {
   return {
     pathname: gitOpsDetailPath(ref.kind === 'Cluster' ? 'clusters' : 'sveltosclusters', ref.namespace, ref.name),
-    search: new URLSearchParams({ group: apiVersionToGroup(ref.apiVersion) }).toString(),
+    search: new URLSearchParams({ apiGroup: apiVersionToGroup(ref.apiVersion) }).toString(),
   }
 }
 
