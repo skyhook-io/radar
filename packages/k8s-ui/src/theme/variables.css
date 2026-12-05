@@ -34,6 +34,8 @@
 
   --color-brand: light-dark(var(--brand-600), var(--brand-400));
   --color-brand-light: light-dark(var(--brand-700), var(--brand-text-on-dark));
+  /* Text and icons on a brand-coloured fill (brand buttons, current-step chips, count pills). */
+  --on-brand: white;
 
   /* ── Semantic status (theme-independent) ── */
   --color-success: #22C55E;

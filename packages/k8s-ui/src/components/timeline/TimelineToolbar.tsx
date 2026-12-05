@@ -721,7 +721,7 @@ function KindsMenu({ kindFilter, onKindFilterChange, kindOptions }: KindsMenuPro
         <Boxes className="w-4 h-4" />
         <span>Kinds</span>
         {activeCount > 0 && (
-          <span className="inline-flex min-w-[1.25rem] justify-center rounded-full bg-accent px-1.5 text-xs font-medium text-white tabular-nums">
+          <span className="inline-flex min-w-[1.25rem] justify-center rounded-full bg-accent px-1.5 text-xs font-medium text-on-brand tabular-nums">
             {activeCount}
           </span>
         )}

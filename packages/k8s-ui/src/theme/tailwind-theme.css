@@ -41,6 +41,7 @@
   --color-accent-light: var(--accent-light);
   --color-accent-muted: var(--accent-muted);
   --color-accent-text: var(--accent-text);
+  --color-on-brand: var(--on-brand);
 
   /* Brand scale utilities (`bg-skyhook-500/10` …). The values live in
      variables.css (`--brand-*`), so a hue change there reaches every one. */
