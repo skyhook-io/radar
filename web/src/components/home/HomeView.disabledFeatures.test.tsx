@@ -124,7 +124,7 @@ vi.mock('./ClusterHealthCard', () => ({
 vi.mock('./TopologyPreview', () => ({ TopologyPreview: () => <div /> }))
 vi.mock('./HelmSummary', () => ({ HelmSummary: () => <div /> }))
 vi.mock('./ActivitySummary', () => ({ ActivitySummary: () => <div /> }))
-vi.mock('./TrafficSummary', () => ({ TrafficSummary: () => <div /> }))
+vi.mock('./TrafficSummary', () => ({ TrafficSummary: () => <div data-testid="traffic-card">TrafficSummary</div> }))
 vi.mock('../diagnose/LocalDiagnoseAction', () => ({
   IssueDiagnoseButton: () => null,
   useIssueDiagnoseShown: () => false,
@@ -181,10 +181,11 @@ async function renderHome(disabledFeatures?: DisabledFeature[]) {
 }
 
 describe('HomeView disabledFeatures', () => {
-  it('renders Cost, Capacity, Audit cards, vulnerabilities row, and upgrade link by default', async () => {
+  it('renders Cost, Capacity, Audit, and Traffic cards, vulnerabilities row, and upgrade link by default', async () => {
     await renderHome(undefined)
     expect(container.querySelector('[data-testid="cost-card"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="capacity-card"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="traffic-card"]')).not.toBeNull()
     const audit = container.querySelector('[data-testid="audit-card"]')
     expect(audit).not.toBeNull()
     expect(audit?.getAttribute('data-has-vulns')).toBe('yes')
@@ -219,5 +220,14 @@ describe('HomeView disabledFeatures', () => {
     expect(health?.getAttribute('data-vuln-tools')).toBe('no')
     expect(container.querySelector('[data-testid="cost-card"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="capacity-card"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="traffic-card"]')).not.toBeNull()
+  })
+
+  it('omits TrafficSummary when traffic is disabled', async () => {
+    await renderHome(['traffic'])
+    expect(container.querySelector('[data-testid="traffic-card"]')).toBeNull()
+    expect(container.querySelector('[data-testid="cost-card"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="capacity-card"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="audit-card"]')).not.toBeNull()
   })
 })

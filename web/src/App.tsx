@@ -382,6 +382,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const openLocalTerminal = useOpenLocalTerminal()
   const navCustomization = useNavCustomization()
   const checksDisabled = navCustomization.disabledFeatures?.includes('checks') ?? false
+  const trafficDisabled = navCustomization.disabledFeatures?.includes('traffic') ?? false
   // The AI panel is an absolute slot in the body frame (the column under the header):
   // it reserves a right gutter on the CONTENT only, so the navbar + nav rail stay
   // static. contentGutter is the docked panel width (0 when closed/overlay/maximized).
@@ -2489,7 +2490,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                         showPolicyEffect={showPolicyEffect}
                         onShowPolicyEffectChange={setShowPolicyEffect}
                         showFleetMode={displayedTopology?.nodes?.some(n => FLEET_MODE_KINDS.has(n.kind as NodeKind)) ?? false}
-                        onNavigateToTraffic={() => setMainView('traffic')}
+                        onNavigateToTraffic={trafficDisabled ? undefined : () => setMainView('traffic')}
                         leadingSlot={
                           <FreshnessControl
                             mode="auto"

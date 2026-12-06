@@ -8,6 +8,7 @@ import { NavCustomizationProvider, type DisabledFeature } from '../../context/Na
 import { CostView } from '../cost/CostView'
 import { CapacityView } from '../capacity/CapacityView'
 import { AuditView } from '../audit/AuditView'
+import { TrafficView } from '../traffic/TrafficView'
 
 vi.mock('../rightsizing/RightsizingScanView', () => ({
   RightsizingScanView: () => <div data-testid="rightsizing-scan-view">RightsizingScanView</div>,
@@ -95,4 +96,12 @@ describe('disabled feature routes render Not available without fetching', () => 
       expect(fetchSpy).not.toHaveBeenCalled()
     },
   )
+
+  it('renders Not available on /traffic without fetching when traffic is disabled', async () => {
+    await renderRoute('/traffic', ['traffic'], <TrafficView namespaces={[]} />)
+    expect(container.textContent).toContain('Not available')
+    expect(container.textContent).toContain("Live Traffic isn't available.")
+    expect(container.textContent).not.toContain('for your role')
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
 })

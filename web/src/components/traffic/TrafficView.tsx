@@ -16,6 +16,8 @@ import { isCancelledError, useQueryClient } from '@tanstack/react-query'
 import { useDock, useDockReservedHeight } from '../dock'
 import { AlertBanner, EmptyState, PaneLoader, FreshnessControl } from '@skyhook-io/k8s-ui'
 import { useConnection } from '../../context/ConnectionContext'
+import { useIsFeatureDisabled } from '../../context/NavCustomization'
+import { FeatureUnavailableState } from '../ui/FeatureUnavailableState'
 import { useDesktopBlobDownload } from '../../hooks/useDesktopDownload'
 import { Tooltip } from '../ui/Tooltip'
 import { SEVERITY_TEXT } from '@skyhook-io/k8s-ui/utils/badge-colors'
@@ -397,6 +399,14 @@ interface TrafficViewProps {
 }
 
 export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
+  const trafficDisabled = useIsFeatureDisabled('traffic')
+  if (trafficDisabled) {
+    return <FeatureUnavailableState feature="Live Traffic" />
+  }
+  return <TrafficViewContent namespaces={namespaces} onSetNamespaces={onSetNamespaces} />
+}
+
+function TrafficViewContent({ namespaces, onSetNamespaces }: TrafficViewProps) {
   const { connection } = useConnection()
   const desktopBlobDownload = useDesktopBlobDownload()
   const [wizardState, setWizardState] = useState<TrafficWizardState>('detecting')

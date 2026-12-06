@@ -72,6 +72,7 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
   const costDisabled = useIsFeatureDisabled('cost')
   const capacityDisabled = useIsFeatureDisabled('capacity')
   const checksDisabled = useIsFeatureDisabled('checks')
+  const trafficDisabled = useIsFeatureDisabled('traffic')
   const karpenterState = capabilities.karpenter?.state
   const capacityCardPossible = !capacityDisabled && (
     karpenterState === 'available' || karpenterState === 'denied' || karpenterState === 'not_detected'
@@ -193,12 +194,14 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
                 Cost card self-hides via BandItem's empty:hidden when OpenCost is absent,
                 leaving Traffic + Helm to stretch rather than stranding an empty cell. */}
             <div className="flex flex-wrap gap-6">
-              <BandItem>
-                <TrafficSummary
-                  data={data.trafficSummary}
-                  onNavigate={() => onNavigateToView('traffic')}
-                />
-              </BandItem>
+              {!trafficDisabled && (
+                <BandItem>
+                  <TrafficSummary
+                    data={data.trafficSummary}
+                    onNavigate={() => onNavigateToView('traffic')}
+                  />
+                </BandItem>
+              )}
               <BandItem>
                 <HelmSummary
                   data={helmData}

@@ -208,4 +208,51 @@ describe('WorkloadView disabledFeatures', () => {
       router.dispose()
     }
   })
+
+  it('hides the Live Traffic action when traffic is disabled', async () => {
+    client.setQueryData(['capabilities'], {
+      exec: true,
+      localTerminal: false,
+      logs: true,
+      portForward: true,
+      secrets: true,
+      secretsUpdate: true,
+      helmWrite: true,
+      nodeWrite: true,
+      features: { trafficRecords: true },
+    })
+    client.setQueryData(['traffic-sources', 'recent'], {
+      detected: [{ name: 'hubble', status: 'available' }],
+      notDetected: [],
+    })
+    const router = createMemoryRouter([{ path: '*', element: <WorkloadViewRoute /> }], {
+      initialEntries: [{ pathname: '/workload/deployments/shop/api', search: '?apiGroup=apps' }],
+    })
+    const renderAt = async (disabledFeatures?: DisabledFeature[]) => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={client}>
+            <CapabilitiesProvider>
+              <ToastProvider>
+                <DockProvider>
+                  <NavCustomizationProvider value={{ embedded: true, disabledFeatures }}>
+                    <RouterProvider router={router} />
+                  </NavCustomizationProvider>
+                </DockProvider>
+              </ToastProvider>
+            </CapabilitiesProvider>
+          </QueryClientProvider>,
+        )
+      })
+    }
+    try {
+      await renderAt(undefined)
+      expect(host.textContent).toContain('Live traffic')
+
+      await renderAt(['traffic'])
+      expect(host.textContent).not.toContain('Live traffic')
+    } finally {
+      router.dispose()
+    }
+  })
 })
