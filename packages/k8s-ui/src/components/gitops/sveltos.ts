@@ -561,7 +561,8 @@ export function normalizeSveltosForTargets(
   const reason = rows.length === 1 ? firstSveltosReasonLine(sveltosTargetReason(rows[0])) : undefined
   return {
     ...row,
-    sync: [...new Set(rows.map(label))].join(' · ') + (reason ? ` · ${reason}` : ''),
+    sync: [...new Set(rows.map(label))].join(' · '),
+    sveltosReason: reason,
     sveltosFailedTargets: current.filter(target => ['failed', 'conflict', 'wouldConflict'].includes(target.state)).length,
     sveltosState: profile.spec?.syncMode === 'DryRun' && worst !== 'failed' && worst !== 'wouldConflict' ? 'dry-run' : worst,
     destination: rows.map(target => `${target.ref.namespace}/${target.ref.name}`).join(', '),

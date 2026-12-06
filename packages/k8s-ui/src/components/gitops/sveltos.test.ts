@@ -131,12 +131,13 @@ describe('Sveltos GitOps rows from controller observations', () => {
     const updating = normalizeSveltosForTargets(canary, new Set([key('spoke-a')]), index, coverage)!
     const waiting = normalizeSveltosForTargets(canary, new Set([key('spoke-b')]), index, coverage)!
     expect(updating.sveltosState).toBe('failed')
-    expect(updating.sync).toMatch(/^Failed · /)
+    expect(updating.sync).toBe('Failed')
+    expect(updating.sveltosReason).toContain('canary-ready')
     expect(updating.sveltosFailedTargets).toBe(1)
     expect(updating.destination).toBe('fleet/spoke-a')
     expect(waiting.sveltosState).toBe('waiting')
     expect(waiting.sveltosFailedTargets).toBe(0)
-    expect(waiting.sync).toMatch(/^Waiting for rollout/)
+    expect(waiting.sync).toBe('Waiting for rollout')
     expect(waiting.id).toBe(updating.id)
 
     const untargeted = live.profiles.find(p => p.metadata.name === 'prod-only')!

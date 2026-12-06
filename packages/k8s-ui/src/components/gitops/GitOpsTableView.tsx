@@ -164,6 +164,8 @@ export interface GitOpsRow {
   sveltosFailedTargets?: number
   /** The worst delivery state across a Sveltos profile's targets. */
   sveltosState?: SveltosTargetState
+  /** Why a Sveltos row has its state on one target, shown as one truncated line. */
+  sveltosReason?: string
   health: string
   suspended: boolean
   /**
@@ -1482,7 +1484,10 @@ function GitOpsTable({
               <TableCell>{row.project || '-'}</TableCell>
               <TableCell>
                 {row.tool === 'sveltos'
-                  ? <span className={clsx("text-xs", row.sveltosFailedTargets ? "font-medium text-semantic-error" : "text-theme-text-secondary")}>{row.sync}</span>
+                  ? <>
+                    <span className={clsx("text-xs", row.sveltosFailedTargets ? "font-medium text-semantic-error" : "text-theme-text-secondary")}>{row.sync}</span>
+                    {row.sveltosReason && <span className="block max-w-[16rem] truncate text-[11px] text-theme-text-tertiary" title={row.sveltosReason}>{row.sveltosReason}</span>}
+                  </>
                   : row.terminating
                   ? <span className="text-[11px] text-theme-text-tertiary">—</span>
                   : (
