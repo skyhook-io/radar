@@ -432,6 +432,7 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
       { arg: 'namespace', desc: 'resource namespace (required for Argo CD, Flux, and Sveltos Profile; omit for ClusterProfile)' },
       { arg: 'kind', desc: 'Flux resource kind (e.g. kustomization, helmrelease) or Sveltos kind (ClusterProfile, Profile)' },
       { arg: 'resource_version', desc: 'Sveltos only: bind write to a reviewed resourceVersion; omit to bind to the version just read' },
+      { arg: 'uid', desc: 'Sveltos only: bind write to a reviewed object UID; omit to skip UID check' },
     ],
   },
   {

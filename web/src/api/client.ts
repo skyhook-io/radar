@@ -165,9 +165,17 @@ function markOidcLoginRedirect(now: number): void {
 // and handles 401 responses globally. Merges caller-provided headers with
 // auth headers from the config module so library consumers (Radar Hub) can
 // inject Authorization bearer tokens without each call site knowing.
+export interface ApiFetchOptions {
+  /** Explicit API base used to look up X-Radar-Connection instead of the global base. */
+  apiBase?: string
+  /** Explicit connection ID; pass `undefined` to omit X-Radar-Connection even when the global base has one. */
+  connectionId?: string | undefined
+}
+
 export function apiFetch(
   input: RequestInfo | URL,
   init?: RequestInit,
+  options?: ApiFetchOptions,
 ): Promise<Response> {
   const headers = new Headers(init?.headers);
   for (const [k, v] of Object.entries(getAuthHeaders())) {
@@ -175,7 +183,12 @@ export function apiFetch(
   }
   // Name the connection this tab is on, so the server can refuse a write
   // meant for a cluster it no longer serves (see connectionBinding.ts).
-  const connection = connectionHeaderValue();
+  const hasExplicitConnection = options !== undefined && 'connectionId' in options;
+  const connection = hasExplicitConnection
+    ? options.connectionId
+    : options?.apiBase
+      ? connectionHeaderValue(options.apiBase)
+      : connectionHeaderValue();
   if (connection && !headers.has(CONNECTION_HEADER)) headers.set(CONNECTION_HEADER, connection);
   return fetch(input, {
     credentials: getCredentialsMode(),
@@ -438,7 +451,7 @@ export async function fetchJSON<T>(
   apiBase?: string,
 ): Promise<T> {
   const requestInit = init instanceof AbortSignal ? { signal: init } : init;
-  const response = await apiFetch(apiUrl(path, apiBase), requestInit);
+  const response = await apiFetch(apiUrl(path, apiBase), requestInit, apiBase ? { apiBase } : undefined);
   if (!response.ok) {
     const { body, unknownRoute } = await readErrorResponse(response);
     throw new ApiError(
@@ -2261,9 +2274,13 @@ export function useVersionCheck() {
  * answer /api/capabilities (see radarControlBlocked). Controls requiring
  * affirmative support instead get `blockedReason` while checking or unavailable.
  */
-export function useRadarFeature(feature: RadarFeature) {
-  const { data: capabilities, isError: capabilitiesFailed } = useCapabilities()
-  const { data: versionInfo } = useQuery<VersionInfo>(versionCheckQueryOptions(getApiBase()))
+export function useRadarFeature(feature: RadarFeature, options?: { enabled?: boolean }) {
+  const enabled = options?.enabled ?? true
+  const { data: capabilities, isError: capabilitiesFailed } = useCapabilities({ enabled })
+  const { data: versionInfo } = useQuery<VersionInfo>({
+    ...versionCheckQueryOptions(getApiBase()),
+    enabled,
+  })
   const { radarVersion } = useRadarUpgradeHost()
   const currentVersion = versionInfo?.currentVersion || radarVersion
   const latestVersion = versionInfo?.latestVersion
@@ -2462,15 +2479,17 @@ export function useRuntimeStats(enabled: boolean = true) {
 }
 
 // Capabilities (RBAC-based feature flags)
-export function useCapabilities() {
+export function useCapabilities(options?: { enabled?: boolean }) {
+  const enabled = options?.enabled ?? true;
   const connected = useClusterConnected();
   return useQuery<Capabilities>({
     queryKey: ["capabilities"],
     queryFn: () => fetchJSON("/capabilities"),
+    enabled,
     staleTime: 60000, // 1 minute - cached on backend too
     // Re-check periodically so transient failures self-correct, but not while
     // the cluster is down: reconnecting refreshes every query anyway.
-    refetchInterval: (query) => connected ? capabilitiesRefetchInterval(query, 60000) : false,
+    refetchInterval: (query) => enabled && connected ? capabilitiesRefetchInterval(query, 60000) : false,
   });
 }
 
@@ -3151,28 +3170,15 @@ export async function fetchGitOpsWriteEvidence(
   },
   options?: { apiBase?: string },
 ): Promise<GitOpsWriteEvidence> {
-  if (!options?.apiBase) {
-    return fetchJSON<GitOpsWriteEvidence>("/gitops/write-evidence", {
+  return fetchJSON<GitOpsWriteEvidence>(
+    "/gitops/write-evidence",
+    {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
-    });
-  }
-  const response = await apiFetch(apiUrl("/gitops/write-evidence", options.apiBase), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) {
-    const { body: errBody, unknownRoute } = await readErrorResponse(response);
-    throw new ApiError(
-      errBody.error || httpStatusMessage(response.status, response.statusText),
-      response.status,
-      errBody,
-      { unknownRoute },
-    );
-  }
-  return response.json();
+    },
+    options?.apiBase,
+  );
 }
 
 // Full Git-rendered desired-vs-live diff for one Argo CD managed resource.

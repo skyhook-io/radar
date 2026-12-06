@@ -116,7 +116,7 @@ export function useGitOpsWriteGuard({
   // the Application whose status lists the object.
   const canFetchEvidence = !lookupPending && (checkLiveManager || ((managed || needsManagerEvidence) && !targetLookupFailed && !ownership.lookupError))
 
-  const evidenceFeature = useRadarFeature('gitopsWriteEvidence')
+  const evidenceFeature = useRadarFeature('gitopsWriteEvidence', { enabled: enabled && !normalizedExplicitApiBase })
   const evidenceQuery = useQuery({
     // The API base identifies the cluster when a host switches it (Radar Hub).
     queryKey: ['gitops-write-evidence', effectiveApiBase, target.kind, target.group, target.namespace, target.name, paths, ownerRef, manager, ...(normalizedExplicitApiBase ? [] : evidenceFeature.gatedKey)],

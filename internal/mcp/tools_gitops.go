@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"k8s.io/client-go/dynamic"
 
@@ -26,6 +27,7 @@ type manageGitOpsInput struct {
 	Namespace       string  `json:"namespace,omitempty" jsonschema:"resource namespace (omit for ClusterProfile)"`
 	Name            string  `json:"name" jsonschema:"resource name"`
 	ResourceVersion *string `json:"resource_version,omitempty" jsonschema:"Sveltos only: reviewed resourceVersion; omit to bind to read"`
+	UID             *string `json:"uid,omitempty" jsonschema:"Sveltos only: reviewed UID; omit to skip check"`
 
 	// ArgoCD sync options (all optional; ignored for FluxCD/Sveltos).
 	Revision    string   `json:"revision,omitempty" jsonschema:"sync: single-source branch/tag/SHA. Omit: pin matching compared revisions, else resolve at run time. Branches float on retry."`
@@ -39,14 +41,33 @@ type manageGitOpsInput struct {
 	HistoryID *int64 `json:"history_id,omitempty" jsonschema:"rollback only — status.history[].id from get_resource Application (first is 0); auto-sync must be off; before Argo CD 2.12, rollback across a single-source/multi-source change or of a multi-source entry can deploy wrong revisions or render nothing; prune can delete resources."`
 }
 
+// manageGitOpsInputSchema keeps resource_version and uid as non-nullable strings
+// so explicit JSON null is rejected as invalid input on every tool instead of
+// silently decoding to nil like an omitted field.
+func manageGitOpsInputSchema() *jsonschema.Schema {
+	schema, err := jsonschema.For[manageGitOpsInput](nil)
+	if err != nil {
+		panic(err)
+	}
+	for _, field := range []string{"resource_version", "uid"} {
+		schema.Properties[field].Type = "string"
+		schema.Properties[field].Types = nil
+	}
+	return schema
+}
+
 // GitOps tool handler
 
 func handleManageGitOps(ctx context.Context, req *mcp.CallToolRequest, input manageGitOpsInput) (*mcp.CallToolResult, any, error) {
 	_, wasBound := k8s.AdmissionFrom(ctx)
 	_, boundCtx, admitErr := k8s.BoundServingAdmission(ctx)
 	if admitErr != nil {
-		if wasBound {
-			if _, hasServing := k8s.ServingAdmission(); hasServing {
+		if serving, hasServing := k8s.ServingAdmission(); hasServing {
+			if captured, hasCaptured := k8s.AdmissionFrom(boundCtx); hasCaptured &&
+				captured.Connection() == serving.Connection() && captured.ID() == serving.ID() {
+				return nil, nil, readErrorf(readreason.ReadError, "Radar is busy updating cluster configuration; no change was applied — retry in a moment.")
+			}
+			if wasBound {
 				return nil, nil, readErrorf(readreason.ConnectionChanged, "Radar's cluster connection changed (a context switch or reconnect); no change was applied.")
 			}
 		}
@@ -245,8 +266,15 @@ func handleSveltosManageGitOps(ctx context.Context, dynClient dynamic.Interface,
 			return nil, nil, fmt.Errorf("resource_version must not be empty when provided (omit to bind to the version read)")
 		}
 	}
+	var expectedUID string
+	if input.UID != nil {
+		expectedUID = *input.UID
+		if expectedUID == "" {
+			return nil, nil, fmt.Errorf("uid must not be empty when provided (omit to skip UID check)")
+		}
+	}
 
-	res, err := sveltosaction.SetProfilePaused(ctx, dynClient, canonicalKind, namespace, name, expectedRV, paused)
+	res, err := sveltosaction.SetProfilePaused(ctx, dynClient, canonicalKind, namespace, name, expectedRV, expectedUID, paused)
 	if err != nil {
 		switch {
 		case errors.Is(err, sveltosaction.ErrNotFound):
@@ -279,10 +307,8 @@ func handleSveltosManageGitOps(ctx context.Context, dynClient dynamic.Interface,
 		message = fmt.Sprintf("The pause annotation was already set on Sveltos %s %s (resourceVersion %s). Profile edits wait until you resume, new matching clusters get nothing, and existing clusters keep reconciling the last profile configuration they received (changes to already-referenced ConfigMaps or Secrets, retries, and enabled drift correction continue).", canonicalKind, target, res.ResourceVersion)
 	case paused:
 		message = fmt.Sprintf("Set the pause annotation on Sveltos %s %s (resourceVersion %s); Sveltos stops applying profile changes once its controller sees it. Profile edits wait until you resume, new matching clusters get nothing, and existing clusters keep reconciling the last profile configuration they received (changes to already-referenced ConfigMaps or Secrets, retries, and enabled drift correction continue).", canonicalKind, target, res.ResourceVersion)
-	case res.NoChange && res.ReconciliationSuspended:
-		message = fmt.Sprintf("The pause annotation was already absent on Sveltos %s %s (resourceVersion %s); a separate controller suspension is in place (status.reconciliationSuspended is true).", canonicalKind, target, res.ResourceVersion)
 	case res.NoChange:
-		message = fmt.Sprintf("The pause annotation was already absent on Sveltos %s %s (resourceVersion %s). Any separate controller suspension stays in place.", canonicalKind, target, res.ResourceVersion)
+		message = fmt.Sprintf("The pause annotation was already absent on Sveltos %s %s (resourceVersion %s).", canonicalKind, target, res.ResourceVersion)
 	case res.Terminating:
 		message = fmt.Sprintf("Removed the pause annotation from Sveltos %s %s (resourceVersion %s). Sveltos can now finish deleting this profile and clean up once its controller sees the change; any separate controller suspension stays in place.", canonicalKind, target, res.ResourceVersion)
 	default:
@@ -306,14 +332,14 @@ func handleSveltosManageGitOps(ctx context.Context, dynClient dynamic.Interface,
 // and believe it took effect.
 func validateGitOpsActionInput(action string, in manageGitOpsInput) error {
 	type used struct {
-		revision, prune, dryRun, force, applyOnly, syncOptions, historyID, resourceVersion bool
+		revision, prune, dryRun, force, applyOnly, syncOptions, historyID, resourceVersion, uid bool
 	}
 	var u used
 	tool := strings.ToLower(in.Tool)
 	if tool == "sveltos" {
 		switch action {
 		case "pause", "resume":
-			u = used{resourceVersion: true}
+			u = used{resourceVersion: true, uid: true}
 		default:
 			return nil
 		}
@@ -326,8 +352,15 @@ func validateGitOpsActionInput(action string, in manageGitOpsInput) error {
 		case "refresh", "terminate", "reconcile", "sync-with-source", "suspend", "resume":
 			// none — all option fields are ignored
 		default:
+			var rejected []string
 			if in.ResourceVersion != nil {
-				return fmt.Errorf("action %q does not accept fields: resource_version", action)
+				rejected = append(rejected, "resource_version")
+			}
+			if in.UID != nil {
+				rejected = append(rejected, "uid")
+			}
+			if len(rejected) > 0 {
+				return fmt.Errorf("action %q does not accept fields: %s", action, strings.Join(rejected, ", "))
 			}
 			// Unknown action — let the action switch below produce the canonical error.
 			return nil
@@ -357,6 +390,9 @@ func validateGitOpsActionInput(action string, in manageGitOpsInput) error {
 	}
 	if !u.resourceVersion && in.ResourceVersion != nil {
 		rejected = append(rejected, "resource_version")
+	}
+	if !u.uid && in.UID != nil {
+		rejected = append(rejected, "uid")
 	}
 	if len(rejected) > 0 {
 		return fmt.Errorf("action %q does not accept fields: %s", action, strings.Join(rejected, ", "))

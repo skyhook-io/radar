@@ -7,7 +7,6 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 
@@ -32,15 +31,16 @@ var (
 )
 
 type PauseResult struct {
-	ResourceVersion         string
-	Paused                  bool
-	NoChange                bool
-	Terminating             bool
-	ReconciliationSuspended bool
+	ResourceVersion string
+	Paused          bool
+	NoChange        bool
+	Terminating     bool
 }
 
 // SetProfilePaused reads a Sveltos ClusterProfile or Profile and updates only
 // its pause annotation with a resourceVersion-bound merge patch. When
+// expectedUID is non-empty, a live profile with a different UID fails with
+// ErrVersionChanged before any write or no-op check. When
 // expectedResourceVersion is empty, the patch still binds to the version read
 // so a concurrent edit fails with ErrVersionChanged rather than overwriting.
 // A terminating profile can only be resumed while paused so Sveltos can finish
@@ -48,7 +48,7 @@ type PauseResult struct {
 func SetProfilePaused(
 	ctx context.Context,
 	client dynamic.Interface,
-	kind, namespace, name, expectedResourceVersion string,
+	kind, namespace, name, expectedResourceVersion, expectedUID string,
 	paused bool,
 ) (PauseResult, error) {
 	var resource string
@@ -77,8 +77,11 @@ func SetProfilePaused(
 		}
 	}
 
+	if expectedUID != "" && string(profile.GetUID()) != expectedUID {
+		return PauseResult{}, ErrVersionChanged
+	}
+
 	_, currentlyPaused := profile.GetAnnotations()[sveltos.PauseAnnotation]
-	suspended, _, _ := unstructured.NestedBool(profile.Object, "status", "reconciliationSuspended")
 	terminating := false
 	if timestamp := profile.GetDeletionTimestamp(); timestamp != nil && !timestamp.IsZero() {
 		terminating = true
@@ -89,11 +92,10 @@ func SetProfilePaused(
 
 	if currentlyPaused == paused {
 		return PauseResult{
-			ResourceVersion:         profile.GetResourceVersion(),
-			Paused:                  currentlyPaused,
-			NoChange:                true,
-			Terminating:             terminating,
-			ReconciliationSuspended: suspended,
+			ResourceVersion: profile.GetResourceVersion(),
+			Paused:          currentlyPaused,
+			NoChange:        true,
+			Terminating:     terminating,
 		}, nil
 	}
 
@@ -122,11 +124,9 @@ func SetProfilePaused(
 	}
 
 	_, resultPaused := updated.GetAnnotations()[sveltos.PauseAnnotation]
-	resultSuspended, _, _ := unstructured.NestedBool(updated.Object, "status", "reconciliationSuspended")
 	return PauseResult{
-		ResourceVersion:         updated.GetResourceVersion(),
-		Paused:                  resultPaused,
-		Terminating:             terminating,
-		ReconciliationSuspended: resultSuspended,
+		ResourceVersion: updated.GetResourceVersion(),
+		Paused:          resultPaused,
+		Terminating:     terminating,
 	}, nil
 }

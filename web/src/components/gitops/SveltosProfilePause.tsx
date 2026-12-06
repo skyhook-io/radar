@@ -13,13 +13,12 @@ import {
 } from '@skyhook-io/k8s-ui'
 import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
 import { getApiBase, subscribeApiBase } from '../../api/config'
-import { useCurrentConnectionId } from '../../api/connectionBinding'
+import { connectionHeaderValue, useCurrentConnectionId } from '../../api/connectionBinding'
 import {
   useSveltosProfilePause,
   type SveltosProfilePauseResult,
 } from '../../api/resourceActions'
 import {
-  clearPendingSveltosPauseWriteIfFresh,
   isSveltosResourceVersionAtLeast,
   sveltosPauseOverlayProfileKey,
   usePendingSveltosPauseWrite,
@@ -61,6 +60,7 @@ interface ReviewedProfile {
   resourceVersion: string
   apiBase: string
   hasExplicitApiBase: boolean
+  connectionId: string | undefined
   pause: boolean
 }
 
@@ -85,10 +85,6 @@ export function SveltosProfilePause({ profile, apiBase, onWritten }: SveltosProf
   const connectionId = useCurrentConnectionId(resolvedApiBase)
   const profileKey = sveltosPauseOverlayProfileKey(profile)
   const pending = usePendingSveltosPauseWrite(resolvedApiBase, connectionId, profileKey)
-
-  useEffect(() => {
-    clearPendingSveltosPauseWriteIfFresh(resolvedApiBase, connectionId, profileKey, profile.resourceVersion)
-  }, [resolvedApiBase, connectionId, profileKey, profile.resourceVersion])
 
   const targetChanged = Boolean(
     reviewed && (reviewed.apiBase !== resolvedApiBase || reviewed.uid !== profile.uid),
@@ -123,6 +119,7 @@ export function SveltosProfilePause({ profile, apiBase, onWritten }: SveltosProf
             resourceVersion,
             apiBase: resolvedApiBase,
             hasExplicitApiBase: Boolean(normalizedExplicitApiBase),
+            connectionId: connectionHeaderValue(resolvedApiBase),
             pause: !pauseAnnotationPresent,
           })
         }}
@@ -148,10 +145,10 @@ function ProfilePauseDialog({ reviewed, changed, onWritten, onClose }: {
   onWritten?: (result: SveltosProfilePauseResult) => void
   onClose: () => void
 }) {
-  const { profile, resourceVersion, pause, apiBase: boundApiBase, hasExplicitApiBase } = reviewed
+  const { profile, resourceVersion, pause, apiBase: boundApiBase, hasExplicitApiBase, connectionId: boundConnectionId } = reviewed
   const { kind, name, namespace, deletionTimestamp, syncMode, targetsNotEvaluated, targetCount, hasClusterPausedTarget, hasNonRetriableFailure } = profile
   const explicitApiBase = hasExplicitApiBase ? boundApiBase : undefined
-  const mutation = useSveltosProfilePause(pause, explicitApiBase ? { apiBase: explicitApiBase } : undefined)
+  const mutation = useSveltosProfilePause(pause, { apiBase: explicitApiBase, onWritten })
   const navigate = useWorkspaceNavigate()
   const [ackedKey, setAckedKey] = useState('')
 
@@ -217,13 +214,13 @@ function ProfilePauseDialog({ reviewed, changed, onWritten, onClose }: {
           kind: kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles',
           namespace,
           name,
-          uid: profile.uid,
+          uid: reviewed.uid,
           resourceVersion,
-          apiBase: explicitApiBase,
+          apiBase: boundApiBase,
+          connectionId: boundConnectionId,
         },
         {
-          onSuccess: (result) => {
-            onWritten?.(result)
+          onSuccess: () => {
             onClose()
           },
         },

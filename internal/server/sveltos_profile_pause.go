@@ -52,6 +52,7 @@ func (s *Server) handleSveltosProfilePause(resource string, paused bool) http.Ha
 		}
 		var req struct {
 			ResourceVersion string `json:"resourceVersion"`
+			UID             string `json:"uid"`
 		}
 		if err := decodeBoundedJSONBody(w, r, 4<<10, &req); err != nil {
 			var tooLarge *http.MaxBytesError
@@ -73,7 +74,7 @@ func (s *Server) handleSveltosProfilePause(resource string, paused bool) http.Ha
 			s.writeError(w, http.StatusServiceUnavailable, "cluster client not available — check cluster connection")
 			return
 		}
-		res, err := sveltosaction.SetProfilePaused(r.Context(), client, kind, namespace, name, req.ResourceVersion, paused)
+		res, err := sveltosaction.SetProfilePaused(r.Context(), client, kind, namespace, name, req.ResourceVersion, req.UID, paused)
 		if err != nil {
 			s.writeSveltosProfilePauseError(w, err, namespace, name)
 			return

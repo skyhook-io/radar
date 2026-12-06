@@ -30,7 +30,7 @@ func makeObj(kind, ns, name, rv string, anns map[string]string, terminating bool
 	u := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
 		"kind":       kind,
-		"metadata":   map[string]any{"name": name, "resourceVersion": rv},
+		"metadata":   map[string]any{"name": name, "resourceVersion": rv, "uid": "uid-1"},
 	}}
 	if ns != "" {
 		u.SetNamespace(ns)
@@ -47,7 +47,7 @@ func makeObj(kind, ns, name, rv string, anns map[string]string, terminating bool
 
 func TestSetProfilePaused(t *testing.T) {
 	t.Run("invalid kind", func(t *testing.T) {
-		_, err := SetProfilePaused(context.Background(), newFakeClient(), "ClusterSummary", "fleet", "p", "", true)
+		_, err := SetProfilePaused(context.Background(), newFakeClient(), "ClusterSummary", "fleet", "p", "", "", true)
 		if !errors.Is(err, ErrInvalidKind) {
 			t.Fatalf("err = %v, want ErrInvalidKind", err)
 		}
@@ -55,7 +55,7 @@ func TestSetProfilePaused(t *testing.T) {
 
 	t.Run("omitted expected version still binds to read version", func(t *testing.T) {
 		dyn := newFakeClient(makeObj(KindProfile, "fleet", "app", "12", nil, false))
-		res, err := SetProfilePaused(context.Background(), dyn, KindProfile, "fleet", "app", "", true)
+		res, err := SetProfilePaused(context.Background(), dyn, KindProfile, "fleet", "app", "", "uid-1", true)
 		if err != nil {
 			t.Fatalf("SetProfilePaused: %v", err)
 		}
@@ -85,6 +85,7 @@ func TestSetProfilePaused(t *testing.T) {
 			verb    string
 			inject  error
 			rv      string
+			uid     string
 			paused  bool
 			wantErr error
 		}{
@@ -93,6 +94,8 @@ func TestSetProfilePaused(t *testing.T) {
 			{name: "read conflict", obj: makeObj(KindClusterProfile, "", "p", "7", nil, false), verb: "get", inject: apierrors.NewConflict(gr, "p", nil), paused: true, wantErr: ErrVersionChanged},
 			{name: "patch forbidden", obj: makeObj(KindClusterProfile, "", "p", "7", nil, false), verb: "patch", inject: apierrors.NewForbidden(gr, "p", nil), paused: true, wantErr: ErrPatchForbidden},
 			{name: "version mismatch", obj: makeObj(KindClusterProfile, "", "p", "8", nil, false), rv: "7", paused: true, wantErr: ErrVersionChanged},
+			{name: "uid mismatch", obj: makeObj(KindClusterProfile, "", "p", "7", nil, false), rv: "7", uid: "uid-other", paused: true, wantErr: ErrVersionChanged},
+			{name: "uid mismatch even when already paused", obj: makeObj(KindClusterProfile, "", "p", "7", map[string]string{sveltos.PauseAnnotation: "true"}, false), rv: "7", uid: "uid-other", paused: true, wantErr: ErrVersionChanged},
 			{name: "patch conflict", obj: makeObj(KindClusterProfile, "", "p", "7", nil, false), verb: "patch", inject: apierrors.NewConflict(gr, "p", nil), rv: "7", paused: true, wantErr: ErrVersionChanged},
 			{name: "terminating pause", obj: makeObj(KindClusterProfile, "", "p", "7", map[string]string{sveltos.PauseAnnotation: "true"}, true), rv: "7", paused: true, wantErr: ErrTerminating},
 			{name: "terminating unpaused resume", obj: makeObj(KindClusterProfile, "", "p", "7", nil, true), rv: "7", paused: false, wantErr: ErrTerminating},
@@ -110,9 +113,16 @@ func TestSetProfilePaused(t *testing.T) {
 						return true, nil, tc.inject
 					})
 				}
-				_, err := SetProfilePaused(context.Background(), dyn, KindClusterProfile, "", "p", tc.rv, tc.paused)
+				_, err := SetProfilePaused(context.Background(), dyn, KindClusterProfile, "", "p", tc.rv, tc.uid, tc.paused)
 				if !errors.Is(err, tc.wantErr) {
 					t.Fatalf("err = %v, want %v", err, tc.wantErr)
+				}
+				if tc.uid != "" {
+					for _, a := range dyn.Actions() {
+						if a.GetVerb() == "patch" {
+							t.Fatalf("unexpected patch on UID mismatch: %v", dyn.Actions())
+						}
+					}
 				}
 			})
 		}

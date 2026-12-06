@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useRef, useSyncExternalStore } from 'react'
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import {
   RESOURCE_ACTION_IDS,
@@ -46,6 +46,8 @@ export interface SveltosProfilePauseOptions {
    * host is responsible for capability gating.
    */
   apiBase?: string
+  /** Called when a pause/resume write succeeds, even if the dialog unmounts before completion. */
+  onWritten?: (result: SveltosProfilePauseResult) => void
 }
 
 export function resolveSveltosPauseApiBase(apiBase?: string): string {
@@ -55,27 +57,35 @@ export function resolveSveltosPauseApiBase(apiBase?: string): string {
 
 export function useSveltosProfilePause(pause: boolean, hookOptions?: SveltosProfilePauseOptions) {
   const queryClient = useQueryClient()
-  const { guard } = useRadarFeature('sveltosProfilePause')
+  const hasExplicitHookBase = Boolean(hookOptions?.apiBase)
+  const { guard } = useRadarFeature('sveltosProfilePause', { enabled: !hasExplicitHookBase })
+  const onWrittenRef = useRef(hookOptions?.onWritten)
+  onWrittenRef.current = hookOptions?.onWritten
   return useMutation({
-    mutationFn: async ({ kind, namespace, name, uid, resourceVersion, apiBase: callApiBase }: {
+    mutationFn: async (vars: {
       kind: 'clusterprofiles' | 'profiles'
       namespace: string
       name: string
       uid?: string
       resourceVersion: string
       apiBase?: string
+      connectionId?: string | undefined
     }): Promise<SveltosProfilePauseResult> => {
-      const explicitApiBase = callApiBase ?? hookOptions?.apiBase
-      const hasExplicitTarget = Boolean(explicitApiBase)
-      const resolvedApiBase = resolveSveltosPauseApiBase(explicitApiBase)
-      const connectionId = connectionHeaderValue(resolvedApiBase)
+      const { kind, namespace, name, uid, resourceVersion, apiBase: callApiBase } = vars
+      const hasExplicitTarget = hasExplicitHookBase
+      const resolvedApiBase = resolveSveltosPauseApiBase(callApiBase ?? hookOptions?.apiBase)
+      const connectionId = 'connectionId' in vars ? vars.connectionId : connectionHeaderValue(resolvedApiBase)
       const path = `/sveltos/${kind}/${encodeURIComponent(namespace || '_')}/${encodeURIComponent(name)}/${pause ? 'pause' : 'resume'}`
       const post = async () => {
-        const response = await apiFetch(apiUrl(path, resolvedApiBase), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...connectionHeaders(connectionId) },
-          body: JSON.stringify({ resourceVersion }),
-        })
+        const response = await apiFetch(
+          apiUrl(path, resolvedApiBase),
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...connectionHeaders(connectionId) },
+            body: JSON.stringify(uid ? { resourceVersion, uid } : { resourceVersion }),
+          },
+          { connectionId },
+        )
         if (!response.ok) {
           const { body, unknownRoute } = await readErrorResponse(response)
           throw new ApiError(
@@ -116,7 +126,7 @@ export function useSveltosProfilePause(pause: boolean, hookOptions?: SveltosProf
           namespace,
           name,
         })
-        recordPendingSveltosPauseWrite(resolvedApiBase, connectionId, profileKey, resourceVersion, updated)
+        recordPendingSveltosPauseWrite(queryClient, resolvedApiBase, connectionId, profileKey, resourceVersion, updated)
         void queryClient.invalidateQueries({ queryKey: ['sveltos', 'profile', resolvedApiBase, kind, namespace, name] })
         void queryClient.invalidateQueries({ queryKey: ['sveltos', 'overview', resolvedApiBase] })
         if (resolvedApiBase === getApiBase()) {
@@ -125,6 +135,9 @@ export function useSveltosProfilePause(pause: boolean, hookOptions?: SveltosProf
         }
       }
       return updated
+    },
+    onSuccess: (result) => {
+      onWrittenRef.current?.(result)
     },
     meta: {
       successMessage: pause ? 'Profile pause request accepted' : 'Profile resume request accepted',

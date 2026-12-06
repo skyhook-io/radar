@@ -117,9 +117,13 @@ func TestSveltosProfilePausePreconditions(t *testing.T) {
 		paused, terminating       bool
 		want                      int
 		wantPatch                 bool
+		wantBodySubstr            string
 	}{
 		{name: "requires reviewed version", path: sveltosPausePath, body: "{}", version: "7", want: 400},
-		{name: "changed since review", path: sveltosPausePath, body: sveltosReviewedVersion, version: "8", want: 409},
+		{name: "changed since review", path: sveltosPausePath, body: sveltosReviewedVersion, version: "8", want: 409, wantBodySubstr: sveltosProfileChanged},
+		{name: "mismatched uid rejected with zero patch", path: sveltosPausePath, body: `{"resourceVersion":"7","uid":"other-uid"}`, version: "7", want: 409, wantBodySubstr: sveltosProfileChanged},
+		{name: "mismatched uid rejected even when already paused", path: sveltosPausePath, body: `{"resourceVersion":"7","uid":"other-uid"}`, version: "7", paused: true, want: 409, wantBodySubstr: sveltosProfileChanged},
+		{name: "matching uid succeeds", path: sveltosResumePath, body: `{"resourceVersion":"7","uid":"profile-uid"}`, version: "7", paused: true, want: 200, wantPatch: true},
 		{name: "terminating even when otherwise a no-op", path: sveltosPausePath, body: sveltosReviewedVersion, version: "7", paused: true, terminating: true, want: 409},
 		{name: "resume to unblock deletion", path: sveltosResumePath, body: sveltosReviewedVersion, version: "7", paused: true, terminating: true, want: 200, wantPatch: true},
 		{name: "resume during deletion still requires current version", path: sveltosResumePath, body: sveltosReviewedVersion, version: "8", paused: true, terminating: true, want: 409},
@@ -132,6 +136,7 @@ func TestSveltosProfilePausePreconditions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			profile := cnpgObj("config.projectsveltos.io/v1beta1", "ClusterProfile", "", "platform", nil, nil)
 			profile.SetResourceVersion(tc.version)
+			profile.SetUID("profile-uid")
 			if tc.paused {
 				profile.SetAnnotations(map[string]string{sveltosPauseAnnotation: ""})
 			}
@@ -144,8 +149,8 @@ func TestSveltosProfilePausePreconditions(t *testing.T) {
 			if rec.Code != tc.want {
 				t.Fatalf("status = %d, want %d: %s", rec.Code, tc.want, rec.Body)
 			}
-			if tc.name == "conflict on read" && !strings.Contains(rec.Body.String(), sveltosProfileChanged) {
-				t.Fatalf("body = %q, want %q", rec.Body.String(), sveltosProfileChanged)
+			if tc.wantBodySubstr != "" && !strings.Contains(rec.Body.String(), tc.wantBodySubstr) {
+				t.Fatalf("body = %q, want %q", rec.Body.String(), tc.wantBodySubstr)
 			}
 			if tc.want == http.StatusOK {
 				var resp sveltosProfilePauseResponse

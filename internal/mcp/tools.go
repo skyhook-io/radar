@@ -685,7 +685,8 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"'suspend' (disable auto-sync), 'resume' (re-enable auto-sync). Resource kind is always Application. " +
 			"For Flux: actions are 'reconcile' (trigger sync), 'sync-with-source', 'suspend', 'resume'. " +
 			"Requires 'kind' parameter (kustomization, helmrelease, gitrepository, etc.). " +
-			"For Sveltos: 'pause'/'resume' on ClusterProfile (no namespace) or Profile; optional 'resource_version'.",
+			"For Sveltos: 'pause'/'resume' on ClusterProfile (no namespace) or Profile; optional 'resource_version', 'uid'.",
+		InputSchema: manageGitOpsInputSchema(),
 		Annotations: writeTool,
 	}, manageGitOpsActionBinding(), logToolCall("manage_gitops", handleManageGitOps))
 

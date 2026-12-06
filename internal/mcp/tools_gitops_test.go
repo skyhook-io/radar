@@ -420,6 +420,7 @@ func makeSveltosProfileObj(kind, namespace, name, rv string, annotations map[str
 		"kind":       kind,
 		"metadata": map[string]any{
 			"name":            name,
+			"uid":             "profile-uid-1",
 			"resourceVersion": rv,
 		},
 	}}
@@ -525,6 +526,26 @@ func TestManageGitOpsSveltosValidation(t *testing.T) {
 			name:    "empty resource_version rejected on Sveltos pause",
 			input:   manageGitOpsInput{Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", ResourceVersion: strPtr("")},
 			wantErr: "resource_version must not be empty",
+		},
+		{
+			name:    "uid rejected on Argo sync",
+			input:   manageGitOpsInput{Tool: "argocd", Action: "sync", Namespace: "argocd", Name: "app", UID: strPtr("u1")},
+			wantErr: `action "sync" does not accept fields: uid`,
+		},
+		{
+			name:    "empty uid rejected on Argo sync",
+			input:   manageGitOpsInput{Tool: "argocd", Action: "sync", Namespace: "argocd", Name: "app", UID: strPtr("")},
+			wantErr: `action "sync" does not accept fields: uid`,
+		},
+		{
+			name:    "uid rejected on Flux suspend",
+			input:   manageGitOpsInput{Tool: "fluxcd", Action: "suspend", Kind: "kustomization", Namespace: "flux-system", Name: "app", UID: strPtr("u1")},
+			wantErr: `action "suspend" does not accept fields: uid`,
+		},
+		{
+			name:    "empty uid rejected on Sveltos pause",
+			input:   manageGitOpsInput{Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", UID: strPtr("")},
+			wantErr: "uid must not be empty",
 		},
 		{
 			name:    "Argo requires namespace",
@@ -683,18 +704,18 @@ func TestManageGitOpsSveltosPauseAndResume(t *testing.T) {
 		})
 	}
 
-	// Verify real MCP CallTool wire path forwards resourceVersion (stale version conflicts with zero patches).
-	t.Run("MCP CallTool stale resourceVersion conflicts with zero patches", func(t *testing.T) {
+	// Verify real MCP CallTool wire path forwards resource_version and uid (mismatches conflict with zero patches).
+	t.Run("MCP CallTool stale resource_version conflicts with zero patches", func(t *testing.T) {
 		obj := makeSveltosProfileObj("ClusterProfile", "", "platform", "7", nil, false)
 		dyn := setupSveltosManageGitOps(t, obj)
 		res, err := connectTestServer(t).CallTool(context.Background(), &mcpsdk.CallToolParams{
 			Name: "manage_gitops",
 			Arguments: map[string]any{
-				"tool":            "sveltos",
-				"action":          "pause",
-				"kind":            "ClusterProfile",
-				"name":            "platform",
-				"resourceVersion": "6",
+				"tool":             "sveltos",
+				"action":           "pause",
+				"kind":             "ClusterProfile",
+				"name":             "platform",
+				"resource_version": "6",
 			},
 		})
 		if err != nil {
@@ -705,12 +726,81 @@ func TestManageGitOpsSveltosPauseAndResume(t *testing.T) {
 		}
 		for _, a := range dyn.Actions() {
 			if a.GetVerb() == "patch" {
-				t.Fatalf("unexpected patch on stale resourceVersion: %v", dyn.Actions())
+				t.Fatalf("unexpected patch on stale resource_version: %v", dyn.Actions())
 			}
 		}
 	})
 
-	t.Run("no-op resume notes separate controller suspension", func(t *testing.T) {
+	t.Run("MCP CallTool mismatched uid conflicts with zero patches", func(t *testing.T) {
+		obj := makeSveltosProfileObj("ClusterProfile", "", "platform", "7", nil, false)
+		dyn := setupSveltosManageGitOps(t, obj)
+		res, err := connectTestServer(t).CallTool(context.Background(), &mcpsdk.CallToolParams{
+			Name: "manage_gitops",
+			Arguments: map[string]any{
+				"tool":             "sveltos",
+				"action":           "pause",
+				"kind":             "ClusterProfile",
+				"name":             "platform",
+				"resource_version": "7",
+				"uid":              "wrong-uid",
+			},
+		})
+		if err != nil {
+			t.Fatalf("CallTool transport err: %v", err)
+		}
+		if !res.IsError || !strings.Contains(renderContent(res.Content), "changed") {
+			t.Fatalf("CallTool result = %s (isError=%v), want conflict error", renderContent(res.Content), res.IsError)
+		}
+		for _, a := range dyn.Actions() {
+			if a.GetVerb() == "patch" {
+				t.Fatalf("unexpected patch on mismatched uid: %v", dyn.Actions())
+			}
+		}
+	})
+
+	t.Run("MCP CallTool rejects JSON null for resource_version and uid on every tool", func(t *testing.T) {
+		obj := makeSveltosProfileObj("ClusterProfile", "", "platform", "7", nil, false)
+		dyn := setupSveltosManageGitOps(t, obj)
+		client := connectTestServer(t)
+		for _, field := range []string{"resource_version", "uid"} {
+			for _, tc := range []struct {
+				name string
+				args map[string]any
+			}{
+				{
+					name: "sveltos_" + field,
+					args: map[string]any{"tool": "sveltos", "action": "pause", "kind": "ClusterProfile", "name": "platform", field: nil},
+				},
+				{
+					name: "argocd_" + field,
+					args: map[string]any{"tool": "argocd", "action": "sync", "namespace": "argocd", "name": "app", field: nil},
+				},
+				{
+					name: "fluxcd_" + field,
+					args: map[string]any{"tool": "fluxcd", "action": "suspend", "kind": "kustomization", "namespace": "flux-system", "name": "app", field: nil},
+				},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					dyn.ClearActions()
+					res, err := client.CallTool(context.Background(), &mcpsdk.CallToolParams{
+						Name:      "manage_gitops",
+						Arguments: tc.args,
+					})
+					if err != nil {
+						t.Fatalf("CallTool transport err: %v", err)
+					}
+					if !res.IsError {
+						t.Fatalf("expected error for %s=null, got ok: %s", field, renderContent(res.Content))
+					}
+					if len(dyn.Actions()) != 0 {
+						t.Fatalf("null %s touched Kubernetes: %v", field, dyn.Actions())
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("no-op resume does not claim separate controller suspension", func(t *testing.T) {
 		obj := makeSveltosProfileObj("ClusterProfile", "", "platform", "7", nil, false)
 		_ = unstructured.SetNestedField(obj.Object, true, "status", "reconciliationSuspended")
 		dyn := setupSveltosManageGitOps(t, obj)
@@ -722,7 +812,7 @@ func TestManageGitOpsSveltosPauseAndResume(t *testing.T) {
 		}
 		out := decodeToolResult(t, res)
 		msg, _ := out["message"].(string)
-		if out["noChange"] != true || !strings.Contains(msg, "already absent") || !strings.Contains(msg, "separate controller suspension is in place") {
+		if out["noChange"] != true || !strings.Contains(msg, "already absent") || strings.Contains(strings.ToLower(msg), "suspension") {
 			t.Fatalf("no-op resume = %+v", out)
 		}
 		for _, a := range dyn.Actions() {
@@ -748,6 +838,35 @@ func TestManageGitOpsSveltosErrors(t *testing.T) {
 			if a.GetVerb() == "patch" {
 				t.Fatalf("unexpected patch after version mismatch: %v", dyn.Actions())
 			}
+		}
+	})
+
+	t.Run("mismatched uid rejected with zero patches", func(t *testing.T) {
+		dyn := setupSveltosManageGitOps(t, makeSveltosProfileObj("ClusterProfile", "", "platform", "7", nil, false))
+		_, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
+			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", ResourceVersion: strPtr("7"), UID: strPtr("other-uid"),
+		})
+		if err == nil || !strings.Contains(err.Error(), "changed") {
+			t.Fatalf("err = %v, want conflict/changed error", err)
+		}
+		for _, a := range dyn.Actions() {
+			if a.GetVerb() == "patch" {
+				t.Fatalf("unexpected patch after uid mismatch: %v", dyn.Actions())
+			}
+		}
+	})
+
+	t.Run("matching uid succeeds", func(t *testing.T) {
+		setupSveltosManageGitOps(t, makeSveltosProfileObj("ClusterProfile", "", "platform", "7", nil, false))
+		res, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
+			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", ResourceVersion: strPtr("7"), UID: strPtr("profile-uid-1"),
+		})
+		if err != nil {
+			t.Fatalf("matching uid pause: %v", err)
+		}
+		out := decodeToolResult(t, res)
+		if out["status"] != "ok" || out["paused"] != true {
+			t.Fatalf("result = %+v", out)
 		}
 	})
 
@@ -951,6 +1070,40 @@ func TestManageGitOpsRejectsNonServingConnection(t *testing.T) {
 		}
 		if actions := dyn.Actions(); len(actions) != 0 {
 			t.Fatalf("unadmitted connection made API calls: %v", actions)
+		}
+	})
+
+	t.Run("configuration lock contention returns retryable busy error not connection_changed", func(t *testing.T) {
+		obj := makeSveltosProfileObj("ClusterProfile", "", "platform", "7", nil, false)
+		dyn := setupSveltosManageGitOps(t, obj)
+		admission, err := k8s.CaptureServingConnection()
+		if err != nil {
+			t.Fatalf("CaptureServingConnection: %v", err)
+		}
+		boundCtx := admission.Bind(context.Background())
+		dyn.ClearActions()
+
+		var callErr error
+		k8s.WithClusterConfiguration(func() {
+			_, _, callErr = handleManageGitOps(boundCtx, nil, manageGitOpsInput{
+				Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform",
+			})
+		})
+		if callErr == nil {
+			t.Fatalf("expected retryable busy error while configuration lock is held")
+		}
+		var re *readError
+		if !errors.As(callErr, &re) {
+			t.Fatalf("err = %v, want readError", callErr)
+		}
+		if re.code == "connection_changed" {
+			t.Fatalf("lock contention reported connection_changed: %v", callErr)
+		}
+		if !strings.Contains(strings.ToLower(callErr.Error()), "busy") || !strings.Contains(strings.ToLower(callErr.Error()), "retry") {
+			t.Fatalf("err = %v, want busy/retry message", callErr)
+		}
+		if actions := dyn.Actions(); len(actions) != 0 {
+			t.Fatalf("lock-contended call made API calls: %v", actions)
 		}
 	})
 }
