@@ -189,6 +189,20 @@ func currentConsents() map[string]bool {
 
 // handleListAgents reports local agent CLIs for the OSS "AI Agent" picker.
 func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
+	// Answered rather than refused, so the UI reads it as "off here" instead of
+	// a failed check. Nothing is detected: installed CLIs and their paths are
+	// not the network's business.
+	if status, _ := s.aiNetworkUnavailable(r); status != 0 {
+		s.writeJSON(w, map[string]any{
+			"agents":         []ai.AgentInfo{},
+			"enabled":        false,
+			"eligible":       false,
+			"sharedListener": s.aiOffForSharedListener(r),
+			"cliOverride":    false,
+			"consented":      map[string]bool{},
+		})
+		return
+	}
 	// Version probing is slow (execs `<cli> --version`); only do it when asked
 	// (e.g. a settings/picker view) so the Diagnose button's check stays instant.
 	withVersions := r.URL.Query().Get("versions") == "1"
@@ -275,6 +289,9 @@ func mergeDetectedWithDrivable(detected, drivable []ai.AgentInfo) []ai.AgentInfo
 // disclosure for an execution profile. Doesn't require a connected cluster — consent can be
 // given while Radar is still connecting.
 func (s *Server) handleDiagnoseConsent(w http.ResponseWriter, r *http.Request) {
+	if !s.aiNetworkAllowed(w, r) {
+		return
+	}
 	if s.aiRunManager() == nil {
 		s.writeError(w, http.StatusNotImplemented, "AI investigations are not available")
 		return
@@ -307,6 +324,9 @@ func (s *Server) handleDiagnoseConsent(w http.ResponseWriter, r *http.Request) {
 // cached briefly and one status command runs per agent at a time, so
 // repeated requests can't fan out into processes.
 func (s *Server) handleAgentSignin(w http.ResponseWriter, r *http.Request) {
+	if !s.aiNetworkAllowed(w, r) {
+		return
+	}
 	diagnoser, runs := s.aiEngine()
 	if diagnoser == nil || runs == nil {
 		s.writeError(w, http.StatusNotImplemented, "AI investigations are not available")
@@ -422,6 +442,9 @@ func validReasoningEffort(e string) bool {
 const diagnoseStartBodyLimit = 64 << 10
 
 func (s *Server) handleDiagnoseStart(w http.ResponseWriter, r *http.Request) {
+	if !s.aiNetworkAllowed(w, r) {
+		return
+	}
 	// Use the CLI installed now, not one that moved or went away since the
 	// agent list was last fetched.
 	s.refreshAIEngine(r.Context())
@@ -568,6 +591,9 @@ func (s *Server) handleDiagnoseStart(w http.ResponseWriter, r *http.Request) {
 // warns that persistence stopped working, so the UI can say history won't
 // survive a restart instead of letting the user believe otherwise.
 func (s *Server) handleDiagnoseList(w http.ResponseWriter, r *http.Request) {
+	if !s.aiNetworkAllowed(w, r) {
+		return
+	}
 	runs, ok := s.aiReady(w)
 	if !ok {
 		return
@@ -582,6 +608,9 @@ func (s *Server) handleDiagnoseList(w http.ResponseWriter, r *http.Request) {
 // no sharing boundary—all callers are the same local user—but the direct route
 // keeps deep links independent of the bounded history list.
 func (s *Server) handleDiagnoseGet(w http.ResponseWriter, r *http.Request) {
+	if !s.aiNetworkAllowed(w, r) {
+		return
+	}
 	runs, ok := s.aiReady(w)
 	if !ok {
 		return
@@ -597,6 +626,9 @@ func (s *Server) handleDiagnoseGet(w http.ResponseWriter, r *http.Request) {
 // handleDiagnoseHistoryClear wipes the persisted investigation history (and
 // drops finished runs from memory). Live runs survive. POST, same-origin only.
 func (s *Server) handleDiagnoseHistoryClear(w http.ResponseWriter, r *http.Request) {
+	if !s.aiNetworkAllowed(w, r) {
+		return
+	}
 	// Deliberately NOT aiReady: clearing local history is a disk operation —
 	// requiring a connected cluster (like starting a run does) would make the
 	// privacy control fail exactly when a user is cleaning up a broken setup.
@@ -615,6 +647,9 @@ func (s *Server) handleDiagnoseHistoryClear(w http.ResponseWriter, r *http.Reque
 // handleDiagnoseTurn adds a follow-up or apply turn to a run. POST {question?,
 // apply?, fix?}. Apply enables write tools and binds to the confirmed fix text.
 func (s *Server) handleDiagnoseTurn(w http.ResponseWriter, r *http.Request) {
+	if !s.aiNetworkAllowed(w, r) {
+		return
+	}
 	// Use the CLI installed now, not one that moved or went away since the
 	// agent list was last fetched.
 	s.refreshAIEngine(r.Context())
@@ -690,6 +725,9 @@ func (s *Server) handleDiagnoseTurn(w http.ResponseWriter, r *http.Request) {
 
 // handleDiagnoseStop cancels a run's in-flight agent.
 func (s *Server) handleDiagnoseStop(w http.ResponseWriter, r *http.Request) {
+	if !s.aiNetworkAllowed(w, r) {
+		return
+	}
 	runs, ok := s.aiReady(w)
 	if !ok {
 		return
@@ -709,6 +747,9 @@ const historyUnavailableRetryMillis = 10000
 // after Last-Event-ID (or ?after=), then the live tail. Disconnecting does NOT
 // stop the run — that's the whole point of server-side jobs.
 func (s *Server) handleDiagnoseRunStream(w http.ResponseWriter, r *http.Request) {
+	if !s.aiNetworkAllowed(w, r) {
+		return
+	}
 	// Replaying an existing server-owned run does not require a live cluster.
 	// Keeping this endpoint available during a connection outage preserves the
 	// durable transcript and lets EventSource reconnect instead of misclassifying

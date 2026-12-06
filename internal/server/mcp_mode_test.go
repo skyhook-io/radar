@@ -27,7 +27,7 @@ func TestPutConfigRejectsContradictoryMCPWithoutChangingFile(t *testing.T) {
 	}
 	s := New(Config{})
 	response := httptest.NewRecorder()
-	s.handlePutConfig(response, httptest.NewRequest(http.MethodPut, "/api/config", strings.NewReader(`{"mcp":false,"mcpReadOnly":true}`)))
+	s.handlePutConfig(response, httptest.NewRequest(http.MethodPut, "http://localhost/api/config", strings.NewReader(`{"mcp":false,"mcpReadOnly":true}`)))
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "MCP") {
 		t.Fatalf("save = %d %s; want MCP validation error", response.Code, response.Body.String())
 	}
@@ -42,12 +42,12 @@ func TestPutConfigRejectsContradictoryMCPWithoutChangingFile(t *testing.T) {
 
 func TestReadOnlyMCPKeepsAIEligible(t *testing.T) {
 	stub := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
-	s := &Server{mcpReadOnlyHandler: stub, mcpInvestigationHandler: stub, aiInvestigationRefs: investigationrefs.NewRegistry()}
+	s := &Server{listenAddress: DefaultListenAddress, mcpReadOnlyHandler: stub, mcpInvestigationHandler: stub, aiInvestigationRefs: investigationrefs.NewRegistry()}
 	if !s.aiDeploymentSupported() {
 		t.Fatal("read-only MCP disabled investigations")
 	}
 	response := httptest.NewRecorder()
-	s.handleCapabilities(response, httptest.NewRequest(http.MethodGet, "/api/capabilities", nil))
+	s.handleCapabilities(response, httptest.NewRequest(http.MethodGet, "http://localhost/api/capabilities", nil))
 	var caps k8s.Capabilities
 	if err := json.Unmarshal(response.Body.Bytes(), &caps); err != nil {
 		t.Fatal(err)
@@ -56,9 +56,9 @@ func TestReadOnlyMCPKeepsAIEligible(t *testing.T) {
 		t.Fatalf("capabilities: %d %s", response.Code, response.Body.String())
 	}
 	// This setting only changes MCP exposure, not ordinary write permissions.
-	full := &Server{mcpHandler: stub, mcpReadOnlyHandler: stub, mcpInvestigationHandler: stub}
+	full := &Server{listenAddress: DefaultListenAddress, mcpHandler: stub, mcpReadOnlyHandler: stub, mcpInvestigationHandler: stub}
 	responseFull := httptest.NewRecorder()
-	full.handleCapabilities(responseFull, httptest.NewRequest(http.MethodGet, "/api/capabilities", nil))
+	full.handleCapabilities(responseFull, httptest.NewRequest(http.MethodGet, "http://localhost/api/capabilities", nil))
 	var fullCaps k8s.Capabilities
 	if err := json.Unmarshal(responseFull.Body.Bytes(), &fullCaps); err != nil {
 		t.Fatal(err)
@@ -71,9 +71,9 @@ func TestReadOnlyMCPKeepsAIEligible(t *testing.T) {
 func TestReadOnlyMCPRejectsAIApply(t *testing.T) {
 	m := ai.NewRunManager(nil, func() string { return "localhost:9280" }, "", func() string { return "test" }, nil)
 	t.Cleanup(m.Shutdown)
-	s := &Server{aiRuns: m, mcpReadOnlyHandler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})}
+	s := &Server{listenAddress: DefaultListenAddress, aiRuns: m, mcpReadOnlyHandler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})}
 	response := httptest.NewRecorder()
-	s.handleDiagnoseTurn(response, httptest.NewRequest(http.MethodPost, "/api/diagnose/runs/test/turns", strings.NewReader(`{"apply":true,"fix":"scale to 2"}`)))
+	s.handleDiagnoseTurn(response, httptest.NewRequest(http.MethodPost, "http://localhost/api/diagnose/runs/test/turns", strings.NewReader(`{"apply":true,"fix":"scale to 2"}`)))
 	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "read-only MCP mode") {
 		t.Fatalf("apply: %d %s", response.Code, response.Body.String())
 	}
