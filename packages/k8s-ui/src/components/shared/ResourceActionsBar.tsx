@@ -1144,6 +1144,7 @@ export function ResourceActionsBar({
       {showRevisions && isRollbackKind && (
         <RevisionHistoryDialog
           kind={resource.kind}
+          dataKind={data?.kind}
           group={resolvedActionGroup}
           apiVersion={data?.apiVersion}
           uid={data?.metadata?.uid}
@@ -1567,8 +1568,9 @@ export async function completePromoteAfterRollback(
   }
 }
 
-export function RevisionHistoryDialog({ kind, group, apiVersion, uid, namespace, name, open, onClose, revisions, isLoading, error, onRollback, isRollingBack, onRolloutPromoteFull, resourceActionAdapter }: {
+export function RevisionHistoryDialog({ kind, dataKind, group, apiVersion, uid, namespace, name, open, onClose, revisions, isLoading, error, onRollback, isRollingBack, onRolloutPromoteFull, resourceActionAdapter }: {
   kind: string
+  dataKind?: string
   group?: string
   apiVersion?: string
   uid?: string
@@ -1609,17 +1611,18 @@ export function RevisionHistoryDialog({ kind, group, apiVersion, uid, namespace,
 
   const openReviewedRollback = (revision: number) => {
     if (!rollbackActionId) return
+    const subjectKind = displayKindName(kind, dataKind)
     rollbackSession.start({
       identity: targetIdentity,
       actionId: rollbackActionId,
       kind,
-      subjectKind: 'Deployment',
+      subjectKind,
       namespace,
       name,
       uid,
       parameters: { revision },
       title: `Roll back ${name} to revision #${revision}?`,
-      fallbackEffect: `Rolls back Deployment ${namespace}/${name} to revision #${revision}.`,
+      fallbackEffect: `Rolls back ${subjectKind} ${namespace}/${name} to revision #${revision}.`,
       confirmLabel: 'Rollback',
       pendingLabel: 'Rolling back...',
       disruptive: true,

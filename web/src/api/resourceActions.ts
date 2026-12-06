@@ -424,7 +424,7 @@ const ACTION_SUCCESS_COPY: Record<string, { applied: string; noop?: string; acce
   restart: { applied: 'Workload restarting', noop: 'Restart already requested' },
   'Deployment/pause': { applied: 'Rollout paused', noop: 'Rollout already paused' },
   'Deployment/resume': { applied: 'Rollout resumed', noop: 'Rollout already running' },
-  'Deployment/rollback': { applied: 'Rollback initiated', noop: 'Already at selected revision' },
+  rollback: { applied: 'Rollback initiated', noop: 'Already at selected revision' },
   'CronJob/trigger': { applied: 'CronJob triggered' },
   'CronJob/suspend': { applied: 'CronJob suspended', noop: 'CronJob already suspended' },
   'CronJob/resume': { applied: 'CronJob resumed', noop: 'CronJob already active' },
