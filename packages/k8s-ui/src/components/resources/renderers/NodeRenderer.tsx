@@ -179,7 +179,7 @@ export function NodeRenderer({ data, relationships, expanded, onViewPods, metric
         />
       ) : null}
 
-      <Section title="Capacity" icon={HardDrive} defaultExpanded>
+      <Section title="Capacity" icon={HardDrive} defaultExpanded contentClassName="">
         <div className={clsx('grid gap-2.5', expanded ? 'grid-cols-2 xl:grid-cols-4' : 'grid-cols-2')}>
           {/* CPU */}
           <div className="card-inner flex flex-col justify-between gap-2 min-w-0">
@@ -281,7 +281,7 @@ export function NodeRenderer({ data, relationships, expanded, onViewPods, metric
 
       {/* Resource Usage (from metrics-server) — hidden when Prometheus has CPU/memory data */}
       {!hideMetricsServer && (currentMetrics?.usage || hasMetricsHistory || metricsHistory?.collectionError || showMetricsUnavailable) && (
-        <Section title="Resource Usage" icon={Activity} defaultExpanded>
+        <Section title="Resource Usage" icon={Activity} defaultExpanded contentClassName="">
           {showMetricsUnavailable && (
             <MetricsUnavailableNotice rawError={metricsHistory?.metricsUnavailableReason} diagnosis={metricsHistory?.metricsUnavailableDiagnosis} />
           )}

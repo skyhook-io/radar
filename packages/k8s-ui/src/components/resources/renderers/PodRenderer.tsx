@@ -713,7 +713,7 @@ export function PodRenderer({
           </Collapse>
         </div>
       ) : initContainers.length > 0 && (
-        <Section title={`Init Containers (${initContainers.length})`} icon={CirclePlay} defaultExpanded>
+        <Section title={`Init Containers (${initContainers.length})`} icon={CirclePlay} defaultExpanded contentClassName="">
           <div className="space-y-3">
             {initContainers.map((container: any, index: number) => {
               const status = initContainerStatuses.find((s: any) => s.name === container.name)
@@ -859,7 +859,7 @@ export function PodRenderer({
       )}
 
       {onOpenEphemeralTerminal && canExec && data.apiVersion === 'v1' && data.kind === 'Pod' && data.metadata?.uid && !data.metadata.deletionTimestamp && data.status?.phase === 'Running' && runningDebugContainers.length > 0 && (
-        <Section title="Running debug containers" icon={TerminalIcon} defaultExpanded>
+        <Section title="Running debug containers" icon={TerminalIcon} defaultExpanded contentClassName="">
           <div className="space-y-2">{runningDebugContainers.map(container => (
             <div key={container.name} className="card-inner flex items-center gap-2 p-3">
               <div className="min-w-0 flex-1">
@@ -875,7 +875,7 @@ export function PodRenderer({
         </Section>
       )}
 
-      <Section title={`Containers${containers.length > 1 ? ` (${containers.length})` : ''}`} icon={HardDrive} defaultExpanded>
+      <Section title={`Containers${containers.length > 1 ? ` (${containers.length})` : ''}`} icon={HardDrive} defaultExpanded contentClassName="">
         <div className="space-y-3">
           <PodAggregateResources resources={podResources} />
           <div className={clsx(
@@ -1156,7 +1156,7 @@ export function PodRenderer({
   ) : null
 
   const resourceUsageBlock = !hideMetricsServer && !!(showTerminalUsage || currentMetrics?.containers?.length || hasMetricsHistory || metricsHistory?.collectionError || showMetricsUnavailable || noUsageYet) ? (
-        <Section title="Resource Usage" icon={Activity} defaultExpanded>
+        <Section title="Resource Usage" icon={Activity} defaultExpanded contentClassName="">
           {isTerminal && (
             <div className="mb-3 text-sm text-theme-text-tertiary">
               Live resource usage has ended for this Pod.{metricsHistory && !hasMetricsHistory && !metricsHistoryLoading && !metricsHistoryError && ' No recorded usage is available.'}

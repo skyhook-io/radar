@@ -322,7 +322,7 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
         </AlertBanner>
       )}
 
-      <Section title="Status" icon={Server}>
+      <Section title="Status" icon={Server} contentClassName="">
         <div className="space-y-2.5">
           <div className={clsx('grid gap-2', isDaemonSet ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3')}>
             {isDaemonSet ? (
