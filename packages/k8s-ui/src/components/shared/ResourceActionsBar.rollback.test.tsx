@@ -166,6 +166,32 @@ describe('RevisionHistoryDialog reviewed rollback', () => {
     expect(legacyRollback).not.toHaveBeenCalled()
   })
 
+  it('names the selected resource kind when data.kind still reflects another workload kind', async () => {
+    const adapter = makeAdapter('uid-web', 'apps/v1')
+    mount(
+      <ResourceActionsBar
+        resource={{ kind: 'deployments', group: 'apps', namespace: 'default', name: 'web' }}
+        data={{ apiVersion: 'apps/v1', kind: 'StatefulSet', metadata: { name: 'web', namespace: 'default', uid: 'uid-web' }, spec: { template: {} } }}
+        revisions={REVISIONS}
+        onRollback={vi.fn()}
+        resourceActionAdapter={adapter}
+      />,
+    )
+
+    await clickButton('Rollback')
+    await clickButton('Rollback')
+
+    await vi.waitFor(() => {
+      const dialogs = [...document.querySelectorAll('[role="dialog"]')]
+      expect(dialogs).toHaveLength(2)
+      const confirmText = dialogs[1].textContent ?? ''
+      expect(confirmText).toContain('Deployment default/web')
+      expect(confirmText).toContain('Rolls back Deployment default/web to revision #1.')
+      expect(confirmText).not.toContain('StatefulSet')
+      expect(findButton('Rollback')!.disabled).toBe(false)
+    })
+  })
+
   it('keeps Argo Rollout rollbacks on the legacy inline confirm path even when the adapter is supported', async () => {
     const adapter = makeAdapter('uid-checkout', 'argoproj.io/v1alpha1')
     const legacyRollback = vi.fn()

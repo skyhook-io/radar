@@ -1144,7 +1144,6 @@ export function ResourceActionsBar({
       {showRevisions && isRollbackKind && (
         <RevisionHistoryDialog
           kind={resource.kind}
-          dataKind={data?.kind}
           group={resolvedActionGroup}
           apiVersion={data?.apiVersion}
           uid={data?.metadata?.uid}
@@ -1568,9 +1567,8 @@ export async function completePromoteAfterRollback(
   }
 }
 
-export function RevisionHistoryDialog({ kind, dataKind, group, apiVersion, uid, namespace, name, open, onClose, revisions, isLoading, error, onRollback, isRollingBack, onRolloutPromoteFull, resourceActionAdapter }: {
+export function RevisionHistoryDialog({ kind, group, apiVersion, uid, namespace, name, open, onClose, revisions, isLoading, error, onRollback, isRollingBack, onRolloutPromoteFull, resourceActionAdapter }: {
   kind: string
-  dataKind?: string
   group?: string
   apiVersion?: string
   uid?: string
@@ -1611,7 +1609,7 @@ export function RevisionHistoryDialog({ kind, dataKind, group, apiVersion, uid, 
 
   const openReviewedRollback = (revision: number) => {
     if (!rollbackActionId) return
-    const subjectKind = displayKindName(kind, dataKind)
+    const subjectKind = displayKindName(kind)
     rollbackSession.start({
       identity: targetIdentity,
       actionId: rollbackActionId,
