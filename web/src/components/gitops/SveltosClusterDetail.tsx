@@ -221,7 +221,7 @@ export function SveltosClusterDetail({ target, onOpenResource }: {
                         className="w-56 rounded border border-theme-border bg-theme-base px-2 py-1 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary" />
                     )}
                     {matches.length > 0 ? (
-                      <ul className="divide-y divide-theme-border rounded-lg border border-theme-border">
+                      <ul className="divide-y divide-theme-border rounded-lg border border-theme-border bg-theme-surface">
                         {shownProfiles.map(profile => (
                           <UnrecordedProfile key={profileKey(profile)} profile={profile} loading={checkingEvidence(profile)}
                             explain={() => explain(profile)} />
