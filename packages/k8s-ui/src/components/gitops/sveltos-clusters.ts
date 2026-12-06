@@ -122,7 +122,7 @@ export function sveltosClusterConfigurationName(ref: Pick<SveltosClusterRef, 'ki
   return `${ref.kind === 'Cluster' ? 'capi' : 'sveltos'}--${ref.name}`
 }
 
-interface SveltosAppliedResource {
+export interface SveltosAppliedResource {
   kind: string
   group: string
   name: string
@@ -131,7 +131,7 @@ interface SveltosAppliedResource {
   deploymentType?: string
 }
 
-interface SveltosAppliedChart {
+export interface SveltosAppliedChart {
   releaseName: string
   namespace?: string
   chartVersion: string
@@ -147,7 +147,7 @@ interface SveltosAppliedFeature {
 export interface SveltosClusterConfiguration {
   apiVersion: string
   kind: 'ClusterConfiguration'
-  metadata: { name: string; namespace: string }
+  metadata: { name: string; namespace: string; labels?: Record<string, string> }
   status?: {
     clusterProfileResources?: { clusterProfileName: string; Features?: SveltosAppliedFeature[] }[]
     profileResources?: { profileName: string; Features?: SveltosAppliedFeature[] }[]

@@ -274,6 +274,7 @@ type FeatureCapabilities struct {
 	ServiceEndpointSlices        bool `json:"serviceEndpointSlices"`    // GET /api/services/{namespace}/{name}/endpointslices
 	TrafficRecords               bool `json:"trafficRecords"`           // GET /api/traffic/flows/records
 	SveltosDestinations          bool `json:"sveltosDestinations"`      // GET /api/sveltos/destinations
+	SveltosReportRedaction       bool `json:"sveltosReportRedaction"`   // Sveltos ClusterReport diffs that can hold Secret data are withheld on every read path
 	GitOpsWriteEvidence          bool `json:"gitopsWriteEvidence"`      // POST /api/gitops/write-evidence
 	OwnerAccessGrantReview       bool `json:"ownerAccessGrantReview"`   // GET /api/cloud/owner-access/review
 	CloudClusterAccess           bool `json:"cloudClusterAccess"`       // GET /api/cloud/cluster-access

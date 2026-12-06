@@ -26,6 +26,7 @@ func (s *Server) computeSearchKindRBAC(r *http.Request) func([]string, string, s
 				if perms == nil {
 					return false, false
 				}
+				group, resource := k8s.ReadAuthorizingResource(group, resource, "list")
 				return perms.CanI("list", group, resource, ns)
 			},
 			func(ns string) (bool, bool) {

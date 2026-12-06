@@ -8,8 +8,7 @@ import { AlertBanner } from '../ui/drawer-components'
 import { SveltosSummaryFacts } from '../resources/renderers/SveltosRenderers'
 import {
   readSveltosDelivery, sveltosTargetKey, sveltosTargetReason, SVELTOS_TARGET_LABEL, SVELTOS_TARGET_STATE_ORDER,
-  type SveltosClusterRef, type SveltosClusterSummary, type SveltosTargetDelivery, type SveltosTargetState,
-} from './sveltos'
+  type SveltosClusterRef, type SveltosClusterSummary, type SveltosTargetDelivery, type SveltosTargetState, firstSveltosReasonLine } from './sveltos'
 
 // Past this many targets the list gets a search box and state filters.
 const FILTER_THRESHOLD = 10
@@ -17,14 +16,17 @@ const PAGE = 50
 // Problems open on arrival only while there are few enough to read at once.
 const MAX_OPEN_PROBLEMS = 3
 
-// A pause or a dry run is the operator's choice, not a problem, so both read
-// as neutral context.
+// Color marks what needs attention. A pause or a dry run is the operator's
+// choice, and waiting or running the previous version is a rollout's normal
+// course, so these read as neutral.
 const STATE_TONE: Record<SveltosTargetState, { badge: BadgeSeverity; dot: StatusTone }> = {
   failed: { badge: 'error', dot: 'unhealthy' },
   conflict: { badge: 'error', dot: 'unhealthy' },
   wouldConflict: { badge: 'warning', dot: 'degraded' },
   blocked: { badge: 'warning', dot: 'degraded' },
   provisioning: { badge: 'info', dot: 'neutral' },
+  waiting: { badge: 'neutral', dot: 'neutral' },
+  previous: { badge: 'neutral', dot: 'neutral' },
   'not-started': { badge: 'neutral', dot: 'unknown' },
   unknown: { badge: 'neutral', dot: 'unknown' },
   paused: { badge: 'neutral', dot: 'unknown' },
@@ -45,12 +47,9 @@ export function SveltosTargetBadge({ state }: { state: SveltosTargetDelivery['st
     : <Badge severity={STATE_TONE[state].badge}>{SVELTOS_TARGET_LABEL[state]}</Badge>
 }
 
-export function firstSveltosReasonLine(text: string | undefined): string | undefined {
-  return text?.split('\n').find(line => line.trim())?.trim()
-}
 
 export function SveltosTargetList({
-  delivery, paused, loading = false, renderTarget, renderTargetDetails, targetSearchText, selected, dependsOn, onOpenDependency,
+  delivery, paused, loading = false, renderTarget, renderTargetDetails, targetSearchText, selected, dependsOn, onOpenDependency, renderTargetEvidence,
 }: {
   delivery: ReturnType<typeof readSveltosDelivery>
   paused: boolean
@@ -65,6 +64,8 @@ export function SveltosTargetList({
   selected?: string
   dependsOn?: string[]
   onOpenDependency?: (profile: string, target: SveltosClusterRef) => void
+  /** Rollout, drift, plan and applied-object evidence for an expanded target. */
+  renderTargetEvidence?: (ref: SveltosClusterRef, summary?: SveltosClusterSummary) => ReactNode
 }) {
   const { rows, cleanup } = delivery
   const panelBase = useId()
@@ -130,6 +131,10 @@ export function SveltosTargetList({
 
   return (
     <div className="space-y-3">
+      {delivery.rolloutHaltedBy.length > 0 && (
+        <AlertBanner variant="alert" title="Rollout halted"
+          message={`Updates are failing on ${delivery.rolloutHaltedBy.map(ref => ref.name).join(', ')}. The rollout has no free slots.`} />
+      )}
       {selected && !selectedRow && !loading && (
         <p className="text-xs text-theme-text-secondary">
           {delivery.targetsNotEvaluated ? `Sveltos hasn't evaluated this profile's targets, so Radar can't show ${selected}.`
@@ -192,6 +197,7 @@ export function SveltosTargetList({
                       <SveltosSummaryFacts summary={row.summary} features={row.features} paused={paused}
                         dependsOn={dependsOn} onOpenDependency={onOpenDependency && (name => onOpenDependency(name, row.ref))} />
                     ) : reason && reason !== firstSveltosReasonLine(reason) && <p className="whitespace-pre-wrap text-xs text-theme-text-secondary">{reason}</p>}
+                    {renderTargetEvidence?.(row.ref, row.summary)}
                   </div>
                 </Collapse>
               </li>

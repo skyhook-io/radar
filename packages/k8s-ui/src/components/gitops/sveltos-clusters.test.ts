@@ -9,7 +9,7 @@ import {
 
 const clusters = fixture.clusters as SveltosCluster[]
 const profiles = [...fixture.profiles, ...fixture.namespacedProfiles] as SveltosProfile[]
-const summaries = indexSveltosSummaries(fixture.summaries as SveltosClusterSummary[])
+const summaries = indexSveltosSummaries(fixture.summaries as unknown as SveltosClusterSummary[])
 const allNamespaces: ResourceCoverage = {
   status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [],
 }

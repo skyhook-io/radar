@@ -57,7 +57,7 @@ export function SveltosClusterMode({ registration }: Pick<SveltosClusterRow, 're
   )
 }
 
-export function SveltosClusterTable({ rows, coverageStatus, deliveryIncomplete, loading, filter, renderCluster, onOpenCluster, searchInputRef, onClearNamespaces }: {
+export function SveltosClusterTable({ rows, coverageStatus, deliveryIncomplete, loading, filter, renderCluster, onOpenCluster, rowKey = row => sveltosTargetKey(row.ref), searchInputRef, onClearNamespaces }: {
   rows: readonly SveltosClusterRow[]
   coverageStatus: ResourceCoverage['status']
   deliveryIncomplete?: boolean
@@ -69,6 +69,8 @@ export function SveltosClusterTable({ rows, coverageStatus, deliveryIncomplete, 
   }
   renderCluster: (row: SveltosClusterRow) => ReactNode
   onOpenCluster?: (row: SveltosClusterRow) => void
+  /** Rows from several management clusters can share a registration identity; the caller then keys them. */
+  rowKey?: (row: SveltosClusterRow) => string
   searchInputRef?: Ref<HTMLInputElement>
   onClearNamespaces?: () => void
 }) {
@@ -128,7 +130,7 @@ export function SveltosClusterTable({ rows, coverageStatus, deliveryIncomplete, 
                 const { ref, registration } = row
                 const { reason } = sveltosClusterConnection(registration)
                 return (
-                  <tr key={sveltosTargetKey(ref)} className={clsx('bg-theme-base hover:bg-theme-hover', onOpenCluster && 'cursor-pointer')}
+                  <tr key={rowKey(row)} className={clsx('bg-theme-base hover:bg-theme-hover', onOpenCluster && 'cursor-pointer')}
                     onClick={onOpenCluster && (event => {
                       if (event.target instanceof Element && !event.target.closest('a, button')) onOpenCluster(row)
                     })}>

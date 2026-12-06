@@ -2,6 +2,7 @@ import type { ResourceRef } from '../../../types/core'
 import { apiVersionToGroup } from '../../../utils/navigation'
 import {
   isSveltosPaused,
+  sveltosFeatureDrift,
   sveltosFeatureFailed,
   sveltosFeatures,
   sveltosModeNote,
@@ -121,15 +122,28 @@ export function SveltosSummaryFacts({
                 {feature.lastAppliedTime && <span className="text-theme-text-tertiary">Last reconciled <TimeValue timestamp={feature.lastAppliedTime} /></span>}
               </div>
               {(feature.failureMessage || feature.failureReason) && <p className="whitespace-pre-wrap break-words text-xs text-theme-text-secondary">{feature.failureMessage || feature.failureReason}</p>}
-              {feature.driftHistory && (
-                <Section title="Drift history" defaultExpanded={false}>
-                  <PropertyList>
-                    <Property label="Last detected" value={<TimeValue timestamp={feature.driftHistory.lastDetectedTime} />} />
-                    <Property label="Recorded resources" value={feature.driftHistory.resources?.map(ref => [ref.kind, [ref.namespace, ref.name].filter(Boolean).join('/')].join(' ')).join(', ')} />
-                    {feature.driftHistory.truncated && <p className="text-xs text-theme-text-secondary">Sveltos reports additional drifted resources.</p>}
-                  </PropertyList>
-                </Section>
-              )}
+              {(() => {
+                const drift = sveltosFeatureDrift(feature)
+                if (!drift) return null
+                const lastDetected = Date.parse(drift.lastDetected)
+                const latest = drift.resources.filter(ref => Date.parse(ref.detectedTime) === lastDetected)
+                const other = drift.resources.filter(ref => Date.parse(ref.detectedTime) !== lastDetected)
+                const otherLabel = other.every(ref => Date.parse(ref.detectedTime) < lastDetected) ? 'Earlier' : 'Other detections'
+                const name = (ref: typeof latest[number]) => `${ref.kind} ${[ref.namespace, ref.name].filter(Boolean).join('/')}`
+                return (
+                  <p className="text-xs text-theme-text-secondary">
+                    Drift last detected <TimeValue timestamp={drift.lastDetected} />
+                    {latest.length > 0 && ` on ${latest.map(name).join(', ')}`}
+                    {drift.more && (latest.length > 0 ? ' and more' : ' · object list truncated')}
+                    {other.length > 0 && <> · {otherLabel}: {other.map((ref, index) => (
+                      <span key={`${ref.group ?? ''}/${ref.kind}/${ref.namespace ?? ''}/${ref.name}`}>
+                        {index > 0 && ' · '}{name(ref)}, <TimeValue timestamp={ref.detectedTime} />
+                      </span>
+                    ))}</>}
+                    {' · '}{drift.reconciled ? 'Sveltos has reapplied the profile since' : 'not reapplied yet'}
+                  </p>
+                )
+              })()}
             </li>
           ))}
         </ul>

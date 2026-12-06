@@ -17,9 +17,10 @@ vi.mock('../ui/CodeViewer', () => ({
 }))
 
 it.each([
-  { kind: 'ClusterProfile', plural: 'clusterprofiles', namespace: '', capi: false },
-  { kind: 'Profile', plural: 'profiles', namespace: 'fleet', capi: true },
-])('opens $kind with its manager and managed cluster link from generic resource reads', async ({ kind, plural, namespace, capi }) => {
+  { kind: 'ClusterProfile', plural: 'clusterprofiles', namespace: '', capi: false, namespaces: [] },
+  { kind: 'ClusterProfile', plural: 'clusterprofiles', namespace: '', capi: false, namespaces: ['elsewhere'] },
+  { kind: 'Profile', plural: 'profiles', namespace: 'fleet', capi: true, namespaces: ['elsewhere'] },
+])('opens $kind with its manager and applied objects in the namespace view $namespaces', async ({ kind, plural, namespace, capi, namespaces }) => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   Element.prototype.scrollIntoView ??= () => {}
   const targetGroup = capi ? capiGroup : clusterGroup
@@ -50,6 +51,17 @@ it.each([
         } } } })
       }
       if (url.pathname.endsWith('/clustersummaries')) return Response.json([summary])
+      if (url.pathname.endsWith('/clusterconfigurations') && url.searchParams.get('namespaces') === 'fleet') {
+        const features = [{ resources: [{ kind: 'ConfigMap', group: '', namespace: 'default', name: 'settings' }] }]
+        return Response.json([{
+          apiVersion: resource.apiVersion, kind: 'ClusterConfiguration',
+          metadata: { name: 'applied', namespace: 'fleet', labels: {
+            'projectsveltos.io/cluster-name': target.name, 'projectsveltos.io/cluster-type': capi ? 'Capi' : 'Sveltos',
+          } },
+          status: kind === 'Profile' ? { profileResources: [{ profileName: 'platform', Features: features }] }
+            : { clusterProfileResources: [{ clusterProfileName: 'platform', Features: features }] },
+        }])
+      }
     }
     return Response.json({ error: 'Unexpected request' }, { status: 404 })
   })
@@ -66,7 +78,7 @@ it.each([
         <QueryClientProvider client={client}>
           <Routes>
             <Route path="/gitops/detail/kustomizations/flux-system/platform-addons" element={<p>Flux manager destination</p>} />
-            <Route path="*" element={<GitOpsView namespaces={['elsewhere']} onOpenResource={onOpenResource} />} />
+            <Route path="*" element={<GitOpsView namespaces={namespaces} onOpenResource={onOpenResource} />} />
           </Routes>
         </QueryClientProvider>
       </MemoryRouter>,
@@ -74,6 +86,7 @@ it.each([
     await vi.waitFor(async () => {
       await act(async () => {})
       expect(host.textContent).toContain('Delivered')
+      expect(host.textContent).toContain('Applied: 1 object')
     })
     expect(host.textContent).toContain('1/1 delivered')
     const button = (label: string) => Array.from(host.querySelectorAll('button')).find(el => el.textContent === label)!
@@ -88,13 +101,86 @@ it.each([
     expect(managerButton).toBeDefined()
     await act(async () => managerButton!.click())
     expect(host.textContent).toContain('Flux manager destination')
-    expect(fetch.mock.calls).toHaveLength(2)
+    const reads = fetch.mock.calls.map(([input]) => new URL(String(input), 'http://radar.example').pathname)
+      .filter(pathname => pathname.startsWith('/api/resources/'))
+    expect(reads).toEqual([`/api/resources${path}`, '/api/resources/clustersummaries', '/api/resources/clusterconfigurations'])
     const summaryURL = fetch.mock.calls.map(([input]) => new URL(String(input), 'http://radar.example'))
       .find(url => url.pathname.endsWith('/clustersummaries'))
-    expect(summaryURL?.searchParams.get('namespaces')).toBe(namespace ? 'fleet' : 'elsewhere,fleet')
+    expect(summaryURL?.searchParams.get('namespaces')).toBe(namespace ? 'fleet' : namespaces.length ? 'elsewhere,fleet' : null)
   } finally {
     await act(async () => root.unmount())
     host.remove()
+    client.clear()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('scopes report reads to matching and owned summary namespaces and keeps returned plans when coverage omits names', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  Element.prototype.scrollIntoView ??= () => {}
+  const path = '/clusterprofiles/_/preview'
+  const target = (namespace: string, name: string) => ({ apiVersion: clusterGroup + '/v1beta1', kind: 'SveltosCluster', namespace, name })
+  const additional = Array.from({ length: 64 }, (_, index) => target(`team-${index}`, `spoke-${index}`))
+  const matchingClusters = [target('fleet', 'spoke-a'), target('other', 'spoke-b'), ...additional]
+  const expectedNamespaces = [...matchingClusters.map(ref => ref.namespace), 'retired'].sort().join(',')
+  const resource = {
+    apiVersion: group + '/v1beta1', kind: 'ClusterProfile', metadata: { name: 'preview', uid: 'preview-uid' },
+    spec: { syncMode: 'DryRun', helmCharts: [{}] },
+    status: { matchingClusters },
+  }
+  const owner = { apiVersion: resource.apiVersion, kind: resource.kind, name: 'preview', uid: resource.metadata.uid }
+  const fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://radar.example')
+    if (url.pathname.endsWith(path)) return Response.json({ resource })
+    if (url.pathname.endsWith('/clustersummaries')) return Response.json([
+      { apiVersion: resource.apiVersion, kind: 'ClusterSummary', metadata: { name: 'retired', namespace: 'retired', ownerReferences: [owner] },
+        spec: { clusterName: 'old-spoke', clusterNamespace: 'retired', clusterType: 'Sveltos' } },
+    ])
+    const namespaces = url.searchParams.get('namespaces')?.split(',')
+    if (url.pathname.endsWith('/clusterreports') && namespaces?.includes('fleet')) {
+      return Response.json({
+        items: [{
+          apiVersion: resource.apiVersion, kind: 'ClusterReport',
+          metadata: { name: 'preview-spoke-a', namespace: 'fleet', ownerReferences: [owner], labels: { 'projectsveltos.io/cluster-type': 'Sveltos' } },
+          spec: { clusterName: 'spoke-a', clusterNamespace: 'fleet' },
+          status: { releaseReports: [{ chartName: 'preview', releaseNamespace: 'default', action: 'Install' }] },
+        }],
+        coverage: {
+          status: 'partial',
+          scope: { type: 'namespaces', namespaces: { count: namespaces.length } },
+          read: { type: 'namespaces', namespaces: { count: namespaces.length - 1 } },
+          gaps: [{ code: 'user_forbidden', action: 'user_access', namespaces: { count: 1, names: ['other'] } }],
+        },
+      })
+    }
+    return Response.json({ error: 'List denied' }, { status: 403 })
+  })
+  vi.stubGlobal('fetch', fetch)
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client.setQueryData(['capabilities'], { features: { sveltosReportRedaction: true } })
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={[`/gitops/detail${path}?apiGroup=${group}&target=fleet%2Fspoke-a`]}>
+        <QueryClientProvider client={client}>
+          <GitOpsView namespaces={[]} onOpenResource={vi.fn()} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      const requests = fetch.mock.calls.map(([input]) => new URL(String(input), 'http://radar.example'))
+        .filter(url => url.pathname.endsWith('/clusterreports'))
+      expect(requests.map(url => url.searchParams.get('namespaces'))).toContain(expectedNamespaces)
+      expect(requests.every(url => url.searchParams.has('namespaces'))).toBe(true)
+      expect(host.textContent).toContain('Dry-run plan: 1 install')
+      expect(host.textContent).toContain('1 install on 1 cluster: spoke-a')
+      expect(host.textContent).toContain('Plan unavailable for 65 clusters')
+      expect(host.textContent).not.toContain('Plan pending')
+    })
+  } finally {
+    await act(async () => root.unmount())
     client.clear()
     vi.unstubAllGlobals()
   }

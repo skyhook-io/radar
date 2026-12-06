@@ -72,6 +72,8 @@ export {
   isSveltosProfileKind,
   normalizeSveltosClusterProfile,
   normalizeSveltosProfile,
+  normalizeSveltosForTargets,
+  firstSveltosReasonLine,
   readSveltosDelivery,
   sveltosTargetReason,
   sveltosClusterRef,
@@ -85,6 +87,11 @@ export {
   buildSveltosClusterRows, readSveltosAppliedGroups, sveltosClusterConfigurationName,
   sveltosClusterConnection, sveltosClusterReadGaps, sveltosProfilesForCluster,
 } from './sveltos-clusters'
-export type { SveltosClusterRow, SveltosClusterConfiguration, SveltosAppliedGroup } from './sveltos-clusters'
+export type { SveltosClusterRow, SveltosClusterConfiguration, SveltosAppliedChart, SveltosAppliedGroup, SveltosAppliedResource } from './sveltos-clusters'
 export { SveltosClusterConnectionBadges, SveltosClusterMode, SveltosClusterTable } from './SveltosClusterTable'
-export { firstSveltosReasonLine, SveltosTargetBadge } from './SveltosTargetList'
+export { SveltosTargetBadge } from './SveltosTargetList'
+export { SveltosPlanOverview, SveltosTargetEvidence, type SveltosAppliedRenderers, type SveltosTargetEvidenceSources } from './SveltosTargetEvidence'
+export {
+  indexSveltosConfigurations, indexSveltosReports, groupSveltosPlans, readSveltosPlan, sveltosEvidenceSource, sveltosPlanSummary,
+  type SveltosClusterReport, type SveltosEvidenceSource,
+} from './sveltos-evidence'

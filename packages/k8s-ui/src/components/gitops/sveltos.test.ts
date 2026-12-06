@@ -7,10 +7,12 @@ import {
   indexSveltosSummaries,
   isSveltosPaused,
   normalizeSveltosClusterProfile,
+  normalizeSveltosForTargets,
   normalizeSveltosProfile,
   readSveltosDelivery,
   sveltosModeNote,
   sveltosSyncBucket,
+  sveltosTargetKey,
   type SveltosClusterRef,
   type SveltosClusterSummary,
   type SveltosProfile,
@@ -60,10 +62,21 @@ describe('Sveltos GitOps rows from controller observations', () => {
   it('keeps a missing configured feature visible and withholds cluster delivery', () => {
     const base = profile('podinfo')
     const configured = { ...base, spec: { ...base.spec, policyRefs: [{ kind: 'ConfigMap' }] } }
-    const result = readSveltosDelivery(configured, index, coverage)
+    // Sveltos copied the new spec into the summaries but hasn't reported the feature.
+    const caughtUp = indexSveltosSummaries(summaries.map(s => s.metadata.ownerReferences?.some(o => o.uid === base.metadata.uid)
+      ? { ...s, spec: { ...s.spec!, clusterProfileSpec: configured.spec } } : s))
+    const result = readSveltosDelivery(configured, caughtUp, coverage)
     expect(result.rows[0].features).toEqual(expect.arrayContaining([{ featureID: 'Resources' }]))
     expect(result.rows[0].delivered).toBe(false)
     expect(result.label).toBe('0/2 delivered · 1 failed · 1 unknown')
+  })
+
+  it('reads a cluster whose summary still holds the older spec as on the previous version', () => {
+    const base = profile('podinfo')
+    const changed = { ...base, spec: { ...base.spec, policyRefs: [{ kind: 'ConfigMap' }] } }
+    const result = readSveltosDelivery(changed, index, coverage)
+    expect(result.rows.find(row => row.ref.name === 'spoke-a')?.state).toBe('previous')
+    expect(result.label).toBe('0/2 delivered · 1 failed · 1 on previous version')
   })
 
   it('uses exact owner UIDs and keeps equal Profile names in separate namespaces', () => {
@@ -108,6 +121,29 @@ describe('Sveltos GitOps rows from controller observations', () => {
     const result = readSveltosDelivery(guardrails, indexSveltosSummaries(live.summaries), coverage)
     expect(result.rows.map(row => row.state)).toEqual(['dry-run', 'dry-run'])
     expect(result.label).toBe('Dry run · nothing applied')
+  })
+
+  it('reports a staged rollout as each cluster sees it, decided across the fleet', () => {
+    const live = eksFixture as unknown as { profiles: SveltosProfile[]; summaries: SveltosClusterSummary[] }
+    const index = indexSveltosSummaries(live.summaries)
+    const canary = live.profiles.find(p => p.metadata.name === 'canary-config')!
+    const key = (name: string) => sveltosTargetKey(canary.status!.matchingClusters!.find(ref => ref.name === name)!)
+    const updating = normalizeSveltosForTargets(canary, new Set([key('spoke-a')]), index, coverage)!
+    const waiting = normalizeSveltosForTargets(canary, new Set([key('spoke-b')]), index, coverage)!
+    expect(updating.sveltosState).toBe('failed')
+    expect(updating.sync).toBe('Failed')
+    expect(updating.sveltosReason).toContain('canary-ready')
+    expect(updating.sveltosFailedTargets).toBe(1)
+    expect(updating.destination).toBe('fleet/spoke-a')
+    expect(waiting.sveltosState).toBe('waiting')
+    expect(waiting.sveltosFailedTargets).toBe(0)
+    expect(waiting.sync).toBe('Waiting for rollout')
+    expect(waiting.id).toBe(updating.id)
+
+    const untargeted = live.profiles.find(p => p.metadata.name === 'prod-only')!
+    expect(normalizeSveltosForTargets(untargeted, new Set([key('spoke-a')]), index, coverage)).toBeUndefined()
+    const preview = live.profiles.find(p => p.metadata.name === 'guardrails-next')!
+    expect(normalizeSveltosForTargets(preview, new Set([key('spoke-b')]), index, coverage)?.sveltosState).toBe('dry-run')
   })
 
   it('keeps a failing feature failed while Sveltos retries it', () => {
