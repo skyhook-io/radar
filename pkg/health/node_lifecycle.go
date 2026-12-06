@@ -29,24 +29,59 @@ func CountNodeFleet(nodes []*corev1.Node, now time.Time) NodeFleetCounts {
 		if node == nil {
 			continue
 		}
-		counts.Total++
-		lifecycle := NodeLifecycle(node, now)
-		if lifecycle.Removing && !lifecycle.ReadinessFailed {
-			counts.Removing++
-			if lifecycle.Level == LevelUnhealthy {
-				counts.RemovingUnhealthy++
-			}
-		} else if h := Node(node); h.Ready {
-			if h.Unschedulable {
-				counts.Cordoned++
-			} else {
-				counts.Ready++
-			}
-		} else {
-			counts.NotReady++
-		}
+		counts.Add(NodeFleetBucketOf(node, now))
 	}
 	return counts
+}
+
+// NodeFleetBucket is one node's exclusive bucket in NodeFleetCounts.
+type NodeFleetBucket string
+
+const (
+	NodeBucketReady    NodeFleetBucket = "ready"
+	NodeBucketNotReady NodeFleetBucket = "notReady"
+	NodeBucketCordoned NodeFleetBucket = "cordoned"
+	NodeBucketRemoving NodeFleetBucket = "removing"
+)
+
+// NodeFleetPlacement is where CountNodeFleet counts one node.
+type NodeFleetPlacement struct {
+	Bucket NodeFleetBucket
+	// RemovingUnhealthy marks a Removing node that is also unhealthy.
+	RemovingUnhealthy bool
+}
+
+// NodeFleetBucketOf places one node the way CountNodeFleet counts it.
+func NodeFleetBucketOf(node *corev1.Node, now time.Time) NodeFleetPlacement {
+	lifecycle := NodeLifecycle(node, now)
+	if lifecycle.Removing && !lifecycle.ReadinessFailed {
+		return NodeFleetPlacement{Bucket: NodeBucketRemoving, RemovingUnhealthy: lifecycle.Level == LevelUnhealthy}
+	}
+	if h := Node(node); h.Ready {
+		if h.Unschedulable {
+			return NodeFleetPlacement{Bucket: NodeBucketCordoned}
+		}
+		return NodeFleetPlacement{Bucket: NodeBucketReady}
+	}
+	return NodeFleetPlacement{Bucket: NodeBucketNotReady}
+}
+
+// Add counts one placed node.
+func (c *NodeFleetCounts) Add(p NodeFleetPlacement) {
+	c.Total++
+	switch p.Bucket {
+	case NodeBucketRemoving:
+		c.Removing++
+		if p.RemovingUnhealthy {
+			c.RemovingUnhealthy++
+		}
+	case NodeBucketCordoned:
+		c.Cordoned++
+	case NodeBucketReady:
+		c.Ready++
+	default:
+		c.NotReady++
+	}
 }
 
 // NodeLifecycleState keeps observed readiness separate from an intentional removal.

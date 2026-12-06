@@ -1,6 +1,6 @@
 import { useMemo, type ReactNode } from 'react'
 import { clsx } from 'clsx'
-import { useCapacityOverview, useResources, useTopNodeMetrics, type DashboardResponse, type TopNodeMetrics } from '../../api/client'
+import { useCapacityOverview, type DashboardNodePool, type DashboardResponse } from '../../api/client'
 import { parseQuantity } from '@skyhook-io/k8s-ui/utils/format'
 import { coverageIsLowerBound, humanizeCode } from '../../components/capacity/shared'
 import type { ExtendedMainView } from '../../types'
@@ -14,95 +14,30 @@ import { clusterIdentity, getPlatformInfo, KubernetesVersionLine, NamespaceCount
 import { useCapabilitiesContext } from '../../contexts/CapabilitiesContext'
 import { mcpEndpointUrl } from '../../api/config'
 
-// Labels that name a node's pool, most specific first.
-const POOL_LABELS = [
-  'karpenter.sh/nodepool',
-  'eks.amazonaws.com/nodegroup',
-  'cloud.google.com/gke-nodepool',
-  'kubernetes.azure.com/agentpool',
-  'agentpool',
-  'node.kubernetes.io/pool',
-]
+type NodeState = 'ready' | 'pressure' | 'cordoned' | 'removing' | 'notready'
+type PoolNode = NonNullable<DashboardNodePool['nodes']>[number]
 
-type NodeState = 'ready' | 'pressure' | 'cordoned' | 'notready'
-
-interface NodeTile {
-  name: string
-  state: NodeState
-  cpu?: number
-  memory?: number
-  karpenter: boolean
+function tileState(node: PoolNode): NodeState {
+  if (node.bucket === 'notReady') return 'notready'
+  if (node.bucket === 'removing') return 'removing'
+  if (node.bucket === 'cordoned') return 'cordoned'
+  return node.pressure ? 'pressure' : 'ready'
 }
-
-interface Pool {
-  name: string
-  instanceTypes: string[]
-  versions: string[]
-  karpenter: boolean
-  nodes: NodeTile[]
-}
-
-/* eslint-disable @typescript-eslint/no-explicit-any */
-function nodeState(node: any): NodeState {
-  const conditions: any[] = node?.status?.conditions ?? []
-  const ready = conditions.find((c) => c.type === 'Ready')?.status === 'True'
-  if (!ready) return 'notready'
-  if (node?.spec?.unschedulable) return 'cordoned'
-  if (conditions.some((c) => c.type !== 'Ready' && c.status === 'True')) return 'pressure'
-  return 'ready'
-}
-
-function groupPools(nodes: any[], metrics: TopNodeMetrics[] | undefined): Pool[] {
-  const byName = new Map((metrics ?? []).map((m) => [m.name, m]))
-  const pools = new Map<string, Pool>()
-  for (const node of nodes) {
-    const labels: Record<string, string> = node?.metadata?.labels ?? {}
-    const poolLabel = POOL_LABELS.find((label) => labels[label])
-    const poolName = poolLabel ? labels[poolLabel] : labels['node-role.kubernetes.io/control-plane'] !== undefined ? 'control-plane' : 'unpooled'
-    const pool = pools.get(poolName) ?? { name: poolName, instanceTypes: [], versions: [], karpenter: false, nodes: [] }
-    const version = (node?.status?.nodeInfo?.kubeletVersion as string | undefined)?.match(/^v?(\d+\.\d+)/)?.[1]
-    if (version && !pool.versions.includes(version)) pool.versions.push(version)
-    const type = labels['node.kubernetes.io/instance-type']
-    if (type && !pool.instanceTypes.includes(type)) pool.instanceTypes.push(type)
-    const karpenter = !!labels['karpenter.sh/nodepool']
-    pool.karpenter ||= karpenter
-    const m = byName.get(node.metadata.name)
-    pool.nodes.push({
-      name: node.metadata.name,
-      state: nodeState(node),
-      cpu: m && m.cpuAllocatable ? m.cpu / m.cpuAllocatable : undefined,
-      memory: m && m.memoryAllocatable ? m.memory / m.memoryAllocatable : undefined,
-      karpenter,
-    })
-    pools.set(poolName, pool)
-  }
-  const rank: Record<NodeState, number> = { notready: 0, pressure: 1, cordoned: 2, ready: 3 }
-  for (const pool of pools.values()) pool.nodes.sort((a, b) => rank[a.state] - rank[b.state] || a.name.localeCompare(b.name))
-  // Pools with a node that isn't ready come first, so the six shown never hide one.
-  const troubled = (p: { nodes: { state: string }[] }) => (p.nodes.some((n) => n.state !== 'ready') ? 0 : 1)
-  return [...pools.values()].sort((a, b) => troubled(a) - troubled(b) || b.nodes.length - a.nodes.length || a.name.localeCompare(b.name))
-}
-/* eslint-enable @typescript-eslint/no-explicit-any */
 
 const STATE_TILE: Record<NodeState, string> = {
   ready: 'border-emerald-500/60 bg-emerald-500/25',
   pressure: 'border-amber-500 bg-amber-500/40',
   cordoned: 'border-dashed border-theme-text-tertiary bg-transparent',
+  removing: 'border-dashed border-amber-500 bg-amber-500/15',
   notready: 'border-red-500 bg-red-500/40',
 }
 
-const STATE_LABEL: Record<NodeState, string> = { ready: 'Ready', pressure: 'Under pressure', cordoned: 'Cordoned', notready: 'Not ready' }
+const STATE_LABEL: Record<NodeState, string> = { ready: 'Ready', pressure: 'Under pressure', cordoned: 'Cordoned', removing: 'Being removed', notready: 'Not ready' }
 
-// A pool with more nodes than fit stops drawing them one by one.
-const MAX_TILES = 24
-
-function Tile({ node }: { node: NodeTile }) {
-  return (
-    <span
-      title={`${node.name} · ${STATE_LABEL[node.state]}${node.cpu !== undefined ? ` · CPU ${Math.round(node.cpu * 100)}% in use · memory ${Math.round((node.memory ?? 0) * 100)}% in use` : ''}`}
-      className={clsx('h-[18px] w-[14px] shrink-0 rounded-[3px] border', STATE_TILE[node.state])}
-    />
-  )
+function Tile({ node }: { node: PoolNode }) {
+  const state = tileState(node)
+  const use = node.cpuPercent !== undefined ? ` · CPU ${Math.round(node.cpuPercent)}% in use${node.memoryPercent !== undefined ? ` · memory ${Math.round(node.memoryPercent)}% in use` : ''}` : ''
+  return <span title={`${node.name} · ${STATE_LABEL[state]}${use}`} className={clsx('h-[18px] w-[14px] shrink-0 rounded-[3px] border', STATE_TILE[state])} />
 }
 
 /** Requested share as the fill, in-use share as a tick: the same marks as the cluster meters. */
@@ -121,13 +56,9 @@ function MiniMeter({ request, usage }: { request?: number; usage?: number }) {
 
 const POOL_GRID = 'grid grid-cols-[minmax(92px,150px)_minmax(76px,1fr)_minmax(84px,1fr)_minmax(84px,1fr)] items-center gap-x-4'
 
-function PoolRow({ pool, requested, newestVersion }: { pool: Pool; requested?: { cpu?: number; memory?: number }; newestVersion?: string }) {
-  const counts = pool.nodes.reduce<Record<NodeState, number>>((acc, n) => ({ ...acc, [n.state]: acc[n.state] + 1 }), { ready: 0, pressure: 0, cordoned: 0, notready: 0 })
-  const bad = counts.notready + counts.pressure
-  const mean = (values: (number | undefined)[]) => {
-    const known = values.filter((v): v is number => v !== undefined)
-    return known.length ? (known.reduce((a, b) => a + b, 0) / known.length) * 100 : undefined
-  }
+function PoolRow({ pool, requested, newestVersion }: { pool: DashboardNodePool; requested?: { cpu?: number; memory?: number }; newestVersion?: string }) {
+  const counts = pool.counts
+  const bad = counts.notReady + counts.removingUnhealthy + pool.pressure
   const behind = newestVersion && pool.versions.some((v) => v !== newestVersion)
   return (
     <div className={clsx(POOL_GRID, 'py-1.5')}>
@@ -135,25 +66,25 @@ function PoolRow({ pool, requested, newestVersion }: { pool: Pool; requested?: {
         <div className="truncate text-[13px] font-medium text-theme-text-primary">{pool.name}</div>
         <div className="truncate text-[11px] text-theme-text-tertiary">
           {pool.instanceTypes.slice(0, 2).join(', ')}
-          {pool.instanceTypes.length > 2 && ` +${pool.instanceTypes.length - 2}`}
+          {pool.instanceTypeCount > 2 && ` +${pool.instanceTypeCount - 2}`}
           {pool.versions.length > 0 && <> · <span className={behind ? 'text-amber-600 dark:text-amber-400' : undefined}>v{pool.versions.join(', v')}</span></>}
           {pool.karpenter && ' · Karpenter'}
         </div>
       </div>
-      {pool.nodes.length <= MAX_TILES ? (
+      {pool.nodes ? (
         <div className="flex flex-wrap items-center gap-1">
           {pool.nodes.map((node) => <Tile key={node.name} node={node} />)}
-          {bad > 0 && <span className={clsx('ml-1 text-xs', TONE_TEXT[counts.notready ? 'crit' : 'warn'])}>{bad} not healthy</span>}
+          {bad > 0 && <span className={clsx('ml-1 text-xs', TONE_TEXT[counts.notReady ? 'crit' : 'warn'])}>{bad} not healthy</span>}
         </div>
       ) : (
         <div className="flex items-center gap-2">
-          <SplitBar className="max-w-[160px]" parts={[{ value: counts.ready, tone: 'ok' }, { value: counts.cordoned, tone: 'quiet' }, { value: counts.pressure, tone: 'warn' }, { value: counts.notready, tone: 'crit' }]} />
-          <span className="num text-xs tabular-nums text-theme-text-secondary">{pool.nodes.length}</span>
-          {bad > 0 && <span className={clsx('text-xs', TONE_TEXT[counts.notready ? 'crit' : 'warn'])}>{bad} not healthy</span>}
+          <SplitBar className="max-w-[160px]" parts={[{ value: counts.ready, tone: 'ok' }, { value: counts.cordoned + counts.removing, tone: 'quiet' }, { value: counts.notReady, tone: 'crit' }]} />
+          <span className="num text-xs tabular-nums text-theme-text-secondary">{counts.total}</span>
+          {bad > 0 && <span className={clsx('text-xs', TONE_TEXT[counts.notReady ? 'crit' : 'warn'])}>{bad} not healthy</span>}
         </div>
       )}
-      <MiniMeter request={requested?.cpu} usage={mean(pool.nodes.map((n) => n.cpu))} />
-      <MiniMeter request={requested?.memory} usage={mean(pool.nodes.map((n) => n.memory))} />
+      <MiniMeter request={requested?.cpu} usage={pool.cpuUsagePercent} />
+      <MiniMeter request={requested?.memory} usage={pool.memoryUsagePercent} />
     </div>
   )
 }
@@ -212,8 +143,6 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
   onNavigateToKind: (kind: string, group?: string, filters?: Record<string, string[]>) => void
   onNavigateToView: (view: ExtendedMainView, params?: Record<string, string>) => void
 }) {
-  const { data: nodes } = useResources<unknown>('nodes')
-  const { data: nodeMetrics } = useTopNodeMetrics({ enabled: data.metricsServerAvailable })
   const navigate = useWorkspaceNavigate()
   const openProblems = (kind: string, problems: string[]) => () => navigate(`/resources/${kind}?problems=${encodeURIComponent(problems.join(','))}`)
   const { data: capacity } = useCapacityOverview({ enabled: !!capacityEnabled })
@@ -232,15 +161,13 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
   const waiting = capacity?.summary.pendingPodCount ?? 0
   const waitingFloor = capacity && coverageIsLowerBound(capacity.coverage.pods) ? '≥' : ''
   const capacityAction = (capacity?.summary.actions ?? []).find((a) => a.highestSeverity === 'critical' || a.highestSeverity === 'warning')
-  const pools = useMemo(() => groupPools((nodes as unknown[] | undefined) ?? [], nodeMetrics), [nodes, nodeMetrics])
+  // The server's per-pool summary: the full Node list runs to tens of megabytes at thousands of nodes.
+  const pools = data.nodePools?.pools ?? []
+  const poolCount = data.nodePools?.poolCount ?? 0
   const c = withZeros(data.resourceCounts)
   const m = data.metrics
   const skew = data.nodeVersionSkew
-  const podsAllocatable = useMemo(
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    () => ((nodes as any[] | undefined) ?? []).reduce((sum, n) => sum + (parseInt(n?.status?.allocatable?.pods ?? '0', 10) || 0), 0),
-    [nodes],
-  )
+  const podsAllocatable = data.nodePools?.podsAllocatable ?? 0
 
   const scaledToZero = Math.max(0, c.deployments.total - c.deployments.available - c.deployments.unavailable)
   const h = data.health
@@ -262,8 +189,8 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
   const workloadTotal = c.deployments.total + c.statefulSets.total + c.daemonSets.total + c.cronJobs.total
   const failing = c.deployments.unavailable + c.statefulSets.unready
 
-  const presentStates = [...new Set(pools.flatMap((p) => p.nodes.map((n) => n.state)))]
-  const notHealthy = c.nodes.notReady + (pools.flatMap((p) => p.nodes).filter((n) => n.state === 'pressure').length)
+  const presentStates = [...new Set(pools.flatMap((p) => (p.nodes ?? []).map(tileState)))]
+  const notHealthy = c.nodes.notReady + pools.reduce((n, p) => n + p.pressure, 0)
   const skewNote = skew && skew.minVersion !== skew.maxVersion
     ? `Node versions differ (${skew.minVersion}–${skew.maxVersion})`
     : undefined
@@ -298,8 +225,12 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
                 <span>CPU requested</span>
                 <span>Memory requested</span>
               </div>
-              {pools.length ? pools.slice(0, 6).map((pool) => <PoolRow key={pool.name} pool={pool} requested={reservedByPool.get(pool.name)} newestVersion={skew && skew.minVersion !== skew.maxVersion ? skew.maxVersion.replace(/^v/, '') : undefined} />) : <div className="py-6 text-xs text-theme-text-tertiary">Reading nodes…</div>}
-              {pools.length > 6 && <div className="pt-1.5 text-xs text-theme-text-tertiary">+{pools.length - 6} more pools</div>}
+              {pools.length ? pools.slice(0, 6).map((pool) => <PoolRow key={pool.name} pool={pool} requested={reservedByPool.get(pool.name)} newestVersion={skew && skew.minVersion !== skew.maxVersion ? skew.maxVersion.replace(/^v/, '') : undefined} />) : (
+                <div className="py-3 text-xs text-theme-text-tertiary">
+                  {(c.restricted ?? []).includes('nodes') ? 'You can’t list nodes, so pools aren’t shown.' : !data.nodePools ? 'Node pools need a newer Radar.' : 'No nodes.'}
+                </div>
+              )}
+              {poolCount > 6 && <div className="pt-1.5 text-xs text-theme-text-tertiary">+{poolCount - 6} more pools</div>}
               {/* The whole cluster, as the last row of the same table: the pools above are where scheduling actually happens. */}
               <div className={clsx(POOL_GRID, 'py-1.5')}>
                 <div className="min-w-0">

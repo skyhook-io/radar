@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { CSS_EASE, DURATION_NORMAL, prefersReducedMotion } from '@skyhook-io/k8s-ui/utils/animation'
 import { isProblematicEvent } from '../../utils/resource-hierarchy'
 import { useWorkspaceNavigate } from '../../components/workspace/useWorkspaceNavigate'
+import { useRecentChangesRing } from '../../api/timelineSource'
 import { useNavCustomization } from '../../context/NavCustomization'
 import { RIGHTSIZING_SCAN_PATH } from '../../utils/page-links'
 import { useLocation } from 'react-router-dom'
@@ -14,7 +15,6 @@ import { getKustomizationStatus } from '@skyhook-io/k8s-ui/components/resources/
 import type { AuditCardVulnerabilities } from '@skyhook-io/k8s-ui'
 import {
   useCapacityOverview,
-  useChanges,
   useHelmInventory,
   useOpenCostSummary,
   useResources,
@@ -44,7 +44,6 @@ const has = (resources: APIResource[] | undefined, group: string, name: string) 
 // ── Recent changes ───────────────────────────────────────────────────────────
 
 const NOISE_KINDS = new Set(['Pod', 'ReplicaSet', 'Event', 'Endpoints', 'EndpointSlice', 'Lease', 'Node', 'ControllerRevision'])
-const CHANGES_LIMIT = 2000
 
 // The live window widens until it holds a few objects, so a quiet cluster still
 // shows its latest changes; a busy one shows the last 15 minutes moving.
@@ -89,7 +88,8 @@ function laneMarkers<E extends { id: string; timestamp: string; eventType: strin
 }
 
 export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; onNavigate: () => void }) {
-  const { data: latest } = useChanges({ namespaces, timeRange: '24h', includeK8sEvents: false, includeManaged: false, limit: CHANGES_LIMIT })
+  // One bounded load of the last day, then only what changed since, every few seconds.
+  const { data: latest, truncated } = useRecentChangesRing({ namespaces, timeRange: '24h', includeK8sEvents: false, includeManaged: false })
   // The card moves in steps, once per STEP_MS: new changes and the passing of
   // time are applied together, so it never drifts or twitches between steps.
   const latestRef = useRef(latest)
@@ -105,7 +105,7 @@ export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; 
     if (!frame.events && latest) setFrame({ now: Date.now(), events: latest })
   }, [latest, frame.events])
   const { now, events } = frame
-  const capped = (events?.length ?? 0) >= CHANGES_LIMIT
+  const capped = !!truncated
   const motion = !prefersReducedMotion()
 
   const relevant = useMemo(() => (events ?? []).filter((e) => !NOISE_KINDS.has(e.kind)), [events])
