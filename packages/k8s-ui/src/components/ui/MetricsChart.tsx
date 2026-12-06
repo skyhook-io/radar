@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { clsx } from 'clsx'
 import type { MetricsDataPoint } from '../../types/core'
 import { formatCPUNanocores, formatMemoryBytes, parseCPUToNanocores, parseMemoryToBytes } from '../../utils/format'
@@ -50,6 +50,7 @@ export function MetricsChart({
   limit,
   request,
 }: MetricsChartProps) {
+  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
   // Parse limit and request to the same unit as data (nanocores or bytes)
   const parseValue = type === 'cpu' ? parseCPUToNanocores : parseMemoryToBytes
   const limitValue = limit ? parseValue(limit) : undefined
@@ -117,21 +118,61 @@ export function MetricsChart({
           <span className="leading-none">0</span>
         </div>
 
-        {/* Chart area */}
-        <div className="relative flex-1" style={{ height }}>
+        {/* Chart area — single focusable widget with arrow-key inspection so charts don't add N tab stops */}
+        <div
+          className="relative flex-1 rounded-sm focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+          style={{ height }}
+          tabIndex={values.length > 0 ? 0 : -1}
+          role="group"
+          aria-label={
+            hoveredIndex !== null && dataPoints[hoveredIndex]
+              ? `${type === 'cpu' ? 'CPU' : 'Memory'} chart: ${format(values[hoveredIndex])} at ${new Date(dataPoints[hoveredIndex].timestamp).toLocaleTimeString()}`
+              : `${type === 'cpu' ? 'CPU' : 'Memory'} usage chart (${values.length} samples). Use left and right arrow keys to inspect samples.`
+          }
+          onMouseLeave={() => setHoveredIndex(null)}
+          onFocus={() => {
+            if (values.length > 0) setHoveredIndex((prev) => (prev === null ? values.length - 1 : prev))
+          }}
+          onBlur={() => setHoveredIndex(null)}
+          onKeyDown={(e) => {
+            if (values.length === 0) return
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault()
+              setHoveredIndex((prev) => (prev === null ? values.length - 1 : Math.max(0, prev - 1)))
+            } else if (e.key === 'ArrowRight') {
+              e.preventDefault()
+              setHoveredIndex((prev) => (prev === null ? 0 : Math.min(values.length - 1, prev + 1)))
+            } else if (e.key === 'Home') {
+              e.preventDefault()
+              setHoveredIndex(0)
+            } else if (e.key === 'End') {
+              e.preventDefault()
+              setHoveredIndex(values.length - 1)
+            } else if (e.key === 'Escape') {
+              e.preventDefault()
+              setHoveredIndex(null)
+            }
+          }}
+        >
           {/* Bars */}
           <div className="absolute inset-0 flex items-end">
             {values.map((value, i) => {
               const normalizedHeight = chartMax > 0 ? (value / chartMax) * 100 : 0
               const barHeight = Math.max((normalizedHeight / 100) * height, 2)
+              const isHovered = hoveredIndex === i
               return (
                 <div
                   key={i}
-                  className="flex-1 px-px flex items-end"
-                  title={`${format(value)} at ${new Date(dataPoints[i].timestamp).toLocaleTimeString()}`}
+                  className="flex-1 h-full px-px flex items-end cursor-crosshair"
+                  onMouseEnter={() => setHoveredIndex(i)}
+                  onClick={() => setHoveredIndex(i)}
                 >
                   <div
-                    className={clsx(color, 'w-full rounded-t-sm opacity-70 hover:opacity-100 transition-opacity')}
+                    className={clsx(
+                      color,
+                      'w-full rounded-t-sm transition-opacity',
+                      isHovered ? 'opacity-100' : hoveredIndex !== null ? 'opacity-45' : 'opacity-75',
+                    )}
                     style={{ height: barHeight }}
                   />
                 </div>
@@ -139,12 +180,39 @@ export function MetricsChart({
             })}
           </div>
 
+          {/* Chart-custom hover tooltip matching AreaChart styling */}
+          {hoveredIndex !== null && dataPoints[hoveredIndex] && (
+            <div
+              className="absolute bottom-full mb-1.5 pointer-events-none z-20"
+              style={{
+                left: `${((hoveredIndex + 0.5) / values.length) * 100}%`,
+                transform: hoveredIndex / values.length > 0.65
+                  ? 'translateX(calc(-100% + 6px))'
+                  : hoveredIndex / values.length < 0.2
+                    ? 'translateX(-6px)'
+                    : 'translateX(-50%)',
+              }}
+            >
+              <div className="bg-theme-surface border border-theme-border rounded-lg shadow-theme-lg px-2.5 py-1.5 text-xs whitespace-nowrap">
+                <div className="text-[11px] text-theme-text-tertiary font-mono">
+                  {new Date(dataPoints[hoveredIndex].timestamp).toLocaleTimeString()}
+                </div>
+                <div className="flex items-center gap-1.5 mt-0.5">
+                  <span className={clsx('w-2 h-2 rounded-full shrink-0', color)} />
+                  <span className="text-theme-text-secondary">{type === 'cpu' ? 'CPU' : 'Memory'}</span>
+                  <span className="font-mono font-medium text-theme-text-primary pl-1">
+                    {format(values[hoveredIndex])}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Limit line */}
           {limitPercent !== undefined && limitPercent <= 100 && (
             <div
               className="absolute left-0 right-0 border-t-2 border-red-500 border-dashed pointer-events-none"
               style={{ bottom: `${limitPercent}%` }}
-              title={`Limit: ${limit}`}
             />
           )}
 
@@ -153,7 +221,6 @@ export function MetricsChart({
             <div
               className="absolute left-0 right-0 border-t-2 border-yellow-500 border-dashed pointer-events-none"
               style={{ bottom: `${requestPercent}%` }}
-              title={`Request: ${request}`}
             />
           )}
 

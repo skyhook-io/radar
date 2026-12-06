@@ -7,8 +7,9 @@ import { hasPrometheusCharts } from '../../../api/prometheusCharts'
 import { PodRenderer as BasePodRenderer } from '@skyhook-io/k8s-ui/components/resources/renderers/PodRenderer'
 import type { CopyHandler } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
 import { getPodNetworks, uniqueNetworkAttachmentRefs } from '@skyhook-io/k8s-ui/utils/multus'
-import type { PodEnvironmentRevealResponse, ResolvedEnvFrom } from '@skyhook-io/k8s-ui'
-import { useMemo } from 'react'
+import type { PodEnvironmentRevealResponse, Relationships, ResolvedEnvFrom, TimelineEvent } from '@skyhook-io/k8s-ui'
+import { useMemo, type ReactNode } from 'react'
+import { PodOverviewPrometheusCharts, PodRecentLogsPreview, getLatestSeriesSample } from './PodOverviewWidgets'
 import { useNavigate } from 'react-router-dom'
 import { useOpenTerminal, useOpenLogs } from '../../dock'
 import { useCapabilitiesContext, useNamespacedCapabilities, useIsLocalDeployment } from '../../../contexts/CapabilitiesContext'
@@ -30,14 +31,48 @@ import { PodFilesystemModal } from '../PodFilesystemModal'
 interface PodRendererProps {
   data: any
   expanded?: boolean
+  view?: 'overview' | 'config'
   onCopy: CopyHandler
   copied: string | null
   onNavigate?: (ref: { kind: string; namespace: string; name: string }) => void
   onOpenLogs?: (podName: string, containerName: string) => void
   resolvedEnvFrom?: ResolvedEnvFrom
+  relationships?: Relationships
+  trackedBy?: string
+  events?: TimelineEvent[]
+  eventsLoading?: boolean
+  eventsError?: Error | null
+  leadContent?: ReactNode
+  introContent?: ReactNode
+  onSwitchToConfig?: () => void
+  onSwitchToMetrics?: () => void
+  onSwitchToTimeline?: () => void
+  onSwitchToLogs?: () => void
+  extraFooter?: ReactNode
 }
 
-export function PodRenderer({ data, expanded, onCopy, copied, onNavigate, onOpenLogs, resolvedEnvFrom }: PodRendererProps) {
+export function PodRenderer({
+  data,
+  expanded,
+  view,
+  onCopy,
+  copied,
+  onNavigate,
+  onOpenLogs,
+  resolvedEnvFrom,
+  relationships,
+  trackedBy,
+  events,
+  eventsLoading,
+  eventsError,
+  leadContent,
+  introContent,
+  onSwitchToConfig,
+  onSwitchToMetrics,
+  onSwitchToTimeline,
+  onSwitchToLogs,
+  extraFooter,
+}: PodRendererProps) {
   const namespace = data.metadata?.namespace
   const podName = data.metadata?.name
   const { support: substrateWorkspace } = useRadarFeature('substrateWorkspace')
@@ -75,16 +110,59 @@ export function PodRenderer({ data, expanded, onCopy, copied, onNavigate, onOpen
   const metricsUnavailable = historyMetricsUnavailable || isLiveMetricsUnavailable(liveMetricsEnabled, metrics)
   const visibleMetrics = getVisibleLiveMetrics(liveMetricsEnabled, metricsUnavailable, metrics)
 
+  const podHasNeverRun =
+    data.status?.phase === 'Pending' &&
+    ![...(data.status?.containerStatuses ?? []), ...(data.status?.initContainerStatuses ?? [])].some(
+      (s: any) => s.state?.running || s.state?.terminated || s.lastState?.terminated || (s.restartCount || 0) > 0,
+    )
+  const showOverviewWidgets = Boolean(expanded && view !== 'config')
+
   // Hide metrics-server section when Prometheus has CPU data
   const { data: prometheusStatus } = usePrometheusStatus()
   const prometheusConnected = hasPrometheusCharts(prometheusStatus)
   const { data: prometheusCPU, isLoading: prometheusCPULoading, error: prometheusCPUError } = usePrometheusResourceMetrics(
     'Pod', namespace ?? '', podName ?? '', 'cpu', '1h', prometheusConnected,
   )
+  const { data: prometheusMemory, isLoading: prometheusMemoryLoading, error: prometheusMemoryError } = usePrometheusResourceMetrics(
+    'Pod', namespace ?? '', podName ?? '', 'memory', '1h', prometheusConnected && showOverviewWidgets && !podHasNeverRun,
+  )
   const prometheusHasCPU = !prometheusCPUError && (prometheusCPU?.result?.series?.some(
     s => s.dataPoints?.length > 0,
   ) ?? false)
+  const prometheusHasMemory = !prometheusMemoryError && (prometheusMemory?.result?.series?.some(
+    s => s.dataPoints?.length > 0,
+  ) ?? false)
   const hideMetricsServer = prometheusHasCPU || (prometheusConnected && prometheusCPULoading)
+
+  // On Prometheus-only clusters (metrics-server unavailable), feed latest
+  // Prometheus samples into the Compute tile so it agrees with the charts below.
+  // If the newest sample is stale (> 5m before window end), surface its timestamp
+  // so old data is never mistaken for current live usage.
+  const liveUsageFallback = useMemo(() => {
+    if (!showOverviewWidgets || podHasNeverRun || isTerminal) return undefined
+    const hasMetricsServerCpu = Boolean(visibleMetrics?.containers?.some((c) => Boolean(c.usage?.cpu)))
+    const hasMetricsServerMem = Boolean(visibleMetrics?.containers?.some((c) => Boolean(c.usage?.memory)))
+    if (hasMetricsServerCpu && hasMetricsServerMem) return undefined
+    const cpuSample = !hasMetricsServerCpu && prometheusHasCPU
+      ? getLatestSeriesSample(prometheusCPU?.result?.series ?? [])
+      : null
+    const memSample = !hasMetricsServerMem && prometheusHasMemory
+      ? getLatestSeriesSample(prometheusMemory?.result?.series ?? [])
+      : null
+    if (!cpuSample && !memSample) return undefined
+    const latestTs = Math.max(cpuSample?.timestamp ?? 0, memSample?.timestamp ?? 0)
+    const windowEnd = Math.max(
+      cpuSample ? (prometheusCPU?.end ?? 0) : 0,
+      memSample ? (prometheusMemory?.end ?? 0) : 0,
+    )
+    const staleThreshold = Math.max((prometheusCPU?.stepSeconds ?? prometheusMemory?.stepSeconds ?? 60) * 3, 300)
+    const isStale = windowEnd > 0 && latestTs > 0 && windowEnd - latestTs > staleThreshold
+    return {
+      cpuNano: cpuSample ? cpuSample.value * 1e9 : undefined,
+      memBytes: memSample ? memSample.value : undefined,
+      sampleTimestamp: isStale ? latestTs : undefined,
+    }
+  }, [showOverviewWidgets, podHasNeverRun, isTerminal, visibleMetrics, prometheusHasCPU, prometheusCPU, prometheusHasMemory, prometheusMemory])
 
   // RBAC reverse-lookup for the Pod's ServiceAccount. Defaults to "default" —
   // that's the SA every Pod uses when spec.serviceAccountName is unset, which
@@ -114,6 +192,43 @@ export function PodRenderer({ data, expanded, onCopy, copied, onNavigate, onOpen
   return (
     <BasePodRenderer
       data={data}
+      expanded={expanded}
+      view={view}
+      relationships={relationships}
+      trackedBy={trackedBy}
+      events={events}
+      eventsLoading={eventsLoading}
+      eventsError={eventsError}
+      leadContent={leadContent}
+      introContent={introContent}
+      onSwitchToConfig={onSwitchToConfig}
+      onSwitchToMetrics={onSwitchToMetrics}
+      onSwitchToTimeline={onSwitchToTimeline}
+      onSwitchToLogs={onSwitchToLogs}
+      liveUsageFallback={liveUsageFallback}
+      overviewCharts={
+        showOverviewWidgets && !podHasNeverRun && prometheusConnected && (prometheusHasCPU || prometheusHasMemory || prometheusCPULoading || prometheusMemoryLoading) ? (
+          <PodOverviewPrometheusCharts
+            data={data}
+            cpuResponse={prometheusCPU}
+            memoryResponse={prometheusMemory}
+            cpuLoading={prometheusCPULoading}
+            memoryLoading={prometheusMemoryLoading}
+            onOpenMetrics={onSwitchToMetrics}
+          />
+        ) : undefined
+      }
+      overviewLogs={
+        showOverviewWidgets ? (
+          <PodRecentLogsPreview
+            data={data}
+            canViewLogs={canViewLogs}
+            onOpenLogs={onOpenLogs}
+            onSwitchToLogs={onSwitchToLogs}
+          />
+        ) : undefined
+      }
+      extraFooter={extraFooter}
       substrateWorkerContext={substrateWorkspace !== 'unsupported' && substratePool && namespace && podName ? <SubstrateWorkerPodContext namespace={namespace} pool={substratePool} pod={podName} resource={data} framed={expanded} /> : undefined}
       onCopy={onCopy}
       copied={copied}
