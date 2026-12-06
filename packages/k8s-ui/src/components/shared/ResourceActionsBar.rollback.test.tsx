@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WorkloadRevision } from '../../types/core'
 import type { ResourceActionClientAdapter, ResourceActionID } from '../../types/resource-actions'
+import { createTargetReplacedError } from '../../utils/resource-actions'
 import { ResourceActionsBar, RevisionHistoryDialog } from './ResourceActionsBar'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -64,6 +65,7 @@ describe('RevisionHistoryDialog reviewed rollback', () => {
     const root = createRoot(host)
     roots.push(root)
     act(() => root.render(node))
+    return (next: React.ReactNode) => act(() => root.render(next))
   }
 
   function findButton(label: string) {
@@ -256,5 +258,97 @@ describe('RevisionHistoryDialog reviewed rollback', () => {
       expect.any(Object),
     )
     expect(adapter.execute).not.toHaveBeenCalled()
+  })
+
+  it('clears inline rollback confirmation when switching workloads while ResourceActionsBar stays mounted', async () => {
+    const adapter = makeAdapter('uid-a', 'apps/v1', {
+      supportsAction: (id) => id === 'apps/Deployment/rollback',
+    })
+    const legacyRollback = vi.fn()
+    const renderBar = (name: string, uid: string) => (
+      <ResourceActionsBar
+        resource={{ kind: 'statefulsets', group: 'apps', namespace: 'prod', name }}
+        data={{ apiVersion: 'apps/v1', kind: 'StatefulSet', metadata: { name, namespace: 'prod', uid }, spec: { template: {} } }}
+        revisions={REVISIONS}
+        onRollback={legacyRollback}
+        resourceActionAdapter={adapter}
+      />
+    )
+
+    const rerender = mount(renderBar('postgres-a', 'uid-a'))
+
+    await clickButton('Rollback')
+    await clickButton('Rollback')
+    expect(findButton('Confirm')).toBeDefined()
+
+    rerender(renderBar('postgres-b', 'uid-b'))
+
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Revisions · postgres-b')
+    expect(findButton('Confirm')).toBeUndefined()
+    expect(legacyRollback).not.toHaveBeenCalled()
+  })
+
+  it('clears inline rollback confirmation when the same workload is recreated with a new UID', async () => {
+    const adapter = makeAdapter('uid-a', 'apps/v1', {
+      supportsAction: (id) => id === 'apps/Deployment/rollback',
+    })
+    const legacyRollback = vi.fn()
+    const renderBar = (uid: string) => (
+      <ResourceActionsBar
+        resource={{ kind: 'statefulsets', group: 'apps', namespace: 'prod', name: 'postgres' }}
+        data={{ apiVersion: 'apps/v1', kind: 'StatefulSet', metadata: { name: 'postgres', namespace: 'prod', uid }, spec: { template: {} } }}
+        revisions={REVISIONS}
+        onRollback={legacyRollback}
+        resourceActionAdapter={adapter}
+      />
+    )
+
+    const rerender = mount(renderBar('uid-a'))
+
+    await clickButton('Rollback')
+    await clickButton('Rollback')
+    expect(findButton('Confirm')).toBeDefined()
+
+    rerender(renderBar('uid-b'))
+
+    expect(findButton('Confirm')).toBeUndefined()
+    expect(legacyRollback).not.toHaveBeenCalled()
+  })
+
+  it('retains reviewed target_replaced guidance across a same-locator UID refetch', async () => {
+    const adapter: ResourceActionClientAdapter = {
+      ...makeAdapter('uid-1', 'apps/v1'),
+      execute: vi.fn(async () => {
+        throw createTargetReplacedError()
+      }),
+    }
+    const renderBar = (uid: string) => (
+      <ResourceActionsBar
+        resource={{ kind: 'deployments', group: 'apps', namespace: 'prod', name: 'web' }}
+        data={{ apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'web', namespace: 'prod', uid }, spec: { template: {} } }}
+        revisions={REVISIONS}
+        onRollback={vi.fn()}
+        resourceActionAdapter={adapter}
+      />
+    )
+
+    const rerender = mount(renderBar('uid-1'))
+
+    await clickButton('Rollback')
+    await clickButton('Rollback')
+    await vi.waitFor(() => expect(findButton('Rollback')!.disabled).toBe(false))
+
+    await clickButton('Rollback')
+    await vi.waitFor(() => {
+      const dialogs = [...document.querySelectorAll('[role="dialog"]')]
+      expect(dialogs).toHaveLength(2)
+      expect(dialogs[1].textContent).toContain('Reselection required')
+    })
+
+    rerender(renderBar('uid-2'))
+
+    const dialogs = [...document.querySelectorAll('[role="dialog"]')]
+    expect(dialogs).toHaveLength(2)
+    expect(dialogs[1].textContent).toContain('Reselection required')
   })
 })

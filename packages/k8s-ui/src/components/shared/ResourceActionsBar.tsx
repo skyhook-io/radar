@@ -1143,6 +1143,10 @@ export function ResourceActionsBar({
 
       {showRevisions && isRollbackKind && (
         <RevisionHistoryDialog
+          // Keyed by locator, not UID: the reviewed session keeps its
+          // target_replaced guidance across a same-name UID refetch, and the
+          // dialog resets its own inline state when the UID changes.
+          key={resourceTarget.key}
           kind={resource.kind}
           group={resolvedActionGroup}
           apiVersion={data?.apiVersion}
@@ -1601,6 +1605,15 @@ export function RevisionHistoryDialog({ kind, group, apiVersion, uid, namespace,
   const resolvedGroup = group !== undefined && group !== '' ? group : apiVersion ? apiVersionToGroup(apiVersion) : ''
   const targetLocator = resourceKey(resolvedGroup, kind, namespace, name)
   const targetIdentity = `${targetLocator}/${uid ?? ''}`
+  const [stateIdentity, setStateIdentity] = useState(targetIdentity)
+  if (stateIdentity !== targetIdentity) {
+    setStateIdentity(targetIdentity)
+    setConfirmRevision(null)
+    setDiffRevision(null)
+    setPromoteAfterRollback(false)
+    setPromotingFull(false)
+    setPromoteError(null)
+  }
   const rollbackSession = useReviewedActionSession(
     resourceActionAdapter,
     open ? targetIdentity : null,
