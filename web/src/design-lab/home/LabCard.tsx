@@ -55,9 +55,10 @@ export function LabCard({
   linkedBody,
   compact,
   hero,
+  className,
 }: {
   title: string
-  art: CardArtId
+  art?: CardArtId
   tone: CardTone
   status?: ReactNode
   calm?: boolean
@@ -73,11 +74,12 @@ export function LabCard({
   compact?: boolean
   /** The drawing is an illustration of the place the card opens, drawn large beside the body instead of beside the title. */
   hero?: boolean
+  className?: string
 }) {
   const { homeArt, art: style } = useLab()
   const drawingStyle = style === 'off' ? 'mixed' : style
   const isCalm = !!calm && !partial && !compact
-  const showArt = homeArt === 'on'
+  const showArt = homeArt === 'on' && !!art
   const Frame = linkedBody ? 'div' : 'button'
   const Head = linkedBody ? 'button' : 'div'
   return (
@@ -88,12 +90,13 @@ export function LabCard({
         compact ? 'min-h-0' : 'min-h-[172px]',
         span === 2 && 'sm:col-span-2',
         isCalm ? 'border-theme-border' : TONE_BORDER[tone],
+        className,
       )}
     >
       <Head {...(linkedBody ? { type: 'button' as const, onClick: onNavigate } : {})} className="flex w-full items-center gap-3 px-4 pt-3 text-left">
         {showArt && (
           <span className={clsx('shrink-0', hero && '@[340px]/card:hidden')}>
-            <Drawing drawing={CARD_DRAWINGS[art]} drawingStyle={drawingStyle} tone={isCalm ? 'ok' : tone} size={36} />
+            <Drawing drawing={CARD_DRAWINGS[art!]} drawingStyle={drawingStyle} tone={isCalm ? 'ok' : tone} size={36} />
           </span>
         )}
         <span className="min-w-0 flex-1">
@@ -113,7 +116,7 @@ export function LabCard({
           {/* Beside the text only when the card is wide enough; a narrow card keeps the small drawing by its title. */}
           {hero && showArt && (
             <span className="hidden shrink-0 opacity-90 @[340px]/card:block">
-              <Drawing drawing={CARD_DRAWINGS[art]} drawingStyle={drawingStyle} tone="ok" size={92} />
+              <Drawing drawing={CARD_DRAWINGS[art!]} drawingStyle={drawingStyle} tone="ok" size={92} />
             </span>
           )}
         </div>
@@ -132,7 +135,7 @@ export function Figure({ value, label, tone }: { value: ReactNode; label: string
   return (
     <div className="min-w-0">
       <div className={clsx('num text-2xl font-semibold leading-none tabular-nums', tone && tone !== 'ok' && tone !== 'quiet' ? TONE_TEXT[tone] : 'text-theme-text-primary')}>{value}</div>
-      <div className="mt-1 text-[11px] text-theme-text-tertiary">{label}</div>
+      <div className="mt-1 whitespace-nowrap text-[11px] text-theme-text-tertiary">{label}</div>
     </div>
   )
 }

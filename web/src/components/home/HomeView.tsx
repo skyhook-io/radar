@@ -212,6 +212,7 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
               onNavigateToView={onNavigateToView}
               onNavigateToResourceKind={onNavigateToResourceKind}
               onNavigateToCerts={onNavigateToCerts}
+              onNavigateToUpgradeImpact={onNavigateToUpgradeImpact}
             />
           ) : (
           <div className={clsx('flex flex-col gap-6 auto-rows-min', lab.homeIssues === 'left' && 'lg:order-2')}>

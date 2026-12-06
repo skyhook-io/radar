@@ -9,8 +9,17 @@ import { getNetworkPolicyResourceTarget } from '../../utils/navigation'
 import { LabCard, Figure, SplitBar, TONE_FILL, type CardTone } from './LabCard'
 import { withZeros } from './LabHomeTop'
 import { useResourceCounts } from '../../hooks/useResourceCounts'
+import { usePrometheusStatus } from '../../api/client'
+import { hasPrometheusCharts } from '../../api/prometheusCharts'
+import { hasVulnerabilityReports } from '../../api/vulnerabilities'
+import { useWorkspaceNavigate } from '../../components/workspace/useWorkspaceNavigate'
 import {
   AgentsCard,
+  AlsoInRadarCard,
+  NetworkPolicyCard,
+  RightsizingCard,
+  useOpenRightsizing,
+  type Feature,
   BackupsCard,
   CapacityLabCard,
   CertificatesCard,
@@ -19,7 +28,6 @@ import {
   CostLabCard,
   GitOpsCard,
   HelmCard,
-  NetworkPolicyCard,
   PostgresCard,
   RolloutsCard,
   StorageCard,
@@ -38,6 +46,7 @@ interface Props {
   onNavigateToView: (view: ExtendedMainView, params?: Record<string, string>) => void
   onNavigateToResourceKind: (kind: string, group?: string, filters?: Record<string, string[]>) => void
   onNavigateToCerts?: () => void
+  onNavigateToUpgradeImpact?: () => void
   /** Sections by the question each answers; Capacity and Storage move into the top section. */
   grouped?: boolean
   order?: string
@@ -47,7 +56,12 @@ interface Props {
 // one sentence) or shows what needs attention, then the four ways into the
 // cluster as full cards.
 export function LabHomeCards(props: Props) {
-  const { className, data, namespaces, helmData, apiResources, vulnerabilities, capacityCardPossible, onNavigateToView, onNavigateToResourceKind, onNavigateToCerts, grouped, order } = props
+  const { className, data, namespaces, helmData, apiResources, vulnerabilities, capacityCardPossible, onNavigateToView, onNavigateToResourceKind, onNavigateToCerts, onNavigateToUpgradeImpact, grouped, order } = props
+  const { data: promStatus } = usePrometheusStatus()
+  const prometheus = hasPrometheusCharts(promStatus)
+  const openRightsizing = useOpenRightsizing()
+  const navigate = useWorkspaceNavigate()
+  // The ungrouped layout keeps its own card; grouped Posture folds this into Best practices.
   const networkPolicy = (
     <NetworkPolicyCard
       data={data}
@@ -59,6 +73,14 @@ export function LabHomeCards(props: Props) {
     />
   )
   const certificates = <CertificatesCard data={data} onNavigate={onNavigateToCerts ?? (() => onNavigateToResourceKind('secrets', undefined, { type: ['TLS'] }))} />
+  // What this cluster could show but doesn't yet, most useful first. Upgrade
+  // impact needs nothing installed; the others name what they need.
+  const next = nextMinor(data.cluster.version)
+  const features: Feature[] = [
+    ...(onNavigateToUpgradeImpact ? [{ title: 'Upgrade impact', text: `What breaks on Kubernetes ${next ?? 'the next version'}: removed APIs still in use, and add-ons to upgrade first.`, open: onNavigateToUpgradeImpact }] : []),
+    ...(apiResources && !hasVulnerabilityReports(apiResources) ? [{ title: 'Vulnerabilities', text: 'Install Trivy Operator to see which running images carry critical CVEs, and which have a fix.', open: () => navigate('/checks/vulnerabilities') }] : []),
+    ...(promStatus && !prometheus ? [{ title: 'Rightsizing', text: 'Connect Prometheus to see which workloads request more CPU and memory than they use.', open: openRightsizing }] : []),
+  ]
   if (grouped) {
     const delivery = (
       <Section key="delivery" label="Delivery">
@@ -73,8 +95,9 @@ export function LabHomeCards(props: Props) {
         <ChecksCard data={data} onNavigate={() => onNavigateToView('checks')} />
         <VulnerabilitiesCard row={vulnerabilities} />
         {certificates}
-        {networkPolicy}
         <CostLabCard namespaces={namespaces} onNavigate={() => onNavigateToView('cost')} />
+        <RightsizingCard data={data} prometheus={prometheus} />
+        <AlsoInRadarCard features={features} />
       </Section>
     )
     const platform = (
@@ -120,7 +143,8 @@ function Section({ label, children }: { label: string; children: React.ReactNode
   return (
     <section className="hidden w-full min-w-0 has-[.lab-card]:block">
       <h2 className="mb-1.5 2xl:mb-2 text-xs font-semibold uppercase tracking-wider text-theme-text-tertiary">{label}</h2>
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(300px,1fr))] gap-3 2xl:gap-4">{children}</div>
+      {/* The showcase only fills a free slot in the first row of four. */}
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-3 2xl:gap-4 [&>.lab-showcase:nth-child(n+5)]:hidden">{children}</div>
     </section>
   )
 }
@@ -244,4 +268,9 @@ function AllResourcesCard({ namespaces, apiResources, onNavigate }: {
       </div>
     </LabCard>
   )
+}
+
+function nextMinor(version?: string): string | undefined {
+  const m = version?.match(/^v?(\d+)\.(\d+)/)
+  return m ? `${m[1]}.${Number(m[2]) + 1}` : undefined
 }

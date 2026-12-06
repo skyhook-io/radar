@@ -3,7 +3,11 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { CSS_EASE, DURATION_NORMAL, prefersReducedMotion } from '@skyhook-io/k8s-ui/utils/animation'
 import { isProblematicEvent } from '../../utils/resource-hierarchy'
 import { useWorkspaceNavigate } from '../../components/workspace/useWorkspaceNavigate'
+import { useNavCustomization } from '../../context/NavCustomization'
+import { RIGHTSIZING_SCAN_PATH } from '../../utils/page-links'
+import { useLocation } from 'react-router-dom'
 import { clsx } from 'clsx'
+import { ChevronRight } from 'lucide-react'
 import { formatCompactAge, parseQuantity } from '@skyhook-io/k8s-ui/utils/format'
 import { getArgoApplicationStatus, getRolloutStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils'
 import { getKustomizationStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils-flux'
@@ -655,6 +659,7 @@ export function CostLabCard({ namespaces, onNavigate }: { namespaces: string[]; 
 export function ChecksCard({ data, onNavigate }: { data: DashboardResponse; onNavigate: () => void }) {
   const a = data.audit
   if (!a) return null
+  const np = data.networkPolicyCoverage
   const cats = Object.entries(a.categories).filter(([, c]) => c.danger + c.warning > 0).sort(([, x], [, y]) => y.danger - x.danger || y.warning - x.warning).slice(0, 3)
   return (
     <LabCard title="Best practices" art="checks" tone={a.danger ? 'crit' : a.warning ? 'warn' : 'ok'} status={a.danger ? `${a.danger} high` : a.warning ? `${a.warning} medium` : 'All passing'} partial={a.missingInputs?.length ? `${a.missingInputs.join(', ')} not read` : undefined} onNavigate={onNavigate}>
@@ -671,6 +676,13 @@ export function ChecksCard({ data, onNavigate }: { data: DashboardResponse; onNa
             <span className="tabular-nums text-theme-text-tertiary">{[c.danger && `${c.danger} high`, c.warning && `${c.warning} medium`].filter(Boolean).join(' · ')}</span>
           </div>
         ))}
+        {/* One line, not a card: coverage moves when someone writes policies, and only Kubernetes NetworkPolicy objects count. */}
+        {np && np.totalWorkloads > 0 && (
+          <div className="flex justify-between text-xs">
+            <span className="whitespace-nowrap text-theme-text-secondary">Network policy</span>
+            <span className="tabular-nums text-theme-text-tertiary" title="Workloads matched by an enforced Kubernetes NetworkPolicy">{np.coveredWorkloads} of {np.totalWorkloads} workloads</span>
+          </div>
+        )}
       </div>
     </LabCard>
   )
@@ -716,10 +728,10 @@ export function CertificatesCard({ data, onNavigate }: { data: DashboardResponse
       onNavigate={onNavigate}
     >
       <SplitBar parts={[{ value: c.expired, tone: 'crit' }, { value: c.critical, tone: 'alert' }, { value: c.warning, tone: 'warn' }, { value: c.healthy, tone: 'ok' }]} />
-      <div className="mt-3 flex gap-5">
+      <div className="mt-3 flex justify-between gap-3">
         <Figure value={c.expired} label="expired" tone={c.expired ? 'crit' : undefined} />
-        <Figure value={c.critical} label="within 7 days" tone={c.critical ? 'alert' : undefined} />
-        <Figure value={c.warning} label="within 30 days" tone={c.warning ? 'warn' : undefined} />
+        <Figure value={c.critical} label="≤ 7 days" tone={c.critical ? 'alert' : undefined} />
+        <Figure value={c.warning} label="≤ 30 days" tone={c.warning ? 'warn' : undefined} />
         <Figure value={c.healthy} label="later" />
       </div>
       <div className="mt-auto pt-2 text-xs text-theme-text-tertiary">{c.total} TLS certificates Radar could read</div>
@@ -743,6 +755,69 @@ export function NetworkPolicyCard({ data, onNavigate }: { data: DashboardRespons
       <SplitBar className="mt-3" parts={[{ value: n.coveredWorkloads, tone: 'ok' }, { value: gain, tone: 'info' }, { value: n.totalWorkloads - n.coveredWorkloads - gain, tone: 'quiet' }]} />
       <div className="mt-auto pt-2 text-xs text-theme-text-tertiary">
         {n.coveredWorkloads} of {n.totalWorkloads} workloads{notCounted ? ` (${notCounted} not counted: system namespaces or host network)` : ''}{staged !== undefined && staged !== pct ? ` · ${staged}% if staged policies enforce` : ''}
+      </div>
+    </LabCard>
+  )
+}
+
+// ── Rightsizing and the features worth knowing about ─────────────────────────
+
+/** Opens the rightsizing scan the way its own links do, through the host in Radar Hub. */
+export function useOpenRightsizing() {
+  const { search } = useLocation()
+  const { fleetTakeoverHref, onHostNavigate } = useNavCustomization()
+  const navigate = useWorkspaceNavigate()
+  return () => {
+    const href = fleetTakeoverHref?.('rightsizing', search)
+    if (href && onHostNavigate) onHostNavigate(href)
+    else if (href) window.location.assign(href)
+    else navigate(RIGHTSIZING_SCAN_PATH)
+  }
+}
+
+// No scan runs from Home: a scan reads Prometheus for minutes. The card says
+// what one finds, with the one cheap fact that motivates it.
+export function RightsizingCard({ data, prometheus }: { data: DashboardResponse; prometheus: boolean }) {
+  const open = useOpenRightsizing()
+  if (!prometheus) return null
+  const m = data.metrics
+  // Requests and usage both cluster-wide, or the difference means nothing.
+  const idle = m?.cpu && m.usageAvailable && !m.requestsNamespaces ? Math.max(0, m.cpu.requestsMillis - m.cpu.usageMillis) / 1000 : undefined
+  return (
+    <LabCard title="Rightsizing" art="cost" tone="info" status="From Prometheus" onNavigate={open}>
+      {idle !== undefined && idle >= 0.5 && (
+        <div className="flex items-baseline gap-2">
+          <span className="num text-2xl font-semibold leading-none tabular-nums text-theme-text-primary">{idle < 10 ? idle.toFixed(1) : Math.round(idle)}</span>
+          <span className="text-xs leading-snug text-theme-text-secondary">CPU cores requested but not in use right now</span>
+        </div>
+      )}
+      <p className="mt-2.5 text-xs leading-snug text-theme-text-secondary">Compare each workload’s requests with what it used, and get values to set. Runs when you start it.</p>
+    </LabCard>
+  )
+}
+
+export interface Feature {
+  title: string
+  text: string
+  open: () => void
+}
+
+// Fills the section's last slot only. The grid hides it once it would be a
+// fifth card, so it never pushes a real card to a second row.
+export function AlsoInRadarCard({ features }: { features: Feature[] }) {
+  if (features.length === 0) return null
+  return (
+    <LabCard className="lab-showcase" linkedBody title="Also in Radar" tone="quiet" onNavigate={features[0].open}>
+      <div className="-mx-2 space-y-0.5">
+        {features.slice(0, 2).map((f) => (
+          <button key={f.title} type="button" onClick={f.open} className="group/f block w-full rounded-md px-2 py-1.5 text-left hover:bg-theme-hover">
+            <span className="flex items-center gap-1 text-xs font-semibold text-theme-text-primary">
+              {f.title}
+              <ChevronRight className="h-3 w-3 text-theme-text-tertiary transition-transform group-hover/f:translate-x-0.5" />
+            </span>
+            <span className="block text-xs leading-snug text-theme-text-secondary">{f.text}</span>
+          </button>
+        ))}
       </div>
     </LabCard>
   )
