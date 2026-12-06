@@ -84,6 +84,7 @@ export function LabHomeCards(props: Props) {
     )
     return (
       <div className={clsx('flex min-w-0 flex-wrap content-start gap-x-4 gap-y-6', className)}>
+        <Explore data={data} namespaces={namespaces} crdsData={crdsData} onNavigateToView={onNavigateToView} onNavigateToResourceKind={onNavigateToResourceKind} />
         {order === 'platform-first' ? [delivery, platform, posture] : [delivery, posture, platform]}
       </div>
     )
@@ -105,11 +106,8 @@ export function LabHomeCards(props: Props) {
         <VulnerabilitiesCard row={vulnerabilities} />
         {certificates}
         {networkPolicy}
-        <TopologyCard data={data} onNavigate={() => onNavigateToView('topology')} />
-        <TrafficCard data={data} onNavigate={() => onNavigateToView('traffic')} />
-        <ApplicationsCard namespaces={namespaces} onNavigate={() => onNavigateToView('applications')} />
-        <AllResourcesCard data={data} crds={crdsData} onNavigate={() => onNavigateToView('resources')} onNavigateToKind={onNavigateToResourceKind} />
       </div>
+      <Explore data={data} namespaces={namespaces} crdsData={crdsData} onNavigateToView={onNavigateToView} onNavigateToResourceKind={onNavigateToResourceKind} />
     </div>
   )
 }
@@ -125,8 +123,8 @@ function Section({ label, children }: { label: string; children: React.ReactNode
   )
 }
 
-/** The four ways into the cluster, as a full-width row under the top section. */
-export function ExploreRow({ data, namespaces, crdsData, onNavigateToView, onNavigateToResourceKind }: {
+/** The four ways into the cluster: four short cards across, or two by two when the column is narrow. */
+function Explore({ data, namespaces, crdsData, onNavigateToView, onNavigateToResourceKind }: {
   data: DashboardResponse
   namespaces: string[]
   crdsData?: DashboardCRDsResponse
@@ -134,9 +132,9 @@ export function ExploreRow({ data, namespaces, crdsData, onNavigateToView, onNav
   onNavigateToResourceKind: (kind: string, group?: string, filters?: Record<string, string[]>) => void
 }) {
   return (
-    <section>
+    <section className="@container w-full">
       <h2 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-theme-text-tertiary">Explore</h2>
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-3 @[420px]:grid-cols-2 @[840px]:grid-cols-4">
         <TopologyCard data={data} onNavigate={() => onNavigateToView('topology')} />
         <TrafficCard data={data} onNavigate={() => onNavigateToView('traffic')} />
         <ApplicationsCard namespaces={namespaces} onNavigate={() => onNavigateToView('applications')} />
@@ -146,34 +144,24 @@ export function ExploreRow({ data, namespaces, crdsData, onNavigateToView, onNav
   )
 }
 
-// Topology and Live Traffic used to show a fixed sketch that read as live data;
-// at card size they show the drawing and the facts Radar has instead.
 function TopologyCard({ data, onNavigate }: { data: DashboardResponse; onNavigate: () => void }) {
   const c = withZeros(data.resourceCounts)
+  const workloads = c.deployments.total + c.statefulSets.total + c.daemonSets.total
   return (
-    <LabCard
-      title="Topology"
-      art="topology"
-      tone="info"
-      calm
-      calmText={<><span className="font-medium text-theme-text-primary">{c.services ?? 0} services, {c.deployments.total + c.statefulSets.total + c.daemonSets.total} workloads</span> in {c.namespaces ?? 0} namespaces. See how ingresses, services and workloads connect.</>}
-      onNavigate={onNavigate}
-    />
+    <LabCard compact title="Topology" art="topology" tone="info" status={`${c.services ?? 0} services`} onNavigate={onNavigate}>
+      <p className="text-xs leading-snug text-theme-text-secondary">How ingresses, services and {workloads} workloads connect, across {c.namespaces ?? 0} namespaces.</p>
+    </LabCard>
   )
 }
 
 function TrafficCard({ data, onNavigate }: { data: DashboardResponse; onNavigate: () => void }) {
   const source = data.trafficSummary ? trafficSourceName(data.trafficSummary.source) : undefined
   return (
-    <LabCard
-      title="Live Traffic"
-      art="traffic"
-      tone="info"
-      status={source ? `From ${source}` : undefined}
-      calm
-      calmText={source ? 'See which services talk to each other, on which ports, and how much.' : 'No traffic source detected yet. Connect Hubble, Istio or Beyla to see which services talk to each other.'}
-      onNavigate={onNavigate}
-    />
+    <LabCard compact title="Live Traffic" art="traffic" tone={source ? 'info' : 'quiet'} status={source ? `From ${source}` : 'No source yet'} onNavigate={onNavigate}>
+      <p className="text-xs leading-snug text-theme-text-secondary">
+        {source ? 'Which services talk to each other, on which ports, and how much.' : 'Connect Hubble, Istio or Beyla to see which services talk to each other.'}
+      </p>
+    </LabCard>
   )
 }
 
@@ -187,13 +175,12 @@ function ApplicationsCard({ namespaces, onNavigate }: { namespaces: string[]; on
   const sorted = [...apps].sort((a, b) => rank[APP_TONE(a.health)] - rank[APP_TONE(b.health)] || a.name.localeCompare(b.name))
   const bad = apps.filter((a) => ['crit', 'warn'].includes(APP_TONE(a.health))).length
   return (
-    <LabCard title="Applications" art="applications" tone={bad ? 'warn' : 'info'} status={data ? `${apps.length} apps${bad ? ` · ${bad} unhealthy` : ''}` : undefined} onNavigate={onNavigate}>
-      <div className="space-y-1">
-        {sorted.slice(0, 5).map((a) => (
+    <LabCard compact title="Applications" art="applications" tone={bad ? 'warn' : 'info'} status={data ? `${apps.length} apps${bad ? ` · ${bad} unhealthy` : ''}` : undefined} onNavigate={onNavigate}>
+      <div className="space-y-0.5">
+        {sorted.slice(0, 3).map((a) => (
           <div key={a.key} className="flex items-center gap-2 text-xs">
             <span className={clsx('h-1.5 w-1.5 shrink-0 rounded-full', TONE_FILL[APP_TONE(a.health)])} />
             <span className="truncate font-medium text-theme-text-primary">{a.name}</span>
-            <span className="truncate text-theme-text-tertiary">{a.namespace ?? `${a.namespaces?.length ?? 0} namespaces`}</span>
             <span className="ml-auto shrink-0 text-theme-text-tertiary">{a.versions?.[0]}</span>
           </div>
         ))}
@@ -210,41 +197,23 @@ function AllResourcesCard({ data, crds, onNavigate, onNavigateToKind }: {
   onNavigateToKind: (kind: string, group?: string) => void
 }) {
   const c = withZeros(data.resourceCounts)
-  const n = (v?: number) => v ?? 0
-  const groups: { label: string; value: number; kind: string }[] = [
-    { label: 'Workloads', value: c.deployments.total + c.statefulSets.total + c.daemonSets.total + c.cronJobs.total, kind: 'deployments' },
+  const figures: { label: string; value: number; kind: string }[] = [
     { label: 'Pods', value: c.pods.total, kind: 'pods' },
-    { label: 'Services', value: n(c.services), kind: 'services' },
-    { label: 'Config & secrets', value: n(c.configMaps) + n(c.secrets), kind: 'configmaps' },
-    { label: 'Namespaces', value: n(c.namespaces), kind: 'namespaces' },
-    { label: 'Volume claims', value: c.pvcs.total, kind: 'persistentvolumeclaims' },
+    { label: 'Services', value: c.services ?? 0, kind: 'services' },
+    { label: 'Namespaces', value: c.namespaces ?? 0, kind: 'namespaces' },
   ]
   // API plumbing, not something people run.
-  const top = (crds?.topCRDs ?? []).filter((crd) => crd.kind !== 'APIService')
+  const crdCount = (crds?.topCRDs ?? []).filter((crd) => crd.kind !== 'APIService').length
   return (
-    <LabCard title="All resources" art="resources" tone="info" linkedBody onNavigate={onNavigate}>
-      <div className="grid grid-cols-3 gap-x-1 gap-y-0.5">
-        {groups.map((g) => (
-          <button key={g.label} type="button" onClick={() => onNavigateToKind(g.kind)} className="-mx-1 rounded-md px-1 py-1 text-left hover:bg-theme-hover">
-            <div className="num text-base font-semibold leading-tight tabular-nums text-theme-text-primary">{g.value.toLocaleString()}</div>
+    <LabCard compact title="All resources" art="resources" tone="info" status={crdCount ? `${crdCount}+ custom kinds` : undefined} linkedBody onNavigate={onNavigate}>
+      <div className="grid grid-cols-3 gap-x-1">
+        {figures.map((g) => (
+          <button key={g.label} type="button" onClick={() => onNavigateToKind(g.kind)} className="-mx-1 min-w-0 rounded-md px-1 py-0.5 text-left hover:bg-theme-hover">
+            <div className="num text-sm font-semibold leading-tight tabular-nums text-theme-text-primary">{g.value.toLocaleString()}</div>
             <div className="truncate text-[11px] text-theme-text-tertiary">{g.label}</div>
           </button>
         ))}
       </div>
-      {top.length > 0 && (
-        <div className="mt-auto flex flex-wrap gap-1 pt-2">
-          {top.slice(0, 4).map((crd) => (
-            <button
-              key={`${crd.group}/${crd.name}`}
-              type="button"
-              onClick={() => onNavigateToKind(crd.name, crd.group)}
-              className="rounded-md bg-theme-elevated px-1.5 py-0.5 text-[11px] text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary"
-            >
-              {crd.kind} <span className="num tabular-nums text-theme-text-tertiary">{crd.count}</span>
-            </button>
-          ))}
-        </div>
-      )}
     </LabCard>
   )
 }

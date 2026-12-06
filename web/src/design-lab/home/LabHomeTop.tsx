@@ -258,7 +258,7 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
         )}
         <span className="ml-auto">{freshness}</span>
       </div>
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+      <div className="@container"><div className="grid grid-cols-1 gap-6 @[900px]:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <Panel
           title="Nodes"
           figure={c.nodes.ready}
@@ -267,7 +267,7 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
           statusTone={notHealthy ? 'crit' : 'warn'}
           onTitle={() => onNavigateToKind('nodes')}
         >
-          <div className="grid grid-cols-1 gap-x-8 gap-y-3 lg:grid-cols-[minmax(0,1fr)_240px]">
+          <div className="grid grid-cols-1 gap-x-8 gap-y-3 @[1120px]:grid-cols-[minmax(0,1fr)_240px]">
             <div className="divide-y divide-theme-border/50">
               {pools.length ? pools.slice(0, 6).map((pool) => <PoolRow key={pool.name} pool={pool} reserved={fold ? reservedByPool.get(pool.name) : undefined} />) : <div className="py-6 text-xs text-theme-text-tertiary">Reading nodes…</div>}
               {pools.length > 6 && <div className="pt-1.5 text-xs text-theme-text-tertiary">+{pools.length - 6} more pools</div>}
@@ -309,7 +309,7 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
                 key={row.kind}
                 type="button"
                 onClick={() => onNavigateToKind(row.kind)}
-                className="grid w-full grid-cols-[104px_minmax(0,1fr)_64px_minmax(0,128px)] items-center gap-3 rounded-md px-1.5 py-1.5 text-left hover:bg-theme-hover"
+                className="grid w-full grid-cols-[96px_minmax(64px,1fr)_56px_minmax(0,116px)] items-center gap-3 rounded-md px-1.5 py-1.5 text-left hover:bg-theme-hover"
               >
                 <span className="text-[13px] text-theme-text-secondary">{row.label}</span>
                 <SplitBar parts={[{ value: row.ok, tone: 'ok' }, { value: row.quiet ?? 0, tone: 'quiet' }, { value: row.warn, tone: 'warn' }, { value: row.bad, tone: 'crit' }]} />
@@ -319,7 +319,7 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
             ))}
           </div>
         </Panel>
-      </div>
+      </div></div>
     </div>
   )
 }

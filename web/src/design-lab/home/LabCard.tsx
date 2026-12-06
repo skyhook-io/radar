@@ -25,6 +25,15 @@ export const TONE_FILL: Record<CardTone, string> = {
   quiet: 'bg-theme-text-tertiary/40',
 }
 
+const TONE_BORDER: Record<CardTone, string> = {
+  ok: 'border-theme-border',
+  info: 'border-theme-border',
+  quiet: 'border-theme-border',
+  warn: 'border-amber-500/40',
+  alert: 'border-orange-500/45',
+  crit: 'border-red-500/45',
+}
+
 // Every Home card shares this frame, in one of three states:
 // - attention: figures and the named things to act on;
 // - calm: everything it covers was read and nothing needs acting on. It shrinks
@@ -44,6 +53,7 @@ export function LabCard({
   children,
   footer,
   linkedBody,
+  compact,
 }: {
   title: string
   art: CardArtId
@@ -58,10 +68,12 @@ export function LabCard({
   footer?: ReactNode
   /** The body has its own links, so only the header opens the page. */
   linkedBody?: boolean
+  /** A short card: no minimum height and no calm layout. */
+  compact?: boolean
 }) {
   const { homeArt, art: style } = useLab()
   const drawingStyle = style === 'off' ? 'mixed' : style
-  const isCalm = !!calm && !partial
+  const isCalm = !!calm && !partial && !compact
   const showArt = homeArt === 'on'
   const Frame = linkedBody ? 'div' : 'button'
   const Head = linkedBody ? 'button' : 'div'
@@ -69,9 +81,10 @@ export function LabCard({
     <Frame
       {...(linkedBody ? {} : { type: 'button' as const, onClick: onNavigate })}
       className={clsx(
-        'lab-card group flex min-h-[188px] w-full flex-col rounded-xl bg-theme-surface text-left shadow-theme-sm transition-shadow hover:shadow-theme-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+        'lab-card group flex w-full flex-col rounded-xl border bg-theme-surface text-left shadow-theme-sm transition-[box-shadow,border-color] hover:shadow-theme-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+        compact ? 'min-h-0' : 'min-h-[188px]',
         span === 2 && 'sm:col-span-2',
-        !isCalm && (tone === 'crit' || tone === 'alert') && 'ring-1 ring-inset ring-red-500/25',
+        isCalm ? 'border-theme-border' : TONE_BORDER[tone],
       )}
     >
       <Head {...(linkedBody ? { type: 'button' as const, onClick: onNavigate } : {})} className="flex w-full items-center gap-3 px-4 pt-3.5 text-left">
@@ -88,7 +101,7 @@ export function LabCard({
           <div className="min-w-0 text-[13px] leading-snug text-theme-text-secondary">{calmText}</div>
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col px-4 pb-3.5 pt-2.5">{children}</div>
+        <div className={clsx('flex min-h-0 flex-1 flex-col px-4', compact ? 'pb-3 pt-2' : 'pb-3.5 pt-2.5')}>{children}</div>
       )}
       {!isCalm && (partial || footer) && (
         <div className="border-t border-theme-border/50 px-4 py-2 text-xs text-theme-text-tertiary">

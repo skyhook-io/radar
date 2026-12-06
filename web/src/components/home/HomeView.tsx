@@ -43,7 +43,7 @@ import { recordUsageEvent } from '../../api/usage-data'
 import { HOVER_REVEAL_ACTION, HOVER_REVEAL_HIT, HOVER_REVEAL_REST } from '../../utils/animation'
 import { useLab } from '../../design-lab/labContext'
 import { LabHomeTop } from '../../design-lab/home/LabHomeTop'
-import { LabHomeCards, ExploreRow } from '../../design-lab/home/LabHomeCards'
+import { LabHomeCards } from '../../design-lab/home/LabHomeCards'
 
 interface HomeViewProps {
   namespaces: string[]
@@ -125,7 +125,7 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
 
   return (
     <div className="flex-1 overflow-y-auto">
-      <div className="max-w-[1600px] mx-auto px-6 py-6 space-y-6">
+      <div className={clsx('max-w-[1600px] mx-auto py-6 space-y-6', lab.homeCards === 'grouped' ? 'px-4' : 'px-6')}>
         {fallbackClusterLoadState?.loading && (
           <div className="flex items-center gap-2 text-sm text-theme-text-tertiary">
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -182,9 +182,6 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
           onWarningEventsClick={() => onNavigateToView('timeline', { view: 'list', filter: 'warnings', time: 'all' })}
           onIssuesClick={() => onNavigateToView('issues')}
         />}
-        {lab.homeCards === 'grouped' && (
-          <ExploreRow data={data} namespaces={namespaces} crdsData={crdsData} onNavigateToView={onNavigateToView} onNavigateToResourceKind={onNavigateToResourceKind} />
-        )}
 
         {/* Row 2: Main content columns - teasers left, issues right */}
         <div className={clsx('grid grid-cols-1 gap-6', lab.homeIssues === 'left' ? 'lg:grid-cols-[420px_1fr]' : 'lg:grid-cols-[1fr_420px]')}>
