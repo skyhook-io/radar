@@ -246,8 +246,8 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
     { label: 'Deployments', kind: 'deployments', ok: c.deployments.available, warn: 0, bad: c.deployments.unavailable, quiet: scaledToZero, total: c.deployments.total, note: [c.deployments.unavailable && `${c.deployments.unavailable} unavailable`, scaledToZero && `${scaledToZero} scaled to 0`].filter(Boolean).join(' · ') || undefined, noteTone: c.deployments.unavailable ? 'crit' : 'quiet', links: c.deployments.unavailable ? [{ text: `${c.deployments.unavailable} unavailable`, tone: 'crit', open: openProblems('deployments', ['Unavailable']) }] : undefined },
     { label: 'StatefulSets', kind: 'statefulsets', ok: c.statefulSets.ready, warn: 0, bad: c.statefulSets.unready, total: c.statefulSets.total, note: c.statefulSets.unready ? `${c.statefulSets.unready} not ready` : undefined, noteTone: 'crit', links: c.statefulSets.unready ? [{ text: `${c.statefulSets.unready} not ready`, tone: 'crit', open: openProblems('statefulsets', ['Unavailable']) }] : undefined },
     { label: 'DaemonSets', kind: 'daemonsets', ok: c.daemonSets.ready, warn: c.daemonSets.unready, bad: 0, total: c.daemonSets.total, note: c.daemonSets.unready ? `${c.daemonSets.unready} not fully scheduled` : undefined, noteTone: 'warn', links: c.daemonSets.unready ? [{ text: `${c.daemonSets.unready} not fully scheduled`, tone: 'warn', open: openProblems('daemonsets', ['Unavailable']) }] : undefined },
-    { label: 'Jobs', kind: 'jobs', ok: c.jobs.total - c.jobs.active, warn: 0, bad: 0, quiet: c.jobs.active, total: c.jobs.total, note: [c.jobs.active && `${c.jobs.active} running`, c.jobs.failed && `${c.jobs.failed} failed pod runs`].filter(Boolean).join(' · ') || undefined, noteTone: c.jobs.failed ? 'warn' : 'quiet' },
-    { label: 'CronJobs', kind: 'cronjobs', ok: c.cronJobs.total - (c.cronJobs.suspended ?? 0), warn: 0, bad: 0, quiet: c.cronJobs.suspended ?? 0, total: c.cronJobs.total, note: c.cronJobs.suspended ? `${c.cronJobs.suspended} suspended` : undefined, noteTone: 'quiet' },
+    // Vital signs only: Jobs show when a run failed, and CronJobs carry no failure signal here.
+    ...(c.jobs.failed ? [{ label: 'Jobs', kind: 'jobs', ok: c.jobs.total - c.jobs.active, warn: 0, bad: 0, quiet: c.jobs.active, total: c.jobs.total, note: [c.jobs.active && `${c.jobs.active} running`, c.jobs.failed && `${c.jobs.failed} failed pod runs`].filter(Boolean).join(' · ') || undefined, noteTone: c.jobs.failed ? 'warn' : 'quiet' } as WorkloadRow] : []),
     { label: 'Pods', kind: 'pods', ok: h.healthy, warn: h.warning, bad: h.error, total: h.healthy + h.warning + h.error, note: [h.warning && `${h.warning} not ready`, h.error && `${h.error} failing`].filter(Boolean).join(' · ') || undefined, noteTone: h.error ? 'crit' : 'warn', links: [
       ...(h.warning ? [{ text: `${h.warning} not ready`, tone: 'warn' as CardTone, open: openProblems('pods', ['Not Ready', 'Unschedulable']) }] : []),
       ...(h.error ? [{ text: `${h.error} failing`, tone: 'crit' as CardTone, open: openProblems('pods', POD_FAILING) }] : []),
@@ -279,13 +279,14 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
           onWarningEvents={() => onNavigateToView('timeline', { view: 'list', filter: 'warnings', time: 'all' })}
         />
         <Panel
-          title="Nodes"
-          figure={c.nodes.ready}
-          sub={`of ${c.nodes.total} ready`}
+          // Home's summary of the Capacity page, which every cluster with node access has.
+          title={capacityEnabled ? 'Capacity' : 'Nodes'}
+          figure={c.nodes.total}
+          sub={c.nodes.ready === c.nodes.total ? 'nodes, all ready' : `nodes, ${c.nodes.ready} ready`}
           status={notHealthy ? `${notHealthy} not healthy` : skewNote && onNavigateToUpgradeImpact ? <button type="button" onClick={onNavigateToUpgradeImpact} className="hover:underline" title="Open Upgrade impact">{skewNote} →</button> : skewNote}
           statusTone={notHealthy ? 'crit' : 'warn'}
           className="border-b border-theme-border/60 @[760px]:border-b-0 @[760px]:border-r"
-          onTitle={() => onNavigateToKind('nodes')}
+          onTitle={() => (capacityEnabled ? onNavigateToView('capacity') : onNavigateToKind('nodes'))}
         >
           <div>
             <div className="divide-y divide-theme-border/50">
@@ -324,7 +325,9 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
               {presentStates.filter((st) => st !== 'ready').map((st) => <Legend key={st} className={STATE_TILE[st]} label={STATE_LABEL[st]} />)}
               {!data.metricsServerAvailable && <span>No in-use data (metrics-server absent)</span>}
               {pools.length > 0 && reservedByPool.size === 0 && <span>Per-pool requests come from Capacity, which isn’t available here</span>}
-              {fold && <button type="button" onClick={() => onNavigateToView('capacity')} className="text-theme-text-tertiary hover:underline">Capacity →</button>}
+              {capacityEnabled
+                ? <button type="button" onClick={() => onNavigateToKind('nodes')} className="text-theme-text-tertiary hover:underline">Node list →</button>
+                : fold && <button type="button" onClick={() => onNavigateToView('capacity')} className="text-theme-text-tertiary hover:underline">Capacity →</button>}
             </div>
           </div>
         </Panel>
