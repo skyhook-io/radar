@@ -110,8 +110,9 @@ export function HelmCard({ data, namespaces, onNavigate }: { data?: DashboardHel
   if (!data || data.total === 0 && !data.restricted && !data.error) return null
   if (data.restricted || data.error) {
     return (
-      <LabCard title="Helm" art="helm" tone="quiet" status="Couldn't check" partial={data.restricted ? "you can’t read Helm’s release records" : data.error} onNavigate={onNavigate}>
-        <div className="text-xs text-theme-text-secondary">Radar couldn't read Helm releases here, so nothing below is a health verdict.</div>
+      <LabCard title="Helm" art="helm" tone="quiet" status="Couldn't check" partial={data.restricted ? "you can’t read Helm’s release records" : "the read of Helm’s release records failed"} onNavigate={onNavigate}>
+        <div className="text-xs text-theme-text-secondary">Radar couldn't read Helm releases, so this isn't a health verdict.</div>
+        {data.error && <div className="mt-2 line-clamp-2 break-all font-mono text-[11px] text-theme-text-tertiary" title={data.error}>{data.error}</div>}
       </LabCard>
     )
   }
