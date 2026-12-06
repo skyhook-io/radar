@@ -550,6 +550,30 @@ export interface DashboardChange {
   timestamp: string;
 }
 
+export type NodeFleetBucket = 'ready' | 'notReady' | 'cordoned' | 'removing';
+
+export interface DashboardNodePools {
+  // At most 12 pools, those with an unhealthy node first, then the largest.
+  pools: DashboardNodePool[];
+  poolCount: number;
+  podsAllocatable: number;
+}
+
+export interface DashboardNodePool {
+  name: string;
+  instanceTypes: string[];
+  instanceTypeCount: number;
+  versions: string[];
+  karpenter: boolean;
+  counts: { total: number; ready: number; notReady: number; cordoned: number; removing: number; removingUnhealthy: number };
+  // Overlaps the counts: a Ready node can be under pressure.
+  pressure: number;
+  cpuUsagePercent?: number;
+  memoryUsagePercent?: number;
+  // Only for pools small enough to draw one by one.
+  nodes?: { name: string; bucket: NodeFleetBucket; pressure?: boolean; cpuPercent?: number; memoryPercent?: number }[];
+}
+
 export interface DashboardTrafficSummary {
   source: string;
 }
@@ -747,6 +771,8 @@ export interface DashboardResponse {
     minVersion: string;
     maxVersion: string;
   } | null;
+  // Absent when the caller can't list nodes, or from a Radar that predates it.
+  nodePools?: DashboardNodePools;
   deferredLoading?: boolean; // True while deferred informers (secrets, events, etc.) are still syncing
   partialData?: string[]; // Resources still loading after the initial wait
   accessRestricted?: boolean; // True when user has no namespace access (RBAC)

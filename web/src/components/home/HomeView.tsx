@@ -41,6 +41,9 @@ import { RadarVersionLine } from './RadarVersionLine'
 import { IssueDiagnoseButton, useIssueDiagnoseShown } from '../diagnose/LocalDiagnoseAction'
 import { recordUsageEvent } from '../../api/usage-data'
 import { HOVER_REVEAL_ACTION, HOVER_REVEAL_HIT, HOVER_REVEAL_REST } from '../../utils/animation'
+import { useLab } from '../../design-lab/labContext'
+import { LabHomeTop } from '../../design-lab/home/LabHomeTop'
+import { LabHomeCards } from '../../design-lab/home/LabHomeCards'
 
 interface HomeViewProps {
   namespaces: string[]
@@ -86,6 +89,8 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
     && getVersionUpdateStatus(versionInfo.currentVersion, versionInfo.latestVersion).tier !== 'none'
   const { data: installationManager, isLoading: installationManagerLoading } = useCloudConnectSelf(showHomeUpgrade)
 
+  const lab = useLab()
+
   // CRDs and Helm load lazily after main dashboard to keep initial load fast
   const { data: crdsData } = useDashboardCRDs(namespaces)
   const { data: helmData } = useDashboardHelm(namespaces)
@@ -120,7 +125,7 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
 
   return (
     <div className="flex-1 overflow-y-auto">
-      <div className="max-w-[1600px] mx-auto px-6 py-6 space-y-6">
+      <div className={clsx('mx-auto', lab.homeCards === 'grouped' ? 'max-w-[2560px] space-y-4 px-4 py-4 2xl:space-y-6 2xl:px-6 2xl:py-6' : 'max-w-[1600px] space-y-6 px-6 py-6')}>
         {fallbackClusterLoadState?.loading && (
           <div className="flex items-center gap-2 text-sm text-theme-text-tertiary">
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -128,7 +133,28 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
           </div>
         )}
         {/* Row 1: Cluster Health Card (combined health + resource counts) */}
-        <ClusterHealthCard
+        {lab.homeTop === 'new' ? (
+          <LabHomeTop
+            data={data}
+            namespaces={namespaces}
+            freshness={<FreshnessControl mode="auto" dataUpdatedAt={dataUpdatedAt} onRefresh={() => refetch()} connectionState={connection.state} />}
+            onNavigateToKind={onNavigateToResourceKind}
+            onNavigateToView={onNavigateToView}
+            fold={lab.homeCards === 'grouped'}
+            onNavigateToUpgradeImpact={onNavigateToUpgradeImpact}
+            capacityEnabled={capacityCardPossible}
+            vulnerabilityTools={hasVulnerabilityReports(apiResources)}
+            radarVersion={versionInfo && deploymentMode === 'in-cluster' ? (
+              <RadarVersionLine
+                version={versionInfo}
+                manager={installationManager}
+                managerLoading={installationManagerLoading}
+                onNavigateToHelmRelease={onNavigateToHelmRelease}
+                onNavigateToGitOps={onNavigateToManagerPath}
+              />
+            ) : undefined}
+          />
+        ) : <ClusterHealthCard
           vulnerabilityTools={hasVulnerabilityReports(apiResources)}
           // A local install shows its version in Settings and upgrades through
           // the update notification; an in-cluster one is upgraded by whoever
@@ -166,12 +192,30 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
           onNavigateToUpgradeImpact={onNavigateToUpgradeImpact}
           onWarningEventsClick={() => onNavigateToView('timeline', { view: 'list', filter: 'warnings', time: 'all' })}
           onIssuesClick={() => onNavigateToView('issues')}
-        />
+        />}
 
         {/* Row 2: Main content columns - teasers left, issues right */}
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_420px]">
+        <div className={clsx('grid grid-cols-1 gap-6', lab.homeIssues === 'left' ? 'lg:grid-cols-[420px_1fr]' : 'lg:grid-cols-[1fr_420px]')}>
           {/* Left column: teaser cards */}
-          <div className="flex flex-col gap-6 auto-rows-min">
+          {lab.homeCards !== 'current' ? (
+            <LabHomeCards
+              className={lab.homeIssues === 'left' ? 'lg:order-2' : undefined}
+              data={data}
+              namespaces={namespaces}
+              helmData={helmData}
+              crdsData={crdsData}
+              apiResources={apiResources}
+              capacityCardPossible={capacityCardPossible}
+              vulnerabilities={vulnerabilitiesRow}
+              grouped={lab.homeCards === 'grouped'}
+              order={lab.homeOrder}
+              onNavigateToView={onNavigateToView}
+              onNavigateToResourceKind={onNavigateToResourceKind}
+              onNavigateToCerts={onNavigateToCerts}
+              onNavigateToUpgradeImpact={onNavigateToUpgradeImpact}
+            />
+          ) : (
+          <div className={clsx('flex flex-col gap-6 auto-rows-min', lab.homeIssues === 'left' && 'lg:order-2')}>
             {/* Live band — Topology + Timeline always render, so a fixed 2-up never strands.
                 These are the richest visuals and the most-used live views, so they get the width. */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
@@ -259,6 +303,7 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
               </div>
             )}
           </div>
+          )}
 
           <ProblemsPanel
             issues={issues}
@@ -345,6 +390,7 @@ export function ProblemsPanel({
   onNavigateToIssue,
   onResourceClick,
 }: ProblemsPanelProps) {
+  const lab = useLab()
   const unchecked = uncheckedLines.length > 0
   // While rows swap their age and chip for Investigate, those two lose their
   // tooltips: hovering them is what swaps them out, and the tooltip would open
@@ -370,7 +416,7 @@ export function ProblemsPanel({
   const countLabel = isLoading ? '...' : hasHardError ? 'error' : String(issueCount)
 
   return (
-    <div className="rounded-xl bg-theme-surface shadow-theme-sm flex flex-col lg:max-h-[calc(100vh-280px)] lg:sticky lg:top-0">
+    <div className={clsx('rounded-xl bg-theme-surface shadow-theme-sm flex flex-col lg:max-h-[calc(100vh-280px)] lg:sticky lg:top-0', lab.homeCards !== 'current' && 'border border-theme-border')}>
       <div className="flex items-center justify-between px-5 py-3 border-b border-theme-border/50 shrink-0">
         <div className="flex items-center gap-2">
           <AlertTriangle className={clsx('w-4 h-4', titleClass)} />
