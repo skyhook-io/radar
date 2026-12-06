@@ -154,6 +154,13 @@ type Capabilities struct {
 	Karpenter              IntegrationCapability                 `json:"karpenter"`                 // Per-request Karpenter discovery + NodePool read state; populated by the HTTP layer after user SAR.
 	PolicyReports          *PolicyReportStatus                   `json:"policyReports,omitempty"`   // Why the Kyverno PolicyReport index is (or is not) populated, so an empty policy view can say which.
 	CloudConnect           *CloudConnectCapability               `json:"cloudConnect,omitempty"`
+	// SveltosInstalled says whether this cluster serves Sveltos' management
+	// APIs (SveltosCluster registrations or profiles), from Radar's own
+	// discovery; a cluster with only the Sveltos agent's APIs reads false.
+	// Absent when discovery is incomplete, so a caller can tell "no Sveltos
+	// here" from "could not tell". Radar Hub uses it to skip clusters that
+	// cannot be Sveltos management clusters.
+	SveltosInstalled *bool `json:"sveltosInstalled,omitempty"`
 
 	// SubstrateLocalConnection allows reading and editing the saved connection on a private local Radar.
 	SubstrateLocalConnection bool `json:"substrateLocalConnection"`
@@ -266,6 +273,7 @@ type FeatureCapabilities struct {
 	ResourceActions              bool `json:"resourceActions"`          // GET /api/resource-actions and POST /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute,observe}
 	ServiceEndpointSlices        bool `json:"serviceEndpointSlices"`    // GET /api/services/{namespace}/{name}/endpointslices
 	TrafficRecords               bool `json:"trafficRecords"`           // GET /api/traffic/flows/records
+	SveltosDestinations          bool `json:"sveltosDestinations"`      // GET /api/sveltos/destinations
 	GitOpsWriteEvidence          bool `json:"gitopsWriteEvidence"`      // POST /api/gitops/write-evidence
 	OwnerAccessGrantReview       bool `json:"ownerAccessGrantReview"`   // GET /api/cloud/owner-access/review
 	CloudClusterAccess           bool `json:"cloudClusterAccess"`       // GET /api/cloud/cluster-access

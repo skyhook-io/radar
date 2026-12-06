@@ -455,3 +455,66 @@ func TestSummaryStripSizeReduction(t *testing.T) {
 			len(before), len(after), float64(len(after))*100/float64(len(before)))
 	}
 }
+
+func TestSummaryStripSveltos(t *testing.T) {
+	for _, kind := range []string{"ClusterProfile", "Profile", "ClusterSummary"} {
+		t.Run(kind, func(t *testing.T) {
+			profileSpec := map[string]any{
+				"syncMode": "DryRun",
+				"helmCharts": []any{map[string]any{
+					"repositoryURL": "https://charts.example", "chartVersion": "1.0.0", "values": "inline-helm-values",
+				}},
+				"kustomizationRefs": []any{map[string]any{
+					"kind": "ConfigMap", "name": "overlays", "values": map[string]any{"custom": "inline-kustomize-values"},
+				}},
+				"patches": []any{map[string]any{"patch": "inline-patch"}},
+			}
+			status := map[string]any{"matchingClusters": []any{map[string]any{"name": "spoke-a", "namespace": "fleet"}}}
+			spec := profileSpec
+			specPath := []string{"spec"}
+			if kind == "ClusterSummary" {
+				spec = map[string]any{"clusterProfileSpec": profileSpec, "clusterName": "spoke-a", "clusterNamespace": "fleet", "clusterType": "Sveltos"}
+				specPath = append(specPath, "clusterProfileSpec")
+				status = map[string]any{
+					"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Failed",
+						"failureMessage": "chart unavailable", "driftHistory": map[string]any{"resources": []any{}},
+						"deployedGroupVersionKind": []any{"Deployment.v1.apps"}}},
+					"helmReleaseSummaries": []any{map[string]any{"releaseName": "podinfo", "status": "Conflict"}},
+					"deployedGVKs":         []any{map[string]any{"featureID": "Helm"}},
+				}
+			}
+			fixture := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "config.projectsveltos.io/v1beta1", "kind": kind, "spec": spec, "status": status,
+				"metadata": map[string]any{
+					"name": "example",
+					"ownerReferences": []any{map[string]any{
+						"kind": "ClusterProfile", "name": "example", "apiVersion": "config.projectsveltos.io/v1beta1", "uid": "profile-uid",
+					}},
+				},
+			}}
+
+			stripped, snapshot := stripViaList(t, fixture)
+			assertPathsPreserved(t, snapshot, stripped, [][]string{{"metadata", "ownerReferences"}, append(specPath, "syncMode")})
+			assertPathAbsent(t, stripped.Object, append(specPath, "patches")...)
+			for _, field := range []string{"helmCharts", "kustomizationRefs"} {
+				items, _, _ := unstructured.NestedSlice(stripped.Object, append(specPath, field)...)
+				original, _, _ := unstructured.NestedSlice(snapshot.Object, append(specPath, field)...)
+				entry := original[0].(map[string]any)
+				delete(entry, "values")
+				if !reflect.DeepEqual(items, original) {
+					t.Errorf("%s = %v, want %v", field, items, original)
+				}
+			}
+			if kind == "ClusterSummary" {
+				assertPathsPreserved(t, snapshot, stripped, [][]string{{"spec", "clusterNamespace"}, {"spec", "clusterName"}, {"spec", "clusterType"}, {"status", "helmReleaseSummaries"}})
+				assertPathAbsent(t, stripped.Object, "status", "deployedGVKs")
+				want := []any{map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "chart unavailable"}}
+				if got := mustNested(t, stripped.Object, "status", "featureSummaries"); !reflect.DeepEqual(got, want) {
+					t.Errorf("feature summaries = %v, want %v", got, want)
+				}
+			} else {
+				assertPathsPreserved(t, snapshot, stripped, [][]string{{"status", "matchingClusters"}})
+			}
+		})
+	}
+}

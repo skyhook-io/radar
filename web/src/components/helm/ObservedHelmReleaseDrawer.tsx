@@ -1,3 +1,4 @@
+import { HelmCrossClusterManagerLinks } from '../gitops/CrossClusterManagerLinks'
 import { useEffect, useState, type ComponentType } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { clsx } from 'clsx'
@@ -95,6 +96,7 @@ export function ObservedHelmReleaseDrawer({ release, notCollected, onClose, onNa
             <h2 className="text-lg font-semibold text-theme-text-primary truncate">{release.name}</h2>
           </div>
           <p className="text-sm text-theme-text-tertiary">{release.namespace}</p>
+          <HelmCrossClusterManagerLinks namespace={release.namespace} name={release.name} />
           {flux && (
             <Tooltip content={`Installed by Flux helm-controller via HelmRelease ${flux}.`} wrapperClassName="mt-1">
               <button

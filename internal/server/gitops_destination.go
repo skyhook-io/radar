@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -251,7 +252,10 @@ func fluxTargetServer(
 		} else {
 			raw = secret.Data["value.yaml"]
 		}
-		return kubeconfigServer(raw), nil
+		if cluster := kubeconfigDestinationCluster(raw, true); cluster != nil {
+			return cluster.Server, nil
+		}
+		return "", nil
 	}
 	if name, _, _ := unstructured.NestedString(obj.Object, "spec", "kubeConfig", "configMapRef", "name"); name != "" {
 		cm, err := getConfigMap(ctx, namespace, name)
@@ -266,24 +270,21 @@ func fluxTargetServer(
 	return "", nil
 }
 
-func kubeconfigServer(raw []byte) string {
+func kubeconfigDestinationCluster(raw []byte, allowSingleClusterWithoutCurrentContext bool) *clientcmdapi.Cluster {
 	if len(raw) == 0 {
-		return ""
+		return nil
 	}
 	cfg, err := clientcmd.Load(raw)
 	if err != nil {
-		return ""
+		return nil
 	}
 	if kctx := cfg.Contexts[cfg.CurrentContext]; kctx != nil {
-		if cl := cfg.Clusters[kctx.Cluster]; cl != nil {
-			return cl.Server
-		}
-		return ""
+		return cfg.Clusters[kctx.Cluster]
 	}
-	if len(cfg.Clusters) == 1 {
+	if allowSingleClusterWithoutCurrentContext && len(cfg.Clusters) == 1 {
 		for _, cl := range cfg.Clusters {
-			return cl.Server
+			return cl
 		}
 	}
-	return ""
+	return nil
 }

@@ -1010,6 +1010,30 @@ are redacted in its column and drawer; the YAML view and MCP show the object as 
 
 ---
 
+### Sveltos
+
+| Resource | API Group | Topology | Drawer | GitOps |
+|----------|-----------|----------|--------|--------|
+| ClusterProfile, Profile | `config.projectsveltos.io/v1beta1` | Generic | Yes | Rows and profile details |
+| ClusterSummary | `config.projectsveltos.io/v1beta1` | Generic | Yes | Delivery by cluster |
+| SveltosCluster | `lib.projectsveltos.io/v1beta1` | Generic | Yes | Links from delivery targets |
+| ClusterConfiguration | `config.projectsveltos.io/v1beta1` | Generic | No | What each profile applied to a cluster |
+| ClusterReport | `config.projectsveltos.io/v1beta1` | Generic | No | Dry-run plans, with Secret-bearing diffs withheld |
+
+See [Sveltos profiles](gitops.md#sveltos-profiles) for delivery, ownership, Issues and access.
+
+A ClusterReport's dry-run diffs are whole objects, so Sveltos puts a Secret's deployed and proposed data in them, and a Helm "Update Values" diff can hold values rendered from Secrets. Radar replaces those messages with a "withheld" note on every read path (the cache, direct reads, MCP), so the report, its YAML and the AI context never carry them; other diffs stay. `openreports.io` serves its own ClusterReport, which is left alone. In auth-enabled mode, ClusterReports and ClusterConfigurations need the caller's own `list`/`get` of the kind, as Secrets do, because seeing a cluster registration namespace must not reveal other teams' objects on managed clusters. The same holds for the `lib.projectsveltos.io` kinds that carry whole objects: ConfigurationBundles (the rendered objects a pull-mode agent applies), HealthCheckReports and EventReports (objects they collect, Secrets included). Radar Cloud's default caller roles grant ClusterConfigurations and withhold ClusterReports, which kubectl would return unredacted.
+
+`GET /api/sveltos/destinations` inventories SveltosCluster registrations and Cluster API Clusters named by a profile's current `status.matchingClusters`. Radar uses the registration's `spec.workloadIdentity.endpoint`, or reads a kubeconfig Secret in the registration's namespace and takes the server from its current context. Sveltos defaults to `<name>-sveltos-kubeconfig`. When no key is configured, the Secret must contain exactly one key. Cluster API uses `<name>-kubeconfig`, key `value`. Pull-mode registrations report `pull-mode`.
+
+The response exposes `server` as scheme, host and port. `pathHash` is empty for an empty or root path. For other paths it is `sha256:` followed by the lowercase hex SHA-256 of the URL's decoded path as returned by Go's `url.Parse`. Consumers matching a connection through a gateway should compare both fields. Destinations with no usable URL carry an `unresolvedReason` of `secret-unreadable`, `ambiguous-key`, `pull-mode`, `no-endpoint` or `invalid-url`. `completeness.status` describes registration discovery and visibility. `complete` indicates a cluster-wide inventory. `namespace-scoped` indicates that caller access, Radar's collection, or the process namespace pin narrowed the read. `restricted` indicates that a source kind's read was denied or that the operator disabled the endpoint. Discovery or collection can also report `syncing` or `unavailable`. Hub treats every status other than `complete` as incomplete. The `sveltosDestinations` capability advertises the endpoint on supported Radar versions.
+
+Each destination includes `caFingerprints`, a sorted array of `sha256:<hex>` digests of the certificate DER from the current context's inline `certificate-authority-data`. Radar uses the first 16 distinct usable certificates. The array is empty for workload identity, disabled TLS verification, or when there are no usable inline CA certificates. Radar ignores `certificate-authority` file paths in registration Secrets. A destination with no usable API server URL can still carry fingerprints from its inline CA. On connect to Hub, Radar sends its own fingerprints as the comma-separated `X-Radar-Cluster-CA-Fingerprints` header, using the mounted ServiceAccount CA in-cluster or the active kubeconfig's CA locally.
+
+Hub tries a CA fingerprint that uniquely identifies a cluster first, then the API server URL, then an inferred cluster name. This lets managed clusters correlate even when they lack the `kube-public/cluster-info` ConfigMap that advertises their API server URL. Hub can also link a resource to a management profile when its `projectsveltos.io/cluster` annotation is corroborated by readable Sveltos delivery evidence. Radar labels that match with its annotation source.
+
+Authenticated in-cluster and Hub callers need `list` access to SveltosClusters and Profiles in each source namespace and cluster-scoped `list` access to ClusterProfiles. A readable profile can supply CAPI targets from its `status.matchingClusters`, subject to Radar's process namespace pin. Radar resolves kubeconfig Secrets only for visible targets, using its ServiceAccount or local kubeconfig identity as in the Argo destination registry. Without authentication, the inventory uses Radar's own Kubernetes access, and anyone who can reach the listener can read the derived identity fields. The browser origin guard applies, and Radar neither connects to the destination nor returns kubeconfig contents. Set `sveltos.destinations.enabled: false` to disable the endpoint. The chart reuses the existing Secret read grant for Argo destinations and optionally grants `get` for the exact names in `sveltos.destinations.secretNames`. Kubernetes RBAC cannot filter Secret reads by label. For a grant scoped to a specific namespace, use `rbac.namespaces` or supply namespaced Roles and bindings. `rbac.secretAccess: none` blocks all kubeconfig reads even when another binding grants them.
+
 ## Argo Rollouts
 
 [Argo Rollouts](https://argoproj.github.io/rollouts/) provides progressive delivery strategies including blue-green and canary deployments.

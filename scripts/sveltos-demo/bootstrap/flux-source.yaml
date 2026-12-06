@@ -1,0 +1,29 @@
+# The Flux side of the chain: an OCI artifact of scripts/sveltos-demo/profiles
+# in the local registry, applied by the Kustomization platform-addons. Radar
+# reads "Managed by Flux Kustomization platform-addons" on each profile from
+# this Kustomization's inventory.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: sveltos-fixtures
+  namespace: flux-system
+spec:
+  interval: 1m
+  url: oci://radar-sveltos-registry:5000/sveltos-fixtures
+  insecure: true
+  ref:
+    tag: demo
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: platform-addons
+  namespace: flux-system
+spec:
+  interval: 5m
+  sourceRef:
+    kind: OCIRepository
+    name: sveltos-fixtures
+  path: ./
+  prune: true
+  wait: false

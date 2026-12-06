@@ -276,8 +276,12 @@ type ManagerClaimContext struct {
 	// Check: "recorded", "omitted" (its list was read and doesn't name the
 	// resource), "unreadable", "remote", "missing", "not-recording" (a native
 	// Helm release), "unresolved" (no namespace), "withheld" (the caller may
-	// not read the manager) or "unchecked" (Radar couldn't establish what its list says).
+	// not read the manager), "unchecked" (Radar couldn't establish what its list says),
+	// "local" (the Sveltos profile exists here) or "off-cluster" (the claimed
+	// ClusterProfile is absent locally and cannot be checked remotely).
 	Check string `json:"check"`
+	// RegisteredCluster is the destination registration named by a Sveltos claim.
+	RegisteredCluster string `json:"registeredCluster,omitempty"`
 	// On is the object whose metadata makes the claim, in AlsoClaimed.
 	On *ContextRef `json:"on,omitempty"`
 }

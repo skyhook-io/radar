@@ -7210,12 +7210,15 @@ func genericCRDExcluded(gvr schema.GroupVersionResource, kind string) bool {
 // to their own kind, not just to their namespace: Trivy reports can quote
 // secrets, a MetalLB BGPPeer can hold its session password inline, and a
 // kagent RemoteMCPServer, ModelConfig, Harness or SandboxTemplate can hold
-// credentials inline. Topology frames are authorized per namespace, so these
-// kinds are excluded.
+// credentials inline, and a Sveltos ClusterReport or ClusterConfiguration shows
+// objects on managed clusters the namespace's readers can't otherwise see.
+// Topology frames are authorized per namespace, so these kinds are excluded.
 func ExactAccessCRD(gvr schema.GroupVersionResource) bool {
 	return gvr.Group == "aquasecurity.github.io" || gvr.Group == "metallb.io" && gvr.Resource == "bgppeers" ||
 		gvr.Group == "api.kagent.dev" && (gvr.Resource == "remotemcpservers" || gvr.Resource == "modelconfigs" ||
-			gvr.Resource == "harnesses" || gvr.Resource == "sandboxtemplates")
+			gvr.Resource == "harnesses" || gvr.Resource == "sandboxtemplates") ||
+		gvr.Group == "config.projectsveltos.io" && (gvr.Resource == "clusterreports" || gvr.Resource == "clusterconfigurations") ||
+		gvr.Group == "lib.projectsveltos.io" && (gvr.Resource == "configurationbundles" || gvr.Resource == "healthcheckreports" || gvr.Resource == "eventreports")
 }
 
 type exactCRDProvider interface {

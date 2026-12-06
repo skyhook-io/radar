@@ -1,0 +1,49 @@
+# A paused profile and a DryRun profile: neither may read as delivered.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: experimental-config
+  namespace: sveltos-fixtures
+data:
+  experimental.yaml: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: experimental-flags
+      namespace: default
+    data:
+      newScheduler: "true"
+---
+apiVersion: config.projectsveltos.io/v1beta1
+kind: ClusterProfile
+metadata:
+  name: experimental-flags
+  annotations:
+    profile.projectsveltos.io/paused: "true"
+spec:
+  clusterSelector:
+    matchLabels:
+      env: demo
+  syncMode: Continuous
+  policyRefs:
+  - kind: ConfigMap
+    name: experimental-config
+    namespace: sveltos-fixtures
+---
+apiVersion: config.projectsveltos.io/v1beta1
+kind: ClusterProfile
+metadata:
+  name: podinfo-upgrade-preview
+spec:
+  clusterSelector:
+    matchLabels:
+      env: demo
+  syncMode: DryRun
+  helmCharts:
+  - repositoryURL: https://stefanprodan.github.io/podinfo
+    repositoryName: podinfo
+    chartName: podinfo/podinfo
+    chartVersion: 6.17.0
+    releaseName: podinfo-preview
+    releaseNamespace: podinfo
+    helmChartAction: Install
