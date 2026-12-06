@@ -1,11 +1,12 @@
 import { clsx } from 'clsx'
 import type { AuditCardVulnerabilities } from '@skyhook-io/k8s-ui'
+import { categorizeResources } from '@skyhook-io/k8s-ui'
 import { useApplications, type DashboardCRDsResponse, type DashboardHelmSummary, type DashboardResponse } from '../../api/client'
 import type { APIResource } from '../../types'
 import type { ExtendedMainView } from '../../types'
 import { trafficSourceName } from '../../components/home/TrafficSummary'
 import { getNetworkPolicyResourceTarget } from '../../utils/navigation'
-import { LabCard, SplitBar, TONE_FILL, type CardTone } from './LabCard'
+import { LabCard, Figure, SplitBar, TONE_FILL, type CardTone } from './LabCard'
 import { withZeros } from './LabHomeTop'
 import { useResourceCounts } from '../../hooks/useResourceCounts'
 import {
@@ -134,7 +135,7 @@ function Explore({ data, namespaces, apiResources, onNavigateToView }: {
   return (
     <section className="@container w-full">
       <h2 className="mb-1.5 2xl:mb-2 text-xs font-semibold uppercase tracking-wider text-theme-text-tertiary">Explore</h2>
-      <div className="grid grid-cols-1 gap-3 2xl:gap-4 @[420px]:grid-cols-2 @[840px]:grid-cols-4">
+      <div className="grid grid-cols-1 gap-3 2xl:gap-4 @[560px]:grid-cols-2 @[1440px]:grid-cols-4">
         <AllResourcesCard namespaces={namespaces} apiResources={apiResources} onNavigate={() => onNavigateToView('resources')} />
         <ApplicationsCard namespaces={namespaces} onNavigate={() => onNavigateToView('applications')} />
         <TopologyCard data={data} onNavigate={() => onNavigateToView('topology')} />
@@ -144,12 +145,21 @@ function Explore({ data, namespaces, apiResources, onNavigateToView }: {
   )
 }
 
+// Topology and Traffic are illustrated, not previewed: a real graph at card size
+// is unreadable. The drawing names no objects and the text carries the real facts.
 function TopologyCard({ data, onNavigate }: { data: DashboardResponse; onNavigate: () => void }) {
   const c = withZeros(data.resourceCounts)
   const workloads = c.deployments.total + c.statefulSets.total + c.daemonSets.total
+  const entry = [c.ingresses && `${c.ingresses} ${c.ingresses === 1 ? 'ingress' : 'ingresses'}`, c.gateways && `${c.gateways} ${c.gateways === 1 ? 'gateway' : 'gateways'}`, c.routes && `${c.routes} routes`].filter(Boolean).join(' · ')
   return (
-    <LabCard compact title="Topology" art="topology" tone="info" status={`${c.services ?? 0} services`} onNavigate={onNavigate}>
-      <p className="text-xs leading-snug text-theme-text-secondary">How ingresses, services and {workloads} workloads connect, across {c.namespaces ?? 0} namespaces.</p>
+    <LabCard hero title="Topology" art="topology" tone="info" status="How the cluster connects" onNavigate={onNavigate}>
+      <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+        <Figure value={c.services ?? 0} label="services" />
+        <Figure value={workloads} label="workloads" />
+      </div>
+      <p className="mt-2.5 text-xs leading-snug text-theme-text-secondary">
+        {entry ? `Traffic enters through ${entry}.` : 'No ingresses or gateways in this scope.'} Across {c.namespaces ?? 0} namespaces.
+      </p>
     </LabCard>
   )
 }
@@ -157,10 +167,11 @@ function TopologyCard({ data, onNavigate }: { data: DashboardResponse; onNavigat
 function TrafficCard({ data, onNavigate }: { data: DashboardResponse; onNavigate: () => void }) {
   const source = data.trafficSummary ? trafficSourceName(data.trafficSummary.source) : undefined
   return (
-    <LabCard compact title="Live Traffic" art="traffic" tone={source ? 'info' : 'quiet'} status={source ? `From ${source}` : 'No source yet'} onNavigate={onNavigate}>
-      <p className="text-xs leading-snug text-theme-text-secondary">
-        {source ? 'Which services talk to each other, on which ports, and how much.' : 'Connect Hubble, Istio or Beyla to see which services talk to each other.'}
+    <LabCard hero title="Live Traffic" art="traffic" tone={source ? 'info' : 'quiet'} status={source ? `From ${source}` : 'No source yet'} onNavigate={onNavigate}>
+      <p className="text-[13px] leading-snug text-theme-text-secondary">
+        {source ? 'Which services talk to each other, on which ports, and how much, as it happens.' : 'See which services talk to each other, on which ports, and how much.'}
       </p>
+      {!source && <p className="mt-2 text-xs leading-snug text-theme-text-tertiary">Works with Hubble (Cilium), Istio or Beyla. Open it to see what this cluster needs.</p>}
     </LabCard>
   )
 }
@@ -176,15 +187,20 @@ function ApplicationsCard({ namespaces, onNavigate }: { namespaces: string[]; on
   const bad = tally.crit + tally.warn
   const problems = apps.filter((a) => ['crit', 'warn'].includes(APP_TONE(a.health)))
   return (
-    <LabCard compact title="Applications" art="applications" tone={tally.crit ? 'crit' : bad ? 'warn' : 'info'} status={data ? `${apps.length} apps${bad ? ` · ${bad} unhealthy` : ''}` : undefined} onNavigate={onNavigate}>
+    <LabCard title="Applications" art="applications" tone={tally.crit ? 'crit' : bad ? 'warn' : 'info'} status={data ? `${apps.length} apps${bad ? ` · ${bad} unhealthy` : ''}` : undefined} onNavigate={onNavigate}>
       {data && apps.length > 0 && (
         <>
           <SplitBar parts={[{ value: tally.crit, tone: 'crit' }, { value: tally.warn, tone: 'warn' }, { value: tally.ok, tone: 'ok' }, { value: tally.quiet, tone: 'quiet' }]} />
           <div className="mt-1.5 text-[11px] text-theme-text-tertiary">
             {[tally.ok && `${tally.ok} healthy`, tally.warn && `${tally.warn} degraded`, tally.crit && `${tally.crit} unhealthy`, tally.quiet && `${tally.quiet} no health reported`].filter(Boolean).join(' · ')}
           </div>
-          {problems.slice(0, 2).map((a) => (
-            <div key={a.key} className="mt-1 flex items-center gap-2 text-xs">
+          {problems.length === 0 && (
+            <p className="mt-2 text-xs leading-snug text-theme-text-secondary">
+              {tally.ok ? `All ${tally.ok} apps that report health are healthy.` : 'No app reports its health.'}
+            </p>
+          )}
+          {problems.slice(0, 4).map((a) => (
+            <div key={a.key} className="mt-1.5 flex items-center gap-2 text-xs">
               <span className={clsx('h-1.5 w-1.5 shrink-0 rounded-full', TONE_FILL[APP_TONE(a.health)])} />
               <span className="truncate font-medium text-theme-text-primary">{a.name}</span>
               <span className="ml-auto shrink-0 text-theme-text-tertiary">{a.health}</span>
@@ -197,40 +213,35 @@ function ApplicationsCard({ namespaces, onNavigate }: { namespaces: string[]; on
   )
 }
 
+// The Resources sidebar's own categories and counts, so the card and the sidebar agree.
+const RESOURCE_GROUPS = ['Workloads', 'Networking', 'Configuration', 'Storage', 'Access Control']
+
 function AllResourcesCard({ namespaces, apiResources, onNavigate }: {
   namespaces: string[]
   apiResources?: APIResource[]
   onNavigate: () => void
 }) {
-  // The Resources sidebar's own counts, so the card and the sidebar agree.
   const { data: counts } = useResourceCounts(namespaces)
   const listable = (apiResources ?? []).filter((r) => r.verbs.includes('list'))
+  const count = (r: APIResource) => counts?.counts[r.group ? `${r.group}/${r.kind}` : r.kind]
+  const sum = (rs: APIResource[]) => rs.reduce((n, r) => n + (count(r) ?? 0), 0)
+  const categories = categorizeResources(listable)
+  const rows = RESOURCE_GROUPS.map((name) => ({ name, objects: sum(categories.find((c) => c.name === name)?.resources ?? []) }))
   const custom = listable.filter((r) => r.isCrd)
-  let objects = 0
-  let kindsInUse = 0
-  let customInUse = 0
-  let uncounted = 0
-  for (const r of listable) {
-    const n = counts?.counts[r.group ? `${r.group}/${r.kind}` : r.kind]
-    if (n === undefined) { uncounted++; continue }
-    objects += n
-    if (n > 0) { kindsInUse++; if (r.isCrd) customInUse++ }
-  }
-  // Kinds the sidebar hasn't loaded aren't counted, the same as the sidebar's own totals.
-  const caveat = uncounted > 0 || (counts?.forbidden?.length ?? 0) > 0 ? 'Kinds Radar hasn’t loaded yet, or can’t read, aren’t counted' : undefined
+  const customInUse = custom.filter((r) => (count(r) ?? 0) > 0).length
+  rows.push({ name: `Custom resources · ${customInUse} kinds`, objects: sum(custom) })
+  const uncounted = listable.some((r) => count(r) === undefined) || (counts?.forbidden?.length ?? 0) > 0
   return (
-    <LabCard compact title="All resources" art="resources" tone="info" status={apiResources ? `${listable.length} kinds installed` : undefined} linkedBody onNavigate={onNavigate}>
-      <div className="grid grid-cols-2 gap-x-2">
-        <button type="button" onClick={onNavigate} className="-mx-1 min-w-0 rounded-md px-1 py-0.5 text-left hover:bg-theme-hover" title={caveat}>
-          <div className="num text-sm font-semibold leading-tight tabular-nums text-theme-text-primary">{counts ? objects.toLocaleString() : '–'}</div>
-          <div className="truncate text-[11px] text-theme-text-tertiary">objects</div>
-        </button>
-        <button type="button" onClick={onNavigate} className="-mx-1 min-w-0 rounded-md px-1 py-0.5 text-left hover:bg-theme-hover">
-          <div className="num text-sm font-semibold leading-tight tabular-nums text-theme-text-primary">{counts ? kindsInUse : '–'}</div>
-          <div className="truncate text-[11px] text-theme-text-tertiary">kinds in use</div>
-        </button>
+    <LabCard title="All resources" art="resources" tone="info" status={apiResources ? `${listable.length} kinds installed` : undefined} onNavigate={onNavigate}>
+      <div className="space-y-1" title={uncounted ? 'Kinds Radar hasn’t loaded yet, or can’t read, aren’t counted' : undefined}>
+        {rows.map((row) => (
+          <div key={row.name} className="flex items-baseline gap-2 text-xs">
+            <span className="truncate text-theme-text-secondary">{row.name}</span>
+            <span className="min-w-4 flex-1 border-b border-dotted border-theme-border" />
+            <span className="num shrink-0 tabular-nums text-theme-text-primary">{counts ? row.objects.toLocaleString() : '–'}</span>
+          </div>
+        ))}
       </div>
-      {counts && <div className="mt-1.5 truncate text-[11px] text-theme-text-tertiary">{customInUse} of {custom.length} custom kinds have objects</div>}
     </LabCard>
   )
 }

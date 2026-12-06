@@ -54,6 +54,7 @@ export function LabCard({
   footer,
   linkedBody,
   compact,
+  hero,
 }: {
   title: string
   art: CardArtId
@@ -70,6 +71,8 @@ export function LabCard({
   linkedBody?: boolean
   /** A short card: no minimum height and no calm layout. */
   compact?: boolean
+  /** The drawing is an illustration of the place the card opens, drawn large beside the body instead of beside the title. */
+  hero?: boolean
 }) {
   const { homeArt, art: style } = useLab()
   const drawingStyle = style === 'off' ? 'mixed' : style
@@ -81,14 +84,18 @@ export function LabCard({
     <Frame
       {...(linkedBody ? {} : { type: 'button' as const, onClick: onNavigate })}
       className={clsx(
-        'lab-card group flex w-full flex-col rounded-xl border bg-theme-surface text-left shadow-theme-sm transition-[box-shadow,border-color] hover:shadow-theme-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+        'lab-card @container/card group flex w-full flex-col rounded-xl border bg-theme-surface text-left shadow-theme-sm transition-[box-shadow,border-color] hover:shadow-theme-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
         compact ? 'min-h-0' : 'min-h-[172px]',
         span === 2 && 'sm:col-span-2',
         isCalm ? 'border-theme-border' : TONE_BORDER[tone],
       )}
     >
       <Head {...(linkedBody ? { type: 'button' as const, onClick: onNavigate } : {})} className="flex w-full items-center gap-3 px-4 pt-3 text-left">
-        {showArt && <Drawing drawing={CARD_DRAWINGS[art]} drawingStyle={drawingStyle} tone={isCalm ? 'ok' : tone} size={36} className="shrink-0" />}
+        {showArt && (
+          <span className={clsx('shrink-0', hero && '@[340px]/card:hidden')}>
+            <Drawing drawing={CARD_DRAWINGS[art]} drawingStyle={drawingStyle} tone={isCalm ? 'ok' : tone} size={36} />
+          </span>
+        )}
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-semibold text-theme-text-primary">{title}</span>
           {status && <span className={clsx('block truncate text-xs font-medium', TONE_TEXT[tone])}>{status}</span>}
@@ -101,7 +108,15 @@ export function LabCard({
           {children}
         </div>
       ) : (
-        <div className={clsx('flex min-h-0 flex-1 flex-col px-4', compact ? 'pb-3 pt-2' : 'pb-3 pt-2')}>{children}</div>
+        <div className={clsx('flex min-h-0 flex-1 px-4 pb-3 pt-2', hero ? 'items-center gap-3' : 'flex-col')}>
+          {hero ? <div className="flex min-w-0 flex-1 flex-col">{children}</div> : children}
+          {/* Beside the text only when the card is wide enough; a narrow card keeps the small drawing by its title. */}
+          {hero && showArt && (
+            <span className="hidden shrink-0 opacity-90 @[340px]/card:block">
+              <Drawing drawing={CARD_DRAWINGS[art]} drawingStyle={drawingStyle} tone="ok" size={92} />
+            </span>
+          )}
+        </div>
       )}
       {!isCalm && (partial || footer) && (
         <div className="border-t border-theme-border/50 px-4 py-2 text-xs text-theme-text-tertiary">
