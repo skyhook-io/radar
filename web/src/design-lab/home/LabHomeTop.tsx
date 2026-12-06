@@ -4,7 +4,7 @@ import { useCapacityOverview, type DashboardNodePool, type DashboardResponse } f
 import { parseQuantity } from '@skyhook-io/k8s-ui/utils/format'
 import { coverageIsLowerBound, humanizeCode } from '../../components/capacity/shared'
 import type { ExtendedMainView } from '../../types'
-import { SplitBar, TONE_TEXT, type CardTone } from './LabCard'
+import { formatCount, SplitBar, TONE_TEXT, type CardTone } from './LabCard'
 import { useWorkspaceNavigate } from '../../components/workspace/useWorkspaceNavigate'
 import { Server } from 'lucide-react'
 import { MiddleEllipsis } from '@skyhook-io/k8s-ui'
@@ -33,6 +33,9 @@ const STATE_TILE: Record<NodeState, string> = {
 }
 
 const STATE_LABEL: Record<NodeState, string> = { ready: 'Ready', pressure: 'Under pressure', cordoned: 'Cordoned', removing: 'Being removed', notready: 'Not ready' }
+
+// Beyond two rows of tiles a pool reads better as a bar and a count.
+const TILE_LIMIT = 16
 
 function Tile({ node }: { node: PoolNode }) {
   const state = tileState(node)
@@ -63,7 +66,7 @@ function PoolRow({ pool, requested, newestVersion }: { pool: DashboardNodePool; 
   return (
     <div className={clsx(POOL_GRID, 'py-1.5')}>
       <div className="min-w-0">
-        <div className="truncate text-[13px] font-medium text-theme-text-primary">{pool.name}</div>
+        <div className="truncate text-[13px] font-medium text-theme-text-primary" title={pool.name}>{pool.name}</div>
         <div className="truncate text-[11px] text-theme-text-tertiary">
           {pool.instanceTypes.slice(0, 2).join(', ')}
           {pool.instanceTypeCount > 2 && ` +${pool.instanceTypeCount - 2}`}
@@ -71,16 +74,18 @@ function PoolRow({ pool, requested, newestVersion }: { pool: DashboardNodePool; 
           {pool.karpenter && ' · Karpenter'}
         </div>
       </div>
-      {pool.nodes ? (
+      {pool.nodes && pool.nodes.length <= TILE_LIMIT ? (
         <div className="flex flex-wrap items-center gap-1">
           {pool.nodes.map((node) => <Tile key={node.name} node={node} />)}
           {bad > 0 && <span className={clsx('ml-1 text-xs', TONE_TEXT[counts.notReady ? 'crit' : 'warn'])}>{bad} not healthy</span>}
         </div>
       ) : (
-        <div className="flex items-center gap-2">
-          <SplitBar className="max-w-[160px]" parts={[{ value: counts.ready, tone: 'ok' }, { value: counts.cordoned + counts.removing, tone: 'quiet' }, { value: counts.notReady, tone: 'crit' }]} />
-          <span className="num text-xs tabular-nums text-theme-text-secondary">{counts.total}</span>
-          {bad > 0 && <span className={clsx('text-xs', TONE_TEXT[counts.notReady ? 'crit' : 'warn'])}>{bad} not healthy</span>}
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <SplitBar className="min-w-6 max-w-[160px] flex-1" parts={[{ value: counts.ready, tone: 'ok' }, { value: counts.cordoned + counts.removing, tone: 'quiet' }, { value: counts.notReady, tone: 'crit' }]} />
+            <span className="num whitespace-nowrap text-xs tabular-nums text-theme-text-secondary">{formatCount(counts.total)}</span>
+          </div>
+          {bad > 0 && <div className={clsx('whitespace-nowrap text-xs', TONE_TEXT[counts.notReady ? 'crit' : 'warn'])}>{formatCount(bad)} not healthy</div>}
         </div>
       )}
       <MiniMeter request={requested?.cpu} usage={pool.cpuUsagePercent} />
@@ -210,8 +215,8 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
         <Panel
           // Home's summary of the Capacity page, which every cluster with node access has.
           title={capacityEnabled ? 'Capacity' : 'Nodes'}
-          figure={c.nodes.total}
-          sub={c.nodes.ready === c.nodes.total ? 'nodes, all ready' : `nodes, ${c.nodes.ready} ready`}
+          figure={formatCount(c.nodes.total)}
+          sub={c.nodes.ready === c.nodes.total ? 'nodes, all ready' : `nodes, ${formatCount(c.nodes.ready)} ready`}
           status={notHealthy ? `${notHealthy} not healthy` : skewNote && onNavigateToUpgradeImpact ? <button type="button" onClick={onNavigateToUpgradeImpact} className="hover:underline" title="Open Upgrade impact">{skewNote} →</button> : skewNote}
           statusTone={notHealthy ? 'crit' : 'warn'}
           className="border-b border-theme-border/60 @[760px]:border-b-0 @[760px]:border-r"
@@ -235,10 +240,10 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
               <div className={clsx(POOL_GRID, 'py-1.5')}>
                 <div className="min-w-0">
                   <div className="truncate text-[13px] font-semibold text-theme-text-primary">All nodes</div>
-                  <div className="truncate text-[11px] text-theme-text-tertiary">{c.nodes.total} nodes</div>
+                  <div className="truncate text-[11px] text-theme-text-tertiary">{formatCount(c.nodes.total)} nodes</div>
                 </div>
                 <div className="min-w-0 text-[11px] leading-tight text-theme-text-tertiary">
-                  {podsAllocatable ? (namespaces.length ? `${podsAllocatable} pod slots` : <><span className="num tabular-nums text-theme-text-secondary">{c.pods.running}/{podsAllocatable}</span> pod slots used</>) : null}
+                  {podsAllocatable ? (namespaces.length ? `${formatCount(podsAllocatable)} pod slots` : <><span className="num tabular-nums text-theme-text-secondary">{formatCount(c.pods.running)}/{formatCount(podsAllocatable)}</span> pod slots used</>) : null}
                 </div>
                 <MiniMeter request={m?.cpu?.requestPercent} usage={m?.usageAvailable ? m?.cpu?.usagePercent : undefined} />
                 <MiniMeter request={m?.memory?.requestPercent} usage={m?.usageAvailable ? m?.memory?.usagePercent : undefined} />
@@ -266,8 +271,8 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
         </Panel>
         <Panel
           title="Workloads"
-          figure={workloadTotal}
-          sub={`· ${c.pods.total} pods`}
+          figure={formatCount(workloadTotal)}
+          sub={`· ${formatCount(c.pods.total)} pods`}
           status={failing ? `${failing} unavailable` : undefined}
           statusTone="crit"
           onTitle={() => onNavigateToView('resources')}
@@ -280,13 +285,13 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
                 tabIndex={0}
                 onClick={() => onNavigateToKind(row.kind)}
                 onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onNavigateToKind(row.kind) } }}
-                className="grid w-full cursor-pointer grid-cols-[88px_minmax(48px,1fr)_48px_minmax(0,128px)] items-center gap-3 rounded-md px-1.5 py-1 text-left hover:bg-theme-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                className="grid w-full cursor-pointer grid-cols-[88px_minmax(40px,1fr)_auto_minmax(0,1.2fr)] items-center gap-3 rounded-md px-1.5 py-1 text-left hover:bg-theme-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
                 <span className="text-[13px] text-theme-text-secondary">{row.label}</span>
                 <SplitBar parts={[{ value: row.ok, tone: 'ok' }, { value: row.quiet ?? 0, tone: 'quiet' }, { value: row.warn, tone: 'warn' }, { value: row.bad, tone: 'crit' }]} />
-                <span className="num text-right text-[13px] tabular-nums text-theme-text-primary">{row.bad + row.warn > 0 ? <>{row.ok}<span className="text-theme-text-tertiary">/{row.total}</span></> : row.total}</span>
+                <span className="num whitespace-nowrap text-right text-[13px] tabular-nums text-theme-text-primary">{row.bad + row.warn > 0 ? <>{formatCount(row.ok)}<span className="text-theme-text-tertiary">/{formatCount(row.total)}</span></> : formatCount(row.total)}</span>
                 {row.links?.length ? (
-                  <span className="flex min-w-0 gap-1.5 truncate text-xs">
+                  <span className="flex min-w-0 flex-wrap gap-x-1.5 text-xs leading-4">
                     {row.links.map((link, i) => (
                       <span key={link.text} className="contents">
                         {i > 0 && <span className="text-theme-text-tertiary">·</span>}

@@ -130,11 +130,24 @@ export function LabCard({
   )
 }
 
-/** A headline figure with its label under it. */
+const COMPACT = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 })
+
+/** A count with thousands separators: 10,234. */
+export const formatCount = (n: number) => n.toLocaleString('en-US')
+
+/** A count short enough for a narrow column: by default 1,945 stays and 34,567 becomes 34.6K; pass from to shorten sooner. */
+export const formatCompactCount = (n: number, from = 10_000) => (Math.abs(n) < from ? formatCount(n) : COMPACT.format(n))
+
+/** A headline figure with its label under it. Large counts are shortened, with the exact one on hover. */
 export function Figure({ value, label, tone }: { value: ReactNode; label: string; tone?: CardTone }) {
   return (
-    <div className="min-w-0">
-      <div className={clsx('num text-2xl font-semibold leading-none tabular-nums', tone && tone !== 'ok' && tone !== 'quiet' ? TONE_TEXT[tone] : 'text-theme-text-primary')}>{value}</div>
+    <div className="shrink-0">
+      <div
+        className={clsx('num text-2xl font-semibold leading-none tabular-nums @max-[300px]/card:text-xl', tone && tone !== 'ok' && tone !== 'quiet' ? TONE_TEXT[tone] : 'text-theme-text-primary')}
+        title={typeof value === 'number' && Math.abs(value) >= 10_000 ? formatCount(value) : undefined}
+      >
+        {typeof value === 'number' ? formatCompactCount(value) : value}
+      </div>
       <div className="mt-1 whitespace-nowrap text-[11px] text-theme-text-tertiary">{label}</div>
     </div>
   )

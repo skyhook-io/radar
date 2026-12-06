@@ -34,7 +34,7 @@ import { useSubstrateWorkspace } from '../../api/substrateWorkspace'
 import { substrateDiscovered } from '../../components/substrate/useSubstrateSidebarWorkspace'
 import { coverageIsLowerBound, humanizeCode } from '../../components/capacity/shared'
 import { withZeros } from './LabHomeTop'
-import { AttentionLine, Figure, FitList, LabCard, SplitBar, TONE_FILL, type CardTone } from './LabCard'
+import { AttentionLine, Figure, FitList, formatCompactCount, formatCount, LabCard, SplitBar, TONE_FILL, type CardTone } from './LabCard'
 
 const ago = (iso?: string) => (iso ? formatCompactAge(iso) : '')
 const levelTone = (level: string): CardTone =>
@@ -233,7 +233,7 @@ export function HelmCard({ data, namespaces, onNavigate }: { data?: DashboardHel
       title="Helm"
       art="helm"
       tone={failed.length ? 'crit' : pending.length || degraded.length ? 'warn' : 'ok'}
-      status={failed.length ? `${failed.length} failed` : pending.length ? `${pending.length} pending` : degraded.length ? `${degraded.length} unhealthy` : `${data.total} releases`}
+      status={failed.length ? `${failed.length} failed` : pending.length ? `${pending.length} pending` : degraded.length ? `${degraded.length} unhealthy` : `${formatCount(data.total)} releases`}
       calm={bad === 0}
       partial={unread}
       calmText="All deployed, and their workloads are healthy."
@@ -366,7 +366,7 @@ export function RolloutsCard({ apiResources, onNavigateToKind }: { apiResources?
           )
         })}
       </div>
-      <div className="flex gap-6 pt-3">
+      <div className="flex flex-wrap gap-x-6 gap-y-3 pt-3">
         <Figure value={rollouts.length} label="rollouts" />
         <Figure value={paused.length} label="paused" tone={paused.length ? 'warn' : undefined} />
         <Figure value={degraded.length} label="degraded" tone={degraded.length ? 'crit' : undefined} />
@@ -566,7 +566,7 @@ export function StorageCard({ data, onNavigateToKind }: { data: DashboardRespons
       onNavigate={() => onNavigateToKind('persistentvolumeclaims')}
     >
       <SplitBar parts={[{ value: p.bound, tone: 'ok' }, { value: p.pending, tone: 'warn' }, { value: lost, tone: 'crit' }]} />
-      <div className="mt-3 flex gap-6">
+      <div className="mt-3 flex flex-wrap gap-x-6 gap-y-3">
         <Figure value={p.bound} label="bound" />
         <Figure value={p.pending} label="pending" tone={p.pending ? 'warn' : undefined} />
         <Figure value={lost} label="lost or released" tone={lost ? 'crit' : undefined} />
@@ -638,7 +638,7 @@ export function CostLabCard({ namespaces, onNavigate }: { namespaces: string[]; 
   const maxNs = Math.max(0.0001, ...top.map((n) => n.hourlyCost))
   return (
     <LabCard title="Cost" art="cost" tone="quiet" status={`≈ ${cur}${Math.round(perDay * 30).toLocaleString()} / month at today's rate`} onNavigate={onNavigate}>
-      <div className="flex gap-6">
+      <div className="flex flex-wrap gap-x-6 gap-y-3">
         <Figure value={`${cur}${Math.round(perDay).toLocaleString()}`} label="per day" />
         {idle !== undefined && !data.efficiencyUnavailable && <Figure value={`${Math.round(idle)}%`} label="idle" tone={idle > 40 ? 'warn' : undefined} />}
       </div>
@@ -663,25 +663,25 @@ export function ChecksCard({ data, onNavigate }: { data: DashboardResponse; onNa
   const np = data.networkPolicyCoverage
   const cats = Object.entries(a.categories).filter(([, c]) => c.danger + c.warning > 0).sort(([, x], [, y]) => y.danger - x.danger || y.warning - x.warning).slice(0, 3)
   return (
-    <LabCard title="Best practices" art="checks" tone={a.danger ? 'crit' : a.warning ? 'warn' : 'ok'} status={a.danger ? `${a.danger} high` : a.warning ? `${a.warning} medium` : 'All passing'} partial={a.missingInputs?.length ? `${a.missingInputs.join(', ')} not read` : undefined} onNavigate={onNavigate}>
+    <LabCard title="Best practices" art="checks" tone={a.danger ? 'crit' : a.warning ? 'warn' : 'ok'} status={a.danger ? `${formatCount(a.danger)} high` : a.warning ? `${formatCount(a.warning)} medium` : 'All passing'} partial={a.missingInputs?.length ? `${a.missingInputs.join(', ')} not read` : undefined} onNavigate={onNavigate}>
       <SplitBar parts={[{ value: a.danger, tone: 'crit' }, { value: a.warning, tone: 'warn' }, { value: a.passing, tone: 'ok' }]} />
-      <div className="mt-3 flex gap-6">
+      <div className="mt-3 flex flex-wrap gap-x-6 gap-y-3">
         <Figure value={a.danger} label="high" tone={a.danger ? 'crit' : undefined} />
         <Figure value={a.warning} label="medium" tone={a.warning ? 'warn' : undefined} />
         <Figure value={a.passing} label="passing" />
       </div>
       <div className="space-y-0.5 pt-3">
         {cats.map(([name, c]) => (
-          <div key={name} className="flex justify-between text-xs">
-            <span className="text-theme-text-secondary">{name}</span>
-            <span className="tabular-nums text-theme-text-tertiary">{[c.danger && `${c.danger} high`, c.warning && `${c.warning} medium`].filter(Boolean).join(' · ')}</span>
+          <div key={name} className="flex justify-between gap-3 text-xs">
+            <span className="whitespace-nowrap text-theme-text-secondary">{name}</span>
+            <span className="truncate tabular-nums text-theme-text-tertiary" title={`${formatCount(c.danger)} high · ${formatCount(c.warning)} medium · ${formatCount(c.passing)} passing`}>{[c.danger && `${formatCompactCount(c.danger, 1000)} high`, c.warning && `${formatCompactCount(c.warning, 1000)} medium`].filter(Boolean).join(' · ')}</span>
           </div>
         ))}
         {/* One line, not a card: coverage moves when someone writes policies, and only Kubernetes NetworkPolicy objects count. */}
         {np && np.totalWorkloads > 0 && (
-          <div className="flex justify-between text-xs">
+          <div className="flex justify-between gap-3 text-xs">
             <span className="whitespace-nowrap text-theme-text-secondary">Network policy</span>
-            <span className="tabular-nums text-theme-text-tertiary" title="Workloads matched by an enforced Kubernetes NetworkPolicy">{np.coveredWorkloads} of {np.totalWorkloads} workloads</span>
+            <span className="truncate tabular-nums text-theme-text-tertiary" title={`${formatCount(np.coveredWorkloads)} of ${formatCount(np.totalWorkloads)} workloads are matched by an enforced Kubernetes NetworkPolicy`}>{formatCompactCount(np.coveredWorkloads, 1000)} of {formatCompactCount(np.totalWorkloads, 1000)} covered</span>
           </div>
         )}
       </div>
@@ -706,7 +706,7 @@ export function VulnerabilitiesCard({ row }: { row?: AuditCardVulnerabilities })
       calmText="No critical CVEs in the scanned images."
       onNavigate={row.onNavigate}
     >
-      <div className="flex gap-6">
+      <div className="flex flex-wrap gap-x-6 gap-y-3">
         <Figure value={`${lb}${row.imagesWithCritical}`} label="images with critical" tone={row.imagesWithCritical ? 'crit' : undefined} />
         <Figure value={`${lb}${row.fixableCriticalHigh}`} label="fixable critical + high" tone={row.fixableCriticalHigh ? 'warn' : undefined} />
       </div>
@@ -729,13 +729,12 @@ export function CertificatesCard({ data, onNavigate }: { data: DashboardResponse
       onNavigate={onNavigate}
     >
       <SplitBar parts={[{ value: c.expired, tone: 'crit' }, { value: c.critical, tone: 'alert' }, { value: c.warning, tone: 'warn' }, { value: c.healthy, tone: 'ok' }]} />
-      <div className="mt-3 flex justify-between gap-3">
+      <div className="mt-3 flex flex-wrap gap-x-6 gap-y-3">
         <Figure value={c.expired} label="expired" tone={c.expired ? 'crit' : undefined} />
         <Figure value={c.critical} label="≤ 7 days" tone={c.critical ? 'alert' : undefined} />
         <Figure value={c.warning} label="≤ 30 days" tone={c.warning ? 'warn' : undefined} />
-        <Figure value={c.healthy} label="later" />
       </div>
-      <div className="mt-auto pt-2 text-xs text-theme-text-tertiary">{c.total} TLS certificates Radar could read</div>
+      <div className="mt-auto pt-2 text-xs text-theme-text-tertiary">{formatCount(c.total)} TLS certificates Radar could read</div>
     </LabCard>
   )
 }
@@ -788,7 +787,7 @@ export function RightsizingCard({ data, prometheus }: { data: DashboardResponse;
     <LabCard title="Rightsizing" art="cost" tone="info" status="From Prometheus" onNavigate={open}>
       {idle !== undefined && idle >= 0.5 && (
         <div className="flex items-baseline gap-2">
-          <span className="num text-2xl font-semibold leading-none tabular-nums text-theme-text-primary">{idle < 10 ? idle.toFixed(1) : Math.round(idle)}</span>
+          <span className="num text-2xl font-semibold leading-none tabular-nums text-theme-text-primary">{idle < 10 ? idle.toFixed(1) : formatCount(Math.round(idle))}</span>
           <span className="text-xs leading-snug text-theme-text-secondary">CPU cores requested but not in use right now</span>
         </div>
       )}
