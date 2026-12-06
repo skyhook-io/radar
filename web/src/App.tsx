@@ -2070,7 +2070,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         {/* The reserved width keeps search steady as cluster and namespace names change. */}
         <div className="flex w-[492px] min-w-0 items-center gap-4">
           <div className="flex items-center gap-2 min-w-0 flex-1">
-            <ScopePill className="min-w-0 shrink!">
+            <ScopePill className="min-w-0 shrink! [&>*]:min-w-0">
               <ContextSwitcher ref={contextSwitcherRef} variant="segment" />
               <NamespaceSwitcher
                 key={namespacePickerFlash}
@@ -2082,15 +2082,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                 onApply={mainView === 'issues' ? clearLinkedIssue : undefined}
               />
             </ScopePill>
-            {/* Connection status — a fixed-size dot (state in the tooltip), an
-                optional reconnect button, and when the header is wide enough
-                (xl+), a label. The label is nowrap and unbounded: it overflows
-                the fixed left column into the empty gap before the centered
-                search box rather than shifting anything (the dot + pill are
-                shrink-0, so layout stays put — the search box never moves).
-                Where the gap is smaller than the label, its tail tucks under
-                the omnibar's solid background. Below xl it's the dot alone
-                unless reconnect is available. */}
+            {/* Connection status: a fixed-size dot (state in the tooltip), an
+                optional reconnect button, and at xl+ a label. The label is
+                zero-width and nowrap, so it overflows into the empty gap before
+                the centered search box without shifting or squeezing anything;
+                where the gap is smaller, its tail tucks under the search box,
+                which comes later in the DOM. Below xl it's the dot alone unless
+                reconnect is available. */}
             <div className="ml-1 flex items-center gap-1.5 shrink-0">
               <Tooltip
                 content={headerConnectionLabel}
@@ -2109,12 +2107,6 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                   }`}
                 />
               </Tooltip>
-              {headerConnectionDisplayLabel && (
-                <span className="hidden xl:flex items-center gap-1.5 whitespace-nowrap text-[11px] text-theme-text-tertiary">
-                  {showClusterWarmupLabel && <Loader2 className="w-3 h-3 animate-spin" />}
-                  {headerConnectionDisplayLabel}
-                </span>
-              )}
               {showHeaderReconnect && connection.errorType !== 'switch-stopped' && (
                 <Tooltip content="Reconnect" delay={100} position="bottom">
                   <button
@@ -2127,6 +2119,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                     <RefreshCw className={`w-3 h-3 ${headerReconnectPending ? 'animate-spin' : ''}`} />
                   </button>
                 </Tooltip>
+              )}
+              {/* Zero width: the label runs into the gap instead of taking room from the scope pill. */}
+              {headerConnectionDisplayLabel && (
+                <span className="hidden xl:flex w-0 items-center gap-1.5 whitespace-nowrap text-[11px] text-theme-text-tertiary">
+                  {showClusterWarmupLabel && <Loader2 className="w-3 h-3 shrink-0 animate-spin" />}
+                  {headerConnectionDisplayLabel}
+                </span>
               )}
             </div>
             {/* Port forwards indicator — shown only when sessions exist */}
