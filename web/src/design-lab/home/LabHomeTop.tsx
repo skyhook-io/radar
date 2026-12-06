@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from 'react'
+import { Fragment, useMemo, type ReactNode } from 'react'
 import { clsx } from 'clsx'
 import { useCapacityOverview, type DashboardNodePool, type DashboardResponse } from '../../api/client'
 import { parseQuantity } from '@skyhook-io/k8s-ui/utils/format'
@@ -280,7 +280,8 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
           statusTone="crit"
           onTitle={() => onNavigateToView('resources')}
         >
-          <div className="space-y-0.5">
+          {/* One grid for every row, so bars, counts and notes line up down the panel. */}
+          <div className="grid grid-cols-[max-content_minmax(40px,0.7fr)_auto_minmax(0,1.6fr)] gap-y-0.5">
             {rows.map((row) => (
               <div
                 key={row.kind}
@@ -288,29 +289,31 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
                 tabIndex={0}
                 onClick={() => onNavigateToKind(row.kind)}
                 onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onNavigateToKind(row.kind) } }}
-                className="grid w-full cursor-pointer grid-cols-[88px_minmax(40px,1fr)_auto_minmax(0,1.2fr)] items-center gap-3 rounded-md px-1.5 py-1 text-left hover:bg-theme-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                className="col-span-4 grid cursor-pointer grid-cols-subgrid items-center gap-x-3 rounded-md px-1.5 py-1 text-left hover:bg-theme-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
                 <span className="text-[13px] text-theme-text-secondary">{row.label}</span>
                 <SplitBar parts={[{ value: row.ok, tone: 'ok' }, { value: row.quiet ?? 0, tone: 'quiet' }, { value: row.warn, tone: 'warn' }, { value: row.bad, tone: 'crit' }]} />
                 <span className="num whitespace-nowrap text-right text-[13px] tabular-nums text-theme-text-primary">{row.bad + row.warn > 0 ? <>{formatCount(row.ok)}<span className="text-theme-text-tertiary">/{formatCount(row.total)}</span></> : formatCount(row.total)}</span>
                 {row.links?.length ? (
-                  <span className="flex min-w-0 flex-wrap gap-x-1.5 text-xs leading-4">
+                  <span className="line-clamp-2 min-w-0 text-left text-xs leading-4">
                     {row.links.map((link, i) => (
-                      <span key={link.text} className="contents">
-                        {i > 0 && <span className="text-theme-text-tertiary">·</span>}
-                        <button
-                          type="button"
-                          onClick={(e) => { e.stopPropagation(); link.open() }}
-                          className={clsx('rounded underline-offset-2 hover:underline', TONE_TEXT[link.tone])}
-                          title={`Show only these ${row.label.toLowerCase()}`}
-                        >
-                          {link.text}
-                        </button>
-                      </span>
+                      <Fragment key={link.text}>
+                        <span>
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); link.open() }}
+                            className={clsx('rounded text-left underline-offset-2 hover:underline', TONE_TEXT[link.tone])}
+                            title={`Show only these ${row.label.toLowerCase()}`}
+                          >
+                            {link.text}
+                          </button>
+                          {i < row.links!.length - 1 && <span className="text-theme-text-tertiary">{'\u00a0·'}</span>}
+                        </span>{' '}
+                      </Fragment>
                     ))}
                   </span>
                 ) : (
-                  <span className={clsx('truncate text-xs', TONE_TEXT[row.noteTone ?? 'quiet'])}>{row.note}</span>
+                  <span className={clsx('line-clamp-2 min-w-0 text-xs leading-4', TONE_TEXT[row.noteTone ?? 'quiet'])}>{row.note}</span>
                 )}
               </div>
             ))}
