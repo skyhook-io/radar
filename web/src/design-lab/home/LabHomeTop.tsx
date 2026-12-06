@@ -34,6 +34,9 @@ const STATE_TILE: Record<NodeState, string> = {
 
 const STATE_LABEL: Record<NodeState, string> = { ready: 'Ready', pressure: 'Under pressure', cordoned: 'Cordoned', removing: 'Being removed', notready: 'Not ready' }
 
+// Most clusters have four pools or fewer; the server sends pools with a problem first.
+const POOLS_SHOWN = 4
+
 // Beyond two rows of tiles a pool reads better as a bar and a count.
 const TILE_LIMIT = 16
 
@@ -230,12 +233,12 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
                 <span>CPU requested</span>
                 <span>Memory requested</span>
               </div>
-              {pools.length ? pools.slice(0, 6).map((pool) => <PoolRow key={pool.name} pool={pool} requested={reservedByPool.get(pool.name)} newestVersion={skew && skew.minVersion !== skew.maxVersion ? skew.maxVersion.replace(/^v/, '') : undefined} />) : (
+              {pools.length ? pools.slice(0, POOLS_SHOWN).map((pool) => <PoolRow key={pool.name} pool={pool} requested={reservedByPool.get(pool.name)} newestVersion={skew && skew.minVersion !== skew.maxVersion ? skew.maxVersion.replace(/^v/, '') : undefined} />) : (
                 <div className="py-3 text-xs text-theme-text-tertiary">
                   {(c.restricted ?? []).includes('nodes') ? 'You can’t list nodes, so pools aren’t shown.' : !data.nodePools ? 'Node pools need a newer Radar.' : 'No nodes.'}
                 </div>
               )}
-              {poolCount > 6 && <div className="pt-1.5 text-xs text-theme-text-tertiary">+{poolCount - 6} more pools</div>}
+              {poolCount > POOLS_SHOWN && <div className="pt-1.5 text-xs text-theme-text-tertiary">+{poolCount - POOLS_SHOWN} more pools</div>}
               {/* The whole cluster, as the last row of the same table: the pools above are where scheduling actually happens. */}
               <div className={clsx(POOL_GRID, 'py-1.5')}>
                 <div className="min-w-0">
