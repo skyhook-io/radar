@@ -1,0 +1,92 @@
+{{- include "radar.impersonationGuards" . }}
+{{- if and .Values.rbac.create (include "radar.constrainedImpersonation" . | eq "true") }}
+{{- $fullName := include "radar.fullname" . }}
+{{- $sa := dict "name" (include "radar.serviceAccountName" .) "namespace" .Release.Namespace }}
+{{- $ceiling := include "radar.impersonationCeiling" . | fromJson }}
+{{- /* Identity, discovery, the startup check and cluster-scoped reads. Never
+       narrowed by rbac.namespaces: RoleBindings can't grant cluster-scoped or
+       non-resource rules. */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $fullName }}-ceiling-cluster
+  labels:
+    {{- include "radar.labels" . | nindent 4 }}
+rules:
+  {{- toYaml $ceiling.cluster | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $fullName }}-ceiling-cluster
+  labels:
+    {{- include "radar.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $fullName }}-ceiling-cluster
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa.name }}
+    namespace: {{ $sa.namespace }}
+---
+{{- /* Namespaced reads: bound like Radar's own ClusterRole, so cluster-wide,
+       or only in rbac.namespaces when that is set. */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $fullName }}-ceiling-read
+  labels:
+    {{- include "radar.labels" . | nindent 4 }}
+rules:
+  {{- toYaml $ceiling.read | nindent 2 }}
+{{ include "radar.binding" (dict "root" . "name" (printf "%s-ceiling-read" $fullName) "roleRef" (printf "%s-ceiling-read" $fullName) "serviceAccount" $sa) }}
+{{- /* One ClusterRole per capability, always rendered, so a namespace the
+       grants don't list can be bound to it by name from outside the chart. */}}
+{{- range $role := list "operate" "edit" "shell" "secrets" "helm" "nodes" "node-debug" }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $fullName }}-ceiling-{{ $role }}
+  labels:
+    {{- include "radar.labels" $ | nindent 4 }}
+rules:
+  {{- toYaml (index $ceiling.roles $role) | nindent 2 }}
+{{- end }}
+{{- if $ceiling.nodes }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $fullName }}-ceiling-nodes
+  labels:
+    {{- include "radar.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $fullName }}-ceiling-nodes
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa.name }}
+    namespace: {{ $sa.namespace }}
+{{- end }}
+{{- range $binding := $ceiling.bindings }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fullName }}-ceiling-{{ $binding.role }}
+  namespace: {{ $binding.namespace | quote }}
+  labels:
+    {{- include "radar.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $fullName }}-ceiling-{{ $binding.role }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa.name }}
+    namespace: {{ $sa.namespace }}
+{{- end }}
+{{- end }}
