@@ -1,5 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { useMemo } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { CSS_EASE, DURATION_NORMAL, prefersReducedMotion } from '@skyhook-io/k8s-ui/utils/animation'
+import { isProblematicEvent } from '../../utils/resource-hierarchy'
 import { useWorkspaceNavigate } from '../../components/workspace/useWorkspaceNavigate'
 import { clsx } from 'clsx'
 import { formatCompactAge, parseQuantity } from '@skyhook-io/k8s-ui/utils/format'
@@ -40,69 +42,140 @@ const has = (resources: APIResource[] | undefined, group: string, name: string) 
 const NOISE_KINDS = new Set(['Pod', 'ReplicaSet', 'Event', 'Endpoints', 'EndpointSlice', 'Lease', 'Node', 'ControllerRevision'])
 const CHANGES_LIMIT = 2000
 
+// The live window widens until it holds a few objects, so a quiet cluster still
+// shows its latest changes; a busy one shows the last 15 minutes moving.
+const LIVE_SPANS = [5 * 60_000, 15 * 60_000, 60 * 60_000, 6 * 3_600_000, 24 * 3_600_000]
+const SPAN_LABEL: Record<number, string> = { [LIVE_SPANS[0]]: '5m ago', [LIVE_SPANS[1]]: '15m ago', [LIVE_SPANS[2]]: '1h ago', [LIVE_SPANS[3]]: '6h ago', [LIVE_SPANS[4]]: '24h ago' }
+// One marker per slot of the track: an object that changes every few seconds reads as a trail, not a stack of 200 dots.
+const MARKER_SLOTS = 120
+const LANES = 5
+const LANE_HEIGHT = 30
+
+/** The Timeline's own marker vocabulary: one hue for activity, the shape says what happened. */
+function ChangeGlyph({ type, problem }: { type: string; problem: boolean }) {
+  const color = problem ? 'text-amber-500 dark:text-amber-400' : 'text-blue-600 dark:text-blue-400'
+  if (type === 'add') return <span className={color} style={{ display: 'block', width: 0, height: 0, borderLeft: '5px solid transparent', borderRight: '5px solid transparent', borderBottom: '8px solid currentColor' }} />
+  if (type === 'delete') return <span className={color} style={{ display: 'block', width: 0, height: 0, borderLeft: '5px solid transparent', borderRight: '5px solid transparent', borderTop: '8px solid currentColor' }} />
+  return <span className={clsx(color, 'block h-2 w-2 rounded-full bg-current')} />
+}
+
+function laneMarkers<E extends { id: string; timestamp: string; eventType: string }>(events: E[], now: number, span: number) {
+  const bySlot = new Map<number, { event: E; x: number }>()
+  for (const event of events) {
+    const age = now - Date.parse(event.timestamp)
+    if (age < 0 || age > span) continue
+    const x = (1 - age / span) * 100
+    const slot = Math.round((x / 100) * MARKER_SLOTS)
+    const kept = bySlot.get(slot)
+    // A create or delete in the slot outranks updates; otherwise the newest wins.
+    const weight = (e: E) => (e.eventType === 'add' || e.eventType === 'delete' ? 1 : 0)
+    if (!kept || weight(event) > weight(kept.event) || (weight(event) === weight(kept.event) && event.timestamp > kept.event.timestamp)) bySlot.set(slot, { event, x })
+  }
+  return [...bySlot.values()]
+}
+
 export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; onNavigate: () => void }) {
   const { data: events } = useChanges({ namespaces, timeRange: '24h', includeK8sEvents: false, includeManaged: false, limit: CHANGES_LIMIT })
   const capped = (events?.length ?? 0) >= CHANGES_LIMIT
-  const buckets = useMemo(() => {
-    const now = Date.now()
-    const hours = Array.from({ length: 24 }, () => ({ n: 0, bad: 0 }))
-    for (const e of events ?? []) {
-      if (NOISE_KINDS.has(e.kind)) continue
-      const h = Math.floor((now - new Date(e.timestamp).getTime()) / 3_600_000)
-      if (h < 0 || h > 23) continue
-      hours[23 - h].n++
-      if (e.healthState === 'unhealthy' || e.healthState === 'degraded') hours[23 - h].bad++
-    }
-    return hours
-  }, [events])
-  // The most recently changed objects, each once: a controller rewriting one
-  // object every few seconds would otherwise fill the list.
-  const latest = useMemo(() => {
-    const byObject = new Map<string, { event: NonNullable<typeof events>[number]; count: number }>()
-    for (const e of [...(events ?? [])].sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))) {
-      if (NOISE_KINDS.has(e.kind)) continue
+  // A clock for the drift: markers slide left as time passes, between data refreshes.
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const id = window.setInterval(() => { if (document.visibilityState === 'visible') setNow(Date.now()) }, 1000)
+    return () => window.clearInterval(id)
+  }, [])
+  const motion = !prefersReducedMotion()
+
+  const relevant = useMemo(() => (events ?? []).filter((e) => !NOISE_KINDS.has(e.kind)), [events])
+  const total = useMemo(() => relevant.filter((e) => now - Date.parse(e.timestamp) <= 24 * 3_600_000).length, [relevant, now])
+  const { span, lanes } = useMemo(() => {
+    const byObject = new Map<string, { key: string; name: string; kind: string; newest: number; events: typeof relevant }>()
+    for (const e of relevant) {
       const key = `${e.kind}/${e.namespace}/${e.name}`
-      const seen = byObject.get(key)
-      if (seen) seen.count++
-      else byObject.set(key, { event: e, count: 1 })
+      const t = Date.parse(e.timestamp)
+      const lane = byObject.get(key) ?? { key, name: e.name, kind: e.kind, newest: 0, events: [] }
+      lane.newest = Math.max(lane.newest, t)
+      lane.events.push(e)
+      byObject.set(key, lane)
     }
-    return [...byObject.values()].slice(0, 2)
+    const all = [...byObject.values()].sort((a, b) => b.newest - a.newest)
+    const span = LIVE_SPANS.find((w) => all.filter((l) => now - l.newest <= w).length >= Math.min(LANES, all.length)) ?? LIVE_SPANS[LIVE_SPANS.length - 1]
+    // One lane more than shows: it sits under the clip edge, so a pushed-out lane slides away instead of vanishing.
+    return { span, lanes: all.filter((l) => now - l.newest <= span).slice(0, LANES + 1) }
+  }, [relevant, now])
+
+  // Changes and objects this card hasn't drawn before arrive with motion; the first paint has none.
+  const seen = useRef<Set<string> | null>(null)
+  const seenLanes = useRef<Set<string> | null>(null)
+  const fresh = new Set<string>()
+  if (seen.current) for (const l of lanes) for (const e of l.events) if (!seen.current.has(e.id)) fresh.add(e.id)
+  const freshLanes = new Set(seenLanes.current ? lanes.filter((l) => !seenLanes.current!.has(l.key)).map((l) => l.key) : [])
+  useEffect(() => {
+    if (!events) return
+    seen.current ??= new Set()
+    for (const e of events) seen.current.add(e.id)
   }, [events])
-  const total = buckets.reduce((s, b) => s + b.n, 0)
-  const max = Math.max(1, ...buckets.map((b) => b.n))
+  useEffect(() => {
+    if (!events) return
+    seenLanes.current ??= new Set()
+    for (const l of lanes) seenLanes.current.add(l.key)
+  }, [events, lanes])
+
   return (
     <LabCard
-      title="Recent changes"
+      title="Timeline · Recent changes"
       art="changes"
       tone="info"
-      status={events ? `${capped ? '≥' : ''}${total} in 24h` : undefined}
-      calm={!!events && total === 0}
+      status={events ? `${capped ? 'newest ' : ''}${total} in 24h` : undefined}
+      calm={!!events && relevant.length === 0}
       calmText="Radar saw no changes in the last 24 hours."
-      partial={capped ? `the newest ${CHANGES_LIMIT} changes; earlier hours may be missing` : undefined}
       onNavigate={onNavigate}
     >
-      <div className="flex h-10 items-end gap-[2px]" aria-label={`${total} changes in the last 24 hours, by hour`}>
-        {buckets.map((b, i) => (
-          <div key={i} className="flex flex-1 flex-col-reverse overflow-hidden rounded-[3px]" style={{ height: `${Math.max(b.n ? 8 : 3, (b.n / max) * 100)}%` }} title={`${23 - i}h ago: ${b.n} changes`}>
-            <div className={clsx('w-full', b.n ? 'bg-sky-500/70' : 'bg-theme-elevated')} style={{ flex: Math.max(b.n - b.bad, b.n ? 0 : 1) }} />
-            {b.bad > 0 && <div className="w-full bg-amber-500" style={{ flex: b.bad }} />}
+      <div className="relative overflow-hidden" style={{ height: LANES * LANE_HEIGHT }} aria-label="Most recently changed objects, newest first">
+        {lanes.map((lane, i) => (
+          <div
+            key={lane.key}
+            className={clsx('absolute inset-x-0 flex flex-col', motion && freshLanes.has(lane.key) && 'lab-lane-in')}
+            style={{ top: i * LANE_HEIGHT, height: LANE_HEIGHT, transition: motion ? `top ${DURATION_NORMAL}ms ${CSS_EASE}` : undefined }}
+          >
+            <div className="flex min-w-0 items-baseline gap-1.5 text-[11px] leading-4" title={`${lane.kind} ${lane.name}`}>
+              {/* Cut in the middle: generated names differ at the end (…-spoke-a, …-spoke-b). */}
+              <span className="flex min-w-0 font-medium text-theme-text-primary">
+                <span className="truncate">{lane.name.length > 16 ? lane.name.slice(0, -8) : lane.name}</span>
+                {lane.name.length > 16 && <span className="shrink-0">{lane.name.slice(-8)}</span>}
+              </span>
+              <span className="shrink-0 text-theme-text-tertiary">{lane.kind}</span>
+              <span className="ml-auto shrink-0 tabular-nums text-theme-text-tertiary">{ago(new Date(lane.newest).toISOString())}</span>
+            </div>
+            <div className="relative h-3.5">
+              <div className="absolute inset-x-0 top-1/2 h-px bg-theme-border" />
+              {laneMarkers(lane.events, now, span).map(({ event: e, x }) => {
+                return (
+                  <span
+                    key={e.id}
+                    className="absolute top-1/2 -translate-y-1/2"
+                    // Centred on its time, but never past the now edge.
+                    style={{ left: `clamp(0px, calc(${x}% - 5px), calc(100% - 10px))`, transition: motion ? 'left 1000ms linear' : undefined }}
+                    title={`${e.kind} ${e.name} · ${e.eventType === 'add' ? 'created' : e.eventType === 'delete' ? 'deleted' : e.diff?.summary || 'updated'} · ${ago(e.timestamp)} ago`}
+                  >
+                    <span className={clsx('block', motion && fresh.has(e.id) && 'lab-change-in')}>
+                      <ChangeGlyph type={e.eventType} problem={isProblematicEvent(e)} />
+                    </span>
+                  </span>
+                )
+              })}
+            </div>
           </div>
         ))}
+        {events && lanes.length === 0 && <div className="pt-6 text-center text-xs text-theme-text-tertiary">No changes in the last 24 hours</div>}
       </div>
-      <div className="mt-1 flex justify-between text-[10px] text-theme-text-tertiary"><span>24h ago</span><span>now</span></div>
-      <div className="mt-2 space-y-1">
-        {latest.map(({ event: e, count }) => (
-          <div key={e.id} className="min-w-0 text-xs">
-            <div className="flex items-baseline gap-2">
-              <span className="truncate font-medium text-theme-text-primary">{e.name}</span>
-              <span className="ml-auto shrink-0 tabular-nums text-theme-text-tertiary">{ago(e.timestamp)}</span>
-            </div>
-            <div className="truncate text-theme-text-tertiary">
-              {e.kind} · {e.eventType === 'add' ? 'created' : e.eventType === 'delete' ? 'deleted' : e.diff?.summary || 'updated'}
-              {count > 1 && ` · ×${count}`}
-            </div>
-          </div>
-        ))}
+      <div className="mt-1 flex items-center justify-between gap-2 border-t border-theme-border/60 pt-1.5 text-[10px] text-theme-text-tertiary">
+        <span className="shrink-0">{SPAN_LABEL[span]}</span>
+        <span className="flex min-w-0 items-center gap-2.5 overflow-hidden">
+          <span className="inline-flex items-center gap-1"><ChangeGlyph type="add" problem={false} />created</span>
+          <span className="inline-flex items-center gap-1"><ChangeGlyph type="update" problem={false} />changed</span>
+          <span className="inline-flex items-center gap-1"><ChangeGlyph type="delete" problem={false} />deleted</span>
+        </span>
+        <span className="inline-flex shrink-0 items-center gap-1">{motion && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />}now</span>
       </div>
     </LabCard>
   )

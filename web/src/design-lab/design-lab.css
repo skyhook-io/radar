@@ -193,3 +193,17 @@ html.dark .lab-light-only {
 .lab-art-two-ink .lay-c :is(.kd.karc, .kd.legs) { display: inline; fill: none; stroke: var(--c); stroke-width: 5; }
 .lab-art-two-ink .lay-i * { fill: none; stroke: var(--text-primary); stroke-width: 1.7; }
 .lab-art-two-ink .lay-i :is(.led, .sym) { fill: var(--text-primary); stroke: none; }
+
+/* Home's live changes card: a change it hasn't drawn before arrives at the now edge. */
+@keyframes lab-change-in {
+  0% { transform: scale(0); opacity: 0; filter: drop-shadow(0 0 0 currentColor); }
+  60% { transform: scale(1.6); opacity: 1; filter: drop-shadow(0 0 4px currentColor); }
+  100% { transform: scale(1); opacity: 1; filter: drop-shadow(0 0 0 currentColor); }
+}
+.lab-change-in { animation: lab-change-in 600ms cubic-bezier(0.32, 0.72, 0, 1) both; }
+@keyframes lab-lane-in {
+  from { transform: translateY(-10px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+.lab-lane-in { animation: lab-lane-in 300ms cubic-bezier(0.32, 0.72, 0, 1) both; }
+@media (prefers-reduced-motion: reduce) { .lab-change-in, .lab-lane-in { animation: none; } }
