@@ -125,7 +125,7 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
 
   return (
     <div className="flex-1 overflow-y-auto">
-      <div className={clsx('max-w-[1600px] mx-auto py-6 space-y-6', lab.homeCards === 'grouped' ? 'px-4' : 'px-6')}>
+      <div className={clsx('mx-auto py-6 space-y-6', lab.homeCards === 'grouped' ? 'max-w-[2560px] px-4' : 'max-w-[1600px] px-6')}>
         {fallbackClusterLoadState?.loading && (
           <div className="flex items-center gap-2 text-sm text-theme-text-tertiary">
             <Loader2 className="h-4 w-4 animate-spin" />
