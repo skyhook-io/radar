@@ -24,8 +24,9 @@ import (
 )
 
 const (
-	maxOverviewTargetsParam = 64
-	maxManagersTargetsParam = 32
+	maxOverviewTargetsParam   = 64
+	maxManagersTargetsParam   = 32
+	sveltosInvalidRequestCode = "invalid_request"
 )
 
 // GET /api/sveltos/overview returns compact Sveltos profile delivery rows
@@ -57,17 +58,17 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	requested, err := parseSveltosNamespaces(q)
 	if err != nil {
-		s.writeError(w, http.StatusBadRequest, err.Error())
+		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
 		return
 	}
 	includeProfiles, includeDestinations, err := parseSveltosOverviewInclude(q.Get("include"))
 	if err != nil {
-		s.writeError(w, http.StatusBadRequest, err.Error())
+		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
 		return
 	}
-	filterTargets, err := parseSveltosTargetsFilter(q.Get("targets"))
+	filterTargets, err := parseSveltosTargetsFilter(q)
 	if err != nil {
-		s.writeError(w, http.StatusBadRequest, err.Error())
+		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
 		return
 	}
 
@@ -79,20 +80,32 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if pinFail := s.checkExplicitOutsidePin(r, conn, requested, false); pinFail != nil {
-		if !sveltosCacheUnchanged(conn, started, startedDynamic) {
-			s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
-			return
-		}
+	needCP := includeProfiles || includeDestinations
+	needP := includeProfiles || includeDestinations
+	needSum := includeProfiles
+	needSC := includeDestinations
+
+	var pinSpecs []sveltosKindSpec
+	if needP {
+		pinSpecs = append(pinSpecs, sveltosKindProfiles)
+	}
+	if needSum {
+		pinSpecs = append(pinSpecs, sveltosKindClusterSummaries)
+	}
+	if needSC {
+		pinSpecs = append(pinSpecs, sveltosKindSveltosClusters)
+	}
+	pinFail := s.checkExplicitOutsidePin(r, conn, requested, pinSpecs, false)
+	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
+		return
+	}
+	if pinFail != nil {
 		s.writeReadFailure(w, "sveltos", pinFail, nil)
 		return
 	}
 
 	var cpRead, pRead, sumRead, scRead sveltosKindRead
-	needCP := includeProfiles || includeDestinations
-	needP := includeProfiles || includeDestinations
-	needSum := includeProfiles
-	needSC := includeDestinations
 
 	var wg sync.WaitGroup
 	if needCP {
@@ -122,13 +135,18 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var regNamespaceAllowed func(string) bool
+	if includeDestinations {
+		regNamespaceAllowed = sveltosRegistrationNamespaceFilter(r.Context(), s.sveltosReadAuth(r), conn, requested, scRead.ScopeRead, pRead.ScopeRead)
+		if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+			s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
+			return
+		}
+	}
+
 	var destinations map[sveltos.TargetKey]sveltos.DestinationIdentity
 	if includeDestinations && !s.noSveltosDestinations {
-		pin := ""
-		if k8s.ForceNamespaceScope {
-			pin = conn.NamespaceScopeTarget()
-		}
-		destinations = resolveSveltosDestinations(r.Context(), conn, started, scRead.Items, cpRead.Items, pRead.Items, pin, requested)
+		destinations = resolveSveltosDestinations(r.Context(), conn, started, scRead.Items, cpRead.Items, pRead.Items, regNamespaceAllowed)
 		if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 			s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 			return
@@ -155,23 +173,24 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	overview := sveltos.BuildOverview(sveltos.OverviewInput{
-		Context:              conn.ContextName(),
-		Installed:            installed,
-		ClusterProfiles:      cpRead.Items,
-		Profiles:             pRead.Items,
-		Summaries:            sumRead.Items,
-		SveltosClusters:      scRead.Items,
-		ClusterProfilesRead:  cpRead.ScopeRead,
-		ProfilesRead:         pRead.ScopeRead,
-		SummariesRead:        sumRead.ScopeRead,
-		SveltosClustersRead:  scRead.ScopeRead,
-		IncludeProfiles:      includeProfiles,
-		IncludeDestinations:  includeDestinations,
-		DestinationsDisabled: s.noSveltosDestinations,
-		Destinations:         destinations,
-		FilterTargets:        filterTargets,
-		Coverage:             coverage,
-		ByteBudget:           sveltosOverviewByteBudget,
+		Context:                      conn.ContextName(),
+		Installed:                    installed,
+		ClusterProfiles:              cpRead.Items,
+		Profiles:                     pRead.Items,
+		Summaries:                    sumRead.Items,
+		SveltosClusters:              scRead.Items,
+		ClusterProfilesRead:          cpRead.ScopeRead,
+		ProfilesRead:                 pRead.ScopeRead,
+		SummariesRead:                sumRead.ScopeRead,
+		SveltosClustersRead:          scRead.ScopeRead,
+		IncludeProfiles:              includeProfiles,
+		IncludeDestinations:          includeDestinations,
+		DestinationsDisabled:         s.noSveltosDestinations,
+		Destinations:                 destinations,
+		FilterTargets:                filterTargets,
+		RegistrationNamespaceAllowed: regNamespaceAllowed,
+		Coverage:                     coverage,
+		ByteBudget:                   sveltosOverviewByteBudget,
 	})
 
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
@@ -186,10 +205,11 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 // paginated targets (with optional pinned ?target=), independent cleanup, and
 // secondary read coverage.
 //
-// Primary GET authorization runs through preflightResourceGetFrom (403
-// user_forbidden / user_namespace_not_visible, 503 user_permission_check_failed,
-// 404 object_not_found / namespace_not_found, 409 outside_namespace_pin).
-// Secondary ClusterSummary reads degrade denials/failures into coverage gaps.
+// Primary GET authorization requires an exact `get` decision on the requested
+// kind (profiles in namespace, clusterprofiles cluster-wide): 403
+// user_forbidden, 503 user_permission_check_failed, 404 object_not_found /
+// namespace_not_found, 409 outside_namespace_pin. Secondary ClusterSummary
+// reads degrade denials/failures into coverage gaps.
 func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnectedOrSyncing(w, r) {
 		return
@@ -201,29 +221,29 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		chi.URLParam(r, "name"),
 	)
 	if err != nil {
-		s.writeError(w, http.StatusBadRequest, err.Error())
+		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
 		return
 	}
 
 	q := r.URL.Query()
 	if strings.TrimSpace(q.Get("include")) != "" {
-		s.writeError(w, http.StatusBadRequest, "unsupported include token")
+		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, "unsupported include token")
 		return
 	}
 	if strings.TrimSpace(q.Get("explain")) != "" {
-		s.writeError(w, http.StatusBadRequest, "unsupported explain parameter")
+		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, "unsupported explain parameter")
 		return
 	}
 	requestedNS, err := parseSveltosNamespaces(q)
 	if err != nil {
-		s.writeError(w, http.StatusBadRequest, err.Error())
+		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
 		return
 	}
 	var pinnedTarget *sveltos.TargetKey
 	if rawTarget := strings.TrimSpace(q.Get("target")); rawTarget != "" {
 		tk, err := parseSveltosTargetKey(rawTarget)
 		if err != nil {
-			s.writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid target: %v", err))
+			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("invalid target: %v", err))
 			return
 		}
 		pinnedTarget = &tk
@@ -232,7 +252,7 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 	if rawOffset := strings.TrimSpace(q.Get("offset")); rawOffset != "" {
 		v, err := strconv.Atoi(rawOffset)
 		if err != nil || v < 0 {
-			s.writeError(w, http.StatusBadRequest, "offset must be a non-negative integer")
+			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, "offset must be a non-negative integer")
 			return
 		}
 		offset = v
@@ -241,7 +261,7 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
 		v, err := strconv.Atoi(rawLimit)
 		if err != nil || v < 1 || v > sveltos.MaxTargetsLimit {
-			s.writeError(w, http.StatusBadRequest, fmt.Sprintf("limit must be between 1 and %d", sveltos.MaxTargetsLimit))
+			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("limit must be between 1 and %d", sveltos.MaxTargetsLimit))
 			return
 		}
 		limit = v
@@ -250,7 +270,7 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 	if rawState := strings.TrimSpace(q.Get("state")); rawState != "" {
 		st := sveltos.TargetState(rawState)
 		if !isValidSveltosTargetState(st) {
-			s.writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown state %q", rawState))
+			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("unknown state %q", rawState))
 			return
 		}
 		stateFilter = st
@@ -264,48 +284,55 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if failure := s.preflightResourceGetFrom(r, started, kindPlural, namespace, name, sveltos.ConfigGroup); failure != nil {
+	// Enforce an exact per-kind `get` decision on the requested profile kind so
+	// namespace visibility (e.g. list pods) never bypasses profile identity RBAC.
+	if allowed, checked := s.canReadDecision(r, sveltos.ConfigGroup, kindPlural, namespace, "get"); !allowed {
 		if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 			s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
 			return
 		}
-		if kindPlural == "clusterprofiles" && failure.code == readreason.KindUnknown {
-			// Enforce cluster-scoped GET SAR even before discovery settles or when
-			// the CRD is absent so unauthorized callers fail closed with 403/503.
-			if allowed, checked := s.canReadDecision(r, sveltos.ConfigGroup, "clusterprofiles", "", "get"); !allowed {
-				if !sveltosCacheUnchanged(conn, started, startedDynamic) {
-					s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
-					return
-				}
-				failure = permissionFailure(checked, "no access to clusterprofiles (cluster-scoped resource requires explicit RBAC)")
-			} else if startedDynamic != nil && startedDynamic.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete {
-				failure = readFailuref(readreason.KindSyncPending, "Resource discovery is still loading")
-			}
+		msg := fmt.Sprintf("no access to %s in namespace %q", kindPlural, namespace)
+		if kindPlural == "clusterprofiles" {
+			msg = "no access to clusterprofiles (cluster-scoped resource requires explicit RBAC)"
 		}
-		if namespace != "" && failure.code == readreason.NamespaceNotFound {
-			if pinFail := outsideNamespacePin(conn, namespace); pinFail != nil {
-				failure = pinFail
-			}
-		}
-		s.writeReadFailure(w, kindPlural, failure, nil)
+		s.writeReadFailure(w, kindPlural, permissionFailure(checked, msg), nil)
+		return
+	}
+	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
 		return
 	}
 	if namespace != "" {
 		if pinFail := outsideNamespacePin(conn, namespace); pinFail != nil {
-			if !sveltosCacheUnchanged(conn, started, startedDynamic) {
-				s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
-				return
-			}
 			s.writeReadFailure(w, kindPlural, pinFail, nil)
 			return
 		}
-	}
-	if kindPlural == "clusterprofiles" && requestedNS != nil {
-		if pinFail := s.checkExplicitOutsidePin(r, conn, requestedNS, false); pinFail != nil {
-			if !sveltosCacheUnchanged(conn, started, startedDynamic) {
-				s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
+		if auth.UserFromContext(r.Context()) == nil {
+			if missing := started.KnownMissingNamespaces([]string{namespace}); len(missing) > 0 {
+				s.writeReadFailure(w, kindPlural, readFailuref(readreason.NamespaceNotFound, "namespace %q doesn't exist in this cluster", namespace), nil)
 				return
 			}
+		}
+	}
+	if conn.Discovery() == nil {
+		s.writeReadFailure(w, kindPlural, readFailuref(readreason.ClusterConnecting, "%s is not discovered yet, please retry shortly", kindPlural), nil)
+		return
+	}
+	if _, ok := conn.Discovery().GetGVRWithGroup(kindPlural, sveltos.ConfigGroup); !ok {
+		if startedDynamic != nil && startedDynamic.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete {
+			s.writeReadFailure(w, kindPlural, readFailuref(readreason.KindSyncPending, "Resource discovery is still loading"), nil)
+			return
+		}
+		s.writeReadFailure(w, kindPlural, readFailuref(readreason.KindUnknown, "cannot resolve %q in group %q", kindPlural, sveltos.ConfigGroup), nil)
+		return
+	}
+	if kindPlural == "clusterprofiles" && requestedNS != nil {
+		pinFail := s.checkExplicitOutsidePin(r, conn, requestedNS, []sveltosKindSpec{sveltosKindClusterSummaries}, false)
+		if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+			s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
+			return
+		}
+		if pinFail != nil {
 			s.writeReadFailure(w, kindPlural, pinFail, nil)
 			return
 		}
@@ -352,7 +379,7 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		coverage[sveltosKindClusterSummaries.Key] = sumRead.Coverage
 	}
 
-	detail, err := sveltos.BuildProfileDetail(sveltos.ProfileDetailInput{
+	detail, err := buildSveltosProfileDetail(sveltos.ProfileDetailInput{
 		Context:       conn.ContextName(),
 		Profile:       obj,
 		Summaries:     sumRead.Items,
@@ -366,6 +393,10 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		Coverage:      coverage,
 		ByteBudget:    sveltosProfileDetailByteBudget,
 	})
+	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
+		return
+	}
 	if err != nil {
 		if errors.Is(err, sveltos.ErrDetailTooLarge) {
 			s.writeReadFailure(w, kindPlural, readFailuref(readreason.ListTooLarge, "Sveltos profile detail exceeds the response size budget; reduce limit or narrow filters"), nil)
@@ -373,11 +404,6 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		}
 		log.Printf("[sveltos] Failed to build profile detail %s/%s/%s: %v", kindPlural, namespace, name, err)
 		s.writeError(w, http.StatusInternalServerError, "Failed to build Sveltos profile detail")
-		return
-	}
-
-	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
-		s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
 		return
 	}
 	s.writeJSON(w, detail)
@@ -399,7 +425,7 @@ func (s *Server) handleSveltosManagers(w http.ResponseWriter, r *http.Request) {
 
 	in, targetNS, err := parseSveltosManagersQuery(r.URL.Query())
 	if err != nil {
-		s.writeError(w, http.StatusBadRequest, err.Error())
+		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
 		return
 	}
 
@@ -411,17 +437,22 @@ func (s *Server) handleSveltosManagers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if pinFail := s.checkExplicitOutsidePin(r, conn, targetNS, true); pinFail != nil {
-		if !sveltosCacheUnchanged(conn, started, startedDynamic) {
-			s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
-			return
-		}
+	needCP := in.Helm || in.OwnerKind == "ClusterProfile"
+	needP := in.Helm || in.OwnerKind == "Profile"
+
+	pinSpecs := []sveltosKindSpec{sveltosKindClusterSummaries}
+	if needP {
+		pinSpecs = append(pinSpecs, sveltosKindProfiles)
+	}
+	pinFail := s.checkExplicitOutsidePin(r, conn, targetNS, pinSpecs, true)
+	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
+		return
+	}
+	if pinFail != nil {
 		s.writeReadFailure(w, "sveltos", pinFail, nil)
 		return
 	}
-
-	needCP := in.Helm || in.OwnerKind == "ClusterProfile"
-	needP := in.Helm || in.OwnerKind == "Profile"
 
 	var sumRead, cpRead, pRead sveltosKindRead
 	var wg sync.WaitGroup
@@ -472,26 +503,73 @@ func (s *Server) handleSveltosManagers(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) checkExplicitOutsidePin(r *http.Request, conn *k8s.Connection, requested []string, requireAll bool) *resourceReadFailure {
+func (s *Server) checkExplicitOutsidePin(r *http.Request, conn *k8s.Connection, requested []string, specs []sveltosKindSpec, requireAll bool) *resourceReadFailure {
 	if !k8s.ForceNamespaceScope || len(requested) == 0 {
 		return nil
 	}
 	visible := requested
 	if auth.UserFromContext(r.Context()) != nil {
-		ceiling, failed := s.getUserNamespacesWithStatus(r, nil)
-		if failed {
-			return nil
+		allowedSet := make(map[string]bool, len(requested))
+		var ceiling []string
+		var ceilingLoaded, ceilingFailed bool
+		loadCeiling := func() ([]string, bool) {
+			if !ceilingLoaded {
+				ceiling, ceilingFailed = s.getUserNamespacesWithStatus(r, nil)
+				ceilingLoaded = true
+			}
+			return ceiling, ceilingFailed
 		}
-		if ceiling != nil {
-			visible = nil
-			for _, ns := range requested {
-				if slices.Contains(ceiling, ns) {
-					visible = append(visible, ns)
+
+		for _, spec := range specs {
+			if spec.ClusterScoped {
+				continue
+			}
+			if spec.RequirePerKindListSAR {
+				if clusterAllowed, _ := s.canReadDecision(r, spec.Group, spec.Resource, "", "list"); clusterAllowed {
+					for _, ns := range requested {
+						allowedSet[ns] = true
+					}
+					break
 				}
+				for _, ns := range requested {
+					if allowedSet[ns] {
+						continue
+					}
+					if allowed, _ := s.canReadDecision(r, spec.Group, spec.Resource, ns, "list"); allowed {
+						allowedSet[ns] = true
+					}
+				}
+				continue
 			}
-			if len(visible) == 0 {
-				return nil
+			c, failed := loadCeiling()
+			if failed {
+				continue
 			}
+			exactGroup, exactResource := k8s.ExactNamespaceAccessResource(conn.Discovery(), spec.Resource, spec.Group)
+			for _, ns := range requested {
+				if allowedSet[ns] {
+					continue
+				}
+				if c != nil && !slices.Contains(c, ns) {
+					continue
+				}
+				if exactResource != "" {
+					if allowed, _ := s.canReadDecision(r, exactGroup, exactResource, ns, "list"); !allowed {
+						continue
+					}
+				}
+				allowedSet[ns] = true
+			}
+		}
+
+		visible = nil
+		for _, ns := range requested {
+			if allowedSet[ns] {
+				visible = append(visible, ns)
+			}
+		}
+		if len(visible) == 0 {
+			return nil
 		}
 	}
 	if requireAll {
@@ -546,22 +624,32 @@ func parseSveltosOverviewInclude(raw string) (profiles, destinations bool, err e
 	return profiles, destinations, nil
 }
 
-func parseSveltosTargetsFilter(raw string) (map[sveltos.TargetKey]bool, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+func parseSveltosTargetsFilter(q url.Values) (map[sveltos.TargetKey]bool, error) {
+	rawVals, present := q["targets"]
+	if !present {
 		return nil, nil
 	}
-	parts := strings.Split(trimmed, ",")
-	if len(parts) > maxOverviewTargetsParam {
-		return nil, fmt.Errorf("targets exceeds maximum of %d entries", maxOverviewTargetsParam)
-	}
-	out := make(map[sveltos.TargetKey]bool, len(parts))
-	for _, p := range parts {
-		tk, err := parseSveltosTargetKey(p)
-		if err != nil {
-			return nil, fmt.Errorf("invalid targets entry %q: %v", p, err)
+	out := make(map[sveltos.TargetKey]bool)
+	count := 0
+	for _, raw := range rawVals {
+		if strings.TrimSpace(raw) == "" {
+			return nil, errors.New("targets must not be empty")
 		}
-		out[tk] = true
+		parts := strings.Split(raw, ",")
+		for _, p := range parts {
+			count++
+			if count > maxOverviewTargetsParam {
+				return nil, fmt.Errorf("targets exceeds maximum of %d entries", maxOverviewTargetsParam)
+			}
+			tk, err := parseSveltosTargetKey(p)
+			if err != nil {
+				return nil, fmt.Errorf("invalid targets entry %q: %v", p, err)
+			}
+			out[tk] = true
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("targets must not be empty")
 	}
 	return out, nil
 }

@@ -580,8 +580,8 @@ func TestSveltosRESTMCPParityCoverageCapAndParentDenial(t *testing.T) {
 	}
 
 	k8sClient, err := kubernetes.NewForConfig(&rest.Config{
-		Host: "https://k8s.test",
-		QPS:  1000,
+		Host:  "https://k8s.test",
+		QPS:   1000,
 		Burst: 1000,
 		ContentConfig: rest.ContentConfig{
 			ContentType: "application/json",

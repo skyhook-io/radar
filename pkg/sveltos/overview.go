@@ -195,16 +195,26 @@ func BuildOverview(in OverviewInput) Overview {
 
 			var scoped *ScopedProfileView
 			var projected []TargetSummary
+			var projectionPartial bool
 			if len(in.FilterTargets) > 0 {
 				sv, pts, matched := ProjectProfileForTargets(d, in.FilterTargets)
-				if !matched {
+				uncovered := hasUncoveredFilterTarget(p, in.FilterTargets, in.SummariesRead)
+				if !matched && !uncovered {
 					continue
 				}
-				scoped = &sv
-				projected = pts
+				if matched {
+					scoped = &sv
+					projected = pts
+				}
+				if uncovered {
+					projectionPartial = true
+				}
 			}
 
 			po := buildProfileOverview(p, d)
+			if projectionPartial {
+				po.Partial = true
+			}
 			po.ProjectedTargets = projected
 			po.Scoped = scoped
 			allProfiles = append(allProfiles, po)
@@ -351,6 +361,9 @@ func buildRegistrationOverviews(in OverviewInput) []RegistrationOverview {
 		if ns == "" || name == "" {
 			continue
 		}
+		if in.RegistrationNamespaceAllowed != nil && !in.RegistrationNamespaceAllowed(ns) {
+			continue
+		}
 		ref := ClusterRef{
 			Group:     ClusterGroup,
 			Kind:      "SveltosCluster",
@@ -401,6 +414,9 @@ func buildRegistrationOverviews(in OverviewInput) []RegistrationOverview {
 			if !ok || ref.Group != CAPIGroup || ref.Kind != "Cluster" || ref.Namespace == "" || ref.Name == "" {
 				continue
 			}
+			if in.RegistrationNamespaceAllowed != nil && !in.RegistrationNamespaceAllowed(ref.Namespace) {
+				continue
+			}
 			key := ref.Key()
 			apiVersion, _ := m["apiVersion"].(string)
 			if existing, exists := byKey[key]; exists {
@@ -444,6 +460,30 @@ func buildRegistrationOverviews(in OverviewInput) []RegistrationOverview {
 		)
 	})
 	return regs
+}
+
+func summaryCoversCandidateNamespace(profile *unstructured.Unstructured, targetNS string, summariesRead ScopeRead) bool {
+	if profile == nil || targetNS == "" {
+		return false
+	}
+	// A namespaced Profile can only own ClusterSummaries in its own namespace.
+	if profile.GetKind() == "Profile" && profile.GetNamespace() != targetNS {
+		return true
+	}
+	return summariesRead.coversNamespace(targetNS)
+}
+
+func hasUncoveredFilterTarget(profile *unstructured.Unstructured, filterTargets map[TargetKey]bool, summariesRead ScopeRead) bool {
+	for rawKey, enabled := range filterTargets {
+		if !enabled {
+			continue
+		}
+		key := normalizeTargetKey(rawKey)
+		if !summaryCoversCandidateNamespace(profile, key.Namespace, summariesRead) {
+			return true
+		}
+	}
+	return false
 }
 
 func preferCAPIRef(candAV, candUID, curAV, curUID string) bool {

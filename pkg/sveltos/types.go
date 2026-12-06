@@ -444,7 +444,10 @@ type OverviewInput struct {
 	DestinationsDisabled bool
 	Destinations         map[TargetKey]DestinationIdentity
 	FilterTargets        map[TargetKey]bool
-	Coverage             map[string]*resourceapi.Coverage
+	// RegistrationNamespaceAllowed, when non-nil, filters SveltosCluster and
+	// profile-derived CAPI Cluster refs before building registrations[] and totals.
+	RegistrationNamespaceAllowed func(ns string) bool
+	Coverage                     map[string]*resourceapi.Coverage
 	// ByteBudget caps the serialized Overview JSON size. 0 disables packing truncation.
 	ByteBudget int
 }

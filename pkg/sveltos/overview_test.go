@@ -1255,3 +1255,149 @@ func TestStripInlineConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildOverviewRegistrationNamespaceFilter(t *testing.T) {
+	cp := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "cp-global", "uid": "cp-uid"},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": CAPIGroup + "/v1beta1", "kind": "Cluster", "namespace": "apps", "name": "capi-in"},
+				map[string]any{"apiVersion": CAPIGroup + "/v1beta1", "kind": "Cluster", "namespace": "default", "name": "capi-out"},
+			},
+		},
+	}}
+	scIn := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ClusterGroup + "/v1beta1",
+		"kind":       "SveltosCluster",
+		"metadata":   map[string]any{"namespace": "apps", "name": "spoke-in"},
+	}}
+	scOut := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ClusterGroup + "/v1beta1",
+		"kind":       "SveltosCluster",
+		"metadata":   map[string]any{"namespace": "default", "name": "spoke-out"},
+	}}
+
+	ov := BuildOverview(OverviewInput{
+		Context:                      "ctx",
+		Installed:                    true,
+		ClusterProfiles:              []*unstructured.Unstructured{cp},
+		SveltosClusters:              []*unstructured.Unstructured{scIn, scOut},
+		IncludeDestinations:          true,
+		RegistrationNamespaceAllowed: func(ns string) bool { return ns == "apps" },
+	})
+	if ov.TotalRegistrations != 2 || ov.Counts.Registrations != 2 || len(ov.Registrations) != 2 {
+		t.Fatalf("filtered registrations = %d (total=%d counts=%+v): %+v", len(ov.Registrations), ov.TotalRegistrations, ov.Counts, ov.Registrations)
+	}
+	for _, r := range ov.Registrations {
+		if r.Ref.Namespace != "apps" {
+			t.Fatalf("out-of-scope registration leaked: %+v", r)
+		}
+	}
+}
+
+func TestFormerTargetRequiresUncappedSummaryCoverage(t *testing.T) {
+	cp := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "cp-former", "uid": "cp-former-uid"},
+		"spec":       map[string]any{"syncMode": "Continuous"},
+		"status":     map[string]any{"matchingClusters": []any{}},
+	}}
+	profApps := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "Profile",
+		"metadata":   map[string]any{"namespace": "apps", "name": "prof-apps", "uid": "prof-apps-uid"},
+		"spec":       map[string]any{"syncMode": "Continuous"},
+		"status":     map[string]any{"matchingClusters": []any{}},
+	}}
+
+	appsOnlyRead := ScopeRead{Covers: func(ns string) bool { return ns == "apps" }}
+	otherKey := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "other", Name: "spoke"}
+	appsKey := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "apps", Name: "spoke"}
+
+	// ClusterProfile detail: uncovered candidate namespace must not assert pinnedTargetMissing and must set Partial.
+	dUncovered, err := BuildProfileDetail(ProfileDetailInput{
+		Context:       "ctx",
+		Profile:       cp,
+		SummariesRead: appsOnlyRead,
+		PinnedTarget:  &otherKey,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dUncovered.PinnedTargetMissing || !dUncovered.Partial {
+		t.Fatalf("uncovered ClusterProfile detail: missing=%v partial=%v, want false/true", dUncovered.PinnedTargetMissing, dUncovered.Partial)
+	}
+
+	// ClusterProfile detail: covered candidate namespace confirms absence.
+	dCovered, err := BuildProfileDetail(ProfileDetailInput{
+		Context:       "ctx",
+		Profile:       cp,
+		SummariesRead: appsOnlyRead,
+		PinnedTarget:  &appsKey,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !dCovered.PinnedTargetMissing {
+		t.Fatalf("covered ClusterProfile detail: missing=%v, want true", dCovered.PinnedTargetMissing)
+	}
+
+	// Namespaced Profile in apps cannot own a summary in other -> missing=true even when other is uncovered.
+	dProfOther, err := BuildProfileDetail(ProfileDetailInput{
+		Context:       "ctx",
+		Profile:       profApps,
+		SummariesRead: appsOnlyRead,
+		PinnedTarget:  &otherKey,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !dProfOther.PinnedTargetMissing || dProfOther.Partial {
+		t.Fatalf("namespaced Profile for other ns: missing=%v partial=%v, want true/false", dProfOther.PinnedTargetMissing, dProfOther.Partial)
+	}
+
+	// Namespaced Profile in apps with apps uncovered -> missing=false, partial=true.
+	dProfAppsUncovered, err := BuildProfileDetail(ProfileDetailInput{
+		Context:       "ctx",
+		Profile:       profApps,
+		SummariesRead: ScopeRead{},
+		PinnedTarget:  &appsKey,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dProfAppsUncovered.PinnedTargetMissing || !dProfAppsUncovered.Partial {
+		t.Fatalf("namespaced Profile with own ns uncovered: missing=%v partial=%v, want false/true", dProfAppsUncovered.PinnedTargetMissing, dProfAppsUncovered.Partial)
+	}
+
+	// Overview FilterTargets with uncovered candidate namespace: keeps ClusterProfile marked partial, omits Profile in other ns.
+	ovUncovered := BuildOverview(OverviewInput{
+		Context:         "ctx",
+		Installed:       true,
+		ClusterProfiles: []*unstructured.Unstructured{cp},
+		Profiles:        []*unstructured.Unstructured{profApps},
+		SummariesRead:   appsOnlyRead,
+		IncludeProfiles: true,
+		FilterTargets:   map[TargetKey]bool{otherKey: true},
+	})
+	if !ovUncovered.Partial || len(ovUncovered.Profiles) != 1 || ovUncovered.Profiles[0].Name != "cp-former" || !ovUncovered.Profiles[0].Partial {
+		t.Fatalf("uncovered FilterTargets overview = partial:%v profiles:%+v, want partial cp-former only", ovUncovered.Partial, ovUncovered.Profiles)
+	}
+
+	// Overview FilterTargets with covered candidate namespace: omits unmatched profiles cleanly.
+	ovCovered := BuildOverview(OverviewInput{
+		Context:         "ctx",
+		Installed:       true,
+		ClusterProfiles: []*unstructured.Unstructured{cp},
+		Profiles:        []*unstructured.Unstructured{profApps},
+		SummariesRead:   appsOnlyRead,
+		IncludeProfiles: true,
+		FilterTargets:   map[TargetKey]bool{appsKey: true},
+	})
+	if ovCovered.Partial || len(ovCovered.Profiles) != 0 {
+		t.Fatalf("covered FilterTargets overview = partial:%v profiles:%+v, want empty non-partial", ovCovered.Partial, ovCovered.Profiles)
+	}
+}

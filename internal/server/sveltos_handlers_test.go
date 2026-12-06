@@ -36,6 +36,7 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/k8s"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
@@ -45,7 +46,10 @@ import (
 func newInMemoryK8sClient(t *testing.T, fn func(*http.Request) (*http.Response, error)) *kubernetes.Clientset {
 	t.Helper()
 	client, err := kubernetes.NewForConfig(&rest.Config{
-		Host:      "https://k8s.test",
+		Host: "https://k8s.test",
+		ContentConfig: rest.ContentConfig{
+			ContentType: "application/json",
+		},
 		Transport: roundTripFunc(fn),
 	})
 	if err != nil {
@@ -816,22 +820,63 @@ func TestSveltosFourRunModesAndAuthorization(t *testing.T) {
 		// Primary GET on ClusterProfile: explicit denial -> 403 user_forbidden.
 		denyPerms := &auth.UserPermissions{AllowedNamespaces: []string{"default"}}
 		denyPerms.SetCanI("get", configGroup, "clusterprofiles", "", false)
+		denyPerms.SetCanI("get", configGroup, "profiles", "broken", false)
+		denyPerms.SetCanI("get", configGroup, "profiles", "default", true)
 		srv.seedUserPerms("deny-cp-user", nil, denyPerms)
 		wGet403 := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/cp-global", "deny-cp-user", "", "same-origin")
 		if wGet403.Code != http.StatusForbidden || json.Unmarshal(wGet403.Body.Bytes(), &errBody) != nil || errBody.ErrorCode != readreason.UserForbidden {
 			t.Fatalf("primary GET on denial = %d %s, want 403 user_forbidden", wGet403.Code, wGet403.Body.String())
 		}
 
-		// Primary GET on Profile in hidden namespace -> 403 user_namespace_not_visible.
+		// Primary GET on Profile in denied/hidden namespace -> 403 user_forbidden.
 		wHidden := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/profiles/broken/prof-broken", "deny-cp-user", "", "same-origin")
-		if wHidden.Code != http.StatusForbidden || json.Unmarshal(wHidden.Body.Bytes(), &errBody) != nil || errBody.ErrorCode != readreason.UserNamespaceNotVisible {
-			t.Fatalf("primary GET in hidden ns = %d %s, want 403 user_namespace_not_visible", wHidden.Code, wHidden.Body.String())
+		if wHidden.Code != http.StatusForbidden || json.Unmarshal(wHidden.Body.Bytes(), &errBody) != nil || errBody.ErrorCode != readreason.UserForbidden {
+			t.Fatalf("primary GET in denied ns = %d %s, want 403 user_forbidden", wHidden.Code, wHidden.Body.String())
 		}
 
-		// Primary GET on missing Profile in visible namespace -> 404 object_not_found.
+		// Primary GET on missing Profile with exact get permission -> 404 object_not_found.
 		w404 := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/profiles/default/does-not-exist", "deny-cp-user", "", "same-origin")
 		if w404.Code != http.StatusNotFound || json.Unmarshal(w404.Body.Bytes(), &errBody) != nil || errBody.ErrorCode != readreason.ObjectNotFound {
 			t.Fatalf("primary GET missing = %d %s, want 404 object_not_found", w404.Code, w404.Body.String())
+		}
+
+		// Primary GET on namespaced Profile requires exact `get profiles` decision:
+		// pod visibility in default must not bypass denial (403) or SAR failure (503).
+		podOnlyPerms := &auth.UserPermissions{AllowedNamespaces: []string{"default"}}
+		podOnlyPerms.SetCanI("get", configGroup, "profiles", "default", false)
+		srv.seedUserPerms("pod-only-detail", nil, podOnlyPerms)
+		wProf403 := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/profile/default/prof-default", "pod-only-detail", "", "same-origin")
+		if wProf403.Code != http.StatusForbidden || json.Unmarshal(wProf403.Body.Bytes(), &errBody) != nil || errBody.ErrorCode != readreason.UserForbidden {
+			t.Fatalf("namespaced profile detail with pods-only access = %d %s, want 403 user_forbidden", wProf403.Code, wProf403.Body.String())
+		}
+
+		wProf503 := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/profile/default/prof-default", "sar-fail-user", "", "same-origin")
+		if wProf503.Code != http.StatusServiceUnavailable || json.Unmarshal(wProf503.Body.Bytes(), &errBody) != nil || errBody.ErrorCode != readreason.UserPermissionCheckFailed {
+			t.Fatalf("namespaced profile detail on SAR failure = %d %s, want 503 user_permission_check_failed", wProf503.Code, wProf503.Body.String())
+		}
+
+		// Caller with exact `get profiles` in default (even without pod visibility) succeeds.
+		profileOnlyPerms := &auth.UserPermissions{AllowedNamespaces: []string{}}
+		profileOnlyPerms.SetCanI("get", configGroup, "profiles", "default", true)
+		srv.seedUserPerms("profile-only-detail", nil, profileOnlyPerms)
+		wProf200 := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/profile/default/prof-default", "profile-only-detail", "", "same-origin")
+		if wProf200.Code != http.StatusOK {
+			t.Fatalf("namespaced profile detail with exact get grant = %d %s, want 200", wProf200.Code, wProf200.Body.String())
+		}
+
+		// Signed-in generic drawer GETs enforce ClusterProfile RBAC and namespace visibility.
+		wDrawerCP := serveSveltosGet(srv.Handler(), "/api/resources/clusterprofiles/_/cp-global?group="+configGroup, "deny-cp-user", "", "same-origin")
+		if wDrawerCP.Code != http.StatusForbidden || json.Unmarshal(wDrawerCP.Body.Bytes(), &errBody) != nil || errBody.ErrorCode != readreason.UserForbidden {
+			t.Fatalf("signed-in drawer ClusterProfile denial = %d %s, want 403 user_forbidden", wDrawerCP.Code, wDrawerCP.Body.String())
+		}
+		for _, drawerPath := range []string{
+			"/api/resources/profiles/broken/prof-broken?group=" + configGroup,
+			"/api/resources/sveltosclusters/broken/spoke-broken?group=" + regGroup,
+		} {
+			wDrawerNS := serveSveltosGet(srv.Handler(), drawerPath, "deny-cp-user", "", "same-origin")
+			if wDrawerNS.Code != http.StatusForbidden || json.Unmarshal(wDrawerNS.Body.Bytes(), &errBody) != nil || errBody.ErrorCode != readreason.UserNamespaceNotVisible {
+				t.Fatalf("signed-in drawer %s = %d %s, want 403 user_namespace_not_visible", drawerPath, wDrawerNS.Code, wDrawerNS.Body.String())
+			}
 		}
 
 		// Managers: SAR failure degrades to user_permission_check_failed gap.
@@ -1052,9 +1097,14 @@ func TestSveltosDestinationsOptOut(t *testing.T) {
 }
 
 func TestSveltosNamespacePin(t *testing.T) {
+	useTestResourceCache(t, fake.NewClientset(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "apps"}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
+	))
 	seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
 		cnpgObj("config.projectsveltos.io/v1beta1", "ClusterProfile", "", "cp-1", map[string]any{"syncMode": "Continuous"}, map[string]any{
 			"matchingClusters": []any{
+				map[string]any{"apiVersion": "cluster.x-k8s.io/v1beta1", "kind": "Cluster", "namespace": "apps", "name": "capi-in"},
 				map[string]any{"apiVersion": "cluster.x-k8s.io/v1beta1", "kind": "Cluster", "namespace": "default", "name": "capi-out"},
 			},
 		}),
@@ -1064,22 +1114,54 @@ func TestSveltosNamespacePin(t *testing.T) {
 		cnpgObj("lib.projectsveltos.io/v1beta1", "SveltosCluster", "default", "spoke-out", nil, nil),
 	)
 
+	var mu sync.Mutex
 	var secretGets []string
 	client := newInMemoryK8sClient(t, func(req *http.Request) (*http.Response, error) {
 		if strings.Contains(req.URL.Path, "/secrets/") {
+			mu.Lock()
 			secretGets = append(secretGets, req.URL.Path)
+			mu.Unlock()
 		}
 		return jsonHTTPResponse(http.StatusNotFound, `{}`), nil
 	})
 	prevClient := k8s.SetTestClient(client)
 	t.Cleanup(func() { k8s.SetTestClient(prevClient) })
 
-	pinNamespaceScope(t) // pins to "apps"
 	srv := New(Config{ListenAddress: "127.0.0.1"})
 	t.Cleanup(srv.Stop)
 	handler := srv.Handler()
 
-	// Unscoped overview clamps to "apps" and never fetches Secrets outside "apps".
+	// Unpinned with explicit ?namespaces=apps: CAPI and SveltosCluster registration
+	// rows, totals, and Secret lookups stay strictly within apps.
+	wNS := serveSveltosGet(handler, "/api/sveltos/overview?include=destinations&namespaces=apps", "", "", "same-origin")
+	if wNS.Code != http.StatusOK {
+		t.Fatalf("unpinned ?namespaces=apps overview = %d %s", wNS.Code, wNS.Body.String())
+	}
+	var ovNS sveltos.Overview
+	if err := json.Unmarshal(wNS.Body.Bytes(), &ovNS); err != nil {
+		t.Fatal(err)
+	}
+	if ovNS.TotalRegistrations != 2 || ovNS.Counts.Registrations != 2 || len(ovNS.Registrations) != 2 {
+		t.Fatalf("?namespaces=apps registrations = %d (total=%d counts=%+v): %+v", len(ovNS.Registrations), ovNS.TotalRegistrations, ovNS.Counts, ovNS.Registrations)
+	}
+	for _, r := range ovNS.Registrations {
+		if r.Ref.Namespace != "apps" {
+			t.Fatalf("?namespaces=apps leaked out-of-scope registration: %+v", r)
+		}
+	}
+	mu.Lock()
+	for _, path := range secretGets {
+		if !strings.Contains(path, "/namespaces/apps/") {
+			t.Fatalf("?namespaces=apps Secret GET outside requested namespace: %s", path)
+		}
+	}
+	secretGets = nil
+	mu.Unlock()
+
+	pinNamespaceScope(t) // pins to "apps"
+
+	// Unscoped overview clamps to "apps", excludes out-of-pin CAPI refs from
+	// registrations[] and totals, and never fetches Secrets outside "apps".
 	w := serveSveltosGet(handler, "/api/sveltos/overview?include=profiles,destinations", "", "", "same-origin")
 	if w.Code != http.StatusOK {
 		t.Fatalf("pinned unscoped overview = %d %s", w.Code, w.Body.String())
@@ -1097,10 +1179,38 @@ func TestSveltosNamespacePin(t *testing.T) {
 			t.Fatalf("out-of-pin Profile leaked: %+v", p)
 		}
 	}
+	if ov.TotalRegistrations != 2 || ov.Counts.Registrations != 2 || len(ov.Registrations) != 2 {
+		t.Fatalf("pinned registrations = %d (total=%d counts=%+v): %+v", len(ov.Registrations), ov.TotalRegistrations, ov.Counts, ov.Registrations)
+	}
+	for _, r := range ov.Registrations {
+		if r.Ref.Namespace != "apps" {
+			t.Fatalf("out-of-pin registration leaked into registrations[]: %+v", r)
+		}
+	}
+	mu.Lock()
 	for _, path := range secretGets {
 		if !strings.Contains(path, "/namespaces/apps/") {
 			t.Fatalf("Secret GET outside pin: %s", path)
 		}
+	}
+	mu.Unlock()
+
+	// Profile detail keeps the out-of-pin CAPI ref as a declared target.
+	wDetail := serveSveltosGet(handler, "/api/sveltos/profiles/clusterprofiles/_/cp-1", "", "", "same-origin")
+	if wDetail.Code != http.StatusOK {
+		t.Fatalf("pinned ClusterProfile detail = %d %s", wDetail.Code, wDetail.Body.String())
+	}
+	var detail sveltos.ProfileDetail
+	if err := json.Unmarshal(wDetail.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	var targetNames []string
+	for _, tgt := range detail.Targets {
+		targetNames = append(targetNames, tgt.Ref.Namespace+"/"+tgt.Ref.Name)
+	}
+	slices.Sort(targetNames)
+	if !slices.Equal(targetNames, []string{"apps/capi-in", "default/capi-out"}) {
+		t.Fatalf("profile detail declared targets = %v, want [apps/capi-in default/capi-out]", targetNames)
 	}
 
 	// Explicit ?namespaces=default outside pin -> 409 outside_namespace_pin.
@@ -1329,6 +1439,10 @@ func TestSveltosRouteValidation(t *testing.T) {
 		"/api/sveltos/overview?include=bogus",
 		"/api/sveltos/overview?include=registrations",
 		"/api/sveltos/overview?namespaces=INVALID_NS",
+		"/api/sveltos/overview?targets=",
+		"/api/sveltos/overview?targets=%20",
+		"/api/sveltos/overview?targets=,",
+		"/api/sveltos/overview?targets=sveltos/fleet/spoke-a,",
 		"/api/sveltos/overview?targets=badformat",
 		"/api/sveltos/overview?targets=other/fleet/spoke-a",
 		"/api/sveltos/overview?targets=" + strings.Join(over64, ","),
@@ -1359,6 +1473,569 @@ func TestSveltosRouteValidation(t *testing.T) {
 			if w.Code != http.StatusBadRequest {
 				t.Fatalf("GET %s = %d %s, want 400", path, w.Code, w.Body.String())
 			}
+			var body struct {
+				Error     string `json:"error"`
+				ErrorCode string `json:"error_code"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.ErrorCode != sveltosInvalidRequestCode || body.Error == "" {
+				t.Fatalf("GET %s validation error = %s, want error_code=%q", path, w.Body.String(), sveltosInvalidRequestCode)
+			}
 		})
 	}
+}
+
+func TestSveltosUnscopedClusterProfileHiddenCAPISecretAndRow(t *testing.T) {
+	cp := cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "cp-capi", map[string]any{"syncMode": "Continuous"}, map[string]any{
+		"matchingClusters": []any{
+			map[string]any{"apiVersion": sveltos.CAPIGroup + "/v1beta1", "kind": "Cluster", "namespace": "default", "name": "capi-visible"},
+			map[string]any{"apiVersion": sveltos.CAPIGroup + "/v1beta1", "kind": "Cluster", "namespace": "broken", "name": "capi-hidden"},
+		},
+	})
+	cp.SetUID(types.UID("uid-cp-capi"))
+	seedSyncedCNPGWorkspace(t, sveltosAPIResources(), cp)
+
+	var mu sync.Mutex
+	var secretGets []string
+	client := newInMemoryK8sClient(t, func(req *http.Request) (*http.Response, error) {
+		if strings.Contains(req.URL.Path, "/secrets/") {
+			mu.Lock()
+			secretGets = append(secretGets, req.URL.Path)
+			mu.Unlock()
+		}
+		return jsonHTTPResponse(http.StatusNotFound, `{}`), nil
+	})
+	prevClient := k8s.SetTestClient(client)
+	t.Cleanup(func() { k8s.SetTestClient(prevClient) })
+
+	srv := newProxyAuthServer(t)
+	perms := &auth.UserPermissions{AllowedNamespaces: []string{"default"}}
+	allow(perms, sveltos.ConfigGroup, "clusterprofiles", "", true)
+	for group, res := range map[string]string{sveltos.ConfigGroup: "profiles", sveltos.ClusterGroup: "sveltosclusters"} {
+		allow(perms, group, res, "", false)
+		allow(perms, group, res, "default", true)
+		allow(perms, group, res, "broken", false)
+	}
+	srv.seedUserPerms("scoped-capi-reader", nil, perms)
+
+	w := serveSveltosGet(srv.Handler(), "/api/sveltos/overview?include=destinations", "scoped-capi-reader", "", "same-origin")
+	if w.Code != http.StatusOK {
+		t.Fatalf("overview?include=destinations = %d %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "broken") || strings.Contains(w.Body.String(), "capi-hidden") {
+		t.Fatalf("unscoped destinations leaked hidden-namespace CAPI ref: %s", w.Body.String())
+	}
+	var ov sveltos.Overview
+	if err := json.Unmarshal(w.Body.Bytes(), &ov); err != nil {
+		t.Fatal(err)
+	}
+	if ov.TotalRegistrations != 1 || ov.Counts.Registrations != 1 || len(ov.Registrations) != 1 || ov.Registrations[0].Ref.Name != "capi-visible" {
+		t.Fatalf("registrations = %+v (total=%d counts=%+v), want only capi-visible", ov.Registrations, ov.TotalRegistrations, ov.Counts)
+	}
+	mu.Lock()
+	for _, path := range secretGets {
+		if strings.Contains(path, "/namespaces/broken/") {
+			t.Fatalf("Secret GET triggered for hidden-namespace CAPI ref: %s", path)
+		}
+	}
+	mu.Unlock()
+}
+
+func TestSveltosPinValidationUsesPerKindDecisions(t *testing.T) {
+	seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+		cnpgObj(sveltos.ConfigGroup+"/v1beta1", "Profile", "apps", "prof-apps", map[string]any{"syncMode": "Continuous"}, nil),
+		cnpgObj(sveltos.ConfigGroup+"/v1beta1", "Profile", "other", "prof-other", map[string]any{"syncMode": "Continuous"}, nil),
+		cnpgObj(sveltos.ClusterGroup+"/v1beta1", "SveltosCluster", "other", "spoke-other", nil, nil),
+	)
+	pinNamespaceScope(t) // pins to "apps"
+
+	srv := newProxyAuthServer(t)
+
+	// Caller has `list`/`get profiles` in `other`, but NO pod/deployment visibility there.
+	profOnlyPerms := &auth.UserPermissions{AllowedNamespaces: []string{}}
+	allow(profOnlyPerms, sveltos.ConfigGroup, "clusterprofiles", "", false)
+	allow(profOnlyPerms, sveltos.ConfigGroup, "profiles", "", false)
+	allow(profOnlyPerms, sveltos.ConfigGroup, "profiles", "other", true)
+	profOnlyPerms.SetCanI("get", sveltos.ConfigGroup, "profiles", "other", true)
+	allow(profOnlyPerms, sveltos.ClusterGroup, "sveltosclusters", "", false)
+	allow(profOnlyPerms, sveltos.ClusterGroup, "sveltosclusters", "other", false)
+	srv.seedUserPerms("prof-outside-pin", nil, profOnlyPerms)
+
+	var errBody resourceapi.ReadError
+	for _, path := range []string{
+		"/api/sveltos/overview?include=profiles&namespaces=other",
+		"/api/sveltos/overview?include=destinations&namespaces=other",
+		"/api/sveltos/managers?kind=HelmRelease&group=helm.sh&namespace=other&name=app&target=sveltos/other/spoke-other",
+		"/api/sveltos/profiles/profiles/other/prof-other",
+	} {
+		w := serveSveltosGet(srv.Handler(), path, "prof-outside-pin", "", "same-origin")
+		if w.Code != http.StatusConflict || json.Unmarshal(w.Body.Bytes(), &errBody) != nil || errBody.ErrorCode != readreason.OutsideNamespacePin {
+			t.Fatalf("GET %s = %d %s, want 409 outside_namespace_pin", path, w.Code, w.Body.String())
+		}
+	}
+
+	// Genuinely hidden namespace: caller has neither workload visibility nor per-kind grants in `other`.
+	hiddenPerms := &auth.UserPermissions{AllowedNamespaces: []string{"apps"}}
+	allow(hiddenPerms, sveltos.ConfigGroup, "clusterprofiles", "", false)
+	allow(hiddenPerms, sveltos.ConfigGroup, "profiles", "", false)
+	allow(hiddenPerms, sveltos.ConfigGroup, "profiles", "other", false)
+	hiddenPerms.SetCanI("get", sveltos.ConfigGroup, "profiles", "other", false)
+	allow(hiddenPerms, sveltos.ClusterGroup, "sveltosclusters", "", false)
+	allow(hiddenPerms, sveltos.ClusterGroup, "sveltosclusters", "other", false)
+	srv.seedUserPerms("hidden-other", nil, hiddenPerms)
+
+	wHiddenOv := serveSveltosGet(srv.Handler(), "/api/sveltos/overview?include=profiles&namespaces=other", "hidden-other", "", "same-origin")
+	if wHiddenOv.Code != http.StatusOK {
+		t.Fatalf("hidden overview = %d %s, want 200 (not 409)", wHiddenOv.Code, wHiddenOv.Body.String())
+	}
+	var ov sveltos.Overview
+	if err := json.Unmarshal(wHiddenOv.Body.Bytes(), &ov); err != nil {
+		t.Fatal(err)
+	}
+	if ov.Coverage["profiles"].Gaps[0].Code != readreason.UserForbidden {
+		t.Fatalf("hidden overview profiles gap = %+v, want user_forbidden", ov.Coverage["profiles"])
+	}
+
+	wHiddenDetail := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/profiles/other/prof-other", "hidden-other", "", "same-origin")
+	if wHiddenDetail.Code != http.StatusForbidden || json.Unmarshal(wHiddenDetail.Body.Bytes(), &errBody) != nil || errBody.ErrorCode != readreason.UserForbidden {
+		t.Fatalf("hidden detail = %d %s, want 403 user_forbidden (not 409)", wHiddenDetail.Code, wHiddenDetail.Body.String())
+	}
+}
+
+func TestSveltosListAuthFallback(t *testing.T) {
+	useTestResourceCache(t, fake.NewClientset(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "apps"}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "other"}},
+	))
+	seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+		cnpgObj(sveltos.ConfigGroup+"/v1beta1", "Profile", "apps", "prof-apps", map[string]any{"syncMode": "Continuous"}, nil),
+		cnpgObj(sveltos.ConfigGroup+"/v1beta1", "Profile", "other", "prof-other", map[string]any{"syncMode": "Continuous"}, nil),
+	)
+
+	t.Run("cluster-wide SAR error falls back to per-namespace checks and preserves unanswered scope", func(t *testing.T) {
+		client := newInMemoryK8sClient(t, func(req *http.Request) (*http.Response, error) {
+			if strings.Contains(req.URL.Path, "subjectaccessreviews") {
+				bodyBytes, _ := io.ReadAll(req.Body)
+				var sar struct {
+					Spec struct {
+						ResourceAttributes struct {
+							Namespace string `json:"namespace"`
+							Resource  string `json:"resource"`
+							Verb      string `json:"verb"`
+						} `json:"resourceAttributes"`
+					} `json:"spec"`
+				}
+				_ = json.Unmarshal(bodyBytes, &sar)
+				ra := sar.Spec.ResourceAttributes
+				if ra.Resource == "profiles" && ra.Namespace == "" {
+					return jsonHTTPResponse(http.StatusInternalServerError, `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"cluster SAR error","code":500}`), nil
+				}
+				if ra.Resource == "profiles" && ra.Namespace == "apps" {
+					return jsonHTTPResponse(http.StatusCreated, `{"apiVersion":"authorization.k8s.io/v1","kind":"SubjectAccessReview","status":{"allowed":true}}`), nil
+				}
+				return jsonHTTPResponse(http.StatusCreated, `{"apiVersion":"authorization.k8s.io/v1","kind":"SubjectAccessReview","status":{"allowed":false}}`), nil
+			}
+			return jsonHTTPResponse(http.StatusOK, `{"apiVersion":"v1","kind":"List","items":[]}`), nil
+		})
+		prevClient := k8s.SetTestClient(client)
+		t.Cleanup(func() { k8s.SetTestClient(prevClient) })
+
+		srv := newProxyAuthServer(t)
+		srv.seedUserPerms("fallback-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"apps"}})
+
+		w := serveSveltosGet(srv.Handler(), "/api/sveltos/overview?include=profiles", "fallback-user", "", "same-origin")
+		if w.Code != http.StatusOK {
+			t.Fatalf("overview = %d %s", w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), "other") {
+			t.Fatalf("unscoped fallback response leaked hidden namespace 'other': %s", w.Body.String())
+		}
+		var ov sveltos.Overview
+		if err := json.Unmarshal(w.Body.Bytes(), &ov); err != nil {
+			t.Fatal(err)
+		}
+		assertValidCoverageMap(t, ov.Coverage)
+		if len(ov.Profiles) != 1 || ov.Profiles[0].Namespace != "apps" || ov.Profiles[0].Name != "prof-apps" {
+			t.Fatalf("expected prof-apps recovered, got %+v", ov.Profiles)
+		}
+		pCov := ov.Coverage["profiles"]
+		if pCov == nil || pCov.Status != resourceapi.CoveragePartial || len(pCov.Gaps) != 1 || pCov.Gaps[0].Code != readreason.UserPermissionCheckFailed {
+			t.Fatalf("profiles coverage = %+v, want partial with user_permission_check_failed", pCov)
+		}
+
+		// Explicit ?namespaces=apps recovers cleanly with complete coverage.
+		wApps := serveSveltosGet(srv.Handler(), "/api/sveltos/overview?include=profiles&namespaces=apps", "fallback-user", "", "same-origin")
+		if wApps.Code != http.StatusOK {
+			t.Fatalf("explicit apps overview = %d %s", wApps.Code, wApps.Body.String())
+		}
+		var ovApps sveltos.Overview
+		if err := json.Unmarshal(wApps.Body.Bytes(), &ovApps); err != nil {
+			t.Fatal(err)
+		}
+		assertValidCoverageMap(t, ovApps.Coverage)
+		if len(ovApps.Profiles) != 1 || ovApps.Coverage["profiles"].Status != resourceapi.CoverageComplete {
+			t.Fatalf("explicit apps recovery = profiles:%+v cov:%+v", ovApps.Profiles, ovApps.Coverage["profiles"])
+		}
+	})
+}
+
+func TestSveltosFormerTargetCoverageAndOver64Namespaces(t *testing.T) {
+	makeFormerCP := func() *unstructured.Unstructured {
+		cp := cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "cp-former", map[string]any{"syncMode": "Continuous"}, map[string]any{
+			"matchingClusters": []any{},
+		})
+		cp.SetUID(types.UID("uid-cp-former"))
+		return cp
+	}
+	makeCleanupSummary := func(ns, name string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+			"kind":       "ClusterSummary",
+			"metadata": map[string]any{
+				"name":      "cp-former-sveltos-" + name,
+				"namespace": ns,
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+					"kind":       "ClusterProfile",
+					"name":       "cp-former",
+					"uid":        "uid-cp-former",
+				}},
+			},
+			"spec": map[string]any{
+				"clusterNamespace": ns,
+				"clusterName":      name,
+				"clusterType":      "Sveltos",
+			},
+			"status": map[string]any{
+				"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Removing"}},
+			},
+		}}
+	}
+
+	t.Run("denied, pinned-out, explicit-namespace-scoped, and oversized summary namespaces", func(t *testing.T) {
+		useTestResourceCache(t, fake.NewClientset(
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "apps"}},
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "other"}},
+		))
+		seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+			makeFormerCP(),
+			makeCleanupSummary("other", "spoke"),
+			makeCleanupSummary("other", "spoke-2"),
+			makeCleanupSummary("other", "spoke-3"),
+		)
+
+		// 1. Denied summary namespace (`other` hidden from caller).
+		srvAuth := newProxyAuthServer(t)
+		perms := &auth.UserPermissions{AllowedNamespaces: []string{"apps"}}
+		allow(perms, sveltos.ConfigGroup, "clusterprofiles", "", true)
+		perms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", true)
+		allow(perms, sveltos.ConfigGroup, "profiles", "", false)
+		allow(perms, sveltos.ConfigGroup, "profiles", "apps", true)
+		allow(perms, sveltos.ConfigGroup, "profiles", "other", false)
+		srvAuth.seedUserPerms("apps-only", nil, perms)
+
+		wDetDenied := serveSveltosGet(srvAuth.Handler(), "/api/sveltos/profiles/clusterprofiles/_/cp-former?target=sveltos/other/spoke", "apps-only", "", "same-origin")
+		if wDetDenied.Code != http.StatusOK {
+			t.Fatalf("denied former detail = %d %s", wDetDenied.Code, wDetDenied.Body.String())
+		}
+		var detDenied sveltos.ProfileDetail
+		if err := json.Unmarshal(wDetDenied.Body.Bytes(), &detDenied); err != nil {
+			t.Fatal(err)
+		}
+		if detDenied.PinnedTargetMissing || !detDenied.Partial {
+			t.Fatalf("denied former detail: missing=%v partial=%v, want false/true", detDenied.PinnedTargetMissing, detDenied.Partial)
+		}
+
+		wOvDenied := serveSveltosGet(srvAuth.Handler(), "/api/sveltos/overview?include=profiles&targets=sveltos/other/spoke", "apps-only", "", "same-origin")
+		var ovDenied sveltos.Overview
+		if wOvDenied.Code != http.StatusOK || json.Unmarshal(wOvDenied.Body.Bytes(), &ovDenied) != nil {
+			t.Fatalf("denied former overview = %d %s", wOvDenied.Code, wOvDenied.Body.String())
+		}
+		if !ovDenied.Partial || len(ovDenied.Profiles) != 1 || ovDenied.Profiles[0].Name != "cp-former" || !ovDenied.Profiles[0].Partial {
+			t.Fatalf("denied former overview: partial=%v profiles=%+v, want partial cp-former", ovDenied.Partial, ovDenied.Profiles)
+		}
+
+		// 2. Explicit ?namespaces=apps&targets=sveltos/other/spoke (unauthenticated, read of apps completed).
+		srvLocal := New(Config{ListenAddress: "127.0.0.1"})
+		t.Cleanup(srvLocal.Stop)
+		wOvScoped := serveSveltosGet(srvLocal.Handler(), "/api/sveltos/overview?include=profiles&namespaces=apps&targets=sveltos/other/spoke", "", "", "same-origin")
+		var ovScoped sveltos.Overview
+		if wOvScoped.Code != http.StatusOK || json.Unmarshal(wOvScoped.Body.Bytes(), &ovScoped) != nil {
+			t.Fatalf("scoped former overview = %d %s", wOvScoped.Code, wOvScoped.Body.String())
+		}
+		if !ovScoped.Partial || len(ovScoped.Profiles) != 1 || ovScoped.Profiles[0].Name != "cp-former" || !ovScoped.Profiles[0].Partial {
+			t.Fatalf("?namespaces=apps&targets=sveltos/other/spoke: partial=%v profiles=%+v, want partial cp-former", ovScoped.Partial, ovScoped.Profiles)
+		}
+
+		// 3. Oversized direct-read summary namespace (ErrResourceListTooLarge in other).
+		prevBypass := sveltosShouldBypassDynamic
+		prevLimit := sveltosDirectListLimit
+		sveltosShouldBypassDynamic = func(gvr schema.GroupVersionResource) bool { return gvr.Resource == "clustersummaries" }
+		sveltosDirectListLimit = 2
+		t.Cleanup(func() {
+			sveltosShouldBypassDynamic = prevBypass
+			sveltosDirectListLimit = prevLimit
+		})
+
+		wDetBig := serveSveltosGet(srvLocal.Handler(), "/api/sveltos/profiles/clusterprofiles/_/cp-former?target=sveltos/other/spoke", "", "", "same-origin")
+		var detBig sveltos.ProfileDetail
+		if wDetBig.Code != http.StatusOK || json.Unmarshal(wDetBig.Body.Bytes(), &detBig) != nil {
+			t.Fatalf("oversized former detail = %d %s", wDetBig.Code, wDetBig.Body.String())
+		}
+		if detBig.PinnedTargetMissing || !detBig.Partial {
+			t.Fatalf("oversized former detail: missing=%v partial=%v, want false/true", detBig.PinnedTargetMissing, detBig.Partial)
+		}
+
+		wOvBig := serveSveltosGet(srvLocal.Handler(), "/api/sveltos/overview?include=profiles&targets=sveltos/other/spoke", "", "", "same-origin")
+		var ovBig sveltos.Overview
+		if wOvBig.Code != http.StatusOK || json.Unmarshal(wOvBig.Body.Bytes(), &ovBig) != nil {
+			t.Fatalf("oversized former overview = %d %s", wOvBig.Code, wOvBig.Body.String())
+		}
+		if !ovBig.Partial || len(ovBig.Profiles) != 1 || !ovBig.Profiles[0].Partial {
+			t.Fatalf("oversized former overview: partial=%v profiles=%+v, want partial cp-former", ovBig.Partial, ovBig.Profiles)
+		}
+
+		// 4. Outside-pin summary namespace (pinned to apps, former target in other).
+		sveltosShouldBypassDynamic = prevBypass
+		sveltosDirectListLimit = prevLimit
+		pinNamespaceScope(t)
+
+		wDetPin := serveSveltosGet(srvLocal.Handler(), "/api/sveltos/profiles/clusterprofiles/_/cp-former?target=sveltos/other/spoke", "", "", "same-origin")
+		var detPin sveltos.ProfileDetail
+		if wDetPin.Code != http.StatusOK || json.Unmarshal(wDetPin.Body.Bytes(), &detPin) != nil {
+			t.Fatalf("pinned-out former detail = %d %s", wDetPin.Code, wDetPin.Body.String())
+		}
+		if detPin.PinnedTargetMissing || !detPin.Partial {
+			t.Fatalf("pinned-out former detail: missing=%v partial=%v, want false/true", detPin.PinnedTargetMissing, detPin.Partial)
+		}
+
+		wOvPin := serveSveltosGet(srvLocal.Handler(), "/api/sveltos/overview?include=profiles&targets=sveltos/other/spoke", "", "", "same-origin")
+		var ovPin sveltos.Overview
+		if wOvPin.Code != http.StatusOK || json.Unmarshal(wOvPin.Body.Bytes(), &ovPin) != nil {
+			t.Fatalf("pinned-out former overview = %d %s", wOvPin.Code, wOvPin.Body.String())
+		}
+		if !ovPin.Partial || len(ovPin.Profiles) != 1 || !ovPin.Profiles[0].Partial {
+			t.Fatalf("pinned-out former overview: partial=%v profiles=%+v, want partial cp-former", ovPin.Partial, ovPin.Profiles)
+		}
+	})
+
+	t.Run("more than 64 readable summary namespaces preserves uncapped in-process membership", func(t *testing.T) {
+		const readableCount = 70
+		allNS := make([]runtime.Object, 0, readableCount+1)
+		allowedNS := make([]string, 0, readableCount)
+		for i := range readableCount {
+			name := fmt.Sprintf("ns-%02d", i)
+			allowedNS = append(allowedNS, name)
+			allNS = append(allNS, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})
+		}
+		allNS = append(allNS, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns-70"}})
+		useTestResourceCache(t, fake.NewClientset(allNS...))
+		seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+			makeFormerCP(),
+			makeCleanupSummary("ns-70", "former"),
+		)
+
+		srv := newProxyAuthServer(t)
+		perms := &auth.UserPermissions{AllowedNamespaces: allowedNS}
+		allow(perms, sveltos.ConfigGroup, "clusterprofiles", "", true)
+		perms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", true)
+		allow(perms, sveltos.ConfigGroup, "profiles", "", true)
+		srv.seedUserPerms("many-ns-user", nil, perms)
+
+		// Target in ns-68 (readable, past wire cap 64): wire coverage caps Names to nil,
+		// but uncapped ScopeRead still confirms absence (pinnedTargetMissing=true, overview omits).
+		wDetRead := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/cp-former?target=sveltos/ns-68/ghost", "many-ns-user", "", "same-origin")
+		var detRead sveltos.ProfileDetail
+		if wDetRead.Code != http.StatusOK || json.Unmarshal(wDetRead.Body.Bytes(), &detRead) != nil {
+			t.Fatalf("ns-68 detail = %d %s", wDetRead.Code, wDetRead.Body.String())
+		}
+		sumCov := detRead.Coverage["clustersummaries"]
+		if sumCov == nil || sumCov.Read == nil || sumCov.Read.Namespaces == nil || sumCov.Read.Namespaces.Count != readableCount || sumCov.Read.Namespaces.Names != nil {
+			t.Fatalf("expected wire-capped clustersummaries read (count=%d, names=nil), got %+v", readableCount, sumCov)
+		}
+		if !detRead.PinnedTargetMissing {
+			t.Fatalf("ns-68 is readable in-process despite >64 wire cap; want pinnedTargetMissing=true, got false")
+		}
+
+		wOvRead := serveSveltosGet(srv.Handler(), "/api/sveltos/overview?include=profiles&targets=sveltos/ns-68/ghost", "many-ns-user", "", "same-origin")
+		var ovRead sveltos.Overview
+		if wOvRead.Code != http.StatusOK || json.Unmarshal(wOvRead.Body.Bytes(), &ovRead) != nil {
+			t.Fatalf("ns-68 overview = %d %s", wOvRead.Code, wOvRead.Body.String())
+		}
+		if len(ovRead.Profiles) != 0 {
+			t.Fatalf("ns-68 is covered in-process; unmatched cp-former should be omitted, got %+v", ovRead.Profiles)
+		}
+
+		// Target in ns-70 (denied): absence is NOT confirmed -> detail sets pinnedTargetMissing=false + partial,
+		// overview keeps cp-former partial.
+		wDetDenied := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/cp-former?target=sveltos/ns-70/former", "many-ns-user", "", "same-origin")
+		var detDenied sveltos.ProfileDetail
+		if wDetDenied.Code != http.StatusOK || json.Unmarshal(wDetDenied.Body.Bytes(), &detDenied) != nil {
+			t.Fatalf("ns-70 detail = %d %s", wDetDenied.Code, wDetDenied.Body.String())
+		}
+		if detDenied.PinnedTargetMissing || !detDenied.Partial {
+			t.Fatalf("ns-70 denied detail: missing=%v partial=%v, want false/true", detDenied.PinnedTargetMissing, detDenied.Partial)
+		}
+
+		wOvDenied := serveSveltosGet(srv.Handler(), "/api/sveltos/overview?include=profiles&targets=sveltos/ns-70/former", "many-ns-user", "", "same-origin")
+		var ovDenied sveltos.Overview
+		if wOvDenied.Code != http.StatusOK || json.Unmarshal(wOvDenied.Body.Bytes(), &ovDenied) != nil {
+			t.Fatalf("ns-70 overview = %d %s", wOvDenied.Code, wOvDenied.Body.String())
+		}
+		if !ovDenied.Partial || len(ovDenied.Profiles) != 1 || !ovDenied.Profiles[0].Partial {
+			t.Fatalf("ns-70 denied overview: partial=%v profiles=%+v, want partial cp-former", ovDenied.Partial, ovDenied.Profiles)
+		}
+	})
+}
+
+func TestSveltosContextSwitchDuringDetailBuildBeatsDetailTooLarge(t *testing.T) {
+	seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+		cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "cp-1", map[string]any{"syncMode": "Continuous"}, nil),
+	)
+	dc := k8s.GetDynamicResourceCache()
+
+	prevBuild := buildSveltosProfileDetail
+	buildSveltosProfileDetail = func(in sveltos.ProfileDetailInput) (sveltos.ProfileDetail, error) {
+		dc.Stop()
+		return sveltos.ProfileDetail{}, sveltos.ErrDetailTooLarge
+	}
+	t.Cleanup(func() { buildSveltosProfileDetail = prevBuild })
+
+	srv := New(Config{ListenAddress: "127.0.0.1"})
+	t.Cleanup(srv.Stop)
+
+	w := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/cp-1", "", "", "same-origin")
+	var errBody resourceapi.ReadError
+	if w.Code != http.StatusConflict || json.Unmarshal(w.Body.Bytes(), &errBody) != nil || errBody.ErrorCode != readreason.ConnectionChanged {
+		t.Fatalf("context switch during BuildProfileDetail = %d %s, want 409 connection_changed", w.Code, w.Body.String())
+	}
+}
+
+func TestSveltosRelayedKubernetesTokenUsesReviewedGroups(t *testing.T) {
+	t.Setenv("RADAR_CLOUD_MODE", "true")
+	pkgauth.SetCredentialMode(pkgauth.CredentialsUserToken)
+	t.Cleanup(func() { pkgauth.SetCredentialMode(pkgauth.CredentialsImpersonate) })
+
+	useTestResourceCache(t, fake.NewClientset(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "apps"}},
+	))
+	seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
+		cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "cp-token", map[string]any{"syncMode": "Continuous"}, nil),
+		cnpgObj(sveltos.ConfigGroup+"/v1beta1", "Profile", "apps", "prof-token", map[string]any{"syncMode": "Continuous"}, nil),
+	)
+
+	var mu sync.Mutex
+	var seenSARUsers []string
+	var seenSARGroups [][]string
+	client := newInMemoryK8sClient(t, func(req *http.Request) (*http.Response, error) {
+		if strings.Contains(req.URL.Path, "subjectaccessreviews") {
+			bodyBytes, _ := io.ReadAll(req.Body)
+			var sar struct {
+				Spec struct {
+					User               string   `json:"user"`
+					Groups             []string `json:"groups"`
+					ResourceAttributes struct {
+						Namespace string `json:"namespace"`
+						Group     string `json:"group"`
+						Resource  string `json:"resource"`
+						Verb      string `json:"verb"`
+					} `json:"resourceAttributes"`
+				} `json:"spec"`
+			}
+			_ = json.Unmarshal(bodyBytes, &sar)
+			mu.Lock()
+			seenSARUsers = append(seenSARUsers, sar.Spec.User)
+			seenSARGroups = append(seenSARGroups, slices.Clone(sar.Spec.Groups))
+			mu.Unlock()
+
+			// Grant access ONLY to token-reviewed group "team-apps", never to "forged-admins".
+			allowed := slices.Contains(sar.Spec.Groups, "team-apps") && !slices.Contains(sar.Spec.Groups, "forged-admins")
+			return jsonHTTPResponse(http.StatusCreated, fmt.Sprintf(`{"apiVersion":"authorization.k8s.io/v1","kind":"SubjectAccessReview","status":{"allowed":%t}}`, allowed)), nil
+		}
+		if req.URL.Path == "/api/v1/namespaces" {
+			return jsonHTTPResponse(http.StatusOK, `{"apiVersion":"v1","kind":"NamespaceList","items":[{"metadata":{"name":"apps"}}]}`), nil
+		}
+		return jsonHTTPResponse(http.StatusOK, `{"apiVersion":"v1","kind":"List","items":[]}`), nil
+	})
+	prevClient := k8s.SetTestClient(client)
+	t.Cleanup(func() { k8s.SetTestClient(prevClient) })
+
+	srv := New(Config{
+		DevMode: true,
+		AuthConfig: auth.Config{
+			Mode:         "proxy",
+			Secret:       "test-secret",
+			UserHeader:   "X-Forwarded-User",
+			GroupsHeader: "X-Forwarded-Groups",
+			TokenReviewer: func(_ context.Context, token string) (*auth.User, error) {
+				switch token {
+				case "token-team-apps":
+					return &auth.User{Username: "oidc:alice@example.com", Groups: []string{"team-apps", "system:authenticated"}}, nil
+				case "token-unprivileged":
+					return &auth.User{Username: "oidc:bob@example.com", Groups: []string{"unprivileged", "system:authenticated"}}, nil
+				default:
+					return nil, apierrors.NewUnauthorized("invalid token")
+				}
+			},
+		},
+	})
+	t.Cleanup(srv.Stop)
+	handler := cloud.AuthenticatedTunnelHandler(srv.Handler())
+
+	// 1. Token-reviewed group "team-apps" differs from forwarded "forged-admins" and governs SARs.
+	reqAllow := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/sveltos/overview?include=profiles", nil)
+	reqAllow.Header.Set("X-Forwarded-User", "oidc:alice@example.com")
+	reqAllow.Header.Set("X-Forwarded-Groups", "forged-admins,radar:member")
+	reqAllow.Header.Set(pkgauth.UserTokenHeader, "token-team-apps")
+	wAllow := httptest.NewRecorder()
+	handler.ServeHTTP(wAllow, reqAllow)
+	if wAllow.Code != http.StatusOK {
+		t.Fatalf("relayed token allow overview = %d %s", wAllow.Code, wAllow.Body.String())
+	}
+	var ovAllow sveltos.Overview
+	if err := json.Unmarshal(wAllow.Body.Bytes(), &ovAllow); err != nil {
+		t.Fatal(err)
+	}
+	if len(ovAllow.Profiles) != 2 {
+		t.Fatalf("relayed token allow profiles = %+v, want 2", ovAllow.Profiles)
+	}
+	mu.Lock()
+	if len(seenSARGroups) == 0 {
+		mu.Unlock()
+		t.Fatal("expected SubjectAccessReview calls for relayed token")
+	}
+	for i, groups := range seenSARGroups {
+		if seenSARUsers[i] != "oidc:alice@example.com" || !slices.Equal(groups, []string{"team-apps", "system:authenticated"}) {
+			mu.Unlock()
+			t.Fatalf("SAR[%d] used user=%q groups=%v, want reviewed groups only", i, seenSARUsers[i], groups)
+		}
+	}
+	seenSARUsers = nil
+	seenSARGroups = nil
+	mu.Unlock()
+
+	// 2. Forwarded group "team-apps" cannot elevate a token whose reviewed groups are "unprivileged".
+	reqDeny := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/sveltos/overview?include=profiles", nil)
+	reqDeny.Header.Set("X-Forwarded-User", "oidc:bob@example.com")
+	reqDeny.Header.Set("X-Forwarded-Groups", "team-apps,radar:member")
+	reqDeny.Header.Set(pkgauth.UserTokenHeader, "token-unprivileged")
+	wDeny := httptest.NewRecorder()
+	handler.ServeHTTP(wDeny, reqDeny)
+	if wDeny.Code != http.StatusOK {
+		t.Fatalf("relayed token deny overview = %d %s", wDeny.Code, wDeny.Body.String())
+	}
+	var ovDeny sveltos.Overview
+	if err := json.Unmarshal(wDeny.Body.Bytes(), &ovDeny); err != nil {
+		t.Fatal(err)
+	}
+	if len(ovDeny.Profiles) != 0 || ovDeny.Coverage["clusterprofiles"].Gaps[0].Code != readreason.UserForbidden {
+		t.Fatalf("forwarded group elevated relayed token: profiles=%+v cov=%+v", ovDeny.Profiles, ovDeny.Coverage)
+	}
+	mu.Lock()
+	for i, groups := range seenSARGroups {
+		if slices.Contains(groups, "team-apps") {
+			mu.Unlock()
+			t.Fatalf("SAR[%d] leaked forwarded group into SAR: %v", i, groups)
+		}
+	}
+	mu.Unlock()
 }

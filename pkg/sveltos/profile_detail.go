@@ -116,8 +116,10 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 			pc := d.Cleanup[cIdx]
 			pinnedCleanup = &pc
 			pinnedInCleanupIdx = cIdx
-		} else {
+		} else if summaryCoversCandidateNamespace(in.Profile, pk.Namespace, in.SummariesRead) {
 			pinnedMissing = true
+		} else {
+			overview.Partial = true
 		}
 	}
 

@@ -184,11 +184,11 @@ func ReadSveltosProfileDetail(
 		Coverage:      coverage,
 		ByteBudget:    sveltosProfileDetailByteBudget,
 	})
-	if err != nil {
-		return sveltos.ProfileDetail{}, false, err
-	}
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		return sveltos.ProfileDetail{}, true, nil
+	}
+	if err != nil {
+		return sveltos.ProfileDetail{}, false, err
 	}
 	return d, false, nil
 }
