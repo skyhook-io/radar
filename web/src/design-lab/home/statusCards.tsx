@@ -49,6 +49,7 @@ const SPAN_LABEL: Record<number, string> = { [LIVE_SPANS[0]]: '5m ago', [LIVE_SP
 // One marker per slot of the track: an object that changes every few seconds reads as a trail, not a stack of 200 dots.
 const MARKER_SLOTS = 120
 const LANES = 5
+const STEP_MS = 5000
 const LANE_HEIGHT = 30
 
 /** The Timeline's own marker vocabulary: one hue for activity, the shape says what happened. */
@@ -57,6 +58,15 @@ function ChangeGlyph({ type, problem }: { type: string; problem: boolean }) {
   if (type === 'add') return <span className={color} style={{ display: 'block', width: 0, height: 0, borderLeft: '5px solid transparent', borderRight: '5px solid transparent', borderBottom: '8px solid currentColor' }} />
   if (type === 'delete') return <span className={color} style={{ display: 'block', width: 0, height: 0, borderLeft: '5px solid transparent', borderRight: '5px solid transparent', borderTop: '8px solid currentColor' }} />
   return <span className={clsx(color, 'block h-2 w-2 rounded-full bg-current')} />
+}
+
+/** An age read off the card's own step clock, so it changes only when the card steps. */
+function stepAge(ms: number) {
+  const sec = Math.max(0, Math.round(ms / 1000))
+  if (sec < 60) return `${sec}s`
+  if (sec < 3600) return `${Math.floor(sec / 60)}m`
+  if (sec < 86400) return `${Math.floor(sec / 3600)}h`
+  return `${Math.floor(sec / 86400)}d`
 }
 
 function laneMarkers<E extends { id: string; timestamp: string; eventType: string }>(events: E[], now: number, span: number) {
@@ -75,14 +85,23 @@ function laneMarkers<E extends { id: string; timestamp: string; eventType: strin
 }
 
 export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; onNavigate: () => void }) {
-  const { data: events } = useChanges({ namespaces, timeRange: '24h', includeK8sEvents: false, includeManaged: false, limit: CHANGES_LIMIT })
-  const capped = (events?.length ?? 0) >= CHANGES_LIMIT
-  // A clock for the drift: markers slide left as time passes, between data refreshes.
-  const [now, setNow] = useState(() => Date.now())
+  const { data: latest } = useChanges({ namespaces, timeRange: '24h', includeK8sEvents: false, includeManaged: false, limit: CHANGES_LIMIT })
+  // The card moves in steps, once per STEP_MS: new changes and the passing of
+  // time are applied together, so it never drifts or twitches between steps.
+  const latestRef = useRef(latest)
+  latestRef.current = latest
+  const [frame, setFrame] = useState(() => ({ now: Date.now(), events: latest }))
   useEffect(() => {
-    const id = window.setInterval(() => { if (document.visibilityState === 'visible') setNow(Date.now()) }, 1000)
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') setFrame({ now: Date.now(), events: latestRef.current })
+    }, STEP_MS)
     return () => window.clearInterval(id)
   }, [])
+  useEffect(() => {
+    if (!frame.events && latest) setFrame({ now: Date.now(), events: latest })
+  }, [latest, frame.events])
+  const { now, events } = frame
+  const capped = (events?.length ?? 0) >= CHANGES_LIMIT
   const motion = !prefersReducedMotion()
 
   const relevant = useMemo(() => (events ?? []).filter((e) => !NOISE_KINDS.has(e.kind)), [events])
@@ -137,14 +156,14 @@ export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; 
             className={clsx('absolute inset-x-0 flex flex-col', motion && freshLanes.has(lane.key) && 'lab-lane-in')}
             style={{ top: i * LANE_HEIGHT, height: LANE_HEIGHT, transition: motion ? `top ${DURATION_NORMAL}ms ${CSS_EASE}` : undefined }}
           >
-            <div className="flex min-w-0 items-baseline gap-1.5 text-[11px] leading-4" title={`${lane.kind} ${lane.name}`}>
+            <div className="flex min-w-0 items-center gap-1.5 text-[11px] leading-4" title={`${lane.kind} ${lane.name}`}>
               {/* Cut in the middle: generated names differ at the end (…-spoke-a, …-spoke-b). */}
               <span className="flex min-w-0 font-medium text-theme-text-primary">
                 <span className="truncate">{lane.name.length > 16 ? lane.name.slice(0, -8) : lane.name}</span>
                 {lane.name.length > 16 && <span className="shrink-0">{lane.name.slice(-8)}</span>}
               </span>
               <span className="shrink-0 text-theme-text-tertiary">{lane.kind}</span>
-              <span className="ml-auto shrink-0 tabular-nums text-theme-text-tertiary">{ago(new Date(lane.newest).toISOString())}</span>
+              <span className="ml-auto shrink-0 tabular-nums text-theme-text-tertiary">{stepAge(now - lane.newest)}</span>
             </div>
             <div className="relative h-3.5">
               <div className="absolute inset-x-0 top-1/2 h-px bg-theme-border" />
@@ -154,7 +173,7 @@ export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; 
                     key={e.id}
                     className="absolute top-1/2 -translate-y-1/2"
                     // Centred on its time, but never past the now edge.
-                    style={{ left: `clamp(0px, calc(${x}% - 5px), calc(100% - 10px))`, transition: motion ? 'left 1000ms linear' : undefined }}
+                    style={{ left: `clamp(0px, calc(${x}% - 5px), calc(100% - 10px))`, transition: motion ? `left ${DURATION_NORMAL}ms ${CSS_EASE}` : undefined }}
                     title={`${e.kind} ${e.name} · ${e.eventType === 'add' ? 'created' : e.eventType === 'delete' ? 'deleted' : e.diff?.summary || 'updated'} · ${ago(e.timestamp)} ago`}
                   >
                     <span className={clsx('block', motion && fresh.has(e.id) && 'lab-change-in')}>
