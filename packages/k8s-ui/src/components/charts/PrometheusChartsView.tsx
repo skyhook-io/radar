@@ -12,7 +12,7 @@ import {
 import { MetricsSummary } from "./MetricsSummary";
 import { SeriesLegend } from "./SeriesLegend";
 import { SEVERITY_BORDER, SEVERITY_TEXT } from "../../utils/badge-colors";
-import type { TimeSeries, ReferenceLine } from "./types";
+import type { TimeSeries, ReferenceLine, ChartAnnotation } from "./types";
 
 // Pure presentational Prometheus charts view, shared between radar's WorkloadView
 // and Radar Hub's Application metrics tab. It owns NO data fetching — the host
@@ -187,6 +187,7 @@ export interface PrometheusChartsViewProps {
   metricsLoading: boolean;
   metricsError?: Error | null;
   referenceLines?: ReferenceLine[];
+  annotations?: ChartAnnotation[];
 }
 
 export function PrometheusChartsView({
@@ -207,6 +208,7 @@ export function PrometheusChartsView({
   metricsLoading,
   metricsError,
   referenceLines,
+  annotations,
 }: PrometheusChartsViewProps) {
   const categories =
     kind === "Node" ? NODE_METRIC_CATEGORIES : gkeOnly ? WORKLOAD_METRIC_CATEGORIES.filter((item) => item.key !== "filesystem") : WORKLOAD_METRIC_CATEGORIES;
@@ -348,6 +350,7 @@ export function PrometheusChartsView({
                 fillColor={activeCategoryDef.fillColor}
                 unit={metrics!.unit}
                 referenceLines={referenceLines}
+                annotations={annotations}
               />
             </div>
             {series.length > 1 && (

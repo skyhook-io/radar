@@ -45,5 +45,8 @@ export interface ChartAnnotation {
   /** Unix seconds, the same clock as {@link TimeSeriesPoint.timestamp}. */
   timestamp: number
   label: string
-  kind: 'change'
+  /** Optional secondary context (e.g. container name) that may truncate
+   *  before {@link label} in narrow hover tooltips. */
+  detail?: string
+  kind: 'change' | 'restart'
 }
