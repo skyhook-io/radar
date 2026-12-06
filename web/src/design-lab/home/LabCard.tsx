@@ -36,8 +36,8 @@ const TONE_BORDER: Record<CardTone, string> = {
 
 // Every Home card shares this frame, in one of three states:
 // - attention: figures and the named things to act on;
-// - calm: everything it covers was read and nothing needs acting on. It shrinks
-//   to its drawing and one sentence and sorts after the cards that need attention;
+// - calm: everything it covers was read and nothing needs acting on. It says so
+//   in one sentence, with any context the card passes as children;
 // - partial: some of what it covers wasn't read. It never goes calm, and says
 //   what it couldn't check.
 export function LabCard({
@@ -88,7 +88,7 @@ export function LabCard({
       )}
     >
       <Head {...(linkedBody ? { type: 'button' as const, onClick: onNavigate } : {})} className="flex w-full items-center gap-3 px-4 pt-3.5 text-left">
-        {showArt && !isCalm && <Drawing drawing={CARD_DRAWINGS[art]} drawingStyle={drawingStyle} tone={tone} size={36} className="shrink-0" />}
+        {showArt && <Drawing drawing={CARD_DRAWINGS[art]} drawingStyle={drawingStyle} tone={isCalm ? 'ok' : tone} size={36} className="shrink-0" />}
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-semibold text-theme-text-primary">{title}</span>
           {status && <span className={clsx('block truncate text-xs font-medium', TONE_TEXT[tone])}>{status}</span>}
@@ -96,9 +96,9 @@ export function LabCard({
         <ChevronRight className="h-3.5 w-3.5 shrink-0 self-start text-theme-text-tertiary transition-transform group-hover:translate-x-0.5" />
       </Head>
       {isCalm ? (
-        <div className="flex flex-1 items-center gap-4 px-4 pb-4 pt-2">
-          {showArt && <Drawing drawing={CARD_DRAWINGS[art]} drawingStyle={drawingStyle} tone="ok" size={72} className="shrink-0" />}
-          <div className="min-w-0 text-[13px] leading-snug text-theme-text-secondary">{calmText}</div>
+        <div className="flex flex-1 flex-col gap-3 px-4 pb-3.5 pt-2.5">
+          <div className="text-[13px] leading-snug text-theme-text-secondary">{calmText}</div>
+          {children}
         </div>
       ) : (
         <div className={clsx('flex min-h-0 flex-1 flex-col px-4', compact ? 'pb-3 pt-2' : 'pb-3.5 pt-2.5')}>{children}</div>

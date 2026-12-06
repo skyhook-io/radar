@@ -9,12 +9,13 @@ import type { AuditCardVulnerabilities } from '@skyhook-io/k8s-ui'
 import {
   useCapacityOverview,
   useChanges,
+  useHelmInventory,
   useOpenCostSummary,
   useResources,
   type DashboardHelmSummary,
   type DashboardResponse,
 } from '../../api/client'
-import type { APIResource } from '../../types'
+import type { APIResource, HelmRelease } from '../../types'
 import { useCNPGFleet, cnpgDiscovered } from '../../components/cnpg/useCNPGSidebarWorkspace'
 import { useVeleroWorkspace } from '../../api/velero'
 import { veleroDiscovered } from '../../components/velero/useVeleroSidebarWorkspace'
@@ -104,7 +105,8 @@ export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; 
 
 // ── Helm ─────────────────────────────────────────────────────────────────────
 
-export function HelmCard({ data, onNavigate }: { data?: DashboardHelmSummary; onNavigate: () => void }) {
+export function HelmCard({ data, namespaces, onNavigate }: { data?: DashboardHelmSummary; namespaces: string[]; onNavigate: () => void }) {
+  const { data: inventory } = useHelmInventory(namespaces)
   if (!data || data.total === 0 && !data.restricted && !data.error) return null
   if (data.restricted || data.error) {
     return (
@@ -113,37 +115,36 @@ export function HelmCard({ data, onNavigate }: { data?: DashboardHelmSummary; on
       </LabCard>
     )
   }
-  const failed = data.releases.filter((r) => r.status === 'failed')
-  const pending = data.releases.filter((r) => r.status.startsWith('pending'))
-  const degraded = data.releases.filter((r) => r.status === 'deployed' && r.resourceHealth && r.resourceHealth !== 'healthy' && r.resourceHealth !== 'unknown')
-  const partial = data.releases.length < data.total
-  const plus = (n: number) => (partial && n === data.releases.length ? `${n}+` : n)
-  const bad = [...failed, ...pending, ...degraded]
-  const unread = data.unreadNamespaces ? "some namespaces weren’t read" : data.releases.some((r) => r.statusUnreadCount) ? "some workloads’ live status wasn’t read" : undefined
-  // The dashboard sends the six releases that most need a look; more than that
-  // and the rest are known only by count.
-  const unseen = partial && bad.length === data.releases.length ? `only ${data.releases.length} of ${data.total} releases were listed` : undefined
+  const all = inventory?.releases ?? []
+  const isFailed = (r: { status: string }) => r.status === 'failed'
+  const isPending = (r: { status: string }) => r.status.startsWith('pending')
+  const isDegraded = (r: { status: string; resourceHealth?: string }) => r.status === 'deployed' && !!r.resourceHealth && !['healthy', 'unknown', 'neutral'].includes(r.resourceHealth)
+  const failed = (inventory ? all : data.releases).filter(isFailed)
+  const pending = (inventory ? all : data.releases).filter(isPending)
+  const degraded = (inventory ? all : data.releases).filter(isDegraded)
+  const rank = (r: HelmRelease) => (isFailed(r) ? 0 : isPending(r) ? 1 : isDegraded(r) ? 2 : 3)
+  // Broken first, then the most recently changed.
+  const shown = [...all].sort((a, b) => rank(a) - rank(b) || Date.parse(b.updated) - Date.parse(a.updated)).slice(0, 4)
+  const bad = failed.length + pending.length + degraded.length
+  const unread = data.unreadNamespaces || inventory?.storageDenied ? "some namespaces weren’t read" : all.some((r) => r.statusUnreadCount) ? "some workloads’ live status wasn’t read" : undefined
   return (
     <LabCard
       title="Helm"
       art="helm"
       tone={failed.length ? 'crit' : pending.length || degraded.length ? 'warn' : 'ok'}
-      status={failed.length ? `${plus(failed.length)} failed` : pending.length ? `${pending.length} pending` : `${data.total} releases`}
-      calm={bad.length === 0}
-      partial={unread ?? unseen}
+      status={failed.length ? `${failed.length} failed` : pending.length ? `${pending.length} pending` : degraded.length ? `${degraded.length} unhealthy` : `${data.total} releases`}
+      calm={bad === 0}
+      partial={unread}
       calmText={<><span className="font-medium text-theme-text-primary">{data.total} releases</span>, all deployed and their workloads healthy.</>}
       onNavigate={onNavigate}
     >
-      <div className="flex gap-6">
-        <Figure value={data.total} label="releases" />
-        <Figure value={plus(failed.length)} label="failed" tone={failed.length ? 'crit' : undefined} />
-        <Figure value={pending.length} label="pending" tone={pending.length ? 'warn' : undefined} />
-        {degraded.length > 0 && <Figure value={degraded.length} label="unhealthy" tone="warn" />}
-      </div>
-      <div className="mt-auto space-y-1 pt-3">
-        {bad.slice(0, 3).map((r) => (
-          <AttentionLine key={`${r.namespace}/${r.name}`} tone={r.status === 'failed' ? 'crit' : 'warn'} name={r.name} reason={r.status === 'deployed' ? `resources ${r.resourceHealth}` : `${r.status} · ${r.chart} ${r.chartVersion}`} />
-        ))}
+      <div className="mt-auto space-y-1">
+        {shown.map((r) => {
+          const tone: CardTone = isFailed(r) ? 'crit' : isPending(r) || isDegraded(r) ? 'warn' : 'ok'
+          const why = isFailed(r) || isPending(r) ? r.status : isDegraded(r) ? (r.healthIssue ?? r.healthSummary ?? `resources ${r.resourceHealth}`) : `${r.chart} ${r.chartVersion}`
+          return <AttentionLine key={`${r.namespace}/${r.name}`} tone={tone} name={r.name} reason={why} age={r.updated ? formatCompactAge(r.updated) : undefined} />
+        })}
+        {!inventory && <div className="text-xs text-theme-text-tertiary">Reading releases…</div>}
       </div>
     </LabCard>
   )
@@ -151,12 +152,17 @@ export function HelmCard({ data, onNavigate }: { data?: DashboardHelmSummary; on
 
 // ── GitOps ───────────────────────────────────────────────────────────────────
 
-export function GitOpsCard({ data, apiResources, onNavigate }: { data: DashboardResponse; apiResources?: APIResource[]; onNavigate: () => void }) {
+export function GitOpsCard({ data, apiResources, showWhenAbsent, onNavigate }: { data: DashboardResponse; apiResources?: APIResource[]; showWhenAbsent?: boolean; onNavigate: () => void }) {
   const argo = has(apiResources, 'argoproj.io', 'applications')
   const flux = has(apiResources, 'kustomize.toolkit.fluxcd.io', 'kustomizations')
   const { data: apps } = useResources<any>('applications', undefined, 'argoproj.io', { enabled: argo })
   const { data: kss } = useResources<any>('kustomizations', undefined, 'kustomize.toolkit.fluxcd.io', { enabled: flux })
-  if (!argo && !flux) return null
+  if (!argo && !flux) {
+    if (!showWhenAbsent || !apiResources) return null
+    return (
+      <LabCard title="GitOps" art="gitops" tone="quiet" status="Not found" calm calmText="No Argo CD or Flux in this cluster. When one is installed, its apps, sync state and drift show here." onNavigate={onNavigate} />
+    )
+  }
   const rows = [
     ...(apps ?? []).map((a) => ({ name: a.metadata.name, sync: a.status?.sync?.status as string | undefined, health: a.status?.health?.status as string | undefined, level: getArgoApplicationStatus(a).level })),
     ...(kss ?? []).map((k) => ({ name: k.metadata.name, sync: undefined, health: undefined, level: getKustomizationStatus(k).level })),

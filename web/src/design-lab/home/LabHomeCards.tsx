@@ -7,6 +7,7 @@ import { trafficSourceName } from '../../components/home/TrafficSummary'
 import { getNetworkPolicyResourceTarget } from '../../utils/navigation'
 import { LabCard, TONE_FILL, type CardTone } from './LabCard'
 import { withZeros } from './LabHomeTop'
+import { useResourceCounts } from '../../hooks/useResourceCounts'
 import {
   AgentsCard,
   BackupsCard,
@@ -45,7 +46,7 @@ interface Props {
 // one sentence) or shows what needs attention, then the four ways into the
 // cluster as full cards.
 export function LabHomeCards(props: Props) {
-  const { className, data, namespaces, helmData, crdsData, apiResources, vulnerabilities, capacityCardPossible, onNavigateToView, onNavigateToResourceKind, onNavigateToCerts, grouped, order } = props
+  const { className, data, namespaces, helmData, apiResources, vulnerabilities, capacityCardPossible, onNavigateToView, onNavigateToResourceKind, onNavigateToCerts, grouped, order } = props
   const networkPolicy = (
     <NetworkPolicyCard
       data={data}
@@ -61,8 +62,8 @@ export function LabHomeCards(props: Props) {
     const delivery = (
       <Section key="delivery" label="Delivery">
         <ChangesCard namespaces={namespaces} onNavigate={() => onNavigateToView('timeline')} />
-        <HelmCard data={helmData} onNavigate={() => onNavigateToView('helm')} />
-        <GitOpsCard data={data} apiResources={apiResources} onNavigate={() => onNavigateToView('gitops')} />
+        <HelmCard data={helmData} namespaces={namespaces} onNavigate={() => onNavigateToView('helm')} />
+        <GitOpsCard data={data} apiResources={apiResources} showWhenAbsent onNavigate={() => onNavigateToView('gitops')} />
         <RolloutsCard apiResources={apiResources} onNavigateToKind={onNavigateToResourceKind} />
       </Section>
     )
@@ -84,7 +85,7 @@ export function LabHomeCards(props: Props) {
     )
     return (
       <div className={clsx('flex min-w-0 flex-wrap content-start gap-x-4 gap-y-6', className)}>
-        <Explore data={data} namespaces={namespaces} crdsData={crdsData} onNavigateToView={onNavigateToView} onNavigateToResourceKind={onNavigateToResourceKind} />
+        <Explore data={data} namespaces={namespaces} apiResources={apiResources} onNavigateToView={onNavigateToView} onNavigateToResourceKind={onNavigateToResourceKind} />
         {order === 'platform-first' ? [delivery, platform, posture] : [delivery, posture, platform]}
       </div>
     )
@@ -93,7 +94,7 @@ export function LabHomeCards(props: Props) {
     <div className={clsx('min-w-0 space-y-6', className)}>
       <div className="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-4 [&>*:empty]:hidden">
         <ChangesCard namespaces={namespaces} onNavigate={() => onNavigateToView('timeline')} />
-        <HelmCard data={helmData} onNavigate={() => onNavigateToView('helm')} />
+        <HelmCard data={helmData} namespaces={namespaces} onNavigate={() => onNavigateToView('helm')} />
         <GitOpsCard data={data} apiResources={apiResources} onNavigate={() => onNavigateToView('gitops')} />
         <RolloutsCard apiResources={apiResources} onNavigateToKind={onNavigateToResourceKind} />
         <PostgresCard namespaces={namespaces} apiResources={apiResources} />
@@ -107,27 +108,27 @@ export function LabHomeCards(props: Props) {
         {certificates}
         {networkPolicy}
       </div>
-      <Explore data={data} namespaces={namespaces} crdsData={crdsData} onNavigateToView={onNavigateToView} onNavigateToResourceKind={onNavigateToResourceKind} />
+      <Explore data={data} namespaces={namespaces} apiResources={apiResources} onNavigateToView={onNavigateToView} onNavigateToResourceKind={onNavigateToResourceKind} />
     </div>
   )
 }
 
-// A titled group of cards. It hides when none of its cards render, and takes
-// the width its cards need, so two small sections share a row.
+// A titled group of cards that fills its row: two cards share the width
+// rather than leave an empty slot. It hides when none of its cards render.
 function Section({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <section className="hidden min-w-0 grow basis-[300px] has-[.lab-card]:block [&:has(.lab-card~.lab-card)]:basis-[616px] [&:has(.lab-card~.lab-card~.lab-card)]:basis-full">
+    <section className="hidden w-full min-w-0 has-[.lab-card]:block">
       <h2 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-theme-text-tertiary">{label}</h2>
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-4">{children}</div>
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(300px,1fr))] gap-4">{children}</div>
     </section>
   )
 }
 
 /** The four ways into the cluster: four short cards across, or two by two when the column is narrow. */
-function Explore({ data, namespaces, crdsData, onNavigateToView, onNavigateToResourceKind }: {
+function Explore({ data, namespaces, apiResources, onNavigateToView, onNavigateToResourceKind }: {
   data: DashboardResponse
   namespaces: string[]
-  crdsData?: DashboardCRDsResponse
+  apiResources?: APIResource[]
   onNavigateToView: (view: ExtendedMainView, params?: Record<string, string>) => void
   onNavigateToResourceKind: (kind: string, group?: string, filters?: Record<string, string[]>) => void
 }) {
@@ -135,10 +136,10 @@ function Explore({ data, namespaces, crdsData, onNavigateToView, onNavigateToRes
     <section className="@container w-full">
       <h2 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-theme-text-tertiary">Explore</h2>
       <div className="grid grid-cols-1 gap-3 @[420px]:grid-cols-2 @[840px]:grid-cols-4">
+        <AllResourcesCard data={data} namespaces={namespaces} apiResources={apiResources} onNavigate={() => onNavigateToView('resources')} onNavigateToKind={onNavigateToResourceKind} />
+        <ApplicationsCard namespaces={namespaces} onNavigate={() => onNavigateToView('applications')} />
         <TopologyCard data={data} onNavigate={() => onNavigateToView('topology')} />
         <TrafficCard data={data} onNavigate={() => onNavigateToView('traffic')} />
-        <ApplicationsCard namespaces={namespaces} onNavigate={() => onNavigateToView('applications')} />
-        <AllResourcesCard data={data} crds={crdsData} onNavigate={() => onNavigateToView('resources')} onNavigateToKind={onNavigateToResourceKind} />
       </div>
     </section>
   )
@@ -190,30 +191,47 @@ function ApplicationsCard({ namespaces, onNavigate }: { namespaces: string[]; on
   )
 }
 
-function AllResourcesCard({ data, crds, onNavigate, onNavigateToKind }: {
+function AllResourcesCard({ data, namespaces, apiResources, onNavigate, onNavigateToKind }: {
   data: DashboardResponse
-  crds?: DashboardCRDsResponse
+  namespaces: string[]
+  apiResources?: APIResource[]
   onNavigate: () => void
   onNavigateToKind: (kind: string, group?: string) => void
 }) {
+  // The Resources sidebar's own counts, so the card and the sidebar agree.
+  const { data: counts } = useResourceCounts(namespaces)
+  const listable = (apiResources ?? []).filter((r) => r.verbs.includes('list'))
+  const custom = listable.filter((r) => r.isCrd)
+  let objects = 0
+  let kindsInUse = 0
+  let customInUse = 0
+  let uncounted = 0
+  for (const r of listable) {
+    const n = counts?.counts[r.group ? `${r.group}/${r.kind}` : r.kind]
+    if (n === undefined) { uncounted++; continue }
+    objects += n
+    if (n > 0) { kindsInUse++; if (r.isCrd) customInUse++ }
+  }
+  // Kinds the sidebar hasn't counted yet (shown there as "–") make every sum a floor.
+  const floor = uncounted > 0 || (counts?.forbidden?.length ?? 0) > 0 ? '≥' : ''
   const c = withZeros(data.resourceCounts)
-  const figures: { label: string; value: number; kind: string }[] = [
-    { label: 'Pods', value: c.pods.total, kind: 'pods' },
-    { label: 'Services', value: c.services ?? 0, kind: 'services' },
-    { label: 'Namespaces', value: c.namespaces ?? 0, kind: 'namespaces' },
-  ]
-  // API plumbing, not something people run.
-  const crdCount = (crds?.topCRDs ?? []).filter((crd) => crd.kind !== 'APIService').length
   return (
-    <LabCard compact title="All resources" art="resources" tone="info" status={crdCount ? `${crdCount}+ custom kinds` : undefined} linkedBody onNavigate={onNavigate}>
+    <LabCard compact title="All resources" art="resources" tone="info" status={apiResources ? `${custom.length} custom kinds installed` : undefined} linkedBody onNavigate={onNavigate}>
       <div className="grid grid-cols-3 gap-x-1">
-        {figures.map((g) => (
-          <button key={g.label} type="button" onClick={() => onNavigateToKind(g.kind)} className="-mx-1 min-w-0 rounded-md px-1 py-0.5 text-left hover:bg-theme-hover">
-            <div className="num text-sm font-semibold leading-tight tabular-nums text-theme-text-primary">{g.value.toLocaleString()}</div>
-            <div className="truncate text-[11px] text-theme-text-tertiary">{g.label}</div>
-          </button>
-        ))}
+        <button type="button" onClick={onNavigate} className="-mx-1 min-w-0 rounded-md px-1 py-0.5 text-left hover:bg-theme-hover" title={floor ? 'Some kinds haven’t been counted yet' : undefined}>
+          <div className="num text-sm font-semibold leading-tight tabular-nums text-theme-text-primary">{counts ? `${floor}${objects.toLocaleString()}` : '–'}</div>
+          <div className="truncate text-[11px] text-theme-text-tertiary">objects</div>
+        </button>
+        <button type="button" onClick={onNavigate} className="-mx-1 min-w-0 rounded-md px-1 py-0.5 text-left hover:bg-theme-hover">
+          <div className="num text-sm font-semibold leading-tight tabular-nums text-theme-text-primary">{counts ? `${floor}${kindsInUse}` : '–'}</div>
+          <div className="truncate text-[11px] text-theme-text-tertiary">kinds in use</div>
+        </button>
+        <button type="button" onClick={() => onNavigateToKind('namespaces')} className="-mx-1 min-w-0 rounded-md px-1 py-0.5 text-left hover:bg-theme-hover">
+          <div className="num text-sm font-semibold leading-tight tabular-nums text-theme-text-primary">{(c.namespaces ?? 0).toLocaleString()}</div>
+          <div className="truncate text-[11px] text-theme-text-tertiary">namespaces</div>
+        </button>
       </div>
+      {counts && <div className="mt-1.5 truncate text-[11px] text-theme-text-tertiary">{floor}{customInUse} of the custom kinds have objects</div>}
     </LabCard>
   )
 }
