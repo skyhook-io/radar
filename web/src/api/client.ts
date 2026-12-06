@@ -4368,6 +4368,7 @@ export interface PrometheusPVCUsage {
 export type { RightsizingRow, RightsizingFit, RightsizingConfidence, RightsizingOwnerCoverage } from '@skyhook-io/k8s-ui/types/rightsizing'
 export interface PrometheusRightsizing extends WorkloadRightsizingEvidence {
   source: "radar"
+  warnings?: { code: string; message: string }[];
   clusterScope?: ClusterScope;
 }
 

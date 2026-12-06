@@ -18,6 +18,7 @@ let workload: WorkloadMetrics
 const drawnMetrics = { unit: 'cores', result: { series: [{ labels: { pod: 'web-0' }, dataPoints: [{ timestamp: 100, value: 1 }, { timestamp: 160, value: 2 }] }] } }
 let resourceMetrics: Record<string, unknown> = drawnMetrics
 let metricsByCategory: Record<string, Record<string, unknown>> = {}
+let errorByCategory: Record<string, Error | undefined> = {}
 
 vi.mock('../../api/client', async (importActual) => ({
   ...(await importActual<typeof import('../../api/client')>()),
@@ -27,7 +28,7 @@ vi.mock('../../api/client', async (importActual) => ({
   useDiscoverMetrics: () => ({ mutate: vi.fn(), isPending: false, data: discoverOutcome, error: discoverError }),
   usePrometheusResourceMetrics: (_kind: string, _ns: string, _name: string, category: string, range: string, enabled = true) => {
     if (enabled) ranges.push(range)
-    return { data: metricsByCategory[category] ?? resourceMetrics }
+    return { data: metricsByCategory[category] ?? resourceMetrics, error: errorByCategory[category] }
   },
 }))
 vi.mock('../../api/workloadMetrics', () => ({ useWorkloadMetrics: () => ({ data: workload }) }))
@@ -57,6 +58,7 @@ beforeEach(() => {
   charts.length = 0
   resourceMetrics = drawnMetrics
   metricsByCategory = {}
+  errorByCategory = {}
   workload = { state: 'available', sources: [], pods: 1, podsTotal: 1, start: 100, end: 160, stepSeconds: 60, rateWindowSeconds: 300, history: {}, comparison: {}, panels: {} }
 })
 
@@ -181,8 +183,42 @@ describe('Expanded metrics recovery and scope', () => {
     const html = render()
     expect(html).toContain('No samples in a partial answer')
     expect(html).toContain(PARTIAL_DATA_NOTE)
+    expect(html).not.toContain('h-[240px]')
     resourceMetrics = { unit: 'cores', result: { series: [] } }
-    expect(render()).not.toContain(PARTIAL_DATA_NOTE)
+    const emptyHtml = render()
+    expect(emptyHtml).not.toContain(PARTIAL_DATA_NOTE)
+    expect(emptyHtml).not.toContain('h-[240px]')
+    expect(emptyHtml).toContain('No data')
+  })
+  it('shows compact zero-pod copy in empty grid panels and suppresses unrelated hints', () => {
+    connected = true
+    resourceMetrics = {
+      unit: 'bytes/s',
+      result: { series: [] },
+      pods: 0,
+      podsTotal: 0,
+      hint: 'Docker runtime (cri-docker) drops pod labels.',
+    }
+    const html = render()
+    expect(html).toContain('No current pods')
+    expect(html).not.toContain('Docker runtime')
+    expect(html).not.toContain('h-[240px]')
+  })
+  it('renders mixed populated, empty, and errored panels in the same grid row with accessible errors', () => {
+    connected = true
+    metricsByCategory = {
+      network_rx: drawnMetrics,
+      network_tx: { unit: 'bytes/s', result: { series: [] } },
+      filesystem: { unit: 'bytes/s', result: { series: [] } },
+    }
+    errorByCategory = { filesystem: new Error('upstream prom timeout') }
+    const html = render()
+    expect(html).toContain('<span>Chart</span>')
+    expect(html).toContain('No data')
+    expect(html).toContain('role="alert"')
+    expect(html).toContain('tabindex="0"')
+    expect(html).toContain('upstream prom timeout')
+    expect(html).not.toContain('h-[240px]')
   })
   it('retains template references on verified current-Pod charts', () => {
     connected = true
