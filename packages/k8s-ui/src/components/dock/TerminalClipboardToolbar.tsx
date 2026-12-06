@@ -3,6 +3,7 @@ import { Copy, Check, Minus } from 'lucide-react'
 import { isMac } from '../../utils/platform'
 import { RowActionMenu } from '../ui/RowActionMenu'
 import { useTerminalCopyOnSelect } from './terminalPreferences'
+import { useTerminalFont } from './useTerminalFont'
 
 /**
  * Right-aligned clipboard affordances for a terminal mini-toolbar: an explicit
@@ -20,6 +21,7 @@ export function TerminalClipboardToolbar({
   leading?: ReactNode
 }) {
   const copyOnSelect = useTerminalCopyOnSelect()
+  const terminalFont = useTerminalFont()
   const clipboardAvailable = typeof navigator.clipboard?.writeText === 'function'
   // Copy is an explicit button (+ ⌘C on macOS), so the hint just covers paste.
   const hint = isMac() ? '⌘V to paste' : 'Right-click or Ctrl+V to paste'
@@ -50,6 +52,35 @@ export function TerminalClipboardToolbar({
             onClick: () => copyOnSelect.setEnabled(!copyOnSelect.enabled),
           }]}
         />}
+        <RowActionMenu
+          ariaLabel="Terminal appearance"
+          items={[
+            {
+              key: 'font-family',
+              label: 'Font family…',
+              tooltip: 'Use a font installed on this device, such as MesloLGS NF.',
+              onClick: () => {
+                const family = window.prompt('Terminal font family', terminalFont.fontFamily)
+                if (family !== null) terminalFont.setFontFamily(family)
+              },
+            },
+            {
+              key: 'font-size',
+              label: 'Font size…',
+              hint: `${terminalFont.fontSize} px`,
+              onClick: () => {
+                const size = window.prompt('Terminal font size (8–32 px)', String(terminalFont.fontSize))
+                if (size !== null) terminalFont.setFontSize(size)
+              },
+            },
+            {
+              key: 'reset-font',
+              label: 'Reset terminal font',
+              divider: true,
+              onClick: terminalFont.resetFont,
+            },
+          ]}
+        />
       </div>
       <span className="min-w-0 truncate text-[11px] text-theme-text-tertiary/70" title={hint}>
         {hint}
