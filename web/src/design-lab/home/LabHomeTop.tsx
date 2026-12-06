@@ -4,7 +4,7 @@ import { useCapacityOverview, type DashboardNodePool, type DashboardResponse } f
 import { parseQuantity } from '@skyhook-io/k8s-ui/utils/format'
 import { coverageIsLowerBound, humanizeCode } from '../../components/capacity/shared'
 import type { ExtendedMainView } from '../../types'
-import { formatCount, SplitBar, TONE_TEXT, type CardTone } from './LabCard'
+import { formatCompactCount, formatCount, SplitBar, TONE_TEXT, type CardTone } from './LabCard'
 import { useWorkspaceNavigate } from '../../components/workspace/useWorkspaceNavigate'
 import { Server } from 'lucide-react'
 import { MiddleEllipsis } from '@skyhook-io/k8s-ui'
@@ -37,9 +37,6 @@ const STATE_LABEL: Record<NodeState, string> = { ready: 'Ready', pressure: 'Unde
 // Most clusters have four pools or fewer; the server sends pools with a problem first.
 const POOLS_SHOWN = 4
 
-// Beyond two rows of tiles a pool reads better as a bar and a count.
-const TILE_LIMIT = 16
-
 function Tile({ node }: { node: PoolNode }) {
   const state = tileState(node)
   const use = node.cpuPercent !== undefined ? ` · CPU ${Math.round(node.cpuPercent)}% in use${node.memoryPercent !== undefined ? ` · memory ${Math.round(node.memoryPercent)}% in use` : ''}` : ''
@@ -60,40 +57,58 @@ function MiniMeter({ request, usage }: { request?: number; usage?: number }) {
   )
 }
 
-const POOL_GRID = 'grid grid-cols-[minmax(92px,150px)_minmax(76px,1fr)_minmax(84px,1fr)_minmax(84px,1fr)] items-center gap-x-4'
+function PoolDetails({ pool }: { pool: DashboardNodePool }) {
+  const c = pool.counts
+  const types = pool.instanceTypes.join(', ') + (pool.instanceTypeCount > pool.instanceTypes.length ? ` +${pool.instanceTypeCount - pool.instanceTypes.length} more` : '')
+  const states = [
+    `${formatCount(c.ready)} ready`,
+    c.notReady && `${formatCount(c.notReady)} not ready`,
+    pool.pressure && `${formatCount(pool.pressure)} under pressure`,
+    c.cordoned && `${formatCount(c.cordoned)} cordoned`,
+    c.removing && `${formatCount(c.removing)} being removed`,
+  ].filter(Boolean).join(' · ')
+  return (
+    <div className="space-y-0.5 text-left">
+      <div className="font-medium">{pool.name}</div>
+      <div>{formatCount(c.total)} {c.total === 1 ? 'node' : 'nodes'}: {states}</div>
+      {types && <div>{types}</div>}
+      {pool.versions.length > 0 && <div>Kubernetes v{pool.versions.join(', v')}</div>}
+      {pool.karpenter && <div>Karpenter NodePool</div>}
+    </div>
+  )
+}
 
-function PoolRow({ pool, requested, newestVersion }: { pool: DashboardNodePool; requested?: { cpu?: number; memory?: number }; newestVersion?: string }) {
+/** Tiles when the pool fits in one row of them, else healthy/total with the healthy count coloured when some aren't. */
+function PoolNodesLine({ pool, tileLimit }: { pool: DashboardNodePool; tileLimit: number }) {
   const counts = pool.counts
   const bad = counts.notReady + counts.removingUnhealthy + pool.pressure
+  if (pool.nodes && pool.nodes.length <= tileLimit) {
+    return <div className="flex items-center gap-1">{pool.nodes.map((node) => <Tile key={node.name} node={node} />)}</div>
+  }
+  return (
+    <span className="num whitespace-nowrap text-xs tabular-nums text-theme-text-secondary" title={bad ? `${formatCount(bad)} of ${formatCount(counts.total)} not healthy` : undefined}>
+      {bad ? <><span className={TONE_TEXT[counts.notReady ? 'crit' : 'warn']}>{formatCount(counts.total - bad)}</span><span className="text-theme-text-tertiary">/{formatCount(counts.total)}</span></> : formatCount(counts.total)}
+    </span>
+  )
+}
+
+function PoolName({ pool, newestVersion, details }: { pool: DashboardNodePool; newestVersion?: string; details?: boolean }) {
   const behind = newestVersion && pool.versions.some((v) => v !== newestVersion)
   return (
-    <div className={clsx(POOL_GRID, 'py-1.5')}>
-      <div className="min-w-0">
-        <div className="truncate text-[13px] font-medium text-theme-text-primary" title={pool.name}>{pool.name}</div>
+    <Tooltip content={<PoolDetails pool={pool} />} wrapperClassName="!block min-w-0">
+      <div className="flex min-w-0 items-baseline gap-1.5">
+        <span className="truncate text-[13px] font-medium text-theme-text-primary">{pool.name}</span>
+        {!details && behind && <span className="shrink-0 text-[11px] text-amber-600 dark:text-amber-400">v{pool.versions[0]}</span>}
+      </div>
+      {details && (
         <div className="truncate text-[11px] text-theme-text-tertiary">
           {pool.instanceTypes.slice(0, 2).join(', ')}
           {pool.instanceTypeCount > 2 && ` +${pool.instanceTypeCount - 2}`}
           {pool.versions.length > 0 && <> · <span className={behind ? 'text-amber-600 dark:text-amber-400' : undefined}>v{pool.versions.join(', v')}</span></>}
           {pool.karpenter && ' · Karpenter'}
         </div>
-      </div>
-      {pool.nodes && pool.nodes.length <= TILE_LIMIT ? (
-        <div className="flex flex-wrap items-center gap-1">
-          {pool.nodes.map((node) => <Tile key={node.name} node={node} />)}
-          {bad > 0 && <span className={clsx('ml-1 text-xs', TONE_TEXT[counts.notReady ? 'crit' : 'warn'])}>{bad} not healthy</span>}
-        </div>
-      ) : (
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <SplitBar className="min-w-6 max-w-[160px] flex-1" parts={[{ value: counts.ready, tone: 'ok' }, { value: counts.cordoned + counts.removing, tone: 'quiet' }, { value: counts.notReady, tone: 'crit' }]} />
-            <span className="num whitespace-nowrap text-xs tabular-nums text-theme-text-secondary">{formatCount(counts.total)}</span>
-          </div>
-          {bad > 0 && <div className={clsx('whitespace-nowrap text-xs', TONE_TEXT[counts.notReady ? 'crit' : 'warn'])}>{formatCount(bad)} not healthy</div>}
-        </div>
       )}
-      <MiniMeter request={requested?.cpu} usage={pool.cpuUsagePercent} />
-      <MiniMeter request={requested?.memory} usage={pool.memoryUsagePercent} />
-    </div>
+    </Tooltip>
   )
 }
 
@@ -198,6 +213,8 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
 
   const presentStates = [...new Set(pools.flatMap((p) => (p.nodes ?? []).map(tileState)))]
   const notHealthy = c.nodes.notReady + pools.reduce((n, p) => n + p.pressure, 0)
+  // Pools list kubelet minors ("1.35"), so a pool is behind only when one of its minors is older than the newest.
+  const newestMinor = skew && skew.minVersion !== skew.maxVersion ? skew.maxVersion.replace(/^v/, '').split('.').slice(0, 2).join('.') : undefined
   const skewNote = skew && skew.minVersion !== skew.maxVersion
     ? `Node versions differ (${skew.minVersion}–${skew.maxVersion})`
     : undefined
@@ -224,52 +241,24 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
           className="border-b border-theme-border/60 @[760px]:border-b-0 @[760px]:border-r"
           onTitle={() => (capacityEnabled ? onNavigateToView('capacity') : onNavigateToKind('nodes'))}
         >
-          <div>
-            <div className="divide-y divide-theme-border/50">
-              <div className={clsx(POOL_GRID, 'pb-1 text-[11px] text-theme-text-tertiary')}>
-                <span>Pool</span>
-                <span>Nodes</span>
-                <span>CPU requested</span>
-                <span>Memory requested</span>
-              </div>
-              {pools.length ? pools.slice(0, POOLS_SHOWN).map((pool) => <PoolRow key={pool.name} pool={pool} requested={reservedByPool.get(pool.name)} newestVersion={skew && skew.minVersion !== skew.maxVersion ? skew.maxVersion.replace(/^v/, '') : undefined} />) : (
-                <div className="py-3 text-xs text-theme-text-tertiary">
-                  {(c.restricted ?? []).includes('nodes') ? 'You can’t list nodes, so pools aren’t shown.' : !data.nodePools ? 'Node pools need a newer Radar.' : 'No nodes.'}
-                </div>
-              )}
-              {poolCount > POOLS_SHOWN && <div className="pt-1.5 text-xs text-theme-text-tertiary">+{poolCount - POOLS_SHOWN} more pools</div>}
-              {/* The whole cluster, as the last row of the same table: the pools above are where scheduling actually happens. */}
-              <div className={clsx(POOL_GRID, 'py-1.5')}>
-                <div className="min-w-0">
-                  <div className="truncate text-[13px] font-semibold text-theme-text-primary">All nodes</div>
-                  <div className="truncate text-[11px] text-theme-text-tertiary">{formatCount(c.nodes.total)} nodes</div>
-                </div>
-                <div className="min-w-0 text-[11px] leading-tight text-theme-text-tertiary">
-                  {podsAllocatable ? (namespaces.length ? `${formatCount(podsAllocatable)} pod slots` : <><span className="num tabular-nums text-theme-text-secondary">{formatCount(c.pods.running)}/{formatCount(podsAllocatable)}</span> pod slots used</>) : null}
-                </div>
-                <MiniMeter request={m?.cpu?.requestPercent} usage={m?.usageAvailable ? m?.cpu?.usagePercent : undefined} />
-                <MiniMeter request={m?.memory?.requestPercent} usage={m?.usageAvailable ? m?.memory?.usagePercent : undefined} />
-              </div>
-            </div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-theme-text-tertiary">
-              {fold && (waiting > 0 || capacityAction) && (
-                <button type="button" onClick={() => onNavigateToView('capacity')} className="flex items-center gap-1.5 text-left text-xs hover:underline">
-                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
-                  <span className="text-amber-600 dark:text-amber-400">
-                    {waiting > 0 ? `${waitingFloor}${waiting} ${waiting === 1 ? 'pod' : 'pods'} waiting for room on a node` : humanizeCode(capacityAction!.code)}
-                  </span>
-                </button>
-              )}
-              <span className="ml-auto inline-flex items-center gap-1"><span className="h-2.5 w-3 rounded-sm bg-sky-500/70" />requested</span>
-              <span className="inline-flex items-center gap-1"><span className="h-3 w-[2px] rounded bg-theme-text-primary" />in use</span>
-              {presentStates.filter((st) => st !== 'ready').map((st) => <Legend key={st} className={STATE_TILE[st]} label={STATE_LABEL[st]} />)}
-              {!data.metricsServerAvailable && <span>No in-use data (metrics-server absent)</span>}
-              {pools.length > 0 && reservedByPool.size === 0 && <span>Per-pool requests come from Capacity, which isn’t available here</span>}
-              {capacityEnabled
-                ? <button type="button" onClick={() => onNavigateToKind('nodes')} className="text-theme-text-tertiary hover:underline">Node list →</button>
-                : fold && <button type="button" onClick={() => onNavigateToView('capacity')} className="text-theme-text-tertiary hover:underline">Capacity →</button>}
-            </div>
-          </div>
+          <PoolTable
+            pools={pools.slice(0, POOLS_SHOWN)}
+            hidden={Math.max(0, poolCount - POOLS_SHOWN)}
+            poolCount={poolCount}
+            requestedByPool={reservedByPool}
+            newestVersion={newestMinor}
+            empty={(c.restricted ?? []).includes('nodes') ? 'You can’t list nodes, so pools aren’t shown.' : !data.nodePools ? 'Node pools need a newer Radar.' : 'No nodes.'}
+            podSlots={podsAllocatable ? (namespaces.length ? `${formatCompactCount(podsAllocatable)} pod slots` : `${formatCompactCount(c.pods.running)}/${formatCompactCount(podsAllocatable)} pod slots used`) : undefined}
+            cpu={m?.cpu?.requestPercent}
+            cpuUse={m?.usageAvailable ? m?.cpu?.usagePercent : undefined}
+            memory={m?.memory?.requestPercent}
+            memoryUse={m?.usageAvailable ? m?.memory?.usagePercent : undefined}
+            states={presentStates.filter((st) => st !== 'ready')}
+            waiting={fold && (waiting > 0 || capacityAction) ? (waiting > 0 ? `${waitingFloor}${waiting} ${waiting === 1 ? 'pod' : 'pods'} waiting for room on a node` : humanizeCode(capacityAction!.code)) : undefined}
+            onWaiting={() => onNavigateToView('capacity')}
+            onAll={() => onNavigateToKind('nodes')}
+            notes={[!data.metricsServerAvailable && 'No in-use data (metrics-server absent)', pools.length > 0 && reservedByPool.size === 0 && 'Per-pool requests come from Capacity, which isn’t available here'].filter(Boolean) as string[]}
+          />
         </Panel>
         <Panel
           title="Workloads"
@@ -401,5 +390,80 @@ function ClusterColumn({ data, freshness, radarVersion, vulnerabilityTools, onNa
         </div>
       )}
     </section>
+  )
+}
+
+// With a few pools there's room for each one's instance types and versions under its name.
+const DETAIL_POOLS = 3
+
+// One row of tiles; a bigger pool shows healthy/total.
+const TILE_ROW = 8
+
+function PoolTable({ pools, hidden, poolCount, requestedByPool, newestVersion, empty, podSlots, cpu, cpuUse, memory, memoryUse, states, waiting, onWaiting, onAll, notes }: {
+  pools: DashboardNodePool[]
+  hidden: number
+  poolCount: number
+  requestedByPool: Map<string, { cpu?: number; memory?: number }>
+  newestVersion?: string
+  empty: string
+  podSlots?: string
+  cpu?: number
+  cpuUse?: number
+  memory?: number
+  memoryUse?: number
+  states: NodeState[]
+  waiting?: string
+  onWaiting: () => void
+  onAll: () => void
+  notes: string[]
+}) {
+  const details = poolCount <= DETAIL_POOLS
+  const allLabel = hidden ? `All ${formatCount(poolCount)} pools` : 'All nodes'
+  // The legend explains only the tiles on screen; larger pools show counts instead.
+  const tileStates = states.filter((st) => pools.some((p) => p.nodes && p.nodes.length <= TILE_ROW && p.nodes.some((n) => tileState(n) === st)))
+  return (
+    <div>
+      {/* One grid for every row, so names, counts and meters line up. */}
+      <div className="grid grid-cols-[minmax(120px,1.5fr)_max-content_minmax(80px,1fr)_minmax(80px,1fr)] divide-y divide-theme-border/50">
+        <div className="col-span-4 grid grid-cols-subgrid gap-x-4 pb-1 text-[11px] text-theme-text-tertiary">
+          <span>Pool</span>
+          <span>Nodes</span>
+          <span>CPU requested</span>
+          <span>Memory requested</span>
+        </div>
+        {pools.length ? pools.map((pool) => (
+          <div key={pool.name} className={clsx('col-span-4 grid grid-cols-subgrid items-center gap-x-4', details ? 'py-1.5' : 'py-2')}>
+            <PoolName pool={pool} newestVersion={newestVersion} details={details} />
+            <PoolNodesLine pool={pool} tileLimit={TILE_ROW} />
+            <MiniMeter request={requestedByPool.get(pool.name)?.cpu} usage={pool.cpuUsagePercent} />
+            <MiniMeter request={requestedByPool.get(pool.name)?.memory} usage={pool.memoryUsagePercent} />
+          </div>
+        )) : <div className="col-span-4 py-3 text-xs text-theme-text-tertiary">{empty}</div>}
+        {/* The whole cluster, as the last row; its name opens the node list, which has every pool. */}
+        <div className="col-span-4 grid grid-cols-subgrid items-center gap-x-4 py-1.5">
+          <div className="min-w-0">
+            <button type="button" onClick={onAll} className="block truncate text-left text-[13px] font-semibold text-theme-text-primary hover:underline" title={hidden ? `${hidden} more pools aren’t shown here` : undefined}>{allLabel} →</button>
+            {podSlots && <div className="num truncate text-[11px] tabular-nums text-theme-text-tertiary">{podSlots}</div>}
+          </div>
+          <span />
+          <MiniMeter request={cpu} usage={cpuUse} />
+          <MiniMeter request={memory} usage={memoryUse} />
+        </div>
+      </div>
+      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-theme-text-tertiary">
+        {waiting && (
+          <button type="button" onClick={onWaiting} className="flex items-center gap-1.5 text-left text-xs hover:underline">
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
+            <span className="text-amber-600 dark:text-amber-400">{waiting}</span>
+          </button>
+        )}
+        <span className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span className="inline-flex items-center gap-1"><span className="h-2.5 w-3 rounded-sm bg-sky-500/70" />requested</span>
+          <span className="inline-flex items-center gap-1"><span className="h-3 w-[2px] rounded bg-theme-text-primary" />in use</span>
+          {tileStates.map((st) => <Legend key={st} className={STATE_TILE[st]} label={STATE_LABEL[st]} />)}
+          {notes.map((n) => <span key={n}>{n}</span>)}
+        </span>
+      </div>
+    </div>
   )
 }
