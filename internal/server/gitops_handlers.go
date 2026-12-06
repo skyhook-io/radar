@@ -637,28 +637,32 @@ func managedScanKindsFromDiscovery(disc *k8s.ResourceDiscovery) []managedScanKin
 // The endpoint is the destination-side companion to /api/gitops/tree —
 // the latter is controller-side (walks live ownership from the Application
 // CRD outward, only works when controller + workloads share a cluster);
-// this one is destination-side (matches by Argo's tracking annotation,
+// this one is destination-side (matches by Argo's tracking metadata,
 // works regardless of where the controller lives). Used by Radar Hub's
 // fleet GitOps detail page to render the workload graph for cross-cluster
 // Argo apps; also useful for single-cluster Radar users connected to a
 // destination cluster who want to see "what's managed here by app X".
 //
 // Query params:
-//   - app       (required): Argo Application name. Resources are matched
-//     when annotation argocd.argoproj.io/tracking-id starts with
-//     "<app>:" OR label app.kubernetes.io/instance=<app>.
+//   - app (required): Argo Application name. Match the app part of
+//     argocd.argoproj.io/tracking-id or the app.kubernetes.io/instance label.
+//   - appNamespace (optional): namespace of the Application on its controller
+//     cluster. Also match "<appNamespace>_<app>" and allow Argo's truncated
+//     instance labels for either name.
 //   - namespace (optional): restrict the synthetic root's display ns +
 //     filter matched resources to this namespace.
 func (s *Server) handleGitOpsManagedResources(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
-	app := strings.TrimSpace(r.URL.Query().Get("app"))
+	query := r.URL.Query()
+	app := strings.TrimSpace(query.Get("app"))
 	if app == "" {
 		s.writeError(w, http.StatusBadRequest, "app query parameter is required")
 		return
 	}
-	nsFilter := strings.TrimSpace(r.URL.Query().Get("namespace"))
+	appNamespace := strings.TrimSpace(query.Get("appNamespace"))
+	nsFilter := strings.TrimSpace(query.Get("namespace"))
 
 	allowedNamespaces := s.getUserNamespaces(r, nil)
 	if readscope.NoNamespaceAccess(allowedNamespaces) {
@@ -724,7 +728,7 @@ func (s *Server) handleGitOpsManagedResources(w http.ResponseWriter, r *http.Req
 			if nsFilter != "" && ns != "" && ns != nsFilter {
 				continue
 			}
-			if !gitopstree.ArgoTrackingMatches(obj, app) {
+			if !gitopstree.ArgoTrackingMatches(obj, app, appNamespace) {
 				continue
 			}
 			matched = append(matched, obj)
