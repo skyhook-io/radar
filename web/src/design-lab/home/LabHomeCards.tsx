@@ -5,7 +5,7 @@ import type { APIResource } from '../../types'
 import type { ExtendedMainView } from '../../types'
 import { trafficSourceName } from '../../components/home/TrafficSummary'
 import { getNetworkPolicyResourceTarget } from '../../utils/navigation'
-import { LabCard, TONE_FILL, type CardTone } from './LabCard'
+import { LabCard, SplitBar, TONE_FILL, type CardTone } from './LabCard'
 import { withZeros } from './LabHomeTop'
 import { useResourceCounts } from '../../hooks/useResourceCounts'
 import {
@@ -171,21 +171,28 @@ const APP_TONE = (health: string): CardTone =>
 function ApplicationsCard({ namespaces, onNavigate }: { namespaces: string[]; onNavigate: () => void }) {
   const { data } = useApplications(namespaces)
   const apps = (data?.applications ?? []).filter((a) => a.category !== 'addon')
-  const rank: Record<CardTone, number> = { crit: 0, alert: 1, warn: 2, info: 3, ok: 4, quiet: 5 }
-  const sorted = [...apps].sort((a, b) => rank[APP_TONE(a.health)] - rank[APP_TONE(b.health)] || a.name.localeCompare(b.name))
-  const bad = apps.filter((a) => ['crit', 'warn'].includes(APP_TONE(a.health))).length
+  const tally = { crit: 0, alert: 0, warn: 0, info: 0, ok: 0, quiet: 0 } as Record<CardTone, number>
+  for (const a of apps) tally[APP_TONE(a.health)]++
+  const bad = tally.crit + tally.warn
+  const problems = apps.filter((a) => ['crit', 'warn'].includes(APP_TONE(a.health)))
   return (
-    <LabCard compact title="Applications" art="applications" tone={bad ? 'warn' : 'info'} status={data ? `${apps.length} apps${bad ? ` · ${bad} unhealthy` : ''}` : undefined} onNavigate={onNavigate}>
-      <div className="space-y-0.5">
-        {sorted.slice(0, 3).map((a) => (
-          <div key={a.key} className="flex items-center gap-2 text-xs">
-            <span className={clsx('h-1.5 w-1.5 shrink-0 rounded-full', TONE_FILL[APP_TONE(a.health)])} />
-            <span className="truncate font-medium text-theme-text-primary">{a.name}</span>
-            <span className="ml-auto shrink-0 text-theme-text-tertiary">{a.versions?.[0]}</span>
+    <LabCard compact title="Applications" art="applications" tone={tally.crit ? 'crit' : bad ? 'warn' : 'info'} status={data ? `${apps.length} apps${bad ? ` · ${bad} unhealthy` : ''}` : undefined} onNavigate={onNavigate}>
+      {data && apps.length > 0 && (
+        <>
+          <SplitBar parts={[{ value: tally.crit, tone: 'crit' }, { value: tally.warn, tone: 'warn' }, { value: tally.ok, tone: 'ok' }, { value: tally.quiet, tone: 'quiet' }]} />
+          <div className="mt-1.5 text-[11px] text-theme-text-tertiary">
+            {[tally.ok && `${tally.ok} healthy`, tally.warn && `${tally.warn} degraded`, tally.crit && `${tally.crit} unhealthy`, tally.quiet && `${tally.quiet} no health reported`].filter(Boolean).join(' · ')}
           </div>
-        ))}
-        {data && apps.length === 0 && <div className="text-xs text-theme-text-tertiary">No applications found in this scope.</div>}
-      </div>
+          {problems.slice(0, 2).map((a) => (
+            <div key={a.key} className="mt-1 flex items-center gap-2 text-xs">
+              <span className={clsx('h-1.5 w-1.5 shrink-0 rounded-full', TONE_FILL[APP_TONE(a.health)])} />
+              <span className="truncate font-medium text-theme-text-primary">{a.name}</span>
+              <span className="ml-auto shrink-0 text-theme-text-tertiary">{a.health}</span>
+            </div>
+          ))}
+        </>
+      )}
+      {data && apps.length === 0 && <div className="text-xs text-theme-text-tertiary">No applications found in this scope.</div>}
     </LabCard>
   )
 }

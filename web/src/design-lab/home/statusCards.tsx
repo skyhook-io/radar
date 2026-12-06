@@ -38,8 +38,6 @@ const has = (resources: APIResource[] | undefined, group: string, name: string) 
 // ── Recent changes ───────────────────────────────────────────────────────────
 
 const NOISE_KINDS = new Set(['Pod', 'ReplicaSet', 'Event', 'Endpoints', 'EndpointSlice', 'Lease', 'Node', 'ControllerRevision'])
-// Kinds people change on purpose; they lead the list ahead of controller churn.
-const DELIBERATE_KINDS = new Set(['Deployment', 'StatefulSet', 'DaemonSet', 'CronJob', 'Job', 'ConfigMap', 'Secret', 'Service', 'Ingress', 'HTTPRoute', 'HelmRelease', 'Application', 'Kustomization', 'Rollout', 'HorizontalPodAutoscaler', 'PersistentVolumeClaim', 'NetworkPolicy'])
 const CHANGES_LIMIT = 2000
 
 export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; onNavigate: () => void }) {
@@ -57,15 +55,19 @@ export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; 
     }
     return hours
   }, [events])
-  // The newest changes to things people deploy, from the same 24 hours.
-  const latest = useMemo(
-    () =>
-      (events ?? [])
-        .filter((e) => !NOISE_KINDS.has(e.kind))
-        .sort((a, b) => Number(DELIBERATE_KINDS.has(b.kind)) - Number(DELIBERATE_KINDS.has(a.kind)) || Date.parse(b.timestamp) - Date.parse(a.timestamp))
-        .slice(0, 3),
-    [events],
-  )
+  // The most recently changed objects, each once: a controller rewriting one
+  // object every few seconds would otherwise fill the list.
+  const latest = useMemo(() => {
+    const byObject = new Map<string, { event: NonNullable<typeof events>[number]; count: number }>()
+    for (const e of [...(events ?? [])].sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))) {
+      if (NOISE_KINDS.has(e.kind)) continue
+      const key = `${e.kind}/${e.namespace}/${e.name}`
+      const seen = byObject.get(key)
+      if (seen) seen.count++
+      else byObject.set(key, { event: e, count: 1 })
+    }
+    return [...byObject.values()].slice(0, 2)
+  }, [events])
   const total = buckets.reduce((s, b) => s + b.n, 0)
   const max = Math.max(1, ...buckets.map((b) => b.n))
   return (
@@ -89,13 +91,16 @@ export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; 
       </div>
       <div className="mt-1 flex justify-between text-[10px] text-theme-text-tertiary"><span>24h ago</span><span>now</span></div>
       <div className="mt-2 space-y-1">
-        {latest.slice(0, 2).map((e) => (
+        {latest.map(({ event: e, count }) => (
           <div key={e.id} className="min-w-0 text-xs">
             <div className="flex items-baseline gap-2">
               <span className="truncate font-medium text-theme-text-primary">{e.name}</span>
               <span className="ml-auto shrink-0 tabular-nums text-theme-text-tertiary">{ago(e.timestamp)}</span>
             </div>
-            <div className="truncate text-theme-text-secondary">{e.kind} · {e.diff?.summary || e.reason || (e.eventType === 'add' ? 'created' : e.eventType === 'delete' ? 'deleted' : 'updated')}</div>
+            <div className="truncate text-theme-text-tertiary">
+              {e.kind} · {e.eventType === 'add' ? 'created' : e.eventType === 'delete' ? 'deleted' : e.diff?.summary || 'updated'}
+              {count > 1 && ` · ×${count}`}
+            </div>
           </div>
         ))}
       </div>
@@ -298,10 +303,8 @@ export function PostgresCard({ namespaces, apiResources }: { namespaces: string[
           return (
             <div key={r.key} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 text-xs">
               <span className="truncate font-medium text-theme-text-primary">{r.name}</span>
-              <span className="flex gap-[3px]" title={`${ready} of ${desired} instances ready`}>
-                {r.hibernated ? <span className="text-[11px] text-theme-text-tertiary">hibernated</span> : Array.from({ length: desired }, (_, i) => (
-                  <span key={i} className={clsx('h-2.5 w-2.5 rounded-full', i < ready ? TONE_FILL.ok : TONE_FILL.crit)} />
-                ))}
+              <span className={clsx('text-[11px] tabular-nums', r.hibernated ? 'text-theme-text-tertiary' : ready < desired ? 'text-red-600 dark:text-red-400' : 'text-theme-text-tertiary')}>
+                {r.hibernated ? 'hibernated' : `${ready}/${desired} instances ready`}
               </span>
                       <span className={clsx('col-span-2 truncate text-[11px]', r.problems.some((p) => p.severity === 'critical') ? 'text-red-600 dark:text-red-400' : r.attention ? 'text-amber-600 dark:text-amber-400' : 'text-theme-text-tertiary')}>
                 {r.attention ? r.problems[0]?.title ?? r.protection.summary.text : r.protection.summary.text}
@@ -618,11 +621,13 @@ export function CertificatesCard({ data, onNavigate }: { data: DashboardResponse
       onNavigate={onNavigate}
     >
       <SplitBar parts={[{ value: c.expired, tone: 'crit' }, { value: c.critical, tone: 'alert' }, { value: c.warning, tone: 'warn' }, { value: c.healthy, tone: 'ok' }]} />
-      <div className="mt-3 flex gap-6">
-        <Figure value={c.total} label="certificates" />
-        <Figure value={c.warning} label="expiring soon" tone={c.warning ? 'warn' : undefined} />
-        <Figure value={bad} label="expired or < 7d" tone={bad ? 'crit' : undefined} />
+      <div className="mt-3 flex gap-5">
+        <Figure value={c.expired} label="expired" tone={c.expired ? 'crit' : undefined} />
+        <Figure value={c.critical} label="within 7 days" tone={c.critical ? 'alert' : undefined} />
+        <Figure value={c.warning} label="within 30 days" tone={c.warning ? 'warn' : undefined} />
+        <Figure value={c.healthy} label="later" />
       </div>
+      <div className="mt-auto pt-2 text-xs text-theme-text-tertiary">{c.total} TLS certificates Radar could read</div>
     </LabCard>
   )
 }

@@ -141,6 +141,7 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
             onNavigateToKind={onNavigateToResourceKind}
             onNavigateToView={onNavigateToView}
             fold={lab.homeCards === 'grouped'}
+            onNavigateToUpgradeImpact={onNavigateToUpgradeImpact}
             capacityEnabled={capacityCardPossible}
           />
         ) : <ClusterHealthCard
