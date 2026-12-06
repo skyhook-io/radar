@@ -14,6 +14,7 @@ func TestParseHeader(t *testing.T) {
 		cost     bool
 		capacity bool
 		checks   bool
+		traffic  bool
 		any      bool
 	}{
 		{name: "absent"},
@@ -21,9 +22,10 @@ func TestParseHeader(t *testing.T) {
 		{name: "whitespace only", values: []string{" ,  , "}},
 		{name: "unknown ignored", values: []string{"ai,rightsizing,bogus"}},
 		{name: "single feature", values: []string{"cost"}, cost: true, any: true},
-		{name: "comma separated with spaces and case", values: []string{" Cost , checks , unknown "}, cost: true, checks: true, any: true},
-		{name: "all three", values: []string{"cost,capacity,checks"}, cost: true, capacity: true, checks: true, any: true},
-		{name: "multiple header lines", values: []string{"capacity", "checks"}, capacity: true, checks: true, any: true},
+		{name: "single traffic", values: []string{"traffic"}, traffic: true, any: true},
+		{name: "comma separated with spaces and case", values: []string{" Cost , checks , Traffic , unknown "}, cost: true, checks: true, traffic: true, any: true},
+		{name: "all four", values: []string{"cost,capacity,checks,traffic"}, cost: true, capacity: true, checks: true, traffic: true, any: true},
+		{name: "multiple header lines", values: []string{"capacity", "traffic"}, capacity: true, traffic: true, any: true},
 	}
 
 	for _, tc := range tests {
@@ -37,6 +39,9 @@ func TestParseHeader(t *testing.T) {
 			}
 			if d.Has(FeatureChecks) != tc.checks {
 				t.Errorf("Has(checks) = %v, want %v", d.Has(FeatureChecks), tc.checks)
+			}
+			if d.Has(FeatureTraffic) != tc.traffic {
+				t.Errorf("Has(traffic) = %v, want %v", d.Has(FeatureTraffic), tc.traffic)
 			}
 			if d.Has("unknown") {
 				t.Errorf("Has(unknown) = true, want false")
@@ -66,6 +71,17 @@ func TestContextHelpers(t *testing.T) {
 	if !IsDisabled(ctx, FeatureChecks) {
 		t.Error("expected checks disabled")
 	}
+	if IsDisabled(ctx, FeatureTraffic) {
+		t.Error("expected traffic enabled")
+	}
+
+	ctxTraffic := WithDisabled(context.Background(), ParseHeader("traffic"))
+	if !IsDisabled(ctxTraffic, FeatureTraffic) {
+		t.Error("expected traffic disabled")
+	}
+	if IsDisabled(ctxTraffic, FeatureCost) {
+		t.Error("expected cost enabled")
+	}
 }
 
 func TestMiddlewareParsesOnce(t *testing.T) {
@@ -81,7 +97,7 @@ func TestMiddlewareParsesOnce(t *testing.T) {
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
-	if !seen.Has(FeatureCost) || !seen.Has(FeatureChecks) || seen.Has(FeatureCapacity) {
+	if !seen.Has(FeatureCost) || !seen.Has(FeatureChecks) || seen.Has(FeatureCapacity) || seen.Has(FeatureTraffic) {
 		t.Fatalf("unexpected disabled set: %+v", seen)
 	}
 

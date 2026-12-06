@@ -15,6 +15,7 @@ const (
 	FeatureCost     = "cost"
 	FeatureCapacity = "capacity"
 	FeatureChecks   = "checks"
+	FeatureTraffic  = "traffic"
 
 	ErrCodeFeatureNotGranted = "feature_not_granted"
 )
@@ -24,6 +25,7 @@ type Disabled struct {
 	cost     bool
 	capacity bool
 	checks   bool
+	traffic  bool
 }
 
 type ctxKey struct{}
@@ -47,6 +49,8 @@ func ParseHeaderValues(values []string) Disabled {
 				d.capacity = true
 			case FeatureChecks:
 				d.checks = true
+			case FeatureTraffic:
+				d.traffic = true
 			}
 		}
 	}
@@ -62,6 +66,8 @@ func (d Disabled) Has(feature string) bool {
 		return d.capacity
 	case FeatureChecks:
 		return d.checks
+	case FeatureTraffic:
+		return d.traffic
 	default:
 		return false
 	}
@@ -69,7 +75,7 @@ func (d Disabled) Has(feature string) bool {
 
 // Any reports whether at least one known feature is disabled.
 func (d Disabled) Any() bool {
-	return d.cost || d.capacity || d.checks
+	return d.cost || d.capacity || d.checks || d.traffic
 }
 
 // WithDisabled returns a derived context carrying d.
