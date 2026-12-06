@@ -10,6 +10,7 @@ import { TrafficFlowListProvider } from './TrafficFlowListContext'
 import { Filter, Plug, List, Activity, AlertTriangle, Clock, Crosshair, X } from 'lucide-react'
 import { TrafficFocusSearch } from './TrafficFocusSearch'
 import { TrafficSourcePill } from './TrafficSourcePill'
+import { TrafficNoHttpNote } from './TrafficNoHttpNote'
 import { TrafficGraphTooLarge } from './TrafficGraphTooLarge'
 import { TrafficGraphUnavailable } from './TrafficGraphUnavailable'
 import { isCancelledError, useQueryClient } from '@tanstack/react-query'
@@ -20,7 +21,7 @@ import { useDesktopBlobDownload } from '../../hooks/useDesktopDownload'
 import { Tooltip } from '../ui/Tooltip'
 import { SEVERITY_TEXT } from '@skyhook-io/k8s-ui/utils/badge-colors'
 import { DURATION_DOCK } from '@skyhook-io/k8s-ui/utils/animation'
-import { matchesStatusRanges, bucketsFromCounts, bucketsFromStatus, isRateBasedSource, reportsVolumeCounts, keepAvailable, effectiveThreshold, volumeUnit, type VolumeUnit, isExternalKind, groupAddonFlows, mergeFlowVolume, collapseInternetFlows, coverageLabel, type GraphFlow, endpointPair, graphEndpoint, graphEndpointId, mergeRawPairs, mergeEdgePortInto, selectedEdgeMatcher, selectionRawPairs, selectionMatch, graphSize, GRAPH_DRAW_BUDGET, GRAPH_DRAW_CEILING, parseFocus, focusParam, focusId, focusNeighborhood, touchesFocus, endpointSummaries, namespaceSummaries, verdictChoices, type TrafficFocus, warningRetries, warningBannerTitle, emptyWarningHeadline, rateWindowSeconds } from './trafficFilters'
+import { matchesStatusRanges, bucketsFromCounts, bucketsFromStatus, isRateBasedSource, reportsVolumeCounts, sourceNeverRecordsL7, flowsHaveL7, keepAvailable, effectiveThreshold, volumeUnit, type VolumeUnit, isExternalKind, groupAddonFlows, mergeFlowVolume, collapseInternetFlows, coverageLabel, type GraphFlow, endpointPair, graphEndpoint, graphEndpointId, mergeRawPairs, mergeEdgePortInto, selectedEdgeMatcher, selectionRawPairs, selectionMatch, graphSize, GRAPH_DRAW_BUDGET, GRAPH_DRAW_CEILING, parseFocus, focusParam, focusId, focusNeighborhood, touchesFocus, endpointSummaries, namespaceSummaries, verdictChoices, type TrafficFocus, warningRetries, warningBannerTitle, emptyWarningHeadline, rateWindowSeconds } from './trafficFilters'
 
 // Where a warning about which cluster the traffic belongs to points: how the map
 // keeps to this cluster in a shared metrics store, and how to set its label.
@@ -583,10 +584,7 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
   // Filter flows based on user preferences
   // Note: namespace filtering is done server-side via the global namespace selector
   // Show L7 filters only when flows actually contain L7 data
-  const hasL7Data = useMemo(() => {
-    if (!flowsData?.aggregated) return false
-    return flowsData.aggregated.some(f => f.l7Protocol || f.topHTTPPaths || f.topDNSQueries)
-  }, [flowsData?.aggregated])
+  const hasL7Data = useMemo(() => flowsHaveL7(flowsData?.aggregated), [flowsData?.aggregated])
 
   const isRateBased = isRateBasedSource(sourcesData?.active)
   // A count threshold would hide every edge of a source that reports no counts.
@@ -1453,6 +1451,7 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
                       onRetry={() => handleConnect(true)}
                     />
                   )}
+                  {activeSource && !hasL7Data && sourceNeverRecordsL7(activeSource.name) && <TrafficNoHttpNote />}
                 </div>
 
                 {/* Top-right: stats + actions */}

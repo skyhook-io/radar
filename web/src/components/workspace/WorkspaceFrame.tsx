@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useLocation } from 'react-router-dom'
-import { DialogPortal, ResourcesSidebar, type SelectedKindInfo, type SidebarCategoryWorkspace } from '@skyhook-io/k8s-ui'
+import { DialogPortal, ResourcesSidebar, Tooltip, type SelectedKindInfo, type SidebarCategoryWorkspace } from '@skyhook-io/k8s-ui'
 import { PanelLeft, X } from 'lucide-react'
 import { useAPIResources } from '../../api/apiResources'
 import { usePinnedKinds } from '../../hooks/useFavorites'
@@ -24,7 +24,7 @@ export function WorkspaceFrame({
   /** The kind whose row is highlighted, when the screen is one object of it rather than a destination. */
   selectedKind?: SelectedKindInfo | null
   compactNavigation: boolean
-  children: ReactNode
+  children: ReactNode | ((navigation: ReactNode) => ReactNode)
 }) {
   const location = useLocation()
   const navigate = useWorkspaceNavigate()
@@ -33,6 +33,19 @@ export function WorkspaceFrame({
   const { data: apiResources } = useAPIResources()
   const { data: counts } = useResourceCounts(namespaces)
   const { pinned, togglePin, isPinned } = usePinnedKinds()
+  const inlineNavigation = typeof children === 'function'
+  const navigation = compactNavigation && (
+    <button
+      type="button"
+      aria-haspopup="dialog"
+      aria-expanded={navigationOpen}
+      onClick={() => setNavigationOpen(true)}
+      className={inlineNavigation ? 'btn-secondary inline-flex items-center gap-1.5 p-1.5 text-xs' : 'btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 text-xs'}
+    >
+      <PanelLeft className="h-3.5 w-3.5" />
+      {inlineNavigation ? <span className="sr-only phone:not-sr-only group-[.workspace-navigation-bar]:not-sr-only">Resources</span> : 'Resources'}
+    </button>
+  )
 
   const selectKind = useCallback(
     (kind: SelectedKindInfo) => {
@@ -63,8 +76,12 @@ export function WorkspaceFrame({
         <div className="flex min-h-0 flex-1">{sidebar}</div>
       </DialogPortal>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-theme-base">
-        {compactNavigation && <div className="border-b border-theme-border px-5 py-2"><button type="button" aria-haspopup="dialog" aria-expanded={navigationOpen} onClick={() => setNavigationOpen(true)} className="btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 text-xs"><PanelLeft className="h-3.5 w-3.5" />Resources</button></div>}
-        {children}
+        {typeof children === 'function' ? children(navigation && <Tooltip content="Resources" delay={150}>{navigation}</Tooltip>) : (
+          <>
+            {navigation && <div className="border-b border-theme-border px-5 py-2">{navigation}</div>}
+            {children}
+          </>
+        )}
       </div>
     </div>
   )

@@ -79,7 +79,8 @@ the second half of that command.
 
 GKE Standard clusters with network policy enabled run Calico 3.30 or later
 (`calico-node` in `kube-system`), but GKE doesn't run Goldmane. Radar ships a
-manifest that adds it:
+manifest that adds it. Read the security note below first: this Goldmane runs
+without TLS.
 
 ```sh
 kubectl apply -f https://raw.githubusercontent.com/skyhook-io/radar/main/deploy/calico-goldmane/gke.yaml
@@ -144,11 +145,15 @@ kubectl apply -f https://raw.githubusercontent.com/skyhook-io/radar/main/deploy/
 
 ### What the setup Job can do
 
-To read GKE's Calico version from `calico-node` and to roll Goldmane back, the
-Job gets read access to the `calico-node` DaemonSet in `kube-system` and
-update access to the `goldmane` Deployment.
+To read GKE's Calico version from `calico-node`, point Calico at Goldmane and
+roll Goldmane back, the Job gets read access to the `calico-node` DaemonSet in
+`kube-system`, update access to the `goldmane` Deployment, and read and patch
+access to the cluster-wide `default` FelixConfiguration.
 
 ### Remove it
+
+These commands remove both FelixConfiguration settings the setup wrote. If you
+had set either one before installing, set it back instead.
 
 ```sh
 kubectl patch felixconfigurations.crd.projectcalico.org default --type json \

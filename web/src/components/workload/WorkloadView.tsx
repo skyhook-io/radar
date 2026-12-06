@@ -315,6 +315,7 @@ interface WorkloadViewProps {
   onBack: () => void
   hideBackButton?: boolean
   compactHeader?: boolean
+  utilityActionsInTabs?: boolean
   onNavigateToResource?: NavigateToResource
   onCollapseToDrawer?: () => void
   expanded?: boolean

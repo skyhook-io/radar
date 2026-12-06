@@ -229,6 +229,8 @@ type WorkloadViewBaseProps = {
    * workload picker in Radar Cloud. Absent in standalone Radar.
    */
   scopeControls?: ReactNode
+  /** Place investigate, share, and refresh beside the tabs in a compact header. */
+  utilityActionsInTabs?: boolean
   /** Hide WorkloadView's own breadcrumb/identity header when a host page owns that chrome. */
   compactHeader?: boolean
   /** High-confidence containment context for resources whose controller ownership is reliable, currently Pods. */
@@ -536,6 +538,7 @@ export function WorkloadView({
   truncateName = false,
   hideBackButton,
   scopeControls,
+  utilityActionsInTabs = false,
   compactHeader,
   ownershipContext,
   onOpenApplication,
@@ -1380,7 +1383,7 @@ export function WorkloadView({
             <h1 className="min-w-0 text-lg font-semibold text-theme-text-primary truncate">{name}</h1>
           </Tooltip>
         ) : (
-          <h1 className="text-lg font-semibold text-theme-text-primary truncate">{name}</h1>
+          <h1 title={name} className="text-lg font-semibold text-theme-text-primary truncate">{name}</h1>
         )}
         <Tooltip content="Copy name" delay={150}>
           <button
@@ -1393,6 +1396,30 @@ export function WorkloadView({
         </Tooltip>
       </>
     )
+  const wrapHeader = inlineBadges && !truncateName
+  const utilityActions = (
+    <>
+      {diagnoseAction}
+      {shareAction}
+      <Tooltip content="Refresh" delay={150} position="bottom">
+        <button
+          onClick={() => refetch()}
+          disabled={isRefreshAnimating}
+          className={clsx(
+            'p-1.5 hover:bg-theme-elevated rounded disabled:opacity-50 transition-colors duration-500',
+            !utilityActionsInTabs && !wrapHeader && 'mt-0.5',
+            refreshPhase === 'success' ? 'text-emerald-400' : 'text-theme-text-secondary hover:text-theme-text-primary'
+          )}
+          aria-label="Refresh"
+        >
+          {refreshPhase === 'success'
+            ? <Check className="w-5 h-5 stroke-[2.5]" />
+            : <RefreshCw className={clsx('w-5 h-5', refreshPhase === 'spinning' && 'animate-spin')} />
+          }
+        </button>
+      </Tooltip>
+    </>
+  )
   return (
     <OperationalIssuesShownContext.Provider value={!!hasOperationalIssues || !!operationalIssuesPending}>
     <DetailShell
@@ -1408,7 +1435,7 @@ export function WorkloadView({
           {namespace && namespace !== '_' && namespaceNote}
         </div>
       }
-      wrapHeader={inlineBadges && !truncateName}
+      wrapHeader={wrapHeader}
       subheader={resourceGone ? undefined : subheader}
       nav={
         breadcrumb || hideBackButton ? undefined : (
@@ -1517,29 +1544,12 @@ export function WorkloadView({
       headerActions={
         <>
           {headerActions}
-          {diagnoseAction}
-          {shareAction}
-          <Tooltip content="Refresh" delay={150} position="bottom">
-            <button
-              onClick={() => refetch()}
-              disabled={isRefreshAnimating}
-              className={clsx(
-                'p-1.5 mt-0.5 hover:bg-theme-elevated rounded disabled:opacity-50 transition-colors duration-500',
-                refreshPhase === 'success' ? 'text-emerald-400' : 'text-theme-text-secondary hover:text-theme-text-primary'
-              )}
-              aria-label="Refresh"
-            >
-              {refreshPhase === 'success'
-                ? <Check className="w-5 h-5 stroke-[2.5]" />
-                : <RefreshCw className={clsx('w-5 h-5', refreshPhase === 'spinning' && 'animate-spin')} />
-              }
-            </button>
-          </Tooltip>
+          {!utilityActionsInTabs && utilityActions}
           {onCollapseToDrawer && (
             <Tooltip content="Collapse to drawer" delay={150} position="bottom">
               <button
                 onClick={onCollapseToDrawer}
-                className="p-1.5 mt-0.5 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded-lg transition-colors"
+                className={clsx('p-1.5 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded-lg transition-colors', !wrapHeader && 'mt-0.5')}
                 aria-label="Collapse to drawer"
               >
                 <Minimize2 className="w-5 h-5" />
@@ -1551,7 +1561,7 @@ export function WorkloadView({
       tabs={allTabs}
       activeTab={effectiveTab}
       onTabChange={handleSetTab}
-      scopeControls={scopeControls}
+      scopeControls={utilityActionsInTabs ? <>{scopeControls}{utilityActions}</> : scopeControls}
       tabStripEnd={<ResourceActionsBar key={actionsBarKey} resource={selectedResource} data={resource} hideLogs {...actionsBarPropsForState} />}
       wrapTabStripEnd
       overlay={saveSuccess ? <SaveSuccessAnimation /> : null}

@@ -2067,10 +2067,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           navbar is never squeezed by it — these thresholds react to real window width. */}
       {!embedded && (
       <header className="@container relative z-50 flex items-center justify-between px-4 py-2 bg-theme-base/90 backdrop-blur-sm border-b border-theme-border/50">
-        {/* Fixed width keeps the omnibar steady as cluster and namespace names change. */}
-        <div className="flex items-center gap-4 shrink-0 w-[492px]">
+        {/* The reserved width keeps search steady as cluster and namespace names change. */}
+        <div className="flex w-[492px] min-w-0 items-center gap-4">
           <div className="flex items-center gap-2 min-w-0 flex-1">
-            <ScopePill>
+            <ScopePill className="min-w-0 shrink!">
               <ContextSwitcher ref={contextSwitcherRef} variant="segment" />
               <NamespaceSwitcher
                 key={namespacePickerFlash}
@@ -2134,14 +2134,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           </div>
         </div>
 
-        {/* Center: omnibar — standalone search + command surface (the ⌘K entry).
-            Its container is one of three EQUAL flex-1 columns (see the left/right
-            groups): equal side columns keep this middle column — and the search
-            box centered in it — pinned regardless of how wide the left-side
-            chrome gets (cluster name, namespace label, "Discovering…" /
-            "Disconnected" text). Overflowing side content truncates instead of
-            dragging the box. Same pattern as Radar Hub's ClusterTopBar. */}
-        <div className="hidden @min-[720px]:flex flex-1 justify-center min-w-0 px-3">
+        <div className="hidden @min-[720px]:flex min-w-56 flex-1 justify-center px-3">
           <RadarOmnibar
             ref={omnibarRef}
             onNavigateView={(view) => setMainView(view)}

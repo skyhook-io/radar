@@ -7,6 +7,8 @@ import { AlertBanner } from '../ui/drawer-components'
 
 import { HealthStatusBadge, SyncStatusBadge } from './GitOpsStatusBadge'
 import { GitOpsIssuesBand, GitOpsStatusStrip } from './insights'
+import { gitOpsSummaryParts } from './insights/GitOpsInsightViews'
+import { compactSource } from './insights/insights-helpers'
 import { GitOpsHealthSourceNotice } from './GitOpsHealthSourceNotice'
 import { Tooltip } from '../ui/Tooltip'
 import { RadarUpgradeNote, radarUpgradeNoteText } from '../ui/RadarUpgradeNote'
@@ -79,6 +81,7 @@ export interface GitOpsDetailMetadata {
   // string — formatSourceRepo, formatDestination, etc.
   project?: string
   repository?: string
+  sources?: Array<{ repository?: string; path?: string; chart?: string; ref?: string }>
   path?: string
   chart?: string
   destination?: string
@@ -365,6 +368,16 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
   const argoSyncDisabled = effectiveSuspended || terminating || argoOperationInProgress || !!props.actionDisabledReasons?.['sync']
   const resumeUpgrade = isArgoApp && argo && !argo.autoSyncEnabled ? argo.resumeUpgrade ?? null : null
   const resumeBlockedReason = isArgoApp && argo && !argo.autoSyncEnabled ? argo.resumeBlockedReason : undefined
+  const parts = terminating ? null : gitOpsSummaryParts(insight, renderRevisionMeta)
+  const coverageWarnings = [...new Set([...(warnings ?? []), ...(insight?.warnings ?? [])])]
+  const coverageNotice = !resourceLoading && !resourceError && coverageWarnings.length > 0 ? (
+    <AlertBanner
+      variant="warning"
+      title="Limited resource view"
+      items={coverageWarnings}
+      className="shrink-0 rounded-none border-x-0 border-t-0"
+    />
+  ) : null
   // graphFullscreen hides everything chrome-side; the body region expands.
   // Mirrors the OSS GitOpsDetailView shell behavior so the visual chrome
   // class set carries through.
@@ -375,84 +388,79 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-theme-base">
       {!fullscreen && (
-        <div className="shrink-0 border-b border-theme-border bg-theme-base px-4 py-3">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0">
-              {/* Breadcrumb row */}
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={onNavigateRoot}
-                  className="shrink-0 text-xs font-medium text-sky-500 transition-colors hover:text-sky-400"
-                >
-                  GitOps
-                </button>
-                <span className="shrink-0 text-xs text-theme-text-tertiary">/</span>
-                {parent && onNavigateParent && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={onNavigateParent}
-                      className="shrink-0 truncate max-w-[200px] text-xs font-medium text-sky-500 transition-colors hover:text-sky-400"
-                      title={`Open parent: ${parent.namespace ? `${parent.namespace}/` : ''}${parent.name}`}
-                    >
-                      {parent.namespace ? `${parent.namespace}/` : ''}{parent.name}
-                    </button>
-                    <span className="shrink-0 text-xs text-theme-text-tertiary">/</span>
-                  </>
-                )}
-                <h1 className="min-w-0 truncate text-lg font-semibold text-theme-text-primary">
-                  {identity.namespace ? `${identity.namespace}/` : ''}{identity.name}
-                </h1>
-                {/* Status badges suppressed on Terminating — last-observed
-                    sync/health values become stale the moment deletion is
-                    initiated; the Terminating chip becomes the sole status
-                    indicator. */}
-                {status && !terminating && (
-                  <>
-                    <SyncStatusBadge sync={status.sync} suspended={effectiveSuspended} />
-                    {!effectiveSuspended && <HealthStatusBadge health={status.health} />}
-                  </>
-                )}
-                {terminating && (
-                  <Tooltip content={terminatingChipTooltip}>
-                    <span className="badge border border-orange-500/40 bg-orange-500/10 text-orange-400">
-                      <Trash2 className="h-3 w-3" />
-                      Terminating
-                    </span>
-                  </Tooltip>
-                )}
-                {identity.toolLabel && (
-                  <span className="inline-flex shrink-0 items-center rounded border border-theme-border bg-theme-hover/50 px-1.5 py-0.5 text-[11px] font-medium text-theme-text-secondary">
-                    {identity.toolLabel} · {identity.kindLabel}
-                  </span>
-                )}
-                {isFleetContext && destinationCluster && (
-                  // Cross-cluster lineage chip — fleet-only. Renders the
-                  // destination cluster alongside the tool/kind chip so
-                  // operators see at a glance which cluster the workloads
-                  // actually live in. Clickable navigation lives one level
-                  // up (the chip in the fleet list page) so the detail
-                  // header stays compact.
-                  <span className="inline-flex shrink-0 items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-[11px] font-medium text-sky-400">
-                    Deployed to: {destinationCluster.name}
-                  </span>
-                )}
-              </div>
-              {/* Spec/config row */}
-              {detail && (
-                <div className="mt-2 flex flex-wrap gap-x-5 gap-y-0.5 text-[11px] text-theme-text-tertiary">
-                  <AppFact label="Project" value={detail.project || '-'} />
-                  {detail.repository && <AppFact label="Source" value={detail.repository} />}
-                  {detail.path && <AppFact label="Path" value={detail.path} />}
-                  {detail.chart && <AppFact label="Chart" value={detail.chart} />}
-                  <AppFact label="Destination" value={detail.destination || '-'} />
-                  {detail.autoSyncMode && <AppFact label="Sync mode" value={detail.autoSyncMode === 'Manual' ? 'Auto-sync off' : detail.autoSyncMode} />}
-                </div>
+        <div className="shrink-0 border-b border-theme-border bg-theme-base px-4 py-2.5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={onNavigateRoot}
+                className="shrink-0 text-xs font-medium text-sky-500 transition-colors hover:text-sky-400"
+              >
+                GitOps
+              </button>
+              <span className="shrink-0 text-xs text-theme-text-tertiary">/</span>
+              {parent && onNavigateParent && (
+                <>
+                  <button
+                    type="button"
+                    onClick={onNavigateParent}
+                    className="shrink-0 truncate max-w-[200px] text-xs font-medium text-sky-500 transition-colors hover:text-sky-400"
+                    title={`Open parent: ${parent.namespace ? `${parent.namespace}/` : ''}${parent.name}`}
+                  >
+                    {parent.namespace ? `${parent.namespace}/` : ''}{parent.name}
+                  </button>
+                  <span className="shrink-0 text-xs text-theme-text-tertiary">/</span>
+                </>
               )}
+              <h1 className="min-w-0 truncate text-lg font-semibold text-theme-text-primary">
+                {identity.namespace ? `${identity.namespace}/` : ''}{identity.name}
+              </h1>
+              {/* Status badges suppressed on Terminating — last-observed
+                  sync/health values become stale the moment deletion is
+                  initiated; the Terminating chip becomes the sole status
+                  indicator. */}
+              {status && !terminating && (
+                <>
+                  <SyncStatusBadge sync={status.sync} suspended={effectiveSuspended} />
+                  {!effectiveSuspended && <HealthStatusBadge health={status.health} />}
+                </>
+              )}
+              {terminating && (
+                <Tooltip content={terminatingChipTooltip}>
+                  <span className="badge border border-orange-500/40 bg-orange-500/10 text-orange-400">
+                    <Trash2 className="h-3 w-3" />
+                    Terminating
+                  </span>
+                </Tooltip>
+              )}
+              {identity.toolLabel && (
+                <span className="inline-flex shrink-0 items-center rounded border border-theme-border bg-theme-hover/50 px-1.5 py-0.5 text-[11px] font-medium text-theme-text-secondary">
+                  {identity.toolLabel} · {identity.kindLabel}
+                </span>
+              )}
+              {isFleetContext && destinationCluster && (
+                // Cross-cluster lineage chip — fleet-only. Renders the
+                // destination cluster alongside the tool/kind chip so
+                // operators see at a glance which cluster the workloads
+                // actually live in. Clickable navigation lives one level
+                // up (the chip in the fleet list page) so the detail
+                // header stays compact.
+                <span className="inline-flex shrink-0 items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-[11px] font-medium text-sky-400">
+                  Deployed to: {destinationCluster.name}
+                </span>
+              )}
+              {parts?.operation}
             </div>
-            {/* Action buttons, with the reason some are disabled right beneath them */}
-            <div className="flex flex-col items-end gap-1">
+            {parts?.timing && <div className="mt-1 shrink-0 text-[11px] text-theme-text-tertiary">{parts.timing}</div>}
+          </div>
+          <div className="mt-2 flex flex-wrap items-center justify-end gap-x-4 gap-y-1.5">
+            {!terminating && (detail || parts?.revision) && (
+              <AppMetadata key={JSON.stringify([identity.namespace, identity.name, identity.kind])} detail={detail} revision={parts?.revision} />
+            )}
+            {terminating && detail?.destination && (
+              <div className="min-w-0 text-[11px]"><AppFact label="Destination" value={detail.destination} /></div>
+            )}
+            <div className="ml-auto flex max-w-full flex-col items-end gap-1">
               <div className="flex flex-wrap items-center justify-end gap-2">
                 {isArgoApp && argo && (
                   <>
@@ -613,8 +621,10 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
       )}
       {!fullscreen && (
         <>
-          <GitOpsStatusStrip insight={insight ?? undefined} loading={insightLoading} renderRevisionMeta={renderRevisionMeta} />
-          <GitOpsHealthSourceNotice summary={insight?.summary} changes={insight?.changes} docsUrl={healthDocsUrl} remoteDestinationHint={remoteDestinationHint} onOpenSettings={onOpenSettings} settingsNote={settingsNote} />
+          {coverageNotice}
+          {(terminating || insightLoading) && <GitOpsStatusStrip insight={insight ?? undefined} loading={insightLoading} renderRevisionMeta={renderRevisionMeta} />}
+          {parts?.progress && <div className="shrink-0 border-b border-theme-border px-4 py-1.5">{parts.progress}</div>}
+          <GitOpsHealthSourceNotice compact summary={insight?.summary} changes={insight?.changes} docsUrl={healthDocsUrl} remoteDestinationHint={remoteDestinationHint} onOpenSettings={onOpenSettings} settingsNote={settingsNote} />
           <GitOpsIssuesBand
             issues={insight?.issues}
             terminating={terminating}
@@ -658,14 +668,7 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
         <div className="p-4 text-sm text-red-500">Failed to load GitOps view: {resourceError.message}</div>
       ) : (
         <div className={bodyShellClass}>
-          {((warnings?.length ?? 0) > 0 || (insight?.warnings?.length ?? 0) > 0) && (
-            <AlertBanner
-              variant="warning"
-              title="Limited resource view"
-              items={[...new Set([...(warnings ?? []), ...(insight?.warnings ?? [])])]}
-              className="shrink-0 rounded-none border-x-0 border-t-0"
-            />
-          )}
+          {fullscreen && coverageNotice}
           <div className="flex shrink-0 items-center justify-between gap-3 border-b border-theme-border bg-theme-base px-4 py-2">
             <div className="flex items-center gap-1 rounded-md border border-theme-border bg-theme-surface p-1">
               <ViewButton active={activeTab === 'topology'} icon={GitBranch} label="Topology" onClick={() => onTabChange('topology')} />
@@ -679,7 +682,10 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
             ) : (
               renderTabBarCounts?.({ tab: activeTab })
             )}
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+              {!fullscreen && activeTab !== 'changes' && parts?.attention && (
+                <span className="text-right text-[11px] text-theme-text-secondary">Resources: {parts.attention}</span>
+              )}
               {renderTabBarAccessory?.({ tab: activeTab, fullscreen })}
               {activeTab === 'topology' && (
                 <button
@@ -706,6 +712,55 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
 // AppFact, ActionButton, ViewButton are tightly coupled to the layout's
 // visual language; if a caller needs them standalone we can export later.
 // ---------------------------------------------------------------------------
+
+function AppMetadata({ detail, revision }: { detail?: GitOpsDetailMetadata; revision?: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  const { panelId, buttonProps } = useDisclosure(open)
+  const sourcePath = detail?.path || detail?.chart
+  const source = detail?.repository
+    ? [compactSource(detail.repository), sourcePath].filter(Boolean).join(' · ')
+    : sourcePath
+  const sources = detail?.sources ?? []
+  const hasDetails = detail?.repository || sourcePath || detail?.project || sources.length > 0
+  return (
+    <div className="min-w-0 flex-[1_1_28rem] text-[11px] text-theme-text-tertiary">
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+        <div className="flex min-w-0 max-w-full items-center gap-2.5 [&>*]:min-w-0">
+          {sources.length > 1
+            ? <span className="shrink-0 font-medium text-theme-text-primary">{sources.length} sources</span>
+            : source && <AppFact label="Source" value={source} />}
+          {hasDetails && (
+            <button type="button" {...buttonProps} onClick={() => setOpen(!open)} className="inline-flex shrink-0 items-center gap-0.5 text-accent-text hover:underline">
+              App details <CollapseChevron open={open} />
+            </button>
+          )}
+        </div>
+        {detail?.destination && <AppFact label="Destination" value={detail.destination} />}
+        {detail?.autoSyncMode && <AppFact label="Sync mode" value={detail.autoSyncMode === 'Manual' ? 'Auto-sync off' : detail.autoSyncMode} />}
+        {detail?.project && detail.project !== 'default' && <AppFact label="Project" value={detail.project} />}
+        {revision}
+      </div>
+      <Collapse open={open} id={panelId}>
+        <dl className="mt-2 grid max-h-48 grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1 overflow-auto [overflow-wrap:anywhere]">
+          {detail?.project && <AppDetailFact label="Project" value={detail.project} />}
+          {sources.length > 1 ? sources.map(({ repository, path, chart, ref }, index) => (
+            <AppDetailFact key={index} label={`Source ${index + 1}`} value={[repository, path, chart, ref && `$${ref}`].filter(Boolean).join(' · ') || 'Source details unavailable'} />
+          )) : (
+            <>
+              {detail?.repository && <AppDetailFact label="Repository" value={detail.repository} />}
+              {detail?.path && <AppDetailFact label="Path" value={detail.path} />}
+              {detail?.chart && <AppDetailFact label="Chart" value={detail.chart} />}
+            </>
+          )}
+        </dl>
+      </Collapse>
+    </div>
+  )
+}
+
+function AppDetailFact({ label, value }: { label: string; value: string }) {
+  return <><dt>{label}</dt><dd className="text-theme-text-primary">{value}</dd></>
+}
 
 function AppFact({ label, value }: { label: string; value: string }) {
   // inline-flex sizes each fact to its content; flex-wrap on the parent

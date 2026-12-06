@@ -1564,13 +1564,14 @@ a rule with the same name, the file first by name wins.
 ### Rules from Radar Cloud
 
 An organization owner keeps one rules document for the whole organization in
-Radar Cloud, under **Settings → Integrations → Relationship rules**: start from
-the example or load a `.yaml`, `.yml` or `.json` file, and save, or remove it.
+Radar Cloud, under **Settings → Integrations → Your resource kinds**, with
+**Add rules** or **Edit rules**: start from the example or load a `.yaml`,
+`.yml` or `.json` file, and save, or remove it.
 Saving replaces the whole document. A document with problems is refused, with
 each problem named by rule and field. Members can read and download it.
 
 Connected clusters apply a saved document within seconds, and a cluster that
-was offline picks it up when it reconnects. Clusters need Radar 1.23.0 or
+was offline picks it up when it reconnects. Clusters need Radar 1.22.2 or
 later. Check a rule in Related Resources as [above](#check-that-a-rule-works);
 if no link shows, check that the cluster's Radar can list and watch the rule's
 kinds ([Limits](#limits)).

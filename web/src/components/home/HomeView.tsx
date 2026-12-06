@@ -148,6 +148,7 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
               dataUpdatedAt={dataUpdatedAt}
               onRefresh={() => refetch()}
               connectionState={connection.state}
+              className="@max-[900px]/cluster-health:whitespace-normal"
             />
           }
           health={data.health}

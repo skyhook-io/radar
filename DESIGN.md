@@ -209,6 +209,15 @@ Go text uses `pkg/timeutil.FormatAgeShort`, with the same tiers.
 
 ## 5. Layout Principles
 
+### Detail page headers
+
+Put breadcrumbs, the current object and its status on the first row. Align the
+view's freshness or last activity at the right when it is available. Put the
+source, destination and other essential context on the next row, with actions
+right-aligned. Move the action group to a third row if the pane is too narrow.
+Keep critical warnings visible below the header. Use a disclosure for optional
+metadata and complete diagnostics.
+
 ### Spacing
 Standard Tailwind spacing scale. No custom base unit.
 

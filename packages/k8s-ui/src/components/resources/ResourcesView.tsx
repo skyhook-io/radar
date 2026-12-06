@@ -829,9 +829,9 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   services: [
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-48' },
-    { key: 'type', label: 'Type', width: 'w-28', sizing: 'fit' },
-    { key: 'selector', label: 'Selector', width: 'w-48', sizing: 'grow', growWeight: 2 },
-    { key: 'endpoints', label: 'Endpoints', width: 'w-24', sizing: 'fit' },
+    { key: 'type', label: 'Type', width: 'w-32', sizing: 'fit' },
+    { key: 'selector', label: 'Selector', width: 'w-40', sizing: 'grow', growWeight: 2 },
+    { key: 'endpoints', label: 'Endpoints', width: 'w-32', sizing: 'fit' },
     { key: 'ports', label: 'Ports', width: 'w-40', sizing: 'fit' },
     { key: 'externalIP', label: 'External', width: 'w-40', dropOrder: 1 },
     { key: 'age', label: 'Age', width: 'w-24' },
