@@ -1,6 +1,8 @@
 import { useMemo, type ReactNode } from 'react'
 import { clsx } from 'clsx'
-import { useResources, useTopNodeMetrics, type DashboardResponse, type TopNodeMetrics } from '../../api/client'
+import { useCapacityOverview, useResources, useTopNodeMetrics, type DashboardResponse, type TopNodeMetrics } from '../../api/client'
+import { parseQuantity } from '@skyhook-io/k8s-ui/utils/format'
+import { coverageIsLowerBound, humanizeCode } from '../../components/capacity/shared'
 import type { ExtendedMainView } from '../../types'
 import { SplitBar, TONE_TEXT, type CardTone } from './LabCard'
 
@@ -99,7 +101,7 @@ function Tile({ node }: { node: NodeTile }) {
   )
 }
 
-function PoolRow({ pool }: { pool: Pool }) {
+function PoolRow({ pool, reserved }: { pool: Pool; reserved?: { cpu?: number; memory?: number } }) {
   const counts = pool.nodes.reduce<Record<NodeState, number>>((acc, n) => ({ ...acc, [n.state]: acc[n.state] + 1 }), { ready: 0, pressure: 0, cordoned: 0, notready: 0 })
   const bad = counts.notready + counts.pressure
   return (
@@ -113,7 +115,14 @@ function PoolRow({ pool }: { pool: Pool }) {
         </div>
       </div>
       {pool.nodes.length <= MAX_TILES ? (
-        <div className="flex flex-wrap gap-1">{pool.nodes.map((node) => <Tile key={node.name} node={node} />)}</div>
+        <div className="flex items-center gap-3">
+          <div className="flex flex-wrap gap-1">{pool.nodes.map((node) => <Tile key={node.name} node={node} />)}</div>
+          {reserved && (
+            <span className="ml-auto whitespace-nowrap text-[11px] tabular-nums text-theme-text-tertiary" title="Share of the pool's allocatable CPU and memory already requested by its pods">
+              {reserved.cpu !== undefined ? `${reserved.cpu}%` : '—'} CPU · {reserved.memory !== undefined ? `${reserved.memory}%` : '—'} mem reserved
+            </span>
+          )}
+        </div>
       ) : (
         <div className="flex items-center gap-3">
           <SplitBar className="max-w-[220px]" parts={[{ value: counts.ready, tone: 'ok' }, { value: counts.cordoned, tone: 'quiet' }, { value: counts.pressure, tone: 'warn' }, { value: counts.notready, tone: 'crit' }]} />
@@ -179,8 +188,11 @@ interface WorkloadRow {
   quiet?: number
 }
 
-export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNavigateToView }: {
+export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNavigateToView, fold, capacityEnabled }: {
   data: DashboardResponse
+  /** Capacity and Storage live in this section instead of their own cards. */
+  fold?: boolean
+  capacityEnabled?: boolean
   namespaces: string[]
   freshness: ReactNode
   onNavigateToKind: (kind: string, group?: string, filters?: Record<string, string[]>) => void
@@ -188,6 +200,22 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
 }) {
   const { data: nodes } = useResources<unknown>('nodes')
   const { data: nodeMetrics } = useTopNodeMetrics({ enabled: data.metricsServerAvailable })
+  const { data: capacity } = useCapacityOverview({ enabled: !!fold && !!capacityEnabled })
+  const reservedByPool = useMemo(() => {
+    const out = new Map<string, { cpu?: number; memory?: number }>()
+    for (const g of capacity?.groups ?? []) {
+      const share = (resource: string) => {
+        const alloc = parseQuantity(g.allocatable?.resources[resource]) ?? 0
+        const req = parseQuantity(g.scheduledRequests?.resources[resource]) ?? 0
+        return alloc ? Math.round((req / alloc) * 100) : undefined
+      }
+      out.set(g.name, { cpu: share('cpu'), memory: share('memory') })
+    }
+    return out
+  }, [capacity])
+  const waiting = capacity?.summary.pendingPodCount ?? 0
+  const waitingFloor = capacity && coverageIsLowerBound(capacity.coverage.pods) ? '≥' : ''
+  const capacityAction = (capacity?.summary.actions ?? []).find((a) => a.highestSeverity === 'critical' || a.highestSeverity === 'warning')
   const pools = useMemo(() => groupPools((nodes as unknown[] | undefined) ?? [], nodeMetrics), [nodes, nodeMetrics])
   const c = withZeros(data.resourceCounts)
   const m = data.metrics
@@ -208,6 +236,7 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
     { label: 'Jobs', kind: 'jobs', ok: c.jobs.total - c.jobs.active, warn: 0, bad: 0, quiet: c.jobs.active, total: c.jobs.total, note: [c.jobs.active && `${c.jobs.active} running`, c.jobs.failed && `${c.jobs.failed} failed pod runs`].filter(Boolean).join(' · ') || undefined, noteTone: c.jobs.failed ? 'warn' : 'quiet' },
     { label: 'CronJobs', kind: 'cronjobs', ok: c.cronJobs.total - (c.cronJobs.suspended ?? 0), warn: 0, bad: 0, quiet: c.cronJobs.suspended ?? 0, total: c.cronJobs.total, note: c.cronJobs.suspended ? `${c.cronJobs.suspended} suspended` : undefined, noteTone: 'quiet' },
     { label: 'Pods', kind: 'pods', ok: h.healthy, warn: h.warning, bad: h.error, total: h.healthy + h.warning + h.error, note: [h.warning && `${h.warning} not ready`, h.error && `${h.error} failing`].filter(Boolean).join(' · ') || undefined, noteTone: h.error ? 'crit' : 'warn' },
+    ...(fold ? [{ label: 'Volume claims', kind: 'persistentvolumeclaims', ok: c.pvcs.bound, warn: c.pvcs.pending, bad: c.pvcs.unbound, total: c.pvcs.total, note: [c.pvcs.pending && `${c.pvcs.pending} pending`, c.pvcs.unbound && `${c.pvcs.unbound} lost`].filter(Boolean).join(' · ') || undefined, noteTone: c.pvcs.unbound ? 'crit' : 'warn' } as WorkloadRow] : []),
   ].filter((row) => row.total > 0) as WorkloadRow[]
   const workloadTotal = c.deployments.total + c.statefulSets.total + c.daemonSets.total + c.cronJobs.total
   const failing = c.deployments.unavailable + c.statefulSets.unready
@@ -240,8 +269,17 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
         >
           <div className="grid grid-cols-1 gap-x-8 gap-y-3 lg:grid-cols-[minmax(0,1fr)_240px]">
             <div className="divide-y divide-theme-border/50">
-              {pools.length ? pools.slice(0, 6).map((pool) => <PoolRow key={pool.name} pool={pool} />) : <div className="py-6 text-xs text-theme-text-tertiary">Reading nodes…</div>}
+              {pools.length ? pools.slice(0, 6).map((pool) => <PoolRow key={pool.name} pool={pool} reserved={fold ? reservedByPool.get(pool.name) : undefined} />) : <div className="py-6 text-xs text-theme-text-tertiary">Reading nodes…</div>}
               {pools.length > 6 && <div className="pt-1.5 text-xs text-theme-text-tertiary">+{pools.length - 6} more pools</div>}
+              {fold && (waiting > 0 || capacityAction) && (
+                <button type="button" onClick={() => onNavigateToView('capacity')} className="flex w-full items-center gap-2 pt-2 text-left text-xs hover:underline">
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
+                  <span className="text-amber-600 dark:text-amber-400">
+                    {waiting > 0 ? `${waitingFloor}${waiting} ${waiting === 1 ? 'pod' : 'pods'} waiting for room on a node` : humanizeCode(capacityAction!.code)}
+                  </span>
+                  <span className="ml-auto text-theme-text-tertiary">Capacity →</span>
+                </button>
+              )}
             </div>
             <div className="space-y-3">
               <Meter label="CPU" request={m?.cpu?.requestPercent} usage={m?.usageAvailable ? m?.cpu?.usagePercent : undefined} />
@@ -271,7 +309,7 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
                 key={row.kind}
                 type="button"
                 onClick={() => onNavigateToKind(row.kind)}
-                className="grid w-full grid-cols-[96px_minmax(0,1fr)_64px_minmax(0,128px)] items-center gap-3 rounded-md px-1.5 py-1.5 text-left hover:bg-theme-hover"
+                className="grid w-full grid-cols-[104px_minmax(0,1fr)_64px_minmax(0,128px)] items-center gap-3 rounded-md px-1.5 py-1.5 text-left hover:bg-theme-hover"
               >
                 <span className="text-[13px] text-theme-text-secondary">{row.label}</span>
                 <SplitBar parts={[{ value: row.ok, tone: 'ok' }, { value: row.quiet ?? 0, tone: 'quiet' }, { value: row.warn, tone: 'warn' }, { value: row.bad, tone: 'crit' }]} />

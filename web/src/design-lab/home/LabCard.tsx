@@ -69,7 +69,7 @@ export function LabCard({
     <Frame
       {...(linkedBody ? {} : { type: 'button' as const, onClick: onNavigate })}
       className={clsx(
-        'group flex min-h-[188px] w-full flex-col rounded-xl bg-theme-surface text-left shadow-theme-sm transition-shadow hover:shadow-theme-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+        'lab-card group flex min-h-[188px] w-full flex-col rounded-xl bg-theme-surface text-left shadow-theme-sm transition-shadow hover:shadow-theme-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
         span === 2 && 'sm:col-span-2',
         !isCalm && (tone === 'crit' || tone === 'alert') && 'ring-1 ring-inset ring-red-500/25',
       )}

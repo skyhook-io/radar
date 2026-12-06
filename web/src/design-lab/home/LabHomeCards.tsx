@@ -36,13 +36,58 @@ interface Props {
   onNavigateToView: (view: ExtendedMainView, params?: Record<string, string>) => void
   onNavigateToResourceKind: (kind: string, group?: string, filters?: Record<string, string[]>) => void
   onNavigateToCerts?: () => void
+  /** Sections by the question each answers; Capacity and Storage move into the top section. */
+  grouped?: boolean
+  order?: string
 }
 
 // The lab's Home: a status grid where each card is either calm (a drawing and
 // one sentence) or shows what needs attention, then the four ways into the
 // cluster as full cards.
 export function LabHomeCards(props: Props) {
-  const { className, data, namespaces, helmData, crdsData, apiResources, vulnerabilities, capacityCardPossible, onNavigateToView, onNavigateToResourceKind, onNavigateToCerts } = props
+  const { className, data, namespaces, helmData, crdsData, apiResources, vulnerabilities, capacityCardPossible, onNavigateToView, onNavigateToResourceKind, onNavigateToCerts, grouped, order } = props
+  const networkPolicy = (
+    <NetworkPolicyCard
+      data={data}
+      onNavigate={() => {
+        const target = getNetworkPolicyResourceTarget(data.networkPolicyCoverage)
+        if (target) onNavigateToResourceKind(target.kind, target.group)
+        else onNavigateToView('resources')
+      }}
+    />
+  )
+  const certificates = <CertificatesCard data={data} onNavigate={onNavigateToCerts ?? (() => onNavigateToResourceKind('secrets', undefined, { type: ['TLS'] }))} />
+  if (grouped) {
+    const delivery = (
+      <Section key="delivery" label="Delivery">
+        <ChangesCard namespaces={namespaces} onNavigate={() => onNavigateToView('timeline')} />
+        <HelmCard data={helmData} onNavigate={() => onNavigateToView('helm')} />
+        <GitOpsCard data={data} apiResources={apiResources} onNavigate={() => onNavigateToView('gitops')} />
+        <RolloutsCard apiResources={apiResources} onNavigateToKind={onNavigateToResourceKind} />
+      </Section>
+    )
+    const posture = (
+      <Section key="posture" label="Posture">
+        <ChecksCard data={data} onNavigate={() => onNavigateToView('checks')} />
+        <VulnerabilitiesCard row={vulnerabilities} />
+        {certificates}
+        {networkPolicy}
+        <CostLabCard namespaces={namespaces} onNavigate={() => onNavigateToView('cost')} />
+      </Section>
+    )
+    const platform = (
+      <Section key="platform" label="Platform services">
+        <PostgresCard namespaces={namespaces} apiResources={apiResources} />
+        <BackupsCard apiResources={apiResources} />
+        <AgentsCard namespaces={namespaces} apiResources={apiResources} />
+      </Section>
+    )
+    return (
+      <div className={clsx('flex min-w-0 flex-wrap content-start gap-x-4 gap-y-6', className)}>
+        {order === 'platform-first' ? [delivery, platform, posture] : [delivery, posture, platform]}
+      </div>
+    )
+  }
   return (
     <div className={clsx('min-w-0 space-y-6', className)}>
       <div className="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-4 [&>*:empty]:hidden">
@@ -58,21 +103,46 @@ export function LabHomeCards(props: Props) {
         <CostLabCard namespaces={namespaces} onNavigate={() => onNavigateToView('cost')} />
         <ChecksCard data={data} onNavigate={() => onNavigateToView('checks')} />
         <VulnerabilitiesCard row={vulnerabilities} />
-        <CertificatesCard data={data} onNavigate={onNavigateToCerts ?? (() => onNavigateToResourceKind('secrets', undefined, { type: ['TLS'] }))} />
-        <NetworkPolicyCard
-          data={data}
-          onNavigate={() => {
-            const target = getNetworkPolicyResourceTarget(data.networkPolicyCoverage)
-            if (target) onNavigateToResourceKind(target.kind, target.group)
-            else onNavigateToView('resources')
-          }}
-        />
+        {certificates}
+        {networkPolicy}
         <TopologyCard data={data} onNavigate={() => onNavigateToView('topology')} />
         <TrafficCard data={data} onNavigate={() => onNavigateToView('traffic')} />
         <ApplicationsCard namespaces={namespaces} onNavigate={() => onNavigateToView('applications')} />
         <AllResourcesCard data={data} crds={crdsData} onNavigate={() => onNavigateToView('resources')} onNavigateToKind={onNavigateToResourceKind} />
       </div>
     </div>
+  )
+}
+
+// A titled group of cards. It hides when none of its cards render, and takes
+// the width its cards need, so two small sections share a row.
+function Section({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <section className="hidden min-w-0 grow basis-[300px] has-[.lab-card]:block [&:has(.lab-card~.lab-card)]:basis-[616px] [&:has(.lab-card~.lab-card~.lab-card)]:basis-full">
+      <h2 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-theme-text-tertiary">{label}</h2>
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-4">{children}</div>
+    </section>
+  )
+}
+
+/** The four ways into the cluster, as a full-width row under the top section. */
+export function ExploreRow({ data, namespaces, crdsData, onNavigateToView, onNavigateToResourceKind }: {
+  data: DashboardResponse
+  namespaces: string[]
+  crdsData?: DashboardCRDsResponse
+  onNavigateToView: (view: ExtendedMainView, params?: Record<string, string>) => void
+  onNavigateToResourceKind: (kind: string, group?: string, filters?: Record<string, string[]>) => void
+}) {
+  return (
+    <section>
+      <h2 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-theme-text-tertiary">Explore</h2>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <TopologyCard data={data} onNavigate={() => onNavigateToView('topology')} />
+        <TrafficCard data={data} onNavigate={() => onNavigateToView('traffic')} />
+        <ApplicationsCard namespaces={namespaces} onNavigate={() => onNavigateToView('applications')} />
+        <AllResourcesCard data={data} crds={crdsData} onNavigate={() => onNavigateToView('resources')} onNavigateToKind={onNavigateToResourceKind} />
+      </div>
+    </section>
   )
 }
 

@@ -43,7 +43,7 @@ import { recordUsageEvent } from '../../api/usage-data'
 import { HOVER_REVEAL_ACTION, HOVER_REVEAL_HIT, HOVER_REVEAL_REST } from '../../utils/animation'
 import { useLab } from '../../design-lab/labContext'
 import { LabHomeTop } from '../../design-lab/home/LabHomeTop'
-import { LabHomeCards } from '../../design-lab/home/LabHomeCards'
+import { LabHomeCards, ExploreRow } from '../../design-lab/home/LabHomeCards'
 
 interface HomeViewProps {
   namespaces: string[]
@@ -140,6 +140,8 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
             freshness={<FreshnessControl mode="auto" dataUpdatedAt={dataUpdatedAt} onRefresh={() => refetch()} connectionState={connection.state} />}
             onNavigateToKind={onNavigateToResourceKind}
             onNavigateToView={onNavigateToView}
+            fold={lab.homeCards === 'grouped'}
+            capacityEnabled={capacityCardPossible}
           />
         ) : <ClusterHealthCard
           vulnerabilityTools={hasVulnerabilityReports(apiResources)}
@@ -180,11 +182,14 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
           onWarningEventsClick={() => onNavigateToView('timeline', { view: 'list', filter: 'warnings', time: 'all' })}
           onIssuesClick={() => onNavigateToView('issues')}
         />}
+        {lab.homeCards === 'grouped' && (
+          <ExploreRow data={data} namespaces={namespaces} crdsData={crdsData} onNavigateToView={onNavigateToView} onNavigateToResourceKind={onNavigateToResourceKind} />
+        )}
 
         {/* Row 2: Main content columns - teasers left, issues right */}
         <div className={clsx('grid grid-cols-1 gap-6', lab.homeIssues === 'left' ? 'lg:grid-cols-[420px_1fr]' : 'lg:grid-cols-[1fr_420px]')}>
           {/* Left column: teaser cards */}
-          {lab.homeCards === 'new' ? (
+          {lab.homeCards !== 'current' ? (
             <LabHomeCards
               className={lab.homeIssues === 'left' ? 'lg:order-2' : undefined}
               data={data}
@@ -194,6 +199,8 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
               apiResources={apiResources}
               capacityCardPossible={capacityCardPossible}
               vulnerabilities={vulnerabilitiesRow}
+              grouped={lab.homeCards === 'grouped'}
+              order={lab.homeOrder}
               onNavigateToView={onNavigateToView}
               onNavigateToResourceKind={onNavigateToResourceKind}
               onNavigateToCerts={onNavigateToCerts}

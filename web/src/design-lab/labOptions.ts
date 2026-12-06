@@ -52,6 +52,11 @@ export const LAB_OPTIONS = {
   homeCards: [
     { value: 'current', label: 'Today' },
     { value: 'new', label: 'New cards' },
+    { value: 'grouped', label: 'New cards, grouped' },
+  ],
+  homeOrder: [
+    { value: 'posture-first', label: 'Delivery · Posture · Platform' },
+    { value: 'platform-first', label: 'Delivery · Platform · Posture' },
   ],
   homeArt: [
     { value: 'on', label: 'On' },
@@ -73,6 +78,7 @@ export const LAB_LABELS: Record<LabKey, string> = {
   homeTop: 'Home · top section',
   homeIssues: 'Home · issues column',
   homeCards: 'Home · cards',
+  homeOrder: 'Home · section order (grouped)',
   homeArt: 'Home · drawings in new cards',
 }
 
