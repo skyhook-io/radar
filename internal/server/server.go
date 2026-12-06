@@ -2093,6 +2093,7 @@ func (s *Server) canReadUserDecision(ctx context.Context, user *auth.User, group
 	// client its key names.
 	conn := k8s.BoundOrCurrent(ctx)
 	client, generation := conn.Client(), conn.ClientGeneration()
+	group, resource = k8s.ReadAuthorizingResource(group, resource, verb)
 	question := pkgauth.AccessReviewQuestion{Verb: verb, Group: group, Resource: resource, Namespace: namespace}
 	return s.accessReviews.Decide(ctx, user, perms, strconv.FormatUint(generation, 10), question, func(ctx context.Context) (bool, bool) {
 		// A SubjectAccessReview is a POST, which the client's request deadlines
