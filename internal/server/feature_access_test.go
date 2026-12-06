@@ -7,9 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/featureaccess"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/settings"
+	"github.com/skyhook-io/radar/internal/traffic"
 )
 
 func TestDisabledFeaturesRESTRoutes(t *testing.T) {
@@ -46,6 +48,15 @@ func TestDisabledFeaturesRESTRoutes(t *testing.T) {
 		{http.MethodGet, "/api/vulnerabilities/export", featureaccess.FeatureChecks},
 		{http.MethodGet, "/api/vulnerabilities/java4shell", featureaccess.FeatureChecks},
 		{http.MethodGet, "/api/vulnerabilities/java4shell/stream", featureaccess.FeatureChecks},
+		// traffic
+		{http.MethodGet, "/api/traffic/sources", featureaccess.FeatureTraffic},
+		{http.MethodGet, "/api/traffic/flows", featureaccess.FeatureTraffic},
+		{http.MethodGet, "/api/traffic/flows/records", featureaccess.FeatureTraffic},
+		{http.MethodGet, "/api/traffic/source", featureaccess.FeatureTraffic},
+		{http.MethodPost, "/api/traffic/source", featureaccess.FeatureTraffic},
+		{http.MethodPost, "/api/traffic/connect", featureaccess.FeatureTraffic},
+		{http.MethodGet, "/api/traffic/connection", featureaccess.FeatureTraffic},
+		{http.MethodGet, "/api/traffic/flows/stream", featureaccess.FeatureTraffic},
 	}
 
 	for _, tc := range cases {
@@ -113,9 +124,11 @@ func TestDisabledFeaturesDoesNotGateRightsizing(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/prometheus/rightsizing/scan"},
 		{http.MethodGet, "/api/prometheus/rightsizing/Deployment/default/web"},
+		{http.MethodGet, "/api/topology?view=traffic"},
+		{http.MethodGet, "/api/trace/Service/default/web"},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)
-		req.Header.Set(featureaccess.HeaderName, "cost,capacity,checks")
+		req.Header.Set(featureaccess.HeaderName, "cost,capacity,checks,traffic")
 		rec := httptest.NewRecorder()
 		srv.router.ServeHTTP(rec, req)
 
@@ -164,6 +177,44 @@ func TestDisabledFeaturesDashboardOmitsChecks(t *testing.T) {
 	clusterMap, _ := raw["cluster"].(map[string]any)
 	if _, hasUpgrade := clusterMap["upgradeReviewedThrough"]; hasUpgrade {
 		t.Errorf("expected dashboard cluster to omit upgradeReviewedThrough when checks disabled, got %v", clusterMap["upgradeReviewedThrough"])
+	}
+}
+
+func TestDisabledFeaturesDashboardOmitsTrafficSummary(t *testing.T) {
+	manager := traffic.NewConnectionManager(k8s.Current(), nil, nil, "")
+	if err := manager.SetActiveSource("caretta"); err != nil {
+		t.Fatalf("set active traffic source: %v", err)
+	}
+	t.Cleanup(func() { _ = manager.Close() })
+	t.Cleanup(k8s.SetTestIntegrations(&connectionruntime.Set{Traffic: manager}))
+
+	reqEnabled := httptest.NewRequest(http.MethodGet, "/api/dashboard", nil)
+	recEnabled := httptest.NewRecorder()
+	testServerSrv.router.ServeHTTP(recEnabled, reqEnabled)
+	if recEnabled.Code != http.StatusOK {
+		t.Fatalf("enabled dashboard status = %d, body = %s", recEnabled.Code, recEnabled.Body.String())
+	}
+	var enabledResp DashboardResponse
+	if err := json.Unmarshal(recEnabled.Body.Bytes(), &enabledResp); err != nil {
+		t.Fatalf("decode enabled dashboard: %v", err)
+	}
+	if enabledResp.TrafficSummary == nil || enabledResp.TrafficSummary.Source != "caretta" {
+		t.Fatalf("expected dashboard trafficSummary.source=caretta when traffic enabled, got %+v", enabledResp.TrafficSummary)
+	}
+
+	reqDisabled := httptest.NewRequest(http.MethodGet, "/api/dashboard", nil)
+	reqDisabled.Header.Set(featureaccess.HeaderName, featureaccess.FeatureTraffic)
+	recDisabled := httptest.NewRecorder()
+	testServerSrv.router.ServeHTTP(recDisabled, reqDisabled)
+	if recDisabled.Code != http.StatusOK {
+		t.Fatalf("disabled dashboard status = %d, body = %s", recDisabled.Code, recDisabled.Body.String())
+	}
+	var disabledResp DashboardResponse
+	if err := json.Unmarshal(recDisabled.Body.Bytes(), &disabledResp); err != nil {
+		t.Fatalf("decode disabled dashboard: %v", err)
+	}
+	if disabledResp.TrafficSummary != nil {
+		t.Errorf("expected dashboard trafficSummary to be nil when traffic disabled, got %+v", disabledResp.TrafficSummary)
 	}
 }
 

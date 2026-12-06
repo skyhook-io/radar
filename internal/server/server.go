@@ -1032,13 +1032,16 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/network-policies/evaluate", s.handleEvaluateNetworkPolicies)
 
 			// Traffic routes (non-streaming)
-			r.Get("/traffic/sources", s.handleGetTrafficSources)
-			r.Get("/traffic/flows", s.handleGetTrafficFlows)
-			r.Get("/traffic/flows/records", s.handleGetTrafficRecords)
-			r.Get("/traffic/source", s.handleGetActiveTrafficSource)
-			r.Post("/traffic/source", s.handleSetTrafficSource)
-			r.Post("/traffic/connect", s.handleTrafficConnect)
-			r.Get("/traffic/connection", s.handleTrafficConnectionStatus)
+			r.Group(func(r chi.Router) {
+				r.Use(s.requireFeature(featureaccess.FeatureTraffic))
+				r.Get("/traffic/sources", s.handleGetTrafficSources)
+				r.Get("/traffic/flows", s.handleGetTrafficFlows)
+				r.Get("/traffic/flows/records", s.handleGetTrafficRecords)
+				r.Get("/traffic/source", s.handleGetActiveTrafficSource)
+				r.Post("/traffic/source", s.handleSetTrafficSource)
+				r.Post("/traffic/connect", s.handleTrafficConnect)
+				r.Get("/traffic/connection", s.handleTrafficConnectionStatus)
+			})
 
 			// Context routes
 			r.Get("/contexts", s.handleListContexts)
@@ -1108,7 +1111,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 		})
 
 		// Traffic streaming (no timeout)
-		r.Get("/traffic/flows/stream", s.handleTrafficFlowsStream)
+		r.With(s.requireFeature(featureaccess.FeatureTraffic)).Get("/traffic/flows/stream", s.handleTrafficFlowsStream)
 	})
 
 	// OAuth/OIDC discovery probes from MCP HTTP clients. Without these
