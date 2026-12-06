@@ -83,7 +83,7 @@ function MetricsUnavailableHint({ platform, metricsServerAvailable }: { platform
 }
 
 // Get platform display name and icon path
-function getPlatformInfo(platform: string): { name: string; icon: string | null } {
+export function getPlatformInfo(platform: string): { name: string; icon: string | null } {
   const platformLower = platform.toLowerCase()
   if (platformLower.includes('gke') || platformLower.includes('google')) {
     return { name: 'Google Kubernetes Engine', icon: gkeIconUrl }
@@ -569,7 +569,7 @@ export function minorsBehind(current: string, reviewedThrough?: string): number 
   return Math.max(0, latest.minor - cur.minor)
 }
 
-function KubernetesVersionLine({
+export function KubernetesVersionLine({
   version,
   reviewedThrough,
   onNavigate,

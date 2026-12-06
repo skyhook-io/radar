@@ -84,7 +84,7 @@ export function LabHomeCards(props: Props) {
       </Section>
     )
     return (
-      <div className={clsx('flex min-w-0 flex-wrap content-start gap-x-4 gap-y-6', className)}>
+      <div className={clsx('flex min-w-0 flex-wrap content-start gap-x-4 gap-y-4', className)}>
         <Explore data={data} namespaces={namespaces} apiResources={apiResources} onNavigateToView={onNavigateToView} />
         {order === 'platform-first' ? [delivery, platform, posture] : [delivery, posture, platform]}
       </div>
@@ -118,8 +118,8 @@ export function LabHomeCards(props: Props) {
 function Section({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <section className="hidden w-full min-w-0 has-[.lab-card]:block">
-      <h2 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-theme-text-tertiary">{label}</h2>
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(300px,1fr))] gap-4">{children}</div>
+      <h2 className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-theme-text-tertiary">{label}</h2>
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(300px,1fr))] gap-3">{children}</div>
     </section>
   )
 }
@@ -133,7 +133,7 @@ function Explore({ data, namespaces, apiResources, onNavigateToView }: {
 }) {
   return (
     <section className="@container w-full">
-      <h2 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-theme-text-tertiary">Explore</h2>
+      <h2 className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-theme-text-tertiary">Explore</h2>
       <div className="grid grid-cols-1 gap-3 @[420px]:grid-cols-2 @[840px]:grid-cols-4">
         <AllResourcesCard namespaces={namespaces} apiResources={apiResources} onNavigate={() => onNavigateToView('resources')} />
         <ApplicationsCard namespaces={namespaces} onNavigate={() => onNavigateToView('applications')} />

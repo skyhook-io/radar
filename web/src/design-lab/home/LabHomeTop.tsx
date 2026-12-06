@@ -6,6 +6,13 @@ import { coverageIsLowerBound, humanizeCode } from '../../components/capacity/sh
 import type { ExtendedMainView } from '../../types'
 import { SplitBar, TONE_TEXT, type CardTone } from './LabCard'
 import { useWorkspaceNavigate } from '../../components/workspace/useWorkspaceNavigate'
+import { Server } from 'lucide-react'
+import { MiddleEllipsis } from '@skyhook-io/k8s-ui'
+import { Tooltip } from '../../components/ui/Tooltip'
+import { HomeAgentBlock } from '../../components/home/HomeAgentBlock'
+import { clusterIdentity, getPlatformInfo, KubernetesVersionLine, NamespaceCountLine } from '../../components/home/ClusterHealthCard'
+import { useCapabilitiesContext } from '../../contexts/CapabilitiesContext'
+import { mcpEndpointUrl } from '../../api/config'
 
 // Labels that name a node's pool, most specific first.
 const POOL_LABELS = [
@@ -110,7 +117,7 @@ function MiniMeter({ request, usage }: { request?: number; usage?: number }) {
   )
 }
 
-const POOL_GRID = 'grid grid-cols-[minmax(96px,170px)_minmax(0,1fr)_minmax(88px,180px)_minmax(88px,180px)] items-center gap-x-5'
+const POOL_GRID = 'grid grid-cols-[minmax(92px,150px)_minmax(76px,1fr)_minmax(84px,1fr)_minmax(84px,1fr)] items-center gap-x-4'
 
 function PoolRow({ pool, requested, newestVersion }: { pool: Pool; requested?: { cpu?: number; memory?: number }; newestVersion?: string }) {
   const counts = pool.nodes.reduce<Record<NodeState, number>>((acc, n) => ({ ...acc, [n.state]: acc[n.state] + 1 }), { ready: 0, pressure: 0, cordoned: 0, notready: 0 })
@@ -121,7 +128,7 @@ function PoolRow({ pool, requested, newestVersion }: { pool: Pool; requested?: {
   }
   const behind = newestVersion && pool.versions.some((v) => v !== newestVersion)
   return (
-    <div className={clsx(POOL_GRID, 'py-2')}>
+    <div className={clsx(POOL_GRID, 'py-1.5')}>
       <div className="min-w-0">
         <div className="truncate text-[13px] font-medium text-theme-text-primary">{pool.name}</div>
         <div className="truncate text-[11px] text-theme-text-tertiary">
@@ -161,8 +168,8 @@ function Panel({ title, figure, sub, status, statusTone, border, children, onTit
   onTitle?: () => void
 }) {
   return (
-    <section className={clsx('min-w-0 rounded-xl border bg-theme-surface p-5 shadow-theme-sm', border === 'crit' ? 'border-red-500/45' : 'border-theme-border')}>
-      <div className="mb-3 flex items-baseline gap-3">
+    <section className={clsx('min-w-0 rounded-xl border bg-theme-surface px-4 py-3.5 shadow-theme-sm', border === 'crit' ? 'border-red-500/45' : 'border-theme-border')}>
+      <div className="mb-2 flex items-baseline gap-3">
         <button type="button" onClick={onTitle} className="text-sm font-semibold text-theme-text-primary hover:underline">{title}</button>
         <span className="num text-2xl font-semibold leading-none tabular-nums text-theme-text-primary">{figure}</span>
         <span className="text-xs text-theme-text-tertiary">{sub}</span>
@@ -191,7 +198,9 @@ interface WorkloadRow {
 // opens the list filtered the way its Problems filter would.
 const POD_FAILING = ['CrashLoopBackOff', 'ImagePullBackOff', 'OOMKilled', 'Init Failed', 'Exit Code Error', 'Failed']
 
-export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNavigateToView, onNavigateToUpgradeImpact, fold, capacityEnabled }: {
+export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNavigateToView, onNavigateToUpgradeImpact, fold, capacityEnabled, radarVersion, vulnerabilityTools }: {
+  radarVersion?: ReactNode
+  vulnerabilityTools?: boolean
   onNavigateToUpgradeImpact?: () => void
   data: DashboardResponse
   /** Capacity and Storage live in this section instead of their own cards. */
@@ -259,18 +268,16 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
     : undefined
 
   return (
-    <div className="space-y-2">
-      <div className="flex items-center gap-3 text-xs text-theme-text-tertiary">
-        <span className="font-medium text-theme-text-secondary">{data.cluster.name}</span>
-        <span>{[data.cluster.platform, data.cluster.version].filter(Boolean).join(' · ')}</span>
-        {data.health.warningEvents > 0 && (
-          <button type="button" onClick={() => onNavigateToView('timeline', { view: 'list', filter: 'warnings', time: 'all' })} className="text-amber-600 hover:underline dark:text-amber-400">
-            {data.health.warningEvents} warning events
-          </button>
-        )}
-        <span className="ml-auto">{freshness}</span>
-      </div>
-      <div className="@container"><div className="grid grid-cols-1 gap-6 @[900px]:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+    <div className="@container">
+      <div className="grid grid-cols-1 gap-4 @[760px]:grid-cols-2 @[1180px]:grid-cols-[minmax(240px,300px)_minmax(0,1.45fr)_minmax(0,1fr)]">
+        <ClusterColumn
+          data={data}
+          freshness={freshness}
+          radarVersion={radarVersion}
+          vulnerabilityTools={vulnerabilityTools}
+          onNavigateToUpgradeImpact={onNavigateToUpgradeImpact}
+          onWarningEvents={() => onNavigateToView('timeline', { view: 'list', filter: 'warnings', time: 'all' })}
+        />
         <Panel
           title="Nodes"
           figure={c.nodes.ready}
@@ -291,33 +298,33 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
               {pools.length ? pools.slice(0, 6).map((pool) => <PoolRow key={pool.name} pool={pool} requested={reservedByPool.get(pool.name)} newestVersion={skew && skew.minVersion !== skew.maxVersion ? skew.maxVersion.replace(/^v/, '') : undefined} />) : <div className="py-6 text-xs text-theme-text-tertiary">Reading nodes…</div>}
               {pools.length > 6 && <div className="pt-1.5 text-xs text-theme-text-tertiary">+{pools.length - 6} more pools</div>}
               {/* The whole cluster, as the last row of the same table: the pools above are where scheduling actually happens. */}
-              <div className={clsx(POOL_GRID, 'py-2')}>
+              <div className={clsx(POOL_GRID, 'py-1.5')}>
                 <div className="min-w-0">
                   <div className="truncate text-[13px] font-semibold text-theme-text-primary">All nodes</div>
                   <div className="truncate text-[11px] text-theme-text-tertiary">{c.nodes.total} nodes</div>
                 </div>
-                <div className="truncate text-xs text-theme-text-secondary">
-                  {podsAllocatable ? (namespaces.length ? `${podsAllocatable} pod slots` : <><span className="num tabular-nums text-theme-text-primary">{c.pods.running}</span> of {podsAllocatable} pod slots used</>) : null}
+                <div className="min-w-0 text-[11px] leading-tight text-theme-text-tertiary">
+                  {podsAllocatable ? (namespaces.length ? `${podsAllocatable} pod slots` : <><span className="num tabular-nums text-theme-text-secondary">{c.pods.running}/{podsAllocatable}</span> pod slots used</>) : null}
                 </div>
                 <MiniMeter request={m?.cpu?.requestPercent} usage={m?.usageAvailable ? m?.cpu?.usagePercent : undefined} />
                 <MiniMeter request={m?.memory?.requestPercent} usage={m?.usageAvailable ? m?.memory?.usagePercent : undefined} />
               </div>
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-theme-text-tertiary">
               {fold && (waiting > 0 || capacityAction) && (
-                <button type="button" onClick={() => onNavigateToView('capacity')} className="flex w-full items-center gap-2 pt-2 text-left text-xs hover:underline">
+                <button type="button" onClick={() => onNavigateToView('capacity')} className="flex items-center gap-1.5 text-left text-xs hover:underline">
                   <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
                   <span className="text-amber-600 dark:text-amber-400">
                     {waiting > 0 ? `${waitingFloor}${waiting} ${waiting === 1 ? 'pod' : 'pods'} waiting for room on a node` : humanizeCode(capacityAction!.code)}
                   </span>
-                  <span className="ml-auto text-theme-text-tertiary">Capacity →</span>
                 </button>
               )}
-            </div>
-            <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-theme-text-tertiary">
-              <span className="inline-flex items-center gap-1"><span className="h-2.5 w-3 rounded-sm bg-sky-500/70" />requested</span>
+              <span className="ml-auto inline-flex items-center gap-1"><span className="h-2.5 w-3 rounded-sm bg-sky-500/70" />requested</span>
               <span className="inline-flex items-center gap-1"><span className="h-3 w-[2px] rounded bg-theme-text-primary" />in use</span>
               {presentStates.filter((st) => st !== 'ready').map((st) => <Legend key={st} className={STATE_TILE[st]} label={STATE_LABEL[st]} />)}
               {!data.metricsServerAvailable && <span>No in-use data (metrics-server absent)</span>}
               {pools.length > 0 && reservedByPool.size === 0 && <span>Per-pool requests come from Capacity, which isn’t available here</span>}
+              {fold && <button type="button" onClick={() => onNavigateToView('capacity')} className="text-theme-text-tertiary hover:underline">Capacity →</button>}
             </div>
           </div>
         </Panel>
@@ -329,7 +336,7 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
           statusTone="crit"
           onTitle={() => onNavigateToView('resources')}
         >
-          <div className="space-y-1">
+          <div className="space-y-0.5">
             {rows.map((row) => (
               <div
                 key={row.kind}
@@ -337,7 +344,7 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
                 tabIndex={0}
                 onClick={() => onNavigateToKind(row.kind)}
                 onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onNavigateToKind(row.kind) } }}
-                className="grid w-full cursor-pointer grid-cols-[96px_minmax(64px,1fr)_56px_minmax(0,132px)] items-center gap-3 rounded-md px-1.5 py-1.5 text-left hover:bg-theme-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                className="grid w-full cursor-pointer grid-cols-[88px_minmax(48px,1fr)_48px_minmax(0,128px)] items-center gap-3 rounded-md px-1.5 py-1 text-left hover:bg-theme-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
                 <span className="text-[13px] text-theme-text-secondary">{row.label}</span>
                 <SplitBar parts={[{ value: row.ok, tone: 'ok' }, { value: row.quiet ?? 0, tone: 'quiet' }, { value: row.warn, tone: 'warn' }, { value: row.bad, tone: 'crit' }]} />
@@ -365,7 +372,7 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
             ))}
           </div>
         </Panel>
-      </div></div>
+      </div>
     </div>
   )
 }
@@ -393,4 +400,64 @@ export function withZeros(counts: DashboardResponse['resourceCounts']): Dashboar
     nodes: zero(counts.nodes, ['total', 'ready', 'notReady', 'cordoned']),
     pvcs: zero(counts.pvcs, ['total', 'bound', 'pending', 'unbound']),
   }
+}
+
+/** Which cluster this is, how Radar reaches it, and how an agent can: the identity column today's card had. */
+function ClusterColumn({ data, freshness, radarVersion, vulnerabilityTools, onNavigateToUpgradeImpact, onWarningEvents }: {
+  data: DashboardResponse
+  freshness: ReactNode
+  radarVersion?: ReactNode
+  vulnerabilityTools?: boolean
+  onNavigateToUpgradeImpact?: () => void
+  onWarningEvents: () => void
+}) {
+  const caps = useCapabilitiesContext()
+  const mode = caps.deployment?.mode ?? 'local'
+  const isCloud = mode === 'cloud'
+  const isInCluster = mode === 'in-cluster' || isCloud
+  const platform = getPlatformInfo(data.cluster.platform)
+  const { raw, location, headline } = clusterIdentity(data.cluster)
+  const name = isInCluster ? platform.name : headline
+  const counts = withZeros(data.resourceCounts)
+  return (
+    <section className="flex min-w-0 flex-col gap-2 rounded-xl border border-theme-border bg-theme-surface px-4 py-3.5 shadow-theme-sm @[760px]:@max-[1179px]:col-span-2 @[760px]:@max-[1179px]:flex-row @[760px]:@max-[1179px]:items-center @[760px]:@max-[1179px]:gap-6">
+      <div className="flex min-w-0 flex-1 flex-col gap-2">
+      <div className="flex min-w-0 items-center gap-2 text-xs text-theme-text-secondary">
+        {platform.icon ? <img src={platform.icon} alt="" className="h-4 w-4 object-contain" /> : <Server className="h-3.5 w-3.5 text-theme-text-tertiary" />}
+        <span className="truncate">{platform.name}</span>
+      </div>
+      {/* In Radar Hub the shell's top bar already names the cluster. */}
+      {!isCloud && (
+        <Tooltip content={isInCluster ? '' : raw} wrapperClassName="!block min-w-0">
+          <h2 aria-label={isInCluster ? name : raw} className="-mt-1 text-lg font-semibold leading-tight text-theme-text-primary">
+            <MiddleEllipsis text={name} />
+          </h2>
+        </Tooltip>
+      )}
+      <div className="flex flex-col gap-0.5 text-xs text-theme-text-tertiary @[760px]:@max-[1179px]:flex-row @[760px]:@max-[1179px]:flex-wrap @[760px]:@max-[1179px]:items-baseline @[760px]:@max-[1179px]:gap-x-4">
+        {location && <Tooltip content={location} wrapperClassName="min-w-0"><span className="block truncate font-mono">{location}</span></Tooltip>}
+        {data.cluster.version && <KubernetesVersionLine version={data.cluster.version} reviewedThrough={data.cluster.upgradeReviewedThrough} onNavigate={onNavigateToUpgradeImpact} />}
+        {radarVersion}
+        <div className="flex flex-wrap items-baseline gap-x-1.5">
+          <NamespaceCountLine count={counts.namespaces} restricted={(counts.restricted ?? []).includes('namespaces')} />
+          {data.health.warningEvents > 0 && (
+            <>
+              <span>·</span>
+              <button type="button" onClick={onWarningEvents} className="text-left text-amber-600 hover:underline dark:text-amber-400">
+                {data.health.warningEvents} warning events
+              </button>
+            </>
+          )}
+        </div>
+        <div className="pt-0.5 @[760px]:@max-[1179px]:pt-0">{freshness}</div>
+      </div>
+      </div>
+      {/* In Radar Hub, MCP is org-wide and reached through the hub, not this cluster's address. */}
+      {caps.mcpEnabled && !isCloud && (
+        <div className="mt-auto shrink-0 @[760px]:@max-[1179px]:mt-0 @[760px]:@max-[1179px]:w-[380px] [&>div]:mt-0">
+          <HomeAgentBlock mcpUrl={mcpEndpointUrl(caps.mcpReadOnly)} readOnly={caps.mcpReadOnly} execTools={caps.mcpExecTools} httpTools={caps.mcpHttpTools} helmTools={caps.mcpHelmTools} vulnerabilityTools={!!vulnerabilityTools} applicationEvidenceAvailable={caps.mcpApplicationEvidence} />
+        </div>
+      )}
+    </section>
+  )
 }

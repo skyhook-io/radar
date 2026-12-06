@@ -82,12 +82,12 @@ export function LabCard({
       {...(linkedBody ? {} : { type: 'button' as const, onClick: onNavigate })}
       className={clsx(
         'lab-card group flex w-full flex-col rounded-xl border bg-theme-surface text-left shadow-theme-sm transition-[box-shadow,border-color] hover:shadow-theme-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
-        compact ? 'min-h-0' : 'min-h-[188px]',
+        compact ? 'min-h-0' : 'min-h-[172px]',
         span === 2 && 'sm:col-span-2',
         isCalm ? 'border-theme-border' : TONE_BORDER[tone],
       )}
     >
-      <Head {...(linkedBody ? { type: 'button' as const, onClick: onNavigate } : {})} className="flex w-full items-center gap-3 px-4 pt-3.5 text-left">
+      <Head {...(linkedBody ? { type: 'button' as const, onClick: onNavigate } : {})} className="flex w-full items-center gap-3 px-4 pt-3 text-left">
         {showArt && <Drawing drawing={CARD_DRAWINGS[art]} drawingStyle={drawingStyle} tone={isCalm ? 'ok' : tone} size={36} className="shrink-0" />}
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-semibold text-theme-text-primary">{title}</span>
@@ -96,12 +96,12 @@ export function LabCard({
         <ChevronRight className="h-3.5 w-3.5 shrink-0 self-start text-theme-text-tertiary transition-transform group-hover:translate-x-0.5" />
       </Head>
       {isCalm ? (
-        <div className="flex flex-1 flex-col gap-3 px-4 pb-3.5 pt-2.5">
+        <div className="flex flex-1 flex-col gap-2.5 px-4 pb-3 pt-2">
           <div className="text-[13px] leading-snug text-theme-text-secondary">{calmText}</div>
           {children}
         </div>
       ) : (
-        <div className={clsx('flex min-h-0 flex-1 flex-col px-4', compact ? 'pb-3 pt-2' : 'pb-3.5 pt-2.5')}>{children}</div>
+        <div className={clsx('flex min-h-0 flex-1 flex-col px-4', compact ? 'pb-3 pt-2' : 'pb-3 pt-2')}>{children}</div>
       )}
       {!isCalm && (partial || footer) && (
         <div className="border-t border-theme-border/50 px-4 py-2 text-xs text-theme-text-tertiary">
