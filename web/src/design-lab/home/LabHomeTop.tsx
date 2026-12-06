@@ -100,8 +100,8 @@ function PoolRow({ pool, requested, newestVersion }: { pool: DashboardNodePool; 
 function Panel({ title, figure, sub, status, statusTone, children, onTitle, className }: {
   className?: string
   title: string
-  figure: ReactNode
-  sub: ReactNode
+  figure?: ReactNode
+  sub?: ReactNode
   status?: ReactNode
   statusTone?: CardTone
   children: ReactNode
@@ -109,10 +109,11 @@ function Panel({ title, figure, sub, status, statusTone, children, onTitle, clas
 }) {
   return (
     <section className={clsx('min-w-0 px-5 py-4 @[1240px]:px-6 @[1600px]:px-8 @[1600px]:py-5', className)}>
-      <div className="mb-2 flex items-baseline gap-3">
+      {/* As tall as a header with a figure, so tables in neighbouring panels start on one line. */}
+      <div className="mb-2 flex min-h-6 items-baseline gap-3">
         <button type="button" onClick={onTitle} className="text-sm font-semibold text-theme-text-primary hover:underline">{title}</button>
-        <span className="num text-2xl font-semibold leading-none tabular-nums text-theme-text-primary">{figure}</span>
-        <span className="text-xs text-theme-text-tertiary">{sub}</span>
+        {figure != null && <span className="num text-2xl font-semibold leading-none tabular-nums text-theme-text-primary">{figure}</span>}
+        {sub != null && <span className="text-xs text-theme-text-tertiary">{sub}</span>}
         {status && <span className={clsx('ml-auto text-xs font-medium', TONE_TEXT[statusTone ?? 'warn'])}>{status}</span>}
       </div>
       {children}
@@ -194,8 +195,6 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
       ...(c.pvcs.unbound ? [{ text: `${c.pvcs.unbound} lost`, tone: 'crit' as CardTone, open: () => onNavigateToKind('persistentvolumeclaims', undefined, { status: ['Lost'] }) }] : []),
     ] } as WorkloadRow] : []),
   ].filter((row) => row.total > 0) as WorkloadRow[]
-  const workloadTotal = c.deployments.total + c.statefulSets.total + c.daemonSets.total + c.cronJobs.total
-  const failing = c.deployments.unavailable + c.statefulSets.unready
 
   const presentStates = [...new Set(pools.flatMap((p) => (p.nodes ?? []).map(tileState)))]
   const notHealthy = c.nodes.notReady + pools.reduce((n, p) => n + p.pressure, 0)
@@ -274,10 +273,6 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
         </Panel>
         <Panel
           title="Workloads"
-          figure={formatCount(workloadTotal)}
-          sub={`· ${formatCount(c.pods.total)} pods`}
-          status={failing ? `${failing} unavailable` : undefined}
-          statusTone="crit"
           onTitle={() => onNavigateToView('resources')}
         >
           {/* One grid for every row, so bars, counts and notes line up down the panel. */}
