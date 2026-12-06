@@ -1,14 +1,15 @@
 import { useMemo, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { GitBranch } from 'lucide-react'
 import yaml from 'yaml'
 import {
   PageHeader, PaneLoader, gitOpsRouteForKind, gitOpsRouteForOwner, indexSveltosSummaries, kindToPluralWithGroup, readSveltosDelivery,
-  SVELTOS_CONFIG_GROUP, SveltosTargetList, sveltosTargetParam, type SelectedResource, type SveltosClusterSummary, type SveltosProfile,
+  SVELTOS_CONFIG_GROUP, SveltosTargetList, sveltosTargetParam,
+  type SelectedResource, type SveltosClusterSummary, type SveltosProfile,
 } from '@skyhook-io/k8s-ui'
 import { apiVersionToGroup } from '@skyhook-io/k8s-ui/utils/navigation'
-import { isSveltosPaused } from '@skyhook-io/k8s-ui/components/gitops/sveltos'
+import { isSveltosClusterTarget, isSveltosPaused } from '@skyhook-io/k8s-ui/components/gitops/sveltos'
 import { SveltosProfileFacts, SveltosTargetLink } from '@skyhook-io/k8s-ui/components/resources/renderers/SveltosRenderers'
 import { ManagedByChip } from '@skyhook-io/k8s-ui'
 import { AlertBanner } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
@@ -16,6 +17,7 @@ import type { ResourceRef } from '@skyhook-io/k8s-ui/types/core'
 import { fetchResourceList, isUnretryableReadError, useResource } from '../../api/client'
 import { createListRefetchInterval } from '../../api/resourceLists'
 import { CodeViewer } from '../ui/CodeViewer'
+import { sveltosClusterLocation } from './gitops-navigation'
 
 const tabs = ['Clusters', 'Spec', 'YAML'] as const
 const summaryRefetchInterval = createListRefetchInterval(120_000)
@@ -35,7 +37,10 @@ export function SveltosProfileDetail({ kind, namespace, name, namespaces, onOpen
   const profile = resource.data
   const expectedKind = kind === 'clusterprofiles' ? 'ClusterProfile' : 'Profile'
   const valid = profile?.kind === expectedKind && apiVersionToGroup(profile.apiVersion) === SVELTOS_CONFIG_GROUP
-  const summaryNamespaces = namespace ? [namespace] : namespaces
+  const pinnedNamespace = profile?.status?.matchingClusters?.find(ref => sveltosTargetParam(ref) === selectedTarget)?.namespace
+  const summaryNamespaces = namespace ? [namespace]
+    : pinnedNamespace && namespaces.length > 0 && !namespaces.includes(pinnedNamespace) ? [...namespaces, pinnedNamespace]
+    : namespaces
   const summaries = useQuery({
     queryKey: ['resources', 'clustersummaries', 'sveltos-gitops', summaryNamespaces],
     queryFn: ({ signal }) => fetchResourceList<SveltosClusterSummary>('clustersummaries', {
@@ -86,7 +91,9 @@ export function SveltosProfileDetail({ kind, namespace, name, namespaces, onOpen
                   delivery={delivery}
                   paused={isSveltosPaused(profile)}
                   loading={summaries.isLoading}
-                  renderTarget={ref => <SveltosTargetLink target={ref} onNavigate={open} />}
+                  renderTarget={ref => isSveltosClusterTarget(ref) ? (
+                    <Link className="text-accent-text hover:underline" to={sveltosClusterLocation(ref, searchParams)}>{ref.namespace}/{ref.name}</Link>
+                  ) : <SveltosTargetLink target={ref} onNavigate={open} />}
                   selected={selectedTarget}
                   dependsOn={profile.spec?.dependsOn}
                   onOpenDependency={(dependency, target) => {

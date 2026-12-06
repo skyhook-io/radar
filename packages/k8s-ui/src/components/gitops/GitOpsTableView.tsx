@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from 'react'
 import { clsx } from 'clsx'
 import {
   AlertTriangle,
@@ -36,6 +36,7 @@ import { TABLE_DENSITY } from '../ui/table-density'
 import { DistributionBar } from '../ui/DistributionBar'
 import { RowActionMenu, type RowActionItem } from '../ui/RowActionMenu'
 import { radarUpgradeNoteText } from '../ui/RadarUpgradeNote'
+import type { ResourceCoverage } from '../../types/resource-coverage'
 import type { RadarUpgradeRequirement } from '../../types/fetch-error'
 import { BoardTableSkeleton, BoardRailSkeleton } from '../ui/BoardSkeleton'
 import { getGitOpsResourceStatus } from './detail-helpers'
@@ -70,17 +71,13 @@ import { FilterRailPanel } from '../shared/FilterRailPanel'
 //     undefined; the cells fall back to the standard rendering.
 //   - Optional `crossClusterCount` + destination filter chips render only
 //     when the caller passes them (Hub-only — single-cluster Radar omits)
-//   - All UI state (mode, search, filters, sort, view mode) is owned
+//   - UI state (mode, search, filters, sort, view mode) is owned by default
 //     internally; caller doesn't need to thread state through props
 // =============================================================================
 
 // ----- Types -----------------------------------------------------------------
 
-export type GitOpsMode = 'applications' | 'sources' | 'projects' | 'alerts'
-// Resource categories with an implemented view. Sources/Projects/Alerts are
-// still stubbed ("queued"), so only `applications` ships today — which is why
-// the Scope switcher stays hidden until a second category lands. A one-option
-// switcher is just noise (an always-selected pill that can't be changed).
+export type GitOpsMode = 'applications' | 'sources' | 'projects' | 'alerts' | 'clusters'
 const AVAILABLE_MODES: GitOpsMode[] = ['applications']
 const GITOPS_COUNT_GROUP_PREFIXES = [
   'argoproj.io/',
@@ -212,9 +209,17 @@ interface SummaryTileSpec {
 
 // ----- Component props -------------------------------------------------------
 
-export interface GitOpsTableViewProps {
+export interface GitOpsTableViewProps<ClusterRow = unknown> {
   // Data
   rows: GitOpsRow[]
+  mode?: GitOpsMode
+  onModeChange?: (mode: GitOpsMode) => void
+  /** Optional Clusters mode with host-prepared rows. */
+  clusters?: {
+    rows: readonly ClusterRow[]
+    coverageStatus?: ResourceCoverage['status']
+    render: (rows: readonly ClusterRow[], searchInputRef: Ref<HTMLInputElement>) => ReactNode
+  }
   loading?: boolean
   error?: Error | null
   // counts keyed "group/Kind" — e.g. "argoproj.io/Application" → 17. Drives
@@ -334,8 +339,11 @@ const GITOPS_FILTER_SCHEMA = defineFilterSchema({
   kind: { param: 'kind', type: 'set' },
 })
 
-export function GitOpsTableView({
+export function GitOpsTableView<ClusterRow = unknown>({
   rows: allRowsInput,
+  mode: controlledMode,
+  onModeChange,
+  clusters,
   loading,
   error,
   counts,
@@ -363,9 +371,16 @@ export function GitOpsTableView({
   argoResumeUpgrade,
   argoResumeBlockedReason,
   filtersSide = 'left',
-}: GitOpsTableViewProps) {
+}: GitOpsTableViewProps<ClusterRow>) {
   const searchInputRef = useRef<HTMLInputElement>(null)
-  const [mode, setMode] = useState<GitOpsMode>('applications')
+  const [localMode, setLocalMode] = useState<GitOpsMode>('applications')
+  const selectedMode = controlledMode ?? localMode
+  const setMode = (next: GitOpsMode) => {
+    if (controlledMode === undefined) setLocalMode(next)
+    onModeChange?.(next)
+  }
+  const hasClustersMode = Boolean(clusters && (clusters.rows.length || clusters.coverageStatus || controlledMode === 'clusters'))
+  const mode = selectedMode === 'clusters' && !hasClustersMode ? 'applications' : selectedMode
   const [viewMode, setViewMode] = useState<GitOpsViewMode>('table')
   // Sync / health / project / automation / labels / lifecycle + search live in
   // the URL (shareable, bookmarkable) via the shared filter-state contract.
@@ -440,6 +455,7 @@ export function GitOpsTableView({
   // caller's counts map.
   const modeCounts: Record<GitOpsMode, number> = {
     applications: allRows.length,
+    clusters: clusters?.rows.length ?? 0,
     sources: (counts['source.toolkit.fluxcd.io/GitRepository'] ?? 0)
       + (counts['source.toolkit.fluxcd.io/OCIRepository'] ?? 0)
       + (counts['source.toolkit.fluxcd.io/HelmRepository'] ?? 0),
@@ -449,6 +465,7 @@ export function GitOpsTableView({
   const partialCountKeys = new Set(countsPartial ?? [])
   const modeCountsPartial: Record<GitOpsMode, boolean> = {
     applications: coverageStatus === 'partial',
+    clusters: clusters?.coverageStatus !== undefined && clusters.coverageStatus !== 'complete',
     sources: ['source.toolkit.fluxcd.io/GitRepository', 'source.toolkit.fluxcd.io/OCIRepository', 'source.toolkit.fluxcd.io/HelmRepository'].some(key => partialCountKeys.has(key)),
     projects: partialCountKeys.has('argoproj.io/AppProject'),
     alerts: partialCountKeys.has('notification.toolkit.fluxcd.io/Alert'),
@@ -603,7 +620,7 @@ export function GitOpsTableView({
   // Also require zero actual rows: the cold-cache retry can populate `rows`
   // before the separate counts map catches up, and a populated table must not
   // be hidden behind a "nothing here" screen.
-  if (totalGitOps === 0 && allRowsInput.length === 0 && !loading && !hasGlobalNamespaceFilter && !hasUnavailableGitOpsCounts && coverageStatus !== 'partial') {
+  if (!hasClustersMode && totalGitOps === 0 && allRowsInput.length === 0 && !loading && !hasGlobalNamespaceFilter && !hasUnavailableGitOpsCounts && coverageStatus !== 'partial') {
     return (
       <div className="flex h-full min-h-0 flex-1 flex-col overflow-auto bg-theme-base">
         {headerSlot}
@@ -628,7 +645,8 @@ export function GitOpsTableView({
   // treatment: tiles pulse instead of reading "0" (a false zero), the table
   // area renders skeleton rows, and the filter rail holds its loaded height
   // with section stubs — so the settled layout doesn't reflow into place.
-  const initialLoading = Boolean(loading) && allRowsInput.length === 0
+  const applicationsLoading = Boolean(loading) && allRowsInput.length === 0
+  const initialLoading = applicationsLoading && !clusters?.rows.length
 
   // Header tiles unify with the facet rail: each STATUS tile toggles its own
   // dimension and composes with the other facets + search (clicking "Out of
@@ -707,14 +725,14 @@ export function GitOpsTableView({
           actions={
             <>
               {freshnessSlot}
-              {summaryTiles.map((tile) => (
+              {mode !== 'clusters' && summaryTiles.map((tile) => (
                 <SummaryTile
                   key={tile.key}
                   label={tile.label}
                   value={tile.value}
                   tone={tile.tone}
                   active={tile.active}
-                  loading={initialLoading}
+                  loading={applicationsLoading}
                   onClick={() => {
                     if (tile.active) tile.clear?.()
                     else tile.apply?.()
@@ -734,6 +752,7 @@ export function GitOpsTableView({
         loading={initialLoading}
         side={filtersSide}
         mode={mode}
+        hasClustersMode={hasClustersMode}
         onModeChange={setMode}
         modeCounts={modeCounts}
         modeCountsPartial={modeCountsPartial}
@@ -765,6 +784,7 @@ export function GitOpsTableView({
       />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {mode === 'clusters' && clusters ? clusters.render(clusters.rows, searchInputRef) : <>
         {forbiddenSecretsClusters && forbiddenSecretsClusters.length > 0 && mode === 'applications' && (
           // Hub-only graceful-degradation note: when the user lacks `get
           // secrets` in the argocd namespace on a controller, the hub
@@ -867,7 +887,7 @@ export function GitOpsTableView({
             <div className={clsx('flex items-center justify-center text-sm text-theme-text-secondary', headerSlot ? 'py-12' : 'h-full')}>
               {modeLabel(mode)} view is queued behind the application list.
             </div>
-          ) : initialLoading ? (
+          ) : applicationsLoading ? (
             <BoardTableSkeleton />
           ) : error ? (
             <div className="p-4 text-sm text-red-500">Failed to load GitOps applications: {error.message}</div>
@@ -910,6 +930,7 @@ export function GitOpsTableView({
             />
           )}
         </div>
+        </>}
       </div>
       </div>
     </div>
@@ -925,6 +946,7 @@ function GitOpsFilterSidebar({
   loading,
   side,
   mode,
+  hasClustersMode,
   onModeChange,
   modeCounts,
   modeCountsPartial,
@@ -956,6 +978,7 @@ function GitOpsFilterSidebar({
 }: {
   side: 'left' | 'right'
   mode: GitOpsMode
+  hasClustersMode: boolean
   onModeChange: (mode: GitOpsMode) => void
   modeCounts: Record<GitOpsMode, number>
   modeCountsPartial: Record<GitOpsMode, boolean>
@@ -995,14 +1018,14 @@ function GitOpsFilterSidebar({
     >
       <FilterRailPanel
         activeCount={
-          toolFilters.size + syncFilters.size + healthFilters.size + automationFilters.size + kindFilters.size +
+          mode === 'clusters' ? 0 : toolFilters.size + syncFilters.size + healthFilters.size + automationFilters.size + kindFilters.size +
           projectFilters.size + namespaceFilters.size + (lifecycleFilter === 'all' ? 0 : 1)
         }
-        clear={
+        clear={mode !== 'clusters' && (
           <button type="button" onClick={onClear} className="text-[10px] font-medium text-blue-500 hover:text-blue-400">
             Clear
           </button>
-        }
+        )}
       >
         {loading ? (
           <BoardRailSkeleton
@@ -1016,28 +1039,32 @@ function GitOpsFilterSidebar({
           />
         ) : (
           <>
-        {AVAILABLE_MODES.length > 1 && (
+        {hasClustersMode && (
         <GitOpsFilterSection icon={GitBranch} title="Scope">
           <div className="grid grid-cols-2 gap-1">
-            {AVAILABLE_MODES.map((item) => (
+            {([...AVAILABLE_MODES, 'clusters'] as const).map((item) => (
               <button
                 key={item}
                 type="button"
+                aria-pressed={mode === item}
                 onClick={() => onModeChange(item)}
                 className={`rounded-md px-2 py-1.5 text-left text-[11px] transition-colors ${
                   mode === item
-                    ? 'bg-skyhook-500 text-white'
+                    ? 'selection selection-ring selection-text'
                     : 'bg-theme-elevated text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary'
                 }`}
               >
                 <div className="font-medium">{modeLabel(item)}</div>
-                <div className={mode === item ? 'text-white/70' : 'text-theme-text-tertiary'}>{modeCountsPartial[item] ? '≥' : ''}{modeCounts[item]}</div>
+                <div className="text-theme-text-secondary">
+                  {item === 'clusters' && modeCountsPartial[item] && !modeCounts[item] ? 'Unknown' : `${modeCountsPartial[item] ? '≥' : ''}${modeCounts[item]}`}
+                </div>
               </button>
             ))}
           </div>
         </GitOpsFilterSection>
         )}
 
+        {mode !== 'clusters' && <>
         {(toolCounts.has('sveltos') || toolFilters.size > 0) && (
           <GitOpsFilterSection icon={Layers} title="Tool">
             {Object.entries(GITOPS_TOOL_LABELS).filter(([tool]) => toolCounts.has(tool) || toolFilters.has(tool)).map(([tool, label]) => (
@@ -1131,6 +1158,7 @@ function GitOpsFilterSidebar({
             />
           ))}
         </GitOpsFilterSection>
+        </>}
           </>
         )}
       </FilterRailPanel>
@@ -1979,7 +2007,7 @@ function syncRank(sync: string) {
 }
 
 function modeLabel(mode: GitOpsMode) {
-  return ({ applications: 'Applications', sources: 'Sources', projects: 'Projects', alerts: 'Alerts' } as const)[mode]
+  return ({ applications: 'Applications', sources: 'Sources', projects: 'Projects', alerts: 'Alerts', clusters: 'Clusters' } as const)[mode]
 }
 
 function statusStripe(row: GitOpsRow) {

@@ -10,17 +10,20 @@ import { GitOpsView } from './GitOpsView'
 
 const group = 'config.projectsveltos.io'
 const clusterGroup = 'lib.projectsveltos.io'
-const target = { apiVersion: clusterGroup + '/v1beta1', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }
+const capiGroup = 'cluster.x-k8s.io'
 
 vi.mock('../ui/CodeViewer', () => ({
   CodeViewer: ({ code }: { code: string }) => <pre>{code}</pre>,
 }))
 
 it.each([
-  { kind: 'ClusterProfile', plural: 'clusterprofiles', namespace: '' },
-  { kind: 'Profile', plural: 'profiles', namespace: 'fleet' },
-])('opens $kind with its manager and target drawer link from generic resource reads', async ({ kind, plural, namespace }) => {
+  { kind: 'ClusterProfile', plural: 'clusterprofiles', namespace: '', capi: false },
+  { kind: 'Profile', plural: 'profiles', namespace: 'fleet', capi: true },
+])('opens $kind with its manager and managed cluster link from generic resource reads', async ({ kind, plural, namespace, capi }) => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  Element.prototype.scrollIntoView ??= () => {}
+  const targetGroup = capi ? capiGroup : clusterGroup
+  const target = { apiVersion: targetGroup + '/v1beta1', kind: capi ? 'Cluster' : 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }
   const resource = {
     apiVersion: group + '/v1beta1', kind, metadata: { name: 'platform', namespace, uid: 'profile-uid' },
     spec: { syncMode: 'OneTime', tier: 100, policyRefs: [{ kind: 'ConfigMap' }] },
@@ -29,7 +32,7 @@ it.each([
   const summary = {
     apiVersion: group + '/v1beta1', kind: 'ClusterSummary',
     metadata: { name: 'platform-spoke-a', namespace: 'fleet', ownerReferences: [{ apiVersion: resource.apiVersion, kind, uid: resource.metadata.uid }] },
-    spec: { clusterName: 'spoke-a', clusterNamespace: 'fleet', clusterType: 'Sveltos', clusterProfileSpec: resource.spec },
+    spec: { clusterName: 'spoke-a', clusterNamespace: 'fleet', clusterType: capi ? 'Capi' : 'Sveltos', clusterProfileSpec: resource.spec },
     status: { featureSummaries: [{ featureID: 'Resources', status: 'Provisioned' }] },
   }
   const manager = { group: 'kustomize.toolkit.fluxcd.io', kind: 'Kustomization', namespace: 'flux-system', name: 'platform-addons' }
@@ -59,11 +62,11 @@ it.each([
 
   try {
     await act(async () => root.render(
-      <MemoryRouter initialEntries={[`/gitops/detail${path}?apiGroup=${group}`]}>
+      <MemoryRouter initialEntries={[`/gitops/detail${path}?apiGroup=${group}&target=${capi ? 'capi%3A' : ''}fleet%2Fspoke-a`]}>
         <QueryClientProvider client={client}>
           <Routes>
             <Route path="/gitops/detail/kustomizations/flux-system/platform-addons" element={<p>Flux manager destination</p>} />
-            <Route path="*" element={<GitOpsView namespaces={[]} onOpenResource={onOpenResource} />} />
+            <Route path="*" element={<GitOpsView namespaces={['elsewhere']} onOpenResource={onOpenResource} />} />
           </Routes>
         </QueryClientProvider>
       </MemoryRouter>,
@@ -74,8 +77,8 @@ it.each([
     })
     expect(host.textContent).toContain('1/1 delivered')
     const button = (label: string) => Array.from(host.querySelectorAll('button')).find(el => el.textContent === label)!
-    await act(async () => button('fleet/spoke-a').click())
-    expect(onOpenResource).toHaveBeenCalledWith({ kind: 'sveltosclusters', group: clusterGroup, namespace: 'fleet', name: 'spoke-a' })
+    const targetLink = [...host.querySelectorAll('a')].find(link => link.textContent === 'fleet/spoke-a')
+    expect(targetLink?.getAttribute('href')).toBe(`/gitops/detail/${capi ? 'clusters' : 'sveltosclusters'}/fleet/spoke-a?apiGroup=${targetGroup}`)
     await act(async () => button('Spec').click())
     expect(host.querySelector('pre')?.textContent).toContain('syncMode: OneTime')
     expect(host.querySelector('pre')?.textContent).not.toContain('apiVersion')
@@ -86,6 +89,9 @@ it.each([
     await act(async () => managerButton!.click())
     expect(host.textContent).toContain('Flux manager destination')
     expect(fetch.mock.calls).toHaveLength(2)
+    const summaryURL = fetch.mock.calls.map(([input]) => new URL(String(input), 'http://radar.example'))
+      .find(url => url.pathname.endsWith('/clustersummaries'))
+    expect(summaryURL?.searchParams.get('namespaces')).toBe(namespace ? 'fleet' : 'elsewhere,fleet')
   } finally {
     await act(async () => root.unmount())
     host.remove()

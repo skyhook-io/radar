@@ -2,11 +2,12 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'rea
 import { clsx } from 'clsx'
 import { Badge, type BadgeSeverity } from '../ui/Badge'
 import { Collapse, CollapseChevron, disclosurePanelId } from '../ui/Collapse'
-import { StatusDot, type StatusTone } from '../ui/status-tone'
+import type { StatusTone } from '../ui/status-tone'
+import { SveltosStateFilter } from './SveltosStateFilter'
 import { AlertBanner } from '../ui/drawer-components'
 import { SveltosSummaryFacts } from '../resources/renderers/SveltosRenderers'
 import {
-  readSveltosDelivery, sveltosFeatureFailed, sveltosTargetKey,
+  readSveltosDelivery, sveltosTargetKey, sveltosTargetReason, SVELTOS_TARGET_LABEL, SVELTOS_TARGET_STATE_ORDER,
   type SveltosClusterRef, type SveltosClusterSummary, type SveltosTargetDelivery, type SveltosTargetState,
 } from './sveltos'
 
@@ -15,20 +16,6 @@ const FILTER_THRESHOLD = 10
 const PAGE = 50
 // Problems open on arrival only while there are few enough to read at once.
 const MAX_OPEN_PROBLEMS = 3
-
-const STATE_LABEL: Record<SveltosTargetState, string> = {
-  failed: 'Failed',
-  conflict: 'In conflict',
-  wouldConflict: 'Would conflict',
-  blocked: 'Blocked',
-  provisioning: 'In progress',
-  'not-started': 'Not started',
-  unknown: 'Unknown',
-  paused: 'Paused',
-  'dry-run': 'Dry run',
-  delivered: 'Delivered',
-}
-const STATE_ORDER = Object.keys(STATE_LABEL) as SveltosTargetState[]
 
 // A pause or a dry run is the operator's choice, not a problem, so both read
 // as neutral context.
@@ -53,34 +40,12 @@ export function sveltosTargetParam(ref: Pick<SveltosClusterRef, 'kind' | 'namesp
   return `${ref.kind === 'Cluster' ? 'capi:' : ''}${ref.namespace}/${ref.name}`
 }
 
-// Why the row has its state, taken from the evidence that decided it. Full
-// controller output stays in the expanded facts.
-function targetReason(row: SveltosTargetDelivery, loading: boolean): string | undefined {
-  const status = row.summary?.status
-  const releases = status?.helmReleaseSummaries ?? []
-  if (row.state === 'failed') {
-    if (row.profileFailure) return row.profileFailure
-    if (status?.failureMessage) return status.failureMessage
-    const release = releases.find(release => release.failureMessage)
-    if (release) return `${release.releaseNamespace}/${release.releaseName}: ${release.failureMessage}`
-    const feature = row.features.find(sveltosFeatureFailed)
-    if (feature) return `${feature.featureID}: ${feature.failureMessage || feature.failureReason || feature.status}`
-  }
-  if (row.state === 'conflict' || row.state === 'wouldConflict') {
-    const conflict = releases.find(release => release.status === 'Conflict')
-    if (conflict) return `${conflict.releaseNamespace}/${conflict.releaseName}: ${conflict.conflictMessage || 'claimed by another profile'}`
-  }
-  if (row.state === 'blocked') return status?.dependencies
-  if (!row.summary) {
-    if (loading) return 'Checking for a ClusterSummary…'
-    if (row.absence === 'not-started') return 'No ClusterSummary yet'
-    if (row.absence === 'paused') return 'Paused before Sveltos evaluated this cluster'
-    return 'Radar could not verify whether this namespace has a ClusterSummary'
-  }
-  if (row.state === 'unknown') return 'Delivery status not reported'
+export function SveltosTargetBadge({ state }: { state: SveltosTargetDelivery['state'] }) {
+  return state === 'cleanup' ? <Badge severity="neutral">Cleaning up</Badge>
+    : <Badge severity={STATE_TONE[state].badge}>{SVELTOS_TARGET_LABEL[state]}</Badge>
 }
 
-function firstLine(text: string | undefined): string | undefined {
+export function firstSveltosReasonLine(text: string | undefined): string | undefined {
   return text?.split('\n').find(line => line.trim())?.trim()
 }
 
@@ -161,7 +126,7 @@ export function SveltosTargetList({
   const page = visible.slice(0, shown)
   const remaining = visible.length - page.length
   const resetFilters = () => { setQuery(''); setStateFilter(undefined); setShown(PAGE) }
-  const chipStates = STATE_ORDER.filter(state => counts.has(state) || state === stateFilter)
+  const chipStates = SVELTOS_TARGET_STATE_ORDER.filter(state => counts.has(state) || state === stateFilter)
 
   return (
     <div className="space-y-3">
@@ -181,34 +146,28 @@ export function SveltosTargetList({
             aria-label="Filter target clusters"
             className="w-56 rounded border border-theme-border bg-theme-base px-2 py-1 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary"
           />
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter by delivery state">
-            {chipStates.map(state => (
-              <button
-                key={state}
-                type="button"
-                aria-pressed={stateFilter === state}
-                onClick={() => { setStateFilter(current => current === state ? undefined : state); setShown(PAGE) }}
-                className={clsx(
-                  'inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs',
-                  stateFilter === state ? 'border-accent text-theme-text-primary' : 'border-theme-border text-theme-text-secondary hover:text-theme-text-primary',
-                )}
-              >
-                <StatusDot tone={STATE_TONE[state].dot} />
-                {counts.get(state) ?? 0} {STATE_LABEL[state].toLowerCase()}
-              </button>
-            ))}
-          </div>
+          <SveltosStateFilter
+            label="Filter by delivery state"
+            items={chipStates.map(state => ({
+              state, label: SVELTOS_TARGET_LABEL[state].toLowerCase(), count: counts.get(state) ?? 0, tone: STATE_TONE[state].dot,
+            }))}
+            selected={stateFilter}
+            onSelect={state => { setStateFilter(state); setShown(PAGE) }}
+          />
           {filtering && <button type="button" onClick={resetFilters} className="text-xs text-accent-text hover:underline">Clear filters</button>}
         </div>
       )}
       {page.length > 0 ? (
-        <ul className="divide-y divide-theme-border rounded-lg border border-theme-border">
+        <ul className="divide-y divide-theme-border rounded-lg border border-theme-border bg-theme-surface">
           {page.map(row => {
             const key = sveltosTargetKey(row.ref)
             const state = row.state as SveltosTargetState
             const isOpen = isOpenRow(key)
             const panelId = disclosurePanelId(panelBase, key)
-            const reason = targetReason(row, loading)
+            const reason = sveltosTargetReason(row, loading)
+            // An open problem row shows the full controller message below, so the
+            // header's first line would only repeat it.
+            const repeatedBelow = !!row.summary && PROBLEM_STATES.has(state)
             const details = renderTargetDetails?.(row.ref, row.summary)
             return (
               <li key={key} className={clsx(key === selectedKey && 'bg-theme-hover/40')}>
@@ -222,8 +181,8 @@ export function SveltosTargetList({
                     <CollapseChevron open={isOpen} className="h-4 w-4" />
                   </button>
                   <span className="min-w-0 max-w-[45%] truncate font-medium text-theme-text-primary">{renderTarget(row.ref, row.summary)}</span>
-                  <Badge severity={STATE_TONE[state].badge}>{STATE_LABEL[state]}</Badge>
-                  {reason && <span className="min-w-0 flex-1 truncate text-xs text-theme-text-secondary" title={reason}>{firstLine(reason)}</span>}
+                  <SveltosTargetBadge state={state} />
+                  {reason && !(isOpen && repeatedBelow) && <span className="min-w-0 flex-1 truncate text-xs text-theme-text-secondary" title={reason}>{firstSveltosReasonLine(reason)}</span>}
                 </div>
                 <Collapse open={isOpen} id={panelId} mountLazily>
                   <div className="space-y-2.5 px-3 pb-3 pl-11">
@@ -232,7 +191,7 @@ export function SveltosTargetList({
                     {row.summary ? (
                       <SveltosSummaryFacts summary={row.summary} features={row.features} paused={paused}
                         dependsOn={dependsOn} onOpenDependency={onOpenDependency && (name => onOpenDependency(name, row.ref))} />
-                    ) : <p className="text-xs text-theme-text-secondary">{reason}</p>}
+                    ) : reason && reason !== firstSveltosReasonLine(reason) && <p className="whitespace-pre-wrap text-xs text-theme-text-secondary">{reason}</p>}
                   </div>
                 </Collapse>
               </li>
@@ -258,7 +217,7 @@ export function SveltosTargetList({
             Cleanup · {cleanup.length} {cleanup.length === 1 ? 'record' : 'records'}
           </button>
           <Collapse open={cleanupOpen} id={`${panelBase}-cleanup`} mountLazily>
-            <ul className="divide-y divide-theme-border rounded-lg border border-theme-border">
+            <ul className="divide-y divide-theme-border rounded-lg border border-theme-border bg-theme-surface">
               {cleanup.slice(0, PAGE).map(({ ref, summary, unmatched }) => (
                 <li key={summary.metadata.uid ?? summary.metadata.name} className="space-y-2.5 p-3">
                   <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-theme-text-primary">
