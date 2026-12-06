@@ -1,10 +1,35 @@
+import type { ResourceCoverage } from '../../types/resource-coverage'
 import { apiVersionToGroup } from '../../utils/navigation'
 import {
   SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP, SVELTOS_DRY_RUN_MESSAGE,
-  sveltosConfiguredFeatures, sveltosFeatureFailed, sveltosRolloutPosition, sveltosTargetKey,
+  namespaceWasRead, sveltosConfiguredFeatures, sveltosFeatureFailed, sveltosRolloutPosition, sveltosTargetKey,
   type SveltosClusterRef, type SveltosClusterSummary, type SveltosProfile,
 } from './sveltos'
 import { readSveltosAppliedGroups, type SveltosAppliedGroup, type SveltosClusterConfiguration } from './sveltos-clusters'
+
+/** A source the host read, or why it couldn't. */
+export interface SveltosEvidenceSource<T> {
+  index?: T
+  loading?: boolean
+  /** Why the read failed or was not attempted, in words for the user. */
+  unavailable?: string
+}
+
+/**
+ * One target's view of a list read. A read can cover some namespaces and not
+ * others, so whether a target's record is missing or unread is decided per
+ * target: a record found is shown even from a partial read.
+ */
+export function sveltosEvidenceSource<T>(
+  read: { coverage?: ResourceCoverage; loading: boolean; error?: string },
+  index: T | undefined, target: SveltosClusterRef, plural: string, found: boolean | undefined,
+): SveltosEvidenceSource<T> {
+  if (found) return { index }
+  if (read.loading) return { loading: true }
+  if (read.error) return { unavailable: read.error }
+  if (!namespaceWasRead(read.coverage, target.namespace)) return { unavailable: `Radar couldn't verify ${plural} in ${target.namespace}.` }
+  return { index }
+}
 
 // Radar's server replaces these ClusterReport messages (pkg/k8score/sveltos_redact.go).
 export const SVELTOS_SECRET_DIFF_WITHHELD = 'Radar withheld this diff: it holds the contents of a Secret.'

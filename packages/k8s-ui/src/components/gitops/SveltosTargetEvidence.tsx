@@ -7,17 +7,11 @@ import { pluralize } from '../../utils/pluralize'
 import { sveltosRolloutPosition, sveltosTargetKey, type SveltosClusterRef, type SveltosClusterSummary, type SveltosProfile, type SveltosTargetDelivery } from './sveltos'
 import {
   groupSveltosPlans, readSveltosApplied, readSveltosPlan, sveltosPlanSummary,
-  type SveltosClusterReport, type SveltosPlanEntry,
+  type SveltosClusterReport, type SveltosPlanEntry, type SveltosEvidenceSource
 } from './sveltos-evidence'
 import type { SveltosAppliedChart, SveltosAppliedGroup, SveltosAppliedResource, SveltosClusterConfiguration } from './sveltos-clusters'
 
-/** A source the host read, or why it couldn't. */
-export interface SveltosEvidenceSource<T> {
-  index?: T
-  loading?: boolean
-  /** Why the read failed or was not attempted, in words for the user. */
-  unavailable?: string
-}
+export type { SveltosEvidenceSource }
 
 export interface SveltosTargetEvidenceSources {
   configurations?: SveltosEvidenceSource<ReadonlyMap<string, SveltosClusterConfiguration>>

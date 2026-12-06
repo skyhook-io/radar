@@ -5,12 +5,12 @@ import { GitBranch } from 'lucide-react'
 import yaml from 'yaml'
 import {
   PageHeader, PaneLoader, gitOpsRouteForKind, gitOpsRouteForOwner, indexSveltosConfigurations, indexSveltosReports, indexSveltosSummaries,
-  kindToPluralWithGroup, readSveltosDelivery, SVELTOS_CONFIG_GROUP, SveltosPlanOverview, SveltosTargetEvidence, SveltosTargetList, sveltosTargetParam,
+  kindToPluralWithGroup, readSveltosDelivery, SVELTOS_CONFIG_GROUP, sveltosEvidenceSource, SveltosPlanOverview, SveltosTargetEvidence, SveltosTargetList, sveltosTargetParam,
   type SelectedResource, type SveltosClusterConfiguration, type SveltosClusterReport, type SveltosClusterSummary, type SveltosProfile,
   type SveltosTargetEvidenceSources,
 } from '@skyhook-io/k8s-ui'
 import { apiVersionToGroup } from '@skyhook-io/k8s-ui/utils/navigation'
-import { isSveltosClusterTarget, isSveltosPaused, namespaceWasRead, sveltosTargetKey, type SveltosClusterRef } from '@skyhook-io/k8s-ui/components/gitops/sveltos'
+import { isSveltosClusterTarget, isSveltosPaused, sveltosTargetKey, type SveltosClusterRef } from '@skyhook-io/k8s-ui/components/gitops/sveltos'
 import { SveltosProfileFacts, SveltosTargetLink } from '@skyhook-io/k8s-ui/components/resources/renderers/SveltosRenderers'
 import { ManagedByChip } from '@skyhook-io/k8s-ui'
 import { AlertBanner } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
@@ -84,9 +84,9 @@ export function SveltosProfileDetail({ kind, namespace, name, namespaces, onOpen
   const reportsForTarget = (target: SveltosClusterRef): SveltosTargetEvidenceSources['reports'] =>
     reportSupport === 'unsupported' ? { unavailable: 'this cluster runs a Radar that predates dry-run plans.' }
       : reportSupport === 'unknown' ? { loading: true }
-      : sourceFor(reports, reportIndex, target, 'ClusterReports', ownedReports?.has(sveltosTargetKey(target)))
+      : listSource(reports, reportIndex, target, 'ClusterReports', ownedReports?.has(sveltosTargetKey(target)))
   const evidenceSources = (target: SveltosClusterRef): SveltosTargetEvidenceSources => ({
-    configurations: sourceFor(configurations, configurationIndex, target, 'ClusterConfigurations', configurationIndex?.has(sveltosTargetKey(target))),
+    configurations: listSource(configurations, configurationIndex, target, 'ClusterConfigurations', configurationIndex?.has(sveltosTargetKey(target))),
     reports: reportsForTarget(target),
   })
   const delivery = valid ? readSveltosDelivery(profile, index, summaries.data?.coverage) : undefined
@@ -152,18 +152,9 @@ export function SveltosProfileDetail({ kind, namespace, name, namespaces, onOpen
   )
 }
 
-// A list read can cover some namespaces and not others, so whether a
-// target's record is missing or unread is decided per target.
-function sourceFor<T>(
+function listSource<T>(
   query: { data?: ResourceListResult<unknown>; isLoading: boolean; error: Error | null },
-  index: T | undefined,
-  target: SveltosClusterRef,
-  plural: string,
-  found: boolean | undefined,
-): { index?: T; loading?: boolean; unavailable?: string } {
-  if (found) return { index }
-  if (query.isLoading) return { loading: true }
-  if (query.error) return { unavailable: query.error.message }
-  if (!namespaceWasRead(query.data?.coverage, target.namespace)) return { unavailable: `Radar couldn't verify ${plural} in ${target.namespace}.` }
-  return { index }
+  index: T | undefined, target: SveltosClusterRef, plural: string, found: boolean | undefined,
+) {
+  return sveltosEvidenceSource({ coverage: query.data?.coverage, loading: query.isLoading, error: query.error?.message }, index, target, plural, found)
 }
