@@ -4342,6 +4342,10 @@ export interface PrometheusResourceMetrics {
   clusterScope?: ClusterScope;
   // The store answered only partly: drawn, but samples may be missing.
   partial?: boolean;
+  // Server query window bounds and evaluation step (unix seconds). Older Radar omits them.
+  start?: number;
+  end?: number;
+  stepSeconds?: number;
 }
 
 export type PrometheusMetricCategory =
