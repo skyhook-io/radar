@@ -187,14 +187,13 @@ export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; 
         ))}
         {events && lanes.length === 0 && <div className="pt-6 text-center text-xs text-theme-text-tertiary">No changes in the last 24 hours</div>}
       </div>
-      <div className="mt-1 flex items-center justify-between gap-2 pt-1 text-[10px] text-theme-text-tertiary">
-        <span className="shrink-0">{SPAN_LABEL[span]}</span>
-        <span className="flex min-w-0 items-center gap-2.5 overflow-hidden">
-          <span className="inline-flex items-center gap-1"><ChangeGlyph type="add" problem={false} />created</span>
-          <span className="inline-flex items-center gap-1"><ChangeGlyph type="update" problem={false} />changed</span>
-          <span className="inline-flex items-center gap-1"><ChangeGlyph type="delete" problem={false} />deleted</span>
+      {/* The track's time axis, under the track column. Each marker's tooltip says what the change was. */}
+      <div className="grid grid-cols-[minmax(0,56%)_minmax(0,1fr)_28px] gap-2.5 text-[10px] leading-3 text-theme-text-tertiary">
+        <span />
+        <span className="flex items-center justify-between gap-2">
+          <span className="whitespace-nowrap">{SPAN_LABEL[span]}</span>
+          <span className="inline-flex shrink-0 items-center gap-1">{motion && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />}now</span>
         </span>
-        <span className="inline-flex shrink-0 items-center gap-1">{motion && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />}now</span>
       </div>
     </LabCard>
   )
