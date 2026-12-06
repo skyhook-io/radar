@@ -298,6 +298,7 @@ func buildProfileOverview(profile *unstructured.Unstructured, d Delivery) Profil
 		Paused:                  d.Paused,
 		PauseAnnotationPresent:  d.PauseAnnotationPresent,
 		PauseState:              d.PauseState,
+		ReconciliationLabel:     d.ReconciliationLabel,
 		TargetsNotEvaluated:     d.TargetsNotEvaluated,
 		Tier:                    tier,
 		MaxUpdate:               nestedMaxUpdate(profile.Object),

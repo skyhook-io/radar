@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, type InfiniteData } from '@tanstack/react-query'
 import {
   parseSveltosTargetParam,
   sveltosProfileApiPath,
@@ -44,7 +44,6 @@ export function useSveltosOverview(
 export interface SveltosProfileDetailParams {
   namespaces?: string[]
   target?: string
-  offset?: number
   limit?: number
   q?: string
   state?: SveltosTargetState
@@ -62,12 +61,17 @@ export function useSveltosProfileDetail(
   const isClusterScoped = kind.toLowerCase() === 'clusterprofile' || kind.toLowerCase() === 'clusterprofiles'
   const ns = isClusterScoped && params.namespaces?.length ? [...params.namespaces].sort().join(',') : ''
   const targetApiKey = parseSveltosTargetParam(params.target)?.apiKey ?? ''
-  const offset = params.offset ?? 0
   const limit = params.limit ?? 50
   const trimmedQ = params.q?.trim() ?? ''
   const state = params.state ?? ''
 
-  const query = useQuery<SveltosProfileDetail>({
+  const query = useInfiniteQuery<
+    SveltosProfileDetail,
+    Error,
+    InfiniteData<SveltosProfileDetail, number>,
+    readonly unknown[],
+    number
+  >({
     queryKey: [
       'sveltos',
       'profile',
@@ -77,17 +81,17 @@ export function useSveltosProfileDetail(
       name,
       ns,
       targetApiKey,
-      offset,
       limit,
       trimmedQ,
       state,
       ...gatedKey,
     ],
-    queryFn: ({ signal }) => {
+    initialPageParam: 0,
+    queryFn: ({ pageParam, signal }) => {
       const search = new URLSearchParams()
       if (ns) search.set('namespaces', ns)
       if (targetApiKey) search.set('target', targetApiKey)
-      if (offset > 0) search.set('offset', String(offset))
+      if (pageParam > 0) search.set('offset', String(pageParam))
       if (limit !== 50) search.set('limit', String(limit))
       if (trimmedQ) search.set('q', trimmedQ)
       if (state) search.set('state', state)
@@ -95,6 +99,7 @@ export function useSveltosProfileDetail(
       const path = sveltosProfileApiPath(kind, namespace, name)
       return guard(() => fetchJSON<SveltosProfileDetail>(`${path}${qs ? `?${qs}` : ''}`, signal))
     },
+    getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.nextOffset : undefined),
     enabled: (options?.enabled ?? true) && Boolean(kind && name) && support !== 'unsupported',
     staleTime: 15_000,
     refetchInterval: 120_000,

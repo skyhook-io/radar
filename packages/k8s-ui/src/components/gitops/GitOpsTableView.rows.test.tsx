@@ -93,6 +93,24 @@ describe('GitOpsTableView Argo CD and Flux row normalization fixes', () => {
       _sourceUrl: 'oci://registry.internal/org/rendered',
     })
     expect(hubResolved.repository).toBe('oci://registry.internal/org/rendered')
+
+    const explicitUnresolvedHr = normalizeFluxHelmRelease({
+      metadata: { namespace: 'apps', name: 'team-release' },
+      spec: {
+        chartRef: { kind: 'HelmChart', namespace: 'shared', name: 'team-chart' },
+      },
+      _sourceUnresolved: 'HelmChart/shared/team-chart',
+    })
+    expect(explicitUnresolvedHr.repository).toBe('HelmChart/shared/team-chart')
+
+    const explicitUnresolvedKs = normalizeFluxKustomization({
+      metadata: { namespace: 'apps', name: 'team-ks' },
+      spec: {
+        sourceRef: { kind: 'GitRepository', namespace: 'shared', name: 'team-repo' },
+      },
+      _sourceUnresolved: 'GitRepository/shared/team-repo',
+    })
+    expect(explicitUnresolvedKs.repository).toBe('GitRepository/shared/team-repo')
   })
 
   it('marks Flux Kustomization and HelmRelease with spec.kubeConfig as remote destinations', () => {

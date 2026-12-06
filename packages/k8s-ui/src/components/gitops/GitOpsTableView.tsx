@@ -229,6 +229,10 @@ export interface GitOpsTableViewProps {
   // contributes to them. `unknown` (the default) keeps the presentation that
   // predates coverage; only `partial` qualifies the view.
   coverageStatus?: 'complete' | 'partial' | 'unknown'
+  // Optional override for the partial-coverage banner when results are partial
+  // for a reason other than unread namespaces (e.g. response size truncation or
+  // an unsupported Radar capability).
+  partialCoverageMessage?: string
   countsUnavailable?: string[]
   // Count keys whose counts are lower bounds.
   countsPartial?: string[]
@@ -347,6 +351,7 @@ export function GitOpsTableView({
   countsUnavailable,
   countsPartial,
   coverageStatus = 'unknown',
+  partialCoverageMessage,
   freshnessSlot,
   headerSlot,
   onRowClick,
@@ -856,7 +861,9 @@ export function GitOpsTableView({
         </div>
 
         {coverageStatus === 'partial' && (
-          <p role="status" className="px-4 py-2 text-xs text-warning-text border-b border-theme-border">Partial results. Radar couldn't read every namespace for some GitOps resources or sources, so counts are lower bounds.</p>
+          <p role="status" className="px-4 py-2 text-xs text-warning-text border-b border-theme-border">
+            {partialCoverageMessage ?? "Partial results. Radar couldn't read every namespace for some GitOps resources or sources, so counts are lower bounds."}
+          </p>
         )}
 
         {/* pb-20 keeps the last row (and its three-dot menu) scrollable clear
@@ -2290,6 +2297,7 @@ export function normalizeFluxKustomization(resource: any, fluxSourceUrls?: Map<s
   const sourceNamespace = sourceRef?.namespace || resource.metadata?.namespace || ''
   const repository = (typeof resource._sourceUrl === 'string' && resource._sourceUrl)
     || fluxSourceUrls?.get(`${sourceKind}/${sourceNamespace}/${sourceName}`)
+    || (typeof resource._sourceUnresolved === 'string' && resource._sourceUnresolved)
     || sourceName
   return {
     id: `flux/kustomizations/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
@@ -2337,6 +2345,7 @@ export function normalizeFluxHelmRelease(resource: any, fluxSourceUrls?: Map<str
   const sourceNamespace = sourceRef?.namespace || resource.metadata?.namespace || ''
   const repository = (typeof resource._sourceUrl === 'string' && resource._sourceUrl)
     || fluxSourceUrls?.get(`${sourceKind}/${sourceNamespace}/${sourceName}`)
+    || (typeof resource._sourceUnresolved === 'string' && resource._sourceUnresolved)
     || sourceName
   return {
     id: `flux/helmreleases/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,

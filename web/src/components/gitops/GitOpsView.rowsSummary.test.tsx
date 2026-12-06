@@ -23,10 +23,7 @@ const apiResourcesState = vi.hoisted(() => ({
 
 vi.mock('../../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/client')>()),
-  fetchResourceList: (kind: string, options: unknown) => {
-    lists(kind, options)
-    return Promise.resolve({ items: [], coverage: { status: 'complete' } })
-  },
+  fetchResourceList: (kind: string, options: unknown) => lists(kind, options),
 }))
 vi.mock('../../api/apiResources', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/apiResources')>()),
@@ -44,7 +41,8 @@ vi.mock('../../hooks/usePreviousIntegrationSettings', () => ({ usePreviousIntegr
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
 beforeEach(() => {
-  lists.mockClear()
+  lists.mockReset()
+  lists.mockResolvedValue({ items: [], coverage: { status: 'complete' } })
   apiResourcesState.data = [
     { name: 'applications', group: 'argoproj.io' },
     { name: 'kustomizations', group: 'kustomize.toolkit.fluxcd.io' },
@@ -125,9 +123,9 @@ it('loads Sveltos rows from one GET /api/sveltos/overview call without requestin
       },
     ],
     coverage: {
-      [`${SVELTOS_CONFIG_GROUP}/clusterprofiles`]: { status: 'complete', scope: { type: 'cluster' }, read: { type: 'cluster' }, gaps: [] },
-      [`${SVELTOS_CONFIG_GROUP}/profiles`]: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
-      [`${SVELTOS_CONFIG_GROUP}/clustersummaries`]: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
+      clusterprofiles: { status: 'complete', scope: { type: 'cluster' }, read: { type: 'cluster' }, gaps: [] },
+      profiles: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
+      clustersummaries: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
     },
   }
 
@@ -171,7 +169,7 @@ it('loads Sveltos rows from one GET /api/sveltos/overview call without requestin
   }
 })
 
-it('skips /api/sveltos/overview when sveltosDelivery capability is unsupported', async () => {
+it('shows the upgrade note and partial coverage when Sveltos is installed on an older Radar without sveltosDelivery', async () => {
   apiResourcesState.data = [
     { name: 'clusterprofiles', group: SVELTOS_CONFIG_GROUP },
   ]
@@ -196,9 +194,188 @@ it('skips /api/sveltos/overview when sveltosDelivery capability is unsupported',
         <QueryClientProvider client={client}><GitOpsView namespaces={[]} onOpenResource={() => {}} /></QueryClientProvider>
       </MemoryRouter>,
     ))
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('Sveltos profiles need a newer Radar')
+    })
     expect(fetchedUrls.some(u => u.startsWith('/api/sveltos/'))).toBe(false)
     expect(lists).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('Observed Applications')
+    expect(host.textContent).toContain('Sveltos profiles are unavailable on this Radar version')
+    expect(host.textContent).not.toContain('No GitOps resources detected')
+  } finally {
+    await act(async () => root.unmount())
+    client.clear()
+  }
+})
+
+it('shows returned vs totalProfiles (not unread namespaces) when the Sveltos overview budget drops rows', async () => {
+  apiResourcesState.data = [
+    { name: 'clusterprofiles', group: SVELTOS_CONFIG_GROUP },
+  ]
+  const overview: SveltosOverview = {
+    context: 'eks-mgmt',
+    installed: true,
+    truncated: true,
+    totalProfiles: 42,
+    counts: { clusterProfiles: 42, profiles: 0, registrations: 0, attentionProfiles: 1 },
+    profiles: [
+      {
+        kind: 'ClusterProfile',
+        namespace: '',
+        name: 'canary-config',
+        uid: 'uid-canary',
+        syncMode: 'Continuous',
+        paused: false,
+        pauseAnnotationPresent: false,
+        pauseState: 'active',
+        source: { referencedCount: 1, label: '1 referenced ConfigMap/Secret' },
+        worst: 'failed',
+        boardState: 'failed',
+        deliveryLabel: '0/2 delivered · 1 failed',
+        counts: { total: 2, failed: 1, attention: 1 },
+        targetCount: 2,
+      },
+    ],
+    coverage: {
+      clusterprofiles: { status: 'complete', scope: { type: 'cluster' }, read: { type: 'cluster' }, gaps: [] },
+      clustersummaries: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
+    },
+  }
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://radar.example')
+    if (url.pathname === '/api/sveltos/overview') return Response.json(overview)
+    if (url.pathname === '/api/resource-counts') return Response.json({ counts: { [`${SVELTOS_CONFIG_GROUP}/ClusterProfile`]: 42 } })
+    return Response.json({})
+  }))
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client.setQueryData(['capabilities'], { features: { sveltosDelivery: true } })
+  client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+
+  try {
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={['/gitops']}>
+        <QueryClientProvider client={client}><GitOpsView namespaces={[]} onOpenResource={() => {}} /></QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('Showing 1 of 42 Sveltos profiles')
+    })
+    expect(host.textContent).not.toContain("couldn't read every namespace")
+  } finally {
+    await act(async () => root.unmount())
+    client.clear()
+  }
+})
+
+it('does not refetch /api/sveltos/overview after an Argo/Flux row mutation', async () => {
+  apiResourcesState.data = [
+    { name: 'kustomizations', group: 'kustomize.toolkit.fluxcd.io' },
+    { name: 'clusterprofiles', group: SVELTOS_CONFIG_GROUP },
+  ]
+  lists.mockImplementation((kind: string) => {
+    if (kind === 'kustomizations') {
+      return Promise.resolve({
+        items: [{
+          apiVersion: 'kustomize.toolkit.fluxcd.io/v1',
+          kind: 'Kustomization',
+          metadata: { namespace: 'flux-system', name: 'infra', uid: 'ks-1' },
+          spec: { sourceRef: { kind: 'GitRepository', name: 'repo' } },
+          status: { conditions: [{ type: 'Ready', status: 'True' }] },
+        }],
+        coverage: { status: 'complete' },
+      })
+    }
+    return Promise.resolve({ items: [], coverage: { status: 'complete' } })
+  })
+  const overview: SveltosOverview = {
+    context: 'eks-mgmt',
+    installed: true,
+    truncated: false,
+    totalProfiles: 1,
+    counts: { clusterProfiles: 1, profiles: 0, registrations: 0, attentionProfiles: 0 },
+    profiles: [{
+      kind: 'ClusterProfile',
+      namespace: '',
+      name: 'platform',
+      uid: 'uid-platform',
+      syncMode: 'Continuous',
+      paused: false,
+      pauseAnnotationPresent: false,
+      pauseState: 'active',
+      source: { referencedCount: 1, label: '1 Helm chart' },
+      worst: 'delivered',
+      boardState: 'delivered',
+      deliveryLabel: '1/1 delivered',
+      counts: { total: 1, delivered: 1 },
+      targetCount: 1,
+    }],
+    coverage: {
+      clusterprofiles: { status: 'complete', scope: { type: 'cluster' }, read: { type: 'cluster' }, gaps: [] },
+      clustersummaries: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
+    },
+  }
+  const fetchedUrls: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://radar.example')
+    fetchedUrls.push(url.pathname + url.search)
+    if (url.pathname === '/api/sveltos/overview') return Response.json(overview)
+    if (url.pathname === '/api/resource-counts') {
+      return Response.json({
+        counts: {
+          'kustomize.toolkit.fluxcd.io/Kustomization': 1,
+          [`${SVELTOS_CONFIG_GROUP}/ClusterProfile`]: 1,
+        },
+      })
+    }
+    if (url.pathname === '/api/capabilities/actions') return Response.json({ actions: { reconcile: { allowed: true } } })
+    if (url.pathname.includes('/reconcile')) return Response.json({ ok: true })
+    return Response.json({})
+  }))
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client.setQueryData(['capabilities'], { features: { sveltosDelivery: true } })
+  client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+
+  try {
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={['/gitops']}>
+        <QueryClientProvider client={client}><GitOpsView namespaces={[]} onOpenResource={() => {}} /></QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('infra')
+      expect(host.textContent).toContain('platform')
+    })
+    const overviewBefore = fetchedUrls.filter(u => u.startsWith('/api/sveltos/overview')).length
+    const listCallsBefore = lists.mock.calls.length
+    expect(overviewBefore).toBe(1)
+
+    // Open row actions menu for Flux Kustomization and trigger Reconcile.
+    const menuBtn = host.querySelector('button[aria-haspopup="menu"]') as HTMLButtonElement
+    expect(menuBtn).toBeTruthy()
+    await act(async () => menuBtn.click())
+    const reconcileBtn = Array.from(document.querySelectorAll('button[role="menuitem"]')).find(el => el.textContent?.includes('Reconcile')) as HTMLElement
+    expect(reconcileBtn).toBeTruthy()
+    await act(async () => reconcileBtn.click())
+
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(fetchedUrls.some(u => u.includes('/reconcile'))).toBe(true)
+    })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 1350)) })
+    expect(lists.mock.calls.length).toBeGreaterThan(listCallsBefore)
+    const overviewAfter = fetchedUrls.filter(u => u.startsWith('/api/sveltos/overview')).length
+    expect(overviewAfter).toBe(1)
   } finally {
     await act(async () => root.unmount())
     client.clear()

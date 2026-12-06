@@ -58,29 +58,20 @@ export function SveltosProfileDetail({
   const [tab, setTab] = useState<(typeof tabs)[number]>('Clusters')
   const [query, setQuery] = useState('')
   const [stateFilter, setStateFilter] = useState<SveltosTargetState | undefined>()
-  const [offset, setOffset] = useState(0)
   const [limit, setLimit] = useState(DEFAULT_LIMIT)
 
   const expectedKind = kind === 'clusterprofiles' ? 'ClusterProfile' : 'Profile'
-  const filterKey = JSON.stringify([kind, namespace, name, namespaces.join(','), selectedTarget ?? '', query.trim(), stateFilter ?? '', limit])
-  const [accumulated, setAccumulated] = useState<{ key: string; pages: Map<number, SveltosTargetDetail[]> }>(() => ({
-    key: filterKey,
-    pages: new Map(),
-  }))
-  if (accumulated.key !== filterKey) {
-    setAccumulated({ key: filterKey, pages: new Map() })
-    if (offset !== 0) setOffset(0)
-  }
 
   const detailQuery = useSveltosProfileDetail(kind, namespace, name, {
     namespaces,
     target: selectedTarget,
-    offset,
     limit,
     q: query,
     state: stateFilter,
   })
-  const detail = detailQuery.data
+  const pages = detailQuery.data?.pages
+  const firstPage = pages?.[0]
+  const detail = pages?.[pages.length - 1]
 
   // Raw object YAML/Spec is loaded lazily only when the user opens those tabs.
   const rawResource = useResource<Record<string, unknown>>(kind, namespace, name, SVELTOS_CONFIG_GROUP, {
@@ -88,14 +79,11 @@ export function SveltosProfileDetail({
   })
 
   const allTargets = useMemo(() => {
-    if (!detail) return []
-    const pages = new Map<number, SveltosTargetDetail[]>(accumulated.key === filterKey ? accumulated.pages : [])
-    pages.set(detail.offset, detail.targets)
-    const orderedOffsets = [...pages.keys()].sort((a, b) => a - b)
+    if (!pages?.length) return []
     const seen = new Set<string>()
     const merged: SveltosTargetDetail[] = []
-    for (const pageOffset of orderedOffsets) {
-      for (const target of pages.get(pageOffset) ?? []) {
+    for (const page of pages) {
+      for (const target of page.targets) {
         const key = sveltosClusterKey(target.ref)
         if (seen.has(key)) continue
         seen.add(key)
@@ -103,27 +91,22 @@ export function SveltosProfileDetail({
       }
     }
     return merged
-  }, [accumulated, detail, filterKey])
+  }, [pages])
 
-  const handleLoadMore = (nextOffset: number) => {
-    if (detail) {
-      setAccumulated(prev => {
-        const nextPages = new Map(prev.key === filterKey ? prev.pages : [])
-        nextPages.set(detail.offset, detail.targets)
-        return { key: filterKey, pages: nextPages }
-      })
-    }
-    setOffset(nextOffset)
+  const pinnedTarget = detail?.pinnedTarget ?? firstPage?.pinnedTarget
+  const pinnedCleanup = detail?.pinnedCleanup ?? firstPage?.pinnedCleanup
+
+  const handleLoadMore = () => {
+    if (detailQuery.isPlaceholderData || detailQuery.isFetchingNextPage || !detailQuery.hasNextPage) return
+    void detailQuery.fetchNextPage()
   }
 
   const handleQueryChange = (nextQ: string) => {
     setQuery(nextQ)
-    setOffset(0)
   }
 
   const handleStateFilterChange = (nextState: SveltosTargetState | undefined) => {
     setStateFilter(nextState)
-    setOffset(0)
   }
 
   const manager = detail?.relationships?.ownership?.manager
@@ -135,17 +118,31 @@ export function SveltosProfileDetail({
       group: ref.group,
     })
 
-  const summariesCoverage = detail?.coverage?.[`${SVELTOS_CONFIG_GROUP}/clustersummaries`]
+  const summariesCoverage = detail?.coverage?.clustersummaries
   const summaryCoverageNote = useMemo(() => {
-    if (!summariesCoverage) return undefined
-    const gaps = 'gaps' in summariesCoverage ? summariesCoverage.gaps : []
-    const hasIssue = summariesCoverage.status !== 'complete' || gaps.length > 0
+    if (!detail) return undefined
+    const gaps = summariesCoverage && 'gaps' in summariesCoverage ? summariesCoverage.gaps : []
+    const narrowed = summariesCoverage && 'narrowedBy' in summariesCoverage ? (summariesCoverage.narrowedBy ?? []) : []
+    const hasIssue = Boolean(
+      detail.partial ||
+      (summariesCoverage && (summariesCoverage.status !== 'complete' || gaps.length > 0 || narrowed.length > 0)),
+    )
     if (!hasIssue) return undefined
     const reasons = [...new Set(gaps.map(gap => gapReasonText(gap.code)))]
-    return reasons.length > 0
-      ? `Radar couldn't read every ClusterSummary (${reasons.join('; ')}). Delivery counts may be incomplete.`
-      : "Radar couldn't read every ClusterSummary. Delivery counts may be incomplete."
-  }, [summariesCoverage])
+    if (reasons.length > 0) {
+      return `Radar couldn't read every ClusterSummary (${reasons.join('; ')}). Delivery counts may be incomplete.`
+    }
+    if (narrowed.includes('namespace_pin')) {
+      return "Radar is pinned to a single namespace, so ClusterSummaries in other namespaces aren't read. Delivery counts may be incomplete."
+    }
+    if (narrowed.includes('user_access')) {
+      return 'ClusterSummary reads were narrowed to namespaces your permissions allow. Delivery counts may be incomplete.'
+    }
+    if (narrowed.includes('namespace_collection')) {
+      return 'Radar collects ClusterSummaries only in some namespaces. Delivery counts may be incomplete.'
+    }
+    return "Radar couldn't read every ClusterSummary. Delivery counts may be incomplete."
+  }, [detail, summariesCoverage])
 
   const hasExtraTruncatedMetadata = Boolean(
     detail?.envelopeTruncated?.some(section => !PROFILE_FACTS_TRUNCATED_SECTIONS.has(section)),
@@ -176,6 +173,7 @@ export function SveltosProfileDetail({
                 syncMode: detail.syncMode,
                 modeNote: detail.modeNote,
                 pauseState: detail.pauseState,
+                reconciliationLabel: detail.reconciliationLabel,
                 maxUpdate: detail.maxUpdate,
                 tier: detail.tier,
                 dependsOn: detail.dependsOn,
@@ -217,7 +215,7 @@ export function SveltosProfileDetail({
             {limit > REDUCED_LIMIT && (
               <button
                 type="button"
-                onClick={() => { setLimit(REDUCED_LIMIT); setOffset(0) }}
+                onClick={() => { setLimit(REDUCED_LIMIT) }}
                 className="rounded-md border border-theme-border bg-theme-elevated px-3 py-1.5 text-xs text-theme-text-primary hover:bg-theme-hover"
               >
                 Load fewer targets ({REDUCED_LIMIT} per page)
@@ -226,7 +224,7 @@ export function SveltosProfileDetail({
             {(query !== '' || stateFilter !== undefined) && (
               <button
                 type="button"
-                onClick={() => { setQuery(''); setStateFilter(undefined); setOffset(0) }}
+                onClick={() => { setQuery(''); setStateFilter(undefined) }}
                 className="rounded-md border border-theme-border bg-theme-elevated px-3 py-1.5 text-xs text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary"
               >
                 Clear filters
@@ -292,17 +290,17 @@ export function SveltosProfileDetail({
                   cleanup={detail.cleanup}
                   cleanupTotal={detail.cleanupTotal}
                   cleanupTruncated={detail.cleanupTruncated}
-                  pinnedTarget={detail.pinnedTarget}
-                  pinnedCleanup={detail.pinnedCleanup}
-                  pinnedTargetMissing={detail.pinnedTargetMissing}
+                  pinnedTarget={pinnedTarget}
+                  pinnedCleanup={pinnedCleanup}
+                  pinnedTargetMissing={detailQuery.isPlaceholderData ? undefined : detail.pinnedTargetMissing}
                   targetsNotEvaluated={detail.targetsNotEvaluated}
                   paused={detail.paused}
                   loading={detailQuery.isLoading}
-                  hasMore={detail.hasMore}
-                  nextOffset={detail.nextOffset}
+                  hasMore={!detailQuery.isPlaceholderData && Boolean(detailQuery.hasNextPage)}
+                  nextOffset={detailQuery.isPlaceholderData ? undefined : detail.nextOffset}
                   limit={detail.limit}
                   onLoadMore={handleLoadMore}
-                  loadingMore={detailQuery.isFetching && offset > 0}
+                  loadingMore={detailQuery.isFetchingNextPage}
                   query={query}
                   onQueryChange={handleQueryChange}
                   stateFilter={stateFilter}

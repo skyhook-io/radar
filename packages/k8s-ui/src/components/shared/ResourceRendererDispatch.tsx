@@ -1427,8 +1427,8 @@ export function ResourceRendererDispatch({
 // return it) — NOT the color string, which varies by helper. 'unknown' for kinds
 // without a level (we don't assert "Diagnose" when we can't tell → quiet variant).
 export type DiagnoseHealthHint = 'problem' | 'healthy' | 'unknown'
-export function diagnoseHealthHint(kind: string, data: any): DiagnoseHealthHint {
-  const st = getResourceStatus(kind, data) as { level?: string } | null
+export function diagnoseHealthHint(kind: string, data: any, sveltos?: SveltosResourceFacts): DiagnoseHealthHint {
+  const st = getResourceStatus(kind, data, sveltos) as { level?: string } | null
   switch (st?.level) {
     case 'unhealthy':
     case 'degraded':
@@ -1441,14 +1441,25 @@ export function diagnoseHealthHint(kind: string, data: any): DiagnoseHealthHint 
   }
 }
 
-export function getResourceStatus(kind: string, data: any): { text: string; color: string } | null {
+export function getResourceStatus(kind: string, data: any, sveltos?: SveltosResourceFacts): { text: string; color: string; level?: string } | null {
   if (!data) return null
   const k = kind.toLowerCase()
   if (k === 'sveltosclusters' && isApiGroup(data.apiVersion, SVELTOS_CLUSTER_GROUP)) {
-    const status = data.status?.connectionStatus
-    if (status === 'Down') return { text: 'Connection down', color: HEALTH_BADGE_COLORS.unhealthy }
-    if (data.status?.failureMessage) return { text: 'Failure reported', color: HEALTH_BADGE_COLORS.degraded }
-    if (status === 'Healthy') return { text: 'Connection healthy', color: HEALTH_BADGE_COLORS.healthy }
+    const cluster = sveltos?.cluster
+    if (!cluster) return null
+    if (cluster.disconnected) {
+      return {
+        text: cluster.connectionStatus === 'Down' ? 'Connection down' : 'Not ready',
+        color: HEALTH_BADGE_COLORS.unhealthy,
+        level: 'unhealthy',
+      }
+    }
+    if (cluster.failureMessage) {
+      return { text: 'Failure reported', color: HEALTH_BADGE_COLORS.degraded, level: 'degraded' }
+    }
+    if (cluster.connectionStatus === 'Healthy') {
+      return { text: 'Connection healthy', color: HEALTH_BADGE_COLORS.healthy, level: 'healthy' }
+    }
     return null
   }
   if (isSveltosProfileKind(k, apiVersionToGroup(data.apiVersion)) ||

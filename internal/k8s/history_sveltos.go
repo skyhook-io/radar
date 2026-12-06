@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -18,9 +20,9 @@ import (
 )
 
 const (
-	maxSveltosSummaryItems          = 6
+	maxSveltosSummaryItems           = 6
 	maxSveltosRolloutSummaryClusters = 3
-	sveltosInlineFingerprintPrefix  = "sveltos-inline:sha256:"
+	sveltosInlineFingerprintPrefix   = "sveltos-inline:sha256:"
 )
 
 var (
@@ -520,35 +522,133 @@ func sveltosInlineKustomizationRefIDs(oldItems, newItems []any) ([]string, []str
 	return format(oldMeta), format(newMeta)
 }
 
+func sveltosPatchBaseLabel(item any, index int) string {
+	m, _ := item.(map[string]any)
+	target, _ := m["target"].(map[string]any)
+	kind, _ := target["kind"].(string)
+	ns, _ := target["namespace"].(string)
+	name, _ := target["name"].(string)
+	obj := name
+	if ns != "" && name != "" {
+		obj = ns + "/" + name
+	} else if ns != "" {
+		obj = ns
+	}
+	switch {
+	case kind != "" && obj != "":
+		return kind + " " + obj
+	case kind != "":
+		return kind
+	case obj != "":
+		return obj
+	default:
+		return strconv.Itoa(index)
+	}
+}
+
+func sveltosPatchExactKey(item any) string {
+	raw, err := json.Marshal(item)
+	if err != nil {
+		return fmt.Sprintf("%#v", item)
+	}
+	return string(raw)
+}
+
 func sveltosInlinePatchIDs(oldItems, newItems []any) ([]string, []string) {
-	extract := func(items []any) []string {
-		base := make([]string, len(items))
-		for i, item := range items {
-			m, _ := item.(map[string]any)
-			target, _ := m["target"].(map[string]any)
-			kind, _ := target["kind"].(string)
-			ns, _ := target["namespace"].(string)
-			name, _ := target["name"].(string)
-			obj := name
-			if ns != "" && name != "" {
-				obj = ns + "/" + name
-			} else if ns != "" {
-				obj = ns
+	oldIDs := make([]string, len(oldItems))
+	newIDs := make([]string, len(newItems))
+
+	type groupIndices struct {
+		oldIdx []int
+		newIdx []int
+	}
+	groups := make(map[string]*groupIndices)
+	var groupOrder []string
+	ensureGroup := func(base string) *groupIndices {
+		g := groups[base]
+		if g == nil {
+			g = &groupIndices{}
+			groups[base] = g
+			groupOrder = append(groupOrder, base)
+		}
+		return g
+	}
+	for i, item := range oldItems {
+		g := ensureGroup(sveltosPatchBaseLabel(item, i))
+		g.oldIdx = append(g.oldIdx, i)
+	}
+	for i, item := range newItems {
+		g := ensureGroup(sveltosPatchBaseLabel(item, i))
+		g.newIdx = append(g.newIdx, i)
+	}
+
+	for _, base := range groupOrder {
+		g := groups[base]
+		if len(g.oldIdx) <= 1 && len(g.newIdx) <= 1 {
+			for _, oi := range g.oldIdx {
+				oldIDs[oi] = base
 			}
-			switch {
-			case kind != "" && obj != "":
-				base[i] = kind + " " + obj
-			case kind != "":
-				base[i] = kind
-			case obj != "":
-				base[i] = obj
-			default:
-				base[i] = strconv.Itoa(i)
+			for _, ni := range g.newIdx {
+				newIDs[ni] = base
+			}
+			continue
+		}
+
+		// Match unchanged patches across both sides before assigning suffixes so
+		// adding or removing a sibling patch for the same target does not turn
+		// the surviving patch into a rename + removal.
+		newKeys := make([]string, len(g.newIdx))
+		for j, ni := range g.newIdx {
+			newKeys[j] = sveltosPatchExactKey(newItems[ni])
+		}
+		matchedOld := make([]bool, len(g.oldIdx))
+		matchedNew := make([]bool, len(g.newIdx))
+		slot := 0
+		nextID := func() string {
+			slot++
+			return fmt.Sprintf("%s#%d", base, slot)
+		}
+
+		for i, oi := range g.oldIdx {
+			ok := sveltosPatchExactKey(oldItems[oi])
+			for j, nk := range newKeys {
+				if matchedNew[j] || nk != ok {
+					continue
+				}
+				id := nextID()
+				oldIDs[oi] = id
+				newIDs[g.newIdx[j]] = id
+				matchedOld[i] = true
+				matchedNew[j] = true
+				break
 			}
 		}
-		return disambiguateSveltosIDs(base)
+
+		var remOld, remNew []int
+		for i, oi := range g.oldIdx {
+			if !matchedOld[i] {
+				remOld = append(remOld, oi)
+			}
+		}
+		for j, ni := range g.newIdx {
+			if !matchedNew[j] {
+				remNew = append(remNew, ni)
+			}
+		}
+		paired := min(len(remOld), len(remNew))
+		for k := 0; k < paired; k++ {
+			id := nextID()
+			oldIDs[remOld[k]] = id
+			newIDs[remNew[k]] = id
+		}
+		for _, oi := range remOld[paired:] {
+			oldIDs[oi] = nextID()
+		}
+		for _, ni := range remNew[paired:] {
+			newIDs[ni] = nextID()
+		}
 	}
-	return extract(oldItems), extract(newItems)
+	return oldIDs, newIDs
 }
 
 func sveltosClusterRefSet(u *unstructured.Unstructured, fields ...string) map[sveltosClusterKey]struct{} {
@@ -607,7 +707,11 @@ func diffSveltosUpdatingClusters(d *statusDiff, oldU, newU *unstructured.Unstruc
 		}
 		d.summary = append(d.summary, fmt.Sprintf("rollout started: %d %s updating (%s)", len(newLabels), unit, joinBoundedSummary(newLabels, maxSveltosRolloutSummaryClusters)))
 	case len(newSet) == 0:
-		d.summary = append(d.summary, "rollout finished")
+		if sveltosRolloutCompleted(oldSet, newU) {
+			d.summary = append(d.summary, "rollout finished")
+		} else {
+			d.summary = append(d.summary, "no clusters updating")
+		}
 	default:
 		deltas := make([]string, 0, len(added)+len(removed))
 		for _, l := range added {
@@ -618,6 +722,24 @@ func diffSveltosUpdatingClusters(d *statusDiff, oldU, newU *unstructured.Unstruc
 		}
 		d.summary = append(d.summary, "rollout updating: "+joinBoundedSummary(deltas, maxSveltosSummaryItems))
 	}
+}
+
+func sveltosRolloutCompleted(oldUpdating map[sveltosClusterKey]struct{}, newU *unstructured.Unstructured) bool {
+	newUpdated := sveltosClusterRefSet(newU, "status", "updatedClusters", "clusters")
+	if len(newUpdated) == 0 || !sveltosClusterSetContainsAll(newUpdated, oldUpdating) {
+		return false
+	}
+	newMatching := sveltosClusterRefSet(newU, "status", "matchingClusters")
+	return sveltosClusterSetContainsAll(newUpdated, newMatching)
+}
+
+func sveltosClusterSetContainsAll(superset, subset map[sveltosClusterKey]struct{}) bool {
+	for k := range subset {
+		if _, ok := superset[k]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func diffSveltosClusterSets(oldSet, newSet map[sveltosClusterKey]struct{}) (oldLabels, newLabels, added, removed []string) {
@@ -1254,6 +1376,88 @@ func isSveltosTimelineNoiseKey(key string) bool {
 	default:
 		return false
 	}
+}
+
+// SveltosDeliveryChangeNeedsSSE reports whether an update to a Sveltos delivery
+// object changes what the GitOps board or profile detail shows, even when
+// timeline storage is disabled or stripped the field as timeline noise (such as
+// ClusterSummary lastAppliedTime).
+func SveltosDeliveryChangeNeedsSSE(kind, group string, oldObj, newObj any, timelineDiffComputed bool) bool {
+	if group != sveltos.ConfigGroup {
+		return false
+	}
+	oldU, newU, ok := unstructuredPair(oldObj, newObj)
+	if !ok {
+		return false
+	}
+	switch kind {
+	case "ClusterProfile", "Profile":
+		if !maps.Equal(oldU.GetLabels(), newU.GetLabels()) {
+			return true
+		}
+		if !reflect.DeepEqual(oldU.GetOwnerReferences(), newU.GetOwnerReferences()) {
+			return true
+		}
+		if !timelineDiffComputed && ComputeDiff(kind, oldU, newU) != nil {
+			return true
+		}
+		return false
+	case "ClusterSummary":
+		if sveltosSummaryDisplayFieldsChanged(oldU, newU) {
+			return true
+		}
+		if !timelineDiffComputed && ComputeDiff(kind, oldU, newU) != nil {
+			return true
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func sveltosSummaryDisplayFieldsChanged(oldU, newU *unstructured.Unstructured) bool {
+	if !reflect.DeepEqual(oldU.GetOwnerReferences(), newU.GetOwnerReferences()) {
+		return true
+	}
+	oldSpec, _, _ := unstructured.NestedMap(oldU.Object, "spec")
+	newSpec, _, _ := unstructured.NestedMap(newU.Object, "spec")
+	if !reflect.DeepEqual(oldSpec, newSpec) {
+		return true
+	}
+	return !maps.Equal(sveltosSummaryBoardFeatureSnapshot(oldU), sveltosSummaryBoardFeatureSnapshot(newU))
+}
+
+type sveltosBoardFeatureSnapshot struct {
+	rawStatus           string
+	lastAppliedTime     string
+	consecutiveFailures int64
+}
+
+func sveltosSummaryBoardFeatureSnapshot(u *unstructured.Unstructured) map[string]sveltosBoardFeatureSnapshot {
+	items, _, _ := unstructured.NestedSlice(u.Object, "status", "featureSummaries")
+	if len(items) == 0 {
+		return nil
+	}
+	out := make(map[string]sveltosBoardFeatureSnapshot, len(items))
+	for _, item := range items {
+		fm, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := fm["featureID"].(string)
+		if id == "" {
+			continue
+		}
+		rawStatus, _ := fm["status"].(string)
+		lastApplied, _ := fm["lastAppliedTime"].(string)
+		failures, _, _ := unstructured.NestedInt64(fm, "consecutiveFailures")
+		out[id] = sveltosBoardFeatureSnapshot{
+			rawStatus:           rawStatus,
+			lastAppliedTime:     lastApplied,
+			consecutiveFailures: failures,
+		}
+	}
+	return out
 }
 
 func stripSveltosNoise(v any) any {

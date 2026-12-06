@@ -7,7 +7,7 @@ import {
   type SveltosProfileDrawerFacts,
   type SveltosSummaryDrawerFacts,
 } from '../../gitops/sveltos-display'
-import { ResourceRendererDispatch } from '../../shared/ResourceRendererDispatch'
+import { ResourceRendererDispatch, diagnoseHealthHint, getResourceStatus } from '../../shared/ResourceRendererDispatch'
 import {
   SveltosClusterRenderer,
   SveltosClusterSummaryRenderer,
@@ -243,5 +243,41 @@ describe('SveltosRenderers', () => {
     )
     expect(clusterHtml).toContain('Cluster registration')
     expect(clusterHtml).toContain('spoke-a-sveltos-kubeconfig')
+  })
+
+  it('derives SveltosCluster header status strictly from Go cluster facts, never raw status', () => {
+    const rawHealthy = {
+      apiVersion: `${SVELTOS_CLUSTER_GROUP}/v1beta1`,
+      kind: 'SveltosCluster',
+      metadata: { name: 'spoke-a', namespace: 'fleet' },
+      status: { connectionStatus: 'Healthy', ready: false },
+    }
+    // Without Go facts, TS does not classify raw status.
+    expect(getResourceStatus('sveltosclusters', rawHealthy)).toBeNull()
+    expect(diagnoseHealthHint('sveltosclusters', rawHealthy)).toBe('unknown')
+
+    // Go says ready=false / disconnected=true even though raw connectionStatus is Healthy.
+    const disconnectedFacts = {
+      cluster: {
+        ready: false,
+        disconnected: true,
+        connectionStatus: 'Healthy',
+        paused: false,
+        pullMode: false,
+      },
+    }
+    expect(getResourceStatus('sveltosclusters', rawHealthy, disconnectedFacts)).toMatchObject({
+      text: 'Not ready',
+      level: 'unhealthy',
+    })
+    expect(diagnoseHealthHint('sveltosclusters', rawHealthy, disconnectedFacts)).toBe('problem')
+
+    expect(getResourceStatus('sveltosclusters', rawHealthy, {
+      cluster: { ready: false, disconnected: true, connectionStatus: 'Down', paused: false, pullMode: false },
+    })).toMatchObject({ text: 'Connection down', level: 'unhealthy' })
+
+    expect(getResourceStatus('sveltosclusters', rawHealthy, {
+      cluster: { ready: true, disconnected: false, connectionStatus: 'Healthy', paused: false, pullMode: false },
+    })).toMatchObject({ text: 'Connection healthy', level: 'healthy' })
   })
 })

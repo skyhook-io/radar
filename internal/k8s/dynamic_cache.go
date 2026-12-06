@@ -131,6 +131,13 @@ func (conn *Connection) configureDynamicCallbacks(cfg *k8score.DynamicCacheConfi
 	history := conn.cacheState()
 	cluster := TimelineClusterContext(conn.ContextName())
 	binding := conn.captureTimeline()
+	timelineBound := binding != nil
+	cfg.ShouldNotifySSE = func(kind string, gvr schema.GroupVersionResource, oldObj, newObj any) bool {
+		if lifetime.Err() != nil {
+			return false
+		}
+		return SveltosDeliveryChangeNeedsSSE(kind, gvr.Group, oldObj, newObj, timelineBound)
+	}
 	if binding == nil {
 		return
 	}

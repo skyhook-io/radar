@@ -18,6 +18,13 @@ func TestStreamsChangeFrame(t *testing.T) {
 		{"Flux HelmRelease add", k8s.ResourceChange{Kind: "HelmRelease", Group: "helm.toolkit.fluxcd.io", Operation: "add"}, true},
 		{"Flux GitRepository add", k8s.ResourceChange{Kind: "GitRepository", Group: "source.toolkit.fluxcd.io", Operation: "add"}, true},
 		{"Flux Alert add", k8s.ResourceChange{Kind: "Alert", Group: "notification.toolkit.fluxcd.io", Operation: "add"}, true},
+		{"Sveltos ClusterProfile add", k8s.ResourceChange{Kind: "ClusterProfile", Group: "config.projectsveltos.io", Operation: "add"}, true},
+		{"Sveltos Profile add", k8s.ResourceChange{Kind: "Profile", Group: "config.projectsveltos.io", Operation: "add"}, true},
+		{"Sveltos ClusterSummary add", k8s.ResourceChange{Kind: "ClusterSummary", Group: "config.projectsveltos.io", Operation: "add"}, true},
+		{"Sveltos ClusterReport add is not a delivery board kind", k8s.ResourceChange{Kind: "ClusterReport", Group: "config.projectsveltos.io", Operation: "add"}, false},
+		{"non-Sveltos Profile add", k8s.ResourceChange{Kind: "Profile", Group: "other.example.io", Operation: "add"}, false},
+		{"Sveltos update with NotifySSE (e.g. lastAppliedTime)", k8s.ResourceChange{Kind: "ClusterSummary", Group: "config.projectsveltos.io", Operation: "update", NotifySSE: true}, true},
+		{"Sveltos update without diff or NotifySSE", k8s.ResourceChange{Kind: "ClusterSummary", Group: "config.projectsveltos.io", Operation: "update"}, false},
 		{"kustomize.config.k8s.io is not Flux", k8s.ResourceChange{Kind: "Kustomization", Group: "kustomize.config.k8s.io", Operation: "add"}, false},
 		{"ConfigMap add", k8s.ResourceChange{Kind: "ConfigMap", Operation: "add"}, false},
 		{"GitOps update without a diff", k8s.ResourceChange{Kind: "Kustomization", Group: "kustomize.toolkit.fluxcd.io", Operation: "update"}, false},
@@ -66,5 +73,58 @@ func TestGitOpsAddFrameIsGatedPerClient(t *testing.T) {
 			t.Fatalf("%s client received %+v", name, ev)
 		default:
 		}
+	}
+}
+
+func TestSveltosDeliveryFramesAreGatedPerClient(t *testing.T) {
+	b := &SSEBroadcaster{clients: map[chan SSEEvent]ClientInfo{}}
+	allowed := make(chan SSEEvent, 4)
+	denied := make(chan SSEEvent, 4)
+	otherNS := make(chan SSEEvent, 4)
+	canReadSveltos := func(group, resource, namespace, verb string) bool {
+		return group == "config.projectsveltos.io" && (resource == "clusterprofiles" || resource == "clustersummaries")
+	}
+	b.clients[allowed] = ClientInfo{Authorize: canReadSveltos}
+	b.clients[denied] = ClientInfo{Authorize: func(string, string, string, string) bool { return false }}
+	b.clients[otherNS] = ClientInfo{Namespaces: []string{"other"}, Authorize: canReadSveltos}
+
+	cases := []k8s.ResourceChange{
+		{Kind: "ClusterProfile", Name: "edge", Operation: "add", Group: "config.projectsveltos.io", Resource: "clusterprofiles"},
+		{Kind: "ClusterSummary", Namespace: "fleet", Name: "edge-spoke-a", Operation: "add", Group: "config.projectsveltos.io", Resource: "clustersummaries"},
+		{Kind: "ClusterSummary", Namespace: "fleet", Name: "edge-spoke-a", Operation: "update", Group: "config.projectsveltos.io", Resource: "clustersummaries", NotifySSE: true},
+	}
+	for _, change := range cases {
+		if !streamsChangeFrame(change) {
+			t.Fatalf("expected Sveltos delivery change to stream: %+v", change)
+		}
+		b.broadcastResourceChange(SSEEvent{Event: "k8s_event", Data: resourceChangeEventData(change, change.Group)}, change.Namespace, change.Group, change.Resource, change.Kind)
+	}
+
+	for i := range cases {
+		select {
+		case <-allowed:
+		case <-time.After(time.Second):
+			t.Fatalf("allowed client missed frame %d (%+v)", i, cases[i])
+		}
+	}
+	select {
+	case ev := <-denied:
+		t.Fatalf("denied client received %+v", ev)
+	default:
+	}
+	// Cluster-scoped ClusterProfile add reaches otherNS (it has RBAC for clusterprofiles),
+	// while namespaced ClusterSummary frames in "fleet" must not leak to a client pinned to "other".
+	var otherEvents []SSEEvent
+	for {
+		select {
+		case ev := <-otherNS:
+			otherEvents = append(otherEvents, ev)
+		default:
+			goto done
+		}
+	}
+done:
+	if len(otherEvents) != 1 {
+		t.Fatalf("otherNS client received %d events (%+v), want only the cluster-scoped ClusterProfile add", len(otherEvents), otherEvents)
 	}
 }

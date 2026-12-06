@@ -59,7 +59,7 @@ function makeDetail(overrides: Partial<SveltosProfileDetail> = {}): SveltosProfi
     hasMore: false,
     cleanup: [],
     coverage: {
-      [`${group}/clustersummaries`]: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
+      clustersummaries: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
     },
     ...overrides,
   }
@@ -168,26 +168,32 @@ it.each([
   }
 })
 
-it('shows the controller suspension reason in the detail header when targets were not evaluated', () => {
+it('shows the controller suspension reason and Suspended reconciliation label when targets were not evaluated', () => {
   const name = 'experimental-flags'
   const client = createTestClient(true)
   client.setQueryData(
-    ['sveltos', 'profile', '/api', 'clusterprofiles', '', name, '', '', 0, 50, '', ''],
-    makeDetail({
-      name,
-      paused: true,
-      pauseAnnotationPresent: false,
-      pauseState: 'suspended',
-      targetsNotEvaluated: true,
-      deliveryLabel: 'Paused · targets not evaluated',
-      worst: undefined,
-      boardState: undefined,
-      counts: { total: 0 },
-      targetCount: 0,
-      targets: [],
-      targetsTotal: 0,
-      specSummary: { suspensionReason: 'ClusterProfile is paused' },
-    }),
+    ['sveltos', 'profile', '/api', 'clusterprofiles', '', name, '', '', 50, '', ''],
+    {
+      pages: [
+        makeDetail({
+          name,
+          paused: true,
+          pauseAnnotationPresent: false,
+          pauseState: 'suspended',
+          reconciliationLabel: 'Suspended',
+          targetsNotEvaluated: true,
+          deliveryLabel: 'Paused · targets not evaluated',
+          worst: undefined,
+          boardState: undefined,
+          counts: { total: 0 },
+          targetCount: 0,
+          targets: [],
+          targetsTotal: 0,
+          specSummary: { suspensionReason: 'ClusterProfile is paused' },
+        }),
+      ],
+      pageParams: [0],
+    },
   )
   const markup = renderToStaticMarkup(
     <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/${name}?apiGroup=${group}`]}>
@@ -198,6 +204,8 @@ it('shows the controller suspension reason in the detail header when targets wer
   )
   const page = new DOMParser().parseFromString(markup, 'text/html')
   expect(page.querySelector('header')?.textContent).toContain('ClusterProfile is paused')
+  expect(page.querySelector('header')?.textContent).toContain('Suspended')
+  expect(page.querySelector('header')?.textContent).not.toContain('ReconciliationPaused')
   expect(page.body.textContent).toContain('Paused · targets not evaluated')
   expect(page.body.textContent).not.toContain('No matching clusters')
   client.clear()
@@ -325,6 +333,162 @@ it('shows the too-large read state on 400 list_too_large', async () => {
     })
     expect(host.textContent).toContain('exceeds the response size budget')
     expect(host.textContent).toContain('Load fewer targets (10 per page)')
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    client.clear()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('shows ClusterSummary coverage banner from Go clustersummaries key, narrowedBy, and partial flag', () => {
+  for (const tc of [
+    {
+      name: 'user_forbidden gap',
+      overrides: {
+        coverage: {
+          clustersummaries: {
+            status: 'partial' as const,
+            scope: { type: 'all_namespaces' as const },
+            gaps: [{ code: 'user_forbidden' as const }],
+          },
+        },
+      },
+      wantText: 'Partial ClusterSummary coverage',
+    },
+    {
+      name: 'narrowedBy user_access',
+      overrides: {
+        coverage: {
+          clustersummaries: {
+            status: 'complete' as const,
+            scope: { type: 'namespaces' as const, namespaces: { count: 1, names: ['fleet'] } },
+            narrowedBy: ['user_access' as const],
+            read: { type: 'namespaces' as const, namespaces: { count: 1, names: ['fleet'] } },
+            gaps: [],
+          },
+        },
+      },
+      wantText: 'narrowed to namespaces your permissions allow',
+    },
+    {
+      name: 'detail.partial without clustersummaries gap',
+      overrides: { partial: true },
+      wantText: 'Partial ClusterSummary coverage',
+    },
+  ]) {
+    const client = createTestClient(true)
+    client.setQueryData(
+      ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'cov-test', '', '', 50, '', ''],
+      { pages: [makeDetail({ name: 'cov-test', ...tc.overrides })], pageParams: [0] },
+    )
+    const markup = renderToStaticMarkup(
+      <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/cov-test?apiGroup=${group}`]}>
+        <QueryClientProvider client={client}>
+          <GitOpsView namespaces={[]} onOpenResource={vi.fn()} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    )
+    expect(markup, tc.name).toContain(tc.wantText)
+    client.clear()
+  }
+})
+
+it('rebuilds all loaded pages on refresh without retaining stale page-one rows and disables paging on filter placeholders', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const makeTarget = (name: string, state: 'failed' | 'delivered', reason?: string): SveltosProfileDetail['targets'][number] => ({
+    ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name },
+    state,
+    reason,
+    features: [],
+  })
+
+  // Generation 1: spoke-a is failed (page 0), spoke-b is delivered (page 1).
+  // Generation 2 (after SSE invalidation): spoke-b is failed (page 0), spoke-a recovered to delivered (page 1).
+  let generation = 1
+  let resolveFiltered: ((res: Response) => void) | undefined
+  const requestedUrls: string[] = []
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://radar.example')
+    requestedUrls.push(url.pathname + url.search)
+    if (url.searchParams.get('state') === 'failed') {
+      return new Promise<Response>(resolve => { resolveFiltered = resolve })
+    }
+    const offset = Number(url.searchParams.get('offset') ?? '0')
+    const ordered = generation === 1
+      ? [makeTarget('spoke-a', 'failed', 'gen1 failure'), makeTarget('spoke-b', 'delivered')]
+      : [makeTarget('spoke-b', 'failed', 'gen2 failure'), makeTarget('spoke-a', 'delivered')]
+    const pageTargets = [ordered[offset]]
+    return Promise.resolve(Response.json(makeDetail({
+      name: 'paging-test',
+      counts: { total: 12, failed: 1, delivered: 11, attention: 1 },
+      targetCount: 12,
+      targets: pageTargets,
+      targetsTotal: 2,
+      offset,
+      limit: 50,
+      hasMore: offset === 0,
+      nextOffset: offset === 0 ? 1 : undefined,
+    })))
+  }))
+
+  const client = createTestClient(true)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+
+  try {
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/paging-test?apiGroup=${group}`]}>
+        <QueryClientProvider client={client}>
+          <GitOpsView namespaces={[]} onOpenResource={vi.fn()} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('gen1 failure')
+    })
+
+    // Load page 2.
+    const loadMoreBtn = Array.from(host.querySelectorAll('button')).find(el => el.textContent?.includes('Show 1 more'))!
+    await act(async () => loadMoreBtn.click())
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('fleet/spoke-b')
+    })
+
+    // Simulate SSE invalidation after targets crossed page boundaries.
+    generation = 2
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ['sveltos', 'profile'] })
+    })
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('gen2 failure')
+    })
+    expect(host.textContent).not.toContain('gen1 failure')
+    expect(host.textContent).toContain('fleet/spoke-a')
+    expect(host.textContent!.indexOf('fleet/spoke-b')).toBeLessThan(host.textContent!.indexOf('fleet/spoke-a'))
+
+    // While a state filter is pending (showing placeholder data from the unfiltered query),
+    // paging must not be offered or trigger requests.
+    const failedChip = Array.from(host.querySelectorAll('button')).find(el => el.textContent?.includes('1 failed'))!
+    await act(async () => failedChip.click())
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(resolveFiltered).toBeDefined()
+    })
+    expect(Array.from(host.querySelectorAll('button')).find(el => el.textContent?.includes('Show'))).toBeUndefined()
+    resolveFiltered!(Response.json(makeDetail({
+      name: 'paging-test',
+      counts: { total: 12, failed: 1, delivered: 11, attention: 1 },
+      targets: [makeTarget('spoke-b', 'failed', 'gen2 failure')],
+      targetsTotal: 1,
+      offset: 0,
+      limit: 50,
+      hasMore: false,
+    })))
   } finally {
     await act(async () => root.unmount())
     host.remove()

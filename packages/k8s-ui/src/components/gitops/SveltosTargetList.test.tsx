@@ -78,6 +78,12 @@ describe('SveltosTargetList', () => {
       selected: 'fleet/elsewhere',
       pinnedTargetMissing: true,
     })).toContain("This profile doesn&#x27;t target fleet/elsewhere.")
+
+    // Omitted pinnedTargetMissing (e.g. partial coverage or filtered-out target) must not claim it is untargeted.
+    expect(render({
+      targets: [spokeB],
+      selected: 'fleet/elsewhere',
+    })).not.toContain("doesn&#x27;t target")
   })
 
   it('tells a Cluster API Cluster from a SveltosCluster of the same name', () => {
@@ -167,5 +173,36 @@ describe('SveltosTargetList', () => {
       targets: [{ ...spokeB, truncated: true }],
     })
     expect(html).toContain('Some target details were shortened to fit the response size limit.')
+  })
+
+  it('promotes and reveals a cleanup record matched by selected inside cleanup even past the 50-row slice', () => {
+    const cleanup: SveltosCleanupRecord[] = Array.from({ length: 55 }, (_, i) => ({
+      ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: `old-${i}` },
+      summaryRef: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterSummary', namespace: 'fleet', name: `sum-${i}`, uid: `uid-${i}` },
+      unmatched: true,
+      state: 'cleanup',
+      cleaning: true,
+    }))
+    const html = render({
+      targets: [spokeA],
+      cleanup,
+      cleanupTotal: 55,
+      selected: 'fleet/old-52',
+    })
+    expect(html).toContain('aria-expanded="true"')
+    expect(html).toContain('old-52')
+    expect(html.indexOf('old-52')).toBeLessThan(html.indexOf('old-0'))
+    expect(html).toContain('List shortened (showing 50 of 55 cleanup records).')
+  })
+
+  it('shows cleanup truncation even when the cleanup list itself is empty', () => {
+    const html = render({
+      targets: [spokeA],
+      cleanup: [],
+      cleanupTotal: 1,
+      cleanupTruncated: true,
+    })
+    expect(html).toContain('Cleanup · 1 record')
+    expect(html).toContain('List shortened (showing 0 of 1 cleanup records).')
   })
 })

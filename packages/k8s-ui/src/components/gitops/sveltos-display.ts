@@ -153,6 +153,7 @@ export interface SveltosProfileOverview {
   paused: boolean
   pauseAnnotationPresent: boolean
   pauseState: SveltosPauseState
+  reconciliationLabel?: string
   targetsNotEvaluated?: boolean
   tier?: number
   maxUpdate?: string
@@ -517,8 +518,9 @@ export function sveltosPauseLabel(pauseState: SveltosPauseState | undefined, rec
   if (reconciliationLabel) return reconciliationLabel
   switch (pauseState) {
     case 'paused':
-    case 'suspended':
       return 'Paused'
+    case 'suspended':
+      return 'Suspended'
     case 'pause-requested':
       return 'Pause requested'
     case 'resume-requested':

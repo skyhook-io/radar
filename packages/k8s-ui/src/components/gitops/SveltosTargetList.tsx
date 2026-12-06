@@ -127,15 +127,20 @@ export function SveltosTargetList({
     setShown(PAGE)
   }
 
+  const matchedCleanup = useMemo(
+    () => pinnedCleanup ?? (selected ? cleanup.find(record => targetMatchesSelected(record.ref, selected)) : undefined),
+    [cleanup, pinnedCleanup, selected],
+  )
+
   const effectiveCleanup = useMemo(() => {
-    if (!pinnedCleanup) return cleanup
-    const pinKey = cleanupRecordKey(pinnedCleanup)
-    return [pinnedCleanup, ...cleanup.filter(record => cleanupRecordKey(record) !== pinKey)]
-  }, [cleanup, pinnedCleanup])
+    if (!matchedCleanup) return cleanup
+    const pinKey = cleanupRecordKey(matchedCleanup)
+    return [matchedCleanup, ...cleanup.filter(record => cleanupRecordKey(record) !== pinKey)]
+  }, [cleanup, matchedCleanup])
 
   const effectiveCleanupTotal = cleanupTotal ?? effectiveCleanup.length
   const [cleanupOpen, setCleanupOpen] = useState(
-    Boolean(pinnedCleanup) || effectiveCleanup.length <= MAX_OPEN_PROBLEMS,
+    Boolean(matchedCleanup) || effectiveCleanup.length <= MAX_OPEN_PROBLEMS,
   )
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map())
   // Which rows start open is decided once, after the first read settles, so a
@@ -150,22 +155,19 @@ export function SveltosTargetList({
     if (!onQueryChange) setLocalQuery('')
     if (!onStateFilterChange) setLocalStateFilter(undefined)
     setShown(PAGE)
-    if (pinnedCleanup) setCleanupOpen(true)
+    if (matchedCleanup) setCleanupOpen(true)
   }
 
-  const [prevPinnedCleanupKey, setPrevPinnedCleanupKey] = useState(pinnedCleanup ? cleanupRecordKey(pinnedCleanup) : undefined)
-  const currentPinnedCleanupKey = pinnedCleanup ? cleanupRecordKey(pinnedCleanup) : undefined
-  if (currentPinnedCleanupKey !== prevPinnedCleanupKey) {
-    setPrevPinnedCleanupKey(currentPinnedCleanupKey)
-    if (currentPinnedCleanupKey) setCleanupOpen(true)
+  const currentMatchedCleanupKey = matchedCleanup ? cleanupRecordKey(matchedCleanup) : undefined
+  const [prevMatchedCleanupKey, setPrevMatchedCleanupKey] = useState(currentMatchedCleanupKey)
+  if (currentMatchedCleanupKey !== prevMatchedCleanupKey) {
+    setPrevMatchedCleanupKey(currentMatchedCleanupKey)
+    if (currentMatchedCleanupKey) setCleanupOpen(true)
   }
 
   const selectedInTargets = selected ? targets.find(row => targetMatchesSelected(row.ref, selected)) : undefined
   const selectedRow = pinnedTarget ?? selectedInTargets
   const selectedKey = selectedRow ? sveltosClusterKey(selectedRow.ref) : undefined
-  const selectedInCleanup = Boolean(
-    pinnedCleanup || (selected && effectiveCleanup.some(record => targetMatchesSelected(record.ref, selected))),
-  )
 
   if (defaults === null && !loading) {
     const problems = targets.filter(row => PROBLEM_STATES.has(row.state))
@@ -237,9 +239,7 @@ export function SveltosTargetList({
     setShown(PAGE)
   }
   const chipStates = SVELTOS_STATE_ORDER.filter(state => stateCounts.has(state) || state === stateFilter)
-  const showMissingSelected = Boolean(
-    selected && !loading && (pinnedTargetMissing ?? (!selectedRow && !selectedInCleanup)),
-  )
+  const showMissingSelected = Boolean(selected && !loading && pinnedTargetMissing === true)
 
   return (
     <div className="space-y-3">
@@ -392,7 +392,7 @@ export function SveltosTargetList({
           Show {Math.min(PAGE, localRemaining)} more{localRemaining > PAGE ? ` of ${localRemaining}` : ''}
         </button>
       )}
-      {effectiveCleanup.length > 0 && (
+      {(effectiveCleanup.length > 0 || cleanupTruncated) && (
         <section className="space-y-2">
           <button
             type="button"
@@ -405,31 +405,33 @@ export function SveltosTargetList({
             Cleanup · {effectiveCleanupTotal} {effectiveCleanupTotal === 1 ? 'record' : 'records'}
           </button>
           <Collapse open={cleanupOpen} id={`${panelBase}-cleanup`} mountLazily>
-            <ul className="divide-y divide-theme-border rounded-lg border border-theme-border">
-              {effectiveCleanup.slice(0, PAGE).map(record => {
-                const recordKey = cleanupRecordKey(record)
-                const isPinned = Boolean(
-                  (pinnedCleanup && cleanupRecordKey(pinnedCleanup) === recordKey) ||
-                  targetMatchesSelected(record.ref, selected),
-                )
-                const stateTone = SVELTOS_STATE_TONE[record.state] ?? SVELTOS_STATE_TONE.cleanup
-                const stateLabel = SVELTOS_STATE_LABEL[record.state] ?? record.state
-                return (
-                  <li key={recordKey} className={clsx('space-y-1.5 p-3', isPinned && 'bg-theme-hover/40')}>
-                    <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-theme-text-primary">
-                      {renderTarget(record.ref)}
-                      {record.unmatched && <Badge severity="neutral">No longer matched</Badge>}
-                      {record.cleaning && <Badge severity="warning">Cleaning up</Badge>}
-                      {record.state !== 'cleanup' && <Badge severity={stateTone.badge}>{stateLabel}</Badge>}
-                      {renderCleanupSummary && <span className="text-xs font-normal text-theme-text-secondary">{renderCleanupSummary(record)}</span>}
-                    </div>
-                    {record.reason && <p className="text-xs text-theme-text-secondary">{record.reason}</p>}
-                  </li>
-                )
-              })}
-            </ul>
+            {effectiveCleanup.length > 0 && (
+              <ul className="divide-y divide-theme-border rounded-lg border border-theme-border">
+                {effectiveCleanup.slice(0, PAGE).map(record => {
+                  const recordKey = cleanupRecordKey(record)
+                  const isPinned = Boolean(
+                    (matchedCleanup && cleanupRecordKey(matchedCleanup) === recordKey) ||
+                    targetMatchesSelected(record.ref, selected),
+                  )
+                  const stateTone = SVELTOS_STATE_TONE[record.state] ?? SVELTOS_STATE_TONE.cleanup
+                  const stateLabel = SVELTOS_STATE_LABEL[record.state] ?? record.state
+                  return (
+                    <li key={recordKey} className={clsx('space-y-1.5 p-3', isPinned && 'bg-theme-hover/40')}>
+                      <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-theme-text-primary">
+                        {renderTarget(record.ref)}
+                        {record.unmatched && <Badge severity="neutral">No longer matched</Badge>}
+                        {record.cleaning && <Badge severity="warning">Cleaning up</Badge>}
+                        {record.state !== 'cleanup' && <Badge severity={stateTone.badge}>{stateLabel}</Badge>}
+                        {renderCleanupSummary && <span className="text-xs font-normal text-theme-text-secondary">{renderCleanupSummary(record)}</span>}
+                      </div>
+                      {record.reason && <p className="text-xs text-theme-text-secondary">{record.reason}</p>}
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
             {(cleanupTruncated || effectiveCleanup.length > PAGE) && (
-              <p className="pt-2 text-xs text-theme-text-tertiary">
+              <p className={clsx('text-xs text-theme-text-tertiary', effectiveCleanup.length > 0 && 'pt-2')}>
                 List shortened (showing {Math.min(effectiveCleanup.length, PAGE)} of {effectiveCleanupTotal} cleanup records).
               </p>
             )}

@@ -76,6 +76,8 @@ describe('sveltos-display', () => {
     expect(sveltosDeliveryCountForState({ total: 5, failed: 1, notStarted: 2, dryRun: 1, delivered: 1 }, 'not-started')).toBe(2)
     expect(sveltosDeliveryCountForState({ total: 5, dryRun: 1 }, 'dry-run')).toBe(1)
     expect(sveltosPauseLabel('paused')).toBe('Paused')
+    expect(sveltosPauseLabel('suspended')).toBe('Suspended')
+    expect(sveltosPauseLabel('suspended', 'Suspended')).toBe('Suspended')
     expect(sveltosPauseLabel('pause-requested')).toBe('Pause requested')
     expect(sveltosPauseLabel('resume-requested')).toBe('Resume requested')
     expect(sveltosPauseLabel('active')).toBeUndefined()

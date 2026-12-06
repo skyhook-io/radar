@@ -369,6 +369,7 @@ type ProfileOverview struct {
 	Paused                  bool               `json:"paused"`
 	PauseAnnotationPresent  bool               `json:"pauseAnnotationPresent"`
 	PauseState              PauseState         `json:"pauseState"`
+	ReconciliationLabel     string             `json:"reconciliationLabel,omitempty"`
 	TargetsNotEvaluated     bool               `json:"targetsNotEvaluated,omitempty"`
 	Tier                    *int64             `json:"tier,omitempty"`
 	MaxUpdate               string             `json:"maxUpdate,omitempty"`

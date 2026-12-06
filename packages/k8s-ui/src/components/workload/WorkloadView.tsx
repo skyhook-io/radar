@@ -1013,7 +1013,7 @@ export function WorkloadView({
   const workflowShutdownBadge = !resourceGone && <WorkflowShutdownBadge data={resource} />
   const status = resourceGone
     ? { text: 'Deleted', color: 'status-unknown' }
-    : rolloutDisplay?.status ?? getResourceStatus(apiKind, resource)
+    : rolloutDisplay?.status ?? getResourceStatus(apiKind, resource, sveltos)
   // The host's actions, and the host's renderers with their per-container
   // terminal, logs, scale and env controls, would act on an object that no
   // longer exists. The plain renderers show the last copy without them.
@@ -1081,7 +1081,7 @@ export function WorkloadView({
     group,
     namespace,
     name,
-    health: diagnoseHealthHint(apiKind, resource),
+    health: diagnoseHealthHint(apiKind, resource, sveltos),
     createdAt: resource?.metadata?.creationTimestamp,
   })
 

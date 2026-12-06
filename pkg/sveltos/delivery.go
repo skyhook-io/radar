@@ -33,6 +33,7 @@ type Delivery struct {
 	Paused                 bool
 	PauseAnnotationPresent bool
 	PauseState             PauseState
+	ReconciliationLabel    string
 	TargetsNotEvaluated    bool
 	Partial                bool
 	Worst                  TargetState
@@ -112,7 +113,7 @@ func readDeliveryIndexed(profile *unstructured.Unstructured, owned []*unstructur
 
 	pauseAnn := PauseAnnotationPresent(profile)
 	paused := IsPaused(profile)
-	pauseState, _ := profilePauseState(profile)
+	pauseState, reconLabel := profilePauseState(profile)
 	targetsNotEvaluated := paused && !hasNonNilField(profile.Object, "status", "matchingClusters")
 
 	targetOrder := make([]TargetKey, 0)
@@ -263,6 +264,7 @@ func readDeliveryIndexed(profile *unstructured.Unstructured, owned []*unstructur
 		Paused:                 paused,
 		PauseAnnotationPresent: pauseAnn,
 		PauseState:             pauseState,
+		ReconciliationLabel:    reconLabel,
 		TargetsNotEvaluated:    targetsNotEvaluated,
 		Partial:                partial,
 		Worst:                  worst,

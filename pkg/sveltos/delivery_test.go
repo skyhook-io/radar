@@ -825,7 +825,14 @@ func TestPauseStates(t *testing.T) {
 			}
 			facts := DescribeObject(u)
 			if facts.Profile.PauseState != tc.wantState || facts.Profile.ReconciliationLabel != tc.wantLabel {
-				t.Fatalf("got (%q, %q), want (%q, %q)", facts.Profile.PauseState, facts.Profile.ReconciliationLabel, tc.wantState, tc.wantLabel)
+				t.Fatalf("DescribeObject got (%q, %q), want (%q, %q)", facts.Profile.PauseState, facts.Profile.ReconciliationLabel, tc.wantState, tc.wantLabel)
+			}
+			detail, err := BuildProfileDetail(ProfileDetailInput{Profile: u})
+			if err != nil {
+				t.Fatalf("BuildProfileDetail: %v", err)
+			}
+			if detail.PauseState != tc.wantState || detail.ReconciliationLabel != tc.wantLabel {
+				t.Fatalf("BuildProfileDetail got (%q, %q), want (%q, %q)", detail.PauseState, detail.ReconciliationLabel, tc.wantState, tc.wantLabel)
 			}
 		})
 	}

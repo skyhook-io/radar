@@ -10,6 +10,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/k8score"
@@ -461,6 +462,75 @@ func TestSveltosProfileDiff_SpecBackstopAndInlineSanitization(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("patch_identity_matches_unchanged_siblings_for_same_target", func(t *testing.T) {
+		target := map[string]any{"kind": "Deployment", "namespace": "edge", "name": "api"}
+		p1 := map[string]any{"target": target, "patch": "spec:\n  replicas: 2\n"}
+		p2 := map[string]any{"target": target, "patch": "spec:\n  revisionHistoryLimit: 3\n"}
+
+		onePatch := sveltosProfile("ClusterProfile", "", "patch-siblings", func(obj map[string]any) {
+			obj["spec"].(map[string]any)["patches"] = []any{p1}
+		})
+		appended := onePatch.DeepCopy()
+		_ = unstructured.SetNestedField(appended.Object, int64(2), "metadata", "generation")
+		appended.Object["spec"].(map[string]any)["patches"] = []any{p1, p2}
+
+		d := ComputeDiff("ClusterProfile", onePatch, appended)
+		if d == nil {
+			t.Fatal("expected diff when adding a second patch for the same target")
+		}
+		var patchFields []FieldChange
+		for _, f := range d.Fields {
+			if strings.HasPrefix(f.Path, "spec.patches[") && strings.HasSuffix(f.Path, "].patch") {
+				patchFields = append(patchFields, f)
+			}
+		}
+		if len(patchFields) != 1 {
+			t.Fatalf("want exactly 1 added patch field (no rename + removal), got %+v", patchFields)
+		}
+		if patchFields[0].OldValue != nil || patchFields[0].NewValue != hiddenSetMarker {
+			t.Fatalf("added sibling patch = %+v, want nil -> hiddenSetMarker", patchFields[0])
+		}
+		if strings.Contains(d.Summary, "removed") {
+			t.Fatalf("adding sibling patch must not report a removal: %q", d.Summary)
+		}
+
+		// Prepending a second patch before an unchanged one also yields a single add.
+		prepended := onePatch.DeepCopy()
+		_ = unstructured.SetNestedField(prepended.Object, int64(2), "metadata", "generation")
+		prepended.Object["spec"].(map[string]any)["patches"] = []any{p2, p1}
+		d = ComputeDiff("ClusterProfile", onePatch, prepended)
+		if d == nil {
+			t.Fatal("expected diff when prepending a second patch for the same target")
+		}
+		patchFields = nil
+		for _, f := range d.Fields {
+			if strings.HasPrefix(f.Path, "spec.patches[") && strings.HasSuffix(f.Path, "].patch") {
+				patchFields = append(patchFields, f)
+			}
+		}
+		if len(patchFields) != 1 || patchFields[0].OldValue != nil || patchFields[0].NewValue != hiddenSetMarker {
+			t.Fatalf("prepended sibling patch fields = %+v, want single add", patchFields)
+		}
+
+		// Removing the first of two patches for the same target reports only 1 removal.
+		onlySecond := appended.DeepCopy()
+		_ = unstructured.SetNestedField(onlySecond.Object, int64(3), "metadata", "generation")
+		onlySecond.Object["spec"].(map[string]any)["patches"] = []any{p2}
+		d = ComputeDiff("ClusterProfile", appended, onlySecond)
+		if d == nil {
+			t.Fatal("expected diff when removing one of two sibling patches")
+		}
+		patchFields = nil
+		for _, f := range d.Fields {
+			if strings.HasPrefix(f.Path, "spec.patches[") && strings.HasSuffix(f.Path, "].patch") {
+				patchFields = append(patchFields, f)
+			}
+		}
+		if len(patchFields) != 1 || patchFields[0].OldValue != hiddenSetMarker || patchFields[0].NewValue != nil {
+			t.Fatalf("removed sibling patch fields = %+v, want single removal", patchFields)
+		}
+	})
 }
 
 func TestSveltosProfileDiff_RolloutUpdatingClustersAndHashNoise(t *testing.T) {
@@ -528,16 +598,44 @@ func TestSveltosProfileDiff_RolloutUpdatingClustersAndHashNoise(t *testing.T) {
 				t.Fatalf("wave transition diff = %+v", d)
 			}
 
-			// Rollout finished: non-empty -> empty (hashes also cleared).
+			// Clearing updatingClusters without completion evidence in updatedClusters -> "no clusters updating".
 			d = ComputeDiff(tc.kind, waveTwo, idle)
 			if d == nil {
-				t.Fatal("expected diff when rollout finished")
+				t.Fatal("expected diff when updatingClusters cleared")
 			}
 			if len(d.Fields) != 1 || d.Fields[0].Path != "status.updatingClusters.clusters" {
-				t.Fatalf("unexpected rollout finish fields: %+v", d.Fields)
+				t.Fatalf("unexpected rollout clear fields: %+v", d.Fields)
 			}
-			if want := "rollout finished"; d.Summary != want {
+			if want := "no clusters updating"; d.Summary != want {
 				t.Fatalf("summary = %q, want %q", d.Summary, want)
+			}
+
+			// Removing a target while it was updating (not present in updatedClusters) -> "no clusters updating".
+			targetRemoved := idle.DeepCopy()
+			_ = unstructured.SetNestedSlice(targetRemoved.Object, []any{
+				sveltosClusterRef("SveltosCluster", "fleet", "spoke-a"),
+			}, "status", "matchingClusters")
+			_ = unstructured.SetNestedSlice(targetRemoved.Object, []any{
+				sveltosClusterRef("SveltosCluster", "fleet", "spoke-a"),
+			}, "status", "updatedClusters", "clusters")
+			d = ComputeDiff(tc.kind, waveTwo, targetRemoved)
+			if d == nil || !strings.Contains(d.Summary, "no clusters updating") || strings.Contains(d.Summary, "rollout finished") {
+				t.Fatalf("removing updating target summary = %+v, want no clusters updating (not rollout finished)", d)
+			}
+
+			// Clearing updatingClusters with updatedClusters confirming completion -> "rollout finished".
+			waveTwoWithUpdatedA := waveTwo.DeepCopy()
+			_ = unstructured.SetNestedSlice(waveTwoWithUpdatedA.Object, []any{
+				sveltosClusterRef("SveltosCluster", "fleet", "spoke-a"),
+			}, "status", "updatedClusters", "clusters")
+			finished := idle.DeepCopy()
+			_ = unstructured.SetNestedSlice(finished.Object, []any{
+				sveltosClusterRef("SveltosCluster", "fleet", "spoke-a"),
+				sveltosClusterRef("SveltosCluster", "fleet", "spoke-b"),
+			}, "status", "updatedClusters", "clusters")
+			d = ComputeDiff(tc.kind, waveTwoWithUpdatedA, finished)
+			if d == nil || !strings.Contains(d.Summary, "rollout finished") {
+				t.Fatalf("completed rollout summary = %+v, want rollout finished", d)
 			}
 
 			// Empty -> 5 clusters (bounded to 3 named + "+2 more") and kind disambiguation.
@@ -1623,17 +1721,17 @@ func TestRecordToTimelineStore_SveltosPrecomputedInformerPath(t *testing.T) {
 
 		spokeA := []any{sveltosClusterRef("SveltosCluster", "fleet", "spoke-a")}
 		states := []*unstructured.Unstructured{
-			edgeObj("1", 1, 100, valuesV1, false, false, "", "", nil),                              // initial
-			edgeObj("2", 2, 101, valuesV2, false, false, "", "", nil),                              // 19:45:49 tier 100->101 + values replicaCount 1->2
-			edgeObj("3", 2, 101, valuesV2, false, false, "", "hash-edit-1", spokeA),                // 19:45:50 rollout started
-			edgeObj("4", 2, 101, valuesV2, false, false, "", "", nil),                              // 19:46:00 rollout finished
-			edgeObj("5", 2, 101, valuesV2, true, false, "", "", nil),                               // 19:46:41 paused annotation
-			edgeObj("6", 2, 101, valuesV2, true, true, "ClusterProfile is paused", "", nil),        // 19:46:41 reconciliation suspended
-			edgeObj("7", 2, 101, valuesV2, false, true, "ClusterProfile is paused", "", nil),       // 19:47:22 paused annotation removed
-			edgeObj("8", 2, 101, valuesV2, false, false, "", "hash-resume-1", spokeA),              // 19:47:22 reconciliation resumed + rollout started
-			edgeObj("9", 3, 100, valuesV1, false, false, "", "hash-resume-1", spokeA),              // 19:47:23 tier 101->100 + values replicaCount 2->1
-			edgeObj("10", 3, 100, valuesV1, false, false, "", "hash-revert-2", spokeA),             // 19:47:24 hash-only bookkeeping update (noise -> dropped)
-			edgeObj("11", 3, 100, valuesV1, false, false, "", "", nil),                             // 19:47:34 rollout finished
+			edgeObj("1", 1, 100, valuesV1, false, false, "", "", nil),                        // initial
+			edgeObj("2", 2, 101, valuesV2, false, false, "", "", nil),                        // 19:45:49 tier 100->101 + values replicaCount 1->2
+			edgeObj("3", 2, 101, valuesV2, false, false, "", "hash-edit-1", spokeA),          // 19:45:50 rollout started
+			edgeObj("4", 2, 101, valuesV2, false, false, "", "", nil),                        // 19:46:00 rollout finished
+			edgeObj("5", 2, 101, valuesV2, true, false, "", "", nil),                         // 19:46:41 paused annotation
+			edgeObj("6", 2, 101, valuesV2, true, true, "ClusterProfile is paused", "", nil),  // 19:46:41 reconciliation suspended
+			edgeObj("7", 2, 101, valuesV2, false, true, "ClusterProfile is paused", "", nil), // 19:47:22 paused annotation removed
+			edgeObj("8", 2, 101, valuesV2, false, false, "", "hash-resume-1", spokeA),        // 19:47:22 reconciliation resumed + rollout started
+			edgeObj("9", 3, 100, valuesV1, false, false, "", "hash-resume-1", spokeA),        // 19:47:23 tier 101->100 + values replicaCount 2->1
+			edgeObj("10", 3, 100, valuesV1, false, false, "", "hash-revert-2", spokeA),       // 19:47:24 hash-only bookkeeping update (noise -> dropped)
+			edgeObj("11", 3, 100, valuesV1, false, false, "", "", nil),                       // 19:47:34 rollout finished
 		}
 
 		for i := 1; i < len(states); i++ {
@@ -1654,13 +1752,13 @@ func TestRecordToTimelineStore_SveltosPrecomputedInformerPath(t *testing.T) {
 		wantSummaries := []string{
 			"spec.helmCharts[edge/edge].values: changed (value hidden), other spec changes: tier",
 			"rollout started: 1 cluster updating (fleet/spoke-a)",
-			"rollout finished",
+			"no clusters updating",
 			"paused",
 			"reconciliation suspended (ClusterProfile is paused)",
 			"resumed",
 			"reconciliation resumed, rollout started: 1 cluster updating (fleet/spoke-a)",
 			"spec.helmCharts[edge/edge].values: changed (value hidden), other spec changes: tier",
-			"rollout finished",
+			"no clusters updating",
 		}
 		if len(events) != len(wantSummaries) {
 			t.Fatalf("want %d stored events (10 transitions minus 1 hash-only noise), got %d: %+v", len(wantSummaries), len(events), events)
@@ -1696,4 +1794,71 @@ func TestRecordToTimelineStore_SveltosPrecomputedInformerPath(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestSveltosDeliveryChangeNeedsSSE(t *testing.T) {
+	base := sveltosSummary("edge-sveltos-spoke-a", "Continuous")
+
+	// lastAppliedTime-only update stays out of timeline storage, but notifies SSE.
+	lastAppliedOnly := base.DeepCopy()
+	fs := lastAppliedOnly.Object["status"].(map[string]any)["featureSummaries"].([]any)[0].(map[string]any)
+	fs["lastAppliedTime"] = "2026-12-06T12:05:00Z"
+	if d := ComputeDiff("ClusterSummary", base, lastAppliedOnly); d != nil {
+		t.Fatalf("lastAppliedTime-only update should not produce timeline diff, got %+v", d)
+	}
+	if !SveltosDeliveryChangeNeedsSSE("ClusterSummary", sveltos.ConfigGroup, base, lastAppliedOnly, true) {
+		t.Fatal("lastAppliedTime-only update must trigger SSE invalidation")
+	}
+
+	// Heartbeat (nextReconcileTime + lastCheckedTime + resourceVersion) stays quiet on both timeline and SSE.
+	heartbeat := base.DeepCopy()
+	heartbeat.SetResourceVersion("2")
+	_ = unstructured.SetNestedField(heartbeat.Object, "2026-12-06T12:05:00Z", "status", "nextReconcileTime")
+	heartbeat.Object["status"].(map[string]any)["helmReleaseSummaries"].([]any)[0].(map[string]any)["lastCheckedTime"] = "2026-12-06T12:05:00Z"
+	if SveltosDeliveryChangeNeedsSSE("ClusterSummary", sveltos.ConfigGroup, base, heartbeat, true) {
+		t.Fatal("heartbeat update must not trigger SSE invalidation")
+	}
+	if SveltosDeliveryChangeNeedsSSE("ClusterSummary", sveltos.ConfigGroup, base, heartbeat, false) {
+		t.Fatal("heartbeat update without timeline storage must not trigger SSE invalidation")
+	}
+
+	// Without timeline storage (timelineDiffComputed == false), real delivery updates still notify SSE.
+	failed := base.DeepCopy()
+	failed.Object["status"].(map[string]any)["featureSummaries"].([]any)[0].(map[string]any)["status"] = "Failed"
+	failed.Object["status"].(map[string]any)["featureSummaries"].([]any)[0].(map[string]any)["failureMessage"] = "boom"
+	if !SveltosDeliveryChangeNeedsSSE("ClusterSummary", sveltos.ConfigGroup, base, failed, false) {
+		t.Fatal("delivery failure without timeline storage must still trigger SSE invalidation")
+	}
+
+	// ClusterProfile label change updates board facets even though timeline doesn't diff labels.
+	profBase := sveltosProfile("ClusterProfile", "", "edge")
+	profLabeled := profBase.DeepCopy()
+	profLabeled.SetLabels(map[string]string{"team": "platform"})
+	if !SveltosDeliveryChangeNeedsSSE("ClusterProfile", sveltos.ConfigGroup, profBase, profLabeled, true) {
+		t.Fatal("ClusterProfile label change must trigger SSE invalidation")
+	}
+	// Without timeline storage, ClusterProfile matchingClusters change still notifies SSE.
+	profUnmatched := profBase.DeepCopy()
+	_ = unstructured.SetNestedSlice(profUnmatched.Object, nil, "status", "matchingClusters")
+	if !SveltosDeliveryChangeNeedsSSE("ClusterProfile", sveltos.ConfigGroup, profBase, profUnmatched, false) {
+		t.Fatal("ClusterProfile matchingClusters change without timeline storage must trigger SSE invalidation")
+	}
+	// Non-Sveltos group never matches.
+	if SveltosDeliveryChangeNeedsSSE("Profile", "other.example.io", profBase, profLabeled, false) {
+		t.Fatal("non-Sveltos group must not trigger Sveltos SSE notification")
+	}
+
+	// configureDynamicCallbacks wires ShouldNotifySSE even when timeline storage is absent.
+	var cfg k8score.DynamicCacheConfig
+	(&Connection{}).configureDynamicCallbacks(&cfg)
+	if cfg.ShouldNotifySSE == nil {
+		t.Fatal("configureDynamicCallbacks did not wire ShouldNotifySSE without timeline storage")
+	}
+	gvr := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clustersummaries"}
+	if !cfg.ShouldNotifySSE("ClusterSummary", gvr, base, lastAppliedOnly) {
+		t.Fatal("ShouldNotifySSE without timeline storage must fire on lastAppliedTime change")
+	}
+	if cfg.ShouldNotifySSE("ClusterSummary", gvr, base, heartbeat) {
+		t.Fatal("ShouldNotifySSE without timeline storage must ignore heartbeat")
+	}
 }
