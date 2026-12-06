@@ -158,13 +158,16 @@ export function SveltosTargetList({
         </div>
       )}
       {page.length > 0 ? (
-        <ul className="divide-y divide-theme-border rounded-lg border border-theme-border">
+        <ul className="divide-y divide-theme-border rounded-lg border border-theme-border bg-theme-surface">
           {page.map(row => {
             const key = sveltosTargetKey(row.ref)
             const state = row.state as SveltosTargetState
             const isOpen = isOpenRow(key)
             const panelId = disclosurePanelId(panelBase, key)
             const reason = sveltosTargetReason(row, loading)
+            // An open problem row shows the full controller message below, so the
+            // header's first line would only repeat it.
+            const repeatedBelow = !!row.summary && PROBLEM_STATES.has(state)
             const details = renderTargetDetails?.(row.ref, row.summary)
             return (
               <li key={key} className={clsx(key === selectedKey && 'bg-theme-hover/40')}>
@@ -179,7 +182,7 @@ export function SveltosTargetList({
                   </button>
                   <span className="min-w-0 max-w-[45%] truncate font-medium text-theme-text-primary">{renderTarget(row.ref, row.summary)}</span>
                   <SveltosTargetBadge state={state} />
-                  {reason && <span className="min-w-0 flex-1 truncate text-xs text-theme-text-secondary" title={reason}>{firstSveltosReasonLine(reason)}</span>}
+                  {reason && !(isOpen && repeatedBelow) && <span className="min-w-0 flex-1 truncate text-xs text-theme-text-secondary" title={reason}>{firstSveltosReasonLine(reason)}</span>}
                 </div>
                 <Collapse open={isOpen} id={panelId} mountLazily>
                   <div className="space-y-2.5 px-3 pb-3 pl-11">
@@ -188,7 +191,7 @@ export function SveltosTargetList({
                     {row.summary ? (
                       <SveltosSummaryFacts summary={row.summary} features={row.features} paused={paused}
                         dependsOn={dependsOn} onOpenDependency={onOpenDependency && (name => onOpenDependency(name, row.ref))} />
-                    ) : <p className="text-xs text-theme-text-secondary">{reason}</p>}
+                    ) : reason && reason !== firstSveltosReasonLine(reason) && <p className="whitespace-pre-wrap text-xs text-theme-text-secondary">{reason}</p>}
                   </div>
                 </Collapse>
               </li>
@@ -214,7 +217,7 @@ export function SveltosTargetList({
             Cleanup · {cleanup.length} {cleanup.length === 1 ? 'record' : 'records'}
           </button>
           <Collapse open={cleanupOpen} id={`${panelBase}-cleanup`} mountLazily>
-            <ul className="divide-y divide-theme-border rounded-lg border border-theme-border">
+            <ul className="divide-y divide-theme-border rounded-lg border border-theme-border bg-theme-surface">
               {cleanup.slice(0, PAGE).map(({ ref, summary, unmatched }) => (
                 <li key={summary.metadata.uid ?? summary.metadata.name} className="space-y-2.5 p-3">
                   <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-theme-text-primary">

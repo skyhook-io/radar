@@ -133,7 +133,7 @@ export function SveltosClusterDetail({ target, onOpenResource }: {
                 {gaps.clusterProfiles || gaps.profiles ? 'No readable profiles are known to target this cluster.' : 'No profiles target this cluster.'}
               </p>
             ) : (
-              <ul className="divide-y divide-theme-border rounded-lg border border-theme-border">
+              <ul className="divide-y divide-theme-border rounded-lg border border-theme-border bg-theme-surface">
                 {targetedProfiles.map(({ profile, delivery }) => {
                   const { name, namespace = '' } = profile.metadata
                   const path = profilePath(profile.kind, namespace, name, target)

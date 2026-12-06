@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { ResourceCoverage } from '../../types/resource-coverage'
 import fixture from './fixtures/sveltos-v1.18.json'
-import { indexSveltosSummaries, readSveltosDelivery, type SveltosClusterSummary, type SveltosProfile } from './sveltos'
+import { indexSveltosSummaries, readSveltosDelivery, sveltosTargetReason, type SveltosClusterSummary, type SveltosProfile } from './sveltos'
 import { SveltosTargetList } from './SveltosTargetList'
 
 const { profiles, summaries } = fixture as unknown as { profiles: SveltosProfile[]; summaries: SveltosClusterSummary[] }
@@ -50,7 +50,10 @@ describe('SveltosTargetList', () => {
       helmReleaseSummaries: [{ releaseNamespace: 'cache', releaseName: 'redis', status: 'Conflict', conflictMessage: 'claimed elsewhere' }],
       featureSummaries: [{ featureID: 'Resources', status: 'Failed', failureMessage: 'apply failed' }] } }
     const html = render({ delivery: { ...base, rows: [{ ...failed, summary, features: summary.status.featureSummaries }] } })
-    expect(html).toContain('title="Resources: apply failed"')
+    expect(sveltosTargetReason({ ...failed, summary, features: summary.status.featureSummaries }, false)).toBe('Resources: apply failed')
+    // The row opens because it failed; the message shows once, in full, below.
+    expect(html.match(/apply failed/g)).toHaveLength(1)
+    expect(html).not.toContain('title="Resources: apply failed"')
   })
 
   it('offers search and state filters for a large fleet', () => {
