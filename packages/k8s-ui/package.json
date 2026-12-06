@@ -37,6 +37,7 @@
       "./src/components/ui/*.ts"
     ],
     "./components/gitops/sveltos": "./src/components/gitops/sveltos.ts",
+    "./components/gitops/sveltos-why": "./src/components/gitops/sveltos-why.ts",
     "./components/gitops/*": [
       "./src/components/gitops/*.tsx",
       "./src/components/gitops/*.ts"

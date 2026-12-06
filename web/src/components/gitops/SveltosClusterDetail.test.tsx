@@ -18,8 +18,8 @@ vi.mock('../ui/CodeViewer', () => ({
 }))
 
 async function renderCluster({
-  name = 'spoke-a', capi = false, configurationStatus = 200, denyProfiles = false, pendingProfileReads = 0,
-}: { name?: string; capi?: boolean; configurationStatus?: number; denyProfiles?: boolean; pendingProfileReads?: number } = {}) {
+  name = 'spoke-a', capi = false, configurationStatus = 200, denyProfiles = false, pendingProfileReads = 0, denySets = false,
+}: { name?: string; capi?: boolean; configurationStatus?: number; denyProfiles?: boolean; pendingProfileReads?: number; denySets?: boolean } = {}) {
   const registration = fixture.clusters.find(cluster => cluster.metadata.name === name)!
   const configuration = fixture.configurations.find(config => config.metadata.name === `sveltos--${name}`)!
   const local = {
@@ -41,6 +41,9 @@ async function renderCluster({
     const url = new URL(String(input), 'http://radar.example')
     const group = url.searchParams.get('group')
     if (group === registrationGroup && url.pathname === `/api/resources/sveltosclusters/fleet/${name}`) return Response.json({ resource: registration })
+    if (group === registrationGroup && url.pathname === '/api/resources/clustersets') return denySets
+      ? Response.json({ error: 'Permission denied', error_code: 'user_forbidden' }, { status: 403 })
+      : Response.json({ items: fixture.clusterSets, coverage: complete({ type: 'cluster' }) })
     if (group === capiGroup && url.pathname === `/api/resources/clusters/fleet/${name}`) return Response.json({ error: 'Forbidden' }, { status: 403 })
     if (group === configGroup) {
       if (url.pathname === '/api/resources/clusterprofiles') {
@@ -51,7 +54,9 @@ async function renderCluster({
         return Response.json({ items: clusterProfiles, coverage: complete({ type: 'cluster' }) })
       }
       if (url.pathname === '/api/resources/profiles') return denyProfiles
-        ? Response.json({ error: 'Permission denied', error_code: 'user_forbidden' }, { status: 403 })
+        ? Response.json({ error: 'Permission denied', error_code: 'user_forbidden', coverage: {
+          status: 'partial', scope: fleet, gaps: [{ code: 'user_forbidden', namespaces: fleet.namespaces }],
+        } }, { status: 403 })
         : Response.json({ items: fixture.namespacedProfiles, coverage: complete(fleet) })
       if (url.pathname === '/api/resources/clustersummaries') return Response.json({ items: fixture.summaries, coverage: complete(fleet) })
       if (url.pathname === `/api/resources/clusterconfigurations/fleet/${capi ? 'capi' : 'sveltos'}--${name}`) {
@@ -144,9 +149,43 @@ it('keeps readable delivery visible when a profile read is denied', async () => 
   const page = await renderCluster({ name: 'spoke-b', denyProfiles: true })
   try {
     await page.contains("Radar couldn't read all Profiles in fleet")
+    expect(page.host.textContent).toContain('Radar couldn’t read Profiles in 1 namespace.')
     expect(page.host.textContent).toContain('podinfoClusterProfileFailed')
     expect(page.host.textContent).toContain('podinfo-monitoringClusterProfileBlocked')
     expect(page.host.textContent).toContain('podinfo is a dependency')
+  } finally {
+    await page.cleanup()
+  }
+})
+
+it('explains profiles absent from the recorded targets and reuses the delivery evidence for recorded targets', async () => {
+  const page = await renderCluster({ name: 'spoke-b' })
+  try {
+    await page.contains('Not targeting this cluster · 4 readable')
+    expect(page.host.textContent).not.toContain('Selector env In [prod]')
+    expect(page.fetch.mock.calls.some(([url]) => String(url).includes('clustersets'))).toBe(false)
+    await page.click('Not targeting this cluster · 4 readable')
+    await page.contains('Selector env In [prod] · cluster has env=demo')
+    await page.contains('ClusterSet tier-1 did not select this cluster')
+    await page.click('Show targeting details for prod-only')
+    await page.contains('Selector region Exists · cluster has no region label')
+    await page.contains('Sveltos’ status No target recorded')
+    await page.click('Show targeting details for podinfo-monitoring')
+    await page.contains('DeliveryBlocked')
+    await page.click('Show targeting details for experimental-flags')
+    await page.contains('Targets not evaluated')
+    await page.contains('Profile reconciliation is paused.')
+  } finally {
+    await page.cleanup()
+  }
+})
+
+it('says it cannot tell when a ClusterSet is unreadable', async () => {
+  const page = await renderCluster({ name: 'spoke-b', denySets: true })
+  try {
+    await page.contains('Not targeting this cluster · 4 readable')
+    await page.click('Not targeting this cluster · 4 readable')
+    await page.contains("Can’t tell · Radar couldn't read ClusterSet tier-1")
   } finally {
     await page.cleanup()
   }

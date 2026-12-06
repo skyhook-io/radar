@@ -5,19 +5,24 @@ import { GitBranch } from 'lucide-react'
 import yaml from 'yaml'
 import {
   PageHeader, PaneLoader, gitOpsRouteForKind, gitOpsRouteForOwner, indexSveltosSummaries, kindToPluralWithGroup, readSveltosDelivery,
-  SVELTOS_CONFIG_GROUP, SveltosTargetList, sveltosTargetParam,
-  type SelectedResource, type SveltosClusterSummary, type SveltosProfile,
+  SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP, SveltosTargetList, sveltosTargetParam,
+  type SelectedResource, type SveltosCluster, type SveltosClusterSummary, type SveltosProfile,
 } from '@skyhook-io/k8s-ui'
 import { apiVersionToGroup } from '@skyhook-io/k8s-ui/utils/navigation'
-import { isSveltosClusterTarget, isSveltosPaused } from '@skyhook-io/k8s-ui/components/gitops/sveltos'
+import { resourceCoverageNotice, resourceNarrowedNotice } from '@skyhook-io/k8s-ui/utils/resource-coverage'
+import { isSveltosClusterTarget, isSveltosPaused, sveltosTargetKey } from '@skyhook-io/k8s-ui/components/gitops/sveltos'
+import { explainSveltosTargeting } from '@skyhook-io/k8s-ui/components/gitops/sveltos-why'
 import { SveltosProfileFacts, SveltosTargetLink } from '@skyhook-io/k8s-ui/components/resources/renderers/SveltosRenderers'
 import { ManagedByChip } from '@skyhook-io/k8s-ui'
 import { AlertBanner } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
+import { Collapse, CollapseChevron, useDisclosure } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import type { ResourceRef } from '@skyhook-io/k8s-ui/types/core'
-import { fetchResourceList, isUnretryableReadError, useResource } from '../../api/client'
+import { fetchResourceList, isUnretryableReadError, useResource, useResources } from '../../api/client'
+import { getApiBase } from '../../api/config'
 import { createListRefetchInterval } from '../../api/resourceLists'
 import { CodeViewer } from '../ui/CodeViewer'
 import { sveltosClusterLocation } from './gitops-navigation'
+import { SveltosTargetingEvidence, useSveltosProfileList, useSveltosSets } from './SveltosTargeting'
 
 const tabs = ['Clusters', 'Spec', 'YAML'] as const
 const summaryRefetchInterval = createListRefetchInterval(120_000)
@@ -101,11 +106,91 @@ export function SveltosProfileDetail({ kind, namespace, name, namespaces, onOpen
                     if (route) navigate(`${route}&target=${encodeURIComponent(sveltosTargetParam(target))}`)
                   }}
                 />
+                {!resource.isError && <WhyCluster profile={profile} />}
               </>
             )}
           </div>
         </>
       )}
     </div>
+  )
+}
+
+function WhyCluster({ profile }: { profile: SveltosProfile }) {
+  const [open, setOpen] = useState(false)
+  const { buttonProps, panelId } = useDisclosure(open)
+  const [selected, setSelected] = useState('')
+  const [filter, setFilter] = useState('')
+  const registrations = useResources<SveltosCluster>('sveltosclusters', undefined, SVELTOS_CLUSTER_GROUP, {
+    enabled: open, cacheScope: getApiBase(),
+  })
+  const candidates = useMemo(() => {
+    const recorded = new Set(profile.status?.matchingClusters?.map(sveltosTargetKey))
+    if (registrations.isError) return []
+    return (registrations.data ?? []).flatMap(registration => {
+      const { namespace, name } = registration.metadata
+      if (!namespace) return []
+      const ref = { kind: registration.kind, apiVersion: registration.apiVersion, namespace, name }
+      const key = sveltosTargetKey(ref)
+      if (!isSveltosClusterTarget(ref) || ref.kind !== 'SveltosCluster' || recorded.has(key)) return []
+      return [{ label: `${namespace}/${name}`, ref, key, registration }]
+    }).sort((a, b) => a.label.localeCompare(b.label))
+  }, [profile.status?.matchingClusters, registrations.data, registrations.isError])
+  const candidate = candidates.find(cluster => cluster.key === selected)
+  const namespace = profile.kind === 'Profile' ? profile.metadata.namespace : undefined
+  const setEvidence = useSveltosSets(namespace, open && !!candidate &&
+    (namespace === undefined || candidate.ref.namespace === namespace) && !!profile.spec?.setRefs?.length)
+  const relatedProfiles = useSveltosProfileList<SveltosProfile>(
+    profile.kind === 'Profile' ? 'profiles' : 'clusterprofiles', namespace ? [namespace] : [],
+    open && !!candidate && (namespace === undefined || candidate.ref.namespace === namespace),
+  )
+  const explanation = candidate && explainSveltosTargeting(profile, candidate.ref, {
+    ...setEvidence, registration: candidate.registration,
+    relatedProfiles: relatedProfiles.isError ? undefined : relatedProfiles.data?.items,
+  })
+  const matches = candidates.filter(cluster => cluster.label.toLowerCase().includes(filter.trim().toLowerCase()))
+  const options = candidate ? [candidate, ...matches.filter(cluster => cluster.key !== selected).slice(0, 49)] : matches.slice(0, 50)
+  const coverage = registrations.coverage
+  const coverageNotice = resourceCoverageNotice(coverage, 'cluster registrations') ?? resourceNarrowedNotice(coverage)
+
+  return (
+    <section className="space-y-2">
+      <button {...buttonProps} type="button" onClick={() => setOpen(value => !value)}
+        className="inline-flex items-center gap-1.5 text-sm font-medium text-theme-text-primary">
+        <CollapseChevron open={open} className="h-4 w-4" />
+        Why isn’t a cluster targeted?
+      </button>
+      <Collapse open={open} id={panelId} unmountOnExit>
+        <div className="space-y-2">
+          {registrations.isLoading ? <PaneLoader label="Loading cluster registrations…" /> : registrations.isError ? (
+            <p role="status" className="text-xs text-theme-text-secondary">Radar couldn’t read cluster registrations.</p>
+          ) : (
+            <>
+              {coverageNotice && <p role="status" className="text-xs text-theme-text-secondary">{coverageNotice}</p>}
+              {candidates.length === 0 ? (
+                <p className="text-xs text-theme-text-secondary">No readable cluster registrations outside Sveltos’ recorded targets.</p>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  {candidates.length > 50 && (
+                    <input type="search" aria-label="Filter cluster registrations" placeholder="Filter clusters…" value={filter}
+                      onChange={event => setFilter(event.target.value)}
+                      className="w-48 rounded border border-theme-border bg-theme-base px-2 py-1 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary" />
+                  )}
+                  <select aria-label="Cluster to explain" value={candidate?.key ?? ''} onChange={event => setSelected(event.target.value)}
+                    className="max-w-full rounded border border-theme-border bg-theme-base px-2 py-1 text-xs text-theme-text-primary">
+                    <option value="">Choose a cluster</option>
+                    {options.map(({ key, label }) => <option key={key} value={key}>{label}</option>)}
+                  </select>
+                  {matches.length > 50 && <span className="text-xs text-theme-text-secondary">Filter to find more clusters.</span>}
+                  {matches.length === 0 && <span className="text-xs text-theme-text-secondary">No clusters match the filter.</span>}
+                </div>
+              )}
+              {setEvidence.isLoading || relatedProfiles.isLoading ? <PaneLoader label="Checking targeting evidence…" />
+                : explanation && <SveltosTargetingEvidence explanation={explanation} />}
+            </>
+          )}
+        </div>
+      </Collapse>
+    </section>
   )
 }
