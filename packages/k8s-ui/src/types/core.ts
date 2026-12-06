@@ -252,6 +252,7 @@ export interface FeatureCapabilities {
   resourceActions?: boolean
   gitopsWriteEvidence?: boolean
   sveltosDelivery?: boolean
+  sveltosClusters?: boolean
   agentSigninCheck?: boolean
   serviceEndpointSlices?: boolean
   trafficRecords?: boolean
@@ -479,6 +480,7 @@ export interface K8sEvent {
   operation: 'add' | 'update' | 'delete'
   timestamp?: number
   diff?: DiffInfo
+  notifySSE?: boolean
 }
 
 // Diff information for resource changes

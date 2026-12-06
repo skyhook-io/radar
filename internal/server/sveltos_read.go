@@ -37,7 +37,9 @@ var (
 	sveltosDirectListLimit         = 25000
 	sveltosOverviewByteBudget      = sveltos.DefaultByteBudget
 	sveltosProfileDetailByteBudget = sveltos.DefaultByteBudget
+	sveltosClusterDetailByteBudget = sveltos.DefaultByteBudget
 	buildSveltosProfileDetail      = sveltos.BuildProfileDetail
+	buildSveltosClusterDetail      = sveltos.BuildClusterDetail
 )
 
 type sveltosKindSpec struct {
@@ -71,6 +73,12 @@ var (
 		Group:                 sveltos.ClusterGroup,
 		Resource:              "sveltosclusters",
 		RequirePerKindListSAR: true,
+	}
+	sveltosKindSveltosClusterRegistrations = sveltosKindSpec{
+		Key:      "sveltosclusters",
+		Kind:     "SveltosCluster",
+		Group:    sveltos.ClusterGroup,
+		Resource: "sveltosclusters",
 	}
 	sveltosKindClusterSummaries = sveltosKindSpec{
 		Key:      "clustersummaries",
@@ -300,7 +308,15 @@ func authorizeSveltosPerKindNamespacedList(
 	if clusterAllowed {
 		var missing []string
 		if requested != nil {
-			missing = started.KnownMissingNamespaces(requested)
+			ceiling, failed := readAuth.userNamespacesStatus(ctx)
+			if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+				return listTarget{}, nil, false, nil, true
+			}
+			// KnownMissingNamespaces is consulted only for callers who can see
+			// every namespace so hidden namespaces never disclose existence.
+			if !failed && ceiling == nil {
+				missing = started.KnownMissingNamespaces(requested)
+			}
 		}
 		selection, selCode := readscope.ResolveNamespaces(requested, readscope.NamespaceAccess{Checked: true}, pin, missing)
 		target = listTarget{
@@ -788,7 +804,7 @@ func sveltosRegisteredTarget(obj *unstructured.Unstructured) sveltosDestinationT
 }
 
 // sveltosRegistrationNamespaceFilter enforces pin ∩ ?namespaces= ∩ caller
-// visibility on both registration rows/totals and destination Secret lookups so
+// visibility on registration rows/totals and destination Secret lookups so
 // out-of-scope or hidden-namespace CAPI refs on a ClusterProfile cannot leak.
 func sveltosRegistrationNamespaceFilter(
 	ctx context.Context,
@@ -796,6 +812,7 @@ func sveltosRegistrationNamespaceFilter(
 	conn *k8s.Connection,
 	requested []string,
 	scRead, pRead sveltos.ScopeRead,
+	includeDestinations bool,
 ) func(string) bool {
 	pinActive := k8s.ForceNamespaceScope
 	pin := ""
@@ -826,11 +843,13 @@ func sveltosRegistrationNamespaceFilter(
 		if !ceilingFailed && (ceiling == nil || slices.Contains(ceiling, ns)) {
 			return true
 		}
-		if scRead.Covers != nil && scRead.Covers(ns) {
-			return true
-		}
-		if pRead.Covers != nil && pRead.Covers(ns) {
-			return true
+		if includeDestinations {
+			if scRead.Covers != nil && scRead.Covers(ns) {
+				return true
+			}
+			if pRead.Covers != nil && pRead.Covers(ns) {
+				return true
+			}
 		}
 		return false
 	}

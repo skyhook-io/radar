@@ -20,7 +20,7 @@ func TestBuildOverviewLiveEKS(t *testing.T) {
 	fleetRead := ScopeReadFromCoverage(fleetCoverage())
 	spokeAKey := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
 
-	ov := BuildOverview(OverviewInput{
+	ov, err := BuildOverview(OverviewInput{
 		Context:             "eks-mgmt",
 		Installed:           true,
 		ClusterProfiles:     cps,
@@ -36,6 +36,9 @@ func TestBuildOverviewLiveEKS(t *testing.T) {
 		Destinations:        map[TargetKey]DestinationIdentity{spokeAKey: {Server: "https://spoke-a.example", IdentitySource: "kubeconfigSecret"}},
 		ByteBudget:          DefaultByteBudget,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if ov.Truncated || ov.TotalProfiles != 14 || ov.TotalRegistrations != 2 {
 		t.Fatalf("overview totals: truncated=%v profiles=%d regs=%d", ov.Truncated, ov.TotalProfiles, ov.TotalRegistrations)
@@ -58,7 +61,7 @@ func TestBuildOverviewLiveEKS(t *testing.T) {
 	}
 
 	// DestinationsDisabled omits Destination on every registration and sets flag.
-	ovDisabled := BuildOverview(OverviewInput{
+	ovDisabled, err := BuildOverview(OverviewInput{
 		Context:              "eks-mgmt",
 		Installed:            true,
 		SveltosClusters:      clusters,
@@ -66,16 +69,23 @@ func TestBuildOverviewLiveEKS(t *testing.T) {
 		DestinationsDisabled: true,
 		Destinations:         map[TargetKey]DestinationIdentity{spokeAKey: {Server: "https://spoke-a.example"}},
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !ovDisabled.DestinationsDisabled || ovDisabled.Profiles != nil || len(ovDisabled.Registrations) != 2 || ovDisabled.Registrations[0].Destination != nil {
 		t.Fatalf("DestinationsDisabled overview = %+v", ovDisabled)
 	}
 
 	// Verify omitzero JSON semantics: omitted section is absent, requested empty section serializes [].
-	emptyReqWire, err := json.Marshal(BuildOverview(OverviewInput{
+	emptyReqOv, err := BuildOverview(OverviewInput{
 		Context:         "ctx",
 		Installed:       true,
 		IncludeProfiles: true,
-	}))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyReqWire, err := json.Marshal(emptyReqOv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,13 +120,16 @@ func TestBuildOverviewProblemTargetsCapAndByteBudget(t *testing.T) {
 		"status":     map[string]any{"matchingClusters": matching},
 	}}
 
-	ov := BuildOverview(OverviewInput{
+	ov, err := BuildOverview(OverviewInput{
 		Context:         "ctx",
 		Installed:       true,
 		ClusterProfiles: []*unstructured.Unstructured{p},
 		SummariesRead:   ScopeReadFromCoverage(fleetCoverage()),
 		IncludeProfiles: true,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(ov.Profiles) != 1 || len(ov.Profiles[0].ProblemTargets) != MaxProblemTargets || !ov.Profiles[0].ProblemTargetsTruncated || ov.Profiles[0].TargetCount != 15 {
 		t.Fatalf("problemTargets cap failed: len=%d truncated=%v total=%d",
 			len(ov.Profiles[0].ProblemTargets), ov.Profiles[0].ProblemTargetsTruncated, ov.Profiles[0].TargetCount)
@@ -131,7 +144,7 @@ func TestBuildOverviewProblemTargetsCapAndByteBudget(t *testing.T) {
 		many[i] = cp
 	}
 	budget := 3000
-	packed := BuildOverview(OverviewInput{
+	packed, err := BuildOverview(OverviewInput{
 		Context:         "ctx",
 		Installed:       true,
 		ClusterProfiles: many,
@@ -139,6 +152,9 @@ func TestBuildOverviewProblemTargetsCapAndByteBudget(t *testing.T) {
 		IncludeProfiles: true,
 		ByteBudget:      budget,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	wire, err := json.Marshal(packed)
 	if err != nil {
 		t.Fatal(err)
@@ -166,12 +182,15 @@ func TestBuildOverviewDiscoversCAPIRegistrations(t *testing.T) {
 			},
 		},
 	}}
-	ov := BuildOverview(OverviewInput{
+	ov, err := BuildOverview(OverviewInput{
 		Context:             "ctx",
 		Installed:           true,
 		ClusterProfiles:     []*unstructured.Unstructured{capiProfile},
 		IncludeDestinations: true,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(ov.Registrations) != 1 || ov.Registrations[0].Ref.Group != CAPIGroup || ov.Registrations[0].Ref.Kind != "Cluster" || ov.Registrations[0].Ref.Name != "workload-1" {
 		t.Fatalf("CAPI registration = %+v", ov.Registrations)
 	}
@@ -196,24 +215,30 @@ func TestBuildOverviewCAPIRefVersionTieBreakBothOrders(t *testing.T) {
 	pGA := makeProfile("p3", CAPIGroup+"/v1")
 
 	for _, pair := range [][2]*unstructured.Unstructured{{pBeta1, pBeta2}, {pBeta2, pBeta1}} {
-		ov := BuildOverview(OverviewInput{
+		ov, err := BuildOverview(OverviewInput{
 			Context:             "ctx",
 			Installed:           true,
 			ClusterProfiles:     []*unstructured.Unstructured{pair[0], pair[1]},
 			IncludeDestinations: true,
 		})
+		if err != nil {
+			t.Fatal(err)
+		}
 		if len(ov.Registrations) != 1 || ov.Registrations[0].APIVersion != CAPIGroup+"/v1beta2" {
 			t.Fatalf("beta1 vs beta2 order (%s, %s): got %+v", pair[0].GetName(), pair[1].GetName(), ov.Registrations)
 		}
 	}
 
 	for _, pair := range [][2]*unstructured.Unstructured{{pBeta2, pGA}, {pGA, pBeta2}} {
-		ov := BuildOverview(OverviewInput{
+		ov, err := BuildOverview(OverviewInput{
 			Context:             "ctx",
 			Installed:           true,
 			ClusterProfiles:     []*unstructured.Unstructured{pair[0], pair[1]},
 			IncludeDestinations: true,
 		})
+		if err != nil {
+			t.Fatal(err)
+		}
 		if len(ov.Registrations) != 1 || ov.Registrations[0].APIVersion != CAPIGroup+"/v1" {
 			t.Fatalf("beta2 vs v1 order (%s, %s): got %+v", pair[0].GetName(), pair[1].GetName(), ov.Registrations)
 		}
@@ -250,7 +275,7 @@ func TestProjectProfileForTargets(t *testing.T) {
 	}
 
 	// FilterTargets inside BuildOverview filters profiles and populates Scoped + ProjectedTargets.
-	ov := BuildOverview(OverviewInput{
+	ov, err := BuildOverview(OverviewInput{
 		Context:         "eks-mgmt",
 		Installed:       true,
 		ClusterProfiles: cps,
@@ -259,6 +284,9 @@ func TestProjectProfileForTargets(t *testing.T) {
 		IncludeProfiles: true,
 		FilterTargets:   map[TargetKey]bool{spokeA: true},
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, p := range ov.Profiles {
 		if p.Name == "prod-only" || p.Name == "experimental-flags" {
 			t.Fatalf("unmatched profile %q leaked into FilterTargets overview", p.Name)
@@ -1279,7 +1307,7 @@ func TestBuildOverviewRegistrationNamespaceFilter(t *testing.T) {
 		"metadata":   map[string]any{"namespace": "default", "name": "spoke-out"},
 	}}
 
-	ov := BuildOverview(OverviewInput{
+	ov, err := BuildOverview(OverviewInput{
 		Context:                      "ctx",
 		Installed:                    true,
 		ClusterProfiles:              []*unstructured.Unstructured{cp},
@@ -1287,6 +1315,9 @@ func TestBuildOverviewRegistrationNamespaceFilter(t *testing.T) {
 		IncludeDestinations:          true,
 		RegistrationNamespaceAllowed: func(ns string) bool { return ns == "apps" },
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if ov.TotalRegistrations != 2 || ov.Counts.Registrations != 2 || len(ov.Registrations) != 2 {
 		t.Fatalf("filtered registrations = %d (total=%d counts=%+v): %+v", len(ov.Registrations), ov.TotalRegistrations, ov.Counts, ov.Registrations)
 	}
@@ -1374,7 +1405,7 @@ func TestFormerTargetRequiresUncappedSummaryCoverage(t *testing.T) {
 	}
 
 	// Overview FilterTargets with uncovered candidate namespace: keeps ClusterProfile marked partial, omits Profile in other ns.
-	ovUncovered := BuildOverview(OverviewInput{
+	ovUncovered, err := BuildOverview(OverviewInput{
 		Context:         "ctx",
 		Installed:       true,
 		ClusterProfiles: []*unstructured.Unstructured{cp},
@@ -1383,12 +1414,15 @@ func TestFormerTargetRequiresUncappedSummaryCoverage(t *testing.T) {
 		IncludeProfiles: true,
 		FilterTargets:   map[TargetKey]bool{otherKey: true},
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !ovUncovered.Partial || len(ovUncovered.Profiles) != 1 || ovUncovered.Profiles[0].Name != "cp-former" || !ovUncovered.Profiles[0].Partial {
 		t.Fatalf("uncovered FilterTargets overview = partial:%v profiles:%+v, want partial cp-former only", ovUncovered.Partial, ovUncovered.Profiles)
 	}
 
 	// Overview FilterTargets with covered candidate namespace: omits unmatched profiles cleanly.
-	ovCovered := BuildOverview(OverviewInput{
+	ovCovered, err := BuildOverview(OverviewInput{
 		Context:         "ctx",
 		Installed:       true,
 		ClusterProfiles: []*unstructured.Unstructured{cp},
@@ -1397,6 +1431,9 @@ func TestFormerTargetRequiresUncappedSummaryCoverage(t *testing.T) {
 		IncludeProfiles: true,
 		FilterTargets:   map[TargetKey]bool{appsKey: true},
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if ovCovered.Partial || len(ovCovered.Profiles) != 0 {
 		t.Fatalf("covered FilterTargets overview = partial:%v profiles:%+v, want empty non-partial", ovCovered.Partial, ovCovered.Profiles)
 	}

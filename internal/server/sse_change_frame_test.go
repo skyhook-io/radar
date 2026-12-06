@@ -21,6 +21,16 @@ func TestStreamsChangeFrame(t *testing.T) {
 		{"Sveltos ClusterProfile add", k8s.ResourceChange{Kind: "ClusterProfile", Group: "config.projectsveltos.io", Operation: "add"}, true},
 		{"Sveltos Profile add", k8s.ResourceChange{Kind: "Profile", Group: "config.projectsveltos.io", Operation: "add"}, true},
 		{"Sveltos ClusterSummary add", k8s.ResourceChange{Kind: "ClusterSummary", Group: "config.projectsveltos.io", Operation: "add"}, true},
+		{"SveltosCluster add", k8s.ResourceChange{Kind: "SveltosCluster", Group: "lib.projectsveltos.io", Operation: "add"}, true},
+		{"SveltosCluster delete", k8s.ResourceChange{Kind: "SveltosCluster", Group: "lib.projectsveltos.io", Operation: "delete"}, true},
+		{"SveltosCluster update with NotifySSE", k8s.ResourceChange{Kind: "SveltosCluster", Group: "lib.projectsveltos.io", Operation: "update", NotifySSE: true}, true},
+		{"SveltosCluster heartbeat update without diff or NotifySSE", k8s.ResourceChange{Kind: "SveltosCluster", Group: "lib.projectsveltos.io", Operation: "update"}, false},
+		{"non-Sveltos SveltosCluster add", k8s.ResourceChange{Kind: "SveltosCluster", Group: "other.example.io", Operation: "add"}, false},
+		{"CAPI Cluster add", k8s.ResourceChange{Kind: "Cluster", Group: "cluster.x-k8s.io", Operation: "add"}, true},
+		{"CAPI Cluster delete", k8s.ResourceChange{Kind: "Cluster", Group: "cluster.x-k8s.io", Operation: "delete"}, true},
+		{"CAPI Cluster update with NotifySSE", k8s.ResourceChange{Kind: "Cluster", Group: "cluster.x-k8s.io", Operation: "update", NotifySSE: true}, true},
+		{"CAPI Cluster status update without diff or NotifySSE", k8s.ResourceChange{Kind: "Cluster", Group: "cluster.x-k8s.io", Operation: "update"}, false},
+		{"CNPG Cluster add is not CAPI", k8s.ResourceChange{Kind: "Cluster", Group: "postgresql.cnpg.io", Operation: "add"}, false},
 		{"Sveltos ClusterReport add is not a delivery board kind", k8s.ResourceChange{Kind: "ClusterReport", Group: "config.projectsveltos.io", Operation: "add"}, false},
 		{"non-Sveltos Profile add", k8s.ResourceChange{Kind: "Profile", Group: "other.example.io", Operation: "add"}, false},
 		{"Sveltos update with NotifySSE (e.g. lastAppliedTime)", k8s.ResourceChange{Kind: "ClusterSummary", Group: "config.projectsveltos.io", Operation: "update", NotifySSE: true}, true},
@@ -126,5 +136,40 @@ func TestSveltosDeliveryFramesAreGatedPerClient(t *testing.T) {
 done:
 	if len(otherEvents) != 1 {
 		t.Fatalf("otherNS client received %d events (%+v), want only the cluster-scoped ClusterProfile add", len(otherEvents), otherEvents)
+	}
+}
+
+func TestCAPIClusterStatusDiffOmitsNotifySSE(t *testing.T) {
+	statusDiff := &k8s.DiffInfo{
+		Fields:  []k8s.FieldChange{{Path: "status.conditions[Ready]", OldValue: "False", NewValue: "True"}},
+		Summary: "status.conditions[Ready] changed",
+	}
+	statusFrame := resourceChangeEventData(k8s.ResourceChange{
+		Kind:      "Cluster",
+		Group:     "cluster.x-k8s.io",
+		Namespace: "fleet",
+		Name:      "capi-a",
+		Operation: "update",
+		Diff:      statusDiff,
+		NotifySSE: false,
+	}, "cluster.x-k8s.io")
+	if statusFrame["diff"] == nil {
+		t.Fatalf("expected non-nil diff on CAPI status frame: %+v", statusFrame)
+	}
+	if _, hasNotify := statusFrame["notifySSE"]; hasNotify {
+		t.Fatalf("CAPI status-only frame with non-nil diff must not set notifySSE: %+v", statusFrame)
+	}
+
+	pauseFrame := resourceChangeEventData(k8s.ResourceChange{
+		Kind:      "Cluster",
+		Group:     "cluster.x-k8s.io",
+		Namespace: "fleet",
+		Name:      "capi-a",
+		Operation: "update",
+		Diff:      statusDiff,
+		NotifySSE: true,
+	}, "cluster.x-k8s.io")
+	if got, _ := pauseFrame["notifySSE"].(bool); !got {
+		t.Fatalf("CAPI label/pause frame with non-nil diff must set notifySSE=true: %+v", pauseFrame)
 	}
 }

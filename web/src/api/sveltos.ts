@@ -1,7 +1,9 @@
 import { useInfiniteQuery, useQuery, type InfiniteData } from '@tanstack/react-query'
 import {
   parseSveltosTargetParam,
+  sveltosClusterApiPath,
   sveltosProfileApiPath,
+  type SveltosClusterDetail,
   type SveltosOverview,
   type SveltosProfileDetail,
   type SveltosTargetState,
@@ -18,23 +20,47 @@ function retrySveltosQuery(failureCount: number, error: unknown): boolean {
 
 export function useSveltosOverview(
   namespaces: string[],
-  options?: { enabled?: boolean; refetchInterval?: number | false },
+  options?: { enabled?: boolean; refetchInterval?: number | false; include?: string },
 ) {
   const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosDelivery')
   const base = getApiBase()
   const ns = [...namespaces].sort().join(',')
+  const include = options?.include?.trim() ?? ''
 
   const query = useQuery<SveltosOverview>({
-    queryKey: ['sveltos', 'overview', base, ns, ...gatedKey],
+    queryKey: ['sveltos', 'overview', base, ns, include, ...gatedKey],
     queryFn: ({ signal }) => {
       const params = new URLSearchParams()
       if (ns) params.set('namespaces', ns)
+      if (include) params.set('include', include)
       const qs = params.toString()
       return guard(() => fetchJSON<SveltosOverview>(`/sveltos/overview${qs ? `?${qs}` : ''}`, signal))
     },
     enabled: (options?.enabled ?? true) && support !== 'unsupported',
     staleTime: 30_000,
     refetchInterval: options?.refetchInterval ?? 120_000,
+    retry: retrySveltosQuery,
+  })
+
+  return { ...query, support, upgrade }
+}
+
+export function useSveltosClusterDetail(
+  type: 'sveltos' | 'capi',
+  namespace: string,
+  name: string,
+  options?: { enabled?: boolean },
+) {
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosClusters')
+  const base = getApiBase()
+
+  const query = useQuery<SveltosClusterDetail>({
+    queryKey: ['sveltos', 'cluster', base, type, namespace, name, ...gatedKey],
+    queryFn: ({ signal }) =>
+      guard(() => fetchJSON<SveltosClusterDetail>(sveltosClusterApiPath(type, namespace, name), signal)),
+    enabled: (options?.enabled ?? true) && Boolean(namespace && name) && support !== 'unsupported',
+    staleTime: 15_000,
+    refetchInterval: 120_000,
     retry: retrySveltosQuery,
   })
 

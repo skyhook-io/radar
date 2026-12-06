@@ -488,15 +488,18 @@ var gitopsChangeGroups = map[string]bool{
 }
 
 func isSveltosDeliveryChange(change k8s.ResourceChange) bool {
-	if change.Group != sveltos.ConfigGroup {
-		return false
+	switch change.Group {
+	case sveltos.ConfigGroup:
+		switch change.Kind {
+		case "ClusterProfile", "Profile", "ClusterSummary":
+			return true
+		}
+	case sveltos.ClusterGroup:
+		return change.Kind == "SveltosCluster"
+	case sveltos.CAPIGroup:
+		return change.Kind == "Cluster"
 	}
-	switch change.Kind {
-	case "ClusterProfile", "Profile", "ClusterSummary":
-		return true
-	default:
-		return false
-	}
+	return false
 }
 
 // streamsChangeFrame reports whether a change is sent as a k8s_event frame.
@@ -524,6 +527,9 @@ func resourceChangeEventData(change k8s.ResourceChange, group string) map[string
 			"fields":  change.Diff.Fields,
 			"summary": change.Diff.Summary,
 		}
+	}
+	if change.NotifySSE {
+		eventData["notifySSE"] = true
 	}
 	return eventData
 }

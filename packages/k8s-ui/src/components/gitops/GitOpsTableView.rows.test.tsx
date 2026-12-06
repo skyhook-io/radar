@@ -171,6 +171,7 @@ describe('GitOpsTableView Argo CD and Flux row normalization fixes', () => {
     )
     expect(counts).toEqual({
       applications: 7,
+      clusters: 0,
       sources: 10,
       projects: 2,
       alerts: 5,

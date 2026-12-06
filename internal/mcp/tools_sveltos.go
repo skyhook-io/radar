@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -23,13 +24,22 @@ import (
 	"github.com/skyhook-io/radar/pkg/topology"
 )
 
-const mcpSveltosTargetsLimit = 20
+const (
+	mcpSveltosTargetsLimit  = 20
+	mcpSveltosProfilesLimit = 20
+)
+
+var (
+	mcpSveltosClusterEnrichMaxCount = 200
+	mcpSveltosClusterEnrichMaxBytes = 256 * 1024
+)
 
 // diagnoseSveltos carries derived Sveltos delivery context for diagnose on
-// ClusterProfile, Profile, and ClusterSummary objects.
+// ClusterProfile, Profile, ClusterSummary, SveltosCluster, and CAPI Cluster objects.
 type diagnoseSveltos struct {
 	Profile             *resourcecontext.SveltosProfileContext `json:"profile,omitempty"`
 	Summary             *sveltos.SummaryDrawerFacts            `json:"summary,omitempty"`
+	Cluster             *resourcecontext.SveltosClusterContext `json:"cluster,omitempty"`
 	ParentProfile       *resourcecontext.SveltosProfileContext `json:"parentProfile,omitempty"`
 	ParentProfileNotice string                                 `json:"parentProfileNotice,omitempty"`
 }
@@ -57,6 +67,130 @@ func isSveltosProfileList(conn *k8s.Connection, kind, group string) (string, boo
 		return "", false
 	}
 	return gvr.Resource, true
+}
+
+func sveltosClusterListKind(conn *k8s.Connection, kind, group string) (listGroup, listResource string, ok bool) {
+	if conn == nil {
+		return "", "", false
+	}
+	gvr, found := discoveredGVR(conn, kind, group)
+	if !found {
+		return "", "", false
+	}
+	if gvr.Group == sveltos.ClusterGroup && gvr.Resource == "sveltosclusters" {
+		return sveltos.ClusterGroup, "sveltosclusters", true
+	}
+	if gvr.Group == sveltos.CAPIGroup && gvr.Resource == "clusters" && sveltosAPIInstalled(conn) {
+		return sveltos.CAPIGroup, "clusters", true
+	}
+	return "", "", false
+}
+
+func enrichSveltosClusterList(
+	ctx context.Context,
+	conn *k8s.Connection,
+	started *k8s.ResourceCache,
+	startedDynamic *k8s.DynamicResourceCache,
+	listGroup, _ string,
+	rawItems []*unstructured.Unstructured,
+	minifiedItems []any,
+	target readTarget,
+) (relatedCoverage map[string]*resourceapi.Coverage, summarySuffix string, changed bool) {
+	if len(rawItems) == 0 {
+		return nil, "", false
+	}
+
+	canonicalKind := "SveltosCluster"
+	if listGroup == sveltos.CAPIGroup {
+		canonicalKind = "Cluster"
+	}
+
+	summaryByKey := make(map[sveltos.TargetKey]*aicontext.ResourceSummary, len(rawItems))
+	for i, raw := range rawItems {
+		if i < len(minifiedItems) {
+			if summary, ok := minifiedItems[i].(*aicontext.ResourceSummary); ok && summary != nil {
+				key := sveltos.TargetKey{
+					Group:     listGroup,
+					Kind:      canonicalKind,
+					Namespace: raw.GetNamespace(),
+					Name:      raw.GetName(),
+				}
+				summaryByKey[key] = summary
+			}
+		}
+	}
+
+	var requested []string
+	if target.explicit {
+		requested = target.namespaces
+	}
+	rows, relCov, changed := server.ReadSveltosClustersRollup(
+		ctx,
+		mcpSveltosReadAuth(ctx),
+		conn,
+		started,
+		startedDynamic,
+		rawItems,
+		requested,
+		resourceapi.MCPSetLimit,
+		aicontext.RedactSecrets,
+	)
+	if changed {
+		return nil, "", true
+	}
+
+	// Iterate rows in BuildClusterRows' worst-first order so disconnected and
+	// failing clusters are prioritized when enrichment hits count or byte caps.
+	var enrichedCount, enrichedBytes, omittedCount int
+	for _, r := range rows {
+		summary, ok := summaryByKey[r.Ref.Key()]
+		if !ok {
+			continue
+		}
+		cs := &aicontext.SveltosClusterSummary{
+			Ready:               r.Ready,
+			Disconnected:        r.Disconnected,
+			ConnectionStatus:    aicontext.RedactSecrets(r.ConnectionStatus),
+			Reason:              r.Reason,
+			KubernetesVersion:   aicontext.RedactSecrets(r.KubernetesVersion),
+			Paused:              r.Paused,
+			PullMode:            r.PullMode,
+			AgentLastReportTime: r.AgentLastReportTime,
+			ProfileCount:        r.ProfileCount,
+			ProfilesPartial:     r.ProfilesPartial,
+			UnevaluatedProfiles: r.UnevaluatedProfiles,
+			Counts:              r.Counts,
+			DeliveryLabel:       r.DeliveryLabel,
+			HasDeliveryProblem:  r.HasDeliveryProblem,
+			Partial:             r.Partial,
+		}
+		encoded, err := json.Marshal(cs)
+		if err != nil {
+			continue
+		}
+		if (mcpSveltosClusterEnrichMaxCount > 0 && enrichedCount >= mcpSveltosClusterEnrichMaxCount) ||
+			(mcpSveltosClusterEnrichMaxBytes > 0 && enrichedBytes+len(encoded) > mcpSveltosClusterEnrichMaxBytes) {
+			omittedCount++
+			continue
+		}
+		summary.SveltosCluster = cs
+		enrichedCount++
+		enrichedBytes += len(encoded)
+	}
+
+	var partialKinds []string
+	for _, k := range []string{"clusterprofiles", "profiles", "clustersummaries"} {
+		if cov := relCov[k]; cov != nil && (cov.Status == resourceapi.CoveragePartial || len(cov.NarrowedBy) > 0) {
+			partialKinds = append(partialKinds, k)
+		}
+	}
+	if len(partialKinds) > 0 {
+		summarySuffix = fmt.Sprintf(" Cluster delivery rollup is partial: %s could not be read in full (see relatedCoverage).", strings.Join(partialKinds, ", "))
+	}
+	if omittedCount > 0 {
+		summarySuffix += fmt.Sprintf(" Cluster delivery rollup attached to %d of %d clusters (enrichment budget reached; narrow by namespace or call get_resource on a specific cluster).", enrichedCount, enrichedCount+omittedCount)
+	}
+	return relCov, summarySuffix, false
 }
 
 func enrichSveltosProfileList(
@@ -150,11 +284,8 @@ func buildMCPSveltosContext(
 		return nil, false
 	}
 	gvk := u.GetObjectKind().GroupVersionKind()
-	if gvk.Group != sveltos.ConfigGroup {
-		return nil, false
-	}
-	switch gvk.Kind {
-	case "ClusterProfile", "Profile":
+	switch {
+	case gvk.Group == sveltos.ConfigGroup && (gvk.Kind == "ClusterProfile" || gvk.Kind == "Profile"):
 		detail, changed, err := server.ReadSveltosProfileDetail(
 			ctx,
 			mcpSveltosReadAuth(ctx),
@@ -178,7 +309,7 @@ func buildMCPSveltosContext(
 		return &resourcecontext.SveltosContext{
 			Profile: projectSveltosProfileContext(detail),
 		}, false
-	case "ClusterSummary":
+	case gvk.Group == sveltos.ConfigGroup && gvk.Kind == "ClusterSummary":
 		facts := sveltos.DescribeObjectRedacted(u, aicontext.RedactSecrets)
 		if facts == nil || facts.Summary == nil {
 			return nil, false
@@ -186,8 +317,69 @@ func buildMCPSveltosContext(
 		return &resourcecontext.SveltosContext{
 			Summary: facts.Summary,
 		}, false
+	case gvk.Group == sveltos.ClusterGroup && gvk.Kind == "SveltosCluster",
+		gvk.Group == sveltos.CAPIGroup && gvk.Kind == "Cluster" && sveltosAPIInstalled(conn):
+		target := sveltos.ClusterRef{
+			Group:     gvk.Group,
+			Kind:      gvk.Kind,
+			Namespace: u.GetNamespace(),
+			Name:      u.GetName(),
+			UID:       string(u.GetUID()),
+		}
+		detail, changed, err := server.ReadSveltosClusterDetail(
+			ctx,
+			mcpSveltosReadAuth(ctx),
+			conn,
+			started,
+			startedDynamic,
+			target,
+			server.SveltosClusterRegistrationRead{Object: u},
+			resourceapi.MCPSetLimit,
+			aicontext.RedactSecrets,
+		)
+		if changed {
+			return nil, true
+		}
+		if err != nil {
+			log.Printf("[mcp] Failed to build Sveltos cluster context for %s/%s/%s: %v", gvk.Kind, u.GetNamespace(), u.GetName(), err)
+			return nil, false
+		}
+		return &resourcecontext.SveltosContext{
+			Cluster: projectSveltosClusterContext(detail),
+		}, false
 	default:
 		return nil, false
+	}
+}
+
+func sveltosAPIInstalled(conn *k8s.Connection) bool {
+	if conn == nil || conn.Discovery() == nil || conn.Discovery().ResourceDiscovery == nil {
+		return false
+	}
+	if conn.Discovery().HasGroup(sveltos.ConfigGroup) {
+		return true
+	}
+	_, ok := conn.Discovery().GetResourceWithGroup("SveltosCluster", sveltos.ClusterGroup)
+	return ok
+}
+
+func projectSveltosClusterContext(d sveltos.ClusterDetail) *resourcecontext.SveltosClusterContext {
+	profiles := d.Profiles
+	truncated := d.ProfilesTruncated
+	if len(profiles) > mcpSveltosProfilesLimit {
+		profiles = profiles[:mcpSveltosProfilesLimit]
+		truncated = true
+	}
+	if profiles == nil {
+		profiles = []sveltos.ClusterProfileTargeting{}
+	}
+	return &resourcecontext.SveltosClusterContext{
+		Registration:      d.Registration,
+		Profiles:          profiles,
+		ProfilesTotal:     d.ProfilesTotal,
+		ProfilesTruncated: truncated,
+		Partial:           d.Partial || truncated,
+		Coverage:          d.Coverage,
 	}
 }
 
@@ -222,7 +414,7 @@ func projectSveltosProfileContext(d sveltos.ProfileDetail) *resourcecontext.Svel
 	}
 }
 
-func sveltosDiagnoseTarget(kind string) (canonicalKind, group, resource string, clusterScoped, ok bool) {
+func sveltosDiagnoseTarget(conn *k8s.Connection, kind, group string) (canonicalKind, outGroup, resource string, clusterScoped, ok bool) {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "clusterprofile", "clusterprofiles":
 		return "ClusterProfile", sveltos.ConfigGroup, "clusterprofiles", true, true
@@ -230,6 +422,17 @@ func sveltosDiagnoseTarget(kind string) (canonicalKind, group, resource string, 
 		return "Profile", sveltos.ConfigGroup, "profiles", false, true
 	case "clustersummary", "clustersummaries":
 		return "ClusterSummary", sveltos.ConfigGroup, "clustersummaries", false, true
+	case "sveltoscluster", "sveltosclusters":
+		return "SveltosCluster", sveltos.ClusterGroup, "sveltosclusters", false, true
+	case "cluster", "clusters":
+		if strings.EqualFold(strings.TrimSpace(group), sveltos.CAPIGroup) {
+			return "Cluster", sveltos.CAPIGroup, "clusters", false, true
+		}
+		if strings.TrimSpace(group) == "" && conn != nil {
+			if gvr, found := discoveredGVR(conn, "clusters", ""); found && gvr.Group == sveltos.CAPIGroup {
+				return "Cluster", sveltos.CAPIGroup, "clusters", false, true
+			}
+		}
 	}
 	return "", "", "", false, false
 }
@@ -251,15 +454,25 @@ func handleSveltosDiagnose(ctx context.Context, input diagnoseInput, canonicalKi
 		if _, err := resolveReadTargetFrom(ctx, started, []string{input.Namespace}); err != nil {
 			return nil, nil, err
 		}
-		granted, checked := canReadInNamespaceDecision(ctx, group, resource, input.Namespace, "get")
-		if !granted {
-			return nil, nil, resourcePermissionError(ctx, checked, "get", group, resource, input.Namespace)
+		if canonicalKind == "Profile" {
+			granted, checked := canReadInNamespaceDecision(ctx, group, resource, input.Namespace, "get")
+			if !granted {
+				return nil, nil, resourcePermissionError(ctx, checked, "get", group, resource, input.Namespace)
+			}
+		} else if exactGroup, exactResource := k8s.ExactNamespaceAccessResource(conn.Discovery(), canonicalKind, group); exactResource != "" {
+			granted, checked := canReadInNamespaceDecision(ctx, exactGroup, exactResource, input.Namespace, "get")
+			if !granted {
+				return nil, nil, resourcePermissionError(ctx, checked, "get", exactGroup, exactResource, input.Namespace)
+			}
 		}
 	}
 
 	u, err := fetchMCPDynamicResource(ctx, started, canonicalKind, group, input.Namespace, input.Name)
 	if err != nil {
 		if errors.Is(err, k8s.ErrUnknownDynamicKind) {
+			if group == sveltos.CAPIGroup {
+				return nil, nil, fmt.Errorf("%s (%s) is not installed or not yet discovered in this cluster", canonicalKind, group)
+			}
 			return nil, nil, fmt.Errorf("%s (%s) is not installed or not yet discovered in this cluster — is Sveltos running?", canonicalKind, group)
 		}
 		return nil, nil, err
@@ -310,6 +523,38 @@ func handleSveltosDiagnose(ctx context.Context, input diagnoseInput, canonicalKi
 		}
 		ds.ParentProfile = parent
 		ds.ParentProfileNotice = notice
+
+	case "SveltosCluster", "Cluster":
+		if canonicalKind == "SveltosCluster" || sveltosAPIInstalled(conn) {
+			target := sveltos.ClusterRef{
+				Group:     group,
+				Kind:      canonicalKind,
+				Namespace: u.GetNamespace(),
+				Name:      u.GetName(),
+				UID:       string(u.GetUID()),
+			}
+			detail, changed, detailErr := server.ReadSveltosClusterDetail(
+				ctx,
+				mcpSveltosReadAuth(ctx),
+				conn,
+				started,
+				startedDynamic,
+				target,
+				server.SveltosClusterRegistrationRead{Object: u},
+				resourceapi.MCPSetLimit,
+				aicontext.RedactSecrets,
+			)
+			if changed {
+				return nil, nil, errConnectionChanged()
+			}
+			if detailErr != nil {
+				return nil, nil, fmt.Errorf("failed to build Sveltos cluster diagnosis: %w", detailErr)
+			}
+			ds.Cluster = projectSveltosClusterContext(detail)
+			gd = &gitopsDiagnosis{Tool: "sveltos", Suspended: detail.Registration.Paused}
+		} else {
+			ds = nil
+		}
 	}
 
 	if !resourceReadCacheIsCurrent(conn, started) {

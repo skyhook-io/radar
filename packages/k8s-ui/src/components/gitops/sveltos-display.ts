@@ -175,10 +175,14 @@ export interface SveltosProfileOverview {
   scoped?: SveltosScopedProfileView
 }
 
+export type SveltosRegistrationState = 'unreadable' | 'not-registered' | 'unknown'
+
 export interface SveltosRegistrationOverview {
   ref: SveltosClusterRef
   apiVersion?: string
   labels?: Record<string, string>
+  registered?: boolean
+  registrationState?: SveltosRegistrationState
   ready?: boolean
   disconnected?: boolean
   connectionStatus?: string
@@ -189,12 +193,39 @@ export interface SveltosRegistrationOverview {
   agentLastReportTime?: string
   kubeconfigSecret?: string
   profileCount?: number
+  profilesPartial?: boolean
+  unevaluatedProfiles?: number
   counts?: SveltosDeliveryCounts
   deliveryLabel?: string
   hasDeliveryProblem?: boolean
   partial?: boolean
   destination?: SveltosDestinationIdentity
   hubMatch?: SveltosHubMatch
+}
+
+export interface SveltosClusterProfileTargeting {
+  kind: 'ClusterProfile' | 'Profile'
+  namespace: string
+  name: string
+  uid?: string
+  syncMode?: string
+  paused?: boolean
+  state: SveltosRowTargetState
+  cleaning?: boolean
+  reason?: string
+  lastApplied?: string
+  summaryRef?: SveltosObjectRef
+}
+
+export interface SveltosClusterDetail {
+  context: string
+  registration: SveltosRegistrationOverview
+  profiles: SveltosClusterProfileTargeting[]
+  profilesTotal: number
+  profilesTruncated?: boolean
+  envelopeTruncated?: string[]
+  partial?: boolean
+  coverage: Record<string, ResourceCoverage>
 }
 
 export interface SveltosOverviewCounts {
@@ -210,6 +241,7 @@ export interface SveltosOverview {
   context: string
   installed: boolean
   truncated: boolean
+  registrationsTruncated?: boolean
   partial?: boolean
   destinationsDisabled?: boolean
   totalProfiles?: number
@@ -598,4 +630,24 @@ export function sveltosProfileApiPath(kind: string, namespace: string, name: str
     : 'profiles'
   const ns = segment === 'clusterprofiles' ? '_' : namespace
   return `/sveltos/profiles/${encodeURIComponent(segment)}/${encodeURIComponent(ns)}/${encodeURIComponent(name)}`
+}
+
+export function sveltosClusterType(ref: Pick<SveltosClusterRef, 'kind'>): 'sveltos' | 'capi' {
+  return ref.kind === 'Cluster' ? 'capi' : 'sveltos'
+}
+
+export function sveltosClusterApiPath(type: 'sveltos' | 'capi' | string, namespace: string, name: string): string {
+  const segment = type.toLowerCase() === 'capi' ? 'capi' : 'sveltos'
+  return `/sveltos/clusters/${encodeURIComponent(segment)}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`
+}
+
+export function isSveltosClusterTarget(ref: Pick<SveltosClusterRef, 'group' | 'kind' | 'namespace' | 'name'>): boolean {
+  return Boolean(ref.namespace && ref.name && (
+    (ref.kind === 'SveltosCluster' && ref.group === SVELTOS_CLUSTER_GROUP) ||
+    (ref.kind === 'Cluster' && ref.group === SVELTOS_CAPI_GROUP)
+  ))
+}
+
+export function firstSveltosReasonLine(text: string | undefined): string | undefined {
+  return text?.split('\n').find(line => line.trim())?.trim()
 }
