@@ -156,10 +156,9 @@ function PoolRow({ pool, requested, newestVersion }: { pool: Pool; requested?: {
   )
 }
 
-function Panel({ title, figure, sub, status, statusTone, border, children, onTitle }: {
+function Panel({ title, figure, sub, status, statusTone, children, onTitle, className }: {
+  className?: string
   title: string
-  /** Red only when something in the panel is broken now; otherwise the plain border. */
-  border?: 'crit'
   figure: ReactNode
   sub: ReactNode
   status?: ReactNode
@@ -168,7 +167,7 @@ function Panel({ title, figure, sub, status, statusTone, border, children, onTit
   onTitle?: () => void
 }) {
   return (
-    <section className={clsx('min-w-0 rounded-xl border bg-theme-surface px-4 py-3.5 shadow-theme-sm', border === 'crit' ? 'border-red-500/45' : 'border-theme-border')}>
+    <section className={clsx('min-w-0 px-5 py-4', className)}>
       <div className="mb-2 flex items-baseline gap-3">
         <button type="button" onClick={onTitle} className="text-sm font-semibold text-theme-text-primary hover:underline">{title}</button>
         <span className="num text-2xl font-semibold leading-none tabular-nums text-theme-text-primary">{figure}</span>
@@ -269,7 +268,8 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
 
   return (
     <div className="@container">
-      <div className="grid grid-cols-1 gap-4 @[760px]:grid-cols-2 @[1180px]:grid-cols-[minmax(240px,300px)_minmax(0,1.45fr)_minmax(0,1fr)]">
+      {/* One card for the cluster, with dividers, so it reads apart from the card grid below. */}
+      <div className={clsx('grid grid-cols-1 overflow-hidden rounded-xl border bg-theme-surface shadow-theme-sm @[760px]:grid-cols-2 @[1240px]:grid-cols-[minmax(340px,380px)_minmax(0,1.45fr)_minmax(0,1fr)]', notHealthy ? 'border-red-500/45' : 'border-theme-border')}>
         <ClusterColumn
           data={data}
           freshness={freshness}
@@ -284,7 +284,7 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
           sub={`of ${c.nodes.total} ready`}
           status={notHealthy ? `${notHealthy} not healthy` : skewNote && onNavigateToUpgradeImpact ? <button type="button" onClick={onNavigateToUpgradeImpact} className="hover:underline" title="Open Upgrade impact">{skewNote} →</button> : skewNote}
           statusTone={notHealthy ? 'crit' : 'warn'}
-          border={notHealthy ? 'crit' : undefined}
+          className="border-b border-theme-border/60 @[760px]:border-b-0 @[760px]:border-r"
           onTitle={() => onNavigateToKind('nodes')}
         >
           <div>
@@ -420,7 +420,7 @@ function ClusterColumn({ data, freshness, radarVersion, vulnerabilityTools, onNa
   const name = isInCluster ? platform.name : headline
   const counts = withZeros(data.resourceCounts)
   return (
-    <section className="flex min-w-0 flex-col gap-2 rounded-xl border border-theme-border bg-theme-surface px-4 py-3.5 shadow-theme-sm @[760px]:@max-[1179px]:col-span-2 @[760px]:@max-[1179px]:flex-row @[760px]:@max-[1179px]:items-center @[760px]:@max-[1179px]:gap-6">
+    <section className="flex min-w-0 flex-col gap-2 border-b border-theme-border/60 px-5 py-4 @[1240px]:border-b-0 @[1240px]:border-r @[760px]:@max-[1239px]:col-span-2 @[760px]:@max-[1239px]:flex-row @[760px]:@max-[1239px]:items-center @[760px]:@max-[1239px]:gap-6">
       <div className="flex min-w-0 flex-1 flex-col gap-2">
       <div className="flex min-w-0 items-center gap-2 text-xs text-theme-text-secondary">
         {platform.icon ? <img src={platform.icon} alt="" className="h-4 w-4 object-contain" /> : <Server className="h-3.5 w-3.5 text-theme-text-tertiary" />}
@@ -434,7 +434,7 @@ function ClusterColumn({ data, freshness, radarVersion, vulnerabilityTools, onNa
           </h2>
         </Tooltip>
       )}
-      <div className="flex flex-col gap-0.5 text-xs text-theme-text-tertiary @[760px]:@max-[1179px]:flex-row @[760px]:@max-[1179px]:flex-wrap @[760px]:@max-[1179px]:items-baseline @[760px]:@max-[1179px]:gap-x-4">
+      <div className="flex flex-col gap-0.5 text-xs text-theme-text-tertiary @[760px]:@max-[1239px]:flex-row @[760px]:@max-[1239px]:flex-wrap @[760px]:@max-[1239px]:items-baseline @[760px]:@max-[1239px]:gap-x-4">
         {location && <Tooltip content={location} wrapperClassName="min-w-0"><span className="block truncate font-mono">{location}</span></Tooltip>}
         {data.cluster.version && <KubernetesVersionLine version={data.cluster.version} reviewedThrough={data.cluster.upgradeReviewedThrough} onNavigate={onNavigateToUpgradeImpact} />}
         {radarVersion}
@@ -449,12 +449,12 @@ function ClusterColumn({ data, freshness, radarVersion, vulnerabilityTools, onNa
             </>
           )}
         </div>
-        <div className="pt-0.5 @[760px]:@max-[1179px]:pt-0">{freshness}</div>
+        <div className="pt-0.5 @[760px]:@max-[1239px]:pt-0">{freshness}</div>
       </div>
       </div>
       {/* In Radar Hub, MCP is org-wide and reached through the hub, not this cluster's address. */}
       {caps.mcpEnabled && !isCloud && (
-        <div className="mt-auto shrink-0 @[760px]:@max-[1179px]:mt-0 @[760px]:@max-[1179px]:w-[380px] [&>div]:mt-0">
+        <div className="mt-auto shrink-0 @[760px]:@max-[1239px]:mt-0 @[760px]:@max-[1239px]:w-[380px] [&>div]:mt-0">
           <HomeAgentBlock mcpUrl={mcpEndpointUrl(caps.mcpReadOnly)} readOnly={caps.mcpReadOnly} execTools={caps.mcpExecTools} httpTools={caps.mcpHttpTools} helmTools={caps.mcpHelmTools} vulnerabilityTools={!!vulnerabilityTools} applicationEvidenceAvailable={caps.mcpApplicationEvidence} />
         </div>
       )}
