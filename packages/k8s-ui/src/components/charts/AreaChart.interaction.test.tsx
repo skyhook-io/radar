@@ -121,14 +121,21 @@ it('shows nearest restart below metric values with truncatable detail and non-tr
   const plot = await render({
     annotations: [
       { timestamp: 1000, label: '×2 · 04:00 PM', detail: 'very-long-sidecar-container-name', kind: 'restart' },
+      { timestamp: 1600, label: '×1 · earlier', kind: 'restart' },
+      { timestamp: 1612, label: '×3 · latest', kind: 'restart' },
     ],
   })
   await pointer(plot, 'pointermove', 84)
   const tooltip = host.querySelector('.pointer-events-none.absolute')!
   expect(tooltip).not.toBeNull()
+  expect(tooltip.className).toContain('max-w-[calc(100%-8px)]')
   expect(tooltip.textContent).toContain('Restart')
   expect(tooltip.textContent).toContain('very-long-sidecar-container-name')
   expect(tooltip.textContent).toContain('×2 · 04:00 PM')
   expect(tooltip.innerHTML).toContain('truncate">very-long-sidecar-container-name<')
   expect(tooltip.innerHTML).toContain('shrink-0 tabular-nums">×2 · 04:00 PM<')
+
+  // When a right-edge skew clamp puts two restart markers at the same x, hover prefers the later restart.
+  await pointer(plot, 'pointermove', 960)
+  expect(host.querySelector('.pointer-events-none.absolute')!.textContent).toContain('×3 · latest')
 })

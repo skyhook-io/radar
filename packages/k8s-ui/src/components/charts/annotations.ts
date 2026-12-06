@@ -17,9 +17,9 @@ export const ANNOTATION_LABEL_MAX_CHARS = 28
 export const ANNOTATION_LABEL_ROWS = 3
 const LABEL_GAP = 6
 // Parallel restarts and CPU/memory queries run with independent server clocks;
-// allow a brief right-edge skew so a restart in the final bucket isn't dropped
-// when its query finishes a few seconds after the chart query.
-const RESTART_RIGHT_EDGE_SKEW_SECONDS = 15
+// allow a brief edge skew so a restart in the first or final bucket isn't
+// dropped when its query window shifts a few seconds relative to the chart.
+const RESTART_EDGE_SKEW_SECONDS = 15
 
 export function truncateAnnotationLabel(label: string): string {
   return label.length > ANNOTATION_LABEL_MAX_CHARS
@@ -41,13 +41,18 @@ export function layoutAnnotations(
 ): PlacedAnnotation[] {
   const inWindow = annotations
     .filter(a =>
-      Number.isFinite(a.timestamp) &&
-      a.timestamp >= domain.minTs &&
-      (a.timestamp <= domain.maxTs ||
-        (a.kind === 'restart' && a.timestamp <= domain.maxTs + RESTART_RIGHT_EDGE_SKEW_SECONDS)),
+      Number.isFinite(a.timestamp) && (
+        (a.timestamp >= domain.minTs && a.timestamp <= domain.maxTs) ||
+        (a.kind === 'restart' &&
+          a.timestamp >= domain.minTs - RESTART_EDGE_SKEW_SECONDS &&
+          a.timestamp <= domain.maxTs + RESTART_EDGE_SKEW_SECONDS)
+      ),
     )
-    .map(a => ({ annotation: a, x: toX(Math.min(a.timestamp, domain.maxTs)) }))
-    .sort((a, b) => a.x - b.x)
+    .map(a => ({
+      annotation: a,
+      x: toX(Math.max(domain.minTs, Math.min(domain.maxTs, a.timestamp))),
+    }))
+    .sort((a, b) => a.x - b.x || a.annotation.timestamp - b.annotation.timestamp)
   const rowEnds: number[] = []
   return inWindow.map(({ annotation, x }) => {
     const labelText = truncateAnnotationLabel(annotation.label)

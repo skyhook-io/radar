@@ -287,9 +287,10 @@ describe('RestartEventLane — adaptive density strip, bucketing, and server win
     })
     expect(dense1h).toEqual([])
 
-    // Buckets spanning a multi-step scrape gap (> 120s) or synthetic young-pod
-    // baseline anchor (timestamp - 1) are omitted from chart overlays; genuine
-    // <= 120s step observations remain eligible with container detail separated.
+    // Buckets spanning a multi-step scrape gap (> 120s) or containing ANY synthetic
+    // young-pod baseline anchor (even alongside another container's real delta at
+    // the same timestamp) are omitted from chart overlays; genuine <= 120s step
+    // observations remain eligible with container detail separated.
     const mixedGap = buildSparseRestartAnnotations({
       kind: 'Pod',
       namespace: 'shop',
@@ -306,14 +307,15 @@ describe('RestartEventLane — adaptive density strip, bucketing, and server win
           labels: { pod: 'api-1', container: 'very-long-sidecar-container-name' },
           dataPoints: [
             { timestamp: start + 59, value: 0 },
-            { timestamp: start + 60, value: 1 }, // synthetic young-pod anchor (1s span) -> omitted
+            { timestamp: start + 60, value: 1 }, // synthetic anchor (1s span) -> omitted
             { timestamp: start + 120, value: 2 }, // genuine 60s observation -> kept
             { timestamp: start + 2400, value: 4 }, // 38m scrape gap -> omitted
           ],
         }, {
           labels: { pod: 'api-1', container: 'app' },
           dataPoints: [
-            { timestamp: start + 60, value: 0 },
+            { timestamp: start, value: 0 },
+            { timestamp: start + 60, value: 1 }, // real 60s delta at same ts as sidecar's synthetic anchor -> bucket still omitted!
           ],
         }],
       },

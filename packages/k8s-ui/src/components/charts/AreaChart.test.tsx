@@ -85,16 +85,19 @@ describe('AreaChart annotations', () => {
     expect(html).not.toContain('×2 · 09:06–09:07')
     expect(html).toContain('ConfigMap api-config')
 
-    // Brief right-edge clock skew (<= 15s) between parallel queries clamps to plot right edge
-    // instead of dropping a final-bucket restart; larger offsets stay excluded.
+    // Brief left/right-edge clock skew (<= 15s) between parallel queries clamps to plot bounds
+    // instead of dropping edge restarts; larger offsets stay excluded.
     const skewed: ChartAnnotation[] = [
-      { timestamp: t0 + 1805, label: '×1 · 09:30', kind: 'restart' },
+      { timestamp: t0 - 10, label: '×1 · left', kind: 'restart' },
+      { timestamp: t0 - 30, label: 'too early', kind: 'restart' },
+      { timestamp: t0 + 1805, label: '×1 · right', kind: 'restart' },
       { timestamp: t0 + 1860, label: 'too far', kind: 'restart' },
       { timestamp: t0 + 1805, label: 'change outside', kind: 'change' },
     ]
     const placedSkew = layoutAnnotations(skewed, toX, { minTs: t0, maxTs: t0 + 1800 }, { left: 84, right: 960 })
-    expect(placedSkew).toHaveLength(1)
-    expect(placedSkew[0].x).toBe(960)
+    expect(placedSkew).toHaveLength(2)
+    expect(placedSkew[0].x).toBe(84)
+    expect(placedSkew[1].x).toBe(960)
   })
 })
 

@@ -170,6 +170,7 @@ export function RestartEventLane({ kind, namespace, name, range = '1h', metricsQ
               wrapperClassName="absolute bottom-0 h-full flex items-end group"
               wrapperStyle={{ left: bar.left, width: bar.width }}
             >
+              {/* Semantic amber restart status accent matching the existing restart lane palette */}
               <div
                 className="w-full rounded-t-[1.5px] bg-amber-500/70 group-hover:bg-amber-500 transition-colors"
                 style={{ height: `${bar.heightPct}%` }}
@@ -222,6 +223,9 @@ export interface RestartBucket {
   /** Earliest preceding observation timestamp contributing to this bucket,
    *  so tooltips widen honestly across multi-step scrape gaps. */
   fromTimestamp: number
+  /** True when any contributing container delta came from a synthetic 1s
+   *  young-pod baseline anchor (so exact restart timing is unknown). */
+  hasSyntheticBaseline?: boolean
   total: number
   entries: RestartBucketEntry[]
 }
@@ -347,6 +351,7 @@ function mergeRestartBuckets(a: RestartBucket, b: RestartBucket): RestartBucket 
   return {
     timestamp: Math.max(a.timestamp, b.timestamp),
     fromTimestamp: Math.min(a.fromTimestamp, b.fromTimestamp),
+    ...(a.hasSyntheticBaseline || b.hasSyntheticBaseline ? { hasSyntheticBaseline: true } : {}),
     total: entries.reduce((sum, e) => sum + e.count, 0),
     entries,
   }
@@ -370,10 +375,10 @@ export function buildSparseRestartAnnotations(
   const buckets = collectRestartBuckets(metrics.result?.series)
   if (buckets.length === 0 || buckets.length > SPARSE_OVERLAY_MAX_BUCKETS) return []
   const preciseBuckets = buckets.filter((b) => {
+    if (b.hasSyntheticBaseline) return false
     const observedSpan = b.timestamp - b.fromTimestamp
     // Exclude multi-step scrape gaps (> 2m) and synthetic young-pod baseline
-    // anchors (fromTimestamp === timestamp - 1), whose real restart could have
-    // occurred anytime between pod creation and the first scrape.
+    // anchors whose real restart could have occurred anytime before first scrape.
     return observedSpan > 1 && observedSpan <= SPARSE_OVERLAY_MAX_STEP_SECONDS
   })
   if (preciseBuckets.length === 0) return []
@@ -401,7 +406,7 @@ export function buildSparseRestartAnnotations(
 
 export function collectRestartBuckets(series: PrometheusSeries[] | undefined): RestartBucket[] {
   if (!series) return []
-  const byTimestamp = new Map<number, { fromTimestamp: number; entries: Map<string, RestartBucketEntry> }>()
+  const byTimestamp = new Map<number, { fromTimestamp: number; hasSyntheticBaseline: boolean; entries: Map<string, RestartBucketEntry> }>()
 
   for (const s of series) {
     const pod = s.labels.pod ?? 'pod'
@@ -424,12 +429,22 @@ export function collectRestartBuckets(series: PrometheusSeries[] | undefined): R
       if (prev !== null && prevTimestamp !== null) {
         const delta = Math.round(dp.value - prev)
         if (delta > 0) {
+          const isSyntheticAnchor = dp.timestamp - prevTimestamp <= 1
           let slot = byTimestamp.get(dp.timestamp)
           if (!slot) {
-            slot = { fromTimestamp: prevTimestamp, entries: new Map<string, RestartBucketEntry>() }
+            slot = {
+              fromTimestamp: prevTimestamp,
+              hasSyntheticBaseline: isSyntheticAnchor,
+              entries: new Map<string, RestartBucketEntry>(),
+            }
             byTimestamp.set(dp.timestamp, slot)
-          } else if (prevTimestamp < slot.fromTimestamp) {
-            slot.fromTimestamp = prevTimestamp
+          } else {
+            if (prevTimestamp < slot.fromTimestamp) {
+              slot.fromTimestamp = prevTimestamp
+            }
+            if (isSyntheticAnchor) {
+              slot.hasSyntheticBaseline = true
+            }
           }
           const existing = slot.entries.get(entryKey)
           if (existing) {
@@ -453,7 +468,13 @@ export function collectRestartBuckets(series: PrometheusSeries[] | undefined): R
         (a.container ?? '').localeCompare(b.container ?? ''),
     )
     const total = entries.reduce((sum, e) => sum + e.count, 0)
-    buckets.push({ timestamp, fromTimestamp: slot.fromTimestamp, total, entries })
+    buckets.push({
+      timestamp,
+      fromTimestamp: slot.fromTimestamp,
+      ...(slot.hasSyntheticBaseline ? { hasSyntheticBaseline: true } : {}),
+      total,
+      entries,
+    })
   }
   buckets.sort((a, b) => a.timestamp - b.timestamp)
   return buckets

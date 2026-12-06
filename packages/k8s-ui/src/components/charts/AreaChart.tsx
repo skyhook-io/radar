@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type * as React from 'react'
 import { seriesColor, seriesFill, computeShortLabels, seriesDisplayLabels } from './colors'
 import { alignedTimeAxisTicks, datesNeedYear, formatFullTimestamp, formatMetricValue, formatTimeAxisLabels, labelWidthEm, type TimeAxisTick } from './format'
@@ -6,6 +6,8 @@ import { layoutAnnotations } from './annotations'
 import { chartLayout, integerAxisTop, isCountUnit, xLabelMaxWidthEm, yAxisValues } from './axis'
 import type { TimeSeries, ReferenceLine, ChartAnnotation } from './types'
 import { nearestSample } from './nearestSample'
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect
 
 // Below this rendered width the annotation label pills would cover most of the
 // plot once the 1000-unit viewBox is scaled down; the lines stay and the label
@@ -249,17 +251,17 @@ export function AreaChart({ series, color, fillColor, unit, referenceLines, anno
 
   useEffect(() => {
     const el = wrapperRef.current
-    if (!el || (placedAnnotations.length === 0 && layout !== 'auto' && layout !== 'dashboard') || typeof ResizeObserver === 'undefined') return
+    if (!el || typeof ResizeObserver === 'undefined') return
     const update = () => {
       const measuredWidth = el.getBoundingClientRect().width
       setLabelsFit(measuredWidth >= ANNOTATION_LABEL_MIN_WIDTH_PX)
-      if (layout === 'dashboard' || placedAnnotations.length > 0) setRenderedWidth(measuredWidth)
+      setRenderedWidth(measuredWidth)
     }
     update()
     const observer = new ResizeObserver(update)
     observer.observe(el)
     return () => observer.disconnect()
-  }, [placedAnnotations.length, layout])
+  }, [])
 
   // Hover: only emit a tooltip row when the hovered timestamp lies within
   // the series' actual sample range (with 2× median-step tolerance). Without
@@ -315,7 +317,13 @@ export function AreaChart({ series, color, fillColor, unit, referenceLines, anno
     for (const p of placedAnnotations) {
       if (p.annotation.kind !== 'restart') continue
       const dist = Math.abs(p.x - clampedX)
-      if (dist <= restartTolerance && dist < nearestRestartDist) {
+      if (
+        dist <= restartTolerance &&
+        (dist < nearestRestartDist ||
+          (dist === nearestRestartDist &&
+            nearestRestart !== null &&
+            p.annotation.timestamp > nearestRestart.annotation.timestamp))
+      ) {
         nearestRestartDist = dist
         nearestRestart = p
       }
@@ -331,13 +339,10 @@ export function AreaChart({ series, color, fillColor, unit, referenceLines, anno
     return ctm ? (e.clientX - ctm.e) / ctm.a : null
   }, [])
 
-  // Measure rendered tooltip & wrapper width so hover tooltips never clip
-  // past the right or left edge of narrow drawers or dashboard panes.
-  useEffect(() => {
-    if (!hoverData) {
-      setTooltipSize(null)
-      return
-    }
+  // Measure rendered tooltip & wrapper width before paint so hover tooltips
+  // never clip or jump on first frame in narrow drawers or after resizing.
+  useIsomorphicLayoutEffect(() => {
+    if (!hoverData) return
     const tipEl = tooltipRef.current
     const wrapEl = wrapperRef.current
     if (!tipEl || !wrapEl) return
@@ -350,16 +355,17 @@ export function AreaChart({ series, color, fillColor, unit, referenceLines, anno
           : { width: nextWidth, containerWidth: nextContainerWidth },
       )
     }
-  }, [hoverData])
+  }, [hoverData, renderedWidth])
 
   const tooltipStyle = useMemo<React.CSSProperties | undefined>(() => {
     if (!hoverData) return undefined
-    if (tooltipSize && tooltipSize.containerWidth > 0 && tooltipSize.width > 0) {
-      const { width: tipW, containerWidth: contW } = tooltipSize
-      const cursorPx = (hoverData.x / width) * contW
+    const containerWidth = renderedWidth > 0 ? renderedWidth : tooltipSize?.containerWidth ?? 0
+    if (tooltipSize && containerWidth > 0 && tooltipSize.width > 0) {
+      const tipW = Math.min(tooltipSize.width, Math.max(0, containerWidth - 8))
+      const cursorPx = (hoverData.x / width) * containerWidth
       const gap = 12
       const pad = 4
-      const fitsRight = cursorPx + gap + tipW <= contW - pad
+      const fitsRight = cursorPx + gap + tipW <= containerWidth - pad
       const fitsLeft = cursorPx - gap - tipW >= pad
       let leftPx: number
       if (fitsRight && (hoverData.x <= width * 0.55 || !fitsLeft)) {
@@ -367,7 +373,7 @@ export function AreaChart({ series, color, fillColor, unit, referenceLines, anno
       } else if (fitsLeft) {
         leftPx = cursorPx - gap - tipW
       } else {
-        leftPx = Math.max(pad, Math.min(contW - tipW - pad, cursorPx - tipW / 2))
+        leftPx = Math.max(pad, Math.min(containerWidth - tipW - pad, cursorPx - tipW / 2))
       }
       return { left: `${Math.round(leftPx)}px` }
     }
@@ -375,7 +381,7 @@ export function AreaChart({ series, color, fillColor, unit, referenceLines, anno
       left: `${(hoverData.x / width) * 100}%`,
       transform: hoverData.x > width * 0.55 ? 'translateX(calc(-100% - 12px))' : 'translateX(12px)',
     }
-  }, [hoverData, tooltipSize, width])
+  }, [hoverData, tooltipSize, renderedWidth, width])
 
   const clampX = (x: number) => Math.max(marginLeft, Math.min(marginLeft + plotWidth, x))
   const tsAt = (x: number) => {
@@ -739,45 +745,46 @@ export function AreaChart({ series, color, fillColor, unit, referenceLines, anno
       {hoverData && (
         <div
           ref={tooltipRef}
-          className="absolute top-0 pointer-events-none z-10"
+          className="absolute top-0 pointer-events-none z-10 max-w-[calc(100%-8px)]"
           style={tooltipStyle}
         >
-          <div className="bg-theme-surface border border-theme-border rounded-lg shadow-lg px-3 py-2 text-xs whitespace-nowrap">
-            <div className="text-theme-text-tertiary mb-1.5 font-mono">
+          <div className="bg-theme-surface border border-theme-border rounded-lg shadow-lg px-3 py-2 text-xs whitespace-nowrap overflow-hidden">
+            <div className="text-theme-text-tertiary mb-1.5 font-mono truncate">
               {formatFullTimestamp(hoverData.ts, datesNeedYear(chartData.maxTs - chartData.minTs))}
             </div>
             {hoverData.nearbyAnnotations.map((placed, i) => (
-              <div key={`annotation-${i}`} className="flex items-center gap-2 py-0.5">
+              <div key={`annotation-${i}`} className="flex items-center gap-2 py-0.5 min-w-0">
                 <span className="w-2 h-2 rounded-full shrink-0 bg-accent" />
-                <span className="text-accent-text">Change recorded</span>
-                <span className="text-theme-text-primary font-mono ml-auto pl-3">
+                <span className="text-accent-text shrink-0">Change recorded</span>
+                <span className="text-theme-text-primary font-mono ml-auto pl-3 min-w-0 truncate">
                   {placed.annotation.label}
                 </span>
               </div>
             ))}
             {hoverData.shaded && (
-              <div className="py-0.5 text-theme-text-secondary">{hoverData.shaded.label}</div>
+              <div className="py-0.5 text-theme-text-secondary truncate">{hoverData.shaded.label}</div>
             )}
             {hoverData.points.map((p, i) => (
-              <div key={i} className="flex items-center gap-2 py-0.5">
+              <div key={i} className="flex items-center gap-2 py-0.5 min-w-0">
                 <div
                   className="w-2 h-2 rounded-full shrink-0"
                   style={{ backgroundColor: p.color }}
                 />
-                <span className="text-theme-text-secondary font-mono" title={p.fullLabel}>
+                <span className="text-theme-text-secondary font-mono min-w-0 truncate" title={p.fullLabel}>
                   {p.label}
                 </span>
-                <span className="text-theme-text-primary font-semibold ml-auto pl-3 tabular-nums">
+                <span className="text-theme-text-primary font-semibold ml-auto pl-3 shrink-0 tabular-nums">
                   {formatMetricValue(p.value, unit)}
                 </span>
               </div>
             ))}
             {hoverData.nearestRestart && (
-              <div className="flex items-center gap-2 py-0.5 mt-1 pt-1 border-t border-theme-border/60">
+              <div className="flex items-center gap-2 py-0.5 mt-1 pt-1 border-t border-theme-border/60 min-w-0">
+                {/* Semantic amber restart status accent matching RestartEventLane */}
                 <span className="w-2 h-2 rounded-full shrink-0 bg-amber-500" />
                 <span className="text-amber-600 dark:text-amber-400 shrink-0">Restart</span>
                 {hoverData.nearestRestart.annotation.detail && (
-                  <span className="text-theme-text-secondary font-mono max-w-[140px] truncate">
+                  <span className="text-theme-text-secondary font-mono min-w-0 max-w-[140px] truncate">
                     {hoverData.nearestRestart.annotation.detail}
                   </span>
                 )}
