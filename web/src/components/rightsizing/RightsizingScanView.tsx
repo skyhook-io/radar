@@ -27,7 +27,7 @@ import {
 import { matchesResultClass, matchesResultIdentity, readResultFilters, resultFilterKeys, scanClassCounts, type ClassFilter, type ScanClass } from '@skyhook-io/k8s-ui/components/rightsizing/results-model'
 import { RightsizingActionFilters, RightsizingResultFilters } from '@skyhook-io/k8s-ui/components/rightsizing/RightsizingFilters'
 import { RightsizingResultsTable } from '@skyhook-io/k8s-ui/components/rightsizing/RightsizingResultsTable'
-import { useNavCustomization } from '../../context/NavCustomization'
+import { useIsFeatureDisabled, useNavCustomization } from '../../context/NavCustomization'
 import { previousSettingsNote, usePreviousIntegrationSettings } from '../../hooks/usePreviousIntegrationSettings'
 
 export const RIGHTSIZING_SCAN_DESCRIPTION =
@@ -35,10 +35,28 @@ export const RIGHTSIZING_SCAN_DESCRIPTION =
 export const RIGHTSIZING_SCAN_METHODOLOGY =
   'Based on 7 days of history: CPU P95 and memory maximum, plus 15% headroom. Memory reductions require verifiable restart history.'
 export const RIGHTSIZING_METRICS_REQUIRED_TITLE = 'Metrics history is required'
+const RIGHTSIZING_METRICS_REQUIRED_BASE =
+  'Rightsizing needs 7 days of Kubernetes workload history from a PromQL-compatible metrics backend (Prometheus, VictoriaMetrics, Thanos, or Mimir).'
+const RIGHTSIZING_EMBEDDED_METRICS_NOTE =
+  'Configure metrics for this cluster in the host application or Radar deployment.'
 export const RIGHTSIZING_METRICS_REQUIRED_BODY =
-  'Rightsizing needs 7 days of Kubernetes workload history from a PromQL-compatible metrics backend (Prometheus, VictoriaMetrics, Thanos, or Mimir).\nCost Overview remains available without it.'
+  `${RIGHTSIZING_METRICS_REQUIRED_BASE}\nCost Overview remains available without it.`
 export const RIGHTSIZING_EMBEDDED_METRICS_REQUIRED_BODY =
-  `${RIGHTSIZING_METRICS_REQUIRED_BODY}\nConfigure metrics for this cluster in the host application or Radar deployment.`
+  `${RIGHTSIZING_METRICS_REQUIRED_BODY}\n${RIGHTSIZING_EMBEDDED_METRICS_NOTE}`
+
+export function getRightsizingMetricsRequiredBody(options: {
+  settingsAvailable: boolean
+  costDisabled: boolean
+  previousNote?: string
+}): string {
+  const base = options.costDisabled
+    ? RIGHTSIZING_METRICS_REQUIRED_BASE
+    : RIGHTSIZING_METRICS_REQUIRED_BODY
+  if (!options.settingsAvailable) {
+    return `${base}\n${RIGHTSIZING_EMBEDDED_METRICS_NOTE}`
+  }
+  return options.previousNote ? `${base}\n${options.previousNote}` : base
+}
 
 export type RightsizingScanSurfaceState =
   | 'loading_scan'
@@ -80,6 +98,7 @@ const ROW_PAGE_SIZE = 50
 export function RightsizingScanView({ namespaces }: RightsizingScanViewProps) {
   useAutoPromConnect()
   const settingsAvailable = !useNavCustomization().embedded
+  const costDisabled = useIsFeatureDisabled('cost')
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const { data: clusterInfo } = useClusterInfo()
@@ -157,49 +176,60 @@ export function RightsizingScanView({ namespaces }: RightsizingScanViewProps) {
     )
   }
 
+  const headerActions = (
+    <div className="flex items-center gap-3">
+      <a
+        href={RIGHTSIZING_DOCS_URL}
+        target="_blank"
+        rel="noreferrer"
+        className="inline-flex items-center gap-1 text-xs text-accent-text hover:underline"
+      >
+        Methodology <ExternalLink className="h-3 w-3" />
+      </a>
+      {result?.scannedAt && (
+        <span className="text-xs text-theme-text-tertiary">
+          Scanned {formatScanTime(result.scannedAt)}
+        </span>
+      )}
+      {result && (
+        <button
+          type="button"
+          onClick={scan.isPending ? scan.stop : runScan}
+          disabled={scan.isStarting || scan.isStopping}
+          className="btn-brand inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${scan.isPending ? 'animate-spin' : ''}`} />
+          {scan.isStarting ? 'Starting…' : scan.isStopping ? 'Stopping…' : scan.isPending ? 'Stop scan' : 'Run again'}
+        </button>
+      )}
+    </div>
+  )
+
   return (
     <div className="flex-1 min-h-0 overflow-y-auto">
       <div className="mx-auto flex w-full max-w-[1920px] flex-col gap-4 px-6 py-6">
         <PageHeader
-          icon={Coins}
-          title="Cost Insights"
-          description="Understand current allocation and find CPU and memory requests worth tuning."
+          icon={costDisabled ? Gauge : Coins}
+          title={costDisabled ? 'Rightsizing' : 'Cost Insights'}
+          description={
+            costDisabled
+              ? RIGHTSIZING_SCAN_DESCRIPTION
+              : 'Understand current allocation and find CPU and memory requests worth tuning.'
+          }
+          actions={costDisabled ? headerActions : undefined}
         />
         <CostViewTabs />
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-theme-text-primary">Rightsizing</h2>
-            <p className="mt-0.5 text-sm text-theme-text-secondary">
-              {RIGHTSIZING_SCAN_DESCRIPTION}
-            </p>
+        {!costDisabled && (
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-theme-text-primary">Rightsizing</h2>
+              <p className="mt-0.5 text-sm text-theme-text-secondary">
+                {RIGHTSIZING_SCAN_DESCRIPTION}
+              </p>
+            </div>
+            {headerActions}
           </div>
-          <div className="flex items-center gap-3">
-            <a
-              href={RIGHTSIZING_DOCS_URL}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 text-xs text-accent-text hover:underline"
-            >
-              Methodology <ExternalLink className="h-3 w-3" />
-            </a>
-            {result?.scannedAt && (
-              <span className="text-xs text-theme-text-tertiary">
-                Scanned {formatScanTime(result.scannedAt)}
-              </span>
-            )}
-            {result && (
-              <button
-                type="button"
-                onClick={scan.isPending ? scan.stop : runScan}
-                disabled={scan.isStarting || scan.isStopping}
-                className="btn-brand inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${scan.isPending ? 'animate-spin' : ''}`} />
-                {scan.isStarting ? 'Starting…' : scan.isStopping ? 'Stopping…' : scan.isPending ? 'Stop scan' : 'Run again'}
-              </button>
-            )}
-          </div>
-        </div>
+        )}
 
         {surfaceState === 'discovering' ? (
           <CenteredState
@@ -210,9 +240,11 @@ export function RightsizingScanView({ namespaces }: RightsizingScanViewProps) {
         ) : surfaceState === 'prometheus_required' ? (
           <CenteredState
             title={RIGHTSIZING_METRICS_REQUIRED_TITLE}
-            body={settingsAvailable
-              ? `${RIGHTSIZING_METRICS_REQUIRED_BODY}${previousNote ? `\n${previousNote}` : ''}`
-              : RIGHTSIZING_EMBEDDED_METRICS_REQUIRED_BODY}
+            body={getRightsizingMetricsRequiredBody({
+              settingsAvailable,
+              costDisabled,
+              previousNote,
+            })}
             action={
               <div className="flex flex-wrap items-center justify-center gap-3">
                 {settingsAvailable && (
