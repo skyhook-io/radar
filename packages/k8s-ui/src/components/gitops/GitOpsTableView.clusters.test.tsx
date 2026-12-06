@@ -10,7 +10,7 @@ import fixture from './fixtures/sveltos-v1.18-eks.json'
 
 it('shows the cluster mode with prepared rows, working state and search filters, and the application switch', async () => {
   const profiles = [...fixture.profiles, ...fixture.namespacedProfiles] as SveltosProfile[]
-  const summaries = indexSveltosSummaries(fixture.summaries as SveltosClusterSummary[])
+  const summaries = indexSveltosSummaries(fixture.summaries as unknown as SveltosClusterSummary[])
   const clusters = fixture.clusters as SveltosCluster[]
   const notReady = { ...clusters[1], status: { ready: false, failureMessage: 'API timed out' } }
   const rows = buildSveltosClusterRows([clusters[0], notReady], profiles, summaries, {})
