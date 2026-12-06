@@ -9,7 +9,7 @@ import { explainSveltosTargeting, type SveltosCapiCluster, type SveltosSet } fro
 const [spokeA, spokeB] = fixture.clusters as SveltosCluster[]
 const a = sveltosClusterRef('SveltosCluster', 'fleet', 'spoke-a')
 const b = sveltosClusterRef('SveltosCluster', 'fleet', 'spoke-b')
-const profiles = fixture.profiles as SveltosProfile[]
+const profiles = fixture.profiles as unknown as SveltosProfile[]
 const base: SveltosProfile = { apiVersion: profiles[0].apiVersion, kind: 'ClusterProfile', metadata: { name: 'test' } }
 const clusterScope = { type: 'cluster' } as const
 const fleetScope = { type: 'namespaces', namespaces: { count: 1, names: ['fleet'] } } as const
@@ -150,7 +150,7 @@ describe('Sveltos targeting', () => {
 
   it('compares both directions of disagreement and carries the existing delivery answer', () => {
     const profile = profiles.find(profile => profile.metadata.name === 'podinfo-monitoring')!
-    const index = indexSveltosSummaries(fixture.summaries as Parameters<typeof indexSveltosSummaries>[0])
+    const index = indexSveltosSummaries(fixture.summaries as unknown as Parameters<typeof indexSveltosSummaries>[0])
     const delivery = readSveltosDelivery(profile, index, fleetCoverage).rows.find(row => row.ref.name === b.name)
     const altered = { ...profile, spec: { clusterSelector: { matchLabels: { env: 'prod' } } } }
     expect(explainSveltosTargeting(altered, b, { registration: spokeB, delivery })).toMatchObject({
