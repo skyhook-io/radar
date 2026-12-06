@@ -185,7 +185,7 @@ export function PortForwardButton({
   const dropdownRef = useRef<HTMLDivElement>(null)
 
   const isLocal = useIsLocalDeployment()
-  const { data, isLoading } = useAvailablePorts(type, namespace, name)
+  const { data, isLoading, isError, error } = useAvailablePorts(type, namespace, name)
   const startPortForward = useStartPortForward()
 
   const ports = data?.ports || []
@@ -227,12 +227,14 @@ export function PortForwardButton({
     // kubectl port-forward is TCP-only — never offer UDP/SCTP ports as targets.
     const forwardable = ports.filter((p) => isPortForwardable(p.protocol))
 
-    // No forwardable ports: disabled button. Distinguish "no ports at all" from
-    // "ports exist but are all UDP" so the operator isn't left guessing.
-    if (!isLoading && forwardable.length === 0) {
-      const udpOnly = ports.length > 0
+    // Wait until ports load so pods with no ports don't flash a spinner button.
+    if (isLoading) return null
+
+    // Surface port discovery errors explicitly instead of silently hiding Forward.
+    if (isError) {
+      const reason = error instanceof Error ? error.message : 'Unable to check forwardable ports'
       return (
-        <Tooltip content={udpOnly ? "kubectl port-forward doesn't support UDP" : 'No ports available'}>
+        <Tooltip content={`Port discovery failed: ${reason}`}>
         <button
           disabled
           className={clsx(
@@ -241,7 +243,28 @@ export function PortForwardButton({
           )}
         >
           <Plug className="w-4 h-4" />
-          {udpOnly ? 'No TCP Ports' : 'No Ports'}
+          Forward
+        </button>
+        </Tooltip>
+      )
+    }
+
+    // No ports defined on this resource: omit the button instead of taking up
+    // action-bar space with a disabled "No Ports" placeholder. Keep "No TCP Ports"
+    // only when non-TCP (UDP/SCTP) ports exist so the user knows why Forward is off.
+    if (forwardable.length === 0) {
+      if (ports.length === 0) return null
+      return (
+        <Tooltip content="kubectl port-forward doesn't support UDP">
+        <button
+          disabled
+          className={clsx(
+            'flex items-center gap-2 px-3 py-2 bg-theme-elevated text-theme-text-primary text-sm rounded-lg opacity-50 cursor-not-allowed disabled:pointer-events-none',
+            className
+          )}
+        >
+          <Plug className="w-4 h-4" />
+          No TCP Ports
         </button>
         </Tooltip>
       )

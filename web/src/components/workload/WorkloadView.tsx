@@ -1620,9 +1620,19 @@ export function WorkloadView({
           const diagnoseHint = context === 'drawer' && !isNetworkKind ? (
             <DiagnoseFromWorkloadHint services={servingServices} onOpenReachability={openReachability} />
           ) : null
+          const revisionsEl = supportsWorkloadRevisions(k, g) ? (
+            context === 'expanded' ? (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-theme-border bg-theme-surface px-4 py-2.5 shadow-theme-sm">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-theme-text-secondary">Revision history</span>
+                <WorkloadRevisionsButton kind={k} group={g} namespace={ns} name={n} />
+              </div>
+            ) : (
+              <WorkloadRevisionsButton kind={k} group={g} namespace={ns} name={n} />
+            )
+          ) : null
           return (
           <>
-            <WorkloadRevisionsButton kind={k} group={g} namespace={ns} name={n} />
+            {revisionsEl}
             {diagnoseInline}
             <ApplicationEvidenceAction kind={k} namespace={ns} name={n} group={g} uid={resource?.metadata?.uid ?? ''} />
             {diagnoseHint}

@@ -478,8 +478,15 @@ export function ResourceActionsBar({
     logsMenuTimeout.current = setTimeout(() => setShowLogsMenu(false), 150)
   }
 
+  const compactBar = !hideLogs
+
   return (
-    <div className="flex items-center gap-1.5 px-4 py-2 flex-wrap">
+    <div className={clsx(
+      'flex items-center flex-wrap',
+      compactBar
+        ? 'gap-1 px-4 py-1.5 [&_button]:!px-2 [&_button]:!py-1 [&_button]:!text-[11px] [&_button]:!rounded-md'
+        : 'gap-1.5 px-4 py-2',
+    )}>
       <div className="flex min-w-0 flex-wrap items-center gap-1.5 empty:hidden" data-action-group="object">
       {leadingActions}
       {/* Kind-specific actions (left) */}

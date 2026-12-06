@@ -66,11 +66,14 @@ describe('PodRenderer completed readiness conditions', () => {
       { type: 'ContainersReady', status: 'False' },
     ])
 
-    expect(html).toContain('Conditions (3) · 3 failing')
+    expect(html).toContain('Conditions (3)')
+    expect(html).toContain('3<!-- --> failing')
   })
 
   it('does not let a completion reason hide readiness failures on a failed Pod', () => {
-    expect(renderConditions('Failed')).toContain('Conditions (5) · 3 failing')
+    const html = renderConditions('Failed')
+    expect(html).toContain('Conditions (5)')
+    expect(html).toContain('3<!-- --> failing')
   })
 
   it('retains unrelated false conditions after successful completion', () => {
@@ -79,7 +82,8 @@ describe('PodRenderer completed readiness conditions', () => {
       { type: 'example.com/controller-ready', status: 'False', reason: 'ControllerFailed' },
     ])
 
-    expect(html).toContain('Conditions (6) · 1 failing')
+    expect(html).toContain('Conditions (6)')
+    expect(html).toContain('1<!-- --> failing')
     expect(html).toContain('example.com/controller-ready')
     expect(html).toContain('ControllerFailed')
   })
@@ -647,10 +651,10 @@ describe('PodRenderer OOMKilled limit hint', () => {
     <PodRenderer data={oomPod(podLimit, containerLimit)} onCopy={() => undefined} copied={null} />,
   )
 
-  // The OOM exit row only, not the resource summaries around it.
+  // The OOM exit row only, not the resource summaries or KPI strip around it.
   const afterOOM = (html: string, value: string) => {
-    const start = html.indexOf('OOMKilled')
-    return html.slice(start, html.indexOf('</div>', start)).includes(value)
+    const start = html.indexOf('Last exit:')
+    return start >= 0 && html.slice(start, html.indexOf('</div>', start)).includes(value)
   }
 
   it('shows the pod-level memory limit beside the OOM exit when the container sets none', () => {
