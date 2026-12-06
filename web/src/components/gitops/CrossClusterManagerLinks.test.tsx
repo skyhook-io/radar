@@ -50,7 +50,7 @@ describe('Sveltos cross-cluster attribution', () => {
       expect(lookup).toHaveBeenCalledWith({ kind: 'HelmRelease', group: 'helm.sh', namespace: 'apps', name: 'podinfo' })
       expect(container.textContent).toBe('')
       await act(async () => resolve([evidence]))
-      await vi.waitFor(() => expect(container.textContent).toBe('Delivered by Sveltos ClusterProfile podinfo on mgmt'))
+      await vi.waitFor(() => expect(container.textContent).toBe('Sveltos on mgmt: delivered by podinfo'))
       const link = container.querySelector('a')!
       expect(link.getAttribute('href')).toBe(evidence.href)
       await act(async () => link.click())
@@ -85,7 +85,7 @@ describe('Sveltos cross-cluster attribution', () => {
         kind: 'Deployment', group: 'apps', namespace: 'workload', name: 'podinfo-web',
         annotations: { 'projectsveltos.io/owner-kind': 'ClusterProfile', 'projectsveltos.io/owner-name': 'baseline' },
       })
-      expect(container.textContent).toContain('Claimed by Sveltos ClusterProfile podinfo on mgmt, in conflict (likely match: same name or certificate)')
+      expect(container.textContent).toContain('Sveltos on mgmt: claimed by podinfo, in conflict (likely match: same name or certificate)')
       expect(container.textContent).toContain('Another profile manages it.')
     } finally {
       await cleanup()
@@ -98,7 +98,8 @@ describe('Sveltos cross-cluster attribution', () => {
     try {
       const link = container.querySelector('a')
       expect(link?.getAttribute('href')).toBe(evidence.href)
-      expect(link?.textContent).toBe("Managed by Sveltos ClusterProfile podinfo on mgmt (matched by the object's Sveltos annotation)")
+      expect(link?.textContent).toBe('podinfo')
+      expect(container.textContent).toBe("Sveltos on mgmt: managed by podinfo (matched by the object's Sveltos annotation)")
     } finally {
       await cleanup()
     }
@@ -111,6 +112,37 @@ describe('Sveltos cross-cluster attribution', () => {
     try {
       expect(container.textContent).not.toContain('ClusterSummary podinfo-sveltos-spoke-a managing it')
       expect(container.textContent).toContain('chart version not found')
+    } finally {
+      await cleanup()
+    }
+  })
+
+  it('states one management cluster once and drops a conflict message that names the owner already shown', async () => {
+    const owner: CrossClusterManager = { ...evidence, clusterSummary: { namespace: 'fleet', name: 'podinfo-sveltos-spoke-a' } }
+    const rival: CrossClusterManager = {
+      ...evidence, profile: { kind: 'ClusterProfile', name: 'podinfo-rival', namespace: '' },
+      clusterSummary: { namespace: 'fleet', name: 'podinfo-rival-sveltos-spoke-a' },
+      evidence: 'conflict', message: 'ClusterSummary podinfo-sveltos-spoke-a managing it',
+      href: '/c/mgmt/gitops/detail/clusterprofiles/_/podinfo-rival',
+    }
+    const team: CrossClusterManager = {
+      ...evidence, managementCluster: { id: 'other-id', name: 'other' },
+      profile: { kind: 'Profile', name: 'web', namespace: 'team-a' }, evidence: 'failed', message: 'chart not found',
+    }
+    const { container, cleanup } = await mount({}, <CrossClusterManagerLinks managers={[rival, owner, team]} />)
+    try {
+      expect(container.textContent).toBe('Sveltos on mgmt: delivered by podinfo · podinfo-rival also claims it (conflict)Sveltos on other: team-a/web failed to deliver itchart not found')
+      expect([...container.querySelectorAll('a')].map(link => link.getAttribute('href'))).toEqual([owner.href, rival.href, team.href])
+    } finally {
+      await cleanup()
+    }
+  })
+
+  it('keeps a conflict message when the owner it names is not shown', async () => {
+    const rival: CrossClusterManager = { ...evidence, evidence: 'conflict', message: 'ClusterSummary other-spoke managing it' }
+    const { container, cleanup } = await mount({}, <CrossClusterManagerLinks managers={[rival]} />)
+    try {
+      expect(container.textContent).toBe('Sveltos on mgmt: claimed by podinfo, in conflictClusterSummary other-spoke managing it')
     } finally {
       await cleanup()
     }
@@ -136,11 +168,11 @@ describe('Sveltos cross-cluster attribution', () => {
   })
 
   it.each([
-    ['managing', 'Managed by Sveltos ClusterProfile podinfo on mgmt'],
-    ['failed', 'Sveltos ClusterProfile podinfo on mgmt: delivery failed'],
-    ['dryRun', 'Sveltos ClusterProfile podinfo on mgmt: dry run, nothing applied'],
-    ['paused', 'Sveltos ClusterProfile podinfo on mgmt: paused'],
-    ['removing', 'Sveltos ClusterProfile podinfo on mgmt: removing'],
+    ['managing', 'Sveltos on mgmt: managed by podinfo'],
+    ['failed', 'Sveltos on mgmt: podinfo failed to deliver it'],
+    ['dryRun', 'Sveltos on mgmt: podinfo would deliver it (dry run)'],
+    ['paused', 'Sveltos on mgmt: podinfo is paused'],
+    ['removing', 'Sveltos on mgmt: podinfo is removing it'],
   ] as const)('uses %s evidence in the link', async (state, label) => {
     const { container, cleanup } = await mount({}, <CrossClusterManagerLinks managers={[{ ...evidence, evidence: state }]} />)
     try {
