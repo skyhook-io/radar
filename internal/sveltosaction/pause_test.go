@@ -90,6 +90,7 @@ func TestSetProfilePaused(t *testing.T) {
 		}{
 			{name: "not found", paused: true, wantErr: ErrNotFound},
 			{name: "read forbidden", obj: makeObj(KindClusterProfile, "", "p", "7", nil, false), verb: "get", inject: apierrors.NewForbidden(gr, "p", nil), paused: true, wantErr: ErrReadForbidden},
+			{name: "read conflict", obj: makeObj(KindClusterProfile, "", "p", "7", nil, false), verb: "get", inject: apierrors.NewConflict(gr, "p", nil), paused: true, wantErr: ErrVersionChanged},
 			{name: "patch forbidden", obj: makeObj(KindClusterProfile, "", "p", "7", nil, false), verb: "patch", inject: apierrors.NewForbidden(gr, "p", nil), paused: true, wantErr: ErrPatchForbidden},
 			{name: "version mismatch", obj: makeObj(KindClusterProfile, "", "p", "8", nil, false), rv: "7", paused: true, wantErr: ErrVersionChanged},
 			{name: "patch conflict", obj: makeObj(KindClusterProfile, "", "p", "7", nil, false), verb: "patch", inject: apierrors.NewConflict(gr, "p", nil), rv: "7", paused: true, wantErr: ErrVersionChanged},

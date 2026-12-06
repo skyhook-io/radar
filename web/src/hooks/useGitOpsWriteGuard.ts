@@ -62,8 +62,9 @@ export function useGitOpsWriteGuard({
   apiBase?: string
   enabled?: boolean
 }): GitOpsWriteGuardState {
-  const effectiveApiBase = explicitApiBase ? explicitApiBase.replace(/\/+$/, '') : getApiBase()
-  const needsTarget = enabled && !resolved && relationships === undefined
+  const normalizedExplicitApiBase = explicitApiBase ? explicitApiBase.replace(/\/+$/, '') : undefined
+  const effectiveApiBase = normalizedExplicitApiBase ?? getApiBase()
+  const needsTarget = enabled && !resolved && relationships === undefined && !relationshipsUnavailable
   const targetQuery = useResource<any>(
     needsTarget ? kindToPluralWithGroup(target.kind, target.group) : '',
     target.namespace,
@@ -71,7 +72,7 @@ export function useGitOpsWriteGuard({
     target.group || undefined,
     // Keyed by API base: a host can point one QueryClient at several clusters
     // (Radar Hub's fleet Diagnose panel), and the shared resource keys aren't.
-    { enabled: needsTarget, cacheScope: effectiveApiBase },
+    { enabled: needsTarget, cacheScope: effectiveApiBase, apiBase: normalizedExplicitApiBase },
   )
   const ownRelationships = relationships ?? targetQuery.relationships
   const ownResolution = useResolvedGitOpsOwner({
@@ -83,6 +84,7 @@ export function useGitOpsWriteGuard({
     resource: resource ?? targetQuery.data,
     enabled: enabled && !resolved,
     cacheScope: effectiveApiBase,
+    apiBase: normalizedExplicitApiBase,
   })
   const ownership = resolved ?? ownResolution
 
@@ -117,7 +119,7 @@ export function useGitOpsWriteGuard({
   const evidenceFeature = useRadarFeature('gitopsWriteEvidence')
   const evidenceQuery = useQuery({
     // The API base identifies the cluster when a host switches it (Radar Hub).
-    queryKey: ['gitops-write-evidence', effectiveApiBase, target.kind, target.group, target.namespace, target.name, paths, ownerRef, manager, ...(explicitApiBase ? [] : evidenceFeature.gatedKey)],
+    queryKey: ['gitops-write-evidence', effectiveApiBase, target.kind, target.group, target.namespace, target.name, paths, ownerRef, manager, ...(normalizedExplicitApiBase ? [] : evidenceFeature.gatedKey)],
     queryFn: () => {
       const request = () =>
         fetchGitOpsWriteEvidence(
@@ -129,14 +131,20 @@ export function useGitOpsWriteGuard({
             paths,
             owner: ownerRef ?? undefined,
           },
-          explicitApiBase ? { apiBase: effectiveApiBase } : undefined,
+          normalizedExplicitApiBase ? { apiBase: normalizedExplicitApiBase } : undefined,
         )
-      return explicitApiBase ? request() : evidenceFeature.guard(request)
+      return normalizedExplicitApiBase ? request() : evidenceFeature.guard(request)
     },
     enabled: enabled && canFetchEvidence,
     staleTime: 0,
     retry: false,
   })
+
+  // React Query keeps earlier data after a failed refetch, and while the query
+  // is disabled (an unreadable target or owner); an exemption it carried may no
+  // longer hold.
+  const evidence = evidenceQuery.isError || !canFetchEvidence ? undefined : evidenceQuery.data
+  const liveManagerAnswered = Boolean(evidence?.manager && !evidence.managerUnavailable && evidence.manager.state !== 'unknown')
 
   const targetRelationshipsMissing = needsTarget && targetQuery.data != null && targetQuery.relationships == null
   const unresolvedDeclaredManager = !manager && Boolean(declaredManager) && !managed && !lookupPending
@@ -145,16 +153,11 @@ export function useGitOpsWriteGuard({
     ? `Radar couldn't read this resource, ${unknownOwner}`
     : ownership.lookupError
       ? `Radar couldn't read the resource that owns this one, ${unknownOwner}`
-      : relationshipsUnavailable || targetRelationshipsMissing || ownership.relationshipsUnavailable
+      : (relationshipsUnavailable || targetRelationshipsMissing || ownership.relationshipsUnavailable) && !liveManagerAnswered
         ? `Radar hasn't mapped this resource's owners yet, ${unknownOwner}`
         : unresolvedDeclaredManager
           ? `Its labels mark it as managed by ${declaredManager}, but Radar couldn't find the owner to check whether it would revert this change.`
           : null
-
-  // React Query keeps earlier data after a failed refetch, and while the query
-  // is disabled (an unreadable target or owner); an exemption it carried may no
-  // longer hold.
-  const evidence = evidenceQuery.isError || !canFetchEvidence ? undefined : evidenceQuery.data
 
   // Argo CD 3's tracking id omits the namespace of Applications in its own
   // namespace, and the browser's namespace view may hide them; take the

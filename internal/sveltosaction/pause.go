@@ -7,6 +7,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 
@@ -31,10 +32,11 @@ var (
 )
 
 type PauseResult struct {
-	ResourceVersion string
-	Paused          bool
-	NoChange        bool
-	Terminating     bool
+	ResourceVersion         string
+	Paused                  bool
+	NoChange                bool
+	Terminating             bool
+	ReconciliationSuspended bool
 }
 
 // SetProfilePaused reads a Sveltos ClusterProfile or Profile and updates only
@@ -68,12 +70,15 @@ func SetProfilePaused(
 			return PauseResult{}, fmt.Errorf("%w: %w", ErrNotFound, err)
 		case apierrors.IsForbidden(err):
 			return PauseResult{}, fmt.Errorf("%w: %w", ErrReadForbidden, err)
+		case apierrors.IsConflict(err):
+			return PauseResult{}, fmt.Errorf("%w: %w", ErrVersionChanged, err)
 		default:
 			return PauseResult{}, fmt.Errorf("%w: %w", ErrReadFailed, err)
 		}
 	}
 
 	_, currentlyPaused := profile.GetAnnotations()[sveltos.PauseAnnotation]
+	suspended, _, _ := unstructured.NestedBool(profile.Object, "status", "reconciliationSuspended")
 	terminating := false
 	if timestamp := profile.GetDeletionTimestamp(); timestamp != nil && !timestamp.IsZero() {
 		terminating = true
@@ -84,10 +89,11 @@ func SetProfilePaused(
 
 	if currentlyPaused == paused {
 		return PauseResult{
-			ResourceVersion: profile.GetResourceVersion(),
-			Paused:          currentlyPaused,
-			NoChange:        true,
-			Terminating:     terminating,
+			ResourceVersion:         profile.GetResourceVersion(),
+			Paused:                  currentlyPaused,
+			NoChange:                true,
+			Terminating:             terminating,
+			ReconciliationSuspended: suspended,
 		}, nil
 	}
 
@@ -116,9 +122,11 @@ func SetProfilePaused(
 	}
 
 	_, resultPaused := updated.GetAnnotations()[sveltos.PauseAnnotation]
+	resultSuspended, _, _ := unstructured.NestedBool(updated.Object, "status", "reconciliationSuspended")
 	return PauseResult{
-		ResourceVersion: updated.GetResourceVersion(),
-		Paused:          resultPaused,
-		Terminating:     terminating,
+		ResourceVersion:         updated.GetResourceVersion(),
+		Paused:                  resultPaused,
+		Terminating:             terminating,
+		ReconciliationSuspended: resultSuspended,
 	}, nil
 }

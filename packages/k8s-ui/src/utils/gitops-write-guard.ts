@@ -619,7 +619,7 @@ export function evaluateGitOpsWriteGuard(input: GitOpsWriteGuardInput): GitOpsWr
   // read from it could belong to the object as it was.
   const cachedNamesManager = Boolean(input.manager && (input.manager.via || !['none', 'unknown'].includes(input.manager.state)))
   const unavailable = input.evidence?.managerUnavailable
-  const failed = !input.evidence && input.evidenceError && cachedNamesManager ? input.evidenceError : null
+  const failed = !input.evidence && input.evidenceError && (cachedNamesManager || (!input.manager && Boolean(input.ownershipError))) ? input.evidenceError : null
   const unconfirmed = unavailable || failed
   const answered = unconfirmed ? undefined : input.evidence?.manager ?? input.manager
   const manager = answered && !MANAGER_STATES.includes(answered.state) ? { ...answered, state: 'claimed' as const } : answered

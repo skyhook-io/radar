@@ -115,4 +115,5 @@ export {
   SveltosProfilePause,
   type SveltosProfilePauseData,
   type SveltosProfilePauseProps,
+  type SveltosProfilePauseResult,
 } from './components/gitops/SveltosProfilePause';

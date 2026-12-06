@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { CirclePause, CirclePlay } from 'lucide-react'
 import {
   ActionConfirmDialog,
@@ -12,9 +12,22 @@ import {
   type SveltosProfileDetail,
 } from '@skyhook-io/k8s-ui'
 import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
-import { resolveSveltosPauseApiBase, useSveltosProfilePause } from '../../api/resourceActions'
+import { getApiBase, subscribeApiBase } from '../../api/config'
+import { useCurrentConnectionId } from '../../api/connectionBinding'
+import {
+  useSveltosProfilePause,
+  type SveltosProfilePauseResult,
+} from '../../api/resourceActions'
+import {
+  clearPendingSveltosPauseWriteIfFresh,
+  isSveltosResourceVersionAtLeast,
+  sveltosPauseOverlayProfileKey,
+  usePendingSveltosPauseWrite,
+} from '../../api/sveltos'
 import { useGitOpsWriteGuard } from '../../hooks/useGitOpsWriteGuard'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
+
+export type { SveltosProfilePauseResult }
 
 const PAUSE_PATH = `metadata.annotations["${SVELTOS_PAUSE_ANNOTATION}"]`
 const GUARDED_WRITES: GitOpsWrite[] = [{ scope: 'metadata', paths: [PAUSE_PATH] }]
@@ -44,37 +57,84 @@ export type SveltosProfilePauseData = Pick<
 
 interface ReviewedProfile {
   profile: SveltosProfilePauseData
+  uid: string
   resourceVersion: string
+  apiBase: string
+  hasExplicitApiBase: boolean
   pause: boolean
 }
 
 export interface SveltosProfilePauseProps {
   profile: SveltosProfilePauseData
+  /**
+   * Explicit Radar API base for hosts (such as Radar Hub) targeting a specific
+   * cluster without mutating the global API base. When provided, every read and
+   * write the control makes targets this base and the host is responsible for
+   * capability gating.
+   */
   apiBase?: string
-  controllerClusterId?: string
+  /** Called after a pause/resume write succeeds so a host can invalidate its own queries. */
+  onWritten?: (result: SveltosProfilePauseResult) => void
 }
 
-export function SveltosProfilePause({ profile, apiBase, controllerClusterId }: SveltosProfilePauseProps) {
+export function SveltosProfilePause({ profile, apiBase, onWritten }: SveltosProfilePauseProps) {
   const [reviewed, setReviewed] = useState<ReviewedProfile | null>(null)
+  const globalApiBase = useSyncExternalStore(subscribeApiBase, getApiBase, getApiBase)
+  const normalizedExplicitApiBase = apiBase ? apiBase.replace(/\/+$/, '') : undefined
+  const resolvedApiBase = normalizedExplicitApiBase ?? globalApiBase
+  const connectionId = useCurrentConnectionId(resolvedApiBase)
+  const profileKey = sveltosPauseOverlayProfileKey(profile)
+  const pending = usePendingSveltosPauseWrite(resolvedApiBase, connectionId, profileKey)
+
+  useEffect(() => {
+    clearPendingSveltosPauseWriteIfFresh(resolvedApiBase, connectionId, profileKey, profile.resourceVersion)
+  }, [resolvedApiBase, connectionId, profileKey, profile.resourceVersion])
+
+  const targetChanged = Boolean(
+    reviewed && (reviewed.apiBase !== resolvedApiBase || reviewed.uid !== profile.uid),
+  )
+
+  useEffect(() => {
+    if (targetChanged) setReviewed(null)
+  }, [targetChanged])
+
+  const awaitingFreshDetail = Boolean(
+    pending && !isSveltosResourceVersionAtLeast(profile.resourceVersion, pending.writtenVersion, pending.staleVersions),
+  )
 
   const { resourceVersion, deletionTimestamp, pauseAnnotationPresent } = profile
+  const buttonDisabled = awaitingFreshDetail || !resourceVersion || (Boolean(deletionTimestamp) && !pauseAnnotationPresent)
+  const buttonLabel = awaitingFreshDetail
+    ? (pending!.paused ? 'Pause requested' : 'Resume requested')
+    : (pauseAnnotationPresent ? 'Resume' : 'Pause')
+  const showPlayIcon = awaitingFreshDetail ? !pending!.paused : pauseAnnotationPresent
+
   return (
     <>
       <button
         type="button"
         className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
-        disabled={!resourceVersion || (Boolean(deletionTimestamp) && !pauseAnnotationPresent)}
-        onClick={() => resourceVersion && setReviewed({ profile, resourceVersion, pause: !pauseAnnotationPresent })}
+        disabled={buttonDisabled}
+        onClick={() => {
+          if (buttonDisabled || !resourceVersion) return
+          setReviewed({
+            profile,
+            uid: profile.uid,
+            resourceVersion,
+            apiBase: resolvedApiBase,
+            hasExplicitApiBase: Boolean(normalizedExplicitApiBase),
+            pause: !pauseAnnotationPresent,
+          })
+        }}
       >
-        {pauseAnnotationPresent ? <CirclePlay className="h-3.5 w-3.5" aria-hidden /> : <CirclePause className="h-3.5 w-3.5" aria-hidden />}
-        {pauseAnnotationPresent ? 'Resume' : 'Pause'}
+        {showPlayIcon ? <CirclePlay className="h-3.5 w-3.5" aria-hidden /> : <CirclePause className="h-3.5 w-3.5" aria-hidden />}
+        {buttonLabel}
       </button>
-      {reviewed && (
+      {reviewed && !targetChanged && (
         <ProfilePauseDialog
           reviewed={reviewed}
-          apiBase={apiBase}
-          controllerClusterId={controllerClusterId}
           changed={resourceVersion !== reviewed.resourceVersion}
+          onWritten={onWritten}
           onClose={() => setReviewed(null)}
         />
       )}
@@ -82,22 +142,18 @@ export function SveltosProfilePause({ profile, apiBase, controllerClusterId }: S
   )
 }
 
-function ProfilePauseDialog({ reviewed, apiBase, controllerClusterId, changed, onClose }: {
+function ProfilePauseDialog({ reviewed, changed, onWritten, onClose }: {
   reviewed: ReviewedProfile
-  apiBase?: string
-  controllerClusterId?: string
   changed: boolean
+  onWritten?: (result: SveltosProfilePauseResult) => void
   onClose: () => void
 }) {
-  const { profile, resourceVersion, pause } = reviewed
+  const { profile, resourceVersion, pause, apiBase: boundApiBase, hasExplicitApiBase } = reviewed
   const { kind, name, namespace, deletionTimestamp, syncMode, targetsNotEvaluated, targetCount, hasClusterPausedTarget, hasNonRetriableFailure } = profile
-  const mutation = useSveltosProfilePause(pause, { apiBase, controllerClusterId })
+  const explicitApiBase = hasExplicitApiBase ? boundApiBase : undefined
+  const mutation = useSveltosProfilePause(pause, explicitApiBase ? { apiBase: explicitApiBase } : undefined)
   const navigate = useWorkspaceNavigate()
   const [ackedKey, setAckedKey] = useState('')
-
-  const explicitGuardApiBase = apiBase || controllerClusterId
-    ? resolveSveltosPauseApiBase({ apiBase, controllerClusterId })
-    : undefined
 
   const guardResource = useMemo(() => ({
     apiVersion: `${SVELTOS_CONFIG_GROUP}/v1beta1`,
@@ -118,10 +174,10 @@ function ProfilePauseDialog({ reviewed, apiBase, controllerClusterId, changed, o
     target: { kind, group: SVELTOS_CONFIG_GROUP, namespace, name },
     writes: GUARDED_WRITES,
     resource: guardResource,
-    // Always supply an object so useGitOpsWriteGuard never issues a raw profile GET.
-    relationships: profile.relationships ?? {},
+    relationships: profile.relationships,
+    relationshipsUnavailable: profile.relationships === undefined,
     checkLiveManager: true,
-    apiBase: explicitGuardApiBase,
+    apiBase: explicitApiBase,
   })
   const guardKey = gitOpsWriteGuardKey(guard)
   const acked = Boolean(guardKey) && ackedKey === guardKey
@@ -157,8 +213,20 @@ function ProfilePauseDialog({ reviewed, apiBase, controllerClusterId, changed, o
       open
       onClose={onClose}
       onConfirm={() => mutation.mutate(
-        { kind: kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles', namespace, name, resourceVersion },
-        { onSuccess: onClose },
+        {
+          kind: kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles',
+          namespace,
+          name,
+          uid: profile.uid,
+          resourceVersion,
+          apiBase: explicitApiBase,
+        },
+        {
+          onSuccess: (result) => {
+            onWritten?.(result)
+            onClose()
+          },
+        },
       )}
       title={pause ? `Pause ${name}?` : `Resume ${name}?`}
       subject={{ kind, namespace, name }}

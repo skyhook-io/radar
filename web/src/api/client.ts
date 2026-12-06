@@ -435,9 +435,10 @@ export function isMetricsUnavailableError(error: unknown): boolean {
 export async function fetchJSON<T>(
   path: string,
   init?: RequestInit | AbortSignal,
+  apiBase?: string,
 ): Promise<T> {
   const requestInit = init instanceof AbortSignal ? { signal: init } : init;
-  const response = await apiFetch(`${getApiBase()}${path}`, requestInit);
+  const response = await apiFetch(apiUrl(path, apiBase), requestInit);
   if (!response.ok) {
     const { body, unknownRoute } = await readErrorResponse(response);
     throw new ApiError(
@@ -3308,6 +3309,7 @@ export function fetchResourceWithRelationships<T>(
   namespace: string,
   name: string,
   group?: string,
+  apiBase?: string,
 ): Promise<ResourceWithRelationships<T>> {
   const params = new URLSearchParams();
   if (group) params.set("group", group);
@@ -3315,6 +3317,8 @@ export function fetchResourceWithRelationships<T>(
 
   return fetchJSON(
     `/resources/${resourcePathSegments(kind, namespace, name)}${queryString ? `?${queryString}` : ""}`,
+    undefined,
+    apiBase,
   );
 }
 
@@ -3360,11 +3364,12 @@ export function resourceQueryOptions<T>(
   namespace: string,
   name: string,
   group?: string,
-  options?: { enabled?: boolean; refetchInterval?: number | false; cacheScope?: string },
+  options?: { enabled?: boolean; refetchInterval?: number | false; cacheScope?: string; apiBase?: string },
 ) {
+  const effectiveScope = options?.cacheScope ?? options?.apiBase;
   return {
-    queryKey: ["resource", kind, namespace, name, group, ...(options?.cacheScope ? [options.cacheScope] : [])],
-    queryFn: () => fetchResourceWithRelationships<T>(kind, namespace, name, group),
+    queryKey: ["resource", kind, namespace, name, group, ...(effectiveScope ? [effectiveScope] : [])],
+    queryFn: () => fetchResourceWithRelationships<T>(kind, namespace, name, group, options?.apiBase),
     enabled: (options?.enabled ?? true) && Boolean(kind && name), // namespace can be empty for cluster-scoped resources
     refetchInterval: (query: { state: { error: unknown } }) => goneRecheckInterval(query, options?.refetchInterval),
     // Kind still completing its initial sync: stay in loading and poll until
@@ -3386,7 +3391,7 @@ export function useResource<T>(
   namespace: string,
   name: string,
   group?: string,
-  options?: { enabled?: boolean; refetchInterval?: number | false; cacheScope?: string },
+  options?: { enabled?: boolean; refetchInterval?: number | false; cacheScope?: string; apiBase?: string },
 ) {
   const query = useQuery<ResourceWithRelationships<T>>(resourceQueryOptions<T>(kind, namespace, name, group, options));
 
@@ -3446,18 +3451,19 @@ export function useResourceWithRelationships<T>(
   namespace: string,
   name: string,
   group?: string,
-  options?: { cacheScope?: string; pollPendingOwnership?: boolean },
+  options?: { cacheScope?: string; pollPendingOwnership?: boolean; apiBase?: string },
 ) {
   const client = useQueryClient();
   const cacheScope = options?.cacheScope;
+  const explicitApiBase = options?.apiBase;
   const resourceOptions = useMemo(
-    () => resourceQueryOptions<T>(kind, namespace, name, group, { cacheScope }),
-    [kind, namespace, name, group, cacheScope],
+    () => resourceQueryOptions<T>(kind, namespace, name, group, { cacheScope, apiBase: explicitApiBase }),
+    [kind, namespace, name, group, cacheScope, explicitApiBase],
   );
   const query = useQuery<ResourceWithRelationships<T>>({ ...resourceOptions, refetchIntervalInBackground: false });
   const { refetch } = query;
   const poll = options?.pollPendingOwnership;
-  const apiBase = getApiBase();
+  const apiBase = explicitApiBase ?? getApiBase();
 
   useEffect(() => {
     if (!poll || !resourceOptions.enabled) return;
@@ -3480,7 +3486,7 @@ export function useResourceWithRelationships<T>(
       if (state.fetchStatus !== "idle" || attempts >= 8) return;
       timer = setTimeout(() => {
         timer = undefined;
-        if (apiBase !== getApiBase()) return;
+        if (!explicitApiBase && apiBase !== getApiBase()) return;
         attempts++;
         void refetch({ cancelRefetch: false });
       }, Math.min(5000 * 2 ** attempts, 30_000));
@@ -3509,7 +3515,7 @@ export function useResourceWithRelationships<T>(
       unsubscribeOnline();
       clearTimeout(timer);
     };
-  }, [poll, apiBase, client, resourceOptions, refetch]);
+  }, [poll, apiBase, explicitApiBase, client, resourceOptions, refetch]);
 
   return query;
 }
@@ -3520,6 +3526,7 @@ export interface ResourceListOptions {
   table?: boolean
   summary?: boolean
   signal?: AbortSignal
+  apiBase?: string
 }
 
 export async function fetchResourceList<T>(kind: string, options: ResourceListOptions = {}): Promise<ResourceListResult<T>> {
@@ -3530,7 +3537,7 @@ export async function fetchResourceList<T>(kind: string, options: ResourceListOp
   if (options.summary) params.set('include', 'summary')
   // A Radar that predates the list budget ignores the parameter.
   params.set('maxItems', options.summary ? '50000' : '25000')
-  const body = await fetchJSON<ResourceListBody<T>>(`/resources/${encodeURIComponent(kind)}?${params}`, options.signal)
+  const body = await fetchJSON<ResourceListBody<T>>(`/resources/${encodeURIComponent(kind)}?${params}`, options.signal, options.apiBase)
   return normalizeResourceList<T>(body)
 }
 
@@ -3551,12 +3558,13 @@ export function useResources<T>(
   kind: string,
   namespace?: string,
   group?: string,
-  options?: { enabled?: boolean; refetchInterval?: number | false; cacheScope?: string; refetchOnMount?: boolean | 'always'; staleTime?: number },
+  options?: { enabled?: boolean; refetchInterval?: number | false; cacheScope?: string; apiBase?: string; refetchOnMount?: boolean | 'always'; staleTime?: number },
 ) {
   const loadingInterval = useMemo(() => createListRefetchInterval(options?.refetchInterval), [options?.refetchInterval])
+  const effectiveScope = options?.cacheScope ?? options?.apiBase
   const query = useQuery<ResourceListResult<T>>({
-    queryKey: ["resources", kind, group, namespace, ...(options?.cacheScope ? [options.cacheScope] : [])],
-    queryFn: ({ signal }) => fetchResourceList<T>(kind, { namespaces: namespace ? [namespace] : [], group, signal }),
+    queryKey: ["resources", kind, group, namespace, ...(effectiveScope ? [effectiveScope] : [])],
+    queryFn: ({ signal }) => fetchResourceList<T>(kind, { namespaces: namespace ? [namespace] : [], group, signal, apiBase: options?.apiBase }),
     enabled: (options?.enabled ?? true) && Boolean(kind),
     staleTime: options?.staleTime ?? 30000, // 30 seconds - matches refetchInterval in ResourcesView
     ...(options?.refetchOnMount !== undefined ? { refetchOnMount: options.refetchOnMount } : {}),

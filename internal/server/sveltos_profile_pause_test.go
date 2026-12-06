@@ -144,6 +144,9 @@ func TestSveltosProfilePausePreconditions(t *testing.T) {
 			if rec.Code != tc.want {
 				t.Fatalf("status = %d, want %d: %s", rec.Code, tc.want, rec.Body)
 			}
+			if tc.name == "conflict on read" && !strings.Contains(rec.Body.String(), sveltosProfileChanged) {
+				t.Fatalf("body = %q, want %q", rec.Body.String(), sveltosProfileChanged)
+			}
 			if tc.want == http.StatusOK {
 				var resp sveltosProfilePauseResponse
 				if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.Paused != (tc.paused && !tc.wantPatch) || resp.ResourceVersion != tc.version {
@@ -179,6 +182,7 @@ func TestSveltosProfilePauseErrors(t *testing.T) {
 	}{
 		{"gone", "get", apierrors.NewNotFound(resource, "platform"), 404},
 		{"forbidden to read", "get", apierrors.NewForbidden(resource, "platform", nil), 403},
+		{"conflict on read", "get", apierrors.NewConflict(resource, "platform", nil), 409},
 		{"connection failed", "get", apierrors.NewServiceUnavailable("apiserver restarting"), 503},
 		{"edit racing the patch", "patch", apierrors.NewConflict(resource, "platform", nil), 409},
 		{"unexpected patch failure", "patch", errors.New("storage failure"), 500},
@@ -193,6 +197,9 @@ func TestSveltosProfilePauseErrors(t *testing.T) {
 			rec := serve(srv, http.MethodPost, sveltosPausePath, sveltosReviewedVersion)
 			if rec.Code != tc.want {
 				t.Fatalf("status = %d, want %d: %s", rec.Code, tc.want, rec.Body)
+			}
+			if tc.name == "conflict on read" && !strings.Contains(rec.Body.String(), sveltosProfileChanged) {
+				t.Fatalf("body = %q, want %q", rec.Body.String(), sveltosProfileChanged)
 			}
 		})
 	}

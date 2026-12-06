@@ -13,18 +13,19 @@ import (
 	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/internal/sveltosaction"
 	"github.com/skyhook-io/radar/pkg/gitops"
+	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // GitOps tool input types
 
 type manageGitOpsInput struct {
-	Action          string `json:"action" jsonschema:"sync, refresh, terminate, rollback (Argo CD), reconcile/sync-with-source (Flux), suspend (Argo/Flux), pause (Sveltos), or resume"`
-	Tool            string `json:"tool" jsonschema:"argocd, fluxcd, or sveltos"`
-	Kind            string `json:"kind,omitempty" jsonschema:"Flux kind (kustomization, helmrelease, ...) or Sveltos (ClusterProfile, Profile)"`
-	Namespace       string `json:"namespace,omitempty" jsonschema:"resource namespace (omit for ClusterProfile)"`
-	Name            string `json:"name" jsonschema:"resource name"`
-	ResourceVersion string `json:"resource_version,omitempty" jsonschema:"Sveltos only: reviewed resourceVersion (omit to bind to read version)"`
+	Action          string  `json:"action" jsonschema:"sync, refresh, terminate, rollback (Argo CD), reconcile/sync-with-source (Flux), suspend (Argo/Flux), pause (Sveltos), or resume"`
+	Tool            string  `json:"tool" jsonschema:"argocd, fluxcd, or sveltos"`
+	Kind            string  `json:"kind,omitempty" jsonschema:"Flux kind (kustomization, helmrelease, ...) or Sveltos (ClusterProfile, Profile)"`
+	Namespace       string  `json:"namespace,omitempty" jsonschema:"resource namespace (omit for ClusterProfile)"`
+	Name            string  `json:"name" jsonschema:"resource name"`
+	ResourceVersion *string `json:"resource_version,omitempty" jsonschema:"Sveltos only: reviewed resourceVersion; omit to bind to read"`
 
 	// ArgoCD sync options (all optional; ignored for FluxCD/Sveltos).
 	Revision    string   `json:"revision,omitempty" jsonschema:"sync: single-source branch/tag/SHA. Omit: pin matching compared revisions, else resolve at run time. Branches float on retry."`
@@ -41,6 +42,18 @@ type manageGitOpsInput struct {
 // GitOps tool handler
 
 func handleManageGitOps(ctx context.Context, req *mcp.CallToolRequest, input manageGitOpsInput) (*mcp.CallToolResult, any, error) {
+	_, wasBound := k8s.AdmissionFrom(ctx)
+	_, boundCtx, admitErr := k8s.BoundServingAdmission(ctx)
+	if admitErr != nil {
+		if wasBound {
+			if _, hasServing := k8s.ServingAdmission(); hasServing {
+				return nil, nil, readErrorf(readreason.ConnectionChanged, "Radar's cluster connection changed (a context switch or reconnect); no change was applied.")
+			}
+		}
+		return nil, nil, errNotConnected()
+	}
+	ctx = boundCtx
+
 	dynClient := k8s.DynamicClientFromContext(ctx)
 	if dynClient == nil {
 		return nil, nil, errNotConnected()
@@ -225,7 +238,15 @@ func handleSveltosManageGitOps(ctx context.Context, dynClient dynamic.Interface,
 		target = namespace + "/" + name
 	}
 
-	res, err := sveltosaction.SetProfilePaused(ctx, dynClient, canonicalKind, namespace, name, strings.TrimSpace(input.ResourceVersion), paused)
+	var expectedRV string
+	if input.ResourceVersion != nil {
+		expectedRV = *input.ResourceVersion
+		if expectedRV == "" {
+			return nil, nil, fmt.Errorf("resource_version must not be empty when provided (omit to bind to the version read)")
+		}
+	}
+
+	res, err := sveltosaction.SetProfilePaused(ctx, dynClient, canonicalKind, namespace, name, expectedRV, paused)
 	if err != nil {
 		switch {
 		case errors.Is(err, sveltosaction.ErrNotFound):
@@ -255,15 +276,17 @@ func handleSveltosManageGitOps(ctx context.Context, dynClient dynamic.Interface,
 	var message string
 	switch {
 	case paused && res.NoChange:
-		message = fmt.Sprintf("Sveltos %s %s is already paused (resourceVersion %s). Profile edits wait until you resume, new matching clusters get nothing, and existing clusters keep reconciling the last profile configuration they received.", canonicalKind, target, res.ResourceVersion)
+		message = fmt.Sprintf("The pause annotation was already set on Sveltos %s %s (resourceVersion %s). Profile edits wait until you resume, new matching clusters get nothing, and existing clusters keep reconciling the last profile configuration they received (changes to already-referenced ConfigMaps or Secrets, retries, and enabled drift correction continue).", canonicalKind, target, res.ResourceVersion)
 	case paused:
-		message = fmt.Sprintf("Paused Sveltos %s %s (resourceVersion %s). Profile reconciliation is stopped: profile edits wait until you resume, new matching clusters get nothing, and existing clusters keep reconciling the last profile configuration they received (changes to already-referenced ConfigMaps or Secrets, retries, and enabled drift correction continue).", canonicalKind, target, res.ResourceVersion)
+		message = fmt.Sprintf("Set the pause annotation on Sveltos %s %s (resourceVersion %s); Sveltos stops applying profile changes once its controller sees it. Profile edits wait until you resume, new matching clusters get nothing, and existing clusters keep reconciling the last profile configuration they received (changes to already-referenced ConfigMaps or Secrets, retries, and enabled drift correction continue).", canonicalKind, target, res.ResourceVersion)
+	case res.NoChange && res.ReconciliationSuspended:
+		message = fmt.Sprintf("The pause annotation was already absent on Sveltos %s %s (resourceVersion %s); a separate controller suspension is in place (status.reconciliationSuspended is true).", canonicalKind, target, res.ResourceVersion)
 	case res.NoChange:
-		message = fmt.Sprintf("Sveltos %s %s is already active (not paused; resourceVersion %s). Any separate controller suspension stays in place.", canonicalKind, target, res.ResourceVersion)
+		message = fmt.Sprintf("The pause annotation was already absent on Sveltos %s %s (resourceVersion %s). Any separate controller suspension stays in place.", canonicalKind, target, res.ResourceVersion)
 	case res.Terminating:
-		message = fmt.Sprintf("Resumed Sveltos %s %s (resourceVersion %s). Sveltos can now finish deleting this profile and clean up; any separate controller suspension stays in place.", canonicalKind, target, res.ResourceVersion)
+		message = fmt.Sprintf("Removed the pause annotation from Sveltos %s %s (resourceVersion %s). Sveltos can now finish deleting this profile and clean up once its controller sees the change; any separate controller suspension stays in place.", canonicalKind, target, res.ResourceVersion)
 	default:
-		message = fmt.Sprintf("Resumed Sveltos %s %s (resourceVersion %s). Sveltos resumes matching clusters and applying the current profile in its sync mode (including cleanup of former targets); any separate controller suspension stays in place.", canonicalKind, target, res.ResourceVersion)
+		message = fmt.Sprintf("Removed the pause annotation from Sveltos %s %s (resourceVersion %s). Sveltos resumes matching clusters and applying the current profile in its sync mode once its controller sees the change (including cleanup of former targets); any separate controller suspension stays in place.", canonicalKind, target, res.ResourceVersion)
 	}
 
 	resp := map[string]any{
@@ -303,7 +326,7 @@ func validateGitOpsActionInput(action string, in manageGitOpsInput) error {
 		case "refresh", "terminate", "reconcile", "sync-with-source", "suspend", "resume":
 			// none — all option fields are ignored
 		default:
-			if in.ResourceVersion != "" {
+			if in.ResourceVersion != nil {
 				return fmt.Errorf("action %q does not accept fields: resource_version", action)
 			}
 			// Unknown action — let the action switch below produce the canonical error.
@@ -332,7 +355,7 @@ func validateGitOpsActionInput(action string, in manageGitOpsInput) error {
 	if !u.historyID && in.HistoryID != nil {
 		rejected = append(rejected, "history_id")
 	}
-	if !u.resourceVersion && in.ResourceVersion != "" {
+	if !u.resourceVersion && in.ResourceVersion != nil {
 		rejected = append(rejected, "resource_version")
 	}
 	if len(rejected) > 0 {

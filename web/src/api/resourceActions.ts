@@ -1,9 +1,8 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
-import { useMutation, useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import {
   RESOURCE_ACTION_IDS,
   SVELTOS_CONFIG_GROUP,
-  SVELTOS_PAUSE_ANNOTATION,
   buildResourceActionTarget,
   isConnectionChangedError,
   isResourceActionDispatchUncertain,
@@ -26,100 +25,49 @@ import {
   type ResourceActionRetry,
   type ResourceActionStage,
   type ResourceActionTarget,
-  type SveltosPauseState,
 } from '@skyhook-io/k8s-ui'
-import { ApiError, apiFetch, isNotFoundError, resourceQueryOptions, useCapabilities, useRadarFeature } from './client'
+import { ApiError, apiFetch, resourceQueryOptions, useCapabilities, useRadarFeature } from './client'
 import { apiUrl, getApiBase } from './config'
 import { connectionHeaderValue, connectionHeaders } from './connectionBinding'
 import { httpStatusMessage, markShownInline, readErrorResponse } from './httpErrors'
 import { DEFAULT_OUTCOME_RECOVERY_INSTRUCTION, getReviewedActionOutcomeStore } from './reviewedActionMutation'
-import type { SveltosProfileDetailPage } from './sveltos'
+import { recordPendingSveltosPauseWrite, sveltosPauseOverlayProfileKey } from './sveltos'
 import { showApiError, showApiNotice, showApiSuccess } from '../components/ui/Toast'
 
+export interface SveltosProfilePauseResult {
+  resourceVersion: string
+  paused: boolean
+}
+
 export interface SveltosProfilePauseOptions {
+  /**
+   * Explicit Radar API base (e.g. from Radar Hub targeting a management
+   * cluster) used without mutating the global API base. When provided, the
+   * host is responsible for capability gating.
+   */
   apiBase?: string
-  controllerClusterId?: string
 }
 
-export function resolveSveltosPauseApiBase(options?: SveltosProfilePauseOptions): string {
-  if (options?.apiBase) return options.apiBase.replace(/\/+$/, '')
-  if (options?.controllerClusterId) return `/c/${encodeURIComponent(options.controllerClusterId)}/api`
+export function resolveSveltosPauseApiBase(apiBase?: string): string {
+  if (apiBase) return apiBase.replace(/\/+$/, '')
   return getApiBase()
-}
-
-function applyPauseWriteToDetailPage(
-  page: SveltosProfileDetailPage,
-  previousVersion: string,
-  updated: { resourceVersion: string; paused: boolean },
-): SveltosProfileDetailPage {
-  const annotations = { ...page.annotations }
-  if (updated.paused) annotations[SVELTOS_PAUSE_ANNOTATION] ??= 'true'
-  else delete annotations[SVELTOS_PAUSE_ANNOTATION]
-
-  let paused = page.paused
-  let pauseState: SveltosPauseState = page.pauseState
-  let reconciliationLabel = page.reconciliationLabel
-
-  if (updated.paused !== page.pauseAnnotationPresent) {
-    if (updated.paused) {
-      paused = true
-      if (page.pauseState === 'resume-requested') {
-        pauseState = 'paused'
-        reconciliationLabel = 'Paused'
-      } else if (page.pauseState !== 'suspended') {
-        if (page.kind === 'Profile') {
-          pauseState = 'paused'
-          reconciliationLabel = 'Paused'
-        } else {
-          pauseState = 'pause-requested'
-          reconciliationLabel = 'Pause requested'
-        }
-      }
-    } else if (page.pauseState === 'paused') {
-      if (page.specSummary.suspensionReason) {
-        paused = true
-        pauseState = 'resume-requested'
-        reconciliationLabel = 'Resume requested'
-      } else {
-        paused = false
-        pauseState = 'active'
-        reconciliationLabel = undefined
-      }
-    } else if (page.pauseState !== 'suspended') {
-      paused = false
-      pauseState = 'active'
-      reconciliationLabel = undefined
-    }
-  }
-
-  return {
-    ...page,
-    resourceVersion: updated.resourceVersion,
-    annotations,
-    pauseAnnotationPresent: updated.paused,
-    paused,
-    pauseState,
-    reconciliationLabel,
-    versionsBeforePauseWrite: [...(page.versionsBeforePauseWrite ?? []), previousVersion],
-  }
 }
 
 export function useSveltosProfilePause(pause: boolean, hookOptions?: SveltosProfilePauseOptions) {
   const queryClient = useQueryClient()
   const { guard } = useRadarFeature('sveltosProfilePause')
   return useMutation({
-    mutationFn: async ({ kind, namespace, name, resourceVersion, apiBase: callApiBase, controllerClusterId: callClusterId }: {
+    mutationFn: async ({ kind, namespace, name, uid, resourceVersion, apiBase: callApiBase }: {
       kind: 'clusterprofiles' | 'profiles'
       namespace: string
       name: string
+      uid?: string
       resourceVersion: string
       apiBase?: string
-      controllerClusterId?: string
-    }) => {
+    }): Promise<SveltosProfilePauseResult> => {
       const explicitApiBase = callApiBase ?? hookOptions?.apiBase
-      const controllerClusterId = callClusterId ?? hookOptions?.controllerClusterId
-      const hasExplicitTarget = Boolean(explicitApiBase || controllerClusterId)
-      const resolvedApiBase = resolveSveltosPauseApiBase({ apiBase: explicitApiBase, controllerClusterId })
+      const hasExplicitTarget = Boolean(explicitApiBase)
+      const resolvedApiBase = resolveSveltosPauseApiBase(explicitApiBase)
       const connectionId = connectionHeaderValue(resolvedApiBase)
       const path = `/sveltos/${kind}/${encodeURIComponent(namespace || '_')}/${encodeURIComponent(name)}/${pause ? 'pause' : 'resume'}`
       const post = async () => {
@@ -137,7 +85,7 @@ export function useSveltosProfilePause(pause: boolean, hookOptions?: SveltosProf
             { unknownRoute },
           )
         }
-        return response.json() as Promise<{ resourceVersion: string; paused: boolean }>
+        return response.json() as Promise<SveltosProfilePauseResult>
       }
       const updated = await (hasExplicitTarget ? post() : guard(post))
 
@@ -145,40 +93,36 @@ export function useSveltosProfilePause(pause: boolean, hookOptions?: SveltosProf
         ? connectionHeaderValue(resolvedApiBase) === connectionId
         : getApiBase() === resolvedApiBase && connectionHeaderValue(resolvedApiBase) === connectionId
 
-      if (sameTarget) {
-        const detailPrefix = ['sveltos', 'profile', resolvedApiBase, kind, namespace, name] as const
-        await queryClient.cancelQueries({ queryKey: detailPrefix })
-        for (const [queryKey, current] of queryClient.getQueriesData<InfiniteData<SveltosProfileDetailPage, number>>({ queryKey: detailPrefix })) {
-          if (!current || isNotFoundError(queryClient.getQueryState(queryKey)?.error)) continue
-          if (resourceVersion === updated.resourceVersion) continue
-          const changed = current.pages.some(page => page.resourceVersion === resourceVersion)
-          if (!changed) continue
-          queryClient.setQueryData<InfiniteData<SveltosProfileDetailPage, number>>(queryKey, {
-            ...current,
-            pages: current.pages.map(page =>
-              page.resourceVersion === resourceVersion
-                ? applyPauseWriteToDetailPage(page, resourceVersion, updated)
-                : page,
-            ),
-          })
-        }
-        void queryClient.invalidateQueries({ queryKey: detailPrefix })
-        void queryClient.invalidateQueries({ queryKey: ['sveltos', 'overview', resolvedApiBase] })
-        const rawKey = resourceQueryOptions(kind, namespace, name, SVELTOS_CONFIG_GROUP).queryKey
-        if (resolvedApiBase === getApiBase()) {
-          void queryClient.invalidateQueries({ queryKey: rawKey, exact: true })
-        }
-        if (controllerClusterId) {
-          void queryClient.invalidateQueries({ queryKey: ['fleet', 'sveltos', 'profile', controllerClusterId, kind, namespace, name] })
-          void queryClient.invalidateQueries({ queryKey: ['fleet', 'gitops', 'board'] })
-        }
-      }
       if (updated.paused !== pause) {
+        if (sameTarget) {
+          void queryClient.invalidateQueries({ queryKey: ['sveltos', 'profile', resolvedApiBase, kind, namespace, name] })
+          void queryClient.invalidateQueries({ queryKey: ['sveltos', 'overview', resolvedApiBase] })
+          if (resolvedApiBase === getApiBase()) {
+            const rawKey = resourceQueryOptions(kind, namespace, name, SVELTOS_CONFIG_GROUP).queryKey
+            void queryClient.invalidateQueries({ queryKey: rawKey, exact: true })
+          }
+        }
         const error = new Error(pause
           ? 'Kubernetes returned the profile without the pause annotation.'
           : 'Kubernetes returned the profile with the pause annotation still set.')
         markShownInline(error)
         throw error
+      }
+
+      if (sameTarget) {
+        const profileKey = sveltosPauseOverlayProfileKey({
+          uid,
+          kind: kind === 'clusterprofiles' ? 'ClusterProfile' : 'Profile',
+          namespace,
+          name,
+        })
+        recordPendingSveltosPauseWrite(resolvedApiBase, connectionId, profileKey, resourceVersion, updated)
+        void queryClient.invalidateQueries({ queryKey: ['sveltos', 'profile', resolvedApiBase, kind, namespace, name] })
+        void queryClient.invalidateQueries({ queryKey: ['sveltos', 'overview', resolvedApiBase] })
+        if (resolvedApiBase === getApiBase()) {
+          const rawKey = resourceQueryOptions(kind, namespace, name, SVELTOS_CONFIG_GROUP).queryKey
+          void queryClient.invalidateQueries({ queryKey: rawKey, exact: true })
+        }
       }
       return updated
     },
