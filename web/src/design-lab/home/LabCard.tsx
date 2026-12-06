@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { clsx } from 'clsx'
 import { useLab } from '../labContext'
@@ -162,6 +162,43 @@ export function AttentionLine({ tone, name, reason, age }: { tone: CardTone; nam
       <span className="truncate font-medium text-theme-text-primary">{name}</span>
       <span className="truncate text-theme-text-secondary">{reason}</span>
       {age && <span className="ml-auto shrink-0 tabular-nums text-theme-text-tertiary">{age}</span>}
+    </div>
+  )
+}
+
+const FIT_GAP = 4
+
+/**
+ * As many rows as the card has room for, and a count of the rest. The rows
+ * don't size the card: cards in a row stretch to the tallest one, and the list
+ * fills what that leaves, never less than minRows.
+ */
+export function FitList({ rows, minRows = 3, more }: { rows: ReactNode[]; minRows?: number; more: (hidden: number) => ReactNode }) {
+  const box = useRef<HTMLDivElement>(null)
+  const [rowHeight, setRowHeight] = useState(18)
+  const [capacity, setCapacity] = useState(minRows)
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!el) return
+    const measure = () => {
+      const first = el.firstElementChild as HTMLElement | null
+      const h = first ? Math.ceil(first.getBoundingClientRect().height) : rowHeight
+      if (h > 0 && h !== rowHeight) setRowHeight(h)
+      setCapacity(Math.max(minRows, Math.floor((el.clientHeight + FIT_GAP) / (h + FIT_GAP))))
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [minRows, rowHeight, rows.length])
+  const overflow = rows.length > capacity
+  const shown = overflow ? rows.slice(0, capacity - 1) : rows
+  return (
+    <div className="relative flex-1" style={{ minHeight: Math.min(rows.length, minRows) * (rowHeight + FIT_GAP) - FIT_GAP }}>
+      <div ref={box} className="absolute inset-0 space-y-1 overflow-hidden">
+        {shown}
+        {overflow && <div className="text-xs text-theme-text-tertiary">{more(rows.length - shown.length)}</div>}
+      </div>
     </div>
   )
 }

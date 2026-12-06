@@ -30,7 +30,7 @@ import { useSubstrateWorkspace } from '../../api/substrateWorkspace'
 import { substrateDiscovered } from '../../components/substrate/useSubstrateSidebarWorkspace'
 import { coverageIsLowerBound, humanizeCode } from '../../components/capacity/shared'
 import { withZeros } from './LabHomeTop'
-import { AttentionLine, Figure, LabCard, SplitBar, TONE_FILL, type CardTone } from './LabCard'
+import { AttentionLine, Figure, FitList, LabCard, SplitBar, TONE_FILL, type CardTone } from './LabCard'
 
 const ago = (iso?: string) => (iso ? formatCompactAge(iso) : '')
 const levelTone = (level: string): CardTone =>
@@ -48,9 +48,9 @@ const LIVE_SPANS = [5 * 60_000, 15 * 60_000, 60 * 60_000, 6 * 3_600_000, 24 * 3_
 const SPAN_LABEL: Record<number, string> = { [LIVE_SPANS[0]]: '5m ago', [LIVE_SPANS[1]]: '15m ago', [LIVE_SPANS[2]]: '1h ago', [LIVE_SPANS[3]]: '6h ago', [LIVE_SPANS[4]]: '24h ago' }
 // One marker per slot of the track: an object that changes every few seconds reads as a trail, not a stack of 200 dots.
 const MARKER_SLOTS = 120
-const LANES = 5
+const LANES = 4
 const STEP_MS = 5000
-const LANE_HEIGHT = 30
+const LANE_HEIGHT = 32
 
 /** The Timeline's own marker vocabulary: one hue for activity, the shape says what happened. */
 function ChangeGlyph({ type, problem }: { type: string; problem: boolean }) {
@@ -153,20 +153,19 @@ export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; 
         {lanes.map((lane, i) => (
           <div
             key={lane.key}
-            className={clsx('absolute inset-x-0 flex flex-col', motion && freshLanes.has(lane.key) && 'lab-lane-in')}
+            className={clsx('absolute inset-x-0 grid grid-cols-[minmax(0,56%)_minmax(0,1fr)_28px] items-center gap-2.5', motion && freshLanes.has(lane.key) && 'lab-lane-in')}
             style={{ top: i * LANE_HEIGHT, height: LANE_HEIGHT, transition: motion ? `top ${DURATION_NORMAL}ms ${CSS_EASE}` : undefined }}
           >
-            <div className="flex min-w-0 items-center gap-1.5 text-[11px] leading-4" title={`${lane.kind} ${lane.name}`}>
+            <div className="min-w-0 text-[11px] leading-[14px]" title={`${lane.kind} ${lane.name}`}>
               {/* Cut in the middle: generated names differ at the end (…-spoke-a, …-spoke-b). */}
               <span className="flex min-w-0 font-medium text-theme-text-primary">
                 <span className="truncate">{lane.name.length > 16 ? lane.name.slice(0, -8) : lane.name}</span>
                 {lane.name.length > 16 && <span className="shrink-0">{lane.name.slice(-8)}</span>}
               </span>
-              <span className="shrink-0 text-theme-text-tertiary">{lane.kind}</span>
-              <span className="ml-auto shrink-0 tabular-nums text-theme-text-tertiary">{stepAge(now - lane.newest)}</span>
+              <span className="block truncate text-[10px] text-theme-text-tertiary">{lane.kind}</span>
             </div>
             <div className="relative h-3.5">
-              <div className="absolute inset-x-0 top-1/2 h-px bg-theme-border" />
+              <div className="absolute inset-x-0 top-1/2 h-px bg-theme-border/70" />
               {laneMarkers(lane.events, now, span).map(({ event: e, x }) => {
                 return (
                   <span
@@ -183,11 +182,12 @@ export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; 
                 )
               })}
             </div>
+            <span className="text-right text-[11px] tabular-nums text-theme-text-tertiary">{stepAge(now - lane.newest)}</span>
           </div>
         ))}
         {events && lanes.length === 0 && <div className="pt-6 text-center text-xs text-theme-text-tertiary">No changes in the last 24 hours</div>}
       </div>
-      <div className="mt-1 flex items-center justify-between gap-2 border-t border-theme-border/60 pt-1.5 text-[10px] text-theme-text-tertiary">
+      <div className="mt-1 flex items-center justify-between gap-2 pt-1 text-[10px] text-theme-text-tertiary">
         <span className="shrink-0">{SPAN_LABEL[span]}</span>
         <span className="flex min-w-0 items-center gap-2.5 overflow-hidden">
           <span className="inline-flex items-center gap-1"><ChangeGlyph type="add" problem={false} />created</span>
@@ -222,7 +222,7 @@ export function HelmCard({ data, namespaces, onNavigate }: { data?: DashboardHel
   const degraded = (inventory ? all : data.releases).filter(isDegraded)
   const rank = (r: HelmRelease) => (isFailed(r) ? 0 : isPending(r) ? 1 : isDegraded(r) ? 2 : 3)
   // Broken first, then the most recently changed.
-  const shown = [...all].sort((a, b) => rank(a) - rank(b) || Date.parse(b.updated) - Date.parse(a.updated)).slice(0, 4)
+  const shown = [...all].sort((a, b) => rank(a) - rank(b) || Date.parse(b.updated) - Date.parse(a.updated))
   const bad = failed.length + pending.length + degraded.length
   const unread = data.unreadNamespaces || inventory?.storageDenied ? "some namespaces weren’t read" : all.some((r) => r.statusUnreadCount) ? "some workloads’ live status wasn’t read" : undefined
   return (
@@ -236,14 +236,18 @@ export function HelmCard({ data, namespaces, onNavigate }: { data?: DashboardHel
       calmText="All deployed, and their workloads are healthy."
       onNavigate={onNavigate}
     >
-      <div className="space-y-1">
-        {shown.map((r) => {
-          const tone: CardTone = isFailed(r) ? 'crit' : isPending(r) || isDegraded(r) ? 'warn' : 'ok'
-          const why = isFailed(r) || isPending(r) ? r.status : isDegraded(r) ? (r.healthIssue ?? r.healthSummary ?? `resources ${r.resourceHealth}`) : `${r.chart} ${r.chartVersion}`
-          return <AttentionLine key={`${r.namespace}/${r.name}`} tone={tone} name={r.name} reason={why} age={r.updated ? formatCompactAge(r.updated) : undefined} />
-        })}
-        {!inventory && <div className="text-xs text-theme-text-tertiary">Reading releases…</div>}
-      </div>
+      {inventory ? (
+        <FitList
+          rows={shown.map((r) => {
+            const tone: CardTone = isFailed(r) ? 'crit' : isPending(r) || isDegraded(r) ? 'warn' : 'ok'
+            const why = isFailed(r) || isPending(r) ? r.status : isDegraded(r) ? (r.healthIssue ?? r.healthSummary ?? `resources ${r.resourceHealth}`) : `${r.chart} ${r.chartVersion}`
+            return <AttentionLine key={`${r.namespace}/${r.name}`} tone={tone} name={r.name} reason={why} age={r.updated ? formatCompactAge(r.updated) : undefined} />
+          })}
+          more={(n) => `+${n} more ${n === 1 ? 'release' : 'releases'}`}
+        />
+      ) : (
+        <div className="text-xs text-theme-text-tertiary">Reading releases…</div>
+      )}
     </LabCard>
   )
 }
