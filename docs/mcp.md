@@ -114,7 +114,7 @@ using `/mcp` must be updated. Startup output and `/api/capabilities`
 ### Per-request feature disabling
 
 Radar honors the `X-Radar-Disabled-Features` HTTP header per request (a
-comma-separated list from `cost`, `capacity`, `checks`; unknown values are
+comma-separated list from `cost`, `capacity`, `checks`, `traffic`; unknown values are
 ignored, and an absent or empty header disables nothing). Radar Cloud (Hub)
 sets this header on proxied REST and MCP requests to enforce organization
 feature-access rules by role, stripping any client-supplied value first.
@@ -128,13 +128,17 @@ refuses the feature's REST endpoints with HTTP 403 (`code: "feature_not_granted"
 
 - `cost`: Radar Cloud hides and refuses `get_cost` (rightsizing
   `get_rightsizing` stays available); Radar refuses `/api/opencost/*`.
+- `capacity`: has no dedicated MCP tool; Radar refuses `/api/capacity*` and
+  omits Karpenter capacity state from `/api/capabilities`.
 - `checks`: Radar Cloud hides and refuses `get_cluster_audit`,
   `list_vulnerabilities`, and `get_cluster_upgrade_readiness`; Radar omits
   `auditSummary` from `get_resource` and `diagnose` results and refuses
   `/api/audit*`, `/api/settings/audit`, `/api/upgrade-readiness`, and
   `/api/vulnerabilities*`.
-- `capacity`: has no dedicated MCP tool; Radar refuses `/api/capacity*` and
-  omits Karpenter capacity state from `/api/capabilities`.
+- `traffic`: has no dedicated MCP tool; Radar refuses `/api/traffic/*`
+  (including `/api/traffic/flows/stream`) and clears `trafficSummary` in
+  `/api/dashboard` (spec-derived `get_topology` `view=traffic` and `diagnose`
+  are not affected).
 
 **Boundary:** turning a feature off refuses that feature's pages, REST
 endpoints, gated MCP tools (in Radar Cloud), and Radar-derived summaries.
