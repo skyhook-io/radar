@@ -5,6 +5,7 @@ import { fetchJSON as fetchApiJSON, useRadarFeature } from './client'
 import { shouldRetryRadarQuery } from './radarFeatures'
 import { apiUrl, automaticRequestHeaders, getAuthHeaders, getCredentialsMode } from './config'
 import { readErrorBody } from './httpErrors'
+import { useIsFeatureDisabled } from '../context/NavCustomization'
 
 async function fetchJSON<T>(path: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(apiUrl(path), {
@@ -63,11 +64,13 @@ export async function detectTrafficSourcesAgain(queryClient: QueryClient): Promi
 }
 
 export function useTrafficSources() {
+  const trafficDisabled = useIsFeatureDisabled('traffic')
   const queryClient = useQueryClient()
   const query = useQuery<TrafficSourcesResponse>({
     queryKey: ['traffic-sources'],
     queryFn: ({ signal }) => fetchTrafficSources(queryClient, false, signal),
     staleTime: 30000, // 30 seconds
+    enabled: !trafficDisabled,
     retry: 1,
   })
   const detectAgain = useCallback(() => detectTrafficSourcesAgain(queryClient), [queryClient])
@@ -79,6 +82,7 @@ export function useTrafficSources() {
 // a detection up to a couple of minutes old (?recent=1), so browsing workloads
 // does not probe every source on each page.
 export function useTrafficAvailable(enabled = true): boolean {
+  const trafficDisabled = useIsFeatureDisabled('traffic')
   // A workload focus needs the server to name each pod's workload, which
   // shipped with flow records. An older Radar leaves Hubble pods unnamed, so
   // the focus it opened would match nothing.
@@ -88,9 +92,9 @@ export function useTrafficAvailable(enabled = true): boolean {
     queryFn: () => fetchJSON('/traffic/sources?recent=1'),
     staleTime: 2 * 60_000,
     retry: false,
-    enabled: enabled && resolvesWorkloads,
+    enabled: !trafficDisabled && enabled && resolvesWorkloads,
   })
-  return resolvesWorkloads && !!data?.detected?.some(s => s.status === 'available')
+  return !trafficDisabled && resolvesWorkloads && !!data?.detected?.some(s => s.status === 'available')
 }
 
 // What the flows and records queries share: the namespaces in view, the
@@ -128,6 +132,7 @@ export interface UseTrafficFlowsOptions extends TrafficScope {
 }
 
 export function useTrafficFlows(options: UseTrafficFlowsOptions = {}) {
+  const trafficDisabled = useIsFeatureDisabled('traffic')
   const { enabled = true, byPod = false } = options
   const params = trafficScopeParams(options)
   if (byPod) params.set('groupBy', 'pod')
@@ -137,7 +142,7 @@ export function useTrafficFlows(options: UseTrafficFlowsOptions = {}) {
     queryKey: ['traffic-flows', ...trafficScopeKey(options), byPod],
     queryFn: () => fetchJSON(`/traffic/flows${queryString ? `?${queryString}` : ''}`),
     staleTime: 5000, // 5 seconds
-    enabled,
+    enabled: !trafficDisabled && enabled,
     retry: 1,
   })
 }
@@ -195,6 +200,7 @@ export interface UseTrafficRecordsOptions extends TrafficScope {
 // a capped sample of records, so a selected edge is looked up on its own —
 // otherwise a quiet edge on a busy cluster would show nothing.
 export function useTrafficRecords(options: UseTrafficRecordsOptions) {
+  const trafficDisabled = useIsFeatureDisabled('traffic')
   const { enabled = true } = options
   const { guard, gatedKey, support } = useRadarFeature('trafficRecords')
   // Serialized when the selection changes (each refresh), not on every
@@ -219,7 +225,7 @@ export function useTrafficRecords(options: UseTrafficRecordsOptions) {
     queryKey: ['traffic-flows', 'records', ...trafficScopeKey(scope), match, ...gatedKey],
     queryFn: () => guard(() => fetchApiJSON<TrafficRecordsResponse>(`/traffic/flows/records?${params.toString()}`)),
     staleTime: 5000,
-    enabled: enabled && match !== null && !tooLarge && support !== 'unsupported',
+    enabled: !trafficDisabled && enabled && match !== null && !tooLarge && support !== 'unsupported',
     meta: { view },
     // Kept while only the optional exclusions change (a namespace hidden in
     // the sidebar, which the list filters out anyway). Not across another
@@ -232,10 +238,12 @@ export function useTrafficRecords(options: UseTrafficRecordsOptions) {
 
 // Get active traffic source
 export function useActiveTrafficSource() {
+  const trafficDisabled = useIsFeatureDisabled('traffic')
   return useQuery<{ active: string }>({
     queryKey: ['traffic-source-active'],
     queryFn: () => fetchJSON('/traffic/source'),
     staleTime: 60000, // 1 minute
+    enabled: !trafficDisabled,
   })
 }
 
@@ -276,11 +284,12 @@ export function useRefetchTrafficSources() {
 
 // Get traffic connection status
 export function useTrafficConnectionStatus(enabled = true) {
+  const trafficDisabled = useIsFeatureDisabled('traffic')
   return useQuery<TrafficConnectionInfo>({
     queryKey: ['traffic-connection'],
     queryFn: ({ signal }) => fetchJSON('/traffic/connection', signal),
     staleTime: 5000, // 5 seconds
-    enabled,
+    enabled: !trafficDisabled && enabled,
   })
 }
 

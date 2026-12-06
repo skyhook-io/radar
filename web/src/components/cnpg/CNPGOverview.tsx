@@ -21,6 +21,7 @@ import {
 } from '@skyhook-io/k8s-ui'
 import type { SelectedResource } from '../../types'
 import { useConnection } from '../../context/ConnectionContext'
+import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { getApiBase } from '../../api/config'
 import { useRadarFeature } from '../../api/client'
 import { CNPGWorkspaceHeader, CoverageNotice, coverageEmpty, type CNPGScreenProps } from './shared'
@@ -256,9 +257,10 @@ export function CNPGOverview({
   // The view is the list of clusters: all of them unless asked for less.
   const filter: Filter = rawFilter === 'attention' ? 'attention' : 'all'
   // An older Radar's findings lack the posture Checks: its counts would read 0.
+  const checksDisabled = useIsFeatureDisabled('checks')
   const postureFeature = useRadarFeature('cnpgPostureChecks')
   const rawProtect = searchParams.get('protect')
-  const protect = postureFeature.support === 'supported' && (CNPG_POSTURE_FILTERS as readonly string[]).includes(rawProtect ?? '') ? rawProtect as CNPGPostureFilter : null
+  const protect = !checksDisabled && postureFeature.support === 'supported' && (CNPG_POSTURE_FILTERS as readonly string[]).includes(rawProtect ?? '') ? rawProtect as CNPGPostureFilter : null
 
   const rows = useMemo(() => {
     let list = fleet.rows
@@ -366,7 +368,7 @@ export function CNPGOverview({
           <CoverageNotice fleet={fleet} data={data} kinds={['clusters', 'pods', 'backups', 'scheduledBackups', 'objectStores', 'poolers', 'databases', 'databaseRoles', 'publications', 'subscriptions']} includeJobs />
           <CNPGOperatorBanner namespaces={fleet.rows.map((r) => r.namespace)} className="" />
 
-          {postureFeature.upgrade ? (
+          {checksDisabled ? null : postureFeature.upgrade ? (
             <RadarUpgradeNote requirement={postureFeature.upgrade} />
           ) : postureFeature.support === 'supported' ? (
             <PostureSummary posture={fleet.posture} lowerBound={fleet.incompleteKinds.includes('clusters')} active={protect} onToggle={(f) => onSetParams({ protect: protect === f ? null : f })} />

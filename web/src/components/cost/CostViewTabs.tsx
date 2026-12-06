@@ -1,10 +1,13 @@
 import { isRightsizingScanPath } from '../../utils/page-links'
 import { Link, useLocation } from 'react-router-dom'
 import { RightsizingScanLink } from '../rightsizing/RightsizingScanLink'
+import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { clsx } from 'clsx'
 
 export function CostViewTabs() {
   const { pathname, search } = useLocation()
+  const costDisabled = useIsFeatureDisabled('cost')
+  if (costDisabled) return null
   const rightsizing = isRightsizingScanPath(pathname)
   return (
     <div
