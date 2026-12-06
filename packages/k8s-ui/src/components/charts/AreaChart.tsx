@@ -62,10 +62,12 @@ export function AreaChart({ series, color, fillColor, unit, referenceLines, anno
   const dragRef = useRef<{ from: number; to: number } | null>(null)
   const svgRef = useRef<SVGSVGElement>(null)
   const wrapperRef = useRef<HTMLDivElement>(null)
+  const tooltipRef = useRef<HTMLDivElement>(null)
   const [hoverX, setHoverX] = useState<number | null>(null)
   const [keyboardFocus, setKeyboardFocus] = useState(false)
   const [labelsFit, setLabelsFit] = useState(true)
   const [renderedWidth, setRenderedWidth] = useState(0)
+  const [tooltipSize, setTooltipSize] = useState<{ width: number; containerWidth: number } | null>(null)
   const multiSeries = series.length > 1
   const compact = layout === 'compact' || (layout === 'auto' && !labelsFit) || (layout === 'dashboard' && renderedWidth > 0 && renderedWidth < 300)
   const countAxis = isCountUnit(unit)
@@ -251,7 +253,7 @@ export function AreaChart({ series, color, fillColor, unit, referenceLines, anno
     const update = () => {
       const measuredWidth = el.getBoundingClientRect().width
       setLabelsFit(measuredWidth >= ANNOTATION_LABEL_MIN_WIDTH_PX)
-      if (layout === 'dashboard') setRenderedWidth(measuredWidth)
+      if (layout === 'dashboard' || placedAnnotations.length > 0) setRenderedWidth(measuredWidth)
     }
     update()
     const observer = new ResizeObserver(update)
@@ -300,18 +302,80 @@ export function AreaChart({ series, color, fillColor, unit, referenceLines, anno
     }).filter((p): p is NonNullable<typeof p> => p !== null)
 
     const nearbyAnnotations = placedAnnotations.filter(
-      p => Math.abs(p.x - clampedX) <= ANNOTATION_HOVER_TOLERANCE,
+      p => p.annotation.kind === 'change' && Math.abs(p.x - clampedX) <= ANNOTATION_HOVER_TOLERANCE,
     )
+
+    // Use a screen-pixel hit tolerance for restart overlays so narrow drawers
+    // and wide panes feel consistent, and surface only the single nearest marker.
+    const restartTolerance = renderedWidth > 0
+      ? Math.max(ANNOTATION_HOVER_TOLERANCE, (10 / renderedWidth) * width)
+      : ANNOTATION_HOVER_TOLERANCE
+    let nearestRestart: (typeof placedAnnotations)[number] | null = null
+    let nearestRestartDist = Infinity
+    for (const p of placedAnnotations) {
+      if (p.annotation.kind !== 'restart') continue
+      const dist = Math.abs(p.x - clampedX)
+      if (dist <= restartTolerance && dist < nearestRestartDist) {
+        nearestRestartDist = dist
+        nearestRestart = p
+      }
+    }
 
     const shaded = shadedRanges?.find(r => ts >= r.start && ts <= r.end && r.label)
 
-    return { ts, x: clampedX, points, nearbyAnnotations, shaded }
-  }, [hoverX, chartData, placedAnnotations, seriesLabels, marginLeft, plotWidth, marginTop, plotHeight, multiSeries, color, stepSeconds, shadedRanges])
+    return { ts, x: clampedX, points, nearbyAnnotations, nearestRestart, shaded }
+  }, [hoverX, chartData, placedAnnotations, seriesLabels, marginLeft, plotWidth, marginTop, plotHeight, multiSeries, color, stepSeconds, shadedRanges, renderedWidth, width])
 
   const pointerX = useCallback((e: { clientX: number }) => {
     const ctm = svgRef.current?.getScreenCTM()
     return ctm ? (e.clientX - ctm.e) / ctm.a : null
   }, [])
+
+  // Measure rendered tooltip & wrapper width so hover tooltips never clip
+  // past the right or left edge of narrow drawers or dashboard panes.
+  useEffect(() => {
+    if (!hoverData) {
+      setTooltipSize(null)
+      return
+    }
+    const tipEl = tooltipRef.current
+    const wrapEl = wrapperRef.current
+    if (!tipEl || !wrapEl) return
+    const nextWidth = tipEl.getBoundingClientRect().width
+    const nextContainerWidth = wrapEl.getBoundingClientRect().width
+    if (nextWidth > 0 && nextContainerWidth > 0) {
+      setTooltipSize((prev) =>
+        prev && Math.abs(prev.width - nextWidth) < 1 && Math.abs(prev.containerWidth - nextContainerWidth) < 1
+          ? prev
+          : { width: nextWidth, containerWidth: nextContainerWidth },
+      )
+    }
+  }, [hoverData])
+
+  const tooltipStyle = useMemo<React.CSSProperties | undefined>(() => {
+    if (!hoverData) return undefined
+    if (tooltipSize && tooltipSize.containerWidth > 0 && tooltipSize.width > 0) {
+      const { width: tipW, containerWidth: contW } = tooltipSize
+      const cursorPx = (hoverData.x / width) * contW
+      const gap = 12
+      const pad = 4
+      const fitsRight = cursorPx + gap + tipW <= contW - pad
+      const fitsLeft = cursorPx - gap - tipW >= pad
+      let leftPx: number
+      if (fitsRight && (hoverData.x <= width * 0.55 || !fitsLeft)) {
+        leftPx = cursorPx + gap
+      } else if (fitsLeft) {
+        leftPx = cursorPx - gap - tipW
+      } else {
+        leftPx = Math.max(pad, Math.min(contW - tipW - pad, cursorPx - tipW / 2))
+      }
+      return { left: `${Math.round(leftPx)}px` }
+    }
+    return {
+      left: `${(hoverData.x / width) * 100}%`,
+      transform: hoverData.x > width * 0.55 ? 'translateX(calc(-100% - 12px))' : 'translateX(12px)',
+    }
+  }, [hoverData, tooltipSize, width])
 
   const clampX = (x: number) => Math.max(marginLeft, Math.min(marginLeft + plotWidth, x))
   const tsAt = (x: number) => {
@@ -552,10 +616,12 @@ export function AreaChart({ series, color, fillColor, unit, referenceLines, anno
         })}
 
         {/* Annotation markers: a vertical line per recorded instant, labelled
-            in stacked rows at the top of the plot. */}
+            in stacked rows at the top of the plot (restart markers stay subtle
+            without label pills and surface in the hover tooltip). */}
         {placedAnnotations.map((placed, i) => {
+          const isRestart = placed.annotation.kind === 'restart'
           const labelY = marginTop + placed.row * (annotationLabelHeight + 2)
-          const showLabel = labelsFit && !compact && !placed.labelHidden
+          const showLabel = !isRestart && labelsFit && !compact && !placed.labelHidden
           return (
             <g
               key={`annotation-${i}`}
@@ -567,12 +633,20 @@ export function AreaChart({ series, color, fillColor, unit, referenceLines, anno
                 y1={marginTop}
                 x2={placed.x}
                 y2={marginTop + plotHeight}
-                stroke="currentColor"
-                className="text-accent"
-                strokeWidth="1.5"
+                stroke={isRestart ? '#f59e0b' : 'currentColor'}
+                className={isRestart ? undefined : 'text-accent'}
+                strokeWidth={isRestart ? '1.25' : '1.5'}
                 strokeDasharray="3 3"
-                opacity="0.9"
+                opacity={isRestart ? '0.7' : '0.9'}
               />
+              {isRestart && (
+                <circle
+                  cx={placed.x}
+                  cy={marginTop}
+                  r="2.5"
+                  fill="#f59e0b"
+                />
+              )}
               {showLabel && (
                 <>
                   <rect
@@ -664,11 +738,9 @@ export function AreaChart({ series, color, fillColor, unit, referenceLines, anno
       {/* Tooltip outside SVG for HTML rendering */}
       {hoverData && (
         <div
+          ref={tooltipRef}
           className="absolute top-0 pointer-events-none z-10"
-          style={{
-            left: `${(hoverData.x / width) * 100}%`,
-            transform: hoverData.x > width * 0.65 ? 'translateX(calc(-100% - 12px))' : 'translateX(12px)',
-          }}
+          style={tooltipStyle}
         >
           <div className="bg-theme-surface border border-theme-border rounded-lg shadow-lg px-3 py-2 text-xs whitespace-nowrap">
             <div className="text-theme-text-tertiary mb-1.5 font-mono">
@@ -700,6 +772,20 @@ export function AreaChart({ series, color, fillColor, unit, referenceLines, anno
                 </span>
               </div>
             ))}
+            {hoverData.nearestRestart && (
+              <div className="flex items-center gap-2 py-0.5 mt-1 pt-1 border-t border-theme-border/60">
+                <span className="w-2 h-2 rounded-full shrink-0 bg-amber-500" />
+                <span className="text-amber-600 dark:text-amber-400 shrink-0">Restart</span>
+                {hoverData.nearestRestart.annotation.detail && (
+                  <span className="text-theme-text-secondary font-mono max-w-[140px] truncate">
+                    {hoverData.nearestRestart.annotation.detail}
+                  </span>
+                )}
+                <span className="text-theme-text-primary font-mono ml-auto pl-2 shrink-0 tabular-nums">
+                  {hoverData.nearestRestart.annotation.label}
+                </span>
+              </div>
+            )}
           </div>
         </div>
       )}

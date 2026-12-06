@@ -16,6 +16,10 @@ export interface PlacedAnnotation {
 export const ANNOTATION_LABEL_MAX_CHARS = 28
 export const ANNOTATION_LABEL_ROWS = 3
 const LABEL_GAP = 6
+// Parallel restarts and CPU/memory queries run with independent server clocks;
+// allow a brief right-edge skew so a restart in the final bucket isn't dropped
+// when its query finishes a few seconds after the chart query.
+const RESTART_RIGHT_EDGE_SKEW_SECONDS = 15
 
 export function truncateAnnotationLabel(label: string): string {
   return label.length > ANNOTATION_LABEL_MAX_CHARS
@@ -36,14 +40,24 @@ export function layoutAnnotations(
   plot: { left: number; right: number },
 ): PlacedAnnotation[] {
   const inWindow = annotations
-    .filter(a => Number.isFinite(a.timestamp) && a.timestamp >= domain.minTs && a.timestamp <= domain.maxTs)
-    .map(a => ({ annotation: a, x: toX(a.timestamp) }))
+    .filter(a =>
+      Number.isFinite(a.timestamp) &&
+      a.timestamp >= domain.minTs &&
+      (a.timestamp <= domain.maxTs ||
+        (a.kind === 'restart' && a.timestamp <= domain.maxTs + RESTART_RIGHT_EDGE_SKEW_SECONDS)),
+    )
+    .map(a => ({ annotation: a, x: toX(Math.min(a.timestamp, domain.maxTs)) }))
     .sort((a, b) => a.x - b.x)
   const rowEnds: number[] = []
   return inWindow.map(({ annotation, x }) => {
     const labelText = truncateAnnotationLabel(annotation.label)
     const labelWidth = labelText.length * 6.5 + 10
     const start = Math.max(plot.left, Math.min(plot.right - labelWidth, x + 4))
+    // Restart markers render as lightweight vertical lines without top label
+    // pills so they never compete for pill rows or clutter metric waveforms.
+    if (annotation.kind === 'restart') {
+      return { annotation, x, labelX: start, row: -1, labelText, labelWidth, labelHidden: true }
+    }
     let row = rowEnds.findIndex(end => end + LABEL_GAP <= start)
     if (row === -1) {
       if (rowEnds.length >= ANNOTATION_LABEL_ROWS) {

@@ -116,3 +116,19 @@ it('keeps an empty chart selectable when an explicit valid domain supplies its b
   await pointer(plot, 'pointerup', 960)
   expect(selected).toHaveBeenCalledWith({ start: 1000, end: 1600 })
 })
+
+it('shows nearest restart below metric values with truncatable detail and non-truncating label', async () => {
+  const plot = await render({
+    annotations: [
+      { timestamp: 1000, label: '×2 · 04:00 PM', detail: 'very-long-sidecar-container-name', kind: 'restart' },
+    ],
+  })
+  await pointer(plot, 'pointermove', 84)
+  const tooltip = host.querySelector('.pointer-events-none.absolute')!
+  expect(tooltip).not.toBeNull()
+  expect(tooltip.textContent).toContain('Restart')
+  expect(tooltip.textContent).toContain('very-long-sidecar-container-name')
+  expect(tooltip.textContent).toContain('×2 · 04:00 PM')
+  expect(tooltip.innerHTML).toContain('truncate">very-long-sidecar-container-name<')
+  expect(tooltip.innerHTML).toContain('shrink-0 tabular-nums">×2 · 04:00 PM<')
+})
