@@ -233,10 +233,10 @@ export function HelmCard({ data, namespaces, onNavigate }: { data?: DashboardHel
       status={failed.length ? `${failed.length} failed` : pending.length ? `${pending.length} pending` : degraded.length ? `${degraded.length} unhealthy` : `${data.total} releases`}
       calm={bad === 0}
       partial={unread}
-      calmText={<><span className="font-medium text-theme-text-primary">{data.total} releases</span>, all deployed and their workloads healthy.</>}
+      calmText="All deployed, and their workloads are healthy."
       onNavigate={onNavigate}
     >
-      <div className="mt-auto space-y-1">
+      <div className="space-y-1">
         {shown.map((r) => {
           const tone: CardTone = isFailed(r) ? 'crit' : isPending(r) || isDegraded(r) ? 'warn' : 'ok'
           const why = isFailed(r) || isPending(r) ? r.status : isDegraded(r) ? (r.healthIssue ?? r.healthSummary ?? `resources ${r.resourceHealth}`) : `${r.chart} ${r.chartVersion}`
@@ -295,7 +295,7 @@ export function GitOpsCard({ data, apiResources, showWhenAbsent, onNavigate }: {
         )}
         <BarRow label="Health" value={`${healthy}/${rows.length}`} parts={[{ value: healthy, tone: 'ok' }, { value: degraded, tone: 'warn' }, { value: unhealthy, tone: 'crit' }, { value: rows.length - healthy - degraded - unhealthy, tone: 'quiet' }]} />
       </div>
-      <div className="mt-auto space-y-1 pt-3">
+      <div className="space-y-1 pt-3">
         {bad.slice(0, 2).map((r) => (
           <AttentionLine key={r.name} tone={levelTone(r.level)} name={r.name} reason={[r.health, r.sync].filter(Boolean).join(' · ') || r.level} />
         ))}
@@ -332,7 +332,7 @@ export function RolloutsCard({ apiResources, onNavigateToKind }: { apiResources?
       status={degraded.length ? `${degraded.length} degraded` : moving.length ? `${moving.length} in progress` : `${rollouts.length} rollouts`}
       calm={moving.length === 0 && degraded.length === 0 && unreported.length === 0}
       partial={unreported.length ? `${unreported.length} report no phase yet` : undefined}
-      calmText={<><span className="font-medium text-theme-text-primary">{rollouts.length} rollouts</span>, all on their stable version.</>}
+      calmText="All on their stable version."
       onNavigate={() => onNavigateToKind('rollouts', 'argoproj.io')}
     >
       <div className="space-y-2.5">
@@ -358,7 +358,7 @@ export function RolloutsCard({ apiResources, onNavigateToKind }: { apiResources?
           )
         })}
       </div>
-      <div className="mt-auto flex gap-6 pt-3">
+      <div className="flex gap-6 pt-3">
         <Figure value={rollouts.length} label="rollouts" />
         <Figure value={paused.length} label="paused" tone={paused.length ? 'warn' : undefined} />
         <Figure value={degraded.length} label="degraded" tone={degraded.length ? 'crit' : undefined} />
@@ -385,7 +385,7 @@ export function PostgresCard({ namespaces, apiResources }: { namespaces: string[
       status={attention.length ? `${fleet.attentionCount} need attention` : `${fleet.rows.length} clusters`}
       calm={attention.length === 0}
       partial={incomplete}
-      calmText={<><span className="font-medium text-theme-text-primary">{fleet.rows.length} clusters</span>, all instances ready; no backup or archiving failures reported.</>}
+      calmText="All instances ready; no backup or archiving failures reported."
       onNavigate={() => navigate('/cnpg')}
     >
       <div className="space-y-1.5">
@@ -552,9 +552,9 @@ export function StorageCard({ data, onNavigateToKind }: { data: DashboardRespons
       title="Storage"
       art="storage"
       tone={lost > 0 ? 'crit' : p.pending ? 'warn' : 'ok'}
-      status={lost > 0 ? `${lost} not bound` : p.pending ? `${p.pending} pending` : `${p.total} volumes`}
+      status={lost > 0 ? `${lost} not bound` : p.pending ? `${p.pending} pending` : `${p.total} volume claims`}
       calm={p.pending === 0 && lost === 0}
-      calmText={<><span className="font-medium text-theme-text-primary">{p.total} volume claims</span>, all bound.</>}
+      calmText="All bound."
       onNavigate={() => onNavigateToKind('persistentvolumeclaims')}
     >
       <SplitBar parts={[{ value: p.bound, tone: 'ok' }, { value: p.pending, tone: 'warn' }, { value: lost, tone: 'crit' }]} />
@@ -661,7 +661,7 @@ export function ChecksCard({ data, onNavigate }: { data: DashboardResponse; onNa
         <Figure value={a.warning} label="medium" tone={a.warning ? 'warn' : undefined} />
         <Figure value={a.passing} label="passing" />
       </div>
-      <div className="mt-auto space-y-0.5 pt-3">
+      <div className="space-y-0.5 pt-3">
         {cats.map(([name, c]) => (
           <div key={name} className="flex justify-between text-xs">
             <span className="text-theme-text-secondary">{name}</span>
