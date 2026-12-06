@@ -17,8 +17,9 @@ const PAGE = 50
 // Problems open on arrival only while there are few enough to read at once.
 const MAX_OPEN_PROBLEMS = 3
 
-// A pause or a dry run is the operator's choice, not a problem, so both read
-// as neutral context.
+// Color marks what needs attention. A pause or a dry run is the operator's
+// choice, and waiting or running the previous version is a rollout's normal
+// course, so these read as neutral.
 const STATE_TONE: Record<SveltosTargetState, { badge: BadgeSeverity; dot: StatusTone }> = {
   failed: { badge: 'error', dot: 'unhealthy' },
   conflict: { badge: 'error', dot: 'unhealthy' },
@@ -26,7 +27,7 @@ const STATE_TONE: Record<SveltosTargetState, { badge: BadgeSeverity; dot: Status
   blocked: { badge: 'warning', dot: 'degraded' },
   provisioning: { badge: 'info', dot: 'neutral' },
   waiting: { badge: 'neutral', dot: 'neutral' },
-  previous: { badge: 'info', dot: 'neutral' },
+  previous: { badge: 'neutral', dot: 'neutral' },
   'not-started': { badge: 'neutral', dot: 'unknown' },
   unknown: { badge: 'neutral', dot: 'unknown' },
   paused: { badge: 'neutral', dot: 'unknown' },
@@ -135,7 +136,7 @@ export function SveltosTargetList({
   return (
     <div className="space-y-3">
       {delivery.rolloutHaltedBy.length > 0 && (
-        <AlertBanner variant="warning" title="Rollout halted"
+        <AlertBanner variant="alert" title="Rollout halted"
           message={`Updates are failing on ${delivery.rolloutHaltedBy.map(ref => ref.name).join(', ')}. The rollout has no free slots.`} />
       )}
       {selected && !selectedRow && !loading && (
