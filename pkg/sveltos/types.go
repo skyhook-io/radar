@@ -4,6 +4,7 @@
 package sveltos
 
 import (
+	"errors"
 	"slices"
 
 	"github.com/skyhook-io/radar/pkg/resourceapi"
@@ -24,6 +25,8 @@ const (
 
 	// DefaultByteBudget is the default pre-serialization JSON size cap (2 MiB).
 	DefaultByteBudget = 2 << 20
+	// MinByteBudget is the minimum byte budget enforced by BuildProfileDetail (4 KiB).
+	MinByteBudget = 4 << 10
 	// MaxProblemTargets is the maximum number of non-delivered targets embedded per profile in Overview.
 	MaxProblemTargets = 10
 	// DefaultTargetsLimit is the default page size for BuildProfileDetail.
@@ -32,7 +35,17 @@ const (
 	MaxTargetsLimit = 200
 	// MaxDiagnosticBytes caps repeated diagnostic strings (reasons, failure messages, annotations).
 	MaxDiagnosticBytes = 4096
+	// MaxSpecSummaryItems caps each SpecSummary list, selector collection, and profile dependency list.
+	MaxSpecSummaryItems = 50
+	// MaxEnvelopeAnnotations caps the number of annotations included in ProfileDetail.
+	MaxEnvelopeAnnotations = 50
+	// MaxEnvelopeLabels caps the number of labels included in ProfileDetail.
+	MaxEnvelopeLabels = 50
 )
+
+// ErrDetailTooLarge is returned by BuildProfileDetail when the required minimum
+// response (envelope plus first target row and any pinned target) exceeds the byte budget.
+var ErrDetailTooLarge = errors.New("profile detail exceeds byte budget")
 
 const dryRunLabel = "Dry run · nothing applied"
 
@@ -474,7 +487,8 @@ type ProfileDetailInput struct {
 	Query         string
 	StateFilter   TargetState
 	Coverage      map[string]*resourceapi.Coverage
-	// ByteBudget caps the serialized ProfileDetail JSON size. 0 disables packing truncation.
+	// ByteBudget caps the serialized ProfileDetail JSON size. Defaults to
+	// DefaultByteBudget when <= 0 and is floored at MinByteBudget.
 	ByteBudget int
 }
 
@@ -487,8 +501,10 @@ type LabelSelectorRequirement struct {
 
 // LabelSelector summarizes a profile's spec.clusterSelector.
 type LabelSelector struct {
-	MatchLabels      map[string]string          `json:"matchLabels,omitempty"`
-	MatchExpressions []LabelSelectorRequirement `json:"matchExpressions,omitempty"`
+	MatchLabels           map[string]string          `json:"matchLabels,omitempty"`
+	MatchLabelsTotal      int                        `json:"matchLabelsTotal,omitempty"`
+	MatchExpressions      []LabelSelectorRequirement `json:"matchExpressions,omitempty"`
+	MatchExpressionsTotal int                        `json:"matchExpressionsTotal,omitempty"`
 }
 
 // PolicyRefSummary summarizes one spec.policyRefs entry.
@@ -520,13 +536,18 @@ type KustomizationRefSummary struct {
 
 // SpecSummary holds the safe, inline-config-free summary of a profile spec.
 type SpecSummary struct {
-	ClusterSelector   *LabelSelector            `json:"clusterSelector,omitempty"`
-	ClusterRefs       []ClusterRef              `json:"clusterRefs,omitempty"`
-	SetRefs           []string                  `json:"setRefs,omitempty"`
-	HelmCharts        []HelmChartSummary        `json:"helmCharts,omitempty"`
-	PolicyRefs        []PolicyRefSummary        `json:"policyRefs,omitempty"`
-	KustomizationRefs []KustomizationRefSummary `json:"kustomizationRefs,omitempty"`
-	SuspensionReason  string                    `json:"suspensionReason,omitempty"`
+	ClusterSelector        *LabelSelector            `json:"clusterSelector,omitempty"`
+	ClusterRefs            []ClusterRef              `json:"clusterRefs,omitempty"`
+	ClusterRefsTotal       int                       `json:"clusterRefsTotal,omitempty"`
+	SetRefs                []string                  `json:"setRefs,omitempty"`
+	SetRefsTotal           int                       `json:"setRefsTotal,omitempty"`
+	HelmCharts             []HelmChartSummary        `json:"helmCharts,omitempty"`
+	HelmChartsTotal        int                       `json:"helmChartsTotal,omitempty"`
+	PolicyRefs             []PolicyRefSummary        `json:"policyRefs,omitempty"`
+	PolicyRefsTotal        int                       `json:"policyRefsTotal,omitempty"`
+	KustomizationRefs      []KustomizationRefSummary `json:"kustomizationRefs,omitempty"`
+	KustomizationRefsTotal int                       `json:"kustomizationRefsTotal,omitempty"`
+	SuspensionReason       string                    `json:"suspensionReason,omitempty"`
 }
 
 // FeatureDetail is the evaluated per-feature status inside TargetDetail and SummaryDrawerFacts.
@@ -595,15 +616,19 @@ type ProfileDetail struct {
 	OwnerReferences        []OwnerRef                       `json:"ownerReferences,omitempty"`
 	Relationships          *topology.Relationships          `json:"relationships,omitempty"`
 	SpecSummary            SpecSummary                      `json:"specSummary"`
+	EnvelopeTruncated      []string                         `json:"envelopeTruncated,omitempty"`
 	Targets                []TargetDetail                   `json:"targets"`
 	TargetsTotal           int                              `json:"targetsTotal"`
 	Offset                 int                              `json:"offset"`
 	Limit                  int                              `json:"limit"`
+	NextOffset             *int                             `json:"nextOffset,omitempty"`
 	HasMore                bool                             `json:"hasMore"`
+	PinnedTarget           *TargetDetail                    `json:"pinnedTarget,omitempty"`
 	PinnedTargetMissing    bool                             `json:"pinnedTargetMissing,omitempty"`
 	Cleanup                []CleanupRecord                  `json:"cleanup"`
 	CleanupTotal           int                              `json:"cleanupTotal,omitempty"`
 	CleanupTruncated       bool                             `json:"cleanupTruncated,omitempty"`
+	PinnedCleanup          *CleanupRecord                   `json:"pinnedCleanup,omitempty"`
 	Coverage               map[string]*resourceapi.Coverage `json:"coverage"`
 }
 

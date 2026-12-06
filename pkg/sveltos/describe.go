@@ -41,6 +41,8 @@ func describeProfile(u *unstructured.Unstructured) *ProfileDrawerFacts {
 		tier = &v
 	}
 
+	specSummary, _ := extractSpecSummary(u)
+
 	return &ProfileDrawerFacts{
 		MatchingCount:          len(matching),
 		TargetsNotEvaluated:    targetsNotEvaluated,
@@ -50,7 +52,7 @@ func describeProfile(u *unstructured.Unstructured) *ProfileDrawerFacts {
 		PauseAnnotationPresent: pauseAnn,
 		PauseState:             pauseState,
 		ReconciliationLabel:    reconLabel,
-		SpecSummary:            extractSpecSummary(u),
+		SpecSummary:            specSummary,
 		MaxUpdate:              nestedMaxUpdate(u.Object),
 		Tier:                   tier,
 		DependsOn:              nestedStringSlice(u.Object, "spec", "dependsOn"),

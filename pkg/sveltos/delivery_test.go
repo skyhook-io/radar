@@ -1099,3 +1099,70 @@ func TestHelmReleaseBadgeUsesSummarySnapshotSyncMode(t *testing.T) {
 			dDryRun.Targets[0].Detail.State, dDryRun.Targets[0].Detail.HelmReleases)
 	}
 }
+
+func TestRepeatsFeatureFailureUsesClippedText(t *testing.T) {
+	profile := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "helm-app", "uid": "helm-app-uid"},
+		"spec":       map[string]any{"syncMode": "Continuous"},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"},
+			},
+		},
+	}}
+	makeSummary := func(featureErr, releaseErr string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterSummary",
+			"metadata": map[string]any{
+				"name":      "helm-app-sveltos-spoke-a",
+				"namespace": "fleet",
+				"ownerReferences": []any{
+					map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "helm-app", "uid": "helm-app-uid"},
+				},
+			},
+			"spec": map[string]any{
+				"clusterName":      "spoke-a",
+				"clusterNamespace": "fleet",
+				"clusterType":      "Sveltos",
+			},
+			"status": map[string]any{
+				"featureSummaries": []any{
+					map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": featureErr},
+				},
+				"helmReleaseSummaries": []any{
+					map[string]any{
+						"releaseNamespace": "apps",
+						"releaseName":      "app",
+						"status":           "Managing",
+						"chartVersion":     "1.0.0",
+						"failureMessage":   releaseErr,
+					},
+				},
+			},
+		}}
+	}
+	fleetRead := ScopeReadFromCoverage(fleetCoverage())
+
+	// Feature error loses its "permission denied" suffix when clipped, so the
+	// release error is no longer repeated in the sent feature text.
+	clippedSum := makeSummary(strings.Repeat("x", 5000)+"permission denied", "permission denied")
+	dClipped := ReadDelivery(profile, []*unstructured.Unstructured{clippedSum}, fleetRead)
+	rel := dClipped.Targets[0].Detail.HelmReleases[0]
+	if rel.RepeatsFeatureFailure || rel.FailureMessage != "permission denied" {
+		t.Fatalf("clipped feature failure should not suppress release error: repeats=%v msg=%q", rel.RepeatsFeatureFailure, rel.FailureMessage)
+	}
+	facts := DescribeObject(clippedSum)
+	if facts == nil || facts.Summary == nil || facts.Summary.HelmReleases[0].RepeatsFeatureFailure {
+		t.Fatalf("DescribeObject clipped feature failure should not set RepeatsFeatureFailure: %+v", facts)
+	}
+
+	// Unclipped matching suffix still marks RepeatsFeatureFailure=true.
+	shortSum := makeSummary("upgrade failed: permission denied\n", "permission denied")
+	dShort := ReadDelivery(profile, []*unstructured.Unstructured{shortSum}, fleetRead)
+	if !dShort.Targets[0].Detail.HelmReleases[0].RepeatsFeatureFailure {
+		t.Fatalf("expected RepeatsFeatureFailure=true when unclipped feature text ends with release error")
+	}
+}

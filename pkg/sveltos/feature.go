@@ -211,7 +211,7 @@ func evaluateHelmReleases(summary *unstructured.Unstructured, features []Effecti
 	var helmFailure string
 	for _, f := range features {
 		if f.FeatureID == "Helm" {
-			helmFailure = strings.TrimRightFunc(f.FailureMessage, unicode.IsSpace)
+			helmFailure = strings.TrimRightFunc(truncateDiagnostic(f.FailureMessage, MaxDiagnosticBytes), unicode.IsSpace)
 			break
 		}
 	}
@@ -223,7 +223,11 @@ func evaluateHelmReleases(summary *unstructured.Unstructured, features []Effecti
 			conflicts = append(conflicts, r)
 		}
 		failure := strings.TrimSpace(r.failureMessage)
-		repeats := failure != "" && strings.HasSuffix(helmFailure, failure)
+		sentFailure := truncateDiagnostic(r.failureMessage, MaxDiagnosticBytes)
+		sentFailureTrimmed := strings.TrimSpace(sentFailure)
+		// Compare against the clipped text actually sent so a truncated feature
+		// message never suppresses an actionable release error suffix.
+		repeats := sentFailureTrimmed != "" && strings.HasSuffix(helmFailure, sentFailureTrimmed)
 		installFailed := failure != "" && r.status == "Managing" && r.chartVersion == "" &&
 			hasMatchingInstallChart(summary, r.releaseNamespace, r.releaseName)
 
@@ -251,7 +255,7 @@ func evaluateHelmReleases(summary *unstructured.Unstructured, features []Effecti
 			ChartVersion:          r.chartVersion,
 			LatestVersion:         r.latestVersion,
 			ConflictMessage:       truncateDiagnostic(r.conflictMessage, MaxDiagnosticBytes),
-			FailureMessage:        truncateDiagnostic(r.failureMessage, MaxDiagnosticBytes),
+			FailureMessage:        sentFailure,
 			RepeatsFeatureFailure: repeats,
 		})
 	}
