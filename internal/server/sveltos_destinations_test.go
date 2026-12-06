@@ -326,13 +326,14 @@ func TestSveltosDestinationsNoSecretCollection(t *testing.T) {
 }
 
 func TestSveltosInstalledFromDiscovery(t *testing.T) {
-	discoveryWith := func(groups ...string) *k8s.ResourceDiscovery {
+	discoveryWith := func(groupKinds ...string) *k8s.ResourceDiscovery {
 		client := fake.NewClientset()
 		fakeDisc := client.Discovery().(*fakediscovery.FakeDiscovery)
-		for _, group := range groups {
+		for _, groupKind := range groupKinds {
+			group, kind, _ := strings.Cut(groupKind, "/")
 			fakeDisc.Resources = append(fakeDisc.Resources, &metav1.APIResourceList{
 				GroupVersion: group + "/v1beta1",
-				APIResources: []metav1.APIResource{{Name: "widgets", Kind: "Widget", Namespaced: true, Verbs: metav1.Verbs{"list"}}},
+				APIResources: []metav1.APIResource{{Name: strings.ToLower(kind) + "s", Kind: kind, Namespaced: true, Verbs: metav1.Verbs{"list"}}},
 			})
 		}
 		core, err := k8score.NewResourceDiscovery(fakeDisc)
@@ -345,13 +346,16 @@ func TestSveltosInstalledFromDiscovery(t *testing.T) {
 	if got := sveltosInstalled(nil); got != nil {
 		t.Fatalf("no discovery must be unknown, got %v", *got)
 	}
-	if got := sveltosInstalled(discoveryWith("lib.projectsveltos.io")); got == nil || !*got {
-		t.Fatalf("Sveltos group served: want installed, got %v", got)
+	if got := sveltosInstalled(discoveryWith("lib.projectsveltos.io/SveltosCluster")); got == nil || !*got {
+		t.Fatalf("registrations served: want installed, got %v", got)
 	}
-	if got := sveltosInstalled(discoveryWith("config.projectsveltos.io")); got == nil || !*got {
+	if got := sveltosInstalled(discoveryWith("config.projectsveltos.io/ClusterProfile")); got == nil || !*got {
 		t.Fatalf("profiles alone can target Cluster API clusters: want installed, got %v", got)
 	}
-	if got := sveltosInstalled(discoveryWith("apps.example.io")); got == nil || *got {
+	if got := sveltosInstalled(discoveryWith("lib.projectsveltos.io/Classifier", "lib.projectsveltos.io/HealthCheck")); got == nil || *got {
+		t.Fatalf("a managed cluster with only the agent's APIs is not a management cluster, got %v", got)
+	}
+	if got := sveltosInstalled(discoveryWith("apps.example.io/Widget")); got == nil || *got {
 		t.Fatalf("complete discovery without Sveltos: want absent, got %v", got)
 	}
 }
