@@ -1078,7 +1078,7 @@ export function ResourceRendererDispatch({
   const sidebarContent = showCommonSections && (
     useFullscreenCards ? (
       <>
-        <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface p-4 shadow-theme-sm [&>div]:border-0 [&>div]:pb-0 empty:hidden @[1580px]/fs-overview:row-span-2">
+        <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface p-4 shadow-theme-sm [&>div]:border-0 [&>div]:pb-0 empty:hidden">
           <RelatedResourcesSection relationships={sidebarRelationships} onNavigate={onNavigate} kind={kind} trackedBy={trackedBy} />
         </div>
         {kind !== 'events' && (

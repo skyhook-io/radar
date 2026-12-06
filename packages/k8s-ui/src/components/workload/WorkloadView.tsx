@@ -2474,7 +2474,7 @@ function InfoTab({
             </button>
           )}
           renderSidebar={(sidebarSections) => (
-            <div className="mt-4 space-y-4 @[960px]/fs-overview:mt-0 @[960px]/fs-overview:w-[360px] @[1240px]/fs-overview:w-[410px] @[1580px]/fs-overview:w-[700px] @[1950px]/fs-overview:w-[860px] @[1580px]/fs-overview:grid @[1580px]/fs-overview:grid-cols-2 @[1580px]/fs-overview:grid-rows-[auto_1fr] @[1580px]/fs-overview:items-start @[1580px]/fs-overview:gap-4 @[1580px]/fs-overview:space-y-0 @[960px]/fs-overview:shrink-0">
+            <div className="mt-4 space-y-4 @[960px]/fs-overview:mt-0 @[960px]/fs-overview:w-[360px] @[1280px]/fs-overview:w-[400px] @[1800px]/fs-overview:w-[440px] @[960px]/fs-overview:shrink-0">
               {sidebarSections}
             </div>
           )}
