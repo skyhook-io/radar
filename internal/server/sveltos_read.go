@@ -131,11 +131,23 @@ func (s *Server) readSveltosKind(
 	spec sveltosKindSpec,
 	requested []string,
 ) sveltosKindRead {
+	return readSveltosKindWithAuth(r.Context(), s.sveltosReadAuth(r), conn, started, startedDynamic, spec, requested)
+}
+
+func readSveltosKindWithAuth(
+	ctx context.Context,
+	readAuth SveltosReadAuth,
+	conn *k8s.Connection,
+	started *k8s.ResourceCache,
+	startedDynamic *k8s.DynamicResourceCache,
+	spec sveltosKindSpec,
+	requested []string,
+) sveltosKindRead {
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		return sveltosKindRead{Changed: true}
 	}
 
-	target, namespaces, scopeAll, earlyCov, changed := s.authorizeSveltosKindList(r, conn, started, startedDynamic, spec, requested)
+	target, namespaces, scopeAll, earlyCov, changed := authorizeSveltosKindList(ctx, readAuth, conn, started, startedDynamic, spec, requested)
 	if changed {
 		return sveltosKindRead{Changed: true}
 	}
@@ -143,11 +155,12 @@ func (s *Server) readSveltosKind(
 		return sveltosKindRead{Coverage: earlyCov, ScopeRead: zeroScopeRead()}
 	}
 
-	return s.collectSveltosDynamicList(r.Context(), conn, started, startedDynamic, spec, target, namespaces, scopeAll)
+	return collectSveltosDynamicList(ctx, conn, started, startedDynamic, spec, target, namespaces, scopeAll)
 }
 
-func (s *Server) authorizeSveltosKindList(
-	r *http.Request,
+func authorizeSveltosKindList(
+	ctx context.Context,
+	readAuth SveltosReadAuth,
 	conn *k8s.Connection,
 	started *k8s.ResourceCache,
 	startedDynamic *k8s.DynamicResourceCache,
@@ -156,7 +169,7 @@ func (s *Server) authorizeSveltosKindList(
 ) (target listTarget, namespaces []string, scopeAll bool, earlyCov *resourceapi.Coverage, changed bool) {
 	if spec.ClusterScoped {
 		target = listTarget{clusterScoped: true}
-		allowed, checked := s.canReadDecision(r, spec.Group, spec.Resource, "", "list")
+		allowed, checked := readAuth.canReadDecision(ctx, spec.Group, spec.Resource, "", "list")
 		if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 			return target, nil, false, nil, true
 		}
@@ -175,11 +188,11 @@ func (s *Server) authorizeSveltosKindList(
 		return target, nil, false, nil, false
 	}
 
-	if spec.RequirePerKindListSAR && auth.UserFromContext(r.Context()) != nil {
-		return s.authorizeSveltosPerKindNamespacedList(r, conn, started, startedDynamic, spec, requested)
+	if spec.RequirePerKindListSAR && auth.UserFromContext(ctx) != nil {
+		return authorizeSveltosPerKindNamespacedList(ctx, readAuth, conn, started, startedDynamic, spec, requested)
 	}
 
-	selection, selCode := s.requestNamespaceSelection(r, started, requested)
+	selection, selCode := readAuth.namespaceSelection(ctx, conn, started, requested)
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		return listTarget{}, nil, false, nil, true
 	}
@@ -207,7 +220,7 @@ func (s *Server) authorizeSveltosKindList(
 	// Honor exact-access gating if discovery/config marks this kind exact.
 	if resourceGroup, exactResource := k8s.ExactNamespaceAccessResource(conn.Discovery(), spec.Resource, spec.Group); exactResource != "" {
 		if target.namespaces == nil {
-			allowed, checked := s.canReadDecision(r, resourceGroup, exactResource, "", "list")
+			allowed, checked := readAuth.canReadDecision(ctx, resourceGroup, exactResource, "", "list")
 			if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 				return target, nil, false, nil, true
 			}
@@ -225,7 +238,7 @@ func (s *Server) authorizeSveltosKindList(
 				return target, nil, false, cov, false
 			}
 		} else if len(target.namespaces) > 0 {
-			allowed, denied, unchecked := s.partitionNamespacesByCanRead(r, resourceGroup, exactResource, "list", target.namespaces)
+			allowed, denied, unchecked := readAuth.partitionNamespacesByCanRead(ctx, resourceGroup, exactResource, "list", target.namespaces)
 			if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 				return target, nil, false, nil, true
 			}
@@ -263,8 +276,9 @@ func (s *Server) authorizeSveltosKindList(
 // readWorkspaceKind's gate: namespace visibility (e.g. `list pods`) does not
 // imply registration visibility, and unscoped reads never disclose hidden
 // namespace names.
-func (s *Server) authorizeSveltosPerKindNamespacedList(
-	r *http.Request,
+func authorizeSveltosPerKindNamespacedList(
+	ctx context.Context,
+	readAuth SveltosReadAuth,
 	conn *k8s.Connection,
 	started *k8s.ResourceCache,
 	startedDynamic *k8s.DynamicResourceCache,
@@ -277,7 +291,7 @@ func (s *Server) authorizeSveltosPerKindNamespacedList(
 		pin = &p
 	}
 
-	clusterAllowed, clusterChecked := s.canReadDecision(r, spec.Group, spec.Resource, "", "list")
+	clusterAllowed, clusterChecked := readAuth.canReadDecision(ctx, spec.Group, spec.Resource, "", "list")
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		return listTarget{}, nil, false, nil, true
 	}
@@ -333,7 +347,7 @@ func (s *Server) authorizeSveltosPerKindNamespacedList(
 	// Cluster-wide list denied: check per-namespace list SAR.
 	if requested != nil {
 		named := slices.Compact(slices.Sorted(slices.Values(slices.Clone(requested))))
-		allowed, denied, unchecked := s.partitionNamespacesByCanRead(r, spec.Group, spec.Resource, "list", named)
+		allowed, denied, unchecked := readAuth.partitionNamespacesByCanRead(ctx, spec.Group, spec.Resource, "list", named)
 		if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 			return listTarget{}, nil, false, nil, true
 		}
@@ -388,7 +402,7 @@ func (s *Server) authorizeSveltosPerKindNamespacedList(
 	} else {
 		candidates = namespaceNamesInCache(started)
 		if len(candidates) == 0 {
-			if ceiling, failed := s.getUserNamespacesWithStatus(r, nil); !failed && len(ceiling) > 0 {
+			if ceiling, failed := readAuth.userNamespacesStatus(ctx); !failed && len(ceiling) > 0 {
 				candidates = ceiling
 			}
 		}
@@ -403,7 +417,7 @@ func (s *Server) authorizeSveltosPerKindNamespacedList(
 		return listTarget{}, nil, false, cov, false
 	}
 
-	allowed, denied, unchecked := s.partitionNamespacesByCanRead(r, spec.Group, spec.Resource, "list", candidates)
+	allowed, denied, unchecked := readAuth.partitionNamespacesByCanRead(ctx, spec.Group, spec.Resource, "list", candidates)
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		return listTarget{}, nil, false, nil, true
 	}
@@ -447,7 +461,7 @@ func (s *Server) authorizeSveltosPerKindNamespacedList(
 	return target, allowed, false, nil, false
 }
 
-func (s *Server) collectSveltosDynamicList(
+func collectSveltosDynamicList(
 	ctx context.Context,
 	conn *k8s.Connection,
 	started *k8s.ResourceCache,

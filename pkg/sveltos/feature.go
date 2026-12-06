@@ -28,10 +28,10 @@ func EffectiveFeatureState(f map[string]any, dryRun bool) EffectiveFeature {
 	consecutiveFailures, _ := nestedInt64(f, "consecutiveFailures")
 	lastApplied := nestedString(f, "lastAppliedTime")
 
+	benignDryRun := dryRun && failureMsg == DryRunMessage && (rawStatus == "Failed" || rawStatus == "Provisioning")
 	// A retry sets the feature back to Provisioning while retaining the last
 	// failure message and consecutive failure count.
-	retrying := rawStatus == "Provisioning" && failureMsg != "" && consecutiveFailures > 0
-	benignDryRun := dryRun && rawStatus == "Failed" && failureMsg == DryRunMessage && !retrying
+	retrying := rawStatus == "Provisioning" && failureMsg != "" && consecutiveFailures > 0 && !benignDryRun
 	nonRetriable := rawStatus == "FailedNonRetriable"
 	failing := ((rawStatus == "Failed" || rawStatus == "FailedNonRetriable") && !benignDryRun) || retrying
 	cleaning := isCleanupStatus(rawStatus)

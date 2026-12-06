@@ -33,6 +33,8 @@ func listDynamicResources(ctx context.Context, cache *k8s.ResourceCache, kind, g
 		allItems = append(allItems, aicontext.MinifyUnstructured(item, aicontext.LevelSummary))
 	}
 
+	var relatedCoverage map[string]*resourceapi.Coverage
+	var summarySuffix string
 	if !contextNone(contextMode) {
 		// Cluster-scoped CRDs emit issues at namespace="" — passing a
 		// namespace-restricted slice would silently zero issueCount on
@@ -47,12 +49,23 @@ func listDynamicResources(ctx context.Context, cache *k8s.ResourceCache, kind, g
 		})
 		defer cancel()
 		summarycontext.AttachToUnstructuredList(allItems, r.items, builder)
+
+		conn := k8s.BoundOrCurrent(ctx)
+		if kindPlural, ok := isSveltosProfileList(conn, kind, group); ok {
+			var changed bool
+			relatedCoverage, summarySuffix, changed = enrichSveltosProfileList(
+				ctx, conn, cache, conn.DynamicResourceCache(), kindPlural, r.items, allItems, r.target,
+			)
+			if changed {
+				return nil, nil, errConnectionChanged()
+			}
+		}
 	}
 
 	if !r.current() {
 		return nil, nil, errConnectionChanged()
 	}
-	return listResult(ctx, r.resource, allItems, r.coverage(ctx, clusterScoped))
+	return listResultWithRelatedCoverage(ctx, r.resource, allItems, r.coverage(ctx, clusterScoped), relatedCoverage, summarySuffix)
 }
 
 // dynamicList is what a read of a dynamic kind reached: its rows (when they

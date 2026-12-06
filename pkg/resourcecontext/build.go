@@ -92,6 +92,7 @@ type Options struct {
 	// TemplateDivergence passes through unchanged; the caller authorizes the
 	// Pods and templates it compared.
 	TemplateDivergence *TemplateDivergence
+	Sveltos            *SveltosContext
 
 	// Optional kind-specific lookups. ServiceBackends is used only for
 	// Service resources to attach realized pod-selection state. The raw
@@ -388,6 +389,7 @@ func Build(ctx context.Context, obj runtime.Object, opts Options) *ResourceConte
 	rc.Scheduling = filterSchedulingSummary(ctx, opts.Scheduling, opts.AccessChecker, omitted)
 	rc.Execution = opts.Execution
 	rc.Serving = opts.Serving
+	rc.Sveltos = opts.Sveltos
 
 	// 4. Pre-computed summaries — pass-through.
 	rc.RelatedFindings = opts.RelatedFindings

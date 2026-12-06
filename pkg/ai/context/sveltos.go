@@ -3,48 +3,30 @@ package context
 import (
 	"fmt"
 	"strings"
+	"time"
 
-	"github.com/skyhook-io/radar/pkg/prune"
-	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
+// SveltosProfileSummary holds compact Sveltos profile delivery fields attached
+// to ClusterProfile and Profile rows by MCP list_resources.
+type SveltosProfileSummary struct {
+	SyncMode        string                 `json:"syncMode"`
+	Paused          bool                   `json:"paused"`
+	PauseState      sveltos.PauseState     `json:"pauseState"`
+	Worst           sveltos.TargetState    `json:"worst,omitempty"`
+	BoardState      sveltos.TargetState    `json:"boardState,omitempty"`
+	DeliveryLabel   string                 `json:"deliveryLabel"`
+	Partial         bool                   `json:"partial,omitempty"`
+	Counts          sveltos.DeliveryCounts `json:"counts"`
+	RolloutHaltedBy []sveltos.ClusterRef   `json:"rolloutHaltedBy,omitempty"`
+	DriftTargets    int                    `json:"driftTargets,omitempty"`
+	TargetCount     int                    `json:"targetCount"`
+}
+
 func stripSveltosInlineConfig(obj map[string]any) {
-	apiVersion, _ := obj["apiVersion"].(string)
-	kind, _ := obj["kind"].(string)
-	group := resourceid.GroupFromAPIVersion(apiVersion)
-	switch {
-	case group == "config.projectsveltos.io" && (kind == "ClusterProfile" || kind == "Profile"):
-		prune.ApplyInPlace(obj, sveltosProfileRedaction)
-	case group == "config.projectsveltos.io" && kind == "ClusterSummary":
-		prune.ApplyInPlace(obj, sveltosSummaryRedaction)
-	case group == "lib.projectsveltos.io" && kind == "SveltosCluster":
-		prune.ApplyInPlace(obj, sveltosClusterRedaction)
-	}
-}
-
-var sveltosLastApplied = []string{"metadata", "annotations", "kubectl.kubernetes.io/last-applied-configuration"}
-
-var sveltosProfileRedaction = prune.Profile{
-	Drop: [][]string{sveltosLastApplied},
-	ElementDrops: []prune.ElementDrop{
-		{Path: []string{"spec", "helmCharts"}, Keys: []string{"values"}},
-		{Path: []string{"spec", "kustomizationRefs"}, Keys: []string{"values"}},
-		{Path: []string{"spec", "patches"}, Keys: []string{"patch"}},
-	},
-}
-
-var sveltosSummaryRedaction = prune.Profile{
-	Drop: [][]string{sveltosLastApplied},
-	ElementDrops: []prune.ElementDrop{
-		{Path: []string{"spec", "clusterProfileSpec", "helmCharts"}, Keys: []string{"values"}},
-		{Path: []string{"spec", "clusterProfileSpec", "kustomizationRefs"}, Keys: []string{"values"}},
-		{Path: []string{"spec", "clusterProfileSpec", "patches"}, Keys: []string{"patch"}},
-	},
-}
-
-var sveltosClusterRedaction = prune.Profile{
-	Drop: [][]string{sveltosLastApplied, {"spec", "data"}},
+	sveltos.StripInlineConfig(&unstructured.Unstructured{Object: obj})
 }
 
 func summarizeSveltosDelivery(obj *unstructured.Unstructured) *ResourceSummary {
@@ -52,78 +34,80 @@ func summarizeSveltosDelivery(obj *unstructured.Unstructured) *ResourceSummary {
 		Kind: obj.GetKind(), Name: obj.GetName(), Namespace: obj.GetNamespace(),
 		Age: age(obj.GetCreationTimestamp().Time),
 	}
-	// Sveltos pauses on the annotation's presence, whatever its value.
-	_, paused := obj.GetAnnotations()["profile.projectsveltos.io/paused"]
-	reportedPaused, _, _ := unstructured.NestedBool(obj.Object, "status", "reconciliationSuspended")
-	if paused || reportedPaused {
-		value := true
-		s.Suspended = &value
+	facts := sveltos.DescribeObject(obj)
+	if facts == nil {
+		return s
 	}
-	if obj.GetKind() != "ClusterSummary" {
-		s.Strategy, _, _ = unstructured.NestedString(obj.Object, "spec", "syncMode")
-		matched, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "status", "matchingClusters")
-		if clusters, ok := matched.([]any); ok {
-			s.Status = fmt.Sprintf("%d matching clusters", len(clusters))
+	if p := facts.Profile; p != nil {
+		if p.Paused {
+			value := true
+			s.Suspended = &value
 		}
-		if s.Strategy == "DryRun" {
+		s.Strategy = p.SyncMode
+		switch {
+		case p.SyncMode == "DryRun":
 			s.Status = "Dry run: nothing applied"
+		case p.MatchingCount > 0:
+			s.Status = fmt.Sprintf("%d matching clusters", p.MatchingCount)
 		}
-		failed, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "status", "failedClusters")
-		if clusters, ok := failed.([]any); ok && len(clusters) > 0 {
-			s.Issue = "Sveltos records ClusterSummary write failures, which can include former targets"
+		if findings := sveltos.EvaluateObjectIssues(obj, time.Time{}); len(findings) > 0 {
+			s.Issue = fmt.Sprintf("%d target(s) failed ClusterSummary reconciliation", len(findings))
 		}
 		return s
 	}
 
-	clusterName, _, _ := unstructured.NestedString(obj.Object, "spec", "clusterName")
-	clusterNamespace, _, _ := unstructured.NestedString(obj.Object, "spec", "clusterNamespace")
-	if clusterName != "" {
-		s.Target = clusterNamespace + "/" + clusterName
+	sum := facts.Summary
+	if sum == nil {
+		return s
 	}
-	s.Strategy, _, _ = unstructured.NestedString(obj.Object, "spec", "clusterProfileSpec", "syncMode")
-	items, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "status", "featureSummaries")
-	features, _ := items.([]any)
+	if sum.Paused {
+		value := true
+		s.Suspended = &value
+	}
+	if sum.Target != nil && sum.Target.Name != "" {
+		if sum.Target.Namespace != "" {
+			s.Target = sum.Target.Namespace + "/" + sum.Target.Name
+		} else {
+			s.Target = sum.Target.Name
+		}
+	}
+	s.Strategy = sveltos.SummarySyncMode(obj)
 	var statuses, problems []string
 	if s.Strategy == "DryRun" {
 		statuses = append(statuses, "Dry run: nothing applied")
 	}
-	for _, item := range features {
-		feature, _ := item.(map[string]any)
-		id, _, _ := unstructured.NestedString(feature, "featureID")
-		status, _, _ := unstructured.NestedString(feature, "status")
-		// Sveltos never finishes a dry run: Helm reports this failure and raw
-		// objects stay Provisioning on every pass.
-		if s.Strategy == "DryRun" && (status == "Provisioning" || status == "Failed" && feature["failureMessage"] == "mode is DryRun. Nothing is reconciled") {
+	for _, feature := range sum.Features {
+		if feature.Status == "Dry run" || feature.Status == "Not reported" {
 			continue
 		}
-		detail, _, _ := unstructured.NestedString(feature, "failureMessage")
-		failures, _, _ := unstructured.NestedInt64(feature, "consecutiveFailures")
-		// A retry sets the status back to Provisioning but keeps the failure.
-		if status == "Provisioning" && detail != "" && failures > 0 {
+		status := feature.Status
+		if feature.Retrying {
 			status = "Failed, retrying"
 		}
-		if id != "" && status != "" {
-			statuses = append(statuses, id+": "+status)
+		if feature.FeatureID != "" && status != "" {
+			statuses = append(statuses, feature.FeatureID+": "+status)
 		}
-		if status == "Failed" || status == "Failed, retrying" || status == "FailedNonRetriable" {
-			problems = append(problems, id+" feature failed")
+		if feature.Failing {
+			problems = append(problems, feature.FeatureID+" feature failed")
 		}
 	}
-	if failure, _, _ := unstructured.NestedString(obj.Object, "status", "failureMessage"); failure != "" {
+	if sum.FailureMessage != "" {
 		problems = append(problems, "ClusterSummary reconciliation failed")
 	}
-	releases, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "status", "helmReleaseSummaries")
-	if items, ok := releases.([]any); ok {
-		for _, item := range items {
-			release, _ := item.(map[string]any)
-			if release["status"] == "Conflict" {
-				message := "Helm release conflict"
-				if s.Strategy == "DryRun" {
-					message = "Helm release would conflict"
-				}
-				problems = append(problems, message)
-				break
+	for _, release := range sum.HelmReleases {
+		if release.RawStatus == "Conflict" {
+			message := "Helm release conflict"
+			if s.Strategy == "DryRun" {
+				message = "Helm release would conflict"
 			}
+			problems = append(problems, message)
+			break
+		}
+	}
+	for _, release := range sum.HelmReleases {
+		if release.FailureMessage != "" && !release.RepeatsFeatureFailure {
+			problems = append(problems, "Helm release failed")
+			break
 		}
 	}
 	s.Status = strings.Join(statuses, ", ")
@@ -136,19 +120,28 @@ func summarizeSveltosCluster(obj *unstructured.Unstructured) *ResourceSummary {
 		Kind: obj.GetKind(), Name: obj.GetName(), Namespace: obj.GetNamespace(),
 		Age: age(obj.GetCreationTimestamp().Time),
 	}
-	s.Status, _, _ = unstructured.NestedString(obj.Object, "status", "connectionStatus")
-	s.Version, _, _ = unstructured.NestedString(obj.Object, "status", "version")
-	if ready, found, _ := unstructured.NestedBool(obj.Object, "status", "ready"); found {
-		s.Ready = fmt.Sprint(ready)
+	facts := sveltos.DescribeObject(obj)
+	if facts == nil || facts.Cluster == nil {
+		return s
 	}
-	if paused, _, _ := unstructured.NestedBool(obj.Object, "spec", "paused"); paused {
+	c := facts.Cluster
+	s.Status = c.ConnectionStatus
+	s.Version = c.KubernetesVersion
+	if c.Ready != nil {
+		s.Ready = fmt.Sprint(*c.Ready)
+	}
+	if c.Paused {
+		paused := true
 		s.Suspended = &paused
 	}
-	if pull, _, _ := unstructured.NestedBool(obj.Object, "spec", "pullMode"); pull {
+	if c.PullMode {
 		s.Strategy = "Pull"
 	}
-	if failure, _, _ := unstructured.NestedString(obj.Object, "status", "failureMessage"); failure != "" || s.Status == "Down" {
+	switch {
+	case c.FailureMessage != "" || c.ConnectionStatus == "Down":
 		s.Issue = "Sveltos reports a cluster connection or reconciliation failure"
+	case c.Ready != nil && !*c.Ready:
+		s.Issue = "Sveltos cluster is not ready"
 	}
 	return s
 }

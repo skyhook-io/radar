@@ -108,7 +108,7 @@ func Classify(in classifyInput) issuesapi.Category {
 		// well-known controller families by API group.
 		g := strings.ToLower(in.APIGroup)
 		switch in.Reason {
-		case "SveltosFeatureFailed", "SveltosSummaryFailure":
+		case "SveltosFeatureFailed", "SveltosSummaryFailure", "SveltosReleaseFailed", "SveltosProfileFailedTarget":
 			return issuesapi.CategoryGitOpsOperationFailed
 		case "SveltosHelmConflict":
 			return issuesapi.CategoryGitOpsSyncFailed

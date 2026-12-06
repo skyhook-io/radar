@@ -106,18 +106,37 @@ func errConnectionChanged() error {
 // next, when present, is what the agent can do itself to complete the answer.
 // The summary stays a description a person can read too: Findings shows it.
 type listEnvelope struct {
-	Summary  string               `json:"summary"`
-	Next     string               `json:"next,omitempty"`
-	Coverage resourceapi.Coverage `json:"coverage"`
-	Items    []any                `json:"items"`
+	Summary         string                           `json:"summary"`
+	Next            string                           `json:"next,omitempty"`
+	Coverage        resourceapi.Coverage             `json:"coverage"`
+	RelatedCoverage map[string]*resourceapi.Coverage `json:"relatedCoverage,omitempty"`
+	Items           []any                            `json:"items"`
 }
 
 // listResult renders a list of resource (its plural, as the summary names it).
 func listResult(ctx context.Context, resource string, items []any, coverage resourceapi.Coverage) (*mcp.CallToolResult, any, error) {
+	return listResultWithRelatedCoverage(ctx, resource, items, coverage, nil, "")
+}
+
+func listResultWithRelatedCoverage(
+	ctx context.Context,
+	resource string,
+	items []any,
+	coverage resourceapi.Coverage,
+	relatedCoverage map[string]*resourceapi.Coverage,
+	summarySuffix string,
+) (*mcp.CallToolResult, any, error) {
 	if items == nil {
 		items = []any{}
 	}
-	body, err := json.Marshal(listEnvelope{Summary: listSummary(ctx, resource, len(items), onlyRowKind(items), coverage), Next: listNext(coverage), Coverage: coverage, Items: items})
+	summary := listSummary(ctx, resource, len(items), onlyRowKind(items), coverage) + summarySuffix
+	body, err := json.Marshal(listEnvelope{
+		Summary:         summary,
+		Next:            listNext(coverage),
+		Coverage:        coverage,
+		RelatedCoverage: relatedCoverage,
+		Items:           items,
+	})
 	if err != nil {
 		log.Printf("[mcp] Failed to marshal result: %v", err)
 		return nil, nil, fmt.Errorf("failed to marshal result: %w", err)

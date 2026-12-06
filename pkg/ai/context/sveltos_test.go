@@ -103,3 +103,46 @@ func TestSveltosRetryAfterFailureIsAFailure(t *testing.T) {
 		t.Errorf("status %q, issue %q", s.Status, s.Issue)
 	}
 }
+
+func TestSveltosProfileSummaryFiltersFormerFailedClusters(t *testing.T) {
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile",
+		"metadata": map[string]any{"name": "podinfo", "uid": "cp-1"},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a", "uid": "uid-a"},
+			},
+			"failedClusters": []any{
+				map[string]any{
+					"clusterRef":     map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-old", "uid": "uid-old"},
+					"failureMessage": "former target failure",
+				},
+			},
+		},
+	}}
+	if s := summarizeSveltosDelivery(u); s.Issue != "" {
+		t.Fatalf("former target failedCluster should not raise summary issue, got %q", s.Issue)
+	}
+
+	u.Object["status"].(map[string]any)["failedClusters"] = []any{
+		map[string]any{
+			"clusterRef":     map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a", "uid": "uid-a"},
+			"failureMessage": "write failed",
+		},
+	}
+	if s := summarizeSveltosDelivery(u); s.Issue == "" {
+		t.Fatalf("current matched failedCluster should raise summary issue")
+	}
+}
+
+func TestSveltosClusterNotReadySummary(t *testing.T) {
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster",
+		"metadata": map[string]any{"name": "spoke-a", "namespace": "fleet"},
+		"status":   map[string]any{"connectionStatus": "Healthy", "ready": false},
+	}}
+	s := summarizeSveltosCluster(u)
+	if s.Ready != "false" || s.Issue == "" {
+		t.Fatalf("not-ready SveltosCluster summary = %+v", s)
+	}
+}
