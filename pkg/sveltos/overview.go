@@ -9,6 +9,7 @@ import (
 
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/version"
 )
 
 // ProjectProfileForTargets projects an already-computed fleet-wide Delivery onto
@@ -29,31 +30,58 @@ func ProjectProfileForTargets(d Delivery, allowed map[TargetKey]bool) (ScopedPro
 		return ScopedProfileView{}, nil, false
 	}
 
-	var projected []TargetSummary
+	matchedKeys := make(map[TargetKey]bool)
+	var matchedProjected []TargetSummary
 	for _, t := range d.Targets {
-		if normAllowed[t.Detail.Ref.Key()] {
-			projected = append(projected, t.Detail.TargetSummary)
+		key := t.Detail.Ref.Key()
+		if normAllowed[key] {
+			matchedKeys[key] = true
+			matchedProjected = append(matchedProjected, t.Detail.TargetSummary)
 		}
 	}
 
 	var cleanupCount int
+	var formerOrder []TargetKey
+	formerByKey := make(map[TargetKey]CleanupRecord)
 	for _, c := range d.Cleanup {
-		if !normAllowed[c.Ref.Key()] {
+		key := c.Ref.Key()
+		if !normAllowed[key] {
 			continue
 		}
 		cleanupCount++
-		if c.Unmatched {
-			refCopy := c.SummaryRef
-			projected = append(projected, TargetSummary{
-				Ref:        c.Ref,
-				State:      c.State,
-				Cleaning:   c.Cleaning,
-				Unmatched:  true,
-				Reason:     c.Reason,
-				SummaryRef: &refCopy,
-				HubMatch:   c.HubMatch,
-			})
+		if c.Unmatched && !matchedKeys[key] {
+			if existing, exists := formerByKey[key]; !exists {
+				formerOrder = append(formerOrder, key)
+				formerByKey[key] = c
+			} else if compareFormerCleanupPreference(c, existing) < 0 {
+				formerByKey[key] = c
+			}
 		}
+	}
+
+	projected := make([]TargetSummary, 0, len(matchedProjected)+len(formerOrder))
+	projected = append(projected, matchedProjected...)
+	for _, key := range formerOrder {
+		c := formerByKey[key]
+		refCopy := c.SummaryRef
+		reason := c.Reason
+		if c.State != "" && c.State != StateCleanup {
+			recorded := targetStateLabel(c.State)
+			if reason != "" {
+				reason = recorded + ": " + reason
+			} else {
+				reason = recorded
+			}
+		}
+		projected = append(projected, TargetSummary{
+			Ref:        c.Ref,
+			State:      StateCleanup,
+			Cleaning:   c.Cleaning,
+			Unmatched:  true,
+			Reason:     truncateDiagnostic(reason, MaxDiagnosticBytes),
+			SummaryRef: &refCopy,
+			HubMatch:   c.HubMatch,
+		})
 	}
 
 	if len(projected) == 0 {
@@ -64,10 +92,6 @@ func ProjectProfileForTargets(d Delivery, allowed map[TargetKey]bool) (ScopedPro
 	labels := make([]string, 0, len(projected))
 	dests := make([]string, 0, len(projected))
 	seenDest := make(map[string]bool, len(projected))
-	var worst TargetState
-	var attention int
-	var lastApplied string
-
 	for _, t := range projected {
 		lbl := targetStateLabel(t.State)
 		if !seenLabel[lbl] {
@@ -79,6 +103,14 @@ func ProjectProfileForTargets(d Delivery, allowed map[TargetKey]bool) (ScopedPro
 			seenDest[dest] = true
 			dests = append(dests, dest)
 		}
+	}
+
+	// Derive worst state, attention, and lastApplied strictly from matched rows
+	// so former cleanup summaries never report as current delivery or attention.
+	var worst TargetState
+	var attention int
+	var lastApplied string
+	for _, t := range matchedProjected {
 		if t.State != StateCleanup && worst == "" {
 			worst = t.State
 		}
@@ -89,13 +121,13 @@ func ProjectProfileForTargets(d Delivery, allowed map[TargetKey]bool) (ScopedPro
 	}
 
 	boardState := worst
-	if d.SyncMode == "DryRun" && worst != StateFailed && worst != StateWouldConflict {
+	if len(matchedProjected) > 0 && d.SyncMode == "DryRun" && worst != StateFailed && worst != StateWouldConflict {
 		boardState = StateDryRun
 	}
 
 	var reason string
 	if len(projected) == 1 {
-		reason = firstReasonLine(projected[0].Reason)
+		reason = truncateDiagnostic(firstReasonLine(projected[0].Reason), MaxDiagnosticBytes)
 	}
 
 	scoped := ScopedProfileView{
@@ -109,6 +141,22 @@ func ProjectProfileForTargets(d Delivery, allowed map[TargetKey]bool) (ScopedPro
 		Destination:   strings.Join(dests, ", "),
 	}
 	return scoped, projected, true
+}
+
+func compareFormerCleanupPreference(a, b CleanupRecord) int {
+	cleanRank := func(c CleanupRecord) int {
+		if c.Cleaning {
+			return 0
+		}
+		return 1
+	}
+	return cmp.Or(
+		cmp.Compare(StateRank(a.State), StateRank(b.State)),
+		cmp.Compare(cleanRank(a), cleanRank(b)),
+		cmp.Compare(a.SummaryRef.Name, b.SummaryRef.Name),
+		cmp.Compare(a.SummaryRef.Namespace, b.SummaryRef.Namespace),
+		cmp.Compare(a.SummaryRef.UID, b.SummaryRef.UID),
+	)
 }
 
 // BuildOverview builds compact profile board rows, registration rows, and
@@ -354,10 +402,12 @@ func buildRegistrationOverviews(in OverviewInput) []RegistrationOverview {
 				continue
 			}
 			key := ref.Key()
-			if _, exists := byKey[key]; exists {
-				continue
-			}
 			apiVersion, _ := m["apiVersion"].(string)
+			if existing, exists := byKey[key]; exists {
+				if !preferCAPIRef(apiVersion, ref.UID, existing.APIVersion, existing.Ref.UID) {
+					continue
+				}
+			}
 			byKey[key] = RegistrationOverview{
 				Ref:        ref,
 				APIVersion: apiVersion,
@@ -394,6 +444,32 @@ func buildRegistrationOverviews(in OverviewInput) []RegistrationOverview {
 		)
 	})
 	return regs
+}
+
+func preferCAPIRef(candAV, candUID, curAV, curUID string) bool {
+	if c := compareAPIVersion(candAV, curAV); c != 0 {
+		return c > 0
+	}
+	if (candUID != "") != (curUID != "") {
+		return candUID != ""
+	}
+	return candUID < curUID
+}
+
+func compareAPIVersion(a, b string) int {
+	if a == b {
+		return 0
+	}
+	verOf := func(av string) string {
+		if _, v, ok := strings.Cut(av, "/"); ok {
+			return v
+		}
+		return av
+	}
+	if c := version.CompareKubeAwareVersionStrings(verOf(a), verOf(b)); c != 0 {
+		return c
+	}
+	return cmp.Compare(a, b)
 }
 
 func packOverview(

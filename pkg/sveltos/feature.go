@@ -123,8 +123,8 @@ func evaluateFeatures(spec map[string]any, summary *unstructured.Unstructured, d
 			Failing:             ef.Failing,
 			Retrying:            ef.Retrying,
 			NonRetriable:        ef.NonRetriable,
-			FailureMessage:      ef.FailureMessage,
-			FailureReason:       ef.FailureReason,
+			FailureMessage:      truncateDiagnostic(ef.FailureMessage, MaxDiagnosticBytes),
+			FailureReason:       truncateDiagnostic(ef.FailureReason, MaxDiagnosticBytes),
 			ConsecutiveFailures: ef.ConsecutiveFailures,
 			LastAppliedTime:     ef.LastAppliedTime,
 		})
@@ -203,7 +203,7 @@ func hasMatchingInstallChart(summary *unstructured.Unstructured, releaseNamespac
 	return false
 }
 
-func evaluateHelmReleases(summary *unstructured.Unstructured, features []EffectiveFeature, targetDryRun bool) ([]HelmReleaseDetail, []rawHelmRelease) {
+func evaluateHelmReleases(summary *unstructured.Unstructured, features []EffectiveFeature, summaryDryRun bool) ([]HelmReleaseDetail, []rawHelmRelease) {
 	raw := readRawHelmReleases(summary)
 	if len(raw) == 0 {
 		return nil, nil
@@ -237,7 +237,7 @@ func evaluateHelmReleases(summary *unstructured.Unstructured, features []Effecti
 			}
 		case r.status == "Managing":
 			statusLabel = "Managing"
-		case r.status == "Conflict" && targetDryRun:
+		case r.status == "Conflict" && summaryDryRun:
 			statusLabel = "Would conflict"
 		default:
 			statusLabel = r.status
@@ -250,8 +250,8 @@ func evaluateHelmReleases(summary *unstructured.Unstructured, features []Effecti
 			RawStatus:             r.status,
 			ChartVersion:          r.chartVersion,
 			LatestVersion:         r.latestVersion,
-			ConflictMessage:       r.conflictMessage,
-			FailureMessage:        r.failureMessage,
+			ConflictMessage:       truncateDiagnostic(r.conflictMessage, MaxDiagnosticBytes),
+			FailureMessage:        truncateDiagnostic(r.failureMessage, MaxDiagnosticBytes),
 			RepeatsFeatureFailure: repeats,
 		})
 	}

@@ -152,6 +152,68 @@ func TestScopeReadFromCoverage(t *testing.T) {
 			ns:         "ns-00",
 			wantCovers: false,
 		},
+		{
+			name: "unknown status rejects named namespace read",
+			cov: &resourceapi.Coverage{
+				Status: resourceapi.CoverageStatus("unknown"),
+				Scope:  resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: resourceapi.Names([]string{"fleet"}, resourceapi.RESTSetLimit)},
+				Read:   &resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: resourceapi.Names([]string{"fleet"}, resourceapi.RESTSetLimit)},
+			},
+			ns:         "fleet",
+			wantCovers: false,
+		},
+		{
+			name: "unrecognized scope type rejects named namespace read",
+			cov: &resourceapi.Coverage{
+				Status: resourceapi.CoverageComplete,
+				Scope:  resourceapi.Scope{Type: resourceapi.ScopeType("tenant")},
+				Read:   &resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: resourceapi.Names([]string{"fleet"}, resourceapi.RESTSetLimit)},
+			},
+			ns:         "fleet",
+			wantCovers: false,
+		},
+		{
+			name: "unrecognized read type rejects read",
+			cov: &resourceapi.Coverage{
+				Status: resourceapi.CoverageComplete,
+				Scope:  resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces},
+				Read:   &resourceapi.Scope{Type: resourceapi.ScopeType("tenant")},
+			},
+			ns:         "fleet",
+			wantCovers: false,
+		},
+		{
+			name: "incompatible namespaces scope with all_namespaces read is rejected",
+			cov: &resourceapi.Coverage{
+				Status: resourceapi.CoverageComplete,
+				Scope:  resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: resourceapi.Names([]string{"fleet"}, resourceapi.RESTSetLimit)},
+				Read:   &resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces},
+			},
+			ns:         "fleet",
+			wantCovers: false,
+		},
+		{
+			name: "valid partial read preserves named membership for read namespace",
+			cov: &resourceapi.Coverage{
+				Status: resourceapi.CoveragePartial,
+				Scope:  resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces},
+				Read:   &resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: resourceapi.Names([]string{"fleet"}, resourceapi.RESTSetLimit)},
+				Gaps:   []resourceapi.Gap{{Code: readreason.UserForbidden, Namespaces: resourceapi.Names([]string{"other"}, resourceapi.RESTSetLimit)}},
+			},
+			ns:         "fleet",
+			wantCovers: true,
+		},
+		{
+			name: "valid partial read does not cover gap namespace",
+			cov: &resourceapi.Coverage{
+				Status: resourceapi.CoveragePartial,
+				Scope:  resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces},
+				Read:   &resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: resourceapi.Names([]string{"fleet"}, resourceapi.RESTSetLimit)},
+				Gaps:   []resourceapi.Gap{{Code: readreason.UserForbidden, Namespaces: resourceapi.Names([]string{"other"}, resourceapi.RESTSetLimit)}},
+			},
+			ns:         "other",
+			wantCovers: false,
+		},
 	}
 
 	for _, tc := range tests {
@@ -817,5 +879,223 @@ func TestHelmTargets(t *testing.T) {
 	wantNoSum := []HelmTarget{{ReleaseNamespace: "podinfo", ReleaseName: "podinfo"}}
 	if !slices.Equal(gotNoSum, wantNoSum) {
 		t.Fatalf("HelmTargets(profile, nil) = %+v, want %+v", gotNoSum, wantNoSum)
+	}
+}
+
+func TestReadDeliveryCappedVsUncappedCoverage(t *testing.T) {
+	manyNS := make([]string, 65)
+	for i := range manyNS {
+		manyNS[i] = fmt.Sprintf("ns-%02d", i)
+	}
+	cappedSet := resourceapi.Names(manyNS, resourceapi.RESTSetLimit)
+	cappedCov := &resourceapi.Coverage{
+		Status: resourceapi.CoverageComplete,
+		Scope:  resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: cappedSet},
+		Read:   &resourceapi.Scope{Type: resourceapi.ScopeNamespaces, Namespaces: cappedSet},
+	}
+	uncappedSet := make(map[string]bool, len(manyNS))
+	for _, ns := range manyNS {
+		uncappedSet[ns] = true
+	}
+	uncappedRead := ScopeRead{Covers: func(ns string) bool { return uncappedSet[ns] }}
+	cappedRead := ScopeReadFromCoverage(cappedCov)
+
+	profile := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "wide", "uid": "wide-uid"},
+		"spec":       map[string]any{"syncMode": "Continuous"},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{
+					"apiVersion": ClusterGroup + "/v1beta1",
+					"kind":       "SveltosCluster",
+					"namespace":  "ns-64",
+					"name":       "spoke-64",
+				},
+			},
+		},
+	}}
+
+	dUncapped := ReadDelivery(profile, nil, uncappedRead)
+	if len(dUncapped.Targets) != 1 || dUncapped.Targets[0].Detail.State != StateNotStarted || dUncapped.Partial {
+		t.Fatalf("uncapped delivery = state=%q partial=%v, want not-started partial=false",
+			dUncapped.Targets[0].Detail.State, dUncapped.Partial)
+	}
+
+	dCapped := ReadDelivery(profile, nil, cappedRead)
+	if len(dCapped.Targets) != 1 || dCapped.Targets[0].Detail.State != StateUnknown || !dCapped.Partial {
+		t.Fatalf("capped delivery = state=%q partial=%v, want unknown partial=true",
+			dCapped.Targets[0].Detail.State, dCapped.Partial)
+	}
+}
+
+func TestReadDeliverySummaryTieBreaksBothOrders(t *testing.T) {
+	profile := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "app", "uid": "app-uid"},
+		"spec":       map[string]any{"syncMode": "Continuous"},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{
+					"apiVersion": ClusterGroup + "/v1beta1",
+					"kind":       "SveltosCluster",
+					"namespace":  "fleet",
+					"name":       "spoke-a",
+				},
+			},
+		},
+	}}
+	makeSum := func(name, created, deleted, featStatus, failMsg string) *unstructured.Unstructured {
+		meta := map[string]any{
+			"name":              name,
+			"namespace":         "fleet",
+			"creationTimestamp": created,
+			"ownerReferences": []any{
+				map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "app", "uid": "app-uid"},
+			},
+		}
+		if deleted != "" {
+			meta["deletionTimestamp"] = deleted
+		}
+		feat := map[string]any{"featureID": "Resources", "status": featStatus}
+		if failMsg != "" {
+			feat["failureMessage"] = failMsg
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterSummary",
+			"metadata":   meta,
+			"spec": map[string]any{
+				"clusterName":      "spoke-a",
+				"clusterNamespace": "fleet",
+				"clusterType":      "Sveltos",
+			},
+			"status": map[string]any{"featureSummaries": []any{feat}},
+		}}
+	}
+	fleetRead := ScopeReadFromCoverage(fleetCoverage())
+
+	t.Run("newest creationTimestamp wins in both input orders", func(t *testing.T) {
+		olderProv := makeSum("app-sveltos-spoke-a-old", "2026-12-05T10:00:00Z", "", "Provisioned", "")
+		newerFail := makeSum("app-sveltos-spoke-a-new", "2026-12-05T11:00:00Z", "", "Failed", "newer failed")
+
+		d1 := ReadDelivery(profile, []*unstructured.Unstructured{olderProv, newerFail}, fleetRead)
+		d2 := ReadDelivery(profile, []*unstructured.Unstructured{newerFail, olderProv}, fleetRead)
+		if d1.BoardState != StateFailed || d2.BoardState != StateFailed ||
+			d1.Targets[0].Detail.SummaryRef.Name != "app-sveltos-spoke-a-new" ||
+			d2.Targets[0].Detail.SummaryRef.Name != "app-sveltos-spoke-a-new" {
+			t.Fatalf("timestamp tie-break order-dependent: d1=(%s,%s) d2=(%s,%s)",
+				d1.BoardState, d1.Targets[0].Detail.SummaryRef.Name,
+				d2.BoardState, d2.Targets[0].Detail.SummaryRef.Name)
+		}
+	})
+
+	t.Run("name tie-break wins when creationTimestamps match in both input orders", func(t *testing.T) {
+		sumA := makeSum("app-a", "2026-12-05T10:00:00Z", "", "Provisioned", "")
+		sumB := makeSum("app-b", "2026-12-05T10:00:00Z", "", "Failed", "boom")
+
+		d1 := ReadDelivery(profile, []*unstructured.Unstructured{sumA, sumB}, fleetRead)
+		d2 := ReadDelivery(profile, []*unstructured.Unstructured{sumB, sumA}, fleetRead)
+		if d1.BoardState != StateDelivered || d2.BoardState != StateDelivered ||
+			d1.Targets[0].Detail.SummaryRef.Name != "app-a" ||
+			d2.Targets[0].Detail.SummaryRef.Name != "app-a" {
+			t.Fatalf("name tie-break order-dependent: d1=(%s,%s) d2=(%s,%s)",
+				d1.BoardState, d1.Targets[0].Detail.SummaryRef.Name,
+				d2.BoardState, d2.Targets[0].Detail.SummaryRef.Name)
+		}
+	})
+
+	t.Run("non-terminating beats newer terminating in both input orders", func(t *testing.T) {
+		active := makeSum("app-active", "2026-12-05T10:00:00Z", "", "Provisioned", "")
+		terminating := makeSum("app-term", "2026-12-05T12:00:00Z", "2026-12-05T12:05:00Z", "Failed", "dying")
+
+		d1 := ReadDelivery(profile, []*unstructured.Unstructured{active, terminating}, fleetRead)
+		d2 := ReadDelivery(profile, []*unstructured.Unstructured{terminating, active}, fleetRead)
+		if d1.BoardState != StateDelivered || d2.BoardState != StateDelivered ||
+			d1.Targets[0].Detail.SummaryRef.Name != "app-active" ||
+			d2.Targets[0].Detail.SummaryRef.Name != "app-active" {
+			t.Fatalf("non-terminating preference order-dependent: d1=(%s,%s) d2=(%s,%s)",
+				d1.BoardState, d1.Targets[0].Detail.SummaryRef.Name,
+				d2.BoardState, d2.Targets[0].Detail.SummaryRef.Name)
+		}
+	})
+}
+
+func TestHelmReleaseBadgeUsesSummarySnapshotSyncMode(t *testing.T) {
+	profile := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "rival", "uid": "rival-uid"},
+		"spec":       map[string]any{"syncMode": "DryRun"},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{
+					"apiVersion": ClusterGroup + "/v1beta1",
+					"kind":       "SveltosCluster",
+					"namespace":  "fleet",
+					"name":       "spoke-a",
+				},
+			},
+		},
+	}}
+	makeSummary := func(summaryMode string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterSummary",
+			"metadata": map[string]any{
+				"name":      "rival-sveltos-spoke-a",
+				"namespace": "fleet",
+				"ownerReferences": []any{
+					map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "rival", "uid": "rival-uid"},
+				},
+			},
+			"spec": map[string]any{
+				"clusterName":      "spoke-a",
+				"clusterNamespace": "fleet",
+				"clusterType":      "Sveltos",
+				"clusterProfileSpec": map[string]any{
+					"syncMode": summaryMode,
+				},
+			},
+			"status": map[string]any{
+				"featureSummaries": []any{
+					map[string]any{
+						"featureID":      "Helm",
+						"status":         "FailedNonRetriable",
+						"failureMessage": "cannot manage chart podinfo/podinfo. ClusterSummary podinfo-sveltos-spoke-a managing it.",
+					},
+				},
+				"helmReleaseSummaries": []any{
+					map[string]any{
+						"releaseNamespace": "podinfo",
+						"releaseName":      "podinfo",
+						"status":           "Conflict",
+						"conflictMessage":  "ClusterSummary podinfo-sveltos-spoke-a managing it",
+					},
+				},
+			},
+		}}
+	}
+	fleetRead := ScopeReadFromCoverage(fleetCoverage())
+
+	// Profile switched to DryRun while summary snapshot is still Continuous:
+	// target classifies as wouldConflict, release badge stays Conflict.
+	dContinuous := ReadDelivery(profile, []*unstructured.Unstructured{makeSummary("Continuous")}, fleetRead)
+	if dContinuous.Targets[0].Detail.State != StateWouldConflict ||
+		len(dContinuous.Targets[0].Detail.HelmReleases) != 1 ||
+		dContinuous.Targets[0].Detail.HelmReleases[0].Status != "Conflict" {
+		t.Fatalf("Continuous summary snapshot: state=%q release=%+v",
+			dContinuous.Targets[0].Detail.State, dContinuous.Targets[0].Detail.HelmReleases)
+	}
+
+	// Once summary snapshot switches to DryRun, release badge becomes Would conflict.
+	dDryRun := ReadDelivery(profile, []*unstructured.Unstructured{makeSummary("DryRun")}, fleetRead)
+	if dDryRun.Targets[0].Detail.State != StateWouldConflict ||
+		len(dDryRun.Targets[0].Detail.HelmReleases) != 1 ||
+		dDryRun.Targets[0].Detail.HelmReleases[0].Status != "Would conflict" {
+		t.Fatalf("DryRun summary snapshot: state=%q release=%+v",
+			dDryRun.Targets[0].Detail.State, dDryRun.Targets[0].Detail.HelmReleases)
 	}
 }

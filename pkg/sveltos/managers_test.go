@@ -499,6 +499,49 @@ func TestFindManagersAnnotatedObjectUIDJoinPauseAndGVKDisambiguation(t *testing.
 			t.Fatalf("ambiguous feature should stay managing, got %+v", gotOther)
 		}
 
+		// Two matching Resources entries in deployedGVKs stay ambiguous (managing).
+		sumDupResources := sum.DeepCopy()
+		_ = unstructured.SetNestedSlice(sumDupResources.Object, []any{
+			map[string]any{"featureID": "Resources", "deployedGroupVersionKind": []any{"ConfigMap.v1."}},
+			map[string]any{"featureID": "Resources", "deployedGroupVersionKind": []any{"ConfigMap.v1."}},
+			map[string]any{"featureID": "Kustomize", "deployedGroupVersionKind": []any{"Deployment.v1.apps"}},
+		}, "status", "deployedGVKs")
+		gotDupRes := FindManagers(ManagersInput{
+			Kind:            "ConfigMap",
+			Group:           "",
+			Name:            "cm",
+			Targets:         []TargetKey{spokeA},
+			AnnotatedTarget: &spokeA,
+			OwnerKind:       "ClusterProfile",
+			OwnerName:       "both",
+			Summaries:       []*unstructured.Unstructured{sumDupResources},
+			ClusterProfiles: []*unstructured.Unstructured{profile},
+		})
+		if len(gotDupRes) != 1 || gotDupRes[0].Evidence != EvidenceManaging {
+			t.Fatalf("two matching Resources entries should be ambiguous (managing), got %+v", gotDupRes)
+		}
+
+		// Matching both Resources and Kustomize stays ambiguous (managing).
+		sumBothMatch := sum.DeepCopy()
+		_ = unstructured.SetNestedSlice(sumBothMatch.Object, []any{
+			map[string]any{"featureID": "Resources", "deployedGroupVersionKind": []any{"ConfigMap.v1."}},
+			map[string]any{"featureID": "Kustomize", "deployedGroupVersionKind": []any{"ConfigMap.v1."}},
+		}, "status", "deployedGVKs")
+		gotBothMatch := FindManagers(ManagersInput{
+			Kind:            "ConfigMap",
+			Group:           "",
+			Name:            "cm",
+			Targets:         []TargetKey{spokeA},
+			AnnotatedTarget: &spokeA,
+			OwnerKind:       "ClusterProfile",
+			OwnerName:       "both",
+			Summaries:       []*unstructured.Unstructured{sumBothMatch},
+			ClusterProfiles: []*unstructured.Unstructured{profile},
+		})
+		if len(gotBothMatch) != 1 || gotBothMatch[0].Evidence != EvidenceManaging {
+			t.Fatalf("Resources + Kustomize matching same GVK should be ambiguous (managing), got %+v", gotBothMatch)
+		}
+
 		// Removing feature or deletionTimestamp yields removing.
 		sumRemoving := sum.DeepCopy()
 		_ = unstructured.SetNestedSlice(sumRemoving.Object, []any{

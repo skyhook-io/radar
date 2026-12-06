@@ -2,7 +2,6 @@ package sveltos
 
 import (
 	"encoding/json"
-	"maps"
 	"slices"
 	"strings"
 
@@ -34,7 +33,7 @@ func BuildProfileDetail(in ProfileDetailInput) ProfileDetail {
 	}
 
 	if in.Profile == nil {
-		return ProfileDetail{
+		detail := ProfileDetail{
 			Context:  in.Context,
 			Offset:   offset,
 			Limit:    limit,
@@ -42,15 +41,27 @@ func BuildProfileDetail(in ProfileDetailInput) ProfileDetail {
 			Cleanup:  []CleanupRecord{},
 			Coverage: coverage,
 		}
+		if hasSecondaryReadGap(nil, in.SummariesRead, coverage) {
+			detail.Partial = true
+		}
+		return detail
 	}
 
 	d := ReadDelivery(in.Profile, in.Summaries, in.SummariesRead)
 	overview := buildProfileOverview(in.Profile, d)
+	if hasSecondaryReadGap(in.Profile, in.SummariesRead, coverage) {
+		overview.Partial = true
+	}
 
 	var annotations map[string]string
 	if rawAnn := in.Profile.GetAnnotations(); len(rawAnn) > 0 {
-		annotations = maps.Clone(rawAnn)
-		delete(annotations, lastAppliedAnnotationKey)
+		annotations = make(map[string]string, len(rawAnn))
+		for k, v := range rawAnn {
+			if k == lastAppliedAnnotationKey {
+				continue
+			}
+			annotations[k] = truncateDiagnostic(v, MaxDiagnosticBytes)
+		}
 		if len(annotations) == 0 {
 			annotations = nil
 		}
@@ -90,23 +101,33 @@ func BuildProfileDetail(in ProfileDetailInput) ProfileDetail {
 	targetsTotal := len(filtered)
 	start := min(offset, targetsTotal)
 	end := min(start+limit, targetsTotal)
-	page := make([]TargetDetail, 0, end-start+1)
-	page = append(page, filtered[start:end]...)
+	regular := slices.Clone(filtered[start:end])
+	if regular == nil {
+		regular = []TargetDetail{}
+	}
 	hasMore := end < targetsTotal
 
 	var pinnedMissing bool
 	var pinnedKey *TargetKey
+	var extraPinned *TargetDetail
 	if in.PinnedTarget != nil {
 		pk := normalizeTargetKey(*in.PinnedTarget)
 		pinnedKey = &pk
 		if idx := slices.IndexFunc(d.Targets, func(t TargetDelivery) bool { return t.Detail.Ref.Key() == pk }); idx >= 0 {
-			already := slices.ContainsFunc(page, func(t TargetDetail) bool { return t.Ref.Key() == pk })
+			already := slices.ContainsFunc(regular, func(t TargetDetail) bool { return t.Ref.Key() == pk })
 			if !already {
-				page = append(page, d.Targets[idx].Detail)
+				pt := d.Targets[idx].Detail
+				extraPinned = &pt
 			}
 		} else if !slices.ContainsFunc(d.Cleanup, func(c CleanupRecord) bool { return c.Ref.Key() == pk }) {
 			pinnedMissing = true
 		}
+	}
+
+	page := make([]TargetDetail, 0, len(regular)+1)
+	page = append(page, regular...)
+	if extraPinned != nil {
+		page = append(page, *extraPinned)
 	}
 
 	cleanup := slices.Clone(d.Cleanup)
@@ -130,13 +151,29 @@ func BuildProfileDetail(in ProfileDetailInput) ProfileDetail {
 		HasMore:                hasMore,
 		PinnedTargetMissing:    pinnedMissing,
 		Cleanup:                cleanup,
+		CleanupTotal:           len(cleanup),
 		Coverage:               coverage,
 	}
 
 	if in.ByteBudget > 0 {
-		packProfileDetail(&detail, pinnedKey, in.ByteBudget)
+		packProfileDetail(&detail, regular, extraPinned, pinnedKey, in.ByteBudget)
 	}
 	return detail
+}
+
+func hasSecondaryReadGap(profile *unstructured.Unstructured, summariesRead ScopeRead, coverage map[string]*resourceapi.Coverage) bool {
+	for _, cov := range coverage {
+		if cov != nil && (cov.Status != resourceapi.CoverageComplete || len(cov.Gaps) > 0 || len(cov.NarrowedBy) > 0) {
+			return true
+		}
+	}
+	if profile == nil {
+		return false
+	}
+	if profile.GetKind() == "Profile" {
+		return !summariesRead.coversNamespace(profile.GetNamespace())
+	}
+	return !summariesRead.Complete
 }
 
 func targetMatchesQuery(ref ClusterRef, lowerQuery string) bool {
@@ -150,65 +187,184 @@ func targetMatchesQuery(ref ClusterRef, lowerQuery string) bool {
 	return false
 }
 
-func packProfileDetail(detail *ProfileDetail, pinnedKey *TargetKey, budget int) {
-	allTargets := detail.Targets
+func packProfileDetail(detail *ProfileDetail, regular []TargetDetail, extraPinned *TargetDetail, pinnedKey *TargetKey, budget int) {
 	allCleanup := detail.Cleanup
+	detail.CleanupTotal = len(allCleanup)
 
-	probe := *detail
-	probe.Targets = []TargetDetail{}
-	probe.Cleanup = []CleanupRecord{}
-	probe.HasMore = true
-	base, _ := json.Marshal(probe)
-	used := len(base)
+	pinnedInRegularIdx := -1
+	if pinnedKey != nil && extraPinned == nil {
+		pinnedInRegularIdx = slices.IndexFunc(regular, func(t TargetDetail) bool { return t.Ref.Key() == *pinnedKey })
+	}
+	pinnedInCleanupIdx := -1
+	if pinnedKey != nil && pinnedInRegularIdx < 0 && extraPinned == nil {
+		pinnedInCleanupIdx = slices.IndexFunc(allCleanup, func(c CleanupRecord) bool { return c.Ref.Key() == *pinnedKey })
+	}
 
-	// Reserve budget for the pinned target first so budget truncation never drops it.
-	var pinnedIdx = -1
-	var pinnedBytes []byte
-	if pinnedKey != nil {
-		pinnedIdx = slices.IndexFunc(allTargets, func(t TargetDetail) bool { return t.Ref.Key() == *pinnedKey })
-		if pinnedIdx >= 0 {
-			pinnedBytes, _ = json.Marshal(allTargets[pinnedIdx])
+	requiredTargetsMin := 0
+	switch {
+	case len(regular) > 0 && extraPinned != nil:
+		requiredTargetsMin = minBoundedTargetSize(regular[0]) + 1 + minBoundedTargetSize(*extraPinned)
+	case len(regular) > 0 && pinnedInRegularIdx >= 0:
+		requiredTargetsMin = minBoundedTargetSize(regular[pinnedInRegularIdx])
+	case len(regular) > 0:
+		requiredTargetsMin = minBoundedTargetSize(regular[0])
+	case extraPinned != nil:
+		requiredTargetsMin = minBoundedTargetSize(*extraPinned)
+	}
+	var cleanupPinnedMin int
+	if pinnedInCleanupIdx >= 0 {
+		pc := allCleanup[pinnedInCleanupIdx]
+		pc.Reason = ""
+		if b, err := json.Marshal(pc); err == nil {
+			cleanupPinnedMin = len(b)
 		}
 	}
 
-	packedTargets := make([]TargetDetail, 0, len(allTargets))
-	pinnedIncluded := false
-	for i, t := range allTargets {
-		b, err := json.Marshal(t)
-		if err != nil {
-			continue
-		}
-		delta := len(b)
-		if len(packedTargets) > 0 {
-			delta++
-		}
-		reserve := 0
-		if pinnedIdx >= 0 && !pinnedIncluded && i != pinnedIdx {
-			reserve = len(pinnedBytes) + 1
-		}
-		if used+delta+reserve > budget {
-			detail.HasMore = true
-			break
-		}
-		packedTargets = append(packedTargets, t)
-		used += delta
-		if i == pinnedIdx {
-			pinnedIncluded = true
-		}
-	}
-	if pinnedIdx >= 0 && !pinnedIncluded {
-		delta := len(pinnedBytes)
-		if len(packedTargets) > 0 {
-			delta++
-		}
-		if used+delta <= budget {
-			packedTargets = append(packedTargets, allTargets[pinnedIdx])
+	used := boundProfileDetailEnvelope(detail, len(allCleanup), budget, requiredTargetsMin+cleanupPinnedMin)
+
+	packedTargets := make([]TargetDetail, 0, len(regular)+1)
+	switch {
+	case extraPinned == nil && pinnedInRegularIdx < 0:
+		targetBudget := budget - cleanupPinnedMin
+		for i, t := range regular {
+			b, err := json.Marshal(t)
+			if err != nil {
+				continue
+			}
+			delta := len(b)
+			if len(packedTargets) > 0 {
+				delta++
+			}
+			if used+delta > targetBudget {
+				if len(packedTargets) == 0 {
+					bounded := boundTargetDetail(t, max(0, targetBudget-used))
+					bb, _ := json.Marshal(bounded)
+					packedTargets = append(packedTargets, bounded)
+					used += len(bb)
+					if i+1 < len(regular) {
+						detail.HasMore = true
+					}
+					break
+				}
+				detail.HasMore = true
+				break
+			}
+			packedTargets = append(packedTargets, t)
 			used += delta
+		}
+
+	case pinnedInRegularIdx >= 0:
+		pinnedTarget := regular[pinnedInRegularIdx]
+		pinnedReserve := len(mustMarshalTarget(pinnedTarget))
+		if used+pinnedReserve > budget {
+			pinnedReserve = len(mustMarshalTarget(boundTargetDetail(pinnedTarget, max(0, budget-used))))
+		}
+		pinnedIncluded := false
+		for i, t := range regular {
+			b, err := json.Marshal(t)
+			if err != nil {
+				continue
+			}
+			delta := len(b)
+			if len(packedTargets) > 0 {
+				delta++
+			}
+			reserve := 0
+			if !pinnedIncluded && i != pinnedInRegularIdx {
+				reserve = pinnedReserve + 1
+			}
+			if used+delta+reserve > budget {
+				if i != pinnedInRegularIdx || i+1 < len(regular) {
+					detail.HasMore = true
+				}
+				break
+			}
+			packedTargets = append(packedTargets, t)
+			used += delta
+			if i == pinnedInRegularIdx {
+				pinnedIncluded = true
+			}
+		}
+		if !pinnedIncluded {
+			rem := budget - used
+			if len(packedTargets) > 0 {
+				rem--
+			}
+			pt := boundTargetDetail(pinnedTarget, max(0, rem))
+			bb := mustMarshalTarget(pt)
+			delta := len(bb)
+			if len(packedTargets) > 0 {
+				delta++
+			}
+			packedTargets = append(packedTargets, pt)
+			used += delta
+		}
+
+	default: // extraPinned != nil
+		pinnedTarget := *extraPinned
+		if len(regular) == 0 {
+			pt := boundTargetDetail(pinnedTarget, max(0, budget-used))
+			packedTargets = append(packedTargets, pt)
+			used += len(mustMarshalTarget(pt))
+		} else {
+			minReg0 := minBoundedTargetSize(regular[0])
+			fullPinnedLen := len(mustMarshalTarget(pinnedTarget))
+			pinnedReserve := fullPinnedLen
+			if used+minReg0+1+fullPinnedLen > budget {
+				pinnedAvail := max(minBoundedTargetSize(pinnedTarget), (budget-used-minReg0-1))
+				pinnedReserve = len(mustMarshalTarget(boundTargetDetail(pinnedTarget, max(0, pinnedAvail))))
+			}
+			for i, t := range regular {
+				b, err := json.Marshal(t)
+				if err != nil {
+					continue
+				}
+				delta := len(b)
+				if len(packedTargets) > 0 {
+					delta++
+				}
+				reserve := pinnedReserve + 1
+				if used+delta+reserve > budget {
+					if len(packedTargets) == 0 {
+						boundedReg := boundTargetDetail(t, max(0, budget-used-reserve))
+						bb := mustMarshalTarget(boundedReg)
+						packedTargets = append(packedTargets, boundedReg)
+						used += len(bb)
+						if i+1 < len(regular) {
+							detail.HasMore = true
+						}
+						break
+					}
+					detail.HasMore = true
+					break
+				}
+				packedTargets = append(packedTargets, t)
+				used += delta
+			}
+			rem := budget - used - 1
+			pt := boundTargetDetail(pinnedTarget, max(0, rem))
+			bb := mustMarshalTarget(pt)
+			packedTargets = append(packedTargets, pt)
+			used += len(bb) + 1
 		}
 	}
 
 	packedCleanup := make([]CleanupRecord, 0, len(allCleanup))
-	for _, c := range allCleanup {
+	var cleanupPinnedReserve int
+	if pinnedInCleanupIdx >= 0 {
+		pinnedCleanup := allCleanup[pinnedInCleanupIdx]
+		if b, err := json.Marshal(pinnedCleanup); err == nil {
+			cleanupPinnedReserve = len(b)
+			if used+cleanupPinnedReserve > budget {
+				pinnedCleanup.Reason = ""
+				if b2, err2 := json.Marshal(pinnedCleanup); err2 == nil {
+					cleanupPinnedReserve = len(b2)
+				}
+			}
+		}
+	}
+	cleanupPinnedIncluded := false
+	for i, c := range allCleanup {
 		b, err := json.Marshal(c)
 		if err != nil {
 			continue
@@ -217,15 +373,230 @@ func packProfileDetail(detail *ProfileDetail, pinnedKey *TargetKey, budget int) 
 		if len(packedCleanup) > 0 {
 			delta++
 		}
-		if used+delta > budget {
+		reserve := 0
+		if pinnedInCleanupIdx >= 0 && !cleanupPinnedIncluded && i != pinnedInCleanupIdx {
+			reserve = cleanupPinnedReserve + 1
+		}
+		if used+delta+reserve > budget {
+			detail.CleanupTruncated = true
 			break
 		}
 		packedCleanup = append(packedCleanup, c)
 		used += delta
+		if i == pinnedInCleanupIdx {
+			cleanupPinnedIncluded = true
+		}
+	}
+	if pinnedInCleanupIdx >= 0 && !cleanupPinnedIncluded {
+		pc := allCleanup[pinnedInCleanupIdx]
+		rem := budget - used
+		if len(packedCleanup) > 0 {
+			rem--
+		}
+		if b, err := json.Marshal(pc); err != nil || len(b) > rem {
+			pc.Reason = ""
+		}
+		if b, err := json.Marshal(pc); err == nil {
+			delta := len(b)
+			if len(packedCleanup) > 0 {
+				delta++
+			}
+			if used+delta <= budget {
+				packedCleanup = append(packedCleanup, pc)
+				used += delta
+			}
+		}
+		if len(packedCleanup) < len(allCleanup) {
+			detail.CleanupTruncated = true
+		}
 	}
 
 	detail.Targets = packedTargets
 	detail.Cleanup = packedCleanup
+
+	enforceFinalProfileDetailBudget(detail, pinnedKey, budget)
+}
+
+func probeEnvelopeSize(detail *ProfileDetail, cleanupTotal int) int {
+	probe := *detail
+	probe.Targets = []TargetDetail{}
+	probe.Cleanup = []CleanupRecord{}
+	probe.HasMore = true
+	probe.CleanupTotal = cleanupTotal
+	probe.CleanupTruncated = cleanupTotal > 0
+	b, _ := json.Marshal(probe)
+	return len(b)
+}
+
+func boundProfileDetailEnvelope(detail *ProfileDetail, cleanupTotal, budget, requiredTargetsMin int) int {
+	used := probeEnvelopeSize(detail, cleanupTotal)
+	if used+requiredTargetsMin <= budget {
+		return used
+	}
+	if len(detail.ProblemTargets) > 0 {
+		detail.ProblemTargets = nil
+		detail.ProblemTargetsTruncated = true
+		used = probeEnvelopeSize(detail, cleanupTotal)
+		if used+requiredTargetsMin <= budget {
+			return used
+		}
+	}
+	if len(detail.Annotations) > 0 {
+		if v, ok := detail.Annotations[PauseAnnotation]; ok {
+			detail.Annotations = map[string]string{PauseAnnotation: v}
+		} else {
+			detail.Annotations = nil
+		}
+		used = probeEnvelopeSize(detail, cleanupTotal)
+		if used+requiredTargetsMin <= budget {
+			return used
+		}
+	}
+	if detail.Relationships != nil {
+		detail.Relationships = nil
+		used = probeEnvelopeSize(detail, cleanupTotal)
+		if used+requiredTargetsMin <= budget {
+			return used
+		}
+	}
+	if detail.SpecSummary.ClusterSelector != nil || len(detail.SpecSummary.ClusterRefs) > 0 ||
+		len(detail.SpecSummary.SetRefs) > 0 || len(detail.SpecSummary.HelmCharts) > 0 ||
+		len(detail.SpecSummary.PolicyRefs) > 0 || len(detail.SpecSummary.KustomizationRefs) > 0 ||
+		detail.SpecSummary.SuspensionReason != "" {
+		detail.SpecSummary = SpecSummary{}
+		used = probeEnvelopeSize(detail, cleanupTotal)
+		if used+requiredTargetsMin <= budget {
+			return used
+		}
+	}
+	if len(detail.Labels) > 0 || len(detail.OwnerReferences) > 0 || len(detail.DependsOn) > 0 ||
+		len(detail.RolloutHaltedBy) > 0 || detail.Source != (ProfileSource{}) {
+		detail.Labels = nil
+		detail.OwnerReferences = nil
+		detail.DependsOn = nil
+		detail.RolloutHaltedBy = nil
+		detail.Source = ProfileSource{}
+		used = probeEnvelopeSize(detail, cleanupTotal)
+	}
+	return used
+}
+
+func enforceFinalProfileDetailBudget(detail *ProfileDetail, pinnedKey *TargetKey, budget int) {
+	encodedLen := func() int {
+		b, err := json.Marshal(detail)
+		if err != nil {
+			return 0
+		}
+		return len(b)
+	}
+	if encodedLen() <= budget {
+		return
+	}
+
+	// First shed non-pinned cleanup records.
+	for len(detail.Cleanup) > 0 && encodedLen() > budget {
+		dropIdx := -1
+		for i := len(detail.Cleanup) - 1; i >= 0; i-- {
+			if pinnedKey == nil || detail.Cleanup[i].Ref.Key() != *pinnedKey {
+				dropIdx = i
+				break
+			}
+		}
+		if dropIdx < 0 {
+			break
+		}
+		detail.Cleanup = slices.Delete(detail.Cleanup, dropIdx, dropIdx+1)
+		detail.CleanupTruncated = true
+	}
+	if encodedLen() <= budget {
+		return
+	}
+
+	// Next shed trailing non-pinned targets while preserving at least one target if any exist.
+	for len(detail.Targets) > 1 && encodedLen() > budget {
+		dropIdx := -1
+		for i := len(detail.Targets) - 1; i >= 0; i-- {
+			if pinnedKey == nil || detail.Targets[i].Ref.Key() != *pinnedKey {
+				dropIdx = i
+				break
+			}
+		}
+		if dropIdx < 0 {
+			break
+		}
+		detail.Targets = slices.Delete(detail.Targets, dropIdx, dropIdx+1)
+		detail.HasMore = true
+	}
+	if encodedLen() <= budget {
+		return
+	}
+
+	// Finally bound any remaining target(s) in place.
+	for i := range detail.Targets {
+		if encodedLen() <= budget {
+			return
+		}
+		detail.Targets[i] = boundTargetDetail(detail.Targets[i], 0)
+	}
+}
+
+func mustMarshalTarget(t TargetDetail) []byte {
+	b, _ := json.Marshal(t)
+	return b
+}
+
+func minBoundedTargetSize(t TargetDetail) int {
+	return len(mustMarshalTarget(boundTargetDetail(t, 0)))
+}
+
+func boundTargetDetail(t TargetDetail, maxBytes int) TargetDetail {
+	if b, err := json.Marshal(t); err == nil && len(b) <= maxBytes {
+		return t
+	}
+	out := t
+	out.Truncated = true
+	if out.Features == nil {
+		out.Features = []FeatureDetail{}
+	}
+
+	// Trim releases and per-feature failure details first while preserving feature statuses.
+	out.HelmReleases = nil
+	if len(out.Features) > 0 {
+		compact := make([]FeatureDetail, len(out.Features))
+		for i, f := range out.Features {
+			f.FailureMessage = ""
+			f.FailureReason = ""
+			f.Drift = nil
+			compact[i] = f
+		}
+		out.Features = compact
+	}
+	if b, err := json.Marshal(out); err == nil && len(b) <= maxBytes {
+		return out
+	}
+
+	out.Features = []FeatureDetail{}
+	if b, err := json.Marshal(out); err == nil && len(b) <= maxBytes {
+		return out
+	}
+
+	out.ProfileFailure = ""
+	out.SummaryFailure = ""
+	out.Dependencies = ""
+	out.DependencyBlockers = nil
+	out.SummarySuspension = ""
+	out.ClusterPausedReason = ""
+	out.HelmTargets = nil
+	out.Reason = truncateDiagnostic(firstReasonLine(out.Reason), 256)
+	if b, err := json.Marshal(out); err == nil && len(b) <= maxBytes {
+		return out
+	}
+
+	out.Reason = ""
+	out.ModeNote = ""
+	out.LastApplied = ""
+	out.HubMatch = nil
+	return out
 }
 
 func extractSpecSummary(profile *unstructured.Unstructured) SpecSummary {
@@ -234,7 +605,7 @@ func extractSpecSummary(profile *unstructured.Unstructured) SpecSummary {
 	}
 	spec := nestedMap(profile.Object, "spec")
 	summary := SpecSummary{
-		SuspensionReason: nestedString(profile.Object, "status", "suspensionReason"),
+		SuspensionReason: truncateDiagnostic(nestedString(profile.Object, "status", "suspensionReason"), MaxDiagnosticBytes),
 	}
 	if spec == nil {
 		return summary

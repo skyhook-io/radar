@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -210,4 +211,27 @@ func formatObjectTimestamp(u *unstructured.Unstructured, field string) string {
 		return ""
 	}
 	return nestedString(u.Object, "metadata", field)
+}
+
+const diagnosticTruncatedSuffix = "… [truncated]"
+
+func truncateDiagnostic(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	if maxBytes <= len(diagnosticTruncatedSuffix) {
+		return cutUTF8(s, maxBytes)
+	}
+	return cutUTF8(s, maxBytes-len(diagnosticTruncatedSuffix)) + diagnosticTruncatedSuffix
+}
+
+func cutUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }

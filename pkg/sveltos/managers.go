@@ -207,9 +207,9 @@ func matchObjectFeature(in ManagersInput, sum *unstructured.Unstructured) (map[s
 				kind, versionGroup, ok := strings.Cut(gvk, ".")
 				_, group, versionOK := strings.Cut(versionGroup, ".")
 				if ok && versionOK && kind == in.Kind && group == in.Group {
-					if !slices.Contains(matched, fid) {
-						matched = append(matched, fid)
-					}
+					// Record each matching deployedGVKs entry without deduplicating by
+					// featureID so duplicate entries remain ambiguous.
+					matched = append(matched, fid)
 					break
 				}
 			}

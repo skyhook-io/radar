@@ -186,8 +186,7 @@ func readDeliveryIndexed(profile *unstructured.Unstructured, owned []*unstructur
 			continue
 		}
 		current := byTarget[key]
-		// Prefer an active summary over a terminating one when both target the same cluster.
-		if current == nil || (current.GetDeletionTimestamp() != nil && s.GetDeletionTimestamp() == nil) {
+		if current == nil || compareSummaryPreference(s, current) < 0 {
 			byTarget[key] = s
 		}
 	}
@@ -285,7 +284,9 @@ func evaluateTarget(
 	targetDryRun := profileDryRun || summaryDryRun
 
 	effective, featureDetails := evaluateFeatures(profileSpec, summary, targetDryRun)
-	helmDetails, conflicts := evaluateHelmReleases(summary, effective, targetDryRun)
+	// Release status badges reflect the summary snapshot's recorded syncMode,
+	// while target classification uses the combined profile/summary dry-run state.
+	helmDetails, conflicts := evaluateHelmReleases(summary, effective, summaryDryRun)
 
 	var absence TargetState
 	if summary == nil {
@@ -354,13 +355,13 @@ func evaluateTarget(
 			HelmTargets: HelmTargets(profile, summary),
 		},
 		SummaryPaused:          summaryPaused,
-		SummarySuspension:      summarySuspension,
+		SummarySuspension:      truncateDiagnostic(summarySuspension, MaxDiagnosticBytes),
 		HasNonRetriableFailure: targetNonRetriable,
-		ClusterPausedReason:    clusterPausedReason,
+		ClusterPausedReason:    truncateDiagnostic(clusterPausedReason, MaxDiagnosticBytes),
 		ModeNote:               summaryModeNote,
-		ProfileFailure:         profileFailure,
-		SummaryFailure:         summaryFailure,
-		Dependencies:           deps,
+		ProfileFailure:         truncateDiagnostic(profileFailure, MaxDiagnosticBytes),
+		SummaryFailure:         truncateDiagnostic(summaryFailure, MaxDiagnosticBytes),
+		Dependencies:           truncateDiagnostic(deps, MaxDiagnosticBytes),
 		DependencyBlockers:     blockers,
 		Features:               featureDetails,
 		HelmReleases:           helmDetails,
@@ -388,7 +389,7 @@ func evaluateCleanupRecord(
 	targetDryRun := profileDryRun || summaryDryRun
 
 	effective, _ := evaluateFeatures(profileSpec, summary, targetDryRun)
-	helmDetails, conflicts := evaluateHelmReleases(summary, effective, targetDryRun)
+	helmDetails, conflicts := evaluateHelmReleases(summary, effective, summaryDryRun)
 	summaryFailure := nestedString(summary.Object, "status", "failureMessage")
 	rawDeps := strings.TrimSpace(nestedString(summary.Object, "status", "dependencies"))
 
@@ -457,7 +458,49 @@ func classifyTargetState(failed, hasConflicts, targetDryRun bool, absence Target
 	}
 }
 
+func compareSummaryPreference(a, b *unstructured.Unstructured) int {
+	// Prefer non-terminating summaries, then newest creationTimestamp, then name.
+	termRank := func(u *unstructured.Unstructured) int {
+		if u.GetDeletionTimestamp() != nil {
+			return 1
+		}
+		return 0
+	}
+	if c := cmp.Compare(termRank(a), termRank(b)); c != 0 {
+		return c
+	}
+	ta, aOK := parseTimestamp(formatObjectTimestamp(a, "creationTimestamp"))
+	tb, bOK := parseTimestamp(formatObjectTimestamp(b, "creationTimestamp"))
+	switch {
+	case aOK && !bOK:
+		return -1
+	case !aOK && bOK:
+		return 1
+	case aOK && bOK && !ta.Equal(tb):
+		if ta.After(tb) {
+			return -1
+		}
+		return 1
+	}
+	return cmp.Or(
+		cmp.Compare(a.GetName(), b.GetName()),
+		cmp.Compare(a.GetNamespace(), b.GetNamespace()),
+		cmp.Compare(string(a.GetUID()), string(b.GetUID())),
+	)
+}
+
 func buildTargetReason(
+	state, absence TargetState,
+	hasSummary bool,
+	profileFailure, summaryFailure, rawDeps string,
+	features []EffectiveFeature,
+	releases []HelmReleaseDetail,
+	conflicts []rawHelmRelease,
+) string {
+	return truncateDiagnostic(rawTargetReason(state, absence, hasSummary, profileFailure, summaryFailure, rawDeps, features, releases, conflicts), MaxDiagnosticBytes)
+}
+
+func rawTargetReason(
 	state, absence TargetState,
 	hasSummary bool,
 	profileFailure, summaryFailure, rawDeps string,

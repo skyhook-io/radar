@@ -30,6 +30,8 @@ const (
 	DefaultTargetsLimit = 50
 	// MaxTargetsLimit is the maximum page size for BuildProfileDetail.
 	MaxTargetsLimit = 200
+	// MaxDiagnosticBytes caps repeated diagnostic strings (reasons, failure messages, annotations).
+	MaxDiagnosticBytes = 4096
 )
 
 const dryRunLabel = "Dry run · nothing applied"
@@ -124,59 +126,76 @@ func (s ScopeRead) coversNamespace(ns string) bool {
 }
 
 // ScopeReadFromCoverage derives a conservative ScopeRead from a projected wire
-// resourceapi.Coverage. When cov is nil, unknown, partial, narrowed on
+// resourceapi.Coverage. When cov is nil, carries an unknown status or
+// unrecognized/incompatible scope or read type, is partial or narrowed on
 // all_namespaces, or when a namespace list was capped (Names omitted), Covers
 // returns false so absence is reported as unknown rather than assumed empty.
 func ScopeReadFromCoverage(cov *resourceapi.Coverage) ScopeRead {
 	never := func(string) bool { return false }
-	if cov == nil {
+	if cov == nil || cov.Read == nil {
+		return ScopeRead{Covers: never}
+	}
+	if cov.Status != resourceapi.CoverageComplete && cov.Status != resourceapi.CoveragePartial {
 		return ScopeRead{Covers: never}
 	}
 	noGaps := cov.Status == resourceapi.CoverageComplete && len(cov.Gaps) == 0
 	unnarrowed := len(cov.NarrowedBy) == 0
 
-	if cov.Scope.Type == resourceapi.ScopeCluster {
-		clusterComplete := noGaps && cov.Read != nil && cov.Read.Type == resourceapi.ScopeCluster
+	switch cov.Scope.Type {
+	case resourceapi.ScopeCluster:
+		if cov.Read.Type != resourceapi.ScopeCluster {
+			return ScopeRead{Covers: never}
+		}
 		return ScopeRead{
-			Complete:        clusterComplete && unnarrowed,
-			ClusterComplete: clusterComplete,
+			Complete:        noGaps && unnarrowed,
+			ClusterComplete: noGaps,
 			Covers:          never,
 		}
-	}
-	if cov.Read == nil {
-		return ScopeRead{Covers: never}
-	}
-	switch cov.Read.Type {
 	case resourceapi.ScopeAllNamespaces:
-		complete := noGaps && unnarrowed
-		if !complete {
+		switch cov.Read.Type {
+		case resourceapi.ScopeAllNamespaces:
+			if !noGaps || !unnarrowed {
+				return ScopeRead{Covers: never}
+			}
+			return ScopeRead{
+				Complete: true,
+				Covers:   func(ns string) bool { return ns != "" },
+			}
+		case resourceapi.ScopeNamespaces:
+			return listedNamespacesScopeRead(cov.Read.Namespaces, never)
+		default:
 			return ScopeRead{Covers: never}
-		}
-		return ScopeRead{
-			Complete: true,
-			Covers:   func(ns string) bool { return ns != "" },
 		}
 	case resourceapi.ScopeNamespaces:
-		nsSet := cov.Read.Namespaces
-		if nsSet == nil || nsSet.Extent != "" || len(nsSet.Names) == 0 {
+		if cov.Read.Type != resourceapi.ScopeNamespaces {
 			return ScopeRead{Covers: never}
 		}
-		// Names are omitted past the response cap; never infer membership when
-		// Count exceeds the listed names.
-		if nsSet.Count > 0 && len(nsSet.Names) != nsSet.Count {
-			return ScopeRead{Covers: never}
-		}
-		covered := make(map[string]bool, len(nsSet.Names))
-		for _, ns := range nsSet.Names {
-			if ns != "" {
-				covered[ns] = true
-			}
-		}
-		return ScopeRead{
-			Covers: func(ns string) bool { return covered[ns] },
-		}
+		return listedNamespacesScopeRead(cov.Read.Namespaces, never)
 	default:
 		return ScopeRead{Covers: never}
+	}
+}
+
+func listedNamespacesScopeRead(nsSet *resourceapi.NameSet, never func(string) bool) ScopeRead {
+	if nsSet == nil || nsSet.Extent != "" || len(nsSet.Names) == 0 {
+		return ScopeRead{Covers: never}
+	}
+	// Names are omitted past the response cap; never infer membership when
+	// Count disagrees with the listed names.
+	if nsSet.Count < 0 || (nsSet.Count > 0 && len(nsSet.Names) != nsSet.Count) {
+		return ScopeRead{Covers: never}
+	}
+	covered := make(map[string]bool, len(nsSet.Names))
+	for _, ns := range nsSet.Names {
+		if ns != "" {
+			covered[ns] = true
+		}
+	}
+	if len(covered) == 0 {
+		return ScopeRead{Covers: never}
+	}
+	return ScopeRead{
+		Covers: func(ns string) bool { return covered[ns] },
 	}
 }
 
@@ -551,6 +570,7 @@ type TargetDetail struct {
 	DependencyBlockers     []string            `json:"dependencyBlockers,omitempty"`
 	Features               []FeatureDetail     `json:"features"`
 	HelmReleases           []HelmReleaseDetail `json:"helmReleases,omitempty"`
+	Truncated              bool                `json:"truncated,omitempty"`
 }
 
 // CleanupRecord describes an owned ClusterSummary that is terminating, removing
@@ -582,6 +602,8 @@ type ProfileDetail struct {
 	HasMore                bool                             `json:"hasMore"`
 	PinnedTargetMissing    bool                             `json:"pinnedTargetMissing,omitempty"`
 	Cleanup                []CleanupRecord                  `json:"cleanup"`
+	CleanupTotal           int                              `json:"cleanupTotal,omitempty"`
+	CleanupTruncated       bool                             `json:"cleanupTruncated,omitempty"`
 	Coverage               map[string]*resourceapi.Coverage `json:"coverage"`
 }
 

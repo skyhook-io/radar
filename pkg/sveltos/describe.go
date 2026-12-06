@@ -72,10 +72,10 @@ func describeSummary(u *unstructured.Unstructured) *SummaryDrawerFacts {
 	return &SummaryDrawerFacts{
 		Target:           target,
 		Paused:           IsPaused(u),
-		SuspensionReason: nestedString(u.Object, "status", "suspensionReason"),
+		SuspensionReason: truncateDiagnostic(nestedString(u.Object, "status", "suspensionReason"), MaxDiagnosticBytes),
 		ModeNote:         ModeNote(syncMode),
-		FailureMessage:   nestedString(u.Object, "status", "failureMessage"),
-		Dependencies:     meaningfulDependencies(strings.TrimSpace(nestedString(u.Object, "status", "dependencies"))),
+		FailureMessage:   truncateDiagnostic(nestedString(u.Object, "status", "failureMessage"), MaxDiagnosticBytes),
+		Dependencies:     truncateDiagnostic(meaningfulDependencies(strings.TrimSpace(nestedString(u.Object, "status", "dependencies"))), MaxDiagnosticBytes),
 		Features:         features,
 		HelmReleases:     helmReleases,
 	}
@@ -106,7 +106,7 @@ func describeCluster(u *unstructured.Unstructured) *ClusterDrawerFacts {
 		Ready:               ready,
 		Disconnected:        disconnected,
 		ConnectionStatus:    connStatus,
-		FailureMessage:      failMsg,
+		FailureMessage:      truncateDiagnostic(failMsg, MaxDiagnosticBytes),
 		KubernetesVersion:   nestedString(u.Object, "status", "version"),
 		Paused:              paused,
 		PullMode:            pullMode,
