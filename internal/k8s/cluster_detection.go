@@ -138,7 +138,7 @@ func InvalidateServerVersionCache() {
 type ClusterInfo struct {
 	Context            string `json:"context"`  // kubeconfig context name
 	Cluster            string `json:"cluster"`  // cluster name from kubeconfig
-	Platform           string `json:"platform"` // nkp, rke2, gke, gke-autopilot, eks, aks, nutanix, minikube, kind, docker-desktop, openshift, rancher, generic
+	Platform           string `json:"platform"` // nkp, rke2, k3s, gke, gke-autopilot, eks, aks, nutanix, minikube, kind, docker-desktop, openshift, rancher, generic
 	KubernetesVersion  string `json:"kubernetesVersion"`
 	NodeCount          int    `json:"nodeCount"`
 	PodCount           int    `json:"podCount"`
@@ -192,7 +192,10 @@ func ServerVersionFor(conn *Connection) string {
 func GetClusterInfo(ctx context.Context) (*ClusterInfo, error) {
 	conn := BoundOrCurrent(ctx)
 	initialCache := conn.ResourceCache()
-	platform, _ := getClusterPlatform(ctx, conn)
+	platform, err := getClusterPlatform(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
 
 	info := &ClusterInfo{
 		Context:   conn.ContextName(),
@@ -248,8 +251,24 @@ func GetClusterPlatform(ctx context.Context) (string, error) {
 }
 
 func getClusterPlatform(ctx context.Context, conn *Connection) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "unknown", err
+	}
 	if isNKP(ctx, conn) {
 		return "nkp", nil
+	}
+
+	version := serverVersionWithin(ctx, conn)
+	if err := ctx.Err(); err != nil {
+		return "unknown", err
+	}
+	if platform := detectPlatformFromServerVersion(version); platform != "unknown" {
+		if platform == "gke" {
+			if isAutopilot, _ := isGKEAutopilot(ctx, conn, true); isAutopilot {
+				return "gke-autopilot", nil
+			}
+		}
+		return platform, nil
 	}
 
 	var node *corev1.Node
@@ -285,7 +304,7 @@ func getClusterPlatform(ctx context.Context, conn *Connection) (string, error) {
 	platform := k8score.DetectNodePlatform(*node)
 	if platform != "unknown" {
 		if platform == "gke" {
-			if isAutopilot, _ := isGKEAutopilot(ctx, conn); isAutopilot {
+			if isAutopilot, _ := isGKEAutopilot(ctx, conn, false); isAutopilot {
 				return "gke-autopilot", nil
 			}
 		}
@@ -293,6 +312,41 @@ func getClusterPlatform(ctx context.Context, conn *Connection) (string, error) {
 	}
 
 	return "generic", nil
+}
+
+// serverVersionWithin returns conn's server version, or "" once ctx is done.
+// The connection's shared read keeps going and caches its answer for the next
+// caller.
+func serverVersionWithin(ctx context.Context, conn *Connection) string {
+	if ctx.Err() != nil {
+		return ""
+	}
+	got := make(chan string, 1)
+	go func() { got <- ServerVersionFor(conn) }()
+	select {
+	case v := <-got:
+		return v
+	case <-ctx.Done():
+		return ""
+	}
+}
+
+// detectPlatformFromServerVersion names the distribution its API server build
+// reports. These markers identify build families, not node evidence, so they
+// win over a worker built from upstream Kubernetes.
+func detectPlatformFromServerVersion(version string) string {
+	switch {
+	case strings.Contains(version, "+rke2r"):
+		return "rke2"
+	case strings.Contains(version, "-eks-"):
+		return "eks"
+	case strings.Contains(version, "-gke."):
+		return "gke"
+	case strings.Contains(version, "+k3s"):
+		return "k3s"
+	default:
+		return "unknown"
+	}
 }
 
 // IsNKP reports whether the cluster has the NKP namespace, as Radar's own
@@ -369,10 +423,13 @@ func InvalidatePlatformCache() {
 
 // IsGKEAutopilot detects if the cluster is GKE Autopilot
 func IsGKEAutopilot(ctx context.Context) (bool, error) {
-	return isGKEAutopilot(ctx, BoundOrCurrent(ctx))
+	return isGKEAutopilot(ctx, BoundOrCurrent(ctx), false)
 }
 
-func isGKEAutopilot(ctx context.Context, conn *Connection) (bool, error) {
+// isGKEAutopilot checks node labels, then Autopilot pod annotations.
+// controlPlaneGKE means the API server is a GKE build, so a worker without
+// GKE node markers doesn't rule Autopilot out.
+func isGKEAutopilot(ctx context.Context, conn *Connection, controlPlaneGKE bool) (bool, error) {
 	var nodes []corev1.Node
 	cache := conn.ResourceCache()
 	if cache != nil {
@@ -398,7 +455,7 @@ func isGKEAutopilot(ctx context.Context, conn *Connection) (bool, error) {
 		if val, exists := node.Labels["cloud.google.com/gke-autopilot"]; exists && val == "true" {
 			return true, nil
 		}
-		if !k8score.IsNodeGKE(node) {
+		if !controlPlaneGKE && !k8score.IsNodeGKE(node) {
 			return false, nil
 		}
 	}
@@ -448,12 +505,12 @@ func checkAutopilotViaAnnotations(ctx context.Context, conn *Connection) (bool, 
 }
 
 func detectPlatformFallback(ctx context.Context, conn *Connection) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "unknown", err
+	}
 	isAutopilot, found := checkAutopilotViaAnnotations(ctx, conn)
 	if found && isAutopilot {
 		return "gke-autopilot", nil
-	}
-	if platform := k8score.DetectPlatformFromVersion(ServerVersionFor(conn)); platform != "unknown" {
-		return platform, nil
 	}
 	return "unknown", nil
 }
