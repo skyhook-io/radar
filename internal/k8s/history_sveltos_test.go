@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/skyhook-io/radar/internal/timeline"
@@ -193,6 +194,52 @@ func TestSveltosProfileDiff_MatchingClustersAndNoise(t *testing.T) {
 			if want := "matching clusters: +fleet/spoke-c, −fleet/spoke-a"; d.Summary != want {
 				t.Fatalf("summary = %q, want %q", d.Summary, want)
 			}
+
+			// Swapping updatedClusters.clusters and updatingClusters.clusters with
+			// duplicate bare names across namespaces or kinds produces no diff.
+			withRollout := base.DeepCopy()
+			_ = unstructured.SetNestedMap(withRollout.Object, map[string]any{
+				"clusters": []any{
+					sveltosClusterRef("SveltosCluster", "east", "spoke"),
+					sveltosClusterRef("SveltosCluster", "west", "spoke"),
+					sveltosClusterRef("Cluster", "east", "spoke"),
+				},
+			}, "status", "updatedClusters")
+			_ = unstructured.SetNestedMap(withRollout.Object, map[string]any{
+				"clusters": []any{
+					sveltosClusterRef("SveltosCluster", "east", "spoke"),
+					sveltosClusterRef("SveltosCluster", "west", "spoke"),
+				},
+			}, "status", "updatingClusters")
+			swapped := withRollout.DeepCopy()
+			_ = unstructured.SetNestedMap(swapped.Object, map[string]any{
+				"clusters": []any{
+					sveltosClusterRef("Cluster", "east", "spoke"),
+					sveltosClusterRef("SveltosCluster", "west", "spoke"),
+					sveltosClusterRef("SveltosCluster", "east", "spoke"),
+				},
+			}, "status", "updatedClusters")
+			_ = unstructured.SetNestedMap(swapped.Object, map[string]any{
+				"clusters": []any{
+					sveltosClusterRef("SveltosCluster", "west", "spoke"),
+					sveltosClusterRef("SveltosCluster", "east", "spoke"),
+				},
+			}, "status", "updatingClusters")
+			if d := ComputeDiff(tc.kind, withRollout, swapped); d != nil {
+				t.Fatalf("reordered updatedClusters/updatingClusters produced diff: %+v", d)
+			}
+
+			// Adding a cluster to updatedClusters.clusters still reports a change.
+			withAdded := swapped.DeepCopy()
+			_ = unstructured.SetNestedSlice(withAdded.Object, []any{
+				sveltosClusterRef("SveltosCluster", "west", "spoke"),
+				sveltosClusterRef("SveltosCluster", "north", "spoke"),
+				sveltosClusterRef("SveltosCluster", "east", "spoke"),
+				sveltosClusterRef("Cluster", "east", "spoke"),
+			}, "status", "updatedClusters", "clusters")
+			if d := ComputeDiff(tc.kind, withRollout, withAdded); d == nil || !strings.Contains(d.Summary, "updatedClusters.clusters") {
+				t.Fatalf("added updatedClusters member diff = %+v", d)
+			}
 		})
 	}
 }
@@ -372,6 +419,7 @@ func TestSveltosClusterSummaryDiff_HeartbeatRetryAndTransitions(t *testing.T) {
 			"failureMessage":      "chart version 99.0.0 not found",
 			"consecutiveFailures": int64(3),
 			"lastAppliedTime":     "2026-12-06T12:01:00Z",
+			"hash":                "abc123",
 		},
 	}, "status", "featureSummaries")
 	d := ComputeDiff("ClusterSummary", base, failed3)
@@ -481,10 +529,82 @@ func TestSveltosClusterSummaryDiff_DryRunDriftHelmReleasesAndOther(t *testing.T)
 		},
 	}
 	d = ComputeDiff("ClusterSummary", base, drifted)
-	if d == nil || d.Summary != "Resources: drift detected" {
+	if d == nil || !strings.Contains(d.Summary, "Resources: drift detected") || !strings.Contains(d.Summary, "featureSummaries[Resources].driftHistory.resources") {
 		t.Fatalf("drift diff = %+v", d)
 	}
 	_ = field(t, d, "status.featureSummaries[Resources].driftHistory.lastDetectedTime")
+	_ = field(t, d, "status.featureSummaries[Resources].driftHistory.resources")
+
+	// Drift resource changing while lastDetectedTime stays fixed -> reported by feature identity.
+	driftedResourceChanged := drifted.DeepCopy()
+	driftedResourceChanged.Object["status"].(map[string]any)["featureSummaries"].([]any)[0].(map[string]any)["driftHistory"] = map[string]any{
+		"lastDetectedTime": "2026-12-06T12:05:00Z",
+		"resources": []any{
+			map[string]any{"kind": "ConfigMap", "namespace": "platform-guardrails", "name": "guardrails"},
+			map[string]any{"kind": "ConfigMap", "namespace": "platform-guardrails", "name": "guardrails-extra"},
+		},
+	}
+	d = ComputeDiff("ClusterSummary", drifted, driftedResourceChanged)
+	if d == nil || !strings.Contains(d.Summary, "featureSummaries[Resources].driftHistory.resources") {
+		t.Fatalf("drift resources change with fixed lastDetectedTime diff = %+v", d)
+	}
+	_ = field(t, d, "status.featureSummaries[Resources].driftHistory.resources[guardrails-extra]")
+
+	// Feature resourceSummaryDeployed false -> true -> reported by feature identity.
+	rsdFalse := base.DeepCopy()
+	rsdFalse.Object["status"].(map[string]any)["featureSummaries"].([]any)[0].(map[string]any)["resourceSummaryDeployed"] = false
+	rsdTrue := rsdFalse.DeepCopy()
+	rsdTrue.Object["status"].(map[string]any)["featureSummaries"].([]any)[0].(map[string]any)["resourceSummaryDeployed"] = true
+	d = ComputeDiff("ClusterSummary", rsdFalse, rsdTrue)
+	if d == nil || !strings.Contains(d.Summary, "featureSummaries[Resources].resourceSummaryDeployed") {
+		t.Fatalf("resourceSummaryDeployed diff = %+v", d)
+	}
+	rsdField := field(t, d, "status.featureSummaries[Resources].resourceSummaryDeployed")
+	if rsdField.OldValue != false || rsdField.NewValue != true {
+		t.Fatalf("resourceSummaryDeployed = %v → %v", rsdField.OldValue, rsdField.NewValue)
+	}
+
+	// Helm release needsRedeploy false -> true -> reported by release identity.
+	redeployFalse := sveltosSummary("podinfo-sveltos-spoke-a", "ContinuousWithDriftDetection")
+	redeployFalse.Object["status"].(map[string]any)["helmReleaseSummaries"].([]any)[0].(map[string]any)["needsRedeploy"] = false
+	redeployTrue := redeployFalse.DeepCopy()
+	redeployTrue.Object["status"].(map[string]any)["helmReleaseSummaries"].([]any)[0].(map[string]any)["needsRedeploy"] = true
+	d = ComputeDiff("ClusterSummary", redeployFalse, redeployTrue)
+	if d == nil || !strings.Contains(d.Summary, "helmReleaseSummaries[podinfo/podinfo].needsRedeploy") {
+		t.Fatalf("needsRedeploy diff = %+v", d)
+	}
+	rdField := field(t, d, "status.helmReleaseSummaries[podinfo/podinfo].needsRedeploy")
+	if rdField.OldValue != false || rdField.NewValue != true {
+		t.Fatalf("needsRedeploy = %v → %v", rdField.OldValue, rdField.NewValue)
+	}
+
+	// Reordering featureSummaries and helmReleaseSummaries produces no diff.
+	multiBase := sveltosSummary("multi-sveltos-spoke-a", "Continuous", func(obj map[string]any) {
+		obj["status"] = map[string]any{
+			"featureSummaries": []any{
+				map[string]any{"featureID": "Helm", "status": "Provisioned", "resourceSummaryDeployed": true},
+				map[string]any{"featureID": "Resources", "status": "Provisioned", "resourceSummaryDeployed": false},
+			},
+			"helmReleaseSummaries": []any{
+				map[string]any{"releaseNamespace": "ns-a", "releaseName": "podinfo", "status": "Managing", "needsRedeploy": false},
+				map[string]any{"releaseNamespace": "ns-b", "releaseName": "podinfo", "status": "Managing", "needsRedeploy": true},
+			},
+		}
+	})
+	multiSwapped := multiBase.DeepCopy()
+	multiSwapped.Object["status"] = map[string]any{
+		"featureSummaries": []any{
+			map[string]any{"featureID": "Resources", "status": "Provisioned", "resourceSummaryDeployed": false},
+			map[string]any{"featureID": "Helm", "status": "Provisioned", "resourceSummaryDeployed": true},
+		},
+		"helmReleaseSummaries": []any{
+			map[string]any{"releaseNamespace": "ns-b", "releaseName": "podinfo", "status": "Managing", "needsRedeploy": true},
+			map[string]any{"releaseNamespace": "ns-a", "releaseName": "podinfo", "status": "Managing", "needsRedeploy": false},
+		},
+	}
+	if d := ComputeDiff("ClusterSummary", multiBase, multiSwapped); d != nil {
+		t.Fatalf("reordering featureSummaries/helmReleaseSummaries produced diff: %+v", d)
+	}
 
 	// Helm release Managing -> Conflict (own row, not catch-all), plus added & removed.
 	helmBase := sveltosSummary("podinfo-sveltos-spoke-a", "Continuous")
@@ -658,34 +778,97 @@ func TestSveltosClusterReportDiff_HeartbeatMembershipActionsAndRedaction(t *test
 		t.Fatalf("changing only redacted Secret/values diffs produced diff: %+v", d)
 	}
 
-	// Adding Secret & Helm-values unified diffs -> emits withheld messages only, never raw contents.
+	// Adding Secret & Helm-values unified diffs -> emits identity, action, and
+	// version only; no report body, diff, or message text is stored.
 	emptyReport := sveltosClusterReport(sveltosV1Beta1, func(obj map[string]any) {
 		obj["status"] = map[string]any{}
 	})
 	d = ComputeDiff("ClusterReport", emptyReport, secretNew)
 	if d == nil {
-		t.Fatal("expected diff when redacted report entries are added")
+		t.Fatal("expected diff when report entries are added")
 	}
-	for _, path := range []string{
-		"status.resourceReports[Secret platform-baseline/quota-api-key].message",
-		"status.helmResourceReports[Secret platform-baseline/helm-secret].message",
-		"status.kustomizeResourceReports[Secret platform-baseline/kust-secret].message",
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{"status.resourceReports[Secret platform-baseline/quota-api-key]", "Update"},
+		{"status.helmResourceReports[Secret platform-baseline/helm-secret]", "Update"},
+		{"status.kustomizeResourceReports[Secret platform-baseline/kust-secret]", "Update"},
+		{"status.releaseReports[podinfo/podinfo]", "Update Values"},
 	} {
-		if got := field(t, d, path).NewValue; got != k8score.SveltosSecretDiffWithheld {
-			t.Fatalf("%s = %q, want %q", path, got, k8score.SveltosSecretDiffWithheld)
+		if got := field(t, d, tc.path).NewValue; got != tc.want {
+			t.Fatalf("%s = %q, want %q", tc.path, got, tc.want)
 		}
 	}
-	if got := field(t, d, "status.releaseReports[podinfo/podinfo].message").NewValue; got != k8score.SveltosValuesDiffWithheld {
-		t.Fatalf("values message = %q, want %q", got, k8score.SveltosValuesDiffWithheld)
+	if got := field(t, d, "status.releaseReports[podinfo/podinfo].chartVersion").NewValue; got != "6.17.0" {
+		t.Fatalf("chartVersion = %q, want 6.17.0", got)
 	}
-	for _, leaked := range []string{"c2VjcmV0LXYx", "c2VjcmV0LXYz", "old-values-pw", "newer-values-pw"} {
+	for _, f := range d.Fields {
+		if strings.HasSuffix(f.Path, ".message") {
+			t.Fatalf("unexpected report message field stored on add: %+v", f)
+		}
+	}
+	for _, leaked := range []string{
+		"c2VjcmV0LXYx", "c2VjcmV0LXYz", "old-values-pw", "newer-values-pw",
+		k8score.SveltosSecretDiffWithheld, k8score.SveltosValuesDiffWithheld,
+	} {
 		if diffContainsString(d, leaked) {
-			t.Fatalf("redacted diff leaked %q: %+v", leaked, d)
+			t.Fatalf("report diff leaked %q: %+v", leaked, d)
 		}
 	}
 	// Caller input must not be mutated.
 	if msg := secretNew.Object["status"].(map[string]any)["resourceReports"].([]any)[0].(map[string]any)["message"]; msg != secretDiffV2 {
 		t.Fatalf("ComputeDiff mutated ClusterReport input: message = %v", msg)
+	}
+
+	// Non-Secret rendered Deployment env diff and non-"--- " Helm Update Values
+	// messages must emit only an opaque details-changed marker with zero text stored.
+	deployOld := sveltosClusterReport(sveltosV1Beta1, func(obj map[string]any) {
+		obj["status"] = map[string]any{
+			"helmResourceReports": []any{
+				map[string]any{
+					"action":  "Update",
+					"message": "--- deployed: Deployment web\n+++ proposed: Deployment web\n-  value: sample-old\n+  value: sample-v1\n",
+					"resource": map[string]any{
+						"group": "apps", "version": "v1", "kind": "Deployment", "namespace": "default", "name": "web",
+					},
+				},
+			},
+			"releaseReports": []any{
+				map[string]any{
+					"action":           "Update Values",
+					"chartName":        "podinfo",
+					"releaseNamespace": "podinfo",
+					"chartVersion":     "6.17.0",
+					"message":          "values changed: token=plain-old-token",
+				},
+			},
+		}
+	})
+	deployNew := deployOld.DeepCopy()
+	deployNew.Object["status"].(map[string]any)["helmResourceReports"].([]any)[0].(map[string]any)["message"] = "--- deployed: Deployment web\n+++ proposed: Deployment web\n-  value: sample-old\n+  value: sample-new\n"
+	deployNew.Object["status"].(map[string]any)["releaseReports"].([]any)[0].(map[string]any)["message"] = "values changed: token=plain-new-token"
+
+	d = ComputeDiff("ClusterReport", deployOld, deployNew)
+	if d == nil {
+		t.Fatal("expected opaque details-changed diff for Deployment env and Update Values changes")
+	}
+	for _, path := range []string{
+		"status.helmResourceReports[Deployment.apps default/web].message",
+		"status.releaseReports[podinfo/podinfo].message",
+	} {
+		got := field(t, d, path)
+		if got.OldValue != hiddenValueMarker || got.NewValue != hiddenValueMarker {
+			t.Fatalf("%s = %v → %v, want %q → %q", path, got.OldValue, got.NewValue, hiddenValueMarker, hiddenValueMarker)
+		}
+	}
+	if !strings.Contains(d.Summary, "Deployment.apps default/web details changed") || !strings.Contains(d.Summary, "Helm release podinfo/podinfo details changed") {
+		t.Fatalf("details changed summary = %q", d.Summary)
+	}
+	for _, leaked := range []string{"sample-old", "sample-v1", "sample-new", "plain-old-token", "plain-new-token", "values changed", "--- deployed"} {
+		if diffContainsString(d, leaked) {
+			t.Fatalf("report diff leaked %q: %+v", leaked, d)
+		}
 	}
 
 	// Untracked status field on ClusterReport -> catch-all.
@@ -824,6 +1007,7 @@ func TestRecordToTimelineStore_SveltosChurnDroppedRealChangeKept(t *testing.T) {
 			"failureMessage":      "chart missing",
 			"consecutiveFailures": int64(1),
 			"lastAppliedTime":     "2026-12-06T12:01:30Z",
+			"hash":                "abc123",
 		},
 	}
 
@@ -849,4 +1033,278 @@ func TestRecordToTimelineStore_SveltosChurnDroppedRealChangeKept(t *testing.T) {
 	if events[0].Diff == nil || events[0].Diff.Summary != "Helm: Provisioned → Failed" {
 		t.Fatalf("diff = %+v", events[0].Diff)
 	}
+}
+
+func TestRecordToTimelineStore_SveltosPrecomputedInformerPath(t *testing.T) {
+	setupStore := func(t *testing.T) *connectionCache {
+		t.Helper()
+		state := newConnectionCache()
+		state.initialSyncComplete.Store(true)
+		timeline.ResetStore()
+		if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 50}); err != nil {
+			t.Fatalf("InitStore: %v", err)
+		}
+		t.Cleanup(timeline.ResetStore)
+		return state
+	}
+
+	mustJSON := func(t *testing.T, v any) string {
+		t.Helper()
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("json.Marshal: %v", err)
+		}
+		return string(raw)
+	}
+
+	t.Run("ClusterReport rendered Deployment env change stores opaque marker without literals", func(t *testing.T) {
+		state := setupStore(t)
+		oldRep := sveltosClusterReport(sveltosV1Beta1, func(obj map[string]any) {
+			obj["status"] = map[string]any{
+				"helmResourceReports": []any{
+					map[string]any{
+						"action":  "Update",
+						"message": "--- deployed: Deployment web\n+++ proposed: Deployment web\n-  value: sample-old\n+  value: sample-prev\n",
+						"resource": map[string]any{
+							"group": "apps", "version": "v1", "kind": "Deployment", "namespace": "default", "name": "web",
+						},
+					},
+				},
+			}
+		})
+		newRep := oldRep.DeepCopy()
+		newRep.SetResourceVersion("2")
+		newRep.Object["status"].(map[string]any)["helmResourceReports"].([]any)[0].(map[string]any)["message"] = "--- deployed: Deployment web\n+++ proposed: Deployment web\n-  value: sample-old\n+  value: sample-new\n"
+
+		k8score.RedactSveltosUnstructured(oldRep)
+		k8score.RedactSveltosUnstructured(newRep)
+		precomputed := ComputeDiff("ClusterReport", oldRep, newRep)
+		state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "ClusterReport", "fleet", newRep.GetName(), string(newRep.GetUID()), "update", oldRep, newRep, precomputed, true)
+
+		events, err := timeline.GetStore().Query(context.Background(), timeline.QueryOptions{
+			Kinds:          []string{"ClusterReport"},
+			Namespaces:     []string{"fleet"},
+			IncludeManaged: true,
+		})
+		if err != nil {
+			t.Fatalf("Query: %v", err)
+		}
+		if len(events) != 1 {
+			t.Fatalf("want 1 stored ClusterReport event, got %d: %+v", len(events), events)
+		}
+		ev := events[0]
+		if ev.Diff == nil || ev.Diff.Summary != "Deployment.apps default/web details changed" {
+			t.Fatalf("stored diff = %+v", ev.Diff)
+		}
+		if len(ev.Diff.Fields) != 1 || ev.Diff.Fields[0].Path != "status.helmResourceReports[Deployment.apps default/web].message" ||
+			ev.Diff.Fields[0].OldValue != hiddenValueMarker || ev.Diff.Fields[0].NewValue != hiddenValueMarker {
+			t.Fatalf("stored fields = %+v", ev.Diff.Fields)
+		}
+		serialized := mustJSON(t, ev)
+		for _, leaked := range []string{"sample-old", "sample-prev", "sample-new", "--- deployed"} {
+			if strings.Contains(serialized, leaked) {
+				t.Fatalf("stored event leaked %q: %s", leaked, serialized)
+			}
+		}
+	})
+
+	t.Run("create and delete rows carry metadata only without secret payloads", func(t *testing.T) {
+		state := setupStore(t)
+		prof := sveltosProfile("ClusterProfile", "", "edge-lifecycle", func(obj map[string]any) {
+			obj["spec"].(map[string]any)["helmCharts"] = []any{
+				map[string]any{"chartName": "podinfo/podinfo", "values": "token: create-delete-inline-secret"},
+			}
+		})
+		prof.SetCreationTimestamp(metav1.Now())
+
+		rep := sveltosClusterReport(sveltosV1Beta1, func(obj map[string]any) {
+			obj["status"] = map[string]any{
+				"helmResourceReports": []any{
+					map[string]any{
+						"action":  "Update",
+						"message": "--- deployed\n+  value: create-delete-report-secret\n",
+						"resource": map[string]any{
+							"group": "apps", "version": "v1", "kind": "Deployment", "namespace": "default", "name": "web",
+						},
+					},
+				},
+			}
+		})
+		rep.SetCreationTimestamp(metav1.Now())
+
+		state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "ClusterProfile", "", prof.GetName(), string(prof.GetUID()), "add", nil, prof, nil, true)
+		state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "ClusterProfile", "", prof.GetName(), string(prof.GetUID()), "delete", nil, prof, nil, true)
+		state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "ClusterReport", "fleet", rep.GetName(), string(rep.GetUID()), "add", nil, rep, nil, true)
+		state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "ClusterReport", "fleet", rep.GetName(), string(rep.GetUID()), "delete", nil, rep, nil, true)
+
+		events, err := timeline.GetStore().Query(context.Background(), timeline.QueryOptions{
+			Kinds:          []string{"ClusterProfile", "ClusterReport"},
+			IncludeManaged: true,
+		})
+		if err != nil {
+			t.Fatalf("Query: %v", err)
+		}
+		if len(events) != 6 {
+			t.Fatalf("want 6 lifecycle events (4 informer + 2 historical created), got %d: %+v", len(events), events)
+		}
+		seenInformer := make(map[string]bool, 4)
+		historicalCount := 0
+		for _, ev := range events {
+			if ev.Diff != nil {
+				t.Fatalf("expected nil diff on %s %s (%s), got %+v", ev.Kind, ev.EventType, ev.Source, ev.Diff)
+			}
+			switch ev.Source {
+			case timeline.SourceInformer:
+				seenInformer[ev.Kind+":"+string(ev.EventType)] = true
+			case timeline.SourceHistorical:
+				historicalCount++
+			default:
+				t.Fatalf("unexpected source %q on %+v", ev.Source, ev)
+			}
+			serialized := mustJSON(t, ev)
+			for _, leaked := range []string{"create-delete-inline-secret", "create-delete-report-secret"} {
+				if strings.Contains(serialized, leaked) {
+					t.Fatalf("lifecycle row leaked %q: %s", leaked, serialized)
+				}
+			}
+		}
+		if historicalCount != 2 {
+			t.Fatalf("want 2 historical created events, got %d", historicalCount)
+		}
+		for _, want := range []string{
+			"ClusterProfile:" + string(timeline.EventTypeAdd),
+			"ClusterProfile:" + string(timeline.EventTypeDelete),
+			"ClusterReport:" + string(timeline.EventTypeAdd),
+			"ClusterReport:" + string(timeline.EventTypeDelete),
+		} {
+			if !seenInformer[want] {
+				t.Fatalf("missing informer lifecycle row %s; got %v", want, seenInformer)
+			}
+		}
+	})
+
+	t.Run("inline-values-only profile edit stores opaque generation row without values", func(t *testing.T) {
+		state := setupStore(t)
+		oldProf := sveltosProfile("ClusterProfile", "", "inline-only", func(obj map[string]any) {
+			obj["spec"].(map[string]any)["helmCharts"] = []any{
+				map[string]any{"chartName": "podinfo/podinfo", "chartVersion": "6.17.0", "values": "apiKey: inline-secret-v1"},
+			}
+		})
+		newProf := oldProf.DeepCopy()
+		newProf.SetResourceVersion("2")
+		_ = unstructured.SetNestedField(newProf.Object, int64(2), "metadata", "generation")
+		newProf.Object["spec"].(map[string]any)["helmCharts"].([]any)[0].(map[string]any)["values"] = "apiKey: inline-secret-v2"
+
+		precomputed := ComputeDiff("ClusterProfile", oldProf, newProf)
+		if precomputed != nil {
+			t.Fatalf("expected nil ComputeDiff for inline-values-only edit, got %+v", precomputed)
+		}
+		state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "ClusterProfile", "", newProf.GetName(), string(newProf.GetUID()), "update", oldProf, newProf, precomputed, true)
+
+		events, err := timeline.GetStore().Query(context.Background(), timeline.QueryOptions{
+			Kinds:          []string{"ClusterProfile"},
+			IncludeManaged: true,
+		})
+		if err != nil {
+			t.Fatalf("Query: %v", err)
+		}
+		if len(events) != 1 {
+			t.Fatalf("want 1 stored ClusterProfile event, got %d: %+v", len(events), events)
+		}
+		ev := events[0]
+		if ev.Diff == nil || ev.Diff.Summary != "spec changed (gen 1→2, fields not specifically tracked)" {
+			t.Fatalf("stored diff = %+v", ev.Diff)
+		}
+		if len(ev.Diff.Fields) != 1 || ev.Diff.Fields[0].Path != "metadata.generation" ||
+			ev.Diff.Fields[0].OldValue != int64(1) || ev.Diff.Fields[0].NewValue != int64(2) {
+			t.Fatalf("stored fields = %+v", ev.Diff.Fields)
+		}
+		serialized := mustJSON(t, ev)
+		for _, leaked := range []string{"inline-secret-v1", "inline-secret-v2"} {
+			if strings.Contains(serialized, leaked) {
+				t.Fatalf("generation row leaked %q: %s", leaked, serialized)
+			}
+		}
+	})
+
+	t.Run("two releases of one chart in different namespaces stay distinct", func(t *testing.T) {
+		state := setupStore(t)
+
+		// ClusterReport: v1.18 serializes ReleaseName as chartName.
+		oldRep := sveltosClusterReport(sveltosV1Beta1, func(obj map[string]any) {
+			obj["status"] = map[string]any{
+				"releaseReports": []any{
+					map[string]any{"chartName": "podinfo", "releaseNamespace": "ns-a", "chartVersion": "6.17.0", "action": "No Action"},
+					map[string]any{"chartName": "podinfo", "releaseNamespace": "ns-b", "chartVersion": "6.17.0", "action": "No Action"},
+				},
+			}
+		})
+		newRep := oldRep.DeepCopy()
+		newRep.SetResourceVersion("2")
+		newRep.Object["status"].(map[string]any)["releaseReports"].([]any)[1] = map[string]any{
+			"chartName": "podinfo", "releaseNamespace": "ns-b", "chartVersion": "6.18.0", "action": "Upgrade",
+		}
+
+		preRep := ComputeDiff("ClusterReport", oldRep, newRep)
+		state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "ClusterReport", "fleet", newRep.GetName(), string(newRep.GetUID()), "update", oldRep, newRep, preRep, true)
+
+		repEvents, err := timeline.GetStore().Query(context.Background(), timeline.QueryOptions{
+			Kinds:          []string{"ClusterReport"},
+			Namespaces:     []string{"fleet"},
+			IncludeManaged: true,
+		})
+		if err != nil {
+			t.Fatalf("Query ClusterReport: %v", err)
+		}
+		if len(repEvents) != 1 {
+			t.Fatalf("want 1 ClusterReport event, got %d: %+v", len(repEvents), repEvents)
+		}
+		repDiff := repEvents[0].Diff
+		if repDiff == nil || repDiff.Summary != "Helm release ns-b/podinfo: No Action → Upgrade" {
+			t.Fatalf("ClusterReport diff = %+v", repDiff)
+		}
+		repJSON := mustJSON(t, repDiff)
+		if !strings.Contains(repJSON, "status.releaseReports[ns-b/podinfo]") || !strings.Contains(repJSON, "status.releaseReports[ns-b/podinfo].chartVersion") {
+			t.Fatalf("expected ns-b/podinfo action and chartVersion rows, got %s", repJSON)
+		}
+		if strings.Contains(repJSON, "ns-a/podinfo") {
+			t.Fatalf("unchanged ns-a/podinfo should not appear in diff: %s", repJSON)
+		}
+
+		// ClusterSummary: two releases of one chart in different namespaces.
+		oldSum := sveltosSummary("dual-podinfo-sveltos-spoke-a", "Continuous", func(obj map[string]any) {
+			obj["status"].(map[string]any)["helmReleaseSummaries"] = []any{
+				map[string]any{"releaseNamespace": "ns-a", "releaseName": "podinfo", "chartVersion": "6.17.0", "status": "Managing"},
+				map[string]any{"releaseNamespace": "ns-b", "releaseName": "podinfo", "chartVersion": "6.17.0", "status": "Managing"},
+			}
+		})
+		newSum := oldSum.DeepCopy()
+		newSum.SetResourceVersion("2")
+		newSum.Object["status"].(map[string]any)["helmReleaseSummaries"].([]any)[1] = map[string]any{
+			"releaseNamespace": "ns-b", "releaseName": "podinfo", "chartVersion": "6.17.0", "status": "Conflict",
+		}
+
+		preSum := ComputeDiff("ClusterSummary", oldSum, newSum)
+		state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "ClusterSummary", "fleet", newSum.GetName(), string(newSum.GetUID()), "update", oldSum, newSum, preSum, true)
+
+		sumEvents, err := timeline.GetStore().Query(context.Background(), timeline.QueryOptions{
+			Kinds:          []string{"ClusterSummary"},
+			Namespaces:     []string{"fleet"},
+			IncludeManaged: true,
+		})
+		if err != nil {
+			t.Fatalf("Query ClusterSummary: %v", err)
+		}
+		if len(sumEvents) != 1 {
+			t.Fatalf("want 1 ClusterSummary event, got %d: %+v", len(sumEvents), sumEvents)
+		}
+		sumDiff := sumEvents[0].Diff
+		if sumDiff == nil || sumDiff.Summary != "Helm release ns-b/podinfo: Managing → Conflict" {
+			t.Fatalf("ClusterSummary diff = %+v", sumDiff)
+		}
+		sumJSON := mustJSON(t, sumDiff)
+		if strings.Contains(sumJSON, "ns-a/podinfo") {
+			t.Fatalf("unchanged ns-a/podinfo should not appear in ClusterSummary diff: %s", sumJSON)
+		}
+	})
 }
