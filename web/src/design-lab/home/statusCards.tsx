@@ -241,12 +241,13 @@ export function HelmCard({ data, namespaces, onNavigate }: { data?: DashboardHel
     >
       {inventory ? (
         <FitList
-          rows={shown.map((r) => {
+          // A card never fits more than a few dozen; the rest is only a count.
+          rows={shown.slice(0, 40).map((r) => {
             const tone: CardTone = isFailed(r) ? 'crit' : isPending(r) || isDegraded(r) ? 'warn' : 'ok'
             const why = isFailed(r) || isPending(r) ? r.status : isDegraded(r) ? (r.healthIssue ?? r.healthSummary ?? `resources ${r.resourceHealth}`) : `${r.chart} ${r.chartVersion}`
             return <AttentionLine key={`${r.namespace}/${r.name}`} tone={tone} name={r.name} reason={why} age={r.updated ? formatCompactAge(r.updated) : undefined} />
           })}
-          more={(n) => `+${n} more ${n === 1 ? 'release' : 'releases'}`}
+          more={(n) => `+${n + Math.max(0, shown.length - 40)} more ${n === 1 ? 'release' : 'releases'}`}
         />
       ) : (
         <div className="text-xs text-theme-text-tertiary">Reading releases…</div>

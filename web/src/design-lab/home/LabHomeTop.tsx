@@ -78,7 +78,9 @@ function groupPools(nodes: any[], metrics: TopNodeMetrics[] | undefined): Pool[]
   }
   const rank: Record<NodeState, number> = { notready: 0, pressure: 1, cordoned: 2, ready: 3 }
   for (const pool of pools.values()) pool.nodes.sort((a, b) => rank[a.state] - rank[b.state] || a.name.localeCompare(b.name))
-  return [...pools.values()].sort((a, b) => b.nodes.length - a.nodes.length || a.name.localeCompare(b.name))
+  // Pools with a node that isn't ready come first, so the six shown never hide one.
+  const troubled = (p: { nodes: { state: string }[] }) => (p.nodes.some((n) => n.state !== 'ready') ? 0 : 1)
+  return [...pools.values()].sort((a, b) => troubled(a) - troubled(b) || b.nodes.length - a.nodes.length || a.name.localeCompare(b.name))
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
