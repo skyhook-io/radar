@@ -93,7 +93,8 @@ import { Tooltip } from './components/ui/Tooltip'
 import { LargeClusterNamespacePicker } from './components/shared/LargeClusterNamespacePicker'
 import { SettingsDialog, type SettingsSectionId } from './components/settings/SettingsDialog'
 
-import type { APIResource, TopologyNode, GroupingMode, MainView, SelectedResource, SelectedHelmRelease, NodeKind, TopologyMode, Topology, K8sEvent } from './types'
+import type { APIResource, TopologyNode, GroupingMode, SelectedResource, SelectedHelmRelease, NodeKind, TopologyMode, Topology, K8sEvent } from './types'
+import { VIEW_SHORTCUT_KEYS, viewShortcutViews, type AppMainView } from './utils/viewShortcuts'
 import { createViewMemory } from './utils/viewMemory'
 import { createKindFilterStore } from './utils/kindFilterStore'
 import { kindToPluralWithGroup, pluralToKind, openExternal, apiVersionToGroup, relatedResourcePath, searchHitToSelectedResource, withCrossViewParams, writeViewParams, CROSS_VIEW_PARAMS, namespacesFromSearch } from './utils/navigation'
@@ -149,7 +150,7 @@ const FLEET_MODE_KINDS = new Set<NodeKind>([
 
 // Convert API resource name back to topology node ID prefix
 // Extended MainView type that includes traffic and cost
-type ExtendedMainView = MainView | 'traffic' | 'cost' | 'capacity' | 'cnpg' | 'velero' | 'substrate' | 'agent-sandbox' | 'kagent' | 'workload' | 'checks' | 'gitops' | 'compare' | 'helmCompare' | 'issues' | 'applications' | 'investigations'
+type ExtendedMainView = AppMainView
 
 // Views that have been laid out for phone width (640px and below). The rest
 // keep their desktop width on a phone and scroll sideways; add a view here in
@@ -965,24 +966,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
   const contextSwitcherRef = useRef<ContextSwitcherHandle>(null)
 
-  // View switching keyboard shortcuts
-  // `g`+mnemonic sequences cover every view. Numeric 1–N can't: there are 11
-  // views and only 9 single digits, so `10`/`11` never match a keypress (a
-  // KeyboardEvent.key is one character). `g`-prefixed mnemonics scale, are the
-  // GitHub/Linear convention, and their second keys are all distinct (no clash
-  // with the scoped `g g` table shortcut). The letters are fixed regardless of
-  // position, so reordering the rail never changes a shortcut.
-  const VIEW_SHORTCUT_KEYS: Record<ExtendedMainView, string> = {
-    home: 'g h', resources: 'g r', issues: 'g i', topology: 'g t',
-    applications: 'g a', timeline: 'g l', traffic: 'g f', helm: 'g m',
-    gitops: 'g o', checks: 'g u', cost: 'g c', capacity: 'g p',
-    // Non-rail views (reachable via deep links / actions, not the rail) get no
-    // dedicated mnemonic — listed for exhaustiveness so the type stays total.
-    workload: '', compare: '', helmCompare: '', investigations: '', cnpg: '', velero: '', substrate: '', 'agent-sandbox': '', kagent: '',
-  }
-  const views = Object.keys(VIEW_SHORTCUT_KEYS).filter(
-    (v): v is ExtendedMainView => VIEW_SHORTCUT_KEYS[v as ExtendedMainView] !== '',
-  )
+  // View switching keyboard shortcuts (see VIEW_SHORTCUT_KEYS in utils/viewShortcuts.ts)
+  const views = viewShortcutViews(VIEW_SHORTCUT_KEYS, navCustomization.disabledFeatures)
   useRegisterShortcuts([
     ...views.map((view) => ({
       id: `view-${view}`,
