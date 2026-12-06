@@ -121,9 +121,6 @@ export const RADAR_FEATURES = {
   // when Radar Cloud provides them; without Radar Cloud the answers have no
   // `intel`.
   vulnerabilityIntel: { label: 'Known exploited CVEs and EPSS scores', flag: 'vulnerabilityIntel', flagShippedWithEndpoint: true },
-  // Never blocks a control: tells an embedding host (Radar Hub) that this
-  // Radar honors X-Radar-Disabled-Features per request on REST and MCP.
-  disabledFeaturesHeader: { label: 'Per-request disabled features', flag: 'disabledFeaturesHeader', flagShippedWithEndpoint: true },
 } as const satisfies Record<string, RadarFeatureSpec>
 
 export type RadarFeature = keyof typeof RADAR_FEATURES

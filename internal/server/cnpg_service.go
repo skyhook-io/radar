@@ -13,7 +13,6 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	cnpgsvc "github.com/skyhook-io/radar/internal/cnpg"
 	"github.com/skyhook-io/radar/internal/connectionruntime"
-	"github.com/skyhook-io/radar/internal/featureaccess"
 	"github.com/skyhook-io/radar/internal/integration"
 	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -161,12 +160,7 @@ func (s *Server) cnpgReader(r *http.Request) *cnpgReadAdapter {
 			},
 		},
 		Observations: cnpgsvc.Observations{
-			FilterAudit: func(results *bp.ScanResults) *bp.ScanResults {
-				if featureDisabled(r.Context(), featureaccess.FeatureChecks) {
-					return nil
-				}
-				return applyAuditSettings(results, auditConfig)
-			},
+			FilterAudit: func(results *bp.ScanResults) *bp.ScanResults { return applyAuditSettings(results, auditConfig) },
 			WorkspaceRead: func(ctx context.Context, cache *k8s.ResourceCache, k integration.WorkspaceKind, namespaces, groups []string) (integration.KindAccess, []*unstructured.Unstructured) {
 				if !current() {
 					return integration.KindAccess{State: integration.KindCoverageSyncing}, nil

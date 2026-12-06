@@ -21,7 +21,6 @@ import (
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/connectionruntime"
-	"github.com/skyhook-io/radar/internal/featureaccess"
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -439,9 +438,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	} else {
 		resp.NetworkPolicyCoverage = s.getDashboardNetworkPolicyCoverage(r, cache, namespaces)
 	}
-	if !featureDisabled(r.Context(), featureaccess.FeatureChecks) {
-		resp.Audit = s.getDashboardAudit(r, cache, namespaces)
-	}
+	resp.Audit = s.getDashboardAudit(r, cache, namespaces)
 	resp.GitOpsControllers = s.getDashboardGitOpsControllers(cache, namespaces)
 
 	// A zero would read as an empty cluster, so a kind that neither the caller
@@ -496,9 +493,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	// data exists. metrics is now non-nil whenever nodes are cached, so gate the
 	// flag on actual usage so the frontend's "usage unavailable" hint still fires.
 	resp.MetricsServerAvailable = metrics != nil && metrics.UsageAvailable
-	if !featureDisabled(r.Context(), featureaccess.FeatureTraffic) {
-		resp.TrafficSummary = s.getDashboardTrafficSummary(k8s.BoundOrCurrent(r.Context()))
-	}
+	resp.TrafficSummary = s.getDashboardTrafficSummary(k8s.BoundOrCurrent(r.Context()))
 
 	k8s.LogTiming(" [dashboard] total: %v", time.Since(dashStart))
 	s.writeJSON(w, resp)
@@ -547,11 +542,7 @@ func (s *Server) getDashboardCluster(ctx context.Context) DashboardCluster {
 	if err != nil {
 		return DashboardCluster{Connected: false}
 	}
-	dc := dashboardClusterFromInfo(info)
-	if featureDisabled(ctx, featureaccess.FeatureChecks) {
-		dc.UpgradeReviewedThrough = ""
-	}
-	return dc
+	return dashboardClusterFromInfo(info)
 }
 
 func dashboardClusterFromInfo(info *k8s.ClusterInfo) DashboardCluster {

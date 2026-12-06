@@ -9,7 +9,6 @@ import (
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/skyhook-io/radar/internal/featureaccess"
 	"github.com/skyhook-io/radar/internal/investigationrefs"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/version"
@@ -248,10 +247,10 @@ func handlerForServerSelector(selectServer func(*http.Request) *mcpsdk.Server) h
 		log.Printf("[mcp] WARNING: DNS-rebinding Host check DISABLED via env (bench mode)")
 	}
 
-	handler := featureaccess.Middleware(runtimeLocalCaller(withHTTPRequestContext(mcpsdk.NewStreamableHTTPHandler(
+	handler := runtimeLocalCaller(withHTTPRequestContext(mcpsdk.NewStreamableHTTPHandler(
 		selectServer,
 		streamOpts,
-	))))
+	)))
 
 	// go-sdk v1.6 removed the implicit cross-origin protection default;
 	// wrap the handler so a malicious page can't drive the local MCP server.

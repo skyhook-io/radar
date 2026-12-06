@@ -198,8 +198,6 @@ export interface FeatureCapabilities {
   datadogAgentPresence?: boolean
   openobserveCollectorPresence?: boolean
   openobserveLocalSetup?: boolean
-  /** Honors the per-request X-Radar-Disabled-Features header on REST and MCP. */
-  disabledFeaturesHeader?: boolean
   resourceReadCoverage?: boolean
   searchCoverage?: boolean
  applicationEvidence?: boolean
