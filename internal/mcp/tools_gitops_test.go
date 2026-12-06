@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -11,11 +12,13 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/gitops"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	ktesting "k8s.io/client-go/testing"
 )
@@ -386,5 +389,442 @@ func TestManageGitOpsSyncAutoSyncRevisionGuidance(t *testing.T) {
 	}})
 	if callErr != nil || !res.IsError || !strings.Contains(renderContent(res.Content), "action=suspend") {
 		t.Fatalf("CallTool: err=%v result=%v, want tool error with suspend guidance", callErr, res)
+	}
+}
+
+func setupSveltosManageGitOps(t *testing.T, objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
+	t.Helper()
+	cpGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clusterprofiles"}
+	pGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "profiles"}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		cpGVR: "ClusterProfileList",
+		pGVR:  "ProfileList",
+	}, objs...)
+	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
+		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterProfile", Name: "clusterprofiles", IsCRD: true, Verbs: []string{"get", "list", "patch"}},
+		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "Profile", Name: "profiles", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "patch"}},
+	}); err != nil {
+		t.Fatalf("InitTestDynamicResourceCache: %v", err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+	return dyn
+}
+
+func makeSveltosProfileObj(kind, namespace, name, rv string, annotations map[string]string, terminating bool) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       kind,
+		"metadata": map[string]any{
+			"name":            name,
+			"resourceVersion": rv,
+		},
+	}}
+	if namespace != "" {
+		obj.SetNamespace(namespace)
+	}
+	if annotations != nil {
+		obj.SetAnnotations(annotations)
+	}
+	if terminating {
+		now := metav1.Now()
+		obj.SetDeletionTimestamp(&now)
+	}
+	return obj
+}
+
+func TestManageGitOpsSveltosValidation(t *testing.T) {
+	setupSveltosManageGitOps(t)
+	boolTrue := true
+	histZero := int64(0)
+
+	cases := []struct {
+		name    string
+		input   manageGitOpsInput
+		wantErr string
+	}{
+		{
+			name:    "unknown action for sveltos",
+			input:   manageGitOpsInput{Tool: "sveltos", Action: "suspend", Kind: "ClusterProfile", Name: "platform"},
+			wantErr: `unknown Sveltos action "suspend"`,
+		},
+		{
+			name:    "sync rejected for sveltos",
+			input:   manageGitOpsInput{Tool: "sveltos", Action: "sync", Kind: "ClusterProfile", Name: "platform"},
+			wantErr: `unknown Sveltos action "sync"`,
+		},
+		{
+			name:    "missing kind",
+			input:   manageGitOpsInput{Tool: "sveltos", Action: "pause", Name: "platform"},
+			wantErr: "kind for Sveltos must be ClusterProfile or Profile",
+		},
+		{
+			name:    "unsupported kind ClusterSummary",
+			input:   manageGitOpsInput{Tool: "sveltos", Action: "pause", Kind: "ClusterSummary", Namespace: "fleet", Name: "platform"},
+			wantErr: "kind for Sveltos must be ClusterProfile or Profile",
+		},
+		{
+			name:    "plural kind rejected",
+			input:   manageGitOpsInput{Tool: "sveltos", Action: "pause", Kind: "clusterprofiles", Name: "platform"},
+			wantErr: "kind for Sveltos must be ClusterProfile or Profile",
+		},
+		{
+			name:    "ClusterProfile rejects namespace",
+			input:   manageGitOpsInput{Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Namespace: "fleet", Name: "platform"},
+			wantErr: "ClusterProfile is cluster-scoped; omit namespace",
+		},
+		{
+			name:    "ClusterProfile rejects underscore namespace",
+			input:   manageGitOpsInput{Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Namespace: "_", Name: "platform"},
+			wantErr: "ClusterProfile is cluster-scoped; omit namespace",
+		},
+		{
+			name:    "Profile requires namespace",
+			input:   manageGitOpsInput{Tool: "sveltos", Action: "pause", Kind: "Profile", Name: "platform"},
+			wantErr: "namespace is required for Sveltos Profile",
+		},
+		{
+			name:    "Argo revision rejected on Sveltos pause",
+			input:   manageGitOpsInput{Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", Revision: "main"},
+			wantErr: `action "pause" does not accept fields: revision`,
+		},
+		{
+			name:    "Argo flags rejected on Sveltos resume",
+			input:   manageGitOpsInput{Tool: "sveltos", Action: "resume", Kind: "ClusterProfile", Name: "platform", Prune: &boolTrue, DryRun: &boolTrue, Force: &boolTrue, ApplyOnly: &boolTrue, SyncOptions: []string{}, HistoryID: &histZero},
+			wantErr: `action "resume" does not accept fields: prune, dry_run, force, apply_only, sync_options, history_id`,
+		},
+		{
+			name:    "resource_version rejected on Argo sync",
+			input:   manageGitOpsInput{Tool: "argocd", Action: "sync", Namespace: "argocd", Name: "app", ResourceVersion: "7"},
+			wantErr: `action "sync" does not accept fields: resource_version`,
+		},
+		{
+			name:    "resource_version rejected on Argo resume",
+			input:   manageGitOpsInput{Tool: "argocd", Action: "resume", Namespace: "argocd", Name: "app", ResourceVersion: "7"},
+			wantErr: `action "resume" does not accept fields: resource_version`,
+		},
+		{
+			name:    "resource_version rejected on Flux suspend",
+			input:   manageGitOpsInput{Tool: "fluxcd", Action: "suspend", Kind: "kustomization", Namespace: "flux-system", Name: "app", ResourceVersion: "7"},
+			wantErr: `action "suspend" does not accept fields: resource_version`,
+		},
+		{
+			name:    "Argo requires namespace",
+			input:   manageGitOpsInput{Tool: "argocd", Action: "refresh", Name: "app"},
+			wantErr: "namespace is required for ArgoCD operations",
+		},
+		{
+			name:    "Flux requires namespace",
+			input:   manageGitOpsInput{Tool: "fluxcd", Action: "reconcile", Kind: "kustomization", Name: "app"},
+			wantErr: "namespace is required for FluxCD operations",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := handleManageGitOps(context.Background(), nil, tc.input)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want substring %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestManageGitOpsSveltosPauseAndResume(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		kindInput       string
+		canonicalKind   string
+		resource        string
+		namespace       string
+		resourceVersion string
+	}{
+		{name: "ClusterProfile explicit version", kindInput: "clusterprofile", canonicalKind: "ClusterProfile", resource: "clusterprofiles", resourceVersion: "7"},
+		{name: "ClusterProfile omitted version still CAS", kindInput: "ClusterProfile", canonicalKind: "ClusterProfile", resource: "clusterprofiles"},
+		{name: "Profile explicit version", kindInput: "PROFILE", canonicalKind: "Profile", resource: "profiles", namespace: "fleet", resourceVersion: "7"},
+		{name: "Profile omitted version still CAS", kindInput: "profile", canonicalKind: "Profile", resource: "profiles", namespace: "fleet"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := makeSveltosProfileObj(tc.canonicalKind, tc.namespace, "platform", "7", map[string]string{"example.org/keep": "yes"}, false)
+			dyn := setupSveltosManageGitOps(t, obj)
+			// Simulate apiserver bumping resourceVersion on patch.
+			nextRV := "8"
+			dyn.PrependReactor("patch", tc.resource, func(action ktesting.Action) (bool, runtime.Object, error) {
+				pa := action.(ktesting.PatchAction)
+				if pa.GetPatchType() != types.MergePatchType {
+					t.Errorf("patch type = %v, want merge", pa.GetPatchType())
+				}
+				var body map[string]any
+				if err := json.Unmarshal(pa.GetPatch(), &body); err != nil {
+					t.Fatalf("unmarshal patch: %v", err)
+				}
+				meta, _ := body["metadata"].(map[string]any)
+				if gotRV, _ := meta["resourceVersion"].(string); gotRV == "" {
+					t.Errorf("patch omitted metadata.resourceVersion (blind write): %s", pa.GetPatch())
+				}
+				cur, err := dyn.Tracker().Get(pa.GetResource(), pa.GetNamespace(), pa.GetName())
+				if err != nil {
+					return true, nil, err
+				}
+				u := cur.(*unstructured.Unstructured).DeepCopy()
+				anns := u.GetAnnotations()
+				if anns == nil {
+					anns = map[string]string{}
+				}
+				if annPatch, ok := meta["annotations"].(map[string]any); ok {
+					for k, v := range annPatch {
+						if v == nil {
+							delete(anns, k)
+						} else if s, ok := v.(string); ok {
+							anns[k] = s
+						}
+					}
+				}
+				u.SetAnnotations(anns)
+				u.SetResourceVersion(nextRV)
+				if err := dyn.Tracker().Update(pa.GetResource(), u, pa.GetNamespace()); err != nil {
+					return true, nil, err
+				}
+				return true, u, nil
+			})
+
+			// Pause
+			res, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
+				Tool: "sveltos", Action: "pause", Kind: tc.kindInput, Namespace: tc.namespace, Name: "platform", ResourceVersion: tc.resourceVersion,
+			})
+			if err != nil {
+				t.Fatalf("pause: %v", err)
+			}
+			out := decodeToolResult(t, res)
+			if out["status"] != "ok" || out["paused"] != true || out["resourceVersion"] != "8" {
+				t.Fatalf("pause result = %+v", out)
+			}
+			msg, _ := out["message"].(string)
+			for _, want := range []string{"resourceVersion 8", "edits wait", "new matching clusters get nothing", "existing clusters keep"} {
+				if !strings.Contains(msg, want) {
+					t.Errorf("pause message %q missing %q", msg, want)
+				}
+			}
+
+			// Idempotent pause performs no patch.
+			dyn.ClearActions()
+			res, _, err = handleManageGitOps(context.Background(), nil, manageGitOpsInput{
+				Tool: "sveltos", Action: "pause", Kind: tc.kindInput, Namespace: tc.namespace, Name: "platform",
+			})
+			if err != nil {
+				t.Fatalf("idempotent pause: %v", err)
+			}
+			out = decodeToolResult(t, res)
+			if out["noChange"] != true || out["resourceVersion"] != "8" {
+				t.Fatalf("idempotent pause = %+v", out)
+			}
+			for _, a := range dyn.Actions() {
+				if a.GetVerb() == "patch" {
+					t.Fatalf("unexpected patch on idempotent pause: %v", dyn.Actions())
+				}
+			}
+
+			// Resume
+			nextRV = "9"
+			resumeRV := ""
+			if tc.resourceVersion != "" {
+				resumeRV = "8"
+			}
+			res, _, err = handleManageGitOps(context.Background(), nil, manageGitOpsInput{
+				Tool: "sveltos", Action: "resume", Kind: tc.kindInput, Namespace: tc.namespace, Name: "platform", ResourceVersion: resumeRV,
+			})
+			if err != nil {
+				t.Fatalf("resume: %v", err)
+			}
+			out = decodeToolResult(t, res)
+			if out["status"] != "ok" || out["paused"] != false || out["resourceVersion"] != "9" {
+				t.Fatalf("resume result = %+v", out)
+			}
+			msg, _ = out["message"].(string)
+			for _, want := range []string{"resourceVersion 9", "applying the current profile", "separate controller suspension stays"} {
+				if !strings.Contains(msg, want) {
+					t.Errorf("resume message %q missing %q", msg, want)
+				}
+			}
+
+			// Verify unrelated annotation survived both writes.
+			gvr := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: tc.resource}
+			cur, err := dyn.Resource(gvr).Namespace(tc.namespace).Get(context.Background(), "platform", metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("get after resume: %v", err)
+			}
+			if got := cur.GetAnnotations()["example.org/keep"]; got != "yes" {
+				t.Errorf("example.org/keep = %q, want yes", got)
+			}
+			if _, stillPaused := cur.GetAnnotations()[sveltos.PauseAnnotation]; stillPaused {
+				t.Errorf("pause annotation still set after resume: %v", cur.GetAnnotations())
+			}
+		})
+	}
+
+	// Verify real MCP CallTool wire path accepts omitted namespace for ClusterProfile and repairs resourceVersion.
+	t.Run("MCP CallTool omits namespace for ClusterProfile", func(t *testing.T) {
+		obj := makeSveltosProfileObj("ClusterProfile", "", "platform", "7", nil, false)
+		setupSveltosManageGitOps(t, obj)
+		res, err := connectTestServer(t).CallTool(context.Background(), &mcpsdk.CallToolParams{
+			Name: "manage_gitops",
+			Arguments: map[string]any{
+				"tool":            "sveltos",
+				"action":          "pause",
+				"kind":            "ClusterProfile",
+				"name":            "platform",
+				"resourceVersion": "7",
+			},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("CallTool: err=%v result=%s", err, renderContent(res.Content))
+		}
+		out := decodeToolResult(t, res)
+		if out["status"] != "ok" || out["paused"] != true {
+			t.Fatalf("CallTool output = %+v", out)
+		}
+	})
+}
+
+func TestManageGitOpsSveltosErrors(t *testing.T) {
+	cpGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clusterprofiles"}
+
+	t.Run("version changed before patch", func(t *testing.T) {
+		dyn := setupSveltosManageGitOps(t, makeSveltosProfileObj("ClusterProfile", "", "platform", "8", nil, false))
+		_, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
+			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform", ResourceVersion: "7",
+		})
+		if err == nil || !strings.Contains(err.Error(), "changed") {
+			t.Fatalf("err = %v, want conflict/changed error", err)
+		}
+		for _, a := range dyn.Actions() {
+			if a.GetVerb() == "patch" {
+				t.Fatalf("unexpected patch after version mismatch: %v", dyn.Actions())
+			}
+		}
+	})
+
+	t.Run("conflict racing patch", func(t *testing.T) {
+		dyn := setupSveltosManageGitOps(t, makeSveltosProfileObj("ClusterProfile", "", "platform", "7", nil, false))
+		dyn.PrependReactor("patch", "clusterprofiles", func(ktesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewConflict(cpGVR.GroupResource(), "platform", nil)
+		})
+		_, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
+			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform",
+		})
+		if err == nil || !strings.Contains(err.Error(), "changed") {
+			t.Fatalf("err = %v, want conflict/changed error", err)
+		}
+	})
+
+	t.Run("terminating pause refused", func(t *testing.T) {
+		setupSveltosManageGitOps(t, makeSveltosProfileObj("ClusterProfile", "", "platform", "7", map[string]string{sveltos.PauseAnnotation: "true"}, true))
+		_, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
+			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform",
+		})
+		if err == nil || !strings.Contains(err.Error(), "being deleted") {
+			t.Fatalf("err = %v, want terminating error", err)
+		}
+	})
+
+	t.Run("terminating unpaused resume refused", func(t *testing.T) {
+		setupSveltosManageGitOps(t, makeSveltosProfileObj("ClusterProfile", "", "platform", "7", nil, true))
+		_, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
+			Tool: "sveltos", Action: "resume", Kind: "ClusterProfile", Name: "platform",
+		})
+		if err == nil || !strings.Contains(err.Error(), "being deleted") {
+			t.Fatalf("err = %v, want terminating error", err)
+		}
+	})
+
+	t.Run("terminating paused resume allowed", func(t *testing.T) {
+		setupSveltosManageGitOps(t, makeSveltosProfileObj("ClusterProfile", "", "platform", "7", map[string]string{sveltos.PauseAnnotation: "true"}, true))
+		res, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
+			Tool: "sveltos", Action: "resume", Kind: "ClusterProfile", Name: "platform", ResourceVersion: "7",
+		})
+		if err != nil {
+			t.Fatalf("resume terminating paused: %v", err)
+		}
+		out := decodeToolResult(t, res)
+		if out["status"] != "ok" || out["paused"] != false || !strings.Contains(out["message"].(string), "finish deleting") {
+			t.Fatalf("result = %+v", out)
+		}
+	})
+
+	t.Run("not found", func(t *testing.T) {
+		setupSveltosManageGitOps(t)
+		_, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
+			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "missing",
+		})
+		if err == nil || !strings.Contains(err.Error(), "not found") {
+			t.Fatalf("err = %v, want not found", err)
+		}
+	})
+
+	t.Run("forbidden on read", func(t *testing.T) {
+		dyn := setupSveltosManageGitOps(t, makeSveltosProfileObj("ClusterProfile", "", "platform", "7", nil, false))
+		dyn.PrependReactor("get", "clusterprofiles", func(ktesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(cpGVR.GroupResource(), "platform", nil)
+		})
+		_, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
+			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform",
+		})
+		if err == nil || !strings.Contains(err.Error(), "cannot get") {
+			t.Fatalf("err = %v, want read forbidden", err)
+		}
+	})
+
+	t.Run("forbidden on patch", func(t *testing.T) {
+		dyn := setupSveltosManageGitOps(t, makeSveltosProfileObj("ClusterProfile", "", "platform", "7", nil, false))
+		dyn.PrependReactor("patch", "clusterprofiles", func(ktesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(cpGVR.GroupResource(), "platform", nil)
+		})
+		_, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
+			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform",
+		})
+		if err == nil || !strings.Contains(err.Error(), "cannot patch") {
+			t.Fatalf("err = %v, want patch forbidden", err)
+		}
+	})
+}
+
+func TestManageGitOpsSveltosNamespacePin(t *testing.T) {
+	oldPin, oldTarget := k8s.ForceNamespaceScope, k8s.GetNamespaceScopeTarget()
+	k8s.ForceNamespaceScope = true
+	k8s.SetNamespaceScopeOverride("apps")
+	t.Cleanup(func() {
+		k8s.ForceNamespaceScope = oldPin
+		k8s.SetNamespaceScopeOverride(oldTarget)
+	})
+
+	dyn := setupSveltosManageGitOps(t,
+		makeSveltosProfileObj("Profile", "apps", "in-pin", "7", nil, false),
+		makeSveltosProfileObj("Profile", "fleet", "out-pin", "7", nil, false),
+		makeSveltosProfileObj("ClusterProfile", "", "cluster-wide", "7", nil, false),
+	)
+
+	// Profile outside the pin fails before touching Kubernetes.
+	dyn.ClearActions()
+	_, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
+		Tool: "sveltos", Action: "pause", Kind: "Profile", Namespace: "fleet", Name: "out-pin",
+	})
+	if err == nil || !strings.Contains(err.Error(), ReasonOutsideNamespacePin) {
+		t.Fatalf("outside pin err = %v, want %s", err, ReasonOutsideNamespacePin)
+	}
+	if len(dyn.Actions()) != 0 {
+		t.Fatalf("outside pin touched Kubernetes: %v", dyn.Actions())
+	}
+
+	// Profile inside the pin succeeds.
+	if _, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
+		Tool: "sveltos", Action: "pause", Kind: "Profile", Namespace: "apps", Name: "in-pin",
+	}); err != nil {
+		t.Fatalf("inside pin Profile pause failed: %v", err)
+	}
+
+	// ClusterProfile succeeds under a namespace pin.
+	if _, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
+		Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "cluster-wide",
+	}); err != nil {
+		t.Fatalf("ClusterProfile pause under pin failed: %v", err)
 	}
 }

@@ -111,6 +111,7 @@ func manageGitOpsActionBinding() mcpToolActionBinding {
 	for _, verb := range fluxActionVerbs {
 		ids = append(ids, resourceactions.FluxActionIDs(verb)...)
 	}
+	ids = append(ids, resourceactions.Default().FamilyActionIDs(resourceactions.FamilySveltos)...)
 	slices.Sort(ids)
 	return mcpToolActionBinding{ActionIDs: ids}
 }

@@ -308,4 +308,79 @@ describe('SveltosRenderers', () => {
     expect(html).toContain('Deployment app/web')
     expect(html).toContain('not reapplied yet')
   })
+
+  it.each([
+    ['ClusterProfile' as const, 'ClusterProfile is paused'],
+    ['Profile' as const, 'Profile is paused'],
+  ])('renders Go pause suspension on a %s as Paused', (kind, suspensionReason) => {
+    const html = renderToStaticMarkup(
+      <SveltosProfileRenderer
+        data={{ kind }}
+        facts={{
+          matchingCount: 0,
+          syncMode: 'Continuous',
+          paused: true,
+          pauseAnnotationPresent: true,
+          pauseState: 'paused',
+          reconciliationLabel: 'Paused',
+          specSummary: { suspensionReason },
+        }}
+      />,
+    )
+    expect(html).toContain('Paused')
+    expect(html).toContain(suspensionReason)
+    expect(html).not.toContain('Suspended')
+  })
+
+  it('renders Go pauseState labels for Profile Paused, ClusterProfile Pause requested, Resume requested, and Suspended', () => {
+    const profileHtml = renderToStaticMarkup(
+      <SveltosProfileFacts
+        facts={{
+          kind: 'Profile',
+          pauseState: 'paused',
+          reconciliationLabel: 'Paused',
+          specSummary: {},
+        }}
+      />,
+    )
+    expect(profileHtml).toContain('Paused')
+    expect(profileHtml).not.toContain('Pause requested')
+
+    const requestedHtml = renderToStaticMarkup(
+      <SveltosProfileFacts
+        facts={{
+          kind: 'ClusterProfile',
+          pauseState: 'pause-requested',
+          reconciliationLabel: 'Pause requested',
+          specSummary: {},
+        }}
+      />,
+    )
+    expect(requestedHtml).toContain('Pause requested')
+
+    const resumeHtml = renderToStaticMarkup(
+      <SveltosProfileFacts
+        facts={{
+          kind: 'ClusterProfile',
+          pauseState: 'resume-requested',
+          reconciliationLabel: 'Resume requested',
+          specSummary: { suspensionReason: 'ClusterProfile is paused' },
+        }}
+      />,
+    )
+    expect(resumeHtml).toContain('Resume requested')
+
+    const suspendedHtml = renderToStaticMarkup(
+      <SveltosProfileFacts
+        facts={{
+          kind: 'ClusterProfile',
+          pauseState: 'suspended',
+          reconciliationLabel: 'Suspended',
+          specSummary: { suspensionReason: 'Waiting for operator review' },
+        }}
+      />,
+    )
+    expect(suspendedHtml).toContain('Suspended')
+    expect(suspendedHtml).toContain('Waiting for operator review')
+  })
 })

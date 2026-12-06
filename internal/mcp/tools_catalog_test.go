@@ -289,10 +289,11 @@ func TestToolCatalogContextBudget(t *testing.T) {
 		// list_vulnerabilities' Known exploited filter adds 121.
 		// get_resource's runningCode and configRevision contract adds 240.
 		// get_changes naming the running-code changes it returns adds 23.
+		// manage_gitops Sveltos pause/resume and optional resource_version add 224.
 		// Every tool description and schema is sent to each MCP client and spends
 		// its context, so the cap makes any growth a deliberate choice.
 		// Opt-in Service curl and exec remain a separate allowance below.
-		maxCatalogBytes         = 76695
+		maxCatalogBytes         = 76919
 		maxToolDescriptionBytes = 3200
 	)
 

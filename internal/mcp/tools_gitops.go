@@ -7,22 +7,26 @@ import (
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"k8s.io/client-go/dynamic"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/resourceactions"
+	"github.com/skyhook-io/radar/internal/sveltosaction"
 	"github.com/skyhook-io/radar/pkg/gitops"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // GitOps tool input types
 
 type manageGitOpsInput struct {
-	Action    string `json:"action" jsonschema:"action: sync, refresh, terminate, rollback (Argo CD only), reconcile or sync-with-source (Flux), suspend, or resume"`
-	Tool      string `json:"tool" jsonschema:"gitops tool: argocd or fluxcd"`
-	Kind      string `json:"kind,omitempty" jsonschema:"resource kind (Flux only): kustomization, helmrelease, gitrepository, etc."`
-	Namespace string `json:"namespace" jsonschema:"resource namespace"`
-	Name      string `json:"name" jsonschema:"resource name"`
+	Action          string `json:"action" jsonschema:"sync, refresh, terminate, rollback (Argo CD), reconcile/sync-with-source (Flux), suspend (Argo/Flux), pause (Sveltos), or resume"`
+	Tool            string `json:"tool" jsonschema:"argocd, fluxcd, or sveltos"`
+	Kind            string `json:"kind,omitempty" jsonschema:"Flux kind (kustomization, helmrelease, ...) or Sveltos (ClusterProfile, Profile)"`
+	Namespace       string `json:"namespace,omitempty" jsonschema:"resource namespace (omit for ClusterProfile)"`
+	Name            string `json:"name" jsonschema:"resource name"`
+	ResourceVersion string `json:"resource_version,omitempty" jsonschema:"Sveltos only: reviewed resourceVersion (omit to bind to read version)"`
 
-	// ArgoCD sync options (all optional; ignored for FluxCD).
+	// ArgoCD sync options (all optional; ignored for FluxCD/Sveltos).
 	Revision    string   `json:"revision,omitempty" jsonschema:"sync: single-source branch/tag/SHA. Omit: pin matching compared revisions, else resolve at run time. Branches float on retry."`
 	Prune       *bool    `json:"prune,omitempty" jsonschema:"sync/rollback — delete resources no longer in source. Default false."`
 	DryRun      *bool    `json:"dry_run,omitempty" jsonschema:"sync/rollback — preview only, do not apply."`
@@ -57,6 +61,9 @@ func handleManageGitOps(ctx context.Context, req *mcp.CallToolRequest, input man
 
 	switch tool {
 	case "argocd":
+		if strings.TrimSpace(input.Namespace) == "" {
+			return nil, nil, fmt.Errorf("namespace is required for ArgoCD operations")
+		}
 		actionID, ok := argoCDActionIDs[action]
 		if !ok {
 			return nil, nil, fmt.Errorf("unknown ArgoCD action %q: must be sync, refresh, terminate, rollback, suspend, or resume", action)
@@ -91,6 +98,9 @@ func handleManageGitOps(ctx context.Context, req *mcp.CallToolRequest, input man
 		}
 
 	case "fluxcd":
+		if strings.TrimSpace(input.Namespace) == "" {
+			return nil, nil, fmt.Errorf("namespace is required for FluxCD operations")
+		}
 		if input.Kind == "" {
 			return nil, nil, fmt.Errorf("kind is required for FluxCD operations (e.g. kustomization, helmrelease, gitrepository)")
 		}
@@ -113,8 +123,20 @@ func handleManageGitOps(ctx context.Context, req *mcp.CallToolRequest, input man
 			return nil, nil, fmt.Errorf("unknown FluxCD action %q: must be reconcile, sync-with-source, suspend, or resume", action)
 		}
 
+	case "sveltos":
+		var paused bool
+		switch action {
+		case "pause":
+			paused = true
+		case "resume":
+			paused = false
+		default:
+			return nil, nil, fmt.Errorf("unknown Sveltos action %q: must be pause or resume", action)
+		}
+		return handleSveltosManageGitOps(ctx, dynClient, input, paused)
+
 	default:
-		return nil, nil, fmt.Errorf("unknown tool %q: must be argocd or fluxcd", input.Tool)
+		return nil, nil, fmt.Errorf("unknown tool %q: must be argocd, fluxcd, or sveltos", input.Tool)
 	}
 
 	if err != nil {
@@ -166,24 +188,127 @@ func handleManageGitOps(ctx context.Context, req *mcp.CallToolRequest, input man
 	return toJSONResult(resp)
 }
 
+func handleSveltosManageGitOps(ctx context.Context, dynClient dynamic.Interface, input manageGitOpsInput, paused bool) (*mcp.CallToolResult, any, error) {
+	var canonicalKind, resource string
+	switch strings.ToLower(strings.TrimSpace(input.Kind)) {
+	case "clusterprofile":
+		canonicalKind = sveltosaction.KindClusterProfile
+		resource = "clusterprofiles"
+	case "profile":
+		canonicalKind = sveltosaction.KindProfile
+		resource = "profiles"
+	default:
+		return nil, nil, fmt.Errorf("kind for Sveltos must be ClusterProfile or Profile (got %q)", input.Kind)
+	}
+
+	namespace := strings.TrimSpace(input.Namespace)
+	if canonicalKind == sveltosaction.KindClusterProfile {
+		if namespace != "" {
+			return nil, nil, fmt.Errorf("ClusterProfile is cluster-scoped; omit namespace")
+		}
+	} else {
+		if namespace == "" {
+			return nil, nil, fmt.Errorf("namespace is required for Sveltos Profile")
+		}
+		if !namespaceWithinPin(ctx, namespace) {
+			return nil, nil, fmt.Errorf("%s: namespace %q is outside Radar's --namespace-scope pin", ReasonOutsideNamespacePin, namespace)
+		}
+	}
+
+	name := strings.TrimSpace(input.Name)
+	if name == "" {
+		return nil, nil, fmt.Errorf("name is required for Sveltos %s", canonicalKind)
+	}
+
+	target := name
+	if namespace != "" {
+		target = namespace + "/" + name
+	}
+
+	res, err := sveltosaction.SetProfilePaused(ctx, dynClient, canonicalKind, namespace, name, strings.TrimSpace(input.ResourceVersion), paused)
+	if err != nil {
+		switch {
+		case errors.Is(err, sveltosaction.ErrNotFound):
+			return nil, nil, fmt.Errorf("Sveltos %s %s not found", canonicalKind, target)
+		case errors.Is(err, sveltosaction.ErrReadForbidden):
+			return nil, nil, fmt.Errorf("permission denied: cannot get Sveltos %s %s (requires get on %s.%s)", canonicalKind, target, resource, sveltos.ConfigGroup)
+		case errors.Is(err, sveltosaction.ErrPatchForbidden):
+			return nil, nil, fmt.Errorf("permission denied: cannot patch Sveltos %s %s (requires patch on %s.%s)", canonicalKind, target, resource, sveltos.ConfigGroup)
+		case errors.Is(err, sveltosaction.ErrTerminating):
+			return nil, nil, fmt.Errorf("conflict: Sveltos %s %s is being deleted; a terminating profile can only be resumed while paused", canonicalKind, target)
+		case errors.Is(err, sveltosaction.ErrVersionChanged):
+			return nil, nil, fmt.Errorf("conflict: Sveltos %s %s changed since it was read; review the current profile and retry", canonicalKind, target)
+		case errors.Is(err, sveltosaction.ErrReadFailed):
+			return nil, nil, fmt.Errorf("could not read Sveltos %s %s: %w", canonicalKind, target, err)
+		default:
+			return nil, nil, fmt.Errorf("could not change Sveltos %s %s: %w", canonicalKind, target, err)
+		}
+	}
+
+	if res.Paused != paused {
+		if paused {
+			return nil, nil, fmt.Errorf("Kubernetes returned Sveltos %s %s without the pause annotation (resourceVersion %s)", canonicalKind, target, res.ResourceVersion)
+		}
+		return nil, nil, fmt.Errorf("Kubernetes returned Sveltos %s %s with the pause annotation still set (resourceVersion %s)", canonicalKind, target, res.ResourceVersion)
+	}
+
+	var message string
+	switch {
+	case paused && res.NoChange:
+		message = fmt.Sprintf("Sveltos %s %s is already paused (resourceVersion %s). Profile edits wait until you resume, new matching clusters get nothing, and existing clusters keep reconciling the last profile configuration they received.", canonicalKind, target, res.ResourceVersion)
+	case paused:
+		message = fmt.Sprintf("Paused Sveltos %s %s (resourceVersion %s). Profile reconciliation is stopped: profile edits wait until you resume, new matching clusters get nothing, and existing clusters keep reconciling the last profile configuration they received (changes to already-referenced ConfigMaps or Secrets, retries, and enabled drift correction continue).", canonicalKind, target, res.ResourceVersion)
+	case res.NoChange:
+		message = fmt.Sprintf("Sveltos %s %s is already active (not paused; resourceVersion %s). Any separate controller suspension stays in place.", canonicalKind, target, res.ResourceVersion)
+	case res.Terminating:
+		message = fmt.Sprintf("Resumed Sveltos %s %s (resourceVersion %s). Sveltos can now finish deleting this profile and clean up; any separate controller suspension stays in place.", canonicalKind, target, res.ResourceVersion)
+	default:
+		message = fmt.Sprintf("Resumed Sveltos %s %s (resourceVersion %s). Sveltos resumes matching clusters and applying the current profile in its sync mode (including cleanup of former targets); any separate controller suspension stays in place.", canonicalKind, target, res.ResourceVersion)
+	}
+
+	resp := map[string]any{
+		"status":          "ok",
+		"message":         message,
+		"resourceVersion": res.ResourceVersion,
+		"paused":          res.Paused,
+	}
+	if res.NoChange {
+		resp["noChange"] = true
+	}
+	return toJSONResult(resp)
+}
+
 // validateGitOpsActionInput rejects option fields not consumed by the chosen
 // action so an LLM caller doesn't silently pass `force: true` to a suspend
 // and believe it took effect.
 func validateGitOpsActionInput(action string, in manageGitOpsInput) error {
 	type used struct {
-		revision, prune, dryRun, force, applyOnly, syncOptions, historyID bool
+		revision, prune, dryRun, force, applyOnly, syncOptions, historyID, resourceVersion bool
 	}
 	var u used
-	switch action {
-	case "sync":
-		u = used{revision: true, prune: true, dryRun: true, force: true, applyOnly: true, syncOptions: true}
-	case "rollback":
-		u = used{prune: true, dryRun: true, historyID: true}
-	case "refresh", "terminate", "reconcile", "sync-with-source", "suspend", "resume":
-		// none — all option fields are ignored
-	default:
-		// Unknown action — let the action switch below produce the canonical error.
-		return nil
+	tool := strings.ToLower(in.Tool)
+	if tool == "sveltos" {
+		switch action {
+		case "pause", "resume":
+			u = used{resourceVersion: true}
+		default:
+			return nil
+		}
+	} else {
+		switch action {
+		case "sync":
+			u = used{revision: true, prune: true, dryRun: true, force: true, applyOnly: true, syncOptions: true}
+		case "rollback":
+			u = used{prune: true, dryRun: true, historyID: true}
+		case "refresh", "terminate", "reconcile", "sync-with-source", "suspend", "resume":
+			// none — all option fields are ignored
+		default:
+			if in.ResourceVersion != "" {
+				return fmt.Errorf("action %q does not accept fields: resource_version", action)
+			}
+			// Unknown action — let the action switch below produce the canonical error.
+			return nil
+		}
 	}
 	var rejected []string
 	if !u.revision && in.Revision != "" {
@@ -206,6 +331,9 @@ func validateGitOpsActionInput(action string, in manageGitOpsInput) error {
 	}
 	if !u.historyID && in.HistoryID != nil {
 		rejected = append(rejected, "history_id")
+	}
+	if !u.resourceVersion && in.ResourceVersion != "" {
+		rejected = append(rejected, "resource_version")
 	}
 	if len(rejected) > 0 {
 		return fmt.Errorf("action %q does not accept fields: %s", action, strings.Join(rejected, ", "))

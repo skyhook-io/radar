@@ -1,50 +1,79 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { CirclePause, CirclePlay } from 'lucide-react'
 import {
-  ActionConfirmDialog, GitOpsWriteWarning, canConfirmGitOpsWrite, gitOpsRouteForOwner, gitOpsWriteGuardKey,
-  type GitOpsWrite, type SveltosClusterSummary, type SveltosProfile,
+  ActionConfirmDialog,
+  GitOpsWriteWarning,
+  SVELTOS_CONFIG_GROUP,
+  SVELTOS_PAUSE_ANNOTATION,
+  canConfirmGitOpsWrite,
+  gitOpsRouteForOwner,
+  gitOpsWriteGuardKey,
+  type GitOpsWrite,
+  type SveltosProfileDetail,
 } from '@skyhook-io/k8s-ui'
-import { SVELTOS_CONFIG_GROUP, SVELTOS_PAUSE_ANNOTATION } from '@skyhook-io/k8s-ui/components/gitops/sveltos'
 import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
-import { useSveltosProfilePause } from '../../api/resourceActions'
+import { resolveSveltosPauseApiBase, useSveltosProfilePause } from '../../api/resourceActions'
 import { useGitOpsWriteGuard } from '../../hooks/useGitOpsWriteGuard'
-import type { Relationships } from '../../types'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 
 const PAUSE_PATH = `metadata.annotations["${SVELTOS_PAUSE_ANNOTATION}"]`
 const GUARDED_WRITES: GitOpsWrite[] = [{ scope: 'metadata', paths: [PAUSE_PATH] }]
 
+export type SveltosProfilePauseData = Pick<
+  SveltosProfileDetail,
+  | 'kind'
+  | 'namespace'
+  | 'name'
+  | 'uid'
+  | 'resourceVersion'
+  | 'deletionTimestamp'
+  | 'syncMode'
+  | 'paused'
+  | 'pauseAnnotationPresent'
+  | 'pauseState'
+  | 'reconciliationLabel'
+  | 'targetsNotEvaluated'
+  | 'targetCount'
+  | 'hasClusterPausedTarget'
+  | 'hasNonRetriableFailure'
+  | 'labels'
+  | 'annotations'
+  | 'ownerReferences'
+  | 'relationships'
+>
+
 interface ReviewedProfile {
-  profile: SveltosProfile
+  profile: SveltosProfilePauseData
   resourceVersion: string
   pause: boolean
 }
 
-export function SveltosProfilePause({ profile, relationships, summaries }: {
-  profile: SveltosProfile
-  relationships?: Relationships
-  summaries?: readonly SveltosClusterSummary[]
-}) {
+export interface SveltosProfilePauseProps {
+  profile: SveltosProfilePauseData
+  apiBase?: string
+  controllerClusterId?: string
+}
+
+export function SveltosProfilePause({ profile, apiBase, controllerClusterId }: SveltosProfilePauseProps) {
   const [reviewed, setReviewed] = useState<ReviewedProfile | null>(null)
 
-  const { resourceVersion, deletionTimestamp } = profile.metadata
-  const paused = profile.metadata.annotations?.[SVELTOS_PAUSE_ANNOTATION] != null
+  const { resourceVersion, deletionTimestamp, pauseAnnotationPresent } = profile
   return (
     <>
       <button
         type="button"
         className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
-        disabled={!resourceVersion || (!!deletionTimestamp && !paused)}
-        onClick={() => resourceVersion && setReviewed({ profile, resourceVersion, pause: !paused })}
+        disabled={!resourceVersion || (Boolean(deletionTimestamp) && !pauseAnnotationPresent)}
+        onClick={() => resourceVersion && setReviewed({ profile, resourceVersion, pause: !pauseAnnotationPresent })}
       >
-        {paused ? <CirclePlay className="h-3.5 w-3.5" aria-hidden /> : <CirclePause className="h-3.5 w-3.5" aria-hidden />}
-        {paused ? 'Resume' : 'Pause'}
+        {pauseAnnotationPresent ? <CirclePlay className="h-3.5 w-3.5" aria-hidden /> : <CirclePause className="h-3.5 w-3.5" aria-hidden />}
+        {pauseAnnotationPresent ? 'Resume' : 'Pause'}
       </button>
       {reviewed && (
         <ProfilePauseDialog
           reviewed={reviewed}
-          relationships={relationships}
-          summaries={summaries}
+          apiBase={apiBase}
+          controllerClusterId={controllerClusterId}
           changed={resourceVersion !== reviewed.resourceVersion}
           onClose={() => setReviewed(null)}
         />
@@ -53,49 +82,70 @@ export function SveltosProfilePause({ profile, relationships, summaries }: {
   )
 }
 
-function ProfilePauseDialog({ reviewed, relationships, summaries, changed, onClose }: {
+function ProfilePauseDialog({ reviewed, apiBase, controllerClusterId, changed, onClose }: {
   reviewed: ReviewedProfile
-  relationships?: Relationships
-  summaries?: readonly SveltosClusterSummary[]
+  apiBase?: string
+  controllerClusterId?: string
   changed: boolean
   onClose: () => void
 }) {
   const { profile, resourceVersion, pause } = reviewed
-  const { kind, spec, status } = profile
-  const { name, namespace = '', deletionTimestamp } = profile.metadata
-  const mutation = useSveltosProfilePause(pause)
+  const { kind, name, namespace, deletionTimestamp, syncMode, targetsNotEvaluated, targetCount, hasClusterPausedTarget, hasNonRetriableFailure } = profile
+  const mutation = useSveltosProfilePause(pause, { apiBase, controllerClusterId })
   const navigate = useWorkspaceNavigate()
   const [ackedKey, setAckedKey] = useState('')
+
+  const explicitGuardApiBase = apiBase || controllerClusterId
+    ? resolveSveltosPauseApiBase({ apiBase, controllerClusterId })
+    : undefined
+
+  const guardResource = useMemo(() => ({
+    apiVersion: `${SVELTOS_CONFIG_GROUP}/v1beta1`,
+    kind,
+    metadata: {
+      name,
+      namespace: namespace || undefined,
+      uid: profile.uid,
+      resourceVersion: profile.resourceVersion,
+      labels: profile.labels,
+      annotations: profile.annotations,
+      ownerReferences: profile.ownerReferences,
+      deletionTimestamp,
+    },
+  }), [kind, name, namespace, profile.uid, profile.resourceVersion, profile.labels, profile.annotations, profile.ownerReferences, deletionTimestamp])
+
   const { guard } = useGitOpsWriteGuard({
     target: { kind, group: SVELTOS_CONFIG_GROUP, namespace, name },
     writes: GUARDED_WRITES,
-    resource: profile,
-    relationships,
+    resource: guardResource,
+    // Always supply an object so useGitOpsWriteGuard never issues a raw profile GET.
+    relationships: profile.relationships ?? {},
     checkLiveManager: true,
+    apiBase: explicitGuardApiBase,
   })
   const guardKey = gitOpsWriteGuardKey(guard)
   const acked = Boolean(guardKey) && ackedKey === guardKey
   const ownerRoute = guard?.owner ? gitOpsRouteForOwner(guard.owner) : null
-  const count = status?.matchingClusters?.length
+
   const notes: string[] = []
   let effect: string
   if (pause) {
     effect = 'Pausing stops profile reconciliation. Profile edits and changes to which clusters match wait until you resume.'
     notes.push('Existing ClusterSummaries keep reconciling the last profile spec they received. Changes to ConfigMaps or Secrets that spec already references can still deploy. Retries and enabled drift correction continue.')
-    if (count !== undefined) notes.push(`Last recorded targets · ${pluralize(count, 'cluster')}`)
+    if (!targetsNotEvaluated) notes.push(`Last recorded targets · ${pluralize(targetCount, 'cluster')}`)
   } else {
     if (deletionTimestamp) {
       effect = 'Resuming lets Sveltos finish deleting this profile and clean up.'
     } else {
       effect = 'Sveltos resumes matching clusters and reconciling in the profile’s sync mode.'
-      if (spec?.syncMode === 'DryRun') notes.push('DryRun only reports a plan, including any cleanup.')
-      else if (spec?.syncMode === 'OneTime') notes.push('OneTime skips updates to existing matching targets and can clean up former targets.')
+      if (syncMode === 'DryRun') notes.push('DryRun only reports a plan, including any cleanup.')
+      else if (syncMode === 'OneTime') notes.push('OneTime skips updates to existing matching targets and can clean up former targets.')
       else notes.push('Sveltos can clean up former targets.')
     }
-    if (summaries?.some(({ status }) => status?.reconciliationSuspended && status.suspensionReason === 'Cluster is paused')) {
+    if (hasClusterPausedTarget) {
       notes.push('Clusters whose summaries report a pause stay paused.')
     }
-    if (summaries?.some(({ status }) => status?.featureSummaries?.some(feature => feature.status === 'FailedNonRetriable'))) {
+    if (hasNonRetriableFailure) {
       notes.push('Features with a non-retryable failure stay failed until their configuration changes.')
     }
   }

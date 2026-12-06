@@ -680,11 +680,12 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 
 	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "manage_gitops",
-		Description: "Perform operations on GitOps resources (Argo CD or Flux). " +
+		Description: "Perform operations on GitOps resources (Argo CD, Flux, or Sveltos). " +
 			"For Argo CD: actions are 'sync' (trigger deployment), 'refresh', 'terminate', 'rollback', " +
 			"'suspend' (disable auto-sync), 'resume' (re-enable auto-sync). Resource kind is always Application. " +
 			"For Flux: actions are 'reconcile' (trigger sync), 'sync-with-source', 'suspend', 'resume'. " +
-			"Requires 'kind' parameter (kustomization, helmrelease, gitrepository, etc.).",
+			"Requires 'kind' parameter (kustomization, helmrelease, gitrepository, etc.). " +
+			"For Sveltos: 'pause'/'resume' on ClusterProfile (no namespace) or Profile; optional 'resource_version'.",
 		Annotations: writeTool,
 	}, manageGitOpsActionBinding(), logToolCall("manage_gitops", handleManageGitOps))
 

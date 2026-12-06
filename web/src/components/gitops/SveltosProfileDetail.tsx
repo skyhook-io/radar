@@ -41,6 +41,7 @@ import {
   useSveltosTargetEvidence,
 } from '../../api/sveltos'
 import { CodeViewer } from '../ui/CodeViewer'
+import { SveltosProfilePause } from './SveltosProfilePause'
 import { sveltosClusterLocation } from './gitops-navigation'
 
 const tabs = ['Clusters', 'Spec', 'YAML'] as const
@@ -187,6 +188,7 @@ export function SveltosProfileDetail({
   const [limit, setLimit] = useState(DEFAULT_LIMIT)
 
   const expectedKind = kind === 'clusterprofiles' ? 'ClusterProfile' : 'Profile'
+  const { support: pauseSupport } = useRadarFeature('sveltosProfilePause')
 
   const detailQuery = useSveltosProfileDetail(kind, namespace, name, {
     namespaces,
@@ -288,6 +290,9 @@ export function SveltosProfileDetail({
           title={name}
           description={['Sveltos', expectedKind, namespace].filter(Boolean).join(' · ')}
           onBack={() => navigate('/gitops')}
+          actions={detail && pauseSupport === 'supported' ? (
+            <SveltosProfilePause profile={detail} />
+          ) : undefined}
         />
         {detail && (
           <>

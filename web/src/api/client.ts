@@ -3139,19 +3139,39 @@ export function useGitOpsInsights(
 // Field-level evidence behind the GitOps write guard: whether each path is in
 // the object's last client-side apply or owned by its GitOps controller, plus
 // the owner's sync policy. Read server-side because Radar's caches strip both.
-export function fetchGitOpsWriteEvidence(body: {
-  kind: string;
-  group: string;
-  namespace: string;
-  name: string;
-  paths: string[];
-  owner?: { kind: string; group: string; namespace: string; name: string };
-}): Promise<GitOpsWriteEvidence> {
-  return fetchJSON<GitOpsWriteEvidence>("/gitops/write-evidence", {
+export async function fetchGitOpsWriteEvidence(
+  body: {
+    kind: string;
+    group: string;
+    namespace: string;
+    name: string;
+    paths: string[];
+    owner?: { kind: string; group: string; namespace: string; name: string };
+  },
+  options?: { apiBase?: string },
+): Promise<GitOpsWriteEvidence> {
+  if (!options?.apiBase) {
+    return fetchJSON<GitOpsWriteEvidence>("/gitops/write-evidence", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  }
+  const response = await apiFetch(apiUrl("/gitops/write-evidence", options.apiBase), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+  if (!response.ok) {
+    const { body: errBody, unknownRoute } = await readErrorResponse(response);
+    throw new ApiError(
+      errBody.error || httpStatusMessage(response.status, response.statusText),
+      response.status,
+      errBody,
+      { unknownRoute },
+    );
+  }
+  return response.json();
 }
 
 // Full Git-rendered desired-vs-live diff for one Argo CD managed resource.

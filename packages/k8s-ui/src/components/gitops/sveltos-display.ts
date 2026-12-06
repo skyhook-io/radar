@@ -6,6 +6,7 @@ import type { StatusTone } from '../ui/status-tone'
 export const SVELTOS_CONFIG_GROUP = 'config.projectsveltos.io'
 export const SVELTOS_CLUSTER_GROUP = 'lib.projectsveltos.io'
 export const SVELTOS_CAPI_GROUP = 'cluster.x-k8s.io'
+export const SVELTOS_PAUSE_ANNOTATION = 'profile.projectsveltos.io/paused'
 
 // Wire types mirroring pkg/sveltos/types.go.
 

@@ -424,13 +424,14 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
   {
     name: 'manage_gitops',
     write: true,
-    desc: 'Operate on GitOps resources. Argo CD: sync, refresh, terminate, rollback, suspend, resume. Flux: reconcile, sync-with-source, suspend, resume.',
+    desc: 'Operate on GitOps resources. Argo CD: sync, refresh, terminate, rollback, suspend, resume. Flux: reconcile, sync-with-source, suspend, resume. Sveltos: pause, resume.',
     params: [
-      { arg: 'action', required: true, desc: 'sync/reconcile, refresh, terminate, rollback, suspend, or resume' },
-      { arg: 'tool', required: true, desc: 'argocd or fluxcd' },
-      { arg: 'namespace', required: true, desc: 'resource namespace' },
+      { arg: 'action', required: true, desc: 'sync/reconcile, refresh, terminate, rollback, suspend, pause (Sveltos), or resume' },
+      { arg: 'tool', required: true, desc: 'argocd, fluxcd, or sveltos' },
       { arg: 'name', required: true, desc: 'resource name' },
-      { arg: 'kind', desc: 'Flux resource kind (e.g. kustomization, helmrelease)' },
+      { arg: 'namespace', desc: 'resource namespace (required for Argo CD, Flux, and Sveltos Profile; omit for ClusterProfile)' },
+      { arg: 'kind', desc: 'Flux resource kind (e.g. kustomization, helmrelease) or Sveltos kind (ClusterProfile, Profile)' },
+      { arg: 'resource_version', desc: 'Sveltos only: bind write to a reviewed resourceVersion; omit to bind to the version just read' },
     ],
   },
   {

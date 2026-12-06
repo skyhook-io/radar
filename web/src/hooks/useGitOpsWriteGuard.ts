@@ -38,6 +38,7 @@ export function useGitOpsWriteGuard({
   declaredManager,
   evidencePaths: requestedPaths,
   checkLiveManager = false,
+  apiBase: explicitApiBase,
   enabled = true,
 }: {
   target: GitOpsWriteTarget
@@ -57,8 +58,11 @@ export function useGitOpsWriteGuard({
   declaredManager?: string | null
   /** Check the live target even when the cached ownership names no manager. */
   checkLiveManager?: boolean
+  /** Override the Radar API base when a host targets a specific cluster without mutating global apiBase. */
+  apiBase?: string
   enabled?: boolean
 }): GitOpsWriteGuardState {
+  const effectiveApiBase = explicitApiBase ? explicitApiBase.replace(/\/+$/, '') : getApiBase()
   const needsTarget = enabled && !resolved && relationships === undefined
   const targetQuery = useResource<any>(
     needsTarget ? kindToPluralWithGroup(target.kind, target.group) : '',
@@ -67,7 +71,7 @@ export function useGitOpsWriteGuard({
     target.group || undefined,
     // Keyed by API base: a host can point one QueryClient at several clusters
     // (Radar Hub's fleet Diagnose panel), and the shared resource keys aren't.
-    { enabled: needsTarget, cacheScope: getApiBase() },
+    { enabled: needsTarget, cacheScope: effectiveApiBase },
   )
   const ownRelationships = relationships ?? targetQuery.relationships
   const ownResolution = useResolvedGitOpsOwner({
@@ -78,7 +82,7 @@ export function useGitOpsWriteGuard({
     relationships: ownRelationships,
     resource: resource ?? targetQuery.data,
     enabled: enabled && !resolved,
-    cacheScope: getApiBase(),
+    cacheScope: effectiveApiBase,
   })
   const ownership = resolved ?? ownResolution
 
@@ -113,18 +117,22 @@ export function useGitOpsWriteGuard({
   const evidenceFeature = useRadarFeature('gitopsWriteEvidence')
   const evidenceQuery = useQuery({
     // The API base identifies the cluster when a host switches it (Radar Hub).
-    queryKey: ['gitops-write-evidence', getApiBase(), target.kind, target.group, target.namespace, target.name, paths, ownerRef, manager, ...evidenceFeature.gatedKey],
-    queryFn: () =>
-      evidenceFeature.guard(() =>
-        fetchGitOpsWriteEvidence({
-          kind: target.kind,
-          group: target.group,
-          namespace: target.namespace,
-          name: target.name,
-          paths,
-          owner: ownerRef ?? undefined,
-        }),
-      ),
+    queryKey: ['gitops-write-evidence', effectiveApiBase, target.kind, target.group, target.namespace, target.name, paths, ownerRef, manager, ...(explicitApiBase ? [] : evidenceFeature.gatedKey)],
+    queryFn: () => {
+      const request = () =>
+        fetchGitOpsWriteEvidence(
+          {
+            kind: target.kind,
+            group: target.group,
+            namespace: target.namespace,
+            name: target.name,
+            paths,
+            owner: ownerRef ?? undefined,
+          },
+          explicitApiBase ? { apiBase: effectiveApiBase } : undefined,
+        )
+      return explicitApiBase ? request() : evidenceFeature.guard(request)
+    },
     enabled: enabled && canFetchEvidence,
     staleTime: 0,
     retry: false,

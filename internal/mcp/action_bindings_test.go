@@ -177,11 +177,21 @@ func TestMCPActionBindingsCoverAllRegisteredEffectfulToolsAndVerbs(t *testing.T)
 	if len(fluxCases) != len(fluxActionVerbs) {
 		t.Errorf("handleManageGitOps fluxcd switch has %d verbs, want %d", len(fluxCases), len(fluxActionVerbs))
 	}
+	sveltosCases := stringCases(t, findSwitch(t, toolClauses["sveltos"], "action"))
+	if len(sveltosCases) != 2 {
+		t.Errorf("handleManageGitOps sveltos switch has %d verbs, want 2", len(sveltosCases))
+	}
 	var wantGitOpsIDs []resourceactions.ActionID
 	wantGitOpsIDs = append(wantGitOpsIDs, sortedActionIDsFromMap(argoCDActionIDs)...)
 	for verb := range fluxCases {
 		wantGitOpsIDs = append(wantGitOpsIDs, resourceactions.FluxActionIDs(verb)...)
 	}
+	wantGitOpsIDs = append(wantGitOpsIDs,
+		resourceactions.ActionSveltosClusterProfilePause,
+		resourceactions.ActionSveltosClusterProfileResume,
+		resourceactions.ActionSveltosProfilePause,
+		resourceactions.ActionSveltosProfileResume,
+	)
 	slices.Sort(wantGitOpsIDs)
 	if !slices.Equal(boundTools["manage_gitops"].ActionIDs, wantGitOpsIDs) {
 		t.Errorf("manage_gitops ActionIDs = %v, want %v", boundTools["manage_gitops"].ActionIDs, wantGitOpsIDs)
