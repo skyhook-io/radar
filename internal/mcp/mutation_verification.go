@@ -120,14 +120,19 @@ func buildMutationVerification(ctx context.Context, dynClient dynamic.Interface,
 	return out
 }
 
+// beforeAfterPreviewDiff reports what a dry run changes. Changes are found on
+// the raw objects, so a change to a redacted value still shows, but each value
+// shown is read from the object as get_resource would return it, so nothing
+// redacted there is shown here.
 func beforeAfterPreviewDiff(before, after *unstructured.Unstructured) map[string]any {
 	if after == nil {
 		return nil
 	}
-	beforeObj := mutationPreviewObject(before)
-	afterObj := mutationPreviewObject(after)
 	var differences []map[string]any
-	collectValueDiffs("", beforeObj, afterObj, &differences, 12)
+	if aicontext.IsCoreSecret(after) {
+		differences = secretKeyDiffs(before, after, 12)
+	}
+	collectValueDiffs("", mutationPreviewObject(before), mutationPreviewObject(after), previewView(before), previewView(after), &differences, 12)
 	if len(differences) == 0 {
 		return nil
 	}
@@ -137,22 +142,130 @@ func beforeAfterPreviewDiff(before, after *unstructured.Unstructured) map[string
 	}
 }
 
+var previewPaths = [][]string{
+	{"metadata", "labels"},
+	{"metadata", "annotations"},
+	{"data"},
+	{"spec"},
+}
+
 func mutationPreviewObject(obj *unstructured.Unstructured) any {
 	if obj == nil {
 		return nil
 	}
+	return previewFields(obj.Object, aicontext.IsCoreSecret(obj))
+}
+
+// previewFields copies the compared paths. A Secret's data is left out:
+// secretKeyDiffs compares it without values.
+func previewFields(obj map[string]any, secret bool) map[string]any {
 	out := map[string]any{}
-	for _, path := range [][]string{
-		{"metadata", "labels"},
-		{"metadata", "annotations"},
-		{"data"},
-		{"spec"},
-	} {
-		if val, ok := nestedValue(obj, path...); ok {
+	for _, path := range previewPaths {
+		if secret && path[0] == "data" {
+			continue
+		}
+		if val, ok := nestedMapValue(obj, path...); ok {
 			setNestedPreviewValue(out, val, path...)
 		}
 	}
 	return out
+}
+
+// previewView is the object as get_resource would show it, laid out at the
+// same paths as mutationPreviewObject.
+func previewView(obj *unstructured.Unstructured) any {
+	if obj == nil {
+		return nil
+	}
+	minified, ok := aicontext.MinifyUnstructured(obj, aicontext.LevelDetail).(map[string]any)
+	if !ok {
+		return nil
+	}
+	if aicontext.IsCoreSecret(obj) {
+		metadata := map[string]any{}
+		for _, field := range []string{"labels", "annotations"} {
+			switch values := minified[field].(type) {
+			case map[string]any:
+				metadata[field] = values
+			case map[string]string:
+				copied := make(map[string]any, len(values))
+				for key, value := range values {
+					copied[key] = value
+				}
+				metadata[field] = copied
+			}
+		}
+		return map[string]any{"metadata": metadata}
+	}
+	return previewFields(minified, false)
+}
+
+func nestedMapValue(obj map[string]any, fields ...string) (any, bool) {
+	var cur any = obj
+	for _, field := range fields {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		if cur, ok = m[field]; !ok {
+			return nil, false
+		}
+	}
+	return cur, true
+}
+
+// secretKeyDiffs names the Secret data keys a mutation adds, removes or
+// changes, never their values. The API server folds stringData into data, so
+// data is the only map to compare.
+func secretKeyDiffs(before, after *unstructured.Unstructured, limit int) []map[string]any {
+	beforeData := secretDataMap(before)
+	afterData := secretDataMap(after)
+	keys := make([]string, 0, len(beforeData)+len(afterData))
+	for key := range beforeData {
+		keys = append(keys, key)
+	}
+	for key := range afterData {
+		if _, ok := beforeData[key]; !ok {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	var differences []map[string]any
+	for _, key := range keys {
+		if len(differences) >= limit {
+			break
+		}
+		beforeVal, inBefore := beforeData[key]
+		afterVal, inAfter := afterData[key]
+		var kind string
+		switch {
+		case !inBefore:
+			kind = "added"
+		case !inAfter:
+			kind = "removed"
+		case !reflect.DeepEqual(beforeVal, afterVal):
+			kind = "changed"
+		default:
+			continue
+		}
+		entry := map[string]any{"type": kind, "path": jsonPathAppend("/data", key)}
+		if inBefore {
+			entry["before"] = "[REDACTED]"
+		}
+		if inAfter {
+			entry["after"] = "[REDACTED]"
+		}
+		differences = append(differences, entry)
+	}
+	return differences
+}
+
+func secretDataMap(obj *unstructured.Unstructured) map[string]any {
+	if obj == nil {
+		return nil
+	}
+	data, _ := obj.Object["data"].(map[string]any)
+	return data
 }
 
 func setNestedPreviewValue(root map[string]any, val any, fields ...string) {
@@ -171,15 +284,22 @@ func setNestedPreviewValue(root map[string]any, val any, fields ...string) {
 	}
 }
 
-func collectValueDiffs(path string, before, after any, differences *[]map[string]any, limit int) {
+// collectValueDiffs walks before/after and, in step, their get_resource views.
+// A view that replaced a whole subtree (for example with a size note) is
+// reported at that subtree, so nothing below it is shown.
+func collectValueDiffs(path string, before, after, beforeView, afterView any, differences *[]map[string]any, limit int) {
 	if len(*differences) >= limit {
 		return
 	}
 	if reflect.DeepEqual(normalizeJSONNumber(before), normalizeJSONNumber(after)) {
 		return
 	}
+	subtreeReplaced := viewReplacedContainer(before, beforeView) || viewReplacedContainer(after, afterView)
 	switch a := after.(type) {
 	case map[string]any:
+		if subtreeReplaced {
+			break
+		}
 		b, _ := before.(map[string]any)
 		keys := make([]string, 0, len(a)+len(b))
 		seen := map[string]bool{}
@@ -194,17 +314,20 @@ func collectValueDiffs(path string, before, after any, differences *[]map[string
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
-			collectValueDiffs(jsonPathAppend(path, key), b[key], a[key], differences, limit)
+			collectValueDiffs(jsonPathAppend(path, key), b[key], a[key], viewChild(beforeView, key), viewChild(afterView, key), differences, limit)
 			if len(*differences) >= limit {
 				return
 			}
 		}
 		return
 	case []any:
+		if subtreeReplaced {
+			break
+		}
 		b, _ := before.([]any)
 		if len(a) == len(b) {
 			for i := range a {
-				collectValueDiffs(jsonPathAppend(path, fmt.Sprintf("%d", i)), b[i], a[i], differences, limit)
+				collectValueDiffs(jsonPathAppend(path, fmt.Sprintf("%d", i)), b[i], a[i], viewIndex(beforeView, i), viewIndex(afterView, i), differences, limit)
 				if len(*differences) >= limit {
 					return
 				}
@@ -224,12 +347,54 @@ func collectValueDiffs(path string, before, after any, differences *[]map[string
 		entry["type"] = "removed"
 	}
 	if before != nil {
-		entry["before"] = previewValue(path, before)
+		entry["before"] = previewValue(path, shownValue(path, before, beforeView))
 	}
 	if after != nil {
-		entry["after"] = previewValue(path, after)
+		entry["after"] = previewValue(path, shownValue(path, after, afterView))
 	}
 	*differences = append(*differences, entry)
+}
+
+// shownValue picks the get_resource view of a value when there is one. A value
+// the view doesn't have was pruned as noise (tolerations, nodeName), not
+// redacted, so the raw value is shown, except for an applied-manifest copy.
+func shownValue(path string, raw, view any) any {
+	if view != nil {
+		return view
+	}
+	if strings.HasPrefix(path, "/metadata/annotations/") && aicontext.IsAppliedManifestAnnotation(strings.ReplaceAll(strings.TrimPrefix(path, "/metadata/annotations/"), "~1", "/")) {
+		return "[omitted]"
+	}
+	return raw
+}
+
+func viewReplacedContainer(raw, view any) bool {
+	if view == nil {
+		return false
+	}
+	switch raw.(type) {
+	case map[string]any:
+		_, ok := view.(map[string]any)
+		return !ok
+	case []any:
+		_, ok := view.([]any)
+		return !ok
+	}
+	return false
+}
+
+func viewChild(view any, key string) any {
+	if m, ok := view.(map[string]any); ok {
+		return m[key]
+	}
+	return nil
+}
+
+func viewIndex(view any, i int) any {
+	if list, ok := view.([]any); ok && i < len(list) {
+		return list[i]
+	}
+	return nil
 }
 
 func jsonPathAppend(path, key string) string {
@@ -245,7 +410,7 @@ func previewValue(path string, val any) any {
 	case string:
 		redacted := aicontext.RedactSecrets(v)
 		if isSensitivePreviewPath(path) && redacted == v {
-			return "[redacted]"
+			return "[REDACTED]"
 		}
 		if len(redacted) > 160 {
 			return redacted[:160] + "..."
