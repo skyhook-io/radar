@@ -6,7 +6,7 @@ import type { PolicyResourceResponse } from '../../../types/policy'
 import { Section, CopyHandler, AlertBanner, ResourceLink, useOperationalIssuesShown, PodAggregateResources } from '../../ui/drawer-components'
 import { SUBSTRATE_GROUP, SUBSTRATE_WORKER_POOL_LABEL } from '../resource-utils-agent-runtimes'
 import { formatResources, formatDuration, getPodProblems, getPodPhaseDisplay, healthColors, SEVERITY_DOT_COLOR, getDefaultContainerName, getExecContainerNames, getRunningEphemeralContainers, formatAge, getInitContainerNames, getLogContainerNames } from '../resource-utils'
-import { getResourceStatusColor, SEVERITY_BORDER } from '../../../utils/badge-colors'
+import { getResourceStatusColor } from '../../../utils/badge-colors'
 import {
   rbacVerbBadgeClass,
   rbacResourceBadgeClass,
@@ -754,12 +754,11 @@ export function PodRenderer({
 
               return (
                 <div key={container.name} className={clsx(
-                  'rounded-lg p-3 border-l-2',
+                  'rounded-lg p-3 border border-theme-border-subtle',
                   isCompleted ? 'bg-theme-elevated/20' : 'bg-theme-elevated/30',
-                  isCompleted ? SEVERITY_BORDER.success :
-                  reportedFailure ? 'border-l-semantic-error' :
-                  isInitRunning ? SEVERITY_BORDER.info :
-                  SEVERITY_BORDER.neutral
+                  reportedFailure ? 'border-l-2 border-l-semantic-error' :
+                  isInitRunning ? 'border-l-2 border-l-sky-500' :
+                  undefined,
                 )}>
                   <div className="flex items-center justify-between mb-2">
                     <div className="flex items-center gap-2">
@@ -903,12 +902,13 @@ export function PodRenderer({
             const containerMetric = containerMetricsMap.get(container.name)
             return (
               <div key={container.name} className={clsx(
-                'card-inner-lg border-l-2',
-                isReady ? SEVERITY_BORDER.success :
-                terminatedOk ? SEVERITY_BORDER.info :
-                reportedFailure ? 'border-l-semantic-error' :
-                stateKey === 'running' ? SEVERITY_BORDER.warning :
-                SEVERITY_BORDER.neutral,
+                'card-inner-lg',
+                !isReady && (
+                  terminatedOk ? 'border-l-2 border-l-sky-500' :
+                  reportedFailure ? 'border-l-2 border-l-semantic-error' :
+                  stateKey === 'running' ? 'border-l-2 border-l-semantic-warning' :
+                  undefined
+                ),
               )}>
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-sm font-medium text-theme-text-primary">{container.name}</span>

@@ -298,9 +298,13 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
     </>
   )
 
+  const suppressStalledNotice = operationalIssuesShown && displayedActivity.phase === 'stalled'
+
   return (
     <>
-      {(!hasProblems || displayedActivity.phase === 'stalled') && <WorkloadRolloutNotice activity={displayedActivity} className="mb-4" />}
+      {(!hasProblems || displayedActivity.phase === 'stalled') && !suppressStalledNotice && (
+        <WorkloadRolloutNotice activity={displayedActivity} className="mb-4" />
+      )}
 
       {/* Problems alert - shown at top when there are real issues */}
       {hasProblems && (
