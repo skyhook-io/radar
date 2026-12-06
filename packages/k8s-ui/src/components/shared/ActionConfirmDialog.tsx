@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useState, type ReactNode, type Ref } from 'react'
 import { clsx } from 'clsx'
 import { AlertTriangle, Info, X } from 'lucide-react'
 import { DialogPortal } from '../ui/DialogPortal'
@@ -61,8 +61,19 @@ export interface ActionConfirmDialogProps {
   size?: 'default' | 'wide'
 }
 
-export function ActionConfirmDialog({
-  open,
+export interface ActionConfirmContentProps extends Omit<ActionConfirmDialogProps, 'open' | 'size'> {
+  /** Id applied to the heading so a hosting DialogPortal can wire `ariaLabelledBy`. */
+  titleId?: string
+  /** Optional ref for moving focus to the heading when swapping steps inside one dialog. */
+  titleRef?: Ref<HTMLHeadingElement>
+  /** When false, clears transient inputs (typed confirmation, writes disclosure). Defaults to true. */
+  open?: boolean
+}
+
+export function ActionConfirmContent({
+  open = true,
+  titleId,
+  titleRef,
   onClose,
   onConfirm,
   onBack,
@@ -84,9 +95,9 @@ export function ActionConfirmDialog({
   incompleteReason,
   isLoading = false,
   result,
-  size = 'default',
-}: ActionConfirmDialogProps) {
-  const titleId = useId()
+}: ActionConfirmContentProps) {
+  const generatedTitleId = useId()
+  const resolvedTitleId = titleId ?? generatedTitleId
   const [typed, setTyped] = useState('')
   const [showWrites, setShowWrites] = useState(false)
   const writesDisclosure = useDisclosure(showWrites)
@@ -104,10 +115,17 @@ export function ActionConfirmDialog({
   const where = [subject.namespace, subject.name].filter(Boolean).join('/')
 
   return (
-    <DialogPortal open={open} onClose={onClose} closable={!isLoading} className={size === 'wide' ? 'w-full max-w-4xl' : 'w-full max-w-xl'} ariaLabelledBy={titleId}>
-      <div className="flex items-start gap-3 border-b border-theme-border p-4">
+    <>
+      <div className="flex shrink-0 items-start gap-3 border-b border-theme-border p-4">
         <div className="min-w-0 flex-1">
-          <h3 id={titleId} className="text-lg font-semibold text-theme-text-primary">{title}</h3>
+          <h3
+            id={resolvedTitleId}
+            ref={titleRef}
+            tabIndex={titleRef ? -1 : undefined}
+            className="text-lg font-semibold text-theme-text-primary outline-none"
+          >
+            {title}
+          </h3>
           <div className="mt-0.5 text-xs text-theme-text-tertiary">
             {subject.kind} <span className="font-mono">{where}</span>
             {context && (
@@ -129,7 +147,7 @@ export function ActionConfirmDialog({
         </button>
       </div>
 
-      <div className="max-h-[70vh] space-y-4 overflow-y-auto p-4 text-sm text-theme-text-primary">
+      <div className="min-h-0 flex-1 max-h-[70vh] space-y-4 overflow-y-auto p-4 text-sm text-theme-text-primary">
         <div className="text-theme-text-primary">{effect}</div>
 
         {disabledReason && <AlertBanner variant="info" title="This action is not available" message={disabledReason} />}
@@ -212,7 +230,7 @@ export function ActionConfirmDialog({
         )}
       </div>
 
-      <div className="flex items-center justify-end gap-3 border-t border-theme-border p-4">
+      <div className="flex shrink-0 items-center justify-end gap-3 border-t border-theme-border p-4">
         {onBack && <button type="button" onClick={onBack} disabled={isLoading} className="btn-secondary mr-auto px-4 py-2 text-sm disabled:opacity-50">{backLabel}</button>}
         {incompleteReason && !disabledReason && <span className="mr-auto min-w-0 text-xs text-theme-text-tertiary">{incompleteReason}</span>}
         <button
@@ -241,6 +259,34 @@ export function ActionConfirmDialog({
           {confirmLabel}
         </button>}
       </div>
+    </>
+  )
+}
+
+export function ActionConfirmDialog({
+  open,
+  onClose,
+  isLoading = false,
+  size = 'default',
+  ...contentProps
+}: ActionConfirmDialogProps) {
+  const titleId = useId()
+
+  return (
+    <DialogPortal
+      open={open}
+      onClose={onClose}
+      closable={!isLoading}
+      className={size === 'wide' ? 'w-full max-w-4xl' : 'w-full max-w-xl'}
+      ariaLabelledBy={titleId}
+    >
+      <ActionConfirmContent
+        {...contentProps}
+        open={open}
+        onClose={onClose}
+        isLoading={isLoading}
+        titleId={titleId}
+      />
     </DialogPortal>
   )
 }

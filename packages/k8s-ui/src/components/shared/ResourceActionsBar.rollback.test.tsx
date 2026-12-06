@@ -109,8 +109,8 @@ describe('RevisionHistoryDialog reviewed rollback', () => {
 
     await vi.waitFor(() => {
       const dialogs = [...document.querySelectorAll('[role="dialog"]')]
-      expect(dialogs).toHaveLength(2)
-      const confirmText = dialogs[1].textContent ?? ''
+      expect(dialogs).toHaveLength(1)
+      const confirmText = dialogs[0].textContent ?? ''
       expect(confirmText).toContain(`${displayKind} ${namespace}/${name}`)
       expect(confirmText).toContain(`Rolls back ${displayKind} ${namespace}/${name} to revision #1.`)
       expect(findButton('Rollback')!.disabled).toBe(false)
@@ -142,8 +142,8 @@ describe('RevisionHistoryDialog reviewed rollback', () => {
 
     await vi.waitFor(() => {
       const dialogs = [...document.querySelectorAll('[role="dialog"]')]
-      expect(dialogs).toHaveLength(2)
-      const confirmText = dialogs[1].textContent ?? ''
+      expect(dialogs).toHaveLength(1)
+      const confirmText = dialogs[0].textContent ?? ''
       expect(confirmText).toContain(`${dataKind} ${namespace}/${name}`)
       expect(confirmText).toContain(`Rolls back ${dataKind} ${namespace}/${name} to revision #1.`)
       expect(findButton('Rollback')!.disabled).toBe(false)
@@ -185,8 +185,8 @@ describe('RevisionHistoryDialog reviewed rollback', () => {
 
     await vi.waitFor(() => {
       const dialogs = [...document.querySelectorAll('[role="dialog"]')]
-      expect(dialogs).toHaveLength(2)
-      const confirmText = dialogs[1].textContent ?? ''
+      expect(dialogs).toHaveLength(1)
+      const confirmText = dialogs[0].textContent ?? ''
       expect(confirmText).toContain('Deployment default/web')
       expect(confirmText).toContain('Rolls back Deployment default/web to revision #1.')
       expect(confirmText).not.toContain('StatefulSet')
@@ -341,14 +341,205 @@ describe('RevisionHistoryDialog reviewed rollback', () => {
     await clickButton('Rollback')
     await vi.waitFor(() => {
       const dialogs = [...document.querySelectorAll('[role="dialog"]')]
-      expect(dialogs).toHaveLength(2)
-      expect(dialogs[1].textContent).toContain('Reselection required')
+      expect(dialogs).toHaveLength(1)
+      expect(dialogs[0].textContent).toContain('Reselection required')
     })
 
     rerender(renderBar('uid-2'))
 
     const dialogs = [...document.querySelectorAll('[role="dialog"]')]
-    expect(dialogs).toHaveLength(2)
-    expect(dialogs[1].textContent).toContain('Reselection required')
+    expect(dialogs).toHaveLength(1)
+    expect(dialogs[0].textContent).toContain('Reselection required')
+  })
+
+  it('keeps a single modal dialog in step 2, wires aria-labelledby, and returns focus, diff state and scroll on Back', async () => {
+    const adapter = makeAdapter('uid-web', 'apps/v1')
+    const onClose = vi.fn()
+    const revisionsWithTemplates: WorkloadRevision[] = [
+      { number: 3, createdAt: '2026-11-30T10:00:00Z', image: 'app:v3', isCurrent: true, replicas: 2, template: 'image: app:v3\n' },
+      { number: 2, createdAt: '2026-11-29T10:00:00Z', image: 'app:v2', isCurrent: false, replicas: 0, template: 'image: app:v2\n' },
+      { number: 1, createdAt: '2026-11-28T10:00:00Z', image: 'app:v1', isCurrent: false, replicas: 0, template: 'image: app:v1\n' },
+    ]
+
+    mount(
+      <RevisionHistoryDialog
+        kind="deployments"
+        group="apps"
+        apiVersion="apps/v1"
+        uid="uid-web"
+        namespace="prod"
+        name="web"
+        open
+        onClose={onClose}
+        revisions={revisionsWithTemplates}
+        onRollback={vi.fn()}
+        resourceActionAdapter={adapter}
+      />,
+    )
+
+    const diffButtons = [...document.querySelectorAll('button')].filter((b) => b.textContent?.trim() === 'Diff')
+    expect(diffButtons).toHaveLength(2)
+    await act(async () => {
+      diffButtons[1].click()
+    })
+    expect(document.body.textContent).toContain('#3 vs #1')
+    expect(document.body.textContent).toContain('Revision #1')
+    await clickButton('Show full spec')
+    expect(findButton('Show changes only')).toBeDefined()
+
+    const scrollContainer = document.querySelector<HTMLDivElement>('[role="dialog"] .overflow-y-auto')!
+    scrollContainer.scrollTop = 96
+
+    const rollbackButtons = [...document.querySelectorAll('button')].filter((b) => b.textContent?.trim() === 'Rollback')
+    expect(rollbackButtons).toHaveLength(2)
+    await act(async () => {
+      rollbackButtons[1].click()
+    })
+
+    await vi.waitFor(() => {
+      expect(findButton('Back to revisions')).toBeDefined()
+      expect(findButton('Rollback')!.disabled).toBe(false)
+    })
+
+    const dialogs = [...document.querySelectorAll('[role="dialog"]')]
+    const modals = [...document.querySelectorAll('[aria-modal="true"]')]
+    expect(dialogs).toHaveLength(1)
+    expect(modals).toHaveLength(1)
+
+    const step2Dialog = dialogs[0]
+    const step2Heading = document.getElementById(step2Dialog.getAttribute('aria-labelledby')!)!
+    expect(step2Heading.textContent).toBe('Roll back web to revision #1?')
+    expect(document.activeElement).toBe(step2Heading)
+
+    await clickButton('Back to revisions')
+
+    expect(onClose).not.toHaveBeenCalled()
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
+    const step1Dialog = document.querySelector('[role="dialog"]')!
+    const step1Heading = step1Dialog.querySelector('h3')!
+    expect(step1Heading.textContent).toBe('Revisions · web')
+    expect(step1Dialog.getAttribute('aria-labelledby')).toBe(step1Heading.id)
+    expect(step1Dialog.textContent).toContain('#3 vs #1')
+    expect(step1Dialog.textContent).toContain('Revision #1')
+    expect(findButton('Show changes only')).toBeDefined()
+
+    const restoredScroll = step1Dialog.querySelector<HTMLDivElement>('.overflow-y-auto')!
+    expect(restoredScroll.scrollTop).toBe(96)
+
+    const restoredRollbackButtons = [...step1Dialog.querySelectorAll('button')].filter((b) => b.textContent?.trim() === 'Rollback')
+    expect(restoredRollbackButtons).toHaveLength(2)
+    expect(document.activeElement).toBe(restoredRollbackButtons[1])
+  })
+
+  it('closes the whole dialog on Escape, Cancel, X, or backdrop click in step 2', async () => {
+    for (const trigger of ['escape', 'cancel', 'close-x', 'backdrop'] as const) {
+      const adapter = makeAdapter('uid-web', 'apps/v1')
+      const onClose = vi.fn()
+      mount(
+        <RevisionHistoryDialog
+          kind="deployments"
+          group="apps"
+          apiVersion="apps/v1"
+          uid="uid-web"
+          namespace="prod"
+          name="web"
+          open
+          onClose={onClose}
+          revisions={REVISIONS}
+          onRollback={vi.fn()}
+          resourceActionAdapter={adapter}
+        />,
+      )
+
+      await clickButton('Rollback')
+      await vi.waitFor(() => {
+        expect(findButton('Back to revisions')).toBeDefined()
+        expect(findButton('Rollback')!.disabled).toBe(false)
+      })
+
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+      if (trigger === 'escape') {
+        await act(async () => {
+          dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+        })
+      } else if (trigger === 'cancel') {
+        await clickButton('Cancel')
+      } else if (trigger === 'close-x') {
+        await act(async () => {
+          dialog.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click()
+        })
+      } else {
+        const backdrop = dialog.parentElement!.firstElementChild as HTMLElement
+        await act(async () => {
+          backdrop.click()
+        })
+      }
+
+      expect(onClose).toHaveBeenCalledOnce()
+      act(() => roots.splice(0).forEach((root) => root.unmount()))
+      document.body.innerHTML = ''
+    }
+  })
+
+  it('blocks Back, Cancel, X, Escape, and backdrop while rollback is executing', async () => {
+    let resolveExecute!: (value: { status: 'completed' }) => void
+    const adapter: ResourceActionClientAdapter = {
+      ...makeAdapter('uid-web', 'apps/v1'),
+      execute: vi.fn(
+        () => new Promise<{ status: 'completed' }>((resolve) => {
+          resolveExecute = resolve
+        }),
+      ),
+    }
+    const onClose = vi.fn()
+
+    mount(
+      <RevisionHistoryDialog
+        kind="deployments"
+        group="apps"
+        apiVersion="apps/v1"
+        uid="uid-web"
+        namespace="prod"
+        name="web"
+        open
+        onClose={onClose}
+        revisions={REVISIONS}
+        onRollback={vi.fn()}
+        resourceActionAdapter={adapter}
+      />,
+    )
+
+    await clickButton('Rollback')
+    await vi.waitFor(() => expect(findButton('Rollback')!.disabled).toBe(false))
+
+    await clickButton('Rollback')
+    await vi.waitFor(() => expect(findButton('Rolling back...')).toBeDefined())
+
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    const backBtn = findButton('Back to revisions')!
+    const cancelBtn = findButton('Cancel')!
+    const closeX = dialog.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!
+    const backdrop = dialog.parentElement!.firstElementChild as HTMLElement
+
+    expect(backBtn.disabled).toBe(true)
+    expect(cancelBtn.disabled).toBe(true)
+    expect(closeX.disabled).toBe(true)
+
+    await act(async () => {
+      backBtn.click()
+      cancelBtn.click()
+      closeX.click()
+      backdrop.click()
+      dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+
+    expect(onClose).not.toHaveBeenCalled()
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
+    expect(findButton('Back to revisions')).toBeDefined()
+
+    await act(async () => {
+      resolveExecute({ status: 'completed' })
+    })
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce())
   })
 })
