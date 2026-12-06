@@ -18,7 +18,7 @@ const (
 // name a Kubernetes resource and carry Sveltos' verdict in message.
 var sveltosReportEntryLists = []string{"resourceReports", "kustomizeResourceReports", "helmResourceReports"}
 
-// redactSveltosClusterReport withholds the dry-run diffs in a Sveltos
+// RedactSveltosClusterReport withholds the dry-run diffs in a Sveltos
 // ClusterReport that can disclose Secret data. For an Update, Sveltos writes a
 // unified diff of the whole deployed and proposed object into message, so a
 // Secret's old and new values appear there base64-encoded; a Helm "Update
@@ -28,7 +28,7 @@ var sveltosReportEntryLists = []string{"resourceReports", "kustomizeResourceRepo
 // Secrets on every managed cluster. Every read path applies this: the informer
 // transform for cached objects and StripUnstructuredFields for direct reads.
 // openreports.io also has a ClusterReport, so the group is matched exactly.
-func redactSveltosClusterReport(obj map[string]any) {
+func RedactSveltosClusterReport(obj map[string]any) {
 	if obj["kind"] != "ClusterReport" {
 		return
 	}
@@ -73,8 +73,11 @@ func isUnifiedDiff(message string) bool {
 	return strings.HasPrefix(strings.TrimLeft(message, " \t\r\n"), "--- ")
 }
 
-func redactSveltosUnstructured(u *unstructured.Unstructured) {
+// RedactSveltosUnstructured redacts Secret and Helm-values dry-run diffs on a
+// Sveltos ClusterReport in place. Callers holding shared objects must
+// deep-copy before calling it.
+func RedactSveltosUnstructured(u *unstructured.Unstructured) {
 	if u != nil {
-		redactSveltosClusterReport(u.Object)
+		RedactSveltosClusterReport(u.Object)
 	}
 }
