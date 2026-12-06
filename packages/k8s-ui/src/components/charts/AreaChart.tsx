@@ -63,7 +63,7 @@ export function AreaChart({ series, color, fillColor, unit, referenceLines, anno
   const [drag, setDrag] = useState<{ from: number; to: number } | null>(null)
   const dragRef = useRef<{ from: number; to: number } | null>(null)
   const svgRef = useRef<SVGSVGElement>(null)
-  const wrapperRef = useRef<HTMLDivElement>(null)
+  const [wrapperEl, setWrapperEl] = useState<HTMLDivElement | null>(null)
   const tooltipRef = useRef<HTMLDivElement>(null)
   const [hoverX, setHoverX] = useState<number | null>(null)
   const [keyboardFocus, setKeyboardFocus] = useState(false)
@@ -250,18 +250,17 @@ export function AreaChart({ series, color, fillColor, unit, referenceLines, anno
   }, [chartData, annotations, width, marginLeft, marginRight])
 
   useEffect(() => {
-    const el = wrapperRef.current
-    if (!el || typeof ResizeObserver === 'undefined') return
+    if (!wrapperEl || typeof ResizeObserver === 'undefined') return
     const update = () => {
-      const measuredWidth = el.getBoundingClientRect().width
+      const measuredWidth = wrapperEl.getBoundingClientRect().width
       setLabelsFit(measuredWidth >= ANNOTATION_LABEL_MIN_WIDTH_PX)
       setRenderedWidth(measuredWidth)
     }
     update()
     const observer = new ResizeObserver(update)
-    observer.observe(el)
+    observer.observe(wrapperEl)
     return () => observer.disconnect()
-  }, [])
+  }, [wrapperEl])
 
   // Hover: only emit a tooltip row when the hovered timestamp lies within
   // the series' actual sample range (with 2× median-step tolerance). Without
@@ -344,10 +343,9 @@ export function AreaChart({ series, color, fillColor, unit, referenceLines, anno
   useIsomorphicLayoutEffect(() => {
     if (!hoverData) return
     const tipEl = tooltipRef.current
-    const wrapEl = wrapperRef.current
-    if (!tipEl || !wrapEl) return
+    if (!tipEl || !wrapperEl) return
     const nextWidth = tipEl.getBoundingClientRect().width
-    const nextContainerWidth = wrapEl.getBoundingClientRect().width
+    const nextContainerWidth = wrapperEl.getBoundingClientRect().width
     if (nextWidth > 0 && nextContainerWidth > 0) {
       setTooltipSize((prev) =>
         prev && Math.abs(prev.width - nextWidth) < 1 && Math.abs(prev.containerWidth - nextContainerWidth) < 1
@@ -355,7 +353,7 @@ export function AreaChart({ series, color, fillColor, unit, referenceLines, anno
           : { width: nextWidth, containerWidth: nextContainerWidth },
       )
     }
-  }, [hoverData, renderedWidth])
+  }, [hoverData, renderedWidth, wrapperEl])
 
   const tooltipStyle = useMemo<React.CSSProperties | undefined>(() => {
     if (!hoverData) return undefined
@@ -452,7 +450,7 @@ export function AreaChart({ series, color, fillColor, unit, referenceLines, anno
   const zeroLineY = chartData.yMin < 0 ? toY(0) : null
 
   return (
-    <div className="relative" ref={wrapperRef}>
+    <div className="relative" ref={setWrapperEl}>
       <svg
         ref={svgRef}
         viewBox={`0 0 ${width} ${height}`}
@@ -779,7 +777,7 @@ export function AreaChart({ series, color, fillColor, unit, referenceLines, anno
               </div>
             ))}
             {hoverData.nearestRestart && (
-              <div className="flex items-center gap-2 py-0.5 mt-1 pt-1 border-t border-theme-border/60 min-w-0">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 py-0.5 mt-1 pt-1 border-t border-theme-border/60 min-w-0">
                 {/* Semantic amber restart status accent matching RestartEventLane */}
                 <span className="w-2 h-2 rounded-full shrink-0 bg-amber-500" />
                 <span className="text-amber-600 dark:text-amber-400 shrink-0">Restart</span>
@@ -788,7 +786,7 @@ export function AreaChart({ series, color, fillColor, unit, referenceLines, anno
                     {hoverData.nearestRestart.annotation.detail}
                   </span>
                 )}
-                <span className="text-theme-text-primary font-mono ml-auto pl-2 shrink-0 tabular-nums">
+                <span className="text-theme-text-primary font-mono ml-auto pl-2 whitespace-nowrap shrink-0 tabular-nums">
                   {hoverData.nearestRestart.annotation.label}
                 </span>
               </div>

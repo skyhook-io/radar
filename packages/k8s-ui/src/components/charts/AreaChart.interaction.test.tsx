@@ -139,3 +139,12 @@ it('shows nearest restart below metric values with truncatable detail and non-tr
   await pointer(plot, 'pointermove', 960)
   expect(host.querySelector('.pointer-events-none.absolute')!.textContent).toContain('×3 · latest')
 })
+
+it('attaches ResizeObserver when AreaChart mounts empty and later receives data', async () => {
+  const observe = vi.fn()
+  vi.stubGlobal('ResizeObserver', class { observe = observe; disconnect() {} })
+  await render({ series: [] })
+  expect(observe).not.toHaveBeenCalled()
+  await render({ series })
+  expect(observe).toHaveBeenCalledTimes(1)
+})
