@@ -230,8 +230,9 @@ export function PortForwardButton({
     // Wait until ports load so pods with no ports don't flash a spinner button.
     if (isLoading) return null
 
-    // Surface port discovery errors explicitly instead of silently hiding Forward.
-    if (isError) {
+    // Surface port discovery errors explicitly when nothing has ever loaded,
+    // without clobbering cached ports during a transient background refetch failure.
+    if (isError && !data) {
       const reason = error instanceof Error ? error.message : 'Unable to check forwardable ports'
       return (
         <Tooltip content={`Port discovery failed: ${reason}`}>

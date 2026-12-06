@@ -231,16 +231,16 @@ export function PodRecentLogsPreview({
       : defaultContainer
 
   const activeStatus = allStatuses.find((s) => s.name === activeContainer)
-  const hasRestarts = (activeStatus?.restartCount || 0) > 0
+  const hasPreviousRun =
+    (activeStatus?.restartCount || 0) > 0 || Boolean(activeStatus?.lastState?.terminated)
   const hasEverStarted = Boolean(
     activeStatus?.state?.running ||
       activeStatus?.state?.terminated ||
-      activeStatus?.lastState?.terminated ||
-      hasRestarts,
+      hasPreviousRun,
   )
 
   const [previous, setPrevious] = useState(false)
-  const effectivePrevious = previous && hasRestarts
+  const effectivePrevious = previous && hasPreviousRun
 
   const enabled = Boolean(canViewLogs && namespace && podName && activeContainer && hasEverStarted)
   const logsQuery = usePodLogs(
@@ -295,7 +295,7 @@ export function PodRecentLogsPreview({
           ) : (
             <span className="font-mono text-[11px] text-theme-text-tertiary">{activeContainer}</span>
           )}
-          {hasRestarts && (
+          {hasPreviousRun && (
             <button
               type="button"
               onClick={() => setPrevious((v) => !v)}

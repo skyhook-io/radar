@@ -194,6 +194,8 @@ export function buildPodVolumeRows(data: any): PodVolumeMountRow[] {
 
 export interface PodAggregateUsage {
   hasLive: boolean
+  hasLiveCpu: boolean
+  hasLiveMem: boolean
   liveCpuNano: number
   liveMemBytes: number
   reqCpuNano: number
@@ -239,28 +241,32 @@ export function getPodAggregateUsage(
 
   let liveCpuNano = 0
   let liveMemBytes = 0
-  let hasLive = false
+  let hasLiveCpu = false
+  let hasLiveMem = false
   for (const cm of metrics?.containers ?? []) {
     if (cm.usage?.cpu) {
       liveCpuNano += parseCPUToNanocores(cm.usage.cpu)
-      hasLive = true
+      hasLiveCpu = true
     }
     if (cm.usage?.memory) {
       liveMemBytes += parseMemoryToBytes(cm.usage.memory)
-      hasLive = true
+      hasLiveMem = true
     }
   }
+  const hasLive = hasLiveCpu || hasLiveMem
 
   return {
     hasLive,
+    hasLiveCpu,
+    hasLiveMem,
     liveCpuNano,
     liveMemBytes,
     reqCpuNano,
     limCpuNano,
     reqMemBytes,
     limMemBytes,
-    cpuLabel: hasLive ? formatCPUNanocores(liveCpuNano) : null,
-    memLabel: hasLive ? formatMemoryBytes(liveMemBytes) : null,
+    cpuLabel: hasLiveCpu ? formatCPUNanocores(liveCpuNano) : null,
+    memLabel: hasLiveMem ? formatMemoryBytes(liveMemBytes) : null,
     reqCpuLabel: reqCpuNano > 0 ? formatCPUNanocores(reqCpuNano) : null,
     limCpuLabel: limCpuNano > 0 ? formatCPUNanocores(limCpuNano) : null,
     reqMemLabel: reqMemBytes > 0 ? formatMemoryBytes(reqMemBytes) : null,
@@ -282,12 +288,16 @@ export interface PodRestartSummary {
 
 export function getPodRestartSummary(data: any): PodRestartSummary {
   const containers: any[] = data?.spec?.containers ?? []
+  const sidecarInits: any[] = (data?.spec?.initContainers ?? []).filter((c: any) => c.restartPolicy === 'Always')
   const statuses: any[] = data?.status?.containerStatuses ?? []
   const initStatuses: any[] = data?.status?.initContainerStatuses ?? []
   const allStatuses = [...statuses, ...initStatuses]
 
-  const readyCount = statuses.filter((s) => s.ready).length
-  const totalCount = containers.length
+  const sidecarNames = new Set(sidecarInits.map((c: any) => c.name))
+  const readyCount =
+    statuses.filter((s) => s.ready).length +
+    initStatuses.filter((s) => sidecarNames.has(s.name) && s.ready).length
+  const totalCount = containers.length + sidecarInits.length
 
   let totalRestarts = 0
   let lastExit: PodRestartSummary['lastExit'] = null

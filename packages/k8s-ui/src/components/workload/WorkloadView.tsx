@@ -1256,6 +1256,7 @@ export function WorkloadView({
             key={actionsBarKey}
             resource={selectedResource}
             data={resource}
+            compact
             onClose={onClose}
             showYaml={showYaml}
             onToggleYaml={drawerSummary ? undefined : () => switchView(!showYaml)}

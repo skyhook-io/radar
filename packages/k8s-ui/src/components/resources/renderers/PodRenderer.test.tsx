@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
 import { PodRenderer } from './PodRenderer'
+import { getPodAggregateUsage, getPodRestartSummary } from './PodDetailHelpers'
 import { ContainerEnvironmentSection } from './ContainerEnvironmentSection'
 import { resolvedEnvFromKey } from '../../../utils/env-from'
 import type { ResolvedEnvFrom } from '../../../types'
@@ -692,5 +693,52 @@ describe('PodRenderer Agent Substrate worker note', () => {
   it('stays quiet on other Pods', () => {
     const html = renderToString(<PodRenderer data={pod} onCopy={() => undefined} copied={null} />)
     expect(html).not.toContain('Agent Substrate worker')
+  })
+})
+
+describe('PodDetailHelpers usage and sidecar readiness', () => {
+  it('tracks CPU and memory live metrics independently so missing resources stay null', () => {
+    const cpuOnly = getPodAggregateUsage(pod, {
+      containers: [{ name: 'api', usage: { cpu: '250m' } }],
+    })
+    expect(cpuOnly.hasLive).toBe(true)
+    expect(cpuOnly.hasLiveCpu).toBe(true)
+    expect(cpuOnly.hasLiveMem).toBe(false)
+    expect(cpuOnly.cpuLabel).toBe('0.25 cores')
+    expect(cpuOnly.memLabel).toBeNull()
+
+    const memOnly = getPodAggregateUsage(pod, {
+      containers: [{ name: 'api', usage: { memory: '128Mi' } }],
+    })
+    expect(memOnly.hasLive).toBe(true)
+    expect(memOnly.hasLiveCpu).toBe(false)
+    expect(memOnly.hasLiveMem).toBe(true)
+    expect(memOnly.cpuLabel).toBeNull()
+    expect(memOnly.memLabel).toBe('128 MiB')
+  })
+
+  it('includes native sidecar init containers in readiness counts but not one-shot init containers', () => {
+    const sidecarPod = {
+      metadata: { name: 'mesh-app', namespace: 'default' },
+      spec: {
+        initContainers: [
+          { name: 'db-migrate', image: 'migrate:1' },
+          { name: 'envoy', image: 'envoy:1', restartPolicy: 'Always' },
+        ],
+        containers: [{ name: 'app', image: 'app:1' }],
+      },
+      status: {
+        phase: 'Running',
+        initContainerStatuses: [
+          { name: 'db-migrate', ready: false, restartCount: 0, state: { terminated: { exitCode: 0 } } },
+          { name: 'envoy', ready: false, restartCount: 1 },
+        ],
+        containerStatuses: [{ name: 'app', ready: true, restartCount: 0 }],
+      },
+    }
+    const summary = getPodRestartSummary(sidecarPod)
+    expect(summary.readyCount).toBe(1)
+    expect(summary.totalCount).toBe(2)
+    expect(summary.totalRestarts).toBe(1)
   })
 })

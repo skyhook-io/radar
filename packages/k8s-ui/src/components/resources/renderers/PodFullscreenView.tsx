@@ -175,17 +175,30 @@ export function PodFullscreenOverview({
   const phaseDisplay = getPodPhaseDisplay(data)
   const restartSummary = getPodRestartSummary(data)
   const baseUsage = getPodAggregateUsage(data, metrics)
-  const fallbackCpuNano = !baseUsage.hasLive ? liveUsageFallback?.cpuNano : undefined
-  const fallbackMemBytes = !baseUsage.hasLive ? liveUsageFallback?.memBytes : undefined
-  const hasLiveUsage = baseUsage.hasLive || fallbackCpuNano !== undefined || fallbackMemBytes !== undefined
-  const usage = hasLiveUsage && !baseUsage.hasLive
+  const fallbackCpuNano = !baseUsage.hasLiveCpu ? liveUsageFallback?.cpuNano : undefined
+  const fallbackMemBytes = !baseUsage.hasLiveMem ? liveUsageFallback?.memBytes : undefined
+  const usedFallback = fallbackCpuNano !== undefined || fallbackMemBytes !== undefined
+  const hasLiveCpu = baseUsage.hasLiveCpu || fallbackCpuNano !== undefined
+  const hasLiveMem = baseUsage.hasLiveMem || fallbackMemBytes !== undefined
+  const hasLiveUsage = hasLiveCpu || hasLiveMem
+  const usage = usedFallback
     ? {
         ...baseUsage,
-        hasLive: true,
-        liveCpuNano: fallbackCpuNano ?? 0,
-        liveMemBytes: fallbackMemBytes ?? 0,
-        cpuLabel: fallbackCpuNano !== undefined ? formatCPUNanocores(fallbackCpuNano) : null,
-        memLabel: fallbackMemBytes !== undefined ? formatMemoryBytes(fallbackMemBytes) : null,
+        hasLive: hasLiveUsage,
+        hasLiveCpu,
+        hasLiveMem,
+        liveCpuNano: baseUsage.hasLiveCpu ? baseUsage.liveCpuNano : (fallbackCpuNano ?? 0),
+        liveMemBytes: baseUsage.hasLiveMem ? baseUsage.liveMemBytes : (fallbackMemBytes ?? 0),
+        cpuLabel: baseUsage.hasLiveCpu
+          ? baseUsage.cpuLabel
+          : fallbackCpuNano !== undefined
+            ? formatCPUNanocores(fallbackCpuNano)
+            : null,
+        memLabel: baseUsage.hasLiveMem
+          ? baseUsage.memLabel
+          : fallbackMemBytes !== undefined
+            ? formatMemoryBytes(fallbackMemBytes)
+            : null,
       }
     : baseUsage
   const isTerminal = data.status?.phase === 'Succeeded' || data.status?.phase === 'Failed'
@@ -239,15 +252,15 @@ export function PodFullscreenOverview({
     (data.status?.conditions ?? []).some((c: any) => c.type === 'Ready' && c.status === 'True')
 
   const cpuPct =
-    usage.hasLive && (usage.limCpuNano > 0 || usage.reqCpuNano > 0)
+    usage.hasLiveCpu && (usage.limCpuNano > 0 || usage.reqCpuNano > 0)
       ? Math.round((usage.liveCpuNano / (usage.limCpuNano || usage.reqCpuNano)) * 100)
       : null
   const memPct =
-    usage.hasLive && (usage.limMemBytes > 0 || usage.reqMemBytes > 0)
+    usage.hasLiveMem && (usage.limMemBytes > 0 || usage.reqMemBytes > 0)
       ? Math.round((usage.liveMemBytes / (usage.limMemBytes || usage.reqMemBytes)) * 100)
       : null
   const staleFallbackTimestamp =
-    !baseUsage.hasLive && liveUsageFallback?.sampleTimestamp
+    usedFallback && liveUsageFallback?.sampleTimestamp
       ? liveUsageFallback.sampleTimestamp
       : undefined
 
@@ -311,7 +324,13 @@ export function PodFullscreenOverview({
                       ? 'text-amber-600 dark:text-amber-400'
                       : 'text-theme-text-primary',
               )}>
-                {phaseDisplay.text}
+                {phaseDisplay.hint ? (
+                  <Tooltip content={phaseDisplay.hint} position="bottom">
+                    <span className="cursor-help">{phaseDisplay.text}</span>
+                  </Tooltip>
+                ) : (
+                  phaseDisplay.text
+                )}
               </div>
               <div className="mt-1 text-[11px] text-theme-text-tertiary">
                 {data.status?.startTime
@@ -504,23 +523,23 @@ export function PodFullscreenOverview({
           {/* ── Context Rail (Right): Alerts (when present) → Conditions → K8s Events → Connections ── */}
           <div className="min-w-0 space-y-4">
             {hasConfigAlerts && (
-              <div className="rounded-xl border border-amber-500/35 bg-amber-500/5 px-4 py-3 shadow-theme-sm text-xs space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-amber-700 dark:text-amber-400 inline-flex items-center gap-1.5">
-                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                    Config & Access Attention
-                  </span>
-                  {onSwitchToConfig && (
+              <AlertBanner
+                variant="warning"
+                title="Config & Access Attention"
+                className="rounded-xl shadow-theme-sm"
+                action={
+                  onSwitchToConfig ? (
                     <button
                       type="button"
                       onClick={onSwitchToConfig}
-                      className="font-medium text-accent-text hover:underline shrink-0"
+                      className="text-xs font-medium text-accent-text hover:underline shrink-0"
                     >
                       Inspect in Config →
                     </button>
-                  )}
-                </div>
-                <div className="flex flex-wrap gap-1.5">
+                  ) : undefined
+                }
+              >
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
                   {envUnavailableSources > 0 && (
                     <Badge severity="warning" size="sm">
                       {envUnavailableSources} env source{envUnavailableSources === 1 ? '' : 's'} unavailable
@@ -533,7 +552,7 @@ export function PodFullscreenOverview({
                     </Badge>
                   )}
                 </div>
-              </div>
+              </AlertBanner>
             )}
 
             {/* Smart Conditions (1-line when healthy; auto-expanded if failing) */}

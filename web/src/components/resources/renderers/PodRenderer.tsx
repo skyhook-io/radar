@@ -137,12 +137,21 @@ export function PodRenderer({
   // so old data is never mistaken for current live usage.
   const liveUsageFallback = useMemo(() => {
     if (!showOverviewWidgets || podHasNeverRun || isTerminal) return undefined
-    if (visibleMetrics?.containers?.length) return undefined
-    const cpuSample = prometheusHasCPU ? getLatestSeriesSample(prometheusCPU?.result?.series ?? []) : null
-    const memSample = prometheusHasMemory ? getLatestSeriesSample(prometheusMemory?.result?.series ?? []) : null
+    const hasMetricsServerCpu = Boolean(visibleMetrics?.containers?.some((c) => Boolean(c.usage?.cpu)))
+    const hasMetricsServerMem = Boolean(visibleMetrics?.containers?.some((c) => Boolean(c.usage?.memory)))
+    if (hasMetricsServerCpu && hasMetricsServerMem) return undefined
+    const cpuSample = !hasMetricsServerCpu && prometheusHasCPU
+      ? getLatestSeriesSample(prometheusCPU?.result?.series ?? [])
+      : null
+    const memSample = !hasMetricsServerMem && prometheusHasMemory
+      ? getLatestSeriesSample(prometheusMemory?.result?.series ?? [])
+      : null
     if (!cpuSample && !memSample) return undefined
     const latestTs = Math.max(cpuSample?.timestamp ?? 0, memSample?.timestamp ?? 0)
-    const windowEnd = Math.max(prometheusCPU?.end ?? 0, prometheusMemory?.end ?? 0)
+    const windowEnd = Math.max(
+      cpuSample ? (prometheusCPU?.end ?? 0) : 0,
+      memSample ? (prometheusMemory?.end ?? 0) : 0,
+    )
     const staleThreshold = Math.max((prometheusCPU?.stepSeconds ?? prometheusMemory?.stepSeconds ?? 60) * 3, 300)
     const isStale = windowEnd > 0 && latestTs > 0 && windowEnd - latestTs > staleThreshold
     return {

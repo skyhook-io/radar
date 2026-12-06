@@ -529,17 +529,37 @@ export function PodRenderer({
 
   const renderCompactStatusSection = () => {
     const phaseDisplay = getPodPhaseDisplay(data)
-    const rows: Array<{ label: string; value: ReactNode; copy?: string }> = [
+    const phaseNode = (
+      <span className={clsx('font-medium', healthColors[phaseDisplay.level], phaseDisplay.hint && 'cursor-help')}>
+        {phaseDisplay.text}
+      </span>
+    )
+    const qosTooltip =
+      data.status?.qosClass === 'Guaranteed'
+        ? 'Guaranteed: Pod has exact resource requests=limits. Least likely to be evicted.'
+        : data.status?.qosClass === 'Burstable'
+          ? 'Burstable: Pod has some resource requests/limits. May be evicted if node is under pressure.'
+          : 'BestEffort: Pod has no resource requests or limits. First to be evicted under pressure.'
+    const rows: Array<{ key: string; label: ReactNode; value: ReactNode; copy?: string }> = [
       {
+        key: 'Phase',
         label: 'Phase',
-        value: <span className={clsx('font-medium', healthColors[phaseDisplay.level])}>{phaseDisplay.text}</span>,
+        value: phaseDisplay.hint ? (
+          <Tooltip content={phaseDisplay.hint} position="right">
+            {phaseNode}
+          </Tooltip>
+        ) : (
+          phaseNode
+        ),
       },
       ...(data.spec?.nodeName ? [{
+        key: 'Node',
         label: 'Node',
         value: <ResourceLink name={data.spec.nodeName} kind="nodes" onNavigate={onNavigate} />,
         copy: data.spec.nodeName,
       }] : []),
       ...(data.status?.nominatedNodeName && !data.spec?.nodeName && data.status?.phase === 'Pending' && !data.metadata?.deletionTimestamp ? [{
+        key: 'Nominated Node',
         label: 'Nominated Node',
         value: (
           <Tooltip content="The node this Pod is expected to run on, set by the scheduler or another component. It can change before the Pod is bound." position="right">
@@ -547,18 +567,29 @@ export function PodRenderer({
           </Tooltip>
         ),
       }] : []),
-      ...(data.status?.podIP ? [{ label: 'Pod IP', value: <span className="font-mono">{data.status.podIP}</span>, copy: data.status.podIP }] : []),
-      ...(data.status?.hostIP ? [{ label: 'Host IP', value: <span className="font-mono">{data.status.hostIP}</span> }] : []),
-      ...(data.status?.qosClass ? [{ label: 'QoS', value: data.status.qosClass }] : []),
+      ...(data.status?.podIP ? [{ key: 'Pod IP', label: 'Pod IP', value: <span className="font-mono">{data.status.podIP}</span>, copy: data.status.podIP }] : []),
+      ...(data.status?.hostIP ? [{ key: 'Host IP', label: 'Host IP', value: <span className="font-mono">{data.status.hostIP}</span> }] : []),
+      ...(data.status?.qosClass ? [{
+        key: 'QoS',
+        label: (
+          <Tooltip content={qosTooltip} position="right">
+            <span className="border-b border-dotted border-theme-text-tertiary cursor-help">QoS</span>
+          </Tooltip>
+        ),
+        value: data.status.qosClass,
+      }] : []),
       ...(data.spec?.serviceAccountName ? [{
+        key: 'Service Account',
         label: 'Service Account',
         value: <ResourceLink name={data.spec.serviceAccountName} kind="serviceaccounts" namespace={data.metadata?.namespace || ''} onNavigate={onNavigate} />,
       }] : []),
       ...(data.spec?.priorityClassName ? [{
+        key: 'Priority',
         label: 'Priority',
         value: <ResourceLink name={data.spec.priorityClassName} kind="priorityclasses" group="scheduling.k8s.io" onNavigate={onNavigate} />,
       }] : []),
       ...(data.spec?.runtimeClassName ? [{
+        key: 'Runtime',
         label: 'Runtime',
         value: <ResourceLink name={data.spec.runtimeClassName} kind="runtimeclasses" group="node.k8s.io" onNavigate={onNavigate} />,
       }] : []),
@@ -567,18 +598,18 @@ export function PodRenderer({
       <Section title="Placement & Identity" icon={Server} defaultExpanded>
         <div className="space-y-1.5 text-xs">
           {rows.map((r) => (
-            <div key={r.label} className="flex items-baseline gap-3 min-w-0">
+            <div key={r.key} className="flex items-baseline gap-3 min-w-0">
               <span className="w-28 shrink-0 text-theme-text-tertiary">{r.label}</span>
               <span className="min-w-0 flex-1 break-words text-theme-text-primary inline-flex items-center gap-1">
                 <span className="min-w-0 break-words">{r.value}</span>
                 {r.copy && (
                   <button
                     type="button"
-                    onClick={() => onCopy(r.copy!, r.label)}
-                    aria-label={`Copy ${r.label}`}
+                    onClick={() => onCopy(r.copy!, r.key)}
+                    aria-label={`Copy ${r.key}`}
                     className="p-0.5 text-theme-text-tertiary hover:text-theme-text-primary rounded hover:bg-theme-hover shrink-0"
                   >
-                    {copied === r.label ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                    {copied === r.key ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
                   </button>
                 )}
               </span>

@@ -118,11 +118,41 @@ export function MetricsChart({
           <span className="leading-none">0</span>
         </div>
 
-        {/* Chart area */}
+        {/* Chart area — single focusable widget with arrow-key inspection so charts don't add N tab stops */}
         <div
-          className="relative flex-1"
+          className="relative flex-1 rounded-sm focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
           style={{ height }}
+          tabIndex={values.length > 0 ? 0 : -1}
+          role="group"
+          aria-label={
+            hoveredIndex !== null && dataPoints[hoveredIndex]
+              ? `${type === 'cpu' ? 'CPU' : 'Memory'} chart: ${format(values[hoveredIndex])} at ${new Date(dataPoints[hoveredIndex].timestamp).toLocaleTimeString()}`
+              : `${type === 'cpu' ? 'CPU' : 'Memory'} usage chart (${values.length} samples). Use left and right arrow keys to inspect samples.`
+          }
           onMouseLeave={() => setHoveredIndex(null)}
+          onFocus={() => {
+            if (values.length > 0) setHoveredIndex((prev) => (prev === null ? values.length - 1 : prev))
+          }}
+          onBlur={() => setHoveredIndex(null)}
+          onKeyDown={(e) => {
+            if (values.length === 0) return
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault()
+              setHoveredIndex((prev) => (prev === null ? values.length - 1 : Math.max(0, prev - 1)))
+            } else if (e.key === 'ArrowRight') {
+              e.preventDefault()
+              setHoveredIndex((prev) => (prev === null ? 0 : Math.min(values.length - 1, prev + 1)))
+            } else if (e.key === 'Home') {
+              e.preventDefault()
+              setHoveredIndex(0)
+            } else if (e.key === 'End') {
+              e.preventDefault()
+              setHoveredIndex(values.length - 1)
+            } else if (e.key === 'Escape') {
+              e.preventDefault()
+              setHoveredIndex(null)
+            }
+          }}
         >
           {/* Bars */}
           <div className="absolute inset-0 flex items-end">
@@ -130,17 +160,12 @@ export function MetricsChart({
               const normalizedHeight = chartMax > 0 ? (value / chartMax) * 100 : 0
               const barHeight = Math.max((normalizedHeight / 100) * height, 2)
               const isHovered = hoveredIndex === i
-              const sampleTime = new Date(dataPoints[i].timestamp).toLocaleTimeString()
               return (
-                <button
+                <div
                   key={i}
-                  type="button"
-                  aria-label={`${type === 'cpu' ? 'CPU' : 'Memory'} ${format(value)} at ${sampleTime}`}
-                  className="flex-1 h-full px-px flex items-end cursor-crosshair focus:outline-none focus-visible:ring-1 focus-visible:ring-accent rounded-t-sm"
+                  className="flex-1 h-full px-px flex items-end cursor-crosshair"
                   onMouseEnter={() => setHoveredIndex(i)}
-                  onFocus={() => setHoveredIndex(i)}
-                  onBlur={() => setHoveredIndex((prev) => (prev === i ? null : prev))}
-                  onClick={() => setHoveredIndex((prev) => (prev === i ? null : i))}
+                  onClick={() => setHoveredIndex(i)}
                 >
                   <div
                     className={clsx(
@@ -150,7 +175,7 @@ export function MetricsChart({
                     )}
                     style={{ height: barHeight }}
                   />
-                </button>
+                </div>
               )
             })}
           </div>
@@ -168,7 +193,7 @@ export function MetricsChart({
                     : 'translateX(-50%)',
               }}
             >
-              <div className="bg-theme-surface border border-theme-border rounded-lg shadow-lg px-2.5 py-1.5 text-xs whitespace-nowrap">
+              <div className="bg-theme-surface border border-theme-border rounded-lg shadow-theme-lg px-2.5 py-1.5 text-xs whitespace-nowrap">
                 <div className="text-[11px] text-theme-text-tertiary font-mono">
                   {new Date(dataPoints[hoveredIndex].timestamp).toLocaleTimeString()}
                 </div>
