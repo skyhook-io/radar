@@ -478,11 +478,9 @@ export function readSveltosDelivery(
 function normalizeSveltos(
   resource: SveltosProfile,
   kindName: 'clusterprofiles' | 'profiles',
-  summariesByOwner?: ReadonlyMap<string, readonly SveltosClusterSummary[]>,
-  coverage?: ResourceCoverage,
+  delivery: ReturnType<typeof readSveltosDelivery>,
 ): GitOpsRow {
   const { metadata, spec } = resource
-  const delivery = readSveltosDelivery(resource, summariesByOwner, coverage)
   const chart = spec?.helmCharts?.[0]
   const references = [...(spec?.policyRefs ?? []), ...(spec?.kustomizationRefs ?? [])]
   const configRefs = references.filter(ref => ref.kind === 'ConfigMap' || ref.kind === 'Secret').length
@@ -524,7 +522,7 @@ export function normalizeSveltosClusterProfile(
   summariesByOwner?: ReadonlyMap<string, readonly SveltosClusterSummary[]>,
   coverage?: ResourceCoverage,
 ): GitOpsRow {
-  return normalizeSveltos(profile, 'clusterprofiles', summariesByOwner, coverage)
+  return normalizeSveltos(profile, 'clusterprofiles', readSveltosDelivery(profile, summariesByOwner, coverage))
 }
 
 export function normalizeSveltosProfile(
@@ -532,5 +530,42 @@ export function normalizeSveltosProfile(
   summariesByOwner?: ReadonlyMap<string, readonly SveltosClusterSummary[]>,
   coverage?: ResourceCoverage,
 ): GitOpsRow {
-  return normalizeSveltos(profile, 'profiles', summariesByOwner, coverage)
+  return normalizeSveltos(profile, 'profiles', readSveltosDelivery(profile, summariesByOwner, coverage))
+}
+
+export function firstSveltosReasonLine(text: string | undefined): string | undefined {
+  return text?.split('\n').find(line => line.trim())?.trim()
+}
+
+/**
+ * A profile's table row as some of its targets see it, for a page about one
+ * cluster. Delivery is still read across the whole profile, because a staged
+ * rollout decides one target's state from the others; the row then reports
+ * only these targets (keys from `sveltosTargetKey`). Undefined when the
+ * profile neither targets nor is cleaning up any of them, including a paused
+ * profile whose targets Sveltos never evaluated.
+ */
+export function normalizeSveltosForTargets(
+  profile: SveltosProfile,
+  targets: ReadonlySet<string>,
+  summariesByOwner?: ReadonlyMap<string, readonly SveltosClusterSummary[]>,
+  coverage?: ResourceCoverage,
+): GitOpsRow | undefined {
+  const delivery = readSveltosDelivery(profile, summariesByOwner, coverage)
+  const rows = delivery.rows.filter(row => targets.has(sveltosTargetKey(row.ref)))
+  if (rows.length === 0) return undefined
+  const row = normalizeSveltos(profile, profile.kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles', delivery)
+  const current = rows.filter(row => row.state !== 'cleanup')
+  const worst = current[0]?.state as SveltosTargetState | undefined
+  const label = (target: SveltosTargetDelivery) => target.state === 'cleanup' ? 'Cleaning up' : SVELTOS_TARGET_LABEL[target.state]
+  const reason = rows.length === 1 ? firstSveltosReasonLine(sveltosTargetReason(rows[0])) : undefined
+  return {
+    ...row,
+    sync: [...new Set(rows.map(label))].join(' · ') + (reason ? ` · ${reason}` : ''),
+    sveltosFailedTargets: current.filter(target => ['failed', 'conflict', 'wouldConflict'].includes(target.state)).length,
+    sveltosState: profile.spec?.syncMode === 'DryRun' && worst !== 'failed' && worst !== 'wouldConflict' ? 'dry-run' : worst,
+    destination: rows.map(target => `${target.ref.namespace}/${target.ref.name}`).join(', '),
+    lastSync: rows.flatMap(target => target.features.map(feature => feature.lastAppliedTime ?? ''))
+      .reduce((latest, time) => (Date.parse(time) || 0) > (Date.parse(latest) || 0) ? time : latest, ''),
+  }
 }

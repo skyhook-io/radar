@@ -7,10 +7,12 @@ import {
   indexSveltosSummaries,
   isSveltosPaused,
   normalizeSveltosClusterProfile,
+  normalizeSveltosForTargets,
   normalizeSveltosProfile,
   readSveltosDelivery,
   sveltosModeNote,
   sveltosSyncBucket,
+  sveltosTargetKey,
   type SveltosClusterRef,
   type SveltosClusterSummary,
   type SveltosProfile,
@@ -119,6 +121,28 @@ describe('Sveltos GitOps rows from controller observations', () => {
     const result = readSveltosDelivery(guardrails, indexSveltosSummaries(live.summaries), coverage)
     expect(result.rows.map(row => row.state)).toEqual(['dry-run', 'dry-run'])
     expect(result.label).toBe('Dry run · nothing applied')
+  })
+
+  it('reports a staged rollout as each cluster sees it, decided across the fleet', () => {
+    const live = eksFixture as unknown as { profiles: SveltosProfile[]; summaries: SveltosClusterSummary[] }
+    const index = indexSveltosSummaries(live.summaries)
+    const canary = live.profiles.find(p => p.metadata.name === 'canary-config')!
+    const key = (name: string) => sveltosTargetKey(canary.status!.matchingClusters!.find(ref => ref.name === name)!)
+    const updating = normalizeSveltosForTargets(canary, new Set([key('spoke-a')]), index, coverage)!
+    const waiting = normalizeSveltosForTargets(canary, new Set([key('spoke-b')]), index, coverage)!
+    expect(updating.sveltosState).toBe('failed')
+    expect(updating.sync).toMatch(/^Failed · /)
+    expect(updating.sveltosFailedTargets).toBe(1)
+    expect(updating.destination).toBe('fleet/spoke-a')
+    expect(waiting.sveltosState).toBe('waiting')
+    expect(waiting.sveltosFailedTargets).toBe(0)
+    expect(waiting.sync).toMatch(/^Waiting for rollout/)
+    expect(waiting.id).toBe(updating.id)
+
+    const untargeted = live.profiles.find(p => p.metadata.name === 'prod-only')!
+    expect(normalizeSveltosForTargets(untargeted, new Set([key('spoke-a')]), index, coverage)).toBeUndefined()
+    const preview = live.profiles.find(p => p.metadata.name === 'guardrails-next')!
+    expect(normalizeSveltosForTargets(preview, new Set([key('spoke-b')]), index, coverage)?.sveltosState).toBe('dry-run')
   })
 
   it('keeps a failing feature failed while Sveltos retries it', () => {

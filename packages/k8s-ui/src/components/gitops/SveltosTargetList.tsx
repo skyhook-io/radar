@@ -8,8 +8,7 @@ import { AlertBanner } from '../ui/drawer-components'
 import { SveltosSummaryFacts } from '../resources/renderers/SveltosRenderers'
 import {
   readSveltosDelivery, sveltosTargetKey, sveltosTargetReason, SVELTOS_TARGET_LABEL, SVELTOS_TARGET_STATE_ORDER,
-  type SveltosClusterRef, type SveltosClusterSummary, type SveltosTargetDelivery, type SveltosTargetState,
-} from './sveltos'
+  type SveltosClusterRef, type SveltosClusterSummary, type SveltosTargetDelivery, type SveltosTargetState, firstSveltosReasonLine } from './sveltos'
 
 // Past this many targets the list gets a search box and state filters.
 const FILTER_THRESHOLD = 10
@@ -48,9 +47,6 @@ export function SveltosTargetBadge({ state }: { state: SveltosTargetDelivery['st
     : <Badge severity={STATE_TONE[state].badge}>{SVELTOS_TARGET_LABEL[state]}</Badge>
 }
 
-export function firstSveltosReasonLine(text: string | undefined): string | undefined {
-  return text?.split('\n').find(line => line.trim())?.trim()
-}
 
 export function SveltosTargetList({
   delivery, paused, loading = false, renderTarget, renderTargetDetails, targetSearchText, selected, dependsOn, onOpenDependency, renderTargetEvidence,
