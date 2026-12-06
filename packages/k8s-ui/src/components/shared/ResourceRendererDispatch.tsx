@@ -1,5 +1,5 @@
 import { SveltosClusterRenderer, SveltosClusterSummaryRenderer, SveltosProfileRenderer } from '../resources/renderers'
-import { isSveltosProfileKind, SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP } from '../gitops/sveltos'
+import { isSveltosProfileKind, SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP, type SveltosResourceFacts } from '../gitops/sveltos-display'
 import { getCRDStatus } from '../resources/resource-utils-crd'
 import { FLUX_OPERATOR_GROUP, FLUX_OPERATOR_PLURALS, getFluxOperatorStatus } from '../resources/resource-utils-flux-operator'
 import { getStrimziConnectorStatus, getStrimziClusterStatus, isStrimziKafka, isStrimziKafkaNodePool } from '../resources/resource-utils-strimzi'
@@ -697,6 +697,7 @@ interface ResourceRendererDispatchProps {
   trackedBy?: string
   certificateInfo?: SecretCertificateInfo
   certificateSigningRequest?: CertificateSigningRequestDetails
+  sveltos?: SveltosResourceFacts
   hpaDiagnosis?: HPADiagnosis
   scalerDiagnostics?: ScalerDiagnosis[]
   workloadPods?: WorkloadPodInfo[]
@@ -757,6 +758,7 @@ export function ResourceRendererDispatch({
   trackedBy,
   certificateInfo,
   certificateSigningRequest,
+  sveltos,
   hpaDiagnosis,
   scalerDiagnostics,
   workloadPods,
@@ -1190,9 +1192,9 @@ export function ResourceRendererDispatch({
         {kind === 'gitrepositories' && isFluxResource && <GitRepositoryRenderer data={data} />}
         {kind === 'externalartifacts' && isApiGroup(data?.apiVersion, 'source.toolkit.fluxcd.io') && <ExternalArtifactRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'artifactgenerators' && isApiGroup(data?.apiVersion, 'source.extensions.fluxcd.io') && <ArtifactGeneratorRenderer data={data} onNavigate={onNavigate} />}
-        {sveltosProfile && <SveltosProfileRenderer data={data} onNavigate={onNavigate} />}
-        {sveltosSummary && <SveltosClusterSummaryRenderer data={data} onNavigate={onNavigate} />}
-        {sveltosCluster && <SveltosClusterRenderer data={data} />}
+        {sveltosProfile && <SveltosProfileRenderer data={data} facts={sveltos?.profile} onNavigate={onNavigate} />}
+        {sveltosSummary && <SveltosClusterSummaryRenderer facts={sveltos?.summary} onNavigate={onNavigate} />}
+        {sveltosCluster && <SveltosClusterRenderer facts={sveltos?.cluster} />}
         {kind === 'fluxinstances' && isFluxOperatorResource && <FluxInstanceRenderer data={data} />}
         {kind === 'fluxreports' && isFluxOperatorResource && <FluxReportRenderer data={data} />}
         {kind === 'resourcesets' && isFluxOperatorResource && <ResourceSetRenderer data={data} onNavigate={onNavigate} />}

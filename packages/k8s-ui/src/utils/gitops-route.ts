@@ -20,7 +20,7 @@
 //   - web/src/components/gitops/GitOpsView.tsx isGitOpsDetailRef
 // If a kind is added or removed here, update those too.
 
-import { SVELTOS_CONFIG_GROUP } from '../components/gitops/sveltos'
+import { SVELTOS_CONFIG_GROUP } from '../components/gitops/sveltos-display'
 import type { GitOpsOwnerRef } from './gitops-owner'
 
 export interface GitOpsResource {

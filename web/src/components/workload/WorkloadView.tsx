@@ -804,6 +804,7 @@ export function WorkloadView({
   )
   const certificateInfo = resourceResponse?.certificateInfo
   const certificateSigningRequest = resourceResponse?.certificateSigningRequest
+  const sveltosFacts = resourceResponse?.sveltos
   const hpaDiagnosis = resourceResponse?.hpaDiagnosis
   const activeImageTargetOwnership = useMemo(
     () =>
@@ -1453,6 +1454,7 @@ export function WorkloadView({
         onOpenApplication={handleOpenApplication}
         certificateInfo={certificateInfo}
         certificateSigningRequest={certificateSigningRequest}
+        sveltos={sveltosFacts}
         hpaDiagnosis={hpaDiagnosis}
         workloadPods={supportsWorkloadPods ? workloadPodsQuery.data?.pods : undefined}
         onEvaluateCapacity={

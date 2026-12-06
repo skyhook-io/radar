@@ -1,112 +1,287 @@
 import type { ResourceRef } from '../../../types/core'
-import { apiVersionToGroup } from '../../../utils/navigation'
 import {
-  isSveltosPaused,
-  sveltosFeatureFailed,
-  sveltosFeatures,
-  sveltosModeNote,
-  sveltosSummaryTarget,
-  sveltosTargetKey,
-  type SveltosCluster,
+  sveltosClusterKey,
+  sveltosPauseLabel,
+  type SveltosClusterDrawerFacts,
   type SveltosClusterRef,
-  type SveltosClusterSummary,
-  type SveltosProfile,
-} from '../../gitops/sveltos'
-import { Badge } from '../../ui/Badge'
+  type SveltosFeatureDetail,
+  type SveltosHelmReleaseDetail,
+  type SveltosPauseState,
+  type SveltosProfileDrawerFacts,
+  type SveltosSpecSummary,
+  type SveltosSummaryDrawerFacts,
+} from '../../gitops/sveltos-display'
+import { Badge, type BadgeSeverity } from '../../ui/Badge'
 import { TimeValue } from '../../ui/ScheduleValue'
 import { AlertBanner, LabelSelectorDisplay, Property, PropertyList, ResourceLink, Section } from '../../ui/drawer-components'
 
 type Navigate = (ref: ResourceRef) => void
 
-export function SveltosTargetLink({ target, onNavigate }: { target: SveltosClusterRef; onNavigate?: Navigate }) {
-  return <ResourceLink name={target.name} namespace={target.namespace} kind={target.kind} group={apiVersionToGroup(target.apiVersion)}
-    label={`${target.namespace}/${target.name}`} onNavigate={onNavigate} />
+export interface SveltosProfileFactsData {
+  kind: 'ClusterProfile' | 'Profile'
+  specSummary: SveltosSpecSummary
+  syncMode?: string
+  modeNote?: string
+  pauseState?: SveltosPauseState
+  reconciliationLabel?: string
+  maxUpdate?: string
+  tier?: number
+  dependsOn?: string[]
+  envelopeTruncated?: string[]
 }
 
-export function SveltosProfileFacts({ profile, onNavigate }: { profile: SveltosProfile; onNavigate?: Navigate }) {
-  const { spec } = profile
-  const hasSelector = !!(Object.keys(spec?.clusterSelector?.matchLabels ?? {}).length || spec?.clusterSelector?.matchExpressions?.length)
+export interface SveltosSummaryFactsData {
+  paused?: boolean
+  suspensionReason?: string
+  clusterPausedReason?: string
+  modeNote?: string
+  profileFailure?: string
+  failureMessage?: string
+  dependencies?: string
+  dependencyBlockers?: string[]
+  features: SveltosFeatureDetail[]
+  helmReleases?: SveltosHelmReleaseDetail[]
+  truncated?: boolean
+}
+
+export function SveltosTargetLink({
+  target,
+  onNavigate,
+}: {
+  target: Pick<SveltosClusterRef, 'group' | 'kind' | 'namespace' | 'name'>
+  onNavigate?: Navigate
+}) {
+  return (
+    <ResourceLink
+      name={target.name}
+      namespace={target.namespace}
+      kind={target.kind}
+      group={target.group}
+      label={`${target.namespace}/${target.name}`}
+      onNavigate={onNavigate}
+    />
+  )
+}
+
+function shortenedNote(shown: number, total?: number): string {
+  return total != null && total > shown
+    ? `List shortened (showing ${shown} of ${total})`
+    : 'List shortened'
+}
+
+export function SveltosProfileFacts({
+  facts,
+  onNavigate,
+}: {
+  facts: SveltosProfileFactsData
+  onNavigate?: Navigate
+}) {
+  const { specSummary, syncMode, modeNote, pauseState, reconciliationLabel, maxUpdate, tier, dependsOn, envelopeTruncated } = facts
+  const cut = new Set(envelopeTruncated ?? [])
+  const selector = specSummary.clusterSelector
+  const matchLabelsCount = Object.keys(selector?.matchLabels ?? {}).length
+  const matchExpressionsCount = selector?.matchExpressions?.length ?? 0
+  const hasSelector = matchLabelsCount > 0 || matchExpressionsCount > 0
+  const selectorShortened =
+    cut.has('specSummary.clusterSelector.matchLabels') ||
+    cut.has('specSummary.clusterSelector.matchExpressions') ||
+    (selector?.matchLabelsTotal ?? 0) > matchLabelsCount ||
+    (selector?.matchExpressionsTotal ?? 0) > matchExpressionsCount
+
+  const clusterRefs = specSummary.clusterRefs ?? []
+  const refsShortened = cut.has('specSummary.clusterRefs') || (specSummary.clusterRefsTotal ?? 0) > clusterRefs.length
+  const setRefs = specSummary.setRefs ?? []
+  const setsShortened = cut.has('specSummary.setRefs') || (specSummary.setRefsTotal ?? 0) > setRefs.length
+  const deps = dependsOn ?? []
+  const depsShortened = cut.has('dependsOn')
+  const pauseLabel = sveltosPauseLabel(pauseState, reconciliationLabel)
+
   return (
     <PropertyList>
-      <Property label="Cluster selector" value={<LabelSelectorDisplay selector={hasSelector ? spec?.clusterSelector : undefined} emptyText="No label selector specified" />} />
-      <Property label="Cluster references" value={spec?.clusterRefs?.length ? (
-        <div className="flex flex-wrap gap-x-3 gap-y-1">
-          {spec.clusterRefs.map(target => <SveltosTargetLink key={sveltosTargetKey(target)} target={target} onNavigate={onNavigate} />)}
-        </div>
-      ) : undefined} />
-      <Property label={profile.kind === 'ClusterProfile' ? 'Cluster sets' : 'Sets'} value={spec?.setRefs?.join(', ')} />
-      <Property label="Depends on" value={spec?.dependsOn?.join(', ')} />
-      <Property label="Sync mode" value={sveltosModeNote(spec?.syncMode) ?? spec?.syncMode} />
-      <Property label="Max update" value={spec?.maxUpdate} />
-      <Property label="Tier" value={spec?.tier} />
-      <Property label="Reconciliation" value={isSveltosPaused(profile) ? <Badge severity="warning">Paused</Badge> : undefined} />
-      <Property label="Suspension reason" value={profile.status?.suspensionReason} />
+      <Property
+        label="Cluster selector"
+        value={
+          <div className="space-y-1">
+            {hasSelector || !selectorShortened ? (
+              <LabelSelectorDisplay selector={hasSelector ? selector : undefined} emptyText="No label selector specified" />
+            ) : null}
+            {selectorShortened && <p className="text-xs text-theme-text-tertiary">List shortened</p>}
+          </div>
+        }
+      />
+      <Property
+        label="Cluster references"
+        value={
+          clusterRefs.length > 0 || refsShortened ? (
+            <div className="space-y-1">
+              {clusterRefs.length > 0 && (
+                <div className="flex flex-wrap gap-x-3 gap-y-1">
+                  {clusterRefs.map(target => (
+                    <SveltosTargetLink key={sveltosClusterKey(target)} target={target} onNavigate={onNavigate} />
+                  ))}
+                </div>
+              )}
+              {refsShortened && (
+                <p className="text-xs text-theme-text-tertiary">{shortenedNote(clusterRefs.length, specSummary.clusterRefsTotal)}</p>
+              )}
+            </div>
+          ) : undefined
+        }
+      />
+      <Property
+        label={facts.kind === 'ClusterProfile' ? 'Cluster sets' : 'Sets'}
+        value={
+          setRefs.length > 0 || setsShortened ? (
+            <div className="space-y-1">
+              {setRefs.length > 0 && <span>{setRefs.join(', ')}</span>}
+              {setsShortened && (
+                <p className="text-xs text-theme-text-tertiary">{shortenedNote(setRefs.length, specSummary.setRefsTotal)}</p>
+              )}
+            </div>
+          ) : undefined
+        }
+      />
+      <Property
+        label="Depends on"
+        value={
+          deps.length > 0 || depsShortened ? (
+            <div className="space-y-1">
+              {deps.length > 0 && <span>{deps.join(', ')}</span>}
+              {depsShortened && <p className="text-xs text-theme-text-tertiary">List shortened</p>}
+            </div>
+          ) : undefined
+        }
+      />
+      <Property label="Sync mode" value={modeNote || syncMode || undefined} />
+      <Property label="Max update" value={maxUpdate || undefined} />
+      <Property label="Tier" value={tier} />
+      <Property label="Reconciliation" value={pauseLabel ? <Badge severity="neutral">{pauseLabel}</Badge> : undefined} />
+      <Property label="Suspension reason" value={specSummary.suspensionReason || undefined} />
     </PropertyList>
   )
 }
 
-export function SveltosProfileRenderer({ data, onNavigate }: { data: SveltosProfile; onNavigate?: Navigate }) {
-  const count = data.status?.matchingClusters?.length ?? 0
+export function SveltosProfileRenderer({
+  data,
+  facts,
+  onNavigate,
+}: {
+  data?: { kind?: string }
+  facts?: SveltosProfileDrawerFacts
+  onNavigate?: Navigate
+}) {
+  if (!facts) {
+    return (
+      <Section title="Sveltos profile">
+        <p className="text-xs text-theme-text-tertiary">Sveltos profile facts are not available for this read.</p>
+      </Section>
+    )
+  }
+  const kind = data?.kind === 'Profile' ? 'Profile' : 'ClusterProfile'
   return (
     <Section title="Sveltos profile">
       <div className="space-y-3">
-        <Property label="Matching clusters" value={count} />
-        <SveltosProfileFacts profile={data} onNavigate={onNavigate} />
+        <Property
+          label="Matching clusters"
+          value={facts.targetsNotEvaluated ? 'Not evaluated (paused)' : facts.matchingCount}
+        />
+        <SveltosProfileFacts
+          facts={{
+            kind,
+            specSummary: facts.specSummary,
+            syncMode: facts.syncMode,
+            modeNote: facts.modeNote,
+            pauseState: facts.pauseState,
+            reconciliationLabel: facts.reconciliationLabel,
+            maxUpdate: facts.maxUpdate,
+            tier: facts.tier,
+            dependsOn: facts.dependsOn,
+          }}
+          onNavigate={onNavigate}
+        />
       </div>
     </Section>
   )
 }
 
-function trimTrailingPunctuation(word: string): string {
-  let end = word.length
-  while (end > 0 && (word[end - 1] === '.' || word[end - 1] === ':')) end--
-  return word.slice(0, end)
+function featureBadgeSeverity(feature: SveltosFeatureDetail): BadgeSeverity {
+  if (feature.failing) return 'error'
+  if (feature.status === 'Provisioned') return 'success'
+  if (feature.status === 'Blocked') return 'warning'
+  return 'neutral'
+}
+
+function releaseBadgeSeverity(release: SveltosHelmReleaseDetail): BadgeSeverity {
+  if (release.failureMessage) return 'error'
+  if (release.status === 'Would conflict') return 'warning'
+  if (release.rawStatus === 'Conflict' || release.status === 'Conflict') return 'error'
+  return 'neutral'
 }
 
 export function SveltosSummaryFacts({
-  summary, features = sveltosFeatures(summary.spec?.clusterProfileSpec, summary), paused, dependsOn, onOpenDependency,
+  facts,
+  paused,
+  onOpenDependency,
 }: {
-  summary: SveltosClusterSummary
-  features?: ReturnType<typeof sveltosFeatures>
+  facts: SveltosSummaryFactsData
   paused?: boolean
-  /** The profile's dependencies, offered as links when delivery waits on them. */
-  dependsOn?: string[]
   onOpenDependency?: (profile: string) => void
 }) {
-  const { status } = summary
-  const isPaused = paused || isSveltosPaused(summary)
-  const mode = sveltosModeNote(summary.spec?.clusterProfileSpec?.syncMode)
-  const dependencies = status?.dependencies?.trim()
-  // Offer the prerequisites Sveltos says it waits on; when its message names
-  // none of them, every one is a candidate.
-  const words = new Set(dependencies?.split(/[\s,;]+/).map(trimTrailingPunctuation))
-  const named = dependsOn?.filter(name => words.has(name))
-  const blockers = named?.length ? named : dependsOn
-  const helmFailure = features.find(feature => feature.featureID === 'Helm')?.failureMessage?.trimEnd()
+  const isPaused = Boolean(paused || facts.paused)
+  const blockers = facts.dependencyBlockers
+  const features = facts.features ?? []
+  const releases = facts.helmReleases ?? []
+
   return (
     <div className="space-y-2.5">
-      {isPaused && <p className="text-xs text-theme-text-secondary">Paused · showing recorded results{status?.suspensionReason ? ` · ${status.suspensionReason}` : ''}</p>}
-      {mode && <p className="text-xs text-theme-text-secondary">{mode}</p>}
-      {status?.failureMessage && <AlertBanner variant="error" title="Reconciliation failed" message={status.failureMessage} />}
-      {dependencies && dependencies !== 'no dependencies' && dependencies !== 'All dependencies deployed' && (
-        <Property label="Dependencies" value={
-          <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span>{dependencies}</span>
-            {onOpenDependency && blockers?.length === 1 && (
-              <button type="button" onClick={() => onOpenDependency(blockers[0])} className="text-accent-text hover:underline">
-                Open {blockers[0]} on this cluster
-              </button>
-            )}
-            {onOpenDependency && blockers && blockers.length > 1 && (
-              <span className="inline-flex flex-wrap items-center gap-x-2">
-                Open on this cluster:
-                {blockers.map(name => (
-                  <button key={name} type="button" onClick={() => onOpenDependency(name)} className="text-accent-text hover:underline">{name}</button>
-                ))}
-              </span>
-            )}
-          </span>
-        } />
+      {isPaused && (
+        <p className="text-xs text-theme-text-secondary">
+          Paused · showing recorded results{facts.suspensionReason ? ` · ${facts.suspensionReason}` : ''}
+        </p>
+      )}
+      {facts.clusterPausedReason && (
+        <p className="text-xs text-theme-text-secondary">{facts.clusterPausedReason}</p>
+      )}
+      {facts.modeNote && <p className="text-xs text-theme-text-secondary">{facts.modeNote}</p>}
+      {facts.profileFailure && (
+        <AlertBanner variant="error" title="Profile reconciliation failed for this cluster" message={facts.profileFailure} />
+      )}
+      {facts.failureMessage && (
+        <AlertBanner variant="error" title="Reconciliation failed" message={facts.failureMessage} />
+      )}
+      {facts.dependencies && (
+        <Property
+          label="Dependencies"
+          value={
+            <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span>{facts.dependencies}</span>
+              {onOpenDependency && blockers?.length === 1 && (
+                <button
+                  type="button"
+                  onClick={() => onOpenDependency(blockers[0])}
+                  className="text-accent-text hover:underline"
+                >
+                  Open {blockers[0]} on this cluster
+                </button>
+              )}
+              {onOpenDependency && blockers && blockers.length > 1 && (
+                <span className="inline-flex flex-wrap items-center gap-x-2">
+                  Open on this cluster:
+                  {blockers.map(name => (
+                    <button
+                      key={name}
+                      type="button"
+                      onClick={() => onOpenDependency(name)}
+                      className="text-accent-text hover:underline"
+                    >
+                      {name}
+                    </button>
+                  ))}
+                </span>
+              )}
+            </span>
+          }
+        />
       )}
       {features.length > 0 ? (
         <ul className="space-y-2">
@@ -114,85 +289,139 @@ export function SveltosSummaryFacts({
             <li key={feature.featureID} className="space-y-1.5">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                 <span className="font-medium text-theme-text-primary">{feature.featureID}</span>
-                <Badge severity={sveltosFeatureFailed(feature) ? 'error' : feature.status === 'Provisioned' ? 'success' : feature.status === 'Blocked' ? 'warning' : 'neutral'}>
-                  {feature.status === 'Provisioning' && sveltosFeatureFailed(feature) ? 'Failed · retrying' : feature.status || 'Not reported'}
+                <Badge severity={featureBadgeSeverity(feature)}>
+                  {feature.status || 'Not reported'}
                 </Badge>
-                {(feature.consecutiveFailures ?? 0) > 1 && <span className="text-theme-text-tertiary">{feature.consecutiveFailures} attempts failed in a row</span>}
-                {feature.lastAppliedTime && <span className="text-theme-text-tertiary">Last reconciled <TimeValue timestamp={feature.lastAppliedTime} /></span>}
+                {(feature.consecutiveFailures ?? 0) > 1 && (
+                  <span className="text-theme-text-tertiary">{feature.consecutiveFailures} attempts failed in a row</span>
+                )}
+                {feature.lastAppliedTime && (
+                  <span className="text-theme-text-tertiary">
+                    Last reconciled <TimeValue timestamp={feature.lastAppliedTime} />
+                  </span>
+                )}
               </div>
-              {(feature.failureMessage || feature.failureReason) && <p className="whitespace-pre-wrap break-words text-xs text-theme-text-secondary">{feature.failureMessage || feature.failureReason}</p>}
-              {feature.driftHistory && (
+              {(feature.failureMessage || feature.failureReason) && (
+                <p className="whitespace-pre-wrap break-words text-xs text-theme-text-secondary">
+                  {feature.failureMessage || feature.failureReason}
+                </p>
+              )}
+              {feature.drift && (
                 <Section title="Drift history" defaultExpanded={false}>
                   <PropertyList>
-                    <Property label="Last detected" value={<TimeValue timestamp={feature.driftHistory.lastDetectedTime} />} />
-                    <Property label="Recorded resources" value={feature.driftHistory.resources?.map(ref => [ref.kind, [ref.namespace, ref.name].filter(Boolean).join('/')].join(' ')).join(', ')} />
-                    {feature.driftHistory.truncated && <p className="text-xs text-theme-text-secondary">Sveltos reports additional drifted resources.</p>}
+                    <Property label="Last detected" value={<TimeValue timestamp={feature.drift.lastDetected} />} />
+                    <Property label="Status" value={feature.drift.reconciled ? 'Reconciled' : 'Unreconciled'} />
+                    {feature.drift.latest && feature.drift.latest.length > 0 && (
+                      <Property
+                        label="Latest drifted resources"
+                        value={feature.drift.latest
+                          .map(ref => [ref.kind, [ref.namespace, ref.name].filter(Boolean).join('/')].join(' '))
+                          .join(', ')}
+                      />
+                    )}
+                    {feature.drift.other && feature.drift.other.length > 0 && (
+                      <Property
+                        label={feature.drift.otherLabel || 'Earlier drifted resources'}
+                        value={feature.drift.other
+                          .map(ref => [ref.kind, [ref.namespace, ref.name].filter(Boolean).join('/')].join(' '))
+                          .join(', ')}
+                      />
+                    )}
+                    {feature.drift.truncated && (
+                      <p className="text-xs text-theme-text-secondary">Sveltos reports additional drifted resources.</p>
+                    )}
                   </PropertyList>
                 </Section>
               )}
             </li>
           ))}
         </ul>
-      ) : <p className="text-xs text-theme-text-tertiary">No feature status reported.</p>}
-      {!!status?.helmReleaseSummaries?.length && (
+      ) : (
+        <p className="text-xs text-theme-text-tertiary">
+          {facts.truncated ? 'Feature list shortened to fit the response size limit.' : 'No feature status reported.'}
+        </p>
+      )}
+      {releases.length > 0 && (
         <div className="space-y-1.5">
           <h3 className="text-xs font-medium text-theme-text-primary">Helm releases</h3>
           <ul className="space-y-1.5">
-            {status.helmReleaseSummaries.map(release => {
-              const failure = release.failureMessage?.trim()
-              const repeatsFeatureFailure = !!failure && helmFailure?.endsWith(failure)
-              const installFailed = !!failure && release.status === 'Managing' && !release.chartVersion &&
-                summary.spec?.clusterProfileSpec?.helmCharts?.some(chart => chart.helmChartAction === 'Install' &&
-                  chart.releaseName === release.releaseName && chart.releaseNamespace === release.releaseNamespace)
-              const statusLabel = failure ? (installFailed ? 'Install failed' : 'Reconciliation failed')
-                : release.status === 'Managing' ? 'Managing'
-                : release.status === 'Conflict' && summary.spec?.clusterProfileSpec?.syncMode === 'DryRun' ? 'Would conflict' : release.status
-              return (
-                <li key={`${release.releaseNamespace}/${release.releaseName}`} className="space-y-1 text-xs text-theme-text-secondary">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-mono">{release.releaseNamespace}/{release.releaseName}</span>
-                    <Badge severity={failure ? 'error' : release.status === 'Conflict' ? (statusLabel === 'Would conflict' ? 'warning' : 'error') : 'neutral'}>{statusLabel}</Badge>
-                    {release.chartVersion && <span>Reported chart version {release.chartVersion}</span>}
-                    {release.latestVersion && <span>Latest available {release.latestVersion}</span>}
-                  </div>
-                  {release.conflictMessage && <p className="whitespace-pre-wrap break-words">{release.conflictMessage}</p>}
-                  {failure && !repeatsFeatureFailure && <p className="whitespace-pre-wrap break-words">{failure}</p>}
-                </li>
-              )
-            })}
+            {releases.map(release => (
+              <li key={`${release.releaseNamespace}/${release.releaseName}`} className="space-y-1 text-xs text-theme-text-secondary">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-mono">{release.releaseNamespace}/{release.releaseName}</span>
+                  <Badge severity={releaseBadgeSeverity(release)}>{release.status}</Badge>
+                  {release.chartVersion && <span>Reported chart version {release.chartVersion}</span>}
+                  {release.latestVersion && <span>Latest available {release.latestVersion}</span>}
+                </div>
+                {release.conflictMessage && <p className="whitespace-pre-wrap break-words">{release.conflictMessage}</p>}
+                {release.failureMessage && !release.repeatsFeatureFailure && (
+                  <p className="whitespace-pre-wrap break-words">{release.failureMessage}</p>
+                )}
+              </li>
+            ))}
           </ul>
         </div>
+      )}
+      {facts.truncated && (
+        <p className="text-xs text-theme-text-tertiary">Some target details were shortened to fit the response size limit.</p>
       )}
     </div>
   )
 }
 
-export function SveltosClusterSummaryRenderer({ data, onNavigate }: { data: SveltosClusterSummary; onNavigate?: Navigate }) {
-  const target = sveltosSummaryTarget(data)
+export function SveltosClusterSummaryRenderer({
+  facts,
+  onNavigate,
+}: {
+  facts?: SveltosSummaryDrawerFacts
+  onNavigate?: Navigate
+}) {
+  if (!facts) {
+    return (
+      <Section title="Sveltos delivery">
+        <p className="text-xs text-theme-text-tertiary">Sveltos delivery facts are not available for this read.</p>
+      </Section>
+    )
+  }
   return (
     <Section title="Sveltos delivery">
       <div className="space-y-3">
-        {target && <Property label="Cluster" value={<SveltosTargetLink target={target} onNavigate={onNavigate} />} />}
-        <SveltosSummaryFacts summary={data} />
+        {facts.target && (
+          <Property label="Cluster" value={<SveltosTargetLink target={facts.target} onNavigate={onNavigate} />} />
+        )}
+        <SveltosSummaryFacts facts={facts} />
       </div>
     </Section>
   )
 }
 
-export function SveltosClusterRenderer({ data }: { data: SveltosCluster }) {
-  const { spec, status } = data
+export function SveltosClusterRenderer({ facts }: { facts?: SveltosClusterDrawerFacts }) {
+  if (!facts) {
+    return (
+      <Section title="Cluster registration">
+        <p className="text-xs text-theme-text-tertiary">Sveltos cluster facts are not available for this read.</p>
+      </Section>
+    )
+  }
   return (
     <Section title="Cluster registration">
       <div className="space-y-3">
-        {status?.failureMessage && <AlertBanner variant="error" title="Sveltos reported a cluster failure" message={status.failureMessage} />}
+        {facts.failureMessage && (
+          <AlertBanner variant="error" title="Sveltos reported a cluster failure" message={facts.failureMessage} />
+        )}
         <PropertyList>
-          <Property label="Ready" value={status?.ready == null ? 'Not reported' : status.ready ? 'Yes' : 'No'} />
-          <Property label="Connection" value={status?.connectionStatus || 'Not reported'} />
-          <Property label="Kubernetes version" value={status?.version} />
-          <Property label="Paused" value={spec?.paused ? 'Yes' : 'No'} />
-          <Property label="Mode" value={spec?.pullMode ? 'Pull' : 'Push'} />
-          {spec?.pullMode && <Property label="Last agent report" value={<TimeValue timestamp={status?.agentLastReportTime} fallback="Not reported" />} />}
-          <Property label="Kubeconfig Secret" value={spec?.kubeconfigName || (!spec?.pullMode && !spec?.workloadIdentity ? `${data.metadata.name}-sveltos-kubeconfig` : undefined)} />
+          <Property label="Ready" value={facts.ready == null ? 'Not reported' : facts.ready ? 'Yes' : 'No'} />
+          <Property label="Connection" value={facts.connectionStatus || 'Not reported'} />
+          <Property label="Kubernetes version" value={facts.kubernetesVersion || undefined} />
+          <Property label="Paused" value={facts.paused ? 'Yes' : 'No'} />
+          <Property label="Mode" value={facts.pullMode ? 'Pull' : 'Push'} />
+          {facts.pullMode && (
+            <Property
+              label="Last agent report"
+              value={<TimeValue timestamp={facts.agentLastReportTime} fallback="Not reported" />}
+            />
+          )}
+          <Property label="Kubeconfig Secret" value={facts.kubeconfigSecret || undefined} />
         </PropertyList>
       </div>
     </Section>

@@ -1,4 +1,5 @@
 import type { Issue, IssueResourceRef } from '../components/issues/types'
+import type { SveltosResourceFacts } from '../components/gitops/sveltos-display'
 import type { CapacityIntegrationState } from './capacity'
 import type { ReadGap, ReadGapSet, ReadKindRef, SearchCoverage } from './read-coverage'
 import type { ReviewedActionsCapability } from './resource-actions'
@@ -1079,6 +1080,8 @@ export interface ResourceWithRelationships<T = unknown> {
   hpaDiagnosis?: HPADiagnosis
   /** Absent from Radar versions that predate CertificateSigningRequest decoding. */
   certificateSigningRequest?: CertificateSigningRequestDetails
+  /** Single-object Sveltos drawer facts computed by the server. */
+  sveltos?: SveltosResourceFacts
 }
 
 // API Resource (from discovery endpoint)

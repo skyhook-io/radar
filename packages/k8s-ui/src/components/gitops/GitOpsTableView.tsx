@@ -26,6 +26,7 @@ import {
 } from 'lucide-react'
 
 import { HealthStatusBadge, ReconcilingIndicator, SyncStatusBadge } from './GitOpsStatusBadge'
+import { Badge } from '../ui/Badge'
 import { Tooltip } from '../ui/Tooltip'
 import { Input } from '../ui/Input'
 import { PageHeader } from '../ui/PageHeader'
@@ -39,14 +40,14 @@ import { radarUpgradeNoteText } from '../ui/RadarUpgradeNote'
 import type { RadarUpgradeRequirement } from '../../types/fetch-error'
 import { BoardTableSkeleton, BoardRailSkeleton } from '../ui/BoardSkeleton'
 import { getGitOpsResourceStatus } from './detail-helpers'
-import { SVELTOS_CONFIG_GROUP } from './sveltos'
-import { sveltosSyncBucket, type SveltosTargetState } from './sveltos'
+import { SVELTOS_CONFIG_GROUP, sveltosSyncBucket, type SveltosProfileOverview, type SveltosTargetState } from './sveltos-display'
 import { isArgoAutoSyncEnabled, isArgoAutoSyncSwitchedOff, isArgoOperationInProgress, isArgoSuspendedByRadar } from '../resources/resource-utils-argo'
 import { toggleSet } from './GitOpsGraphFilterRail'
 import { useFilterState, defineFilterSchema } from '../../filter-state'
 import { parseContextName } from '../../utils/context-name'
 import { getFluxDeployedRelease, getFluxHelmChartVersion, getFluxLastApply, getFluxLastStatusChange } from '../../utils/flux-history'
 import { formatCompactAge, formatRelativeAgeTime } from '../../utils/format'
+import { pluralize } from '../../utils/pluralize'
 import { FilterRailPanel } from '../shared/FilterRailPanel'
 
 // =============================================================================
@@ -167,6 +168,10 @@ export interface GitOpsRow {
   sveltosFailedTargets?: number
   /** The worst delivery state across a Sveltos profile's targets. */
   sveltosState?: SveltosTargetState
+  /** True when a staged Sveltos rollout is halted on failed updating clusters. */
+  sveltosRolloutHalted?: boolean
+  /** Count of targets with unreconciled drift reported on a Sveltos profile. */
+  sveltosDriftTargets?: number
   health: string
   suspended: boolean
   /**
@@ -438,18 +443,16 @@ export function GitOpsTableView({
 
   // Per-mode counts (Applications/Sources/Projects/Alerts) — fed from the
   // caller's counts map.
-  const modeCounts: Record<GitOpsMode, number> = {
-    applications: allRows.length,
-    sources: (counts['source.toolkit.fluxcd.io/GitRepository'] ?? 0)
-      + (counts['source.toolkit.fluxcd.io/OCIRepository'] ?? 0)
-      + (counts['source.toolkit.fluxcd.io/HelmRepository'] ?? 0),
-    projects: counts['argoproj.io/AppProject'] ?? 0,
-    alerts: counts['notification.toolkit.fluxcd.io/Alert'] ?? 0,
-  }
+  const modeCounts = computeGitOpsModeCounts(counts, allRows.length)
   const partialCountKeys = new Set(countsPartial ?? [])
   const modeCountsPartial: Record<GitOpsMode, boolean> = {
     applications: coverageStatus === 'partial',
-    sources: ['source.toolkit.fluxcd.io/GitRepository', 'source.toolkit.fluxcd.io/OCIRepository', 'source.toolkit.fluxcd.io/HelmRepository'].some(key => partialCountKeys.has(key)),
+    sources: [
+      'source.toolkit.fluxcd.io/GitRepository',
+      'source.toolkit.fluxcd.io/OCIRepository',
+      'source.toolkit.fluxcd.io/HelmRepository',
+      'source.toolkit.fluxcd.io/Bucket',
+    ].some(key => partialCountKeys.has(key)),
     projects: partialCountKeys.has('argoproj.io/AppProject'),
     alerts: partialCountKeys.has('notification.toolkit.fluxcd.io/Alert'),
   }
@@ -1454,7 +1457,13 @@ function GitOpsTable({
               <TableCell>{row.project || '-'}</TableCell>
               <TableCell>
                 {row.tool === 'sveltos'
-                  ? <span className={clsx("text-xs", row.sveltosFailedTargets ? "font-medium text-semantic-error" : "text-theme-text-secondary")}>{row.sync}</span>
+                  ? (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className={clsx('text-xs', row.sveltosFailedTargets ? 'font-medium text-semantic-error' : 'text-theme-text-secondary')}>{row.sync}</span>
+                      {row.sveltosRolloutHalted && <Badge severity="error" size="sm">Rollout halted</Badge>}
+                      {(row.sveltosDriftTargets ?? 0) > 0 && <Badge severity="warning" size="sm">{row.sveltosDriftTargets} drifted</Badge>}
+                    </div>
+                  )
                   : row.terminating
                   ? <span className="text-[11px] text-theme-text-tertiary">—</span>
                   : (
@@ -1695,7 +1704,11 @@ function GitOpsTile({
         </div>
         <div className="flex flex-wrap gap-1.5">
           {row.tool === 'sveltos' ? (
-            <span className={clsx("text-xs", row.sveltosFailedTargets ? "font-medium text-semantic-error" : "text-theme-text-secondary")}>{row.sync}</span>
+            <>
+              <span className={clsx('text-xs', row.sveltosFailedTargets ? 'font-medium text-semantic-error' : 'text-theme-text-secondary')}>{row.sync}</span>
+              {row.sveltosRolloutHalted && <Badge severity="error" size="sm">Rollout halted</Badge>}
+              {(row.sveltosDriftTargets ?? 0) > 0 && <Badge severity="warning" size="sm">{row.sveltosDriftTargets} drifted</Badge>}
+            </>
           ) : row.terminating ? (
             <span className="badge border border-orange-500/40 bg-orange-500/15 text-orange-400" title="Pending deletion — finalizers still running">
               <Trash2 className="h-3 w-3" />
@@ -1963,11 +1976,11 @@ function healthRank(row: GitOpsRow): number {
 //   0 broken (Terminating/Degraded/Missing) · 1 OutOfSync, manual · 2 OutOfSync,
 //   auto · 3 Progressing/Reconciling · 4 Unknown · 5 Suspended · 6 Synced+Healthy.
 function urgencyRank(row: GitOpsRow): number {
-  if (row.terminating || row.sveltosFailedTargets) return 0
+  if (row.terminating || row.sveltosFailedTargets || row.sveltosRolloutHalted) return 0
   if (row.health === 'Degraded' || row.health === 'Missing') return 0
   const sync = gitOpsSyncState(row)
   if (sync === 'OutOfSync' && !row.autoSync) return 1
-  if (sync === 'OutOfSync') return 2
+  if (sync === 'OutOfSync' || (row.sveltosDriftTargets ?? 0) > 0) return 2
   if (row.health === 'Progressing' || sync === 'Reconciling') return 3
   if (row.suspended || row.health === 'Suspended') return 5
   if (sync === 'Synced' && (row.health === 'Healthy' || row.tool === 'sveltos')) return 6
@@ -1984,8 +1997,8 @@ function modeLabel(mode: GitOpsMode) {
 
 function statusStripe(row: GitOpsRow) {
   if (row.terminating) return 'bg-orange-500'
-  if (row.sveltosFailedTargets) return 'bg-semantic-error'
-  if (row.sveltosState === 'blocked') return 'bg-amber-500'
+  if (row.sveltosFailedTargets || row.sveltosRolloutHalted) return 'bg-semantic-error'
+  if (row.sveltosState === 'blocked' || (row.sveltosDriftTargets ?? 0) > 0) return 'bg-amber-500'
   if (row.health === 'Degraded') return 'bg-red-500'
   if (row.health === 'Progressing' || gitOpsSyncState(row) === 'Reconciling') return 'bg-sky-500'
   if (row.sync === 'OutOfSync') return 'bg-amber-500'
@@ -2082,9 +2095,61 @@ function pendingFor(startedAt?: string): string {
 // hub-web fetches via the fleet endpoint then maps the response).
 // =============================================================================
 
+export function computeGitOpsModeCounts(counts: Record<string, number>, applicationCount: number): Record<GitOpsMode, number> {
+  return {
+    applications: applicationCount,
+    sources: (counts['source.toolkit.fluxcd.io/GitRepository'] ?? 0)
+      + (counts['source.toolkit.fluxcd.io/OCIRepository'] ?? 0)
+      + (counts['source.toolkit.fluxcd.io/HelmRepository'] ?? 0)
+      + (counts['source.toolkit.fluxcd.io/Bucket'] ?? 0),
+    projects: counts['argoproj.io/AppProject'] ?? 0,
+    alerts: counts['notification.toolkit.fluxcd.io/Alert'] ?? 0,
+  }
+}
+
+export function sveltosOverviewToGitOpsRow(profile: SveltosProfileOverview): GitOpsRow {
+  const kindName = profile.kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
+  const scoped = profile.scoped
+  return {
+    id: `sveltos/${kindName}/${profile.namespace}/${profile.name}`,
+    mode: 'applications',
+    tool: 'sveltos',
+    kindName,
+    kind: profile.kind,
+    group: SVELTOS_CONFIG_GROUP,
+    name: profile.name,
+    namespace: profile.namespace,
+    project: '',
+    labels: profile.labels ?? {},
+    sync: scoped ? scoped.deliveryLabel : profile.deliveryLabel,
+    sveltosFailedTargets: scoped ? (scoped.attention ?? 0) : (profile.counts.attention ?? 0),
+    sveltosState: scoped ? scoped.boardState : profile.boardState,
+    sveltosRolloutHalted: Boolean(profile.rolloutHaltedBy?.length),
+    sveltosDriftTargets: profile.driftTargets ?? 0,
+    health: '',
+    suspended: profile.paused,
+    repository: profile.source.label || profile.source.repositoryURL || '',
+    targetRevision: profile.source.chartVersion ?? '',
+    path: '',
+    chart: profile.source.chartName ?? '',
+    destination: scoped
+      ? scoped.destination
+      : profile.targetsNotEvaluated
+        ? '—'
+        : pluralize(profile.targetCount, 'cluster'),
+    destinationNamespace: '',
+    createdAt: profile.creationTimestamp ?? '',
+    lastSync: scoped ? (scoped.lastApplied ?? '') : (profile.lastApplied ?? ''),
+    autoSync: false,
+    terminating: Boolean(profile.deletionTimestamp),
+    terminationStartedAt: profile.deletionTimestamp || undefined,
+    raw: profile,
+  }
+}
+
 export function normalizeArgoApplication(resource: any): GitOpsRow {
   const status = getGitOpsResourceStatus('applications', resource)
-  const dest = resource.spec?.destination?.server ?? resource.spec?.destination?.name ?? ''
+  const dest = resource.spec?.destination?.server || resource.spec?.destination?.name || ''
   // history?.length on the SAME optional-chain so a missing history
   // doesn't crash on `.length`. Argo populates status before history
   // on freshly-created Applications (between create and first sync),
@@ -2209,12 +2274,23 @@ export function normalizeArgoApplicationSet(resource: any): GitOpsRow {
   }
 }
 
+function fluxDestination(resource: any): string {
+  const secretName = resource.spec?.kubeConfig?.secretRef?.name
+  if (secretName) return `remote (${secretName})`
+  if (resource.spec?.kubeConfig || resource._remoteDestination) return 'remote'
+  return 'in-cluster'
+}
+
 export function normalizeFluxKustomization(resource: any, fluxSourceUrls?: Map<string, string>): GitOpsRow {
   const status = getGitOpsResourceStatus('kustomizations', resource)
   const lastApply = getFluxLastApply(resource)
-  const sourceName = resource.spec?.sourceRef?.name ?? ''
-  const sourceKind = resource.spec?.sourceRef?.kind ?? ''
-  const repository = fluxSourceUrls?.get(`${sourceKind}/${resource.metadata?.namespace ?? ''}/${sourceName}`) ?? sourceName
+  const sourceRef = resource.spec?.sourceRef
+  const sourceName = sourceRef?.name ?? ''
+  const sourceKind = sourceRef?.kind ?? ''
+  const sourceNamespace = sourceRef?.namespace || resource.metadata?.namespace || ''
+  const repository = (typeof resource._sourceUrl === 'string' && resource._sourceUrl)
+    || fluxSourceUrls?.get(`${sourceKind}/${sourceNamespace}/${sourceName}`)
+    || sourceName
   return {
     id: `flux/kustomizations/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
     mode: 'applications',
@@ -2235,7 +2311,7 @@ export function normalizeFluxKustomization(resource: any, fluxSourceUrls?: Map<s
     targetRevision: resource.status?.lastAppliedRevision ?? resource.status?.lastAttemptedRevision ?? '',
     path: resource.spec?.path ?? '',
     chart: '',
-    destination: 'in-cluster',
+    destination: fluxDestination(resource),
     destinationNamespace: resource.spec?.targetNamespace ?? resource.metadata?.namespace ?? '',
     createdAt: resource.metadata?.creationTimestamp ?? '',
     lastSync: lastApply?.time ?? getFluxLastStatusChange(resource) ?? '',
@@ -2253,10 +2329,15 @@ export function normalizeFluxHelmRelease(resource: any, fluxSourceUrls?: Map<str
   const status = getGitOpsResourceStatus('helmreleases', resource)
   const deployedRelease = getFluxDeployedRelease(resource)
   const lastDeployed = deployedRelease?.chartVersion ? deployedRelease.lastDeployed : undefined
+  const chartRef = resource.spec?.chartRef
   const chartSpec = resource.spec?.chart?.spec ?? {}
-  const sourceName = chartSpec.sourceRef?.name ?? ''
-  const sourceKind = chartSpec.sourceRef?.kind ?? ''
-  const repository = fluxSourceUrls?.get(`${sourceKind}/${resource.metadata?.namespace ?? ''}/${sourceName}`) ?? sourceName
+  const sourceRef = chartRef?.name ? chartRef : chartSpec.sourceRef
+  const sourceName = sourceRef?.name ?? ''
+  const sourceKind = sourceRef?.kind ?? ''
+  const sourceNamespace = sourceRef?.namespace || resource.metadata?.namespace || ''
+  const repository = (typeof resource._sourceUrl === 'string' && resource._sourceUrl)
+    || fluxSourceUrls?.get(`${sourceKind}/${sourceNamespace}/${sourceName}`)
+    || sourceName
   return {
     id: `flux/helmreleases/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
     mode: 'applications',
@@ -2276,8 +2357,8 @@ export function normalizeFluxHelmRelease(resource: any, fluxSourceUrls?: Map<str
     repository,
     targetRevision: getFluxHelmChartVersion(resource) || resource.status?.lastAttemptedRevision || '',
     path: '',
-    chart: chartSpec.chart ?? '',
-    destination: 'in-cluster',
+    chart: chartRef?.name ? '' : (chartSpec.chart ?? ''),
+    destination: fluxDestination(resource),
     destinationNamespace: resource.spec?.targetNamespace ?? resource.metadata?.namespace ?? '',
     createdAt: resource.metadata?.creationTimestamp ?? '',
     lastSync: lastDeployed ?? getFluxLastStatusChange(resource) ?? '',

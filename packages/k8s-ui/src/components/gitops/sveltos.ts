@@ -1,44 +1,28 @@
-import type { GitOpsRow } from './GitOpsTableView'
-import type { ResourceCoverage } from '../../types/resource-coverage'
 import { apiVersionToGroup } from '../../utils/navigation'
-import { pluralize } from '../../utils/pluralize'
+import {
+  SVELTOS_CAPI_GROUP,
+  SVELTOS_CLUSTER_GROUP,
+  SVELTOS_CONFIG_GROUP,
+  isSveltosProfileKind,
+  sveltosSyncBucket,
+  type SveltosTargetState,
+} from './sveltos-display'
 
-export const SVELTOS_CONFIG_GROUP = 'config.projectsveltos.io'
-export const SVELTOS_CLUSTER_GROUP = 'lib.projectsveltos.io'
-const DRY_RUN_MESSAGE = 'mode is DryRun. Nothing is reconciled'
-const PAUSED = 'profile.projectsveltos.io/paused'
-const CLEANUP_STATUSES = new Set(['Removing', 'AgentRemoving', 'Removed'])
-// Sveltos writes a dry run's plan to ClusterReport, not to the ClusterSummary,
-// so "nothing applied" is the only thing the summary itself proves.
-const DRY_RUN_LABEL = 'Dry run · nothing applied'
-
-export type SveltosTargetState =
-  | 'failed' | 'conflict' | 'wouldConflict' | 'blocked' | 'provisioning' | 'not-started'
-  | 'unknown' | 'paused' | 'dry-run' | 'delivered'
-
-// Worst first: the order targets are listed in and the state a profile row
-// reports for the board.
-const TARGET_STATE_ORDER: readonly SveltosTargetState[] = [
-  'failed', 'conflict', 'wouldConflict', 'blocked', 'provisioning', 'not-started', 'unknown', 'paused', 'dry-run', 'delivered',
-]
-const targetStateRank = (state: SveltosTargetState) => TARGET_STATE_ORDER.indexOf(state)
-
-// The Sync bucket a profile counts in on the board's tiles and filters, so a
-// failing profile is "Out of sync" beside Argo CD and Flux rows.
-export function sveltosSyncBucket(state: SveltosTargetState | undefined): string {
-  switch (state) {
-    case 'failed': case 'conflict': case 'blocked': return 'OutOfSync'
-    case 'provisioning': case 'not-started': return 'Reconciling'
-    case 'delivered': return 'Synced'
-    case 'wouldConflict': case 'dry-run': return 'DryRun'
-    default: return 'Unknown'
-  }
+export {
+  SVELTOS_CONFIG_GROUP,
+  SVELTOS_CLUSTER_GROUP,
+  isSveltosProfileKind,
+  sveltosSyncBucket,
+  type SveltosTargetState,
 }
+
+// Raw CRD shapes and structural key helpers retained temporarily for remaining Sveltos callers.
 
 interface SveltosMetadata {
   name: string
   namespace?: string
   uid?: string
+  resourceVersion?: string
   labels?: Record<string, string>
   annotations?: Record<string, string>
   creationTimestamp?: string
@@ -53,7 +37,7 @@ export interface SveltosClusterRef {
   uid?: string
 }
 
-interface SveltosProfileSpec {
+export interface SveltosProfileSpec {
   clusterSelector?: { matchLabels?: Record<string, string>; matchExpressions?: { key: string; operator: string; values?: string[] }[] }
   clusterRefs?: SveltosClusterRef[]
   setRefs?: string[]
@@ -86,30 +70,6 @@ export interface SveltosProfile {
   }
 }
 
-interface SveltosFeature {
-  featureID: string
-  status?: string
-  failureReason?: string
-  failureMessage?: string
-  consecutiveFailures?: number
-  lastAppliedTime?: string
-  driftHistory?: {
-    lastDetectedTime: string
-    resources?: { kind: string; group?: string; namespace?: string; name: string; detectedTime: string }[]
-    truncated?: boolean
-  }
-}
-
-interface SveltosHelmRelease {
-  releaseName: string
-  releaseNamespace: string
-  status: string
-  conflictMessage?: string
-  failureMessage?: string
-  chartVersion?: string
-  latestVersion?: string
-}
-
 export interface SveltosClusterSummary {
   apiVersion: string
   kind: 'ClusterSummary'
@@ -121,8 +81,23 @@ export interface SveltosClusterSummary {
     clusterProfileSpec?: SveltosProfileSpec
   }
   status?: {
-    featureSummaries?: SveltosFeature[]
-    helmReleaseSummaries?: SveltosHelmRelease[]
+    featureSummaries?: {
+      featureID: string
+      status?: string
+      failureReason?: string
+      failureMessage?: string
+      consecutiveFailures?: number
+      lastAppliedTime?: string
+    }[]
+    helmReleaseSummaries?: {
+      releaseName: string
+      releaseNamespace: string
+      status: string
+      conflictMessage?: string
+      failureMessage?: string
+      chartVersion?: string
+      latestVersion?: string
+    }[]
     dependencies?: string
     failureMessage?: string
     deployedGVKs?: { featureID: string; deployedGroupVersionKind?: string[] }[]
@@ -132,6 +107,8 @@ export interface SveltosClusterSummary {
 }
 
 export interface SveltosCluster {
+  apiVersion?: string
+  kind?: string
   metadata: SveltosMetadata
   spec?: { paused?: boolean; pullMode?: boolean; kubeconfigName?: string; workloadIdentity?: object }
   status?: {
@@ -143,41 +120,6 @@ export interface SveltosCluster {
   }
 }
 
-export function isSveltosProfileKind(kind: string, group: string | undefined): boolean {
-  return group === SVELTOS_CONFIG_GROUP && (kind === 'clusterprofiles' || kind === 'profiles')
-}
-
-export function isSveltosPaused(resource: SveltosProfile | SveltosClusterSummary): boolean {
-  // Sveltos pauses on the annotation's presence, whatever its value.
-  return resource.metadata.annotations?.[PAUSED] != null || resource.status?.reconciliationSuspended === true
-}
-
-export function sveltosModeNote(mode: string | undefined): string | undefined {
-  if (mode === 'DryRun') return DRY_RUN_LABEL
-  if (mode === 'OneTime') return 'OneTime: later spec changes are not applied'
-}
-
-export function sveltosFeatures(spec: SveltosProfileSpec | undefined, summary?: SveltosClusterSummary): SveltosFeature[] {
-  const dryRun = spec?.syncMode === 'DryRun' || summary?.spec?.clusterProfileSpec?.syncMode === 'DryRun'
-  const features = new Map(summary?.status?.featureSummaries?.map(feature => [
-    feature.featureID,
-    // Sveltos re-runs a dry run on every pass and never finishes it: Helm
-    // reports this failure and raw objects stay Provisioning.
-    dryRun && (feature.status === 'Provisioning' || (feature.status === 'Failed' && feature.failureMessage === DRY_RUN_MESSAGE))
-      ? { featureID: feature.featureID, status: 'Dry run' }
-      : feature,
-  ]))
-  const configured = {
-    Resources: spec?.policyRefs?.length,
-    Helm: spec?.helmCharts?.length,
-    Kustomize: spec?.kustomizationRefs?.length,
-  }
-  for (const [featureID, count] of Object.entries(configured)) {
-    if (count && !features.has(featureID)) features.set(featureID, { featureID })
-  }
-  return [...features.values()]
-}
-
 export function sveltosSummaryTarget(summary: SveltosClusterSummary): SveltosClusterRef | undefined {
   const spec = summary.spec
   if (!spec?.clusterName || !spec.clusterNamespace) return undefined
@@ -185,199 +127,11 @@ export function sveltosSummaryTarget(summary: SveltosClusterSummary): SveltosClu
     return { apiVersion: SVELTOS_CLUSTER_GROUP + '/v1beta1', kind: 'SveltosCluster', namespace: spec.clusterNamespace, name: spec.clusterName }
   }
   if (spec.clusterType === 'Capi') {
-    return { apiVersion: 'cluster.x-k8s.io/v1beta1', kind: 'Cluster', namespace: spec.clusterNamespace, name: spec.clusterName }
+    return { apiVersion: SVELTOS_CAPI_GROUP + '/v1beta1', kind: 'Cluster', namespace: spec.clusterNamespace, name: spec.clusterName }
   }
 }
 
-export function sveltosTargetKey(ref: SveltosClusterRef): string {
-  return JSON.stringify([apiVersionToGroup(ref.apiVersion), ref.kind, ref.namespace, ref.name])
-}
-
-export function indexSveltosSummaries(summaries: readonly SveltosClusterSummary[]): Map<string, SveltosClusterSummary[]> {
-  const byOwner = new Map<string, SveltosClusterSummary[]>()
-  for (const summary of summaries) {
-    if (apiVersionToGroup(summary.apiVersion) !== SVELTOS_CONFIG_GROUP || summary.kind !== 'ClusterSummary') continue
-    for (const owner of summary.metadata.ownerReferences ?? []) {
-      if (!owner.uid || apiVersionToGroup(owner.apiVersion) !== SVELTOS_CONFIG_GROUP || (owner.kind !== 'ClusterProfile' && owner.kind !== 'Profile')) continue
-      const owned = byOwner.get(owner.uid)
-      if (owned) owned.push(summary)
-      else byOwner.set(owner.uid, [summary])
-    }
-  }
-  return byOwner
-}
-
-function namespaceWasRead(coverage: ResourceCoverage | undefined, namespace: string): boolean {
-  if (!coverage || coverage.status === 'unknown' || !namespace) return false
-  const read = coverage.read
-  if (read?.type === 'namespaces') return read.namespaces?.names?.includes(namespace) === true
-  return read?.type === 'all_namespaces' && coverage.status === 'complete' && !coverage.narrowedBy?.length
-}
-
-// A retry sets the feature back to Provisioning but keeps the last failure and
-// its count, so a failing feature reads Provisioning for part of every retry.
-export function sveltosFeatureFailed(feature: SveltosFeature): boolean {
-  return feature.status === 'Failed' || feature.status === 'FailedNonRetriable' ||
-    (feature.status === 'Provisioning' && !!feature.failureMessage && (feature.consecutiveFailures ?? 0) > 0)
-}
-
-export interface SveltosTargetDelivery {
-  ref: SveltosClusterRef
-  state: SveltosTargetState | 'cleanup'
-  summary?: SveltosClusterSummary
-  features: SveltosFeature[]
-  absence?: 'not-started' | 'unknown' | 'paused'
-  profileFailure?: string
-  needsAttention: boolean
-  delivered: boolean
-}
-
-export function readSveltosDelivery(
-  profile: SveltosProfile,
-  summariesByOwner?: ReadonlyMap<string, readonly SveltosClusterSummary[]>,
-  coverage?: ResourceCoverage,
-) {
-  const owned = profile.metadata.uid ? summariesByOwner?.get(profile.metadata.uid) ?? [] : []
-  const paused = isSveltosPaused(profile)
-  const targetsNotEvaluated = paused && profile.status?.matchingClusters == null
-  const targets = new Map((profile.status?.matchingClusters ?? []).map(ref => [sveltosTargetKey(ref), ref]))
-  const profileFailures = new Map((profile.status?.failedClusters ?? []).flatMap(({ clusterRef, failureMessage }) => {
-    const key = sveltosTargetKey(clusterRef)
-    const target = targets.get(key)
-    return target && (!clusterRef.uid || !target.uid || clusterRef.uid === target.uid) ? [[key, failureMessage] as const] : []
-  }))
-  const byTarget = new Map<string, SveltosClusterSummary>()
-  const cleanup: { ref: SveltosClusterRef; summary: SveltosClusterSummary; unmatched: boolean }[] = []
-  for (const summary of owned) {
-    if (profile.kind === 'Profile' && summary.metadata.namespace !== profile.metadata.namespace) continue
-    const ref = sveltosSummaryTarget(summary)
-    if (!ref) continue
-    const key = sveltosTargetKey(ref)
-    const unmatched = !targetsNotEvaluated && !targets.has(key)
-    const cleaning = !!summary.metadata.deletionTimestamp || summary.status?.featureSummaries?.some(feature => CLEANUP_STATUSES.has(feature.status ?? ''))
-    if (unmatched || cleaning) cleanup.push({ ref, summary, unmatched })
-    if (!targets.has(key)) continue
-    const current = byTarget.get(key)
-    if (!current || (current.metadata.deletionTimestamp && !summary.metadata.deletionTimestamp)) byTarget.set(key, summary)
-  }
-
-  const dryRun = profile.spec?.syncMode === 'DryRun'
-  const counts = { delivered: 0, failed: 0, conflict: 0, wouldConflict: 0, blocked: 0, provisioning: 0, 'not-started': 0, unknown: 0, paused: 0, 'dry-run': 0 }
-  const unordered = Array.from(targets, ([key, ref]): SveltosTargetDelivery => {
-    const summary = byTarget.get(key)
-    const features = summary ? sveltosFeatures(profile.spec, summary) : []
-    const profileFailure = profileFailures.get(key)
-    const absence = summary ? undefined : !namespaceWasRead(coverage, ref.namespace) ? 'unknown' : paused ? 'paused' : 'not-started'
-    const releases = summary?.status?.helmReleaseSummaries ?? []
-    const conflicts = releases.filter(release => release.status === 'Conflict')
-    const failed = !!profileFailure || !!summary?.status?.failureMessage || releases.some(release => !!release.failureMessage) ||
-      features.some(feature => sveltosFeatureFailed(feature) && !(
-        feature.featureID === 'Helm' && conflicts.some(release => release.conflictMessage && feature.failureMessage?.trim() ===
-          `cannot manage chart ${release.releaseNamespace}/${release.releaseName}. ${release.conflictMessage}.`)
-      ))
-    const targetDryRun = dryRun || summary?.spec?.clusterProfileSpec?.syncMode === 'DryRun'
-    const state: SveltosTargetState | 'cleanup' = failed ? 'failed'
-      : conflicts.length ? (targetDryRun ? 'wouldConflict' : 'conflict')
-      : absence ? absence
-      : summary?.metadata.deletionTimestamp || features.some(feature => CLEANUP_STATUSES.has(feature.status ?? '')) ? 'cleanup'
-      : features.some(feature => feature.status === 'Blocked') ? 'blocked'
-      : features.some(feature => feature.status === 'Provisioning') ? 'provisioning'
-      : targetDryRun ? 'dry-run'
-      : features.length > 0 && features.every(feature => feature.status === 'Provisioned') ? 'delivered'
-      : 'unknown'
-    if (state !== 'cleanup') counts[state]++
-    return { ref, state, summary, features, absence, profileFailure, needsAttention: failed || conflicts.length > 0, delivered: state === 'delivered' }
-  })
-  const rank = (row: SveltosTargetDelivery) => row.state === 'cleanup' ? TARGET_STATE_ORDER.length : targetStateRank(row.state)
-  const rows = unordered.sort((a, b) => rank(a) - rank(b) || a.ref.name.localeCompare(b.ref.name))
-  const worst = rows.find(row => row.state !== 'cleanup')?.state as SveltosTargetState | undefined
-  const partial = rows.some(row => !namespaceWasRead(coverage, row.ref.namespace))
-  const { delivered, failed, conflict, wouldConflict, blocked, provisioning, unknown } = counts
-  const total = rows.length
-  const bound = (count: number) => `${partial && count < total ? '≥' : ''}${count}`
-  const failureLabel = dryRun ? (failed === 1 ? 'needs attention' : 'need attention') : 'failed'
-  const label = [
-    targetsNotEvaluated ? 'Paused · targets not evaluated'
-      : dryRun ? DRY_RUN_LABEL
-      : total === 0 ? 'No matching clusters'
-      : partial && delivered === 0 ? 'Delivery count unknown'
-      : `${bound(delivered)}/${total} delivered`,
-    failed > 0 && `${bound(failed)} ${failureLabel}`,
-    conflict > 0 && `${bound(conflict)} in conflict`,
-    wouldConflict > 0 && `${bound(wouldConflict)} would conflict`,
-    blocked > 0 && `${bound(blocked)} blocked`,
-    provisioning > 0 && `${bound(provisioning)} in progress`,
-    counts['not-started'] > 0 && `${counts['not-started']} not started`,
-    unknown > 0 && `${unknown} unknown`,
-    counts.paused > 0 && `${counts.paused} paused`,
-    !dryRun && counts['dry-run'] > 0 && `${counts['dry-run']} in dry run`,
-    cleanup.length > 0 && pluralize(cleanup.length, 'cleanup record'),
-    paused && !targetsNotEvaluated && counts.paused === 0 && 'Paused',
-  ].filter(Boolean).join(' · ')
-  return {
-    rows, cleanup, label, targetsNotEvaluated, failedTargets: failed, attentionTargets: failed + conflict + wouldConflict,
-    worst: targetsNotEvaluated ? undefined : worst,
-    lastApplied: rows.flatMap(row => row.features.map(feature => feature.lastAppliedTime ?? ''))
-      .reduce((latest, time) => (Date.parse(time) || 0) > (Date.parse(latest) || 0) ? time : latest, ''),
-  }
-}
-
-function normalizeSveltos(
-  resource: SveltosProfile,
-  kindName: 'clusterprofiles' | 'profiles',
-  summariesByOwner?: ReadonlyMap<string, readonly SveltosClusterSummary[]>,
-  coverage?: ResourceCoverage,
-): GitOpsRow {
-  const { metadata, spec } = resource
-  const delivery = readSveltosDelivery(resource, summariesByOwner, coverage)
-  const chart = spec?.helmCharts?.[0]
-  const references = [...(spec?.policyRefs ?? []), ...(spec?.kustomizationRefs ?? [])]
-  const configRefs = references.filter(ref => ref.kind === 'ConfigMap' || ref.kind === 'Secret').length
-  const source = chart?.repositoryURL || (!chart && configRefs > 0 ? `${pluralize(configRefs, 'referenced ConfigMap/Secret', 'referenced ConfigMaps/Secrets')}` : '')
-  return {
-    id: `sveltos/${kindName}/${metadata.namespace ?? ''}/${metadata.name}`,
-    mode: 'applications',
-    tool: 'sveltos',
-    kindName,
-    kind: resource.kind,
-    group: SVELTOS_CONFIG_GROUP,
-    name: metadata.name,
-    namespace: metadata.namespace ?? '',
-    project: '',
-    labels: metadata.labels ?? {},
-    sync: delivery.label,
-    sveltosFailedTargets: delivery.attentionTargets,
-    // A dry run applies nothing, so only a problem it found outranks its mode.
-    sveltosState: spec?.syncMode === 'DryRun' && delivery.worst !== 'failed' && delivery.worst !== 'wouldConflict' ? 'dry-run' : delivery.worst,
-    health: '',
-    suspended: isSveltosPaused(resource),
-    repository: source.includes('{{') ? 'repository set per cluster' : source,
-    targetRevision: chart?.chartVersion?.includes('{{') ? 'version set per cluster' : chart?.chartVersion ?? '',
-    path: '',
-    chart: chart?.chartName?.includes('{{') ? 'chart set per cluster' : chart?.chartName ?? '',
-    destination: delivery.targetsNotEvaluated ? '—' : pluralize(delivery.rows.length, 'cluster'),
-    destinationNamespace: '',
-    createdAt: metadata.creationTimestamp ?? '',
-    lastSync: delivery.lastApplied,
-    autoSync: false,
-    terminating: !!metadata.deletionTimestamp,
-    terminationStartedAt: metadata.deletionTimestamp,
-    raw: resource,
-  }
-}
-
-export function normalizeSveltosClusterProfile(
-  profile: SveltosProfile,
-  summariesByOwner?: ReadonlyMap<string, readonly SveltosClusterSummary[]>,
-  coverage?: ResourceCoverage,
-): GitOpsRow {
-  return normalizeSveltos(profile, 'clusterprofiles', summariesByOwner, coverage)
-}
-
-export function normalizeSveltosProfile(
-  profile: SveltosProfile,
-  summariesByOwner?: ReadonlyMap<string, readonly SveltosClusterSummary[]>,
-  coverage?: ResourceCoverage,
-): GitOpsRow {
-  return normalizeSveltos(profile, 'profiles', summariesByOwner, coverage)
+export function sveltosTargetKey(ref: { apiVersion?: string; group?: string; kind: string; namespace: string; name: string }): string {
+  const group = ref.group ?? (ref.apiVersion ? apiVersionToGroup(ref.apiVersion) : '')
+  return JSON.stringify([group, ref.kind, ref.namespace, ref.name])
 }

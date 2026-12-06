@@ -3376,6 +3376,8 @@ export function useResource<T>(
     data: query.data?.resource,
     relationships: query.data?.relationships,
     certificateInfo: query.data?.certificateInfo,
+    certificateSigningRequest: query.data?.certificateSigningRequest,
+    sveltos: query.data?.sveltos,
     hpaDiagnosis: query.data?.hpaDiagnosis,
   };
 }

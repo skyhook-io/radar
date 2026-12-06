@@ -1181,15 +1181,17 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const cnpgInvalidationPendingRef = useRef(false)
   const veleroInvalidationPendingRef = useRef(false)
   const kagentInvalidationPendingRef = useRef(false)
+  const sveltosProfileInvalidationPendingRef = useRef(false)
   // Traefik route facts scan every visible IngressRoute per request, so an open
   // drawer refreshes at most once per batch of this length.
   const traefikInvalidationRef = useRef<{ timer: number | null }>({ timer: null })
   const slowInvalidationRef = useRef<{
     updatedKinds: Set<string>    // update-only churn → throttled list + dashboard
     gitopsRowsChanged: boolean   // Argo/Flux row and source kinds → GitOps table rows
+    sveltosOverviewChanged: boolean // Sveltos profile/summary kinds → /api/sveltos/overview
     gitopsCountsChanged: boolean // add/delete in a GitOps group → GitOps table totals
     timer: number | null
-  }>({ updatedKinds: new Set(), gitopsRowsChanged: false, gitopsCountsChanged: false, timer: null })
+  }>({ updatedKinds: new Set(), gitopsRowsChanged: false, sveltosOverviewChanged: false, gitopsCountsChanged: false, timer: null })
   const timelineInvalidationRef = useRef<{ timer: number | null }>({ timer: null })
   const workloadSourceInvalidatorRef = useRef<WorkloadSourceInvalidator | null>(null)
   if (!workloadSourceInvalidatorRef.current) {
@@ -1243,6 +1245,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (!structural || applicationWorkload) slow.updatedKinds.add(kind)
     const gitops = gitopsTableChange(event.kind, event.group, event.operation)
     if (gitops.rows) slow.gitopsRowsChanged = true
+    if (gitops.sveltos) {
+      sveltosProfileInvalidationPendingRef.current = true
+      slow.sveltosOverviewChanged = true
+    }
     if (gitops.counts) slow.gitopsCountsChanged = true
 
     // FAST tier — membership-sensitive + cheap, bounded 3s latency.
@@ -1293,6 +1299,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           queryClient.invalidateQueries({ queryKey: ['kagent', 'workspace'] })
           queryClient.invalidateQueries({ queryKey: ['substrate', getApiBase()], predicate: q => q.queryKey[3] === 'kagent-summary' })
         }
+        if (sveltosProfileInvalidationPendingRef.current) {
+          sveltosProfileInvalidationPendingRef.current = false
+          queryClient.invalidateQueries({ queryKey: ['sveltos', 'profile'] })
+        }
         fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
       }, 3000)
     }
@@ -1308,7 +1318,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
     // SLOW tier — throttle expensive status churn. Workload membership changes
     // also pass through here so the Applications refetch lands after its cache TTL.
-    if ((!structural || applicationWorkload || gitops.rows || gitops.counts) && slow.timer === null) {
+    if ((!structural || applicationWorkload || gitops.rows || gitops.sveltos || gitops.counts) && slow.timer === null) {
       slow.timer = window.setTimeout(() => {
         const s = slowInvalidationRef.current
         for (const k of s.updatedKinds) {
@@ -1318,9 +1328,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           queryClient.invalidateQueries({ queryKey: ['applications'] })
         }
         if (s.gitopsRowsChanged) queryClient.invalidateQueries({ queryKey: ['gitops-rows-main'] })
+        if (s.sveltosOverviewChanged) queryClient.invalidateQueries({ queryKey: ['sveltos', 'overview'] })
         if (s.gitopsCountsChanged) queryClient.invalidateQueries({ queryKey: ['gitops-resource-counts'] })
         queryClient.invalidateQueries({ queryKey: ['dashboard'] }) // health reflects status updates
-        slowInvalidationRef.current = { updatedKinds: new Set(), gitopsRowsChanged: false, gitopsCountsChanged: false, timer: null }
+        slowInvalidationRef.current = { updatedKinds: new Set(), gitopsRowsChanged: false, sveltosOverviewChanged: false, gitopsCountsChanged: false, timer: null }
       }, 15000)
     }
   }, [queryClient])
@@ -1336,7 +1347,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (traefikInvalidationRef.current.timer !== null) clearTimeout(traefikInvalidationRef.current.timer)
     traefikInvalidationRef.current = { timer: null }
     fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
-    slowInvalidationRef.current = { updatedKinds: new Set(), gitopsRowsChanged: false, gitopsCountsChanged: false, timer: null }
+    sveltosProfileInvalidationPendingRef.current = false
+    slowInvalidationRef.current = { updatedKinds: new Set(), gitopsRowsChanged: false, sveltosOverviewChanged: false, gitopsCountsChanged: false, timer: null }
     timelineInvalidationRef.current = { timer: null }
     workloadSourceInvalidatorRef.current?.reset()
   }, [])
@@ -1362,7 +1374,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       if (slowInvalidationRef.current.timer !== null) clearTimeout(slowInvalidationRef.current.timer)
       if (timelineInvalidationRef.current.timer !== null) clearTimeout(timelineInvalidationRef.current.timer)
       fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
-      slowInvalidationRef.current = { updatedKinds: new Set(), gitopsRowsChanged: false, gitopsCountsChanged: false, timer: null }
+      sveltosProfileInvalidationPendingRef.current = false
+      slowInvalidationRef.current = { updatedKinds: new Set(), gitopsRowsChanged: false, sveltosOverviewChanged: false, gitopsCountsChanged: false, timer: null }
       timelineInvalidationRef.current = { timer: null }
       workloadSourceInvalidatorRef.current?.reset()
 
