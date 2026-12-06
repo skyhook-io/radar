@@ -187,42 +187,44 @@ export function PodRecentLogsPreview({
 }: PodRecentLogsPreviewProps) {
   const namespace = data?.metadata?.namespace || ''
   const podName = data?.metadata?.name || ''
-  const initContainers: any[] = data?.spec?.initContainers ?? []
-  const containers: any[] = data?.spec?.containers ?? []
-  const initContainerStatuses: any[] = data?.status?.initContainerStatuses ?? []
-  const containerStatuses: any[] = data?.status?.containerStatuses ?? []
+  const rawInitContainers: any[] | undefined = data?.spec?.initContainers
+  const rawContainers: any[] | undefined = data?.spec?.containers
+  const rawInitStatuses: any[] | undefined = data?.status?.initContainerStatuses
+  const rawContainerStatuses: any[] | undefined = data?.status?.containerStatuses
   const allContainers = useMemo(
     () => [
-      ...containers.map((c) => ({ name: c.name as string, isInit: false })),
-      ...initContainers.map((c) => ({ name: c.name as string, isInit: true })),
+      ...(rawContainers ?? []).map((c) => ({ name: c.name as string, isInit: false })),
+      ...(rawInitContainers ?? []).map((c) => ({ name: c.name as string, isInit: true })),
     ].filter((c) => Boolean(c.name)),
-    [containers, initContainers],
+    [rawContainers, rawInitContainers],
   )
   const allStatuses = useMemo(
-    () => [...initContainerStatuses, ...containerStatuses],
-    [initContainerStatuses, containerStatuses],
+    () => [...(rawInitStatuses ?? []), ...(rawContainerStatuses ?? [])],
+    [rawInitStatuses, rawContainerStatuses],
   )
   const containerNames = useMemo(() => allContainers.map((c) => c.name), [allContainers])
 
   // Prefer a failing/restarting init container first (when Pod is stuck in init),
   // then an unhealthy app container, then the first app/init container.
   const defaultContainer = useMemo(() => {
-    const failingInit = initContainerStatuses.find(
+    const initStatuses = rawInitStatuses ?? []
+    const appStatuses = rawContainerStatuses ?? []
+    const failingInit = initStatuses.find(
       (s) =>
         (s.state?.terminated && s.state.terminated.exitCode !== 0) ||
         (s.state?.waiting?.reason && !['PodInitializing', 'ContainerCreating'].includes(s.state.waiting.reason)) ||
         (s.restartCount || 0) > 0,
     )
     if (failingInit?.name) return failingInit.name
-    const runningInit = initContainerStatuses.find((s) => s.state?.running)
-    if (runningInit?.name && !containerStatuses.some((s) => s.state?.running || s.state?.terminated)) {
+    const runningInit = initStatuses.find((s) => s.state?.running)
+    if (runningInit?.name && !appStatuses.some((s) => s.state?.running || s.state?.terminated)) {
       return runningInit.name
     }
-    const unhealthy = containerStatuses.find(
+    const unhealthy = appStatuses.find(
       (s) => !s.ready || (s.restartCount || 0) > 0 || s.state?.waiting?.reason,
     )
     return unhealthy?.name || containerNames[0] || ''
-  }, [initContainerStatuses, containerStatuses, containerNames])
+  }, [rawInitStatuses, rawContainerStatuses, containerNames])
 
   const [selectedContainer, setSelectedContainer] = useState<string>('')
   const activeContainer =

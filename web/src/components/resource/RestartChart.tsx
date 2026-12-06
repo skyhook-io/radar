@@ -149,12 +149,11 @@ export function RestartEventLane({ kind, namespace, name, range = '1h', metricsQ
           </span>
         )}
         {lastSeenLabel && (
-          <span
-            className="text-[11px] text-theme-text-tertiary tabular-nums"
-            title={`Last observed restart: ${new Date(lastTimestamp * 1000).toLocaleString()}`}
-          >
-            · Last seen {lastSeenLabel}
-          </span>
+          <Tooltip content={`Last observed restart: ${new Date(lastTimestamp * 1000).toLocaleString()}`}>
+            <span className="text-[11px] text-theme-text-tertiary tabular-nums">
+              · Last seen {lastSeenLabel}
+            </span>
+          </Tooltip>
         )}
       </div>
 
