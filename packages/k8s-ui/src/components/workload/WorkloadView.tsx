@@ -451,6 +451,10 @@ type WorkloadViewBaseProps = {
   reachableVia?: { kind: string; namespace?: string; name: string }[]
   /** Render the cost tab content */
   renderCostTab?: (props: { kind: string; namespace: string; name: string }) => ReactNode
+  /** Optional override for the `cost` tab label (e.g. "Rightsizing" when cost is disabled). */
+  costTabLabel?: string
+  /** Optional override for the `cost` tab icon. */
+  costTabIcon?: ReactNode
   /** Render a read-only YAML view for a related object from the workload's
    *  neighborhood. Providing this turns the YAML tab into an object explorer
    *  (rail of the workload + its Services/config/policies/pods); omitting it
@@ -613,6 +617,8 @@ export function WorkloadView({
   renderRelatedYaml,
   renderMetricsTab,
   renderCostTab,
+  costTabLabel,
+  costTabIcon,
   isMetricsAvailable,
   isCostAvailable,
   // Duplicate
@@ -1104,7 +1110,7 @@ export function WorkloadView({
       icon: <Stethoscope className="w-4 h-4" />,
       hidden: !(renderDiagnoseTabForState && (isDiagnoseKind(apiKind, group) || (reachableVia?.length ?? 0) > 0)),
     },
-    { id: 'cost', label: 'Cost', icon: <Coins className="w-4 h-4" />, hidden: !costTabVisible },
+    { id: 'cost', label: costTabLabel ?? 'Cost', icon: costTabIcon ?? <Coins className="w-4 h-4" />, hidden: !costTabVisible },
     { id: 'yaml', label: 'YAML', icon: <FileText className="w-4 h-4" /> },
   ]
   const allTabs = orderById(mergeExtraTabs(tabs, availableExtraTabs), expanded ? tabOrder : undefined)

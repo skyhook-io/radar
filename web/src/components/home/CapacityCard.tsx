@@ -1,6 +1,7 @@
 import { Layers3 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { useCapacityOverview } from '../../api/client'
+import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { useCapabilitiesContext } from '../../contexts/CapabilitiesContext'
 import { coverageIsLowerBound, humanizeCode } from '../capacity/shared'
 
@@ -13,9 +14,11 @@ import { coverageIsLowerBound, humanizeCode } from '../capacity/shared'
 // Numbers the backend omitted (RBAC-denied / unobserved) render as "—",
 // never zero.
 export function CapacityCard({ onNavigate }: { onNavigate: () => void }) {
+  const capacityDisabled = useIsFeatureDisabled('capacity')
   const karpenterState = useCapabilitiesContext().karpenter?.state
   const mayHaveStory =
-    karpenterState === 'available' || karpenterState === 'denied' || karpenterState === 'not_detected'
+    !capacityDisabled &&
+    (karpenterState === 'available' || karpenterState === 'denied' || karpenterState === 'not_detected')
   const { data } = useCapacityOverview({ enabled: mayHaveStory })
   if (!mayHaveStory || !data) return null
   const karpenterDenied = data.state === 'denied'

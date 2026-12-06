@@ -44,6 +44,7 @@ import { ContextSwitcher } from './components/ContextSwitcher'
 import { useContextSwitchFlow, useContextSwitchOutcome } from './components/useContextSwitchFlow'
 import { NamespaceSwitcher, type NamespaceSwitcherHandle } from './components/NamespaceSwitcher'
 import { CloudFunnelButton } from './components/CloudFunnelButton'
+import { resolveFleetTakeovers } from './utils/fleetTakeovers'
 import { useNavCustomization } from './context/NavCustomization'
 import { PrimaryNavRail } from './components/nav/PrimaryNavRail'
 import { resourceExpandedPath, resourceKindListNamespaceFilterTooltip, resourceKindListTitle, useResourceHostFeatures } from './integrations/resourceHosts'
@@ -95,7 +96,8 @@ import { Tooltip } from './components/ui/Tooltip'
 import { LargeClusterNamespacePicker } from './components/shared/LargeClusterNamespacePicker'
 import { SettingsDialog, type SettingsSectionId } from './components/settings/SettingsDialog'
 
-import type { APIResource, TopologyNode, GroupingMode, MainView, SelectedResource, SelectedHelmRelease, NodeKind, TopologyMode, Topology, K8sEvent } from './types'
+import type { APIResource, TopologyNode, GroupingMode, SelectedResource, SelectedHelmRelease, NodeKind, TopologyMode, Topology, K8sEvent } from './types'
+import { VIEW_SHORTCUT_KEYS, viewShortcutViews, type AppMainView } from './utils/viewShortcuts'
 import { createViewMemory } from './utils/viewMemory'
 import { createKindFilterStore } from './utils/kindFilterStore'
 import { kindToPluralWithGroup, pluralToKind, openExternal, apiVersionToGroup, relatedResourcePath, searchHitToSelectedResource, withCrossViewParams, writeViewParams, CROSS_VIEW_PARAMS, namespacesFromSearch } from './utils/navigation'
@@ -151,7 +153,7 @@ const FLEET_MODE_KINDS = new Set<NodeKind>([
 
 // Convert API resource name back to topology node ID prefix
 // Extended MainView type that includes traffic and cost
-type ExtendedMainView = MainView | 'traffic' | 'cost' | 'capacity' | 'cnpg' | 'velero' | 'substrate' | 'agent-sandbox' | 'kagent' | 'workload' | 'checks' | 'gitops' | 'compare' | 'helmCompare' | 'issues' | 'applications' | 'investigations'
+type ExtendedMainView = AppMainView
 
 // Views that have been laid out for phone width (640px and below). The rest
 // keep their desktop width on a phone and scroll sideways; add a view here in
@@ -383,6 +385,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const capabilities = useCapabilitiesContext()
   const openLocalTerminal = useOpenLocalTerminal()
   const navCustomization = useNavCustomization()
+  const checksDisabled = navCustomization.disabledFeatures?.includes('checks') ?? false
+  const trafficDisabled = navCustomization.disabledFeatures?.includes('traffic') ?? false
   // The AI panel is an absolute slot in the body frame (the column under the header):
   // it reserves a right gutter on the CONTENT only, so the navbar + nav rail stay
   // static. contentGutter is the docked panel width (0 when closed/overlay/maximized).
@@ -409,15 +413,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // callbacks aren't guaranteed idempotent (scope / flags / signed URLs can
   // shift between calls). undefined = not taken over → Radar renders the view
   // itself.
-  const takeover = useMemo(
-    () => ({
-      issues: navCustomization.fleetTakeoverHref?.('issues'),
-      gitops: navCustomization.fleetTakeoverHref?.('gitops'),
-      checks: navCustomization.fleetTakeoverHref?.('checks'),
-      certs: navCustomization.fleetTakeoverHref?.('certs'),
-    }),
-    [navCustomization],
-  )
+  const takeover = useMemo(() => resolveFleetTakeovers(navCustomization), [navCustomization])
   const rightsizingTakeover = useMemo(
     () => isRightsizingScanPath(location.pathname)
       ? navCustomization.fleetTakeoverHref?.('rightsizing', location.search)
@@ -977,24 +973,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
   const contextSwitcherRef = useRef<ContextSwitcherHandle>(null)
 
-  // View switching keyboard shortcuts
-  // `g`+mnemonic sequences cover every view. Numeric 1–N can't: there are 11
-  // views and only 9 single digits, so `10`/`11` never match a keypress (a
-  // KeyboardEvent.key is one character). `g`-prefixed mnemonics scale, are the
-  // GitHub/Linear convention, and their second keys are all distinct (no clash
-  // with the scoped `g g` table shortcut). The letters are fixed regardless of
-  // position, so reordering the rail never changes a shortcut.
-  const VIEW_SHORTCUT_KEYS: Record<ExtendedMainView, string> = {
-    home: 'g h', resources: 'g r', issues: 'g i', topology: 'g t',
-    applications: 'g a', timeline: 'g l', traffic: 'g f', helm: 'g m',
-    gitops: 'g o', checks: 'g u', cost: 'g c', capacity: 'g p',
-    // Non-rail views (reachable via deep links / actions, not the rail) get no
-    // dedicated mnemonic — listed for exhaustiveness so the type stays total.
-    workload: '', compare: '', helmCompare: '', investigations: '', cnpg: '', velero: '', substrate: '', 'agent-sandbox': '', kagent: '',
-  }
-  const views = Object.keys(VIEW_SHORTCUT_KEYS).filter(
-    (v): v is ExtendedMainView => VIEW_SHORTCUT_KEYS[v as ExtendedMainView] !== '',
-  )
+  // View switching keyboard shortcuts (see VIEW_SHORTCUT_KEYS in utils/viewShortcuts.ts)
+  const views = viewShortcutViews(VIEW_SHORTCUT_KEYS, navCustomization.disabledFeatures)
   useRegisterShortcuts([
     ...views.map((view) => ({
       id: `view-${view}`,
@@ -1950,10 +1930,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // Only badge-worthy findings, small next to the full scan (they grow with
   // broken references, not with the cluster), so they stay loaded app-wide: a
   // view that badges resources has them on arrival.
-  const audit = useAuditBadges(namespaces)
+  const audit = useAuditBadges(namespaces, { enabled: !checksDisabled })
   const auditSeverityMap = useMemo(
-    () => buildAuditSeverityMap(audit.data?.findings, audit.data?.checks),
-    [audit.data?.findings, audit.data?.checks],
+    () => (checksDisabled ? new Map() : buildAuditSeverityMap(audit.data?.findings, audit.data?.checks)),
+    [checksDisabled, audit.data?.findings, audit.data?.checks],
   )
   const topologyWithAudit = useMemo((): Topology | null => {
     if (!filteredTopology) return null
@@ -2341,7 +2321,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             // Upgrade impact lives under /checks, which a Cloud host takes
             // over wholesale — its fleet pages have no upgrade sub-route, so
             // the version line stays plain text there.
-            onNavigateToUpgradeImpact={takeover.checks ? undefined : () => {
+            onNavigateToUpgradeImpact={takeover.checks || checksDisabled ? undefined : () => {
               const newParams = new URLSearchParams()
               const globalNamespaces = searchParams.get('namespaces')
               if (globalNamespaces) newParams.set('namespaces', globalNamespaces)
@@ -2495,7 +2475,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                         showPolicyEffect={showPolicyEffect}
                         onShowPolicyEffectChange={setShowPolicyEffect}
                         showFleetMode={displayedTopology?.nodes?.some(n => FLEET_MODE_KINDS.has(n.kind as NodeKind)) ?? false}
-                        onNavigateToTraffic={() => setMainView('traffic')}
+                        onNavigateToTraffic={trafficDisabled ? undefined : () => setMainView('traffic')}
                         leadingSlot={
                           <FreshnessControl
                             mode="auto"

@@ -1,6 +1,8 @@
 import { useLocation, useNavigate } from "react-router-dom";
 import { useCapacityOverview } from "../../api/client";
 import { useConnection } from "../../context/ConnectionContext";
+import { useIsFeatureDisabled } from "../../context/NavCustomization";
+import { FeatureUnavailableState } from "../ui/FeatureUnavailableState";
 import type { SelectedResource } from "../../types";
 import { CapacityActivity } from "./CapacityActivity";
 import { CapacityDemand } from "./CapacityDemand";
@@ -27,6 +29,14 @@ interface CapacityViewProps {
  * apply here and is not forwarded.
  */
 export function CapacityView({ onOpenResource }: CapacityViewProps) {
+  const capacityDisabled = useIsFeatureDisabled("capacity");
+  if (capacityDisabled) {
+    return <FeatureUnavailableState feature="Capacity" />;
+  }
+  return <CapacityViewContent onOpenResource={onOpenResource} />;
+}
+
+function CapacityViewContent({ onOpenResource }: CapacityViewProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const route = parseCapacityRoute(location.pathname);
