@@ -31,6 +31,7 @@ func TestDisabledFeaturesRESTRoutes(t *testing.T) {
 		{http.MethodPost, "/api/opencost/application/trend", featureaccess.FeatureCost},
 		{http.MethodGet, "/api/opencost/workload/Deployment/default/web", featureaccess.FeatureCost},
 		{http.MethodGet, "/api/opencost/workload/Deployment/default/web/trend", featureaccess.FeatureCost},
+		{http.MethodPut, "/api/integrations/cost", featureaccess.FeatureCost},
 		// capacity
 		{http.MethodGet, "/api/capacity", featureaccess.FeatureCapacity},
 		{http.MethodGet, "/api/capacity/pools", featureaccess.FeatureCapacity},
