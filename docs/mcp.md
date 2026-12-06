@@ -127,7 +127,8 @@ Radar leaves disabled data out of REST responses and MCP tool results and
 refuses the feature's REST endpoints with HTTP 403 (`code: "feature_not_granted"`):
 
 - `cost`: Radar Cloud hides and refuses `get_cost` (rightsizing
-  `get_rightsizing` stays available); Radar refuses `/api/opencost/*`.
+  `get_rightsizing` stays available); Radar refuses `/api/opencost/*` and
+  `PUT /api/integrations/cost`.
 - `capacity`: has no dedicated MCP tool; Radar refuses `/api/capacity*` and
   omits Karpenter capacity state from `/api/capabilities`.
 - `checks`: Radar Cloud hides and refuses `get_cluster_audit`,

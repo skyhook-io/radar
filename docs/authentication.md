@@ -464,7 +464,7 @@ Radar Cloud (Hub) can turn off `cost`, `capacity`, `checks`, and `traffic` per o
 
 Because this header only removes endpoints and derived data—never grants access—Radar honors it per request without a trust check and advertises support via `features.disabledFeaturesHeader` in `/api/capabilities`:
 
-- `cost`: refuses `/api/opencost/*` with HTTP 403 (`{"error": "...", "code": "feature_not_granted", "feature": "cost"}`). Rightsizing (`/api/prometheus/rightsizing*`, `get_rightsizing`) stays available.
+- `cost`: refuses `/api/opencost/*` and `PUT /api/integrations/cost` with HTTP 403 (`{"error": "...", "code": "feature_not_granted", "feature": "cost"}`). Rightsizing (`/api/prometheus/rightsizing*`, `get_rightsizing`) stays available.
 - `capacity`: refuses `/api/capacity*` with HTTP 403 (`feature_not_granted`) and omits Karpenter capacity state from `/api/capabilities`.
 - `checks`: refuses `/api/audit*`, `/api/settings/audit`, `/api/upgrade-readiness`, and `/api/vulnerabilities*` with HTTP 403 (`feature_not_granted`), omits `audit` from `/api/settings`, omits `audit` and `cluster.upgradeReviewedThrough` from `/api/dashboard`, and omits audit summaries from AI/CNPG composite responses and MCP `get_resource`/`diagnose` results.
 - `traffic`: refuses `/api/traffic/*` (including `/api/traffic/flows/stream`) with HTTP 403 (`feature_not_granted`) and clears `trafficSummary` in `/api/dashboard`. Spec-derived Topology (`view=traffic`) and network trace (`/api/trace/*`) are not affected.
