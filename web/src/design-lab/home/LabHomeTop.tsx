@@ -154,8 +154,10 @@ function Meter({ label, request, usage, note, verb = 'requested' }: { label: str
   )
 }
 
-function Panel({ title, figure, sub, status, statusTone, children, onTitle }: {
+function Panel({ title, figure, sub, status, statusTone, border, children, onTitle }: {
   title: string
+  /** Red only when something in the panel is broken now; otherwise the plain border. */
+  border?: 'crit'
   figure: ReactNode
   sub: ReactNode
   status?: ReactNode
@@ -164,7 +166,7 @@ function Panel({ title, figure, sub, status, statusTone, children, onTitle }: {
   onTitle?: () => void
 }) {
   return (
-    <section className="min-w-0 rounded-xl bg-theme-surface p-5 shadow-theme-sm">
+    <section className={clsx('min-w-0 rounded-xl border bg-theme-surface p-5 shadow-theme-sm', border === 'crit' ? 'border-red-500/45' : 'border-theme-border')}>
       <div className="mb-3 flex items-baseline gap-3">
         <button type="button" onClick={onTitle} className="text-sm font-semibold text-theme-text-primary hover:underline">{title}</button>
         <span className="num text-2xl font-semibold leading-none tabular-nums text-theme-text-primary">{figure}</span>
@@ -265,6 +267,7 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
           sub={`of ${c.nodes.total} ready`}
           status={notHealthy ? `${notHealthy} not healthy` : skewNote}
           statusTone={notHealthy ? 'crit' : 'warn'}
+          border={notHealthy ? 'crit' : undefined}
           onTitle={() => onNavigateToKind('nodes')}
         >
           <div className="grid grid-cols-1 gap-x-8 gap-y-3 @[1120px]:grid-cols-[minmax(0,1fr)_240px]">

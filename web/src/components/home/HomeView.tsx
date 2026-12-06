@@ -378,6 +378,7 @@ export function ProblemsPanel({
   onNavigateToIssue,
   onResourceClick,
 }: ProblemsPanelProps) {
+  const lab = useLab()
   const unchecked = uncheckedLines.length > 0
   // While rows swap their age and chip for Investigate, those two lose their
   // tooltips: hovering them is what swaps them out, and the tooltip would open
@@ -403,7 +404,7 @@ export function ProblemsPanel({
   const countLabel = isLoading ? '...' : hasHardError ? 'error' : String(issueCount)
 
   return (
-    <div className="rounded-xl bg-theme-surface shadow-theme-sm flex flex-col lg:max-h-[calc(100vh-280px)] lg:sticky lg:top-0">
+    <div className={clsx('rounded-xl bg-theme-surface shadow-theme-sm flex flex-col lg:max-h-[calc(100vh-280px)] lg:sticky lg:top-0', lab.homeCards !== 'current' && 'border border-theme-border')}>
       <div className="flex items-center justify-between px-5 py-3 border-b border-theme-border/50 shrink-0">
         <div className="flex items-center gap-2">
           <AlertTriangle className={clsx('w-4 h-4', titleClass)} />
