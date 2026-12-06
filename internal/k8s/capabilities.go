@@ -273,7 +273,7 @@ type FeatureCapabilities struct {
 	ResourceActions              bool `json:"resourceActions"`          // GET /api/resource-actions and POST /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute,observe}
 	ServiceEndpointSlices        bool `json:"serviceEndpointSlices"`    // GET /api/services/{namespace}/{name}/endpointslices
 	TrafficRecords               bool `json:"trafficRecords"`           // GET /api/traffic/flows/records
-	SveltosDestinations          bool `json:"sveltosDestinations"`      // GET /api/sveltos/destinations
+	SveltosDelivery              bool `json:"sveltosDelivery"`          // GET /api/sveltos/{overview,profiles,managers} and resourceReadResponse.sveltos
 	GitOpsWriteEvidence          bool `json:"gitopsWriteEvidence"`      // POST /api/gitops/write-evidence
 	OwnerAccessGrantReview       bool `json:"ownerAccessGrantReview"`   // GET /api/cloud/owner-access/review
 	CloudClusterAccess           bool `json:"cloudClusterAccess"`       // GET /api/cloud/cluster-access

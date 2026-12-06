@@ -988,7 +988,11 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 
 			// ArgoCD routes
 			r.Get("/argo/destinations", s.handleArgoDestinations)
-			r.Get("/sveltos/destinations", s.handleSveltosDestinations)
+
+			// Sveltos read routes
+			r.Get("/sveltos/overview", s.handleSveltosOverview)
+			r.Get("/sveltos/profiles/{kind}/{namespace}/{name}", s.handleSveltosProfileDetail)
+			r.Get("/sveltos/managers", s.handleSveltosManagers)
 			s.bindAction(r, http.MethodPost, "/argo/applications/{namespace}/{name}/sync", resourceactions.ActionArgoAppSync, s.bindWrite(s.handleArgoSync))
 			s.bindAction(r, http.MethodPost, "/argo/applications/{namespace}/{name}/validate-resource", resourceactions.ActionArgoAppValidateResource, s.bindWrite(s.handleArgoValidateResource))
 			s.bindAction(r, http.MethodPost, "/argo/applications/{namespace}/{name}/refresh", resourceactions.ActionArgoAppRefresh, s.bindWrite(s.handleArgoRefresh))
@@ -1684,7 +1688,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		ServiceEndpointSlices:        true,
 		TrafficRecords:               true,
 		GitOpsWriteEvidence:          true,
-		SveltosDestinations:          true,
+		SveltosDelivery:              true,
 		GitOpsActionCapabilities:     true,
 		OwnerAccessGrantReview:       true,
 		CloudClusterAccess:           true,
@@ -1752,7 +1756,6 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	}
 	caps.CloudConnect = s.cloudConnectCapability()
 	caps.Features = advertisedFeatures()
-	caps.Features.SveltosDestinations = !s.noSveltosDestinations
 	caps.SveltosInstalled = sveltosInstalled(conn.Discovery())
 	caps.ReviewedActions = &pkgactions.ReviewedActionsCapability{
 		ContractVersion: pkgactions.ContractVersion,

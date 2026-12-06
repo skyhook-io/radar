@@ -250,7 +250,7 @@ export interface FeatureCapabilities {
   /** /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute,observe} */
   resourceActions?: boolean
   gitopsWriteEvidence?: boolean
-  sveltosDestinations?: boolean
+  sveltosDelivery?: boolean
   agentSigninCheck?: boolean
   serviceEndpointSlices?: boolean
   trafficRecords?: boolean
