@@ -167,7 +167,7 @@ function Panel({ title, figure, sub, status, statusTone, children, onTitle, clas
   onTitle?: () => void
 }) {
   return (
-    <section className={clsx('min-w-0 px-5 py-4', className)}>
+    <section className={clsx('min-w-0 px-5 py-4 @[1240px]:px-6 @[1600px]:px-8 @[1600px]:py-5', className)}>
       <div className="mb-2 flex items-baseline gap-3">
         <button type="button" onClick={onTitle} className="text-sm font-semibold text-theme-text-primary hover:underline">{title}</button>
         <span className="num text-2xl font-semibold leading-none tabular-nums text-theme-text-primary">{figure}</span>
@@ -423,7 +423,7 @@ function ClusterColumn({ data, freshness, radarVersion, vulnerabilityTools, onNa
   const name = isInCluster ? platform.name : headline
   const counts = withZeros(data.resourceCounts)
   return (
-    <section className="flex min-w-0 flex-col gap-2 border-b border-theme-border/60 px-5 py-4 @[1240px]:border-b-0 @[1240px]:border-r @[760px]:@max-[1239px]:col-span-2 @[760px]:@max-[1239px]:flex-row @[760px]:@max-[1239px]:items-center @[760px]:@max-[1239px]:gap-6">
+    <section className="flex min-w-0 flex-col gap-2 border-b border-theme-border/60 px-5 py-4 @[1240px]:px-6 @[1600px]:px-8 @[1600px]:py-5 @[1240px]:border-b-0 @[1240px]:border-r @[760px]:@max-[1239px]:col-span-2 @[760px]:@max-[1239px]:flex-row @[760px]:@max-[1239px]:items-center @[760px]:@max-[1239px]:gap-6">
       <div className="flex min-w-0 flex-1 flex-col gap-2">
       <div className="flex min-w-0 items-center gap-2 text-xs text-theme-text-secondary">
         {platform.icon ? <img src={platform.icon} alt="" className="h-4 w-4 object-contain" /> : <Server className="h-3.5 w-3.5 text-theme-text-tertiary" />}
