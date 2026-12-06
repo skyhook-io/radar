@@ -216,21 +216,21 @@ function AllResourcesCard({ namespaces, apiResources, onNavigate }: {
     objects += n
     if (n > 0) { kindsInUse++; if (r.isCrd) customInUse++ }
   }
-  // Kinds the sidebar hasn't counted yet (shown there as "–") make every sum a floor.
-  const floor = uncounted > 0 || (counts?.forbidden?.length ?? 0) > 0 ? '≥' : ''
+  // Kinds the sidebar hasn't loaded aren't counted, the same as the sidebar's own totals.
+  const caveat = uncounted > 0 || (counts?.forbidden?.length ?? 0) > 0 ? 'Kinds Radar hasn’t loaded yet, or can’t read, aren’t counted' : undefined
   return (
-    <LabCard compact title="All resources" art="resources" tone="info" status={apiResources ? `${custom.length} custom kinds` : undefined} linkedBody onNavigate={onNavigate}>
+    <LabCard compact title="All resources" art="resources" tone="info" status={apiResources ? `${listable.length} kinds installed` : undefined} linkedBody onNavigate={onNavigate}>
       <div className="grid grid-cols-2 gap-x-2">
-        <button type="button" onClick={onNavigate} className="-mx-1 min-w-0 rounded-md px-1 py-0.5 text-left hover:bg-theme-hover" title={floor ? 'Some kinds haven’t been counted yet' : undefined}>
-          <div className="num text-sm font-semibold leading-tight tabular-nums text-theme-text-primary">{counts ? `${floor}${objects.toLocaleString()}` : '–'}</div>
+        <button type="button" onClick={onNavigate} className="-mx-1 min-w-0 rounded-md px-1 py-0.5 text-left hover:bg-theme-hover" title={caveat}>
+          <div className="num text-sm font-semibold leading-tight tabular-nums text-theme-text-primary">{counts ? objects.toLocaleString() : '–'}</div>
           <div className="truncate text-[11px] text-theme-text-tertiary">objects</div>
         </button>
         <button type="button" onClick={onNavigate} className="-mx-1 min-w-0 rounded-md px-1 py-0.5 text-left hover:bg-theme-hover">
-          <div className="num text-sm font-semibold leading-tight tabular-nums text-theme-text-primary">{counts ? `${floor}${kindsInUse}` : '–'}</div>
+          <div className="num text-sm font-semibold leading-tight tabular-nums text-theme-text-primary">{counts ? kindsInUse : '–'}</div>
           <div className="truncate text-[11px] text-theme-text-tertiary">kinds in use</div>
         </button>
       </div>
-      {counts && <div className="mt-1.5 truncate text-[11px] text-theme-text-tertiary">{floor}{customInUse} custom kinds have objects</div>}
+      {counts && <div className="mt-1.5 truncate text-[11px] text-theme-text-tertiary">{customInUse} of {custom.length} custom kinds have objects</div>}
     </LabCard>
   )
 }

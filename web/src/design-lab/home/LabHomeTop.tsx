@@ -5,6 +5,7 @@ import { parseQuantity } from '@skyhook-io/k8s-ui/utils/format'
 import { coverageIsLowerBound, humanizeCode } from '../../components/capacity/shared'
 import type { ExtendedMainView } from '../../types'
 import { SplitBar, TONE_TEXT, type CardTone } from './LabCard'
+import { useWorkspaceNavigate } from '../../components/workspace/useWorkspaceNavigate'
 
 // Labels that name a node's pool, most specific first.
 const POOL_LABELS = [
@@ -109,7 +110,7 @@ function MiniMeter({ request, usage }: { request?: number; usage?: number }) {
   )
 }
 
-const POOL_GRID = 'grid grid-cols-[minmax(96px,150px)_minmax(0,1fr)_minmax(72px,120px)_minmax(72px,120px)] items-center gap-x-4'
+const POOL_GRID = 'grid grid-cols-[minmax(96px,170px)_minmax(0,1fr)_minmax(88px,180px)_minmax(88px,180px)] items-center gap-x-5'
 
 function PoolRow({ pool, requested, newestVersion }: { pool: Pool; requested?: { cpu?: number; memory?: number }; newestVersion?: string }) {
   const counts = pool.nodes.reduce<Record<NodeState, number>>((acc, n) => ({ ...acc, [n.state]: acc[n.state] + 1 }), { ready: 0, pressure: 0, cordoned: 0, notready: 0 })
@@ -148,26 +149,6 @@ function PoolRow({ pool, requested, newestVersion }: { pool: Pool; requested?: {
   )
 }
 
-function Meter({ label, request, usage, note, verb = 'requested' }: { label: string; request?: number; usage?: number; note?: string; verb?: string }) {
-  const req = request ?? 0
-  return (
-    <div>
-      <div className="flex items-baseline justify-between text-xs">
-        <span className="text-theme-text-secondary">{label}</span>
-        <span className="num tabular-nums text-theme-text-primary">
-          {request !== undefined ? `${Math.round(req)}% ${verb}` : '—'}
-          {usage !== undefined && <span className="text-theme-text-tertiary"> · <span className="font-semibold text-theme-text-primary">|</span> {Math.round(usage)}% in use</span>}
-        </span>
-      </div>
-      <div className="relative mt-1 h-2 rounded-full bg-theme-elevated">
-        <div className={clsx('absolute inset-y-0 left-0 rounded-full', req >= 90 ? 'bg-amber-500' : 'bg-sky-500/70')} style={{ width: `${Math.min(100, req)}%` }} />
-        {usage !== undefined && <div className="absolute -top-0.5 h-3 w-[2px] rounded bg-theme-text-primary" style={{ left: `${Math.min(100, usage)}%` }} />}
-      </div>
-      {note && <div className="mt-0.5 text-[11px] text-theme-text-tertiary">{note}</div>}
-    </div>
-  )
-}
-
 function Panel({ title, figure, sub, status, statusTone, border, children, onTitle }: {
   title: string
   /** Red only when something in the panel is broken now; otherwise the plain border. */
@@ -202,7 +183,13 @@ interface WorkloadRow {
   note?: string
   noteTone?: CardTone
   quiet?: number
+  /** Each problem in the note, opening the list filtered to it. */
+  links?: { text: string; tone: CardTone; open: () => void }[]
 }
+
+// The Resources list's own problem categories (resource-utils), so a link
+// opens the list filtered the way its Problems filter would.
+const POD_FAILING = ['CrashLoopBackOff', 'ImagePullBackOff', 'OOMKilled', 'Init Failed', 'Exit Code Error', 'Failed']
 
 export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNavigateToView, onNavigateToUpgradeImpact, fold, capacityEnabled }: {
   onNavigateToUpgradeImpact?: () => void
@@ -217,6 +204,8 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
 }) {
   const { data: nodes } = useResources<unknown>('nodes')
   const { data: nodeMetrics } = useTopNodeMetrics({ enabled: data.metricsServerAvailable })
+  const navigate = useWorkspaceNavigate()
+  const openProblems = (kind: string, problems: string[]) => () => navigate(`/resources/${kind}?problems=${encodeURIComponent(problems.join(','))}`)
   const { data: capacity } = useCapacityOverview({ enabled: !!capacityEnabled })
   const reservedByPool = useMemo(() => {
     const out = new Map<string, { cpu?: number; memory?: number }>()
@@ -242,18 +231,23 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
     () => ((nodes as any[] | undefined) ?? []).reduce((sum, n) => sum + (parseInt(n?.status?.allocatable?.pods ?? '0', 10) || 0), 0),
     [nodes],
   )
-  const podsPercent = podsAllocatable ? (c.pods.running / podsAllocatable) * 100 : undefined
 
   const scaledToZero = Math.max(0, c.deployments.total - c.deployments.available - c.deployments.unavailable)
   const h = data.health
   const rows: WorkloadRow[] = [
-    { label: 'Deployments', kind: 'deployments', ok: c.deployments.available, warn: 0, bad: c.deployments.unavailable, quiet: scaledToZero, total: c.deployments.total, note: [c.deployments.unavailable && `${c.deployments.unavailable} unavailable`, scaledToZero && `${scaledToZero} scaled to 0`].filter(Boolean).join(' · ') || undefined, noteTone: c.deployments.unavailable ? 'crit' : 'quiet' },
-    { label: 'StatefulSets', kind: 'statefulsets', ok: c.statefulSets.ready, warn: 0, bad: c.statefulSets.unready, total: c.statefulSets.total, note: c.statefulSets.unready ? `${c.statefulSets.unready} not ready` : undefined, noteTone: 'crit' },
-    { label: 'DaemonSets', kind: 'daemonsets', ok: c.daemonSets.ready, warn: c.daemonSets.unready, bad: 0, total: c.daemonSets.total, note: c.daemonSets.unready ? `${c.daemonSets.unready} not fully scheduled` : undefined, noteTone: 'warn' },
+    { label: 'Deployments', kind: 'deployments', ok: c.deployments.available, warn: 0, bad: c.deployments.unavailable, quiet: scaledToZero, total: c.deployments.total, note: [c.deployments.unavailable && `${c.deployments.unavailable} unavailable`, scaledToZero && `${scaledToZero} scaled to 0`].filter(Boolean).join(' · ') || undefined, noteTone: c.deployments.unavailable ? 'crit' : 'quiet', links: c.deployments.unavailable ? [{ text: `${c.deployments.unavailable} unavailable`, tone: 'crit', open: openProblems('deployments', ['Unavailable']) }] : undefined },
+    { label: 'StatefulSets', kind: 'statefulsets', ok: c.statefulSets.ready, warn: 0, bad: c.statefulSets.unready, total: c.statefulSets.total, note: c.statefulSets.unready ? `${c.statefulSets.unready} not ready` : undefined, noteTone: 'crit', links: c.statefulSets.unready ? [{ text: `${c.statefulSets.unready} not ready`, tone: 'crit', open: openProblems('statefulsets', ['Unavailable']) }] : undefined },
+    { label: 'DaemonSets', kind: 'daemonsets', ok: c.daemonSets.ready, warn: c.daemonSets.unready, bad: 0, total: c.daemonSets.total, note: c.daemonSets.unready ? `${c.daemonSets.unready} not fully scheduled` : undefined, noteTone: 'warn', links: c.daemonSets.unready ? [{ text: `${c.daemonSets.unready} not fully scheduled`, tone: 'warn', open: openProblems('daemonsets', ['Unavailable']) }] : undefined },
     { label: 'Jobs', kind: 'jobs', ok: c.jobs.total - c.jobs.active, warn: 0, bad: 0, quiet: c.jobs.active, total: c.jobs.total, note: [c.jobs.active && `${c.jobs.active} running`, c.jobs.failed && `${c.jobs.failed} failed pod runs`].filter(Boolean).join(' · ') || undefined, noteTone: c.jobs.failed ? 'warn' : 'quiet' },
     { label: 'CronJobs', kind: 'cronjobs', ok: c.cronJobs.total - (c.cronJobs.suspended ?? 0), warn: 0, bad: 0, quiet: c.cronJobs.suspended ?? 0, total: c.cronJobs.total, note: c.cronJobs.suspended ? `${c.cronJobs.suspended} suspended` : undefined, noteTone: 'quiet' },
-    { label: 'Pods', kind: 'pods', ok: h.healthy, warn: h.warning, bad: h.error, total: h.healthy + h.warning + h.error, note: [h.warning && `${h.warning} not ready`, h.error && `${h.error} failing`].filter(Boolean).join(' · ') || undefined, noteTone: h.error ? 'crit' : 'warn' },
-    ...(fold ? [{ label: 'Volume claims', kind: 'persistentvolumeclaims', ok: c.pvcs.bound, warn: c.pvcs.pending, bad: c.pvcs.unbound, total: c.pvcs.total, note: [c.pvcs.pending && `${c.pvcs.pending} pending`, c.pvcs.unbound && `${c.pvcs.unbound} lost`].filter(Boolean).join(' · ') || undefined, noteTone: c.pvcs.unbound ? 'crit' : 'warn' } as WorkloadRow] : []),
+    { label: 'Pods', kind: 'pods', ok: h.healthy, warn: h.warning, bad: h.error, total: h.healthy + h.warning + h.error, note: [h.warning && `${h.warning} not ready`, h.error && `${h.error} failing`].filter(Boolean).join(' · ') || undefined, noteTone: h.error ? 'crit' : 'warn', links: [
+      ...(h.warning ? [{ text: `${h.warning} not ready`, tone: 'warn' as CardTone, open: openProblems('pods', ['Not Ready', 'Unschedulable']) }] : []),
+      ...(h.error ? [{ text: `${h.error} failing`, tone: 'crit' as CardTone, open: openProblems('pods', POD_FAILING) }] : []),
+    ] },
+    ...(fold ? [{ label: 'Volume claims', kind: 'persistentvolumeclaims', ok: c.pvcs.bound, warn: c.pvcs.pending, bad: c.pvcs.unbound, total: c.pvcs.total, note: [c.pvcs.pending && `${c.pvcs.pending} pending`, c.pvcs.unbound && `${c.pvcs.unbound} lost`].filter(Boolean).join(' · ') || undefined, noteTone: c.pvcs.unbound ? 'crit' : 'warn', links: [
+      ...(c.pvcs.pending ? [{ text: `${c.pvcs.pending} pending`, tone: 'warn' as CardTone, open: () => onNavigateToKind('persistentvolumeclaims', undefined, { status: ['Pending'] }) }] : []),
+      ...(c.pvcs.unbound ? [{ text: `${c.pvcs.unbound} lost`, tone: 'crit' as CardTone, open: () => onNavigateToKind('persistentvolumeclaims', undefined, { status: ['Lost'] }) }] : []),
+    ] } as WorkloadRow] : []),
   ].filter((row) => row.total > 0) as WorkloadRow[]
   const workloadTotal = c.deployments.total + c.statefulSets.total + c.daemonSets.total + c.cronJobs.total
   const failing = c.deployments.unavailable + c.statefulSets.unready
@@ -286,7 +280,7 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
           border={notHealthy ? 'crit' : undefined}
           onTitle={() => onNavigateToKind('nodes')}
         >
-          <div className="grid grid-cols-1 gap-x-8 gap-y-3 @[1120px]:grid-cols-[minmax(0,1fr)_240px]">
+          <div>
             <div className="divide-y divide-theme-border/50">
               <div className={clsx(POOL_GRID, 'pb-1 text-[11px] text-theme-text-tertiary')}>
                 <span>Pool</span>
@@ -296,6 +290,18 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
               </div>
               {pools.length ? pools.slice(0, 6).map((pool) => <PoolRow key={pool.name} pool={pool} requested={reservedByPool.get(pool.name)} newestVersion={skew && skew.minVersion !== skew.maxVersion ? skew.maxVersion.replace(/^v/, '') : undefined} />) : <div className="py-6 text-xs text-theme-text-tertiary">Reading nodes…</div>}
               {pools.length > 6 && <div className="pt-1.5 text-xs text-theme-text-tertiary">+{pools.length - 6} more pools</div>}
+              {/* The whole cluster, as the last row of the same table: the pools above are where scheduling actually happens. */}
+              <div className={clsx(POOL_GRID, 'py-2')}>
+                <div className="min-w-0">
+                  <div className="truncate text-[13px] font-semibold text-theme-text-primary">All nodes</div>
+                  <div className="truncate text-[11px] text-theme-text-tertiary">{c.nodes.total} nodes</div>
+                </div>
+                <div className="truncate text-xs text-theme-text-secondary">
+                  {podsAllocatable ? (namespaces.length ? `${podsAllocatable} pod slots` : <><span className="num tabular-nums text-theme-text-primary">{c.pods.running}</span> of {podsAllocatable} pod slots used</>) : null}
+                </div>
+                <MiniMeter request={m?.cpu?.requestPercent} usage={m?.usageAvailable ? m?.cpu?.usagePercent : undefined} />
+                <MiniMeter request={m?.memory?.requestPercent} usage={m?.usageAvailable ? m?.memory?.usagePercent : undefined} />
+              </div>
               {fold && (waiting > 0 || capacityAction) && (
                 <button type="button" onClick={() => onNavigateToView('capacity')} className="flex w-full items-center gap-2 pt-2 text-left text-xs hover:underline">
                   <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
@@ -306,16 +312,12 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
                 </button>
               )}
             </div>
-            <div className="space-y-3">
-              <Meter label="CPU" request={m?.cpu?.requestPercent} usage={m?.usageAvailable ? m?.cpu?.usagePercent : undefined} />
-              <Meter label="Memory" request={m?.memory?.requestPercent} usage={m?.usageAvailable ? m?.memory?.usagePercent : undefined} />
-              <Meter label="Pod slots" request={namespaces.length ? undefined : podsPercent} verb="used" note={podsAllocatable ? (namespaces.length ? `${podsAllocatable} slots; pods outside the selected namespaces aren’t counted here` : `${c.pods.running} running pods, ${podsAllocatable} slots`) : undefined} />
-              <div className="flex flex-wrap gap-x-3 gap-y-1 pt-1 text-[11px] text-theme-text-tertiary">
-                <span className="inline-flex items-center gap-1"><span className="h-2.5 w-3 rounded-sm bg-sky-500/70" />requested</span>
-                <span className="inline-flex items-center gap-1"><span className="h-3 w-[2px] rounded bg-theme-text-primary" />in use</span>
-                {presentStates.filter((st) => st !== 'ready').map((st) => <Legend key={st} className={STATE_TILE[st]} label={STATE_LABEL[st]} />)}
-                {!data.metricsServerAvailable && <span>No in-use data (metrics-server absent)</span>}
-              </div>
+            <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-theme-text-tertiary">
+              <span className="inline-flex items-center gap-1"><span className="h-2.5 w-3 rounded-sm bg-sky-500/70" />requested</span>
+              <span className="inline-flex items-center gap-1"><span className="h-3 w-[2px] rounded bg-theme-text-primary" />in use</span>
+              {presentStates.filter((st) => st !== 'ready').map((st) => <Legend key={st} className={STATE_TILE[st]} label={STATE_LABEL[st]} />)}
+              {!data.metricsServerAvailable && <span>No in-use data (metrics-server absent)</span>}
+              {pools.length > 0 && reservedByPool.size === 0 && <span>Per-pool requests come from Capacity, which isn’t available here</span>}
             </div>
           </div>
         </Panel>
@@ -329,17 +331,37 @@ export function LabHomeTop({ data, namespaces, freshness, onNavigateToKind, onNa
         >
           <div className="space-y-1">
             {rows.map((row) => (
-              <button
+              <div
                 key={row.kind}
-                type="button"
+                role="button"
+                tabIndex={0}
                 onClick={() => onNavigateToKind(row.kind)}
-                className="grid w-full grid-cols-[96px_minmax(64px,1fr)_56px_minmax(0,116px)] items-center gap-3 rounded-md px-1.5 py-1.5 text-left hover:bg-theme-hover"
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onNavigateToKind(row.kind) } }}
+                className="grid w-full cursor-pointer grid-cols-[96px_minmax(64px,1fr)_56px_minmax(0,132px)] items-center gap-3 rounded-md px-1.5 py-1.5 text-left hover:bg-theme-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
                 <span className="text-[13px] text-theme-text-secondary">{row.label}</span>
                 <SplitBar parts={[{ value: row.ok, tone: 'ok' }, { value: row.quiet ?? 0, tone: 'quiet' }, { value: row.warn, tone: 'warn' }, { value: row.bad, tone: 'crit' }]} />
                 <span className="num text-right text-[13px] tabular-nums text-theme-text-primary">{row.bad + row.warn > 0 ? <>{row.ok}<span className="text-theme-text-tertiary">/{row.total}</span></> : row.total}</span>
-                <span className={clsx('truncate text-xs', TONE_TEXT[row.noteTone ?? 'quiet'])}>{row.note}</span>
-              </button>
+                {row.links?.length ? (
+                  <span className="flex min-w-0 gap-1.5 truncate text-xs">
+                    {row.links.map((link, i) => (
+                      <span key={link.text} className="contents">
+                        {i > 0 && <span className="text-theme-text-tertiary">·</span>}
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); link.open() }}
+                          className={clsx('rounded underline-offset-2 hover:underline', TONE_TEXT[link.tone])}
+                          title={`Show only these ${row.label.toLowerCase()}`}
+                        >
+                          {link.text}
+                        </button>
+                      </span>
+                    ))}
+                  </span>
+                ) : (
+                  <span className={clsx('truncate text-xs', TONE_TEXT[row.noteTone ?? 'quiet'])}>{row.note}</span>
+                )}
+              </div>
             ))}
           </div>
         </Panel>
