@@ -522,12 +522,10 @@ func rawTargetReason(
 ) string {
 	switch state {
 	case StateFailed:
-		if profileFailure != "" {
-			return profileFailure
-		}
-		if summaryFailure != "" {
-			return summaryFailure
-		}
+		// The most specific failure leads: Sveltos records its own bookkeeping
+		// errors (e.g. update conflicts) on the profile and summary while the
+		// actionable cause sits on the release or feature. Profile and summary
+		// failures are still reported in their own fields.
 		for _, r := range releases {
 			if r.FailureMessage != "" {
 				return fmt.Sprintf("%s/%s: %s", r.ReleaseNamespace, r.ReleaseName, r.FailureMessage)
@@ -543,6 +541,12 @@ func rawTargetReason(
 			if f.Failing {
 				return fmt.Sprintf("%s: %s", f.FeatureID, firstNonEmpty(f.FailureMessage, f.FailureReason, f.RawStatus))
 			}
+		}
+		if summaryFailure != "" {
+			return summaryFailure
+		}
+		if profileFailure != "" {
+			return profileFailure
 		}
 	case StateConflict, StateWouldConflict:
 		if len(conflicts) > 0 {

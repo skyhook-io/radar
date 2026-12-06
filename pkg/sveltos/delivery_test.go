@@ -1184,3 +1184,22 @@ func TestRepeatsFeatureFailureUsesClippedText(t *testing.T) {
 		}
 	}
 }
+
+func TestTargetReasonPrefersSpecificFailureOverBookkeeping(t *testing.T) {
+	conflict := `Operation cannot be fulfilled on clustersummaries.config.projectsveltos.io "podinfo-sveltos-spoke-b": the object has been modified`
+	releases := []HelmReleaseDetail{{ReleaseNamespace: "podinfo", ReleaseName: "podinfo", FailureMessage: `chart "podinfo" matching 99.0.0 not found`}}
+	features := []EffectiveFeature{{FeatureID: "Helm", Failing: true, FailureMessage: "helm install failed"}}
+
+	if got := rawTargetReason(StateFailed, "", true, conflict, conflict, "", features, releases, nil); got != `podinfo/podinfo: chart "podinfo" matching 99.0.0 not found` {
+		t.Fatalf("release failure should lead, got %q", got)
+	}
+	if got := rawTargetReason(StateFailed, "", true, conflict, "", "", features, nil, nil); got != "Helm: helm install failed" {
+		t.Fatalf("feature failure should lead over profile failure, got %q", got)
+	}
+	if got := rawTargetReason(StateFailed, "", true, conflict, "summary failed", "", nil, nil, nil); got != "summary failed" {
+		t.Fatalf("summary failure should lead over profile failure, got %q", got)
+	}
+	if got := rawTargetReason(StateFailed, "", true, conflict, "", "", nil, nil, nil); got != conflict {
+		t.Fatalf("profile failure is the fallback, got %q", got)
+	}
+}
