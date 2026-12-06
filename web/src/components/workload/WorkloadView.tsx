@@ -2527,7 +2527,7 @@ export function MetricsTabContent({
         {expanded
           ? <PrometheusChartsGrid {...workload} resource={resource} fill={false} showRightsizing={false} />
           : <DrawerMetricsContent {...workload} resource={resource} />}
-        <div className="px-4 pb-4">{rightsizing ?? <RightsizingStrip {...workload} />}</div>
+        <div className="px-4 pb-4 empty:hidden">{rightsizing ?? <RightsizingStrip {...workload} />}</div>
       </div>
     )
   }
@@ -2558,7 +2558,7 @@ function DrawerMetricsContent({
   const navigate = useNavigate()
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col">
       {['Deployment', 'StatefulSet', 'DaemonSet'].includes(kind) && (
         <div className="px-4 pt-3">
           <button className="text-xs text-accent hover:underline" onClick={() => navigate(`${buildWorkloadPath({ kind, namespace, name })}?tab=metrics&metricsRange=${chartRange}`)}>
@@ -2566,16 +2566,14 @@ function DrawerMetricsContent({
           </button>
         </div>
       )}
-      <div className="flex-1 min-h-0">
-        <PrometheusCharts
-          kind={kind}
-          namespace={namespace}
-          name={name}
-          showEmptyState
-          resource={resource}
-          onTimeRangeChange={setChartRange}
-        />
-      </div>
+      <PrometheusCharts
+        kind={kind}
+        namespace={namespace}
+        name={name}
+        showEmptyState
+        resource={resource}
+        onTimeRangeChange={setChartRange}
+      />
       {showRestartLane && (
         <div className="px-4 pb-4">
           <RestartEventLane kind={kind} namespace={namespace} name={name} range={chartRange} />

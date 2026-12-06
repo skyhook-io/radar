@@ -239,7 +239,7 @@ export function PrometheusChartsGrid({
         category={isWorkload ? "network_rx" : "cpu"}
       />
       {showRightsizing && status?.connected && isWorkload && (
-        <div className="px-4 pb-4"><RightsizingStrip kind={kind} namespace={namespace} name={name} /></div>
+        <div className="px-4 pb-4 empty:hidden"><RightsizingStrip kind={kind} namespace={namespace} name={name} /></div>
       )}
     </div>
   );
@@ -268,7 +268,7 @@ function PodCoverageNote({
   );
   const note = data ? describePodCoverage(data) : undefined;
   if (!note) return null;
-  return <p className="px-4 pb-4 text-xs text-theme-text-tertiary">{note}</p>;
+  return <p className="px-4 pt-2 pb-4 text-xs text-theme-text-tertiary">{note}</p>;
 }
 
 interface MetricsPanelProps {
@@ -330,7 +330,9 @@ function MetricsPanel({
         )}
       </header>
 
-      <div className="min-w-0">
+      {/* flex-1 keeps an empty sibling card aligned beside a populated chart in
+          the same CSS Grid row while letting all-empty rows collapse to py-6. */}
+      <div className="min-w-0 flex-1 flex flex-col">
         {isLoading ? (
           <PanelLoading />
         ) : error ? (
@@ -357,7 +359,11 @@ function MetricsPanel({
             )}
           </>
         ) : (
-          <PanelNoData hint={metrics?.hint} partial={metrics?.partial} />
+          <PanelNoData
+            hint={metrics?.hint}
+            partial={metrics?.partial}
+            pods={metrics?.pods}
+          />
         )}
       </div>
     </section>
@@ -400,11 +406,15 @@ function PanelLoading() {
 function PanelError({ message }: { message: string }) {
   return (
     <div
-      className={`flex flex-col items-center justify-center h-[240px] ${SEVERITY_TEXT.warning} text-xs px-3 text-center`}
+      role="alert"
+      className={`flex flex-1 flex-col items-center justify-center py-6 ${SEVERITY_TEXT.warning} text-xs px-3 text-center`}
     >
       Query failed
       <Tooltip content={message} wrapperClassName="!block w-full">
-        <span className="text-theme-text-quaternary mt-0.5 line-clamp-2">
+        <span
+          tabIndex={0}
+          className="text-theme-text-tertiary mt-0.5 line-clamp-2 focus:outline-none focus-visible:underline"
+        >
           {message}
         </span>
       </Tooltip>
@@ -412,15 +422,30 @@ function PanelError({ message }: { message: string }) {
   );
 }
 
-function PanelNoData({ hint, partial }: { hint?: string; partial?: boolean }) {
+function PanelNoData({
+  hint,
+  partial,
+  pods,
+}: {
+  hint?: string;
+  partial?: boolean;
+  pods?: number;
+}) {
+  const noPods = !partial && pods === 0;
+  const headline = partial
+    ? "No samples in a partial answer"
+    : noPods
+      ? "No current pods"
+      : "No data";
+  const visibleHint = noPods ? undefined : hint;
   return (
-    <div className="flex flex-col items-center justify-center h-[240px] text-theme-text-tertiary text-xs px-3 text-center">
-      {partial ? "No samples in a partial answer" : "No data"}
+    <div className="flex flex-1 flex-col items-center justify-center py-6 text-theme-text-secondary text-xs px-3 text-center">
+      {headline}
       {partial && (
-        <span className="text-theme-text-quaternary mt-1 max-w-xs">{PARTIAL_DATA_NOTE}</span>
+        <span className="text-theme-text-tertiary mt-1 max-w-xs">{PARTIAL_DATA_NOTE}</span>
       )}
-      {hint && (
-        <span className="text-theme-text-quaternary mt-1 max-w-xs">{hint}</span>
+      {visibleHint && (
+        <span className="text-theme-text-tertiary mt-1 max-w-xs">{visibleHint}</span>
       )}
     </div>
   );
