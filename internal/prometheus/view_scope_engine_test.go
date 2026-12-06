@@ -710,11 +710,16 @@ func TestEngineGKENativeRestartChartCountsCounterJump(t *testing.T) {
 		g.chartQuery("Deployment", "default", "app", prom.CategoryRestarts, &scope),
 	} {
 		rules += fmt.Sprintf(`  - expr: %q
+    eval_time: 30m
+    exp_samples:
+    - labels: '{container="web",namespace="default",pod="api"}'
+      value: 1
+  - expr: %q
     eval_time: 1h
     exp_samples:
-    - labels: '{namespace="default",pod="api"}'
-      value: 3
-`, q)
+    - labels: '{container="web",namespace="default",pod="api"}'
+      value: 4
+`, q, q)
 	}
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "rules.yml"), []byte(rules), 0644); err != nil {

@@ -93,12 +93,11 @@ func BuildScopedQueryFiltered(sel PodSelection, category MetricCategory, agg Agg
 			// fractions, which round() settles per pod before summing.
 			return fmt.Sprintf(`sum(round(increase(kube_pod_container_status_restarts_total{namespace='%s'%s%s}[1h])))`, ns, pods, filter.and(MetricContainerRestarts))
 		}
-		// The per-pod chart answers "when did this pod restart": changes()
-		// counts the transitions the samples show, which is what puts a step
-		// on the line at the moment it happened. On a fast crashloop it reads
-		// lower than the total above, which is the honest difference between
-		// counting events and counting restarts.
-		return fmt.Sprintf(`sum by (pod,namespace) (changes(kube_pod_container_status_restarts_total{namespace='%s'%s%s}[1h]))`, ns, pods, filter.and(MetricContainerRestarts))
+		// The per-pod chart reads the deduplicated cumulative restart counter
+		// per container and pod UID with an explicit 5m lookback bound; the
+		// handler converts it to monotonic in-window deltas so restarts are
+		// preserved across all time ranges.
+		return fmt.Sprintf(`max by (pod,namespace,container,uid) (last_over_time(kube_pod_container_status_restarts_total{namespace='%s'%s%s}[5m]))`, ns, pods, filter.and(MetricContainerRestarts))
 	case CategoryCPU:
 		return wrap(agg, rate("container_cpu_usage_seconds_total"))
 	case CategoryMemory:
