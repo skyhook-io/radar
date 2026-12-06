@@ -9,7 +9,7 @@ import {
   groupSveltosPlans, readSveltosApplied, readSveltosPlan, sveltosPlanSummary,
   type SveltosClusterReport, type SveltosPlanEntry,
 } from './sveltos-evidence'
-import type { SveltosAppliedGroup, SveltosClusterConfiguration } from './sveltos-clusters'
+import type { SveltosAppliedChart, SveltosAppliedGroup, SveltosAppliedResource, SveltosClusterConfiguration } from './sveltos-clusters'
 
 /** A source the host read, or why it couldn't. */
 export interface SveltosEvidenceSource<T> {
@@ -74,19 +74,29 @@ function PlanEntry({ entry }: { entry: SveltosPlanEntry }) {
   return <li>{detail ? <Disclosure summary={head}>{detail}</Disclosure> : <span className="pl-5">{head}</span>}</li>
 }
 
-function AppliedList({ applied }: { applied: SveltosAppliedGroup }) {
+/**
+ * Optional host renderers for an applied object's or Helm release's name, so a
+ * host that can reach the managed cluster (Radar Hub) can link it to the live
+ * object there and show its health. Without them the name is plain text.
+ */
+export interface SveltosAppliedRenderers {
+  renderAppliedResource?: (resource: SveltosAppliedResource, target: SveltosClusterRef) => ReactNode
+  renderAppliedChart?: (chart: SveltosAppliedChart, target: SveltosClusterRef) => ReactNode
+}
+
+function AppliedList({ applied, target, renderAppliedResource, renderAppliedChart }: { applied: SveltosAppliedGroup; target: SveltosClusterRef } & SveltosAppliedRenderers) {
   return (
     <ul className="space-y-0.5 text-xs text-theme-text-secondary">
       {applied.charts.map(chart => (
         <li key={`chart/${chart.namespace}/${chart.releaseName}`}>
-          Helm release <span className="text-theme-text-primary">{chart.namespace}/{chart.releaseName}</span>
+          Helm release {renderAppliedChart?.(chart, target) ?? <span className="text-theme-text-primary">{chart.namespace}/{chart.releaseName}</span>}
           {chart.chartVersion && ` · ${chart.chartVersion}`}{chart.repoURL && ` · ${chart.repoURL}`}
           {chart.lastAppliedTime && <> · applied <TimeValue timestamp={chart.lastAppliedTime} /></>}
         </li>
       ))}
       {applied.resources.map(resource => (
         <li key={`${resource.group ?? ''}/${resource.kind}/${resource.namespace ?? ''}/${resource.name}`}>
-          {resource.kind} <span className="text-theme-text-primary">{objectName(resource.namespace, resource.name)}</span>
+          {resource.kind} {renderAppliedResource?.(resource, target) ?? <span className="text-theme-text-primary">{objectName(resource.namespace, resource.name)}</span>}
           {resource.deploymentType === 'Local' && ' · on the management cluster'}
           {resource.lastAppliedTime && <> · applied <TimeValue timestamp={resource.lastAppliedTime} /></>}
         </li>
@@ -106,12 +116,12 @@ function appliedSummary(applied: SveltosAppliedGroup): string {
  * What Radar knows about one target beyond its delivery state: where it is in
  * a staged rollout, a dry run's plan, and the objects the profile applied there.
  */
-export function SveltosTargetEvidence({ profile, target, summary, sources }: {
+export function SveltosTargetEvidence({ profile, target, summary, sources, renderAppliedResource, renderAppliedChart }: {
   profile: SveltosProfile
   target: SveltosClusterRef
   summary?: SveltosClusterSummary
   sources: SveltosTargetEvidenceSources
-}) {
+} & SveltosAppliedRenderers) {
   const key = sveltosTargetKey(target)
   const dryRun = profile.spec?.syncMode === 'DryRun'
   const previous = !dryRun && sveltosRolloutPosition(profile, target, summary) === 'previous'
@@ -145,7 +155,7 @@ export function SveltosTargetEvidence({ profile, target, summary, sources }: {
         configurations?.unavailable ? <p className="text-theme-text-secondary">Applied objects unavailable: {configurations.unavailable}</p>
           : configurations?.loading ? <p className="text-theme-text-secondary">Reading applied objects…</p>
           : applied && (applied.resources.length > 0 || applied.charts.length > 0) && (
-            <Disclosure summary={<>Applied: {appliedSummary(applied)}</>}><AppliedList applied={applied} /></Disclosure>
+            <Disclosure summary={<>Applied: {appliedSummary(applied)}</>}><AppliedList applied={applied} target={target} renderAppliedResource={renderAppliedResource} renderAppliedChart={renderAppliedChart} /></Disclosure>
           )
       )}
     </div>
