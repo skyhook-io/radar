@@ -146,3 +146,57 @@ func TestSveltosClusterNotReadySummary(t *testing.T) {
 		t.Fatalf("not-ready SveltosCluster summary = %+v", s)
 	}
 }
+
+func TestSveltosSummaryConflictNotDuplicated(t *testing.T) {
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterSummary",
+		"metadata": map[string]any{"name": "podinfo-sveltos-spoke-a", "namespace": "fleet"},
+		"spec":     map[string]any{"clusterName": "spoke-a", "clusterNamespace": "fleet"},
+		"status": map[string]any{
+			"featureSummaries": []any{map[string]any{
+				"featureID":      "Helm",
+				"status":         "FailedNonRetriable",
+				"failureMessage": "cannot manage chart podinfo/podinfo. ClusterSummary winner-sveltos-spoke-a managing it.\n",
+			}},
+			"helmReleaseSummaries": []any{map[string]any{
+				"releaseNamespace": "podinfo",
+				"releaseName":      "podinfo",
+				"status":           "Conflict",
+				"conflictMessage":  "ClusterSummary winner-sveltos-spoke-a managing it",
+			}},
+		},
+	}}
+	if s := summarizeSveltosDelivery(u); s.Issue != "Helm release conflict" {
+		t.Fatalf("conflict-explained Helm failure should not duplicate feature failure, got %q", s.Issue)
+	}
+
+	u.Object["spec"].(map[string]any)["clusterProfileSpec"] = map[string]any{"syncMode": "DryRun"}
+	if s := summarizeSveltosDelivery(u); s.Issue != "Helm release would conflict" {
+		t.Fatalf("dry-run conflict issue = %q, want Helm release would conflict", s.Issue)
+	}
+}
+
+func TestSveltosSummaryAndDetailRedactSecrets(t *testing.T) {
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterSummary",
+		"metadata": map[string]any{"name": "apps-sveltos-spoke-a", "namespace": "fleet"},
+		"spec":     map[string]any{"clusterName": "spoke-a", "clusterNamespace": "fleet"},
+		"status": map[string]any{
+			"failureMessage": "install failed: password=example-password",
+			"featureSummaries": []any{map[string]any{
+				"featureID":      "Helm",
+				"status":         "Failed",
+				"failureMessage": "install app/web: password=example-password",
+			}},
+		},
+	}}
+	for _, level := range []VerbosityLevel{LevelSummary, LevelDetail, LevelCompact} {
+		raw, err := json.Marshal(MinifyUnstructured(u, level))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "example-password") {
+			t.Fatalf("verbosity %d leaked secret: %s", level, raw)
+		}
+	}
+}

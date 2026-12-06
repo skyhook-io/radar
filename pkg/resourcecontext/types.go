@@ -110,7 +110,7 @@ type ResourceContext struct {
 // SveltosContext holds bounded Sveltos delivery context attached to
 // ClusterProfile, Profile, and ClusterSummary resourceContext blocks.
 type SveltosContext struct {
-	Profile *SveltosProfileContext     `json:"profile,omitempty"`
+	Profile *SveltosProfileContext      `json:"profile,omitempty"`
 	Summary *sveltos.SummaryDrawerFacts `json:"summary,omitempty"`
 }
 

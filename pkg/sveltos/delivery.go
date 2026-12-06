@@ -79,26 +79,32 @@ func ReadDelivery(profile *unstructured.Unstructured, summaries []*unstructured.
 			Cleanup: []CleanupRecord{},
 		}
 	}
+	return readDeliveryIndexed(profile, ownedSummaries(profile, summaries), read, nil)
+}
+
+func ownedSummaries(profile *unstructured.Unstructured, summaries []*unstructured.Unstructured) []*unstructured.Unstructured {
+	uid := string(profile.GetUID())
+	if uid == "" {
+		return nil
+	}
 	var owned []*unstructured.Unstructured
-	if uid := string(profile.GetUID()); uid != "" {
-		for _, s := range summaries {
-			if !isSummaryObject(s) {
-				continue
-			}
-			for _, owner := range s.GetOwnerReferences() {
-				if string(owner.UID) == uid &&
-					resourceid.GroupFromAPIVersion(owner.APIVersion) == ConfigGroup &&
-					(owner.Kind == "ClusterProfile" || owner.Kind == "Profile") {
-					owned = append(owned, s)
-					break
-				}
+	for _, s := range summaries {
+		if !isSummaryObject(s) {
+			continue
+		}
+		for _, owner := range s.GetOwnerReferences() {
+			if string(owner.UID) == uid &&
+				resourceid.GroupFromAPIVersion(owner.APIVersion) == ConfigGroup &&
+				(owner.Kind == "ClusterProfile" || owner.Kind == "Profile") {
+				owned = append(owned, s)
+				break
 			}
 		}
 	}
-	return readDeliveryIndexed(profile, owned, read)
+	return owned
 }
 
-func readDeliveryIndexed(profile *unstructured.Unstructured, owned []*unstructured.Unstructured, read ScopeRead) Delivery {
+func readDeliveryIndexed(profile *unstructured.Unstructured, owned []*unstructured.Unstructured, read ScopeRead, redact func(string) string) Delivery {
 	profileSpec := nestedMap(profile.Object, "spec")
 	syncMode := nestedString(profileSpec, "syncMode")
 	dryRun := syncMode == "DryRun"
@@ -161,8 +167,9 @@ func readDeliveryIndexed(profile *unstructured.Unstructured, owned []*unstructur
 			nestedString(s.Object, "status", "suspensionReason") == "Cluster is paused" {
 			hasClusterPausedTarget = true
 		}
+		summaryDryRun := dryRun || nestedString(s.Object, "spec", "clusterProfileSpec", "syncMode") == "DryRun"
 		for _, item := range nestedSlice(s.Object, "status", "featureSummaries") {
-			if fm, ok := item.(map[string]any); ok && nestedString(fm, "status") == "FailedNonRetriable" {
+			if fm, ok := item.(map[string]any); ok && EffectiveFeatureState(fm, summaryDryRun).NonRetriable {
 				hasNonRetriableFailure = true
 			}
 		}
@@ -180,7 +187,7 @@ func readDeliveryIndexed(profile *unstructured.Unstructured, owned []*unstructur
 			if matched {
 				pf = profileFailures[key]
 			}
-			cleanup = append(cleanup, evaluateCleanupRecord(profile, profileSpec, dryRun, ref, s, pf, unmatched, cleaning))
+			cleanup = append(cleanup, evaluateCleanupRecord(profile, profileSpec, dryRun, ref, s, pf, unmatched, cleaning, redact))
 		}
 		if !matched {
 			continue
@@ -215,7 +222,7 @@ func readDeliveryIndexed(profile *unstructured.Unstructured, owned []*unstructur
 		}
 		summary := byTarget[key]
 		pf := profileFailures[key]
-		td := evaluateTarget(profile, profileSpec, dependsOn, dryRun, paused, ref, summary, pf, read)
+		td := evaluateTarget(profile, profileSpec, dependsOn, dryRun, paused, ref, summary, pf, read, redact)
 		if td.Detail.State != StateCleanup {
 			incrementStateCount(&counts, td.Detail.State)
 		}
@@ -279,14 +286,15 @@ func evaluateTarget(
 	summary *unstructured.Unstructured,
 	profileFailure string,
 	read ScopeRead,
+	redact func(string) string,
 ) TargetDelivery {
 	summaryDryRun := summary != nil && nestedString(summary.Object, "spec", "clusterProfileSpec", "syncMode") == "DryRun"
 	targetDryRun := profileDryRun || summaryDryRun
 
-	effective, featureDetails := evaluateFeatures(profileSpec, summary, targetDryRun)
+	effective, featureDetails := evaluateFeatures(profileSpec, summary, targetDryRun, redact)
 	// Release status badges reflect the summary snapshot's recorded syncMode,
 	// while target classification uses the combined profile/summary dry-run state.
-	helmDetails, conflicts := evaluateHelmReleases(summary, effective, summaryDryRun)
+	helmDetails, conflicts := evaluateHelmReleases(summary, effective, summaryDryRun, redact)
 
 	var absence TargetState
 	if summary == nil {
@@ -316,7 +324,7 @@ func evaluateTarget(
 	deps := meaningfulDependencies(rawDeps)
 	blockers := dependencyBlockers(deps, dependsOn)
 
-	reason := buildTargetReason(state, absence, summary != nil, profileFailure, summaryFailure, rawDeps, effective, helmDetails, conflicts)
+	reason := buildTargetReason(state, absence, summary != nil, profileFailure, summaryFailure, rawDeps, effective, helmDetails, conflicts, redact)
 
 	var targetLastApplied string
 	var targetNonRetriable bool
@@ -355,13 +363,13 @@ func evaluateTarget(
 			HelmTargets: HelmTargets(profile, summary),
 		},
 		SummaryPaused:          summaryPaused,
-		SummarySuspension:      truncateDiagnostic(summarySuspension, MaxDiagnosticBytes),
+		SummarySuspension:      clipDiagnostic(redact, summarySuspension, MaxDiagnosticBytes),
 		HasNonRetriableFailure: targetNonRetriable,
-		ClusterPausedReason:    truncateDiagnostic(clusterPausedReason, MaxDiagnosticBytes),
+		ClusterPausedReason:    clipDiagnostic(redact, clusterPausedReason, MaxDiagnosticBytes),
 		ModeNote:               summaryModeNote,
-		ProfileFailure:         truncateDiagnostic(profileFailure, MaxDiagnosticBytes),
-		SummaryFailure:         truncateDiagnostic(summaryFailure, MaxDiagnosticBytes),
-		Dependencies:           truncateDiagnostic(deps, MaxDiagnosticBytes),
+		ProfileFailure:         clipDiagnostic(redact, profileFailure, MaxDiagnosticBytes),
+		SummaryFailure:         clipDiagnostic(redact, summaryFailure, MaxDiagnosticBytes),
+		Dependencies:           clipDiagnostic(redact, deps, MaxDiagnosticBytes),
 		DependencyBlockers:     blockers,
 		Features:               featureDetails,
 		HelmReleases:           helmDetails,
@@ -384,18 +392,19 @@ func evaluateCleanupRecord(
 	summary *unstructured.Unstructured,
 	profileFailure string,
 	unmatched, cleaning bool,
+	redact func(string) string,
 ) CleanupRecord {
 	summaryDryRun := nestedString(summary.Object, "spec", "clusterProfileSpec", "syncMode") == "DryRun"
 	targetDryRun := profileDryRun || summaryDryRun
 
-	effective, _ := evaluateFeatures(profileSpec, summary, targetDryRun)
-	helmDetails, conflicts := evaluateHelmReleases(summary, effective, summaryDryRun)
+	effective, _ := evaluateFeatures(profileSpec, summary, targetDryRun, redact)
+	helmDetails, conflicts := evaluateHelmReleases(summary, effective, summaryDryRun, redact)
 	summaryFailure := nestedString(summary.Object, "status", "failureMessage")
 	rawDeps := strings.TrimSpace(nestedString(summary.Object, "status", "dependencies"))
 
 	failed := isTargetFailed(profileFailure, summaryFailure, effective, helmDetails, conflicts)
 	state := classifyTargetState(failed, len(conflicts) > 0, targetDryRun, "", cleaning, effective)
-	reason := buildTargetReason(state, "", true, profileFailure, summaryFailure, rawDeps, effective, helmDetails, conflicts)
+	reason := buildTargetReason(state, "", true, profileFailure, summaryFailure, rawDeps, effective, helmDetails, conflicts, redact)
 
 	return CleanupRecord{
 		Ref: ref,
@@ -496,8 +505,9 @@ func buildTargetReason(
 	features []EffectiveFeature,
 	releases []HelmReleaseDetail,
 	conflicts []rawHelmRelease,
+	redact func(string) string,
 ) string {
-	return truncateDiagnostic(rawTargetReason(state, absence, hasSummary, profileFailure, summaryFailure, rawDeps, features, releases, conflicts), MaxDiagnosticBytes)
+	return clipDiagnostic(redact, rawTargetReason(state, absence, hasSummary, profileFailure, summaryFailure, rawDeps, features, releases, conflicts), MaxDiagnosticBytes)
 }
 
 func rawTargetReason(

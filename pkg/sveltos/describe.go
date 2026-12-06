@@ -11,6 +11,12 @@ import (
 // Profile, ClusterSummary, and SveltosCluster objects without requiring any
 // secondary reads. Returns nil for nil or non-Sveltos objects.
 func DescribeObject(u *unstructured.Unstructured) *ResourceFacts {
+	return DescribeObjectRedacted(u, nil)
+}
+
+// DescribeObjectRedacted behaves like DescribeObject and runs redact over
+// free-text diagnostic fields before clipping.
+func DescribeObjectRedacted(u *unstructured.Unstructured, redact func(string) string) *ResourceFacts {
 	if u == nil {
 		return nil
 	}
@@ -18,17 +24,17 @@ func DescribeObject(u *unstructured.Unstructured) *ResourceFacts {
 	kind := u.GetKind()
 	switch {
 	case group == ConfigGroup && (kind == "ClusterProfile" || kind == "Profile"):
-		return &ResourceFacts{Profile: describeProfile(u)}
+		return &ResourceFacts{Profile: describeProfile(u, redact)}
 	case group == ConfigGroup && kind == "ClusterSummary":
-		return &ResourceFacts{Summary: describeSummary(u)}
+		return &ResourceFacts{Summary: describeSummary(u, redact)}
 	case group == ClusterGroup && kind == "SveltosCluster":
-		return &ResourceFacts{Cluster: describeCluster(u)}
+		return &ResourceFacts{Cluster: describeCluster(u, redact)}
 	default:
 		return nil
 	}
 }
 
-func describeProfile(u *unstructured.Unstructured) *ProfileDrawerFacts {
+func describeProfile(u *unstructured.Unstructured, redact func(string) string) *ProfileDrawerFacts {
 	syncMode := nestedString(u.Object, "spec", "syncMode")
 	pauseAnn := PauseAnnotationPresent(u)
 	paused := IsPaused(u)
@@ -41,7 +47,7 @@ func describeProfile(u *unstructured.Unstructured) *ProfileDrawerFacts {
 		tier = &v
 	}
 
-	specSummary, _ := extractSpecSummary(u)
+	specSummary, _ := extractSpecSummary(u, redact)
 
 	return &ProfileDrawerFacts{
 		MatchingCount:          len(matching),
@@ -59,7 +65,7 @@ func describeProfile(u *unstructured.Unstructured) *ProfileDrawerFacts {
 	}
 }
 
-func describeSummary(u *unstructured.Unstructured) *SummaryDrawerFacts {
+func describeSummary(u *unstructured.Unstructured, redact func(string) string) *SummaryDrawerFacts {
 	var target *ClusterRef
 	if ref, ok := SummaryTarget(u); ok {
 		target = &ref
@@ -68,22 +74,22 @@ func describeSummary(u *unstructured.Unstructured) *SummaryDrawerFacts {
 	syncMode := nestedString(specCopy, "syncMode")
 	dryRun := syncMode == "DryRun"
 
-	effective, features := evaluateFeatures(specCopy, u, dryRun)
-	helmReleases, _ := evaluateHelmReleases(u, effective, dryRun)
+	effective, features := evaluateFeatures(specCopy, u, dryRun, redact)
+	helmReleases, _ := evaluateHelmReleases(u, effective, dryRun, redact)
 
 	return &SummaryDrawerFacts{
 		Target:           target,
 		Paused:           IsPaused(u),
-		SuspensionReason: truncateDiagnostic(nestedString(u.Object, "status", "suspensionReason"), MaxDiagnosticBytes),
+		SuspensionReason: clipDiagnostic(redact, nestedString(u.Object, "status", "suspensionReason"), MaxDiagnosticBytes),
 		ModeNote:         ModeNote(syncMode),
-		FailureMessage:   truncateDiagnostic(nestedString(u.Object, "status", "failureMessage"), MaxDiagnosticBytes),
-		Dependencies:     truncateDiagnostic(meaningfulDependencies(strings.TrimSpace(nestedString(u.Object, "status", "dependencies"))), MaxDiagnosticBytes),
+		FailureMessage:   clipDiagnostic(redact, nestedString(u.Object, "status", "failureMessage"), MaxDiagnosticBytes),
+		Dependencies:     clipDiagnostic(redact, meaningfulDependencies(strings.TrimSpace(nestedString(u.Object, "status", "dependencies"))), MaxDiagnosticBytes),
 		Features:         features,
 		HelmReleases:     helmReleases,
 	}
 }
 
-func describeCluster(u *unstructured.Unstructured) *ClusterDrawerFacts {
+func describeCluster(u *unstructured.Unstructured, redact func(string) string) *ClusterDrawerFacts {
 	connStatus := nestedString(u.Object, "status", "connectionStatus")
 	failMsg := nestedString(u.Object, "status", "failureMessage")
 
@@ -108,7 +114,7 @@ func describeCluster(u *unstructured.Unstructured) *ClusterDrawerFacts {
 		Ready:               ready,
 		Disconnected:        disconnected,
 		ConnectionStatus:    connStatus,
-		FailureMessage:      truncateDiagnostic(failMsg, MaxDiagnosticBytes),
+		FailureMessage:      clipDiagnostic(redact, failMsg, MaxDiagnosticBytes),
 		KubernetesVersion:   nestedString(u.Object, "status", "version"),
 		Paused:              paused,
 		PullMode:            pullMode,

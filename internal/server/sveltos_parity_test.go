@@ -91,7 +91,7 @@ func newInMemoryMCPSession(t *testing.T, handler http.Handler, endpoint string, 
 	return session
 }
 
-func callMCPJSON(t *testing.T, session *mcpsdk.ClientSession, name string, args map[string]any, dst any) {
+func callMCPText(t *testing.T, session *mcpsdk.ClientSession, name string, args map[string]any) string {
 	t.Helper()
 	res, err := session.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: name, Arguments: args})
 	if err != nil {
@@ -113,8 +113,14 @@ func callMCPJSON(t *testing.T, session *mcpsdk.ClientSession, name string, args 
 	if !ok {
 		t.Fatalf("MCP %s(%v) returned %T, want TextContent", name, args, res.Content[0])
 	}
-	if err := json.Unmarshal([]byte(tc.Text), dst); err != nil {
-		t.Fatalf("unmarshal MCP %s response: %v\nbody: %s", name, err, tc.Text)
+	return tc.Text
+}
+
+func callMCPJSON(t *testing.T, session *mcpsdk.ClientSession, name string, args map[string]any, dst any) {
+	t.Helper()
+	text := callMCPText(t, session, name, args)
+	if err := json.Unmarshal([]byte(text), dst); err != nil {
+		t.Fatalf("unmarshal MCP %s response: %v\nbody: %s", name, err, text)
 	}
 }
 
@@ -535,6 +541,12 @@ func TestSveltosRESTMCPParityCoverageCapAndParentDenial(t *testing.T) {
 			"namespace":  ns,
 			"name":       "spoke",
 		})
+		// Leave ns-17 (a readable namespace past MCPSetLimit=16) without a
+		// ClusterSummary so uncapped ScopeRead must classify it as not-started
+		// rather than unknown.
+		if ns == "ns-17" {
+			continue
+		}
 		dynObjs = append(dynObjs, &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": sveltos.ConfigGroup + "/v1beta1",
 			"kind":       "ClusterSummary",
@@ -621,6 +633,16 @@ func TestSveltosRESTMCPParityCoverageCapAndParentDenial(t *testing.T) {
 					} else if ra.Namespace != "" && allowedSet[ra.Namespace] {
 						allowed = true
 					}
+				case "no-summary-list-user":
+					// Has ClusterProfile access and namespace visibility in allowedSet,
+					// but is explicitly denied list clustersummaries.
+					if ra.Group == sveltos.ConfigGroup && ra.Resource == "clustersummaries" && ra.Verb == "list" {
+						allowed = false
+					} else if ra.Group == sveltos.ConfigGroup && ra.Resource == "clusterprofiles" && ra.Namespace == "" {
+						allowed = true
+					} else if ra.Namespace != "" && allowedSet[ra.Namespace] {
+						allowed = true
+					}
 				case "summary-only-user":
 					// Can read ClusterSummaries in ns-00, but denied ClusterProfile GET/LIST.
 					if ra.Namespace == "ns-00" && ra.Resource != "clusterprofiles" {
@@ -660,12 +682,28 @@ func TestSveltosRESTMCPParityCoverageCapAndParentDenial(t *testing.T) {
 			UserHeader:   "X-Forwarded-User",
 			GroupsHeader: "X-Forwarded-Groups",
 		},
-		MCPHandler: mcp.NewHandler(),
+		MCPHandler:         mcp.NewHandler(),
+		MCPReadOnlyHandler: mcp.NewReadOnlyHandler(),
 	})
 	t.Cleanup(srv.Stop)
 
+	assertAbsenceStates := func(label string, targets []sveltos.TargetDetail) {
+		t.Helper()
+		states := map[string]sveltos.TargetState{}
+		for _, td := range targets {
+			states[td.Ref.Namespace] = td.State
+		}
+		if states["ns-17"] != sveltos.StateNotStarted {
+			t.Fatalf("%s ns-17 state = %q, want %q", label, states["ns-17"], sveltos.StateNotStarted)
+		}
+		if states["ns-18"] != sveltos.StateUnknown || states["ns-19"] != sveltos.StateUnknown {
+			t.Fatalf("%s unreadable states = (%q, %q), want unknown", label, states["ns-18"], states["ns-19"])
+		}
+	}
+
 	scopedHeaders := http.Header{"X-Forwarded-User": {"scoped-user"}}
 	scopedSession := newInMemoryMCPSession(t, srv.Handler(), "/mcp", scopedHeaders)
+	scopedROSession := newInMemoryMCPSession(t, srv.Handler(), "/mcp-readonly", scopedHeaders)
 
 	var restOverview sveltos.Overview
 	getRESTJSON(t, srv.Handler(), "/api/sveltos/overview?include=profiles", scopedHeaders, &restOverview)
@@ -673,9 +711,17 @@ func TestSveltosRESTMCPParityCoverageCapAndParentDenial(t *testing.T) {
 	if restCov == nil || restCov.Scope.Namespaces == nil || restCov.Scope.Namespaces.Count != 18 || len(restCov.Scope.Namespaces.Names) != 18 {
 		t.Fatalf("REST clustersummaries coverage = %+v, want 18 listed names", restCov)
 	}
-	if len(restOverview.Profiles) != 1 || restOverview.Profiles[0].Counts.Delivered != 18 || restOverview.Profiles[0].Counts.Unknown != 2 || !restOverview.Profiles[0].Partial {
-		t.Fatalf("REST overview profile = %+v, want 18 delivered + 2 unknown + partial", restOverview.Profiles)
+	if len(restOverview.Profiles) != 1 ||
+		restOverview.Profiles[0].Counts.Delivered != 17 ||
+		restOverview.Profiles[0].Counts.NotStarted != 1 ||
+		restOverview.Profiles[0].Counts.Unknown != 2 ||
+		!restOverview.Profiles[0].Partial {
+		t.Fatalf("REST overview profile = %+v, want 17 delivered + 1 not-started + 2 unknown + partial", restOverview.Profiles)
 	}
+
+	var restDetail sveltos.ProfileDetail
+	getRESTJSON(t, srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/fleet-app", scopedHeaders, &restDetail)
+	assertAbsenceStates("REST detail", restDetail.Targets)
 
 	var mcpList struct {
 		Summary         string                           `json:"summary"`
@@ -700,16 +746,17 @@ func TestSveltosRESTMCPParityCoverageCapAndParentDenial(t *testing.T) {
 	if !strings.Contains(mcpList.Summary, "Delivery status is partial") {
 		t.Fatalf("MCP list summary should carry partial delivery caveat: %q", mcpList.Summary)
 	}
-	// Delivery evaluation uses uncapped ScopeRead, so all 18 readable namespaces are delivered and 2 unknown.
+	// Delivery evaluation uses uncapped ScopeRead, so ns-17 is not-started, 17 are delivered, and 2 unknown.
 	if len(mcpList.Items) != 1 || mcpList.Items[0].Sveltos == nil ||
-		mcpList.Items[0].Sveltos.Counts.Delivered != 18 ||
+		mcpList.Items[0].Sveltos.Counts.Delivered != 17 ||
+		mcpList.Items[0].Sveltos.Counts.NotStarted != 1 ||
 		mcpList.Items[0].Sveltos.Counts.Unknown != 2 ||
 		!mcpList.Items[0].Sveltos.Partial ||
 		mcpList.Items[0].Sveltos.DeliveryLabel != restOverview.Profiles[0].DeliveryLabel {
 		t.Fatalf("MCP list_resources delivery mismatch: got %+v, REST=%+v", mcpList.Items, restOverview.Profiles[0])
 	}
 
-	// get_resource and diagnose also cap clustersummaries coverage at MCPSetLimit=16 while preserving exact 18/20 counts.
+	// get_resource and diagnose also cap clustersummaries coverage at MCPSetLimit=16 while preserving exact 17/1/2 counts and target states.
 	var mcpGet struct {
 		ResourceContext resourcecontext.ResourceContext `json:"resourceContext"`
 	}
@@ -722,8 +769,77 @@ func TestSveltosRESTMCPParityCoverageCapAndParentDenial(t *testing.T) {
 	if getCov == nil || getCov.Validate() != nil || getCov.Scope.Namespaces.Count != 18 || getCov.Scope.Namespaces.Names != nil {
 		t.Fatalf("MCP get_resource clustersummaries coverage = %+v, want count=18 names=nil", getCov)
 	}
-	if mcpGet.ResourceContext.Sveltos.Profile.Counts.Delivered != 18 || mcpGet.ResourceContext.Sveltos.Profile.Counts.Unknown != 2 {
-		t.Fatalf("MCP get_resource counts = %+v, want 18 delivered + 2 unknown", mcpGet.ResourceContext.Sveltos.Profile.Counts)
+	if mcpGet.ResourceContext.Sveltos.Profile.Counts.Delivered != 17 ||
+		mcpGet.ResourceContext.Sveltos.Profile.Counts.NotStarted != 1 ||
+		mcpGet.ResourceContext.Sveltos.Profile.Counts.Unknown != 2 {
+		t.Fatalf("MCP get_resource counts = %+v, want 17 delivered + 1 not-started + 2 unknown", mcpGet.ResourceContext.Sveltos.Profile.Counts)
+	}
+	assertAbsenceStates("MCP get_resource", mcpGet.ResourceContext.Sveltos.Profile.Targets)
+
+	var mcpDiag struct {
+		Sveltos *struct {
+			Profile *resourcecontext.SveltosProfileContext `json:"profile"`
+		} `json:"sveltos"`
+	}
+	callMCPJSON(t, scopedROSession, "diagnose", map[string]any{
+		"kind":      "ClusterProfile",
+		"group":     sveltos.ConfigGroup,
+		"namespace": "_",
+		"name":      "fleet-app",
+	}, &mcpDiag)
+	if mcpDiag.Sveltos == nil || mcpDiag.Sveltos.Profile == nil ||
+		mcpDiag.Sveltos.Profile.Counts.Delivered != 17 ||
+		mcpDiag.Sveltos.Profile.Counts.NotStarted != 1 ||
+		mcpDiag.Sveltos.Profile.Counts.Unknown != 2 {
+		t.Fatalf("MCP diagnose counts = %+v, want 17 delivered + 1 not-started + 2 unknown", mcpDiag.Sveltos)
+	}
+	assertAbsenceStates("MCP diagnose", mcpDiag.Sveltos.Profile.Targets)
+
+	// Authenticated /mcp and /mcp-readonly caller denied list clustersummaries:
+	// pins the namespace-visibility join policy shared with REST.
+	noSummaryListHeaders := http.Header{"X-Forwarded-User": {"no-summary-list-user"}}
+	var restDeniedSummaryList sveltos.Overview
+	getRESTJSON(t, srv.Handler(), "/api/sveltos/overview?include=profiles", noSummaryListHeaders, &restDeniedSummaryList)
+	if len(restDeniedSummaryList.Profiles) != 1 ||
+		restDeniedSummaryList.Profiles[0].Counts.Delivered != 17 ||
+		restDeniedSummaryList.Profiles[0].Counts.NotStarted != 1 ||
+		restDeniedSummaryList.Profiles[0].Counts.Unknown != 2 {
+		t.Fatalf("REST denied list clustersummaries overview = %+v", restDeniedSummaryList.Profiles)
+	}
+	for _, mount := range []string{"/mcp", "/mcp-readonly"} {
+		sess := newInMemoryMCPSession(t, srv.Handler(), mount, noSummaryListHeaders)
+		var listResp struct {
+			RelatedCoverage map[string]*resourceapi.Coverage `json:"relatedCoverage"`
+			Items           []aicontext.ResourceSummary      `json:"items"`
+		}
+		callMCPJSON(t, sess, "list_resources", map[string]any{
+			"kind":  "clusterprofiles",
+			"group": sveltos.ConfigGroup,
+		}, &listResp)
+		if len(listResp.Items) != 1 || listResp.Items[0].Sveltos == nil ||
+			listResp.Items[0].Sveltos.Counts.Delivered != 17 ||
+			listResp.Items[0].Sveltos.Counts.NotStarted != 1 ||
+			listResp.Items[0].Sveltos.Counts.Unknown != 2 {
+			t.Fatalf("%s denied list clustersummaries list_resources = %+v", mount, listResp.Items)
+		}
+		var diagResp struct {
+			Sveltos *struct {
+				Profile *resourcecontext.SveltosProfileContext `json:"profile"`
+			} `json:"sveltos"`
+		}
+		callMCPJSON(t, sess, "diagnose", map[string]any{
+			"kind":      "ClusterProfile",
+			"group":     sveltos.ConfigGroup,
+			"namespace": "",
+			"name":      "fleet-app",
+		}, &diagResp)
+		if diagResp.Sveltos == nil || diagResp.Sveltos.Profile == nil ||
+			diagResp.Sveltos.Profile.Counts.Delivered != 17 ||
+			diagResp.Sveltos.Profile.Counts.NotStarted != 1 ||
+			diagResp.Sveltos.Profile.Counts.Unknown != 2 {
+			t.Fatalf("%s denied list clustersummaries diagnose = %+v", mount, diagResp.Sveltos)
+		}
+		assertAbsenceStates(mount+" denied list clustersummaries", diagResp.Sveltos.Profile.Targets)
 	}
 
 	// Summary-only user diagnosing ClusterSummary gets summary facts + notice, without leaking denied parent ClusterProfile.
@@ -750,5 +866,202 @@ func TestSveltosRESTMCPParityCoverageCapAndParentDenial(t *testing.T) {
 	}
 	if !strings.Contains(deniedParentDiag.Sveltos.ParentProfileNotice, "could not be read") {
 		t.Fatalf("expected parentProfileNotice for denied parent, got %q", deniedParentDiag.Sveltos.ParentProfileNotice)
+	}
+}
+
+func TestSveltosMCPRedactsSecretsAcrossTools(t *testing.T) {
+	const literal = "example-password"
+	const boundaryLiteral = "boundary-secret-value"
+	longFailure := strings.Repeat("x", sveltos.MaxDiagnosticBytes-30) + "password=" + boundaryLiteral
+
+	dynObjs := []runtime.Object{
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+			"kind":       "ClusterProfile",
+			"metadata":   map[string]any{"name": "secret-app", "uid": "cp-secret"},
+			"spec":       map[string]any{"syncMode": "Continuous"},
+			"status": map[string]any{
+				"matchingClusters": []any{
+					map[string]any{
+						"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+						"kind":       "SveltosCluster",
+						"namespace":  "fleet",
+						"name":       "spoke-a",
+						"uid":        "uid-a",
+					},
+					map[string]any{
+						"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+						"kind":       "SveltosCluster",
+						"namespace":  "fleet",
+						"name":       "spoke-b",
+						"uid":        "uid-b",
+					},
+				},
+				"failedClusters": []any{
+					map[string]any{
+						"clusterRef": map[string]any{
+							"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+							"kind":       "SveltosCluster",
+							"namespace":  "fleet",
+							"name":       "spoke-b",
+							"uid":        "uid-b",
+						},
+						"failureMessage": "write failed: password=" + literal,
+					},
+				},
+			},
+		}},
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+			"kind":       "ClusterSummary",
+			"metadata": map[string]any{
+				"name":      "secret-app-sveltos-spoke-a",
+				"namespace": "fleet",
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+					"kind":       "ClusterProfile",
+					"name":       "secret-app",
+					"uid":        "cp-secret",
+				}},
+			},
+			"spec": map[string]any{
+				"clusterNamespace": "fleet",
+				"clusterName":      "spoke-a",
+				"clusterType":      "Sveltos",
+			},
+			"status": map[string]any{
+				"failureMessage": "install failed: password=" + literal,
+				"featureSummaries": []any{
+					map[string]any{
+						"featureID":      "Helm",
+						"status":         "Failed",
+						"failureMessage": longFailure,
+					},
+					map[string]any{
+						"featureID":      "Resources",
+						"status":         "Failed",
+						"failureMessage": "apply failed: password=" + literal,
+					},
+				},
+				"helmReleaseSummaries": []any{
+					map[string]any{
+						"releaseNamespace": "app",
+						"releaseName":      "web",
+						"status":           "Managing",
+						"failureMessage":   "chart auth failed: password=" + literal,
+					},
+					map[string]any{
+						"releaseNamespace": "app",
+						"releaseName":      "cache",
+						"status":           "Conflict",
+						"conflictMessage":  "managed with password=" + literal,
+					},
+				},
+			},
+		}},
+		// Unmatched ClusterSummary exercises CleanupRecord.Reason redaction.
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+			"kind":       "ClusterSummary",
+			"metadata": map[string]any{
+				"name":      "secret-app-sveltos-old",
+				"namespace": "fleet",
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+					"kind":       "ClusterProfile",
+					"name":       "secret-app",
+					"uid":        "cp-secret",
+				}},
+			},
+			"spec": map[string]any{
+				"clusterNamespace": "fleet",
+				"clusterName":      "spoke-old",
+				"clusterType":      "Sveltos",
+			},
+			"status": map[string]any{
+				"failureMessage": "cleanup failed: password=" + literal,
+			},
+		}},
+	}
+
+	setupSveltosParityCluster(t, nil, []string{"default", "fleet"}, dynObjs)
+
+	srv := server.New(server.Config{
+		DevMode:            true,
+		MCPHandler:         mcp.NewHandler(),
+		MCPReadOnlyHandler: mcp.NewReadOnlyHandler(),
+	})
+	t.Cleanup(srv.Stop)
+
+	session := newInMemoryMCPSession(t, srv.Handler(), "/mcp", nil)
+	roSession := newInMemoryMCPSession(t, srv.Handler(), "/mcp-readonly", nil)
+
+	cases := []struct {
+		label        string
+		session      *mcpsdk.ClientSession
+		tool         string
+		args         map[string]any
+		expectMarker bool
+	}{
+		{
+			label:        "get_resource(ClusterSummary)",
+			session:      session,
+			tool:         "get_resource",
+			args:         map[string]any{"kind": "ClusterSummary", "group": sveltos.ConfigGroup, "namespace": "fleet", "name": "secret-app-sveltos-spoke-a", "include": "issues"},
+			expectMarker: true,
+		},
+		{
+			label:        "diagnose(ClusterSummary)",
+			session:      session,
+			tool:         "diagnose",
+			args:         map[string]any{"kind": "ClusterSummary", "group": sveltos.ConfigGroup, "namespace": "fleet", "name": "secret-app-sveltos-spoke-a"},
+			expectMarker: true,
+		},
+		{
+			label:        "diagnose-readonly(ClusterSummary)",
+			session:      roSession,
+			tool:         "diagnose",
+			args:         map[string]any{"kind": "ClusterSummary", "group": sveltos.ConfigGroup, "namespace": "fleet", "name": "secret-app-sveltos-spoke-a"},
+			expectMarker: true,
+		},
+		{
+			label:        "get_resource(ClusterProfile)",
+			session:      session,
+			tool:         "get_resource",
+			args:         map[string]any{"kind": "ClusterProfile", "group": sveltos.ConfigGroup, "name": "secret-app", "include": "issues"},
+			expectMarker: true,
+		},
+		{
+			label:        "diagnose(ClusterProfile)",
+			session:      session,
+			tool:         "diagnose",
+			args:         map[string]any{"kind": "ClusterProfile", "group": sveltos.ConfigGroup, "namespace": "_", "name": "secret-app"},
+			expectMarker: true,
+		},
+		{
+			label:   "list_resources(clustersummaries)",
+			session: session,
+			tool:    "list_resources",
+			args:    map[string]any{"kind": "clustersummaries", "group": sveltos.ConfigGroup},
+		},
+		{
+			label:   "list_resources(clusterprofiles)",
+			session: session,
+			tool:    "list_resources",
+			args:    map[string]any{"kind": "clusterprofiles", "group": sveltos.ConfigGroup},
+		},
+	}
+
+	for _, tc := range cases {
+		raw := callMCPText(t, tc.session, tc.tool, tc.args)
+		if strings.Contains(raw, literal) {
+			t.Fatalf("%s leaked %q in serialized response:\n%s", tc.label, literal, raw)
+		}
+		if strings.Contains(raw, "boundary-secret") {
+			t.Fatalf("%s leaked boundary secret prefix in serialized response", tc.label)
+		}
+		if tc.expectMarker && !strings.Contains(raw, "[REDACTED]") {
+			t.Fatalf("%s expected [REDACTED] marker in response:\n%s", tc.label, raw)
+		}
 	}
 }

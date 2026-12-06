@@ -21,6 +21,24 @@ func TestEffectiveFeatureStateDryRunBenignRetry(t *testing.T) {
 		t.Fatalf("benign DryRun retry = %+v", benignRetry)
 	}
 
+	benignNonRetriable := EffectiveFeatureState(map[string]any{
+		"featureID":      "Helm",
+		"status":         "FailedNonRetriable",
+		"failureMessage": DryRunMessage,
+	}, true)
+	if benignNonRetriable.Failing || benignNonRetriable.Retrying || benignNonRetriable.NonRetriable || !benignNonRetriable.BenignDryRun || benignNonRetriable.DisplayStatus != "Dry run" || benignNonRetriable.FailureMessage != "" {
+		t.Fatalf("benign DryRun FailedNonRetriable = %+v", benignNonRetriable)
+	}
+
+	realNonRetriable := EffectiveFeatureState(map[string]any{
+		"featureID":      "Helm",
+		"status":         "FailedNonRetriable",
+		"failureMessage": "cannot manage chart",
+	}, true)
+	if !realNonRetriable.Failing || !realNonRetriable.NonRetriable || realNonRetriable.BenignDryRun {
+		t.Fatalf("real DryRun FailedNonRetriable = %+v", realNonRetriable)
+	}
+
 	realRetry := EffectiveFeatureState(map[string]any{
 		"featureID":           "Helm",
 		"status":              "Provisioning",
@@ -77,11 +95,13 @@ func TestEvaluateObjectIssuesReleaseFailedDedup(t *testing.T) {
 		"spec": map[string]any{"clusterNamespace": "fleet", "clusterName": "spoke-a", "clusterType": "Sveltos"},
 		"status": map[string]any{
 			"featureSummaries": []any{
-				map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "helm install failed: chart missing"},
+				map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "install app/web: chart missing"},
 			},
 			"helmReleaseSummaries": []any{
-				// Repeats the Helm feature failure suffix: should not emit duplicate SveltosReleaseFailed.
+				// Repeats the Helm feature failure naming app/web: suppressed.
 				map[string]any{"releaseNamespace": "app", "releaseName": "web", "status": "Managing", "failureMessage": "chart missing"},
+				// Same suffix on a different release: must still emit SveltosReleaseFailed.
+				map[string]any{"releaseNamespace": "app", "releaseName": "other", "status": "Managing", "failureMessage": "chart missing"},
 				// Distinct release failure: must emit SveltosReleaseFailed.
 				map[string]any{"releaseNamespace": "app", "releaseName": "worker", "status": "Managing", "failureMessage": "values render error"},
 			},
@@ -89,16 +109,122 @@ func TestEvaluateObjectIssuesReleaseFailedDedup(t *testing.T) {
 	}}
 	got := EvaluateObjectIssues(u, time.Now())
 	var reasons []string
+	var releaseMsgs []string
 	for _, f := range got {
 		reasons = append(reasons, f.Reason)
+		if f.Reason == "SveltosReleaseFailed" {
+			releaseMsgs = append(releaseMsgs, f.Message)
+		}
 	}
 	slices.Sort(reasons)
-	if !slices.Equal(reasons, []string{"SveltosFeatureFailed", "SveltosReleaseFailed"}) {
+	if !slices.Equal(reasons, []string{"SveltosFeatureFailed", "SveltosReleaseFailed", "SveltosReleaseFailed"}) {
 		t.Fatalf("reasons = %v, got %+v", reasons, got)
 	}
-	for _, f := range got {
-		if f.Reason == "SveltosReleaseFailed" && (!strings.Contains(f.Message, "app/worker") || !strings.Contains(f.Message, "values render error")) {
-			t.Fatalf("unexpected release failure message: %+v", f)
+	joined := strings.Join(releaseMsgs, "\n")
+	if strings.Contains(joined, "app/web") || !strings.Contains(joined, "app/other") || !strings.Contains(joined, "app/worker") {
+		t.Fatalf("unexpected release failure messages: %v", releaseMsgs)
+	}
+
+	// Bare suffix without release identity must not suppress release errors.
+	u.Object["status"].(map[string]any)["featureSummaries"] = []any{
+		map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "helm install failed: chart missing"},
+	}
+	u.Object["status"].(map[string]any)["helmReleaseSummaries"] = []any{
+		map[string]any{"releaseNamespace": "app", "releaseName": "web", "status": "Managing", "failureMessage": "chart missing"},
+	}
+	gotBare := EvaluateObjectIssues(u, time.Now())
+	var bareReasons []string
+	for _, f := range gotBare {
+		bareReasons = append(bareReasons, f.Reason)
+	}
+	slices.Sort(bareReasons)
+	if !slices.Equal(bareReasons, []string{"SveltosFeatureFailed", "SveltosReleaseFailed"}) {
+		t.Fatalf("bare suffix should not suppress SveltosReleaseFailed: %v", bareReasons)
+	}
+
+	// Keyed releaseNamespace/releaseName must match only that release, not chart=ns/name.
+	u.Object["status"].(map[string]any)["featureSummaries"] = []any{
+		map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "chart=podinfo/podinfo, releaseNamespace=team-a, releaseName=web: timeout"},
+	}
+	u.Object["status"].(map[string]any)["helmReleaseSummaries"] = []any{
+		map[string]any{"releaseNamespace": "team-a", "releaseName": "web", "status": "Managing", "failureMessage": "timeout"},
+		map[string]any{"releaseNamespace": "podinfo", "releaseName": "podinfo", "status": "Managing", "failureMessage": "timeout"},
+	}
+	gotKeyed := EvaluateObjectIssues(u, time.Now())
+	var keyedReleases []string
+	for _, f := range gotKeyed {
+		if f.Reason == "SveltosReleaseFailed" {
+			keyedReleases = append(keyedReleases, f.Message)
+		}
+	}
+	if len(keyedReleases) != 1 || !strings.Contains(keyedReleases[0], "podinfo/podinfo") {
+		t.Fatalf("expected only podinfo/podinfo release failure, got %v", keyedReleases)
+	}
+}
+
+func TestEvaluateObjectIssuesHelmConflictEmptyNamespaceFingerprint(t *testing.T) {
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterSummary",
+		"metadata":   map[string]any{"name": "apps-sveltos-spoke-a", "namespace": "fleet"},
+		"spec":       map[string]any{"clusterNamespace": "fleet", "clusterName": "spoke-a", "clusterType": "Sveltos"},
+		"status": map[string]any{
+			"helmReleaseSummaries": []any{
+				map[string]any{"releaseNamespace": "", "releaseName": "chart", "status": "Conflict", "conflictMessage": "ClusterSummary other managing it"},
+			},
+		},
+	}}
+	got := EvaluateObjectIssues(u, time.Now())
+	if len(got) != 1 || got[0].Reason != "SveltosHelmConflict" || got[0].Fingerprint != "/chart" {
+		t.Fatalf("conflict finding = %+v, want Fingerprint=/chart", got)
+	}
+	if !strings.Contains(got[0].Message, "Helm release chart,") || strings.Contains(got[0].Message, "/chart") {
+		t.Fatalf("conflict display name = %q, want bare chart name", got[0].Message)
+	}
+
+	u.Object["spec"].(map[string]any)["clusterProfileSpec"] = map[string]any{"syncMode": "DryRun"}
+	gotDry := EvaluateObjectIssues(u, time.Now())
+	if len(gotDry) != 1 || gotDry[0].Reason != "SveltosHelmWouldConflict" || gotDry[0].Fingerprint != "/chart" {
+		t.Fatalf("dry-run conflict finding = %+v, want Fingerprint=/chart", gotDry)
+	}
+}
+
+func TestDiagnosticRedactionRunsBeforeClipping(t *testing.T) {
+	// Place a secret across the truncation cut point (MaxDiagnosticBytes - len(diagnosticTruncatedSuffix))
+	// so clipping before redaction would leave a leaked prefix like "password=exa".
+	secret := "password=example-password"
+	longMsg := strings.Repeat("a", MaxDiagnosticBytes-len(diagnosticTruncatedSuffix)-12) + secret
+	redact := func(s string) string {
+		return strings.ReplaceAll(s, secret, "password= [REDACTED]")
+	}
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterSummary",
+		"metadata":   map[string]any{"name": "apps-sveltos-spoke-a", "namespace": "fleet"},
+		"spec":       map[string]any{"clusterNamespace": "fleet", "clusterName": "spoke-a", "clusterType": "Sveltos"},
+		"status": map[string]any{
+			"failureMessage": longMsg,
+			"featureSummaries": []any{
+				map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": longMsg},
+			},
+		},
+	}}
+	facts := DescribeObjectRedacted(u, redact)
+	if facts == nil || facts.Summary == nil {
+		t.Fatal("missing summary facts")
+	}
+	for _, field := range []string{facts.Summary.FailureMessage, facts.Summary.Features[0].FailureMessage} {
+		if strings.Contains(field, "exa") || !strings.Contains(field, "password= [") {
+			t.Fatalf("redaction did not run before clipping: tail=%q", field[max(0, len(field)-64):])
+		}
+	}
+	findings := EvaluateObjectIssuesRedacted(u, time.Now(), redact)
+	if len(findings) != 2 {
+		t.Fatalf("findings = %+v, want 2", findings)
+	}
+	for _, f := range findings {
+		if strings.Contains(f.Message, "exa") || !strings.Contains(f.Message, "password= [") {
+			t.Fatalf("issue finding leaked clipped secret prefix: %+v", f)
 		}
 	}
 }

@@ -203,8 +203,13 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 				continue
 			}
 			if isSveltosIssueKind(gvr.Group, kind) {
-				out = append(out, detectSveltosIssues(gvr, kind, u)...)
-				continue
+				if sveltosIssues := detectSveltosIssues(gvr, kind, u); len(sveltosIssues) > 0 {
+					out = append(out, sveltosIssues...)
+					continue
+				}
+				if sveltosSuppressesGenericConditions(gvr.Group, kind) {
+					continue
+				}
 			}
 			if curated := detectCuratedConditionIssues(gvr, kind, u); len(curated) > 0 {
 				out = append(out, curated...)

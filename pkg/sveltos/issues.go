@@ -61,6 +61,12 @@ func SummaryOwner(summary *unstructured.Unstructured) (kind, namespace, name, ui
 // EvaluateObjectIssues derives single-object operational findings for
 // SveltosCluster, ClusterSummary, ClusterProfile, and Profile objects.
 func EvaluateObjectIssues(u *unstructured.Unstructured, now time.Time) []ObjectFinding {
+	return EvaluateObjectIssuesRedacted(u, now, nil)
+}
+
+// EvaluateObjectIssuesRedacted behaves like EvaluateObjectIssues and runs
+// redact over free-text diagnostic fields before clipping.
+func EvaluateObjectIssuesRedacted(u *unstructured.Unstructured, now time.Time, redact func(string) string) []ObjectFinding {
 	if u == nil {
 		return nil
 	}
@@ -68,18 +74,18 @@ func EvaluateObjectIssues(u *unstructured.Unstructured, now time.Time) []ObjectF
 	kind := u.GetKind()
 	switch {
 	case group == ClusterGroup && kind == "SveltosCluster":
-		return evaluateClusterIssues(u, now)
+		return evaluateClusterIssues(u, now, redact)
 	case group == ConfigGroup && kind == "ClusterSummary":
-		return evaluateSummaryIssues(u)
+		return evaluateSummaryIssues(u, redact)
 	case group == ConfigGroup && (kind == "ClusterProfile" || kind == "Profile"):
-		return evaluateProfileIssues(u)
+		return evaluateProfileIssues(u, redact)
 	default:
 		return nil
 	}
 }
 
-func evaluateClusterIssues(u *unstructured.Unstructured, now time.Time) []ObjectFinding {
-	c := describeCluster(u)
+func evaluateClusterIssues(u *unstructured.Unstructured, now time.Time, redact func(string) string) []ObjectFinding {
+	c := describeCluster(u, redact)
 	switch {
 	case c.ConnectionStatus == "Down":
 		message := fmt.Sprintf("Sveltos can't reach cluster %s/%s, so it can't deliver or update profiles there.", u.GetNamespace(), u.GetName())
@@ -106,11 +112,11 @@ func evaluateClusterIssues(u *unstructured.Unstructured, now time.Time) []Object
 	}
 }
 
-func evaluateSummaryIssues(u *unstructured.Unstructured) []ObjectFinding {
+func evaluateSummaryIssues(u *unstructured.Unstructured, redact func(string) string) []ObjectFinding {
 	var out []ObjectFinding
 	subject := summarySubject(u)
 
-	summaryFailure := truncateDiagnostic(nestedString(u.Object, "status", "failureMessage"), MaxDiagnosticBytes)
+	summaryFailure := clipDiagnostic(redact, nestedString(u.Object, "status", "failureMessage"), MaxDiagnosticBytes)
 	if summaryFailure != "" {
 		out = append(out, ObjectFinding{
 			Reason:  "SveltosSummaryFailure",
@@ -120,8 +126,8 @@ func evaluateSummaryIssues(u *unstructured.Unstructured) []ObjectFinding {
 
 	specCopy := nestedMap(u.Object, "spec", "clusterProfileSpec")
 	dryRun := nestedString(specCopy, "syncMode") == "DryRun"
-	effective, _ := evaluateFeatures(specCopy, u, dryRun)
-	helmDetails, conflicts := evaluateHelmReleases(u, effective, dryRun)
+	effective, _ := evaluateFeatures(specCopy, u, dryRun, redact)
+	helmDetails, conflicts := evaluateHelmReleases(u, effective, dryRun, redact)
 
 	helmFeatureEmitted := false
 	for _, ef := range effective {
@@ -139,7 +145,7 @@ func evaluateSummaryIssues(u *unstructured.Unstructured) []ObjectFinding {
 		if ef.NonRetriable {
 			message = fmt.Sprintf("%s: %s delivery failed and Sveltos will not retry it.", subject, id)
 		}
-		if detail := truncateDiagnostic(ef.FailureMessage, MaxDiagnosticBytes); detail != "" {
+		if detail := clipDiagnostic(redact, ef.FailureMessage, MaxDiagnosticBytes); detail != "" {
 			message += " " + detail
 		}
 		if id == "Helm" {
@@ -153,13 +159,13 @@ func evaluateSummaryIssues(u *unstructured.Unstructured) []ObjectFinding {
 	}
 
 	for _, rel := range helmDetails {
-		ref := helmReleaseRef(rel.ReleaseNamespace, rel.ReleaseName)
+		display := helmReleaseRef(rel.ReleaseNamespace, rel.ReleaseName)
 		if rel.RawStatus == "Conflict" {
 			reason := "SveltosHelmConflict"
-			message := fmt.Sprintf("%s: another profile manages Helm release %s, so this one can't.", subject, ref)
+			message := fmt.Sprintf("%s: another profile manages Helm release %s, so this one can't.", subject, display)
 			if dryRun {
 				reason = "SveltosHelmWouldConflict"
-				message = fmt.Sprintf("%s: Helm release %s would conflict with another profile if applied.", subject, ref)
+				message = fmt.Sprintf("%s: Helm release %s would conflict with another profile if applied.", subject, display)
 			}
 			if rel.ConflictMessage != "" {
 				message += " " + rel.ConflictMessage
@@ -167,22 +173,22 @@ func evaluateSummaryIssues(u *unstructured.Unstructured) []ObjectFinding {
 			out = append(out, ObjectFinding{
 				Reason:      reason,
 				Message:     message,
-				Fingerprint: ref,
+				Fingerprint: rel.ReleaseNamespace + "/" + rel.ReleaseName,
 			})
 		}
 		if rel.FailureMessage != "" && !(helmFeatureEmitted && rel.RepeatsFeatureFailure) {
 			out = append(out, ObjectFinding{
 				Reason:      "SveltosReleaseFailed",
-				Message:     fmt.Sprintf("%s: Helm release %s failed. %s", subject, ref, rel.FailureMessage),
-				Fingerprint: "release/" + ref,
+				Message:     fmt.Sprintf("%s: Helm release %s failed. %s", subject, display, rel.FailureMessage),
+				Fingerprint: "release/" + display,
 			})
 		}
 	}
 	return out
 }
 
-func evaluateProfileIssues(u *unstructured.Unstructured) []ObjectFinding {
-	d := ReadDelivery(u, nil, ScopeRead{})
+func evaluateProfileIssues(u *unstructured.Unstructured, redact func(string) string) []ObjectFinding {
+	d := readDeliveryIndexed(u, nil, ScopeRead{}, redact)
 	profileLabel := "ClusterProfile " + u.GetName()
 	if u.GetKind() == "Profile" {
 		profileLabel = "Profile " + u.GetNamespace() + "/" + u.GetName()

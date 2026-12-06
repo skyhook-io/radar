@@ -1315,7 +1315,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 		result["nodeCertificateReport"] = nodeCertificateReport
 	}
 	if includes["issues"] || includes["scheduling-blocker"] {
-		attachRelatedIssueDetails(result, issueRows)
+		attachRelatedIssueDetails(result, redactSveltosIssueRows(rawObj, issueRows))
 	}
 	if resourceCtx != nil {
 		result["resourceContext"] = resourceCtx

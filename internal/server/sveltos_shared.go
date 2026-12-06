@@ -104,6 +104,7 @@ func ReadSveltosProfilesDelivery(
 	profiles []*unstructured.Unstructured,
 	requested []string,
 	setLimit int,
+	redact func(string) string,
 ) (overview sveltos.Overview, summariesCoverage *resourceapi.Coverage, changed bool) {
 	sumRead := readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterSummaries, requested)
 	if sumRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
@@ -128,6 +129,7 @@ func ReadSveltosProfilesDelivery(
 		IncludeProfiles: true,
 		Coverage:        coverage,
 		ByteBudget:      0,
+		Redact:          redact,
 	}
 	if kindPlural == "profiles" {
 		in.Profiles = profiles
@@ -155,6 +157,7 @@ func ReadSveltosProfileDetail(
 	pinnedTarget *sveltos.TargetKey,
 	limit int,
 	setLimit int,
+	redact func(string) string,
 ) (detail sveltos.ProfileDetail, changed bool, err error) {
 	if profile == nil {
 		return sveltos.ProfileDetail{}, false, nil
@@ -183,6 +186,7 @@ func ReadSveltosProfileDetail(
 		Limit:         limit,
 		Coverage:      coverage,
 		ByteBudget:    sveltosProfileDetailByteBudget,
+		Redact:        redact,
 	})
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		return sveltos.ProfileDetail{}, true, nil

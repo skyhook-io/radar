@@ -191,7 +191,7 @@ func BuildOverview(in OverviewInput) Overview {
 			if uid := string(p.GetUID()); uid != "" {
 				owned = byOwner[uid]
 			}
-			d := readDeliveryIndexed(p, owned, in.SummariesRead)
+			d := readDeliveryIndexed(p, owned, in.SummariesRead, in.Redact)
 
 			var scoped *ScopedProfileView
 			var projected []TargetSummary
@@ -371,7 +371,7 @@ func buildRegistrationOverviews(in OverviewInput) []RegistrationOverview {
 			Name:      name,
 			UID:       string(sc.GetUID()),
 		}
-		facts := describeCluster(sc)
+		facts := describeCluster(sc, in.Redact)
 		var labels map[string]string
 		if l := sc.GetLabels(); len(l) > 0 {
 			labels = maps.Clone(l)

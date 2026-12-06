@@ -450,6 +450,8 @@ type OverviewInput struct {
 	Coverage                     map[string]*resourceapi.Coverage
 	// ByteBudget caps the serialized Overview JSON size. 0 disables packing truncation.
 	ByteBudget int
+	// Redact, when non-nil, scrubs free-text diagnostic fields before clipping.
+	Redact func(string) string
 }
 
 // OverviewCounts reports exact pre-truncation totals across the overview.
@@ -493,6 +495,8 @@ type ProfileDetailInput struct {
 	// ByteBudget caps the serialized ProfileDetail JSON size. Defaults to
 	// DefaultByteBudget when <= 0 and is floored at MinByteBudget.
 	ByteBudget int
+	// Redact, when non-nil, scrubs free-text diagnostic fields before clipping.
+	Redact func(string) string
 }
 
 // LabelSelectorRequirement mirrors a Kubernetes label selector match expression.

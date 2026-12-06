@@ -66,6 +66,10 @@ func TestSveltosIssues(t *testing.T) {
 			status: map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "mode is DryRun. Nothing is reconciled"}}},
 		},
 		{
+			name: "dry run non-retriable no-op is not a failure", group: "config.projectsveltos.io", kind: "ClusterSummary", resource: "clustersummaries", syncMode: "DryRun",
+			status: map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "FailedNonRetriable", "failureMessage": "mode is DryRun. Nothing is reconciled"}}},
+		},
+		{
 			name: "no readiness is not a failure", group: "lib.projectsveltos.io", kind: "SveltosCluster", resource: "sveltosclusters",
 			status: map[string]any{},
 		},
@@ -207,7 +211,7 @@ func TestSveltosReleaseFailedAndProfileFailedTarget(t *testing.T) {
 		"spec": map[string]any{"clusterNamespace": "fleet", "clusterName": "spoke-a", "clusterType": "Sveltos"},
 		"status": map[string]any{
 			"featureSummaries": []any{
-				map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "helm upgrade failed: chart missing"},
+				map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "helm upgrade apps/web failed: chart missing"},
 			},
 			"helmReleaseSummaries": []any{
 				map[string]any{"releaseNamespace": "apps", "releaseName": "web", "status": "Managing", "failureMessage": "chart missing"},
@@ -217,7 +221,7 @@ func TestSveltosReleaseFailedAndProfileFailedTarget(t *testing.T) {
 	}}
 	cp := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile",
-		"metadata":   map[string]any{"name": "apps", "uid": "cp-1"},
+		"metadata": map[string]any{"name": "apps", "uid": "cp-1"},
 		"status": map[string]any{
 			"matchingClusters": []any{
 				map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a", "uid": "uid-a"},
@@ -236,7 +240,7 @@ func TestSveltosReleaseFailedAndProfileFailedTarget(t *testing.T) {
 	}}
 	prof := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "Profile",
-		"metadata":   map[string]any{"name": "team-a", "namespace": "fleet", "uid": "p-1"},
+		"metadata": map[string]any{"name": "team-a", "namespace": "fleet", "uid": "p-1"},
 		"status": map[string]any{
 			"matchingClusters": []any{
 				map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a", "uid": "uid-a"},
@@ -297,5 +301,74 @@ func TestSveltosReleaseFailedAndProfileFailedTarget(t *testing.T) {
 		if iss.Kind == "ClusterProfile" {
 			t.Fatalf("cluster-scoped ClusterProfile issue leaked to denied caller: %+v", iss)
 		}
+	}
+}
+
+func TestSveltosProfileReadyFalseFallsThroughToGenericCondition(t *testing.T) {
+	cpGVR := schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clusterprofiles"}
+	profGVR := schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "profiles"}
+
+	readyFalse := []any{map[string]any{
+		"type":    "Ready",
+		"status":  "False",
+		"reason":  "TemplateError",
+		"message": "failed to render policy template",
+	}}
+	cp := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile",
+		"metadata": map[string]any{"name": "broken-cp", "uid": "cp-1"},
+		"status":   map[string]any{"conditions": readyFalse},
+	}}
+	prof := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "Profile",
+		"metadata": map[string]any{"name": "broken-prof", "namespace": "fleet", "uid": "p-1"},
+		"status":   map[string]any{"conditions": readyFalse},
+	}}
+
+	p := &fakeProvider{
+		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
+			cpGVR:   {cp},
+			profGVR: {prof},
+		},
+		kinds: map[schema.GroupVersionResource]string{
+			cpGVR:   "ClusterProfile",
+			profGVR: "Profile",
+		},
+		namespaced: map[schema.GroupVersionResource]bool{
+			cpGVR:   false,
+			profGVR: true,
+		},
+	}
+
+	got := Compose(p, Filters{})
+	var keys []string
+	for _, iss := range got {
+		keys = append(keys, iss.Kind+":"+iss.Reason)
+	}
+	slices.Sort(keys)
+	want := []string{"ClusterProfile:Ready: TemplateError", "Profile:Ready: TemplateError"}
+	if !slices.Equal(keys, want) {
+		t.Fatalf("generic condition fallback issues = %v, want %v", keys, want)
+	}
+}
+
+func TestSveltosIssuesRedactSecrets(t *testing.T) {
+	gvr := schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clustersummaries"}
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterSummary",
+		"metadata": map[string]any{"name": "apps-sveltos-spoke-a", "namespace": "fleet"},
+		"spec":     map[string]any{"clusterNamespace": "fleet", "clusterName": "spoke-a", "clusterType": "Sveltos"},
+		"status": map[string]any{
+			"failureMessage": "install failed: password=example-password",
+		},
+	}}
+	p := &fakeProvider{
+		dynamic:    map[schema.GroupVersionResource][]*unstructured.Unstructured{gvr: {u}},
+		kinds:      map[schema.GroupVersionResource]string{gvr: "ClusterSummary"},
+		namespaced: map[schema.GroupVersionResource]bool{gvr: true},
+	}
+	got := Compose(p, Filters{})
+	if len(got) != 1 || strings.Contains(got[0].Message, "example-password") || !strings.Contains(got[0].Message, "[REDACTED]") {
+		t.Fatalf("sveltos issue did not redact secret: %+v", got)
 	}
 }

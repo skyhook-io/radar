@@ -57,7 +57,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		return finalizeProfileDetail(detail, budget)
 	}
 
-	d := ReadDelivery(in.Profile, in.Summaries, in.SummariesRead)
+	d := readDeliveryIndexed(in.Profile, ownedSummaries(in.Profile, in.Summaries), in.SummariesRead, in.Redact)
 	overview := buildProfileOverview(in.Profile, d)
 	if hasSecondaryReadGap(in.Profile, in.SummariesRead, coverage) {
 		overview.Partial = true
@@ -66,12 +66,12 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 	var envelopeTruncated []string
 	boundOverviewEnvelope(&overview, &envelopeTruncated)
 
-	annotations, annTruncated := extractAnnotations(in.Profile)
+	annotations, annTruncated := extractAnnotations(in.Profile, in.Redact)
 	if annTruncated {
 		envelopeTruncated = append(envelopeTruncated, "annotations")
 	}
 
-	specSummary, specTruncated := extractSpecSummary(in.Profile)
+	specSummary, specTruncated := extractSpecSummary(in.Profile, in.Redact)
 	envelopeTruncated = append(envelopeTruncated, specTruncated...)
 
 	var ownerRefs []OwnerRef
@@ -200,7 +200,7 @@ func isPriorityAnnotation(k string) bool {
 		strings.Contains(k, ".toolkit.fluxcd.io/")
 }
 
-func extractAnnotations(profile *unstructured.Unstructured) (map[string]string, bool) {
+func extractAnnotations(profile *unstructured.Unstructured, redact func(string) string) (map[string]string, bool) {
 	rawAnn := profile.GetAnnotations()
 	keys := make([]string, 0, len(rawAnn))
 	for k := range rawAnn {
@@ -228,7 +228,7 @@ func extractAnnotations(profile *unstructured.Unstructured) (map[string]string, 
 	}
 	out := make(map[string]string, len(keys))
 	for _, k := range keys {
-		out[k] = truncateDiagnostic(rawAnn[k], MaxDiagnosticBytes)
+		out[k] = clipDiagnostic(redact, rawAnn[k], MaxDiagnosticBytes)
 	}
 	return out, truncated
 }
@@ -483,13 +483,13 @@ func collectSpecMaps[T any](items []any, parse func(map[string]any) (T, bool)) (
 	return out, total
 }
 
-func extractSpecSummary(profile *unstructured.Unstructured) (SpecSummary, []string) {
+func extractSpecSummary(profile *unstructured.Unstructured, redact func(string) string) (SpecSummary, []string) {
 	if profile == nil {
 		return SpecSummary{}, nil
 	}
 	spec := nestedMap(profile.Object, "spec")
 	summary := SpecSummary{
-		SuspensionReason: truncateDiagnostic(nestedString(profile.Object, "status", "suspensionReason"), MaxDiagnosticBytes),
+		SuspensionReason: clipDiagnostic(redact, nestedString(profile.Object, "status", "suspensionReason"), MaxDiagnosticBytes),
 	}
 	if spec == nil {
 		return summary, nil
@@ -553,7 +553,7 @@ func extractSpecSummary(profile *unstructured.Unstructured) (SpecSummary, []stri
 
 	summary.HelmCharts, summary.HelmChartsTotal = collectSpecMaps(nestedSlice(spec, "helmCharts"), func(m map[string]any) (HelmChartSummary, bool) {
 		return HelmChartSummary{
-			RepositoryURL:    truncateDiagnostic(nestedString(m, "repositoryURL"), maxSpecStringBytes),
+			RepositoryURL:    clipDiagnostic(redact, nestedString(m, "repositoryURL"), maxSpecStringBytes),
 			RepositoryName:   truncateDiagnostic(nestedString(m, "repositoryName"), maxSpecStringBytes),
 			ChartName:        truncateDiagnostic(nestedString(m, "chartName"), maxSpecStringBytes),
 			ChartVersion:     truncateDiagnostic(nestedString(m, "chartVersion"), maxSpecStringBytes),

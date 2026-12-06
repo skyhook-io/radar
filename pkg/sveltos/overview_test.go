@@ -21,20 +21,20 @@ func TestBuildOverviewLiveEKS(t *testing.T) {
 	spokeAKey := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
 
 	ov := BuildOverview(OverviewInput{
-		Context:              "eks-mgmt",
-		Installed:            true,
-		ClusterProfiles:      cps,
-		Profiles:             ps,
-		Summaries:            summaries,
-		SveltosClusters:      clusters,
-		ClusterProfilesRead:  ScopeRead{Complete: true, ClusterComplete: true},
-		ProfilesRead:         fleetRead,
-		SummariesRead:        fleetRead,
-		SveltosClustersRead:  fleetRead,
-		IncludeProfiles:      true,
-		IncludeDestinations:  true,
-		Destinations:         map[TargetKey]DestinationIdentity{spokeAKey: {Server: "https://spoke-a.example", IdentitySource: "kubeconfigSecret"}},
-		ByteBudget:           DefaultByteBudget,
+		Context:             "eks-mgmt",
+		Installed:           true,
+		ClusterProfiles:     cps,
+		Profiles:            ps,
+		Summaries:           summaries,
+		SveltosClusters:     clusters,
+		ClusterProfilesRead: ScopeRead{Complete: true, ClusterComplete: true},
+		ProfilesRead:        fleetRead,
+		SummariesRead:       fleetRead,
+		SveltosClustersRead: fleetRead,
+		IncludeProfiles:     true,
+		IncludeDestinations: true,
+		Destinations:        map[TargetKey]DestinationIdentity{spokeAKey: {Server: "https://spoke-a.example", IdentitySource: "kubeconfigSecret"}},
+		ByteBudget:          DefaultByteBudget,
 	})
 
 	if ov.Truncated || ov.TotalProfiles != 14 || ov.TotalRegistrations != 2 {
@@ -494,7 +494,7 @@ func TestBuildProfileDetailBoundedEnvelopeAndTargetProgress(t *testing.T) {
 		hugeErr := strings.Repeat("boom-diagnostic-line\n", 11500) // ~241 KiB
 
 		ann := map[string]any{
-			PauseAnnotation:                 "true",
+			PauseAnnotation:                  "true",
 			"argocd.argoproj.io/tracking-id": "app:config.projectsveltos.io/ClusterProfile:/worst",
 		}
 		for i := range listLen {

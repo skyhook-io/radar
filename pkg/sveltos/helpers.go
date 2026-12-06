@@ -225,6 +225,13 @@ func truncateDiagnostic(s string, maxBytes int) string {
 	return cutUTF8(s, maxBytes-len(diagnosticTruncatedSuffix)) + diagnosticTruncatedSuffix
 }
 
+func clipDiagnostic(redact func(string) string, s string, maxBytes int) string {
+	if redact != nil && s != "" {
+		s = redact(s)
+	}
+	return truncateDiagnostic(s, maxBytes)
+}
+
 func cutUTF8(s string, maxBytes int) string {
 	if len(s) <= maxBytes {
 		return s

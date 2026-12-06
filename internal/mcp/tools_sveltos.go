@@ -15,6 +15,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/server"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
@@ -85,6 +86,7 @@ func enrichSveltosProfileList(
 		rawItems,
 		requested,
 		resourceapi.MCPSetLimit,
+		aicontext.RedactSecrets,
 	)
 	if changed {
 		return nil, "", true
@@ -164,6 +166,7 @@ func buildMCPSveltosContext(
 			nil,
 			mcpSveltosTargetsLimit,
 			resourceapi.MCPSetLimit,
+			aicontext.RedactSecrets,
 		)
 		if changed {
 			return nil, true
@@ -176,7 +179,7 @@ func buildMCPSveltosContext(
 			Profile: projectSveltosProfileContext(detail),
 		}, false
 	case "ClusterSummary":
-		facts := sveltos.DescribeObject(u)
+		facts := sveltos.DescribeObjectRedacted(u, aicontext.RedactSecrets)
 		if facts == nil || facts.Summary == nil {
 			return nil, false
 		}
@@ -282,6 +285,7 @@ func handleSveltosDiagnose(ctx context.Context, input diagnoseInput, canonicalKi
 			nil,
 			mcpSveltosTargetsLimit,
 			resourceapi.MCPSetLimit,
+			aicontext.RedactSecrets,
 		)
 		if changed {
 			return nil, nil, errConnectionChanged()
@@ -293,7 +297,7 @@ func handleSveltosDiagnose(ctx context.Context, input diagnoseInput, canonicalKi
 		gd = &gitopsDiagnosis{Tool: "sveltos", Suspended: detail.Paused}
 
 	case "ClusterSummary":
-		facts := sveltos.DescribeObject(u)
+		facts := sveltos.DescribeObjectRedacted(u, aicontext.RedactSecrets)
 		if facts != nil && facts.Summary != nil {
 			ds.Summary = facts.Summary
 			gd = &gitopsDiagnosis{Tool: "sveltos", Suspended: facts.Summary.Paused}
@@ -316,20 +320,56 @@ func handleSveltosDiagnose(ctx context.Context, input diagnoseInput, canonicalKi
 	if !clusterScoped {
 		issueNamespaces = issueNamespacesForResource(input.Namespace)
 	}
+	relatedIssues := redactMCPIssues(issues.RelatedIssues(issues.NewCacheProviderFor(conn), issues.RelatedIssueOptions{
+		Namespaces:           issueNamespaces,
+		CanReadClusterScoped: issueClusterScopedAccess(ctx),
+		CanReadRelated:       issueRelatedResourceAccess(ctx),
+		CanReadSubject:       issueSubjectAccess(ctx),
+		CanReadEvidence:      issueEvidenceAccess(ctx),
+	}, group, canonicalKind, input.Namespace, input.Name))
 	resp := diagnoseResponse{
 		Resource:        minified,
 		GitOpsDiagnosis: gd,
 		Sveltos:         ds,
-		RelatedIssues: issues.RelatedIssues(issues.NewCacheProviderFor(conn), issues.RelatedIssueOptions{
-			Namespaces:           issueNamespaces,
-			CanReadClusterScoped: issueClusterScopedAccess(ctx),
-			CanReadRelated:       issueRelatedResourceAccess(ctx),
-			CanReadSubject:       issueSubjectAccess(ctx),
-			CanReadEvidence:      issueEvidenceAccess(ctx),
-		}, group, canonicalKind, input.Namespace, input.Name),
-		Warnings: k8score.EnrichRuntimeObjectWarnings(u),
+		RelatedIssues:   relatedIssues,
+		Warnings:        k8score.EnrichRuntimeObjectWarnings(u),
 	}
 	return toJSONResult(resp)
+}
+
+func redactSveltosIssueRows(obj runtime.Object, rows []issues.Issue) []issues.Issue {
+	if obj == nil || len(rows) == 0 {
+		return rows
+	}
+	gvk := obj.GetObjectKind().GroupVersionKind()
+	if gvk.Group != sveltos.ConfigGroup && gvk.Group != sveltos.ClusterGroup {
+		return rows
+	}
+	return redactMCPIssues(rows)
+}
+
+func redactMCPIssues(in []issues.Issue) []issues.Issue {
+	if len(in) == 0 {
+		return in
+	}
+	out := make([]issues.Issue, len(in))
+	for i, iss := range in {
+		iss.Message = aicontext.RedactSecrets(iss.Message)
+		if iss.DiagnosticContext != nil {
+			dc := *iss.DiagnosticContext
+			if len(dc.Facts) > 0 {
+				facts := make([]issuesapi.DiagnosticFact, len(dc.Facts))
+				for j, f := range dc.Facts {
+					f.Message = aicontext.RedactSecrets(f.Message)
+					facts[j] = f
+				}
+				dc.Facts = facts
+			}
+			iss.DiagnosticContext = &dc
+		}
+		out[i] = iss
+	}
+	return out
 }
 
 func loadSveltosSummaryParentContext(
@@ -365,7 +405,7 @@ func loadSveltosSummaryParentContext(
 		if !resourceReadCacheIsCurrent(conn, started) {
 			return nil, "", true
 		}
-		return nil, fmt.Sprintf("Parent %s could not be loaded: %v", ownerKind, err), false
+		return nil, fmt.Sprintf("Parent %s could not be loaded: %s", ownerKind, aicontext.RedactSecrets(err.Error())), false
 	}
 	if ownerUID != "" && string(parentObj.GetUID()) != "" && string(parentObj.GetUID()) != ownerUID {
 		return nil, fmt.Sprintf("Parent %s %s has a different UID than this ClusterSummary's ownerReference.", ownerKind, ownerName), false
@@ -387,12 +427,13 @@ func loadSveltosSummaryParentContext(
 		pinned,
 		mcpSveltosTargetsLimit,
 		resourceapi.MCPSetLimit,
+		aicontext.RedactSecrets,
 	)
 	if changed {
 		return nil, "", true
 	}
 	if detailErr != nil {
-		return nil, fmt.Sprintf("Parent %s delivery detail unavailable: %v", ownerKind, detailErr), false
+		return nil, fmt.Sprintf("Parent %s delivery detail unavailable: %s", ownerKind, aicontext.RedactSecrets(detailErr.Error())), false
 	}
 	return projectSveltosProfileContext(detail), "", false
 }

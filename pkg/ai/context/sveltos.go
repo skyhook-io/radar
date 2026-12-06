@@ -34,7 +34,7 @@ func summarizeSveltosDelivery(obj *unstructured.Unstructured) *ResourceSummary {
 		Kind: obj.GetKind(), Name: obj.GetName(), Namespace: obj.GetNamespace(),
 		Age: age(obj.GetCreationTimestamp().Time),
 	}
-	facts := sveltos.DescribeObject(obj)
+	facts := sveltos.DescribeObjectRedacted(obj, RedactSecrets)
 	if facts == nil {
 		return s
 	}
@@ -43,14 +43,14 @@ func summarizeSveltosDelivery(obj *unstructured.Unstructured) *ResourceSummary {
 			value := true
 			s.Suspended = &value
 		}
-		s.Strategy = p.SyncMode
+		s.Strategy = RedactSecrets(p.SyncMode)
 		switch {
 		case p.SyncMode == "DryRun":
 			s.Status = "Dry run: nothing applied"
 		case p.MatchingCount > 0:
 			s.Status = fmt.Sprintf("%d matching clusters", p.MatchingCount)
 		}
-		if findings := sveltos.EvaluateObjectIssues(obj, time.Time{}); len(findings) > 0 {
+		if findings := sveltos.EvaluateObjectIssuesRedacted(obj, time.Time{}, RedactSecrets); len(findings) > 0 {
 			s.Issue = fmt.Sprintf("%d target(s) failed ClusterSummary reconciliation", len(findings))
 		}
 		return s
@@ -71,8 +71,8 @@ func summarizeSveltosDelivery(obj *unstructured.Unstructured) *ResourceSummary {
 			s.Target = sum.Target.Name
 		}
 	}
-	s.Strategy = sveltos.SummarySyncMode(obj)
-	var statuses, problems []string
+	s.Strategy = RedactSecrets(sveltos.SummarySyncMode(obj))
+	var statuses []string
 	if s.Strategy == "DryRun" {
 		statuses = append(statuses, "Dry run: nothing applied")
 	}
@@ -85,34 +85,45 @@ func summarizeSveltosDelivery(obj *unstructured.Unstructured) *ResourceSummary {
 			status = "Failed, retrying"
 		}
 		if feature.FeatureID != "" && status != "" {
-			statuses = append(statuses, feature.FeatureID+": "+status)
-		}
-		if feature.Failing {
-			problems = append(problems, feature.FeatureID+" feature failed")
-		}
-	}
-	if sum.FailureMessage != "" {
-		problems = append(problems, "ClusterSummary reconciliation failed")
-	}
-	for _, release := range sum.HelmReleases {
-		if release.RawStatus == "Conflict" {
-			message := "Helm release conflict"
-			if s.Strategy == "DryRun" {
-				message = "Helm release would conflict"
-			}
-			problems = append(problems, message)
-			break
-		}
-	}
-	for _, release := range sum.HelmReleases {
-		if release.FailureMessage != "" && !release.RepeatsFeatureFailure {
-			problems = append(problems, "Helm release failed")
-			break
+			statuses = append(statuses, RedactSecrets(feature.FeatureID+": "+status))
 		}
 	}
 	s.Status = strings.Join(statuses, ", ")
-	s.Issue = strings.Join(problems, ", ")
+	s.Issue = summarizeSveltosSummaryFindings(sveltos.EvaluateObjectIssuesRedacted(obj, time.Time{}, RedactSecrets))
 	return s
+}
+
+func summarizeSveltosSummaryFindings(findings []sveltos.ObjectFinding) string {
+	var problems []string
+	var sawConflict, sawWouldConflict, sawReleaseFailed bool
+	for _, f := range findings {
+		switch f.Reason {
+		case "SveltosSummaryFailure":
+			problems = append(problems, "ClusterSummary reconciliation failed")
+		case "SveltosFeatureFailed":
+			if f.Fingerprint != "" {
+				problems = append(problems, RedactSecrets(f.Fingerprint)+" feature failed")
+			} else {
+				problems = append(problems, "feature failed")
+			}
+		case "SveltosHelmConflict":
+			if !sawConflict {
+				sawConflict = true
+				problems = append(problems, "Helm release conflict")
+			}
+		case "SveltosHelmWouldConflict":
+			if !sawWouldConflict {
+				sawWouldConflict = true
+				problems = append(problems, "Helm release would conflict")
+			}
+		case "SveltosReleaseFailed":
+			if !sawReleaseFailed {
+				sawReleaseFailed = true
+				problems = append(problems, "Helm release failed")
+			}
+		}
+	}
+	return strings.Join(problems, ", ")
 }
 
 func summarizeSveltosCluster(obj *unstructured.Unstructured) *ResourceSummary {
@@ -120,13 +131,13 @@ func summarizeSveltosCluster(obj *unstructured.Unstructured) *ResourceSummary {
 		Kind: obj.GetKind(), Name: obj.GetName(), Namespace: obj.GetNamespace(),
 		Age: age(obj.GetCreationTimestamp().Time),
 	}
-	facts := sveltos.DescribeObject(obj)
+	facts := sveltos.DescribeObjectRedacted(obj, RedactSecrets)
 	if facts == nil || facts.Cluster == nil {
 		return s
 	}
 	c := facts.Cluster
-	s.Status = c.ConnectionStatus
-	s.Version = c.KubernetesVersion
+	s.Status = RedactSecrets(c.ConnectionStatus)
+	s.Version = RedactSecrets(c.KubernetesVersion)
 	if c.Ready != nil {
 		s.Ready = fmt.Sprint(*c.Ready)
 	}

@@ -1159,10 +1159,21 @@ func TestRepeatsFeatureFailureUsesClippedText(t *testing.T) {
 		t.Fatalf("DescribeObject clipped feature failure should not set RepeatsFeatureFailure: %+v", facts)
 	}
 
-	// Unclipped matching suffix still marks RepeatsFeatureFailure=true.
-	shortSum := makeSummary("upgrade failed: permission denied\n", "permission denied")
+	// Unclipped matching suffix naming the release marks RepeatsFeatureFailure=true.
+	shortSum := makeSummary("upgrade apps/app failed: permission denied\n", "permission denied")
 	dShort := ReadDelivery(profile, []*unstructured.Unstructured{shortSum}, fleetRead)
 	if !dShort.Targets[0].Detail.HelmReleases[0].RepeatsFeatureFailure {
-		t.Fatalf("expected RepeatsFeatureFailure=true when unclipped feature text ends with release error")
+		t.Fatalf("expected RepeatsFeatureFailure=true when unclipped feature text names the release and ends with release error")
+	}
+
+	// Bare suffix or a different release name must not set RepeatsFeatureFailure.
+	for _, featErr := range []string{
+		"upgrade failed: permission denied\n",
+		"upgrade apps/other failed: permission denied\n",
+	} {
+		dOther := ReadDelivery(profile, []*unstructured.Unstructured{makeSummary(featErr, "permission denied")}, fleetRead)
+		if dOther.Targets[0].Detail.HelmReleases[0].RepeatsFeatureFailure {
+			t.Fatalf("feature error %q should not suppress apps/app release error", featErr)
+		}
 	}
 }

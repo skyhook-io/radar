@@ -28,11 +28,11 @@ func EffectiveFeatureState(f map[string]any, dryRun bool) EffectiveFeature {
 	consecutiveFailures, _ := nestedInt64(f, "consecutiveFailures")
 	lastApplied := nestedString(f, "lastAppliedTime")
 
-	benignDryRun := dryRun && failureMsg == DryRunMessage && (rawStatus == "Failed" || rawStatus == "Provisioning")
+	benignDryRun := dryRun && failureMsg == DryRunMessage && (rawStatus == "Failed" || rawStatus == "FailedNonRetriable" || rawStatus == "Provisioning")
 	// A retry sets the feature back to Provisioning while retaining the last
 	// failure message and consecutive failure count.
 	retrying := rawStatus == "Provisioning" && failureMsg != "" && consecutiveFailures > 0 && !benignDryRun
-	nonRetriable := rawStatus == "FailedNonRetriable"
+	nonRetriable := rawStatus == "FailedNonRetriable" && !benignDryRun
 	failing := ((rawStatus == "Failed" || rawStatus == "FailedNonRetriable") && !benignDryRun) || retrying
 	cleaning := isCleanupStatus(rawStatus)
 
@@ -82,7 +82,7 @@ func configuredFeatureIDs(spec map[string]any) []string {
 	return ids
 }
 
-func evaluateFeatures(spec map[string]any, summary *unstructured.Unstructured, dryRun bool) ([]EffectiveFeature, []FeatureDetail) {
+func evaluateFeatures(spec map[string]any, summary *unstructured.Unstructured, dryRun bool, redact func(string) string) ([]EffectiveFeature, []FeatureDetail) {
 	if summary == nil {
 		return nil, []FeatureDetail{}
 	}
@@ -123,8 +123,8 @@ func evaluateFeatures(spec map[string]any, summary *unstructured.Unstructured, d
 			Failing:             ef.Failing,
 			Retrying:            ef.Retrying,
 			NonRetriable:        ef.NonRetriable,
-			FailureMessage:      truncateDiagnostic(ef.FailureMessage, MaxDiagnosticBytes),
-			FailureReason:       truncateDiagnostic(ef.FailureReason, MaxDiagnosticBytes),
+			FailureMessage:      clipDiagnostic(redact, ef.FailureMessage, MaxDiagnosticBytes),
+			FailureReason:       clipDiagnostic(redact, ef.FailureReason, MaxDiagnosticBytes),
 			ConsecutiveFailures: ef.ConsecutiveFailures,
 			LastAppliedTime:     ef.LastAppliedTime,
 		})
@@ -203,7 +203,7 @@ func hasMatchingInstallChart(summary *unstructured.Unstructured, releaseNamespac
 	return false
 }
 
-func evaluateHelmReleases(summary *unstructured.Unstructured, features []EffectiveFeature, summaryDryRun bool) ([]HelmReleaseDetail, []rawHelmRelease) {
+func evaluateHelmReleases(summary *unstructured.Unstructured, features []EffectiveFeature, summaryDryRun bool, redact func(string) string) ([]HelmReleaseDetail, []rawHelmRelease) {
 	raw := readRawHelmReleases(summary)
 	if len(raw) == 0 {
 		return nil, nil
@@ -211,7 +211,7 @@ func evaluateHelmReleases(summary *unstructured.Unstructured, features []Effecti
 	var helmFailure string
 	for _, f := range features {
 		if f.FeatureID == "Helm" {
-			helmFailure = strings.TrimRightFunc(truncateDiagnostic(f.FailureMessage, MaxDiagnosticBytes), unicode.IsSpace)
+			helmFailure = strings.TrimRightFunc(clipDiagnostic(redact, f.FailureMessage, MaxDiagnosticBytes), unicode.IsSpace)
 			break
 		}
 	}
@@ -223,11 +223,12 @@ func evaluateHelmReleases(summary *unstructured.Unstructured, features []Effecti
 			conflicts = append(conflicts, r)
 		}
 		failure := strings.TrimSpace(r.failureMessage)
-		sentFailure := truncateDiagnostic(r.failureMessage, MaxDiagnosticBytes)
+		sentFailure := clipDiagnostic(redact, r.failureMessage, MaxDiagnosticBytes)
 		sentFailureTrimmed := strings.TrimSpace(sentFailure)
-		// Compare against the clipped text actually sent so a truncated feature
-		// message never suppresses an actionable release error suffix.
-		repeats := sentFailureTrimmed != "" && strings.HasSuffix(helmFailure, sentFailureTrimmed)
+		// Compare against the redacted, clipped text actually sent, and require
+		// the feature failure to name this exact release so a shared suffix on
+		// another release is never suppressed.
+		repeats := helmFeatureRepeatsReleaseFailure(helmFailure, r.releaseNamespace, r.releaseName, sentFailureTrimmed)
 		installFailed := failure != "" && r.status == "Managing" && r.chartVersion == "" &&
 			hasMatchingInstallChart(summary, r.releaseNamespace, r.releaseName)
 
@@ -254,12 +255,68 @@ func evaluateHelmReleases(summary *unstructured.Unstructured, features []Effecti
 			RawStatus:             r.status,
 			ChartVersion:          r.chartVersion,
 			LatestVersion:         r.latestVersion,
-			ConflictMessage:       truncateDiagnostic(r.conflictMessage, MaxDiagnosticBytes),
+			ConflictMessage:       clipDiagnostic(redact, r.conflictMessage, MaxDiagnosticBytes),
 			FailureMessage:        sentFailure,
 			RepeatsFeatureFailure: repeats,
 		})
 	}
 	return details, conflicts
+}
+
+func helmFeatureRepeatsReleaseFailure(helmFailure, releaseNamespace, releaseName, sentFailure string) bool {
+	if sentFailure == "" || helmFailure == "" || releaseName == "" {
+		return false
+	}
+	if !strings.HasSuffix(helmFailure, sentFailure) {
+		return false
+	}
+	prefix := strings.TrimSuffix(helmFailure, sentFailure)
+	if len(prefix) == 0 || isIdentChar(prefix[len(prefix)-1]) {
+		return false
+	}
+	return helmFailureNamesRelease(prefix, releaseNamespace, releaseName)
+}
+
+func helmFailureNamesRelease(prefix, releaseNamespace, releaseName string) bool {
+	if strings.Contains(prefix, "releaseName=") || strings.Contains(prefix, "releaseNamespace=") {
+		if !containsBoundedToken(prefix, "releaseName="+releaseName) {
+			return false
+		}
+		if releaseNamespace == "" {
+			return !strings.Contains(prefix, "releaseNamespace=") || containsBoundedToken(prefix, "releaseNamespace=")
+		}
+		return containsBoundedToken(prefix, "releaseNamespace="+releaseNamespace)
+	}
+	if releaseNamespace == "" {
+		return false
+	}
+	return containsBoundedToken(prefix, releaseNamespace+"/"+releaseName)
+}
+
+func isIdentChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
+		b == '-' || b == '_' || b == '.' || b == '/'
+}
+
+func containsBoundedToken(s, token string) bool {
+	if token == "" {
+		return false
+	}
+	for offset := 0; offset < len(s); {
+		idx := strings.Index(s[offset:], token)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(token)
+		leftOK := start == 0 || !isIdentChar(s[start-1])
+		rightOK := end == len(s) || !isIdentChar(s[end])
+		if leftOK && rightOK {
+			return true
+		}
+		offset = start + 1
+	}
+	return false
 }
 
 func helmConflictExplainsFailure(message string, conflicts []rawHelmRelease) bool {
