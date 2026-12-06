@@ -39,7 +39,7 @@ func TestDisabledFeaturesMCPToolOutputs(t *testing.T) {
 		t.Fatalf("init test cache: %v", err)
 	}
 
-	// Enabled context produces auditSummary on get_resource.
+	// Enabled context produces auditSummary on get_resource and diagnose.
 	enabledRes, _, err := handleGetResource(context.Background(), nil, getResourceInput{
 		Kind: "Deployment", Namespace: "app", Name: "web",
 	})
@@ -48,6 +48,16 @@ func TestDisabledFeaturesMCPToolOutputs(t *testing.T) {
 	}
 	if !strings.Contains(toolResultText(enabledRes), `"auditSummary"`) {
 		t.Fatalf("expected auditSummary in get_resource when checks enabled; got:\n%s", toolResultText(enabledRes))
+	}
+
+	enabledDiag, _, err := handleDiagnose(context.Background(), nil, diagnoseInput{
+		diagnoseCommonInput: diagnoseCommonInput{Kind: "Deployment", Namespace: "app", Name: "web"},
+	})
+	if err != nil {
+		t.Fatalf("handleDiagnose (enabled): %v", err)
+	}
+	if !strings.Contains(toolResultText(enabledDiag), `"auditSummary"`) {
+		t.Fatalf("expected auditSummary in diagnose when checks enabled; got:\n%s", toolResultText(enabledDiag))
 	}
 
 	// Disabled cost,checks context omits auditSummary from get_resource and diagnose,

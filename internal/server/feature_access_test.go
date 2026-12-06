@@ -276,7 +276,14 @@ func TestDisabledFeaturesAIResourceAuditOmitted(t *testing.T) {
 		t.Fatal("expected test resource cache")
 	}
 	reqEnabled := httptest.NewRequest(http.MethodGet, "/api/ai/resources/deployments/default/nginx", nil)
-	sumEnabled, _ := testServerSrv.computeAuditSummaryAndRows(reqEnabled, cache, "apps", "Deployment", "default", "nginx")
+	sumOnlyEnabled := testServerSrv.computeAuditSummaryForResource(reqEnabled, cache, "apps", "Deployment", "default", "nginx")
+	if sumOnlyEnabled == nil || sumOnlyEnabled.Count == 0 {
+		t.Fatalf("expected non-empty auditSummary from computeAuditSummaryForResource when checks enabled, got %+v", sumOnlyEnabled)
+	}
+	sumEnabled, rowsEnabled := testServerSrv.computeAuditSummaryAndRows(reqEnabled, cache, "apps", "Deployment", "default", "nginx")
+	if sumEnabled == nil || sumEnabled.Count == 0 || len(rowsEnabled) == 0 {
+		t.Fatalf("expected non-empty auditSummary and rows when checks enabled, got sum=%+v rows=%d", sumEnabled, len(rowsEnabled))
+	}
 
 	reqDisabled := httptest.NewRequest(http.MethodGet, "/api/ai/resources/deployments/default/nginx", nil)
 	reqDisabled = reqDisabled.WithContext(featureaccess.WithDisabled(reqDisabled.Context(), featureaccess.ParseHeader("checks")))
@@ -286,7 +293,6 @@ func TestDisabledFeaturesAIResourceAuditOmitted(t *testing.T) {
 	if sum, rows := testServerSrv.computeAuditSummaryAndRows(reqDisabled, cache, "apps", "Deployment", "default", "nginx"); sum != nil || len(rows) != 0 {
 		t.Errorf("expected nil auditSummary and rows when checks disabled, got %+v, %d rows", sum, len(rows))
 	}
-	_ = sumEnabled
 }
 
 func TestDisabledFeaturesSettingsOmitsAudit(t *testing.T) {
