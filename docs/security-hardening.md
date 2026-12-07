@@ -112,6 +112,7 @@ rbac:
   secrets: false
   selfUpgrade: false
   helm: false
+  podExec: false
   portForward: false
 cloud:
   defaultRbac:
@@ -126,7 +127,7 @@ cloud:
       velero-download: {owner: false}
 ```
 
-Mapping the tiers to `view` alone leaves the owner integration-write grants in place. `secretAccess: none` keeps Radar from reading Secrets, and `view` keeps people from reading them; drop those two lines if Radar may keep reading them. `traffic: false` turns off live traffic from Hubble and Calico, which needs two Secrets. Radar Cloud's install command turns on `secrets`, `selfUpgrade` and `helm`, and the chart refuses them together with `secretAccess: none` and `disableHelmWrite`, so the recipe turns them off. The install command also turns on `portForward`, which lets Radar's ServiceAccount port-forward to any pod; people's port-forwards don't use it, and constrained impersonation refuses to render while it's on, so the recipe turns it off too.
+Mapping the tiers to `view` alone leaves the owner integration-write grants in place. `secretAccess: none` keeps Radar from reading Secrets, and `view` keeps people from reading them; drop those two lines if Radar may keep reading them. `traffic: false` turns off live traffic from Hubble and Calico, which needs two Secrets. Radar Cloud's install command turns on `secrets`, `selfUpgrade` and `helm`, and the chart refuses them together with `secretAccess: none` and `disableHelmWrite`, so the recipe turns them off. The install command also turns on `podExec` and `portForward`. `disableExec` already drops the ServiceAccount's exec grant, and `podExec: false` says so. `portForward` lets the ServiceAccount port-forward to any pod; people's port-forwards don't use it, and constrained impersonation refuses to render while it's on, so the recipe turns it off too.
 
 Add these to the values the cluster already runs with, or the cluster loses its name and token and disconnects from Radar Cloud. You don't need the original install command:
 
