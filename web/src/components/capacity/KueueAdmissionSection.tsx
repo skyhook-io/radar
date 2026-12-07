@@ -371,13 +371,15 @@ export function KueueAdmissionCard({
     : true;
   const admittedCountLabel = (n: number) =>
     boundedCountLabel(n, admittedLowerBound);
-  // Only show the clean "all quiet" empty state when Pods were also observed;
-  // when admittedPending is absent, Pods are unobserved/denied and the
-  // Unavailable footer must remain visible (never collapsed into a zero claim).
+  // Only show the clean "all quiet" empty state when Pods AND admitted-Pod
+  // joins are exact; when admittedPending is absent or lower_bound, keep the
+  // Admitted footer visible so partial/ambiguous/unfollowed joins never read
+  // as a definitive zero.
   const allZero =
     awaiting.count === 0 &&
     notWaitingCount === 0 &&
     admittedPending !== undefined &&
+    admittedPending.certainty === "exact" &&
     admittedPendingCount === 0;
 
   const visibleReasons = showAllReasons
@@ -694,7 +696,9 @@ export function KueueAdmissionCard({
             )}
 
             {/* Separate footer note for Admitted, Pods pending (never double-counted) */}
-            {(!admittedPending || admittedPending.workloadCount > 0) && (
+            {(!admittedPending ||
+              admittedPending.workloadCount > 0 ||
+              admittedLowerBound) && (
               <div className="px-4 py-2.5 bg-theme-elevated/20">
                 {!admittedPending ? (
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-theme-text-tertiary">
@@ -702,6 +706,20 @@ export function KueueAdmissionCard({
                       Admitted, Pods pending
                     </span>
                     <span>Unavailable (Pod visibility required — not zero)</span>
+                  </div>
+                ) : admittedPending.workloadCount === 0 ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-theme-text-tertiary">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-theme-text-secondary">
+                      <span>Admitted, Pods pending: none observed</span>
+                      <CertaintyGlyph
+                        certainty={admittedPending.certainty}
+                        title="Lower bound — Workload, Pod, or Pod-owner visibility is partial, an ownership chain was not fully followed, or identity matching was ambiguous."
+                      />
+                    </span>
+                    <span>
+                      Partial Pod or owner-chain visibility — not a definitive
+                      zero
+                    </span>
                   </div>
                 ) : (
                   <div>
@@ -732,7 +750,7 @@ export function KueueAdmissionCard({
                         {admittedLowerBound && (
                           <CertaintyGlyph
                             certainty={admittedPending.certainty}
-                            title="Lower bound — Workload, Pod, or Pod-owner visibility is partial, or identity matching was ambiguous."
+                            title="Lower bound — Workload, Pod, or Pod-owner visibility is partial, an ownership chain was not fully followed, or identity matching was ambiguous."
                           />
                         )}
                       </span>
@@ -787,6 +805,7 @@ export function KueueAdmissionCard({
                                 <AdmittedPendingRow
                                   key={`${wl.workload.ref.namespace}/${wl.workload.ref.name}`}
                                   row={wl}
+                                  lowerBound={admittedLowerBound}
                                   onOpenResource={onOpenResource}
                                 />
                               ))}
@@ -1125,9 +1144,11 @@ function SeparatedWorkloadsTable({
 
 function AdmittedPendingRow({
   row,
+  lowerBound,
   onOpenResource,
 }: {
   row: CapacityKueueAdmittedPendingWorkload;
+  lowerBound: boolean;
   onOpenResource: (resource: SelectedResource) => void;
 }) {
   return (
@@ -1174,7 +1195,7 @@ function AdmittedPendingRow({
       </td>
       <td className={TD}>
         <div className="font-mono text-xs text-theme-text-primary">
-          {row.pendingPodCount}
+          {boundedCountLabel(row.pendingPodCount, lowerBound)}
         </div>
         {row.podsReadyStatus === "False" && (
           <div className="text-[11px] text-theme-text-tertiary">

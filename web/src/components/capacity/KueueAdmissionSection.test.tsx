@@ -464,4 +464,45 @@ describe("KueueAdmissionCard", () => {
     expect(html).toContain("8 MIG 3g.40gb");
     expect(html).not.toContain("gpu 4");
   });
+
+  it("never claims definitive empty state when awaiting is 0 but admitted certainty is lower_bound", () => {
+    const html = renderToString(
+      <KueueAdmissionCard
+        overview={sampleOverview({
+          awaiting: {
+            count: 0,
+            pendingCount: 0,
+            quotaReservedCount: 0,
+            byReason: [],
+            workloads: [],
+            workloadsMeta: { total: 0, returned: 0, truncated: false },
+          },
+          rejected: {
+            count: 0,
+            byReason: [],
+            workloads: [],
+            workloadsMeta: { total: 0, returned: 0, truncated: false },
+          },
+          deactivated: {
+            count: 0,
+            byReason: [],
+            workloads: [],
+            workloadsMeta: { total: 0, returned: 0, truncated: false },
+          },
+          admittedWithPendingPods: {
+            certainty: "lower_bound",
+            workloadCount: 0,
+            pendingPodCount: 0,
+            workloads: [],
+            workloadsMeta: { total: 0, returned: 0, truncated: false },
+          },
+        })}
+        onOpenResource={vi.fn()}
+      />,
+    ).replaceAll("<!-- -->", "");
+    expect(html).toContain("Admitted, Pods pending: none observed");
+    expect(html).toContain("≥");
+    expect(html).toContain("not a definitive zero");
+    expect(html).not.toContain("admitted with no Pending Pods");
+  });
 });

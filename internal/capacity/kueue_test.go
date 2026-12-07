@@ -288,11 +288,11 @@ func TestBuildKueueAdmissionOverviewSeparatesAllFourPopulationsWithoutDoubleCoun
 		Pods:              []*corev1.Pod{pendingJobSetPod, runningJobSetPod, gatedPod},
 		PodsObserved:      true,
 		PodsExact:         true,
-		ResolvePodOwner: func(pod *corev1.Pod) *KueuePodOwner {
+		ResolvePodOwner: func(pod *corev1.Pod) (*KueuePodOwner, bool) {
 			if pod.Name == "atlas-pretrain-workers-0-0" {
-				return &KueuePodOwner{Group: "jobset.x-k8s.io", Kind: "JobSet", Namespace: "ml", Name: "atlas-pretrain", UID: types.UID("js-uid-1")}
+				return &KueuePodOwner{Group: "jobset.x-k8s.io", Kind: "JobSet", Namespace: "ml", Name: "atlas-pretrain", UID: types.UID("js-uid-1")}, false
 			}
-			return nil
+			return nil, true
 		},
 	})
 
@@ -549,8 +549,9 @@ func TestBuildKueueAdmissionOverviewEdgeCasesFromCrossReview(t *testing.T) {
 		items: map[string]*unstructured.Unstructured{"ml/gpu-lq": testLocalQueue("ml", "gpu-lq", "cq-gpu")},
 	}
 
-	t.Run("rejected check with QuotaReserved=True and Evicted=True stays in Rejected not Awaiting", func(t *testing.T) {
+	t.Run("rejected check with QuotaReserved=True and stale Evicted=True stays in Rejected without inheriting eviction staleness", func(t *testing.T) {
 		w := testKueueWorkload("ml", "evicted-rejected", "gpu-lq", func(u *unstructured.Unstructured) {
+			u.SetGeneration(3)
 			_ = unstructured.SetNestedMap(u.Object, map[string]any{
 				"clusterQueue": "cq-gpu",
 				"podSetAssignments": []any{
@@ -562,8 +563,8 @@ func TestBuildKueueAdmissionOverviewEdgeCasesFromCrossReview(t *testing.T) {
 				},
 			}, "status", "admission")
 			_ = unstructured.SetNestedSlice(u.Object, []any{
-				map[string]any{"type": "QuotaReserved", "status": "True", "reason": "QuotaReserved"},
-				map[string]any{"type": "Evicted", "status": "True", "reason": "Preempted", "message": "evicted while check failed"},
+				map[string]any{"type": "QuotaReserved", "status": "True", "reason": "QuotaReserved", "observedGeneration": int64(3)},
+				map[string]any{"type": "Evicted", "status": "True", "reason": "Preempted", "message": "evicted while check failed", "observedGeneration": int64(1)},
 			}, "status", "conditions")
 			_ = unstructured.SetNestedSlice(u.Object, []any{
 				map[string]any{"name": "prov", "state": "Rejected", "message": "provisioning request failed"},
@@ -582,6 +583,9 @@ func TestBuildKueueAdmissionOverviewEdgeCasesFromCrossReview(t *testing.T) {
 		}
 		if got.Rejected == nil || got.Rejected.Count != 1 || got.Rejected.Workloads[0].Admission.State != resourcecontext.KueueAdmissionCheckRejected {
 			t.Fatalf("expected rejected count=1 with admission_check_rejected, got %+v", got.Rejected)
+		}
+		if got.Rejected.Workloads[0].Admission.Stale {
+			t.Fatalf("current rejected check must not inherit Stale=true from stale Evicted condition: %+v", got.Rejected.Workloads[0].Admission)
 		}
 		demand := BuildKueueAdmissionDemandSummary(KueueAdmissionInput{
 			GeneratedAt:       now,
@@ -694,6 +698,167 @@ func TestBuildKueueAdmissionOverviewEdgeCasesFromCrossReview(t *testing.T) {
 		}
 		if got1.Awaiting.ByReason[0].SampleMessage != got2.Awaiting.ByReason[0].SampleMessage || got1.Awaiting.ByReason[0].SampleMessage != "insufficient unused quota (from a)" {
 			t.Fatalf("sampleMessage must be deterministic across input orders: %q vs %q", got1.Awaiting.ByReason[0].SampleMessage, got2.Awaiting.ByReason[0].SampleMessage)
+		}
+	})
+
+	t.Run("unfollowed CRD chain like RayCluster->RayJob lowers admitted certainty instead of claiming exact zero", func(t *testing.T) {
+		isController := true
+		admittedRayJob := testKueueWorkload("ml", "rayjob-wl", "gpu-lq", func(u *unstructured.Unstructured) {
+			u.SetOwnerReferences([]metav1.OwnerReference{{
+				APIVersion: "ray.io/v1",
+				Kind:       "RayJob",
+				Name:       "my-rayjob",
+				UID:        types.UID("rayjob-uid-1"),
+				Controller: &isController,
+			}})
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"type": "QuotaReserved", "status": "True"},
+				map[string]any{"type": "Admitted", "status": "True"},
+			}, "status", "conditions")
+		})
+		rayWorkerPod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "ml",
+				Name:      "my-raycluster-worker-0",
+				UID:       types.UID("ray-pod-uid-1"),
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: "ray.io/v1",
+					Kind:       "RayCluster",
+					Name:       "my-raycluster",
+					UID:        types.UID("raycluster-uid-1"),
+					Controller: &isController,
+				}},
+			},
+		}
+		got := BuildKueueAdmissionOverview(KueueAdmissionInput{
+			GeneratedAt:       now,
+			Workloads:         []*unstructured.Unstructured{admittedRayJob},
+			WorkloadsCoverage: completeKueueCoverage(),
+			LocalQueues:       lqs,
+			Pods:              []*corev1.Pod{rayWorkerPod},
+			PodsObserved:      true,
+			PodsExact:         true,
+			ResolvePodOwner: func(pod *corev1.Pod) (*KueuePodOwner, bool) {
+				// Simulates kueuePodTopOwnerResolver returning (nil, false) for RayCluster.
+				return nil, false
+			},
+		})
+		if got.AdmittedWithPendingPods == nil || got.AdmittedWithPendingPods.Certainty != capacityapi.CertaintyLowerBound {
+			t.Fatalf("unfollowed RayCluster->RayJob chain must downgrade certainty to lower_bound, got %+v", got.AdmittedWithPendingPods)
+		}
+	})
+
+	t.Run("conflicting job-uid label never overrides authoritative controller OwnerReference UID", func(t *testing.T) {
+		isController := true
+		wl := testKueueWorkload("ml", "wl-conflict", "gpu-lq", func(u *unstructured.Unstructured) {
+			u.SetOwnerReferences([]metav1.OwnerReference{{
+				APIVersion: "batch/v1",
+				Kind:       "Job",
+				Name:       "job-a",
+				UID:        types.UID("job-uid-a"),
+				Controller: &isController,
+			}})
+			u.SetLabels(map[string]string{"kueue.x-k8s.io/job-uid": "job-uid-b"})
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"type": "QuotaReserved", "status": "True"},
+				map[string]any{"type": "Admitted", "status": "True"},
+			}, "status", "conditions")
+		})
+		podFromJobB := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "ml",
+				Name:      "job-b-pod",
+				UID:       types.UID("pod-b-uid"),
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: "batch/v1",
+					Kind:       "Job",
+					Name:       "job-b",
+					UID:        types.UID("job-uid-b"),
+					Controller: &isController,
+				}},
+			},
+		}
+		got := BuildKueueAdmissionOverview(KueueAdmissionInput{
+			GeneratedAt:       now,
+			Workloads:         []*unstructured.Unstructured{wl},
+			WorkloadsCoverage: completeKueueCoverage(),
+			LocalQueues:       lqs,
+			Pods:              []*corev1.Pod{podFromJobB},
+			PodsObserved:      true,
+			PodsExact:         true,
+		})
+		if got.AdmittedWithPendingPods.WorkloadCount != 0 {
+			t.Fatalf("conflicting job-uid label must not match Pod from job-b: %+v", got.AdmittedWithPendingPods)
+		}
+	})
+
+	t.Run("omitted sibling resourceUsage preserves GPUs and reclaimablePods scales reserved usage", func(t *testing.T) {
+		isController := true
+		wMultiPodSet := testKueueWorkload("ml", "a-multi-podset", "gpu-lq", func(u *unstructured.Unstructured) {
+			_ = unstructured.SetNestedMap(u.Object, map[string]any{
+				"clusterQueue": "cq-gpu",
+				"podSetAssignments": []any{
+					map[string]any{"name": "head", "count": int64(1)}, // no flavored resources -> omitted resourceUsage
+					map[string]any{"name": "workers", "count": int64(4), "resourceUsage": map[string]any{"nvidia.com/gpu": "4"}},
+				},
+			}, "status", "admission")
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"type": "QuotaReserved", "status": "True"},
+			}, "status", "conditions")
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"name": "prov", "state": "Pending"},
+			}, "status", "admissionChecks")
+		})
+		wReclaimed := testKueueWorkload("ml", "b-reclaimed", "gpu-lq", func(u *unstructured.Unstructured) {
+			u.SetOwnerReferences([]metav1.OwnerReference{{
+				APIVersion: "batch/v1",
+				Kind:       "Job",
+				Name:       "reclaim-job",
+				UID:        types.UID("reclaim-job-uid"),
+				Controller: &isController,
+			}})
+			_ = unstructured.SetNestedMap(u.Object, map[string]any{
+				"clusterQueue": "cq-gpu",
+				"podSetAssignments": []any{
+					map[string]any{"name": "workers", "count": int64(8), "resourceUsage": map[string]any{"nvidia.com/gpu": "8"}},
+				},
+			}, "status", "admission")
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"name": "workers", "count": int64(6)},
+			}, "status", "reclaimablePods")
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"type": "QuotaReserved", "status": "True"},
+				map[string]any{"type": "Admitted", "status": "True"},
+			}, "status", "conditions")
+		})
+		pendingPod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "ml",
+				Name:      "reclaim-job-7",
+				UID:       types.UID("reclaim-pod-uid"),
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: "batch/v1",
+					Kind:       "Job",
+					Name:       "reclaim-job",
+					UID:        types.UID("reclaim-job-uid"),
+					Controller: &isController,
+				}},
+			},
+		}
+		got := BuildKueueAdmissionOverview(KueueAdmissionInput{
+			GeneratedAt:       now,
+			Workloads:         []*unstructured.Unstructured{wMultiPodSet, wReclaimed},
+			WorkloadsCoverage: completeKueueCoverage(),
+			LocalQueues:       lqs,
+			Pods:              []*corev1.Pod{pendingPod},
+			PodsObserved:      true,
+			PodsExact:         true,
+		})
+		if got.Awaiting.ReservedUsage == nil || got.Awaiting.ReservedUsage.Resources["nvidia.com/gpu"] != "4" || got.Awaiting.ReservedUsage.Certainty != capacityapi.CertaintyExact {
+			t.Fatalf("omitted sibling resourceUsage dropped GPUs: %+v", got.Awaiting.ReservedUsage)
+		}
+		if got.AdmittedWithPendingPods.ReservedUsage == nil || got.AdmittedWithPendingPods.ReservedUsage.Resources["nvidia.com/gpu"] != "2" || got.AdmittedWithPendingPods.ReservedUsage.Certainty != capacityapi.CertaintyExact {
+			t.Fatalf("reclaimablePods should reduce 8 GPUs (6/8 reclaimed) to 2 GPUs exact: %+v", got.AdmittedWithPendingPods.ReservedUsage)
 		}
 	})
 }

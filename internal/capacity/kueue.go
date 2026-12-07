@@ -53,7 +53,11 @@ type KueueAdmissionInput struct {
 	PodsObserved     bool
 	PodsExact        bool
 	PodOwnersPartial bool
-	ResolvePodOwner  func(*corev1.Pod) *KueuePodOwner
+	// ResolvePodOwner walks a Pod's controller ownership chain and returns the
+	// UID-verified top owner (if any) plus whether the ownership chain was
+	// followed to a proven terminal controller (false for unfollowed CRD hops
+	// like RayCluster->RayJob or JobSet->TrainJob, or RBAC/cache gaps).
+	ResolvePodOwner func(*corev1.Pod) (owner *KueuePodOwner, chainComplete bool)
 
 	MaxAwaitingWorkloads        int
 	MaxSeparatedWorkloads       int
@@ -254,6 +258,7 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 				fact = admission.Blocker
 				admission.State = resourcecontext.KueueAdmissionCheckRejected
 				admission.Attention = resourcecontext.KueueAttentionActionNeeded
+				admission.Stale = admission.Blocker.Stale
 			}
 			accumulateReason(rejectedReasons, admission.State, admission.Attention, fact, false, nil, false, false, nil, false, reasonQueueIdentity(clusterQueueRef, localQueueRef))
 			rejectedRows = append(rejectedRows, capacityapi.KueueAdmissionWorkload{
@@ -287,9 +292,14 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 				reserved, reservedKnown := workloadReservedUsage(w)
 				if !reservedKnown {
 					awaitingReservedComplete = false
-				} else if len(reserved) > 0 {
+				}
+				if len(reserved) > 0 {
 					addResources(awaitingReserved, reserved)
-					obs := QuantityObservation(reserved, capacityapi.CertaintyExact, capacityapi.GranularityAggregate, input.GeneratedAt, "kueue.workloads.status.admission.podSetAssignments")
+					rowCertainty := capacityapi.CertaintyExact
+					if !reservedKnown {
+						rowCertainty = capacityapi.CertaintyLowerBound
+					}
+					obs := QuantityObservation(reserved, rowCertainty, capacityapi.GranularityAggregate, input.GeneratedAt, "kueue.workloads.status.admission.podSetAssignments")
 					row.ReservedUsage = &obs
 				}
 				accumulateReason(awaitingReasons, admission.State, admission.Attention, fact, false, nil, false, true, reserved, reservedKnown, reasonQueue)
@@ -298,9 +308,14 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 				declared, declaredKnown := workloadDeclaredRequests(w)
 				if !declaredKnown {
 					awaitingDeclaredComplete = false
-				} else if len(declared) > 0 {
+				}
+				if len(declared) > 0 {
 					addResources(awaitingDeclared, declared)
-					obs := QuantityObservation(declared, capacityapi.CertaintyExact, capacityapi.GranularityAggregate, input.GeneratedAt, "kueue.workloads.spec.podSets")
+					rowCertainty := capacityapi.CertaintyExact
+					if !declaredKnown {
+						rowCertainty = capacityapi.CertaintyLowerBound
+					}
+					obs := QuantityObservation(declared, rowCertainty, capacityapi.GranularityAggregate, input.GeneratedAt, "kueue.workloads.spec.podSets")
 					row.DeclaredDemand = &obs
 				}
 				accumulateReason(awaitingReasons, admission.State, admission.Attention, fact, true, declared, declaredKnown, false, nil, false, reasonQueue)
@@ -553,7 +568,8 @@ func accumulateReason(
 		acc.declaredCount++
 		if !declaredKnown {
 			acc.declaredComplete = false
-		} else {
+		}
+		if len(declared) > 0 {
 			addResources(acc.declared, declared)
 		}
 	}
@@ -561,7 +577,8 @@ func accumulateReason(
 		acc.reservedCount++
 		if !reservedKnown {
 			acc.reservedComplete = false
-		} else {
+		}
+		if len(reserved) > 0 {
 			addResources(acc.reserved, reserved)
 		}
 	}
@@ -715,9 +732,12 @@ func buildAdmittedPendingPodsSummary(
 	byPodName := map[string]*identityClaim{}
 	byOwnerUID := map[string]*identityClaim{}
 	byOwnerRef := map[string]*identityClaim{}
+	admittedNamespaces := map[string]bool{}
 
 	for _, entry := range entries {
 		ns := entry.workload.GetNamespace()
+		admittedNamespaces[ns] = true
+		var controllerUID types.UID
 		for _, ref := range entry.workload.GetOwnerReferences() {
 			group := resourceid.GroupFromAPIVersion(ref.APIVersion)
 			if group == "" && ref.Kind == "Pod" {
@@ -728,18 +748,23 @@ func buildAdmittedPendingPodsSummary(
 			}
 			if ref.Controller != nil && *ref.Controller {
 				if ref.UID != "" {
+					controllerUID = ref.UID
 					addIdentityClaim(byOwnerUID, ns+"\x00"+string(ref.UID), entry, ref.UID)
 				}
 				addIdentityClaim(byOwnerRef, ownerRefLookupKey(ns, group, ref.Kind, ref.Name), entry, ref.UID)
 			}
 		}
+		// Only index kueue.x-k8s.io/job-uid when it does not conflict with the
+		// Workload's authoritative controller OwnerReference UID.
 		if jobUID := entry.workload.GetLabels()["kueue.x-k8s.io/job-uid"]; jobUID != "" {
-			addIdentityClaim(byOwnerUID, ns+"\x00"+jobUID, entry, types.UID(jobUID))
+			if controllerUID == "" || string(controllerUID) == jobUID {
+				addIdentityClaim(byOwnerUID, ns+"\x00"+jobUID, entry, types.UID(jobUID))
+			}
 		}
 	}
 
 	seenPods := make(map[string]bool, len(input.Pods))
-	ambiguous := false
+	incompleteJoin := false
 	for _, pod := range input.Pods {
 		if !IsCapacityPendingPod(pod) {
 			continue
@@ -753,18 +778,25 @@ func buildAdmittedPendingPodsSummary(
 		}
 		seenPods[podKey] = true
 
-		matched, isAmbiguous := matchPodToAdmittedWorkload(pod, byPodUID, byPodName, byOwnerUID, byOwnerRef, input.ResolvePodOwner)
+		matched, isAmbiguous, chainComplete := matchPodToAdmittedWorkload(pod, byPodUID, byPodName, byOwnerUID, byOwnerRef, input.ResolvePodOwner)
 		if isAmbiguous {
-			ambiguous = true
+			incompleteJoin = true
 			continue
 		}
 		if matched == nil {
+			// If an unmatched Pending Pod shares a namespace with an admitted
+			// Workload and its controller chain was not followed to a proven
+			// root (e.g. Pod -> RayCluster -> RayJob or Pod -> Job -> JobSet -> TrainJob),
+			// we cannot assert exact zero/exact count for AdmittedWithPendingPods.
+			if !chainComplete && admittedNamespaces[pod.Namespace] {
+				incompleteJoin = true
+			}
 			continue
 		}
 		matched.pendingPods = append(matched.pendingPods, pod)
 	}
 
-	if ambiguous {
+	if incompleteJoin {
 		certainty = capacityapi.CertaintyLowerBound
 		summary.Certainty = certainty
 	}
@@ -801,11 +833,16 @@ func buildAdmittedPendingPodsSummary(
 			obs := QuantityObservation(podRequests, certainty, capacityapi.GranularityAggregateNotBinpacked, input.GeneratedAt, "pods.spec.resources")
 			row.PendingPodRequests = &obs
 		}
-		if entry.reservedKnown && len(entry.reserved) > 0 {
+		if len(entry.reserved) > 0 {
 			addResources(totalReserved, entry.reserved)
-			obs := QuantityObservation(entry.reserved, capacityapi.CertaintyExact, capacityapi.GranularityAggregate, input.GeneratedAt, "kueue.workloads.status.admission.podSetAssignments")
+			rowResCertainty := capacityapi.CertaintyExact
+			if !entry.reservedKnown {
+				rowResCertainty = capacityapi.CertaintyLowerBound
+			}
+			obs := QuantityObservation(entry.reserved, rowResCertainty, capacityapi.GranularityAggregate, input.GeneratedAt, "kueue.workloads.status.admission.podSetAssignments")
 			row.ReservedUsage = &obs
-		} else if !entry.reservedKnown {
+		}
+		if !entry.reservedKnown {
 			allReservedKnown = false
 		}
 		rows = append(rows, row)
@@ -849,51 +886,58 @@ func matchPodToAdmittedWorkload(
 	byPodName map[string]*identityClaim,
 	byOwnerUID map[string]*identityClaim,
 	byOwnerRef map[string]*identityClaim,
-	resolvePodOwner func(*corev1.Pod) *KueuePodOwner,
-) (*admittedWorkloadEntry, bool) {
+	resolvePodOwner func(*corev1.Pod) (*KueuePodOwner, bool),
+) (*admittedWorkloadEntry, bool, bool) {
 	// 1. Direct Pod match (plain-Pod / Pod-group Kueue Workloads).
 	if pod.UID != "" {
 		if entry, amb := resolveIdentityClaim(byPodUID, pod.Namespace+"\x00"+string(pod.UID), pod.UID); entry != nil || amb {
-			return entry, amb
+			return entry, amb, true
 		}
 	}
 	if entry, amb := resolveIdentityClaim(byPodName, pod.Namespace+"\x00"+pod.Name, pod.UID); entry != nil || amb {
-		return entry, amb
+		return entry, amb, true
 	}
 
 	// 2. Direct controller OwnerReference match (e.g. Pod -> Job).
+	hasController := false
 	for _, ref := range pod.OwnerReferences {
 		if ref.Controller == nil || !*ref.Controller {
 			continue
 		}
+		hasController = true
 		if ref.UID != "" {
 			if entry, amb := resolveIdentityClaim(byOwnerUID, pod.Namespace+"\x00"+string(ref.UID), ref.UID); entry != nil || amb {
-				return entry, amb
+				return entry, amb, true
 			}
 		}
 		group := resourceid.GroupFromAPIVersion(ref.APIVersion)
 		if entry, amb := resolveIdentityClaim(byOwnerRef, ownerRefLookupKey(pod.Namespace, group, ref.Kind, ref.Name), ref.UID); entry != nil || amb {
-			return entry, amb
+			return entry, amb, true
 		}
 		break
+	}
+	if !hasController {
+		return nil, false, true
 	}
 
 	// 3. Verified multi-hop top owner match (e.g. Pod -> Job -> JobSet,
 	// Pod -> ReplicaSet -> Deployment). Every intermediate hop must have been
 	// UID-verified by the resolver.
 	if resolvePodOwner != nil {
-		if top := resolvePodOwner(pod); top != nil && top.Namespace == pod.Namespace {
+		top, chainComplete := resolvePodOwner(pod)
+		if top != nil && top.Namespace == pod.Namespace {
 			if top.UID != "" {
 				if entry, amb := resolveIdentityClaim(byOwnerUID, pod.Namespace+"\x00"+string(top.UID), top.UID); entry != nil || amb {
-					return entry, amb
+					return entry, amb, true
 				}
 			}
 			if entry, amb := resolveIdentityClaim(byOwnerRef, ownerRefLookupKey(pod.Namespace, top.Group, top.Kind, top.Name), top.UID); entry != nil || amb {
-				return entry, amb
+				return entry, amb, true
 			}
 		}
+		return nil, false, chainComplete
 	}
-	return nil, false
+	return nil, false, true
 }
 
 // workloadDeclaredRequests computes the total declared resource requests of a
@@ -974,12 +1018,15 @@ func applyContainerLimitRequestDefaults(spec *corev1.PodSpec) {
 }
 
 // workloadReservedUsage sums Kueue's status.admission.podSetAssignments[].resourceUsage
-// (each entry already carries the podSet total for its count).
+// (each entry carries the podSet total for its count), accounting for
+// status.reclaimablePods and treating omitted resourceUsage on a flavored-free
+// podSet assignment as zero rather than an error.
 func workloadReservedUsage(w *unstructured.Unstructured) (corev1.ResourceList, bool) {
 	rawAssignments, found, _ := unstructured.NestedSlice(w.Object, "status", "admission", "podSetAssignments")
 	if !found || len(rawAssignments) == 0 {
 		return nil, false
 	}
+	reclaimable := workloadReclaimablePods(w)
 	total := corev1.ResourceList{}
 	complete := true
 	for _, item := range rawAssignments {
@@ -988,9 +1035,38 @@ func workloadReservedUsage(w *unstructured.Unstructured) (corev1.ResourceList, b
 			complete = false
 			continue
 		}
-		usageMap, ok := entry["resourceUsage"].(map[string]any)
+		rawUsage, present := entry["resourceUsage"]
+		if !present || rawUsage == nil {
+			// Kueue omits resourceUsage when a PodSet consumes no flavored
+			// resources (flavorassigner omitempty); that is 0 usage, not an error.
+			continue
+		}
+		usageMap, ok := rawUsage.(map[string]any)
 		if !ok {
 			complete = false
+			continue
+		}
+		podSetName, _ := entry["name"].(string)
+		reclaimed := reclaimable[podSetName]
+		if reclaimed > 0 {
+			count, hasCount := parseUnstructuredInt64(entry["count"])
+			if !hasCount || count <= 0 {
+				complete = false
+				continue
+			}
+			remaining := count - reclaimed
+			if remaining <= 0 {
+				continue
+			}
+			parsed := corev1.ResourceList{}
+			if !addUnstructuredResourceMap(parsed, usageMap) {
+				complete = false
+			}
+			scaled, exact := scaleResourceListExact(parsed, remaining, count)
+			if !exact {
+				complete = false
+			}
+			addResources(total, scaled)
 			continue
 		}
 		if !addUnstructuredResourceMap(total, usageMap) {
@@ -998,6 +1074,64 @@ func workloadReservedUsage(w *unstructured.Unstructured) (corev1.ResourceList, b
 		}
 	}
 	return total, complete
+}
+
+func workloadReclaimablePods(w *unstructured.Unstructured) map[string]int64 {
+	raw, found, _ := unstructured.NestedSlice(w.Object, "status", "reclaimablePods")
+	if !found || len(raw) == 0 {
+		return nil
+	}
+	out := make(map[string]int64, len(raw))
+	for _, item := range raw {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := entry["name"].(string)
+		count, ok := parseUnstructuredInt64(entry["count"])
+		if name != "" && ok && count > 0 {
+			out[name] = count
+		}
+	}
+	return out
+}
+
+func parseUnstructuredInt64(raw any) (int64, bool) {
+	switch typed := raw.(type) {
+	case int64:
+		return typed, true
+	case int:
+		return int64(typed), true
+	case float64:
+		if typed == float64(int64(typed)) {
+			return int64(typed), true
+		}
+	}
+	return 0, false
+}
+
+// scaleResourceListExact scales each resource quantity by num/den using exact
+// integer division when divisible; if any quantity is not evenly divisible, it
+// adds the integer floor and reports exact=false so certainty drops to lower_bound.
+func scaleResourceListExact(src corev1.ResourceList, num, den int64) (corev1.ResourceList, bool) {
+	out := corev1.ResourceList{}
+	exact := true
+	for name, q := range src {
+		if q.MilliValue()%1000 == 0 {
+			v := q.Value()
+			if (v*num)%den != 0 {
+				exact = false
+			}
+			out[name] = *resource.NewQuantity((v*num)/den, q.Format)
+		} else {
+			mv := q.MilliValue()
+			if (mv*num)%den != 0 {
+				exact = false
+			}
+			out[name] = *resource.NewMilliQuantity((mv*num)/den, q.Format)
+		}
+	}
+	return out, exact
 }
 
 func addUnstructuredResourceMap(dst corev1.ResourceList, src map[string]any) bool {
