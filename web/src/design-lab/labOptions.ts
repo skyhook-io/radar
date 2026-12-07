@@ -97,7 +97,7 @@ export const RECOMMENDED_LAB_STATE: LabState = {
   glow: 'off',
   art: 'mixed',
   homeTop: 'new',
-  homeIssues: 'right',
+  homeIssues: 'left',
   homeCards: 'grouped',
   homeOrder: 'posture-first',
   homeArt: 'on',
