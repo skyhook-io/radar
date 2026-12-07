@@ -29,6 +29,7 @@ interface NodeRendererProps {
   hideMetricsServer?: boolean
   allocated?: NodeAllocatedResources
   allocatedUnavailable?: boolean
+  allocatedError?: string
   allocatedUnsupported?: boolean
   allocatedUpgrade?: RadarUpgradeRequirement
   removalPlan?: DrainPlan
@@ -52,10 +53,33 @@ function formatStorage(value: string | undefined): string {
   return formatMemory(value)
 }
 
-function hiddenNamespaceCount(coverage: ResourceReadCoverage): number | undefined {
+const GAP_CODE_PRIORITY = [
+  'kind_sync_pending',
+  'user_permission_check_failed',
+  'user_forbidden',
+  'user_namespace_not_visible',
+  'outside_namespace_pin',
+  'radar_credentials_rejected',
+  'radar_forbidden',
+  'kind_sync_timed_out',
+  'radar_namespace_not_collected',
+  'radar_kind_not_collected',
+] as const
+
+function primaryGapCode(coverage: ResourceReadCoverage): string | undefined {
+  const codes = new Set(coverage.gaps.map((g) => g.code))
+  for (const candidate of GAP_CODE_PRIORITY) {
+    if (codes.has(candidate)) return candidate
+  }
+  return coverage.gaps[0]?.code
+}
+
+function hiddenNamespaceCountForCode(coverage: ResourceReadCoverage, code: string | undefined): number | undefined {
+  if (!code) return undefined
   let count = 0
   let hasKnown = false
   for (const gap of coverage.gaps) {
+    if (gap.code !== code) continue
     if (gap.namespaces && !gap.namespaces.extent && gap.namespaces.count !== undefined && gap.namespaces.count > 0) {
       count += gap.namespaces.count
       hasKnown = true
@@ -69,8 +93,8 @@ function describeNodePodCoverage(
   coverage: ResourceReadCoverage,
   upToMore?: number,
 ): string {
+  const gapCode = primaryGapCode(coverage)
   if (certainty === 'unknown') {
-    const gapCode = coverage.gaps[0]?.code
     switch (gapCode) {
       case 'user_forbidden':
       case 'user_no_namespace_access':
@@ -92,15 +116,14 @@ function describeNodePodCoverage(
   }
 
   const tail = upToMore !== undefined && upToMore > 0
-    ? `; up to ${upToMore} more may be requested`
+    ? `; up to ${upToMore} more within allocatable`
     : ''
-  const missingCount = hiddenNamespaceCount(coverage)
+  const missingCount = hiddenNamespaceCountForCode(coverage, gapCode)
 
   if (coverage.narrowedBy?.includes('namespace_pin')) {
     return `Radar is pinned with --namespace-scope; pods in other namespaces are excluded${tail}.`
   }
   if (missingCount !== undefined) {
-    const gapCode = coverage.gaps[0]?.code
     if (gapCode === 'user_forbidden' || gapCode === 'user_namespace_not_visible') {
       return `Pods in ${pluralize(missingCount, 'namespace')} aren't visible to you${tail}.`
     }
@@ -109,10 +132,10 @@ function describeNodePodCoverage(
     }
     return `Pods in ${pluralize(missingCount, 'namespace')} could not be read${tail}.`
   }
-  if (coverage.narrowedBy?.includes('user_access')) {
+  if (coverage.narrowedBy?.includes('user_access') || gapCode === 'user_forbidden' || gapCode === 'user_namespace_not_visible') {
     return `Pods in other namespaces aren't visible to you${tail}.`
   }
-  if (coverage.narrowedBy?.includes('namespace_collection')) {
+  if (coverage.narrowedBy?.includes('namespace_collection') || gapCode === 'radar_namespace_not_collected') {
     return `Radar collects pods only in a subset of namespaces${tail}.`
   }
   return `Pods in some namespaces could not be read${tail}.`
@@ -216,28 +239,33 @@ function AcceleratorCapacityCard({
   row,
   nodeLabels,
   allocated,
+  allocatedUnavailable,
+  allocatedError,
   allocatedUnsupported,
   allocatedUpgrade,
 }: {
   row: ExtendedCapacityRow
   nodeLabels: Record<string, string>
   allocated?: NodeAllocatedResources
+  allocatedUnavailable?: boolean
+  allocatedError?: string
   allocatedUnsupported?: boolean
   allocatedUpgrade?: RadarUpgradeRequirement
 }) {
   const kindLabel = getAcceleratorKindLabel(row.key)
   const sharingLabel = getAcceleratorSharingLabel(row.key, nodeLabels)
-  const allocStr = row.allocatable ?? row.capacity
+  // Compute headroom strictly from actual status.allocatable — never fall back
+  // to status.capacity, which can include unallocatable or unhealthy devices.
+  const allocStr = row.allocatable
   const allocNum = allocStr !== undefined ? parseQuantityToNumber(allocStr) : NaN
-  const isDRA = allocated?.draResources?.includes(row.key) ?? false
-  const primaryLabel = isDRA ? 'Allocated (DRA)' : 'Requested'
+  const displayDenominator = row.allocatable ?? row.capacity
 
   const rawRequested = allocated?.certainty === 'exact' || allocated?.certainty === 'lower_bound'
     ? (allocated.requests?.[row.key] ?? '0')
     : undefined
   const reqNum = rawRequested !== undefined ? parseQuantityToNumber(rawRequested) : NaN
-  const exactIntMath = Number.isInteger(allocNum) && allocNum > 0 && Number.isInteger(reqNum) && reqNum >= 0
-  const remaining = exactIntMath ? Math.max(0, allocNum - reqNum) : undefined
+  const exactIntMath = Number.isInteger(allocNum) && allocNum > 0 && Number.isInteger(reqNum) && reqNum >= 0 && reqNum <= allocNum
+  const remaining = exactIntMath ? allocNum - reqNum : undefined
 
   const podCount = allocated?.requestingPods?.[row.key] ?? 0
   const coverageDetail = allocated && allocated.certainty !== 'exact'
@@ -247,10 +275,12 @@ function AcceleratorCapacityCard({
   let sourceCaption: string | undefined
   if (allocatedUnsupported) {
     sourceCaption = upgradeNoteText(allocatedUpgrade)
+  } else if (allocatedUnavailable) {
+    sourceCaption = allocatedError
+      ? `Pod requests unavailable: ${allocatedError}`
+      : 'Pod requests unavailable — failed to load scheduled requests.'
   } else if (allocated?.certainty === 'exact') {
-    sourceCaption = isDRA
-      ? `from DRA device allocations · ${pluralize(podCount, 'Pod')}`
-      : `from Pod requests · ${pluralize(podCount, 'Pod')}`
+    sourceCaption = `from Pod requests · ${pluralize(podCount, 'Pod')}`
   } else if (allocated?.certainty === 'lower_bound') {
     sourceCaption = `from visible Pod requests · ≥${pluralize(podCount, 'Pod')}`
   }
@@ -268,29 +298,34 @@ function AcceleratorCapacityCard({
       </div>
 
       <div className="flex items-baseline justify-between gap-2 text-xs">
-        <span className="text-theme-text-tertiary">{primaryLabel}</span>
+        <span className="text-theme-text-tertiary">Requested</span>
         {allocatedUnsupported ? (
           <Badge tone="note" size="sm" title={upgradeNoteText(allocatedUpgrade)}>
             Needs newer Radar
           </Badge>
+        ) : allocatedUnavailable ? (
+          <span className="inline-flex items-center gap-1 text-theme-text-secondary font-medium tabular-nums">
+            <CertaintyGlyph certainty="unknown" title={sourceCaption} />
+            <span>Unavailable</span>
+          </span>
         ) : !allocated ? (
           <span className="text-theme-text-primary font-medium tabular-nums">
-            {allocStr ? `– of ${allocStr}` : '–'}
+            {displayDenominator ? `– of ${displayDenominator}` : '–'}
           </span>
         ) : allocated.certainty === 'unknown' ? (
           <span className="inline-flex items-center gap-1 text-theme-text-primary font-medium tabular-nums">
             <CertaintyGlyph certainty="unknown" title={coverageDetail} />
-            <span>{allocStr ? `of ${allocStr}` : '–'}</span>
+            <span>{displayDenominator ? `of ${displayDenominator}` : '–'}</span>
           </span>
         ) : allocated.certainty === 'lower_bound' ? (
           <span className="inline-flex items-center gap-1 text-theme-text-primary font-medium tabular-nums">
             <CertaintyGlyph certainty="lower_bound" title={coverageDetail} />
-            <span>{allocStr ? `${rawRequested} of ${allocStr}` : rawRequested}</span>
+            <span>{displayDenominator ? `${rawRequested} of ${displayDenominator}` : rawRequested}</span>
           </span>
         ) : (
           <span className="inline-flex items-baseline gap-1.5 tabular-nums">
             <span className="text-theme-text-primary font-medium">
-              {allocStr ? `${rawRequested} of ${allocStr}` : rawRequested}
+              {displayDenominator ? `${rawRequested} of ${displayDenominator}` : rawRequested}
             </span>
             {remaining !== undefined && remaining > 0 && (
               <span className="text-theme-text-tertiary">· {remaining} uncommitted</span>
@@ -305,7 +340,7 @@ function AcceleratorCapacityCard({
         requested={reqNum}
         certainty={allocated?.certainty}
         isShared={Boolean(sharingLabel)}
-        unsupported={Boolean(allocatedUnsupported)}
+        unsupported={Boolean(allocatedUnsupported || allocatedUnavailable)}
       />
 
       <div className="space-y-0.5 text-xs">
@@ -376,6 +411,7 @@ export function NodeRenderer({
   hideMetricsServer,
   allocated,
   allocatedUnavailable,
+  allocatedError,
   allocatedUnsupported,
   allocatedUpgrade,
   removalPlan,
@@ -534,7 +570,8 @@ export function NodeRenderer({
           ))}
 
           {otherExtendedRows.map((row) => {
-            const isDRA = currentAllocated?.draResources?.includes(row.key) ?? false
+            const hasExplicitRequest = currentAllocated?.requests?.[row.key] !== undefined
+            const showRequestedRow = hasExplicitRequest || row.key.startsWith('hugepages-')
             const rawRequested = currentAllocated?.certainty === 'exact' || currentAllocated?.certainty === 'lower_bound'
               ? (currentAllocated.requests?.[row.key] ?? '0')
               : undefined
@@ -553,28 +590,40 @@ export function NodeRenderer({
                     <span className="text-theme-text-tertiary">Allocatable</span>
                     <span className="text-theme-text-primary tabular-nums">{row.allocatable ?? '-'}</span>
                   </div>
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="text-theme-text-tertiary">{isDRA ? 'Allocated (DRA)' : 'Requested'}</span>
-                    {allocatedUnsupported ? (
-                      <Badge tone="note" size="sm" title={upgradeNoteText(allocatedUpgrade)}>
-                        Needs newer Radar
-                      </Badge>
-                    ) : !currentAllocated ? (
-                      <span className="text-theme-text-primary font-medium tabular-nums">–</span>
-                    ) : currentAllocated.certainty === 'unknown' ? (
-                      <span className="inline-flex items-center gap-1 text-theme-text-primary font-medium tabular-nums">
-                        <CertaintyGlyph certainty="unknown" title={coverageDetail} />
-                        <span>–</span>
-                      </span>
-                    ) : currentAllocated.certainty === 'lower_bound' ? (
-                      <span className="inline-flex items-center gap-1 text-theme-text-primary font-medium tabular-nums">
-                        <CertaintyGlyph certainty="lower_bound" title={coverageDetail} />
-                        <span>{rawRequested}</span>
-                      </span>
-                    ) : (
-                      <span className="text-theme-text-primary font-medium tabular-nums">{rawRequested}</span>
-                    )}
-                  </div>
+                  {showRequestedRow ? (
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-theme-text-tertiary">Requested</span>
+                      {allocatedUnsupported ? (
+                        <Badge tone="note" size="sm" title={upgradeNoteText(allocatedUpgrade)}>
+                          Needs newer Radar
+                        </Badge>
+                      ) : allocatedUnavailable ? (
+                        <span className="inline-flex items-center gap-1 text-theme-text-secondary font-medium tabular-nums">
+                          <CertaintyGlyph certainty="unknown" title={allocatedError || 'Failed to load scheduled requests'} />
+                          <span>Unavailable</span>
+                        </span>
+                      ) : !currentAllocated ? (
+                        <span className="text-theme-text-primary font-medium tabular-nums">–</span>
+                      ) : currentAllocated.certainty === 'unknown' ? (
+                        <span className="inline-flex items-center gap-1 text-theme-text-primary font-medium tabular-nums">
+                          <CertaintyGlyph certainty="unknown" title={coverageDetail} />
+                          <span>–</span>
+                        </span>
+                      ) : currentAllocated.certainty === 'lower_bound' ? (
+                        <span className="inline-flex items-center gap-1 text-theme-text-primary font-medium tabular-nums">
+                          <CertaintyGlyph certainty="lower_bound" title={coverageDetail} />
+                          <span>{rawRequested}</span>
+                        </span>
+                      ) : (
+                        <span className="text-theme-text-primary font-medium tabular-nums">{rawRequested}</span>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-theme-text-tertiary">In Use</span>
+                      <span className="text-theme-text-primary font-medium tabular-nums">-</span>
+                    </div>
+                  )}
                 </div>
               </div>
             )
@@ -592,6 +641,8 @@ export function NodeRenderer({
                 row={row}
                 nodeLabels={labels}
                 allocated={currentAllocated}
+                allocatedUnavailable={allocatedUnavailable}
+                allocatedError={allocatedError}
                 allocatedUnsupported={allocatedUnsupported}
                 allocatedUpgrade={allocatedUpgrade}
               />

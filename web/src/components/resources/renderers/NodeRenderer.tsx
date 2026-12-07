@@ -3,6 +3,7 @@ import { NodeRenderer as BaseNodeRenderer } from '@skyhook-io/k8s-ui/components/
 import { useNavigate } from 'react-router-dom'
 import { getVisibleLiveMetrics, isLiveMetricsUnavailable, shouldFetchLiveMetrics, useNodeAllocated, useNodeRemovalPlan, useNodeMetrics, useNodeMetricsHistory, usePrometheusResourceMetrics, usePrometheusStatus } from '../../../api/client'
 import { getNodeLifecycle } from '@skyhook-io/k8s-ui/utils/node-lifecycle'
+import { getExtendedCapacityRows } from '@skyhook-io/k8s-ui/utils/extended-resources'
 import { serializeColumnFilters } from '../resource-utils'
 
 interface NodeRendererProps {
@@ -15,7 +16,8 @@ export function NodeRenderer({ data, relationships }: NodeRendererProps) {
   const nodeName = data.metadata?.name
   const lifecycle = getNodeLifecycle(data)
   const removalPlan = useNodeRemovalPlan(nodeName, lifecycle.removing)
-  const allocatedQuery = useNodeAllocated(nodeName)
+  const hasExtendedCapacity = getExtendedCapacityRows(data.status?.capacity, data.status?.allocatable).length > 0
+  const allocatedQuery = useNodeAllocated(nodeName, hasExtendedCapacity)
 
   // Fetch node metrics
   const metricsHistoryQuery = useNodeMetricsHistory(nodeName)
@@ -55,6 +57,7 @@ export function NodeRenderer({ data, relationships }: NodeRendererProps) {
       hideMetricsServer={hideMetricsServer}
       allocated={allocatedQuery.data}
       allocatedUnavailable={allocatedQuery.isError && !allocatedQuery.unsupported}
+      allocatedError={allocatedQuery.isError && !allocatedQuery.unsupported ? allocatedQuery.error?.message : undefined}
       allocatedUnsupported={allocatedQuery.unsupported}
       allocatedUpgrade={allocatedQuery.upgrade ?? undefined}
     />

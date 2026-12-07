@@ -173,8 +173,14 @@ describe('accelerator classification and sharing evidence', () => {
     expect(getAcceleratorKindLabel('nvidia.com/gpu')).toBeUndefined()
   })
 
-  it('detects sharing labels only when evidence exists', () => {
-    expect(getAcceleratorSharingLabel('nvidia.com/gpu', { 'nvidia.com/gpu.replicas': '4' })).toBe('Time-sliced (4×)')
+  it('detects sharing labels using sharing-strategy, renamed .shared keys, and HAMi keys', () => {
+    expect(isGpuResourceKey('nvidia.com/gpu.shared')).toBe(true)
+    expect(isGpuCountKey('nvidia.com/gpu.shared')).toBe(true)
+    expect(getAcceleratorSharingLabel('nvidia.com/gpu', { 'nvidia.com/gpu.sharing-strategy': 'time-slicing', 'nvidia.com/gpu.replicas': '4' })).toBe('Time-sliced (4×)')
+    expect(getAcceleratorSharingLabel('nvidia.com/gpu', { 'nvidia.com/gpu.sharing-strategy': 'mps', 'nvidia.com/gpu.replicas': '4' })).toBe('MPS shared (4×)')
+    expect(getAcceleratorSharingLabel('nvidia.com/gpu', { 'nvidia.com/gpu.replicas': '4' })).toBe('Shared (4×)')
+    expect(getAcceleratorSharingLabel('nvidia.com/gpu.shared', {})).toBe('Shared')
+    expect(getAcceleratorSharingLabel('nvidia.com/mig-1g.5gb.shared', { 'nvidia.com/gpu.sharing-strategy': 'time-slicing', 'nvidia.com/gpu.replicas': '2' })).toBe('Time-sliced (2×)')
     expect(getAcceleratorSharingLabel('nvidia.com/gpu', { 'nvidia.com/mps.capable': 'true' })).toBe('MPS shared')
     expect(getAcceleratorSharingLabel('nvidia.com/gpumem', {})).toBe('Shared vGPU')
     expect(getAcceleratorSharingLabel('nvidia.com/gpu', { 'nvidia.com/gpu.replicas': '1' })).toBeUndefined()

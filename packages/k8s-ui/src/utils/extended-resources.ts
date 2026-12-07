@@ -7,10 +7,15 @@ import { parseQuantityToNumber } from './format'
 const STANDARD_NODE_RESOURCES = new Set(['cpu', 'memory', 'pods', 'ephemeral-storage'])
 
 // Broad GPU detection for badging/labeling: whole-GPU keys (nvidia.com/gpu,
-// amd.com/gpu), NVIDIA MIG slices, and Intel's gpu.intel.com family
-// (i915/xe/millicores/memory.max/tiles).
+// amd.com/gpu, renamed nvidia.com/gpu.shared), NVIDIA MIG slices (including
+// .shared), and Intel's gpu.intel.com family (i915/xe/millicores/memory.max/tiles).
 export function isGpuResourceKey(key: string): boolean {
-  return key.endsWith('/gpu') || key.startsWith('nvidia.com/mig-') || key.startsWith('gpu.intel.com/')
+  return (
+    key.endsWith('/gpu') ||
+    key.endsWith('/gpu.shared') ||
+    key.startsWith('nvidia.com/mig-') ||
+    key.startsWith('gpu.intel.com/')
+  )
 }
 
 // Accelerator keys include GPUs plus non-GPU ML/compute accelerators
@@ -34,8 +39,9 @@ export function getAcceleratorKindLabel(key: string): string | undefined {
   return undefined
 }
 
-// Detects device-sharing evidence (NVIDIA time-slicing, MPS, or HAMi / vGPU
-// fractional keys). Returns undefined when no sharing evidence exists.
+// Detects device-sharing evidence (NVIDIA time-slicing, MPS, renamed .shared
+// resources, or HAMi / vGPU fractional keys). Returns undefined when no sharing
+// evidence exists.
 export function getAcceleratorSharingLabel(
   key: string,
   nodeLabels?: Record<string, string>,
@@ -48,14 +54,27 @@ export function getAcceleratorSharingLabel(
   ) {
     return 'Shared vGPU'
   }
-  if (key === 'nvidia.com/gpu' && nodeLabels) {
+  const isRenamedShared = key.endsWith('/gpu.shared') || (key.startsWith('nvidia.com/mig-') && key.endsWith('.shared'))
+  const isNvidiaGpuOrMig = key === 'nvidia.com/gpu' || key.startsWith('nvidia.com/mig-') || isRenamedShared
+  if (isNvidiaGpuOrMig && nodeLabels) {
+    const strategy = nodeLabels['nvidia.com/gpu.sharing-strategy']
     const replicas = Number(nodeLabels['nvidia.com/gpu.replicas'])
-    if (Number.isFinite(replicas) && replicas > 1) {
-      return `Time-sliced (${replicas}×)`
+    const hasReplicas = Number.isFinite(replicas) && replicas > 1
+    if (strategy === 'time-slicing') {
+      return hasReplicas ? `Time-sliced (${replicas}×)` : 'Time-sliced'
+    }
+    if (strategy === 'mps') {
+      return hasReplicas ? `MPS shared (${replicas}×)` : 'MPS shared'
     }
     if (nodeLabels['nvidia.com/mps.capable'] === 'true') {
-      return 'MPS shared'
+      return hasReplicas ? `MPS shared (${replicas}×)` : 'MPS shared'
     }
+    if (hasReplicas) {
+      return `Shared (${replicas}×)`
+    }
+  }
+  if (isRenamedShared) {
+    return 'Shared'
   }
   return undefined
 }
@@ -66,6 +85,7 @@ export function getAcceleratorSharingLabel(
 export function isGpuCountKey(key: string): boolean {
   return (
     key.endsWith('/gpu') ||
+    key.endsWith('/gpu.shared') ||
     key.startsWith('nvidia.com/mig-') ||
     key === 'gpu.intel.com/i915' ||
     key === 'gpu.intel.com/xe'

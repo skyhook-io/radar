@@ -251,29 +251,80 @@ describe('NodeRenderer allocated extended resources', () => {
     expect(html).toContain('aria-label="nvidia.com/gpu: 6 of 8 requested"')
     expect(html).toContain('In Use')
     expect(html).not.toContain('free to schedule')
-    expect(html).not.toContain('Allocated (DRA)')
     expect(html).not.toContain('≥')
   })
 
-  it('uses Allocated (DRA) only when verified DRA device allocations are present', () => {
+  it('shows explicit Unavailable state with error detail when fetching scheduled requests fails', () => {
     const html = renderToStaticMarkup(
       <NodeRenderer
         data={gpuNode}
+        allocatedUnavailable
+        allocatedError="503 Service Unavailable"
+      />,
+    )
+
+    expect(html).toContain('Unavailable')
+    expect(html).toContain('Pod requests unavailable: 503 Service Unavailable')
+    expect(html).not.toContain('– of 8')
+    expect(html).not.toContain('0 of 8')
+  })
+
+  it('does not fabricate uncommitted headroom when allocatable is missing or requests exceed allocatable', () => {
+    const degradedGpuNode = {
+      ...gpuNode,
+      status: {
+        ...gpuNode.status,
+        capacity: { cpu: '96', memory: '1100Gi', pods: '110', 'nvidia.com/gpu': '8' },
+        allocatable: { cpu: '96', memory: '1100Gi', pods: '110', 'nvidia.com/gpu': '4' },
+      },
+    }
+    const html = renderToStaticMarkup(
+      <NodeRenderer
+        data={degradedGpuNode}
         allocated={{
           node: 'demo-a100-1',
           nodeUid: 'uid-a100-1',
           certainty: 'exact',
-          requests: { 'nvidia.com/gpu': '4' },
-          requestingPods: { 'nvidia.com/gpu': 1 },
-          draResources: ['nvidia.com/gpu'],
+          requests: { 'nvidia.com/gpu': '6' },
+          requestingPods: { 'nvidia.com/gpu': 2 },
           podCoverage: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
           generatedAt: '2026-12-06T00:00:00Z',
         }}
       />,
     )
 
-    expect(html).toContain('Allocated (DRA)')
-    expect(html).toContain('from DRA device allocations · 1 Pod')
+    expect(html).toContain('6 of 4')
+    expect(html).not.toContain('uncommitted')
+  })
+
+  it('does not fabricate Requested 0 on non-Pod-requested extended keys like attachable-volumes-*', () => {
+    const ebsNode = {
+      ...node,
+      metadata: { name: 'eks-cpu-1', uid: 'uid-eks-1', labels: {} },
+      status: {
+        ...node.status,
+        capacity: { cpu: '4', memory: '8Gi', pods: '110', 'attachable-volumes-aws-ebs': '25' },
+        allocatable: { cpu: '4', memory: '7Gi', pods: '110', 'attachable-volumes-aws-ebs': '25' },
+      },
+    }
+    const html = renderToStaticMarkup(
+      <NodeRenderer
+        data={ebsNode}
+        allocated={{
+          node: 'eks-cpu-1',
+          nodeUid: 'uid-eks-1',
+          certainty: 'exact',
+          requests: { cpu: '1', pods: '5' },
+          requestingPods: { cpu: 5, pods: 5 },
+          podCoverage: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
+          generatedAt: '2026-12-06T00:00:00Z',
+        }}
+      />,
+    )
+
+    expect(html).toContain('attachable-volumes-aws-ebs')
+    expect(html).not.toContain('Requested')
+    expect(html).not.toContain('Accelerators')
   })
 
   it('shows 0 of 1 requested and 1 uncommitted on an idle GPU node when Pod coverage is exact', () => {
@@ -355,7 +406,7 @@ describe('NodeRenderer allocated extended resources', () => {
     expect(html).toContain('>4 of 8<')
     expect(html).not.toContain('≥ 4 of 8')
     expect(html).toContain('repeating-linear-gradient')
-    expect(html).toContain("Pods in 2 namespaces aren&#x27;t visible to you; up to 4 more may be requested.")
+    expect(html).toContain("Pods in 2 namespaces aren&#x27;t visible to you; up to 4 more within allocatable.")
     expect(html).not.toContain('uncommitted')
   })
 
@@ -401,11 +452,15 @@ describe('NodeRenderer allocated extended resources', () => {
   it('labels Neuron/TPU/Gaudi as non-GPU accelerators and shows sharing badge + proportional bar when time-sliced or >16 units', () => {
     const specialNode = {
       ...node,
-      metadata: { name: 'special-1', uid: 'uid-special', labels: { 'nvidia.com/gpu.replicas': '4' } },
+      metadata: {
+        name: 'special-1',
+        uid: 'uid-special',
+        labels: { 'nvidia.com/gpu.sharing-strategy': 'time-slicing', 'nvidia.com/gpu.replicas': '4' },
+      },
       status: {
         ...node.status,
-        capacity: { cpu: '64', memory: '256Gi', pods: '110', 'nvidia.com/gpu': '32', 'aws.amazon.com/neuron': '4' },
-        allocatable: { cpu: '64', memory: '256Gi', pods: '110', 'nvidia.com/gpu': '32', 'aws.amazon.com/neuron': '4' },
+        capacity: { cpu: '64', memory: '256Gi', pods: '110', 'nvidia.com/gpu.shared': '32', 'aws.amazon.com/neuron': '4' },
+        allocatable: { cpu: '64', memory: '256Gi', pods: '110', 'nvidia.com/gpu.shared': '32', 'aws.amazon.com/neuron': '4' },
       },
     }
     const html = renderToStaticMarkup(
@@ -415,8 +470,8 @@ describe('NodeRenderer allocated extended resources', () => {
           node: 'special-1',
           nodeUid: 'uid-special',
           certainty: 'exact',
-          requests: { 'nvidia.com/gpu': '16', 'aws.amazon.com/neuron': '2' },
-          requestingPods: { 'nvidia.com/gpu': 4, 'aws.amazon.com/neuron': 1 },
+          requests: { 'nvidia.com/gpu.shared': '16', 'aws.amazon.com/neuron': '2' },
+          requestingPods: { 'nvidia.com/gpu.shared': 4, 'aws.amazon.com/neuron': 1 },
           podCoverage: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
           generatedAt: '2026-12-06T00:00:00Z',
         }}

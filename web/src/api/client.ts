@@ -6680,7 +6680,7 @@ export function useNodeRemovalPlan(name: string | undefined, enabled: boolean) {
   })
 }
 
-export function useNodeAllocated(nodeName: string | undefined) {
+export function useNodeAllocated(nodeName: string | undefined, enabled = true) {
   const { support, guard, gatedKey, upgrade } = useRadarFeature('nodeAllocatedResources')
   const query = useQuery<NodeAllocatedResources>({
     queryKey: ['node-allocated', nodeName, ...gatedKey],
@@ -6691,7 +6691,7 @@ export function useNodeAllocated(nodeName: string | undefined) {
           signal,
         ),
       ),
-    enabled: Boolean(nodeName) && support !== 'unsupported',
+    enabled: enabled && Boolean(nodeName) && support !== 'unsupported',
     staleTime: 15_000,
     refetchInterval: (q) =>
       q.state.error instanceof RadarFeatureUnsupportedError ? false : 30_000,

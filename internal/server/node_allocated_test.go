@@ -184,9 +184,6 @@ func TestNodeAllocated_SchedulerAccountingAndExactCoverage(t *testing.T) {
 	if resp.RequestingPods["nvidia.com/gpu"] != 2 || resp.RequestingPods["nvidia.com/mig-1g.5gb"] != 1 || resp.RequestingPods["hugepages-1Gi"] != 1 {
 		t.Fatalf("unexpected requestingPods: %+v", resp.RequestingPods)
 	}
-	if len(resp.DRAResources) != 0 {
-		t.Fatalf("unexpected draResources on non-DRA pods: %v", resp.DRAResources)
-	}
 
 	// Idle GPU node has exact certainty and empty requests map (serialized as {}, not omitted).
 	rrIdle := httptest.NewRecorder()
@@ -319,6 +316,10 @@ func TestNodeAllocated_PartialVisibilityAndRBAC(t *testing.T) {
 		}
 		if resp.PodCoverage.Status != resourceapi.CoveragePartial || len(resp.PodCoverage.Gaps) != 1 || resp.PodCoverage.Gaps[0].Code != readreason.UserForbidden {
 			t.Fatalf("expected partial coverage with user_forbidden gap, got %+v", resp.PodCoverage)
+		}
+		// Denied namespace names from Radar's global Namespace cache must NOT be leaked.
+		if gapNs := resp.PodCoverage.Gaps[0].Namespaces; gapNs == nil || gapNs.Extent != resourceapi.ExtentUnknown || len(gapNs.Names) != 0 {
+			t.Fatalf("expected unnamed unknown-extent gap so hidden namespace names are never disclosed, got %+v", gapNs)
 		}
 	})
 
@@ -460,43 +461,42 @@ func TestNodeAllocated_RadarScopedCollectionAndErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("verified DRA extended resource claim status marks draResources", func(t *testing.T) {
-		draClient := fake.NewClientset(
-			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ml-research"}},
+	t.Run("cluster-wide list pods denied with empty Namespace cache reports RadarForbidden rather than UserForbidden", func(t *testing.T) {
+		noNsClient := fake.NewClientset(
 			&corev1.Node{
-				ObjectMeta: metav1.ObjectMeta{Name: "dra-gpu-1", UID: "uid-dra-1"},
-				Status:     corev1.NodeStatus{Allocatable: nodeAllocatedResList(map[corev1.ResourceName]string{"nvidia.com/gpu": "4"})},
-			},
-			&corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{Name: "dra-job", Namespace: "ml-research"},
-				Spec: corev1.PodSpec{
-					NodeName:   "dra-gpu-1",
-					Containers: []corev1.Container{{Name: "train", Resources: corev1.ResourceRequirements{Requests: nodeAllocatedResList(map[corev1.ResourceName]string{"nvidia.com/gpu": "2"})}}},
-				},
-				Status: corev1.PodStatus{
-					Phase: corev1.PodRunning,
-					ExtendedResourceClaimStatus: &corev1.PodExtendedResourceClaimStatus{
-						ResourceClaimName: "dra-job-extended-resources-abc",
-						RequestMappings: []corev1.ContainerExtendedResourceRequest{
-							{ContainerName: "train", ResourceName: "nvidia.com/gpu", RequestName: "container-0-request-0"},
-						},
-					},
-				},
+				ObjectMeta: metav1.ObjectMeta{Name: "demo-a100-1", UID: "uid-a100"},
+				Status:     corev1.NodeStatus{Allocatable: nodeAllocatedResList(map[corev1.ResourceName]string{"nvidia.com/gpu": "8"})},
 			},
 		)
-		useTestResourceCache(t, draClient)
-		srv := &Server{}
+		useTestResourceCache(t, noNsClient)
+		k8s.ResetResourceCache()
+		if err := k8s.InitScopedTestResourceCache(noNsClient, map[string]k8score.ResourceScope{
+			k8score.Nodes:      {Enabled: true},
+			k8score.Pods:       {Enabled: true},
+			k8score.Namespaces: {Enabled: false},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		srv := &Server{
+			authConfig: auth.Config{Mode: "proxy"},
+			permCache:  auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection),
+		}
+		perms := &auth.UserPermissions{AllowedNamespaces: nil}
+		perms.SetCanI("get", "", "nodes", "", true)
+		perms.SetCanI("list", "", "pods", "", false)
+		srv.seedUserPerms("frank", nil, perms)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/nodes/demo-a100-1/allocated", nil)
+		req = req.WithContext(auth.ContextWithUser(req.Context(), &auth.User{Username: "frank"}))
 		rr := httptest.NewRecorder()
-		mountNodeAllocatedRouter(srv).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/nodes/dra-gpu-1/allocated", nil))
+		mountNodeAllocatedRouter(srv).ServeHTTP(rr, req)
 		if rr.Code != http.StatusOK {
 			t.Fatalf("status = %d, body=%s", rr.Code, rr.Body.String())
 		}
 		resp := decodeNodeAllocated(t, rr.Body.Bytes())
-		if !slices.Equal(resp.DRAResources, []string{"nvidia.com/gpu"}) {
-			t.Fatalf("draResources = %v, want [nvidia.com/gpu]", resp.DRAResources)
-		}
-		if resp.RequestingPods["nvidia.com/gpu"] != 1 || (*resp.Requests)["nvidia.com/gpu"] != "2" {
-			t.Fatalf("unexpected DRA response: %+v", resp)
+		if resp.Certainty != capacityapi.CertaintyUnknown || len(resp.PodCoverage.Gaps) != 1 || resp.PodCoverage.Gaps[0].Code != readreason.RadarForbidden {
+			t.Fatalf("expected unknown with radar_forbidden gap when Namespaces cache is unavailable, got %+v", resp)
 		}
 	})
 }

@@ -2160,7 +2160,6 @@ export interface NodeAllocatedResources {
   certainty: Certainty
   requests?: Record<string, string>
   requestingPods?: Record<string, number>
-  draResources?: string[]
   podCoverage: ResourceReadCoverage
   generatedAt: string
 }

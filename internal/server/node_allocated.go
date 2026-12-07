@@ -29,7 +29,6 @@ type NodeAllocatedResponse struct {
 	Certainty      capacityapi.Certainty       `json:"certainty"`
 	Requests       *capacityapi.ResourceVector `json:"requests,omitempty"`
 	RequestingPods map[string]int              `json:"requestingPods,omitempty"`
-	DRAResources   []string                    `json:"draResources,omitempty"`
 	PodCoverage    resourceapi.Coverage        `json:"podCoverage"`
 	GeneratedAt    time.Time                   `json:"generatedAt"`
 }
@@ -40,11 +39,14 @@ type NodeAllocatedResponse struct {
 //
 // Gating:
 //   - Node read: requires the caller's `get nodes` permission (403 if denied,
-//     404 if the Node does not exist, 503 if Nodes are not synced yet).
+//     404 if the Node does not exist, 503 if Nodes are not synced yet or
+//     Radar's collector cannot watch Nodes).
 //   - Pod read: evaluated with per-user `list pods` RBAC and Radar's Pod cache
 //     coverage. Denied, syncing, or uncollected Pods return 200 with
 //     certainty="unknown", requests omitted, and podCoverage explaining why;
 //     narrowed or partial Pod reads return certainty="lower_bound".
+//   - Shared without authentication: read-only cache projection bounded by
+//     Radar's own Kubernetes identity, matching /api/resources/pods.
 func (s *Server) handleNodeAllocated(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnectedOrSyncing(w, r) {
 		return
@@ -111,7 +113,7 @@ func (s *Server) lookupNodeForAllocated(w http.ResponseWriter, cache *k8s.Resour
 		}
 	}
 	if cache.Nodes() == nil {
-		s.writeError(w, http.StatusForbidden, "insufficient permissions to access nodes")
+		s.writeCollectionFailure(w, k8score.Nodes, readFailuref(readreason.RadarForbidden, "Radar's collector cannot list/watch nodes"))
 		return nil, false
 	}
 	node, err := cache.Nodes().Get(nodeName)
@@ -176,6 +178,23 @@ func (s *Server) computeNodeAllocated(r *http.Request, cache *k8s.ResourceCache,
 					})
 				}
 				known := namespaceNamesInCache(cache)
+				if len(known) == 0 {
+					code := readreason.RadarForbidden
+					switch cache.KindReadinessFor(k8score.Namespaces) {
+					case k8s.KindPending:
+						code = readreason.KindSyncPending
+					case k8s.KindFailed:
+						code = readreason.KindSyncTimedOut
+					case k8s.KindReady:
+						code = readreason.UserForbidden
+					}
+					return unknownResponse(resourceapi.Coverage{
+						Status:     resourceapi.CoveragePartial,
+						Scope:      resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces},
+						NarrowedBy: target.narrowedBy,
+						Gaps:       []resourceapi.Gap{{Code: code, Namespaces: resourceapi.AllNames()}},
+					})
+				}
 				allowedNs, denied, unchecked := s.partitionNamespacesByCanRead(r, "", k8score.Pods, "list", known)
 				if len(allowedNs) == 0 {
 					code := readreason.UserForbidden
@@ -198,12 +217,15 @@ func (s *Server) computeNodeAllocated(r *http.Request, cache *k8s.ResourceCache,
 					// allowed it, so the answer covers only the enumerated namespaces.
 					target.namespaces = allowedNs
 				} else {
+					// Never expose raw denied/unchecked namespace names from Radar's global
+					// Namespace cache: emit an unnamed extent gap so hidden namespaces
+					// cannot be enumerated through this endpoint.
 					var gaps []resourceapi.Gap
 					if len(denied) > 0 {
-						gaps = append(gaps, gapOf(readreason.UserForbidden, denied))
+						gaps = append(gaps, resourceapi.Gap{Code: readreason.UserForbidden, Namespaces: resourceapi.UnknownNames()})
 					}
 					if len(unchecked) > 0 {
-						gaps = append(gaps, gapOf(readreason.UserPermissionCheckFailed, unchecked))
+						gaps = append(gaps, resourceapi.Gap{Code: readreason.UserPermissionCheckFailed, Namespaces: resourceapi.UnknownNames()})
 					}
 					target = target.withGaps(gaps)
 				}
@@ -283,7 +305,6 @@ func (s *Server) computeNodeAllocated(r *http.Request, cache *k8s.ResourceCache,
 
 	var nodePods []*corev1.Pod
 	requestingPods := map[string]int{}
-	draSet := map[string]struct{}{}
 	for _, pod := range pods {
 		if pod == nil || pod.Spec.NodeName != nodeName {
 			continue
@@ -298,26 +319,10 @@ func (s *Server) computeNodeAllocated(r *http.Request, cache *k8s.ResourceCache,
 				requestingPods[string(name)]++
 			}
 		}
-		if pod.Status.ExtendedResourceClaimStatus != nil {
-			for _, mapping := range pod.Status.ExtendedResourceClaimStatus.RequestMappings {
-				if mapping.ResourceName != "" {
-					draSet[mapping.ResourceName] = struct{}{}
-				}
-			}
-		}
 	}
 
 	accounting := capacity.AccountResources(nil, nodePods)
 	vector := capacity.ResourceVector(accounting.ScheduledRequests)
-
-	var draResources []string
-	if len(draSet) > 0 {
-		draResources = make([]string, 0, len(draSet))
-		for name := range draSet {
-			draResources = append(draResources, name)
-		}
-		slices.Sort(draResources)
-	}
 
 	return NodeAllocatedResponse{
 		Node:           nodeName,
@@ -325,7 +330,6 @@ func (s *Server) computeNodeAllocated(r *http.Request, cache *k8s.ResourceCache,
 		Certainty:      nodeAllocatedCertainty(podCoverage),
 		Requests:       &vector,
 		RequestingPods: requestingPods,
-		DRAResources:   draResources,
 		PodCoverage:    podCoverage,
 		GeneratedAt:    now,
 	}
