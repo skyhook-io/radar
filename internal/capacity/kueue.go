@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/skyhook-io/radar/internal/kueuequeues"
 	"github.com/skyhook-io/radar/pkg/capacityapi"
@@ -28,12 +27,18 @@ const (
 	defaultKueueAwaitingWorkloadLimit  = 25
 	defaultKueueSeparatedWorkloadLimit = 15
 	defaultKueueAdmittedWorkloadLimit  = 15
-	defaultKueueQueueLimit             = 25
-	defaultKueueQueueLocalQueueLimit   = 10
-	defaultKueueQueueTopReasonLimit    = 5
 	defaultKueueReasonQueueLimit       = 3
-	maxKueuePodsReadyMessageBytes      = 256
 )
+
+// KueuePodOwner is a UID-verified controller owner resolved from a Pod's
+// ownership chain (e.g. Pod -> ReplicaSet -> Deployment or Pod -> Job -> JobSet).
+type KueuePodOwner struct {
+	Group     string
+	Kind      string
+	Namespace string
+	Name      string
+	UID       types.UID
+}
 
 type KueueAdmissionInput struct {
 	GeneratedAt          time.Time
@@ -41,21 +46,18 @@ type KueueAdmissionInput struct {
 	WorkloadsCoverage    *resourceapi.Coverage
 	WorkloadsError       *resourceapi.ReadError
 	LocalQueues          kueuequeues.LocalQueues
-	LocalQueuesCoverage  *resourceapi.Coverage
 	LocalQueuesError     *resourceapi.ReadError
 	SubmissionUnresolved *resourceapi.NameSet
 
-	Pods            []*corev1.Pod
-	PodsObserved    bool
-	PodsExact       bool
-	ResolvePodOwner func(*corev1.Pod) *subject.Ref
+	Pods             []*corev1.Pod
+	PodsObserved     bool
+	PodsExact        bool
+	PodOwnersPartial bool
+	ResolvePodOwner  func(*corev1.Pod) *KueuePodOwner
 
 	MaxAwaitingWorkloads        int
 	MaxSeparatedWorkloads       int
 	MaxAdmittedPendingWorkloads int
-	MaxQueues                   int
-	MaxQueueLocalQueues         int
-	MaxQueueTopReasons          int
 }
 
 type reasonKey struct {
@@ -72,7 +74,6 @@ type reasonAccumulator struct {
 	state            resourcecontext.KueueAdmissionCode
 	attention        resourcecontext.KueueAttention
 	count            int
-	nativeReason     string
 	sampleMessage    string
 	declared         corev1.ResourceList
 	declaredCount    int
@@ -83,39 +84,68 @@ type reasonAccumulator struct {
 	queues           map[string]*reasonQueueCount
 }
 
-type queueAccumulator struct {
-	key                     string
-	clusterQueue            *capacityapi.ResourceIdentity
-	localQueuesByKey        map[string]capacityapi.ResourceIdentity
-	clusterQueueUnresolved  bool
-	awaitingCount           int
-	pendingCount            int
-	quotaReservedCount      int
-	rejectedCount           int
-	deactivatedCount        int
-	admittedPendingPodCount int
-	declared                corev1.ResourceList
-	declaredCount           int
-	declaredComplete        bool
-	reserved                corev1.ResourceList
-	reservedCount           int
-	reservedComplete        bool
-	awaitingReasons         map[reasonKey]*reasonAccumulator
+type admittedWorkloadEntry struct {
+	workload        *unstructured.Unstructured
+	identity        capacityapi.ResourceIdentity
+	localQueue      *capacityapi.ResourceIdentity
+	clusterQueue    *capacityapi.ResourceIdentity
+	owner           *capacityapi.ResourceIdentity
+	reserved        corev1.ResourceList
+	reservedKnown   bool
+	podsReadyStatus string
+	pendingPods     []*corev1.Pod
 }
 
-type admittedWorkloadEntry struct {
-	workload         *unstructured.Unstructured
-	identity         capacityapi.ResourceIdentity
-	localQueue       *capacityapi.ResourceIdentity
-	clusterQueue     *capacityapi.ResourceIdentity
-	owner            *capacityapi.ResourceIdentity
-	queueKey         string
-	reserved         corev1.ResourceList
-	reservedKnown    bool
-	podsReadyStatus  string
-	podsReadyMessage string
-	createdAt        *time.Time
-	pendingPods      []*corev1.Pod
+// IsCapacityPendingPod is the single predicate shared across Capacity's
+// PendingPodCount, AccountResources.PendingRequests, and Kueue's
+// AdmittedWithPendingPods join so all three count the exact same Pod population.
+func IsCapacityPendingPod(pod *corev1.Pod) bool {
+	return pod != nil &&
+		pod.Spec.NodeName == "" &&
+		!isTerminal(pod) &&
+		pod.DeletionTimestamp == nil &&
+		!isDaemonSetPod(pod) &&
+		!isSchedulingGatedPod(pod)
+}
+
+func isKueueAdmissionCheckRejected(admission resourcecontext.KueueAdmissionState) bool {
+	return admission.State == resourcecontext.KueueAdmissionCheckRejected ||
+		(admission.Blocker != nil && admission.Blocker.Code == resourcecontext.KueueAdmissionCheckRejected)
+}
+
+// BuildKueueAdmissionDemandSummary builds the lightweight count-only Kueue
+// summary used by Capacity Demand, reusing the exact same classification rules
+// as BuildKueueAdmissionOverview without reading LocalQueues or joining Pods.
+func BuildKueueAdmissionDemandSummary(input KueueAdmissionInput) capacityapi.KueueAdmissionDemandSummary {
+	out := capacityapi.KueueAdmissionDemandSummary{
+		WorkloadsCoverage: input.WorkloadsCoverage,
+		WorkloadsError:    input.WorkloadsError,
+	}
+	if input.WorkloadsError != nil || input.WorkloadsCoverage == nil {
+		return out
+	}
+	seen := make(map[string]bool, len(input.Workloads))
+	count := 0
+	for _, w := range input.Workloads {
+		if w == nil {
+			continue
+		}
+		idKey := kueueWorkloadIdentityKey(w)
+		if seen[idKey] {
+			continue
+		}
+		seen[idKey] = true
+
+		classified, ok := schedulinginsight.ClassifyKueueWorkload(w)
+		if !ok || classified.Variant || classified.Deleting || classified.Phase == resourcecontext.KueuePhaseFinished {
+			continue
+		}
+		if classified.AwaitingAdmission() && !isKueueAdmissionCheckRejected(classified.Admission) {
+			count++
+		}
+	}
+	out.AwaitingCount = &count
+	return out
 }
 
 // BuildKueueAdmissionOverview projects Kueue Workloads into Capacity's
@@ -128,7 +158,6 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 	out := capacityapi.NewKueueAdmissionOverview()
 	out.WorkloadsCoverage = input.WorkloadsCoverage
 	out.WorkloadsError = input.WorkloadsError
-	out.LocalQueuesCoverage = input.LocalQueuesCoverage
 	out.LocalQueuesError = input.LocalQueuesError
 	out.SubmissionUnresolved = input.SubmissionUnresolved
 
@@ -160,13 +189,12 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 	var deactivatedRows []capacityapi.KueueAdmissionWorkload
 	var admittedEntries []*admittedWorkloadEntry
 
-	queues := map[string]*queueAccumulator{}
-	seen := make(map[string]bool, len(input.Workloads))
+	// Sort deterministically before classifying so sampleMessage and tie-breaking
+	// stay stable across polls regardless of informer map iteration order.
+	orderedWorkloads := sortedNonNilWorkloads(input.Workloads)
+	seen := make(map[string]bool, len(orderedWorkloads))
 
-	for _, w := range input.Workloads {
-		if w == nil {
-			continue
-		}
+	for _, w := range orderedWorkloads {
 		idKey := kueueWorkloadIdentityKey(w)
 		if seen[idKey] {
 			continue
@@ -179,7 +207,7 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 		}
 
 		admission := classified.Admission.Clone()
-		localQueueRef, clusterQueueRef, cqUnresolved, queueKey := resolveKueueQueueRefs(w, classified.QueueName, input.LocalQueues)
+		localQueueRef, clusterQueueRef, cqUnresolved := resolveKueueQueueRefs(w, classified.QueueName, input.LocalQueues)
 		ownerRef := workloadControllerOwnerIdentity(w)
 		wlIdentity := workloadResourceIdentity(w)
 		createdAt := workloadCreatedAt(w)
@@ -188,7 +216,7 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 		case admission.Inactive != nil:
 			deactivated.Count++
 			fact := admission.Inactive
-			accumulateReason(deactivatedReasons, admission.State, admission.Attention, fact, nil, false, nil, false, reasonQueueIdentity(clusterQueueRef, localQueueRef))
+			accumulateReason(deactivatedReasons, admission.State, admission.Attention, fact, false, nil, false, false, nil, false, reasonQueueIdentity(clusterQueueRef, localQueueRef))
 			deactivatedRows = append(deactivatedRows, capacityapi.KueueAdmissionWorkload{
 				Workload:               wlIdentity,
 				Phase:                  classified.Phase,
@@ -199,32 +227,35 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 				Owner:                  ownerRef,
 				CreatedAt:              createdAt,
 			})
-			if queueKey != "" {
-				q := getOrCreateQueue(queues, queueKey, clusterQueueRef, localQueueRef, cqUnresolved)
-				q.deactivatedCount++
-			}
 
 		case classified.Phase == resourcecontext.KueuePhaseAdmitted:
 			reserved, reservedKnown := workloadReservedUsage(w)
-			prStatus, prMessage := workloadPodsReadyCondition(w)
+			prStatus := workloadPodsReadyStatus(w)
 			admittedEntries = append(admittedEntries, &admittedWorkloadEntry{
-				workload:         w,
-				identity:         wlIdentity,
-				localQueue:       localQueueRef,
-				clusterQueue:     clusterQueueRef,
-				owner:            ownerRef,
-				queueKey:         queueKey,
-				reserved:         reserved,
-				reservedKnown:    reservedKnown,
-				podsReadyStatus:  prStatus,
-				podsReadyMessage: prMessage,
-				createdAt:        createdAt,
+				workload:        w,
+				identity:        wlIdentity,
+				localQueue:      localQueueRef,
+				clusterQueue:    clusterQueueRef,
+				owner:           ownerRef,
+				reserved:        reserved,
+				reservedKnown:   reservedKnown,
+				podsReadyStatus: prStatus,
 			})
 
-		case classified.AwaitingAdmission() && admission.State == resourcecontext.KueueAdmissionCheckRejected:
+		case classified.AwaitingAdmission() && isKueueAdmissionCheckRejected(admission):
 			rejected.Count++
+			// When QuotaReserved=True and Evicted=True overlap with a rejected
+			// AdmissionCheck, the classifier keeps the rejected check in Blocker
+			// while selecting eviction as State. Normalize the rejected bucket's
+			// state and evidence to the rejected check so it is never counted as
+			// active awaiting demand.
 			fact := primaryAdmissionFact(admission)
-			accumulateReason(rejectedReasons, admission.State, admission.Attention, fact, nil, false, nil, false, reasonQueueIdentity(clusterQueueRef, localQueueRef))
+			if admission.Blocker != nil && admission.Blocker.Code == resourcecontext.KueueAdmissionCheckRejected {
+				fact = admission.Blocker
+				admission.State = resourcecontext.KueueAdmissionCheckRejected
+				admission.Attention = resourcecontext.KueueAttentionActionNeeded
+			}
+			accumulateReason(rejectedReasons, admission.State, admission.Attention, fact, false, nil, false, false, nil, false, reasonQueueIdentity(clusterQueueRef, localQueueRef))
 			rejectedRows = append(rejectedRows, capacityapi.KueueAdmissionWorkload{
 				Workload:               wlIdentity,
 				Phase:                  classified.Phase,
@@ -235,10 +266,6 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 				Owner:                  ownerRef,
 				CreatedAt:              createdAt,
 			})
-			if queueKey != "" {
-				q := getOrCreateQueue(queues, queueKey, clusterQueueRef, localQueueRef, cqUnresolved)
-				q.rejectedCount++
-			}
 
 		case classified.AwaitingAdmission():
 			awaiting.Count++
@@ -255,12 +282,6 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 				CreatedAt:              createdAt,
 			}
 
-			var q *queueAccumulator
-			if queueKey != "" {
-				q = getOrCreateQueue(queues, queueKey, clusterQueueRef, localQueueRef, cqUnresolved)
-				q.awaitingCount++
-			}
-
 			if classified.Phase == resourcecontext.KueuePhaseQuotaReserved {
 				awaiting.QuotaReservedCount++
 				reserved, reservedKnown := workloadReservedUsage(w)
@@ -271,38 +292,18 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 					obs := QuantityObservation(reserved, capacityapi.CertaintyExact, capacityapi.GranularityAggregate, input.GeneratedAt, "kueue.workloads.status.admission.podSetAssignments")
 					row.ReservedUsage = &obs
 				}
-				accumulateReason(awaitingReasons, admission.State, admission.Attention, fact, nil, false, reserved, reservedKnown, reasonQueue)
-				if q != nil {
-					q.quotaReservedCount++
-					q.reservedCount++
-					if !reservedKnown {
-						q.reservedComplete = false
-					} else {
-						addResources(q.reserved, reserved)
-					}
-					accumulateReason(q.awaitingReasons, admission.State, admission.Attention, fact, nil, false, reserved, reservedKnown, nil)
-				}
+				accumulateReason(awaitingReasons, admission.State, admission.Attention, fact, false, nil, false, true, reserved, reservedKnown, reasonQueue)
 			} else {
 				awaiting.PendingCount++
-				declared, declaredKnown, source := workloadDeclaredRequests(w)
+				declared, declaredKnown := workloadDeclaredRequests(w)
 				if !declaredKnown {
 					awaitingDeclaredComplete = false
 				} else if len(declared) > 0 {
 					addResources(awaitingDeclared, declared)
-					obs := QuantityObservation(declared, capacityapi.CertaintyExact, capacityapi.GranularityAggregate, input.GeneratedAt, source)
+					obs := QuantityObservation(declared, capacityapi.CertaintyExact, capacityapi.GranularityAggregate, input.GeneratedAt, "kueue.workloads.spec.podSets")
 					row.DeclaredDemand = &obs
 				}
-				accumulateReason(awaitingReasons, admission.State, admission.Attention, fact, declared, declaredKnown, nil, false, reasonQueue)
-				if q != nil {
-					q.pendingCount++
-					q.declaredCount++
-					if !declaredKnown {
-						q.declaredComplete = false
-					} else {
-						addResources(q.declared, declared)
-					}
-					accumulateReason(q.awaitingReasons, admission.State, admission.Attention, fact, declared, declaredKnown, nil, false, nil)
-				}
+				accumulateReason(awaitingReasons, admission.State, admission.Attention, fact, true, declared, declaredKnown, false, nil, false, reasonQueue)
 			}
 			awaitingRows = append(awaitingRows, row)
 		}
@@ -338,11 +339,10 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 	out.Deactivated = &deactivated
 
 	if input.PodsObserved {
-		admittedSummary := buildAdmittedPendingPodsSummary(admittedEntries, queues, input, workloadsExact, limits.admittedWorkloads)
+		admittedSummary := buildAdmittedPendingPodsSummary(admittedEntries, input, workloadsExact, limits.admittedWorkloads)
 		out.AdmittedWithPendingPods = &admittedSummary
 	}
 
-	out.Queues, out.QueuesMeta = finalizeQueues(queues, baseCertainty, input.GeneratedAt, limits)
 	return out
 }
 
@@ -350,9 +350,6 @@ type kueueLimits struct {
 	awaitingWorkloads  int
 	separatedWorkloads int
 	admittedWorkloads  int
-	queues             int
-	queueLocalQueues   int
-	queueTopReasons    int
 }
 
 func normalizeKueueLimits(input KueueAdmissionInput) kueueLimits {
@@ -366,10 +363,24 @@ func normalizeKueueLimits(input KueueAdmissionInput) kueueLimits {
 		awaitingWorkloads:  pick(input.MaxAwaitingWorkloads, defaultKueueAwaitingWorkloadLimit),
 		separatedWorkloads: pick(input.MaxSeparatedWorkloads, defaultKueueSeparatedWorkloadLimit),
 		admittedWorkloads:  pick(input.MaxAdmittedPendingWorkloads, defaultKueueAdmittedWorkloadLimit),
-		queues:             pick(input.MaxQueues, defaultKueueQueueLimit),
-		queueLocalQueues:   pick(input.MaxQueueLocalQueues, defaultKueueQueueLocalQueueLimit),
-		queueTopReasons:    pick(input.MaxQueueTopReasons, defaultKueueQueueTopReasonLimit),
 	}
+}
+
+func sortedNonNilWorkloads(workloads []*unstructured.Unstructured) []*unstructured.Unstructured {
+	ordered := make([]*unstructured.Unstructured, 0, len(workloads))
+	for _, w := range workloads {
+		if w != nil {
+			ordered = append(ordered, w)
+		}
+	}
+	slices.SortFunc(ordered, func(a, b *unstructured.Unstructured) int {
+		return cmp.Or(
+			strings.Compare(a.GetNamespace(), b.GetNamespace()),
+			strings.Compare(a.GetName(), b.GetName()),
+			strings.Compare(string(a.GetUID()), string(b.GetUID())),
+		)
+	})
+	return ordered
 }
 
 func isResourceCoverageClusterExact(cov *resourceapi.Coverage) bool {
@@ -429,7 +440,7 @@ func workloadCreatedAt(w *unstructured.Unstructured) *time.Time {
 	return &t
 }
 
-func resolveKueueQueueRefs(w *unstructured.Unstructured, queueName string, localQueues kueuequeues.LocalQueues) (localQueueRef, clusterQueueRef *capacityapi.ResourceIdentity, clusterQueueUnresolved bool, queueKey string) {
+func resolveKueueQueueRefs(w *unstructured.Unstructured, queueName string, localQueues kueuequeues.LocalQueues) (localQueueRef, clusterQueueRef *capacityapi.ResourceIdentity, clusterQueueUnresolved bool) {
 	if queueName != "" {
 		localQueueRef = &capacityapi.ResourceIdentity{
 			Ref: subject.Ref{
@@ -468,11 +479,8 @@ func resolveKueueQueueRefs(w *unstructured.Unstructured, queueName string, local
 				Name:  clusterQueueName,
 			},
 		}
-		queueKey = "cq:" + clusterQueueName
-	} else if queueName != "" {
-		queueKey = "lq:" + w.GetNamespace() + "/" + queueName
 	}
-	return localQueueRef, clusterQueueRef, clusterQueueUnresolved, queueKey
+	return localQueueRef, clusterQueueRef, clusterQueueUnresolved
 }
 
 func primaryAdmissionFact(admission resourcecontext.KueueAdmissionState) *resourcecontext.KueueAdmissionFact {
@@ -506,8 +514,10 @@ func accumulateReason(
 	state resourcecontext.KueueAdmissionCode,
 	attention resourcecontext.KueueAttention,
 	fact *resourcecontext.KueueAdmissionFact,
+	declaredApplies bool,
 	declared corev1.ResourceList,
 	declaredKnown bool,
+	reservedApplies bool,
 	reserved corev1.ResourceList,
 	reservedKnown bool,
 	queue *capacityapi.ResourceIdentity,
@@ -527,13 +537,8 @@ func accumulateReason(
 		buckets[key] = acc
 	}
 	acc.count++
-	if fact != nil {
-		if acc.nativeReason == "" && fact.Reason != "" {
-			acc.nativeReason = fact.Reason
-		}
-		if acc.sampleMessage == "" && fact.Message != "" {
-			acc.sampleMessage = fact.Message
-		}
+	if fact != nil && acc.sampleMessage == "" && fact.Message != "" {
+		acc.sampleMessage = fact.Message
 	}
 	if queue != nil {
 		qKey := queue.Ref.Kind + "/" + queue.Ref.Namespace + "/" + queue.Ref.Name
@@ -544,7 +549,7 @@ func accumulateReason(
 		}
 		qc.count++
 	}
-	if declared != nil || declaredKnown {
+	if declaredApplies {
 		acc.declaredCount++
 		if !declaredKnown {
 			acc.declaredComplete = false
@@ -552,7 +557,7 @@ func accumulateReason(
 			addResources(acc.declared, declared)
 		}
 	}
-	if reserved != nil || reservedKnown {
+	if reservedApplies {
 		acc.reservedCount++
 		if !reservedKnown {
 			acc.reservedComplete = false
@@ -569,7 +574,6 @@ func finalizeReasonBuckets(buckets map[reasonKey]*reasonAccumulator, baseCertain
 			State:         acc.state,
 			Attention:     acc.attention,
 			Count:         acc.count,
-			NativeReason:  acc.nativeReason,
 			SampleMessage: acc.sampleMessage,
 			Queues:        []capacityapi.ResourceIdentity{},
 		}
@@ -624,117 +628,6 @@ func finalizeReasonBuckets(buckets map[reasonKey]*reasonAccumulator, baseCertain
 	return out
 }
 
-func getOrCreateQueue(
-	queues map[string]*queueAccumulator,
-	key string,
-	clusterQueue *capacityapi.ResourceIdentity,
-	localQueue *capacityapi.ResourceIdentity,
-	clusterQueueUnresolved bool,
-) *queueAccumulator {
-	q := queues[key]
-	if q == nil {
-		q = &queueAccumulator{
-			key:                    key,
-			clusterQueue:           clusterQueue,
-			localQueuesByKey:       map[string]capacityapi.ResourceIdentity{},
-			clusterQueueUnresolved: clusterQueueUnresolved,
-			declared:               corev1.ResourceList{},
-			declaredComplete:       true,
-			reserved:               corev1.ResourceList{},
-			reservedComplete:       true,
-			awaitingReasons:        map[reasonKey]*reasonAccumulator{},
-		}
-		queues[key] = q
-	}
-	if localQueue != nil {
-		lqKey := localQueue.Ref.Namespace + "/" + localQueue.Ref.Name
-		if _, exists := q.localQueuesByKey[lqKey]; !exists {
-			q.localQueuesByKey[lqKey] = *localQueue
-		}
-	}
-	return q
-}
-
-func finalizeQueues(
-	queues map[string]*queueAccumulator,
-	baseCertainty capacityapi.Certainty,
-	generatedAt time.Time,
-	limits kueueLimits,
-) ([]capacityapi.KueueQueueAdmissionSummary, capacityapi.BoundedResultMeta) {
-	all := make([]capacityapi.KueueQueueAdmissionSummary, 0, len(queues))
-	for _, q := range queues {
-		summary := capacityapi.NewKueueQueueAdmissionSummary()
-		summary.Key = q.key
-		summary.ClusterQueue = q.clusterQueue
-		summary.ClusterQueueUnresolved = q.clusterQueueUnresolved
-		summary.AwaitingCount = q.awaitingCount
-		summary.PendingCount = q.pendingCount
-		summary.QuotaReservedCount = q.quotaReservedCount
-		summary.RejectedCount = q.rejectedCount
-		summary.DeactivatedCount = q.deactivatedCount
-		summary.AdmittedPendingPodCount = q.admittedPendingPodCount
-
-		lqKeys := make([]string, 0, len(q.localQueuesByKey))
-		for k := range q.localQueuesByKey {
-			lqKeys = append(lqKeys, k)
-		}
-		slices.Sort(lqKeys)
-		summary.LocalQueuesMeta.Total = len(lqKeys)
-		if len(lqKeys) > limits.queueLocalQueues {
-			summary.LocalQueuesMeta.Truncated = true
-			lqKeys = lqKeys[:limits.queueLocalQueues]
-		}
-		summary.LocalQueuesMeta.Returned = len(lqKeys)
-		for _, k := range lqKeys {
-			summary.LocalQueues = append(summary.LocalQueues, q.localQueuesByKey[k])
-		}
-
-		if q.declaredCount > 0 && (len(q.declared) > 0 || !q.declaredComplete) {
-			certainty := baseCertainty
-			if !q.declaredComplete {
-				certainty = capacityapi.CertaintyLowerBound
-			}
-			obs := QuantityObservation(q.declared, certainty, capacityapi.GranularityAggregateNotBinpacked, generatedAt, "kueue.workloads.spec.podSets")
-			summary.DeclaredDemand = &obs
-		}
-		if q.reservedCount > 0 && (len(q.reserved) > 0 || !q.reservedComplete) {
-			certainty := baseCertainty
-			if !q.reservedComplete {
-				certainty = capacityapi.CertaintyLowerBound
-			}
-			obs := QuantityObservation(q.reserved, certainty, capacityapi.GranularityAggregate, generatedAt, "kueue.workloads.status.admission.podSetAssignments")
-			summary.ReservedUsage = &obs
-		}
-
-		reasons := finalizeReasonBuckets(q.awaitingReasons, baseCertainty, generatedAt)
-		summary.TopReasonsMeta.Total = len(reasons)
-		if len(reasons) > limits.queueTopReasons {
-			summary.TopReasonsMeta.Truncated = true
-			reasons = reasons[:limits.queueTopReasons]
-		}
-		summary.TopReasonsMeta.Returned = len(reasons)
-		summary.TopReasons = reasons
-
-		all = append(all, summary)
-	}
-	slices.SortFunc(all, func(a, b capacityapi.KueueQueueAdmissionSummary) int {
-		return cmp.Or(
-			cmp.Compare(b.AwaitingCount, a.AwaitingCount),
-			cmp.Compare(b.AdmittedPendingPodCount, a.AdmittedPendingPodCount),
-			cmp.Compare(b.RejectedCount, a.RejectedCount),
-			cmp.Compare(b.DeactivatedCount, a.DeactivatedCount),
-			strings.Compare(a.Key, b.Key),
-		)
-	})
-	meta := capacityapi.BoundedResultMeta{Total: len(all)}
-	if len(all) > limits.queues {
-		meta.Truncated = true
-		all = all[:limits.queues]
-	}
-	meta.Returned = len(all)
-	return all, meta
-}
-
 func sortAndBoundWorkloads(rows []capacityapi.KueueAdmissionWorkload, limit int) ([]capacityapi.KueueAdmissionWorkload, capacityapi.BoundedResultMeta) {
 	slices.SortFunc(rows, func(a, b capacityapi.KueueAdmissionWorkload) int {
 		return cmp.Or(
@@ -755,19 +648,61 @@ func sortAndBoundWorkloads(rows []capacityapi.KueueAdmissionWorkload, limit int)
 	return rows, meta
 }
 
+type identityClaim struct {
+	entry     *admittedWorkloadEntry
+	uid       types.UID
+	ambiguous bool
+}
+
+func addIdentityClaim(table map[string]*identityClaim, key string, entry *admittedWorkloadEntry, uid types.UID) {
+	existing, ok := table[key]
+	if !ok {
+		table[key] = &identityClaim{entry: entry, uid: uid}
+		return
+	}
+	if existing.entry == entry {
+		if existing.uid == "" && uid != "" {
+			existing.uid = uid
+		}
+		return
+	}
+	existing.ambiguous = true
+	existing.entry = nil
+}
+
+func resolveIdentityClaim(table map[string]*identityClaim, key string, candidateUID types.UID) (*admittedWorkloadEntry, bool) {
+	claim := table[key]
+	if claim == nil {
+		return nil, false
+	}
+	if claim.ambiguous {
+		return nil, true
+	}
+	// Never match when both sides carry a UID and the UIDs disagree (e.g. a
+	// recreated Pod or Job reusing the same name as an older admitted Workload).
+	if claim.uid != "" && candidateUID != "" && claim.uid != candidateUID {
+		return nil, false
+	}
+	return claim.entry, false
+}
+
 func buildAdmittedPendingPodsSummary(
 	entries []*admittedWorkloadEntry,
-	queues map[string]*queueAccumulator,
 	input KueueAdmissionInput,
 	workloadsExact bool,
 	limit int,
 ) capacityapi.KueueAdmittedPendingPodsSummary {
 	summary := capacityapi.NewKueueAdmittedPendingPodsSummary()
+	certainty := capacityapi.CertaintyLowerBound
+	if input.PodsExact && workloadsExact && !input.PodOwnersPartial {
+		certainty = capacityapi.CertaintyExact
+	}
+	summary.Certainty = certainty
+
 	if len(entries) == 0 || len(input.Pods) == 0 {
 		return summary
 	}
 
-	// Sort deterministically before indexing so tie-breaking is stable.
 	slices.SortFunc(entries, func(a, b *admittedWorkloadEntry) int {
 		return cmp.Or(
 			strings.Compare(a.identity.Ref.Namespace, b.identity.Ref.Namespace),
@@ -776,10 +711,10 @@ func buildAdmittedPendingPodsSummary(
 		)
 	})
 
-	byPodUID := map[types.UID]*admittedWorkloadEntry{}
-	byPodName := map[string]*admittedWorkloadEntry{}
-	byOwnerUID := map[string]*admittedWorkloadEntry{}
-	byOwnerRef := map[string]*admittedWorkloadEntry{}
+	byPodUID := map[string]*identityClaim{}
+	byPodName := map[string]*identityClaim{}
+	byOwnerUID := map[string]*identityClaim{}
+	byOwnerRef := map[string]*identityClaim{}
 
 	for _, entry := range entries {
 		ns := entry.workload.GetNamespace()
@@ -787,50 +722,51 @@ func buildAdmittedPendingPodsSummary(
 			group := resourceid.GroupFromAPIVersion(ref.APIVersion)
 			if group == "" && ref.Kind == "Pod" {
 				if ref.UID != "" {
-					if _, exists := byPodUID[ref.UID]; !exists {
-						byPodUID[ref.UID] = entry
-					}
+					addIdentityClaim(byPodUID, ns+"\x00"+string(ref.UID), entry, ref.UID)
 				}
-				key := ns + "\x00" + ref.Name
-				if _, exists := byPodName[key]; !exists {
-					byPodName[key] = entry
-				}
+				addIdentityClaim(byPodName, ns+"\x00"+ref.Name, entry, ref.UID)
 			}
 			if ref.Controller != nil && *ref.Controller {
 				if ref.UID != "" {
-					uidKey := ns + "\x00" + string(ref.UID)
-					if _, exists := byOwnerUID[uidKey]; !exists {
-						byOwnerUID[uidKey] = entry
-					}
+					addIdentityClaim(byOwnerUID, ns+"\x00"+string(ref.UID), entry, ref.UID)
 				}
-				refKey := ownerRefLookupKey(ns, group, ref.Kind, ref.Name)
-				if _, exists := byOwnerRef[refKey]; !exists {
-					byOwnerRef[refKey] = entry
-				}
+				addIdentityClaim(byOwnerRef, ownerRefLookupKey(ns, group, ref.Kind, ref.Name), entry, ref.UID)
 			}
 		}
 		if jobUID := entry.workload.GetLabels()["kueue.x-k8s.io/job-uid"]; jobUID != "" {
-			uidKey := ns + "\x00" + jobUID
-			if _, exists := byOwnerUID[uidKey]; !exists {
-				byOwnerUID[uidKey] = entry
-			}
+			addIdentityClaim(byOwnerUID, ns+"\x00"+jobUID, entry, types.UID(jobUID))
 		}
 	}
 
+	seenPods := make(map[string]bool, len(input.Pods))
+	ambiguous := false
 	for _, pod := range input.Pods {
-		if !isCapacityPendingPod(pod) {
+		if !IsCapacityPendingPod(pod) {
 			continue
 		}
-		matched := matchPodToAdmittedWorkload(pod, byPodUID, byPodName, byOwnerUID, byOwnerRef, input.ResolvePodOwner)
+		podKey := string(pod.UID)
+		if podKey == "" {
+			podKey = pod.Namespace + "\x00" + pod.Name
+		}
+		if seenPods[podKey] {
+			continue
+		}
+		seenPods[podKey] = true
+
+		matched, isAmbiguous := matchPodToAdmittedWorkload(pod, byPodUID, byPodName, byOwnerUID, byOwnerRef, input.ResolvePodOwner)
+		if isAmbiguous {
+			ambiguous = true
+			continue
+		}
 		if matched == nil {
 			continue
 		}
 		matched.pendingPods = append(matched.pendingPods, pod)
 	}
 
-	certainty := capacityapi.CertaintyLowerBound
-	if input.PodsExact && workloadsExact {
-		certainty = capacityapi.CertaintyExact
+	if ambiguous {
+		certainty = capacityapi.CertaintyLowerBound
+		summary.Certainty = certainty
 	}
 
 	totalPendingRequests := corev1.ResourceList{}
@@ -854,14 +790,12 @@ func buildAdmittedPendingPodsSummary(
 		addResources(totalPendingRequests, podRequests)
 
 		row := capacityapi.KueueAdmittedPendingWorkload{
-			Workload:         entry.identity,
-			LocalQueue:       entry.localQueue,
-			ClusterQueue:     entry.clusterQueue,
-			Owner:            entry.owner,
-			PendingPodCount:  len(entry.pendingPods),
-			PodsReadyStatus:  entry.podsReadyStatus,
-			PodsReadyMessage: entry.podsReadyMessage,
-			CreatedAt:        entry.createdAt,
+			Workload:        entry.identity,
+			LocalQueue:      entry.localQueue,
+			ClusterQueue:    entry.clusterQueue,
+			Owner:           entry.owner,
+			PendingPodCount: len(entry.pendingPods),
+			PodsReadyStatus: entry.podsReadyStatus,
 		}
 		if len(podRequests) > 0 {
 			obs := QuantityObservation(podRequests, certainty, capacityapi.GranularityAggregateNotBinpacked, input.GeneratedAt, "pods.spec.resources")
@@ -875,11 +809,6 @@ func buildAdmittedPendingPodsSummary(
 			allReservedKnown = false
 		}
 		rows = append(rows, row)
-
-		if entry.queueKey != "" {
-			q := getOrCreateQueue(queues, entry.queueKey, entry.clusterQueue, entry.localQueue, false)
-			q.admittedPendingPodCount += len(entry.pendingPods)
-		}
 	}
 
 	if summary.WorkloadCount > 0 {
@@ -910,87 +839,70 @@ func buildAdmittedPendingPodsSummary(
 	return summary
 }
 
-func isCapacityPendingPod(pod *corev1.Pod) bool {
-	return pod != nil &&
-		pod.Spec.NodeName == "" &&
-		!isTerminal(pod) &&
-		pod.DeletionTimestamp == nil &&
-		!isDaemonSetPod(pod) &&
-		!isSchedulingGatedPod(pod)
-}
-
 func ownerRefLookupKey(namespace, group, kind, name string) string {
 	return namespace + "\x00" + group + "\x00" + kind + "\x00" + name
 }
 
 func matchPodToAdmittedWorkload(
 	pod *corev1.Pod,
-	byPodUID map[types.UID]*admittedWorkloadEntry,
-	byPodName map[string]*admittedWorkloadEntry,
-	byOwnerUID map[string]*admittedWorkloadEntry,
-	byOwnerRef map[string]*admittedWorkloadEntry,
-	resolvePodOwner func(*corev1.Pod) *subject.Ref,
-) *admittedWorkloadEntry {
+	byPodUID map[string]*identityClaim,
+	byPodName map[string]*identityClaim,
+	byOwnerUID map[string]*identityClaim,
+	byOwnerRef map[string]*identityClaim,
+	resolvePodOwner func(*corev1.Pod) *KueuePodOwner,
+) (*admittedWorkloadEntry, bool) {
+	// 1. Direct Pod match (plain-Pod / Pod-group Kueue Workloads).
 	if pod.UID != "" {
-		if entry := byPodUID[pod.UID]; entry != nil {
-			return entry
+		if entry, amb := resolveIdentityClaim(byPodUID, pod.Namespace+"\x00"+string(pod.UID), pod.UID); entry != nil || amb {
+			return entry, amb
 		}
 	}
-	if entry := byPodName[pod.Namespace+"\x00"+pod.Name]; entry != nil {
-		return entry
+	if entry, amb := resolveIdentityClaim(byPodName, pod.Namespace+"\x00"+pod.Name, pod.UID); entry != nil || amb {
+		return entry, amb
 	}
+
+	// 2. Direct controller OwnerReference match (e.g. Pod -> Job).
 	for _, ref := range pod.OwnerReferences {
 		if ref.Controller == nil || !*ref.Controller {
 			continue
 		}
 		if ref.UID != "" {
-			if entry := byOwnerUID[pod.Namespace+"\x00"+string(ref.UID)]; entry != nil {
-				return entry
+			if entry, amb := resolveIdentityClaim(byOwnerUID, pod.Namespace+"\x00"+string(ref.UID), ref.UID); entry != nil || amb {
+				return entry, amb
 			}
 		}
 		group := resourceid.GroupFromAPIVersion(ref.APIVersion)
-		if entry := byOwnerRef[ownerRefLookupKey(pod.Namespace, group, ref.Kind, ref.Name)]; entry != nil {
-			return entry
+		if entry, amb := resolveIdentityClaim(byOwnerRef, ownerRefLookupKey(pod.Namespace, group, ref.Kind, ref.Name), ref.UID); entry != nil || amb {
+			return entry, amb
 		}
 		break
 	}
+
+	// 3. Verified multi-hop top owner match (e.g. Pod -> Job -> JobSet,
+	// Pod -> ReplicaSet -> Deployment). Every intermediate hop must have been
+	// UID-verified by the resolver.
 	if resolvePodOwner != nil {
-		if top := resolvePodOwner(pod); top != nil {
-			if entry := byOwnerRef[ownerRefLookupKey(pod.Namespace, top.Group, top.Kind, top.Name)]; entry != nil {
-				return entry
+		if top := resolvePodOwner(pod); top != nil && top.Namespace == pod.Namespace {
+			if top.UID != "" {
+				if entry, amb := resolveIdentityClaim(byOwnerUID, pod.Namespace+"\x00"+string(top.UID), top.UID); entry != nil || amb {
+					return entry, amb
+				}
+			}
+			if entry, amb := resolveIdentityClaim(byOwnerRef, ownerRefLookupKey(pod.Namespace, top.Group, top.Kind, top.Name), top.UID); entry != nil || amb {
+				return entry, amb
 			}
 		}
 	}
-	return nil
+	return nil, false
 }
 
-// workloadDeclaredRequests returns the total declared resource requests of a
-// Kueue Workload. Prefers Kueue's own computed status.resourceRequests when
-// populated; otherwise computes from spec.podSets using the same
+// workloadDeclaredRequests computes the total declared resource requests of a
+// Kueue Workload consistently from spec.podSets using the same
 // component-helpers/resource.PodRequests helper Capacity uses for Pods.
-func workloadDeclaredRequests(w *unstructured.Unstructured) (corev1.ResourceList, bool, string) {
-	if rawReqs, found, _ := unstructured.NestedSlice(w.Object, "status", "resourceRequests"); found && len(rawReqs) > 0 {
-		total := corev1.ResourceList{}
-		okAll := true
-		for _, item := range rawReqs {
-			entry, ok := item.(map[string]any)
-			if !ok {
-				okAll = false
-				continue
-			}
-			resMap, _ := entry["resources"].(map[string]any)
-			if !addUnstructuredResourceMap(total, resMap) {
-				okAll = false
-			}
-		}
-		if okAll {
-			return total, true, "kueue.workloads.status.resourceRequests"
-		}
-	}
-
+func workloadDeclaredRequests(w *unstructured.Unstructured) (corev1.ResourceList, bool) {
 	rawPodSets, found, _ := unstructured.NestedSlice(w.Object, "spec", "podSets")
 	if !found || len(rawPodSets) == 0 {
-		return nil, false, "kueue.workloads.spec.podSets"
+		return nil, false
 	}
 	total := corev1.ResourceList{}
 	complete := true
@@ -1029,13 +941,13 @@ func workloadDeclaredRequests(w *unstructured.Unstructured) (corev1.ResourceList
 		}
 		applyContainerLimitRequestDefaults(&podSpec)
 		perPod := resourcehelper.PodRequests(&corev1.Pod{Spec: podSpec}, resourcehelper.PodResourcesOptions{
-			UseStatusResources:                             false,
+			UseStatusResources: false,
 			InPlacePodLevelResourcesVerticalScalingEnabled: true,
 		})
 		delete(perPod, corev1.ResourcePods)
 		addResources(total, multiplyResourceList(perPod, count))
 	}
-	return total, complete, "kueue.workloads.spec.podSets"
+	return total, complete
 }
 
 // applyContainerLimitRequestDefaults mirrors Kubernetes Pod defaulting for
@@ -1124,7 +1036,7 @@ func addUnstructuredResourceMap(dst corev1.ResourceList, src map[string]any) boo
 	return complete
 }
 
-func workloadPodsReadyCondition(w *unstructured.Unstructured) (status, message string) {
+func workloadPodsReadyStatus(w *unstructured.Unstructured) string {
 	items, _, _ := unstructured.NestedSlice(w.Object, "status", "conditions")
 	for _, item := range items {
 		cond, ok := item.(map[string]any)
@@ -1132,22 +1044,9 @@ func workloadPodsReadyCondition(w *unstructured.Unstructured) (status, message s
 			continue
 		}
 		if cond["type"] == "PodsReady" {
-			status, _ = cond["status"].(string)
-			msg, _ := cond["message"].(string)
-			return status, truncateUTF8(strings.TrimSpace(msg), maxKueuePodsReadyMessageBytes)
+			status, _ := cond["status"].(string)
+			return status
 		}
 	}
-	return "", ""
-}
-
-func truncateUTF8(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	const suffix = "…"
-	cut := maxBytes - len(suffix)
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return strings.TrimSpace(s[:cut]) + suffix
+	return ""
 }

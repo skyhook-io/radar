@@ -65,7 +65,7 @@ func (s *Server) handleCapacityDemand(w http.ResponseWriter, r *http.Request) {
 		summary := capacitymodel.SummarizeDemandGroupModels(groups)
 		response.Summary = &summary
 	}
-	response.KueueAdmission = s.loadCapacityKueueAdmission(r, result)
+	response.KueueAdmission = s.loadCapacityKueueDemandSummary(r, result)
 	if stateFilter != "" {
 		filtered := groups[:0]
 		for _, group := range groups {

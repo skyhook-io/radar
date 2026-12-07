@@ -39,8 +39,6 @@ import {
   formatQuantity,
   identityToSelectedResource,
   InlineEmpty,
-  LinkButton,
-  QuantityInline,
   quantityText,
   SectionCard,
   sortedResourceEntries,
@@ -200,21 +198,56 @@ function ResourceLinkButton({
   );
 }
 
+/**
+ * Full key-aware resource breakdown for tooltips (preserving explicit GPU
+ * resource keys instead of collapsing every GPU key to "gpu N").
+ */
+export function formatKueueAllResources(
+  observation?: CapacityQuantityObservation,
+  max = 6,
+): string | null {
+  if (!observation) return null;
+  const entries = sortedResourceEntries(observation.resources);
+  if (entries.length === 0) return null;
+  const shown = entries.slice(0, max).map(([key, raw]) => {
+    if (isGpuResourceKey(key)) {
+      const n = parseQuantityToNumber(raw);
+      const qty = Number.isFinite(n) && n > 0 ? n.toLocaleString() : raw;
+      if (key === "nvidia.com/gpu") {
+        return `${qty} ${n === 1 ? "GPU" : "GPUs"}`;
+      }
+      if (key.startsWith("nvidia.com/mig-")) {
+        return `${qty} MIG ${key.slice("nvidia.com/mig-".length)}`;
+      }
+      if (isGpuCountKey(key)) {
+        return `${qty} ${key}`;
+      }
+      return `${formatQuantity(key, raw)} ${key}`;
+    }
+    if (key === "cpu" || key === "memory") return formatQuantity(key, raw);
+    return `${formatQuantity(key, raw)} ${key}`;
+  });
+  if (entries.length > max) shown.push(`+${entries.length - max}`);
+  return shown.join(" · ");
+}
+
 function DemandCell({
   observation,
+  tooltipPrefix = "Total across this reason",
 }: {
   observation?: CapacityQuantityObservation;
+  tooltipPrefix?: string;
 }) {
   const formatted = formatKueueResourceDemand(observation);
   if (!formatted) {
     return <span className="text-xs text-theme-text-tertiary">—</span>;
   }
-  const fullText = quantityText(observation, { max: 6 });
+  const fullText = formatKueueAllResources(observation, 6);
   return (
     <WithTooltip
       tip={
         fullText && formatted.isGpu
-          ? `Total across this reason: ${fullText}`
+          ? `${tooltipPrefix}: ${fullText}`
           : undefined
       }
     >
@@ -333,8 +366,19 @@ export function KueueAdmissionCard({
 
   const notWaitingCount = (rejected?.count ?? 0) + (deactivated?.count ?? 0);
   const admittedPendingCount = admittedPending?.workloadCount ?? 0;
+  const admittedLowerBound = admittedPending
+    ? admittedPending.certainty !== "exact"
+    : true;
+  const admittedCountLabel = (n: number) =>
+    boundedCountLabel(n, admittedLowerBound);
+  // Only show the clean "all quiet" empty state when Pods were also observed;
+  // when admittedPending is absent, Pods are unobserved/denied and the
+  // Unavailable footer must remain visible (never collapsed into a zero claim).
   const allZero =
-    awaiting.count === 0 && notWaitingCount === 0 && admittedPendingCount === 0;
+    awaiting.count === 0 &&
+    notWaitingCount === 0 &&
+    admittedPending !== undefined &&
+    admittedPendingCount === 0;
 
   const visibleReasons = showAllReasons
     ? awaiting.byReason
@@ -367,15 +411,23 @@ export function KueueAdmissionCard({
               <WithTooltip
                 tip={
                   declaredSummary.isGpu
-                    ? `Total declared across awaiting Workloads: ${quantityText(awaiting.declaredDemand, { max: 6 })}`
+                    ? `Total declared across awaiting Workloads: ${formatKueueAllResources(awaiting.declaredDemand, 6)}`
                     : undefined
                 }
               >
-                <span>
-                  Declared:{" "}
-                  <span className="font-mono text-theme-text-primary">
-                    {declaredSummary.text}
+                <span className="inline-flex items-center gap-1">
+                  <span>
+                    Declared:{" "}
+                    <span className="font-mono text-theme-text-primary">
+                      {declaredSummary.text}
+                    </span>
                   </span>
+                  {awaiting.declaredDemand &&
+                    awaiting.declaredDemand.certainty !== "exact" && (
+                      <CertaintyGlyph
+                        certainty={awaiting.declaredDemand.certainty}
+                      />
+                    )}
                 </span>
               </WithTooltip>
             )}
@@ -383,15 +435,23 @@ export function KueueAdmissionCard({
               <WithTooltip
                 tip={
                   reservedSummary.isGpu
-                    ? `Total reserved across awaiting Workloads: ${quantityText(awaiting.reservedUsage, { max: 6 })}`
+                    ? `Total reserved across awaiting Workloads: ${formatKueueAllResources(awaiting.reservedUsage, 6)}`
                     : undefined
                 }
               >
-                <span>
-                  Reserved:{" "}
-                  <span className="font-mono text-theme-text-primary">
-                    {reservedSummary.text}
+                <span className="inline-flex items-center gap-1">
+                  <span>
+                    Reserved:{" "}
+                    <span className="font-mono text-theme-text-primary">
+                      {reservedSummary.text}
+                    </span>
                   </span>
+                  {awaiting.reservedUsage &&
+                    awaiting.reservedUsage.certainty !== "exact" && (
+                      <CertaintyGlyph
+                        certainty={awaiting.reservedUsage.certainty}
+                      />
+                    )}
                 </span>
               </WithTooltip>
             )}
@@ -427,8 +487,9 @@ export function KueueAdmissionCard({
             {/* Reason-grouped summary table (≤6 rows by default even at 500 Workloads) */}
             {awaiting.count === 0 ? (
               <div className="px-4 py-3 text-xs text-theme-text-secondary">
-                No Workloads are actively awaiting admission. Separated
-                non-waiting or admitted Workloads are listed below.
+                {lowerBound
+                  ? "No Workloads are actively awaiting admission in observed namespaces."
+                  : "No Workloads are actively awaiting admission."}
               </div>
             ) : (
               <div>
@@ -459,13 +520,19 @@ export function KueueAdmissionCard({
                   (showAllReasons &&
                     awaiting.byReason.length > DEFAULT_VISIBLE_REASONS)) && (
                   <div className="border-t border-theme-border-subtle px-4 py-2">
-                    <LinkButton
+                    <button
+                      type="button"
+                      aria-expanded={showAllReasons}
                       onClick={() => setShowAllReasons((open) => !open)}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-accent-text hover:underline"
                     >
-                      {showAllReasons
-                        ? "Show fewer reasons ▴"
-                        : `+${hiddenReasonCount} more ${hiddenReasonCount === 1 ? "reason" : "reasons"} ▾`}
-                    </LinkButton>
+                      <CollapseChevron open={showAllReasons} />
+                      <span>
+                        {showAllReasons
+                          ? "Show fewer reasons"
+                          : `+${hiddenReasonCount} more ${hiddenReasonCount === 1 ? "reason" : "reasons"}`}
+                      </span>
+                    </button>
                   </div>
                 )}
 
@@ -652,16 +719,22 @@ export function KueueAdmissionCard({
                         <CollapseChevron open={showAdmitted} />
                         <span>
                           Admitted, Pods pending:{" "}
-                          {countLabel(admittedPending.workloadCount)}{" "}
+                          {admittedCountLabel(admittedPending.workloadCount)}{" "}
                           {admittedPending.workloadCount === 1
                             ? "Workload"
                             : "Workloads"}{" "}
-                          · {countLabel(admittedPending.pendingPodCount)}{" "}
+                          · {admittedCountLabel(admittedPending.pendingPodCount)}{" "}
                           Pending{" "}
                           {admittedPending.pendingPodCount === 1
                             ? "Pod"
                             : "Pods"}
                         </span>
+                        {admittedLowerBound && (
+                          <CertaintyGlyph
+                            certainty={admittedPending.certainty}
+                            title="Lower bound — Workload, Pod, or Pod-owner visibility is partial, or identity matching was ambiguous."
+                          />
+                        )}
                       </span>
                       <span className="text-[11px] text-theme-text-tertiary">
                         Already counted in Pending pods above — not added to
@@ -678,20 +751,22 @@ export function KueueAdmissionCard({
                       <div className="mt-2.5 space-y-2">
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-theme-text-secondary">
                           {admittedPending.pendingPodRequests && (
-                            <span>
-                              Pending Pod requests (subset of Pending pods):{" "}
-                              <QuantityInline
+                            <span className="inline-flex items-center gap-1.5">
+                              <span>
+                                Pending Pod requests (subset of Pending pods):
+                              </span>
+                              <DemandCell
                                 observation={admittedPending.pendingPodRequests}
-                                empty="—"
+                                tooltipPrefix="Total Pending Pod requests"
                               />
                             </span>
                           )}
                           {admittedPending.reservedUsage && (
-                            <span>
-                              Reserved Kueue quota:{" "}
-                              <QuantityInline
+                            <span className="inline-flex items-center gap-1.5">
+                              <span>Reserved Kueue quota:</span>
+                              <DemandCell
                                 observation={admittedPending.reservedUsage}
-                                empty="—"
+                                tooltipPrefix="Total reserved Kueue quota"
                               />
                             </span>
                           )}
@@ -721,7 +796,9 @@ export function KueueAdmissionCard({
                         {admittedPending.workloadsMeta.truncated && (
                           <p className="text-xs text-theme-text-tertiary">
                             Showing {admittedPending.workloadsMeta.returned} of{" "}
-                            {countLabel(admittedPending.workloadsMeta.total)}{" "}
+                            {admittedCountLabel(
+                              admittedPending.workloadsMeta.total,
+                            )}{" "}
                             admitted Workloads with Pending Pods.
                           </p>
                         )}
@@ -781,11 +858,19 @@ function ReasonRow({
           <span className="text-xs text-theme-text-tertiary">—</span>
         ) : (
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            {bucket.queues.map((queue) => (
+            {bucket.queues.map((queue, index) => (
               <span
                 key={`${queue.ref.kind}/${queue.ref.namespace ?? ""}/${queue.ref.name}`}
-                className="inline-flex items-center gap-1"
+                className="inline-flex items-center gap-1.5"
               >
+                {index > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="text-xs text-theme-text-tertiary/60 select-none"
+                  >
+                    ·
+                  </span>
+                )}
                 {queue.ref.kind === "LocalQueue" && (
                   <Badge tone="structural" size="sm">
                     LQ
@@ -815,7 +900,7 @@ function ReasonRow({
             ))}
             {remainder > 0 && (
               <WithTooltip
-                tip={`${remainder} more ${remainder === 1 ? "queue" : "queues"} affected — expand Inspect awaiting Workloads below`}
+                tip={`${remainder} more ${remainder === 1 ? "queue" : "queues"} affected by this reason`}
               >
                 <Badge tone="structural" size="sm">
                   +{remainder}
@@ -1098,10 +1183,16 @@ function AdmittedPendingRow({
         )}
       </td>
       <td className={TD}>
-        <QuantityInline observation={row.pendingPodRequests} empty="—" />
+        <DemandCell
+          observation={row.pendingPodRequests}
+          tooltipPrefix="Pending Pod requests"
+        />
       </td>
       <td className={TD}>
-        <QuantityInline observation={row.reservedUsage} empty="—" />
+        <DemandCell
+          observation={row.reservedUsage}
+          tooltipPrefix="Reserved Kueue quota"
+        />
       </td>
     </tr>
   );

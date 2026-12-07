@@ -85,11 +85,12 @@ const EXPLAIN_CARDS: { term: string; body: string }[] = [
     term: "Pending demand",
     body: "Requests of unscheduled pods. Shown as a count, never to scale — demand can exceed the whole fleet. Demand is what Karpenter still has to answer for, not usage.",
   },
-  {
-    term: "Kueue admission demand",
-    body: "Workloads waiting for Kueue admission remain suspended or scheduling-gated until admitted, so they do not appear in Pending pods. Radar keeps declared demand (unreserved Workloads), reserved quota (Workloads awaiting checks or topology), and current Pending Pod requests (admitted Workloads) separate so nothing is double-counted. AdmissionCheck-rejected and deactivated Workloads are separated from actively waiting Workloads.",
-  },
 ];
+
+const KUEUE_EXPLAIN_CARD = {
+  term: "Kueue admission demand",
+  body: "Workloads waiting for Kueue admission remain suspended (Jobs, JobSets, etc.) or scheduling-gated (Pod-based integrations) until admitted, so they do not appear in Pending pods on Overview. Radar keeps declared demand (unreserved Workloads), reserved quota (Workloads awaiting checks or topology), and current Pending Pod requests (admitted Workloads) separate so nothing is double-counted. AdmissionCheck-rejected and deactivated Workloads are separated from actively waiting Workloads.",
+};
 
 const SEVERITY_RANK: Record<string, number> = {
   error: 0,
@@ -337,17 +338,25 @@ export function CapacityOverview({
     ? data.kueueAdmission
     : undefined;
   const kueueAwaiting = kueueAdmission?.awaiting;
-  const kueueGpuSummary = formatKueueGpuResources(
+  const kueueDeclaredGpu = formatKueueGpuResources(
     kueueAwaiting?.declaredDemand,
   );
+  const kueueReservedGpu = formatKueueGpuResources(
+    kueueAwaiting?.reservedUsage,
+  );
+  const kueueRejectedCount = kueueAdmission?.rejected?.count ?? 0;
   const kueueSubline = kueueAdmission
     ? kueueAdmission.workloadsError
       ? "Workloads unavailable — not zero"
       : kueueAwaiting && kueueAwaiting.count > 0
-        ? kueueGpuSummary
-          ? `Kueue · ${kueueGpuSummary}`
-          : "Kueue · awaiting admission"
-        : "Kueue · none awaiting"
+        ? kueueDeclaredGpu
+          ? `Kueue · ${kueueAwaiting.declaredDemand?.certainty !== "exact" ? "≥" : ""}${kueueDeclaredGpu} declared`
+          : kueueReservedGpu
+            ? `Kueue · ${kueueAwaiting.reservedUsage?.certainty !== "exact" ? "≥" : ""}${kueueReservedGpu} reserved`
+            : "Kueue · awaiting admission"
+        : kueueRejectedCount > 0
+          ? `Kueue · ${kueueRejectedCount} ${kueueRejectedCount === 1 ? "check" : "checks"} rejected`
+          : "Kueue · none awaiting"
     : undefined;
   const unavailableRefresh = query.error ? errorMessage(query.error) : null;
   // Cluster scope is the honest headline once the server measures every node;
@@ -393,7 +402,11 @@ export function CapacityOverview({
           </div>
         </div>
       </div>
-      <ExplainDialog open={showExplain} onClose={() => setShowExplain(false)} />
+      <ExplainDialog
+        open={showExplain}
+        onClose={() => setShowExplain(false)}
+        showKueue={Boolean(kueueAdmission)}
+      />
 
       {unavailableRefresh && <RefreshError message={unavailableRefresh} />}
 
@@ -460,7 +473,7 @@ export function CapacityOverview({
             )}
             attention={(summary.claimStages?.failed ?? 0) > 0}
             // Keeps the row full when the denied Pending pods tile below takes its own.
-            className={podsDeniedFlag ? "phone:col-span-2" : undefined}
+            className={podsDeniedFlag && !kueueAdmission ? "phone:col-span-2" : undefined}
           />
         )}
         {podsDeniedFlag ? (
@@ -935,10 +948,13 @@ function NodeGroupsSection({
 function ExplainDialog({
   open,
   onClose,
+  showKueue,
 }: {
   open: boolean;
   onClose: () => void;
+  showKueue: boolean;
 }) {
+  const cards = showKueue ? [...EXPLAIN_CARDS, KUEUE_EXPLAIN_CARD] : EXPLAIN_CARDS;
   const dialogRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -985,7 +1001,7 @@ function ExplainDialog({
             bar here is a health score.
           </p>
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
-            {EXPLAIN_CARDS.map((card) => (
+            {cards.map((card) => (
               <div key={card.term} className="text-xs leading-relaxed">
                 <div className="font-semibold text-theme-text-primary">
                   {card.term}

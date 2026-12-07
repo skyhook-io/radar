@@ -9,7 +9,6 @@ import (
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
-	"github.com/skyhook-io/radar/pkg/subject"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -95,8 +94,11 @@ func completeKueueCoverage() *resourceapi.Coverage {
 func TestBuildKueueAdmissionOverviewSeparatesAllFourPopulationsWithoutDoubleCounting(t *testing.T) {
 	now := time.Date(2026, time.November, 4, 12, 0, 0, 0, time.UTC)
 
-	// 1. Actively waiting — Pending, insufficient quota (uses status.resourceRequests: 8 GPUs).
+	// 1. Actively waiting — Pending, insufficient quota (spec.podSets count=2 -> 8 GPUs).
 	wQuota := testKueueWorkload("ml", "a-quota-wait", "gpu-lq", func(u *unstructured.Unstructured) {
+		podSets, _, _ := unstructured.NestedSlice(u.Object, "spec", "podSets")
+		podSets[0].(map[string]any)["count"] = int64(2)
+		_ = unstructured.SetNestedSlice(u.Object, podSets, "spec", "podSets")
 		_ = unstructured.SetNestedSlice(u.Object, []any{
 			map[string]any{
 				"type":    "QuotaReserved",
@@ -105,16 +107,6 @@ func TestBuildKueueAdmissionOverviewSeparatesAllFourPopulationsWithoutDoubleCoun
 				"message": "couldn't assign flavors to pod set main: insufficient unused quota for nvidia.com/gpu in flavor a100, 8 more needed",
 			},
 		}, "status", "conditions")
-		_ = unstructured.SetNestedSlice(u.Object, []any{
-			map[string]any{
-				"name": "main",
-				"resources": map[string]any{
-					"cpu":            "4",
-					"memory":         "16Gi",
-					"nvidia.com/gpu": "8",
-				},
-			},
-		}, "status", "resourceRequests")
 	})
 
 	// 2. Actively waiting — Pending, stopped ClusterQueue (no status.resourceRequests -> falls back to spec.podSets: 2 * 4 = 8 GPUs).
@@ -262,8 +254,8 @@ func TestBuildKueueAdmissionOverviewSeparatesAllFourPopulationsWithoutDoubleCoun
 				Name: "trainer",
 				Resources: corev1.ResourceRequirements{
 					Requests: corev1.ResourceList{
-						corev1.ResourceCPU:           resource.MustParse("2"),
-						corev1.ResourceMemory:        resource.MustParse("8Gi"),
+						corev1.ResourceCPU:                    resource.MustParse("2"),
+						corev1.ResourceMemory:                 resource.MustParse("8Gi"),
 						corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("4"),
 					},
 				},
@@ -289,17 +281,16 @@ func TestBuildKueueAdmissionOverviewSeparatesAllFourPopulationsWithoutDoubleCoun
 	}
 
 	got := BuildKueueAdmissionOverview(KueueAdmissionInput{
-		GeneratedAt:         now,
-		Workloads:           []*unstructured.Unstructured{wQuota, wStopped, wCheckPending, wCheckRejected, wDeactivatedManual, wDeactivatedKueue, wAdmittedJobSet, wAdmittedRunning, wFinished, wDeleting, wVariant, wNoQueue},
-		WorkloadsCoverage:   completeKueueCoverage(),
-		LocalQueues:         lqs,
-		LocalQueuesCoverage: completeKueueCoverage(),
-		Pods:                []*corev1.Pod{pendingJobSetPod, runningJobSetPod, gatedPod},
-		PodsObserved:        true,
-		PodsExact:           true,
-		ResolvePodOwner: func(pod *corev1.Pod) *subject.Ref {
+		GeneratedAt:       now,
+		Workloads:         []*unstructured.Unstructured{wQuota, wStopped, wCheckPending, wCheckRejected, wDeactivatedManual, wDeactivatedKueue, wAdmittedJobSet, wAdmittedRunning, wFinished, wDeleting, wVariant, wNoQueue},
+		WorkloadsCoverage: completeKueueCoverage(),
+		LocalQueues:       lqs,
+		Pods:              []*corev1.Pod{pendingJobSetPod, runningJobSetPod, gatedPod},
+		PodsObserved:      true,
+		PodsExact:         true,
+		ResolvePodOwner: func(pod *corev1.Pod) *KueuePodOwner {
 			if pod.Name == "atlas-pretrain-workers-0-0" {
-				return &subject.Ref{Group: "jobset.x-k8s.io", Kind: "JobSet", Namespace: "ml", Name: "atlas-pretrain"}
+				return &KueuePodOwner{Group: "jobset.x-k8s.io", Kind: "JobSet", Namespace: "ml", Name: "atlas-pretrain", UID: types.UID("js-uid-1")}
 			}
 			return nil
 		},
@@ -332,8 +323,8 @@ func TestBuildKueueAdmissionOverviewSeparatesAllFourPopulationsWithoutDoubleCoun
 	}
 
 	// Verify AdmittedWithPendingPods: 1 workload, 1 pending pod (4 GPUs), 8 GPUs reserved quota.
-	if got.AdmittedWithPendingPods == nil || got.AdmittedWithPendingPods.WorkloadCount != 1 || got.AdmittedWithPendingPods.PendingPodCount != 1 {
-		t.Fatalf("admittedWithPendingPods = %+v, want 1 workload / 1 pending pod", got.AdmittedWithPendingPods)
+	if got.AdmittedWithPendingPods == nil || got.AdmittedWithPendingPods.Certainty != capacityapi.CertaintyExact || got.AdmittedWithPendingPods.WorkloadCount != 1 || got.AdmittedWithPendingPods.PendingPodCount != 1 {
+		t.Fatalf("admittedWithPendingPods = %+v, want exact 1 workload / 1 pending pod", got.AdmittedWithPendingPods)
 	}
 	if got.AdmittedWithPendingPods.PendingPodRequests == nil || got.AdmittedWithPendingPods.PendingPodRequests.Resources["nvidia.com/gpu"] != "4" {
 		t.Fatalf("admitted pendingPodRequests = %+v, want 4 GPUs", got.AdmittedWithPendingPods.PendingPodRequests)
@@ -345,18 +336,14 @@ func TestBuildKueueAdmissionOverviewSeparatesAllFourPopulationsWithoutDoubleCoun
 		t.Fatalf("admitted podsReadyStatus = %q, want False", got.AdmittedWithPendingPods.Workloads[0].PodsReadyStatus)
 	}
 
-	// Verify Queue grouping links ClusterQueues & LocalQueues properly.
-	if len(got.Queues) != 2 {
-		t.Fatalf("queues = %+v, want 2 ClusterQueues (cq-gpu, cq-stopped)", got.Queues)
-	}
-	if got.Queues[0].ClusterQueue == nil || got.Queues[0].ClusterQueue.Ref.Name != "cq-gpu" {
-		t.Fatalf("top queue = %+v, want cq-gpu", got.Queues[0])
-	}
-	if got.Queues[0].AwaitingCount != 2 || got.Queues[0].RejectedCount != 1 || got.Queues[0].DeactivatedCount != 2 || got.Queues[0].AdmittedPendingPodCount != 1 {
-		t.Fatalf("cq-gpu counts = %+v, want awaiting=2 rejected=1 deactivated=2 admittedPending=1", got.Queues[0])
-	}
-	if got.Queues[1].ClusterQueue == nil || got.Queues[1].ClusterQueue.Ref.Name != "cq-stopped" || got.Queues[1].AwaitingCount != 1 {
-		t.Fatalf("second queue = %+v, want cq-stopped awaiting=1", got.Queues[1])
+	// Verify Demand summary matches Overview's awaiting count identically.
+	demandSummary := BuildKueueAdmissionDemandSummary(KueueAdmissionInput{
+		GeneratedAt:       now,
+		Workloads:         []*unstructured.Unstructured{wQuota, wStopped, wCheckPending, wCheckRejected, wDeactivatedManual, wDeactivatedKueue, wAdmittedJobSet, wAdmittedRunning, wFinished, wDeleting, wVariant, wNoQueue},
+		WorkloadsCoverage: completeKueueCoverage(),
+	})
+	if demandSummary.AwaitingCount == nil || *demandSummary.AwaitingCount != got.Awaiting.Count {
+		t.Fatalf("demandSummary.AwaitingCount = %v, want %d", demandSummary.AwaitingCount, got.Awaiting.Count)
 	}
 }
 
@@ -386,13 +373,12 @@ func TestBuildKueueAdmissionOverviewScale500WorkloadsBounded(t *testing.T) {
 	}
 
 	got := BuildKueueAdmissionOverview(KueueAdmissionInput{
-		GeneratedAt:         now,
-		Workloads:           workloads,
-		WorkloadsCoverage:   completeKueueCoverage(),
-		LocalQueues:         lqs,
-		LocalQueuesCoverage: completeKueueCoverage(),
-		PodsObserved:        true,
-		PodsExact:           true,
+		GeneratedAt:       now,
+		Workloads:         workloads,
+		WorkloadsCoverage: completeKueueCoverage(),
+		LocalQueues:       lqs,
+		PodsObserved:      true,
+		PodsExact:         true,
 	})
 
 	if got.Awaiting == nil || got.Awaiting.Count != 500 {
@@ -412,10 +398,6 @@ func TestBuildKueueAdmissionOverviewScale500WorkloadsBounded(t *testing.T) {
 	// Alphabetical deterministic ordering (wl-000 .. wl-024).
 	if got.Awaiting.Workloads[0].Workload.Ref.Name != "wl-000" || got.Awaiting.Workloads[24].Workload.Ref.Name != "wl-024" {
 		t.Fatalf("workloads ordering = %s .. %s, want wl-000 .. wl-024", got.Awaiting.Workloads[0].Workload.Ref.Name, got.Awaiting.Workloads[24].Workload.Ref.Name)
-	}
-	// Queues bounded at 25 of 30.
-	if len(got.Queues) != 25 || !got.QueuesMeta.Truncated || got.QueuesMeta.Total != 30 || got.QueuesMeta.Returned != 25 {
-		t.Fatalf("queues bounding = len:%d meta:%+v", len(got.Queues), got.QueuesMeta)
 	}
 	// Reason buckets sum to all 500 (400 insufficient_quota + 100 cluster_queue_inactive)
 	// and each bucket carries top 3 queues + truncation metadata.
@@ -487,8 +469,8 @@ func TestBuildKueueAdmissionOverviewCoverageAndUnavailableAreNeverZero(t *testin
 		if len(got.Awaiting.Workloads) != 1 || !got.Awaiting.Workloads[0].ClusterQueueUnresolved || got.Awaiting.Workloads[0].ClusterQueue != nil {
 			t.Fatalf("unresolved localqueue workload = %+v", got.Awaiting.Workloads)
 		}
-		if len(got.Queues) != 1 || got.Queues[0].Key != "lq:team-a/gpu-lq" || !got.Queues[0].ClusterQueueUnresolved {
-			t.Fatalf("unresolved queue grouping = %+v", got.Queues)
+		if len(got.Awaiting.ByReason) != 1 || len(got.Awaiting.ByReason[0].Queues) != 1 || got.Awaiting.ByReason[0].Queues[0].Ref.Kind != "LocalQueue" {
+			t.Fatalf("unresolved reason queue ref = %+v", got.Awaiting.ByReason)
 		}
 	})
 
@@ -541,13 +523,12 @@ func TestBuildKueueAdmissionOverviewCoverageAndUnavailableAreNeverZero(t *testin
 			},
 		}
 		got := BuildKueueAdmissionOverview(KueueAdmissionInput{
-			GeneratedAt:         now,
-			Workloads:           []*unstructured.Unstructured{w},
-			WorkloadsCoverage:   completeKueueCoverage(),
-			LocalQueues:         stubLocalQueues{all: true, items: map[string]*unstructured.Unstructured{"ml/gpu-lq": testLocalQueue("ml", "gpu-lq", "cq-gpu")}},
-			LocalQueuesCoverage: completeKueueCoverage(),
-			PodsObserved:        true,
-			PodsExact:           true,
+			GeneratedAt:       now,
+			Workloads:         []*unstructured.Unstructured{w},
+			WorkloadsCoverage: completeKueueCoverage(),
+			LocalQueues:       stubLocalQueues{all: true, items: map[string]*unstructured.Unstructured{"ml/gpu-lq": testLocalQueue("ml", "gpu-lq", "cq-gpu")}},
+			PodsObserved:      true,
+			PodsExact:         true,
 		})
 		if got.Awaiting == nil || got.Awaiting.Count != 1 {
 			t.Fatalf("awaiting = %+v, want count=1", got.Awaiting)
@@ -557,6 +538,162 @@ func TestBuildKueueAdmissionOverviewCoverageAndUnavailableAreNeverZero(t *testin
 		}
 		if len(got.Awaiting.ByReason) != 1 || got.Awaiting.ByReason[0].State != resourcecontext.KueueAdmissionAdmissionGated {
 			t.Fatalf("byReason = %+v, want admission_gated", got.Awaiting.ByReason)
+		}
+	})
+}
+
+func TestBuildKueueAdmissionOverviewEdgeCasesFromCrossReview(t *testing.T) {
+	now := time.Date(2026, time.November, 4, 12, 0, 0, 0, time.UTC)
+	lqs := stubLocalQueues{
+		all:   true,
+		items: map[string]*unstructured.Unstructured{"ml/gpu-lq": testLocalQueue("ml", "gpu-lq", "cq-gpu")},
+	}
+
+	t.Run("rejected check with QuotaReserved=True and Evicted=True stays in Rejected not Awaiting", func(t *testing.T) {
+		w := testKueueWorkload("ml", "evicted-rejected", "gpu-lq", func(u *unstructured.Unstructured) {
+			_ = unstructured.SetNestedMap(u.Object, map[string]any{
+				"clusterQueue": "cq-gpu",
+				"podSetAssignments": []any{
+					map[string]any{
+						"name":          "main",
+						"count":         int64(1),
+						"resourceUsage": map[string]any{"nvidia.com/gpu": "4"},
+					},
+				},
+			}, "status", "admission")
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"type": "QuotaReserved", "status": "True", "reason": "QuotaReserved"},
+				map[string]any{"type": "Evicted", "status": "True", "reason": "Preempted", "message": "evicted while check failed"},
+			}, "status", "conditions")
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"name": "prov", "state": "Rejected", "message": "provisioning request failed"},
+			}, "status", "admissionChecks")
+		})
+		got := BuildKueueAdmissionOverview(KueueAdmissionInput{
+			GeneratedAt:       now,
+			Workloads:         []*unstructured.Unstructured{w},
+			WorkloadsCoverage: completeKueueCoverage(),
+			LocalQueues:       lqs,
+			PodsObserved:      true,
+			PodsExact:         true,
+		})
+		if got.Awaiting == nil || got.Awaiting.Count != 0 || got.Awaiting.ReservedUsage != nil {
+			t.Fatalf("rejected+evicted workload leaked into awaiting: %+v", got.Awaiting)
+		}
+		if got.Rejected == nil || got.Rejected.Count != 1 || got.Rejected.Workloads[0].Admission.State != resourcecontext.KueueAdmissionCheckRejected {
+			t.Fatalf("expected rejected count=1 with admission_check_rejected, got %+v", got.Rejected)
+		}
+		demand := BuildKueueAdmissionDemandSummary(KueueAdmissionInput{
+			GeneratedAt:       now,
+			Workloads:         []*unstructured.Unstructured{w},
+			WorkloadsCoverage: completeKueueCoverage(),
+		})
+		if demand.AwaitingCount == nil || *demand.AwaitingCount != 0 {
+			t.Fatalf("demand awaitingCount = %v, want 0", demand.AwaitingCount)
+		}
+	})
+
+	t.Run("recreated Pod or Job with different UID is never joined to old admitted Workload", func(t *testing.T) {
+		isController := true
+		oldAdmittedPodWL := testKueueWorkload("ml", "old-pod-wl", "gpu-lq", func(u *unstructured.Unstructured) {
+			u.SetOwnerReferences([]metav1.OwnerReference{{
+				APIVersion: "v1",
+				Kind:       "Pod",
+				Name:       "same-pod",
+				UID:        types.UID("pod-uid-old"),
+				Controller: &isController,
+			}})
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"type": "QuotaReserved", "status": "True"},
+				map[string]any{"type": "Admitted", "status": "True"},
+			}, "status", "conditions")
+		})
+		oldAdmittedJobWL := testKueueWorkload("ml", "old-job-wl", "gpu-lq", func(u *unstructured.Unstructured) {
+			u.SetOwnerReferences([]metav1.OwnerReference{{
+				APIVersion: "batch/v1",
+				Kind:       "Job",
+				Name:       "same-job",
+				UID:        types.UID("job-uid-old"),
+				Controller: &isController,
+			}})
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"type": "QuotaReserved", "status": "True"},
+				map[string]any{"type": "Admitted", "status": "True"},
+			}, "status", "conditions")
+		})
+		newPod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "same-pod", UID: types.UID("pod-uid-new")},
+		}
+		newJobPod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "ml",
+				Name:      "same-job-abc",
+				UID:       types.UID("job-pod-uid-new"),
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: "batch/v1",
+					Kind:       "Job",
+					Name:       "same-job",
+					UID:        types.UID("job-uid-new"),
+					Controller: &isController,
+				}},
+			},
+		}
+		got := BuildKueueAdmissionOverview(KueueAdmissionInput{
+			GeneratedAt:       now,
+			Workloads:         []*unstructured.Unstructured{oldAdmittedPodWL, oldAdmittedJobWL},
+			WorkloadsCoverage: completeKueueCoverage(),
+			LocalQueues:       lqs,
+			Pods:              []*corev1.Pod{newPod, newJobPod},
+			PodsObserved:      true,
+			PodsExact:         true,
+		})
+		if got.AdmittedWithPendingPods == nil || got.AdmittedWithPendingPods.WorkloadCount != 0 || got.AdmittedWithPendingPods.PendingPodCount != 0 {
+			t.Fatalf("recreated pod/job with different UID must not join old workload: %+v", got.AdmittedWithPendingPods)
+		}
+	})
+
+	t.Run("partial pod owner resolution downgrades admitted certainty to lower_bound", func(t *testing.T) {
+		got := BuildKueueAdmissionOverview(KueueAdmissionInput{
+			GeneratedAt:       now,
+			WorkloadsCoverage: completeKueueCoverage(),
+			PodsObserved:      true,
+			PodsExact:         true,
+			PodOwnersPartial:  true,
+		})
+		if got.AdmittedWithPendingPods == nil || got.AdmittedWithPendingPods.Certainty != capacityapi.CertaintyLowerBound {
+			t.Fatalf("expected lower_bound certainty under PodOwnersPartial, got %+v", got.AdmittedWithPendingPods)
+		}
+	})
+
+	t.Run("reason bucket marks lower_bound when one workload lacks spec.podSets and sampleMessage is deterministic", func(t *testing.T) {
+		wUnknown := testKueueWorkload("ml", "a-unknown-podsets", "gpu-lq", func(u *unstructured.Unstructured) {
+			unstructured.RemoveNestedField(u.Object, "spec", "podSets")
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"type": "QuotaReserved", "status": "False", "reason": "Pending", "message": "insufficient unused quota (from a)"},
+			}, "status", "conditions")
+		})
+		wKnown := testKueueWorkload("ml", "b-known-podsets", "gpu-lq", func(u *unstructured.Unstructured) {
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"type": "QuotaReserved", "status": "False", "reason": "Pending", "message": "insufficient unused quota (from b)"},
+			}, "status", "conditions")
+		})
+		got1 := BuildKueueAdmissionOverview(KueueAdmissionInput{
+			GeneratedAt:       now,
+			Workloads:         []*unstructured.Unstructured{wKnown, wUnknown},
+			WorkloadsCoverage: completeKueueCoverage(),
+			LocalQueues:       lqs,
+		})
+		got2 := BuildKueueAdmissionOverview(KueueAdmissionInput{
+			GeneratedAt:       now,
+			Workloads:         []*unstructured.Unstructured{wUnknown, wKnown},
+			WorkloadsCoverage: completeKueueCoverage(),
+			LocalQueues:       lqs,
+		})
+		if len(got1.Awaiting.ByReason) != 1 || got1.Awaiting.ByReason[0].DeclaredDemand == nil || got1.Awaiting.ByReason[0].DeclaredDemand.Certainty != capacityapi.CertaintyLowerBound {
+			t.Fatalf("reason bucket declaredDemand must be lower_bound when one workload lacks podSets: %+v", got1.Awaiting.ByReason)
+		}
+		if got1.Awaiting.ByReason[0].SampleMessage != got2.Awaiting.ByReason[0].SampleMessage || got1.Awaiting.ByReason[0].SampleMessage != "insufficient unused quota (from a)" {
+			t.Fatalf("sampleMessage must be deterministic across input orders: %q vs %q", got1.Awaiting.ByReason[0].SampleMessage, got2.Awaiting.ByReason[0].SampleMessage)
 		}
 	})
 }

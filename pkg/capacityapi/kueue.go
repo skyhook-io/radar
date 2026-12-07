@@ -26,7 +26,6 @@ import (
 type KueueAdmissionOverview struct {
 	WorkloadsCoverage    *resourceapi.Coverage  `json:"workloadsCoverage,omitempty"`
 	WorkloadsError       *resourceapi.ReadError `json:"workloadsError,omitempty"`
-	LocalQueuesCoverage  *resourceapi.Coverage  `json:"localQueuesCoverage,omitempty"`
 	LocalQueuesError     *resourceapi.ReadError `json:"localQueuesError,omitempty"`
 	SubmissionUnresolved *resourceapi.NameSet   `json:"submissionUnresolved,omitempty"`
 
@@ -34,15 +33,19 @@ type KueueAdmissionOverview struct {
 	Rejected                *KueueSeparatedWorkloadsSummary  `json:"rejected,omitempty"`
 	Deactivated             *KueueSeparatedWorkloadsSummary  `json:"deactivated,omitempty"`
 	AdmittedWithPendingPods *KueueAdmittedPendingPodsSummary `json:"admittedWithPendingPods,omitempty"`
-
-	Queues     []KueueQueueAdmissionSummary `json:"queues"`
-	QueuesMeta BoundedResultMeta            `json:"queuesMeta"`
 }
 
 func NewKueueAdmissionOverview() KueueAdmissionOverview {
-	return KueueAdmissionOverview{
-		Queues: []KueueQueueAdmissionSummary{},
-	}
+	return KueueAdmissionOverview{}
+}
+
+// KueueAdmissionDemandSummary is the slim count-only Kueue summary attached to
+// Capacity Demand so it can surface awaiting Workloads without rebuilding or
+// transferring Overview's full Workload/Pod join.
+type KueueAdmissionDemandSummary struct {
+	WorkloadsCoverage *resourceapi.Coverage  `json:"workloadsCoverage,omitempty"`
+	WorkloadsError    *resourceapi.ReadError `json:"workloadsError,omitempty"`
+	AwaitingCount     *int                   `json:"awaitingCount,omitempty"`
 }
 
 type KueueAwaitingSummary struct {
@@ -81,7 +84,6 @@ type KueueReasonBucket struct {
 	State          resourcecontext.KueueAdmissionCode `json:"state"`
 	Attention      resourcecontext.KueueAttention     `json:"attention"`
 	Count          int                                `json:"count"`
-	NativeReason   string                             `json:"nativeReason,omitempty"`
 	SampleMessage  string                             `json:"sampleMessage,omitempty"`
 	DeclaredDemand *QuantityObservation               `json:"declaredDemand,omitempty"`
 	ReservedUsage  *QuantityObservation               `json:"reservedUsage,omitempty"`
@@ -105,6 +107,7 @@ type KueueAdmissionWorkload struct {
 }
 
 type KueueAdmittedPendingPodsSummary struct {
+	Certainty          Certainty                      `json:"certainty"`
 	WorkloadCount      int                            `json:"workloadCount"`
 	PendingPodCount    int                            `json:"pendingPodCount"`
 	PendingPodRequests *QuantityObservation           `json:"pendingPodRequests,omitempty"`
@@ -115,6 +118,7 @@ type KueueAdmittedPendingPodsSummary struct {
 
 func NewKueueAdmittedPendingPodsSummary() KueueAdmittedPendingPodsSummary {
 	return KueueAdmittedPendingPodsSummary{
+		Certainty: CertaintyLowerBound,
 		Workloads: []KueueAdmittedPendingWorkload{},
 	}
 }
@@ -128,31 +132,4 @@ type KueueAdmittedPendingWorkload struct {
 	PendingPodRequests *QuantityObservation `json:"pendingPodRequests,omitempty"`
 	ReservedUsage      *QuantityObservation `json:"reservedUsage,omitempty"`
 	PodsReadyStatus    string               `json:"podsReadyStatus,omitempty"`
-	PodsReadyMessage   string               `json:"podsReadyMessage,omitempty"`
-	CreatedAt          *time.Time           `json:"createdAt,omitempty"`
-}
-
-type KueueQueueAdmissionSummary struct {
-	Key                     string               `json:"key"`
-	ClusterQueue            *ResourceIdentity    `json:"clusterQueue,omitempty"`
-	LocalQueues             []ResourceIdentity   `json:"localQueues"`
-	LocalQueuesMeta         BoundedResultMeta    `json:"localQueuesMeta"`
-	ClusterQueueUnresolved  bool                 `json:"clusterQueueUnresolved,omitempty"`
-	AwaitingCount           int                  `json:"awaitingCount"`
-	PendingCount            int                  `json:"pendingCount"`
-	QuotaReservedCount      int                  `json:"quotaReservedCount"`
-	RejectedCount           int                  `json:"rejectedCount"`
-	DeactivatedCount        int                  `json:"deactivatedCount"`
-	AdmittedPendingPodCount int                  `json:"admittedPendingPodCount"`
-	DeclaredDemand          *QuantityObservation `json:"declaredDemand,omitempty"`
-	ReservedUsage           *QuantityObservation `json:"reservedUsage,omitempty"`
-	TopReasons              []KueueReasonBucket  `json:"topReasons"`
-	TopReasonsMeta          BoundedResultMeta    `json:"topReasonsMeta"`
-}
-
-func NewKueueQueueAdmissionSummary() KueueQueueAdmissionSummary {
-	return KueueQueueAdmissionSummary{
-		LocalQueues: []ResourceIdentity{},
-		TopReasons:  []KueueReasonBucket{},
-	}
 }

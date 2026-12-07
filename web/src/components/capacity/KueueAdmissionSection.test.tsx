@@ -54,7 +54,6 @@ function sampleOverview(
 ): CapacityKueueAdmissionOverview {
   return {
     workloadsCoverage: completeCoverage,
-    localQueuesCoverage: completeCoverage,
     awaiting: {
       count: 3,
       pendingCount: 2,
@@ -66,7 +65,6 @@ function sampleOverview(
           state: "insufficient_quota",
           attention: "waiting",
           count: 2,
-          nativeReason: "Pending",
           sampleMessage: "insufficient unused quota for nvidia.com/gpu",
           declaredDemand: qty({ "nvidia.com/gpu": "16", cpu: "8" }),
           queues: [refId("ClusterQueue", "demo-gpu-training")],
@@ -76,7 +74,6 @@ function sampleOverview(
           state: "admission_checks_pending",
           attention: "waiting",
           count: 1,
-          nativeReason: "Pending",
           sampleMessage: "waiting for provisioning request",
           reservedUsage: qty({ "nvidia.com/gpu": "4", cpu: "2" }),
           queues: [refId("ClusterQueue", "gpu-night-819-busy")],
@@ -173,6 +170,7 @@ function sampleOverview(
       workloadsMeta: { total: 2, returned: 1, truncated: true },
     },
     admittedWithPendingPods: {
+      certainty: "exact",
       workloadCount: 1,
       pendingPodCount: 2,
       pendingPodRequests: qty({ "nvidia.com/gpu": "8" }),
@@ -185,13 +183,10 @@ function sampleOverview(
           pendingPodRequests: qty({ "nvidia.com/gpu": "8" }),
           reservedUsage: qty({ "nvidia.com/gpu": "16" }),
           podsReadyStatus: "False",
-          createdAt: asOf,
         },
       ],
       workloadsMeta: { total: 1, returned: 1, truncated: false },
     },
-    queues: [],
-    queuesMeta: { total: 0, returned: 0, truncated: false },
     ...overrides,
   };
 }
@@ -286,8 +281,6 @@ describe("KueueAdmissionCard", () => {
             error: "insufficient permissions to list workloads",
             error_code: "user_forbidden",
           },
-          queues: [],
-          queuesMeta: { total: 0, returned: 0, truncated: false },
         }}
         onOpenResource={vi.fn()}
       />,
@@ -393,5 +386,82 @@ describe("KueueAdmissionCard", () => {
       root.unmount();
     });
     container.remove();
+  });
+
+  it("keeps Admitted Pods pending Unavailable footer visible when awaiting is 0 and Pods are unobserved", () => {
+    const html = renderToString(
+      <KueueAdmissionCard
+        overview={sampleOverview({
+          awaiting: {
+            count: 0,
+            pendingCount: 0,
+            quotaReservedCount: 0,
+            byReason: [],
+            workloads: [],
+            workloadsMeta: { total: 0, returned: 0, truncated: false },
+          },
+          rejected: {
+            count: 0,
+            byReason: [],
+            workloads: [],
+            workloadsMeta: { total: 0, returned: 0, truncated: false },
+          },
+          deactivated: {
+            count: 0,
+            byReason: [],
+            workloads: [],
+            workloadsMeta: { total: 0, returned: 0, truncated: false },
+          },
+          admittedWithPendingPods: undefined,
+        })}
+        onOpenResource={vi.fn()}
+      />,
+    ).replaceAll("<!-- -->", "");
+    expect(html).toContain("Unavailable (Pod visibility required — not zero)");
+    expect(html).not.toContain("admitted with no Pending Pods");
+  });
+
+  it("uses admitted certainty for lower-bound counts and preserves distinct GPU resource keys", () => {
+    const html = renderToString(
+      <KueueAdmissionCard
+        overview={sampleOverview({
+          admittedWithPendingPods: {
+            certainty: "lower_bound",
+            workloadCount: 2,
+            pendingPodCount: 3,
+            pendingPodRequests: qty(
+              {
+                "nvidia.com/gpu": "4",
+                "amd.com/gpu": "2",
+                "nvidia.com/mig-3g.40gb": "8",
+              },
+              "lower_bound",
+            ),
+            workloads: [
+              {
+                workload: refId("Workload", "mixed-gpu-wl", "ml-research"),
+                pendingPodCount: 3,
+                pendingPodRequests: qty(
+                  {
+                    "nvidia.com/gpu": "4",
+                    "amd.com/gpu": "2",
+                    "nvidia.com/mig-3g.40gb": "8",
+                  },
+                  "lower_bound",
+                ),
+              },
+            ],
+            workloadsMeta: { total: 2, returned: 1, truncated: true },
+          },
+        })}
+        onOpenResource={vi.fn()}
+      />,
+    ).replaceAll("<!-- -->", "");
+    expect(html).toContain("≥2 Workloads");
+    expect(html).toContain("≥3 Pending Pods");
+    expect(html).toContain("4 GPUs");
+    expect(html).toContain("2 amd.com/gpu");
+    expect(html).toContain("8 MIG 3g.40gb");
+    expect(html).not.toContain("gpu 4");
   });
 });

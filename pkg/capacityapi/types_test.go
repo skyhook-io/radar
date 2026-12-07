@@ -516,15 +516,10 @@ func TestKueueAdmissionOverviewWireKeys(t *testing.T) {
 	kueue.Deactivated = &deactivated
 
 	admitted := NewKueueAdmittedPendingPodsSummary()
+	admitted.Certainty = CertaintyExact
 	admitted.WorkloadCount = 1
 	admitted.PendingPodCount = 2
 	kueue.AdmittedWithPendingPods = &admitted
-
-	queue := NewKueueQueueAdmissionSummary()
-	queue.Key = "cq:gpu-training"
-	queue.AwaitingCount = 2
-	kueue.Queues = []KueueQueueAdmissionSummary{queue}
-	kueue.QueuesMeta = BoundedResultMeta{Total: 1, Returned: 1}
 	overview.KueueAdmission = &kueue
 
 	got := marshalCapacityObject(t, overview)
@@ -540,14 +535,24 @@ func TestKueueAdmissionOverviewWireKeys(t *testing.T) {
 		[]string{"kueueAdmission", "awaiting", "workloadsMeta", "total"},
 		[]string{"kueueAdmission", "rejected", "count"},
 		[]string{"kueueAdmission", "deactivated", "count"},
+		[]string{"kueueAdmission", "admittedWithPendingPods", "certainty"},
 		[]string{"kueueAdmission", "admittedWithPendingPods", "workloadCount"},
 		[]string{"kueueAdmission", "admittedWithPendingPods", "pendingPodCount"},
-		[]string{"kueueAdmission", "queues"},
-		[]string{"kueueAdmission", "queuesMeta", "total"},
 	)
 	assertCapacityJSONArray(t, got, "kueueAdmission", "awaiting", "workloads")
 	assertCapacityJSONArray(t, got, "kueueAdmission", "rejected", "workloads")
 	assertCapacityJSONArray(t, got, "kueueAdmission", "deactivated", "workloads")
 	assertCapacityJSONArray(t, got, "kueueAdmission", "admittedWithPendingPods", "workloads")
-	assertCapacityJSONArray(t, got, "kueueAdmission", "queues")
+
+	demand := NewDemandResponse(asOf)
+	awaitingCount := 3
+	demand.KueueAdmission = &KueueAdmissionDemandSummary{
+		WorkloadsCoverage: &cov,
+		AwaitingCount:     &awaitingCount,
+	}
+	gotDemand := marshalCapacityObject(t, demand)
+	assertCapacityJSONKeys(t, gotDemand,
+		[]string{"kueueAdmission", "workloadsCoverage", "status"},
+		[]string{"kueueAdmission", "awaitingCount"},
+	)
 }

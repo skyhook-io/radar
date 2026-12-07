@@ -301,7 +301,7 @@ type FeatureCapabilities struct {
 	// /api/kueue/localqueues/{namespace}/{name}/workloads
 	KueueQueueWorkloads bool `json:"kueueQueueWorkloads"`
 	// GET /api/capacity carries kueueAdmission when Kueue is detected.
-	CapacityKueueAdmission bool `json:"capacityKueueAdmission"`
+	CapacityKueueAdmission  bool `json:"capacityKueueAdmission"`
 	PodFileUpload           bool `json:"podFileUpload"`           // POST /api/pods/{namespace}/{name}/files/upload
 	Vulnerabilities         bool `json:"vulnerabilities"`         // GET /api/vulnerabilities
 	VulnerabilitiesExport   bool `json:"vulnerabilitiesExport"`   // GET /api/vulnerabilities/export

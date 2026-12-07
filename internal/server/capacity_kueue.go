@@ -1,9 +1,7 @@
 package server
 
 import (
-	"maps"
 	"net/http"
-	"slices"
 	"sync/atomic"
 
 	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
@@ -12,7 +10,9 @@ import (
 	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
-	"github.com/skyhook-io/radar/pkg/resourceapi"
+	"github.com/skyhook-io/radar/pkg/resourceid"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -71,8 +71,6 @@ func (s *Server) loadCapacityKueueAdmission(r *http.Request, result capacityLoad
 		body, _ := readErrorBody("localqueues", lqFailure.err, &lqFailure.target)
 		input.LocalQueuesError = &body
 	} else {
-		cov := localQueues.coverage
-		input.LocalQueuesCoverage = &cov
 		input.LocalQueues = capacityLocalQueueMap(localQueues)
 	}
 	if wlFailure == nil {
@@ -80,15 +78,145 @@ func (s *Server) loadCapacityKueueAdmission(r *http.Request, result capacityLoad
 	}
 
 	podCoverage := result.meta.Coverage[capacityapi.CoveragePods]
-	if result.snapshot != nil && capacityCoverageObserved(podCoverage) {
+	if wlFailure == nil && result.snapshot != nil && capacityCoverageObserved(podCoverage) {
 		input.PodsObserved = true
 		input.PodsExact = podCoverage.Status == capacityapi.CoverageAvailable && podCoverage.Scope == capacityapi.CoverageScopeCluster
 		input.Pods = result.snapshot.Pods
-		input.ResolvePodOwner = result.snapshot.ResolvePodOwner
+		resolveOwner, ownersPartial := s.kueuePodTopOwnerResolver(r, cache, result.snapshot.Pods)
+		input.ResolvePodOwner = resolveOwner
+		input.PodOwnersPartial = ownersPartial
 	}
 
 	overview := capacitymodel.BuildKueueAdmissionOverview(input)
 	return &overview
+}
+
+// loadCapacityKueueDemandSummary builds the slim count-only Kueue summary for
+// Capacity Demand without reading LocalQueues or walking Pod owner chains.
+func (s *Server) loadCapacityKueueDemandSummary(r *http.Request, result capacityLoadResult) *capacityapi.KueueAdmissionDemandSummary {
+	discovery := result.identity.discovery
+	dynamic := result.identity.dynamic
+	cache := result.identity.resource
+	if discovery == nil || dynamic == nil || cache == nil {
+		return nil
+	}
+	if _, found := discovery.GetGVRWithGroup("Workload", kueueGroup); !found {
+		if discovery.GroupHadPartialDiscovery(kueueGroup) {
+			target, _ := s.namespaceListTarget(r, cache, parseNamespaces(r.URL.Query()))
+			body, _ := readErrorBody("workloads", dynamicPlanFailure("workloads", readreason.KindSyncPending), &target)
+			return &capacityapi.KueueAdmissionDemandSummary{WorkloadsError: &body}
+		}
+		return nil
+	}
+
+	h := kueueQueueHandles{
+		conn:      k8s.BoundOrCurrent(r.Context()),
+		operation: k8s.OperationContext(),
+		cache:     cache,
+		dynamic:   dynamic,
+		discovery: discovery,
+	}
+	target, code := s.namespaceListTarget(r, cache, parseNamespaces(r.URL.Query()))
+	workloads, wlFailure := s.readKueueAll(r, h, newKueueAccessBudget(2), target, code, "Workload", "workloads")
+
+	input := capacitymodel.KueueAdmissionInput{
+		GeneratedAt: result.meta.GeneratedAt,
+	}
+	if wlFailure != nil {
+		body, _ := readErrorBody("workloads", wlFailure.err, &wlFailure.target)
+		input.WorkloadsError = &body
+	} else {
+		cov := workloads.coverage
+		input.WorkloadsCoverage = &cov
+		input.Workloads = workloads.objects
+	}
+
+	summary := capacitymodel.BuildKueueAdmissionDemandSummary(input)
+	return &summary
+}
+
+// kueuePodTopOwnerResolver walks Pod -> ReplicaSet/Job -> top controller owner
+// only for candidate pending Pods and verifies each intermediate object's UID
+// against the Pod's controller OwnerReference UID so a recreated Job or
+// ReplicaSet with the same name never links across generations.
+func (s *Server) kueuePodTopOwnerResolver(r *http.Request, cache *k8s.ResourceCache, pods []*corev1.Pod) (func(*corev1.Pod) *capacitymodel.KueuePodOwner, bool) {
+	if cache == nil || len(pods) == 0 {
+		return nil, false
+	}
+	var pending []*corev1.Pod
+	for _, pod := range pods {
+		if capacitymodel.IsCapacityPendingPod(pod) {
+			pending = append(pending, pod)
+		}
+	}
+	if len(pending) == 0 {
+		return nil, false
+	}
+	allowedByPod, partial := capacityOwnerResolutionPermissions(pending, func(group, resource, namespace string) bool {
+		return s.canRead(r, group, resource, namespace, "list") && cache.AssessKindRead(resource, []string{namespace}).Complete
+	})
+	resolver := func(pod *corev1.Pod) *capacitymodel.KueuePodOwner {
+		allowed, needsResolution := allowedByPod[pod]
+		if !needsResolution || !allowed {
+			return nil
+		}
+		ref := podControllerOwnerRef(pod.OwnerReferences)
+		if ref == nil {
+			return nil
+		}
+		refGroup := resourceid.GroupFromAPIVersion(ref.APIVersion)
+		switch {
+		case refGroup == "apps" && ref.Kind == "ReplicaSet":
+			if rsl := cache.ReplicaSets(); rsl != nil {
+				rs, err := rsl.ReplicaSets(pod.Namespace).Get(ref.Name)
+				if err != nil || rs == nil {
+					return nil
+				}
+				if ref.UID != "" && rs.UID != "" && rs.UID != ref.UID {
+					return nil
+				}
+				if top := podControllerOwnerRef(rs.OwnerReferences); top != nil {
+					return &capacitymodel.KueuePodOwner{
+						Group:     resourceid.GroupFromAPIVersion(top.APIVersion),
+						Kind:      top.Kind,
+						Namespace: pod.Namespace,
+						Name:      top.Name,
+						UID:       top.UID,
+					}
+				}
+			}
+		case refGroup == "batch" && ref.Kind == "Job":
+			if jl := cache.Jobs(); jl != nil {
+				job, err := jl.Jobs(pod.Namespace).Get(ref.Name)
+				if err != nil || job == nil {
+					return nil
+				}
+				if ref.UID != "" && job.UID != "" && job.UID != ref.UID {
+					return nil
+				}
+				if top := podControllerOwnerRef(job.OwnerReferences); top != nil {
+					return &capacitymodel.KueuePodOwner{
+						Group:     resourceid.GroupFromAPIVersion(top.APIVersion),
+						Kind:      top.Kind,
+						Namespace: pod.Namespace,
+						Name:      top.Name,
+						UID:       top.UID,
+					}
+				}
+			}
+		}
+		return nil
+	}
+	return resolver, partial
+}
+
+func podControllerOwnerRef(refs []metav1.OwnerReference) *metav1.OwnerReference {
+	for i := range refs {
+		if refs[i].Controller != nil && *refs[i].Controller {
+			return &refs[i]
+		}
+	}
+	return nil
 }
 
 type capacityLocalQueues struct {
@@ -114,8 +242,7 @@ func capacityLocalQueueMap(read kueueKindRead) capacityLocalQueues {
 }
 
 // readKueueAll reads every object of a namespaced Kueue kind in target for the
-// caller, reusing Kueue's per-namespace authorization budget and resourceapi
-// coverage contract.
+// caller, sharing readKueueKind's authorization budget and coverage contract.
 func (s *Server) readKueueAll(
 	r *http.Request,
 	h kueueQueueHandles,
@@ -124,106 +251,9 @@ func (s *Server) readKueueAll(
 	selectionCode readreason.Code,
 	kind, resource string,
 ) (kueueKindRead, *kueueReadFailure) {
-	fail := func(t listTarget, err *resourceReadFailure) (kueueKindRead, *kueueReadFailure) {
-		return kueueKindRead{}, &kueueReadFailure{err: err, target: t}
-	}
-	if selectionCode == readreason.UserPermissionCheckFailed {
-		return fail(target, readFailuref(selectionCode, "Radar could not determine your namespace access; retry when the permission check is available"))
-	}
-	authorized, target, failure := s.kueueListAccess(r, h.cache, budget, target, resource)
-	if failure != nil {
-		return fail(target, failure)
-	}
-	gvr, found := h.discovery.GetGVRWithGroup(kind, kueueGroup)
-	if !found {
-		if h.discovery.GroupHadPartialDiscovery(kueueGroup) {
-			return fail(target, dynamicPlanFailure(resource, readreason.KindSyncPending))
-		}
-		return fail(target, readFailuref(readreason.KindUnknown, "%s are not served by this cluster", resource))
-	}
-
-	var warm []string
-	if target.explicit {
-		warm = authorized
-	}
-	starting := warmKueueKind(r.Context(), h.dynamic, gvr, warm)
-
-	inventory := readplan.ForInventory(readplan.Dynamic(h.dynamic, gvr, authorized, false), authorized, target.explicit, false)
-	gaps := inventoryGaps(inventory)
-	if starting {
-		for i := range gaps {
-			if gaps[i].Code == readreason.RadarKindNotCollected {
-				gaps[i].Code = readreason.KindSyncPending
-			}
-		}
-	}
-	if inventory.Collection != nil && len(inventory.Collection.Namespaces) > 0 {
-		target = target.narrowedByCollection(inventory.Collection.Namespaces, inventory.Collection.Outside)
-	}
-	if !inventory.CanReadTarget {
-		return fail(target, kueueReadGapsFailure(resource, gaps))
-	}
-
-	out := kueueKindRead{gvr: gvr, all: inventory.All}
-	if inventory.All {
-		objs, code := readKueueListChecked(h.dynamic, gvr, "")
-		if code != "" {
-			return fail(target, kueueReadGapsFailure(resource, append(gaps, resourceapi.Gap{Code: code})))
-		}
-		out.objects = objs
-	} else {
-		out.read = make(map[string]bool, len(inventory.Namespaces))
-		wanted := make(map[string]bool, len(inventory.Namespaces))
-		for _, ns := range inventory.Namespaces {
-			wanted[ns] = true
-		}
-		var clusterObjs []*unstructured.Unstructured
-		readClusterWide := false
-		if _, clusterWide := h.dynamic.ReadSource(gvr, ""); clusterWide {
-			var code readreason.Code
-			clusterObjs, code = readKueueListChecked(h.dynamic, gvr, "")
-			readClusterWide = code == ""
-		}
-		if readClusterWide {
-			for _, u := range clusterObjs {
-				if wanted[u.GetNamespace()] {
-					out.objects = append(out.objects, u)
-				}
-			}
-			out.read = wanted
-		} else {
-			unread := map[readreason.Code][]string{}
-			for _, ns := range inventory.Namespaces {
-				objs, code := readKueueListChecked(h.dynamic, gvr, ns)
-				if code != "" {
-					unread[code] = append(unread[code], ns)
-					continue
-				}
-				out.read[ns] = true
-				out.objects = append(out.objects, objs...)
-			}
-			for _, code := range slices.Sorted(maps.Keys(unread)) {
-				gaps = append(gaps, gapOf(code, unread[code]))
-			}
-		}
-		if len(out.read) == 0 {
-			return fail(target, kueueReadGapsFailure(resource, gaps))
-		}
-	}
-	var read []string
-	if !out.all {
-		read = out.namespaces()
-	}
-	out.unread = map[string]readreason.Code{}
-	for _, gap := range slices.Concat(target.gaps, gaps) {
-		if gap.Namespaces != nil {
-			for _, ns := range gap.Namespaces.Names {
-				out.unread[ns] = gap.Code
-			}
-		}
-	}
-	out.coverage = target.coverage(read, gaps)
-	return out, nil
+	return s.readKueueKind(r, h, budget, target, selectionCode, kind, resource, func(gvr schema.GroupVersionResource, namespace string) ([]*unstructured.Unstructured, readreason.Code) {
+		return readKueueListChecked(h.dynamic, gvr, namespace)
+	})
 }
 
 func readKueueListChecked(dc *k8s.DynamicResourceCache, gvr schema.GroupVersionResource, namespace string) ([]*unstructured.Unstructured, readreason.Code) {

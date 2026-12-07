@@ -520,7 +520,6 @@ export interface CapacityKueueReasonBucket {
   state: string;
   attention: string;
   count: number;
-  nativeReason?: string;
   sampleMessage?: string;
   declaredDemand?: CapacityQuantityObservation;
   reservedUsage?: CapacityQuantityObservation;
@@ -568,11 +567,10 @@ export interface CapacityKueueAdmittedPendingWorkload {
   pendingPodRequests?: CapacityQuantityObservation;
   reservedUsage?: CapacityQuantityObservation;
   podsReadyStatus?: string;
-  podsReadyMessage?: string;
-  createdAt?: string;
 }
 
 export interface CapacityKueueAdmittedPendingPodsSummary {
+  certainty: CapacityCertainty;
   workloadCount: number;
   pendingPodCount: number;
   pendingPodRequests?: CapacityQuantityObservation;
@@ -581,36 +579,21 @@ export interface CapacityKueueAdmittedPendingPodsSummary {
   workloadsMeta: CapacityBoundedResultMeta;
 }
 
-export interface CapacityKueueQueueAdmissionSummary {
-  key: string;
-  clusterQueue?: CapacityResourceIdentity;
-  localQueues: CapacityResourceIdentity[];
-  localQueuesMeta: CapacityBoundedResultMeta;
-  clusterQueueUnresolved?: boolean;
-  awaitingCount: number;
-  pendingCount: number;
-  quotaReservedCount: number;
-  rejectedCount: number;
-  deactivatedCount: number;
-  admittedPendingPodCount: number;
-  declaredDemand?: CapacityQuantityObservation;
-  reservedUsage?: CapacityQuantityObservation;
-  topReasons: CapacityKueueReasonBucket[];
-  topReasonsMeta: CapacityBoundedResultMeta;
-}
-
 export interface CapacityKueueAdmissionOverview {
   workloadsCoverage?: ResourceReadCoverage;
   workloadsError?: ResourceReadErrorBody;
-  localQueuesCoverage?: ResourceReadCoverage;
   localQueuesError?: ResourceReadErrorBody;
   submissionUnresolved?: ReadGapSet<string>;
   awaiting?: CapacityKueueAwaitingSummary;
   rejected?: CapacityKueueSeparatedWorkloadsSummary;
   deactivated?: CapacityKueueSeparatedWorkloadsSummary;
   admittedWithPendingPods?: CapacityKueueAdmittedPendingPodsSummary;
-  queues: CapacityKueueQueueAdmissionSummary[];
-  queuesMeta: CapacityBoundedResultMeta;
+}
+
+export interface CapacityKueueAdmissionDemandSummary {
+  workloadsCoverage?: ResourceReadCoverage;
+  workloadsError?: ResourceReadErrorBody;
+  awaitingCount?: number;
 }
 
 export interface CapacityPoolDetailResponse extends CapacityResponseMeta {
@@ -728,7 +711,7 @@ export interface CapacityDemandGroup {
 export interface CapacityDemandResponse extends CapacityResponseMeta {
   state: CapacityIntegrationState;
   summary?: CapacityDemandSummary;
-  kueueAdmission?: CapacityKueueAdmissionOverview;
+  kueueAdmission?: CapacityKueueAdmissionDemandSummary;
   items: CapacityDemandGroup[];
   page: CapacityPageInfo;
 }

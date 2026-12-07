@@ -258,8 +258,8 @@ func TestCapacityOverviewReportsKueueWorkloadsWithoutDoubleCountingPods(t *testi
 			if withKarpenter {
 				var demand capacityapi.DemandResponse
 				assertOK(t, get(t, "/api/capacity/demand"), &demand)
-				if demand.KueueAdmission == nil || demand.KueueAdmission.Awaiting == nil || demand.KueueAdmission.Awaiting.Count != 1 {
-					t.Fatalf("demand.kueueAdmission = %+v, want awaiting count=1", demand.KueueAdmission)
+				if demand.KueueAdmission == nil || demand.KueueAdmission.AwaitingCount == nil || *demand.KueueAdmission.AwaitingCount != 1 {
+					t.Fatalf("demand.kueueAdmission = %+v, want awaitingCount=1", demand.KueueAdmission)
 				}
 			}
 		})

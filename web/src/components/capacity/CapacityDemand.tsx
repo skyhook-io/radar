@@ -17,8 +17,10 @@ import { FilterPill } from "@skyhook-io/k8s-ui";
 import {
   isCapacityCursorInvalidError,
   isNotFoundError,
+  useCapabilities,
   useCapacityDemand,
 } from "../../api/client";
+import { radarFeatureSupport } from "../../api/radarFeatures";
 import type { SelectedResource } from "../../types";
 import { refToSelectedResource } from "../../utils/navigation";
 import { kueueCoverageCertainty } from "./KueueAdmissionSection";
@@ -96,6 +98,10 @@ export function CapacityDemand({
 }) {
   const location = useLocation();
   const navigate = useNavigate();
+  const { data: capabilities } = useCapabilities();
+  const kueueCapabilityEnabled =
+    radarFeatureSupport("capacityKueueAdmission", capabilities, undefined) !==
+    "unsupported";
   const search = new URLSearchParams(location.search);
   const stateValue = search.get("state");
   const stateFilter =
@@ -178,6 +184,9 @@ export function CapacityDemand({
   );
   if (blocked) return blocked;
   const response = responseData as CapacityDemandResponse;
+  const kueueDemandAdmission = kueueCapabilityEnabled
+    ? response.kueueAdmission
+    : undefined;
 
   const changeFilter = (next: CapacityDemandState | undefined) =>
     updateSearchParam("state", next);
@@ -265,27 +274,32 @@ export function CapacityDemand({
         </div>
       </div>
 
-      {response.kueueAdmission?.workloadsError ? (
+      {kueueDemandAdmission?.workloadsError ? (
         <Notice>
           Kueue Workloads awaiting admission could not be read (
-          {response.kueueAdmission.workloadsError.error}). Suspended Kueue
-          Workloads create no Pods until admitted, so they do not appear in
-          Pending pods here.
+          {kueueDemandAdmission.workloadsError.error}). Suspended Kueue
+          Workloads (Jobs, JobSets, etc.) create no Pods until admitted and do
+          not appear in Pending pods; Pod-based Kueue Workloads appear under
+          &ldquo;Held by scheduling gate&rdquo;.
         </Notice>
-      ) : response.kueueAdmission?.awaiting &&
-        response.kueueAdmission.awaiting.count > 0 ? (
+      ) : kueueDemandAdmission?.awaitingCount !== undefined &&
+        kueueDemandAdmission.awaitingCount > 0 ? (
         <Notice>
           <span>
-            {kueueCoverageCertainty(response.kueueAdmission.workloadsCoverage) ===
+            {subjectScoped ? "Cluster-wide: " : ""}
+            {kueueCoverageCertainty(kueueDemandAdmission.workloadsCoverage) ===
             "lower_bound"
-              ? "At least "
+              ? subjectScoped
+                ? "at least "
+                : "At least "
               : ""}
-            {response.kueueAdmission.awaiting.count}{" "}
-            {response.kueueAdmission.awaiting.count === 1
+            {kueueDemandAdmission.awaitingCount}{" "}
+            {kueueDemandAdmission.awaitingCount === 1
               ? "Workload is"
               : "Workloads are"}{" "}
-            awaiting Kueue admission (tracked separately from Pending pods —
-            suspended Workloads create no Pods until admitted).{" "}
+            awaiting Kueue admission (suspended Workloads create no Pods until
+            admitted; Pod-based Kueue Workloads appear here under &ldquo;Held by
+            scheduling gate&rdquo;).{" "}
           </span>
           <LinkButton onClick={() => onNavigate("/capacity")}>
             Inspect Kueue admission on Capacity overview →
