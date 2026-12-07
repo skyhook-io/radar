@@ -86,28 +86,44 @@ export const DEFAULT_LAB_STATE = Object.fromEntries(
   Object.entries(LAB_OPTIONS).map(([key, options]) => [key, options[0].value]),
 ) as LabState
 
+// The combination we're recommending. A first visit starts here, with the panel
+// folded to its two presets so it doesn't cover Home's Issues column.
+export const RECOMMENDED_LAB_STATE: LabState = {
+  brand: 'emerald',
+  surfaces: 'cloud-layered',
+  sheet: 'current',
+  nav: 'neutral',
+  num: 'current',
+  glow: 'off',
+  art: 'mixed',
+  homeTop: 'new',
+  homeIssues: 'right',
+  homeCards: 'grouped',
+  homeOrder: 'posture-first',
+  homeArt: 'on',
+}
+
+export const sameLabState = (a: LabState, b: LabState) => (Object.keys(LAB_OPTIONS) as LabKey[]).every((key) => a[key] === b[key])
+
 const STORAGE_KEY = 'radar-design-lab'
 
-export function loadLabState(): { open: boolean; state: LabState } {
+export function loadLabState(): { collapsed: boolean; state: LabState } {
   try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null') as { open?: boolean; state?: Partial<LabState> } | null
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null') as { collapsed?: boolean; state?: Partial<LabState> } | null
+    if (!saved?.state) return { collapsed: true, state: { ...RECOMMENDED_LAB_STATE } }
     const state = { ...DEFAULT_LAB_STATE }
     for (const key of Object.keys(LAB_OPTIONS) as LabKey[]) {
-      const value = saved?.state?.[key]
+      const value = saved.state[key]
       if (LAB_OPTIONS[key].some((option) => option.value === value)) Object.assign(state, { [key]: value })
     }
-    return { open: saved?.open ?? false, state }
+    return { collapsed: !!saved.collapsed, state }
   } catch {
-    return { open: false, state: { ...DEFAULT_LAB_STATE } }
+    return { collapsed: true, state: { ...RECOMMENDED_LAB_STATE } }
   }
 }
 
-export function saveLabState(open: boolean, state: LabState) {
-  if (!open) {
-    localStorage.removeItem(STORAGE_KEY)
-    return
-  }
-  localStorage.setItem(STORAGE_KEY, JSON.stringify({ open, state }))
+export function saveLabState(collapsed: boolean, state: LabState) {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify({ collapsed, state }))
 }
 
 export function applyLabState(state: LabState) {
