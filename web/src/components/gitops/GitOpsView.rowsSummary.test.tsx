@@ -562,7 +562,7 @@ it('keeps Clusters and its filters through a scope refetch and a detail round tr
     await act(async () => host.querySelector<HTMLAnchorElement>('tbody a')!.click())
     expect(location()).toBe(`/gitops/detail/sveltosclusters/fleet/spoke-b?apiGroup=${SVELTOS_CLUSTER_GROUP}&q=spoke-b&state=delivery&namespaces=fleet`)
     await contains('podinfo')
-    await act(async () => button('Back')!.click())
+    await act(async () => button('Clusters')!.click())
     expect(location()).toBe('/gitops?view=clusters&q=spoke-b&state=delivery&namespaces=fleet')
     await contains('fleet/spoke-b')
     expect(search().value).toBe('spoke-b')

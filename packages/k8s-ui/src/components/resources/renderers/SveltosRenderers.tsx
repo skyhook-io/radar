@@ -11,6 +11,7 @@ import {
   SVELTOS_STATE_TONE,
   firstSveltosReasonLine,
   sveltosClusterConnectionStatus,
+  isSveltosOptimisticLockConflict,
   sveltosClusterGitOpsPath,
   sveltosClusterKey,
   sveltosPauseLabel,
@@ -84,12 +85,6 @@ function shortenedNote(shown: number, total?: number): string {
   return total != null && total > shown
     ? `List shortened (showing ${shown} of ${total})`
     : 'List shortened'
-}
-
-function isOptimisticConcurrencyConflict(message: string | undefined): boolean {
-  if (!message) return false
-  const lower = message.toLowerCase()
-  return lower.includes('the object has been modified') && lower.includes('please apply your changes to the latest version')
 }
 
 function latestFeatureTimestamp(features: readonly SveltosFeatureDetail[] | undefined): string | undefined {
@@ -664,11 +659,11 @@ export function SveltosSummaryFacts({
   const hasOtherThanProfileFailure = Boolean(facts.failureMessage || hasFeatureOrReleaseFailure)
   const demoteProfileConflict =
     Boolean(facts.profileFailure) &&
-    isOptimisticConcurrencyConflict(facts.profileFailure) &&
+    isSveltosOptimisticLockConflict(facts.profileFailure) &&
     hasOtherThanProfileFailure
   const demoteSummaryConflict =
     Boolean(facts.failureMessage) &&
-    isOptimisticConcurrencyConflict(facts.failureMessage) &&
+    isSveltosOptimisticLockConflict(facts.failureMessage) &&
     hasFeatureOrReleaseFailure
 
   return (
