@@ -725,11 +725,24 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
   // the OSS-specific things the layout can't (call OSS-side data hooks,
   // open OSS dialogs, talk to OSS Toast, hit OSS keyboard registry).
   const isApplicationSet = kind === 'applicationsets'
+  const argoSpec = isArgoApp ? resourceQ.data?.spec : undefined
+  const configuredSources: Array<{ repoURL?: string; path?: string; chart?: string; ref?: string }> =
+    isArgoApp && isArgoMultiSource(resourceQ.data) ? argoSpec.sources : []
+  const hydrated = argoSpec?.sourceHydrator
+  const configuredSource: (typeof configuredSources)[number] | undefined = hydrated ? {
+    repoURL: hydrated.syncSource?.repoURL || hydrated.drySource?.repoURL,
+    path: hydrated.syncSource?.path,
+  } : configuredSources[0]
+  const repository = configuredSource ? configuredSource.repoURL : detailRow?.repository
   const detail: GitOpsDetailMetadata = {
     project: detailRow?.project,
-    repository: detailRow?.repository ? formatGitOpsSourceUrl(detailRow.repository) : undefined,
-    path: detailRow?.path || undefined,
-    chart: detailRow?.chart || undefined,
+    repository: repository ? formatGitOpsSourceUrl(repository) : undefined,
+    path: (configuredSource ? configuredSource.path : detailRow?.path) || undefined,
+    chart: (configuredSource ? configuredSource.chart : detailRow?.chart) || undefined,
+    sources: configuredSources.length > 1 ? configuredSources.map(({ repoURL, path, chart, ref }) => ({
+      repository: repoURL ? formatGitOpsSourceUrl(repoURL) : undefined,
+      path, chart, ref,
+    })) : undefined,
     // An empty destination means "in-cluster" for an Application - that is
     // Argo's default when the field is unset. For an ApplicationSet it means
     // the template's destination was a generator placeholder, which is not the

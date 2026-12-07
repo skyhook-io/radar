@@ -162,7 +162,7 @@ describe('TimelineList routine activity toggle', () => {
     ]
     const folded = renderToString(<TimelineList events={rows} isLoading={false} foldPerResource={(e) => e.kind === 'Pod'} />)
     expect(folded).toContain('3<!-- --> more on this <!-- -->Pod<!-- -->: <!-- -->BackOff ×2, 1 status change')
-    expect(folded).toContain('deploy<!-- -->/</span>api')
+    expect(folded).toMatch(/deploy<!-- -->\/<\/span>.*api/)
     expect(folded).toContain('data-event-id="newest"')
     const plain = renderToString(<TimelineList events={rows} isLoading={false} />)
     expect(plain).not.toContain('more on this')

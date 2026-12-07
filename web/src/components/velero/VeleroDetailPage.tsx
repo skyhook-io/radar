@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useLocation, useSearchParams } from 'react-router-dom'
 import { Archive, CalendarClock, FileText, HardDrive, History, List, Unplug } from 'lucide-react'
@@ -30,7 +30,12 @@ interface ReturnState {
  * `ctx` pins the Kubernetes context; when the active context is another one,
  * the page says so rather than loading a same-named object.
  */
-export function VeleroDetailPage({ target, onOpenResource }: { target: VeleroDetailTarget; onOpenResource: (resource: SelectedResource) => void }) {
+export function VeleroDetailPage({ target, onOpenResource, navigation, compactHeaderActions }: {
+  target: VeleroDetailTarget
+  onOpenResource: (resource: SelectedResource) => void
+  navigation: ReactNode
+  compactHeaderActions: boolean
+}) {
   const location = useLocation()
   const navigate = useWorkspaceNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -90,18 +95,24 @@ export function VeleroDetailPage({ target, onOpenResource }: { target: VeleroDet
   }, [target, openRelated])
 
   if (pinnedContext && activeContext && pinnedContext !== activeContext) {
-    return <NotInContext target={target} pinnedContext={pinnedContext} activeContext={activeContext} />
+    return <>
+      {navigation && <div className="group workspace-navigation-bar border-b border-theme-border px-5 py-2">{navigation}</div>}
+      <NotInContext target={target} pinnedContext={pinnedContext} activeContext={activeContext} />
+    </>
   }
 
   // Where the object lives: Velero / <its kind's list> /.
   const titlePrefix = (
-    <nav aria-label="Location" className="flex shrink-0 items-center gap-1.5 text-sm text-theme-text-tertiary">
-      <CalendarClock className="h-3.5 w-3.5" />
-      <button type="button" onClick={() => navigate('/velero')} className="hover:text-theme-text-primary hover:underline">Velero</button>
-      <span>/</span>
-      <button type="button" onClick={() => navigate(spec.listPath)} className="hover:text-theme-text-primary hover:underline">{spec.label}</button>
-      <span>/</span>
-    </nav>
+    <div className="flex max-w-full shrink-0 flex-wrap items-center gap-x-2 gap-y-1">
+      {navigation}
+      <nav aria-label="Location" className="flex shrink-0 items-center gap-1.5 text-sm text-theme-text-tertiary">
+        <CalendarClock className="h-3.5 w-3.5" />
+        <button type="button" onClick={() => navigate('/velero')} className="hover:text-theme-text-primary hover:underline">Velero</button>
+        <span>/</span>
+        <button type="button" onClick={() => navigate(spec.listPath)} className="hover:text-theme-text-primary hover:underline">{spec.label}</button>
+        <span>/</span>
+      </nav>
+    </div>
   )
 
   return (
@@ -116,10 +127,10 @@ export function VeleroDetailPage({ target, onOpenResource }: { target: VeleroDet
         onBack={() => (returnLabel ? navigate(-1) : navigate(spec.listPath))}
         hideBackButton
         titlePrefix={titlePrefix}
+        utilityActionsInTabs={compactHeaderActions}
         inlineBadges
         // The crumb names the kind.
         hideKindBadge
-        truncateName
         onNavigateToResource={openRelated}
         onRefresh={refresh}
         extraTabs={extraTabs}

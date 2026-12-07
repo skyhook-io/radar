@@ -382,7 +382,7 @@ Visualize live network traffic between services using Hubble, Calico, Caretta, I
   <br><em>Traffic View — See how services communicate in real-time</em>
 </p>
 
-- Auto-detects Hubble (Cilium), Istio, Calico (Goldmane, Calico 3.30+), Caretta, or Grafana Beyla as traffic data sources, with a setup wizard to install one if none is detected. On GKE's built-in Calico, one manifest adds the missing piece: see [Live Traffic from Calico](docs/traffic-calico.md)
+- Auto-detects Hubble (Cilium), Istio, Calico (Goldmane, Calico 3.30+), Caretta, or Grafana Beyla as traffic data sources. If none is found, the setup screen suggests Grafana Beyla, which works beside any network plugin. See [Live Traffic sources](docs/traffic-sources.md) for what each one shows. On GKE's built-in Calico, one manifest adds the missing piece: see [Live Traffic from Calico](docs/traffic-calico.md)
 - Beyla needs its `network` feature enabled, and per-port edges additionally need `dst.port` and `transport` named in `attributes.select` — both are off by default, and Radar says so in the Traffic view rather than showing partial edges silently
 - Animated flow graph showing requests per second between services, filterable by namespace, protocol, or status code
 - Focus on a workload to see only it and what it talks to; the focus is in the URL, so it can be shared

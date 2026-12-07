@@ -1,8 +1,9 @@
-import { Server, HardDrive, Globe, Tag, Activity, ExternalLink } from 'lucide-react'
+import { Server, HardDrive, Globe, Activity, ExternalLink } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner } from '../../ui/drawer-components'
 import { MetricsChart } from '../../ui/MetricsChart'
-import { formatMemoryString } from '../../../utils/format'
+import { ResourceBar } from '../../ui/ResourceBar'
+import { formatCPUString, formatMemoryString, parseCPUToNanocores, parseMemoryToBytes } from '../../../utils/format'
 import { getExtendedCapacityRows } from '../../../utils/extended-resources'
 import { getNodeLifecycle } from '../../../utils/node-lifecycle'
 import { formatRelativeAgeTime } from '../../../utils/format'
@@ -13,6 +14,7 @@ import { MetricsUnavailableNotice } from './MetricsUnavailableNotice'
 interface NodeRendererProps {
   data: any
   relationships?: { pods?: any[] }
+  expanded?: boolean
   onViewPods?: () => void
   metrics?: { usage?: { cpu: string; memory: string }; timestamp?: string }
   metricsHistory?: { dataPoints?: MetricsDataPoint[]; collectionError?: string; metricsUnavailableReason?: string; metricsUnavailableDiagnosis?: string }
@@ -67,7 +69,7 @@ function getNodeProblems(data: any, lifecycle: ReturnType<typeof getNodeLifecycl
   return problems
 }
 
-export function NodeRenderer({ data, relationships, onViewPods, metrics, metricsHistory, metricsUnavailable, hideMetricsServer, removalPlan, removalPlanLoading, removalPlanError }: NodeRendererProps) {
+export function NodeRenderer({ data, relationships, expanded, onViewPods, metrics, metricsHistory, metricsUnavailable, hideMetricsServer, removalPlan, removalPlanLoading, removalPlanError }: NodeRendererProps) {
   const status = data.status || {}
   const spec = data.spec || {}
   const metadata = data.metadata || {}
@@ -97,7 +99,36 @@ export function NodeRenderer({ data, relationships, onViewPods, metrics, metrics
   const region = labels['topology.kubernetes.io/region']
   const nodePool = labels['cloud.google.com/gke-nodepool'] || labels['eks.amazonaws.com/nodegroup']
   const machineFamily = labels['cloud.google.com/machine-family']
-  const hasPlatformInfo = instanceType || zone || region || nodePool || machineFamily
+
+  const cpuUsedRaw = currentMetrics?.usage?.cpu
+  const cpuUsedFmt = cpuUsedRaw ? formatCPUString(cpuUsedRaw) : undefined
+  const cpuAllocFmt = allocatable.cpu ? formatCPUString(allocatable.cpu) : (capacity.cpu ? formatCPUString(capacity.cpu) : '-')
+  const cpuCapFmt = capacity.cpu ? formatCPUString(capacity.cpu) : '-'
+  const cpuAllocNano = allocatable.cpu ? parseCPUToNanocores(allocatable.cpu) : 0
+  const cpuPct = cpuUsedRaw && cpuAllocNano > 0 ? (parseCPUToNanocores(cpuUsedRaw) / cpuAllocNano) * 100 : null
+
+  const memUsedRaw = currentMetrics?.usage?.memory
+  const memUsedFmt = memUsedRaw ? formatMemory(memUsedRaw) : undefined
+  const memAllocFmt = formatMemory(allocatable.memory)
+  const memCapFmt = formatMemory(capacity.memory)
+  const memAllocBytes = allocatable.memory ? parseMemoryToBytes(allocatable.memory) : 0
+  const memPct = memUsedRaw && memAllocBytes > 0 ? (parseMemoryToBytes(memUsedRaw) / memAllocBytes) * 100 : null
+
+  const observedPods = relationships?.pods?.length
+  const extendedRows = getExtendedCapacityRows(capacity, allocatable)
+  const infoItems = [
+    instanceType ? { label: 'Instance', value: instanceType } : null,
+    zone ? { label: 'Zone', value: zone } : null,
+    region ? { label: 'Region', value: region } : null,
+    nodePool ? { label: 'Node Pool', value: nodePool } : null,
+    machineFamily ? { label: 'Family', value: machineFamily } : null,
+    nodeInfo.osImage ? { label: 'OS', value: nodeInfo.osImage } : null,
+    nodeInfo.architecture ? { label: 'Arch', value: nodeInfo.architecture } : null,
+    nodeInfo.kubeletVersion ? { label: 'Kubelet', value: nodeInfo.kubeletVersion } : null,
+    nodeInfo.containerRuntimeVersion ? { label: 'Runtime', value: nodeInfo.containerRuntimeVersion } : null,
+    nodeInfo.kernelVersion ? { label: 'Kernel', value: nodeInfo.kernelVersion } : null,
+    nodeInfo.kubeProxyVersion ? { label: 'Kube-Proxy', value: nodeInfo.kubeProxyVersion } : null,
+  ].filter((item): item is { label: string; value: string } => item !== null)
 
   return (
     <>
@@ -148,77 +179,86 @@ export function NodeRenderer({ data, relationships, onViewPods, metrics, metrics
         />
       ) : null}
 
-      {/* Node Info */}
-      <Section title="Node Info" icon={Server}>
-        <PropertyList>
-          <Property label="OS" value={nodeInfo.osImage} />
-          <Property label="Architecture" value={nodeInfo.architecture} />
-          <Property label="Kernel" value={nodeInfo.kernelVersion} />
-          <Property label="Container Runtime" value={nodeInfo.containerRuntimeVersion} />
-          <Property label="Kubelet" value={nodeInfo.kubeletVersion} />
-          <Property label="Kube-Proxy" value={nodeInfo.kubeProxyVersion} />
-        </PropertyList>
-      </Section>
-
-      {/* Capacity */}
-      <Section title="Capacity" icon={HardDrive}>
-        <div className="space-y-2">
-          {[
-            {
-              label: 'CPU',
-              capacity: capacity.cpu,
-              allocatable: allocatable.cpu,
-              inUse: currentMetrics?.usage?.cpu,
-            },
-            {
-              label: 'Memory',
-              capacity: formatMemory(capacity.memory),
-              allocatable: formatMemory(allocatable.memory),
-              inUse: currentMetrics?.usage?.memory ? formatMemory(currentMetrics.usage.memory) : undefined,
-            },
-            {
-              label: 'Pods',
-              capacity: capacity.pods,
-              allocatable: allocatable.pods,
-              inUse: relationships?.pods?.length,
-            },
-            {
-              label: 'Ephemeral Storage',
-              capacity: formatStorage(capacity['ephemeral-storage']),
-              allocatable: formatStorage(allocatable['ephemeral-storage']),
-              inUse: undefined,
-            },
-            ...getExtendedCapacityRows(capacity, allocatable).map((row) => ({
-              label: row.key,
-              capacity: row.capacity,
-              allocatable: row.allocatable,
-              inUse: undefined,
-            })),
-          ].map((row) => (
-            <div key={row.label} className="card-inner">
-              <div className="text-xs font-medium text-theme-text-secondary mb-1">{row.label}</div>
-              <div className="space-y-0.5 text-xs">
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="text-theme-text-tertiary">Capacity</span>
-                  <span className="text-theme-text-primary tabular-nums">{row.capacity ?? '-'}</span>
-                </div>
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="text-theme-text-tertiary">Allocatable</span>
-                  <span className="text-theme-text-primary tabular-nums">{row.allocatable ?? '-'}</span>
-                </div>
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="text-theme-text-tertiary">In Use</span>
-                  <span className="text-theme-text-primary font-medium tabular-nums">{row.inUse ?? '-'}</span>
-                </div>
-              </div>
+      <Section title="Capacity" icon={HardDrive} defaultExpanded contentClassName="">
+        <div className={clsx('grid gap-2.5', expanded ? 'grid-cols-2 xl:grid-cols-4' : 'grid-cols-2')}>
+          {/* CPU */}
+          <div className="card-inner flex flex-col justify-between gap-2 min-w-0">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-theme-text-tertiary">CPU</span>
+              <span className="text-[11px] text-theme-text-tertiary tabular-nums">cap {cpuCapFmt}</span>
             </div>
-          ))}
+            {cpuPct !== null && cpuUsedFmt ? (
+              <ResourceBar used={cpuUsedFmt} total={cpuAllocFmt} percent={cpuPct} />
+            ) : (
+              <div>
+                <div className="text-sm font-semibold text-theme-text-primary tabular-nums">{cpuAllocFmt} <span className="text-xs font-normal text-theme-text-tertiary">alloc</span></div>
+                <div className="text-[11px] text-theme-text-tertiary">{showMetricsUnavailable ? 'Usage unavailable' : 'No live usage'}</div>
+              </div>
+            )}
+          </div>
+
+          {/* Memory */}
+          <div className="card-inner flex flex-col justify-between gap-2 min-w-0">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-theme-text-tertiary">Memory</span>
+              <span className="text-[11px] text-theme-text-tertiary tabular-nums">cap {memCapFmt}</span>
+            </div>
+            {memPct !== null && memUsedFmt ? (
+              <ResourceBar used={memUsedFmt} total={memAllocFmt} percent={memPct} />
+            ) : (
+              <div>
+                <div className="text-sm font-semibold text-theme-text-primary tabular-nums">{memAllocFmt} <span className="text-xs font-normal text-theme-text-tertiary">alloc</span></div>
+                <div className="text-[11px] text-theme-text-tertiary">{showMetricsUnavailable ? 'Usage unavailable' : 'No live usage'}</div>
+              </div>
+            )}
+          </div>
+
+          {/* Pods — honest observed count, never overstated as exact cluster-wide occupancy */}
+          <div className="card-inner flex flex-col justify-between gap-1 min-w-0">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-theme-text-tertiary">Pods</span>
+              <span className="text-[11px] text-theme-text-tertiary tabular-nums">cap {capacity.pods ?? '-'}</span>
+            </div>
+            <div>
+              <div className="text-sm font-semibold text-theme-text-primary tabular-nums">
+                {observedPods !== undefined ? observedPods : '-'}
+                <span className="text-xs font-normal text-theme-text-tertiary"> / {allocatable.pods ?? '-'} alloc</span>
+              </div>
+              <div className="text-[11px] text-theme-text-tertiary">observed in scope</div>
+            </div>
+          </div>
+
+          {/* Ephemeral Storage — no live usage input here */}
+          <div className="card-inner flex flex-col justify-between gap-1 min-w-0">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-theme-text-tertiary">Storage</span>
+              <span className="text-[11px] text-theme-text-tertiary tabular-nums">cap {formatStorage(capacity['ephemeral-storage'])}</span>
+            </div>
+            <div>
+              <div className="text-sm font-semibold text-theme-text-primary tabular-nums">{formatStorage(allocatable['ephemeral-storage'])}</div>
+              <div className="text-[11px] text-theme-text-tertiary">ephemeral allocatable</div>
+            </div>
+          </div>
         </div>
+
+        {extendedRows.length > 0 && (
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            {extendedRows.map((row) => (
+              <div key={row.key} className="card-inner inline-flex items-center gap-2 py-1.5 px-2.5">
+                <span className="font-mono text-xs text-theme-text-secondary">{row.key}</span>
+                <span className="text-xs font-semibold text-theme-text-primary tabular-nums">
+                  {row.allocatable ?? '-'}{row.capacity && row.capacity !== row.allocatable ? ` / ${row.capacity}` : ''}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
         {onViewPods && (
-          <div className="mt-3 pt-3 border-t border-theme-border">
+          <div className="mt-3 flex items-center">
             <button
               onClick={onViewPods}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-400 hover:text-blue-300 bg-blue-500/10 hover:bg-blue-500/20 border border-blue-500/30 rounded transition-colors"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-accent-text bg-accent-muted hover:bg-theme-hover border border-theme-border rounded-md transition-colors"
             >
               <ExternalLink className="w-3 h-3" />
               View Pods
@@ -227,9 +267,21 @@ export function NodeRenderer({ data, relationships, onViewPods, metrics, metrics
         )}
       </Section>
 
+      {/* Compact combined Node & Platform Info */}
+      <Section title="Node & Platform" icon={Server} defaultExpanded>
+        <div className={clsx('grid gap-x-6 gap-y-2 text-sm', expanded ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1')}>
+          {infoItems.map((item) => (
+            <div key={item.label} className="flex items-baseline gap-2 min-w-0">
+              <span className="w-24 shrink-0 text-xs text-theme-text-tertiary">{item.label}</span>
+              <span className="min-w-0 flex-1 break-words text-xs font-medium text-theme-text-primary">{item.value}</span>
+            </div>
+          ))}
+        </div>
+      </Section>
+
       {/* Resource Usage (from metrics-server) — hidden when Prometheus has CPU/memory data */}
       {!hideMetricsServer && (currentMetrics?.usage || hasMetricsHistory || metricsHistory?.collectionError || showMetricsUnavailable) && (
-        <Section title="Resource Usage" icon={Activity} defaultExpanded>
+        <Section title="Resource Usage" icon={Activity} defaultExpanded contentClassName="">
           {showMetricsUnavailable && (
             <MetricsUnavailableNotice rawError={metricsHistory?.metricsUnavailableReason} diagnosis={metricsHistory?.metricsUnavailableDiagnosis} />
           )}
@@ -281,7 +333,7 @@ export function NodeRenderer({ data, relationships, onViewPods, metrics, metrics
                   <span className="text-sm font-medium text-theme-text-primary">CPU</span>
                 </div>
                 <div className="flex items-baseline gap-2">
-                  <span className="text-lg font-medium text-blue-400">{currentMetrics.usage.cpu}</span>
+                  <span className="text-lg font-medium text-blue-400">{formatCPUString(currentMetrics.usage.cpu)}</span>
                   <span className="text-sm text-theme-text-tertiary">
                     / {allocatable.cpu || capacity.cpu || '?'} allocatable
                   </span>
@@ -317,19 +369,6 @@ export function NodeRenderer({ data, relationships, onViewPods, metrics, metrics
             {addresses.map((addr: any) => (
               <Property key={`${addr.type}-${addr.address}`} label={addr.type} value={addr.address} />
             ))}
-          </PropertyList>
-        </Section>
-      )}
-
-      {/* Platform Info */}
-      {hasPlatformInfo && (
-        <Section title="Platform" icon={Tag}>
-          <PropertyList>
-            <Property label="Instance Type" value={instanceType} />
-            <Property label="Zone" value={zone} />
-            <Property label="Region" value={region} />
-            <Property label="Node Pool" value={nodePool} />
-            <Property label="Machine Family" value={machineFamily} />
           </PropertyList>
         </Section>
       )}

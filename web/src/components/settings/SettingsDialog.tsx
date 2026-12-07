@@ -43,6 +43,7 @@ import { LocalIntegrationStatus } from './LocalIntegrationStatus'
 import { MetricsBackendSwitch } from './MetricsBackendSwitch'
 import { LocalConfigurationDetails, SavedClusterConnections, PreviousIntegrationSettingsNotice } from './LocalConfigurationDetails'
 import { useContextSwitch } from '../../context/ContextSwitchContext'
+import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { previousIntegrationSettingsKey, type IntegrationSettingsResponse } from '../../hooks/usePreviousIntegrationSettings'
 import type { SettingsSectionId } from './settings-state'
 import { OperatorManagedNotice } from './OperatorManagedNotice'
@@ -163,6 +164,7 @@ export function SettingsDialog({
   const capabilities = useCapabilitiesContext()
   const { data: settingsCluster } = useClusterInfo()
   const { isSwitching } = useContextSwitch()
+  const costDisabled = useIsFeatureDisabled('cost')
   const settingsApiBase = getApiBase()
   const [prometheusCredentialDirty, setPrometheusCredentialDirty] = useState(false)
   const [localDirty, setLocalDirty] = useState<Record<IntegrationKind, boolean>>({ metrics: false, argocd: false, cost: false })
@@ -209,7 +211,8 @@ export function SettingsDialog({
   const [saving, setSaving] = useState(false)
   const [saveMessage, setSaveMessage] = useState<string | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [section, setSection] = useState<SettingsSectionId>('overview')
+  const [selectedSection, setSection] = useState<SettingsSectionId>('overview')
+  const section: SettingsSectionId = costDisabled && selectedSection === 'cost' ? 'overview' : selectedSection
   const [confirmingClose, setConfirmingClose] = useState(false)
   const [costCredentialDirty, setCostCredentialDirty] = useState(false)
   const [costDraftReset, setCostDraftReset] = useState(0)
@@ -281,7 +284,7 @@ export function SettingsDialog({
     (editedConfig.costSource ?? 'auto') !== (configData?.file.costSource ?? 'auto') ||
     (editedConfig.kubecostUrl ?? '').trim() !== (configData?.file.kubecostUrl ?? '').trim() ||
     (editedConfig.kubecostClusterId ?? '').trim() !== (configData?.file.kubecostClusterId ?? '').trim()
-  const costIntegrationDirty = costSourceDirty || costCredentialDirty || localDirty.cost
+  const costIntegrationDirty = !costDisabled && (costSourceDirty || costCredentialDirty || localDirty.cost)
   // Merged-pane dirty for the flat nav (Connection = cluster+server, Advanced = mcp+timeline).
   const connectionDirty = clusterDirty || serverDirty
   const advancedDirty = mcpDirty || timelineDirty
@@ -616,7 +619,7 @@ export function SettingsDialog({
     { id: 'ai', label: 'AI investigations', icon: Sparkles, ownerOnly: false, dirty: aiDirty },
     { id: 'privacy', label: 'Privacy', icon: EyeOff, ownerOnly: false, dirty: false },
     { id: 'advanced', label: 'Advanced', icon: SlidersHorizontal, ownerOnly: true, dirty: advancedDirty },
-  ] as NavItemDef[]).filter((item) => item.id !== 'substrate' || showSubstrate)
+  ] as NavItemDef[]).filter((item) => (item.id !== 'substrate' || showSubstrate) && (item.id !== 'cost' || !costDisabled))
 
   const showFooter = shouldShowSettingsFooter({
     canEditConfig,
@@ -852,6 +855,7 @@ export function SettingsDialog({
               />}
             </SectionPane>
 
+            {!costDisabled && (
             <SectionPane
               id="cost"
               active={section}
@@ -895,6 +899,7 @@ export function SettingsDialog({
                 }}
               />
             </SectionPane>
+            )}
 
             {/* Argo CD — live */}
             <SectionPane
@@ -1278,10 +1283,11 @@ function SectionCaption({ children, live }: { children: ReactNode; live?: boolea
 }
 
 function OperatorSettingsSummary({ section, config }: { section: SettingsSectionId; config: ConfigResponse }) {
+  const costDisabled = useIsFeatureDisabled('cost')
   const { data: prom, error: promError } = usePrometheusStatus()
   const metricsChecking = useMetricsRelayChecking()
   const { data: argo, error: argoError } = useArgoStatus(section === 'argocd')
-  const { data: cost, error: costError } = useOpenCostSummary()
+  const { data: cost, error: costError } = useOpenCostSummary(section === 'cost' && !costDisabled)
   const { data: cluster } = useClusterInfo()
   const c = config.effective
   let rows: [string, ReactNode][] = []
@@ -1309,6 +1315,7 @@ function OperatorSettingsSummary({ section, config }: { section: SettingsSection
       detail = config.argoCdEnvError || argo?.reason
       break
     case 'cost':
+      if (costDisabled) return null
       rows = [
         ['Status', costError ? 'Status unavailable' : !cost ? 'Checking…' : cost.available ? 'Available' : 'Unavailable'],
         ['Source preference', costSourcePreferenceLabel(c.costSource)],
@@ -1379,10 +1386,11 @@ interface OverviewRow {
 // cluster and Prometheus status are shared app-wide caches, so they're read
 // unconditionally.
 function OverviewPanel({ active, onNavigate }: { active: boolean; onNavigate: (s: SettingsSectionId) => void }) {
+  const costDisabled = useIsFeatureDisabled('cost')
   const { data: cluster } = useClusterInfo()
   const { data: prom } = usePrometheusStatus()
   const metricsChecking = useMetricsRelayChecking()
-  const { data: cost } = useOpenCostSummary()
+  const { data: cost } = useOpenCostSummary(!costDisabled)
   const { data: argo } = useArgoStatus(active)
   const capabilities = useCapabilitiesContext()
   const diag = useDiagnose()
@@ -1417,7 +1425,7 @@ function OverviewPanel({ active, onNavigate }: { active: boolean; onNavigate: (s
       value: metricsChecking ? 'Checking…' : prom ? metricsConnectionLabel(prom) : 'Not connected',
       detail: hasPrometheusCharts(prom) && prom?.connected ? prom.address : prom?.gkeSystemMetrics || prom?.discovering ? undefined : prom?.error || metricsSourceUnavailable(prom) ? 'Open Metrics for connection details.' : undefined,
     },
-    {
+    ...(!costDisabled ? [{
       id: costConfigurationAction(cost?.reason).section, icon: Coins, label: 'Cost',
       tone: cost?.available ? 'ok' : cost ? (costMissing ? 'off' : 'warn') : 'unknown',
       value: cost?.available
@@ -1428,7 +1436,7 @@ function OverviewPanel({ active, onNavigate }: { active: boolean; onNavigate: (s
       detail: cost?.available
         ? costFreshnessLabel(cost.source, cost.window, cost.dataThrough)
         : costUnavailableDetail,
-    },
+    } satisfies OverviewRow] : []),
     {
       id: 'argocd', icon: GitBranch, label: 'Argo CD',
       tone: argo?.connected ? (argo.reason ? 'warn' : 'ok') : argo?.connecting ? 'unknown' : argo?.configured || argo?.reason ? 'warn' : 'off',

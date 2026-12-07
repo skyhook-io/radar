@@ -26,7 +26,7 @@ import { getNamespaceColor } from '../../utils/traffic-colors'
 import { Tooltip } from '../ui/Tooltip'
 import { TrafficData } from './TrafficData'
 import { describeTrafficNode } from './traffic-export'
-import { dataByProtocol, protocolsOf, throughputLabel, totalDataByProtocol, protocolName, isRateBasedSource, reportsVolumeCounts, isExternalKind, requestRateOf, errorRateOf, formatRate, formatConnections, formatVolume, MAX_VISIBLE_PORTS, displayVolume, latencyWeightOf, edgesOnPort, protocolLabel, portLabel, type TrafficFocus } from './trafficFilters'
+import { dataByProtocol, protocolsOf, throughputLabel, totalDataByProtocol, protocolName, isRateBasedSource, reportsVolumeCounts, flowsHaveL7, isExternalKind, requestRateOf, errorRateOf, formatRate, formatConnections, formatVolume, MAX_VISIBLE_PORTS, displayVolume, latencyWeightOf, edgesOnPort, protocolLabel, portLabel, type TrafficFocus } from './trafficFilters'
 
 // ELK is 1.5 MB; load it with the first traffic layout, not with the app.
 let elkPromise: Promise<ELK> | null = null
@@ -361,7 +361,9 @@ export function TrafficNode({ data }: { data: TrafficNodeData }) {
 }
 
 // Legend component
-function TrafficLegend() {
+// The HTTP, DNS and 5xx lines appear only when the flows carry that detail: a
+// source that sees connections only can never draw them.
+function TrafficLegend({ showL7 }: { showL7: boolean }) {
   return (
     // Clears the graph controls, which sit in the same corner.
     <div className="absolute bottom-2 left-14 bg-theme-surface border border-theme-border rounded-lg p-2.5 text-xs z-10 shadow-lg max-w-xs">
@@ -373,12 +375,14 @@ function TrafficLegend() {
           </svg>
           <span className="text-theme-text-secondary">Hot path (top 10%)</span>
         </div>
+        {showL7 && (
         <div className="flex items-center gap-2">
           <svg width="24" height="8" className="shrink-0">
             <line x1="0" y1="4" x2="24" y2="4" stroke="#3b82f6" strokeWidth="2" />
           </svg>
           <span className="text-theme-text-secondary">HTTP / gRPC</span>
         </div>
+        )}
         <div className="flex items-center gap-2">
           <svg width="24" height="8" className="shrink-0" aria-hidden="true">
             <line x1="0" y1="4" x2="20" y2="4" stroke="currentColor" strokeWidth="2" className="text-theme-text-tertiary" />
@@ -392,18 +396,22 @@ function TrafficLegend() {
           </svg>
           <span className="text-theme-text-secondary">No arrow = direction unknown</span>
         </div>
-        <div className="flex items-center gap-2">
-          <svg width="24" height="8" className="shrink-0">
-            <line x1="0" y1="4" x2="24" y2="4" stroke="#06b6d4" strokeWidth="2" />
-          </svg>
-          <span className="text-theme-text-secondary">DNS</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <svg width="24" height="8" className="shrink-0">
-            <line x1="0" y1="4" x2="24" y2="4" stroke="#ef4444" strokeWidth="2" />
-          </svg>
-          <span className="text-theme-text-secondary">Errors (5xx)</span>
-        </div>
+        {showL7 && (
+          <>
+            <div className="flex items-center gap-2">
+              <svg width="24" height="8" className="shrink-0">
+                <line x1="0" y1="4" x2="24" y2="4" stroke="#06b6d4" strokeWidth="2" />
+              </svg>
+              <span className="text-theme-text-secondary">DNS</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <svg width="24" height="8" className="shrink-0">
+                <line x1="0" y1="4" x2="24" y2="4" stroke="#ef4444" strokeWidth="2" />
+              </svg>
+              <span className="text-theme-text-secondary">Errors (5xx)</span>
+            </div>
+          </>
+        )}
         <div className="flex items-center gap-2">
           <svg width="24" height="8" className="shrink-0">
             <line x1="0" y1="4" x2="24" y2="4" stroke="#ef4444" strokeWidth="2" strokeDasharray="6 3" />
@@ -1827,7 +1835,7 @@ export function TrafficGraph({ flows, hotPathThreshold = 0, showNamespaceGroups 
       {firstLayoutPending && <PaneLoader label="Laying out traffic…" className="absolute inset-0" />}
 
       {/* Legend */}
-      <TrafficLegend />
+      <TrafficLegend showL7={flowsHaveL7(flows)} />
 
       {/* Details panel */}
       {selection && (

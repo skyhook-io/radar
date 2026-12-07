@@ -24,14 +24,31 @@ instead, so a tier's role applies only there.
 
 Each binding also includes its pre-rename cloud:* subject so rolling hub and
 chart upgrades remain compatible. Remove those subjects in v2.
+
+A binding's roleRef can't change, so a tier bound to a role other than its
+default carries the role in its name. Changing the role then creates a new
+binding, and Helm deletes the old one only after it, so nobody loses access
+in between and nobody has to delete a binding by hand first. The "-role-"
+infix keeps the name clear of the add-on bindings (-cluster-read, -helm,
+-node-ops, ...), and a name past Kubernetes' 253-character limit ends in a
+hash of the role so two long roles never share one.
 */}}
 {{- if and .Values.cloud.enabled .Values.cloud.defaultRbac.create .Values.rbac.create -}}
+{{- $defaultRoles := dict "owner" "admin" "member" "edit" "viewer" "view" }}
 {{- range $tier := list "owner" "member" "viewer" }}
 {{- if index $.Values.cloud.defaultRbac $tier }}
+{{- $role := index $.Values.cloud.defaultRbac (printf "%sClusterRole" $tier) }}
+{{- $name := printf "%s-cloud-%s" (include "radar.fullname" $) $tier }}
+{{- if ne $role (index $defaultRoles $tier) }}
+{{- $name = printf "%s-role-%s" $name $role }}
+{{- if gt (len $name) 253 }}
+{{- $name = printf "%s-%s" (trunc 244 $name) (sha256sum $role | trunc 8) }}
+{{- end }}
+{{- end }}
 {{ include "radar.binding" (dict
   "root" $
-  "name" (printf "%s-cloud-%s" (include "radar.fullname" $) $tier)
-  "roleRef" (index $.Values.cloud.defaultRbac (printf "%sClusterRole" $tier))
+  "name" $name
+  "roleRef" $role
   "groups" (include "radar.tierGroups" $tier | fromJsonArray)
 ) }}
 {{- end }}

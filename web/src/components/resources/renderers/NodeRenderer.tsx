@@ -8,9 +8,10 @@ import { serializeColumnFilters } from '../resource-utils'
 interface NodeRendererProps {
   data: any
   relationships?: { pods?: any[] }
+  expanded?: boolean
 }
 
-export function NodeRenderer({ data, relationships }: NodeRendererProps) {
+export function NodeRenderer({ data, relationships, expanded }: NodeRendererProps) {
   const navigate = useNavigate()
   const nodeName = data.metadata?.name
   const lifecycle = getNodeLifecycle(data)
@@ -39,6 +40,7 @@ export function NodeRenderer({ data, relationships }: NodeRendererProps) {
   return (
     <BaseNodeRenderer
       data={data}
+      expanded={expanded}
       removalPlan={removalPlan.data}
       removalPlanLoading={removalPlan.isLoading}
       removalPlanError={removalPlan.error?.message}

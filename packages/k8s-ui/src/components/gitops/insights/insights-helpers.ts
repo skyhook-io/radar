@@ -180,7 +180,7 @@ export function compactSource(source?: string): string {
   if (!source) return ''
   const [repoPart, ...pathParts] = source.split(' · ')
   const repo = repoPart
-    .replace(/^https?:\/\/(www\.)?github\.com\//, '')
+    .replace(/^(?:https?:\/\/)?(?:www\.)?github\.com\//, '')
     .replace(/^https?:\/\//, '')
     .replace(/\/$/, '')
   const path = pathParts.join(' · ').trim()

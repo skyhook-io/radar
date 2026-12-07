@@ -6,6 +6,7 @@ import { RefreshFailedNotice } from '../workspace/layout'
 import { definitiveFailure } from './readings'
 import { useAnimatedUnmount } from '../../hooks/useAnimatedUnmount'
 import { overlayExitMs } from '../../utils/animation'
+import { InDrawerHost, useDrawerHost } from '../../context/DrawerHost'
 import { actorRowResource } from './SubstrateActors'
 import type { OpenSubject } from './SubstrateAttentionList'
 import { ActorReadFailure } from './SubstrateActorPage'
@@ -29,6 +30,7 @@ export function SubstrateActorDrawer({
   onOpenSubject: OpenSubject
 }) {
   const presence = useAnimatedUnmount(!!actor, overlayExitMs('drawer'))
+  const host = useDrawerHost()
   useEffect(() => {
     if (!actor) return
     const onKey = (e: KeyboardEvent) => {
@@ -38,11 +40,15 @@ export function SubstrateActorDrawer({
     return () => document.removeEventListener('keydown', onKey)
   }, [actor, onClose])
   if (!presence.shouldRender || !actor) return null
-  // The resource drawer's frame (position, width, resizing), with an actor's content.
+  // The resource drawer's frame (position, width, resizing), with an actor's content, in the
+  // column the resource drawer itself lives in.
   return (
-    <ResourceDetailDrawer resource={actorRowResource(actor)} isOpen={presence.isOpen} onClose={onClose}>
-      {() => <ActorDrawerBody key={`${actor.atespace}/${actor.name}`} actor={actor} onClose={onClose} onOpenFull={onOpenFull} onOpenSubject={onOpenSubject} />}
-    </ResourceDetailDrawer>
+    <InDrawerHost host={host}>
+      <ResourceDetailDrawer resource={actorRowResource(actor)} isOpen={presence.isOpen} onClose={onClose}
+        headerHeight={host?.headerHeight} rightInset={host?.rightInset}>
+        {() => <ActorDrawerBody key={`${actor.atespace}/${actor.name}`} actor={actor} onClose={onClose} onOpenFull={onOpenFull} onOpenSubject={onOpenSubject} />}
+      </ResourceDetailDrawer>
+    </InDrawerHost>
   )
 }
 
@@ -50,7 +56,7 @@ function ActorDrawerBody({ actor, onClose, onOpenFull, onOpenSubject }: { actor:
   const query = useSubstrateActor(actor)
   const detail = definitiveFailure(substrateErrorCode(query.error)) ? undefined : query.data
   return (
-    <div role="dialog" aria-label={`Actor ${actor.name}`} className="flex min-h-0 flex-1 flex-col">
+    <div role="dialog" aria-label={`Actor ${actor.name}`} className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 items-start gap-3 border-b border-theme-border px-4 py-3">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">

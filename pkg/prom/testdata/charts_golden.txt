@@ -68,18 +68,18 @@ scoped-total-nocf/filesystem	sum(rate(container_fs_writes_bytes_total{namespace=
 scoped-empty/filesystem	sum(rate(container_fs_writes_bytes_total{namespace='pay-ments',pod=~'a^'}[5m]) + rate(container_fs_reads_bytes_total{namespace='pay-ments',pod=~'a^'}[5m])) by (pod,namespace)
 podset/filesystem	
 podset-nocf/filesystem	
-pod/restarts	sum by (pod,namespace) (changes(kube_pod_container_status_restarts_total{namespace='pay-ments',pod='api.x-1'}[1h]))
-pod-nocf/restarts	sum by (pod,namespace) (changes(kube_pod_container_status_restarts_total{namespace='pay-ments',pod='api.x-1'}[1h]))
+pod/restarts	max by (pod,namespace,container,uid) (last_over_time(kube_pod_container_status_restarts_total{namespace='pay-ments',pod='api.x-1'}[5m]))
+pod-nocf/restarts	max by (pod,namespace,container,uid) (last_over_time(kube_pod_container_status_restarts_total{namespace='pay-ments',pod='api.x-1'}[5m]))
 node/restarts	
 namespace/restarts	
 namespace-nocf/restarts	
 cluster/restarts	
 cluster-nocf/restarts	
-scoped-perpod/restarts	sum by (pod,namespace) (changes(kube_pod_container_status_restarts_total{namespace='pay-ments',pod=~'^(api-2|api\\.x-1)$'}[1h]))
-scoped-perpod-nocf/restarts	sum by (pod,namespace) (changes(kube_pod_container_status_restarts_total{namespace='pay-ments',pod=~'^(api-2|api\\.x-1)$'}[1h]))
+scoped-perpod/restarts	max by (pod,namespace,container,uid) (last_over_time(kube_pod_container_status_restarts_total{namespace='pay-ments',pod=~'^(api-2|api\\.x-1)$'}[5m]))
+scoped-perpod-nocf/restarts	max by (pod,namespace,container,uid) (last_over_time(kube_pod_container_status_restarts_total{namespace='pay-ments',pod=~'^(api-2|api\\.x-1)$'}[5m]))
 scoped-total/restarts	sum(round(increase(kube_pod_container_status_restarts_total{namespace='pay-ments',pod=~'^(api-2|api\\.x-1)$'}[1h])))
 scoped-total-nocf/restarts	sum(round(increase(kube_pod_container_status_restarts_total{namespace='pay-ments',pod=~'^(api-2|api\\.x-1)$'}[1h])))
-scoped-empty/restarts	sum by (pod,namespace) (changes(kube_pod_container_status_restarts_total{namespace='pay-ments',pod=~'a^'}[1h]))
+scoped-empty/restarts	max by (pod,namespace,container,uid) (last_over_time(kube_pod_container_status_restarts_total{namespace='pay-ments',pod=~'a^'}[5m]))
 podset/restarts	sum(round(increase(kube_pod_container_status_restarts_total{namespace='pay-ments',pod=~'^(api-2|api\\.x-1)$'}[1h])))
 podset-nocf/restarts	sum(round(increase(kube_pod_container_status_restarts_total{namespace='pay-ments',pod=~'^(api-2|api\\.x-1)$'}[1h])))
 hpa/current	kube_horizontalpodautoscaler_status_current_replicas{namespace="pay-ments",horizontalpodautoscaler="api-hpa"}

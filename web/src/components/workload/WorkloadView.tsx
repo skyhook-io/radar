@@ -10,7 +10,7 @@ import { useMemo, useEffect, useCallback, useRef, useState, type ReactNode } fro
 import { useQueries, useQueryClient } from '@tanstack/react-query'
 import { Navigate, useNavigate, useLocation, useSearchParams } from 'react-router-dom'
 import { workloadPodAwaitsScheduling } from '../capacity/podDemandGate'
-import { Stethoscope } from 'lucide-react'
+import { Gauge, Stethoscope } from 'lucide-react'
 import {
   WorkloadView as BaseWorkloadView,
   WorkloadSourceSection,
@@ -118,7 +118,7 @@ import { PrometheusChartsGrid } from '../resource/PrometheusChartsGrid'
 import { DatadogSetupHint, DatadogWorkloadCharts, useDatadogWorkloadCharts, WorkloadCostRightsizing } from '../resource/DatadogWorkloadCharts'
 import { PodDebugAction, usePodDetailAccess, type PodDebugTarget } from '../resources/PodDebugAction'
 import { PodEvictAction, podEvictAccessKey, type PodEvictTarget } from '../resources/PodEvictAction'
-import { useNavCustomization } from '../../context/NavCustomization'
+import { useIsFeatureDisabled, useNavCustomization } from '../../context/NavCustomization'
 import { RestartEventLane } from '../resource/RestartChart'
 import { WorkloadCostTab } from '../cost/WorkloadCostTab'
 import { isOpenCostWorkloadKind } from '../cost/kinds'
@@ -315,6 +315,7 @@ interface WorkloadViewProps {
   onBack: () => void
   hideBackButton?: boolean
   compactHeader?: boolean
+  utilityActionsInTabs?: boolean
   onNavigateToResource?: NavigateToResource
   onCollapseToDrawer?: () => void
   expanded?: boolean
@@ -1021,7 +1022,10 @@ export function WorkloadView({
     setReportTimelineFocus(certificateEvidence?.event_id ? { uid: certificateEvidence.uid, id: certificateEvidence.event_id } : undefined)
     handleTabChange('timeline')
   }, [certificateEvidence, handleTabChange])
-  const { data: auditFindings } = useResourceAudit(apiKind, namespace, name, effectiveGroup)
+  const costDisabled = useIsFeatureDisabled('cost')
+  const checksDisabled = useIsFeatureDisabled('checks')
+  const capacityDisabled = useIsFeatureDisabled('capacity')
+  const { data: auditFindings } = useResourceAudit(apiKind, namespace, name, effectiveGroup, !checksDisabled)
   const hasOperationalIssues = Boolean(liveIssues?.length)
   const openIssueResource = issueResourceOpener(rest.onNavigateToResource)
   const {
@@ -1369,6 +1373,7 @@ export function WorkloadView({
       ? toWorkloadSourceState(workloadSourceQuery)
       : undefined
   const workloadAwaitsCapacity =
+    !capacityDisabled &&
     karpenter?.state === 'available' &&
     (workloadPodsQuery.data?.pods ?? []).some(workloadPodAwaitsScheduling)
   const servingRefs = useMemo(() => collectServingRefs(relationships), [relationships])
@@ -1554,10 +1559,12 @@ export function WorkloadView({
             {isNode && servesSubstrate && <div className="pt-4"><SubstrateHealthCharts target={{ kind: 'node', name: n }} collapsible={!expanded} /></div>}
           </>
         )}
+        costTabLabel={costDisabled ? 'Rightsizing' : undefined}
+        costTabIcon={costDisabled ? <Gauge className="w-4 h-4" /> : undefined}
         renderCostTab={({ kind, namespace: ns, name: n }) => (
           <div className="space-y-4">
             <WorkloadCostRightsizing kind={kind} namespace={ns} name={n} />
-            <WorkloadCostTab kind={kind} namespace={ns} name={n} />
+            {!costDisabled && <WorkloadCostTab kind={kind} namespace={ns} name={n} />}
           </div>
         )}
         reachableVia={servingServices}
@@ -1619,9 +1626,19 @@ export function WorkloadView({
           const diagnoseHint = context === 'drawer' && !isNetworkKind ? (
             <DiagnoseFromWorkloadHint services={servingServices} onOpenReachability={openReachability} />
           ) : null
+          const revisionsEl = supportsWorkloadRevisions(k, g) ? (
+            context === 'expanded' ? (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-theme-border bg-theme-surface px-4 py-2.5 shadow-theme-sm">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-theme-text-secondary">Revision history</span>
+                <WorkloadRevisionsButton kind={k} group={g} namespace={ns} name={n} />
+              </div>
+            ) : (
+              <WorkloadRevisionsButton kind={k} group={g} namespace={ns} name={n} />
+            )
+          ) : null
           return (
           <>
-            <WorkloadRevisionsButton kind={k} group={g} namespace={ns} name={n} />
+            {revisionsEl}
             {diagnoseInline}
             <ApplicationEvidenceAction kind={k} namespace={ns} name={n} group={g} uid={resource?.metadata?.uid ?? ''} />
             {diagnoseHint}
@@ -1629,10 +1646,12 @@ export function WorkloadView({
               data={resourceResponse?.relatedFindings}
               onResourceClick={openIssueResource}
             />
-            <AuditOverviewSection
-              findings={auditFindings ?? []}
-              onViewAll={() => navigateRouter('/checks')}
-            />
+            {!checksDisabled && (
+              <AuditOverviewSection
+                findings={auditFindings ?? []}
+                onViewAll={() => navigateRouter('/checks')}
+              />
+            )}
           </>
           )
         }}
@@ -2526,7 +2545,7 @@ export function MetricsTabContent({
         {expanded
           ? <PrometheusChartsGrid {...workload} resource={resource} fill={false} showRightsizing={false} />
           : <DrawerMetricsContent {...workload} resource={resource} />}
-        <div className="px-4 pb-4">{rightsizing ?? <RightsizingStrip {...workload} />}</div>
+        <div className="px-4 pb-4 empty:hidden">{rightsizing ?? <RightsizingStrip {...workload} />}</div>
       </div>
     )
   }
@@ -2557,7 +2576,7 @@ function DrawerMetricsContent({
   const navigate = useNavigate()
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col">
       {['Deployment', 'StatefulSet', 'DaemonSet'].includes(kind) && (
         <div className="px-4 pt-3">
           <button className="text-xs text-accent hover:underline" onClick={() => navigate(`${buildWorkloadPath({ kind, namespace, name })}?tab=metrics&metricsRange=${chartRange}`)}>
@@ -2565,16 +2584,14 @@ function DrawerMetricsContent({
           </button>
         </div>
       )}
-      <div className="flex-1 min-h-0">
-        <PrometheusCharts
-          kind={kind}
-          namespace={namespace}
-          name={name}
-          showEmptyState
-          resource={resource}
-          onTimeRangeChange={setChartRange}
-        />
-      </div>
+      <PrometheusCharts
+        kind={kind}
+        namespace={namespace}
+        name={name}
+        showEmptyState
+        resource={resource}
+        onTimeRangeChange={setChartRange}
+      />
       {showRestartLane && (
         <div className="px-4 pb-4">
           <RestartEventLane kind={kind} namespace={namespace} name={name} range={chartRange} />

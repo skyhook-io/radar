@@ -101,7 +101,7 @@ export function DetailShell<TId extends string = string>({
                   actions move below whenever the whole title line would not fit
                   beside them — never squeezing the name to keep them up. */}
               <div className={clsx('min-w-0 phone:basis-[calc(100%-3rem)]', wrapHeader ? 'flex-auto' : 'flex-1')}>{phoneCompact ? compactIdentity : identity}</div>
-              {phoneCompact ? null : wrapHeader ? <div className="ml-auto flex shrink-0 items-start gap-4">{headerActions}</div> : headerActions}
+              {phoneCompact ? null : wrapHeader ? <div className="ml-auto flex shrink-0 items-center gap-4">{headerActions}</div> : headerActions}
             </div>
             {subheader && !phoneCompact && <div className="-mt-1 px-6 pb-3 phone:px-4">{subheader}</div>}
           </>

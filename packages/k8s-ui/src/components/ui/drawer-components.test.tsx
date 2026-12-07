@@ -77,7 +77,9 @@ describe('RelatedResourcesSection relationship rules', () => {
     const html = renderToString(<RelatedResourcesSection relationships={{ scalers: [scaler], referencedBy: [scaler] }} onNavigate={() => {}} />)
     expect(html).toContain('Autoscaler')
     expect(html).not.toContain('Referenced By')
-    expect(html.match(/web-scaler/g)).toHaveLength(1)
+    // Single ResourceRefBadge chip (MiddleEllipsis renders a ghost + visible copy inside one badge button)
+    expect(html.match(/<button[^>]*class="badge\b/g)).toHaveLength(1)
+    expect(html).toContain('web-scaler')
   })
 })
 
@@ -90,7 +92,9 @@ describe('RelatedResourcesSection ownership', () => {
     const html = renderToString(<RelatedResourcesSection relationships={{ owner: rs, owners: [rs, cm] }} onNavigate={() => {}} />)
     expect(html).toContain('Also Owned By')
     expect(html).toContain('web-config')
-    expect(html.match(/web-7d9f8/g)).toHaveLength(1)
+    // Only two badge chips rendered: one for owner (web-7d9f8) and one for extra owner (web-config)
+    expect(html.match(/<button[^>]*class="badge\b/g)).toHaveLength(2)
+    expect(html).toContain('web-7d9f8')
   })
 
   it('says how Managed By differs from Owner', () => {
@@ -581,8 +585,8 @@ describe('related resource chips', () => {
       services: [{ kind: 'Service', namespace: 'team', name: 'web-private' }],
       routedFrom: [{ kind: 'Service', group: 'serving.knative.dev', namespace: 'team', name: 'web' }],
     }} onNavigate={() => {}} />)
-    expect(html).toContain('>svc<!-- -->/</span>web-private<')
-    expect(html).toContain('>ksvc<!-- -->/</span>web<')
+    expect(html).toMatch(/>svc<!-- -->\/<\/span>.*web-private</)
+    expect(html).toMatch(/>ksvc<!-- -->\/<\/span>.*web</)
   })
 })
 

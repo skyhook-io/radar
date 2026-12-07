@@ -923,10 +923,11 @@ function PostureView({
                 <Badge
                   severity={issue.severity === "critical" ? "error" : "warning"}
                   size="sm"
+                  className="shrink-0"
                 >
                   {issue.severity}
                 </Badge>
-                <div className="text-theme-text-secondary">
+                <div className="min-w-0 break-words text-theme-text-secondary">
                   <span className="font-medium text-theme-text-primary">
                     {humanizeCode(issue.reason)}
                   </span>
