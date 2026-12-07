@@ -299,7 +299,9 @@ type FeatureCapabilities struct {
 	PodSidecarMarks bool `json:"podSidecarMarks"`
 	// GET /api/kueue/clusterqueues/{name}/workloads and
 	// /api/kueue/localqueues/{namespace}/{name}/workloads
-	KueueQueueWorkloads     bool `json:"kueueQueueWorkloads"`
+	KueueQueueWorkloads bool `json:"kueueQueueWorkloads"`
+	// GET /api/capacity carries kueueAdmission when Kueue is detected.
+	CapacityKueueAdmission bool `json:"capacityKueueAdmission"`
 	PodFileUpload           bool `json:"podFileUpload"`           // POST /api/pods/{namespace}/{name}/files/upload
 	Vulnerabilities         bool `json:"vulnerabilities"`         // GET /api/vulnerabilities
 	VulnerabilitiesExport   bool `json:"vulnerabilitiesExport"`   // GET /api/vulnerabilities/export

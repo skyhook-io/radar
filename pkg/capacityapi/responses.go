@@ -77,6 +77,10 @@ type OverviewResponse struct {
 	// nodes (scale-to-zero included) — never counted as logical groups.
 	OrphanAutoscalerGroups     []AutoscalerChildObservation `json:"orphanAutoscalerGroups"`
 	OrphanAutoscalerGroupsMeta BoundedResultMeta            `json:"orphanAutoscalerGroupsMeta"`
+	// KueueAdmission summarizes Kueue Workloads awaiting admission, separated
+	// from rejected, deactivated, and admitted-with-pending-pods Workloads.
+	// Omitted when Kueue is not detected on the cluster.
+	KueueAdmission *KueueAdmissionOverview `json:"kueueAdmission,omitempty"`
 }
 
 func NewOverviewResponse(generatedAt time.Time) OverviewResponse {
@@ -137,10 +141,11 @@ func NewMemberListResponse(generatedAt time.Time) MemberListResponse {
 
 type DemandResponse struct {
 	ResponseMeta
-	State   IntegrationState `json:"state"`
-	Summary *DemandSummary   `json:"summary,omitempty"`
-	Items   []DemandGroup    `json:"items"`
-	Page    PageInfo         `json:"page"`
+	State          IntegrationState        `json:"state"`
+	Summary        *DemandSummary          `json:"summary,omitempty"`
+	KueueAdmission *KueueAdmissionOverview `json:"kueueAdmission,omitempty"`
+	Items          []DemandGroup           `json:"items"`
+	Page           PageInfo                `json:"page"`
 }
 
 func NewDemandResponse(generatedAt time.Time) DemandResponse {

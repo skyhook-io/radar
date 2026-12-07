@@ -266,6 +266,7 @@ export interface FeatureCapabilities {
   // Workload Pod info marks native sidecars (containerStatuses[].sidecar).
   podSidecarMarks?: boolean
   kueueQueueWorkloads?: boolean
+  capacityKueueAdmission?: boolean
   podFileUpload?: boolean
   vulnerabilities?: boolean
   vulnerabilitiesExport?: boolean // GET /api/vulnerabilities/export

@@ -21,6 +21,7 @@ import {
 } from "../../api/client";
 import type { SelectedResource } from "../../types";
 import { refToSelectedResource } from "../../utils/navigation";
+import { kueueCoverageCertainty } from "./KueueAdmissionSection";
 import { CapacityFreshness, CapacityIssueEvidence, DemandStateBadge, InlineEmpty, LinkButton, PageControls, PoolEvaluationBadge, PoolSelector, QuantityInline, ResourceLink, ScopeBadges, ScrollableContent, coverageHasObservations, coverageIsLowerBound, coverageMessage, demandStateLabel, errorMessage, formatTimestamp, humanizeCode, identityKey, integrationBlock, namespaceCoverageDescription, quantityText, useCapacityCursorRecovery, useCapacityPagination } from "./shared";
 import { Notice, ScreenEmptyState } from "../workspace/layout";
 import { ROW_HOVER, TABLE_HEAD, TABLE_WRAP, TBODY, TD, TH } from "../workspace/table";
@@ -263,6 +264,34 @@ export function CapacityDemand({
           />
         </div>
       </div>
+
+      {response.kueueAdmission?.workloadsError ? (
+        <Notice>
+          Kueue Workloads awaiting admission could not be read (
+          {response.kueueAdmission.workloadsError.error}). Suspended Kueue
+          Workloads create no Pods until admitted, so they do not appear in
+          Pending pods here.
+        </Notice>
+      ) : response.kueueAdmission?.awaiting &&
+        response.kueueAdmission.awaiting.count > 0 ? (
+        <Notice>
+          <span>
+            {kueueCoverageCertainty(response.kueueAdmission.workloadsCoverage) ===
+            "lower_bound"
+              ? "At least "
+              : ""}
+            {response.kueueAdmission.awaiting.count}{" "}
+            {response.kueueAdmission.awaiting.count === 1
+              ? "Workload is"
+              : "Workloads are"}{" "}
+            awaiting Kueue admission (tracked separately from Pending pods —
+            suspended Workloads create no Pods until admitted).{" "}
+          </span>
+          <LinkButton onClick={() => onNavigate("/capacity")}>
+            Inspect Kueue admission on Capacity overview →
+          </LinkButton>
+        </Notice>
+      ) : null}
 
       {recoveredCursor && (
         <Notice>Capacity data changed; showing the latest results.</Notice>

@@ -8,6 +8,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/autoscalerstatus"
 	"github.com/skyhook-io/radar/pkg/capacityapi"
+	"github.com/skyhook-io/radar/pkg/subject"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -99,11 +100,26 @@ func (s *Server) loadKarpenterlessCapacityModel(r *http.Request, result *capacit
 	now := result.meta.GeneratedAt
 	nodes := s.loadCapacityNodes(r, &result.meta, now)
 	pods := s.loadCapacityPods(r, &result.meta, now)
+	resourceCache := result.identity.resource
+	ownerResolutionAllowed, _ := capacityOwnerResolutionPermissions(pods, func(group, resource, namespace string) bool {
+		return resourceCache != nil && s.canRead(r, group, resource, namespace, "list") && resourceCache.AssessKindRead(resource, []string{namespace}).Complete
+	})
 	snapshot := capacitymodel.Snapshot{
 		GeneratedAt: now,
 		Nodes:       nodes,
 		Pods:        pods,
 		Coverage:    result.meta.Coverage,
+		ResolvePodOwner: func(pod *corev1.Pod) *subject.Ref {
+			allowed, needsResolution := ownerResolutionAllowed[pod]
+			if !needsResolution || !allowed {
+				return nil
+			}
+			owner := k8s.TopOwnerForPod(resourceCache, pod)
+			if owner == nil {
+				return nil
+			}
+			return &subject.Ref{Group: owner.Group, Kind: owner.Kind, Namespace: pod.Namespace, Name: owner.Name}
+		},
 	}
 	model := capacitymodel.Build(snapshot)
 	result.model = &model

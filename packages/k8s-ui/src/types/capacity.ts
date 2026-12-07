@@ -1,6 +1,9 @@
 import type { Issue } from "../components/issues/types";
 import type { Certainty } from "../components/facts/certainty";
 import type { NodeLifecycleObservation } from "../utils/node-lifecycle";
+import type { ReadGapSet } from "./read-coverage";
+import type { ResourceReadCoverage, ResourceReadErrorBody } from "./resource-coverage";
+import type { KueueAdmissionState } from "./scheduling";
 
 export const CAPACITY_SCHEMA_VERSION = "v1alpha1" as const;
 
@@ -509,6 +512,105 @@ export interface CapacityOverviewResponse extends CapacityResponseMeta {
   /** Autoscaler-known groups with no joinable nodes (scale-to-zero included) — never counted as logical groups. */
   orphanAutoscalerGroups: CapacityAutoscalerChildObservation[];
   orphanAutoscalerGroupsMeta: CapacityBoundedResultMeta;
+  /** Kueue Workloads awaiting admission, separated from rejected, deactivated, and admitted-with-pending-pods Workloads. Omitted on non-Kueue clusters. */
+  kueueAdmission?: CapacityKueueAdmissionOverview;
+}
+
+export interface CapacityKueueReasonBucket {
+  state: string;
+  attention: string;
+  count: number;
+  nativeReason?: string;
+  sampleMessage?: string;
+  declaredDemand?: CapacityQuantityObservation;
+  reservedUsage?: CapacityQuantityObservation;
+  queues: CapacityResourceIdentity[];
+  queuesMeta: CapacityBoundedResultMeta;
+}
+
+export interface CapacityKueueAdmissionWorkload {
+  workload: CapacityResourceIdentity;
+  phase: "pending" | "quota_reserved" | "admitted" | "finished" | (string & {});
+  admission: KueueAdmissionState;
+  localQueue?: CapacityResourceIdentity;
+  clusterQueue?: CapacityResourceIdentity;
+  clusterQueueUnresolved?: boolean;
+  owner?: CapacityResourceIdentity;
+  declaredDemand?: CapacityQuantityObservation;
+  reservedUsage?: CapacityQuantityObservation;
+  createdAt?: string;
+}
+
+export interface CapacityKueueAwaitingSummary {
+  count: number;
+  pendingCount: number;
+  quotaReservedCount: number;
+  declaredDemand?: CapacityQuantityObservation;
+  reservedUsage?: CapacityQuantityObservation;
+  byReason: CapacityKueueReasonBucket[];
+  workloads: CapacityKueueAdmissionWorkload[];
+  workloadsMeta: CapacityBoundedResultMeta;
+}
+
+export interface CapacityKueueSeparatedWorkloadsSummary {
+  count: number;
+  byReason: CapacityKueueReasonBucket[];
+  workloads: CapacityKueueAdmissionWorkload[];
+  workloadsMeta: CapacityBoundedResultMeta;
+}
+
+export interface CapacityKueueAdmittedPendingWorkload {
+  workload: CapacityResourceIdentity;
+  localQueue?: CapacityResourceIdentity;
+  clusterQueue?: CapacityResourceIdentity;
+  owner?: CapacityResourceIdentity;
+  pendingPodCount: number;
+  pendingPodRequests?: CapacityQuantityObservation;
+  reservedUsage?: CapacityQuantityObservation;
+  podsReadyStatus?: string;
+  podsReadyMessage?: string;
+  createdAt?: string;
+}
+
+export interface CapacityKueueAdmittedPendingPodsSummary {
+  workloadCount: number;
+  pendingPodCount: number;
+  pendingPodRequests?: CapacityQuantityObservation;
+  reservedUsage?: CapacityQuantityObservation;
+  workloads: CapacityKueueAdmittedPendingWorkload[];
+  workloadsMeta: CapacityBoundedResultMeta;
+}
+
+export interface CapacityKueueQueueAdmissionSummary {
+  key: string;
+  clusterQueue?: CapacityResourceIdentity;
+  localQueues: CapacityResourceIdentity[];
+  localQueuesMeta: CapacityBoundedResultMeta;
+  clusterQueueUnresolved?: boolean;
+  awaitingCount: number;
+  pendingCount: number;
+  quotaReservedCount: number;
+  rejectedCount: number;
+  deactivatedCount: number;
+  admittedPendingPodCount: number;
+  declaredDemand?: CapacityQuantityObservation;
+  reservedUsage?: CapacityQuantityObservation;
+  topReasons: CapacityKueueReasonBucket[];
+  topReasonsMeta: CapacityBoundedResultMeta;
+}
+
+export interface CapacityKueueAdmissionOverview {
+  workloadsCoverage?: ResourceReadCoverage;
+  workloadsError?: ResourceReadErrorBody;
+  localQueuesCoverage?: ResourceReadCoverage;
+  localQueuesError?: ResourceReadErrorBody;
+  submissionUnresolved?: ReadGapSet<string>;
+  awaiting?: CapacityKueueAwaitingSummary;
+  rejected?: CapacityKueueSeparatedWorkloadsSummary;
+  deactivated?: CapacityKueueSeparatedWorkloadsSummary;
+  admittedWithPendingPods?: CapacityKueueAdmittedPendingPodsSummary;
+  queues: CapacityKueueQueueAdmissionSummary[];
+  queuesMeta: CapacityBoundedResultMeta;
 }
 
 export interface CapacityPoolDetailResponse extends CapacityResponseMeta {
@@ -626,6 +728,7 @@ export interface CapacityDemandGroup {
 export interface CapacityDemandResponse extends CapacityResponseMeta {
   state: CapacityIntegrationState;
   summary?: CapacityDemandSummary;
+  kueueAdmission?: CapacityKueueAdmissionOverview;
   items: CapacityDemandGroup[];
   page: CapacityPageInfo;
 }

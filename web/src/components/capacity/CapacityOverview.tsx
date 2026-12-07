@@ -25,8 +25,15 @@ import {
   type CapacitySourceCoverage,
 } from "@skyhook-io/k8s-ui";
 import { ClusterSchedulingCard } from "./ClusterSchedulingCard";
+import {
+  formatKueueGpuResources,
+  KueueAdmissionCard,
+  kueueCoverageCertainty,
+  kueueCoverageSummary,
+} from "./KueueAdmissionSection";
 import { Badge } from "@skyhook-io/k8s-ui/components/ui/Badge";
-import type { useCapacityOverview } from "../../api/client";
+import { useCapabilities, type useCapacityOverview } from "../../api/client";
+import { radarFeatureSupport } from "../../api/radarFeatures";
 import type { SelectedResource } from "../../types";
 import { actionSeverity, CapacityFreshness, capacityManagerLabel, coverageHasObservations, coverageIsDenied, coverageIsLowerBound, formatActionReasons, formatQuantity, coverageMessage, DeniedBadge, errorMessage, formatTimestamp, humanizeCode, identityToSelectedResource, InlineEmpty, integrationBlock, InventoryQuantityCell, KpiTile, LinkButton, managerStatusTone, pickWorstPressure, PoolReadyBadge, poolReadinessDetail, RefreshError, relativeTime, ScopeBadges, ScrollableContent, SectionCard, shortResourceLabel, sortedResourceEntries, worstManagerStatus, type CapacityConnectionState } from "./shared";
 import { CertaintyGlyph } from "@skyhook-io/k8s-ui";
@@ -77,6 +84,10 @@ const EXPLAIN_CARDS: { term: string; body: string }[] = [
   {
     term: "Pending demand",
     body: "Requests of unscheduled pods. Shown as a count, never to scale — demand can exceed the whole fleet. Demand is what Karpenter still has to answer for, not usage.",
+  },
+  {
+    term: "Kueue admission demand",
+    body: "Workloads waiting for Kueue admission remain suspended or scheduling-gated until admitted, so they do not appear in Pending pods. Radar keeps declared demand (unreserved Workloads), reserved quota (Workloads awaiting checks or topology), and current Pending Pod requests (admitted Workloads) separate so nothing is double-counted. AdmissionCheck-rejected and deactivated Workloads are separated from actively waiting Workloads.",
   },
 ];
 
@@ -261,7 +272,12 @@ export function CapacityOverview({
 }) {
   const [showExplain, setShowExplain] = useState(false);
   const inventoryRef = useRef<HTMLDivElement>(null);
+  const kueueRef = useRef<HTMLDivElement>(null);
   const openExplainer = () => setShowExplain(true);
+  const { data: capabilities } = useCapabilities();
+  const kueueCapabilityEnabled =
+    radarFeatureSupport("capacityKueueAdmission", capabilities, undefined) !==
+    "unsupported";
 
   // A Karpenter-less cluster — or one whose NodePools this identity cannot read
   // — still has capacity worth showing: its nodes, node groups owned by other
@@ -317,6 +333,22 @@ export function CapacityOverview({
   const summary = data.summary;
   const coverage = data.coverage;
   const podsDeniedFlag = coverageIsDenied(coverage.pods);
+  const kueueAdmission = kueueCapabilityEnabled
+    ? data.kueueAdmission
+    : undefined;
+  const kueueAwaiting = kueueAdmission?.awaiting;
+  const kueueGpuSummary = formatKueueGpuResources(
+    kueueAwaiting?.declaredDemand,
+  );
+  const kueueSubline = kueueAdmission
+    ? kueueAdmission.workloadsError
+      ? "Workloads unavailable — not zero"
+      : kueueAwaiting && kueueAwaiting.count > 0
+        ? kueueGpuSummary
+          ? `Kueue · ${kueueGpuSummary}`
+          : "Kueue · awaiting admission"
+        : "Kueue · none awaiting"
+    : undefined;
   const unavailableRefresh = query.error ? errorMessage(query.error) : null;
   // Cluster scope is the honest headline once the server measures every node;
   // the Karpenter-only ledger is the fallback until it does — and only while
@@ -375,7 +407,13 @@ export function CapacityOverview({
 
       {/* Phones: managers take the full row, the counts pair up beside each
           other, and a count left alone on the last row takes it whole. */}
-      <div className="grid grid-cols-2 gap-3 phone:[&>:last-child:nth-child(even)]:col-span-2 lg:grid-cols-3 xl:grid-cols-5">
+      <div
+        className={
+          kueueAdmission && karpenterActive
+            ? "grid grid-cols-2 gap-3 phone:[&>:last-child:nth-child(even)]:col-span-2 lg:grid-cols-3 xl:grid-cols-6"
+            : "grid grid-cols-2 gap-3 phone:[&>:last-child:nth-child(even)]:col-span-2 lg:grid-cols-3 xl:grid-cols-5"
+        }
+      >
         <ManagersTile
           managers={summary.managers}
           groups={data.groups}
@@ -454,6 +492,37 @@ export function CapacityOverview({
             }
           />
         )}
+        {kueueAdmission && (
+          <KpiTile
+            label="Awaiting admission"
+            value={
+              kueueAdmission.workloadsError || !kueueAwaiting
+                ? "Unavailable"
+                : kueueAwaiting.count
+            }
+            sub={kueueSubline}
+            certainty={
+              kueueAdmission.workloadsError
+                ? "unknown"
+                : kueueCoverageCertainty(kueueAdmission.workloadsCoverage)
+            }
+            certaintyTitle={kueueCoverageSummary(
+              kueueAdmission.workloadsCoverage,
+              kueueAdmission.workloadsError,
+            )}
+            attention={
+              (kueueAwaiting?.count ?? 0) > 0 ||
+              (kueueAdmission.rejected?.count ?? 0) > 0
+            }
+            linkLabel="Inspect queues ↓"
+            onClick={() =>
+              kueueRef.current?.scrollIntoView({
+                behavior: "smooth",
+                block: "start",
+              })
+            }
+          />
+        )}
       </div>
 
       <ClusterSchedulingCard
@@ -469,6 +538,14 @@ export function CapacityOverview({
         podsObserved={coverageHasObservations(coverage.pods)}
         podsPartial={coverageIsLowerBound(coverage.pods)}
       />
+
+      {kueueAdmission && (
+        <KueueAdmissionCard
+          overview={kueueAdmission}
+          sectionRef={kueueRef}
+          onOpenResource={onOpenResource}
+        />
+      )}
 
       {/* Operational signals are Karpenter-scoped: the actions come from the
           Karpenter action ledger and every link lands on a Karpenter-gated

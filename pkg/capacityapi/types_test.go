@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/skyhook-io/radar/pkg/resourceapi"
+	"github.com/skyhook-io/radar/pkg/resourcecontext"
 	"github.com/skyhook-io/radar/pkg/subject"
 )
 
@@ -468,4 +470,84 @@ func TestActivityStateWireValues(t *testing.T) {
 			t.Fatalf("serialized state = %#v, want %q", got, want)
 		}
 	}
+}
+
+func TestKueueAdmissionOverviewWireKeys(t *testing.T) {
+	asOf := time.Date(2026, time.July, 13, 9, 30, 0, 0, time.UTC)
+	overview := NewOverviewResponse(asOf)
+	if mapHasKey(marshalCapacityObject(t, overview), "kueueAdmission") {
+		t.Fatal("kueueAdmission must be omitted when Kueue is not detected")
+	}
+
+	kueue := NewKueueAdmissionOverview()
+	cov := resourceapi.Coverage{
+		Status: resourceapi.CoverageComplete,
+		Scope:  resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces},
+		Read:   &resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces},
+		Gaps:   []resourceapi.Gap{},
+	}
+	kueue.WorkloadsCoverage = &cov
+	awaiting := NewKueueAwaitingSummary()
+	awaiting.Count = 2
+	awaiting.PendingCount = 1
+	awaiting.QuotaReservedCount = 1
+	declared := NewQuantityObservation(asOf)
+	declared.Resources["nvidia.com/gpu"] = "8"
+	declared.Certainty = CertaintyExact
+	reserved := NewQuantityObservation(asOf)
+	reserved.Resources["nvidia.com/gpu"] = "4"
+	reserved.Certainty = CertaintyExact
+	awaiting.DeclaredDemand = &declared
+	awaiting.ReservedUsage = &reserved
+	awaiting.ByReason = []KueueReasonBucket{{
+		State:     resourcecontext.KueueAdmissionInsufficientQuota,
+		Attention: resourcecontext.KueueAttentionWaiting,
+		Count:     1,
+		Queues:    []ResourceIdentity{},
+	}}
+	kueue.Awaiting = &awaiting
+
+	rejected := NewKueueSeparatedWorkloadsSummary()
+	rejected.Count = 1
+	kueue.Rejected = &rejected
+
+	deactivated := NewKueueSeparatedWorkloadsSummary()
+	deactivated.Count = 1
+	kueue.Deactivated = &deactivated
+
+	admitted := NewKueueAdmittedPendingPodsSummary()
+	admitted.WorkloadCount = 1
+	admitted.PendingPodCount = 2
+	kueue.AdmittedWithPendingPods = &admitted
+
+	queue := NewKueueQueueAdmissionSummary()
+	queue.Key = "cq:gpu-training"
+	queue.AwaitingCount = 2
+	kueue.Queues = []KueueQueueAdmissionSummary{queue}
+	kueue.QueuesMeta = BoundedResultMeta{Total: 1, Returned: 1}
+	overview.KueueAdmission = &kueue
+
+	got := marshalCapacityObject(t, overview)
+	assertCapacityJSONKeys(t, got,
+		[]string{"kueueAdmission", "workloadsCoverage", "status"},
+		[]string{"kueueAdmission", "awaiting", "count"},
+		[]string{"kueueAdmission", "awaiting", "pendingCount"},
+		[]string{"kueueAdmission", "awaiting", "quotaReservedCount"},
+		[]string{"kueueAdmission", "awaiting", "declaredDemand", "resources", "nvidia.com/gpu"},
+		[]string{"kueueAdmission", "awaiting", "reservedUsage", "resources", "nvidia.com/gpu"},
+		[]string{"kueueAdmission", "awaiting", "byReason"},
+		[]string{"kueueAdmission", "awaiting", "workloads"},
+		[]string{"kueueAdmission", "awaiting", "workloadsMeta", "total"},
+		[]string{"kueueAdmission", "rejected", "count"},
+		[]string{"kueueAdmission", "deactivated", "count"},
+		[]string{"kueueAdmission", "admittedWithPendingPods", "workloadCount"},
+		[]string{"kueueAdmission", "admittedWithPendingPods", "pendingPodCount"},
+		[]string{"kueueAdmission", "queues"},
+		[]string{"kueueAdmission", "queuesMeta", "total"},
+	)
+	assertCapacityJSONArray(t, got, "kueueAdmission", "awaiting", "workloads")
+	assertCapacityJSONArray(t, got, "kueueAdmission", "rejected", "workloads")
+	assertCapacityJSONArray(t, got, "kueueAdmission", "deactivated", "workloads")
+	assertCapacityJSONArray(t, got, "kueueAdmission", "admittedWithPendingPods", "workloads")
+	assertCapacityJSONArray(t, got, "kueueAdmission", "queues")
 }

@@ -1,0 +1,397 @@
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from "vitest";
+import { renderToString } from "react-dom/server";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import type {
+  CapacityKueueAdmissionOverview,
+  CapacityQuantityObservation,
+  CapacityResourceIdentity,
+  ResourceReadCoverage,
+} from "@skyhook-io/k8s-ui";
+import {
+  formatKueueGpuResources,
+  formatKueueResourceDemand,
+  KueueAdmissionCard,
+  kueueCoverageCertainty,
+} from "./KueueAdmissionSection";
+
+const asOf = "2026-11-04T12:00:00Z";
+
+function qty(
+  resources: Record<string, string>,
+  certainty: CapacityQuantityObservation["certainty"] = "exact",
+): CapacityQuantityObservation {
+  return {
+    resources,
+    certainty,
+    sources: ["kueue.workloads.spec.podSets"],
+    asOf,
+    granularity: "aggregate_not_binpacked",
+  };
+}
+
+function refId(
+  kind: string,
+  name: string,
+  namespace?: string,
+): CapacityResourceIdentity {
+  return {
+    ref: { group: "kueue.x-k8s.io", kind, namespace, name },
+    apiVersion: "kueue.x-k8s.io/v1beta2",
+  };
+}
+
+const completeCoverage: ResourceReadCoverage = {
+  status: "complete",
+  scope: { type: "all_namespaces" },
+  read: { type: "all_namespaces" },
+  gaps: [],
+};
+
+function sampleOverview(
+  overrides: Partial<CapacityKueueAdmissionOverview> = {},
+): CapacityKueueAdmissionOverview {
+  return {
+    workloadsCoverage: completeCoverage,
+    localQueuesCoverage: completeCoverage,
+    awaiting: {
+      count: 3,
+      pendingCount: 2,
+      quotaReservedCount: 1,
+      declaredDemand: qty({ "nvidia.com/gpu": "16", cpu: "8" }),
+      reservedUsage: qty({ "nvidia.com/gpu": "4", cpu: "2" }),
+      byReason: [
+        {
+          state: "insufficient_quota",
+          attention: "waiting",
+          count: 2,
+          nativeReason: "Pending",
+          sampleMessage: "insufficient unused quota for nvidia.com/gpu",
+          declaredDemand: qty({ "nvidia.com/gpu": "16", cpu: "8" }),
+          queues: [refId("ClusterQueue", "demo-gpu-training")],
+          queuesMeta: { total: 1, returned: 1, truncated: false },
+        },
+        {
+          state: "admission_checks_pending",
+          attention: "waiting",
+          count: 1,
+          nativeReason: "Pending",
+          sampleMessage: "waiting for provisioning request",
+          reservedUsage: qty({ "nvidia.com/gpu": "4", cpu: "2" }),
+          queues: [refId("ClusterQueue", "gpu-night-819-busy")],
+          queuesMeta: { total: 1, returned: 1, truncated: false },
+        },
+      ],
+      workloads: [
+        {
+          workload: refId("Workload", "job-eval-1", "ml-research"),
+          phase: "pending",
+          admission: {
+            state: "insufficient_quota",
+            attention: "waiting",
+            blocker: {
+              code: "insufficient_quota",
+              source: "condition",
+              name: "QuotaReserved",
+              reason: "Pending",
+              message: "insufficient unused quota for nvidia.com/gpu",
+            },
+          },
+          localQueue: refId("LocalQueue", "gpu-training", "ml-research"),
+          clusterQueue: refId("ClusterQueue", "demo-gpu-training"),
+          declaredDemand: qty({ "nvidia.com/gpu": "8" }),
+          createdAt: asOf,
+        },
+      ],
+      workloadsMeta: { total: 3, returned: 1, truncated: true },
+    },
+    rejected: {
+      count: 1,
+      byReason: [
+        {
+          state: "admission_check_rejected",
+          attention: "action_needed",
+          count: 1,
+          queues: [refId("ClusterQueue", "gpu-night-819-busy")],
+          queuesMeta: { total: 1, returned: 1, truncated: false },
+        },
+      ],
+      workloads: [
+        {
+          workload: refId("Workload", "job-rejected-1", "gpu-night-819-busy"),
+          phase: "pending",
+          admission: {
+            state: "admission_check_rejected",
+            attention: "action_needed",
+            blocker: {
+              code: "admission_check_rejected",
+              source: "admission_check",
+              name: "prov-check",
+              reason: "Rejected",
+              message: "provisioning request failed",
+            },
+          },
+          localQueue: refId("LocalQueue", "busy", "gpu-night-819-busy"),
+          clusterQueue: refId("ClusterQueue", "gpu-night-819-busy"),
+          createdAt: asOf,
+        },
+      ],
+      workloadsMeta: { total: 1, returned: 1, truncated: false },
+    },
+    deactivated: {
+      count: 2,
+      byReason: [
+        {
+          state: "deactivated",
+          attention: "paused",
+          count: 1,
+          queues: [refId("ClusterQueue", "gpu-night-819-lifecycle")],
+          queuesMeta: { total: 1, returned: 1, truncated: false },
+        },
+        {
+          state: "deactivated_by_kueue",
+          attention: "action_needed",
+          count: 1,
+          queues: [refId("ClusterQueue", "gpu-night-819-busy")],
+          queuesMeta: { total: 1, returned: 1, truncated: false },
+        },
+      ],
+      workloads: [
+        {
+          workload: refId("Workload", "job-deactivated-1", "gpu-night-819-lifecycle"),
+          phase: "pending",
+          admission: {
+            state: "deactivated",
+            attention: "paused",
+            inactive: { code: "deactivated", source: "spec", name: "active" },
+          },
+          clusterQueue: refId("ClusterQueue", "gpu-night-819-lifecycle"),
+          createdAt: asOf,
+        },
+      ],
+      workloadsMeta: { total: 2, returned: 1, truncated: true },
+    },
+    admittedWithPendingPods: {
+      workloadCount: 1,
+      pendingPodCount: 2,
+      pendingPodRequests: qty({ "nvidia.com/gpu": "8" }),
+      reservedUsage: qty({ "nvidia.com/gpu": "16" }),
+      workloads: [
+        {
+          workload: refId("Workload", "jobset-pretrain", "ml-research"),
+          clusterQueue: refId("ClusterQueue", "demo-gpu-training"),
+          pendingPodCount: 2,
+          pendingPodRequests: qty({ "nvidia.com/gpu": "8" }),
+          reservedUsage: qty({ "nvidia.com/gpu": "16" }),
+          podsReadyStatus: "False",
+          createdAt: asOf,
+        },
+      ],
+      workloadsMeta: { total: 1, returned: 1, truncated: false },
+    },
+    queues: [],
+    queuesMeta: { total: 0, returned: 0, truncated: false },
+    ...overrides,
+  };
+}
+
+describe("KueueAdmissionCard", () => {
+  it("formats GPU and MIG resource keys without conflating distinct devices", () => {
+    expect(formatKueueGpuResources(qty({ "nvidia.com/gpu": "64" }))).toBe("64 GPUs");
+    expect(formatKueueGpuResources(qty({ "nvidia.com/gpu": "1" }))).toBe("1 GPU");
+    expect(
+      formatKueueGpuResources(qty({ "nvidia.com/mig-3g.40gb": "32" })),
+    ).toBe("32 MIG 3g.40gb");
+    expect(
+      formatKueueResourceDemand(qty({ cpu: "4", memory: "16Gi" })),
+    ).toEqual({ text: "4 cores · 16.0 GiB", isGpu: false });
+  });
+
+  it("renders reason-grouped table, separated Not waiting section, and Admitted Pods pending footer", () => {
+    const html = renderToString(
+      <KueueAdmissionCard overview={sampleOverview()} onOpenResource={vi.fn()} />,
+    ).replaceAll("<!-- -->", "");
+    expect(html).toContain("Kueue admission");
+    expect(html).toContain("Waiting for quota");
+    expect(html).toContain("Waiting for admission checks");
+    expect(html).toContain("16 GPUs");
+    expect(html).toContain("4 GPUs");
+    expect(html).toContain("demo-gpu-training");
+    expect(html).toContain("Not waiting (doesn&#x27;t add demand)");
+    expect(html).toContain("1 AdmissionCheck rejected");
+    expect(html).toContain("2 deactivated / on hold");
+    expect(html).toContain("Admitted, Pods pending:");
+    expect(html).toContain("Already counted in Pending pods above");
+  });
+
+  it("caps reason rows at 6 by default and expands on click", () => {
+    const manyReasons = Array.from({ length: 8 }, (_, idx) => ({
+      state: idx === 0 ? "insufficient_quota" : `reason_${idx}`,
+      attention: "waiting",
+      count: 50 - idx,
+      declaredDemand: qty({ "nvidia.com/gpu": String(8 * (50 - idx)) }),
+      queues: [
+        refId("ClusterQueue", `cq-${idx}-a`),
+        refId("ClusterQueue", `cq-${idx}-b`),
+        refId("ClusterQueue", `cq-${idx}-c`),
+      ],
+      queuesMeta: { total: 5, returned: 3, truncated: true },
+    }));
+    const overview = sampleOverview({
+      awaiting: {
+        count: 372,
+        pendingCount: 372,
+        quotaReservedCount: 0,
+        declaredDemand: qty({ "nvidia.com/gpu": "2976" }),
+        byReason: manyReasons,
+        workloads: [],
+        workloadsMeta: { total: 372, returned: 0, truncated: true },
+      },
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <KueueAdmissionCard overview={overview} onOpenResource={vi.fn()} />,
+      );
+    });
+
+    expect(container.textContent).toContain("+2 more reasons");
+    expect(container.textContent).toContain("+2");
+    expect(container.textContent).not.toContain("reason_7");
+
+    const toggle = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("+2 more reasons"),
+    );
+    expect(toggle).toBeTruthy();
+    act(() => {
+      toggle!.click();
+    });
+    expect(container.textContent).toContain("reason_7");
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it("renders honest unavailable state under workloadsError and lower-bound under partial coverage", () => {
+    const errHtml = renderToString(
+      <KueueAdmissionCard
+        overview={{
+          workloadsError: {
+            error: "insufficient permissions to list workloads",
+            error_code: "user_forbidden",
+          },
+          queues: [],
+          queuesMeta: { total: 0, returned: 0, truncated: false },
+        }}
+        onOpenResource={vi.fn()}
+      />,
+    );
+    expect(errHtml).toContain("Kueue Workloads unavailable");
+    expect(errHtml).toContain("Absence of data is not zero");
+
+    const partialCov: ResourceReadCoverage = {
+      status: "partial",
+      scope: { type: "all_namespaces" },
+      read: { type: "namespaces", namespaces: { count: 1, names: ["team-a"] } },
+      gaps: [
+        {
+          code: "user_forbidden",
+          namespaces: { count: 1, names: ["team-b"] },
+        },
+      ],
+    };
+    expect(kueueCoverageCertainty(partialCov)).toBe("lower_bound");
+    const partialHtml = renderToString(
+      <KueueAdmissionCard
+        overview={sampleOverview({
+          workloadsCoverage: partialCov,
+          admittedWithPendingPods: undefined,
+        })}
+        onOpenResource={vi.fn()}
+      />,
+    ).replaceAll("<!-- -->", "");
+    expect(partialHtml).toContain("≥3 awaiting");
+    expect(partialHtml).toContain("Unavailable (Pod visibility required — not zero)");
+  });
+
+  it("opens ClusterQueue resource drawer when clicking a queue link", () => {
+    const onOpenResource = vi.fn();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <KueueAdmissionCard
+          overview={sampleOverview()}
+          onOpenResource={onOpenResource}
+        />,
+      );
+    });
+
+    const cqButton = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent === "demo-gpu-training",
+    );
+    expect(cqButton).toBeTruthy();
+    act(() => {
+      cqButton!.click();
+    });
+    expect(onOpenResource).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "clusterqueues",
+        name: "demo-gpu-training",
+        group: "kueue.x-k8s.io",
+      }),
+    );
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it("renders non-existent LocalQueues as plain text rather than broken drawer links", () => {
+    const overview = sampleOverview({
+      awaiting: {
+        count: 1,
+        pendingCount: 1,
+        quotaReservedCount: 0,
+        byReason: [
+          {
+            state: "local_queue_missing",
+            attention: "action_needed",
+            count: 1,
+            queues: [refId("LocalQueue", "typo-lq", "team-a")],
+            queuesMeta: { total: 1, returned: 1, truncated: false },
+          },
+        ],
+        workloads: [],
+        workloadsMeta: { total: 1, returned: 0, truncated: true },
+      },
+    });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <KueueAdmissionCard overview={overview} onOpenResource={vi.fn()} />,
+      );
+    });
+
+    expect(container.textContent).toContain("team-a/typo-lq");
+    const lqButton = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent?.includes("typo-lq"),
+    );
+    expect(lqButton).toBeUndefined();
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+});
