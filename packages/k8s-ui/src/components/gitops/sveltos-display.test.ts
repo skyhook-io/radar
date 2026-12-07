@@ -6,14 +6,18 @@ import {
   SVELTOS_CONFIG_GROUP,
   formatSveltosCompactTargets,
   formatSveltosDeploysSummary,
-  sveltosSyncModeLabel,
+  formatSveltosSourceLabel,
   isSveltosOptimisticLockConflict,
   isSveltosProfileKind,
   parseSveltosTargetParam,
   stripSveltosPlanSummaryNotes,
+  sveltosClusterDeliverySegments,
+  sveltosClusterProfilesTooltip,
+  sveltosSyncModeLabel,
   sveltosDeliveryCountForState,
   sveltosPauseLabel,
   sveltosProfileApiPath,
+  sveltosProfileSyncDisplay,
   sveltosSyncBucket,
   sveltosTargetApiKey,
   sveltosTargetParam,
@@ -32,9 +36,76 @@ describe('sveltos-display', () => {
     expect(sveltosSyncBucket('delivered')).toBe('Synced')
     expect(sveltosSyncBucket('dry-run')).toBe('DryRun')
     expect(sveltosSyncBucket('wouldConflict')).toBe('DryRun')
-    expect(sveltosSyncBucket('paused')).toBe('Unknown')
+    expect(sveltosSyncBucket('paused')).toBe('Paused')
+    expect(sveltosSyncBucket(undefined, { paused: true })).toBe('Paused')
+    expect(sveltosSyncBucket('failed', { paused: true })).toBe('OutOfSync')
+    expect(sveltosSyncBucket(undefined, { noTargets: true })).toBe('NoTargets')
     expect(sveltosSyncBucket('unknown')).toBe('Unknown')
     expect(sveltosSyncBucket(undefined)).toBe('Unknown')
+  })
+
+  it('shortens referenced ConfigMap/Secret source labels and preserves Helm URLs', () => {
+    expect(formatSveltosSourceLabel({ referencedCount: 1, label: '1 referenced ConfigMap/Secret' })).toBe('1 ConfigMap/Secret')
+    expect(formatSveltosSourceLabel({ referencedCount: 3, label: '3 referenced ConfigMaps/Secrets' })).toBe('3 ConfigMaps/Secrets')
+    expect(formatSveltosSourceLabel({ referencedCount: 1 })).toBe('1 ConfigMap/Secret')
+    expect(formatSveltosSourceLabel({ referencedCount: 2 })).toBe('2 ConfigMaps/Secrets')
+    expect(formatSveltosSourceLabel({ repositoryURL: 'https://charts.example.com', label: 'https://charts.example.com' })).toBe('https://charts.example.com')
+    expect(formatSveltosSourceLabel(undefined)).toBe('')
+  })
+
+  it('derives compact state badge and single-line breakdown for Sveltos profile sync cells', () => {
+    expect(sveltosProfileSyncDisplay({ state: 'delivered', deliveryLabel: '2/2 delivered' }))
+      .toEqual({ badgeLabel: 'Delivered', badgeSeverity: 'success', breakdown: '2/2 delivered' })
+    expect(sveltosProfileSyncDisplay({ state: 'failed', deliveryLabel: '1/2 delivered · 1 failed' }))
+      .toEqual({ badgeLabel: 'Failed', badgeSeverity: 'error', breakdown: '1/2 delivered · 1 failed' })
+    expect(sveltosProfileSyncDisplay({ state: 'conflict', deliveryLabel: '0/1 delivered · 1 in conflict' }))
+      .toEqual({ badgeLabel: 'In conflict', badgeSeverity: 'error', breakdown: '0/1 delivered · 1 in conflict' })
+    expect(sveltosProfileSyncDisplay({ state: 'blocked', deliveryLabel: '1/2 delivered · 1 blocked' }))
+      .toEqual({ badgeLabel: 'Blocked', badgeSeverity: 'warning', breakdown: '1/2 delivered · 1 blocked' })
+    expect(sveltosProfileSyncDisplay({ state: 'dry-run', deliveryLabel: 'Dry run · nothing applied' }))
+      .toEqual({ badgeLabel: 'Dry run', badgeSeverity: 'neutral', breakdown: 'Nothing applied' })
+    expect(sveltosProfileSyncDisplay({ state: 'failed', deliveryLabel: 'Dry run · nothing applied · 1 needs attention' }))
+      .toEqual({ badgeLabel: 'Failed', badgeSeverity: 'error', breakdown: 'Dry run · nothing applied · 1 needs attention' })
+    expect(sveltosProfileSyncDisplay({ paused: true, deliveryLabel: 'Paused · targets not evaluated' }))
+      .toEqual({ badgeLabel: 'Paused', badgeSeverity: 'neutral', breakdown: 'Targets not evaluated' })
+    expect(sveltosProfileSyncDisplay({ noTargets: true, deliveryLabel: 'No matching clusters' }))
+      .toEqual({ badgeLabel: 'No targets', badgeSeverity: 'neutral', breakdown: 'No matching clusters' })
+    expect(sveltosProfileSyncDisplay({ state: 'failed', deliveryLabel: 'Failed' }))
+      .toEqual({ badgeLabel: 'Failed', badgeSeverity: 'error', breakdown: undefined })
+    expect(sveltosProfileSyncDisplay({ deliveryLabel: 'Cleaning up' }))
+      .toEqual({ badgeLabel: 'Cleanup', badgeSeverity: 'warning', breakdown: undefined })
+  })
+
+  it('builds problems-first semantic delivery segments and profile-count tooltips for clusters', () => {
+    expect(sveltosClusterDeliverySegments({
+      counts: { total: 10, failed: 1, conflict: 1, blocked: 1, waiting: 1, dryRun: 2, delivered: 4 },
+    })).toEqual([
+      { state: 'failed', count: 1, text: '1 failed', severity: 'error' },
+      { state: 'conflict', count: 1, text: '1 in conflict', severity: 'error' },
+      { state: 'blocked', count: 1, text: '1 blocked', severity: 'warning' },
+      { state: 'waiting', count: 1, text: '1 waiting for rollout', severity: 'neutral' },
+      { state: 'dry-run', count: 2, text: '2 dry run', severity: 'neutral' },
+      { state: 'delivered', count: 4, text: '4 delivered', severity: 'success' },
+    ])
+
+    expect(sveltosClusterDeliverySegments({
+      partial: true,
+      counts: { total: 3, failed: 2, unknown: 1 },
+    })).toEqual([
+      { state: 'failed', count: 2, text: '≥2 failed', severity: 'error' },
+      { state: 'unknown', count: 1, text: '1 unknown', severity: 'neutral' },
+    ])
+
+    expect(sveltosClusterProfilesTooltip({ profileCount: 12, unevaluatedProfiles: 1 })).toBe(
+      "1 paused profile's targets were not evaluated — actual count may be higher.",
+    )
+    expect(sveltosClusterProfilesTooltip({ profileCount: 0, unevaluatedProfiles: 2 })).toBe(
+      "2 paused profiles' targets were not evaluated — targeting could not be fully determined.",
+    )
+    expect(sveltosClusterProfilesTooltip({ profileCount: 4, profilesPartial: true, unevaluatedProfiles: 1 })).toBe(
+      "1 paused profile's targets were not evaluated; Radar couldn't read all ClusterProfiles or Profiles — actual count may be higher.",
+    )
+    expect(sveltosClusterProfilesTooltip({ profileCount: 4 })).toBeUndefined()
   })
 
   it('formats and parses both browser URL and server API target params', () => {

@@ -28,6 +28,7 @@ import {
 import { HealthStatusBadge, ReconcilingIndicator, SyncStatusBadge } from './GitOpsStatusBadge'
 import { Badge } from '../ui/Badge'
 import { Tooltip } from '../ui/Tooltip'
+import { TruncatedText } from '../ui/TruncatedText'
 import { Input } from '../ui/Input'
 import { PageHeader } from '../ui/PageHeader'
 import { SummaryTile, type SummaryTone } from '../ui/SummaryTile'
@@ -41,7 +42,14 @@ import type { ResourceCoverage } from '../../types/resource-coverage'
 import type { RadarUpgradeRequirement } from '../../types/fetch-error'
 import { BoardTableSkeleton, BoardRailSkeleton } from '../ui/BoardSkeleton'
 import { getGitOpsResourceStatus } from './detail-helpers'
-import { SVELTOS_CONFIG_GROUP, sveltosSyncBucket, type SveltosProfileOverview, type SveltosTargetState } from './sveltos-display'
+import {
+  SVELTOS_CONFIG_GROUP,
+  formatSveltosSourceLabel,
+  sveltosProfileSyncDisplay,
+  sveltosSyncBucket,
+  type SveltosProfileOverview,
+  type SveltosTargetState,
+} from './sveltos-display'
 import { isArgoAutoSyncEnabled, isArgoAutoSyncSwitchedOff, isArgoOperationInProgress, isArgoSuspendedByRadar } from '../resources/resource-utils-argo'
 import { toggleSet } from './GitOpsGraphFilterRail'
 import { useFilterState, defineFilterSchema } from '../../filter-state'
@@ -175,6 +183,8 @@ export interface GitOpsRow {
   sveltosDriftTargets?: number
   /** Why a Sveltos row has its state on one target, shown as one truncated line. */
   sveltosReason?: string
+  /** True when a Sveltos profile was evaluated and matched zero clusters. */
+  sveltosNoTargets?: boolean
   health: string
   suspended: boolean
   /**
@@ -205,6 +215,15 @@ export interface GitOpsRow {
 
 export type DestinationFilter = 'all' | 'this-cluster' | 'cross-cluster' | 'unmatched'
 
+export interface GitOpsSummaryTile {
+  key: string
+  label: string
+  value: number
+  tone: SummaryTone
+  active?: boolean
+  onClick?: () => void
+}
+
 interface SummaryTileSpec {
   key: string
   label: string
@@ -230,6 +249,8 @@ export interface GitOpsTableViewProps<ClusterRow = unknown> {
     rows: readonly ClusterRow[]
     total?: number
     coverageStatus?: ResourceCoverage['status']
+    loading?: boolean
+    summaryTiles?: readonly GitOpsSummaryTile[]
     render: (rows: readonly ClusterRow[], searchInputRef: Ref<HTMLInputElement>) => ReactNode
   }
   loading?: boolean
@@ -660,6 +681,7 @@ export function GitOpsTableView<ClusterRow = unknown>({
   // area renders skeleton rows, and the filter rail holds its loaded height
   // with section stubs — so the settled layout doesn't reflow into place.
   const applicationsLoading = Boolean(loading) && allRowsInput.length === 0
+  const clustersInitialLoading = Boolean(clusters?.loading) && (clusters?.rows.length ?? 0) === 0
   const initialLoading = applicationsLoading && !clusters?.rows.length
 
   // Header tiles unify with the facet rail: each STATUS tile toggles its own
@@ -739,20 +761,32 @@ export function GitOpsTableView<ClusterRow = unknown>({
           actions={
             <>
               {freshnessSlot}
-              {mode !== 'clusters' && summaryTiles.map((tile) => (
-                <SummaryTile
-                  key={tile.key}
-                  label={tile.label}
-                  value={tile.value}
-                  tone={tile.tone}
-                  active={tile.active}
-                  loading={applicationsLoading}
-                  onClick={() => {
-                    if (tile.active) tile.clear?.()
-                    else tile.apply?.()
-                  }}
-                />
-              ))}
+              {mode === 'clusters'
+                ? clusters?.summaryTiles?.map((tile) => (
+                    <SummaryTile
+                      key={tile.key}
+                      label={tile.label}
+                      value={tile.value}
+                      tone={tile.tone}
+                      active={tile.active}
+                      loading={clustersInitialLoading}
+                      onClick={tile.onClick}
+                    />
+                  ))
+                : summaryTiles.map((tile) => (
+                    <SummaryTile
+                      key={tile.key}
+                      label={tile.label}
+                      value={tile.value}
+                      tone={tile.tone}
+                      active={tile.active}
+                      loading={applicationsLoading}
+                      onClick={() => {
+                        if (tile.active) tile.clear?.()
+                        else tile.apply?.()
+                      }}
+                    />
+                  ))}
             </>
           }
         />
@@ -1098,6 +1132,9 @@ function GitOpsFilterSidebar({
           {((syncCounts.get('DryRun') ?? 0) > 0 || syncFilters.has('DryRun')) && (
             <GitOpsFacetButton label="Dry run" count={syncCounts.get('DryRun') ?? 0} active={syncFilters.has('DryRun')} onClick={() => onToggleSync('DryRun')} />
           )}
+          {((syncCounts.get('NoTargets') ?? 0) > 0 || syncFilters.has('NoTargets')) && (
+            <GitOpsFacetButton label="No targets" count={syncCounts.get('NoTargets') ?? 0} active={syncFilters.has('NoTargets')} onClick={() => onToggleSync('NoTargets')} />
+          )}
           <GitOpsFacetButton label="Unknown" count={syncCounts.get('Unknown') ?? 0} active={syncFilters.has('Unknown')} onClick={() => onToggleSync('Unknown')} />
         </GitOpsFilterSection>}
 
@@ -1429,17 +1466,48 @@ function GitOpsTable({
   argoResumeBlockedReason?: string
 }) {
   const showActions = !!onRowAction
+  const hasSveltos = rows.some((row) => row.tool === 'sveltos')
+  const hasNonSveltos = rows.some((row) => row.tool !== 'sveltos')
+  const colWidths = hasSveltos
+    ? hasNonSveltos
+      ? {
+          application: showActions ? 'w-[15%]' : 'w-[18%]',
+          project: 'w-[8%]',
+          sync: 'w-[21%]',
+          health: 'w-[10%] @max-[1400px]/gitops-table:w-32',
+          source: showDestination ? 'w-[19%]' : 'w-[28%]',
+          destination: 'w-[12%]',
+          activity: 'w-[9%]',
+        }
+      : {
+          application: showActions ? 'w-[16%]' : 'w-[18%]',
+          project: 'w-[8%]',
+          sync: 'w-[24%]',
+          health: 'w-[8%]',
+          source: showDestination ? 'w-[18%]' : 'w-[28%]',
+          destination: 'w-[11%]',
+          activity: 'w-[9%]',
+        }
+    : {
+        application: showActions ? 'w-[16%]' : 'w-[22%]',
+        project: 'w-[9%]',
+        sync: 'w-[9%] @max-[1400px]/gitops-table:w-[8.75rem]',
+        health: 'w-[9%] @max-[1400px]/gitops-table:w-32',
+        source: showDestination ? 'w-[20%]' : 'w-[28%]',
+        destination: 'w-[14%]',
+        activity: 'w-[10%]',
+      }
   return (
     <table className="w-full min-w-[1040px] table-fixed border-separate border-spacing-0 text-sm">
       <thead className="sticky top-0 z-10 bg-theme-base">
         <tr>
-          <SortableTh label="Application" sortKey="name" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className={showActions ? 'w-[16%]' : 'w-[22%]'} />
-          <SortableTh label="Project" sortKey="project" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className="w-[9%]" />
-          <SortableTh label="Sync" sortKey="sync" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className="w-[9%] @max-[1400px]/gitops-table:w-[8.75rem]" />
-          <SortableTh label="Health" sortKey="health" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className="w-[9%] @max-[1400px]/gitops-table:w-32" />
-          <th className={clsx(TH_CLASS, showDestination ? 'w-[20%]' : 'w-[28%]')}>Source</th>
-          {showDestination && <th className={clsx(TH_CLASS, 'w-[14%]')}>Destination</th>}
-          <SortableTh label="Activity" sortKey="lastSync" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className="w-[10%]" />
+          <SortableTh label="Application" sortKey="name" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className={colWidths.application} />
+          <SortableTh label="Project" sortKey="project" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className={colWidths.project} />
+          <SortableTh label="Sync" sortKey="sync" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className={colWidths.sync} />
+          <SortableTh label="Health" sortKey="health" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className={colWidths.health} />
+          <th className={clsx(TH_CLASS, colWidths.source)}>Source</th>
+          {showDestination && <th className={clsx(TH_CLASS, colWidths.destination)}>Destination</th>}
+          <SortableTh label="Activity" sortKey="lastSync" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className={colWidths.activity} />
           {showActions && (
             <th className={clsx(TH_CLASS, 'w-[6%] text-right')}>
               <span className="sr-only">Actions</span>
@@ -1500,20 +1568,7 @@ function GitOpsTable({
               <TableCell>{row.project || '-'}</TableCell>
               <TableCell>
                 {row.tool === 'sveltos'
-                  ? (
-                    <div>
-                      <div className="flex flex-wrap items-center gap-1">
-                        <span className={clsx('text-xs', row.sveltosFailedTargets ? 'font-medium text-semantic-error' : 'text-theme-text-secondary')}>{row.sync}</span>
-                        {row.sveltosRolloutHalted && <Badge severity="alert" size="sm">Rollout halted</Badge>}
-                        {(row.sveltosDriftTargets ?? 0) > 0 && <Badge severity="warning" size="sm">{row.sveltosDriftTargets} drifted</Badge>}
-                      </div>
-                      {row.sveltosReason && (
-                        <span className="block max-w-[16rem] truncate text-[11px] text-theme-text-tertiary" title={row.sveltosReason}>
-                          {row.sveltosReason}
-                        </span>
-                      )}
-                    </div>
-                  )
+                  ? <SveltosSyncCell row={row} />
                   : row.terminating
                   ? <span className="text-[11px] text-theme-text-tertiary">—</span>
                   : (
@@ -1524,13 +1579,23 @@ function GitOpsTable({
                   )}
               </TableCell>
               <TableCell>
-                {row.tool === 'sveltos' ? null : row.terminating
+                {row.tool === 'sveltos'
+                  ? (
+                    <Tooltip content="Sveltos reports delivery, not workload health">
+                      <span className="text-xs text-theme-text-tertiary">—</span>
+                    </Tooltip>
+                  )
+                  : row.terminating
                   ? <span className="text-[11px] text-theme-text-tertiary">—</span>
                   : <HealthStatusBadge health={row.health as any} />}
               </TableCell>
               <TableCell>
                 <div className="truncate text-theme-text-primary">{row.repository || row.chart || '-'}</div>
-                <div className="truncate text-xs text-theme-text-tertiary">{[row.targetRevision, row.path || row.chart].filter(Boolean).join(' · ') || '-'}</div>
+                {(() => {
+                  const detail = [row.targetRevision, row.path || row.chart].filter(Boolean).join(' · ')
+                  if (row.tool === 'sveltos' && !detail) return null
+                  return <div className="truncate text-xs text-theme-text-tertiary">{detail || '-'}</div>
+                })()}
               </TableCell>
               {showDestination && (
                 <TableCell>
@@ -1556,6 +1621,30 @@ function GitOpsTable({
         })}
       </tbody>
     </table>
+  )
+}
+
+function SveltosSyncCell({ row }: { row: GitOpsRow }) {
+  const { badgeLabel, badgeSeverity, breakdown } = sveltosProfileSyncDisplay({
+    state: row.sveltosState,
+    deliveryLabel: row.sync,
+    paused: row.suspended,
+    noTargets: row.sveltosNoTargets,
+  })
+  return (
+    <div className="min-w-0 space-y-0.5">
+      <div className="flex flex-wrap items-center gap-1">
+        <Badge severity={badgeSeverity} size="sm" className="shrink-0">{badgeLabel}</Badge>
+        {row.sveltosRolloutHalted && <Badge severity="alert" size="sm" className="shrink-0">Rollout halted</Badge>}
+        {(row.sveltosDriftTargets ?? 0) > 0 && <Badge severity="warning" size="sm" className="shrink-0">{row.sveltosDriftTargets} drifted</Badge>}
+      </div>
+      {breakdown && (
+        <TruncatedText text={breakdown} className="text-xs text-theme-text-secondary" />
+      )}
+      {row.sveltosReason && (
+        <TruncatedText text={row.sveltosReason} className="text-[11px] text-theme-text-tertiary" />
+      )}
+    </div>
   )
 }
 
@@ -1754,17 +1843,8 @@ function GitOpsTile({
         </div>
         <div className="flex flex-wrap gap-1.5">
           {row.tool === 'sveltos' ? (
-            <div className="w-full space-y-0.5">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className={clsx('text-xs', row.sveltosFailedTargets ? 'font-medium text-semantic-error' : 'text-theme-text-secondary')}>{row.sync}</span>
-                {row.sveltosRolloutHalted && <Badge severity="alert" size="sm">Rollout halted</Badge>}
-                {(row.sveltosDriftTargets ?? 0) > 0 && <Badge severity="warning" size="sm">{row.sveltosDriftTargets} drifted</Badge>}
-              </div>
-              {row.sveltosReason && (
-                <span className="block truncate text-[11px] text-theme-text-tertiary" title={row.sveltosReason}>
-                  {row.sveltosReason}
-                </span>
-              )}
+            <div className="w-full">
+              <SveltosSyncCell row={row} />
             </div>
           ) : row.terminating ? (
             <span className="badge border border-orange-500/40 bg-orange-500/15 text-orange-400" title="Pending deletion — finalizers still running">
@@ -1994,7 +2074,9 @@ function canSuspend(row: GitOpsRow): boolean {
 // row's Sync cell reads as delivery counts; its bucket comes from its worst
 // target.
 export function gitOpsSyncState(row: GitOpsRow): string {
-  return row.tool === 'sveltos' ? sveltosSyncBucket(row.sveltosState) : row.sync
+  return row.tool === 'sveltos'
+    ? sveltosSyncBucket(row.sveltosState, { paused: row.suspended, noTargets: row.sveltosNoTargets })
+    : row.sync
 }
 
 // Natural direction per column, used the first time a column is clicked: the
@@ -2045,7 +2127,7 @@ function urgencyRank(row: GitOpsRow): number {
 }
 
 function syncRank(sync: string) {
-  return ({ OutOfSync: 0, Reconciling: 1, Unknown: 2, DryRun: 3, Synced: 4 } as Record<string, number>)[sync] ?? 2
+  return ({ OutOfSync: 0, Reconciling: 1, Unknown: 2, DryRun: 3, NoTargets: 4, Paused: 5, Synced: 6 } as Record<string, number>)[sync] ?? 2
 }
 
 function modeLabel(mode: GitOpsMode) {
@@ -2189,9 +2271,10 @@ export function sveltosOverviewToGitOpsRow(profile: SveltosProfileOverview): Git
     sveltosRolloutHalted: Boolean(profile.rolloutHaltedBy?.length),
     sveltosDriftTargets: profile.driftTargets ?? 0,
     sveltosReason: scoped?.reason ? scoped.reason.split('\n').find(line => line.trim())?.trim() : undefined,
+    sveltosNoTargets: !scoped && !profile.targetsNotEvaluated && !profile.paused && profile.targetCount === 0 && !profile.boardState,
     health: '',
     suspended: profile.paused,
-    repository: profile.source.label || profile.source.repositoryURL || '',
+    repository: formatSveltosSourceLabel(profile.source),
     targetRevision: profile.source.chartVersion ?? '',
     path: '',
     chart: profile.source.chartName ?? '',

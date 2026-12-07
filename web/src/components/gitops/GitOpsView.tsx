@@ -47,6 +47,7 @@ import {
   SVELTOS_CLUSTER_GROUP,
   SVELTOS_CAPI_GROUP,
   SveltosClusterTable,
+  buildSveltosClusterSummaryTiles,
   parseArgoRollbackID,
   radarUpgradeNoteText,
   toggleSet,
@@ -533,6 +534,17 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     </>
   ) : undefined
 
+  const clusterQuery = searchParams.get('q') ?? ''
+  const clusterState = searchParams.get('state') ?? undefined
+  const updateClusterFilter = (nextQuery: string, nextState?: string) => {
+    const params = new URLSearchParams(searchParams)
+    if (nextQuery) params.set('q', nextQuery)
+    else params.delete('q')
+    if (nextState) params.set('state', nextState)
+    else params.delete('state')
+    setSearchParams(params, { replace: nextState === clusterState })
+  }
+
   return (
     <>
       <SharedGitOpsTableView
@@ -554,6 +566,14 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
           rows: sveltosClusterRows,
           total: sveltosOverview.data?.totalRegistrations,
           coverageStatus: clusterCoverage?.inventory,
+          loading: clustersLoading,
+          summaryTiles: buildSveltosClusterSummaryTiles(sveltosClusterRows, {
+            coverageStatus: clusterCoverage?.inventory,
+            activeState: clusterState,
+            hasQuery: Boolean(clusterQuery),
+            onSelectState: (nextState) => updateClusterFilter(clusterQuery, nextState),
+            onClear: () => updateClusterFilter('', undefined),
+          }),
           render: (clusterRows, searchInputRef) => <SveltosClusterTable
             rows={clusterRows}
             coverageStatus={clusterCoverage?.inventory ?? (sveltosOverview.isError ? 'unknown' : 'complete')}
@@ -562,16 +582,9 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
             totalRegistrations={sveltosOverview.data?.totalRegistrations}
             loading={clustersLoading}
             filter={{
-              query: searchParams.get('q') ?? '',
-              state: searchParams.get('state') ?? undefined,
-              onChange: (query, state) => {
-                const params = new URLSearchParams(searchParams)
-                if (query) params.set('q', query)
-                else params.delete('q')
-                if (state) params.set('state', state)
-                else params.delete('state')
-                setSearchParams(params, { replace: state === (searchParams.get('state') ?? undefined) })
-              },
+              query: clusterQuery,
+              state: clusterState,
+              onChange: updateClusterFilter,
             }}
             searchInputRef={searchInputRef}
             onClearNamespaces={namespaces.length > 0 ? onClearNamespaces : undefined}

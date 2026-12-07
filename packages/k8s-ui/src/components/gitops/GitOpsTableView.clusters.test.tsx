@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import { GitOpsTableView } from './GitOpsTableView'
-import { SveltosClusterTable } from './SveltosClusterTable'
+import { SveltosClusterTable, buildSveltosClusterSummaryTiles } from './SveltosClusterTable'
 import { SVELTOS_CLUSTER_GROUP, type SveltosRegistrationOverview } from './sveltos-display'
 
 const spokeBNotReady: SveltosRegistrationOverview = {
@@ -130,6 +130,141 @@ it('shows registration truncation total and unevaluated paused profiles without 
     expect(host.querySelector('tbody tr td:nth-child(6)')?.textContent).toBe("2 paused profiles' targets not evaluated")
   } finally {
     await act(async () => root.unmount())
+    vi.unstubAllGlobals()
+  }
+})
+
+it('renders semantic-toned delivery segments, profile lower-bound tooltips, sortable headers, and cluster header KPI tiles', async () => {
+  const mgmtClean: SveltosRegistrationOverview = {
+    ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'mgmt', name: 'mgmt' },
+    registered: true,
+    ready: true,
+    disconnected: false,
+    connectionStatus: 'Healthy',
+    kubernetesVersion: 'v1.35.9-eks-91f89a9',
+    profileCount: 0,
+    unevaluatedProfiles: 1,
+    counts: { total: 0 },
+    deliveryLabel: "1 paused profile's targets not evaluated",
+    hasDeliveryProblem: false,
+  }
+  const spokeAWithUnevaluated: SveltosRegistrationOverview = {
+    ...spokeAHealthy,
+    unevaluatedProfiles: 1,
+  }
+  const rows: SveltosRegistrationOverview[] = [spokeBNotReady, spokeAWithUnevaluated, mgmtClean]
+  const host = document.createElement('div')
+  document.body.append(host)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const root = createRoot(host)
+  const clusterNames = () => [...host.querySelectorAll('tbody a')].map(el => el.textContent)
+  const sortButton = (label: string) => [...host.querySelectorAll('thead th button')].find(el => el.textContent === label)!
+  let activeState: string | undefined
+  const renderWithTiles = async () => {
+    await act(async () => root.render(
+      <GitOpsTableView
+        rows={[]}
+        counts={{}}
+        mode="clusters"
+        onRowClick={() => {}}
+        clusters={{
+          rows,
+          coverageStatus: 'complete',
+          summaryTiles: buildSveltosClusterSummaryTiles(rows, {
+            coverageStatus: 'complete',
+            activeState,
+            onSelectState: (next) => { activeState = next },
+            onClear: () => { activeState = undefined },
+          }),
+          render: (clusterRows, ref) => (
+            <SveltosClusterTable
+              rows={clusterRows}
+              coverageStatus="complete"
+              filter={{
+                query: '',
+                state: activeState,
+                onChange: (_q, nextState) => { activeState = nextState },
+              }}
+              searchInputRef={ref}
+              renderCluster={({ ref }) => <a href={`/test/${ref.name}`}>{ref.namespace}/{ref.name}</a>}
+            />
+          ),
+        }}
+      />,
+    ))
+  }
+
+  try {
+    await renderWithTiles()
+
+    // Header KPI tiles render for Clusters scope with accurate counts.
+    const buttons = [...host.querySelectorAll('button')]
+    const tile = (text: string) => buttons.find(el => el.textContent === text)
+    expect(tile('3Clusters')).toBeDefined()
+    expect(tile('2Connected')).toBeDefined()
+    expect(tile('1Not connected')).toBeDefined()
+    expect(tile('2With delivery problems')).toBeDefined()
+
+    // Clicking a KPI tile filters the cluster list; clicking Clusters clears it.
+    await act(async () => tile('1Not connected')!.click())
+    await renderWithTiles()
+    expect(clusterNames()).toEqual(['fleet/spoke-b'])
+    await act(async () => [...host.querySelectorAll('button')].find(el => el.textContent === '3Clusters')!.click())
+    await renderWithTiles()
+    expect(clusterNames()).toEqual(['fleet/spoke-b', 'fleet/spoke-a', 'mgmt/mgmt'])
+
+    // Delivery cell renders semantic-toned segments (red failed/conflict, warning blocked, emerald delivered).
+    const spokeARow = [...host.querySelectorAll('tbody tr')].find(tr => tr.textContent?.includes('fleet/spoke-a'))!
+    const spokeADelivery = spokeARow.querySelector('td:nth-child(6)')!
+    expect(spokeADelivery.textContent).toBe('2 failed · 1 in conflict · 3 dry run · 6 delivered')
+    const failedSpan = [...spokeADelivery.querySelectorAll('span')].find(s => s.textContent === '2 failed')!
+    const deliveredSpan = [...spokeADelivery.querySelectorAll('span')].find(s => s.textContent === '6 delivered')!
+    expect(failedSpan.className).toContain('text-red-')
+    expect(deliveredSpan.className).toContain('text-emerald-')
+
+    const spokeBRow = [...host.querySelectorAll('tbody tr')].find(tr => tr.textContent?.includes('fleet/spoke-b'))!
+    const blockedSpan = [...spokeBRow.querySelectorAll('td:nth-child(6) span')].find(s => s.textContent === '1 blocked')!
+    expect(blockedSpan.className).toContain('text-warning-text')
+
+    // Profiles cell wraps ≥N and Unknown in a Tooltip trigger (cursor-help) with explanation on hover.
+    vi.useFakeTimers()
+    const profilesTrigger = spokeARow.querySelector('td:nth-child(5) .cursor-help')!
+    expect(profilesTrigger.textContent).toBe('≥12')
+    await act(async () => {
+      profilesTrigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      vi.advanceTimersByTime(350)
+    })
+    expect(document.body.querySelector('[role="tooltip"]')?.textContent).toContain("1 paused profile's targets were not evaluated")
+    vi.useRealTimers()
+
+    // Search input uses shared Input (autoCorrect="off") with a leading search icon.
+    const searchInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter managed clusters"]')!
+    expect(searchInput.getAttribute('autocorrect')).toBe('off')
+    expect(searchInput.parentElement?.querySelector('svg')).not.toBeNull()
+
+    // Sortable headers work across Cluster, Profiles, Delivery problems, Kubernetes, Connection (3-state cycle).
+    await act(async () => sortButton('Cluster').click())
+    expect(clusterNames()).toEqual(['fleet/spoke-a', 'fleet/spoke-b', 'mgmt/mgmt'])
+    await act(async () => sortButton('Cluster').click())
+    expect(clusterNames()).toEqual(['mgmt/mgmt', 'fleet/spoke-b', 'fleet/spoke-a'])
+    await act(async () => sortButton('Cluster').click())
+    expect(clusterNames()).toEqual(['fleet/spoke-b', 'fleet/spoke-a', 'mgmt/mgmt'])
+
+    await act(async () => sortButton('Delivery').click())
+    expect(clusterNames()).toEqual(['fleet/spoke-a', 'fleet/spoke-b', 'mgmt/mgmt'])
+
+    await act(async () => sortButton('Profiles').click())
+    expect(clusterNames()).toEqual(['fleet/spoke-a', 'fleet/spoke-b', 'mgmt/mgmt'])
+
+    await act(async () => sortButton('Kubernetes').click())
+    expect(clusterNames()).toEqual(['fleet/spoke-b', 'fleet/spoke-a', 'mgmt/mgmt'])
+
+    await act(async () => sortButton('Connection').click())
+    expect(clusterNames()).toEqual(['fleet/spoke-b', 'fleet/spoke-a', 'mgmt/mgmt'])
+  } finally {
+    vi.useRealTimers()
+    await act(async () => root.unmount())
+    host.remove()
     vi.unstubAllGlobals()
   }
 })

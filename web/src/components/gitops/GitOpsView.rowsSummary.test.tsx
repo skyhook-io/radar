@@ -162,7 +162,8 @@ it('loads Sveltos rows from one GET /api/sveltos/overview?include=profiles,regis
       expect(host.textContent).toContain('guardrails-next')
     })
     expect(host.textContent).toContain('0/2 delivered · 1 failed · 1 not started')
-    expect(host.textContent).toContain('Dry run · nothing applied')
+    expect(host.textContent).toContain('Dry run')
+    expect(host.textContent).toContain('Nothing applied')
     // Zero raw /api/resources list calls for Sveltos kinds.
     expect(lists).not.toHaveBeenCalled()
     // Exactly one /api/sveltos/overview call with profiles and registrations.
@@ -527,6 +528,16 @@ it('keeps Clusters and its filters through a scope refetch and a detail round tr
     await contains('Clusters2')
     expect(lists).not.toHaveBeenCalled()
     await act(async () => button('Clusters2')!.click())
+    expect(location()).toBe('/gitops?namespaces=fleet&view=clusters')
+    // Clusters scope renders KPI tiles in the GitOps page header.
+    expect(button('2Clusters')).toBeDefined()
+    expect(button('2Connected')).toBeDefined()
+    expect(button('0Not connected')).toBeDefined()
+    expect(button('2With delivery problems')).toBeDefined()
+    // Clicking a cluster KPI tile toggles the corresponding URL state filter.
+    await act(async () => button('2With delivery problems')!.click())
+    expect(location()).toBe('/gitops?namespaces=fleet&view=clusters&state=delivery')
+    await act(async () => button('2With delivery problems')!.click())
     expect(location()).toBe('/gitops?namespaces=fleet&view=clusters')
     const spokeB = [...host.querySelectorAll('tbody tr')].find(row => row.textContent?.includes('fleet/spoke-b'))
     expect(spokeB?.querySelector('a')?.getAttribute('href')).toBe(`/gitops/detail/sveltosclusters/fleet/spoke-b?apiGroup=${SVELTOS_CLUSTER_GROUP}&namespaces=fleet`)

@@ -693,7 +693,10 @@ export function isSveltosProfileKind(kind: string, group: string | undefined): b
   return group === SVELTOS_CONFIG_GROUP && (kind === 'clusterprofiles' || kind === 'profiles')
 }
 
-export function sveltosSyncBucket(state: SveltosTargetState | undefined): string {
+export function sveltosSyncBucket(
+  state: SveltosTargetState | undefined,
+  options?: { paused?: boolean; noTargets?: boolean },
+): string {
   switch (state) {
     case 'failed':
     case 'conflict':
@@ -709,7 +712,11 @@ export function sveltosSyncBucket(state: SveltosTargetState | undefined): string
     case 'wouldConflict':
     case 'dry-run':
       return 'DryRun'
+    case 'paused':
+      return 'Paused'
     default:
+      if (options?.paused) return 'Paused'
+      if (options?.noTargets) return 'NoTargets'
       return 'Unknown'
   }
 }
@@ -1020,4 +1027,121 @@ export function sveltosClusterGitOpsPath(
   const group = ref.group || (ref.kind === 'Cluster' ? SVELTOS_CAPI_GROUP : SVELTOS_CLUSTER_GROUP)
   const params = new URLSearchParams({ apiGroup: group })
   return `/gitops/detail/${plural}/${encodeURIComponent(ref.namespace || '_')}/${encodeURIComponent(ref.name)}?${params}`
+}
+
+const REFERENCED_CM_SECRET_RE = /^(\d+)\s+referenced\s+(ConfigMaps?\/Secrets?)$/i
+
+export function formatSveltosSourceLabel(source: SveltosProfileSource | undefined): string {
+  if (!source) return ''
+  const raw = (source.label || source.repositoryURL || '').trim()
+  if (raw) {
+    const match = REFERENCED_CM_SECRET_RE.exec(raw)
+    if (match) return `${match[1]} ${match[2]}`
+    return raw
+  }
+  if (source.referencedCount && source.referencedCount > 0) {
+    return source.referencedCount === 1
+      ? '1 ConfigMap/Secret'
+      : `${source.referencedCount} ConfigMaps/Secrets`
+  }
+  return ''
+}
+
+export interface SveltosProfileSyncDisplay {
+  badgeLabel: string
+  badgeSeverity: BadgeSeverity
+  breakdown?: string
+}
+
+export function sveltosProfileSyncDisplay(options: {
+  state?: SveltosTargetState
+  deliveryLabel: string
+  paused?: boolean
+  noTargets?: boolean
+}): SveltosProfileSyncDisplay {
+  const raw = options.deliveryLabel.trim()
+  let badgeLabel: string
+  let badgeSeverity: BadgeSeverity
+  if (options.state) {
+    badgeLabel = SVELTOS_STATE_LABEL[options.state]
+    badgeSeverity = SVELTOS_STATE_TONE[options.state].badge
+  } else if (options.paused) {
+    badgeLabel = SVELTOS_STATE_LABEL.paused
+    badgeSeverity = SVELTOS_STATE_TONE.paused.badge
+  } else if (options.noTargets) {
+    badgeLabel = 'No targets'
+    badgeSeverity = 'neutral'
+  } else if (raw === 'Cleaning up') {
+    badgeLabel = SVELTOS_STATE_LABEL.cleanup
+    badgeSeverity = SVELTOS_STATE_TONE.cleanup.badge
+  } else {
+    badgeLabel = SVELTOS_STATE_LABEL.unknown
+    badgeSeverity = SVELTOS_STATE_TONE.unknown.badge
+  }
+
+  let breakdown: string | undefined
+  if (raw && raw.toLowerCase() !== badgeLabel.toLowerCase() && !(badgeLabel === SVELTOS_STATE_LABEL.cleanup && raw === 'Cleaning up')) {
+    const prefix = `${badgeLabel} · `
+    if (raw.toLowerCase().startsWith(prefix.toLowerCase())) {
+      const rest = raw.slice(prefix.length).trim()
+      breakdown = rest ? rest.charAt(0).toUpperCase() + rest.slice(1) : undefined
+    } else {
+      breakdown = raw
+    }
+  }
+  return { badgeLabel, badgeSeverity, breakdown }
+}
+
+export interface SveltosDeliverySegment {
+  state: SveltosRowTargetState
+  count: number
+  text: string
+  severity: BadgeSeverity
+}
+
+export function sveltosClusterDeliverySegments(
+  row: Pick<SveltosRegistrationOverview, 'counts' | 'partial' | 'profilesPartial'>,
+): SveltosDeliverySegment[] {
+  const counts = row.counts
+  if (!counts) return []
+  const incomplete = Boolean(row.partial || row.profilesPartial)
+  const segments: SveltosDeliverySegment[] = []
+  const push = (state: SveltosRowTargetState, count: number) => {
+    if (count <= 0) return
+    const prefix = incomplete && state !== 'unknown' ? '≥' : ''
+    const label = state === 'cleanup' ? 'cleaning up' : SVELTOS_STATE_LABEL[state].toLowerCase()
+    segments.push({
+      state,
+      count,
+      text: `${prefix}${count} ${label}`,
+      severity: SVELTOS_STATE_TONE[state].badge,
+    })
+  }
+  for (const state of SVELTOS_STATE_ORDER) {
+    push(state, sveltosDeliveryCountForState(counts, state))
+  }
+  push('cleanup', counts.cleanup ?? 0)
+  return segments
+}
+
+export function sveltosClusterProfilesTooltip(
+  row: Pick<SveltosRegistrationOverview, 'profileCount' | 'profilesPartial' | 'unevaluatedProfiles'>,
+): string | undefined {
+  const parts: string[] = []
+  const unevaluated = row.unevaluatedProfiles ?? 0
+  if (unevaluated > 0) {
+    parts.push(
+      unevaluated === 1
+        ? "1 paused profile's targets were not evaluated"
+        : `${unevaluated} paused profiles' targets were not evaluated`,
+    )
+  }
+  if (row.profilesPartial) {
+    parts.push("Radar couldn't read all ClusterProfiles or Profiles")
+  }
+  if (parts.length === 0) return undefined
+  const suffix = (row.profileCount ?? 0) > 0
+    ? ' — actual count may be higher.'
+    : ' — targeting could not be fully determined.'
+  return `${parts.join('; ')}${suffix}`
 }

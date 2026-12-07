@@ -26,7 +26,7 @@ import {
   formatSveltosDeploysSummary,
   gitOpsRouteForKind,
   gitOpsRouteForOwner,
-  humanizeSveltosSyncMode,
+  sveltosSyncModeLabel,
   isSveltosClusterTarget,
   kindToPluralWithGroup,
   radarUpgradeNoteText,
@@ -359,7 +359,7 @@ function ProfileGlanceStrip({
           </span>
         </div>
         <div className="mt-1.5 truncate text-sm font-semibold text-theme-text-primary">
-          {humanizeSveltosSyncMode(detail.syncMode)}
+          {(sveltosSyncModeLabel(detail.syncMode) ?? 'Unknown')}
         </div>
         <div className="mt-1 truncate text-[11px] text-theme-text-tertiary" title={rolloutMeta || detail.modeNote}>
           {rolloutMeta || detail.modeNote || 'Default rollout settings'}
@@ -565,7 +565,7 @@ export function SveltosProfileDetail({
         <GitOpsDetailFact label="Targets" value="List shortened" />
       ) : null}
       {compactDeploys && <GitOpsDetailFact label="Deploys" value={compactDeploys} />}
-      <GitOpsDetailFact label="Sync mode" value={humanizeSveltosSyncMode(detail.syncMode)} />
+      <GitOpsDetailFact label="Sync mode" value={(sveltosSyncModeLabel(detail.syncMode) ?? 'Unknown')} />
       {rolloutFact && <GitOpsDetailFact label="Rollout" value={rolloutFact} />}
       {detail.dependsOn && detail.dependsOn.length > 0 && (
         <GitOpsDetailFact

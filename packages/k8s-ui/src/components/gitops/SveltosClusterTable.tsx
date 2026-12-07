@@ -1,15 +1,21 @@
-import { useState, type ReactNode, type Ref } from 'react'
+import { Fragment, useCallback, useMemo, useState, type ReactNode, type Ref } from 'react'
 import { clsx } from 'clsx'
-import { Badge } from '../ui/Badge'
+import { Search } from 'lucide-react'
+import { Badge, type BadgeSeverity } from '../ui/Badge'
 import { BoardTableSkeleton } from '../ui/BoardSkeleton'
+import { Input } from '../ui/Input'
 import { TimeValue } from '../ui/ScheduleValue'
-import { TH_CLASS } from '../ui/SortableTh'
+import { SortableTh, TH_CLASS, type SortDir } from '../ui/SortableTh'
+import { Tooltip } from '../ui/Tooltip'
 import { TABLE_DENSITY } from '../ui/table-density'
 import type { StatusTone } from '../ui/status-tone'
 import type { ResourceCoverage } from '../../types/resource-coverage'
 import { boundedCountLabel } from '../../utils/resource-coverage'
+import type { GitOpsSummaryTile } from './GitOpsTableView'
 import {
+  sveltosClusterDeliverySegments,
   sveltosClusterKey,
+  sveltosClusterProfilesTooltip,
   type SveltosRegistrationOverview,
 } from './sveltos-display'
 import { SveltosStateFilter } from './SveltosStateFilter'
@@ -28,7 +34,136 @@ const filters = [
   { state: 'paused', label: 'paused', tone: 'neutral', matches: (row: SveltosRegistrationOverview) => Boolean(row.paused) },
 ] as const satisfies readonly { state: string; label: string; tone: StatusTone; matches: (row: SveltosRegistrationOverview) => boolean }[]
 
-const columns = ['Cluster', 'Connection', 'Kubernetes', 'Mode', 'Profiles', 'Delivery']
+export type SveltosClusterFilterState = (typeof filters)[number]['state']
+
+export function buildSveltosClusterSummaryTiles(
+  rows: readonly SveltosRegistrationOverview[],
+  options?: {
+    coverageStatus?: ResourceCoverage['status']
+    activeState?: string
+    hasQuery?: boolean
+    onSelectState?: (state: SveltosClusterFilterState | undefined) => void
+    onClear?: () => void
+  },
+): GitOpsSummaryTile[] {
+  const connected = rows.filter(isConnected).length
+  const notConnected = rows.filter(row => Boolean(row.disconnected)).length
+  const deliveryProblems = rows.filter(row => Boolean(row.hasDeliveryProblem)).length
+  const activeState = options?.activeState
+  const onSelectState = options?.onSelectState
+  const toggle = (target: SveltosClusterFilterState) =>
+    onSelectState ? () => onSelectState(activeState === target ? undefined : target) : undefined
+
+  return [
+    {
+      key: 'clusters',
+      label: options?.coverageStatus === 'partial' ? 'Observed Clusters' : 'Clusters',
+      value: rows.length,
+      tone: 'neutral',
+      active: !activeState && !options?.hasQuery,
+      onClick: options?.onClear ?? (onSelectState ? () => onSelectState(undefined) : undefined),
+    },
+    {
+      key: 'connected',
+      label: 'Connected',
+      value: connected,
+      tone: 'success',
+      active: activeState === 'ready',
+      onClick: toggle('ready'),
+    },
+    {
+      key: 'notConnected',
+      label: 'Not connected',
+      value: notConnected,
+      tone: 'error',
+      active: activeState === 'disconnected',
+      onClick: toggle('disconnected'),
+    },
+    {
+      key: 'deliveryProblems',
+      label: 'With delivery problems',
+      value: deliveryProblems,
+      tone: 'warning',
+      active: activeState === 'delivery',
+      onClick: toggle('delivery'),
+    },
+  ]
+}
+
+type ClusterSortKey = 'cluster' | 'connection' | 'kubernetes' | 'profiles' | 'problems'
+
+const CLUSTER_SORT_DEFAULT_DIR: Record<ClusterSortKey, SortDir> = {
+  cluster: 'asc',
+  connection: 'asc',
+  kubernetes: 'desc',
+  profiles: 'desc',
+  problems: 'desc',
+}
+
+const DELIVERY_SEGMENT_CLASS: Record<BadgeSeverity, string> = {
+  error: 'font-medium text-red-600 dark:text-red-400',
+  alert: 'font-medium text-orange-600 dark:text-orange-400',
+  warning: 'font-medium text-warning-text',
+  info: 'text-sky-600 dark:text-sky-400',
+  success: 'text-emerald-700 dark:text-emerald-400',
+  neutral: 'text-theme-text-secondary',
+}
+
+function clusterDisplayName(row: SveltosRegistrationOverview): string {
+  return `${row.ref.namespace}/${row.ref.name}`
+}
+
+function connectionRank(row: SveltosRegistrationOverview): number {
+  if (row.connectionStatus === 'Down') return 0
+  if (row.disconnected || row.ready === false) return 1
+  if (isConnectionUnknown(row)) return 2
+  return 3
+}
+
+function compareKubernetesVersion(a: string | undefined, b: string | undefined): number {
+  if (!a && !b) return 0
+  if (!a) return -1
+  if (!b) return 1
+  const parse = (v: string) => {
+    const m = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(v.trim())
+    return m ? [Number(m[1]), Number(m[2] ?? 0), Number(m[3] ?? 0)] : null
+  }
+  const pa = parse(a)
+  const pb = parse(b)
+  if (pa && pb) {
+    for (let i = 0; i < 3; i++) {
+      if (pa[i] !== pb[i]) return pa[i] - pb[i]
+    }
+  }
+  return a.localeCompare(b)
+}
+
+function profileSortValue(row: SveltosRegistrationOverview): number {
+  const count = row.profileCount ?? 0
+  const incomplete = Boolean(row.profilesPartial) || (row.unevaluatedProfiles ?? 0) > 0
+  return incomplete && !count ? -1 : count
+}
+
+function deliveryProblemScore(row: SveltosRegistrationOverview): [number, number, number] {
+  const c = row.counts
+  if (!c) {
+    return [row.hasDeliveryProblem ? 1 : 0, 0, row.hasDeliveryProblem ? 1 : 0]
+  }
+  const severe = (c.failed ?? 0) + (c.conflict ?? 0)
+  const problems = severe + (c.blocked ?? 0) + (c.wouldConflict ?? 0)
+  return [problems, severe, row.hasDeliveryProblem ? 1 : 0]
+}
+
+function compareClusterRows(a: SveltosRegistrationOverview, b: SveltosRegistrationOverview, key: ClusterSortKey): number {
+  if (key === 'cluster') return clusterDisplayName(a).localeCompare(clusterDisplayName(b))
+  if (key === 'connection') return connectionRank(a) - connectionRank(b) || clusterDisplayName(a).localeCompare(clusterDisplayName(b))
+  if (key === 'kubernetes') return compareKubernetesVersion(a.kubernetesVersion, b.kubernetesVersion) || clusterDisplayName(a).localeCompare(clusterDisplayName(b))
+  if (key === 'profiles') return profileSortValue(a) - profileSortValue(b) || clusterDisplayName(a).localeCompare(clusterDisplayName(b))
+  const [ap, as_, ah] = deliveryProblemScore(a)
+  const [bp, bs, bh] = deliveryProblemScore(b)
+  return (ap - bp) || (as_ - bs) || (ah - bh) || clusterDisplayName(a).localeCompare(clusterDisplayName(b))
+}
+
 const cellClass = clsx(TABLE_DENSITY.cellClass, 'border-b border-theme-border align-top')
 
 // Readiness and connection status answer one question, whether Sveltos can
@@ -100,6 +235,17 @@ export function SveltosClusterTable({
 }) {
   const [localQuery, setLocalQuery] = useState('')
   const [localState, setLocalState] = useState<(typeof filters)[number]['state']>()
+  const [sort, setSort] = useState<{ key: ClusterSortKey; dir: SortDir } | null>(null)
+  const onSort = useCallback(
+    (key: ClusterSortKey) =>
+      setSort((prev) => {
+        const natural = CLUSTER_SORT_DEFAULT_DIR[key]
+        if (!prev || prev.key !== key) return { key, dir: natural }
+        if (prev.dir === natural) return { key, dir: natural === 'asc' ? 'desc' : 'asc' }
+        return null
+      }),
+    [],
+  )
   const query = filter?.query ?? localQuery
   const activeFilter = filters.find(item => item.state === (filter ? filter.state : localState))
   const state = activeFilter?.state
@@ -111,28 +257,36 @@ export function SveltosClusterTable({
     }
   }
   const needle = query.trim().toLowerCase()
-  const searched = rows.filter(row => {
+  const searched = useMemo(() => rows.filter(row => {
     if (!needle) return true
     const name = `${row.ref.namespace}/${row.ref.name}${row.ref.kind === 'Cluster' ? ' CAPI' : ''}`
     return name.toLowerCase().includes(needle) || Object.entries(row.labels ?? {})
       .some(([key, value]) => `${key}=${value}`.toLowerCase().includes(needle))
-  })
-  const visible = activeFilter ? searched.filter(activeFilter.matches) : searched
+  }), [rows, needle])
+  const visible = useMemo(() => {
+    const filtered = activeFilter ? searched.filter(activeFilter.matches) : searched
+    if (!sort) return filtered
+    const mult = sort.dir === 'asc' ? 1 : -1
+    return [...filtered].sort((a, b) => compareClusterRows(a, b, sort.key) * mult)
+  }, [searched, activeFilter, sort])
   const filterItems = filters.map(item => ({ ...item, count: searched.filter(item.matches).length }))
     .filter(item => item.count || item.state === state)
   const showTruncationNote = Boolean(truncated)
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className={clsx('flex shrink-0 flex-wrap items-center gap-2 border-b border-theme-border bg-theme-surface', TABLE_DENSITY.toolbarClass)}>
-        <input
-          ref={searchInputRef}
-          type="search"
-          aria-label="Filter managed clusters"
-          placeholder="Filter managed clusters…"
-          value={query}
-          onChange={event => setFilter(event.target.value, state)}
-          className="w-56 rounded border border-theme-border bg-theme-base px-2 py-1 text-sm text-theme-text-primary placeholder:text-theme-text-tertiary"
-        />
+      <div className={clsx('flex shrink-0 flex-wrap items-center gap-2 border-b border-theme-border bg-theme-surface/70', TABLE_DENSITY.toolbarClass)}>
+        <div className="relative w-64">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-theme-text-tertiary" />
+          <Input
+            ref={searchInputRef}
+            type="search"
+            aria-label="Filter managed clusters"
+            placeholder="Filter managed clusters…"
+            value={query}
+            onChange={event => setFilter(event.target.value, state)}
+            className="h-8 w-full rounded-md border border-theme-border bg-theme-base pl-8 pr-3 text-sm text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:ring-1 focus:ring-accent/50"
+          />
+        </div>
         <SveltosStateFilter
           label="Filter by cluster state"
           items={filterItems}
@@ -176,7 +330,14 @@ export function SveltosClusterTable({
         <div className="min-h-0 flex-1 overflow-auto">
           <table className="w-full min-w-[760px] border-separate border-spacing-0 text-sm">
             <thead className="sticky top-0 z-10 bg-theme-base">
-              <tr>{columns.map(column => <th key={column} scope="col" className={TH_CLASS}>{column}</th>)}</tr>
+              <tr>
+                <SortableTh label="Cluster" sortKey="cluster" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} />
+                <SortableTh label="Connection" sortKey="connection" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} />
+                <SortableTh label="Kubernetes" sortKey="kubernetes" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'desc'} onSort={onSort} />
+                <th scope="col" className={TH_CLASS}>Mode</th>
+                <SortableTh label="Profiles" sortKey="profiles" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'desc'} onSort={onSort} />
+                <SortableTh label="Delivery" sortKey="problems" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'desc'} onSort={onSort} />
+              </tr>
             </thead>
             <tbody>
               {visible.map(row => {
@@ -185,6 +346,12 @@ export function SveltosClusterTable({
                 const profilesPartial = Boolean(row.profilesPartial)
                 const unevaluatedProfiles = row.unevaluatedProfiles ?? 0
                 const profilesCountIncomplete = profilesPartial || unevaluatedProfiles > 0
+                const profilesLabel = profilesCountIncomplete && !profileCount
+                  ? 'Unknown'
+                  : boundedCountLabel(profileCount, profilesCountIncomplete)
+                const profilesTip = sveltosClusterProfilesTooltip(row)
+                const deliverySegments = sveltosClusterDeliverySegments(row)
+                const fallbackDelivery = row.deliveryLabel || (profilesPartial ? 'Unknown' : '—')
                 return (
                   <tr
                     key={rowKey(row)}
@@ -207,11 +374,28 @@ export function SveltosClusterTable({
                     </td>
                     <td className={clsx(cellClass, 'whitespace-nowrap')}>{row.kubernetesVersion || 'Unknown'}</td>
                     <td className={cellClass}><SveltosClusterMode registration={row} /></td>
-                    <td className={cellClass}>
-                      {profilesCountIncomplete && !profileCount ? 'Unknown' : boundedCountLabel(profileCount, profilesCountIncomplete)}
+                    <td className={clsx(cellClass, 'whitespace-nowrap')}>
+                      {profilesTip ? (
+                        <Tooltip content={profilesTip}>
+                          <span className="cursor-help border-b border-dotted border-theme-text-tertiary/60">{profilesLabel}</span>
+                        </Tooltip>
+                      ) : profilesLabel}
                     </td>
                     <td className={clsx(cellClass, 'min-w-44')}>
-                      {row.deliveryLabel || (profilesPartial ? 'Unknown' : '—')}
+                      {deliverySegments.length > 0 ? (
+                        <span className="inline-flex flex-wrap items-baseline">
+                          {deliverySegments.map((segment, index) => (
+                            <Fragment key={segment.state}>
+                              {index > 0 && <span className="text-theme-text-tertiary">{' · '}</span>}
+                              <span className={DELIVERY_SEGMENT_CLASS[segment.severity]}>{segment.text}</span>
+                            </Fragment>
+                          ))}
+                        </span>
+                      ) : (
+                        <span className={fallbackDelivery === '—' ? 'text-theme-text-tertiary' : 'text-theme-text-secondary'}>
+                          {fallbackDelivery}
+                        </span>
+                      )}
                     </td>
                   </tr>
                 )

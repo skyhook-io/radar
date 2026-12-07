@@ -206,7 +206,7 @@ describe('sveltosOverviewToGitOpsRow', () => {
     expect(row.sveltosState).toBe('failed')
     expect(row.sveltosFailedTargets).toBe(1)
     expect(row.destination).toBe('2 clusters')
-    expect(row.repository).toBe('1 referenced ConfigMap/Secret')
+    expect(row.repository).toBe('1 ConfigMap/Secret')
     expect(row.labels).toEqual({ 'sveltos-demo': 'true' })
 
     const scopedRow = sveltosOverviewToGitOpsRow({
@@ -238,5 +238,70 @@ describe('sveltosOverviewToGitOpsRow', () => {
     expect(html).toContain('Rollout halted')
     expect(html).toContain('2 drifted')
     expect(html).toContain("health check &#x27;canary-ready&#x27; failed")
+    expect(html).toContain('1 ConfigMap/Secret')
+    expect(html).not.toContain('1 referenced ConfigMap/Secret')
+  })
+
+  it('renders Sveltos sync badges, muted health dash, no empty source subtitle, and separates paused/no-targets from Unknown', () => {
+    const pausedProfile = sveltosOverviewToGitOpsRow({
+      ...canaryConfig,
+      name: 'experimental-flags',
+      uid: 'uid-paused',
+      paused: true,
+      pauseState: 'paused',
+      targetsNotEvaluated: true,
+      worst: undefined,
+      boardState: undefined,
+      deliveryLabel: 'Paused · targets not evaluated',
+      counts: { total: 0 },
+      targetCount: 0,
+    })
+    const noTargetsProfile = sveltosOverviewToGitOpsRow({
+      ...canaryConfig,
+      name: 'prod-only',
+      uid: 'uid-notargets',
+      worst: undefined,
+      boardState: undefined,
+      deliveryLabel: 'No matching clusters',
+      counts: { total: 0 },
+      targetCount: 0,
+    })
+    const deliveredProfile = sveltosOverviewToGitOpsRow({
+      ...canaryConfig,
+      name: 'baseline',
+      uid: 'uid-delivered',
+      source: { repositoryURL: 'https://charts.example.com', chartName: 'podinfo', chartVersion: '6.16.0', label: 'https://charts.example.com' },
+      worst: 'delivered',
+      boardState: 'delivered',
+      deliveryLabel: '2/2 delivered',
+      counts: { total: 2, delivered: 2 },
+      targetCount: 2,
+    })
+
+    expect(pausedProfile.sveltosNoTargets).toBe(false)
+    expect(noTargetsProfile.sveltosNoTargets).toBe(true)
+
+    const html = renderToStaticMarkup(
+      <GitOpsTableView rows={[pausedProfile, noTargetsProfile, deliveredProfile]} counts={{}} onRowClick={() => {}} />,
+    )
+
+    // Paused does not inflate Unknown; No targets gets its own Sync facet button with count 1.
+    expect(html).toContain('No targets')
+    expect(html).toContain('Targets not evaluated')
+    expect(html).toContain('No matching clusters')
+    expect(html).toContain('Delivered')
+    expect(html).toContain('2/2 delivered')
+    expect(html).toContain('6.16.0 · podinfo')
+    // Health cell renders muted em-dash for Sveltos rows.
+    expect(html).toContain('—')
+    // Sync Unknown facet count is 0 (FacetButton omits count span when 0).
+    expect(html).toMatch(/Unknown<\/span><\/button>/)
+    expect(html).toMatch(/No targets<\/span><span[^>]*>1<\/span><\/button>/)
+    // Source cell without chart/revision/path omits the "-" second line.
+    const sourceTdMatches = html.match(/1 ConfigMap\/Secret<\/div>(<div[^>]*>-<\/div>)?/g) ?? []
+    expect(sourceTdMatches.length).toBeGreaterThan(0)
+    for (const match of sourceTdMatches) {
+      expect(match).not.toContain('>-<')
+    }
   })
 })

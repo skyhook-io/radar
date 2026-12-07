@@ -25,6 +25,7 @@ export {
 } from './GitOpsTableView'
 export type {
   GitOpsTableViewProps,
+  GitOpsSummaryTile,
   GitOpsRow,
   GitOpsRowAction,
   GitOpsMode,
@@ -89,6 +90,10 @@ export {
   isSveltosProfileKind,
   isSveltosClusterTarget,
   firstSveltosReasonLine,
+  formatSveltosSourceLabel,
+  sveltosProfileSyncDisplay,
+  sveltosClusterDeliverySegments,
+  sveltosClusterProfilesTooltip,
   sveltosSyncBucket,
   sveltosDeliveryCountForState,
   sveltosPauseLabel,
@@ -121,6 +126,8 @@ export type {
   SveltosClusterRef,
   SveltosHelmTarget,
   SveltosProfileSource,
+  SveltosProfileSyncDisplay,
+  SveltosDeliverySegment,
   SveltosDestinationIdentity,
   SveltosHubMatch,
   SveltosDeliveryCounts,
@@ -191,6 +198,12 @@ export {
   type SveltosTargetEvidenceProps,
   type SveltosPlanOverviewProps,
 } from './SveltosTargetEvidence'
-export { SveltosClusterTable, SveltosClusterConnectionBadges, SveltosClusterMode } from './SveltosClusterTable'
+export {
+  SveltosClusterTable,
+  SveltosClusterConnectionBadges,
+  SveltosClusterMode,
+  buildSveltosClusterSummaryTiles,
+  type SveltosClusterFilterState,
+} from './SveltosClusterTable'
 export { SveltosStateFilter } from './SveltosStateFilter'
 export { SveltosTargetingEvidence, type SveltosTargetingEvidenceProps } from './SveltosTargetingEvidence'
