@@ -285,3 +285,197 @@ func TestProxyAuth_SveltosClusterReportsFollowSummaryRBAC(t *testing.T) {
 		}
 	})
 }
+
+func TestProxyAuth_SveltosWouldConflictCoverageAndIssueAccess(t *testing.T) {
+	addPackageNamespaces(t, "fleet")
+	cpGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clusterprofiles"}
+	sumGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clustersummaries"}
+	repGVR := sveltosClusterReportGVR
+	scGVR := schema.GroupVersionResource{Group: sveltos.ClusterGroup, Version: "v1beta1", Resource: "sveltosclusters"}
+
+	cpUID := types.UID("guardrails-next-uid")
+	profSpec := map[string]any{
+		"syncMode":   "DryRun",
+		"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "sveltos-fixtures", "name": "guardrails"}},
+	}
+	cp := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "guardrails-next", "uid": string(cpUID)},
+		"spec":       profSpec,
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"},
+			},
+		},
+	}}
+	sc := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "lib.projectsveltos.io/v1beta1",
+		"kind":       "SveltosCluster",
+		"metadata":   map[string]any{"name": "spoke-a", "namespace": "fleet"},
+		"status":     map[string]any{"ready": true, "connectionStatus": "Healthy"},
+	}}
+	sum := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1",
+		"kind":       "ClusterSummary",
+		"metadata": map[string]any{
+			"name": "guardrails-next-sveltos-spoke-a", "namespace": "fleet",
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile", "name": "guardrails-next", "uid": string(cpUID),
+			}},
+		},
+		"spec": map[string]any{
+			"clusterNamespace": "fleet", "clusterName": "spoke-a", "clusterType": "Sveltos",
+			"clusterProfileSpec": map[string]any{
+				"syncMode":   "DryRun",
+				"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "sveltos-fixtures", "name": "guardrails"}},
+			},
+		},
+		"status": map[string]any{
+			"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioning"}},
+		},
+	}}
+	rep := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1",
+		"kind":       "ClusterReport",
+		"metadata": map[string]any{
+			"name": "guardrails-next--sveltos--spoke-a", "namespace": "fleet",
+			"labels": map[string]any{"projectsveltos.io/cluster-type": "Sveltos"},
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile", "name": "guardrails-next", "uid": string(cpUID),
+			}},
+		},
+		"spec": map[string]any{"clusterNamespace": "fleet", "clusterName": "spoke-a"},
+		"status": map[string]any{
+			"resourceReports": []any{
+				map[string]any{
+					"action":   "Conflict",
+					"resource": map[string]any{"kind": "ConfigMap", "namespace": "platform-guardrails", "name": "guardrails"},
+				},
+			},
+		},
+	}}
+
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		cpGVR:  "ClusterProfileList",
+		sumGVR: "ClusterSummaryList",
+		repGVR: "ClusterReportList",
+		scGVR:  "SveltosClusterList",
+		{Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices"}: "EndpointSliceList",
+	}, cp, sc, sum, rep)
+	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
+		{Group: cpGVR.Group, Version: cpGVR.Version, Kind: "ClusterProfile", Name: cpGVR.Resource, Namespaced: false, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+		{Group: sumGVR.Group, Version: sumGVR.Version, Kind: "ClusterSummary", Name: sumGVR.Resource, Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+		{Group: repGVR.Group, Version: repGVR.Version, Kind: "ClusterReport", Name: repGVR.Resource, Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+		{Group: scGVR.Group, Version: scGVR.Version, Kind: "SveltosCluster", Name: scGVR.Resource, Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+	dc := k8s.GetDynamicResourceCache()
+	for _, gvr := range []schema.GroupVersionResource{cpGVR, sumGVR, repGVR, scGVR} {
+		if err := dc.EnsureWatching(gvr); err != nil {
+			t.Fatal(err)
+		}
+		if !dc.WaitForSync(gvr, 5*time.Second) {
+			t.Fatalf("%s cache did not sync", gvr.Resource)
+		}
+	}
+
+	seedViewer := func(t *testing.T, summaries, reports bool) *Server {
+		t.Helper()
+		srv := newProxyAuthServer(t)
+		perms := &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}}
+		perms.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", true)
+		perms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", true)
+		for _, ns := range []string{"", "fleet"} {
+			for _, verb := range []string{"list", "get"} {
+				perms.SetCanI(verb, sveltos.ConfigGroup, "clustersummaries", ns, summaries)
+				perms.SetCanI(verb, sveltos.ConfigGroup, "clusterreports", ns, reports)
+				perms.SetCanI(verb, sveltos.ClusterGroup, "sveltosclusters", ns, true)
+			}
+		}
+		srv.seedUserPerms("viewer", nil, perms)
+		return srv
+	}
+
+	t.Run("A1: summary reader without clusterreports sees SveltosWouldConflict; caller without either does not", func(t *testing.T) {
+		summaryOnly := seedViewer(t, true, false)
+		w := serveSveltosGet(summaryOnly.Handler(), "/api/issues/resource/ClusterSummary/fleet/guardrails-next-sveltos-spoke-a?group=config.projectsveltos.io", "viewer", "", "same-origin")
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"SveltosWouldConflict"`) {
+			t.Fatalf("summary-only reader status=%d body=%s, want SveltosWouldConflict", w.Code, w.Body.String())
+		}
+
+		neither := seedViewer(t, false, false)
+		wDenied := serveSveltosGet(neither.Handler(), "/api/issues/resource/ClusterSummary/fleet/guardrails-next-sveltos-spoke-a?group=config.projectsveltos.io", "viewer", "", "same-origin")
+		if wDenied.Code != http.StatusOK || strings.Contains(wDenied.Body.String(), `"SveltosWouldConflict"`) {
+			t.Fatalf("caller without summary or report access status=%d body=%s, want no SveltosWouldConflict", wDenied.Code, wDenied.Body.String())
+		}
+	})
+
+	t.Run("A3: denied ClusterReport conflict read records clusterreports coverage gap on overview, profile detail, and cluster detail", func(t *testing.T) {
+		deniedReports := seedViewer(t, false, false)
+
+		// Overview (profiles + registrations).
+		wOv := serveSveltosGet(deniedReports.Handler(), "/api/sveltos/overview?include=profiles,registrations", "viewer", "", "same-origin")
+		if wOv.Code != http.StatusOK {
+			t.Fatalf("overview status=%d body=%s", wOv.Code, wOv.Body.String())
+		}
+		var ov sveltos.Overview
+		if err := json.Unmarshal(wOv.Body.Bytes(), &ov); err != nil {
+			t.Fatalf("decode overview: %v", err)
+		}
+		if cov := ov.Coverage["clusterreports"]; cov == nil || cov.Status != "partial" || len(cov.Gaps) == 0 || cov.Gaps[0].Code != "user_forbidden" {
+			t.Fatalf("overview clusterreports coverage = %+v, want partial user_forbidden", cov)
+		}
+
+		// Default profile detail (without include=evidence / plan-overview).
+		wPD := serveSveltosGet(deniedReports.Handler(), "/api/sveltos/profiles/clusterprofiles/_/guardrails-next", "viewer", "", "same-origin")
+		if wPD.Code != http.StatusOK {
+			t.Fatalf("profile detail status=%d body=%s", wPD.Code, wPD.Body.String())
+		}
+		var pd sveltos.ProfileDetail
+		if err := json.Unmarshal(wPD.Body.Bytes(), &pd); err != nil {
+			t.Fatalf("decode profile detail: %v", err)
+		}
+		if cov := pd.Coverage["clusterreports"]; cov == nil || cov.Status != "partial" || len(cov.Gaps) == 0 || cov.Gaps[0].Code != "user_forbidden" {
+			t.Fatalf("profile detail clusterreports coverage = %+v, want partial user_forbidden", cov)
+		}
+
+		// Cluster detail.
+		wCD := serveSveltosGet(deniedReports.Handler(), "/api/sveltos/clusters/sveltos/fleet/spoke-a", "viewer", "", "same-origin")
+		if wCD.Code != http.StatusOK {
+			t.Fatalf("cluster detail status=%d body=%s", wCD.Code, wCD.Body.String())
+		}
+		var cd sveltos.ClusterDetail
+		if err := json.Unmarshal(wCD.Body.Bytes(), &cd); err != nil {
+			t.Fatalf("decode cluster detail: %v", err)
+		}
+		if cov := cd.Coverage["clusterreports"]; cov == nil || cov.Status != "partial" || len(cov.Gaps) == 0 || cov.Gaps[0].Code != "user_forbidden" {
+			t.Fatalf("cluster detail clusterreports coverage = %+v, want partial user_forbidden", cov)
+		}
+
+		// Shared helpers used by MCP: ReadSveltosProfilesDelivery and ReadSveltosClustersRollup.
+		req := requestWithUser(http.MethodGet, "/", &auth.User{Username: "viewer"})
+		conn := k8s.BoundOrCurrent(req.Context())
+		started := readCache(conn)
+		startedDyn := conn.DynamicResourceCache()
+		readAuth := deniedReports.sveltosReadAuth(req)
+
+		ovShared, _, changed := ReadSveltosProfilesDelivery(req.Context(), readAuth, conn, started, startedDyn, "clusterprofiles", []*unstructured.Unstructured{cp}, nil, 0, nil)
+		if changed {
+			t.Fatal("ReadSveltosProfilesDelivery reported cache changed")
+		}
+		if cov := ovShared.Coverage["clusterreports"]; cov == nil || cov.Status != "partial" || len(cov.Gaps) == 0 || cov.Gaps[0].Code != "user_forbidden" {
+			t.Fatalf("ReadSveltosProfilesDelivery clusterreports coverage = %+v, want partial user_forbidden", cov)
+		}
+
+		_, relCov, changed := ReadSveltosClustersRollup(req.Context(), readAuth, conn, started, startedDyn, []*unstructured.Unstructured{sc}, nil, 0, nil)
+		if changed {
+			t.Fatal("ReadSveltosClustersRollup reported cache changed")
+		}
+		if cov := relCov["clusterreports"]; cov == nil || cov.Status != "partial" || len(cov.Gaps) == 0 || cov.Gaps[0].Code != "user_forbidden" {
+			t.Fatalf("ReadSveltosClustersRollup clusterreports coverage = %+v, want partial user_forbidden", cov)
+		}
+	})
+}

@@ -23,6 +23,21 @@ func ClusterConfigurationName(ref ClusterRef) string {
 	return "sveltos--" + ref.Name
 }
 
+// ClusterReportName returns Sveltos' canonical ClusterReport name for a profile
+// and target cluster ("<name>--sveltos--<cluster>" for ClusterProfiles,
+// "p--<name>--sveltos--<cluster>" for namespaced Profiles, using "capi" for
+// Cluster API targets).
+func ClusterReportName(profileKind, profileName string, ref ClusterRef) string {
+	if profileName == "" || ref.Name == "" {
+		return ""
+	}
+	prefix := profileName
+	if profileKind == "Profile" {
+		prefix = "p--" + profileName
+	}
+	return prefix + "--" + ClusterConfigurationName(ref)
+}
+
 type profileOwnerKey struct {
 	kind string
 	name string
@@ -264,6 +279,50 @@ func indexConfigurations(configs []*unstructured.Unstructured) map[TargetKey]*un
 	return byTarget
 }
 
+// ReportIndex holds ClusterReports indexed by owning profile UID and target
+// cluster key, selecting one report deterministically when duplicates exist.
+type ReportIndex struct {
+	byOwner map[string]map[TargetKey]*unstructured.Unstructured
+}
+
+// IndexReports builds a ReportIndex over reports once so callers can evaluate
+// multiple ClusterSummaries without re-scanning the report list.
+func IndexReports(reports []*unstructured.Unstructured) *ReportIndex {
+	if len(reports) == 0 {
+		return &ReportIndex{}
+	}
+	return &ReportIndex{byOwner: indexReports(reports)}
+}
+
+func compareReportPreference(a, b *unstructured.Unstructured, canonicalName string) int {
+	aCanon := canonicalName != "" && a.GetName() == canonicalName
+	bCanon := canonicalName != "" && b.GetName() == canonicalName
+	if aCanon != bCanon {
+		if aCanon {
+			return -1
+		}
+		return 1
+	}
+	ta := reportLastUpdatedTime(a)
+	tb := reportLastUpdatedTime(b)
+	switch {
+	case !ta.IsZero() && tb.IsZero():
+		return -1
+	case ta.IsZero() && !tb.IsZero():
+		return 1
+	case !ta.IsZero() && !tb.IsZero() && !ta.Equal(tb):
+		if ta.After(tb) {
+			return -1
+		}
+		return 1
+	}
+	return cmp.Or(
+		cmp.Compare(a.GetName(), b.GetName()),
+		cmp.Compare(a.GetNamespace(), b.GetNamespace()),
+		cmp.Compare(string(a.GetUID()), string(b.GetUID())),
+	)
+}
+
 func indexReports(reports []*unstructured.Unstructured) map[string]map[TargetKey]*unstructured.Unstructured {
 	byOwner := make(map[string]map[TargetKey]*unstructured.Unstructured)
 	for _, rep := range reports {
@@ -295,7 +354,10 @@ func indexReports(reports []*unstructured.Unstructured) map[string]map[TargetKey
 				m = make(map[TargetKey]*unstructured.Unstructured)
 				byOwner[uid] = m
 			}
-			m[key] = rep
+			canonicalName := ClusterReportName(owner.Kind, owner.Name, ref)
+			if cur := m[key]; cur == nil || compareReportPreference(rep, cur, canonicalName) < 0 {
+				m[key] = rep
+			}
 		}
 	}
 	return byOwner
@@ -535,15 +597,9 @@ func ReadPlanWithDetail(
 		}
 	}
 
-	previous := false
-	if len(entries) > 0 && profile != nil && summary != nil {
-		if specCopy := nestedMap(summary.Object, "spec", "clusterProfileSpec"); specCopy != nil && !specsEqual(specCopy, profileSpec) {
-			previous = true
-		}
-	}
-	mayPredate := false
-	if !previous && len(entries) > 0 && profile != nil && isClusterReportObject(report) {
-		mayPredate = planMayPredateProfileChange(profile, report)
+	var previous, mayPredate bool
+	if len(entries) > 0 {
+		previous, mayPredate = planStaleness(profile, summary, report)
 	}
 
 	var failed []string
@@ -581,6 +637,24 @@ func ReadPlanWithDetail(
 	plan.Summary = formatPlanSummary(plan)
 	plan.Hash = computePlanHash(plan)
 	return plan
+}
+
+func planStaleness(profile, summary, report *unstructured.Unstructured) (previous, mayPredate bool) {
+	if profile != nil && summary != nil {
+		profileSpec := nestedMap(profile.Object, "spec")
+		if specCopy := nestedMap(summary.Object, "spec", "clusterProfileSpec"); specCopy != nil && !specsEqual(specCopy, profileSpec) {
+			previous = true
+		}
+	}
+	if !previous && profile != nil && isClusterReportObject(report) {
+		mayPredate = planMayPredateProfileChange(profile, report)
+	}
+	return previous, mayPredate
+}
+
+func planIsStale(profile, summary, report *unstructured.Unstructured) bool {
+	previous, mayPredate := planStaleness(profile, summary, report)
+	return previous || mayPredate
 }
 
 // planMayPredateProfileChange reports whether report cannot be proven current

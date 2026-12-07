@@ -399,6 +399,22 @@ export function SveltosTargetEvidence({
   )
 }
 
+export function isSveltosPlanSameAcrossClusters(options: {
+  groups?: readonly SveltosPlanGroup[]
+  omittedGroups?: number
+  unavailableCount?: number
+}): boolean {
+  const { groups = [], omittedGroups = 0, unavailableCount = 0 } = options
+  if (groups.length !== 1 || omittedGroups !== 0 || unavailableCount !== 0) return false
+  const singleGroup = groups[0]
+  const plannedCount = singleGroup.targetsTotal ?? singleGroup.targets.length
+  return (
+    plannedCount > 1 &&
+    (singleGroup.pending?.length ?? 0) === 0 &&
+    (singleGroup.entriesTotal ?? singleGroup.entries?.length ?? 0) > 0
+  )
+}
+
 export interface SveltosPlanOverviewProps {
   groups?: readonly SveltosPlanGroup[]
   omittedGroups?: number

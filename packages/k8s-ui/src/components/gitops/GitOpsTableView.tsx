@@ -44,6 +44,7 @@ import { BoardTableSkeleton, BoardRailSkeleton } from '../ui/BoardSkeleton'
 import { getGitOpsResourceStatus } from './detail-helpers'
 import {
   SVELTOS_CONFIG_GROUP,
+  SVELTOS_STATE_TONE,
   formatSveltosSourceLabel,
   sveltosProfileSyncDisplay,
   sveltosSyncBucket,
@@ -2159,8 +2160,16 @@ function modeLabel(mode: GitOpsMode) {
 
 function statusStripe(row: GitOpsRow) {
   if (row.terminating) return 'bg-orange-500'
-  if (row.sveltosFailedTargets || row.sveltosRolloutHalted) return 'bg-semantic-error'
-  if (row.sveltosState === 'blocked' || (row.sveltosDriftTargets ?? 0) > 0) return 'bg-amber-500'
+  if (row.tool === 'sveltos') {
+    if (row.sveltosRolloutHalted) return 'bg-semantic-error'
+    const tone = row.sveltosState ? SVELTOS_STATE_TONE[row.sveltosState]?.badge : undefined
+    if (tone === 'error') return 'bg-semantic-error'
+    if (tone === 'warning' || (row.sveltosDriftTargets ?? 0) > 0) return 'bg-amber-500'
+    if (tone === 'info') return 'bg-sky-500'
+    if (tone === 'success') return 'bg-emerald-500'
+    if (!row.sveltosState && row.sveltosFailedTargets) return 'bg-semantic-error'
+    return 'bg-theme-text-tertiary'
+  }
   if (row.health === 'Degraded') return 'bg-red-500'
   if (row.health === 'Progressing' || gitOpsSyncState(row) === 'Reconciling') return 'bg-sky-500'
   if (row.sync === 'OutOfSync') return 'bg-amber-500'

@@ -243,7 +243,9 @@ export function SveltosTargetDiagnostics({
       {facts.clusterPausedReason && (
         <p className="text-xs text-theme-text-secondary">{facts.clusterPausedReason}</p>
       )}
-      {facts.modeNote && <p className="text-xs text-theme-text-secondary">{facts.modeNote}</p>}
+      {facts.modeNote && !(/^dry run\b/i.test(facts.modeNote) && otherFeatures.some(f => f.status === 'Dry run')) && (
+        <p className="text-xs text-theme-text-secondary">{facts.modeNote}</p>
+      )}
 
       {facts.dependencies && (
         <Property

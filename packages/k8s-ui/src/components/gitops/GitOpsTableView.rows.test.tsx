@@ -360,4 +360,28 @@ describe('sveltosOverviewToGitOpsRow', () => {
     expect(headerRow(mixed)).toBe(headerRow(argoOnly))
     expect(headerRow(mixed)).toContain('w-[14%]')
   })
+
+  it('derives Sveltos row left stripe color from the row worst state tone (amber for wouldConflict/blocked, red for failed/conflict)', () => {
+    const mkRow = (name: string, boardState: 'wouldConflict' | 'blocked' | 'failed' | 'conflict', attention: number) =>
+      sveltosOverviewToGitOpsRow({
+        ...canaryConfig,
+        name,
+        uid: `uid-${name}`,
+        rolloutHaltedBy: undefined,
+        worst: boardState,
+        boardState,
+        deliveryLabel: boardState === 'wouldConflict' ? 'Dry run · nothing applied · 2 would conflict' : `0/2 delivered · 1 ${boardState}`,
+        counts: { total: 2, attention, [boardState]: attention },
+      })
+
+    const stripeFor = (row: ReturnType<typeof sveltosOverviewToGitOpsRow>) => {
+      const html = renderToStaticMarkup(<GitOpsTableView rows={[row]} counts={{}} onRowClick={() => {}} />)
+      return html.match(/<span class="h-8 w-1 shrink-0 rounded-full ([^"]+)"><\/span>/)?.[1]
+    }
+
+    expect(stripeFor(mkRow('guardrails-next', 'wouldConflict', 2))).toBe('bg-amber-500')
+    expect(stripeFor(mkRow('podinfo-monitoring', 'blocked', 0))).toBe('bg-amber-500')
+    expect(stripeFor(mkRow('podinfo', 'failed', 1))).toBe('bg-semantic-error')
+    expect(stripeFor(mkRow('podinfo-rival', 'conflict', 1))).toBe('bg-semantic-error')
+  })
 })

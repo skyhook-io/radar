@@ -83,6 +83,8 @@ export interface SveltosTargetListProps {
   renderCleanupSummary?: (record: SveltosCleanupRecord) => ReactNode
   /** Optional card heading rendered above the cluster list (e.g. "Per-cluster plans"). */
   heading?: string
+  /** Auto-expand up to MAX_OPEN_PROBLEMS problem rows on first load. Defaults to true. */
+  autoExpandProblems?: boolean
   /** Optional control placed on the right of the target toolbar row (e.g. "Explain targeting"). */
   toolbarAction?: ReactNode
   /** Optional empty state rendered when the profile has zero matching targets and no active filters. */
@@ -125,6 +127,7 @@ export function SveltosTargetList({
   renderTargetSummary,
   renderCleanupSummary,
   heading,
+  autoExpandProblems = true,
   toolbarAction,
   emptyState,
   missingSelectedAction,
@@ -211,7 +214,7 @@ export function SveltosTargetList({
   }
 
   if (defaults === null && !loading) {
-    const problems = targets.filter(row => SVELTOS_PROBLEM_STATES.has(row.state))
+    const problems = autoExpandProblems ? targets.filter(row => SVELTOS_PROBLEM_STATES.has(row.state)) : []
     setDefaults(new Set(
       selectedKey
         ? [selectedKey]
@@ -416,7 +419,10 @@ export function SveltosTargetList({
                                 paused: row.summaryPaused,
                                 suspensionReason: row.summarySuspension,
                                 clusterPausedReason: row.clusterPausedReason,
-                                modeNote: row.modeNote,
+                                modeNote:
+                                  (row.state === 'dry-run' || row.state === 'wouldConflict') && row.modeNote && /^dry run\b/i.test(row.modeNote)
+                                    ? undefined
+                                    : row.modeNote,
                                 profileFailure: row.profileFailure,
                                 failureMessage: row.summaryFailure,
                                 dependencies: row.dependencies,

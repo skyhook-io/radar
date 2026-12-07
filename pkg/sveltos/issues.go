@@ -466,21 +466,38 @@ func evaluateProfileIssues(u *unstructured.Unstructured, redact func(string) str
 
 // EvaluateSummaryPlanIssues derives dry-run plan conflict findings
 // (SveltosWouldConflict) for a dry-run ClusterSummary from its matching
-// ClusterReport. Non-dry-run summaries, absent reports, and reports whose
-// owner or target do not match summary return nil. Only report structure
-// (action, kind, namespace, name) is inspected; diffs and messages are ignored.
-func EvaluateSummaryPlanIssues(summary *unstructured.Unstructured, reports []*unstructured.Unstructured) []ObjectFinding {
-	if summary == nil || summary.GetDeletionTimestamp() != nil || SummarySyncMode(summary) != "DryRun" || len(reports) == 0 {
+// ClusterReport. Both the owning profile's current spec.syncMode and the
+// summary's recorded syncMode must be DryRun, and the report must be current
+// against profile. Only report structure (action, kind, namespace, name) is
+// inspected; diffs and messages are ignored.
+func EvaluateSummaryPlanIssues(profile, summary *unstructured.Unstructured, reports []*unstructured.Unstructured) []ObjectFinding {
+	return EvaluateSummaryPlanIssuesIndexed(profile, summary, IndexReports(reports))
+}
+
+// EvaluateSummaryPlanIssuesIndexed is EvaluateSummaryPlanIssues using a
+// prebuilt ReportIndex so callers scanning many summaries in a namespace index
+// its ClusterReports once.
+func EvaluateSummaryPlanIssuesIndexed(profile, summary *unstructured.Unstructured, reports *ReportIndex) []ObjectFinding {
+	if profile == nil || summary == nil || summary.GetDeletionTimestamp() != nil || reports == nil {
 		return nil
 	}
-	_, _, _, ownerUID, hasOwner := SummaryOwner(summary)
+	if nestedString(profile.Object, "spec", "syncMode") != "DryRun" || SummarySyncMode(summary) != "DryRun" {
+		return nil
+	}
+	ownerKind, ownerNS, _, ownerUID, hasOwner := SummaryOwner(summary)
 	targetRef, hasTarget := SummaryTarget(summary)
 	if !hasOwner || ownerUID == "" || !hasTarget {
 		return nil
 	}
-	ownedReports := indexReports(reports)[ownerUID]
-	rep := reportForTarget(nil, ownedReports, targetRef.Key(), targetRef, summary)
-	if rep == nil {
+	if string(profile.GetUID()) != ownerUID || profile.GetKind() != ownerKind {
+		return nil
+	}
+	if ownerKind == "Profile" && profile.GetNamespace() != ownerNS {
+		return nil
+	}
+	ownedReports := reports.byOwner[ownerUID]
+	rep := reportForTarget(profile, ownedReports, targetRef.Key(), targetRef, summary)
+	if rep == nil || planIsStale(profile, summary, rep) {
 		return nil
 	}
 	planConflicts := extractPlanConflicts(rep)

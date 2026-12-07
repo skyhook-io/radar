@@ -329,7 +329,7 @@ func TestSveltosFixtureRESTShapes(t *testing.T) {
 	prevCtx := k8s.SetTestContextName("eks-mgmt")
 	t.Cleanup(func() { k8s.SetTestContextName(prevCtx) })
 
-	seedSyncedCNPGWorkspace(t, sveltosAPIResources(), loadSveltosEKSFixture(t)...)
+	seedSyncedCNPGWorkspace(t, sveltosEvidenceAPIResources(), loadSveltosEKSFixture(t)...)
 
 	srv := New(Config{ListenAddress: "127.0.0.1"})
 	t.Cleanup(srv.Stop)

@@ -27,6 +27,7 @@ import {
   gitOpsRouteForOwner,
   sveltosSyncModeLabel,
   isSveltosClusterTarget,
+  isSveltosPlanSameAcrossClusters,
   kindToPluralWithGroup,
   radarUpgradeNoteText,
   sveltosClusterKey,
@@ -98,19 +99,12 @@ function formatEvidenceUnsupported(
 }
 
 function SveltosProfilePlanOverview({
-  kind,
-  namespace,
-  name,
-  namespaces,
+  overviewQuery,
   onSelectTarget,
 }: {
-  kind: string
-  namespace: string
-  name: string
-  namespaces: string[]
+  overviewQuery: ReturnType<typeof useSveltosPlanOverview>
   onSelectTarget?: (ref: SveltosClusterRef) => void
 }) {
-  const overviewQuery = useSveltosPlanOverview(kind, namespace, name, { namespaces })
   if (overviewQuery.support === 'unknown') return null
   const unsupportedNote = formatEvidenceUnsupported(
     overviewQuery.support,
@@ -642,9 +636,25 @@ export function SveltosProfileDetail({
     </button>
   )
 
+  const planOverviewEnabled = Boolean(detail && activeTab === 'Plan' && isDryRun && detail.targetCount > 0)
+  const planOverviewQuery = useSveltosPlanOverview(kind, namespace, name, {
+    enabled: planOverviewEnabled,
+    namespaces,
+  })
+  const planOverviewPending =
+    planOverviewEnabled && (planOverviewQuery.support === 'unknown' || planOverviewQuery.isLoading)
+  const planSameAcrossClusters =
+    planOverviewEnabled &&
+    isSveltosPlanSameAcrossClusters({
+      groups: planOverviewQuery.data?.planOverview,
+      omittedGroups: planOverviewQuery.data?.planOverviewOmittedGroups,
+      unavailableCount: planOverviewQuery.data?.planUnavailableCount,
+    })
+
   const targetListElement = detail ? (
     <SveltosTargetList
       heading={activeTab === 'Plan' ? 'Per-cluster plans' : undefined}
+      autoExpandProblems={!planSameAcrossClusters}
       targets={allTargets}
       targetsTotal={detail.targetsTotal}
       counts={detail.counts}
@@ -656,7 +666,7 @@ export function SveltosProfileDetail({
       pinnedTargetMissing={detailQuery.isPlaceholderData ? undefined : detail.pinnedTargetMissing}
       targetsNotEvaluated={detail.targetsNotEvaluated}
       paused={detail.paused}
-      loading={detailQuery.isLoading}
+      loading={detailQuery.isLoading || planOverviewPending}
       hasMore={!detailQuery.isPlaceholderData && Boolean(detailQuery.hasNextPage)}
       nextOffset={detailQuery.isPlaceholderData ? undefined : detail.nextOffset}
       limit={detail.limit}
@@ -913,10 +923,7 @@ export function SveltosProfileDetail({
                 <>
                   {detail.targetCount > 0 ? (
                     <SveltosProfilePlanOverview
-                      kind={kind}
-                      namespace={namespace}
-                      name={name}
-                      namespaces={namespaces}
+                      overviewQuery={planOverviewQuery}
                       onSelectTarget={ref => pinTarget(ref)}
                     />
                   ) : null}

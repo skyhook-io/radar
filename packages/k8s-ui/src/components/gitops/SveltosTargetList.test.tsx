@@ -322,6 +322,25 @@ describe('SveltosTargetList', () => {
     expect(html).toContain('<span class="min-w-0 flex-1 basis-44 line-clamp-2 break-words text-xs text-theme-text-secondary" title="Waiting for a rollout slot: Sveltos is updating spoke-a">Waiting for a rollout slot: Sveltos is updating spoke-a</span>')
   })
 
+  it('does not auto-expand problem rows when autoExpandProblems is false and drops redundant dry-run modeNote inside expanded rows', () => {
+    const dryConflictA: SveltosTargetDetail = {
+      ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+      state: 'wouldConflict',
+      reason: 'ConfigMap platform-guardrails/guardrails would conflict with another profile',
+      modeNote: 'Dry run · nothing applied',
+      summaryRef: { namespace: 'fleet', name: 'guardrails-next-sveltos-spoke-a', uid: 'sum-a' },
+      features: [{ featureID: 'Resources', status: 'Dry run', failing: false, lastAppliedTime: '2026-12-05T21:03:28Z' }],
+    }
+    const collapsedHtml = render({ targets: [dryConflictA], autoExpandProblems: false })
+    expect(collapsedHtml).toContain('aria-expanded="false"')
+    expect(collapsedHtml).not.toContain('aria-expanded="true"')
+
+    const expandedHtml = render({ targets: [dryConflictA], autoExpandProblems: true })
+    expect(expandedHtml).toContain('aria-expanded="true"')
+    expect(expandedHtml).toContain('Dry run')
+    expect(expandedHtml).not.toContain('Dry run · nothing applied')
+  })
+
   it('expands a pinned target when it arrives asynchronously after placeholder rows', async () => {
     const host = document.createElement('div')
     document.body.append(host)

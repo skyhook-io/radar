@@ -2083,7 +2083,10 @@ func TestSveltosDryRunPlanConflictParity(t *testing.T) {
 		},
 		"spec": map[string]any{
 			"clusterNamespace": "fleet", "clusterName": "spoke-a", "clusterType": "Sveltos",
-			"clusterProfileSpec": map[string]any{"syncMode": "DryRun"},
+			"clusterProfileSpec": map[string]any{
+				"syncMode":   "DryRun",
+				"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "sveltos-fixtures", "name": "guardrails"}},
+			},
 		},
 		"status": map[string]any{
 			"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioning"}},

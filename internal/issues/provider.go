@@ -21,6 +21,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	"github.com/skyhook-io/radar/pkg/timeutil"
 )
 
@@ -78,6 +79,21 @@ func (p *CacheProvider) ObserveSveltosBlocked(uid types.UID, blocked bool, now t
 		return time.Time{}
 	}
 	return p.cache.ObserveSveltosBlocked(uid, blocked, now)
+}
+
+func (p *CacheProvider) sveltosClusterReportGVR() (schema.GroupVersionResource, bool) {
+	if p == nil || p.discovery == nil || p.dynamic == nil {
+		return schema.GroupVersionResource{}, false
+	}
+	apiResource, ok := p.discovery.GetResourceWithGroup("ClusterReport", sveltos.ConfigGroup)
+	if !ok {
+		return schema.GroupVersionResource{}, false
+	}
+	return schema.GroupVersionResource{
+		Group:    apiResource.Group,
+		Version:  apiResource.Version,
+		Resource: apiResource.Name,
+	}, true
 }
 
 func (p *CacheProvider) DetectProblems(namespaces []string) []k8s.Detection {

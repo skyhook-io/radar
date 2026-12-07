@@ -169,6 +169,9 @@ func ReadSveltosProfilesDelivery(
 	if len(capiNS) > 0 && capiRead.Coverage != nil && capiRead.Coverage.Status != resourceapi.CoverageComplete {
 		coverage[sveltosKindCAPIClusters.Key] = CapCoverage(capiRead.Coverage, setLimit)
 	}
+	if len(dryRunReportNS) > 0 && repRead.Coverage != nil && repRead.Coverage.Status != resourceapi.CoverageComplete {
+		coverage[sveltosKindClusterReports.Key] = CapCoverage(repRead.Coverage, setLimit)
+	}
 	installed := false
 	if inst := sveltosInstalled(conn.Discovery()); inst != nil {
 		installed = *inst
@@ -265,7 +268,7 @@ func ReadSveltosProfileDetailWithOptions(
 
 	var sumRequested []string
 	var readReports, readConfigs bool
-	var evidenceNS, extraReportNS []string
+	var evidenceNS, reportNS []string
 	var explainTargets []sveltos.TargetKey
 	var autoExplain, explainSameScope bool
 	var explainSCNS, explainCAPINS, scNS, capiNS []string
@@ -288,14 +291,10 @@ func ReadSveltosProfileDetailWithOptions(
 		readReports = dryRun && (opts.IncludeEvidence || opts.IncludePlanOverview) && len(evidenceNS) > 0
 		if dryRun {
 			conflictReportNS := sveltosDryRunReportNamespaces([]*unstructured.Unstructured{profile}, sumRequested)
-			if !readReports {
-				extraReportNS = conflictReportNS
+			if readReports {
+				reportNS = mergeSortedStrings(evidenceNS, conflictReportNS)
 			} else {
-				for _, ns := range conflictReportNS {
-					if !slices.Contains(evidenceNS, ns) {
-						extraReportNS = append(extraReportNS, ns)
-					}
-				}
+				reportNS = conflictReportNS
 			}
 		}
 		readConfigs = !dryRun && opts.IncludeEvidence && len(evidenceNS) > 0
@@ -343,7 +342,7 @@ func ReadSveltosProfileDetailWithOptions(
 	readSets := explainSameScope && profileHasSetRefs(profile)
 	readSiblings := explainSameScope
 
-	var sumRead, cfgRead, repRead, extraRepRead, scRead, capiRead, setsRead, siblingRead sveltosKindRead
+	var sumRead, cfgRead, repRead, scRead, capiRead, setsRead, siblingRead sveltosKindRead
 	var reportsFullRead sveltos.ScopeRead
 	var wg sync.WaitGroup
 	if !explainCandidatesOnly {
@@ -366,10 +365,12 @@ func ReadSveltosProfileDetailWithOptions(
 			cfgRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterConfigurations, evidenceNS)
 		})
 	}
-	if readReports {
+	if len(reportNS) > 0 {
 		wg.Go(func() {
-			repRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterReports, evidenceNS)
+			repRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterReports, reportNS)
 		})
+	}
+	if readReports {
 		wg.Go(func() {
 			fullAllowed, _, _ := readAuth.partitionNamespacesByCanReadExact(ctx, sveltos.ConfigGroup, "clusterreports", "list", evidenceNS)
 			fullSet := make(map[string]bool, len(fullAllowed))
@@ -379,11 +380,6 @@ func ReadSveltosProfileDetailWithOptions(
 			reportsFullRead = sveltos.ScopeRead{
 				Covers: func(ns string) bool { return fullSet[ns] },
 			}
-		})
-	}
-	if len(extraReportNS) > 0 {
-		wg.Go(func() {
-			extraRepRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterReports, extraReportNS)
 		})
 	}
 	if readSets {
@@ -406,7 +402,7 @@ func ReadSveltosProfileDetailWithOptions(
 	}
 	wg.Wait()
 
-	if sumRead.Changed || cfgRead.Changed || repRead.Changed || extraRepRead.Changed || scRead.Changed || capiRead.Changed || setsRead.Changed || siblingRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+	if sumRead.Changed || cfgRead.Changed || repRead.Changed || scRead.Changed || capiRead.Changed || setsRead.Changed || siblingRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		return sveltos.ProfileDetail{}, true, nil
 	}
 
@@ -447,11 +443,8 @@ func ReadSveltosProfileDetailWithOptions(
 	}
 	if readReports && repRead.Coverage != nil {
 		coverage[sveltosKindClusterReports.Key] = CapCoverage(repRead.Coverage, setLimit)
-	}
-
-	reports := repRead.Items
-	if len(extraRepRead.Items) > 0 {
-		reports = slices.Concat(repRead.Items, extraRepRead.Items)
+	} else if len(reportNS) > 0 && repRead.Coverage != nil && repRead.Coverage.Status != resourceapi.CoverageComplete {
+		coverage[sveltosKindClusterReports.Key] = CapCoverage(repRead.Coverage, setLimit)
 	}
 
 	d, err := buildSveltosProfileDetail(sveltos.ProfileDetailInput{
@@ -471,7 +464,7 @@ func ReadSveltosProfileDetailWithOptions(
 		IncludePlanOverview:      opts.IncludePlanOverview,
 		Configurations:           cfgRead.Items,
 		ConfigurationsRead:       cfgRead.ScopeRead,
-		Reports:                  reports,
+		Reports:                  repRead.Items,
 		ReportsRead:              repRead.ScopeRead,
 		ReportsFullRead:          reportsFullRead,
 		ExplainTargets:           explainTargets,
@@ -530,7 +523,8 @@ func ReadSveltosClustersRollup(
 	allProfs := make([]*unstructured.Unstructured, 0, len(cpRead.Items)+len(pRead.Items))
 	allProfs = append(allProfs, cpRead.Items...)
 	allProfs = append(allProfs, pRead.Items...)
-	if dryRunReportNS := sveltosDryRunReportNamespaces(allProfs, requested); len(dryRunReportNS) > 0 {
+	dryRunReportNS := sveltosDryRunReportNamespaces(allProfs, requested)
+	if len(dryRunReportNS) > 0 {
 		repRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterReports, dryRunReportNS)
 		if repRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 			return nil, nil, true
@@ -546,6 +540,9 @@ func ReadSveltosClustersRollup(
 	}
 	if sumRead.Coverage != nil {
 		relatedCoverage[sveltosKindClusterSummaries.Key] = CapCoverage(sumRead.Coverage, setLimit)
+	}
+	if len(dryRunReportNS) > 0 && repRead.Coverage != nil && repRead.Coverage.Status != resourceapi.CoverageComplete {
+		relatedCoverage[sveltosKindClusterReports.Key] = CapCoverage(repRead.Coverage, setLimit)
 	}
 
 	var sveltosClusters, capiClusters []*unstructured.Unstructured
@@ -779,6 +776,9 @@ func ReadSveltosClusterDetailWithOptions(
 	}
 	if needSets && setsRead.Coverage != nil {
 		coverage[sveltosKindSets.Key] = CapCoverage(setsRead.Coverage, setLimit)
+	}
+	if needReports && repRead.Coverage != nil && repRead.Coverage.Status != resourceapi.CoverageComplete {
+		coverage[sveltosKindClusterReports.Key] = CapCoverage(repRead.Coverage, setLimit)
 	}
 
 	d, err := buildSveltosClusterDetail(sveltos.ClusterDetailInput{

@@ -2331,3 +2331,86 @@ it('labels dry-run profile header freshness as Last evaluated and titles the Pla
   expect(markup).toContain('Per-cluster plans')
   client.clear()
 })
+
+it('keeps per-cluster plan rows collapsed when the summary card reports the same plan on every cluster', async () => {
+  const dryConflictDetail = makeDetail({
+    name: 'guardrails-next',
+    syncMode: 'DryRun',
+    modeNote: 'Dry run · nothing applied',
+    worst: 'wouldConflict',
+    boardState: 'wouldConflict',
+    deliveryLabel: 'Dry run · nothing applied · 2 would conflict',
+    counts: { total: 2, wouldConflict: 2, attention: 2 },
+    targetCount: 2,
+    targetsTotal: 2,
+    targets: [
+      {
+        ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+        state: 'wouldConflict',
+        reason: 'ConfigMap platform-guardrails/guardrails would conflict with another profile',
+        modeNote: 'Dry run · nothing applied',
+        summaryRef: { namespace: 'fleet', name: 'guardrails-next-sveltos-spoke-a', uid: 'sum-a' },
+        features: [{ featureID: 'Resources', status: 'Dry run', failing: false }],
+      },
+      {
+        ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
+        state: 'wouldConflict',
+        reason: 'ConfigMap platform-guardrails/guardrails would conflict with another profile',
+        modeNote: 'Dry run · nothing applied',
+        summaryRef: { namespace: 'fleet', name: 'guardrails-next-sveltos-spoke-b', uid: 'sum-b' },
+        features: [{ featureID: 'Resources', status: 'Dry run', failing: false }],
+      },
+    ],
+  })
+  const samePlanOverview = {
+    ...dryConflictDetail,
+    planOverview: [
+      {
+        hash: 'same-conflict-plan',
+        summary: '1 conflict · 2 creates',
+        entriesTotal: 1,
+        entries: [{ source: 'Resources', action: 'Conflict', kind: 'ConfigMap', namespace: 'platform-guardrails', name: 'guardrails' }],
+        targetsTotal: 2,
+        targets: [
+          { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+          { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
+        ],
+      },
+    ],
+    planUnavailableCount: 0,
+  }
+  const requests: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://radar.example')
+    requests.push(url.pathname + url.search)
+    if (url.searchParams.get('include') === 'plan-overview') return Response.json(samePlanOverview)
+    return Response.json(dryConflictDetail)
+  }))
+
+  const client = createTestClient(true, true)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/guardrails-next?apiGroup=${group}`]}>
+        <QueryClientProvider client={client}>
+          <GitOpsView namespaces={[]} onOpenResource={vi.fn()} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('Same reported plan on 2 clusters')
+    })
+    // Per-cluster plan rows must stay collapsed when every cluster shares the summary plan.
+    expect(host.querySelectorAll('button[aria-expanded="true"]').length).toBe(0)
+    expect(host.querySelectorAll('button[aria-expanded="false"][aria-label^="Show details for"]').length).toBe(2)
+    expect(requests.some(u => u.includes('include=evidence'))).toBe(false)
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    client.clear()
+    vi.unstubAllGlobals()
+  }
+})

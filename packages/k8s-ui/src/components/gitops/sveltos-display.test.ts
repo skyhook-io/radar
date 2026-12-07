@@ -308,7 +308,17 @@ describe('sveltosClusterDeliverySummary', () => {
     ).toEqual({
       worstState: 'failed',
       value: '4 of 7 delivered',
-      subtitle: '3 dry run',
+      subtitle: 'Not counted: 3 dry run',
+    })
+
+    expect(
+      sveltosClusterDeliverySummary({
+        counts: { total: 10, failed: 1, blocked: 1, waiting: 1, dryRun: 2, wouldConflict: 1, delivered: 4 },
+      }),
+    ).toEqual({
+      worstState: 'failed',
+      value: '4 of 7 delivered',
+      subtitle: 'Not counted: 3 dry run (1 would conflict)',
     })
 
     expect(

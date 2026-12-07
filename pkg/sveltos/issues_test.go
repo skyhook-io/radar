@@ -460,6 +460,14 @@ func TestEvaluateTargetBlockedOnsetAndEmbeddedDependsOn(t *testing.T) {
 }
 
 func TestEvaluateSummaryPlanIssues(t *testing.T) {
+	mkProfile := func(syncMode string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterProfile",
+			"metadata":   map[string]any{"name": "guardrails-next", "uid": "cp-gn"},
+			"spec":       map[string]any{"syncMode": syncMode},
+		}}
+	}
 	mkSummary := func(syncMode string, helmSummaries []any) *unstructured.Unstructured {
 		status := map[string]any{}
 		if len(helmSummaries) > 0 {
@@ -510,8 +518,8 @@ func TestEvaluateSummaryPlanIssues(t *testing.T) {
 		},
 	})
 
-	// Dry-run summary with matching Conflict report -> SveltosWouldConflict.
-	got := EvaluateSummaryPlanIssues(mkSummary("DryRun", nil), []*unstructured.Unstructured{conflictReport})
+	// Dry-run profile + dry-run summary with current Conflict report -> SveltosWouldConflict.
+	got := EvaluateSummaryPlanIssues(mkProfile("DryRun"), mkSummary("DryRun", nil), []*unstructured.Unstructured{conflictReport})
 	if len(got) != 1 || got[0].Reason != "SveltosWouldConflict" {
 		t.Fatalf("got = %+v, want 1 SveltosWouldConflict", got)
 	}
@@ -520,13 +528,26 @@ func TestEvaluateSummaryPlanIssues(t *testing.T) {
 		t.Fatalf("message = %q, want %q", got[0].Message, wantMsg)
 	}
 
-	// Non-dry-run summary -> nil even when a ClusterReport exists.
-	if got := EvaluateSummaryPlanIssues(mkSummary("Continuous", nil), []*unstructured.Unstructured{conflictReport}); len(got) != 0 {
-		t.Fatalf("non-dry-run summary = %+v, want nil", got)
+	// Sync mode mismatch (either profile or summary non-DryRun, or nil profile) -> nil.
+	if got := EvaluateSummaryPlanIssues(mkProfile("Continuous"), mkSummary("DryRun", nil), []*unstructured.Unstructured{conflictReport}); len(got) != 0 {
+		t.Fatalf("profile=Continuous summary=DryRun = %+v, want nil", got)
+	}
+	if got := EvaluateSummaryPlanIssues(mkProfile("DryRun"), mkSummary("Continuous", nil), []*unstructured.Unstructured{conflictReport}); len(got) != 0 {
+		t.Fatalf("profile=DryRun summary=Continuous = %+v, want nil", got)
+	}
+	if got := EvaluateSummaryPlanIssues(nil, mkSummary("DryRun", nil), []*unstructured.Unstructured{conflictReport}); len(got) != 0 {
+		t.Fatalf("nil profile = %+v, want nil", got)
+	}
+
+	// Stale report (profile spec changed relative to summary snapshot) -> nil.
+	editedProfile := mkProfile("DryRun")
+	_ = unstructured.SetNestedSlice(editedProfile.Object, []any{map[string]any{"kind": "ConfigMap", "name": "other"}}, "spec", "policyRefs")
+	if got := EvaluateSummaryPlanIssues(editedProfile, mkSummary("DryRun", nil), []*unstructured.Unstructured{conflictReport}); len(got) != 0 {
+		t.Fatalf("stale report = %+v, want nil", got)
 	}
 
 	// No ClusterReport -> nil.
-	if got := EvaluateSummaryPlanIssues(mkSummary("DryRun", nil), nil); len(got) != 0 {
+	if got := EvaluateSummaryPlanIssues(mkProfile("DryRun"), mkSummary("DryRun", nil), nil); len(got) != 0 {
 		t.Fatalf("no reports = %+v, want nil", got)
 	}
 
@@ -539,7 +560,7 @@ func TestEvaluateSummaryPlanIssues(t *testing.T) {
 	sumWithHelm := mkSummary("DryRun", []any{
 		map[string]any{"releaseNamespace": "apps", "releaseName": "podinfo", "status": "Conflict"},
 	})
-	if got := EvaluateSummaryPlanIssues(sumWithHelm, []*unstructured.Unstructured{helmOnlyReport}); len(got) != 0 {
+	if got := EvaluateSummaryPlanIssues(mkProfile("DryRun"), sumWithHelm, []*unstructured.Unstructured{helmOnlyReport}); len(got) != 0 {
 		t.Fatalf("duplicate helm conflict = %+v, want nil", got)
 	}
 }

@@ -225,6 +225,9 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		if len(capiWaveNS) > 0 && capiRead.Coverage != nil && capiRead.Coverage.Status != resourceapi.CoverageComplete {
 			coverage[sveltosKindCAPIClusters.Key] = capiRead.Coverage
 		}
+		if len(dryRunReportNS) > 0 && repRead.Coverage != nil && repRead.Coverage.Status != resourceapi.CoverageComplete {
+			coverage[sveltosKindClusterReports.Key] = repRead.Coverage
+		}
 		if includeProfiles {
 			if !needSC {
 				sveltosClusters = extraSC.Items

@@ -1020,10 +1020,18 @@ export function sveltosClusterDeliverySummary(options: {
   const unknownCount = counts.unknown ?? 0
   const prefix = incomplete ? '≥' : ''
 
+  const notCountedParts: string[] = []
+  if (dryRunTotal > 0) {
+    notCountedParts.push(
+      wouldConflictCount > 0
+        ? `${prefix}${dryRunTotal} dry run (${prefix}${wouldConflictCount} would conflict)`
+        : `${prefix}${dryRunTotal} dry run`,
+    )
+  }
+  if (cleanupCount > 0) notCountedParts.push(`${prefix}${cleanupCount} cleaning up`)
+
   const subtitleParts: string[] = []
-  if (dryRunCount > 0) subtitleParts.push(`${prefix}${dryRunCount} dry run`)
-  if (wouldConflictCount > 0) subtitleParts.push(`${prefix}${wouldConflictCount} would conflict`)
-  if (cleanupCount > 0) subtitleParts.push(`${prefix}${cleanupCount} cleaning up`)
+  if (notCountedParts.length > 0) subtitleParts.push(`Not counted: ${notCountedParts.join(' · ')}`)
 
   if (deliverableTotal === 0) {
     if (dryRunTotal > 0) {

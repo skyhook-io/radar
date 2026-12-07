@@ -1395,6 +1395,102 @@ func TestDryRunPlanConflictsClassifyAsWouldConflict(t *testing.T) {
 		}
 	})
 
+	findTarget := func(t *testing.T, d Delivery, name string) TargetDelivery {
+		t.Helper()
+		for _, td := range d.Targets {
+			if td.Detail.Ref.Name == name {
+				return td
+			}
+		}
+		t.Fatalf("target %q not found in %+v", name, d.Targets)
+		return TargetDelivery{}
+	}
+
+	t.Run("syncMode mismatch between profile and summary ignores ClusterReport conflicts", func(t *testing.T) {
+		// Profile switched from DryRun to Continuous while summary still records DryRun.
+		pCont := mkProfile("Continuous")
+		drySums := []*unstructured.Unstructured{mkSummary("spoke-a", "DryRun", "Provisioning")}
+		dCont := ReadDeliveryWithOptions(pCont, drySums, fleetRead, DeliveryOptions{
+			Reports: []*unstructured.Unstructured{oneConflict},
+		})
+		if dCont.Counts.WouldConflict != 0 || dCont.Counts.Conflict != 0 || findTarget(t, dCont, "spoke-a").Detail.State == StateWouldConflict {
+			t.Fatalf("profile=Continuous summary=DryRun counted plan conflict: counts=%+v targets=%+v", dCont.Counts, dCont.Targets)
+		}
+
+		// Profile switched from Continuous to DryRun while summary still records Continuous.
+		pDry := mkProfile("DryRun")
+		contSums := []*unstructured.Unstructured{mkSummary("spoke-a", "Continuous", "Provisioned")}
+		dDry := ReadDeliveryWithOptions(pDry, contSums, fleetRead, DeliveryOptions{
+			Reports: []*unstructured.Unstructured{oneConflict},
+		})
+		if dDry.Counts.WouldConflict != 0 || dDry.Counts.Conflict != 0 || dDry.BoardState != StateDryRun {
+			t.Fatalf("profile=DryRun summary=Continuous counted plan conflict: board=%q counts=%+v targets=%+v", dDry.BoardState, dDry.Counts, dDry.Targets)
+		}
+	})
+
+	t.Run("stale ClusterReport leaves DryRun target as plain dryRun", func(t *testing.T) {
+		// Spec mismatch (previous plan): profile policyRefs changed after summary snapshot.
+		pEditedSpec := mkProfile("DryRun")
+		_ = unstructured.SetNestedSlice(pEditedSpec.Object, []any{
+			map[string]any{"kind": "ConfigMap", "namespace": "sveltos-fixtures", "name": "guardrails-v2"},
+		}, "spec", "policyRefs")
+		sums := []*unstructured.Unstructured{mkSummary("spoke-a", "DryRun", "Provisioning")}
+		dPrev := ReadDeliveryWithOptions(pEditedSpec, sums, fleetRead, DeliveryOptions{
+			Reports: []*unstructured.Unstructured{oneConflict},
+		})
+		if dPrev.Counts.WouldConflict != 0 || dPrev.BoardState != StateDryRun || findTarget(t, dPrev, "spoke-a").Detail.State == StateWouldConflict {
+			t.Fatalf("previous plan classified as wouldConflict: board=%q state=%q counts=%+v", dPrev.BoardState, findTarget(t, dPrev, "spoke-a").Detail.State, dPrev.Counts)
+		}
+
+		// Newer profile generation without report observedGeneration (mayPredateProfile).
+		pGen2 := mkProfile("DryRun")
+		pGen2.SetGeneration(2)
+		dMayPredate := ReadDeliveryWithOptions(pGen2, sums, fleetRead, DeliveryOptions{
+			Reports: []*unstructured.Unstructured{oneConflict},
+		})
+		if dMayPredate.Counts.WouldConflict != 0 || dMayPredate.BoardState != StateDryRun || findTarget(t, dMayPredate, "spoke-a").Detail.State != StateDryRun {
+			t.Fatalf("mayPredateProfile plan classified as wouldConflict: state=%q counts=%+v", findTarget(t, dMayPredate, "spoke-a").Detail.State, dMayPredate.Counts)
+		}
+	})
+
+	t.Run("duplicate ClusterReports prefer canonical name deterministically regardless of order", func(t *testing.T) {
+		p := mkProfile("DryRun")
+		sums := []*unstructured.Unstructured{mkSummary("spoke-a", "DryRun", "Provisioning")}
+		canonicalClean := noConflict.DeepCopy()
+		_ = unstructured.SetNestedField(canonicalClean.Object, "2026-12-05T20:00:00Z", "metadata", "creationTimestamp")
+
+		nonCanonicalConflict := oneConflict.DeepCopy()
+		nonCanonicalConflict.SetName("guardrails-next-restored-copy")
+		_ = unstructured.SetNestedField(nonCanonicalConflict.Object, "2026-12-05T22:00:00Z", "metadata", "creationTimestamp")
+
+		for name, order := range map[string][]*unstructured.Unstructured{
+			"canonical first": {canonicalClean, nonCanonicalConflict},
+			"canonical last":  {nonCanonicalConflict, canonicalClean},
+		} {
+			d := ReadDeliveryWithOptions(p, sums, fleetRead, DeliveryOptions{Reports: order})
+			if got := findTarget(t, d, "spoke-a").Detail.State; got != StateDryRun || d.Counts.WouldConflict != 0 {
+				t.Fatalf("%s: non-canonical report overrode canonical clean report: state=%q", name, got)
+			}
+		}
+
+		// When neither report has the canonical name, the most recently updated wins regardless of order.
+		oldNonCanon := noConflict.DeepCopy()
+		oldNonCanon.SetName("copy-a")
+		_ = unstructured.SetNestedField(oldNonCanon.Object, "2026-12-05T20:00:00Z", "metadata", "creationTimestamp")
+		newNonCanon := oneConflict.DeepCopy()
+		newNonCanon.SetName("copy-b")
+		_ = unstructured.SetNestedField(newNonCanon.Object, "2026-12-05T22:00:00Z", "metadata", "creationTimestamp")
+		for name, order := range map[string][]*unstructured.Unstructured{
+			"newer first": {newNonCanon, oldNonCanon},
+			"newer last":  {oldNonCanon, newNonCanon},
+		} {
+			d := ReadDeliveryWithOptions(p, sums, fleetRead, DeliveryOptions{Reports: order})
+			if got := findTarget(t, d, "spoke-a").Detail.State; got != StateWouldConflict {
+				t.Fatalf("%s: expected newer non-canonical report to win, got state=%q", name, got)
+			}
+		}
+	})
+
 	t.Run("live EKS fixture guardrails-next across Overview, ProfileDetail, and ClusterDetail", func(t *testing.T) {
 		cps, _, summaries, clusters, _, reports := loadFullEKSFixture(t)
 		gn := findByName(t, cps, "guardrails-next")

@@ -202,6 +202,7 @@ export {
   SveltosAppliedList,
   SveltosEmptyAppliedProfilesLine,
   SveltosPlanEntryRow,
+  isSveltosPlanSameAcrossClusters,
   type SveltosAppliedRenderers,
   type SveltosEmptyAppliedProfileRef,
   type SveltosEmptyAppliedProfilesLineProps,
