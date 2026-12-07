@@ -893,6 +893,16 @@ async function fetchRetainedOverview(range: TimelineRange): Promise<TimelineOver
   return { buckets, availableFromMs: env.availableFromMs }
 }
 
+// Home's recent-changes card: the last day, newest 2,000 rows, on the same
+// ring-and-delta mechanism. It never loads the Timeline page's whole ring,
+// which on a retained source holds up to 50k rows across days. Both sources
+// answer {apiBase}/timeline/events, so one hook serves either.
+export const useRecentChangesRing = createRingEventsHook({
+  capMs: DAY_MS,
+  ringLimit: 2000,
+  resyncMs: LOCAL_FULL_RESYNC_MS,
+})
+
 export const localSource: TimelineSource = {
   capabilities: { mode: 'local', ringLimit: LOCAL_RING_LIMIT },
   useEvents: createRingEventsHook({

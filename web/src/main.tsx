@@ -1,6 +1,7 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { RadarApp } from './RadarApp'
+import { DesignLab } from './design-lab/DesignLab'
 import { setAutomaticRequestMarking } from './api/config'
 import { openExternal } from './utils/navigation'
 import { installWailsClipboardShim } from './utils/wails-clipboard'
@@ -60,10 +61,12 @@ const runtimeConfig = window.__RADAR_RUNTIME_CONFIG__
 
 ReactDOM.createRoot(document.getElementById('radar')!).render(
   <React.StrictMode>
-    <RadarApp
-      apiBase={runtimeConfig?.apiBase}
-      basename={runtimeConfig?.basePath}
-      manageDocumentTitle
-    />
+    <DesignLab>
+      <RadarApp
+        apiBase={runtimeConfig?.apiBase}
+        basename={runtimeConfig?.basePath}
+        manageDocumentTitle
+      />
+    </DesignLab>
   </React.StrictMode>
 )

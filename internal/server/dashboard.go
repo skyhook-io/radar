@@ -49,8 +49,10 @@ type DashboardResponse struct {
 	CertificateHealth      *DashboardCertificateHealth     `json:"certificateHealth,omitempty"`
 	NetworkPolicyCoverage  *DashboardNetworkPolicyCoverage `json:"networkPolicyCoverage,omitempty"`
 	NodeVersionSkew        *k8s.VersionSkew                `json:"nodeVersionSkew,omitempty"`
-	Audit                  *DashboardAudit                 `json:"audit,omitempty"`
-	Visibility             *k8s.VisibilitySummary          `json:"visibility,omitempty"`
+	// NodePools is omitted when the caller can't list nodes or Radar has no node informer.
+	NodePools  *DashboardNodePools    `json:"nodePools,omitempty"`
+	Audit      *DashboardAudit        `json:"audit,omitempty"`
+	Visibility *k8s.VisibilitySummary `json:"visibility,omitempty"`
 	// GitOpsControllers summarizes Argo CD / Flux controller pod health.
 	// Omitted when no controllers are detected — the Home dashboard
 	// hides the card entirely on non-GitOps clusters rather than
@@ -448,7 +450,9 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	if canReadNodes {
 		if nodeLister := cache.Nodes(); nodeLister != nil {
 			nodeList, _ := nodeLister.List(labels.Everything())
-			resp.ResourceCounts.Nodes = health.CountNodeFleet(nodeList, time.Now())
+			now := time.Now()
+			resp.ResourceCounts.Nodes = health.CountNodeFleet(nodeList, now)
+			resp.NodePools = summarizeNodePools(nodeList, k8s.BoundOrCurrent(r.Context()).MetricsHistory().GetAllNodeMetricsLatest(), now)
 			nodesCounted = true
 		}
 	}
