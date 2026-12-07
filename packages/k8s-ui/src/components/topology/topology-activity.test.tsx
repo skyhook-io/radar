@@ -47,6 +47,13 @@ describe('topology activity sync without a layout', () => {
     expect(refreshManagesEdges(stopped, new Set())).toBe(stopped)
   })
 
+  it('keeps a routed ownership edge on its route while it marches and after it stops', () => {
+    const route = { points: [{ x: 0, y: 0 }, { x: 100, y: 0 }] }
+    const edges = buildEdges([{ id: 'e', source: 'ks', target: 'web', type: 'manages' }], new Set(), new Map(), 'none', false, undefined, 2, undefined, false, [ks({ since }), node('web', {})], new Map([['e', route]]))
+    expect(edges[0]).toMatchObject({ type: 'elkRouted', animated: true, data: { route } })
+    expect(refreshManagesEdges(edges, new Set())[0]).toMatchObject({ animated: false, data: { route } })
+  })
+
   it('follows the resources behind an edge folded into a collapsed group', () => {
     const groupMap = new Map([['flux-system', ['ks', 'ks2']]])
     const nodeToGroup = new Map([['ks', 'group-namespace-flux-system'], ['ks2', 'group-namespace-flux-system']])
