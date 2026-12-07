@@ -1,5 +1,8 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   SVELTOS_CAPI_GROUP,
   SVELTOS_CLUSTER_GROUP,
@@ -485,7 +488,8 @@ describe('SveltosRenderers', () => {
     expect(drawerHtml).toContain('Continuous, with drift detection')
     expect(drawerHtml).not.toContain('ContinuousWithDriftDetection')
     expect(drawerHtml).toContain('Rollout halted')
-    expect(drawerHtml).toContain('bg-amber-50')
+    expect(drawerHtml).toContain('status-alert')
+    expect(drawerHtml).not.toContain('bg-amber-50')
     expect(drawerHtml).not.toContain('bg-red-50')
     expect(drawerHtml).toContain('Open in GitOps')
     expect(drawerHtml).toContain('All 6 clusters in GitOps')
@@ -618,10 +622,58 @@ describe('SveltosRenderers', () => {
     )
     expect(html).toContain('Connected')
     expect(html).not.toContain('>Ready<')
+    expect(html).not.toContain('Sveltos reports Ready')
     expect(html).toContain('View managed cluster')
     expect(html).toContain('Configuration')
     expect(html).toContain('spoke-b-sveltos-kubeconfig')
     expect(html).toContain('<button')
+
+    // When Sveltos ready disagrees with connectionStatus, show a muted note under Connection
+    const readyTrueDownHtml = renderToStaticMarkup(
+      <SveltosClusterRenderer
+        data={{ metadata: { namespace: 'fleet', name: 'spoke-c' } }}
+        facts={{
+          ready: true,
+          disconnected: true,
+          connectionStatus: 'Down',
+          paused: false,
+          pullMode: false,
+        }}
+      />,
+    )
+    expect(readyTrueDownHtml).toContain('Disconnected')
+    expect(readyTrueDownHtml).toContain('Sveltos reports Ready: Yes')
+
+    const readyFalseHealthyHtml = renderToStaticMarkup(
+      <SveltosClusterRenderer
+        data={{ metadata: { namespace: 'fleet', name: 'spoke-d' } }}
+        facts={{
+          ready: false,
+          disconnected: true,
+          connectionStatus: 'Healthy',
+          paused: false,
+          pullMode: false,
+        }}
+      />,
+    )
+    expect(readyFalseHealthyHtml).toContain('Not ready')
+    expect(readyFalseHealthyHtml).toContain('Sveltos reports Ready: No')
+
+    // When ready=false and connectionStatus=Down agree, show nothing extra
+    const readyFalseDownHtml = renderToStaticMarkup(
+      <SveltosClusterRenderer
+        data={{ metadata: { namespace: 'fleet', name: 'spoke-e' } }}
+        facts={{
+          ready: false,
+          disconnected: true,
+          connectionStatus: 'Down',
+          paused: false,
+          pullMode: false,
+        }}
+      />,
+    )
+    expect(readyFalseDownHtml).toContain('Disconnected')
+    expect(readyFalseDownHtml).not.toContain('Sveltos reports Ready')
   })
 
   it('renders ClusterConfiguration inventory grouped by profile and explicit empty state', () => {
@@ -898,6 +950,72 @@ describe('SveltosRenderers', () => {
     expect(html).not.toContain('<details')
   })
 
+  it('renders Classifier selector, labelFilters, and evaluateCEL expressions together', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const classifier = {
+      apiVersion: `${SVELTOS_CLUSTER_GROUP}/v1beta1`,
+      kind: 'Classifier',
+      metadata: { name: 'cel-classifier' },
+      spec: {
+        classifierLabels: [{ key: 'env', value: 'prod' }],
+        deployedResourceConstraint: {
+          resourceSelectors: [
+            {
+              group: '',
+              version: 'v1',
+              kind: 'Service',
+              namespace: 'default',
+              selector: {
+                matchLabels: { environment: 'production' },
+                matchExpressions: [{ key: 'tier', operator: 'In', values: ['frontend', 'api'] }],
+              },
+              labelFilters: [{ key: 'app', operation: 'Equal', value: 'web' }],
+              evaluateCEL: [
+                {
+                  name: 'check_ports',
+                  rule: 'resource.spec.ports.exists(p, p.port == 443)',
+                },
+              ],
+            },
+            {
+              group: 'apps',
+              version: 'v1',
+              kind: 'Deployment',
+              evaluateCEL: 'resource.status.readyReplicas > 0',
+            },
+          ],
+        },
+      },
+    }
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    try {
+      await act(async () => root.render(<SveltosClassifierRenderer data={classifier} />))
+      expect(host.textContent).toContain('Selector:')
+      expect(host.textContent).toContain('environment=production')
+      expect(host.textContent).toContain('tier In frontend, api')
+      expect(host.textContent).toContain('Labels:')
+      expect(host.textContent).toContain('app = web')
+
+      const namedCelBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('CEL: check_ports'))!
+      expect(namedCelBtn).toBeDefined()
+      expect(host.textContent).not.toContain('resource.spec.ports.exists')
+      await act(async () => namedCelBtn.click())
+      expect(host.textContent).toContain('resource.spec.ports.exists(p, p.port == 443)')
+
+      const exprCelBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('CEL expression'))!
+      expect(exprCelBtn).toBeDefined()
+      await act(async () => exprCelBtn.click())
+      expect(host.textContent).toContain('resource.status.readyReplicas > 0')
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('keeps connected SveltosCluster with old failureMessage as Connected with a muted note instead of a red banner', () => {
     const html = renderToStaticMarkup(
       <SveltosClusterRenderer
@@ -981,6 +1099,67 @@ describe('SveltosRenderers', () => {
     expect(partialFailedHtml).toContain('≥1 cluster')
     expect(partialFailedHtml).toContain('≥1 failed')
     expect(partialFailedHtml).toContain("Couldn&#x27;t refresh delivery")
+
+    // Envelope-wide partial flag does not force Delivery unknown or ≥ when every target was read
+    const scopedCompleteHtml = renderToStaticMarkup(
+      <SveltosProfileRenderer
+        data={{ kind: 'ClusterProfile', metadata: { name: 'scoped-complete' } }}
+        facts={facts}
+        delivery={{
+          counts: { total: 2, failed: 1, provisioning: 1 },
+          worst: 'failed',
+          boardState: 'failed',
+          deliveryLabel: '0/2 delivered · 1 failed · 1 in progress',
+          partial: true,
+          targetsTotal: 2,
+          targets: [],
+        }}
+      />,
+    )
+    expect(scopedCompleteHtml).toContain('0/2 delivered')
+    expect(scopedCompleteHtml).toContain('1 cluster')
+    expect(scopedCompleteHtml).toContain('1 failed')
+    expect(scopedCompleteHtml).not.toContain('Delivery unknown')
+    expect(scopedCompleteHtml).not.toContain('≥')
+    expect(scopedCompleteHtml).not.toContain('Partial cluster coverage')
+
+    // Rollout halted banner uses orange alert severity (status-alert), matching the GitOps profile page
+    const haltedHtml = renderToStaticMarkup(
+      <SveltosProfileRenderer
+        data={{ kind: 'ClusterProfile', metadata: { name: 'halted-prof' } }}
+        facts={facts}
+        delivery={{
+          counts: { total: 2, failed: 1, waiting: 1 },
+          worst: 'failed',
+          boardState: 'failed',
+          rolloutHalted: true,
+          rolloutHaltedBy: [{ group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }],
+          targetsTotal: 2,
+          targets: [],
+        }}
+      />,
+    )
+    expect(haltedHtml).toContain('Rollout halted')
+    expect(haltedHtml).toContain('status-alert')
+    expect(haltedHtml).not.toContain('bg-amber-50')
+
+    // First delivery fetch failure shows muted error line instead of silently falling back
+    const firstErrorHtml = renderToStaticMarkup(
+      <SveltosProfileRenderer
+        data={{ kind: 'ClusterProfile', metadata: { name: 'err-prof' } }}
+        facts={facts}
+        deliveryError="500 internal error"
+      />,
+    )
+    expect(firstErrorHtml).toContain("Couldn&#x27;t load delivery for this profile")
+
+    const noDeliveryNoErrorHtml = renderToStaticMarkup(
+      <SveltosProfileRenderer
+        data={{ kind: 'ClusterProfile', metadata: { name: 'ok-prof' } }}
+        facts={facts}
+      />,
+    )
+    expect(noDeliveryNoErrorHtml).not.toContain("Couldn&#x27;t load delivery for this profile")
   })
 
   it('spans the last tile across both columns in 2-column drawer grids when the tile count is odd', () => {
@@ -1004,52 +1183,76 @@ describe('SveltosRenderers', () => {
     expect(fsThreeColHtml).not.toContain('col-span-2')
   })
 
-  it('sorts populated ClusterConfiguration profiles first and folds empty profiles into one truncated linked line', () => {
-    const html = renderToStaticMarkup(
-      <SveltosClusterConfigurationRenderer
-        data={{
-          apiVersion: `${SVELTOS_CONFIG_GROUP}/v1beta1`,
-          kind: 'ClusterConfiguration',
-          metadata: {
-            namespace: 'fleet',
-            name: 'sveltos--spoke-a',
-            labels: { 'projectsveltos.io/cluster-name': 'spoke-a', 'projectsveltos.io/cluster-type': 'Sveltos' },
-          },
-          status: {
-            clusterProfileResources: [
-              { clusterProfileName: 'empty-1', Features: [] },
-              {
-                clusterProfileName: 'real-helm',
-                Features: [{ featureID: 'Helm', charts: [{ releaseName: 'web', namespace: 'apps', chartVersion: '1.0.0' }] }],
+  it('sorts populated ClusterConfiguration profiles first and expands folded empty profiles in place so every link is reachable', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const navigated: Array<{ kind: string; name: string }> = []
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    try {
+      await act(async () =>
+        root.render(
+          <SveltosClusterConfigurationRenderer
+            data={{
+              apiVersion: `${SVELTOS_CONFIG_GROUP}/v1beta1`,
+              kind: 'ClusterConfiguration',
+              metadata: {
+                namespace: 'fleet',
+                name: 'sveltos--spoke-a',
+                labels: { 'projectsveltos.io/cluster-name': 'spoke-a', 'projectsveltos.io/cluster-type': 'Sveltos' },
               },
-              { clusterProfileName: 'empty-2', Features: [] },
-              { clusterProfileName: 'empty-3', Features: [] },
-              { clusterProfileName: 'empty-4', Features: [] },
-              { clusterProfileName: 'empty-5', Features: [] },
-              { clusterProfileName: 'empty-6', Features: [] },
-              {
-                clusterProfileName: 'real-res',
-                Features: [{ featureID: 'Resources', resources: [{ group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' }] }],
+              status: {
+                clusterProfileResources: [
+                  { clusterProfileName: 'empty-1', Features: [] },
+                  {
+                    clusterProfileName: 'real-helm',
+                    Features: [{ featureID: 'Helm', charts: [{ releaseName: 'web', namespace: 'apps', chartVersion: '1.0.0' }] }],
+                  },
+                  { clusterProfileName: 'empty-2', Features: [] },
+                  { clusterProfileName: 'empty-3', Features: [] },
+                  { clusterProfileName: 'empty-4', Features: [] },
+                  { clusterProfileName: 'empty-5', Features: [] },
+                  { clusterProfileName: 'empty-6', Features: [] },
+                  {
+                    clusterProfileName: 'real-res',
+                    Features: [{ featureID: 'Resources', resources: [{ group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' }] }],
+                  },
+                  { clusterProfileName: 'empty-7', Features: [] },
+                ],
               },
-              { clusterProfileName: 'empty-7', Features: [] },
-            ],
-          },
-        }}
-        onNavigate={() => {}}
-      />,
-    )
-    // Populated profiles appear before the folded empty-profiles line
-    expect(html.indexOf('real-helm')).toBeLessThan(html.indexOf('7 profiles recorded nothing on this cluster:'))
-    expect(html.indexOf('real-res')).toBeLessThan(html.indexOf('7 profiles recorded nothing on this cluster:'))
-    // Empty profiles are not rendered as individual empty cards
-    expect(html).not.toContain('No objects or Helm releases recorded for this profile.')
-    // Folded line links up to 5 empty profile names and truncates the rest with +2
-    expect(html).toContain('7 profiles recorded nothing on this cluster:')
-    expect(html).toContain('empty-1')
-    expect(html).toContain('empty-5')
-    expect(html).not.toContain('empty-6')
-    expect(html).not.toContain('empty-7')
-    expect(html).toContain('+2')
+            }}
+            onNavigate={ref => navigated.push({ kind: ref.kind, name: ref.name })}
+          />,
+        ),
+      )
+
+      const initialText = host.textContent ?? ''
+      expect(initialText.indexOf('real-helm')).toBeLessThan(initialText.indexOf('7 profiles recorded nothing on this cluster:'))
+      expect(initialText.indexOf('real-res')).toBeLessThan(initialText.indexOf('7 profiles recorded nothing on this cluster:'))
+      expect(initialText).not.toContain('No objects or Helm releases recorded for this profile.')
+      expect(initialText).toContain('empty-1')
+      expect(initialText).toContain('empty-5')
+      expect(initialText).not.toContain('empty-6')
+      expect(initialText).not.toContain('empty-7')
+
+      const moreBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '+2 more')!
+      expect(moreBtn).toBeDefined()
+      expect(moreBtn.getAttribute('aria-expanded')).toBe('false')
+      await act(async () => moreBtn.click())
+
+      expect(moreBtn.getAttribute('aria-expanded')).toBe('true')
+      expect(host.textContent).toContain('empty-6')
+      expect(host.textContent).toContain('empty-7')
+
+      const empty6Btn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'empty-6')!
+      expect(empty6Btn).toBeDefined()
+      await act(async () => empty6Btn.click())
+      expect(navigated).toContainEqual({ kind: 'ClusterProfile', name: 'empty-6' })
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('shows "version set per cluster" instead of raw Go templates in drawer and Config tab Helm charts', () => {

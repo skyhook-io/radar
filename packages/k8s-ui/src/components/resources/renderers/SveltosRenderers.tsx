@@ -15,6 +15,7 @@ import {
   isSveltosOptimisticLockConflict,
   sveltosClusterGitOpsPath,
   sveltosClusterKey,
+  sveltosDeliveryCertainty,
   sveltosPauseLabel,
   sveltosProfileGitOpsPath,
   sveltosSyncModeLabel,
@@ -355,6 +356,7 @@ export function SveltosProfileRenderer({
   data,
   facts,
   delivery,
+  deliveryError,
   expanded,
   sidebar,
   extraFooter,
@@ -365,6 +367,7 @@ export function SveltosProfileRenderer({
   data?: { kind?: string; metadata?: { name?: string; namespace?: string } }
   facts?: SveltosProfileDrawerFacts
   delivery?: SveltosProfileDeliverySummary
+  deliveryError?: string
   expanded?: boolean
   sidebar?: ReactNode
   extraFooter?: ReactNode
@@ -393,13 +396,14 @@ export function SveltosProfileRenderer({
   const totalTargets = delivery?.counts.total ?? 0
   const deliveredCount = delivery?.counts.delivered ?? 0
   const unknownCount = delivery?.counts.unknown ?? 0
-  const isPartial = Boolean(delivery?.partial)
-  const hasUnreadTargets = isPartial || unknownCount > 0
-  const deliveryUnknown = Boolean(
-    delivery && !facts.targetsNotEvaluated && !isDryRun && totalTargets > 0 &&
-    ((isPartial && deliveredCount === 0) || unknownCount === totalTargets),
-  )
-  const boundCount = (n: number) => (hasUnreadTargets && n < totalTargets ? `≥${n}` : String(n))
+  const { hasUnreadTargets, deliveryUnknown, boundCount } = delivery
+    ? sveltosDeliveryCertainty({
+        counts: delivery.counts,
+        deliveryLabel: delivery.deliveryLabel,
+        targetsNotEvaluated: facts.targetsNotEvaluated,
+        dryRun: isDryRun,
+      })
+    : { hasUnreadTargets: false, deliveryUnknown: false, boundCount: (n: number) => String(n) }
 
   const failedCount = delivery?.counts.failed ?? 0
   const conflictCount = (delivery?.counts.conflict ?? 0) + (delivery?.counts.wouldConflict ?? 0)
@@ -421,7 +425,7 @@ export function SveltosProfileRenderer({
 
   const alerts = delivery?.rolloutHalted ? (
     <AlertBanner
-      variant="warning"
+      variant="alert"
       className="mb-0"
       title="Rollout halted"
       message={
@@ -461,6 +465,7 @@ export function SveltosProfileRenderer({
     : (showRolloutTile ? 3 : 2)
 
   const glance = (
+    <div className="space-y-2">
     <SveltosTileGrid fullscreen={expanded} columns={tileCount === 4 ? 4 : tileCount === 3 ? 3 : 2}>
       {delivery ? (
         <>
@@ -489,15 +494,13 @@ export function SveltosProfileRenderer({
               (() => {
                 const baseSubtitle = facts.targetsNotEvaluated
                   ? 'Paused'
-                  : deliveryUnknown
+                  : deliveryUnknown || hasUnreadTargets
                     ? (unknownCount > 0 ? `${pluralize(unknownCount, 'cluster')} unreadable` : 'Partial cluster coverage')
-                    : isPartial
-                      ? 'Partial cluster coverage'
-                      : totalTargets === 0
-                        ? 'No matching clusters'
-                        : isDryRun
-                          ? (facts.modeNote || 'Dry run · nothing applied')
-                          : undefined
+                    : totalTargets === 0
+                      ? 'No matching clusters'
+                      : isDryRun
+                        ? (facts.modeNote || 'Dry run · nothing applied')
+                        : undefined
                 if (delivery.refreshError) {
                   return (
                     <span className="space-y-0.5">
@@ -582,6 +585,12 @@ export function SveltosProfileRenderer({
         />
       )}
     </SveltosTileGrid>
+    {!delivery && deliveryError && (
+      <p className="text-xs text-theme-text-tertiary" title={deliveryError}>
+        Couldn't load delivery for this profile
+      </p>
+    )}
+    </div>
   )
 
   return (
@@ -1023,6 +1032,9 @@ export function SveltosClusterRenderer({
 
   const conn = sveltosClusterConnectionStatus(facts)
   const isUnhealthyConnection = facts.connectionStatus === 'Down' || facts.ready === false || facts.disconnected
+  const readyDisagrees =
+    (facts.ready === true && facts.connectionStatus === 'Down') ||
+    (facts.ready === false && facts.connectionStatus === 'Healthy')
   const namespace = data?.metadata?.namespace ?? ''
   const name = data?.metadata?.name ?? ''
   const managedClusterPath = namespace && name
@@ -1059,6 +1071,7 @@ export function SveltosClusterRenderer({
               {facts.paused && <Badge severity="warning" size="sm">Paused</Badge>}
             </div>
           }
+          subtitle={readyDisagrees ? `Sveltos reports Ready: ${facts.ready ? 'Yes' : 'No'}` : undefined}
         />
         <SveltosTile
           fullscreen={expanded}

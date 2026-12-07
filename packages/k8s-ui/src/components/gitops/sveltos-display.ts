@@ -624,6 +624,7 @@ export interface SveltosReportDrawerFacts {
 export interface SveltosResourceFacts {
   profile?: SveltosProfileDrawerFacts
   delivery?: SveltosProfileDeliverySummary
+  deliveryError?: string
   summary?: SveltosSummaryDrawerFacts
   cluster?: SveltosClusterDrawerFacts
   report?: SveltosReportDrawerFacts
@@ -940,6 +941,37 @@ export function formatSveltosCompactTargets(specSummary: SveltosSpecSummary | un
     parts.push(extra > 0 ? `${head} +${extra}` : head)
   }
   return parts.length > 0 ? parts.join(' · ') : undefined
+}
+
+export interface SveltosDeliveryCertainty {
+  hasUnreadTargets: boolean
+  deliveryUnknown: boolean
+  boundCount: (n: number) => string
+}
+
+// Decides delivery certainty from the delivery evaluator's own outputs (counts
+// and deliveryLabel) rather than the envelope-wide partial flag, which can be
+// true for namespace-scoped reads or secondary read gaps even when every
+// matched target was read.
+export function sveltosDeliveryCertainty(options: {
+  counts: Pick<SveltosDeliveryCounts, 'total' | 'delivered' | 'unknown'>
+  deliveryLabel?: string
+  targetsNotEvaluated?: boolean
+  dryRun?: boolean
+}): SveltosDeliveryCertainty {
+  const total = options.counts.total
+  const delivered = options.counts.delivered ?? 0
+  const unknownCount = options.counts.unknown ?? 0
+  const label = options.deliveryLabel ?? ''
+  const labelIndicatesPartial = label.startsWith('Delivery count unknown') || label.includes('≥')
+  const hasUnreadTargets = unknownCount > 0 || labelIndicatesPartial
+  const deliveryUnknown =
+    !options.targetsNotEvaluated &&
+    !options.dryRun &&
+    total > 0 &&
+    ((hasUnreadTargets && delivered === 0) || unknownCount === total)
+  const boundCount = (n: number) => (hasUnreadTargets && n < total ? `≥${n}` : String(n))
+  return { hasUnreadTargets, deliveryUnknown, boundCount }
 }
 
 export function sveltosWorstDeliveryState(

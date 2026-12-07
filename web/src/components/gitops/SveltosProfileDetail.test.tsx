@@ -2203,3 +2203,53 @@ it('honors unknown and partial delivery counts in profile tiles without printing
     vi.unstubAllGlobals()
   }
 })
+
+it('shows exact profile tile counts when every matched target was read despite envelope-wide partial coverage', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const scopedCompleteDetail = makeDetail({
+    name: 'scoped-complete-profile',
+    syncMode: 'Continuous',
+    worst: 'failed',
+    boardState: 'failed',
+    partial: true,
+    deliveryLabel: '0/2 delivered · 1 failed · 1 in progress',
+    counts: { total: 2, failed: 1, provisioning: 1, attention: 1 },
+    targetCount: 2,
+    targetsTotal: 2,
+    targets: [
+      { ref: targetRef, state: 'failed', reason: 'chart missing', features: [] },
+      { ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' }, state: 'provisioning', features: [] },
+    ],
+  })
+
+  const client = createTestClient(true)
+  client.setQueryData(
+    ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'scoped-complete-profile', 'fleet', '', 50, '', ''],
+    { pages: [scopedCompleteDetail], pageParams: [0] },
+  )
+
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+
+  try {
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/scoped-complete-profile?apiGroup=${group}&namespaces=fleet`]}>
+        <QueryClientProvider client={client}>
+          <Routes>
+            <Route path="*" element={<GitOpsView namespaces={['fleet']} onOpenResource={vi.fn()} />} />
+          </Routes>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    expect(host.textContent).toContain('0/2 delivered')
+    expect(host.textContent).toContain('1 failed')
+    expect(host.textContent).not.toContain('Delivery unknown')
+    expect(host.textContent).not.toContain('≥')
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    client.clear()
+    vi.unstubAllGlobals()
+  }
+})

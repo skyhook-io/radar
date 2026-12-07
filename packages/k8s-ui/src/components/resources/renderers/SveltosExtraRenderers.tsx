@@ -199,6 +199,108 @@ function extractClusterConfigGroups(data: any): AppliedProfileGroup[] {
 
 const EMPTY_PROFILES_PREVIEW_LIMIT = 5
 
+function hasLabelSelectorCriteria(selector: any): boolean {
+  if (!selector || typeof selector !== 'object' || Array.isArray(selector)) return false
+  if ('matchLabels' in selector || 'matchExpressions' in selector) {
+    const hasLabels =
+      selector.matchLabels != null &&
+      typeof selector.matchLabels === 'object' &&
+      Object.keys(selector.matchLabels).length > 0
+    const hasExprs = Array.isArray(selector.matchExpressions) && selector.matchExpressions.length > 0
+    return hasLabels || hasExprs
+  }
+  return Object.keys(selector).length > 0
+}
+
+function extractEvaluateCEL(raw: unknown): Array<{ name?: string; code: string }> {
+  if (typeof raw === 'string') {
+    return raw.trim() ? [{ code: raw }] : []
+  }
+  if (!Array.isArray(raw)) return []
+  const out: Array<{ name?: string; code: string }> = []
+  for (const item of raw) {
+    if (typeof item === 'string') {
+      if (item.trim()) out.push({ code: item })
+      continue
+    }
+    if (!item || typeof item !== 'object') continue
+    const obj = item as Record<string, unknown>
+    const code =
+      typeof obj.rule === 'string' && obj.rule.trim()
+        ? obj.rule
+        : typeof obj.expression === 'string' && obj.expression.trim()
+          ? obj.expression
+          : ''
+    if (!code) continue
+    const name = typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : undefined
+    out.push({ name, code })
+  }
+  return out
+}
+
+function EmptyProfilesLine({
+  groups,
+  onNavigate,
+}: {
+  groups: AppliedProfileGroup[]
+  onNavigate?: Navigate
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const { panelId, buttonProps } = useDisclosure(expanded)
+  const previewGroups = groups.slice(0, EMPTY_PROFILES_PREVIEW_LIMIT)
+  const overflowGroups = groups.slice(EMPTY_PROFILES_PREVIEW_LIMIT)
+
+  const renderLink = (group: AppliedProfileGroup) => (
+    <ResourceLink
+      name={group.name}
+      namespace={group.namespace}
+      kind={group.kind}
+      group={SVELTOS_CONFIG_GROUP}
+      label={[group.namespace, group.name].filter(Boolean).join('/')}
+      onNavigate={onNavigate}
+    />
+  )
+
+  return (
+    <div className="space-y-1 text-xs text-theme-text-tertiary">
+      <p>
+        {pluralize(groups.length, 'profile')} recorded nothing on this cluster:{' '}
+        {previewGroups.map((group, index) => (
+          <Fragment key={`${group.kind}/${group.namespace ?? ''}/${group.name}`}>
+            {index > 0 && ', '}
+            {renderLink(group)}
+          </Fragment>
+        ))}
+        {overflowGroups.length > 0 && (
+          <>
+            {' '}
+            <button
+              type="button"
+              {...buttonProps}
+              onClick={() => setExpanded(v => !v)}
+              className="font-medium text-accent-text hover:underline"
+            >
+              {expanded ? 'Show fewer' : `+${overflowGroups.length} more`}
+            </button>
+          </>
+        )}
+      </p>
+      {overflowGroups.length > 0 && (
+        <Collapse open={expanded} id={panelId} mountLazily>
+          <p>
+            {overflowGroups.map((group, index) => (
+              <Fragment key={`${group.kind}/${group.namespace ?? ''}/${group.name}`}>
+                {index > 0 && ', '}
+                {renderLink(group)}
+              </Fragment>
+            ))}
+          </p>
+        </Collapse>
+      )}
+    </div>
+  )
+}
+
 export function SveltosClusterConfigurationRenderer({
   data,
   expanded,
@@ -224,8 +326,6 @@ export function SveltosClusterConfigurationRenderer({
   const groups = extractClusterConfigGroups(data)
   const populatedGroups = groups.filter(g => g.resources.length > 0 || g.charts.length > 0)
   const emptyGroups = groups.filter(g => g.resources.length === 0 && g.charts.length === 0)
-  const visibleEmptyGroups = emptyGroups.slice(0, EMPTY_PROFILES_PREVIEW_LIMIT)
-  const hiddenEmptyCount = Math.max(0, emptyGroups.length - visibleEmptyGroups.length)
   const totalResources = groups.reduce((acc, g) => acc + g.resources.length, 0)
   const totalCharts = groups.reduce((acc, g) => acc + g.charts.length, 0)
 
@@ -337,23 +437,11 @@ export function SveltosClusterConfigurationRenderer({
               )
             })}
             {emptyGroups.length > 0 && (
-              <p className="text-xs text-theme-text-tertiary">
-                {pluralize(emptyGroups.length, 'profile')} recorded nothing on this cluster:{' '}
-                {visibleEmptyGroups.map((group, index) => (
-                  <Fragment key={`${group.kind}/${group.namespace ?? ''}/${group.name}`}>
-                    {index > 0 && ', '}
-                    <ResourceLink
-                      name={group.name}
-                      namespace={group.namespace}
-                      kind={group.kind}
-                      group={SVELTOS_CONFIG_GROUP}
-                      label={[group.namespace, group.name].filter(Boolean).join('/')}
-                      onNavigate={onNavigate}
-                    />
-                  </Fragment>
-                ))}
-                {hiddenEmptyCount > 0 && ` +${hiddenEmptyCount}`}
-              </p>
+              <EmptyProfilesLine
+                key={data?.metadata?.uid || `${clusterNs}/${data?.metadata?.name ?? ''}`}
+                groups={emptyGroups}
+                onNavigate={onNavigate}
+              />
             )}
           </div>
         )}
@@ -906,6 +994,7 @@ export function SveltosClassifierRenderer({
                   const labelFilters: any[] = Array.isArray(selector?.labelFilters) ? selector.labelFilters : []
                   const fieldFilters: any[] = Array.isArray(selector?.fieldFilters) ? selector.fieldFilters : []
                   const evaluateLua = typeof selector?.evaluate === 'string' ? selector.evaluate : ''
+                  const evaluateCEL = extractEvaluateCEL(selector?.evaluateCEL)
                   return (
                     <div key={`${selector?.kind ?? 'rule'}-${index}`} className="card-inner space-y-1.5 text-xs">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -922,6 +1011,12 @@ export function SveltosClassifierRenderer({
                           </span>
                         )}
                       </div>
+                      {hasLabelSelectorCriteria(selector?.selector) && (
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="text-theme-text-tertiary">Selector:</span>
+                          <LabelSelectorDisplay selector={selector.selector} inline />
+                        </div>
+                      )}
                       {labelFilters.length > 0 && (
                         <div className="flex flex-wrap items-center gap-1">
                           <span className="text-theme-text-tertiary">Labels:</span>
@@ -945,6 +1040,13 @@ export function SveltosClassifierRenderer({
                       {evaluateLua && (
                         <CollapsedCodeDisclosure label="Lua script" code={evaluateLua} />
                       )}
+                      {evaluateCEL.map((cel, celIdx) => (
+                        <CollapsedCodeDisclosure
+                          key={`${cel.name ?? 'cel'}-${celIdx}`}
+                          label={cel.name ? `CEL: ${cel.name}` : 'CEL expression'}
+                          code={cel.code}
+                        />
+                      ))}
                     </div>
                   )
                 })}

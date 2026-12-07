@@ -307,3 +307,64 @@ it('shows unknown or lower-bound delivery problems KPI when ClusterSummaries or 
   })
   expect(partialRowTiles.find(t => t.key === 'deliveryProblems')!.value).toBe('—')
 })
+
+it('makes the unknown fleet delivery problems KPI keyboard focusable with an accessible explanation', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers()
+  const cleanRow: SveltosRegistrationOverview = {
+    ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-clean' },
+    registered: true,
+    ready: true,
+    connectionStatus: 'Healthy',
+    hasDeliveryProblem: false,
+  }
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => {
+      root.render(
+        <GitOpsTableView
+          rows={[]}
+          counts={{}}
+          mode="clusters"
+          onRowClick={() => {}}
+          clusters={{
+            rows: [cleanRow],
+            coverageStatus: 'complete',
+            summaryTiles: buildSveltosClusterSummaryTiles([cleanRow], {
+              coverageStatus: 'complete',
+              deliveryIncomplete: true,
+            }),
+            render: (clusterRows, ref) => (
+              <SveltosClusterTable
+                rows={clusterRows}
+                coverageStatus="complete"
+                deliveryIncomplete
+                searchInputRef={ref}
+                renderCluster={({ ref: clusterRef }) => <span>{clusterRef.namespace}/{clusterRef.name}</span>}
+              />
+            ),
+          }}
+        />,
+      )
+    })
+    const unknownTile = host.querySelector<HTMLElement>('[role="note"][tabindex="0"]')
+    expect(unknownTile).not.toBeNull()
+    expect(unknownTile!.textContent).toContain('With delivery problems')
+    expect(unknownTile!.textContent).toContain('—')
+    expect(unknownTile!.getAttribute('aria-label')).toContain('With delivery problems')
+    expect(unknownTile!.getAttribute('aria-label')).toContain('ClusterSummaries')
+
+    await act(async () => {
+      unknownTile!.focus()
+      vi.advanceTimersByTime(400)
+    })
+    expect(document.body.textContent).toContain("Delivery problems are unknown because Radar couldn't read all ClusterSummaries.")
+  } finally {
+    vi.useRealTimers()
+    await act(async () => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
+  }
+})

@@ -57,7 +57,15 @@ export function SummaryTile({
     <div className="text-xs text-theme-text-tertiary">{label}</div>
   )
   const tile = !onClick ? (
-    <div className="rounded-md border border-theme-border bg-theme-base px-3 py-2 phone:flex-1 phone:basis-0 phone:whitespace-nowrap phone:px-2 phone:py-1.5">
+    <div
+      tabIndex={tooltip ? 0 : undefined}
+      role={tooltip ? 'note' : undefined}
+      aria-label={tooltip ? `${label}: ${value}. ${tooltip}` : undefined}
+      className={clsx(
+        'rounded-md border border-theme-border bg-theme-base px-3 py-2 phone:flex-1 phone:basis-0 phone:whitespace-nowrap phone:px-2 phone:py-1.5',
+        tooltip && 'cursor-help focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-skyhook-500',
+      )}
+    >
       {value$}
       {label$}
     </div>

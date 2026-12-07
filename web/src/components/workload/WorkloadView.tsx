@@ -1438,11 +1438,21 @@ export function WorkloadView({
         : undefined,
     }
   }, [isSveltosProfileResource, sveltosProfileDetailQuery.data, sveltosProfileDetailQuery.isError, sveltosProfileDetailQuery.error])
+  const sveltosProfileDeliveryError =
+    isSveltosProfileResource &&
+    !sveltosProfileDelivery &&
+    sveltosProfileDetailQuery.isError
+      ? (sveltosProfileDetailQuery.error?.message || "Couldn't load delivery for this profile")
+      : undefined
   const sveltosFacts = useMemo<SveltosResourceFacts | undefined>(() => {
     const base = resourceResponse?.sveltos
-    if (!sveltosProfileDelivery) return base
-    return { ...base, delivery: sveltosProfileDelivery }
-  }, [resourceResponse?.sveltos, sveltosProfileDelivery])
+    if (!sveltosProfileDelivery && !sveltosProfileDeliveryError) return base
+    return {
+      ...base,
+      ...(sveltosProfileDelivery ? { delivery: sveltosProfileDelivery } : {}),
+      ...(sveltosProfileDeliveryError ? { deliveryError: sveltosProfileDeliveryError } : {}),
+    }
+  }, [resourceResponse?.sveltos, sveltosProfileDelivery, sveltosProfileDeliveryError])
   const workloadSourceEnabled =
     workloadSourceSupported &&
     Boolean(resource) &&

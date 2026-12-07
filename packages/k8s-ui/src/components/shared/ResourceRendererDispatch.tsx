@@ -1155,6 +1155,7 @@ export function ResourceRendererDispatch({
           data={data}
           facts={sveltos?.profile}
           delivery={sveltos?.delivery}
+          deliveryError={sveltos?.deliveryError}
           expanded
           sidebar={renderedSidebar}
           extraFooter={mainFooter}
@@ -1324,6 +1325,7 @@ export function ResourceRendererDispatch({
             data={data}
             facts={sveltos?.profile}
             delivery={sveltos?.delivery}
+            deliveryError={sveltos?.deliveryError}
             expanded={expanded}
             onNavigate={onNavigate}
             onNavigateGitOpsPath={onNavigateGitOpsPath}
