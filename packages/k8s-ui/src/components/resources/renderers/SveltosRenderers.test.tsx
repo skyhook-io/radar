@@ -1446,13 +1446,40 @@ describe('SveltosRenderers', () => {
     const scFullHtml = renderToStaticMarkup(
       <SveltosClusterRenderer
         expanded
+        sidebar={<aside data-testid="sc-sidebar">sidebar</aside>}
         data={{ metadata: { namespace: 'fleet', name: 'spoke-b' } }}
         facts={{ ready: true, disconnected: false, connectionStatus: 'Healthy', kubernetesVersion: 'v1.35.9', paused: false, pullMode: false }}
       />,
     )
     expect(scFullHtml).toContain('<span class="font-mono">v1.35.9</span>')
-    // Fullscreen SveltosCluster lays out tiles on a fixed 4-column grid so 2 tiles take half width.
-    expect(scFullHtml).toContain('@[760px]/fs-overview:grid-cols-4')
+    // Fullscreen SveltosCluster renders its 2-column glance tiles inside the main column above Configuration.
+    expect(scFullHtml).toContain('grid-cols-2 gap-3')
+    expect(scFullHtml).not.toContain('grid-cols-4')
+    const scFullDoc = new DOMParser().parseFromString(scFullHtml, 'text/html')
+    const scSidebar = scFullDoc.querySelector('[data-testid="sc-sidebar"]')!
+    const scMainCol = scSidebar.previousElementSibling!
+    expect(scMainCol.textContent).toContain('Connection')
+    expect(scMainCol.textContent).toContain('Kubernetes version')
+    expect(scMainCol.textContent).toContain('Configuration')
+    expect(scMainCol.textContent!.indexOf('Connection')).toBeLessThan(scMainCol.textContent!.indexOf('Configuration'))
+
+    const csFullHtml = renderToStaticMarkup(
+      <SveltosClusterSummaryRenderer
+        expanded
+        sidebar={<aside data-testid="cs-sidebar">sidebar</aside>}
+        data={{ metadata: { namespace: 'fleet', name: 'p-sveltos-spoke-a' }, spec: { clusterProfileSpec: { syncMode: 'Continuous' } } }}
+        facts={{
+          target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+          paused: false,
+          features: [{ featureID: 'Resources', status: 'Provisioned', lastAppliedTime: '2026-12-05T21:04:21Z' }],
+        }}
+      />,
+    )
+    const csFullDoc = new DOMParser().parseFromString(csFullHtml, 'text/html')
+    const csSidebar = csFullDoc.querySelector('[data-testid="cs-sidebar"]')!
+    const csMainCol = csSidebar.previousElementSibling!
+    expect(csMainCol.textContent).not.toContain('Delivery state')
+    expect(csFullHtml).toContain('Delivery state')
 
     // Dry-run profile labels the first KPI tile "Targets" (keeping "2 clusters"); Continuous keeps "Delivery".
     const dryRunConflictHtml = renderToStaticMarkup(

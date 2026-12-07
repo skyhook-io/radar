@@ -69,7 +69,7 @@ describe.each([['full view', true], ['drawer', false]])('Paused badge in the %s'
   })
 })
 
-describe('Sveltos dry-run header badge and drawer GitOps link placement', () => {
+describe('Sveltos dry-run header and drawer GitOps link placement', () => {
   const dryRunProfile = {
     apiVersion: 'config.projectsveltos.io/v1beta1',
     kind: 'ClusterProfile',
@@ -77,7 +77,7 @@ describe('Sveltos dry-run header badge and drawer GitOps link placement', () => 
     spec: { syncMode: 'DryRun' },
   }
 
-  it.each([['drawer', false], ['full view', true]])('shows a neutral Dry run badge beside Would conflict in %s, without duplicating when state is already Dry run', (_, expanded) => {
+  it.each([['drawer', false], ['full view', true]])('omits a separate Dry run badge beside Would conflict in %s while keeping Dry run as the primary status when clean', (_, expanded) => {
     const conflictHtml = renderToStaticMarkup(
       <WorkloadView
         kind="clusterprofiles"
@@ -95,7 +95,7 @@ describe('Sveltos dry-run header badge and drawer GitOps link placement', () => 
       />,
     )
     expect(conflictHtml).toContain('>Would conflict<')
-    expect(conflictHtml.match(/>Dry run</g)).toHaveLength(1)
+    expect(conflictHtml).not.toContain('>Dry run<')
 
     const cleanDryRunHtml = renderToStaticMarkup(
       <WorkloadView

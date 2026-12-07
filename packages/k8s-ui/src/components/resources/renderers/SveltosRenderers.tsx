@@ -789,7 +789,7 @@ export function SveltosClusterRenderer({
 
   const glance = (
     <div className="space-y-2">
-      <SveltosTileGrid fullscreen={expanded} columns={4}>
+      <SveltosTileGrid fullscreen={expanded} columns={2}>
         <SveltosTile
           fullscreen={expanded}
           label="Connection"
@@ -824,6 +824,7 @@ export function SveltosClusterRenderer({
       extraFooter={extraFooter}
       alerts={alerts}
       glance={glance}
+      glanceInMain
     >
       <SveltosCard title="Configuration" icon={Settings2} fullscreen={expanded}>
         <PropertyList>

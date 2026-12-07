@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import { GitOpsTableView } from './GitOpsTableView'
-import { SveltosClusterTable, buildSveltosClusterSummaryTiles } from './SveltosClusterTable'
+import { SveltosClusterFilterFacets, SveltosClusterTable, buildSveltosClusterSummaryTiles } from './SveltosClusterTable'
 import { SVELTOS_CLUSTER_GROUP, type SveltosRegistrationOverview } from './sveltos-display'
 
 const spokeBNotReady: SveltosRegistrationOverview = {
@@ -206,6 +206,16 @@ it('renders semantic-toned delivery segments, profile lower-bound tooltips, sort
             onSelectState: (next) => { activeState = next },
             onClear: () => { activeState = undefined },
           }),
+          sidebarFilters: (
+            <SveltosClusterFilterFacets
+              rows={rows}
+              coverageStatus="complete"
+              activeState={activeState}
+              onSelectState={(next) => { activeState = next }}
+            />
+          ),
+          activeFilterCount: activeState ? 1 : 0,
+          onClearFilters: () => { activeState = undefined },
           render: (clusterRows, ref) => (
             <SveltosClusterTable
               rows={clusterRows}
@@ -235,11 +245,27 @@ it('renders semantic-toned delivery segments, profile lower-bound tooltips, sort
     expect(tile('1Not connected')).toBeDefined()
     expect(tile('2With delivery problems')).toBeDefined()
 
-    // Clicking a KPI tile filters the cluster list; clicking Clusters clears it.
+    // Clicking a KPI tile filters the cluster list and activates the matching sidebar facet; clicking Clusters clears it.
     await act(async () => tile('1Not connected')!.click())
     await renderWithTiles()
     expect(clusterNames()).toEqual(['fleet/spoke-b'])
+    const aside = host.querySelector('aside')!
+    const sidebarButton = (text: string) => [...aside.querySelectorAll('button')].find(el => el.textContent === text)
+    expect(aside.textContent).toContain('Connection')
+    expect(aside.textContent).toContain('Delivery')
+    expect(sidebarButton('Connected2')).toBeDefined()
+    expect(sidebarButton('Not connected1')?.getAttribute('aria-pressed')).toBe('true')
+    expect(sidebarButton('Unknown')).toBeDefined()
+    expect(sidebarButton('With delivery problems2')).toBeDefined()
     await act(async () => [...host.querySelectorAll('button')].find(el => el.textContent === '3Clusters')!.click())
+    await renderWithTiles()
+    expect(clusterNames()).toEqual(['fleet/spoke-b', 'fleet/spoke-a', 'mgmt/mgmt'])
+    // Clicking a sidebar facet drives the same state as the KPI tiles and Clear resets it.
+    await act(async () => sidebarButton('With delivery problems2')!.click())
+    await renderWithTiles()
+    expect(clusterNames()).toEqual(['fleet/spoke-b', 'fleet/spoke-a'])
+    expect([...host.querySelectorAll('button')].find(el => el.textContent === '2With delivery problems')?.getAttribute('aria-pressed')).toBe('true')
+    await act(async () => sidebarButton('Clear')!.click())
     await renderWithTiles()
     expect(clusterNames()).toEqual(['fleet/spoke-b', 'fleet/spoke-a', 'mgmt/mgmt'])
 

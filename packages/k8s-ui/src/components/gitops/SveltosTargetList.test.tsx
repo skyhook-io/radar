@@ -240,7 +240,7 @@ describe('SveltosTargetList', () => {
       ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-c' },
       state: 'waiting',
       rolloutPosition: 'waiting',
-      reason: 'Waiting for a rollout slot: Sveltos is updating spoke-b',
+      reason: 'Waiting for a rollout slot: the update on spoke-b is failing',
       features: [],
     }
     const driftedTarget: SveltosTargetDetail = {
@@ -260,7 +260,7 @@ describe('SveltosTargetList', () => {
     expect(html).toContain('Waiting for rollout')
     expect(html).toContain('bg-sky-100')
     expect(html).toContain('line-clamp-2 break-words text-xs text-theme-text-secondary')
-    expect(html).toContain('title="Waiting for a rollout slot: Sveltos is updating spoke-b"')
+    expect(html).toContain('title="Waiting for a rollout slot: the update on spoke-b is failing"')
     expect(html).toContain('Previous version')
     expect(html).toContain('Drift')
     // Only failed spoke-b starts expanded; waiting/previous rows mount evidence lazily on expand.

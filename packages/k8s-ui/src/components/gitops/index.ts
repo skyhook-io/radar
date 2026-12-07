@@ -213,6 +213,7 @@ export {
   SveltosClusterTable,
   SveltosClusterConnectionBadges,
   SveltosClusterMode,
+  SveltosClusterFilterFacets,
   buildSveltosClusterSummaryTiles,
   type SveltosClusterFilterState,
 } from './SveltosClusterTable'

@@ -783,7 +783,7 @@ func TestReadDeliveryLiveEKSFixture(t *testing.T) {
 		if len(d.Targets) != 2 ||
 			d.Targets[0].Detail.Ref.Name != "spoke-a" || d.Targets[0].Detail.State != StateFailed || d.Targets[0].Detail.RolloutPosition != RolloutCurrent || !strings.Contains(d.Targets[0].Detail.Reason, "canary-ready") ||
 			d.Targets[1].Detail.Ref.Name != "spoke-b" || d.Targets[1].Detail.State != StateWaiting || d.Targets[1].Detail.RolloutPosition != RolloutWaiting ||
-			d.Targets[1].Detail.Reason != "Waiting for a rollout slot: Sveltos is updating spoke-a" ||
+			d.Targets[1].Detail.Reason != "Waiting for a rollout slot: the update on spoke-a is failing" ||
 			len(d.RolloutHaltedBy) != 1 || d.RolloutHaltedBy[0].Name != "spoke-a" {
 			t.Fatalf("canary targets = %+v haltedBy=%+v", d.Targets, d.RolloutHaltedBy)
 		}

@@ -46,6 +46,7 @@ import {
   SVELTOS_CONFIG_GROUP,
   SVELTOS_CLUSTER_GROUP,
   SVELTOS_CAPI_GROUP,
+  SveltosClusterFilterFacets,
   SveltosClusterTable,
   buildSveltosClusterSummaryTiles,
   parseArgoRollbackID,
@@ -575,6 +576,17 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
             onSelectState: (nextState) => updateClusterFilter(clusterQuery, nextState),
             onClear: () => updateClusterFilter('', undefined),
           }),
+          sidebarFilters: (
+            <SveltosClusterFilterFacets
+              rows={sveltosClusterRows}
+              coverageStatus={clusterCoverage?.inventory}
+              deliveryIncomplete={clusterCoverage?.deliveryIncomplete}
+              activeState={clusterState}
+              onSelectState={(nextState) => updateClusterFilter(clusterQuery, nextState)}
+            />
+          ),
+          activeFilterCount: clusterState ? 1 : 0,
+          onClearFilters: () => updateClusterFilter('', undefined),
           render: (clusterRows, searchInputRef) => <SveltosClusterTable
             rows={clusterRows}
             coverageStatus={clusterCoverage?.inventory ?? (sveltosOverview.isError ? 'unknown' : 'complete')}

@@ -1105,6 +1105,31 @@ func TestSveltosPlanConflictIssueViaCompose(t *testing.T) {
 		len(deniedGaps[0].Kinds) != 1 || deniedGaps[0].Kinds[0].Kind != "ClusterReport" {
 		t.Fatalf("denied ClusterReport gaps = %+v, want collector_access_denied for ClusterReport", deniedGaps)
 	}
+
+	// Owner profile and summary are both DryRun, but their specs differ and ClusterReport is unavailable:
+	// no SveltosWouldConflict and no ClusterReport unchecked entry.
+	pStaleUnavailable := &sveltosReportWarmupTestProvider{
+		sveltosSyncTestProvider: &sveltosSyncTestProvider{
+			fakeProvider: mkProvider(cpEdited),
+			unsynced:     map[string]bool{"clusterreports/fleet": true},
+		},
+		repGVR: repGVR,
+		repErr: apierrors.NewForbidden(schema.GroupResource{Group: sveltos.ConfigGroup, Resource: "clusterreports"}, "", nil),
+	}
+	var staleUnavailableGaps []issuesapi.UncheckedSource
+	if got := RelatedIssues(pStaleUnavailable, RelatedIssueOptions{
+		Namespaces:      []string{"fleet"},
+		CanReadEvidence: func(EvidenceRead) bool { return true },
+		OnUnchecked:     func(g []issuesapi.UncheckedSource) { staleUnavailableGaps = g },
+	}, sveltos.ConfigGroup, "ClusterSummary", "fleet", "guardrails-next-sveltos-spoke-a"); len(got) != 0 {
+		t.Fatalf("spec-mismatched DryRun with unavailable ClusterReport emitted issues = %+v, want none", got)
+	}
+	if len(staleUnavailableGaps) != 0 {
+		t.Fatalf("spec-mismatched DryRun with unavailable ClusterReport emitted gaps = %+v, want none", staleUnavailableGaps)
+	}
+	if pStaleUnavailable.listedReports != 0 {
+		t.Fatalf("spec-mismatched DryRun listed ClusterReport %d times, want 0", pStaleUnavailable.listedReports)
+	}
 }
 
 func TestListSyncedDynamicNSRejectsUnsyncedBeforeListing(t *testing.T) {

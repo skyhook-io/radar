@@ -260,7 +260,7 @@ func TestProjectProfileForTargets(t *testing.T) {
 
 	scB, ptsB, okB := ProjectProfileForTargets(canary, map[TargetKey]bool{spokeB: true})
 	if !okB || len(ptsB) != 1 || scB.BoardState != StateWaiting || scB.DeliveryLabel != "Waiting for rollout" ||
-		scB.Reason != "Waiting for a rollout slot: Sveltos is updating spoke-a" || scB.Attention != 0 {
+		scB.Reason != "Waiting for a rollout slot: the update on spoke-a is failing" || scB.Attention != 0 {
 		t.Fatalf("projected spoke-b = (%+v, %+v, %v)", scB, ptsB, okB)
 	}
 

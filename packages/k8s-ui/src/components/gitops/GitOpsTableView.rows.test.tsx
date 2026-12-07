@@ -295,6 +295,8 @@ describe('sveltosOverviewToGitOpsRow', () => {
     // Sync Unknown facet count is 0 (FacetButton omits count span when 0).
     expect(html).toMatch(/Unknown<\/span><\/button>/)
     expect(html).toMatch(/No targets<\/span><span[^>]*>1<\/span><\/button>/)
+    expect(html).toMatch(/Out of sync<\/span><\/button>/)
+    expect(html).not.toContain('>OutOfSync<')
     // Source cell without chart/revision/path omits the "-" second line.
     const sourceTdMatches = html.match(/1 ConfigMap\/Secret<\/div>(<div[^>]*>-<\/div>)?/g) ?? []
     expect(sourceTdMatches.length).toBeGreaterThan(0)

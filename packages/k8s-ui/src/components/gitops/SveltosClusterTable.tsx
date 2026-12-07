@@ -1,8 +1,9 @@
 import { useCallback, useMemo, useState, type ReactNode, type Ref } from 'react'
 import { clsx } from 'clsx'
-import { Search } from 'lucide-react'
+import { CheckCircle2, CircleAlert, Search } from 'lucide-react'
 import { Badge, type BadgeSeverity } from '../ui/Badge'
 import { BoardTableSkeleton } from '../ui/BoardSkeleton'
+import { FacetButton, FacetSection } from '../ui/Facet'
 import { Input } from '../ui/Input'
 import { TimeValue } from '../ui/ScheduleValue'
 import { SortableTh, TH_CLASS, type SortDir } from '../ui/SortableTh'
@@ -35,19 +36,17 @@ const filters = [
 
 export type SveltosClusterFilterState = (typeof filters)[number]['state']
 
-export function buildSveltosClusterSummaryTiles(
+function summarizeSveltosClusters(
   rows: readonly SveltosRegistrationOverview[],
   options?: {
     coverageStatus?: ResourceCoverage['status']
     deliveryIncomplete?: boolean
-    activeState?: string
-    hasQuery?: boolean
-    onSelectState?: (state: SveltosClusterFilterState | undefined) => void
-    onClear?: () => void
   },
-): GitOpsSummaryTile[] {
+) {
   const connected = rows.filter(isConnected).length
   const notConnected = rows.filter(row => Boolean(row.disconnected)).length
+  const unknown = rows.filter(isConnectionUnknown).length
+  const paused = rows.filter(row => Boolean(row.paused)).length
   const deliveryProblems = rows.filter(row => Boolean(row.hasDeliveryProblem)).length
   const problemsIncomplete = Boolean(
     options?.deliveryIncomplete ||
@@ -66,6 +65,29 @@ export function buildSveltosClusterSummaryTiles(
         ? 'Lower bound: cluster or profile coverage is incomplete, so more clusters may have delivery problems.'
         : 'Delivery problems are unknown because cluster or profile coverage is incomplete.'
     : undefined
+  return {
+    connected,
+    notConnected,
+    unknown,
+    paused,
+    deliveryProblems,
+    problemsValue,
+    problemsTooltip,
+  }
+}
+
+export function buildSveltosClusterSummaryTiles(
+  rows: readonly SveltosRegistrationOverview[],
+  options?: {
+    coverageStatus?: ResourceCoverage['status']
+    deliveryIncomplete?: boolean
+    activeState?: string
+    hasQuery?: boolean
+    onSelectState?: (state: SveltosClusterFilterState | undefined) => void
+    onClear?: () => void
+  },
+): GitOpsSummaryTile[] {
+  const { connected, notConnected, problemsValue, problemsTooltip } = summarizeSveltosClusters(rows, options)
   const activeState = options?.activeState
   const onSelectState = options?.onSelectState
   const toggle = (target: SveltosClusterFilterState) =>
@@ -106,6 +128,74 @@ export function buildSveltosClusterSummaryTiles(
       onClick: problemsValue === '—' ? undefined : toggle('delivery'),
     },
   ]
+}
+
+export function SveltosClusterFilterFacets({
+  rows,
+  coverageStatus,
+  deliveryIncomplete,
+  activeState,
+  onSelectState,
+}: {
+  rows: readonly SveltosRegistrationOverview[]
+  coverageStatus?: ResourceCoverage['status']
+  deliveryIncomplete?: boolean
+  activeState?: string
+  onSelectState?: (state: SveltosClusterFilterState | undefined) => void
+}) {
+  if (rows.length === 0 && !activeState) return null
+  const { connected, notConnected, unknown, paused, problemsValue, problemsTooltip } = summarizeSveltosClusters(rows, {
+    coverageStatus,
+    deliveryIncomplete,
+  })
+  const toggle = (target: SveltosClusterFilterState) =>
+    onSelectState ? () => onSelectState(activeState === target ? undefined : target) : undefined
+
+  return (
+    <>
+      <FacetSection icon={CheckCircle2} title="Connection">
+        <FacetButton
+          label="Connected"
+          count={connected}
+          active={activeState === 'ready'}
+          tone="success"
+          onClick={toggle('ready')}
+        />
+        <FacetButton
+          label="Not connected"
+          count={notConnected}
+          active={activeState === 'disconnected'}
+          tone="error"
+          onClick={toggle('disconnected')}
+        />
+        <FacetButton
+          label="Unknown"
+          count={unknown}
+          active={activeState === 'unknown'}
+          onClick={toggle('unknown')}
+        />
+        {(paused > 0 || activeState === 'paused') && (
+          <FacetButton
+            label="Paused"
+            count={paused}
+            active={activeState === 'paused'}
+            tone="warning"
+            onClick={toggle('paused')}
+          />
+        )}
+      </FacetSection>
+      <FacetSection icon={CircleAlert} title="Delivery">
+        <FacetButton
+          label="With delivery problems"
+          count={problemsValue}
+          active={activeState === 'delivery'}
+          tone={problemsValue === '—' ? 'neutral' : 'warning'}
+          tooltip={problemsTooltip}
+          onClick={problemsValue === '—' && activeState !== 'delivery' ? undefined : toggle('delivery')}
+        />
+      </FacetSection>
+    </>
+  )
 }
 
 type ClusterSortKey = 'cluster' | 'connection' | 'kubernetes' | 'profiles' | 'problems'

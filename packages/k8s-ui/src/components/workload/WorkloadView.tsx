@@ -66,7 +66,7 @@ import {
   type EditableYamlViewProps,
 } from '../shared/EditableYamlView'
 import { ResourceRendererDispatch, getResourceStatus, diagnoseHealthHint, type DiagnoseHealthHint, type RendererOverrides } from '../shared/ResourceRendererDispatch'
-import { isSveltosProfileKind, sveltosHeaderLink, type SveltosResourceFacts } from '../gitops/sveltos-display'
+import { sveltosHeaderLink, type SveltosResourceFacts } from '../gitops/sveltos-display'
 import type { ScalerDiagnosis } from '../resources/renderers/WorkloadRenderer'
 import { DetailShell, type DetailShellTab } from '../shared/DetailShell'
 import { gitOpsOwnerKindLabel, HelmManagedByChip, ManagedByChip, type HelmOwnerRef } from '../shared/ManagedByChip'
@@ -1019,12 +1019,6 @@ export function WorkloadView({
   const status = resourceGone
     ? { text: 'Deleted', color: 'status-unknown' }
     : rolloutDisplay?.status ?? getResourceStatus(apiKind, resource, sveltos)
-  const sveltosDryRunBadge = !resourceGone &&
-    isSveltosProfileKind(apiKind, apiVersionToGroup(resource?.apiVersion)) &&
-    (sveltos?.profile?.syncMode === 'DryRun' || resource?.spec?.syncMode === 'DryRun') &&
-    status?.text !== 'Dry run' && (
-      <Badge severity="neutral" className="whitespace-nowrap">Dry run</Badge>
-    )
   // The host's actions, and the host's renderers with their per-container
   // terminal, logs, scale and env controls, would act on an object that no
   // longer exists. The plain renderers show the last copy without them.
@@ -1200,7 +1194,6 @@ export function WorkloadView({
                 </span>
               )}
               {!resourceGone && crossplaneResource && <CrossplanePauseChip state={getCrossplanePauseState(resource)} />}
-              {sveltosDryRunBadge}
               {deploymentPausedBadge}
               {workflowShutdownBadge}
             </div>
@@ -1513,7 +1506,6 @@ export function WorkloadView({
               </span>
             )}
             {!resourceGone && crossplaneResource && <CrossplanePauseChip state={getCrossplanePauseState(resource)} />}
-            {sveltosDryRunBadge}
             {deploymentPausedBadge}
             {workflowShutdownBadge}
             {!resourceGone && statusNote}

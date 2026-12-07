@@ -253,6 +253,9 @@ export interface GitOpsTableViewProps<ClusterRow = unknown> {
     coverageStatus?: ResourceCoverage['status']
     loading?: boolean
     summaryTiles?: readonly GitOpsSummaryTile[]
+    sidebarFilters?: ReactNode
+    activeFilterCount?: number
+    onClearFilters?: () => void
     render: (rows: readonly ClusterRow[], searchInputRef: Ref<HTMLInputElement>) => ReactNode
   }
   loading?: boolean
@@ -833,6 +836,9 @@ export function GitOpsTableView<ClusterRow = unknown>({
         namespaceFilters={namespaceFilters}
         onToggleNamespace={(value) => toggleSet(namespaceFilters, setNamespaceFilters, value)}
         onClear={clearAllFilters}
+        clusterFilters={clusters?.sidebarFilters}
+        clusterActiveFilterCount={clusters?.activeFilterCount ?? 0}
+        onClearClusterFilters={clusters?.onClearFilters}
       />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -1029,6 +1035,9 @@ function GitOpsFilterSidebar({
   namespaceFilters,
   onToggleNamespace,
   onClear,
+  clusterFilters,
+  clusterActiveFilterCount = 0,
+  onClearClusterFilters,
 }: {
   side: 'left' | 'right'
   mode: GitOpsMode
@@ -1061,6 +1070,9 @@ function GitOpsFilterSidebar({
   namespaceFilters: Set<string>
   onToggleNamespace: (value: string) => void
   onClear: () => void
+  clusterFilters?: ReactNode
+  clusterActiveFilterCount?: number
+  onClearClusterFilters?: () => void
   /** Initial fetch in flight — hold the rail's shape with section stubs. */
   loading?: boolean
 }) {
@@ -1072,14 +1084,22 @@ function GitOpsFilterSidebar({
     >
       <FilterRailPanel
         activeCount={
-          mode === 'clusters' ? 0 : toolFilters.size + syncFilters.size + healthFilters.size + automationFilters.size + kindFilters.size +
+          mode === 'clusters' ? clusterActiveFilterCount : toolFilters.size + syncFilters.size + healthFilters.size + automationFilters.size + kindFilters.size +
           projectFilters.size + namespaceFilters.size + (lifecycleFilter === 'all' ? 0 : 1)
         }
-        clear={mode !== 'clusters' && (
-          <button type="button" onClick={onClear} className="text-[10px] font-medium text-blue-500 hover:text-blue-400">
-            Clear
-          </button>
-        )}
+        clear={
+          mode === 'clusters'
+            ? onClearClusterFilters && (
+                <button type="button" onClick={onClearClusterFilters} className="text-[10px] font-medium text-blue-500 hover:text-blue-400">
+                  Clear
+                </button>
+              )
+            : (
+                <button type="button" onClick={onClear} className="text-[10px] font-medium text-blue-500 hover:text-blue-400">
+                  Clear
+                </button>
+              )
+        }
       >
         {loading ? (
           <BoardRailSkeleton
@@ -1120,7 +1140,7 @@ function GitOpsFilterSidebar({
         </GitOpsFilterSection>
         )}
 
-        {mode !== 'clusters' && <>
+        {mode === 'clusters' ? clusterFilters : <>
         {(toolCounts.has('sveltos') || toolFilters.size > 0) && (
           <GitOpsFilterSection icon={Layers} title="Tool">
             {Object.entries(GITOPS_TOOL_LABELS).filter(([tool]) => toolCounts.has(tool) || toolFilters.has(tool)).map(([tool, label]) => (
@@ -1131,7 +1151,7 @@ function GitOpsFilterSidebar({
 
         {(syncCounts.size > 0 || syncFilters.size > 0) && <GitOpsFilterSection icon={CheckCircle2} title="Sync">
           <GitOpsFacetButton label="Synced" count={syncCounts.get('Synced') ?? 0} active={syncFilters.has('Synced')} tone="success" onClick={() => onToggleSync('Synced')} />
-          <GitOpsFacetButton label="OutOfSync" count={syncCounts.get('OutOfSync') ?? 0} active={syncFilters.has('OutOfSync')} tone="warning" onClick={() => onToggleSync('OutOfSync')} />
+          <GitOpsFacetButton label="Out of sync" count={syncCounts.get('OutOfSync') ?? 0} active={syncFilters.has('OutOfSync')} tone="warning" onClick={() => onToggleSync('OutOfSync')} />
           <GitOpsFacetButton label="Reconciling" count={syncCounts.get('Reconciling') ?? 0} active={syncFilters.has('Reconciling')} tone="info" onClick={() => onToggleSync('Reconciling')} />
           {((syncCounts.get('DryRun') ?? 0) > 0 || syncFilters.has('DryRun')) && (
             <GitOpsFacetButton label="Dry run" count={syncCounts.get('DryRun') ?? 0} active={syncFilters.has('DryRun')} onClick={() => onToggleSync('DryRun')} />

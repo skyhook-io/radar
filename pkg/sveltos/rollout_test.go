@@ -220,6 +220,31 @@ func TestRolloutHaltedByConditions(t *testing.T) {
 	if len(dHalted.RolloutHaltedBy) != 2 || dHalted.RolloutHaltedBy[0].Name != "spoke-a" || dHalted.RolloutHaltedBy[1].Name != "spoke-b" {
 		t.Fatalf("halted wave = %+v, want [spoke-a, spoke-b]", dHalted.RolloutHaltedBy)
 	}
+	var haltedSpokeC *TargetDelivery
+	for i := range dHalted.Targets {
+		if dHalted.Targets[i].Detail.Ref.Name == "spoke-c" {
+			haltedSpokeC = &dHalted.Targets[i]
+		}
+	}
+	if haltedSpokeC == nil || haltedSpokeC.Detail.Reason != "Waiting for a rollout slot: updates on spoke-a, spoke-b are failing" {
+		t.Fatalf("halted wave waiting reason = %+v", haltedSpokeC)
+	}
+
+	// Single progressing slot (non-failing) keeps "Sveltos is updating ...".
+	progressing := canary.DeepCopy()
+	_ = unstructured.SetNestedSlice(progressing.Object, []any{second, third}, "status", "matchingClusters")
+	_ = unstructured.SetNestedSlice(progressing.Object, []any{second}, "status", "updatingClusters", "clusters")
+	dProg := ReadDeliveryWithOptions(progressing, summaries, fleetRead, DeliveryOptions{Registrations: allRegs})
+	var progSpokeC *TargetDelivery
+	for i := range dProg.Targets {
+		if dProg.Targets[i].Detail.Ref.Name == "spoke-c" {
+			progSpokeC = &dProg.Targets[i]
+		}
+	}
+	if len(dProg.RolloutHaltedBy) != 0 || progSpokeC == nil || progSpokeC.Detail.State != StateWaiting ||
+		progSpokeC.Detail.Reason != "Waiting for a rollout slot: Sveltos is updating spoke-b" {
+		t.Fatalf("progressing single-slot waiting = %+v haltedBy=%+v", progSpokeC, dProg.RolloutHaltedBy)
+	}
 }
 
 func TestRolloutWaitingPrecisionAndOneTime(t *testing.T) {

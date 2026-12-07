@@ -124,6 +124,7 @@ export function SveltosDetailLayout({
   alerts,
   actions,
   glance,
+  glanceInMain = false,
   children,
 }: {
   fullscreen?: boolean
@@ -132,6 +133,7 @@ export function SveltosDetailLayout({
   alerts?: ReactNode
   actions?: ReactNode
   glance?: ReactNode
+  glanceInMain?: boolean
   children: ReactNode
 }) {
   if (fullscreen && sidebar !== undefined) {
@@ -139,9 +141,10 @@ export function SveltosDetailLayout({
       <div className="flex w-full flex-col gap-4 p-4">
         {alerts}
         {actions}
-        {glance}
+        {!glanceInMain && glance}
         <div className="@[960px]/fs-overview:flex @[960px]/fs-overview:items-start @[960px]/fs-overview:gap-4">
           <div className="space-y-4 @[960px]/fs-overview:flex-1 @[960px]/fs-overview:min-w-0">
+            {glanceInMain && glance}
             {children}
             {extraFooter}
           </div>

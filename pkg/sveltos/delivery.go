@@ -244,7 +244,7 @@ func readDeliveryIndexed(profile *unstructured.Unstructured, owned []*unstructur
 	waveSummariesCovered := wave.allUpdatingNamespacesCovered(read)
 	var waitingReason string
 	if wave.waveFull {
-		waitingReason = buildWaitingReason(wave.updating, redact)
+		waitingReason = buildWaitingReason(wave.updating, false, redact)
 	}
 	rows := make([]TargetDelivery, 0, len(targetOrder))
 	var lastApplied string
@@ -295,6 +295,12 @@ func readDeliveryIndexed(profile *unstructured.Unstructured, owned []*unstructur
 		}
 		if len(failingWave) == len(wave.updatingSet) {
 			rolloutHaltedBy = failingWave
+			haltedReason := buildWaitingReason(rolloutHaltedBy, true, redact)
+			for i := range rows {
+				if rows[i].Detail.State == StateWaiting {
+					rows[i].Detail.Reason = haltedReason
+				}
+			}
 		}
 	}
 
@@ -598,13 +604,36 @@ func compareSummaryPreference(a, b *unstructured.Unstructured) int {
 
 // buildWaitingReason formats, redacts, and clips the rollout-slot waiting
 // message once per profile so large waves do not rebuild it per target.
-func buildWaitingReason(updatingWave []ClusterRef, redact func(string) string) string {
+func buildWaitingReason(updatingWave []ClusterRef, failing bool, redact func(string) string) string {
 	if len(updatingWave) == 0 {
 		return ""
 	}
-	const prefix = "Waiting for a rollout slot: Sveltos is updating "
+	var first, second string
+	for _, c := range updatingWave {
+		if c.Name == "" {
+			continue
+		}
+		if first == "" {
+			first = c.Name
+		} else {
+			second = c.Name
+			break
+		}
+	}
+	if first == "" {
+		return ""
+	}
+	if failing && second == "" {
+		return clipDiagnostic(redact, "Waiting for a rollout slot: the update on "+first+" is failing", MaxDiagnosticBytes)
+	}
+	prefix := "Waiting for a rollout slot: Sveltos is updating "
+	suffix := ""
+	if failing {
+		prefix = "Waiting for a rollout slot: updates on "
+		suffix = " are failing"
+	}
 	var b strings.Builder
-	b.Grow(min(MaxDiagnosticBytes+64, len(prefix)+len(updatingWave)*16))
+	b.Grow(min(MaxDiagnosticBytes+64, len(prefix)+len(updatingWave)*16+len(suffix)))
 	b.WriteString(prefix)
 	wrote := false
 	for _, c := range updatingWave {
@@ -620,9 +649,7 @@ func buildWaitingReason(updatingWave []ClusterRef, redact func(string) string) s
 			break
 		}
 	}
-	if !wrote {
-		return ""
-	}
+	b.WriteString(suffix)
 	return clipDiagnostic(redact, b.String(), MaxDiagnosticBytes)
 }
 
