@@ -1,0 +1,76 @@
+suite: read-only values on top of Radar Cloud's install values
+release:
+  name: radar
+  namespace: radar
+# The values Radar Cloud's Connect cluster command sets.
+set:
+  cloud: {enabled: true, existingSecret: radar-cloud-config, url: "wss://cloud.example", clusterName: test-cluster}
+  auth.mode: proxy
+  rbac.helm: true
+  rbac.secrets: true
+  rbac.podExec: true
+  rbac.portForward: true
+  rbac.metrics: true
+  rbac.selfUpgrade: true
+tests:
+  - it: renders the documented read-only recipe, granting no Secrets and no writes
+    templates:
+      - clusterrole.yaml
+    set:
+      disableExec: true
+      disableHelmWrite: true
+      rbac.secretAccess: none
+      rbac.traffic: false
+      rbac.secrets: false
+      rbac.selfUpgrade: false
+      rbac.helm: false
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [secrets]
+            verbs: ["get", "list", "watch"]
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ["*"]
+            resources: ["*"]
+            verbs: ["create", "update", "patch", "delete"]
+
+  - it: renders no self-upgrade Role and no Helm roles with the recipe
+    templates:
+      - selfupgrade-role.yaml
+      - selfupgrade-rolebinding.yaml
+      - clusterrole-helm.yaml
+      - clusterrole-helm-admin.yaml
+      - cloud-rbac-helm.yaml
+    set:
+      disableHelmWrite: true
+      rbac.secretAccess: none
+      rbac.traffic: false
+      rbac.secrets: false
+      rbac.selfUpgrade: false
+      rbac.helm: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: refuses the install command's rbac.secrets with no Secret access, as the recipe says
+    templates:
+      - clusterrole.yaml
+    set:
+      rbac.secretAccess: none
+      rbac.traffic: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.secrets=true conflicts with rbac.secretAccess=none"
+
+  - it: refuses the install command's rbac.helm with Helm writes off, as the recipe says
+    templates:
+      - clusterrole.yaml
+    set:
+      disableHelmWrite: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.helm=true conflicts with disableHelmWrite=true"
