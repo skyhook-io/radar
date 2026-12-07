@@ -328,7 +328,7 @@ it('keeps the selected tab when an unrelated search parameter changes', async ()
     await page.click('YAML')
     await page.contains('kind: SveltosCluster')
     await act(async () => page.host.querySelector<HTMLAnchorElement>('a[href*="unrelated="]')!.click())
-    expect(page.host.querySelector('[aria-label="Cluster view"] [aria-pressed="true"]')?.textContent).toBe('YAML')
+    expect(page.host.querySelector('[role="tablist"][aria-label="Cluster view"] [role="tab"][aria-selected="true"]')?.textContent).toBe('YAML')
   } finally {
     await page.cleanup()
   }

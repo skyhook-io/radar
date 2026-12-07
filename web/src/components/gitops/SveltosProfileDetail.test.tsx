@@ -624,7 +624,7 @@ it('fetches target evidence on expand, links only Local applied resources, and l
       expect(host.textContent).toContain('Same reported plan on 2 clusters')
     })
     // DryRun defaults to the Plan tab and shows entries inline.
-    expect(host.querySelector('[aria-label="Profile view"] [aria-pressed="true"]')?.textContent).toBe('Plan')
+    expect(host.querySelector('[role="tablist"][aria-label="Profile view"] [role="tab"][aria-selected="true"]')?.textContent).toBe('Plan')
     expect(host.textContent).toContain('apps/quotas')
     // Before expanding a target row, no per-target include=evidence fetch happens.
     expect(requests.some(u => u.includes('include=evidence'))).toBe(false)
@@ -1959,7 +1959,7 @@ it('renders persistent Rollout halted banner with clickable cluster pin, Open Cl
     // Clicking the named cluster in the banner returns to Clusters and pins that target.
     const clusterPinBtn = [...host.querySelectorAll('button')].find(el => el.textContent === 'fleet/spoke-a')!
     await act(async () => clusterPinBtn.click())
-    expect(host.querySelector('[aria-label="Profile view"] [aria-pressed="true"]')?.textContent).toContain('Clusters')
+    expect(host.querySelector('[role="tablist"][aria-label="Profile view"] [role="tab"][aria-selected="true"]')?.textContent).toContain('Clusters')
 
     // Open ClusterSummary action opens the target's ClusterSummary resource.
     const openSummaryBtn = [...host.querySelectorAll('button')].find(el => el.textContent === 'Open ClusterSummary')!

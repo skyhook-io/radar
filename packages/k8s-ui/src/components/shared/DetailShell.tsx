@@ -111,11 +111,11 @@ export function DetailShell<TId extends string = string>({
         <div className={clsx('flex items-center phone:flex-wrap', wrapTabControls && 'flex-wrap', compactHeader ? 'px-0' : 'border-t border-theme-border px-6 phone:px-4')}>
           <div ref={stripRef} className={clsx('flex min-w-0 overflow-x-auto phone:basis-full', wrapTabControls ? 'max-w-full flex-[1_0_max-content]' : 'flex-auto', compact ? 'gap-0' : 'gap-1')} role="tablist">
             {visibleTabs.map((t) => (
-              <DetailShellTabButton key={t.id} active={activeTab === t.id} compact={compact} onClick={() => onTabChange(t.id)}>
+              <DetailTabButton key={t.id} active={activeTab === t.id} compact={compact} onClick={() => onTabChange(t.id)}>
                 {!compact && t.icon}
                 {t.label}
                 {t.badge}
-              </DetailShellTabButton>
+              </DetailTabButton>
             ))}
           </div>
           {(scopeControls || tabStripEnd) && (
@@ -201,7 +201,14 @@ function useCompactTabs(tabsKey: string, wrapControls: boolean) {
   return { stripRef, compact }
 }
 
-function DetailShellTabButton({ active, compact, onClick, children }: { active: boolean; compact: boolean; onClick: () => void; children: ReactNode }) {
+export interface DetailTabButtonProps {
+  active: boolean
+  compact?: boolean
+  onClick: () => void
+  children: ReactNode
+}
+
+export function DetailTabButton({ active, compact = false, onClick, children }: DetailTabButtonProps) {
   return (
     <button
       type="button"

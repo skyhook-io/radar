@@ -1,5 +1,6 @@
 import { Fragment, type ComponentType, type ReactNode } from 'react'
 import { clsx } from 'clsx'
+import { DetailTabButton } from '../shared/DetailShell'
 import { Tooltip } from '../ui/Tooltip'
 
 export interface GitOpsDetailCrumb {
@@ -149,43 +150,35 @@ export function GitOpsDetailTabBar<T extends string = string>({
   className,
 }: GitOpsDetailTabBarProps<T>) {
   return (
-    <div className={clsx('flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-theme-border bg-theme-base px-4 py-2', className)}>
-      <nav aria-label={ariaLabel} className="flex items-center gap-1 rounded-md border border-theme-border bg-theme-surface p-1">
+    <div className={clsx('flex shrink-0 flex-wrap items-center justify-between gap-x-3 border-b border-theme-border bg-theme-base px-4', className)}>
+      <div
+        role="tablist"
+        aria-label={ariaLabel}
+        className="flex min-w-0 self-stretch gap-1 overflow-x-auto"
+      >
         {tabs.map(tab => {
           const active = tab.id === activeTab
           const Icon = tab.icon
           return (
-            <button
+            <DetailTabButton
               key={tab.id}
-              type="button"
-              aria-pressed={active}
+              active={active}
               onClick={() => onTabChange(tab.id)}
-              className={clsx(
-                'inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors',
-                active
-                  ? 'bg-skyhook-500 text-white'
-                  : 'text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary',
-              )}
             >
-              {Icon && <Icon className="h-3.5 w-3.5" aria-hidden />}
+              {Icon && <Icon className="h-4 w-4 shrink-0" aria-hidden />}
               <span>{tab.label}</span>
               {tab.count !== undefined && (
-                <span
-                  className={clsx(
-                    'rounded px-1.5 text-[11px] tabular-nums',
-                    active ? 'bg-white/20 text-white' : 'bg-theme-elevated text-theme-text-tertiary',
-                  )}
-                >
+                <span className="ml-1 badge-sm bg-theme-elevated tabular-nums">
                   {tab.count}
                 </span>
               )}
-            </button>
+            </DetailTabButton>
           )
         })}
-      </nav>
+      </div>
       {center}
       {right && (
-        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 py-1">
           {right}
         </div>
       )}
