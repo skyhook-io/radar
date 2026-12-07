@@ -9,6 +9,7 @@ import {
   type SveltosProfileDrawerFacts,
   type SveltosSummaryDrawerFacts,
 } from '../../gitops/sveltos-display'
+import { SveltosProfileConfigView } from '../../gitops/SveltosProfileConfigView'
 import { ResourceRendererDispatch, diagnoseHealthHint, getResourceStatus } from '../../shared/ResourceRendererDispatch'
 import {
   SveltosClusterRenderer,
@@ -24,6 +25,7 @@ import {
   SveltosClusterReportRenderer,
   SveltosClusterSetRenderer,
 } from './SveltosExtraRenderers'
+import { SveltosTile, SveltosTileGrid } from './SveltosRendererLayout'
 
 const failedInstallFacts: SveltosSummaryFactsData = {
   paused: false,
@@ -483,6 +485,8 @@ describe('SveltosRenderers', () => {
     expect(drawerHtml).toContain('Continuous, with drift detection')
     expect(drawerHtml).not.toContain('ContinuousWithDriftDetection')
     expect(drawerHtml).toContain('Rollout halted')
+    expect(drawerHtml).toContain('bg-amber-50')
+    expect(drawerHtml).not.toContain('bg-red-50')
     expect(drawerHtml).toContain('Open in GitOps')
     expect(drawerHtml).toContain('All 6 clusters in GitOps')
     expect(drawerHtml).toContain('fleet/spoke-1')
@@ -491,6 +495,20 @@ describe('SveltosRenderers', () => {
     expect(drawerHtml).toContain('podinfo/podinfo')
     expect(drawerHtml).toContain('fleet/guardrails')
     expect(drawerHtml).toContain('./base')
+
+    // When the host header already has an "Open in GitOps" chip, suppress the duplicate button
+    const dedupedDrawerHtml = renderToStaticMarkup(
+      <SveltosProfileRenderer
+        data={{ kind: 'ClusterProfile', metadata: { name: 'canary-config' } }}
+        facts={facts}
+        delivery={delivery}
+        onNavigate={() => {}}
+        onNavigateGitOpsPath={() => {}}
+        headerHasGitOpsLink
+      />,
+    )
+    expect(dedupedDrawerHtml).not.toContain('Open in GitOps')
+    expect(dedupedDrawerHtml).toContain('All 6 clusters in GitOps')
 
     // Fullscreen shows up to 20 targets
     const fullHtml = renderToStaticMarkup(
@@ -501,19 +519,23 @@ describe('SveltosRenderers', () => {
         expanded
         onNavigate={() => {}}
         onNavigateGitOpsPath={() => {}}
+        headerHasGitOpsLink
       />,
     )
     expect(fullHtml).toContain('fleet/spoke-6')
+    expect(fullHtml).not.toContain('Open in GitOps')
 
-    // DryRun exposes View dry-run plan action
+    // DryRun exposes View dry-run plan action without duplicating Open in GitOps when header has it
     const dryRunHtml = renderToStaticMarkup(
       <SveltosProfileRenderer
         data={{ kind: 'ClusterProfile', metadata: { name: 'team-quotas' } }}
         facts={{ ...facts, syncMode: 'DryRun', modeNote: 'Dry run · nothing applied' }}
         onNavigateGitOpsPath={() => {}}
+        headerHasGitOpsLink
       />,
     )
     expect(dryRunHtml).toContain('View dry-run plan')
+    expect(dryRunHtml).not.toContain('Open in GitOps')
     expect(dryRunHtml).not.toContain('Needs attention')
   })
 
@@ -595,6 +617,7 @@ describe('SveltosRenderers', () => {
       />,
     )
     expect(html).toContain('Connected')
+    expect(html).not.toContain('>Ready<')
     expect(html).toContain('View managed cluster')
     expect(html).toContain('Configuration')
     expect(html).toContain('spoke-b-sveltos-kubeconfig')
@@ -757,6 +780,9 @@ describe('SveltosRenderers', () => {
     }
     const html = renderToStaticMarkup(<SveltosClusterSetRenderer data={populatedSet} onNavigate={() => {}} />)
     expect(html).toContain('Selected members')
+    expect(html).toContain('of 1 max')
+    expect(html).not.toContain('Selection limit')
+    expect(html).not.toContain('maxReplicas')
     expect(html).toContain('fleet/spoke-a')
     expect(html).toContain('Matching, not selected (1)')
     expect(html).toContain('fleet/spoke-b')
@@ -773,6 +799,7 @@ describe('SveltosRenderers', () => {
     const noStatusHtml = renderToStaticMarkup(<SveltosClusterSetRenderer data={noStatusSet} />)
     expect(noStatusHtml).toContain('Not reported yet')
     expect(noStatusHtml).toContain('No limit')
+    expect(noStatusHtml).not.toContain('Selection limit')
     expect(getResourceStatus('sets', noStatusSet)).toBeNull()
   })
 
@@ -805,5 +832,122 @@ describe('SveltosRenderers', () => {
     expect(html).toContain('Lua script')
     expect(html.indexOf('Labels assigned on match')).toBeLessThan(html.indexOf('Match criteria'))
     expect(html).not.toContain('<details')
+  })
+
+  it('spans the last tile across both columns in 2-column drawer grids when the tile count is odd', () => {
+    const drawerGridHtml = renderToStaticMarkup(
+      <SveltosTileGrid columns={3}>
+        <SveltosTile label="One" value="1" />
+        <SveltosTile label="Two" value="2" />
+        <SveltosTile label="Three" value="3" />
+      </SveltosTileGrid>,
+    )
+    expect(drawerGridHtml).toContain('[&amp;&gt;*:last-child:nth-child(odd)]:col-span-2')
+
+    // Fullscreen 3-column grid stays evenly distributed without odd-span override
+    const fsThreeColHtml = renderToStaticMarkup(
+      <SveltosTileGrid fullscreen columns={3}>
+        <SveltosTile fullscreen label="One" value="1" />
+        <SveltosTile fullscreen label="Two" value="2" />
+        <SveltosTile fullscreen label="Three" value="3" />
+      </SveltosTileGrid>,
+    )
+    expect(fsThreeColHtml).not.toContain('col-span-2')
+  })
+
+  it('sorts populated ClusterConfiguration profiles first and folds empty profiles into one truncated linked line', () => {
+    const html = renderToStaticMarkup(
+      <SveltosClusterConfigurationRenderer
+        data={{
+          apiVersion: `${SVELTOS_CONFIG_GROUP}/v1beta1`,
+          kind: 'ClusterConfiguration',
+          metadata: {
+            namespace: 'fleet',
+            name: 'sveltos--spoke-a',
+            labels: { 'projectsveltos.io/cluster-name': 'spoke-a', 'projectsveltos.io/cluster-type': 'Sveltos' },
+          },
+          status: {
+            clusterProfileResources: [
+              { clusterProfileName: 'empty-1', Features: [] },
+              {
+                clusterProfileName: 'real-helm',
+                Features: [{ featureID: 'Helm', charts: [{ releaseName: 'web', namespace: 'apps', chartVersion: '1.0.0' }] }],
+              },
+              { clusterProfileName: 'empty-2', Features: [] },
+              { clusterProfileName: 'empty-3', Features: [] },
+              { clusterProfileName: 'empty-4', Features: [] },
+              { clusterProfileName: 'empty-5', Features: [] },
+              { clusterProfileName: 'empty-6', Features: [] },
+              {
+                clusterProfileName: 'real-res',
+                Features: [{ featureID: 'Resources', resources: [{ group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' }] }],
+              },
+              { clusterProfileName: 'empty-7', Features: [] },
+            ],
+          },
+        }}
+        onNavigate={() => {}}
+      />,
+    )
+    // Populated profiles appear before the folded empty-profiles line
+    expect(html.indexOf('real-helm')).toBeLessThan(html.indexOf('7 profiles recorded nothing on this cluster:'))
+    expect(html.indexOf('real-res')).toBeLessThan(html.indexOf('7 profiles recorded nothing on this cluster:'))
+    // Empty profiles are not rendered as individual empty cards
+    expect(html).not.toContain('No objects or Helm releases recorded for this profile.')
+    // Folded line links up to 5 empty profile names and truncates the rest with +2
+    expect(html).toContain('7 profiles recorded nothing on this cluster:')
+    expect(html).toContain('empty-1')
+    expect(html).toContain('empty-5')
+    expect(html).not.toContain('empty-6')
+    expect(html).not.toContain('empty-7')
+    expect(html).toContain('+2')
+  })
+
+  it('shows "version set per cluster" instead of raw Go templates in drawer and Config tab Helm charts', () => {
+    const templateVersion = '{{ if eq .Cluster.metadata.labels.tier "1" }}6.17.0{{ else }}6.16.0{{ end }}'
+    const drawerHtml = renderToStaticMarkup(
+      <SveltosProfileFacts
+        facts={{
+          kind: 'ClusterProfile',
+          specSummary: {
+            helmCharts: [
+              {
+                repositoryName: 'podinfo',
+                chartName: 'podinfo/podinfo',
+                chartVersion: templateVersion,
+                releaseNamespace: 'podinfo',
+                releaseName: 'podinfo',
+              },
+            ],
+          },
+        }}
+      />,
+    )
+    expect(drawerHtml).toContain('version set per cluster')
+    expect(drawerHtml).not.toContain('{{')
+
+    const configHtml = renderToStaticMarkup(
+      <SveltosProfileConfigView
+        profile={{
+          kind: 'ClusterProfile',
+          namespace: '',
+          syncMode: 'Continuous',
+          pauseState: 'active',
+          specSummary: {
+            helmCharts: [
+              {
+                repositoryName: 'podinfo',
+                chartName: 'podinfo/podinfo',
+                chartVersion: templateVersion,
+                releaseNamespace: 'podinfo',
+                releaseName: 'podinfo',
+              },
+            ],
+          },
+        }}
+      />,
+    )
+    expect(configHtml).toContain('version set per cluster')
+    expect(configHtml).not.toContain('{{')
   })
 })

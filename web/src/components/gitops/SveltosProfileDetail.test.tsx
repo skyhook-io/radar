@@ -2005,3 +2005,101 @@ it('renders persistent Rollout halted banner with clickable cluster pin, Open Cl
   expect(emptyMarkup).toContain('Explain targeting')
   emptyClient.clear()
 })
+
+it('truncates long multi-line Rollout halted causes, omits tab-bar summary and tile Last applied, and formats templated chart versions', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const spokeB = { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' }
+  const longFirstLine = `health check 'canary-ready' failed for Deployment apps/canary: ${'pod readiness probe timed out on endpoint /healthz; '.repeat(4)}`
+  const fullReason = `${longFirstLine}\nsecond line with full diagnostics`
+  const templateVersion = '{{ if eq .Cluster.metadata.labels.tier "1" }}6.17.0{{ else }}6.16.0{{ end }}'
+  const detail = makeDetail({
+    name: 'templated-canary',
+    syncMode: 'Continuous',
+    lastApplied: '2026-12-06T11:00:00Z',
+    worst: 'failed',
+    boardState: 'failed',
+    deliveryLabel: '0/2 delivered · 1 failed · 1 waiting for rollout',
+    rolloutHaltedBy: [targetRef],
+    counts: { total: 2, failed: 1, waiting: 1, attention: 1 },
+    targetCount: 2,
+    targetsTotal: 2,
+    source: { repositoryURL: 'https://stefanprodan.github.io/podinfo', chartName: 'podinfo/podinfo', chartVersion: 'version set per cluster' },
+    specSummary: {
+      helmCharts: [{
+        repositoryName: 'podinfo',
+        chartName: 'podinfo/podinfo',
+        chartVersion: templateVersion,
+        releaseNamespace: 'podinfo',
+        releaseName: 'podinfo',
+      }],
+    },
+    targets: [
+      {
+        ref: targetRef,
+        state: 'failed',
+        reason: fullReason,
+        summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'templated-canary-spoke-a' },
+        features: [{ featureID: 'Helm', status: 'Failed', failing: true, failureMessage: fullReason }],
+      },
+      {
+        ref: spokeB,
+        state: 'waiting',
+        rolloutPosition: 'waiting',
+        reason: 'Waiting for a rollout slot',
+        features: [],
+      },
+    ],
+  })
+
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(detail)))
+  const client = createTestClient(true)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+
+  try {
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/templated-canary?apiGroup=${group}`]}>
+        <QueryClientProvider client={client}>
+          <GitOpsView namespaces={[]} onOpenResource={vi.fn()} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('Rollout halted')
+    })
+
+    // Item 1: Rollout halted banner truncates first line to <= 140 chars with ellipsis, keeps waiting count & clickable cluster
+    const clusterPinBtn = [...host.querySelectorAll('button')].find(el => el.textContent === 'spoke-a')!
+    expect(clusterPinBtn).toBeDefined()
+    const bannerText = clusterPinBtn.closest('span')!.textContent!
+    expect(bannerText).toContain('spoke-a failed: ')
+    expect(bannerText).toContain('… 1 cluster is waiting for a rollout slot.')
+    expect(bannerText).not.toContain('second line with full diagnostics')
+    const causePart = bannerText.slice(bannerText.indexOf('failed: ') + 'failed: '.length, bannerText.indexOf(' 1 cluster is'))
+    expect(causePart.length).toBeLessThanOrEqual(140)
+
+    // Item 2: Tab bar has no duplicate delivery summary text on the right
+    const tabBarRow = host.querySelector('[aria-label="Profile view"]')!.parentElement!
+    expect(tabBarRow.textContent).not.toContain('0/2 delivered')
+
+    // Item 3: Header shows Last applied, Delivery tile does not repeat it
+    expect(host.querySelector('header')?.textContent).toContain('Last applied')
+    const lastAppliedMatches = host.textContent!.match(/Last applied/g) ?? []
+    expect(lastAppliedMatches).toHaveLength(1)
+
+    // Item 10: Header Deploys fact, Deploys tile, and Config tab show "version set per cluster" instead of raw template
+    expect(host.querySelector('header')?.textContent).toContain('version set per cluster')
+    expect(host.textContent).not.toContain('{{')
+    const configBtn = [...host.querySelectorAll('button')].find(el => el.textContent === 'Config')!
+    await act(async () => configBtn.click())
+    expect(host.textContent).toContain('version set per cluster')
+    expect(host.textContent).not.toContain('{{')
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    client.clear()
+    vi.unstubAllGlobals()
+  }
+})

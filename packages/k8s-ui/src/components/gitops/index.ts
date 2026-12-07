@@ -105,6 +105,7 @@ export {
   parseSveltosTargetParam,
   sveltosProfileApiPath,
   isSveltosOptimisticLockConflict,
+  formatSveltosChartVersion,
   formatSveltosChartLabel,
   formatSveltosDeploysSummary,
   formatSveltosCompactTargets,

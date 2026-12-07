@@ -725,6 +725,8 @@ interface ResourceRendererDispatchProps {
   copied: string | null
   onNavigate?: (ref: ResourceRef) => void
   onNavigateGitOpsPath?: (path: string) => void
+  /** True when the host header already renders an "Open in GitOps" affordance for this resource. */
+  headerHasGitOpsLink?: boolean
   onSaveSecretValue?: (yaml: string) => Promise<void>
   isSavingSecret?: boolean
   /** Set to false to skip common trailing sections (events, labels, annotations, metadata, metrics, related) */
@@ -787,6 +789,7 @@ export function ResourceRendererDispatch({
   copied,
   onNavigate,
   onNavigateGitOpsPath,
+  headerHasGitOpsLink,
   onSaveSecretValue,
   isSavingSecret,
   showCommonSections = true,
@@ -1157,6 +1160,7 @@ export function ResourceRendererDispatch({
           extraFooter={mainFooter}
           onNavigate={onNavigate}
           onNavigateGitOpsPath={onNavigateGitOpsPath}
+          headerHasGitOpsLink={headerHasGitOpsLink}
         />
       )
     }
@@ -1322,6 +1326,7 @@ export function ResourceRendererDispatch({
             expanded={expanded}
             onNavigate={onNavigate}
             onNavigateGitOpsPath={onNavigateGitOpsPath}
+            headerHasGitOpsLink={headerHasGitOpsLink}
           />
         )}
         {sveltosSummary && (

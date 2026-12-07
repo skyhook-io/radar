@@ -4,6 +4,9 @@ import {
   SVELTOS_CAPI_GROUP,
   SVELTOS_CLUSTER_GROUP,
   SVELTOS_CONFIG_GROUP,
+  firstSveltosReasonLine,
+  formatSveltosChartLabel,
+  formatSveltosChartVersion,
   formatSveltosCompactTargets,
   formatSveltosDeploysSummary,
   formatSveltosSourceLabel,
@@ -209,5 +212,26 @@ describe('sveltos-display', () => {
       hadPreviousNote: false,
       hadPartialNote: false,
     })
+  })
+
+  it('truncates firstSveltosReasonLine to maxLength with an ellipsis and replaces templated chart versions', () => {
+    const multiLineLong = `${'health check canary-ready failed: '.repeat(6)}\nsecond detail line`
+    const truncated = firstSveltosReasonLine(multiLineLong, 140)!
+    expect(truncated.length).toBeLessThanOrEqual(140)
+    expect(truncated.endsWith('…')).toBe(true)
+    expect(truncated).not.toContain('\n')
+    expect(truncated).not.toContain('second detail line')
+    expect(firstSveltosReasonLine('short cause\nsecond line', 140)).toBe('short cause')
+
+    const tpl = '{{ if eq .Cluster.metadata.labels.env "prod" }}6.17.0{{ else }}6.16.0{{ end }}'
+    expect(formatSveltosChartVersion(tpl)).toBe('version set per cluster')
+    expect(formatSveltosChartVersion('6.17.0')).toBe('6.17.0')
+    expect(formatSveltosChartVersion(undefined)).toBeUndefined()
+    expect(formatSveltosChartLabel({ repositoryName: 'podinfo', chartName: 'podinfo', chartVersion: tpl })).toBe(
+      'podinfo/podinfo (version set per cluster)',
+    )
+    expect(formatSveltosDeploysSummary({
+      helmCharts: [{ repositoryName: 'podinfo', chartName: 'podinfo', chartVersion: tpl }],
+    })).toBe('chart podinfo/podinfo (version set per cluster)')
   })
 })

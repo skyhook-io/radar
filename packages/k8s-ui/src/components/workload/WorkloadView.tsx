@@ -1377,6 +1377,7 @@ export function WorkloadView({
                 copied={copied}
                 onNavigate={onNavigateToResource ? (ref) => onNavigateToResource(refToSelectedResource(ref)) : undefined}
                 onNavigateGitOpsPath={onNavigateGitOpsPath}
+                headerHasGitOpsLink={Boolean(gitOpsResourcePath && onNavigateGitOpsPath)}
                 onSaveSecretValue={canUpdateSecrets && !resourceGone ? handleSaveSecretValue : undefined}
                 isSavingSecret={isUpdatingResource}
                 rendererOverrides={rendererOverridesForState}
@@ -1650,6 +1651,7 @@ export function WorkloadView({
               error={resourceError}
               onNavigate={onNavigateToResource}
               onNavigateGitOpsPath={onNavigateGitOpsPath}
+              headerHasGitOpsLink={Boolean(gitOpsResourcePath && onNavigateGitOpsPath)}
               onCopy={copyToClipboard}
               copied={copied}
               onSaveSecretValue={canUpdateSecrets && !resourceGone ? handleSaveSecretValue : undefined}
@@ -2361,6 +2363,7 @@ function InfoTab({
   error,
   onNavigate,
   onNavigateGitOpsPath,
+  headerHasGitOpsLink,
   onCopy,
   copied,
   onSaveSecretValue,
@@ -2408,6 +2411,7 @@ function InfoTab({
   error?: unknown
   onNavigate?: NavigateToResource
   onNavigateGitOpsPath?: (path: string) => void
+  headerHasGitOpsLink?: boolean
   onCopy: (text: string, key: string) => void
   copied: string | null
   onSaveSecretValue?: (yaml: string) => Promise<void>
@@ -2473,6 +2477,7 @@ function InfoTab({
           copied={copied}
           onNavigate={onNavigate ? (ref) => onNavigate(refToSelectedResource(ref)) : undefined}
           onNavigateGitOpsPath={onNavigateGitOpsPath}
+          headerHasGitOpsLink={headerHasGitOpsLink}
           onSaveSecretValue={onSaveSecretValue}
           isSavingSecret={isSavingSecret}
           showCommonSections={true}

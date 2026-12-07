@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { Fragment, useState, type ReactNode } from 'react'
 import { Boxes, Code2, ExternalLink, FileDiff, Filter, Layers, Server, Tag } from 'lucide-react'
 import type { ResourceRef } from '../../../types/core'
 import { SEVERITY_BADGE } from '../../../utils/badge-colors'
@@ -232,6 +232,8 @@ function extractClusterConfigGroups(data: any): AppliedProfileGroup[] {
   return out
 }
 
+const EMPTY_PROFILES_PREVIEW_LIMIT = 5
+
 export function SveltosClusterConfigurationRenderer({
   data,
   expanded,
@@ -255,6 +257,10 @@ export function SveltosClusterConfigurationRenderer({
 
   const hasStatus = data?.status != null && typeof data.status === 'object'
   const groups = extractClusterConfigGroups(data)
+  const populatedGroups = groups.filter(g => g.resources.length > 0 || g.charts.length > 0)
+  const emptyGroups = groups.filter(g => g.resources.length === 0 && g.charts.length === 0)
+  const visibleEmptyGroups = emptyGroups.slice(0, EMPTY_PROFILES_PREVIEW_LIMIT)
+  const hiddenEmptyCount = Math.max(0, emptyGroups.length - visibleEmptyGroups.length)
   const totalResources = groups.reduce((acc, g) => acc + g.resources.length, 0)
   const totalCharts = groups.reduce((acc, g) => acc + g.charts.length, 0)
 
@@ -333,7 +339,7 @@ export function SveltosClusterConfigurationRenderer({
           <p className="text-xs text-theme-text-tertiary">Sveltos recorded nothing here yet.</p>
         ) : (
           <div className="space-y-3">
-            {groups.map(group => {
+            {populatedGroups.map(group => {
               const countSummary = [
                 group.charts.length > 0 && pluralize(group.charts.length, 'Helm release'),
                 group.resources.length > 0 && pluralize(group.resources.length, 'object'),
@@ -355,22 +361,35 @@ export function SveltosClusterConfigurationRenderer({
                         onNavigate={onNavigate}
                       />
                     </div>
-                    <span className="text-theme-text-tertiary">
-                      {countSummary || 'No objects or releases'}
-                    </span>
+                    <span className="text-theme-text-tertiary">{countSummary}</span>
                   </div>
-                  {group.resources.length > 0 || group.charts.length > 0 ? (
-                    <SveltosAppliedList
-                      resources={group.resources}
-                      charts={group.charts}
-                      target={fallbackTarget}
-                    />
-                  ) : (
-                    <p className="text-xs text-theme-text-tertiary">No objects or Helm releases recorded for this profile.</p>
-                  )}
+                  <SveltosAppliedList
+                    resources={group.resources}
+                    charts={group.charts}
+                    target={fallbackTarget}
+                  />
                 </div>
               )
             })}
+            {emptyGroups.length > 0 && (
+              <p className="text-xs text-theme-text-tertiary">
+                {pluralize(emptyGroups.length, 'profile')} recorded nothing on this cluster:{' '}
+                {visibleEmptyGroups.map((group, index) => (
+                  <Fragment key={`${group.kind}/${group.namespace ?? ''}/${group.name}`}>
+                    {index > 0 && ', '}
+                    <ResourceLink
+                      name={group.name}
+                      namespace={group.namespace}
+                      kind={group.kind}
+                      group={SVELTOS_CONFIG_GROUP}
+                      label={[group.namespace, group.name].filter(Boolean).join('/')}
+                      onNavigate={onNavigate}
+                    />
+                  </Fragment>
+                ))}
+                {hiddenEmptyCount > 0 && ` +${hiddenEmptyCount}`}
+              </p>
+            )}
           </div>
         )}
       </SveltosCard>
@@ -673,23 +692,17 @@ export function SveltosClusterSetRenderer({
   const maxReplicas = typeof spec.maxReplicas === 'number' ? spec.maxReplicas : undefined
 
   const glance = (
-    <SveltosTileGrid fullscreen={expanded} columns={3}>
+    <SveltosTileGrid fullscreen={expanded} columns={2}>
       <SveltosTile
         fullscreen={expanded}
         label="Selected"
         value={hasSelected ? String(selectedRefs.length) : 'Not reported yet'}
-        subtitle={hasSelected && maxReplicas != null ? `of ${maxReplicas} max` : undefined}
+        subtitle={maxReplicas != null ? `of ${maxReplicas} max` : 'No limit'}
       />
       <SveltosTile
         fullscreen={expanded}
         label="Matching"
         value={hasMatching ? String(matchingRefs.length) : 'Not reported yet'}
-      />
-      <SveltosTile
-        fullscreen={expanded}
-        label="Selection limit"
-        value={maxReplicas != null ? String(maxReplicas) : 'No limit'}
-        subtitle={maxReplicas != null ? 'maxReplicas' : undefined}
       />
     </SveltosTileGrid>
   )

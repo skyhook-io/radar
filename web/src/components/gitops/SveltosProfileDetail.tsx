@@ -262,15 +262,11 @@ function ProfileGlanceStrip({
           {deliveryHeadline}
         </div>
         <div className="mt-1 truncate text-[11px] text-theme-text-tertiary">
-          {detail.lastApplied ? (
-            <>Last applied <TimeValue timestamp={detail.lastApplied} /></>
-          ) : !isDryRun && detail.deliveryLabel && detail.deliveryLabel !== deliveryHeadline ? (
-            detail.deliveryLabel
-          ) : detail.targetsNotEvaluated ? (
-            'Targets not evaluated while paused'
-          ) : (
-            `${pluralize(total, 'matching cluster')}`
-          )}
+          {!isDryRun && detail.deliveryLabel && detail.deliveryLabel !== deliveryHeadline
+            ? detail.deliveryLabel
+            : detail.targetsNotEvaluated
+              ? 'Targets not evaluated while paused'
+              : pluralize(total, 'matching cluster')}
         </div>
       </div>
 
@@ -758,9 +754,17 @@ export function SveltosProfileDetail({
   const renderRolloutHaltedMessage = (haltedRefs: SveltosClusterRef[]) => {
     const waitingCount = detail?.counts.waiting ?? 0
     const causes = haltedRefs
-      .map(ref => firstSveltosReasonLine(targetsByKey.get(sveltosClusterKey(ref))?.reason))
+      .map(ref => {
+        const key = sveltosClusterKey(ref)
+        const reason = targetsByKey.get(key)?.reason
+          ?? detail?.problemTargets?.find(t => sveltosClusterKey(t.ref) === key)?.reason
+        return firstSveltosReasonLine(reason, 140)
+      })
       .filter((cause): cause is string => Boolean(cause))
     const primaryCause = causes[0]
+    const causeSuffix = primaryCause
+      ? ` failed: ${primaryCause}${/[.…!?]$/.test(primaryCause) ? '' : '.'}`
+      : ' failed.'
     return (
       <span>
         {haltedRefs.map((ref, index) => (
@@ -775,7 +779,7 @@ export function SveltosProfileDetail({
             </button>
           </Fragment>
         ))}
-        {primaryCause ? ` failed: ${primaryCause}.` : ' failed.'}
+        {causeSuffix}
         {waitingCount > 0
           ? ` ${waitingCount} ${waitingCount === 1 ? 'cluster is' : 'clusters are'} waiting for a rollout slot.`
           : ' The rollout has no free slots.'}
@@ -901,11 +905,6 @@ export function SveltosProfileDetail({
             activeTab={activeTab}
             onTabChange={next => setUserTab(next)}
             ariaLabel="Profile view"
-            right={
-              !isDryRun && detail.deliveryLabel ? (
-                <span className="text-[11px] text-theme-text-secondary">{detail.deliveryLabel}</span>
-              ) : undefined
-            }
           />
 
           <div className="min-h-0 min-w-0 flex-1 overflow-auto p-4">

@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react'
+import { clsx } from 'clsx'
 import { Layers, Package, SlidersHorizontal, FileCode2 } from 'lucide-react'
 import type { ResourceRef } from '../../types/core'
 import { Badge } from '../ui/Badge'
@@ -7,6 +8,7 @@ import { LabelSelectorDisplay, Property, PropertyList, ResourceLink } from '../u
 import { SveltosTargetLink } from '../resources/renderers/SveltosRenderers'
 import {
   SVELTOS_CLUSTER_GROUP,
+  formatSveltosChartVersion,
   sveltosSyncModeLabel,
   sveltosClusterKey,
   sveltosPauseLabel,
@@ -261,8 +263,8 @@ export function SveltosProfileConfigView({
                           <td className="px-3 py-2 font-mono text-theme-text-primary">
                             {chart.chartName || '—'}
                           </td>
-                          <td className="px-3 py-2 font-mono text-theme-text-secondary">
-                            {chart.chartVersion || '—'}
+                          <td className={clsx('px-3 py-2 text-theme-text-secondary', chart.chartVersion && !chart.chartVersion.includes('{{') && 'font-mono')}>
+                            {formatSveltosChartVersion(chart.chartVersion) || '—'}
                           </td>
                           <td className="px-3 py-2 font-mono text-theme-text-primary">
                             {[chart.releaseNamespace, chart.releaseName].filter(Boolean).join('/') || '—'}

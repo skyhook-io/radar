@@ -862,6 +862,9 @@ it('shows shared header breadcrumbs, worst delivery badge, Labels disclosure, Op
     expect(headerText).toContain('Sveltos · SveltosCluster')
     expect(headerText).toContain('Labels (3)')
 
+    const tabBarRow = page.host.querySelector('[aria-label="Cluster view"]')!.parentElement!
+    expect(tabBarRow.textContent).not.toContain('2 failed · 1 in conflict')
+
     await page.click('Open resource')
     expect(page.onOpenResource).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'sveltosclusters',

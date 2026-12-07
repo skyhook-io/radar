@@ -492,9 +492,6 @@ export function SveltosClusterDetail({
             activeTab={tab}
             onTabChange={setTab}
             ariaLabel="Cluster view"
-            right={reg?.deliveryLabel ? (
-              <span className="text-[11px] text-theme-text-secondary">{reg.deliveryLabel}</span>
-            ) : undefined}
           />
 
           <div className="min-h-0 min-w-0 flex-1 overflow-auto p-4">

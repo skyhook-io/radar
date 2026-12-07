@@ -10,6 +10,7 @@ import {
   SVELTOS_STATE_LABEL,
   SVELTOS_STATE_TONE,
   firstSveltosReasonLine,
+  formatSveltosChartVersion,
   sveltosClusterConnectionStatus,
   isSveltosOptimisticLockConflict,
   sveltosClusterGitOpsPath,
@@ -229,7 +230,11 @@ export function SveltosProfileFacts({
                     className="card-inner flex flex-wrap items-center gap-x-2 gap-y-1 text-xs"
                   >
                     <span className="font-medium text-theme-text-primary">{chartLabel}</span>
-                    {chart.chartVersion && <Badge tone="structural" size="sm">{chart.chartVersion}</Badge>}
+                    {chart.chartVersion && (
+                      <Badge tone="structural" size="sm">
+                        {formatSveltosChartVersion(chart.chartVersion)}
+                      </Badge>
+                    )}
                     {releaseTarget && <span className="font-mono text-theme-text-secondary">release {releaseTarget}</span>}
                     {chart.helmChartAction && chart.helmChartAction !== 'Install' && (
                       <Badge tone="note" size="sm">{chart.helmChartAction}</Badge>
@@ -355,6 +360,7 @@ export function SveltosProfileRenderer({
   extraFooter,
   onNavigate,
   onNavigateGitOpsPath,
+  headerHasGitOpsLink,
 }: {
   data?: { kind?: string; metadata?: { name?: string; namespace?: string } }
   facts?: SveltosProfileDrawerFacts
@@ -364,6 +370,7 @@ export function SveltosProfileRenderer({
   extraFooter?: ReactNode
   onNavigate?: Navigate
   onNavigateGitOpsPath?: (path: string) => void
+  headerHasGitOpsLink?: boolean
 }) {
   if (!facts) {
     return (
@@ -403,7 +410,7 @@ export function SveltosProfileRenderer({
 
   const alerts = delivery?.rolloutHalted ? (
     <AlertBanner
-      variant="error"
+      variant="warning"
       className="mb-0"
       title="Rollout halted"
       message={
@@ -415,25 +422,27 @@ export function SveltosProfileRenderer({
   ) : undefined
 
   const actions = gitOpsPath && onNavigateGitOpsPath ? (
-    <div className="flex flex-wrap items-center gap-2">
-      {isDryRun ? (
-        <>
-          <SveltosActionButton variant="primary" onClick={() => onNavigateGitOpsPath(gitOpsPath)}>
-            <FileDiff className="h-3.5 w-3.5" />
-            View dry-run plan
-          </SveltosActionButton>
+    isDryRun ? (
+      <div className="flex flex-wrap items-center gap-2">
+        <SveltosActionButton variant="primary" onClick={() => onNavigateGitOpsPath(gitOpsPath)}>
+          <FileDiff className="h-3.5 w-3.5" />
+          View dry-run plan
+        </SveltosActionButton>
+        {!headerHasGitOpsLink && (
           <SveltosActionButton variant="secondary" onClick={() => onNavigateGitOpsPath(gitOpsPath)}>
             <ExternalLink className="h-3.5 w-3.5" />
             Open in GitOps
           </SveltosActionButton>
-        </>
-      ) : (
+        )}
+      </div>
+    ) : !headerHasGitOpsLink ? (
+      <div className="flex flex-wrap items-center gap-2">
         <SveltosActionButton variant="primary" onClick={() => onNavigateGitOpsPath(gitOpsPath)}>
           <ExternalLink className="h-3.5 w-3.5" />
           Open in GitOps
         </SveltosActionButton>
-      )}
-    </div>
+      </div>
+    ) : undefined
   ) : undefined
 
   const tileCount = delivery
@@ -1002,7 +1011,7 @@ export function SveltosClusterRenderer({
   ) : undefined
 
   const glance = (
-    <SveltosTileGrid fullscreen={expanded} columns={4}>
+    <SveltosTileGrid fullscreen={expanded} columns={3}>
       <SveltosTile
         fullscreen={expanded}
         label="Connection"
@@ -1012,11 +1021,6 @@ export function SveltosClusterRenderer({
             {facts.paused && <Badge severity="warning" size="sm">Paused</Badge>}
           </div>
         }
-      />
-      <SveltosTile
-        fullscreen={expanded}
-        label="Ready"
-        value={facts.ready == null ? 'Not reported' : facts.ready ? 'Yes' : 'No'}
       />
       <SveltosTile
         fullscreen={expanded}

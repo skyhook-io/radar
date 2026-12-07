@@ -841,8 +841,10 @@ export function isSveltosClusterTarget(ref: Pick<SveltosClusterRef, 'group' | 'k
   ))
 }
 
-export function firstSveltosReasonLine(text: string | undefined): string | undefined {
-  return text?.split('\n').find(line => line.trim())?.trim()
+export function firstSveltosReasonLine(text: string | undefined, maxLength?: number): string | undefined {
+  const line = text?.split('\n').find(part => part.trim())?.trim()
+  if (!line || !maxLength || line.length <= maxLength) return line
+  return `${line.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`
 }
 
 export function isSveltosOptimisticLockConflict(message: string | undefined): boolean {
@@ -850,11 +852,21 @@ export function isSveltosOptimisticLockConflict(message: string | undefined): bo
   return /clustersummaries/i.test(message) && /the object has been modified/i.test(message)
 }
 
+export function formatSveltosChartVersion(version: string | undefined): string | undefined {
+  if (!version) return undefined
+  return version.includes('{{') ? 'version set per cluster' : version
+}
+
 export function formatSveltosChartLabel(chart: SveltosHelmChartSummary): string {
   const repoPrefix = chart.repositoryName && chart.chartName && !chart.chartName.includes('/')
     ? `${chart.repositoryName}/${chart.chartName}`
     : chart.chartName || [chart.releaseNamespace, chart.releaseName].filter(Boolean).join('/')
-  return [repoPrefix, chart.chartVersion].filter(Boolean).join(' ')
+  const version = formatSveltosChartVersion(chart.chartVersion)
+  if (!version) return repoPrefix
+  if (chart.chartVersion?.includes('{{')) {
+    return repoPrefix ? `${repoPrefix} (${version})` : version
+  }
+  return [repoPrefix, version].filter(Boolean).join(' ')
 }
 
 export function formatSveltosDeploysSummary(

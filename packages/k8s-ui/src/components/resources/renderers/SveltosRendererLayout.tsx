@@ -49,11 +49,11 @@ export function SveltosTileGrid({
 }) {
   const gridClass = fullscreen
     ? columns === 4
-      ? 'grid grid-cols-2 @[760px]/fs-overview:grid-cols-4 gap-3'
+      ? 'grid grid-cols-2 @[760px]/fs-overview:grid-cols-4 gap-3 [&>*:last-child:nth-child(odd)]:col-span-2 @[760px]/fs-overview:[&>*:last-child:nth-child(odd)]:col-span-1'
       : columns === 3
         ? 'grid grid-cols-1 @[560px]/fs-overview:grid-cols-3 gap-3'
-        : 'grid grid-cols-2 gap-3'
-    : 'grid grid-cols-2 gap-2'
+        : 'grid grid-cols-2 gap-3 [&>*:last-child:nth-child(odd)]:col-span-2'
+    : 'grid grid-cols-2 gap-2 [&>*:last-child:nth-child(odd)]:col-span-2'
   return <div className={gridClass}>{children}</div>
 }
 
