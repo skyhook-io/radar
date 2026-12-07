@@ -85,9 +85,9 @@ grants. AI context omits inline Helm values and patches, including those copied
 into a ClusterSummary. ClusterConfigurations (what each profile applied to a
 cluster) are granted. The `clusterreports` resource is withheld: dry-run diffs
 can hold Secret data, which Radar redacts from its own readers but a direct
-grant would return through kubectl. Radar serves the redacted reports to callers
-who can read ClusterSummaries in the same namespace, so the default roles still
-show dry-run plans.
+grant would return through kubectl. Callers who can read ClusterSummaries in a
+namespace still see the structure of its dry-run plans (what would be created,
+updated or deleted); granting `clusterreports` adds the diffs.
 
 The table cites the source for each exception. Arbitrary Crossplane MR/XR/Claim
 groups, collector-only integrations and custom `rbac.additionalCrdGroups` are not
