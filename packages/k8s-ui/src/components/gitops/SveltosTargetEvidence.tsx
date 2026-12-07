@@ -136,7 +136,7 @@ export function SveltosAppliedList({
           className="flex items-center justify-between gap-x-3 py-1.5 first:pt-0 last:pb-0"
         >
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            <Badge severity="info" size="sm" className="shrink-0">Helm release</Badge>{' '}
+            <Badge severity="info" size="sm" className="min-w-[5.75rem] shrink-0 justify-center">Helm release</Badge>{' '}
             <span className={clsx('font-mono text-theme-text-primary', chart.repoURL ? 'shrink-0' : 'min-w-0 truncate')}>
               {renderAppliedChart?.(chart, target) ?? objectName(chart.releaseNamespace, chart.releaseName)}
             </span>
@@ -160,7 +160,7 @@ export function SveltosAppliedList({
           className="flex items-center justify-between gap-x-3 py-1.5 first:pt-0 last:pb-0"
         >
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            <Badge kind={resource.kind} size="sm" className="shrink-0">{resource.kind}</Badge>{' '}
+            <Badge kind={resource.kind} size="sm" className="min-w-[5.75rem] shrink-0 justify-center">{resource.kind}</Badge>{' '}
             <span className="min-w-0 truncate font-mono text-theme-text-primary">
               {renderAppliedResource?.(resource, target) ?? objectName(resource.namespace, resource.name)}
             </span>

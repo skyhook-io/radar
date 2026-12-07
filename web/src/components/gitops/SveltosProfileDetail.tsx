@@ -213,7 +213,6 @@ function ProfileGlanceStrip({
     targetsNotEvaluated: detail.targetsNotEvaluated,
     dryRun: isDryRun,
   })
-  const worstState = detail.boardState ?? detail.worst
 
   const attentionCounts = ATTENTION_STATES.map(state => {
     const count =
@@ -256,9 +255,6 @@ function ProfileGlanceStrip({
           <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
             Delivery
           </span>
-          {worstState && !detail.targetsNotEvaluated && (
-            <SveltosTargetBadge state={worstState} />
-          )}
         </div>
         <div className="mt-1.5 truncate text-sm font-semibold text-theme-text-primary" title={deliveryHeadline}>
           {deliveryHeadline}

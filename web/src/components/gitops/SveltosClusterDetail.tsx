@@ -129,7 +129,7 @@ function ClusterGlanceStrip({
           <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
             Connection
           </span>
-          {reg.paused && <Badge severity="warning" size="sm">Paused</Badge>}
+          {reg.paused && <Badge severity="info" size="sm">Paused</Badge>}
         </div>
         <div className={clsx('mt-1.5 truncate text-sm font-semibold', getSeverityText(conn.severity))} title={conn.label}>
           {conn.label}

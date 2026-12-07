@@ -372,7 +372,6 @@ export function SveltosProfileRenderer({
     waitingCount > 0 && `${boundCount(waitingCount)} waiting`,
   ].filter(Boolean) as string[]
 
-  const deliveryState = delivery?.boardState || delivery?.worst
   const deliveredBound = delivery ? `${boundCount(deliveredCount)}/${totalTargets}` : undefined
   const showRolloutTile = Boolean(delivery)
   const visibleTargets = delivery ? delivery.targets.slice(0, expanded ? 20 : 5) : []
@@ -413,13 +412,6 @@ export function SveltosProfileRenderer({
           <SveltosTile
             fullscreen={expanded}
             label={isDryRun ? 'Targets' : 'Delivery'}
-            badge={
-              deliveryState && !(isDryRun && deliveryState === 'dry-run') ? (
-                <Badge severity={SVELTOS_STATE_TONE[deliveryState].badge} size="sm">
-                  {SVELTOS_STATE_LABEL[deliveryState]}
-                </Badge>
-              ) : undefined
-            }
             value={
               facts.targetsNotEvaluated
                 ? 'Not evaluated'
@@ -765,7 +757,7 @@ export function SveltosClusterRenderer({
         <SveltosTile
           fullscreen={expanded}
           label="Connection"
-          badge={facts.paused ? <Badge severity="warning" size="sm">Paused</Badge> : undefined}
+          badge={facts.paused ? <Badge severity="info" size="sm">Paused</Badge> : undefined}
           value={<span className={SEVERITY_TEXT[conn.severity]}>{conn.label}</span>}
           subtitle={connectionSubtitle}
         />

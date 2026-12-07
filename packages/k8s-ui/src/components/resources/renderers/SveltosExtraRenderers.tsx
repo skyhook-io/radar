@@ -638,9 +638,9 @@ export function SveltosClusterSetRenderer({
             ) : (
               <ul className="flex flex-wrap gap-2">
                 {selectedRefs.map(ref => (
-                  <li key={sveltosClusterKey(ref)} className="card-inner inline-flex items-center gap-1.5 py-1 px-2 text-xs">
+                  <li key={sveltosClusterKey(ref)} className="card-inner inline-flex items-baseline gap-1.5 py-1 px-2 text-xs">
                     <SveltosTargetLink target={ref} onNavigate={onNavigate} />
-                    <Badge tone="structural" size="sm">{ref.kind}</Badge>
+                    <span className="text-theme-text-tertiary">{ref.kind}</span>
                   </li>
                 ))}
               </ul>
@@ -654,9 +654,9 @@ export function SveltosClusterSetRenderer({
               </h4>
               <ul className="flex flex-wrap gap-2">
                 {matchingNotSelected.map(ref => (
-                  <li key={sveltosClusterKey(ref)} className="card-inner inline-flex items-center gap-1.5 py-1 px-2 text-xs">
+                  <li key={sveltosClusterKey(ref)} className="card-inner inline-flex items-baseline gap-1.5 py-1 px-2 text-xs">
                     <SveltosTargetLink target={ref} onNavigate={onNavigate} />
-                    <Badge tone="structural" size="sm">{ref.kind}</Badge>
+                    <span className="text-theme-text-tertiary">{ref.kind}</span>
                   </li>
                 ))}
               </ul>
