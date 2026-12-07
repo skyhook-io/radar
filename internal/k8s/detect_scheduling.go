@@ -322,17 +322,29 @@ func DetectSchedulingProblems(cache *ResourceCache, namespace string) []Detectio
 // inventory only to establish shared blockers. Cached facts can explain an
 // individual issue but cannot establish that no node in the cluster matches.
 func DetectSchedulingProblemsWithNodes(cache *ResourceCache, namespace string, freshNodes func() []NodeFacts) []Detection {
+	return DetectSchedulingProblemsInScope(cache, namespace, freshNodes, nil)
+}
+
+// DetectSchedulingProblemsInScope shares request-scoped Karpenter pool and
+// launch-failure reads across per-namespace sweeps via scope.
+func DetectSchedulingProblemsInScope(cache *ResourceCache, namespace string, freshNodes func() []NodeFacts, scope *DetectScope) []Detection {
 	if cache == nil {
 		return nil
 	}
 	var problems []Detection
 	now := time.Now()
 	nodes := schedulingNodeFacts(cache)
-	// Lazy: most sweeps have zero unschedulable pods, and loading the
-	// NodePool/NodeClass/Node inventory is only worth it once one appears.
+	// Lazy (and shared across namespaces when scope is provided): most sweeps
+	// have zero unschedulable pods, and loading NodePools or activity history
+	// is only worth it once a candidate pod appears.
 	var loadedPools []capacitymodel.DemandPoolInput
 	poolsLoaded := false
 	karpenterPools := func() []capacitymodel.DemandPoolInput {
+		if scope != nil {
+			return scope.get("karpenter-demand-pools", func() any {
+				return karpenterDemandPoolInputs(cache)
+			}).([]capacitymodel.DemandPoolInput)
+		}
 		if !poolsLoaded {
 			loadedPools = karpenterDemandPoolInputs(cache)
 			poolsLoaded = true
@@ -342,6 +354,14 @@ func DetectSchedulingProblemsWithNodes(cache *ResourceCache, namespace string, f
 	var loadedFailures map[string]capacitymodel.PoolLaunchFailureSummary
 	failuresLoaded := false
 	karpenterLaunchFailures := func() map[string]capacitymodel.PoolLaunchFailureSummary {
+		if scope != nil {
+			return scope.get("karpenter-launch-failures", func() any {
+				if len(karpenterPools()) == 0 {
+					return map[string]capacitymodel.PoolLaunchFailureSummary(nil)
+				}
+				return KarpenterPoolLaunchFailures(cache, now, capacitymodel.DefaultLaunchFailureWindow, nil)
+			}).(map[string]capacitymodel.PoolLaunchFailureSummary)
+		}
 		if !failuresLoaded {
 			if len(karpenterPools()) > 0 {
 				loadedFailures = KarpenterPoolLaunchFailures(cache, now, capacitymodel.DefaultLaunchFailureWindow, nil)
@@ -378,7 +398,7 @@ func DetectSchedulingProblemsWithNodes(cache *ResourceCache, namespace string, f
 			pools := karpenterPools()
 			var karpenterProv *KarpenterPoolProvisioning
 			if vol == nil && len(pools) > 0 {
-				karpenterProv = MatchKarpenterProvisioning(pod, reasons, nodes, pools, karpenterLaunchFailures())
+				karpenterProv = MatchKarpenterProvisioning(pod, reasons, pools, karpenterLaunchFailures)
 			}
 			detection := Detection{
 				Kind:                       "Pod",
@@ -397,6 +417,12 @@ func DetectSchedulingProblemsWithNodes(cache *ResourceCache, namespace string, f
 				CapacityRelevant:           podRequiresKarpenterNodePool(pod),
 				CapacityRelevantCorrelated: podEvaluatedAgainstKarpenterPools(pod, pools),
 			}
+			if freshNodes != nil && vol == nil && selectorBlockerCandidate(pod, total, reasons) {
+				detection.SchedulingBlocker = missingNodeSelectorBlocker(pod.Spec.NodeSelector, total, freshNodes())
+				if detection.SchedulingBlocker != nil {
+					detection.SchedulingPodUID = string(pod.UID)
+				}
+			}
 			if karpenterProv != nil {
 				kMsg, kCause, kAction := formatKarpenterProvisioningDiagnosis(karpenterProv, total)
 				detection.Message = kMsg
@@ -404,16 +430,12 @@ func DetectSchedulingProblemsWithNodes(cache *ResourceCache, namespace string, f
 				detection.Cause = kCause
 				detection.Action = kAction
 				detection.KarpenterPoolProvisioning = karpenterProv
+				detection.SuppressSchedulingBlockerWhenVerified = true
 				detection.RequiredReads = karpenterProvisioningRequiredReads(karpenterProv)
 				detection.Degraded = &issuesapi.DegradedFinding{
 					Message:          schedMessage,
 					Action:           schedAction,
 					KeepSubjectOnset: true,
-				}
-			} else if freshNodes != nil && vol == nil && selectorBlockerCandidate(pod, total, reasons) {
-				detection.SchedulingBlocker = missingNodeSelectorBlocker(pod.Spec.NodeSelector, total, freshNodes())
-				if detection.SchedulingBlocker != nil {
-					detection.SchedulingPodUID = string(pod.UID)
 				}
 			}
 			setDetectionOnset(&detection, now, cond.LastTransitionTime.Time)

@@ -581,6 +581,11 @@ type SchedulingBlockerMembership struct {
 type Issue struct {
 	SchedulingBlocker *SchedulingBlockerMembership `json:"scheduling_blocker,omitempty"`
 	SchedulingPodUID  string                       `json:"-"`
+	// SuppressSchedulingBlockerWhenVerified drops SchedulingBlocker once the
+	// caller is authorized for RequiredReads (e.g. a Ready Karpenter NodePool
+	// owns the selector). Denied callers keep SchedulingBlocker so hidden pools
+	// do not alter blocker-view membership.
+	SuppressSchedulingBlockerWhenVerified bool `json:"-"`
 
 	// Degraded replaces the message, cause and action for a caller who can't
 	// make RequiredReads. Evidence-derived onset is withheld too, unless the

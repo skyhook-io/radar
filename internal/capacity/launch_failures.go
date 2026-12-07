@@ -12,11 +12,11 @@ import (
 const (
 	// DefaultLaunchFailureWindow bounds how far back recent Karpenter launch
 	// failures are correlated onto live pending pods and Capacity Overview signals.
-	DefaultLaunchFailureWindow = time.Hour
+	DefaultLaunchFailureWindow = 30 * time.Minute
 
 	// RepeatedLaunchFailureThreshold is the minimum number of failed/blocked
-	// provisioning episodes after a pool's last completed provision before
-	// Capacity Overview escalates to a warning signal.
+	// provisioning episodes (with at least one actual launch failure) within the
+	// window before Capacity Overview escalates to a warning signal.
 	RepeatedLaunchFailureThreshold = 2
 
 	maxLaunchFailureMessageLen = 220
@@ -49,8 +49,11 @@ type PoolLaunchFailureSummary struct {
 	RecentEvents      []PoolFailureEvent       `json:"recentEvents,omitempty"`
 }
 
+// Repeated reports whether the pool has repeated provisioning failures with at
+// least one actual NodeClaim launch failure (pure NoCompatibleInstanceTypes
+// blocks with zero launch attempts do not claim launches are failing).
 func (s PoolLaunchFailureSummary) Repeated() bool {
-	return s.TotalFailures >= RepeatedLaunchFailureThreshold
+	return s.LaunchFailures >= 1 && s.TotalFailures >= RepeatedLaunchFailureThreshold
 }
 
 // FormatReasons formats the top failure reasons as "Reason ×N" joined with " · ".
@@ -74,8 +77,8 @@ func (s PoolLaunchFailureSummary) FormatReasons(maxReasons int) string {
 }
 
 // knownFailureTokens lists provider/Karpenter failure codes in priority order so
-// a specific cloud error inside a generic LaunchFailed event message surfaces
-// instead of the wrapper reason.
+// a specific cloud error inside a generic wrapper reason (InsufficientCapacityError
+// or LaunchFailed) surfaces instead of the wrapper.
 var knownFailureTokens = []struct {
 	needle    string
 	canonical string
@@ -97,13 +100,14 @@ var knownFailureTokens = []struct {
 	{"invalidamiid", "InvalidAMIID"},
 	{"freetierineligible", "FreeTierIneligible"},
 	{"accountpendingverification", "AccountPendingVerification"},
-	{"unauthorized", "Unauthorized"},
+	{"unauthorizedoperation", "UnauthorizedOperation"},
 }
 
 // SummarizePoolLaunchFailures groups recent failed launch and blocked
-// provisioning episodes by NodePool name. Failures older than a pool's most
-// recent completed provision are excluded so a pool that recovered does not
-// carry stale failure warnings.
+// provisioning episodes by NodePool name within the trailing window. Failures
+// stay visible for the window even if another offering in the same pool
+// succeeds, because a mixed pool can succeed for On-Demand/CPU while Spot/GPU
+// launches keep failing.
 func SummarizePoolLaunchFailures(records []ActivityRecord, now time.Time, window time.Duration) map[string]PoolLaunchFailureSummary {
 	if len(records) == 0 {
 		return nil
@@ -113,27 +117,17 @@ func SummarizePoolLaunchFailures(records []ActivityRecord, now time.Time, window
 		cutoff = now.Add(-window)
 	}
 
-	lastSuccessByPool := map[string]time.Time{}
-	for _, record := range records {
-		ep := record.Episode
-		if ep.Pool == nil || ep.Pool.Ref.Name == "" {
-			continue
-		}
-		if ep.Type == capacityapi.ActivityProvision && ep.State == capacityapi.ActivityCompleted {
-			at := episodeObservedAt(ep)
-			if at.After(lastSuccessByPool[ep.Pool.Ref.Name]) {
-				lastSuccessByPool[ep.Pool.Ref.Name] = at
-			}
-		}
-	}
-
 	type reasonBucket struct {
 		canonical string
 		count     int
 	}
 	type poolAcc struct {
-		summary PoolLaunchFailureSummary
-		reasons map[string]*reasonBucket
+		summary         PoolLaunchFailureSummary
+		reasons         map[string]*reasonBucket
+		latestLaunchAt  time.Time
+		latestLaunchMsg string
+		latestBlockedAt time.Time
+		latestBlockedMs string
 	}
 	byPool := map[string]*poolAcc{}
 
@@ -147,13 +141,10 @@ func SummarizePoolLaunchFailures(records []ActivityRecord, now time.Time, window
 			continue
 		}
 		at := episodeObservedAt(ep)
-		if !cutoff.IsZero() && !at.IsZero() && at.Before(cutoff) {
+		if !cutoff.IsZero() && (at.IsZero() || at.Before(cutoff)) {
 			continue
 		}
 		poolName := ep.Pool.Ref.Name
-		if lastOK, ok := lastSuccessByPool[poolName]; ok && !at.After(lastOK) {
-			continue
-		}
 
 		reason, message, evKind, evName, evSource := extractFailureDetail(ep)
 		acc := byPool[poolName]
@@ -183,11 +174,13 @@ func SummarizePoolLaunchFailures(records []ActivityRecord, now time.Time, window
 			acc.summary.LatestAt = at
 			acc.summary.LatestReason = reason
 		}
-		// Prefer a concrete cloud launch-failure message over generic
-		// NoCompatibleInstanceTypes backoff prose when both appear in the window.
-		if message != "" && (acc.summary.LatestMessage == "" || isLaunchFailure || acc.summary.LaunchFailures == 0) {
-			if isLaunchFailure || acc.summary.LaunchFailures == 0 {
-				acc.summary.LatestMessage = truncateFailureMessage(message)
+		if message != "" {
+			if isLaunchFailure && (acc.latestLaunchMsg == "" || !at.Before(acc.latestLaunchAt)) {
+				acc.latestLaunchAt = at
+				acc.latestLaunchMsg = truncateFailureMessage(message)
+			} else if isBlocked && (acc.latestBlockedMs == "" || !at.Before(acc.latestBlockedAt)) {
+				acc.latestBlockedAt = at
+				acc.latestBlockedMs = truncateFailureMessage(message)
 			}
 		}
 		acc.summary.RecentEvents = append(acc.summary.RecentEvents, PoolFailureEvent{
@@ -206,6 +199,11 @@ func SummarizePoolLaunchFailures(records []ActivityRecord, now time.Time, window
 	}
 	out := make(map[string]PoolLaunchFailureSummary, len(byPool))
 	for poolName, acc := range byPool {
+		if acc.latestLaunchMsg != "" {
+			acc.summary.LatestMessage = acc.latestLaunchMsg
+		} else {
+			acc.summary.LatestMessage = acc.latestBlockedMs
+		}
 		reasons := make([]PoolFailureReasonCount, 0, len(acc.reasons))
 		for _, b := range acc.reasons {
 			reasons = append(reasons, PoolFailureReasonCount{Reason: b.canonical, Count: b.count})
@@ -327,6 +325,9 @@ func nameOrSubject(name string, ep capacityapi.ActivityEpisode) string {
 // or UnfulfillableCapacity) wins over a generic Karpenter wrapper reason
 // (InsufficientCapacityError / LaunchFailed).
 func matchKnownFailureToken(rawReason, rawMessage string) string {
+	if strings.EqualFold(strings.TrimSpace(rawReason), "Unauthorized") {
+		return "Unauthorized"
+	}
 	combined := strings.ToLower(rawReason + " " + rawMessage)
 	for _, entry := range knownFailureTokens {
 		if strings.Contains(combined, entry.needle) {
@@ -339,6 +340,9 @@ func matchKnownFailureToken(rawReason, rawMessage string) string {
 func scanKnownFailureToken(s string) string {
 	if s == "" {
 		return ""
+	}
+	if strings.EqualFold(strings.TrimSpace(s), "Unauthorized") {
+		return "Unauthorized"
 	}
 	lower := strings.ToLower(s)
 	for _, entry := range knownFailureTokens {
@@ -382,7 +386,6 @@ func truncateFailureMessage(msg string) string {
 	if msg == "" {
 		return ""
 	}
-	// Keep single-line and bounded.
 	msg = strings.Join(strings.Fields(msg), " ")
 	runes := []rune(msg)
 	if len(runes) <= maxLaunchFailureMessageLen {

@@ -288,16 +288,38 @@ func foldGroup(members []Issue) Issue {
 	reads := map[EvidenceRead]bool{}
 	g.SchedulingBlocker = rep.SchedulingBlocker
 	g.ExpectedWhenVerified = true
+	g.SuppressSchedulingBlockerWhenVerified = true
 	for _, member := range members {
 		if g.SchedulingBlocker != nil && (member.SchedulingBlocker == nil || *member.SchedulingBlocker != *g.SchedulingBlocker) {
 			g.SchedulingBlocker = nil
 		}
 		g.ExpectedWhenVerified = g.ExpectedWhenVerified && member.ExpectedWhenVerified
+		g.SuppressSchedulingBlockerWhenVerified = g.SuppressSchedulingBlockerWhenVerified && member.SuppressSchedulingBlockerWhenVerified
 		for _, read := range member.RequiredReads {
 			if !reads[read] {
 				reads[read] = true
 				g.RequiredReads = append(g.RequiredReads, read)
 			}
+		}
+	}
+	// Only keep karpenter_pool_provisioning on the grouped row when every
+	// folded member agrees on the exact same provisioning fact; otherwise a
+	// rolling-update pod with a genuine selector error would inherit a sibling
+	// pod's Karpenter cause and Activity link.
+	if g.DiagnosticContext != nil && !membersAgreeOnKarpenterProvisioning(members) {
+		kept := make([]issuesapi.DiagnosticFact, 0, len(g.DiagnosticContext.Facts))
+		for _, fact := range g.DiagnosticContext.Facts {
+			if fact.Type == factKarpenterPoolProvisioning {
+				continue
+			}
+			kept = append(kept, fact)
+		}
+		if len(kept) == 0 {
+			g.DiagnosticContext = nil
+		} else {
+			copyCtx := *g.DiagnosticContext
+			copyCtx.Facts = kept
+			g.DiagnosticContext = &copyCtx
 		}
 	}
 	// A parsed diagnosis (cause/action/remediation) describes ONE resource's
@@ -393,6 +415,47 @@ func foldGroup(members []Issue) Issue {
 	}
 	g.Members = refs
 	return g
+}
+
+func karpenterProvisioningFact(issue Issue) *issuesapi.DiagnosticFact {
+	if issue.DiagnosticContext == nil {
+		return nil
+	}
+	for i := range issue.DiagnosticContext.Facts {
+		if issue.DiagnosticContext.Facts[i].Type == factKarpenterPoolProvisioning {
+			return &issue.DiagnosticContext.Facts[i]
+		}
+	}
+	return nil
+}
+
+func membersAgreeOnKarpenterProvisioning(members []Issue) bool {
+	if len(members) <= 1 {
+		return true
+	}
+	first := karpenterProvisioningFact(members[0])
+	for _, m := range members[1:] {
+		other := karpenterProvisioningFact(m)
+		if (first == nil) != (other == nil) {
+			return false
+		}
+		if first != nil && (first.Message != other.Message || !sameRefs(first.Refs, other.Refs)) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameRefs(a, b []Ref) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func foldIssueOnset(members []Issue) (time.Time, bool, *issuesapi.OnsetCoverage, time.Time) {

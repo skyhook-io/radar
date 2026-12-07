@@ -291,12 +291,14 @@ func EvaluateDemandGroupModels(models []DemandGroupModel, pools []DemandPoolInpu
 
 // MatchingReadyNodePools returns the sorted names of Ready Karpenter NodePools
 // whose declared placement, taint, and limit contracts are not incompatible
-// with pod. When unmatchedKeys is non-empty, each returned pool must also
-// affirmatively declare or bound every unmatched key (so an arbitrary typo on
-// a provider-offering label like topology.kubernetes.io/zone does not match an
-// unconstrained pool).
-func MatchingReadyNodePools(pod *corev1.Pod, pools []DemandPoolInput, unmatchedKeys []string) []string {
-	if pod == nil || len(pools) == 0 {
+// with pod. DaemonSet and mirror/static pods are excluded because Karpenter
+// never provisions nodes for them. When requireDeclaredSelectors is true, every
+// pod selector/affinity key must be affirmatively declared or bounded by the
+// pool (evaluated against the untruncated selector unknowns so an unconfirmed
+// provider-offering label like topology.kubernetes.io/zone on an unconstrained
+// pool cannot override selector mismatch advice).
+func MatchingReadyNodePools(pod *corev1.Pod, pools []DemandPoolInput, requireDeclaredSelectors bool) []string {
+	if pod == nil || len(pools) == 0 || isDaemonSetPod(pod) || pod.Annotations[corev1.MirrorPodAnnotationKey] != "" {
 		return nil
 	}
 	requests := EffectivePodRequests(pod)
@@ -311,24 +313,21 @@ func MatchingReadyNodePools(pod *corev1.Pod, pools []DemandPoolInput, unmatchedK
 		if evaluation.Result == capacityapi.PoolIncompatible {
 			continue
 		}
-		if len(unmatchedKeys) > 0 && hasUnconfirmedProviderOfferingKey(evaluation.UnknownPredicates, unmatchedKeys) {
-			continue
+		if requireDeclaredSelectors {
+			spec := karpenter.NormalizeNodePoolSpec(input.NodePool)
+			_, selectorUnknown := evaluateDemandSelectors(model, spec, input.NodePool.GetName())
+			if hasAnyProviderOfferingUnknown(selectorUnknown) {
+				continue
+			}
 		}
 		matched = append(matched, input.NodePool.GetName())
 	}
 	return matched
 }
 
-func hasUnconfirmedProviderOfferingKey(unknownPredicates, unmatchedKeys []string) bool {
-	if len(unknownPredicates) == 0 {
-		return false
-	}
-	unknownSet := make(map[string]bool, len(unknownPredicates))
+func hasAnyProviderOfferingUnknown(unknownPredicates []string) bool {
 	for _, u := range unknownPredicates {
-		unknownSet[u] = true
-	}
-	for _, key := range unmatchedKeys {
-		if unknownSet["providerOfferings."+key] {
+		if strings.HasPrefix(u, "providerOfferings.") {
 			return true
 		}
 	}

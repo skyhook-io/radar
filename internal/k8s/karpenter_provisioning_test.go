@@ -16,6 +16,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 
+	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
 	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/karpenter"
 )
@@ -230,8 +231,8 @@ func TestDetectSchedulingProblems_KarpenterPoolLaunchFailuresAndCounterfactuals(
 		if det.RawMessage != schedMsg {
 			t.Errorf("%s: RawMessage = %q, want %q", podName, det.RawMessage, schedMsg)
 		}
-		if det.SchedulingBlocker != nil {
-			t.Errorf("%s: SchedulingBlocker = %+v, want nil for Ready NodePool target", podName, det.SchedulingBlocker)
+		if !det.SuppressSchedulingBlockerWhenVerified {
+			t.Errorf("%s: SuppressSchedulingBlockerWhenVerified = false, want true so authorized callers hide missing_node_selector while denied callers see no oracle", podName)
 		}
 		if det.KarpenterPoolProvisioning == nil || len(det.KarpenterPoolProvisioning.LaunchFailures) != 1 {
 			t.Errorf("%s: KarpenterPoolProvisioning = %+v, want gpu-batch-ready failure", podName, det.KarpenterPoolProvisioning)
@@ -269,5 +270,46 @@ func TestDetectSchedulingProblems_KarpenterPoolLaunchFailuresAndCounterfactuals(
 	}
 	if missingTol.KarpenterPoolProvisioning != nil {
 		t.Errorf("missing-toleration: KarpenterPoolProvisioning = %+v, want nil when pod misses pool taint", missingTol.KarpenterPoolProvisioning)
+	}
+}
+
+func TestMatchKarpenterProvisioning_InsufficientResourceRequiresPinOrAllPoolsFailing(t *testing.T) {
+	ready := true
+	spotPool := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": karpenter.APIVersionV1, "kind": karpenter.NodePoolKind,
+		"metadata": map[string]any{"name": "spot-flex", "generation": int64(1)},
+		"status":   map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)}}},
+	}}
+	onDemandPool := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": karpenter.APIVersionV1, "kind": karpenter.NodePoolKind,
+		"metadata": map[string]any{"name": "core-on-demand", "generation": int64(1)},
+		"status":   map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)}}},
+	}}
+	pools := []capacitymodel.DemandPoolInput{
+		{NodePool: spotPool, NodeClassReady: &ready, ProvisionedKnown: true},
+		{NodePool: onDemandPool, NodeClassReady: &ready, ProvisionedKnown: true},
+	}
+	failures := map[string]capacitymodel.PoolLaunchFailureSummary{
+		"spot-flex": {
+			PoolName: "spot-flex", TotalFailures: 3, LaunchFailures: 3,
+			Reasons: []capacitymodel.PoolFailureReasonCount{{Reason: "InsufficientInstanceCapacity", Count: 3}},
+		},
+	}
+	reasons := []SchedulingReason{{Class: SchedInsufficientResource, Resource: "cpu", NodeCount: 4}}
+
+	// Generic CPU pod with healthy core-on-demand available must NOT blame spot-flex.
+	genericPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "prod"}}
+	if got := MatchKarpenterProvisioning(genericPod, reasons, pools, func() map[string]capacitymodel.PoolLaunchFailureSummary { return failures }); got != nil {
+		t.Fatalf("generic pod with healthy alternate pool got %+v, want nil", got)
+	}
+
+	// Pod explicitly pinned to spot-flex DOES get spot-flex's repeated launch failures.
+	pinnedPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "spot-worker", Namespace: "prod"},
+		Spec:       corev1.PodSpec{NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "spot-flex"}},
+	}
+	got := MatchKarpenterProvisioning(pinnedPod, reasons, pools, func() map[string]capacitymodel.PoolLaunchFailureSummary { return failures })
+	if got == nil || len(got.LaunchFailures) != 1 || got.LaunchFailures[0].PoolName != "spot-flex" {
+		t.Fatalf("pinned pod got %+v, want spot-flex launch failure", got)
 	}
 }

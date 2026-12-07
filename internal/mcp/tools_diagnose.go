@@ -1038,12 +1038,14 @@ func capacityProvisioningForDiagnose(ctx context.Context, cache *k8s.ResourceCac
 		out.RecentEventsTruncated = true
 	}
 	out.RecentEvents = allEvents
-	if len(out.LaunchFailures) == 1 {
-		out.ActivityLink = "/capacity/activity?pool=" + url.QueryEscape(out.LaunchFailures[0].Pool)
-	} else if len(out.TargetPools) == 1 {
-		out.ActivityLink = "/capacity/activity?pool=" + url.QueryEscape(out.TargetPools[0])
-	} else {
-		out.ActivityLink = "/capacity/activity"
+	if canReadInNamespace(ctx, "", "nodes", "", "list") {
+		if len(out.LaunchFailures) == 1 {
+			out.ActivityLink = "/capacity/activity?pool=" + url.QueryEscape(out.LaunchFailures[0].Pool)
+		} else if len(out.TargetPools) == 1 {
+			out.ActivityLink = "/capacity/activity?pool=" + url.QueryEscape(out.TargetPools[0])
+		} else {
+			out.ActivityLink = "/capacity/activity"
+		}
 	}
 	return out
 }

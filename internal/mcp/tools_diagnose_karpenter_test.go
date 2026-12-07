@@ -19,6 +19,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/timeline"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/karpenter"
 	pkgtimeline "github.com/skyhook-io/radar/pkg/timeline"
 )
@@ -219,6 +220,53 @@ func TestHandleDiagnose_KarpenterPoolLaunchFailuresAndCounterfactual(t *testing.
 		}
 		if len(got.StartupBlockers) != 1 || !strings.Contains(got.StartupBlockers[0].Action, "relax it") {
 			t.Errorf("StartupBlockers = %+v, want relax advice for non-existent pool", got.StartupBlockers)
+		}
+	})
+
+	t.Run("rbac: denied nodepools degrades startupBlocker and omits CapacityProvisioning", func(t *testing.T) {
+		t.Cleanup(invalidateTestPermCache)
+		perms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+		perms.SetCanI("list", karpenter.Group, "nodepools", "", false)
+		perms.SetCanI("list", karpenter.Group, "nodeclaims", "", false)
+		perms.SetCanI("list", "", "events", "", false)
+		perms.SetCanI("list", "", "nodes", "", true)
+		seedTestPermCache("no-karpenter", nil, perms)
+		userCtx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: "no-karpenter"})
+
+		blockers, capProv := startupBlockersAndProvisioning(userCtx, k8s.GetResourceCache(), "Pod", "", "ml", "gpu-job", []*corev1.Pod{gpuPod})
+		if capProv != nil {
+			t.Fatalf("CapacityProvisioning = %+v, want nil when nodepools denied", capProv)
+		}
+		if len(blockers) != 1 {
+			t.Fatalf("StartupBlockers = %+v, want 1 degraded blocker", blockers)
+		}
+		if strings.Contains(blockers[0].Message, "VcpuLimitExceeded") || strings.Contains(blockers[0].Message, "Karpenter") {
+			t.Errorf("degraded blocker must not leak unread NodePool/launch failure data: %+v", blockers[0])
+		}
+		if !strings.Contains(blockers[0].Action, "relax it") {
+			t.Errorf("degraded blocker should fall back to baseline selector advice, got: %+v", blockers[0])
+		}
+	})
+
+	t.Run("rbac: allowed karpenter but denied nodes keeps CapacityProvisioning without ActivityLink", func(t *testing.T) {
+		t.Cleanup(invalidateTestPermCache)
+		perms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+		perms.SetCanI("list", karpenter.Group, "nodepools", "", true)
+		perms.SetCanI("list", karpenter.Group, "nodeclaims", "", true)
+		perms.SetCanI("list", "", "events", "", true)
+		perms.SetCanI("list", "", "nodes", "", false)
+		seedTestPermCache("no-nodes", nil, perms)
+		userCtx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: "no-nodes"})
+
+		blockers, capProv := startupBlockersAndProvisioning(userCtx, k8s.GetResourceCache(), "Pod", "", "ml", "gpu-job", []*corev1.Pod{gpuPod})
+		if len(blockers) != 1 || !strings.Contains(blockers[0].Message, "VcpuLimitExceeded") {
+			t.Fatalf("StartupBlockers = %+v, want causal VcpuLimitExceeded blocker", blockers)
+		}
+		if capProv == nil || len(capProv.LaunchFailures) != 1 {
+			t.Fatalf("CapacityProvisioning = %+v, want populated launch failures", capProv)
+		}
+		if capProv.ActivityLink != "" {
+			t.Errorf("ActivityLink = %q, want empty when list nodes is denied", capProv.ActivityLink)
 		}
 	})
 }

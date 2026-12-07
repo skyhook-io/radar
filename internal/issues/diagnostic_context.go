@@ -12,22 +12,22 @@ import (
 )
 
 const (
-	maxDiagnosticRefs            = 5
-	maxDiagnosticIssueRefs       = 5
-	maxDiagnosticFacts           = 4
-	factExplicitReference        = "explicit_reference"
-	factOwnerRollup              = "owner_rollup"
-	factNodeStartupCorroboration = "node_startup_corroboration"
-	factSelectedBackend          = "selected_backend_issue"
-	factServiceConfig            = "service_config_mismatch"
-	factServiceEnvReference      = "service_env_reference"
-	factProbeTarget              = "probe_target_mismatch"
-	factBlockedInit              = "blocked_init_container"
-	factRestartCause             = "restart_cause"
-	factNodeBlastRadius          = "node_blast_radius"
-	factPVCBlastRadius           = "pvc_blast_radius"
-	factAPIServiceHPA            = "apiservice_hpa"
-	factSecretNotReady           = "secret_not_ready"
+	maxDiagnosticRefs             = 5
+	maxDiagnosticIssueRefs        = 5
+	maxDiagnosticFacts            = 4
+	factExplicitReference         = "explicit_reference"
+	factOwnerRollup               = "owner_rollup"
+	factNodeStartupCorroboration  = "node_startup_corroboration"
+	factSelectedBackend           = "selected_backend_issue"
+	factServiceConfig             = "service_config_mismatch"
+	factServiceEnvReference       = "service_env_reference"
+	factProbeTarget               = "probe_target_mismatch"
+	factBlockedInit               = "blocked_init_container"
+	factRestartCause              = "restart_cause"
+	factNodeBlastRadius           = "node_blast_radius"
+	factPVCBlastRadius            = "pvc_blast_radius"
+	factAPIServiceHPA             = "apiservice_hpa"
+	factSecretNotReady            = "secret_not_ready"
 	factAdmissionWebhook          = "admission_webhook_backend"
 	factEvictedFromNode           = "evicted_from_node"
 	factKarpenterPoolProvisioning = "karpenter_pool_provisioning"

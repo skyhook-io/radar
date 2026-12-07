@@ -128,6 +128,9 @@ func forEvidence(issue Issue, canRead func(EvidenceRead) bool, allowUnfiltered b
 		issue.SchedulingBlocker = nil
 	}
 	view := ViewEvidence(issue.RequiredReads, issue.Degraded, issue.ExpectedWhenVerified, canRead, allowUnfiltered)
+	if view == EvidenceFull && issue.SuppressSchedulingBlockerWhenVerified {
+		issue.SchedulingBlocker = nil
+	}
 	if view == EvidenceDegraded {
 		issue = degradeIssue(issue)
 		issue.ExpectedWhenVerified = false
