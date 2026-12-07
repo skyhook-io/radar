@@ -279,6 +279,7 @@ export interface FeatureCapabilities {
   workflowStop?: boolean // POST /api/workflows/{namespace}/{name}/stop
   workflowTemplateSubmit?: boolean // POST /api/workflowtemplates/{namespace}/{name}/submit
   nodeAllocatedResources?: boolean // GET /api/nodes/{name}/allocated
+  gpuTelemetry?: boolean // GET /api/prometheus/gpu/{cluster,nodes/{name},workloads/{kind}/{namespace}/{name}}
 }
 
 // DeploymentMode is the closed set of topologies Radar can run in.

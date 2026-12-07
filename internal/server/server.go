@@ -1711,6 +1711,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		OpenObserveCollectorPresence: true,
 		OpenObserveLocalSetup:        true,
 		NodeAllocatedResources:       true,
+		GPUTelemetry:                 true,
 	}
 }
 

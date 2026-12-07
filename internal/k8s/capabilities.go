@@ -327,6 +327,8 @@ type FeatureCapabilities struct {
 	OpenObserveLocalSetup bool `json:"openobserveLocalSetup"`
 	// GET /api/nodes/{name}/allocated — per-node scheduled resource requests with Pod visibility coverage.
 	NodeAllocatedResources bool `json:"nodeAllocatedResources"`
+	// GET /api/prometheus/gpu/{cluster,nodes/{name},workloads/{kind}/{namespace}/{name}}.
+	GPUTelemetry bool `json:"gpuTelemetry"`
 }
 
 // WorkloadWritePermissions records the permissions used by workload actions.
