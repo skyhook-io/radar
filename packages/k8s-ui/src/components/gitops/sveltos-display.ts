@@ -575,6 +575,8 @@ export interface SveltosProfileDrawerFacts {
 
 export interface SveltosSummaryDrawerFacts {
   target?: SveltosClusterRef
+  state?: SveltosRowTargetState
+  stateLabel?: string
   paused: boolean
   suspensionReason?: string
   modeNote?: string
@@ -582,6 +584,24 @@ export interface SveltosSummaryDrawerFacts {
   dependencies?: string
   features: SveltosFeatureDetail[]
   helmReleases?: SveltosHelmReleaseDetail[]
+}
+
+export interface SveltosProfileDeliveryTarget {
+  ref: SveltosClusterRef
+  state: SveltosRowTargetState
+  reason?: string
+}
+
+export interface SveltosProfileDeliverySummary {
+  counts: SveltosDeliveryCounts
+  worst?: SveltosTargetState
+  boardState?: SveltosTargetState
+  deliveryLabel?: string
+  partial?: boolean
+  rolloutHalted?: boolean
+  rolloutHaltedBy?: SveltosClusterRef[]
+  targetsTotal: number
+  targets: SveltosProfileDeliveryTarget[]
 }
 
 export interface SveltosClusterDrawerFacts {
@@ -598,6 +618,7 @@ export interface SveltosClusterDrawerFacts {
 
 export interface SveltosResourceFacts {
   profile?: SveltosProfileDrawerFacts
+  delivery?: SveltosProfileDeliverySummary
   summary?: SveltosSummaryDrawerFacts
   cluster?: SveltosClusterDrawerFacts
 }
@@ -817,23 +838,6 @@ export function firstSveltosReasonLine(text: string | undefined): string | undef
   return text?.split('\n').find(line => line.trim())?.trim()
 }
 
-export function humanizeSveltosSyncMode(syncMode: string | undefined): string {
-  switch (syncMode) {
-    case 'ContinuousWithDriftDetection':
-      return 'Continuous, with drift detection'
-    case 'Continuous':
-      return 'Continuous'
-    case 'DryRun':
-      return 'Dry run'
-    case 'OneTime':
-      return 'One-time'
-    case 'LeavePolicies':
-      return 'Leave policies'
-    default:
-      return syncMode || 'Unknown'
-  }
-}
-
 export function isSveltosOptimisticLockConflict(message: string | undefined): boolean {
   if (!message) return false
   return /clustersummaries/i.test(message) && /the object has been modified/i.test(message)
@@ -952,4 +956,68 @@ export function stripSveltosPlanSummaryNotes(summary: string): {
     hadPreviousNote,
     hadPartialNote,
   }
+}
+
+export function sveltosSyncModeLabel(syncMode: string | undefined): string | undefined {
+  switch (syncMode) {
+    case 'Continuous':
+      return 'Continuous'
+    case 'ContinuousWithDriftDetection':
+      return 'Continuous, with drift detection'
+    case 'OneTime':
+      return 'One-time'
+    case 'DryRun':
+      return 'Dry run'
+    case 'LeavePolicies':
+      return 'Leave policies'
+    default:
+      return syncMode || undefined
+  }
+}
+
+export interface SveltosClusterConnectionSummary {
+  label: string
+  severity: BadgeSeverity
+  level: StatusTone
+  known: boolean
+}
+
+export function sveltosClusterConnectionStatus(
+  cluster: Pick<SveltosClusterDrawerFacts, 'ready' | 'disconnected' | 'connectionStatus' | 'failureMessage'>,
+): SveltosClusterConnectionSummary {
+  if (cluster.connectionStatus === 'Down') {
+    return { label: 'Disconnected', severity: 'error', level: 'unhealthy', known: true }
+  }
+  if (cluster.ready === false || cluster.disconnected) {
+    return { label: 'Not ready', severity: 'error', level: 'unhealthy', known: true }
+  }
+  if (cluster.failureMessage) {
+    return { label: 'Failure reported', severity: 'warning', level: 'degraded', known: true }
+  }
+  if (cluster.ready === true) {
+    return { label: 'Connected', severity: 'success', level: 'healthy', known: true }
+  }
+  return { label: 'Unknown', severity: 'neutral', level: 'unknown', known: false }
+}
+
+export function sveltosProfileGitOpsPath(
+  kind: 'ClusterProfile' | 'Profile',
+  namespace: string | undefined,
+  name: string,
+  target?: Pick<SveltosClusterRef, 'kind' | 'namespace' | 'name'>,
+): string {
+  const plural = kind === 'Profile' ? 'profiles' : 'clusterprofiles'
+  const ns = kind === 'Profile' ? (namespace || '_') : '_'
+  const params = new URLSearchParams({ apiGroup: SVELTOS_CONFIG_GROUP })
+  if (target) params.set('target', sveltosTargetParam(target))
+  return `/gitops/detail/${plural}/${encodeURIComponent(ns)}/${encodeURIComponent(name)}?${params}`
+}
+
+export function sveltosClusterGitOpsPath(
+  ref: Pick<SveltosClusterRef, 'group' | 'kind' | 'namespace' | 'name'>,
+): string {
+  const plural = ref.kind === 'Cluster' ? 'clusters' : 'sveltosclusters'
+  const group = ref.group || (ref.kind === 'Cluster' ? SVELTOS_CAPI_GROUP : SVELTOS_CLUSTER_GROUP)
+  const params = new URLSearchParams({ apiGroup: group })
+  return `/gitops/detail/${plural}/${encodeURIComponent(ref.namespace || '_')}/${encodeURIComponent(ref.name)}?${params}`
 }

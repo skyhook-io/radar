@@ -1376,6 +1376,7 @@ export function WorkloadView({
                 onCopy={copyToClipboard}
                 copied={copied}
                 onNavigate={onNavigateToResource ? (ref) => onNavigateToResource(refToSelectedResource(ref)) : undefined}
+                onNavigateGitOpsPath={onNavigateGitOpsPath}
                 onSaveSecretValue={canUpdateSecrets && !resourceGone ? handleSaveSecretValue : undefined}
                 isSavingSecret={isUpdatingResource}
                 rendererOverrides={rendererOverridesForState}
@@ -1648,6 +1649,7 @@ export function WorkloadView({
               isLoading={resourceLoading}
               error={resourceError}
               onNavigate={onNavigateToResource}
+              onNavigateGitOpsPath={onNavigateGitOpsPath}
               onCopy={copyToClipboard}
               copied={copied}
               onSaveSecretValue={canUpdateSecrets && !resourceGone ? handleSaveSecretValue : undefined}
@@ -2358,6 +2360,7 @@ function InfoTab({
   isLoading,
   error,
   onNavigate,
+  onNavigateGitOpsPath,
   onCopy,
   copied,
   onSaveSecretValue,
@@ -2404,6 +2407,7 @@ function InfoTab({
   isLoading: boolean
   error?: unknown
   onNavigate?: NavigateToResource
+  onNavigateGitOpsPath?: (path: string) => void
   onCopy: (text: string, key: string) => void
   copied: string | null
   onSaveSecretValue?: (yaml: string) => Promise<void>
@@ -2468,6 +2472,7 @@ function InfoTab({
           onCopy={onCopy}
           copied={copied}
           onNavigate={onNavigate ? (ref) => onNavigate(refToSelectedResource(ref)) : undefined}
+          onNavigateGitOpsPath={onNavigateGitOpsPath}
           onSaveSecretValue={onSaveSecretValue}
           isSavingSecret={isSavingSecret}
           showCommonSections={true}

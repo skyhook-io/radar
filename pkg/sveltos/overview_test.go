@@ -1185,16 +1185,25 @@ func TestDescribeObject(t *testing.T) {
 	sumPodinfoB := findByName(t, summaries, "podinfo-sveltos-spoke-b")
 	sFacts := DescribeObject(sumPodinfoB)
 	if sFacts == nil || sFacts.Summary == nil || sFacts.Summary.Target == nil || sFacts.Summary.Target.Name != "spoke-b" ||
+		sFacts.Summary.State != StateFailed || sFacts.Summary.StateLabel != "Failed" ||
 		sFacts.Summary.Dependencies != "" || len(sFacts.Summary.HelmReleases) != 1 ||
 		sFacts.Summary.HelmReleases[0].Status != "Install failed" || !sFacts.Summary.HelmReleases[0].RepeatsFeatureFailure {
 		t.Fatalf("summary facts = %+v", sFacts)
 	}
 
-	// ClusterSummary with meaningful dependency message
+	// ClusterSummary with meaningful dependency message (blocked)
 	sumMonB := findByName(t, summaries, "podinfo-monitoring-sveltos-spoke-b")
 	sMonFacts := DescribeObject(sumMonB)
-	if sMonFacts == nil || sMonFacts.Summary == nil || sMonFacts.Summary.Dependencies == "" {
-		t.Fatalf("blocked summary facts missing dependencies: %+v", sMonFacts)
+	if sMonFacts == nil || sMonFacts.Summary == nil || sMonFacts.Summary.Dependencies == "" ||
+		sMonFacts.Summary.State != StateBlocked || sMonFacts.Summary.StateLabel != "Blocked" {
+		t.Fatalf("blocked summary facts missing dependencies or state: %+v", sMonFacts)
+	}
+
+	// Delivered ClusterSummary
+	sumBaseA := findByName(t, summaries, "baseline-sveltos-spoke-a")
+	sBaseFacts := DescribeObject(sumBaseA)
+	if sBaseFacts == nil || sBaseFacts.Summary == nil || sBaseFacts.Summary.State != StateDelivered || sBaseFacts.Summary.StateLabel != "Delivered" {
+		t.Fatalf("delivered summary facts = %+v", sBaseFacts)
 	}
 
 	// SveltosCluster (healthy + failureMessage inferring ready=false + pullMode)

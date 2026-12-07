@@ -6,7 +6,7 @@ import {
   SVELTOS_CONFIG_GROUP,
   formatSveltosCompactTargets,
   formatSveltosDeploysSummary,
-  humanizeSveltosSyncMode,
+  sveltosSyncModeLabel,
   isSveltosOptimisticLockConflict,
   isSveltosProfileKind,
   parseSveltosTargetParam,
@@ -106,10 +106,10 @@ describe('sveltos-display', () => {
   })
 
   it('humanizes sync modes, detects optimistic-lock conflicts, and summarizes payloads/targets/plans', () => {
-    expect(humanizeSveltosSyncMode('ContinuousWithDriftDetection')).toBe('Continuous, with drift detection')
-    expect(humanizeSveltosSyncMode('DryRun')).toBe('Dry run')
-    expect(humanizeSveltosSyncMode('OneTime')).toBe('One-time')
-    expect(humanizeSveltosSyncMode('Continuous')).toBe('Continuous')
+    expect(sveltosSyncModeLabel('ContinuousWithDriftDetection')).toBe('Continuous, with drift detection')
+    expect(sveltosSyncModeLabel('DryRun')).toBe('Dry run')
+    expect(sveltosSyncModeLabel('OneTime')).toBe('One-time')
+    expect(sveltosSyncModeLabel('Continuous')).toBe('Continuous')
 
     expect(isSveltosOptimisticLockConflict(
       'Operation cannot be fulfilled on clustersummaries.config.projectsveltos.io "x": the object has been modified; please apply your changes to the latest version and try again',

@@ -1103,6 +1103,8 @@ type ProfileDrawerFacts struct {
 // SummaryDrawerFacts holds single-object facts for ClusterSummary drawers.
 type SummaryDrawerFacts struct {
 	Target           *ClusterRef         `json:"target,omitempty"`
+	State            TargetState         `json:"state,omitempty"`
+	StateLabel       string              `json:"stateLabel,omitempty"`
 	Paused           bool                `json:"paused"`
 	SuspensionReason string              `json:"suspensionReason,omitempty"`
 	ModeNote         string              `json:"modeNote,omitempty"`

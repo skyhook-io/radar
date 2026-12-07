@@ -75,14 +75,20 @@ func describeSummary(u *unstructured.Unstructured, redact func(string) string) *
 	dryRun := syncMode == "DryRun"
 
 	effective, features := evaluateFeatures(specCopy, u, dryRun, redact)
-	helmReleases, _ := evaluateHelmReleases(u, effective, dryRun, redact)
+	helmReleases, conflicts := evaluateHelmReleases(u, effective, dryRun, redact)
+	summaryFailure := nestedString(u.Object, "status", "failureMessage")
+	cleaning := isSummaryCleaning(u)
+	failed := isTargetFailed("", summaryFailure, effective, helmReleases, conflicts)
+	state := classifyTargetState(failed, len(conflicts) > 0, dryRun, "", "", cleaning, effective)
 
 	return &SummaryDrawerFacts{
 		Target:           target,
+		State:            state,
+		StateLabel:       targetStateLabel(state),
 		Paused:           IsPaused(u),
 		SuspensionReason: clipDiagnostic(redact, nestedString(u.Object, "status", "suspensionReason"), MaxDiagnosticBytes),
 		ModeNote:         ModeNote(syncMode),
-		FailureMessage:   clipDiagnostic(redact, nestedString(u.Object, "status", "failureMessage"), MaxDiagnosticBytes),
+		FailureMessage:   clipDiagnostic(redact, summaryFailure, MaxDiagnosticBytes),
 		Dependencies:     clipDiagnostic(redact, meaningfulDependencies(strings.TrimSpace(nestedString(u.Object, "status", "dependencies"))), MaxDiagnosticBytes),
 		Features:         features,
 		HelmReleases:     helmReleases,

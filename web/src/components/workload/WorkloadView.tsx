@@ -135,7 +135,30 @@ import {
 import { useTrafficAvailable } from '../../api/traffic'
 import { useIssueExpansion, useIssueRowNotes } from '../issues/useIssueExpansion'
 import { isNotFoundError, useResourceAudit, useResourceIssues, useSubjectIssues, useRadarFeature, useTrace, fetchTraceWithProbes, fetchInClusterCapability, runInClusterMerged } from '../../api/client'
-import { AuditAlerts, getRadarUpgradeRequirement, ResourceIssuesSection, ReachabilityView, TraceSummary, InClusterConsentDialog, traceFingerprint, staticPollUnreliable, summarizeInClusterTests, type Trace as NetworkTrace, type InClusterCapability, inClusterConsentGiven, consentRequestRows, getDefaultLogContainerName, getLogContainerNames, getInitContainerNames, sveltosManagerClaims } from '@skyhook-io/k8s-ui'
+import {
+  AuditAlerts,
+  getRadarUpgradeRequirement,
+  ResourceIssuesSection,
+  ReachabilityView,
+  TraceSummary,
+  InClusterConsentDialog,
+  traceFingerprint,
+  staticPollUnreliable,
+  summarizeInClusterTests,
+  type Trace as NetworkTrace,
+  type InClusterCapability,
+  inClusterConsentGiven,
+  consentRequestRows,
+  getDefaultLogContainerName,
+  getLogContainerNames,
+  getInitContainerNames,
+  sveltosManagerClaims,
+  isSveltosProfileKind,
+  firstSveltosReasonLine,
+  type SveltosProfileDeliverySummary,
+  type SveltosResourceFacts,
+} from '@skyhook-io/k8s-ui'
+import { useSveltosProfileDetail } from '../../api/sveltos'
 import { WorkloadLogsTab } from '../dock/WorkloadLogsTab'
 import { WorkloadLogsViewer } from '../logs/WorkloadLogsViewer'
 import { ScheduledWorkloadLogsViewer } from '../logs/ScheduledWorkloadLogsViewer'
@@ -804,7 +827,38 @@ export function WorkloadView({
   )
   const certificateInfo = resourceResponse?.certificateInfo
   const certificateSigningRequest = resourceResponse?.certificateSigningRequest
-  const sveltosFacts = resourceResponse?.sveltos
+  const isSveltosProfileResource = isSveltosProfileKind(apiKind.toLowerCase(), identityGroup)
+  const sveltosProfileDetailQuery = useSveltosProfileDetail(
+    apiKind,
+    namespace,
+    name,
+    { limit: 20 },
+    { enabled: isSveltosProfileResource && rest.active !== false },
+  )
+  const sveltosProfileDelivery = useMemo<SveltosProfileDeliverySummary | undefined>(() => {
+    const page = sveltosProfileDetailQuery.data?.pages[0]
+    if (!isSveltosProfileResource || !page) return undefined
+    return {
+      counts: page.counts,
+      worst: page.worst,
+      boardState: page.boardState,
+      deliveryLabel: page.deliveryLabel,
+      partial: page.partial,
+      rolloutHalted: Boolean(page.rolloutHaltedBy && page.rolloutHaltedBy.length > 0),
+      rolloutHaltedBy: page.rolloutHaltedBy,
+      targetsTotal: page.targetsTotal,
+      targets: page.targets.map(target => ({
+        ref: target.ref,
+        state: target.state,
+        reason: firstSveltosReasonLine(target.reason),
+      })),
+    }
+  }, [isSveltosProfileResource, sveltosProfileDetailQuery.data])
+  const sveltosFacts = useMemo<SveltosResourceFacts | undefined>(() => {
+    const base = resourceResponse?.sveltos
+    if (!sveltosProfileDelivery) return base
+    return { ...base, delivery: sveltosProfileDelivery }
+  }, [resourceResponse?.sveltos, sveltosProfileDelivery])
   const hpaDiagnosis = resourceResponse?.hpaDiagnosis
   const activeImageTargetOwnership = useMemo(
     () =>

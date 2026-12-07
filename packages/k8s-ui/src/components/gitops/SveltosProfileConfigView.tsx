@@ -7,7 +7,7 @@ import { LabelSelectorDisplay, Property, PropertyList, ResourceLink } from '../u
 import { SveltosTargetLink } from '../resources/renderers/SveltosRenderers'
 import {
   SVELTOS_CLUSTER_GROUP,
-  humanizeSveltosSyncMode,
+  sveltosSyncModeLabel,
   sveltosClusterKey,
   sveltosPauseLabel,
   type SveltosProfileDetail,
@@ -178,8 +178,8 @@ export function SveltosProfileConfigView({
                 label="Sync mode"
                 value={
                   <div className="space-y-0.5">
-                    <span>{humanizeSveltosSyncMode(syncMode)}</span>
-                    {modeNote && modeNote.toLowerCase() !== humanizeSveltosSyncMode(syncMode).toLowerCase() && (
+                    <span>{(sveltosSyncModeLabel(syncMode) ?? 'Unknown')}</span>
+                    {modeNote && modeNote.toLowerCase() !== (sveltosSyncModeLabel(syncMode) ?? 'Unknown').toLowerCase() && (
                       <p className="text-xs text-theme-text-tertiary">{modeNote}</p>
                     )}
                   </div>
