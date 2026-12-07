@@ -137,22 +137,28 @@ func FamilyForKey(key string) (Family, bool) {
 	return "", false
 }
 
-// ParseMIGProfile extracts the MIG profile from a key like "nvidia.com/mig-3g.40gb".
+// ParseMIGProfile extracts the MIG profile from a key like
+// "nvidia.com/mig-3g.40gb" or "nvidia.com/mig-3g.40gb.shared".
 func ParseMIGProfile(key string) (string, bool) {
 	profile, ok := strings.CutPrefix(key, "nvidia.com/mig-")
 	if !ok || profile == "" {
 		return "", false
 	}
+	profile = strings.TrimSuffix(profile, ".shared")
+	if profile == "" {
+		return "", false
+	}
 	return profile, true
 }
 
-// IsGPUDRADriver reports whether a Kubernetes DRA driver name is a known GPU driver.
+// IsGPUDRADriver reports whether a Kubernetes DRA driver name is a known GPU
+// device driver. IMEX / Compute Domain channel drivers (compute-domain.nvidia.com)
+// are excluded because they advertise fabric channels rather than GPUs.
 func IsGPUDRADriver(driver string) bool {
 	d := strings.ToLower(strings.TrimSpace(driver))
 	switch d {
 	case "gpu.nvidia.com",
 		"dra.nvidia.com",
-		"compute-domain.nvidia.com",
 		"gpu.amd.com",
 		"gpu.intel.com":
 		return true
@@ -189,6 +195,8 @@ func VendorForKey(key string) string {
 // node-level sharing labels refine nvidia.com/gpu).
 func DefaultUnitForKey(key string) Unit {
 	switch {
+	case strings.HasPrefix(key, "nvidia.com/mig-") && strings.HasSuffix(key, ".shared"):
+		return UnitShare
 	case strings.HasPrefix(key, "nvidia.com/mig-"):
 		return UnitMIGSlice
 	case key == "nvidia.com/gpu.shared":

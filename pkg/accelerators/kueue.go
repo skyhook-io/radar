@@ -15,11 +15,12 @@ type KueueWorkloadAcceleratorDemand struct {
 	HasOtherAccelerator bool
 }
 
-// InspectKueueWorkload inspects a Kueue Workload object for positive GPU or
-// other accelerator requests.
+// InspectKueueWorkload inspects an active (non-finished) Kueue Workload object
+// for positive GPU or other accelerator requests. Finished workloads are
+// skipped so historical completed jobs never keep /gpus open on CPU clusters.
 func InspectKueueWorkload(workload *unstructured.Unstructured) KueueWorkloadAcceleratorDemand {
 	var out KueueWorkloadAcceleratorDemand
-	if workload == nil {
+	if workload == nil || isKueueWorkloadFinished(workload) {
 		return out
 	}
 	podSets, found, _ := unstructured.NestedSlice(workload.Object, "spec", "podSets")
@@ -47,6 +48,25 @@ func InspectKueueWorkload(workload *unstructured.Unstructured) KueueWorkloadAcce
 		}
 	}
 	return out
+}
+
+func isKueueWorkloadFinished(workload *unstructured.Unstructured) bool {
+	conds, found, _ := unstructured.NestedSlice(workload.Object, "status", "conditions")
+	if !found {
+		return false
+	}
+	for _, raw := range conds {
+		c, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		typ, _, _ := unstructured.NestedString(c, "type")
+		status, _, _ := unstructured.NestedString(c, "status")
+		if typ == "Finished" && status == "True" {
+			return true
+		}
+	}
+	return false
 }
 
 func inspectContainerList(root map[string]any, path []string, out *KueueWorkloadAcceleratorDemand) {

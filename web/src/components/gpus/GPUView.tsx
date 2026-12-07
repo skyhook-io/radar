@@ -85,11 +85,40 @@ export function GPUView({
 
     const data = workspaceQuery.data
     if (!data || !data.discovered) {
+      const nodesState = data?.coverage.nodes?.state
+      const podsState = data?.coverage.pods?.state
+      const syncing = nodesState === 'syncing' || podsState === 'syncing'
+      const incomplete =
+        nodesState === 'denied' ||
+        nodesState === 'uncached' ||
+        nodesState === 'error' ||
+        podsState === 'denied' ||
+        podsState === 'partial' ||
+        podsState === 'uncached' ||
+        podsState === 'error'
+      if (syncing) {
+        return (
+          <ScreenEmptyState
+            icon={Cpu}
+            title="Loading GPU inventory"
+            detail="Node and Pod caches are still syncing. GPU classes will appear automatically once inventory is ready."
+          />
+        )
+      }
+      if (incomplete) {
+        return (
+          <ScreenEmptyState
+            icon={Cpu}
+            title="Could not verify GPU inventory"
+            detail="No GPUs were found in what Radar can read, but cluster Node or Pod visibility is limited with your current permissions or scope."
+          />
+        )
+      }
       return (
         <ScreenEmptyState
           icon={Cpu}
-          title="No GPUs or accelerators detected"
-          detail="Radar shows the GPUs workspace when a cluster has GPU or accelerator nodes, Pods, Kueue Workloads, or DRA devices/claims visible to you."
+          title="No GPUs detected"
+          detail="Radar shows the GPUs workspace when a cluster has GPU nodes, active GPU Pods, active Kueue GPU Workloads, or populated GPU DRA devices/claims visible to you."
         />
       )
     }

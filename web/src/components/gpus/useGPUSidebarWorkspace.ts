@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import { Cpu } from 'lucide-react'
 import type { SidebarCategoryWorkspace } from '@skyhook-io/k8s-ui'
 import { useRadarFeature } from '../../api/client'
-import { useGPUWorkspace } from '../../api/gpus'
+import { useGPUSidebarDiscovery } from '../../api/gpus'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { GPUS_SCREENS, type GPUsScreen } from './routes'
 
@@ -10,9 +10,10 @@ import { GPUS_SCREENS, type GPUsScreen } from './routes'
 export const GPUS_SIDEBAR_CATEGORY = 'GPUs'
 
 /**
- * GPUs in the sidebar's Integrations block: shown only when real GPU/accelerator
- * evidence is discovered cluster-wide (independent of the Namespace Picker) and
- * the connected Radar advertises `gpuWorkspace`.
+ * GPUs in the sidebar's Integrations block: shown only when real GPU evidence
+ * is discovered cluster-wide (independent of the Namespace Picker) and the
+ * connected Radar advertises `gpuWorkspace`. Uses the lightweight `?view=sidebar`
+ * mode so non-GPU screens skip telemetry probes and workload ownership walks.
  */
 export function useGPUSidebarWorkspace({
   active,
@@ -23,8 +24,7 @@ export function useGPUSidebarWorkspace({
   const navigate = useWorkspaceNavigate()
   const { support } = useRadarFeature('gpuWorkspace')
   const enabled = support !== 'unsupported'
-  // Discovery is always cluster-wide (independent of the Namespace Picker).
-  const { data } = useGPUWorkspace([], { enabled })
+  const { data } = useGPUSidebarDiscovery({ enabled })
 
   return useMemo(() => {
     if (!enabled || !data?.discovered) return undefined
@@ -36,6 +36,7 @@ export function useGPUSidebarWorkspace({
 
     return {
       [GPUS_SIDEBAR_CATEGORY]: {
+        standalone: true,
         label,
         icon: Cpu,
         count: totalAttention > 0 ? totalAttention : undefined,

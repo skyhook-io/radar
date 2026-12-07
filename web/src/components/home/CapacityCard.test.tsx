@@ -175,8 +175,8 @@ describe("CapacityCard", () => {
       state: "not_detected",
     });
     expect(html).toContain("Capacity");
-    expect(html).toContain("GPU units");
-    expect(html).toContain(">8<");
+    expect(html).toContain("GPUs");
+    expect(html).toContain("Present");
     expect(html).not.toContain("NodePools");
   });
 

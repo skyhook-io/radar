@@ -168,6 +168,7 @@ export interface GPUWorkloadRow {
   runningPods: number
   pendingPods: number
   failedPods: number
+  unknownPods?: number
   status: 'running' | 'pending' | 'degraded' | 'failed'
   requests: GPUWorkloadRequestEntry[]
   nodes: string[]
@@ -189,6 +190,21 @@ export interface GPUWorkloadsResponse {
   forcedNamespace?: string
   coverage: Record<string, WorkspaceKindCoverage>
   capacityAccessible: boolean
+}
+
+export function useGPUSidebarDiscovery(options?: { enabled?: boolean }) {
+  const { guard, gatedKey } = useRadarFeature('gpuWorkspace')
+  const base = getApiBase()
+  return useQuery<GPUWorkspaceResponse>({
+    queryKey: ['gpus', 'sidebar', base, ...gatedKey],
+    queryFn: ({ signal }) =>
+      guard(() => fetchJSON<GPUWorkspaceResponse>('/gpus/workspace?view=sidebar', signal)),
+    enabled: options?.enabled ?? true,
+    staleTime: 15_000,
+    refetchInterval: 30_000,
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === base ? prev : undefined),
+    retry: shouldRetryRadarQuery,
+  })
 }
 
 export function useGPUWorkspace(

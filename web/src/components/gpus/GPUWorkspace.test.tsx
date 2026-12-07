@@ -2,14 +2,20 @@ import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { GPUWorkspaceResponse, GPUWorkloadsResponse } from '../../api/gpus'
+import type { GPUDevicesResponse, GPUWorkspaceResponse, GPUWorkloadsResponse } from '../../api/gpus'
+import { GPUDevices } from './GPUDevices'
 import { GPUOverview } from './GPUOverview'
+import { GPUView } from './GPUView'
 import { GPUWorkloads } from './GPUWorkloads'
 import { gpusWorkspaceRoute } from './workspaceRoute'
 import { parseGPUsRoute } from './routes'
 
 vi.mock('../../contexts/CapabilitiesContext', () => ({
   useCapabilitiesContext: () => ({ features: { gpuWorkspace: true } }),
+}))
+
+vi.mock('../workspace/WorkspaceFrame', () => ({
+  WorkspaceFrame: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }))
 
 const sampleWorkspace: GPUWorkspaceResponse = {
@@ -244,5 +250,150 @@ describe('GPUWorkloads empty namespace state', () => {
     expect(html).toContain('No GPU workloads in namespace payments')
     expect(html).toContain('4 active GPU workloads in other namespaces')
     expect(html).toContain('Show all namespaces')
+  })
+
+  it('does not claim definitive empty namespace when Pod coverage is denied', () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, retryOnMount: false } },
+    })
+    const deniedPayload: GPUWorkloadsResponse = {
+      context: 'radar-test-nonprod',
+      generatedAt: '2026-12-07T00:00:00Z',
+      items: [],
+      total: 0,
+      clusterTotal: 0,
+      limit: 50,
+      offset: 0,
+      hasMore: false,
+      classes: sampleWorkspace.classes,
+      namespaces: ['payments'],
+      coverage: { nodes: { state: 'full' }, pods: { state: 'denied' } },
+      capacityAccessible: true,
+    }
+    client.setQueryData(
+      ['gpus', 'workloads', '/api', 'payments', '', '', 50, 0],
+      deniedPayload,
+    )
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/gpus/workloads']}>
+          <GPUWorkloads
+            namespaces={['payments']}
+            onClearNamespaces={() => {}}
+            onInspect={() => {}}
+            inspected={null}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(html).not.toContain('No GPU workloads in namespace payments')
+    expect(html).toContain('Pod visibility is limited')
+  })
+
+  it('renders offset pagination controls for large fleets (>200 rows)', () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, retryOnMount: false } },
+    })
+    const pagedDevices: GPUDevicesResponse = {
+      context: 'radar-test-nonprod',
+      generatedAt: '2026-12-07T00:00:00Z',
+      items: [
+        {
+          id: 'gpu-a100-1/nvidia.com/gpu',
+          nodeName: 'gpu-a100-1',
+          nodeAccessible: true,
+          classId: sampleWorkspace.classes[0].id,
+          family: 'gpu',
+          vendor: 'NVIDIA',
+          product: 'NVIDIA A100 80GB',
+          sharing: 'exclusive',
+          resourceKey: 'nvidia.com/gpu',
+          unit: 'gpu',
+          unitLabel: 'GPUs',
+          allocatable: { value: 8, certainty: 'exact' },
+          requested: { value: 4, certainty: 'exact' },
+          podCount: { value: 2, certainty: 'exact' },
+          nodeReady: true,
+          issues: [],
+        },
+      ],
+      total: 240,
+      limit: 50,
+      offset: 0,
+      hasMore: true,
+      classes: sampleWorkspace.classes,
+      coverage: { nodes: { state: 'full' }, pods: { state: 'full' } },
+      capacityAccessible: true,
+    }
+    client.setQueryData(['gpus', 'devices', '/api', '', '', 50, 0], pagedDevices)
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/gpus/devices']}>
+          <GPUDevices onInspect={() => {}} inspected={null} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(html).toContain('Showing 1–1 of 240')
+    expect(html).toContain('Previous')
+    expect(html).toContain('Next')
+  })
+})
+
+describe('GPUView coverage-aware empty states', () => {
+  it('shows incomplete-coverage message instead of No GPUs detected when nodes/pods are denied', () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, retryOnMount: false } },
+    })
+    const incompleteWorkspace: GPUWorkspaceResponse = {
+      ...sampleWorkspace,
+      discovered: false,
+      discoverySources: [],
+      classes: [],
+      coverage: {
+        nodes: { state: 'denied' },
+        pods: { state: 'denied' },
+      },
+    }
+    client.setQueryData(['gpus', 'workspace', '/api', ''], incompleteWorkspace)
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/gpus']}>
+          <GPUView
+            namespaces={[]}
+            selectedResource={null}
+            onOpenResource={() => {}}
+            onCloseResource={() => {}}
+            onClearNamespaces={() => {}}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(html).toContain('Could not verify GPU inventory')
+    expect(html).not.toContain('No GPUs detected')
+  })
+
+  it('shows honest not_wired telemetry copy when Prometheus is connected', () => {
+    const notWired: GPUWorkspaceResponse = {
+      ...sampleWorkspace,
+      telemetry: {
+        state: 'not_wired',
+        detail: 'Prometheus is connected, but DCGM GPU telemetry is not wired yet.',
+      },
+    }
+    const html = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={notWired}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(html).toContain('not enabled yet')
+    expect(html).toContain('live DCGM Exporter GPU utilization is not queried in this view yet')
   })
 })

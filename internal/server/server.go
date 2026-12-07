@@ -185,6 +185,7 @@ type Server struct {
 	gitopsIssuesMemo *gitopsIssuesMemo
 
 	capacityIssueMemo *capacityIssueMemo
+	gpuIssueMemo      *capacityIssueMemo
 
 	workloadRevisionMu    sync.Mutex
 	workloadRevisionCache map[string]workloadRevisionTargetCacheEntry
@@ -305,6 +306,7 @@ func New(cfg Config) *Server {
 		gitopsIssuesMemo:        newGitopsIssuesMemo(5 * time.Second),
 		rbacMemo:                rbac.NewMemoizer(5 * time.Second),
 		capacityIssueMemo:       newCapacityIssueMemo(5 * time.Second),
+		gpuIssueMemo:            newCapacityIssueMemo(5 * time.Second),
 		yamlSchemaCache:         make(map[string][]byte),
 		yamlSchemaPathCache:     make(map[string]yamlSchemaPathCacheEntry),
 		yamlSchemaBundleCache:   make(map[string]yamlSchemaBundleCacheEntry),

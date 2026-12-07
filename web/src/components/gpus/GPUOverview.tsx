@@ -384,8 +384,8 @@ export function GPUOverview({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span>
             <span className="font-medium text-theme-text-secondary">GPU activity:</span>{' '}
-            {data.telemetry.state === 'exporter_absent'
-              ? 'not connected · Prometheus is connected, but no DCGM Exporter series are reporting for this cluster yet.'
+            {data.telemetry.state === 'not_wired' || data.telemetry.state === 'exporter_absent'
+              ? 'not enabled yet · Prometheus is connected; live DCGM Exporter GPU utilization is not queried in this view yet.'
               : data.telemetry.state === 'configured_failed'
                 ? 'unavailable · Prometheus is configured but currently unreachable.'
                 : 'not connected · Radar reads live GPU utilization from NVIDIA DCGM Exporter through Prometheus.'}

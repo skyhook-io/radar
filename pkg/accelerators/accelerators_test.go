@@ -185,11 +185,11 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 		}
 	})
 
-	t.Run("single-mode MIG resolves profile and never mislabels as exclusive", func(t *testing.T) {
+	t.Run("single-mode MIG resolves profile and never mislabels as exclusive or provable physical", func(t *testing.T) {
 		node := makeNode("mig-single-1", map[string]string{
 			"nvidia.com/gpu.product":  "NVIDIA-A100-SXM4-80GB-MIG-3g.40gb",
 			"nvidia.com/mig.strategy": "single",
-			"nvidia.com/gpu.count":    "4",
+			"nvidia.com/gpu.count":    "8",
 		}, nil, map[string]string{"nvidia.com/gpu": "8"}, true)
 		entries := ClassifyNode(node)
 		if len(entries) != 1 || entries[0].Sharing != SharingMIG || entries[0].MIGProfile != "3g.40gb" || entries[0].Unit != UnitMIGSlice {
@@ -198,13 +198,27 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 		if entries[0].Product != "NVIDIA A100 SXM4 80GB" {
 			t.Errorf("Product = %q, want cleaned base product", entries[0].Product)
 		}
+		if _, ok := NodePhysicalGPUs(node); ok {
+			t.Errorf("single-mode MIG nvidia.com/gpu.count counts slices, not physical cards; must be unprovable")
+		}
 	})
 
-	t.Run("HAMi vGPU parses physical count from node registration annotation", func(t *testing.T) {
+	t.Run("time-sliced MIG reports shares instead of dedicated MIG slices", func(t *testing.T) {
+		node := makeNode("mig-ts-1", map[string]string{
+			"nvidia.com/gpu.product":  "NVIDIA-A100-SXM4-80GB",
+			"nvidia.com/gpu.replicas": "2",
+		}, nil, map[string]string{"nvidia.com/mig-3g.40gb.shared": "8"}, true)
+		entries := ClassifyNode(node)
+		if len(entries) != 1 || entries[0].Sharing != SharingTimeSliced || entries[0].Unit != UnitShare || entries[0].MIGProfile != "3g.40gb" || entries[0].SharingFactor != 2 {
+			t.Fatalf("unexpected time-sliced MIG entries: %+v", entries)
+		}
+	})
+
+	t.Run("HAMi vGPU parses only valid GPU/MIG registration entries", func(t *testing.T) {
 		node := makeNode("hami-1", map[string]string{
 			"nvidia.com/gpu.product": "NVIDIA-L40S",
 		}, map[string]string{
-			"hami.io/node-nvidia-register": "GPU-aaa,10,46068,100,NVIDIA-L40S,0,true:GPU-bbb,10,46068,100,NVIDIA-L40S,0,true:",
+			"hami.io/node-nvidia-register": "GPU-aaa,10,46068,100,NVIDIA-L40S,0,true:invalid-entry:MIG-bbb,10,20000,100,NVIDIA-L40S,0,true:",
 		}, map[string]string{"nvidia.com/vgpu": "20"}, true)
 		entries := ClassifyNode(node)
 		if len(entries) != 1 || entries[0].Sharing != SharingHAMi || entries[0].Unit != UnitVGPU {
@@ -426,4 +440,226 @@ func TestAttentionCapAndProblemsFirstDevices(t *testing.T) {
 	if len(model.Devices) != 2 || model.Devices[0].NodeName != "gpu-2" {
 		t.Errorf("expected problem node gpu-2 sorted first in Devices, got %+v", model.Devices)
 	}
+}
+
+func TestDRACrossReviewHardening(t *testing.T) {
+	t.Run("compute-domain IMEX driver is not classified as GPU", func(t *testing.T) {
+		if IsGPUDRADriver("compute-domain.nvidia.com") {
+			t.Fatalf("compute-domain.nvidia.com must not be classified as a GPU DRA driver")
+		}
+	})
+
+	t.Run("negated CEL expressions do not mark DeviceClass as GPU", func(t *testing.T) {
+		negNotEqual := &unstructured.Unstructured{
+			Object: map[string]any{
+				"metadata": map[string]any{"name": "not-gpu"},
+				"spec": map[string]any{
+					"selectors": []any{
+						map[string]any{"cel": map[string]any{"expression": `device.driver != "gpu.nvidia.com"`}},
+					},
+				},
+			},
+		}
+		negBang := &unstructured.Unstructured{
+			Object: map[string]any{
+				"metadata": map[string]any{"name": "not-gpu-2"},
+				"spec": map[string]any{
+					"selectors": []any{
+						map[string]any{"cel": map[string]any{"expression": `!(device.driver == "gpu.nvidia.com")`}},
+					},
+				},
+			},
+		}
+		gpuClasses := GPUDeviceClasses([]*unstructured.Unstructured{negNotEqual, negBang})
+		if len(gpuClasses) != 0 {
+			t.Fatalf("expected 0 GPU device classes for negated CEL, got %+v", gpuClasses)
+		}
+	})
+
+	t.Run("firstAvailable claim requires all alternatives to be GPU DeviceClasses", func(t *testing.T) {
+		gpuClasses := map[string]string{
+			"gpu-a": "gpu.nvidia.com",
+			"gpu-b": "gpu.amd.com",
+		}
+		allGPU := &unstructured.Unstructured{
+			Object: map[string]any{
+				"metadata": map[string]any{"namespace": "ml", "name": "claim-all-gpu"},
+				"spec": map[string]any{
+					"devices": map[string]any{
+						"requests": []any{
+							map[string]any{
+								"name": "req",
+								"firstAvailable": []any{
+									map[string]any{"name": "a", "deviceClassName": "gpu-a"},
+									map[string]any{"name": "b", "deviceClassName": "gpu-b"},
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+		if _, ok := ClassifyResourceClaim(allGPU, gpuClasses); !ok {
+			t.Fatalf("expected all-GPU firstAvailable claim to classify as GPU")
+		}
+		mixed := &unstructured.Unstructured{
+			Object: map[string]any{
+				"metadata": map[string]any{"namespace": "ml", "name": "claim-mixed"},
+				"spec": map[string]any{
+					"devices": map[string]any{
+						"requests": []any{
+							map[string]any{
+								"name": "req",
+								"firstAvailable": []any{
+									map[string]any{"name": "a", "deviceClassName": "gpu-a"},
+									map[string]any{"name": "b", "deviceClassName": "nic-class"},
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+		if _, ok := ClassifyResourceClaim(mixed, gpuClasses); ok {
+			t.Fatalf("mixed GPU/non-GPU firstAvailable claim must not assume GPU demand")
+		}
+	})
+
+	t.Run("DRA pool generation dedupe, incomplete pool certainty, and DRA-only physical inventory unknown", func(t *testing.T) {
+		stale := &unstructured.Unstructured{
+			Object: map[string]any{
+				"metadata": map[string]any{"name": "slice-gen1"},
+				"spec": map[string]any{
+					"driver":   "gpu.nvidia.com",
+					"nodeName": "dra-node-1",
+					"pool":     map[string]any{"name": "dra-node-1", "generation": int64(1), "resourceSliceCount": int64(1)},
+					"devices": []any{
+						map[string]any{"name": "gpu-0", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA-B200"}}}},
+						map[string]any{"name": "gpu-1", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA-B200"}}}},
+					},
+				},
+			},
+		}
+		latest := &unstructured.Unstructured{
+			Object: map[string]any{
+				"metadata": map[string]any{"name": "slice-gen2-a"},
+				"spec": map[string]any{
+					"driver":   "gpu.nvidia.com",
+					"nodeName": "dra-node-1",
+					"pool":     map[string]any{"name": "dra-node-1", "generation": int64(2), "resourceSliceCount": int64(2)},
+					"devices": []any{
+						map[string]any{"name": "gpu-0", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "gpu"}, "productName": map[string]any{"string": "NVIDIA-B200"}}}},
+						map[string]any{"name": "mig-0", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "mig"}, "productName": map[string]any{"string": "NVIDIA-B200"}}}},
+					},
+				},
+			},
+		}
+		model := BuildWorkspace(WorkspaceInput{
+			NodesState:          SourceFull,
+			PodsState:           SourceFull,
+			ResourceSlices:      []*unstructured.Unstructured{stale, latest},
+			ResourceSlicesState: SourceFull,
+		})
+		if len(model.Classes) != 1 {
+			t.Fatalf("expected 1 DRA class, got %+v", model.Classes)
+		}
+		c := model.Classes[0]
+		if c.Allocatable.Value == nil || *c.Allocatable.Value != 1 {
+			t.Fatalf("expected stale gen1 skipped and non-gpu type filtered leaving 1 device, got %+v", c.Allocatable)
+		}
+		if c.Allocatable.Certainty != CertaintyLowerBound {
+			t.Errorf("incomplete pool (1 of 2 slices observed) should be lower_bound, got %q", c.Allocatable.Certainty)
+		}
+		if model.PhysicalInventory.Total.Certainty != CertaintyUnknown || model.PhysicalInventory.Total.Value != nil {
+			t.Errorf("DRA-only node must report unknown physical inventory (never exact 0), got %+v", model.PhysicalInventory)
+		}
+		if len(model.Devices) != 1 || model.Devices[0].ID != "dra/slice-gen2-a" {
+			t.Errorf("expected unique dra/<sliceName> device row, got %+v", model.Devices)
+		}
+	})
+}
+
+func TestDiscoveryBoundariesAndDeniedMultiPod(t *testing.T) {
+	t.Run("terminal GPU pods and finished Kueue workloads do not establish discovery", func(t *testing.T) {
+		donePod := makePod("ml", "done-job", "gpu-1", corev1.PodSucceeded, map[string]string{"nvidia.com/gpu": "1"})
+		failedPod := makePod("ml", "fail-job", "gpu-1", corev1.PodFailed, map[string]string{"nvidia.com/gpu": "1"})
+		finishedKueue := &unstructured.Unstructured{
+			Object: map[string]any{
+				"metadata": map[string]any{"namespace": "ml", "name": "done-wl"},
+				"spec": map[string]any{
+					"podSets": []any{
+						map[string]any{
+							"name":  "main",
+							"count": int64(1),
+							"template": map[string]any{
+								"spec": map[string]any{
+									"containers": []any{
+										map[string]any{
+											"name":      "worker",
+											"resources": map[string]any{"limits": map[string]any{"nvidia.com/gpu": "1"}},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+				"status": map[string]any{
+					"conditions": []any{
+						map[string]any{"type": "Finished", "status": "True"},
+					},
+				},
+			},
+		}
+		in := WorkspaceInput{
+			NodesState:     SourceFull,
+			Pods:           []*corev1.Pod{donePod, failedPod},
+			PodsState:      SourceFull,
+			KueueWorkloads: []*unstructured.Unstructured{finishedKueue},
+			KueueState:     SourceFull,
+		}
+		if HasGPUEvidence(in) {
+			t.Fatalf("HasGPUEvidence must be false for terminal pods and finished Kueue workloads")
+		}
+		if model := BuildWorkspace(in); model.Discovered {
+			t.Fatalf("BuildWorkspace.Discovered must be false for terminal pods and finished Kueue workloads")
+		}
+	})
+
+	t.Run("other-accelerator-only cluster does not trigger GPU discovery", func(t *testing.T) {
+		neuronNode := makeNode("inf2-1", nil, nil, map[string]string{"aws.amazon.com/neuron": "4"}, true)
+		in := WorkspaceInput{
+			Nodes:      []*corev1.Node{neuronNode},
+			NodesState: SourceFull,
+			PodsState:  SourceFull,
+		}
+		if HasGPUEvidence(in) {
+			t.Fatalf("Neuron-only cluster must not trigger /gpus discovery")
+		}
+		model := BuildWorkspace(in)
+		if model.Discovered || !model.OnlyOtherAccelerators {
+			t.Fatalf("expected Discovered=false and OnlyOtherAccelerators=true, got %+v", model)
+		}
+	})
+
+	t.Run("denied nodes accumulates multi-pod totals per node and keeps pending-only fallback class", func(t *testing.T) {
+		p1 := makePod("ml", "train-0", "gpu-node-1", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "2"})
+		p2 := makePod("ml", "train-1", "gpu-node-1", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "3"})
+		pendingOnly := makePod("ml", "queued-0", "", corev1.PodPending, map[string]string{"amd.com/gpu": "2"})
+
+		model := BuildWorkspace(WorkspaceInput{
+			NodesState: SourceDenied,
+			Pods:       []*corev1.Pod{p1, p2, pendingOnly},
+			PodsState:  SourcePartial,
+		})
+		if len(model.Devices) != 1 {
+			t.Fatalf("expected 1 device row for gpu-node-1, got %+v", model.Devices)
+		}
+		if *model.Devices[0].Requested.Value != 5 || *model.Devices[0].PodCount.Value != 2 {
+			t.Errorf("expected accumulated requested=5 podCount=2 on gpu-node-1, got req=%+v pods=%+v", model.Devices[0].Requested, model.Devices[0].PodCount)
+		}
+		if len(model.Classes) != 2 {
+			t.Fatalf("expected both running nvidia.com/gpu and pending-only amd.com/gpu classes, got %+v", model.Classes)
+		}
+	})
 }

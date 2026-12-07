@@ -76,6 +76,9 @@ export interface SidebarCategoryWorkspace {
   countScope?: string
   /** Explains what the destination counts are scoped to. */
   scopeNote?: string
+  /** Opt in to rendering under Integrations even when no API-group category
+   *  matches this workspace's key (e.g. a standalone "GPUs" workspace). */
+  standalone?: boolean
 }
 
 export interface ResourcesSidebarProps {
@@ -586,7 +589,7 @@ export function ResourcesSidebar({
     const existing = new Set((categories ?? []).map(c => c.name))
     const term = kindFilter.trim().toLowerCase()
     return Object.entries(categoryWorkspaces)
-      .filter(([name]) => !existing.has(name))
+      .filter(([name, ws]) => ws.standalone === true && !existing.has(name))
       .filter(([name, ws]) => {
         if (!term) return true
         return (

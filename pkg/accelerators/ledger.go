@@ -59,7 +59,7 @@ type AcceleratorClass struct {
 // AttentionItem is a bounded GPU-related Radar Issue surfaced in Needs attention.
 type AttentionItem struct {
 	ID        string `json:"id"`
-	Severity  string `json:"severity"` // "critical" | "high" | "medium" | "low" (Radar Issue severity)
+	Severity  string `json:"severity"` // "critical" | "warning" | "info"
 	Reason    string `json:"reason"`
 	Title     string `json:"title"`
 	Message   string `json:"message,omitempty"`
@@ -71,7 +71,7 @@ type AttentionItem struct {
 	Category  string `json:"category"` // "device" | "workload"
 }
 
-// DeviceRow is one node's accelerator entry for /gpus/devices.
+// DeviceRow is one node or DRA pool accelerator entry for /gpus/devices.
 type DeviceRow struct {
 	ID             string          `json:"id"`
 	NodeName       string          `json:"nodeName"`
@@ -96,7 +96,7 @@ type DeviceRow struct {
 
 // TelemetryStatus describes the progressive DCGM / Prometheus connection state.
 type TelemetryStatus struct {
-	State  string `json:"state"` // "prometheus_unavailable" | "exporter_absent" | "configured_failed"
+	State  string `json:"state"` // "prometheus_unavailable" | "not_wired" | "configured_failed"
 	Detail string `json:"detail"`
 }
 
@@ -110,20 +110,21 @@ type WaitingSummary struct {
 
 // WorkspaceInput holds all caller-authorized observations for BuildWorkspace.
 type WorkspaceInput struct {
-	Nodes              []*corev1.Node
-	NodesState         SourceState
-	Pods               []*corev1.Pod // Cluster-wide readable pods (independent of namespace picker)
-	PodsState          SourceState
-	KueueWorkloads     []*unstructured.Unstructured
-	KueueState         SourceState
-	DeviceClasses      []*unstructured.Unstructured
-	ResourceSlices     []*unstructured.Unstructured
+	Nodes               []*corev1.Node
+	NodesState          SourceState
+	Pods                []*corev1.Pod // Cluster-wide readable pods (independent of namespace picker)
+	PodsState           SourceState
+	KueueWorkloads      []*unstructured.Unstructured
+	KueueState          SourceState
+	DeviceClasses       []*unstructured.Unstructured
+	ResourceSlices      []*unstructured.Unstructured
 	ResourceSlicesState SourceState
-	ResourceClaims     []*unstructured.Unstructured
+	ResourceClaims      []*unstructured.Unstructured
 	ResourceClaimsState SourceState
-	Issues             []AttentionItem // Caller-visible active Radar Issues
-	CapacityAccessible bool
-	Telemetry          TelemetryStatus
+	Issues              []AttentionItem   // Caller-visible active Radar Issues
+	WorkloadRefs        map[string]string // optional "group/kind/namespace/name" -> classID for root workload issues
+	CapacityAccessible  bool
+	Telemetry           TelemetryStatus
 }
 
 // WorkspaceModel is the pure computed read model shared by /api/gpus/workspace
@@ -145,8 +146,58 @@ type WorkspaceModel struct {
 	// NodeClassByKey maps (nodeName + "\x00" + resourceKey) -> classID so
 	// workload aggregation can tag each pod request with its exact class.
 	NodeClassByKey map[string]string
-	// NodeProducts maps nodeName -> primary GPU product for device-less lookups.
+	// NodeClasses maps nodeName -> classIDs advertised on that node.
 	NodeClasses map[string][]string
+}
+
+// SubjectKey returns a group-qualified key for matching Radar Issues against
+// Nodes, Pods, and resolved root workloads without cross-group collisions.
+func SubjectKey(group, kind, namespace, name string) string {
+	return group + "/" + kind + "/" + namespace + "/" + name
+}
+
+// HasGPUEvidence performs a fast discovery-only pass so CPU-only clusters skip
+// issue composition, telemetry probes, and full ledger assembly.
+func HasGPUEvidence(in WorkspaceInput) bool {
+	for _, node := range in.Nodes {
+		if node == nil {
+			continue
+		}
+		for name, qty := range node.Status.Allocatable {
+			if IsGPUCountKey(string(name)) && qty.Value() > 0 {
+				return true
+			}
+		}
+	}
+	for _, pod := range in.Pods {
+		if pod == nil || isTerminalPod(pod) {
+			continue
+		}
+		for k := range EffectivePodAcceleratorRequests(pod) {
+			if IsGPUCountKey(k) {
+				return true
+			}
+		}
+	}
+	for _, wl := range in.KueueWorkloads {
+		if InspectKueueWorkload(wl).HasGPU {
+			return true
+		}
+	}
+	for _, slice := range in.ResourceSlices {
+		if _, ok := ClassifyResourceSlice(slice); ok {
+			return true
+		}
+	}
+	if len(in.ResourceClaims) > 0 {
+		gpuClasses := GPUDeviceClasses(in.DeviceClasses)
+		for _, claim := range in.ResourceClaims {
+			if _, ok := ClassifyResourceClaim(claim, gpuClasses); ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // EffectivePodAcceleratorRequests computes effective accelerator requests per
@@ -157,8 +208,6 @@ func EffectivePodAcceleratorRequests(pod *corev1.Pod) map[string]int64 {
 	if pod == nil {
 		return nil
 	}
-	// Start from component-helpers PodRequests (handles init containers,
-	// sidecars, overhead, pod-level resources, DRA status).
 	k8sReqs := resourcehelper.PodRequests(pod, resourcehelper.PodResourcesOptions{
 		UseStatusResources: true,
 		InPlacePodLevelResourcesVerticalScalingEnabled: true,
@@ -171,8 +220,6 @@ func EffectivePodAcceleratorRequests(pod *corev1.Pod) map[string]int64 {
 			out[k] = qty.Value()
 		}
 	}
-	// Also check container limits fallback for un-defaulted pods/fixtures where
-	// only limits specify extended resources.
 	regular := map[string]int64{}
 	for _, c := range pod.Spec.Containers {
 		for k, v := range containerEffectiveAccelerators(c.Resources) {
@@ -261,6 +308,50 @@ func isNodeReady(node *corev1.Node) *bool {
 	return nil
 }
 
+// latestDRASlices keeps only the highest spec.pool.generation per (driver, pool)
+// so a mid-rollout cluster never sums old and new ResourceSlice generations
+// together, and reports whether any pool had fewer slices than resourceSliceCount.
+func latestDRASlices(rawSlices []*unstructured.Unstructured) ([]DRASliceInfo, bool) {
+	type poolKey struct {
+		driver string
+		pool   string
+	}
+	maxGen := map[poolKey]int64{}
+	classified := make([]DRASliceInfo, 0, len(rawSlices))
+	for _, raw := range rawSlices {
+		info, ok := ClassifyResourceSlice(raw)
+		if !ok {
+			continue
+		}
+		pk := poolKey{driver: info.Driver, pool: info.PoolName}
+		if prev, exists := maxGen[pk]; !exists || info.PoolGeneration > prev {
+			maxGen[pk] = info.PoolGeneration
+		}
+		classified = append(classified, info)
+	}
+	kept := make([]DRASliceInfo, 0, len(classified))
+	countByPool := map[poolKey]int64{}
+	expectedByPool := map[poolKey]int64{}
+	for _, info := range classified {
+		pk := poolKey{driver: info.Driver, pool: info.PoolName}
+		if info.PoolGeneration != maxGen[pk] {
+			continue
+		}
+		kept = append(kept, info)
+		countByPool[pk]++
+		if info.ResourceSliceCount > expectedByPool[pk] {
+			expectedByPool[pk] = info.ResourceSliceCount
+		}
+	}
+	incomplete := false
+	for pk, expected := range expectedByPool {
+		if expected > 0 && countByPool[pk] < expected {
+			incomplete = true
+		}
+	}
+	return kept, incomplete
+}
+
 // BuildWorkspace builds the pure GPU/accelerator workspace model.
 func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	model := WorkspaceModel{
@@ -286,13 +377,12 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	nodesReadable := in.NodesState == SourceFull || in.NodesState == SourcePartial
 	podsReadable := in.PodsState == SourceFull || in.PodsState == SourcePartial
 
-	// 1. Classify readable Nodes + compute physical GPU inventory once per node.
 	type classAgg struct {
-		class       AcceleratorClass
-		nodeNames   map[string]struct{}
-		allocTotal  int64
-		reqTotal    int64
-		hasReqData  bool
+		class         AcceleratorClass
+		nodeNames     map[string]struct{}
+		allocTotal    int64
+		reqTotal      int64
+		draIncomplete bool
 	}
 	classesByID := map[string]*classAgg{}
 	nodeEntriesByNode := map[string][]NodeAcceleratorEntry{}
@@ -304,6 +394,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	totalGPUNodes := 0
 	unprovableNodes := 0
 
+	// 1. Classify readable Nodes + compute physical GPU inventory once per node.
 	for _, node := range in.Nodes {
 		if node == nil {
 			continue
@@ -318,10 +409,10 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			if e.Family == FamilyGPU {
 				hasGPU = true
 				nodeHasGPU = true
+				addSource("nodes")
 			} else {
 				hasOtherAccel = true
 			}
-			addSource("nodes")
 			cid := e.ClassID()
 			model.NodeClassByKey[node.Name+"\x00"+e.ResourceKey] = cid
 			model.NodeClasses[node.Name] = append(model.NodeClasses[node.Name], cid)
@@ -361,13 +452,14 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		}
 	}
 
-	// 2. Populated GPU DRA ResourceSlices (advertised inventory, separate unit).
-	draNodeEntries := map[string][]NodeAcceleratorEntry{}
-	for _, slice := range in.ResourceSlices {
-		info, ok := ClassifyResourceSlice(slice)
-		if !ok {
-			continue
-		}
+	// 2. Populated GPU DRA ResourceSlices (latest generation per pool).
+	type draSliceRecord struct {
+		info  DRASliceInfo
+		entry NodeAcceleratorEntry
+	}
+	draSlices, draIncomplete := latestDRASlices(in.ResourceSlices)
+	draRecords := make([]draSliceRecord, 0, len(draSlices))
+	for _, info := range draSlices {
 		hasGPU = true
 		addSource("resourceSlices")
 		entry := NodeAcceleratorEntry{
@@ -384,8 +476,14 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		if info.NodeName != "" {
 			model.NodeClassByKey[info.NodeName+"\x00"+entry.ResourceKey] = cid
 			model.NodeClasses[info.NodeName] = append(model.NodeClasses[info.NodeName], cid)
-			draNodeEntries[info.NodeName] = append(draNodeEntries[info.NodeName], entry)
-			gpuNodeNames[info.NodeName] = true
+			if !gpuNodeNames[info.NodeName] {
+				// DRA-only GPU node: physical card count is not proven from
+				// extended-resource labels, so count it as unprovable rather
+				// than letting PhysicalInventory report an exact 0.
+				gpuNodeNames[info.NodeName] = true
+				totalGPUNodes++
+				unprovableNodes++
+			}
 		}
 		agg, exists := classesByID[cid]
 		if !exists {
@@ -404,10 +502,12 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			}
 			classesByID[cid] = agg
 		}
+		agg.draIncomplete = agg.draIncomplete || draIncomplete
 		if info.NodeName != "" {
 			agg.nodeNames[info.NodeName] = struct{}{}
 		}
 		agg.allocTotal += info.DeviceCount
+		draRecords = append(draRecords, draSliceRecord{info: info, entry: entry})
 	}
 
 	// 3. Typed GPU DRA ResourceClaims (demand evidence).
@@ -419,7 +519,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		}
 	}
 
-	// 4. Kueue Workloads requesting GPU/accelerator keys (pre-Pod demand evidence).
+	// 4. Active Kueue Workloads requesting GPU keys (pre-Pod demand evidence).
 	for _, wl := range in.KueueWorkloads {
 		demand := InspectKueueWorkload(wl)
 		if demand.HasGPU {
@@ -428,35 +528,83 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		}
 		if demand.HasOtherAccelerator {
 			hasOtherAccel = true
-			addSource("kueueWorkloads")
 		}
 	}
 
-	// 5. Pods requesting GPU/accelerator keys: discovery, scheduled requests per
-	// (node, resourceKey), pending GPU pod count, and denied-nodes fallback!
-	// Track requests per (nodeName, resourceKey) for bound non-terminal pods.
+	// 5. Non-terminal Pods requesting GPU/accelerator keys: discovery, scheduled
+	// requests per (node, resourceKey), pending GPU pod count, and denied-nodes
+	// fallback. Terminal (Succeeded/Failed) pods are skipped so stale completed
+	// jobs never keep /gpus open on CPU-only clusters.
 	type nodeKeyPair struct {
 		node string
 		key  string
 	}
 	requestedByNodeKey := map[nodeKeyPair]int64{}
 	podsByNodeKey := map[nodeKeyPair]int64{}
-	gpuPodKeys := map[string]bool{}       // namespace/name
-	gpuPodClass := map[string]string{}    // namespace/name -> first classID
+	gpuPodKeys := map[string]bool{}    // group/kind/ns/name
+	gpuPodClass := map[string]string{} // group/kind/ns/name -> first classID
 	var pendingGPUPodCount int64
 
-	// When list nodes is denied, we still discover pods and build requested-only
-	// classes keyed by resourceKey with product "Unknown (no Node access)".
 	type deniedNodeKeyAgg struct {
 		nodeName string
 		key      string
+		classID  string
 		req      int64
 		pods     int64
 	}
 	deniedDeviceMap := map[nodeKeyPair]*deniedNodeKeyAgg{}
 
+	ensureDeniedClass := func(k string) (*classAgg, string) {
+		family, _ := FamilyForKey(k)
+		vendor := VendorForKey(k)
+		unit := DefaultUnitForKey(k)
+		sharing := SharingUnknown
+		migProfile := ""
+		if p, ok := ParseMIGProfile(k); ok {
+			migProfile = p
+			if strings.HasSuffix(k, ".shared") {
+				sharing = SharingTimeSliced
+			} else {
+				sharing = SharingMIG
+			}
+		} else if k == "nvidia.com/gpu.shared" {
+			sharing = SharingTimeSliced
+		} else if k == "nvidia.com/vgpu" {
+			sharing = SharingHAMi
+		}
+		entry := NodeAcceleratorEntry{
+			Family:      family,
+			Vendor:      vendor,
+			Product:     "Unknown (no Node access)",
+			Sharing:     sharing,
+			MIGProfile:  migProfile,
+			ResourceKey: k,
+			Unit:        unit,
+		}
+		cid := entry.ClassID()
+		agg, exists := classesByID[cid]
+		if !exists {
+			agg = &classAgg{
+				class: AcceleratorClass{
+					ID:          cid,
+					Family:      family,
+					Vendor:      vendor,
+					Product:     entry.Product,
+					Sharing:     sharing,
+					MIGProfile:  migProfile,
+					ResourceKey: k,
+					Unit:        unit,
+					UnitLabel:   UnitPlural(unit),
+				},
+				nodeNames: map[string]struct{}{},
+			}
+			classesByID[cid] = agg
+		}
+		return agg, cid
+	}
+
 	for _, pod := range in.Pods {
-		if pod == nil {
+		if pod == nil || isTerminalPod(pod) {
 			continue
 		}
 		reqs := EffectivePodAcceleratorRequests(pod)
@@ -468,92 +616,60 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			if IsGPUCountKey(k) {
 				hasGPU = true
 				podHasGPU = true
+				addSource("pods")
 			} else if IsOtherAcceleratorKey(k) {
 				hasOtherAccel = true
 			}
-			addSource("pods")
 		}
-		podKey := pod.Namespace + "/" + pod.Name
-		gpuPodKeys[podKey] = true
+		podSubject := SubjectKey("", "Pod", pod.Namespace, pod.Name)
+		gpuPodKeys[podSubject] = true
 
-		if isTerminalPod(pod) {
-			continue
-		}
 		if isPendingUnscheduledPod(pod) && podHasGPU {
 			pendingGPUPodCount++
 		}
 		if pod.Spec.NodeName == "" {
+			if !nodesReadable {
+				// Pending-only caller with denied nodes still gets a fallback
+				// resource-key class row so the Overview ledger reflects demand.
+				for k := range reqs {
+					_, cid := ensureDeniedClass(k)
+					if _, set := gpuPodClass[podSubject]; !set {
+						gpuPodClass[podSubject] = cid
+					}
+				}
+			}
 			continue
 		}
+
 		for k, qty := range reqs {
 			pair := nodeKeyPair{node: pod.Spec.NodeName, key: k}
 			requestedByNodeKey[pair] += qty
 			podsByNodeKey[pair]++
 
-			cid := model.NodeClassByKey[pod.Spec.NodeName+"\x00"+k]
-			if cid != "" {
-				if _, set := gpuPodClass[podKey]; !set {
-					gpuPodClass[podKey] = cid
-				}
-				if agg, ok := classesByID[cid]; ok {
-					agg.reqTotal += qty
-					agg.hasReqData = true
-				}
-			} else if !nodesReadable {
-				// Denied-nodes graceful degradation: group by resourceKey.
-				family, _ := FamilyForKey(k)
-				vendor := VendorForKey(k)
-				unit := DefaultUnitForKey(k)
-				sharing := SharingUnknown
-				migProfile := ""
-				if p, ok := ParseMIGProfile(k); ok {
-					sharing = SharingMIG
-					migProfile = p
-				} else if k == "nvidia.com/gpu.shared" {
-					sharing = SharingTimeSliced
-				} else if k == "nvidia.com/vgpu" {
-					sharing = SharingHAMi
-				}
-				entry := NodeAcceleratorEntry{
-					NodeName:    pod.Spec.NodeName,
-					Family:      family,
-					Vendor:      vendor,
-					Product:     "Unknown (no Node access)",
-					Sharing:     sharing,
-					MIGProfile:  migProfile,
-					ResourceKey: k,
-					Unit:        unit,
-				}
-				cid = entry.ClassID()
-				model.NodeClassByKey[pod.Spec.NodeName+"\x00"+k] = cid
-				if _, set := gpuPodClass[podKey]; !set {
-					gpuPodClass[podKey] = cid
-				}
-				agg, exists := classesByID[cid]
-				if !exists {
-					agg = &classAgg{
-						class: AcceleratorClass{
-							ID:          cid,
-							Family:      family,
-							Vendor:      vendor,
-							Product:     entry.Product,
-							Sharing:     sharing,
-							MIGProfile:  migProfile,
-							ResourceKey: k,
-							Unit:        unit,
-							UnitLabel:   UnitPlural(unit),
-						},
-						nodeNames: map[string]struct{}{},
+			if nodesReadable {
+				cid := model.NodeClassByKey[pod.Spec.NodeName+"\x00"+k]
+				if cid != "" {
+					if _, set := gpuPodClass[podSubject]; !set {
+						gpuPodClass[podSubject] = cid
 					}
-					classesByID[cid] = agg
+					if agg, ok := classesByID[cid]; ok {
+						agg.reqTotal += qty
+					}
+				}
+			} else {
+				// Always accumulate both class totals and denied-device rows on
+				// every bound pod so multi-pod nodes never undercount.
+				agg, cid := ensureDeniedClass(k)
+				model.NodeClassByKey[pod.Spec.NodeName+"\x00"+k] = cid
+				if _, set := gpuPodClass[podSubject]; !set {
+					gpuPodClass[podSubject] = cid
 				}
 				agg.nodeNames[pod.Spec.NodeName] = struct{}{}
 				agg.reqTotal += qty
-				agg.hasReqData = true
 
 				dAgg, ok := deniedDeviceMap[pair]
 				if !ok {
-					dAgg = &deniedNodeKeyAgg{nodeName: pod.Spec.NodeName, key: k}
+					dAgg = &deniedNodeKeyAgg{nodeName: pod.Spec.NodeName, key: k, classID: cid}
 					deniedDeviceMap[pair] = dAgg
 				}
 				dAgg.req += qty
@@ -562,9 +678,10 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		}
 	}
 
-	// Discovery decision: real GPU or other accelerator evidence only.
+	// Strict GPU discovery gate: Neuron/TPU/Gaudi appear alongside GPUs once
+	// real GPU evidence opens the workspace.
 	sort.Strings(model.DiscoverySources)
-	model.Discovered = hasGPU || hasOtherAccel
+	model.Discovered = hasGPU
 	model.OnlyOtherAccelerators = !hasGPU && hasOtherAccel
 
 	// Physical GPU inventory certainty.
@@ -590,13 +707,15 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		model.PhysicalInventory.Total = LowerBoundCount(provablePhysical)
 	}
 
-	// 6. Match active Radar Issues to GPU nodes and GPU pods/workloads.
+	// 6. Match active Radar Issues to GPU nodes, GPU pods, and resolved root
+	// GPU workloads using group-qualified subject keys.
 	nodeIssues := map[string][]AttentionItem{}
 	classIssueCounts := map[string]int{}
 	var matchedAttention []AttentionItem
 	for _, iss := range in.Issues {
 		matched := false
-		if iss.Kind == "Node" && iss.Namespace == "" && gpuNodeNames[iss.Name] {
+		subKey := SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name)
+		if iss.Group == "" && iss.Kind == "Node" && iss.Namespace == "" && gpuNodeNames[iss.Name] {
 			matched = true
 			iss.Category = "device"
 			if cids := model.NodeClasses[iss.Name]; len(cids) > 0 {
@@ -607,10 +726,18 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			}
 			nodeIssues[iss.Name] = append(nodeIssues[iss.Name], iss)
 			model.DeviceAttentionCount++
-		} else if iss.Kind == "Pod" && gpuPodKeys[iss.Namespace+"/"+iss.Name] {
+		} else if iss.Group == "" && iss.Kind == "Pod" && gpuPodKeys[subKey] {
 			matched = true
 			iss.Category = "workload"
-			if cid := gpuPodClass[iss.Namespace+"/"+iss.Name]; cid != "" {
+			if cid := gpuPodClass[subKey]; cid != "" {
+				iss.ClassID = cid
+				classIssueCounts[cid]++
+			}
+			model.WorkloadAttentionCount++
+		} else if cid, ok := in.WorkloadRefs[subKey]; ok {
+			matched = true
+			iss.Category = "workload"
+			if cid != "" {
 				iss.ClassID = cid
 				classIssueCounts[cid]++
 			}
@@ -641,7 +768,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	}
 	model.AttentionLowerBound = in.NodesState != SourceFull || in.PodsState != SourceFull
 
-	// 7. Finalize AcceleratorClass ledger rows with honest certainty.
+	// 7. Finalize AcceleratorClass ledger rows with honest per-source certainty.
 	reqCertainty := func() Certainty {
 		switch in.PodsState {
 		case SourceFull:
@@ -664,11 +791,37 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		}
 		return CertaintyUnknown
 	}
+	draCertainty := func(incomplete bool) Certainty {
+		if in.ResourceSlicesState == SourceFull && !incomplete {
+			return CertaintyExact
+		}
+		if in.ResourceSlicesState == SourceFull || in.ResourceSlicesState == SourcePartial {
+			return CertaintyLowerBound
+		}
+		return CertaintyUnknown
+	}
 
 	for _, agg := range classesByID {
 		c := agg.class
 		nCount := int64(len(agg.nodeNames))
-		if nodesReadable {
+		if c.Sharing == SharingDRA {
+			dc := draCertainty(agg.draIncomplete)
+			if nCount > 0 {
+				c.Nodes = CountFact{Value: &nCount, Certainty: dc}
+				if nCount == 1 && nodesReadable {
+					for name := range agg.nodeNames {
+						if nodeByName[name] != nil {
+							c.SingleNodeName = name
+						}
+					}
+				}
+			} else {
+				c.Nodes = UnknownCount()
+			}
+			alloc := agg.allocTotal
+			c.Allocatable = CountFact{Value: &alloc, Certainty: dc}
+			c.Requested = UnknownCount()
+		} else if nodesReadable {
 			c.Nodes = CountFact{Value: &nCount, Certainty: nodeCertainty()}
 			alloc := agg.allocTotal
 			c.Allocatable = CountFact{Value: &alloc, Certainty: nodeCertainty()}
@@ -677,26 +830,25 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 					c.SingleNodeName = name
 				}
 			}
+			if podsReadable {
+				req := agg.reqTotal
+				c.Requested = CountFact{Value: &req, Certainty: reqCertainty()}
+			} else {
+				c.Requested = UnknownCount()
+			}
 		} else {
-			// Denied nodes: nodes count is a lower bound from readable pods,
-			// supply (allocatable) is unknown.
 			if nCount > 0 {
 				c.Nodes = LowerBoundCount(nCount)
 			} else {
 				c.Nodes = UnknownCount()
 			}
 			c.Allocatable = UnknownCount()
-		}
-
-		if c.Sharing == SharingDRA {
-			// DRA requests come from ResourceClaims rather than extended pod
-			// resource keys; do not misreport 0 requested from pod extended keys.
-			c.Requested = UnknownCount()
-		} else if podsReadable {
-			req := agg.reqTotal
-			c.Requested = CountFact{Value: &req, Certainty: reqCertainty()}
-		} else {
-			c.Requested = UnknownCount()
+			if podsReadable {
+				req := agg.reqTotal
+				c.Requested = CountFact{Value: &req, Certainty: CertaintyLowerBound}
+			} else {
+				c.Requested = UnknownCount()
+			}
 		}
 		c.AttentionCount = classIssueCounts[c.ID]
 		model.Classes = append(model.Classes, c)
@@ -721,9 +873,9 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		return a.ID < b.ID
 	})
 
-	// 8. Build Devices rows (problems first, then most requested, then node name).
+	// 8. Build Devices rows (problems first, then most requested, then node/pool name).
 	if nodesReadable {
-		addDeviceEntries := func(nodeName string, entries []NodeAcceleratorEntry) {
+		for nodeName, entries := range nodeEntriesByNode {
 			node := nodeByName[nodeName]
 			var ready *bool
 			var unsched *bool
@@ -742,10 +894,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				alloc := ExactCount(e.Allocatable)
 				var req CountFact
 				var pCount CountFact
-				if e.Sharing == SharingDRA {
-					req = UnknownCount()
-					pCount = UnknownCount()
-				} else if podsReadable {
+				if podsReadable {
 					rc := reqCertainty()
 					rv := requestedByNodeKey[pair]
 					pv := podsByNodeKey[pair]
@@ -778,31 +927,23 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				})
 			}
 		}
-		for nodeName, entries := range nodeEntriesByNode {
-			addDeviceEntries(nodeName, entries)
-		}
-		for nodeName, entries := range draNodeEntries {
-			addDeviceEntries(nodeName, entries)
-		}
 	} else {
-		// Denied list nodes: synthesize rows for nodes caller's pods run on.
-		for pair, dAgg := range deniedDeviceMap {
-			cid := model.NodeClassByKey[pair.node+"\x00"+pair.key]
-			agg := classesByID[cid]
+		for _, dAgg := range deniedDeviceMap {
+			agg := classesByID[dAgg.classID]
 			if agg == nil {
 				continue
 			}
 			model.Devices = append(model.Devices, DeviceRow{
-				ID:             fmt.Sprintf("%s/%s", pair.node, pair.key),
-				NodeName:       pair.node,
+				ID:             fmt.Sprintf("%s/%s", dAgg.nodeName, dAgg.key),
+				NodeName:       dAgg.nodeName,
 				NodeAccessible: false,
-				ClassID:        cid,
+				ClassID:        dAgg.classID,
 				Family:         agg.class.Family,
 				Vendor:         agg.class.Vendor,
 				Product:        agg.class.Product,
 				Sharing:        agg.class.Sharing,
 				MIGProfile:     agg.class.MIGProfile,
-				ResourceKey:    pair.key,
+				ResourceKey:    dAgg.key,
 				Unit:           agg.class.Unit,
 				UnitLabel:      agg.class.UnitLabel,
 				Allocatable:    UnknownCount(),
@@ -811,6 +952,48 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				Issues:         []AttentionItem{},
 			})
 		}
+	}
+
+	// Add DRA slice rows (including non-node-local pool slices) keyed uniquely
+	// by slice name so multiple slices on one node never collide.
+	for _, rec := range draRecords {
+		nodeName := rec.info.NodeName
+		node := nodeByName[nodeName]
+		displayNode := nodeName
+		if displayNode == "" {
+			displayNode = "pool:" + rec.info.PoolName
+		}
+		var ready *bool
+		var unsched *bool
+		if node != nil {
+			ready = isNodeReady(node)
+			u := node.Spec.Unschedulable
+			unsched = &u
+		}
+		issues := nodeIssues[nodeName]
+		if issues == nil {
+			issues = []AttentionItem{}
+		}
+		alloc := ExactCount(rec.entry.Allocatable)
+		model.Devices = append(model.Devices, DeviceRow{
+			ID:             fmt.Sprintf("dra/%s", rec.info.Name),
+			NodeName:       displayNode,
+			NodeAccessible: nodesReadable && node != nil,
+			ClassID:        rec.entry.ClassID(),
+			Family:         rec.entry.Family,
+			Vendor:         rec.entry.Vendor,
+			Product:        rec.entry.Product,
+			Sharing:        rec.entry.Sharing,
+			ResourceKey:    rec.entry.ResourceKey,
+			Unit:           rec.entry.Unit,
+			UnitLabel:      UnitPlural(rec.entry.Unit),
+			Allocatable:    alloc,
+			Requested:      UnknownCount(),
+			PodCount:       UnknownCount(),
+			NodeReady:      ready,
+			Unschedulable:  unsched,
+			Issues:         issues,
+		})
 	}
 
 	sort.Slice(model.Devices, func(i, j int) bool {
@@ -827,7 +1010,10 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		if a.NodeName != b.NodeName {
 			return a.NodeName < b.NodeName
 		}
-		return a.ResourceKey < b.ResourceKey
+		if a.ResourceKey != b.ResourceKey {
+			return a.ResourceKey < b.ResourceKey
+		}
+		return a.ID < b.ID
 	})
 
 	// 9. Waiting summary: plain pending GPU pod count + authorized link target.

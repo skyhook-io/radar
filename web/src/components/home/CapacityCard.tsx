@@ -55,7 +55,8 @@ export function CapacityCard({ onNavigate }: { onNavigate: () => void }) {
     value: absentAsDash(data.summary.pendingPodCount, pendingIsLowerBound ? '≥' : ''),
   }
   const hasManagers = (data.summary.managers?.length ?? 0) > 0
-  const accelStat = hasAccelerators ? formatAcceleratorStat(accelerators) : null
+  const allocCertainty = data.summary.clusterScheduling?.allocatable?.certainty
+  const accelStat = hasAccelerators ? formatAcceleratorStat(accelerators, allocCertainty) : null
   const stats: { label: string; value: string }[] = karpenterless
     ? [
         { label: 'Node groups', value: `${data.groups.length}` },
@@ -125,17 +126,22 @@ function actionSeverityTone(severity: string | undefined): StatusTone {
   return 'neutral'
 }
 
-// ClusterScheduling.allocatable carries scheduler resource units (which may be
-// whole GPUs, MIG slices, or time-sliced shares), so never present them as
-// verified physical cards. When multiple resource keys are present, show the
-// primary key's count plus "+N" rather than summing incompatible units.
-function formatAcceleratorStat(entries: AcceleratorResourceEntry[]): { label: string; value: string } {
-  const lead = entries[0]
-  const suffix = entries.length > 1 ? ` +${entries.length - 1}` : ''
-  return {
-    label: lead.isGpu ? 'GPU units' : 'Accelerator units',
-    value: `${lead.count.toLocaleString()}${suffix}`,
-  }
+// ClusterScheduling.allocatable sums extended resources across every node,
+// where a single key like nvidia.com/gpu may span exclusive cards, single-mode
+// MIG slices, or time-sliced shares. Surface an honest presence indicator
+// instead of printing a potentially mixed-unit sum.
+function formatAcceleratorStat(
+  entries: AcceleratorResourceEntry[],
+  certainty: string | undefined,
+): { label: string; value: string } {
+  const hasGpu = entries.some((e) => e.isGpu)
+  const prefix = certainty && certainty !== 'exact' ? '≥ ' : ''
+  const label = hasGpu ? 'GPUs' : 'Accelerators'
+  const value =
+    entries.length === 1
+      ? `${prefix}Present`
+      : `${prefix}${entries.length} types`
+  return { label, value }
 }
 
 function absentAsDash(value: number | undefined, prefix = ''): string {

@@ -27,20 +27,20 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
   const [params, setParams] = useSearchParams()
   const classFilter = params.get('class') ?? ''
   const [search, setSearch] = useState('')
-  const [limit, setLimit] = useState(PAGE_SIZE)
+  const [offset, setOffset] = useState(0)
 
   const query = useGPUDevices({
     classId: classFilter || undefined,
     q: search || undefined,
-    limit,
-    offset: 0,
+    limit: PAGE_SIZE,
+    offset,
   })
 
   const clearClassFilter = () => {
     const next = new URLSearchParams(params)
     next.delete('class')
     setParams(next, { replace: true })
-    setLimit(PAGE_SIZE)
+    setOffset(0)
   }
 
   const data = query.data
@@ -170,7 +170,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
             value={search}
             onChange={(e) => {
               setSearch(e.target.value)
-              setLimit(PAGE_SIZE)
+              setOffset(0)
             }}
             placeholder="Filter nodes, product, or key…"
             aria-label="Filter GPU devices"
@@ -179,7 +179,10 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
           {search && (
             <button
               type="button"
-              onClick={() => setSearch('')}
+              onClick={() => {
+                setSearch('')
+                setOffset(0)
+              }}
               aria-label="Clear search"
               className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-theme-text-tertiary hover:bg-theme-hover"
             >
@@ -188,9 +191,9 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
           )}
         </div>
         <FilterChips chips={chips} />
-        {data && (
+        {data && data.total > 0 && (
           <span className="ml-auto text-xs text-theme-text-tertiary">
-            Showing {data.items.length} of {data.total}
+            Showing {data.offset + 1}–{data.offset + data.items.length} of {data.total}
           </span>
         )}
       </div>
@@ -243,15 +246,29 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
         </div>
       )}
 
-      {data?.hasMore && (
-        <div className="flex justify-center pt-1">
-          <button
-            type="button"
-            onClick={() => setLimit((prev) => prev + PAGE_SIZE)}
-            className="btn-secondary px-4 py-1.5 text-xs font-medium"
-          >
-            Load more devices ({data.total - data.items.length} remaining)
-          </button>
+      {data && (data.offset > 0 || data.hasMore) && (
+        <div className="flex items-center justify-between pt-1 text-xs text-theme-text-tertiary">
+          <span>
+            Showing {data.offset + 1}–{data.offset + data.items.length} of {data.total}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={data.offset === 0}
+              onClick={() => setOffset(Math.max(0, data.offset - PAGE_SIZE))}
+              className="btn-secondary px-3 py-1 text-xs font-medium disabled:opacity-40"
+            >
+              Previous
+            </button>
+            <button
+              type="button"
+              disabled={!data.hasMore}
+              onClick={() => setOffset(data.offset + PAGE_SIZE)}
+              className="btn-secondary px-3 py-1 text-xs font-medium disabled:opacity-40"
+            >
+              Next
+            </button>
+          </div>
         </div>
       )}
     </ScreenBody>

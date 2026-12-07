@@ -171,6 +171,7 @@ describe('ResourcesSidebar category workspaces', () => {
         resourceCounts={{ 'apps/Deployment': 3 }}
         categoryWorkspaces={{
           GPUs: {
+            standalone: true,
             label: 'GPUs',
             count: 2,
             destinations: [

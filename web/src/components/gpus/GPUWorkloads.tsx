@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Cpu, Search, X } from 'lucide-react'
 import {
@@ -53,21 +53,26 @@ export function GPUWorkloads({
   const [params, setParams] = useSearchParams()
   const classFilter = params.get('class') ?? ''
   const [search, setSearch] = useState('')
-  const [limit, setLimit] = useState(PAGE_SIZE)
+  const [offset, setOffset] = useState(0)
+
+  const nsKey = namespaces.join(',')
+  useEffect(() => {
+    setOffset(0)
+  }, [nsKey, classFilter])
 
   const query = useGPUWorkloads({
     namespaces,
     classId: classFilter || undefined,
     q: search || undefined,
-    limit,
-    offset: 0,
+    limit: PAGE_SIZE,
+    offset,
   })
 
   const clearClassFilter = () => {
     const next = new URLSearchParams(params)
     next.delete('class')
     setParams(next, { replace: true })
-    setLimit(PAGE_SIZE)
+    setOffset(0)
   }
 
   const data = query.data
@@ -84,12 +89,24 @@ export function GPUWorkloads({
       : []),
   ]
 
-  // Empty namespace state: picker narrowed to namespace(s) with 0 GPU workloads
-  // while GPU workloads exist in other readable namespaces.
+  // Definitive empty-namespace state applies ONLY when Pod coverage for the
+  // picked namespace(s) actually succeeded — never when Pods are denied,
+  // syncing, uncached, or errored.
+  const podsCoverage = data?.coverage.pods
+  const selectedNamespacesReadable =
+    podsCoverage?.state === 'full' ||
+    (podsCoverage?.state === 'partial' &&
+      !namespaces.some(
+        (ns) =>
+          podsCoverage.deniedNamespaces?.includes(ns) ||
+          podsCoverage.uncachedNamespaces?.includes(ns),
+      ))
+
   if (
     data &&
     data.total === 0 &&
     namespaces.length > 0 &&
+    selectedNamespacesReadable &&
     !search.trim() &&
     !classFilter
   ) {
@@ -185,9 +202,11 @@ export function GPUWorkloads({
           <span className="text-theme-text-tertiary">
             {row.pendingPods > 0
               ? `${row.pendingPods} pending`
-              : row.failedPods > 0
-                ? `${row.failedPods} failed`
-                : 'running'}
+              : row.unknownPods && row.unknownPods > 0
+                ? `${row.unknownPods} unknown`
+                : row.failedPods > 0
+                  ? `${row.failedPods} failed`
+                  : 'running'}
           </span>
         </div>
       ),
@@ -245,7 +264,7 @@ export function GPUWorkloads({
             value={search}
             onChange={(e) => {
               setSearch(e.target.value)
-              setLimit(PAGE_SIZE)
+              setOffset(0)
             }}
             placeholder="Filter workloads, namespaces, or nodes…"
             aria-label="Filter GPU workloads"
@@ -254,7 +273,10 @@ export function GPUWorkloads({
           {search && (
             <button
               type="button"
-              onClick={() => setSearch('')}
+              onClick={() => {
+                setSearch('')
+                setOffset(0)
+              }}
               aria-label="Clear search"
               className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-theme-text-tertiary hover:bg-theme-hover"
             >
@@ -263,9 +285,9 @@ export function GPUWorkloads({
           )}
         </div>
         <FilterChips chips={chips} />
-        {data && (
+        {data && data.total > 0 && (
           <span className="ml-auto text-xs text-theme-text-tertiary">
-            Showing {data.items.length} of {data.total}
+            Showing {data.offset + 1}–{data.offset + data.items.length} of {data.total}
           </span>
         )}
       </div>
@@ -294,15 +316,29 @@ export function GPUWorkloads({
         />
       )}
 
-      {data?.hasMore && (
-        <div className="flex justify-center pt-1">
-          <button
-            type="button"
-            onClick={() => setLimit((prev) => prev + PAGE_SIZE)}
-            className="btn-secondary px-4 py-1.5 text-xs font-medium"
-          >
-            Load more workloads ({data.total - data.items.length} remaining)
-          </button>
+      {data && (data.offset > 0 || data.hasMore) && (
+        <div className="flex items-center justify-between pt-1 text-xs text-theme-text-tertiary">
+          <span>
+            Showing {data.offset + 1}–{data.offset + data.items.length} of {data.total}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={data.offset === 0}
+              onClick={() => setOffset(Math.max(0, data.offset - PAGE_SIZE))}
+              className="btn-secondary px-3 py-1 text-xs font-medium disabled:opacity-40"
+            >
+              Previous
+            </button>
+            <button
+              type="button"
+              disabled={!data.hasMore}
+              onClick={() => setOffset(data.offset + PAGE_SIZE)}
+              className="btn-secondary px-3 py-1 text-xs font-medium disabled:opacity-40"
+            >
+              Next
+            </button>
+          </div>
         </div>
       )}
     </ScreenBody>

@@ -313,3 +313,140 @@ func TestGPUsDevicesSearchAndPagination(t *testing.T) {
 		t.Fatalf("expected 1 device matching l4, got %+v", resp)
 	}
 }
+
+func TestGPUsWorkloadsExactPerHopOwnerRBAC(t *testing.T) {
+	controller := true
+	deploy := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "secret-trainer", UID: "uid-deploy-secret"},
+	}
+	rs := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "ml",
+			Name:      "secret-trainer-abc",
+			UID:       "uid-rs-secret",
+			OwnerReferences: []metav1.OwnerReference{
+				{APIVersion: "apps/v1", Kind: "Deployment", Name: "secret-trainer", UID: "uid-deploy-secret", Controller: &controller},
+			},
+		},
+	}
+	rsOwner := &metav1.OwnerReference{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "secret-trainer-abc", UID: "uid-rs-secret", Controller: &controller}
+	pod := gpuTestPod("ml", "secret-trainer-abc-0", "gpu-1", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "2"}, rsOwner)
+	node := gpuTestNode("gpu-1", map[string]string{"nvidia.com/gpu.product": "NVIDIA-L4", "nvidia.com/gpu.count": "4"}, map[string]string{"nvidia.com/gpu": "4"}, true)
+	mlNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ml"}}
+	seedGPUsTestCluster(t, []runtime.Object{node, mlNS, deploy, rs, pod}, nil)
+
+	// Case 1: Caller can read pods in ml, denied get replicasets -> must stop at Pod.
+	s := newAuthServer(auth.Config{Mode: "proxy"})
+	permsPodOnly := &auth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+	permsPodOnly.SetCanI("list", "", "nodes", "", true)
+	permsPodOnly.SetCanI("list", "", "pods", "ml", true)
+	permsPodOnly.SetCanI("get", "", "pods", "ml", true)
+	permsPodOnly.SetCanI("get", "apps", "replicasets", "ml", false)
+	permsPodOnly.SetCanI("get", "apps", "deployments", "ml", false)
+	s.seedUserPerms("pod-reader", nil, permsPodOnly)
+
+	rec1 := httptest.NewRecorder()
+	s.handleGPUsWorkloads(rec1, requestWithUser(http.MethodGet, "/api/gpus/workloads?namespaces=ml", &auth.User{Username: "pod-reader"}))
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("pod-reader status = %d: %s", rec1.Code, rec1.Body.String())
+	}
+	var resp1 GPUWorkloadsResponse
+	if err := json.Unmarshal(rec1.Body.Bytes(), &resp1); err != nil {
+		t.Fatalf("decode resp1: %v", err)
+	}
+	if len(resp1.Items) != 1 || resp1.Items[0].Ref.Kind != "Pod" || resp1.Items[0].Ref.Name != "secret-trainer-abc-0" {
+		t.Fatalf("denied replicaset get must stop at Pod, got %+v", resp1.Items)
+	}
+
+	// Case 2: Caller can get replicasets but denied get deployments -> must stop at ReplicaSet.
+	permsRSOnly := &auth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+	permsRSOnly.SetCanI("list", "", "nodes", "", true)
+	permsRSOnly.SetCanI("list", "", "pods", "ml", true)
+	permsRSOnly.SetCanI("get", "", "pods", "ml", true)
+	permsRSOnly.SetCanI("get", "apps", "replicasets", "ml", true)
+	permsRSOnly.SetCanI("get", "apps", "deployments", "ml", false)
+	s.seedUserPerms("rs-reader", nil, permsRSOnly)
+
+	rec2 := httptest.NewRecorder()
+	s.handleGPUsWorkloads(rec2, requestWithUser(http.MethodGet, "/api/gpus/workloads?namespaces=ml", &auth.User{Username: "rs-reader"}))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("rs-reader status = %d: %s", rec2.Code, rec2.Body.String())
+	}
+	var resp2 GPUWorkloadsResponse
+	if err := json.Unmarshal(rec2.Body.Bytes(), &resp2); err != nil {
+		t.Fatalf("decode resp2: %v", err)
+	}
+	if len(resp2.Items) != 1 || resp2.Items[0].Ref.Kind != "ReplicaSet" || resp2.Items[0].Ref.Name != "secret-trainer-abc" {
+		t.Fatalf("denied deployment get must stop at ReplicaSet, got %+v", resp2.Items)
+	}
+
+	// Case 3: Caller can get both replicasets and deployments -> resolves to Deployment.
+	permsAll := &auth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+	permsAll.SetCanI("list", "", "nodes", "", true)
+	permsAll.SetCanI("list", "", "pods", "ml", true)
+	permsAll.SetCanI("get", "", "pods", "ml", true)
+	permsAll.SetCanI("get", "apps", "replicasets", "ml", true)
+	permsAll.SetCanI("get", "apps", "deployments", "ml", true)
+	s.seedUserPerms("deploy-reader", nil, permsAll)
+
+	rec3 := httptest.NewRecorder()
+	s.handleGPUsWorkloads(rec3, requestWithUser(http.MethodGet, "/api/gpus/workloads?namespaces=ml", &auth.User{Username: "deploy-reader"}))
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("deploy-reader status = %d: %s", rec3.Code, rec3.Body.String())
+	}
+	var resp3 GPUWorkloadsResponse
+	if err := json.Unmarshal(rec3.Body.Bytes(), &resp3); err != nil {
+		t.Fatalf("decode resp3: %v", err)
+	}
+	if len(resp3.Items) != 1 || resp3.Items[0].Ref.Kind != "Deployment" || resp3.Items[0].Ref.Name != "secret-trainer" {
+		t.Fatalf("authorized reader should resolve to Deployment, got %+v", resp3.Items)
+	}
+}
+
+func TestGPUsWorkspaceSidebarViewAndPendingClassFilter(t *testing.T) {
+	node := gpuTestNode("gpu-1", map[string]string{"nvidia.com/gpu.product": "NVIDIA-L4", "nvidia.com/gpu.count": "4"}, map[string]string{"nvidia.com/gpu": "4"}, true)
+	pending := gpuTestPod("ml", "queued-0", "", corev1.PodPending, map[string]string{"nvidia.com/gpu": "4"}, nil)
+	mlNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ml"}}
+	seedGPUsTestCluster(t, []runtime.Object{node, mlNS, pending}, nil)
+
+	s := newTestServer(t)
+
+	// Lightweight sidebar mode returns discovery without full class/attention payload.
+	recSidebar := httptest.NewRecorder()
+	s.handleGPUsWorkspace(recSidebar, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace?view=sidebar", nil))
+	if recSidebar.Code != http.StatusOK {
+		t.Fatalf("sidebar status = %d: %s", recSidebar.Code, recSidebar.Body.String())
+	}
+	var sidebar GPUWorkspaceResponse
+	if err := json.Unmarshal(recSidebar.Body.Bytes(), &sidebar); err != nil {
+		t.Fatalf("decode sidebar: %v", err)
+	}
+	if !sidebar.Discovered || len(sidebar.Classes) != 0 || len(sidebar.Attention) != 0 {
+		t.Fatalf("expected lightweight sidebar discovery response, got discovered=%v classes=%d attention=%d", sidebar.Discovered, len(sidebar.Classes), len(sidebar.Attention))
+	}
+
+	// Fetch full workspace to get the L4 class ID, then filter workloads by that class.
+	recFull := httptest.NewRecorder()
+	s.handleGPUsWorkspace(recFull, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace", nil))
+	var full GPUWorkspaceResponse
+	if err := json.Unmarshal(recFull.Body.Bytes(), &full); err != nil {
+		t.Fatalf("decode full: %v", err)
+	}
+	if len(full.Classes) != 1 {
+		t.Fatalf("expected 1 class, got %d", len(full.Classes))
+	}
+	classID := full.Classes[0].ID
+
+	recWL := httptest.NewRecorder()
+	s.handleGPUsWorkloads(recWL, httptest.NewRequest(http.MethodGet, "/api/gpus/workloads?class="+classID, nil))
+	if recWL.Code != http.StatusOK {
+		t.Fatalf("workloads class filter status = %d: %s", recWL.Code, recWL.Body.String())
+	}
+	var wl GPUWorkloadsResponse
+	if err := json.Unmarshal(recWL.Body.Bytes(), &wl); err != nil {
+		t.Fatalf("decode wl: %v", err)
+	}
+	if wl.Total != 1 || wl.Items[0].Ref.Name != "queued-0" {
+		t.Fatalf("expected pending pod to match ?class= by resourceKey, got %+v", wl)
+	}
+}

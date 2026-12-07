@@ -121,17 +121,28 @@ func ClassifyNode(node *corev1.Node) []NodeAcceleratorEntry {
 func resolveNodeSharing(node *corev1.Node, key string, alloc int64) (SharingMode, int, string, Unit) {
 	labels := node.Labels
 	annotations := node.Annotations
+	strategy := strings.ToLower(strings.TrimSpace(labels[labelNVIDIAGPUSharingStrategy]))
+	replicas := parsePositiveInt(labels[labelNVIDIAGPUReplicas])
 
 	if profile, ok := ParseMIGProfile(key); ok {
+		migReplicas := parsePositiveInt(labels["nvidia.com/mig-"+profile+".replicas"])
+		effectiveReplicas := migReplicas
+		if effectiveReplicas == 0 {
+			effectiveReplicas = replicas
+		}
+		if strings.HasSuffix(key, ".shared") || strategy == "time-slicing" || effectiveReplicas > 1 {
+			if strategy == "mps" || strings.EqualFold(labels[labelNVIDIAMPSCapable], "true") {
+				return SharingMPS, effectiveReplicas, profile, UnitShare
+			}
+			return SharingTimeSliced, effectiveReplicas, profile, UnitShare
+		}
 		return SharingMIG, 0, profile, UnitMIGSlice
 	}
 	if key == "nvidia.com/vgpu" {
 		return SharingHAMi, 0, "", UnitVGPU
 	}
 	if key == "nvidia.com/gpu.shared" {
-		replicas := parsePositiveInt(labels[labelNVIDIAGPUReplicas])
-		if strings.EqualFold(labels[labelNVIDIAGPUSharingStrategy], "mps") ||
-			strings.EqualFold(labels[labelNVIDIAMPSCapable], "true") {
+		if strategy == "mps" || strings.EqualFold(labels[labelNVIDIAMPSCapable], "true") {
 			return SharingMPS, replicas, "", UnitShare
 		}
 		return SharingTimeSliced, replicas, "", UnitShare
@@ -142,13 +153,17 @@ func resolveNodeSharing(node *corev1.Node, key string, alloc int64) (SharingMode
 	if key == "nvidia.com/gpu" {
 		if strings.EqualFold(labels[labelNVIDIAMIGStrategy], "single") {
 			profile := extractMIGProfileFromProduct(labels[labelNVIDIAGPUProduct])
+			if strategy == "time-slicing" || replicas > 1 {
+				if strategy == "mps" || strings.EqualFold(labels[labelNVIDIAMPSCapable], "true") {
+					return SharingMPS, replicas, profile, UnitShare
+				}
+				return SharingTimeSliced, replicas, profile, UnitShare
+			}
 			return SharingMIG, 0, profile, UnitMIGSlice
 		}
 		if annotations[annotationHAMiNVIDIARegister] != "" {
 			return SharingHAMi, 0, "", UnitVGPU
 		}
-		strategy := strings.ToLower(strings.TrimSpace(labels[labelNVIDIAGPUSharingStrategy]))
-		replicas := parsePositiveInt(labels[labelNVIDIAGPUReplicas])
 		if strategy == "mps" || (strings.EqualFold(labels[labelNVIDIAMPSCapable], "true") && replicas > 1) {
 			return SharingMPS, replicas, "", UnitShare
 		}
@@ -186,7 +201,7 @@ func resolveNodeProduct(node *corev1.Node, key, vendor string, family Family, mi
 	}
 	if vendor == "NVIDIA" {
 		if raw := strings.TrimSpace(labels[labelNVIDIAGPUProduct]); raw != "" {
-			cleaned := stripMIGSuffixFromProduct(raw, migProfile)
+			cleaned := stripMIGSuffixFromProduct(raw)
 			return humanizeProductName(cleaned)
 		}
 		if raw := strings.TrimSpace(labels[labelGKEAccelerator]); raw != "" {
@@ -226,7 +241,7 @@ func extractMIGProfileFromProduct(product string) string {
 	return strings.ToLower(profile)
 }
 
-func stripMIGSuffixFromProduct(product, migProfile string) string {
+func stripMIGSuffixFromProduct(product string) string {
 	upper := strings.ToUpper(product)
 	if idx := strings.Index(upper, "-MIG-"); idx > 0 {
 		product = product[:idx]
@@ -234,7 +249,6 @@ func stripMIGSuffixFromProduct(product, migProfile string) string {
 	if strings.HasSuffix(strings.ToUpper(product), "-SHARED") {
 		product = product[:len(product)-len("-SHARED")]
 	}
-	_ = migProfile
 	return strings.TrimSpace(product)
 }
 
@@ -292,15 +306,21 @@ func NodePhysicalGPUs(node *corev1.Node) (int64, bool) {
 	if !hasGPUKey {
 		return 0, false
 	}
-	if count := parsePositiveInt64(node.Labels[labelNVIDIAGPUCount]); count > 0 {
-		return count, true
-	}
 	if reg := strings.TrimSpace(node.Annotations[annotationHAMiNVIDIARegister]); reg != "" {
 		if n := countHAMiDevices(reg); n > 0 {
 			return n, true
 		}
 	}
-	if wholeGPUAlloc > 0 && !strings.EqualFold(node.Labels[labelNVIDIAMIGStrategy], "single") {
+	// Under NVIDIA GFD single-mode MIG, nvidia.com/gpu.count reports the number
+	// of MIG instances rather than physical cards, so do not claim a physical
+	// card count from it.
+	if strings.EqualFold(node.Labels[labelNVIDIAMIGStrategy], "single") {
+		return 0, false
+	}
+	if count := parsePositiveInt64(node.Labels[labelNVIDIAGPUCount]); count > 0 {
+		return count, true
+	}
+	if wholeGPUAlloc > 0 {
 		if replicas := parsePositiveInt64(node.Labels[labelNVIDIAGPUReplicas]); replicas >= 1 && wholeGPUAlloc%replicas == 0 {
 			return wholeGPUAlloc / replicas, true
 		}
@@ -309,7 +329,9 @@ func NodePhysicalGPUs(node *corev1.Node) (int64, bool) {
 }
 
 // countHAMiDevices parses HAMi's hami.io/node-nvidia-register annotation
-// (entries separated by ":" with comma-separated fields starting with device ID).
+// (entries separated by ":" with comma-separated fields starting with a GPU
+// UUID such as "GPU-..."). Unrecognized formats return 0 so they stay
+// unprovable rather than producing a confident wrong physical count.
 func countHAMiDevices(raw string) int64 {
 	seen := map[string]struct{}{}
 	for _, entry := range strings.Split(raw, ":") {
@@ -319,7 +341,7 @@ func countHAMiDevices(raw string) int64 {
 		}
 		id, _, _ := strings.Cut(entry, ",")
 		id = strings.TrimSpace(id)
-		if id != "" {
+		if strings.HasPrefix(id, "GPU-") || strings.HasPrefix(id, "MIG-") {
 			seen[id] = struct{}{}
 		}
 	}
