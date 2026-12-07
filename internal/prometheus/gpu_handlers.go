@@ -47,12 +47,26 @@ func gpuRequestOptions(r *http.Request) gpuTelemetryOptions {
 	return opts
 }
 
-// handleNodeGPUTelemetry returns curated DCGM telemetry for one Node.
-// Gated on reading Nodes; Pod identities on each device are additionally
-// redacted when the caller lacks permission to read Pods in that namespace.
+// handleNodeGPUTelemetry serves GET /api/prometheus/gpu/nodes/{name} (optional
+// ?range=10m|30m|1h|3h|6h|12h|24h|48h|7d|14d; omitted/blank is instant,
+// unrecognized non-blank normalizes to 1h). Gated on collection-level
+// `get nodes` via AuthGate; Pod identities, samples, distinctPodUids, and
+// coResidentPods are redacted when the caller lacks `get pods` in that
+// namespace or the cluster cache is namespace-pinned away from it.
+//
+// HTTP status contract across GPU telemetry routes:
+//   - 200: GPUTelemetryResponse for available, prometheus_unavailable,
+//     query_failed, exporter_absent, no_series_for_target, and withheld
+//     clusterScope (scope_denied_or_unprovable). Callers must check status.
+//   - 400: {"error": ...} for unsupported workload kind.
+//   - 403: GPUTelemetryResponse (status=scope_denied_or_unprovable + error)
+//     for RBAC or cache namespace-pin denials.
+//   - 409: {"error": ...} when the metrics connection changed mid-request.
+//   - 502/503: GPUTelemetryResponse (cache readiness/pod-scope failure) or
+//     {"error": ...} (connection closed/capture failure).
 func (h Routes) handleNodeGPUTelemetry(w http.ResponseWriter, r *http.Request) {
 	nodeName := chi.URLParam(r, "name")
-	target := GPUTarget{Scope: "node", Kind: "Node", Name: nodeName}
+	target := GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: nodeName}
 	if !canRead(r, "", "nodes", "", "get") {
 		writeGPUTelemetryStatus(w, http.StatusForbidden, GPUTelemetryScopeDeniedOrUnprovable, target, "GPU telemetry for a Node requires permission to get Nodes.")
 		return
@@ -64,9 +78,13 @@ func (h Routes) handleNodeGPUTelemetry(w http.ResponseWriter, r *http.Request) {
 	h.serveGPUTelemetry(w, r, target, opts)
 }
 
-// handleWorkloadGPUTelemetry returns curated DCGM telemetry for a Pod or
-// supported workload controller. Gated on reading the workload kind and
-// listing Pods in its namespace (or getting the Pod directly).
+// handleWorkloadGPUTelemetry serves
+// GET /api/prometheus/gpu/workloads/{kind}/{namespace}/{name} (optional ?range=).
+// Accepts case-insensitive singular kinds from prom.SupportedKinds() excluding
+// Node (Pod, Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob) and
+// echoes canonical casing in target.kind. Controller kinds resolve current
+// owned Pods (capped at 500); Pod requests enforce cache namespace coverage
+// and fall back to name-only lookup on a cache miss inside a covered namespace.
 func (h Routes) handleWorkloadGPUTelemetry(w http.ResponseWriter, r *http.Request) {
 	rawKind := chi.URLParam(r, "kind")
 	namespace := chi.URLParam(r, "namespace")
@@ -83,7 +101,7 @@ func (h Routes) handleWorkloadGPUTelemetry(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "unsupported resource kind for GPU telemetry: "+rawKind)
 		return
 	}
-	target := GPUTarget{Scope: "workload", Kind: kind, Namespace: namespace, Name: name}
+	target := GPUTarget{Scope: GPUTargetScopeWorkload, Kind: kind, Namespace: namespace, Name: name}
 
 	if strings.EqualFold(kind, "Pod") {
 		if !canReadMetricsResource(r, kind, namespace) {
@@ -160,10 +178,12 @@ func (h Routes) handleWorkloadGPUTelemetry(w http.ResponseWriter, r *http.Reques
 	h.serveGPUTelemetryWithClient(w, r, client, target, opts)
 }
 
-// handleClusterGPUTelemetry returns curated DCGM telemetry across the cluster.
-// Gated on cluster-wide Pod and Node list permissions.
+// handleClusterGPUTelemetry serves GET /api/prometheus/gpu/cluster (optional
+// ?range=). Gated on all-namespace `list pods` plus cluster-scoped `list nodes`;
+// per-namespace `get pods` and cache namespace coverage additionally redact
+// unauthorized Pod identities on returned device rows.
 func (h Routes) handleClusterGPUTelemetry(w http.ResponseWriter, r *http.Request) {
-	target := GPUTarget{Scope: "cluster"}
+	target := GPUTarget{Scope: GPUTargetScopeCluster}
 	if !canReadClusterWideMetrics(r) || !canRead(r, "", "nodes", "", "list") {
 		writeGPUTelemetryStatus(w, http.StatusForbidden, GPUTelemetryScopeDeniedOrUnprovable, target, "Cluster-wide GPU telemetry requires permission to list Pods and Nodes across all namespaces.")
 		return
@@ -190,6 +210,19 @@ func (h Routes) serveGPUTelemetry(w http.ResponseWriter, r *http.Request, target
 
 func (h Routes) serveGPUTelemetryWithClient(w http.ResponseWriter, r *http.Request, client *Client, target GPUTarget, opts gpuTelemetryOptions) {
 	generation, epoch := client.DiscoveryGeneration(), client.BackendEpoch()
+	if client.cache != nil {
+		baseCanReadPod := opts.canReadPod
+		cache := client.cache
+		opts.canReadPod = func(ns string) bool {
+			if !cache.KindCoversNamespace("pods", ns) {
+				return false
+			}
+			if baseCanReadPod != nil {
+				return baseCanReadPod(ns)
+			}
+			return true
+		}
+	}
 	queryCtx, cancel := context.WithTimeout(r.Context(), gpuQueryTimeout)
 	defer cancel()
 	deps := productionGPUDeps(queryCtx, client)
@@ -198,7 +231,7 @@ func (h Routes) serveGPUTelemetryWithClient(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusServiceUnavailable, ConnectionClosedMessage)
 		return
 	}
-	if errors.Is(err, errDiscoverySuperseded) {
+	if errors.Is(err, errDiscoverySuperseded) || generation != client.DiscoveryGeneration() || epoch != client.BackendEpoch() {
 		writeError(w, http.StatusConflict, "metrics connection changed; retry the request")
 		return
 	}
@@ -207,10 +240,6 @@ func (h Routes) serveGPUTelemetryWithClient(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		writeGPUTelemetryStatus(w, http.StatusOK, GPUTelemetryQueryFailed, target, err.Error())
-		return
-	}
-	if generation != client.DiscoveryGeneration() || epoch != client.BackendEpoch() {
-		writeError(w, http.StatusConflict, "metrics connection changed; retry the request")
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)

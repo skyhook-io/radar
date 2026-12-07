@@ -1707,6 +1707,239 @@ func TestGPU_CrossReviewRegressions(t *testing.T) {
 			t.Fatalf("out-of-pin status = %q, want scope_denied_or_unprovable", body.Status)
 		}
 	})
+
+	t.Run("mps_sharing_strategy_fails_closed_device_scope_only", func(t *testing.T) {
+		node := gpuNode("gpu-mps-1", "1", map[string]string{
+			"nvidia.com/gpu.sharing-strategy": "mps",
+			"nvidia.com/gpu.count":            "1",
+		}, nil, corev1.ResourceList{corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("4")})
+		pod := gpuPod("ml", "mps-worker", "uid-mps-1", "gpu-mps-1", nil, nil)
+		cache := initGPUCache(t, node, pod)
+		q := &fakeGPUQuerier{
+			onInstant: func(query string) (*prom.QueryResult, error) {
+				if strings.Contains(query, dcgmPresenceTagLabel) {
+					return gpuPresenceResult(dcgmMetricGREngineUtilRatio), nil
+				}
+				return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
+					Labels: map[string]string{
+						"hostname": "gpu-mps-1", "gpu": "0", "UUID": "GPU-mps-0",
+						"namespace": "ml", "pod": "mps-worker", "pod_uid": "uid-mps-1",
+					},
+					DataPoints: []prom.DataPoint{{Timestamp: now.Unix() - 10, Value: 0.55}},
+				}}}, nil
+			},
+		}
+		resp, err := collectGPUTelemetry(context.Background(), gpuDeps{
+			q: q, resolve: singleClusterScopeResolver(), cache: cache,
+		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-mps-1"}, gpuTelemetryOptions{now: now})
+		if err != nil {
+			t.Fatalf("collectGPUTelemetry: %v", err)
+		}
+		if len(resp.Devices) != 1 {
+			t.Fatalf("devices = %d, want 1", len(resp.Devices))
+		}
+		d := resp.Devices[0]
+		if d.SharingMode != GPUSharingUnknown || !d.DeviceScopeOnly || d.ReadingScope != GPUReadingScopeDevice || d.Pod != nil {
+			t.Fatalf("MPS node must fail closed as deviceScopeOnly: %+v", d)
+		}
+	})
+
+	t.Run("absent_pod_lister_reports_unknown_not_exclusive", func(t *testing.T) {
+		core, err := k8score.NewResourceCache(k8score.CacheConfig{
+			Client:        fake.NewClientset(gpuNode("gpu-nopods-1", "1", nil, nil, nil)),
+			ResourceTypes: map[string]bool{k8score.Nodes: true},
+			DeferredTypes: map[string]bool{},
+		})
+		if err != nil {
+			t.Fatalf("NewResourceCache: %v", err)
+		}
+		t.Cleanup(core.Stop)
+		nodesOnlyCache := &k8s.ResourceCache{ResourceCache: core}
+		q := &fakeGPUQuerier{
+			onInstant: func(query string) (*prom.QueryResult, error) {
+				if strings.Contains(query, dcgmPresenceTagLabel) {
+					return gpuPresenceResult(dcgmMetricGREngineUtilRatio), nil
+				}
+				return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
+					Labels:     map[string]string{"hostname": "gpu-nopods-1", "gpu": "0", "UUID": "GPU-np-0"},
+					DataPoints: []prom.DataPoint{{Timestamp: now.Unix() - 10, Value: 0.12}},
+				}}}, nil
+			},
+		}
+		resp, err := collectGPUTelemetry(context.Background(), gpuDeps{
+			q: q, resolve: singleClusterScopeResolver(), cache: nodesOnlyCache,
+		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-nopods-1"}, gpuTelemetryOptions{now: now})
+		if err != nil {
+			t.Fatalf("collectGPUTelemetry: %v", err)
+		}
+		if len(resp.Devices) != 1 || resp.Devices[0].SharingMode != GPUSharingUnknown {
+			t.Fatalf("absent pod lister fell through to %+v, want unknown", resp.Devices)
+		}
+	})
+
+	t.Run("node_route_rejects_foreign_node_series_and_resolves_target", func(t *testing.T) {
+		cache := initGPUCache(t, gpuNode("node-a", "1", nil, nil, nil), gpuNode("node-b", "1", nil, nil, nil))
+		q := &fakeGPUQuerier{
+			onInstant: func(query string) (*prom.QueryResult, error) {
+				if strings.Contains(query, dcgmPresenceTagLabel) {
+					return gpuPresenceResult(dcgmMetricGREngineUtilRatio), nil
+				}
+				return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{
+					// Series matches node-a via `node` label even though Hostname says node-b -> must keep as node-a.
+					{
+						Labels:     map[string]string{"Hostname": "node-b", "node": "node-a", "gpu": "0", "UUID": "GPU-a0"},
+						DataPoints: []prom.DataPoint{{Timestamp: now.Unix() - 10, Value: 0.45}},
+					},
+					// Strictly foreign series (node-b only) -> must be rejected on /nodes/node-a.
+					{
+						Labels:     map[string]string{"hostname": "node-b", "gpu": "1", "UUID": "GPU-b1"},
+						DataPoints: []prom.DataPoint{{Timestamp: now.Unix() - 10, Value: 0.90}},
+					},
+				}}, nil
+			},
+		}
+		resp, err := collectGPUTelemetry(context.Background(), gpuDeps{
+			q: q, resolve: singleClusterScopeResolver(), cache: cache,
+		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "node-a"}, gpuTelemetryOptions{now: now})
+		if err != nil {
+			t.Fatalf("collectGPUTelemetry: %v", err)
+		}
+		if len(resp.Devices) != 1 || resp.Devices[0].Node != "node-a" || resp.Devices[0].UUID != "GPU-a0" {
+			t.Fatalf("node route returned wrong devices: %+v", resp.Devices)
+		}
+	})
+
+	t.Run("node_route_redacts_pods_outside_cache_namespace_pin", func(t *testing.T) {
+		core, err := k8score.NewResourceCache(k8score.CacheConfig{
+			Client: fake.NewClientset(
+				gpuNode("gpu-pin-node", "2", nil, nil, nil),
+				gpuPod("alpha", "pod-alpha", "uid-a", "gpu-pin-node", nil, nil),
+			),
+			ResourceTypes:   map[string]bool{k8score.Nodes: true, k8score.Pods: true},
+			DeferredTypes:   map[string]bool{},
+			NamespaceScoped: true,
+			Namespace:       "alpha",
+		})
+		if err != nil {
+			t.Fatalf("NewResourceCache: %v", err)
+		}
+		t.Cleanup(core.Stop)
+		pinnedCache := &k8s.ResourceCache{ResourceCache: core}
+
+		fakeProm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = r.ParseForm()
+			q := r.Form.Get("query")
+			if q == "up" {
+				_, _ = w.Write([]byte(authProbeBody))
+				return
+			}
+			if strings.HasPrefix(q, "label_replace(") && strings.Contains(q, dcgmPresenceTagLabel) {
+				_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"metric":{"radar_dcgm_metric":"DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO"},"value":[1700000090,"1"]}]}}`))
+				return
+			}
+			if strings.HasPrefix(q, "label_replace(") {
+				_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[` +
+				`{"metric":{"hostname":"gpu-pin-node","gpu":"0","UUID":"GPU-0","namespace":"alpha","pod":"pod-alpha","pod_uid":"uid-a"},"value":[1700000090,"0.50"]},` +
+				`{"metric":{"hostname":"gpu-pin-node","gpu":"1","UUID":"GPU-1","namespace":"beta","pod":"pod-beta","pod_uid":"uid-b"},"value":[1700000090,"0.75"]}` +
+				`]}}`))
+		}))
+		t.Cleanup(fakeProm.Close)
+
+		client := NewClient(nil, nil, "gpu-node-pin-test", nil, false, pinnedCache)
+		client.Configure(fakeProm.URL, nil)
+		t.Cleanup(func() { _ = client.Close() })
+		SetAuthGate(nil)
+		h := metricsRouter(client)
+
+		rec := getMetrics(t, h, "/prometheus/gpu/nodes/gpu-pin-node")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+		var resp GPUTelemetryResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(resp.Devices) != 2 {
+			t.Fatalf("devices = %d, want 2", len(resp.Devices))
+		}
+		if resp.Devices[0].Pod == nil || resp.Devices[0].Pod.Name != "pod-alpha" {
+			t.Fatalf("alpha pod should remain visible: %+v", resp.Devices[0])
+		}
+		if resp.Devices[1].Pod != nil || !resp.Devices[1].PodAccessWithheld || len(resp.Devices[1].DistinctPodUIDs) != 0 {
+			t.Fatalf("beta pod outside namespace pin must be redacted: %+v", resp.Devices[1])
+		}
+	})
+
+	t.Run("fb_total_bytes_requires_same_timestamp_pair", func(t *testing.T) {
+		cache := initGPUCache(t, gpuNode("gpu-fb-ts", "1", nil, nil, nil))
+		q := &fakeGPUQuerier{
+			onInstant: func(query string) (*prom.QueryResult, error) {
+				if strings.Contains(query, dcgmPresenceTagLabel) {
+					return gpuPresenceResult(dcgmMetricFBUsedBytes, dcgmMetricFBFreeBytes), nil
+				}
+				if strings.Contains(query, dcgmMetricFBUsedBytes) {
+					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
+						Labels:     map[string]string{"hostname": "gpu-fb-ts", "gpu": "0", "UUID": "GPU-fb0"},
+						DataPoints: []prom.DataPoint{{Timestamp: now.Unix() - 60, Value: 1000}},
+					}}}, nil
+				}
+				if strings.Contains(query, dcgmMetricFBFreeBytes) {
+					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
+						Labels:     map[string]string{"hostname": "gpu-fb-ts", "gpu": "0", "UUID": "GPU-fb0"},
+						DataPoints: []prom.DataPoint{{Timestamp: now.Unix() - 10, Value: 9000}},
+					}}}, nil
+				}
+				return &prom.QueryResult{ResultType: "vector"}, nil
+			},
+		}
+		resp, err := collectGPUTelemetry(context.Background(), gpuDeps{
+			q: q, resolve: singleClusterScopeResolver(), cache: cache,
+		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-fb-ts"}, gpuTelemetryOptions{now: now})
+		if err != nil {
+			t.Fatalf("collectGPUTelemetry: %v", err)
+		}
+		if len(resp.Devices) != 1 {
+			t.Fatalf("devices = %d, want 1", len(resp.Devices))
+		}
+		if resp.Devices[0].FBTotalBytes != nil {
+			t.Fatalf("mismatched-timestamp used+free must not synthesize fbTotalBytes, got %d", *resp.Devices[0].FBTotalBytes)
+		}
+	})
+
+	t.Run("max_sample_gap_includes_range_start_and_single_point_gaps", func(t *testing.T) {
+		start := time.Unix(now.Unix()-3600, 0)
+		end := now
+		cache := initGPUCache(t, gpuNode("gpu-gap-1", "1", nil, nil, nil))
+		q := &fakeGPUQuerier{
+			onInstant: func(query string) (*prom.QueryResult, error) {
+				if strings.Contains(query, dcgmPresenceTagLabel) {
+					return gpuPresenceResult(dcgmMetricGREngineUtilRatio), nil
+				}
+				return &prom.QueryResult{ResultType: "vector"}, nil
+			},
+			onRange: func(query string, _, _ time.Time, _ time.Duration) (*prom.QueryResult, error) {
+				// Device first appears 50 minutes (3000s) into a 1h window with a single point.
+				return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{{
+					Labels:     map[string]string{"hostname": "gpu-gap-1", "gpu": "0", "UUID": "GPU-g0"},
+					DataPoints: []prom.DataPoint{{Timestamp: start.Unix() + 3000, Value: 0.0}},
+				}}}, nil
+			},
+		}
+		resp, err := collectGPUTelemetry(context.Background(), gpuDeps{
+			q: q, resolve: singleClusterScopeResolver(), cache: cache,
+		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-gap-1"}, gpuTelemetryOptions{
+			rangeName: "1h", useRange: true, start: start, end: end, step: 60 * time.Second, now: now,
+		})
+		if err != nil {
+			t.Fatalf("collectGPUTelemetry: %v", err)
+		}
+		if len(resp.Devices) != 1 || resp.Devices[0].MaxSampleGapSeconds != 3000 {
+			t.Fatalf("maxSampleGapSeconds = %d, want 3000 (leading gap on single-point range)", resp.Devices[0].MaxSampleGapSeconds)
+		}
+	})
 }
 
 func TestGPU_LivePrometheusEndpoint(t *testing.T) {
