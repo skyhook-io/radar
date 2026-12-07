@@ -766,7 +766,12 @@ A Kyverno generate rule or your namespace provisioning can create it. `-edit` al
 - `node-debug`: a RoleBinding to `-node-debug` in `default`, where Radar creates node debug pods.
 - Every write rule also allows `get` on the same types: Radar reads an object before it changes or deletes it.
 - The Radar container gets `RADAR_IMPERSONATION_MODE=constrained`. Legacy renders exactly as before.
-- With `rbac.create: false` none of this is rendered: you own the ceiling's roles and bindings, and without them every request Radar makes as a person is refused.
+- With `rbac.create: false` none of this is rendered: you create the ceiling's roles and bindings yourself, and without them every request Radar makes as a person is refused. The chart refuses `grants`, `extraRules` and `clusterScoped` there, since it can't create them. Render the ceiling with your grants and apply it your way, then render it again on every Radar upgrade, since what Radar reads as a person changes between versions:
+
+  ```bash
+  helm template radar skyhook/radar -n radar -f values.yaml \
+    --set rbac.create=true --show-only templates/clusterrole-impersonation.yaml > radar-ceiling.yaml
+  ```
 
 #### What the chart refuses in constrained mode
 

@@ -162,6 +162,9 @@ capability, and the bindings the grants ask for.
 {{- if not (kindIs "map" ($imp.grants | default dict)) -}}
 {{- fail "auth.impersonation.grants must be a map of named grants, e.g. grants: {prod: {allow: [operate], namespaces: [shop]}}." -}}
 {{- end -}}
+{{- if and (not .Values.rbac.create) (or $imp.grants $imp.extraRules $imp.clusterScoped) -}}
+{{- fail "auth.impersonation.grants, extraRules and clusterScoped have no effect with rbac.create=false: the chart creates no RBAC, so it can't create the ceiling. Remove them and create the ceiling yourself: render it with rbac.create=true and your grants (helm template ... --show-only templates/clusterrole-impersonation.yaml), apply it your way, and render it again on every Radar upgrade." -}}
+{{- end -}}
 {{- range $name, $grant := $imp.grants | default dict -}}
 {{- $allow := $grant.allow | default list -}}
 {{- $namespaces := $grant.namespaces | default list -}}
