@@ -218,8 +218,9 @@ export type DestinationFilter = 'all' | 'this-cluster' | 'cross-cluster' | 'unma
 export interface GitOpsSummaryTile {
   key: string
   label: string
-  value: number
+  value: number | string
   tone: SummaryTone
+  tooltip?: string
   active?: boolean
   onClick?: () => void
 }
@@ -768,6 +769,7 @@ export function GitOpsTableView<ClusterRow = unknown>({
                       label={tile.label}
                       value={tile.value}
                       tone={tile.tone}
+                      tooltip={tile.tooltip}
                       active={tile.active}
                       loading={clustersInitialLoading}
                       onClick={tile.onClick}
@@ -1466,28 +1468,17 @@ function GitOpsTable({
   argoResumeBlockedReason?: string
 }) {
   const showActions = !!onRowAction
-  const hasSveltos = rows.some((row) => row.tool === 'sveltos')
-  const hasNonSveltos = rows.some((row) => row.tool !== 'sveltos')
-  const colWidths = hasSveltos
-    ? hasNonSveltos
-      ? {
-          application: showActions ? 'w-[15%]' : 'w-[18%]',
-          project: 'w-[8%]',
-          sync: 'w-[21%]',
-          health: 'w-[10%] @max-[1400px]/gitops-table:w-32',
-          source: showDestination ? 'w-[19%]' : 'w-[28%]',
-          destination: 'w-[12%]',
-          activity: 'w-[9%]',
-        }
-      : {
-          application: showActions ? 'w-[16%]' : 'w-[18%]',
-          project: 'w-[8%]',
-          sync: 'w-[24%]',
-          health: 'w-[8%]',
-          source: showDestination ? 'w-[18%]' : 'w-[28%]',
-          destination: 'w-[11%]',
-          activity: 'w-[9%]',
-        }
+  const sveltosOnly = rows.length > 0 && rows.every((row) => row.tool === 'sveltos')
+  const colWidths = sveltosOnly
+    ? {
+        application: showActions ? 'w-[16%]' : 'w-[18%]',
+        project: 'w-[8%]',
+        sync: 'w-[24%]',
+        health: 'w-[8%]',
+        source: showDestination ? 'w-[18%]' : 'w-[28%]',
+        destination: 'w-[11%]',
+        activity: 'w-[9%]',
+      }
     : {
         application: showActions ? 'w-[16%]' : 'w-[22%]',
         project: 'w-[9%]',

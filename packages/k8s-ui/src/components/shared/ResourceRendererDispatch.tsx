@@ -1206,6 +1206,7 @@ export function ResourceRendererDispatch({
       return (
         <SveltosClusterReportRenderer
           data={data}
+          facts={sveltos?.report}
           expanded
           sidebar={renderedSidebar}
           extraFooter={mainFooter}
@@ -1358,6 +1359,7 @@ export function ResourceRendererDispatch({
         {sveltosClusterReport && (
           <SveltosClusterReportRenderer
             data={data}
+            facts={sveltos?.report}
             expanded={expanded}
             onNavigate={onNavigate}
             onNavigateGitOpsPath={onNavigateGitOpsPath}

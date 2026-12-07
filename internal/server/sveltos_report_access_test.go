@@ -153,6 +153,9 @@ func TestProxyAuth_SveltosClusterReportsFollowSummaryRBAC(t *testing.T) {
 						!strings.Contains(body, "[REDACTED]") {
 						t.Errorf("%s: status %d body %s, want full secret-redacted report", path, w.Code, body)
 					}
+					if strings.Contains(path, "/fleet/") && !strings.Contains(body, `"detail":"full"`) {
+						t.Errorf("%s: single-object read body %s, want sveltos.report.detail=full", path, body)
+					}
 				case tt.summaries && !tt.reports:
 					if w.Code != http.StatusOK ||
 						strings.Contains(body, sveltosConfigMapValueA) ||
@@ -161,6 +164,9 @@ func TestProxyAuth_SveltosClusterReportsFollowSummaryRBAC(t *testing.T) {
 						!strings.Contains(body, `"limits"`) ||
 						!strings.Contains(body, `"Update Values"`) {
 						t.Errorf("%s: status %d body %s, want structure-only report without messages", path, w.Code, body)
+					}
+					if strings.Contains(path, "/fleet/") && !strings.Contains(body, `"detail":"structure"`) {
+						t.Errorf("%s: single-object read body %s, want sveltos.report.detail=structure", path, body)
 					}
 				default:
 					if w.Code != http.StatusForbidden || strings.Contains(body, sveltosConfigMapValueA) {

@@ -320,7 +320,7 @@ export function useSveltosProfileDetail(
   namespace: string,
   name: string,
   params: SveltosProfileDetailParams = {},
-  options?: { enabled?: boolean },
+  options?: { enabled?: boolean; refetchInterval?: number | false; refetchOnMount?: boolean | 'always' },
 ) {
   const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosDelivery')
   const base = getApiBase()
@@ -371,7 +371,8 @@ export function useSveltosProfileDetail(
     getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.nextOffset : undefined),
     enabled: (options?.enabled ?? true) && Boolean(kind && name) && support !== 'unsupported',
     staleTime: 15_000,
-    refetchInterval: 120_000,
+    refetchInterval: options?.refetchInterval !== undefined ? options.refetchInterval : 120_000,
+    ...(options?.refetchOnMount !== undefined ? { refetchOnMount: options.refetchOnMount } : {}),
     placeholderData: (prev, prevQuery) =>
       prevQuery?.queryKey[2] === base &&
       prevQuery?.queryKey[3] === kind &&

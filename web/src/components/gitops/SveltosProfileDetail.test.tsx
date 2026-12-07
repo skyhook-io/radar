@@ -3,7 +3,7 @@ import { MutationCache, QueryClient, QueryClientProvider, type InfiniteData } fr
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import { SVELTOS_CAPI_GROUP, SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP, SVELTOS_PAUSE_ANNOTATION, type SveltosProfileDetail } from '@skyhook-io/k8s-ui'
 import { getApiBase, setApiBase } from '../../api/config'
@@ -2096,6 +2096,102 @@ it('truncates long multi-line Rollout halted causes, omits tab-bar summary and t
     await act(async () => configBtn.click())
     expect(host.textContent).toContain('version set per cluster')
     expect(host.textContent).not.toContain('{{')
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    client.clear()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('honors unknown and partial delivery counts in profile tiles without printing 0/N or 0 issues, and preserves namespaces on GitOps breadcrumb', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const unknownDetail = makeDetail({
+    name: 'unreadable-profile',
+    syncMode: 'Continuous',
+    worst: 'unknown',
+    boardState: 'unknown',
+    partial: true,
+    deliveryLabel: 'Delivery count unknown · 2 unknown',
+    counts: { total: 2, unknown: 2 },
+    targetCount: 2,
+    targetsTotal: 2,
+    targets: [
+      { ref: targetRef, state: 'unknown', features: [] },
+      { ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' }, state: 'unknown', features: [] },
+    ],
+  })
+  const partialFailDetail = makeDetail({
+    name: 'partial-fail-profile',
+    syncMode: 'Continuous',
+    worst: 'failed',
+    boardState: 'failed',
+    partial: true,
+    deliveryLabel: 'Delivery count unknown · ≥1 failed · 1 unknown',
+    counts: { total: 2, failed: 1, unknown: 1, attention: 1 },
+    targetCount: 2,
+    targetsTotal: 2,
+    targets: [
+      { ref: targetRef, state: 'failed', reason: 'chart missing', features: [] },
+      { ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' }, state: 'unknown', features: [] },
+    ],
+  })
+
+  const client = createTestClient(true)
+  client.setQueryData(
+    ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'unreadable-profile', 'fleet', '', 50, '', ''],
+    { pages: [unknownDetail], pageParams: [0] },
+  )
+  client.setQueryData(
+    ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'partial-fail-profile', 'fleet', '', 50, '', ''],
+    { pages: [partialFailDetail], pageParams: [0] },
+  )
+
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  let navigatedSearch = ''
+  const CaptureGitOps = () => {
+    navigatedSearch = useLocation().search
+    return <p>GitOps root</p>
+  }
+
+  try {
+    await act(async () => root.render(
+      <MemoryRouter key="unknown" initialEntries={[`/gitops/detail/clusterprofiles/_/unreadable-profile?apiGroup=${group}&namespaces=fleet`]}>
+        <QueryClientProvider client={client}>
+          <Routes>
+            <Route path="/gitops" element={<CaptureGitOps />} />
+            <Route path="*" element={<GitOpsView namespaces={['fleet']} onOpenResource={vi.fn()} />} />
+          </Routes>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    expect(host.textContent).toContain('Delivery unknown')
+    expect(host.textContent).not.toContain('0/2 delivered')
+    expect(host.textContent).not.toContain('0 issues')
+
+    // Partial failure keeps ≥ lower bound on failure chip
+    await act(async () => root.render(
+      <MemoryRouter key="partial-fail" initialEntries={[`/gitops/detail/clusterprofiles/_/partial-fail-profile?apiGroup=${group}&namespaces=fleet`]}>
+        <QueryClientProvider client={client}>
+          <Routes>
+            <Route path="/gitops" element={<CaptureGitOps />} />
+            <Route path="*" element={<GitOpsView namespaces={['fleet']} onOpenResource={vi.fn()} />} />
+          </Routes>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    expect(host.textContent).toContain('Delivery unknown')
+    expect(host.textContent).toContain('≥1 failed')
+    expect(host.textContent).not.toContain('0/2 delivered')
+
+    // Clicking the GitOps breadcrumb keeps ?namespaces=fleet
+    const rootLink = [...host.querySelectorAll<HTMLButtonElement>('header button')].find(el => el.textContent === 'GitOps')!
+    expect(rootLink).toBeDefined()
+    await act(async () => rootLink.click())
+    expect(host.textContent).toContain('GitOps root')
+    expect(navigatedSearch).toBe('?namespaces=fleet')
   } finally {
     await act(async () => root.unmount())
     host.remove()

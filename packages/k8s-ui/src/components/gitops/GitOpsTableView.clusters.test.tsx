@@ -158,7 +158,7 @@ it('renders semantic-toned delivery segments, profile lower-bound tooltips, sort
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const root = createRoot(host)
   const clusterNames = () => [...host.querySelectorAll('tbody a')].map(el => el.textContent)
-  const sortButton = (label: string) => [...host.querySelectorAll('thead th button')].find(el => el.textContent === label)!
+  const sortButton = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('thead th button')].find(el => el.textContent === label)!
   let activeState: string | undefined
   const renderWithTiles = async () => {
     await act(async () => root.render(
@@ -226,12 +226,12 @@ it('renders semantic-toned delivery segments, profile lower-bound tooltips, sort
     expect(segmentItems.every(el => el.className.includes('whitespace-nowrap'))).toBe(true)
     const failedSpan = [...spokeADelivery.querySelectorAll('span')].find(s => s.textContent === '2 failed')!
     const deliveredSpan = [...spokeADelivery.querySelectorAll('span')].find(s => s.textContent === '6 delivered')!
-    expect(failedSpan.className).toContain('text-red-')
-    expect(deliveredSpan.className).toContain('text-emerald-')
+    expect(failedSpan.getAttribute('data-severity')).toBe('error')
+    expect(deliveredSpan.getAttribute('data-severity')).toBe('success')
 
     const spokeBRow = [...host.querySelectorAll('tbody tr')].find(tr => tr.textContent?.includes('fleet/spoke-b'))!
     const blockedSpan = [...spokeBRow.querySelectorAll('td:nth-child(6) span')].find(s => s.textContent === '1 blocked')!
-    expect(blockedSpan.className).toContain('text-warning-text')
+    expect(blockedSpan.getAttribute('data-severity')).toBe('warning')
 
     // Profiles cell wraps ≥N and Unknown in a Tooltip trigger (cursor-help) with explanation on hover.
     vi.useFakeTimers()
@@ -274,4 +274,36 @@ it('renders semantic-toned delivery segments, profile lower-bound tooltips, sort
     host.remove()
     vi.unstubAllGlobals()
   }
+})
+
+it('shows unknown or lower-bound delivery problems KPI when ClusterSummaries or profile coverage is incomplete', () => {
+  const cleanRow: SveltosRegistrationOverview = {
+    ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-clean' },
+    registered: true,
+    ready: true,
+    connectionStatus: 'Healthy',
+    hasDeliveryProblem: false,
+  }
+  const unknownTiles = buildSveltosClusterSummaryTiles([cleanRow], {
+    coverageStatus: 'complete',
+    deliveryIncomplete: true,
+  })
+  const unknownProblems = unknownTiles.find(t => t.key === 'deliveryProblems')!
+  expect(unknownProblems.value).toBe('—')
+  expect(unknownProblems.tone).toBe('neutral')
+  expect(unknownProblems.tooltip).toContain('ClusterSummaries')
+
+  const lowerBoundTiles = buildSveltosClusterSummaryTiles([cleanRow, spokeAHealthy], {
+    coverageStatus: 'complete',
+    deliveryIncomplete: true,
+  })
+  const lowerBoundProblems = lowerBoundTiles.find(t => t.key === 'deliveryProblems')!
+  expect(lowerBoundProblems.value).toBe('≥1')
+  expect(lowerBoundProblems.tone).toBe('warning')
+  expect(lowerBoundProblems.tooltip).toContain('Lower bound')
+
+  const partialRowTiles = buildSveltosClusterSummaryTiles([{ ...cleanRow, profilesPartial: true }], {
+    coverageStatus: 'complete',
+  })
+  expect(partialRowTiles.find(t => t.key === 'deliveryProblems')!.value).toBe('—')
 })

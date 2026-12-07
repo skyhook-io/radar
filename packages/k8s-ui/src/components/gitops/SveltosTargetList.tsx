@@ -188,8 +188,25 @@ export function SveltosTargetList({
   }
 
   const selectedInTargets = selected ? targets.find(row => targetMatchesSelected(row.ref, selected)) : undefined
-  const selectedRow = pinnedTarget ?? selectedInTargets
+  const matchingPinnedTarget = pinnedTarget && (!selected || targetMatchesSelected(pinnedTarget.ref, selected))
+    ? pinnedTarget
+    : undefined
+  const selectedRow = matchingPinnedTarget ?? selectedInTargets
   const selectedKey = selectedRow ? sveltosClusterKey(selectedRow.ref) : undefined
+
+  const [prevSelectedKey, setPrevSelectedKey] = useState(selectedKey)
+  if (selectedKey !== prevSelectedKey) {
+    setPrevSelectedKey(selectedKey)
+    if (selectedKey) {
+      setToggled(current => {
+        if (!current.has(selectedKey)) return current
+        const next = new Map(current)
+        next.delete(selectedKey)
+        return next
+      })
+      setDefaults(new Set([selectedKey]))
+    }
+  }
 
   if (defaults === null && !loading) {
     const problems = targets.filter(row => PROBLEM_STATES.has(row.state))
@@ -242,15 +259,15 @@ export function SveltosTargetList({
           if (stateFilter && row.state !== stateFilter) return false
           return !needle || [sveltosTargetParam(row.ref), targetSearchText?.(row.ref)].some(text => text?.toLowerCase().includes(needle))
         })
-    if (pinnedTarget) {
-      const pinKey = sveltosClusterKey(pinnedTarget.ref)
-      return [pinnedTarget, ...base.filter(row => sveltosClusterKey(row.ref) !== pinKey)]
+    if (matchingPinnedTarget) {
+      const pinKey = sveltosClusterKey(matchingPinnedTarget.ref)
+      return [matchingPinnedTarget, ...base.filter(row => sveltosClusterKey(row.ref) !== pinKey)]
     }
     if (selectedInTargets && base.includes(selectedInTargets)) {
       return [selectedInTargets, ...base.filter(row => row !== selectedInTargets)]
     }
     return base
-  }, [needle, pinnedTarget, selectedInTargets, serverControlled, stateFilter, targetSearchText, targets])
+  }, [matchingPinnedTarget, needle, selectedInTargets, serverControlled, stateFilter, targetSearchText, targets])
 
   const page = serverControlled ? visible : visible.slice(0, shown)
   const localRemaining = serverControlled ? 0 : visible.length - page.length

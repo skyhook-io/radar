@@ -390,21 +390,32 @@ export function SveltosProfileRenderer({
   const pauseLabel = sveltosPauseLabel(facts.pauseState, facts.reconciliationLabel)
   const syncModeLabel = sveltosSyncModeLabel(facts.syncMode) || 'Not reported'
 
+  const totalTargets = delivery?.counts.total ?? 0
+  const deliveredCount = delivery?.counts.delivered ?? 0
+  const unknownCount = delivery?.counts.unknown ?? 0
+  const isPartial = Boolean(delivery?.partial)
+  const hasUnreadTargets = isPartial || unknownCount > 0
+  const deliveryUnknown = Boolean(
+    delivery && !facts.targetsNotEvaluated && !isDryRun && totalTargets > 0 &&
+    ((isPartial && deliveredCount === 0) || unknownCount === totalTargets),
+  )
+  const boundCount = (n: number) => (hasUnreadTargets && n < totalTargets ? `≥${n}` : String(n))
+
   const failedCount = delivery?.counts.failed ?? 0
   const conflictCount = (delivery?.counts.conflict ?? 0) + (delivery?.counts.wouldConflict ?? 0)
   const blockedCount = delivery?.counts.blocked ?? 0
   const waitingCount = delivery?.counts.waiting ?? 0
   const attentionTotal = failedCount + conflictCount + blockedCount + waitingCount
   const attentionParts = [
-    failedCount > 0 && `${failedCount} failed`,
-    (delivery?.counts.conflict ?? 0) > 0 && `${delivery?.counts.conflict} in conflict`,
-    (delivery?.counts.wouldConflict ?? 0) > 0 && `${delivery?.counts.wouldConflict} would conflict`,
-    blockedCount > 0 && `${blockedCount} blocked`,
-    waitingCount > 0 && `${waitingCount} waiting`,
+    failedCount > 0 && `${boundCount(failedCount)} failed`,
+    (delivery?.counts.conflict ?? 0) > 0 && `${boundCount(delivery!.counts.conflict!)} in conflict`,
+    (delivery?.counts.wouldConflict ?? 0) > 0 && `${boundCount(delivery!.counts.wouldConflict!)} would conflict`,
+    blockedCount > 0 && `${boundCount(blockedCount)} blocked`,
+    waitingCount > 0 && `${boundCount(waitingCount)} waiting`,
   ].filter(Boolean) as string[]
 
   const deliveryState = delivery?.boardState || delivery?.worst
-  const deliveredBound = delivery ? `${delivery.partial ? '≥' : ''}${delivery.counts.delivered ?? 0}/${delivery.counts.total}` : undefined
+  const deliveredBound = delivery ? `${boundCount(deliveredCount)}/${totalTargets}` : undefined
   const showRolloutTile = Boolean(facts.maxUpdate || facts.tier != null || pauseLabel || (expanded && delivery))
   const visibleTargets = delivery ? delivery.targets.slice(0, expanded ? 20 : 5) : []
 
@@ -467,21 +478,38 @@ export function SveltosProfileRenderer({
               facts.targetsNotEvaluated
                 ? 'Not evaluated'
                 : isDryRun
-                  ? pluralize(delivery.counts.total, 'cluster')
-                  : delivery.counts.total === 0
+                  ? pluralize(totalTargets, 'cluster')
+                  : totalTargets === 0
                     ? '0 clusters'
-                    : `${deliveredBound} delivered`
+                    : deliveryUnknown
+                      ? 'Delivery unknown'
+                      : `${deliveredBound} delivered`
             }
             subtitle={
-              facts.targetsNotEvaluated
-                ? 'Paused'
-                : delivery.partial
-                  ? 'Partial cluster coverage'
-                  : delivery.counts.total === 0
-                    ? 'No matching clusters'
-                    : isDryRun
-                      ? (facts.modeNote || 'Dry run · nothing applied')
-                      : undefined
+              (() => {
+                const baseSubtitle = facts.targetsNotEvaluated
+                  ? 'Paused'
+                  : deliveryUnknown
+                    ? (unknownCount > 0 ? `${pluralize(unknownCount, 'cluster')} unreadable` : 'Partial cluster coverage')
+                    : isPartial
+                      ? 'Partial cluster coverage'
+                      : totalTargets === 0
+                        ? 'No matching clusters'
+                        : isDryRun
+                          ? (facts.modeNote || 'Dry run · nothing applied')
+                          : undefined
+                if (delivery.refreshError) {
+                  return (
+                    <span className="space-y-0.5">
+                      {baseSubtitle && <span className="block">{baseSubtitle}</span>}
+                      <span className="block text-theme-text-tertiary" title={delivery.refreshError}>
+                        Couldn't refresh delivery
+                      </span>
+                    </span>
+                  )
+                }
+                return baseSubtitle
+              })()
             }
           />
           <SveltosTile
@@ -496,19 +524,27 @@ export function SveltosProfileRenderer({
                       ? SEVERITY_TEXT.warning
                       : attentionTotal > 0
                         ? 'text-theme-text-primary'
-                        : delivery.partial
+                        : hasUnreadTargets
                           ? 'text-theme-text-tertiary'
                           : SEVERITY_TEXT.success
                 }
               >
                 {attentionTotal > 0
-                  ? `${delivery.partial ? '≥' : ''}${pluralize(attentionTotal, 'cluster')}`
-                  : delivery.partial
-                    ? 'None in readable scope'
-                    : 'None'}
+                  ? `${hasUnreadTargets && attentionTotal < totalTargets ? '≥' : ''}${pluralize(attentionTotal, 'cluster')}`
+                  : unknownCount > 0 && unknownCount === totalTargets
+                    ? 'Unknown'
+                    : hasUnreadTargets
+                      ? 'None in readable scope'
+                      : 'None'}
               </span>
             }
-            subtitle={attentionParts.length > 0 ? attentionParts.join(' · ') : undefined}
+            subtitle={
+              attentionParts.length > 0
+                ? attentionParts.join(' · ')
+                : unknownCount > 0
+                  ? `${pluralize(unknownCount, 'cluster')} unreadable`
+                  : undefined
+            }
           />
         </>
       ) : (
@@ -986,6 +1022,7 @@ export function SveltosClusterRenderer({
   }
 
   const conn = sveltosClusterConnectionStatus(facts)
+  const isUnhealthyConnection = facts.connectionStatus === 'Down' || facts.ready === false || facts.disconnected
   const namespace = data?.metadata?.namespace ?? ''
   const name = data?.metadata?.name ?? ''
   const managedClusterPath = namespace && name
@@ -997,7 +1034,7 @@ export function SveltosClusterRenderer({
       })
     : undefined
 
-  const alerts = facts.failureMessage ? (
+  const alerts = facts.failureMessage && isUnhealthyConnection ? (
     <AlertBanner variant="error" className="mb-0" title="Sveltos reported a cluster failure" message={facts.failureMessage} />
   ) : undefined
 
@@ -1011,37 +1048,44 @@ export function SveltosClusterRenderer({
   ) : undefined
 
   const glance = (
-    <SveltosTileGrid fullscreen={expanded} columns={3}>
-      <SveltosTile
-        fullscreen={expanded}
-        label="Connection"
-        value={
-          <div className="flex flex-wrap items-center gap-1">
-            <Badge severity={conn.severity} size="sm">{conn.label}</Badge>
-            {facts.paused && <Badge severity="warning" size="sm">Paused</Badge>}
-          </div>
-        }
-      />
-      <SveltosTile
-        fullscreen={expanded}
-        label="Kubernetes version"
-        value={facts.kubernetesVersion || 'Not reported'}
-      />
-      <SveltosTile
-        fullscreen={expanded}
-        label="Mode"
-        value={facts.pullMode ? 'Pull' : 'Push'}
-        subtitle={
-          facts.pullMode ? (
-            facts.agentLastReportTime ? (
-              <>Agent reported <TimeValue timestamp={facts.agentLastReportTime} /></>
-            ) : (
-              'Agent report not reported'
-            )
-          ) : undefined
-        }
-      />
-    </SveltosTileGrid>
+    <div className="space-y-2">
+      <SveltosTileGrid fullscreen={expanded} columns={3}>
+        <SveltosTile
+          fullscreen={expanded}
+          label="Connection"
+          value={
+            <div className="flex flex-wrap items-center gap-1">
+              <Badge severity={conn.severity} size="sm">{conn.label}</Badge>
+              {facts.paused && <Badge severity="warning" size="sm">Paused</Badge>}
+            </div>
+          }
+        />
+        <SveltosTile
+          fullscreen={expanded}
+          label="Kubernetes version"
+          value={facts.kubernetesVersion || 'Not reported'}
+        />
+        <SveltosTile
+          fullscreen={expanded}
+          label="Mode"
+          value={facts.pullMode ? 'Pull' : 'Push'}
+          subtitle={
+            facts.pullMode ? (
+              facts.agentLastReportTime ? (
+                <>Agent reported <TimeValue timestamp={facts.agentLastReportTime} /></>
+              ) : (
+                'Agent report not reported'
+              )
+            ) : undefined
+          }
+        />
+      </SveltosTileGrid>
+      {facts.failureMessage && !isUnhealthyConnection && (
+        <p className="text-xs text-theme-text-tertiary whitespace-pre-wrap break-words">
+          Last reported failure: {facts.failureMessage}
+        </p>
+      )}
+    </div>
   )
 
   return (

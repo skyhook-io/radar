@@ -569,6 +569,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
           loading: clustersLoading,
           summaryTiles: buildSveltosClusterSummaryTiles(sveltosClusterRows, {
             coverageStatus: clusterCoverage?.inventory,
+            deliveryIncomplete: clusterCoverage?.deliveryIncomplete,
             activeState: clusterState,
             hasQuery: Boolean(clusterQuery),
             onSelectState: (nextState) => updateClusterFilter(clusterQuery, nextState),

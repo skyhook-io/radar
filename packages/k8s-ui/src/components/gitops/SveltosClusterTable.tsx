@@ -10,6 +10,7 @@ import { Tooltip } from '../ui/Tooltip'
 import { TABLE_DENSITY } from '../ui/table-density'
 import type { StatusTone } from '../ui/status-tone'
 import type { ResourceCoverage } from '../../types/resource-coverage'
+import { getSeverityText } from '../../utils/badge-colors'
 import { boundedCountLabel } from '../../utils/resource-coverage'
 import type { GitOpsSummaryTile } from './GitOpsTableView'
 import {
@@ -40,6 +41,7 @@ export function buildSveltosClusterSummaryTiles(
   rows: readonly SveltosRegistrationOverview[],
   options?: {
     coverageStatus?: ResourceCoverage['status']
+    deliveryIncomplete?: boolean
     activeState?: string
     hasQuery?: boolean
     onSelectState?: (state: SveltosClusterFilterState | undefined) => void
@@ -49,6 +51,23 @@ export function buildSveltosClusterSummaryTiles(
   const connected = rows.filter(isConnected).length
   const notConnected = rows.filter(row => Boolean(row.disconnected)).length
   const deliveryProblems = rows.filter(row => Boolean(row.hasDeliveryProblem)).length
+  const problemsIncomplete = Boolean(
+    options?.deliveryIncomplete ||
+    (options?.coverageStatus && options.coverageStatus !== 'complete') ||
+    rows.some(row => row.partial || row.profilesPartial),
+  )
+  const problemsValue: number | string = problemsIncomplete
+    ? (deliveryProblems > 0 ? `≥${deliveryProblems}` : '—')
+    : deliveryProblems
+  const problemsTooltip = problemsIncomplete
+    ? options?.deliveryIncomplete
+      ? deliveryProblems > 0
+        ? "Lower bound: Radar couldn't read all ClusterSummaries, so more clusters may have delivery problems."
+        : "Delivery problems are unknown because Radar couldn't read all ClusterSummaries."
+      : deliveryProblems > 0
+        ? 'Lower bound: cluster or profile coverage is incomplete, so more clusters may have delivery problems.'
+        : 'Delivery problems are unknown because cluster or profile coverage is incomplete.'
+    : undefined
   const activeState = options?.activeState
   const onSelectState = options?.onSelectState
   const toggle = (target: SveltosClusterFilterState) =>
@@ -82,10 +101,11 @@ export function buildSveltosClusterSummaryTiles(
     {
       key: 'deliveryProblems',
       label: 'With delivery problems',
-      value: deliveryProblems,
-      tone: 'warning',
+      value: problemsValue,
+      tone: problemsValue === '—' ? 'neutral' : 'warning',
+      tooltip: problemsTooltip,
       active: activeState === 'delivery',
-      onClick: toggle('delivery'),
+      onClick: problemsValue === '—' ? undefined : toggle('delivery'),
     },
   ]
 }
@@ -100,14 +120,7 @@ const CLUSTER_SORT_DEFAULT_DIR: Record<ClusterSortKey, SortDir> = {
   problems: 'desc',
 }
 
-const DELIVERY_SEGMENT_CLASS: Record<BadgeSeverity, string> = {
-  error: 'font-medium text-red-600 dark:text-red-400',
-  alert: 'font-medium text-orange-600 dark:text-orange-400',
-  warning: 'font-medium text-warning-text',
-  info: 'text-sky-600 dark:text-sky-400',
-  success: 'text-emerald-700 dark:text-emerald-400',
-  neutral: 'text-theme-text-secondary',
-}
+const EMPHASIZED_SEVERITIES = new Set<BadgeSeverity>(['error', 'alert', 'warning'])
 
 function clusterDisplayName(row: SveltosRegistrationOverview): string {
   return `${row.ref.namespace}/${row.ref.name}`
@@ -391,7 +404,14 @@ export function SveltosClusterTable({
                                   {' · '}
                                 </span>
                               )}
-                              <span className={clsx('whitespace-nowrap', DELIVERY_SEGMENT_CLASS[segment.severity])}>
+                              <span
+                                data-severity={segment.severity}
+                                className={clsx(
+                                  'whitespace-nowrap',
+                                  getSeverityText(segment.severity),
+                                  EMPHASIZED_SEVERITIES.has(segment.severity) && 'font-medium',
+                                )}
+                              >
                                 {segment.text}
                               </span>
                             </Fragment>

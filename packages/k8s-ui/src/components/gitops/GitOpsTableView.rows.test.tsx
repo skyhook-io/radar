@@ -304,4 +304,26 @@ describe('sveltosOverviewToGitOpsRow', () => {
       expect(match).not.toContain('>-<')
     }
   })
+
+  it('keeps Argo CD and Flux column widths unchanged when Sveltos rows are present in a mixed fleet', () => {
+    const argoRow = normalizeArgoApplication({
+      metadata: { namespace: 'argocd', name: 'guestbook' },
+      spec: {
+        project: 'default',
+        source: { repoURL: 'https://github.com/org/guestbook.git', path: 'deploy' },
+        destination: { server: 'https://prod.example.com', namespace: 'guestbook' },
+      },
+    })
+    const sveltosRow = sveltosOverviewToGitOpsRow(canaryConfig)
+    const headerRow = (html: string) => html.match(/<thead[^>]*><tr>[\s\S]*?<\/tr><\/thead>/)?.[0] ?? ''
+
+    const argoOnly = renderToStaticMarkup(
+      <GitOpsTableView rows={[argoRow]} counts={{}} onRowClick={() => {}} />,
+    )
+    const mixed = renderToStaticMarkup(
+      <GitOpsTableView rows={[argoRow, sveltosRow]} counts={{}} onRowClick={() => {}} />,
+    )
+    expect(headerRow(mixed)).toBe(headerRow(argoOnly))
+    expect(headerRow(mixed)).toContain('w-[14%]')
+  })
 })

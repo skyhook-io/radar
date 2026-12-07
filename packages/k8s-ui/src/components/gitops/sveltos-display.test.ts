@@ -14,6 +14,7 @@ import {
   isSveltosProfileKind,
   parseSveltosTargetParam,
   stripSveltosPlanSummaryNotes,
+  sveltosClusterConnectionStatus,
   sveltosClusterDeliverySegments,
   sveltosClusterProfilesTooltip,
   sveltosSyncModeLabel,
@@ -233,5 +234,28 @@ describe('sveltos-display', () => {
     expect(formatSveltosDeploysSummary({
       helmCharts: [{ repositoryName: 'podinfo', chartName: 'podinfo', chartVersion: tpl }],
     })).toBe('chart podinfo/podinfo (version set per cluster)')
+  })
+
+  it('treats ready=true with healthy connection as Connected even when an older failureMessage is present', () => {
+    expect(sveltosClusterConnectionStatus({
+      ready: true,
+      disconnected: false,
+      connectionStatus: 'Healthy',
+      failureMessage: 'Previous timeout',
+    })).toEqual({ label: 'Connected', severity: 'success', level: 'healthy', known: true })
+
+    expect(sveltosClusterConnectionStatus({
+      ready: false,
+      disconnected: true,
+      connectionStatus: 'Down',
+      failureMessage: 'API unreachable',
+    })).toEqual({ label: 'Disconnected', severity: 'error', level: 'unhealthy', known: true })
+
+    expect(sveltosClusterConnectionStatus({
+      ready: false,
+      disconnected: true,
+      connectionStatus: 'Healthy',
+      failureMessage: 'Waiting for readiness',
+    })).toEqual({ label: 'Not ready', severity: 'error', level: 'unhealthy', known: true })
   })
 })

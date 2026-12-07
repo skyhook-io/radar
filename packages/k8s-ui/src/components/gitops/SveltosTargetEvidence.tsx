@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react'
+import { clsx } from 'clsx'
 import { Badge, type BadgeSeverity } from '../ui/Badge'
 import { Collapse, CollapseChevron, useDisclosure } from '../ui/Collapse'
 import { TimeValue } from '../ui/ScheduleValue'
@@ -50,10 +51,19 @@ function Disclosure({ summary, children, defaultOpen = false }: { summary: React
 
 const objectName = (namespace: string | undefined, name: string) => [namespace, name].filter(Boolean).join('/')
 
-function PlanEntry({ entry }: { entry: SveltosPlanEntry }) {
+export function SveltosPlanEntryRow({
+  entry,
+  showSource = false,
+  className,
+}: {
+  entry: SveltosPlanEntry
+  showSource?: boolean
+  className?: string
+}) {
   const head = (
     <span className="flex min-w-0 flex-wrap items-center gap-2">
       <Badge severity={ACTION_TONE[entry.action] ?? 'neutral'} size="sm">{entry.action}</Badge>
+      {showSource && entry.source && <Badge tone="structural" size="sm">{entry.source}</Badge>}
       <span className="min-w-0 truncate text-theme-text-primary">
         <span className="text-theme-text-secondary">{entry.kind}</span>{' '}
         <span className="font-mono">{objectName(entry.namespace, entry.name)}</span>
@@ -63,7 +73,7 @@ function PlanEntry({ entry }: { entry: SveltosPlanEntry }) {
   )
   if (entry.withheld) {
     return (
-      <li className="space-y-0.5 pl-5">
+      <li className={clsx('space-y-0.5', !className && 'pl-5', className)}>
         {head}
         <p className="italic text-theme-text-secondary">
           {entry.withheld === 'secret'
@@ -85,7 +95,11 @@ function PlanEntry({ entry }: { entry: SveltosPlanEntry }) {
   ) : entry.note ? (
     <p className="whitespace-pre-wrap text-xs text-theme-text-secondary">{entry.note}</p>
   ) : undefined
-  return <li>{detail ? <Disclosure summary={head}>{detail}</Disclosure> : <div className="pl-5">{head}</div>}</li>
+  return (
+    <li className={className}>
+      {detail ? <Disclosure summary={head}>{detail}</Disclosure> : <div className={className ? undefined : 'pl-5'}>{head}</div>}
+    </li>
+  )
 }
 
 /**
@@ -261,7 +275,7 @@ export function SveltosTargetEvidence({
               )}
               {entries.length > 0 && (
                 <ul className="space-y-1">
-                  {entries.map((entry, index) => <PlanEntry key={index} entry={entry} />)}
+                  {entries.map((entry, index) => <SveltosPlanEntryRow key={index} entry={entry} />)}
                 </ul>
               )}
               {plan.truncated && (
@@ -479,7 +493,7 @@ export function SveltosPlanOverview({
                   {entries.length > 0 ? (
                     <ul className="space-y-1.5 border-t border-theme-border-subtle pt-2.5">
                       {entries.map((entry, entryIndex) => (
-                        <PlanEntry key={`${entry.source}/${entry.action}/${entry.kind}/${entry.namespace ?? ''}/${entry.name}/${entryIndex}`} entry={entry} />
+                        <SveltosPlanEntryRow key={`${entry.source}/${entry.action}/${entry.kind}/${entry.namespace ?? ''}/${entry.name}/${entryIndex}`} entry={entry} />
                       ))}
                     </ul>
                   ) : (group.entriesTotal ?? 0) > 0 && (

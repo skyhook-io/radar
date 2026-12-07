@@ -59,15 +59,24 @@ import {
 } from '../../api/sveltos'
 import { CodeViewer } from '../ui/CodeViewer'
 import { sveltosClustersLocation } from './gitops-navigation'
+import { withCrossViewParams } from '../../utils/navigation'
 
 type ClusterTab = 'Profiles' | 'Applied' | 'YAML'
 
 const linkClass = 'text-accent-text hover:underline'
 const PROBLEM_STATES = new Set<SveltosRowTargetState>(['failed', 'conflict', 'wouldConflict', 'blocked'])
 
-function profilePath(kind: string, namespace: string, name: string, target: SveltosClusterRef) {
+function profilePath(
+  kind: string,
+  namespace: string,
+  name: string,
+  target: SveltosClusterRef,
+  currentParams?: URLSearchParams,
+) {
   const path = gitOpsRouteForKind(kind, namespace, name, SVELTOS_CONFIG_GROUP)
-  return path ? `${path}&target=${encodeURIComponent(sveltosTargetParam(target))}` : undefined
+  if (!path) return undefined
+  const dest = `${path}&target=${encodeURIComponent(sveltosTargetParam(target))}`
+  return currentParams ? withCrossViewParams(dest, currentParams.toString()) : dest
 }
 
 function formatUnevaluatedProfiles(count: number): string {
@@ -86,12 +95,14 @@ function hasCoverageGap(cov: ResourceCoverage | undefined): boolean {
 
 function ClusterGlanceStrip({
   detail,
+  deliveryIncomplete,
   profilesBoundText,
   profilesTooltip,
   stateFilter,
   onSelectStateFilter,
 }: {
   detail: SveltosClusterDetailData
+  deliveryIncomplete: boolean
   profilesBoundText: string
   profilesTooltip?: string
   stateFilter: SveltosTargetState | undefined
@@ -154,6 +165,7 @@ function ClusterGlanceStrip({
             {stateEntries.map(({ state, count }) => {
               const active = stateFilter === state
               const tone = SVELTOS_STATE_TONE[state]
+              const prefix = deliveryIncomplete && state !== 'unknown' ? '≥' : ''
               return (
                 <button
                   key={state}
@@ -168,14 +180,14 @@ function ClusterGlanceStrip({
                   )}
                 >
                   <StatusDot tone={tone.dot} />
-                  <span>{count} {SVELTOS_STATE_LABEL[state].toLowerCase()}</span>
+                  <span>{prefix}{count} {SVELTOS_STATE_LABEL[state].toLowerCase()}</span>
                 </button>
               )
             })}
           </div>
         ) : (
           <div className="mt-1.5 text-sm font-semibold text-theme-text-secondary">
-            {reg.profilesPartial ? 'Unknown' : '—'}
+            {deliveryIncomplete ? 'Unknown' : '—'}
           </div>
         )}
       </div>
@@ -275,6 +287,7 @@ export function SveltosClusterDetail({
   }, [profilesPartial, unevaluatedProfiles])
 
   const labelEntries = Object.entries(reg?.labels ?? {})
+  const deliveryIncomplete = Boolean(reg?.partial || reg?.profilesPartial || unread.length > 0)
   const worstDelivery = sveltosWorstDeliveryState(reg?.counts)
 
   const headerBadges = reg ? (
@@ -282,7 +295,7 @@ export function SveltosClusterDetail({
       <SveltosClusterConnectionBadges registration={reg} />
       {worstDelivery && (
         <Badge severity={SVELTOS_STATE_TONE[worstDelivery.state].badge} size="sm">
-          {worstDelivery.count} {SVELTOS_STATE_LABEL[worstDelivery.state].toLowerCase()}
+          {deliveryIncomplete && worstDelivery.state !== 'unknown' ? '≥' : ''}{worstDelivery.count} {SVELTOS_STATE_LABEL[worstDelivery.state].toLowerCase()}
         </Badge>
       )}
     </>
@@ -398,7 +411,7 @@ export function SveltosClusterDetail({
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-theme-base">
       <GitOpsDetailHeader
-        onNavigateRoot={() => navigate('/gitops')}
+        onNavigateRoot={() => navigate(withCrossViewParams('/gitops', searchParams.toString()))}
         breadcrumbs={[{
           label: 'Clusters',
           onClick: () => navigate(sveltosClustersLocation(searchParams)),
@@ -500,6 +513,7 @@ export function SveltosClusterDetail({
                 <>
                   <ClusterGlanceStrip
                     detail={detail}
+                    deliveryIncomplete={deliveryIncomplete}
                     profilesBoundText={profilesBoundText}
                     profilesTooltip={profilesTooltip}
                     stateFilter={stateFilter}
@@ -669,7 +683,8 @@ function ClusterProfileRow({
   onToggle: () => void
   onOpenResource?: (resource: SelectedResource) => void
 }) {
-  const path = profilePath(profile.kind, profile.namespace, profile.name, target)
+  const [searchParams] = useSearchParams()
+  const path = profilePath(profile.kind, profile.namespace, profile.name, target, searchParams)
   const [whyOpen, setWhyOpen] = useState(false)
   const whyDisclosure = useDisclosure(whyOpen)
 
@@ -741,6 +756,7 @@ function ClusterProfileDeliveryDiagnostics({
   onOpenResource?: (resource: SelectedResource) => void
 }) {
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
   const kindPlural = profile.kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
   const dryRun = profile.syncMode === 'DryRun'
   const evidenceQuery = useSveltosTargetEvidence(
@@ -750,6 +766,20 @@ function ClusterProfileDeliveryDiagnostics({
     sveltosTargetParam(target),
   )
   const resolved = evidenceQuery.target
+  const unsupportedNote =
+    evidenceQuery.support === 'unsupported' || isRadarFeatureUnsupported(evidenceQuery.error)
+      ? (() => {
+          const req = evidenceQuery.error instanceof RadarFeatureUnsupportedError
+            ? evidenceQuery.error.radarUpgrade
+            : evidenceQuery.upgrade
+          return req
+            ? radarUpgradeNoteText(req)
+            : dryRun
+              ? 'this cluster runs a Radar that predates dry-run plans.'
+              : 'this cluster runs a Radar that predates applied-object details.'
+        })()
+      : undefined
+  const evidenceError = unsupportedNote ? undefined : evidenceQuery.error?.message
 
   const summaryAction = profile.summaryRef && onOpenResource ? (
     <button
@@ -808,7 +838,7 @@ function ClusterProfileDeliveryDiagnostics({
             }}
             paused={profile.paused}
             onOpenDependency={dep => {
-              const route = profilePath(profile.kind, profile.namespace, dep, target)
+              const route = profilePath(profile.kind, profile.namespace, dep, target, searchParams)
               if (route) navigate(route)
             }}
             summaryAction={summaryAction}
@@ -829,6 +859,8 @@ function ClusterProfileDeliveryDiagnostics({
           rolloutPosition={resolved.rolloutPosition}
           applied={resolved.applied}
           plan={resolved.plan}
+          error={evidenceError}
+          unsupportedNote={unsupportedNote}
           renderAppliedResource={renderAppliedResource}
         />
       </div>
@@ -841,11 +873,16 @@ function ClusterProfileDeliveryDiagnostics({
     <div className="space-y-2 text-xs">
       {profile.reason && (
         isProblem ? (
-          <div className="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-semibold text-red-600 dark:text-red-400">{profile.name}</span>
-              <SveltosTargetBadge state={profile.state} />
-            </div>
+          <AlertBanner
+            variant="error"
+            className="mb-0"
+            title={
+              <span className="inline-flex flex-wrap items-center gap-2 text-xs font-semibold">
+                <span>{profile.name}</span>
+                <SveltosTargetBadge state={profile.state} />
+              </span>
+            }
+          >
             <p className="mt-1 whitespace-pre-wrap break-words font-mono text-[11px] text-theme-text-primary">
               {profile.reason}
             </p>
@@ -854,7 +891,7 @@ function ClusterProfileDeliveryDiagnostics({
                 Last reconciled <TimeValue timestamp={profile.lastApplied} />
               </p>
             )}
-          </div>
+          </AlertBanner>
         ) : (
           <p className="text-theme-text-secondary">{profile.reason}</p>
         )
@@ -877,6 +914,14 @@ function ClusterProfileDeliveryDiagnostics({
       {evidenceQuery.isLoading && (
         <p className="text-theme-text-tertiary">Loading detailed delivery diagnostics…</p>
       )}
+      {(unsupportedNote || evidenceError) && (
+        <SveltosTargetEvidence
+          target={target}
+          dryRun={dryRun}
+          error={evidenceError}
+          unsupportedNote={unsupportedNote}
+        />
+      )}
       {summaryAction && <div className="pt-0.5">{summaryAction}</div>}
     </div>
   )
@@ -893,6 +938,7 @@ function ClusterAppliedTab({
   target: SveltosClusterRef
   onOpenResource?: (resource: SelectedResource) => void
 }) {
+  const [searchParams] = useSearchParams()
   const appliedUnsupported =
     appliedQuery.support === 'unsupported' || isRadarFeatureUnsupported(appliedQuery.error)
   const appliedUpgrade = appliedQuery.error instanceof RadarFeatureUnsupportedError
@@ -988,11 +1034,17 @@ function ClusterAppliedTab({
       ) : (
         <ul className="space-y-3">
           {groups.map(group => {
-            const path = profilePath(group.kind, group.namespace ?? '', group.name, target)
+            const path = profilePath(group.kind, group.namespace ?? '', group.name, target, searchParams)
             const resourceCount = group.resourcesTotal ?? group.resources?.length ?? 0
             const chartCount = group.chartsTotal ?? group.charts?.length ?? 0
+            const totalRecorded = resourceCount + chartCount
+            const recordedSummary = [
+              chartCount > 0 && pluralize(chartCount, 'Helm release'),
+              resourceCount > 0 && pluralize(resourceCount, 'object'),
+            ].filter(Boolean).join(' · ')
             const hasItems = (group.resources?.length ?? 0) + (group.charts?.length ?? 0) > 0
             const groupState = group.state ?? 'recorded'
+            const cutByBudget = groupState === 'recorded' && !hasItems && (totalRecorded > 0 || Boolean(group.truncated))
 
             return (
               <li
@@ -1006,12 +1058,9 @@ function ClusterAppliedTab({
                       {group.kind}{group.namespace && ` · ${group.namespace}`}
                     </span>
                   </div>
-                  {groupState === 'recorded' && (resourceCount + chartCount > 0) && (
+                  {groupState === 'recorded' && totalRecorded > 0 && (
                     <span className="text-xs text-theme-text-tertiary">
-                      {[
-                        chartCount > 0 && pluralize(chartCount, 'Helm release'),
-                        resourceCount > 0 && pluralize(resourceCount, 'object'),
-                      ].filter(Boolean).join(' · ')}
+                      {recordedSummary}
                     </span>
                   )}
                   {groupState === 'ownerMismatch' && (
@@ -1030,7 +1079,17 @@ function ClusterAppliedTab({
                   <p className="text-xs text-theme-text-secondary">
                     Radar couldn't read the applied record{group.unavailable ? `: ${group.unavailable}` : '.'}
                   </p>
-                ) : groupState === 'noConfiguration' || groupState === 'noProfileGroup' || !hasItems ? (
+                ) : groupState === 'noConfiguration' || groupState === 'noProfileGroup' ? (
+                  <p className="text-xs text-theme-text-tertiary">
+                    Sveltos recorded nothing for this profile here.
+                  </p>
+                ) : cutByBudget ? (
+                  <p className="text-xs text-theme-text-tertiary">
+                    {totalRecorded > 0
+                      ? `${recordedSummary} recorded; not shown here because the response was shortened.`
+                      : 'Applied objects were not shown here because the response was shortened.'}
+                  </p>
+                ) : !hasItems ? (
                   <p className="text-xs text-theme-text-tertiary">
                     Sveltos recorded nothing for this profile here.
                   </p>
@@ -1043,7 +1102,7 @@ function ClusterAppliedTab({
                   />
                 )}
 
-                {group.truncated && (
+                {group.truncated && !cutByBudget && (
                   <p className="text-xs text-theme-text-tertiary">
                     Applied list for this profile was shortened to fit the response size limit.
                   </p>

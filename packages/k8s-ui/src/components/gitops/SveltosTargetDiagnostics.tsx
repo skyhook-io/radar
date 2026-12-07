@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { clsx } from 'clsx'
+import { SEVERITY_BORDER } from '../../utils/badge-colors'
 import { Badge, type BadgeSeverity } from '../ui/Badge'
 import { TimeValue } from '../ui/ScheduleValue'
 import { AlertBanner, Property } from '../ui/drawer-components'
@@ -70,7 +71,7 @@ function FeatureDriftNote({ feature }: { feature: SveltosFeatureDetail }) {
         'rounded-md border px-2.5 py-1.5 text-xs',
         drift.reconciled
           ? 'border-theme-border bg-theme-base text-theme-text-secondary'
-          : 'border-amber-500/30 bg-amber-500/10 text-theme-text-primary',
+          : clsx(SEVERITY_BORDER.warning, 'bg-theme-surface text-theme-text-primary'),
       )}
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -130,18 +131,19 @@ export function SveltosTargetDiagnostics({
   return (
     <div className="space-y-2.5">
       {failingFeatures.map(feature => (
-        <div
+        <AlertBanner
           key={`fail-${feature.featureID}`}
-          className="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-semibold text-red-600 dark:text-red-400">{feature.featureID}</span>
+          variant="error"
+          className="mb-0"
+          title={
+            <span className="inline-flex flex-wrap items-center gap-2 text-xs font-semibold">
+              <span>{feature.featureID}</span>
               <Badge severity={featureBadgeSeverity(feature)} size="sm">
                 {feature.status || 'Failed'}
               </Badge>
-            </div>
-          </div>
+            </span>
+          }
+        >
           {(feature.failureMessage || feature.failureReason) && (
             <p className="mt-1 whitespace-pre-wrap break-words font-mono text-[11px] text-theme-text-primary">
               {feature.failureMessage || feature.failureReason}
@@ -164,31 +166,24 @@ export function SveltosTargetDiagnostics({
               <FeatureDriftNote feature={feature} />
             </div>
           )}
-        </div>
+        </AlertBanner>
       ))}
 
       {problemReleases.map(release => {
         const isWarnOnly = release.status === 'Would conflict' && !release.failureMessage
         const message = release.conflictMessage || (!release.repeatsFeatureFailure ? release.failureMessage : undefined)
         return (
-          <div
+          <AlertBanner
             key={`rel-prob-${release.releaseNamespace}/${release.releaseName}`}
-            className={clsx(
-              'rounded-md border px-3 py-2 text-xs',
-              isWarnOnly ? 'border-amber-500/30 bg-amber-500/10' : 'border-red-500/30 bg-red-500/10',
-            )}
-          >
-            <div className="flex flex-wrap items-center gap-2">
-              <span
-                className={clsx(
-                  'font-mono font-semibold',
-                  isWarnOnly ? 'text-warning-text' : 'text-red-600 dark:text-red-400',
-                )}
-              >
-                {release.releaseNamespace}/{release.releaseName}
+            variant={isWarnOnly ? 'warning' : 'error'}
+            className="mb-0"
+            title={
+              <span className="inline-flex flex-wrap items-center gap-2 text-xs font-semibold">
+                <span className="font-mono">{release.releaseNamespace}/{release.releaseName}</span>
+                <Badge severity={releaseBadgeSeverity(release)} size="sm">{release.status}</Badge>
               </span>
-              <Badge severity={releaseBadgeSeverity(release)} size="sm">{release.status}</Badge>
-            </div>
+            }
+          >
             {message && (
               <p className="mt-1 whitespace-pre-wrap break-words font-mono text-[11px] text-theme-text-primary">
                 {message}
@@ -200,7 +195,7 @@ export function SveltosTargetDiagnostics({
                 {release.latestVersion && <span>Latest available {release.latestVersion}</span>}
               </div>
             )}
-          </div>
+          </AlertBanner>
         )
       })}
 

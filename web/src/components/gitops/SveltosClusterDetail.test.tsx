@@ -879,3 +879,67 @@ it('shows shared header breadcrumbs, worst delivery badge, Labels disclosure, Op
     await page.cleanup()
   }
 })
+
+it('preserves lower-bound ≥ on managed-cluster header badge and Delivery tile when profiles coverage is partial', async () => {
+  const page = await renderCluster({ name: 'spoke-b', denyProfiles: true })
+  try {
+    await page.contains('Partial profile coverage')
+    const headerText = page.host.querySelector('header')?.textContent ?? ''
+    expect(headerText).toContain('≥1 failed')
+    expect(page.host.textContent).toContain('≥1 blocked')
+  } finally {
+    await page.cleanup()
+  }
+})
+
+it('shows budget-shortened message instead of recorded nothing when an Applied group has nonzero total but zero returned rows', async () => {
+  const page = await renderCluster({
+    appliedOverride: {
+      applied: [
+        {
+          kind: 'ClusterProfile',
+          name: 'big-app',
+          state: 'recorded',
+          resources: [],
+          charts: [],
+          resourcesTotal: 5,
+          truncated: true,
+        },
+      ],
+      appliedTruncated: true,
+      coverage: {
+        clusterconfigurations: complete(fleetScope),
+      },
+    },
+  })
+  try {
+    await page.contains('In conflict')
+    await page.click('Applied')
+    await page.contains('5 objects recorded; not shown here because the response was shortened.')
+    expect(page.host.textContent).not.toContain('Sveltos recorded nothing for this profile here.')
+  } finally {
+    await page.cleanup()
+  }
+})
+
+it('shows upgrade note and read-error state in expanded managed-cluster profile rows when evidence is unsupported or fails', async () => {
+  const unsupportedPage = await renderCluster({ sveltosEvidence: false })
+  try {
+    await unsupportedPage.contains('In conflict')
+    const expandBtn = unsupportedPage.host.querySelector<HTMLButtonElement>('button[aria-label*="canary-config"]')!
+    await act(async () => expandBtn.click())
+    await unsupportedPage.contains('Applied objects unavailable:')
+  } finally {
+    await unsupportedPage.cleanup()
+  }
+
+  const failingPage = await renderCluster({ sveltosEvidence: true })
+  try {
+    await failingPage.contains('In conflict')
+    const expandBtn = failingPage.host.querySelector<HTMLButtonElement>('button[aria-label*="canary-config"]')!
+    await act(async () => expandBtn.click())
+    await failingPage.contains('Applied objects unavailable:')
+  } finally {
+    await failingPage.cleanup()
+  }
+})

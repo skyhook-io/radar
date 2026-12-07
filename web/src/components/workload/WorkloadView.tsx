@@ -65,6 +65,7 @@ import {
   relatedResourcePath,
   buildWorkloadPath,
   namespacesFromSearch,
+  withCrossViewParams,
   type NavigateToResource,
 } from '../../utils/navigation'
 import {
@@ -811,8 +812,14 @@ export function WorkloadView({
         queryKey: ['workload-source', getApiBase(), apiKind.toLowerCase(), namespace, name],
         type: 'active',
       }),
+      ...(isSveltosProfileKind(apiKind.toLowerCase(), identityGroup) ? [
+        queryClient.refetchQueries({
+          queryKey: ['sveltos', 'profile', getApiBase(), apiKind, namespace, name],
+          type: 'active',
+        }),
+      ] : []),
     ])
-  }, [apiKind, effectiveGroup, name, namespace, queryClient, refetchResource, resource?.metadata?.uid, resource?.spec?.clusterSelector, onRefresh])
+  }, [apiKind, effectiveGroup, identityGroup, name, namespace, queryClient, refetchResource, resource?.metadata?.uid, resource?.spec?.clusterSelector, onRefresh])
   const podWorkloadOwner = useMemo(
     () => podWorkloadOwnerFromRelationships(apiKind, namespace, relationships, resource),
     [apiKind, namespace, relationships, resource],
@@ -827,38 +834,6 @@ export function WorkloadView({
   )
   const certificateInfo = resourceResponse?.certificateInfo
   const certificateSigningRequest = resourceResponse?.certificateSigningRequest
-  const isSveltosProfileResource = isSveltosProfileKind(apiKind.toLowerCase(), identityGroup)
-  const sveltosProfileDetailQuery = useSveltosProfileDetail(
-    apiKind,
-    namespace,
-    name,
-    { limit: 20 },
-    { enabled: isSveltosProfileResource && rest.active !== false },
-  )
-  const sveltosProfileDelivery = useMemo<SveltosProfileDeliverySummary | undefined>(() => {
-    const page = sveltosProfileDetailQuery.data?.pages[0]
-    if (!isSveltosProfileResource || !page) return undefined
-    return {
-      counts: page.counts,
-      worst: page.worst,
-      boardState: page.boardState,
-      deliveryLabel: page.deliveryLabel,
-      partial: page.partial,
-      rolloutHalted: Boolean(page.rolloutHaltedBy && page.rolloutHaltedBy.length > 0),
-      rolloutHaltedBy: page.rolloutHaltedBy,
-      targetsTotal: page.targetsTotal,
-      targets: page.targets.map(target => ({
-        ref: target.ref,
-        state: target.state,
-        reason: firstSveltosReasonLine(target.reason),
-      })),
-    }
-  }, [isSveltosProfileResource, sveltosProfileDetailQuery.data])
-  const sveltosFacts = useMemo<SveltosResourceFacts | undefined>(() => {
-    const base = resourceResponse?.sveltos
-    if (!sveltosProfileDelivery) return base
-    return { ...base, delivery: sveltosProfileDelivery }
-  }, [resourceResponse?.sveltos, sveltosProfileDelivery])
   const hpaDiagnosis = resourceResponse?.hpaDiagnosis
   const activeImageTargetOwnership = useMemo(
     () =>
@@ -1145,8 +1120,8 @@ export function WorkloadView({
     [navigateRouter, searchParams],
   )
   const handleNavigateGitOpsPath = useCallback(
-    (path: string) => navigateRouter(path),
-    [navigateRouter],
+    (path: string) => navigateRouter(withCrossViewParams(path, searchParams.toString())),
+    [navigateRouter, searchParams],
   )
   // Offered for the kinds the traffic map draws as one node, and only once a
   // traffic source is known to be available on this cluster. A Job something
@@ -1429,6 +1404,45 @@ export function WorkloadView({
   const workloadPodsQuery = useWorkloadPods(supportsWorkloadPods ? apiKind : '', namespace, name)
   const workloadSourceSupported = Boolean(namespace) && supportsWorkloadSource(apiKind, effectiveGroup)
   const workloadSourceVisible = expanded ? migratedTab === 'overview' : drawerView === 'overview'
+  const isSveltosProfileResource = isSveltosProfileKind(apiKind.toLowerCase(), identityGroup)
+  const sveltosProfileDetailQuery = useSveltosProfileDetail(
+    apiKind,
+    namespace,
+    name,
+    { limit: 20 },
+    {
+      enabled: isSveltosProfileResource && rest.active !== false && workloadSourceVisible,
+      refetchInterval: false,
+      refetchOnMount: 'always',
+    },
+  )
+  const sveltosProfileDelivery = useMemo<SveltosProfileDeliverySummary | undefined>(() => {
+    const page = sveltosProfileDetailQuery.data?.pages[0]
+    if (!isSveltosProfileResource || !page) return undefined
+    return {
+      counts: page.counts,
+      worst: page.worst,
+      boardState: page.boardState,
+      deliveryLabel: page.deliveryLabel,
+      partial: page.partial,
+      rolloutHalted: Boolean(page.rolloutHaltedBy && page.rolloutHaltedBy.length > 0),
+      rolloutHaltedBy: page.rolloutHaltedBy,
+      targetsTotal: page.targetsTotal,
+      targets: page.targets.map(target => ({
+        ref: target.ref,
+        state: target.state,
+        reason: firstSveltosReasonLine(target.reason),
+      })),
+      refreshError: sveltosProfileDetailQuery.isError
+        ? (sveltosProfileDetailQuery.error?.message || "Couldn't refresh delivery")
+        : undefined,
+    }
+  }, [isSveltosProfileResource, sveltosProfileDetailQuery.data, sveltosProfileDetailQuery.isError, sveltosProfileDetailQuery.error])
+  const sveltosFacts = useMemo<SveltosResourceFacts | undefined>(() => {
+    const base = resourceResponse?.sveltos
+    if (!sveltosProfileDelivery) return base
+    return { ...base, delivery: sveltosProfileDelivery }
+  }, [resourceResponse?.sveltos, sveltosProfileDelivery])
   const workloadSourceEnabled =
     workloadSourceSupported &&
     Boolean(resource) &&

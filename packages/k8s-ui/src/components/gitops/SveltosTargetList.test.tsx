@@ -1,5 +1,8 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   SVELTOS_CAPI_GROUP,
   SVELTOS_CLUSTER_GROUP,
@@ -280,5 +283,51 @@ describe('SveltosTargetList', () => {
       renderTargetSummary: target => target.summaryRef ? <button type="button">Open ClusterSummary ({target.summaryRef.name})</button> : null,
     })
     expect(html).toContain('Open ClusterSummary (podinfo-sveltos-spoke-b)')
+  })
+
+  it('expands a pinned target when it arrives asynchronously after placeholder rows', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const root = createRoot(host)
+    try {
+      // Initial render filtered to spoke-a (delivered, starts collapsed).
+      await act(async () => root.render(
+        <SveltosTargetList
+          paused={false}
+          targets={[spokeA]}
+          renderTarget={ref => <span>{ref.name}</span>}
+        />,
+      ))
+      expect(host.querySelector('button[aria-expanded="true"]')).toBeNull()
+
+      // User clicks spoke-b in Plan overview; placeholderData still holds spoke-a while loading is false.
+      await act(async () => root.render(
+        <SveltosTargetList
+          paused={false}
+          targets={[spokeA]}
+          selected="fleet/spoke-b"
+          renderTarget={ref => <span>{ref.name}</span>}
+        />,
+      ))
+
+      // Server returns pinnedTarget=spoke-b; spoke-b must arrive at the top and expanded.
+      await act(async () => root.render(
+        <SveltosTargetList
+          paused={false}
+          targets={[spokeA]}
+          selected="fleet/spoke-b"
+          pinnedTarget={spokeB}
+          renderTarget={ref => <span>{ref.name}</span>}
+        />,
+      ))
+      const toggle = host.querySelector<HTMLButtonElement>('button[aria-label*="fleet/spoke-b"]')!
+      expect(toggle).not.toBeNull()
+      expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+      vi.unstubAllGlobals()
+    }
   })
 })

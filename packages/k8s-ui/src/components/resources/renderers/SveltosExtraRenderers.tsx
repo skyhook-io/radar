@@ -14,10 +14,11 @@ import {
   type SveltosAppliedChart,
   type SveltosAppliedResource,
   type SveltosClusterRef,
+  type SveltosPlanEntry,
+  type SveltosReportDrawerFacts,
 } from '../../gitops/sveltos-display'
-import { SveltosAppliedList } from '../../gitops/SveltosTargetEvidence'
-import { DiffLine } from '../../shared/UnifiedDiff'
-import { Badge, type BadgeSeverity } from '../../ui/Badge'
+import { SveltosAppliedList, SveltosPlanEntryRow } from '../../gitops/SveltosTargetEvidence'
+import { Badge } from '../../ui/Badge'
 import { Collapse, CollapseChevron, useDisclosure } from '../../ui/Collapse'
 import { KeyValueBadgeList, LabelSelectorDisplay, Property, PropertyList, ResourceLink } from '../../ui/drawer-components'
 import { SveltosTargetLink } from './SveltosRenderers'
@@ -27,17 +28,6 @@ type Navigate = (ref: ResourceRef) => void
 
 const SECRET_DIFF_WITHHELD = 'Radar withheld this diff: it holds the contents of a Secret.'
 const VALUES_DIFF_WITHHELD = 'Radar withheld this values diff: rendered Helm values can include data read from Secrets.'
-
-const REPORT_ACTION_TONE: Record<string, BadgeSeverity> = {
-  Create: 'info',
-  Install: 'info',
-  Update: 'warning',
-  'Update Values': 'warning',
-  Upgrade: 'warning',
-  Delete: 'alert',
-  Conflict: 'error',
-  Error: 'error',
-}
 
 const REPORT_ACTION_LABEL: Record<string, string> = {
   Create: 'create',
@@ -123,31 +113,6 @@ function CollapsedCodeDisclosure({ label, code }: { label: string; code: string 
         <pre className="mt-1.5 overflow-x-auto rounded border border-theme-border bg-theme-base p-2 font-mono text-[11px] text-theme-text-primary whitespace-pre">
           {code}
         </pre>
-      </Collapse>
-    </div>
-  )
-}
-
-function ReportDiffDisclosure({ summary, diff }: { summary: ReactNode; diff: string }) {
-  const [open, setOpen] = useState(false)
-  const { panelId, buttonProps } = useDisclosure(open)
-  return (
-    <div>
-      <button
-        type="button"
-        {...buttonProps}
-        onClick={() => setOpen(v => !v)}
-        className="flex w-full items-center gap-1.5 text-left text-xs text-theme-text-secondary hover:text-theme-text-primary transition-colors"
-      >
-        <CollapseChevron open={open} className="h-3.5 w-3.5 shrink-0" />
-        {summary}
-      </button>
-      <Collapse open={open} id={panelId} mountLazily>
-        <div className="mt-1.5 ml-5 overflow-x-auto rounded border border-theme-border bg-theme-base p-2 font-mono text-[11px]">
-          {diff.split('\n').map((line, index) => (
-            <DiffLine key={index} line={line} />
-          ))}
-        </div>
       </Collapse>
     </div>
   )
@@ -401,38 +366,26 @@ export function SveltosClusterConfigurationRenderer({
 // ClusterReport (config.projectsveltos.io — NOT openreports.io)
 // ============================================================================
 
-interface ParsedReportEntry {
-  source: 'Helm' | 'Resources' | 'Kustomize'
-  action: string
-  kind: string
-  namespace?: string
-  name: string
-  version?: string
-  diff?: string
-  note?: string
-  withheld?: string
-}
-
 function classifyReportMessage(
   message: string | undefined,
   isCoreSecret: boolean,
   isRelease: boolean,
-): Pick<ParsedReportEntry, 'diff' | 'note' | 'withheld'> {
+): Pick<SveltosPlanEntry, 'diff' | 'note' | 'withheld'> {
   if (!message) return {}
-  if (message === SECRET_DIFF_WITHHELD) return { withheld: SECRET_DIFF_WITHHELD }
-  if (message === VALUES_DIFF_WITHHELD) return { withheld: VALUES_DIFF_WITHHELD }
+  if (message === SECRET_DIFF_WITHHELD) return { withheld: 'secret' }
+  if (message === VALUES_DIFF_WITHHELD) return { withheld: 'values' }
   if (message.trimStart().startsWith('--- ')) {
-    if (isCoreSecret) return { withheld: SECRET_DIFF_WITHHELD }
-    if (isRelease) return { withheld: VALUES_DIFF_WITHHELD }
+    if (isCoreSecret) return { withheld: 'secret' }
+    if (isRelease) return { withheld: 'values' }
     return { diff: message }
   }
   return { note: message }
 }
 
-function extractClusterReportEntries(data: any): ParsedReportEntry[] {
+function extractClusterReportEntries(data: any): SveltosPlanEntry[] {
   const status = data?.status
   if (!status || typeof status !== 'object') return []
-  const out: ParsedReportEntry[] = []
+  const out: SveltosPlanEntry[] = []
 
   const pushResourceReports = (source: 'Helm' | 'Resources' | 'Kustomize', raw: unknown) => {
     if (!Array.isArray(raw)) return
@@ -448,6 +401,7 @@ function extractClusterReportEntries(data: any): ParsedReportEntry[] {
       out.push({
         source,
         action,
+        group,
         kind: kind || 'Resource',
         namespace: typeof res.namespace === 'string' && res.namespace ? res.namespace : undefined,
         name: typeof res.name === 'string' ? res.name : '',
@@ -480,7 +434,7 @@ function extractClusterReportEntries(data: any): ParsedReportEntry[] {
   return out
 }
 
-function summarizeReportActions(entries: readonly ParsedReportEntry[]): string {
+function summarizeReportActions(entries: readonly SveltosPlanEntry[]): string {
   if (entries.length === 0) return 'Not reported yet'
   const order: string[] = []
   const counts = new Map<string, number>()
@@ -508,6 +462,7 @@ export function getSveltosClusterReportStatus(data: any): { text: string; color:
 
 export function SveltosClusterReportRenderer({
   data,
+  facts,
   expanded,
   sidebar,
   extraFooter,
@@ -515,6 +470,7 @@ export function SveltosClusterReportRenderer({
   onNavigateGitOpsPath,
 }: {
   data: any
+  facts?: SveltosReportDrawerFacts
   expanded?: boolean
   sidebar?: ReactNode
   extraFooter?: ReactNode
@@ -530,6 +486,7 @@ export function SveltosClusterReportRenderer({
   const owner = ownerProfileFromMetadata(data)
   const entries = extractClusterReportEntries(data)
   const actionSummary = summarizeReportActions(entries)
+  const structureOnly = facts?.detail === 'structure'
   const planPath = owner
     ? sveltosProfileGitOpsPath(owner.kind, owner.namespace, owner.name, clusterRef)
     : undefined
@@ -595,43 +552,29 @@ export function SveltosClusterReportRenderer({
       actions={actions}
       glance={glance}
     >
-      <SveltosCard title="Reported changes" icon={FileDiff} fullscreen={expanded}>
+      <SveltosCard
+        title="Reported changes"
+        icon={FileDiff}
+        fullscreen={expanded}
+        headerRight={structureOnly ? <Badge tone="note" size="sm">Structure only</Badge> : undefined}
+      >
+        {structureOnly && (
+          <p className="mb-2 text-xs text-theme-text-secondary">
+            Diffs need access to ClusterReports.
+          </p>
+        )}
         {entries.length === 0 ? (
           <p className="text-xs text-theme-text-tertiary">No dry-run entries recorded yet.</p>
         ) : (
           <ul className="space-y-2">
-            {entries.map((entry, index) => {
-              const targetLabel = [entry.namespace, entry.name].filter(Boolean).join('/')
-              const head = (
-                <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-                  <Badge severity={REPORT_ACTION_TONE[entry.action] ?? 'neutral'} size="sm">
-                    {entry.action}
-                  </Badge>
-                  <Badge tone="structural" size="sm">{entry.source}</Badge>
-                  <span className="text-theme-text-primary font-medium">{entry.kind}</span>
-                  {targetLabel && <span className="font-mono text-theme-text-secondary break-all">{targetLabel}</span>}
-                  {entry.version && <Badge tone="structural" size="sm">{entry.version}</Badge>}
-                </span>
-              )
-              return (
-                <li
-                  key={`${entry.source}/${entry.action}/${entry.kind}/${entry.namespace ?? ''}/${entry.name}/${index}`}
-                  className="card-inner space-y-1.5 text-xs"
-                >
-                  {entry.diff ? (
-                    <ReportDiffDisclosure summary={head} diff={entry.diff} />
-                  ) : (
-                    <div>{head}</div>
-                  )}
-                  {entry.withheld && (
-                    <p className="italic text-theme-text-secondary">{entry.withheld}</p>
-                  )}
-                  {entry.note && (
-                    <p className="whitespace-pre-wrap break-words text-theme-text-secondary">{entry.note}</p>
-                  )}
-                </li>
-              )
-            })}
+            {entries.map((entry, index) => (
+              <SveltosPlanEntryRow
+                key={`${entry.source}/${entry.action}/${entry.kind}/${entry.namespace ?? ''}/${entry.name}/${index}`}
+                entry={entry}
+                showSource
+                className="card-inner text-xs"
+              />
+            ))}
           </ul>
         )}
       </SveltosCard>
@@ -780,6 +723,84 @@ export function SveltosClusterSetRenderer({
 // Classifier (lib.projectsveltos.io)
 // ============================================================================
 
+interface ClassifierClusterRow {
+  key: string
+  ref?: SveltosClusterRef
+  matched: boolean
+  status?: string
+  failureMessage?: string
+  managedLabels: string[]
+  unManagedLabels: { key: string; failureMessage?: string }[]
+}
+
+function mergeClassifierClusterStatuses(matchedStatuses: any[], clusterInfo: any[]): ClassifierClusterRow[] {
+  const byKey = new Map<string, ClassifierClusterRow>()
+  const rows: ClassifierClusterRow[] = []
+
+  const getOrCreate = (ref: SveltosClusterRef | undefined, fallbackKey: string): ClassifierClusterRow => {
+    const key = ref ? sveltosClusterKey(ref) : fallbackKey
+    const existing = byKey.get(key)
+    if (existing) return existing
+    const created: ClassifierClusterRow = {
+      key,
+      ref,
+      matched: false,
+      managedLabels: [],
+      unManagedLabels: [],
+    }
+    byKey.set(key, created)
+    rows.push(created)
+    return created
+  }
+
+  for (let i = 0; i < clusterInfo.length; i++) {
+    const info = clusterInfo[i]
+    if (!info || typeof info !== 'object') continue
+    const ref = clusterRefFromObjectRef(info.cluster ?? info.clusterRef)
+    const row = getOrCreate(ref, `info-${i}`)
+    if (typeof info.status === 'string' && info.status) row.status = info.status
+    if (typeof info.failureMessage === 'string' && info.failureMessage) row.failureMessage = info.failureMessage
+  }
+
+  for (let i = 0; i < matchedStatuses.length; i++) {
+    const entry = matchedStatuses[i]
+    if (!entry || typeof entry !== 'object') continue
+    const ref = clusterRefFromObjectRef(entry.clusterRef ?? entry.cluster)
+    const row = getOrCreate(ref, `match-${i}`)
+    row.matched = true
+    if (Array.isArray(entry.managedLabels)) {
+      for (const label of entry.managedLabels) {
+        if (typeof label === 'string' && label && !row.managedLabels.includes(label)) {
+          row.managedLabels.push(label)
+        }
+      }
+    }
+    if (Array.isArray(entry.unManagedLabels)) {
+      for (const item of entry.unManagedLabels) {
+        if (item && typeof item === 'object' && typeof item.key === 'string' && item.key) {
+          row.unManagedLabels.push({
+            key: item.key,
+            failureMessage: typeof item.failureMessage === 'string' && item.failureMessage ? item.failureMessage : undefined,
+          })
+        }
+      }
+    }
+    if (!row.status && typeof entry.status === 'string' && entry.status) row.status = entry.status
+    if (!row.failureMessage && typeof entry.failureMessage === 'string' && entry.failureMessage) {
+      row.failureMessage = entry.failureMessage
+    }
+  }
+
+  // Surface failed clusters first so failures from clusterInfo are never buried.
+  rows.sort((a, b) => {
+    const aFailed = Boolean(a.failureMessage || a.status === 'Failed' || a.unManagedLabels.length > 0)
+    const bFailed = Boolean(b.failureMessage || b.status === 'Failed' || b.unManagedLabels.length > 0)
+    if (aFailed !== bFailed) return aFailed ? -1 : 1
+    return 0
+  })
+  return rows
+}
+
 export function SveltosClassifierRenderer({
   data,
   expanded,
@@ -803,9 +824,20 @@ export function SveltosClassifierRenderer({
     }
   }
   const k8sConstraints: any[] = Array.isArray(spec.kubernetesVersionConstraints) ? spec.kubernetesVersionConstraints : []
-  const resourceConstraints: any[] = Array.isArray(spec.deployedResourceConstraints) ? spec.deployedResourceConstraints : []
+  const deployedConstraint =
+    spec.deployedResourceConstraint && typeof spec.deployedResourceConstraint === 'object'
+      ? spec.deployedResourceConstraint
+      : undefined
+  const resourceSelectors: any[] = Array.isArray(deployedConstraint?.resourceSelectors)
+    ? deployedConstraint.resourceSelectors
+    : []
+  const aggregatedLua =
+    typeof deployedConstraint?.aggregatedClassification === 'string'
+      ? deployedConstraint.aggregatedClassification
+      : ''
   const matchedStatuses: any[] = Array.isArray(status.machingClusterStatuses) ? status.machingClusterStatuses : []
   const clusterInfo: any[] = Array.isArray(status.clusterInfo) ? status.clusterInfo : []
+  const clusterRows = mergeClassifierClusterStatuses(matchedStatuses, clusterInfo)
 
   const glance = (
     <SveltosTileGrid fullscreen={expanded} columns={3}>
@@ -822,7 +854,7 @@ export function SveltosClassifierRenderer({
       <SveltosTile
         fullscreen={expanded}
         label="Resource rules"
-        value={String(resourceConstraints.length)}
+        value={String(resourceSelectors.length)}
       />
     </SveltosTileGrid>
   )
@@ -838,7 +870,7 @@ export function SveltosClassifierRenderer({
       </SveltosCard>
 
       <SveltosCard title="Match criteria" icon={Filter} fullscreen={expanded}>
-        {k8sConstraints.length === 0 && resourceConstraints.length === 0 ? (
+        {k8sConstraints.length === 0 && resourceSelectors.length === 0 && !aggregatedLua ? (
           <p className="text-xs text-theme-text-tertiary">No version or resource constraints configured.</p>
         ) : (
           <div className="space-y-3">
@@ -858,27 +890,37 @@ export function SveltosClassifierRenderer({
               </div>
             )}
 
-            {resourceConstraints.length > 0 && (
+            {(resourceSelectors.length > 0 || aggregatedLua) && (
               <div className="space-y-2">
-                <h4 className="text-xs font-medium text-theme-text-secondary">Resource constraints</h4>
-                {resourceConstraints.map((constraint, index) => {
-                  const groupVersion = [constraint?.group, constraint?.version].filter(Boolean).join('/')
-                  const labelFilters: any[] = Array.isArray(constraint?.labelFilters) ? constraint.labelFilters : []
-                  const fieldFilters: any[] = Array.isArray(constraint?.fieldFilters) ? constraint.fieldFilters : []
-                  const luaScript =
-                    (typeof constraint?.script === 'string' && constraint.script) ||
-                    (typeof constraint?.aggregatedClassification === 'string' && constraint.aggregatedClassification) ||
-                    ''
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <h4 className="text-xs font-medium text-theme-text-secondary">Resource constraints</h4>
+                  {deployedConstraint?.minMatches != null && (
+                    <Badge tone="structural" size="sm">min {deployedConstraint.minMatches}</Badge>
+                  )}
+                  {deployedConstraint?.maxMatches != null && (
+                    <Badge tone="structural" size="sm">max {deployedConstraint.maxMatches}</Badge>
+                  )}
+                </div>
+                {resourceSelectors.map((selector, index) => {
+                  const groupVersion = [selector?.group, selector?.version].filter(Boolean).join('/')
+                  const labelFilters: any[] = Array.isArray(selector?.labelFilters) ? selector.labelFilters : []
+                  const fieldFilters: any[] = Array.isArray(selector?.fieldFilters) ? selector.fieldFilters : []
+                  const evaluateLua = typeof selector?.evaluate === 'string' ? selector.evaluate : ''
                   return (
-                    <div key={`${constraint?.kind ?? 'rule'}-${index}`} className="card-inner space-y-1.5 text-xs">
+                    <div key={`${selector?.kind ?? 'rule'}-${index}`} className="card-inner space-y-1.5 text-xs">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {constraint?.kind && <Badge kind={constraint.kind} size="sm">{constraint.kind}</Badge>}
+                        {selector?.kind && <Badge kind={selector.kind} size="sm">{selector.kind}</Badge>}
                         {groupVersion && <span className="font-mono text-theme-text-tertiary">{groupVersion}</span>}
-                        {constraint?.namespace && (
-                          <span className="text-theme-text-secondary">in namespace <span className="font-mono">{constraint.namespace}</span></span>
+                        {selector?.namespace && (
+                          <span className="text-theme-text-secondary">
+                            in namespace <span className="font-mono">{selector.namespace}</span>
+                          </span>
                         )}
-                        {constraint?.minCount != null && <Badge tone="structural" size="sm">min {constraint.minCount}</Badge>}
-                        {constraint?.maxCount != null && <Badge tone="structural" size="sm">max {constraint.maxCount}</Badge>}
+                        {selector?.name && (
+                          <span className="text-theme-text-secondary">
+                            named <span className="font-mono">{selector.name}</span>
+                          </span>
+                        )}
                       </div>
                       {labelFilters.length > 0 && (
                         <div className="flex flex-wrap items-center gap-1">
@@ -900,46 +942,62 @@ export function SveltosClassifierRenderer({
                           ))}
                         </div>
                       )}
-                      {luaScript && (
-                        <CollapsedCodeDisclosure label="Lua script" code={luaScript} />
+                      {evaluateLua && (
+                        <CollapsedCodeDisclosure label="Lua script" code={evaluateLua} />
                       )}
                     </div>
                   )
                 })}
+                {aggregatedLua && (
+                  <div className="card-inner text-xs">
+                    <CollapsedCodeDisclosure label="Aggregated classification Lua" code={aggregatedLua} />
+                  </div>
+                )}
               </div>
             )}
           </div>
         )}
       </SveltosCard>
 
-      {(matchedStatuses.length > 0 || clusterInfo.length > 0) && (
+      {clusterRows.length > 0 && (
         <SveltosCard title="Reported cluster status" icon={Server} fullscreen={expanded}>
           <ul className="space-y-1.5 text-xs">
-            {(matchedStatuses.length > 0 ? matchedStatuses : clusterInfo).map((entry, index) => {
-              const ref = clusterRefFromObjectRef(entry?.clusterRef ?? entry?.cluster)
-              const statusText = typeof entry?.status === 'string' ? entry.status : undefined
-              const failure = typeof entry?.failureMessage === 'string' && entry.failureMessage ? entry.failureMessage : undefined
-              return (
-                <li key={ref ? sveltosClusterKey(ref) : `cluster-${index}`} className="card-inner space-y-1">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    {ref ? (
-                      <SveltosTargetLink target={ref} onNavigate={onNavigate} />
-                    ) : (
-                      <span className="text-theme-text-secondary">Cluster {index + 1}</span>
+            {clusterRows.map((row, index) => (
+              <li key={row.key} className="card-inner space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {row.ref ? (
+                    <SveltosTargetLink target={row.ref} onNavigate={onNavigate} />
+                  ) : (
+                    <span className="text-theme-text-secondary">Cluster {index + 1}</span>
+                  )}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {row.matched && (
+                      <Badge severity="info" size="sm">Matched</Badge>
                     )}
-                    {statusText && (
+                    {row.status && (
                       <Badge
-                        severity={failure || statusText === 'Failed' ? 'error' : statusText === 'Provisioned' ? 'success' : 'neutral'}
+                        severity={row.failureMessage || row.status === 'Failed' ? 'error' : row.status === 'Provisioned' ? 'success' : 'neutral'}
                         size="sm"
                       >
-                        {statusText}
+                        {row.status}
                       </Badge>
                     )}
                   </div>
-                  {failure && <p className="whitespace-pre-wrap break-words text-theme-text-secondary">{failure}</p>}
-                </li>
-              )
-            })}
+                </div>
+                {row.failureMessage && (
+                  <p className="whitespace-pre-wrap break-words text-theme-text-secondary">{row.failureMessage}</p>
+                )}
+                {row.unManagedLabels.length > 0 && (
+                  <div className="space-y-0.5 text-theme-text-secondary">
+                    {row.unManagedLabels.map((item, uIdx) => (
+                      <p key={`${item.key}-${uIdx}`} className="whitespace-pre-wrap break-words">
+                        Label <span className="font-mono">{item.key}</span> not managed{item.failureMessage ? `: ${item.failureMessage}` : ''}
+                      </p>
+                    ))}
+                  </div>
+                )}
+              </li>
+            ))}
           </ul>
         </SveltosCard>
       )}

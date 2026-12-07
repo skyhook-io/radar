@@ -1127,11 +1127,17 @@ type ClusterDrawerFacts struct {
 	KubeconfigSecret    string `json:"kubeconfigSecret,omitempty"`
 }
 
+// ReportDrawerFacts carries server-derived drawer facts for a ClusterReport.
+type ReportDrawerFacts struct {
+	Detail PlanDetailLevel `json:"detail,omitempty"`
+}
+
 // ResourceFacts is attached as resourceReadResponse.Sveltos for generic resource drawers.
 type ResourceFacts struct {
 	Profile *ProfileDrawerFacts `json:"profile,omitempty"`
 	Summary *SummaryDrawerFacts `json:"summary,omitempty"`
 	Cluster *ClusterDrawerFacts `json:"cluster,omitempty"`
+	Report  *ReportDrawerFacts  `json:"report,omitempty"`
 }
 
 // ManagerEvidence classifies how a profile manages a target Helm release or object.

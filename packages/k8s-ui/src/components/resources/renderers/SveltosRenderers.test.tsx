@@ -732,12 +732,36 @@ describe('SveltosRenderers', () => {
     expect(html).toContain('View plan in GitOps')
     expect(html).toContain('ConfigMap')
     expect(html).toContain('platform/team-quotas')
-    expect(html).toContain('Radar withheld this diff: it holds the contents of a Secret.')
-    expect(html).toContain('Radar withheld this values diff: rendered Helm values can include data read from Secrets.')
+    expect(html).toContain('Radar withholds this diff: it holds the contents of a Secret.')
+    expect(html).toContain('Radar withholds this values diff: rendered Helm values can include data read from Secrets.')
     expect(html).not.toContain('topsecret')
     expect(html).not.toContain('leaked')
     expect(html).not.toContain('<details')
     expect(getResourceStatus('clusterreports', sveltosReport)).toMatchObject({ text: '3 changes', level: 'neutral' })
+
+    // Structure-only ClusterReport shows the same withheld-access note as the Plan tab
+    const structureOnlyReport = {
+      apiVersion: `${SVELTOS_CONFIG_GROUP}/v1beta1`,
+      kind: 'ClusterReport',
+      metadata: {
+        namespace: 'fleet',
+        name: 'team-quotas--sveltos--spoke-a',
+        labels: { 'projectsveltos.io/cluster-type': 'Sveltos' },
+        ownerReferences: [{ apiVersion: `${SVELTOS_CONFIG_GROUP}/v1beta1`, kind: 'ClusterProfile', name: 'team-quotas' }],
+      },
+      spec: { clusterNamespace: 'fleet', clusterName: 'spoke-a' },
+      status: {
+        resourceReports: [
+          { action: 'Update', resource: { group: '', kind: 'ConfigMap', namespace: 'platform', name: 'team-quotas' } },
+        ],
+      },
+    }
+    const structureOnlyHtml = renderToStaticMarkup(
+      <SveltosClusterReportRenderer data={structureOnlyReport} facts={{ detail: 'structure' }} />,
+    )
+    expect(structureOnlyHtml).toContain('Structure only')
+    expect(structureOnlyHtml).toContain('Diffs need access to ClusterReports.')
+    expect(structureOnlyHtml).toContain('platform/team-quotas')
 
     // openreports.io ClusterReport must NOT match Sveltos renderer or status
     const openReport = {
@@ -803,7 +827,7 @@ describe('SveltosRenderers', () => {
     expect(getResourceStatus('sets', noStatusSet)).toBeNull()
   })
 
-  it('renders Classifier labels first, constraints, and collapsed Lua disclosure', () => {
+  it('renders Classifier labels first, v1beta1 deployedResourceConstraint selectors/Lua, and merges machingClusterStatuses with clusterInfo failures', () => {
     const classifier = {
       apiVersion: `${SVELTOS_CLUSTER_GROUP}/v1beta1`,
       kind: 'Classifier',
@@ -811,14 +835,43 @@ describe('SveltosRenderers', () => {
       spec: {
         classifierLabels: [{ key: 'env', value: 'demo' }, { key: 'tier', value: '1' }],
         kubernetesVersionConstraints: [{ version: '1.30.0', comparison: 'GreaterThanOrEqualTo' }],
-        deployedResourceConstraints: [
+        deployedResourceConstraint: {
+          minMatches: 1,
+          resourceSelectors: [
+            {
+              group: 'apps',
+              version: 'v1',
+              kind: 'Deployment',
+              namespace: 'kube-system',
+              labelFilters: [{ key: 'app', operation: 'Equal', value: 'coredns' }],
+              evaluate: 'function evaluate() return { matching = true } end',
+            },
+            {
+              group: '',
+              version: 'v1',
+              kind: 'Service',
+              namespace: 'default',
+            },
+          ],
+          aggregatedClassification: 'function evaluate() return { matching = true } end',
+        },
+      },
+      status: {
+        machingClusterStatuses: [
           {
-            group: 'apps',
-            version: 'v1',
-            kind: 'Deployment',
-            namespace: 'kube-system',
-            minCount: 1,
-            script: 'function evaluate() return { matching = true } end',
+            clusterRef: { apiVersion: `${SVELTOS_CLUSTER_GROUP}/v1beta1`, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+            managedLabels: ['env', 'tier'],
+          },
+        ],
+        clusterInfo: [
+          {
+            cluster: { apiVersion: `${SVELTOS_CLUSTER_GROUP}/v1beta1`, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+            status: 'Provisioned',
+          },
+          {
+            cluster: { apiVersion: `${SVELTOS_CLUSTER_GROUP}/v1beta1`, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
+            status: 'Failed',
+            failureMessage: 'failed to deploy classifier agent: context deadline exceeded',
           },
         ],
       },
@@ -829,9 +882,105 @@ describe('SveltosRenderers', () => {
     expect(html).toContain('tier=1')
     expect(html).toContain('≥ 1.30.0')
     expect(html).toContain('Deployment')
+    expect(html).toContain('Service')
     expect(html).toContain('Lua script')
+    expect(html).toContain('Aggregated classification Lua')
+    expect(html).toContain('Resource rules</span></div><div class="min-w-0 text-sm font-semibold text-theme-text-primary break-words">2</div>')
+    // Both matched spoke-a and failed spoke-b from clusterInfo are shown, with failure surfaced first.
+    expect(html).toContain('fleet/spoke-a')
+    expect(html).toContain('fleet/spoke-b')
+    expect(html).toContain('failed to deploy classifier agent: context deadline exceeded')
+    expect(html).toContain('Matched')
+    expect(html).toContain('Provisioned')
+    expect(html).toContain('Failed')
+    expect(html.indexOf('fleet/spoke-b')).toBeLessThan(html.indexOf('fleet/spoke-a'))
     expect(html.indexOf('Labels assigned on match')).toBeLessThan(html.indexOf('Match criteria'))
     expect(html).not.toContain('<details')
+  })
+
+  it('keeps connected SveltosCluster with old failureMessage as Connected with a muted note instead of a red banner', () => {
+    const html = renderToStaticMarkup(
+      <SveltosClusterRenderer
+        data={{ metadata: { namespace: 'fleet', name: 'spoke-a' } }}
+        facts={{
+          ready: true,
+          disconnected: false,
+          connectionStatus: 'Healthy',
+          failureMessage: 'Previous timeout',
+          kubernetesVersion: 'v1.35.9',
+          paused: false,
+          pullMode: false,
+        }}
+      />,
+    )
+    expect(html).toContain('Connected')
+    expect(html).not.toContain('Failure reported')
+    expect(html).not.toContain('Sveltos reported a cluster failure')
+    expect(html).toContain('Last reported failure: Previous timeout')
+    expect(getResourceStatus('sveltosclusters', {
+      apiVersion: `${SVELTOS_CLUSTER_GROUP}/v1beta1`,
+      kind: 'SveltosCluster',
+      metadata: { name: 'spoke-a', namespace: 'fleet' },
+    }, {
+      cluster: {
+        ready: true,
+        disconnected: false,
+        connectionStatus: 'Healthy',
+        failureMessage: 'Previous timeout',
+        paused: false,
+        pullMode: false,
+      },
+    })).toMatchObject({ text: 'Connected', level: 'healthy' })
+  })
+
+  it('renders honest unknown/lower-bound delivery and refresh-failure note in SveltosProfileRenderer', () => {
+    const facts: SveltosProfileDrawerFacts = {
+      matchingCount: 2,
+      syncMode: 'Continuous',
+      paused: false,
+      pauseAnnotationPresent: false,
+      pauseState: 'active',
+      specSummary: {},
+    }
+
+    const unknownHtml = renderToStaticMarkup(
+      <SveltosProfileRenderer
+        data={{ kind: 'ClusterProfile', metadata: { name: 'unreadable' } }}
+        facts={facts}
+        delivery={{
+          counts: { total: 2, unknown: 2 },
+          worst: 'unknown',
+          boardState: 'unknown',
+          partial: true,
+          targetsTotal: 2,
+          targets: [],
+        }}
+      />,
+    )
+    expect(unknownHtml).toContain('Delivery unknown')
+    expect(unknownHtml).not.toContain('≥0/2')
+    expect(unknownHtml).not.toContain('0/2 delivered')
+    expect(unknownHtml).toContain('Unknown')
+
+    const partialFailedHtml = renderToStaticMarkup(
+      <SveltosProfileRenderer
+        data={{ kind: 'ClusterProfile', metadata: { name: 'partial-fail' } }}
+        facts={facts}
+        delivery={{
+          counts: { total: 2, failed: 1, unknown: 1 },
+          worst: 'failed',
+          boardState: 'failed',
+          partial: true,
+          targetsTotal: 2,
+          targets: [],
+          refreshError: 'network error',
+        }}
+      />,
+    )
+    expect(partialFailedHtml).toContain('Delivery unknown')
+    expect(partialFailedHtml).toContain('≥1 cluster')
+    expect(partialFailedHtml).toContain('≥1 failed')
+    expect(partialFailedHtml).toContain("Couldn&#x27;t refresh delivery")
   })
 
   it('spans the last tile across both columns in 2-column drawer grids when the tile count is odd', () => {

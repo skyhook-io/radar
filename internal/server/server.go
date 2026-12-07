@@ -2132,13 +2132,18 @@ func (s *Server) canReadUserDecisionMode(ctx context.Context, user *auth.User, g
 }
 
 func (s *Server) projectSveltosReport(r *http.Request, u *unstructured.Unstructured, verb string) *unstructured.Unstructured {
+	projected, _ := s.projectSveltosReportWithDetail(r, u, verb)
+	return projected
+}
+
+func (s *Server) projectSveltosReportWithDetail(r *http.Request, u *unstructured.Unstructured, verb string) (*unstructured.Unstructured, sveltos.PlanDetailLevel) {
 	if !k8score.IsSveltosClusterReport(u) {
-		return u
+		return u, ""
 	}
 	if allowed, _ := s.canReadExactDecision(r, sveltos.ConfigGroup, "clusterreports", u.GetNamespace(), verb); allowed {
-		return k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets)
+		return k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets), sveltos.PlanDetailFull
 	}
-	return k8score.ProjectSveltosReportStructureCopy(u)
+	return k8score.ProjectSveltosReportStructureCopy(u), sveltos.PlanDetailStructure
 }
 
 func (s *Server) projectSveltosReportList(r *http.Request, items []*unstructured.Unstructured) []*unstructured.Unstructured {
@@ -3372,7 +3377,8 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		setTypeMeta(dynObj)
-		resource = s.projectSveltosReport(r, dynObj, "get")
+		var reportDetail sveltos.PlanDetailLevel
+		resource, reportDetail = s.projectSveltosReportWithDetail(r, dynObj, "get")
 
 		// Pass the already-fetched resource so ManagedBy synthesis
 		// disambiguates by group (avoids kind/plural collisions like Knative
@@ -3388,11 +3394,19 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		s.writeJSON(w, newResourceReadResponse(read))
+		resp := newResourceReadResponse(read)
+		if reportDetail != "" {
+			if resp.Sveltos == nil {
+				resp.Sveltos = &sveltos.ResourceFacts{}
+			}
+			resp.Sveltos.Report = &sveltos.ReportDrawerFacts{Detail: reportDetail}
+		}
+		s.writeJSON(w, resp)
 		return
 	}
 
 	// Try typed cache for known resource types first
+	var reportDetail sveltos.PlanDetailLevel
 	typedKind := kind
 	if readable != nil {
 		typedKind = ""
@@ -3599,7 +3613,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		setTypeMeta(dynObj)
-		resource = s.projectSveltosReport(r, dynObj, "get")
+		resource, reportDetail = s.projectSveltosReportWithDetail(r, dynObj, "get")
 	}
 
 	if err != nil {
@@ -3635,7 +3649,14 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 		return
 	}
-	s.writeJSON(w, newResourceReadResponse(response))
+	resp := newResourceReadResponse(response)
+	if reportDetail != "" {
+		if resp.Sveltos == nil {
+			resp.Sveltos = &sveltos.ResourceFacts{}
+		}
+		resp.Sveltos.Report = &sveltos.ReportDrawerFacts{Detail: reportDetail}
+	}
+	s.writeJSON(w, resp)
 }
 
 // servedSecret returns a cached Secret as it may be served. The cache holds

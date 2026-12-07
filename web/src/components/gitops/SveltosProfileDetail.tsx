@@ -62,6 +62,7 @@ import {
 import { CodeViewer } from '../ui/CodeViewer'
 import { SveltosProfilePause } from './SveltosProfilePause'
 import { sveltosClusterLocation } from './gitops-navigation'
+import { withCrossViewParams } from '../../utils/navigation'
 
 type ProfileTab = 'Clusters' | 'Plan' | 'Config' | 'YAML'
 
@@ -211,6 +212,12 @@ function ProfileGlanceStrip({
   const isDryRun = detail.syncMode === 'DryRun'
   const delivered = detail.counts.delivered ?? 0
   const total = detail.counts.total
+  const unknownCount = detail.counts.unknown ?? 0
+  const isPartial = Boolean(detail.partial)
+  const hasUnreadTargets = isPartial || unknownCount > 0
+  const deliveryUnknown = !detail.targetsNotEvaluated && !isDryRun && total > 0 &&
+    ((isPartial && delivered === 0) || unknownCount === total)
+  const boundCount = (n: number) => (hasUnreadTargets && n < total ? `≥${n}` : String(n))
   const worstState = detail.boardState ?? detail.worst
   const deploysSummary = formatSveltosDeploysSummary(detail.specSummary, detail.source)
   const payloadParts = [
@@ -244,7 +251,9 @@ function ProfileGlanceStrip({
       ? `${pluralize(total, 'target')} · nothing applied`
       : total === 0
         ? 'No matching targets'
-        : `${delivered}/${total} delivered`
+        : deliveryUnknown
+          ? 'Delivery unknown'
+          : `${boundCount(delivered)}/${total} delivered`
 
   return (
     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -292,29 +301,47 @@ function ProfileGlanceStrip({
             <div className="mt-1 text-[11px] text-theme-text-tertiary">Resume profile to evaluate targets</div>
           </>
         ) : attentionCounts.length > 0 ? (
-          <div className="mt-1.5 flex flex-wrap gap-1.5">
-            {attentionCounts.map(({ state, count }) => {
-              const active = stateFilter === state
-              const tone = SVELTOS_STATE_TONE[state]
-              return (
-                <button
-                  key={state}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => onSelectStateFilter(active ? undefined : state)}
-                  className={clsx(
-                    'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium transition-colors',
-                    active
-                      ? 'border-accent bg-accent-muted text-theme-text-primary'
-                      : 'border-theme-border bg-theme-base text-theme-text-primary hover:bg-theme-hover',
-                  )}
-                >
-                  <StatusDot tone={tone.dot} />
-                  <span>{count} {SVELTOS_STATE_LABEL[state].toLowerCase()}</span>
-                </button>
-              )
-            })}
-          </div>
+          <>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {attentionCounts.map(({ state, count }) => {
+                const active = stateFilter === state
+                const tone = SVELTOS_STATE_TONE[state]
+                return (
+                  <button
+                    key={state}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onSelectStateFilter(active ? undefined : state)}
+                    className={clsx(
+                      'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium transition-colors',
+                      active
+                        ? 'border-accent bg-accent-muted text-theme-text-primary'
+                        : 'border-theme-border bg-theme-base text-theme-text-primary hover:bg-theme-hover',
+                    )}
+                  >
+                    <StatusDot tone={tone.dot} />
+                    <span>{boundCount(count)} {SVELTOS_STATE_LABEL[state].toLowerCase()}</span>
+                  </button>
+                )
+              })}
+            </div>
+            {unknownCount > 0 && (
+              <div className="mt-1 text-[11px] text-theme-text-tertiary">
+                {pluralize(unknownCount, 'target')} unreadable
+              </div>
+            )}
+          </>
+        ) : hasUnreadTargets ? (
+          <>
+            <div className="mt-1.5 text-sm font-semibold text-theme-text-secondary">
+              {unknownCount > 0 && unknownCount === total ? 'Unknown' : 'None in readable scope'}
+            </div>
+            <div className="mt-1 text-[11px] text-theme-text-tertiary">
+              {unknownCount > 0
+                ? `${pluralize(unknownCount, 'target')} could not be read`
+                : 'Some ClusterSummaries could not be read'}
+            </div>
+          </>
         ) : (
           <>
             <div className="mt-1.5 text-sm font-semibold text-theme-text-primary">0 issues</div>
@@ -469,7 +496,8 @@ export function SveltosProfileDetail({
   const openDependency = (dependency: string, target?: SveltosClusterRef) => {
     const route = gitOpsRouteForKind(expectedKind, namespace, dependency, SVELTOS_CONFIG_GROUP)
     if (!route) return
-    navigate(target ? `${route}&target=${encodeURIComponent(sveltosTargetParam(target))}` : route)
+    const dest = target ? `${route}&target=${encodeURIComponent(sveltosTargetParam(target))}` : route
+    navigate(withCrossViewParams(dest, searchParams.toString()))
   }
 
   const summariesCoverage = detail?.coverage?.clustersummaries
@@ -790,12 +818,17 @@ export function SveltosProfileDetail({
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-theme-base">
       <GitOpsDetailHeader
-        onNavigateRoot={() => navigate('/gitops')}
+        onNavigateRoot={() => navigate(withCrossViewParams('/gitops', searchParams.toString()))}
         title={title}
         badges={headerBadges}
         toolLabel="Sveltos"
         kindLabel={expectedKind}
-        afterChip={manager && <ManagedByChip manager={manager} onOpen={owner => navigate(gitOpsRouteForOwner(owner))} />}
+        afterChip={manager && (
+          <ManagedByChip
+            manager={manager}
+            onOpen={owner => navigate(withCrossViewParams(gitOpsRouteForOwner(owner), searchParams.toString()))}
+          />
+        )}
         freshness={detail?.lastApplied ? <>Last applied <TimeValue timestamp={detail.lastApplied} /></> : undefined}
         facts={headerFacts}
         actions={headerActions}

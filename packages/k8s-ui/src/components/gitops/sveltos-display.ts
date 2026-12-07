@@ -602,6 +602,7 @@ export interface SveltosProfileDeliverySummary {
   rolloutHaltedBy?: SveltosClusterRef[]
   targetsTotal: number
   targets: SveltosProfileDeliveryTarget[]
+  refreshError?: string
 }
 
 export interface SveltosClusterDrawerFacts {
@@ -616,11 +617,16 @@ export interface SveltosClusterDrawerFacts {
   kubeconfigSecret?: string
 }
 
+export interface SveltosReportDrawerFacts {
+  detail?: SveltosPlanDetailLevel
+}
+
 export interface SveltosResourceFacts {
   profile?: SveltosProfileDrawerFacts
   delivery?: SveltosProfileDeliverySummary
   summary?: SveltosSummaryDrawerFacts
   cluster?: SveltosClusterDrawerFacts
+  report?: SveltosReportDrawerFacts
 }
 
 export interface SveltosManagerMatch {
@@ -1010,11 +1016,11 @@ export function sveltosClusterConnectionStatus(
   if (cluster.ready === false || cluster.disconnected) {
     return { label: 'Not ready', severity: 'error', level: 'unhealthy', known: true }
   }
-  if (cluster.failureMessage) {
-    return { label: 'Failure reported', severity: 'warning', level: 'degraded', known: true }
-  }
   if (cluster.ready === true) {
     return { label: 'Connected', severity: 'success', level: 'healthy', known: true }
+  }
+  if (cluster.failureMessage) {
+    return { label: 'Failure reported', severity: 'warning', level: 'degraded', known: true }
   }
   return { label: 'Unknown', severity: 'neutral', level: 'unknown', known: false }
 }
