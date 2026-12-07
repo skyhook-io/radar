@@ -2178,7 +2178,7 @@ it('honors unknown and partial delivery counts in profile tiles without printing
     expect(host.textContent).not.toContain('0/2 delivered')
     expect(host.textContent).not.toContain('0 issues')
 
-    // Partial failure keeps ≥ lower bound on failure chip
+    // Partial failure keeps ≥ lower bound on both headline and failure chip
     await act(async () => root.render(
       <MemoryRouter key="partial-fail" initialEntries={[`/gitops/detail/clusterprofiles/_/partial-fail-profile?apiGroup=${group}&namespaces=fleet`]}>
         <QueryClientProvider client={client}>
@@ -2190,6 +2190,7 @@ it('honors unknown and partial delivery counts in profile tiles without printing
       </MemoryRouter>,
     ))
     expect(host.textContent).toContain('Delivery unknown')
+    expect(host.textContent).toContain('≥1 cluster')
     expect(host.textContent).toContain('≥1 failed')
     expect(host.textContent).not.toContain('0/2 delivered')
 
@@ -2246,6 +2247,7 @@ it('shows exact profile tile counts when every matched target was read despite e
       </MemoryRouter>,
     ))
     expect(host.textContent).toContain('0/2 delivered')
+    expect(host.textContent).toContain('1 cluster')
     expect(host.textContent).toContain('1 failed')
     expect(host.textContent).not.toContain('Delivery unknown')
     expect(host.textContent).not.toContain('≥')
@@ -2255,4 +2257,36 @@ it('shows exact profile tile counts when every matched target was read despite e
     client.clear()
     vi.unstubAllGlobals()
   }
+})
+
+it('shows neutral None headline on healthy profiles in the Needs attention tile instead of 0 issues', () => {
+  const client = createTestClient(true)
+  client.setQueryData(
+    ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'platform-guardrails', '', '', 50, '', ''],
+    {
+      pages: [
+        makeDetail({
+          name: 'platform-guardrails',
+          syncMode: 'ContinuousWithDriftDetection',
+          counts: { total: 2, delivered: 2 },
+          targetCount: 2,
+          targetsTotal: 2,
+          deliveryLabel: '2/2 delivered',
+        }),
+      ],
+      pageParams: [0],
+    },
+  )
+  const markup = renderToStaticMarkup(
+    <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/platform-guardrails?apiGroup=${group}`]}>
+      <QueryClientProvider client={client}>
+        <GitOpsView namespaces={[]} onOpenResource={vi.fn()} />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  )
+  expect(markup).toContain('Needs attention')
+  expect(markup).toContain('text-theme-text-secondary">None</div>')
+  expect(markup).not.toContain('0 issues')
+  expect(markup).not.toContain('text-emerald-700 dark:text-emerald-400">None</div>')
+  client.clear()
 })

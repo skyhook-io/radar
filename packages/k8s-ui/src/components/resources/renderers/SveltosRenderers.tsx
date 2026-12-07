@@ -475,32 +475,36 @@ export function SveltosProfileRenderer({
             value={
               <span
                 className={
-                  failedCount > 0 || (delivery.counts.conflict ?? 0) > 0
-                    ? SEVERITY_TEXT.error
-                    : blockedCount > 0 || (delivery.counts.wouldConflict ?? 0) > 0
-                      ? SEVERITY_TEXT.warning
-                      : attentionTotal > 0
-                        ? 'text-theme-text-primary'
-                        : hasUnreadTargets
-                          ? 'text-theme-text-tertiary'
-                          : SEVERITY_TEXT.success
+                  facts.targetsNotEvaluated
+                    ? SEVERITY_TEXT.neutral
+                    : failedCount > 0 || (delivery.counts.conflict ?? 0) > 0
+                      ? SEVERITY_TEXT.error
+                      : blockedCount > 0 || (delivery.counts.wouldConflict ?? 0) > 0
+                        ? SEVERITY_TEXT.warning
+                        : attentionTotal > 0
+                          ? 'text-theme-text-primary'
+                          : SEVERITY_TEXT.neutral
                 }
               >
-                {attentionTotal > 0
-                  ? `${hasUnreadTargets && attentionTotal < totalTargets ? '≥' : ''}${pluralize(attentionTotal, 'cluster')}`
-                  : unknownCount > 0 && unknownCount === totalTargets
-                    ? 'Unknown'
-                    : hasUnreadTargets
-                      ? 'None in readable scope'
-                      : 'None'}
+                {facts.targetsNotEvaluated
+                  ? 'Not evaluated'
+                  : attentionTotal > 0
+                    ? `${hasUnreadTargets && attentionTotal < totalTargets ? '≥' : ''}${pluralize(attentionTotal, 'cluster')}`
+                    : unknownCount > 0 && unknownCount === totalTargets
+                      ? 'Unknown'
+                      : hasUnreadTargets
+                        ? 'None in readable scope'
+                        : 'None'}
               </span>
             }
             subtitle={
-              attentionParts.length > 0
-                ? attentionParts.join(' · ')
-                : unknownCount > 0
-                  ? `${pluralize(unknownCount, 'cluster')} unreadable`
-                  : undefined
+              facts.targetsNotEvaluated
+                ? 'Paused'
+                : attentionParts.length > 0
+                  ? attentionParts.join(' · ')
+                  : unknownCount > 0
+                    ? `${pluralize(unknownCount, 'cluster')} unreadable`
+                    : undefined
             }
           />
         </>
@@ -620,8 +624,8 @@ export function SveltosProfileRenderer({
             specSummary: facts.specSummary,
             pauseState: facts.pauseState,
             reconciliationLabel: facts.reconciliationLabel,
-            maxUpdate: facts.maxUpdate,
-            tier: facts.tier,
+            maxUpdate: showRolloutTile ? undefined : facts.maxUpdate,
+            tier: showRolloutTile ? undefined : facts.tier,
             dependsOn: facts.dependsOn,
           }}
           onNavigate={onNavigate}
@@ -669,21 +673,24 @@ export function SveltosClusterSummaryRenderer({
   }
 
   const lastActivity = latestFeatureTimestamp(facts.features)
+  const failureBannerShowsReconciled = (facts.features ?? []).some(
+    f => (f.failing || Boolean(f.failureMessage)) && Boolean(f.lastAppliedTime),
+  )
+  const tileLastActivity = failureBannerShowsReconciled ? undefined : lastActivity
   const stateTone = facts.state ? SVELTOS_STATE_TONE[facts.state] : undefined
   const stateLabel = facts.state
     ? (facts.stateLabel || SVELTOS_STATE_LABEL[facts.state])
     : 'Not reported'
 
-
   const stateNote = facts.paused ? 'Paused · showing recorded results' : facts.modeNote || undefined
-  const deliverySubtitle = lastActivity ? (
+  const deliverySubtitle = tileLastActivity ? (
     stateNote ? (
       <>
-        {stateNote} · Last reconciled <TimeValue timestamp={lastActivity} />
+        {stateNote} · Last reconciled <TimeValue timestamp={tileLastActivity} />
       </>
     ) : (
       <>
-        Last reconciled <TimeValue timestamp={lastActivity} />
+        Last reconciled <TimeValue timestamp={tileLastActivity} />
       </>
     )
   ) : (
@@ -696,11 +703,9 @@ export function SveltosClusterSummaryRenderer({
         fullscreen={expanded}
         label="Delivery state"
         value={
-          stateTone ? (
-            <Badge severity={stateTone.badge}>{stateLabel}</Badge>
-          ) : (
-            <span className="text-theme-text-secondary">{stateLabel}</span>
-          )
+          <span className={stateTone ? SEVERITY_TEXT[stateTone.badge] : SEVERITY_TEXT.neutral}>
+            {stateLabel}
+          </span>
         }
         subtitle={deliverySubtitle}
       />
@@ -782,12 +787,8 @@ export function SveltosClusterRenderer({
         <SveltosTile
           fullscreen={expanded}
           label="Connection"
-          value={
-            <div className="flex flex-wrap items-center gap-1">
-              <Badge severity={conn.severity} size="sm">{conn.label}</Badge>
-              {facts.paused && <Badge severity="warning" size="sm">Paused</Badge>}
-            </div>
-          }
+          badge={facts.paused ? <Badge severity="warning" size="sm">Paused</Badge> : undefined}
+          value={<span className={SEVERITY_TEXT[conn.severity]}>{conn.label}</span>}
           subtitle={connectionSubtitle}
         />
         <SveltosTile

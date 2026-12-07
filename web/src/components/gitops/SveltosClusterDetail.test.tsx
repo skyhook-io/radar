@@ -463,11 +463,18 @@ it('renders paused unevaluated profiles count instead of claiming no profiles ta
   }
 })
 
-it('says nothing was applied for a recorded empty group, names an unreadable group and counts omitted groups', async () => {
+it('lists populated Applied profiles first with kind badges, folds empty profiles into one linked line, and renders Recorded by Sveltos as muted text', async () => {
   const page = await renderCluster({
     appliedOverride: {
       applied: [
         { kind: 'ClusterProfile', name: 'preview', state: 'recorded' },
+        { kind: 'ClusterProfile', name: 'podinfo-monitoring', state: 'noProfileGroup' },
+        {
+          kind: 'ClusterProfile',
+          name: 'baseline',
+          state: 'recorded',
+          resources: [{ group: '', kind: 'ConfigMap', namespace: 'apps', name: 'settings' }],
+        },
         { kind: 'ClusterProfile', name: 'other-owner', state: 'ownerMismatch', unavailable: 'The record belongs to a different profile with this name.' },
       ],
       appliedOmittedGroups: 2,
@@ -480,10 +487,22 @@ it('says nothing was applied for a recorded empty group, names an unreadable gro
     await page.contains('In conflict')
     await page.click('Applied')
     await page.contains('Recorded by Sveltos')
-    await page.contains('Sveltos recorded nothing for this profile here.')
-    expect(page.host.textContent).toContain('Owner mismatch')
-    expect(page.host.textContent).toContain('The record belongs to a different profile with this name.')
-    expect(page.host.textContent).toContain("2 more profiles applied objects here but didn't fit the response size limit.")
+    // "Recorded by Sveltos" is plain muted text, not a purple badge.
+    const recordedEl = [...page.host.querySelectorAll('span')].find(el => el.textContent === 'Recorded by Sveltos')!
+    expect(recordedEl.className).not.toContain('badge')
+    expect(recordedEl.className).not.toContain('violet')
+
+    // Populated profile renders before empty profiles, with kind badge before profile link.
+    const text = page.host.textContent ?? ''
+    expect(text.indexOf('ClusterProfilebaseline')).toBeLessThan(text.indexOf('Nothing recorded for:'))
+    expect(text).toContain('Nothing recorded for: preview, podinfo-monitoring')
+    expect(text).not.toContain('Sveltos recorded nothing for this profile here.')
+    const emptyLinks = [...page.host.querySelectorAll('a')].filter(a => a.textContent === 'preview' || a.textContent === 'podinfo-monitoring')
+    expect(emptyLinks).toHaveLength(2)
+
+    expect(text).toContain('Owner mismatch')
+    expect(text).toContain('The record belongs to a different profile with this name.')
+    expect(text).toContain("2 more profiles applied objects here but didn't fit the response size limit.")
   } finally {
     await page.cleanup()
   }
@@ -950,7 +969,7 @@ it('shows budget-shortened message instead of recorded nothing when an Applied g
     await page.contains('In conflict')
     await page.click('Applied')
     await page.contains('5 objects recorded; not shown here because the response was shortened.')
-    expect(page.host.textContent).not.toContain('Sveltos recorded nothing for this profile here.')
+    expect(page.host.textContent).not.toContain('Nothing recorded for:')
   } finally {
     await page.cleanup()
   }

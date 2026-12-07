@@ -47,6 +47,7 @@ import { SveltosTargetLink } from '@skyhook-io/k8s-ui/components/resources/rende
 import { Collapse, CollapseChevron, useDisclosure } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import { AlertBanner } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
 import type { ResourceRef } from '@skyhook-io/k8s-ui/types/core'
+import { SEVERITY_TEXT } from '@skyhook-io/k8s-ui/utils/badge-colors'
 import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
 import { gapReasonText } from '@skyhook-io/k8s-ui/utils/read-actions'
 import { resourceCoverageNotice, resourceNarrowedNotice } from '@skyhook-io/k8s-ui/utils/resource-coverage'
@@ -228,6 +229,13 @@ function ProfileGlanceStrip({
         : (detail.counts.waiting ?? 0)
     return { state, count }
   }).filter(item => item.count > 0)
+  const attentionTotal = attentionCounts.reduce((sum, item) => sum + item.count, 0)
+  const attentionToneClass =
+    (detail.counts.failed ?? 0) > 0 || (detail.counts.conflict ?? 0) > 0
+      ? SEVERITY_TEXT.error
+      : (detail.counts.blocked ?? 0) > 0 || (detail.counts.wouldConflict ?? 0) > 0
+        ? SEVERITY_TEXT.warning
+        : 'text-theme-text-primary'
 
   const rolloutMeta = [
     detail.maxUpdate && `Max update ${detail.maxUpdate}`,
@@ -285,11 +293,14 @@ function ProfileGlanceStrip({
         </div>
         {detail.targetsNotEvaluated ? (
           <>
-            <div className="mt-1.5 text-sm font-semibold text-theme-text-secondary">Not evaluated</div>
+            <div className={clsx('mt-1.5 text-sm font-semibold', SEVERITY_TEXT.neutral)}>Not evaluated</div>
             <div className="mt-1 text-[11px] text-theme-text-tertiary">Resume profile to evaluate targets</div>
           </>
         ) : attentionCounts.length > 0 ? (
           <>
+            <div className={clsx('mt-1.5 text-sm font-semibold', attentionToneClass)}>
+              {hasUnreadTargets && attentionTotal < total ? '≥' : ''}{pluralize(attentionTotal, 'cluster')}
+            </div>
             <div className="mt-1.5 flex flex-wrap gap-1.5">
               {attentionCounts.map(({ state, count }) => {
                 const active = stateFilter === state
@@ -321,7 +332,7 @@ function ProfileGlanceStrip({
           </>
         ) : hasUnreadTargets ? (
           <>
-            <div className="mt-1.5 text-sm font-semibold text-theme-text-secondary">
+            <div className={clsx('mt-1.5 text-sm font-semibold', SEVERITY_TEXT.neutral)}>
               {unknownCount > 0 && unknownCount === total ? 'Unknown' : 'None in readable scope'}
             </div>
             <div className="mt-1 text-[11px] text-theme-text-tertiary">
@@ -332,7 +343,7 @@ function ProfileGlanceStrip({
           </>
         ) : (
           <>
-            <div className="mt-1.5 text-sm font-semibold text-theme-text-primary">0 issues</div>
+            <div className={clsx('mt-1.5 text-sm font-semibold', SEVERITY_TEXT.neutral)}>None</div>
             <div className="mt-1 text-[11px] text-theme-text-tertiary">
               {isDryRun ? 'Dry-run checks only' : 'No failed, blocked, or waiting clusters'}
             </div>

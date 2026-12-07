@@ -58,7 +58,8 @@ it('shows the cluster mode with prepared rows, working state and search filters,
     await act(async () => button('Clusters2').click())
     expect([...host.querySelectorAll('tbody a')].map(link => link.textContent)).toEqual(['fleet/spoke-b', 'fleet/spoke-a'])
     expect(host.textContent).toContain('API timed out')
-    expect(host.textContent).toContain('1 failed · 1 blocked')
+    expect(host.textContent).toContain('1 failed')
+    expect(host.textContent).toContain('1 blocked')
     expect(host.textContent).not.toContain('Search applications')
     expect(host.textContent).toContain('Not ready')
     await act(async () => button('1 not connected').click())
@@ -213,16 +214,15 @@ it('renders semantic-toned delivery segments, profile lower-bound tooltips, sort
     await renderWithTiles()
     expect(clusterNames()).toEqual(['fleet/spoke-b', 'fleet/spoke-a', 'mgmt/mgmt'])
 
-    // Delivery cell renders semantic-toned segments as separate inline items with consistent " · " separators and spacing.
+    // Delivery cell renders semantic-toned segments as a wrapping row with horizontal gap and no middot separators.
     const spokeARow = [...host.querySelectorAll('tbody tr')].find(tr => tr.textContent?.includes('fleet/spoke-a'))!
     const spokeADelivery = spokeARow.querySelector('td:nth-child(6)')!
-    expect(spokeADelivery.textContent).toBe('2 failed · 1 in conflict · 3 dry run · 6 delivered')
+    expect(spokeADelivery.textContent).not.toContain('·')
     const segmentContainer = spokeADelivery.firstElementChild!
-    expect(segmentContainer.className).toContain('gap-x-1.5')
-    const separators = [...segmentContainer.querySelectorAll('span[aria-hidden="true"]')]
-    expect(separators.map(s => s.textContent)).toEqual([' · ', ' · ', ' · '])
+    expect(segmentContainer.className).toContain('flex-wrap')
+    expect(segmentContainer.className).toContain('gap-x-3')
     const segmentItems = [...segmentContainer.children]
-    expect(segmentItems.map(el => el.textContent)).toEqual(['2 failed', ' · 1 in conflict', ' · 3 dry run', ' · 6 delivered'])
+    expect(segmentItems.map(el => el.textContent)).toEqual(['2 failed', '1 in conflict', '3 dry run', '6 delivered'])
     expect(segmentItems.every(el => el.className.includes('whitespace-nowrap'))).toBe(true)
     const failedSpan = [...spokeADelivery.querySelectorAll('span[data-severity]')].find(s => s.textContent === '2 failed')!
     const deliveredSpan = [...spokeADelivery.querySelectorAll('span[data-severity]')].find(s => s.textContent === '6 delivered')!

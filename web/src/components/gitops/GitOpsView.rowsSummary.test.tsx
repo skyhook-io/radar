@@ -541,7 +541,8 @@ it('keeps Clusters and its filters through a scope refetch and a detail round tr
     expect(location()).toBe('/gitops?namespaces=fleet&view=clusters')
     const spokeB = [...host.querySelectorAll('tbody tr')].find(row => row.textContent?.includes('fleet/spoke-b'))
     expect(spokeB?.querySelector('a')?.getAttribute('href')).toBe(`/gitops/detail/sveltosclusters/fleet/spoke-b?apiGroup=${SVELTOS_CLUSTER_GROUP}&namespaces=fleet`)
-    expect(spokeB?.textContent).toContain('1 failed · 1 blocked')
+    expect(spokeB?.textContent).toContain('1 failed')
+    expect(spokeB?.textContent).toContain('1 blocked')
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search(), 'spoke-b')
       search().dispatchEvent(new Event('input', { bubbles: true }))

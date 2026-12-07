@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { Fragment, useState, type ReactNode } from 'react'
 import { clsx } from 'clsx'
 import { Badge, type BadgeSeverity } from '../ui/Badge'
 import { Collapse, CollapseChevron, useDisclosure } from '../ui/Collapse'
@@ -62,7 +62,9 @@ export function SveltosPlanEntryRow({
 }) {
   const head = (
     <span className="flex min-w-0 flex-wrap items-center gap-2">
-      <Badge severity={ACTION_TONE[entry.action] ?? 'neutral'} size="sm">{entry.action}</Badge>
+      <Badge severity={ACTION_TONE[entry.action] ?? 'neutral'} size="sm" className="min-w-[4.5rem] shrink-0 justify-center">
+        {entry.action}
+      </Badge>
       {showSource && entry.source && <Badge tone="structural" size="sm">{entry.source}</Badge>}
       <span className="min-w-0 truncate text-theme-text-primary">
         <span className="text-theme-text-secondary">{entry.kind}</span>{' '}
@@ -174,6 +176,74 @@ export function SveltosAppliedList({
         </li>
       ))}
     </ul>
+  )
+}
+
+const EMPTY_APPLIED_PROFILES_PREVIEW_LIMIT = 5
+
+export interface SveltosEmptyAppliedProfileRef {
+  kind: 'ClusterProfile' | 'Profile'
+  namespace?: string
+  name: string
+}
+
+export interface SveltosEmptyAppliedProfilesLineProps<T extends SveltosEmptyAppliedProfileRef> {
+  profiles: readonly T[]
+  renderProfile: (profile: T) => ReactNode
+  label?: string
+  previewLimit?: number
+}
+
+export function SveltosEmptyAppliedProfilesLine<T extends SveltosEmptyAppliedProfileRef>({
+  profiles,
+  renderProfile,
+  label = 'Nothing recorded for:',
+  previewLimit = EMPTY_APPLIED_PROFILES_PREVIEW_LIMIT,
+}: SveltosEmptyAppliedProfilesLineProps<T>) {
+  const [expanded, setExpanded] = useState(false)
+  const { panelId, buttonProps } = useDisclosure(expanded)
+  if (profiles.length === 0) return null
+
+  const previewProfiles = profiles.slice(0, previewLimit)
+  const overflowProfiles = profiles.slice(previewLimit)
+
+  return (
+    <div className="space-y-1 text-xs text-theme-text-tertiary">
+      <p>
+        {label}{' '}
+        {previewProfiles.map((profile, index) => (
+          <Fragment key={`${profile.kind}/${profile.namespace ?? ''}/${profile.name}`}>
+            {index > 0 && ', '}
+            {renderProfile(profile)}
+          </Fragment>
+        ))}
+        {overflowProfiles.length > 0 && (
+          <>
+            {' '}
+            <button
+              type="button"
+              {...buttonProps}
+              onClick={() => setExpanded(v => !v)}
+              className="font-medium text-accent-text hover:underline"
+            >
+              {expanded ? 'Show fewer' : `+${overflowProfiles.length} more`}
+            </button>
+          </>
+        )}
+      </p>
+      {overflowProfiles.length > 0 && (
+        <Collapse open={expanded} id={panelId} mountLazily>
+          <p>
+            {overflowProfiles.map((profile, index) => (
+              <Fragment key={`${profile.kind}/${profile.namespace ?? ''}/${profile.name}`}>
+                {index > 0 && ', '}
+                {renderProfile(profile)}
+              </Fragment>
+            ))}
+          </p>
+        </Collapse>
+      )}
+    </div>
   )
 }
 

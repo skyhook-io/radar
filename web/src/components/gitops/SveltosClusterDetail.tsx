@@ -16,6 +16,7 @@ import {
   SveltosAppliedList,
   SveltosClusterConnectionBadges,
   SveltosClusterMode,
+  SveltosEmptyAppliedProfilesLine,
   SveltosStateFilter,
   SveltosTargetBadge,
   SveltosTargetDiagnostics,
@@ -27,6 +28,7 @@ import {
   gitOpsRouteForKind,
   kindToPluralWithGroup,
   radarUpgradeNoteText,
+  sveltosClusterConnectionStatus,
   sveltosClusterDeliverySummary,
   sveltosClusterType,
   sveltosTargetApiKey,
@@ -45,6 +47,7 @@ import {
 } from '@skyhook-io/k8s-ui'
 import { Collapse, CollapseChevron, disclosurePanelId, useDisclosure } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import { AlertBanner, KeyValueBadgeList } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
+import { getSeverityText } from '@skyhook-io/k8s-ui/utils/badge-colors'
 import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
 import { boundedCountLabel } from '@skyhook-io/k8s-ui/utils/resource-coverage'
 import { isListTooLargeError, useResource } from '../../api/client'
@@ -106,6 +109,12 @@ function ClusterGlanceStrip({
   const reg = detail.registration
   const labelCount = Object.keys(reg.labels ?? {}).length
   const unevaluated = reg.unevaluatedProfiles ?? 0
+  const conn = sveltosClusterConnectionStatus({
+    registered: Boolean(reg.registered),
+    ready: reg.ready,
+    disconnected: Boolean(reg.disconnected),
+    connectionStatus: reg.connectionStatus,
+  })
   const deliverySummary = sveltosClusterDeliverySummary({
     counts: reg.counts,
     incomplete: deliveryIncomplete,
@@ -120,9 +129,10 @@ function ClusterGlanceStrip({
           <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
             Connection
           </span>
+          {reg.paused && <Badge severity="warning" size="sm">Paused</Badge>}
         </div>
-        <div className="mt-1.5">
-          <SveltosClusterConnectionBadges registration={reg} />
+        <div className={clsx('mt-1.5 truncate text-sm font-semibold', getSeverityText(conn.severity))} title={conn.label}>
+          {conn.label}
         </div>
         <div className="mt-1 truncate text-[11px] text-theme-text-tertiary">
           <SveltosClusterMode registration={reg} />
@@ -659,20 +669,28 @@ function ClusterProfileRow({
           aria-controls={panelId}
           aria-label={`${open ? 'Hide' : 'Show'} delivery details for ${profile.name}`}
           onClick={onToggle}
-          className="rounded p-1 hover:bg-theme-hover"
+          className="shrink-0 rounded p-1 hover:bg-theme-hover"
         >
           <CollapseChevron open={open} className="h-4 w-4" />
         </button>
-        <div className="min-w-0">
-          {path ? <Link to={path} className={linkClass}>{profile.name}</Link> : profile.name}
-          <div className="text-xs text-theme-text-tertiary">
+        <div className="w-44 min-w-0 shrink-0 sm:w-56">
+          {path ? (
+            <Link to={path} title={profile.name} className={clsx(linkClass, 'block truncate')}>
+              {profile.name}
+            </Link>
+          ) : (
+            <span title={profile.name} className="block truncate">{profile.name}</span>
+          )}
+          <div className="truncate text-xs text-theme-text-tertiary">
             {profile.kind}{profile.namespace && ` · ${profile.namespace}`}
           </div>
         </div>
-        <SveltosTargetBadge state={profile.state} />
-        {profile.hasDrift && !profile.driftReconciled && (
-          <Badge severity="warning" size="sm">Drift</Badge>
-        )}
+        <span className="flex min-w-36 shrink-0 items-center gap-1.5">
+          <SveltosTargetBadge state={profile.state} />
+          {profile.hasDrift && !profile.driftReconciled && (
+            <Badge severity="warning" size="sm">Drift</Badge>
+          )}
+        </span>
         {profile.reason && (
           <p title={profile.reason} className="min-w-0 flex-1 basis-44 truncate text-xs text-theme-text-secondary">
             {firstSveltosReasonLine(profile.reason)}
@@ -957,13 +975,31 @@ function ClusterAppliedTab({
       }
     : undefined
 
+  const populatedGroups: typeof groups = []
+  const specialGroups: typeof groups = []
+  const emptyGroups: typeof groups = []
+  for (const group of groups) {
+    const resourceCount = group.resourcesTotal ?? group.resources?.length ?? 0
+    const chartCount = group.chartsTotal ?? group.charts?.length ?? 0
+    const totalRecorded = resourceCount + chartCount
+    const hasItems = (group.resources?.length ?? 0) + (group.charts?.length ?? 0) > 0
+    const groupState = group.state ?? 'recorded'
+    const cutByBudget = groupState === 'recorded' && !hasItems && (totalRecorded > 0 || Boolean(group.truncated))
+    if (hasItems) {
+      populatedGroups.push(group)
+    } else if (groupState === 'ownerMismatch' || groupState === 'unavailable' || cutByBudget) {
+      specialGroups.push(group)
+    } else {
+      emptyGroups.push(group)
+    }
+  }
+  const cardGroups = [...populatedGroups, ...specialGroups]
+
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-xs text-theme-text-secondary">
-          <Badge tone="note" size="sm">Recorded by Sveltos</Badge>
-          <span>Inventory recorded in this cluster’s ClusterConfiguration.</span>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-theme-text-tertiary">
+        <span>Inventory recorded in this cluster’s ClusterConfiguration.</span>
+        <span>Recorded by Sveltos</span>
       </div>
 
       {(configGap || appliedData?.appliedState === 'unavailable') && (
@@ -994,85 +1030,93 @@ function ClusterAppliedTab({
           </p>
         </div>
       ) : (
-        <ul className="space-y-3">
-          {groups.map(group => {
-            const path = profilePath(group.kind, group.namespace ?? '', group.name, target, searchParams)
-            const resourceCount = group.resourcesTotal ?? group.resources?.length ?? 0
-            const chartCount = group.chartsTotal ?? group.charts?.length ?? 0
-            const totalRecorded = resourceCount + chartCount
-            const recordedSummary = [
-              chartCount > 0 && pluralize(chartCount, 'Helm release'),
-              resourceCount > 0 && pluralize(resourceCount, 'object'),
-            ].filter(Boolean).join(' · ')
-            const hasItems = (group.resources?.length ?? 0) + (group.charts?.length ?? 0) > 0
-            const groupState = group.state ?? 'recorded'
-            const cutByBudget = groupState === 'recorded' && !hasItems && (totalRecorded > 0 || Boolean(group.truncated))
+        <>
+          {cardGroups.length > 0 && (
+            <ul className="space-y-3">
+              {cardGroups.map(group => {
+                const path = profilePath(group.kind, group.namespace ?? '', group.name, target, searchParams)
+                const profileLabel = group.namespace ? `${group.namespace}/${group.name}` : group.name
+                const resourceCount = group.resourcesTotal ?? group.resources?.length ?? 0
+                const chartCount = group.chartsTotal ?? group.charts?.length ?? 0
+                const totalRecorded = resourceCount + chartCount
+                const recordedSummary = [
+                  chartCount > 0 && pluralize(chartCount, 'Helm release'),
+                  resourceCount > 0 && pluralize(resourceCount, 'object'),
+                ].filter(Boolean).join(' · ')
+                const hasItems = (group.resources?.length ?? 0) + (group.charts?.length ?? 0) > 0
+                const groupState = group.state ?? 'recorded'
+                const cutByBudget = groupState === 'recorded' && !hasItems && (totalRecorded > 0 || Boolean(group.truncated))
 
-            return (
-              <li
-                key={`${group.kind}/${group.namespace ?? ''}/${group.name}`}
-                className="space-y-2.5 rounded-xl border border-theme-border bg-theme-surface p-4 shadow-theme-sm"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-theme-text-primary">
-                    {path ? <Link to={path} className={linkClass}>{group.name}</Link> : group.name}
-                    <span className="text-xs font-normal text-theme-text-tertiary">
-                      {group.kind}{group.namespace && ` · ${group.namespace}`}
-                    </span>
-                  </div>
-                  {groupState === 'recorded' && totalRecorded > 0 && (
-                    <span className="text-xs text-theme-text-tertiary">
-                      {recordedSummary}
-                    </span>
-                  )}
-                  {groupState === 'ownerMismatch' && (
-                    <Badge severity="warning" size="sm">Owner mismatch</Badge>
-                  )}
-                  {groupState === 'unavailable' && (
-                    <Badge severity="warning" size="sm">Unreadable</Badge>
-                  )}
-                </div>
+                return (
+                  <li
+                    key={`${group.kind}/${group.namespace ?? ''}/${group.name}`}
+                    className="space-y-2.5 rounded-xl border border-theme-border bg-theme-surface p-4 shadow-theme-sm"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-theme-text-primary">
+                        <Badge kind={group.kind} size="sm">{group.kind}</Badge>
+                        {path ? <Link to={path} className={linkClass}>{profileLabel}</Link> : profileLabel}
+                      </div>
+                      {groupState === 'recorded' && totalRecorded > 0 && (
+                        <span className="text-xs text-theme-text-tertiary">
+                          {recordedSummary}
+                        </span>
+                      )}
+                      {groupState === 'ownerMismatch' && (
+                        <Badge severity="warning" size="sm">Owner mismatch</Badge>
+                      )}
+                      {groupState === 'unavailable' && (
+                        <Badge severity="warning" size="sm">Unreadable</Badge>
+                      )}
+                    </div>
 
-                {groupState === 'ownerMismatch' ? (
-                  <p className="text-xs text-warning-text">
-                    {group.unavailable || 'Owner mismatch: the applied record belongs to a different profile with this name.'}
-                  </p>
-                ) : groupState === 'unavailable' ? (
-                  <p className="text-xs text-theme-text-secondary">
-                    Radar couldn't read the applied record{group.unavailable ? `: ${group.unavailable}` : '.'}
-                  </p>
-                ) : groupState === 'noConfiguration' || groupState === 'noProfileGroup' ? (
-                  <p className="text-xs text-theme-text-tertiary">
-                    Sveltos recorded nothing for this profile here.
-                  </p>
-                ) : cutByBudget ? (
-                  <p className="text-xs text-theme-text-tertiary">
-                    {totalRecorded > 0
-                      ? `${recordedSummary} recorded; not shown here because the response was shortened.`
-                      : 'Applied objects were not shown here because the response was shortened.'}
-                  </p>
-                ) : !hasItems ? (
-                  <p className="text-xs text-theme-text-tertiary">
-                    Sveltos recorded nothing for this profile here.
-                  </p>
-                ) : (
-                  <SveltosAppliedList
-                    resources={group.resources}
-                    charts={group.charts}
-                    target={target}
-                    renderAppliedResource={renderAppliedResource}
-                  />
-                )}
+                    {groupState === 'ownerMismatch' ? (
+                      <p className="text-xs text-warning-text">
+                        {group.unavailable || 'Owner mismatch: the applied record belongs to a different profile with this name.'}
+                      </p>
+                    ) : groupState === 'unavailable' ? (
+                      <p className="text-xs text-theme-text-secondary">
+                        Radar couldn't read the applied record{group.unavailable ? `: ${group.unavailable}` : '.'}
+                      </p>
+                    ) : cutByBudget ? (
+                      <p className="text-xs text-theme-text-tertiary">
+                        {totalRecorded > 0
+                          ? `${recordedSummary} recorded; not shown here because the response was shortened.`
+                          : 'Applied objects were not shown here because the response was shortened.'}
+                      </p>
+                    ) : (
+                      <SveltosAppliedList
+                        resources={group.resources}
+                        charts={group.charts}
+                        target={target}
+                        renderAppliedResource={renderAppliedResource}
+                      />
+                    )}
 
-                {group.truncated && !cutByBudget && (
-                  <p className="text-xs text-theme-text-tertiary">
-                    Applied list for this profile was shortened to fit the response size limit.
-                  </p>
-                )}
-              </li>
-            )
-          })}
-        </ul>
+                    {group.truncated && !cutByBudget && (
+                      <p className="text-xs text-theme-text-tertiary">
+                        Applied list for this profile was shortened to fit the response size limit.
+                      </p>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+
+          {emptyGroups.length > 0 && (
+            <SveltosEmptyAppliedProfilesLine
+              key={`${target.kind}/${target.namespace}/${target.name}`}
+              profiles={emptyGroups}
+              label="Nothing recorded for:"
+              renderProfile={group => {
+                const path = profilePath(group.kind, group.namespace ?? '', group.name, target, searchParams)
+                const profileLabel = group.namespace ? `${group.namespace}/${group.name}` : group.name
+                return path ? <Link to={path} className={linkClass}>{profileLabel}</Link> : profileLabel
+              }}
+            />
+          )}
+        </>
       )}
     </div>
   )

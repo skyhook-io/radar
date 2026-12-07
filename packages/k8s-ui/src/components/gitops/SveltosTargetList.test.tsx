@@ -48,6 +48,8 @@ describe('SveltosTargetList', () => {
     expect(html.indexOf('spoke-b')).toBeLessThan(html.indexOf('spoke-a'))
     expect(html).toContain('Failed')
     expect(html).toContain('no chart version found for podinfo-99.0.0')
+    expect(html).toContain('title="fleet/spoke-b"')
+    expect(html).toContain('min-w-36')
     expect(html.match(/aria-expanded="true"/g)).toHaveLength(1)
     expect(html).not.toContain('Filter target clusters')
   })

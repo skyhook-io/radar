@@ -292,8 +292,6 @@ describe('sveltosOverviewToGitOpsRow', () => {
     expect(html).toContain('Delivered')
     expect(html).toContain('2/2 delivered')
     expect(html).toContain('6.16.0 · podinfo')
-    // Health cell renders muted em-dash for Sveltos rows.
-    expect(html).toContain('—')
     // Sync Unknown facet count is 0 (FacetButton omits count span when 0).
     expect(html).toMatch(/Unknown<\/span><\/button>/)
     expect(html).toMatch(/No targets<\/span><span[^>]*>1<\/span><\/button>/)
@@ -303,6 +301,42 @@ describe('sveltosOverviewToGitOpsRow', () => {
     for (const match of sourceTdMatches) {
       expect(match).not.toContain('>-<')
     }
+  })
+
+  it('hides the health distribution bar and empty Health/Project columns for Sveltos-only lists and restores them when Argo CD or Flux rows are present', () => {
+    const sveltosRow = sveltosOverviewToGitOpsRow(canaryConfig)
+    const argoRow = normalizeArgoApplication({
+      metadata: { namespace: 'argocd', name: 'guestbook' },
+      spec: {
+        project: 'default',
+        source: { repoURL: 'https://github.com/org/guestbook.git', path: 'deploy' },
+        destination: { server: 'https://prod.example.com', namespace: 'guestbook' },
+      },
+      status: {
+        sync: { status: 'Synced' },
+        health: { status: 'Healthy' },
+      },
+    })
+    const headerRow = (html: string) => html.match(/<thead[^>]*><tr>[\s\S]*?<\/tr><\/thead>/)?.[0] ?? ''
+
+    const sveltosOnlyHtml = renderToStaticMarkup(
+      <GitOpsTableView rows={[sveltosRow]} counts={{}} onRowClick={() => {}} />,
+    )
+    expect(sveltosOnlyHtml).not.toContain('Health distribution')
+    expect(headerRow(sveltosOnlyHtml)).not.toContain('Health')
+    expect(headerRow(sveltosOnlyHtml)).not.toContain('Project')
+    expect(headerRow(sveltosOnlyHtml)).toContain('Application')
+    expect(headerRow(sveltosOnlyHtml)).toContain('Sync')
+    expect(headerRow(sveltosOnlyHtml)).toContain('Source')
+
+    const mixedHtml = renderToStaticMarkup(
+      <GitOpsTableView rows={[argoRow, sveltosRow]} counts={{}} onRowClick={() => {}} />,
+    )
+    expect(mixedHtml).toContain('Health distribution')
+    expect(headerRow(mixedHtml)).toContain('Health')
+    expect(headerRow(mixedHtml)).toContain('Project')
+    // Mixed list still renders muted em-dash in the Health cell for Sveltos rows.
+    expect(mixedHtml).toContain('—')
   })
 
   it('keeps Argo CD and Flux column widths unchanged when Sveltos rows are present in a mixed fleet', () => {

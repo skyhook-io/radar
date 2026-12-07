@@ -200,8 +200,11 @@ export {
   SveltosTargetEvidence,
   SveltosPlanOverview,
   SveltosAppliedList,
+  SveltosEmptyAppliedProfilesLine,
   SveltosPlanEntryRow,
   type SveltosAppliedRenderers,
+  type SveltosEmptyAppliedProfileRef,
+  type SveltosEmptyAppliedProfilesLineProps,
   type SveltosTargetEvidenceProps,
   type SveltosPlanOverviewProps,
 } from './SveltosTargetEvidence'

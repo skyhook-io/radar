@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Boxes, Code2, FileDiff, Filter, Layers, Server, Tag } from 'lucide-react'
 import type { ResourceRef } from '../../../types/core'
 import { SEVERITY_BADGE } from '../../../utils/badge-colors'
@@ -17,7 +17,7 @@ import {
   sveltosClusterRefFromType,
   sveltosOwnerProfile,
 } from '../../gitops/sveltos-display'
-import { SveltosAppliedList, SveltosPlanEntryRow } from '../../gitops/SveltosTargetEvidence'
+import { SveltosAppliedList, SveltosEmptyAppliedProfilesLine, SveltosPlanEntryRow } from '../../gitops/SveltosTargetEvidence'
 import { Badge } from '../../ui/Badge'
 import { Collapse, CollapseChevron, useDisclosure } from '../../ui/Collapse'
 import { KeyValueBadgeList, LabelSelectorDisplay, Property, PropertyList, ResourceLink } from '../../ui/drawer-components'
@@ -161,8 +161,6 @@ function extractClusterConfigGroups(data: any): AppliedProfileGroup[] {
   return out
 }
 
-const EMPTY_PROFILES_PREVIEW_LIMIT = 5
-
 function hasLabelSelectorCriteria(selector: any): boolean {
   if (!selector || typeof selector !== 'object' || Array.isArray(selector)) return false
   if ('matchLabels' in selector || 'matchExpressions' in selector) {
@@ -200,69 +198,6 @@ function extractEvaluateCEL(raw: unknown): Array<{ name?: string; code: string }
     out.push({ name, code })
   }
   return out
-}
-
-function EmptyProfilesLine({
-  groups,
-  onNavigate,
-}: {
-  groups: AppliedProfileGroup[]
-  onNavigate?: Navigate
-}) {
-  const [expanded, setExpanded] = useState(false)
-  const { panelId, buttonProps } = useDisclosure(expanded)
-  const previewGroups = groups.slice(0, EMPTY_PROFILES_PREVIEW_LIMIT)
-  const overflowGroups = groups.slice(EMPTY_PROFILES_PREVIEW_LIMIT)
-
-  const renderLink = (group: AppliedProfileGroup) => (
-    <ResourceLink
-      name={group.name}
-      namespace={group.namespace}
-      kind={group.kind}
-      group={SVELTOS_CONFIG_GROUP}
-      label={[group.namespace, group.name].filter(Boolean).join('/')}
-      onNavigate={onNavigate}
-    />
-  )
-
-  return (
-    <div className="space-y-1 text-xs text-theme-text-tertiary">
-      <p>
-        {pluralize(groups.length, 'profile')} recorded nothing on this cluster:{' '}
-        {previewGroups.map((group, index) => (
-          <Fragment key={`${group.kind}/${group.namespace ?? ''}/${group.name}`}>
-            {index > 0 && ', '}
-            {renderLink(group)}
-          </Fragment>
-        ))}
-        {overflowGroups.length > 0 && (
-          <>
-            {' '}
-            <button
-              type="button"
-              {...buttonProps}
-              onClick={() => setExpanded(v => !v)}
-              className="font-medium text-accent-text hover:underline"
-            >
-              {expanded ? 'Show fewer' : `+${overflowGroups.length} more`}
-            </button>
-          </>
-        )}
-      </p>
-      {overflowGroups.length > 0 && (
-        <Collapse open={expanded} id={panelId} mountLazily>
-          <p>
-            {overflowGroups.map((group, index) => (
-              <Fragment key={`${group.kind}/${group.namespace ?? ''}/${group.name}`}>
-                {index > 0 && ', '}
-                {renderLink(group)}
-              </Fragment>
-            ))}
-          </p>
-        </Collapse>
-      )}
-    </div>
-  )
 }
 
 export function SveltosClusterConfigurationRenderer({
@@ -384,10 +319,20 @@ export function SveltosClusterConfigurationRenderer({
               )
             })}
             {emptyGroups.length > 0 && (
-              <EmptyProfilesLine
+              <SveltosEmptyAppliedProfilesLine
                 key={data?.metadata?.uid || `${clusterNs}/${data?.metadata?.name ?? ''}`}
-                groups={emptyGroups}
-                onNavigate={onNavigate}
+                profiles={emptyGroups}
+                label={`${pluralize(emptyGroups.length, 'profile')} recorded nothing on this cluster:`}
+                renderProfile={group => (
+                  <ResourceLink
+                    name={group.name}
+                    namespace={group.namespace}
+                    kind={group.kind}
+                    group={SVELTOS_CONFIG_GROUP}
+                    label={[group.namespace, group.name].filter(Boolean).join('/')}
+                    onNavigate={onNavigate}
+                  />
+                )}
               />
             )}
           </div>

@@ -323,10 +323,19 @@ describe('SveltosTargetEvidence', () => {
 
     const overviewHtml = renderToStaticMarkup(
       <SveltosPlanOverview
-        groups={[{ hash: 'h1', summary: '1 update', entries: [], targets: [spoke('spoke-a'), spoke('spoke-b')] }]}
+        groups={[{
+          hash: 'h1',
+          summary: '1 conflict · 1 create',
+          entries: [
+            { source: 'Resources', action: 'Conflict', kind: 'ConfigMap', namespace: 'apps', name: 'a' },
+            { source: 'Resources', action: 'Create', kind: 'ConfigMap', namespace: 'apps', name: 'b' },
+          ],
+          targets: [spoke('spoke-a'), spoke('spoke-b')],
+        }]}
       />,
     )
     expect(overviewHtml).toContain('>spoke-a</span><span class="text-theme-text-tertiary">,</span>')
     expect(overviewHtml).not.toContain('mr-1.5 text-theme-text-tertiary">,')
+    expect(overviewHtml.match(/min-w-\[4\.5rem\]/g)).toHaveLength(2)
   })
 })

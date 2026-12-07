@@ -609,8 +609,26 @@ describe('SveltosRenderers', () => {
     )
     expect(summaryHtml).not.toContain('Open profile on this cluster')
     expect(summaryHtml).toContain('Delivery state')
-    expect(summaryHtml).toContain('Last reconciled')
+    // Failing feature already shows "Last reconciled" in its banner, so the tile does not repeat it.
+    expect(summaryHtml.match(/Last reconciled/g)).toHaveLength(1)
     expect(summaryHtml).not.toContain('Last activity')
+    // Delivery state renders as bold status-colored text rather than a pill badge.
+    expect(summaryHtml).toContain('text-red-700 dark:text-red-400">Failed</span>')
+
+    const healthySummaryHtml = renderToStaticMarkup(
+      <SveltosClusterSummaryRenderer
+        facts={{
+          target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+          state: 'delivered',
+          stateLabel: 'Delivered',
+          paused: false,
+          features: [{ featureID: 'Resources', status: 'Provisioned', lastAppliedTime: '2026-12-05T21:04:21Z' }],
+        }}
+      />,
+    )
+    // When no failure banner shows Last reconciled, the Delivery state tile includes it.
+    expect(healthySummaryHtml).toContain('text-emerald-700 dark:text-emerald-400">Delivered</span>')
+    expect(healthySummaryHtml.match(/Last reconciled/g)).toHaveLength(2)
   })
 
   it('renders SveltosCluster with a clickable kubeconfig Secret link and no body navigation button', () => {
@@ -1349,6 +1367,39 @@ describe('SveltosRenderers', () => {
     expect(dryRunDrawer).not.toContain('Dry run · nothing applied')
     expect(dryRunDrawer.match(/nothing applied/g)).toHaveLength(1)
     expect(dryRunDrawer.match(/>Sync mode</g)).toHaveLength(1)
+    // "None" in Needs attention is neutral text, never success green.
+    expect(dryRunDrawer).toContain('text-theme-text-secondary">None</span>')
+    expect(dryRunDrawer).not.toContain('text-emerald-700 dark:text-emerald-400">None</span>')
+    // Rollout tile already shows Tier, so Targeting and sources drops the duplicate Tier row.
+    expect(dryRunDrawer).toContain('Tier 100')
+    expect(dryRunDrawer).not.toContain('>Tier<')
+
+    const withRolloutAndMaxUpdate = renderToStaticMarkup(
+      <SveltosProfileRenderer
+        data={{ kind: 'ClusterProfile', metadata: { name: 'canary-config' } }}
+        facts={{
+          matchingCount: 2,
+          syncMode: 'Continuous',
+          paused: false,
+          pauseAnnotationPresent: false,
+          pauseState: 'active',
+          maxUpdate: '1',
+          tier: 100,
+          specSummary: { clusterSelector: { matchLabels: { env: 'demo' } } },
+        }}
+        delivery={{
+          counts: { total: 2, failed: 1, waiting: 1 },
+          worst: 'failed',
+          boardState: 'failed',
+          targetsTotal: 2,
+          targets: [],
+        }}
+      />,
+    )
+    expect(withRolloutAndMaxUpdate).toContain('Max update 1')
+    expect(withRolloutAndMaxUpdate).toContain('Tier 100')
+    expect(withRolloutAndMaxUpdate).not.toContain('>Max update<')
+    expect(withRolloutAndMaxUpdate).not.toContain('>Tier<')
 
     const ccfgHtml = renderToStaticMarkup(
       <SveltosClusterConfigurationRenderer
@@ -1379,6 +1430,8 @@ describe('SveltosRenderers', () => {
         facts={{ ready: true, disconnected: false, connectionStatus: 'Healthy', kubernetesVersion: 'v1.35.9', paused: false, pullMode: false }}
       />,
     )
+    expect(scHtml).toContain('text-emerald-700 dark:text-emerald-400">Connected</span>')
+    expect(scHtml).not.toContain('badge-sm">Connected<')
     expect(scHtml).toContain('Push mode')
     expect(scHtml).not.toContain('>Mode<')
   })

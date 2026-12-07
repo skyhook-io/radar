@@ -609,6 +609,7 @@ export function GitOpsTableView<ClusterRow = unknown>({
   }, [allRows, automationFilters, healthFilters, kindFilters, labelFilters, lifecycleFilter, mode, namespaceFilters, projectFilters, search, sort, syncFilters, toolFilters, destinationFilter])
 
   const terminatingCount = useMemo(() => allRows.filter((row) => row.terminating).length, [allRows])
+  const showHealthDistribution = useMemo(() => filteredRows.some(rowHasHealth), [filteredRows])
 
   const clearAllFilters = useCallback(() => {
     filters.clearAll()
@@ -849,8 +850,8 @@ export function GitOpsTableView<ClusterRow = unknown>({
         )}
 
         <div className={clsx('shrink-0 border-b border-theme-border bg-theme-surface/70', TABLE_DENSITY.toolbarClass)}>
-          <StatusDistribution rows={filteredRows} />
-          <div className="mt-3 flex flex-wrap items-center gap-2">
+          {showHealthDistribution && <StatusDistribution rows={filteredRows} />}
+          <div className={clsx(showHealthDistribution && 'mt-3', 'flex flex-wrap items-center gap-2')}>
             <div className="relative w-full max-w-md">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-theme-text-tertiary" />
               <Input
@@ -1411,6 +1412,14 @@ function LabelsDropdown({
   )
 }
 
+function rowHasHealth(row: GitOpsRow): boolean {
+  return Boolean(row.health)
+}
+
+function rowHasProject(row: GitOpsRow): boolean {
+  return Boolean(row.project)
+}
+
 function StatusDistribution({ rows }: { rows: GitOpsRow[] }) {
   // Single dimension: health. Earlier this mixed health (healthy /
   // progressing / degraded) with sync (outOfSync) which double-counted
@@ -1421,7 +1430,7 @@ function StatusDistribution({ rows }: { rows: GitOpsRow[] }) {
   // Sveltos reports delivery, not health: its profiles take a neutral share
   // of the bar instead of vanishing from it, so the bar cannot read all green
   // over profiles it knows nothing about.
-  if (rows.length === 0) return null
+  if (rows.length === 0 || !rows.some(rowHasHealth)) return null
   const summary = summarizeGitOpsRows(rows)
   const noHealth = rows.filter(row => row.tool === 'sveltos').length
   return (
@@ -1468,34 +1477,55 @@ function GitOpsTable({
   argoResumeBlockedReason?: string
 }) {
   const showActions = !!onRowAction
-  const sveltosOnly = rows.length > 0 && rows.every((row) => row.tool === 'sveltos')
-  const colWidths = sveltosOnly
+  const showHealth = rows.some(rowHasHealth)
+  const showProject = rows.some(rowHasProject)
+  const colWidths = !showHealth && !showProject
     ? {
-        application: showActions ? 'w-[16%]' : 'w-[18%]',
+        application: showActions ? 'w-[22%]' : 'w-[24%]',
         project: 'w-[8%]',
-        sync: 'w-[24%]',
+        sync: showActions ? 'w-[28%]' : 'w-[30%]',
         health: 'w-[8%]',
-        source: showDestination ? 'w-[18%]' : 'w-[28%]',
+        source: showDestination ? (showActions ? 'w-[24%]' : 'w-[26%]') : (showActions ? 'w-[35%]' : 'w-[37%]'),
         destination: 'w-[11%]',
         activity: 'w-[9%]',
       }
-    : {
-        application: showActions ? 'w-[16%]' : 'w-[22%]',
-        project: 'w-[9%]',
-        sync: 'w-[9%] @max-[1400px]/gitops-table:w-[8.75rem]',
-        health: 'w-[9%] @max-[1400px]/gitops-table:w-32',
-        source: showDestination ? 'w-[20%]' : 'w-[28%]',
-        destination: 'w-[14%]',
-        activity: 'w-[10%]',
-      }
+    : showHealth && !showProject
+      ? {
+          application: showActions ? 'w-[20%]' : 'w-[25%]',
+          project: 'w-[9%]',
+          sync: 'w-[10%] @max-[1400px]/gitops-table:w-[8.75rem]',
+          health: 'w-[10%] @max-[1400px]/gitops-table:w-32',
+          source: showDestination ? 'w-[24%]' : 'w-[35%]',
+          destination: 'w-[14%]',
+          activity: 'w-[10%]',
+        }
+      : !showHealth && showProject
+        ? {
+            application: showActions ? 'w-[20%]' : 'w-[25%]',
+            project: 'w-[10%]',
+            sync: 'w-[24%]',
+            health: 'w-[8%]',
+            source: showDestination ? 'w-[20%]' : 'w-[31%]',
+            destination: 'w-[11%]',
+            activity: 'w-[9%]',
+          }
+        : {
+            application: showActions ? 'w-[16%]' : 'w-[22%]',
+            project: 'w-[9%]',
+            sync: 'w-[9%] @max-[1400px]/gitops-table:w-[8.75rem]',
+            health: 'w-[9%] @max-[1400px]/gitops-table:w-32',
+            source: showDestination ? 'w-[20%]' : 'w-[28%]',
+            destination: 'w-[14%]',
+            activity: 'w-[10%]',
+          }
   return (
     <table className="w-full min-w-[1040px] table-fixed border-separate border-spacing-0 text-sm">
       <thead className="sticky top-0 z-10 bg-theme-base">
         <tr>
           <SortableTh label="Application" sortKey="name" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className={colWidths.application} />
-          <SortableTh label="Project" sortKey="project" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className={colWidths.project} />
+          {showProject && <SortableTh label="Project" sortKey="project" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className={colWidths.project} />}
           <SortableTh label="Sync" sortKey="sync" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className={colWidths.sync} />
-          <SortableTh label="Health" sortKey="health" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className={colWidths.health} />
+          {showHealth && <SortableTh label="Health" sortKey="health" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className={colWidths.health} />}
           <th className={clsx(TH_CLASS, colWidths.source)}>Source</th>
           {showDestination && <th className={clsx(TH_CLASS, colWidths.destination)}>Destination</th>}
           <SortableTh label="Activity" sortKey="lastSync" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className={colWidths.activity} />
@@ -1556,7 +1586,7 @@ function GitOpsTable({
                   </div>
                 </div>
               </TableCell>
-              <TableCell>{row.project || '-'}</TableCell>
+              {showProject && <TableCell>{row.project || '-'}</TableCell>}
               <TableCell>
                 {row.tool === 'sveltos'
                   ? <SveltosSyncCell row={row} />
@@ -1569,17 +1599,19 @@ function GitOpsTable({
                     </span>
                   )}
               </TableCell>
-              <TableCell>
-                {row.tool === 'sveltos'
-                  ? (
-                    <Tooltip content="Sveltos reports delivery, not workload health">
-                      <span className="text-xs text-theme-text-tertiary">—</span>
-                    </Tooltip>
-                  )
-                  : row.terminating
-                  ? <span className="text-[11px] text-theme-text-tertiary">—</span>
-                  : <HealthStatusBadge health={row.health as any} />}
-              </TableCell>
+              {showHealth && (
+                <TableCell>
+                  {row.tool === 'sveltos'
+                    ? (
+                      <Tooltip content="Sveltos reports delivery, not workload health">
+                        <span className="text-xs text-theme-text-tertiary">—</span>
+                      </Tooltip>
+                    )
+                    : row.terminating
+                    ? <span className="text-[11px] text-theme-text-tertiary">—</span>
+                    : <HealthStatusBadge health={row.health as any} />}
+                </TableCell>
+              )}
               <TableCell>
                 <div className="truncate text-theme-text-primary">{row.repository || row.chart || '-'}</div>
                 {(() => {

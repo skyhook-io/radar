@@ -396,23 +396,18 @@ export function SveltosClusterTable({
                     </td>
                     <td className={clsx(cellClass, 'min-w-44')}>
                       {deliverySegments.length > 0 ? (
-                        <span className="inline-flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-                          {deliverySegments.map((segment, index) => (
-                            <span key={segment.state} className="inline-flex items-baseline gap-x-1.5 whitespace-nowrap">
-                              {index > 0 && (
-                                <span aria-hidden="true" className="select-none text-theme-text-tertiary">
-                                  {' · '}
-                                </span>
+                        <span className="inline-flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+                          {deliverySegments.map((segment) => (
+                            <span
+                              key={segment.state}
+                              data-severity={segment.severity}
+                              className={clsx(
+                                'whitespace-nowrap',
+                                getSeverityText(segment.severity),
+                                EMPHASIZED_SEVERITIES.has(segment.severity) && 'font-medium',
                               )}
-                              <span
-                                data-severity={segment.severity}
-                                className={clsx(
-                                  getSeverityText(segment.severity),
-                                  EMPHASIZED_SEVERITIES.has(segment.severity) && 'font-medium',
-                                )}
-                              >
-                                {segment.text}
-                              </span>
+                            >
+                              {segment.text}
                             </span>
                           ))}
                         </span>

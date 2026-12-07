@@ -1122,8 +1122,13 @@ export interface SveltosClusterConnectionSummary {
 }
 
 export function sveltosClusterConnectionStatus(
-  cluster: Pick<SveltosClusterDrawerFacts, 'ready' | 'disconnected' | 'connectionStatus' | 'failureMessage'>,
+  cluster: Pick<SveltosClusterDrawerFacts, 'ready' | 'disconnected' | 'connectionStatus' | 'failureMessage'> & {
+    registered?: boolean
+  },
 ): SveltosClusterConnectionSummary {
+  if (cluster.registered === false) {
+    return { label: 'Unknown', severity: 'neutral', level: 'unknown', known: false }
+  }
   if (cluster.connectionStatus === 'Down') {
     return { label: 'Disconnected', severity: 'error', level: 'unhealthy', known: true }
   }

@@ -357,7 +357,7 @@ export function SveltosTargetList({
             const summaryAction = row.summaryRef ? renderTargetSummary?.(row) : undefined
             return (
               <li key={key} className={clsx(key === selectedKey && 'bg-theme-hover/40')}>
-                <div className="flex min-w-0 items-center gap-2 px-2.5 py-2 text-sm">
+                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-2.5 py-2 text-sm">
                   <button
                     ref={element => { if (element) toggles.current.set(key, element); else toggles.current.delete(key) }}
                     type="button"
@@ -365,17 +365,22 @@ export function SveltosTargetList({
                     aria-controls={panelId}
                     aria-label={`${isOpen ? 'Hide' : 'Show'} details for ${sveltosTargetParam(row.ref)}`}
                     onClick={() => toggle(key)}
-                    className="rounded p-1.5 hover:bg-theme-hover"
+                    className="shrink-0 rounded p-1.5 hover:bg-theme-hover"
                   >
                     <CollapseChevron open={isOpen} className="h-4 w-4" />
                   </button>
-                  <span className="min-w-0 max-w-[45%] truncate font-medium text-theme-text-primary">
+                  <span
+                    title={[row.ref.namespace, row.ref.name].filter(Boolean).join('/')}
+                    className="w-44 min-w-0 shrink-0 truncate font-medium text-theme-text-primary sm:w-56 [&>*]:block [&>*]:truncate"
+                  >
                     {renderTarget(row.ref, row)}
                   </span>
-                  <SveltosTargetBadge state={row.state} />
-                  {row.hasDrift && !row.driftReconciled && <Badge severity="warning" size="sm">Drift</Badge>}
+                  <span className="flex min-w-36 shrink-0 items-center gap-1.5">
+                    <SveltosTargetBadge state={row.state} />
+                    {row.hasDrift && !row.driftReconciled && <Badge severity="warning" size="sm">Drift</Badge>}
+                  </span>
                   {reason && !(isOpen && repeatedBelow) && (
-                    <span className="min-w-0 flex-1 truncate text-xs text-theme-text-secondary" title={reason}>
+                    <span className="min-w-0 flex-1 basis-44 truncate text-xs text-theme-text-secondary" title={reason}>
                       {firstSveltosReasonLine(reason)}
                     </span>
                   )}
