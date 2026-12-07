@@ -24,8 +24,9 @@ const (
 	annotationHAMiNVIDIARegister  = "hami.io/node-nvidia-register"
 )
 
-// NodeAcceleratorEntry describes one accelerator resource key advertised by a
-// single Node with its resolved product, sharing mode, and unit.
+// NodeAcceleratorEntry describes one classified accelerator supply entry
+// (advertised by a Node, a DRA ResourceSlice, or Pod-inferred fallback when
+// Nodes are unreadable) with its display product, sharing mode, and unit.
 type NodeAcceleratorEntry struct {
 	NodeName      string
 	Family        Family
@@ -39,7 +40,11 @@ type NodeAcceleratorEntry struct {
 	Allocatable   int64
 }
 
-// ClassID returns the stable grouping identifier for this entry.
+// ClassID returns an opaque grouping identifier derived from
+// (family, vendor, product, sharing, resourceKey, optional migProfile,
+// optional sharingFactor > 1). Because product comes from mutable node/DRA
+// labels, callers should treat ClassID as opaque within a cluster observation
+// rather than a permanently stable cross-version or cross-cluster join key.
 func (e NodeAcceleratorEntry) ClassID() string {
 	parts := []string{
 		string(e.Family),
@@ -75,7 +80,8 @@ func slugSegment(s string) string {
 }
 
 // ClassifyNode extracts all positive recognized accelerator allocatable entries
-// from node, resolving sharing strictly from node labels/annotations.
+// from node, resolving sharing from resource-key conventions and node
+// labels/annotations. Returns nil when node has no positive recognized keys.
 func ClassifyNode(node *corev1.Node) []NodeAcceleratorEntry {
 	if node == nil || len(node.Status.Allocatable) == 0 {
 		return nil
@@ -131,7 +137,7 @@ func resolveNodeSharing(node *corev1.Node, key string, alloc int64) (SharingMode
 			effectiveReplicas = replicas
 		}
 		if strings.HasSuffix(key, ".shared") || strategy == "time-slicing" || effectiveReplicas > 1 {
-			if strategy == "mps" || strings.EqualFold(labels[labelNVIDIAMPSCapable], "true") {
+			if strategy == "mps" || (strategy != "time-slicing" && strings.EqualFold(labels[labelNVIDIAMPSCapable], "true")) {
 				return SharingMPS, effectiveReplicas, profile, UnitShare
 			}
 			return SharingTimeSliced, effectiveReplicas, profile, UnitShare
@@ -142,7 +148,7 @@ func resolveNodeSharing(node *corev1.Node, key string, alloc int64) (SharingMode
 		return SharingHAMi, 0, "", UnitVGPU
 	}
 	if key == "nvidia.com/gpu.shared" {
-		if strategy == "mps" || strings.EqualFold(labels[labelNVIDIAMPSCapable], "true") {
+		if strategy == "mps" || (strategy != "time-slicing" && strings.EqualFold(labels[labelNVIDIAMPSCapable], "true")) {
 			return SharingMPS, replicas, "", UnitShare
 		}
 		return SharingTimeSliced, replicas, "", UnitShare
@@ -329,9 +335,10 @@ func NodePhysicalGPUs(node *corev1.Node) (int64, bool) {
 }
 
 // countHAMiDevices parses HAMi's hami.io/node-nvidia-register annotation
-// (entries separated by ":" with comma-separated fields starting with a GPU
-// UUID such as "GPU-..."). Unrecognized formats return 0 so they stay
-// unprovable rather than producing a confident wrong physical count.
+// (entries separated by ":" with comma-separated fields starting with a
+// physical GPU UUID such as "GPU-..."). Partition-only "MIG-..." entries and
+// unrecognized formats are ignored so they stay unprovable rather than
+// overcounting physical cards.
 func countHAMiDevices(raw string) int64 {
 	seen := map[string]struct{}{}
 	for _, entry := range strings.Split(raw, ":") {
@@ -341,7 +348,7 @@ func countHAMiDevices(raw string) int64 {
 		}
 		id, _, _ := strings.Cut(entry, ",")
 		id = strings.TrimSpace(id)
-		if strings.HasPrefix(id, "GPU-") || strings.HasPrefix(id, "MIG-") {
+		if strings.HasPrefix(id, "GPU-") {
 			seen[id] = struct{}{}
 		}
 	}

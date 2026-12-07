@@ -8,8 +8,14 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// DRASliceInfo captures GPU inventory advertised by a populated Kubernetes DRA
-// ResourceSlice (resource.k8s.io). Empty slices are ignored.
+// DRASliceInfo captures classified GPU inventory advertised by a populated
+// Kubernetes DRA ResourceSlice (resource.k8s.io). Empty slices and slices
+// containing only non-GPU typed devices are excluded.
+//
+// NodeName is empty when spec.nodeName is not set (e.g. pool- or selector-
+// scoped slices). PoolName falls back to NodeName or slice Name when
+// spec.pool.name is absent. ResourceSliceCount is spec.pool.resourceSliceCount
+// (all slices declared in the pool, including slices without GPU devices).
 type DRASliceInfo struct {
 	Name               string
 	NodeName           string
@@ -19,16 +25,6 @@ type DRASliceInfo struct {
 	Driver             string
 	Product            string
 	DeviceCount        int64
-}
-
-// DRAClaimInfo captures GPU demand expressed via a typed Kubernetes DRA
-// ResourceClaim (resource.k8s.io).
-type DRAClaimInfo struct {
-	Namespace   string
-	Name        string
-	Driver      string
-	DeviceClass string
-	Allocated   bool
 }
 
 // Positive equality match for `device.driver == "<driver>"` or `'<driver>'`,
@@ -72,27 +68,33 @@ func positiveGPUDriverInCEL(expr string) string {
 	if strings.Contains(lower, "!(") {
 		return ""
 	}
-	matches := positiveDriverEqualityRE.FindAllStringSubmatch(lower, -1)
-	if len(matches) == 0 {
-		return ""
-	}
-	// If the expression combines multiple drivers via `||`, only treat it as
-	// affirmatively GPU when every matched driver is a GPU driver.
+	// Every top-level `||` branch must affirmatively constrain `device.driver == "<gpu-driver>"`
+	// so disjunctions like `device.driver == "gpu.nvidia.com" || device.driver.startsWith("example.com")`
+	// cannot falsely classify a mixed DeviceClass as GPU-only.
+	branches := strings.Split(lower, "||")
 	foundDriver := ""
-	for _, m := range matches {
-		candidate := m[2]
-		if !IsGPUDRADriver(candidate) {
+	for _, branch := range branches {
+		matches := positiveDriverEqualityRE.FindAllStringSubmatch(branch, -1)
+		if len(matches) == 0 {
 			return ""
 		}
-		if foundDriver == "" {
-			foundDriver = candidate
+		for _, m := range matches {
+			candidate := m[2]
+			if !IsGPUDRADriver(candidate) {
+				return ""
+			}
+			if foundDriver == "" {
+				foundDriver = candidate
+			}
 		}
 	}
 	return foundDriver
 }
 
 // ClassifyResourceSlice returns (info, true) only when slice is a populated
-// GPU DRA ResourceSlice (known GPU driver AND at least one advertised device).
+// GPU DRA ResourceSlice (known GPU driver AND at least one retained device
+// after excluding entries whose explicit `type` attribute is non-"gpu"; untyped
+// devices from a known GPU driver are retained).
 func ClassifyResourceSlice(slice *unstructured.Unstructured) (DRASliceInfo, bool) {
 	if slice == nil {
 		return DRASliceInfo{}, false
@@ -202,14 +204,41 @@ func firstAttributeString(attrs map[string]any, keys ...string) string {
 	return ""
 }
 
-// ClassifyResourceClaim returns (info, true) when claim is a typed GPU
-// ResourceClaim — either its status.allocation names a known GPU DRA driver,
-// or a spec.devices.requests entry affirmatively targets a discovered GPU
+// draPoolSliceMeta returns (driver, poolName, generation, resourceSliceCount, ok)
+// for any ResourceSlice belonging to a known GPU DRA driver, including slices
+// that contain zero retained GPU devices so pool generation completeness counts
+// all slices in the pool rather than falsely marking mixed pools incomplete.
+func draPoolSliceMeta(slice *unstructured.Unstructured) (driver, poolName string, generation, sliceCount int64, ok bool) {
+	if slice == nil {
+		return "", "", 0, 0, false
+	}
+	driver, _, _ = unstructured.NestedString(slice.Object, "spec", "driver")
+	driver = strings.TrimSpace(driver)
+	if !IsGPUDRADriver(driver) {
+		return "", "", 0, 0, false
+	}
+	nodeName, _, _ := unstructured.NestedString(slice.Object, "spec", "nodeName")
+	poolName, _, _ = unstructured.NestedString(slice.Object, "spec", "pool", "name")
+	generation, _, _ = unstructured.NestedInt64(slice.Object, "spec", "pool", "generation")
+	sliceCount, _, _ = unstructured.NestedInt64(slice.Object, "spec", "pool", "resourceSliceCount")
+	if poolName == "" {
+		if nodeName != "" {
+			poolName = nodeName
+		} else {
+			poolName = slice.GetName()
+		}
+	}
+	return driver, strings.TrimSpace(poolName), generation, sliceCount, true
+}
+
+// IsGPUResourceClaim reports whether claim is a typed GPU ResourceClaim —
+// either its status.allocation names a known GPU DRA driver, or a
+// spec.devices.requests entry affirmatively targets a discovered GPU
 // DeviceClass (including firstAvailable alternatives where every alternative
 // resolves to a GPU DeviceClass).
-func ClassifyResourceClaim(claim *unstructured.Unstructured, gpuClasses map[string]string) (DRAClaimInfo, bool) {
+func IsGPUResourceClaim(claim *unstructured.Unstructured, gpuClasses map[string]string) bool {
 	if claim == nil {
-		return DRAClaimInfo{}, false
+		return false
 	}
 	if results, found, _ := unstructured.NestedSlice(claim.Object, "status", "allocation", "devices", "results"); found {
 		for _, item := range results {
@@ -219,12 +248,7 @@ func ClassifyResourceClaim(claim *unstructured.Unstructured, gpuClasses map[stri
 			}
 			driver, _, _ := unstructured.NestedString(res, "driver")
 			if IsGPUDRADriver(driver) {
-				return DRAClaimInfo{
-					Namespace: claim.GetNamespace(),
-					Name:      claim.GetName(),
-					Driver:    strings.TrimSpace(driver),
-					Allocated: true,
-				}, true
+				return true
 			}
 		}
 	}
@@ -234,17 +258,12 @@ func ClassifyResourceClaim(claim *unstructured.Unstructured, gpuClasses map[stri
 			if !ok {
 				continue
 			}
-			if dcName, driver, ok := requestGPUDeviceClass(req, gpuClasses); ok {
-				return DRAClaimInfo{
-					Namespace:   claim.GetNamespace(),
-					Name:        claim.GetName(),
-					Driver:      driver,
-					DeviceClass: dcName,
-				}, true
+			if _, _, ok := requestGPUDeviceClass(req, gpuClasses); ok {
+				return true
 			}
 		}
 	}
-	return DRAClaimInfo{}, false
+	return false
 }
 
 func requestGPUDeviceClass(req map[string]any, gpuClasses map[string]string) (dcName, driver string, ok bool) {

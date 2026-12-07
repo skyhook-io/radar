@@ -6,6 +6,7 @@ import {
 } from '@skyhook-io/k8s-ui'
 import type {
   AcceleratorClass,
+  DiscoverySource,
   GPUAttentionItem,
   GPUWorkspaceResponse,
 } from '../../api/gpus'
@@ -40,6 +41,14 @@ export interface GPUOverviewProps {
   inspected: SelectedResource | null
 }
 
+const DISCOVERY_SOURCE_LABELS: Record<DiscoverySource, string> = {
+  nodes: 'GPU Nodes',
+  pods: 'GPU Pods',
+  kueueWorkloads: 'Kueue GPU Workloads',
+  resourceSlices: 'DRA ResourceSlices',
+  resourceClaims: 'DRA ResourceClaims',
+}
+
 export function GPUOverview({
   data,
   dataUpdatedAt,
@@ -50,13 +59,12 @@ export function GPUOverview({
   inspected,
 }: GPUOverviewProps) {
   const navigate = useWorkspaceNavigate()
-  const title = data.onlyOtherAccelerators ? 'Accelerators' : 'GPUs'
   const nodesDenied = data.coverage.nodes?.state === 'denied'
   const podsPartialOrDenied =
     data.coverage.pods?.state === 'partial' || data.coverage.pods?.state === 'denied'
 
   const gpuClasses = data.classes.filter((c) => c.family === 'gpu')
-  const otherClasses = data.classes.filter((c) => c.family === 'accelerator')
+  const otherClasses = data.classes.filter((c) => c.family === 'other_accelerator')
 
   const workloadScopeLabel =
     namespaces.length > 0 ? namespaces.join(', ') : 'all namespaces'
@@ -230,14 +238,14 @@ export function GPUOverview({
     },
   ]
 
-  const pendingPods = data.waiting.pendingGpuPods
+  const pendingPods = data.waiting.unscheduledGpuPods
   const hasPendingPods = pendingPods.value !== null && pendingPods.value > 0
 
   return (
     <ScreenBody>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
-          <h1 className="text-lg font-semibold text-theme-text-primary">{title}</h1>
+          <h1 className="text-lg font-semibold text-theme-text-primary">GPUs</h1>
           <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-theme-text-tertiary">
             <span>
               Devices: whole cluster · Workloads: <span className="text-theme-text-secondary">{workloadScopeLabel}</span>
@@ -349,8 +357,9 @@ export function GPUOverview({
                   className="inline-flex items-center gap-1 text-accent hover:underline"
                 >
                   <span>
-                    Workloads ({data.workloadsInScope.lowerBound ? '≥' : ''}
-                    {data.workloadsInScope.total})
+                    {data.workloadsInScope
+                      ? `Workloads (${data.workloadsInScope.lowerBound ? '≥' : ''}${data.workloadsInScope.total})`
+                      : 'Workloads'}
                   </span>
                   <ArrowRight className="h-3 w-3" />
                 </button>
@@ -375,22 +384,28 @@ export function GPUOverview({
 
       {gpuClasses.length === 0 && otherClasses.length === 0 && (
         <Notice>
-          GPU demand was detected ({data.discoverySources.join(', ')}), but no nodes currently
-          advertise allocatable GPU inventory.
+          GPU demand was detected (
+          {data.discoverySources
+            .map((src) => DISCOVERY_SOURCE_LABELS[src] ?? src)
+            .join(', ')}
+          ), but no nodes currently advertise allocatable GPU inventory.
         </Notice>
       )}
 
       <div className="flex flex-col gap-2 border-t border-theme-border-subtle pt-3 text-xs text-theme-text-tertiary">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span>
-            <span className="font-medium text-theme-text-secondary">GPU activity:</span>{' '}
-            {data.telemetry.state === 'not_wired' || data.telemetry.state === 'exporter_absent'
-              ? 'not enabled yet · Prometheus is connected; live DCGM Exporter GPU utilization is not queried in this view yet.'
-              : data.telemetry.state === 'configured_failed'
-                ? 'unavailable · Prometheus is configured but currently unreachable.'
-                : 'not connected · Radar reads live GPU utilization from NVIDIA DCGM Exporter through Prometheus.'}
-          </span>
-        </div>
+        {data.telemetry && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <span className="font-medium text-theme-text-secondary">GPU activity:</span>{' '}
+              {data.telemetry.state === 'not_queried'
+                ? 'not enabled yet'
+                : data.telemetry.state === 'configured_failed'
+                  ? 'unavailable'
+                  : 'not connected'}
+              {data.telemetry.detail ? ` · ${data.telemetry.detail}` : ''}
+            </span>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span>

@@ -23,7 +23,6 @@ const sampleWorkspace: GPUWorkspaceResponse = {
   generatedAt: '2026-12-07T00:00:00Z',
   discovered: true,
   discoverySources: ['nodes', 'pods'],
-  onlyOtherAccelerators: false,
   capacityAccessible: true,
   coverage: {
     nodes: { state: 'full' },
@@ -32,8 +31,7 @@ const sampleWorkspace: GPUWorkspaceResponse = {
   physicalInventory: {
     total: { value: 12, certainty: 'exact' },
     provableNodes: 3,
-    totalGpuNodes: 3,
-    unprovableNodes: 0,
+    observedGpuNodes: 3,
   },
   classes: [
     {
@@ -67,8 +65,8 @@ const sampleWorkspace: GPUWorkspaceResponse = {
       attentionCount: 0,
     },
     {
-      id: 'accelerator/aws/aws-neuron/unknown/aws.amazon.com-neuron',
-      family: 'accelerator',
+      id: 'other_accelerator/aws/aws-neuron/unknown/aws.amazon.com-neuron',
+      family: 'other_accelerator',
       vendor: 'AWS',
       product: 'AWS Neuron',
       sharing: 'unknown',
@@ -98,8 +96,7 @@ const sampleWorkspace: GPUWorkspaceResponse = {
   deviceAttentionCount: 1,
   workloadAttentionCount: 0,
   waiting: {
-    pendingGpuPods: { value: 2, certainty: 'exact' },
-    linkTarget: 'capacity',
+    unscheduledGpuPods: { value: 2, certainty: 'exact' },
   },
   telemetry: {
     state: 'prometheus_unavailable',
@@ -107,7 +104,6 @@ const sampleWorkspace: GPUWorkspaceResponse = {
   },
   workloadsInScope: {
     total: 3,
-    clusterTotal: 3,
     lowerBound: false,
     selectedNamespaces: [],
   },
@@ -166,9 +162,6 @@ describe('GPUOverview', () => {
       },
       physicalInventory: {
         total: { value: null, certainty: 'unknown' },
-        provableNodes: 0,
-        totalGpuNodes: 0,
-        unprovableNodes: 0,
       },
       classes: [
         {
@@ -187,8 +180,7 @@ describe('GPUOverview', () => {
         },
       ],
       waiting: {
-        pendingGpuPods: { value: 1, certainty: 'lower_bound' },
-        linkTarget: 'workloads',
+        unscheduledGpuPods: { value: 1, certainty: 'lower_bound' },
       },
     }
     const html = renderToStaticMarkup(
@@ -222,14 +214,13 @@ describe('GPUWorkloads empty namespace state', () => {
       generatedAt: '2026-12-07T00:00:00Z',
       items: [],
       total: 0,
-      clusterTotal: 4,
+      visibleTotal: 4,
       limit: 50,
       offset: 0,
       hasMore: false,
       classes: sampleWorkspace.classes,
-      namespaces: ['payments'],
+      selectedNamespaces: ['payments'],
       coverage: { nodes: { state: 'full' }, pods: { state: 'full' } },
-      capacityAccessible: true,
     }
     client.setQueryData(
       ['gpus', 'workloads', '/api', 'payments', '', '', 50, 0],
@@ -261,14 +252,13 @@ describe('GPUWorkloads empty namespace state', () => {
       generatedAt: '2026-12-07T00:00:00Z',
       items: [],
       total: 0,
-      clusterTotal: 0,
+      visibleTotal: 0,
       limit: 50,
       offset: 0,
       hasMore: false,
       classes: sampleWorkspace.classes,
-      namespaces: ['payments'],
+      selectedNamespaces: ['payments'],
       coverage: { nodes: { state: 'full' }, pods: { state: 'denied' } },
-      capacityAccessible: true,
     }
     client.setQueryData(
       ['gpus', 'workloads', '/api', 'payments', '', '', 50, 0],
@@ -312,7 +302,7 @@ describe('GPUWorkloads empty namespace state', () => {
           unitLabel: 'GPUs',
           allocatable: { value: 8, certainty: 'exact' },
           requested: { value: 4, certainty: 'exact' },
-          podCount: { value: 2, certainty: 'exact' },
+          pods: { value: 2, certainty: 'exact' },
           nodeReady: true,
           issues: [],
         },
@@ -323,7 +313,6 @@ describe('GPUWorkloads empty namespace state', () => {
       hasMore: true,
       classes: sampleWorkspace.classes,
       coverage: { nodes: { state: 'full' }, pods: { state: 'full' } },
-      capacityAccessible: true,
     }
     client.setQueryData(['gpus', 'devices', '/api', '', '', 50, 0], pagedDevices)
     const html = renderToStaticMarkup(
@@ -372,18 +361,18 @@ describe('GPUView coverage-aware empty states', () => {
     expect(html).not.toContain('No GPUs detected')
   })
 
-  it('shows honest not_wired telemetry copy when Prometheus is connected', () => {
-    const notWired: GPUWorkspaceResponse = {
+  it('shows honest not_queried telemetry copy when Prometheus is connected', () => {
+    const notQueried: GPUWorkspaceResponse = {
       ...sampleWorkspace,
       telemetry: {
-        state: 'not_wired',
-        detail: 'Prometheus is connected, but DCGM GPU telemetry is not wired yet.',
+        state: 'not_queried',
+        detail: 'Prometheus is connected; live DCGM Exporter GPU utilization is not queried in this view yet.',
       },
     }
     const html = renderToStaticMarkup(
       <MemoryRouter initialEntries={['/gpus']}>
         <GPUOverview
-          data={notWired}
+          data={notQueried}
           dataUpdatedAt={Date.now()}
           isRefetchError={false}
           refetchError={null}

@@ -28,7 +28,6 @@ export function useGPUSidebarWorkspace({
 
   return useMemo(() => {
     if (!enabled || !data?.discovered) return undefined
-    const label = data.onlyOtherAccelerators ? 'Accelerators' : 'GPUs'
     const totalAttention = data.attentionTotal
     const lowerBound = data.attentionLowerBound
     const deviceCount = data.deviceAttentionCount
@@ -37,7 +36,7 @@ export function useGPUSidebarWorkspace({
     return {
       [GPUS_SIDEBAR_CATEGORY]: {
         standalone: true,
-        label,
+        label: 'GPUs',
         icon: Cpu,
         count: totalAttention > 0 ? totalAttention : undefined,
         countLowerBound: totalAttention > 0 ? lowerBound : undefined,

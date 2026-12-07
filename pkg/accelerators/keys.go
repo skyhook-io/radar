@@ -1,8 +1,9 @@
 package accelerators
 
 import (
-	"fmt"
 	"strings"
+
+	"github.com/skyhook-io/radar/pkg/capacityapi"
 )
 
 // Family separates GPUs from other hardware accelerators (Neuron, TPU, Gaudi)
@@ -11,7 +12,7 @@ type Family string
 
 const (
 	FamilyGPU         Family = "gpu"
-	FamilyAccelerator Family = "accelerator"
+	FamilyAccelerator Family = "other_accelerator"
 )
 
 // Unit names the scheduler/device unit of an accelerator class. Different units
@@ -31,8 +32,10 @@ const (
 )
 
 // SharingMode describes how physical hardware is partitioned or shared,
-// resolved strictly from node/device evidence. Absence of evidence stays
-// SharingUnknown rather than assuming exclusive physical cards.
+// resolved from node labels/annotations and resource-key conventions (or
+// SharingDRA for devices advertised through Kubernetes DRA ResourceSlices).
+// Absence of sharing evidence stays SharingUnknown rather than assuming
+// exclusive physical cards.
 type SharingMode string
 
 const (
@@ -45,14 +48,42 @@ const (
 	SharingUnknown    SharingMode = "unknown"
 )
 
-// Certainty matches Radar's shared certainty vocabulary.
-type Certainty string
+// DiscoverySource names one positive GPU evidence source observed by the caller.
+type DiscoverySource string
 
 const (
-	CertaintyExact      Certainty = "exact"
-	CertaintyLowerBound Certainty = "lower_bound"
-	CertaintyUpperBound Certainty = "upper_bound"
-	CertaintyUnknown    Certainty = "unknown"
+	DiscoveryNodes          DiscoverySource = "nodes"
+	DiscoveryPods           DiscoverySource = "pods"
+	DiscoveryKueueWorkloads DiscoverySource = "kueueWorkloads"
+	DiscoveryResourceSlices DiscoverySource = "resourceSlices"
+	DiscoveryResourceClaims DiscoverySource = "resourceClaims"
+)
+
+// AttentionCategory classifies a GPU attention item by subject scope.
+type AttentionCategory string
+
+const (
+	AttentionDevice   AttentionCategory = "device"
+	AttentionWorkload AttentionCategory = "workload"
+)
+
+// TelemetryState describes the observable Prometheus / GPU telemetry state.
+type TelemetryState string
+
+const (
+	TelemetryPrometheusUnavailable TelemetryState = "prometheus_unavailable"
+	TelemetryNotQueried            TelemetryState = "not_queried"
+	TelemetryConfiguredFailed      TelemetryState = "configured_failed"
+)
+
+// Certainty aliases Radar's shared certainty vocabulary from pkg/capacityapi.
+type Certainty = capacityapi.Certainty
+
+const (
+	CertaintyExact      Certainty = capacityapi.CertaintyExact
+	CertaintyLowerBound Certainty = capacityapi.CertaintyLowerBound
+	CertaintyUpperBound Certainty = capacityapi.CertaintyUpperBound
+	CertaintyUnknown    Certainty = capacityapi.CertaintyUnknown
 )
 
 // CountFact pairs an optional integer count with its certainty.
@@ -70,11 +101,6 @@ func ExactCount(v int64) CountFact {
 func LowerBoundCount(v int64) CountFact {
 	val := v
 	return CountFact{Value: &val, Certainty: CertaintyLowerBound}
-}
-
-func UpperBoundCount(v int64) CountFact {
-	val := v
-	return CountFact{Value: &val, Certainty: CertaintyUpperBound}
 }
 
 func UnknownCount() CountFact {
@@ -167,7 +193,9 @@ func IsGPUDRADriver(driver string) bool {
 	}
 }
 
-// VendorForKey returns the display vendor name for a resource key or DRA driver.
+// VendorForKey returns a display vendor label for a resource key or DRA driver.
+// Unrecognized domain-qualified keys return their domain prefix; keys without a
+// domain return "Unknown".
 func VendorForKey(key string) string {
 	lower := strings.ToLower(key)
 	switch {
@@ -191,8 +219,10 @@ func VendorForKey(key string) string {
 	}
 }
 
-// DefaultUnitForKey returns the unit implied by the resource key alone (before
-// node-level sharing labels refine nvidia.com/gpu).
+// DefaultUnitForKey returns the scheduler/device unit implied by a recognized
+// accelerator resource key (or synthetic "dra:<driver>" identifier used for DRA
+// classes), before node-level sharing labels refine nvidia.com/gpu.
+// Callers should gate unrecognized keys with IsAcceleratorCountKey first.
 func DefaultUnitForKey(key string) Unit {
 	switch {
 	case strings.HasPrefix(key, "nvidia.com/mig-") && strings.HasSuffix(key, ".shared"):
@@ -218,7 +248,7 @@ func DefaultUnitForKey(key string) Unit {
 	}
 }
 
-// UnitPlural returns the plural display noun for a unit.
+// UnitPlural returns the plural display noun for a unit (used for unitLabel).
 func UnitPlural(unit Unit) string {
 	switch unit {
 	case UnitGPU:
@@ -242,38 +272,4 @@ func UnitPlural(unit Unit) string {
 	default:
 		return string(unit)
 	}
-}
-
-// UnitSingular returns the singular display noun for a unit.
-func UnitSingular(unit Unit) string {
-	switch unit {
-	case UnitGPU:
-		return "GPU"
-	case UnitMIGSlice:
-		return "MIG slice"
-	case UnitShare:
-		return "share"
-	case UnitVGPU:
-		return "vGPU"
-	case UnitDRADevice:
-		return "DRA device"
-	case UnitNeuronDevice:
-		return "Neuron device"
-	case UnitNeuronCore:
-		return "NeuronCore"
-	case UnitTPUChip:
-		return "TPU chip"
-	case UnitGaudiCard:
-		return "Gaudi card"
-	default:
-		return string(unit)
-	}
-}
-
-// FormatUnitCount formats an integer count with its singular or plural unit noun.
-func FormatUnitCount(count int64, unit Unit) string {
-	if count == 1 || count == -1 {
-		return fmt.Sprintf("%d %s", count, UnitSingular(unit))
-	}
-	return fmt.Sprintf("%d %s", count, UnitPlural(unit))
 }

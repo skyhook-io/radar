@@ -86,11 +86,15 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
 
   const columns: TableColumn<GPUDeviceRow>[] = [
     {
-      header: 'Node',
+      header: 'Node / Pool',
       width: '30%',
       cell: (row) => (
         <div className="min-w-0">
-          <BreakText value={row.nodeName} after="-" className="font-medium text-theme-text-primary" />
+          <BreakText
+            value={row.nodeName || (row.poolName ? `Pool: ${row.poolName}` : row.id)}
+            after="-"
+            className="font-medium text-theme-text-primary"
+          />
           <Sub>
             <span className="font-mono text-[11px]">{row.resourceKey}</span>
           </Sub>
@@ -110,7 +114,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
     {
       header: 'Pods',
       width: '12%',
-      cell: (row) => <UnitQuantityCell fact={row.podCount} />,
+      cell: (row) => <UnitQuantityCell fact={row.pods} />,
     },
     {
       header: 'Status',
@@ -235,7 +239,9 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
               rows={group.rows}
               rowKey={(r) => r.id}
               rowResource={(r) =>
-                r.nodeAccessible ? { kind: 'Node', group: '', namespace: '', name: r.nodeName } : null
+                r.nodeAccessible && r.nodeName
+                  ? { kind: 'Node', group: '', namespace: '', name: r.nodeName }
+                  : null
               }
               onInspect={onInspect}
               inspected={inspected}

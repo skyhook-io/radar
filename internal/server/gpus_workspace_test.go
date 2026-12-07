@@ -171,11 +171,19 @@ func TestGPUsWorkspaceDiscoveryIndependentOfNamespacePicker(t *testing.T) {
 	if resp.Classes[0].SingleNodeName != "gpu-a100-1" {
 		t.Errorf("expected SingleNodeName=gpu-a100-1 on 1-node class, got %q", resp.Classes[0].SingleNodeName)
 	}
-	if resp.WorkloadsInScope.Total != 0 || resp.WorkloadsInScope.ClusterTotal != 1 {
-		t.Errorf("expected workloadsInScope total=0 clusterTotal=1, got %+v", resp.WorkloadsInScope)
+	if resp.WorkloadsInScope == nil || resp.WorkloadsInScope.Total != 0 {
+		t.Errorf("expected workloadsInScope total=0, got %+v", resp.WorkloadsInScope)
 	}
-	if !resp.CapacityAccessible || resp.Waiting.LinkTarget != "capacity" {
-		t.Errorf("expected capacityAccessible=true and linkTarget=capacity, got %v / %q", resp.CapacityAccessible, resp.Waiting.LinkTarget)
+	if !resp.CapacityAccessible {
+		t.Errorf("expected capacityAccessible=true")
+	}
+	// Full response with zero matched issues must serialize attention as [] (not null).
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("raw decode: %v", err)
+	}
+	if string(raw["attention"]) != "[]" {
+		t.Errorf("expected attention=[] on full response, got %s", string(raw["attention"]))
 	}
 }
 
@@ -214,8 +222,8 @@ func TestGPUsWorkspaceDeniedListNodesDegradesGracefully(t *testing.T) {
 	if resp.Coverage["nodes"].State != integration.KindCoverageDenied {
 		t.Errorf("coverage.nodes.state = %q, want denied", resp.Coverage["nodes"].State)
 	}
-	if resp.CapacityAccessible || resp.Waiting.LinkTarget != "workloads" {
-		t.Errorf("expected capacityAccessible=false and linkTarget=workloads, got %v / %q", resp.CapacityAccessible, resp.Waiting.LinkTarget)
+	if resp.CapacityAccessible {
+		t.Errorf("expected capacityAccessible=false when list nodes denied")
 	}
 	if len(resp.Classes) != 1 || resp.Classes[0].Allocatable.Certainty != accelerators.CertaintyUnknown {
 		t.Errorf("expected degraded class with unknown allocatable, got %+v", resp.Classes)
@@ -260,8 +268,8 @@ func TestGPUsWorkloadsAccessAwareOwnerResolutionAndPagination(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &page1); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if page1.Total != 2 || page1.ClusterTotal != 2 || len(page1.Items) != 1 || !page1.HasMore {
-		t.Fatalf("unexpected page1: total=%d cluster=%d items=%d hasMore=%v", page1.Total, page1.ClusterTotal, len(page1.Items), page1.HasMore)
+	if page1.Total != 2 || page1.VisibleTotal != 2 || len(page1.Items) != 1 || !page1.HasMore {
+		t.Fatalf("unexpected page1: total=%d visible=%d items=%d hasMore=%v", page1.Total, page1.VisibleTotal, len(page1.Items), page1.HasMore)
 	}
 
 	// Filter to namespace ml: Deployment vllm should aggregate both pods once (4 GPUs total).
@@ -272,15 +280,15 @@ func TestGPUsWorkloadsAccessAwareOwnerResolutionAndPagination(t *testing.T) {
 	if err := json.Unmarshal(recML.Body.Bytes(), &respML); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if respML.Total != 1 || respML.ClusterTotal != 2 {
-		t.Fatalf("expected total=1 clusterTotal=2 for ns=ml, got total=%d cluster=%d", respML.Total, respML.ClusterTotal)
+	if respML.Total != 1 || respML.VisibleTotal != 2 {
+		t.Fatalf("expected total=1 visibleTotal=2 for ns=ml, got total=%d visible=%d", respML.Total, respML.VisibleTotal)
 	}
 	row := respML.Items[0]
 	if row.Ref.Kind != "Deployment" || row.Ref.Name != "vllm" || row.PodCount != 2 || len(row.Requests) != 1 || row.Requests[0].Quantity != 4 {
 		t.Errorf("expected Deployment vllm with 2 pods and 4 GPUs, got %+v", row)
 	}
 
-	// Empty namespace filter: total=0, clusterTotal=2.
+	// Empty namespace filter: total=0, visibleTotal=2.
 	reqEmpty := httptest.NewRequest(http.MethodGet, "/api/gpus/workloads?namespaces=payments", nil)
 	recEmpty := httptest.NewRecorder()
 	s.handleGPUsWorkloads(recEmpty, reqEmpty)
@@ -288,8 +296,8 @@ func TestGPUsWorkloadsAccessAwareOwnerResolutionAndPagination(t *testing.T) {
 	if err := json.Unmarshal(recEmpty.Body.Bytes(), &respEmpty); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if respEmpty.Total != 0 || respEmpty.ClusterTotal != 2 {
-		t.Errorf("expected total=0 clusterTotal=2 for empty ns, got total=%d cluster=%d", respEmpty.Total, respEmpty.ClusterTotal)
+	if respEmpty.Total != 0 || respEmpty.VisibleTotal != 2 {
+		t.Errorf("expected total=0 visibleTotal=2 for empty ns, got total=%d visible=%d", respEmpty.Total, respEmpty.VisibleTotal)
 	}
 }
 
@@ -411,18 +419,27 @@ func TestGPUsWorkspaceSidebarViewAndPendingClassFilter(t *testing.T) {
 
 	s := newTestServer(t)
 
-	// Lightweight sidebar mode returns discovery without full class/attention payload.
+	// Dedicated sidebar DTO omits full-view fields (no classes:null, no telemetry:"").
 	recSidebar := httptest.NewRecorder()
 	s.handleGPUsWorkspace(recSidebar, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace?view=sidebar", nil))
 	if recSidebar.Code != http.StatusOK {
 		t.Fatalf("sidebar status = %d: %s", recSidebar.Code, recSidebar.Body.String())
 	}
-	var sidebar GPUWorkspaceResponse
+	var sidebarRaw map[string]json.RawMessage
+	if err := json.Unmarshal(recSidebar.Body.Bytes(), &sidebarRaw); err != nil {
+		t.Fatalf("decode sidebar raw: %v", err)
+	}
+	for _, forbidden := range []string{"classes", "attention", "telemetry", "workloadsInScope"} {
+		if _, present := sidebarRaw[forbidden]; present {
+			t.Errorf("sidebar DTO must omit %q, got %s", forbidden, string(sidebarRaw[forbidden]))
+		}
+	}
+	var sidebar GPUWorkspaceSidebarResponse
 	if err := json.Unmarshal(recSidebar.Body.Bytes(), &sidebar); err != nil {
 		t.Fatalf("decode sidebar: %v", err)
 	}
-	if !sidebar.Discovered || len(sidebar.Classes) != 0 || len(sidebar.Attention) != 0 {
-		t.Fatalf("expected lightweight sidebar discovery response, got discovered=%v classes=%d attention=%d", sidebar.Discovered, len(sidebar.Classes), len(sidebar.Attention))
+	if !sidebar.Discovered {
+		t.Fatalf("expected discovered=true in sidebar DTO")
 	}
 
 	// Fetch full workspace to get the L4 class ID, then filter workloads by that class.
@@ -448,5 +465,13 @@ func TestGPUsWorkspaceSidebarViewAndPendingClassFilter(t *testing.T) {
 	}
 	if wl.Total != 1 || wl.Items[0].Ref.Name != "queued-0" {
 		t.Fatalf("expected pending pod to match ?class= by resourceKey, got %+v", wl)
+	}
+	if wl.Items[0].Requests[0].Product != "" {
+		t.Errorf("unscheduled pod request must omit product instead of copying resourceKey, got %q", wl.Items[0].Requests[0].Product)
+	}
+	for _, iss := range wl.Items[0].Issues {
+		if iss.Category != accelerators.AttentionWorkload {
+			t.Errorf("workload row issue must carry category=workload, got %q", iss.Category)
+		}
 	}
 }

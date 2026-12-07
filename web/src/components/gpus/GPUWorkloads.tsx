@@ -36,8 +36,6 @@ function workloadStatusTone(status: GPUWorkloadRow['status']): StatusTone {
   switch (status) {
     case 'running':
       return 'healthy'
-    case 'failed':
-      return 'unhealthy'
     case 'pending':
     case 'degraded':
       return 'degraded'
@@ -115,8 +113,8 @@ export function GPUWorkloads({
         ? `namespace ${namespaces[0]}`
         : `namespaces ${namespaces.join(', ')}`
     const detail =
-      data.clusterTotal > 0
-        ? `There ${data.clusterTotal === 1 ? 'is' : 'are'} ${data.clusterTotal} active GPU ${data.clusterTotal === 1 ? 'workload' : 'workloads'} in other namespaces you can read. Hardware supply on the Overview stays cluster-wide.`
+      data.visibleTotal > 0
+        ? `There ${data.visibleTotal === 1 ? 'is' : 'are'} ${data.visibleTotal} active GPU ${data.visibleTotal === 1 ? 'workload' : 'workloads'} in other namespaces you can read. Hardware supply on the Overview stays cluster-wide.`
         : 'No active Pods are currently requesting GPUs in this namespace or other readable namespaces.'
     return (
       <ScreenEmptyState
@@ -182,7 +180,7 @@ export function GPUWorkloads({
                 {req.quantity.toLocaleString()}{' '}
                 <span className="font-sans text-theme-text-secondary">{req.unitLabel}</span>
               </span>
-              {req.product && req.product !== req.resourceKey && (
+              {req.product && (
                 <span className="ml-1.5 font-sans text-theme-text-tertiary">· {req.product}</span>
               )}
             </div>
@@ -202,11 +200,9 @@ export function GPUWorkloads({
           <span className="text-theme-text-tertiary">
             {row.pendingPods > 0
               ? `${row.pendingPods} pending`
-              : row.unknownPods && row.unknownPods > 0
+              : row.unknownPods > 0
                 ? `${row.unknownPods} unknown`
-                : row.failedPods > 0
-                  ? `${row.failedPods} failed`
-                  : 'running'}
+                : 'running'}
           </span>
         </div>
       ),

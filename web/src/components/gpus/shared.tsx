@@ -160,8 +160,11 @@ export function UnitQuantityCell({
 }
 
 export function PhysicalInventorySummary({ inventory }: { inventory: PhysicalGPUInventory }) {
-  if (inventory.totalGpuNodes === 0) return null
-  const nodesText = `${inventory.totalGpuNodes} ${inventory.totalGpuNodes === 1 ? 'node' : 'nodes'}`
+  const observed = inventory.observedGpuNodes
+  if (!observed) return null
+  const provable = inventory.provableNodes ?? 0
+  const unprovable = Math.max(0, observed - provable)
+  const nodesText = `${observed} ${observed === 1 ? 'node' : 'nodes'}`
   if (inventory.total.certainty === 'unknown' || inventory.total.value === null) {
     return (
       <span className="inline-flex items-center gap-1.5 text-xs text-theme-text-tertiary">
@@ -188,7 +191,7 @@ export function PhysicalInventorySummary({ inventory }: { inventory: PhysicalGPU
       {lowerBound && (
         <CertaintyGlyph
           certainty={inventory.total.certainty}
-          title={`Provable on ${inventory.provableNodes} of ${inventory.totalGpuNodes} GPU nodes; ${inventory.unprovableNodes} lack physical card count labels.`}
+          title={`Provable on ${provable} of ${observed} GPU nodes; ${unprovable} lack physical card count labels.`}
         />
       )}
     </span>
@@ -201,8 +204,8 @@ export function DeviceHealthDot({
   hasIssues,
   nodeAccessible,
 }: {
-  ready?: boolean | null
-  unschedulable?: boolean | null
+  ready?: boolean
+  unschedulable?: boolean
   hasIssues: boolean
   nodeAccessible: boolean
 }) {
