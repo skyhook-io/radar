@@ -160,9 +160,6 @@ function ClusterGlanceStrip({
           <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
             Delivery
           </span>
-          {deliverySummary.worstState && (
-            <SveltosTargetBadge state={deliverySummary.worstState} />
-          )}
         </div>
         <div
           className={clsx(

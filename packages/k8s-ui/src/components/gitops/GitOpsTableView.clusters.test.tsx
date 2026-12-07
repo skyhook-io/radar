@@ -272,10 +272,10 @@ it('renders semantic-toned delivery segments, profile lower-bound tooltips, sort
     // Delivery cell renders semantic-toned segments as a wrapping row, separated by middots like the list rows.
     const spokeARow = [...host.querySelectorAll('tbody tr')].find(tr => tr.textContent?.includes('fleet/spoke-a'))!
     const spokeADelivery = spokeARow.querySelector('td:nth-child(6)')!
-    const segmentContainer = spokeADelivery.firstElementChild!
+    const segmentContainer = spokeADelivery.firstElementChild!.firstElementChild!
     expect(segmentContainer.className).toContain('flex-wrap')
     const segmentItems = [...segmentContainer.children]
-    expect(segmentItems.map(el => el.textContent)).toEqual(['2 failed', '·1 in conflict', '·3 dry run', '·6 delivered'])
+    expect(segmentItems.map(el => el.textContent)).toEqual(['·2 failed', '·1 in conflict', '·3 dry run', '·6 delivered'])
     expect(segmentItems.every(el => el.className.includes('whitespace-nowrap'))).toBe(true)
     const failedSpan = [...spokeADelivery.querySelectorAll('span[data-severity]')].find(s => s.textContent === '2 failed')!
     const deliveredSpan = [...spokeADelivery.querySelectorAll('span[data-severity]')].find(s => s.textContent === '6 delivered')!

@@ -476,10 +476,13 @@ export function SveltosClusterTable({
                     </td>
                     <td className={clsx(cellClass, 'min-w-44')}>
                       {deliverySegments.length > 0 ? (
-                        <span className="inline-flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-                          {deliverySegments.map((segment, index) => (
-                            <span key={segment.state} className="inline-flex items-baseline gap-x-1.5 whitespace-nowrap">
-                              {index > 0 && <span aria-hidden className="text-theme-text-tertiary">·</span>}
+                        // Every segment leads with a separator; the negative margin pushes the
+                        // one starting each line into the clipped gutter, so wrapped lines never open with "·".
+                        <span className="block overflow-hidden">
+                        <span className="-ml-3 flex flex-wrap items-baseline gap-y-0.5">
+                          {deliverySegments.map((segment) => (
+                            <span key={segment.state} className="inline-flex items-baseline whitespace-nowrap">
+                              <span aria-hidden className="w-3 text-center text-theme-text-tertiary">·</span>
                               <span
                                 data-severity={segment.severity}
                                 className={clsx(
@@ -491,6 +494,7 @@ export function SveltosClusterTable({
                               </span>
                             </span>
                           ))}
+                        </span>
                         </span>
                       ) : (
                         <span className={fallbackDelivery === '—' ? 'text-theme-text-tertiary' : 'text-theme-text-secondary'}>
