@@ -319,6 +319,11 @@ export function SveltosClusterDetail({
                       Applied objects may be incomplete. Radar couldn't read the ClusterConfiguration in {namespace}.
                     </p>
                   )}
+                  {(appliedData?.appliedOmittedGroups ?? 0) > 0 && (
+                    <p role="status" className="text-xs text-theme-text-tertiary">
+                      {appliedData?.appliedOmittedGroups} more {appliedData?.appliedOmittedGroups === 1 ? 'profile' : 'profiles'} applied objects here but didn't fit the response size limit.
+                    </p>
+                  )}
                   {appliedData?.appliedTruncated && (
                     <p role="status" className="text-xs text-theme-text-tertiary">
                       Some applied object lists were shortened to fit the response size limit.
@@ -345,12 +350,20 @@ export function SveltosClusterDetail({
                                 {group.kind}{group.namespace && ` · ${group.namespace}`}
                               </span>
                             </div>
-                            <SveltosAppliedList
-                              resources={group.resources}
-                              charts={group.charts}
-                              target={target}
-                              renderAppliedResource={renderAppliedResource}
-                            />
+                            {group.state && group.state !== 'recorded' ? (
+                              <p className="text-xs text-theme-text-secondary">
+                                {group.unavailable || "Radar couldn't read what this profile applied here."}
+                              </p>
+                            ) : (group.resources?.length ?? 0) + (group.charts?.length ?? 0) === 0 ? (
+                              <p className="text-xs text-theme-text-tertiary">Nothing applied.</p>
+                            ) : (
+                              <SveltosAppliedList
+                                resources={group.resources}
+                                charts={group.charts}
+                                target={target}
+                                renderAppliedResource={renderAppliedResource}
+                              />
+                            )}
                             {group.truncated && (
                               <p className="text-xs text-theme-text-tertiary">
                                 Applied list for this profile was shortened to fit the response size limit.

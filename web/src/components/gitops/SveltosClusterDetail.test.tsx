@@ -444,6 +444,30 @@ it('renders paused unevaluated profiles count instead of claiming no profiles ta
   }
 })
 
+it('says nothing was applied for a recorded empty group, names an unreadable group and counts omitted groups', async () => {
+  const page = await renderCluster({
+    appliedOverride: {
+      applied: [
+        { kind: 'ClusterProfile', name: 'preview', state: 'recorded' },
+        { kind: 'ClusterProfile', name: 'other-owner', state: 'ownerMismatch', unavailable: 'The record belongs to a different profile with this name.' },
+      ],
+      appliedOmittedGroups: 2,
+      coverage: {
+        clusterconfigurations: complete(fleetScope),
+      },
+    },
+  })
+  try {
+    await page.contains('In conflict')
+    await page.click('Applied')
+    await page.contains('Nothing applied.')
+    expect(page.host.textContent).toContain('The record belongs to a different profile with this name.')
+    expect(page.host.textContent).toContain("2 more profiles applied objects here but didn't fit the response size limit.")
+  } finally {
+    await page.cleanup()
+  }
+})
+
 it('fetches applied objects lazily on the Applied tab, links only Local objects, and shows upgrade note when sveltosEvidence is unsupported', async () => {
   const page = await renderCluster({
     appliedOverride: {
