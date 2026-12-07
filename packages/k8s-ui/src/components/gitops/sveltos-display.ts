@@ -816,3 +816,140 @@ export function isSveltosClusterTarget(ref: Pick<SveltosClusterRef, 'group' | 'k
 export function firstSveltosReasonLine(text: string | undefined): string | undefined {
   return text?.split('\n').find(line => line.trim())?.trim()
 }
+
+export function humanizeSveltosSyncMode(syncMode: string | undefined): string {
+  switch (syncMode) {
+    case 'ContinuousWithDriftDetection':
+      return 'Continuous, with drift detection'
+    case 'Continuous':
+      return 'Continuous'
+    case 'DryRun':
+      return 'Dry run'
+    case 'OneTime':
+      return 'One-time'
+    case 'LeavePolicies':
+      return 'Leave policies'
+    default:
+      return syncMode || 'Unknown'
+  }
+}
+
+export function isSveltosOptimisticLockConflict(message: string | undefined): boolean {
+  if (!message) return false
+  return /clustersummaries/i.test(message) && /the object has been modified/i.test(message)
+}
+
+export function formatSveltosChartLabel(chart: SveltosHelmChartSummary): string {
+  const repoPrefix = chart.repositoryName && chart.chartName && !chart.chartName.includes('/')
+    ? `${chart.repositoryName}/${chart.chartName}`
+    : chart.chartName || [chart.releaseNamespace, chart.releaseName].filter(Boolean).join('/')
+  return [repoPrefix, chart.chartVersion].filter(Boolean).join(' ')
+}
+
+export function formatSveltosDeploysSummary(
+  specSummary: SveltosSpecSummary | undefined,
+  source?: SveltosProfileSource,
+): string | undefined {
+  const charts = specSummary?.helmCharts ?? []
+  const chartsTotal = specSummary?.helmChartsTotal ?? charts.length
+  const policyRefs = specSummary?.policyRefs ?? []
+  const policyTotal = specSummary?.policyRefsTotal ?? policyRefs.length
+  const kustomizeRefs = specSummary?.kustomizationRefs ?? []
+  const kustomizeTotal = specSummary?.kustomizationRefsTotal ?? kustomizeRefs.length
+
+  const totalItems = chartsTotal + policyTotal + kustomizeTotal
+  if (totalItems === 0) {
+    return source?.label || undefined
+  }
+
+  if (chartsTotal > 0) {
+    const first = charts[0] ? formatSveltosChartLabel(charts[0]) : ''
+    const head = first ? `chart ${first}` : `${chartsTotal} Helm ${chartsTotal === 1 ? 'chart' : 'charts'}`
+    const rest = totalItems - (first ? 1 : chartsTotal)
+    return rest > 0 ? `${head} +${rest}` : head
+  }
+  if (policyTotal > 0) {
+    const head = `${policyTotal} ConfigMap/Secret ${policyTotal === 1 ? 'ref' : 'refs'}`
+    const rest = kustomizeTotal
+    return rest > 0 ? `${head} +${rest}` : head
+  }
+  return `${kustomizeTotal} Kustomize ${kustomizeTotal === 1 ? 'source' : 'sources'}`
+}
+
+export function formatSveltosCompactTargets(specSummary: SveltosSpecSummary | undefined): string | undefined {
+  if (!specSummary) return undefined
+  const parts: string[] = []
+  const selector = specSummary.clusterSelector
+  if (selector) {
+    const entries: string[] = []
+    for (const [k, v] of Object.entries(selector.matchLabels ?? {})) {
+      entries.push(`${k}=${v}`)
+    }
+    for (const expr of selector.matchExpressions ?? []) {
+      const vals = expr.values?.length ? ` [${expr.values.join(', ')}]` : ''
+      entries.push(`${expr.key} ${expr.operator}${vals}`)
+    }
+    const total = (selector.matchLabelsTotal ?? Object.keys(selector.matchLabels ?? {}).length) +
+      (selector.matchExpressionsTotal ?? (selector.matchExpressions ?? []).length)
+    if (entries.length > 0) {
+      const shown = entries.slice(0, 2)
+      const extra = Math.max(0, total - shown.length)
+      parts.push(extra > 0 ? `${shown.join(', ')} +${extra}` : shown.join(', '))
+    } else if (total > 0) {
+      parts.push(`${total} selector ${total === 1 ? 'rule' : 'rules'}`)
+    }
+  }
+  const refsTotal = specSummary.clusterRefsTotal ?? specSummary.clusterRefs?.length ?? 0
+  if (refsTotal > 0) {
+    parts.push(`${refsTotal} cluster ${refsTotal === 1 ? 'ref' : 'refs'}`)
+  }
+  const sets = specSummary.setRefs ?? []
+  const setsTotal = specSummary.setRefsTotal ?? sets.length
+  if (setsTotal > 0) {
+    const head = sets[0] ? `Set: ${sets[0]}` : `${setsTotal} ${setsTotal === 1 ? 'set' : 'sets'}`
+    const extra = sets[0] ? Math.max(0, setsTotal - 1) : 0
+    parts.push(extra > 0 ? `${head} +${extra}` : head)
+  }
+  return parts.length > 0 ? parts.join(' · ') : undefined
+}
+
+export function sveltosWorstDeliveryState(
+  counts: SveltosDeliveryCounts | undefined,
+): { state: SveltosTargetState; count: number } | undefined {
+  if (!counts) return undefined
+  for (const state of SVELTOS_STATE_ORDER) {
+    const count = sveltosDeliveryCountForState(counts, state)
+    if (count > 0) return { state, count }
+  }
+  return undefined
+}
+
+export function stripSveltosPlanSummaryNotes(summary: string): {
+  summary: string
+  hadPredateNote: boolean
+  hadPreviousNote: boolean
+  hadPartialNote: boolean
+} {
+  const parts = summary.split(' · ').map(part => part.trim()).filter(Boolean)
+  let hadPredateNote = false
+  let hadPreviousNote = false
+  let hadPartialNote = false
+  const kept: string[] = []
+  for (const part of parts) {
+    if (part === 'Plan may predate the latest profile change') {
+      hadPredateNote = true
+    } else if (part === 'Computed for the previous profile spec') {
+      hadPreviousNote = true
+    } else if (/^Plan may be partial\b/.test(part)) {
+      hadPartialNote = true
+    } else {
+      kept.push(part)
+    }
+  }
+  return {
+    summary: kept.join(' · ') || summary,
+    hadPredateNote,
+    hadPreviousNote,
+    hadPartialNote,
+  }
+}

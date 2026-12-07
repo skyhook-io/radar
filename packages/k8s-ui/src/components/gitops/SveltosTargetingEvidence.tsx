@@ -1,14 +1,21 @@
-import { Badge } from '../ui/Badge'
+import { Badge, type BadgeSeverity } from '../ui/Badge'
 import { SveltosTargetBadge } from './SveltosTargetList'
-import type { SveltosTargetExplanation } from './sveltos-display'
+import type { SveltosTargetExplanation, SveltosTargetingVerdict } from './sveltos-display'
 
 export interface SveltosTargetingEvidenceProps {
   explanation: SveltosTargetExplanation
 }
 
+function verdictSeverity(verdict: SveltosTargetingVerdict): BadgeSeverity {
+  if (verdict === 'match') return 'success'
+  if (verdict === 'unknown') return 'warning'
+  return 'neutral'
+}
+
 export function SveltosTargetingEvidence({ explanation }: SveltosTargetingEvidenceProps) {
   const {
     verdict,
+    reason,
     checks: rawChecks,
     checksTotal,
     checksTruncated,
@@ -25,16 +32,19 @@ export function SveltosTargetingEvidence({ explanation }: SveltosTargetingEviden
 
   return (
     <div className="space-y-2 text-xs text-theme-text-secondary">
+      {reason && (
+        <p className="font-medium text-theme-text-primary">{reason}</p>
+      )}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <span>
           Radar’s evaluation{' '}
-          <Badge severity="neutral">
+          <Badge severity={verdictSeverity(verdict)}>
             {verdict === 'match' ? 'Matches' : verdict === 'no-match' ? 'Doesn’t match' : 'Can’t tell'}
           </Badge>
         </span>
         <span>
           Sveltos’ status{' '}
-          <Badge severity="neutral">
+          <Badge severity={recorded === 'match' ? 'info' : 'neutral'}>
             {recorded === 'match'
               ? 'Target recorded'
               : recorded === 'not-evaluated'
@@ -56,7 +66,7 @@ export function SveltosTargetingEvidence({ explanation }: SveltosTargetingEviden
         <ul className="space-y-1">
           {checks.map(({ result, text }, index) => (
             <li key={index} className="flex items-baseline gap-2">
-              <Badge severity="neutral" size="sm">
+              <Badge severity={verdictSeverity(result)} size="sm">
                 {result === 'match' ? 'Yes' : result === 'no-match' ? 'No' : 'Unknown'}
               </Badge>
               <span className="break-words">{text}</span>

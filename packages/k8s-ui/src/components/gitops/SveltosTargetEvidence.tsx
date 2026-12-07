@@ -4,15 +4,16 @@ import { Collapse, CollapseChevron, useDisclosure } from '../ui/Collapse'
 import { TimeValue } from '../ui/ScheduleValue'
 import { DiffLine } from '../shared/UnifiedDiff'
 import { pluralize } from '../../utils/pluralize'
-import type {
-  SveltosAppliedChart,
-  SveltosAppliedEvidence,
-  SveltosAppliedResource,
-  SveltosClusterRef,
-  SveltosPlanEntry,
-  SveltosPlanEvidence,
-  SveltosPlanGroup,
-  SveltosRolloutPosition,
+import {
+  stripSveltosPlanSummaryNotes,
+  type SveltosAppliedChart,
+  type SveltosAppliedEvidence,
+  type SveltosAppliedResource,
+  type SveltosClusterRef,
+  type SveltosPlanEntry,
+  type SveltosPlanEvidence,
+  type SveltosPlanGroup,
+  type SveltosRolloutPosition,
 } from './sveltos-display'
 
 const ACTION_TONE: Record<string, BadgeSeverity> = {
@@ -35,9 +36,9 @@ function Disclosure({ summary, children, defaultOpen = false }: { summary: React
         type="button"
         {...buttonProps}
         onClick={() => setOpen(value => !value)}
-        className="flex items-center gap-1.5 text-xs text-theme-text-secondary hover:text-theme-text-primary"
+        className="flex items-center gap-1.5 text-left text-xs text-theme-text-secondary hover:text-theme-text-primary"
       >
-        <CollapseChevron open={open} className="h-3.5 w-3.5" />
+        <CollapseChevron open={open} className="h-3.5 w-3.5 shrink-0" />
         {summary}
       </button>
       <Collapse open={open} id={panelId} mountLazily>
@@ -51,10 +52,12 @@ const objectName = (namespace: string | undefined, name: string) => [namespace, 
 
 function PlanEntry({ entry }: { entry: SveltosPlanEntry }) {
   const head = (
-    <span className="flex min-w-0 items-center gap-2">
+    <span className="flex min-w-0 flex-wrap items-center gap-2">
       <Badge severity={ACTION_TONE[entry.action] ?? 'neutral'} size="sm">{entry.action}</Badge>
-      <span className="truncate text-theme-text-primary">
-        {entry.kind} {objectName(entry.namespace, entry.name)}{entry.version ? ` · ${entry.version}` : ''}
+      <span className="min-w-0 truncate text-theme-text-primary">
+        <span className="text-theme-text-secondary">{entry.kind}</span>{' '}
+        <span className="font-mono">{objectName(entry.namespace, entry.name)}</span>
+        {entry.version ? <span className="text-theme-text-tertiary"> · {entry.version}</span> : null}
       </span>
     </span>
   )
@@ -82,7 +85,7 @@ function PlanEntry({ entry }: { entry: SveltosPlanEntry }) {
   ) : entry.note ? (
     <p className="whitespace-pre-wrap text-xs text-theme-text-secondary">{entry.note}</p>
   ) : undefined
-  return <li>{detail ? <Disclosure summary={head}>{detail}</Disclosure> : <span className="pl-5">{head}</span>}</li>
+  return <li>{detail ? <Disclosure summary={head}>{detail}</Disclosure> : <div className="pl-5">{head}</div>}</li>
 }
 
 /**
@@ -108,19 +111,46 @@ export function SveltosAppliedList({
   target: SveltosClusterRef
 } & SveltosAppliedRenderers) {
   return (
-    <ul className="space-y-0.5 text-xs text-theme-text-secondary">
+    <ul className="divide-y divide-theme-border-subtle text-xs text-theme-text-secondary">
       {charts.map(chart => (
-        <li key={`chart/${chart.releaseNamespace ?? ''}/${chart.releaseName}`}>
-          Helm release {renderAppliedChart?.(chart, target) ?? <span className="text-theme-text-primary">{objectName(chart.releaseNamespace, chart.releaseName)}</span>}
-          {chart.chartVersion && ` · ${chart.chartVersion}`}{chart.repoURL && ` · ${chart.repoURL}`}
-          {chart.lastAppliedTime && <> · applied <TimeValue timestamp={chart.lastAppliedTime} /></>}
+        <li
+          key={`chart/${chart.releaseNamespace ?? ''}/${chart.releaseName}`}
+          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-1.5 first:pt-0 last:pb-0"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <Badge severity="info" size="sm">Helm release</Badge>{' '}
+            <span className="font-mono text-theme-text-primary">
+              {renderAppliedChart?.(chart, target) ?? objectName(chart.releaseNamespace, chart.releaseName)}
+            </span>
+            {chart.chartVersion && <span className="text-theme-text-tertiary">· {chart.chartVersion}</span>}
+            {chart.repoURL && <span className="truncate text-theme-text-tertiary">· {chart.repoURL}</span>}
+          </div>
+          {chart.lastAppliedTime && (
+            <span className="shrink-0 text-[11px] text-theme-text-tertiary">
+              applied <TimeValue timestamp={chart.lastAppliedTime} />
+            </span>
+          )}
         </li>
       ))}
       {resources.map(resource => (
-        <li key={`${resource.group ?? ''}/${resource.kind}/${resource.namespace ?? ''}/${resource.name}`}>
-          {resource.kind} {renderAppliedResource?.(resource, target) ?? <span className="text-theme-text-primary">{objectName(resource.namespace, resource.name)}</span>}
-          {resource.deploymentType === 'Local' && ' · on the management cluster'}
-          {resource.lastAppliedTime && <> · applied <TimeValue timestamp={resource.lastAppliedTime} /></>}
+        <li
+          key={`${resource.group ?? ''}/${resource.kind}/${resource.namespace ?? ''}/${resource.name}`}
+          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-1.5 first:pt-0 last:pb-0"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <Badge kind={resource.kind} size="sm">{resource.kind}</Badge>{' '}
+            <span className="font-mono text-theme-text-primary">
+              {renderAppliedResource?.(resource, target) ?? objectName(resource.namespace, resource.name)}
+            </span>
+            {resource.deploymentType === 'Local' && (
+              <Badge tone="note" size="sm">on the management cluster</Badge>
+            )}
+          </div>
+          {resource.lastAppliedTime && (
+            <span className="shrink-0 text-[11px] text-theme-text-tertiary">
+              applied <TimeValue timestamp={resource.lastAppliedTime} />
+            </span>
+          )}
         </li>
       ))}
     </ul>
@@ -132,6 +162,17 @@ function appliedSummary(resourcesCount: number, chartsCount: number): string {
     chartsCount > 0 && pluralize(chartsCount, 'Helm release'),
     resourcesCount > 0 && pluralize(resourcesCount, 'object'),
   ].filter(Boolean).join(' · ') || 'nothing'
+}
+
+function formatPlanGroupHeadline(summary: string, targetCount: number): string {
+  const clusterPhrase = pluralize(targetCount, 'cluster')
+  if (/^no changes reported$/i.test(summary)) {
+    return `No changes reported on ${clusterPhrase}`
+  }
+  if (/^plan pending\b/i.test(summary)) {
+    return `${summary} on ${clusterPhrase}`
+  }
+  return `${summary} reported on ${clusterPhrase}`
 }
 
 export interface SveltosTargetEvidenceProps extends SveltosAppliedRenderers {
@@ -172,6 +213,9 @@ export function SveltosTargetEvidence({
   const entries = plan?.entries ?? []
   const pending = plan?.pending ?? []
   const failed = plan?.failed ?? []
+  const parsedPlan = plan ? stripSveltosPlanSummaryNotes(plan.summary) : undefined
+  const showPrevious = Boolean(plan?.previous || parsedPlan?.hadPreviousNote)
+  const showMayPredate = !showPrevious && Boolean(plan?.mayPredateProfile || parsedPlan?.hadPredateNote)
 
   return (
     <div className="space-y-2 text-xs">
@@ -186,9 +230,9 @@ export function SveltosTargetEvidence({
           : plan?.unavailable ? <p className="text-theme-text-secondary">Dry-run plan unavailable: {plan.unavailable}</p>
           : loading && !plan ? <p className="text-theme-text-secondary">Reading the dry-run plan…</p>
           : plan && (
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <p className="font-medium text-theme-text-primary">
-                Dry-run plan: {plan.summary}
+                Dry-run plan: {parsedPlan?.summary ?? plan.summary}
                 {pending.length > 0 && (
                   <span className="font-normal text-theme-text-secondary">
                     {' · '}Sveltos hasn't reported {pending.join(' and ')} for this cluster yet
@@ -200,12 +244,12 @@ export function SveltosTargetEvidence({
                   Diffs need access to ClusterReports.
                 </p>
               )}
-              {plan.previous && (
+              {showPrevious && (
                 <p className="text-theme-text-secondary">
                   Plan was computed for a previous profile spec.
                 </p>
               )}
-              {!plan.previous && plan.mayPredateProfile && (
+              {showMayPredate && (
                 <p className="text-theme-text-secondary">
                   Plan may predate the latest profile change.
                 </p>
@@ -230,9 +274,13 @@ export function SveltosTargetEvidence({
         unsupportedNote ? <p className="text-theme-text-secondary">Applied objects unavailable: {unsupportedNote}</p>
           : error ? <p className="text-theme-text-secondary">Applied objects unavailable: {error}</p>
           : applied?.unavailable ? <p className="text-theme-text-secondary">Applied objects unavailable: {applied.unavailable}</p>
-          : loading && !applied ? <p className="text-theme-text-secondary">Reading applied objects…</p>
+          : applied?.state === 'ownerMismatch' ? (
+            <p className="text-theme-text-secondary">
+              The applied record belongs to a different profile with this name.
+            </p>
+          ) : loading && !applied ? <p className="text-theme-text-secondary">Reading applied objects…</p>
           : applied && hasAppliedRows ? (
-            <Disclosure summary={<>Applied: {appliedSummary(resourcesCount, chartsCount)}</>}>
+            <Disclosure summary={<>Applied (recorded by Sveltos): {appliedSummary(resourcesCount, chartsCount)}</>}>
               <div className="space-y-1">
                 <SveltosAppliedList
                   resources={resources}
@@ -246,14 +294,16 @@ export function SveltosTargetEvidence({
                 )}
               </div>
             </Disclosure>
-          ) : applied && hasAppliedSummary && (
+          ) : applied && hasAppliedSummary ? (
             <div className="space-y-0.5 text-theme-text-secondary">
-              <p>Applied: {appliedSummary(resourcesCount, chartsCount)}</p>
+              <p>Applied (recorded by Sveltos): {appliedSummary(resourcesCount, chartsCount)}</p>
               {applied.truncated && (
                 <p className="text-theme-text-tertiary">Applied object list was shortened to fit the response size limit.</p>
               )}
             </div>
-          )
+          ) : applied && (applied.state === 'noConfiguration' || applied.state === 'noProfileGroup' || applied.state === 'recorded') ? (
+            <p className="text-theme-text-tertiary">Sveltos recorded nothing for this profile here.</p>
+          ) : null
       )}
     </div>
   )
@@ -267,6 +317,8 @@ export interface SveltosPlanOverviewProps {
   error?: string
   unsupportedNote?: string
   truncated?: boolean
+  /** Optional click handler to focus/pin a target cluster from the plan overview. */
+  onSelectTarget?: (target: SveltosClusterRef) => void
 }
 
 /** Renders server-grouped dry-run plans across a fleet of targets. */
@@ -278,24 +330,25 @@ export function SveltosPlanOverview({
   error,
   unsupportedNote,
   truncated,
+  onSelectTarget,
 }: SveltosPlanOverviewProps) {
   if (unsupportedNote) {
     return (
-      <div className="rounded-lg border border-theme-border bg-theme-surface px-3 py-2 text-xs text-theme-text-secondary">
+      <div className="rounded-xl border border-theme-border bg-theme-surface px-4 py-3 text-xs text-theme-text-secondary shadow-theme-sm">
         Dry-run plan overview unavailable: {unsupportedNote}
       </div>
     )
   }
   if (error) {
     return (
-      <div className="rounded-lg border border-theme-border bg-theme-surface px-3 py-2 text-xs text-theme-text-secondary">
+      <div className="rounded-xl border border-theme-border bg-theme-surface px-4 py-3 text-xs text-theme-text-secondary shadow-theme-sm">
         Dry-run plan overview unavailable: {error}
       </div>
     )
   }
   if (loading && groups.length === 0 && unavailableCount === 0 && omittedGroups === 0) {
     return (
-      <div className="rounded-lg border border-theme-border bg-theme-surface px-3 py-2 text-xs text-theme-text-secondary">
+      <div className="rounded-xl border border-theme-border bg-theme-surface px-4 py-3 text-xs text-theme-text-secondary shadow-theme-sm">
         Reading dry-run plans…
       </div>
     )
@@ -304,47 +357,145 @@ export function SveltosPlanOverview({
 
   const groupTargetCount = (group: SveltosPlanGroup) => group.targetsTotal ?? group.targets.length
   const plannedCount = groups.reduce((sum, group) => sum + groupTargetCount(group), 0)
-  const samePlan =
+  const singleGroup = groups.length === 1 ? groups[0] : undefined
+  const samePlan = Boolean(
+    singleGroup &&
     plannedCount > 1 &&
-    groups.length === 1 &&
     omittedGroups === 0 &&
-    (groups[0].pending?.length ?? 0) === 0 &&
-    (groups[0].entriesTotal ?? groups[0].entries?.length ?? 0) > 0
-  const names = (refs: readonly SveltosClusterRef[]) =>
-    refs.length <= 3
-      ? refs.map(ref => ref.name).join(', ')
-      : `${refs.slice(0, 3).map(ref => ref.name).join(', ')} and ${refs.length - 3} more`
+    (singleGroup.pending?.length ?? 0) === 0 &&
+    (singleGroup.entriesTotal ?? singleGroup.entries?.length ?? 0) > 0,
+  )
+  const singleHasWithheld = Boolean(
+    singleGroup && (singleGroup.hasWithheld || singleGroup.entries?.some(entry => entry.withheld)),
+  )
+  const singleStructureOnly = singleGroup?.detail === 'structure'
+  const equivalenceLabel = samePlan
+    ? (singleHasWithheld || singleStructureOnly
+        ? `Same visible actions on ${plannedCount} clusters`
+        : `Same reported plan on ${plannedCount} clusters`)
+    : undefined
 
   return (
-    <div className="space-y-1 rounded-lg border border-theme-border bg-theme-surface px-3 py-2 text-xs">
+    <div className="space-y-3 rounded-xl border border-theme-border bg-theme-surface p-4 text-xs shadow-theme-sm">
       {groups.length > 0 && (
-        <>
-          <p className="font-medium text-theme-text-primary">
-            {samePlan
-              ? `Same reported plan on ${unavailableCount === 0 ? 'all ' : ''}${plannedCount} clusters`
-              : `Dry-run plans for ${pluralize(plannedCount, 'cluster')}`}
-          </p>
-          <ul className="space-y-0.5 text-theme-text-secondary">
+        <div className="space-y-3">
+          {groups.length > 1 && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-theme-text-primary">
+                Dry-run plans across {pluralize(plannedCount, 'cluster')}
+              </h2>
+              <Badge severity="neutral" size="sm">{pluralize(groups.length, 'plan group')}</Badge>
+            </div>
+          )}
+          <div className="space-y-3">
             {groups.map((group, index) => {
               const targetCount = groupTargetCount(group)
+              const parsed = stripSveltosPlanSummaryNotes(group.summary)
+              const headline = formatPlanGroupHeadline(parsed.summary, targetCount)
+              const entries = group.entries ?? []
+              const pending = group.pending ?? []
+              const failed = group.failed ?? []
+              const groupHasWithheld = Boolean(group.hasWithheld || entries.some(entry => entry.withheld))
+              const showPrevious = Boolean(group.previous || parsed.hadPreviousNote)
+              const showMayPredate = !showPrevious && Boolean(group.mayPredateProfile || parsed.hadPredateNote)
+              const extraTargets = Math.max(0, targetCount - group.targets.length)
+              const visibleTargets = group.targets.slice(0, 6)
+              const hiddenTargets = Math.max(0, group.targets.length - visibleTargets.length) + extraTargets
+
               return (
-                <li key={group.hash || index}>
-                  <span className="text-theme-text-primary">{group.summary}</span> on {pluralize(targetCount, 'cluster')}
-                  {group.targets.length > 0 && `: ${names(group.targets)}`}
+                <div
+                  key={group.hash || index}
+                  className={groups.length > 1 ? 'card-inner space-y-2.5 p-3' : 'space-y-2.5'}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-theme-text-primary">{headline}</span>
+                      {index === 0 && equivalenceLabel && (
+                        <Badge severity="neutral" size="sm">{equivalenceLabel}</Badge>
+                      )}
+                      {group.detail === 'structure' && (
+                        <Badge tone="note" size="sm">Structure only</Badge>
+                      )}
+                    </div>
+                  </div>
+
+                  {visibleTargets.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-theme-text-secondary">
+                      <span className="text-theme-text-tertiary">Clusters:</span>
+                      {visibleTargets.map((ref, refIndex) => (
+                        <span key={`${ref.kind}/${ref.namespace}/${ref.name}`} className="inline-flex items-center">
+                          {refIndex > 0 && <span className="mr-1.5 text-theme-text-tertiary">,</span>}
+                          {onSelectTarget ? (
+                            <button
+                              type="button"
+                              onClick={() => onSelectTarget(ref)}
+                              className="font-mono text-accent-text hover:underline"
+                            >
+                              {ref.name}
+                            </button>
+                          ) : (
+                            <span className="font-mono text-theme-text-primary">{ref.name}</span>
+                          )}
+                        </span>
+                      ))}
+                      {hiddenTargets > 0 && (
+                        <span className="text-theme-text-tertiary">and {hiddenTargets} more</span>
+                      )}
+                    </div>
+                  )}
+
+                  {pending.length > 0 && (
+                    <p className="text-theme-text-secondary">
+                      Sveltos hasn't reported {pending.join(' and ')} for {targetCount === 1 ? 'this cluster' : 'these clusters'} yet.
+                    </p>
+                  )}
+                  {showPrevious && (
+                    <p className="text-theme-text-secondary">
+                      Plan was computed for a previous profile spec.
+                    </p>
+                  )}
+                  {showMayPredate && (
+                    <p className="text-warning-text">
+                      Plan may predate the latest profile change.
+                    </p>
+                  )}
+                  {failed.length > 0 && (
+                    <p className="text-warning-text">
+                      Plan may be partial: {failed.join(', ')} failed while computing the dry run.
+                    </p>
+                  )}
                   {group.detail === 'structure' && (
-                    <p>
+                    <p className="text-theme-text-secondary">
                       Diffs need access to ClusterReports.
                       {targetCount > 1 && ' Plans may differ across these clusters.'}
                     </p>
                   )}
-                  {group.detail !== 'structure' && targetCount > 1 && (group.hasWithheld || group.entries?.some(entry => entry.withheld)) && (
-                    <p>Radar skipped withheld diffs in this comparison. Plans may differ across these clusters.</p>
+                  {group.detail !== 'structure' && targetCount > 1 && groupHasWithheld && (
+                    <p className="text-theme-text-secondary">
+                      Withheld diffs were excluded from this comparison; plans may differ across these clusters.
+                    </p>
                   )}
-                </li>
+
+                  {entries.length > 0 ? (
+                    <ul className="space-y-1.5 border-t border-theme-border-subtle pt-2.5">
+                      {entries.map((entry, entryIndex) => (
+                        <PlanEntry key={`${entry.source}/${entry.action}/${entry.kind}/${entry.namespace ?? ''}/${entry.name}/${entryIndex}`} entry={entry} />
+                      ))}
+                    </ul>
+                  ) : (group.entriesTotal ?? 0) > 0 && (
+                    <p className="text-theme-text-tertiary">
+                      {pluralize(group.entriesTotal!, 'plan entry')} omitted from overview; expand a cluster below to inspect.
+                    </p>
+                  )}
+
+                  {group.truncated && (
+                    <p className="text-theme-text-tertiary">Plan entries were shortened to fit the response size limit.</p>
+                  )}
+                </div>
               )
             })}
-          </ul>
-        </>
+          </div>
+        </div>
       )}
       {omittedGroups > 0 && (
         <p className="text-theme-text-secondary">

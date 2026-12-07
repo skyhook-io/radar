@@ -3,7 +3,7 @@ import { clsx } from 'clsx'
 import { Badge } from '../ui/Badge'
 import { Collapse, CollapseChevron, disclosurePanelId } from '../ui/Collapse'
 import { AlertBanner } from '../ui/drawer-components'
-import { SveltosSummaryFacts } from '../resources/renderers/SveltosRenderers'
+import { SveltosTargetDiagnostics } from './SveltosTargetDiagnostics'
 import { SveltosStateFilter } from './SveltosStateFilter'
 import {
   SVELTOS_STATE_LABEL,
@@ -78,8 +78,16 @@ export interface SveltosTargetListProps {
   renderTargetDetails?: (target: SveltosTargetDetail) => ReactNode
   /** Rollout, plan and applied-object evidence shown when a target row is expanded. */
   renderTargetEvidence?: (target: SveltosTargetDetail) => ReactNode
+  /** Optional link/renderer for an active target's ClusterSummary (when summaryRef is present). */
+  renderTargetSummary?: (target: SveltosTargetDetail) => ReactNode
   /** Optional link/renderer for a cleanup record's ClusterSummary. */
   renderCleanupSummary?: (record: SveltosCleanupRecord) => ReactNode
+  /** Optional control placed on the right of the target toolbar row (e.g. "Explain targeting"). */
+  toolbarAction?: ReactNode
+  /** Optional empty state rendered when the profile has zero matching targets and no active filters. */
+  emptyState?: ReactNode
+  /** Optional action shown beside the missing-selected notice. */
+  missingSelectedAction?: ReactNode
   /** Additional text local search matches when server-side search isn't wired. */
   targetSearchText?: (ref: SveltosClusterRef) => string | undefined
   /** "namespace/name" (or "capi:namespace/name") of a target to open and reveal. */
@@ -113,7 +121,11 @@ export function SveltosTargetList({
   renderTarget,
   renderTargetDetails,
   renderTargetEvidence,
+  renderTargetSummary,
   renderCleanupSummary,
+  toolbarAction,
+  emptyState,
+  missingSelectedAction,
   targetSearchText,
   selected,
   onOpenDependency,
@@ -261,42 +273,52 @@ export function SveltosTargetList({
         />
       )}
       {showMissingSelected && (
-        <p className="text-xs text-theme-text-secondary">
-          {targetsNotEvaluated
-            ? `Sveltos hasn't evaluated this profile's targets, so Radar can't show ${selected}.`
-            : `This profile doesn't target ${selected}.`}
-        </p>
+        <div className="flex flex-wrap items-center gap-2 text-xs text-theme-text-secondary">
+          <p>
+            {targetsNotEvaluated
+              ? `Sveltos hasn't evaluated this profile's targets, so Radar can't show ${selected}.`
+              : `This profile doesn't target ${selected}.`}
+          </p>
+          {missingSelectedAction}
+        </div>
       )}
-      {filterable && (
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="search"
-            value={query}
-            onChange={event => setQuery(event.target.value)}
-            placeholder={`Filter ${fleetTotal} clusters…`}
-            aria-label="Filter target clusters"
-            className="w-56 rounded border border-theme-border bg-theme-base px-2 py-1 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary"
-          />
-          <SveltosStateFilter
-            label="Filter by delivery state"
-            items={chipStates.map(state => ({
-              state,
-              label: SVELTOS_STATE_LABEL[state].toLowerCase(),
-              count: stateCounts.get(state) ?? 0,
-              tone: SVELTOS_STATE_TONE[state].dot,
-            }))}
-            selected={stateFilter}
-            onSelect={setStateFilter}
-          />
-          {filtering && (
-            <button type="button" onClick={resetFilters} className="text-xs text-accent-text hover:underline">
-              Clear filters
-            </button>
-          )}
+      {(filterable || (toolbarAction && (fleetTotal > 0 || filtering))) && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {filterable && (
+              <>
+                <input
+                  type="search"
+                  value={query}
+                  onChange={event => setQuery(event.target.value)}
+                  placeholder={`Filter ${fleetTotal} clusters…`}
+                  aria-label="Filter target clusters"
+                  className="w-56 rounded-md border border-theme-border bg-theme-surface px-2.5 py-1.5 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary"
+                />
+                <SveltosStateFilter
+                  label="Filter by delivery state"
+                  items={chipStates.map(state => ({
+                    state,
+                    label: SVELTOS_STATE_LABEL[state].toLowerCase(),
+                    count: stateCounts.get(state) ?? 0,
+                    tone: SVELTOS_STATE_TONE[state].dot,
+                  }))}
+                  selected={stateFilter}
+                  onSelect={setStateFilter}
+                />
+                {filtering && (
+                  <button type="button" onClick={resetFilters} className="text-xs text-accent-text hover:underline">
+                    Clear filters
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+          {toolbarAction && <div className="ml-auto shrink-0">{toolbarAction}</div>}
         </div>
       )}
       {page.length > 0 ? (
-        <ul className="divide-y divide-theme-border rounded-lg border border-theme-border bg-theme-surface">
+        <ul className="divide-y divide-theme-border rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm">
           {page.map(row => {
             const key = sveltosClusterKey(row.ref)
             const isOpen = isOpenRow(key)
@@ -315,9 +337,10 @@ export function SveltosTargetList({
               ),
             )
             const repeatedBelow = PROBLEM_STATES.has(row.state) && hasExpandedProblemDetails
+            const summaryAction = row.summaryRef ? renderTargetSummary?.(row) : undefined
             return (
               <li key={key} className={clsx(key === selectedKey && 'bg-theme-hover/40')}>
-                <div className="flex min-w-0 items-center gap-2 px-2 py-1.5 text-sm">
+                <div className="flex min-w-0 items-center gap-2 px-2.5 py-2 text-sm">
                   <button
                     ref={element => { if (element) toggles.current.set(key, element); else toggles.current.delete(key) }}
                     type="button"
@@ -341,14 +364,14 @@ export function SveltosTargetList({
                   )}
                 </div>
                 <Collapse open={isOpen} id={panelId} mountLazily>
-                  <div className="space-y-2.5 px-3 pb-3 pl-11">
+                  <div className="space-y-2.5 px-3 pb-3.5 pl-11">
                     {details && (
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-theme-text-secondary">
                         {details}
                       </div>
                     )}
                     {row.summaryRef ? (
-                      <SveltosSummaryFacts
+                      <SveltosTargetDiagnostics
                         facts={{
                           paused: row.summaryPaused,
                           suspensionReason: row.summarySuspension,
@@ -364,11 +387,12 @@ export function SveltosTargetList({
                         }}
                         paused={paused}
                         onOpenDependency={onOpenDependency && (name => onOpenDependency(name, row.ref))}
+                        summaryAction={summaryAction}
                       />
                     ) : (
                       <>
                         {row.profileFailure && (
-                          <AlertBanner variant="error" title="Profile reconciliation failed for this cluster" message={row.profileFailure} />
+                          <AlertBanner variant="error" title="Profile reconciliation failed for this cluster" message={row.profileFailure} className="mb-0" />
                         )}
                         {reason && reason !== row.profileFailure && (
                           <p className="text-xs text-theme-text-secondary">{reason}</p>
@@ -385,7 +409,7 @@ export function SveltosTargetList({
             )
           })}
         </ul>
-      ) : fleetTotal > 0 && (
+      ) : fleetTotal > 0 ? (
         <p className="text-xs text-theme-text-tertiary">
           No clusters match.{' '}
           {filtering && (
@@ -394,7 +418,9 @@ export function SveltosTargetList({
             </button>
           )}
         </p>
-      )}
+      ) : !loading && emptyState ? (
+        emptyState
+      ) : null}
       {serverControlled && hasMore && nextOffset != null && onLoadMore && (
         <button
           type="button"

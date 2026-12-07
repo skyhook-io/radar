@@ -1,33 +1,53 @@
 import { useId, useMemo, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { AlertTriangle, Server } from 'lucide-react'
+import { AlertTriangle, ExternalLink, FileCode2, HelpCircle, Layers, Package, Tag } from 'lucide-react'
+import { clsx } from 'clsx'
 import yaml from 'yaml'
 import {
   Badge,
-  PageHeader,
+  GitOpsDetailFact,
+  GitOpsDetailHeader,
+  GitOpsDetailTabBar,
   PaneLoader,
   SVELTOS_CONFIG_GROUP,
+  SVELTOS_STATE_LABEL,
+  SVELTOS_STATE_ORDER,
+  SVELTOS_STATE_TONE,
+  StatusDot,
   SveltosAppliedList,
   SveltosClusterConnectionBadges,
   SveltosClusterMode,
+  SveltosStateFilter,
   SveltosTargetBadge,
+  SveltosTargetDiagnostics,
+  SveltosTargetEvidence,
   SveltosTargetingEvidence,
+  TimeValue,
+  Tooltip,
   firstSveltosReasonLine,
   gitOpsRouteForKind,
   kindToPluralWithGroup,
   radarUpgradeNoteText,
   sveltosClusterType,
+  sveltosDeliveryCountForState,
   sveltosTargetApiKey,
   sveltosTargetParam,
+  sveltosWorstDeliveryState,
+  type GitOpsDetailTabItem,
   type ResourceCoverage,
   type SelectedResource,
   type SveltosAppliedResource,
+  type SveltosClusterDetail as SveltosClusterDetailData,
   type SveltosClusterProfileTargeting,
   type SveltosClusterRef,
   type SveltosNonTargetingProfile,
+  type SveltosRowTargetState,
+  type SveltosTargetState,
 } from '@skyhook-io/k8s-ui'
 import { Collapse, CollapseChevron, disclosurePanelId, useDisclosure } from '@skyhook-io/k8s-ui/components/ui/Collapse'
-import { AlertBanner, KeyValueBadgeList, Property, PropertyList } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
+import { AlertBanner, KeyValueBadgeList } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
+import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
+import { boundedCountLabel } from '@skyhook-io/k8s-ui/utils/resource-coverage'
 import { isListTooLargeError, useResource } from '../../api/client'
 import { isRadarFeatureUnsupported, RadarFeatureUnsupportedError } from '../../api/radarFeatures'
 import {
@@ -35,12 +55,15 @@ import {
   useSveltosClusterDetail,
   useSveltosClusterNonTargeting,
   useSveltosProfileExplain,
+  useSveltosTargetEvidence,
 } from '../../api/sveltos'
 import { CodeViewer } from '../ui/CodeViewer'
 import { sveltosClustersLocation } from './gitops-navigation'
 
-const tabs = ['Profiles', 'Applied', 'YAML'] as const
+type ClusterTab = 'Profiles' | 'Applied' | 'YAML'
+
 const linkClass = 'text-accent-text hover:underline'
+const PROBLEM_STATES = new Set<SveltosRowTargetState>(['failed', 'conflict', 'wouldConflict', 'blocked'])
 
 function profilePath(kind: string, namespace: string, name: string, target: SveltosClusterRef) {
   const path = gitOpsRouteForKind(kind, namespace, name, SVELTOS_CONFIG_GROUP)
@@ -61,6 +84,126 @@ function hasCoverageGap(cov: ResourceCoverage | undefined): boolean {
   return false
 }
 
+function ClusterGlanceStrip({
+  detail,
+  profilesBoundText,
+  profilesTooltip,
+  stateFilter,
+  onSelectStateFilter,
+}: {
+  detail: SveltosClusterDetailData
+  profilesBoundText: string
+  profilesTooltip?: string
+  stateFilter: SveltosTargetState | undefined
+  onSelectStateFilter: (state: SveltosTargetState | undefined) => void
+}) {
+  const reg = detail.registration
+  const counts = reg.counts
+  const labelCount = Object.keys(reg.labels ?? {}).length
+  const stateEntries = SVELTOS_STATE_ORDER
+    .map(state => ({ state, count: sveltosDeliveryCountForState(counts, state) }))
+    .filter(item => item.count > 0)
+  const unevaluated = reg.unevaluatedProfiles ?? 0
+
+  return (
+    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      {/* Tile 1: Connection */}
+      <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm">
+        <div className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
+          Connection
+        </div>
+        <div className="mt-1.5">
+          <SveltosClusterConnectionBadges registration={reg} />
+        </div>
+        <div className="mt-1 truncate text-[11px] text-theme-text-tertiary">
+          <SveltosClusterMode registration={reg} />
+        </div>
+      </div>
+
+      {/* Tile 2: Kubernetes */}
+      <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm">
+        <div className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
+          Kubernetes
+        </div>
+        <div className="mt-1.5 truncate font-mono text-sm font-semibold text-theme-text-primary" title={reg.kubernetesVersion}>
+          {reg.kubernetesVersion || 'Unknown'}
+        </div>
+        <div className="mt-1 truncate text-[11px] text-theme-text-tertiary">
+          {labelCount > 0 ? pluralize(labelCount, 'cluster label') : 'No labels recorded'}
+        </div>
+      </div>
+
+      {/* Tile 3: Delivery */}
+      <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
+            Delivery
+          </span>
+          {stateFilter && (
+            <button
+              type="button"
+              onClick={() => onSelectStateFilter(undefined)}
+              className="text-[11px] font-medium text-accent-text hover:underline"
+            >
+              Clear
+            </button>
+          )}
+        </div>
+        {stateEntries.length > 0 ? (
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {stateEntries.map(({ state, count }) => {
+              const active = stateFilter === state
+              const tone = SVELTOS_STATE_TONE[state]
+              return (
+                <button
+                  key={state}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onSelectStateFilter(active ? undefined : state)}
+                  className={clsx(
+                    'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium transition-colors',
+                    active
+                      ? 'border-accent bg-accent-muted text-theme-text-primary'
+                      : 'border-theme-border bg-theme-base text-theme-text-primary hover:bg-theme-hover',
+                  )}
+                >
+                  <StatusDot tone={tone.dot} />
+                  <span>{count} {SVELTOS_STATE_LABEL[state].toLowerCase()}</span>
+                </button>
+              )
+            })}
+          </div>
+        ) : (
+          <div className="mt-1.5 text-sm font-semibold text-theme-text-secondary">
+            {reg.profilesPartial ? 'Unknown' : '—'}
+          </div>
+        )}
+      </div>
+
+      {/* Tile 4: Profiles */}
+      <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm">
+        <div className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
+          Profiles
+        </div>
+        <div className="mt-1.5 text-sm font-semibold text-theme-text-primary">
+          <Tooltip content={profilesTooltip} disabled={!profilesTooltip}>
+            <span className={profilesTooltip ? 'cursor-help underline decoration-dotted underline-offset-2' : undefined}>
+              {profilesBoundText}
+            </span>
+          </Tooltip>
+        </div>
+        <div className="mt-1 truncate text-[11px] text-theme-text-tertiary" title={profilesTooltip}>
+          {unevaluated > 0
+            ? formatUnevaluatedProfiles(unevaluated)
+            : reg.profilesPartial
+              ? 'Partial profile coverage'
+              : 'Targeting this cluster'}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export function SveltosClusterDetail({
   target,
   onOpenResource,
@@ -74,8 +217,13 @@ export function SveltosClusterDetail({
   const capi = target.kind === 'Cluster'
   const clusterType = sveltosClusterType(target)
   const targetApiKey = sveltosTargetApiKey(target)
-  const [tab, setTab] = useState<(typeof tabs)[number]>('Profiles')
-  const [explainedKey, setExplainedKey] = useState<string>()
+  const [tab, setTab] = useState<ClusterTab>('Profiles')
+  const [labelsOpen, setLabelsOpen] = useState(false)
+  const labelsDisclosure = useDisclosure(labelsOpen)
+  const [nonTargetingOpen, setNonTargetingOpen] = useState(false)
+  const [profileQuery, setProfileQuery] = useState('')
+  const [stateFilter, setStateFilter] = useState<SveltosTargetState | undefined>()
+  const [expandedProfiles, setExpandedProfiles] = useState<ReadonlySet<string>>(new Set())
   const targetPanelBase = useId()
 
   const detailQuery = useSveltosClusterDetail(clusterType, namespace, name)
@@ -112,63 +260,162 @@ export function SveltosClusterDetail({
   const tooLargeError = isListTooLargeError(detailQuery.error)
   const reg = detail?.registration
   const unevaluatedProfiles = reg?.unevaluatedProfiles ?? 0
+  const profileCount = reg?.profileCount ?? detail?.profilesTotal ?? 0
+  const profilesPartial = Boolean(reg?.profilesPartial)
+  const profilesIncomplete = profilesPartial || unevaluatedProfiles > 0
+  const profilesBoundText = profilesIncomplete && !profileCount
+    ? 'Unknown'
+    : boundedCountLabel(profileCount, profilesIncomplete)
+
+  const profilesTooltip = useMemo(() => {
+    const reasons: string[] = []
+    if (unevaluatedProfiles > 0) reasons.push(`${formatUnevaluatedProfiles(unevaluatedProfiles)}.`)
+    if (profilesPartial) reasons.push('Some ClusterProfiles or Profiles could not be read, so the true count may be higher.')
+    return reasons.length > 0 ? reasons.join(' ') : undefined
+  }, [profilesPartial, unevaluatedProfiles])
+
+  const labelEntries = Object.entries(reg?.labels ?? {})
+  const worstDelivery = sveltosWorstDeliveryState(reg?.counts)
+
+  const headerBadges = reg ? (
+    <>
+      <SveltosClusterConnectionBadges registration={reg} />
+      {worstDelivery && (
+        <Badge severity={SVELTOS_STATE_TONE[worstDelivery.state].badge} size="sm">
+          {worstDelivery.count} {SVELTOS_STATE_LABEL[worstDelivery.state].toLowerCase()}
+        </Badge>
+      )}
+    </>
+  ) : undefined
+
+  const headerFacts = reg ? (
+    <div className="flex min-w-0 flex-[1_1_28rem] flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-theme-text-tertiary">
+      {reg.registrationState === 'unreadable' && (
+        <GitOpsDetailFact label="Registration" value="Not readable" />
+      )}
+      {reg.registrationState === 'not-registered' && (
+        <GitOpsDetailFact label="Registration" value="Not registered" />
+      )}
+      {reg.registrationState === 'unknown' && (
+        <GitOpsDetailFact label="Registration" value="Unknown" />
+      )}
+      <GitOpsDetailFact label="Kubernetes" value={reg.kubernetesVersion || 'Unknown'} />
+      <GitOpsDetailFact label="Mode" value={reg.registered ? (reg.pullMode ? 'Pull' : 'Push') : 'Unknown'} />
+      <GitOpsDetailFact
+        label="Profiles"
+        value={
+          <Tooltip content={profilesTooltip} disabled={!profilesTooltip}>
+            <span className={profilesTooltip ? 'cursor-help underline decoration-dotted underline-offset-2' : undefined}>
+              {profilesBoundText}
+            </span>
+          </Tooltip>
+        }
+      />
+      {labelEntries.length > 0 && (
+        <button
+          type="button"
+          {...labelsDisclosure.buttonProps}
+          onClick={() => setLabelsOpen(value => !value)}
+          className="inline-flex items-center gap-1 text-accent-text hover:underline"
+        >
+          <Tag className="h-3 w-3" aria-hidden />
+          <span>Labels ({labelEntries.length})</span>
+          <CollapseChevron open={labelsOpen} className="h-3 w-3" />
+        </button>
+      )}
+    </div>
+  ) : undefined
+
+  const headerActions = onOpenResource ? (
+    <button
+      type="button"
+      onClick={() => onOpenResource({
+        kind: capi ? 'clusters' : 'sveltosclusters',
+        group: target.group,
+        namespace,
+        name,
+      })}
+      className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-theme-border bg-theme-surface px-2.5 py-1.5 text-xs font-medium text-theme-text-secondary transition-colors hover:bg-theme-hover hover:text-theme-text-primary"
+    >
+      <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+      Open resource
+    </button>
+  ) : undefined
+
+  const headerFooter = reg && (labelEntries.length > 0 || Boolean(detail?.envelopeTruncated?.length)) ? (
+    <>
+      {labelEntries.length > 0 && (
+        <Collapse open={labelsOpen} id={labelsDisclosure.panelId}>
+          <div className="mt-2 border-t border-theme-border-subtle pt-2">
+            <KeyValueBadgeList items={reg.labels} />
+          </div>
+        </Collapse>
+      )}
+      {Boolean(detail?.envelopeTruncated?.length) && (
+        <p className="mt-1.5 text-[11px] text-theme-text-tertiary">
+          Some cluster metadata lists were shortened to fit the response size limit.
+        </p>
+      )}
+    </>
+  ) : undefined
+
+  const tabItems = useMemo<readonly GitOpsDetailTabItem<ClusterTab>[]>(() => [
+    { id: 'Profiles', label: 'Profiles', icon: Layers, count: detail ? profilesBoundText : undefined },
+    { id: 'Applied', label: 'Applied', icon: Package },
+    { id: 'YAML', label: 'YAML', icon: FileCode2 },
+  ], [detail, profilesBoundText])
+
+  const profileStateCounts = useMemo(() => {
+    const map = new Map<SveltosTargetState, number>()
+    for (const p of detail?.profiles ?? []) {
+      if (p.state !== 'cleanup') map.set(p.state, (map.get(p.state) ?? 0) + 1)
+    }
+    return map
+  }, [detail?.profiles])
+
+  const chipStates = SVELTOS_STATE_ORDER.filter(state => profileStateCounts.has(state) || state === stateFilter)
+
+  const filteredProfiles = useMemo(() => {
+    const list = detail?.profiles ?? []
+    const needle = profileQuery.trim().toLowerCase()
+    return list.filter(profile => {
+      if (stateFilter && profile.state !== stateFilter) return false
+      if (!needle) return true
+      const fullName = `${profile.namespace ? `${profile.namespace}/` : ''}${profile.name}`
+      return fullName.toLowerCase().includes(needle) || profile.kind.toLowerCase().includes(needle)
+    })
+  }, [detail?.profiles, profileQuery, stateFilter])
+
+  const toggleProfile = (key: string) => {
+    setExpandedProfiles(prev => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
-      <header className="space-y-4 border-b border-theme-border px-5 py-4">
-        <PageHeader
-          icon={Server}
-          title={name}
-          description={`Sveltos · ${capi ? 'Cluster API' : 'SveltosCluster'} · ${namespace}`}
-          onBack={() => navigate(sveltosClustersLocation(searchParams))}
-        />
-        {reg && (
-          <>
-            {reg.reason && (
-              <AlertBanner
-                variant={reg.disconnected ? 'error' : 'warning'}
-                title={reg.disconnected ? 'Sveltos reported a cluster connection problem' : 'Sveltos connection message'}
-                message={reg.reason}
-              />
-            )}
-            <PropertyList>
-              {reg.registrationState === 'unreadable' && (
-                <Property label="Registration" value="Not readable" />
-              )}
-              {reg.registrationState === 'not-registered' && (
-                <Property label="Registration" value="Not registered" />
-              )}
-              {reg.registrationState === 'unknown' && (
-                <Property label="Registration" value="Unknown" />
-              )}
-              <Property label="Connection" value={<SveltosClusterConnectionBadges registration={reg} />} />
-              <Property label="Kubernetes version" value={reg.kubernetesVersion || 'Unknown'} />
-              <Property label="Mode" value={<SveltosClusterMode registration={reg} />} />
-            </PropertyList>
-            {reg.registrationState === 'unreadable' && (
-              <p role="status" className="text-xs text-theme-text-secondary">
-                Cluster registration could not be read; showing targeting profiles from readable sources.
-              </p>
-            )}
-            {reg.registrationState === 'not-registered' && (
-              <p role="status" className="text-xs text-theme-text-secondary">
-                No cluster registration object exists; showing targeting profiles from readable sources.
-              </p>
-            )}
-            {reg.registrationState === 'unknown' && (
-              <p role="status" className="text-xs text-theme-text-secondary">
-                Cluster registration could not be verified because API discovery was incomplete; showing targeting profiles from readable sources.
-              </p>
-            )}
-            <KeyValueBadgeList items={reg.labels} />
-            {Boolean(detail.envelopeTruncated?.length) && (
-              <p className="text-xs text-theme-text-tertiary">
-                Some cluster metadata lists were shortened to fit the response size limit.
-              </p>
-            )}
-          </>
-        )}
-      </header>
+    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-theme-base">
+      <GitOpsDetailHeader
+        onNavigateRoot={() => navigate('/gitops')}
+        breadcrumbs={[{
+          label: 'Clusters',
+          onClick: () => navigate(sveltosClustersLocation(searchParams)),
+          title: 'Back to managed clusters',
+        }]}
+        title={`${namespace}/${name}`}
+        badges={headerBadges}
+        toolLabel="Sveltos"
+        kindLabel={capi ? 'Cluster API' : 'SveltosCluster'}
+        freshness={reg?.pullMode && reg.agentLastReportTime ? (
+          <>Agent reported <TimeValue timestamp={reg.agentLastReportTime} /></>
+        ) : undefined}
+        facts={headerFacts}
+        actions={headerActions}
+        footer={headerFooter}
+      />
+
       {unsupportedFeature ? (
         <div className="p-5">
           <AlertBanner
@@ -199,226 +446,615 @@ export function SveltosClusterDetail({
         </div>
       ) : (
         <>
-          <nav aria-label="Cluster view" className="flex shrink-0 gap-4 border-b border-theme-border px-5">
-            {tabs.map(tabName => (
-              <button
-                key={tabName}
-                type="button"
-                aria-pressed={tab === tabName}
-                onClick={() => setTab(tabName)}
-                className={`border-b-2 px-2 py-2.5 text-sm font-medium ${tab === tabName ? 'border-current text-theme-text-primary' : 'border-transparent text-theme-text-secondary hover:text-theme-text-primary'}`}
-              >
-                {tabName}
-              </button>
-            ))}
-          </nav>
-          <div className="min-w-0 space-y-4 p-5">
-            {tab === 'Profiles' && (
-              <>
-                {unread.length > 0 && (
-                  <p role="status" className="text-sm text-theme-text-secondary">
-                    Some profiles or delivery states may be missing. Radar couldn't read all {unread.join(', ')}.
-                  </p>
-                )}
-                {detail.profilesTruncated && (
-                  <p role="status" className="text-xs text-theme-text-tertiary">
-                    Showing {detail.profiles.length} of {detail.profilesTotal} targeting profiles because the response size limit was reached.
-                  </p>
-                )}
-                {detail.profiles.length === 0 ? (
-                  <p className="text-sm text-theme-text-secondary">
-                    {unevaluatedProfiles > 0
-                      ? `${formatUnevaluatedProfiles(unevaluatedProfiles)}.`
-                      : detail.registration.profilesPartial
-                        ? 'No readable profiles are known to target this cluster.'
-                        : 'No profiles target this cluster.'}
-                  </p>
-                ) : (
-                  <>
-                    {unevaluatedProfiles > 0 && (
-                      <p role="status" className="text-xs text-theme-text-tertiary">
-                        {formatUnevaluatedProfiles(unevaluatedProfiles)}.
+          {reg?.reason && (
+            <AlertBanner
+              variant={reg.disconnected ? 'error' : 'warning'}
+              title={reg.disconnected ? 'Sveltos reported a cluster connection problem' : 'Sveltos connection message'}
+              message={reg.reason}
+              className="shrink-0 rounded-none border-x-0 border-t-0"
+            />
+          )}
+          {reg?.registrationState === 'unreadable' && (
+            <AlertBanner
+              variant="warning"
+              title="Cluster registration not readable"
+              message="Cluster registration could not be read; showing targeting profiles from readable sources."
+              className="shrink-0 rounded-none border-x-0 border-t-0"
+            />
+          )}
+          {reg?.registrationState === 'not-registered' && (
+            <AlertBanner
+              variant="info"
+              title="Cluster not registered"
+              message="No cluster registration object exists; showing targeting profiles from readable sources."
+              className="shrink-0 rounded-none border-x-0 border-t-0"
+            />
+          )}
+          {reg?.registrationState === 'unknown' && (
+            <AlertBanner
+              variant="warning"
+              title="Cluster registration unknown"
+              message="Cluster registration could not be verified because API discovery was incomplete; showing targeting profiles from readable sources."
+              className="shrink-0 rounded-none border-x-0 border-t-0"
+            />
+          )}
+          {unread.length > 0 && (
+            <AlertBanner
+              variant="warning"
+              title="Partial profile coverage"
+              message={`Some profiles or delivery states may be missing. Radar couldn't read all ${unread.join(', ')}.`}
+              className="shrink-0 rounded-none border-x-0 border-t-0"
+            />
+          )}
+
+          <GitOpsDetailTabBar
+            tabs={tabItems}
+            activeTab={tab}
+            onTabChange={setTab}
+            ariaLabel="Cluster view"
+            right={reg?.deliveryLabel ? (
+              <span className="text-[11px] text-theme-text-secondary">{reg.deliveryLabel}</span>
+            ) : undefined}
+          />
+
+          <div className="min-h-0 min-w-0 flex-1 overflow-auto p-4">
+            <div className="space-y-4">
+              {tab === 'Profiles' && (
+                <>
+                  <ClusterGlanceStrip
+                    detail={detail}
+                    profilesBoundText={profilesBoundText}
+                    profilesTooltip={profilesTooltip}
+                    stateFilter={stateFilter}
+                    onSelectStateFilter={setStateFilter}
+                  />
+
+                  {/* Toolbar row: filter targeting profiles + "Not targeting this cluster" trigger */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {detail.profiles.length > 0 && (
+                        <>
+                          <input
+                            type="search"
+                            value={profileQuery}
+                            onChange={event => setProfileQuery(event.target.value)}
+                            placeholder={`Filter ${detail.profiles.length} targeting profiles…`}
+                            aria-label="Filter targeting profiles"
+                            className="w-56 rounded-md border border-theme-border bg-theme-surface px-2.5 py-1.5 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary"
+                          />
+                          {chipStates.length > 1 && (
+                            <SveltosStateFilter
+                              label="Filter targeting profiles by delivery state"
+                              items={chipStates.map(state => ({
+                                state,
+                                label: SVELTOS_STATE_LABEL[state].toLowerCase(),
+                                count: profileStateCounts.get(state) ?? 0,
+                                tone: SVELTOS_STATE_TONE[state].dot,
+                              }))}
+                              selected={stateFilter}
+                              onSelect={setStateFilter}
+                            />
+                          )}
+                          {(profileQuery || stateFilter) && (
+                            <button
+                              type="button"
+                              onClick={() => { setProfileQuery(''); setStateFilter(undefined) }}
+                              className="text-xs text-accent-text hover:underline"
+                            >
+                              Clear filters
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      aria-expanded={nonTargetingOpen}
+                      onClick={() => setNonTargetingOpen(value => !value)}
+                      className={clsx(
+                        'ml-auto inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors',
+                        nonTargetingOpen
+                          ? 'border-accent bg-accent-muted text-theme-text-primary'
+                          : 'border-theme-border bg-theme-surface text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary',
+                      )}
+                    >
+                      <HelpCircle className="h-3.5 w-3.5" aria-hidden />
+                      Not targeting this cluster
+                    </button>
+                  </div>
+
+                  <NonTargetingProfilesPanel
+                    open={nonTargetingOpen}
+                    onClose={() => setNonTargetingOpen(false)}
+                    clusterType={clusterType}
+                    namespace={namespace}
+                    name={name}
+                  />
+
+                  {detail.profilesTruncated && (
+                    <p role="status" className="text-xs text-theme-text-tertiary">
+                      Showing {detail.profiles.length} of {detail.profilesTotal} targeting profiles because the response size limit was reached.
+                    </p>
+                  )}
+
+                  {detail.profiles.length === 0 ? (
+                    <div className="rounded-xl border border-theme-border bg-theme-surface p-5 shadow-theme-sm">
+                      <p className="text-sm text-theme-text-secondary">
+                        {unevaluatedProfiles > 0
+                          ? `${formatUnevaluatedProfiles(unevaluatedProfiles)}.`
+                          : detail.registration.profilesPartial
+                            ? 'No readable profiles are known to target this cluster.'
+                            : 'No profiles target this cluster.'}
                       </p>
-                    )}
-                    <ul className="divide-y divide-theme-border rounded-lg border border-theme-border bg-theme-surface">
-                      {detail.profiles.map(profile => {
-                        const path = profilePath(profile.kind, profile.namespace, profile.name, target)
-                        const key = `${profile.kind}/${profile.namespace}/${profile.name}`
-                        const open = explainedKey === key
-                        const panelId = disclosurePanelId(targetPanelBase, key)
-                        return (
-                          <li key={key}>
-                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm">
-                              <button
-                                type="button"
-                                aria-expanded={open}
-                                aria-controls={panelId}
-                                aria-label={`${open ? 'Hide' : 'Show'} targeting details for ${profile.name}`}
-                                onClick={() => setExplainedKey(open ? undefined : key)}
-                                className="rounded p-1 hover:bg-theme-hover"
-                              >
-                                <CollapseChevron open={open} className="h-4 w-4" />
-                              </button>
-                              <div className="min-w-0">
-                                {path ? <Link to={path} className={linkClass}>{profile.name}</Link> : profile.name}
-                                <div className="text-xs text-theme-text-tertiary">
-                                  {profile.kind}{profile.namespace && ` · ${profile.namespace}`}
-                                </div>
-                              </div>
-                              <SveltosTargetBadge state={profile.state} />
-                              {profile.hasDrift && !profile.driftReconciled && (
-                                <Badge severity="warning" size="sm">Drift</Badge>
-                              )}
-                              {profile.reason && (
-                                <p title={profile.reason} className="min-w-0 flex-1 basis-44 truncate text-xs text-theme-text-secondary">
-                                  {firstSveltosReasonLine(profile.reason)}
-                                </p>
-                              )}
-                            </div>
-                            <Collapse open={open} id={panelId} unmountOnExit>
-                              <div className="px-3 pb-3 pl-12">
-                                <RecordedProfileTargeting profile={profile} targetApiKey={targetApiKey} />
-                              </div>
-                            </Collapse>
-                          </li>
-                        )
-                      })}
-                    </ul>
-                  </>
-                )}
-                <NonTargetingProfilesSection clusterType={clusterType} namespace={namespace} name={name} />
-              </>
-            )}
-            {tab === 'Applied' && (() => {
-              const appliedUnsupported =
-                appliedQuery.support === 'unsupported' || isRadarFeatureUnsupported(appliedQuery.error)
-              const appliedUpgrade = appliedQuery.error instanceof RadarFeatureUnsupportedError
-                ? appliedQuery.error.radarUpgrade
-                : appliedQuery.upgrade
-              if (appliedUnsupported) {
-                return (
-                  <AlertBanner
-                    variant="info"
-                    title="Applied objects need a newer Radar"
-                    message={appliedUpgrade ? radarUpgradeNoteText(appliedUpgrade) : 'Upgrade Radar on this cluster to view applied Sveltos objects.'}
-                  />
-                )
-              }
-              if (appliedQuery.support === 'unknown') {
-                return null
-              }
-              if (appliedQuery.isLoading && !appliedQuery.data) {
-                return <PaneLoader label="Loading applied objects…" />
-              }
-              if (appliedQuery.error) {
-                return (
-                  <AlertBanner
-                    variant="warning"
-                    title="Could not read applied objects"
-                    message={appliedQuery.error.message}
-                  />
-                )
-              }
-              const appliedData = appliedQuery.data
-              const configCoverage = appliedData?.coverage?.clusterconfigurations
-              const configGap = hasCoverageGap(configCoverage)
-              const groups = appliedData?.applied ?? []
-              const renderAppliedResource = onOpenResource
-                ? (resource: SveltosAppliedResource) => {
-                    if (resource.deploymentType !== 'Local') return undefined
-                    const label = [resource.namespace, resource.name].filter(Boolean).join('/')
-                    return (
+                    </div>
+                  ) : filteredProfiles.length === 0 ? (
+                    <p className="text-xs text-theme-text-tertiary">
+                      No targeting profiles match the current filters.{' '}
                       <button
                         type="button"
-                        onClick={() => onOpenResource({
-                          kind: kindToPluralWithGroup(resource.kind, resource.group ?? ''),
-                          namespace: resource.namespace ?? '',
-                          name: resource.name,
-                          group: resource.group,
-                        })}
-                        className={linkClass}
+                        onClick={() => { setProfileQuery(''); setStateFilter(undefined) }}
+                        className="text-accent-text hover:underline"
                       >
-                        {label}
+                        Clear filters
                       </button>
-                    )
-                  }
-                : undefined
-              return (
-                <>
-                  {configGap && (
-                    <p role="status" className="text-sm text-theme-text-secondary">
-                      Applied objects may be incomplete. Radar couldn't read the ClusterConfiguration in {namespace}.
-                    </p>
-                  )}
-                  {(appliedData?.appliedOmittedGroups ?? 0) > 0 && (
-                    <p role="status" className="text-xs text-theme-text-tertiary">
-                      {appliedData?.appliedOmittedGroups} more {appliedData?.appliedOmittedGroups === 1 ? 'profile' : 'profiles'} applied objects here but didn't fit the response size limit.
-                    </p>
-                  )}
-                  {appliedData?.appliedTruncated && (
-                    <p role="status" className="text-xs text-theme-text-tertiary">
-                      Some applied object lists were shortened to fit the response size limit.
-                    </p>
-                  )}
-                  {groups.length === 0 ? (
-                    <p className="text-sm text-theme-text-secondary">
-                      {configGap
-                        ? 'Applied objects could not be verified.'
-                        : 'No applied objects recorded for this cluster.'}
                     </p>
                   ) : (
-                    <ul className="space-y-3">
-                      {groups.map(group => {
-                        const path = profilePath(group.kind, group.namespace ?? '', group.name, target)
-                        return (
-                          <li
-                            key={`${group.kind}/${group.namespace ?? ''}/${group.name}`}
-                            className="space-y-2 rounded-lg border border-theme-border bg-theme-surface p-3"
-                          >
-                            <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-theme-text-primary">
-                              {path ? <Link to={path} className={linkClass}>{group.name}</Link> : group.name}
-                              <span className="text-xs font-normal text-theme-text-tertiary">
-                                {group.kind}{group.namespace && ` · ${group.namespace}`}
-                              </span>
-                            </div>
-                            {group.state && group.state !== 'recorded' ? (
-                              <p className="text-xs text-theme-text-secondary">
-                                {group.unavailable || "Radar couldn't read what this profile applied here."}
-                              </p>
-                            ) : (group.resources?.length ?? 0) + (group.charts?.length ?? 0) === 0 ? (
-                              <p className="text-xs text-theme-text-tertiary">Nothing applied.</p>
-                            ) : (
-                              <SveltosAppliedList
-                                resources={group.resources}
-                                charts={group.charts}
-                                target={target}
-                                renderAppliedResource={renderAppliedResource}
-                              />
-                            )}
-                            {group.truncated && (
-                              <p className="text-xs text-theme-text-tertiary">
-                                Applied list for this profile was shortened to fit the response size limit.
-                              </p>
-                            )}
-                          </li>
-                        )
-                      })}
-                    </ul>
+                    <>
+                      {unevaluatedProfiles > 0 && (
+                        <p role="status" className="text-xs text-theme-text-tertiary">
+                          {formatUnevaluatedProfiles(unevaluatedProfiles)}.
+                        </p>
+                      )}
+                      <ul className="divide-y divide-theme-border rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm">
+                        {filteredProfiles.map(profile => {
+                          const key = `${profile.kind}/${profile.namespace}/${profile.name}`
+                          const open = expandedProfiles.has(key)
+                          const panelId = disclosurePanelId(targetPanelBase, key)
+                          return (
+                            <ClusterProfileRow
+                              key={key}
+                              profile={profile}
+                              target={target}
+                              targetApiKey={targetApiKey}
+                              open={open}
+                              panelId={panelId}
+                              onToggle={() => toggleProfile(key)}
+                              onOpenResource={onOpenResource}
+                            />
+                          )
+                        })}
+                      </ul>
+                    </>
                   )}
                 </>
-              )
-            })()}
-            {tab === 'YAML' && (
-              rawResource.isLoading ? (
-                <PaneLoader label="Loading cluster YAML…" />
-              ) : rawResource.data ? (
-                <CodeViewer code={yaml.stringify(rawResource.data, { lineWidth: 0 })} language="yaml" showLineNumbers />
-              ) : (
-                <AlertBanner variant="warning" title="Could not read the cluster YAML" message={rawResource.error?.message} />
-              )
-            )}
+              )}
+
+              {tab === 'Applied' && (
+                <ClusterAppliedTab
+                  appliedQuery={appliedQuery}
+                  namespace={namespace}
+                  target={target}
+                  onOpenResource={onOpenResource}
+                />
+              )}
+
+              {tab === 'YAML' && (
+                rawResource.isLoading ? (
+                  <PaneLoader label="Loading cluster YAML…" />
+                ) : rawResource.data ? (
+                  <CodeViewer code={yaml.stringify(rawResource.data, { lineWidth: 0 })} language="yaml" showLineNumbers />
+                ) : (
+                  <AlertBanner variant="warning" title="Could not read the cluster YAML" message={rawResource.error?.message} />
+                )
+              )}
+            </div>
           </div>
         </>
+      )}
+    </div>
+  )
+}
+
+function ClusterProfileRow({
+  profile,
+  target,
+  targetApiKey,
+  open,
+  panelId,
+  onToggle,
+  onOpenResource,
+}: {
+  profile: SveltosClusterProfileTargeting
+  target: SveltosClusterRef
+  targetApiKey: string
+  open: boolean
+  panelId: string
+  onToggle: () => void
+  onOpenResource?: (resource: SelectedResource) => void
+}) {
+  const path = profilePath(profile.kind, profile.namespace, profile.name, target)
+  const [whyOpen, setWhyOpen] = useState(false)
+  const whyDisclosure = useDisclosure(whyOpen)
+
+  return (
+    <li>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 text-sm">
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={panelId}
+          aria-label={`${open ? 'Hide' : 'Show'} delivery details for ${profile.name}`}
+          onClick={onToggle}
+          className="rounded p-1 hover:bg-theme-hover"
+        >
+          <CollapseChevron open={open} className="h-4 w-4" />
+        </button>
+        <div className="min-w-0">
+          {path ? <Link to={path} className={linkClass}>{profile.name}</Link> : profile.name}
+          <div className="text-xs text-theme-text-tertiary">
+            {profile.kind}{profile.namespace && ` · ${profile.namespace}`}
+          </div>
+        </div>
+        <SveltosTargetBadge state={profile.state} />
+        {profile.hasDrift && !profile.driftReconciled && (
+          <Badge severity="warning" size="sm">Drift</Badge>
+        )}
+        {profile.reason && (
+          <p title={profile.reason} className="min-w-0 flex-1 basis-44 truncate text-xs text-theme-text-secondary">
+            {firstSveltosReasonLine(profile.reason)}
+          </p>
+        )}
+      </div>
+      <Collapse open={open} id={panelId} unmountOnExit>
+        <div className="space-y-3 px-3 pb-3.5 pl-12">
+          <ClusterProfileDeliveryDiagnostics
+            profile={profile}
+            target={target}
+            onOpenResource={onOpenResource}
+          />
+          <div className="border-t border-theme-border-subtle pt-2">
+            <button
+              type="button"
+              {...whyDisclosure.buttonProps}
+              onClick={() => setWhyOpen(value => !value)}
+              className="inline-flex items-center gap-1 text-xs font-medium text-accent-text hover:underline"
+            >
+              <CollapseChevron open={whyOpen} className="h-3.5 w-3.5" />
+              <span>Why targeted?</span>
+            </button>
+            <Collapse open={whyOpen} id={whyDisclosure.panelId} unmountOnExit>
+              <div className="mt-2">
+                <RecordedProfileTargeting profile={profile} targetApiKey={targetApiKey} />
+              </div>
+            </Collapse>
+          </div>
+        </div>
+      </Collapse>
+    </li>
+  )
+}
+
+function ClusterProfileDeliveryDiagnostics({
+  profile,
+  target,
+  onOpenResource,
+}: {
+  profile: SveltosClusterProfileTargeting
+  target: SveltosClusterRef
+  onOpenResource?: (resource: SelectedResource) => void
+}) {
+  const navigate = useNavigate()
+  const kindPlural = profile.kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
+  const dryRun = profile.syncMode === 'DryRun'
+  const evidenceQuery = useSveltosTargetEvidence(
+    kindPlural,
+    profile.namespace,
+    profile.name,
+    sveltosTargetParam(target),
+  )
+  const resolved = evidenceQuery.target
+
+  const summaryAction = profile.summaryRef && onOpenResource ? (
+    <button
+      type="button"
+      onClick={() => onOpenResource({
+        kind: 'clustersummaries',
+        group: SVELTOS_CONFIG_GROUP,
+        namespace: profile.summaryRef!.namespace ?? '',
+        name: profile.summaryRef!.name,
+      })}
+      className="inline-flex items-center gap-1 text-accent-text hover:underline"
+    >
+      <ExternalLink className="h-3 w-3" aria-hidden />
+      Open ClusterSummary
+    </button>
+  ) : undefined
+
+  const renderAppliedResource = onOpenResource
+    ? (resource: SveltosAppliedResource) => {
+        if (resource.deploymentType !== 'Local') return undefined
+        const label = [resource.namespace, resource.name].filter(Boolean).join('/')
+        return (
+          <button
+            type="button"
+            onClick={() => onOpenResource({
+              kind: kindToPluralWithGroup(resource.kind, resource.group ?? ''),
+              namespace: resource.namespace ?? '',
+              name: resource.name,
+              group: resource.group,
+            })}
+            className={linkClass}
+          >
+            {label}
+          </button>
+        )
+      }
+    : undefined
+
+  if (resolved) {
+    return (
+      <div className="space-y-2.5">
+        {resolved.summaryRef ? (
+          <SveltosTargetDiagnostics
+            facts={{
+              paused: resolved.summaryPaused,
+              suspensionReason: resolved.summarySuspension,
+              clusterPausedReason: resolved.clusterPausedReason,
+              modeNote: resolved.modeNote,
+              profileFailure: resolved.profileFailure,
+              failureMessage: resolved.summaryFailure,
+              dependencies: resolved.dependencies,
+              dependencyBlockers: resolved.dependencyBlockers,
+              features: resolved.features,
+              helmReleases: resolved.helmReleases,
+              truncated: resolved.truncated,
+            }}
+            paused={profile.paused}
+            onOpenDependency={dep => {
+              const route = profilePath(profile.kind, profile.namespace, dep, target)
+              if (route) navigate(route)
+            }}
+            summaryAction={summaryAction}
+          />
+        ) : (
+          <div className="space-y-1.5 text-xs">
+            {resolved.profileFailure && (
+              <AlertBanner variant="error" title="Profile reconciliation failed for this cluster" message={resolved.profileFailure} className="mb-0" />
+            )}
+            {resolved.reason && resolved.reason !== resolved.profileFailure && (
+              <p className="text-theme-text-secondary">{resolved.reason}</p>
+            )}
+          </div>
+        )}
+        <SveltosTargetEvidence
+          target={target}
+          dryRun={dryRun}
+          rolloutPosition={resolved.rolloutPosition}
+          applied={resolved.applied}
+          plan={resolved.plan}
+          renderAppliedResource={renderAppliedResource}
+        />
+      </div>
+    )
+  }
+
+  // Immediate delivery summary from ClusterProfileTargeting while detailed evidence loads or when unavailable.
+  const isProblem = PROBLEM_STATES.has(profile.state)
+  return (
+    <div className="space-y-2 text-xs">
+      {profile.reason && (
+        isProblem ? (
+          <div className="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-red-600 dark:text-red-400">{profile.name}</span>
+              <SveltosTargetBadge state={profile.state} />
+            </div>
+            <p className="mt-1 whitespace-pre-wrap break-words font-mono text-[11px] text-theme-text-primary">
+              {profile.reason}
+            </p>
+            {profile.lastApplied && (
+              <p className="mt-1.5 text-[11px] text-theme-text-tertiary">
+                Last reconciled <TimeValue timestamp={profile.lastApplied} />
+              </p>
+            )}
+          </div>
+        ) : (
+          <p className="text-theme-text-secondary">{profile.reason}</p>
+        )
+      )}
+      {profile.rolloutPosition === 'previous' && (
+        <p className="text-theme-text-secondary">
+          Sveltos still has the previous profile spec for this cluster.
+        </p>
+      )}
+      {profile.hasDrift && (
+        <p className="text-theme-text-secondary">
+          {profile.driftReconciled ? 'Drift was detected and Sveltos has reapplied the profile since.' : 'Drift detected; not reapplied yet.'}
+        </p>
+      )}
+      {!profile.reason && profile.lastApplied && (
+        <p className="text-theme-text-tertiary">
+          Last reconciled <TimeValue timestamp={profile.lastApplied} />
+        </p>
+      )}
+      {evidenceQuery.isLoading && (
+        <p className="text-theme-text-tertiary">Loading detailed delivery diagnostics…</p>
+      )}
+      {summaryAction && <div className="pt-0.5">{summaryAction}</div>}
+    </div>
+  )
+}
+
+function ClusterAppliedTab({
+  appliedQuery,
+  namespace,
+  target,
+  onOpenResource,
+}: {
+  appliedQuery: ReturnType<typeof useSveltosClusterApplied>
+  namespace: string
+  target: SveltosClusterRef
+  onOpenResource?: (resource: SelectedResource) => void
+}) {
+  const appliedUnsupported =
+    appliedQuery.support === 'unsupported' || isRadarFeatureUnsupported(appliedQuery.error)
+  const appliedUpgrade = appliedQuery.error instanceof RadarFeatureUnsupportedError
+    ? appliedQuery.error.radarUpgrade
+    : appliedQuery.upgrade
+
+  if (appliedUnsupported) {
+    return (
+      <AlertBanner
+        variant="info"
+        title="Applied objects need a newer Radar"
+        message={appliedUpgrade ? radarUpgradeNoteText(appliedUpgrade) : 'Upgrade Radar on this cluster to view applied Sveltos objects.'}
+      />
+    )
+  }
+  if (appliedQuery.support === 'unknown') {
+    return null
+  }
+  if (appliedQuery.isLoading && !appliedQuery.data) {
+    return <PaneLoader label="Loading applied objects…" />
+  }
+  if (appliedQuery.error) {
+    return (
+      <AlertBanner
+        variant="warning"
+        title="Radar couldn't read the applied record"
+        message={appliedQuery.error.message}
+      />
+    )
+  }
+
+  const appliedData = appliedQuery.data
+  const configCoverage = appliedData?.coverage?.clusterconfigurations
+  const configGap = hasCoverageGap(configCoverage)
+  const groups = appliedData?.applied ?? []
+  const renderAppliedResource = onOpenResource
+    ? (resource: SveltosAppliedResource) => {
+        if (resource.deploymentType !== 'Local') return undefined
+        const label = [resource.namespace, resource.name].filter(Boolean).join('/')
+        return (
+          <button
+            type="button"
+            onClick={() => onOpenResource({
+              kind: kindToPluralWithGroup(resource.kind, resource.group ?? ''),
+              namespace: resource.namespace ?? '',
+              name: resource.name,
+              group: resource.group,
+            })}
+            className={linkClass}
+          >
+            {label}
+          </button>
+        )
+      }
+    : undefined
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-xs text-theme-text-secondary">
+          <Badge tone="note" size="sm">Recorded by Sveltos</Badge>
+          <span>Inventory recorded in this cluster’s ClusterConfiguration.</span>
+        </div>
+      </div>
+
+      {(configGap || appliedData?.appliedState === 'unavailable') && (
+        <AlertBanner
+          variant="warning"
+          title="Radar couldn't read the applied record"
+          message={`Applied objects may be incomplete. Radar couldn't read the ClusterConfiguration in ${namespace}.`}
+          className="mb-0"
+        />
+      )}
+      {(appliedData?.appliedOmittedGroups ?? 0) > 0 && (
+        <p role="status" className="text-xs text-theme-text-tertiary">
+          {appliedData?.appliedOmittedGroups} more {appliedData?.appliedOmittedGroups === 1 ? 'profile' : 'profiles'} applied objects here but didn't fit the response size limit.
+        </p>
+      )}
+      {appliedData?.appliedTruncated && (
+        <p role="status" className="text-xs text-theme-text-tertiary">
+          Some applied object lists were shortened to fit the response size limit.
+        </p>
+      )}
+
+      {groups.length === 0 ? (
+        <div className="rounded-xl border border-theme-border bg-theme-surface p-5 shadow-theme-sm">
+          <p className="text-sm text-theme-text-secondary">
+            {configGap || appliedData?.appliedState === 'unavailable'
+              ? "Radar couldn't read the applied record for this cluster."
+              : 'Sveltos recorded nothing for this cluster.'}
+          </p>
+        </div>
+      ) : (
+        <ul className="space-y-3">
+          {groups.map(group => {
+            const path = profilePath(group.kind, group.namespace ?? '', group.name, target)
+            const resourceCount = group.resourcesTotal ?? group.resources?.length ?? 0
+            const chartCount = group.chartsTotal ?? group.charts?.length ?? 0
+            const hasItems = (group.resources?.length ?? 0) + (group.charts?.length ?? 0) > 0
+            const groupState = group.state ?? 'recorded'
+
+            return (
+              <li
+                key={`${group.kind}/${group.namespace ?? ''}/${group.name}`}
+                className="space-y-2.5 rounded-xl border border-theme-border bg-theme-surface p-4 shadow-theme-sm"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-theme-text-primary">
+                    {path ? <Link to={path} className={linkClass}>{group.name}</Link> : group.name}
+                    <span className="text-xs font-normal text-theme-text-tertiary">
+                      {group.kind}{group.namespace && ` · ${group.namespace}`}
+                    </span>
+                  </div>
+                  {groupState === 'recorded' && (resourceCount + chartCount > 0) && (
+                    <span className="text-xs text-theme-text-tertiary">
+                      {[
+                        chartCount > 0 && pluralize(chartCount, 'Helm release'),
+                        resourceCount > 0 && pluralize(resourceCount, 'object'),
+                      ].filter(Boolean).join(' · ')}
+                    </span>
+                  )}
+                  {groupState === 'ownerMismatch' && (
+                    <Badge severity="warning" size="sm">Owner mismatch</Badge>
+                  )}
+                  {groupState === 'unavailable' && (
+                    <Badge severity="warning" size="sm">Unreadable</Badge>
+                  )}
+                </div>
+
+                {groupState === 'ownerMismatch' ? (
+                  <p className="text-xs text-warning-text">
+                    {group.unavailable || 'Owner mismatch: the applied record belongs to a different profile with this name.'}
+                  </p>
+                ) : groupState === 'unavailable' ? (
+                  <p className="text-xs text-theme-text-secondary">
+                    Radar couldn't read the applied record{group.unavailable ? `: ${group.unavailable}` : '.'}
+                  </p>
+                ) : groupState === 'noConfiguration' || groupState === 'noProfileGroup' || !hasItems ? (
+                  <p className="text-xs text-theme-text-tertiary">
+                    Sveltos recorded nothing for this profile here.
+                  </p>
+                ) : (
+                  <SveltosAppliedList
+                    resources={group.resources}
+                    charts={group.charts}
+                    target={target}
+                    renderAppliedResource={renderAppliedResource}
+                  />
+                )}
+
+                {group.truncated && (
+                  <p className="text-xs text-theme-text-tertiary">
+                    Applied list for this profile was shortened to fit the response size limit.
+                  </p>
+                )}
+              </li>
+            )
+          })}
+        </ul>
       )}
     </div>
   )
@@ -459,17 +1095,20 @@ function RecordedProfileTargeting({
   return explanation ? <SveltosTargetingEvidence explanation={explanation} /> : null
 }
 
-function NonTargetingProfilesSection({
+function NonTargetingProfilesPanel({
+  open,
+  onClose,
   clusterType,
   namespace,
   name,
 }: {
+  open: boolean
+  onClose: () => void
   clusterType: 'sveltos' | 'capi'
   namespace: string
   name: string
 }) {
-  const [open, setOpen] = useState(false)
-  const { buttonProps, panelId } = useDisclosure(open)
+  const { panelId } = useDisclosure(open)
   const [query, setQuery] = useState('')
 
   const nonTargetingQuery = useSveltosClusterNonTargeting(
@@ -517,91 +1156,96 @@ function NonTargetingProfilesSection({
   }, [lastPage?.coverage, namespace])
 
   return (
-    <section className="space-y-2">
-      <button
-        {...buttonProps}
-        type="button"
-        onClick={() => setOpen(value => !value)}
-        className="inline-flex items-center gap-1.5 text-sm font-medium text-theme-text-primary"
-      >
-        <CollapseChevron open={open} className="h-4 w-4" />
-        Not targeting this cluster
-        {open && lastPage !== undefined && !query.trim() && ` · ${total} readable`}
-      </button>
-      <Collapse open={open} id={panelId} unmountOnExit>
-        <div className="space-y-2">
-          {unsupported ? (
-            <p role="status" className="text-xs text-theme-text-secondary">
-              {upgrade ? radarUpgradeNoteText(upgrade) : 'Targeting explanations need a newer Radar.'}
-            </p>
-          ) : nonTargetingQuery.support === 'unknown' ? (
-            <PaneLoader label="Checking Radar support…" />
-          ) : (
-            <>
-              <p className="text-xs text-theme-text-secondary">
-                Sveltos hasn’t recorded these profiles as targeting this cluster.
-              </p>
-              {setGaps.length > 0 && (
-                <p role="status" className="text-xs text-theme-text-secondary">
-                  Radar couldn’t read all {setGaps.join(', ')}. Profiles referencing unreadable sets show Can’t tell.
-                </p>
-              )}
-              <input
-                type="search"
-                value={query}
-                onChange={event => setQuery(event.target.value)}
-                aria-label="Filter profiles by name or namespace"
-                placeholder="Filter profiles…"
-                className="w-56 rounded border border-theme-border bg-theme-base px-2 py-1 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary"
-              />
-              {nonTargetingQuery.isLoading && !pages ? (
-                <PaneLoader label="Loading non-targeting profiles…" />
-              ) : nonTargetingQuery.error && items.length === 0 ? (
-                <p role="status" className="text-xs text-theme-text-secondary">
-                  {nonTargetingQuery.error.message || 'Radar couldn’t load non-targeting profiles.'}
-                </p>
-              ) : items.length > 0 ? (
-                <ul className="divide-y divide-theme-border rounded-lg border border-theme-border bg-theme-surface">
-                  {items.map(item => (
-                    <NonTargetingProfileRow
-                      key={`${item.kind}/${item.namespace}/${item.name}`}
-                      item={item}
-                    />
-                  ))}
-                </ul>
-              ) : total > 0 ? (
-                <p role="status" className="text-xs text-theme-text-secondary">
-                  {nonTargetingQuery.hasNextPage
-                    ? `${total} ${total === 1 ? 'profile doesn’t' : 'profiles don’t'} target this cluster; their details didn’t fit in this response. Load them one page at a time.`
-                    : `${total} ${total === 1 ? 'profile doesn’t' : 'profiles don’t'} target this cluster, but ${total === 1 ? 'its details' : 'their details'} didn’t fit in the response budget.`}
-                </p>
-              ) : (
-                <p className="text-xs text-theme-text-secondary">
-                  {query.trim() ? 'No profiles match the filter.' : 'No readable profiles to explain.'}
-                </p>
-              )}
-              {items.length > 0 && nonTargetingQuery.error && (
-                <p role="status" className="text-xs text-theme-text-secondary">
-                  {nonTargetingQuery.error.message || 'Radar couldn’t load more non-targeting profiles.'}
-                </p>
-              )}
-              {nonTargetingQuery.hasNextPage && (
-                <button
-                  type="button"
-                  disabled={nonTargetingQuery.isFetchingNextPage}
-                  onClick={() => void nonTargetingQuery.fetchNextPage()}
-                  className={`${linkClass} text-xs disabled:opacity-50`}
-                >
-                  {nonTargetingQuery.isFetchingNextPage
-                    ? 'Loading more…'
-                    : `Show ${Math.min(pageLimit, remaining)} more`}
-                </button>
-              )}
-            </>
-          )}
+    <Collapse open={open} id={panelId} unmountOnExit>
+      <section className="space-y-2.5 rounded-xl border border-theme-border bg-theme-surface p-4 shadow-theme-sm">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-sm font-medium text-theme-text-primary">
+            <CollapseChevron open={open} className="h-4 w-4 text-theme-text-tertiary" />
+            <span>
+              Not targeting this cluster
+              {lastPage !== undefined && !query.trim() && ` · ${total} readable`}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-xs text-theme-text-secondary hover:text-theme-text-primary"
+          >
+            Hide
+          </button>
         </div>
-      </Collapse>
-    </section>
+
+        {unsupported ? (
+          <p role="status" className="text-xs text-theme-text-secondary">
+            {upgrade ? radarUpgradeNoteText(upgrade) : 'Targeting explanations need a newer Radar.'}
+          </p>
+        ) : nonTargetingQuery.support === 'unknown' ? (
+          <PaneLoader label="Checking Radar support…" />
+        ) : (
+          <>
+            <p className="text-xs text-theme-text-secondary">
+              Sveltos hasn’t recorded these profiles as targeting this cluster.
+            </p>
+            {setGaps.length > 0 && (
+              <p role="status" className="text-xs text-theme-text-secondary">
+                Radar couldn’t read all {setGaps.join(', ')}. Profiles referencing unreadable sets show Can’t tell.
+              </p>
+            )}
+            <input
+              type="search"
+              value={query}
+              onChange={event => setQuery(event.target.value)}
+              aria-label="Filter profiles by name or namespace"
+              placeholder="Filter non-targeting profiles…"
+              className="w-60 rounded-md border border-theme-border bg-theme-base px-2.5 py-1.5 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary"
+            />
+            {nonTargetingQuery.isLoading && !pages ? (
+              <PaneLoader label="Loading non-targeting profiles…" />
+            ) : nonTargetingQuery.error && items.length === 0 ? (
+              <p role="status" className="text-xs text-theme-text-secondary">
+                {nonTargetingQuery.error.message || 'Radar couldn’t load non-targeting profiles.'}
+              </p>
+            ) : items.length > 0 ? (
+              <ul className="divide-y divide-theme-border rounded-lg border border-theme-border bg-theme-base">
+                {items.map(item => (
+                  <NonTargetingProfileRow
+                    key={`${item.kind}/${item.namespace}/${item.name}`}
+                    item={item}
+                  />
+                ))}
+              </ul>
+            ) : total > 0 ? (
+              <p role="status" className="text-xs text-theme-text-secondary">
+                {nonTargetingQuery.hasNextPage
+                  ? `${total} ${total === 1 ? 'profile doesn’t' : 'profiles don’t'} target this cluster; their details didn’t fit in this response. Load them one page at a time.`
+                  : `${total} ${total === 1 ? 'profile doesn’t' : 'profiles don’t'} target this cluster, but ${total === 1 ? 'its details' : 'their details'} didn’t fit in the response budget.`}
+              </p>
+            ) : (
+              <p className="text-xs text-theme-text-secondary">
+                {query.trim() ? 'No profiles match the filter.' : 'No readable profiles to explain.'}
+              </p>
+            )}
+            {items.length > 0 && nonTargetingQuery.error && (
+              <p role="status" className="text-xs text-theme-text-secondary">
+                {nonTargetingQuery.error.message || 'Radar couldn’t load more non-targeting profiles.'}
+              </p>
+            )}
+            {nonTargetingQuery.hasNextPage && (
+              <button
+                type="button"
+                disabled={nonTargetingQuery.isFetchingNextPage}
+                onClick={() => void nonTargetingQuery.fetchNextPage()}
+                className={`${linkClass} text-xs disabled:opacity-50`}
+              >
+                {nonTargetingQuery.isFetchingNextPage
+                  ? 'Loading more…'
+                  : `Show ${Math.min(pageLimit, remaining)} more`}
+              </button>
+            )}
+          </>
+        )}
+      </section>
+    </Collapse>
   )
 }
 

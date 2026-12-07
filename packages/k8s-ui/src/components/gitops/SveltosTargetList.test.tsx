@@ -246,4 +246,39 @@ describe('SveltosTargetList', () => {
     expect(html).toContain('evidence:spoke-b')
     expect(html).not.toContain('evidence:spoke-c')
   })
+
+  it('demotes an optimistic-concurrency ClusterSummary conflict to a muted note when a feature or Helm failure exists, and keeps it as an error when it is the only failure', () => {
+    const conflictMsg = 'Operation cannot be fulfilled on clustersummaries.config.projectsveltos.io "podinfo-sveltos-spoke-b": the object has been modified; please apply your changes to the latest version and try again'
+
+    const withFeatureFailure = render({
+      targets: [{
+        ...spokeB,
+        profileFailure: conflictMsg,
+      }],
+    })
+    expect(withFeatureFailure).toContain('no chart version found for podinfo-99.0.0')
+    expect(withFeatureFailure).toContain('Sveltos hit an update conflict on its ClusterSummary and will retry')
+    expect(withFeatureFailure).not.toContain('Profile reconciliation failed for this cluster')
+
+    const conflictOnly = render({
+      targets: [{
+        ref: spokeB.ref,
+        state: 'failed',
+        summaryRef: spokeB.summaryRef,
+        profileFailure: conflictMsg,
+        features: [{ featureID: 'Helm', status: 'Provisioned' }],
+      }],
+    })
+    expect(conflictOnly).toContain('Profile reconciliation failed for this cluster')
+    expect(conflictOnly).toContain('the object has been modified')
+    expect(conflictOnly).not.toContain('Sveltos hit an update conflict on its ClusterSummary and will retry')
+  })
+
+  it('renders an Open ClusterSummary link per active target when renderTargetSummary is provided', () => {
+    const html = render({
+      targets: [spokeB],
+      renderTargetSummary: target => target.summaryRef ? <button type="button">Open ClusterSummary ({target.summaryRef.name})</button> : null,
+    })
+    expect(html).toContain('Open ClusterSummary (podinfo-sveltos-spoke-b)')
+  })
 })

@@ -7,7 +7,7 @@ import {
   type SveltosPlanEvidence,
   type SveltosPlanGroup,
 } from './sveltos-display'
-import { SveltosSummaryFacts } from '../resources/renderers/SveltosRenderers'
+import { SveltosTargetDiagnostics } from './SveltosTargetDiagnostics'
 import { SveltosAppliedList, SveltosPlanOverview, SveltosTargetEvidence } from './SveltosTargetEvidence'
 
 const spoke = (name: string): SveltosClusterRef => ({
@@ -48,8 +48,10 @@ describe('SveltosTargetEvidence', () => {
       <SveltosTargetEvidence target={spoke('spoke-a')} dryRun plan={quotasPlan} />,
     )
     expect(html).toContain('Dry-run plan: 2 updates')
-    expect(html).toContain('ConfigMap platform-baseline/team-quotas')
-    expect(html).toContain('Secret platform-baseline/quota-api-key')
+    expect(html).toContain('ConfigMap')
+    expect(html).toContain('platform-baseline/team-quotas')
+    expect(html).toContain('Secret')
+    expect(html).toContain('platform-baseline/quota-api-key')
     expect(html).toContain('Radar withholds this diff: it holds the contents of a Secret.')
   })
 
@@ -83,7 +85,7 @@ describe('SveltosTargetEvidence', () => {
       />,
     )
     expect(html).toContain('Sveltos still has the previous profile spec for this cluster.')
-    expect(html).toContain('Applied: 1 Helm release · 1 object')
+    expect(html).toContain('Applied (recorded by Sveltos): 1 Helm release · 1 object')
     expect(html).toContain('aria-expanded="false"')
   })
 
@@ -110,9 +112,9 @@ describe('SveltosTargetEvidence', () => {
     expect(html).not.toContain('href="#res/remote-dep"')
   })
 
-  it('says when drift was last corrected in the target facts', () => {
+  it('says when drift was last corrected in the target diagnostics', () => {
     const html = renderToStaticMarkup(
-      <SveltosSummaryFacts
+      <SveltosTargetDiagnostics
         facts={{
           features: [
             {
@@ -130,19 +132,43 @@ describe('SveltosTargetEvidence', () => {
         paused={false}
       />,
     )
+    expect(html).toContain('Reapplied since detection')
     expect(html).toContain('Drift last detected')
     expect(html).toContain('ConfigMap platform-guardrails/guardrails')
     expect(html).toContain('Sveltos has reapplied the profile since')
   })
 
-  it('groups matching report entries and flags withheld Secret diffs', () => {
+  it('groups matching report entries inline and qualifies equivalence when Secret diffs are withheld', () => {
     const groups: SveltosPlanGroup[] = [
       { ...quotasPlan, targets: [spoke('spoke-a'), spoke('spoke-b')] },
     ]
     const html = renderToStaticMarkup(<SveltosPlanOverview groups={groups} unavailableCount={0} />)
-    expect(html).toContain('Same reported plan on all 2 clusters')
-    expect(html).toContain('2 updates</span> on 2 clusters: spoke-a, spoke-b')
-    expect(html).toContain('Radar skipped withheld diffs in this comparison. Plans may differ across these clusters.')
+    expect(html).toContain('2 updates reported on 2 clusters')
+    expect(html).toContain('Same visible actions on 2 clusters')
+    expect(html).not.toContain('Same reported plan')
+    expect(html).toContain('Withheld diffs were excluded from this comparison; plans may differ across these clusters.')
+    expect(html).toContain('platform-baseline/team-quotas')
+    expect(html).toContain('platform-baseline/quota-api-key')
+  })
+
+  it('uses "Same reported plan on N clusters" when no diffs are withheld and includes Delete actions inline', () => {
+    const groups: SveltosPlanGroup[] = [
+      {
+        hash: 'h-clean',
+        summary: '1 update · 1 delete',
+        entries: [
+          { source: 'Resources', action: 'Update', kind: 'ConfigMap', namespace: 'apps', name: 'cfg', diff: '--- a\n+++ b\n' },
+          { source: 'Resources', action: 'Delete', kind: 'ConfigMap', namespace: 'apps', name: 'obsolete' },
+        ],
+        targets: [spoke('spoke-a'), spoke('spoke-b')],
+      },
+    ]
+    const html = renderToStaticMarkup(<SveltosPlanOverview groups={groups} unavailableCount={0} />)
+    expect(html).toContain('1 update · 1 delete reported on 2 clusters')
+    expect(html).toContain('Same reported plan on 2 clusters')
+    expect(html).toContain('Delete')
+    expect(html).toContain('apps/obsolete')
+    expect(html).not.toContain('Withheld diffs were excluded')
   })
 
   it('groups unchanged reports without inferring that the dry run found no changes', () => {
@@ -155,10 +181,11 @@ describe('SveltosTargetEvidence', () => {
       },
     ]
     const html = renderToStaticMarkup(<SveltosPlanOverview groups={groups} unavailableCount={0} />)
-    expect(html).toContain('No changes reported</span> on 2 clusters')
+    expect(html).toContain('No changes reported on 2 clusters')
+    expect(html).not.toContain('No changes reported reported')
   })
 
-  it('flags withheld Helm values diffs in a group as well', () => {
+  it('flags withheld Helm values diffs in a group once', () => {
     const groups: SveltosPlanGroup[] = [
       {
         hash: 'h-values',
@@ -169,8 +196,9 @@ describe('SveltosTargetEvidence', () => {
       },
     ]
     const html = renderToStaticMarkup(<SveltosPlanOverview groups={groups} unavailableCount={0} />)
-    expect(html).toContain('2 clusters: spoke-a, spoke-b')
-    expect(html).toContain('Radar skipped withheld diffs in this comparison. Plans may differ across these clusters.')
+    expect(html).toContain('1 values update reported on 2 clusters')
+    expect(html).toContain('Same visible actions on 2 clusters')
+    expect(html.match(/Withheld diffs were excluded/g)).toHaveLength(1)
   })
 
   it('reports unavailable and pending clusters separately', () => {
@@ -180,8 +208,8 @@ describe('SveltosTargetEvidence', () => {
     ]
     const html = renderToStaticMarkup(<SveltosPlanOverview groups={groups} unavailableCount={2} />)
     expect(html).toContain('Plan unavailable for 2 clusters')
-    expect(html).toContain('Plan pending</span> on 1 cluster: spoke-c')
-    expect(html).toContain('2 updates</span> on 1 cluster: spoke-a')
+    expect(html).toContain('Plan pending on 1 cluster')
+    expect(html).toContain('2 updates reported on 1 cluster')
 
     const allFailed = renderToStaticMarkup(<SveltosPlanOverview groups={[]} unavailableCount={4} />)
     expect(allFailed).toContain('Plan unavailable for 4 clusters')
@@ -203,11 +231,11 @@ describe('SveltosTargetEvidence', () => {
         }}
       />,
     )
-    expect(html).toContain('Applied: 2 Helm releases · 12 objects')
+    expect(html).toContain('Applied (recorded by Sveltos): 2 Helm releases · 12 objects')
     expect(html).toContain('Applied object list was shortened to fit the response size limit.')
   })
 
-  it('shows structure-only wording, stale-plan warning, and omitted plan groups', () => {
+  it('shows stale-plan note once per target and group, plus structure-only wording and omitted groups', () => {
     const targetHtml = renderToStaticMarkup(
       <SveltosTargetEvidence
         target={spoke('spoke-a')}
@@ -221,15 +249,17 @@ describe('SveltosTargetEvidence', () => {
         }}
       />,
     )
+    expect(targetHtml).toContain('Dry-run plan: 1 update')
     expect(targetHtml).toContain('Diffs need access to ClusterReports.')
-    expect(targetHtml).toContain('Plan may predate the latest profile change.')
+    expect(targetHtml.match(/Plan may predate the latest profile change/g)).toHaveLength(1)
 
     const overviewHtml = renderToStaticMarkup(
       <SveltosPlanOverview
         groups={[{
           detail: 'structure',
           hash: 'h-struct',
-          summary: '1 update',
+          summary: '1 update · Plan may predate the latest profile change',
+          mayPredateProfile: true,
           entries: [],
           entriesTotal: 1,
           targets: [],
@@ -239,7 +269,8 @@ describe('SveltosTargetEvidence', () => {
         truncated
       />,
     )
-    expect(overviewHtml).toContain('1 update</span> on 5 clusters')
+    expect(overviewHtml).toContain('1 update reported on 5 clusters')
+    expect(overviewHtml.match(/Plan may predate the latest profile change/g)).toHaveLength(1)
     expect(overviewHtml).toContain('Diffs need access to ClusterReports.')
     expect(overviewHtml).toContain('3 additional plan groups omitted to fit the response size limit.')
   })

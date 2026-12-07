@@ -431,7 +431,7 @@ it('shows unreadable, not-registered, and unknown registration states while keep
   })
   try {
     await unknown.contains('API discovery was incomplete')
-    expect(unknown.host.textContent).toContain('RegistrationUnknown')
+    expect(unknown.host.textContent).toContain('Registration:Unknown')
     expect(unknown.host.textContent).toContain('canary-config')
   } finally {
     await unknown.cleanup()
@@ -479,7 +479,9 @@ it('says nothing was applied for a recorded empty group, names an unreadable gro
   try {
     await page.contains('In conflict')
     await page.click('Applied')
-    await page.contains('Nothing applied.')
+    await page.contains('Recorded by Sveltos')
+    await page.contains('Sveltos recorded nothing for this profile here.')
+    expect(page.host.textContent).toContain('Owner mismatch')
     expect(page.host.textContent).toContain('The record belongs to a different profile with this name.')
     expect(page.host.textContent).toContain("2 more profiles applied objects here but didn't fit the response size limit.")
   } finally {
@@ -612,8 +614,12 @@ it('loads non-targeting profiles lazily with search and paging, and shows older-
     // Zero targeting requests before any disclosure opens.
     expect(page.fetch.mock.calls.some(([url]) => String(url).includes('include=non-targeting') || String(url).includes('explain='))).toBe(false)
 
-    // Expand a recorded targeting profile -> lazy ?explain= fetch.
-    await page.click('Show targeting details for canary-config')
+    // Expand a recorded targeting profile -> shows delivery diagnostics first, then "Why targeted?" triggers lazy ?explain= fetch.
+    await page.click('Show delivery details for canary-config')
+    expect(page.host.textContent).toContain("health check 'canary-ready'")
+    expect(page.fetch.mock.calls.some(([url]) => String(url).includes('explain='))).toBe(false)
+
+    await page.click('Why targeted?')
     await page.contains('Target recorded')
     expect(page.fetch.mock.calls.some(([url]) => String(url).includes('/api/sveltos/profiles/clusterprofiles/_/canary-config?explain=sveltos%2Ffleet%2Fspoke-a'))).toBe(true)
 
@@ -831,6 +837,41 @@ it('shows budget-omitted wording with working Show more instead of zero profiles
 
     await page.click('Show 2 more')
     await page.contains('nt-page-two')
+  } finally {
+    await page.cleanup()
+  }
+})
+
+it('shows shared header breadcrumbs, worst delivery badge, Labels disclosure, Open resource, and unreadable applied group state', async () => {
+  const page = await renderCluster({
+    appliedOverride: {
+      applied: [
+        { kind: 'ClusterProfile', name: 'restricted-app', state: 'unavailable', unavailable: 'RBAC denied' },
+      ],
+      coverage: {
+        clusterconfigurations: complete(fleetScope),
+      },
+    },
+  })
+  try {
+    await page.contains('In conflict')
+    const headerText = page.host.querySelector('header')?.textContent ?? ''
+    expect(headerText).toContain('GitOps/Clusters/fleet/spoke-a')
+    expect(headerText).toContain('Connected')
+    expect(headerText).toContain('2 failed')
+    expect(headerText).toContain('Sveltos · SveltosCluster')
+    expect(headerText).toContain('Labels (3)')
+
+    await page.click('Open resource')
+    expect(page.onOpenResource).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'sveltosclusters',
+      group: registrationGroup,
+      namespace: 'fleet',
+      name: 'spoke-a',
+    }))
+
+    await page.click('Applied')
+    await page.contains("Radar couldn't read the applied record: RBAC denied")
   } finally {
     await page.cleanup()
   }

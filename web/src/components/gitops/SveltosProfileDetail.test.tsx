@@ -171,8 +171,12 @@ it.each([
       `/gitops/detail/${capi ? 'clusters' : 'sveltosclusters'}/fleet/spoke-a?apiGroup=${capi ? capiGroup : clusterGroup}`,
     )
 
-    // Opening Spec lazily fetches /api/resources/... once.
-    await act(async () => button('Spec').click())
+    // Opening Config shows structured specSummary with zero raw /api/resources fetches until Raw spec YAML is opened.
+    await act(async () => button('Config').click())
+    expect(host.textContent).toContain('platform-cm')
+    expect(requests).toHaveLength(1)
+
+    await act(async () => button('Raw spec YAML').click())
     await vi.waitFor(async () => {
       await act(async () => {})
       expect(host.querySelector('pre')?.textContent).toContain('syncMode: OneTime')
@@ -237,9 +241,10 @@ it.each([
     </MemoryRouter>,
   )
   const page = new DOMParser().parseFromString(markup, 'text/html')
-  expect(page.querySelector('header')?.textContent).toContain(reason)
-  expect(page.querySelector('header')?.textContent).toContain(`Reconciliation${reconciliationLabel}`)
+  expect(page.querySelector('header')?.textContent).toContain(reconciliationLabel)
+  expect(page.body.textContent).toContain(reason)
   expect(page.body.textContent).toContain('Paused · targets not evaluated')
+  expect(page.body.textContent).not.toContain('No cluster matches this profile')
   expect(page.body.textContent).not.toContain('No matching clusters')
   client.clear()
 })
@@ -611,8 +616,12 @@ it('fetches target evidence on expand, links only Local applied resources, and l
     ))
     await vi.waitFor(async () => {
       await act(async () => {})
-      expect(host.textContent).toContain('Same reported plan on all 2 clusters')
+      expect(host.textContent).toContain('1 update reported on 2 clusters')
+      expect(host.textContent).toContain('Same reported plan on 2 clusters')
     })
+    // DryRun defaults to the Plan tab and shows entries inline.
+    expect(host.querySelector('[aria-label="Profile view"] [aria-pressed="true"]')?.textContent).toBe('Plan')
+    expect(host.textContent).toContain('apps/quotas')
     // Before expanding a target row, no per-target include=evidence fetch happens.
     expect(requests.some(u => u.includes('include=evidence'))).toBe(false)
 
@@ -928,7 +937,7 @@ it('does not send include=plan-overview or include=evidence while capabilities a
     ))
     await vi.waitFor(async () => {
       await act(async () => {})
-      expect(host.textContent).toContain('Dry run · nothing applied')
+      expect(host.textContent).toContain('Sync mode:Dry run')
     })
     const expandSpokeA = host.querySelector('button[aria-label="Show details for fleet/spoke-a"]') as HTMLButtonElement
     await act(async () => expandSpokeA.click())
@@ -1006,7 +1015,7 @@ it('fetches candidate registrations and ?explain= lazily on Why-not disclosure a
     ))
     const toggle = await vi.waitFor(async () => {
       await act(async () => {})
-      const btn = [...host.querySelectorAll('button')].find(el => el.textContent === 'Why isn’t a cluster targeted?')
+      const btn = [...host.querySelectorAll('button')].find(el => el.textContent === 'Explain targeting')
       expect(btn).toBeDefined()
       return btn!
     })
@@ -1056,7 +1065,7 @@ it('fetches candidate registrations and ?explain= lazily on Why-not disclosure a
     ))
     const toggle = await vi.waitFor(async () => {
       await act(async () => {})
-      const btn = [...olderHost.querySelectorAll('button')].find(el => el.textContent === 'Why isn’t a cluster targeted?')
+      const btn = [...olderHost.querySelectorAll('button')].find(el => el.textContent === 'Explain targeting')
       expect(btn).toBeDefined()
       return btn!
     })
@@ -1223,7 +1232,7 @@ it('candidate filter input stays mounted and keeps focus across consecutive unca
     ))
     const toggle = await vi.waitFor(async () => {
       await act(async () => {})
-      const btn = [...host.querySelectorAll('button')].find(el => el.textContent === 'Why isn’t a cluster targeted?')
+      const btn = [...host.querySelectorAll('button')].find(el => el.textContent === 'Explain targeting')
       expect(btn).toBeDefined()
       return btn!
     })
@@ -1872,4 +1881,127 @@ it('lets a host open the GitOps owner named in the pause confirmation through it
     client.clear()
     vi.unstubAllGlobals()
   }
+})
+
+it('renders persistent Rollout halted banner with clickable cluster pin, Open ClusterSummary, Open resource, and zero-target empty state', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const spokeB = { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' }
+  const detail = makeDetail({
+    name: 'canary-config',
+    syncMode: 'ContinuousWithDriftDetection',
+    maxUpdate: '1',
+    tier: 100,
+    worst: 'failed',
+    boardState: 'failed',
+    driftTargets: 1,
+    hasDrift: true,
+    rolloutHaltedBy: [targetRef],
+    counts: { total: 2, failed: 1, waiting: 1, attention: 1 },
+    targetCount: 2,
+    targetsTotal: 2,
+    targets: [
+      {
+        ref: targetRef,
+        state: 'failed',
+        reason: "health check 'canary-ready' failed",
+        summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'canary-config-sveltos-spoke-a' },
+        features: [{ featureID: 'Resources', status: 'Failed · retrying', failing: true, failureMessage: "health check 'canary-ready' failed" }],
+      },
+      {
+        ref: spokeB,
+        state: 'waiting',
+        rolloutPosition: 'waiting',
+        reason: 'Waiting for a rollout slot',
+        features: [],
+      },
+    ],
+  })
+
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(detail)))
+  const client = createTestClient(true, false, true)
+  const onOpenResource = vi.fn()
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+
+  try {
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/canary-config?apiGroup=${group}`]}>
+        <QueryClientProvider client={client}>
+          <GitOpsView namespaces={[]} onOpenResource={onOpenResource} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('Rollout halted')
+    })
+    // Header humanizes sync mode, shows unreconciled drift badge and Open resource action.
+    expect(host.querySelector('header')?.textContent).toContain('Continuous, with drift detection')
+    expect(host.querySelector('header')?.textContent).toContain('1 drifted')
+    expect(host.textContent).toContain("spoke-a failed: health check 'canary-ready' failed. 1 cluster is waiting for a rollout slot.")
+
+    // Switching to Config keeps the Rollout halted banner visible.
+    const configBtn = [...host.querySelectorAll('button')].find(el => el.textContent === 'Config')!
+    await act(async () => configBtn.click())
+    expect(host.textContent).toContain('Rollout halted')
+
+    // Clicking the named cluster in the banner returns to Clusters and pins that target.
+    const clusterPinBtn = [...host.querySelectorAll('button')].find(el => el.textContent === 'spoke-a')!
+    await act(async () => clusterPinBtn.click())
+    expect(host.querySelector('[aria-label="Profile view"] [aria-pressed="true"]')?.textContent).toContain('Clusters')
+
+    // Open ClusterSummary action opens the target's ClusterSummary resource.
+    const openSummaryBtn = [...host.querySelectorAll('button')].find(el => el.textContent === 'Open ClusterSummary')!
+    await act(async () => openSummaryBtn.click())
+    expect(onOpenResource).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'clustersummaries',
+      group,
+      namespace: 'fleet',
+      name: 'canary-config-sveltos-spoke-a',
+    }))
+
+    // Open resource in header opens the ClusterProfile itself.
+    const openResBtn = [...host.querySelectorAll('button')].find(el => el.textContent === 'Open resource')!
+    await act(async () => openResBtn.click())
+    expect(onOpenResource).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'clusterprofiles',
+      group,
+      namespace: '',
+      name: 'canary-config',
+    }))
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    client.clear()
+    vi.unstubAllGlobals()
+  }
+
+  // Zero-target profile leads with "No cluster matches this profile" and Explain targeting action.
+  const emptyClient = createTestClient(true, false, true)
+  emptyClient.setQueryData(
+    ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'prod-only', '', '', 50, '', ''],
+    {
+      pages: [makeDetail({
+        name: 'prod-only',
+        worst: undefined,
+        boardState: undefined,
+        counts: { total: 0 },
+        targetCount: 0,
+        targets: [],
+        targetsTotal: 0,
+      })],
+      pageParams: [0],
+    },
+  )
+  const emptyMarkup = renderToStaticMarkup(
+    <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/prod-only?apiGroup=${group}`]}>
+      <QueryClientProvider client={emptyClient}>
+        <GitOpsView namespaces={[]} onOpenResource={vi.fn()} />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  )
+  expect(emptyMarkup).toContain('No cluster matches this profile')
+  expect(emptyMarkup).toContain('Explain targeting')
+  emptyClient.clear()
 })

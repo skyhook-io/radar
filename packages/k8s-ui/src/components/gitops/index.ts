@@ -53,6 +53,15 @@ export { RollbackDialog } from './RollbackDialog'
 export type { RollbackDialogProps } from './RollbackDialog'
 export type { GitOpsGraphFilterRailProps, GitOpsTreeFacets } from './GitOpsGraphFilterRail'
 export { GitOpsDetailLayout } from './GitOpsDetailLayout'
+export {
+  GitOpsDetailHeader,
+  GitOpsDetailTabBar,
+  GitOpsDetailFact,
+  type GitOpsDetailCrumb,
+  type GitOpsDetailHeaderProps,
+  type GitOpsDetailTabItem,
+  type GitOpsDetailTabBarProps,
+} from './GitOpsDetailHeader'
 export type {
   GitOpsDetailLayoutProps,
   GitOpsDetailIdentity,
@@ -90,6 +99,13 @@ export {
   sveltosTargetApiKey,
   parseSveltosTargetParam,
   sveltosProfileApiPath,
+  humanizeSveltosSyncMode,
+  isSveltosOptimisticLockConflict,
+  formatSveltosChartLabel,
+  formatSveltosDeploysSummary,
+  formatSveltosCompactTargets,
+  sveltosWorstDeliveryState,
+  stripSveltosPlanSummaryNotes,
 } from './sveltos-display'
 export type {
   SveltosTargetState,
@@ -151,6 +167,16 @@ export type {
   ParsedSveltosTargetParam,
 } from './sveltos-display'
 export { SveltosTargetList, SveltosTargetBadge, type SveltosTargetListProps } from './SveltosTargetList'
+export {
+  SveltosTargetDiagnostics,
+  type SveltosTargetDiagnosticsData,
+  type SveltosTargetDiagnosticsProps,
+} from './SveltosTargetDiagnostics'
+export {
+  SveltosProfileConfigView,
+  type SveltosProfileConfigData,
+  type SveltosProfileConfigViewProps,
+} from './SveltosProfileConfigView'
 export {
   SveltosTargetEvidence,
   SveltosPlanOverview,

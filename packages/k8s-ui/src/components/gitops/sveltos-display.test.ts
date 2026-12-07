@@ -4,14 +4,20 @@ import {
   SVELTOS_CAPI_GROUP,
   SVELTOS_CLUSTER_GROUP,
   SVELTOS_CONFIG_GROUP,
+  formatSveltosCompactTargets,
+  formatSveltosDeploysSummary,
+  humanizeSveltosSyncMode,
+  isSveltosOptimisticLockConflict,
   isSveltosProfileKind,
   parseSveltosTargetParam,
+  stripSveltosPlanSummaryNotes,
   sveltosDeliveryCountForState,
   sveltosPauseLabel,
   sveltosProfileApiPath,
   sveltosSyncBucket,
   sveltosTargetApiKey,
   sveltosTargetParam,
+  sveltosWorstDeliveryState,
 } from './sveltos-display'
 
 describe('sveltos-display', () => {
@@ -97,5 +103,40 @@ describe('sveltos-display', () => {
       '/gitops/detail/profiles/fleet/team-a?apiGroup=config.projectsveltos.io',
     )
     expect(gitOpsRouteForKind('Profile', 'fleet', 'team-a', 'other.example.io')).toBeNull()
+  })
+
+  it('humanizes sync modes, detects optimistic-lock conflicts, and summarizes payloads/targets/plans', () => {
+    expect(humanizeSveltosSyncMode('ContinuousWithDriftDetection')).toBe('Continuous, with drift detection')
+    expect(humanizeSveltosSyncMode('DryRun')).toBe('Dry run')
+    expect(humanizeSveltosSyncMode('OneTime')).toBe('One-time')
+    expect(humanizeSveltosSyncMode('Continuous')).toBe('Continuous')
+
+    expect(isSveltosOptimisticLockConflict(
+      'Operation cannot be fulfilled on clustersummaries.config.projectsveltos.io "x": the object has been modified; please apply your changes to the latest version and try again',
+    )).toBe(true)
+    expect(isSveltosOptimisticLockConflict('namespace "foo" not found')).toBe(false)
+
+    expect(formatSveltosDeploysSummary({
+      helmCharts: [{ repositoryName: 'podinfo', chartName: 'podinfo', chartVersion: '99.0.0' }],
+    })).toBe('chart podinfo/podinfo 99.0.0')
+    expect(formatSveltosDeploysSummary({
+      policyRefs: [{ kind: 'ConfigMap', name: 'a' }, { kind: 'Secret', name: 'b' }],
+    })).toBe('2 ConfigMap/Secret refs')
+    expect(formatSveltosDeploysSummary({
+      kustomizationRefs: [{ kind: 'GitRepository', name: 'repo' }],
+    })).toBe('1 Kustomize source')
+
+    expect(formatSveltosCompactTargets({
+      clusterSelector: { matchLabels: { env: 'demo', tier: '1', extra: 'x' } },
+      setRefs: ['tier-1'],
+    })).toBe('env=demo, tier=1 +1 · Set: tier-1')
+
+    expect(sveltosWorstDeliveryState({ total: 5, failed: 1, delivered: 4 })).toEqual({ state: 'failed', count: 1 })
+    expect(stripSveltosPlanSummaryNotes('2 updates · Plan may predate the latest profile change')).toEqual({
+      summary: '2 updates',
+      hadPredateNote: true,
+      hadPreviousNote: false,
+      hadPartialNote: false,
+    })
   })
 })
