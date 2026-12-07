@@ -844,7 +844,7 @@ function ClusterProfileDeliveryDiagnostics({
             summaryAction={summaryAction}
           />
         ) : (
-          <div className="space-y-1.5 text-xs">
+          <div className="flex flex-col gap-1.5 text-xs">
             {resolved.profileFailure && (
               <AlertBanner variant="error" title="Profile reconciliation failed for this cluster" message={resolved.profileFailure} className="mb-0" />
             )}
@@ -870,7 +870,7 @@ function ClusterProfileDeliveryDiagnostics({
   // Immediate delivery summary from ClusterProfileTargeting while detailed evidence loads or when unavailable.
   const isProblem = PROBLEM_STATES.has(profile.state)
   return (
-    <div className="space-y-2 text-xs">
+    <div className="flex flex-col gap-2 text-xs">
       {profile.reason && (
         isProblem ? (
           <AlertBanner

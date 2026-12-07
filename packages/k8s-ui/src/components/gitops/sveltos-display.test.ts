@@ -26,6 +26,7 @@ import {
   sveltosTargetApiKey,
   sveltosTargetParam,
   sveltosWorstDeliveryState,
+  sveltosHeaderLink,
 } from './sveltos-display'
 
 describe('sveltos-display', () => {
@@ -257,5 +258,41 @@ describe('sveltos-display', () => {
       connectionStatus: 'Healthy',
       failureMessage: 'Waiting for readiness',
     })).toEqual({ label: 'Not ready', severity: 'error', level: 'unhealthy', known: true })
+  })
+})
+
+describe('sveltosHeaderLink', () => {
+  const owner = [{ apiVersion: 'config.projectsveltos.io/v1beta1', kind: 'ClusterProfile', name: 'podinfo' }]
+
+  it('opens the managed cluster from a SveltosCluster or ClusterConfiguration', () => {
+    expect(sveltosHeaderLink({
+      apiVersion: 'lib.projectsveltos.io/v1beta1', kind: 'SveltosCluster', metadata: { namespace: 'fleet', name: 'spoke-b' },
+    })).toEqual({ path: '/gitops/detail/sveltosclusters/fleet/spoke-b?apiGroup=lib.projectsveltos.io', label: 'Open managed cluster' })
+    expect(sveltosHeaderLink({
+      apiVersion: 'config.projectsveltos.io/v1beta1', kind: 'ClusterConfiguration',
+      metadata: { namespace: 'fleet', name: 'sveltos--spoke-b', labels: { 'projectsveltos.io/cluster-name': 'spoke-b', 'projectsveltos.io/cluster-type': 'Sveltos' } },
+    })?.path).toBe('/gitops/detail/sveltosclusters/fleet/spoke-b?apiGroup=lib.projectsveltos.io')
+  })
+
+  it('opens the owning profile pinned to the cluster from a ClusterSummary or ClusterReport', () => {
+    const spec = { clusterNamespace: 'fleet', clusterName: 'spoke-b', clusterType: 'Sveltos' }
+    const summary = sveltosHeaderLink({
+      apiVersion: 'config.projectsveltos.io/v1beta1', kind: 'ClusterSummary',
+      metadata: { namespace: 'fleet', name: 'podinfo-sveltos-spoke-b', ownerReferences: owner }, spec,
+    })
+    expect(summary?.label).toBe('Open profile on this cluster')
+    expect(summary?.path).toContain('/gitops/detail/clusterprofiles/_/podinfo?')
+    expect(summary?.path).toContain('target=')
+    expect(sveltosHeaderLink({
+      apiVersion: 'config.projectsveltos.io/v1beta1', kind: 'ClusterReport',
+      metadata: { namespace: 'fleet', name: 'r', ownerReferences: owner }, spec,
+    })?.label).toBe('Open plan on this cluster')
+  })
+
+  it('links only dry-run profiles, and nothing for unrelated kinds', () => {
+    expect(sveltosHeaderLink({ apiVersion: 'config.projectsveltos.io/v1beta1', kind: 'ClusterProfile', metadata: { name: 'p' }, spec: { syncMode: 'Continuous' } })).toBeNull()
+    expect(sveltosHeaderLink({ apiVersion: 'config.projectsveltos.io/v1beta1', kind: 'ClusterProfile', metadata: { name: 'p' }, spec: { syncMode: 'DryRun' } })?.label).toBe('Open dry-run plan')
+    expect(sveltosHeaderLink({ apiVersion: 'cluster.x-k8s.io/v1beta1', kind: 'Cluster', metadata: { namespace: 'a', name: 'b' } })).toBeNull()
+    expect(sveltosHeaderLink({ apiVersion: 'v1', kind: 'Service', metadata: { namespace: 'a', name: 'b' } })).toBeNull()
   })
 })

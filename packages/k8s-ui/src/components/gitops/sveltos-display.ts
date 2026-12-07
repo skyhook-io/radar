@@ -1195,3 +1195,97 @@ export function sveltosClusterProfilesTooltip(
     : ' — targeting could not be fully determined.'
   return `${parts.join('; ')}${suffix}`
 }
+
+
+function sveltosApiGroup(apiVersion: unknown): string {
+  if (typeof apiVersion !== 'string') return ''
+  const slash = apiVersion.indexOf('/')
+  return slash < 0 ? '' : apiVersion.slice(0, slash)
+}
+
+export interface SveltosProfileIdentity {
+  kind: 'ClusterProfile' | 'Profile'
+  namespace: string
+  name: string
+}
+
+/** The profile that owns a Sveltos per-cluster record (ClusterSummary, ClusterReport, …). */
+export function sveltosOwnerProfile(data: any): SveltosProfileIdentity | undefined {
+  const owners: any[] = Array.isArray(data?.metadata?.ownerReferences) ? data.metadata.ownerReferences : []
+  for (const owner of owners) {
+    if (!owner?.name) continue
+    if (sveltosApiGroup(owner.apiVersion) !== SVELTOS_CONFIG_GROUP) continue
+    if (owner.kind === 'ClusterProfile') return { kind: 'ClusterProfile', namespace: '', name: owner.name }
+    if (owner.kind === 'Profile') return { kind: 'Profile', namespace: data?.metadata?.namespace ?? '', name: owner.name }
+  }
+  const labels = data?.metadata?.labels ?? {}
+  const clusterProfile = labels['projectsveltos.io/cluster-profile-name']
+  if (typeof clusterProfile === 'string' && clusterProfile) return { kind: 'ClusterProfile', namespace: '', name: clusterProfile }
+  const profile = labels['projectsveltos.io/profile-name']
+  if (typeof profile === 'string' && profile) return { kind: 'Profile', namespace: data?.metadata?.namespace ?? '', name: profile }
+  return undefined
+}
+
+/** A cluster reference from Sveltos' cluster-type marker (`Sveltos` or `Capi`). */
+export function sveltosClusterRefFromType(
+  namespace: string | undefined,
+  name: string | undefined,
+  clusterType: string | undefined,
+): SveltosClusterRef | undefined {
+  if (!namespace || !name) return undefined
+  if (clusterType === 'Capi') return { group: SVELTOS_CAPI_GROUP, kind: 'Cluster', namespace, name }
+  if (clusterType === 'Sveltos') return { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace, name }
+  return undefined
+}
+
+export interface SveltosHeaderLink {
+  path: string
+  label: string
+}
+
+/**
+ * Where a Sveltos object's drawer header links to in the GitOps view: a
+ * registration or applied record opens its managed cluster, a per-cluster
+ * delivery record or dry-run report opens its profile pinned to that cluster.
+ */
+export function sveltosHeaderLink(resource: any): SveltosHeaderLink | null {
+  const kind = resource?.kind
+  const group = sveltosApiGroup(resource?.apiVersion)
+  const namespace = resource?.metadata?.namespace ?? ''
+  const name = resource?.metadata?.name ?? ''
+  if (!kind || !name) return null
+  if (group === SVELTOS_CLUSTER_GROUP && kind === 'SveltosCluster') {
+    return {
+      path: sveltosClusterGitOpsPath({ group, kind, namespace, name }),
+      label: 'Open managed cluster',
+    }
+  }
+  if (group !== SVELTOS_CONFIG_GROUP) return null
+  const labels = resource?.metadata?.labels ?? {}
+  const spec = resource?.spec ?? {}
+  if (kind === 'ClusterProfile' || kind === 'Profile') {
+    if (spec.syncMode !== 'DryRun') return null
+    return {
+      path: sveltosProfileGitOpsPath(kind, namespace, name),
+      label: 'Open dry-run plan',
+    }
+  }
+  if (kind === 'ClusterConfiguration') {
+    const ref = sveltosClusterRefFromType(namespace, labels['projectsveltos.io/cluster-name'], labels['projectsveltos.io/cluster-type'])
+    return ref ? { path: sveltosClusterGitOpsPath(ref), label: 'Open managed cluster' } : null
+  }
+  if (kind === 'ClusterSummary' || kind === 'ClusterReport') {
+    const owner = sveltosOwnerProfile(resource)
+    if (!owner) return null
+    const clusterNs = typeof spec.clusterNamespace === 'string' && spec.clusterNamespace ? spec.clusterNamespace : namespace
+    const clusterType = typeof spec.clusterType === 'string' ? spec.clusterType : labels['projectsveltos.io/cluster-type']
+    const ref = sveltosClusterRefFromType(clusterNs, spec.clusterName, clusterType)
+    return {
+      path: sveltosProfileGitOpsPath(owner.kind, owner.namespace, owner.name, ref),
+      label: kind === 'ClusterReport'
+        ? 'Open plan on this cluster'
+        : ref ? 'Open profile on this cluster' : 'Open profile',
+    }
+  }
+  return null
+}

@@ -529,7 +529,7 @@ describe('SveltosRenderers', () => {
     expect(fullHtml).toContain('fleet/spoke-6')
     expect(fullHtml).not.toContain('Open in GitOps')
 
-    // DryRun exposes View dry-run plan action without duplicating Open in GitOps when header has it
+    // The drawer header carries the dry-run plan link, so the body adds no button
     const dryRunHtml = renderToStaticMarkup(
       <SveltosProfileRenderer
         data={{ kind: 'ClusterProfile', metadata: { name: 'team-quotas' } }}
@@ -538,12 +538,20 @@ describe('SveltosRenderers', () => {
         headerHasGitOpsLink
       />,
     )
-    expect(dryRunHtml).toContain('View dry-run plan')
+    expect(dryRunHtml).not.toContain('Open dry-run plan')
     expect(dryRunHtml).not.toContain('Open in GitOps')
+    const dryRunNoHeaderHtml = renderToStaticMarkup(
+      <SveltosProfileRenderer
+        data={{ kind: 'ClusterProfile', metadata: { name: 'team-quotas' } }}
+        facts={{ ...facts, syncMode: 'DryRun', modeNote: 'Dry run · nothing applied' }}
+        onNavigateGitOpsPath={() => {}}
+      />,
+    )
+    expect(dryRunNoHeaderHtml).toContain('Open dry-run plan')
     expect(dryRunHtml).not.toContain('Needs attention')
   })
 
-  it('demotes optimistic-concurrency conflict to a muted note when another failure exists on ClusterSummary', () => {
+  it('drops an optimistic-concurrency conflict beside another failure on a ClusterSummary', () => {
     const conflictMsg = 'Operation cannot be fulfilled on clustersummaries.config.projectsveltos.io "podinfo": the object has been modified; please apply your changes to the latest version and try again'
     const htmlWithFeatureFailure = renderToStaticMarkup(
       <SveltosSummaryFacts
@@ -561,8 +569,8 @@ describe('SveltosRenderers', () => {
         }}
       />,
     )
-    expect(htmlWithFeatureFailure).toContain('Helm delivery failed')
-    expect(htmlWithFeatureFailure).toContain('Transient controller retry conflict')
+    expect(htmlWithFeatureFailure).toContain('chart podinfo-99.0.0 not found')
+    expect(htmlWithFeatureFailure).not.toContain('the object has been modified')
     expect(htmlWithFeatureFailure).not.toContain('Profile reconciliation failed for this cluster')
 
     // When it is the only failure, it stays prominent.
@@ -576,7 +584,7 @@ describe('SveltosRenderers', () => {
     )
     expect(htmlOnlyConflict).toContain('Profile reconciliation failed for this cluster')
 
-    // ClusterSummary actions include pinned target link when owner and target exist
+    // The drawer header carries the profile link, so the body adds no button
     const summaryHtml = renderToStaticMarkup(
       <SveltosClusterSummaryRenderer
         data={{
@@ -597,13 +605,12 @@ describe('SveltosRenderers', () => {
         onNavigateGitOpsPath={() => {}}
       />,
     )
-    expect(summaryHtml).toContain('Open profile on this cluster')
-    expect(summaryHtml).toContain('Open in GitOps')
+    expect(summaryHtml).not.toContain('Open profile on this cluster')
     expect(summaryHtml).toContain('Delivery state')
     expect(summaryHtml).toContain('Last activity')
   })
 
-  it('renders SveltosCluster with View managed cluster action and clickable kubeconfig Secret link', () => {
+  it('renders SveltosCluster with a clickable kubeconfig Secret link and no body navigation button', () => {
     const html = renderToStaticMarkup(
       <SveltosClusterRenderer
         data={{ metadata: { namespace: 'fleet', name: 'spoke-b' } }}
@@ -623,7 +630,7 @@ describe('SveltosRenderers', () => {
     expect(html).toContain('Connected')
     expect(html).not.toContain('>Ready<')
     expect(html).not.toContain('Sveltos reports Ready')
-    expect(html).toContain('View managed cluster')
+    expect(html).not.toContain('View managed cluster')
     expect(html).toContain('Configuration')
     expect(html).toContain('spoke-b-sveltos-kubeconfig')
     expect(html).toContain('<button')
@@ -781,7 +788,7 @@ describe('SveltosRenderers', () => {
     )
     expect(html).toContain('fleet/spoke-a')
     expect(html).toContain('team-quotas')
-    expect(html).toContain('View plan in GitOps')
+    expect(html).not.toContain('View plan in GitOps')
     expect(html).toContain('ConfigMap')
     expect(html).toContain('platform/team-quotas')
     expect(html).toContain('Radar withholds this diff: it holds the contents of a Secret.')

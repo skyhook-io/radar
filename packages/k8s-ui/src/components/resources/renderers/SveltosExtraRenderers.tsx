@@ -1,5 +1,5 @@
 import { Fragment, useState, type ReactNode } from 'react'
-import { Boxes, Code2, ExternalLink, FileDiff, Filter, Layers, Server, Tag } from 'lucide-react'
+import { Boxes, Code2, FileDiff, Filter, Layers, Server, Tag } from 'lucide-react'
 import type { ResourceRef } from '../../../types/core'
 import { SEVERITY_BADGE } from '../../../utils/badge-colors'
 import { apiVersionToGroup } from '../../../utils/navigation'
@@ -8,21 +8,21 @@ import {
   SVELTOS_CAPI_GROUP,
   SVELTOS_CLUSTER_GROUP,
   SVELTOS_CONFIG_GROUP,
-  sveltosClusterGitOpsPath,
   sveltosClusterKey,
-  sveltosProfileGitOpsPath,
   type SveltosAppliedChart,
   type SveltosAppliedResource,
   type SveltosClusterRef,
   type SveltosPlanEntry,
   type SveltosReportDrawerFacts,
+  sveltosClusterRefFromType,
+  sveltosOwnerProfile,
 } from '../../gitops/sveltos-display'
 import { SveltosAppliedList, SveltosPlanEntryRow } from '../../gitops/SveltosTargetEvidence'
 import { Badge } from '../../ui/Badge'
 import { Collapse, CollapseChevron, useDisclosure } from '../../ui/Collapse'
 import { KeyValueBadgeList, LabelSelectorDisplay, Property, PropertyList, ResourceLink } from '../../ui/drawer-components'
 import { SveltosTargetLink } from './SveltosRenderers'
-import { SveltosActionButton, SveltosCard, SveltosDetailLayout, SveltosTile, SveltosTileGrid } from './SveltosRendererLayout'
+import { SveltosCard, SveltosDetailLayout, SveltosTile, SveltosTileGrid } from './SveltosRendererLayout'
 
 type Navigate = (ref: ResourceRef) => void
 
@@ -49,21 +49,6 @@ const K8S_VERSION_COMPARISON: Record<string, string> = {
   LessThanOrEqualTo: '≤',
 }
 
-function clusterRefFromTypeLabel(
-  namespace: string | undefined,
-  name: string | undefined,
-  clusterType: string | undefined,
-): SveltosClusterRef | undefined {
-  if (!namespace || !name) return undefined
-  if (clusterType === 'Capi') {
-    return { group: SVELTOS_CAPI_GROUP, kind: 'Cluster', namespace, name }
-  }
-  if (clusterType === 'Sveltos') {
-    return { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace, name }
-  }
-  return undefined
-}
-
 function clusterRefFromObjectRef(ref: any, fallbackNamespace?: string): SveltosClusterRef | undefined {
   if (!ref || typeof ref !== 'object' || !ref.name) return undefined
   const kind = typeof ref.kind === 'string' && ref.kind ? ref.kind : 'SveltosCluster'
@@ -72,27 +57,6 @@ function clusterRefFromObjectRef(ref: any, fallbackNamespace?: string): SveltosC
   return { group, kind, namespace, name: String(ref.name) }
 }
 
-function ownerProfileFromMetadata(data: any): { kind: 'ClusterProfile' | 'Profile'; namespace: string; name: string } | undefined {
-  const owners: any[] = Array.isArray(data?.metadata?.ownerReferences) ? data.metadata.ownerReferences : []
-  for (const owner of owners) {
-    if (!owner?.name) continue
-    if (apiVersionToGroup(owner.apiVersion) !== SVELTOS_CONFIG_GROUP) continue
-    if (owner.kind === 'ClusterProfile') {
-      return { kind: 'ClusterProfile', namespace: '', name: owner.name }
-    }
-    if (owner.kind === 'Profile') {
-      return { kind: 'Profile', namespace: data?.metadata?.namespace ?? '', name: owner.name }
-    }
-  }
-  const labels = data?.metadata?.labels ?? {}
-  if (typeof labels['projectsveltos.io/cluster-profile-name'] === 'string' && labels['projectsveltos.io/cluster-profile-name']) {
-    return { kind: 'ClusterProfile', namespace: '', name: labels['projectsveltos.io/cluster-profile-name'] }
-  }
-  if (typeof labels['projectsveltos.io/profile-name'] === 'string' && labels['projectsveltos.io/profile-name']) {
-    return { kind: 'Profile', namespace: data?.metadata?.namespace ?? '', name: labels['projectsveltos.io/profile-name'] }
-  }
-  return undefined
-}
 
 function CollapsedCodeDisclosure({ label, code }: { label: string; code: string }) {
   const [open, setOpen] = useState(false)
@@ -307,7 +271,6 @@ export function SveltosClusterConfigurationRenderer({
   sidebar,
   extraFooter,
   onNavigate,
-  onNavigateGitOpsPath,
 }: {
   data: any
   expanded?: boolean
@@ -320,7 +283,7 @@ export function SveltosClusterConfigurationRenderer({
   const clusterNs = data?.metadata?.namespace ?? ''
   const clusterName = typeof labels['projectsveltos.io/cluster-name'] === 'string' ? labels['projectsveltos.io/cluster-name'] : ''
   const clusterType = typeof labels['projectsveltos.io/cluster-type'] === 'string' ? labels['projectsveltos.io/cluster-type'] : ''
-  const clusterRef = clusterRefFromTypeLabel(clusterNs, clusterName, clusterType)
+  const clusterRef = sveltosClusterRefFromType(clusterNs, clusterName, clusterType)
 
   const hasStatus = data?.status != null && typeof data.status === 'object'
   const groups = extractClusterConfigGroups(data)
@@ -329,15 +292,6 @@ export function SveltosClusterConfigurationRenderer({
   const totalResources = groups.reduce((acc, g) => acc + g.resources.length, 0)
   const totalCharts = groups.reduce((acc, g) => acc + g.charts.length, 0)
 
-  const managedClusterPath = clusterRef ? sveltosClusterGitOpsPath(clusterRef) : undefined
-  const actions = managedClusterPath && onNavigateGitOpsPath ? (
-    <div className="flex flex-wrap items-center gap-2">
-      <SveltosActionButton variant="primary" onClick={() => onNavigateGitOpsPath(managedClusterPath)}>
-        <ExternalLink className="h-3.5 w-3.5" />
-        View managed cluster
-      </SveltosActionButton>
-    </div>
-  ) : undefined
 
   const fallbackTarget: SveltosClusterRef = clusterRef ?? {
     group: SVELTOS_CLUSTER_GROUP,
@@ -391,7 +345,6 @@ export function SveltosClusterConfigurationRenderer({
       fullscreen={expanded}
       sidebar={sidebar}
       extraFooter={extraFooter}
-      actions={actions}
       glance={glance}
     >
       <SveltosCard
@@ -555,7 +508,6 @@ export function SveltosClusterReportRenderer({
   sidebar,
   extraFooter,
   onNavigate,
-  onNavigateGitOpsPath,
 }: {
   data: any
   facts?: SveltosReportDrawerFacts
@@ -570,23 +522,12 @@ export function SveltosClusterReportRenderer({
   const clusterNs = typeof spec.clusterNamespace === 'string' ? spec.clusterNamespace : (data?.metadata?.namespace ?? '')
   const clusterName = typeof spec.clusterName === 'string' ? spec.clusterName : ''
   const clusterType = typeof labels['projectsveltos.io/cluster-type'] === 'string' ? labels['projectsveltos.io/cluster-type'] : ''
-  const clusterRef = clusterRefFromTypeLabel(clusterNs, clusterName, clusterType)
-  const owner = ownerProfileFromMetadata(data)
+  const clusterRef = sveltosClusterRefFromType(clusterNs, clusterName, clusterType)
+  const owner = sveltosOwnerProfile(data)
   const entries = extractClusterReportEntries(data)
   const actionSummary = summarizeReportActions(entries)
   const structureOnly = facts?.detail === 'structure'
-  const planPath = owner
-    ? sveltosProfileGitOpsPath(owner.kind, owner.namespace, owner.name, clusterRef)
-    : undefined
 
-  const actions = planPath && onNavigateGitOpsPath ? (
-    <div className="flex flex-wrap items-center gap-2">
-      <SveltosActionButton variant="primary" onClick={() => onNavigateGitOpsPath(planPath)}>
-        <ExternalLink className="h-3.5 w-3.5" />
-        View plan in GitOps
-      </SveltosActionButton>
-    </div>
-  ) : undefined
 
   const glance = (
     <SveltosTileGrid fullscreen={expanded} columns={3}>
@@ -637,7 +578,6 @@ export function SveltosClusterReportRenderer({
       fullscreen={expanded}
       sidebar={sidebar}
       extraFooter={extraFooter}
-      actions={actions}
       glance={glance}
     >
       <SveltosCard

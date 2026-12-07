@@ -112,6 +112,30 @@ describe('SveltosTargetEvidence', () => {
     expect(html).not.toContain('href="#res/remote-dep"')
   })
 
+  it('names a failed Helm release once, inside the Helm failure', () => {
+    const message = 'chart "podinfo" matching 99.0.0 not found in podinfo index'
+    const html = renderToStaticMarkup(
+      <SveltosTargetDiagnostics
+        facts={{
+          features: [{ featureID: 'Helm', status: 'Failed', failing: true, failureMessage: message, consecutiveFailures: 3 }],
+          helmReleases: [{
+            releaseNamespace: 'podinfo',
+            releaseName: 'podinfo',
+            status: 'Install failed',
+            failureMessage: message,
+            repeatsFeatureFailure: true,
+          }],
+        }}
+        paused={false}
+      />,
+    )
+    expect(html).toContain('Helm release')
+    expect(html.match(/podinfo\/podinfo/g)).toHaveLength(1)
+    expect(html).toContain('Install failed')
+    expect(html).not.toContain('Helm releases')
+    expect(html.match(/matching 99\.0\.0/g)).toHaveLength(1)
+  })
+
   it('says when drift was last corrected in the target diagnostics', () => {
     const html = renderToStaticMarkup(
       <SveltosTargetDiagnostics

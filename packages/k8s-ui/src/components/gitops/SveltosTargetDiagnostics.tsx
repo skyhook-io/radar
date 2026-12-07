@@ -112,8 +112,14 @@ export function SveltosTargetDiagnostics({
 
   const failingFeatures = features.filter(f => f.failing || Boolean(f.failureMessage))
   const otherFeatures = features.filter(f => !(f.failing || Boolean(f.failureMessage)))
-  const problemReleases = releases.filter(isReleaseProblem)
-  const otherReleases = releases.filter(r => !isReleaseProblem(r))
+  // A release whose failure is the Helm feature's own failure belongs in that
+  // feature's error block, not again as a separate release row.
+  const helmFeatureFailing = failingFeatures.some(f => f.featureID === 'Helm')
+  const foldsIntoHelmFailure = (r: SveltosHelmReleaseDetail) =>
+    helmFeatureFailing && Boolean(r.failureMessage && r.repeatsFeatureFailure)
+  const foldedReleases = releases.filter(foldsIntoHelmFailure)
+  const problemReleases = releases.filter(r => !foldsIntoHelmFailure(r) && isReleaseProblem(r))
+  const otherReleases = releases.filter(r => !foldsIntoHelmFailure(r) && !isReleaseProblem(r))
 
   const hasFeatureOrHelmFailure =
     failingFeatures.length > 0 ||
@@ -124,24 +130,37 @@ export function SveltosTargetDiagnostics({
   const hasRealSummaryFailure = Boolean(facts.failureMessage && !summaryIsConflict)
   const hasRealProfileFailure = Boolean(facts.profileFailure && !profileIsConflict)
 
+  // Sveltos retries its optimistic-lock conflicts. Beside a real failure the
+  // conflict adds nothing, so it is dropped; alone, it is what failed.
   const suppressProfileConflict = profileIsConflict && (hasFeatureOrHelmFailure || hasRealSummaryFailure)
   const suppressSummaryConflict = summaryIsConflict && (hasFeatureOrHelmFailure || hasRealProfileFailure)
-  const showConflictNote = suppressProfileConflict || suppressSummaryConflict
 
   return (
-    <div className="space-y-2.5">
+    <div className="flex flex-col gap-2.5">
       {failingFeatures.map(feature => (
         <AlertBanner
           key={`fail-${feature.featureID}`}
           variant="error"
           className="mb-0"
           title={
-            <span className="inline-flex flex-wrap items-center gap-2 text-xs font-semibold">
-              <span>{feature.featureID}</span>
-              <Badge severity={featureBadgeSeverity(feature)} size="sm">
-                {feature.status || 'Failed'}
-              </Badge>
-            </span>
+            feature.featureID === 'Helm' && foldedReleases.length > 0 ? (
+              <span className="inline-flex flex-wrap items-center gap-2 text-xs font-semibold">
+                <span>{foldedReleases.length === 1 ? 'Helm release' : 'Helm releases'}</span>
+                {foldedReleases.map(release => (
+                  <span key={`${release.releaseNamespace}/${release.releaseName}`} className="inline-flex items-center gap-1.5">
+                    <span className="font-mono">{release.releaseNamespace}/{release.releaseName}</span>
+                    <Badge severity={releaseBadgeSeverity(release)} size="sm">{release.status}</Badge>
+                  </span>
+                ))}
+              </span>
+            ) : (
+              <span className="inline-flex flex-wrap items-center gap-2 text-xs font-semibold">
+                <span>{feature.featureID}</span>
+                <Badge severity={featureBadgeSeverity(feature)} size="sm">
+                  {feature.status || 'Failed'}
+                </Badge>
+              </span>
+            )
           }
         >
           {(feature.failureMessage || feature.failureReason) && (
@@ -310,14 +329,6 @@ export function SveltosTargetDiagnostics({
         </div>
       )}
 
-      {showConflictNote && (
-        <p
-          className="text-xs text-theme-text-tertiary"
-          title={suppressProfileConflict ? facts.profileFailure : facts.failureMessage}
-        >
-          Sveltos hit an update conflict on its ClusterSummary and will retry
-        </p>
-      )}
 
       {summaryAction && (
         <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs">

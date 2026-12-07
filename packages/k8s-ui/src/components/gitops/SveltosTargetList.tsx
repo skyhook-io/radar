@@ -381,7 +381,7 @@ export function SveltosTargetList({
                   )}
                 </div>
                 <Collapse open={isOpen} id={panelId} mountLazily>
-                  <div className="space-y-2.5 px-3 pb-3.5 pl-11">
+                  <div className="flex flex-col gap-2.5 px-3 pb-3.5 pl-11">
                     {details && (
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-theme-text-secondary">
                         {details}

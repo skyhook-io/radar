@@ -250,7 +250,7 @@ describe('SveltosTargetList', () => {
     expect(html).not.toContain('evidence:spoke-c')
   })
 
-  it('demotes an optimistic-concurrency ClusterSummary conflict to a muted note when a feature or Helm failure exists, and keeps it as an error when it is the only failure', () => {
+  it('drops an optimistic-concurrency ClusterSummary conflict when a feature or Helm failure exists, and keeps it as an error when it is the only failure', () => {
     const conflictMsg = 'Operation cannot be fulfilled on clustersummaries.config.projectsveltos.io "podinfo-sveltos-spoke-b": the object has been modified; please apply your changes to the latest version and try again'
 
     const withFeatureFailure = render({
@@ -260,7 +260,8 @@ describe('SveltosTargetList', () => {
       }],
     })
     expect(withFeatureFailure).toContain('no chart version found for podinfo-99.0.0')
-    expect(withFeatureFailure).toContain('Sveltos hit an update conflict on its ClusterSummary and will retry')
+    expect(withFeatureFailure).not.toContain('Sveltos hit an update conflict on its ClusterSummary and will retry')
+    expect(withFeatureFailure).not.toContain('the object has been modified')
     expect(withFeatureFailure).not.toContain('Profile reconciliation failed for this cluster')
 
     const conflictOnly = render({

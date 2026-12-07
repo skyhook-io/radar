@@ -316,7 +316,7 @@ export function SveltosTargetEvidence({
               )}
             </div>
           ) : applied && (applied.state === 'noConfiguration' || applied.state === 'noProfileGroup' || applied.state === 'recorded') ? (
-            <p className="text-theme-text-tertiary">Sveltos recorded nothing for this profile here.</p>
+            <p className="text-theme-text-secondary">Applied (recorded by Sveltos): nothing</p>
           ) : null
       )}
     </div>
