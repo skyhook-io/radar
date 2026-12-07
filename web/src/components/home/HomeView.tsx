@@ -16,6 +16,7 @@ import { useAPIResources } from '../../api/apiResources'
 import { hasVulnerabilityReports } from '../../api/vulnerabilities'
 import { CapacityCard } from './CapacityCard'
 import { useCapabilitiesContext } from '../../contexts/CapabilitiesContext'
+import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { Tooltip } from '../ui/Tooltip'
 import { getNetworkPolicyResourceTarget } from '../../utils/navigation'
 import {
@@ -68,9 +69,14 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
   // returns null otherwise — the outer gate only excludes states with nothing
   // to fetch against.
   const capabilities = useCapabilitiesContext()
+  const costDisabled = useIsFeatureDisabled('cost')
+  const capacityDisabled = useIsFeatureDisabled('capacity')
+  const checksDisabled = useIsFeatureDisabled('checks')
+  const trafficDisabled = useIsFeatureDisabled('traffic')
   const karpenterState = capabilities.karpenter?.state
-  const capacityCardPossible =
+  const capacityCardPossible = !capacityDisabled && (
     karpenterState === 'available' || karpenterState === 'denied' || karpenterState === 'not_detected'
+  )
   const { data, isLoading, error, dataUpdatedAt, refetch } = useDashboard(namespaces)
   const vulnerabilitiesRow = useVulnerabilitiesRow(namespaces)
   const { data: apiResources } = useAPIResources()
@@ -129,7 +135,7 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
         )}
         {/* Row 1: Cluster Health Card (combined health + resource counts) */}
         <ClusterHealthCard
-          vulnerabilityTools={hasVulnerabilityReports(apiResources)}
+          vulnerabilityTools={!checksDisabled && hasVulnerabilityReports(apiResources)}
           // A local install shows its version in Settings and upgrades through
           // the update notification; an in-cluster one is upgraded by whoever
           // manages it, and this line is where they confirm the new version.
@@ -153,7 +159,7 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
           }
           health={data.health}
           counts={data.resourceCounts}
-          cluster={data.cluster}
+          cluster={checksDisabled ? { ...data.cluster, upgradeReviewedThrough: undefined } : data.cluster}
           metrics={data.metrics}
           metricsServerAvailable={data.metricsServerAvailable}
           selectedNamespaces={namespaces}
@@ -163,7 +169,7 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
           nodeVersionSkew={data.nodeVersionSkew}
           onNavigateToKind={onNavigateToResourceKind}
           onNavigateToView={() => onNavigateToView('resources')}
-          onNavigateToUpgradeImpact={onNavigateToUpgradeImpact}
+          onNavigateToUpgradeImpact={checksDisabled ? undefined : onNavigateToUpgradeImpact}
           onWarningEventsClick={() => onNavigateToView('timeline', { view: 'list', filter: 'warnings', time: 'all' })}
           onIssuesClick={() => onNavigateToView('issues')}
         />
@@ -189,27 +195,31 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
                 Cost card self-hides via BandItem's empty:hidden when OpenCost is absent,
                 leaving Traffic + Helm to stretch rather than stranding an empty cell. */}
             <div className="flex flex-wrap gap-6">
-              <BandItem>
-                <TrafficSummary
-                  data={data.trafficSummary}
-                  onNavigate={() => onNavigateToView('traffic')}
-                />
-              </BandItem>
+              {!trafficDisabled && (
+                <BandItem>
+                  <TrafficSummary
+                    data={data.trafficSummary}
+                    onNavigate={() => onNavigateToView('traffic')}
+                  />
+                </BandItem>
+              )}
               <BandItem>
                 <HelmSummary
                   data={helmData}
                   onNavigate={() => onNavigateToView('helm')}
                 />
               </BandItem>
-              <BandItem>
-                <CostCard namespaces={namespaces} onNavigate={() => onNavigateToView('cost')} />
-              </BandItem>
+              {!costDisabled && (
+                <BandItem>
+                  <CostCard namespaces={namespaces} onNavigate={() => onNavigateToView('cost')} />
+                </BandItem>
+              )}
             </div>
 
             {/* Posture band — same flex-grow wrap so any subset of compliance cards
                 fills its row instead of stranding the last one (the old 3-col grid
                 left Cluster Audit alone with two empty cells beside it). */}
-            {(data.certificateHealth || data.networkPolicyCoverage || data.audit || data.gitopsControllers || capacityCardPossible) && (
+            {(data.certificateHealth || data.networkPolicyCoverage || (!checksDisabled && data.audit) || data.gitopsControllers || capacityCardPossible) && (
               <div className="flex flex-wrap gap-6">
                 {data.certificateHealth && (
                   <BandItem>
@@ -247,7 +257,7 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
                     <CapacityCard onNavigate={() => onNavigateToView('capacity')} />
                   </BandItem>
                 )}
-                {data.audit && (
+                {!checksDisabled && data.audit && (
                   <BandItem>
                     <AuditCard
                       data={data.audit}

@@ -17,6 +17,7 @@ import {
 } from '../../api/client'
 import { parseQuantity } from '@skyhook-io/k8s-ui/utils/format'
 import { MetricsNotConnected, OpenObserveUnavailable } from './MetricsNotConnected'
+import { buildSparseRestartAnnotations } from './RestartChart'
 
 // ============================================================================
 // Radar-specific category config (lives here, not in k8s-ui, so consumers
@@ -110,6 +111,21 @@ export function PrometheusCharts({ kind, namespace, name, showEmptyState = false
     isConnected && isSupported,
   )
 
+  // Sparse restart overlays on single-Pod CPU/Memory charts (shared React Query
+  // cache with RestartEventLane; skipped on workloads where chart population
+  // can diverge from current-pod restarts). Keep `enabled` steady across
+  // category tab switches so toggling CPU/Memory/Network never refetches.
+  const isPod = kind === 'Pod'
+  const { data: restartMetrics } = usePrometheusResourceMetrics(
+    kind, namespace, name, 'restarts', timeRange,
+    isConnected && isPod,
+  )
+  const annotations = useMemo(() => {
+    if (!isPod || (activeCategory !== 'cpu' && activeCategory !== 'memory')) return undefined
+    const list = buildSparseRestartAnnotations(restartMetrics)
+    return list.length > 0 ? list : undefined
+  }, [isPod, activeCategory, restartMetrics])
+
   // Reference lines: aggregate request/limit overlaid on CPU and memory charts.
   // Computed unconditionally and placed above early returns to keep hook order
   // stable when connection state transitions (Rules of Hooks).
@@ -152,6 +168,7 @@ export function PrometheusCharts({ kind, namespace, name, showEmptyState = false
       metricsLoading={metricsLoading}
       metricsError={(metricsError as Error) ?? null}
       referenceLines={referenceLines}
+      annotations={annotations}
     />
   )
 }
