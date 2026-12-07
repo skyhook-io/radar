@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { Server } from 'lucide-react'
-import { Section, PropertyList, Property, LabelSelectorDisplay, ConditionsSection, AlertBanner } from '../../ui/drawer-components'
+import { Section, PropertyList, Property, LabelSelectorDisplay, ConditionsSection, AlertBanner, useOperationalIssuesShown } from '../../ui/drawer-components'
 
 interface ReplicaSetRendererProps {
   data: any
@@ -41,8 +41,9 @@ function getReplicaSetProblems(data: any): string[] {
 }
 
 export function ReplicaSetRenderer({ data, sourceSection }: ReplicaSetRendererProps) {
+  const operationalIssuesShown = useOperationalIssuesShown()
   const ownerRef = data.metadata?.ownerReferences?.[0]
-  const problems = getReplicaSetProblems(data)
+  const problems = operationalIssuesShown ? [] : getReplicaSetProblems(data)
   const hasProblems = problems.length > 0
 
   return (

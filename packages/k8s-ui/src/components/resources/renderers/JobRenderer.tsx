@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { Clock } from 'lucide-react'
-import { Section, PropertyList, Property, ConditionsSection, AlertBanner } from '../../ui/drawer-components'
+import { Section, PropertyList, Property, ConditionsSection, AlertBanner, useOperationalIssuesShown } from '../../ui/drawer-components'
 import { formatDuration, isKueueQueuedJob } from '../resource-utils'
 
 interface JobRendererProps {
@@ -61,11 +61,11 @@ export function JobRenderer({ data, admissionContent, kueueManaged = false, sour
     ? formatDuration(Date.now() - startTime.getTime(), true) + ' (running)'
     : null
 
-  // Check for problems
-  const problems = getJobProblems(data)
+  // Check for problems (suppressed when Operational Issues already owns problem presentation)
+  const operationalIssuesShown = useOperationalIssuesShown()
+  const problems = operationalIssuesShown ? [] : getJobProblems(data)
   const hasProblems = problems.length > 0
 
-  // Check if job completed successfully
   const isComplete = conditions.some((c: any) => c.type === 'Complete' && c.status === 'True')
   const isSuspended = spec.suspend === true
   const heldByKueue = kueueManaged || isKueueQueuedJob(data)

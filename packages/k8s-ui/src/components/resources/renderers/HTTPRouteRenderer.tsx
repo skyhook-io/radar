@@ -103,7 +103,7 @@ export function HTTPRouteRenderer({ data, onNavigate, parentGateways }: HTTPRout
         </PropertyList>
       </Section>
 
-      <Section title={`Rules (${rules.length})`} icon={Network} defaultExpanded>
+      <Section title={`Rules (${rules.length})`} icon={Network} defaultExpanded contentClassName="">
         <div className="space-y-1.5">
           {rules.map((rule: any, ruleIdx: number) => {
             const matches = rule.matches || []

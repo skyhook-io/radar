@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { OperationalIssuesShownContext } from '../../ui/drawer-components'
 import { JobRenderer } from './JobRenderer'
 
 const job = { apiVersion: 'batch/v1', kind: 'Job', metadata: {}, spec: { suspend: true } }
@@ -31,5 +32,29 @@ describe('Job suspension banner', () => {
     expect(html.indexOf('Job Issues')).toBeLessThan(html.indexOf('admission evidence'))
     expect(html).not.toContain('Held by Kueue')
     expect(renderToStaticMarkup(<JobRenderer data={{ ...job, spec: { suspend: false } }} kueueManaged />)).not.toContain('Held by Kueue')
+  })
+
+  it('suppresses duplicate Job Issues when Operational Issues owns presentation, while keeping completion banner stable', () => {
+    const failedJob = { apiVersion: 'batch/v1', kind: 'Job', metadata: {}, spec: { backoffLimit: 0 }, status: { conditions: [{ type: 'Failed', status: 'True', reason: 'BackoffLimitExceeded' }] } }
+    expect(renderToStaticMarkup(<JobRenderer data={failedJob} />)).toContain('Job Issues')
+    expect(
+      renderToStaticMarkup(
+        <OperationalIssuesShownContext.Provider value={true}>
+          <JobRenderer data={failedJob} />
+        </OperationalIssuesShownContext.Provider>,
+      ),
+    ).not.toContain('Job Issues')
+
+    // Completion banner stays independent of OperationalIssuesShownContext so it
+    // does not flicker/shift while the issues feed is pending.
+    const completeJob = { apiVersion: 'batch/v1', kind: 'Job', metadata: {}, spec: {}, status: { succeeded: 1, conditions: [{ type: 'Complete', status: 'True' }] } }
+    expect(renderToStaticMarkup(<JobRenderer data={completeJob} />)).toContain('Job Completed Successfully')
+    expect(
+      renderToStaticMarkup(
+        <OperationalIssuesShownContext.Provider value={true}>
+          <JobRenderer data={completeJob} />
+        </OperationalIssuesShownContext.Provider>,
+      ),
+    ).toContain('Job Completed Successfully')
   })
 })

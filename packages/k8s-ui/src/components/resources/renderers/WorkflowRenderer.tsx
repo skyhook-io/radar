@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { Play, Clock, CheckCircle, XCircle, Loader2, SkipForward, PauseCircle } from 'lucide-react'
 import { clsx } from 'clsx'
-import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink } from '../../ui/drawer-components'
+import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink, useOperationalIssuesShown } from '../../ui/drawer-components'
 import { formatDuration } from '../resource-utils'
 import { buildWorkflowExecutionModel, flattenWorkflowExecution, WorkflowExecutionModel, WorkflowExecutionNode, WorkflowTemplateReference } from '../../../utils/workflow-execution'
 import { SEVERITY_TEXT } from '../../../utils/badge-colors'
@@ -116,7 +116,8 @@ export function WorkflowRenderer({ data, onNavigate, sourceSection }: WorkflowRe
     ? formatDuration(Date.now() - startedAt.getTime(), true) + ' (running)'
     : null
 
-  const problems = [...new Set(getWorkflowProblems(data, execution))]
+  const operationalIssuesShown = useOperationalIssuesShown()
+  const problems = operationalIssuesShown ? [] : [...new Set(getWorkflowProblems(data, execution))]
   const hasProblems = problems.length > 0
 
   // Arguments
@@ -173,7 +174,7 @@ export function WorkflowRenderer({ data, onNavigate, sourceSection }: WorkflowRe
       {sourceSection}
 
       {executionNodes.length > 0 && (
-        <Section title={`Execution (${executionNodes.length} ${executionNodes.length === 1 ? 'node' : 'nodes'})`} defaultExpanded>
+        <Section title={`Execution (${executionNodes.length} ${executionNodes.length === 1 ? 'node' : 'nodes'})`} defaultExpanded contentClassName="">
           <div className="space-y-1.5">
             {stepRows.map(({ node: step, depth }) => {
               const isFailed = step.phase === 'Failed' || step.phase === 'Error'
