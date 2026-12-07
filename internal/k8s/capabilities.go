@@ -325,6 +325,8 @@ type FeatureCapabilities struct {
 	// GET/DELETE /api/integrations/openobserve, POST .../setup and DELETE
 	// .../cluster: local Radar's OpenObserve setup in Settings → Metrics.
 	OpenObserveLocalSetup bool `json:"openobserveLocalSetup"`
+	// GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads.
+	GPUWorkspace bool `json:"gpuWorkspace"`
 }
 
 // WorkloadWritePermissions records the permissions used by workload actions.

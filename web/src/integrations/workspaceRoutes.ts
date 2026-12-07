@@ -3,10 +3,11 @@ import { agentSandboxWorkspaceRoute } from '../components/agentsandbox/workspace
 import { capacityWorkspaceRoute } from '../components/capacity/workspaceRoute'
 import { cnpgWorkspaceRoute } from '../components/cnpg/workspaceRoute'
 import { substrateWorkspaceRoute } from '../components/substrate/workspaceRoute'
+import { gpusWorkspaceRoute } from '../components/gpus/workspaceRoute'
 import { veleroWorkspaceRoute } from '../components/velero/workspaceRoute'
 import type { WorkspaceRoute } from './workspaceRoute'
 
-export const workspaceRoutes = [cnpgWorkspaceRoute, capacityWorkspaceRoute, veleroWorkspaceRoute, substrateWorkspaceRoute, agentSandboxWorkspaceRoute, kagentWorkspaceRoute] as const
+export const workspaceRoutes = [cnpgWorkspaceRoute, capacityWorkspaceRoute, veleroWorkspaceRoute, substrateWorkspaceRoute, agentSandboxWorkspaceRoute, kagentWorkspaceRoute, gpusWorkspaceRoute] as const
 
 export const workspaceLabels = {
   cnpg: cnpgWorkspaceRoute.label,
@@ -15,6 +16,7 @@ export const workspaceLabels = {
   substrate: substrateWorkspaceRoute.label,
   'agent-sandbox': agentSandboxWorkspaceRoute.label,
   kagent: kagentWorkspaceRoute.label,
+  gpus: gpusWorkspaceRoute.label,
 } satisfies Record<WorkspaceRoute['id'], string>
 
 export function workspaceForPath(pathname: string) {

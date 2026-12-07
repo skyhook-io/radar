@@ -7,22 +7,78 @@ import { parseQuantityToNumber } from './format'
 const STANDARD_NODE_RESOURCES = new Set(['cpu', 'memory', 'pods', 'ephemeral-storage'])
 
 // Broad GPU detection for badging/labeling: whole-GPU keys (nvidia.com/gpu,
-// amd.com/gpu), NVIDIA MIG slices, and Intel's gpu.intel.com family
-// (i915/xe/millicores/memory.max/tiles).
+// amd.com/gpu), NVIDIA shared/vGPU and MIG slices, and Intel's gpu.intel.com
+// family (i915/xe/millicores/memory.max/tiles).
 export function isGpuResourceKey(key: string): boolean {
-  return key.endsWith('/gpu') || key.startsWith('nvidia.com/mig-') || key.startsWith('gpu.intel.com/')
+  return (
+    key.endsWith('/gpu') ||
+    key === 'nvidia.com/gpu.shared' ||
+    key === 'nvidia.com/vgpu' ||
+    key.startsWith('nvidia.com/mig-') ||
+    key.startsWith('gpu.intel.com/')
+  )
 }
 
-// Count-like GPU keys only — values that mean "N devices/slices". Excludes
-// fractional dimensions (gpu.intel.com/millicores, memory.max, tiles) whose
-// numbers would distort a device count.
+// Count-like GPU keys only — values that mean "N devices/slices/shares".
+// Excludes fractional dimensions (gpu.intel.com/millicores, memory.max, tiles;
+// nvidia.com/gpumem, gpucores) whose numbers would distort a device count.
 export function isGpuCountKey(key: string): boolean {
   return (
     key.endsWith('/gpu') ||
+    key === 'nvidia.com/gpu.shared' ||
+    key === 'nvidia.com/vgpu' ||
     key.startsWith('nvidia.com/mig-') ||
     key === 'gpu.intel.com/i915' ||
     key === 'gpu.intel.com/xe'
   )
+}
+
+const OTHER_ACCELERATOR_KEYS = new Set([
+  'aws.amazon.com/neuron',
+  'aws.amazon.com/neurondevice',
+  'aws.amazon.com/neuroncore',
+  'google.com/tpu',
+  'habana.ai/gaudi',
+])
+
+export function isOtherAcceleratorKey(key: string): boolean {
+  return OTHER_ACCELERATOR_KEYS.has(key)
+}
+
+export function isAcceleratorCountKey(key: string): boolean {
+  return isGpuCountKey(key) || isOtherAcceleratorKey(key)
+}
+
+export interface AcceleratorResourceEntry {
+  key: string
+  count: number
+  isGpu: boolean
+}
+
+export function getAcceleratorResourceSummary(
+  resources: Record<string, string | number> | undefined,
+): AcceleratorResourceEntry[] {
+  if (!resources) return []
+  const out: AcceleratorResourceEntry[] = []
+  for (const [key, raw] of Object.entries(resources)) {
+    if (!isAcceleratorCountKey(key)) continue
+    const count = asCount(raw)
+    if (count > 0) {
+      out.push({ key, count, isGpu: isGpuCountKey(key) })
+    }
+  }
+  out.sort((a, b) => {
+    if (a.isGpu !== b.isGpu) return a.isGpu ? -1 : 1
+    if (a.count !== b.count) return b.count - a.count
+    return a.key.localeCompare(b.key)
+  })
+  return out
+}
+
+export function hasPositiveAcceleratorResource(
+  resources: Record<string, string | number> | undefined,
+): boolean {
+  return getAcceleratorResourceSummary(resources).length > 0
 }
 
 // GPUs are canonically specified in limits only: the request defaults to the

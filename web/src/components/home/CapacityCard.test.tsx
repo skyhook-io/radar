@@ -131,13 +131,53 @@ describe("CapacityCard", () => {
     expect(html).not.toContain("NodeClaims");
   });
 
-  it("keeps a quiet Home on a bare cluster with no capacity story", () => {
+  it("keeps a quiet Home on a bare CPU-only cluster with no capacity story", () => {
     mockKarpenterState = "not_detected";
     const html = renderCard({
-      ...overview({ poolCount: undefined, claimCount: undefined, managers: [] }),
+      ...overview({
+        poolCount: undefined,
+        claimCount: undefined,
+        managers: [],
+        clusterScheduling: {
+          allocatable: {
+            resources: { cpu: "32", memory: "128Gi" },
+            certainty: "exact",
+            granularity: "aggregate_not_binpacked",
+            asOf: generatedAt,
+            sources: ["nodes.status.allocatable"],
+          },
+        },
+      }),
       state: "not_detected",
     });
     expect(html).toBe("");
+  });
+
+  it("renders on a bare-metal GPU cluster when clusterScheduling.allocatable has positive GPU units", () => {
+    mockKarpenterState = "not_detected";
+    const html = renderCard({
+      ...overview({
+        poolCount: undefined,
+        claimCount: undefined,
+        managers: [],
+        nodeCount: 2,
+        pendingPodCount: 0,
+        clusterScheduling: {
+          allocatable: {
+            resources: { cpu: "64", memory: "256Gi", "nvidia.com/gpu": "8" },
+            certainty: "exact",
+            granularity: "aggregate_not_binpacked",
+            asOf: generatedAt,
+            sources: ["nodes.status.allocatable"],
+          },
+        },
+      }),
+      state: "not_detected",
+    });
+    expect(html).toContain("Capacity");
+    expect(html).toContain("GPU units");
+    expect(html).toContain(">8<");
+    expect(html).not.toContain("NodePools");
   });
 
   it("renders an omitted NodePool count as unavailable, never zero", () => {

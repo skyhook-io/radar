@@ -2,6 +2,10 @@ import { describe, it, expect } from 'vitest'
 import {
   isGpuResourceKey,
   isGpuCountKey,
+  isOtherAcceleratorKey,
+  isAcceleratorCountKey,
+  hasPositiveAcceleratorResource,
+  getAcceleratorResourceSummary,
   getEffectiveResourceValue,
   getEffectiveResources,
   getPodGpuCount,
@@ -34,10 +38,30 @@ describe('isGpuCountKey', () => {
     expect(isGpuCountKey('gpu.intel.com/memory.max')).toBe(false)
     expect(isGpuCountKey('gpu.intel.com/tiles')).toBe(false)
   })
-  it('includes count-like keys', () => {
+  it('includes count-like keys including shared and vGPU', () => {
     expect(isGpuCountKey('nvidia.com/gpu')).toBe(true)
+    expect(isGpuCountKey('nvidia.com/gpu.shared')).toBe(true)
+    expect(isGpuCountKey('nvidia.com/vgpu')).toBe(true)
     expect(isGpuCountKey('nvidia.com/mig-3g.20gb')).toBe(true)
     expect(isGpuCountKey('gpu.intel.com/i915')).toBe(true)
+  })
+})
+
+describe('non-GPU accelerators and resource summaries', () => {
+  it('recognizes Neuron, TPU, and Gaudi without feeding GPU count keys', () => {
+    for (const k of ['aws.amazon.com/neuron', 'aws.amazon.com/neurondevice', 'aws.amazon.com/neuroncore', 'google.com/tpu', 'habana.ai/gaudi']) {
+      expect(isOtherAcceleratorKey(k)).toBe(true)
+      expect(isGpuCountKey(k)).toBe(false)
+      expect(isAcceleratorCountKey(k)).toBe(true)
+    }
+  })
+  it('detects positive accelerator resources and ignores zero/CPU-only maps', () => {
+    expect(hasPositiveAcceleratorResource({ cpu: '32', memory: '128Gi' })).toBe(false)
+    expect(hasPositiveAcceleratorResource({ cpu: '32', 'nvidia.com/gpu': '0' })).toBe(false)
+    expect(hasPositiveAcceleratorResource({ cpu: '32', 'nvidia.com/gpu': '4' })).toBe(true)
+    expect(hasPositiveAcceleratorResource({ 'nvidia.com/gpu.shared': '8' })).toBe(true)
+    expect(hasPositiveAcceleratorResource({ 'google.com/tpu': '4' })).toBe(true)
+    expect(getAcceleratorResourceSummary({ 'google.com/tpu': '4', 'nvidia.com/gpu': '2' }).map(e => e.key)).toEqual(['nvidia.com/gpu', 'google.com/tpu'])
   })
 })
 

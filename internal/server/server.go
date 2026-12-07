@@ -755,6 +755,9 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			// POST: creates a DeleteBackupRequest, the way Velero deletes a backup.
 			s.bindAction(r, http.MethodPost, "/velero/backups/{namespace}/{name}/delete", resourceactions.ActionVeleroBackupDelete, s.bindWrite(s.handleVeleroDeleteBackup))
 			r.Get("/velero/backups/{namespace}/{name}/deletion", s.handleVeleroBackupDeletion)
+			r.Get("/gpus/workspace", s.handleGPUsWorkspace)
+			r.Get("/gpus/devices", s.handleGPUsDevices)
+			r.Get("/gpus/workloads", s.handleGPUsWorkloads)
 
 			r.Get("/namespaces", s.handleNamespaces)
 			r.Get("/api-resources", s.handleAPIResources)
@@ -1709,6 +1712,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 
 		OpenObserveCollectorPresence: true,
 		OpenObserveLocalSetup:        true,
+		GPUWorkspace:                 true,
 	}
 }
 

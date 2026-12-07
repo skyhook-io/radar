@@ -1,0 +1,272 @@
+import { useQuery } from '@tanstack/react-query'
+import type { Certainty } from '@skyhook-io/k8s-ui'
+import type { WorkspaceKindCoverage } from '../components/workspace/coverage'
+import { getApiBase } from './config'
+import { fetchJSON, useRadarFeature } from './client'
+import { shouldRetryRadarQuery } from './radarFeatures'
+
+export type AcceleratorFamily = 'gpu' | 'accelerator'
+
+export type AcceleratorUnit =
+  | 'gpu'
+  | 'mig_slice'
+  | 'share'
+  | 'vgpu'
+  | 'dra_device'
+  | 'neuron_device'
+  | 'neuron_core'
+  | 'tpu_chip'
+  | 'gaudi_card'
+
+export type AcceleratorSharingMode =
+  | 'exclusive'
+  | 'mig'
+  | 'time_sliced'
+  | 'mps'
+  | 'hami'
+  | 'dra'
+  | 'unknown'
+
+export interface CountFact {
+  value: number | null
+  certainty: Certainty
+}
+
+export interface PhysicalGPUInventory {
+  total: CountFact
+  provableNodes: number
+  totalGpuNodes: number
+  unprovableNodes: number
+}
+
+export interface AcceleratorClass {
+  id: string
+  family: AcceleratorFamily
+  vendor: string
+  product: string
+  sharing: AcceleratorSharingMode
+  sharingFactor?: number
+  migProfile?: string
+  resourceKey: string
+  unit: AcceleratorUnit
+  unitLabel: string
+  nodes: CountFact
+  singleNodeName?: string
+  allocatable: CountFact
+  requested: CountFact
+  attentionCount: number
+}
+
+export interface GPUAttentionItem {
+  id: string
+  severity: string
+  reason: string
+  title: string
+  message?: string
+  kind: string
+  group?: string
+  namespace?: string
+  name: string
+  classId?: string
+  category: 'device' | 'workload'
+}
+
+export interface GPUDeviceRow {
+  id: string
+  nodeName: string
+  nodeAccessible: boolean
+  classId: string
+  family: AcceleratorFamily
+  vendor: string
+  product: string
+  sharing: AcceleratorSharingMode
+  sharingFactor?: number
+  migProfile?: string
+  resourceKey: string
+  unit: AcceleratorUnit
+  unitLabel: string
+  allocatable: CountFact
+  requested: CountFact
+  podCount: CountFact
+  nodeReady?: boolean | null
+  unschedulable?: boolean | null
+  issues: GPUAttentionItem[]
+}
+
+export interface GPUTelemetryStatus {
+  state: 'prometheus_unavailable' | 'exporter_absent' | 'configured_failed' | string
+  detail: string
+}
+
+export interface GPUWaitingSummary {
+  pendingGpuPods: CountFact
+  linkTarget: 'capacity' | 'workloads'
+}
+
+export interface GPUWorkloadsScopeSummary {
+  total: number
+  clusterTotal: number
+  lowerBound: boolean
+  selectedNamespaces: string[]
+}
+
+export interface GPUWorkspaceResponse {
+  context: string
+  generatedAt: string
+  discovered: boolean
+  discoverySources: string[]
+  onlyOtherAccelerators: boolean
+  capacityAccessible: boolean
+  forcedNamespace?: string
+  coverage: Record<string, WorkspaceKindCoverage>
+  physicalInventory: PhysicalGPUInventory
+  classes: AcceleratorClass[]
+  attention: GPUAttentionItem[]
+  attentionTotal: number
+  attentionLowerBound: boolean
+  deviceAttentionCount: number
+  workloadAttentionCount: number
+  waiting: GPUWaitingSummary
+  telemetry: GPUTelemetryStatus
+  workloadsInScope: GPUWorkloadsScopeSummary
+}
+
+export interface GPUDevicesResponse {
+  context: string
+  generatedAt: string
+  items: GPUDeviceRow[]
+  total: number
+  limit: number
+  offset: number
+  hasMore: boolean
+  classes: AcceleratorClass[]
+  coverage: Record<string, WorkspaceKindCoverage>
+  capacityAccessible: boolean
+}
+
+export interface GPUWorkloadRequestEntry {
+  classId?: string
+  product: string
+  sharing: AcceleratorSharingMode
+  resourceKey: string
+  unit: AcceleratorUnit
+  unitLabel: string
+  quantity: number
+}
+
+export interface GPUWorkloadRef {
+  kind: string
+  group?: string
+  namespace?: string
+  name: string
+}
+
+export interface GPUWorkloadRow {
+  id: string
+  ref: GPUWorkloadRef
+  podCount: number
+  runningPods: number
+  pendingPods: number
+  failedPods: number
+  status: 'running' | 'pending' | 'degraded' | 'failed'
+  requests: GPUWorkloadRequestEntry[]
+  nodes: string[]
+  nodeCount: number
+  issues: GPUAttentionItem[]
+}
+
+export interface GPUWorkloadsResponse {
+  context: string
+  generatedAt: string
+  items: GPUWorkloadRow[]
+  total: number
+  clusterTotal: number
+  limit: number
+  offset: number
+  hasMore: boolean
+  classes: AcceleratorClass[]
+  namespaces: string[]
+  forcedNamespace?: string
+  coverage: Record<string, WorkspaceKindCoverage>
+  capacityAccessible: boolean
+}
+
+export function useGPUWorkspace(
+  namespaces: string[] = [],
+  options?: { enabled?: boolean },
+) {
+  const { guard, gatedKey } = useRadarFeature('gpuWorkspace')
+  const base = getApiBase()
+  const nsKey = [...namespaces].sort().join(',')
+  return useQuery<GPUWorkspaceResponse>({
+    queryKey: ['gpus', 'workspace', base, nsKey, ...gatedKey],
+    queryFn: ({ signal }) =>
+      guard(() => {
+        const qs = nsKey ? `?namespaces=${encodeURIComponent(nsKey)}` : ''
+        return fetchJSON<GPUWorkspaceResponse>(`/gpus/workspace${qs}`, signal)
+      }),
+    enabled: options?.enabled ?? true,
+    staleTime: 10_000,
+    refetchInterval: 30_000,
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === base ? prev : undefined),
+    retry: shouldRetryRadarQuery,
+  })
+}
+
+export function useGPUDevices(
+  params: { classId?: string; q?: string; limit?: number; offset?: number },
+  options?: { enabled?: boolean },
+) {
+  const { guard, gatedKey } = useRadarFeature('gpuWorkspace')
+  const base = getApiBase()
+  const classId = params.classId?.trim() || ''
+  const q = params.q?.trim() || ''
+  const limit = params.limit ?? 50
+  const offset = params.offset ?? 0
+  return useQuery<GPUDevicesResponse>({
+    queryKey: ['gpus', 'devices', base, classId, q, limit, offset, ...gatedKey],
+    queryFn: ({ signal }) =>
+      guard(() => {
+        const qs = new URLSearchParams()
+        if (classId) qs.set('class', classId)
+        if (q) qs.set('q', q)
+        qs.set('limit', String(limit))
+        qs.set('offset', String(offset))
+        return fetchJSON<GPUDevicesResponse>(`/gpus/devices?${qs}`, signal)
+      }),
+    enabled: options?.enabled ?? true,
+    staleTime: 10_000,
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === base ? prev : undefined),
+    retry: shouldRetryRadarQuery,
+  })
+}
+
+export function useGPUWorkloads(
+  params: { namespaces: string[]; classId?: string; q?: string; limit?: number; offset?: number },
+  options?: { enabled?: boolean },
+) {
+  const { guard, gatedKey } = useRadarFeature('gpuWorkspace')
+  const base = getApiBase()
+  const nsKey = [...params.namespaces].sort().join(',')
+  const classId = params.classId?.trim() || ''
+  const q = params.q?.trim() || ''
+  const limit = params.limit ?? 50
+  const offset = params.offset ?? 0
+  return useQuery<GPUWorkloadsResponse>({
+    queryKey: ['gpus', 'workloads', base, nsKey, classId, q, limit, offset, ...gatedKey],
+    queryFn: ({ signal }) =>
+      guard(() => {
+        const qs = new URLSearchParams()
+        if (nsKey) qs.set('namespaces', nsKey)
+        if (classId) qs.set('class', classId)
+        if (q) qs.set('q', q)
+        qs.set('limit', String(limit))
+        qs.set('offset', String(offset))
+        return fetchJSON<GPUWorkloadsResponse>(`/gpus/workloads?${qs}`, signal)
+      }),
+    enabled: options?.enabled ?? true,
+    staleTime: 10_000,
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === base ? prev : undefined),
+    retry: shouldRetryRadarQuery,
+  })
+}

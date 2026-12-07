@@ -162,6 +162,34 @@ describe('ResourcesSidebar category workspaces', () => {
     expect(html).not.toContain('Resource kinds')
   })
 
+  it('renders a standalone non-API-group Integrations workspace without coupling to any CRD category', () => {
+    const html = renderToString(
+      <ResourcesSidebar
+        selectedKind={null}
+        onSelectedKindChange={() => {}}
+        apiResources={[deployment]}
+        resourceCounts={{ 'apps/Deployment': 3 }}
+        categoryWorkspaces={{
+          GPUs: {
+            label: 'GPUs',
+            count: 2,
+            destinations: [
+              { id: 'overview', label: 'Overview', active: true, onSelect: () => {} },
+              { id: 'devices', label: 'Devices', count: 1, onSelect: () => {} },
+              { id: 'workloads', label: 'Workloads', onSelect: () => {} },
+            ],
+          },
+        }}
+      />
+    )
+    expect(html).toContain('Integrations')
+    expect(html).toContain('>GPUs<')
+    expect(html).toContain('>Overview<')
+    expect(html).toContain('>Devices<')
+    expect(html).toContain('>Workloads<')
+    expect(html).not.toContain('Other kinds')
+  })
+
   it('highlights the destination whose kind is selected, and does not list that kind again under Other kinds', () => {
     const html = renderToString(
       <ResourcesSidebar
