@@ -8,7 +8,6 @@ import { TimeValue } from '../ui/ScheduleValue'
 import { SortableTh, TH_CLASS, type SortDir } from '../ui/SortableTh'
 import { Tooltip } from '../ui/Tooltip'
 import { TABLE_DENSITY } from '../ui/table-density'
-import type { StatusTone } from '../ui/status-tone'
 import type { ResourceCoverage } from '../../types/resource-coverage'
 import { getSeverityText } from '../../utils/badge-colors'
 import { boundedCountLabel } from '../../utils/resource-coverage'
@@ -19,7 +18,6 @@ import {
   sveltosClusterProfilesTooltip,
   type SveltosRegistrationOverview,
 } from './sveltos-display'
-import { SveltosStateFilter } from './SveltosStateFilter'
 
 const isConnected = (row: Pick<SveltosRegistrationOverview, 'registered' | 'ready' | 'disconnected'>) =>
   Boolean(row.registered && row.ready === true && !row.disconnected)
@@ -28,12 +26,12 @@ const isConnectionUnknown = (row: Pick<SveltosRegistrationOverview, 'registered'
   !row.registered || (row.ready == null && !row.disconnected)
 
 const filters = [
-  { state: 'disconnected', label: 'not connected', tone: 'unhealthy', matches: (row: SveltosRegistrationOverview) => Boolean(row.disconnected) },
-  { state: 'delivery', label: 'with delivery problems', tone: 'degraded', matches: (row: SveltosRegistrationOverview) => Boolean(row.hasDeliveryProblem) },
-  { state: 'ready', label: 'connected', tone: 'healthy', matches: (row: SveltosRegistrationOverview) => isConnected(row) },
-  { state: 'unknown', label: 'connection unknown', tone: 'unknown', matches: (row: SveltosRegistrationOverview) => isConnectionUnknown(row) },
-  { state: 'paused', label: 'paused', tone: 'neutral', matches: (row: SveltosRegistrationOverview) => Boolean(row.paused) },
-] as const satisfies readonly { state: string; label: string; tone: StatusTone; matches: (row: SveltosRegistrationOverview) => boolean }[]
+  { state: 'disconnected', matches: (row: SveltosRegistrationOverview) => Boolean(row.disconnected) },
+  { state: 'delivery', matches: (row: SveltosRegistrationOverview) => Boolean(row.hasDeliveryProblem) },
+  { state: 'ready', matches: (row: SveltosRegistrationOverview) => isConnected(row) },
+  { state: 'unknown', matches: (row: SveltosRegistrationOverview) => isConnectionUnknown(row) },
+  { state: 'paused', matches: (row: SveltosRegistrationOverview) => Boolean(row.paused) },
+] as const satisfies readonly { state: string; matches: (row: SveltosRegistrationOverview) => boolean }[]
 
 export type SveltosClusterFilterState = (typeof filters)[number]['state']
 
@@ -282,8 +280,6 @@ export function SveltosClusterTable({
     const mult = sort.dir === 'asc' ? 1 : -1
     return [...filtered].sort((a, b) => compareClusterRows(a, b, sort.key) * mult)
   }, [searched, activeFilter, sort])
-  const filterItems = filters.map(item => ({ ...item, count: searched.filter(item.matches).length }))
-    .filter(item => item.count || item.state === state)
   const showTruncationNote = Boolean(truncated)
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -300,12 +296,6 @@ export function SveltosClusterTable({
             className="h-8 w-full rounded-md border border-theme-border bg-theme-base pl-8 pr-3 text-sm text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:ring-1 focus:ring-accent/50"
           />
         </div>
-        <SveltosStateFilter
-          label="Filter by cluster state"
-          items={filterItems}
-          selected={state}
-          onSelect={next => setFilter(query, next)}
-        />
         {(query || state) && (
           <button type="button" onClick={() => setFilter('')} className="text-xs text-accent-text hover:underline">
             Clear filters

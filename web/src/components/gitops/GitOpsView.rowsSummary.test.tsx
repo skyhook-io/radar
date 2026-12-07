@@ -543,11 +543,13 @@ it('keeps Clusters and its filters through a scope refetch and a detail round tr
     expect(spokeB?.querySelector('a')?.getAttribute('href')).toBe(`/gitops/detail/sveltosclusters/fleet/spoke-b?apiGroup=${SVELTOS_CLUSTER_GROUP}&namespaces=fleet`)
     expect(spokeB?.textContent).toContain('1 failed')
     expect(spokeB?.textContent).toContain('1 blocked')
+    // No duplicate toolbar state filter chips below the KPI tiles.
+    expect(host.querySelector('[aria-label="Filter by cluster state"]')).toBeNull()
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search(), 'spoke-b')
       search().dispatchEvent(new Event('input', { bubbles: true }))
     })
-    await act(async () => button('1 with delivery problems')!.click())
+    await act(async () => button('2With delivery problems')!.click())
     expect(location()).toBe('/gitops?namespaces=fleet&view=clusters&q=spoke-b&state=delivery')
 
     // Scope refetch keeps filters and shows loading skeleton rather than false empty state.
@@ -557,7 +559,7 @@ it('keeps Clusters and its filters through a scope refetch and a detail round tr
     expect(host.textContent).not.toContain('No managed clusters found')
     await act(async () => releaseOtherScope!())
     await contains('fleet/spoke-b')
-    expect(button('1 with delivery problems')?.getAttribute('aria-pressed')).toBe('true')
+    expect(button('2With delivery problems')?.getAttribute('aria-pressed')).toBe('true')
 
     // Detail round trip preserves filters and returns to Clusters view.
     await act(async () => host.querySelector<HTMLAnchorElement>('tbody a')!.click())
@@ -567,7 +569,7 @@ it('keeps Clusters and its filters through a scope refetch and a detail round tr
     expect(location()).toBe('/gitops?view=clusters&q=spoke-b&state=delivery&namespaces=fleet')
     await contains('fleet/spoke-b')
     expect(search().value).toBe('spoke-b')
-    expect(button('1 with delivery problems')?.getAttribute('aria-pressed')).toBe('true')
+    expect(button('2With delivery problems')?.getAttribute('aria-pressed')).toBe('true')
   } finally {
     releaseOtherScope?.()
     await act(async () => root.unmount())

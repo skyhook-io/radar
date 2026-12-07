@@ -1440,6 +1440,8 @@ describe('SveltosRenderers', () => {
     expect(scHtml).toContain('Push mode')
     expect(scHtml).not.toContain('>Mode<')
     expect(scHtml).toContain('<span class="font-mono">v1.35.9</span>')
+    expect(scHtml).toContain('grid-cols-2')
+    expect(scHtml).not.toContain('grid-cols-4')
 
     const scFullHtml = renderToStaticMarkup(
       <SveltosClusterRenderer
@@ -1449,6 +1451,34 @@ describe('SveltosRenderers', () => {
       />,
     )
     expect(scFullHtml).toContain('<span class="font-mono">v1.35.9</span>')
+    // Fullscreen SveltosCluster lays out tiles on a fixed 4-column grid so 2 tiles take half width.
+    expect(scFullHtml).toContain('@[760px]/fs-overview:grid-cols-4')
+
+    // Dry-run profile labels the first KPI tile "Targets" (keeping "2 clusters"); Continuous keeps "Delivery".
+    const dryRunConflictHtml = renderToStaticMarkup(
+      <SveltosProfileRenderer
+        data={{ kind: 'ClusterProfile', metadata: { name: 'guardrails-next' } }}
+        facts={{
+          matchingCount: 2,
+          syncMode: 'DryRun',
+          modeNote: 'Dry run · nothing applied',
+          paused: false,
+          pauseAnnotationPresent: false,
+          pauseState: 'active',
+          specSummary: {},
+        }}
+        delivery={{
+          counts: { total: 2, wouldConflict: 2, attention: 2 },
+          worst: 'wouldConflict',
+          boardState: 'wouldConflict',
+          targetsTotal: 2,
+          targets: [],
+        }}
+      />,
+    )
+    expect(dryRunConflictHtml).toContain('>Targets<')
+    expect(dryRunConflictHtml).not.toContain('>Delivery<')
+    expect(dryRunConflictHtml).toContain('2 clusters')
 
     const longReason = 'Resources: health check failed for ConfigMap canary/kube-root-ca.crt: ready=nil\nsecond line'
     const profileClusterListHtml = renderToStaticMarkup(

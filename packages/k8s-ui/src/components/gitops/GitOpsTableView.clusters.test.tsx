@@ -44,16 +44,32 @@ it('shows the cluster mode with prepared rows, working state and search filters,
   const root = createRoot(host)
   const button = (label: string) => [...host.querySelectorAll('button')].find(el => el.textContent === label)!
   const props = { rows: [], counts: {}, onRowClick: () => {} }
+  let activeState: string | undefined
+  const renderTable = () => root.render(
+    <GitOpsTableView {...props} loading clusters={{
+      rows,
+      coverageStatus: 'complete',
+      summaryTiles: buildSveltosClusterSummaryTiles(rows, {
+        coverageStatus: 'complete',
+        activeState,
+        onSelectState: (next) => { activeState = next },
+        onClear: () => { activeState = undefined },
+      }),
+      render: (clusterRows, ref) => (
+        <SveltosClusterTable
+          rows={clusterRows}
+          coverageStatus="complete"
+          filter={{ query: '', state: activeState, onChange: (_q, nextState) => { activeState = nextState } }}
+          searchInputRef={ref}
+          renderCluster={({ ref }) => <a href={`/test/${ref.name}`}>{ref.namespace}/{ref.name}</a>}
+        />
+      ),
+    }} />,
+  )
   try {
     await act(async () => root.render(<GitOpsTableView {...props} />))
     expect(host.textContent).not.toContain('Clusters')
-    await act(async () => root.render(
-      <GitOpsTableView {...props} loading clusters={{
-        rows, coverageStatus: 'complete',
-        render: (clusterRows, ref) => <SveltosClusterTable rows={clusterRows} coverageStatus="complete" searchInputRef={ref}
-          renderCluster={({ ref }) => <a href={`/test/${ref.name}`}>{ref.namespace}/{ref.name}</a>} />,
-      }} />,
-    ))
+    await act(async () => renderTable())
     expect(host.textContent).toContain('Clusters2')
     await act(async () => button('Clusters2').click())
     expect([...host.querySelectorAll('tbody a')].map(link => link.textContent)).toEqual(['fleet/spoke-b', 'fleet/spoke-a'])
@@ -62,9 +78,22 @@ it('shows the cluster mode with prepared rows, working state and search filters,
     expect(host.textContent).toContain('1 blocked')
     expect(host.textContent).not.toContain('Search applications')
     expect(host.textContent).toContain('Not ready')
-    await act(async () => button('1 not connected').click())
+    // Duplicate toolbar state chips are dropped in favour of the header KPI tiles.
+    expect(host.querySelector('[aria-label="Filter by cluster state"]')).toBeNull()
+    await act(async () => button('1Not connected').click())
+    await act(async () => renderTable())
     expect([...host.querySelectorAll('tbody a')].map(link => link.textContent)).toEqual(['fleet/spoke-b'])
-    await act(async () => button('1 not connected').click())
+    await act(async () => button('1Not connected').click())
+    await act(async () => renderTable())
+    // Re-render with local query state so search input can filter directly.
+    await act(async () => root.render(
+      <GitOpsTableView {...props} loading mode="clusters" clusters={{
+        rows,
+        coverageStatus: 'complete',
+        render: (clusterRows, ref) => <SveltosClusterTable rows={clusterRows} coverageStatus="complete" searchInputRef={ref}
+          renderCluster={({ ref }) => <a href={`/test/${ref.name}`}>{ref.namespace}/{ref.name}</a>} />,
+      }} />,
+    ))
     const search = host.querySelector<HTMLInputElement>('input[aria-label="Filter managed clusters"]')!
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'tier=1')

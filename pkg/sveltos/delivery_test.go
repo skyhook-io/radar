@@ -1442,14 +1442,14 @@ func TestDryRunPlanConflictsClassifyAsWouldConflict(t *testing.T) {
 			t.Fatalf("previous plan classified as wouldConflict: board=%q state=%q counts=%+v", dPrev.BoardState, findTarget(t, dPrev, "spoke-a").Detail.State, dPrev.Counts)
 		}
 
-		// Newer profile generation without report observedGeneration (mayPredateProfile).
+		// Generation > 1 with matching specs still counts conflicts: ClusterReports carry no profile-generation field.
 		pGen2 := mkProfile("DryRun")
 		pGen2.SetGeneration(2)
-		dMayPredate := ReadDeliveryWithOptions(pGen2, sums, fleetRead, DeliveryOptions{
+		dGen2 := ReadDeliveryWithOptions(pGen2, sums, fleetRead, DeliveryOptions{
 			Reports: []*unstructured.Unstructured{oneConflict},
 		})
-		if dMayPredate.Counts.WouldConflict != 0 || dMayPredate.BoardState != StateDryRun || findTarget(t, dMayPredate, "spoke-a").Detail.State != StateDryRun {
-			t.Fatalf("mayPredateProfile plan classified as wouldConflict: state=%q counts=%+v", findTarget(t, dMayPredate, "spoke-a").Detail.State, dMayPredate.Counts)
+		if dGen2.Counts.WouldConflict != 1 || dGen2.BoardState != StateWouldConflict || findTarget(t, dGen2, "spoke-a").Detail.State != StateWouldConflict {
+			t.Fatalf("gen2 matching-spec plan = state:%q board:%q counts:%+v, want wouldConflict", findTarget(t, dGen2, "spoke-a").Detail.State, dGen2.BoardState, dGen2.Counts)
 		}
 	})
 

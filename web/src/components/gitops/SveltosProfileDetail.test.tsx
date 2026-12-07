@@ -2329,7 +2329,43 @@ it('labels dry-run profile header freshness as Last evaluated and titles the Pla
   expect(markup).toContain('Last evaluated')
   expect(markup).not.toContain('Last applied')
   expect(markup).toContain('Per-cluster plans')
+  // Clean dry-run profile header shows "Dry run" once (no duplicate beside the state badge).
+  const cleanHeader = new DOMParser().parseFromString(markup, 'text/html').querySelector('h1')?.parentElement?.textContent ?? ''
+  expect(cleanHeader.match(/Dry run/g)).toHaveLength(1)
   client.clear()
+
+  // Dry-run profile with Would conflict shows a neutral "Dry run" badge next to "Would conflict" in the header.
+  const conflictClient = createTestClient(true)
+  conflictClient.setQueryData(
+    ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'guardrails-next', '', '', 50, '', ''],
+    {
+      pages: [
+        makeDetail({
+          name: 'guardrails-next',
+          syncMode: 'DryRun',
+          worst: 'wouldConflict',
+          boardState: 'wouldConflict',
+          deliveryLabel: 'Dry run · 1 would conflict',
+          counts: { total: 1, wouldConflict: 1, attention: 1 },
+          targetCount: 1,
+          targetsTotal: 1,
+          targets: [{ ref: targetRef, state: 'wouldConflict', features: [] }],
+        }),
+      ],
+      pageParams: [0],
+    },
+  )
+  const conflictMarkup = renderToStaticMarkup(
+    <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/guardrails-next?apiGroup=${group}`]}>
+      <QueryClientProvider client={conflictClient}>
+        <GitOpsView namespaces={[]} onOpenResource={vi.fn()} />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  )
+  const conflictHeader = new DOMParser().parseFromString(conflictMarkup, 'text/html').querySelector('h1')?.parentElement?.textContent ?? ''
+  expect(conflictHeader).toContain('Would conflict')
+  expect(conflictHeader.match(/Dry run/g)).toHaveLength(1)
+  conflictClient.clear()
 })
 
 it('keeps per-cluster plan rows collapsed when the summary card reports the same plan on every cluster', async () => {

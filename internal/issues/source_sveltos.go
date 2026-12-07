@@ -7,7 +7,9 @@ import (
 	"time"
 
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/sveltos"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -66,11 +68,11 @@ func findWatchedSveltosGVR(p Provider, kind string) (schema.GroupVersionResource
 }
 
 func listSyncedDynamicNS(p Provider, gvr schema.GroupVersionResource, ns string) ([]*unstructured.Unstructured, bool) {
-	items, err := p.ListDynamic(gvr, ns)
-	if err != nil {
+	if sp, ok := p.(dynamicSyncProvider); ok && !sp.DynamicNamespaceSynced(gvr, ns) {
 		return nil, false
 	}
-	if sp, ok := p.(dynamicSyncProvider); ok && !sp.DynamicNamespaceSynced(gvr, ns) {
+	items, err := p.ListDynamic(gvr, ns)
+	if err != nil {
 		return nil, false
 	}
 	return items, true
@@ -415,13 +417,20 @@ type sveltosReportProvider interface {
 	sveltosClusterReportGVR() (schema.GroupVersionResource, bool)
 }
 
+func reportListGapReason(err error) issuesapi.UncheckedReason {
+	if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
+		return issuesapi.UncheckedReasonCollectorAccessDenied
+	}
+	return issuesapi.UncheckedReasonReadFailed
+}
+
 // detectSveltosPlanConflictIssues raises SveltosWouldConflict on a dry-run
 // ClusterSummary when both its owning profile's current syncMode and the
 // summary's recorded syncMode are DryRun and its current ClusterReport reports
 // any Conflict action. When ClusterReport is installed but not yet watched in a
 // dry-run summary's namespace, listing it kicks off the dynamic cache watch and
-// skips until synced.
-func detectSveltosPlanConflictIssues(p Provider, sumGVR schema.GroupVersionResource, summaries []*unstructured.Unstructured) []Issue {
+// records the read as unchecked for that summary until synced.
+func detectSveltosPlanConflictIssues(p Provider, f Filters, sumGVR schema.GroupVersionResource, summaries []*unstructured.Unstructured, unchecked *uncheckedSet) []Issue {
 	if len(summaries) == 0 {
 		return nil
 	}
@@ -470,6 +479,7 @@ func detectSveltosPlanConflictIssues(p Provider, sumGVR schema.GroupVersionResou
 	type repNSRead struct {
 		index *sveltos.ReportIndex
 		ok    bool
+		gap   issuesapi.UncheckedReason
 	}
 	repByNS := make(map[string]repNSRead)
 	repDiscoveryTried := hasRep
@@ -486,10 +496,36 @@ func detectSveltosPlanConflictIssues(p Provider, sumGVR schema.GroupVersionResou
 		if r, ok := repByNS[ns]; ok {
 			return r
 		}
-		items, ok := listSyncedDynamicNS(p, repGVR, ns)
+		// Start a cold ClusterReport watch separately from listSyncedDynamicNS
+		// so the synced-before-list check never sees a half-synced snapshot.
+		if sp, hasSync := p.(dynamicSyncProvider); hasSync && !sp.DynamicNamespaceSynced(repGVR, ns) {
+			if _, err := p.ListDynamic(repGVR, ns); err != nil {
+				r := repNSRead{gap: reportListGapReason(err)}
+				repByNS[ns] = r
+				return r
+			}
+			if !sp.DynamicNamespaceSynced(repGVR, ns) {
+				gap := issuesapi.UncheckedReasonSyncPending
+				if rp, ok := p.(dynamicReadinessProvider); ok {
+					if syncGap := rp.dynamicSyncGap(repGVR, []string{ns}); syncGap != "" {
+						gap = syncGap
+					}
+				}
+				r := repNSRead{gap: gap}
+				repByNS[ns] = r
+				return r
+			}
+		}
+		items, err := p.ListDynamic(repGVR, ns)
+		if err != nil {
+			r := repNSRead{gap: reportListGapReason(err)}
+			repByNS[ns] = r
+			return r
+		}
 		var r repNSRead
-		if ok && len(items) > 0 {
-			r = repNSRead{index: sveltos.IndexReports(items), ok: true}
+		r.ok = true
+		if len(items) > 0 {
+			r.index = sveltos.IndexReports(items)
 		}
 		repByNS[ns] = r
 		return r
@@ -509,11 +545,33 @@ func detectSveltosPlanConflictIssues(p Provider, sumGVR schema.GroupVersionResou
 			continue
 		}
 		var ownerProf *unstructured.Unstructured
+		var ownerRead EvidenceRead
 		switch ownerKind {
 		case "ClusterProfile":
 			ownerProf = loadClusterProfile(ownerUID)
+			res := cpGVR.Resource
+			if res == "" {
+				res = "clusterprofiles"
+			}
+			ownerRead = EvidenceRead{
+				Group:    sveltos.ConfigGroup,
+				Resource: res,
+				Verb:     "list",
+				Exact:    true,
+			}
 		case "Profile":
 			ownerProf = loadProfile(ownerNS, ownerUID)
+			res := profGVR.Resource
+			if res == "" {
+				res = "profiles"
+			}
+			ownerRead = EvidenceRead{
+				Group:     sveltos.ConfigGroup,
+				Resource:  res,
+				Namespace: ns,
+				Verb:      "list",
+				Exact:     true,
+			}
 		}
 		if ownerProf == nil {
 			continue
@@ -521,8 +579,26 @@ func detectSveltosPlanConflictIssues(p Provider, sumGVR schema.GroupVersionResou
 		if mode, _, _ := unstructured.NestedString(ownerProf.Object, "spec", "syncMode"); mode != "DryRun" {
 			continue
 		}
+		sumRead := EvidenceRead{
+			Group:     sveltos.ConfigGroup,
+			Resource:  sumGVR.Resource,
+			Namespace: ns,
+			Verb:      "list",
+			Exact:     true,
+		}
 		r := reportsIn(ns)
-		if !r.ok || r.index == nil {
+		if !r.ok {
+			if r.gap != "" && (f.CanReadEvidence == nil || (f.CanReadEvidence(sumRead) && f.CanReadEvidence(ownerRead))) {
+				unchecked.addFor(
+					issuesapi.UncheckedSourceCustomResources,
+					r.gap,
+					issuesapi.UncheckedKind{Group: sveltos.ConfigGroup, Kind: "ClusterReport"},
+					[]Ref{{Group: sumGVR.Group, Kind: "ClusterSummary", Namespace: ns, Name: sum.GetName()}},
+				)
+			}
+			continue
+		}
+		if r.index == nil {
 			continue
 		}
 		findings := sveltos.EvaluateSummaryPlanIssuesIndexed(ownerProf, sum, r.index)
@@ -533,16 +609,9 @@ func detectSveltosPlanConflictIssues(p Provider, sumGVR schema.GroupVersionResou
 		for _, f := range findings {
 			iss := newConditionIssue(sumGVR, "ClusterSummary", ns, sum.GetName(), SeverityWarning,
 				f.Reason, aicontext.RedactSecrets(f.Message), time.Time{}, false, f.Fingerprint, created)
-			// Match REST's structure-only ClusterReport access rule: callers
-			// authorized to list ClusterSummaries in ns see plan actions and
-			// object identities without a direct clusterreports grant.
-			iss.RequiredReads = []EvidenceRead{{
-				Group:     sveltos.ConfigGroup,
-				Resource:  sumGVR.Resource,
-				Namespace: ns,
-				Verb:      "list",
-				Exact:     true,
-			}}
+			// Match REST's structure-only ClusterReport access rule while gating
+			// on the owner profile whose current spec this finding depends on.
+			iss.RequiredReads = []EvidenceRead{sumRead, ownerRead}
 			out = append(out, iss)
 		}
 	}

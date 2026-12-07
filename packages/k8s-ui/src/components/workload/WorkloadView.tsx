@@ -66,7 +66,7 @@ import {
   type EditableYamlViewProps,
 } from '../shared/EditableYamlView'
 import { ResourceRendererDispatch, getResourceStatus, diagnoseHealthHint, type DiagnoseHealthHint, type RendererOverrides } from '../shared/ResourceRendererDispatch'
-import { sveltosHeaderLink, type SveltosResourceFacts } from '../gitops/sveltos-display'
+import { isSveltosProfileKind, sveltosHeaderLink, type SveltosResourceFacts } from '../gitops/sveltos-display'
 import type { ScalerDiagnosis } from '../resources/renderers/WorkloadRenderer'
 import { DetailShell, type DetailShellTab } from '../shared/DetailShell'
 import { gitOpsOwnerKindLabel, HelmManagedByChip, ManagedByChip, type HelmOwnerRef } from '../shared/ManagedByChip'
@@ -1019,6 +1019,12 @@ export function WorkloadView({
   const status = resourceGone
     ? { text: 'Deleted', color: 'status-unknown' }
     : rolloutDisplay?.status ?? getResourceStatus(apiKind, resource, sveltos)
+  const sveltosDryRunBadge = !resourceGone &&
+    isSveltosProfileKind(apiKind, apiVersionToGroup(resource?.apiVersion)) &&
+    (sveltos?.profile?.syncMode === 'DryRun' || resource?.spec?.syncMode === 'DryRun') &&
+    status?.text !== 'Dry run' && (
+      <Badge severity="neutral" className="whitespace-nowrap">Dry run</Badge>
+    )
   // The host's actions, and the host's renderers with their per-container
   // terminal, logs, scale and env controls, would act on an object that no
   // longer exists. The plain renderers show the last copy without them.
@@ -1194,6 +1200,7 @@ export function WorkloadView({
                 </span>
               )}
               {!resourceGone && crossplaneResource && <CrossplanePauseChip state={getCrossplanePauseState(resource)} />}
+              {sveltosDryRunBadge}
               {deploymentPausedBadge}
               {workflowShutdownBadge}
             </div>
@@ -1259,13 +1266,10 @@ export function WorkloadView({
                 <span className="text-xs text-theme-text-tertiary truncate">{namespace}</span>
               )}
             </div>
-            {(showGitOpsChip || helmOwner || headerManagerLinks || (headerGitOpsLink && onNavigateGitOpsPath) || onOpenLiveTraffic) && (
+            {(showGitOpsChip || helmOwner || headerManagerLinks || onOpenLiveTraffic) && (
               <div className="mt-1 flex flex-wrap items-center gap-1.5">
                 {showGitOpsChip && <ManagedByChip manager={manager} owner={gitopsOwner} status={gitOpsOwnerStatus} verified={gitOpsOwnerVerified} pending={gitOpsOwnerPending} source={gitOpsOwnerSource} listing={listing} onOpen={onOpenGitOpsResource} onOpenPath={onNavigateGitOpsPath} />}
                 {helmOwner && <HelmManagedByChip manager={manager} owner={helmOwner} source={helmOwnerSource} onOpen={onOpenHelmRelease} />}
-                {headerGitOpsLink && onNavigateGitOpsPath && (
-                  <OpenInGitOpsChip label={headerGitOpsLink.label} onClick={() => onNavigateGitOpsPath(headerGitOpsLink.path)} />
-                )}
                 {headerManagerLinks}
                 {onOpenLiveTraffic && <LiveTrafficChip onClick={onOpenLiveTraffic} />}
               </div>
@@ -1282,7 +1286,16 @@ export function WorkloadView({
             showYaml={showYaml}
             onToggleYaml={drawerSummary ? undefined : () => switchView(!showYaml)}
             {...actionsBarPropsForState}
-            leadingActions={headerActions}
+            leadingActions={
+              (headerGitOpsLink && onNavigateGitOpsPath) || headerActions ? (
+                <>
+                  {headerGitOpsLink && onNavigateGitOpsPath && (
+                    <OpenInGitOpsChip label={headerGitOpsLink.label} onClick={() => onNavigateGitOpsPath(headerGitOpsLink.path)} />
+                  )}
+                  {headerActions}
+                </>
+              ) : undefined
+            }
           />
         </div>
 
@@ -1500,6 +1513,7 @@ export function WorkloadView({
               </span>
             )}
             {!resourceGone && crossplaneResource && <CrossplanePauseChip state={getCrossplanePauseState(resource)} />}
+            {sveltosDryRunBadge}
             {deploymentPausedBadge}
             {workflowShutdownBadge}
             {!resourceGone && statusNote}
@@ -1927,7 +1941,7 @@ function OpenInGitOpsChip({ label, onClick }: { label: string; onClick: () => vo
       <button
         type="button"
         onClick={onClick}
-        className="inline-flex items-center gap-1 rounded border border-skyhook-500/40 bg-skyhook-500/10 px-1.5 py-0.5 text-[11px] font-medium text-skyhook-500 hover:bg-skyhook-500/20 transition-colors"
+        className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-skyhook-500/40 bg-skyhook-500/10 px-1.5 py-0.5 text-[11px] font-medium text-skyhook-500 hover:bg-skyhook-500/20 transition-colors"
       >
         {label}
         <ArrowRight className="h-3 w-3 shrink-0" />

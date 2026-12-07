@@ -512,10 +512,14 @@ export function SveltosProfileDetail({
   const cleanupTotal = detail ? (detail.cleanupTotal ?? detail.cleanup.length) : 0
   const title = namespace ? `${namespace}/${name}` : name
 
+  const showingStateBadge = Boolean(worstState && !detail?.targetsNotEvaluated && !detail?.deletionTimestamp)
   const headerBadges = detail ? (
     <>
-      {worstState && !detail.targetsNotEvaluated && !detail.deletionTimestamp && (
+      {showingStateBadge && worstState && (
         <SveltosTargetBadge state={worstState} />
+      )}
+      {isDryRun && !(showingStateBadge && worstState === 'dry-run') && (
+        <Badge severity="neutral" size="sm">Dry run</Badge>
       )}
       {detail.rolloutHaltedBy && detail.rolloutHaltedBy.length > 0 && (
         <Badge severity="alert" size="sm">Rollout halted</Badge>

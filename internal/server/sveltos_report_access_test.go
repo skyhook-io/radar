@@ -8,15 +8,18 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/sveltos"
 )
@@ -382,12 +385,12 @@ func TestProxyAuth_SveltosWouldConflictCoverageAndIssueAccess(t *testing.T) {
 		}
 	}
 
-	seedViewer := func(t *testing.T, summaries, reports bool) *Server {
+	seedViewer := func(t *testing.T, profiles, summaries, reports bool) *Server {
 		t.Helper()
 		srv := newProxyAuthServer(t)
 		perms := &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}}
-		perms.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", true)
-		perms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", true)
+		perms.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", profiles)
+		perms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", profiles)
 		for _, ns := range []string{"", "fleet"} {
 			for _, verb := range []string{"list", "get"} {
 				perms.SetCanI(verb, sveltos.ConfigGroup, "clustersummaries", ns, summaries)
@@ -399,22 +402,28 @@ func TestProxyAuth_SveltosWouldConflictCoverageAndIssueAccess(t *testing.T) {
 		return srv
 	}
 
-	t.Run("A1: summary reader without clusterreports sees SveltosWouldConflict; caller without either does not", func(t *testing.T) {
-		summaryOnly := seedViewer(t, true, false)
-		w := serveSveltosGet(summaryOnly.Handler(), "/api/issues/resource/ClusterSummary/fleet/guardrails-next-sveltos-spoke-a?group=config.projectsveltos.io", "viewer", "", "same-origin")
+	t.Run("summary+profile reader without clusterreports sees SveltosWouldConflict; missing summary or owner profile hides it", func(t *testing.T) {
+		summaryAndProfile := seedViewer(t, true, true, false)
+		w := serveSveltosGet(summaryAndProfile.Handler(), "/api/issues/resource/ClusterSummary/fleet/guardrails-next-sveltos-spoke-a?group=config.projectsveltos.io", "viewer", "", "same-origin")
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"SveltosWouldConflict"`) {
-			t.Fatalf("summary-only reader status=%d body=%s, want SveltosWouldConflict", w.Code, w.Body.String())
+			t.Fatalf("summary+profile reader status=%d body=%s, want SveltosWouldConflict", w.Code, w.Body.String())
 		}
 
-		neither := seedViewer(t, false, false)
+		noOwnerProfile := seedViewer(t, false, true, true)
+		wNoProfile := serveSveltosGet(noOwnerProfile.Handler(), "/api/issues/resource/ClusterSummary/fleet/guardrails-next-sveltos-spoke-a?group=config.projectsveltos.io", "viewer", "", "same-origin")
+		if wNoProfile.Code != http.StatusOK || strings.Contains(wNoProfile.Body.String(), `"SveltosWouldConflict"`) {
+			t.Fatalf("caller without owner ClusterProfile access status=%d body=%s, want no SveltosWouldConflict", wNoProfile.Code, wNoProfile.Body.String())
+		}
+
+		neither := seedViewer(t, true, false, false)
 		wDenied := serveSveltosGet(neither.Handler(), "/api/issues/resource/ClusterSummary/fleet/guardrails-next-sveltos-spoke-a?group=config.projectsveltos.io", "viewer", "", "same-origin")
 		if wDenied.Code != http.StatusOK || strings.Contains(wDenied.Body.String(), `"SveltosWouldConflict"`) {
 			t.Fatalf("caller without summary or report access status=%d body=%s, want no SveltosWouldConflict", wDenied.Code, wDenied.Body.String())
 		}
 	})
 
-	t.Run("A3: denied ClusterReport conflict read records clusterreports coverage gap on overview, profile detail, and cluster detail", func(t *testing.T) {
-		deniedReports := seedViewer(t, false, false)
+	t.Run("denied ClusterReport conflict read records clusterreports coverage gap on overview, profile detail, and cluster detail", func(t *testing.T) {
+		deniedReports := seedViewer(t, true, false, false)
 
 		// Overview (profiles + registrations).
 		wOv := serveSveltosGet(deniedReports.Handler(), "/api/sveltos/overview?include=profiles,registrations", "viewer", "", "same-origin")
@@ -478,4 +487,93 @@ func TestProxyAuth_SveltosWouldConflictCoverageAndIssueAccess(t *testing.T) {
 			t.Fatalf("ReadSveltosClustersRollup clusterreports coverage = %+v, want partial user_forbidden", cov)
 		}
 	})
+}
+
+func TestSveltosResourceIssuesReportsUncheckedClusterReport(t *testing.T) {
+	addPackageNamespaces(t, "fleet")
+	cpGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clusterprofiles"}
+	sumGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clustersummaries"}
+	repGVR := sveltosClusterReportGVR
+	cpUID := types.UID("cp-gn-unchecked")
+
+	cp := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "guardrails-next", "uid": string(cpUID)},
+		"spec":       map[string]any{"syncMode": "DryRun"},
+	}}
+	sum := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1",
+		"kind":       "ClusterSummary",
+		"metadata": map[string]any{
+			"name": "guardrails-next-sveltos-spoke-a", "namespace": "fleet",
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile", "name": "guardrails-next", "uid": string(cpUID),
+			}},
+		},
+		"spec": map[string]any{
+			"clusterNamespace":   "fleet",
+			"clusterName":        "spoke-a",
+			"clusterType":        "Sveltos",
+			"clusterProfileSpec": map[string]any{"syncMode": "DryRun"},
+		},
+		"status": map[string]any{
+			"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioning"}},
+		},
+	}}
+
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		cpGVR:  "ClusterProfileList",
+		sumGVR: "ClusterSummaryList",
+		repGVR: "ClusterReportList",
+		{Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices"}: "EndpointSliceList",
+	}, cp, sum)
+	dyn.PrependReactor("list", "clusterreports", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: sveltos.ConfigGroup, Resource: "clusterreports"}, "", nil)
+	})
+	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
+		{Group: cpGVR.Group, Version: cpGVR.Version, Kind: "ClusterProfile", Name: cpGVR.Resource, Namespaced: false, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+		{Group: sumGVR.Group, Version: sumGVR.Version, Kind: "ClusterSummary", Name: sumGVR.Resource, Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+		{Group: repGVR.Group, Version: repGVR.Version, Kind: "ClusterReport", Name: repGVR.Resource, Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+	dc := k8s.GetDynamicResourceCache()
+	for _, gvr := range []schema.GroupVersionResource{cpGVR, sumGVR} {
+		if err := dc.EnsureWatching(gvr); err != nil {
+			t.Fatal(err)
+		}
+		if !dc.WaitForSync(gvr, 5*time.Second) {
+			t.Fatalf("%s cache did not sync", gvr.Resource)
+		}
+	}
+
+	srv := newProxyAuthServer(t)
+	perms := &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}}
+	perms.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", true)
+	perms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", true)
+	for _, ns := range []string{"", "fleet"} {
+		for _, verb := range []string{"list", "get"} {
+			perms.SetCanI(verb, sveltos.ConfigGroup, "clustersummaries", ns, true)
+		}
+	}
+	srv.seedUserPerms("viewer", nil, perms)
+
+	w := serveSveltosGet(srv.Handler(), "/api/issues/resource/ClusterSummary/fleet/guardrails-next-sveltos-spoke-a?group=config.projectsveltos.io&coverage=1", "viewer", "", "same-origin")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp ResourceIssuesResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(resp.Issues) != 0 {
+		t.Fatalf("issues = %+v, want empty", resp.Issues)
+	}
+	if len(resp.Unchecked) != 1 || resp.Unchecked[0].Source != issuesapi.UncheckedSourceCustomResources ||
+		resp.Unchecked[0].Reason != issuesapi.UncheckedReasonCollectorAccessDenied ||
+		len(resp.Unchecked[0].Kinds) != 1 || resp.Unchecked[0].Kinds[0].Kind != "ClusterReport" {
+		t.Fatalf("unchecked_sources = %+v, want collector_access_denied for ClusterReport", resp.Unchecked)
+	}
 }

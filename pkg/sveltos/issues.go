@@ -497,7 +497,7 @@ func EvaluateSummaryPlanIssuesIndexed(profile, summary *unstructured.Unstructure
 	}
 	ownedReports := reports.byOwner[ownerUID]
 	rep := reportForTarget(profile, ownedReports, targetRef.Key(), targetRef, summary)
-	if rep == nil || planIsStale(profile, summary, rep) {
+	if rep == nil || planSpecMismatch(profile, summary) {
 		return nil
 	}
 	planConflicts := extractPlanConflicts(rep)

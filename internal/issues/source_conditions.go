@@ -177,7 +177,7 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 		}
 		if gvr.Group == sveltos.ConfigGroup && kind == "ClusterSummary" {
 			out = append(out, detectSveltosTargetBlockedIssues(p, gvr, items, time.Now())...)
-			out = append(out, detectSveltosPlanConflictIssues(p, gvr, items)...)
+			out = append(out, detectSveltosPlanConflictIssues(p, f, gvr, items, unchecked)...)
 		}
 
 		for _, u := range items {

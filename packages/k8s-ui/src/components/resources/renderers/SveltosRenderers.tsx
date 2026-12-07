@@ -429,7 +429,7 @@ export function SveltosProfileRenderer({
         <>
           <SveltosTile
             fullscreen={expanded}
-            label="Delivery"
+            label={isDryRun ? 'Targets' : 'Delivery'}
             badge={
               deliveryState && !(isDryRun && deliveryState === 'dry-run') ? (
                 <Badge severity={SVELTOS_STATE_TONE[deliveryState].badge} size="sm">
@@ -789,7 +789,7 @@ export function SveltosClusterRenderer({
 
   const glance = (
     <div className="space-y-2">
-      <SveltosTileGrid fullscreen={expanded} columns={2}>
+      <SveltosTileGrid fullscreen={expanded} columns={4}>
         <SveltosTile
           fullscreen={expanded}
           label="Connection"

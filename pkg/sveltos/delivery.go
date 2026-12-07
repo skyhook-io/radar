@@ -362,7 +362,7 @@ func evaluateTarget(
 	// while target classification uses the combined profile/summary dry-run state.
 	helmDetails, conflicts := evaluateHelmReleases(summary, effective, summaryDryRun, redact)
 	var planConflicts []planConflict
-	if profileDryRun && summaryDryRun && report != nil && !planIsStale(profile, summary, report) {
+	if profileDryRun && summaryDryRun && report != nil && !planSpecMismatch(profile, summary) {
 		planConflicts = extractPlanConflicts(report)
 	}
 	hasConflicts := len(conflicts) > 0 || len(planConflicts) > 0

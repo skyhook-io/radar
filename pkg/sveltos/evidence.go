@@ -639,22 +639,21 @@ func ReadPlanWithDetail(
 	return plan
 }
 
-func planStaleness(profile, summary, report *unstructured.Unstructured) (previous, mayPredate bool) {
-	if profile != nil && summary != nil {
-		profileSpec := nestedMap(profile.Object, "spec")
-		if specCopy := nestedMap(summary.Object, "spec", "clusterProfileSpec"); specCopy != nil && !specsEqual(specCopy, profileSpec) {
-			previous = true
-		}
+func planSpecMismatch(profile, summary *unstructured.Unstructured) bool {
+	if profile == nil || summary == nil {
+		return false
 	}
+	profileSpec := nestedMap(profile.Object, "spec")
+	specCopy := nestedMap(summary.Object, "spec", "clusterProfileSpec")
+	return specCopy != nil && !specsEqual(specCopy, profileSpec)
+}
+
+func planStaleness(profile, summary, report *unstructured.Unstructured) (previous, mayPredate bool) {
+	previous = planSpecMismatch(profile, summary)
 	if !previous && profile != nil && isClusterReportObject(report) {
 		mayPredate = planMayPredateProfileChange(profile, report)
 	}
 	return previous, mayPredate
-}
-
-func planIsStale(profile, summary, report *unstructured.Unstructured) bool {
-	previous, mayPredate := planStaleness(profile, summary, report)
-	return previous || mayPredate
 }
 
 // planMayPredateProfileChange reports whether report cannot be proven current

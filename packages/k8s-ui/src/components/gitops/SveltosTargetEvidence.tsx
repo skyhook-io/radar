@@ -350,7 +350,7 @@ export function SveltosTargetEvidence({
                 </p>
               )}
               {entries.length > 0 && (
-                <ul className="space-y-1">
+                <ul className="space-y-2">
                   {entries.map((entry, index) => <SveltosPlanEntryRow key={index} entry={entry} />)}
                 </ul>
               )}
@@ -588,7 +588,7 @@ export function SveltosPlanOverview({
                   )}
 
                   {entries.length > 0 ? (
-                    <ul className="space-y-1.5 border-t border-theme-border-subtle pt-2.5">
+                    <ul className="space-y-2.5 border-t border-theme-border-subtle pt-2.5">
                       {entries.map((entry, entryIndex) => (
                         <SveltosPlanEntryRow key={`${entry.source}/${entry.action}/${entry.kind}/${entry.namespace ?? ''}/${entry.name}/${entryIndex}`} entry={entry} />
                       ))}

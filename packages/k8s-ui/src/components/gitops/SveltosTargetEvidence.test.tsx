@@ -203,6 +203,7 @@ describe('SveltosTargetEvidence', () => {
     expect(html).toContain('Delete')
     expect(html).toContain('apps/obsolete')
     expect(html).not.toContain('Withheld diffs were excluded')
+    expect(html).toContain('space-y-2.5 border-t border-theme-border-subtle pt-2.5')
   })
 
   it('groups unchanged reports without inferring that the dry run found no changes', () => {

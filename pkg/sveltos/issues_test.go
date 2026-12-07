@@ -546,6 +546,13 @@ func TestEvaluateSummaryPlanIssues(t *testing.T) {
 		t.Fatalf("stale report = %+v, want nil", got)
 	}
 
+	// Generation 2 with matching specs and a Conflict report -> SveltosWouldConflict.
+	gen2Profile := mkProfile("DryRun")
+	gen2Profile.SetGeneration(2)
+	if got := EvaluateSummaryPlanIssues(gen2Profile, mkSummary("DryRun", nil), []*unstructured.Unstructured{conflictReport}); len(got) != 1 || got[0].Reason != "SveltosWouldConflict" {
+		t.Fatalf("gen2 matching specs = %+v, want 1 SveltosWouldConflict", got)
+	}
+
 	// No ClusterReport -> nil.
 	if got := EvaluateSummaryPlanIssues(mkProfile("DryRun"), mkSummary("DryRun", nil), nil); len(got) != 0 {
 		t.Fatalf("no reports = %+v, want nil", got)
