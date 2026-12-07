@@ -880,15 +880,49 @@ it('shows shared header breadcrumbs, worst delivery badge, Labels disclosure, Op
   }
 })
 
-it('preserves lower-bound ≥ on managed-cluster header badge and Delivery tile when profiles coverage is partial', async () => {
+  it('preserves lower-bound ≥ on managed-cluster header badge and Delivery tile honesty when profiles coverage is partial', async () => {
   const page = await renderCluster({ name: 'spoke-b', denyProfiles: true })
   try {
     await page.contains('Partial profile coverage')
     const headerText = page.host.querySelector('header')?.textContent ?? ''
     expect(headerText).toContain('≥1 failed')
-    expect(page.host.textContent).toContain('≥1 blocked')
+    expect(headerText).toContain('Labels (2)')
+    expect(headerText).not.toContain('Kubernetes:')
+    expect(headerText).not.toContain('Mode:')
+    expect(headerText).not.toContain('Profiles:')
+    expect(page.host.textContent).toContain('Delivery unknown')
+    expect(page.host.textContent).toContain('Partial coverage')
   } finally {
     await page.cleanup()
+  }
+
+  // Delivery tile summarizes deliverable profiles excluding dry-runs, and unevaluated note appears in Profiles tile only
+  const mixedPage = await renderCluster({
+    name: 'spoke-b',
+    detailOverride: {
+      registration: {
+        ref: { group: registrationGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
+        apiVersion: `${registrationGroup}/v1beta1`,
+        labels: { env: 'demo' },
+        registered: true,
+        ready: true,
+        disconnected: false,
+        connectionStatus: 'Healthy',
+        kubernetesVersion: 'v1.35.9',
+        profileCount: 10,
+        unevaluatedProfiles: 1,
+        counts: { total: 10, failed: 1, blocked: 1, waiting: 1, dryRun: 3, delivered: 4 },
+        hasDeliveryProblem: true,
+      },
+    },
+  })
+  try {
+    await mixedPage.contains('4 of 7 delivered')
+    expect(mixedPage.host.textContent).toContain('3 dry run')
+    const unevaluatedMatches = mixedPage.host.textContent!.match(/1 paused profile's targets not evaluated/g) ?? []
+    expect(unevaluatedMatches).toHaveLength(1)
+  } finally {
+    await mixedPage.cleanup()
   }
 })
 

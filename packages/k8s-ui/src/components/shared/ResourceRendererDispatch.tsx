@@ -1657,20 +1657,19 @@ export function getResourceStatus(kind: string, data: any, sveltos?: SveltosReso
     const profile = sveltos?.profile
     if (delivery) {
       const state = delivery.boardState || delivery.worst
-      if (delivery.rolloutHalted) {
-        const baseLabel = state ? SVELTOS_STATE_LABEL[state] : undefined
-        return {
-          text: baseLabel ? `${baseLabel} · Rollout halted` : 'Rollout halted',
-          color: SEVERITY_BADGE.error,
-          level: 'unhealthy',
-        }
-      }
       if (state) {
         const tone = SVELTOS_STATE_TONE[state]
         return {
           text: SVELTOS_STATE_LABEL[state],
           color: SEVERITY_BADGE[tone.badge],
           level: tone.dot,
+        }
+      }
+      if (delivery.rolloutHalted) {
+        return {
+          text: 'Rollout halted',
+          color: SEVERITY_BADGE.alert,
+          level: 'unhealthy',
         }
       }
       if (profile?.paused) {

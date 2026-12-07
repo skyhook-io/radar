@@ -8,7 +8,7 @@ import {
   type SveltosPlanGroup,
 } from './sveltos-display'
 import { SveltosTargetDiagnostics } from './SveltosTargetDiagnostics'
-import { SveltosAppliedList, SveltosPlanOverview, SveltosTargetEvidence } from './SveltosTargetEvidence'
+import { SveltosAppliedList, SveltosPlanEntryRow, SveltosPlanOverview, SveltosTargetEvidence } from './SveltosTargetEvidence'
 
 const spoke = (name: string): SveltosClusterRef => ({
   group: SVELTOS_CLUSTER_GROUP,
@@ -297,5 +297,36 @@ describe('SveltosTargetEvidence', () => {
     expect(overviewHtml.match(/Plan may predate the latest profile change/g)).toHaveLength(1)
     expect(overviewHtml).toContain('Diffs need access to ClusterReports.')
     expect(overviewHtml).toContain('3 additional plan groups omitted to fit the response size limit.')
+  })
+
+  it('truncates long Helm repo URLs with title, reserves chevron indent on card-inner withheld rows, and avoids space before commas', () => {
+    const repoURL = 'https://stefanprodan.github.io/podinfo'
+    const appliedHtml = renderToStaticMarkup(
+      <SveltosAppliedList
+        target={spoke('spoke-a')}
+        charts={[{ releaseNamespace: 'podinfo', releaseName: 'podinfo', chartVersion: '6.17.0', repoURL, lastAppliedTime: '2026-12-06T12:00:00Z' }]}
+      />,
+    )
+    expect(appliedHtml).toContain(`title="${repoURL}"`)
+    expect(appliedHtml).toContain('min-w-0 flex-1 truncate')
+
+    const withheldCardHtml = renderToStaticMarkup(
+      <ul>
+        <SveltosPlanEntryRow
+          entry={{ source: 'Resources', action: 'Update', kind: 'Secret', namespace: 'platform', name: 'api-key', withheld: 'secret' }}
+          showSource
+          className="card-inner text-xs"
+        />
+      </ul>,
+    )
+    expect(withheldCardHtml).toContain('class="card-inner text-xs"><div class="space-y-0.5 pl-5">')
+
+    const overviewHtml = renderToStaticMarkup(
+      <SveltosPlanOverview
+        groups={[{ hash: 'h1', summary: '1 update', entries: [], targets: [spoke('spoke-a'), spoke('spoke-b')] }]}
+      />,
+    )
+    expect(overviewHtml).toContain('>spoke-a</span><span class="text-theme-text-tertiary">,</span>')
+    expect(overviewHtml).not.toContain('mr-1.5 text-theme-text-tertiary">,')
   })
 })

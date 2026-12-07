@@ -390,8 +390,13 @@ export function SveltosProfileRenderer({
 
   const deliveryState = delivery?.boardState || delivery?.worst
   const deliveredBound = delivery ? `${boundCount(deliveredCount)}/${totalTargets}` : undefined
-  const showRolloutTile = Boolean(facts.maxUpdate || facts.tier != null || pauseLabel || (expanded && delivery))
+  const showRolloutTile = Boolean(delivery)
   const visibleTargets = delivery ? delivery.targets.slice(0, expanded ? 20 : 5) : []
+  const syncModeSubtitle = isDryRun
+    ? (facts.modeNote
+        ? (facts.modeNote.replace(/^dry run\s*·\s*/i, '').trim() || 'nothing applied')
+        : 'nothing applied')
+    : (facts.modeNote && facts.modeNote !== syncModeLabel ? facts.modeNote : undefined)
 
   const alerts = delivery?.rolloutHalted ? (
     <AlertBanner
@@ -415,20 +420,16 @@ export function SveltosProfileRenderer({
     </div>
   ) : undefined
 
-  const tileCount = delivery
-    ? (showRolloutTile ? 4 : 3)
-    : (showRolloutTile ? 3 : 2)
-
   const glance = (
     <div className="space-y-2">
-    <SveltosTileGrid fullscreen={expanded} columns={tileCount === 4 ? 4 : tileCount === 3 ? 3 : 2}>
+    <SveltosTileGrid fullscreen={expanded} columns={delivery ? 4 : 2}>
       {delivery ? (
         <>
           <SveltosTile
             fullscreen={expanded}
             label="Delivery"
             badge={
-              deliveryState ? (
+              deliveryState && !(isDryRun && deliveryState === 'dry-run') ? (
                 <Badge severity={SVELTOS_STATE_TONE[deliveryState].badge} size="sm">
                   {SVELTOS_STATE_LABEL[deliveryState]}
                 </Badge>
@@ -453,9 +454,7 @@ export function SveltosProfileRenderer({
                     ? (unknownCount > 0 ? `${pluralize(unknownCount, 'cluster')} unreadable` : 'Partial cluster coverage')
                     : totalTargets === 0
                       ? 'No matching clusters'
-                      : isDryRun
-                        ? (facts.modeNote || 'Dry run · nothing applied')
-                        : undefined
+                      : undefined
                 if (delivery.refreshError) {
                   return (
                     <span className="space-y-0.5">
@@ -518,7 +517,7 @@ export function SveltosProfileRenderer({
         label="Sync mode"
         badge={pauseLabel ? <Badge severity="neutral" size="sm">{pauseLabel}</Badge> : undefined}
         value={syncModeLabel}
-        subtitle={facts.modeNote && facts.modeNote !== syncModeLabel ? facts.modeNote : undefined}
+        subtitle={syncModeSubtitle}
       />
       {showRolloutTile && (
         <SveltosTile
@@ -619,8 +618,6 @@ export function SveltosProfileRenderer({
             kind,
             namespace: profileNs,
             specSummary: facts.specSummary,
-            syncMode: facts.syncMode,
-            modeNote: facts.modeNote,
             pauseState: facts.pauseState,
             reconciliationLabel: facts.reconciliationLabel,
             maxUpdate: facts.maxUpdate,
@@ -678,8 +675,23 @@ export function SveltosClusterSummaryRenderer({
     : 'Not reported'
 
 
+  const stateNote = facts.paused ? 'Paused · showing recorded results' : facts.modeNote || undefined
+  const deliverySubtitle = lastActivity ? (
+    stateNote ? (
+      <>
+        {stateNote} · Last reconciled <TimeValue timestamp={lastActivity} />
+      </>
+    ) : (
+      <>
+        Last reconciled <TimeValue timestamp={lastActivity} />
+      </>
+    )
+  ) : (
+    stateNote
+  )
+
   const glance = (
-    <SveltosTileGrid fullscreen={expanded} columns={3}>
+    <SveltosTileGrid fullscreen={expanded} columns={2}>
       <SveltosTile
         fullscreen={expanded}
         label="Delivery state"
@@ -690,7 +702,7 @@ export function SveltosClusterSummaryRenderer({
             <span className="text-theme-text-secondary">{stateLabel}</span>
           )
         }
-        subtitle={facts.paused ? 'Paused · showing recorded results' : facts.modeNote || undefined}
+        subtitle={deliverySubtitle}
       />
       <SveltosTile
         fullscreen={expanded}
@@ -703,12 +715,6 @@ export function SveltosClusterSummaryRenderer({
           )
         }
         subtitle={facts.target?.kind}
-      />
-      <SveltosTile
-        fullscreen={expanded}
-        label="Last activity"
-        value={<TimeValue timestamp={lastActivity} fallback="Not reported" />}
-        subtitle={lastActivity ? 'Last feature reconcile' : undefined}
       />
     </SveltosTileGrid>
   )
@@ -765,9 +771,14 @@ export function SveltosClusterRenderer({
   ) : undefined
 
 
+  const modeLabel = facts.pullMode ? 'Pull mode' : 'Push mode'
+  const connectionSubtitle = readyDisagrees
+    ? `${modeLabel} · Sveltos reports Ready: ${facts.ready ? 'Yes' : 'No'}`
+    : modeLabel
+
   const glance = (
     <div className="space-y-2">
-      <SveltosTileGrid fullscreen={expanded} columns={3}>
+      <SveltosTileGrid fullscreen={expanded} columns={2}>
         <SveltosTile
           fullscreen={expanded}
           label="Connection"
@@ -777,26 +788,12 @@ export function SveltosClusterRenderer({
               {facts.paused && <Badge severity="warning" size="sm">Paused</Badge>}
             </div>
           }
-          subtitle={readyDisagrees ? `Sveltos reports Ready: ${facts.ready ? 'Yes' : 'No'}` : undefined}
+          subtitle={connectionSubtitle}
         />
         <SveltosTile
           fullscreen={expanded}
           label="Kubernetes version"
           value={facts.kubernetesVersion || 'Not reported'}
-        />
-        <SveltosTile
-          fullscreen={expanded}
-          label="Mode"
-          value={facts.pullMode ? 'Pull' : 'Push'}
-          subtitle={
-            facts.pullMode ? (
-              facts.agentLastReportTime ? (
-                <>Agent reported <TimeValue timestamp={facts.agentLastReportTime} /></>
-              ) : (
-                'Agent report not reported'
-              )
-            ) : undefined
-          }
         />
       </SveltosTileGrid>
       {facts.failureMessage && !isUnhealthyConnection && (

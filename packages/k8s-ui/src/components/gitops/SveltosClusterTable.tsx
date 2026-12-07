@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useMemo, useState, type ReactNode, type Ref } from 'react'
+import { useCallback, useMemo, useState, type ReactNode, type Ref } from 'react'
 import { clsx } from 'clsx'
 import { Search } from 'lucide-react'
 import { Badge, type BadgeSeverity } from '../ui/Badge'
@@ -398,7 +398,7 @@ export function SveltosClusterTable({
                       {deliverySegments.length > 0 ? (
                         <span className="inline-flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
                           {deliverySegments.map((segment, index) => (
-                            <Fragment key={segment.state}>
+                            <span key={segment.state} className="inline-flex items-baseline gap-x-1.5 whitespace-nowrap">
                               {index > 0 && (
                                 <span aria-hidden="true" className="select-none text-theme-text-tertiary">
                                   {' · '}
@@ -407,14 +407,13 @@ export function SveltosClusterTable({
                               <span
                                 data-severity={segment.severity}
                                 className={clsx(
-                                  'whitespace-nowrap',
                                   getSeverityText(segment.severity),
                                   EMPHASIZED_SEVERITIES.has(segment.severity) && 'font-medium',
                                 )}
                               >
                                 {segment.text}
                               </span>
-                            </Fragment>
+                            </span>
                           ))}
                         </span>
                       ) : (

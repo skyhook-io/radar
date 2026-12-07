@@ -221,11 +221,11 @@ it('renders semantic-toned delivery segments, profile lower-bound tooltips, sort
     expect(segmentContainer.className).toContain('gap-x-1.5')
     const separators = [...segmentContainer.querySelectorAll('span[aria-hidden="true"]')]
     expect(separators.map(s => s.textContent)).toEqual([' · ', ' · ', ' · '])
-    const segmentItems = [...segmentContainer.children].filter(el => el.getAttribute('aria-hidden') !== 'true')
-    expect(segmentItems.map(el => el.textContent)).toEqual(['2 failed', '1 in conflict', '3 dry run', '6 delivered'])
+    const segmentItems = [...segmentContainer.children]
+    expect(segmentItems.map(el => el.textContent)).toEqual(['2 failed', ' · 1 in conflict', ' · 3 dry run', ' · 6 delivered'])
     expect(segmentItems.every(el => el.className.includes('whitespace-nowrap'))).toBe(true)
-    const failedSpan = [...spokeADelivery.querySelectorAll('span')].find(s => s.textContent === '2 failed')!
-    const deliveredSpan = [...spokeADelivery.querySelectorAll('span')].find(s => s.textContent === '6 delivered')!
+    const failedSpan = [...spokeADelivery.querySelectorAll('span[data-severity]')].find(s => s.textContent === '2 failed')!
+    const deliveredSpan = [...spokeADelivery.querySelectorAll('span[data-severity]')].find(s => s.textContent === '6 delivered')!
     expect(failedSpan.getAttribute('data-severity')).toBe('error')
     expect(deliveredSpan.getAttribute('data-severity')).toBe('success')
 

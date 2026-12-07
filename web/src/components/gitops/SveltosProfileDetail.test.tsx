@@ -941,7 +941,8 @@ it('does not send include=plan-overview or include=evidence while capabilities a
     ))
     await vi.waitFor(async () => {
       await act(async () => {})
-      expect(host.textContent).toContain('Sync mode:Dry run')
+      expect(host.textContent).toContain('Plan')
+      expect(host.textContent).toContain('fleet/spoke-a')
     })
     const expandSpokeA = host.querySelector('button[aria-label="Show details for fleet/spoke-a"]') as HTMLButtonElement
     await act(async () => expandSpokeA.click())
@@ -1940,10 +1941,15 @@ it('renders persistent Rollout halted banner with clickable cluster pin, Open Cl
       await act(async () => {})
       expect(host.textContent).toContain('Rollout halted')
     })
-    // Header humanizes sync mode, shows unreconciled drift badge and Open resource action.
-    expect(host.querySelector('header')?.textContent).toContain('Continuous, with drift detection')
+    // Header keeps Targets/Deploys without repeating Sync mode/Rollout; Rollout & mode tile humanizes sync mode.
+    expect(host.querySelector('header')?.textContent).not.toContain('Sync mode:')
+    expect(host.querySelector('header')?.textContent).not.toContain('Rollout:')
     expect(host.querySelector('header')?.textContent).toContain('1 drifted')
-    expect(host.textContent).toContain("spoke-a failed: health check 'canary-ready' failed. 1 cluster is waiting for a rollout slot.")
+    expect(host.textContent).toContain('Continuous, with drift detection')
+    expect(host.textContent).toContain('Updates are failing on spoke-a. 1 cluster is waiting for a rollout slot.')
+    // Explain targeting sits in the tab bar row on the right.
+    const tabBarRow = host.querySelector('[aria-label="Profile view"]')!.parentElement!
+    expect(tabBarRow.textContent).toContain('Explain targeting')
 
     // Switching to Config keeps the Rollout halted banner visible.
     const configBtn = [...host.querySelectorAll('button')].find(el => el.textContent === 'Config')!
@@ -2074,15 +2080,12 @@ it('truncates long multi-line Rollout halted causes, omits tab-bar summary and t
       expect(host.textContent).toContain('Rollout halted')
     })
 
-    // Item 1: Rollout halted banner truncates first line to <= 140 chars with ellipsis, keeps waiting count & clickable cluster
+    // Rollout halted banner uses concise summary with clickable cluster link and no raw error text
     const clusterPinBtn = [...host.querySelectorAll('button')].find(el => el.textContent === 'spoke-a')!
     expect(clusterPinBtn).toBeDefined()
     const bannerText = clusterPinBtn.closest('span')!.textContent!
-    expect(bannerText).toContain('spoke-a failed: ')
-    expect(bannerText).toContain('… 1 cluster is waiting for a rollout slot.')
+    expect(bannerText).toBe('Updates are failing on spoke-a. 1 cluster is waiting for a rollout slot.')
     expect(bannerText).not.toContain('second line with full diagnostics')
-    const causePart = bannerText.slice(bannerText.indexOf('failed: ') + 'failed: '.length, bannerText.indexOf(' 1 cluster is'))
-    expect(causePart.length).toBeLessThanOrEqual(140)
 
     // Item 2: Tab bar has no duplicate delivery summary text on the right
     const tabBarRow = host.querySelector('[aria-label="Profile view"]')!.parentElement!

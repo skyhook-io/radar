@@ -16,6 +16,7 @@ import {
   stripSveltosPlanSummaryNotes,
   sveltosClusterConnectionStatus,
   sveltosClusterDeliverySegments,
+  sveltosClusterDeliverySummary,
   sveltosClusterProfilesTooltip,
   sveltosSyncModeLabel,
   sveltosDeliveryCountForState,
@@ -294,5 +295,65 @@ describe('sveltosHeaderLink', () => {
     expect(sveltosHeaderLink({ apiVersion: 'config.projectsveltos.io/v1beta1', kind: 'ClusterProfile', metadata: { name: 'p' }, spec: { syncMode: 'DryRun' } })?.label).toBe('Open dry-run plan')
     expect(sveltosHeaderLink({ apiVersion: 'cluster.x-k8s.io/v1beta1', kind: 'Cluster', metadata: { namespace: 'a', name: 'b' } })).toBeNull()
     expect(sveltosHeaderLink({ apiVersion: 'v1', kind: 'Service', metadata: { namespace: 'a', name: 'b' } })).toBeNull()
+  })
+})
+
+describe('sveltosClusterDeliverySummary', () => {
+  it('excludes dry runs from delivered denominator and preserves honesty on partial coverage', () => {
+    expect(
+      sveltosClusterDeliverySummary({
+        counts: { total: 10, failed: 1, blocked: 1, waiting: 1, dryRun: 3, delivered: 4 },
+      }),
+    ).toEqual({
+      worstState: 'failed',
+      value: '4 of 7 delivered',
+      subtitle: '3 dry run',
+    })
+
+    expect(
+      sveltosClusterDeliverySummary({
+        counts: { total: 2, dryRun: 2 },
+      }),
+    ).toEqual({
+      worstState: 'dry-run',
+      value: '2 dry run',
+      subtitle: 'Nothing applied',
+    })
+
+    expect(
+      sveltosClusterDeliverySummary({
+        counts: { total: 2, failed: 1, blocked: 1 },
+        incomplete: true,
+        profilesPartial: true,
+      }),
+    ).toEqual({
+      worstState: 'failed',
+      value: 'Delivery unknown',
+      subtitle: 'Partial coverage',
+    })
+
+    expect(
+      sveltosClusterDeliverySummary({
+        counts: { total: 5, delivered: 3, failed: 2 },
+        incomplete: true,
+        profilesPartial: true,
+      }),
+    ).toEqual({
+      worstState: 'failed',
+      value: '≥3 of ≥5 delivered',
+      subtitle: 'Partial coverage',
+    })
+
+    expect(
+      sveltosClusterDeliverySummary({
+        counts: { total: 5, delivered: 3, unknown: 2 },
+        incomplete: true,
+        profilesPartial: false,
+      }),
+    ).toEqual({
+      worstState: 'unknown',
+      value: '≥3 of 5 delivered',
+      subtitle: '2 profiles unreadable',
+    })
   })
 })

@@ -73,13 +73,15 @@ export function SveltosPlanEntryRow({
   )
   if (entry.withheld) {
     return (
-      <li className={clsx('space-y-0.5', !className && 'pl-5', className)}>
-        {head}
-        <p className="italic text-theme-text-secondary">
-          {entry.withheld === 'secret'
-            ? 'Radar withholds this diff: it holds the contents of a Secret.'
-            : 'Radar withholds this values diff: rendered Helm values can include data read from Secrets.'}
-        </p>
+      <li className={className}>
+        <div className="space-y-0.5 pl-5">
+          {head}
+          <p className="italic text-theme-text-secondary">
+            {entry.withheld === 'secret'
+              ? 'Radar withholds this diff: it holds the contents of a Secret.'
+              : 'Radar withholds this values diff: rendered Helm values can include data read from Secrets.'}
+          </p>
+        </div>
       </li>
     )
   }
@@ -97,7 +99,7 @@ export function SveltosPlanEntryRow({
   ) : undefined
   return (
     <li className={className}>
-      {detail ? <Disclosure summary={head}>{detail}</Disclosure> : <div className={className ? undefined : 'pl-5'}>{head}</div>}
+      {detail ? <Disclosure summary={head}>{detail}</Disclosure> : <div className="pl-5">{head}</div>}
     </li>
   )
 }
@@ -129,18 +131,22 @@ export function SveltosAppliedList({
       {charts.map(chart => (
         <li
           key={`chart/${chart.releaseNamespace ?? ''}/${chart.releaseName}`}
-          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-1.5 first:pt-0 last:pb-0"
+          className="flex items-center justify-between gap-x-3 py-1.5 first:pt-0 last:pb-0"
         >
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <Badge severity="info" size="sm">Helm release</Badge>{' '}
-            <span className="font-mono text-theme-text-primary">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <Badge severity="info" size="sm" className="shrink-0">Helm release</Badge>{' '}
+            <span className={clsx('font-mono text-theme-text-primary', chart.repoURL ? 'shrink-0' : 'min-w-0 truncate')}>
               {renderAppliedChart?.(chart, target) ?? objectName(chart.releaseNamespace, chart.releaseName)}
             </span>
-            {chart.chartVersion && <span className="text-theme-text-tertiary">· {chart.chartVersion}</span>}
-            {chart.repoURL && <span className="truncate text-theme-text-tertiary">· {chart.repoURL}</span>}
+            {chart.chartVersion && <span className="shrink-0 whitespace-nowrap text-theme-text-tertiary">· {chart.chartVersion}</span>}
+            {chart.repoURL && (
+              <span className="min-w-0 flex-1 truncate text-theme-text-tertiary" title={chart.repoURL}>
+                · {chart.repoURL}
+              </span>
+            )}
           </div>
           {chart.lastAppliedTime && (
-            <span className="shrink-0 text-[11px] text-theme-text-tertiary">
+            <span className="shrink-0 whitespace-nowrap text-[11px] text-theme-text-tertiary">
               applied <TimeValue timestamp={chart.lastAppliedTime} />
             </span>
           )}
@@ -149,19 +155,19 @@ export function SveltosAppliedList({
       {resources.map(resource => (
         <li
           key={`${resource.group ?? ''}/${resource.kind}/${resource.namespace ?? ''}/${resource.name}`}
-          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-1.5 first:pt-0 last:pb-0"
+          className="flex items-center justify-between gap-x-3 py-1.5 first:pt-0 last:pb-0"
         >
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <Badge kind={resource.kind} size="sm">{resource.kind}</Badge>{' '}
-            <span className="font-mono text-theme-text-primary">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <Badge kind={resource.kind} size="sm" className="shrink-0">{resource.kind}</Badge>{' '}
+            <span className="min-w-0 truncate font-mono text-theme-text-primary">
               {renderAppliedResource?.(resource, target) ?? objectName(resource.namespace, resource.name)}
             </span>
             {resource.deploymentType === 'Local' && (
-              <Badge tone="note" size="sm">on the management cluster</Badge>
+              <Badge tone="note" size="sm" className="shrink-0">on the management cluster</Badge>
             )}
           </div>
           {resource.lastAppliedTime && (
-            <span className="shrink-0 text-[11px] text-theme-text-tertiary">
+            <span className="shrink-0 whitespace-nowrap text-[11px] text-theme-text-tertiary">
               applied <TimeValue timestamp={resource.lastAppliedTime} />
             </span>
           )}
@@ -438,7 +444,6 @@ export function SveltosPlanOverview({
                       <span className="text-theme-text-tertiary">Clusters:</span>
                       {visibleTargets.map((ref, refIndex) => (
                         <span key={`${ref.kind}/${ref.namespace}/${ref.name}`} className="inline-flex items-center">
-                          {refIndex > 0 && <span className="mr-1.5 text-theme-text-tertiary">,</span>}
                           {onSelectTarget ? (
                             <button
                               type="button"
@@ -449,6 +454,9 @@ export function SveltosPlanOverview({
                             </button>
                           ) : (
                             <span className="font-mono text-theme-text-primary">{ref.name}</span>
+                          )}
+                          {refIndex < visibleTargets.length - 1 && (
+                            <span className="text-theme-text-tertiary">,</span>
                           )}
                         </span>
                       ))}

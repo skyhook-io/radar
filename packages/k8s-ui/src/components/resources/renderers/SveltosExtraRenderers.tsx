@@ -301,7 +301,7 @@ export function SveltosClusterConfigurationRenderer({
   }
 
   const glance = (
-    <SveltosTileGrid fullscreen={expanded} columns={3}>
+    <SveltosTileGrid fullscreen={expanded} columns={2}>
       <SveltosTile
         fullscreen={expanded}
         label="Cluster"
@@ -318,13 +318,7 @@ export function SveltosClusterConfigurationRenderer({
       />
       <SveltosTile
         fullscreen={expanded}
-        label="Profiles recorded"
-        value={hasStatus ? String(groups.length) : 'Not reported yet'}
-        subtitle="Recorded by Sveltos"
-      />
-      <SveltosTile
-        fullscreen={expanded}
-        label="Applied inventory"
+        label="Applied"
         value={
           hasStatus
             ? (totalResources > 0 || totalCharts > 0
@@ -335,7 +329,7 @@ export function SveltosClusterConfigurationRenderer({
                 : 'None recorded')
             : 'Not reported yet'
         }
-        subtitle="Recorded by Sveltos"
+        subtitle={hasStatus ? `from ${pluralize(groups.length, 'profile')}` : undefined}
       />
     </SveltosTileGrid>
   )
@@ -530,7 +524,7 @@ export function SveltosClusterReportRenderer({
 
 
   const glance = (
-    <SveltosTileGrid fullscreen={expanded} columns={3}>
+    <SveltosTileGrid fullscreen={expanded} columns={2}>
       <SveltosTile
         fullscreen={expanded}
         label="Cluster"
@@ -564,14 +558,17 @@ export function SveltosClusterReportRenderer({
         }
         subtitle={owner?.kind}
       />
-      <SveltosTile
-        fullscreen={expanded}
-        label="Reported changes"
-        value={actionSummary}
-        subtitle={entries.length > 0 ? pluralize(entries.length, 'entry', 'entries') : undefined}
-      />
     </SveltosTileGrid>
   )
+
+  const reportHeaderRight = (entries.length > 0 || structureOnly) ? (
+    <div className="flex items-center gap-2">
+      {entries.length > 0 && (
+        <span className="text-xs text-theme-text-tertiary">{actionSummary}</span>
+      )}
+      {structureOnly && <Badge tone="note" size="sm">Structure only</Badge>}
+    </div>
+  ) : undefined
 
   return (
     <SveltosDetailLayout
@@ -584,7 +581,7 @@ export function SveltosClusterReportRenderer({
         title="Reported changes"
         icon={FileDiff}
         fullscreen={expanded}
-        headerRight={structureOnly ? <Badge tone="note" size="sm">Structure only</Badge> : undefined}
+        headerRight={reportHeaderRight}
       >
         {structureOnly && (
           <p className="mb-2 text-xs text-theme-text-secondary">
@@ -868,7 +865,7 @@ export function SveltosClassifierRenderer({
   const clusterRows = mergeClassifierClusterStatuses(matchedStatuses, clusterInfo)
 
   const glance = (
-    <SveltosTileGrid fullscreen={expanded} columns={3}>
+    <SveltosTileGrid fullscreen={expanded} columns={2}>
       <SveltosTile
         fullscreen={expanded}
         label="Labels assigned"
@@ -876,13 +873,9 @@ export function SveltosClassifierRenderer({
       />
       <SveltosTile
         fullscreen={expanded}
-        label="Kubernetes rules"
-        value={String(k8sConstraints.length)}
-      />
-      <SveltosTile
-        fullscreen={expanded}
-        label="Resource rules"
-        value={String(resourceSelectors.length)}
+        label="Match rules"
+        value={String(k8sConstraints.length + resourceSelectors.length)}
+        subtitle={`${k8sConstraints.length} Kubernetes · ${resourceSelectors.length} resource`}
       />
     </SveltosTileGrid>
   )

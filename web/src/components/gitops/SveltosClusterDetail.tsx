@@ -13,7 +13,6 @@ import {
   SVELTOS_STATE_LABEL,
   SVELTOS_STATE_ORDER,
   SVELTOS_STATE_TONE,
-  StatusDot,
   SveltosAppliedList,
   SveltosClusterConnectionBadges,
   SveltosClusterMode,
@@ -28,8 +27,8 @@ import {
   gitOpsRouteForKind,
   kindToPluralWithGroup,
   radarUpgradeNoteText,
+  sveltosClusterDeliverySummary,
   sveltosClusterType,
-  sveltosDeliveryCountForState,
   sveltosTargetApiKey,
   sveltosTargetParam,
   sveltosWorstDeliveryState,
@@ -98,30 +97,29 @@ function ClusterGlanceStrip({
   deliveryIncomplete,
   profilesBoundText,
   profilesTooltip,
-  stateFilter,
-  onSelectStateFilter,
 }: {
   detail: SveltosClusterDetailData
   deliveryIncomplete: boolean
   profilesBoundText: string
   profilesTooltip?: string
-  stateFilter: SveltosTargetState | undefined
-  onSelectStateFilter: (state: SveltosTargetState | undefined) => void
 }) {
   const reg = detail.registration
-  const counts = reg.counts
   const labelCount = Object.keys(reg.labels ?? {}).length
-  const stateEntries = SVELTOS_STATE_ORDER
-    .map(state => ({ state, count: sveltosDeliveryCountForState(counts, state) }))
-    .filter(item => item.count > 0)
   const unevaluated = reg.unevaluatedProfiles ?? 0
+  const deliverySummary = sveltosClusterDeliverySummary({
+    counts: reg.counts,
+    incomplete: deliveryIncomplete,
+    profilesPartial: Boolean(reg.profilesPartial),
+  })
 
   return (
     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
       {/* Tile 1: Connection */}
       <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm">
-        <div className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
-          Connection
+        <div className="flex min-h-6 items-center justify-between gap-2">
+          <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
+            Connection
+          </span>
         </div>
         <div className="mt-1.5">
           <SveltosClusterConnectionBadges registration={reg} />
@@ -133,8 +131,10 @@ function ClusterGlanceStrip({
 
       {/* Tile 2: Kubernetes */}
       <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm">
-        <div className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
-          Kubernetes
+        <div className="flex min-h-6 items-center justify-between gap-2">
+          <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
+            Kubernetes
+          </span>
         </div>
         <div className="mt-1.5 truncate font-mono text-sm font-semibold text-theme-text-primary" title={reg.kubernetesVersion}>
           {reg.kubernetesVersion || 'Unknown'}
@@ -146,56 +146,38 @@ function ClusterGlanceStrip({
 
       {/* Tile 3: Delivery */}
       <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex min-h-6 items-center justify-between gap-2">
           <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
             Delivery
           </span>
-          {stateFilter && (
-            <button
-              type="button"
-              onClick={() => onSelectStateFilter(undefined)}
-              className="text-[11px] font-medium text-accent-text hover:underline"
-            >
-              Clear
-            </button>
+          {deliverySummary.worstState && (
+            <SveltosTargetBadge state={deliverySummary.worstState} />
           )}
         </div>
-        {stateEntries.length > 0 ? (
-          <div className="mt-1.5 flex flex-wrap gap-1.5">
-            {stateEntries.map(({ state, count }) => {
-              const active = stateFilter === state
-              const tone = SVELTOS_STATE_TONE[state]
-              const prefix = deliveryIncomplete && state !== 'unknown' ? '≥' : ''
-              return (
-                <button
-                  key={state}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => onSelectStateFilter(active ? undefined : state)}
-                  className={clsx(
-                    'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium transition-colors',
-                    active
-                      ? 'border-accent bg-accent-muted text-theme-text-primary'
-                      : 'border-theme-border bg-theme-base text-theme-text-primary hover:bg-theme-hover',
-                  )}
-                >
-                  <StatusDot tone={tone.dot} />
-                  <span>{prefix}{count} {SVELTOS_STATE_LABEL[state].toLowerCase()}</span>
-                </button>
-              )
-            })}
-          </div>
-        ) : (
-          <div className="mt-1.5 text-sm font-semibold text-theme-text-secondary">
-            {deliveryIncomplete ? 'Unknown' : '—'}
+        <div
+          className={clsx(
+            'mt-1.5 truncate text-sm font-semibold',
+            deliverySummary.value === '—' || deliverySummary.value === 'Unknown'
+              ? 'text-theme-text-secondary'
+              : 'text-theme-text-primary',
+          )}
+          title={deliverySummary.value}
+        >
+          {deliverySummary.value}
+        </div>
+        {deliverySummary.subtitle && (
+          <div className="mt-1 truncate text-[11px] text-theme-text-tertiary" title={deliverySummary.subtitle}>
+            {deliverySummary.subtitle}
           </div>
         )}
       </div>
 
       {/* Tile 4: Profiles */}
       <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm">
-        <div className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
-          Profiles
+        <div className="flex min-h-6 items-center justify-between gap-2">
+          <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
+            Profiles
+          </span>
         </div>
         <div className="mt-1.5 text-sm font-semibold text-theme-text-primary">
           <Tooltip content={profilesTooltip} disabled={!profilesTooltip}>
@@ -301,7 +283,8 @@ export function SveltosClusterDetail({
     </>
   ) : undefined
 
-  const headerFacts = reg ? (
+  const hasHeaderFacts = Boolean(reg && (reg.registrationState || labelEntries.length > 0))
+  const headerFacts = hasHeaderFacts && reg ? (
     <div className="flex min-w-0 flex-[1_1_28rem] flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-theme-text-tertiary">
       {reg.registrationState === 'unreadable' && (
         <GitOpsDetailFact label="Registration" value="Not readable" />
@@ -312,18 +295,6 @@ export function SveltosClusterDetail({
       {reg.registrationState === 'unknown' && (
         <GitOpsDetailFact label="Registration" value="Unknown" />
       )}
-      <GitOpsDetailFact label="Kubernetes" value={reg.kubernetesVersion || 'Unknown'} />
-      <GitOpsDetailFact label="Mode" value={reg.registered ? (reg.pullMode ? 'Pull' : 'Push') : 'Unknown'} />
-      <GitOpsDetailFact
-        label="Profiles"
-        value={
-          <Tooltip content={profilesTooltip} disabled={!profilesTooltip}>
-            <span className={profilesTooltip ? 'cursor-help underline decoration-dotted underline-offset-2' : undefined}>
-              {profilesBoundText}
-            </span>
-          </Tooltip>
-        }
-      />
       {labelEntries.length > 0 && (
         <button
           type="button"
@@ -516,8 +487,6 @@ export function SveltosClusterDetail({
                     deliveryIncomplete={deliveryIncomplete}
                     profilesBoundText={profilesBoundText}
                     profilesTooltip={profilesTooltip}
-                    stateFilter={stateFilter}
-                    onSelectStateFilter={setStateFilter}
                   />
 
                   {/* Toolbar row: filter targeting profiles + "Not targeting this cluster" trigger */}
@@ -610,32 +579,25 @@ export function SveltosClusterDetail({
                       </button>
                     </p>
                   ) : (
-                    <>
-                      {unevaluatedProfiles > 0 && (
-                        <p role="status" className="text-xs text-theme-text-tertiary">
-                          {formatUnevaluatedProfiles(unevaluatedProfiles)}.
-                        </p>
-                      )}
-                      <ul className="divide-y divide-theme-border rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm">
-                        {filteredProfiles.map(profile => {
-                          const key = `${profile.kind}/${profile.namespace}/${profile.name}`
-                          const open = expandedProfiles.has(key)
-                          const panelId = disclosurePanelId(targetPanelBase, key)
-                          return (
-                            <ClusterProfileRow
-                              key={key}
-                              profile={profile}
-                              target={target}
-                              targetApiKey={targetApiKey}
-                              open={open}
-                              panelId={panelId}
-                              onToggle={() => toggleProfile(key)}
-                              onOpenResource={onOpenResource}
-                            />
-                          )
-                        })}
-                      </ul>
-                    </>
+                    <ul className="divide-y divide-theme-border rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm">
+                      {filteredProfiles.map(profile => {
+                        const key = `${profile.kind}/${profile.namespace}/${profile.name}`
+                        const open = expandedProfiles.has(key)
+                        const panelId = disclosurePanelId(targetPanelBase, key)
+                        return (
+                          <ClusterProfileRow
+                            key={key}
+                            profile={profile}
+                            target={target}
+                            targetApiKey={targetApiKey}
+                            open={open}
+                            panelId={panelId}
+                            onToggle={() => toggleProfile(key)}
+                            onOpenResource={onOpenResource}
+                          />
+                        )
+                      })}
+                    </ul>
                   )}
                 </>
               )}

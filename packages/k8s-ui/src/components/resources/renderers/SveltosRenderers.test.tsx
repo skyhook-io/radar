@@ -143,7 +143,9 @@ describe('SveltosRenderers', () => {
     }
     const profileHtml = renderToStaticMarkup(<SveltosProfileRenderer data={{ kind: 'ClusterProfile' }} facts={profileFacts} />)
     expect(profileHtml).toContain('Matching clusters')
-    expect(profileHtml).toContain('Dry run · nothing applied')
+    expect(profileHtml).toContain('Dry run')
+    expect(profileHtml).toContain('nothing applied')
+    expect(profileHtml).not.toContain('Dry run · nothing applied')
     expect(profileHtml).toContain('Pause requested')
     expect(profileHtml).toContain('ClusterProfile is paused')
     expect(profileHtml).toContain('fleet/spoke-a')
@@ -438,7 +440,7 @@ describe('SveltosRenderers', () => {
       targets: [],
     }
     expect(getResourceStatus('clusterprofiles', profileObj, { delivery: haltedDelivery })).toMatchObject({
-      text: 'Failed · Rollout halted',
+      text: 'Failed',
       level: 'unhealthy',
     })
     expect(diagnoseHealthHint('clusterprofiles', profileObj, { delivery: haltedDelivery })).toBe('problem')
@@ -607,7 +609,8 @@ describe('SveltosRenderers', () => {
     )
     expect(summaryHtml).not.toContain('Open profile on this cluster')
     expect(summaryHtml).toContain('Delivery state')
-    expect(summaryHtml).toContain('Last activity')
+    expect(summaryHtml).toContain('Last reconciled')
+    expect(summaryHtml).not.toContain('Last activity')
   })
 
   it('renders SveltosCluster with a clickable kubeconfig Secret link and no body navigation button', () => {
@@ -944,7 +947,8 @@ describe('SveltosRenderers', () => {
     expect(html).toContain('Service')
     expect(html).toContain('Lua script')
     expect(html).toContain('Aggregated classification Lua')
-    expect(html).toContain('Resource rules</span></div><div class="min-w-0 text-sm font-semibold text-theme-text-primary break-words">2</div>')
+    expect(html).toContain('Match rules</span></div><div class="min-w-0 text-sm font-semibold text-theme-text-primary break-words">3</div>')
+    expect(html).toContain('1 Kubernetes · 2 resource')
     // Both matched spoke-a and failed spoke-b from clusterInfo are shown, with failure surfaced first.
     expect(html).toContain('fleet/spoke-a')
     expect(html).toContain('fleet/spoke-b')
@@ -1308,5 +1312,74 @@ describe('SveltosRenderers', () => {
     )
     expect(configHtml).toContain('version set per cluster')
     expect(configHtml).not.toContain('{{')
+  })
+
+  it('top-aligns SveltosTile values, uses even tile counts on Sveltos drawers, and avoids repeating dry-run and Sveltos notes', () => {
+    const tileHtml = renderToStaticMarkup(<SveltosTile label="Sync mode" value="Continuous" />)
+    expect(tileHtml).not.toContain('justify-between gap-1')
+    expect(tileHtml).toContain('flex min-w-0 flex-col gap-1')
+
+    const dryRunDrawer = renderToStaticMarkup(
+      <SveltosProfileRenderer
+        data={{ kind: 'ClusterProfile', metadata: { name: 'guardrails-next' } }}
+        facts={{
+          matchingCount: 2,
+          syncMode: 'DryRun',
+          modeNote: 'Dry run · nothing applied',
+          paused: false,
+          pauseAnnotationPresent: false,
+          pauseState: 'active',
+          tier: 100,
+          specSummary: { clusterSelector: { matchLabels: { env: 'demo' } } },
+        }}
+        delivery={{
+          counts: { total: 2, dryRun: 2 },
+          worst: 'dry-run',
+          boardState: 'dry-run',
+          targetsTotal: 2,
+          targets: [
+            { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'dry-run' },
+          ],
+        }}
+        onNavigateGitOpsPath={() => {}}
+        headerHasGitOpsLink
+      />,
+    )
+    expect(dryRunDrawer).toContain('2 clusters')
+    expect(dryRunDrawer).not.toContain('Dry run · nothing applied')
+    expect(dryRunDrawer.match(/nothing applied/g)).toHaveLength(1)
+    expect(dryRunDrawer.match(/>Sync mode</g)).toHaveLength(1)
+
+    const ccfgHtml = renderToStaticMarkup(
+      <SveltosClusterConfigurationRenderer
+        data={{
+          apiVersion: `${SVELTOS_CONFIG_GROUP}/v1beta1`,
+          kind: 'ClusterConfiguration',
+          metadata: {
+            namespace: 'fleet',
+            name: 'sveltos--spoke-a',
+            labels: { 'projectsveltos.io/cluster-name': 'spoke-a', 'projectsveltos.io/cluster-type': 'Sveltos' },
+          },
+          status: {
+            clusterProfileResources: [
+              { clusterProfileName: 'p1', Features: [{ featureID: 'Resources', resources: [{ group: '', kind: 'ConfigMap', namespace: 'app', name: 'c1' }] }] },
+              { clusterProfileName: 'p2', Features: [] },
+            ],
+          },
+        }}
+      />,
+    )
+    expect(ccfgHtml).toContain('from 2 profiles')
+    expect(ccfgHtml).not.toContain('Profiles recorded')
+    expect(ccfgHtml.match(/Recorded by Sveltos/g)).toHaveLength(1)
+
+    const scHtml = renderToStaticMarkup(
+      <SveltosClusterRenderer
+        data={{ metadata: { namespace: 'fleet', name: 'spoke-b' } }}
+        facts={{ ready: true, disconnected: false, connectionStatus: 'Healthy', kubernetesVersion: 'v1.35.9', paused: false, pullMode: false }}
+      />,
+    )
+    expect(scHtml).toContain('Push mode')
+    expect(scHtml).not.toContain('>Mode<')
   })
 })

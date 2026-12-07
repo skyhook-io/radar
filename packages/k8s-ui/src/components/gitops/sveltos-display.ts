@@ -985,6 +985,88 @@ export function sveltosWorstDeliveryState(
   return undefined
 }
 
+export interface SveltosClusterDeliverySummary {
+  worstState?: SveltosTargetState
+  value: string
+  subtitle?: string
+}
+
+export function sveltosClusterDeliverySummary(options: {
+  counts?: SveltosDeliveryCounts
+  incomplete?: boolean
+  profilesPartial?: boolean
+}): SveltosClusterDeliverySummary {
+  const { counts, incomplete = false, profilesPartial = false } = options
+  if (!counts || counts.total === 0) {
+    return {
+      value: incomplete ? 'Unknown' : '—',
+      subtitle: incomplete ? 'Partial coverage' : undefined,
+    }
+  }
+  const worst = sveltosWorstDeliveryState(counts)
+  const dryRunCount = counts.dryRun ?? 0
+  const wouldConflictCount = counts.wouldConflict ?? 0
+  const dryRunTotal = dryRunCount + wouldConflictCount
+  const cleanupCount = counts.cleanup ?? 0
+  const deliverableTotal = Math.max(0, counts.total - dryRunTotal - cleanupCount)
+  const delivered = counts.delivered ?? 0
+  const unknownCount = counts.unknown ?? 0
+  const prefix = incomplete ? '≥' : ''
+
+  const subtitleParts: string[] = []
+  if (dryRunCount > 0) subtitleParts.push(`${prefix}${dryRunCount} dry run`)
+  if (wouldConflictCount > 0) subtitleParts.push(`${prefix}${wouldConflictCount} would conflict`)
+  if (cleanupCount > 0) subtitleParts.push(`${prefix}${cleanupCount} cleaning up`)
+
+  if (deliverableTotal === 0) {
+    if (dryRunTotal > 0) {
+      const onlyNotes = [
+        wouldConflictCount > 0 && `${prefix}${wouldConflictCount} would conflict`,
+        cleanupCount > 0 && `${prefix}${cleanupCount} cleaning up`,
+        incomplete && 'Partial coverage',
+      ].filter(Boolean) as string[]
+      return {
+        worstState: worst?.state,
+        value: `${prefix}${dryRunTotal} dry run`,
+        subtitle: onlyNotes.length > 0 ? onlyNotes.join(' · ') : 'Nothing applied',
+      }
+    }
+    return {
+      worstState: worst?.state,
+      value: `${prefix}${cleanupCount} cleaning up`,
+      subtitle: incomplete ? 'Partial coverage' : undefined,
+    }
+  }
+
+  const { deliveryUnknown, hasUnreadTargets } = sveltosDeliveryCertainty({
+    counts: { total: deliverableTotal, delivered, unknown: unknownCount },
+    deliveryLabel: incomplete ? '≥' : undefined,
+  })
+
+  if (unknownCount > 0) {
+    subtitleParts.push(`${unknownCount} ${unknownCount === 1 ? 'profile' : 'profiles'} unreadable`)
+  } else if (incomplete) {
+    subtitleParts.push('Partial coverage')
+  }
+
+  let value: string
+  if (deliveryUnknown) {
+    value = 'Delivery unknown'
+  } else if (profilesPartial) {
+    value = `≥${delivered} of ≥${deliverableTotal} delivered`
+  } else if (hasUnreadTargets) {
+    value = `${delivered < deliverableTotal ? '≥' : ''}${delivered} of ${deliverableTotal} delivered`
+  } else {
+    value = `${delivered} of ${deliverableTotal} delivered`
+  }
+
+  return {
+    worstState: worst?.state,
+    value,
+    subtitle: subtitleParts.length > 0 ? subtitleParts.join(' · ') : undefined,
+  }
+}
+
 export function stripSveltosPlanSummaryNotes(summary: string): {
   summary: string
   hadPredateNote: boolean

@@ -21,7 +21,6 @@ import {
   SveltosTargetList,
   SveltosTargetingEvidence,
   TimeValue,
-  firstSveltosReasonLine,
   formatSveltosCompactTargets,
   formatSveltosDeploysSummary,
   gitOpsRouteForKind,
@@ -203,12 +202,10 @@ function ProfileGlanceStrip({
   detail,
   stateFilter,
   onSelectStateFilter,
-  onOpenConfig,
 }: {
   detail: SveltosProfileDetailData
   stateFilter: SveltosTargetState | undefined
   onSelectStateFilter: (next: SveltosTargetState | undefined) => void
-  onOpenConfig: () => void
 }) {
   const isDryRun = detail.syncMode === 'DryRun'
   const delivered = detail.counts.delivered ?? 0
@@ -221,15 +218,6 @@ function ProfileGlanceStrip({
     dryRun: isDryRun,
   })
   const worstState = detail.boardState ?? detail.worst
-  const deploysSummary = formatSveltosDeploysSummary(detail.specSummary, detail.source)
-  const payloadParts = [
-    (detail.specSummary.helmChartsTotal ?? detail.specSummary.helmCharts?.length ?? 0) > 0 &&
-      pluralize(detail.specSummary.helmChartsTotal ?? detail.specSummary.helmCharts!.length, 'Helm chart'),
-    (detail.specSummary.policyRefsTotal ?? detail.specSummary.policyRefs?.length ?? 0) > 0 &&
-      pluralize(detail.specSummary.policyRefsTotal ?? detail.specSummary.policyRefs!.length, 'policy ref'),
-    (detail.specSummary.kustomizationRefsTotal ?? detail.specSummary.kustomizationRefs?.length ?? 0) > 0 &&
-      pluralize(detail.specSummary.kustomizationRefsTotal ?? detail.specSummary.kustomizationRefs!.length, 'Kustomize source'),
-  ].filter(Boolean) as string[]
 
   const attentionCounts = ATTENTION_STATES.map(state => {
     const count =
@@ -258,10 +246,10 @@ function ProfileGlanceStrip({
           : `${boundCount(delivered)}/${total} delivered`
 
   return (
-    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
       {/* Tile 1: Delivery */}
       <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex min-h-6 items-center justify-between gap-2">
           <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
             Delivery
           </span>
@@ -281,7 +269,7 @@ function ProfileGlanceStrip({
 
       {/* Tile 2: Needs attention */}
       <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex min-h-6 items-center justify-between gap-2">
           <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
             Needs attention
           </span>
@@ -352,31 +340,9 @@ function ProfileGlanceStrip({
         )}
       </div>
 
-      {/* Tile 3: Deploys */}
+      {/* Tile 3: Rollout & mode */}
       <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
-            Deploys
-          </span>
-          <button
-            type="button"
-            onClick={onOpenConfig}
-            className="text-[11px] font-medium text-accent-text hover:underline"
-          >
-            Config →
-          </button>
-        </div>
-        <div className="mt-1.5 truncate text-sm font-semibold text-theme-text-primary" title={deploysSummary}>
-          {deploysSummary || 'None declared'}
-        </div>
-        <div className="mt-1 truncate text-[11px] text-theme-text-tertiary">
-          {payloadParts.length > 0 ? payloadParts.join(' · ') : 'Inspect Config or YAML for spec details'}
-        </div>
-      </div>
-
-      {/* Tile 4: Rollout & mode */}
-      <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex min-h-6 items-center justify-between gap-2">
           <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
             Rollout &amp; mode
           </span>
@@ -456,13 +422,6 @@ export function SveltosProfileDetail({
 
   const pinnedTarget = detail?.pinnedTarget ?? firstPage?.pinnedTarget
   const pinnedCleanup = detail?.pinnedCleanup ?? firstPage?.pinnedCleanup
-
-  const targetsByKey = useMemo(() => {
-    const map = new Map<string, SveltosTargetDetail>()
-    for (const t of allTargets) map.set(sveltosClusterKey(t.ref), t)
-    if (pinnedTarget) map.set(sveltosClusterKey(pinnedTarget.ref), pinnedTarget)
-    return map
-  }, [allTargets, pinnedTarget])
 
   const pinTarget = (ref: SveltosClusterRef, switchToTab?: ProfileTab) => {
     const next = new URLSearchParams(searchParams)
@@ -577,11 +536,11 @@ export function SveltosProfileDetail({
 
   const compactTargets = detail ? formatSveltosCompactTargets(detail.specSummary) : undefined
   const compactDeploys = detail ? formatSveltosDeploysSummary(detail.specSummary, detail.source) : undefined
-  const rolloutFact = detail
-    ? [detail.maxUpdate && `max ${detail.maxUpdate}`, detail.tier !== undefined && `tier ${detail.tier}`].filter(Boolean).join(' · ')
-    : ''
+  const hasHeaderFacts = Boolean(
+    detail && (compactTargets || hasSelectorTruncated || compactDeploys || (detail.dependsOn && detail.dependsOn.length > 0)),
+  )
 
-  const headerFacts = detail ? (
+  const headerFacts = hasHeaderFacts && detail ? (
     <div className="flex min-w-0 flex-[1_1_28rem] flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-theme-text-tertiary">
       {compactTargets ? (
         <GitOpsDetailFact label="Targets" value={compactTargets} />
@@ -589,16 +548,13 @@ export function SveltosProfileDetail({
         <GitOpsDetailFact label="Targets" value="List shortened" />
       ) : null}
       {compactDeploys && <GitOpsDetailFact label="Deploys" value={compactDeploys} />}
-      <GitOpsDetailFact label="Sync mode" value={(sveltosSyncModeLabel(detail.syncMode) ?? 'Unknown')} />
-      {rolloutFact && <GitOpsDetailFact label="Rollout" value={rolloutFact} />}
       {detail.dependsOn && detail.dependsOn.length > 0 && (
         <GitOpsDetailFact
           label="Depends on"
           value={
             <span className="inline-flex flex-wrap items-center gap-x-1.5">
               {detail.dependsOn.map((dep, index) => (
-                <Fragment key={dep}>
-                  {index > 0 && <span className="text-theme-text-tertiary">,</span>}
+                <span key={dep} className="inline-flex items-center">
                   <button
                     type="button"
                     onClick={() => openDependency(dep)}
@@ -606,7 +562,8 @@ export function SveltosProfileDetail({
                   >
                     {dep}
                   </button>
-                </Fragment>
+                  {index < detail.dependsOn!.length - 1 && <span className="text-theme-text-tertiary">,</span>}
+                </span>
               ))}
             </span>
           }
@@ -697,7 +654,6 @@ export function SveltosProfileDetail({
       onQueryChange={handleQueryChange}
       stateFilter={stateFilter}
       onStateFilterChange={handleStateFilterChange}
-      toolbarAction={explainToolbarButton}
       missingSelectedAction={
         <button
           type="button"
@@ -781,20 +737,9 @@ export function SveltosProfileDetail({
 
   const renderRolloutHaltedMessage = (haltedRefs: SveltosClusterRef[]) => {
     const waitingCount = detail?.counts.waiting ?? 0
-    const causes = haltedRefs
-      .map(ref => {
-        const key = sveltosClusterKey(ref)
-        const reason = targetsByKey.get(key)?.reason
-          ?? detail?.problemTargets?.find(t => sveltosClusterKey(t.ref) === key)?.reason
-        return firstSveltosReasonLine(reason, 140)
-      })
-      .filter((cause): cause is string => Boolean(cause))
-    const primaryCause = causes[0]
-    const causeSuffix = primaryCause
-      ? ` failed: ${primaryCause}${/[.…!?]$/.test(primaryCause) ? '' : '.'}`
-      : ' failed.'
     return (
       <span>
+        Updates are failing on{' '}
         {haltedRefs.map((ref, index) => (
           <Fragment key={sveltosClusterKey(ref)}>
             {index > 0 && ', '}
@@ -807,7 +752,7 @@ export function SveltosProfileDetail({
             </button>
           </Fragment>
         ))}
-        {causeSuffix}
+        .
         {waitingCount > 0
           ? ` ${waitingCount} ${waitingCount === 1 ? 'cluster is' : 'clusters are'} waiting for a rollout slot.`
           : ' The rollout has no free slots.'}
@@ -938,9 +883,19 @@ export function SveltosProfileDetail({
             activeTab={activeTab}
             onTabChange={next => setUserTab(next)}
             ariaLabel="Profile view"
+            right={explainToolbarButton}
           />
 
           <div className="min-h-0 min-w-0 flex-1 overflow-auto p-4">
+            <SveltosProfileTargetingPanel
+              open={explainOpen}
+              onClose={() => setExplainOpen(false)}
+              kind={kind}
+              namespace={namespace}
+              name={name}
+              namespaces={namespaces}
+              preselected={explainPreselect}
+            />
             <div className="space-y-4">
               {activeTab === 'Plan' && isDryRun && (
                 <>
@@ -953,15 +908,6 @@ export function SveltosProfileDetail({
                       onSelectTarget={ref => pinTarget(ref)}
                     />
                   ) : null}
-                  <SveltosProfileTargetingPanel
-                    open={explainOpen}
-                    onClose={() => setExplainOpen(false)}
-                    kind={kind}
-                    namespace={namespace}
-                    name={name}
-                    namespaces={namespaces}
-                    preselected={explainPreselect}
-                  />
                   {targetListElement}
                 </>
               )}
@@ -972,16 +918,6 @@ export function SveltosProfileDetail({
                     detail={detail}
                     stateFilter={stateFilter}
                     onSelectStateFilter={handleStateFilterChange}
-                    onOpenConfig={() => setUserTab('Config')}
-                  />
-                  <SveltosProfileTargetingPanel
-                    open={explainOpen}
-                    onClose={() => setExplainOpen(false)}
-                    kind={kind}
-                    namespace={namespace}
-                    name={name}
-                    namespaces={namespaces}
-                    preselected={explainPreselect}
                   />
                   {targetListElement}
                 </>
@@ -1116,7 +1052,7 @@ function SveltosProfileTargetingPanel({
 
   return (
     <Collapse open={open} id={panelId} unmountOnExit>
-      <section className="space-y-2.5 rounded-xl border border-theme-border bg-theme-surface p-4 shadow-theme-sm">
+      <section className="mb-4 space-y-2.5 rounded-xl border border-theme-border bg-theme-surface p-4 shadow-theme-sm">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-sm font-medium text-theme-text-primary">
             <CollapseChevron open={open} className="h-4 w-4 text-theme-text-tertiary" />

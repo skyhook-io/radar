@@ -14,13 +14,13 @@ export function SveltosTile({ label, value, badge, subtitle, fullscreen }: Svelt
   return (
     <div
       className={clsx(
-        'flex min-w-0 flex-col justify-between gap-1',
+        'flex min-w-0 flex-col gap-1',
         fullscreen
           ? 'rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm'
           : 'card-inner',
       )}
     >
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex min-h-5 items-center justify-between gap-2">
         <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
           {label}
         </span>
@@ -74,8 +74,7 @@ export function SveltosCard({
 }) {
   if (!fullscreen) {
     return (
-      <Section title={title} icon={Icon} defaultExpanded={defaultExpanded} contentClassName="">
-        {headerRight && <div className="mb-2 flex justify-end">{headerRight}</div>}
+      <Section title={title} icon={Icon} defaultExpanded={defaultExpanded} headerRight={headerRight} contentClassName="">
         {children}
       </Section>
     )
@@ -151,13 +150,19 @@ export function SveltosDetailLayout({
       </div>
     )
   }
-  return (
-    <div className="flex flex-col gap-4">
+  // Cards stay direct children of the drawer's section stack; the lead block keeps its own gaps.
+  const lead = alerts || actions || glance ? (
+    <div className="flex flex-col gap-3">
       {alerts}
       {actions}
       {glance}
+    </div>
+  ) : null
+  return (
+    <>
+      {lead}
       {children}
       {extraFooter}
-    </div>
+    </>
   )
 }

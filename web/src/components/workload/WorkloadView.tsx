@@ -1,3 +1,4 @@
+import { clsx } from 'clsx'
 import { CrossClusterManagerLinks } from '../gitops/CrossClusterManagerLinks'
 import { useResourceCrossClusterManagers } from '../../hooks/useCrossClusterManagers'
 import { podDebugAccessKey } from '../../api/podDebug'
@@ -2644,8 +2645,9 @@ export function MetricsTabContent({
 
   const setupHint = setup && <DatadogSetupHint owner={setup === 'owner'} />
   if (rightsizing || !expanded) {
+    // Hidden when nothing inside renders, so a kind without metrics leaves no gap in the drawer.
     return (
-      <div className={fill ? 'h-full overflow-auto' : undefined}>
+      <div className={clsx(fill && 'h-full overflow-auto', '[&:not(:has(>:not(:empty)))]:hidden')}>
         {setupHint}
         {expanded
           ? <PrometheusChartsGrid {...workload} resource={resource} fill={false} showRightsizing={false} />
