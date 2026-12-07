@@ -2290,3 +2290,44 @@ it('shows neutral None headline on healthy profiles in the Needs attention tile 
   expect(markup).not.toContain('text-emerald-700 dark:text-emerald-400">None</div>')
   client.clear()
 })
+
+it('labels dry-run profile header freshness as Last evaluated and titles the Plan tab cluster list as Per-cluster plans', () => {
+  const client = createTestClient(true)
+  client.setQueryData(
+    ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'guardrails-next', '', '', 50, '', ''],
+    {
+      pages: [
+        makeDetail({
+          name: 'guardrails-next',
+          syncMode: 'DryRun',
+          lastApplied: '2026-12-06T11:00:00Z',
+          worst: 'dry-run',
+          boardState: 'dry-run',
+          deliveryLabel: 'Dry run · 1 target',
+          counts: { total: 1, dryRun: 1 },
+          targetCount: 1,
+          targetsTotal: 1,
+          targets: [
+            {
+              ref: targetRef,
+              state: 'dry-run',
+              features: [],
+            },
+          ],
+        }),
+      ],
+      pageParams: [0],
+    },
+  )
+  const markup = renderToStaticMarkup(
+    <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/guardrails-next?apiGroup=${group}`]}>
+      <QueryClientProvider client={client}>
+        <GitOpsView namespaces={[]} onOpenResource={vi.fn()} />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  )
+  expect(markup).toContain('Last evaluated')
+  expect(markup).not.toContain('Last applied')
+  expect(markup).toContain('Per-cluster plans')
+  client.clear()
+})

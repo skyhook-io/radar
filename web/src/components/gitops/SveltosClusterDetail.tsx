@@ -508,7 +508,11 @@ export function SveltosClusterDetail({
                             type="search"
                             value={profileQuery}
                             onChange={event => setProfileQuery(event.target.value)}
-                            placeholder={`Filter ${detail.profiles.length} targeting profiles…`}
+                            placeholder={
+                              profilesIncomplete || detail.profilesTruncated
+                                ? 'Filter targeting profiles…'
+                                : `Filter ${pluralize(detail.profiles.length, 'targeting profile')}…`
+                            }
                             aria-label="Filter targeting profiles"
                             className="w-56 rounded-md border border-theme-border bg-theme-surface px-2.5 py-1.5 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary"
                           />
@@ -589,25 +593,27 @@ export function SveltosClusterDetail({
                       </button>
                     </p>
                   ) : (
-                    <ul className="divide-y divide-theme-border rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm">
-                      {filteredProfiles.map(profile => {
-                        const key = `${profile.kind}/${profile.namespace}/${profile.name}`
-                        const open = expandedProfiles.has(key)
-                        const panelId = disclosurePanelId(targetPanelBase, key)
-                        return (
-                          <ClusterProfileRow
-                            key={key}
-                            profile={profile}
-                            target={target}
-                            targetApiKey={targetApiKey}
-                            open={open}
-                            panelId={panelId}
-                            onToggle={() => toggleProfile(key)}
-                            onOpenResource={onOpenResource}
-                          />
-                        )
-                      })}
-                    </ul>
+                    <div className="@container">
+                      <ul className="divide-y divide-theme-border rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm @xl:grid @xl:grid-cols-[auto_minmax(0,max-content)_auto_minmax(0,1fr)] @xl:gap-x-3">
+                        {filteredProfiles.map(profile => {
+                          const key = `${profile.kind}/${profile.namespace}/${profile.name}`
+                          const open = expandedProfiles.has(key)
+                          const panelId = disclosurePanelId(targetPanelBase, key)
+                          return (
+                            <ClusterProfileRow
+                              key={key}
+                              profile={profile}
+                              target={target}
+                              targetApiKey={targetApiKey}
+                              open={open}
+                              panelId={panelId}
+                              onToggle={() => toggleProfile(key)}
+                              onOpenResource={onOpenResource}
+                            />
+                          )
+                        })}
+                      </ul>
+                    </div>
                   )}
                 </>
               )}
@@ -661,8 +667,8 @@ function ClusterProfileRow({
   const whyDisclosure = useDisclosure(whyOpen)
 
   return (
-    <li>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 text-sm">
+    <li className="@xl:col-span-full @xl:grid @xl:grid-cols-subgrid">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 text-sm @xl:col-span-full @xl:grid @xl:grid-cols-subgrid @xl:items-center @xl:gap-y-0">
         <button
           type="button"
           aria-expanded={open}
@@ -673,7 +679,7 @@ function ClusterProfileRow({
         >
           <CollapseChevron open={open} className="h-4 w-4" />
         </button>
-        <div className="w-44 min-w-0 shrink-0 sm:w-56">
+        <div className="min-w-0 max-w-[18rem]">
           {path ? (
             <Link to={path} title={profile.name} className={clsx(linkClass, 'block truncate')}>
               {profile.name}
@@ -685,43 +691,45 @@ function ClusterProfileRow({
             {profile.kind}{profile.namespace && ` · ${profile.namespace}`}
           </div>
         </div>
-        <span className="flex min-w-36 shrink-0 items-center gap-1.5">
+        <span className="flex shrink-0 items-center gap-1.5">
           <SveltosTargetBadge state={profile.state} />
           {profile.hasDrift && !profile.driftReconciled && (
             <Badge severity="warning" size="sm">Drift</Badge>
           )}
         </span>
         {profile.reason && (
-          <p title={profile.reason} className="min-w-0 flex-1 basis-44 truncate text-xs text-theme-text-secondary">
+          <p title={profile.reason} className="min-w-0 flex-1 basis-44 line-clamp-2 break-words text-xs text-theme-text-secondary">
             {firstSveltosReasonLine(profile.reason)}
           </p>
         )}
       </div>
-      <Collapse open={open} id={panelId} unmountOnExit>
-        <div className="space-y-3 px-3 pb-3.5 pl-12">
-          <ClusterProfileDeliveryDiagnostics
-            profile={profile}
-            target={target}
-            onOpenResource={onOpenResource}
-          />
-          <div className="border-t border-theme-border-subtle pt-2">
-            <button
-              type="button"
-              {...whyDisclosure.buttonProps}
-              onClick={() => setWhyOpen(value => !value)}
-              className="inline-flex items-center gap-1 text-xs font-medium text-accent-text hover:underline"
-            >
-              <CollapseChevron open={whyOpen} className="h-3.5 w-3.5" />
-              <span>Why targeted?</span>
-            </button>
-            <Collapse open={whyOpen} id={whyDisclosure.panelId} unmountOnExit>
-              <div className="mt-2">
-                <RecordedProfileTargeting profile={profile} targetApiKey={targetApiKey} />
-              </div>
-            </Collapse>
+      <div className="@xl:col-span-full">
+        <Collapse open={open} id={panelId} unmountOnExit>
+          <div className="space-y-3 px-3 pb-3.5 pl-12">
+            <ClusterProfileDeliveryDiagnostics
+              profile={profile}
+              target={target}
+              onOpenResource={onOpenResource}
+            />
+            <div className="border-t border-theme-border-subtle pt-2">
+              <button
+                type="button"
+                {...whyDisclosure.buttonProps}
+                onClick={() => setWhyOpen(value => !value)}
+                className="inline-flex items-center gap-1 text-xs font-medium text-accent-text hover:underline"
+              >
+                <CollapseChevron open={whyOpen} className="h-3.5 w-3.5" />
+                <span>Why targeted?</span>
+              </button>
+              <Collapse open={whyOpen} id={whyDisclosure.panelId} unmountOnExit>
+                <div className="mt-2">
+                  <RecordedProfileTargeting profile={profile} targetApiKey={targetApiKey} />
+                </div>
+              </Collapse>
+            </div>
           </div>
-        </div>
-      </Collapse>
+        </Collapse>
+      </div>
     </li>
   )
 }

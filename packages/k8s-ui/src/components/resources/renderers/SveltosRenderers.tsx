@@ -392,10 +392,11 @@ export function SveltosProfileRenderer({
   const deliveredBound = delivery ? `${boundCount(deliveredCount)}/${totalTargets}` : undefined
   const showRolloutTile = Boolean(delivery)
   const visibleTargets = delivery ? delivery.targets.slice(0, expanded ? 20 : 5) : []
+  const strippedDryRunNote = facts.modeNote?.replace(/^dry run\s*·\s*/i, '').trim()
   const syncModeSubtitle = isDryRun
-    ? (facts.modeNote
-        ? (facts.modeNote.replace(/^dry run\s*·\s*/i, '').trim() || 'nothing applied')
-        : 'nothing applied')
+    ? (strippedDryRunNote
+        ? strippedDryRunNote.charAt(0).toUpperCase() + strippedDryRunNote.slice(1)
+        : 'Nothing applied')
     : (facts.modeNote && facts.modeNote !== syncModeLabel ? facts.modeNote : undefined)
 
   const alerts = delivery?.rolloutHalted ? (
@@ -593,7 +594,7 @@ export function SveltosProfileRenderer({
                     </Badge>
                   </div>
                   {reasonLine && (
-                    <p className="truncate text-xs text-theme-text-secondary" title={reasonLine}>
+                    <p className="line-clamp-2 break-words text-xs text-theme-text-secondary" title={target.reason}>
                       {reasonLine}
                     </p>
                   )}
@@ -794,7 +795,13 @@ export function SveltosClusterRenderer({
         <SveltosTile
           fullscreen={expanded}
           label="Kubernetes version"
-          value={facts.kubernetesVersion || 'Not reported'}
+          value={
+            facts.kubernetesVersion ? (
+              <span className="font-mono">{facts.kubernetesVersion}</span>
+            ) : (
+              'Not reported'
+            )
+          }
         />
       </SveltosTileGrid>
       {facts.failureMessage && !isUnhealthyConnection && (

@@ -644,6 +644,7 @@ export function SveltosProfileDetail({
 
   const targetListElement = detail ? (
     <SveltosTargetList
+      heading={activeTab === 'Plan' ? 'Per-cluster plans' : undefined}
       targets={allTargets}
       targetsTotal={detail.targetsTotal}
       counts={detail.counts}
@@ -785,7 +786,7 @@ export function SveltosProfileDetail({
             onOpen={owner => navigate(withCrossViewParams(gitOpsRouteForOwner(owner), searchParams.toString()))}
           />
         )}
-        freshness={detail?.lastApplied ? <>Last applied <TimeValue timestamp={detail.lastApplied} /></> : undefined}
+        freshness={detail?.lastApplied ? <>{isDryRun ? 'Last evaluated' : 'Last applied'} <TimeValue timestamp={detail.lastApplied} /></> : undefined}
         facts={headerFacts}
         actions={headerActions}
         footer={headerFooter}

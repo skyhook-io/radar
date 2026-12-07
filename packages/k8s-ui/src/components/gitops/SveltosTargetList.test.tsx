@@ -49,9 +49,22 @@ describe('SveltosTargetList', () => {
     expect(html).toContain('Failed')
     expect(html).toContain('no chart version found for podinfo-99.0.0')
     expect(html).toContain('title="fleet/spoke-b"')
-    expect(html).toContain('min-w-36')
+    expect(html).toContain('grid-cols-[auto_minmax(0,max-content)_auto_minmax(0,1fr)]')
+    expect(html).toContain('grid-cols-subgrid')
+    expect(html).toContain('max-w-[18rem]')
+    expect(html).not.toContain('w-44')
+    expect(html).not.toContain('w-56')
     expect(html.match(/aria-expanded="true"/g)).toHaveLength(1)
     expect(html).not.toContain('Filter target clusters')
+  })
+
+  it('renders an optional card heading above the target list', () => {
+    const html = render({
+      heading: 'Per-cluster plans',
+      targets: [spokeA],
+      counts: { total: 1, dryRun: 1 },
+    })
+    expect(html).toContain('<h2 class="text-sm font-medium text-theme-text-primary">Per-cluster plans</h2>')
   })
 
   it('opens only a deep-linked target, pinned first, even when delivered or out-of-page via pinnedTarget', () => {
@@ -245,6 +258,9 @@ describe('SveltosTargetList', () => {
     expect(html).toContain('Rollout halted')
     expect(html).toContain('Updates are failing on spoke-b. The rollout has no free slots.')
     expect(html).toContain('Waiting for rollout')
+    expect(html).toContain('bg-sky-100')
+    expect(html).toContain('line-clamp-2 break-words text-xs text-theme-text-secondary')
+    expect(html).toContain('title="Waiting for a rollout slot: Sveltos is updating spoke-b"')
     expect(html).toContain('Previous version')
     expect(html).toContain('Drift')
     // Only failed spoke-b starts expanded; waiting/previous rows mount evidence lazily on expand.

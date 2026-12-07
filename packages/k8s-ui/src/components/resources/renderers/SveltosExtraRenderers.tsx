@@ -264,7 +264,7 @@ export function SveltosClusterConfigurationRenderer({
                 : 'None recorded')
             : 'Not reported yet'
         }
-        subtitle={hasStatus ? `from ${pluralize(groups.length, 'profile')}` : undefined}
+        subtitle={hasStatus ? `From ${pluralize(groups.length, 'profile')}` : undefined}
       />
     </SveltosTileGrid>
   )
@@ -610,7 +610,7 @@ export function SveltosClusterSetRenderer({
         fullscreen={expanded}
         label="Selected"
         value={hasSelected ? String(selectedRefs.length) : 'Not reported yet'}
-        subtitle={maxReplicas != null ? `of ${maxReplicas} max` : 'No limit'}
+        subtitle={maxReplicas != null ? `Max ${maxReplicas}` : 'No limit'}
       />
       <SveltosTile
         fullscreen={expanded}
@@ -820,7 +820,7 @@ export function SveltosClassifierRenderer({
         fullscreen={expanded}
         label="Match rules"
         value={String(k8sConstraints.length + resourceSelectors.length)}
-        subtitle={`${k8sConstraints.length} Kubernetes · ${resourceSelectors.length} resource`}
+        subtitle={`${k8sConstraints.length} Kubernetes · ${pluralize(resourceSelectors.length, 'resource')}`}
       />
     </SveltosTileGrid>
   )

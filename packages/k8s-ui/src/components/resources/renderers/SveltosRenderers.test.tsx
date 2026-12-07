@@ -144,7 +144,7 @@ describe('SveltosRenderers', () => {
     const profileHtml = renderToStaticMarkup(<SveltosProfileRenderer data={{ kind: 'ClusterProfile' }} facts={profileFacts} />)
     expect(profileHtml).toContain('Matching clusters')
     expect(profileHtml).toContain('Dry run')
-    expect(profileHtml).toContain('nothing applied')
+    expect(profileHtml).toContain('Nothing applied')
     expect(profileHtml).not.toContain('Dry run · nothing applied')
     expect(profileHtml).toContain('Pause requested')
     expect(profileHtml).toContain('ClusterProfile is paused')
@@ -884,7 +884,7 @@ describe('SveltosRenderers', () => {
     }
     const html = renderToStaticMarkup(<SveltosClusterSetRenderer data={populatedSet} onNavigate={() => {}} />)
     expect(html).toContain('Selected members')
-    expect(html).toContain('of 1 max')
+    expect(html).toContain('Max 1')
     expect(html).not.toContain('Selection limit')
     expect(html).not.toContain('maxReplicas')
     expect(html).toContain('fleet/spoke-a')
@@ -966,7 +966,9 @@ describe('SveltosRenderers', () => {
     expect(html).toContain('Lua script')
     expect(html).toContain('Aggregated classification Lua')
     expect(html).toContain('Match rules</span></div><div class="min-w-0 text-sm font-semibold text-theme-text-primary break-words">3</div>')
-    expect(html).toContain('1 Kubernetes · 2 resource')
+    expect(html).toContain('1 Kubernetes · 2 resources')
+    const emptyClassifierHtml = renderToStaticMarkup(<SveltosClassifierRenderer data={{ metadata: { name: 'empty' }, spec: {} }} />)
+    expect(emptyClassifierHtml).toContain('0 Kubernetes · 0 resources')
     // Both matched spoke-a and failed spoke-b from clusterInfo are shown, with failure surfaced first.
     expect(html).toContain('fleet/spoke-a')
     expect(html).toContain('fleet/spoke-b')
@@ -1365,7 +1367,7 @@ describe('SveltosRenderers', () => {
     )
     expect(dryRunDrawer).toContain('2 clusters')
     expect(dryRunDrawer).not.toContain('Dry run · nothing applied')
-    expect(dryRunDrawer.match(/nothing applied/g)).toHaveLength(1)
+    expect(dryRunDrawer.match(/Nothing applied/g)).toHaveLength(1)
     expect(dryRunDrawer.match(/>Sync mode</g)).toHaveLength(1)
     // "None" in Needs attention is neutral text, never success green.
     expect(dryRunDrawer).toContain('text-theme-text-secondary">None</span>')
@@ -1420,7 +1422,7 @@ describe('SveltosRenderers', () => {
         }}
       />,
     )
-    expect(ccfgHtml).toContain('from 2 profiles')
+    expect(ccfgHtml).toContain('From 2 profiles')
     expect(ccfgHtml).not.toContain('Profiles recorded')
     expect(ccfgHtml.match(/Recorded by Sveltos/g)).toHaveLength(1)
 
@@ -1434,5 +1436,43 @@ describe('SveltosRenderers', () => {
     expect(scHtml).not.toContain('badge-sm">Connected<')
     expect(scHtml).toContain('Push mode')
     expect(scHtml).not.toContain('>Mode<')
+    expect(scHtml).toContain('<span class="font-mono">v1.35.9</span>')
+
+    const scFullHtml = renderToStaticMarkup(
+      <SveltosClusterRenderer
+        expanded
+        data={{ metadata: { namespace: 'fleet', name: 'spoke-b' } }}
+        facts={{ ready: true, disconnected: false, connectionStatus: 'Healthy', kubernetesVersion: 'v1.35.9', paused: false, pullMode: false }}
+      />,
+    )
+    expect(scFullHtml).toContain('<span class="font-mono">v1.35.9</span>')
+
+    const longReason = 'Resources: health check failed for ConfigMap canary/kube-root-ca.crt: ready=nil\nsecond line'
+    const profileClusterListHtml = renderToStaticMarkup(
+      <SveltosProfileRenderer
+        data={{ kind: 'ClusterProfile', metadata: { name: 'canary-config' } }}
+        facts={{
+          matchingCount: 2,
+          syncMode: 'Continuous',
+          paused: false,
+          pauseAnnotationPresent: false,
+          pauseState: 'active',
+          specSummary: {},
+        }}
+        delivery={{
+          counts: { total: 2, failed: 1, waiting: 1 },
+          worst: 'failed',
+          boardState: 'failed',
+          targetsTotal: 2,
+          targets: [
+            { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'failed', reason: longReason },
+            { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' }, state: 'waiting', reason: 'Waiting for a rollout slot' },
+          ],
+        }}
+      />,
+    )
+    expect(profileClusterListHtml).toContain('line-clamp-2 break-words text-xs text-theme-text-secondary')
+    expect(profileClusterListHtml).toContain(`title="${longReason}"`)
+    expect(profileClusterListHtml).toContain('bg-sky-100')
   })
 })

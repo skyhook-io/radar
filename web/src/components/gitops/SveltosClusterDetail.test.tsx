@@ -940,8 +940,28 @@ it('shows shared header breadcrumbs, worst delivery badge, Labels disclosure, Op
     expect(mixedPage.host.textContent).toContain('3 dry run')
     const unevaluatedMatches = mixedPage.host.textContent!.match(/1 paused profile's targets not evaluated/g) ?? []
     expect(unevaluatedMatches).toHaveLength(1)
+    // Lower-bound profile count (≥10) drops the exact number from the filter placeholder.
+    const filterInput = mixedPage.host.querySelector<HTMLInputElement>('input[aria-label="Filter targeting profiles"]')!
+    expect(filterInput.placeholder).toBe('Filter targeting profiles…')
+    // Profile rows use CSS subgrid sizing (no fixed w-44/w-56 name column) and 2-line clamped reasons.
+    const list = mixedPage.host.querySelector('ul')!
+    expect(list.className).toContain('grid-cols-[auto_minmax(0,max-content)_auto_minmax(0,1fr)]')
+    expect(list.innerHTML).toContain('grid-cols-subgrid')
+    expect(list.innerHTML).toContain('line-clamp-2')
+    expect(list.innerHTML).not.toContain('w-44')
+    expect(list.innerHTML).not.toContain('w-56')
   } finally {
     await mixedPage.cleanup()
+  }
+
+  // Exact profile count keeps the number in the filter placeholder.
+  const exactPage = await renderCluster({ name: 'spoke-a' })
+  try {
+    await exactPage.contains('In conflict')
+    const filterInput = exactPage.host.querySelector<HTMLInputElement>('input[aria-label="Filter targeting profiles"]')!
+    expect(filterInput.placeholder).toBe('Filter 3 targeting profiles…')
+  } finally {
+    await exactPage.cleanup()
   }
 })
 

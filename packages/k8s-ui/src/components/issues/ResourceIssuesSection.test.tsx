@@ -172,3 +172,30 @@ it.each(['Cluster', 'Deployment'])('wraps compact scheduling causes aggregated u
   expect(regular).toContain('Unschedulable')
   expect(regular).not.toContain('both nodes have reached their Pod limit')
 })
+
+it('keeps severity badge on row 1 and wraps the message to 2 lines with full title in narrow containers while preserving the wide row', () => {
+  const sveltosIssue: Issue = {
+    ...issue,
+    severity: 'warning',
+    category: 'sveltos_rollout_halted',
+    category_group: 'control_plane',
+    kind: 'ClusterProfile',
+    namespace: '',
+    name: 'canary-config',
+    reason: 'SveltosRolloutHalted',
+    message: 'ClusterProfile canary-config rollout is halted: updates are failing on spoke-a and 1 cluster is waiting for a rollout slot.',
+  }
+  const collapsed = renderToString(<ResourceIssuesSection issues={[sveltosIssue]} compact />)
+  const fullReason = 'SveltosRolloutHalted — ClusterProfile canary-config rollout is halted: updates are failing on spoke-a and 1 cluster is waiting for a rollout slot.'
+  // Wide row keeps the inline single-line truncated reason hidden below @2xl/issue.
+  expect(collapsed).toContain('hidden @2xl/issue:block min-w-0 flex-1 truncate')
+  // Narrow row puts severity badge on row 1 (before the wrapped row-2 message) and clamps the message to 2 lines with full title.
+  expect(collapsed).toContain('ml-auto shrink-0 self-center @2xl/issue:hidden phone:hidden')
+  expect(collapsed).toContain(`title="${fullReason}" class="line-clamp-2 break-words text-xs text-theme-text-tertiary"`)
+  expect(collapsed.indexOf('ml-auto shrink-0 self-center @2xl/issue:hidden phone:hidden')).toBeLessThan(
+    collapsed.indexOf('class="line-clamp-2 break-words text-xs text-theme-text-tertiary"'),
+  )
+  // Expanded card drops the narrow row-2 preview since the full cause is open below.
+  const expanded = renderToString(<IssueRow issue={sveltosIssue} compact open onToggle={() => {}} />)
+  expect(expanded).not.toContain('line-clamp-2')
+})

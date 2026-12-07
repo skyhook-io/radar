@@ -677,17 +677,17 @@ export const SVELTOS_STATE_LABEL: Record<SveltosRowTargetState, string> = {
   cleanup: 'Cleanup',
 }
 
-// Color marks what needs attention. A pause or dry run is the operator's choice,
-// and waiting or running the previous version is a rollout's normal course, so
-// these read as neutral.
+// Color marks what needs attention. A pause or dry run is the operator's choice
+// and reads as neutral; provisioning or waiting for a rollout slot is in-flight
+// progress and reads as info.
 export const SVELTOS_STATE_TONE: Record<SveltosRowTargetState, { badge: BadgeSeverity; dot: StatusTone }> = {
   failed: { badge: 'error', dot: 'unhealthy' },
   conflict: { badge: 'error', dot: 'unhealthy' },
   wouldConflict: { badge: 'warning', dot: 'degraded' },
   blocked: { badge: 'warning', dot: 'degraded' },
   provisioning: { badge: 'info', dot: 'neutral' },
-  waiting: { badge: 'neutral', dot: 'neutral' },
-  previous: { badge: 'neutral', dot: 'neutral' },
+  waiting: { badge: 'info', dot: 'neutral' },
+  previous: { badge: 'neutral', dot: 'unknown' },
   'not-started': { badge: 'neutral', dot: 'unknown' },
   unknown: { badge: 'neutral', dot: 'unknown' },
   paused: { badge: 'neutral', dot: 'unknown' },

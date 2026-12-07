@@ -387,16 +387,16 @@ export function IssueRow({
   const partialOnset = Boolean(issue.first_seen && partialUnknown > 0);
   const timing = issueTimingForDisplay(issue);
 
-  // Severity pill + age + timing chip. Rendered in two positions the container
-  // query toggles: inline at the row's right edge on a wide container, and on a
-  // line of its own below the resource line once the row is too narrow to hold
-  // it beside the title — so the title never has to truncate to make room.
+  const reasonSummary = issue.reason ? `${issue.reason}${headline ? ` — ${headline}` : ''}` : undefined;
   const nodeCorroboration = issue.diagnostic_context?.facts?.find(fact => fact.type === 'node_startup_corroboration');
-  const metaChips = (wrapperClass: string) => (
-    <div className={`items-center gap-3 ${wrapperClass}`}>
-      <span className={`badge-sm shrink-0 px-2.5 py-0.5 text-xs font-semibold ${open ? ISSUE_SEVERITY_SOLID_CLASS[severity] : ISSUE_SEVERITY_BADGE_CLASS[severity]}`}>
-        {ISSUE_SEVERITY_LABEL[severity]}
-      </span>
+  const severityBadge = (
+    <span className={`badge-sm shrink-0 px-2.5 py-0.5 text-xs font-semibold ${open ? ISSUE_SEVERITY_SOLID_CLASS[severity] : ISSUE_SEVERITY_BADGE_CLASS[severity]}`}>
+      {ISSUE_SEVERITY_LABEL[severity]}
+    </span>
+  );
+  const hasSecondaryMeta = Boolean(issue.first_seen || nodeCorroboration || timing);
+  const secondaryMeta = hasSecondaryMeta ? (
+    <>
       {issue.first_seen ? (
         <Tooltip content={ageTitle(issue)} delay={200} wrapperClassName="shrink-0">
           <time
@@ -418,6 +418,12 @@ export function IssueRow({
           <span className="badge-sm text-[10px] text-theme-text-secondary">{timing.chip}</span>
         </Tooltip>
       ) : null}
+    </>
+  ) : null;
+  const metaChips = (wrapperClass: string) => (
+    <div className={`items-center gap-3 ${wrapperClass}`}>
+      {severityBadge}
+      {secondaryMeta}
     </div>
   );
 
@@ -519,21 +525,34 @@ export function IssueRow({
               <span className="min-w-0 truncate text-sm font-medium text-theme-text-primary phone:basis-full">{issueTitle(issue)}</span>
               <span className={`shrink-0 self-center ${groupBadgeClass(issue.category_group)}`}>{groupLabel(issue.category_group)}</span>
               {renderBadges?.(slotCtx)}
-              {/* The detector reason rides the title row while COLLAPSED so the
-                  key triage signal shows without expanding. When open, the full
-                  cause lives in the WHAT'S WRONG section below, so it fades out
-                  here (stays mounted — it's the flex-1 filler, so unmounting
-                  wouldn't reflow anything, but fading avoids the pop). */}
+              {/* The detector reason rides the title row while COLLAPSED on wide
+                  containers so the key triage signal shows without expanding.
+                  When open, the full cause lives in the WHAT'S WRONG section
+                  below, so it fades out here. */}
               {issue.reason && !schedulingCause ? (
                 <span
                   aria-hidden={open || undefined}
-                  className={`min-w-0 flex-1 truncate text-xs text-theme-text-tertiary transition-opacity duration-200 ${open ? 'opacity-0' : 'opacity-100'}`}
+                  className={`hidden @2xl/issue:block min-w-0 flex-1 truncate text-xs text-theme-text-tertiary transition-opacity duration-200 ${open ? 'opacity-0' : 'opacity-100'}`}
                 >
                   <span className="font-medium text-theme-text-secondary">{issue.reason}</span>
                   {headline ? <span> — {headline}</span> : null}
                 </span>
               ) : null}
+              <span className="ml-auto shrink-0 self-center @2xl/issue:hidden phone:hidden">
+                {severityBadge}
+              </span>
             </div>
+            {issue.reason && !schedulingCause && !open ? (
+              <div className="@2xl/issue:hidden">
+                <p
+                  title={reasonSummary}
+                  className="line-clamp-2 break-words text-xs text-theme-text-tertiary"
+                >
+                  <span className="font-medium text-theme-text-secondary">{issue.reason}</span>
+                  {headline ? <span> — {headline}</span> : null}
+                </p>
+              </div>
+            ) : null}
             {schedulingCause && <div className="break-words text-xs text-theme-text-secondary">{schedulingCause}</div>}
             {resourceLine.length > 0 || meta ? (
               <div className="flex min-w-0 items-center gap-1.5 text-xs text-theme-text-tertiary">
@@ -546,10 +565,11 @@ export function IssueRow({
                 {meta}
               </div>
             ) : null}
-            {/* Narrow container: the meta chips drop to their own line here rather
-                than stealing width from the title on the row above. Hidden once the
-                row is wide enough to hold them inline in the right cluster. */}
-            {metaChips('flex @2xl/issue:hidden phone:hidden')}
+            {secondaryMeta ? (
+              <div className="flex flex-wrap items-center gap-3 @2xl/issue:hidden phone:hidden">
+                {secondaryMeta}
+              </div>
+            ) : null}
           </div>
 
           {/* Right cluster — the always-visible affordances (per-row action +

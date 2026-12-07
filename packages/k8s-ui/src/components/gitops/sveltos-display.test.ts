@@ -4,6 +4,7 @@ import {
   SVELTOS_CAPI_GROUP,
   SVELTOS_CLUSTER_GROUP,
   SVELTOS_CONFIG_GROUP,
+  SVELTOS_STATE_TONE,
   firstSveltosReasonLine,
   formatSveltosChartLabel,
   formatSveltosChartVersion,
@@ -89,7 +90,7 @@ describe('sveltos-display', () => {
       { state: 'failed', count: 1, text: '1 failed', severity: 'error' },
       { state: 'conflict', count: 1, text: '1 in conflict', severity: 'error' },
       { state: 'blocked', count: 1, text: '1 blocked', severity: 'warning' },
-      { state: 'waiting', count: 1, text: '1 waiting for rollout', severity: 'neutral' },
+      { state: 'waiting', count: 1, text: '1 waiting for rollout', severity: 'info' },
       { state: 'dry-run', count: 2, text: '2 dry run', severity: 'neutral' },
       { state: 'delivered', count: 4, text: '4 delivered', severity: 'success' },
     ])
@@ -355,5 +356,19 @@ describe('sveltosClusterDeliverySummary', () => {
       value: '≥3 of 5 delivered',
       subtitle: '2 profiles unreadable',
     })
+  })
+
+  it('uses info (blue) for waiting for rollout and keeps badge and dot tones aligned across all states', () => {
+    expect(SVELTOS_STATE_TONE.waiting).toEqual({ badge: 'info', dot: 'neutral' })
+    const expectedDotByBadge: Record<string, string> = {
+      error: 'unhealthy',
+      warning: 'degraded',
+      info: 'neutral',
+      neutral: 'unknown',
+      success: 'healthy',
+    }
+    for (const [state, tone] of Object.entries(SVELTOS_STATE_TONE)) {
+      expect(tone.dot, `dot tone for ${state} should match badge severity ${tone.badge}`).toBe(expectedDotByBadge[tone.badge])
+    }
   })
 })

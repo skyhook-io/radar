@@ -82,6 +82,8 @@ export interface SveltosTargetListProps {
   renderTargetSummary?: (target: SveltosTargetDetail) => ReactNode
   /** Optional link/renderer for a cleanup record's ClusterSummary. */
   renderCleanupSummary?: (record: SveltosCleanupRecord) => ReactNode
+  /** Optional card heading rendered above the cluster list (e.g. "Per-cluster plans"). */
+  heading?: string
   /** Optional control placed on the right of the target toolbar row (e.g. "Explain targeting"). */
   toolbarAction?: ReactNode
   /** Optional empty state rendered when the profile has zero matching targets and no active filters. */
@@ -123,6 +125,7 @@ export function SveltosTargetList({
   renderTargetEvidence,
   renderTargetSummary,
   renderCleanupSummary,
+  heading,
   toolbarAction,
   emptyState,
   missingSelectedAction,
@@ -334,104 +337,123 @@ export function SveltosTargetList({
           {toolbarAction && <div className="ml-auto shrink-0">{toolbarAction}</div>}
         </div>
       )}
-      {page.length > 0 ? (
-        <ul className="divide-y divide-theme-border rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm">
-          {page.map(row => {
-            const key = sveltosClusterKey(row.ref)
-            const isOpen = isOpenRow(key)
-            const panelId = disclosurePanelId(panelBase, key)
-            const reason = row.reason
-            const details = renderTargetDetails?.(row)
-            // An open problem row shows the full controller message below, so the
-            // header's first line would only repeat it.
-            const hasExpandedProblemDetails = Boolean(
-              row.summaryRef && (
-                row.profileFailure ||
-                row.summaryFailure ||
-                row.dependencies ||
-                row.features.some(f => f.failing || f.failureMessage) ||
-                row.helmReleases?.some(r => r.failureMessage || r.conflictMessage || r.rawStatus === 'Conflict' || r.status === 'Conflict')
-              ),
-            )
-            const repeatedBelow = PROBLEM_STATES.has(row.state) && hasExpandedProblemDetails
-            const summaryAction = row.summaryRef ? renderTargetSummary?.(row) : undefined
-            return (
-              <li key={key} className={clsx(key === selectedKey && 'bg-theme-hover/40')}>
-                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-2.5 py-2 text-sm">
-                  <button
-                    ref={element => { if (element) toggles.current.set(key, element); else toggles.current.delete(key) }}
-                    type="button"
-                    aria-expanded={isOpen}
-                    aria-controls={panelId}
-                    aria-label={`${isOpen ? 'Hide' : 'Show'} details for ${sveltosTargetParam(row.ref)}`}
-                    onClick={() => toggle(key)}
-                    className="shrink-0 rounded p-1.5 hover:bg-theme-hover"
-                  >
-                    <CollapseChevron open={isOpen} className="h-4 w-4" />
-                  </button>
-                  <span
-                    title={[row.ref.namespace, row.ref.name].filter(Boolean).join('/')}
-                    className="w-44 min-w-0 shrink-0 truncate font-medium text-theme-text-primary sm:w-56 [&>*]:block [&>*]:truncate"
-                  >
-                    {renderTarget(row.ref, row)}
-                  </span>
-                  <span className="flex min-w-36 shrink-0 items-center gap-1.5">
-                    <SveltosTargetBadge state={row.state} />
-                    {row.hasDrift && !row.driftReconciled && <Badge severity="warning" size="sm">Drift</Badge>}
-                  </span>
-                  {reason && !(isOpen && repeatedBelow) && (
-                    <span className="min-w-0 flex-1 basis-44 truncate text-xs text-theme-text-secondary" title={reason}>
-                      {firstSveltosReasonLine(reason)}
-                    </span>
-                  )}
-                </div>
-                <Collapse open={isOpen} id={panelId} mountLazily>
-                  <div className="flex flex-col gap-2.5 px-3 pb-3.5 pl-11">
-                    {details && (
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-theme-text-secondary">
-                        {details}
-                      </div>
-                    )}
-                    {row.summaryRef ? (
-                      <SveltosTargetDiagnostics
-                        facts={{
-                          paused: row.summaryPaused,
-                          suspensionReason: row.summarySuspension,
-                          clusterPausedReason: row.clusterPausedReason,
-                          modeNote: row.modeNote,
-                          profileFailure: row.profileFailure,
-                          failureMessage: row.summaryFailure,
-                          dependencies: row.dependencies,
-                          dependencyBlockers: row.dependencyBlockers,
-                          features: row.features,
-                          helmReleases: row.helmReleases,
-                          truncated: row.truncated,
-                        }}
-                        paused={paused}
-                        onOpenDependency={onOpenDependency && (name => onOpenDependency(name, row.ref))}
-                        summaryAction={summaryAction}
-                      />
-                    ) : (
-                      <>
-                        {row.profileFailure && (
-                          <AlertBanner variant="error" title="Profile reconciliation failed for this cluster" message={row.profileFailure} className="mb-0" />
-                        )}
-                        {reason && reason !== row.profileFailure && (
-                          <p className="text-xs text-theme-text-secondary">{reason}</p>
-                        )}
-                        {row.truncated && (
-                          <p className="text-xs text-theme-text-tertiary">Some target details were shortened to fit the response size limit.</p>
-                        )}
-                      </>
-                    )}
-                    {renderTargetEvidence?.(row)}
-                  </div>
-                </Collapse>
-              </li>
-            )
-          })}
-        </ul>
-      ) : fleetTotal > 0 ? (
+      {page.length > 0 ? (() => {
+        const list = (
+          <div className="@container">
+            <ul
+              className={clsx(
+                'divide-y divide-theme-border @xl:grid @xl:grid-cols-[auto_minmax(0,max-content)_auto_minmax(0,1fr)] @xl:gap-x-3',
+                !heading && 'rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm',
+              )}
+            >
+              {page.map(row => {
+                const key = sveltosClusterKey(row.ref)
+                const isOpen = isOpenRow(key)
+                const panelId = disclosurePanelId(panelBase, key)
+                const reason = row.reason
+                const details = renderTargetDetails?.(row)
+                // An open problem row shows the full controller message below, so the
+                // header's first line would only repeat it.
+                const hasExpandedProblemDetails = Boolean(
+                  row.summaryRef && (
+                    row.profileFailure ||
+                    row.summaryFailure ||
+                    row.dependencies ||
+                    row.features.some(f => f.failing || f.failureMessage) ||
+                    row.helmReleases?.some(r => r.failureMessage || r.conflictMessage || r.rawStatus === 'Conflict' || r.status === 'Conflict')
+                  ),
+                )
+                const repeatedBelow = PROBLEM_STATES.has(row.state) && hasExpandedProblemDetails
+                const summaryAction = row.summaryRef ? renderTargetSummary?.(row) : undefined
+                return (
+                  <li key={key} className={clsx('@xl:col-span-full @xl:grid @xl:grid-cols-subgrid', key === selectedKey && 'bg-theme-hover/40')}>
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-2.5 py-2 text-sm @xl:col-span-full @xl:grid @xl:grid-cols-subgrid @xl:items-center @xl:gap-y-0">
+                      <button
+                        ref={element => { if (element) toggles.current.set(key, element); else toggles.current.delete(key) }}
+                        type="button"
+                        aria-expanded={isOpen}
+                        aria-controls={panelId}
+                        aria-label={`${isOpen ? 'Hide' : 'Show'} details for ${sveltosTargetParam(row.ref)}`}
+                        onClick={() => toggle(key)}
+                        className="shrink-0 rounded p-1.5 hover:bg-theme-hover"
+                      >
+                        <CollapseChevron open={isOpen} className="h-4 w-4" />
+                      </button>
+                      <span
+                        title={[row.ref.namespace, row.ref.name].filter(Boolean).join('/')}
+                        className="min-w-0 max-w-[18rem] truncate font-medium text-theme-text-primary [&>*]:block [&>*]:truncate"
+                      >
+                        {renderTarget(row.ref, row)}
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        <SveltosTargetBadge state={row.state} />
+                        {row.hasDrift && !row.driftReconciled && <Badge severity="warning" size="sm">Drift</Badge>}
+                      </span>
+                      {reason && !(isOpen && repeatedBelow) && (
+                        <span className="min-w-0 flex-1 basis-44 line-clamp-2 break-words text-xs text-theme-text-secondary" title={reason}>
+                          {firstSveltosReasonLine(reason)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="@xl:col-span-full">
+                      <Collapse open={isOpen} id={panelId} mountLazily>
+                        <div className="flex flex-col gap-2.5 px-3 pb-3.5 pl-11">
+                          {details && (
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-theme-text-secondary">
+                              {details}
+                            </div>
+                          )}
+                          {row.summaryRef ? (
+                            <SveltosTargetDiagnostics
+                              facts={{
+                                paused: row.summaryPaused,
+                                suspensionReason: row.summarySuspension,
+                                clusterPausedReason: row.clusterPausedReason,
+                                modeNote: row.modeNote,
+                                profileFailure: row.profileFailure,
+                                failureMessage: row.summaryFailure,
+                                dependencies: row.dependencies,
+                                dependencyBlockers: row.dependencyBlockers,
+                                features: row.features,
+                                helmReleases: row.helmReleases,
+                                truncated: row.truncated,
+                              }}
+                              paused={paused}
+                              onOpenDependency={onOpenDependency && (name => onOpenDependency(name, row.ref))}
+                              summaryAction={summaryAction}
+                            />
+                          ) : (
+                            <>
+                              {row.profileFailure && (
+                                <AlertBanner variant="error" title="Profile reconciliation failed for this cluster" message={row.profileFailure} className="mb-0" />
+                              )}
+                              {reason && reason !== row.profileFailure && (
+                                <p className="text-xs text-theme-text-secondary">{reason}</p>
+                              )}
+                              {row.truncated && (
+                                <p className="text-xs text-theme-text-tertiary">Some target details were shortened to fit the response size limit.</p>
+                              )}
+                            </>
+                          )}
+                          {renderTargetEvidence?.(row)}
+                        </div>
+                      </Collapse>
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        )
+        return heading ? (
+          <section className="rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm">
+            <div className="border-b border-theme-border-subtle px-4 py-3">
+              <h2 className="text-sm font-medium text-theme-text-primary">{heading}</h2>
+            </div>
+            {list}
+          </section>
+        ) : list
+      })() : fleetTotal > 0 ? (
         <p className="text-xs text-theme-text-tertiary">
           No clusters match.{' '}
           {filtering && (
