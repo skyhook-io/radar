@@ -34,7 +34,7 @@ describe('Job suspension banner', () => {
     expect(renderToStaticMarkup(<JobRenderer data={{ ...job, spec: { suspend: false } }} kueueManaged />)).not.toContain('Held by Kueue')
   })
 
-  it('suppresses duplicate Job Issues when Operational Issues owns presentation, while keeping completion banner stable', () => {
+  it('suppresses terminal Job Issues when Operational Issues owns presentation, while keeping retry-budget and completion banners', () => {
     const failedJob = { apiVersion: 'batch/v1', kind: 'Job', metadata: {}, spec: { backoffLimit: 0 }, status: { conditions: [{ type: 'Failed', status: 'True', reason: 'BackoffLimitExceeded' }] } }
     expect(renderToStaticMarkup(<JobRenderer data={failedJob} />)).toContain('Job Issues')
     expect(
@@ -44,6 +44,16 @@ describe('Job suspension banner', () => {
         </OperationalIssuesShownContext.Provider>,
       ),
     ).not.toContain('Job Issues')
+
+    // In-progress retry warnings stay visible even when an owned Pod has an Operational Issue.
+    const retryingJob = { apiVersion: 'batch/v1', kind: 'Job', metadata: {}, spec: { backoffLimit: 6 }, status: { failed: 2, conditions: [] } }
+    expect(
+      renderToStaticMarkup(
+        <OperationalIssuesShownContext.Provider value={true}>
+          <JobRenderer data={retryingJob} />
+        </OperationalIssuesShownContext.Provider>,
+      ),
+    ).toContain('2 pod(s) failed — 4 retries remaining')
 
     // Completion banner stays independent of OperationalIssuesShownContext so it
     // does not flicker/shift while the issues feed is pending.

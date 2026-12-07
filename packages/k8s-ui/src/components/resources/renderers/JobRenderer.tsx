@@ -10,8 +10,11 @@ interface JobRendererProps {
   sourceSection?: ReactNode
 }
 
-// Extract problems from Job status and conditions
-function getJobProblems(data: any): string[] {
+// Extract problems from Job status and conditions. When Operational Issues
+// already owns problem presentation, suppress the terminal Failed condition
+// (detected directly by internal/k8s/detect.go's failedJobCondition) while
+// keeping in-progress retry-budget warnings.
+function getJobProblems(data: any, operationalIssuesShown = false): string[] {
   const problems: string[] = []
   const status = data.status || {}
   const spec = data.spec || {}
@@ -19,7 +22,7 @@ function getJobProblems(data: any): string[] {
 
   // Check for Failed condition
   const failedCondition = conditions.find((c: any) => c.type === 'Failed' && c.status === 'True')
-  if (failedCondition) {
+  if (failedCondition && !operationalIssuesShown) {
     if (failedCondition.reason === 'BackoffLimitExceeded') {
       problems.push(`Job failed: reached backoff limit (${spec.backoffLimit ?? 6} retries)`)
     } else if (failedCondition.reason === 'DeadlineExceeded') {
@@ -61,9 +64,9 @@ export function JobRenderer({ data, admissionContent, kueueManaged = false, sour
     ? formatDuration(Date.now() - startTime.getTime(), true) + ' (running)'
     : null
 
-  // Check for problems (suppressed when Operational Issues already owns problem presentation)
+  // Check for problems (terminal failure is suppressed when Operational Issues already owns it)
   const operationalIssuesShown = useOperationalIssuesShown()
-  const problems = operationalIssuesShown ? [] : getJobProblems(data)
+  const problems = getJobProblems(data, operationalIssuesShown)
   const hasProblems = problems.length > 0
 
   const isComplete = conditions.some((c: any) => c.type === 'Complete' && c.status === 'True')
