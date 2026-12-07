@@ -2,6 +2,7 @@ import type { Relationships } from '../../types/core'
 import type { ResourceCoverage } from '../../types/resource-coverage'
 import type { BadgeSeverity } from '../ui/Badge'
 import type { StatusTone } from '../ui/status-tone'
+import { pluralize } from '../../utils/pluralize'
 
 export const SVELTOS_CONFIG_GROUP = 'config.projectsveltos.io'
 export const SVELTOS_CLUSTER_GROUP = 'lib.projectsveltos.io'
@@ -1390,4 +1391,11 @@ export function sveltosHeaderLink(resource: any): SveltosHeaderLink | null {
     }
   }
   return null
+}
+
+// The sentence after "Updates are failing on <clusters>." in a halted-rollout
+// banner. An unknown waiting count says only that no slot is free.
+export function sveltosRolloutWaitingSentence(waiting: number | undefined): string {
+  if (!waiting) return 'The rollout has no free slots.'
+  return `${pluralize(waiting, 'cluster')} ${waiting === 1 ? 'is' : 'are'} waiting for a rollout slot.`
 }

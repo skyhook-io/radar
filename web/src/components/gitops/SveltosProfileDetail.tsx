@@ -43,6 +43,7 @@ import {
   type SveltosProfileDetail as SveltosProfileDetailData,
   type SveltosTargetDetail,
   type SveltosTargetState,
+  sveltosRolloutWaitingSentence,
 } from '@skyhook-io/k8s-ui'
 import { SveltosTargetLink } from '@skyhook-io/k8s-ui/components/resources/renderers/SveltosRenderers'
 import { Collapse, CollapseChevron, useDisclosure } from '@skyhook-io/k8s-ui/components/ui/Collapse'
@@ -774,14 +775,13 @@ export function SveltosProfileDetail({
               onClick={() => pinTarget(ref, 'Clusters')}
               className="font-semibold underline decoration-dotted underline-offset-2 hover:text-theme-text-primary"
             >
-              {ref.name}
+              {ref.namespace}/{ref.name}
             </button>
           </Fragment>
         ))}
         .
-        {waitingCount > 0
-          ? ` ${waitingCount} ${waitingCount === 1 ? 'cluster is' : 'clusters are'} waiting for a rollout slot.`
-          : ' The rollout has no free slots.'}
+        {' '}
+        {sveltosRolloutWaitingSentence(waitingCount)}
       </span>
     )
   }

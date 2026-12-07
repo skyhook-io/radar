@@ -1946,7 +1946,7 @@ it('renders persistent Rollout halted banner with clickable cluster pin, Open Cl
     expect(host.querySelector('header')?.textContent).not.toContain('Rollout:')
     expect(host.querySelector('header')?.textContent).toContain('1 drifted')
     expect(host.textContent).toContain('Continuous, with drift detection')
-    expect(host.textContent).toContain('Updates are failing on spoke-a. 1 cluster is waiting for a rollout slot.')
+    expect(host.textContent).toContain('Updates are failing on fleet/spoke-a. 1 cluster is waiting for a rollout slot.')
     // Explain targeting sits in the tab bar row on the right.
     const tabBarRow = host.querySelector('[aria-label="Profile view"]')!.parentElement!
     expect(tabBarRow.textContent).toContain('Explain targeting')
@@ -1957,7 +1957,7 @@ it('renders persistent Rollout halted banner with clickable cluster pin, Open Cl
     expect(host.textContent).toContain('Rollout halted')
 
     // Clicking the named cluster in the banner returns to Clusters and pins that target.
-    const clusterPinBtn = [...host.querySelectorAll('button')].find(el => el.textContent === 'spoke-a')!
+    const clusterPinBtn = [...host.querySelectorAll('button')].find(el => el.textContent === 'fleet/spoke-a')!
     await act(async () => clusterPinBtn.click())
     expect(host.querySelector('[aria-label="Profile view"] [aria-pressed="true"]')?.textContent).toContain('Clusters')
 
@@ -2081,10 +2081,10 @@ it('truncates long multi-line Rollout halted causes, omits tab-bar summary and t
     })
 
     // Rollout halted banner uses concise summary with clickable cluster link and no raw error text
-    const clusterPinBtn = [...host.querySelectorAll('button')].find(el => el.textContent === 'spoke-a')!
+    const clusterPinBtn = [...host.querySelectorAll('button')].find(el => el.textContent === 'fleet/spoke-a')!
     expect(clusterPinBtn).toBeDefined()
     const bannerText = clusterPinBtn.closest('span')!.textContent!
-    expect(bannerText).toBe('Updates are failing on spoke-a. 1 cluster is waiting for a rollout slot.')
+    expect(bannerText).toBe('Updates are failing on fleet/spoke-a. 1 cluster is waiting for a rollout slot.')
     expect(bannerText).not.toContain('second line with full diagnostics')
 
     // Item 2: Tab bar has no duplicate delivery summary text on the right

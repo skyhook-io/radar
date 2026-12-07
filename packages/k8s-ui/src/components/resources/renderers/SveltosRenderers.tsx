@@ -14,12 +14,13 @@ import {
   sveltosClusterConnectionStatus,
   sveltosClusterKey,
   sveltosDeliveryCertainty,
+  sveltosOwnerProfile,
+  sveltosRolloutWaitingSentence,
   sveltosPauseLabel,
   sveltosProfileGitOpsPath,
   sveltosSyncModeLabel,
   type SveltosClusterDrawerFacts,
   type SveltosClusterRef,
-  type SveltosFeatureDetail,
   type SveltosPauseState,
   type SveltosProfileDeliverySummary,
   type SveltosProfileDrawerFacts,
@@ -73,24 +74,6 @@ function shortenedNote(shown: number, total?: number): string {
   return total != null && total > shown
     ? `List shortened (showing ${shown} of ${total})`
     : 'List shortened'
-}
-
-function latestFeatureTimestamp(features: readonly SveltosFeatureDetail[] | undefined): string | undefined {
-  let latest: string | undefined
-  let latestMs = -Infinity
-  for (const feature of features ?? []) {
-    if (!feature.lastAppliedTime) continue
-    const ms = Date.parse(feature.lastAppliedTime)
-    if (!Number.isNaN(ms)) {
-      if (ms > latestMs) {
-        latestMs = ms
-        latest = feature.lastAppliedTime
-      }
-    } else if (!latest) {
-      latest = feature.lastAppliedTime
-    }
-  }
-  return latest
 }
 
 export function SveltosProfileFacts({
@@ -407,7 +390,7 @@ export function SveltosProfileRenderer({
       title="Rollout halted"
       message={
         delivery.rolloutHaltedBy && delivery.rolloutHaltedBy.length > 0
-          ? `Updates are failing on ${delivery.rolloutHaltedBy.map(ref => `${ref.namespace}/${ref.name}`).join(', ')}. Remaining clusters are waiting for a rollout slot.`
+          ? `Updates are failing on ${delivery.rolloutHaltedBy.map(ref => `${ref.namespace}/${ref.name}`).join(', ')}. ${sveltosRolloutWaitingSentence(delivery.counts?.waiting)}`
           : 'Updates are failing and no rollout slots are free.'
       }
     />
@@ -654,6 +637,7 @@ export function SveltosSummaryFacts({
 }
 
 export function SveltosClusterSummaryRenderer({
+  data,
   facts,
   expanded,
   sidebar,
@@ -678,43 +662,12 @@ export function SveltosClusterSummaryRenderer({
     )
   }
 
-  const lastActivity = latestFeatureTimestamp(facts.features)
-  const failureBannerShowsReconciled = (facts.features ?? []).some(
-    f => (f.failing || Boolean(f.failureMessage)) && Boolean(f.lastAppliedTime),
-  )
-  const tileLastActivity = failureBannerShowsReconciled ? undefined : lastActivity
-  const stateTone = facts.state ? SVELTOS_STATE_TONE[facts.state] : undefined
-  const stateLabel = facts.state
-    ? (facts.stateLabel || SVELTOS_STATE_LABEL[facts.state])
-    : 'Not reported'
-
+  const owner = sveltosOwnerProfile(data)
   const stateNote = facts.paused ? 'Paused · showing recorded results' : facts.modeNote || undefined
-  const deliverySubtitle = tileLastActivity ? (
-    stateNote ? (
-      <>
-        {stateNote} · Last reconciled <TimeValue timestamp={tileLastActivity} />
-      </>
-    ) : (
-      <>
-        Last reconciled <TimeValue timestamp={tileLastActivity} />
-      </>
-    )
-  ) : (
-    stateNote
-  )
+  const profileSubtitle = [owner?.kind, stateNote].filter(Boolean).join(' · ') || undefined
 
   const glance = (
     <SveltosTileGrid fullscreen={expanded} columns={2}>
-      <SveltosTile
-        fullscreen={expanded}
-        label="Delivery state"
-        value={
-          <span className={stateTone ? SEVERITY_TEXT[stateTone.badge] : SEVERITY_TEXT.neutral}>
-            {stateLabel}
-          </span>
-        }
-        subtitle={deliverySubtitle}
-      />
       <SveltosTile
         fullscreen={expanded}
         label="Cluster"
@@ -726,6 +679,25 @@ export function SveltosClusterSummaryRenderer({
           )
         }
         subtitle={facts.target?.kind}
+      />
+      <SveltosTile
+        fullscreen={expanded}
+        label="Profile"
+        value={
+          owner ? (
+            <ResourceLink
+              name={owner.name}
+              namespace={owner.namespace || undefined}
+              kind={owner.kind}
+              group={SVELTOS_CONFIG_GROUP}
+              label={[owner.namespace, owner.name].filter(Boolean).join('/')}
+              onNavigate={onNavigate}
+            />
+          ) : (
+            <span className="text-theme-text-secondary">Not reported</span>
+          )
+        }
+        subtitle={profileSubtitle}
       />
     </SveltosTileGrid>
   )

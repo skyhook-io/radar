@@ -111,6 +111,7 @@ export {
   formatSveltosCompactTargets,
   sveltosWorstDeliveryState,
   sveltosClusterDeliverySummary,
+  sveltosRolloutWaitingSentence,
   sveltosDeliveryCertainty,
   stripSveltosPlanSummaryNotes,
   sveltosSyncModeLabel,

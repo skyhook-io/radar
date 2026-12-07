@@ -256,7 +256,7 @@ describe('SveltosTargetList', () => {
       renderTargetEvidence: target => <span data-evidence={target.ref.name}>evidence:{target.ref.name}</span>,
     })
     expect(html).toContain('Rollout halted')
-    expect(html).toContain('Updates are failing on spoke-b. The rollout has no free slots.')
+    expect(html).toContain('Updates are failing on fleet/spoke-b. The rollout has no free slots.')
     expect(html).toContain('Waiting for rollout')
     expect(html).toContain('bg-sky-100')
     expect(html).toContain('line-clamp-2 break-words text-xs text-theme-text-secondary')

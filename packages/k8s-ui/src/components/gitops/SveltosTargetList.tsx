@@ -21,6 +21,7 @@ import {
   type SveltosRowTargetState,
   type SveltosTargetDetail,
   type SveltosTargetState,
+  sveltosRolloutWaitingSentence,
 } from './sveltos-display'
 
 // Past this many targets the list gets a search box and state filters.
@@ -291,7 +292,7 @@ export function SveltosTargetList({
         <AlertBanner
           variant="alert"
           title="Rollout halted"
-          message={`Updates are failing on ${rolloutHaltedBy.map(ref => ref.name).join(', ')}. The rollout has no free slots.`}
+          message={`Updates are failing on ${rolloutHaltedBy.map(ref => `${ref.namespace}/${ref.name}`).join(', ')}. ${sveltosRolloutWaitingSentence(undefined)}`}
         />
       )}
       {showMissingSelected && (

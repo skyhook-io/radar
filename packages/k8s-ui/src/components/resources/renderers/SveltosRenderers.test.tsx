@@ -608,12 +608,11 @@ describe('SveltosRenderers', () => {
       />,
     )
     expect(summaryHtml).not.toContain('Open profile on this cluster')
-    expect(summaryHtml).toContain('Delivery state')
-    // Failing feature already shows "Last reconciled" in its banner, so the tile does not repeat it.
+    // Tiles name the cluster and the profile, like the ClusterReport drawer; the state lives in the header.
+    expect(summaryHtml).not.toContain('Delivery state')
+    expect(summaryHtml).toContain('Profile')
     expect(summaryHtml.match(/Last reconciled/g)).toHaveLength(1)
     expect(summaryHtml).not.toContain('Last activity')
-    // Delivery state renders as bold status-colored text rather than a pill badge.
-    expect(summaryHtml).toContain('text-red-700 dark:text-red-400">Failed</span>')
 
     const healthySummaryHtml = renderToStaticMarkup(
       <SveltosClusterSummaryRenderer
@@ -626,9 +625,8 @@ describe('SveltosRenderers', () => {
         }}
       />,
     )
-    // When no failure banner shows Last reconciled, the Delivery state tile includes it.
-    expect(healthySummaryHtml).toContain('text-emerald-700 dark:text-emerald-400">Delivered</span>')
-    expect(healthySummaryHtml.match(/Last reconciled/g)).toHaveLength(2)
+    expect(healthySummaryHtml).not.toContain('Delivery state')
+    expect(healthySummaryHtml).toContain('spoke-a')
   })
 
   it('renders SveltosCluster with a clickable kubeconfig Secret link and no body navigation button', () => {
@@ -1478,8 +1476,8 @@ describe('SveltosRenderers', () => {
     const csFullDoc = new DOMParser().parseFromString(csFullHtml, 'text/html')
     const csSidebar = csFullDoc.querySelector('[data-testid="cs-sidebar"]')!
     const csMainCol = csSidebar.previousElementSibling!
-    expect(csMainCol.textContent).not.toContain('Delivery state')
-    expect(csFullHtml).toContain('Delivery state')
+    expect(csMainCol.textContent).not.toContain('Not reported')
+    expect(csFullHtml).toContain('Not reported')
 
     // Dry-run profile labels the first KPI tile "Targets" (keeping "2 clusters"); Continuous keeps "Delivery".
     const dryRunConflictHtml = renderToStaticMarkup(
