@@ -1,6 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import {
   isGpuResourceKey,
+  isAcceleratorResourceKey,
+  getAcceleratorKindLabel,
+  getAcceleratorSharingLabel,
   isGpuCountKey,
   getEffectiveResourceValue,
   getEffectiveResources,
@@ -144,9 +147,37 @@ describe('getExtendedCapacityRows', () => {
   })
   it('handles keys present on only one side', () => {
     const rows = getExtendedCapacityRows({ 'amd.com/gpu': '4' }, {})
-    expect(rows).toEqual([{ key: 'amd.com/gpu', capacity: '4', allocatable: undefined, isGpu: true }])
+    expect(rows).toEqual([{ key: 'amd.com/gpu', capacity: '4', allocatable: undefined, isGpu: true, isAccelerator: true }])
+  })
+  it('sorts GPUs, then non-GPU accelerators, then other extended resources', () => {
+    const rows = getExtendedCapacityRows(
+      { 'hugepages-1Gi': '2Gi', 'aws.amazon.com/neuron': '4', 'nvidia.com/gpu': '8' },
+      { 'hugepages-1Gi': '2Gi', 'aws.amazon.com/neuron': '4', 'nvidia.com/gpu': '8' },
+    )
+    expect(rows.map(r => r.key)).toEqual(['nvidia.com/gpu', 'aws.amazon.com/neuron', 'hugepages-1Gi'])
+    expect(rows[1]).toMatchObject({ isGpu: false, isAccelerator: true })
+    expect(rows[2]).toMatchObject({ isGpu: false, isAccelerator: false })
   })
   it('returns empty for nodes with only standard resources', () => {
     expect(getExtendedCapacityRows({ cpu: '4', memory: '8Gi' }, { cpu: '4' })).toEqual([])
+  })
+})
+
+describe('accelerator classification and sharing evidence', () => {
+  it('recognizes Neuron, TPU, and Gaudi as non-GPU accelerators', () => {
+    for (const key of ['aws.amazon.com/neuron', 'aws.amazon.com/neuroncore', 'google.com/tpu', 'habana.ai/gaudi']) {
+      expect(isGpuResourceKey(key)).toBe(false)
+      expect(isAcceleratorResourceKey(key)).toBe(true)
+      expect(getAcceleratorKindLabel(key)).toContain('not a GPU')
+    }
+    expect(getAcceleratorKindLabel('nvidia.com/gpu')).toBeUndefined()
+  })
+
+  it('detects sharing labels only when evidence exists', () => {
+    expect(getAcceleratorSharingLabel('nvidia.com/gpu', { 'nvidia.com/gpu.replicas': '4' })).toBe('Time-sliced (4×)')
+    expect(getAcceleratorSharingLabel('nvidia.com/gpu', { 'nvidia.com/mps.capable': 'true' })).toBe('MPS shared')
+    expect(getAcceleratorSharingLabel('nvidia.com/gpumem', {})).toBe('Shared vGPU')
+    expect(getAcceleratorSharingLabel('nvidia.com/gpu', { 'nvidia.com/gpu.replicas': '1' })).toBeUndefined()
+    expect(getAcceleratorSharingLabel('nvidia.com/gpu', {})).toBeUndefined()
   })
 })

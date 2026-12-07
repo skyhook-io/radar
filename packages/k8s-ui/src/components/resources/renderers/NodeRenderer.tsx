@@ -1,13 +1,22 @@
 import { Server, HardDrive, Globe, Tag, Activity, ExternalLink } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner } from '../../ui/drawer-components'
+import { Badge } from '../../ui/Badge'
+import { CertaintyGlyph, type Certainty } from '../../facts/certainty'
 import { MetricsChart } from '../../ui/MetricsChart'
-import { formatMemoryString } from '../../../utils/format'
-import { getExtendedCapacityRows } from '../../../utils/extended-resources'
+import { formatMemoryString, formatRelativeAgeTime, parseQuantityToNumber } from '../../../utils/format'
+import {
+  getAcceleratorKindLabel,
+  getAcceleratorSharingLabel,
+  getExtendedCapacityRows,
+  type ExtendedCapacityRow,
+} from '../../../utils/extended-resources'
 import { getNodeLifecycle } from '../../../utils/node-lifecycle'
-import { formatRelativeAgeTime } from '../../../utils/format'
+import { pluralize } from '../../../utils/pluralize'
 import type { DrainPlan } from '../../shared/DrainPlanDialog'
-import type { MetricsDataPoint } from '../../../types/core'
+import type { MetricsDataPoint, NodeAllocatedResources } from '../../../types/core'
+import type { RadarUpgradeRequirement } from '../../../types/fetch-error'
+import type { ResourceReadCoverage } from '../../../types/resource-coverage'
 import { MetricsUnavailableNotice } from './MetricsUnavailableNotice'
 
 interface NodeRendererProps {
@@ -18,10 +27,19 @@ interface NodeRendererProps {
   metricsHistory?: { dataPoints?: MetricsDataPoint[]; collectionError?: string; metricsUnavailableReason?: string; metricsUnavailableDiagnosis?: string }
   metricsUnavailable?: boolean
   hideMetricsServer?: boolean
+  allocated?: NodeAllocatedResources
+  allocatedUnavailable?: boolean
+  allocatedUnsupported?: boolean
+  allocatedUpgrade?: RadarUpgradeRequirement
   removalPlan?: DrainPlan
   removalPlanLoading?: boolean
   removalPlanError?: string
 }
+
+const UNKNOWN_STRIPE_STYLE = {
+  backgroundImage:
+    'repeating-linear-gradient(-45deg, transparent, transparent 3px, var(--border-light) 3px, var(--border-light) 5px)',
+} as const
 
 // Helper to handle undefined values
 function formatMemory(value: string | undefined): string {
@@ -32,6 +50,287 @@ function formatMemory(value: string | undefined): string {
 // Format storage values the same way as memory
 function formatStorage(value: string | undefined): string {
   return formatMemory(value)
+}
+
+function hiddenNamespaceCount(coverage: ResourceReadCoverage): number | undefined {
+  let count = 0
+  let hasKnown = false
+  for (const gap of coverage.gaps) {
+    if (gap.namespaces && !gap.namespaces.extent && gap.namespaces.count !== undefined && gap.namespaces.count > 0) {
+      count += gap.namespaces.count
+      hasKnown = true
+    }
+  }
+  return hasKnown ? count : undefined
+}
+
+function describeNodePodCoverage(
+  certainty: Certainty,
+  coverage: ResourceReadCoverage,
+  upToMore?: number,
+): string {
+  if (certainty === 'unknown') {
+    const gapCode = coverage.gaps[0]?.code
+    switch (gapCode) {
+      case 'user_forbidden':
+      case 'user_no_namespace_access':
+        return 'Pods could not be read — your permissions exclude listing pods on this cluster.'
+      case 'user_permission_check_failed':
+        return 'Pods could not be read — pod permissions could not be verified.'
+      case 'radar_forbidden':
+      case 'radar_kind_not_collected':
+      case 'radar_namespace_not_collected':
+        return "Pods could not be read — Radar's collector cannot list pods on this cluster."
+      case 'radar_credentials_rejected':
+        return "Pods could not be read — Kubernetes rejected Radar's credentials for pods."
+      case 'kind_sync_pending':
+      case 'kind_sync_timed_out':
+        return 'Pods are still loading on this cluster.'
+      default:
+        return 'Pods could not be read on this cluster.'
+    }
+  }
+
+  const tail = upToMore !== undefined && upToMore > 0
+    ? `; up to ${upToMore} more may be requested`
+    : ''
+  const missingCount = hiddenNamespaceCount(coverage)
+
+  if (coverage.narrowedBy?.includes('namespace_pin')) {
+    return `Radar is pinned with --namespace-scope; pods in other namespaces are excluded${tail}.`
+  }
+  if (missingCount !== undefined) {
+    const gapCode = coverage.gaps[0]?.code
+    if (gapCode === 'user_forbidden' || gapCode === 'user_namespace_not_visible') {
+      return `Pods in ${pluralize(missingCount, 'namespace')} aren't visible to you${tail}.`
+    }
+    if (gapCode === 'kind_sync_pending' || gapCode === 'kind_sync_timed_out') {
+      return `Pods in ${pluralize(missingCount, 'namespace')} are still loading${tail}.`
+    }
+    return `Pods in ${pluralize(missingCount, 'namespace')} could not be read${tail}.`
+  }
+  if (coverage.narrowedBy?.includes('user_access')) {
+    return `Pods in other namespaces aren't visible to you${tail}.`
+  }
+  if (coverage.narrowedBy?.includes('namespace_collection')) {
+    return `Radar collects pods only in a subset of namespaces${tail}.`
+  }
+  return `Pods in some namespaces could not be read${tail}.`
+}
+
+function upgradeNoteText(upgrade?: RadarUpgradeRequirement): string {
+  if (upgrade?.minimumVersion) {
+    return `Node allocated resources need Radar ${upgrade.minimumVersion} or newer.`
+  }
+  return 'Node allocated resources need a newer Radar.'
+}
+
+function DeviceMeter({
+  label,
+  allocatable,
+  requested,
+  certainty,
+  isShared,
+  unsupported,
+}: {
+  label: string
+  allocatable: number
+  requested: number
+  certainty: Certainty | undefined
+  isShared: boolean
+  unsupported: boolean
+}) {
+  if (!Number.isFinite(allocatable) || allocatable <= 0) return null
+
+  const clampedRequested = Math.max(0, Math.min(requested, allocatable))
+  const discrete = !isShared && Number.isInteger(allocatable) && allocatable <= 16
+
+  if (discrete) {
+    const requestedSlots = certainty === 'exact' || certainty === 'lower_bound'
+      ? Math.round(clampedRequested)
+      : 0
+    const ariaLabel = unsupported
+      ? `${label}: needs newer Radar to show requested count of ${allocatable}`
+      : certainty === 'exact'
+        ? `${label}: ${requestedSlots} of ${allocatable} requested`
+        : certainty === 'lower_bound'
+          ? `${label}: at least ${requestedSlots} of ${allocatable} requested, ${allocatable - requestedSlots} unknown`
+          : `${label}: requested count unknown of ${allocatable}`
+
+    return (
+      <div
+        role="img"
+        aria-label={ariaLabel}
+        className="flex gap-1 my-1.5"
+      >
+        {Array.from({ length: allocatable }, (_, i) => {
+          const isRequested = i < requestedSlots
+          const isUnknown = unsupported || certainty === undefined || certainty === 'unknown' || (certainty === 'lower_bound' && !isRequested)
+          return (
+            <span
+              key={i}
+              style={isUnknown && !isRequested ? UNKNOWN_STRIPE_STYLE : undefined}
+              className={clsx(
+                'h-2 flex-1 rounded-[3px]',
+                isRequested
+                  ? 'bg-accent'
+                  : isUnknown
+                    ? 'bg-theme-elevated border border-theme-border-light'
+                    : 'bg-theme-elevated border border-theme-border',
+              )}
+            />
+          )
+        })}
+      </div>
+    )
+  }
+
+  const reqPct = certainty === 'exact' || certainty === 'lower_bound'
+    ? Math.max(0, Math.min(100, (clampedRequested / allocatable) * 100))
+    : 0
+  const remainderUnknown = unsupported || certainty === undefined || certainty === 'unknown' || certainty === 'lower_bound'
+
+  return (
+    <div
+      role="img"
+      aria-label={`${label}: ${certainty === 'exact' ? `${requested} of ${allocatable} requested` : certainty === 'lower_bound' ? `at least ${requested} of ${allocatable} requested` : `requested count unavailable of ${allocatable}`}`}
+      className="h-1.5 w-full rounded-full bg-theme-elevated border border-theme-border-subtle overflow-hidden flex my-1.5"
+    >
+      {reqPct > 0 && (
+        <div
+          className="h-full bg-accent"
+          style={{ width: `${reqPct}%` }}
+        />
+      )}
+      {remainderUnknown && reqPct < 100 && (
+        <div
+          className="h-full flex-1"
+          style={UNKNOWN_STRIPE_STYLE}
+        />
+      )}
+    </div>
+  )
+}
+
+function AcceleratorCapacityCard({
+  row,
+  nodeLabels,
+  allocated,
+  allocatedUnsupported,
+  allocatedUpgrade,
+}: {
+  row: ExtendedCapacityRow
+  nodeLabels: Record<string, string>
+  allocated?: NodeAllocatedResources
+  allocatedUnsupported?: boolean
+  allocatedUpgrade?: RadarUpgradeRequirement
+}) {
+  const kindLabel = getAcceleratorKindLabel(row.key)
+  const sharingLabel = getAcceleratorSharingLabel(row.key, nodeLabels)
+  const allocStr = row.allocatable ?? row.capacity
+  const allocNum = allocStr !== undefined ? parseQuantityToNumber(allocStr) : NaN
+  const isDRA = allocated?.draResources?.includes(row.key) ?? false
+  const primaryLabel = isDRA ? 'Allocated (DRA)' : 'Requested'
+
+  const rawRequested = allocated?.certainty === 'exact' || allocated?.certainty === 'lower_bound'
+    ? (allocated.requests?.[row.key] ?? '0')
+    : undefined
+  const reqNum = rawRequested !== undefined ? parseQuantityToNumber(rawRequested) : NaN
+  const exactIntMath = Number.isInteger(allocNum) && allocNum > 0 && Number.isInteger(reqNum) && reqNum >= 0
+  const remaining = exactIntMath ? Math.max(0, allocNum - reqNum) : undefined
+
+  const podCount = allocated?.requestingPods?.[row.key] ?? 0
+  const coverageDetail = allocated && allocated.certainty !== 'exact'
+    ? describeNodePodCoverage(allocated.certainty, allocated.podCoverage, allocated.certainty === 'lower_bound' ? remaining : undefined)
+    : undefined
+
+  let sourceCaption: string | undefined
+  if (allocatedUnsupported) {
+    sourceCaption = upgradeNoteText(allocatedUpgrade)
+  } else if (allocated?.certainty === 'exact') {
+    sourceCaption = isDRA
+      ? `from DRA device allocations · ${pluralize(podCount, 'Pod')}`
+      : `from Pod requests · ${pluralize(podCount, 'Pod')}`
+  } else if (allocated?.certainty === 'lower_bound') {
+    sourceCaption = `from visible Pod requests · ≥${pluralize(podCount, 'Pod')}`
+  }
+
+  return (
+    <div className="card-inner">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1">
+        <span className="font-mono text-xs font-medium text-theme-text-primary break-all">{row.key}</span>
+        {(kindLabel || sharingLabel) && (
+          <div className="flex flex-wrap items-center gap-1">
+            {kindLabel && <Badge tone="structural" size="sm">{kindLabel}</Badge>}
+            {sharingLabel && <Badge tone="note" size="sm">{sharingLabel}</Badge>}
+          </div>
+        )}
+      </div>
+
+      <div className="flex items-baseline justify-between gap-2 text-xs">
+        <span className="text-theme-text-tertiary">{primaryLabel}</span>
+        {allocatedUnsupported ? (
+          <Badge tone="note" size="sm" title={upgradeNoteText(allocatedUpgrade)}>
+            Needs newer Radar
+          </Badge>
+        ) : !allocated ? (
+          <span className="text-theme-text-primary font-medium tabular-nums">
+            {allocStr ? `– of ${allocStr}` : '–'}
+          </span>
+        ) : allocated.certainty === 'unknown' ? (
+          <span className="inline-flex items-center gap-1 text-theme-text-primary font-medium tabular-nums">
+            <CertaintyGlyph certainty="unknown" title={coverageDetail} />
+            <span>{allocStr ? `of ${allocStr}` : '–'}</span>
+          </span>
+        ) : allocated.certainty === 'lower_bound' ? (
+          <span className="inline-flex items-center gap-1 text-theme-text-primary font-medium tabular-nums">
+            <CertaintyGlyph certainty="lower_bound" title={coverageDetail} />
+            <span>{allocStr ? `${rawRequested} of ${allocStr}` : rawRequested}</span>
+          </span>
+        ) : (
+          <span className="inline-flex items-baseline gap-1.5 tabular-nums">
+            <span className="text-theme-text-primary font-medium">
+              {allocStr ? `${rawRequested} of ${allocStr}` : rawRequested}
+            </span>
+            {remaining !== undefined && remaining > 0 && (
+              <span className="text-theme-text-tertiary">· {remaining} uncommitted</span>
+            )}
+          </span>
+        )}
+      </div>
+
+      <DeviceMeter
+        label={row.key}
+        allocatable={allocNum}
+        requested={reqNum}
+        certainty={allocated?.certainty}
+        isShared={Boolean(sharingLabel)}
+        unsupported={Boolean(allocatedUnsupported)}
+      />
+
+      <div className="space-y-0.5 text-xs">
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="text-theme-text-tertiary">Capacity</span>
+          <span className="text-theme-text-primary tabular-nums">{row.capacity ?? '-'}</span>
+        </div>
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="text-theme-text-tertiary">Allocatable</span>
+          <span className="text-theme-text-primary tabular-nums">{row.allocatable ?? '-'}</span>
+        </div>
+      </div>
+
+      {sourceCaption && (
+        <div className="mt-1.5 text-[11px] text-theme-text-tertiary">
+          {sourceCaption}
+        </div>
+      )}
+      {coverageDetail && (
+        <div className="mt-0.5 text-[11px] text-theme-text-tertiary">
+          {coverageDetail}
+        </div>
+      )}
+    </div>
+  )
 }
 
 // Extract genuine problems from node status. Cordoned (unschedulable) is
@@ -67,7 +366,22 @@ function getNodeProblems(data: any, lifecycle: ReturnType<typeof getNodeLifecycl
   return problems
 }
 
-export function NodeRenderer({ data, relationships, onViewPods, metrics, metricsHistory, metricsUnavailable, hideMetricsServer, removalPlan, removalPlanLoading, removalPlanError }: NodeRendererProps) {
+export function NodeRenderer({
+  data,
+  relationships,
+  onViewPods,
+  metrics,
+  metricsHistory,
+  metricsUnavailable,
+  hideMetricsServer,
+  allocated,
+  allocatedUnavailable,
+  allocatedUnsupported,
+  allocatedUpgrade,
+  removalPlan,
+  removalPlanLoading,
+  removalPlanError,
+}: NodeRendererProps) {
   const status = data.status || {}
   const spec = data.spec || {}
   const metadata = data.metadata || {}
@@ -90,6 +404,17 @@ export function NodeRenderer({ data, relationships, onViewPods, metrics, metrics
   const showMetricsUnavailable = !!metricsUnavailable && !metricsHistory?.collectionError
   const hasMetricsHistory = !!metricsHistory?.dataPoints?.length
   const currentMetrics = metricsUnavailable ? undefined : metrics
+
+  // Bind scheduled-requests data to both node name and UID so recreated nodes
+  // or quick drawer switches never display stale counts.
+  const nodeUidMatches = !allocated?.nodeUid || !metadata.uid || allocated.nodeUid === metadata.uid
+  const currentAllocated = !allocatedUnavailable && !allocatedUnsupported && allocated?.node === metadata.name && nodeUidMatches
+    ? allocated
+    : undefined
+
+  const extendedRows = getExtendedCapacityRows(capacity, allocatable)
+  const acceleratorRows = extendedRows.filter((r) => r.isAccelerator)
+  const otherExtendedRows = extendedRows.filter((r) => !r.isAccelerator)
 
   // Extract platform info from labels
   const instanceType = labels['node.kubernetes.io/instance-type']
@@ -188,12 +513,6 @@ export function NodeRenderer({ data, relationships, onViewPods, metrics, metrics
               allocatable: formatStorage(allocatable['ephemeral-storage']),
               inUse: undefined,
             },
-            ...getExtendedCapacityRows(capacity, allocatable).map((row) => ({
-              label: row.key,
-              capacity: row.capacity,
-              allocatable: row.allocatable,
-              inUse: undefined,
-            })),
           ].map((row) => (
             <div key={row.label} className="card-inner">
               <div className="text-xs font-medium text-theme-text-secondary mb-1">{row.label}</div>
@@ -213,7 +532,73 @@ export function NodeRenderer({ data, relationships, onViewPods, metrics, metrics
               </div>
             </div>
           ))}
+
+          {otherExtendedRows.map((row) => {
+            const isDRA = currentAllocated?.draResources?.includes(row.key) ?? false
+            const rawRequested = currentAllocated?.certainty === 'exact' || currentAllocated?.certainty === 'lower_bound'
+              ? (currentAllocated.requests?.[row.key] ?? '0')
+              : undefined
+            const coverageDetail = currentAllocated && currentAllocated.certainty !== 'exact'
+              ? describeNodePodCoverage(currentAllocated.certainty, currentAllocated.podCoverage)
+              : undefined
+            return (
+              <div key={row.key} className="card-inner">
+                <div className="text-xs font-medium text-theme-text-secondary mb-1">{row.key}</div>
+                <div className="space-y-0.5 text-xs">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-theme-text-tertiary">Capacity</span>
+                    <span className="text-theme-text-primary tabular-nums">{row.capacity ?? '-'}</span>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-theme-text-tertiary">Allocatable</span>
+                    <span className="text-theme-text-primary tabular-nums">{row.allocatable ?? '-'}</span>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-theme-text-tertiary">{isDRA ? 'Allocated (DRA)' : 'Requested'}</span>
+                    {allocatedUnsupported ? (
+                      <Badge tone="note" size="sm" title={upgradeNoteText(allocatedUpgrade)}>
+                        Needs newer Radar
+                      </Badge>
+                    ) : !currentAllocated ? (
+                      <span className="text-theme-text-primary font-medium tabular-nums">–</span>
+                    ) : currentAllocated.certainty === 'unknown' ? (
+                      <span className="inline-flex items-center gap-1 text-theme-text-primary font-medium tabular-nums">
+                        <CertaintyGlyph certainty="unknown" title={coverageDetail} />
+                        <span>–</span>
+                      </span>
+                    ) : currentAllocated.certainty === 'lower_bound' ? (
+                      <span className="inline-flex items-center gap-1 text-theme-text-primary font-medium tabular-nums">
+                        <CertaintyGlyph certainty="lower_bound" title={coverageDetail} />
+                        <span>{rawRequested}</span>
+                      </span>
+                    ) : (
+                      <span className="text-theme-text-primary font-medium tabular-nums">{rawRequested}</span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )
+          })}
         </div>
+
+        {acceleratorRows.length > 0 && (
+          <div className="mt-3 pt-2.5 border-t border-theme-border-subtle space-y-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-theme-text-tertiary">
+              Accelerators
+            </div>
+            {acceleratorRows.map((row) => (
+              <AcceleratorCapacityCard
+                key={row.key}
+                row={row}
+                nodeLabels={labels}
+                allocated={currentAllocated}
+                allocatedUnsupported={allocatedUnsupported}
+                allocatedUpgrade={allocatedUpgrade}
+              />
+            ))}
+          </div>
+        )}
+
         {onViewPods && (
           <div className="mt-3 pt-3 border-t border-theme-border">
             <button

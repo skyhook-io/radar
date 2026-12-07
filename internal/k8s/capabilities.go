@@ -325,6 +325,8 @@ type FeatureCapabilities struct {
 	// GET/DELETE /api/integrations/openobserve, POST .../setup and DELETE
 	// .../cluster: local Radar's OpenObserve setup in Settings → Metrics.
 	OpenObserveLocalSetup bool `json:"openobserveLocalSetup"`
+	// GET /api/nodes/{name}/allocated — per-node scheduled resource requests with Pod visibility coverage.
+	NodeAllocatedResources bool `json:"nodeAllocatedResources"`
 }
 
 // WorkloadWritePermissions records the permissions used by workload actions.

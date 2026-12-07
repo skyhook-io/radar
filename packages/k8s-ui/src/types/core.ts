@@ -1,6 +1,8 @@
 import type { Issue, IssueResourceRef } from '../components/issues/types'
 import type { CapacityIntegrationState } from './capacity'
+import type { Certainty } from '../components/facts/certainty'
 import type { ReadGap, ReadGapSet, ReadKindRef, SearchCoverage } from './read-coverage'
+import type { ResourceReadCoverage } from './resource-coverage'
 import type { ReviewedActionsCapability } from './resource-actions'
 
 // Topology types matching the Go backend
@@ -277,6 +279,7 @@ export interface FeatureCapabilities {
   sealedSecretsCert?: boolean // GET /api/sealedsecrets/cert
   workflowStop?: boolean // POST /api/workflows/{namespace}/{name}/stop
   workflowTemplateSubmit?: boolean // POST /api/workflowtemplates/{namespace}/{name}/submit
+  nodeAllocatedResources?: boolean // GET /api/nodes/{name}/allocated
 }
 
 // DeploymentMode is the closed set of topologies Radar can run in.
@@ -2148,4 +2151,16 @@ export interface WorkloadLogStreamEvent {
   reason?: string
   // error event
   message?: string
+}
+
+/** Per-node scheduled resource requests summed from visible non-terminal Pods. */
+export interface NodeAllocatedResources {
+  node: string
+  nodeUid?: string
+  certainty: Certainty
+  requests?: Record<string, string>
+  requestingPods?: Record<string, number>
+  draResources?: string[]
+  podCoverage: ResourceReadCoverage
+  generatedAt: string
 }

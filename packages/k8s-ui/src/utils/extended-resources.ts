@@ -13,6 +13,53 @@ export function isGpuResourceKey(key: string): boolean {
   return key.endsWith('/gpu') || key.startsWith('nvidia.com/mig-') || key.startsWith('gpu.intel.com/')
 }
 
+// Accelerator keys include GPUs plus non-GPU ML/compute accelerators
+// (AWS Neuron, Google TPU, Intel Gaudi).
+export function isAcceleratorResourceKey(key: string): boolean {
+  return (
+    isGpuResourceKey(key) ||
+    key.startsWith('aws.amazon.com/neuron') ||
+    key === 'google.com/tpu' ||
+    key.startsWith('google.com/tpu-') ||
+    key.startsWith('habana.ai/')
+  )
+}
+
+// Non-GPU accelerators keep their own unit label so they are never collapsed
+// into "GPU".
+export function getAcceleratorKindLabel(key: string): string | undefined {
+  if (key.startsWith('aws.amazon.com/neuron')) return 'Neuron accelerator · not a GPU'
+  if (key === 'google.com/tpu' || key.startsWith('google.com/tpu-')) return 'TPU accelerator · not a GPU'
+  if (key.startsWith('habana.ai/')) return 'Gaudi accelerator · not a GPU'
+  return undefined
+}
+
+// Detects device-sharing evidence (NVIDIA time-slicing, MPS, or HAMi / vGPU
+// fractional keys). Returns undefined when no sharing evidence exists.
+export function getAcceleratorSharingLabel(
+  key: string,
+  nodeLabels?: Record<string, string>,
+): string | undefined {
+  if (
+    key.startsWith('nvidia.com/gpumem') ||
+    key.startsWith('nvidia.com/gpucores') ||
+    key.startsWith('volcano.sh/vgpu') ||
+    key.startsWith('hami.io/')
+  ) {
+    return 'Shared vGPU'
+  }
+  if (key === 'nvidia.com/gpu' && nodeLabels) {
+    const replicas = Number(nodeLabels['nvidia.com/gpu.replicas'])
+    if (Number.isFinite(replicas) && replicas > 1) {
+      return `Time-sliced (${replicas}×)`
+    }
+    if (nodeLabels['nvidia.com/mps.capable'] === 'true') {
+      return 'MPS shared'
+    }
+  }
+  return undefined
+}
+
 // Count-like GPU keys only — values that mean "N devices/slices". Excludes
 // fractional dimensions (gpu.intel.com/millicores, memory.max, tiles) whose
 // numbers would distort a device count.
@@ -92,10 +139,12 @@ export interface ExtendedCapacityRow {
   capacity?: string
   allocatable?: string
   isGpu: boolean
+  isAccelerator: boolean
 }
 
 // Node capacity/allocatable keys beyond the curated cpu/memory/pods/ephemeral-storage
-// rows (hugepages, attachable-volumes, vendor GPU keys, ...). GPU keys sort first.
+// rows (hugepages, attachable-volumes, vendor GPU/accelerator keys, ...).
+// GPUs sort first, then other accelerators, then remaining extended keys.
 // All-zero rows are dropped — every node advertises hugepages-* as "0".
 export function getExtendedCapacityRows(capacity: any, allocatable: any): ExtendedCapacityRow[] {
   const keys = new Set([...Object.keys(capacity || {}), ...Object.keys(allocatable || {})])
@@ -108,10 +157,12 @@ export function getExtendedCapacityRows(capacity: any, allocatable: any): Extend
       capacity: capacity?.[key],
       allocatable: allocatable?.[key],
       isGpu: isGpuResourceKey(key),
+      isAccelerator: isAcceleratorResourceKey(key),
     })
   }
   rows.sort((a, b) => {
     if (a.isGpu !== b.isGpu) return a.isGpu ? -1 : 1
+    if (a.isAccelerator !== b.isAccelerator) return a.isAccelerator ? -1 : 1
     return a.key.localeCompare(b.key)
   })
   return rows
