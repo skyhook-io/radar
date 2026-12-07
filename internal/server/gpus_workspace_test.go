@@ -474,4 +474,19 @@ func TestGPUsWorkspaceSidebarViewAndPendingClassFilter(t *testing.T) {
 			t.Errorf("workload row issue must carry category=workload, got %q", iss.Category)
 		}
 	}
+
+	// Overview attention must stay cluster-wide when Namespace Picker selects
+	// an unrelated namespace, matching the sidebar badge.
+	recOverviewOtherNS := httptest.NewRecorder()
+	s.handleGPUsWorkspace(recOverviewOtherNS, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace?namespaces=payments", nil))
+	if recOverviewOtherNS.Code != http.StatusOK {
+		t.Fatalf("overview other ns status = %d: %s", recOverviewOtherNS.Code, recOverviewOtherNS.Body.String())
+	}
+	var overviewOtherNS GPUWorkspaceResponse
+	if err := json.Unmarshal(recOverviewOtherNS.Body.Bytes(), &overviewOtherNS); err != nil {
+		t.Fatalf("decode overviewOtherNS: %v", err)
+	}
+	if overviewOtherNS.AttentionTotal != sidebar.AttentionTotal {
+		t.Errorf("overview attentionTotal (%d) with ?namespaces=payments must match sidebar (%d)", overviewOtherNS.AttentionTotal, sidebar.AttentionTotal)
+	}
 }

@@ -280,6 +280,46 @@ describe('GPUWorkloads empty namespace state', () => {
     expect(html).toContain('Pod visibility is limited')
   })
 
+  it('does not claim definitive empty namespace when partial Pod coverage omits that namespace from allowedNamespaces', () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, retryOnMount: false } },
+    })
+    const partialPayload: GPUWorkloadsResponse = {
+      context: 'radar-test-nonprod',
+      generatedAt: '2026-12-07T00:00:00Z',
+      items: [],
+      total: 0,
+      visibleTotal: 1,
+      limit: 50,
+      offset: 0,
+      hasMore: false,
+      classes: sampleWorkspace.classes,
+      selectedNamespaces: ['payments'],
+      coverage: {
+        nodes: { state: 'full' },
+        pods: { state: 'partial', allowedNamespaces: ['ml'] },
+      },
+    }
+    client.setQueryData(
+      ['gpus', 'workloads', '/api', 'payments', '', '', 50, 0],
+      partialPayload,
+    )
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/gpus/workloads']}>
+          <GPUWorkloads
+            namespaces={['payments']}
+            onClearNamespaces={() => {}}
+            onInspect={() => {}}
+            inspected={null}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(html).not.toContain('No GPU workloads in namespace payments')
+    expect(html).toContain('Pod visibility is limited')
+  })
+
   it('renders offset pagination controls for large fleets (>200 rows)', () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, retryOnMount: false } },

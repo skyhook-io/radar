@@ -121,18 +121,19 @@ type GPUWorkloadRef struct {
 // Nodes carries a sorted preview of up to 5 bound node names while NodeCount
 // reports all distinct bound nodes (and ?q= searches the full node set).
 type GPUWorkloadRow struct {
-	ID          string                       `json:"id"`
-	Ref         GPUWorkloadRef               `json:"ref"`
-	PodCount    int                          `json:"podCount"`
-	RunningPods int                          `json:"runningPods"`
-	PendingPods int                          `json:"pendingPods"`
-	UnknownPods int                          `json:"unknownPods"`
-	Status      string                       `json:"status"` // "running" | "pending" | "degraded"
-	Requests    []GPUWorkloadRequestEntry    `json:"requests"`
-	Nodes       []string                     `json:"nodes"`
-	NodeCount   int                          `json:"nodeCount"`
-	Issues      []accelerators.AttentionItem `json:"issues"`
-	allNodes    []string
+	ID            string                       `json:"id"`
+	Ref           GPUWorkloadRef               `json:"ref"`
+	PodCount      int                          `json:"podCount"`
+	RunningPods   int                          `json:"runningPods"`
+	PendingPods   int                          `json:"pendingPods"`
+	UnknownPods   int                          `json:"unknownPods"`
+	Status        string                       `json:"status"` // "running" | "pending" | "degraded"
+	Requests      []GPUWorkloadRequestEntry    `json:"requests"`
+	Nodes         []string                     `json:"nodes"`
+	NodeCount     int                          `json:"nodeCount"`
+	Issues        []accelerators.AttentionItem `json:"issues"`
+	allNodes      []string
+	podNamespaces []string
 }
 
 // GPUWorkloadsResponse is GET /api/gpus/workloads.
@@ -422,11 +423,17 @@ func (s *Server) loadGPUAttentionIssues(
 	workloadSubjects map[string]bool,
 ) ([]accelerators.AttentionItem, bool) {
 	// Pre-filter to GPU-relevant subjects BEFORE running per-user SAR checks so
-	// unrelated cluster issues never burn authorization checks.
+	// unrelated cluster issues never burn authorization checks. Include both
+	// extended-resource GPU nodes and DRA-only GPU nodes.
 	relevantSubjects := map[string]bool{}
 	for _, node := range snap.nodes {
 		if node != nil && len(accelerators.ClassifyNode(node)) > 0 {
 			relevantSubjects[accelerators.SubjectKey("", "Node", "", node.Name)] = true
+		}
+	}
+	for _, rawSlice := range snap.resourceSlices {
+		if info, ok := accelerators.ClassifyResourceSlice(rawSlice); ok && info.NodeName != "" {
+			relevantSubjects[accelerators.SubjectKey("", "Node", "", info.NodeName)] = true
 		}
 	}
 	for _, pod := range snap.pods {
@@ -443,10 +450,10 @@ func (s *Server) loadGPUAttentionIssues(
 		return nil, true
 	}
 
-	allowedNamespaces := snap.clusterScope
-	if allowedNamespaces == nil {
-		allowedNamespaces = s.capacityNamespacesForUser(r)
-	}
+	// Evaluate attention across the caller's cluster-wide readable namespaces
+	// (respecting any --namespace-scope pin) independently of the Namespace
+	// Picker so Overview, Devices, and sidebar badges always agree.
+	allowedNamespaces := s.getUserNamespaces(r, snap.clusterScope)
 	visible, ok := s.memoizedVisibleIssuesForSubjects(
 		r,
 		snap.conn,
@@ -689,7 +696,7 @@ func (s *Server) handleGPUsWorkloads(w http.ResponseWriter, r *http.Request) {
 
 	filtered := make([]GPUWorkloadRow, 0, len(snap.workloads))
 	for _, row := range snap.workloads {
-		if len(selectedNamespaces) > 0 && !slices.Contains(selectedNamespaces, row.Ref.Namespace) {
+		if len(selectedNamespaces) > 0 && !workloadMatchesNamespaces(row, selectedNamespaces) {
 			continue
 		}
 		if classFilter != "" && !workloadMatchesClass(row, classFilter, classResourceKey) {
@@ -723,16 +730,42 @@ func (s *Server) handleGPUsWorkloads(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// seededPodOwnershipAccess admits the exact Pod namespaces already authorized
+// by readGPUPods (list pods) so list-only Pod readers can still follow owner
+// chains onto controllers they hold `get` on, while every controller hop stays
+// gated by exact per-hop `get` SAR via agentOwnershipAccess.
+type seededPodOwnershipAccess struct {
+	ownership.Access
+	authorizedPodNS map[string]bool
+}
+
+func (a seededPodOwnershipAccess) CanRead(kind resourceid.GroupKind, namespace string) ownership.Decision {
+	if kind.Group == "" && kind.Kind == "Pod" && a.authorizedPodNS[namespace] {
+		return ownership.Allowed
+	}
+	return a.Access.CanRead(kind, namespace)
+}
+
 // resolveGPUPodRoots walks each active GPU Pod through ownership.View.ControllerChain
-// with exact per-hop `get` authorization (agentOwnershipAccess), seeding the
-// already-authorized Pod so a caller denied ReplicaSets or Deployments stops at
+// with exact per-hop `get` authorization (agentOwnershipAccess), admitting the
+// already-listed Pods so a caller denied ReplicaSets or Deployments stops at
 // the last readable controller and never learns hidden controller names.
 func (s *Server) resolveGPUPodRoots(r *http.Request, snap *gpuClusterSnapshot) (map[string]GPUWorkloadRef, bool) {
 	session, err := k8s.BeginOwnershipReadFor(snap.conn, snap.cache)
 	if err != nil {
 		return nil, false
 	}
-	ownerView := ownership.NewView(session, s.agentOwnershipAccess(r, session.Catalog()))
+	podNS := make(map[string]bool)
+	for _, pod := range snap.pods {
+		if pod != nil && pod.Namespace != "" {
+			podNS[pod.Namespace] = true
+		}
+	}
+	access := seededPodOwnershipAccess{
+		Access:          s.agentOwnershipAccess(r, session.Catalog()),
+		authorizedPodNS: podNS,
+	}
+	ownerView := ownership.NewView(session, access)
 	roots := map[string]GPUWorkloadRef{}
 	for _, pod := range snap.pods {
 		if pod == nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
@@ -785,6 +818,7 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		unknown   int
 		reqs      map[reqKey]*GPUWorkloadRequestEntry
 		nodes     map[string]struct{}
+		podNS     map[string]struct{}
 		issueSeen map[string]struct{}
 		issues    []accelerators.AttentionItem
 	}
@@ -809,6 +843,7 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 				ref:       root,
 				reqs:      map[reqKey]*GPUWorkloadRequestEntry{},
 				nodes:     map[string]struct{}{},
+				podNS:     map[string]struct{}{},
 				issueSeen: map[string]struct{}{},
 				issues:    []accelerators.AttentionItem{},
 			}
@@ -823,6 +858,9 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		}
 
 		a.pods++
+		if pod.Namespace != "" {
+			a.podNS[pod.Namespace] = struct{}{}
+		}
 		switch pod.Status.Phase {
 		case corev1.PodRunning:
 			a.running++
@@ -901,19 +939,25 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		case a.pending > 0 || a.unknown > 0 || len(a.issues) > 0:
 			status = "degraded"
 		}
+		podNamespaces := make([]string, 0, len(a.podNS))
+		for ns := range a.podNS {
+			podNamespaces = append(podNamespaces, ns)
+		}
+		sort.Strings(podNamespaces)
 		rows = append(rows, GPUWorkloadRow{
-			ID:          rootKey,
-			Ref:         a.ref,
-			PodCount:    a.pods,
-			RunningPods: a.running,
-			PendingPods: a.pending,
-			UnknownPods: a.unknown,
-			Status:      status,
-			Requests:    reqList,
-			Nodes:       nodePreview,
-			NodeCount:   nodeCount,
-			Issues:      a.issues,
-			allNodes:    allNodes,
+			ID:            rootKey,
+			Ref:           a.ref,
+			PodCount:      a.pods,
+			RunningPods:   a.running,
+			PendingPods:   a.pending,
+			UnknownPods:   a.unknown,
+			Status:        status,
+			Requests:      reqList,
+			Nodes:         nodePreview,
+			NodeCount:     nodeCount,
+			Issues:        a.issues,
+			allNodes:      allNodes,
+			podNamespaces: podNamespaces,
 		})
 	}
 
@@ -940,13 +984,25 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 	return rows
 }
 
+func workloadMatchesNamespaces(row GPUWorkloadRow, namespaces []string) bool {
+	if row.Ref.Namespace != "" && slices.Contains(namespaces, row.Ref.Namespace) {
+		return true
+	}
+	for _, ns := range row.podNamespaces {
+		if slices.Contains(namespaces, ns) {
+			return true
+		}
+	}
+	return false
+}
+
 func countWorkloadsInNamespaces(rows []GPUWorkloadRow, namespaces []string) int {
 	if len(namespaces) == 0 {
 		return len(rows)
 	}
 	n := 0
 	for _, r := range rows {
-		if slices.Contains(namespaces, r.Ref.Namespace) {
+		if workloadMatchesNamespaces(r, namespaces) {
 			n++
 		}
 	}

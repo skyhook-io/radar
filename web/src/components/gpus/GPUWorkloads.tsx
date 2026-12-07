@@ -87,17 +87,19 @@ export function GPUWorkloads({
       : []),
   ]
 
-  // Definitive empty-namespace state applies ONLY when Pod coverage for the
-  // picked namespace(s) actually succeeded — never when Pods are denied,
-  // syncing, uncached, or errored.
+  // Definitive empty-namespace state applies ONLY when Pod coverage for EVERY
+  // picked namespace is confirmed readable — never when Pods are denied,
+  // syncing, uncached, errored, or partial without positive membership in
+  // allowedNamespaces (cluster-wide partial reads omit deniedNamespaces).
   const podsCoverage = data?.coverage.pods
   const selectedNamespacesReadable =
     podsCoverage?.state === 'full' ||
     (podsCoverage?.state === 'partial' &&
-      !namespaces.some(
+      namespaces.every(
         (ns) =>
-          podsCoverage.deniedNamespaces?.includes(ns) ||
-          podsCoverage.uncachedNamespaces?.includes(ns),
+          (podsCoverage.allowedNamespaces?.includes(ns) ?? false) &&
+          !podsCoverage.deniedNamespaces?.includes(ns) &&
+          !podsCoverage.uncachedNamespaces?.includes(ns),
       ))
 
   if (

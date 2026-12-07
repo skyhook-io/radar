@@ -881,7 +881,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				c.Nodes = UnknownCount()
 			}
 			c.Allocatable = UnknownCount()
-			if podsReadable {
+			if podsReadable && nCount > 0 {
 				req := agg.reqTotal
 				c.Requested = CountFact{Value: &req, Certainty: CertaintyLowerBound}
 			} else {

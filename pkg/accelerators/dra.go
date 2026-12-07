@@ -30,7 +30,10 @@ type DRASliceInfo struct {
 // Positive equality match for `device.driver == "<driver>"` or `'<driver>'`,
 // deliberately rejecting negations (`!=`, `!(device.driver == ...)`) and
 // arbitrary substrings.
-var positiveDriverEqualityRE = regexp.MustCompile(`(^|[^!])\bdevice\.driver\s*==\s*['"]([a-z0-9.-]+)['"]`)
+var (
+	positiveDriverEqualityRE = regexp.MustCompile(`(^|[^!])\bdevice\.driver\s*==\s*['"]([a-z0-9.-]+)['"]`)
+	negatedExprRE            = regexp.MustCompile(`!\s*(\(|device\.driver\b)`)
+)
 
 // GPUDeviceClasses returns a map of DeviceClass name -> GPU DRA driver for
 // DeviceClasses whose CEL selectors affirmatively select a known GPU DRA driver.
@@ -64,8 +67,9 @@ func positiveGPUDriverInCEL(expr string) string {
 	if lower == "" {
 		return ""
 	}
-	// Reject negated compound expressions like `!(device.driver == "gpu.nvidia.com")`.
-	if strings.Contains(lower, "!(") {
+	// Reject negated compound expressions including whitespace forms such as
+	// `!(device.driver == ...)` or `! (device.driver == ...)`.
+	if negatedExprRE.MatchString(lower) {
 		return ""
 	}
 	// Every top-level `||` branch must affirmatively constrain `device.driver == "<gpu-driver>"`

@@ -273,6 +273,7 @@ export function useGPUDevices(
       }),
     enabled: options?.enabled ?? true,
     staleTime: 10_000,
+    refetchInterval: 30_000,
     placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === base ? prev : undefined),
     retry: shouldRetryRadarQuery,
   })
@@ -303,6 +304,7 @@ export function useGPUWorkloads(
       }),
     enabled: options?.enabled ?? true,
     staleTime: 10_000,
+    refetchInterval: 30_000,
     placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === base ? prev : undefined),
     retry: shouldRetryRadarQuery,
   })

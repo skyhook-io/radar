@@ -1228,7 +1228,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (event.group === 'velero.io') veleroInvalidationPendingRef.current = true
     if (event.group === 'api.kagent.dev' || event.kind === 'Namespace') kagentInvalidationPendingRef.current = true
     if (
-      (structural && (event.kind === 'Node' || event.kind === 'Pod' || applicationWorkload || event.kind === 'Job' || event.kind === 'JobSet' || event.kind === 'RayCluster')) ||
+      event.kind === 'Node' ||
+      (structural && (event.kind === 'Pod' || applicationWorkload || event.kind === 'Job' || event.kind === 'JobSet' || event.kind === 'RayCluster')) ||
       event.group === 'kueue.x-k8s.io' ||
       event.group === 'resource.k8s.io'
     ) {

@@ -478,6 +478,16 @@ func TestDRACrossReviewHardening(t *testing.T) {
 				},
 			},
 		}
+		negBangSpace := &unstructured.Unstructured{
+			Object: map[string]any{
+				"metadata": map[string]any{"name": "not-gpu-3"},
+				"spec": map[string]any{
+					"selectors": []any{
+						map[string]any{"cel": map[string]any{"expression": `! (device.driver == "gpu.nvidia.com")`}},
+					},
+				},
+			},
+		}
 		mixedOr := &unstructured.Unstructured{
 			Object: map[string]any{
 				"metadata": map[string]any{"name": "mixed-or"},
@@ -488,7 +498,7 @@ func TestDRACrossReviewHardening(t *testing.T) {
 				},
 			},
 		}
-		gpuClasses := GPUDeviceClasses([]*unstructured.Unstructured{negNotEqual, negBang, mixedOr})
+		gpuClasses := GPUDeviceClasses([]*unstructured.Unstructured{negNotEqual, negBang, negBangSpace, mixedOr})
 		if len(gpuClasses) != 0 {
 			t.Fatalf("expected 0 GPU device classes for negated/mixed-OR CEL, got %+v", gpuClasses)
 		}
@@ -719,6 +729,11 @@ func TestDiscoveryBoundariesAndDeniedMultiPod(t *testing.T) {
 		}
 		if len(model.Classes) != 2 {
 			t.Fatalf("expected both running nvidia.com/gpu and pending-only amd.com/gpu classes, got %+v", model.Classes)
+		}
+		for _, c := range model.Classes {
+			if c.ResourceKey == "amd.com/gpu" && c.Requested.Certainty != CertaintyUnknown {
+				t.Errorf("pending-only denied fallback class should report unknown bound requests, got %+v", c.Requested)
+			}
 		}
 	})
 }

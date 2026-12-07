@@ -21,6 +21,7 @@ import {
   type TableColumn,
 } from '../workspace/layout'
 import { coverageLabel } from '../workspace/coverage'
+import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { gpusDevicesPath, gpusWorkloadsPath } from './routes'
 import {
@@ -59,6 +60,8 @@ export function GPUOverview({
   inspected,
 }: GPUOverviewProps) {
   const navigate = useWorkspaceNavigate()
+  const capacityDisabled = useIsFeatureDisabled('capacity')
+  const canOpenCapacity = data.capacityAccessible && !capacityDisabled
   const nodesDenied = data.coverage.nodes?.state === 'denied'
   const podsPartialOrDenied =
     data.coverage.pods?.state === 'partial' || data.coverage.pods?.state === 'denied'
@@ -419,11 +422,13 @@ export function GPUOverview({
                 GPU {pendingPods.value === 1 ? 'Pod' : 'Pods'} pending.{' '}
               </>
             ) : null}
-            {data.capacityAccessible
+            {canOpenCapacity
               ? 'Cluster scheduling, node provisioning, and Kueue admission live in Capacity.'
-              : 'Node-level Capacity requires cluster-wide Node read access; view your readable GPU workloads instead.'}
+              : capacityDisabled
+                ? 'View your active and pending GPU workloads.'
+                : 'Node-level Capacity requires cluster-wide Node read access; view your readable GPU workloads instead.'}
           </span>
-          {data.capacityAccessible ? (
+          {canOpenCapacity ? (
             <button
               type="button"
               onClick={() => navigate('/capacity')}
