@@ -30,10 +30,6 @@ export const LAB_OPTIONS = {
     { value: 'mono', label: 'Mono' },
     { value: 'sans', label: 'Sans' },
   ],
-  glow: [
-    { value: 'off', label: 'Off' },
-    { value: 'on', label: 'Corner glow' },
-  ],
   art: [
     { value: 'off', label: 'Off' },
     { value: 'paper', label: 'Paper' },
@@ -73,7 +69,6 @@ export const LAB_LABELS: Record<LabKey, string> = {
   sheet: 'Drawer',
   nav: 'Nav highlight',
   num: 'Figures',
-  glow: 'Page glow',
   art: 'Page drawings',
   homeTop: 'Home · top section',
   homeIssues: 'Home · issues column',
@@ -94,7 +89,6 @@ export const RECOMMENDED_LAB_STATE: LabState = {
   sheet: 'current',
   nav: 'neutral',
   num: 'current',
-  glow: 'off',
   art: 'mixed',
   homeTop: 'new',
   homeIssues: 'left',

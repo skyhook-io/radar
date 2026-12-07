@@ -1,7 +1,7 @@
 /* Design lab variants. Each block is keyed on a data-lab-* attribute that
    DesignLab sets on <html>; with no attribute, today's look applies. The
    blocks only override the central hooks (brand scale, .nav-rail-item*,
-   .num, --canvas-decoration, page drawings), so a variant that wins can
+   .num, page drawings), so a variant that wins can
    move into those places as is. */
 
 /* ── Brand ─────────────────────────────────────────────── */
@@ -118,18 +118,6 @@ html[data-lab-num="mono"] .num {
 html[data-lab-num="sans"] .num {
   font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
-}
-
-/* ── Page glow ─────────────────────────────────────────── */
-
-html[data-lab-glow="on"] {
-  --canvas-decoration:
-    radial-gradient(600px 300px at 100% 0%, color-mix(in srgb, var(--brand-500) 9%, transparent), transparent 70%),
-    radial-gradient(500px 300px at 0% 100%, color-mix(in srgb, var(--brand-500) 6%, transparent), transparent 70%);
-}
-/* The content panes repaint the page colour over the shell; let the glow through. */
-html[data-lab-glow="on"] .app-canvas .bg-theme-base {
-  background-color: transparent;
 }
 
 /* ── Page drawings ─────────────────────────────────────── */
