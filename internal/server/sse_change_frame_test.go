@@ -31,7 +31,8 @@ func TestStreamsChangeFrame(t *testing.T) {
 		{"CAPI Cluster update with NotifySSE", k8s.ResourceChange{Kind: "Cluster", Group: "cluster.x-k8s.io", Operation: "update", NotifySSE: true}, true},
 		{"CAPI Cluster status update without diff or NotifySSE", k8s.ResourceChange{Kind: "Cluster", Group: "cluster.x-k8s.io", Operation: "update"}, false},
 		{"CNPG Cluster add is not CAPI", k8s.ResourceChange{Kind: "Cluster", Group: "postgresql.cnpg.io", Operation: "add"}, false},
-		{"Sveltos ClusterReport add is not a delivery board kind", k8s.ResourceChange{Kind: "ClusterReport", Group: "config.projectsveltos.io", Operation: "add"}, false},
+		{"Sveltos ClusterReport add invalidates evidence", k8s.ResourceChange{Kind: "ClusterReport", Group: "config.projectsveltos.io", Operation: "add"}, true},
+		{"Sveltos ClusterConfiguration add invalidates evidence", k8s.ResourceChange{Kind: "ClusterConfiguration", Group: "config.projectsveltos.io", Operation: "add"}, true},
 		{"non-Sveltos Profile add", k8s.ResourceChange{Kind: "Profile", Group: "other.example.io", Operation: "add"}, false},
 		{"Sveltos update with NotifySSE (e.g. lastAppliedTime)", k8s.ResourceChange{Kind: "ClusterSummary", Group: "config.projectsveltos.io", Operation: "update", NotifySSE: true}, true},
 		{"Sveltos update without diff or NotifySSE", k8s.ResourceChange{Kind: "ClusterSummary", Group: "config.projectsveltos.io", Operation: "update"}, false},
@@ -171,5 +172,25 @@ func TestCAPIClusterStatusDiffOmitsNotifySSE(t *testing.T) {
 	}, "cluster.x-k8s.io")
 	if got, _ := pauseFrame["notifySSE"].(bool); !got {
 		t.Fatalf("CAPI label/pause frame with non-nil diff must set notifySSE=true: %+v", pauseFrame)
+	}
+}
+
+func TestSveltosClusterReportFrameOmitsDiffContent(t *testing.T) {
+	frame := resourceChangeEventData(k8s.ResourceChange{
+		Kind:      "ClusterReport",
+		Group:     "config.projectsveltos.io",
+		Namespace: "fleet",
+		Name:      "team-quotas--sveltos--spoke-a",
+		Operation: "update",
+		Diff: &k8s.DiffInfo{
+			Fields:  []k8s.FieldChange{{Path: "status.resourceReports[0].message", OldValue: "a", NewValue: "b"}},
+			Summary: "details changed",
+		},
+	}, "config.projectsveltos.io")
+	if _, hasDiff := frame["diff"]; hasDiff {
+		t.Fatalf("ClusterReport SSE frame must name object only and omit diff content: %+v", frame)
+	}
+	if frame["kind"] != "ClusterReport" || frame["namespace"] != "fleet" || frame["name"] != "team-quotas--sveltos--spoke-a" {
+		t.Fatalf("ClusterReport SSE frame missing identity: %+v", frame)
 	}
 }

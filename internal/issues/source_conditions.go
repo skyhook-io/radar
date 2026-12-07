@@ -18,6 +18,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/kagent"
 	"github.com/skyhook-io/radar/pkg/longhorn"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -170,6 +171,12 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 		}
 		if gvr.Group == agentSandboxExtensionsGroup && kind == "SandboxWarmPool" {
 			out = append(out, detectWarmPoolTemplateMissing(p, gvr, items)...)
+		}
+		if gvr.Group == sveltos.ConfigGroup && (kind == "ClusterProfile" || kind == "Profile") {
+			out = append(out, detectSveltosRolloutHaltedIssues(p, gvr, kind, items)...)
+		}
+		if gvr.Group == sveltos.ConfigGroup && kind == "ClusterSummary" {
+			out = append(out, detectSveltosTargetBlockedIssues(p, gvr, items, time.Now())...)
 		}
 
 		for _, u := range items {

@@ -355,7 +355,7 @@ func (s *Server) aiListDynamic(w http.ResponseWriter, r *http.Request, cache *k8
 		s.writeReadFailure(w, kind, errReadHandlesChanged, &target)
 		return
 	}
-	allItems := list.rows
+	allItems := s.projectSveltosReportList(r, list.rows)
 	if !s.checkResourceListSize(w, len(allItems), resourceListHardLimit, target, list.gaps) {
 		return
 	}
@@ -493,6 +493,8 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 
 	if !isUnstructured {
 		k8s.SetTypeMeta(obj)
+	} else if u, ok := obj.(*unstructured.Unstructured); ok {
+		obj = s.projectSveltosReport(r, u, "get")
 	}
 
 	minified, err := minifyForAI(obj, isUnstructured, level)

@@ -59,6 +59,8 @@ export interface SveltosTargetListProps {
   pinnedCleanup?: SveltosCleanupRecord
   pinnedTargetMissing?: boolean
   targetsNotEvaluated?: boolean
+  /** Targets in an active rollout wave whose failures are blocking waiting clusters. */
+  rolloutHaltedBy?: SveltosClusterRef[]
   paused: boolean
   loading?: boolean
   hasMore?: boolean
@@ -74,6 +76,8 @@ export interface SveltosTargetListProps {
   renderTarget: (ref: SveltosClusterRef, target?: SveltosTargetDetail) => ReactNode
   /** Extra per-target context shown when the row is expanded, e.g. how the host matched it. */
   renderTargetDetails?: (target: SveltosTargetDetail) => ReactNode
+  /** Rollout, plan and applied-object evidence shown when a target row is expanded. */
+  renderTargetEvidence?: (target: SveltosTargetDetail) => ReactNode
   /** Optional link/renderer for a cleanup record's ClusterSummary. */
   renderCleanupSummary?: (record: SveltosCleanupRecord) => ReactNode
   /** Additional text local search matches when server-side search isn't wired. */
@@ -94,6 +98,7 @@ export function SveltosTargetList({
   pinnedCleanup,
   pinnedTargetMissing,
   targetsNotEvaluated = false,
+  rolloutHaltedBy,
   paused,
   loading = false,
   hasMore = false,
@@ -107,6 +112,7 @@ export function SveltosTargetList({
   onStateFilterChange,
   renderTarget,
   renderTargetDetails,
+  renderTargetEvidence,
   renderCleanupSummary,
   targetSearchText,
   selected,
@@ -247,6 +253,13 @@ export function SveltosTargetList({
 
   return (
     <div className="space-y-3">
+      {rolloutHaltedBy && rolloutHaltedBy.length > 0 && (
+        <AlertBanner
+          variant="alert"
+          title="Rollout halted"
+          message={`Updates are failing on ${rolloutHaltedBy.map(ref => ref.name).join(', ')}. The rollout has no free slots.`}
+        />
+      )}
       {showMissingSelected && (
         <p className="text-xs text-theme-text-secondary">
           {targetsNotEvaluated
@@ -365,6 +378,7 @@ export function SveltosTargetList({
                         )}
                       </>
                     )}
+                    {renderTargetEvidence?.(row)}
                   </div>
                 </Collapse>
               </li>

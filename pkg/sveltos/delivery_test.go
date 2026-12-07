@@ -399,12 +399,42 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 	t.Run("missing configured feature stays visible and withholds cluster delivery", func(t *testing.T) {
 		configured := findByName(t, cps, "podinfo")
 		_ = unstructured.SetNestedSlice(configured.Object, []any{map[string]any{"kind": "ConfigMap"}}, "spec", "policyRefs")
-		d := ReadDelivery(configured, summaries, fleetRead)
+		// Copy the updated spec into the summaries so rollout position is current.
+		caughtUp := make([]*unstructured.Unstructured, 0, len(summaries))
+		for _, s := range summaries {
+			cp := s.DeepCopy()
+			for _, o := range cp.GetOwnerReferences() {
+				if o.UID == configured.GetUID() {
+					_ = unstructured.SetNestedMap(cp.Object, configured.Object["spec"].(map[string]any), "spec", "clusterProfileSpec")
+				}
+			}
+			caughtUp = append(caughtUp, cp)
+		}
+		d := ReadDelivery(configured, caughtUp, fleetRead)
 		hasResources := slices.ContainsFunc(d.Targets[0].Detail.Features, func(f FeatureDetail) bool {
 			return f.FeatureID == "Resources" && f.Status == "Not reported"
 		})
 		if !hasResources || d.Targets[0].Delivered || d.DeliveryLabel != "0/2 delivered · 1 failed · 1 unknown" {
 			t.Fatalf("configured delivery: label=%q target0=%+v", d.DeliveryLabel, d.Targets[0])
+		}
+	})
+
+	t.Run("summary holding older spec reads as previous version", func(t *testing.T) {
+		configured := findByName(t, cps, "podinfo")
+		_ = unstructured.SetNestedSlice(configured.Object, []any{map[string]any{"kind": "ConfigMap"}}, "spec", "policyRefs")
+		d := ReadDelivery(configured, summaries, fleetRead)
+		var spokeA *TargetDelivery
+		for i := range d.Targets {
+			if d.Targets[i].Detail.Ref.Name == "spoke-a" {
+				spokeA = &d.Targets[i]
+				break
+			}
+		}
+		if spokeA == nil || spokeA.Detail.State != StatePrevious || spokeA.Detail.RolloutPosition != RolloutPrevious {
+			t.Fatalf("spoke-a = %+v, want previous", spokeA)
+		}
+		if d.DeliveryLabel != "0/2 delivered · 1 failed · 1 on previous version" {
+			t.Fatalf("label = %q", d.DeliveryLabel)
 		}
 	})
 
@@ -699,7 +729,7 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 }
 
 func TestReadDeliveryLiveEKSFixture(t *testing.T) {
-	cps, ps, summaries, _ := loadFixture(t, "sveltos-v1.18-eks.json")
+	cps, ps, summaries, clusters := loadFixture(t, "sveltos-v1.18-eks.json")
 	fleetRead := ScopeReadFromCoverage(fleetCoverage())
 	allProfiles := append(slices.Clone(cps), ps...)
 
@@ -711,7 +741,7 @@ func TestReadDeliveryLiveEKSFixture(t *testing.T) {
 		attention  int
 	}{
 		"baseline":                {StateDelivered, StateDelivered, "2/2 delivered", 2, 0},
-		"canary-config":           {StateFailed, StateFailed, "0/2 delivered · 1 failed · 1 not started", 2, 1},
+		"canary-config":           {StateFailed, StateFailed, "0/2 delivered · 1 failed · 1 waiting for rollout", 2, 1},
 		"edge":                    {StateDelivered, StateDelivered, "2/2 delivered", 2, 0},
 		"experimental-flags":      {"", "", "Paused · targets not evaluated", 0, 0},
 		"guardrails-next":         {StateDryRun, StateDryRun, "Dry run · nothing applied", 2, 0},
@@ -737,7 +767,7 @@ func TestReadDeliveryLiveEKSFixture(t *testing.T) {
 			t.Fatalf("unexpected profile %q in EKS fixture", name)
 		}
 		t.Run(name, func(t *testing.T) {
-			d := ReadDelivery(p, summaries, fleetRead)
+			d := ReadDeliveryWithOptions(p, summaries, fleetRead, DeliveryOptions{Registrations: clusters})
 			if d.Worst != want.worst || d.BoardState != want.boardState || d.DeliveryLabel != want.label ||
 				d.Counts.Total != want.total || d.Counts.Attention != want.attention {
 				t.Fatalf("%s: got worst=%q board=%q label=%q total=%d attn=%d; want worst=%q board=%q label=%q total=%d attn=%d",
@@ -747,13 +777,21 @@ func TestReadDeliveryLiveEKSFixture(t *testing.T) {
 		})
 	}
 
-	t.Run("canary-config spoke-a failed and spoke-b not-started without rollout state", func(t *testing.T) {
+	t.Run("canary-config spoke-a failed and spoke-b waiting with rollout halted", func(t *testing.T) {
 		canary := findByName(t, cps, "canary-config")
-		d := ReadDelivery(canary, summaries, fleetRead)
+		d := ReadDeliveryWithOptions(canary, summaries, fleetRead, DeliveryOptions{Registrations: clusters})
 		if len(d.Targets) != 2 ||
-			d.Targets[0].Detail.Ref.Name != "spoke-a" || d.Targets[0].Detail.State != StateFailed || !strings.Contains(d.Targets[0].Detail.Reason, "canary-ready") ||
-			d.Targets[1].Detail.Ref.Name != "spoke-b" || d.Targets[1].Detail.State != StateNotStarted {
-			t.Fatalf("canary targets = %+v", d.Targets)
+			d.Targets[0].Detail.Ref.Name != "spoke-a" || d.Targets[0].Detail.State != StateFailed || d.Targets[0].Detail.RolloutPosition != RolloutCurrent || !strings.Contains(d.Targets[0].Detail.Reason, "canary-ready") ||
+			d.Targets[1].Detail.Ref.Name != "spoke-b" || d.Targets[1].Detail.State != StateWaiting || d.Targets[1].Detail.RolloutPosition != RolloutWaiting ||
+			d.Targets[1].Detail.Reason != "Waiting for a rollout slot: Sveltos is updating spoke-a" ||
+			len(d.RolloutHaltedBy) != 1 || d.RolloutHaltedBy[0].Name != "spoke-a" {
+			t.Fatalf("canary targets = %+v haltedBy=%+v", d.Targets, d.RolloutHaltedBy)
+		}
+
+		// Without registrations, Radar cannot verify spoke-b's eligibility, so it stays not-started.
+		dNoReg := ReadDelivery(canary, summaries, fleetRead)
+		if dNoReg.Targets[1].Detail.State != StateNotStarted || len(dNoReg.RolloutHaltedBy) != 0 {
+			t.Fatalf("without registrations: spoke-b=%q haltedBy=%+v, want not-started and not halted", dNoReg.Targets[1].Detail.State, dNoReg.RolloutHaltedBy)
 		}
 
 		// Retrying cycle: mutating canary's summary feature to Provisioning keeps spoke-a Failed.
@@ -1190,16 +1228,16 @@ func TestTargetReasonPrefersSpecificFailureOverBookkeeping(t *testing.T) {
 	releases := []HelmReleaseDetail{{ReleaseNamespace: "podinfo", ReleaseName: "podinfo", FailureMessage: `chart "podinfo" matching 99.0.0 not found`}}
 	features := []EffectiveFeature{{FeatureID: "Helm", Failing: true, FailureMessage: "helm install failed"}}
 
-	if got := rawTargetReason(StateFailed, "", true, conflict, conflict, "", features, releases, nil); got != `podinfo/podinfo: chart "podinfo" matching 99.0.0 not found` {
+	if got := rawTargetReason(StateFailed, "", true, conflict, conflict, "", "", features, releases, nil); got != `podinfo/podinfo: chart "podinfo" matching 99.0.0 not found` {
 		t.Fatalf("release failure should lead, got %q", got)
 	}
-	if got := rawTargetReason(StateFailed, "", true, conflict, "", "", features, nil, nil); got != "Helm: helm install failed" {
+	if got := rawTargetReason(StateFailed, "", true, conflict, "", "", "", features, nil, nil); got != "Helm: helm install failed" {
 		t.Fatalf("feature failure should lead over profile failure, got %q", got)
 	}
-	if got := rawTargetReason(StateFailed, "", true, conflict, "summary failed", "", nil, nil, nil); got != "summary failed" {
+	if got := rawTargetReason(StateFailed, "", true, conflict, "summary failed", "", "", nil, nil, nil); got != "summary failed" {
 		t.Fatalf("summary failure should lead over profile failure, got %q", got)
 	}
-	if got := rawTargetReason(StateFailed, "", true, conflict, "", "", nil, nil, nil); got != conflict {
+	if got := rawTargetReason(StateFailed, "", true, conflict, "", "", "", nil, nil, nil); got != conflict {
 		t.Fatalf("profile failure is the fallback, got %q", got)
 	}
 }

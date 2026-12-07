@@ -43,7 +43,7 @@ func TestBuildOverviewLiveEKS(t *testing.T) {
 	if ov.Truncated || ov.TotalProfiles != 14 || ov.TotalRegistrations != 2 {
 		t.Fatalf("overview totals: truncated=%v profiles=%d regs=%d", ov.Truncated, ov.TotalProfiles, ov.TotalRegistrations)
 	}
-	if ov.Counts.ClusterProfiles != 13 || ov.Counts.Profiles != 1 || ov.Counts.Registrations != 2 || ov.Counts.AttentionProfiles != 4 {
+	if ov.Counts.ClusterProfiles != 13 || ov.Counts.Profiles != 1 || ov.Counts.Registrations != 2 || ov.Counts.AttentionProfiles != 4 || ov.Counts.HaltedRollouts != 1 || ov.Counts.DriftProfiles != 0 {
 		t.Fatalf("overview counts = %+v", ov.Counts)
 	}
 	// Worst-first ordering: failed profiles first, then conflict, then blocked.
@@ -246,12 +246,12 @@ func TestBuildOverviewCAPIRefVersionTieBreakBothOrders(t *testing.T) {
 }
 
 func TestProjectProfileForTargets(t *testing.T) {
-	cps, _, summaries, _ := loadFixture(t, "sveltos-v1.18-eks.json")
+	cps, _, summaries, clusters := loadFixture(t, "sveltos-v1.18-eks.json")
 	fleetRead := ScopeReadFromCoverage(fleetCoverage())
 	spokeA := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
 	spokeB := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"}
 
-	canary := ReadDelivery(findByName(t, cps, "canary-config"), summaries, fleetRead)
+	canary := ReadDeliveryWithOptions(findByName(t, cps, "canary-config"), summaries, fleetRead, DeliveryOptions{Registrations: clusters})
 	scA, ptsA, okA := ProjectProfileForTargets(canary, map[TargetKey]bool{spokeA: true})
 	if !okA || len(ptsA) != 1 || scA.BoardState != StateFailed || scA.DeliveryLabel != "Failed" ||
 		!strings.Contains(scA.Reason, "canary-ready") || scA.Attention != 1 || scA.Destination != "fleet/spoke-a" {
@@ -259,7 +259,8 @@ func TestProjectProfileForTargets(t *testing.T) {
 	}
 
 	scB, ptsB, okB := ProjectProfileForTargets(canary, map[TargetKey]bool{spokeB: true})
-	if !okB || len(ptsB) != 1 || scB.BoardState != StateNotStarted || scB.DeliveryLabel != "Not started" || scB.Attention != 0 {
+	if !okB || len(ptsB) != 1 || scB.BoardState != StateWaiting || scB.DeliveryLabel != "Waiting for rollout" ||
+		scB.Reason != "Waiting for a rollout slot: Sveltos is updating spoke-a" || scB.Attention != 0 {
 		t.Fatalf("projected spoke-b = (%+v, %+v, %v)", scB, ptsB, okB)
 	}
 
@@ -294,6 +295,35 @@ func TestProjectProfileForTargets(t *testing.T) {
 		if p.Scoped == nil || len(p.ProjectedTargets) == 0 {
 			t.Fatalf("profile %q missing Scoped/ProjectedTargets", p.Name)
 		}
+	}
+
+	// FilterTargets also narrows registrations before packing, so a tight
+	// budget can't spend itself on registrations nobody asked for.
+	many := append([]*unstructured.Unstructured{}, clusters...)
+	for i := 0; i < 400; i++ {
+		c := clusters[0].DeepCopy()
+		c.SetName(fmt.Sprintf("unrelated-%03d", i))
+		c.SetUID(types.UID(fmt.Sprintf("uid-unrelated-%03d", i)))
+		many = append(many, c)
+	}
+	scoped, err := BuildOverview(OverviewInput{
+		Context:              "eks-mgmt",
+		Installed:            true,
+		ClusterProfiles:      cps,
+		Summaries:            summaries,
+		SveltosClusters:      many,
+		SummariesRead:        fleetRead,
+		ClusterProfilesRead:  fleetRead,
+		IncludeProfiles:      true,
+		IncludeRegistrations: true,
+		FilterTargets:        map[TargetKey]bool{spokeA: true},
+		ByteBudget:           32 << 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scoped.Registrations) != 1 || scoped.Registrations[0].Ref.Name != "spoke-a" || scoped.TotalRegistrations != 1 {
+		t.Fatalf("scoped registrations = %d (total %d), want only spoke-a", len(scoped.Registrations), scoped.TotalRegistrations)
 	}
 
 	// Unmatched cleanup target is included by ProjectProfileForTargets as cleanup, not delivery or attention.

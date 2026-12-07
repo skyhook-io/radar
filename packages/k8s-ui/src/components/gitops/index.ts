@@ -110,6 +110,16 @@ export type {
   SveltosRegistrationState,
   SveltosRegistrationOverview,
   SveltosClusterProfileTargeting,
+  SveltosAppliedState,
+  SveltosAppliedResource,
+  SveltosAppliedChart,
+  SveltosAppliedGroup,
+  SveltosAppliedEvidence,
+  SveltosPlanDetailLevel,
+  SveltosPlanEntry,
+  SveltosPlan,
+  SveltosPlanEvidence,
+  SveltosPlanGroup,
   SveltosClusterDetail,
   SveltosOverviewCounts,
   SveltosOverview,
@@ -135,5 +145,13 @@ export type {
   ParsedSveltosTargetParam,
 } from './sveltos-display'
 export { SveltosTargetList, SveltosTargetBadge, type SveltosTargetListProps } from './SveltosTargetList'
+export {
+  SveltosTargetEvidence,
+  SveltosPlanOverview,
+  SveltosAppliedList,
+  type SveltosAppliedRenderers,
+  type SveltosTargetEvidenceProps,
+  type SveltosPlanOverviewProps,
+} from './SveltosTargetEvidence'
 export { SveltosClusterTable, SveltosClusterConnectionBadges, SveltosClusterMode } from './SveltosClusterTable'
 export { SveltosStateFilter } from './SveltosStateFilter'

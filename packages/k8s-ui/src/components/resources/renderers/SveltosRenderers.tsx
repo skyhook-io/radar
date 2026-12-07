@@ -306,33 +306,32 @@ export function SveltosSummaryFacts({
                   {feature.failureMessage || feature.failureReason}
                 </p>
               )}
-              {feature.drift && (
-                <Section title="Drift history" defaultExpanded={false}>
-                  <PropertyList>
-                    <Property label="Last detected" value={<TimeValue timestamp={feature.drift.lastDetected} />} />
-                    <Property label="Status" value={feature.drift.reconciled ? 'Reconciled' : 'Unreconciled'} />
-                    {feature.drift.latest && feature.drift.latest.length > 0 && (
-                      <Property
-                        label="Latest drifted resources"
-                        value={feature.drift.latest
-                          .map(ref => [ref.kind, [ref.namespace, ref.name].filter(Boolean).join('/')].join(' '))
-                          .join(', ')}
-                      />
+              {feature.drift && (() => {
+                const drift = feature.drift
+                const latest = drift.latest ?? []
+                const other = drift.other ?? []
+                const otherLabel = drift.otherLabel || 'Earlier'
+                const refLabel = (ref: { kind: string; namespace?: string; name: string }) =>
+                  `${ref.kind} ${[ref.namespace, ref.name].filter(Boolean).join('/')}`
+                return (
+                  <p className="text-xs text-theme-text-secondary">
+                    Drift last detected <TimeValue timestamp={drift.lastDetected} />
+                    {latest.length > 0 && ` on ${latest.map(refLabel).join(', ')}`}
+                    {drift.truncated && (latest.length > 0 ? ' and more' : ' · object list truncated')}
+                    {other.length > 0 && (
+                      <>
+                        {' · '}{otherLabel}:{' '}
+                        {other.map((ref, index) => (
+                          <span key={`${ref.group ?? ''}/${ref.kind}/${ref.namespace ?? ''}/${ref.name}`}>
+                            {index > 0 && ' · '}{refLabel(ref)}{ref.detectedTime && <>, <TimeValue timestamp={ref.detectedTime} /></>}
+                          </span>
+                        ))}
+                      </>
                     )}
-                    {feature.drift.other && feature.drift.other.length > 0 && (
-                      <Property
-                        label={feature.drift.otherLabel || 'Earlier drifted resources'}
-                        value={feature.drift.other
-                          .map(ref => [ref.kind, [ref.namespace, ref.name].filter(Boolean).join('/')].join(' '))
-                          .join(', ')}
-                      />
-                    )}
-                    {feature.drift.truncated && (
-                      <p className="text-xs text-theme-text-secondary">Sveltos reports additional drifted resources.</p>
-                    )}
-                  </PropertyList>
-                </Section>
-              )}
+                    {' · '}{drift.reconciled ? 'Sveltos has reapplied the profile since' : 'not reapplied yet'}
+                  </p>
+                )
+              })()}
             </li>
           ))}
         </ul>

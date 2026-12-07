@@ -14,6 +14,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/sveltos"
@@ -180,7 +181,7 @@ func prepareSveltosClusterReport(u *unstructured.Unstructured) *unstructured.Uns
 	if u == nil {
 		return nil
 	}
-	k8score.RedactSveltosUnstructured(u)
+	k8score.RedactSveltosClusterReportWith(u.Object, aicontext.RedactSecrets)
 	return u
 }
 

@@ -3,6 +3,7 @@ package sveltos
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -57,10 +58,135 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		return finalizeProfileDetail(detail, budget)
 	}
 
-	d := readDeliveryIndexed(in.Profile, ownedSummaries(in.Profile, in.Summaries), in.SummariesRead, in.Redact)
+	regs := indexRegistrations(in.SveltosClusters, in.CAPIClusters)
+	d := readDeliveryIndexed(in.Profile, ownedSummaries(in.Profile, in.Summaries), in.SummariesRead, regs, in.Redact)
 	overview := buildProfileOverview(in.Profile, d)
 	if hasSecondaryReadGap(in.Profile, in.SummariesRead, coverage) {
 		overview.Partial = true
+	}
+
+	dryRun := d.SyncMode == "DryRun"
+	planRedact := in.PlanRedact
+	if planRedact == nil {
+		planRedact = in.Redact
+	}
+	planDetailFor := func(ns string) PlanDetailLevel {
+		if in.ReportsFullRead.coversNamespace(ns) {
+			return PlanDetailFull
+		}
+		return PlanDetailStructure
+	}
+	remainingDiffBudget := MaxPlanTotalDiffBytes
+	var evidenceTruncated bool
+	var ownedReports map[TargetKey]*unstructured.Unstructured
+	if dryRun && (in.IncludeEvidence || in.IncludePlanOverview) {
+		ownedReports = indexReports(in.Reports)[string(in.Profile.GetUID())]
+	}
+	reportForTarget := func(key TargetKey, ref ClusterRef, summary *unstructured.Unstructured) *unstructured.Unstructured {
+		rep := ownedReports[key]
+		if rep == nil {
+			return nil
+		}
+		targetNS := ref.Namespace
+		if summary != nil && summary.GetNamespace() != "" {
+			targetNS = summary.GetNamespace()
+		}
+		if rep.GetNamespace() == "" || rep.GetNamespace() != targetNS {
+			return nil
+		}
+		return rep
+	}
+	var configsByTarget map[TargetKey]*unstructured.Unstructured
+	if !dryRun && in.IncludeEvidence {
+		configsByTarget = indexConfigurations(in.Configurations)
+	}
+
+	if in.IncludeEvidence {
+		var pinKey *TargetKey
+		if in.PinnedTarget != nil {
+			k := normalizeTargetKey(*in.PinnedTarget)
+			pinKey = &k
+		}
+		autoAll := pinKey == nil && len(d.Targets) <= MaxAutoEvidenceTargets
+		for i := range d.Targets {
+			key := normalizeTargetKey(d.Targets[i].Detail.Ref.Key())
+			if pinKey != nil {
+				if key != *pinKey {
+					continue
+				}
+			} else if !autoAll {
+				continue
+			}
+			ref := d.Targets[i].Detail.Ref
+			if dryRun {
+				if rep := reportForTarget(key, ref, d.Targets[i].Summary); rep != nil {
+					plan := ReadPlanWithDetail(in.Profile, rep, &ref, d.Targets[i].Summary, planDetailFor(rep.GetNamespace()), planRedact)
+					var trunc bool
+					plan, remainingDiffBudget, trunc = boundPlan(plan, remainingDiffBudget, planRedact)
+					if trunc {
+						evidenceTruncated = true
+					}
+					d.Targets[i].Detail.Plan = &PlanEvidence{Plan: plan}
+				} else if in.ReportsRead.coversNamespace(ref.Namespace) {
+					plan := ReadPlanWithDetail(in.Profile, nil, &ref, d.Targets[i].Summary, planDetailFor(ref.Namespace), planRedact)
+					d.Targets[i].Detail.Plan = &PlanEvidence{Plan: plan}
+				} else {
+					d.Targets[i].Detail.Plan = &PlanEvidence{
+						Unavailable: fmt.Sprintf("Radar couldn't verify ClusterReports in %s.", ref.Namespace),
+					}
+				}
+			} else {
+				if cfg := configsByTarget[key]; cfg != nil {
+					grp, appliedState := ResolveAppliedForProfile(cfg, in.Profile)
+					ev, trunc := boundAppliedEvidence(grp, appliedState, MaxAppliedResourcesPerTarget, MaxAppliedChartsPerTarget, in.Redact)
+					if trunc {
+						evidenceTruncated = true
+					}
+					d.Targets[i].Detail.Applied = ev
+				} else if in.ConfigurationsRead.coversNamespace(ref.Namespace) {
+					d.Targets[i].Detail.Applied = &AppliedEvidence{
+						State: AppliedStateNoConfiguration,
+					}
+				} else {
+					d.Targets[i].Detail.Applied = &AppliedEvidence{
+						State:           AppliedStateUnavailable,
+						Unavailable:     fmt.Sprintf("Radar couldn't verify ClusterConfigurations in %s.", ref.Namespace),
+						UnavailableCode: in.ConfigurationsRead.gapCodeFor(ref.Namespace, coverage["clusterconfigurations"]),
+					}
+				}
+			}
+		}
+	}
+
+	var planOverview []PlanGroup
+	var planUnavailableCount int
+	if in.IncludePlanOverview && dryRun {
+		planItems := make([]TargetPlan, 0, len(d.Targets))
+		for _, td := range d.Targets {
+			if td.Detail.State == StateCleanup {
+				continue
+			}
+			ref := td.Detail.Ref
+			key := normalizeTargetKey(ref.Key())
+			if rep := reportForTarget(key, ref, td.Summary); rep != nil {
+				planItems = append(planItems, TargetPlan{
+					Target: ref,
+					Plan:   ReadPlanWithDetail(in.Profile, rep, &ref, td.Summary, planDetailFor(rep.GetNamespace()), planRedact),
+				})
+			} else if in.ReportsRead.coversNamespace(ref.Namespace) {
+				planItems = append(planItems, TargetPlan{
+					Target: ref,
+					Plan:   ReadPlanWithDetail(in.Profile, nil, &ref, td.Summary, planDetailFor(ref.Namespace), planRedact),
+				})
+			} else {
+				planUnavailableCount++
+			}
+		}
+		var planTrunc bool
+		planOverview, planTrunc = groupPlansRedacted(planItems, remainingDiffBudget, planRedact)
+		if planTrunc {
+			evidenceTruncated = true
+		}
 	}
 
 	var envelopeTruncated []string
@@ -140,6 +266,10 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		PinnedTargetMissing:    pinnedMissing,
 		Cleanup:                []CleanupRecord{},
 		CleanupTotal:           len(d.Cleanup),
+		PlanOverview:           planOverview,
+		PlanOverviewTotal:      len(planOverview),
+		PlanUnavailableCount:   planUnavailableCount,
+		EvidenceTruncated:      evidenceTruncated,
 		Coverage:               coverage,
 	}
 
@@ -293,11 +423,59 @@ func packProfileDetail(
 	pinnedInCleanupIdx int,
 	budget int,
 ) {
-	used := probeEnvelopeSize(*detail, start, targetsTotal, len(allCleanup))
-
 	minFirstRow := 0
 	if len(regular) > 0 {
 		minFirstRow = jsonLen(boundTargetDetail(regular[0], 0))
+	}
+
+	used := probeEnvelopeSize(*detail, start, targetsTotal, len(allCleanup))
+	if used+minFirstRow > budget && len(detail.PlanOverview) > 0 {
+		// Degrade plan overview progressively while preserving per-group
+		// summaries, counts, and an explicit omitted-group count:
+		// 1) strip diffs, 2) strip entries, 3) drop member target lists,
+		// 4) drop tail groups keeping PlanOverviewTotal + PlanOverviewOmittedGroups.
+		for i := range detail.PlanOverview {
+			for j := range detail.PlanOverview[i].Entries {
+				if detail.PlanOverview[i].Entries[j].Diff != "" {
+					detail.PlanOverview[i].Entries[j].Diff = ""
+					detail.PlanOverview[i].Entries[j].DiffTruncated = true
+					detail.PlanOverview[i].Truncated = true
+					detail.EvidenceTruncated = true
+				}
+			}
+		}
+		used = probeEnvelopeSize(*detail, start, targetsTotal, len(allCleanup))
+		if used+minFirstRow > budget {
+			for i := range detail.PlanOverview {
+				if len(detail.PlanOverview[i].Entries) > 0 {
+					detail.PlanOverview[i].Entries = nil
+					detail.PlanOverview[i].Truncated = true
+					detail.EvidenceTruncated = true
+				}
+			}
+			used = probeEnvelopeSize(*detail, start, targetsTotal, len(allCleanup))
+		}
+		if used+minFirstRow > budget {
+			for i := range detail.PlanOverview {
+				if len(detail.PlanOverview[i].Targets) > 0 {
+					if detail.PlanOverview[i].TargetsTotal == 0 {
+						detail.PlanOverview[i].TargetsTotal = len(detail.PlanOverview[i].Targets)
+					}
+					detail.PlanOverview[i].Targets = []ClusterRef{}
+					detail.PlanOverview[i].Truncated = true
+					detail.EvidenceTruncated = true
+				}
+			}
+			used = probeEnvelopeSize(*detail, start, targetsTotal, len(allCleanup))
+		}
+		if used+minFirstRow > budget {
+			for len(detail.PlanOverview) > 0 && used+minFirstRow > budget {
+				detail.PlanOverview = detail.PlanOverview[:len(detail.PlanOverview)-1]
+				detail.PlanOverviewOmittedGroups++
+				detail.EvidenceTruncated = true
+				used = probeEnvelopeSize(*detail, start, targetsTotal, len(allCleanup))
+			}
+		}
 	}
 
 	// pinnedTarget and pinnedCleanup are mutually exclusive; reserve space for
@@ -420,7 +598,46 @@ func boundTargetDetail(t TargetDetail, maxBytes int) TargetDetail {
 		out.Features = []FeatureDetail{}
 	}
 
-	// Trim releases and per-feature failure details first while preserving feature statuses.
+	// Trim large evidence payloads first while preserving summaries and counts.
+	if out.Plan != nil {
+		p := *out.Plan
+		if len(p.Entries) > 0 {
+			compact := make([]PlanEntry, len(p.Entries))
+			for i, e := range p.Entries {
+				if e.Diff != "" {
+					e.Diff = ""
+					e.DiffTruncated = true
+					p.Truncated = true
+				}
+				compact[i] = e
+			}
+			p.Entries = compact
+			out.Plan = &p
+			if jsonLen(out) <= maxBytes {
+				return out
+			}
+		}
+		p.Entries = nil
+		p.Truncated = true
+		out.Plan = &p
+		if jsonLen(out) <= maxBytes {
+			return out
+		}
+	}
+	if out.Applied != nil {
+		a := *out.Applied
+		if len(a.Resources) > 0 || len(a.Charts) > 0 {
+			a.Resources = nil
+			a.Charts = nil
+			a.Truncated = true
+			out.Applied = &a
+			if jsonLen(out) <= maxBytes {
+				return out
+			}
+		}
+	}
+
+	// Trim releases and per-feature failure details next while preserving feature statuses.
 	out.HelmReleases = nil
 	if len(out.Features) > 0 {
 		compact := make([]FeatureDetail, len(out.Features))

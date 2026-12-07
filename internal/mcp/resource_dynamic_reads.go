@@ -28,6 +28,7 @@ func listDynamicResources(ctx context.Context, cache *k8s.ResourceCache, kind, g
 	if err != nil {
 		return nil, nil, err
 	}
+	r.items = projectMCPSveltosReportList(ctx, r.items)
 	allItems := make([]any, 0, len(r.items))
 	for _, item := range r.items {
 		allItems = append(allItems, aicontext.MinifyUnstructured(item, aicontext.LevelSummary))

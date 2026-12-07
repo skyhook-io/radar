@@ -1329,10 +1329,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         if (sveltosProfileInvalidationPendingRef.current) {
           sveltosProfileInvalidationPendingRef.current = false
           queryClient.invalidateQueries({ queryKey: ['sveltos', 'profile'] })
+          queryClient.invalidateQueries({ queryKey: ['sveltos', 'profile-evidence'] })
+          queryClient.invalidateQueries({ queryKey: ['sveltos', 'profile-plan-overview'] })
         }
         if (sveltosClusterInvalidationPendingRef.current) {
           sveltosClusterInvalidationPendingRef.current = false
           queryClient.invalidateQueries({ queryKey: ['sveltos', 'cluster'] })
+          queryClient.invalidateQueries({ queryKey: ['sveltos', 'cluster-applied'] })
         }
         fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), capiChangedObjects: new Set(), capiStructural: false, environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
       }, 3000)

@@ -186,12 +186,16 @@ func setupSveltosParityCluster(t *testing.T, sarClient *kubernetes.Clientset, na
 	cpGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clusterprofiles"}
 	pGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "profiles"}
 	sumGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clustersummaries"}
+	cfgGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clusterconfigurations"}
+	repGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clusterreports"}
 	scGVR := schema.GroupVersionResource{Group: sveltos.ClusterGroup, Version: "v1beta1", Resource: "sveltosclusters"}
 	capiGVR := schema.GroupVersionResource{Group: sveltos.CAPIGroup, Version: "v1beta1", Resource: "clusters"}
 	listKinds := map[schema.GroupVersionResource]string{
 		cpGVR:   "ClusterProfileList",
 		pGVR:    "ProfileList",
 		sumGVR:  "ClusterSummaryList",
+		cfgGVR:  "ClusterConfigurationList",
+		repGVR:  "ClusterReportList",
 		scGVR:   "SveltosClusterList",
 		capiGVR: "ClusterList",
 	}
@@ -201,6 +205,8 @@ func setupSveltosParityCluster(t *testing.T, sarClient *kubernetes.Clientset, na
 		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterProfile", Name: "clusterprofiles", Namespaced: false, Verbs: verbs},
 		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "Profile", Name: "profiles", Namespaced: true, Verbs: verbs},
 		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterSummary", Name: "clustersummaries", Namespaced: true, Verbs: verbs},
+		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterConfiguration", Name: "clusterconfigurations", Namespaced: true, Verbs: verbs},
+		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterReport", Name: "clusterreports", Namespaced: true, Verbs: verbs},
 		{Group: sveltos.ClusterGroup, Version: "v1beta1", Kind: "SveltosCluster", Name: "sveltosclusters", Namespaced: true, Verbs: verbs},
 		{Group: sveltos.CAPIGroup, Version: "v1beta1", Kind: "Cluster", Name: "clusters", Namespaced: true, Verbs: verbs},
 	}
@@ -218,7 +224,7 @@ func setupSveltosParityCluster(t *testing.T, sarClient *kubernetes.Clientset, na
 	case <-time.After(10 * time.Second):
 		t.Fatal("CRD discovery timed out")
 	}
-	for _, gvr := range []schema.GroupVersionResource{cpGVR, pGVR, sumGVR, scGVR} {
+	for _, gvr := range []schema.GroupVersionResource{cpGVR, pGVR, sumGVR, cfgGVR, repGVR, scGVR} {
 		if err := dc.EnsureWatching(gvr); err != nil || !dc.WaitForSync(gvr, 5*time.Second) {
 			t.Fatalf("sync %s failed: %v", gvr.Resource, err)
 		}
@@ -356,7 +362,7 @@ func TestSveltosRESTMCPParityLiveEKSFixture(t *testing.T) {
 			restNS = "_"
 		}
 		var restDetail sveltos.ProfileDetail
-		getRESTJSON(t, srv.Handler(), fmt.Sprintf("/api/sveltos/profiles/%s/%s/%s", tc.plural, restNS, tc.name), nil, &restDetail)
+		getRESTJSON(t, srv.Handler(), fmt.Sprintf("/api/sveltos/profiles/%s/%s/%s?include=evidence,plan-overview", tc.plural, restNS, tc.name), nil, &restDetail)
 
 		getArgs := map[string]any{"kind": tc.kind, "group": sveltos.ConfigGroup, "name": tc.name}
 		if tc.namespace != "" {
@@ -440,7 +446,11 @@ func TestSveltosRESTMCPParityLiveEKSFixture(t *testing.T) {
 	}
 
 	var restCanary sveltos.ProfileDetail
-	getRESTJSON(t, srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/canary-config", nil, &restCanary)
+	getRESTJSON(t, srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/canary-config?target=sveltos/fleet/spoke-a&include=evidence", nil, &restCanary)
+	if mcpSummaryGet.ResourceContext.Sveltos.ParentProfile == nil {
+		t.Fatal("get_resource(ClusterSummary) missing parentProfile")
+	}
+	assertProfileContextMatchesREST(t, "get_resource(ClusterSummary).parentProfile", mcpSummaryGet.ResourceContext.Sveltos.ParentProfile, restCanary)
 
 	var mcpSummaryDiag struct {
 		Sveltos *struct {
@@ -515,6 +525,10 @@ func assertProfileContextMatchesREST(t *testing.T, label string, got *resourceco
 		got.Partial != want.Partial ||
 		got.TargetCount != want.TargetCount ||
 		got.TargetsTotal != want.TargetsTotal ||
+		got.DriftTargets != want.DriftTargets ||
+		got.PlanUnavailableCount != want.PlanUnavailableCount ||
+		!(len(got.RolloutHaltedBy) == 0 && len(want.RolloutHaltedBy) == 0 || reflect.DeepEqual(got.RolloutHaltedBy, want.RolloutHaltedBy)) ||
+		!(len(got.PlanOverview) == 0 && len(want.PlanOverview) == 0 || reflect.DeepEqual(got.PlanOverview, want.PlanOverview)) ||
 		!reflect.DeepEqual(got.Counts, want.Counts) ||
 		!reflect.DeepEqual(got.Targets, want.Targets) ||
 		!(len(got.Cleanup) == 0 && len(want.Cleanup) == 0 || reflect.DeepEqual(got.Cleanup, want.Cleanup)) {
@@ -1222,7 +1236,7 @@ func TestSveltosClusterRESTAndMCPParity(t *testing.T) {
 	// 2. REST cluster detail vs MCP get_resource & diagnose for SveltosCluster.
 	for _, name := range []string{"spoke-a", "spoke-b"} {
 		var restDetail sveltos.ClusterDetail
-		getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/sveltos/fleet/"+name, nil, &restDetail)
+		getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/sveltos/fleet/"+name+"?include=applied", nil, &restDetail)
 
 		var mcpGet struct {
 			ResourceContext resourcecontext.ResourceContext `json:"resourceContext"`
@@ -1257,7 +1271,7 @@ func TestSveltosClusterRESTAndMCPParity(t *testing.T) {
 
 	// 3. REST cluster detail vs MCP list_resources, get_resource & diagnose for CAPI Cluster.
 	var restCapi sveltos.ClusterDetail
-	getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/capi/fleet/capi-spoke", nil, &restCapi)
+	getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/capi/fleet/capi-spoke?include=applied", nil, &restCapi)
 
 	var mcpCapiList struct {
 		Coverage        resourceapi.Coverage             `json:"coverage"`
@@ -1480,11 +1494,11 @@ func TestSveltosClusterAuthParity(t *testing.T) {
 	}
 
 	var restDetailSC, restDetailCAPI sveltos.ClusterDetail
-	getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/sveltos/fleet/spoke-a", headers, &restDetailSC)
+	getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/sveltos/fleet/spoke-a?include=applied", headers, &restDetailSC)
 	if !restDetailSC.Registration.Registered || restDetailSC.Registration.Ready == nil || !*restDetailSC.Registration.Ready || restDetailSC.Registration.ConnectionStatus != "Healthy" {
 		t.Fatalf("REST cluster detail (SveltosCluster) missing facts in visible ns: %+v", restDetailSC.Registration)
 	}
-	getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/capi/fleet/capi-spoke", headers, &restDetailCAPI)
+	getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/capi/fleet/capi-spoke?include=applied", headers, &restDetailCAPI)
 	if restDetailCAPI.Registration.Labels["env"] != "prod" || len(restDetailCAPI.Profiles) == 0 {
 		t.Fatalf("REST cluster detail (CAPI Cluster) missing facts in visible ns: %+v", restDetailCAPI)
 	}
@@ -1632,7 +1646,265 @@ func assertClusterContextMatchesREST(t *testing.T, label string, got *resourceco
 	if len(got.Profiles) != len(wantProfiles) || !reflect.DeepEqual(got.Profiles, wantProfiles) {
 		t.Fatalf("%s profiles mismatch (len %d vs %d):\n got=%+v\nwant=%+v", label, len(got.Profiles), len(wantProfiles), got.Profiles, wantProfiles)
 	}
+	if !(len(got.Applied) == 0 && len(want.Applied) == 0 || reflect.DeepEqual(got.Applied, want.Applied)) {
+		t.Fatalf("%s applied mismatch:\n got=%+v\nwant=%+v", label, got.Applied, want.Applied)
+	}
 	if !reflect.DeepEqual(got.Coverage, want.Coverage) {
 		t.Fatalf("%s coverage mismatch:\n got=%+v\nwant=%+v", label, got.Coverage, want.Coverage)
+	}
+}
+
+func TestSveltosEvidencePlanRedactionAndMCPParity(t *testing.T) {
+	const (
+		secretToken   = "top-secret-token-value"
+		valuesSecret  = "helm-values-secret-password"
+		cmVisibleDiff = "replicas-from-42"
+	)
+
+	dryCP := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "dry-quotas", "uid": "cp-dry-uid"},
+		"spec": map[string]any{
+			"syncMode":   "DryRun",
+			"policyRefs": []any{map[string]any{"kind": "ConfigMap", "name": "limits"}},
+			"helmCharts": []any{map[string]any{"chartName": "app"}},
+		},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a", "uid": "sc-a"},
+			},
+		},
+	}}
+	drySum := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterSummary",
+		"metadata": map[string]any{
+			"name":      "dry-quotas-sveltos-spoke-a",
+			"namespace": "fleet",
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "dry-quotas", "uid": "cp-dry-uid",
+			}},
+		},
+		"spec": map[string]any{
+			"clusterNamespace":   "fleet",
+			"clusterName":        "spoke-a",
+			"clusterType":        "Sveltos",
+			"clusterProfileSpec": map[string]any{"syncMode": "DryRun"},
+		},
+		"status": map[string]any{
+			"featureSummaries": []any{
+				map[string]any{"featureID": "Resources", "status": "Provisioning", "failureMessage": sveltos.DryRunMessage},
+			},
+		},
+	}}
+	dryRep := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterReport",
+		"metadata": map[string]any{
+			"name":      "dry-quotas--sveltos--spoke-a",
+			"namespace": "fleet",
+			"labels":    map[string]any{"projectsveltos.io/cluster-type": "Sveltos"},
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "dry-quotas", "uid": "cp-dry-uid",
+			}},
+		},
+		"spec": map[string]any{"clusterNamespace": "fleet", "clusterName": "spoke-a"},
+		"status": map[string]any{
+			"resourceReports": []any{
+				map[string]any{
+					"action":   "Update",
+					"resource": map[string]any{"kind": "Secret", "namespace": "apps", "name": "creds"},
+					"message":  "--- deployed\n+++ proposed\n-  token: " + secretToken + "\n",
+				},
+				map[string]any{
+					"action":   "Update",
+					"resource": map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": "limits"},
+					"message":  "--- deployed\n+++ proposed\n-  cpu: " + cmVisibleDiff + "\n",
+				},
+			},
+			"releaseReports": []any{
+				map[string]any{
+					"action":           "Update Values",
+					"chartName":        "app",
+					"releaseNamespace": "apps",
+					"message":          "--- old\n+++ new\n-  password: " + valuesSecret + "\n",
+				},
+			},
+		},
+	}}
+
+	liveCP := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "apps", "uid": "cp-apps-uid"},
+		"spec": map[string]any{
+			"syncMode":   "ContinuousWithDriftDetection",
+			"policyRefs": []any{map[string]any{"kind": "ConfigMap", "name": "app-cfg"}},
+		},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a", "uid": "sc-a"},
+			},
+		},
+	}}
+	liveSum := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterSummary",
+		"metadata": map[string]any{
+			"name":      "apps-sveltos-spoke-a",
+			"namespace": "fleet",
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "apps", "uid": "cp-apps-uid",
+			}},
+		},
+		"spec": map[string]any{
+			"clusterNamespace": "fleet",
+			"clusterName":      "spoke-a",
+			"clusterType":      "Sveltos",
+			"clusterProfileSpec": map[string]any{
+				"syncMode":   "ContinuousWithDriftDetection",
+				"policyRefs": []any{map[string]any{"kind": "ConfigMap", "name": "app-cfg"}},
+			},
+		},
+		"status": map[string]any{
+			"featureSummaries": []any{
+				map[string]any{
+					"featureID":       "Resources",
+					"status":          "Provisioned",
+					"lastAppliedTime": "2026-12-06T10:00:00Z",
+					"driftHistory": map[string]any{
+						"lastDetectedTime": "2026-12-06T10:05:00Z",
+						"resources": []any{
+							map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": "app-cfg", "detectedTime": "2026-12-06T10:05:00Z"},
+						},
+					},
+				},
+			},
+		},
+	}}
+	spokeA := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+		"kind":       "SveltosCluster",
+		"metadata":   map[string]any{"name": "spoke-a", "namespace": "fleet", "uid": "sc-a"},
+		"status":     map[string]any{"ready": true, "connectionStatus": "Healthy"},
+	}}
+	cfgA := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterConfiguration",
+		"metadata": map[string]any{
+			"name":      "sveltos--spoke-a",
+			"namespace": "fleet",
+			"labels": map[string]any{
+				"projectsveltos.io/cluster-name": "spoke-a",
+				"projectsveltos.io/cluster-type": "Sveltos",
+			},
+		},
+		"status": map[string]any{
+			"clusterProfileResources": []any{
+				map[string]any{
+					"clusterProfileName": "apps",
+					"Features": []any{
+						map[string]any{
+							"featureID": "Resources",
+							"resources": []any{
+								map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": "app-cfg", "deploymentType": "Remote"},
+							},
+						},
+						map[string]any{
+							"featureID": "Helm",
+							"charts": []any{
+								map[string]any{"namespace": "apps", "releaseName": "web", "chartVersion": "1.2.3"},
+							},
+						},
+					},
+				},
+			},
+		},
+	}}
+
+	setupSveltosParityCluster(t, nil, []string{"fleet"}, []runtime.Object{dryCP, drySum, dryRep, liveCP, liveSum, spokeA, cfgA})
+
+	srv := server.New(server.Config{
+		DevMode:            true,
+		MCPHandler:         mcp.NewHandler(),
+		MCPReadOnlyHandler: mcp.NewReadOnlyHandler(),
+	})
+	t.Cleanup(srv.Stop)
+	session := newInMemoryMCPSession(t, srv.Handler(), "/mcp", nil)
+
+	// 1. DryRun plan parity & redaction across REST and MCP (ClusterReport, ClusterProfile, ClusterSummary).
+	var restDry sveltos.ProfileDetail
+	getRESTJSON(t, srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/dry-quotas?include=evidence,plan-overview", nil, &restDry)
+	if len(restDry.PlanOverview) != 1 || len(restDry.Targets) != 1 || restDry.Targets[0].Plan == nil {
+		t.Fatalf("REST dry-quotas missing plan evidence: %+v", restDry)
+	}
+
+	rawReport := callMCPText(t, session, "get_resource", map[string]any{
+		"kind": "ClusterReport", "group": sveltos.ConfigGroup, "namespace": "fleet", "name": "dry-quotas--sveltos--spoke-a",
+	})
+	if strings.Contains(rawReport, secretToken) || strings.Contains(rawReport, valuesSecret) || !strings.Contains(rawReport, cmVisibleDiff) {
+		t.Fatalf("MCP get_resource(ClusterReport) redaction failure: %s", rawReport)
+	}
+
+	rawDryCP := callMCPText(t, session, "get_resource", map[string]any{
+		"kind": "ClusterProfile", "group": sveltos.ConfigGroup, "name": "dry-quotas",
+	})
+	if strings.Contains(rawDryCP, secretToken) || strings.Contains(rawDryCP, valuesSecret) || !strings.Contains(rawDryCP, cmVisibleDiff) {
+		t.Fatalf("MCP get_resource(dry-quotas) redaction failure: %s", rawDryCP)
+	}
+	var mcpDryCP struct {
+		ResourceContext resourcecontext.ResourceContext `json:"resourceContext"`
+	}
+	if err := json.Unmarshal([]byte(rawDryCP), &mcpDryCP); err != nil {
+		t.Fatal(err)
+	}
+	assertProfileContextMatchesREST(t, "get_resource(dry-quotas)", mcpDryCP.ResourceContext.Sveltos.Profile, restDry)
+
+	rawDryDiag := callMCPText(t, session, "diagnose", map[string]any{
+		"kind": "ClusterProfile", "group": sveltos.ConfigGroup, "namespace": "", "name": "dry-quotas",
+	})
+	if strings.Contains(rawDryDiag, secretToken) || strings.Contains(rawDryDiag, valuesSecret) || !strings.Contains(rawDryDiag, cmVisibleDiff) {
+		t.Fatalf("MCP diagnose(dry-quotas) redaction failure: %s", rawDryDiag)
+	}
+
+	rawDrySumDiag := callMCPText(t, session, "diagnose", map[string]any{
+		"kind": "ClusterSummary", "group": sveltos.ConfigGroup, "namespace": "fleet", "name": "dry-quotas-sveltos-spoke-a",
+	})
+	if strings.Contains(rawDrySumDiag, secretToken) || strings.Contains(rawDrySumDiag, valuesSecret) || !strings.Contains(rawDrySumDiag, cmVisibleDiff) {
+		t.Fatalf("MCP diagnose(dry-quotas ClusterSummary) redaction failure: %s", rawDrySumDiag)
+	}
+
+	// 2. Continuous profile drift + applied objects parity across REST and MCP.
+	var restLive sveltos.ProfileDetail
+	getRESTJSON(t, srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/apps?include=evidence", nil, &restLive)
+	if restLive.DriftTargets != 1 || len(restLive.Targets) != 1 || !restLive.Targets[0].HasDrift || restLive.Targets[0].Applied == nil || len(restLive.Targets[0].Applied.Resources) != 1 {
+		t.Fatalf("REST live apps missing drift/applied: %+v", restLive)
+	}
+	var mcpLiveCP struct {
+		ResourceContext resourcecontext.ResourceContext `json:"resourceContext"`
+	}
+	callMCPJSON(t, session, "get_resource", map[string]any{
+		"kind": "ClusterProfile", "group": sveltos.ConfigGroup, "name": "apps",
+	}, &mcpLiveCP)
+	assertProfileContextMatchesREST(t, "get_resource(apps)", mcpLiveCP.ResourceContext.Sveltos.Profile, restLive)
+
+	var restCluster sveltos.ClusterDetail
+	getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/sveltos/fleet/spoke-a?include=applied", nil, &restCluster)
+	if len(restCluster.Applied) != 1 || len(restCluster.Applied[0].Resources) != 1 || len(restCluster.Applied[0].Charts) != 1 {
+		t.Fatalf("REST cluster applied = %+v, want 1 group with 1 resource and 1 chart", restCluster.Applied)
+	}
+	if restCluster.Applied[0].Charts[0].ReleaseNamespace != "apps" || restCluster.Applied[0].Charts[0].ReleaseName != "web" {
+		t.Fatalf("REST cluster applied chart = %+v, want releaseNamespace=apps releaseName=web", restCluster.Applied[0].Charts[0])
+	}
+	var mcpCluster struct {
+		ResourceContext resourcecontext.ResourceContext `json:"resourceContext"`
+	}
+	callMCPJSON(t, session, "get_resource", map[string]any{
+		"kind": "SveltosCluster", "group": sveltos.ClusterGroup, "namespace": "fleet", "name": "spoke-a",
+	}, &mcpCluster)
+	assertClusterContextMatchesREST(t, "get_resource(spoke-a)", mcpCluster.ResourceContext.Sveltos.Cluster, restCluster)
+	if len(mcpCluster.ResourceContext.Sveltos.Cluster.Applied) != 1 || mcpCluster.ResourceContext.Sveltos.Cluster.Applied[0].Charts[0].ReleaseNamespace != "apps" {
+		t.Fatalf("MCP cluster applied chart = %+v, want releaseNamespace=apps", mcpCluster.ResourceContext.Sveltos.Cluster.Applied)
 	}
 }

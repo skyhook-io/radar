@@ -110,3 +110,36 @@ func TestSveltosDirectReadDoesNotMutateInput(t *testing.T) {
 		t.Errorf("StripUnstructuredFields changed its input: %q", got)
 	}
 }
+
+func TestSveltosProjectStructureAndRedactWith(t *testing.T) {
+	in := sveltosReport("config.projectsveltos.io/v1beta1")
+	entries, _, _ := unstructured.NestedSlice(in.Object, "status", "resourceReports")
+	entries[2].(map[string]any)["message"] = "webhook rejected token=sk-secret123"
+	_ = unstructured.SetNestedSlice(in.Object, entries, "status", "resourceReports")
+
+	structCopy := ProjectSveltosReportStructureCopy(in)
+	for _, list := range append(append([]string{}, sveltosReportEntryLists...), "releaseReports") {
+		for _, m := range reportMessages(t, structCopy, list) {
+			if m != "" {
+				t.Errorf("structure copy retained message in %s: %q", list, m)
+			}
+		}
+	}
+	if orig := reportMessages(t, in, "resourceReports")[0]; orig != configMapDiff {
+		t.Errorf("ProjectSveltosReportStructureCopy mutated input: %q", orig)
+	}
+
+	fullCopy := RedactSveltosReportCopy(in, func(s string) string {
+		return strings.ReplaceAll(s, "sk-secret123", "[REDACTED]")
+	})
+	got := reportMessages(t, fullCopy, "resourceReports")
+	if got[0] != configMapDiff {
+		t.Errorf("ConfigMap diff changed: %q", got[0])
+	}
+	if got[1] != SveltosSecretDiffWithheld {
+		t.Errorf("Secret diff not withheld: %q", got[1])
+	}
+	if got[2] != "webhook rejected token=[REDACTED]" {
+		t.Errorf("non-diff Secret message not redacted: %q", got[2])
+	}
+}

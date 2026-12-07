@@ -80,11 +80,30 @@ var (
 		Group:    sveltos.ClusterGroup,
 		Resource: "sveltosclusters",
 	}
+	sveltosKindCAPIClusters = sveltosKindSpec{
+		Key:                   "clusters",
+		Kind:                  "Cluster",
+		Group:                 sveltos.CAPIGroup,
+		Resource:              "clusters",
+		RequirePerKindListSAR: true,
+	}
 	sveltosKindClusterSummaries = sveltosKindSpec{
 		Key:      "clustersummaries",
 		Kind:     "ClusterSummary",
 		Group:    sveltos.ConfigGroup,
 		Resource: "clustersummaries",
+	}
+	sveltosKindClusterConfigurations = sveltosKindSpec{
+		Key:      "clusterconfigurations",
+		Kind:     "ClusterConfiguration",
+		Group:    sveltos.ConfigGroup,
+		Resource: "clusterconfigurations",
+	}
+	sveltosKindClusterReports = sveltosKindSpec{
+		Key:      "clusterreports",
+		Kind:     "ClusterReport",
+		Group:    sveltos.ConfigGroup,
+		Resource: "clusterreports",
 	}
 )
 
@@ -99,6 +118,47 @@ func neverCovers(string) bool { return false }
 
 func zeroScopeRead() sveltos.ScopeRead {
 	return sveltos.ScopeRead{Covers: neverCovers}
+}
+
+func zeroScopeReadWithCoverage(cov *resourceapi.Coverage) sveltos.ScopeRead {
+	return sveltos.ScopeRead{
+		Covers:  neverCovers,
+		GapCode: gapCodeFromCoverage(cov),
+	}
+}
+
+func gapCodeFromCoverage(cov *resourceapi.Coverage) func(string) readreason.Code {
+	if cov == nil || len(cov.Gaps) == 0 {
+		return nil
+	}
+	byNS := make(map[string]readreason.Code)
+	var fallback readreason.Code
+	for _, g := range cov.Gaps {
+		if g.Code == "" {
+			continue
+		}
+		if fallback == "" {
+			fallback = g.Code
+		}
+		if g.Namespaces != nil {
+			for _, ns := range g.Namespaces.Names {
+				if ns != "" {
+					if _, exists := byNS[ns]; !exists {
+						byNS[ns] = g.Code
+					}
+				}
+			}
+		}
+	}
+	if len(byNS) == 0 && fallback == "" {
+		return nil
+	}
+	return func(ns string) readreason.Code {
+		if code, ok := byNS[ns]; ok {
+			return code
+		}
+		return fallback
+	}
 }
 
 func sveltosCacheUnchanged(conn *k8s.Connection, started *k8s.ResourceCache, startedDynamic *k8s.DynamicResourceCache) bool {
@@ -161,7 +221,7 @@ func readSveltosKindWithAuth(
 		return sveltosKindRead{Changed: true}
 	}
 	if earlyCov != nil {
-		return sveltosKindRead{Coverage: earlyCov, ScopeRead: zeroScopeRead()}
+		return sveltosKindRead{Coverage: earlyCov, ScopeRead: zeroScopeReadWithCoverage(earlyCov)}
 	}
 
 	return collectSveltosDynamicList(ctx, conn, started, startedDynamic, spec, target, namespaces, scopeAll)
@@ -715,7 +775,7 @@ func sveltosGapOnlyResult(target listTarget, scopeAll bool, gaps []resourceapi.G
 		NarrowedBy: target.narrowedBy,
 		Gaps:       placed,
 	}
-	return sveltosKindRead{Coverage: cov, ScopeRead: zeroScopeRead()}
+	return sveltosKindRead{Coverage: cov, ScopeRead: zeroScopeReadWithCoverage(cov)}
 }
 
 func sveltosCompleteResult(target listTarget, scopeAll bool, rows []*unstructured.Unstructured, read []string, gaps []resourceapi.Gap) sveltosKindRead {
@@ -735,8 +795,9 @@ func sveltosCompleteResult(target listTarget, scopeAll bool, rows []*unstructure
 }
 
 func buildUncappedScopeRead(target listTarget, read []string, cov *resourceapi.Coverage, scopeAll bool) sveltos.ScopeRead {
+	gapCode := gapCodeFromCoverage(cov)
 	if cov == nil || cov.Read == nil {
-		return zeroScopeRead()
+		return sveltos.ScopeRead{Covers: neverCovers, GapCode: gapCode}
 	}
 	noGaps := cov.Status == resourceapi.CoverageComplete && len(cov.Gaps) == 0
 	unnarrowed := len(cov.NarrowedBy) == 0
@@ -745,15 +806,17 @@ func buildUncappedScopeRead(target listTarget, read []string, cov *resourceapi.C
 			Complete:        noGaps && unnarrowed,
 			ClusterComplete: noGaps,
 			Covers:          neverCovers,
+			GapCode:         gapCode,
 		}
 	}
 	if !scopeAll && read == nil && target.namespaces == nil {
 		if !noGaps || !unnarrowed {
-			return zeroScopeRead()
+			return sveltos.ScopeRead{Covers: neverCovers, GapCode: gapCode}
 		}
 		return sveltos.ScopeRead{
 			Complete: true,
 			Covers:   func(ns string) bool { return ns != "" },
+			GapCode:  gapCode,
 		}
 	}
 	readNS := read
@@ -761,7 +824,7 @@ func buildUncappedScopeRead(target listTarget, read []string, cov *resourceapi.C
 		readNS = target.namespaces
 	}
 	if len(readNS) == 0 {
-		return zeroScopeRead()
+		return sveltos.ScopeRead{Covers: neverCovers, GapCode: gapCode}
 	}
 	covered := make(map[string]bool, len(readNS))
 	for _, ns := range readNS {
@@ -770,7 +833,8 @@ func buildUncappedScopeRead(target listTarget, read []string, cov *resourceapi.C
 		}
 	}
 	return sveltos.ScopeRead{
-		Covers: func(ns string) bool { return covered[ns] },
+		Covers:  func(ns string) bool { return covered[ns] },
+		GapCode: gapCode,
 	}
 }
 
@@ -1051,4 +1115,235 @@ func sveltosInstalled(discovery *k8s.ResourceDiscovery) *bool {
 		return nil
 	}
 	return &installed
+}
+
+type sveltosClusterConfigRead struct {
+	Object    *unstructured.Unstructured
+	Coverage  *resourceapi.Coverage
+	ScopeRead sveltos.ScopeRead
+	Changed   bool
+}
+
+func singleNamespaceCompleteCoverage(ns string) *resourceapi.Coverage {
+	names := resourceapi.Names([]string{ns}, resourceapi.RESTSetLimit)
+	return &resourceapi.Coverage{
+		Status: resourceapi.CoverageComplete,
+		Scope: resourceapi.Scope{
+			Type:       resourceapi.ScopeNamespaces,
+			Namespaces: names,
+		},
+		Read: &resourceapi.Scope{
+			Type:       resourceapi.ScopeNamespaces,
+			Namespaces: names,
+		},
+		Gaps: []resourceapi.Gap{},
+	}
+}
+
+func singleNamespaceScopeRead(ns string) sveltos.ScopeRead {
+	return sveltos.ScopeRead{
+		Covers: func(candidate string) bool { return candidate == ns },
+	}
+}
+
+// readSveltosClusterConfiguration reads the single ClusterConfiguration for
+// target under exact-access `get` SAR in target.Namespace (caller visibility
+// and pin are checked before calling). Denials and read failures degrade into
+// coverage gaps rather than failing the cluster detail route.
+func readSveltosClusterConfiguration(
+	ctx context.Context,
+	readAuth SveltosReadAuth,
+	conn *k8s.Connection,
+	started *k8s.ResourceCache,
+	startedDynamic *k8s.DynamicResourceCache,
+	target sveltos.ClusterRef,
+) sveltosClusterConfigRead {
+	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		return sveltosClusterConfigRead{Changed: true}
+	}
+
+	if auth.UserFromContext(ctx) != nil {
+		resourceGroup, exactResource := k8s.ExactNamespaceAccessResource(conn.Discovery(), "clusterconfigurations", sveltos.ConfigGroup)
+		if exactResource != "" {
+			allowed, checked := readAuth.canReadDecision(ctx, resourceGroup, exactResource, target.Namespace, "get")
+			if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+				return sveltosClusterConfigRead{Changed: true}
+			}
+			if !allowed {
+				code := readreason.UserForbidden
+				if !checked {
+					code = readreason.UserPermissionCheckFailed
+				}
+				cov := singleNamespaceGapCoverage(target.Namespace, code)
+				return sveltosClusterConfigRead{
+					Coverage:  cov,
+					ScopeRead: zeroScopeReadWithCoverage(cov),
+				}
+			}
+		}
+	}
+
+	if conn.Discovery() == nil {
+		cov := singleNamespaceGapCoverage(target.Namespace, readreason.ClusterConnecting)
+		return sveltosClusterConfigRead{
+			Coverage:  cov,
+			ScopeRead: zeroScopeReadWithCoverage(cov),
+		}
+	}
+	if _, ok := conn.Discovery().GetGVRWithGroup("clusterconfigurations", sveltos.ConfigGroup); !ok {
+		if startedDynamic == nil || startedDynamic.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete {
+			cov := singleNamespaceGapCoverage(target.Namespace, readreason.KindSyncPending)
+			return sveltosClusterConfigRead{
+				Coverage:  cov,
+				ScopeRead: zeroScopeReadWithCoverage(cov),
+			}
+		}
+		if conn.Discovery().GroupHadPartialDiscovery(sveltos.ConfigGroup) {
+			cov := singleNamespaceGapCoverage(target.Namespace, readreason.ReadError)
+			return sveltosClusterConfigRead{
+				Coverage:  cov,
+				ScopeRead: zeroScopeReadWithCoverage(cov),
+			}
+		}
+		return sveltosClusterConfigRead{
+			Coverage:  singleNamespaceCompleteCoverage(target.Namespace),
+			ScopeRead: singleNamespaceScopeRead(target.Namespace),
+		}
+	}
+
+	cfgName := sveltos.ClusterConfigurationName(target)
+	obj, getErr := readDynamicResourceGet(ctx, started, "clusterconfigurations", sveltos.ConfigGroup, target.Namespace, cfgName)
+	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		return sveltosClusterConfigRead{Changed: true}
+	}
+	if getErr != nil {
+		if errors.Is(getErr, k8s.ErrUnknownDynamicKind) {
+			if startedDynamic == nil || startedDynamic.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete {
+				cov := singleNamespaceGapCoverage(target.Namespace, readreason.KindSyncPending)
+				return sveltosClusterConfigRead{
+					Coverage:  cov,
+					ScopeRead: zeroScopeReadWithCoverage(cov),
+				}
+			}
+			return sveltosClusterConfigRead{
+				Coverage:  singleNamespaceCompleteCoverage(target.Namespace),
+				ScopeRead: singleNamespaceScopeRead(target.Namespace),
+			}
+		}
+		if apierrors.IsNotFound(getErr) || errors.Is(getErr, k8score.ErrResourceNotFound) {
+			return sveltosClusterConfigRead{
+				Coverage:  singleNamespaceCompleteCoverage(target.Namespace),
+				ScopeRead: singleNamespaceScopeRead(target.Namespace),
+			}
+		}
+		failure := collectionFailure("clusterconfigurations", getErr)
+		cov := singleNamespaceGapCoverage(target.Namespace, failure.code)
+		return sveltosClusterConfigRead{
+			Coverage:  cov,
+			ScopeRead: zeroScopeReadWithCoverage(cov),
+		}
+	}
+	setTypeMeta(obj)
+	return sveltosClusterConfigRead{
+		Object:    obj,
+		Coverage:  singleNamespaceCompleteCoverage(target.Namespace),
+		ScopeRead: singleNamespaceScopeRead(target.Namespace),
+	}
+}
+
+// sveltosProfileEvidenceNamespaces collects the unique target namespaces needed
+// for ClusterConfiguration / ClusterReport reads on a profile detail request.
+func sveltosProfileEvidenceNamespaces(
+	profile *unstructured.Unstructured,
+	pinnedTarget *sveltos.TargetKey,
+	requestedNS []string,
+	includeEvidence, includePlanOverview bool,
+) []string {
+	if profile == nil || (!includeEvidence && !includePlanOverview) {
+		return nil
+	}
+	if profile.GetKind() == "Profile" {
+		if ns := profile.GetNamespace(); ns != "" {
+			return []string{ns}
+		}
+		return nil
+	}
+	if includeEvidence && !includePlanOverview && pinnedTarget != nil {
+		if pinnedTarget.Namespace != "" {
+			return []string{pinnedTarget.Namespace}
+		}
+		return nil
+	}
+	matching, _, _ := unstructured.NestedSlice(profile.Object, "status", "matchingClusters")
+	if includeEvidence && !includePlanOverview && pinnedTarget == nil && len(matching) > sveltos.MaxAutoEvidenceTargets {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var out []string
+	add := func(ns string) {
+		if ns == "" || seen[ns] {
+			return
+		}
+		seen[ns] = true
+		out = append(out, ns)
+	}
+	for _, raw := range matching {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		ns, _ := m["namespace"].(string)
+		if requestedNS != nil && !slices.Contains(requestedNS, ns) {
+			continue
+		}
+		add(ns)
+	}
+	if pinnedTarget != nil && pinnedTarget.Namespace != "" {
+		add(pinnedTarget.Namespace)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// sveltosRolloutRegistrationNamespaces collects unique target namespaces for
+// profiles with an active rollout wave (maxUpdate + updatingClusters), split
+// into SveltosCluster and CAPI Cluster namespaces.
+func sveltosRolloutRegistrationNamespaces(profiles []*unstructured.Unstructured, requestedNS []string) (sveltosNS, capiNS []string) {
+	seenSveltos := make(map[string]bool)
+	seenCAPI := make(map[string]bool)
+	for _, p := range profiles {
+		if !sveltos.HasActiveRolloutWave(p) {
+			continue
+		}
+		matching, _, _ := unstructured.NestedSlice(p.Object, "status", "matchingClusters")
+		for _, raw := range matching {
+			m, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			ns, _ := m["namespace"].(string)
+			if ns == "" {
+				continue
+			}
+			if p.GetKind() == "Profile" && ns != p.GetNamespace() {
+				continue
+			}
+			if requestedNS != nil && !slices.Contains(requestedNS, ns) {
+				continue
+			}
+			kind, _ := m["kind"].(string)
+			if kind == "Cluster" {
+				if !seenCAPI[ns] {
+					seenCAPI[ns] = true
+					capiNS = append(capiNS, ns)
+				}
+			} else if !seenSveltos[ns] {
+				seenSveltos[ns] = true
+				sveltosNS = append(sveltosNS, ns)
+			}
+		}
+	}
+	slices.Sort(sveltosNS)
+	slices.Sort(capiNS)
+	return sveltosNS, capiNS
 }

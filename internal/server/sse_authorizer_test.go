@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -252,5 +255,42 @@ func TestMemoizedAuthorizerSkipsReviewWithoutAdmission(t *testing.T) {
 	id = "first-admission"
 	if !authorize("", "secrets", "team-a", "list") || calls != 1 {
 		t.Fatalf("first admission should allow after a fresh review, calls = %d", calls)
+	}
+}
+
+func TestSSEChangeAuthorizerSveltosClusterReportFollowsSummaryRBAC(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	var mu sync.Mutex
+	var reviews []authv1.ResourceAttributes
+	client := newInMemoryK8sClient(t, func(req *http.Request) (*http.Response, error) {
+		var sar authv1.SubjectAccessReview
+		if err := json.NewDecoder(req.Body).Decode(&sar); err != nil {
+			t.Fatalf("decode SAR: %v", err)
+		}
+		attr := *sar.Spec.ResourceAttributes
+		mu.Lock()
+		reviews = append(reviews, attr)
+		mu.Unlock()
+		allowed := attr.Group == "config.projectsveltos.io" && attr.Resource == "clustersummaries" && attr.Namespace == "fleet"
+		sar.Status.Allowed = allowed
+		body, _ := json.Marshal(&sar)
+		return jsonHTTPResponse(http.StatusCreated, string(body)), nil
+	})
+	k8s.InstallTestConnection("sveltos-sse", nil, client, nil)
+	_ = admitTestConnection(t, "sveltos-sse")
+	t.Cleanup(k8s.RetireServingConnection)
+
+	s := newAuthServer(auth.Config{Mode: "proxy"})
+	authorize := s.newSSEChangeAuthorizer(context.Background(), &auth.User{Username: "summary-only"})
+	if !authorize("config.projectsveltos.io", "clusterreports", "fleet", "list") {
+		t.Fatal("summary-only caller must pass SSE visibility check for ClusterReport in fleet")
+	}
+	if authorize("config.projectsveltos.io", "clusterreports", "other", "list") {
+		t.Fatal("summary-only caller must be denied SSE visibility for ClusterReport in other")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(reviews) != 2 || reviews[0].Resource != "clustersummaries" || reviews[1].Resource != "clustersummaries" {
+		t.Fatalf("expected SSE ClusterReport SAR to remap to clustersummaries, got %+v", reviews)
 	}
 }

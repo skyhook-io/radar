@@ -3,28 +3,33 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, Server } from 'lucide-react'
 import yaml from 'yaml'
 import {
+  Badge,
   PageHeader,
   PaneLoader,
   SVELTOS_CONFIG_GROUP,
+  SveltosAppliedList,
   SveltosClusterConnectionBadges,
   SveltosClusterMode,
   SveltosTargetBadge,
   firstSveltosReasonLine,
   gitOpsRouteForKind,
+  kindToPluralWithGroup,
   radarUpgradeNoteText,
   sveltosClusterType,
   sveltosTargetParam,
   type ResourceCoverage,
+  type SelectedResource,
+  type SveltosAppliedResource,
   type SveltosClusterRef,
 } from '@skyhook-io/k8s-ui'
 import { AlertBanner, KeyValueBadgeList, Property, PropertyList } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
 import { isListTooLargeError, useResource } from '../../api/client'
 import { isRadarFeatureUnsupported, RadarFeatureUnsupportedError } from '../../api/radarFeatures'
-import { useSveltosClusterDetail } from '../../api/sveltos'
+import { useSveltosClusterApplied, useSveltosClusterDetail } from '../../api/sveltos'
 import { CodeViewer } from '../ui/CodeViewer'
 import { sveltosClustersLocation } from './gitops-navigation'
 
-const tabs = ['Profiles', 'YAML'] as const
+const tabs = ['Profiles', 'Applied', 'YAML'] as const
 const linkClass = 'text-accent-text hover:underline'
 
 function profilePath(kind: string, namespace: string, name: string, target: SveltosClusterRef) {
@@ -46,8 +51,12 @@ function hasCoverageGap(cov: ResourceCoverage | undefined): boolean {
   return false
 }
 
-export function SveltosClusterDetail({ target }: {
+export function SveltosClusterDetail({
+  target,
+  onOpenResource,
+}: {
   target: SveltosClusterRef
+  onOpenResource?: (resource: SelectedResource) => void
 }) {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
@@ -58,6 +67,11 @@ export function SveltosClusterDetail({ target }: {
 
   const detailQuery = useSveltosClusterDetail(clusterType, namespace, name)
   const detail = detailQuery.data
+
+  // Applied objects are loaded lazily only when the user opens the Applied tab.
+  const appliedQuery = useSveltosClusterApplied(clusterType, namespace, name, {
+    enabled: tab === 'Applied' && Boolean(detail),
+  })
 
   // Raw object YAML is loaded lazily only when the user opens the YAML tab.
   const rawResource = useResource<Record<string, unknown>>(
@@ -228,6 +242,9 @@ export function SveltosClusterDetail({ target }: {
                               </div>
                             </div>
                             <SveltosTargetBadge state={profile.state} />
+                            {profile.hasDrift && !profile.driftReconciled && (
+                              <Badge severity="warning" size="sm">Drift</Badge>
+                            )}
                             {profile.reason && (
                               <p title={profile.reason} className="min-w-0 flex-1 basis-44 truncate text-xs text-theme-text-secondary">
                                 {firstSveltosReasonLine(profile.reason)}
@@ -241,6 +258,112 @@ export function SveltosClusterDetail({ target }: {
                 )}
               </>
             )}
+            {tab === 'Applied' && (() => {
+              const appliedUnsupported =
+                appliedQuery.support === 'unsupported' || isRadarFeatureUnsupported(appliedQuery.error)
+              const appliedUpgrade = appliedQuery.error instanceof RadarFeatureUnsupportedError
+                ? appliedQuery.error.radarUpgrade
+                : appliedQuery.upgrade
+              if (appliedUnsupported) {
+                return (
+                  <AlertBanner
+                    variant="info"
+                    title="Applied objects need a newer Radar"
+                    message={appliedUpgrade ? radarUpgradeNoteText(appliedUpgrade) : 'Upgrade Radar on this cluster to view applied Sveltos objects.'}
+                  />
+                )
+              }
+              if (appliedQuery.support === 'unknown') {
+                return null
+              }
+              if (appliedQuery.isLoading && !appliedQuery.data) {
+                return <PaneLoader label="Loading applied objects…" />
+              }
+              if (appliedQuery.error) {
+                return (
+                  <AlertBanner
+                    variant="warning"
+                    title="Could not read applied objects"
+                    message={appliedQuery.error.message}
+                  />
+                )
+              }
+              const appliedData = appliedQuery.data
+              const configCoverage = appliedData?.coverage?.clusterconfigurations
+              const configGap = hasCoverageGap(configCoverage)
+              const groups = appliedData?.applied ?? []
+              const renderAppliedResource = onOpenResource
+                ? (resource: SveltosAppliedResource) => {
+                    if (resource.deploymentType !== 'Local') return undefined
+                    const label = [resource.namespace, resource.name].filter(Boolean).join('/')
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => onOpenResource({
+                          kind: kindToPluralWithGroup(resource.kind, resource.group ?? ''),
+                          namespace: resource.namespace ?? '',
+                          name: resource.name,
+                          group: resource.group,
+                        })}
+                        className={linkClass}
+                      >
+                        {label}
+                      </button>
+                    )
+                  }
+                : undefined
+              return (
+                <>
+                  {configGap && (
+                    <p role="status" className="text-sm text-theme-text-secondary">
+                      Applied objects may be incomplete. Radar couldn't read the ClusterConfiguration in {namespace}.
+                    </p>
+                  )}
+                  {appliedData?.appliedTruncated && (
+                    <p role="status" className="text-xs text-theme-text-tertiary">
+                      Some applied object lists were shortened to fit the response size limit.
+                    </p>
+                  )}
+                  {groups.length === 0 ? (
+                    <p className="text-sm text-theme-text-secondary">
+                      {configGap
+                        ? 'Applied objects could not be verified.'
+                        : 'No applied objects recorded for this cluster.'}
+                    </p>
+                  ) : (
+                    <ul className="space-y-3">
+                      {groups.map(group => {
+                        const path = profilePath(group.kind, group.namespace ?? '', group.name, target)
+                        return (
+                          <li
+                            key={`${group.kind}/${group.namespace ?? ''}/${group.name}`}
+                            className="space-y-2 rounded-lg border border-theme-border bg-theme-surface p-3"
+                          >
+                            <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-theme-text-primary">
+                              {path ? <Link to={path} className={linkClass}>{group.name}</Link> : group.name}
+                              <span className="text-xs font-normal text-theme-text-tertiary">
+                                {group.kind}{group.namespace && ` · ${group.namespace}`}
+                              </span>
+                            </div>
+                            <SveltosAppliedList
+                              resources={group.resources}
+                              charts={group.charts}
+                              target={target}
+                              renderAppliedResource={renderAppliedResource}
+                            />
+                            {group.truncated && (
+                              <p className="text-xs text-theme-text-tertiary">
+                                Applied list for this profile was shortened to fit the response size limit.
+                              </p>
+                            )}
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  )}
+                </>
+              )
+            })()}
             {tab === 'YAML' && (
               rawResource.isLoading ? (
                 <PaneLoader label="Loading cluster YAML…" />
