@@ -136,20 +136,6 @@ helm upgrade radar skyhook/radar -n radar --reset-then-reuse-values -f read-only
 
 Use your release name and namespace. If the chart refuses to render, nothing has changed on the cluster yet; fix the value it names and run the upgrade again.
 
-**Radar 1.23.0 and earlier:** Kubernetes won't let an upgrade change the role a tier binding points at, so the upgrade fails on the owner and member bindings. Keep people's access while you replace them:
-
-```bash
-kubectl create clusterrolebinding radar-owner-view-tmp --clusterrole=view --group=radar:owner &&
-kubectl create clusterrolebinding radar-member-view-tmp --clusterrole=view --group=radar:member &&
-kubectl delete clusterrolebinding radar-cloud-owner radar-cloud-member &&
-helm upgrade radar skyhook/radar -n radar --reset-then-reuse-values -f read-only.yaml &&
-kubectl delete clusterrolebinding radar-owner-view-tmp radar-member-view-tmp
-```
-
-Delete the temporary bindings only after the upgrade succeeds. Until then they keep owners and members reading. With a release other than `radar`, the chart's bindings start with your release name. With `rbac.namespaces`, they are RoleBindings in each listed namespace: create the temporary bindings and delete the chart's there with `kubectl create rolebinding -n <namespace>` and `kubectl delete rolebinding -n <namespace>`, so owners and members don't gain access outside the list.
-
-Later versions name a tier binding after its role when it isn't the default, so the upgrade adds the new binding and only then removes the old one. A tier given another role on 1.23.0 or earlier still has the default binding name, so to move it back to its default role, upgrade to the later version first, then change the role.
-
 ### Only some people on this cluster
 
 Turn off the tier bindings on this cluster and bind the people or groups you choose. With the default `auth.kubernetesCredentials: impersonate`, Radar Cloud sends each person to Kubernetes as these groups. With `user-token`, Kubernetes sees the identity in each person's token instead, so bind the usernames and groups your API server accepts from your identity provider.
