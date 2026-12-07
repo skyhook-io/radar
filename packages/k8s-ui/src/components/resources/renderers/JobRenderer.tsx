@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { Clock } from 'lucide-react'
-import { Section, PropertyList, Property, ConditionsSection, AlertBanner } from '../../ui/drawer-components'
+import { Section, PropertyList, Property, ConditionsSection, AlertBanner, useOperationalIssuesShown } from '../../ui/drawer-components'
 import { formatDuration, isKueueQueuedJob } from '../resource-utils'
 
 interface JobRendererProps {
@@ -10,8 +10,11 @@ interface JobRendererProps {
   sourceSection?: ReactNode
 }
 
-// Extract problems from Job status and conditions
-function getJobProblems(data: any): string[] {
+// Extract problems from Job status and conditions. When Operational Issues
+// already owns problem presentation, suppress the terminal Failed condition
+// (detected directly by internal/k8s/detect.go's failedJobCondition) while
+// keeping in-progress retry-budget warnings.
+function getJobProblems(data: any, operationalIssuesShown = false): string[] {
   const problems: string[] = []
   const status = data.status || {}
   const spec = data.spec || {}
@@ -19,7 +22,7 @@ function getJobProblems(data: any): string[] {
 
   // Check for Failed condition
   const failedCondition = conditions.find((c: any) => c.type === 'Failed' && c.status === 'True')
-  if (failedCondition) {
+  if (failedCondition && !operationalIssuesShown) {
     if (failedCondition.reason === 'BackoffLimitExceeded') {
       problems.push(`Job failed: reached backoff limit (${spec.backoffLimit ?? 6} retries)`)
     } else if (failedCondition.reason === 'DeadlineExceeded') {
@@ -61,11 +64,11 @@ export function JobRenderer({ data, admissionContent, kueueManaged = false, sour
     ? formatDuration(Date.now() - startTime.getTime(), true) + ' (running)'
     : null
 
-  // Check for problems
-  const problems = getJobProblems(data)
+  // Check for problems (terminal failure is suppressed when Operational Issues already owns it)
+  const operationalIssuesShown = useOperationalIssuesShown()
+  const problems = getJobProblems(data, operationalIssuesShown)
   const hasProblems = problems.length > 0
 
-  // Check if job completed successfully
   const isComplete = conditions.some((c: any) => c.type === 'Complete' && c.status === 'True')
   const isSuspended = spec.suspend === true
   const heldByKueue = kueueManaged || isKueueQueuedJob(data)

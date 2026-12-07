@@ -139,7 +139,7 @@ export function quotaUsageRatio(resourceName: string, used: string, hard: string
 
 function NamespaceQuotaSection({ quotas, error }: { quotas: any[]; error?: Error | null }) {
   return (
-    <Section title="Resource Quotas" icon={Gauge} defaultExpanded>
+    <Section title="Resource Quotas" icon={Gauge} defaultExpanded contentClassName="">
       {error && (
         <div className="text-xs text-theme-text-secondary">
           Couldn’t load resource quotas — retry shortly. A quota at its limit blocks new pods in this namespace.
@@ -247,7 +247,7 @@ function NamespaceRBACSection({
         </PropertyList>
       </Section>
 
-      <Section title={`RoleBindings (${localBindings.length})`} icon={Users} defaultExpanded={localBindings.length > 0}>
+      <Section title={`RoleBindings (${localBindings.length})`} icon={Users} defaultExpanded={localBindings.length > 0} contentClassName="">
         {localBindings.length === 0 ? (
           <div className="text-sm text-theme-text-secondary">
             No RoleBindings are defined in this namespace.
@@ -265,6 +265,7 @@ function NamespaceRBACSection({
         <Section
           title={`ClusterRoleBindings touching this namespace (${clusterBindings.length})`}
           icon={Users}
+          contentClassName=""
         >
           <div className="space-y-2">
             {clusterBindings.map((b) => (

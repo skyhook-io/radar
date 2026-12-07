@@ -69,3 +69,14 @@ export const TONE_HEADER_BAND_CLASS: Record<SeverityTone, string> = {
   yellow: 'bg-yellow-50 dark:bg-yellow-950/30',
   slate: 'bg-slate-50 dark:bg-slate-900/40',
 }
+
+// Whisper-light closed card surface + tinted border for single-resource
+// compact drawer cards (where 1–2 active issues act as the sole diagnostic
+// banner, unlike the multi-row fleet queue which stays neutral white).
+export const TONE_COMPACT_SURFACE_CLASS: Record<SeverityTone, string> = {
+  red: 'bg-red-50/45 border-red-500/20 dark:bg-red-950/25 dark:border-red-500/25',
+  orange: 'bg-orange-50/45 border-orange-500/20 dark:bg-orange-950/25 dark:border-orange-500/25',
+  amber: 'bg-amber-50/50 border-amber-500/25 dark:bg-amber-950/20 dark:border-amber-500/25',
+  yellow: 'bg-yellow-50/50 border-yellow-500/25 dark:bg-yellow-950/20 dark:border-yellow-500/25',
+  slate: 'bg-theme-surface border-theme-border',
+}
