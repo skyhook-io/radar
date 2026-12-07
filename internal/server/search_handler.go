@@ -68,7 +68,8 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		CanReadClusterScoped: func(kind, group, resource string) (bool, bool) {
 			return s.canReadDecision(r, group, resource, "", "list")
 		},
-		DynamicKindAccess: s.searchKindAccess(r, kindRBAC),
+		DynamicKindAccess:    s.searchKindAccess(r, kindRBAC),
+		ProjectSveltosReport: s.sveltosReportSearchProjector(r),
 	}
 	var pin *string
 	if k8s.ForceNamespaceScope {

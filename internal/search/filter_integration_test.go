@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/internal/filter"
+	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
 // Filter integration tests — exercise the full Search() walker with
@@ -200,5 +201,43 @@ func TestSearch_SveltosClusterReportRedactsAndGates(t *testing.T) {
 	}
 	if len(deniedRes.Hits) != 0 {
 		t.Fatalf("denied DynamicKindAccess returned ClusterReport hits: %+v", deniedRes.Hits)
+	}
+
+	// Secret-source projection prevents matching withheld diff text via token or CEL filter,
+	// while still letting name searches return the withheld object without leaking the diff.
+	secretSourceRes, err := Search(context.Background(), p, Parse("kind:ClusterReport "+visibleChange), Options{
+		Include:              IncludeRaw,
+		ProjectSveltosReport: k8score.RedactSveltosReportSecretSourceCopy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(secretSourceRes.Hits) != 0 {
+		t.Fatalf("secret-source projection matched withheld diff via token search: %+v", secretSourceRes.Hits)
+	}
+	secretSourceCEL, err := Search(context.Background(), p, Parse("kind:ClusterReport"), Options{
+		Include:              IncludeRaw,
+		Filter:               fVisible,
+		ProjectSveltosReport: k8score.RedactSveltosReportSecretSourceCopy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(secretSourceCEL.Hits) != 0 {
+		t.Fatalf("secret-source projection matched withheld diff via CEL filter: %+v", secretSourceCEL.Hits)
+	}
+	nameRes, err := Search(context.Background(), p, Parse("kind:ClusterReport prof--sveltos--spoke-a"), Options{
+		Include:              IncludeRaw,
+		ProjectSveltosReport: k8score.RedactSveltosReportSecretSourceCopy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nameRes.Hits) != 1 {
+		t.Fatalf("expected 1 ClusterReport hit by name under secret-source projection, got %+v", nameRes.Hits)
+	}
+	nameWire, _ := json.Marshal(nameRes.Hits[0])
+	if strings.Contains(string(nameWire), visibleChange) || !strings.Contains(string(nameWire), k8score.SveltosSecretSourceWithheld) {
+		t.Fatalf("secret-source name hit wire = %s, want SveltosSecretSourceWithheld without visibleChange", nameWire)
 	}
 }

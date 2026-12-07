@@ -478,6 +478,13 @@ func ReadPlan(profile, report *unstructured.Unstructured, target *ClusterRef, su
 	return ReadPlanWithDetail(profile, report, target, summary, PlanDetailFull, nil)
 }
 
+// ReadPlanOptions configures dry-run plan parsing in ReadPlanWithOptions.
+type ReadPlanOptions struct {
+	Detail               PlanDetailLevel
+	WithholdSecretSource bool
+	Redact               func(string) string
+}
+
 // ReadPlanWithDetail parses a Sveltos ClusterReport at the caller's authorized
 // detail level. PlanDetailStructure retains only entry structure (source,
 // action, group, kind, namespace, name, version) and withholds all diffs and
@@ -491,9 +498,29 @@ func ReadPlanWithDetail(
 	detail PlanDetailLevel,
 	redact func(string) string,
 ) Plan {
+	return ReadPlanWithOptions(profile, report, target, summary, ReadPlanOptions{
+		Detail: detail,
+		Redact: redact,
+	})
+}
+
+// ReadPlanWithOptions parses a Sveltos ClusterReport with explicit detail
+// level, secret-source withholding, and redaction. When WithholdSecretSource
+// is true at PlanDetailFull, every non-empty diff and Sveltos message is
+// collapsed to a uniform withheld marker so plan hashes cannot distinguish
+// withheld contents.
+func ReadPlanWithOptions(
+	profile, report *unstructured.Unstructured,
+	target *ClusterRef,
+	summary *unstructured.Unstructured,
+	opts ReadPlanOptions,
+) Plan {
+	detail := opts.Detail
 	if detail != PlanDetailStructure {
 		detail = PlanDetailFull
 	}
+	withholdSecretSource := opts.WithholdSecretSource
+	redact := opts.Redact
 	var profileSpec map[string]any
 	if profile != nil {
 		profileSpec = nestedMap(profile.Object, "spec")
@@ -534,7 +561,7 @@ func ReadPlanWithDetail(
 				Name:      nestedString(res, "name"),
 			}
 			if detail == PlanDetailFull {
-				applyPlanMessage(&entry, nestedString(m, "message"), kind == "Secret" && group == "", false, redact)
+				applyPlanMessage(&entry, nestedString(m, "message"), kind == "Secret" && group == "", false, withholdSecretSource, redact)
 			}
 			out = append(out, entry)
 		}
@@ -560,7 +587,7 @@ func ReadPlanWithDetail(
 			Version:   nestedString(m, "chartVersion"),
 		}
 		if detail == PlanDetailFull {
-			applyPlanMessage(&entry, nestedString(m, "message"), false, true, redact)
+			applyPlanMessage(&entry, nestedString(m, "message"), false, true, withholdSecretSource, redact)
 		}
 		helm = append(helm, entry)
 	}
@@ -733,7 +760,7 @@ func reportLastUpdatedTime(report *unstructured.Unstructured) time.Time {
 	return latest
 }
 
-func applyPlanMessage(entry *PlanEntry, message string, isCoreSecret, isRelease bool, redact func(string) string) {
+func applyPlanMessage(entry *PlanEntry, message string, isCoreSecret, isRelease, withholdSecretSource bool, redact func(string) string) {
 	if message == "" {
 		return
 	}
@@ -742,11 +769,15 @@ func applyPlanMessage(entry *PlanEntry, message string, isCoreSecret, isRelease 
 		entry.Withheld = "secret"
 	case message == ValuesDiffWithheld:
 		entry.Withheld = "values"
+	case message == SecretSourceWithheld:
+		entry.Withheld = "secretSource"
 	case strings.HasPrefix(strings.TrimLeft(message, " \t\r\n"), "--- "):
 		if isCoreSecret {
 			entry.Withheld = "secret"
 		} else if isRelease {
 			entry.Withheld = "values"
+		} else if withholdSecretSource {
+			entry.Withheld = "secretSource"
 		} else {
 			if redact != nil {
 				message = redact(message)
@@ -754,10 +785,14 @@ func applyPlanMessage(entry *PlanEntry, message string, isCoreSecret, isRelease 
 			entry.Diff = message
 		}
 	default:
-		if redact != nil {
-			message = redact(message)
+		if withholdSecretSource {
+			entry.Withheld = "secretSource"
+		} else {
+			if redact != nil {
+				message = redact(message)
+			}
+			entry.Note = message
 		}
-		entry.Note = message
 	}
 }
 

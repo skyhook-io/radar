@@ -74,14 +74,20 @@ export function SveltosPlanEntryRow({
     </span>
   )
   if (entry.withheld) {
+    const withheldCopy =
+      entry.withheld === 'secret'
+        ? 'Radar withholds this diff: it holds the contents of a Secret.'
+        : entry.withheld === 'values'
+          ? 'Radar withholds this values diff: rendered Helm values can include data read from Secrets.'
+          : entry.action === 'Error' || entry.action === 'Conflict'
+            ? "Radar withholds this message: this profile deploys content read from a Secret, and you can't read its ClusterReports."
+            : "Radar withholds this diff: this profile deploys content read from a Secret, and you can't read its ClusterReports."
     return (
       <li className={className}>
         <div className="space-y-0.5 pl-5">
           {head}
           <p className="italic text-theme-text-secondary">
-            {entry.withheld === 'secret'
-              ? 'Radar withholds this diff: it holds the contents of a Secret.'
-              : 'Radar withholds this values diff: rendered Helm values can include data read from Secrets.'}
+            {withheldCopy}
           </p>
         </div>
       </li>
@@ -331,7 +337,7 @@ export function SveltosTargetEvidence({
               </p>
               {plan.detail === 'structure' && (
                 <p className="text-theme-text-secondary">
-                  Diffs need access to ClusterReports.
+                  Structure only: Radar couldn&apos;t verify whether this profile reads from a Secret, so diffs need access to ClusterReports.
                 </p>
               )}
               {showPrevious && (
@@ -577,7 +583,7 @@ export function SveltosPlanOverview({
                   )}
                   {group.detail === 'structure' && (
                     <p className="text-theme-text-secondary">
-                      Diffs need access to ClusterReports.
+                      Radar couldn&apos;t verify whether this profile reads from a Secret, so diffs need access to ClusterReports.
                       {targetCount > 1 && ' Plans may differ across these clusters.'}
                     </p>
                   )}

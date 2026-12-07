@@ -2872,15 +2872,28 @@ func mcpSearchKindRBAC(ctx context.Context) func([]string, string, string) ([]st
 		if user == nil {
 			return namespaces, nil, nil
 		}
-		return readscope.ClusterFirstNamespaceAccess(ctx, namespaces, budget,
-			func(ns string) (bool, bool) {
-				if perms == nil {
-					return false, false
-				}
-				return perms.CanI("list", group, resource, ns)
+		checkResource := func(nsList []string, g, res string) ([]string, []string, []string) {
+			return readscope.ClusterFirstNamespaceAccess(ctx, nsList, budget,
+				func(ns string) (bool, bool) {
+					if perms == nil {
+						return false, false
+					}
+					return perms.CanI("list", g, res, ns)
+				},
+				func(ns string) (bool, bool) {
+					return canReadExactInNamespaceDecision(ctx, g, res, ns, "list")
+				})
+		}
+		authGroup, authResource := k8s.ReadAuthorizingResource(group, resource, "list")
+		if authGroup == group && authResource == resource {
+			return checkResource(namespaces, group, resource)
+		}
+		return readscope.UnionClusterFirstNamespaceAccess(namespaces,
+			func(nsList []string) ([]string, []string, []string) {
+				return checkResource(nsList, authGroup, authResource)
 			},
-			func(ns string) (bool, bool) {
-				return canReadExactInNamespaceDecision(ctx, group, resource, ns, "list")
+			func(nsList []string) ([]string, []string, []string) {
+				return checkResource(nsList, group, resource)
 			})
 	}
 }
@@ -2939,7 +2952,8 @@ func handleSearch(ctx context.Context, req *mcp.CallToolRequest, input searchInp
 		CanReadClusterScoped: func(kind, group, resource string) (bool, bool) {
 			return canReadInNamespaceDecision(ctx, group, resource, "", "list")
 		},
-		DynamicKindAccess: mcpSearchKindAccess(ctx, kindRBAC),
+		DynamicKindAccess:    mcpSearchKindAccess(ctx, kindRBAC),
+		ProjectSveltosReport: mcpSveltosReportSearchProjector(ctx),
 	}
 	var pin *string
 	if k8s.ForceNamespaceScope {

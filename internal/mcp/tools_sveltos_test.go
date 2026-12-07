@@ -266,7 +266,7 @@ func TestMCPSveltosReportDisclosureAuthMode(t *testing.T) {
 		return string(b)
 	}
 
-	t.Run("summary-only caller sees structure only across generic and derived MCP tools", func(t *testing.T) {
+	t.Run("summary-only caller sees plain-profile diffs with Secret diffs withheld across generic, derived, and search MCP tools", func(t *testing.T) {
 		ctx := withRestrictedUser(t, "summary-viewer", []string{"fleet"})
 		perms := getPermCache().Get("summary-viewer", nil)
 		perms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", true)
@@ -283,28 +283,28 @@ func TestMCPSveltosReportDisclosureAuthMode(t *testing.T) {
 			t.Fatalf("list_resources clusterreports: %v", err)
 		}
 		listBody := callText(t, listRes)
-		for _, forbidden := range []string{secretVal, valuesSecret, webhookSecret, diffA, diffB} {
+		for _, forbidden := range []string{secretVal, valuesSecret, webhookSecret} {
 			if strings.Contains(listBody, forbidden) {
 				t.Errorf("list_resources leaked %q: %s", forbidden, listBody)
 			}
 		}
 
-		// Generic get_resource on ClusterReport
+		// Generic get_resource on ClusterReport (plain profile)
 		getRepRes, _, err := handleGetResource(ctx, nil, getResourceInput{Kind: "ClusterReport", Group: sveltos.ConfigGroup, Namespace: "fleet", Name: "team-quotas--sveltos--spoke-a", Context: "none"})
 		if err != nil {
 			t.Fatalf("get_resource ClusterReport: %v", err)
 		}
 		getRepBody := callText(t, getRepRes)
-		for _, forbidden := range []string{secretVal, valuesSecret, webhookSecret, diffA, "webhook rejected", `"message"`} {
+		for _, forbidden := range []string{secretVal, valuesSecret, webhookSecret} {
 			if strings.Contains(getRepBody, forbidden) {
 				t.Errorf("get_resource ClusterReport leaked %q: %s", forbidden, getRepBody)
 			}
 		}
-		if !strings.Contains(getRepBody, "limits") || !strings.Contains(getRepBody, "Update Values") {
-			t.Errorf("get_resource ClusterReport missing structure: %s", getRepBody)
+		if !strings.Contains(getRepBody, diffA) || !strings.Contains(getRepBody, k8score.SveltosSecretDiffWithheld) || !strings.Contains(getRepBody, "[REDACTED]") {
+			t.Errorf("get_resource ClusterReport on plain profile missing expected redacted diff: %s", getRepBody)
 		}
 
-		// Derived get_resource and diagnose on ClusterProfile
+		// Derived get_resource and diagnose on ClusterProfile (plain profile)
 		for _, name := range []string{"get_resource", "diagnose"} {
 			var body string
 			if name == "get_resource" {
@@ -320,17 +320,17 @@ func TestMCPSveltosReportDisclosureAuthMode(t *testing.T) {
 				}
 				body = callText(t, res)
 			}
-			for _, forbidden := range []string{secretVal, valuesSecret, webhookSecret, diffA, diffB, "webhook rejected"} {
+			for _, forbidden := range []string{secretVal, valuesSecret, webhookSecret} {
 				if strings.Contains(body, forbidden) {
 					t.Errorf("%s ClusterProfile leaked %q: %s", name, forbidden, body)
 				}
 			}
-			if !strings.Contains(body, `\"detail\":\"structure\"`) {
-				t.Errorf("%s ClusterProfile missing detail=structure: %s", name, body)
+			if !strings.Contains(body, `\"detail\":\"full\"`) || !strings.Contains(body, diffA) || !strings.Contains(body, "[REDACTED]") {
+				t.Errorf("%s ClusterProfile on plain profile missing expected redacted diff: %s", name, body)
 			}
 		}
 
-		// MCP search (token + raw + CEL filter): summary-only caller must get zero ClusterReport hits.
+		// MCP search (token + raw + CEL filter): plain profile diff is searchable while secrets stay redacted.
 		for _, in := range []searchInput{
 			{Query: "kind:ClusterReport " + diffA, Include: "raw"},
 			{Query: "kind:ClusterReport", Filter: `status.resourceReports.exists(r, r.message.contains("` + diffA + `"))`, Include: "raw"},
@@ -340,12 +340,180 @@ func TestMCPSveltosReportDisclosureAuthMode(t *testing.T) {
 				t.Fatalf("search %+v: %v", in, err)
 			}
 			body := callText(t, res)
-			for _, forbidden := range []string{secretVal, valuesSecret, webhookSecret, diffA, "team-quotas--sveltos--spoke-a"} {
+			for _, forbidden := range []string{secretVal, valuesSecret, webhookSecret} {
 				if strings.Contains(body, forbidden) {
 					t.Errorf("summary-only MCP search %+v leaked %q: %s", in, forbidden, body)
 				}
 			}
+			if !strings.Contains(body, "team-quotas--sveltos--spoke-a") || !strings.Contains(body, diffA) {
+				t.Errorf("summary-only MCP search %+v missed plain-profile ClusterReport hit: %s", in, body)
+			}
 		}
+	})
+
+	t.Run("summary-only caller gets withheld diffs and messages on Secret-source profile across MCP get, list, diagnose, and search", func(t *testing.T) {
+		secUID := "cp-secret-src-uid"
+		secCP := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+			"kind":       "ClusterProfile",
+			"metadata":   map[string]any{"name": "secret-src", "uid": secUID},
+			"spec": map[string]any{
+				"syncMode":   "DryRun",
+				"policyRefs": []any{map[string]any{"kind": "ConfigMap", "name": "limits"}},
+				"templateResourceRefs": []any{
+					map[string]any{
+						"identifier": "DBCreds",
+						"resource":   map[string]any{"apiVersion": "v1", "kind": "Secret", "namespace": "fleet", "name": "db-creds"},
+					},
+				},
+				"helmCharts": []any{map[string]any{"chartName": "app"}},
+			},
+			"status": map[string]any{
+				"matchingClusters": []any{
+					map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"},
+					map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-b"},
+				},
+			},
+		}}
+		const (
+			secSrcDiffA = "secret-src-cm-alpha"
+			secSrcDiffB = "secret-src-cm-beta"
+			secSrcMsgA  = "webhook rejected plain-secret-hint-alpha"
+		)
+		makeSecRep := func(clusterName, cmDiff, msg string) *unstructured.Unstructured {
+			return &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+				"kind":       "ClusterReport",
+				"metadata": map[string]any{
+					"name":      "secret-src--sveltos--" + clusterName,
+					"namespace": "fleet",
+					"labels":    map[string]any{"projectsveltos.io/cluster-type": "Sveltos"},
+					"ownerReferences": []any{map[string]any{
+						"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+						"kind":       "ClusterProfile",
+						"name":       "secret-src",
+						"uid":        secUID,
+					}},
+				},
+				"spec": map[string]any{"clusterName": clusterName, "clusterNamespace": "fleet"},
+				"status": map[string]any{
+					"resourceReports": []any{
+						map[string]any{"action": "Update", "resource": map[string]any{"kind": "Secret", "namespace": "apps", "name": "creds"},
+							"message": "--- deployed\n+++ proposed\n-  token: " + secretVal + "\n"},
+						map[string]any{"action": "Error", "resource": map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": "err-cm"},
+							"message": msg},
+						map[string]any{"action": "Update", "resource": map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": "limits"},
+							"message": "--- deployed\n+++ proposed\n-  cpu: " + cmDiff + "\n"},
+					},
+					"releaseReports": []any{
+						map[string]any{"action": "Update Values", "chartName": "app", "releaseNamespace": "apps",
+							"message": "--- old\n+++ new\n-  password: " + valuesSecret + "\n"},
+					},
+				},
+			}}
+		}
+		orphanRep := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+			"kind":       "ClusterReport",
+			"metadata": map[string]any{
+				"name":      "orphan--sveltos--spoke-a",
+				"namespace": "fleet",
+				"labels":    map[string]any{"projectsveltos.io/cluster-type": "Sveltos"},
+			},
+			"spec": map[string]any{"clusterName": "spoke-a", "clusterNamespace": "fleet"},
+			"status": map[string]any{
+				"resourceReports": []any{
+					map[string]any{"action": "Update", "resource": map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": "limits"},
+						"message": "--- deployed\n+++ proposed\n-  cpu: orphan-diff-hidden\n"},
+				},
+			},
+		}}
+		setupMCPSveltosClusterBudgetCluster(t, secCP, makeSecRep("spoke-a", secSrcDiffA, secSrcMsgA), makeSecRep("spoke-b", secSrcDiffB, "webhook rejected plain-secret-hint-beta"), orphanRep)
+		t.Cleanup(func() { getPermCache().Invalidate() })
+
+		ctx := withRestrictedUser(t, "summary-secret-viewer", []string{"fleet"})
+		perms := getPermCache().Get("summary-secret-viewer", nil)
+		perms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", true)
+		for _, ns := range []string{"", "fleet"} {
+			for _, verb := range []string{"get", "list"} {
+				perms.SetCanI(verb, sveltos.ConfigGroup, "clustersummaries", ns, true)
+				perms.SetCanI(verb, sveltos.ConfigGroup, "clusterreports", ns, false)
+			}
+		}
+
+		// get_resource on Secret-source ClusterReport
+		getRepRes, _, err := handleGetResource(ctx, nil, getResourceInput{Kind: "ClusterReport", Group: sveltos.ConfigGroup, Namespace: "fleet", Name: "secret-src--sveltos--spoke-a", Context: "none"})
+		if err != nil {
+			t.Fatalf("get_resource secret-src ClusterReport: %v", err)
+		}
+		getRepBody := callText(t, getRepRes)
+		for _, forbidden := range []string{secSrcDiffA, secSrcMsgA, "plain-secret-hint-alpha", secretVal, valuesSecret} {
+			if strings.Contains(getRepBody, forbidden) {
+				t.Errorf("get_resource secret-src ClusterReport leaked %q: %s", forbidden, getRepBody)
+			}
+		}
+		if !strings.Contains(getRepBody, k8score.SveltosSecretSourceWithheld) || !strings.Contains(getRepBody, k8score.SveltosSecretDiffWithheld) {
+			t.Errorf("get_resource secret-src ClusterReport missing withheld notices: %s", getRepBody)
+		}
+
+		// get_resource on unresolvable-owner ClusterReport fails closed to structure-only
+		orphanRes, _, err := handleGetResource(ctx, nil, getResourceInput{Kind: "ClusterReport", Group: sveltos.ConfigGroup, Namespace: "fleet", Name: "orphan--sveltos--spoke-a", Context: "none"})
+		if err != nil {
+			t.Fatalf("get_resource orphan ClusterReport: %v", err)
+		}
+		orphanBody := callText(t, orphanRes)
+		if strings.Contains(orphanBody, "orphan-diff-hidden") || strings.Contains(orphanBody, `\"message\"`) {
+			t.Errorf("get_resource orphan ClusterReport leaked message: %s", orphanBody)
+		}
+
+		// diagnose + get_resource on Secret-source ClusterProfile
+		for _, name := range []string{"get_resource", "diagnose"} {
+			var body string
+			if name == "get_resource" {
+				res, _, err := handleGetResource(ctx, nil, getResourceInput{Kind: "ClusterProfile", Group: sveltos.ConfigGroup, Name: "secret-src"})
+				if err != nil {
+					t.Fatalf("get_resource secret-src ClusterProfile: %v", err)
+				}
+				body = callText(t, res)
+			} else {
+				res, _, err := handleDiagnose(ctx, nil, diagnoseInput{Kind: "ClusterProfile", Group: sveltos.ConfigGroup, Name: "secret-src"})
+				if err != nil {
+					t.Fatalf("diagnose secret-src ClusterProfile: %v", err)
+				}
+				body = callText(t, res)
+			}
+			for _, forbidden := range []string{secSrcDiffA, secSrcDiffB, secSrcMsgA, "plain-secret-hint-alpha", "plain-secret-hint-beta", secretVal, valuesSecret} {
+				if strings.Contains(body, forbidden) {
+					t.Errorf("%s secret-src ClusterProfile leaked %q: %s", name, forbidden, body)
+				}
+			}
+			if !strings.Contains(body, `\"withheld\":\"secretSource\"`) {
+				t.Errorf("%s secret-src ClusterProfile missing withheld=secretSource: %s", name, body)
+			}
+		}
+
+		// MCP search parity: withheld diff, withheld Sveltos message, and orphan diff must not match token or CEL queries.
+		for _, in := range []searchInput{
+			{Query: "kind:ClusterReport " + secSrcDiffA, Include: "raw"},
+			{Query: "kind:ClusterReport plain-secret-hint-alpha", Include: "raw"},
+			{Query: "kind:ClusterReport", Filter: `status.resourceReports.exists(r, has(r.message) && r.message.contains("` + secSrcDiffA + `"))`, Include: "raw"},
+			{Query: "kind:ClusterReport", Filter: `status.resourceReports.exists(r, has(r.message) && r.message.contains("plain-secret-hint-alpha"))`, Include: "raw"},
+			{Query: "kind:ClusterReport orphan-diff-hidden", Include: "raw"},
+		} {
+			res, _, err := handleSearch(ctx, nil, in)
+			if err != nil {
+				t.Fatalf("MCP search %+v: %v", in, err)
+			}
+			body := callText(t, res)
+			for _, forbidden := range []string{secSrcDiffA, secSrcMsgA, "plain-secret-hint-alpha", "orphan-diff-hidden", "secret-src--sveltos--spoke-a", "orphan--sveltos--spoke-a"} {
+				if strings.Contains(body, forbidden) {
+					t.Errorf("summary-only MCP search %+v matched withheld text %q: %s", in, forbidden, body)
+				}
+			}
+		}
+
+		// Restore original plain cluster for subsequent subtests.
+		setupMCPSveltosClusterBudgetCluster(t, cp, makeRep("spoke-a", diffA), makeRep("spoke-b", diffB))
 	})
 
 	t.Run("exact clusterreports caller gets full secret-redacted plans and diffs", func(t *testing.T) {
@@ -405,6 +573,52 @@ func TestMCPSveltosReportDisclosureAuthMode(t *testing.T) {
 			if !strings.Contains(body, "team-quotas--sveltos--spoke-a") || !strings.Contains(body, diffA) {
 				t.Errorf("exact MCP search %+v missed ClusterReport hit: %s", in, body)
 			}
+		}
+	})
+
+	t.Run("reports-only caller without summary access searches ClusterReports with full projection", func(t *testing.T) {
+		ctx := withRestrictedUser(t, "reports-only-viewer", []string{"fleet"})
+		perms := getPermCache().Get("reports-only-viewer", nil)
+		for _, ns := range []string{"", "fleet"} {
+			for _, verb := range []string{"get", "list"} {
+				perms.SetCanI(verb, sveltos.ConfigGroup, "clustersummaries", ns, false)
+				perms.SetCanI(verb, sveltos.ConfigGroup, "clusterreports", ns, true)
+			}
+		}
+
+		for _, in := range []searchInput{
+			{Query: "kind:ClusterReport " + diffA, Include: "raw"},
+			{Query: "kind:ClusterReport", Filter: `status.resourceReports.exists(r, r.message.contains("` + diffA + `"))`, Include: "raw"},
+		} {
+			res, _, err := handleSearch(ctx, nil, in)
+			if err != nil {
+				t.Fatalf("reports-only MCP search %+v: %v", in, err)
+			}
+			body := callText(t, res)
+			for _, forbidden := range []string{secretVal, valuesSecret, webhookSecret} {
+				if strings.Contains(body, forbidden) {
+					t.Errorf("reports-only MCP search %+v leaked secret %q: %s", in, forbidden, body)
+				}
+			}
+			if !strings.Contains(body, "team-quotas--sveltos--spoke-a") || !strings.Contains(body, diffA) {
+				t.Errorf("reports-only MCP search %+v missed ClusterReport hit: %s", in, body)
+			}
+		}
+
+		noGrantCtx := withRestrictedUser(t, "no-report-or-summary-viewer", []string{"fleet"})
+		noGrantPerms := getPermCache().Get("no-report-or-summary-viewer", nil)
+		for _, ns := range []string{"", "fleet"} {
+			for _, verb := range []string{"get", "list"} {
+				noGrantPerms.SetCanI(verb, sveltos.ConfigGroup, "clustersummaries", ns, false)
+				noGrantPerms.SetCanI(verb, sveltos.ConfigGroup, "clusterreports", ns, false)
+			}
+		}
+		res, _, err := handleSearch(noGrantCtx, nil, searchInput{Query: "kind:ClusterReport " + diffA, Include: "raw"})
+		if err != nil {
+			t.Fatalf("denied MCP search: %v", err)
+		}
+		if body := callText(t, res); strings.Contains(body, "team-quotas--sveltos--spoke-a") || strings.Contains(body, diffA) {
+			t.Errorf("caller without summary or report access got ClusterReport hit: %s", body)
 		}
 	})
 

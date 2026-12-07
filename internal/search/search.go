@@ -663,7 +663,11 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 				aicontext.RedactKagentLiterals(matchObject.Object, kind)
 				c.Annotations = matchObject.GetAnnotations()
 			} else if k8score.IsSveltosClusterReport(u) {
-				matchObject = k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets)
+				if opts.ProjectSveltosReport != nil {
+					matchObject = opts.ProjectSveltosReport(u)
+				} else {
+					matchObject = k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets)
+				}
 				hitObject = matchObject
 			}
 			if len(q.Tokens) > 0 {

@@ -838,8 +838,26 @@ describe('SveltosRenderers', () => {
       <SveltosClusterReportRenderer data={structureOnlyReport} facts={{ detail: 'structure' }} />,
     )
     expect(structureOnlyHtml).toContain('Structure only')
-    expect(structureOnlyHtml).toContain('Diffs need access to ClusterReports.')
+    expect(structureOnlyHtml).toContain("Radar couldn&#x27;t verify whether this profile reads from a Secret, so diffs need access to ClusterReports.")
     expect(structureOnlyHtml).toContain('platform/team-quotas')
+
+    const secretSourceReport = {
+      ...structureOnlyReport,
+      status: {
+        resourceReports: [
+          {
+            action: 'Update',
+            message: "Radar withheld this diff: this profile deploys content read from a Secret, and you can't read its ClusterReports.",
+            resource: { group: '', kind: 'ConfigMap', namespace: 'platform', name: 'team-quotas' },
+          },
+        ],
+      },
+    }
+    const secretSourceHtml = renderToStaticMarkup(
+      <SveltosClusterReportRenderer data={secretSourceReport} facts={{ detail: 'full' }} />,
+    )
+    expect(secretSourceHtml).not.toContain('Structure only')
+    expect(secretSourceHtml).toContain("Radar withholds this diff: this profile deploys content read from a Secret, and you can&#x27;t read its ClusterReports.")
 
     // openreports.io ClusterReport must NOT match Sveltos renderer or status
     const openReport = {

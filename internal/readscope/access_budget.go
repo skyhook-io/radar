@@ -124,3 +124,55 @@ func ClusterFirstNamespaceAccess(ctx context.Context, namespaces []string, budge
 	sort.Strings(denied)
 	return allowed, denied, unchecked
 }
+
+// UnionClusterFirstNamespaceAccess runs primary and, for any scope primary did
+// not allow, runs fallback. A scope is allowed when either check passes, denied
+// only when both deny it, and unchecked otherwise.
+func UnionClusterFirstNamespaceAccess(
+	namespaces []string,
+	primary func([]string) (allowed, denied, unchecked []string),
+	fallback func([]string) (allowed, denied, unchecked []string),
+) (allowed, denied, unchecked []string) {
+	a1, d1, u1 := primary(namespaces)
+	if len(d1) == 0 && len(u1) == 0 {
+		return a1, nil, nil
+	}
+	if namespaces == nil {
+		_, d2, u2 := fallback(nil)
+		if len(d2) == 0 && len(u2) == 0 {
+			return nil, nil, nil
+		}
+		if len(u1) > 0 || len(u2) > 0 {
+			return []string{}, nil, []string{""}
+		}
+		return []string{}, []string{""}, nil
+	}
+	remaining := make([]string, 0, len(d1)+len(u1))
+	remaining = append(remaining, d1...)
+	remaining = append(remaining, u1...)
+	a2, d2, u2 := fallback(remaining)
+
+	allowed = make([]string, 0, len(a1)+len(a2))
+	allowed = append(allowed, a1...)
+	allowed = append(allowed, a2...)
+	sort.Strings(allowed)
+
+	if len(d2) == 0 && len(u2) == 0 {
+		return allowed, nil, nil
+	}
+	deniedPrimary := make(map[string]bool, len(d1))
+	for _, ns := range d1 {
+		deniedPrimary[ns] = true
+	}
+	for _, ns := range d2 {
+		if deniedPrimary[ns] {
+			denied = append(denied, ns)
+		} else {
+			unchecked = append(unchecked, ns)
+		}
+	}
+	unchecked = append(unchecked, u2...)
+	sort.Strings(denied)
+	sort.Strings(unchecked)
+	return allowed, denied, unchecked
+}

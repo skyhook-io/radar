@@ -326,7 +326,7 @@ export interface SveltosPlanEntry {
   diff?: string
   diffTruncated?: boolean
   note?: string
-  withheld?: 'secret' | 'values'
+  withheld?: 'secret' | 'values' | 'secretSource'
 }
 
 export type SveltosPlanDetailLevel = 'structure' | 'full'

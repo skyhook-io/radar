@@ -285,7 +285,7 @@ describe('SveltosTargetEvidence', () => {
       />,
     )
     expect(targetHtml).toContain('Dry-run plan: 1 update')
-    expect(targetHtml).toContain('Diffs need access to ClusterReports.')
+    expect(targetHtml).toContain("Structure only: Radar couldn&#x27;t verify whether this profile reads from a Secret, so diffs need access to ClusterReports.")
     expect(targetHtml.match(/Plan may predate the latest profile change/g)).toHaveLength(1)
 
     const overviewHtml = renderToStaticMarkup(
@@ -306,8 +306,33 @@ describe('SveltosTargetEvidence', () => {
     )
     expect(overviewHtml).toContain('1 update reported on 5 clusters')
     expect(overviewHtml.match(/Plan may predate the latest profile change/g)).toHaveLength(1)
-    expect(overviewHtml).toContain('Diffs need access to ClusterReports.')
+    expect(overviewHtml).toContain("Radar couldn&#x27;t verify whether this profile reads from a Secret, so diffs need access to ClusterReports.")
     expect(overviewHtml).toContain('3 additional plan groups omitted to fit the response size limit.')
+  })
+
+  it('renders secretSource withheld entries on diffs and error messages without a Structure only badge', () => {
+    const overviewHtml = renderToStaticMarkup(
+      <SveltosPlanOverview
+        groups={[{
+          detail: 'full',
+          hash: 'h-secret-src',
+          summary: '1 update · 1 error',
+          hasWithheld: true,
+          entries: [
+            { source: 'Resources', action: 'Update', kind: 'ConfigMap', namespace: 'apps', name: 'cfg', withheld: 'secretSource' },
+            { source: 'Resources', action: 'Error', kind: 'ConfigMap', namespace: 'apps', name: 'bad', withheld: 'secretSource' },
+          ],
+          entriesTotal: 2,
+          targets: [spoke('spoke-a'), spoke('spoke-b')],
+          targetsTotal: 2,
+        }]}
+      />,
+    )
+    expect(overviewHtml).not.toContain('Structure only')
+    expect(overviewHtml).toContain('Same visible actions on 2 clusters')
+    expect(overviewHtml).toContain('Withheld diffs were excluded from this comparison; plans may differ across these clusters.')
+    expect(overviewHtml).toContain("Radar withholds this diff: this profile deploys content read from a Secret, and you can&#x27;t read its ClusterReports.")
+    expect(overviewHtml).toContain("Radar withholds this message: this profile deploys content read from a Secret, and you can&#x27;t read its ClusterReports.")
   })
 
   it('truncates long Helm repo URLs with title, reserves chevron indent on card-inner withheld rows, and avoids space before commas', () => {

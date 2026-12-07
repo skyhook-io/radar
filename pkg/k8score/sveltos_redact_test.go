@@ -142,4 +142,26 @@ func TestSveltosProjectStructureAndRedactWith(t *testing.T) {
 	if got[2] != "webhook rejected token=[REDACTED]" {
 		t.Errorf("non-diff Secret message not redacted: %q", got[2])
 	}
+
+	secretSourceCopy := RedactSveltosReportSecretSourceCopy(in)
+	ssGot := reportMessages(t, secretSourceCopy, "resourceReports")
+	if ssGot[0] != SveltosSecretSourceWithheld {
+		t.Errorf("ConfigMap diff not withheld under secretSource: %q", ssGot[0])
+	}
+	if ssGot[1] != SveltosSecretDiffWithheld {
+		t.Errorf("Secret diff should remain secret-withheld under secretSource: %q", ssGot[1])
+	}
+	if ssGot[2] != SveltosSecretSourceWithheld {
+		t.Errorf("Sveltos message not withheld under secretSource: %q", ssGot[2])
+	}
+	ssRel := reportMessages(t, secretSourceCopy, "releaseReports")
+	if ssRel[0] != SveltosValuesDiffWithheld {
+		t.Errorf("Helm values diff should remain values-withheld under secretSource: %q", ssRel[0])
+	}
+	if ssRel[1] != SveltosSecretSourceWithheld {
+		t.Errorf("Helm status message not withheld under secretSource: %q", ssRel[1])
+	}
+	if orig := reportMessages(t, in, "resourceReports")[0]; orig != configMapDiff {
+		t.Errorf("RedactSveltosReportSecretSourceCopy mutated input: %q", orig)
+	}
 }

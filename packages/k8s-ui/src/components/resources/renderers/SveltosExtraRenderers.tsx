@@ -28,6 +28,7 @@ type Navigate = (ref: ResourceRef) => void
 
 const SECRET_DIFF_WITHHELD = 'Radar withheld this diff: it holds the contents of a Secret.'
 const VALUES_DIFF_WITHHELD = 'Radar withheld this values diff: rendered Helm values can include data read from Secrets.'
+const SECRET_SOURCE_WITHHELD = "Radar withheld this diff: this profile deploys content read from a Secret, and you can't read its ClusterReports."
 
 const REPORT_ACTION_LABEL: Record<string, string> = {
   Create: 'create',
@@ -354,6 +355,7 @@ function classifyReportMessage(
   if (!message) return {}
   if (message === SECRET_DIFF_WITHHELD) return { withheld: 'secret' }
   if (message === VALUES_DIFF_WITHHELD) return { withheld: 'values' }
+  if (message === SECRET_SOURCE_WITHHELD) return { withheld: 'secretSource' }
   if (message.trimStart().startsWith('--- ')) {
     if (isCoreSecret) return { withheld: 'secret' }
     if (isRelease) return { withheld: 'values' }
@@ -530,7 +532,7 @@ export function SveltosClusterReportRenderer({
       >
         {structureOnly && (
           <p className="mb-2 text-xs text-theme-text-secondary">
-            Diffs need access to ClusterReports.
+            Radar couldn&apos;t verify whether this profile reads from a Secret, so diffs need access to ClusterReports.
           </p>
         )}
         {entries.length === 0 ? (

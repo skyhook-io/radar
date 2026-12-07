@@ -1,6 +1,8 @@
 package search
 
 import (
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 )
@@ -48,6 +50,10 @@ type Options struct {
 	// per-row cost stays flat. Pass nil to opt out (context=none) —
 	// the field is omitempty and consumers must tolerate its absence.
 	SummaryBuilder SummaryBuilderFunc
+	// ProjectSveltosReport, when non-nil, projects a Sveltos ClusterReport to
+	// the caller's authorized view before token matching, CEL filtering, and
+	// hit serialization. Nil falls back to full secret-redacted projection.
+	ProjectSveltosReport func(*unstructured.Unstructured) *unstructured.Unstructured
 	// skip and visit carry Scan's options; see Scan.
 	skip  func(kind, group string) bool
 	visit func(ScannedObject)

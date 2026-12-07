@@ -69,45 +69,39 @@ func mcpSveltosReadAuth(ctx context.Context) server.SveltosReadAuth {
 	}
 }
 
+func newMCPSveltosReportProjector(ctx context.Context, verb string) *k8s.SveltosReportProjector {
+	var canExact func(ns, v string) bool
+	if user, _ := resolveUserPerms(ctx); user != nil {
+		canExact = func(ns, v string) bool {
+			allowed, _ := canReadExactInNamespaceDecision(ctx, sveltos.ConfigGroup, "clusterreports", ns, v)
+			return allowed
+		}
+	}
+	return k8s.NewSveltosReportProjector(k8s.BoundOrCurrent(ctx), verb, canExact)
+}
+
+func mcpSveltosReportSearchProjector(ctx context.Context) func(*unstructured.Unstructured) *unstructured.Unstructured {
+	if user, _ := resolveUserPerms(ctx); user == nil {
+		return nil
+	}
+	projector := newMCPSveltosReportProjector(ctx, "list")
+	return func(u *unstructured.Unstructured) *unstructured.Unstructured {
+		return projector.Project(ctx, u)
+	}
+}
+
 func projectMCPSveltosReport(ctx context.Context, u *unstructured.Unstructured, verb string) *unstructured.Unstructured {
 	if !k8score.IsSveltosClusterReport(u) {
 		return u
 	}
-	if allowed, _ := canReadExactInNamespaceDecision(ctx, sveltos.ConfigGroup, "clusterreports", u.GetNamespace(), verb); allowed {
-		return k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets)
-	}
-	return k8score.ProjectSveltosReportStructureCopy(u)
+	return newMCPSveltosReportProjector(ctx, verb).Project(ctx, u)
 }
 
 func projectMCPSveltosReportList(ctx context.Context, items []*unstructured.Unstructured) []*unstructured.Unstructured {
 	if len(items) == 0 {
 		return items
 	}
-	var out []*unstructured.Unstructured
-	allowedByNS := make(map[string]bool)
-	for i, u := range items {
-		if !k8score.IsSveltosClusterReport(u) {
-			continue
-		}
-		if out == nil {
-			out = slices.Clone(items)
-		}
-		ns := u.GetNamespace()
-		allowed, seen := allowedByNS[ns]
-		if !seen {
-			allowed, _ = canReadExactInNamespaceDecision(ctx, sveltos.ConfigGroup, "clusterreports", ns, "list")
-			allowedByNS[ns] = allowed
-		}
-		if allowed {
-			out[i] = k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets)
-		} else {
-			out[i] = k8score.ProjectSveltosReportStructureCopy(u)
-		}
-	}
-	if out != nil {
-		return out
-	}
-	return items
+	return newMCPSveltosReportProjector(ctx, "list").ProjectList(ctx, items)
 }
 
 func isSveltosProfileList(conn *k8s.Connection, kind, group string) (string, bool) {

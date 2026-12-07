@@ -69,7 +69,6 @@ import (
 	"github.com/skyhook-io/radar/internal/usagedata"
 	"github.com/skyhook-io/radar/internal/version"
 	"github.com/skyhook-io/radar/internal/vulnerabilities"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/argoapi"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/conditions"
@@ -2131,6 +2130,27 @@ func (s *Server) canReadUserDecisionMode(ctx context.Context, user *auth.User, g
 	})
 }
 
+func (s *Server) newSveltosReportProjector(r *http.Request, verb string) *k8s.SveltosReportProjector {
+	var canExact func(ns, v string) bool
+	if auth.UserFromContext(r.Context()) != nil {
+		canExact = func(ns, v string) bool {
+			allowed, _ := s.canReadExactDecision(r, sveltos.ConfigGroup, "clusterreports", ns, v)
+			return allowed
+		}
+	}
+	return k8s.NewSveltosReportProjector(k8s.BoundOrCurrent(r.Context()), verb, canExact)
+}
+
+func (s *Server) sveltosReportSearchProjector(r *http.Request) func(*unstructured.Unstructured) *unstructured.Unstructured {
+	if auth.UserFromContext(r.Context()) == nil {
+		return nil
+	}
+	projector := s.newSveltosReportProjector(r, "list")
+	return func(u *unstructured.Unstructured) *unstructured.Unstructured {
+		return projector.Project(r.Context(), u)
+	}
+}
+
 func (s *Server) projectSveltosReport(r *http.Request, u *unstructured.Unstructured, verb string) *unstructured.Unstructured {
 	projected, _ := s.projectSveltosReportWithDetail(r, u, verb)
 	return projected
@@ -2140,41 +2160,14 @@ func (s *Server) projectSveltosReportWithDetail(r *http.Request, u *unstructured
 	if !k8score.IsSveltosClusterReport(u) {
 		return u, ""
 	}
-	if allowed, _ := s.canReadExactDecision(r, sveltos.ConfigGroup, "clusterreports", u.GetNamespace(), verb); allowed {
-		return k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets), sveltos.PlanDetailFull
-	}
-	return k8score.ProjectSveltosReportStructureCopy(u), sveltos.PlanDetailStructure
+	return s.newSveltosReportProjector(r, verb).ProjectWithDetail(r.Context(), u)
 }
 
 func (s *Server) projectSveltosReportList(r *http.Request, items []*unstructured.Unstructured) []*unstructured.Unstructured {
 	if len(items) == 0 {
 		return items
 	}
-	var out []*unstructured.Unstructured
-	allowedByNS := make(map[string]bool)
-	for i, u := range items {
-		if !k8score.IsSveltosClusterReport(u) {
-			continue
-		}
-		if out == nil {
-			out = slices.Clone(items)
-		}
-		ns := u.GetNamespace()
-		allowed, seen := allowedByNS[ns]
-		if !seen {
-			allowed, _ = s.canReadExactDecision(r, sveltos.ConfigGroup, "clusterreports", ns, "list")
-			allowedByNS[ns] = allowed
-		}
-		if allowed {
-			out[i] = k8score.RedactSveltosReportCopy(u, aicontext.RedactSecrets)
-		} else {
-			out[i] = k8score.ProjectSveltosReportStructureCopy(u)
-		}
-	}
-	if out != nil {
-		return out
-	}
-	return items
+	return s.newSveltosReportProjector(r, "list").ProjectList(r.Context(), items)
 }
 
 // canReadUserSAR runs a fresh SubjectAccessReview on the serving admission's

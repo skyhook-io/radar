@@ -21,15 +21,28 @@ func (s *Server) computeSearchKindRBAC(r *http.Request) func([]string, string, s
 			return namespaces, nil, nil
 		}
 		perms := k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups)
-		return readscope.ClusterFirstNamespaceAccess(r.Context(), namespaces, budget,
-			func(ns string) (bool, bool) {
-				if perms == nil {
-					return false, false
-				}
-				return perms.CanI("list", group, resource, ns)
+		checkResource := func(nsList []string, g, res string) ([]string, []string, []string) {
+			return readscope.ClusterFirstNamespaceAccess(r.Context(), nsList, budget,
+				func(ns string) (bool, bool) {
+					if perms == nil {
+						return false, false
+					}
+					return perms.CanI("list", g, res, ns)
+				},
+				func(ns string) (bool, bool) {
+					return s.canReadExactDecision(r, g, res, ns, "list")
+				})
+		}
+		authGroup, authResource := k8s.ReadAuthorizingResource(group, resource, "list")
+		if authGroup == group && authResource == resource {
+			return checkResource(namespaces, group, resource)
+		}
+		return readscope.UnionClusterFirstNamespaceAccess(namespaces,
+			func(nsList []string) ([]string, []string, []string) {
+				return checkResource(nsList, authGroup, authResource)
 			},
-			func(ns string) (bool, bool) {
-				return s.canReadExactDecision(r, group, resource, ns, "list")
+			func(nsList []string) ([]string, []string, []string) {
+				return checkResource(nsList, group, resource)
 			})
 	}
 }

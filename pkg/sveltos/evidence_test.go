@@ -747,6 +747,9 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 			"spec": map[string]any{
 				"syncMode":   "DryRun",
 				"policyRefs": []any{map[string]any{"kind": "ConfigMap", "name": "cm"}},
+				"templateResourceRefs": []any{
+					map[string]any{"identifier": "Creds", "resource": map[string]any{"apiVersion": "v1", "kind": "Secret", "namespace": "team-a", "name": "creds"}},
+				},
 			},
 			"status": map[string]any{
 				"matchingClusters": []any{
@@ -841,8 +844,8 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 				targetB = &detail.Targets[i]
 			}
 		}
-		if targetA == nil || targetA.Plan == nil || targetA.Plan.Detail != PlanDetailStructure || len(targetA.Plan.Entries) != 1 || targetA.Plan.Entries[0].Diff != "" {
-			t.Fatalf("spoke-a should receive structure-only plan from team-a report, got %+v", targetA)
+		if targetA == nil || targetA.Plan == nil || targetA.Plan.Detail != PlanDetailFull || len(targetA.Plan.Entries) != 1 || targetA.Plan.Entries[0].Diff != "" || targetA.Plan.Entries[0].Withheld != "secretSource" {
+			t.Fatalf("spoke-a should receive secretSource-withheld plan from team-a report, got %+v", targetA)
 		}
 		if targetB == nil || targetB.Plan == nil || len(targetB.Plan.Entries) != 0 || len(targetB.Plan.Pending) == 0 {
 			t.Fatalf("spoke-b must ignore forged report stored in team-a (expect pending/no entries), got %+v", targetB)

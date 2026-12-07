@@ -15,14 +15,15 @@ import (
 )
 
 const (
-	ConfigGroup         = "config.projectsveltos.io"
-	ClusterGroup        = "lib.projectsveltos.io"
-	CAPIGroup           = "cluster.x-k8s.io"
-	PauseAnnotation     = "profile.projectsveltos.io/paused"
-	CAPIPauseAnnotation = "cluster.x-k8s.io/paused"
-	DryRunMessage       = "mode is DryRun. Nothing is reconciled"
-	SecretDiffWithheld  = "Radar withheld this diff: it holds the contents of a Secret."
-	ValuesDiffWithheld  = "Radar withheld this values diff: rendered Helm values can include data read from Secrets."
+	ConfigGroup          = "config.projectsveltos.io"
+	ClusterGroup         = "lib.projectsveltos.io"
+	CAPIGroup            = "cluster.x-k8s.io"
+	PauseAnnotation      = "profile.projectsveltos.io/paused"
+	CAPIPauseAnnotation  = "cluster.x-k8s.io/paused"
+	DryRunMessage        = "mode is DryRun. Nothing is reconciled"
+	SecretDiffWithheld   = "Radar withheld this diff: it holds the contents of a Secret."
+	ValuesDiffWithheld   = "Radar withheld this values diff: rendered Helm values can include data read from Secrets."
+	SecretSourceWithheld = "Radar withheld this diff: this profile deploys content read from a Secret, and you can't read its ClusterReports."
 
 	// DefaultByteBudget is the default pre-serialization JSON size cap (2 MiB).
 	DefaultByteBudget = 2 << 20
@@ -757,8 +758,10 @@ type ProfileDetailInput struct {
 	Reports             []*unstructured.Unstructured
 	ReportsRead         ScopeRead
 	// ReportsFullRead names the namespaces where the caller has exact
-	// clusterreports access and may receive non-Secret diffs and secret-redacted
-	// report messages. Namespaces covered only by ReportsRead receive structure-only plans.
+	// clusterreports access and receives full (standard-redacted) diffs and
+	// messages even when the profile reads from a Secret. Namespaces covered
+	// only by ReportsRead still receive diffs/messages on plain profiles, with
+	// all diffs and messages withheld when the profile reads from a Secret.
 	ReportsFullRead          ScopeRead
 	ExplainTargets           []TargetKey
 	IncludeExplainCandidates bool
@@ -1021,8 +1024,9 @@ type PlanEntry struct {
 }
 
 // PlanDetailLevel states how much of a dry-run ClusterReport the caller was
-// authorized to see: structure-only (entry identity + action) or full (diffs
-// and secret-redacted messages, with Secret and Helm-values diffs still withheld).
+// authorized to see: structure-only (entry identity + action, used when
+// failing closed because the owning profile cannot be resolved) or full (diffs
+// and secret-redacted messages, with per-entry withheld reasons where needed).
 type PlanDetailLevel string
 
 const (

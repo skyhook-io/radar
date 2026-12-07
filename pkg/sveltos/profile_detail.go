@@ -178,11 +178,23 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 	if planRedact == nil {
 		planRedact = in.Redact
 	}
-	planDetailFor := func(ns string) PlanDetailLevel {
+	profileReadsSecret := ProfileReadsSecret(in.Profile)
+	profileResolved := isProfileObject(in.Profile)
+	planOptionsFor := func(ns string, summary *unstructured.Unstructured) ReadPlanOptions {
 		if in.ReportsFullRead.coversNamespace(ns) {
-			return PlanDetailFull
+			return ReadPlanOptions{
+				Detail: PlanDetailFull,
+				Redact: planRedact,
+			}
 		}
-		return PlanDetailStructure
+		if !profileResolved {
+			return ReadPlanOptions{Detail: PlanDetailStructure}
+		}
+		return ReadPlanOptions{
+			Detail:               PlanDetailFull,
+			WithholdSecretSource: profileReadsSecret || ProfileReadsSecret(summary),
+			Redact:               planRedact,
+		}
 	}
 	remainingDiffBudget := MaxPlanTotalDiffBytes
 	var evidenceTruncated bool
@@ -213,7 +225,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 			ref := d.Targets[i].Detail.Ref
 			if dryRun {
 				if rep := targetReport(key, ref, d.Targets[i].Summary); rep != nil {
-					plan := ReadPlanWithDetail(in.Profile, rep, &ref, d.Targets[i].Summary, planDetailFor(rep.GetNamespace()), planRedact)
+					plan := ReadPlanWithOptions(in.Profile, rep, &ref, d.Targets[i].Summary, planOptionsFor(rep.GetNamespace(), d.Targets[i].Summary))
 					var trunc bool
 					plan, remainingDiffBudget, trunc = boundPlan(plan, remainingDiffBudget, planRedact)
 					if trunc {
@@ -221,7 +233,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 					}
 					d.Targets[i].Detail.Plan = &PlanEvidence{Plan: plan}
 				} else if in.ReportsRead.coversNamespace(ref.Namespace) {
-					plan := ReadPlanWithDetail(in.Profile, nil, &ref, d.Targets[i].Summary, planDetailFor(ref.Namespace), planRedact)
+					plan := ReadPlanWithOptions(in.Profile, nil, &ref, d.Targets[i].Summary, planOptionsFor(ref.Namespace, d.Targets[i].Summary))
 					d.Targets[i].Detail.Plan = &PlanEvidence{Plan: plan}
 				} else {
 					d.Targets[i].Detail.Plan = &PlanEvidence{
@@ -264,12 +276,12 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 			if rep := targetReport(key, ref, td.Summary); rep != nil {
 				planItems = append(planItems, TargetPlan{
 					Target: ref,
-					Plan:   ReadPlanWithDetail(in.Profile, rep, &ref, td.Summary, planDetailFor(rep.GetNamespace()), planRedact),
+					Plan:   ReadPlanWithOptions(in.Profile, rep, &ref, td.Summary, planOptionsFor(rep.GetNamespace(), td.Summary)),
 				})
 			} else if in.ReportsRead.coversNamespace(ref.Namespace) {
 				planItems = append(planItems, TargetPlan{
 					Target: ref,
-					Plan:   ReadPlanWithDetail(in.Profile, nil, &ref, td.Summary, planDetailFor(ref.Namespace), planRedact),
+					Plan:   ReadPlanWithOptions(in.Profile, nil, &ref, td.Summary, planOptionsFor(ref.Namespace, td.Summary)),
 				})
 			} else {
 				planUnavailableCount++
