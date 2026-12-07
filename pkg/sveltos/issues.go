@@ -107,6 +107,7 @@ type TargetBlockedInput struct {
 	Summary            *unstructured.Unstructured
 	DependencyProfiles []*unstructured.Unstructured
 	TargetSummaries    []*unstructured.Unstructured
+	TargetReports      []*unstructured.Unstructured
 	TargetSummariesOK  bool
 	// ObservedSince is Radar's first observation of this summary in the Blocked
 	// state, used only when Sveltos recorded no blocked transition timestamp.
@@ -192,7 +193,9 @@ func EvaluateTargetBlocked(in TargetBlockedInput) BlockedEvaluation {
 				if depProf == nil {
 					continue
 				}
-				depDel := ReadDelivery(depProf, in.TargetSummaries, nsScope)
+				depDel := ReadDeliveryWithOptions(depProf, in.TargetSummaries, nsScope, DeliveryOptions{
+					Reports: in.TargetReports,
+				})
 				for _, td := range depDel.Targets {
 					if td.Detail.Ref.Key() == targetKey {
 						st := td.Detail.State
@@ -437,7 +440,7 @@ func evaluateSummaryIssues(u *unstructured.Unstructured, now time.Time, redact f
 }
 
 func evaluateProfileIssues(u *unstructured.Unstructured, redact func(string) string) []ObjectFinding {
-	d := readDeliveryIndexed(u, nil, ScopeRead{}, nil, redact)
+	d := readDeliveryIndexed(u, nil, nil, ScopeRead{}, nil, redact)
 	profileLabel := "ClusterProfile " + u.GetName()
 	if u.GetKind() == "Profile" {
 		profileLabel = "Profile " + u.GetNamespace() + "/" + u.GetName()
@@ -459,6 +462,54 @@ func evaluateProfileIssues(u *unstructured.Unstructured, redact func(string) str
 		})
 	}
 	return out
+}
+
+// EvaluateSummaryPlanIssues derives dry-run plan conflict findings
+// (SveltosWouldConflict) for a dry-run ClusterSummary from its matching
+// ClusterReport. Non-dry-run summaries, absent reports, and reports whose
+// owner or target do not match summary return nil. Only report structure
+// (action, kind, namespace, name) is inspected; diffs and messages are ignored.
+func EvaluateSummaryPlanIssues(summary *unstructured.Unstructured, reports []*unstructured.Unstructured) []ObjectFinding {
+	if summary == nil || summary.GetDeletionTimestamp() != nil || SummarySyncMode(summary) != "DryRun" || len(reports) == 0 {
+		return nil
+	}
+	_, _, _, ownerUID, hasOwner := SummaryOwner(summary)
+	targetRef, hasTarget := SummaryTarget(summary)
+	if !hasOwner || ownerUID == "" || !hasTarget {
+		return nil
+	}
+	ownedReports := indexReports(reports)[ownerUID]
+	rep := reportForTarget(nil, ownedReports, targetRef.Key(), targetRef, summary)
+	if rep == nil {
+		return nil
+	}
+	planConflicts := extractPlanConflicts(rep)
+	if len(planConflicts) == 0 {
+		return nil
+	}
+	// Skip Helm release report conflicts already reported via ClusterSummary helmReleaseSummaries.
+	helmConflicts := make(map[string]bool)
+	for _, raw := range nestedSlice(summary.Object, "status", "helmReleaseSummaries") {
+		m, ok := raw.(map[string]any)
+		if !ok || nestedString(m, "status") != "Conflict" {
+			continue
+		}
+		helmConflicts[nestedString(m, "releaseNamespace")+"/"+nestedString(m, "releaseName")] = true
+	}
+	var filtered []planConflict
+	for _, c := range planConflicts {
+		if c.IsHelmRelease && helmConflicts[c.Namespace+"/"+c.Name] {
+			continue
+		}
+		filtered = append(filtered, c)
+	}
+	if len(filtered) == 0 {
+		return nil
+	}
+	return []ObjectFinding{{
+		Reason:  "SveltosWouldConflict",
+		Message: fmt.Sprintf("%s: %s if applied.", summarySubject(summary), formatPlanConflictReason(filtered)),
+	}}
 }
 
 func summarySubject(u *unstructured.Unstructured) string {

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -173,6 +174,10 @@ func TestSveltosSummaryConflictNotDuplicated(t *testing.T) {
 	u.Object["spec"].(map[string]any)["clusterProfileSpec"] = map[string]any{"syncMode": "DryRun"}
 	if s := summarizeSveltosDelivery(u); s.Issue != "Helm release would conflict" {
 		t.Fatalf("dry-run conflict issue = %q, want Helm release would conflict", s.Issue)
+	}
+
+	if got := summarizeSveltosSummaryFindings([]sveltos.ObjectFinding{{Reason: "SveltosWouldConflict"}}); got != "dry-run plan would conflict" {
+		t.Fatalf("plan would-conflict issue summary = %q, want dry-run plan would conflict", got)
 	}
 }
 

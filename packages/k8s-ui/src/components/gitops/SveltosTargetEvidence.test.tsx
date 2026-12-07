@@ -173,6 +173,16 @@ describe('SveltosTargetEvidence', () => {
     expect(html).toContain('Withheld diffs were excluded from this comparison; plans may differ across these clusters.')
     expect(html).toContain('platform-baseline/team-quotas')
     expect(html).toContain('platform-baseline/quota-api-key')
+    expect(html).toContain('fleet/spoke-a')
+    expect(html).toContain('fleet/spoke-b')
+    expect(html).not.toContain('font-mono text-theme-text-primary')
+    expect(html).not.toContain('font-mono text-accent-text')
+
+    const linkedHtml = renderToStaticMarkup(
+      <SveltosPlanOverview groups={groups} unavailableCount={0} onSelectTarget={() => {}} />,
+    )
+    expect(linkedHtml).toContain('<button type="button" class="font-medium text-accent-text hover:underline">fleet/spoke-a</button>')
+    expect(linkedHtml).toContain('<button type="button" class="font-medium text-accent-text hover:underline">fleet/spoke-b</button>')
   })
 
   it('uses "Same reported plan on N clusters" when no diffs are withheld and includes Delete actions inline', () => {
@@ -334,7 +344,7 @@ describe('SveltosTargetEvidence', () => {
         }]}
       />,
     )
-    expect(overviewHtml).toContain('>spoke-a</span><span class="text-theme-text-tertiary">,</span>')
+    expect(overviewHtml).toContain('>fleet/spoke-a</span><span class="text-theme-text-tertiary">,</span>')
     expect(overviewHtml).not.toContain('mr-1.5 text-theme-text-tertiary">,')
     expect(overviewHtml.match(/min-w-\[4\.5rem\]/g)).toHaveLength(2)
   })

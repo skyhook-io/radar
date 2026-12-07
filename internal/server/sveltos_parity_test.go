@@ -2049,3 +2049,157 @@ func TestSveltosTargetingRESTAndMCPParity(t *testing.T) {
 			gotCluster.TargetingDisagreements[0].Explanation, restRecordedExplain.Targeting[0])
 	}
 }
+
+func TestSveltosDryRunPlanConflictParity(t *testing.T) {
+	spokeA := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+		"kind":       "SveltosCluster",
+		"metadata":   map[string]any{"name": "spoke-a", "namespace": "fleet", "uid": "uid-sc-a"},
+		"status":     map[string]any{"ready": true, "connectionStatus": "Healthy"},
+	}}
+	cpUID := "uid-guardrails-next"
+	dryCP := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "guardrails-next", "uid": cpUID},
+		"spec": map[string]any{
+			"syncMode":   "DryRun",
+			"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "sveltos-fixtures", "name": "guardrails"}},
+		},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a", "uid": "uid-sc-a"},
+			},
+		},
+	}}
+	drySum := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterSummary",
+		"metadata": map[string]any{
+			"name": "guardrails-next-sveltos-spoke-a", "namespace": "fleet",
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "guardrails-next", "uid": cpUID,
+			}},
+		},
+		"spec": map[string]any{
+			"clusterNamespace": "fleet", "clusterName": "spoke-a", "clusterType": "Sveltos",
+			"clusterProfileSpec": map[string]any{"syncMode": "DryRun"},
+		},
+		"status": map[string]any{
+			"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioning"}},
+		},
+	}}
+	conflictRep := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterReport",
+		"metadata": map[string]any{
+			"name": "guardrails-next--sveltos--spoke-a", "namespace": "fleet",
+			"labels": map[string]any{"projectsveltos.io/cluster-type": "Sveltos"},
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "guardrails-next", "uid": cpUID,
+			}},
+		},
+		"spec": map[string]any{"clusterNamespace": "fleet", "clusterName": "spoke-a"},
+		"status": map[string]any{
+			"resourceReports": []any{
+				map[string]any{
+					"action":   "Conflict",
+					"message":  "A conflict was detected while deploying resource ConfigMap:platform-guardrails/guardrails.",
+					"resource": map[string]any{"kind": "ConfigMap", "namespace": "platform-guardrails", "name": "guardrails"},
+				},
+			},
+		},
+	}}
+
+	setupSveltosParityCluster(t, nil, []string{"default", "fleet"}, []runtime.Object{spokeA, dryCP, drySum, conflictRep})
+
+	srv := server.New(server.Config{
+		DevMode:            true,
+		MCPHandler:         mcp.NewHandler(),
+		MCPReadOnlyHandler: mcp.NewReadOnlyHandler(),
+	})
+	t.Cleanup(srv.Stop)
+	session := newInMemoryMCPSession(t, srv.Handler(), "/mcp", nil)
+
+	wantReason := "ConfigMap platform-guardrails/guardrails would conflict with another profile"
+
+	// 1. REST overview (profiles + registrations).
+	var restOverview sveltos.Overview
+	getRESTJSON(t, srv.Handler(), "/api/sveltos/overview?include=profiles,registrations", nil, &restOverview)
+	if len(restOverview.Profiles) != 1 || restOverview.Profiles[0].BoardState != sveltos.StateWouldConflict || restOverview.Profiles[0].Counts.WouldConflict != 1 {
+		t.Fatalf("REST overview profiles = %+v, want wouldConflict (1)", restOverview.Profiles)
+	}
+	if len(restOverview.Registrations) != 1 || restOverview.Registrations[0].Counts == nil || restOverview.Registrations[0].Counts.WouldConflict != 1 {
+		t.Fatalf("REST overview registrations = %+v, want wouldConflict=1", restOverview.Registrations)
+	}
+
+	// 2. REST profile detail (default request without include=evidence/plan-overview, as the drawer and profile page call it).
+	var restProfile sveltos.ProfileDetail
+	getRESTJSON(t, srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/guardrails-next", nil, &restProfile)
+	if restProfile.BoardState != sveltos.StateWouldConflict || restProfile.Counts.WouldConflict != 1 || len(restProfile.Targets) != 1 || restProfile.Targets[0].State != sveltos.StateWouldConflict || restProfile.Targets[0].Reason != wantReason {
+		t.Fatalf("REST profile detail = board=%q counts=%+v targets=%+v", restProfile.BoardState, restProfile.Counts, restProfile.Targets)
+	}
+
+	// 3. REST cluster detail.
+	var restCluster sveltos.ClusterDetail
+	getRESTJSON(t, srv.Handler(), "/api/sveltos/clusters/sveltos/fleet/spoke-a", nil, &restCluster)
+	if len(restCluster.Profiles) != 1 || restCluster.Profiles[0].State != sveltos.StateWouldConflict || restCluster.Profiles[0].Reason != wantReason {
+		t.Fatalf("REST cluster detail profiles = %+v, want wouldConflict with %q", restCluster.Profiles, wantReason)
+	}
+
+	// 4. MCP list_resources (clusterprofiles + sveltosclusters) agrees with REST overview.
+	var mcpProfiles struct {
+		Items []aicontext.ResourceSummary `json:"items"`
+	}
+	callMCPJSON(t, session, "list_resources", map[string]any{"kind": "clusterprofiles", "group": sveltos.ConfigGroup}, &mcpProfiles)
+	if len(mcpProfiles.Items) != 1 || mcpProfiles.Items[0].Sveltos == nil || mcpProfiles.Items[0].Sveltos.BoardState != sveltos.StateWouldConflict || mcpProfiles.Items[0].Sveltos.Counts.WouldConflict != 1 {
+		t.Fatalf("MCP list_resources(clusterprofiles) = %+v, want wouldConflict (1)", mcpProfiles.Items)
+	}
+
+	var mcpClusters struct {
+		Items []aicontext.ResourceSummary `json:"items"`
+	}
+	callMCPJSON(t, session, "list_resources", map[string]any{"kind": "sveltosclusters", "group": sveltos.ClusterGroup}, &mcpClusters)
+	if len(mcpClusters.Items) != 1 || mcpClusters.Items[0].SveltosCluster == nil || mcpClusters.Items[0].SveltosCluster.Counts == nil || mcpClusters.Items[0].SveltosCluster.Counts.WouldConflict != 1 {
+		t.Fatalf("MCP list_resources(sveltosclusters) = %+v, want wouldConflict=1", mcpClusters.Items)
+	}
+
+	// 5. MCP get_resource on ClusterProfile and SveltosCluster agrees with REST detail.
+	var mcpProfileGet struct {
+		ResourceContext resourcecontext.ResourceContext `json:"resourceContext"`
+	}
+	callMCPJSON(t, session, "get_resource", map[string]any{"kind": "ClusterProfile", "group": sveltos.ConfigGroup, "name": "guardrails-next"}, &mcpProfileGet)
+	gotProf := mcpProfileGet.ResourceContext.Sveltos.Profile
+	if gotProf == nil || gotProf.BoardState != sveltos.StateWouldConflict || len(gotProf.Targets) != 1 || gotProf.Targets[0].State != sveltos.StateWouldConflict || gotProf.Targets[0].Reason != wantReason {
+		t.Fatalf("MCP get_resource(ClusterProfile) = %+v, want wouldConflict with %q", gotProf, wantReason)
+	}
+
+	var mcpClusterGet struct {
+		ResourceContext resourcecontext.ResourceContext `json:"resourceContext"`
+	}
+	callMCPJSON(t, session, "get_resource", map[string]any{"kind": "SveltosCluster", "group": sveltos.ClusterGroup, "namespace": "fleet", "name": "spoke-a"}, &mcpClusterGet)
+	gotCluster := mcpClusterGet.ResourceContext.Sveltos.Cluster
+	if gotCluster == nil || len(gotCluster.Profiles) != 1 || gotCluster.Profiles[0].State != sveltos.StateWouldConflict || gotCluster.Profiles[0].Reason != wantReason {
+		t.Fatalf("MCP get_resource(SveltosCluster) = %+v, want wouldConflict with %q", gotCluster, wantReason)
+	}
+
+	// 6. Issues endpoint emits SveltosWouldConflict.
+	var restIssues struct {
+		Issues []struct {
+			Reason   string `json:"reason"`
+			Category string `json:"category"`
+			Message  string `json:"message"`
+		} `json:"issues"`
+	}
+	getRESTJSON(t, srv.Handler(), "/api/issues", nil, &restIssues)
+	foundIssue := false
+	for _, iss := range restIssues.Issues {
+		if iss.Reason == "SveltosWouldConflict" && iss.Category == "gitops_resource_warning" && strings.Contains(iss.Message, wantReason) {
+			foundIssue = true
+			break
+		}
+	}
+	if !foundIssue {
+		t.Fatalf("REST /api/issues = %+v, want SveltosWouldConflict with %q", restIssues.Issues, wantReason)
+	}
+}

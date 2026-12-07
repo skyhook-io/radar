@@ -89,7 +89,13 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 
 	regs := indexRegistrations(in.SveltosClusters, in.CAPIClusters)
 	owned := ownedSummaries(in.Profile, in.Summaries)
-	d := readDeliveryIndexed(in.Profile, owned, in.SummariesRead, regs, in.Redact)
+	var ownedReports map[TargetKey]*unstructured.Unstructured
+	if len(in.Reports) > 0 {
+		if uid := string(in.Profile.GetUID()); uid != "" {
+			ownedReports = indexReports(in.Reports)[uid]
+		}
+	}
+	d := readDeliveryIndexed(in.Profile, owned, ownedReports, in.SummariesRead, regs, in.Redact)
 	overview := buildProfileOverview(in.Profile, d)
 	if hasSecondaryReadGap(in.Profile, in.SummariesRead, coverage) {
 		overview.Partial = true
@@ -180,23 +186,8 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 	}
 	remainingDiffBudget := MaxPlanTotalDiffBytes
 	var evidenceTruncated bool
-	var ownedReports map[TargetKey]*unstructured.Unstructured
-	if dryRun && (in.IncludeEvidence || in.IncludePlanOverview) {
-		ownedReports = indexReports(in.Reports)[string(in.Profile.GetUID())]
-	}
-	reportForTarget := func(key TargetKey, ref ClusterRef, summary *unstructured.Unstructured) *unstructured.Unstructured {
-		rep := ownedReports[key]
-		if rep == nil {
-			return nil
-		}
-		targetNS := ref.Namespace
-		if summary != nil && summary.GetNamespace() != "" {
-			targetNS = summary.GetNamespace()
-		}
-		if rep.GetNamespace() == "" || rep.GetNamespace() != targetNS {
-			return nil
-		}
-		return rep
+	targetReport := func(key TargetKey, ref ClusterRef, summary *unstructured.Unstructured) *unstructured.Unstructured {
+		return reportForTarget(in.Profile, ownedReports, key, ref, summary)
 	}
 	var configsByTarget map[TargetKey]*unstructured.Unstructured
 	if !dryRun && in.IncludeEvidence {
@@ -221,7 +212,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 			}
 			ref := d.Targets[i].Detail.Ref
 			if dryRun {
-				if rep := reportForTarget(key, ref, d.Targets[i].Summary); rep != nil {
+				if rep := targetReport(key, ref, d.Targets[i].Summary); rep != nil {
 					plan := ReadPlanWithDetail(in.Profile, rep, &ref, d.Targets[i].Summary, planDetailFor(rep.GetNamespace()), planRedact)
 					var trunc bool
 					plan, remainingDiffBudget, trunc = boundPlan(plan, remainingDiffBudget, planRedact)
@@ -270,7 +261,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 			}
 			ref := td.Detail.Ref
 			key := normalizeTargetKey(ref.Key())
-			if rep := reportForTarget(key, ref, td.Summary); rep != nil {
+			if rep := targetReport(key, ref, td.Summary); rep != nil {
 				planItems = append(planItems, TargetPlan{
 					Target: ref,
 					Plan:   ReadPlanWithDetail(in.Profile, rep, &ref, td.Summary, planDetailFor(rep.GetNamespace()), planRedact),

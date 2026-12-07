@@ -1404,6 +1404,46 @@ func sveltosRolloutRegistrationNamespaces(profiles []*unstructured.Unstructured,
 	return sveltosNS, capiNS
 }
 
+// sveltosDryRunReportNamespaces collects unique target namespaces for DryRun
+// profiles so callers can read ClusterReports from the dynamic cache once per
+// namespace to classify dry-run plan conflicts as StateWouldConflict.
+func sveltosDryRunReportNamespaces(profiles []*unstructured.Unstructured, requestedNS []string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, p := range profiles {
+		if p == nil {
+			continue
+		}
+		syncMode, _, _ := unstructured.NestedString(p.Object, "spec", "syncMode")
+		if syncMode != "DryRun" {
+			continue
+		}
+		matching, _, _ := unstructured.NestedSlice(p.Object, "status", "matchingClusters")
+		for _, raw := range matching {
+			m, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			ns, _ := m["namespace"].(string)
+			if ns == "" {
+				continue
+			}
+			if p.GetKind() == "Profile" && ns != p.GetNamespace() {
+				continue
+			}
+			if requestedNS != nil && !slices.Contains(requestedNS, ns) {
+				continue
+			}
+			if !seen[ns] {
+				seen[ns] = true
+				out = append(out, ns)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 func profileHasSetRefs(profile *unstructured.Unstructured) bool {
 	if profile == nil {
 		return false

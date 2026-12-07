@@ -458,3 +458,88 @@ func TestEvaluateTargetBlockedOnsetAndEmbeddedDependsOn(t *testing.T) {
 		}
 	})
 }
+
+func TestEvaluateSummaryPlanIssues(t *testing.T) {
+	mkSummary := func(syncMode string, helmSummaries []any) *unstructured.Unstructured {
+		status := map[string]any{}
+		if len(helmSummaries) > 0 {
+			status["helmReleaseSummaries"] = helmSummaries
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterSummary",
+			"metadata": map[string]any{
+				"name":      "guardrails-next-sveltos-spoke-a",
+				"namespace": "fleet",
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "guardrails-next", "uid": "cp-gn",
+				}},
+			},
+			"spec": map[string]any{
+				"clusterNamespace":   "fleet",
+				"clusterName":        "spoke-a",
+				"clusterType":        "Sveltos",
+				"clusterProfileSpec": map[string]any{"syncMode": syncMode},
+			},
+			"status": status,
+		}}
+	}
+	mkReport := func(status map[string]any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterReport",
+			"metadata": map[string]any{
+				"name":      "guardrails-next--sveltos--spoke-a",
+				"namespace": "fleet",
+				"labels":    map[string]any{"projectsveltos.io/cluster-type": "Sveltos"},
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "guardrails-next", "uid": "cp-gn",
+				}},
+			},
+			"spec":   map[string]any{"clusterNamespace": "fleet", "clusterName": "spoke-a"},
+			"status": status,
+		}}
+	}
+
+	conflictReport := mkReport(map[string]any{
+		"resourceReports": []any{
+			map[string]any{
+				"action":   "Conflict",
+				"resource": map[string]any{"kind": "ConfigMap", "namespace": "platform-guardrails", "name": "guardrails"},
+			},
+		},
+	})
+
+	// Dry-run summary with matching Conflict report -> SveltosWouldConflict.
+	got := EvaluateSummaryPlanIssues(mkSummary("DryRun", nil), []*unstructured.Unstructured{conflictReport})
+	if len(got) != 1 || got[0].Reason != "SveltosWouldConflict" {
+		t.Fatalf("got = %+v, want 1 SveltosWouldConflict", got)
+	}
+	wantMsg := "ClusterProfile guardrails-next on fleet/spoke-a: ConfigMap platform-guardrails/guardrails would conflict with another profile if applied."
+	if got[0].Message != wantMsg {
+		t.Fatalf("message = %q, want %q", got[0].Message, wantMsg)
+	}
+
+	// Non-dry-run summary -> nil even when a ClusterReport exists.
+	if got := EvaluateSummaryPlanIssues(mkSummary("Continuous", nil), []*unstructured.Unstructured{conflictReport}); len(got) != 0 {
+		t.Fatalf("non-dry-run summary = %+v, want nil", got)
+	}
+
+	// No ClusterReport -> nil.
+	if got := EvaluateSummaryPlanIssues(mkSummary("DryRun", nil), nil); len(got) != 0 {
+		t.Fatalf("no reports = %+v, want nil", got)
+	}
+
+	// Helm conflict already reported via helmReleaseSummaries is not duplicated.
+	helmOnlyReport := mkReport(map[string]any{
+		"releaseReports": []any{
+			map[string]any{"action": "Conflict", "releaseNamespace": "apps", "releaseName": "podinfo"},
+		},
+	})
+	sumWithHelm := mkSummary("DryRun", []any{
+		map[string]any{"releaseNamespace": "apps", "releaseName": "podinfo", "status": "Conflict"},
+	})
+	if got := EvaluateSummaryPlanIssues(sumWithHelm, []*unstructured.Unstructured{helmOnlyReport}); len(got) != 0 {
+		t.Fatalf("duplicate helm conflict = %+v, want nil", got)
+	}
+}

@@ -399,3 +399,65 @@ func detectSveltosTargetBlockedIssues(p Provider, sumGVR schema.GroupVersionReso
 	}
 	return out
 }
+
+// detectSveltosPlanConflictIssues raises SveltosWouldConflict on a dry-run
+// ClusterSummary when its matching ClusterReport is already watched/cached and
+// reports any Conflict action. It never starts a new watch when ClusterReports
+// are not watched.
+func detectSveltosPlanConflictIssues(p Provider, sumGVR schema.GroupVersionResource, summaries []*unstructured.Unstructured) []Issue {
+	if len(summaries) == 0 {
+		return nil
+	}
+	repGVR, hasRep := findWatchedSveltosGVR(p, "ClusterReport")
+	if !hasRep {
+		return nil
+	}
+
+	type nsRead struct {
+		items []*unstructured.Unstructured
+		ok    bool
+	}
+	repByNS := make(map[string]nsRead)
+	reportsIn := func(ns string) nsRead {
+		if r, ok := repByNS[ns]; ok {
+			return r
+		}
+		items, ok := listSyncedDynamicNS(p, repGVR, ns)
+		r := nsRead{items: items, ok: ok}
+		repByNS[ns] = r
+		return r
+	}
+
+	var out []Issue
+	for _, sum := range summaries {
+		if sum == nil || sveltos.SummarySyncMode(sum) != "DryRun" {
+			continue
+		}
+		ns := sum.GetNamespace()
+		if ns == "" {
+			continue
+		}
+		r := reportsIn(ns)
+		if !r.ok || len(r.items) == 0 {
+			continue
+		}
+		findings := sveltos.EvaluateSummaryPlanIssues(sum, r.items)
+		if len(findings) == 0 {
+			continue
+		}
+		created := sum.GetCreationTimestamp().Time
+		for _, f := range findings {
+			iss := newConditionIssue(sumGVR, "ClusterSummary", ns, sum.GetName(), SeverityWarning,
+				f.Reason, aicontext.RedactSecrets(f.Message), time.Time{}, false, f.Fingerprint, created)
+			iss.RequiredReads = []EvidenceRead{{
+				Group:     sveltos.ConfigGroup,
+				Resource:  repGVR.Resource,
+				Namespace: ns,
+				Verb:      "list",
+				Exact:     true,
+			}}
+			out = append(out, iss)
+		}
+	}
+	return out
+}

@@ -185,7 +185,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		} else {
 			regs = indexRegistrations(in.SveltosClusters, in.CAPIClusters)
 		}
-		evaluated = evaluateProfiles(in.ClusterProfiles, in.Profiles, in.Summaries, in.SummariesRead, regs, in.Redact)
+		evaluated = evaluateProfiles(in.ClusterProfiles, in.Profiles, in.Summaries, in.Reports, in.SummariesRead, regs, in.Redact)
 	}
 
 	var allProfiles []ProfileOverview
@@ -249,6 +249,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 			ClusterProfiles:              in.ClusterProfiles,
 			Profiles:                     in.Profiles,
 			Summaries:                    in.Summaries,
+			Reports:                      in.Reports,
 			SveltosClusters:              in.SveltosClusters,
 			ClusterProfilesRead:          in.ClusterProfilesRead,
 			ProfilesRead:                 in.ProfilesRead,

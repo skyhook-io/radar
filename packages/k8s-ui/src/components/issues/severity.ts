@@ -154,6 +154,7 @@ const REASON_TITLE: Record<string, string> = {
   NodeCertificateExpiry: 'Node certificates need attention',
   SveltosHelmConflict: 'Helm release claimed by another profile',
   SveltosHelmWouldConflict: 'Dry run: Helm release would conflict',
+  SveltosWouldConflict: 'Dry run: resource would conflict',
   SveltosConnectionDown: 'Sveltos cluster unreachable',
   SveltosRolloutHalted: 'Sveltos rollout halted',
   SveltosFeatureFailed: 'Sveltos delivery failed',

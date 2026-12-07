@@ -579,6 +579,7 @@ type ClusterRowsInput struct {
 	ClusterProfiles              []*unstructured.Unstructured
 	Profiles                     []*unstructured.Unstructured
 	Summaries                    []*unstructured.Unstructured
+	Reports                      []*unstructured.Unstructured
 	SveltosClusters              []*unstructured.Unstructured
 	CAPIClusters                 []*unstructured.Unstructured
 	ClusterProfilesRead          ScopeRead
@@ -600,6 +601,7 @@ type ClusterDetailInput struct {
 	ClusterProfiles               []*unstructured.Unstructured
 	Profiles                      []*unstructured.Unstructured
 	Summaries                     []*unstructured.Unstructured
+	Reports                       []*unstructured.Unstructured
 	ClusterProfilesRead           ScopeRead
 	ProfilesRead                  ScopeRead
 	SummariesRead                 ScopeRead
@@ -683,6 +685,7 @@ type OverviewInput struct {
 	ClusterProfiles         []*unstructured.Unstructured
 	Profiles                []*unstructured.Unstructured
 	Summaries               []*unstructured.Unstructured
+	Reports                 []*unstructured.Unstructured
 	SveltosClusters         []*unstructured.Unstructured
 	CAPIClusters            []*unstructured.Unstructured
 	RolloutRegistrations    []*unstructured.Unstructured

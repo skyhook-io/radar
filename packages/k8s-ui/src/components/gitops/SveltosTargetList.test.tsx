@@ -137,16 +137,16 @@ describe('SveltosTargetList', () => {
     const openHtml = render({ targets: [target] })
     // The row opens because it failed; the message shows once, in full, below.
     expect(openHtml.match(/apply failed/g)).toHaveLength(1)
-    expect(openHtml).not.toContain('title="Resources: apply failed"')
+    expect(openHtml).not.toContain('Resources: apply failed')
 
-    // With >3 problem rows, rows start collapsed so the header surfaces the server-derived reason.
+    // With >3 problem rows, rows start collapsed so the header surfaces the server-derived reason unclamped.
     const collapsedHtml = render({
       targets: Array.from({ length: 4 }, (_, i) => ({
         ...target,
         ref: { ...target.ref, name: `spoke-${i}` },
       })),
     })
-    expect(collapsedHtml).toContain('title="Resources: apply failed"')
+    expect(collapsedHtml).toContain('<span class="min-w-0 flex-1 basis-44 break-words text-xs text-theme-text-secondary">Resources: apply failed</span>')
   })
 
   it('offers search, fleet-wide state filter chips, and pagination for a large fleet', () => {
@@ -302,6 +302,24 @@ describe('SveltosTargetList', () => {
       renderTargetSummary: target => target.summaryRef ? <button type="button">Open ClusterSummary ({target.summaryRef.name})</button> : null,
     })
     expect(html).toContain('Open ClusterSummary (podinfo-sveltos-spoke-b)')
+  })
+
+  it('shows problem target reasons unclamped while keeping line-clamp-2 + title on non-problem states', () => {
+    const wouldConflictTarget: SveltosTargetDetail = {
+      ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+      state: 'wouldConflict',
+      reason: 'ConfigMap platform-guardrails/guardrails would conflict with another profile',
+      features: [],
+    }
+    const waitingTarget: SveltosTargetDetail = {
+      ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
+      state: 'waiting',
+      reason: 'Waiting for a rollout slot: Sveltos is updating spoke-a',
+      features: [],
+    }
+    const html = render({ targets: [wouldConflictTarget, waitingTarget] })
+    expect(html).toContain('<span class="min-w-0 flex-1 basis-44 break-words text-xs text-theme-text-secondary">ConfigMap platform-guardrails/guardrails would conflict with another profile</span>')
+    expect(html).toContain('<span class="min-w-0 flex-1 basis-44 line-clamp-2 break-words text-xs text-theme-text-secondary" title="Waiting for a rollout slot: Sveltos is updating spoke-a">Waiting for a rollout slot: Sveltos is updating spoke-a</span>')
   })
 
   it('expands a pinned target when it arrives asynchronously after placeholder rows', async () => {

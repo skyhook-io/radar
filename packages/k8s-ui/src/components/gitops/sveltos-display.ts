@@ -646,6 +646,13 @@ export interface SveltosManagersResponse {
 
 // Display-only helpers
 
+export const SVELTOS_PROBLEM_STATES: ReadonlySet<SveltosRowTargetState> = new Set([
+  'failed',
+  'conflict',
+  'wouldConflict',
+  'blocked',
+])
+
 export const SVELTOS_STATE_ORDER: readonly SveltosTargetState[] = [
   'failed',
   'conflict',

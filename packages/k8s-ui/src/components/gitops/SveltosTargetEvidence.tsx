@@ -512,24 +512,27 @@ export function SveltosPlanOverview({
                   {visibleTargets.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1.5 text-theme-text-secondary">
                       <span className="text-theme-text-tertiary">Clusters:</span>
-                      {visibleTargets.map((ref, refIndex) => (
-                        <span key={`${ref.kind}/${ref.namespace}/${ref.name}`} className="inline-flex items-center">
-                          {onSelectTarget ? (
-                            <button
-                              type="button"
-                              onClick={() => onSelectTarget(ref)}
-                              className="font-mono text-accent-text hover:underline"
-                            >
-                              {ref.name}
-                            </button>
-                          ) : (
-                            <span className="font-mono text-theme-text-primary">{ref.name}</span>
-                          )}
-                          {refIndex < visibleTargets.length - 1 && (
-                            <span className="text-theme-text-tertiary">,</span>
-                          )}
-                        </span>
-                      ))}
+                      {visibleTargets.map((ref, refIndex) => {
+                        const label = objectName(ref.namespace, ref.name)
+                        return (
+                          <span key={`${ref.kind}/${ref.namespace}/${ref.name}`} className="inline-flex items-center">
+                            {onSelectTarget ? (
+                              <button
+                                type="button"
+                                onClick={() => onSelectTarget(ref)}
+                                className="font-medium text-accent-text hover:underline"
+                              >
+                                {label}
+                              </button>
+                            ) : (
+                              <span className="font-medium text-theme-text-primary">{label}</span>
+                            )}
+                            {refIndex < visibleTargets.length - 1 && (
+                              <span className="text-theme-text-tertiary">,</span>
+                            )}
+                          </span>
+                        )
+                      })}
                       {hiddenTargets > 0 && (
                         <span className="text-theme-text-tertiary">and {hiddenTargets} more</span>
                       )}

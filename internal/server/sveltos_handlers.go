@@ -183,16 +183,20 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		installed = *inst
 	}
 
-	var capiRead sveltosKindRead
+	var capiRead, repRead sveltosKindRead
 	sveltosClusters := scRead.Items
 	var rolloutRegs []*unstructured.Unstructured
 	var hasRolloutRegs bool
-	if includeProfiles {
+	if includeProfiles || includeRegistrations {
 		allProfs := make([]*unstructured.Unstructured, 0, len(cpRead.Items)+len(pRead.Items))
 		allProfs = append(allProfs, cpRead.Items...)
 		allProfs = append(allProfs, pRead.Items...)
-		scWaveNS, capiWaveNS := sveltosRolloutRegistrationNamespaces(allProfs, requested)
+		var scWaveNS, capiWaveNS []string
+		if includeProfiles {
+			scWaveNS, capiWaveNS = sveltosRolloutRegistrationNamespaces(allProfs, requested)
+		}
 		needRolloutSC := len(scWaveNS) > 0 && !(needSC && includeDestinations)
+		dryRunReportNS := sveltosDryRunReportNamespaces(allProfs, requested)
 		var extraSC sveltosKindRead
 		var extraWG sync.WaitGroup
 		if needRolloutSC {
@@ -205,8 +209,13 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 				capiRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindCAPIClusters, capiWaveNS)
 			})
 		}
+		if len(dryRunReportNS) > 0 {
+			extraWG.Go(func() {
+				repRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindClusterReports, dryRunReportNS)
+			})
+		}
 		extraWG.Wait()
-		if extraSC.Changed || capiRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		if extraSC.Changed || capiRead.Changed || repRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 			s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 			return
 		}
@@ -216,13 +225,15 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		if len(capiWaveNS) > 0 && capiRead.Coverage != nil && capiRead.Coverage.Status != resourceapi.CoverageComplete {
 			coverage[sveltosKindCAPIClusters.Key] = capiRead.Coverage
 		}
-		if !needSC {
-			sveltosClusters = extraSC.Items
-		} else if needRolloutSC {
-			hasRolloutRegs = true
-			rolloutRegs = make([]*unstructured.Unstructured, 0, len(extraSC.Items)+len(capiRead.Items))
-			rolloutRegs = append(rolloutRegs, extraSC.Items...)
-			rolloutRegs = append(rolloutRegs, capiRead.Items...)
+		if includeProfiles {
+			if !needSC {
+				sveltosClusters = extraSC.Items
+			} else if needRolloutSC {
+				hasRolloutRegs = true
+				rolloutRegs = make([]*unstructured.Unstructured, 0, len(extraSC.Items)+len(capiRead.Items))
+				rolloutRegs = append(rolloutRegs, extraSC.Items...)
+				rolloutRegs = append(rolloutRegs, capiRead.Items...)
+			}
 		}
 	}
 
@@ -232,6 +243,7 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		ClusterProfiles:              cpRead.Items,
 		Profiles:                     pRead.Items,
 		Summaries:                    sumRead.Items,
+		Reports:                      repRead.Items,
 		SveltosClusters:              sveltosClusters,
 		CAPIClusters:                 capiRead.Items,
 		RolloutRegistrations:         rolloutRegs,

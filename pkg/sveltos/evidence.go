@@ -283,7 +283,7 @@ func indexReports(reports []*unstructured.Unstructured) map[string]map[TargetKey
 		if !ok {
 			continue
 		}
-		key := ref.Key()
+		key := normalizeTargetKey(ref.Key())
 		for _, owner := range rep.GetOwnerReferences() {
 			uid := string(owner.UID)
 			if uid == "" || resourceid.GroupFromAPIVersion(owner.APIVersion) != ConfigGroup ||
@@ -299,6 +299,110 @@ func indexReports(reports []*unstructured.Unstructured) map[string]map[TargetKey
 		}
 	}
 	return byOwner
+}
+
+type planConflict struct {
+	Kind          string
+	Namespace     string
+	Name          string
+	IsHelmRelease bool
+}
+
+func reportForTarget(
+	profile *unstructured.Unstructured,
+	ownedReports map[TargetKey]*unstructured.Unstructured,
+	key TargetKey,
+	ref ClusterRef,
+	summary *unstructured.Unstructured,
+) *unstructured.Unstructured {
+	if len(ownedReports) == 0 {
+		return nil
+	}
+	rep := ownedReports[normalizeTargetKey(key)]
+	if rep == nil {
+		return nil
+	}
+	targetNS := ref.Namespace
+	if summary != nil && summary.GetNamespace() != "" {
+		targetNS = summary.GetNamespace()
+	}
+	if rep.GetNamespace() == "" || rep.GetNamespace() != targetNS {
+		return nil
+	}
+	if profile != nil && profile.GetKind() == "Profile" && rep.GetNamespace() != profile.GetNamespace() {
+		return nil
+	}
+	return rep
+}
+
+// extractPlanConflicts inspects only ClusterReport entry structure (action,
+// kind, namespace, name), never diffs or free-form messages.
+func extractPlanConflicts(report *unstructured.Unstructured) []planConflict {
+	if !isClusterReportObject(report) {
+		return nil
+	}
+	status := nestedMap(report.Object, "status")
+	if status == nil {
+		return nil
+	}
+	var out []planConflict
+	for _, item := range nestedSlice(status, "releaseReports") {
+		m, ok := item.(map[string]any)
+		if !ok || nestedString(m, "action") != "Conflict" {
+			continue
+		}
+		out = append(out, planConflict{
+			Kind:          "Helm release",
+			Namespace:     nestedString(m, "releaseNamespace"),
+			Name:          firstNonEmpty(nestedString(m, "releaseName"), nestedString(m, "chartName")),
+			IsHelmRelease: true,
+		})
+	}
+	for _, field := range []string{"helmResourceReports", "resourceReports", "kustomizeResourceReports"} {
+		for _, item := range nestedSlice(status, field) {
+			m, ok := item.(map[string]any)
+			if !ok || nestedString(m, "action") != "Conflict" {
+				continue
+			}
+			res := nestedMap(m, "resource")
+			if res == nil {
+				continue
+			}
+			out = append(out, planConflict{
+				Kind:      nestedString(res, "kind"),
+				Namespace: nestedString(res, "namespace"),
+				Name:      nestedString(res, "name"),
+			})
+		}
+	}
+	return out
+}
+
+func formatPlanConflictObject(c planConflict) string {
+	var ref string
+	switch {
+	case c.Namespace != "" && c.Name != "":
+		ref = c.Namespace + "/" + c.Name
+	default:
+		ref = firstNonEmpty(c.Name, c.Namespace)
+	}
+	switch {
+	case c.Kind != "" && ref != "":
+		return c.Kind + " " + ref
+	default:
+		return firstNonEmpty(c.Kind, ref, "resource")
+	}
+}
+
+func formatPlanConflictReason(conflicts []planConflict) string {
+	if len(conflicts) == 0 {
+		return ""
+	}
+	first := formatPlanConflictObject(conflicts[0])
+	if len(conflicts) == 1 {
+		return fmt.Sprintf("%s would conflict with another profile", first)
+	}
+	return fmt.Sprintf("%s and %d more would conflict with another profile", first, len(conflicts)-1)
 }
 
 // ReadPlan parses a redacted Sveltos ClusterReport against profile and optional

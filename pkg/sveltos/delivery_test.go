@@ -1228,16 +1228,231 @@ func TestTargetReasonPrefersSpecificFailureOverBookkeeping(t *testing.T) {
 	releases := []HelmReleaseDetail{{ReleaseNamespace: "podinfo", ReleaseName: "podinfo", FailureMessage: `chart "podinfo" matching 99.0.0 not found`}}
 	features := []EffectiveFeature{{FeatureID: "Helm", Failing: true, FailureMessage: "helm install failed"}}
 
-	if got := rawTargetReason(StateFailed, "", true, conflict, conflict, "", "", features, releases, nil); got != `podinfo/podinfo: chart "podinfo" matching 99.0.0 not found` {
+	if got := rawTargetReason(StateFailed, "", true, conflict, conflict, "", "", features, releases, nil, nil); got != `podinfo/podinfo: chart "podinfo" matching 99.0.0 not found` {
 		t.Fatalf("release failure should lead, got %q", got)
 	}
-	if got := rawTargetReason(StateFailed, "", true, conflict, "", "", "", features, nil, nil); got != "Helm: helm install failed" {
+	if got := rawTargetReason(StateFailed, "", true, conflict, "", "", "", features, nil, nil, nil); got != "Helm: helm install failed" {
 		t.Fatalf("feature failure should lead over profile failure, got %q", got)
 	}
-	if got := rawTargetReason(StateFailed, "", true, conflict, "summary failed", "", "", nil, nil, nil); got != "summary failed" {
+	if got := rawTargetReason(StateFailed, "", true, conflict, "summary failed", "", "", nil, nil, nil, nil); got != "summary failed" {
 		t.Fatalf("summary failure should lead over profile failure, got %q", got)
 	}
-	if got := rawTargetReason(StateFailed, "", true, conflict, "", "", "", nil, nil, nil); got != conflict {
+	if got := rawTargetReason(StateFailed, "", true, conflict, "", "", "", nil, nil, nil, nil); got != conflict {
 		t.Fatalf("profile failure is the fallback, got %q", got)
 	}
+}
+
+func TestDryRunPlanConflictsClassifyAsWouldConflict(t *testing.T) {
+	fleetRead := ScopeRead{Covers: func(ns string) bool { return ns == "fleet" }}
+
+	mkProfile := func(syncMode string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterProfile",
+			"metadata":   map[string]any{"name": "guardrails-next", "uid": "cp-gn"},
+			"spec": map[string]any{
+				"syncMode":   syncMode,
+				"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "sveltos-fixtures", "name": "guardrails"}},
+			},
+			"status": map[string]any{
+				"matchingClusters": []any{
+					map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"},
+					map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-b"},
+				},
+			},
+		}}
+	}
+	mkSummary := func(cluster, syncMode, featStatus string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterSummary",
+			"metadata": map[string]any{
+				"name":      "guardrails-next-sveltos-" + cluster,
+				"namespace": "fleet",
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "guardrails-next", "uid": "cp-gn",
+				}},
+			},
+			"spec": map[string]any{
+				"clusterNamespace": "fleet",
+				"clusterName":      cluster,
+				"clusterType":      "Sveltos",
+				"clusterProfileSpec": map[string]any{
+					"syncMode":   syncMode,
+					"policyRefs": []any{map[string]any{"kind": "ConfigMap", "namespace": "sveltos-fixtures", "name": "guardrails"}},
+				},
+			},
+			"status": map[string]any{
+				"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": featStatus}},
+			},
+		}}
+	}
+	mkReport := func(cluster string, entries []any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterReport",
+			"metadata": map[string]any{
+				"name":      "guardrails-next--sveltos--" + cluster,
+				"namespace": "fleet",
+				"labels":    map[string]any{"projectsveltos.io/cluster-type": "Sveltos"},
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "guardrails-next", "uid": "cp-gn",
+				}},
+			},
+			"spec":   map[string]any{"clusterNamespace": "fleet", "clusterName": cluster},
+			"status": map[string]any{"resourceReports": entries},
+		}}
+	}
+
+	oneConflict := mkReport("spoke-a", []any{
+		map[string]any{
+			"action":   "Conflict",
+			"message":  "secret-should-not-appear-in-reason",
+			"resource": map[string]any{"group": "", "kind": "ConfigMap", "namespace": "platform-guardrails", "name": "guardrails"},
+		},
+		map[string]any{
+			"action":   "Create",
+			"resource": map[string]any{"group": "", "kind": "ConfigMap", "namespace": "platform-guardrails", "name": "audit"},
+		},
+	})
+	twoConflicts := mkReport("spoke-b", []any{
+		map[string]any{
+			"action":   "Conflict",
+			"resource": map[string]any{"group": "", "kind": "ConfigMap", "namespace": "platform-guardrails", "name": "guardrails"},
+		},
+		map[string]any{
+			"action":   "Conflict",
+			"resource": map[string]any{"group": "apps", "kind": "Deployment", "namespace": "platform-guardrails", "name": "enforcer"},
+		},
+	})
+	noConflict := mkReport("spoke-a", []any{
+		map[string]any{
+			"action":   "Create",
+			"resource": map[string]any{"group": "", "kind": "ConfigMap", "namespace": "platform-guardrails", "name": "audit"},
+		},
+	})
+
+	t.Run("dry-run target with Conflict entry classifies as WouldConflict", func(t *testing.T) {
+		p := mkProfile("DryRun")
+		sums := []*unstructured.Unstructured{
+			mkSummary("spoke-a", "DryRun", "Provisioning"),
+			mkSummary("spoke-b", "DryRun", "Provisioning"),
+		}
+		d := ReadDeliveryWithOptions(p, sums, fleetRead, DeliveryOptions{
+			Reports: []*unstructured.Unstructured{oneConflict, twoConflicts},
+		})
+		if d.Worst != StateWouldConflict || d.BoardState != StateWouldConflict {
+			t.Fatalf("worst=%q boardState=%q, want wouldConflict", d.Worst, d.BoardState)
+		}
+		if d.Counts.WouldConflict != 2 || d.Counts.Attention != 2 || d.Counts.DryRun != 0 {
+			t.Fatalf("counts = %+v, want wouldConflict=2 attention=2 dryRun=0", d.Counts)
+		}
+		if !strings.Contains(d.DeliveryLabel, "2 would conflict") {
+			t.Fatalf("deliveryLabel = %q, want 2 would conflict", d.DeliveryLabel)
+		}
+		wantA := "ConfigMap platform-guardrails/guardrails would conflict with another profile"
+		wantB := "ConfigMap platform-guardrails/guardrails and 1 more would conflict with another profile"
+		if d.Targets[0].Detail.State != StateWouldConflict || d.Targets[0].Detail.Reason != wantA || !d.Targets[0].NeedsAttention {
+			t.Fatalf("spoke-a = %+v, want wouldConflict with %q", d.Targets[0].Detail, wantA)
+		}
+		if d.Targets[1].Detail.State != StateWouldConflict || d.Targets[1].Detail.Reason != wantB || !d.Targets[1].NeedsAttention {
+			t.Fatalf("spoke-b = %+v, want wouldConflict with %q", d.Targets[1].Detail, wantB)
+		}
+		if strings.Contains(d.Targets[0].Detail.Reason, "secret-should-not-appear") {
+			t.Fatalf("plan conflict reason leaked report message: %q", d.Targets[0].Detail.Reason)
+		}
+	})
+
+	t.Run("non-dry-run target ignores ClusterReport conflicts", func(t *testing.T) {
+		p := mkProfile("Continuous")
+		sums := []*unstructured.Unstructured{
+			mkSummary("spoke-a", "Continuous", "Provisioned"),
+			mkSummary("spoke-b", "Continuous", "Provisioned"),
+		}
+		d := ReadDeliveryWithOptions(p, sums, fleetRead, DeliveryOptions{
+			Reports: []*unstructured.Unstructured{oneConflict, twoConflicts},
+		})
+		if d.Worst != StateDelivered || d.BoardState != StateDelivered || d.Counts.WouldConflict != 0 || d.Counts.Conflict != 0 {
+			t.Fatalf("non-dry-run profile affected by ClusterReport: worst=%q board=%q counts=%+v", d.Worst, d.BoardState, d.Counts)
+		}
+	})
+
+	t.Run("no ClusterReport or no Conflict action leaves DryRun unchanged", func(t *testing.T) {
+		p := mkProfile("DryRun")
+		sums := []*unstructured.Unstructured{
+			mkSummary("spoke-a", "DryRun", "Provisioning"),
+			mkSummary("spoke-b", "DryRun", "Provisioning"),
+		}
+		dNone := ReadDeliveryWithOptions(p, sums, fleetRead, DeliveryOptions{})
+		if dNone.Worst != StateDryRun || dNone.BoardState != StateDryRun || dNone.Counts.DryRun != 2 || dNone.Counts.WouldConflict != 0 {
+			t.Fatalf("without reports = worst=%q board=%q counts=%+v", dNone.Worst, dNone.BoardState, dNone.Counts)
+		}
+		dClean := ReadDeliveryWithOptions(p, sums, fleetRead, DeliveryOptions{
+			Reports: []*unstructured.Unstructured{noConflict},
+		})
+		if dClean.Worst != StateDryRun || dClean.BoardState != StateDryRun || dClean.Counts.DryRun != 2 || dClean.Counts.WouldConflict != 0 {
+			t.Fatalf("without conflict action = worst=%q board=%q counts=%+v", dClean.Worst, dClean.BoardState, dClean.Counts)
+		}
+	})
+
+	t.Run("live EKS fixture guardrails-next across Overview, ProfileDetail, and ClusterDetail", func(t *testing.T) {
+		cps, _, summaries, clusters, _, reports := loadFullEKSFixture(t)
+		gn := findByName(t, cps, "guardrails-next")
+		ov, err := BuildOverview(OverviewInput{
+			Installed:            true,
+			ClusterProfiles:      []*unstructured.Unstructured{gn},
+			Summaries:            summaries,
+			Reports:              reports,
+			SveltosClusters:      clusters,
+			ClusterProfilesRead:  ScopeRead{ClusterComplete: true},
+			ProfilesRead:         fleetRead,
+			SummariesRead:        fleetRead,
+			IncludeProfiles:      true,
+			IncludeRegistrations: true,
+		})
+		if err != nil {
+			t.Fatalf("BuildOverview: %v", err)
+		}
+		if len(ov.Profiles) != 1 || ov.Profiles[0].BoardState != StateWouldConflict || ov.Profiles[0].Counts.WouldConflict != 2 {
+			t.Fatalf("overview guardrails-next = %+v, want wouldConflict (2)", ov.Profiles)
+		}
+		if len(ov.Registrations) == 0 || ov.Registrations[0].Counts == nil || ov.Registrations[0].Counts.WouldConflict != 1 {
+			t.Fatalf("overview registration rollup = %+v, want wouldConflict=1", ov.Registrations)
+		}
+
+		pd, err := BuildProfileDetail(ProfileDetailInput{
+			Profile:       gn,
+			Summaries:     summaries,
+			SummariesRead: fleetRead,
+			Reports:       reports,
+		})
+		if err != nil {
+			t.Fatalf("BuildProfileDetail: %v", err)
+		}
+		if pd.BoardState != StateWouldConflict || pd.Counts.WouldConflict != 2 || len(pd.Targets) != 2 || pd.Targets[0].State != StateWouldConflict {
+			t.Fatalf("profileDetail guardrails-next = board=%q counts=%+v targets=%+v", pd.BoardState, pd.Counts, pd.Targets)
+		}
+		wantReason := "ConfigMap platform-guardrails/guardrails would conflict with another profile"
+		if pd.Targets[0].Reason != wantReason {
+			t.Fatalf("profileDetail target reason = %q, want %q", pd.Targets[0].Reason, wantReason)
+		}
+
+		spokeA := findByName(t, clusters, "spoke-a")
+		cd, err := BuildClusterDetail(ClusterDetailInput{
+			Target:              ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+			Registration:        spokeA,
+			ClusterProfiles:     []*unstructured.Unstructured{gn},
+			Summaries:           summaries,
+			Reports:             reports,
+			ClusterProfilesRead: ScopeRead{ClusterComplete: true},
+			ProfilesRead:        fleetRead,
+			SummariesRead:       fleetRead,
+		})
+		if err != nil {
+			t.Fatalf("BuildClusterDetail: %v", err)
+		}
+		if len(cd.Profiles) != 1 || cd.Profiles[0].State != StateWouldConflict || cd.Profiles[0].Reason != wantReason {
+			t.Fatalf("clusterDetail profiles = %+v, want wouldConflict with %q", cd.Profiles, wantReason)
+		}
+	})
 }

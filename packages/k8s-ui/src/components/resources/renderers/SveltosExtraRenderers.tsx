@@ -809,6 +809,7 @@ export function SveltosClassifierRenderer({
   const clusterInfo: any[] = Array.isArray(status.clusterInfo) ? status.clusterInfo : []
   const clusterRows = mergeClassifierClusterStatuses(matchedStatuses, clusterInfo)
 
+  const totalRules = k8sConstraints.length + resourceSelectors.length
   const glance = (
     <SveltosTileGrid fullscreen={expanded} columns={2}>
       <SveltosTile
@@ -819,8 +820,12 @@ export function SveltosClassifierRenderer({
       <SveltosTile
         fullscreen={expanded}
         label="Match rules"
-        value={String(k8sConstraints.length + resourceSelectors.length)}
-        subtitle={`${k8sConstraints.length} Kubernetes · ${pluralize(resourceSelectors.length, 'resource')}`}
+        value={totalRules === 0 ? 'None' : String(totalRules)}
+        subtitle={
+          totalRules === 0
+            ? undefined
+            : `${pluralize(k8sConstraints.length, 'version rule')} · ${pluralize(resourceSelectors.length, 'resource rule')}`
+        }
       />
     </SveltosTileGrid>
   )

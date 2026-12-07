@@ -6,6 +6,7 @@ import { AlertBanner } from '../ui/drawer-components'
 import { SveltosTargetDiagnostics } from './SveltosTargetDiagnostics'
 import { SveltosStateFilter } from './SveltosStateFilter'
 import {
+  SVELTOS_PROBLEM_STATES,
   SVELTOS_STATE_LABEL,
   SVELTOS_STATE_ORDER,
   SVELTOS_STATE_TONE,
@@ -27,8 +28,6 @@ const FILTER_THRESHOLD = 10
 const PAGE = 50
 // Problems open on arrival only while there are few enough to read at once.
 const MAX_OPEN_PROBLEMS = 3
-
-const PROBLEM_STATES = new Set<SveltosRowTargetState>(['failed', 'conflict', 'wouldConflict', 'blocked'])
 
 export function SveltosTargetBadge({ state }: { state: SveltosRowTargetState }) {
   if (state === 'cleanup') return <Badge severity="neutral">Cleaning up</Badge>
@@ -212,7 +211,7 @@ export function SveltosTargetList({
   }
 
   if (defaults === null && !loading) {
-    const problems = targets.filter(row => PROBLEM_STATES.has(row.state))
+    const problems = targets.filter(row => SVELTOS_PROBLEM_STATES.has(row.state))
     setDefaults(new Set(
       selectedKey
         ? [selectedKey]
@@ -363,7 +362,8 @@ export function SveltosTargetList({
                     row.helmReleases?.some(r => r.failureMessage || r.conflictMessage || r.rawStatus === 'Conflict' || r.status === 'Conflict')
                   ),
                 )
-                const repeatedBelow = PROBLEM_STATES.has(row.state) && hasExpandedProblemDetails
+                const isProblem = SVELTOS_PROBLEM_STATES.has(row.state)
+                const repeatedBelow = isProblem && hasExpandedProblemDetails
                 const summaryAction = row.summaryRef ? renderTargetSummary?.(row) : undefined
                 return (
                   <li key={key} className={clsx('@xl:col-span-full @xl:grid @xl:grid-cols-subgrid', key === selectedKey && 'bg-theme-hover/40')}>
@@ -390,7 +390,14 @@ export function SveltosTargetList({
                         {row.hasDrift && !row.driftReconciled && <Badge severity="warning" size="sm">Drift</Badge>}
                       </span>
                       {reason && !(isOpen && repeatedBelow) && (
-                        <span className="min-w-0 flex-1 basis-44 line-clamp-2 break-words text-xs text-theme-text-secondary" title={reason}>
+                        <span
+                          className={clsx(
+                            'min-w-0 flex-1 basis-44',
+                            !isProblem && 'line-clamp-2',
+                            'break-words text-xs text-theme-text-secondary',
+                          )}
+                          title={isProblem ? undefined : reason}
+                        >
                           {firstSveltosReasonLine(reason)}
                         </span>
                       )}

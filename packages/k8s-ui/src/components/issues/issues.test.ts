@@ -92,6 +92,8 @@ describe('category/group label fallbacks', () => {
     expect(issueTitle({ category: 'gitops_operation_failed', reason: 'SveltosProfileFailedTarget' })).toBe('Sveltos profile failed on target')
     expect(issueTitle({ category: 'gitops_sync_failed', reason: 'SveltosTargetBlocked' })).toBe('Sveltos target blocked')
     expect(issueTitle({ category: 'gitops_sync_failed', reason: 'SveltosDriftDetected' })).toBe('Sveltos drift not reconciled')
+    expect(issueTitle({ category: 'gitops_resource_warning', reason: 'SveltosHelmWouldConflict' })).toBe('Dry run: Helm release would conflict')
+    expect(issueTitle({ category: 'gitops_resource_warning', reason: 'SveltosWouldConflict' })).toBe('Dry run: resource would conflict')
     expect(issueTitle({ category: 'operator_condition_failed', reason: 'SveltosClusterFailure' })).toBe('Sveltos cluster failure reported')
     expect(issueTitle({ category: 'operator_condition_failed', reason: 'SveltosClusterNotReady' })).toBe('Sveltos cluster not ready')
   })

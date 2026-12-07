@@ -115,7 +115,7 @@ func summarizeSveltosDelivery(obj *unstructured.Unstructured) *ResourceSummary {
 
 func summarizeSveltosSummaryFindings(findings []sveltos.ObjectFinding) string {
 	var problems []string
-	var sawConflict, sawWouldConflict, sawReleaseFailed bool
+	var sawConflict, sawWouldConflict, sawPlanWouldConflict, sawReleaseFailed bool
 	for _, f := range findings {
 		switch f.Reason {
 		case "SveltosSummaryFailure":
@@ -135,6 +135,11 @@ func summarizeSveltosSummaryFindings(findings []sveltos.ObjectFinding) string {
 			if !sawWouldConflict {
 				sawWouldConflict = true
 				problems = append(problems, "Helm release would conflict")
+			}
+		case "SveltosWouldConflict":
+			if !sawPlanWouldConflict {
+				sawPlanWouldConflict = true
+				problems = append(problems, "dry-run plan would conflict")
 			}
 		case "SveltosReleaseFailed":
 			if !sawReleaseFailed {

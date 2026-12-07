@@ -966,9 +966,12 @@ describe('SveltosRenderers', () => {
     expect(html).toContain('Lua script')
     expect(html).toContain('Aggregated classification Lua')
     expect(html).toContain('Match rules</span></div><div class="min-w-0 text-sm font-semibold text-theme-text-primary break-words">3</div>')
-    expect(html).toContain('1 Kubernetes · 2 resources')
+    expect(html).toContain('1 version rule · 2 resource rules')
     const emptyClassifierHtml = renderToStaticMarkup(<SveltosClassifierRenderer data={{ metadata: { name: 'empty' }, spec: {} }} />)
-    expect(emptyClassifierHtml).toContain('0 Kubernetes · 0 resources')
+    expect(emptyClassifierHtml).toContain('Match rules</span></div><div class="min-w-0 text-sm font-semibold text-theme-text-primary break-words">None</div>')
+    expect(emptyClassifierHtml).not.toContain('version rule')
+    expect(emptyClassifierHtml).not.toContain('resource rule')
+    expect(emptyClassifierHtml).not.toContain('Kubernetes')
     // Both matched spoke-a and failed spoke-b from clusterInfo are shown, with failure surfaced first.
     expect(html).toContain('fleet/spoke-a')
     expect(html).toContain('fleet/spoke-b')
@@ -1452,7 +1455,7 @@ describe('SveltosRenderers', () => {
       <SveltosProfileRenderer
         data={{ kind: 'ClusterProfile', metadata: { name: 'canary-config' } }}
         facts={{
-          matchingCount: 2,
+          matchingCount: 3,
           syncMode: 'Continuous',
           paused: false,
           pauseAnnotationPresent: false,
@@ -1460,19 +1463,22 @@ describe('SveltosRenderers', () => {
           specSummary: {},
         }}
         delivery={{
-          counts: { total: 2, failed: 1, waiting: 1 },
+          counts: { total: 3, failed: 1, wouldConflict: 1, waiting: 1 },
           worst: 'failed',
           boardState: 'failed',
-          targetsTotal: 2,
+          targetsTotal: 3,
           targets: [
             { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'failed', reason: longReason },
+            { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-c' }, state: 'wouldConflict', reason: 'ConfigMap platform-guardrails/guardrails would conflict with another profile' },
             { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' }, state: 'waiting', reason: 'Waiting for a rollout slot' },
           ],
         }}
       />,
     )
-    expect(profileClusterListHtml).toContain('line-clamp-2 break-words text-xs text-theme-text-secondary')
-    expect(profileClusterListHtml).toContain(`title="${longReason}"`)
+    // Problem states (failed, conflict, wouldConflict, blocked) render unclamped; other states stay line-clamp-2 + title.
+    expect(profileClusterListHtml).toContain('<p class="break-words text-xs text-theme-text-secondary">Resources: health check failed for ConfigMap canary/kube-root-ca.crt: ready=nil</p>')
+    expect(profileClusterListHtml).toContain('<p class="break-words text-xs text-theme-text-secondary">ConfigMap platform-guardrails/guardrails would conflict with another profile</p>')
+    expect(profileClusterListHtml).toContain('<p class="line-clamp-2 break-words text-xs text-theme-text-secondary" title="Waiting for a rollout slot">Waiting for a rollout slot</p>')
     expect(profileClusterListHtml).toContain('bg-sky-100')
   })
 })

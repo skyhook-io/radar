@@ -74,6 +74,9 @@ type DeliveryOptions struct {
 	// rollout-slot eligibility (ready and not paused) before classifying a
 	// target as waiting.
 	Registrations []*unstructured.Unstructured
+	// Reports are ClusterReport objects used to classify dry-run targets with
+	// Conflict entries as StateWouldConflict.
+	Reports []*unstructured.Unstructured
 }
 
 // ReadDelivery evaluates delivery state, counts, worst/board state, labels, and
@@ -99,7 +102,13 @@ func ReadDeliveryWithOptions(profile *unstructured.Unstructured, summaries []*un
 			Cleanup: []CleanupRecord{},
 		}
 	}
-	return readDeliveryIndexed(profile, ownedSummaries(profile, summaries), read, indexRegistrations(opts.Registrations), nil)
+	var ownedReports map[TargetKey]*unstructured.Unstructured
+	if len(opts.Reports) > 0 {
+		if uid := string(profile.GetUID()); uid != "" {
+			ownedReports = indexReports(opts.Reports)[uid]
+		}
+	}
+	return readDeliveryIndexed(profile, ownedSummaries(profile, summaries), ownedReports, read, indexRegistrations(opts.Registrations), nil)
 }
 
 func ownedSummaries(profile *unstructured.Unstructured, summaries []*unstructured.Unstructured) []*unstructured.Unstructured {
@@ -124,7 +133,7 @@ func ownedSummaries(profile *unstructured.Unstructured, summaries []*unstructure
 	return owned
 }
 
-func readDeliveryIndexed(profile *unstructured.Unstructured, owned []*unstructured.Unstructured, read ScopeRead, regs map[TargetKey]*unstructured.Unstructured, redact func(string) string) Delivery {
+func readDeliveryIndexed(profile *unstructured.Unstructured, owned []*unstructured.Unstructured, ownedReports map[TargetKey]*unstructured.Unstructured, read ScopeRead, regs map[TargetKey]*unstructured.Unstructured, redact func(string) string) Delivery {
 	profileSpec := nestedMap(profile.Object, "spec")
 	syncMode := nestedString(profileSpec, "syncMode")
 	dryRun := syncMode == "DryRun"
@@ -249,9 +258,10 @@ func readDeliveryIndexed(profile *unstructured.Unstructured, owned []*unstructur
 			partial = true
 		}
 		summary := byTarget[key]
+		report := reportForTarget(profile, ownedReports, key, ref, summary)
 		pf := profileFailures[key]
 		slotEligible := waveSummariesCovered && nsCovered && targetRegistrationEligible(regs[normalizeTargetKey(key)], summary)
-		td := evaluateTarget(profile, profileSpec, dependsOn, &wave, waitingReason, slotEligible, dryRun, paused, ref, summary, pf, read, redact)
+		td := evaluateTarget(profile, profileSpec, dependsOn, &wave, waitingReason, slotEligible, dryRun, paused, ref, summary, report, pf, read, redact)
 		if td.Detail.State != StateCleanup {
 			incrementStateCount(&counts, td.Detail.State)
 		}
@@ -339,6 +349,7 @@ func evaluateTarget(
 	profileDryRun, profilePaused bool,
 	ref ClusterRef,
 	summary *unstructured.Unstructured,
+	report *unstructured.Unstructured,
 	profileFailure string,
 	read ScopeRead,
 	redact func(string) string,
@@ -350,6 +361,11 @@ func evaluateTarget(
 	// Release status badges reflect the summary snapshot's recorded syncMode,
 	// while target classification uses the combined profile/summary dry-run state.
 	helmDetails, conflicts := evaluateHelmReleases(summary, effective, summaryDryRun, redact)
+	var planConflicts []planConflict
+	if targetDryRun && report != nil {
+		planConflicts = extractPlanConflicts(report)
+	}
+	hasConflicts := len(conflicts) > 0 || len(planConflicts) > 0
 
 	var absence TargetState
 	if summary == nil {
@@ -375,7 +391,7 @@ func evaluateTarget(
 	}
 
 	failed := isTargetFailed(profileFailure, summaryFailure, effective, helmDetails, conflicts)
-	state := classifyTargetState(failed, len(conflicts) > 0, targetDryRun, position, absence, cleaning, effective)
+	state := classifyTargetState(failed, hasConflicts, targetDryRun, position, absence, cleaning, effective)
 
 	var rawDeps string
 	if summary != nil {
@@ -387,7 +403,7 @@ func evaluateTarget(
 	evalDependsOn := summaryDependsOn(summary, dependsOn)
 	blockers := dependencyBlockers(deps, evalDependsOn)
 
-	reason := buildTargetReason(state, absence, summary != nil, profileFailure, summaryFailure, rawDeps, waitingReason, effective, helmDetails, conflicts, redact)
+	reason := buildTargetReason(state, absence, summary != nil, profileFailure, summaryFailure, rawDeps, waitingReason, effective, helmDetails, conflicts, planConflicts, redact)
 
 	var targetLastApplied string
 	var targetNonRetriable bool
@@ -457,7 +473,7 @@ func evaluateTarget(
 		Detail:         detail,
 		Summary:        summary,
 		Absence:        absence,
-		NeedsAttention: failed || len(conflicts) > 0,
+		NeedsAttention: failed || hasConflicts,
 		Delivered:      state == StateDelivered,
 	}
 }
@@ -482,7 +498,7 @@ func evaluateCleanupRecord(
 
 	failed := isTargetFailed(profileFailure, summaryFailure, effective, helmDetails, conflicts)
 	state := classifyTargetState(failed, len(conflicts) > 0, targetDryRun, "", "", cleaning, effective)
-	reason := buildTargetReason(state, "", true, profileFailure, summaryFailure, rawDeps, "", effective, helmDetails, conflicts, redact)
+	reason := buildTargetReason(state, "", true, profileFailure, summaryFailure, rawDeps, "", effective, helmDetails, conflicts, nil, redact)
 
 	return CleanupRecord{
 		Ref: ref,
@@ -617,12 +633,13 @@ func buildTargetReason(
 	features []EffectiveFeature,
 	releases []HelmReleaseDetail,
 	conflicts []rawHelmRelease,
+	planConflicts []planConflict,
 	redact func(string) string,
 ) string {
 	if state == StateWaiting {
 		return waitingReason
 	}
-	return clipDiagnostic(redact, rawTargetReason(state, absence, hasSummary, profileFailure, summaryFailure, rawDeps, waitingReason, features, releases, conflicts), MaxDiagnosticBytes)
+	return clipDiagnostic(redact, rawTargetReason(state, absence, hasSummary, profileFailure, summaryFailure, rawDeps, waitingReason, features, releases, conflicts, planConflicts), MaxDiagnosticBytes)
 }
 
 func rawTargetReason(
@@ -632,6 +649,7 @@ func rawTargetReason(
 	features []EffectiveFeature,
 	releases []HelmReleaseDetail,
 	conflicts []rawHelmRelease,
+	planConflicts []planConflict,
 ) string {
 	switch state {
 	case StateFailed:
@@ -665,6 +683,9 @@ func rawTargetReason(
 		if len(conflicts) > 0 {
 			c := conflicts[0]
 			return fmt.Sprintf("%s/%s: %s", c.releaseNamespace, c.releaseName, firstNonEmpty(c.conflictMessage, "claimed by another profile"))
+		}
+		if len(planConflicts) > 0 {
+			return formatPlanConflictReason(planConflicts)
 		}
 	case StateBlocked:
 		return rawDeps

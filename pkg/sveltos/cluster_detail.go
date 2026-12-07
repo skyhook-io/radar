@@ -70,17 +70,21 @@ type clusterProfileEntry struct {
 // profile-referenced targets (both SveltosCluster and CAPI Cluster).
 func BuildClusterRows(in ClusterRowsInput) []RegistrationOverview {
 	regs := indexRegistrations(in.SveltosClusters, in.CAPIClusters)
-	evaluated := evaluateProfiles(in.ClusterProfiles, in.Profiles, in.Summaries, in.SummariesRead, regs, in.Redact)
+	evaluated := evaluateProfiles(in.ClusterProfiles, in.Profiles, in.Summaries, in.Reports, in.SummariesRead, regs, in.Redact)
 	return buildRegistrationRows(in, evaluated, true)
 }
 
 func evaluateProfiles(
-	clusterProfiles, profiles, summaries []*unstructured.Unstructured,
+	clusterProfiles, profiles, summaries, reports []*unstructured.Unstructured,
 	summariesRead ScopeRead,
 	regs map[TargetKey]*unstructured.Unstructured,
 	redact func(string) string,
 ) []evaluatedProfile {
 	byOwner := indexSummaries(summaries)
+	var reportsByOwner map[string]map[TargetKey]*unstructured.Unstructured
+	if len(reports) > 0 {
+		reportsByOwner = indexReports(reports)
+	}
 	out := make([]evaluatedProfile, 0, len(clusterProfiles)+len(profiles))
 	for _, list := range [][]*unstructured.Unstructured{clusterProfiles, profiles} {
 		for _, p := range list {
@@ -88,12 +92,14 @@ func evaluateProfiles(
 				continue
 			}
 			var owned []*unstructured.Unstructured
+			var ownedReports map[TargetKey]*unstructured.Unstructured
 			if uid := string(p.GetUID()); uid != "" {
 				owned = byOwner[uid]
+				ownedReports = reportsByOwner[uid]
 			}
 			out = append(out, evaluatedProfile{
 				profile:  p,
-				delivery: readDeliveryIndexed(p, owned, summariesRead, regs, redact),
+				delivery: readDeliveryIndexed(p, owned, ownedReports, summariesRead, regs, redact),
 			})
 		}
 	}
@@ -506,7 +512,7 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 	if in.Registration != nil {
 		singleReg = indexRegistrations([]*unstructured.Unstructured{in.Registration})
 	}
-	evaluated := evaluateProfiles(in.ClusterProfiles, in.Profiles, in.Summaries, in.SummariesRead, singleReg, in.Redact)
+	evaluated := evaluateProfiles(in.ClusterProfiles, in.Profiles, in.Summaries, in.Reports, in.SummariesRead, singleReg, in.Redact)
 	var entries []clusterProfileEntry
 	var nonTargetingEvaluated []evaluatedProfile
 	var unevaluatedCount int

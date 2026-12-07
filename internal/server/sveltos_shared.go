@@ -132,7 +132,8 @@ func ReadSveltosProfilesDelivery(
 	redact func(string) string,
 ) (overview sveltos.Overview, summariesCoverage *resourceapi.Coverage, changed bool) {
 	scNS, capiNS := sveltosRolloutRegistrationNamespaces(profiles, requested)
-	var sumRead, scRead, capiRead sveltosKindRead
+	dryRunReportNS := sveltosDryRunReportNamespaces(profiles, requested)
+	var sumRead, scRead, capiRead, repRead sveltosKindRead
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		sumRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterSummaries, requested)
@@ -147,8 +148,13 @@ func ReadSveltosProfilesDelivery(
 			capiRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindCAPIClusters, capiNS)
 		})
 	}
+	if len(dryRunReportNS) > 0 {
+		wg.Go(func() {
+			repRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterReports, dryRunReportNS)
+		})
+	}
 	wg.Wait()
-	if sumRead.Changed || scRead.Changed || capiRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+	if sumRead.Changed || scRead.Changed || capiRead.Changed || repRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		return sveltos.Overview{}, nil, true
 	}
 
@@ -172,6 +178,7 @@ func ReadSveltosProfilesDelivery(
 		Context:         conn.ContextName(),
 		Installed:       installed,
 		Summaries:       sumRead.Items,
+		Reports:         repRead.Items,
 		SveltosClusters: scRead.Items,
 		CAPIClusters:    capiRead.Items,
 		SummariesRead:   sumRead.ScopeRead,
@@ -258,7 +265,7 @@ func ReadSveltosProfileDetailWithOptions(
 
 	var sumRequested []string
 	var readReports, readConfigs bool
-	var evidenceNS []string
+	var evidenceNS, extraReportNS []string
 	var explainTargets []sveltos.TargetKey
 	var autoExplain, explainSameScope bool
 	var explainSCNS, explainCAPINS, scNS, capiNS []string
@@ -279,6 +286,18 @@ func ReadSveltosProfileDetailWithOptions(
 		dryRun := syncMode == "DryRun"
 		evidenceNS = sveltosProfileEvidenceNamespaces(profile, pinnedTarget, opts.RequestedNamespaces, opts.IncludeEvidence, opts.IncludePlanOverview)
 		readReports = dryRun && (opts.IncludeEvidence || opts.IncludePlanOverview) && len(evidenceNS) > 0
+		if dryRun {
+			conflictReportNS := sveltosDryRunReportNamespaces([]*unstructured.Unstructured{profile}, sumRequested)
+			if !readReports {
+				extraReportNS = conflictReportNS
+			} else {
+				for _, ns := range conflictReportNS {
+					if !slices.Contains(evidenceNS, ns) {
+						extraReportNS = append(extraReportNS, ns)
+					}
+				}
+			}
+		}
 		readConfigs = !dryRun && opts.IncludeEvidence && len(evidenceNS) > 0
 
 		explainTargets = opts.ExplainTargets
@@ -324,7 +343,7 @@ func ReadSveltosProfileDetailWithOptions(
 	readSets := explainSameScope && profileHasSetRefs(profile)
 	readSiblings := explainSameScope
 
-	var sumRead, cfgRead, repRead, scRead, capiRead, setsRead, siblingRead sveltosKindRead
+	var sumRead, cfgRead, repRead, extraRepRead, scRead, capiRead, setsRead, siblingRead sveltosKindRead
 	var reportsFullRead sveltos.ScopeRead
 	var wg sync.WaitGroup
 	if !explainCandidatesOnly {
@@ -362,6 +381,11 @@ func ReadSveltosProfileDetailWithOptions(
 			}
 		})
 	}
+	if len(extraReportNS) > 0 {
+		wg.Go(func() {
+			extraRepRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterReports, extraReportNS)
+		})
+	}
 	if readSets {
 		wg.Go(func() {
 			if profile.GetKind() == "Profile" && profile.GetNamespace() != "" {
@@ -382,7 +406,7 @@ func ReadSveltosProfileDetailWithOptions(
 	}
 	wg.Wait()
 
-	if sumRead.Changed || cfgRead.Changed || repRead.Changed || scRead.Changed || capiRead.Changed || setsRead.Changed || siblingRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+	if sumRead.Changed || cfgRead.Changed || repRead.Changed || extraRepRead.Changed || scRead.Changed || capiRead.Changed || setsRead.Changed || siblingRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		return sveltos.ProfileDetail{}, true, nil
 	}
 
@@ -425,6 +449,11 @@ func ReadSveltosProfileDetailWithOptions(
 		coverage[sveltosKindClusterReports.Key] = CapCoverage(repRead.Coverage, setLimit)
 	}
 
+	reports := repRead.Items
+	if len(extraRepRead.Items) > 0 {
+		reports = slices.Concat(repRead.Items, extraRepRead.Items)
+	}
+
 	d, err := buildSveltosProfileDetail(sveltos.ProfileDetailInput{
 		Context:                  conn.ContextName(),
 		Profile:                  profile,
@@ -442,7 +471,7 @@ func ReadSveltosProfileDetailWithOptions(
 		IncludePlanOverview:      opts.IncludePlanOverview,
 		Configurations:           cfgRead.Items,
 		ConfigurationsRead:       cfgRead.ScopeRead,
-		Reports:                  repRead.Items,
+		Reports:                  reports,
 		ReportsRead:              repRead.ScopeRead,
 		ReportsFullRead:          reportsFullRead,
 		ExplainTargets:           explainTargets,
@@ -497,6 +526,17 @@ func ReadSveltosClustersRollup(
 		return nil, nil, true
 	}
 
+	var repRead sveltosKindRead
+	allProfs := make([]*unstructured.Unstructured, 0, len(cpRead.Items)+len(pRead.Items))
+	allProfs = append(allProfs, cpRead.Items...)
+	allProfs = append(allProfs, pRead.Items...)
+	if dryRunReportNS := sveltosDryRunReportNamespaces(allProfs, requested); len(dryRunReportNS) > 0 {
+		repRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterReports, dryRunReportNS)
+		if repRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+			return nil, nil, true
+		}
+	}
+
 	relatedCoverage = map[string]*resourceapi.Coverage{}
 	if cpRead.Coverage != nil {
 		relatedCoverage[sveltosKindClusterProfiles.Key] = CapCoverage(cpRead.Coverage, setLimit)
@@ -524,6 +564,7 @@ func ReadSveltosClustersRollup(
 		ClusterProfiles:     cpRead.Items,
 		Profiles:            pRead.Items,
 		Summaries:           sumRead.Items,
+		Reports:             repRead.Items,
 		SveltosClusters:     sveltosClusters,
 		CAPIClusters:        capiClusters,
 		ClusterProfilesRead: cpRead.ScopeRead,
@@ -666,10 +707,11 @@ func ReadSveltosClusterDetailWithOptions(
 		return sveltos.ClusterDetail{}, true, nil
 	}
 
-	var setsRead, clusterSetsRead sveltosKindRead
+	var setsRead, clusterSetsRead, repRead sveltosKindRead
 	needClusterSets := (opts.IncludeNonTargeting || opts.IncludeTargetingExplanations) && profilesHaveSetRefs(cpRead.Items)
 	needSets := (opts.IncludeNonTargeting || opts.IncludeTargetingExplanations) && profilesHaveSetRefs(pRead.Items)
-	if needClusterSets || needSets {
+	needReports := len(sveltosDryRunReportNamespaces(cpRead.Items, nsScope)) > 0 || len(sveltosDryRunReportNamespaces(pRead.Items, nsScope)) > 0
+	if needClusterSets || needSets || needReports {
 		var setWG sync.WaitGroup
 		if needClusterSets {
 			setWG.Go(func() {
@@ -681,8 +723,13 @@ func ReadSveltosClusterDetailWithOptions(
 				setsRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindSets, nsScope)
 			})
 		}
+		if needReports {
+			setWG.Go(func() {
+				repRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterReports, nsScope)
+			})
+		}
 		setWG.Wait()
-		if clusterSetsRead.Changed || setsRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		if clusterSetsRead.Changed || setsRead.Changed || repRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 			return sveltos.ClusterDetail{}, true, nil
 		}
 	}
@@ -742,6 +789,7 @@ func ReadSveltosClusterDetailWithOptions(
 		ClusterProfiles:               cpRead.Items,
 		Profiles:                      pRead.Items,
 		Summaries:                     sumRead.Items,
+		Reports:                       repRead.Items,
 		ClusterProfilesRead:           cpRead.ScopeRead,
 		ProfilesRead:                  pRead.ScopeRead,
 		SummariesRead:                 sumRead.ScopeRead,

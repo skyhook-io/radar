@@ -842,3 +842,81 @@ func TestSveltosDriftDetectedIssueViaCompose(t *testing.T) {
 		t.Fatalf("drift issue = %+v, want SveltosDriftDetected (gitops_sync_failed)", got)
 	}
 }
+
+func TestSveltosPlanConflictIssueViaCompose(t *testing.T) {
+	sumGVR := schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clustersummaries"}
+	repGVR := schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clusterreports"}
+
+	drySum := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterSummary",
+		"metadata": map[string]any{
+			"name": "guardrails-next-sveltos-spoke-a", "namespace": "fleet",
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile", "name": "guardrails-next", "uid": "cp-gn",
+			}},
+		},
+		"spec": map[string]any{
+			"clusterNamespace":   "fleet",
+			"clusterName":        "spoke-a",
+			"clusterType":        "Sveltos",
+			"clusterProfileSpec": map[string]any{"syncMode": "DryRun"},
+		},
+		"status": map[string]any{
+			"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioning"}},
+		},
+	}}
+	conflictRep := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterReport",
+		"metadata": map[string]any{
+			"name": "guardrails-next--sveltos--spoke-a", "namespace": "fleet",
+			"labels": map[string]any{"projectsveltos.io/cluster-type": "Sveltos"},
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile", "name": "guardrails-next", "uid": "cp-gn",
+			}},
+		},
+		"spec": map[string]any{"clusterNamespace": "fleet", "clusterName": "spoke-a"},
+		"status": map[string]any{
+			"resourceReports": []any{
+				map[string]any{
+					"action":   "Conflict",
+					"resource": map[string]any{"kind": "ConfigMap", "namespace": "platform-guardrails", "name": "guardrails"},
+				},
+			},
+		},
+	}}
+
+	// When ClusterReport is watched and readable, emits SveltosWouldConflict under gitops_resource_warning.
+	pWatched := &fakeProvider{
+		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
+			sumGVR: {drySum},
+			repGVR: {conflictRep},
+		},
+		kinds:      map[schema.GroupVersionResource]string{sumGVR: "ClusterSummary", repGVR: "ClusterReport"},
+		namespaced: map[schema.GroupVersionResource]bool{sumGVR: true, repGVR: true},
+	}
+	got := Compose(pWatched, Filters{CanReadEvidence: func(EvidenceRead) bool { return true }})
+	if len(got) != 1 || got[0].Reason != "SveltosWouldConflict" || got[0].Category != "gitops_resource_warning" {
+		t.Fatalf("plan conflict issue = %+v, want SveltosWouldConflict (gitops_resource_warning)", got)
+	}
+	if !strings.Contains(got[0].Message, "ConfigMap platform-guardrails/guardrails would conflict with another profile") {
+		t.Fatalf("plan conflict message = %q", got[0].Message)
+	}
+
+	// Denied report evidence read withholds the finding.
+	gotDenied := Compose(pWatched, Filters{CanReadEvidence: func(r EvidenceRead) bool {
+		return r.Resource != "clusterreports"
+	}})
+	if len(gotDenied) != 0 {
+		t.Fatalf("denied report reader leaked finding: %+v", gotDenied)
+	}
+
+	// When ClusterReport is not watched, keeps today's behavior (no finding).
+	pUnwatched := &fakeProvider{
+		dynamic:    map[schema.GroupVersionResource][]*unstructured.Unstructured{sumGVR: {drySum}},
+		kinds:      map[schema.GroupVersionResource]string{sumGVR: "ClusterSummary"},
+		namespaced: map[schema.GroupVersionResource]bool{sumGVR: true},
+	}
+	if got := Compose(pUnwatched, Filters{CanReadEvidence: func(EvidenceRead) bool { return true }}); len(got) != 0 {
+		t.Fatalf("unwatched ClusterReport emitted finding: %+v", got)
+	}
+}

@@ -6,6 +6,7 @@ import { pluralize } from '../../../utils/pluralize'
 import {
   SVELTOS_CLUSTER_GROUP,
   SVELTOS_CONFIG_GROUP,
+  SVELTOS_PROBLEM_STATES,
   SVELTOS_STATE_LABEL,
   SVELTOS_STATE_TONE,
   firstSveltosReasonLine,
@@ -583,6 +584,7 @@ export function SveltosProfileRenderer({
             {visibleTargets.map(target => {
               const reasonLine = firstSveltosReasonLine(target.reason)
               const tone = SVELTOS_STATE_TONE[target.state]
+              const isProblem = SVELTOS_PROBLEM_STATES.has(target.state)
               return (
                 <li key={sveltosClusterKey(target.ref)} className="py-2 first:pt-0 last:pb-0 space-y-1">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -594,7 +596,10 @@ export function SveltosProfileRenderer({
                     </Badge>
                   </div>
                   {reasonLine && (
-                    <p className="line-clamp-2 break-words text-xs text-theme-text-secondary" title={target.reason}>
+                    <p
+                      className={isProblem ? 'break-words text-xs text-theme-text-secondary' : 'line-clamp-2 break-words text-xs text-theme-text-secondary'}
+                      title={isProblem ? undefined : target.reason}
+                    >
                       {reasonLine}
                     </p>
                   )}

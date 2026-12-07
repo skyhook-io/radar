@@ -112,7 +112,7 @@ func Classify(in classifyInput) issuesapi.Category {
 			return issuesapi.CategoryGitOpsOperationFailed
 		case "SveltosHelmConflict", "SveltosTargetBlocked", "SveltosDriftDetected":
 			return issuesapi.CategoryGitOpsSyncFailed
-		case "SveltosHelmWouldConflict":
+		case "SveltosHelmWouldConflict", "SveltosWouldConflict":
 			// A dry run's preview: nothing synced, so nothing failed to.
 			return issuesapi.CategoryGitOpsResourceWarning
 		}
