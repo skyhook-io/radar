@@ -107,7 +107,7 @@ export function CapacityCard({ onNavigate }: { onNavigate: () => void }) {
                   />
                   <span className="truncate">
                     {humanizeCode(action.code)}
-                    {action.count > 1 ? ` (${action.count})` : ''}
+                    {action.detail ? `: ${action.detail}` : action.count > 1 ? ` (${action.count})` : ''}
                   </span>
                 </div>
               ))}

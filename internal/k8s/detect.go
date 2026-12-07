@@ -89,6 +89,7 @@ type Detection struct {
 	TerminatingRemovals        map[string]issuesapi.FinalizerRemoval `json:"-"`
 	ConditionalCleanup         *issuesapi.ConditionalCleanup         `json:"-"`
 	NodeStartupCorroboration   *NodeStartupCorroboration             `json:"-"`
+	KarpenterPoolProvisioning  *KarpenterPoolProvisioning            `json:"-"`
 	SchedulingBlocker          *issuesapi.SchedulingBlocker          `json:"-"`
 	SchedulingPodUID           string                                `json:"-"`
 	MessageBeforeCorroboration string                                `json:"-"`

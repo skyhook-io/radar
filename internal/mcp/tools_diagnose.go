@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -18,8 +19,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 
+	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
 	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/meaningfulchanges"
@@ -28,12 +31,15 @@ import (
 	"github.com/skyhook-io/radar/internal/server"
 	"github.com/skyhook-io/radar/internal/trace"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/karpenter"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/probe"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/timeline"
 )
 
 // diagnoseCommonInput is the non-mutating diagnose contract shared by both MCP
@@ -98,6 +104,11 @@ type diagnoseResponse struct {
 	// ("can't start"), not the subsystem — "scheduling" alone would mislead,
 	// since it also covers admission and post-bind.
 	StartupBlockers []startupBlocker `json:"startupBlockers,omitempty"`
+	// CapacityProvisioning is attached when pending pods of this workload are
+	// waiting on Ready Karpenter NodePool(s). It carries the matched pool(s),
+	// recent launch-failure summaries, a bounded sample of NodePool/NodeClaim
+	// launch-failure events, and a link to Capacity Activity.
+	CapacityProvisioning *diagnoseCapacityProvisioning `json:"capacityProvisioning,omitempty"`
 	// RelatedIssues is what Radar's issues engine already classified for this
 	// object: the grouped issues whose subject OR an affected member is the
 	// diagnosed resource (crashloop, missing refs, HPA can't-scale, GitOps
@@ -213,6 +224,37 @@ type startupBlocker struct {
 	Message  string `json:"message"`
 	Cause    string `json:"cause,omitempty"`
 	Action   string `json:"action,omitempty"`
+}
+
+const maxDiagnoseCapacityFailureEvents = 8
+
+type diagnoseCapacityProvisioning struct {
+	TargetPools           []string                       `json:"targetPools"`
+	LaunchFailures        []diagnosePoolLaunchFailure    `json:"launchFailures,omitempty"`
+	RecentEvents          []diagnoseCapacityFailureEvent `json:"recentEvents,omitempty"`
+	RecentEventsTruncated bool                           `json:"recentEventsTruncated,omitempty"`
+	ActivityLink          string                         `json:"activityLink,omitempty"`
+}
+
+type diagnosePoolLaunchFailure struct {
+	Pool              string                                 `json:"pool"`
+	TotalFailures     int                                    `json:"totalFailures"`
+	LaunchFailures    int                                    `json:"launchFailures,omitempty"`
+	BlockedProvisions int                                    `json:"blockedProvisions,omitempty"`
+	Reasons           []capacitymodel.PoolFailureReasonCount `json:"reasons,omitempty"`
+	LatestAt          time.Time                              `json:"latestAt,omitzero"`
+	LatestReason      string                                 `json:"latestReason,omitempty"`
+	LatestMessage     string                                 `json:"latestMessage,omitempty"`
+}
+
+type diagnoseCapacityFailureEvent struct {
+	At      time.Time                  `json:"at"`
+	Kind    string                     `json:"kind"`
+	Name    string                     `json:"name"`
+	Pool    string                     `json:"pool"`
+	Reason  string                     `json:"reason"`
+	Message string                     `json:"message,omitempty"`
+	Source  capacityapi.EvidenceSource `json:"source,omitempty"`
 }
 
 // diagnoseDNSContext is what diagnose knows about DNS for a workload: the
@@ -506,7 +548,7 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 	if eventErr != nil {
 		resp.EventsError = eventErr.Error()
 	}
-	resp.StartupBlockers = startupBlockersForWorkload(cache, kindNorm, canonicalGroup, input.Namespace, input.Name, pods)
+	resp.StartupBlockers, resp.CapacityProvisioning = startupBlockersAndProvisioning(ctx, cache, kindNorm, canonicalGroup, input.Namespace, input.Name, pods)
 
 	if len(resp.RelatedIssues) > 0 || len(resp.StartupBlockers) > 0 {
 		if p := issues.NewCacheProviderFor(k8s.BoundOrCurrent(ctx)); p != nil {
@@ -851,11 +893,16 @@ func textContainsDNSSymptom(text string) bool {
 // blanket "any ResourceQuota" case) are deliberately excluded — attaching a
 // namespace's quota state to an unrelated workload over-attributes failures.
 func startupBlockersForWorkload(cache *k8s.ResourceCache, kind, group, namespace, name string, pods []*corev1.Pod) []startupBlocker {
+	blockers, _ := startupBlockersAndProvisioning(context.Background(), cache, kind, group, namespace, name, pods)
+	return blockers
+}
+
+func startupBlockersAndProvisioning(ctx context.Context, cache *k8s.ResourceCache, kind, group, namespace, name string, pods []*corev1.Pod) ([]startupBlocker, *diagnoseCapacityProvisioning) {
 	all := k8s.DetectSchedulingProblems(cache, namespace)
 	all = append(all, k8s.DetectAdmissionProblems(cache, namespace)...)
 	all = append(all, k8s.DetectPostBindProblems(cache, namespace)...)
 	if len(all) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	podNames := make(map[string]bool, len(pods))
@@ -863,8 +910,10 @@ func startupBlockersForWorkload(cache *k8s.ResourceCache, kind, group, namespace
 		podNames[p.Name] = true
 	}
 	dispKind := normalizeDisplayKind(kind)
+	canReadEvidence := issueEvidenceAccess(ctx)
 
 	var out []startupBlocker
+	targetPoolSet := map[string]bool{}
 	for _, p := range all {
 		problemGroup := p.Group
 		if problemGroup == "" {
@@ -885,6 +934,22 @@ func startupBlockersForWorkload(cache *k8s.ResourceCache, kind, group, namespace
 		if !relevant {
 			continue
 		}
+		if len(p.RequiredReads) > 0 {
+			switch issues.ViewEvidence(p.RequiredReads, p.Degraded, p.ExpectedWhenVerified, canReadEvidence, false) {
+			case issues.EvidenceDegraded:
+				p.Message, p.Cause, p.Action = p.Degraded.Message, p.Degraded.Cause, p.Degraded.Action
+				p.KarpenterPoolProvisioning = nil
+			case issues.EvidenceWithheld, issues.EvidenceExpected:
+				continue
+			}
+		}
+		if p.KarpenterPoolProvisioning != nil {
+			for _, poolName := range p.KarpenterPoolProvisioning.Pools {
+				if poolName != "" {
+					targetPoolSet[poolName] = true
+				}
+			}
+		}
 		out = append(out, startupBlocker{
 			Kind:     p.Kind,
 			Name:     p.Name,
@@ -894,6 +959,91 @@ func startupBlockersForWorkload(cache *k8s.ResourceCache, kind, group, namespace
 			Cause:    p.Cause,
 			Action:   p.Action,
 		})
+	}
+	if len(targetPoolSet) == 0 {
+		return out, nil
+	}
+	return out, capacityProvisioningForDiagnose(ctx, cache, targetPoolSet)
+}
+
+func capacityProvisioningForDiagnose(ctx context.Context, cache *k8s.ResourceCache, targetPoolSet map[string]bool) *diagnoseCapacityProvisioning {
+	if !canReadInNamespace(ctx, karpenter.Group, "nodepools", "", "list") {
+		return nil
+	}
+	targetPools := make([]string, 0, len(targetPoolSet))
+	for poolName := range targetPoolSet {
+		targetPools = append(targetPools, poolName)
+	}
+	sort.Strings(targetPools)
+
+	claimAllowed := canReadInNamespace(ctx, karpenter.Group, "nodeclaims", "", "list")
+	clusterEventsAllowed := canReadInNamespace(ctx, "", "events", "", "list")
+	allows := func(ev timeline.TimelineEvent) bool {
+		group := schema.FromAPIVersionAndKind(ev.APIVersion, ev.Kind).Group
+		switch {
+		case ev.Kind == karpenter.NodePoolKind && group == karpenter.Group:
+		case ev.Kind == karpenter.NodeClaimKind && group == karpenter.Group:
+			if !claimAllowed {
+				return false
+			}
+		default:
+			return false
+		}
+		if ev.Source == timeline.SourceK8sEvent && !clusterEventsAllowed && !canReadInNamespace(ctx, "", "events", ev.Namespace, "list") {
+			return false
+		}
+		return true
+	}
+
+	failures := k8s.KarpenterPoolLaunchFailures(cache, time.Now().UTC(), capacitymodel.DefaultLaunchFailureWindow, allows)
+	out := &diagnoseCapacityProvisioning{
+		TargetPools: targetPools,
+	}
+	var allEvents []diagnoseCapacityFailureEvent
+	for _, poolName := range targetPools {
+		summary, ok := failures[poolName]
+		if !ok || summary.TotalFailures == 0 {
+			continue
+		}
+		out.LaunchFailures = append(out.LaunchFailures, diagnosePoolLaunchFailure{
+			Pool:              summary.PoolName,
+			TotalFailures:     summary.TotalFailures,
+			LaunchFailures:    summary.LaunchFailures,
+			BlockedProvisions: summary.BlockedProvisions,
+			Reasons:           summary.Reasons,
+			LatestAt:          summary.LatestAt,
+			LatestReason:      summary.LatestReason,
+			LatestMessage:     summary.LatestMessage,
+		})
+		for _, ev := range summary.RecentEvents {
+			allEvents = append(allEvents, diagnoseCapacityFailureEvent{
+				At:      ev.At,
+				Kind:    ev.Kind,
+				Name:    ev.Name,
+				Pool:    ev.Pool,
+				Reason:  ev.Reason,
+				Message: ev.Message,
+				Source:  ev.Source,
+			})
+		}
+	}
+	sort.SliceStable(allEvents, func(i, j int) bool {
+		if !allEvents[i].At.Equal(allEvents[j].At) {
+			return allEvents[i].At.After(allEvents[j].At)
+		}
+		return allEvents[i].Name < allEvents[j].Name
+	})
+	if len(allEvents) > maxDiagnoseCapacityFailureEvents {
+		allEvents = allEvents[:maxDiagnoseCapacityFailureEvents]
+		out.RecentEventsTruncated = true
+	}
+	out.RecentEvents = allEvents
+	if len(out.LaunchFailures) == 1 {
+		out.ActivityLink = "/capacity/activity?pool=" + url.QueryEscape(out.LaunchFailures[0].Pool)
+	} else if len(out.TargetPools) == 1 {
+		out.ActivityLink = "/capacity/activity?pool=" + url.QueryEscape(out.TargetPools[0])
+	} else {
+		out.ActivityLink = "/capacity/activity"
 	}
 	return out
 }

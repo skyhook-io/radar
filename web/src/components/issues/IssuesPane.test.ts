@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Issue } from "@skyhook-io/k8s-ui";
 import type { SubjectIssuesResponse } from "../../api/client";
 import { writeViewParams } from "../../utils/navigation";
-import { capacityHrefForIssue, issueSubjectFromParams, issueSubjectKindLabel, issueSubjectState } from "./IssuesPane";
+import { capacityActionForIssue, capacityHrefForIssue, issueSubjectFromParams, issueSubjectKindLabel, issueSubjectState } from "./IssuesPane";
 
 function issue(partial: Partial<Issue>): Issue {
   return {
@@ -140,6 +140,55 @@ describe("capacityHrefForIssue subject carry", () => {
         true,
       ),
     ).toBe("/capacity/demand");
+  });
+
+  it("links Karpenter pool-provisioning scheduling issues directly to Capacity Activity filtered to that pool", () => {
+    const provisioningIssue = issue({
+      source: "scheduling",
+      capacity_relevant: true,
+      kind: "Pod",
+      namespace: "ml",
+      name: "gpu-job-abc",
+      diagnostic_context: {
+        role: "context",
+        facts: [
+          {
+            type: "karpenter_pool_provisioning",
+            message: 'Recent provisioning failures on NodePool "gpu-batch-ready": VcpuLimitExceeded ×4.',
+            refs: [{ group: "karpenter.sh", kind: "NodePool", name: "gpu-batch-ready" }],
+          },
+        ],
+      },
+    });
+    expect(capacityActionForIssue(provisioningIssue, true)).toEqual({
+      href: "/capacity/activity?pool=gpu-batch-ready",
+      label: "View pool activity →",
+    });
+    expect(capacityActionForIssue(provisioningIssue, false)).toBeNull();
+  });
+
+  it("links multi-pool provisioning issues to unfiltered Capacity Activity", () => {
+    const multiPoolIssue = issue({
+      source: "scheduling",
+      capacity_relevant: true,
+      diagnostic_context: {
+        role: "context",
+        facts: [
+          {
+            type: "karpenter_pool_provisioning",
+            message: "Recent provisioning failures across matching NodePools",
+            refs: [
+              { group: "karpenter.sh", kind: "NodePool", name: "gpu-a" },
+              { group: "karpenter.sh", kind: "NodePool", name: "gpu-b" },
+            ],
+          },
+        ],
+      },
+    });
+    expect(capacityActionForIssue(multiPoolIssue, true)).toEqual({
+      href: "/capacity/activity",
+      label: "View pool activity →",
+    });
   });
 });
 

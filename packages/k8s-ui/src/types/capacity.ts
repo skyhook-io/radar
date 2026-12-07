@@ -377,6 +377,7 @@ export interface CapacityActionSummary {
   code: string;
   count: number;
   highestSeverity?: string;
+  detail?: string;
   pools: CapacityResourceIdentity[];
   truncated: boolean;
 }

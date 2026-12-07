@@ -289,6 +289,52 @@ func EvaluateDemandGroupModels(models []DemandGroupModel, pools []DemandPoolInpu
 	return result
 }
 
+// MatchingReadyNodePools returns the sorted names of Ready Karpenter NodePools
+// whose declared placement, taint, and limit contracts are not incompatible
+// with pod. When unmatchedKeys is non-empty, each returned pool must also
+// affirmatively declare or bound every unmatched key (so an arbitrary typo on
+// a provider-offering label like topology.kubernetes.io/zone does not match an
+// unconstrained pool).
+func MatchingReadyNodePools(pod *corev1.Pod, pools []DemandPoolInput, unmatchedKeys []string) []string {
+	if pod == nil || len(pools) == 0 {
+		return nil
+	}
+	requests := EffectivePodRequests(pod)
+	model := demandSchedulingModelForPod(pod, requests)
+	ordered := sortedDemandPoolInputs(pools)
+	var matched []string
+	for _, input := range ordered {
+		if karpenter.NodePoolReadiness(input.NodePool) != karpenter.ReadinessReady {
+			continue
+		}
+		evaluation := evaluateDemandPool(model, requests, input)
+		if evaluation.Result == capacityapi.PoolIncompatible {
+			continue
+		}
+		if len(unmatchedKeys) > 0 && hasUnconfirmedProviderOfferingKey(evaluation.UnknownPredicates, unmatchedKeys) {
+			continue
+		}
+		matched = append(matched, input.NodePool.GetName())
+	}
+	return matched
+}
+
+func hasUnconfirmedProviderOfferingKey(unknownPredicates, unmatchedKeys []string) bool {
+	if len(unknownPredicates) == 0 {
+		return false
+	}
+	unknownSet := make(map[string]bool, len(unknownPredicates))
+	for _, u := range unknownPredicates {
+		unknownSet[u] = true
+	}
+	for _, key := range unmatchedKeys {
+		if unknownSet["providerOfferings."+key] {
+			return true
+		}
+	}
+	return false
+}
+
 // instanceShapeUnknowns records an unknown when no single observed member
 // shape fits the per-pod requests across every requested resource at once —
 // comparing whole vectors, not per-resource maxima, so a pool whose biggest

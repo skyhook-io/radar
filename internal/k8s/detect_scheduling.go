@@ -339,6 +339,17 @@ func DetectSchedulingProblemsWithNodes(cache *ResourceCache, namespace string, f
 		}
 		return loadedPools
 	}
+	var loadedFailures map[string]capacitymodel.PoolLaunchFailureSummary
+	failuresLoaded := false
+	karpenterLaunchFailures := func() map[string]capacitymodel.PoolLaunchFailureSummary {
+		if !failuresLoaded {
+			if len(karpenterPools()) > 0 {
+				loadedFailures = KarpenterPoolLaunchFailures(cache, now, capacitymodel.DefaultLaunchFailureWindow, nil)
+			}
+			failuresLoaded = true
+		}
+		return loadedFailures
+	}
 
 	for _, pods := range listPodsByNamespace(cache, namespace) {
 		for _, pod := range pods {
@@ -364,6 +375,11 @@ func DetectSchedulingProblemsWithNodes(cache *ResourceCache, namespace string, f
 			total, reasons := parseSchedulerMessage(cond.Message)
 			vol := volumePlacementFor(cache, pod, pods, ownerKind, ownerName, reasons)
 			schedMessage, schedAction := diagnoseParsedUnschedulable(pod, cond.Message, total, reasons, nodes, vol)
+			pools := karpenterPools()
+			var karpenterProv *KarpenterPoolProvisioning
+			if vol == nil && len(pools) > 0 {
+				karpenterProv = MatchKarpenterProvisioning(pod, reasons, nodes, pools, karpenterLaunchFailures())
+			}
 			detection := Detection{
 				Kind:                       "Pod",
 				Namespace:                  pod.Namespace,
@@ -379,9 +395,22 @@ func DetectSchedulingProblemsWithNodes(cache *ResourceCache, namespace string, f
 				OwnerKind:                  ownerKind,
 				OwnerName:                  ownerName,
 				CapacityRelevant:           podRequiresKarpenterNodePool(pod),
-				CapacityRelevantCorrelated: podEvaluatedAgainstKarpenterPools(pod, karpenterPools()),
+				CapacityRelevantCorrelated: podEvaluatedAgainstKarpenterPools(pod, pools),
 			}
-			if freshNodes != nil && vol == nil && selectorBlockerCandidate(pod, total, reasons) {
+			if karpenterProv != nil {
+				kMsg, kCause, kAction := formatKarpenterProvisioningDiagnosis(karpenterProv, total)
+				detection.Message = kMsg
+				detection.RawMessage = strings.TrimSpace(cond.Message)
+				detection.Cause = kCause
+				detection.Action = kAction
+				detection.KarpenterPoolProvisioning = karpenterProv
+				detection.RequiredReads = karpenterProvisioningRequiredReads(karpenterProv)
+				detection.Degraded = &issuesapi.DegradedFinding{
+					Message:          schedMessage,
+					Action:           schedAction,
+					KeepSubjectOnset: true,
+				}
+			} else if freshNodes != nil && vol == nil && selectorBlockerCandidate(pod, total, reasons) {
 				detection.SchedulingBlocker = missingNodeSelectorBlocker(pod.Spec.NodeSelector, total, freshNodes())
 				if detection.SchedulingBlocker != nil {
 					detection.SchedulingPodUID = string(pod.UID)

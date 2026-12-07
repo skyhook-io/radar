@@ -6,6 +6,7 @@ type ActionSummary struct {
 	Code            string             `json:"code"`
 	Count           int                `json:"count"`
 	HighestSeverity string             `json:"highestSeverity,omitempty"`
+	Detail          string             `json:"detail,omitempty"`
 	Pools           []ResourceIdentity `json:"pools"`
 	Truncated       bool               `json:"truncated"`
 }

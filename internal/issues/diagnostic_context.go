@@ -28,8 +28,9 @@ const (
 	factPVCBlastRadius           = "pvc_blast_radius"
 	factAPIServiceHPA            = "apiservice_hpa"
 	factSecretNotReady           = "secret_not_ready"
-	factAdmissionWebhook         = "admission_webhook_backend"
-	factEvictedFromNode          = "evicted_from_node"
+	factAdmissionWebhook          = "admission_webhook_backend"
+	factEvictedFromNode           = "evicted_from_node"
+	factKarpenterPoolProvisioning = "karpenter_pool_provisioning"
 )
 
 type serviceBackendIssueProvider interface {
@@ -257,7 +258,7 @@ func enrichDiagnosticContextAuthorized(shaped, flat, grouped []Issue, p Provider
 					b.add(issuesapi.DiagnosticRoleCandidate, fact)
 				case factKueueAffectedRuns:
 					b.add(issuesapi.DiagnosticRoleAffected, fact)
-				case factKueueAdmission, factKueueAdmissionCheck, factKueueProvisioningRequest:
+				case factKueueAdmission, factKueueAdmissionCheck, factKueueProvisioningRequest, factKarpenterPoolProvisioning:
 					b.add(issuesapi.DiagnosticRoleContext, fact)
 				}
 			}

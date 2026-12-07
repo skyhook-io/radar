@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -216,6 +217,11 @@ func (s *Server) handleCapacityOverview(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	s.attachCapacityGroups(r, result, &response)
+	if nodePoolsObserved {
+		if launchAction, ok := s.capacityLaunchFailureAction(r, result); ok {
+			response.Summary.Actions = append(response.Summary.Actions, launchAction)
+		}
+	}
 	response.Summary.Actions = append(response.Summary.Actions, capacityActions(*result.model, issueProjection.available)...)
 	summaries := result.model.Summaries()
 	if len(summaries) > capacityOverviewPoolLimit {
@@ -900,6 +906,65 @@ func capacityProvider(provider capacityapi.Provider, pools, claims []*unstructur
 	}
 	_ = nodeClasses
 	return provider
+}
+
+func (s *Server) capacityLaunchFailureAction(r *http.Request, result capacityLoadResult) (capacityapi.ActionSummary, bool) {
+	if result.model == nil || len(result.model.Pools) == 0 || result.identity.resource == nil {
+		return capacityapi.ActionSummary{}, false
+	}
+	visibility := s.newCapacityActivityVisibility(r)
+	failures := k8s.KarpenterPoolLaunchFailures(
+		result.identity.resource,
+		result.meta.GeneratedAt,
+		capacitymodel.DefaultLaunchFailureWindow,
+		visibility.allows,
+	)
+	if len(failures) == 0 {
+		return capacityapi.ActionSummary{}, false
+	}
+	type failingPool struct {
+		identity capacityapi.ResourceIdentity
+		summary  capacitymodel.PoolLaunchFailureSummary
+	}
+	var failing []failingPool
+	for _, pool := range result.model.Pools {
+		name := pool.Observation.Resource.Ref.Name
+		summary, ok := failures[name]
+		if !ok || !summary.Repeated() {
+			continue
+		}
+		failing = append(failing, failingPool{
+			identity: pool.Observation.Resource,
+			summary:  summary,
+		})
+	}
+	if len(failing) == 0 {
+		return capacityapi.ActionSummary{}, false
+	}
+	action := capacityapi.NewActionSummary()
+	action.Code = "pool_launches_failing"
+	action.HighestSeverity = "warning"
+	action.Count = len(failing)
+	for _, item := range failing {
+		if len(action.Pools) < capacityActionSubjectLimit {
+			action.Pools = append(action.Pools, item.identity)
+		} else {
+			action.Truncated = true
+		}
+	}
+	if len(failing) == 1 {
+		action.Detail = failing[0].summary.FormatReasons(2)
+	} else {
+		parts := make([]string, 0, min(len(failing), 2))
+		for _, item := range failing[:min(len(failing), 2)] {
+			parts = append(parts, fmt.Sprintf("%s: %s", item.summary.PoolName, item.summary.FormatReasons(1)))
+		}
+		if len(failing) > 2 {
+			parts = append(parts, fmt.Sprintf("+%d more", len(failing)-2))
+		}
+		action.Detail = strings.Join(parts, " · ")
+	}
+	return action, true
 }
 
 func capacityActions(model capacitymodel.Model, canonicalIssuesAvailable bool) []capacityapi.ActionSummary {

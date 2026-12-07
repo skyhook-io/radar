@@ -3,6 +3,7 @@ package issues
 import (
 	"time"
 
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
@@ -83,6 +84,22 @@ func degradeIssue(issue Issue) Issue {
 	}
 	issue.ActionPrimary, issue.ActionSecondaryTitle, issue.ActionSecondary = "", "", nil
 	issue.Hazard = ""
+	if issue.DiagnosticContext != nil {
+		kept := make([]issuesapi.DiagnosticFact, 0, len(issue.DiagnosticContext.Facts))
+		for _, fact := range issue.DiagnosticContext.Facts {
+			if fact.Type == factKarpenterPoolProvisioning {
+				continue
+			}
+			kept = append(kept, fact)
+		}
+		if len(kept) == 0 {
+			issue.DiagnosticContext = nil
+		} else {
+			copyCtx := *issue.DiagnosticContext
+			copyCtx.Facts = kept
+			issue.DiagnosticContext = &copyCtx
+		}
+	}
 	if !d.KeepSubjectOnset {
 		issue.FirstSeen, issue.OnsetUnknown, issue.OnsetCoverage = time.Time{}, true, nil
 		issue.IssueTiming, issue.IssueTimingBasis = "", ""

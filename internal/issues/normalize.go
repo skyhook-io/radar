@@ -2,10 +2,12 @@ package issues
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
+	"github.com/skyhook-io/radar/pkg/karpenter"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
@@ -211,6 +213,11 @@ func fromProblem(p k8s.Detection, now time.Time, source Source) Issue {
 		}
 		iss.DiagnosticContext = &issuesapi.DiagnosticContext{Role: issuesapi.DiagnosticRoleContext, Facts: []issuesapi.DiagnosticFact{{Type: factNodeStartupCorroboration, Message: message, Refs: refs}}}
 	}
+	if p.KarpenterPoolProvisioning != nil && reason == p.Reason {
+		if ctx := karpenterPoolProvisioningContext(p.KarpenterPoolProvisioning); ctx != nil {
+			iss.DiagnosticContext = ctx
+		}
+	}
 	if p.EvictedFromNode != "" && reason == p.Reason {
 		iss.DiagnosticContext = &issuesapi.DiagnosticContext{Role: issuesapi.DiagnosticRoleContext, Facts: []issuesapi.DiagnosticFact{evictedFromNodeFact([]string{p.EvictedFromNode}, false)}}
 	}
@@ -269,6 +276,57 @@ func classifyIssue(i *Issue) {
 // ---------------------------------------------------------------------------
 // Filter + sort helpers
 // ---------------------------------------------------------------------------
+
+func karpenterPoolProvisioningContext(prov *k8s.KarpenterPoolProvisioning) *issuesapi.DiagnosticContext {
+	if prov == nil || len(prov.Pools) == 0 {
+		return nil
+	}
+	poolNames := prov.Pools
+	if len(prov.LaunchFailures) > 0 {
+		poolNames = make([]string, 0, len(prov.LaunchFailures))
+		for _, f := range prov.LaunchFailures {
+			poolNames = append(poolNames, f.PoolName)
+		}
+	}
+	refs := make([]Ref, 0, min(len(poolNames), maxDiagnosticRefs))
+	for _, name := range poolNames[:min(len(poolNames), maxDiagnosticRefs)] {
+		refs = append(refs, Ref{Group: karpenter.Group, Kind: karpenter.NodePoolKind, Name: name})
+	}
+	var message string
+	switch {
+	case len(prov.LaunchFailures) == 1:
+		f := prov.LaunchFailures[0]
+		message = fmt.Sprintf("Recent provisioning failures on NodePool %q: %s.", f.PoolName, f.FormatReasons(2))
+		if f.LatestMessage != "" && !strings.EqualFold(strings.TrimSpace(f.LatestMessage), f.FormatReasons(2)) {
+			message += " Latest: " + f.LatestMessage
+		}
+	case len(prov.LaunchFailures) > 1:
+		parts := make([]string, 0, min(len(prov.LaunchFailures), 2))
+		for _, f := range prov.LaunchFailures[:min(len(prov.LaunchFailures), 2)] {
+			parts = append(parts, fmt.Sprintf("%s: %s", f.PoolName, f.FormatReasons(1)))
+		}
+		if len(prov.LaunchFailures) > 2 {
+			parts = append(parts, fmt.Sprintf("+%d more", len(prov.LaunchFailures)-2))
+		}
+		message = fmt.Sprintf("Recent provisioning failures across matching NodePools: %s.", strings.Join(parts, " · "))
+	case len(prov.Pools) == 1:
+		message = fmt.Sprintf("Pod awaits provisioning from Ready NodePool %q.", prov.Pools[0])
+	default:
+		quoted := make([]string, 0, len(prov.Pools))
+		for _, name := range prov.Pools {
+			quoted = append(quoted, fmt.Sprintf("%q", name))
+		}
+		message = fmt.Sprintf("Pod awaits provisioning from Ready NodePools (%s).", strings.Join(quoted, ", "))
+	}
+	return &issuesapi.DiagnosticContext{
+		Role: issuesapi.DiagnosticRoleContext,
+		Facts: []issuesapi.DiagnosticFact{{
+			Type:    factKarpenterPoolProvisioning,
+			Message: message,
+			Refs:    refs,
+		}},
+	}
+}
 
 // TimingSummary recomputes an issue's timing_summary from its current timing
 // fields, for callers that revise them after compose.

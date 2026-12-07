@@ -1625,17 +1625,19 @@ function buildSignals(
       open: () => handlers.onOpenPool(pool.ref.name),
     }));
     const detailParts: string[] = [];
+    if (action.detail) detailParts.push(action.detail);
     // The wire caps subjects at 25 (`truncated`), so the visible array length
     // must never masquerade as the total — an action over 50 pools is
     // "+22+ more", not "+22 more".
     const remainder = action.pools.length - subjects.length;
     if (remainder > 0)
       detailParts.push(`+${remainder}${action.truncated ? "+" : ""} more`);
-    if (action.count > 0)
+    if (!action.detail && action.count > 0)
       detailParts.push(
         `${action.count} ${action.count === 1 ? "occurrence" : "occurrences"}`,
       );
     const firstPool = action.pools[0];
+    const isLaunchFailureAction = action.code === "pool_launches_failing";
     const action_: OverviewSignal["action"] = demandState
       ? {
           label: "View demand",
@@ -1644,12 +1646,22 @@ function buildSignals(
               `/capacity/demand?state=${encodeURIComponent(demandState)}`,
             ),
         }
-      : firstPool
+      : isLaunchFailureAction
         ? {
-            label: "Diagnose pool",
-            run: () => handlers.onOpenPool(firstPool.ref.name),
+            label: "View activity",
+            run: () =>
+              handlers.onNavigate(
+                action.pools.length === 1 && firstPool
+                  ? `/capacity/activity?pool=${encodeURIComponent(firstPool.ref.name)}`
+                  : "/capacity/activity",
+              ),
           }
-        : undefined;
+        : firstPool
+          ? {
+              label: "Diagnose pool",
+              run: () => handlers.onOpenPool(firstPool.ref.name),
+            }
+          : undefined;
     return {
       key: `action:${action.code}`,
       severity: actionSeverity(action.highestSeverity),
