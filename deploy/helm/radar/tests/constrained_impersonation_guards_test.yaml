@@ -22,6 +22,34 @@ tests:
       - failedTemplate:
           errorPattern: "cannot be used with auth.kubernetesCredentials=user-token"
 
+  - it: accepts rbac.create=false with no grants, rendering no ceiling
+    set:
+      rbac.create: false
+    asserts:
+      - notFailedTemplate: {}
+      - hasDocuments:
+          count: 0
+
+  - it: refuses grants with rbac.create=false, which the chart can't create
+    set:
+      rbac.create: false
+      auth.impersonation.grants:
+        shop-team: {allow: [operate], namespaces: [shop]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "have no effect with rbac.create=false"
+
+  - it: refuses extraRules with rbac.create=false
+    set:
+      rbac.create: false
+      auth.impersonation.extraRules:
+        - apiGroups: [""]
+          resources: [configmaps]
+          verbs: ["impersonate-on:user-info:get"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "have no effect with rbac.create=false"
+
   - it: refuses no sign-in and no cloud
     set:
       auth.mode: none
