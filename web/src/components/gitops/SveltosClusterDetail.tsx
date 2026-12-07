@@ -125,7 +125,7 @@ function ClusterGlanceStrip({
     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
       {/* Tile 1: Connection */}
       <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm">
-        <div className="flex min-h-6 items-center justify-between gap-2">
+        <div className="flex h-6 items-center justify-between gap-2">
           <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
             Connection
           </span>
@@ -141,7 +141,7 @@ function ClusterGlanceStrip({
 
       {/* Tile 2: Kubernetes */}
       <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm">
-        <div className="flex min-h-6 items-center justify-between gap-2">
+        <div className="flex h-6 items-center justify-between gap-2">
           <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
             Kubernetes
           </span>
@@ -156,7 +156,7 @@ function ClusterGlanceStrip({
 
       {/* Tile 3: Delivery */}
       <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm">
-        <div className="flex min-h-6 items-center justify-between gap-2">
+        <div className="flex h-6 items-center justify-between gap-2">
           <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
             Delivery
           </span>
@@ -184,7 +184,7 @@ function ClusterGlanceStrip({
 
       {/* Tile 4: Profiles */}
       <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm">
-        <div className="flex min-h-6 items-center justify-between gap-2">
+        <div className="flex h-6 items-center justify-between gap-2">
           <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
             Profiles
           </span>

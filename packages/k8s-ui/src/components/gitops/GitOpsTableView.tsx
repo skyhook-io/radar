@@ -727,7 +727,7 @@ export function GitOpsTableView<ClusterRow = unknown>({
       key: 'suspended',
       label: 'Suspended',
       value: statusSummary.suspended,
-      tone: 'warning',
+      tone: 'info',
       active: automationFilters.size === 1 && automationFilters.has('suspended'),
       apply: () => filters.setSet('automation', ['suspended']),
       clear: () => filters.setSet('automation', []),
@@ -1184,7 +1184,7 @@ function GitOpsFilterSidebar({
         <GitOpsFilterSection icon={CircleDot} title="Automation (Sync policy)">
           <GitOpsFacetButton label="Auto-sync" count={automationCounts.auto} active={automationFilters.has('auto')} onClick={() => onToggleAutomation('auto')} />
           <GitOpsFacetButton label="Auto-sync off" count={automationCounts.manual} active={automationFilters.has('manual')} onClick={() => onToggleAutomation('manual')} />
-          <GitOpsFacetButton label="Suspended" count={automationCounts.suspended} active={automationFilters.has('suspended')} tone="warning" onClick={() => onToggleAutomation('suspended')} />
+          <GitOpsFacetButton label="Suspended" count={automationCounts.suspended} active={automationFilters.has('suspended')} tone="info" onClick={() => onToggleAutomation('suspended')} />
         </GitOpsFilterSection>
 
         {terminatingCount > 0 && (

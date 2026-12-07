@@ -251,7 +251,7 @@ function ProfileGlanceStrip({
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
       {/* Tile 1: Delivery */}
       <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm">
-        <div className="flex min-h-6 items-center justify-between gap-2">
+        <div className="flex h-6 items-center justify-between gap-2">
           <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
             Delivery
           </span>
@@ -271,7 +271,7 @@ function ProfileGlanceStrip({
 
       {/* Tile 2: Needs attention */}
       <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm">
-        <div className="flex min-h-6 items-center justify-between gap-2">
+        <div className="flex h-6 items-center justify-between gap-2">
           <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
             Needs attention
           </span>
@@ -347,7 +347,7 @@ function ProfileGlanceStrip({
 
       {/* Tile 3: Rollout & mode */}
       <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm">
-        <div className="flex min-h-6 items-center justify-between gap-2">
+        <div className="flex h-6 items-center justify-between gap-2">
           <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
             Rollout &amp; mode
           </span>

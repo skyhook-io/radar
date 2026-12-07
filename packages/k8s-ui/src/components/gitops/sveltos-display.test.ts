@@ -74,7 +74,7 @@ describe('sveltos-display', () => {
     expect(sveltosProfileSyncDisplay({ state: 'failed', deliveryLabel: 'Dry run · nothing applied · 1 needs attention' }))
       .toEqual({ badgeLabel: 'Failed', badgeSeverity: 'error', breakdown: 'Dry run · nothing applied · 1 needs attention' })
     expect(sveltosProfileSyncDisplay({ paused: true, deliveryLabel: 'Paused · targets not evaluated' }))
-      .toEqual({ badgeLabel: 'Paused', badgeSeverity: 'neutral', breakdown: 'Targets not evaluated' })
+      .toEqual({ badgeLabel: 'Paused', badgeSeverity: 'info', breakdown: 'Targets not evaluated' })
     expect(sveltosProfileSyncDisplay({ noTargets: true, deliveryLabel: 'No matching clusters' }))
       .toEqual({ badgeLabel: 'No targets', badgeSeverity: 'neutral', breakdown: 'No matching clusters' })
     expect(sveltosProfileSyncDisplay({ state: 'failed', deliveryLabel: 'Failed' }))

@@ -20,7 +20,7 @@ export function SveltosTile({ label, value, badge, subtitle, fullscreen }: Svelt
           : 'card-inner',
       )}
     >
-      <div className="flex min-h-5 items-center justify-between gap-2">
+      <div className="flex h-6 items-center justify-between gap-2">
         <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
           {label}
         </span>

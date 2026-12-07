@@ -684,9 +684,9 @@ export const SVELTOS_STATE_LABEL: Record<SveltosRowTargetState, string> = {
   cleanup: 'Cleanup',
 }
 
-// Color marks what needs attention. A pause or dry run is the operator's choice
-// and reads as neutral; provisioning or waiting for a rollout slot is in-flight
-// progress and reads as info.
+// Color marks what needs attention. A dry run is the operator's choice and reads
+// as neutral. A pause reads as info, like a suspended Argo CD or Flux object, and
+// so do provisioning and waiting for a rollout slot, which are in-flight progress.
 export const SVELTOS_STATE_TONE: Record<SveltosRowTargetState, { badge: BadgeSeverity; dot: StatusTone }> = {
   failed: { badge: 'error', dot: 'unhealthy' },
   conflict: { badge: 'error', dot: 'unhealthy' },
@@ -697,7 +697,7 @@ export const SVELTOS_STATE_TONE: Record<SveltosRowTargetState, { badge: BadgeSev
   previous: { badge: 'neutral', dot: 'unknown' },
   'not-started': { badge: 'neutral', dot: 'unknown' },
   unknown: { badge: 'neutral', dot: 'unknown' },
-  paused: { badge: 'neutral', dot: 'unknown' },
+  paused: { badge: 'info', dot: 'neutral' },
   'dry-run': { badge: 'neutral', dot: 'unknown' },
   delivered: { badge: 'success', dot: 'healthy' },
   cleanup: { badge: 'warning', dot: 'degraded' },
