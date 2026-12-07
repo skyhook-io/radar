@@ -67,6 +67,16 @@ func (b boundStore) Query(ctx context.Context, query string) (*prom.QueryResult,
 	return b.store.Query(ctx, query)
 }
 
+func (b boundStore) QueryAt(ctx context.Context, query string, at time.Time) (*prom.QueryResult, error) {
+	if b.err != nil {
+		return nil, b.err
+	}
+	if b.store == nil {
+		return nil, errConnectionReset
+	}
+	return b.store.QueryAt(ctx, query, at)
+}
+
 func (b boundStore) QueryRange(ctx context.Context, query string, start, end time.Time, step time.Duration) (*prom.QueryResult, error) {
 	if b.err != nil {
 		return nil, b.err

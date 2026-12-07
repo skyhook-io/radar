@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/portforward"
 	"github.com/skyhook-io/radar/pkg/prom"
 	corev1 "k8s.io/api/core/v1"
 )
@@ -28,6 +29,8 @@ func writeGPUTelemetryStatus(w http.ResponseWriter, httpStatus int, status GPUTe
 	writeJSON(w, httpStatus, resp)
 }
 
+const gpuQueryTimeout = 25 * time.Second
+
 func gpuRequestOptions(r *http.Request) gpuTelemetryOptions {
 	opts := gpuTelemetryOptions{now: time.Now()}
 	if rawRange := strings.TrimSpace(r.URL.Query().Get("range")); rawRange != "" {
@@ -38,7 +41,8 @@ func gpuRequestOptions(r *http.Request) gpuTelemetryOptions {
 		opts.start = start
 		opts.end = end
 		opts.step = step
-		opts.now = end
+		// Keep opts.now as wall-clock time so Fresh / SampleAgeSeconds reflect
+		// actual sample staleness even when end is truncated to a coarse step.
 	}
 	return opts
 }
@@ -111,6 +115,10 @@ func (h Routes) handleWorkloadGPUTelemetry(w http.ResponseWriter, r *http.Reques
 
 	var podScope PodScope
 	if strings.EqualFold(kind, "Pod") {
+		if !cache.KindCoversNamespace("pods", namespace) {
+			writeGPUTelemetryStatus(w, http.StatusForbidden, GPUTelemetryScopeDeniedOrUnprovable, target, "Cluster cache is not scoped to namespace "+namespace+".")
+			return
+		}
 		if cache.Pods() != nil {
 			if p, err := cache.Pods().Pods(namespace).Get(name); err == nil && p != nil {
 				podScope = PodScopeFromPods("Pod", namespace, name, []*corev1.Pod{p}, 1)
@@ -182,9 +190,16 @@ func (h Routes) serveGPUTelemetry(w http.ResponseWriter, r *http.Request, target
 
 func (h Routes) serveGPUTelemetryWithClient(w http.ResponseWriter, r *http.Request, client *Client, target GPUTarget, opts gpuTelemetryOptions) {
 	generation, epoch := client.DiscoveryGeneration(), client.BackendEpoch()
-	deps := productionGPUDeps(r.Context(), client)
-	resp, err := collectGPUTelemetry(r.Context(), deps, target, opts)
-	if client.writeChartFailure(w, r.Context(), err) {
+	queryCtx, cancel := context.WithTimeout(r.Context(), gpuQueryTimeout)
+	defer cancel()
+	deps := productionGPUDeps(queryCtx, client)
+	resp, err := collectGPUTelemetry(queryCtx, deps, target, opts)
+	if client.Closed() || portforward.IsMemberClosed(r.Context(), err) {
+		writeError(w, http.StatusServiceUnavailable, ConnectionClosedMessage)
+		return
+	}
+	if errors.Is(err, errDiscoverySuperseded) {
+		writeError(w, http.StatusConflict, "metrics connection changed; retry the request")
 		return
 	}
 	if err != nil {
