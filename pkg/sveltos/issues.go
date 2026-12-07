@@ -474,6 +474,20 @@ func EvaluateSummaryPlanIssues(profile, summary *unstructured.Unstructured, repo
 	return EvaluateSummaryPlanIssuesIndexed(profile, summary, IndexReports(reports))
 }
 
+// PlanConflictApplicable reports whether a ClusterReport could yield a
+// would-conflict finding for summary: both the owning profile's current spec and
+// the summary are dry run and the summary reflects that spec. Callers use it to
+// skip report reads that cannot change the answer.
+func PlanConflictApplicable(profile, summary *unstructured.Unstructured) bool {
+	if profile == nil || summary == nil {
+		return false
+	}
+	if nestedString(profile.Object, "spec", "syncMode") != "DryRun" || SummarySyncMode(summary) != "DryRun" {
+		return false
+	}
+	return !planSpecMismatch(profile, summary)
+}
+
 // EvaluateSummaryPlanIssuesIndexed is EvaluateSummaryPlanIssues using a
 // prebuilt ReportIndex so callers scanning many summaries in a namespace index
 // its ClusterReports once.

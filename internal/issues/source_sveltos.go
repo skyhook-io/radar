@@ -576,7 +576,7 @@ func detectSveltosPlanConflictIssues(p Provider, f Filters, sumGVR schema.GroupV
 		if ownerProf == nil {
 			continue
 		}
-		if mode, _, _ := unstructured.NestedString(ownerProf.Object, "spec", "syncMode"); mode != "DryRun" {
+		if !sveltos.PlanConflictApplicable(ownerProf, sum) {
 			continue
 		}
 		sumRead := EvidenceRead{
