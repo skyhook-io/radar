@@ -75,9 +75,17 @@ export interface SveltosProfilePauseProps {
   apiBase?: string
   /** Called after a pause/resume write succeeds so a host can invalidate its own queries. */
   onWritten?: (result: SveltosProfilePauseResult) => void
+  /**
+   * Opens a GitOps owner or manager named in the confirmation's revert warning.
+   * Hosts whose routes differ from Radar's (Radar Hub's fleet pages carry the
+   * management cluster in the path) pass their own; by default Radar's route is used.
+   */
+  onOpenOwner?: (owner: SveltosPauseOwnerRef) => void
 }
 
-export function SveltosProfilePause({ profile, apiBase, onWritten }: SveltosProfilePauseProps) {
+type SveltosPauseOwnerRef = Parameters<typeof gitOpsRouteForOwner>[0]
+
+export function SveltosProfilePause({ profile, apiBase, onWritten, onOpenOwner }: SveltosProfilePauseProps) {
   const [reviewed, setReviewed] = useState<ReviewedProfile | null>(null)
   const globalApiBase = useSyncExternalStore(subscribeApiBase, getApiBase, getApiBase)
   const normalizedExplicitApiBase = apiBase ? apiBase.replace(/\/+$/, '') : undefined
@@ -132,6 +140,7 @@ export function SveltosProfilePause({ profile, apiBase, onWritten }: SveltosProf
           reviewed={reviewed}
           changed={resourceVersion !== reviewed.resourceVersion}
           onWritten={onWritten}
+          onOpenOwner={onOpenOwner}
           onClose={() => setReviewed(null)}
         />
       )}
@@ -139,10 +148,11 @@ export function SveltosProfilePause({ profile, apiBase, onWritten }: SveltosProf
   )
 }
 
-function ProfilePauseDialog({ reviewed, changed, onWritten, onClose }: {
+function ProfilePauseDialog({ reviewed, changed, onWritten, onOpenOwner, onClose }: {
   reviewed: ReviewedProfile
   changed: boolean
   onWritten?: (result: SveltosProfilePauseResult) => void
+  onOpenOwner?: (owner: SveltosPauseOwnerRef) => void
   onClose: () => void
 }) {
   const { profile, resourceVersion, pause, apiBase: boundApiBase, hasExplicitApiBase, connectionId: boundConnectionId } = reviewed
@@ -178,7 +188,10 @@ function ProfilePauseDialog({ reviewed, changed, onWritten, onClose }: {
   })
   const guardKey = gitOpsWriteGuardKey(guard)
   const acked = Boolean(guardKey) && ackedKey === guardKey
-  const ownerRoute = guard?.owner ? gitOpsRouteForOwner(guard.owner) : null
+  const guardOwner = guard?.owner
+  const openGuardOwner = guardOwner
+    ? () => (onOpenOwner ? onOpenOwner(guardOwner) : navigate(gitOpsRouteForOwner(guardOwner)))
+    : undefined
 
   const notes: string[] = []
   let effect: string
@@ -235,8 +248,8 @@ function ProfilePauseDialog({ reviewed, changed, onWritten, onClose }: {
           guard={guard}
           acknowledged={acked}
           onAcknowledgedChange={value => setAckedKey(value ? guardKey : '')}
-          onOpenOwner={ownerRoute ? () => navigate(ownerRoute) : undefined}
-          onOpenManager={owner => navigate(gitOpsRouteForOwner(owner))}
+          onOpenOwner={openGuardOwner}
+          onOpenManager={owner => (onOpenOwner ? onOpenOwner(owner) : navigate(gitOpsRouteForOwner(owner)))}
         />
       ) : null}
       guardSatisfied={canConfirmGitOpsWrite(guard, acked)}
