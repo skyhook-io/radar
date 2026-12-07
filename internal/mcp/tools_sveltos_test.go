@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -649,6 +650,453 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 		if ctxObj.AppliedGroupsTotal != 10 || ctxObj.AppliedOmittedGroups != 7 || !ctxObj.AppliedTruncated {
 			t.Fatalf("expected true AppliedGroupsTotal=10 and AppliedOmittedGroups=7, got total=%d omitted=%d trunc=%v",
 				ctxObj.AppliedGroupsTotal, ctxObj.AppliedOmittedGroups, ctxObj.AppliedTruncated)
+		}
+	})
+}
+
+func TestMCPSveltosTargetingAutoExplainAndDisagreements(t *testing.T) {
+	// Zero-target profile with 12 readable registrations: diagnose should
+	// auto-explain up to 10 registrations and stay within the 64 KiB budget.
+	cpZero := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "prod-only", "uid": "uid-prod-only"},
+		"spec": map[string]any{
+			"syncMode":        "Continuous",
+			"clusterSelector": map[string]any{"matchLabels": map[string]any{"env": "prod"}},
+		},
+	}}
+	// Disagreement profile: selector matches spoke-00 (env=demo), but status has no matchingClusters.
+	cpDisagree := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "stale-unrecorded", "uid": "uid-stale-unrecorded"},
+		"spec": map[string]any{
+			"syncMode":        "Continuous",
+			"clusterSelector": map[string]any{"matchLabels": map[string]any{"env": "demo"}},
+		},
+	}}
+	// Recorded-match disagreement: status records spoke-00, but selector now requires env=prod.
+	cpStaleMatch := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "stale-recorded", "uid": "uid-stale-recorded"},
+		"spec": map[string]any{
+			"syncMode":        "Continuous",
+			"clusterSelector": map[string]any{"matchLabels": map[string]any{"env": "prod"}},
+		},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-00"},
+			},
+		},
+	}}
+
+	objs := []runtime.Object{cpZero, cpDisagree, cpStaleMatch}
+	for i := range 12 {
+		sc := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+			"kind":       "SveltosCluster",
+			"metadata": map[string]any{
+				"name":      fmt.Sprintf("spoke-%02d", i),
+				"namespace": "fleet",
+				"uid":       fmt.Sprintf("uid-spoke-%02d", i),
+				"labels":    map[string]any{"env": "demo"},
+			},
+			"status": map[string]any{
+				"ready":            true,
+				"connectionStatus": "Healthy",
+			},
+		}}
+		objs = append(objs, sc)
+	}
+	setupMCPSveltosClusterBudgetCluster(t, objs...)
+
+	t.Run("diagnose on zero-target profile auto-explains up to 10 readable registrations within budget", func(t *testing.T) {
+		res, _, err := handleSveltosDiagnose(
+			context.Background(),
+			diagnoseInput{Kind: "ClusterProfile", Name: "prod-only"},
+			"ClusterProfile", sveltos.ConfigGroup, "clusterprofiles", true,
+		)
+		if err != nil {
+			t.Fatalf("handleSveltosDiagnose profile: %v", err)
+		}
+		if res == nil || len(res.Content) == 0 {
+			t.Fatalf("empty diagnose result: %#v", res)
+		}
+		tc, ok := res.Content[0].(*mcp.TextContent)
+		if !ok {
+			t.Fatalf("expected TextContent, got %T", res.Content[0])
+		}
+		var resp diagnoseResponse
+		if err := json.Unmarshal([]byte(tc.Text), &resp); err != nil {
+			t.Fatalf("unmarshal diagnose response: %v", err)
+		}
+		if resp.Sveltos == nil || resp.Sveltos.Profile == nil {
+			t.Fatalf("missing sveltos profile context: %s", tc.Text)
+		}
+		prof := resp.Sveltos.Profile
+		if prof.TargetCount != 0 {
+			t.Fatalf("TargetCount = %d, want 0", prof.TargetCount)
+		}
+		if len(prof.Targeting) != sveltos.MaxExplainTargets {
+			t.Fatalf("len(Targeting) = %d, want %d", len(prof.Targeting), sveltos.MaxExplainTargets)
+		}
+		if prof.Targeting[0].Ref.Name != "spoke-00" || prof.Targeting[0].Verdict != sveltos.VerdictNoMatch ||
+			!strings.Contains(prof.Targeting[0].Reason, "cluster has env=demo") {
+			t.Fatalf("Targeting[0] = %+v", prof.Targeting[0])
+		}
+		wire, err := json.Marshal(prof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(wire) > mcpSveltosContextMaxBytes {
+			t.Fatalf("profile context = %d bytes, exceeds %d", len(wire), mcpSveltosContextMaxBytes)
+		}
+	})
+
+	t.Run("diagnose on cluster lists both recorded and unrecorded targeting disagreements within budget", func(t *testing.T) {
+		res, _, err := handleSveltosDiagnose(
+			context.Background(),
+			diagnoseInput{Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-00"},
+			"SveltosCluster", sveltos.ClusterGroup, "sveltosclusters", false,
+		)
+		if err != nil {
+			t.Fatalf("handleSveltosDiagnose cluster: %v", err)
+		}
+		if res == nil || len(res.Content) == 0 {
+			t.Fatalf("empty diagnose cluster result: %#v", res)
+		}
+		tc, ok := res.Content[0].(*mcp.TextContent)
+		if !ok {
+			t.Fatalf("expected TextContent, got %T", res.Content[0])
+		}
+		var resp diagnoseResponse
+		if err := json.Unmarshal([]byte(tc.Text), &resp); err != nil {
+			t.Fatalf("unmarshal diagnose cluster response: %v", err)
+		}
+		if resp.Sveltos == nil || resp.Sveltos.Cluster == nil {
+			t.Fatalf("missing sveltos cluster context: %s", tc.Text)
+		}
+		cl := resp.Sveltos.Cluster
+		if cl.TargetingDisagreementsTotal != 2 || len(cl.TargetingDisagreements) != 2 {
+			t.Fatalf("TargetingDisagreements = %+v (total=%d), want 2", cl.TargetingDisagreements, cl.TargetingDisagreementsTotal)
+		}
+		names := []string{cl.TargetingDisagreements[0].Name, cl.TargetingDisagreements[1].Name}
+		if !strings.Contains(strings.Join(names, ","), "stale-recorded") || !strings.Contains(strings.Join(names, ","), "stale-unrecorded") {
+			t.Fatalf("unexpected disagreement profile names: %v", names)
+		}
+		wire, err := json.Marshal(cl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(wire) > mcpSveltosContextMaxBytes {
+			t.Fatalf("cluster context = %d bytes, exceeds %d", len(wire), mcpSveltosContextMaxBytes)
+		}
+	})
+
+	t.Run("tight profile budget trims targeting explanations cleanly", func(t *testing.T) {
+		prev := mcpSveltosContextMaxBytes
+		mcpSveltosContextMaxBytes = 1000
+		t.Cleanup(func() { mcpSveltosContextMaxBytes = prev })
+
+		bigTargeting := make([]sveltos.TargetExplanation, 10)
+		for i := range 10 {
+			bigTargeting[i] = sveltos.TargetExplanation{
+				Ref:      sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: fmt.Sprintf("spoke-%02d", i)},
+				Verdict:  sveltos.VerdictNoMatch,
+				Recorded: sveltos.RecordedNoMatch,
+				Reason:   strings.Repeat("selector mismatch detail ", 20),
+				Checks: []sveltos.TargetingCheck{
+					{Result: sveltos.VerdictNoMatch, Kind: "selector", Text: strings.Repeat("clause detail ", 20)},
+				},
+			}
+		}
+		out := projectSveltosProfileContext(sveltos.ProfileDetail{
+			ProfileOverview: sveltos.ProfileOverview{Kind: "ClusterProfile", Name: "prod-only", SyncMode: "Continuous"},
+			Targeting:       bigTargeting,
+		})
+		wire, err := json.Marshal(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(wire) > 1000 {
+			t.Fatalf("tight profile context = %d bytes, exceeds 1000", len(wire))
+		}
+		if !out.TargetingTruncated || !strings.Contains(out.EvidenceOmitted, "targeting explanations omitted") {
+			t.Fatalf("expected targeting truncation metadata, got trunc=%v omitted=%q", out.TargetingTruncated, out.EvidenceOmitted)
+		}
+		if strings.Contains(string(wire), `"checks":null`) {
+			t.Fatalf("tight profile context serialized checks:null: %s", string(wire))
+		}
+	})
+
+	t.Run("zero-target profile with thousands of selector clauses stays within 64 KiB in MCP", func(t *testing.T) {
+		exprs := make([]any, 0, 3000)
+		for i := range 3000 {
+			exprs = append(exprs, map[string]any{
+				"key":      fmt.Sprintf("label.example.io/clause-%04d", i),
+				"operator": "In",
+				"values":   []any{fmt.Sprintf("val-%04d", i)},
+			})
+		}
+		hugeZero := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+			"kind":       "ClusterProfile",
+			"metadata":   map[string]any{"name": "huge-zero", "uid": "uid-huge-zero"},
+			"spec":       map[string]any{"syncMode": "Continuous", "clusterSelector": map[string]any{"matchExpressions": exprs}},
+		}}
+		hugeObjs := []runtime.Object{hugeZero}
+		for i := range 10 {
+			hugeObjs = append(hugeObjs, &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+				"kind":       "SveltosCluster",
+				"metadata":   map[string]any{"name": fmt.Sprintf("spoke-%02d", i), "namespace": "fleet", "labels": map[string]any{"env": "demo"}},
+				"status":     map[string]any{"ready": true, "connectionStatus": "Healthy"},
+			}})
+		}
+		setupMCPSveltosClusterBudgetCluster(t, hugeObjs...)
+
+		res, _, err := handleSveltosDiagnose(
+			context.Background(),
+			diagnoseInput{Kind: "ClusterProfile", Name: "huge-zero"},
+			"ClusterProfile", sveltos.ConfigGroup, "clusterprofiles", true,
+		)
+		if err != nil {
+			t.Fatalf("handleSveltosDiagnose huge-zero: %v", err)
+		}
+		tc := res.Content[0].(*mcp.TextContent)
+		var resp diagnoseResponse
+		if err := json.Unmarshal([]byte(tc.Text), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Sveltos == nil || resp.Sveltos.Profile == nil {
+			t.Fatalf("missing sveltos profile context: %s", tc.Text)
+		}
+		wire, err := json.Marshal(resp.Sveltos.Profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(wire) > mcpSveltosContextMaxBytes {
+			t.Fatalf("huge-zero MCP profile context = %d bytes, exceeds %d", len(wire), mcpSveltosContextMaxBytes)
+		}
+		if resp.Sveltos.Profile.TargetingTotal != sveltos.MaxExplainTargets || !resp.Sveltos.Profile.TargetingTruncated {
+			t.Fatalf("huge-zero targetingTotal=%d truncated=%v, want %d/true",
+				resp.Sveltos.Profile.TargetingTotal, resp.Sveltos.Profile.TargetingTruncated, sveltos.MaxExplainTargets)
+		}
+		if strings.Contains(string(wire), `"checks":null`) {
+			t.Fatalf("huge-zero serialized checks:null")
+		}
+	})
+
+	t.Run("201 unrecorded matching profiles report exact total 201 and bounded sample in MCP", func(t *testing.T) {
+		spoke := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+			"kind":       "SveltosCluster",
+			"metadata":   map[string]any{"name": "spoke-201", "namespace": "fleet", "uid": "uid-spoke-201", "labels": map[string]any{"env": "demo"}},
+			"status":     map[string]any{"ready": true, "connectionStatus": "Healthy"},
+		}}
+		manyObjs := make([]runtime.Object, 0, 202)
+		manyObjs = append(manyObjs, spoke)
+		for i := range 201 {
+			manyObjs = append(manyObjs, &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+				"kind":       "ClusterProfile",
+				"metadata":   map[string]any{"name": fmt.Sprintf("unrec-%03d", i), "uid": fmt.Sprintf("uid-unrec-%03d", i)},
+				"spec":       map[string]any{"syncMode": "Continuous", "clusterSelector": map[string]any{"matchLabels": map[string]any{"env": "demo"}}},
+			}})
+		}
+		setupMCPSveltosClusterBudgetCluster(t, manyObjs...)
+
+		res, _, err := handleSveltosDiagnose(
+			context.Background(),
+			diagnoseInput{Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-201"},
+			"SveltosCluster", sveltos.ClusterGroup, "sveltosclusters", false,
+		)
+		if err != nil {
+			t.Fatalf("handleSveltosDiagnose 201 disagreements: %v", err)
+		}
+		tc := res.Content[0].(*mcp.TextContent)
+		var resp diagnoseResponse
+		if err := json.Unmarshal([]byte(tc.Text), &resp); err != nil {
+			t.Fatal(err)
+		}
+		cl := resp.Sveltos.Cluster
+		if cl == nil {
+			t.Fatalf("missing cluster context: %s", tc.Text)
+		}
+		if cl.TargetingDisagreementsTotal != 201 || len(cl.TargetingDisagreements) != mcpSveltosDisagreementsLimit ||
+			!cl.TargetingDisagreementsTruncated || cl.TargetingDisagreementsTotalIsLowerBound {
+			t.Fatalf("201 disagreements = total:%d len:%d trunc:%v lowerBound:%v, want 201/%d/true/false",
+				cl.TargetingDisagreementsTotal, len(cl.TargetingDisagreements),
+				cl.TargetingDisagreementsTruncated, cl.TargetingDisagreementsTotalIsLowerBound, mcpSveltosDisagreementsLimit)
+		}
+	})
+
+	t.Run("recorded disagreement dropped by cluster detail packer survives in MCP context", func(t *testing.T) {
+		spoke := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+			"kind":       "SveltosCluster",
+			"metadata":   map[string]any{"name": "spoke-a", "namespace": "fleet", "labels": map[string]any{"env": "demo"}},
+			"status":     map[string]any{"ready": true, "connectionStatus": "Healthy"},
+		}}
+		allRead := sveltos.ScopeRead{Complete: true, ClusterComplete: true, Covers: func(ns string) bool { return ns != "" }}
+		cps := make([]*unstructured.Unstructured, 0, 31)
+		for i := range 30 {
+			cps = append(cps, &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+				"kind":       "ClusterProfile",
+				"metadata":   map[string]any{"name": fmt.Sprintf("aaa-filler-%02d-padding", i), "uid": fmt.Sprintf("uid-f-%02d", i)},
+				"spec":       map[string]any{"clusterSelector": map[string]any{"matchLabels": map[string]any{"env": "demo"}}},
+				"status": map[string]any{
+					"matchingClusters": []any{
+						map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"},
+					},
+				},
+			}})
+		}
+		cps = append(cps, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+			"kind":       "ClusterProfile",
+			"metadata":   map[string]any{"name": "zzz-dropped-recorded", "uid": "uid-zzz"},
+			"spec":       map[string]any{"clusterSelector": map[string]any{"matchLabels": map[string]any{"env": "prod"}}},
+			"status": map[string]any{
+				"matchingClusters": []any{
+					map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"},
+				},
+			},
+		}})
+		detail, err := sveltos.BuildClusterDetail(sveltos.ClusterDetailInput{
+			Context:                      "mgmt",
+			Target:                       sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+			Registration:                 spoke,
+			ClusterProfiles:              cps,
+			ClusterProfilesRead:          allRead,
+			ProfilesRead:                 allRead,
+			SummariesRead:                allRead,
+			IncludeTargetingExplanations: true,
+			ByteBudget:                   sveltos.MinByteBudget,
+		})
+		if err != nil {
+			t.Fatalf("BuildClusterDetail: %v", err)
+		}
+		if !detail.ProfilesTruncated {
+			t.Fatalf("expected ProfilesTruncated=true")
+		}
+		ctxOut := projectSveltosClusterContext(detail)
+		if ctxOut.TargetingDisagreementsTotal != 1 || len(ctxOut.TargetingDisagreements) != 1 || ctxOut.TargetingDisagreements[0].Name != "zzz-dropped-recorded" {
+			t.Fatalf("projected disagreements = %+v (total=%d), want zzz-dropped-recorded", ctxOut.TargetingDisagreements, ctxOut.TargetingDisagreementsTotal)
+		}
+	})
+
+	t.Run("applied evidence survives an 80 KiB targeting disagreement in MCP 64 KiB trim", func(t *testing.T) {
+		checks := make([]sveltos.TargetingCheck, 0, 1000)
+		for i := range 1000 {
+			checks = append(checks, sveltos.TargetingCheck{
+				Result: sveltos.VerdictNoMatch,
+				Kind:   "selector",
+				Key:    fmt.Sprintf("label.example.io/key-%04d", i),
+				Text:   fmt.Sprintf("Selector label.example.io/key-%04d In [expected-value-%04d] did not match cluster", i, i),
+			})
+		}
+		detail := sveltos.ClusterDetail{
+			Context: "mgmt",
+			Registration: sveltos.RegistrationOverview{
+				Ref: sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+			},
+			AppliedState: sveltos.AppliedStateRecorded,
+			Applied: []sveltos.AppliedGroup{
+				{
+					State: sveltos.AppliedStateRecorded,
+					Kind:  "ClusterProfile",
+					Name:  "platform-base",
+					Resources: []sveltos.AppliedResource{
+						{Group: "apps", Kind: "Deployment", Namespace: "app", Name: "web"},
+					},
+					Charts: []sveltos.AppliedChart{
+						{ReleaseNamespace: "ingress", ReleaseName: "nginx", ChartVersion: "4.10.0"},
+					},
+					ResourcesTotal: 1,
+					ChartsTotal:    1,
+				},
+			},
+			TargetingDisagreements: []sveltos.NonTargetingProfile{
+				{
+					Kind: "ClusterProfile",
+					Name: "huge-disagreement",
+					Explanation: sveltos.TargetExplanation{
+						Ref:          sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+						Verdict:      sveltos.VerdictNoMatch,
+						Recorded:     sveltos.RecordedMatch,
+						Disagreement: true,
+						Reason:       "Selector does not match cluster",
+						Checks:       checks,
+					},
+				},
+			},
+			TargetingDisagreementsTotal: 1,
+		}
+		if raw := encodedJSONSize(detail.TargetingDisagreements); raw < 80*1024 {
+			t.Fatalf("test fixture disagreement = %d bytes, want >= 80 KiB", raw)
+		}
+
+		ctxOut := projectSveltosClusterContext(detail)
+		wire, err := json.Marshal(ctxOut)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(wire) > mcpSveltosContextMaxBytes {
+			t.Fatalf("cluster context = %d bytes, exceeds %d", len(wire), mcpSveltosContextMaxBytes)
+		}
+		if len(ctxOut.Applied) != 1 || len(ctxOut.Applied[0].Resources) != 1 || len(ctxOut.Applied[0].Charts) != 1 {
+			t.Fatalf("applied group was evicted/stripped by targeting disagreement: %+v", ctxOut.Applied)
+		}
+		if ctxOut.AppliedTruncated || ctxOut.AppliedOmittedGroups != 0 {
+			t.Fatalf("applied group marked truncated/omitted: trunc=%v omitted=%d", ctxOut.AppliedTruncated, ctxOut.AppliedOmittedGroups)
+		}
+		if ctxOut.TargetingDisagreementsTotal != 1 || !ctxOut.TargetingDisagreementsTruncated {
+			t.Fatalf("targeting disagreements metadata = total:%d trunc:%v, want 1/true", ctxOut.TargetingDisagreementsTotal, ctxOut.TargetingDisagreementsTruncated)
+		}
+		if len(ctxOut.TargetingDisagreements) != 1 || len(ctxOut.TargetingDisagreements[0].Explanation.Checks) != 0 ||
+			ctxOut.TargetingDisagreements[0].Explanation.ChecksTotal != len(checks) || !ctxOut.TargetingDisagreements[0].Explanation.ChecksTruncated {
+			t.Fatalf("expected disagreement checks trimmed with count preserved, got %+v", ctxOut.TargetingDisagreements)
+		}
+
+		// Even when disagreement samples alone exceed the budget (tight budget), samples drop before applied rows/groups.
+		prev := mcpSveltosContextMaxBytes
+		mcpSveltosContextMaxBytes = 1200
+		t.Cleanup(func() { mcpSveltosContextMaxBytes = prev })
+		manyDisagreements := make([]sveltos.NonTargetingProfile, 10)
+		for i := range 10 {
+			manyDisagreements[i] = sveltos.NonTargetingProfile{
+				Kind: "ClusterProfile",
+				Name: fmt.Sprintf("disagree-%02d", i),
+				Explanation: sveltos.TargetExplanation{
+					Ref:          sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+					Verdict:      sveltos.VerdictMatch,
+					Recorded:     sveltos.RecordedNoMatch,
+					Disagreement: true,
+					Reason:       "Cluster matches the selector",
+					Checks:       []sveltos.TargetingCheck{},
+				},
+			}
+		}
+		detail.TargetingDisagreements = manyDisagreements
+		detail.TargetingDisagreementsTotal = len(manyDisagreements)
+		tight := projectSveltosClusterContext(detail)
+		tightWire, err := json.Marshal(tight)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(tightWire) > 1200 {
+			t.Fatalf("tight cluster context = %d bytes, exceeds 1200", len(tightWire))
+		}
+		if len(tight.Applied) != 1 || len(tight.Applied[0].Resources) != 1 || len(tight.Applied[0].Charts) != 1 {
+			t.Fatalf("applied group did not outrank disagreement samples: %+v", tight.Applied)
+		}
+		if tight.TargetingDisagreementsTotal != 10 || len(tight.TargetingDisagreements) >= 10 || !tight.TargetingDisagreementsTruncated {
+			t.Fatalf("expected disagreement samples dropped with total preserved, got total=%d len=%d trunc=%v",
+				tight.TargetingDisagreementsTotal, len(tight.TargetingDisagreements), tight.TargetingDisagreementsTruncated)
 		}
 	})
 }

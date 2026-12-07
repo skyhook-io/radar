@@ -2,6 +2,7 @@ package sveltos
 
 import (
 	"cmp"
+	"container/heap"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -58,11 +59,112 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		return finalizeProfileDetail(detail, budget)
 	}
 
+	if in.ExplainCandidatesOnly {
+		needle := strings.ToLower(strings.TrimSpace(in.Query))
+		candidates, total, truncated := selectExplainCandidates(in.Profile, in.SveltosClusters, in.CAPIClusters, needle, limit)
+		detail := ProfileDetail{
+			Context: ctx,
+			ProfileOverview: ProfileOverview{
+				Kind:      in.Profile.GetKind(),
+				Namespace: in.Profile.GetNamespace(),
+				Name:      in.Profile.GetName(),
+				UID:       string(in.Profile.GetUID()),
+				Partial:   hasSecondaryReadGap(nil, ScopeRead{}, coverage),
+			},
+			Targets:                    []TargetDetail{},
+			Offset:                     offset,
+			Limit:                      limit,
+			Cleanup:                    []CleanupRecord{},
+			ExplainCandidates:          candidates,
+			ExplainCandidatesTotal:     total,
+			ExplainCandidatesTruncated: truncated,
+			Coverage:                   coverage,
+		}
+		for len(detail.ExplainCandidates) > 0 && jsonLen(detail)+1 > budget {
+			detail.ExplainCandidates = detail.ExplainCandidates[:len(detail.ExplainCandidates)-1]
+			detail.ExplainCandidatesTruncated = true
+		}
+		return finalizeProfileDetail(detail, budget)
+	}
+
 	regs := indexRegistrations(in.SveltosClusters, in.CAPIClusters)
-	d := readDeliveryIndexed(in.Profile, ownedSummaries(in.Profile, in.Summaries), in.SummariesRead, regs, in.Redact)
+	owned := ownedSummaries(in.Profile, in.Summaries)
+	d := readDeliveryIndexed(in.Profile, owned, in.SummariesRead, regs, in.Redact)
 	overview := buildProfileOverview(in.Profile, d)
 	if hasSecondaryReadGap(in.Profile, in.SummariesRead, coverage) {
 		overview.Partial = true
+	}
+
+	var targeting []TargetExplanation
+	if len(in.ExplainTargets) > 0 {
+		targetByKey := make(map[TargetKey]TargetDelivery, len(d.Targets))
+		for _, td := range d.Targets {
+			targetByKey[normalizeTargetKey(td.Detail.Ref.Key())] = td
+		}
+		summaryByKey := make(map[TargetKey]*unstructured.Unstructured, len(owned))
+		for _, s := range owned {
+			if ref, ok := SummaryTarget(s); ok {
+				k := normalizeTargetKey(ref.Key())
+				if existing, exists := summaryByKey[k]; !exists || (existing.GetDeletionTimestamp() != nil && s.GetDeletionTimestamp() == nil) {
+					summaryByKey[k] = s
+				}
+			}
+		}
+		seen := make(map[TargetKey]bool, len(in.ExplainTargets))
+		targeting = make([]TargetExplanation, 0, len(in.ExplainTargets))
+		for _, rawKey := range in.ExplainTargets {
+			k := normalizeTargetKey(rawKey)
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			ref := ClusterRef{
+				Group:     k.Group,
+				Kind:      k.Kind,
+				Namespace: k.Namespace,
+				Name:      k.Name,
+			}
+			reg := regs[k]
+			if reg != nil && reg.GetUID() != "" {
+				ref.UID = string(reg.GetUID())
+			}
+			var deliverySummary *TargetSummary
+			var summaryObj *unstructured.Unstructured
+			if td, ok := targetByKey[k]; ok {
+				ts := td.Detail.TargetSummary
+				deliverySummary = &ts
+				summaryObj = td.Summary
+			} else {
+				summaryObj = summaryByKey[k]
+			}
+			targeting = append(targeting, ExplainTargeting(TargetingInput{
+				Profile:             in.Profile,
+				Cluster:             ref,
+				Registration:        reg,
+				Sets:                in.Sets,
+				SetRead:             in.SetsRead,
+				RelatedProfiles:     in.SiblingProfiles,
+				SiblingProfilesRead: in.SiblingProfilesRead,
+				Summary:             summaryObj,
+				Delivery:            deliverySummary,
+				Redact:              in.Redact,
+			}))
+		}
+	}
+
+	needle := strings.ToLower(strings.TrimSpace(in.Query))
+
+	var explainCandidates []ClusterRef
+	var explainCandidatesTotal int
+	var explainCandidatesTruncated bool
+	if in.IncludeExplainCandidates {
+		explainCandidates, explainCandidatesTotal, explainCandidatesTruncated = selectExplainCandidates(
+			in.Profile,
+			in.SveltosClusters,
+			in.CAPIClusters,
+			needle,
+			limit,
+		)
 	}
 
 	dryRun := d.SyncMode == "DryRun"
@@ -215,7 +317,6 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		}
 	}
 
-	needle := strings.ToLower(strings.TrimSpace(in.Query))
 	filtered := make([]TargetDetail, 0, len(d.Targets))
 	for _, t := range d.Targets {
 		if (in.StateFilter == "" || t.Detail.State == in.StateFilter) &&
@@ -250,27 +351,32 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 	}
 
 	detail := ProfileDetail{
-		Context:                ctx,
-		ProfileOverview:        overview,
-		HasClusterPausedTarget: d.HasClusterPausedTarget,
-		HasNonRetriableFailure: d.HasNonRetriableFailure,
-		Annotations:            annotations,
-		OwnerReferences:        ownerRefs,
-		Relationships:          in.Relationships,
-		SpecSummary:            specSummary,
-		EnvelopeTruncated:      envelopeTruncated,
-		Targets:                []TargetDetail{},
-		TargetsTotal:           targetsTotal,
-		Offset:                 offset,
-		Limit:                  limit,
-		PinnedTargetMissing:    pinnedMissing,
-		Cleanup:                []CleanupRecord{},
-		CleanupTotal:           len(d.Cleanup),
-		PlanOverview:           planOverview,
-		PlanOverviewTotal:      len(planOverview),
-		PlanUnavailableCount:   planUnavailableCount,
-		EvidenceTruncated:      evidenceTruncated,
-		Coverage:               coverage,
+		Context:                    ctx,
+		ProfileOverview:            overview,
+		HasClusterPausedTarget:     d.HasClusterPausedTarget,
+		HasNonRetriableFailure:     d.HasNonRetriableFailure,
+		Annotations:                annotations,
+		OwnerReferences:            ownerRefs,
+		Relationships:              in.Relationships,
+		SpecSummary:                specSummary,
+		EnvelopeTruncated:          envelopeTruncated,
+		Targets:                    []TargetDetail{},
+		TargetsTotal:               targetsTotal,
+		Offset:                     offset,
+		Limit:                      limit,
+		PinnedTargetMissing:        pinnedMissing,
+		Cleanup:                    []CleanupRecord{},
+		CleanupTotal:               len(d.Cleanup),
+		PlanOverview:               planOverview,
+		PlanOverviewTotal:          len(planOverview),
+		PlanUnavailableCount:       planUnavailableCount,
+		Targeting:                  targeting,
+		TargetingTotal:             len(targeting),
+		ExplainCandidates:          explainCandidates,
+		ExplainCandidatesTotal:     explainCandidatesTotal,
+		ExplainCandidatesTruncated: explainCandidatesTruncated,
+		EvidenceTruncated:          evidenceTruncated,
+		Coverage:                   coverage,
 	}
 
 	packProfileDetail(&detail, regular, start, targetsTotal, d.Cleanup, pinnedTarget, pinnedInRegularIdx, pinnedCleanup, pinnedInCleanupIdx, budget)
@@ -412,6 +518,83 @@ func targetMatchesQuery(ref ClusterRef, lowerQuery string) bool {
 	return strings.Contains(plain, lowerQuery) || (ref.Kind == "Cluster" && strings.Contains("capi:"+plain, lowerQuery))
 }
 
+func compareClusterRefOrder(a, b ClusterRef) int {
+	return cmp.Or(
+		cmp.Compare(a.Namespace, b.Namespace),
+		cmp.Compare(a.Name, b.Name),
+		cmp.Compare(a.Kind, b.Kind),
+	)
+}
+
+type clusterRefMaxHeap []ClusterRef
+
+func (h clusterRefMaxHeap) Len() int           { return len(h) }
+func (h clusterRefMaxHeap) Less(i, j int) bool { return compareClusterRefOrder(h[i], h[j]) > 0 }
+func (h clusterRefMaxHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *clusterRefMaxHeap) Push(x any)        { *h = append(*h, x.(ClusterRef)) }
+func (h *clusterRefMaxHeap) Pop() any {
+	old := *h
+	n := len(old)
+	item := old[n-1]
+	*h = old[:n-1]
+	return item
+}
+
+// selectExplainCandidates scans readable registrations excluding the profile's
+// recorded matchingClusters, applying needle and limit via a bounded max-heap
+// so memory and sorting stay O(limit) instead of sorting the full inventory.
+func selectExplainCandidates(
+	profile *unstructured.Unstructured,
+	sveltosClusters, capiClusters []*unstructured.Unstructured,
+	needle string,
+	limit int,
+) ([]ClusterRef, int, bool) {
+	recordedSet := make(map[TargetKey]bool)
+	if profile != nil {
+		for _, ref := range extractClusterRefs(nestedSlice(profile.Object, "status", "matchingClusters")) {
+			recordedSet[normalizeTargetKey(ref.Key())] = true
+		}
+	}
+	seenCand := make(map[TargetKey]bool)
+	top := make(clusterRefMaxHeap, 0, min(limit, len(sveltosClusters)+len(capiClusters)))
+	total := 0
+	scan := func(items []*unstructured.Unstructured, group, kind string) {
+		for _, obj := range items {
+			if obj == nil || obj.GetNamespace() == "" || obj.GetName() == "" {
+				continue
+			}
+			ref := ClusterRef{
+				Group:     group,
+				Kind:      kind,
+				Namespace: obj.GetNamespace(),
+				Name:      obj.GetName(),
+			}
+			if needle != "" && !targetMatchesQuery(ref, needle) {
+				continue
+			}
+			k := normalizeTargetKey(ref.Key())
+			if recordedSet[k] || seenCand[k] {
+				continue
+			}
+			seenCand[k] = true
+			total++
+			if limit <= 0 {
+				continue
+			}
+			if len(top) < limit {
+				heap.Push(&top, ref)
+			} else if compareClusterRefOrder(ref, top[0]) < 0 {
+				top[0] = ref
+				heap.Fix(&top, 0)
+			}
+		}
+	}
+	scan(sveltosClusters, ClusterGroup, "SveltosCluster")
+	scan(capiClusters, CAPIGroup, "Cluster")
+	slices.SortFunc(top, compareClusterRefOrder)
+	return []ClusterRef(top), total, total > len(top)
+}
+
 func packProfileDetail(
 	detail *ProfileDetail,
 	regular []TargetDetail,
@@ -427,9 +610,20 @@ func packProfileDetail(
 	if len(regular) > 0 {
 		minFirstRow = jsonLen(boundTargetDetail(regular[0], 0))
 	}
+	// pinnedTarget and pinnedCleanup are mutually exclusive; reserve the
+	// minimum pinned row before trimming envelope sections so target+explain
+	// cannot overflow the budget when the pin is appended later.
+	needTargetPin := pinnedTarget != nil && pinnedInRegularIdx != 0
+	minPinRow := 0
+	if needTargetPin {
+		minPinRow = pinnedTargetFieldOverhead + jsonLen(boundTargetDetail(*pinnedTarget, 0))
+	} else if pinnedCleanup != nil {
+		minPinRow = pinnedCleanupFieldOverhead + jsonLen(boundCleanupRecord(*pinnedCleanup, 0))
+	}
+	minRequired := minFirstRow + minPinRow
 
 	used := probeEnvelopeSize(*detail, start, targetsTotal, len(allCleanup))
-	if used+minFirstRow > budget && len(detail.PlanOverview) > 0 {
+	if used+minRequired > budget && len(detail.PlanOverview) > 0 {
 		// Degrade plan overview progressively while preserving per-group
 		// summaries, counts, and an explicit omitted-group count:
 		// 1) strip diffs, 2) strip entries, 3) drop member target lists,
@@ -445,7 +639,7 @@ func packProfileDetail(
 			}
 		}
 		used = probeEnvelopeSize(*detail, start, targetsTotal, len(allCleanup))
-		if used+minFirstRow > budget {
+		if used+minRequired > budget {
 			for i := range detail.PlanOverview {
 				if len(detail.PlanOverview[i].Entries) > 0 {
 					detail.PlanOverview[i].Entries = nil
@@ -455,7 +649,7 @@ func packProfileDetail(
 			}
 			used = probeEnvelopeSize(*detail, start, targetsTotal, len(allCleanup))
 		}
-		if used+minFirstRow > budget {
+		if used+minRequired > budget {
 			for i := range detail.PlanOverview {
 				if len(detail.PlanOverview[i].Targets) > 0 {
 					if detail.PlanOverview[i].TargetsTotal == 0 {
@@ -468,8 +662,8 @@ func packProfileDetail(
 			}
 			used = probeEnvelopeSize(*detail, start, targetsTotal, len(allCleanup))
 		}
-		if used+minFirstRow > budget {
-			for len(detail.PlanOverview) > 0 && used+minFirstRow > budget {
+		if used+minRequired > budget {
+			for len(detail.PlanOverview) > 0 && used+minRequired > budget {
 				detail.PlanOverview = detail.PlanOverview[:len(detail.PlanOverview)-1]
 				detail.PlanOverviewOmittedGroups++
 				detail.EvidenceTruncated = true
@@ -478,24 +672,85 @@ func packProfileDetail(
 		}
 	}
 
-	// pinnedTarget and pinnedCleanup are mutually exclusive; reserve space for
-	// whichever may need its dedicated field before packing regular rows.
-	// When the pinned target is regular[0], it is always packed first in Targets.
-	needTargetPin := pinnedTarget != nil && pinnedInRegularIdx != 0
+	if used+minRequired > budget && len(detail.Targeting) > 0 {
+		// Degrade targeting explanations progressively while preserving counts:
+		// 1) cap per-explanation checks to a short prefix,
+		// 2) clear checks to [] keeping ChecksTotal + ChecksTruncated,
+		// 3) clip reasons and drop embedded delivery summaries,
+		// 4) drop tail explanations keeping TargetingTotal + TargetingTruncated.
+		const targetingChecksPrefix = 20
+		trimmedPrefix := false
+		for i := range detail.Targeting {
+			if len(detail.Targeting[i].Checks) > targetingChecksPrefix {
+				if detail.Targeting[i].ChecksTotal == 0 {
+					detail.Targeting[i].ChecksTotal = len(detail.Targeting[i].Checks)
+				}
+				detail.Targeting[i].Checks = slices.Clone(detail.Targeting[i].Checks[:targetingChecksPrefix])
+				detail.Targeting[i].ChecksTruncated = true
+				detail.TargetingTruncated = true
+				trimmedPrefix = true
+			}
+		}
+		if trimmedPrefix {
+			used = probeEnvelopeSize(*detail, start, targetsTotal, len(allCleanup))
+		}
+		if used+minRequired > budget {
+			cleared := false
+			for i := range detail.Targeting {
+				if len(detail.Targeting[i].Checks) > 0 {
+					if detail.Targeting[i].ChecksTotal == 0 {
+						detail.Targeting[i].ChecksTotal = len(detail.Targeting[i].Checks)
+					}
+					detail.Targeting[i].Checks = []TargetingCheck{}
+					detail.Targeting[i].ChecksTruncated = true
+					detail.TargetingTruncated = true
+					cleared = true
+				}
+			}
+			if cleared {
+				used = probeEnvelopeSize(*detail, start, targetsTotal, len(allCleanup))
+			}
+		}
+		if used+minRequired > budget {
+			for i := range detail.Targeting {
+				detail.Targeting[i].Reason = truncateDiagnostic(firstReasonLine(detail.Targeting[i].Reason), 256)
+				detail.Targeting[i].Delivery = nil
+				detail.TargetingTruncated = true
+			}
+			used = probeEnvelopeSize(*detail, start, targetsTotal, len(allCleanup))
+		}
+		for len(detail.Targeting) > 0 && used+minRequired > budget {
+			detail.Targeting = detail.Targeting[:len(detail.Targeting)-1]
+			detail.TargetingTruncated = true
+			used = probeEnvelopeSize(*detail, start, targetsTotal, len(allCleanup))
+		}
+	}
+
+	if used+minRequired > budget && len(detail.ExplainCandidates) > 0 {
+		for len(detail.ExplainCandidates) > 0 && used+minRequired > budget {
+			detail.ExplainCandidates = detail.ExplainCandidates[:len(detail.ExplainCandidates)-1]
+			detail.ExplainCandidatesTruncated = true
+			used = probeEnvelopeSize(*detail, start, targetsTotal, len(allCleanup))
+		}
+	}
+
+	// Reserve space for whichever pinned field may be emitted before packing
+	// regular rows. When the pinned target is regular[0], it is always packed
+	// first in Targets.
 	targetPinReserve, cleanupPinReserve := 0, 0
 	if needTargetPin {
 		full := pinnedTargetFieldOverhead + jsonLen(*pinnedTarget)
 		if used+minFirstRow+full <= budget {
 			targetPinReserve = full
 		} else {
-			targetPinReserve = pinnedTargetFieldOverhead + jsonLen(boundTargetDetail(*pinnedTarget, 0))
+			targetPinReserve = minPinRow
 		}
 	} else if pinnedCleanup != nil {
 		full := pinnedCleanupFieldOverhead + jsonLen(*pinnedCleanup)
 		if used+minFirstRow+full <= budget {
 			cleanupPinReserve = full
 		} else {
-			cleanupPinReserve = pinnedCleanupFieldOverhead + jsonLen(boundCleanupRecord(*pinnedCleanup, 0))
+			cleanupPinReserve = minPinRow
 		}
 	}
 

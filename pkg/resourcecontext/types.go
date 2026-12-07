@@ -122,19 +122,23 @@ type SveltosContext struct {
 // SveltosClusterContext is the compact cluster-detail projection reused across
 // get_resource (SveltosCluster and CAPI Cluster) and diagnose (SveltosCluster).
 type SveltosClusterContext struct {
-	Registration           sveltos.RegistrationOverview      `json:"registration"`
-	Profiles               []sveltos.ClusterProfileTargeting `json:"profiles"`
-	ProfilesTotal          int                               `json:"profilesTotal"`
-	ProfilesTruncated      bool                              `json:"profilesTruncated,omitempty"`
-	Applied                []sveltos.AppliedGroup            `json:"applied,omitempty"`
-	AppliedGroupsTotal     int                               `json:"appliedGroupsTotal,omitempty"`
-	AppliedOmittedGroups   int                               `json:"appliedOmittedGroups,omitempty"`
-	AppliedState           sveltos.AppliedState              `json:"appliedState,omitempty"`
-	AppliedUnavailableCode readreason.Code                   `json:"appliedUnavailableCode,omitempty"`
-	AppliedTruncated       bool                              `json:"appliedTruncated,omitempty"`
-	EvidenceOmitted        string                            `json:"evidenceOmitted,omitempty"`
-	Partial                bool                              `json:"partial,omitempty"`
-	Coverage               map[string]*resourceapi.Coverage  `json:"coverage,omitempty"`
+	Registration                            sveltos.RegistrationOverview      `json:"registration"`
+	Profiles                                []sveltos.ClusterProfileTargeting `json:"profiles"`
+	ProfilesTotal                           int                               `json:"profilesTotal"`
+	ProfilesTruncated                       bool                              `json:"profilesTruncated,omitempty"`
+	Applied                                 []sveltos.AppliedGroup            `json:"applied,omitempty"`
+	AppliedGroupsTotal                      int                               `json:"appliedGroupsTotal,omitempty"`
+	AppliedOmittedGroups                    int                               `json:"appliedOmittedGroups,omitempty"`
+	AppliedState                            sveltos.AppliedState              `json:"appliedState,omitempty"`
+	AppliedUnavailableCode                  readreason.Code                   `json:"appliedUnavailableCode,omitempty"`
+	AppliedTruncated                        bool                              `json:"appliedTruncated,omitempty"`
+	TargetingDisagreements                  []sveltos.NonTargetingProfile     `json:"targetingDisagreements,omitempty"`
+	TargetingDisagreementsTotal             int                               `json:"targetingDisagreementsTotal,omitempty"`
+	TargetingDisagreementsTruncated         bool                              `json:"targetingDisagreementsTruncated,omitempty"`
+	TargetingDisagreementsTotalIsLowerBound bool                              `json:"targetingDisagreementsTotalIsLowerBound,omitempty"`
+	EvidenceOmitted                         string                            `json:"evidenceOmitted,omitempty"`
+	Partial                                 bool                              `json:"partial,omitempty"`
+	Coverage                                map[string]*resourceapi.Coverage  `json:"coverage,omitempty"`
 }
 
 // SveltosProfileContext is the compact profile-detail projection reused across
@@ -170,6 +174,9 @@ type SveltosProfileContext struct {
 	PlanOverviewTotal         int                              `json:"planOverviewTotal,omitempty"`
 	PlanOverviewOmittedGroups int                              `json:"planOverviewOmittedGroups,omitempty"`
 	PlanUnavailableCount      int                              `json:"planUnavailableCount,omitempty"`
+	Targeting                 []sveltos.TargetExplanation      `json:"targeting,omitempty"`
+	TargetingTotal            int                              `json:"targetingTotal,omitempty"`
+	TargetingTruncated        bool                             `json:"targetingTruncated,omitempty"`
 	EvidenceTruncated         bool                             `json:"evidenceTruncated,omitempty"`
 	EvidenceOmitted           string                           `json:"evidenceOmitted,omitempty"`
 	Coverage                  map[string]*resourceapi.Coverage `json:"coverage,omitempty"`

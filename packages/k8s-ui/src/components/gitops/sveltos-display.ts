@@ -218,6 +218,46 @@ export interface SveltosClusterProfileTargeting {
   driftReconciled?: boolean
   lastApplied?: string
   summaryRef?: SveltosObjectRef
+  explanation?: SveltosTargetExplanation
+}
+
+export type SveltosTargetingVerdict = 'match' | 'no-match' | 'unknown'
+
+export type SveltosRecordedTargeting = 'match' | 'no-match' | 'not-evaluated'
+
+export interface SveltosTargetingCheck {
+  result: SveltosTargetingVerdict
+  text: string
+  kind?: string
+  key?: string
+  set?: string
+  ref?: string
+}
+
+export interface SveltosTargetExplanation {
+  ref: SveltosClusterRef
+  verdict: SveltosTargetingVerdict
+  reason: string
+  checks: SveltosTargetingCheck[]
+  checksTotal?: number
+  checksTruncated?: boolean
+  recorded: SveltosRecordedTargeting
+  disagreement?: boolean
+  delivery?: SveltosTargetSummary
+  profilePaused?: boolean
+  summaryPaused?: boolean
+  clusterPaused?: boolean
+  disconnected?: boolean
+}
+
+export interface SveltosNonTargetingProfile {
+  kind: 'ClusterProfile' | 'Profile'
+  namespace: string
+  name: string
+  uid?: string
+  syncMode?: string
+  paused?: boolean
+  explanation: SveltosTargetExplanation
 }
 
 export type SveltosAppliedState =
@@ -319,6 +359,14 @@ export interface SveltosClusterDetail {
   profiles: SveltosClusterProfileTargeting[]
   profilesTotal: number
   profilesTruncated?: boolean
+  nonTargeting?: SveltosNonTargetingProfile[]
+  nonTargetingTotal?: number
+  nonTargetingOmitted?: number
+  nonTargetingTruncated?: boolean
+  offset?: number
+  limit?: number
+  nextOffset?: number
+  hasMore?: boolean
   applied?: SveltosAppliedGroup[]
   appliedOmittedGroups?: number
   appliedState?: SveltosAppliedState
@@ -499,6 +547,12 @@ export interface SveltosProfileDetail extends SveltosProfileOverview {
   planOverviewTotal?: number
   planOverviewOmittedGroups?: number
   planUnavailableCount?: number
+  targeting?: SveltosTargetExplanation[]
+  targetingTotal?: number
+  targetingTruncated?: boolean
+  explainCandidates?: SveltosClusterRef[]
+  explainCandidatesTotal?: number
+  explainCandidatesTruncated?: boolean
   evidenceTruncated?: boolean
   coverage: Record<string, ResourceCoverage>
 }

@@ -521,6 +521,20 @@ entries:
     decision: grant
     reason: "Cluster registrations and connection status; kubeconfigs are referenced by Secret name and registration data is intentionally readable."
     source: "internal/k8s/dynamic_cache.go (supportedCRDFallbacks)"
+  - group: "lib.projectsveltos.io"
+    resources: ["sets"]
+    scope: Namespaced
+    collection: "sveltos"
+    decision: grant
+    reason: "Which clusters a Set selected, so Radar can explain why a Profile targets a cluster; selectors and cluster references only."
+    source: "internal/server/sveltos_read.go"
+  - group: "lib.projectsveltos.io"
+    resources: ["clustersets"]
+    scope: Cluster
+    collection: "sveltos"
+    decision: grant
+    reason: "Which clusters a ClusterSet selected, so Radar can explain why a ClusterProfile targets a cluster; selectors and cluster references only."
+    source: "internal/server/sveltos_read.go"
   - group: "helm.toolkit.fluxcd.io"
     resources: ["helmreleases"]
     scope: Namespaced

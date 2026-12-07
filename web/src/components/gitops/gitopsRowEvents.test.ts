@@ -1,6 +1,18 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { isGitOpsCountGroup, type K8sEvent } from '@skyhook-io/k8s-ui'
-import { changesGitOpsRow, changesSveltosClusterDetail, changesSveltosDelivery, gitopsTableChange, isCAPIClusterEvent } from './gitopsRowEvents'
+import {
+  changesGitOpsRow,
+  changesSveltosClusterDetail,
+  changesSveltosDelivery,
+  changesSveltosExplainCandidates,
+  changesSveltosTargeting,
+  gitopsTableChange,
+  invalidateSveltosClusterQueries,
+  invalidateSveltosProfileQueries,
+  invalidateSveltosQueries,
+  isCAPIClusterEvent,
+  isSveltosSetEvent,
+} from './gitopsRowEvents'
 
 describe('changesGitOpsRow', () => {
   it('matches the Argo and Flux kinds the GitOps table lists', () => {
@@ -22,6 +34,10 @@ describe('changesGitOpsRow', () => {
     expect(isCAPIClusterEvent('Cluster', 'cluster.x-k8s.io')).toBe(true)
     expect(isCAPIClusterEvent('Cluster', 'postgresql.cnpg.io')).toBe(false)
 
+    expect(isSveltosSetEvent('Set', 'lib.projectsveltos.io')).toBe(true)
+    expect(isSveltosSetEvent('ClusterSet', 'lib.projectsveltos.io')).toBe(true)
+    expect(isSveltosSetEvent('Set', 'other.example')).toBe(false)
+
     expect(changesSveltosClusterDetail('Cluster', 'cluster.x-k8s.io', 'add')).toBe(true)
     expect(changesSveltosClusterDetail('Cluster', 'cluster.x-k8s.io', 'delete')).toBe(true)
     expect(changesSveltosClusterDetail('Cluster', 'cluster.x-k8s.io', 'update', true)).toBe(true)
@@ -29,16 +45,57 @@ describe('changesGitOpsRow', () => {
     expect(changesSveltosClusterDetail('Cluster', 'postgresql.cnpg.io', 'add')).toBe(false)
     expect(changesSveltosClusterDetail('SveltosCluster', 'lib.projectsveltos.io', 'update')).toBe(true)
 
-    expect(gitopsTableChange('ClusterProfile', 'config.projectsveltos.io', 'add')).toEqual({ rows: false, sveltos: true, sveltosCluster: true, counts: true })
-    expect(gitopsTableChange('Profile', 'config.projectsveltos.io', 'delete')).toEqual({ rows: false, sveltos: true, sveltosCluster: true, counts: true })
-    expect(gitopsTableChange('ClusterSummary', 'config.projectsveltos.io', 'delete')).toEqual({ rows: false, sveltos: true, sveltosCluster: true, counts: false })
-    expect(gitopsTableChange('SveltosCluster', 'lib.projectsveltos.io', 'update')).toEqual({ rows: false, sveltos: true, sveltosCluster: true, counts: false })
-    expect(gitopsTableChange('Cluster', 'cluster.x-k8s.io', 'add')).toEqual({ rows: false, sveltos: false, sveltosCluster: true, counts: false })
-    expect(gitopsTableChange('Cluster', 'cluster.x-k8s.io', 'delete')).toEqual({ rows: false, sveltos: false, sveltosCluster: true, counts: false })
-    expect(gitopsTableChange('Cluster', 'cluster.x-k8s.io', 'update', true)).toEqual({ rows: false, sveltos: false, sveltosCluster: true, counts: false })
-    expect(gitopsTableChange('Cluster', 'postgresql.cnpg.io', 'update', true)).toEqual({ rows: false, sveltos: false, sveltosCluster: false, counts: false })
-    expect(gitopsTableChange('SveltosCluster', 'other.example', 'update')).toEqual({ rows: false, sveltos: false, sveltosCluster: false, counts: false })
-    expect(gitopsTableChange('Profile', 'another.example', 'add')).toEqual({ rows: false, sveltos: false, sveltosCluster: false, counts: false })
+    expect(changesSveltosTargeting('Set', 'lib.projectsveltos.io', 'update')).toBe(true)
+    expect(changesSveltosTargeting('ClusterSet', 'lib.projectsveltos.io', 'update')).toBe(true)
+    expect(changesSveltosTargeting('Set', 'other.example', 'update')).toBe(false)
+
+    expect(changesSveltosExplainCandidates('SveltosCluster', 'lib.projectsveltos.io', 'add')).toBe(true)
+    expect(changesSveltosExplainCandidates('SveltosCluster', 'lib.projectsveltos.io', 'delete')).toBe(true)
+    expect(changesSveltosExplainCandidates('SveltosCluster', 'lib.projectsveltos.io', 'update')).toBe(false)
+    expect(changesSveltosExplainCandidates('Cluster', 'cluster.x-k8s.io', 'add')).toBe(true)
+    expect(changesSveltosExplainCandidates('Cluster', 'cluster.x-k8s.io', 'delete')).toBe(true)
+    expect(changesSveltosExplainCandidates('Cluster', 'cluster.x-k8s.io', 'update')).toBe(false)
+    expect(changesSveltosExplainCandidates('Cluster', 'postgresql.cnpg.io', 'add')).toBe(false)
+
+    expect(gitopsTableChange('ClusterProfile', 'config.projectsveltos.io', 'add')).toEqual({
+      rows: false, sveltos: true, sveltosCluster: true, sveltosTargeting: true, sveltosCandidates: true, counts: true,
+    })
+    expect(gitopsTableChange('Profile', 'config.projectsveltos.io', 'delete')).toEqual({
+      rows: false, sveltos: true, sveltosCluster: true, sveltosTargeting: true, sveltosCandidates: true, counts: true,
+    })
+    expect(gitopsTableChange('ClusterSummary', 'config.projectsveltos.io', 'delete')).toEqual({
+      rows: false, sveltos: true, sveltosCluster: true, sveltosTargeting: true, sveltosCandidates: false, counts: false,
+    })
+    expect(gitopsTableChange('SveltosCluster', 'lib.projectsveltos.io', 'update')).toEqual({
+      rows: false, sveltos: true, sveltosCluster: true, sveltosTargeting: true, sveltosCandidates: false, counts: false,
+    })
+    expect(gitopsTableChange('SveltosCluster', 'lib.projectsveltos.io', 'add')).toEqual({
+      rows: false, sveltos: true, sveltosCluster: true, sveltosTargeting: true, sveltosCandidates: true, counts: false,
+    })
+    expect(gitopsTableChange('Cluster', 'cluster.x-k8s.io', 'add')).toEqual({
+      rows: false, sveltos: false, sveltosCluster: true, sveltosTargeting: true, sveltosCandidates: true, counts: false,
+    })
+    expect(gitopsTableChange('Cluster', 'cluster.x-k8s.io', 'delete')).toEqual({
+      rows: false, sveltos: false, sveltosCluster: true, sveltosTargeting: true, sveltosCandidates: true, counts: false,
+    })
+    expect(gitopsTableChange('Cluster', 'cluster.x-k8s.io', 'update', true)).toEqual({
+      rows: false, sveltos: false, sveltosCluster: true, sveltosTargeting: true, sveltosCandidates: false, counts: false,
+    })
+    expect(gitopsTableChange('Set', 'lib.projectsveltos.io', 'update')).toEqual({
+      rows: false, sveltos: false, sveltosCluster: false, sveltosTargeting: true, sveltosCandidates: false, counts: false,
+    })
+    expect(gitopsTableChange('ClusterSet', 'lib.projectsveltos.io', 'update')).toEqual({
+      rows: false, sveltos: false, sveltosCluster: false, sveltosTargeting: true, sveltosCandidates: false, counts: false,
+    })
+    expect(gitopsTableChange('Cluster', 'postgresql.cnpg.io', 'update', true)).toEqual({
+      rows: false, sveltos: false, sveltosCluster: false, sveltosTargeting: false, sveltosCandidates: false, counts: false,
+    })
+    expect(gitopsTableChange('SveltosCluster', 'other.example', 'update')).toEqual({
+      rows: false, sveltos: false, sveltosCluster: false, sveltosTargeting: false, sveltosCandidates: false, counts: false,
+    })
+    expect(gitopsTableChange('Profile', 'another.example', 'add')).toEqual({
+      rows: false, sveltos: false, sveltosCluster: false, sveltosTargeting: false, sveltosCandidates: false, counts: false,
+    })
   })
 
   it('does not trigger Sveltos invalidation for a CAPI status-only update frame carrying a non-nil diff', () => {
@@ -57,6 +114,8 @@ describe('changesGitOpsRow', () => {
       rows: false,
       sveltos: false,
       sveltosCluster: false,
+      sveltosTargeting: false,
+      sveltosCandidates: false,
       counts: false,
     })
 
@@ -68,6 +127,8 @@ describe('changesGitOpsRow', () => {
       rows: false,
       sveltos: false,
       sveltosCluster: true,
+      sveltosTargeting: true,
+      sveltosCandidates: false,
       counts: false,
     })
   })
@@ -101,10 +162,84 @@ describe('isGitOpsCountGroup', () => {
 
 describe('gitopsTableChange', () => {
   it('refreshes rows on any row change but totals only on add or delete', () => {
-    expect(gitopsTableChange('Application', 'argoproj.io', 'update')).toEqual({ rows: true, sveltos: false, sveltosCluster: false, counts: false })
-    expect(gitopsTableChange('Application', 'argoproj.io', 'add')).toEqual({ rows: true, sveltos: false, sveltosCluster: false, counts: true })
-    expect(gitopsTableChange('Alert', 'notification.toolkit.fluxcd.io', 'delete')).toEqual({ rows: false, sveltos: false, sveltosCluster: false, counts: true })
-    expect(gitopsTableChange('Alert', 'notification.toolkit.fluxcd.io', 'update')).toEqual({ rows: false, sveltos: false, sveltosCluster: false, counts: false })
-    expect(gitopsTableChange('Deployment', 'apps', 'add')).toEqual({ rows: false, sveltos: false, sveltosCluster: false, counts: false })
+    expect(gitopsTableChange('Application', 'argoproj.io', 'update')).toEqual({
+      rows: true, sveltos: false, sveltosCluster: false, sveltosTargeting: false, sveltosCandidates: false, counts: false,
+    })
+    expect(gitopsTableChange('Application', 'argoproj.io', 'add')).toEqual({
+      rows: true, sveltos: false, sveltosCluster: false, sveltosTargeting: false, sveltosCandidates: false, counts: true,
+    })
+    expect(gitopsTableChange('Alert', 'notification.toolkit.fluxcd.io', 'delete')).toEqual({
+      rows: false, sveltos: false, sveltosCluster: false, sveltosTargeting: false, sveltosCandidates: false, counts: true,
+    })
+    expect(gitopsTableChange('Alert', 'notification.toolkit.fluxcd.io', 'update')).toEqual({
+      rows: false, sveltos: false, sveltosCluster: false, sveltosTargeting: false, sveltosCandidates: false, counts: false,
+    })
+    expect(gitopsTableChange('Deployment', 'apps', 'add')).toEqual({
+      rows: false, sveltos: false, sveltosCluster: false, sveltosTargeting: false, sveltosCandidates: false, counts: false,
+    })
+  })
+})
+
+describe('Sveltos explanation invalidation', () => {
+  it('invalidates profile explain and explain-candidates queries alongside profile delivery', () => {
+    const invalidateQueries = vi.fn()
+    invalidateSveltosProfileQueries({ invalidateQueries })
+    const keys = invalidateQueries.mock.calls.map(([arg]) => arg.queryKey)
+    expect(keys).toContainEqual(['sveltos', 'profile'])
+    expect(keys).toContainEqual(['sveltos', 'profile-explain'])
+    expect(keys).toContainEqual(['sveltos', 'profile-explain-candidates'])
+  })
+
+  it('invalidates cluster non-targeting and profile explain queries alongside cluster delivery', () => {
+    const invalidateQueries = vi.fn()
+    invalidateSveltosClusterQueries({ invalidateQueries })
+    const keys = invalidateQueries.mock.calls.map(([arg]) => arg.queryKey)
+    expect(keys).toContainEqual(['sveltos', 'cluster'])
+    expect(keys).toContainEqual(['sveltos', 'cluster-non-targeting'])
+    expect(keys).toContainEqual(['sveltos', 'profile-explain'])
+  })
+
+  it('invalidates open explanation queries on Set/ClusterSet changes without churning delivery queries', () => {
+    for (const kind of ['Set', 'ClusterSet']) {
+      const change = gitopsTableChange(kind, 'lib.projectsveltos.io', 'update')
+      const invalidateQueries = vi.fn()
+      invalidateSveltosQueries(
+        { invalidateQueries },
+        {
+          profile: change.sveltos,
+          cluster: change.sveltosCluster,
+          targeting: change.sveltosTargeting,
+          candidates: change.sveltosCandidates,
+        },
+      )
+      const keys = invalidateQueries.mock.calls.map(([arg]) => arg.queryKey)
+      expect(keys).toEqual([
+        ['sveltos', 'profile-explain'],
+        ['sveltos', 'cluster-non-targeting'],
+      ])
+    }
+  })
+
+  it('invalidates the candidate picker on SveltosCluster and CAPI Cluster add/delete events', () => {
+    for (const [kind, group, op] of [
+      ['SveltosCluster', 'lib.projectsveltos.io', 'add'],
+      ['SveltosCluster', 'lib.projectsveltos.io', 'delete'],
+      ['Cluster', 'cluster.x-k8s.io', 'add'],
+      ['Cluster', 'cluster.x-k8s.io', 'delete'],
+    ] as const) {
+      const change = gitopsTableChange(kind, group, op)
+      const invalidateQueries = vi.fn()
+      invalidateSveltosQueries(
+        { invalidateQueries },
+        {
+          profile: change.sveltos,
+          cluster: change.sveltosCluster,
+          targeting: change.sveltosTargeting,
+          candidates: change.sveltosCandidates,
+        },
+      )
+      const keys = invalidateQueries.mock.calls.map(([arg]) => arg.queryKey)
+      expect(keys).toContainEqual(['sveltos', 'profile-explain-candidates'])
+    }
   })
 })
