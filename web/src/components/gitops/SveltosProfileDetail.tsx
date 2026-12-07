@@ -271,9 +271,7 @@ function ProfileGlanceStrip({
           {deliveryHeadline}
         </div>
         <div className="mt-1 truncate text-[11px] text-theme-text-tertiary">
-          {!isDryRun && detail.deliveryLabel && detail.deliveryLabel !== deliveryHeadline
-            ? detail.deliveryLabel
-            : detail.targetsNotEvaluated
+          {detail.targetsNotEvaluated
               ? 'Targets not evaluated while paused'
               : pluralize(total, 'matching cluster')}
         </div>

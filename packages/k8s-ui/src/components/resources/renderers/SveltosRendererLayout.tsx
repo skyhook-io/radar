@@ -137,7 +137,7 @@ export function SveltosDetailLayout({
 }) {
   if (fullscreen && sidebar !== undefined) {
     return (
-      <div className="w-full space-y-4 p-4">
+      <div className="flex w-full flex-col gap-4 p-4">
         {alerts}
         {actions}
         {glance}
@@ -152,7 +152,7 @@ export function SveltosDetailLayout({
     )
   }
   return (
-    <div className="space-y-4">
+    <div className="flex flex-col gap-4">
       {alerts}
       {actions}
       {glance}

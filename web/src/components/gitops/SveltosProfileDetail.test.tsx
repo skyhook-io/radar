@@ -272,6 +272,8 @@ it('renders EKS-shaped canary-config detail, supports nextOffset paging, pinnedT
       return Response.json(makeDetail({
         name: 'canary-config',
         deliveryLabel: '0/2 delivered · 1 failed · 1 not started',
+        worst: 'failed',
+        boardState: 'failed',
         counts: { total: 2, failed: 1, notStarted: 1, attention: 1 },
         targetCount: 2,
         targets: [spokeB],
@@ -284,6 +286,8 @@ it('renders EKS-shaped canary-config detail, supports nextOffset paging, pinnedT
     return Response.json(makeDetail({
       name: 'canary-config',
       deliveryLabel: '0/2 delivered · 1 failed · 1 not started',
+        worst: 'failed',
+        boardState: 'failed',
       counts: { total: 2, failed: 1, notStarted: 1, attention: 1 },
       targetCount: 2,
       targets: [spokeA],
@@ -312,7 +316,7 @@ it('renders EKS-shaped canary-config detail, supports nextOffset paging, pinnedT
     ))
     await vi.waitFor(async () => {
       await act(async () => {})
-      expect(host.textContent).toContain('0/2 delivered · 1 failed · 1 not started')
+      expect(host.textContent).toContain('0/2 delivered')
     })
     // Converted browser URL param fleet/spoke-b -> server API param target=sveltos/fleet/spoke-b.
     expect(requestedUrls[0]).toBe('/api/sveltos/profiles/clusterprofiles/_/canary-config?target=sveltos%2Ffleet%2Fspoke-b')
