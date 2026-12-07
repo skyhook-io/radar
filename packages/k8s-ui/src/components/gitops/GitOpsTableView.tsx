@@ -1214,6 +1214,7 @@ function GitOpsFilterSidebar({
           </GitOpsFilterSection>
         )}
 
+        {(projectFilters.size > 0 || projects.some(project => project.name && project.name !== '(none)')) && (
         <GitOpsFilterSection icon={CircleAlert} title="Projects">
           {projects.slice(0, 10).map((project) => (
             <GitOpsFacetButton
@@ -1225,6 +1226,7 @@ function GitOpsFilterSidebar({
             />
           ))}
         </GitOpsFilterSection>
+        )}
 
         <GitOpsFilterSection icon={List} title="Namespaces">
           {namespaces.slice(0, 12).map((namespace) => (
@@ -2182,6 +2184,7 @@ function statusStripe(row: GitOpsRow) {
   if (row.terminating) return 'bg-orange-500'
   if (row.tool === 'sveltos') {
     if (row.sveltosRolloutHalted) return 'bg-semantic-error'
+    if (row.suspended) return 'bg-sky-500'
     const tone = row.sveltosState ? SVELTOS_STATE_TONE[row.sveltosState]?.badge : undefined
     if (tone === 'error') return 'bg-semantic-error'
     if (tone === 'warning' || (row.sveltosDriftTargets ?? 0) > 0) return 'bg-amber-500'
