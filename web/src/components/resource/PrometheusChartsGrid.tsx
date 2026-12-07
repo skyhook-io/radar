@@ -12,6 +12,7 @@ import {
   computeSaturation,
   describePodCoverage,
   PARTIAL_DATA_NOTE,
+  type ChartAnnotation,
   type ReferenceLine,
 } from "@skyhook-io/k8s-ui/components/charts";
 import {
@@ -34,7 +35,7 @@ import {
   computeRequestLimitLines,
   type CategoryDef,
 } from "./PrometheusCharts";
-import { RestartEventLane } from "./RestartChart";
+import { RestartEventLane, buildSparseRestartAnnotations } from "./RestartChart";
 import { Tooltip } from "../ui/Tooltip";
 import { WorkloadMetricsSection } from "./WorkloadMetricsSection";
 import { RightsizingStrip } from "./RightsizingStrip";
@@ -108,6 +109,22 @@ export function PrometheusChartsGrid({
   const hasDisk = kind === "Node" || !status?.gkeSystemMetrics || status.connected;
   const nameMatchedScope = leastCertainScope(hasDisk ? [rxScope, txScope, diskScope] : [rxScope, txScope]);
   const nameMatchedNote = NAME_MATCHED_CLUSTER_NOTE[nameMatchedScope];
+
+  // Single restart fetch shared between RestartEventLane and sparse single-Pod
+  // CPU/Memory chart overlays.
+  const restartsQuery = usePrometheusResourceMetrics(
+    kind,
+    namespace,
+    name,
+    "restarts",
+    timeRange,
+    showRestartLane && isConnected,
+  );
+  const sparsePodRestartAnnotations = useMemo<ChartAnnotation[] | undefined>(() => {
+    if (kind !== "Pod") return undefined;
+    const list = buildSparseRestartAnnotations(restartsQuery.data);
+    return list.length > 0 ? list : undefined;
+  }, [kind, restartsQuery.data]);
 
   if (!isSupported) return null;
 
@@ -193,7 +210,16 @@ export function PrometheusChartsGrid({
   const disk = hasDisk ? findCategory("filesystem") : undefined;
   const chartPanels = disk ? [...primaryCats, { def: disk }] : primaryCats;
   const renderPanel = ({ def, refLines }: { def: CategoryDef; refLines?: ReferenceLine[] }) => (
-    <MetricsPanel key={def.key} category={def} kind={kind} namespace={namespace} name={name} timeRange={timeRange} referenceLines={refLines} />
+    <MetricsPanel
+      key={def.key}
+      category={def}
+      kind={kind}
+      namespace={namespace}
+      name={name}
+      timeRange={timeRange}
+      referenceLines={refLines}
+      annotations={def.key === "cpu" || def.key === "memory" ? sparsePodRestartAnnotations : undefined}
+    />
   );
 
   return (
@@ -205,7 +231,7 @@ export function PrometheusChartsGrid({
           controls={rangeControl} workloadTotals={workloadTotals}
           cpuReferenceLines={cpuRefLines} memoryReferenceLines={memRefLines}
           nameMatchedCharts={{ cpu: cpu && renderPanel({ def: cpu }), memory: mem && renderPanel({ def: mem }) }}
-          restartLane={showRestartLane && <div className="mb-3"><RestartEventLane kind={kind} namespace={namespace} name={name} range={timeRange} /></div>} />
+          restartLane={showRestartLane && <div className="mb-3"><RestartEventLane kind={kind} namespace={namespace} name={name} range={timeRange} metricsQuery={restartsQuery} /></div>} />
       )}
 
       {/* Restart lane sits above the grid so its markers visually align with
@@ -217,6 +243,7 @@ export function PrometheusChartsGrid({
             namespace={namespace}
             name={name}
             range={timeRange}
+            metricsQuery={restartsQuery}
           />
         </div>
       )}
@@ -278,6 +305,7 @@ interface MetricsPanelProps {
   name: string;
   timeRange: PrometheusTimeRange;
   referenceLines?: ReferenceLine[];
+  annotations?: ChartAnnotation[];
 }
 
 function MetricsPanel({
@@ -287,6 +315,7 @@ function MetricsPanel({
   name,
   timeRange,
   referenceLines,
+  annotations,
 }: MetricsPanelProps) {
   const {
     data: metrics,
@@ -347,6 +376,7 @@ function MetricsPanel({
               fillColor={category.fillColor}
               unit={metrics!.unit}
               referenceLines={referenceLines}
+              annotations={annotations}
               layout="dashboard"
             />
             {series.length > 1 && (

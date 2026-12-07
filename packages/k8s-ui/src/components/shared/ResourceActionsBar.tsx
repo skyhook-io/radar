@@ -71,6 +71,8 @@ interface ResourceActionsBarProps {
   data: any
   onClose?: () => void
   hideLogs?: boolean
+  /** Use denser trigger sizing (used in the narrow side drawer action bar). */
+  compact?: boolean
   showYaml?: boolean
   onToggleYaml?: () => void
 
@@ -232,7 +234,7 @@ interface ResourceActionsBarProps {
 }
 
 export function ResourceActionsBar({
-  resource, data, leadingActions, onClose, hideLogs, showYaml, onToggleYaml,
+  resource, data, leadingActions, onClose, hideLogs, compact, showYaml, onToggleYaml,
   onCompareTo,
   onCompareAcrossClusters,
   canExec, canViewLogs, canPortForward,
@@ -478,8 +480,17 @@ export function ResourceActionsBar({
     logsMenuTimeout.current = setTimeout(() => setShowLogsMenu(false), 150)
   }
 
+  const portForwardClassName = compact
+    ? '!px-2 !py-1 !text-[11px] !rounded-md'
+    : '!px-3 !py-1.5 !text-xs'
+
   return (
-    <div className="flex items-center gap-1.5 px-4 py-2 flex-wrap">
+    <div className={clsx(
+      'flex items-center flex-wrap',
+      compact
+        ? 'gap-1 px-4 py-1.5 [&>[data-action-group]>button]:!px-2 [&>[data-action-group]>button]:!py-1 [&>[data-action-group]>button]:!text-[11px] [&>[data-action-group]>button]:!rounded-md [&>[data-action-group]>span>button]:!px-2 [&>[data-action-group]>span>button]:!py-1 [&>[data-action-group]>span>button]:!text-[11px] [&>[data-action-group]>span>button]:!rounded-md [&>[data-action-group]>div>button]:!px-2 [&>[data-action-group]>div>button]:!py-1 [&>[data-action-group]>div>button]:!text-[11px] [&>[data-action-group]>div>button]:!rounded-md [&>[data-action-group]>div>span>button]:!px-2 [&>[data-action-group]>div>span>button]:!py-1 [&>[data-action-group]>div>span>button]:!text-[11px] [&>[data-action-group]>div>span>button]:!rounded-md'
+        : 'gap-1.5 px-4 py-2',
+    )}>
       <div className="flex min-w-0 flex-wrap items-center gap-1.5 empty:hidden" data-action-group="object">
       {leadingActions}
       {/* Kind-specific actions (left) */}
@@ -534,7 +545,7 @@ export function ResourceActionsBar({
               type: 'pod',
               namespace: resource.namespace,
               name: resource.name,
-              className: '!px-3 !py-1.5 !text-xs',
+              className: portForwardClassName,
             })
           )}
           {podEvictAction}
@@ -601,7 +612,7 @@ export function ResourceActionsBar({
           type: 'service',
           namespace: resource.namespace,
           name: resource.name,
-          className: '!px-3 !py-1.5 !text-xs',
+          className: portForwardClassName,
         })
       )}
 

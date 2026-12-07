@@ -221,8 +221,7 @@ describe('NodeRenderer allocated extended resources', () => {
 
     expect(html).not.toContain('Accelerators')
     expect(html).not.toContain('Requested')
-    expect(html).toContain('In Use')
-    expect(html).toContain('500m')
+    expect(html).toContain('0.50 cores')
   })
 
   it('renders Accelerators sub-group with Requested label, uncommitted count, discrete device cells, and Pod source caption', () => {
@@ -249,7 +248,7 @@ describe('NodeRenderer allocated extended resources', () => {
     expect(html).toContain('2 uncommitted')
     expect(html).toContain('from Pod requests · 2 Pods')
     expect(html).toContain('aria-label="nvidia.com/gpu: 6 of 8 requested"')
-    expect(html).toContain('In Use')
+    expect(html).toContain('12 cores')
     expect(html).not.toContain('free to schedule')
     expect(html).not.toContain('≥')
   })

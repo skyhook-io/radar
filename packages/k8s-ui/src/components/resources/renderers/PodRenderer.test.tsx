@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
 import { PodRenderer } from './PodRenderer'
+import { getPodAggregateUsage, getPodRestartSummary } from './PodDetailHelpers'
 import { ContainerEnvironmentSection } from './ContainerEnvironmentSection'
 import { resolvedEnvFromKey } from '../../../utils/env-from'
 import type { ResolvedEnvFrom } from '../../../types'
@@ -66,11 +67,14 @@ describe('PodRenderer completed readiness conditions', () => {
       { type: 'ContainersReady', status: 'False' },
     ])
 
-    expect(html).toContain('Conditions (3) · 3 failing')
+    expect(html).toContain('Conditions (3)')
+    expect(html).toContain('3<!-- --> failing')
   })
 
   it('does not let a completion reason hide readiness failures on a failed Pod', () => {
-    expect(renderConditions('Failed')).toContain('Conditions (5) · 3 failing')
+    const html = renderConditions('Failed')
+    expect(html).toContain('Conditions (5)')
+    expect(html).toContain('3<!-- --> failing')
   })
 
   it('retains unrelated false conditions after successful completion', () => {
@@ -79,7 +83,8 @@ describe('PodRenderer completed readiness conditions', () => {
       { type: 'example.com/controller-ready', status: 'False', reason: 'ControllerFailed' },
     ])
 
-    expect(html).toContain('Conditions (6) · 1 failing')
+    expect(html).toContain('Conditions (6)')
+    expect(html).toContain('1<!-- --> failing')
     expect(html).toContain('example.com/controller-ready')
     expect(html).toContain('ControllerFailed')
   })
@@ -647,10 +652,10 @@ describe('PodRenderer OOMKilled limit hint', () => {
     <PodRenderer data={oomPod(podLimit, containerLimit)} onCopy={() => undefined} copied={null} />,
   )
 
-  // The OOM exit row only, not the resource summaries around it.
+  // The OOM exit row only, not the resource summaries or KPI strip around it.
   const afterOOM = (html: string, value: string) => {
-    const start = html.indexOf('OOMKilled')
-    return html.slice(start, html.indexOf('</div>', start)).includes(value)
+    const start = html.indexOf('Last exit:')
+    return start >= 0 && html.slice(start, html.indexOf('</div>', start)).includes(value)
   }
 
   it('shows the pod-level memory limit beside the OOM exit when the container sets none', () => {
@@ -688,5 +693,52 @@ describe('PodRenderer Agent Substrate worker note', () => {
   it('stays quiet on other Pods', () => {
     const html = renderToString(<PodRenderer data={pod} onCopy={() => undefined} copied={null} />)
     expect(html).not.toContain('Agent Substrate worker')
+  })
+})
+
+describe('PodDetailHelpers usage and sidecar readiness', () => {
+  it('tracks CPU and memory live metrics independently so missing resources stay null', () => {
+    const cpuOnly = getPodAggregateUsage(pod, {
+      containers: [{ name: 'api', usage: { cpu: '250m' } }],
+    })
+    expect(cpuOnly.hasLive).toBe(true)
+    expect(cpuOnly.hasLiveCpu).toBe(true)
+    expect(cpuOnly.hasLiveMem).toBe(false)
+    expect(cpuOnly.cpuLabel).toBe('0.25 cores')
+    expect(cpuOnly.memLabel).toBeNull()
+
+    const memOnly = getPodAggregateUsage(pod, {
+      containers: [{ name: 'api', usage: { memory: '128Mi' } }],
+    })
+    expect(memOnly.hasLive).toBe(true)
+    expect(memOnly.hasLiveCpu).toBe(false)
+    expect(memOnly.hasLiveMem).toBe(true)
+    expect(memOnly.cpuLabel).toBeNull()
+    expect(memOnly.memLabel).toBe('128 MiB')
+  })
+
+  it('includes native sidecar init containers in readiness counts but not one-shot init containers', () => {
+    const sidecarPod = {
+      metadata: { name: 'mesh-app', namespace: 'default' },
+      spec: {
+        initContainers: [
+          { name: 'db-migrate', image: 'migrate:1' },
+          { name: 'envoy', image: 'envoy:1', restartPolicy: 'Always' },
+        ],
+        containers: [{ name: 'app', image: 'app:1' }],
+      },
+      status: {
+        phase: 'Running',
+        initContainerStatuses: [
+          { name: 'db-migrate', ready: false, restartCount: 0, state: { terminated: { exitCode: 0 } } },
+          { name: 'envoy', ready: false, restartCount: 1 },
+        ],
+        containerStatuses: [{ name: 'app', ready: true, restartCount: 0 }],
+      },
+    }
+    const summary = getPodRestartSummary(sidecarPod)
+    expect(summary.readyCount).toBe(1)
+    expect(summary.totalCount).toBe(2)
+    expect(summary.totalRestarts).toBe(1)
   })
 })

@@ -32,7 +32,7 @@ vi.mock('../../api/client', async (importActual) => ({
   },
 }))
 vi.mock('../../api/workloadMetrics', () => ({ useWorkloadMetrics: () => ({ data: workload }) }))
-vi.mock('./RestartChart', () => ({ RestartEventLane: () => null }))
+vi.mock('./RestartChart', () => ({ RestartEventLane: () => null, buildSparseRestartAnnotations: () => [] }))
 vi.mock('./RightsizingStrip', () => ({ RightsizingStrip: () => null }))
 vi.mock('@skyhook-io/k8s-ui/components/charts', async (importActual) => ({
   ...(await importActual<typeof import('@skyhook-io/k8s-ui/components/charts')>()),

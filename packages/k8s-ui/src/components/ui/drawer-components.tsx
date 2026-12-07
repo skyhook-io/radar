@@ -8,6 +8,7 @@ import { clsx } from 'clsx'
 import { formatDuration, formatResources } from '../resources/resource-utils'
 import { getEffectiveResources } from '../../utils/extended-resources'
 import { Tooltip } from './Tooltip'
+import { MiddleEllipsis } from './MiddleEllipsis'
 import { getKindColorClass } from '../ui/Badge'
 import { Collapse, CollapseChevron, useDisclosure } from './Collapse'
 
@@ -164,21 +165,28 @@ export function Property({ label, value, copyable, onCopy, copied }: PropertyPro
   // If value is a React element, render it directly; otherwise convert to string
   const displayValue = isReactElement(value) ? value : String(value)
   const strValue = isReactElement(value) ? '' : String(value)
+  const showCopy = copyable && onCopy && !isReactElement(value)
 
   return (
     <div className="flex items-start gap-2 text-sm">
       <span className="text-theme-text-tertiary w-40 shrink-0">{label}</span>
-      {/* break-words, not break-all: a long unbroken token (image ref, UID)
-          still wraps because it has to, while a sentence keeps its words
-          intact. break-all split "PostgreSQL" across two lines. */}
-      <span className={clsx('text-theme-text-primary flex-1 min-w-0', isReactElement(value) ? 'break-normal' : 'break-words')}>{displayValue}</span>
-      {copyable && onCopy && !isReactElement(value) && (
-        <button
-          onClick={() => onCopy(strValue, labelKey)}
-          className="p-0.5 text-theme-text-tertiary hover:text-theme-text-primary shrink-0"
-        >
-          {copied === label ? <Check className="w-3 h-3 text-green-400" /> : <Copy className="w-3 h-3" />}
-        </button>
+      {showCopy ? (
+        <div className="flex flex-1 min-w-0 items-start gap-1.5">
+          {/* break-words, not break-all: a long unbroken token (image ref, UID)
+              still wraps because it has to, while a sentence keeps its words
+              intact. break-all split "PostgreSQL" across two lines. */}
+          <span className={clsx('text-theme-text-primary min-w-0', isReactElement(value) ? 'break-normal' : 'break-words')}>{displayValue}</span>
+          <button
+            type="button"
+            onClick={() => onCopy(strValue, labelKey)}
+            aria-label={`Copy ${labelKey}`}
+            className="mt-0.5 p-0.5 text-theme-text-tertiary hover:text-theme-text-primary shrink-0 rounded hover:bg-theme-hover transition-colors"
+          >
+            {copied === labelKey ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+          </button>
+        </div>
+      ) : (
+        <span className={clsx('text-theme-text-primary flex-1 min-w-0', isReactElement(value) ? 'break-normal' : 'break-words')}>{displayValue}</span>
       )}
     </div>
   )
@@ -1375,14 +1383,18 @@ export function ResourceRefBadge({ resourceRef, onClick, wrapAtSeparator }: Reso
     </>
   ) : (
     <>
-      <span className="opacity-60">{kindName}/</span>
-      {resourceRef.name}
+      <span className="shrink-0 opacity-60">{kindName}/</span>
+      <span className="min-w-0 max-w-[230px] text-left">
+        <MiddleEllipsis text={resourceRef.name} />
+      </span>
     </>
   )
   const layoutClass = wrapAtSeparator
     ? 'badge max-w-full min-w-0 flex-wrap items-center whitespace-normal text-left leading-tight'
-    : 'badge'
-  const tooltip = `${resourceRef.kind}: ${resourceRef.namespace}/${resourceRef.name}`
+    : 'badge max-w-full min-w-0 inline-flex items-center text-left whitespace-nowrap'
+  const tooltip = resourceRef.namespace
+    ? `${resourceRef.kind}: ${resourceRef.namespace}/${resourceRef.name}`
+    : `${resourceRef.kind}: ${resourceRef.name}`
 
   if (resourceRef.state) {
     // Named by this resource's spec, but not readable by the viewer: show the
@@ -1405,6 +1417,7 @@ export function ResourceRefBadge({ resourceRef, onClick, wrapAtSeparator }: Reso
       <Tooltip content={tooltip} delay={150}>
         <button
           onClick={() => onClick(resourceRef)}
+          aria-label={tooltip}
           className={clsx(
             layoutClass,
             'hover:brightness-[0.92] dark:hover:brightness-125 transition-[filter]',
