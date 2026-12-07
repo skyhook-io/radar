@@ -149,7 +149,7 @@ const (
 	dcgmPresenceTagLabel         = "radar_dcgm_metric"
 	gpuMaxFreshSampleAge         = 5 * time.Minute
 	gpuWildcardPresenceMaxWindow = time.Hour
-	gpuPodBatchSize              = 50
+	gpuPodBatchSize              = 15
 	mibToBytes                   = 1024 * 1024
 )
 
@@ -624,9 +624,12 @@ type gpuInstantAtQuerier interface {
 }
 
 func queryGPUInstant(ctx context.Context, sq strictQuerier, expr string, opts gpuTelemetryOptions) (*prom.QueryResult, error) {
-	if opts.useRange && !opts.end.IsZero() {
-		if atQ, ok := sq.inner.(gpuInstantAtQuerier); ok {
+	if atQ, ok := sq.inner.(gpuInstantAtQuerier); ok {
+		if opts.useRange && !opts.end.IsZero() {
 			return requireComplete(atQ.QueryAt(ctx, expr, opts.end))
+		}
+		if !opts.useRange && !opts.now.IsZero() {
+			return requireComplete(atQ.QueryAt(ctx, expr, opts.now))
 		}
 	}
 	return sq.Query(ctx, expr)
@@ -685,12 +688,20 @@ func detectPresentDCGMMetrics(ctx context.Context, q strictQuerier, view ViewSco
 	// None of the 8 curated metrics exist; distinguish exporter_absent from an
 	// exporter running with only non-utilization DCGM_FI_* metrics. Cap the
 	// wildcard regex lookback so multi-day requests never scan weeks of TSDB.
+	// On range requests use absent_over_time instead of count_over_time because
+	// count_over_time strips __name__ and fails in Prometheus if two non-curated
+	// DCGM metrics share identical label sets.
 	scopeFilter := wildcardDCGMScopeFilter(view)
 	wildcardSel := withScope(`__name__=~"DCGM_FI_.*"`, scopeFilter)
-	expr := "count({" + wildcardSel + "})"
 	if wildcardWindow != "" {
-		expr = "count(count_over_time({" + wildcardSel + "}[" + wildcardWindow + "]))"
+		expr := "absent_over_time({" + wildcardSel + "}[" + wildcardWindow + "])"
+		wildRes, err := queryGPUInstant(ctx, q, expr, opts)
+		if err != nil {
+			return nil, false, err
+		}
+		return nil, len(wildRes.Series) == 0, nil
 	}
+	expr := "count({" + wildcardSel + "})"
 	wildRes, err := queryGPUInstant(ctx, q, expr, opts)
 	if err != nil {
 		return nil, false, err
@@ -698,7 +709,7 @@ func detectPresentDCGMMetrics(ctx context.Context, q strictQuerier, view ViewSco
 	return nil, len(wildRes.Series) > 0, nil
 }
 
-func queryTargetDCGMMetric(ctx context.Context, q seriesQuerier, metric, scopeFilter string, target GPUTarget, opts gpuTelemetryOptions) ([]prom.Series, error) {
+func queryTargetDCGMMetric(ctx context.Context, q strictQuerier, metric, scopeFilter string, target GPUTarget, opts gpuTelemetryOptions) ([]prom.Series, error) {
 	queries := buildCuratedDCGMQueries(metric, scopeFilter, target, opts.podScope)
 	var all []prom.Series
 	for _, expr := range queries {
@@ -707,7 +718,7 @@ func queryTargetDCGMMetric(ctx context.Context, q seriesQuerier, metric, scopeFi
 		if opts.useRange {
 			res, err = q.QueryRange(ctx, expr, opts.start, opts.end, opts.step)
 		} else {
-			res, err = q.Query(ctx, expr)
+			res, err = queryGPUInstant(ctx, q, expr, opts)
 		}
 		if err != nil {
 			return nil, err
@@ -795,13 +806,11 @@ func normalizeDCGMSeries(
 			}
 			node := extractDCGMNode(s.Labels, liveNodes)
 			if target.Scope == GPUTargetScopeNode {
-				if seriesMatchesNodeTarget(s.Labels, target.Name) {
-					node = target.Name
-				} else if node == "" {
+				if node == "" {
 					node = target.Name
 				} else if node != target.Name {
-					// Reject series belonging to a different node even if returned
-					// by a multi-branch selector or synthetic backend.
+					// Enforce one canonical node per series so conflicting labels
+					// never allow the same series to appear under two nodes.
 					continue
 				}
 			}
@@ -1057,6 +1066,10 @@ func buildGPUDeviceTelemetry(
 			dev.ComputeMetricName = latest.spec.name
 			dev.ComputeSchema = resolveAggregateSchema(computeSchemas)
 		}
+		// Keep summary attribution aligned with the summarized compute reading so
+		// a later framebuffer sample from a different Pod cannot misattribute it.
+		latestAttr = latest.attr
+		hasLatestAttr = true
 	}
 	if len(fbUsedPts) > 0 {
 		latestTS := maxMapKey(fbUsedPts)
@@ -1086,7 +1099,10 @@ func buildGPUDeviceTelemetry(
 	}
 
 	// Attribution & sharing honesty on latest device summary.
-	if hasLatestAttr {
+	latestUnauthorized := checkPodRBAC && hasLatestAttr &&
+		(latestAttr.pod != "" || latestAttr.namespace != "" || latestAttr.podUID != "") &&
+		(latestAttr.namespace == "" || !opts.canReadPod(latestAttr.namespace))
+	if hasLatestAttr && !latestUnauthorized {
 		dev.Labels = latestAttr.labels
 	}
 	if sharedPhysical {
@@ -1097,6 +1113,11 @@ func buildGPUDeviceTelemetry(
 		} else {
 			dev.CoResidentPods, dev.CoResidentWithheld = collectObservedCoResidentPods(rawObservedPods, opts.canReadPod)
 		}
+	} else if latestUnauthorized {
+		dev.PodAccessWithheld = true
+		dev.Provenance = GPUProvenanceDeviceOnly
+		dev.ReadingScope = GPUReadingScopeDevice
+		dev.DistinctPodUIDs = nil
 	} else if hasLatestAttr {
 		prov, mismatch := classifyAttribution(latestAttr, obs.node, liveNodes, cache)
 		dev.Provenance = prov
@@ -1552,8 +1573,17 @@ func detectDeviceSharingMode(
 	gpuPodsByNode map[string][]*corev1.Pod,
 	podCacheErr error,
 ) (GPUSharingMode, string, int, bool) {
-	// Strongest direct DCGM signal: MIG instance labels.
+	// Direct DCGM MIG slice labels: preserve MIG partition identity while still
+	// checking for MIG time-slicing / MPS sharing overlays on the slice.
 	if obs.migInstanceID != "" || obs.migComputeInstanceID != "" || obs.migProfile != "" {
+		if multiPodSameTS {
+			return GPUSharingMIG, "MIG slice is shared across multiple Pods. Readings are slice-scoped and never divided across co-resident Pods.", observedPhysicalOnNode, true
+		}
+		if cache != nil && cache.Nodes() != nil && obs.node != "" {
+			if node, err := cache.Nodes().Get(obs.node); err == nil && node != nil && nodeHasMIGTimeSlicing(node, obs.migProfile) {
+				return GPUSharingMIG, "MIG slice time-slicing or MPS sharing is active on this node. Readings are slice-scoped and never divided across co-resident Pods.", observedPhysicalOnNode, true
+			}
+		}
 		return GPUSharingMIG, "", observedPhysicalOnNode, false
 	}
 	if cache == nil || cache.Nodes() == nil || obs.node == "" {
@@ -1571,6 +1601,27 @@ func detectDeviceSharingMode(
 	}
 
 	return classifyNodeGPUSharing(node, observedPhysicalOnNode, multiPodSameTS, gpuPodsByNode[node.Name], podCacheErr)
+}
+
+func nodeHasMIGTimeSlicing(node *corev1.Node, migProfile string) bool {
+	strategy := strings.ToLower(strings.TrimSpace(node.Labels["nvidia.com/gpu.sharing-strategy"]))
+	if strategy == "time-slicing" || strategy == "mps" {
+		return true
+	}
+	if raw := strings.TrimSpace(node.Labels["nvidia.com/gpu.replicas"]); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 1 {
+			return true
+		}
+	}
+	if migProfile != "" {
+		key := "nvidia.com/mig-" + migProfile + ".replicas"
+		if raw := strings.TrimSpace(node.Labels[key]); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil && n > 1 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func classifyNodeGPUSharing(
@@ -1629,7 +1680,10 @@ func classifyNodeGPUSharing(
 	// count. Skip mixed-MIG nodes (which host MIG slices alongside whole GPUs)
 	// and ignore Pending Pods so neither causes a false time-slicing claim.
 	if podCacheErr != nil {
-		return GPUSharingUnknown, "Pod inventory unavailable; GPU sharing mode could not be verified.", physicalCount, false
+		return GPUSharingUnknown, "Cluster-wide Pod inventory unavailable; GPU sharing mode could not be verified.", physicalCount, false
+	}
+	if physicalCount == 0 && virtualCap > 0 {
+		return GPUSharingUnknown, "Physical GPU count unavailable on this node (missing nvidia.com/gpu.count label); GPU sharing mode could not be verified.", physicalCount, false
 	}
 	if physicalCount > 0 && !nodeHasMIGCapacity(node) {
 		var requestedPlainGPUs int64
@@ -1796,7 +1850,7 @@ func podRequestsAnyGPU(pod *corev1.Pod) bool {
 var errPodListerUnavailable = errors.New("pod lister unavailable")
 
 func indexGPUPodsByNode(cache *k8s.ResourceCache) (map[string][]*corev1.Pod, error) {
-	if cache == nil || cache.Pods() == nil {
+	if cache == nil || cache.Pods() == nil || !cache.KindCoversNamespace("pods", "") {
 		return nil, errPodListerUnavailable
 	}
 	allPods, err := cache.Pods().List(labels.Everything())
@@ -1918,18 +1972,6 @@ func liveNodeSet(cache *k8s.ResourceCache) map[string]bool {
 		out[n.Name] = true
 	}
 	return out
-}
-
-func seriesMatchesNodeTarget(lbls map[string]string, targetNode string) bool {
-	if targetNode == "" {
-		return false
-	}
-	for _, key := range []string{"hostname", "Hostname", "node", "kubernetes_node"} {
-		if strings.TrimSpace(lbls[key]) == targetNode {
-			return true
-		}
-	}
-	return false
 }
 
 func extractDCGMNode(lbls map[string]string, liveNodes map[string]bool) string {
