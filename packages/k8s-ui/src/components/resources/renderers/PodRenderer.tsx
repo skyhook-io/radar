@@ -63,12 +63,12 @@ function getRestartRecency(finishedAt: string | undefined, restarts: number): { 
   if (ms !== null) {
     let color = 'text-theme-text-tertiary'
     if (ms < 10 * 60 * 1000) color = 'text-red-400'
-    else if (ms < 60 * 60 * 1000) color = 'text-yellow-400'
+    else if (ms < 60 * 60 * 1000) color = 'text-amber-600 dark:text-yellow-400'
     const label = formatMsAgo(finishedAt!)
     return { color, label }
   }
 
-  return { color: restarts > 5 ? 'text-red-400' : 'text-yellow-400', label: null }
+  return { color: restarts > 5 ? 'text-red-400' : 'text-amber-600 dark:text-yellow-400', label: null }
 }
 
 function getRunDuration(startedAt: string, finishedAt: string): string | null {
@@ -811,7 +811,7 @@ export function PodRenderer({
                       </div>
                     )}
                     {restarts > 0 && (
-                      <div className={restarts > 5 ? 'text-red-400' : 'text-yellow-400'}>
+                      <div className={restarts > 5 ? 'text-red-400' : 'text-amber-600 dark:text-yellow-400'}>
                         Restarts: {restarts}
                       </div>
                     )}
@@ -982,7 +982,7 @@ export function PodRenderer({
                   )}
                   {/* Show last termination info if container restarted */}
                   {lastTermination && restarts > 0 && !currentTerminated && (
-                    <div className="text-amber-400/80 space-y-0.5">
+                    <div className="text-amber-600 dark:text-amber-400/80 space-y-0.5">
                       <div className="flex items-center gap-1">
                         <span className="font-medium">Last exit: {lastTermination.reason || 'Error'}</span>
                         {lastTermination.exitCode !== undefined && lastTermination.exitCode !== 0 && (
@@ -1177,7 +1177,7 @@ export function PodRenderer({
             <MetricsUnavailableNotice rawError={metricsHistory?.metricsUnavailableReason} diagnosis={metricsHistory?.metricsUnavailableDiagnosis} />
           )}
           {metricsHistory?.collectionError && (
-            <div className="mb-3 rounded-lg border border-yellow-500/30 bg-yellow-500/5 px-3 py-2 text-xs text-yellow-400">
+            <div className="mb-3 rounded-lg border border-yellow-500/30 bg-yellow-500/5 px-3 py-2 text-xs text-amber-600 dark:text-yellow-400">
               <span className="font-medium">{isTerminal ? 'Current cluster metrics collection error:' : 'Metrics collection error:'}</span>{' '}
               <span className="break-all">{metricsHistory.collectionError}</span>
             </div>

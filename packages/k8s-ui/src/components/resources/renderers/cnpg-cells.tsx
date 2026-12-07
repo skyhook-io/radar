@@ -76,7 +76,7 @@ export function CNPGClusterCell({ resource, column }: { resource: any; column: s
         <span
           className={clsx(
             'text-sm',
-            down ? 'text-red-400' : readyKnown && ready < desired ? 'text-yellow-400' : 'text-theme-text-secondary',
+            down ? 'text-red-400' : readyKnown && ready < desired ? 'text-amber-600 dark:text-yellow-400' : 'text-theme-text-secondary',
           )}
         >
           {instances}
@@ -258,7 +258,7 @@ export function CNPGScheduledBackupCell({ resource, column }: { resource: any; c
     case 'suspended': {
       const suspended = getCNPGScheduledBackupIsSuspended(resource)
       return (
-        <span className={clsx('text-sm', suspended ? 'text-yellow-400' : 'text-theme-text-tertiary')}>
+        <span className={clsx('text-sm', suspended ? 'text-amber-600 dark:text-yellow-400' : 'text-theme-text-tertiary')}>
           {suspended ? 'Yes' : '-'}
         </span>
       )

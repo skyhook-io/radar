@@ -59,7 +59,7 @@ export function PersistentVolumeRenderer({ data, onNavigate }: PersistentVolumeR
             value={
               <span className={clsx(
                 (phase === 'Bound' || phase === 'Available') && 'text-green-400',
-                phase === 'Released' && 'text-yellow-400',
+                phase === 'Released' && 'text-amber-600 dark:text-yellow-400',
                 phase === 'Failed' && 'text-red-400',
               )}>
                 {phase}

@@ -123,8 +123,8 @@ function CiliumRuleCard({ rule }: { rule: any }) {
     <div className="card-inner-lg">
       {authentication && (
         <div className="mb-2 flex items-center gap-1.5">
-          <Lock className="h-3 w-3 text-yellow-400" />
-          <span className="text-xs text-yellow-400">Authentication: {authentication.mode || 'required'}</span>
+          <Lock className="h-3 w-3 text-amber-600 dark:text-yellow-400" />
+          <span className="text-xs text-amber-600 dark:text-yellow-400">Authentication: {authentication.mode || 'required'}</span>
         </div>
       )}
 

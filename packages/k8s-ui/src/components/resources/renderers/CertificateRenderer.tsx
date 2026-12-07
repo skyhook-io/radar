@@ -64,7 +64,7 @@ export function CertificateRenderer({ data }: CertificateRendererProps) {
   const expiryTextColor = isExpired || expiresWithin7Days
     ? 'text-red-400'
     : expiresWithin30Days
-      ? 'text-yellow-400'
+      ? 'text-amber-600 dark:text-yellow-400'
       : 'text-green-400'
 
   return (

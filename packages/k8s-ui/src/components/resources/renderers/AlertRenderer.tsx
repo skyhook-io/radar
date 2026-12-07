@@ -53,14 +53,14 @@ export function AlertRenderer({ data }: AlertRendererProps) {
             <AlertTriangle
               className={clsx(
                 'w-4 h-4 mt-0.5 shrink-0',
-                problem.color === 'red' ? 'text-red-400' : 'text-yellow-400'
+                problem.color === 'red' ? 'text-red-400' : 'text-amber-600 dark:text-yellow-400'
               )}
             />
             <div className="flex-1 min-w-0">
               <div
                 className={clsx(
                   'text-sm font-medium',
-                  problem.color === 'red' ? 'text-red-400' : 'text-yellow-400'
+                  problem.color === 'red' ? 'text-red-400' : 'text-amber-600 dark:text-yellow-400'
                 )}
               >
                 {problem.color === 'red' ? 'Issue Detected' : 'Warning'}
@@ -68,7 +68,7 @@ export function AlertRenderer({ data }: AlertRendererProps) {
               <div
                 className={clsx(
                   'text-xs mt-1',
-                  problem.color === 'red' ? 'text-red-300/80' : 'text-yellow-300/80'
+                  problem.color === 'red' ? 'text-red-300/80' : 'text-amber-700/85 dark:text-yellow-300/80'
                 )}
               >
                 {problem.message}

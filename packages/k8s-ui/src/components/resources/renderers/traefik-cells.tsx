@@ -94,7 +94,7 @@ export function ServersTransportCell({ resource, column }: { resource: any; colu
     case 'insecure': {
       const insecure = getServersTransportInsecure(resource)
       return (
-        <span className={`text-sm ${insecure ? 'text-yellow-400' : 'text-theme-text-secondary'}`}>
+        <span className={`text-sm ${insecure ? 'text-amber-600 dark:text-yellow-400' : 'text-theme-text-secondary'}`}>
           {insecure ? 'Yes' : 'No'}
         </span>
       )

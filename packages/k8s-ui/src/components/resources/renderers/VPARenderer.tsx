@@ -82,7 +82,7 @@ export function VPARenderer({ data, onNavigate }: VPARendererProps) {
           <Property label="Update Mode" value={
             <span className={clsx(
               updateMode === 'Auto' && 'text-green-400',
-              updateMode === 'Recreate' && 'text-yellow-400',
+              updateMode === 'Recreate' && 'text-amber-600 dark:text-yellow-400',
               updateMode === 'Initial' && 'text-blue-400',
               updateMode === 'Off' && 'text-theme-text-tertiary',
             )}>

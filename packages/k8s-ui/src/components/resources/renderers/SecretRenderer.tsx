@@ -132,7 +132,7 @@ export function SecretRenderer({ data, relationships, onNavigate, certificateInf
       ) : reflectionSummary}
 
       {dataKeys.length > 0 && (
-        <div className="flex items-center gap-2 p-3 bg-amber-500/10 border border-amber-500/30 rounded text-amber-400 text-sm">
+        <div className="flex items-center gap-2 p-3 bg-amber-500/10 border border-amber-500/30 rounded text-amber-600 dark:text-amber-400 text-sm">
           <AlertTriangle className="w-4 h-4 flex-shrink-0" />
           <span>
             Secret values are sensitive. Reveal carefully — anyone who can see your
@@ -381,7 +381,7 @@ export function CertificateInfoSection({ cert, index, total, title: titleOverrid
           <span>
             {cert.issuer}
             {cert.selfSigned && (
-              <span className="ml-2 text-[10px] px-1 py-0.5 bg-yellow-500/10 text-yellow-400 rounded">self-signed</span>
+              <span className="ml-2 text-[10px] px-1 py-0.5 bg-yellow-500/10 text-amber-600 dark:text-yellow-400 rounded">self-signed</span>
             )}
           </span>
         } />

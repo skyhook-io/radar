@@ -104,7 +104,7 @@ export function ServiceAccountRenderer({
             label="Automount Token"
             value={
               <span
-                className={automountToken ? 'text-yellow-400' : 'text-green-400'}
+                className={automountToken ? 'text-amber-600 dark:text-yellow-400' : 'text-green-400'}
                 title={automountToken ? 'Token is automatically mounted in pods' : undefined}
               >
                 {automountToken ? 'Yes' : 'No'}

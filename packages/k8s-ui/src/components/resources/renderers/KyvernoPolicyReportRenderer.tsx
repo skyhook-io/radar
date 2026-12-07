@@ -204,7 +204,7 @@ export function PolicyReportRenderer({ data }: PolicyReportRendererProps) {
             <div className="flex gap-3 mt-1.5 text-[10px]">
               {summary.pass > 0 && <span className="text-green-400">Pass: {summary.pass}</span>}
               {summary.fail > 0 && <span className="text-red-400">Fail: {summary.fail}</span>}
-              {summary.warn > 0 && <span className="text-yellow-400">Warn: {summary.warn}</span>}
+              {summary.warn > 0 && <span className="text-amber-600 dark:text-yellow-400">Warn: {summary.warn}</span>}
               {summary.error > 0 && <span className="text-red-400">Error: {summary.error}</span>}
               {summary.skip > 0 && <span className="text-blue-400">Skip: {summary.skip}</span>}
             </div>

@@ -29,7 +29,7 @@ export function PriorityClassRenderer({ data }: PriorityClassRendererProps) {
             label="Preemption Policy"
             value={
               <span
-                className={preemptionPolicy === 'Never' ? 'text-green-400' : 'text-amber-400'}
+                className={preemptionPolicy === 'Never' ? 'text-green-400' : 'text-amber-600 dark:text-amber-400'}
                 title={
                   preemptionPolicy === 'Never'
                     ? 'Will wait in queue instead of preempting'

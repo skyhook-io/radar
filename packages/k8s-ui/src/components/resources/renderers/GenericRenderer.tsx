@@ -393,10 +393,10 @@ function GenericConditionsSection({ conditions, resource, folded }: { conditions
           const iconColor = {
             neutral: 'text-theme-text-tertiary',
             ok: 'text-green-400',
-            warning: 'text-yellow-400',
+            warning: 'text-amber-600 dark:text-yellow-400',
             fail: 'text-red-400',
             unclear: 'text-slate-400',
-            unknown: 'text-yellow-400',
+            unknown: 'text-amber-600 dark:text-yellow-400',
           }[tone]
           const chipRed = tone === 'fail' || tone === 'unclear'
 

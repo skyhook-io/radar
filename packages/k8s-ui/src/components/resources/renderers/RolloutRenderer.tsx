@@ -738,7 +738,7 @@ export function RolloutRenderer({ data, onNavigate, capabilities, onAction, pend
                   <span
                     className={clsx(
                       'ml-auto text-xs',
-                      run.metricsNotPassing > 0 ? 'text-amber-400' : 'text-theme-text-tertiary'
+                      run.metricsNotPassing > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-theme-text-tertiary'
                     )}
                   >
                     {run.metricsPassing}/{run.metricsTotal} passing

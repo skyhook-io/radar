@@ -83,7 +83,7 @@ export function PVCRenderer({ data, onNavigate, extraSections }: PVCRendererProp
             value={
               <span className={clsx(
                 phase === 'Bound' && 'text-green-400',
-                phase === 'Pending' && 'text-yellow-400',
+                phase === 'Pending' && 'text-amber-600 dark:text-yellow-400',
                 phase === 'Lost' && 'text-red-400',
               )}>
                 {phase}

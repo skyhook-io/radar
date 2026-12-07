@@ -27,7 +27,7 @@ export function TrivySeverityCell({ summary, column }: { summary: { critical: nu
     case 'high':
       return <span className={clsx('text-sm font-medium', summary.high > 0 ? 'text-orange-400' : 'text-theme-text-tertiary')}>{summary.high}</span>
     case 'medium':
-      return <span className={clsx('text-sm font-medium', summary.medium > 0 ? 'text-yellow-400' : 'text-theme-text-tertiary')}>{summary.medium}</span>
+      return <span className={clsx('text-sm font-medium', summary.medium > 0 ? 'text-yellow-600 dark:text-yellow-400' : 'text-theme-text-tertiary')}>{summary.medium}</span>
     case 'low':
       return <span className={clsx('text-sm font-medium', summary.low > 0 ? 'text-blue-400' : 'text-theme-text-tertiary')}>{summary.low}</span>
     default:

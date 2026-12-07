@@ -49,7 +49,7 @@ export function PolicyReportCell({ resource, column }: { resource: any; column: 
     }
     case 'warn': {
       const summary = getPolicyReportSummary(resource)
-      return <span className={clsx('text-sm', summary.warn > 0 ? 'text-yellow-400' : 'text-theme-text-tertiary')}>{summary.warn}</span>
+      return <span className={clsx('text-sm', summary.warn > 0 ? 'text-amber-600 dark:text-yellow-400' : 'text-theme-text-tertiary')}>{summary.warn}</span>
     }
     case 'error': {
       const summary = getPolicyReportSummary(resource)

@@ -27,7 +27,7 @@ export function LeaseRenderer({ data }: LeaseRendererProps) {
     : isStale
       ? 'text-red-400'
       : ageRatio > 0.75
-        ? 'text-amber-400'
+        ? 'text-amber-600 dark:text-amber-400'
         : 'text-green-400'
 
   return (

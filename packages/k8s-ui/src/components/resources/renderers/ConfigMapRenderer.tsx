@@ -125,7 +125,7 @@ export function ConfigMapRenderer({ data, relationships, onNavigate }: ConfigMap
       <ReflectorSection data={data} reflection={relationships?.reflection} onNavigate={onNavigate} />
 
       {data.immutable && (
-        <div className="flex items-center gap-2 p-3 bg-yellow-500/10 border border-yellow-500/30 rounded text-yellow-400 text-sm">
+        <div className="flex items-center gap-2 p-3 bg-yellow-500/10 border border-yellow-500/30 rounded text-amber-600 dark:text-yellow-400 text-sm">
           <AlertTriangle className="w-4 h-4" />
           Immutable ConfigMap
         </div>
