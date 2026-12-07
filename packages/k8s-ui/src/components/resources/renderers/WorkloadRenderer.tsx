@@ -25,6 +25,7 @@ import { WorkloadRolloutNotice } from '../../workload/WorkloadRolloutNotice'
 import { ReviewedActionDialog, useReviewedActionSession } from '../../shared/ReviewedActionDialog'
 import { apiVersionToGroup } from '../../../utils/navigation'
 import { deriveResourceActionId, resolveReviewedActionMode } from '../../../utils/resource-actions'
+import { SEVERITY_TEXT } from '../../../utils/badge-colors'
 import { resourceKey } from '../../../utils/resource-refs'
 
 export interface ScalerDiagnosis {
@@ -299,9 +300,13 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
     </>
   )
 
+  const suppressStalledNotice = operationalIssuesShown && displayedActivity.phase === 'stalled'
+
   return (
     <>
-      {(!hasProblems || displayedActivity.phase === 'stalled') && <WorkloadRolloutNotice activity={displayedActivity} className="mb-4" />}
+      {(!hasProblems || displayedActivity.phase === 'stalled') && !suppressStalledNotice && (
+        <WorkloadRolloutNotice activity={displayedActivity} className="mb-4" />
+      )}
 
       {/* Problems alert - shown at top when there are real issues */}
       {hasProblems && (
@@ -323,75 +328,113 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
         </AlertBanner>
       )}
 
-      <Section title="Status" icon={Server}>
-        <PropertyList>
-          {isDaemonSet ? (
-            <>
-              <Property label="Desired" value={status.desiredNumberScheduled} />
-              <Property label="Current" value={status.currentNumberScheduled} />
-              <Property label="Ready" value={status.numberReady} />
-              <Property label="Up-to-date" value={status.updatedNumberScheduled} />
-              <Property label="Available" value={status.numberAvailable} />
-            </>
-          ) : (
-            <>
-              <Property label="Replicas" value={`${status.readyReplicas || 0}/${spec.replicas ?? 1}`} />
-              {scaleBlockedBy && scaleBlockedBy.length > 0 && (
-                <Property
-                  label="Controlled by"
-                  value={
-                    <div className="flex flex-wrap gap-1">
-                      {scaleBlockedBy.map((ref) => (
-                        <ResourceRefBadge key={`${ref.kind}/${ref.namespace}/${ref.name}`} resourceRef={ref} onClick={onNavigate} wrapAtSeparator />
-                      ))}
-                      {scalerDiagnostics && scalerDiagnostics.length > 0 && (
-                        <div className="mt-1 w-full space-y-1">
-                          {scalerDiagnostics.map((entry) => (
-                            <ScalerDiagnosisRow key={`${entry.ref.kind}/${entry.ref.namespace}/${entry.ref.name}`} entry={entry} />
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  }
-                />
+      <Section title="Status" icon={Server} contentClassName="">
+        <div className="space-y-2.5">
+          <div className={clsx('grid gap-2', isDaemonSet ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3')}>
+            {isDaemonSet ? (
+              <>
+                <div className="card-inner">
+                  <div className="text-[11px] text-theme-text-tertiary">Ready</div>
+                  <div className="mt-0.5 text-sm font-semibold tabular-nums text-theme-text-primary">
+                    {status.numberReady ?? 0}/{status.desiredNumberScheduled ?? 0}
+                  </div>
+                </div>
+                <div className="card-inner">
+                  <div className="text-[11px] text-theme-text-tertiary">Current</div>
+                  <div className="mt-0.5 text-sm font-semibold tabular-nums text-theme-text-primary">
+                    {status.currentNumberScheduled ?? 0}
+                  </div>
+                </div>
+                <div className="card-inner">
+                  <div className="text-[11px] text-theme-text-tertiary">Up-to-date</div>
+                  <div className="mt-0.5 text-sm font-semibold tabular-nums text-theme-text-primary">
+                    {status.updatedNumberScheduled ?? 0}
+                  </div>
+                </div>
+                <div className="card-inner">
+                  <div className="text-[11px] text-theme-text-tertiary">Available</div>
+                  <div className="mt-0.5 text-sm font-semibold tabular-nums text-theme-text-primary">
+                    {status.numberAvailable ?? 0}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="card-inner">
+                  <div className="text-[11px] text-theme-text-tertiary">Ready</div>
+                  <div className="mt-0.5 text-sm font-semibold tabular-nums text-theme-text-primary">
+                    {status.readyReplicas ?? 0}/{spec.replicas ?? 1}
+                  </div>
+                </div>
+                <div className="card-inner">
+                  <div className="text-[11px] text-theme-text-tertiary">Updated</div>
+                  <div className="mt-0.5 text-sm font-semibold tabular-nums text-theme-text-primary">
+                    {status.updatedReplicas ?? 0}
+                  </div>
+                </div>
+                <div className="card-inner">
+                  <div className="text-[11px] text-theme-text-tertiary">Available</div>
+                  <div className="mt-0.5 flex items-baseline gap-1.5 text-sm font-semibold tabular-nums text-theme-text-primary">
+                    <span>{status.availableReplicas ?? 0}</span>
+                    {(status.unavailableReplicas ?? 0) > 0 && (
+                      <span className={clsx('text-[11px] font-medium', SEVERITY_TEXT.error)}>
+                        ({status.unavailableReplicas} unavail)
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+          {!isDaemonSet && scaleBlockedBy && scaleBlockedBy.length > 0 && (
+            <div className="card-inner space-y-1">
+              <div className="text-[11px] text-theme-text-tertiary">Controlled by</div>
+              <div className="flex flex-wrap gap-1">
+                {scaleBlockedBy.map((ref) => (
+                  <ResourceRefBadge key={`${ref.kind}/${ref.namespace}/${ref.name}`} resourceRef={ref} onClick={onNavigate} wrapAtSeparator />
+                ))}
+              </div>
+              {scalerDiagnostics && scalerDiagnostics.length > 0 && (
+                <div className="pt-1 space-y-1">
+                  {scalerDiagnostics.map((entry) => (
+                    <ScalerDiagnosisRow key={`${entry.ref.kind}/${entry.ref.namespace}/${entry.ref.name}`} entry={entry} />
+                  ))}
+                </div>
               )}
-              <Property label="Updated" value={status.updatedReplicas} />
-              <Property label="Available" value={status.availableReplicas} />
-              <Property label="Unavailable" value={status.unavailableReplicas} />
-            </>
+            </div>
           )}
-        </PropertyList>
-        <div className="mt-3 pt-3 border-t border-theme-border flex items-center gap-2">
-          {onViewPods && (
-            <button
-              onClick={onViewPods}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-400 hover:text-blue-300 bg-blue-500/10 hover:bg-blue-500/20 border border-blue-500/30 rounded transition-colors"
-            >
-              <ExternalLink className="w-3 h-3" />
-              View Managed Pods
-            </button>
-          )}
-          {isScalable ? (
-            <button
-              onClick={openScaleDialog}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 rounded transition-colors"
-            >
-              <Scale className="w-3 h-3" />
-              Scale
-            </button>
-          ) : isScalableKind && hasScaleAction && scaleDisabledReason ? (
-            <Tooltip content={scaleDisabledReason}>
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            {onViewPods && (
               <button
-                type="button"
-                disabled
-                aria-label={!isScaleBlocked && scaleDeniedReason ? `Can't scale: ${scaleDeniedReason}` : scaleDisabledReason}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-theme-text-tertiary bg-theme-elevated border border-theme-border rounded cursor-not-allowed"
+                onClick={onViewPods}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-accent-text bg-accent-muted hover:bg-theme-hover border border-theme-border rounded-md transition-colors"
+              >
+                <ExternalLink className="w-3 h-3" />
+                View Pods
+              </button>
+            )}
+            {isScalable ? (
+              <button
+                onClick={openScaleDialog}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-theme-text-primary bg-theme-elevated hover:bg-theme-hover border border-theme-border rounded-md transition-colors"
               >
                 <Scale className="w-3 h-3" />
                 Scale
               </button>
-            </Tooltip>
-          ) : null}
+            ) : isScalableKind && hasScaleAction && scaleDisabledReason ? (
+              <Tooltip content={scaleDisabledReason}>
+                <button
+                  type="button"
+                  disabled
+                  aria-label={!isScaleBlocked && scaleDeniedReason ? `Can't scale: ${scaleDeniedReason}` : scaleDisabledReason}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-theme-text-tertiary bg-theme-elevated border border-theme-border rounded-md cursor-not-allowed"
+                >
+                  <Scale className="w-3 h-3" />
+                  Scale
+                </button>
+              </Tooltip>
+            ) : null}
+          </div>
         </div>
       </Section>
 

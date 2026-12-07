@@ -73,6 +73,7 @@ import { ApplicationCostTab } from "../cost/ApplicationCostTab";
 import { ArgoSyncDetails } from "./ArgoSyncDetails";
 import { WorkloadRevisionsButton } from "../workload/WorkloadRevisionsButton";
 import { useTimelineRetentionNote } from "../../context/TimelineCustomization";
+import { useIsFeatureDisabled } from "../../context/NavCustomization";
 import { isOpenCostWorkloadKind } from "../cost/kinds";
 
 const CODE_HISTORY_KINDS = new Set(["Deployment", "StatefulSet", "DaemonSet"]);
@@ -304,7 +305,9 @@ function AppDetailRoute({
   const selectedRouteView = appDeploysAlias ? "deploys" : parseApplicationView(viewParam);
   const selectedView: ApplicationView =
     selectedRouteView === "cost" ? "overview" : selectedRouteView;
+  const costDisabled = useIsFeatureDisabled("cost");
   const applicationCostAvailable =
+    !costDisabled &&
     !singleWorkloadKey &&
     appWorkloads.some((workload) => isOpenCostWorkloadKind(workload.kind));
   const applicationCostSelected =

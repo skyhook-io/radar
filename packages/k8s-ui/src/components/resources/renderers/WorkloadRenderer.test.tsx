@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
 import { WorkloadRenderer } from './WorkloadRenderer'
+import { OperationalIssuesShownContext } from '../../ui/drawer-components'
 
 const deployment = {
   metadata: { name: 'api', namespace: 'prod' },
@@ -212,5 +213,52 @@ describe('WorkloadRenderer', () => {
     expect(html).toContain('Pinned')
     expect(html).toContain('Fixed at 3 replicas')
     expect(html).not.toContain('fixed replica count')
+  })
+
+  it('suppresses stalled rollout alert when Operational Issues already owns problem presentation, while keeping active progress visible', () => {
+    const stalledHtml = renderToString(
+      <OperationalIssuesShownContext.Provider value={true}>
+        <WorkloadRenderer
+          kind="deployments"
+          data={{
+            ...deployment,
+            metadata: { ...deployment.metadata, generation: 2 },
+            status: {
+              observedGeneration: 2,
+              replicas: 4,
+              readyReplicas: 2,
+              availableReplicas: 2,
+              unavailableReplicas: 1,
+              updatedReplicas: 1,
+              conditions: [{ type: 'Progressing', status: 'False', message: 'Progress deadline exceeded' }],
+            },
+          }}
+          workloadPods={[{
+            name: 'api-new-revision',
+            containers: ['api'],
+            ready: false,
+            healthLevel: 'unhealthy',
+            reason: 'ImagePullBackOff',
+            updatedRevision: true,
+          }]}
+        />
+      </OperationalIssuesShownContext.Provider>,
+    )
+    expect(stalledHtml).not.toContain('New revision cannot start')
+    expect(stalledHtml).not.toContain('Issues Detected')
+
+    const progressingHtml = renderToString(
+      <OperationalIssuesShownContext.Provider value={true}>
+        <WorkloadRenderer
+          kind="deployments"
+          data={{
+            ...deployment,
+            metadata: { ...deployment.metadata, generation: 2 },
+            status: { observedGeneration: 2, replicas: 4, readyReplicas: 4, availableReplicas: 4, updatedReplicas: 2 },
+          }}
+        />
+      </OperationalIssuesShownContext.Provider>,
+    )
+    expect(progressingHtml).toContain('Rolling out')
   })
 })

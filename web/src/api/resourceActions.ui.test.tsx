@@ -401,58 +401,119 @@ describe('D4 resource actions UI regression journeys', () => {
     expect(legacyTrigger).not.toHaveBeenCalled()
   })
 
-  it('Deployment Rollback uses one D4 ActionConfirmDialog while StatefulSet Rollback stays on legacy path', async () => {
+  it('Deployment, StatefulSet, and DaemonSet rollbacks use D4 dialog while Rollouts and unadvertised actions stay legacy', async () => {
     seedD4()
     const legacyRollback = vi.fn()
-    stubFetch(({ url, body }) => {
-      if (url.endsWith('/apps/Deployment/rollback/preview')) {
-        return Response.json(
-          makePreview('apps/Deployment/rollback', {
-            summary: 'Roll back Deployment prod/web to revision #1.',
-            changes: [{
-              object: { apiVersion: 'apps/v1', kind: 'Deployment', namespace: 'prod', name: 'web', uid: 'uid-1' },
-              changeType: 'update',
-              deltas: [{ path: '/spec/template/spec/containers/0/image', before: 'app:v2', after: 'app:v1' }],
-            }],
-          }),
-        )
-      }
-      if (url.endsWith('/apps/Deployment/rollback/execute')) return Response.json({ executionId: body?.executionId, outcome: 'applied' })
-      return Response.json({})
-    })
-
     const revisions = [
       { number: 2, createdAt: '2026-11-29T10:00:00Z', image: 'app:v2', isCurrent: true, replicas: 2 },
       { number: 1, createdAt: '2026-11-28T10:00:00Z', image: 'app:v1', isCurrent: false, replicas: 0 },
     ]
+    const reviewedTargets = [
+      {
+        kind: 'deployments',
+        dataKind: 'Deployment',
+        group: 'apps',
+        apiVersion: 'apps/v1',
+        name: 'web',
+        uid: 'uid-1',
+        actionId: 'apps/Deployment/rollback',
+      },
+      {
+        kind: 'statefulsets',
+        dataKind: 'StatefulSet',
+        group: 'apps',
+        apiVersion: 'apps/v1',
+        name: 'db',
+        uid: 'uid-2',
+        actionId: 'apps/StatefulSet/rollback',
+      },
+      {
+        kind: 'daemonsets',
+        dataKind: 'DaemonSet',
+        group: 'apps',
+        apiVersion: 'apps/v1',
+        name: 'agent',
+        uid: 'uid-3',
+        actionId: 'apps/DaemonSet/rollback',
+      },
+    ]
 
+    for (const target of reviewedTargets) {
+      calls.length = 0
+      stubFetch(({ url, body }) => {
+        if (url.endsWith(`/${target.actionId}/preview`)) {
+          return Response.json(
+            makePreview(target.actionId, {
+              target: { namespace: 'prod', name: target.name, uid: target.uid, apiVersion: target.apiVersion },
+              summary: `Roll back ${target.dataKind} prod/${target.name} to revision #1.`,
+              changes: [{
+                object: { apiVersion: target.apiVersion, kind: target.dataKind, namespace: 'prod', name: target.name, uid: target.uid },
+                changeType: 'update',
+                deltas: [{ path: '/spec/template/spec/containers/0/image', before: 'app:v2', after: 'app:v1' }],
+              }],
+            }),
+          )
+        }
+        if (url.endsWith(`/${target.actionId}/execute`)) return Response.json({ executionId: body?.executionId, outcome: 'applied' })
+        return Response.json({})
+      })
+
+      await render(
+        <ActionsBarHarness
+          resource={{ kind: target.kind, group: target.group, namespace: 'prod', name: target.name }}
+          data={{ apiVersion: target.apiVersion, kind: target.dataKind, metadata: { name: target.name, namespace: 'prod', uid: target.uid }, spec: { template: {} } }}
+          revisions={revisions}
+          onRollback={legacyRollback}
+        />,
+      )
+      await act(async () => buttonByText('Rollback')!.click())
+      await act(async () => buttonByText('Rollback')!.click())
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain(`Roll back ${target.dataKind} prod/${target.name} to revision #1.`)
+        expect(document.body.textContent).toContain('app:v2')
+        expect(document.body.textContent).toContain('app:v1')
+      })
+      expect(buttonByText('Confirm')).toBeUndefined()
+
+      await act(async () => buttonByText('Rollback')!.click())
+      await vi.waitFor(() => {
+        expect(calls.map((c) => c.url)).toEqual([
+          `/api/resource-actions/${target.actionId}/preview`,
+          `/api/resource-actions/${target.actionId}/execute`,
+        ])
+        expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(0)
+      })
+      expect(calls[0].body).toEqual({ target: { namespace: 'prod', name: target.name }, parameters: { revision: 1 } })
+      expect(legacyRollback).not.toHaveBeenCalled()
+    }
+
+    // Argo Rollouts stay on the legacy inline confirm path even when the server advertises argoproj.io/Rollout/rollback.
+    seedD4([...Object.values(RESOURCE_ACTION_IDS), 'argoproj.io/Rollout/rollback'])
+    calls.length = 0
     await render(
       <ActionsBarHarness
-        resource={{ kind: 'deployments', group: 'apps', namespace: 'prod', name: 'web' }}
-        data={DEPLOYMENT_DATA}
+        resource={{ kind: 'rollouts', group: 'argoproj.io', namespace: 'prod', name: 'checkout' }}
+        data={{
+          apiVersion: 'argoproj.io/v1alpha1',
+          kind: 'Rollout',
+          metadata: { name: 'checkout', namespace: 'prod', uid: 'uid-4' },
+          spec: { template: {} },
+        }}
         revisions={revisions}
         onRollback={legacyRollback}
       />,
     )
     await act(async () => buttonByText('Rollback')!.click())
     await act(async () => buttonByText('Rollback')!.click())
-    await vi.waitFor(() => {
-      expect(document.body.textContent).toContain('Roll back Deployment prod/web to revision #1.')
-      expect(document.body.textContent).toContain('app:v2')
-      expect(document.body.textContent).toContain('app:v1')
-    })
-    expect(buttonByText('Confirm')).toBeUndefined()
+    expect(buttonByText('Confirm')).toBeDefined()
+    await act(async () => buttonByText('Confirm')!.click())
+    expect(legacyRollback).toHaveBeenCalledWith({ kind: 'rollouts', namespace: 'prod', name: 'checkout', revision: 1 }, expect.any(Object))
+    expect(calls).toHaveLength(0)
 
-    await act(async () => buttonByText('Rollback')!.click())
-    await vi.waitFor(() => {
-      expect(calls.map((c) => c.url)).toEqual([
-        '/api/resource-actions/apps/Deployment/rollback/preview',
-        '/api/resource-actions/apps/Deployment/rollback/execute',
-      ])
-    })
-    expect(calls[0].body).toEqual({ target: { namespace: 'prod', name: 'web' }, parameters: { revision: 1 } })
-    expect(legacyRollback).not.toHaveBeenCalled()
-
+    // Version skew: older Radar with resourceActions enabled but without the newer rollback action IDs falls back cleanly.
+    seedD4([RESOURCE_ACTION_IDS.deploymentRollback])
+    legacyRollback.mockClear()
+    calls.length = 0
     await render(
       <ActionsBarHarness
         resource={{ kind: 'statefulsets', group: 'apps', namespace: 'prod', name: 'db' }}
@@ -466,6 +527,7 @@ describe('D4 resource actions UI regression journeys', () => {
     expect(buttonByText('Confirm')).toBeDefined()
     await act(async () => buttonByText('Confirm')!.click())
     expect(legacyRollback).toHaveBeenCalledWith({ kind: 'statefulsets', namespace: 'prod', name: 'db', revision: 1 }, expect.any(Object))
+    expect(calls).toHaveLength(0)
   })
 
   it('Older Radar without resourceActions uses legacy paths cleanly (including editable CronJob trigger)', async () => {

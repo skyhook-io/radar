@@ -22,6 +22,7 @@ import { TimelineView } from './components/timeline/TimelineView'
 import { ResourcesView } from './components/resources/ResourcesView'
 import { serializeColumnFilters } from './components/resources/resource-utils'
 import { ResourceDetailDrawer } from './components/resources/ResourceDetailDrawer'
+import { DrawerHostProvider } from './context/DrawerHost'
 import { WorkloadViewRoute } from './components/workload/WorkloadView'
 import { CompareViewRoute } from './components/compare/CompareViewRoute'
 import { HelmView } from './components/helm/HelmView'
@@ -43,6 +44,7 @@ import { ContextSwitcher } from './components/ContextSwitcher'
 import { useContextSwitchFlow, useContextSwitchOutcome } from './components/useContextSwitchFlow'
 import { NamespaceSwitcher, type NamespaceSwitcherHandle } from './components/NamespaceSwitcher'
 import { CloudFunnelButton } from './components/CloudFunnelButton'
+import { resolveFleetTakeovers } from './utils/fleetTakeovers'
 import { useNavCustomization } from './context/NavCustomization'
 import { PrimaryNavRail } from './components/nav/PrimaryNavRail'
 import { resourceExpandedPath, resourceKindListNamespaceFilterTooltip, resourceKindListTitle, useResourceHostFeatures } from './integrations/resourceHosts'
@@ -96,7 +98,8 @@ import { Tooltip } from './components/ui/Tooltip'
 import { LargeClusterNamespacePicker } from './components/shared/LargeClusterNamespacePicker'
 import { SettingsDialog, type SettingsSectionId } from './components/settings/SettingsDialog'
 
-import type { APIResource, TopologyNode, GroupingMode, MainView, SelectedResource, SelectedHelmRelease, NodeKind, TopologyMode, Topology, K8sEvent } from './types'
+import type { APIResource, TopologyNode, GroupingMode, SelectedResource, SelectedHelmRelease, NodeKind, TopologyMode, Topology, K8sEvent } from './types'
+import { VIEW_SHORTCUT_KEYS, viewShortcutViews, type AppMainView } from './utils/viewShortcuts'
 import { createViewMemory } from './utils/viewMemory'
 import { createKindFilterStore } from './utils/kindFilterStore'
 import { kindToPluralWithGroup, pluralToKind, openExternal, apiVersionToGroup, relatedResourcePath, searchHitToSelectedResource, withCrossViewParams, writeViewParams, CROSS_VIEW_PARAMS, namespacesFromSearch } from './utils/navigation'
@@ -152,7 +155,7 @@ const FLEET_MODE_KINDS = new Set<NodeKind>([
 
 // Convert API resource name back to topology node ID prefix
 // Extended MainView type that includes traffic and cost
-type ExtendedMainView = MainView | 'traffic' | 'cost' | 'capacity' | 'cnpg' | 'velero' | 'substrate' | 'agent-sandbox' | 'kagent' | 'workload' | 'checks' | 'gitops' | 'compare' | 'helmCompare' | 'issues' | 'applications' | 'investigations'
+type ExtendedMainView = AppMainView
 
 // Views that have been laid out for phone width (640px and below). The rest
 // keep their desktop width on a phone and scroll sideways; add a view here in
@@ -384,6 +387,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const capabilities = useCapabilitiesContext()
   const openLocalTerminal = useOpenLocalTerminal()
   const navCustomization = useNavCustomization()
+  const checksDisabled = navCustomization.disabledFeatures?.includes('checks') ?? false
+  const trafficDisabled = navCustomization.disabledFeatures?.includes('traffic') ?? false
   // The AI panel is an absolute slot in the body frame (the column under the header):
   // it reserves a right gutter on the CONTENT only, so the navbar + nav rail stay
   // static. contentGutter is the docked panel width (0 when closed/overlay/maximized).
@@ -410,15 +415,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // callbacks aren't guaranteed idempotent (scope / flags / signed URLs can
   // shift between calls). undefined = not taken over → Radar renders the view
   // itself.
-  const takeover = useMemo(
-    () => ({
-      issues: navCustomization.fleetTakeoverHref?.('issues'),
-      gitops: navCustomization.fleetTakeoverHref?.('gitops'),
-      checks: navCustomization.fleetTakeoverHref?.('checks'),
-      certs: navCustomization.fleetTakeoverHref?.('certs'),
-    }),
-    [navCustomization],
-  )
+  const takeover = useMemo(() => resolveFleetTakeovers(navCustomization), [navCustomization])
   const rightsizingTakeover = useMemo(
     () => isRightsizingScanPath(location.pathname)
       ? navCustomization.fleetTakeoverHref?.('rightsizing', location.search)
@@ -428,6 +425,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const { pinned: navRailPinned, togglePinned: toggleNavRailPinned } = useNavRailPinned()
   const embedded = navCustomization.embedded === true
   const showNavRail = !embedded
+  // Drawers a screen opens itself (an Agent Substrate actor's) render in the same column as the
+  // resource drawer, with its header height and docked-panel inset.
+  const [drawerColumn, setDrawerColumn] = useState<HTMLDivElement | null>(null)
+  const drawerHost = useMemo(() => ({ element: drawerColumn, headerHeight: embedded ? 0 : undefined, rightInset: contentGutter }), [drawerColumn, embedded, contentGutter])
   // Force the slim rail on narrow windows: a pinned 176px rail needs viewport
   // ≥976 to keep content above its ~800px floor (collapsed needs only ≥856).
   // Below 976 we render collapsed regardless of the pin preference — a
@@ -975,24 +976,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
   const contextSwitcherRef = useRef<ContextSwitcherHandle>(null)
 
-  // View switching keyboard shortcuts
-  // `g`+mnemonic sequences cover every view. Numeric 1–N can't: there are 11
-  // views and only 9 single digits, so `10`/`11` never match a keypress (a
-  // KeyboardEvent.key is one character). `g`-prefixed mnemonics scale, are the
-  // GitHub/Linear convention, and their second keys are all distinct (no clash
-  // with the scoped `g g` table shortcut). The letters are fixed regardless of
-  // position, so reordering the rail never changes a shortcut.
-  const VIEW_SHORTCUT_KEYS: Record<ExtendedMainView, string> = {
-    home: 'g h', resources: 'g r', issues: 'g i', topology: 'g t',
-    applications: 'g a', timeline: 'g l', traffic: 'g f', helm: 'g m',
-    gitops: 'g o', checks: 'g u', cost: 'g c', capacity: 'g p',
-    // Non-rail views (reachable via deep links / actions, not the rail) get no
-    // dedicated mnemonic — listed for exhaustiveness so the type stays total.
-    workload: '', compare: '', helmCompare: '', investigations: '', cnpg: '', velero: '', substrate: '', 'agent-sandbox': '', kagent: '',
-  }
-  const views = Object.keys(VIEW_SHORTCUT_KEYS).filter(
-    (v): v is ExtendedMainView => VIEW_SHORTCUT_KEYS[v as ExtendedMainView] !== '',
-  )
+  // View switching keyboard shortcuts (see VIEW_SHORTCUT_KEYS in utils/viewShortcuts.ts)
+  const views = viewShortcutViews(VIEW_SHORTCUT_KEYS, navCustomization.disabledFeatures)
   useRegisterShortcuts([
     ...views.map((view) => ({
       id: `view-${view}`,
@@ -1948,10 +1933,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // Only badge-worthy findings, small next to the full scan (they grow with
   // broken references, not with the cluster), so they stay loaded app-wide: a
   // view that badges resources has them on arrival.
-  const audit = useAuditBadges(namespaces)
+  const audit = useAuditBadges(namespaces, { enabled: !checksDisabled })
   const auditSeverityMap = useMemo(
-    () => buildAuditSeverityMap(audit.data?.findings, audit.data?.checks),
-    [audit.data?.findings, audit.data?.checks],
+    () => (checksDisabled ? new Map() : buildAuditSeverityMap(audit.data?.findings, audit.data?.checks)),
+    [checksDisabled, audit.data?.findings, audit.data?.checks],
   )
   const topologyWithAudit = useMemo((): Topology | null => {
     if (!filteredTopology) return null
@@ -2023,6 +2008,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   return (
     <TimelineNavigationProvider value={timelineEventLinks}>
     <PortForwardProvider>
+    <DrawerHostProvider value={drawerHost}>
     {/* Preserve the ~800px content floor: the rail is a fixed-width sibling, so
         the outer minimum must include it (176px pinned / 56px collapsed) or the
         content column (min-w-0, shrinkable) would fall below the old desktop
@@ -2056,7 +2042,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           span the content area AFTER the rail rather than the full viewport
           under it. Horizontal clipping keeps translated-offscreen drawers from
           contributing document overflow. `fixed` splashes are unaffected. */}
-      <div className="relative flex flex-col flex-1 min-w-0 h-full overflow-x-clip">
+      <div ref={setDrawerColumn} className="relative flex flex-col flex-1 min-w-0 h-full overflow-x-clip">
       {/* Header — suppressed in chromeless embed; the host owns the chrome.
           @container: the header's responsive layout keys off its OWN width (≈ viewport
           − nav rail), not the viewport, so it collapses gracefully on narrow windows.
@@ -2064,10 +2050,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           navbar is never squeezed by it — these thresholds react to real window width. */}
       {!embedded && (
       <header className="@container relative z-50 flex items-center justify-between px-4 py-2 bg-theme-base/90 backdrop-blur-sm border-b border-theme-border/50">
-        {/* Fixed width keeps the omnibar steady as cluster and namespace names change. */}
-        <div className="flex items-center gap-4 shrink-0 w-[492px]">
+        {/* The reserved width keeps search steady as cluster and namespace names change. */}
+        <div className="flex w-[492px] min-w-0 items-center gap-4">
           <div className="flex items-center gap-2 min-w-0 flex-1">
-            <ScopePill>
+            <ScopePill className="min-w-0 shrink! [&>*]:min-w-0">
               <ContextSwitcher ref={contextSwitcherRef} variant="segment" />
               <NamespaceSwitcher
                 key={namespacePickerFlash}
@@ -2079,15 +2065,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                 onApply={mainView === 'issues' ? clearLinkedIssue : undefined}
               />
             </ScopePill>
-            {/* Connection status — a fixed-size dot (state in the tooltip), an
-                optional reconnect button, and when the header is wide enough
-                (xl+), a label. The label is nowrap and unbounded: it overflows
-                the fixed left column into the empty gap before the centered
-                search box rather than shifting anything (the dot + pill are
-                shrink-0, so layout stays put — the search box never moves).
-                Where the gap is smaller than the label, its tail tucks under
-                the omnibar's solid background. Below xl it's the dot alone
-                unless reconnect is available. */}
+            {/* Connection status: a fixed-size dot (state in the tooltip), an
+                optional reconnect button, and at xl+ a label. The label is
+                zero-width and nowrap, so it overflows into the empty gap before
+                the centered search box without shifting or squeezing anything;
+                where the gap is smaller, its tail tucks under the search box,
+                which comes later in the DOM. Below xl it's the dot alone unless
+                reconnect is available. */}
             <div className="ml-1 flex items-center gap-1.5 shrink-0">
               <Tooltip
                 content={headerConnectionLabel}
@@ -2106,12 +2090,6 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                   }`}
                 />
               </Tooltip>
-              {headerConnectionDisplayLabel && (
-                <span className="hidden xl:flex items-center gap-1.5 whitespace-nowrap text-[11px] text-theme-text-tertiary">
-                  {showClusterWarmupLabel && <Loader2 className="w-3 h-3 animate-spin" />}
-                  {headerConnectionDisplayLabel}
-                </span>
-              )}
               {showHeaderReconnect && connection.errorType !== 'switch-stopped' && (
                 <Tooltip content="Reconnect" delay={100} position="bottom">
                   <button
@@ -2125,20 +2103,20 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                   </button>
                 </Tooltip>
               )}
+              {/* Zero width: the label runs into the gap instead of taking room from the scope pill. */}
+              {headerConnectionDisplayLabel && (
+                <span className="hidden xl:flex w-0 items-center gap-1.5 whitespace-nowrap text-[11px] text-theme-text-tertiary">
+                  {showClusterWarmupLabel && <Loader2 className="w-3 h-3 shrink-0 animate-spin" />}
+                  {headerConnectionDisplayLabel}
+                </span>
+              )}
             </div>
             {/* Port forwards indicator — shown only when sessions exist */}
             <PortForwardIndicator />
           </div>
         </div>
 
-        {/* Center: omnibar — standalone search + command surface (the ⌘K entry).
-            Its container is one of three EQUAL flex-1 columns (see the left/right
-            groups): equal side columns keep this middle column — and the search
-            box centered in it — pinned regardless of how wide the left-side
-            chrome gets (cluster name, namespace label, "Discovering…" /
-            "Disconnected" text). Overflowing side content truncates instead of
-            dragging the box. Same pattern as Radar Hub's ClusterTopBar. */}
-        <div className="hidden @min-[720px]:flex flex-1 justify-center min-w-0 px-3">
+        <div className="hidden @min-[720px]:flex min-w-56 flex-1 justify-center px-3">
           <RadarOmnibar
             ref={omnibarRef}
             onNavigateView={(view) => setMainView(view)}
@@ -2349,7 +2327,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             // Upgrade impact lives under /checks, which a Cloud host takes
             // over wholesale — its fleet pages have no upgrade sub-route, so
             // the version line stays plain text there.
-            onNavigateToUpgradeImpact={takeover.checks ? undefined : () => {
+            onNavigateToUpgradeImpact={takeover.checks || checksDisabled ? undefined : () => {
               const newParams = new URLSearchParams()
               const globalNamespaces = searchParams.get('namespaces')
               if (globalNamespaces) newParams.set('namespaces', globalNamespaces)
@@ -2503,7 +2481,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                         showPolicyEffect={showPolicyEffect}
                         onShowPolicyEffectChange={setShowPolicyEffect}
                         showFleetMode={displayedTopology?.nodes?.some(n => FLEET_MODE_KINDS.has(n.kind as NodeKind)) ?? false}
-                        onNavigateToTraffic={() => setMainView('traffic')}
+                        onNavigateToTraffic={trafficDisabled ? undefined : () => setMainView('traffic')}
                         leadingSlot={
                           <FreshnessControl
                             mode="auto"
@@ -2858,6 +2836,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       {import.meta.env.DEV && showNavRail && <DebugOverlay />}
       </div>
     </div>
+    </DrawerHostProvider>
     </PortForwardProvider>
     </TimelineNavigationProvider>
   )

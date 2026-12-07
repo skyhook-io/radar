@@ -1,12 +1,12 @@
 import { useState, type ReactNode, type JSX } from 'react'
-import { Server, HardDrive, Terminal as TerminalIcon, FileText, Activity, CirclePlay, FolderOpen, List, Eye, EyeOff, Shield, Info } from 'lucide-react'
+import { Server, HardDrive, Terminal as TerminalIcon, FileText, Activity, CirclePlay, FolderOpen, List, Eye, EyeOff, Shield, Info, HeartPulse } from 'lucide-react'
 import { clsx } from 'clsx'
 import { PolicySection } from './PolicySection'
 import type { PolicyResourceResponse } from '../../../types/policy'
-import { Section, PropertyList, Property, ConditionsSection, CopyHandler, AlertBanner, ResourceLink, useOperationalIssuesShown, PodAggregateResources } from '../../ui/drawer-components'
+import { Section, CopyHandler, AlertBanner, ResourceLink, useOperationalIssuesShown, PodAggregateResources } from '../../ui/drawer-components'
 import { SUBSTRATE_GROUP, SUBSTRATE_WORKER_POOL_LABEL } from '../resource-utils-agent-runtimes'
 import { formatResources, formatDuration, getPodProblems, getPodPhaseDisplay, healthColors, SEVERITY_DOT_COLOR, getDefaultContainerName, getExecContainerNames, getRunningEphemeralContainers, formatAge, getInitContainerNames, getLogContainerNames } from '../resource-utils'
-import { getResourceStatusColor, SEVERITY_BORDER } from '../../../utils/badge-colors'
+import { getResourceStatusColor } from '../../../utils/badge-colors'
 import {
   rbacVerbBadgeClass,
   rbacResourceBadgeClass,
@@ -24,6 +24,8 @@ import type {
   ResolvedEnvFrom,
   RBACSubjectResponse,
   RBACPolicyRule,
+  Relationships,
+  TimelineEvent,
 } from '../../../types'
 import { Tooltip } from '../../ui/Tooltip'
 import { RadarUpgradeNote } from '../../ui/RadarUpgradeNote'
@@ -33,7 +35,17 @@ import { Badge } from '../../ui/Badge'
 import { MetricsUnavailableNotice } from './MetricsUnavailableNotice'
 import { ContainerEnvironmentSection } from './ContainerEnvironmentSection'
 import { SecretsStoreMountsSection, type SecretsStoreMountsSectionProps } from './SecretsStoreRenderers'
-import { formatRelativeAgeTime } from '../../../utils/format'
+import { formatCPUString, formatMemoryString, formatRelativeAgeTime } from '../../../utils/format'
+import { Collapse, CollapseChevron, useDisclosure } from '../../ui/Collapse'
+import { Copy, Check } from 'lucide-react'
+import {
+  PodConditionsCompact,
+  PodVolumesSection,
+  getContainerProbes,
+  getPodAggregateUsage,
+  getPodRestartSummary,
+} from './PodDetailHelpers'
+import { PodFullscreenConfig, PodFullscreenOverview } from './PodFullscreenView'
 
 function parseValidDate(dateStr: string): Date | null {
   const d = new Date(dateStr)
@@ -132,6 +144,24 @@ interface PodRendererProps {
    *  omits the section; the section also renders nothing for a Pod with no
    *  Secrets Store CSI volumes. */
   secretsStore?: Omit<SecretsStoreMountsSectionProps, 'pod' | 'onNavigate'>
+  /** Fullscreen cockpit support */
+  expanded?: boolean
+  view?: 'overview' | 'config'
+  relationships?: Relationships
+  trackedBy?: string
+  events?: TimelineEvent[]
+  eventsLoading?: boolean
+  eventsError?: Error | null
+  leadContent?: ReactNode
+  introContent?: ReactNode
+  onSwitchToConfig?: () => void
+  onSwitchToMetrics?: () => void
+  onSwitchToTimeline?: () => void
+  onSwitchToLogs?: () => void
+  overviewCharts?: ReactNode
+  overviewLogs?: ReactNode
+  liveUsageFallback?: { cpuNano?: number; memBytes?: number; sampleTimestamp?: number }
+  extraFooter?: ReactNode
 }
 
 // ── Env vars section — extracted to use hooks (useState for reveal) ──────────
@@ -324,7 +354,26 @@ export function PodRenderer({
   namespaceLimitRangeNames,
   networkAttachmentLookups,
   secretsStore,
+  expanded,
+  view = 'overview',
+  relationships,
+  trackedBy,
+  events,
+  eventsLoading,
+  eventsError,
+  leadContent,
+  introContent,
+  onSwitchToConfig,
+  onSwitchToMetrics,
+  onSwitchToTimeline,
+  onSwitchToLogs,
+  overviewCharts,
+  overviewLogs,
+  liveUsageFallback,
+  extraFooter,
 }: PodRendererProps) {
+  const [showCompletedInits, setShowCompletedInits] = useState(false)
+  const completedInitsDisclosure = useDisclosure(showCompletedInits)
   const containerStatuses = data.status?.containerStatuses || []
   const containers = data.spec?.containers || []
   const initContainers = data.spec?.initContainers || []
@@ -426,8 +475,169 @@ export function PodRenderer({
   }
 
   const substrateWorkerPool = data.metadata?.labels?.[SUBSTRATE_WORKER_POOL_LABEL]
+  const containerMetricsMap = new Map<string, any>(
+    (currentMetrics?.containers ?? []).map((m: any) => [m.name, m]),
+  )
+  const allInitsCompletedNonSidecar = initContainers.length > 0 && initContainers.every((c: any) => {
+    if (c.restartPolicy === 'Always') return false
+    const st = initContainerStatuses.find((s: any) => s.name === c.name)
+    return st?.state?.terminated?.exitCode === 0
+  })
 
-  return (
+  const renderDrawerKpiStrip = () => {
+    const rs = getPodRestartSummary(data)
+    const agg = getPodAggregateUsage(data, currentMetrics)
+    const allReady = rs.totalCount > 0 && rs.readyCount === rs.totalCount
+    return (
+      <div className="mb-3 grid grid-cols-3 gap-2">
+        <div className="rounded-lg border border-theme-border-subtle bg-theme-elevated/45 px-2.5 py-2">
+          <div className="text-[10px] font-medium uppercase tracking-wide text-theme-text-tertiary">Ready</div>
+          <div className={clsx('mt-0.5 text-sm font-semibold font-mono', allReady ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400')}>
+            {rs.readyCount}/{rs.totalCount}
+          </div>
+        </div>
+        <div className="rounded-lg border border-theme-border-subtle bg-theme-elevated/45 px-2.5 py-2">
+          <div className="text-[10px] font-medium uppercase tracking-wide text-theme-text-tertiary">Restarts</div>
+          <div className={clsx('mt-0.5 text-sm font-semibold font-mono truncate', rs.totalRestarts > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-theme-text-primary')}>
+            {rs.totalRestarts}
+            {rs.lastExit?.reason && rs.totalRestarts > 0 && (
+              <span className="ml-1 text-[10px] font-normal text-theme-text-tertiary">· {rs.lastExit.reason}</span>
+            )}
+          </div>
+        </div>
+        <div className="rounded-lg border border-theme-border-subtle bg-theme-elevated/45 px-2.5 py-2 min-w-0">
+          <div className="text-[10px] font-medium uppercase tracking-wide text-theme-text-tertiary">
+            {agg.hasLive ? 'Live Usage' : 'Requests'}
+          </div>
+          {agg.hasLive ? (
+            <div className="mt-0.5 space-y-0.5 text-[11px] font-semibold font-mono text-theme-text-primary leading-tight">
+              <div className="truncate">{agg.cpuLabel ?? '—'}</div>
+              <div className="truncate text-theme-text-secondary font-normal">{agg.memLabel ?? '—'}</div>
+            </div>
+          ) : (agg.reqCpuLabel || agg.reqMemLabel) ? (
+            <div className="mt-0.5 space-y-0.5 text-[11px] font-semibold font-mono text-theme-text-primary leading-tight">
+              <div className="truncate">{agg.reqCpuLabel ?? '—'}</div>
+              <div className="truncate text-theme-text-secondary font-normal">{agg.reqMemLabel ?? '—'}</div>
+            </div>
+          ) : (
+            <div className="mt-0.5 text-xs font-mono text-theme-text-tertiary">—</div>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  const renderCompactStatusSection = () => {
+    const phaseDisplay = getPodPhaseDisplay(data)
+    const phaseNode = (
+      <span className={clsx('font-medium', healthColors[phaseDisplay.level], phaseDisplay.hint && 'cursor-help')}>
+        {phaseDisplay.text}
+      </span>
+    )
+    const qosTooltip =
+      data.status?.qosClass === 'Guaranteed'
+        ? 'Guaranteed: Pod has exact resource requests=limits. Least likely to be evicted.'
+        : data.status?.qosClass === 'Burstable'
+          ? 'Burstable: Pod has some resource requests/limits. May be evicted if node is under pressure.'
+          : 'BestEffort: Pod has no resource requests or limits. First to be evicted under pressure.'
+    const rows: Array<{ key: string; label: ReactNode; value: ReactNode; copy?: string }> = [
+      {
+        key: 'Phase',
+        label: 'Phase',
+        value: phaseDisplay.hint ? (
+          <Tooltip content={phaseDisplay.hint} position="right">
+            {phaseNode}
+          </Tooltip>
+        ) : (
+          phaseNode
+        ),
+      },
+      ...(data.spec?.nodeName ? [{
+        key: 'Node',
+        label: 'Node',
+        value: <ResourceLink name={data.spec.nodeName} kind="nodes" onNavigate={onNavigate} />,
+        copy: data.spec.nodeName,
+      }] : []),
+      ...(data.status?.nominatedNodeName && !data.spec?.nodeName && data.status?.phase === 'Pending' && !data.metadata?.deletionTimestamp ? [{
+        key: 'Nominated Node',
+        label: 'Nominated Node',
+        value: (
+          <Tooltip content="The node this Pod is expected to run on, set by the scheduler or another component. It can change before the Pod is bound." position="right">
+            <span><ResourceLink name={data.status.nominatedNodeName} kind="nodes" onNavigate={onNavigate} /></span>
+          </Tooltip>
+        ),
+      }] : []),
+      ...(data.status?.podIP ? [{ key: 'Pod IP', label: 'Pod IP', value: <span className="font-mono">{data.status.podIP}</span>, copy: data.status.podIP }] : []),
+      ...(data.status?.hostIP ? [{ key: 'Host IP', label: 'Host IP', value: <span className="font-mono">{data.status.hostIP}</span> }] : []),
+      ...(data.status?.qosClass ? [{
+        key: 'QoS',
+        label: (
+          <Tooltip content={qosTooltip} position="right">
+            <span className="border-b border-dotted border-theme-text-tertiary cursor-help">QoS</span>
+          </Tooltip>
+        ),
+        value: data.status.qosClass,
+      }] : []),
+      ...(data.spec?.serviceAccountName ? [{
+        key: 'Service Account',
+        label: 'Service Account',
+        value: <ResourceLink name={data.spec.serviceAccountName} kind="serviceaccounts" namespace={data.metadata?.namespace || ''} onNavigate={onNavigate} />,
+      }] : []),
+      ...(data.spec?.priorityClassName ? [{
+        key: 'Priority',
+        label: 'Priority',
+        value: <ResourceLink name={data.spec.priorityClassName} kind="priorityclasses" group="scheduling.k8s.io" onNavigate={onNavigate} />,
+      }] : []),
+      ...(data.spec?.runtimeClassName ? [{
+        key: 'Runtime',
+        label: 'Runtime',
+        value: <ResourceLink name={data.spec.runtimeClassName} kind="runtimeclasses" group="node.k8s.io" onNavigate={onNavigate} />,
+      }] : []),
+    ]
+    return (
+      <Section title="Placement & Identity" icon={Server} defaultExpanded>
+        <div className="space-y-1.5 text-xs">
+          {rows.map((r) => (
+            <div key={r.key} className="flex items-baseline gap-3 min-w-0">
+              <span className="w-28 shrink-0 text-theme-text-tertiary">{r.label}</span>
+              <span className="min-w-0 flex-1 break-words text-theme-text-primary inline-flex items-center gap-1">
+                <span className="min-w-0 break-words">{r.value}</span>
+                {r.copy && (
+                  <button
+                    type="button"
+                    onClick={() => onCopy(r.copy!, r.key)}
+                    aria-label={`Copy ${r.key}`}
+                    className="p-0.5 text-theme-text-tertiary hover:text-theme-text-primary rounded hover:bg-theme-hover shrink-0"
+                  >
+                    {copied === r.key ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                  </button>
+                )}
+              </span>
+            </div>
+          ))}
+        </div>
+      </Section>
+    )
+  }
+
+  const substrateWorkerBanner = substrateWorkerContext ?? (substrateWorkerPool ? (
+    <AlertBanner
+      variant="info"
+      icon={Info}
+      title="Agent Substrate worker"
+      message={<>
+        A worker in WorkerPool{' '}
+        <ResourceLink name={substrateWorkerPool} kind="workerpools" group={SUBSTRATE_GROUP} namespace={data.metadata?.namespace || ''} onNavigate={onNavigate} />.
+        {' '}Substrate places actors on this Pod in turn, so its logs, metrics and restarts are shared by every actor it has hosted.
+      </>}
+    />
+  ) : null)
+
+  const policyBlock = policyData !== undefined ? (
+    <PolicySection data={policyData} loading={policyLoading} error={policyError} />
+  ) : null
+
+  const legacyLeadAndStatus = (
     <>
       {/* Problems alert - shown at top when there are issues */}
       {hasProblems && (
@@ -446,18 +656,7 @@ export function PodRenderer({
         </AlertBanner>
       )}
 
-      {substrateWorkerContext ?? (substrateWorkerPool && (
-        <AlertBanner
-          variant="info"
-          icon={Info}
-          title="Agent Substrate worker"
-          message={<>
-            A worker in WorkerPool{' '}
-            <ResourceLink name={substrateWorkerPool} kind="workerpools" group={SUBSTRATE_GROUP} namespace={data.metadata?.namespace || ''} onNavigate={onNavigate} />.
-            {' '}Substrate places actors on this Pod in turn, so its logs, metrics and restarts are shared by every actor it has hosted.
-          </>}
-        />
-      ))}
+      {substrateWorkerBanner}
 
       {onEvaluateCapacity && (
         <div className="mb-3">
@@ -471,83 +670,50 @@ export function PodRenderer({
         </div>
       )}
 
-      {/* Status section */}
-      <Section title="Status" icon={Server}>
-        <PropertyList>
-          {(() => {
-            const phaseDisplay = getPodPhaseDisplay(data)
-            const node = (
-              <span className={clsx(healthColors[phaseDisplay.level])}>
-                {phaseDisplay.text}
-              </span>
-            )
-            return (
-              <Property
-                label="Phase"
-                value={
-                  phaseDisplay.hint ? (
-                    <Tooltip content={phaseDisplay.hint} position="right">
-                      {node}
-                    </Tooltip>
-                  ) : (
-                    node
-                  )
-                }
-              />
-            )
-          })()}
-          <Property label="Node" value={
-            data.spec?.nodeName ? <ResourceLink name={data.spec.nodeName} kind="nodes" onNavigate={onNavigate} /> : undefined
-          } copyable onCopy={onCopy} copied={copied} />
-          {/* A nomination outlives its meaning: the API server clears it on binding by
-              default only from Kubernetes 1.35, and pod GC fails a terminating unbound
-              Pod without clearing it. Only a Pending, unbound, live Pod can still use it. */}
-          {data.status?.nominatedNodeName && !data.spec?.nodeName && data.status?.phase === 'Pending' && !data.metadata?.deletionTimestamp && (
-            <Property
-              label={
-                <Tooltip content="The node this Pod is expected to run on, set by the scheduler or another component. It can change before the Pod is bound." position="right">
-                  <span className="border-b border-dotted border-theme-text-tertiary cursor-help">Nominated Node</span>
-                </Tooltip>
-              }
-              value={<ResourceLink name={data.status.nominatedNodeName} kind="nodes" onNavigate={onNavigate} />}
-            />
-          )}
-          {data.spec?.priorityClassName && <Property label="Priority Class" value={
-            <ResourceLink name={data.spec.priorityClassName} kind="priorityclasses" group="scheduling.k8s.io" onNavigate={onNavigate} />
-          } />}
-          {data.spec?.runtimeClassName && <Property label="Runtime Class" value={
-            <ResourceLink name={data.spec.runtimeClassName} kind="runtimeclasses" group="node.k8s.io" onNavigate={onNavigate} />
-          } />}
-          <Property label="Pod IP" value={data.status?.podIP} copyable onCopy={onCopy} copied={copied} />
-          <Property label="Host IP" value={data.status?.hostIP} />
-          <Property
-            label={
-              <Tooltip
-                content={
-                  data.status?.qosClass === 'Guaranteed'
-                    ? 'Guaranteed: Pod has exact resource requests=limits. Least likely to be evicted.'
-                    : data.status?.qosClass === 'Burstable'
-                    ? 'Burstable: Pod has some resource requests/limits. May be evicted if node is under pressure.'
-                    : 'BestEffort: No resource requests/limits. First to be evicted under memory pressure.'
-                }
-                position="right"
-              >
-                <span className="border-b border-dotted border-theme-text-tertiary cursor-help">QoS Class</span>
-              </Tooltip>
-            }
-            value={data.status?.qosClass}
-          />
-          <Property label="Service Account" value={
-            data.spec?.serviceAccountName ? <ResourceLink name={data.spec.serviceAccountName} kind="serviceaccounts" namespace={data.metadata?.namespace || ''} onNavigate={onNavigate} /> : undefined
-          } />
-        </PropertyList>
-      </Section>
+      {renderDrawerKpiStrip()}
+    </>
+  )
 
-      <SecondaryNetworksSection pod={data} attachmentLookups={networkAttachmentLookups} onNavigate={onNavigate} />
-
-      {/* Init Containers - shown only when present */}
-      {initContainers.length > 0 && (
-        <Section title={`Init Containers (${initContainers.length})`} icon={CirclePlay} defaultExpanded>
+  const containersBlock = (
+    <>
+      {/* Init Containers — fold completed non-sidecar init containers into a 1-line summary */}
+      {initContainers.length > 0 && allInitsCompletedNonSidecar ? (
+        <div className="border-b-subtle pb-3">
+          <button
+            type="button"
+            {...completedInitsDisclosure.buttonProps}
+            onClick={() => setShowCompletedInits((v) => !v)}
+            className="flex w-full items-center gap-2 text-left text-xs text-theme-text-secondary hover:text-theme-text-primary transition-colors"
+          >
+            <CollapseChevron open={showCompletedInits} className="w-3.5 h-3.5 shrink-0" />
+            <CirclePlay className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
+            <span className="font-medium">Init Containers</span>
+            <Badge severity="success" size="sm">{initContainers.length}/{initContainers.length} completed</Badge>
+          </button>
+          <Collapse open={showCompletedInits} id={completedInitsDisclosure.panelId}>
+            <div className="mt-2 space-y-2 pl-5">
+              {initContainers.map((container: any, index: number) => (
+                <div key={container.name} className="card-inner flex items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0 flex-1">
+                    <span className="font-mono text-[10px] text-theme-text-tertiary mr-1.5">{index + 1}/{initContainers.length}</span>
+                    <span className="font-medium text-theme-text-primary">{container.name}</span>
+                    <div className="truncate text-theme-text-tertiary mt-0.5">{container.image}</div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {canViewLogs && (
+                      <button type="button" onClick={() => handleOpenLogs(container.name)} className="p-1 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-hover rounded" aria-label={`Logs for ${container.name}`}>
+                        <FileText className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <Badge severity="info" size="sm">Completed</Badge>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Collapse>
+        </div>
+      ) : initContainers.length > 0 && (
+        <Section title={`Init Containers (${initContainers.length})`} icon={CirclePlay} defaultExpanded contentClassName="">
           <div className="space-y-3">
             {initContainers.map((container: any, index: number) => {
               const status = initContainerStatuses.find((s: any) => s.name === container.name)
@@ -588,12 +754,11 @@ export function PodRenderer({
 
               return (
                 <div key={container.name} className={clsx(
-                  'rounded-lg p-3 border-l-2',
+                  'rounded-lg p-3 border border-theme-border-subtle',
                   isCompleted ? 'bg-theme-elevated/20' : 'bg-theme-elevated/30',
-                  isCompleted ? SEVERITY_BORDER.success :
-                  reportedFailure ? 'border-l-semantic-error' :
-                  isInitRunning ? SEVERITY_BORDER.info :
-                  SEVERITY_BORDER.neutral
+                  reportedFailure ? 'border-l-2 border-l-semantic-error' :
+                  isInitRunning ? 'border-l-2 border-l-sky-500' :
+                  undefined,
                 )}>
                   <div className="flex items-center justify-between mb-2">
                     <div className="flex items-center gap-2">
@@ -692,13 +857,8 @@ export function PodRenderer({
         </Section>
       )}
 
-      {/* Container Status */}
-      {policyData !== undefined && (
-        <PolicySection data={policyData} loading={policyLoading} error={policyError} />
-      )}
-
       {onOpenEphemeralTerminal && canExec && data.apiVersion === 'v1' && data.kind === 'Pod' && data.metadata?.uid && !data.metadata.deletionTimestamp && data.status?.phase === 'Running' && runningDebugContainers.length > 0 && (
-        <Section title="Running debug containers" icon={TerminalIcon} defaultExpanded>
+        <Section title="Running debug containers" icon={TerminalIcon} defaultExpanded contentClassName="">
           <div className="space-y-2">{runningDebugContainers.map(container => (
             <div key={container.name} className="card-inner flex items-center gap-2 p-3">
               <div className="min-w-0 flex-1">
@@ -714,9 +874,14 @@ export function PodRenderer({
         </Section>
       )}
 
-      <Section title="Containers" icon={HardDrive} defaultExpanded>
+      <Section title={`Containers${containers.length > 1 ? ` (${containers.length})` : ''}`} icon={HardDrive} defaultExpanded contentClassName="">
         <div className="space-y-3">
           <PodAggregateResources resources={podResources} />
+          <div className={clsx(
+            expanded && containers.length > 1
+              ? 'grid grid-cols-1 @[1250px]/pod-fs:grid-cols-2 gap-3'
+              : 'space-y-3',
+          )}>
           {containers.map((container: any) => {
             const status = containerStatuses.find((s: any) => s.name === container.name)
             const state = status?.state
@@ -734,8 +899,17 @@ export function PodRenderer({
             const terminatedOk = currentTerminated?.exitCode === 0
             const reportedFailure = !!((currentTerminated?.exitCode != null && currentTerminated.exitCode !== 0) || (currentWaiting?.reason && !['ContainerCreating', 'PodInitializing'].includes(currentWaiting.reason)))
 
+            const containerMetric = containerMetricsMap.get(container.name)
             return (
-              <div key={container.name} className="card-inner-lg">
+              <div key={container.name} className={clsx(
+                'card-inner-lg',
+                !isReady && (
+                  terminatedOk ? 'border-l-2 border-l-sky-500' :
+                  reportedFailure ? 'border-l-2 border-l-semantic-error' :
+                  stateKey === 'running' ? 'border-l-2 border-l-semantic-warning' :
+                  undefined
+                ),
+              )}>
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-sm font-medium text-theme-text-primary">{container.name}</span>
                   <div className="flex items-center gap-2">
@@ -789,12 +963,10 @@ export function PodRenderer({
                   })()}
                   {/* Show current waiting reason (e.g., CrashLoopBackOff) */}
                   {currentWaiting?.reason && !['ContainerCreating', 'PodInitializing'].includes(currentWaiting.reason) && (
-                    <div className="text-red-400 flex items-center gap-1">
-                      <span className="font-medium">{currentWaiting.reason}</span>
+                    <div className="mt-1.5 rounded-md border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-xs">
+                      <div className="font-semibold text-red-600 dark:text-red-400">{currentWaiting.reason}</div>
                       {currentWaiting.message && (
-                        <span className="text-theme-text-tertiary truncate" title={currentWaiting.message}>
-                          — {currentWaiting.message.slice(0, 60)}{currentWaiting.message.length > 60 ? '...' : ''}
-                        </span>
+                        <div className="mt-0.5 break-words text-theme-text-secondary">{currentWaiting.message}</div>
                       )}
                     </div>
                   )}
@@ -863,29 +1035,87 @@ export function PodRenderer({
                       ))}
                     </div>
                   )}
-                  {(container.resources?.requests || container.resources?.limits) && (
-                    <div className="flex gap-4 mt-1">
+                  {(container.resources?.requests || container.resources?.limits || containerMetric?.usage) && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {containerMetric?.usage?.cpu && (
+                        <span className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-primary">
+                          <span className="text-theme-text-tertiary">CPU</span>
+                          {formatCPUString(containerMetric.usage.cpu)}
+                        </span>
+                      )}
+                      {containerMetric?.usage?.memory && (
+                        <span className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-primary">
+                          <span className="text-theme-text-tertiary">Mem</span>
+                          {formatMemoryString(containerMetric.usage.memory)}
+                        </span>
+                      )}
                       {container.resources?.requests && (
-                        <span>Requests: {formatResources(container.resources.requests)}</span>
+                        <span className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-secondary">
+                          <span className="text-theme-text-tertiary">Req</span>
+                          {formatResources(container.resources.requests)}
+                        </span>
                       )}
                       {container.resources?.limits && (
-                        <span>Limits: {formatResources(container.resources.limits)}</span>
+                        <span className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-secondary">
+                          <span className="text-theme-text-tertiary">Lim</span>
+                          {formatResources(container.resources.limits)}
+                        </span>
                       )}
                     </div>
                   )}
+                  {(() => {
+                    const probes = getContainerProbes(container)
+                    const mountCount = container.volumeMounts?.length ?? 0
+                    const envCount = (container.env?.length ?? 0) + (container.envFrom?.length ?? 0)
+                    if (probes.length === 0 && !(expanded && onSwitchToConfig && (mountCount > 0 || envCount > 0))) return null
+                    return (
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        {probes.map((p) => (
+                          <Tooltip key={p.kind} content={`${p.kind} probe: ${p.action} (${p.timing})`} delay={150}>
+                            <span className={clsx(
+                              'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px]',
+                              p.kind === 'Readiness' && stateKey === 'running' && isReady === false
+                                ? 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                                : 'border-theme-border-subtle bg-theme-base/60 text-theme-text-secondary',
+                            )}>
+                              <HeartPulse className="w-3 h-3 shrink-0 text-theme-text-tertiary" />
+                              <span className="font-medium">{p.kind}</span>
+                              <span className="font-mono text-[10px] text-theme-text-tertiary truncate max-w-[11rem]">{p.action}</span>
+                            </span>
+                          </Tooltip>
+                        ))}
+                        {expanded && onSwitchToConfig && (mountCount > 0 || envCount > 0) && (
+                          <button
+                            type="button"
+                            onClick={onSwitchToConfig}
+                            className="inline-flex items-center gap-1 rounded border border-theme-border-subtle bg-theme-base/60 px-1.5 py-0.5 text-[11px] text-accent-text hover:bg-theme-hover transition-colors"
+                          >
+                            {[mountCount > 0 && `${mountCount} mount${mountCount === 1 ? '' : 's'}`, envCount > 0 && `${envCount} env`].filter(Boolean).join(' · ')} →
+                          </button>
+                        )}
+                      </div>
+                    )
+                  })()}
                 </div>
               </div>
             )
           })}
+          </div>
         </div>
-        <NamespaceLimitRangeLink
-          namespace={namespace || ''}
-          names={namespaceLimitRangeNames}
-          scope="pod"
-          onNavigate={onNavigate}
-        />
+        {!expanded && (
+          <NamespaceLimitRangeLink
+            namespace={namespace || ''}
+            names={namespaceLimitRangeNames}
+            scope="pod"
+            onNavigate={onNavigate}
+          />
+        )}
       </Section>
+    </>
+  )
 
+  const environmentBlock = (
+    <>
       {/* Environment Variables */}
       {environment && hasResolvedEnvironmentRows && (
         <ContainerEnvironmentSection
@@ -918,14 +1148,15 @@ export function PodRenderer({
           upgrade={environmentUpgrade}
         />
       )}
+    </>
+  )
 
-      {secretsStore && (
-        <SecretsStoreMountsSection pod={data} {...secretsStore} onNavigate={onNavigate} />
-      )}
+  const secretsStoreBlock = secretsStore ? (
+    <SecretsStoreMountsSection pod={data} {...secretsStore} onNavigate={onNavigate} />
+  ) : null
 
-      {/* Resource Usage (from metrics-server) — hidden when Prometheus has CPU/memory data */}
-      {!hideMetricsServer && !!(showTerminalUsage || currentMetrics?.containers?.length || hasMetricsHistory || metricsHistory?.collectionError || showMetricsUnavailable || noUsageYet) && (
-        <Section title="Resource Usage" icon={Activity} defaultExpanded>
+  const resourceUsageBlock = !hideMetricsServer && !!(showTerminalUsage || currentMetrics?.containers?.length || hasMetricsHistory || metricsHistory?.collectionError || showMetricsUnavailable || noUsageYet) ? (
+        <Section title="Resource Usage" icon={Activity} defaultExpanded contentClassName="">
           {isTerminal && (
             <div className="mb-3 text-sm text-theme-text-tertiary">
               Live resource usage has ended for this Pod.{metricsHistory && !hasMetricsHistory && !metricsHistoryLoading && !metricsHistoryError && ' No recorded usage is available.'}
@@ -1035,37 +1266,21 @@ export function PodRenderer({
             </div>
           )}
         </Section>
-      )}
+  ) : null
 
-      {/* Sandbox teardown and lost serving readiness are expected after success;
-          custom conditions retain their own meaning. */}
-      <ConditionsSection
-        conditions={data.status?.conditions}
-        getConditionTone={(cond) =>
-          data.status?.phase === 'Succeeded'
-            && cond?.status === 'False'
-            && ['Ready', 'ContainersReady', 'PodReadyToStartContainers'].includes(cond?.type)
-            ? 'unknown'
-            : undefined
-        }
-      />
+  const permissionsBlock = rbacData !== undefined ? (
+    <PodPermissionsSection
+      saName={data.spec?.serviceAccountName || 'default'}
+      namespace={data.metadata?.namespace || ''}
+      rbacData={rbacData}
+      loading={!!rbacLoading}
+      error={rbacError ?? null}
+      onNavigate={onNavigate}
+    />
+  ) : null
 
-      {/* Permissions (via ServiceAccount) — placed below the diagnostic-
-       *  signal sections (status, containers, resource usage, conditions)
-       *  because it answers an incident/audit question ("if this Pod is
-       *  compromised, what does the attacker get?"), not a daily-browsing
-       *  one. Only renders when the host wired the RBAC fetch. */}
-      {rbacData !== undefined && (
-        <PodPermissionsSection
-          saName={data.spec?.serviceAccountName || 'default'}
-          namespace={data.metadata?.namespace || ''}
-          rbacData={rbacData}
-          loading={!!rbacLoading}
-          error={rbacError ?? null}
-          onNavigate={onNavigate}
-        />
-      )}
-
+  const modalsBlock = (
+    <>
       {/* Image Filesystem Modal (via render prop) */}
       {selectedImage && renderImageBrowser && renderImageBrowser({
         image: selectedImage,
@@ -1091,6 +1306,104 @@ export function PodRenderer({
           if (match?.image) setSelectedImage(match.image)
         },
       })}
+    </>
+  )
+
+  if (expanded) {
+    const sharedFullscreenProps = {
+      data,
+      onCopy,
+      copied,
+      onNavigate,
+      onOpenLogs: onOpenLogsOverride,
+      onEvaluateCapacity,
+      relationships,
+      trackedBy,
+      events,
+      eventsLoading,
+      eventsError,
+      leadContent: leadContent ?? (hasProblems ? (
+        <AlertBanner variant="error" title="Issues Detected">
+          <ul className="text-xs space-y-1">
+            {podProblems.map((p, i) => (
+              <li key={i} className="flex items-start gap-1.5">
+                <span className={clsx('w-1.5 h-1.5 rounded-full shrink-0 mt-1', SEVERITY_DOT_COLOR[p.severity])} />
+                <span className="min-w-0 break-words text-red-600 dark:text-red-400">
+                  {p.message}
+                  {p.detail && <span className="text-theme-text-secondary">: {p.detail}</span>}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </AlertBanner>
+      ) : null),
+      introContent,
+      substrateWorkerBanner,
+      onSwitchToConfig,
+      onSwitchToMetrics,
+      onSwitchToTimeline,
+      onSwitchToLogs,
+      metrics: currentMetrics,
+      metricsUnavailable,
+      liveUsageFallback,
+      hideMetricsServer,
+      environment,
+      rbacData,
+      policyData,
+      namespaceLimitRangeNames,
+      networkAttachmentLookups,
+      containersContent: containersBlock,
+      resourceUsageContent: resourceUsageBlock,
+      overviewCharts,
+      overviewLogs,
+      environmentContent: hasEnvironmentDeclarations || (environment && hasResolvedEnvironmentRows) ? environmentBlock : null,
+      secretsStoreContent: secretsStoreBlock,
+      permissionsContent: permissionsBlock,
+      policyContent: policyBlock,
+      extraFooter,
+    }
+
+    return (
+      <>
+        {view === 'config' ? (
+          <PodFullscreenConfig {...sharedFullscreenProps} />
+        ) : (
+          <PodFullscreenOverview {...sharedFullscreenProps} />
+        )}
+        {modalsBlock}
+      </>
+    )
+  }
+
+  return (
+    <>
+      {legacyLeadAndStatus}
+      {containersBlock}
+
+      {/* Compact Placement & Identity + Volumes below Containers */}
+      {renderCompactStatusSection()}
+      <SecondaryNetworksSection pod={data} attachmentLookups={networkAttachmentLookups} onNavigate={onNavigate} />
+      <PodVolumesSection
+        data={data}
+        namespace={namespace || ''}
+        onNavigate={onNavigate}
+        defaultExpanded={false}
+      />
+
+      {environmentBlock}
+      {secretsStoreBlock}
+      {resourceUsageBlock}
+
+      {/* Sandbox teardown and lost serving readiness are expected after success;
+          custom conditions retain their own meaning. */}
+      <PodConditionsCompact
+        conditions={data.status?.conditions}
+        phase={data.status?.phase}
+      />
+
+      {policyBlock}
+      {permissionsBlock}
+      {modalsBlock}
     </>
   )
 }
@@ -1128,7 +1441,7 @@ function PodPermissionsSection({
 
   if (loading) {
     return (
-      <Section title={title} icon={Shield}>
+      <Section key="loading" title={title} icon={Shield} defaultExpanded={false}>
         <div className="text-sm text-theme-text-tertiary">Loading RBAC graph…</div>
       </Section>
     )
@@ -1163,7 +1476,7 @@ function PodPermissionsSection({
   // when something *is* risky so the page still shouts when it should.
   const hasBlastRadius = blastReasons.length > 0
   return (
-    <Section title={title} icon={Shield} defaultExpanded={hasBlastRadius}>
+    <Section key="ready" title={title} icon={Shield} defaultExpanded={hasBlastRadius}>
       {/* Blast-radius alert — only when something risky was detected. */}
       {blastReasons.length > 0 && (
         <AlertBanner variant="warning" title="Blast radius">

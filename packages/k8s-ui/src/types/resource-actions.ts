@@ -16,6 +16,8 @@ export type KnownResourceActionID =
   | 'apps/DaemonSet/restart'
   | 'argoproj.io/Rollout/restart'
   | 'apps/Deployment/rollback'
+  | 'apps/StatefulSet/rollback'
+  | 'apps/DaemonSet/rollback'
   | 'batch/CronJob/trigger'
   | 'core/Pod/evict'
 

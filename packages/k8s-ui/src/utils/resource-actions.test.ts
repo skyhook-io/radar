@@ -34,6 +34,10 @@ describe('deriveResourceActionId', () => {
     [{ kind: 'daemonsets', group: 'apps', verb: 'restart' as const }, 'apps/DaemonSet/restart'],
     [{ kind: 'rollouts', apiVersion: 'argoproj.io/v1alpha1', verb: 'restart' as const }, 'argoproj.io/Rollout/restart'],
     [{ kind: 'deployments', group: 'apps', verb: 'rollback' as const }, 'apps/Deployment/rollback'],
+    [{ kind: 'statefulsets', group: 'apps', verb: 'rollback' as const }, 'apps/StatefulSet/rollback'],
+    [{ kind: 'StatefulSet', apiVersion: 'apps/v1', verb: 'rollback' as const }, 'apps/StatefulSet/rollback'],
+    [{ kind: 'daemonsets', group: 'apps', verb: 'rollback' as const }, 'apps/DaemonSet/rollback'],
+    [{ kind: 'DaemonSet', apiVersion: 'apps/v1', verb: 'rollback' as const }, 'apps/DaemonSet/rollback'],
     [{ kind: 'cronjobs', apiVersion: 'batch/v1', verb: 'trigger' as const }, 'batch/CronJob/trigger'],
     [{ kind: 'pods', group: '', verb: 'evict' as const }, 'core/Pod/evict'],
     [{ kind: 'Pod', group: 'core', verb: 'evict' as const }, 'core/Pod/evict'],
@@ -46,9 +50,10 @@ describe('deriveResourceActionId', () => {
     { kind: 'deployments', group: 'vendor.io', verb: 'scale' as const },
     { kind: 'deployments', group: '', verb: 'scale' as const },
     { kind: 'deployments', verb: 'scale' as const },
-    { kind: 'statefulsets', group: 'apps', verb: 'rollback' as const },
-    { kind: 'daemonsets', group: 'apps', verb: 'rollback' as const },
+    { kind: 'statefulsets', group: 'vendor.io', verb: 'rollback' as const },
+    { kind: 'daemonsets', group: 'vendor.io', verb: 'rollback' as const },
     { kind: 'rollouts', group: 'argoproj.io', verb: 'rollback' as const },
+    { kind: 'Rollout', apiVersion: 'argoproj.io/v1alpha1', verb: 'rollback' as const },
     { kind: 'daemonsets', group: 'apps', verb: 'scale' as const },
     { kind: 'jobs', group: 'batch', verb: 'suspend' as const },
     { kind: 'pods', group: 'vendor.io', verb: 'evict' as const },
@@ -56,8 +61,8 @@ describe('deriveResourceActionId', () => {
     expect(deriveResourceActionId(input)).toBeNull()
   })
 
-  it('covers all 14 guarantee-sheet action IDs', () => {
-    expect(Object.values(RESOURCE_ACTION_IDS)).toHaveLength(14)
+  it('covers all 16 known resource action IDs', () => {
+    expect(Object.values(RESOURCE_ACTION_IDS)).toHaveLength(16)
     for (const id of Object.values(RESOURCE_ACTION_IDS)) {
       expect(parseResourceActionId(id)).not.toBeNull()
     }

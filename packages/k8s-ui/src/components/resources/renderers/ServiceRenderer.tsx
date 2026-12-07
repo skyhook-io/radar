@@ -103,7 +103,7 @@ export function ServiceRenderer({ data, onCopy, copied, endpointSlices, endpoint
       </Section>
 
       {ports.length > 0 && (
-        <Section title="Ports" defaultExpanded>
+        <Section title="Ports" defaultExpanded contentClassName="">
           <ServicePortCards service={data} renderPortAction={renderPortAction} renderPortPanel={renderPortPanel} />
         </Section>
       )}
@@ -115,7 +115,7 @@ export function ServiceRenderer({ data, onCopy, copied, endpointSlices, endpoint
       )}
 
       {!isExternalName && (hasNoSelector || endpointSlicesEnabled) && (
-        <Section title="EndpointSlices" icon={Radio} defaultExpanded>
+        <Section title="EndpointSlices" icon={Radio} defaultExpanded contentClassName="">
           {endpointSlicesLoading ? (
             <div className="text-sm text-theme-text-tertiary">Loading EndpointSlices…</div>
           ) : endpointSlicesError ? (

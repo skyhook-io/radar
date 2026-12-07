@@ -200,6 +200,9 @@ type chartMeasurement struct {
 	Partial      bool              `json:"partial,omitempty"`
 	Query        string            `json:"query,omitempty"`
 	Hint         string            `json:"hint,omitempty"`
+	Start        int64             `json:"start,omitempty"`
+	End          int64             `json:"end,omitempty"`
+	StepSeconds  float64           `json:"stepSeconds,omitempty"`
 }
 
 // ResourceMetricsResponse is the response shape for resource metrics.
@@ -499,11 +502,23 @@ func (d chartDeps) readChart(ctx context.Context, kind, namespace, name string, 
 	if d.gke.fallback && (err != nil || !hasSample(a.Result.Series)) {
 		return conventional, nil
 	}
-	return chartMeasurement{Source: "gke", ClusterScope: &d.gke.scope, Result: a.Result, Partial: a.Partial}, err
+	return chartMeasurement{
+		Source:       "gke",
+		ClusterScope: &d.gke.scope,
+		Result:       a.Result,
+		Partial:      a.Partial,
+		Start:        start.Unix(),
+		End:          end.Unix(),
+		StepSeconds:  step.Seconds(),
+	}, err
 }
 
 func (d chartDeps) readConventionalChart(ctx context.Context, kind, namespace, name string, category prom.MetricCategory, pods *PodScope, start, end time.Time, step time.Duration) (chartMeasurement, error) {
-	var resp chartMeasurement
+	resp := chartMeasurement{
+		Start:       start.Unix(),
+		End:         end.Unix(),
+		StepSeconds: step.Seconds(),
+	}
 	if err := d.unconnected(ctx); err != nil {
 		return resp, err
 	}
@@ -538,6 +553,18 @@ func (d chartDeps) readConventionalChart(ctx context.Context, kind, namespace, n
 		resp.Result = emptyChartResult()
 		return resp, nil
 	}
+	// Capture single-Pod identity before querying so a pod recreation mid-query
+	// cannot retroactively drop the original pod's samples.
+	var restartScope *PodScope
+	if category == prom.CategoryRestarts {
+		restartScope = pods
+		if restartScope == nil && strings.EqualFold(kind, "Pod") && d.cache != nil && d.cache.Pods() != nil {
+			if p, err := d.cache.Pods().Pods(namespace).Get(name); err == nil {
+				current := PodScopeFromPods(kind, namespace, name, []*corev1.Pod{p}, 1)
+				restartScope = &current
+			}
+		}
+	}
 	subject := fmt.Sprintf("%q/%q/%q (%q)", kind, namespace, name, category)
 	a, err := QueryScopedChart(ctx, d.q, view, category, build, start, end, step, "Primary query empty for "+subject)
 	if err != nil {
@@ -546,6 +573,11 @@ func (d chartDeps) readConventionalChart(ctx context.Context, kind, namespace, n
 			errorlog.Record("prometheus", "error", "query failed for %s: %v", subject, err)
 		}
 		return resp, errChartQuery{err}
+	}
+	if category == prom.CategoryRestarts {
+		// Conventional restart queries wrap the selector in last_over_time(...[5m]),
+		// bounding lookback to 5m across all backends (including VictoriaMetrics).
+		a.Result = normalizeRestartCounterResult(a.Result, restartScope, start, end, chartRateWindow)
 	}
 	resp.Result, resp.Partial = a.Result, a.Partial
 	if kind != "Cluster" && kind != "Namespace" && len(a.Result.Series) == 0 {

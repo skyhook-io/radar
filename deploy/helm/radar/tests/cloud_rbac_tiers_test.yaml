@@ -1,0 +1,92 @@
+suite: cloud tier bindings
+templates:
+  - cloud-rbac.yaml
+set:
+  cloud: {enabled: true, token: dummy, url: "wss://cloud.example", clusterName: test-cluster}
+tests:
+  - it: keeps the default names for the default roles
+    asserts:
+      - hasDocuments:
+          count: 3
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-owner
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-member
+        documentIndex: 1
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-viewer
+        documentIndex: 2
+
+  - it: names a binding after a non-default role, so changing the role replaces the binding instead of patching its roleRef
+    set:
+      cloud.defaultRbac.ownerClusterRole: view
+      cloud.defaultRbac.memberClusterRole: view
+    asserts:
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-owner-role-view
+        documentIndex: 0
+      - equal:
+          path: roleRef.name
+          value: view
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-member-role-view
+        documentIndex: 1
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-viewer
+        documentIndex: 2
+
+  - it: keeps role names with colons
+    set:
+      cloud.defaultRbac.ownerClusterRole: "example:operator"
+    asserts:
+      - equal:
+          path: metadata.name
+          value: "RELEASE-NAME-radar-cloud-owner-role-example:operator"
+        documentIndex: 0
+
+  - it: names per-namespace bindings the same way
+    set:
+      rbac.namespaces: [app]
+      cloud.defaultRbac.viewerClusterRole: custom-reader
+    asserts:
+      - isKind:
+          of: RoleBinding
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-viewer-role-custom-reader
+        documentIndex: 2
+
+  - it: keeps a tier binding clear of the add-on binding names
+    set:
+      cloud.defaultRbac.ownerClusterRole: cluster-read
+    asserts:
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-owner-role-cluster-read
+        documentIndex: 0
+
+  - it: ends a binding name past 253 characters in a hash of the role (x)
+    set:
+      cloud.defaultRbac.ownerClusterRole: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaax
+    asserts:
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-owner-role-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-7a4799a5
+        documentIndex: 0
+
+  - it: ends a binding name past 253 characters in a hash of the role (y)
+    set:
+      cloud.defaultRbac.ownerClusterRole: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaay
+    asserts:
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-cloud-owner-role-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-c936c612
+        documentIndex: 0

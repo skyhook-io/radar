@@ -855,6 +855,9 @@ export function TimelineList({ events, isLoading, onRefresh, onQueryChange, hasL
   const rowContext = useMemo<RowContext>(() => ({
     expandedItem, toggleExpanded, onResourceClick, compact, selectedEventId, onSelectEvent, foldMotion, isFoldOpen, toggleFold, gitopsManager,
   }), [expandedItem, toggleExpanded, onResourceClick, compact, selectedEventId, onSelectEvent, foldMotion, isFoldOpen, toggleFold, gitopsManager])
+  const routineActivity = onShowRoutineChange && (
+    <RoutineActivityToggle shown={showRoutine} count={routineCount} onChange={onShowRoutineChange} />
+  )
 
   return (
     <div className="flex flex-col h-full w-full">
@@ -875,6 +878,7 @@ export function TimelineList({ events, isLoading, onRefresh, onQueryChange, hasL
           timeRange={hideRangeSelector ? undefined : timeRange}
           onTimeRangeChange={hideRangeSelector ? undefined : setTimeRange}
           counts={{ events: filteredActivity.length }}
+          routineActivity={routineActivity}
           view={currentView}
           onViewChange={onViewChange}
           onRefresh={onRefresh}
@@ -882,8 +886,8 @@ export function TimelineList({ events, isLoading, onRefresh, onQueryChange, hasL
       )}
 
 
-      {onShowRoutineChange && (
-        <RoutineActivityToggle shown={showRoutine} count={routineCount} onChange={onShowRoutineChange} />
+      {compact && routineActivity && (
+        <div className="border-b border-theme-border px-4 py-1.5">{routineActivity}</div>
       )}
 
       {/* Timeline content */}
@@ -1299,11 +1303,9 @@ function ActivityCard({ item, expanded, onToggle, onResourceClick, compact, sele
 const ROUTINE_ACTIVITY_INFO =
   'The everyday steps Kubernetes takes on its own: pods being created, scheduled and started, replica sets scaling, and jobs that a CronJob ran successfully. Hidden by default to keep the list short. Warnings, failures and changes to your deployments, cron jobs and other top-level resources always show.'
 
-// Its own row under the toolbar: the filter row has no width to spare, and the
-// hide must stay visible at every width.
 function RoutineActivityToggle({ shown, count, onChange }: { shown: boolean; count: number; onChange: (shown: boolean) => void }) {
   return (
-    <div className="flex items-center gap-1.5 border-b border-theme-border px-4 py-1.5 text-xs text-theme-text-secondary">
+    <div className="flex flex-wrap items-center gap-1.5 text-xs text-theme-text-secondary">
       <label className="flex cursor-pointer items-center gap-1.5">
         <input
           type="checkbox"

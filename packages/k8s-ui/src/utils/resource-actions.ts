@@ -31,6 +31,8 @@ export const RESOURCE_ACTION_IDS = {
   daemonSetRestart: 'apps/DaemonSet/restart',
   rolloutRestart: 'argoproj.io/Rollout/restart',
   deploymentRollback: 'apps/Deployment/rollback',
+  statefulSetRollback: 'apps/StatefulSet/rollback',
+  daemonSetRollback: 'apps/DaemonSet/rollback',
   cronJobTrigger: 'batch/CronJob/trigger',
   podEvict: 'core/Pod/evict',
 } as const satisfies Record<string, KnownResourceActionID>

@@ -4,6 +4,7 @@ import { Activity } from 'lucide-react'
 import { useElementSize } from '../../hooks/useElementSize'
 import { NAMESPACE_PALETTE } from '../../utils/traffic-colors'
 import { HomeDiagramCard } from './HomeDiagramCard'
+import { useIsFeatureDisabled } from '../../context/NavCustomization'
 
 interface TrafficSummaryProps {
   data: DashboardTrafficSummary | null
@@ -14,6 +15,7 @@ const SOURCE_NAMES: Record<string, string> = {
   hubble: 'Hubble',
   beyla: 'Beyla',
   caretta: 'Caretta',
+  calico: 'Calico',
   istio: 'Istio',
 }
 
@@ -135,6 +137,8 @@ function TrafficSketch() {
 }
 
 export function TrafficSummary({ data, onNavigate }: TrafficSummaryProps) {
+  const trafficDisabled = useIsFeatureDisabled('traffic')
+  if (trafficDisabled) return null
   // The server names a source only once Radar has detected one, so no
   // name means "not known yet", never "none installed".
   return (

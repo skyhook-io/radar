@@ -86,9 +86,33 @@ export function RightsizingPanel(props: RightsizingProps) {
   )
 }
 
+function hasRightsizingDiagnostic(data: PrometheusRightsizing): boolean {
+  if (isClusterScopeWithheld(data.clusterScope)) return true
+  if (data.rows.some((row) => Boolean(row.queryError) || row.liveInventoryUnavailable === true)) {
+    return true
+  }
+  return Boolean(
+    data.warnings?.some(
+      (warning) =>
+        warning.code === 'owner_metrics_query_failed' ||
+        warning.code.startsWith('cpu_') ||
+        warning.code.startsWith('memory_'),
+    ),
+  )
+}
+
 export function RightsizingStrip(props: RightsizingProps) {
   const state = useRightsizingEvidence(props)
   if (!state.supported || !state.connected || (state.isLoading && !state.data)) return null
+  if (!state.error) {
+    if (!state.data) return null
+    if (
+      !hasRightsizingDiagnostic(state.data) &&
+      (!state.data.sampleAvailable || state.data.rows.length === 0)
+    ) {
+      return null
+    }
+  }
   return (
     <section className="mb-3 rounded-lg border border-theme-border bg-theme-surface/40 p-3">
       <header className="mb-2 flex items-center justify-between gap-3">

@@ -18,8 +18,8 @@ import (
 const (
 	chartImplicitLookback = 5 * time.Minute
 	chartRateWindow       = 5 * time.Minute
-	// Restart charts read changes()/increase() over an hour.
-	chartRestartsWindow = time.Hour
+	// Diagnose vitals read trailing-hour restart increase() over an hour.
+	diagnoseRestartsWindow = time.Hour
 )
 
 // ChartScopeResolver decides a view scope; production wraps
@@ -45,13 +45,17 @@ func BoundResolver(client *Client, conn ConnectionSnapshot, resolve ChartScopeRe
 }
 
 // ChartScopeSpan is what a chart query reads: the range, the query's own
-// window, and the store's implicit lookback for plain selectors.
-func ChartScopeSpan(chartRange time.Duration, category prom.MetricCategory) time.Duration {
-	window := chartRateWindow
-	if category == prom.CategoryRestarts {
-		window = chartRestartsWindow
-	}
-	return chartRange + window + chartImplicitLookback
+// 5m window (rate or last_over_time), and the store's implicit lookback for
+// plain selectors.
+func ChartScopeSpan(chartRange time.Duration, _ prom.MetricCategory) time.Duration {
+	return chartRange + chartRateWindow + chartImplicitLookback
+}
+
+// DiagnoseVitalsScopeSpan is what the diagnose vitals queries read: the
+// range, the trailing-1h restarts increase() window, and the store's implicit
+// lookback.
+func DiagnoseVitalsScopeSpan(since time.Duration) time.Duration {
+	return since + diagnoseRestartsWindow + chartImplicitLookback
 }
 
 func chartMetrics(kind string, category prom.MetricCategory, subject, anchorLabel, anchorNamespace string, anchors []string) []ViewMetric {

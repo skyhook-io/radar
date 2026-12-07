@@ -2047,11 +2047,11 @@ The panel shows only what you could read yourself: listing policies and reading 
   <br><em>Dashboard coverage separates enforced protection from the projected result of applying staged policies</em>
 </p>
 
-**Policy Flow Diagram:** Each NetworkPolicy detail drawer includes a visual flow diagram showing ingress and egress rules as a directional graph — sources on the left, targets on the right, with ports and protocols labeled. Quickly understand what a policy allows without reading YAML.
+**Policy Flow:** A NetworkPolicy's drawer starts with its pod selector and which directions it restricts, then shows one card per rule: its ports, and the Pods, namespaces and IP ranges it allows, grouped by kind. Long lists fold behind "+N more" and can be filtered and copied. The drawer shows what this one policy allows: other traffic in a restricted direction is denied unless another policy allows it.
 
 <p align="center">
-  <img src="screenshots/integrations/netpol-flow-diagram.png" alt="Policy Flow Diagram" width="600">
-  <br><em>Policy Flow Diagram — visual representation of ingress and egress rules</em>
+  <img src="screenshots/integrations/netpol-policy-flow.png" alt="NetworkPolicy Policy Flow: applies to app=api, restricts ingress and egress, and one inbound rule allowing app=web Pods in team=frontend namespaces and 10.0.0.0/8 except 10.0.1.0/24 on TCP 8080 and 9000-9100" width="548">
+  <br><em>Policy Flow: who the policy applies to, then one card per rule</em>
 </p>
 
 **Standard NetworkPolicy Detail View:**

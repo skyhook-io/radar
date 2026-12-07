@@ -1,9 +1,12 @@
 import { useTrafficFlowList } from '../traffic/TrafficFlowListContext'
 import { TrafficFlowList } from '../traffic/TrafficFlowList'
+import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { List, Loader2 } from 'lucide-react'
 
 export function TrafficFlowListTab() {
+  const trafficDisabled = useIsFeatureDisabled('traffic')
   const { flows, responsesCallerOriented, graphSelection, loading, note } = useTrafficFlowList()
+  if (trafficDisabled) return null
 
   if (loading) {
     return (

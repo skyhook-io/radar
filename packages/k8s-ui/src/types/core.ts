@@ -1949,6 +1949,7 @@ export interface TrafficSourceStatus {
   version?: string
   native: boolean
   message?: string
+  docsUrl?: string
 }
 
 // Helm chart info for one-click install
