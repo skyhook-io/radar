@@ -305,7 +305,10 @@ export function ResourceActionsBar({
   // Delete confirmation state
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const deleteDeniedCopy = deniedAccessCopy(deleteAccess?.delete, impersonation)
-  const forceDeleteDeniedCopy = deniedAccessCopy(deleteAccess?.forceDelete, impersonation)
+  // Force delete patches finalizers away only when there are some; without
+  // them it is a plain delete, so delete access is enough.
+  const forceNeedsPatch = (data?.metadata?.finalizers?.length ?? 0) > 0
+  const forceDeleteDeniedCopy = deniedAccessCopy(forceNeedsPatch ? deleteAccess?.forceDelete : deleteAccess?.delete, impersonation)
   const deleteMounted = useRef(true)
   useEffect(() => {
     deleteMounted.current = true

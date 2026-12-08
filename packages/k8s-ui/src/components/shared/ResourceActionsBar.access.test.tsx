@@ -64,6 +64,29 @@ describe('Delete gating', () => {
   })
 })
 
+describe('Force delete gating', () => {
+  const denyPatch: DeleteAccess = { delete: { allowed: true }, forceDelete: { allowed: false, reasonCode: 'radar_ceiling' } }
+  function forceCheckbox(finalizers?: string[]) {
+    const data = { apiVersion: 'batch/v1', kind: 'Job', metadata: { name: 'web', namespace: 'shop', uid: 'u1', finalizers }, spec: {} }
+    const { container, cleanup } = mount({ kind: 'jobs', deleteAccess: denyPatch, data })
+    act(() => deleteButton(container).click())
+    const label = Array.from(document.querySelectorAll('label')).find(l => l.textContent?.includes('Force delete'))!
+    return { checkbox: label.querySelector('input')!, cleanup }
+  }
+
+  it('follows delete when the object has no finalizers to patch away', () => {
+    const { checkbox, cleanup } = forceCheckbox()
+    expect(checkbox.disabled).toBe(false)
+    cleanup()
+  })
+
+  it('needs the force-delete answer when finalizers must be patched away', () => {
+    const { checkbox, cleanup } = forceCheckbox(['example.com/cleanup'])
+    expect(checkbox.disabled).toBe(true)
+    cleanup()
+  })
+})
+
 describe('Restart gating', () => {
   const restart = (c: HTMLElement) => [...c.querySelectorAll('button')].find(b => b.textContent?.includes('Restart'))!
 
