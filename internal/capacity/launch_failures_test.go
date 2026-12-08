@@ -418,4 +418,143 @@ func TestMatchingReadyNodePools(t *testing.T) {
 			t.Fatalf("mirror pod matched %v, want empty", got)
 		}
 	})
+
+	t.Run("counterfactual: required matchFields metadata.name never matches a NodePool", func(t *testing.T) {
+		pod := &corev1.Pod{Spec: corev1.PodSpec{
+			NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "gpu-batch-ready"},
+			Tolerations:  []corev1.Toleration{gpuToleration},
+			Affinity: &corev1.Affinity{
+				NodeAffinity: &corev1.NodeAffinity{
+					RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+						NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+							MatchFields: []corev1.NodeSelectorRequirement{{
+								Key: "metadata.name", Operator: corev1.NodeSelectorOpIn, Values: []string{"gpu-01"},
+							}},
+						}},
+					},
+				},
+			},
+		}}
+		if got := MatchingReadyNodePools(pod, pools, true); len(got) != 0 {
+			t.Fatalf("matchFields metadata.name pod matched %v, want empty", got)
+		}
+	})
+
+	t.Run("NodeClassReady=false alone does not influence MatchingReadyNodePools (derives from NodePool only)", func(t *testing.T) {
+		notReadyClass := false
+		poolWithNotReadyClass := []DemandPoolInput{{
+			NodePool:         gpuPool,
+			NodeClassReady:   &notReadyClass,
+			ProvisionedKnown: true,
+		}}
+		pod := &corev1.Pod{Spec: corev1.PodSpec{
+			NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "gpu-batch-ready"},
+			Tolerations:  []corev1.Toleration{gpuToleration},
+		}}
+		if got := MatchingReadyNodePools(pod, poolWithNotReadyClass, true); len(got) != 1 || got[0] != "gpu-batch-ready" {
+			t.Fatalf("MatchingReadyNodePools = %v, want [gpu-batch-ready] (must not leak unread NodeClass state)", got)
+		}
+	})
+}
+
+func TestSummarizePoolLaunchFailuresForPools_IdentityAndCoherentLatest(t *testing.T) {
+	now := time.Date(2026, time.July, 13, 12, 0, 0, 0, time.UTC)
+
+	t.Run("delete and recreate pool under same name excludes predecessor UID and ambiguous name-only history", func(t *testing.T) {
+		events := []timeline.TimelineEvent{
+			// Predecessor pool's NodeClaim add (carries Owner.UID = pool-uid-old) + K8s Event (label-only)
+			{
+				ID: "old-nc-add", Timestamp: now.Add(-15 * time.Minute),
+				Source: timeline.SourceInformer, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+				Name: "gpu-batch-ready-old1", UID: "nc-old-1", EventType: timeline.EventTypeAdd,
+				Owner:  &timeline.OwnerInfo{Kind: "NodePool", Name: "gpu-batch-ready", UID: "pool-uid-old"},
+				Labels: map[string]string{karpenter.NodePoolLabelKey: "gpu-batch-ready"},
+			},
+			{
+				ID: "old-nc-fail", Timestamp: now.Add(-14 * time.Minute),
+				Source: timeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+				Name: "gpu-batch-ready-old1", UID: "nc-old-1", EventType: timeline.EventTypeWarning,
+				Reason: "InsufficientCapacityError", Message: "VcpuLimitExceeded: limit 0",
+				Labels: map[string]string{karpenter.NodePoolLabelKey: "gpu-batch-ready"},
+			},
+			// Name-only K8s event without Owner.UID — ambiguous once pool-uid-old was seen.
+			{
+				ID: "ambig-nc-fail", Timestamp: now.Add(-4 * time.Minute),
+				Source: timeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+				Name: "gpu-batch-ready-ambig", UID: "nc-ambig", EventType: timeline.EventTypeWarning,
+				Reason: "LaunchFailed", Message: "VcpuLimitExceeded: limit 0",
+				Labels: map[string]string{karpenter.NodePoolLabelKey: "gpu-batch-ready"},
+			},
+		}
+		records := BuildActivityRecords(events)
+		// Verify BuildActivityRecords carried Owner.UID and preserved it across label-only event.
+		foundOldUID := false
+		for _, rec := range records {
+			if rec.Episode.Claim != nil && rec.Episode.Claim.Ref.Name == "gpu-batch-ready-old1" {
+				if rec.Episode.Pool == nil || rec.Episode.Pool.UID != "pool-uid-old" {
+					t.Fatalf("episode.Pool = %+v, want UID pool-uid-old preserved", rec.Episode.Pool)
+				}
+				foundOldUID = true
+			}
+		}
+		if !foundOldUID {
+			t.Fatal("did not find old claim episode")
+		}
+
+		currentPools := map[string]PoolIdentity{
+			"gpu-batch-ready": {UID: "pool-uid-new", CreatedAt: now.Add(-5 * time.Minute)},
+		}
+		got := SummarizePoolLaunchFailuresForPools(records, now, DefaultLaunchFailureWindow, currentPools)
+		if len(got) != 0 {
+			t.Fatalf("recreated pool inherited predecessor/ambiguous failures: %+v", got)
+		}
+	})
+
+	t.Run("LatestAt, LatestReason, and LatestMessage always come from one coherent record", func(t *testing.T) {
+		launchAt := now.Add(-6 * time.Minute)
+		blockedAt := now.Add(-2 * time.Minute)
+		events := []timeline.TimelineEvent{
+			{
+				ID: "launch-fail", Timestamp: launchAt,
+				Source: timeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+				Name: "gpu-batch-ready-1", UID: "nc-1", EventType: timeline.EventTypeWarning,
+				Reason: "InsufficientCapacityError", Message: "VcpuLimitExceeded: vCPU limit of 0",
+				Labels: map[string]string{karpenter.NodePoolLabelKey: "gpu-batch-ready"},
+			},
+			{
+				ID: "blocked-newer", Timestamp: blockedAt,
+				Source: timeline.SourceK8sEvent, Kind: "NodePool", APIVersion: karpenter.APIVersionV1,
+				Name: "gpu-batch-ready", UID: "np-1", EventType: timeline.EventTypeNormal,
+				Reason: "NoCompatibleInstanceTypes", Message: "no compatible instance types",
+			},
+		}
+		got := SummarizePoolLaunchFailures(BuildActivityRecords(events), now, DefaultLaunchFailureWindow)
+		s := got["gpu-batch-ready"]
+		if !s.LatestAt.Equal(launchAt) || s.LatestReason != "VcpuLimitExceeded" || !strings.Contains(s.LatestMessage, "VcpuLimitExceeded") {
+			t.Fatalf("inconsistent Latest triple: at=%v reason=%q msg=%q (want launchAt=%v + VcpuLimitExceeded)", s.LatestAt, s.LatestReason, s.LatestMessage, launchAt)
+		}
+	})
+
+	t.Run("FilterForCapacityTypes excludes contradicting Spot failure for On-Demand pod", func(t *testing.T) {
+		events := []timeline.TimelineEvent{
+			{
+				ID: "spot-fail", Timestamp: now.Add(-4 * time.Minute),
+				Source: timeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+				Name: "mixed-spot-1", UID: "nc-spot-1", EventType: timeline.EventTypeWarning,
+				Reason: "InsufficientCapacityError", Message: "InsufficientInstanceCapacity",
+				Labels: map[string]string{
+					karpenter.NodePoolLabelKey:     "mixed-pool",
+					karpenter.CapacityTypeLabelKey: "spot",
+				},
+			},
+		}
+		got := SummarizePoolLaunchFailures(BuildActivityRecords(events), now, DefaultLaunchFailureWindow)
+		s := got["mixed-pool"]
+		if _, ok := s.FilterForCapacityTypes(map[string]bool{"on-demand": true}); ok {
+			t.Fatalf("expected Spot-only failure to be filtered out for on-demand pod")
+		}
+		if narrowed, ok := s.FilterForCapacityTypes(map[string]bool{"spot": true}); !ok || narrowed.LaunchFailures != 1 {
+			t.Fatalf("expected Spot failure preserved for spot pod, got %+v (ok=%v)", narrowed, ok)
+		}
+	})
 }

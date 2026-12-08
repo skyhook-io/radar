@@ -282,34 +282,47 @@ func karpenterPoolProvisioningContext(prov *k8s.KarpenterPoolProvisioning) *issu
 	if prov == nil || len(prov.Pools) == 0 {
 		return nil
 	}
-	poolNames := prov.Pools
-	if len(prov.LaunchFailures) > 0 {
-		poolNames = make([]string, 0, len(prov.LaunchFailures))
-		for _, f := range prov.LaunchFailures {
-			poolNames = append(poolNames, f.PoolName)
-		}
-	}
-	refs := make([]Ref, 0, min(len(poolNames), maxDiagnosticRefs))
-	for _, name := range poolNames[:min(len(poolNames), maxDiagnosticRefs)] {
+	// Always keep the full eligible candidate pool set in refs so a historical
+	// failure on one pool never hides unaffected matching pools.
+	refs := make([]Ref, 0, min(len(prov.Pools), maxDiagnosticRefs))
+	for _, name := range prov.Pools[:min(len(prov.Pools), maxDiagnosticRefs)] {
 		refs = append(refs, Ref{Group: karpenter.Group, Kind: karpenter.NodePoolKind, Name: name})
 	}
 	var message string
 	switch {
-	case len(prov.LaunchFailures) == 1:
+	case len(prov.Pools) == 1 && len(prov.LaunchFailures) == 1:
 		f := prov.LaunchFailures[0]
-		message = fmt.Sprintf("Recent provisioning failures on NodePool %q: %s.", f.PoolName, f.FormatReasons(2))
+		if f.LaunchFailures == 0 && f.BlockedProvisions > 0 {
+			message = fmt.Sprintf("Recent provisioning blocks on NodePool %q: %s.", f.PoolName, f.FormatReasons(2))
+		} else {
+			message = fmt.Sprintf("Recent provisioning failures on NodePool %q: %s.", f.PoolName, f.FormatReasons(2))
+		}
 		if f.LatestMessage != "" && !strings.EqualFold(strings.TrimSpace(f.LatestMessage), f.FormatReasons(2)) {
 			message += " Latest: " + f.LatestMessage
 		}
-	case len(prov.LaunchFailures) > 1:
+	case len(prov.LaunchFailures) > 0:
+		anyLaunchFailure := false
 		parts := make([]string, 0, min(len(prov.LaunchFailures), 2))
-		for _, f := range prov.LaunchFailures[:min(len(prov.LaunchFailures), 2)] {
-			parts = append(parts, fmt.Sprintf("%s: %s", f.PoolName, f.FormatReasons(1)))
+		for _, f := range prov.LaunchFailures {
+			if f.LaunchFailures > 0 {
+				anyLaunchFailure = true
+			}
+			if len(parts) < 2 {
+				parts = append(parts, fmt.Sprintf("%s: %s", f.PoolName, f.FormatReasons(1)))
+			}
 		}
 		if len(prov.LaunchFailures) > 2 {
 			parts = append(parts, fmt.Sprintf("+%d more", len(prov.LaunchFailures)-2))
 		}
-		message = fmt.Sprintf("Recent provisioning failures across matching NodePools: %s.", strings.Join(parts, " · "))
+		verb := "provisioning failures"
+		if !anyLaunchFailure {
+			verb = "provisioning blocks"
+		}
+		if len(prov.LaunchFailures) < len(prov.Pools) {
+			message = fmt.Sprintf("Recent %s on %s (other matching Ready NodePool(s) have no observed failures).", verb, strings.Join(parts, " · "))
+		} else {
+			message = fmt.Sprintf("Recent %s across matching NodePools: %s.", verb, strings.Join(parts, " · "))
+		}
 	case len(prov.Pools) == 1:
 		message = fmt.Sprintf("Pod awaits provisioning from Ready NodePool %q.", prov.Pools[0])
 	default:

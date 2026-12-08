@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -311,5 +312,118 @@ func TestMatchKarpenterProvisioning_InsufficientResourceRequiresPinOrAllPoolsFai
 	got := MatchKarpenterProvisioning(pinnedPod, reasons, pools, func() map[string]capacitymodel.PoolLaunchFailureSummary { return failures })
 	if got == nil || len(got.LaunchFailures) != 1 || got.LaunchFailures[0].PoolName != "spot-flex" {
 		t.Fatalf("pinned pod got %+v, want spot-flex launch failure", got)
+	}
+
+	// Pod with karpenter.sh/nodepool Exists or multi-pool In [spot-flex, core-on-demand]
+	// must NOT treat spot-flex as a single-pool pin while core-on-demand is healthy.
+	existsPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "exists-worker", Namespace: "prod"},
+		Spec: corev1.PodSpec{
+			Affinity: &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+				RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+					NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+						MatchExpressions: []corev1.NodeSelectorRequirement{{
+							Key: karpenter.NodePoolLabelKey, Operator: corev1.NodeSelectorOpExists,
+						}},
+					}},
+				},
+			}},
+		},
+	}
+	if got := MatchKarpenterProvisioning(existsPod, reasons, pools, func() map[string]capacitymodel.PoolLaunchFailureSummary { return failures }); got != nil {
+		t.Fatalf("Exists pod with healthy alternate pool got %+v, want nil", got)
+	}
+	multiInPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "multi-in-worker", Namespace: "prod"},
+		Spec: corev1.PodSpec{
+			Affinity: &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+				RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+					NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+						MatchExpressions: []corev1.NodeSelectorRequirement{{
+							Key: karpenter.NodePoolLabelKey, Operator: corev1.NodeSelectorOpIn, Values: []string{"spot-flex", "core-on-demand"},
+						}},
+					}},
+				},
+			}},
+		},
+	}
+	if got := MatchKarpenterProvisioning(multiInPod, reasons, pools, func() map[string]capacitymodel.PoolLaunchFailureSummary { return failures }); got != nil {
+		t.Fatalf("multi-pool In pod with healthy alternate pool got %+v, want nil", got)
+	}
+}
+
+func TestFormatKarpenterProvisioningDiagnosis_PartialPoolFailuresAndMultiPoolBlocked(t *testing.T) {
+	t.Run("partial failures across two eligible pools preserve both candidates", func(t *testing.T) {
+		prov := &KarpenterPoolProvisioning{
+			Pools: []string{"pool-a", "pool-b"},
+			LaunchFailures: []capacitymodel.PoolLaunchFailureSummary{{
+				PoolName:       "pool-a",
+				TotalFailures:  2,
+				LaunchFailures: 2,
+				Reasons:        []capacitymodel.PoolFailureReasonCount{{Reason: "VcpuLimitExceeded", Count: 2}},
+			}},
+		}
+		msg, cause, _ := formatKarpenterProvisioningDiagnosis(prov, 4)
+		if !strings.Contains(msg, `"pool-a"`) || !strings.Contains(msg, `"pool-b"`) {
+			t.Errorf("msg = %q, want both pool-a and pool-b preserved", msg)
+		}
+		if !strings.Contains(cause, `"pool-b"`) || !strings.Contains(cause, "no observed failures") {
+			t.Errorf("cause = %q, want pool-b noted as having no observed failures", cause)
+		}
+	})
+
+	t.Run("multi-pool all-blocked says provisioning blocked, not recent launches failed", func(t *testing.T) {
+		prov := &KarpenterPoolProvisioning{
+			Pools: []string{"pool-a", "pool-b"},
+			LaunchFailures: []capacitymodel.PoolLaunchFailureSummary{
+				{
+					PoolName: "pool-a", TotalFailures: 1, BlockedProvisions: 1,
+					Reasons: []capacitymodel.PoolFailureReasonCount{{Reason: "NoCompatibleInstanceTypes", Count: 1}},
+				},
+				{
+					PoolName: "pool-b", TotalFailures: 1, BlockedProvisions: 1,
+					Reasons: []capacitymodel.PoolFailureReasonCount{{Reason: "NoCompatibleInstanceTypes", Count: 1}},
+				},
+			},
+		}
+		msg, cause, _ := formatKarpenterProvisioningDiagnosis(prov, 4)
+		if strings.Contains(msg, "launches failed") || strings.Contains(cause, "launches") {
+			t.Errorf("blocked-only multi-pool must not say launches failed: msg=%q cause=%q", msg, cause)
+		}
+		if !strings.Contains(msg, "provisioning blocked") {
+			t.Errorf("msg = %q, want provisioning blocked", msg)
+		}
+	})
+}
+
+type failingTimelineStore struct {
+	timeline.EventStore
+	err error
+}
+
+func (f failingTimelineStore) Query(context.Context, timeline.QueryOptions) ([]timeline.TimelineEvent, error) {
+	return nil, f.err
+}
+
+func TestKarpenterPoolLaunchFailuresWithContext_QueryErrorReportsUnavailable(t *testing.T) {
+	defer ResetTestState()
+	timeline.ResetStore()
+	t.Cleanup(timeline.ResetStore)
+	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 10}); err != nil {
+		t.Fatalf("InitStore: %v", err)
+	}
+	now := time.Now().UTC()
+	timeline.SetObservationStartForTest(now.Add(-time.Hour))
+	if err := InitTestResourceCache(fake.NewClientset()); err != nil {
+		t.Fatalf("InitTestResourceCache: %v", err)
+	}
+
+	wantErr := errors.New("store timeout")
+	summaries, cov := KarpenterPoolLaunchFailuresWithContext(context.Background(), GetResourceCache(), failingTimelineStore{err: wantErr}, now, capacitymodel.DefaultLaunchFailureWindow, nil, nil)
+	if summaries != nil {
+		t.Fatalf("summaries = %+v, want nil on store error", summaries)
+	}
+	if !cov.Unavailable || !errors.Is(cov.Err, wantErr) {
+		t.Fatalf("coverage = %+v, want Unavailable=true with store timeout", cov)
 	}
 }

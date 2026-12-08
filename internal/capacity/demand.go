@@ -292,31 +292,47 @@ func EvaluateDemandGroupModels(models []DemandGroupModel, pools []DemandPoolInpu
 // MatchingReadyNodePools returns the sorted names of Ready Karpenter NodePools
 // whose declared placement, taint, and limit contracts are not incompatible
 // with pod. DaemonSet and mirror/static pods are excluded because Karpenter
-// never provisions nodes for them. When requireDeclaredSelectors is true, every
-// pod selector/affinity key must be affirmatively declared or bounded by the
-// pool (evaluated against the untruncated selector unknowns so an unconfirmed
-// provider-offering label like topology.kubernetes.io/zone on an unconstrained
-// pool cannot override selector mismatch advice).
+// never provisions nodes for them. Matching relies strictly on NodePool-owned
+// fields (ignoring cached NodeClass readiness and observed member shapes) so
+// list-NodePools RBAC covers every fact used. When requireDeclaredSelectors is
+// true, every pod placement, affinity, field-selector, and taint/toleration
+// constraint must be affirmatively evaluated without unknowns (preventing
+// unevaluated constraints such as matchFields: metadata.name or undeclared
+// provider-offering labels from suppressing a genuine scheduling blocker).
 func MatchingReadyNodePools(pod *corev1.Pod, pools []DemandPoolInput, requireDeclaredSelectors bool) []string {
 	if pod == nil || len(pools) == 0 || isDaemonSetPod(pod) || pod.Annotations[corev1.MirrorPodAnnotationKey] != "" {
 		return nil
 	}
 	requests := EffectivePodRequests(pod)
 	model := demandSchedulingModelForPod(pod, requests)
+	if requireDeclaredSelectors && hasUnevaluatedPlacementConstraint(model.Unknown) {
+		return nil
+	}
 	ordered := sortedDemandPoolInputs(pools)
 	var matched []string
 	for _, input := range ordered {
 		if karpenter.NodePoolReadiness(input.NodePool) != karpenter.ReadinessReady {
 			continue
 		}
-		evaluation := evaluateDemandPool(model, requests, input)
+		// Derive readiness strictly from the NodePool object itself (Karpenter
+		// propagates NodeClassReady=False into NodePool Ready=False) so callers
+		// with NodePool access cannot observe unread NodeClass state.
+		poolOnly := input
+		poolOnly.NodeClassReady = nil
+		poolOnly.ObservedMemberShapes = nil
+		evaluation := evaluateDemandPool(model, requests, poolOnly)
 		if evaluation.Result == capacityapi.PoolIncompatible {
 			continue
 		}
 		if requireDeclaredSelectors {
 			spec := karpenter.NormalizeNodePoolSpec(input.NodePool)
 			_, selectorUnknown := evaluateDemandSelectors(model, spec, input.NodePool.GetName())
-			if hasAnyProviderOfferingUnknown(selectorUnknown) {
+			if len(selectorUnknown) > 0 || hasUnevaluatedPoolPlacementUnknown(evaluation.UnknownPredicates) {
+				continue
+			}
+			// Re-check taint unknowns against the untruncated pool spec in case
+			// evaluation.UnknownPredicates hit defaultDemandUnknownLimit.
+			if hasUnevaluatedTaintConstraint(model.Tolerations, spec.Taints) {
 				continue
 			}
 		}
@@ -325,9 +341,39 @@ func MatchingReadyNodePools(pod *corev1.Pod, pools []DemandPoolInput, requireDec
 	return matched
 }
 
-func hasAnyProviderOfferingUnknown(unknownPredicates []string) bool {
-	for _, u := range unknownPredicates {
-		if strings.HasPrefix(u, "providerOfferings.") {
+func hasUnevaluatedPlacementConstraint(unknown []string) bool {
+	for _, u := range unknown {
+		switch u {
+		case "toleration.operator", "schedulerName", "dynamicResourceAllocation":
+			return true
+		}
+	}
+	return false
+}
+
+func hasUnevaluatedPoolPlacementUnknown(unknown []string) bool {
+	for _, u := range unknown {
+		switch u {
+		case "nodePool.readiness", "nodePool.taints", "staticCapacity", "requiredNodeAffinity.matchFields":
+			return true
+		}
+		if strings.HasPrefix(u, "providerOfferings.") || strings.HasPrefix(u, "nodeSelector.operator.") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasUnevaluatedTaintConstraint(tolerations []corev1.Toleration, taints []corev1.Taint) bool {
+	for _, taint := range taints {
+		switch taint.Effect {
+		case corev1.TaintEffectPreferNoSchedule:
+			continue
+		case corev1.TaintEffectNoSchedule, corev1.TaintEffectNoExecute:
+			if !tolerationsTolerateTaint(tolerations, taint) && unevaluableTolerationCouldMatch(tolerations, taint) {
+				return true
+			}
+		default:
 			return true
 		}
 	}

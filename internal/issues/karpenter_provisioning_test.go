@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -51,6 +52,7 @@ func TestCompose_KarpenterPoolProvisioningGroupingAndRBACDegradation(t *testing.
 			Message:          "no node has karpenter.sh/nodepool=gpu-batch-ready (0/12 nodes available)",
 			Action:           "No node matches the pod's nodeSelector/affinity — relax it, or label (or add) a matching node.",
 			KeepSubjectOnset: true,
+			ClearRawMessage:  true,
 		},
 	}
 	det2 := det
@@ -93,7 +95,7 @@ func TestCompose_KarpenterPoolProvisioningGroupingAndRBACDegradation(t *testing.
 		}
 	})
 
-	t.Run("caller denied NodePools degrades cleanly, strips hidden pool facts, and preserves SchedulingBlocker (no RBAC oracle)", func(t *testing.T) {
+	t.Run("caller denied NodePools degrades to byte-for-byte identical JSON as absent-pool baseline (no raw_message or blocker oracle)", func(t *testing.T) {
 		got := Compose(provider, Filters{
 			Grouped: true,
 			CanReadEvidence: func(read EvidenceRead) bool {
@@ -104,6 +106,9 @@ func TestCompose_KarpenterPoolProvisioningGroupingAndRBACDegradation(t *testing.
 			t.Fatalf("issues = %d, want 1", len(got))
 		}
 		iss := got[0]
+		if iss.RawMessage != "" {
+			t.Errorf("denied caller leaked RawMessage = %q, want empty", iss.RawMessage)
+		}
 		if strings.Contains(iss.Message, "VcpuLimitExceeded") || strings.Contains(iss.Cause, "VcpuLimitExceeded") {
 			t.Errorf("denied caller leaked launch failure: msg=%q cause=%q", iss.Message, iss.Cause)
 		}
@@ -120,9 +125,50 @@ func TestCompose_KarpenterPoolProvisioningGroupingAndRBACDegradation(t *testing.
 		if iss.SchedulingBlocker == nil || iss.SchedulingBlocker.Value != "gpu-batch-ready" {
 			t.Errorf("denied caller must keep SchedulingBlocker so hidden pool is indistinguishable from missing pool, got %+v", iss.SchedulingBlocker)
 		}
+
+		// Compare serialized wire response against the absent-pool baseline.
+		absentDet := k8s.Detection{
+			Kind:              "Pod",
+			Namespace:         "ml",
+			Name:              "train-abc12",
+			OwnerGroup:        "apps",
+			OwnerKind:         "Deployment",
+			OwnerName:         "train",
+			Severity:          "high",
+			Reason:            "Unschedulable",
+			Message:           "no node has karpenter.sh/nodepool=gpu-batch-ready (0/12 nodes available)",
+			Action:            "No node matches the pod's nodeSelector/affinity — relax it, or label (or add) a matching node.",
+			OnsetAt:           now.Add(-5 * time.Minute),
+			CapacityRelevant:  true,
+			SchedulingBlocker: &issuesapi.SchedulingBlocker{Kind: issuesapi.MissingNodeSelectorBlocker, Key: karpenter.NodePoolLabelKey, Value: "gpu-batch-ready"},
+			SchedulingPodUID:  "pod-uid-1",
+		}
+		absentDet2 := absentDet
+		absentDet2.Name = "train-def34"
+		absentGot := Compose(&fakeProvider{scheduling: []k8s.Detection{absentDet, absentDet2}}, Filters{
+			Grouped:         true,
+			CanReadEvidence: func(read EvidenceRead) bool { return read.Group != karpenter.Group },
+		})
+		if len(absentGot) != 1 {
+			t.Fatalf("absent issues = %d, want 1", len(absentGot))
+		}
+		// Normalize wall-clock LastSeen before comparing exact JSON bytes.
+		iss.LastSeen = now
+		absentGot[0].LastSeen = now
+		deniedJSON, err := json.Marshal(iss)
+		if err != nil {
+			t.Fatalf("marshal denied: %v", err)
+		}
+		absentJSON, err := json.Marshal(absentGot[0])
+		if err != nil {
+			t.Fatalf("marshal absent: %v", err)
+		}
+		if string(deniedJSON) != string(absentJSON) {
+			t.Errorf("denied JSON differs from absent-pool JSON (RBAC oracle):\ndenied: %s\nabsent: %s", deniedJSON, absentJSON)
+		}
 	})
 
-	t.Run("mixed rolling-update pods strip karpenter_pool_provisioning fact when sibling has different cause", func(t *testing.T) {
+	t.Run("mixed rolling-update pods neutralize workload headline and strip karpenter_pool_provisioning fact", func(t *testing.T) {
 		badSibling := k8s.Detection{
 			Kind:       "Pod",
 			Namespace:  "ml",
@@ -150,6 +196,15 @@ func TestCompose_KarpenterPoolProvisioningGroupingAndRBACDegradation(t *testing.
 					t.Fatalf("mixed group must not carry sibling's karpenter_pool_provisioning fact: %+v", f)
 				}
 			}
+		}
+		if strings.Contains(got[0].Message, "Waiting for Karpenter") {
+			t.Errorf("mixed group headline must not claim waiting for Karpenter: %q", got[0].Message)
+		}
+		if !strings.Contains(got[0].Message, "mixed scheduling blockers") {
+			t.Errorf("mixed group headline = %q, want neutral mixed scheduling blockers headline", got[0].Message)
+		}
+		if got[0].RawMessage != "" {
+			t.Errorf("mixed group RawMessage = %q, want empty", got[0].RawMessage)
 		}
 	})
 }

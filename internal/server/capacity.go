@@ -82,7 +82,7 @@ func liveCapacityClusterIdentity(ctx context.Context) capacityClusterIdentity {
 		dynamic:              conn.DynamicResourceCache(),
 		discovery:            conn.Discovery(),
 		metrics:              conn.MetricsHistory(),
-		timeline:             internaltimeline.GetStore(),
+		timeline:             conn.TimelineStore(),
 	}
 }
 
@@ -218,7 +218,17 @@ func (s *Server) handleCapacityOverview(w http.ResponseWriter, r *http.Request) 
 	}
 	s.attachCapacityGroups(r, result, &response)
 	if nodePoolsObserved {
-		if launchAction, ok := s.capacityLaunchFailureAction(r, result); ok {
+		launchAction, ok, cov := s.capacityLaunchFailureAction(r, result)
+		if cov.Unavailable {
+			response.ResponseMeta.Coverage[capacityapi.CoverageTimeline] = errorCoverage("timeline_query_failed", []string{"summary.actions"})
+		} else if cov.Truncated {
+			partial := availableClusterCoverage(result.meta.GeneratedAt, 0, []string{"summary.actions"})
+			partial.Status = capacityapi.CoveragePartial
+			partial.ReasonCode = "timeline_query_bounded"
+			partial.ItemCount = nil
+			response.ResponseMeta.Coverage[capacityapi.CoverageTimeline] = partial
+		}
+		if ok {
 			response.Summary.Actions = append(response.Summary.Actions, launchAction)
 		}
 	}
@@ -908,19 +918,45 @@ func capacityProvider(provider capacityapi.Provider, pools, claims []*unstructur
 	return provider
 }
 
-func (s *Server) capacityLaunchFailureAction(r *http.Request, result capacityLoadResult) (capacityapi.ActionSummary, bool) {
+func (s *Server) capacityLaunchFailureAction(r *http.Request, result capacityLoadResult) (capacityapi.ActionSummary, bool, k8s.KarpenterLaunchFailureCoverage) {
 	if result.model == nil || len(result.model.Pools) == 0 || result.identity.resource == nil {
-		return capacityapi.ActionSummary{}, false
+		return capacityapi.ActionSummary{}, false, k8s.KarpenterLaunchFailureCoverage{}
+	}
+	currentPools := make(map[string]capacitymodel.PoolIdentity, len(result.model.Pools))
+	for _, pool := range result.model.Pools {
+		name := pool.Observation.Resource.Ref.Name
+		if name == "" {
+			continue
+		}
+		currentPools[name] = capacitymodel.PoolIdentity{
+			UID: pool.Observation.Resource.UID,
+		}
+	}
+	if result.snapshot != nil {
+		for _, pool := range result.snapshot.NodePools {
+			if pool == nil || pool.GetName() == "" {
+				continue
+			}
+			id := currentPools[pool.GetName()]
+			if id.UID == "" {
+				id.UID = string(pool.GetUID())
+			}
+			id.CreatedAt = pool.GetCreationTimestamp().Time
+			currentPools[pool.GetName()] = id
+		}
 	}
 	visibility := s.newCapacityActivityVisibility(r)
-	failures := k8s.KarpenterPoolLaunchFailures(
+	failures, cov := k8s.KarpenterPoolLaunchFailuresWithContext(
+		r.Context(),
 		result.identity.resource,
+		result.identity.timeline,
 		result.meta.GeneratedAt,
 		capacitymodel.DefaultLaunchFailureWindow,
+		currentPools,
 		visibility.allows,
 	)
 	if len(failures) == 0 {
-		return capacityapi.ActionSummary{}, false
+		return capacityapi.ActionSummary{}, false, cov
 	}
 	type failingPool struct {
 		identity capacityapi.ResourceIdentity
@@ -939,7 +975,7 @@ func (s *Server) capacityLaunchFailureAction(r *http.Request, result capacityLoa
 		})
 	}
 	if len(failing) == 0 {
-		return capacityapi.ActionSummary{}, false
+		return capacityapi.ActionSummary{}, false, cov
 	}
 	action := capacityapi.NewActionSummary()
 	action.Code = "pool_launches_failing"
@@ -964,7 +1000,7 @@ func (s *Server) capacityLaunchFailureAction(r *http.Request, result capacityLoa
 		}
 		action.Detail = strings.Join(parts, " · ")
 	}
-	return action, true
+	return action, true, cov
 }
 
 func capacityActions(model capacitymodel.Model, canonicalIssuesAvailable bool) []capacityapi.ActionSummary {

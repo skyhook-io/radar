@@ -27,14 +27,21 @@ type PoolFailureReasonCount struct {
 	Count  int    `json:"count"`
 }
 
+type PoolIdentity struct {
+	UID       string
+	CreatedAt time.Time
+}
+
 type PoolFailureEvent struct {
-	At      time.Time                  `json:"at"`
-	Kind    string                     `json:"kind"`
-	Name    string                     `json:"name"`
-	Pool    string                     `json:"pool"`
-	Reason  string                     `json:"reason"`
-	Message string                     `json:"message,omitempty"`
-	Source  capacityapi.EvidenceSource `json:"source,omitempty"`
+	At           time.Time                  `json:"at"`
+	Kind         string                     `json:"kind"`
+	Name         string                     `json:"name"`
+	Pool         string                     `json:"pool"`
+	Reason       string                     `json:"reason"`
+	Message      string                     `json:"message,omitempty"`
+	Source       capacityapi.EvidenceSource `json:"source,omitempty"`
+	CapacityType string                     `json:"-"`
+	IsBlocked    bool                       `json:"-"`
 }
 
 type PoolLaunchFailureSummary struct {
@@ -109,6 +116,21 @@ var knownFailureTokens = []struct {
 // succeeds, because a mixed pool can succeed for On-Demand/CPU while Spot/GPU
 // launches keep failing.
 func SummarizePoolLaunchFailures(records []ActivityRecord, now time.Time, window time.Duration) map[string]PoolLaunchFailureSummary {
+	return SummarizePoolLaunchFailuresForPools(records, now, window, nil)
+}
+
+// SummarizePoolLaunchFailuresForPools behaves like SummarizePoolLaunchFailures,
+// and when currentPools is non-nil it scopes history to the current incarnation
+// of each live pool: episodes bearing a different pool UID are excluded, and
+// name-only episodes (without a pool UID) are excluded when they predate the
+// current pool's creation timestamp or when a predecessor pool with the same
+// name was observed in the window.
+func SummarizePoolLaunchFailuresForPools(
+	records []ActivityRecord,
+	now time.Time,
+	window time.Duration,
+	currentPools map[string]PoolIdentity,
+) map[string]PoolLaunchFailureSummary {
 	if len(records) == 0 {
 		return nil
 	}
@@ -117,17 +139,34 @@ func SummarizePoolLaunchFailures(records []ActivityRecord, now time.Time, window
 		cutoff = now.Add(-window)
 	}
 
+	recreatedPools := map[string]bool{}
+	if len(currentPools) > 0 {
+		for _, record := range records {
+			ep := record.Episode
+			if ep.Pool == nil || ep.Pool.Ref.Name == "" || ep.Pool.UID == "" {
+				continue
+			}
+			if cur, ok := currentPools[ep.Pool.Ref.Name]; ok && cur.UID != "" && ep.Pool.UID != cur.UID {
+				recreatedPools[ep.Pool.Ref.Name] = true
+			}
+		}
+	}
+
 	type reasonBucket struct {
 		canonical string
 		count     int
 	}
+	type latestRecord struct {
+		set     bool
+		at      time.Time
+		reason  string
+		message string
+	}
 	type poolAcc struct {
-		summary         PoolLaunchFailureSummary
-		reasons         map[string]*reasonBucket
-		latestLaunchAt  time.Time
-		latestLaunchMsg string
-		latestBlockedAt time.Time
-		latestBlockedMs string
+		summary       PoolLaunchFailureSummary
+		reasons       map[string]*reasonBucket
+		latestLaunch  latestRecord
+		latestBlocked latestRecord
 	}
 	byPool := map[string]*poolAcc{}
 
@@ -145,8 +184,30 @@ func SummarizePoolLaunchFailures(records []ActivityRecord, now time.Time, window
 			continue
 		}
 		poolName := ep.Pool.Ref.Name
+		if len(currentPools) > 0 {
+			cur, exists := currentPools[poolName]
+			if !exists {
+				continue
+			}
+			if ep.Pool.UID != "" {
+				if cur.UID != "" && ep.Pool.UID != cur.UID {
+					continue
+				}
+			} else {
+				// Name-only history cannot be attributed safely if the pool
+				// was recreated under the same name or if the event predates
+				// the current pool's creation.
+				if recreatedPools[poolName] {
+					continue
+				}
+				if !cur.CreatedAt.IsZero() && at.Before(cur.CreatedAt) {
+					continue
+				}
+			}
+		}
 
 		reason, message, evKind, evName, evSource := extractFailureDetail(ep)
+		truncatedMsg := truncateFailureMessage(message)
 		acc := byPool[poolName]
 		if acc == nil {
 			acc = &poolAcc{
@@ -158,9 +219,15 @@ func SummarizePoolLaunchFailures(records []ActivityRecord, now time.Time, window
 		acc.summary.TotalFailures++
 		if isLaunchFailure {
 			acc.summary.LaunchFailures++
+			if !acc.latestLaunch.set || !at.Before(acc.latestLaunch.at) {
+				acc.latestLaunch = latestRecord{set: true, at: at, reason: reason, message: truncatedMsg}
+			}
 		}
 		if isBlocked {
 			acc.summary.BlockedProvisions++
+			if !acc.latestBlocked.set || !at.Before(acc.latestBlocked.at) {
+				acc.latestBlocked = latestRecord{set: true, at: at, reason: reason, message: truncatedMsg}
+			}
 		}
 		key := strings.ToLower(reason)
 		bucket := acc.reasons[key]
@@ -170,27 +237,16 @@ func SummarizePoolLaunchFailures(records []ActivityRecord, now time.Time, window
 		}
 		bucket.count++
 
-		if !at.Before(acc.summary.LatestAt) {
-			acc.summary.LatestAt = at
-			acc.summary.LatestReason = reason
-		}
-		if message != "" {
-			if isLaunchFailure && (acc.latestLaunchMsg == "" || !at.Before(acc.latestLaunchAt)) {
-				acc.latestLaunchAt = at
-				acc.latestLaunchMsg = truncateFailureMessage(message)
-			} else if isBlocked && (acc.latestBlockedMs == "" || !at.Before(acc.latestBlockedAt)) {
-				acc.latestBlockedAt = at
-				acc.latestBlockedMs = truncateFailureMessage(message)
-			}
-		}
 		acc.summary.RecentEvents = append(acc.summary.RecentEvents, PoolFailureEvent{
-			At:      at,
-			Kind:    evKind,
-			Name:    evName,
-			Pool:    poolName,
-			Reason:  reason,
-			Message: truncateFailureMessage(message),
-			Source:  evSource,
+			At:           at,
+			Kind:         evKind,
+			Name:         evName,
+			Pool:         poolName,
+			Reason:       reason,
+			Message:      truncatedMsg,
+			Source:       evSource,
+			CapacityType: record.CapacityType,
+			IsBlocked:    isBlocked && !isLaunchFailure,
 		})
 	}
 
@@ -199,26 +255,21 @@ func SummarizePoolLaunchFailures(records []ActivityRecord, now time.Time, window
 	}
 	out := make(map[string]PoolLaunchFailureSummary, len(byPool))
 	for poolName, acc := range byPool {
-		if acc.latestLaunchMsg != "" {
-			acc.summary.LatestMessage = acc.latestLaunchMsg
-		} else {
-			acc.summary.LatestMessage = acc.latestBlockedMs
+		// Always select LatestAt, LatestReason, and LatestMessage from ONE
+		// coherent record (preferring the latest concrete launch failure when
+		// present, otherwise the latest blocked provision).
+		chosen := acc.latestBlocked
+		if acc.latestLaunch.set {
+			chosen = acc.latestLaunch
 		}
+		acc.summary.LatestAt = chosen.at
+		acc.summary.LatestReason = chosen.reason
+		acc.summary.LatestMessage = chosen.message
 		reasons := make([]PoolFailureReasonCount, 0, len(acc.reasons))
 		for _, b := range acc.reasons {
 			reasons = append(reasons, PoolFailureReasonCount{Reason: b.canonical, Count: b.count})
 		}
-		sort.Slice(reasons, func(i, j int) bool {
-			iBlocked := strings.EqualFold(reasons[i].Reason, "NoCompatibleInstanceTypes")
-			jBlocked := strings.EqualFold(reasons[j].Reason, "NoCompatibleInstanceTypes")
-			if iBlocked != jBlocked {
-				return !iBlocked
-			}
-			if reasons[i].Count != reasons[j].Count {
-				return reasons[i].Count > reasons[j].Count
-			}
-			return reasons[i].Reason < reasons[j].Reason
-		})
+		sortPoolFailureReasons(reasons)
 		acc.summary.Reasons = reasons
 		sort.SliceStable(acc.summary.RecentEvents, func(i, j int) bool {
 			if !acc.summary.RecentEvents[i].At.Equal(acc.summary.RecentEvents[j].At) {
@@ -229,6 +280,90 @@ func SummarizePoolLaunchFailures(records []ActivityRecord, now time.Time, window
 		out[poolName] = acc.summary
 	}
 	return out
+}
+
+// FilterForCapacityTypes returns a narrowed summary excluding NodeClaim failure
+// events whose explicit capacity-type label contradicts the pod's allowed
+// capacity types (for example, a Spot launch failure when the pod requires
+// On-Demand). Events with no capacity-type label are preserved.
+func (s PoolLaunchFailureSummary) FilterForCapacityTypes(allowed map[string]bool) (PoolLaunchFailureSummary, bool) {
+	if len(allowed) == 0 || len(s.RecentEvents) == 0 {
+		return s, s.TotalFailures > 0
+	}
+	filtered := make([]PoolFailureEvent, 0, len(s.RecentEvents))
+	for _, ev := range s.RecentEvents {
+		if ev.CapacityType != "" && !allowed[ev.CapacityType] {
+			continue
+		}
+		filtered = append(filtered, ev)
+	}
+	if len(filtered) == 0 {
+		return PoolLaunchFailureSummary{}, false
+	}
+	if len(filtered) == len(s.RecentEvents) {
+		return s, true
+	}
+	type reasonBucket struct {
+		canonical string
+		count     int
+	}
+	reasonsMap := map[string]*reasonBucket{}
+	out := PoolLaunchFailureSummary{
+		PoolName:     s.PoolName,
+		RecentEvents: filtered,
+	}
+	var latestLaunch, latestBlocked *PoolFailureEvent
+	for i := range filtered {
+		ev := &filtered[i]
+		out.TotalFailures++
+		if ev.IsBlocked {
+			out.BlockedProvisions++
+			if latestBlocked == nil || ev.At.After(latestBlocked.At) {
+				latestBlocked = ev
+			}
+		} else {
+			out.LaunchFailures++
+			if latestLaunch == nil || ev.At.After(latestLaunch.At) {
+				latestLaunch = ev
+			}
+		}
+		key := strings.ToLower(ev.Reason)
+		bucket := reasonsMap[key]
+		if bucket == nil {
+			bucket = &reasonBucket{canonical: ev.Reason}
+			reasonsMap[key] = bucket
+		}
+		bucket.count++
+	}
+	chosen := latestBlocked
+	if latestLaunch != nil {
+		chosen = latestLaunch
+	}
+	if chosen != nil {
+		out.LatestAt = chosen.At
+		out.LatestReason = chosen.Reason
+		out.LatestMessage = chosen.Message
+	}
+	out.Reasons = make([]PoolFailureReasonCount, 0, len(reasonsMap))
+	for _, b := range reasonsMap {
+		out.Reasons = append(out.Reasons, PoolFailureReasonCount{Reason: b.canonical, Count: b.count})
+	}
+	sortPoolFailureReasons(out.Reasons)
+	return out, true
+}
+
+func sortPoolFailureReasons(reasons []PoolFailureReasonCount) {
+	sort.Slice(reasons, func(i, j int) bool {
+		iBlocked := strings.EqualFold(reasons[i].Reason, "NoCompatibleInstanceTypes")
+		jBlocked := strings.EqualFold(reasons[j].Reason, "NoCompatibleInstanceTypes")
+		if iBlocked != jBlocked {
+			return !iBlocked
+		}
+		if reasons[i].Count != reasons[j].Count {
+			return reasons[i].Count > reasons[j].Count
+		}
+		return reasons[i].Reason < reasons[j].Reason
+	})
 }
 
 func classifyFailureEpisode(ep capacityapi.ActivityEpisode) (launchFailure, blocked bool) {

@@ -525,6 +525,10 @@ type DegradedFinding struct {
 	// KeepSubjectOnset preserves timing derived from the finding's own
 	// readable subject, independent of the withheld supporting evidence.
 	KeepSubjectOnset bool `json:"-"`
+	// ClearRawMessage clears RawMessage on degradation so a finding that only
+	// populates RawMessage when supporting evidence is present produces the
+	// exact same wire payload as the baseline finding when evidence is denied.
+	ClearRawMessage bool `json:"-"`
 }
 
 // ConditionalCleanup is a step that is right only when Condition holds. It is

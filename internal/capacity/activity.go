@@ -23,6 +23,7 @@ type ActivityRecord struct {
 	Episode capacityapi.ActivityEpisode
 	MaxSeq  int64
 
+	CapacityType       string
 	terminalAt         *time.Time
 	terminalReasonCode string
 }
@@ -126,6 +127,9 @@ func BuildActivityRecords(events []timeline.TimelineEvent) []ActivityRecord {
 			records[correlationKey] = record
 		}
 		attachActivitySubjects(&record.Episode, event, uid)
+		if ct := strings.TrimSpace(event.Labels[karpenter.CapacityTypeLabelKey]); ct != "" && record.CapacityType == "" {
+			record.CapacityType = ct
+		}
 		if startedAt.Before(record.Episode.StartedAt) {
 			record.Episode.StartedAt = startedAt
 		}
@@ -547,22 +551,46 @@ func attachActivitySubjects(episode *capacityapi.ActivityEpisode, event timeline
 	identity := activityResourceIdentity(event, uid)
 	switch event.Kind {
 	case karpenter.NodePoolKind:
-		episode.Pool = &identity
+		mergeEpisodePool(&episode.Pool, identity)
 	case karpenter.NodeClaimKind:
 		episode.Claim = &identity
 		if event.Owner != nil && event.Owner.Kind == karpenter.NodePoolKind {
-			pool := capacityapi.ResourceIdentity{Ref: subject.Ref{Group: karpenter.Group, Kind: karpenter.NodePoolKind, Name: event.Owner.Name}}
-			episode.Pool = &pool
+			pool := capacityapi.ResourceIdentity{
+				Ref: subject.Ref{Group: karpenter.Group, Kind: karpenter.NodePoolKind, Name: event.Owner.Name},
+				UID: event.Owner.UID,
+			}
+			mergeEpisodePool(&episode.Pool, pool)
 		} else if poolName := event.Labels[karpenter.NodePoolLabelKey]; poolName != "" {
 			pool := capacityapi.ResourceIdentity{Ref: subject.Ref{Group: karpenter.Group, Kind: karpenter.NodePoolKind, Name: poolName}}
-			episode.Pool = &pool
+			mergeEpisodePool(&episode.Pool, pool)
 		}
 	case "Node":
 		episode.Node = &identity
 		if poolName := event.Labels[karpenter.NodePoolLabelKey]; poolName != "" {
 			pool := capacityapi.ResourceIdentity{Ref: subject.Ref{Group: karpenter.Group, Kind: karpenter.NodePoolKind, Name: poolName}}
-			episode.Pool = &pool
+			mergeEpisodePool(&episode.Pool, pool)
 		}
+	}
+}
+
+func mergeEpisodePool(dst **capacityapi.ResourceIdentity, incoming capacityapi.ResourceIdentity) {
+	if *dst == nil {
+		pool := incoming
+		*dst = &pool
+		return
+	}
+	if (*dst).Ref.Name == incoming.Ref.Name {
+		if (*dst).UID == "" && incoming.UID != "" {
+			(*dst).UID = incoming.UID
+		}
+		if (*dst).APIVersion == "" && incoming.APIVersion != "" {
+			(*dst).APIVersion = incoming.APIVersion
+		}
+		return
+	}
+	if incoming.UID != "" {
+		pool := incoming
+		*dst = &pool
 	}
 }
 

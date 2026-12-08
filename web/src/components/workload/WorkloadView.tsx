@@ -900,7 +900,8 @@ export function WorkloadView({
 
   // RBAC
   const canUpdateSecrets = useCanUpdateSecrets()
-  const { features, karpenter } = useCapabilitiesContext()
+  const { features, karpenter, resources: resourcePermissions } = useCapabilitiesContext()
+  const canListNodes = resourcePermissions?.nodes !== false
   const { support: kagentWorkspace } = useRadarFeature('kagentWorkspace')
   const { canPortForward } = useNamespacedCapabilities(namespace)
   const isLocalDeployment = useIsLocalDeployment()
@@ -1668,7 +1669,7 @@ export function WorkloadView({
               return resourceIssueDetail({ kind: apiKind, group: resource?.apiVersion ? resourceGroup : effectiveGroup, namespace, name }, { issue, resource })
             }}
             renderActions={({ issue }) => {
-              const capacityAction = capacityActionForIssue(issue, karpenter?.state === 'available')
+              const capacityAction = capacityActionForIssue(issue, !capacityDisabled && canListNodes && karpenter?.state === 'available')
               if (!capacityAction || !capacityAction.href.startsWith('/capacity/activity')) return null
               return (
                 <button

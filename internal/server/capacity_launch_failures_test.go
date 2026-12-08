@@ -153,3 +153,70 @@ func TestCapacityOverviewHidesLaunchFailureActionWhenNodeClaimsDenied(t *testing
 		}
 	}
 }
+
+func TestCapacityOverviewIgnoresPredecessorFailuresAfterPoolRecreation(t *testing.T) {
+	now := time.Now().UTC()
+	ctxName := k8s.ActiveClusterContext()
+	initLaunchFailureTestTimeline(t, []pkgtimeline.TimelineEvent{
+		{
+			ID: "old-1-add", Timestamp: now.Add(-12 * time.Minute), ClusterContext: ctxName,
+			Source: pkgtimeline.SourceInformer, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+			Name: "gpu-batch-ready-old1", UID: "c-old-1", EventType: pkgtimeline.EventTypeAdd,
+			Owner:  &pkgtimeline.OwnerInfo{Kind: "NodePool", Name: "gpu-batch-ready", UID: "uid-old"},
+			Labels: map[string]string{karpenter.NodePoolLabelKey: "gpu-batch-ready"},
+		},
+		{
+			ID: "old-1-fail", Timestamp: now.Add(-11 * time.Minute), ClusterContext: ctxName,
+			Source: pkgtimeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+			Name: "gpu-batch-ready-old1", UID: "c-old-1", EventType: pkgtimeline.EventTypeWarning,
+			Reason: "LaunchFailed", Message: "VcpuLimitExceeded: vCPU limit of 0",
+			Labels: map[string]string{karpenter.NodePoolLabelKey: "gpu-batch-ready"},
+		},
+		{
+			ID: "old-2-add", Timestamp: now.Add(-9 * time.Minute), ClusterContext: ctxName,
+			Source: pkgtimeline.SourceInformer, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+			Name: "gpu-batch-ready-old2", UID: "c-old-2", EventType: pkgtimeline.EventTypeAdd,
+			Owner:  &pkgtimeline.OwnerInfo{Kind: "NodePool", Name: "gpu-batch-ready", UID: "uid-old"},
+			Labels: map[string]string{karpenter.NodePoolLabelKey: "gpu-batch-ready"},
+		},
+		{
+			ID: "old-2-fail", Timestamp: now.Add(-8 * time.Minute), ClusterContext: ctxName,
+			Source: pkgtimeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+			Name: "gpu-batch-ready-old2", UID: "c-old-2", EventType: pkgtimeline.EventTypeWarning,
+			Reason: "LaunchFailed", Message: "VcpuLimitExceeded: vCPU limit of 0",
+			Labels: map[string]string{karpenter.NodePoolLabelKey: "gpu-batch-ready"},
+		},
+	})
+
+	recreated := capacityContractNodePool("gpu-batch-ready")
+	recreated.SetUID("uid-new")
+	initCapacityContractDynamicState(t, true, true, recreated)
+
+	var overview capacityapi.OverviewResponse
+	assertOK(t, get(t, "/api/capacity"), &overview)
+
+	for _, action := range overview.Summary.Actions {
+		if action.Code == "pool_launches_failing" {
+			t.Fatalf("recreated pool must not inherit predecessor pool_launches_failing warning: %+v", action)
+		}
+	}
+}
+
+func TestKarpenterCapabilityDeniesWhenNodesCannotBeListed(t *testing.T) {
+	initCapacityContractDynamicState(t, true, true, capacityContractNodePool("gpu-batch-ready"))
+	previousConnection := k8s.GetConnectionStatus()
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	defer k8s.PublishTestConnectionStatus(previousConnection)
+
+	env := newAuthTestServer(t)
+	permissions := &auth.UserPermissions{AllowedNamespaces: nil}
+	permissions.SetCanI("list", karpenter.Group, "nodepools", "", true)
+	permissions.SetCanI("list", "", "nodes", "", false)
+	env.srv.seedUserPerms("alice", nil, permissions)
+
+	r := requestWithUser("GET", "/api/capabilities", &auth.User{Username: "alice"})
+	got := env.srv.karpenterCapability(r, k8s.Current())
+	if got.State != capacityapi.IntegrationDenied || got.ReasonCode != "nodes_list_denied" {
+		t.Fatalf("karpenterCapability = %+v, want denied/nodes_list_denied when list nodes is denied", got)
+	}
+}

@@ -233,6 +233,8 @@ type diagnoseCapacityProvisioning struct {
 	LaunchFailures        []diagnosePoolLaunchFailure    `json:"launchFailures,omitempty"`
 	RecentEvents          []diagnoseCapacityFailureEvent `json:"recentEvents,omitempty"`
 	RecentEventsTruncated bool                           `json:"recentEventsTruncated,omitempty"`
+	HistoryUnavailable    string                         `json:"historyUnavailable,omitempty"`
+	HistoryTruncated      bool                           `json:"historyTruncated,omitempty"`
 	ActivityLink          string                         `json:"activityLink,omitempty"`
 }
 
@@ -995,9 +997,17 @@ func capacityProvisioningForDiagnose(ctx context.Context, cache *k8s.ResourceCac
 		return true
 	}
 
-	failures := k8s.KarpenterPoolLaunchFailures(cache, time.Now().UTC(), capacitymodel.DefaultLaunchFailureWindow, allows)
+	failures, cov := k8s.KarpenterPoolLaunchFailuresWithContext(ctx, cache, nil, time.Now().UTC(), capacitymodel.DefaultLaunchFailureWindow, nil, allows)
 	out := &diagnoseCapacityProvisioning{
-		TargetPools: targetPools,
+		TargetPools:      targetPools,
+		HistoryTruncated: cov.Truncated,
+	}
+	if cov.Unavailable {
+		if cov.Err != nil {
+			out.HistoryUnavailable = cov.Err.Error()
+		} else {
+			out.HistoryUnavailable = "timeline history unavailable"
+		}
 	}
 	var allEvents []diagnoseCapacityFailureEvent
 	for _, poolName := range targetPools {
@@ -1039,9 +1049,7 @@ func capacityProvisioningForDiagnose(ctx context.Context, cache *k8s.ResourceCac
 	}
 	out.RecentEvents = allEvents
 	if canReadInNamespace(ctx, "", "nodes", "", "list") {
-		if len(out.LaunchFailures) == 1 {
-			out.ActivityLink = "/capacity/activity?pool=" + url.QueryEscape(out.LaunchFailures[0].Pool)
-		} else if len(out.TargetPools) == 1 {
+		if len(out.TargetPools) == 1 {
 			out.ActivityLink = "/capacity/activity?pool=" + url.QueryEscape(out.TargetPools[0])
 		} else {
 			out.ActivityLink = "/capacity/activity"

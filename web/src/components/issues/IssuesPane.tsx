@@ -280,10 +280,12 @@ export function IssuesPane({
     diagnose.unavailableReason === "shared";
   const apiResources = useAPIResources();
   const capacityDisabled = useIsFeatureDisabled("capacity");
-  const karpenterCapability = useCapabilitiesContext().karpenter;
+  const capabilities = useCapabilitiesContext();
+  const canListNodes = capabilities.resources?.nodes !== false;
   const hasKarpenter =
     !capacityDisabled &&
-    karpenterCapacityAvailable(karpenterCapability, apiResources.data);
+    canListNodes &&
+    karpenterCapacityAvailable(capabilities.karpenter, apiResources.data);
   const [severityFilter, setSeverityFilter] = useState<Set<IssueSeverity>>(
     new Set(),
   );

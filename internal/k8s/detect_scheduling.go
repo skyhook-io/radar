@@ -356,15 +356,17 @@ func DetectSchedulingProblemsInScope(cache *ResourceCache, namespace string, fre
 	karpenterLaunchFailures := func() map[string]capacitymodel.PoolLaunchFailureSummary {
 		if scope != nil {
 			return scope.get("karpenter-launch-failures", func() any {
-				if len(karpenterPools()) == 0 {
+				pools := karpenterPools()
+				if len(pools) == 0 {
 					return map[string]capacitymodel.PoolLaunchFailureSummary(nil)
 				}
-				return KarpenterPoolLaunchFailures(cache, now, capacitymodel.DefaultLaunchFailureWindow, nil)
+				summaries, _ := KarpenterPoolLaunchFailuresWithContext(context.Background(), cache, nil, now, capacitymodel.DefaultLaunchFailureWindow, karpenterPoolIdentitiesFromInputs(pools), nil)
+				return summaries
 			}).(map[string]capacitymodel.PoolLaunchFailureSummary)
 		}
 		if !failuresLoaded {
-			if len(karpenterPools()) > 0 {
-				loadedFailures = KarpenterPoolLaunchFailures(cache, now, capacitymodel.DefaultLaunchFailureWindow, nil)
+			if pools := karpenterPools(); len(pools) > 0 {
+				loadedFailures, _ = KarpenterPoolLaunchFailuresWithContext(context.Background(), cache, nil, now, capacitymodel.DefaultLaunchFailureWindow, karpenterPoolIdentitiesFromInputs(pools), nil)
 			}
 			failuresLoaded = true
 		}
@@ -436,6 +438,7 @@ func DetectSchedulingProblemsInScope(cache *ResourceCache, namespace string, fre
 					Message:          schedMessage,
 					Action:           schedAction,
 					KeepSubjectOnset: true,
+					ClearRawMessage:  true,
 				}
 			}
 			setDetectionOnset(&detection, now, cond.LastTransitionTime.Time)

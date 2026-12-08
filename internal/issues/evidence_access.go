@@ -79,7 +79,9 @@ func degradeIssue(issue Issue) Issue {
 	}
 	d := issue.Degraded
 	issue.Message, issue.Cause, issue.Action = d.Message, d.Cause, d.Action
-	if issue.RawMessage != "" {
+	if d.ClearRawMessage {
+		issue.RawMessage = ""
+	} else if issue.RawMessage != "" {
 		issue.RawMessage = d.Message
 	}
 	issue.ActionPrimary, issue.ActionSecondaryTitle, issue.ActionSecondary = "", "", nil
