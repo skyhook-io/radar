@@ -44,6 +44,7 @@ type Delivery struct {
 	DriftTargets           int
 	HasDrift               bool
 	LastApplied            string
+	TargetsDigest          string
 	Targets                []TargetDelivery
 	Cleanup                []CleanupRecord
 	HasClusterPausedTarget bool
@@ -161,6 +162,11 @@ func readDeliveryIndexed(profile *unstructured.Unstructured, owned []*unstructur
 		}
 		targets[key] = ref
 	}
+	targetRefs := make([]ClusterRef, 0, len(targetOrder))
+	for _, key := range targetOrder {
+		targetRefs = append(targetRefs, targets[key])
+	}
+	targetsDigest := TargetsDigest(targetRefs)
 
 	profileFailures := make(map[TargetKey]string)
 	for _, raw := range nestedSlice(profile.Object, "status", "failedClusters") {
@@ -338,6 +344,7 @@ func readDeliveryIndexed(profile *unstructured.Unstructured, owned []*unstructur
 		DriftTargets:           driftTargets,
 		HasDrift:               hasDrift,
 		LastApplied:            lastApplied,
+		TargetsDigest:          targetsDigest,
 		Targets:                rows,
 		Cleanup:                cleanup,
 		HasClusterPausedTarget: hasClusterPausedTarget,

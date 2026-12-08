@@ -363,6 +363,7 @@ func buildProfileOverview(profile *unstructured.Unstructured, d Delivery) Profil
 		HasDrift:                d.HasDrift,
 		LastApplied:             d.LastApplied,
 		TargetCount:             d.Counts.Total,
+		TargetsDigest:           d.TargetsDigest,
 		ProblemTargets:          problems,
 		ProblemTargetsTruncated: problemsTruncated,
 	}

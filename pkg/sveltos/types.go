@@ -509,6 +509,7 @@ type ProfileOverview struct {
 	HasDrift                bool               `json:"hasDrift,omitempty"`
 	LastApplied             string             `json:"lastApplied,omitempty"`
 	TargetCount             int                `json:"targetCount"`
+	TargetsDigest           string             `json:"targetsDigest,omitempty"`
 	ProblemTargets          []TargetSummary    `json:"problemTargets,omitempty"`
 	ProblemTargetsTruncated bool               `json:"problemTargetsTruncated,omitempty"`
 	ProjectedTargets        []TargetSummary    `json:"projectedTargets,omitempty"`
@@ -646,6 +647,7 @@ type ClusterProfileTargeting struct {
 	Reason               string             `json:"reason,omitempty"`
 	LastApplied          string             `json:"lastApplied,omitempty"`
 	SummaryRef           *ObjectRef         `json:"summaryRef,omitempty"`
+	ProfileTargetsDigest string             `json:"profileTargetsDigest,omitempty"`
 	Explanation          *TargetExplanation `json:"explanation,omitempty"`
 }
 

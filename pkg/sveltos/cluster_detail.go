@@ -569,6 +569,7 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 			Reason:               d.Reason,
 			LastApplied:          d.LastApplied,
 			SummaryRef:           d.SummaryRef,
+			ProfileTargetsDigest: e.delivery.TargetsDigest,
 		})
 	}
 
