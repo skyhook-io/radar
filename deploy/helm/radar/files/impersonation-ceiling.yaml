@@ -395,12 +395,13 @@ capabilities:
       resources: ["secrets"]
       verbs: [get, list]
   # Not a capability: bound where a namespace has both edit and secrets.
-  # Helm stores releases in Secrets (internal/helm/client.go:263); its hooks
-  # watch Jobs and Pods, which edit covers.
+  # Helm stores releases in Secrets (internal/helm/client.go:263) and patches
+  # a release's own Secrets on upgrade and rollback; its hooks watch Jobs and
+  # Pods, which edit covers.
   helm:
     - groups: [""]
       resources: ["secrets"]
-      verbs: [create, update, delete]
+      verbs: [create, update, patch, delete]
   # Cluster-wide. Cordon, uncordon (pkg/k8score/node_ops.go:82,96,122) and
   # drain's evictions in every namespace (pkg/k8score/node_ops.go:360). Drain
   # lists the node's pods across all namespaces (pkg/k8score/node_ops.go:127,284),
@@ -462,6 +463,7 @@ collections:
   jobset: ["jobset.x-k8s.io"]
   k3sHelm: ["helm.cattle.io"]
   kaiScheduler: ["scheduling.run.ai", "kai.scheduler"]
+  kagent: ["api.kagent.dev"]
   kaito: ["kaito.sh"]
   karpenter: ["karpenter.sh", "karpenter.k8s.aws", "karpenter.azure.com", "karpenter.k8s.gcp", "eks.amazonaws.com"]
   keda: ["keda.sh"]
