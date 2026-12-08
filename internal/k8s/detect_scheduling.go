@@ -436,15 +436,17 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 				CapacityRelevantCorrelated: podEvaluatedAgainstKarpenterPools(pod, pools),
 			}
 			// Node taints are cluster-scoped: a caller who can't list Nodes
-			// gets only what the Pod's own scheduler verdict names.
+			// gets only what the Pod's own scheduler verdict names. Degraded
+			// is set even without the read, so a workload row folding pods
+			// with and without node-derived causes can still be degraded.
+			detection.Degraded = &issuesapi.DegradedFinding{
+				Message:          schedMessage,
+				Cause:            podTaintCause,
+				Action:           schedAction,
+				KeepSubjectOnset: true,
+			}
 			if taintCause != podTaintCause {
 				detection.RequiredReads = []issuesapi.EvidenceRead{{Resource: "nodes", Verb: "list"}}
-				detection.Degraded = &issuesapi.DegradedFinding{
-					Message:          schedMessage,
-					Cause:            podTaintCause,
-					Action:           schedAction,
-					KeepSubjectOnset: true,
-				}
 			}
 			if freshNodes != nil && vol == nil && selectorBlockerCandidate(pod, total, reasons) {
 				detection.SchedulingBlocker = missingNodeSelectorBlocker(pod.Spec.NodeSelector, total, freshNodes())
@@ -891,7 +893,8 @@ func actionForSchedClass(r SchedulingReason) string {
 // "untolerated taint(s)", so the taints come from the nodes the Pod targets
 // (its nodeSelector and required node affinity). The effect comes from those
 // nodes, and is left out when they disagree or none is known. A taint the Pod
-// already tolerates on every target node carrying it gets no sentence.
+// already tolerates on every target node carrying it, or that no target node
+// carries (the scheduler checks taints before node affinity), gets no sentence.
 func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeFacts) string {
 	targets := placementNodes(pod, nodes)
 	var blocking []corev1.Taint
@@ -944,7 +947,7 @@ func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []No
 				}
 			}
 		}
-		if carried && len(effects) == 0 {
+		if (carried && len(effects) == 0) || (!carried && len(nodes) > 0) {
 			continue
 		}
 		if len(effects) == 1 {

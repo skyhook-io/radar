@@ -211,3 +211,15 @@ func TestTaintToleranceCause_NumericTolerations(t *testing.T) {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
 }
+
+func TestTaintToleranceCause_NamedTaintOnlyOnExcludedNode(t *testing.T) {
+	_, reasons := parseSchedulerMessage("0/2 nodes are available: 1 Insufficient cpu, 1 node(s) had untolerated taint {dedicated: cpu}.")
+	nodes := []NodeFacts{
+		{Name: "gpu-1", Labels: map[string]string{"pool": "gpu"}},
+		{Name: "cpu-1", Labels: map[string]string{"pool": "cpu"}, Taints: []corev1.Taint{{Key: "dedicated", Value: "cpu", Effect: corev1.TaintEffectNoSchedule}}},
+	}
+	pod := &corev1.Pod{Spec: corev1.PodSpec{NodeSelector: map[string]string{"pool": "gpu"}}}
+	if got := taintToleranceCause(pod, reasons, nodes); got != "" {
+		t.Errorf("got %q, want no answer: the taint is only on a node the Pod doesn't target", got)
+	}
+}
