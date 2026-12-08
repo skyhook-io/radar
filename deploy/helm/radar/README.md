@@ -784,7 +784,7 @@ A Kyverno generate rule or your namespace provisioning can create it. `-edit` al
 - An `rbac.additionalRules` rule in the core group or every group on an `exec`, `attach`, `portforward` or `proxy` subresource, or on every resource. Other `rbac.additionalRules` are Radar's own access and sit outside the ceiling.
 - A `clusterScoped` entry naming a built-in namespaced type or a subresource of one.
 - ServiceAccount grants that would get around the ceiling: `rbac.podExec`, `rbac.portForward`, `rbac.selfUpgrade`, `rbac.viewNodeRuntime`, `rbac.crdGroups.all`, and an empty or wildcard `rbac.additionalCrdGroups` entry.
-- An `image.tag` older than 1.23.0.
+- An `image.tag` older than 1.23.2.
 
 Every refusal says how to fix it.
 
