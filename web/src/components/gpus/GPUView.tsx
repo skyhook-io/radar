@@ -1,24 +1,25 @@
 import { useLocation } from 'react-router-dom'
 import { Cpu } from 'lucide-react'
-import { RadarUpgradeNote } from '@skyhook-io/k8s-ui'
+import { clsx } from 'clsx'
+import { Badge, RadarUpgradeNote } from '@skyhook-io/k8s-ui'
 import type { WorkspaceScreenProps } from '../../integrations/workspaceRoute'
-import { useAPIResources } from '../../api/apiResources'
 import { useGPUWorkspace } from '../../api/gpus'
 import { RadarFeatureUnsupportedError } from '../../api/radarFeatures'
-import { useMediaQuery } from '../../hooks/useMediaQuery'
-import { useIntegrationSidebars } from '../../integrations/sidebarWorkspaces'
-import { WorkspaceFrame } from '../workspace/WorkspaceFrame'
 import { ScreenBody, ScreenEmptyState } from '../workspace/layout'
 import { useWorkspaceDrawer } from '../workspace/useWorkspaceDrawer'
-import { parseGPUsRoute } from './routes'
+import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
+import { GPUS_SCREENS, parseGPUsRoute, type GPUsScreen } from './routes'
 import { GPUOverview } from './GPUOverview'
 import { GPUDevices } from './GPUDevices'
 import { GPUWorkloads } from './GPUWorkloads'
 
+const GPU_TABS: GPUsScreen[] = ['overview', 'devices', 'workloads']
+
 /**
- * The GPUs workspace: Overview (unit-honest Accelerator-Class Ledger + Needs
- * attention), Devices (node inventory grouped by class), and Workloads (root
- * GPU workloads following the Namespace Picker).
+ * Standalone top-level GPUs workspace (full-width beside PrimaryNavRail):
+ * Overview (unit-honest Accelerator-Class Ledger + Needs attention), Devices
+ * (node/DRA inventory grouped by class), and Workloads (root GPU workloads
+ * following the Namespace Picker).
  */
 export function GPUView({
   namespaces,
@@ -28,14 +29,8 @@ export function GPUView({
   onClearNamespaces,
 }: WorkspaceScreenProps) {
   const location = useLocation()
+  const navigate = useWorkspaceNavigate()
   const route = parseGPUsRoute(location.pathname)
-  const compactNavigation = useMediaQuery('(max-width: 1100px)')
-  const { data: apiResources } = useAPIResources()
-  const sidebarWorkspace = useIntegrationSidebars({
-    apiResources,
-    namespaces,
-    gpus: { active: route.screen },
-  })
   const { drawerTarget, inspect } = useWorkspaceDrawer({
     selectedResource,
     onOpenResource,
@@ -118,44 +113,84 @@ export function GPUView({
         <ScreenEmptyState
           icon={Cpu}
           title="No GPUs detected"
-          detail="Radar shows the GPUs workspace when a cluster has GPU nodes, active GPU Pods, active Kueue GPU Workloads, or populated GPU DRA devices/claims visible to you."
+          detail="Radar shows the GPUs view when a cluster has GPU nodes, active GPU Pods, active Kueue GPU Workloads, or populated GPU DRA devices/claims visible to you."
         />
       )
     }
 
-    if (route.screen === 'devices') {
-      return <GPUDevices onInspect={inspect} inspected={drawerTarget} />
+    const tabCount = (screen: GPUsScreen): number | undefined => {
+      if (screen === 'devices' && data.deviceAttentionCount > 0) return data.deviceAttentionCount
+      if (screen === 'workloads' && data.workloadAttentionCount > 0) return data.workloadAttentionCount
+      return undefined
     }
-    if (route.screen === 'workloads') {
-      return (
-        <GPUWorkloads
-          namespaces={namespaces}
-          onClearNamespaces={onClearNamespaces}
-          onInspect={inspect}
-          inspected={drawerTarget}
-        />
-      )
-    }
+
     return (
-      <GPUOverview
-        data={data}
-        dataUpdatedAt={workspaceQuery.dataUpdatedAt}
-        isRefetchError={workspaceQuery.isRefetchError}
-        refetchError={workspaceQuery.error}
-        namespaces={namespaces}
-        onInspect={inspect}
-        inspected={drawerTarget}
-      />
+      <>
+        <nav
+          aria-label="GPUs sections"
+          className="flex shrink-0 items-center gap-1 border-b border-theme-border bg-theme-surface/60 px-5 xl:px-7"
+        >
+          {GPU_TABS.map((screen) => {
+            const active = route.screen === screen
+            const count = tabCount(screen)
+            return (
+              <button
+                key={screen}
+                type="button"
+                aria-current={active ? 'page' : undefined}
+                onClick={() => navigate(GPUS_SCREENS[screen].path)}
+                className={clsx(
+                  'relative inline-flex items-center gap-1.5 px-3 py-2.5 text-sm font-medium transition-colors',
+                  active
+                    ? 'text-theme-text-primary'
+                    : 'text-theme-text-tertiary hover:text-theme-text-secondary',
+                )}
+              >
+                <span>{GPUS_SCREENS[screen].label}</span>
+                {count !== undefined && (
+                  <Badge severity="warning" size="sm">
+                    {data.attentionLowerBound ? '≥' : ''}
+                    {count}
+                  </Badge>
+                )}
+                {active && (
+                  <span
+                    aria-hidden
+                    className="absolute inset-x-1.5 bottom-0 h-[2px] rounded-full bg-accent"
+                  />
+                )}
+              </button>
+            )
+          })}
+        </nav>
+
+        {route.screen === 'devices' ? (
+          <GPUDevices onInspect={inspect} inspected={drawerTarget} />
+        ) : route.screen === 'workloads' ? (
+          <GPUWorkloads
+            namespaces={namespaces}
+            onClearNamespaces={onClearNamespaces}
+            onInspect={inspect}
+            inspected={drawerTarget}
+          />
+        ) : (
+          <GPUOverview
+            data={data}
+            dataUpdatedAt={workspaceQuery.dataUpdatedAt}
+            isRefetchError={workspaceQuery.isRefetchError}
+            refetchError={workspaceQuery.error}
+            namespaces={namespaces}
+            onInspect={inspect}
+            inspected={drawerTarget}
+          />
+        )}
+      </>
     )
   }
 
   return (
-    <WorkspaceFrame
-      namespaces={namespaces}
-      categoryWorkspaces={sidebarWorkspace}
-      compactNavigation={compactNavigation}
-    >
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-theme-base">
       {renderContent()}
-    </WorkspaceFrame>
+    </div>
   )
 }

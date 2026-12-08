@@ -14,10 +14,6 @@ vi.mock('../../contexts/CapabilitiesContext', () => ({
   useCapabilitiesContext: () => ({ features: { gpuWorkspace: true } }),
 }))
 
-vi.mock('../workspace/WorkspaceFrame', () => ({
-  WorkspaceFrame: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-}))
-
 const sampleWorkspace: GPUWorkspaceResponse = {
   context: 'radar-test-nonprod',
   generatedAt: '2026-12-07T00:00:00Z',
@@ -110,10 +106,10 @@ const sampleWorkspace: GPUWorkspaceResponse = {
 }
 
 describe('gpusWorkspaceRoute', () => {
-  it('registers under Resources with view namespace scope and titles for sub-screens', () => {
+  it('registers as a standalone top-level rail view with view namespace scope and titles for sub-screens', () => {
     expect(gpusWorkspaceRoute.id).toBe('gpus')
     expect(gpusWorkspaceRoute.path).toBe('/gpus')
-    expect(gpusWorkspaceRoute.navView).toBe('resources')
+    expect(gpusWorkspaceRoute.navView).toBe('gpus')
     expect(gpusWorkspaceRoute.namespaceScope).toBe('view')
     expect(gpusWorkspaceRoute.pageTitle('/gpus')).toBe('GPUs overview')
     expect(gpusWorkspaceRoute.pageTitle('/gpus/devices')).toBe('GPU devices')
@@ -399,6 +395,32 @@ describe('GPUView coverage-aware empty states', () => {
     )
     expect(html).toContain('Could not verify GPU inventory')
     expect(html).not.toContain('No GPUs detected')
+  })
+
+  it('renders full-width standalone view with in-page Overview/Devices/Workloads tabs (no ResourcesSidebar)', () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, retryOnMount: false } },
+    })
+    client.setQueryData(['gpus', 'workspace', '/api', ''], sampleWorkspace)
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/gpus']}>
+          <GPUView
+            namespaces={[]}
+            selectedResource={null}
+            onOpenResource={() => {}}
+            onCloseResource={() => {}}
+            onClearNamespaces={() => {}}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(html).toContain('aria-label="GPUs sections"')
+    expect(html).toContain('>Overview<')
+    expect(html).toContain('>Devices<')
+    expect(html).toContain('>Workloads<')
+    expect(html).not.toContain('Filter resources')
+    expect(html).not.toContain('Integrations')
   })
 
   it('shows honest not_queried telemetry copy when Prometheus is connected', () => {

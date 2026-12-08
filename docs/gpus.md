@@ -1,10 +1,10 @@
 # GPUs Workspace (`/gpus`)
 
-The `/gpus` workspace provides a unit-honest accelerator inventory, device view, and workload view inside **Resources → Integrations**.
+The `/gpus` workspace is a standalone top-level view on the primary navigation rail (positioned between **Capacity** and **Cost**) that provides a unit-honest accelerator inventory, device view, and workload view.
 
 ## Discovery
 
-Radar shows the **GPUs** row under **Resources → Integrations** when the caller can observe **any** real GPU evidence across readable namespaces (evaluated independently of the Namespace Picker, within caller RBAC and any `--namespace-scope` deployment pin):
+Radar shows the top-level **GPUs** rail item (and `Go to GPUs` in the command palette) when the caller can observe **any** real GPU evidence across readable namespaces (evaluated independently of the Namespace Picker, within caller RBAC and any `--namespace-scope` deployment pin):
 
 1. A `Node` advertising `status.allocatable > 0` on a recognized GPU count key (`*/gpu`, `nvidia.com/gpu.shared`, `nvidia.com/mig-*`, `nvidia.com/vgpu`, `gpu.intel.com/i915`, `gpu.intel.com/xe`).
 2. A non-terminal `Pod` in a readable namespace requesting a recognized GPU count key.

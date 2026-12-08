@@ -13,7 +13,6 @@ vi.mock('../components/velero/useVeleroSidebarWorkspace', () => ({ useVeleroSide
 vi.mock('../components/substrate/useSubstrateSidebarWorkspace', () => ({ useSubstrateSidebarWorkspace: (o: any) => { calls.substrate = o; return part('Substrate') } }))
 vi.mock('../components/agentsandbox/useAgentSandboxSidebarWorkspace', () => ({ useAgentSandboxSidebarWorkspace: (o: any) => { calls.agentSandbox = o; return part('AgentSandbox') } }))
 vi.mock('../components/kagent/useKagentSidebarWorkspace', () => ({ useKagentSidebarWorkspace: (o: any) => { calls.kagent = o; return part('Kagent') } }))
-vi.mock('../components/gpus/useGPUSidebarWorkspace', () => ({ useGPUSidebarWorkspace: (o: any) => { calls.gpus = o; return part('GPUs') } }))
 
 const SRC = join(__dirname, '..')
 
@@ -29,17 +28,16 @@ describe('useIntegrationSidebars', () => {
   it('merges every integration’s part, in order, passing each only its own options', () => {
     let merged: Record<string, SidebarCategoryWorkspace> | undefined
     function Host() {
-      merged = useIntegrationSidebars({ apiResources: [], namespaces: ['team'], cnpg: { withMetrics: true }, velero: { active: true }, substrate: { active: 'actors' }, agentSandbox: { active: true }, gpus: { active: 'overview' } })
+      merged = useIntegrationSidebars({ apiResources: [], namespaces: ['team'], cnpg: { withMetrics: true }, velero: { active: true }, substrate: { active: 'actors' }, agentSandbox: { active: true } })
       return null
     }
     renderToStaticMarkup(<Host />)
-    expect(Object.keys(merged ?? {})).toEqual(['CNPG', 'Velero', 'Substrate', 'AgentSandbox', 'Kagent', 'GPUs'])
+    expect(Object.keys(merged ?? {})).toEqual(['CNPG', 'Velero', 'Substrate', 'AgentSandbox', 'Kagent'])
     expect(calls.cnpg).toEqual({ apiResources: [], namespaces: ['team'], withMetrics: true })
     expect(calls.velero).toEqual({ apiResources: [], active: true })
     expect(calls.substrate).toEqual({ apiResources: [], active: 'actors' })
     expect(calls.agentSandbox).toEqual({ apiResources: [], namespaces: ['team'], active: true })
     expect(calls.kagent).toEqual({ apiResources: [], namespaces: ['team'] })
-    expect(calls.gpus).toEqual({ active: 'overview' })
   })
 
   // An integration's sidebar hook added beside the others, or a view that
@@ -49,7 +47,7 @@ describe('useIntegrationSidebars', () => {
   it('is the only caller of every integration sidebar hook', () => {
     const files = sourceFiles(SRC)
     const hooks = files.flatMap((f) => [...readFileSync(f, 'utf8').matchAll(/export function (use\w+SidebarWorkspace)\(/g)].map((m) => m[1]))
-    expect(hooks.sort()).toEqual(['useAgentSandboxSidebarWorkspace', 'useCNPGSidebarWorkspace', 'useGPUSidebarWorkspace', 'useKagentSidebarWorkspace', 'useSubstrateSidebarWorkspace', 'useVeleroSidebarWorkspace'])
+    expect(hooks.sort()).toEqual(['useAgentSandboxSidebarWorkspace', 'useCNPGSidebarWorkspace', 'useKagentSidebarWorkspace', 'useSubstrateSidebarWorkspace', 'useVeleroSidebarWorkspace'])
     const own = readFileSync(join(SRC, 'integrations/sidebarWorkspaces.ts'), 'utf8')
     const strays: string[] = []
     for (const hook of [...hooks, 'useMergedSidebarWorkspaces']) {

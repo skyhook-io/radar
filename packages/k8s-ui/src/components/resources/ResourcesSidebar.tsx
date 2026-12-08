@@ -76,9 +76,6 @@ export interface SidebarCategoryWorkspace {
   countScope?: string
   /** Explains what the destination counts are scoped to. */
   scopeNote?: string
-  /** Opt in to rendering under Integrations even when no API-group category
-   *  matches this workspace's key (e.g. a standalone "GPUs" workspace). */
-  standalone?: boolean
 }
 
 export interface ResourcesSidebarProps {
@@ -581,41 +578,10 @@ export function ResourcesSidebar({
   }
 
   // Integrations are listed in their own block under Favorites, by job name.
-  // Workspaces keyed by a standalone name with no matching API-group category
-  // (such as "GPUs") are synthesized here so they appear under Integrations
-  // without coupling to an operator CRD category.
-  const standaloneWorkspaceCategories = useMemo(() => {
-    if (!categoryWorkspaces) return []
-    const existing = new Set((categories ?? []).map(c => c.name))
-    const term = kindFilter.trim().toLowerCase()
-    return Object.entries(categoryWorkspaces)
-      .filter(([name, ws]) => ws.standalone === true && !existing.has(name))
-      .filter(([name, ws]) => {
-        if (!term) return true
-        return (
-          name.toLowerCase().includes(term) ||
-          (ws.label?.toLowerCase().includes(term) ?? false) ||
-          (ws.tools?.toLowerCase().includes(term) ?? false) ||
-          sidebarDestinationsMatching(name, [], ws.destinations, term, ws.label, ws.tools).length > 0
-        )
-      })
-      .map(([name]) => ({
-        name,
-        resources: [] as APIResource[],
-        total: 0,
-        totalLabel: '0',
-        visibleResources: [] as APIResource[],
-      }))
-  }, [categoryWorkspaces, categories, kindFilter])
-
   const integrationLabel = (name: string) => categoryWorkspaces?.[name]?.label ?? name
   const integrationCategories = useMemo(
-    () =>
-      [
-        ...(filteredCategories ?? []).filter(c => categoryWorkspaces?.[c.name]),
-        ...standaloneWorkspaceCategories,
-      ].sort((a, b) => integrationLabel(a.name).localeCompare(integrationLabel(b.name))),
-    [filteredCategories, standaloneWorkspaceCategories, categoryWorkspaces], // eslint-disable-line react-hooks/exhaustive-deps
+    () => (filteredCategories ?? []).filter(c => categoryWorkspaces?.[c.name]).sort((a, b) => integrationLabel(a.name).localeCompare(integrationLabel(b.name))),
+    [filteredCategories, categoryWorkspaces], // eslint-disable-line react-hooks/exhaustive-deps
   )
   const plainCategories = filteredCategories?.filter(c => !categoryWorkspaces?.[c.name]) ?? null
   const integrationOpen = (name: string) => isKindFiltering || openIntegration === name
@@ -794,8 +760,7 @@ export function ResourcesSidebar({
                 const workspace = categoryWorkspaces![category.name]
                 const open = integrationOpen(category.name)
                 const label = workspace.label ?? category.name
-                const beneathRaw = workspace.tools ?? (workspace.label ? category.name : undefined)
-                const beneath = beneathRaw && beneathRaw !== label ? beneathRaw : undefined
+                const beneath = workspace.tools ?? (workspace.label ? category.name : undefined)
                 const panelId = disclosurePanelId(categoryPanelBase, category.name)
                 const Icon = workspace.icon
                 return (

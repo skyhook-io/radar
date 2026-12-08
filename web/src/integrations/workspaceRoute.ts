@@ -12,7 +12,7 @@ export interface WorkspaceRoute {
   id: 'cnpg' | 'capacity' | 'velero' | 'substrate' | 'agent-sandbox' | 'kagent' | 'gpus'
   path: string
   label: string
-  navView: 'resources' | 'capacity'
+  navView: 'resources' | 'capacity' | 'gpus'
   namespaceScope: 'view' | 'cluster'
   namespaceFilterTooltip?: string
   pageTitle: (pathname: string) => string

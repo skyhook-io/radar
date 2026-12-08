@@ -5,7 +5,7 @@ export const gpusWorkspaceRoute: WorkspaceRoute = {
   id: 'gpus',
   path: GPUS_PATH,
   label: 'GPUs',
-  navView: 'resources',
+  navView: 'gpus',
   namespaceScope: 'view',
   pageTitle(pathname) {
     const route = parseGPUsRoute(pathname)
