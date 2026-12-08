@@ -10,7 +10,7 @@ export { SetImageDialog, SET_IMAGE_WRITES, setImageWrites, setImageSelectionKey,
 export { GitOpsWriteWarning, type GitOpsWriteWarningProps } from './GitOpsWriteWarning'
 export { CreateResourceDialog, type CreateResourceDialogProps, type ApplyResult } from './CreateResourceDialog'
 export { HelmManagedByChip, ManagedByChip, type HelmOwnerRef } from './ManagedByChip'
-export { DetailShell, DetailTabButton, type DetailShellProps, type DetailShellTab, type DetailTabButtonProps } from './DetailShell'
+export { DetailShell, DetailTabStrip, DetailTabButton, type DetailShellProps, type DetailShellTab, type DetailTabStripProps, type DetailTabButtonProps } from './DetailShell'
 export { classifyDiffLine, hasDiffBodyChange, DiffLine } from './UnifiedDiff'
 
 export { ActionConfirmDialog, type ActionConfirmDialogProps, type ActionConfirmResult, type ActionWrite } from './ActionConfirmDialog'

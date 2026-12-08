@@ -1,6 +1,6 @@
 import { Fragment, type ComponentType, type ReactNode } from 'react'
 import { clsx } from 'clsx'
-import { DetailTabButton } from '../shared/DetailShell'
+import { DetailTabStrip, type DetailShellTab } from '../shared/DetailShell'
 import { Tooltip } from '../ui/Tooltip'
 
 export interface GitOpsDetailCrumb {
@@ -149,39 +149,30 @@ export function GitOpsDetailTabBar<T extends string = string>({
   right,
   className,
 }: GitOpsDetailTabBarProps<T>) {
+  const stripTabs: DetailShellTab<T>[] = tabs.map((tab) => {
+    const Icon = tab.icon
+    return {
+      id: tab.id,
+      label: tab.label,
+      icon: Icon ? <Icon className="h-4 w-4 shrink-0" aria-hidden /> : undefined,
+      badge: tab.count !== undefined ? (
+        <span className="ml-1 badge-sm bg-theme-elevated tabular-nums">
+          {tab.count}
+        </span>
+      ) : undefined,
+    }
+  })
+
   return (
-    <div className={clsx('flex shrink-0 flex-wrap items-center justify-between gap-x-3 border-b border-theme-border bg-theme-base px-4', className)}>
-      <div
-        role="tablist"
-        aria-label={ariaLabel}
-        className="flex min-w-0 self-stretch gap-1 overflow-x-auto"
-      >
-        {tabs.map(tab => {
-          const active = tab.id === activeTab
-          const Icon = tab.icon
-          return (
-            <DetailTabButton
-              key={tab.id}
-              active={active}
-              onClick={() => onTabChange(tab.id)}
-            >
-              {Icon && <Icon className="h-4 w-4 shrink-0" aria-hidden />}
-              <span>{tab.label}</span>
-              {tab.count !== undefined && (
-                <span className="ml-1 badge-sm bg-theme-elevated tabular-nums">
-                  {tab.count}
-                </span>
-              )}
-            </DetailTabButton>
-          )
-        })}
-      </div>
-      {center}
-      {right && (
-        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 py-1">
-          {right}
-        </div>
-      )}
-    </div>
+    <DetailTabStrip
+      tabs={stripTabs}
+      activeTab={activeTab}
+      onTabChange={onTabChange}
+      ariaLabel={ariaLabel}
+      center={center}
+      end={right}
+      wrapEnd
+      className={clsx('shrink-0 gap-x-3 border-b border-theme-border bg-theme-base px-4', className)}
+    />
   )
 }
