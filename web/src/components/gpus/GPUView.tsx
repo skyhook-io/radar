@@ -10,6 +10,7 @@ import { useWorkspaceDrawer } from '../workspace/useWorkspaceDrawer'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { GPUS_SCREENS, parseGPUsRoute, type GPUsScreen } from './routes'
 import { GPUOverview } from './GPUOverview'
+import { GPUOverviewMock } from './GPUOverviewMock'
 import { GPUDevices } from './GPUDevices'
 import { GPUWorkloads } from './GPUWorkloads'
 
@@ -176,6 +177,8 @@ export function GPUView({
             onInspect={inspect}
             inspected={drawerTarget}
           />
+        ) : new URLSearchParams(location.search).get('mock') === 'redesign' ? (
+          <GPUOverviewMock data={data} dataUpdatedAt={workspaceQuery.dataUpdatedAt} namespaces={namespaces} onInspect={inspect} />
         ) : (
           <GPUOverview
             data={data}
