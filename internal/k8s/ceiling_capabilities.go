@@ -40,7 +40,7 @@ type ceilingCapabilityRule struct {
 // TestCeilingCapabilitiesMatchChart fails when the two drift. The order is
 // the lookup order, most specific first.
 var ceilingCapabilityRules = []ceilingCapabilityRule{
-	{capabilityHelm, []string{""}, []string{"secrets"}, []string{"create", "update", "delete"}},
+	{capabilityHelm, []string{""}, []string{"secrets"}, []string{"create", "update", "patch", "delete"}},
 	{CapabilitySecrets, []string{""}, []string{"secrets"}, []string{"get", "list"}},
 	{CapabilityShell, []string{""}, []string{"pods/exec"}, []string{"get", "create"}},
 	{CapabilityShell, []string{""}, []string{"pods/ephemeralcontainers"}, []string{"update"}},

@@ -126,7 +126,7 @@ func TestCeilingNeedFor(t *testing.T) {
 		{"namespace delete", authv1.ResourceAttributes{Verb: "delete", Resource: "namespaces", Name: "shop"}, "", false},
 		{"rbac write", authv1.ResourceAttributes{Verb: "create", Group: "rbac.authorization.k8s.io", Resource: "rolebindings", Namespace: "shop"}, "", false},
 		{"service account", authv1.ResourceAttributes{Verb: "create", Resource: "serviceaccounts", Namespace: "shop"}, "", false},
-		{"secret patch", authv1.ResourceAttributes{Verb: "patch", Resource: "secrets", Namespace: "shop"}, "", false},
+		{"helm release secret patch", authv1.ResourceAttributes{Verb: "patch", Resource: "secrets", Namespace: "shop"}, "edit and secrets in shop", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
