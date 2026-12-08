@@ -72,6 +72,7 @@ func (h Routes) handleNodeGPUTelemetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	opts := gpuRequestOptions(r)
+	opts.canReadNode = true
 	opts.canReadPod = func(namespace string) bool {
 		return canRead(r, "", "pods", namespace, "get")
 	}
@@ -172,6 +173,7 @@ func (h Routes) handleWorkloadGPUTelemetry(w http.ResponseWriter, r *http.Reques
 
 	opts := gpuRequestOptions(r)
 	opts.podScope = &podScope
+	opts.canReadNode = canRead(r, "", "nodes", "", "get")
 	opts.canReadPod = func(ns string) bool {
 		return canRead(r, "", "pods", ns, "get")
 	}
@@ -189,6 +191,7 @@ func (h Routes) handleClusterGPUTelemetry(w http.ResponseWriter, r *http.Request
 		return
 	}
 	opts := gpuRequestOptions(r)
+	opts.canReadNode = true
 	opts.canReadPod = func(namespace string) bool {
 		return canRead(r, "", "pods", namespace, "get")
 	}
@@ -239,7 +242,7 @@ func (h Routes) serveGPUTelemetryWithClient(w http.ResponseWriter, r *http.Reque
 		if r.Context().Err() != nil {
 			return
 		}
-		writeGPUTelemetryStatus(w, http.StatusOK, GPUTelemetryQueryFailed, target, err.Error())
+		writeGPUTelemetryStatus(w, http.StatusOK, GPUTelemetryQueryFailed, target, sanitizeGPUQueryError("request", err))
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
