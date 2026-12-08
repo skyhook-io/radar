@@ -19,8 +19,9 @@ import { healthToSeverity } from '../../utils/badge-colors'
  * - `'unhealthy' | 'alert' | 'degraded'` -> `'Degraded'` (workloads not healthy;
  *   drives the Degraded summary tile, Degraded facet, and red distribution segment)
  * - `'healthy'` -> `'Healthy'`
- * - `'neutral'` -> `'Healthy'` (nothing to check, idle or nothing applied: the shared
- *   vocabulary ranks it as most benign, so it never pulls a problem filter)
+ * - `'neutral'` -> no bucket. Nothing was assessed (no workloads, all idle, or
+ *   nothing applied), so it counts toward neither Healthy nor a problem; the
+ *   cell still shows its label.
  * - `'unknown'` -> `'Unknown'`
  */
 export interface GitOpsWorkloadHealth {
@@ -33,10 +34,11 @@ export interface GitOpsWorkloadHealth {
 
 export type GitOpsHealthFacetBucket = 'Healthy' | 'Degraded' | 'Unknown'
 
-export function gitOpsWorkloadHealthBucket(level: HealthLevel): GitOpsHealthFacetBucket {
+export function gitOpsWorkloadHealthBucket(level: HealthLevel): GitOpsHealthFacetBucket | undefined {
   switch (mapHealthToTone(level)) {
-    case 'healthy':
     case 'neutral':
+      return undefined
+    case 'healthy':
       return 'Healthy'
     case 'unhealthy':
     case 'alert':

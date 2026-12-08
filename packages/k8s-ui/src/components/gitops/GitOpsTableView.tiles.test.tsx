@@ -393,6 +393,16 @@ describe('GitOpsTableView Failed and Degraded summary tiles', () => {
       name: 'standalone-only',
       health: '',
     }
+    const sveltosNothingApplied: GitOpsRow = {
+      ...sveltosDelivered,
+      id: 'sveltos/clusterprofiles//nothing-applied',
+      name: 'nothing-applied',
+      health: '',
+      workloadHealth: {
+        level: 'neutral',
+        label: 'Nothing applied',
+      },
+    }
 
     const onRowClick = vi.fn()
     const onWorkloadHealthClick = vi.fn((_row: GitOpsRow, e: React.MouseEvent<HTMLAnchorElement>) => e.preventDefault())
@@ -415,6 +425,7 @@ describe('GitOpsTableView Failed and Degraded summary tiles', () => {
           <GitOpsTableView
             rows={[
               sveltosWithoutHealth,
+              sveltosNothingApplied,
               sveltosHealthy,
               sveltosUnknown,
               sveltosDegraded,
@@ -440,13 +451,14 @@ describe('GitOpsTableView Failed and Degraded summary tiles', () => {
       const tiles = getHeaderTiles(host)
       expect(tiles.find((t) => t.label === 'Degraded')?.value).toBe('3')
 
-      // Urgency order preserves unhealthy -> alert -> degraded -> unknown -> healthy/no-health.
+      // Urgency order preserves unhealthy -> alert -> degraded -> unknown -> healthy/no verdict (then name).
       expect(getRenderedRowNames(host)).toEqual([
         'podinfo-hub',
         'edge-alert',
         'edge-degraded',
         'edge-unknown',
         'baseline-hub',
+        'nothing-applied',
         'standalone-only',
       ])
 
@@ -474,12 +486,24 @@ describe('GitOpsTableView Failed and Degraded summary tiles', () => {
       expect(healthyDetail?.getAttribute('title')).toBe('All 3 workloads healthy across 2 clusters')
       expect(rowByName('standalone-only').textContent).toContain('—')
 
-      // Health facet counts only rows with health (3 Degraded, 1 Healthy, 1 Unknown — standalone-only excluded).
+      // A neutral value shows its label as quiet text but is not a verdict.
+      expect(rowByName('nothing-applied').textContent).toContain('Nothing applied')
+
+      // Health facet counts only rows with a verdict (3 Degraded, 1 Healthy, 1 Unknown — standalone-only and the neutral row excluded).
       const aside = host.querySelector('aside')!
       const healthSection = [...aside.querySelectorAll('button')].map((b) => b.textContent?.trim())
       expect(healthSection).toContain('Degraded3')
       expect(healthSection).toContain('Healthy1')
       expect(healthSection).toContain('Unknown1')
+
+      const healthyFacet = [...aside.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Healthy1')!
+      await act(async () => {
+        healthyFacet.click()
+      })
+      expect(getRenderedRowNames(host)).toEqual(['baseline-hub'])
+      await act(async () => {
+        healthyFacet.click()
+      })
 
       // Filtering by health=Degraded includes unhealthy, alert, and degraded rows and excludes Healthy, Unknown, and no-health rows.
       const degradedFacet = [...aside.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Degraded3')!

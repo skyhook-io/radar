@@ -541,7 +541,7 @@ export function GitOpsTableView<ClusterRow = unknown>({
     [allRows],
   )
   const syncCounts = useMemo(() => countMap(allRows.map(gitOpsSyncState)), [allRows])
-  const healthCounts = useMemo(() => countMap(allRows.filter(rowHasHealth).map(rowHealthBucket)), [allRows])
+  const healthCounts = useMemo(() => countMap(allRows.filter(rowHasHealthVerdict).map(rowHealthBucket)), [allRows])
   const toolCounts = useMemo(() => countMap(allRows.map((row) => row.tool)), [allRows])
   const automationCounts = useMemo(() => {
     const policyRows = allRows.filter(hasSyncPolicy)
@@ -594,7 +594,7 @@ export function GitOpsTableView<ClusterRow = unknown>({
       ].some((value) => value.toLowerCase().includes(q))) return false
       if (toolFilters.size > 0 && !toolFilters.has(row.tool)) return false
       if (syncFilters.size > 0 && !syncFilters.has(gitOpsSyncState(row))) return false
-      if (healthFilters.size > 0 && (!rowHasHealth(row) || !healthFilters.has(rowHealthBucket(row)))) return false
+      if (healthFilters.size > 0 && (!rowHasHealthVerdict(row) || !healthFilters.has(rowHealthBucket(row)))) return false
       if (projectFilters.size > 0 && !projectFilters.has(row.project || '(none)')) return false
       if (namespaceFilters.size > 0 && !namespaceFilters.has(row.namespace || '(cluster)')) return false
       if (activeLabels.length > 0 && !activeLabels.every(({ key, value }) => row.labels[key] === value)) return false
@@ -628,7 +628,7 @@ export function GitOpsTableView<ClusterRow = unknown>({
   const terminatingCount = useMemo(() => allRows.filter((row) => row.terminating).length, [allRows])
   const hasHealthRows = useMemo(() => allRows.some(rowHasHealth), [allRows])
   const hasSveltosRows = toolCounts.has('sveltos')
-  const showHealthDistribution = useMemo(() => filteredRows.some(rowHasHealth), [filteredRows])
+  const showHealthDistribution = useMemo(() => filteredRows.some(rowHasHealthVerdict), [filteredRows])
 
   const clearAllFilters = useCallback(() => {
     filters.clearAll()
@@ -1478,8 +1478,15 @@ function rowHasHealth(row: GitOpsRow): boolean {
   return row.workloadHealth != null || Boolean(row.health)
 }
 
+// A neutral workload-health value (nothing to assess) renders in the cell but
+// is not a verdict, so it stays out of health counts, filters and the bar.
+function rowHasHealthVerdict(row: GitOpsRow): boolean {
+  if (row.workloadHealth) return gitOpsWorkloadHealthBucket(row.workloadHealth.level) !== undefined
+  return Boolean(row.health)
+}
+
 function rowHealthBucket(row: GitOpsRow): string {
-  if (row.workloadHealth) return gitOpsWorkloadHealthBucket(row.workloadHealth.level)
+  if (row.workloadHealth) return gitOpsWorkloadHealthBucket(row.workloadHealth.level) ?? ''
   return row.health
 }
 
@@ -1497,9 +1504,9 @@ function StatusDistribution({ rows }: { rows: GitOpsRow[] }) {
   // Sveltos reports delivery, not health: its profiles take a neutral share
   // of the bar instead of vanishing from it, so the bar cannot read all green
   // over profiles it knows nothing about.
-  if (rows.length === 0 || !rows.some(rowHasHealth)) return null
+  if (rows.length === 0 || !rows.some(rowHasHealthVerdict)) return null
   const summary = summarizeGitOpsRows(rows)
-  const noHealthRows = rows.filter(row => !rowHasHealth(row))
+  const noHealthRows = rows.filter(row => !rowHasHealthVerdict(row))
   const noHealth = noHealthRows.length
   const noHealthLabel = noHealthRows.every(row => row.tool === 'sveltos')
     ? `${noHealth} Sveltos ${noHealth === 1 ? 'profile reports' : 'profiles report'} no health`
@@ -2155,7 +2162,7 @@ export function summarizeGitOpsRows(rows: GitOpsRow[]) {
   return rows.reduce(
     (summary, row) => {
       const sync = gitOpsSyncState(row)
-      const health = rowHasHealth(row) ? rowHealthBucket(row) : ''
+      const health = rowHasHealthVerdict(row) ? rowHealthBucket(row) : ''
       if (sync === 'Failed') summary.failed++
       if (sync === 'OutOfSync') summary.outOfSync++
       if (health === 'Degraded') summary.degraded++
@@ -2257,10 +2264,10 @@ function urgencyRank(row: GitOpsRow): number {
   if (sync === 'Failed') return 0
   if (sync === 'OutOfSync' && !row.autoSync) return 3
   if (sync === 'OutOfSync' || (row.sveltosDriftTargets ?? 0) > 0) return 4
-  const health = rowHasHealth(row) ? rowHealthBucket(row) : ''
+  const health = rowHasHealthVerdict(row) ? rowHealthBucket(row) : ''
   if (health === 'Progressing' || sync === 'Reconciling') return 5
   if (row.suspended || health === 'Suspended') return 7
-  if (sync === 'Synced' && (health === 'Healthy' || !rowHasHealth(row))) return 8
+  if (sync === 'Synced' && (health === 'Healthy' || !rowHasHealthVerdict(row))) return 8
   return 6
 }
 
