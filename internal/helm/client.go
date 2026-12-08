@@ -336,6 +336,7 @@ func (c *Client) ListReleases(ctx context.Context, namespace string, access Stat
 // "Access Restricted" rather than a misleading empty list.
 func (c *Client) ListReleasesAcrossNamespaces(ctx context.Context, namespaces []string, user *pkgauth.User, access StatusAccess) ([]HelmRelease, error) {
 	c, ctx = c.capture(ctx)
+	namespaces, _ = ceilingStorageScope(ctx, namespaces, user)
 	if namespaces != nil && len(namespaces) == 0 {
 		return []HelmRelease{}, nil
 	}
@@ -360,7 +361,33 @@ func (c *Client) ListReleasesRecordingAccess(ctx context.Context, namespaces []s
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return c.memo().listReleasesRecordingAccess(ctx, client, namespaces, access)
+	namespaces, refused := ceilingStorageScope(ctx, namespaces, user)
+	rows, read, denied, err = c.memo().listReleasesRecordingAccess(ctx, client, namespaces, access)
+	return rows, read, append(denied, refused...), err
+}
+
+// ceilingStorageScope narrows a cluster-wide read of release storage under
+// constrained impersonation. The ceiling grants Secrets per namespace, so a
+// cluster-wide list as the person is refused even for a cluster admin: read
+// the namespaces the ceiling allows, or whose check failed so Kubernetes
+// decides, and return the refused ones without sending them. With nothing to
+// read it keeps the cluster-wide read, whose refusal carries Radar's reason.
+var splitSecretListsByCeiling = func(ctx context.Context) (allowed, refused, unchecked []string) {
+	all := slices.Sorted(slices.Values(k8s.BoundOrCurrent(ctx).AllNamespaceNames()))
+	return k8s.PartitionNamespacesByCeiling(ctx, "", "secrets", "list", all)
+}
+
+func ceilingStorageScope(ctx context.Context, namespaces []string, user *pkgauth.User) (scope, refused []string) {
+	if namespaces != nil || user == nil || !pkgauth.ConstrainedImpersonation() {
+		return namespaces, nil
+	}
+	allowed, refused, unchecked := splitSecretListsByCeiling(ctx)
+	scope = append(allowed, unchecked...)
+	if len(scope) == 0 {
+		return nil, nil
+	}
+	slices.Sort(scope)
+	return scope, refused
 }
 
 func (m *UninstallMemo) listReleasesAcrossNamespacesWithClient(ctx context.Context, client kubernetes.Interface, namespaces []string, includeResourceHealth bool, access StatusAccess) ([]HelmRelease, error) {
@@ -493,6 +520,8 @@ func sortHelmReleases(releases []HelmRelease) {
 // failure; a cluster-wide read reports its refusal through err.
 func (c *Client) ListManifestResourcesAcrossNamespaces(ctx context.Context, namespaces []string, user *pkgauth.User) (resources []ReleaseManifestResource, unavailable, ceilingRefused []string, parseErrors int, err error) {
 	c, ctx = c.capture(ctx)
+	namespaces, ceilingRefused = ceilingStorageScope(ctx, namespaces, user)
+	unavailable = slices.Clone(ceilingRefused)
 	if namespaces == nil {
 		resources, parseErrors, err := c.listManifestResourcesAsUser(ctx, "", user)
 		return resources, nil, nil, parseErrors, err
