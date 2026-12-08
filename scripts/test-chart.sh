@@ -515,6 +515,31 @@ else
 fi
 echo
 
+# Edit's CRD groups come from files/impersonation-ceiling.yaml's collections
+# table, written by hand beside templates/clusterrole.yaml. A collection added
+# to Radar's role but not to the table leaves edit unable to change its kinds.
+# Read-only groups Radar reads but nobody edits through Radar are listed here.
+echo "  Case: constrained edit covers every CRD group Radar reads"
+CRD_SETS=()
+while IFS= read -r key; do
+  [[ "$key" == "all" ]] || CRD_SETS+=(--set "rbac.crdGroups.$key=true")
+done < <(yq '.rbac.crdGroups | keys | .[]' "$CHART_DIR/values.yaml")
+OUT=$(helm template radar "$CHART_DIR" --set auth.mode=proxy --set auth.impersonation.mode=constrained "${CRD_SETS[@]}")
+BUILTIN=$(yq '.builtinGroups[]' "$CHART_DIR/files/impersonation-ceiling.yaml")
+READ_ONLY_GROUPS="metrics.k8s.io visibility.kueue.x-k8s.io operator.victoriametrics.com"
+ROLE_GROUPS=$(yq 'select(.kind == "ClusterRole" and .metadata.name == "radar") | .rules[].apiGroups[]' <<< "$OUT" | sort -u)
+EDIT_GROUPS=$(yq 'select(.kind == "ClusterRole" and .metadata.name == "radar-ceiling-edit") | .rules[].apiGroups[]' <<< "$OUT" | sort -u)
+MISSING=""
+while IFS= read -r group; do
+  [[ -z "$group" || "$group" == "*" ]] && continue
+  grep -qxF -- "$group" <<< "$BUILTIN" && continue
+  [[ " $READ_ONLY_GROUPS " == *" $group "* ]] && continue
+  grep -qxF -- "$group" <<< "$EDIT_GROUPS" || MISSING+=" $group"
+done <<< "$ROLE_GROUPS"
+if [[ -z "$MISSING" ]]; then pass "every CRD group in Radar's role is in edit"
+else fail "add to collections in files/impersonation-ceiling.yaml (or READ_ONLY_GROUPS):$MISSING"; fi
+echo
+
 if [[ $FAIL -eq 0 ]]; then
   echo "All chart template tests passed."
   exit 0
