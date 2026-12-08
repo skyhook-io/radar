@@ -231,6 +231,7 @@ interface SummaryTileSpec {
   label: string
   value: number
   tone: SummaryTone
+  tooltip?: string
   active: boolean
   // A status tile toggles its OWN dimension: `apply` sets it (when off),
   // `clear` resets just that dimension (when on) — composing with other
@@ -613,6 +614,8 @@ export function GitOpsTableView<ClusterRow = unknown>({
   }, [allRows, automationFilters, healthFilters, kindFilters, labelFilters, lifecycleFilter, mode, namespaceFilters, projectFilters, search, sort, syncFilters, toolFilters, destinationFilter])
 
   const terminatingCount = useMemo(() => allRows.filter((row) => row.terminating).length, [allRows])
+  const hasHealthRows = useMemo(() => allRows.some(rowHasHealth), [allRows])
+  const hasSveltosRows = toolCounts.has('sveltos')
   const showHealthDistribution = useMemo(() => filteredRows.some(rowHasHealth), [filteredRows])
 
   const clearAllFilters = useCallback(() => {
@@ -714,15 +717,33 @@ export function GitOpsTableView<ClusterRow = unknown>({
       apply: () => filters.setSet('sync', ['OutOfSync']),
       clear: () => filters.setSet('sync', []),
     },
-    {
-      key: 'degraded',
-      label: 'Degraded',
-      value: statusSummary.degraded,
-      tone: 'error',
-      active: healthFilters.size === 1 && healthFilters.has('Degraded'),
-      apply: () => filters.setSet('health', ['Degraded']),
-      clear: () => filters.setSet('health', []),
-    },
+    ...(hasHealthRows
+      ? [
+          {
+            key: 'degraded',
+            label: 'Degraded',
+            value: statusSummary.degraded,
+            tone: 'error' as const,
+            active: healthFilters.size === 1 && healthFilters.has('Degraded'),
+            apply: () => filters.setSet('health', ['Degraded']),
+            clear: () => filters.setSet('health', []),
+          },
+        ]
+      : []),
+    ...(hasSveltosRows
+      ? [
+          {
+            key: 'failed',
+            label: 'Failed',
+            value: statusSummary.failed,
+            tone: 'error' as const,
+            tooltip: 'Sveltos profiles that failed to deliver to at least one cluster',
+            active: syncFilters.size === 1 && syncFilters.has('Failed'),
+            apply: () => filters.setSet('sync', ['Failed']),
+            clear: () => filters.setSet('sync', []),
+          },
+        ]
+      : []),
     {
       key: 'suspended',
       label: 'Suspended',
@@ -786,6 +807,7 @@ export function GitOpsTableView<ClusterRow = unknown>({
                       label={tile.label}
                       value={tile.value}
                       tone={tile.tone}
+                      tooltip={tile.tooltip}
                       active={tile.active}
                       loading={applicationsLoading}
                       onClick={() => {
@@ -1152,6 +1174,9 @@ function GitOpsFilterSidebar({
         {(syncCounts.size > 0 || syncFilters.size > 0) && <GitOpsFilterSection icon={CheckCircle2} title="Sync">
           <GitOpsFacetButton label="Synced" count={syncCounts.get('Synced') ?? 0} active={syncFilters.has('Synced')} tone="success" onClick={() => onToggleSync('Synced')} />
           <GitOpsFacetButton label="Out of sync" count={syncCounts.get('OutOfSync') ?? 0} active={syncFilters.has('OutOfSync')} tone="warning" onClick={() => onToggleSync('OutOfSync')} />
+          {(toolCounts.has('sveltos') || (syncCounts.get('Failed') ?? 0) > 0 || syncFilters.has('Failed')) && (
+            <GitOpsFacetButton label="Failed" count={syncCounts.get('Failed') ?? 0} active={syncFilters.has('Failed')} tone="error" onClick={() => onToggleSync('Failed')} />
+          )}
           <GitOpsFacetButton label="Reconciling" count={syncCounts.get('Reconciling') ?? 0} active={syncFilters.has('Reconciling')} tone="info" onClick={() => onToggleSync('Reconciling')} />
           {((syncCounts.get('DryRun') ?? 0) > 0 || syncFilters.has('DryRun')) && (
             <GitOpsFacetButton label="Dry run" count={syncCounts.get('DryRun') ?? 0} active={syncFilters.has('DryRun')} onClick={() => onToggleSync('DryRun')} />
@@ -2079,6 +2104,7 @@ export function summarizeGitOpsRows(rows: GitOpsRow[]) {
   return rows.reduce(
     (summary, row) => {
       const sync = gitOpsSyncState(row)
+      if (sync === 'Failed') summary.failed++
       if (sync === 'OutOfSync') summary.outOfSync++
       if (row.health === 'Degraded') summary.degraded++
       if (row.health === 'Healthy') summary.healthy++
@@ -2087,7 +2113,7 @@ export function summarizeGitOpsRows(rows: GitOpsRow[]) {
       if (sync === 'Reconciling' || row.health === 'Progressing') summary.reconciling++
       return summary
     },
-    { outOfSync: 0, degraded: 0, healthy: 0, progressing: 0, suspended: 0, reconciling: 0 },
+    { failed: 0, outOfSync: 0, degraded: 0, healthy: 0, progressing: 0, suspended: 0, reconciling: 0 },
   )
 }
 
@@ -2164,6 +2190,7 @@ function urgencyRank(row: GitOpsRow): number {
   if (row.terminating || row.sveltosFailedTargets || row.sveltosRolloutHalted) return 0
   if (row.health === 'Degraded' || row.health === 'Missing') return 0
   const sync = gitOpsSyncState(row)
+  if (sync === 'Failed') return 0
   if (sync === 'OutOfSync' && !row.autoSync) return 1
   if (sync === 'OutOfSync' || (row.sveltosDriftTargets ?? 0) > 0) return 2
   if (row.health === 'Progressing' || sync === 'Reconciling') return 3
@@ -2173,7 +2200,7 @@ function urgencyRank(row: GitOpsRow): number {
 }
 
 function syncRank(sync: string) {
-  return ({ OutOfSync: 0, Reconciling: 1, Unknown: 2, DryRun: 3, NoTargets: 4, Paused: 5, Synced: 6 } as Record<string, number>)[sync] ?? 2
+  return ({ Failed: 0, OutOfSync: 1, Reconciling: 2, Unknown: 3, DryRun: 4, NoTargets: 5, Paused: 6, Synced: 7 } as Record<string, number>)[sync] ?? 3
 }
 
 function modeLabel(mode: GitOpsMode) {

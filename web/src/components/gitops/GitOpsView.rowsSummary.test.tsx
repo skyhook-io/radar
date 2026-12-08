@@ -164,6 +164,17 @@ it('loads Sveltos rows from one GET /api/sveltos/overview?include=profiles,regis
     expect(host.textContent).toContain('0/2 delivered · 1 failed · 1 not started')
     expect(host.textContent).toContain('Dry run')
     expect(host.textContent).toContain('Nothing applied')
+    // Sveltos-only list shows red Failed tile (1), keeps Out of sync at 0, and hides Degraded.
+    const tileButtons = [...host.querySelectorAll('button')].filter(b => b.children.length === 2)
+    const tilePairs = tileButtons.map(b => [b.children[1]?.textContent?.trim(), b.children[0]?.textContent?.trim()])
+    expect(tilePairs).toContainEqual(['Failed', '1'])
+    expect(tilePairs).toContainEqual(['Out of sync', '0'])
+    expect(tilePairs.some(([label]) => label === 'Degraded')).toBe(false)
+    const failedTile = tileButtons.find(b => b.children[1]?.textContent?.trim() === 'Failed')!
+    await act(async () => failedTile.click())
+    const renderedRows = [...host.querySelectorAll('tbody tr')].map(tr => tr.textContent ?? '')
+    expect(renderedRows).toHaveLength(1)
+    expect(renderedRows[0]).toContain('canary-config')
     // Zero raw /api/resources list calls for Sveltos kinds.
     expect(lists).not.toHaveBeenCalled()
     // Exactly one /api/sveltos/overview call with profiles and registrations.

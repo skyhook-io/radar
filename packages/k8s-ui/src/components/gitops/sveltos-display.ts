@@ -712,9 +712,10 @@ export function sveltosSyncBucket(
   state: SveltosTargetState | undefined,
   options?: { paused?: boolean; noTargets?: boolean },
 ): string {
+  if (state && SVELTOS_STATE_TONE[state]?.dot === 'unhealthy') {
+    return 'Failed'
+  }
   switch (state) {
-    case 'failed':
-    case 'conflict':
     case 'blocked':
       return 'OutOfSync'
     case 'provisioning':

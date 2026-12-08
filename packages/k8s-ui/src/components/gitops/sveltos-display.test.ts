@@ -33,8 +33,8 @@ import {
 
 describe('sveltos-display', () => {
   it('maps target states to GitOps board sync buckets', () => {
-    expect(sveltosSyncBucket('failed')).toBe('OutOfSync')
-    expect(sveltosSyncBucket('conflict')).toBe('OutOfSync')
+    expect(sveltosSyncBucket('failed')).toBe('Failed')
+    expect(sveltosSyncBucket('conflict')).toBe('Failed')
     expect(sveltosSyncBucket('blocked')).toBe('OutOfSync')
     expect(sveltosSyncBucket('provisioning')).toBe('Reconciling')
     expect(sveltosSyncBucket('waiting')).toBe('Reconciling')
@@ -45,7 +45,7 @@ describe('sveltos-display', () => {
     expect(sveltosSyncBucket('wouldConflict')).toBe('DryRun')
     expect(sveltosSyncBucket('paused')).toBe('Paused')
     expect(sveltosSyncBucket(undefined, { paused: true })).toBe('Paused')
-    expect(sveltosSyncBucket('failed', { paused: true })).toBe('OutOfSync')
+    expect(sveltosSyncBucket('failed', { paused: true })).toBe('Failed')
     expect(sveltosSyncBucket(undefined, { noTargets: true })).toBe('NoTargets')
     expect(sveltosSyncBucket('unknown')).toBe('Unknown')
     expect(sveltosSyncBucket(undefined)).toBe('Unknown')
