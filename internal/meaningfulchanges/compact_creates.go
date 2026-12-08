@@ -39,6 +39,8 @@ var standaloneCreateKinds = map[string]bool{
 	"Application":                    true,
 	"Kustomization":                  true,
 	"HelmRelease":                    true,
+	"ClusterProfile":                 true,
+	"Profile":                        true,
 }
 
 // CompactCreates moves runs of plain creates out of changes into compact

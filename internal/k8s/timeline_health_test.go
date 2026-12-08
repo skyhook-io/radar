@@ -8,8 +8,10 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/skyhook-io/radar/internal/timeline"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 func TestClassifyTimelineHealthPod(t *testing.T) {
@@ -202,6 +204,249 @@ func TestClassifyTimelineChangeHealthPod(t *testing.T) {
 			}
 			if got := classifyTimelineChangeHealth("Pod", old, tc.new, now); got != tc.want {
 				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestClassifyTimelineHealthSveltos(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	summary := func(syncMode string, status map[string]any, anns map[string]string) *unstructured.Unstructured {
+		meta := map[string]any{"name": "p-sveltos-spoke-a", "namespace": "fleet"}
+		if len(anns) > 0 {
+			a := make(map[string]any, len(anns))
+			for k, v := range anns {
+				a[k] = v
+			}
+			meta["annotations"] = a
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+			"kind":       "ClusterSummary",
+			"metadata":   meta,
+			"spec": map[string]any{
+				"clusterName":      "spoke-a",
+				"clusterNamespace": "fleet",
+				"clusterType":      "Sveltos",
+				"clusterProfileSpec": map[string]any{
+					"syncMode": syncMode,
+				},
+			},
+			"status": status,
+		}}
+	}
+
+	profile := func(kind string, syncMode string, status map[string]any, anns map[string]string) *unstructured.Unstructured {
+		meta := map[string]any{"name": "edge"}
+		if kind == "Profile" {
+			meta["namespace"] = "fleet"
+		}
+		if len(anns) > 0 {
+			a := make(map[string]any, len(anns))
+			for k, v := range anns {
+				a[k] = v
+			}
+			meta["annotations"] = a
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+			"kind":       kind,
+			"metadata":   meta,
+			"spec":       map[string]any{"syncMode": syncMode},
+			"status":     status,
+		}}
+	}
+
+	sveltosCluster := func(spec, status map[string]any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+			"kind":       "SveltosCluster",
+			"metadata":   map[string]any{"name": "spoke-a", "namespace": "fleet"},
+			"spec":       spec,
+			"status":     status,
+		}}
+	}
+
+	clusterReport := func(apiVersion, action string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": apiVersion,
+			"kind":       "ClusterReport",
+			"metadata":   map[string]any{"name": "edge--sveltos--spoke-a", "namespace": "fleet"},
+			"status": map[string]any{
+				"resourceReports": []any{
+					map[string]any{
+						"action":   action,
+						"resource": map[string]any{"kind": "ConfigMap", "namespace": "default", "name": "cfg"},
+					},
+				},
+			},
+		}}
+	}
+
+	cases := []struct {
+		name string
+		kind string
+		obj  any
+		want timeline.HealthState
+	}{
+		{
+			name: "ClusterSummary provisioned is healthy",
+			kind: "ClusterSummary",
+			obj: summary("Continuous", map[string]any{
+				"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Provisioned"}},
+			}, nil),
+			want: timeline.HealthHealthy,
+		},
+		{
+			name: "ClusterSummary feature failed is unhealthy",
+			kind: "ClusterSummary",
+			obj: summary("Continuous", map[string]any{
+				"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "chart missing"}},
+			}, nil),
+			want: timeline.HealthUnhealthy,
+		},
+		{
+			name: "ClusterSummary Helm conflict is unhealthy",
+			kind: "ClusterSummary",
+			obj: summary("Continuous", map[string]any{
+				"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Provisioned"}},
+				"helmReleaseSummaries": []any{
+					map[string]any{"releaseNamespace": "app", "releaseName": "web", "status": "Conflict", "conflictMessage": "owned by other"},
+				},
+			}, nil),
+			want: timeline.HealthUnhealthy,
+		},
+		{
+			name: "ClusterSummary DryRun Helm would-conflict is degraded",
+			kind: "ClusterSummary",
+			obj: summary("DryRun", map[string]any{
+				"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": sveltos.DryRunMessage}},
+				"helmReleaseSummaries": []any{
+					map[string]any{"releaseNamespace": "app", "releaseName": "web", "status": "Conflict"},
+				},
+			}, nil),
+			want: timeline.HealthDegraded,
+		},
+		{
+			name: "ClusterSummary blocked is degraded",
+			kind: "ClusterSummary",
+			obj: summary("Continuous", map[string]any{
+				"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Blocked"}},
+			}, nil),
+			want: timeline.HealthDegraded,
+		},
+		{
+			name: "ClusterSummary unreconciled drift is degraded",
+			kind: "ClusterSummary",
+			obj: summary("ContinuousWithDriftDetection", map[string]any{
+				"featureSummaries": []any{map[string]any{
+					"featureID":       "Resources",
+					"status":          "Provisioned",
+					"lastAppliedTime": "2026-12-08T11:50:00Z",
+					"driftHistory":    map[string]any{"lastDetectedTime": "2026-12-08T11:55:00Z"},
+				}},
+			}, nil),
+			want: timeline.HealthDegraded,
+		},
+		{
+			name: "ClusterSummary reconciled drift is healthy",
+			kind: "ClusterSummary",
+			obj: summary("ContinuousWithDriftDetection", map[string]any{
+				"featureSummaries": []any{map[string]any{
+					"featureID":       "Resources",
+					"status":          "Provisioned",
+					"lastAppliedTime": "2026-12-08T11:56:00Z",
+					"driftHistory":    map[string]any{"lastDetectedTime": "2026-12-08T11:55:00Z"},
+				}},
+			}, nil),
+			want: timeline.HealthHealthy,
+		},
+		{
+			name: "ClusterSummary DryRun benign is neutral",
+			kind: "ClusterSummary",
+			obj: summary("DryRun", map[string]any{
+				"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": sveltos.DryRunMessage}},
+			}, nil),
+			want: timeline.HealthNeutral,
+		},
+		{
+			name: "ClusterSummary paused is neutral",
+			kind: "ClusterSummary",
+			obj: summary("Continuous", map[string]any{
+				"reconciliationSuspended": true,
+				"featureSummaries":        []any{map[string]any{"featureID": "Helm", "status": "Provisioned"}},
+			}, map[string]string{sveltos.PauseAnnotation: "true"}),
+			want: timeline.HealthNeutral,
+		},
+		{
+			name: "ClusterProfile with failedClusters is unhealthy",
+			kind: "ClusterProfile",
+			obj: profile("ClusterProfile", "Continuous", map[string]any{
+				"matchingClusters": []any{map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"}},
+				"failedClusters": []any{map[string]any{
+					"clusterRef":     map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"},
+					"failureMessage": "cannot create ClusterSummary",
+				}},
+			}, nil),
+			want: timeline.HealthUnhealthy,
+		},
+		{
+			name: "ClusterProfile paused is neutral",
+			kind: "ClusterProfile",
+			obj:  profile("ClusterProfile", "Continuous", map[string]any{}, map[string]string{sveltos.PauseAnnotation: ""}),
+			want: timeline.HealthNeutral,
+		},
+		{
+			name: "Profile matching clusters without failures is healthy",
+			kind: "Profile",
+			obj: profile("Profile", "Continuous", map[string]any{
+				"matchingClusters": []any{map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"}},
+			}, nil),
+			want: timeline.HealthHealthy,
+		},
+		{
+			name: "ClusterReport with conflict is degraded",
+			kind: "ClusterReport",
+			obj:  clusterReport(sveltos.ConfigGroup+"/v1beta1", "Conflict"),
+			want: timeline.HealthDegraded,
+		},
+		{
+			name: "ClusterReport without conflict is neutral",
+			kind: "ClusterReport",
+			obj:  clusterReport(sveltos.ConfigGroup+"/v1beta1", "Update"),
+			want: timeline.HealthNeutral,
+		},
+		{
+			name: "openreports.io ClusterReport stays unknown",
+			kind: "ClusterReport",
+			obj:  clusterReport("openreports.io/v1alpha1", "Conflict"),
+			want: timeline.HealthUnknown,
+		},
+		{
+			name: "SveltosCluster connected is healthy",
+			kind: "SveltosCluster",
+			obj:  sveltosCluster(map[string]any{}, map[string]any{"ready": true, "connectionStatus": "Healthy"}),
+			want: timeline.HealthHealthy,
+		},
+		{
+			name: "SveltosCluster connection down is unhealthy",
+			kind: "SveltosCluster",
+			obj:  sveltosCluster(map[string]any{}, map[string]any{"ready": false, "connectionStatus": "Down", "failureMessage": "dial timeout"}),
+			want: timeline.HealthUnhealthy,
+		},
+		{
+			name: "SveltosCluster paused is neutral",
+			kind: "SveltosCluster",
+			obj:  sveltosCluster(map[string]any{"paused": true}, map[string]any{"ready": true, "connectionStatus": "Healthy"}),
+			want: timeline.HealthNeutral,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := classifyTimelineHealth(tc.kind, tc.obj, now); got != tc.want {
+				t.Errorf("classifyTimelineHealth(%s) = %q, want %q", tc.kind, got, tc.want)
 			}
 		})
 	}

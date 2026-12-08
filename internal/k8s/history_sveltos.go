@@ -1,15 +1,12 @@
 package k8s
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
-	"reflect"
 	"slices"
-	"sort"
-	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -23,165 +20,89 @@ import (
 const (
 	maxSveltosSummaryItems           = 6
 	maxSveltosRolloutSummaryClusters = 3
-	sveltosInlineFingerprintPrefix   = "sveltos-inline:sha256:"
 )
 
 var (
-	// sveltosInlineConfigCovered suppresses the generic spec backstop on inline
-	// value/patch blobs that diffSveltosInlineConfig reports by release/ref
-	// identity with hidden markers.
-	sveltosInlineConfigCovered = []string{
-		"spec.helmCharts[*].values",
-		"spec.kustomizationRefs[*].values",
-		"spec.patches[*].patch",
+	sveltosProfileHandledStatus = []string{"matchingClusters", "conditions", "reconciliationSuspended", "suspensionReason", "failedClusters"}
+	sveltosSummaryHandledStatus = []string{"failureMessage", "dependencies", "reconciliationSuspended", "suspensionReason", "conditions", "featureSummaries", "helmReleaseSummaries", "nextReconcileTime"}
+	sveltosReportHandledStatus  = []string{"resourceReports", "helmResourceReports", "kustomizeResourceReports", "releaseReports"}
+	sveltosClusterHandledStatus = []string{
+		"ready", "connectionStatus", "failureMessage", "version", "conditions",
+		"agentLastReportTime", "lastReconciledTokenRequestAt", "connectionFailures", "nextPause", "nextUnpause", "activeWindowHash",
 	}
-	sveltosProfileHandledStatus = []string{
-		"matchingClusters",
-		"conditions",
-		"reconciliationSuspended",
-		"suspensionReason",
-		"failedClusters",
+	sveltosFeatureIgnoredFields = []string{
+		"featureID", "status", "failureMessage", "failureReason", "consecutiveFailures", "driftHistory",
+		"hash", "referenceHashes", "referencesRecorded",
 	}
-	sveltosSummaryHandledStatus = []string{
-		"failureMessage",
-		"dependencies",
-		"reconciliationSuspended",
-		"suspensionReason",
-		"conditions",
-		"featureSummaries",
-		"helmReleaseSummaries",
-		"nextReconcileTime",
-	}
-	sveltosReportHandledStatus = []string{
-		"resourceReports",
-		"helmResourceReports",
-		"kustomizeResourceReports",
-		"releaseReports",
-	}
-	sveltosReportResourceLists = []string{
-		"resourceReports",
-		"helmResourceReports",
-		"kustomizeResourceReports",
-	}
-	sveltosFeatureHandledFields = []string{
-		"featureID",
-		"status",
-		"failureMessage",
-		"failureReason",
-		"consecutiveFailures",
-	}
-	sveltosHelmReleaseHandledFields = []string{
-		"releaseName",
-		"releaseNamespace",
-		"status",
-		"conflictMessage",
-		"failureMessage",
-		"chartVersion",
+	sveltosHelmReleaseIgnoredFields = []string{
+		"releaseName", "releaseNamespace", "status", "conflictMessage", "failureMessage", "chartVersion",
+		"valuesHash", "patchesHash", "appliedContentHash", "stagedContentHash", "latestVersion", "latestPatchVersion",
 	}
 )
 
-// prepareSveltosInlineConfig drops last-applied-configuration and replaces
-// inline Helm/Kustomize values and patch bodies with stable irreversible
-// fingerprints so the differ detects edits without retaining raw content.
-func prepareSveltosInlineConfig(u *unstructured.Unstructured) *unstructured.Unstructured {
-	if u == nil || u.Object == nil {
-		return u
-	}
-	if resourceid.GroupFromAPIVersion(u.GetAPIVersion()) != sveltos.ConfigGroup {
+// prepareSveltosProfile drops last-applied-configuration and replaces inline
+// values/patch blobs with digests so the spec backstop detects edits and emits
+// hidden markers without retaining raw content.
+func prepareSveltosProfile(u *unstructured.Unstructured) *unstructured.Unstructured {
+	if u == nil || u.Object == nil || resourceid.GroupFromAPIVersion(u.GetAPIVersion()) != sveltos.ConfigGroup {
 		return u
 	}
 	unstructured.RemoveNestedField(u.Object, "metadata", "annotations", "kubectl.kubernetes.io/last-applied-configuration")
-	switch u.GetKind() {
-	case "ClusterProfile", "Profile":
-		fingerprintSveltosInlineSpec(u.Object, "spec")
-	case "ClusterSummary":
-		fingerprintSveltosInlineSpec(u.Object, "spec", "clusterProfileSpec")
+	spec, _ := u.Object["spec"].(map[string]any)
+	if spec == nil {
+		return u
+	}
+	for _, target := range [][2]string{{"helmCharts", "values"}, {"kustomizationRefs", "values"}, {"patches", "patch"}} {
+		items, _ := spec[target[0]].([]any)
+		for _, item := range items {
+			if m, ok := item.(map[string]any); ok {
+				replaceWithDigest(m, target[1])
+			}
+		}
 	}
 	return u
 }
 
-func fingerprintSveltosInlineSpec(obj map[string]any, specPath ...string) {
-	rawSpec, found, _ := unstructured.NestedFieldNoCopy(obj, specPath...)
-	spec, ok := rawSpec.(map[string]any)
-	if !found || !ok || spec == nil {
-		return
+func prepareSveltosCluster(u *unstructured.Unstructured) *unstructured.Unstructured {
+	if u == nil || u.Object == nil || resourceid.GroupFromAPIVersion(u.GetAPIVersion()) != sveltos.ClusterGroup {
+		return u
 	}
-	for _, target := range []struct {
-		sliceKey string
-		valueKey string
-	}{
-		{"helmCharts", "values"},
-		{"kustomizationRefs", "values"},
-		{"patches", "patch"},
-	} {
-		items, ok := spec[target.sliceKey].([]any)
-		if !ok {
-			continue
-		}
-		for _, item := range items {
-			m, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			raw, exists := m[target.valueKey]
-			if !exists {
-				continue
-			}
-			if fp, ok := fingerprintSveltosInlineValue(raw); ok {
-				m[target.valueKey] = fp
-			} else {
-				delete(m, target.valueKey)
-			}
-		}
+	unstructured.RemoveNestedField(u.Object, "metadata", "annotations", "kubectl.kubernetes.io/last-applied-configuration")
+	if spec, _ := u.Object["spec"].(map[string]any); spec != nil {
+		replaceWithDigest(spec, "data")
 	}
+	return u
 }
 
-func fingerprintSveltosInlineValue(v any) (string, bool) {
-	if v == nil {
-		return "", false
+func replaceWithDigest(m map[string]any, key string) {
+	raw, exists := m[key]
+	if !exists {
+		return
 	}
-	var payload []byte
-	switch typed := v.(type) {
-	case string:
-		if typed == "" {
-			return "", false
-		}
-		payload = append([]byte("s:"), typed...)
-	case map[string]any:
-		if len(typed) == 0 {
-			return "", false
-		}
-		raw, err := json.Marshal(typed)
-		if err != nil {
-			return "", false
-		}
-		payload = append([]byte("j:"), raw...)
-	case []any:
-		if len(typed) == 0 {
-			return "", false
-		}
-		raw, err := json.Marshal(typed)
-		if err != nil {
-			return "", false
-		}
-		payload = append([]byte("j:"), raw...)
-	default:
-		raw, err := json.Marshal(typed)
-		if err != nil {
-			payload = []byte(fmt.Sprintf("v:%T:%v", typed, typed))
-		} else {
-			payload = append([]byte("j:"), raw...)
-		}
+	if raw == nil || raw == "" {
+		delete(m, key)
+		return
 	}
-	sum := sha256.Sum256(payload)
-	return sveltosInlineFingerprintPrefix + hex.EncodeToString(sum[:16]), true
+	if mp, ok := raw.(map[string]any); ok && len(mp) == 0 {
+		delete(m, key)
+		return
+	}
+	if sl, ok := raw.([]any); ok && len(sl) == 0 {
+		delete(m, key)
+		return
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		b = []byte(fmt.Sprintf("%T:%v", raw, raw))
+	}
+	sum := sha256.Sum256(b)
+	m[key] = hex.EncodeToString(sum[:16])
 }
 
 func prepareSveltosClusterReport(u *unstructured.Unstructured) *unstructured.Unstructured {
-	if u == nil {
-		return nil
+	if u != nil {
+		k8score.RedactSveltosClusterReportWith(u.Object, aicontext.RedactSecrets)
 	}
-	k8score.RedactSveltosClusterReportWith(u.Object, aicontext.RedactSecrets)
 	return u
 }
 
@@ -191,11 +112,9 @@ func diffSveltosProfile(oldObj, newObj any) ([]FieldChange, []string) {
 		warnUnstructuredAssertFailed("ClusterProfile", newObj)
 		return nil, nil
 	}
-
 	var d statusDiff
 	d.deletion(oldU, newU)
 	diffSveltosPauseAnnotation(&d, oldU, newU)
-	diffSveltosInlineConfig(&d, oldU, newU)
 	diffSveltosMatchingClusters(&d, oldU, newU)
 	d.conditions(oldU, newU, genericConditionSummary)
 	diffSveltosSuspension(&d, oldU, newU)
@@ -211,7 +130,6 @@ func diffSveltosClusterSummary(oldObj, newObj any) ([]FieldChange, []string) {
 		warnUnstructuredAssertFailed("ClusterSummary", newObj)
 		return nil, nil
 	}
-
 	var d statusDiff
 	d.deletion(oldU, newU)
 	diffSveltosPauseAnnotation(&d, oldU, newU)
@@ -219,8 +137,10 @@ func diffSveltosClusterSummary(oldObj, newObj any) ([]FieldChange, []string) {
 	diffSveltosSummaryDependencies(&d, oldU, newU)
 	diffSveltosSuspension(&d, oldU, newU)
 	d.conditions(oldU, newU, genericConditionSummary)
-	diffSveltosFeatureSummaries(&d, oldU, newU)
-	diffSveltosHelmReleaseSummaries(&d, oldU, newU)
+	oldFacts := sveltos.DescribeObjectRedacted(oldU, aicontext.RedactSecrets)
+	newFacts := sveltos.DescribeObjectRedacted(newU, aicontext.RedactSecrets)
+	diffSveltosFeatureSummaries(&d, oldFacts, newFacts)
+	diffSveltosHelmReleaseSummaries(&d, oldFacts, newFacts)
 	diffSveltosSummaryOtherStatus(&d, oldU, newU)
 	return d.changes, d.summary
 }
@@ -231,7 +151,6 @@ func diffSveltosClusterReport(oldObj, newObj any) ([]FieldChange, []string) {
 		warnUnstructuredAssertFailed("ClusterReport", newObj)
 		return nil, nil
 	}
-
 	var d statusDiff
 	d.deletion(oldU, newU)
 	diffSveltosReportEntries(&d, oldU, newU)
@@ -239,18 +158,71 @@ func diffSveltosClusterReport(oldObj, newObj any) ([]FieldChange, []string) {
 	return d.changes, d.summary
 }
 
+func diffSveltosCluster(oldObj, newObj any) ([]FieldChange, []string) {
+	oldU, newU, ok := unstructuredPair(oldObj, newObj)
+	if !ok {
+		warnUnstructuredAssertFailed("SveltosCluster", newObj)
+		return nil, nil
+	}
+	var d statusDiff
+	d.deletion(oldU, newU)
+	d.metadataMap("labels", oldU.GetLabels(), newU.GetLabels(), "")
+
+	oldPaused, _, _ := unstructured.NestedBool(oldU.Object, "spec", "paused")
+	newPaused, _, _ := unstructured.NestedBool(newU.Object, "spec", "paused")
+	if oldPaused != newPaused {
+		d.add("spec.paused", oldPaused, newPaused)
+		if newPaused {
+			d.summary = append(d.summary, "paused")
+		} else {
+			d.summary = append(d.summary, "resumed")
+		}
+	}
+
+	oldConn := sveltos.ReadRegistrationConnection(oldU)
+	newConn := sveltos.ReadRegistrationConnection(newU)
+	connChanged := oldConn.ConnectionStatus != newConn.ConnectionStatus
+	if connChanged {
+		d.add("status.connectionStatus", optionalString(oldConn.ConnectionStatus, oldConn.ConnectionStatus != ""), optionalString(newConn.ConnectionStatus, newConn.ConnectionStatus != ""))
+		d.summary = append(d.summary, fmt.Sprintf("connection: %s → %s", orNone(oldConn.ConnectionStatus), orNone(newConn.ConnectionStatus)))
+	}
+	readyChanged := (oldConn.Ready == nil) != (newConn.Ready == nil) || (oldConn.Ready != nil && *oldConn.Ready != *newConn.Ready)
+	if readyChanged {
+		d.add("status.ready", optionalBoolPtr(oldConn.Ready), optionalBoolPtr(newConn.Ready))
+		if !connChanged {
+			d.summary = append(d.summary, fmt.Sprintf("ready: %s → %s", formatBoolPtr(oldConn.Ready), formatBoolPtr(newConn.Ready)))
+		}
+	}
+	if oldConn.Reason != newConn.Reason {
+		d.add("status.failureMessage", optionalMessage(oldConn.Reason, oldConn.Reason != ""), optionalMessage(newConn.Reason, newConn.Reason != ""))
+		if !connChanged && !readyChanged {
+			if newConn.Reason == "" {
+				d.summary = append(d.summary, "failure cleared")
+			} else {
+				d.summary = append(d.summary, "failed")
+			}
+		}
+	}
+	oldVer, _, _ := unstructured.NestedString(oldU.Object, "status", "version")
+	newVer, _, _ := unstructured.NestedString(newU.Object, "status", "version")
+	if oldVer != newVer {
+		d.add("status.version", optionalString(oldVer, oldVer != ""), optionalString(newVer, newVer != ""))
+		d.summary = append(d.summary, fmt.Sprintf("version: %s → %s", orNone(oldVer), orNone(newVer)))
+	}
+	d.conditions(oldU, newU, genericConditionSummary)
+	d.otherStatus(sveltosStatusWithoutNoise(oldU), sveltosStatusWithoutNoise(newU), sveltosClusterHandledStatus)
+	return d.changes, d.summary
+}
+
 func diffSveltosPauseAnnotation(d *statusDiff, oldU, newU *unstructured.Unstructured) {
-	oldPaused := sveltos.PauseAnnotationPresent(oldU)
-	newPaused := sveltos.PauseAnnotationPresent(newU)
+	oldPaused, newPaused := sveltos.PauseAnnotationPresent(oldU), sveltos.PauseAnnotationPresent(newU)
 	if oldPaused == newPaused {
 		return
 	}
-	oldVal := oldU.GetAnnotations()[sveltos.PauseAnnotation]
-	newVal := newU.GetAnnotations()[sveltos.PauseAnnotation]
 	d.add(
 		"metadata.annotations["+sveltos.PauseAnnotation+"]",
-		optionalString(boundMessage(oldVal), oldPaused),
-		optionalString(boundMessage(newVal), newPaused),
+		optionalString(boundMessage(oldU.GetAnnotations()[sveltos.PauseAnnotation]), oldPaused),
+		optionalString(boundMessage(newU.GetAnnotations()[sveltos.PauseAnnotation]), newPaused),
 	)
 	if newPaused {
 		d.summary = append(d.summary, "paused")
@@ -264,7 +236,6 @@ func diffSveltosSuspension(d *statusDiff, oldU, newU *unstructured.Unstructured)
 	newSusp, _, _ := unstructured.NestedBool(newU.Object, "status", "reconciliationSuspended")
 	oldReason, _, _ := unstructured.NestedString(oldU.Object, "status", "suspensionReason")
 	newReason, _, _ := unstructured.NestedString(newU.Object, "status", "suspensionReason")
-
 	if oldSusp != newSusp {
 		d.add("status.reconciliationSuspended", oldSusp, newSusp)
 		if newSusp {
@@ -289,27 +260,33 @@ func diffSveltosSuspension(d *statusDiff, oldU, newU *unstructured.Unstructured)
 	}
 }
 
-type sveltosClusterKey struct {
-	kind, namespace, name string
+func sveltosTargetKeyFromMap(m map[string]any) (sveltos.TargetKey, bool) {
+	name, _ := m["name"].(string)
+	if name == "" {
+		return sveltos.TargetKey{}, false
+	}
+	kind, _ := m["kind"].(string)
+	ns, _ := m["namespace"].(string)
+	return sveltos.TargetKey{Kind: kind, Namespace: ns, Name: name}, true
 }
 
-func (k sveltosClusterKey) nsName() string {
-	if k.namespace == "" {
-		return k.name
+func sveltosTargetNSName(k sveltos.TargetKey) string {
+	if k.Namespace == "" {
+		return k.Name
 	}
-	return k.namespace + "/" + k.name
+	return k.Namespace + "/" + k.Name
 }
 
-func sveltosClusterLabels(keys map[sveltosClusterKey]struct{}) map[sveltosClusterKey]string {
-	nsNameCount := make(map[string]int, len(keys))
+func sveltosClusterLabels(keys map[sveltos.TargetKey]struct{}) map[sveltos.TargetKey]string {
+	counts := make(map[string]int, len(keys))
 	for k := range keys {
-		nsNameCount[k.nsName()]++
+		counts[sveltosTargetNSName(k)]++
 	}
-	labels := make(map[sveltosClusterKey]string, len(keys))
+	labels := make(map[sveltos.TargetKey]string, len(keys))
 	for k := range keys {
-		base := k.nsName()
-		if nsNameCount[base] > 1 && k.kind != "" {
-			labels[k] = k.kind + "/" + base
+		base := sveltosTargetNSName(k)
+		if counts[base] > 1 && k.Kind != "" {
+			labels[k] = k.Kind + "/" + base
 		} else {
 			labels[k] = base
 		}
@@ -317,377 +294,32 @@ func sveltosClusterLabels(keys map[sveltosClusterKey]struct{}) map[sveltosCluste
 	return labels
 }
 
-func sveltosClusterRefKey(m map[string]any) (sveltosClusterKey, bool) {
-	if m == nil {
-		return sveltosClusterKey{}, false
-	}
-	name, _ := m["name"].(string)
-	if name == "" {
-		return sveltosClusterKey{}, false
-	}
-	kind, _ := m["kind"].(string)
-	ns, _ := m["namespace"].(string)
-	return sveltosClusterKey{kind: kind, namespace: ns, name: name}, true
-}
-
-func diffSveltosInlineConfig(d *statusDiff, oldU, newU *unstructured.Unstructured) {
-	var summaries []string
-	diffSveltosInlineSlice(d, oldU, newU, "helmCharts", "values", sveltosInlineHelmChartIDs, &summaries)
-	diffSveltosInlineSlice(d, oldU, newU, "kustomizationRefs", "values", sveltosInlineKustomizationRefIDs, &summaries)
-	diffSveltosInlineSlice(d, oldU, newU, "patches", "patch", sveltosInlinePatchIDs, &summaries)
-	if len(summaries) > 0 {
-		d.summary = append(d.summary, joinBoundedSummary(summaries, maxSveltosSummaryItems))
-	}
-}
-
-func diffSveltosInlineSlice(
-	d *statusDiff,
-	oldU, newU *unstructured.Unstructured,
-	sliceKey, valueKey string,
-	identify func(oldItems, newItems []any) ([]string, []string),
-	summaries *[]string,
-) {
-	oldItems, _, _ := unstructured.NestedSlice(oldU.Object, "spec", sliceKey)
-	newItems, _, _ := unstructured.NestedSlice(newU.Object, "spec", sliceKey)
-	if len(oldItems) == 0 && len(newItems) == 0 {
-		return
-	}
-	oldIDs, newIDs := identify(oldItems, newItems)
-	oldVals := sveltosInlineValuesByID(oldItems, oldIDs, valueKey)
-	newVals := sveltosInlineValuesByID(newItems, newIDs, valueKey)
-	if len(oldVals) == 0 && len(newVals) == 0 {
-		return
-	}
-	ids := make([]string, 0, len(oldVals)+len(newVals))
-	seen := make(map[string]struct{}, len(oldVals)+len(newVals))
-	for id := range oldVals {
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
-	for id := range newVals {
-		if _, ok := seen[id]; !ok {
-			ids = append(ids, id)
-		}
-	}
-	sort.Strings(ids)
-
-	for _, id := range ids {
-		oldFP, oldOK := oldVals[id]
-		newFP, newOK := newVals[id]
-		if oldOK == newOK && oldFP == newFP {
-			continue
-		}
-		path := "spec." + sliceKey + "[" + id + "]." + valueKey
-		oldShown, newShown := hiddenValues(oldOK, newOK)
-		d.add(path, oldShown, newShown)
-		*summaries = append(*summaries, fmt.Sprintf("%s: %s %s", path, mapKeyVerb(oldOK, newOK), hiddenValueMarker))
-	}
-}
-
-func sveltosInlineValuesByID(items []any, ids []string, valueKey string) map[string]string {
-	if len(items) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(items))
-	for i, item := range items {
-		m, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		raw, exists := m[valueKey]
-		if !exists || raw == nil {
-			continue
-		}
-		var fp string
-		if s, ok := raw.(string); ok {
-			if s == "" {
-				continue
-			}
-			fp = s
-		} else if hashed, ok := fingerprintSveltosInlineValue(raw); ok {
-			fp = hashed
-		} else {
-			continue
-		}
-		out[ids[i]] = fp
-	}
-	return out
-}
-
-func disambiguateSveltosIDs(base []string) []string {
-	counts := make(map[string]int, len(base))
-	for _, id := range base {
-		counts[id]++
-	}
-	seen := make(map[string]int, len(base))
-	out := make([]string, len(base))
-	for i, id := range base {
-		if counts[id] > 1 {
-			seen[id]++
-			out[i] = fmt.Sprintf("%s#%d", id, seen[id])
-		} else {
-			out[i] = id
-		}
-	}
-	return out
-}
-
-func sveltosInlineHelmChartIDs(oldItems, newItems []any) ([]string, []string) {
-	extract := func(items []any) []string {
-		base := make([]string, len(items))
-		for i, item := range items {
-			m, _ := item.(map[string]any)
-			name, _ := m["releaseName"].(string)
-			if name == "" {
-				name, _ = m["chartName"].(string)
-			}
-			ns, _ := m["releaseNamespace"].(string)
-			switch {
-			case ns != "" && name != "":
-				base[i] = ns + "/" + name
-			case name != "":
-				base[i] = name
-			default:
-				base[i] = strconv.Itoa(i)
-			}
-		}
-		return disambiguateSveltosIDs(base)
-	}
-	return extract(oldItems), extract(newItems)
-}
-
-func sveltosInlineKustomizationRefIDs(oldItems, newItems []any) ([]string, []string) {
-	type refMeta struct {
-		base, kind, path string
-	}
-	parse := func(items []any) []refMeta {
-		out := make([]refMeta, len(items))
-		for i, item := range items {
-			m, _ := item.(map[string]any)
-			name, _ := m["name"].(string)
-			ns, _ := m["namespace"].(string)
-			var base string
-			switch {
-			case ns != "" && name != "":
-				base = ns + "/" + name
-			case name != "":
-				base = name
-			default:
-				base = strconv.Itoa(i)
-			}
-			kind, _ := m["kind"].(string)
-			p, _ := m["path"].(string)
-			out[i] = refMeta{base: base, kind: kind, path: p}
-		}
-		return out
-	}
-	oldMeta := parse(oldItems)
-	newMeta := parse(newItems)
-
-	// Disambiguate a base ns/name whenever distinct paths or kinds share it on
-	// either side so adding a second path does not rename the existing entry.
-	type disambig struct {
-		paths map[string]struct{}
-		kinds map[string]struct{}
-	}
-	byBase := make(map[string]*disambig)
-	record := func(list []refMeta) {
-		for _, rm := range list {
-			d := byBase[rm.base]
-			if d == nil {
-				d = &disambig{paths: map[string]struct{}{}, kinds: map[string]struct{}{}}
-				byBase[rm.base] = d
-			}
-			d.paths[rm.path] = struct{}{}
-			d.kinds[rm.kind] = struct{}{}
-		}
-	}
-	record(oldMeta)
-	record(newMeta)
-
-	format := func(list []refMeta) []string {
-		ids := make([]string, len(list))
-		for i, rm := range list {
-			id := rm.base
-			d := byBase[rm.base]
-			if len(d.kinds) > 1 && rm.kind != "" {
-				id = rm.kind + "/" + id
-			}
-			if len(d.paths) > 1 && rm.path != "" {
-				id += ":" + rm.path
-			}
-			ids[i] = id
-		}
-		return disambiguateSveltosIDs(ids)
-	}
-	return format(oldMeta), format(newMeta)
-}
-
-func sveltosPatchBaseLabel(item any, index int) string {
-	m, _ := item.(map[string]any)
-	target, _ := m["target"].(map[string]any)
-	kind, _ := target["kind"].(string)
-	ns, _ := target["namespace"].(string)
-	name, _ := target["name"].(string)
-	obj := name
-	if ns != "" && name != "" {
-		obj = ns + "/" + name
-	} else if ns != "" {
-		obj = ns
-	}
-	switch {
-	case kind != "" && obj != "":
-		return kind + " " + obj
-	case kind != "":
-		return kind
-	case obj != "":
-		return obj
-	default:
-		return strconv.Itoa(index)
-	}
-}
-
-func sveltosPatchExactKey(item any) string {
-	raw, err := json.Marshal(item)
-	if err != nil {
-		return fmt.Sprintf("%#v", item)
-	}
-	return string(raw)
-}
-
-func sveltosInlinePatchIDs(oldItems, newItems []any) ([]string, []string) {
-	oldIDs := make([]string, len(oldItems))
-	newIDs := make([]string, len(newItems))
-
-	type groupIndices struct {
-		oldIdx []int
-		newIdx []int
-	}
-	groups := make(map[string]*groupIndices)
-	var groupOrder []string
-	ensureGroup := func(base string) *groupIndices {
-		g := groups[base]
-		if g == nil {
-			g = &groupIndices{}
-			groups[base] = g
-			groupOrder = append(groupOrder, base)
-		}
-		return g
-	}
-	for i, item := range oldItems {
-		g := ensureGroup(sveltosPatchBaseLabel(item, i))
-		g.oldIdx = append(g.oldIdx, i)
-	}
-	for i, item := range newItems {
-		g := ensureGroup(sveltosPatchBaseLabel(item, i))
-		g.newIdx = append(g.newIdx, i)
-	}
-
-	for _, base := range groupOrder {
-		g := groups[base]
-		if len(g.oldIdx) <= 1 && len(g.newIdx) <= 1 {
-			for _, oi := range g.oldIdx {
-				oldIDs[oi] = base
-			}
-			for _, ni := range g.newIdx {
-				newIDs[ni] = base
-			}
-			continue
-		}
-
-		// Match unchanged patches across both sides before assigning suffixes so
-		// adding or removing a sibling patch for the same target does not turn
-		// the surviving patch into a rename + removal.
-		newKeys := make([]string, len(g.newIdx))
-		for j, ni := range g.newIdx {
-			newKeys[j] = sveltosPatchExactKey(newItems[ni])
-		}
-		matchedOld := make([]bool, len(g.oldIdx))
-		matchedNew := make([]bool, len(g.newIdx))
-		slot := 0
-		nextID := func() string {
-			slot++
-			return fmt.Sprintf("%s#%d", base, slot)
-		}
-
-		for i, oi := range g.oldIdx {
-			ok := sveltosPatchExactKey(oldItems[oi])
-			for j, nk := range newKeys {
-				if matchedNew[j] || nk != ok {
-					continue
-				}
-				id := nextID()
-				oldIDs[oi] = id
-				newIDs[g.newIdx[j]] = id
-				matchedOld[i] = true
-				matchedNew[j] = true
-				break
-			}
-		}
-
-		var remOld, remNew []int
-		for i, oi := range g.oldIdx {
-			if !matchedOld[i] {
-				remOld = append(remOld, oi)
-			}
-		}
-		for j, ni := range g.newIdx {
-			if !matchedNew[j] {
-				remNew = append(remNew, ni)
-			}
-		}
-		paired := min(len(remOld), len(remNew))
-		for k := 0; k < paired; k++ {
-			id := nextID()
-			oldIDs[remOld[k]] = id
-			newIDs[remNew[k]] = id
-		}
-		for _, oi := range remOld[paired:] {
-			oldIDs[oi] = nextID()
-		}
-		for _, ni := range remNew[paired:] {
-			newIDs[ni] = nextID()
-		}
-	}
-	return oldIDs, newIDs
-}
-
-func sveltosClusterRefSet(u *unstructured.Unstructured, fields ...string) map[sveltosClusterKey]struct{} {
+func sveltosClusterRefSet(u *unstructured.Unstructured, fields ...string) map[sveltos.TargetKey]struct{} {
 	items, _, _ := unstructured.NestedSlice(u.Object, fields...)
 	if len(items) == 0 {
 		return nil
 	}
-	out := make(map[sveltosClusterKey]struct{}, len(items))
+	out := make(map[sveltos.TargetKey]struct{}, len(items))
 	for _, item := range items {
-		m, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		if key, ok := sveltosClusterRefKey(m); ok {
-			out[key] = struct{}{}
+		if m, ok := item.(map[string]any); ok {
+			if key, ok := sveltosTargetKeyFromMap(m); ok {
+				out[key] = struct{}{}
+			}
 		}
 	}
 	return out
 }
 
 func diffSveltosMatchingClusters(d *statusDiff, oldU, newU *unstructured.Unstructured) {
-	oldSet := sveltosClusterRefSet(oldU, "status", "matchingClusters")
-	newSet := sveltosClusterRefSet(newU, "status", "matchingClusters")
-	oldLabels, newLabels, added, removed := diffSveltosClusterSets(oldSet, newSet)
+	oldLabels, newLabels, added, removed := diffSveltosClusterSets(
+		sveltosClusterRefSet(oldU, "status", "matchingClusters"),
+		sveltosClusterRefSet(newU, "status", "matchingClusters"),
+	)
 	if len(added) == 0 && len(removed) == 0 {
 		return
 	}
-
 	d.add("status.matchingClusters", optionalStringSlice(oldLabels), optionalStringSlice(newLabels))
-
-	deltas := make([]string, 0, len(added)+len(removed))
-	for _, l := range added {
-		deltas = append(deltas, "+"+l)
-	}
-	for _, l := range removed {
-		deltas = append(deltas, "−"+l)
-	}
-	d.summary = append(d.summary, "matching clusters: "+joinBoundedSummary(deltas, maxSveltosSummaryItems))
+	d.summary = append(d.summary, "matching clusters: "+formatClusterDeltas(added, removed))
 }
 
 func diffSveltosUpdatingClusters(d *statusDiff, oldU, newU *unstructured.Unstructured) {
@@ -697,9 +329,7 @@ func diffSveltosUpdatingClusters(d *statusDiff, oldU, newU *unstructured.Unstruc
 	if len(added) == 0 && len(removed) == 0 {
 		return
 	}
-
 	d.add("status.updatingClusters.clusters", optionalStringSlice(oldLabels), optionalStringSlice(newLabels))
-
 	switch {
 	case len(oldSet) == 0:
 		unit := "clusters"
@@ -714,45 +344,37 @@ func diffSveltosUpdatingClusters(d *statusDiff, oldU, newU *unstructured.Unstruc
 			d.summary = append(d.summary, "no clusters updating")
 		}
 	default:
-		deltas := make([]string, 0, len(added)+len(removed))
-		for _, l := range added {
-			deltas = append(deltas, "+"+l)
-		}
-		for _, l := range removed {
-			deltas = append(deltas, "−"+l)
-		}
-		d.summary = append(d.summary, "rollout updating: "+joinBoundedSummary(deltas, maxSveltosSummaryItems))
+		d.summary = append(d.summary, "rollout updating: "+formatClusterDeltas(added, removed))
 	}
 }
 
-func sveltosRolloutCompleted(oldUpdating map[sveltosClusterKey]struct{}, newU *unstructured.Unstructured) bool {
+func sveltosRolloutCompleted(oldUpdating map[sveltos.TargetKey]struct{}, newU *unstructured.Unstructured) bool {
 	newUpdated := sveltosClusterRefSet(newU, "status", "updatedClusters", "clusters")
-	if len(newUpdated) == 0 || !sveltosClusterSetContainsAll(newUpdated, oldUpdating) {
+	if len(newUpdated) == 0 {
 		return false
 	}
-	newMatching := sveltosClusterRefSet(newU, "status", "matchingClusters")
-	return sveltosClusterSetContainsAll(newUpdated, newMatching)
-}
-
-func sveltosClusterSetContainsAll(superset, subset map[sveltosClusterKey]struct{}) bool {
-	for k := range subset {
-		if _, ok := superset[k]; !ok {
+	for k := range oldUpdating {
+		if _, ok := newUpdated[k]; !ok {
+			return false
+		}
+	}
+	for k := range sveltosClusterRefSet(newU, "status", "matchingClusters") {
+		if _, ok := newUpdated[k]; !ok {
 			return false
 		}
 	}
 	return true
 }
 
-func diffSveltosClusterSets(oldSet, newSet map[sveltosClusterKey]struct{}) (oldLabels, newLabels, added, removed []string) {
-	allKeys := make(map[sveltosClusterKey]struct{}, len(oldSet)+len(newSet))
+func diffSveltosClusterSets(oldSet, newSet map[sveltos.TargetKey]struct{}) (oldLabels, newLabels, added, removed []string) {
+	all := make(map[sveltos.TargetKey]struct{}, len(oldSet)+len(newSet))
 	for k := range oldSet {
-		allKeys[k] = struct{}{}
+		all[k] = struct{}{}
 	}
 	for k := range newSet {
-		allKeys[k] = struct{}{}
+		all[k] = struct{}{}
 	}
-	labels := sveltosClusterLabels(allKeys)
-
+	labels := sveltosClusterLabels(all)
 	for k := range newSet {
 		if _, ok := oldSet[k]; !ok {
 			added = append(added, labels[k])
@@ -766,102 +388,103 @@ func diffSveltosClusterSets(oldSet, newSet map[sveltosClusterKey]struct{}) (oldL
 	if len(added) == 0 && len(removed) == 0 {
 		return nil, nil, nil, nil
 	}
-
-	sort.Strings(added)
-	sort.Strings(removed)
-
-	oldLabels = make([]string, 0, len(oldSet))
 	for k := range oldSet {
 		oldLabels = append(oldLabels, labels[k])
 	}
-	sort.Strings(oldLabels)
-
-	newLabels = make([]string, 0, len(newSet))
 	for k := range newSet {
 		newLabels = append(newLabels, labels[k])
 	}
-	sort.Strings(newLabels)
+	slices.Sort(added)
+	slices.Sort(removed)
+	slices.Sort(oldLabels)
+	slices.Sort(newLabels)
 	return oldLabels, newLabels, added, removed
 }
 
-func sveltosFailedClusterMap(u *unstructured.Unstructured) map[sveltosClusterKey]string {
-	items, _, _ := unstructured.NestedSlice(u.Object, "status", "failedClusters")
-	if len(items) == 0 {
-		return nil
+func formatClusterDeltas(added, removed []string) string {
+	deltas := make([]string, 0, len(added)+len(removed))
+	for _, l := range added {
+		deltas = append(deltas, "+"+l)
 	}
-	out := make(map[sveltosClusterKey]string, len(items))
-	for _, item := range items {
-		m, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		refMap, _ := m["clusterRef"].(map[string]any)
-		key, ok := sveltosClusterRefKey(refMap)
-		if !ok {
-			continue
-		}
-		msg, _ := m["failureMessage"].(string)
-		out[key] = msg
+	for _, l := range removed {
+		deltas = append(deltas, "−"+l)
 	}
-	return out
+	return joinBoundedSummary(deltas, maxSveltosSummaryItems)
 }
 
 func diffSveltosFailedClusters(d *statusDiff, oldU, newU *unstructured.Unstructured) {
-	oldMap := sveltosFailedClusterMap(oldU)
-	newMap := sveltosFailedClusterMap(newU)
+	parse := func(u *unstructured.Unstructured) map[sveltos.TargetKey]string {
+		items, _, _ := unstructured.NestedSlice(u.Object, "status", "failedClusters")
+		if len(items) == 0 {
+			return nil
+		}
+		out := make(map[sveltos.TargetKey]string, len(items))
+		for _, item := range items {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if refMap, _ := m["clusterRef"].(map[string]any); refMap != nil {
+				if key, ok := sveltosTargetKeyFromMap(refMap); ok {
+					out[key], _ = m["failureMessage"].(string)
+				}
+			}
+		}
+		return out
+	}
+	oldMap, newMap := parse(oldU), parse(newU)
 	if len(oldMap) == 0 && len(newMap) == 0 {
 		return
 	}
-	allKeys := make(map[sveltosClusterKey]struct{}, len(oldMap)+len(newMap))
+	all := make(map[sveltos.TargetKey]struct{}, len(oldMap)+len(newMap))
 	for k := range oldMap {
-		allKeys[k] = struct{}{}
+		all[k] = struct{}{}
 	}
 	for k := range newMap {
-		allKeys[k] = struct{}{}
+		all[k] = struct{}{}
 	}
-	labels := sveltosClusterLabels(allKeys)
-
-	sortedKeys := make([]sveltosClusterKey, 0, len(allKeys))
-	for k := range allKeys {
-		sortedKeys = append(sortedKeys, k)
+	labels := sveltosClusterLabels(all)
+	sorted := make([]sveltos.TargetKey, 0, len(all))
+	for k := range all {
+		sorted = append(sorted, k)
 	}
-	sort.Slice(sortedKeys, func(i, j int) bool {
-		if sortedKeys[i].namespace != sortedKeys[j].namespace {
-			return sortedKeys[i].namespace < sortedKeys[j].namespace
-		}
-		if sortedKeys[i].name != sortedKeys[j].name {
-			return sortedKeys[i].name < sortedKeys[j].name
-		}
-		return sortedKeys[i].kind < sortedKeys[j].kind
+	slices.SortFunc(sorted, func(a, b sveltos.TargetKey) int {
+		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name), cmp.Compare(a.Kind, b.Kind))
 	})
-
-	for _, k := range sortedKeys {
+	var updatingSet map[sveltos.TargetKey]struct{}
+	if sveltos.HasActiveRolloutWave(newU) {
+		updatingSet = sveltosClusterRefSet(newU, "status", "updatingClusters", "clusters")
+	}
+	val := func(msg string, present bool) any {
+		if !present {
+			return nil
+		}
+		if msg == "" {
+			return "failed"
+		}
+		return boundMessage(msg)
+	}
+	for _, k := range sorted {
 		oldMsg, oldOK := oldMap[k]
 		newMsg, newOK := newMap[k]
 		if oldOK == newOK && oldMsg == newMsg {
 			continue
 		}
 		label := labels[k]
-		d.add("status.failedClusters["+label+"]", failedClusterValue(oldMsg, oldOK), failedClusterValue(newMsg, newOK))
+		d.add("status.failedClusters["+label+"]", val(oldMsg, oldOK), val(newMsg, newOK))
 		switch {
 		case !oldOK:
-			d.summary = append(d.summary, fmt.Sprintf("cluster %s failed", label))
+			if _, inWave := updatingSet[k]; inWave {
+				d.summary = append(d.summary, fmt.Sprintf("rollout halted: cluster %s failed", label))
+			} else {
+				d.summary = append(d.summary, fmt.Sprintf("cluster %s failed", label))
+			}
 		case !newOK:
 			d.summary = append(d.summary, fmt.Sprintf("cluster %s failure cleared", label))
 		default:
 			d.summary = append(d.summary, fmt.Sprintf("cluster %s failure changed", label))
 		}
 	}
-}
-
-func failedClusterValue(msg string, present bool) any {
-	if !present {
-		return nil
-	}
-	if msg == "" {
-		return "failed"
-	}
-	return boundMessage(msg)
 }
 
 func diffSveltosSummaryFailure(d *statusDiff, oldU, newU *unstructured.Unstructured) {
@@ -898,81 +521,60 @@ func diffSveltosSummaryDependencies(d *statusDiff, oldU, newU *unstructured.Unst
 	}
 }
 
-func sveltosSummaryDryRun(u *unstructured.Unstructured) bool {
-	syncMode, _, _ := unstructured.NestedString(u.Object, "spec", "clusterProfileSpec", "syncMode")
-	return syncMode == "DryRun"
-}
-
-// effectiveTimelineFeatureStatus collapses retrying Provisioning states into
-// Failed so retry loops (Failed -> Provisioning-with-failure -> Failed) do not
-// emit timeline rows on each retry attempt.
-func effectiveTimelineFeatureStatus(ef sveltos.EffectiveFeature) string {
-	if ef.Retrying {
-		return "Failed"
-	}
-	return ef.DisplayStatus
-}
-
 type sveltosObservedFeature struct {
-	ef             sveltos.EffectiveFeature
+	detail         sveltos.FeatureDetail
 	effectiveState string
 	driftDetected  string
+	driftResources []string
 }
 
-func sveltosFeaturesByID(u *unstructured.Unstructured) map[string]sveltosObservedFeature {
-	items, _, _ := unstructured.NestedSlice(u.Object, "status", "featureSummaries")
-	if len(items) == 0 {
+func sveltosFeaturesFromFacts(facts *sveltos.ResourceFacts) map[string]sveltosObservedFeature {
+	if facts == nil || facts.Summary == nil || len(facts.Summary.Features) == 0 {
 		return nil
 	}
-	dryRun := sveltosSummaryDryRun(u)
-	out := make(map[string]sveltosObservedFeature, len(items))
-	for _, item := range items {
-		fm, ok := item.(map[string]any)
-		if !ok {
+	out := make(map[string]sveltosObservedFeature, len(facts.Summary.Features))
+	for _, f := range facts.Summary.Features {
+		if f.FeatureID == "" || f.Status == "Not reported" {
 			continue
 		}
-		ef := sveltos.EffectiveFeatureState(fm, dryRun)
-		if ef.FeatureID == "" {
-			continue
+		state := f.Status
+		if f.Retrying {
+			state = "Failed"
 		}
-		driftDetected, _, _ := unstructured.NestedString(fm, "driftHistory", "lastDetectedTime")
-		out[ef.FeatureID] = sveltosObservedFeature{
-			ef:             ef,
-			effectiveState: effectiveTimelineFeatureStatus(ef),
-			driftDetected:  driftDetected,
+		var driftTime string
+		var driftRes []string
+		if f.Drift != nil {
+			driftTime = f.Drift.LastDetected
+			for _, list := range [][]sveltos.DriftResourceRef{f.Drift.Latest, f.Drift.Other} {
+				for _, r := range list {
+					label := r.Name
+					if r.Namespace != "" {
+						label = r.Namespace + "/" + r.Name
+					}
+					if r.Kind != "" {
+						label = r.Kind + " " + label
+					}
+					driftRes = append(driftRes, label)
+				}
+			}
+			slices.Sort(driftRes)
 		}
+		out[f.FeatureID] = sveltosObservedFeature{detail: f, effectiveState: state, driftDetected: driftTime, driftResources: driftRes}
 	}
 	return out
 }
 
-func diffSveltosFeatureSummaries(d *statusDiff, oldU, newU *unstructured.Unstructured) {
-	oldF := sveltosFeaturesByID(oldU)
-	newF := sveltosFeaturesByID(newU)
-	if len(oldF) == 0 && len(newF) == 0 {
-		return
-	}
-	ids := make([]string, 0, len(oldF)+len(newF))
-	seen := make(map[string]struct{}, len(oldF)+len(newF))
-	for id := range oldF {
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
-	for id := range newF {
-		if _, ok := seen[id]; !ok {
-			ids = append(ids, id)
-		}
-	}
-	sort.Strings(ids)
-
-	for _, id := range ids {
+func diffSveltosFeatureSummaries(d *statusDiff, oldFacts, newFacts *sveltos.ResourceFacts) {
+	oldF, newF := sveltosFeaturesFromFacts(oldFacts), sveltosFeaturesFromFacts(newFacts)
+	for _, id := range unionMapKeys(oldF, newF) {
 		o, oldOK := oldF[id]
 		n, newOK := newF[id]
 		path := "status.featureSummaries[" + id + "]"
-
 		stateChanged := oldOK != newOK || o.effectiveState != n.effectiveState
-		msgChanged := o.ef.FailureMessage != n.ef.FailureMessage
-		reasonChanged := o.ef.FailureReason != n.ef.FailureReason
-		driftChanged := o.driftDetected != n.driftDetected
+		msgChanged := o.detail.FailureMessage != n.detail.FailureMessage
+		reasonChanged := o.detail.FailureReason != n.detail.FailureReason
+		driftTimeChanged := o.driftDetected != n.driftDetected
+		driftResChanged := !slices.Equal(o.driftResources, n.driftResources)
 
 		if stateChanged {
 			d.add(path+".status", optionalString(o.effectiveState, oldOK), optionalString(n.effectiveState, newOK))
@@ -980,61 +582,50 @@ func diffSveltosFeatureSummaries(d *statusDiff, oldU, newU *unstructured.Unstruc
 			case !oldOK:
 				d.summary = append(d.summary, fmt.Sprintf("%s: %s", id, n.effectiveState))
 			case !newOK:
-				d.summary = append(d.summary, fmt.Sprintf("%s removed", id))
+				d.summary = append(d.summary, id+" removed")
 			default:
 				d.summary = append(d.summary, fmt.Sprintf("%s: %s → %s", id, o.effectiveState, n.effectiveState))
 			}
 		}
 		if msgChanged {
-			d.add(
-				path+".failureMessage",
-				optionalMessage(o.ef.FailureMessage, oldOK && o.ef.FailureMessage != ""),
-				optionalMessage(n.ef.FailureMessage, newOK && n.ef.FailureMessage != ""),
-			)
+			d.add(path+".failureMessage", optionalMessage(o.detail.FailureMessage, oldOK && o.detail.FailureMessage != ""), optionalMessage(n.detail.FailureMessage, newOK && n.detail.FailureMessage != ""))
 			if !stateChanged {
 				switch {
-				case n.ef.FailureMessage == "":
+				case n.detail.FailureMessage == "":
 					d.summary = append(d.summary, id+" failure cleared")
-				case n.ef.ConsecutiveFailures > 1:
-					d.summary = append(d.summary, fmt.Sprintf("%s failure changed (failures: %d)", id, n.ef.ConsecutiveFailures))
+				case n.detail.ConsecutiveFailures > 1:
+					d.summary = append(d.summary, fmt.Sprintf("%s failure changed (failures: %d)", id, n.detail.ConsecutiveFailures))
 				default:
 					d.summary = append(d.summary, id+" failure changed")
 				}
 			}
 		}
 		if reasonChanged {
-			d.add(
-				path+".failureReason",
-				optionalString(o.ef.FailureReason, oldOK && o.ef.FailureReason != ""),
-				optionalString(n.ef.FailureReason, newOK && n.ef.FailureReason != ""),
-			)
+			d.add(path+".failureReason", optionalString(o.detail.FailureReason, oldOK && o.detail.FailureReason != ""), optionalString(n.detail.FailureReason, newOK && n.detail.FailureReason != ""))
 			if !stateChanged && !msgChanged {
 				d.summary = append(d.summary, id+" failure reason changed")
 			}
 		}
-		if (stateChanged || msgChanged || reasonChanged) && newOK && n.ef.Failing && n.ef.ConsecutiveFailures > 0 && o.ef.ConsecutiveFailures != n.ef.ConsecutiveFailures {
-			d.add(path+".consecutiveFailures", o.ef.ConsecutiveFailures, n.ef.ConsecutiveFailures)
+		if (stateChanged || msgChanged || reasonChanged) && newOK && n.detail.Failing && n.detail.ConsecutiveFailures > 0 && o.detail.ConsecutiveFailures != n.detail.ConsecutiveFailures {
+			d.add(path+".consecutiveFailures", o.detail.ConsecutiveFailures, n.detail.ConsecutiveFailures)
 		}
-		if driftChanged {
-			d.add(
-				path+".driftHistory.lastDetectedTime",
-				optionalString(o.driftDetected, o.driftDetected != ""),
-				optionalString(n.driftDetected, n.driftDetected != ""),
-			)
-			if n.driftDetected != "" {
-				d.summary = append(d.summary, id+": drift detected")
-			} else {
+		if driftTimeChanged || driftResChanged {
+			if driftTimeChanged {
+				d.add(path+".driftHistory.lastDetectedTime", optionalString(o.driftDetected, o.driftDetected != ""), optionalString(n.driftDetected, n.driftDetected != ""))
+			}
+			if driftResChanged {
+				d.add(path+".driftHistory.resources", optionalStringSlice(o.driftResources), optionalStringSlice(n.driftResources))
+			}
+			switch {
+			case n.driftDetected == "" && len(n.driftResources) == 0:
 				d.summary = append(d.summary, id+": drift history cleared")
+			case len(n.driftResources) > 0:
+				d.summary = append(d.summary, fmt.Sprintf("%s: drift detected (%s)", id, joinBoundedSummary(n.driftResources, maxSveltosRolloutSummaryClusters)))
+			default:
+				d.summary = append(d.summary, id+": drift detected")
 			}
 		}
 	}
-}
-
-type sveltosObservedHelmRelease struct {
-	status          string
-	conflictMessage string
-	failureMessage  string
-	chartVersion    string
 }
 
 func sveltosHelmReleaseKey(m map[string]any) (string, bool) {
@@ -1042,101 +633,62 @@ func sveltosHelmReleaseKey(m map[string]any) (string, bool) {
 	if name == "" {
 		return "", false
 	}
-	ns, _ := m["releaseNamespace"].(string)
-	if ns != "" {
+	if ns, _ := m["releaseNamespace"].(string); ns != "" {
 		return ns + "/" + name, true
 	}
 	return name, true
 }
 
-func sveltosHelmReleasesByKey(u *unstructured.Unstructured) map[string]sveltosObservedHelmRelease {
-	items, _, _ := unstructured.NestedSlice(u.Object, "status", "helmReleaseSummaries")
-	if len(items) == 0 {
-		return nil
-	}
-	out := make(map[string]sveltosObservedHelmRelease, len(items))
-	for _, item := range items {
-		m, ok := item.(map[string]any)
-		if !ok {
-			continue
+func diffSveltosHelmReleaseSummaries(d *statusDiff, oldFacts, newFacts *sveltos.ResourceFacts) {
+	toMap := func(facts *sveltos.ResourceFacts) map[string]sveltos.HelmReleaseDetail {
+		if facts == nil || facts.Summary == nil || len(facts.Summary.HelmReleases) == 0 {
+			return nil
 		}
-		key, ok := sveltosHelmReleaseKey(m)
-		if !ok {
-			continue
+		out := make(map[string]sveltos.HelmReleaseDetail, len(facts.Summary.HelmReleases))
+		for _, r := range facts.Summary.HelmReleases {
+			if r.ReleaseName == "" {
+				continue
+			}
+			key := r.ReleaseName
+			if r.ReleaseNamespace != "" {
+				key = r.ReleaseNamespace + "/" + r.ReleaseName
+			}
+			out[key] = r
 		}
-		status, _ := m["status"].(string)
-		conflict, _ := m["conflictMessage"].(string)
-		failure, _ := m["failureMessage"].(string)
-		version, _ := m["chartVersion"].(string)
-		out[key] = sveltosObservedHelmRelease{
-			status:          status,
-			conflictMessage: conflict,
-			failureMessage:  failure,
-			chartVersion:    version,
-		}
+		return out
 	}
-	return out
-}
-
-func diffSveltosHelmReleaseSummaries(d *statusDiff, oldU, newU *unstructured.Unstructured) {
-	oldR := sveltosHelmReleasesByKey(oldU)
-	newR := sveltosHelmReleasesByKey(newU)
-	if len(oldR) == 0 && len(newR) == 0 {
-		return
-	}
-	keys := make([]string, 0, len(oldR)+len(newR))
-	seen := make(map[string]struct{}, len(oldR)+len(newR))
-	for k := range oldR {
-		seen[k] = struct{}{}
-		keys = append(keys, k)
-	}
-	for k := range newR {
-		if _, ok := seen[k]; !ok {
-			keys = append(keys, k)
-		}
-	}
-	sort.Strings(keys)
-
-	for _, key := range keys {
+	oldR, newR := toMap(oldFacts), toMap(newFacts)
+	for _, key := range unionMapKeys(oldR, newR) {
 		o, oldOK := oldR[key]
 		n, newOK := newR[key]
 		path := "status.helmReleaseSummaries[" + key + "]"
-
 		switch {
 		case !oldOK:
-			val := n.status
-			if val == "" {
-				val = "added"
-			}
+			val := cmp.Or(n.Status, "added")
 			d.add(path, nil, val)
 			d.summary = append(d.summary, fmt.Sprintf("Helm release %s: %s", key, val))
-			if n.conflictMessage != "" {
-				d.add(path+".conflictMessage", nil, boundMessage(n.conflictMessage))
+			if n.ConflictMessage != "" {
+				d.add(path+".conflictMessage", nil, boundMessage(n.ConflictMessage))
 			}
-			if n.failureMessage != "" {
-				d.add(path+".failureMessage", nil, boundMessage(n.failureMessage))
+			if n.FailureMessage != "" {
+				d.add(path+".failureMessage", nil, boundMessage(n.FailureMessage))
 			}
 		case !newOK:
-			val := o.status
-			if val == "" {
-				val = "present"
-			}
-			d.add(path, val, nil)
+			d.add(path, cmp.Or(o.Status, "present"), nil)
 			d.summary = append(d.summary, fmt.Sprintf("Helm release %s removed", key))
 		default:
-			statusChanged := o.status != n.status
-			conflictChanged := o.conflictMessage != n.conflictMessage
-			failureChanged := o.failureMessage != n.failureMessage
-			versionChanged := o.chartVersion != n.chartVersion
-
+			statusChanged := o.Status != n.Status
+			conflictChanged := o.ConflictMessage != n.ConflictMessage
+			failureChanged := o.FailureMessage != n.FailureMessage
+			versionChanged := o.ChartVersion != n.ChartVersion
 			if statusChanged {
-				d.add(path+".status", optionalString(o.status, o.status != ""), optionalString(n.status, n.status != ""))
-				d.summary = append(d.summary, fmt.Sprintf("Helm release %s: %s → %s", key, orNone(o.status), orNone(n.status)))
+				d.add(path+".status", optionalString(o.Status, o.Status != ""), optionalString(n.Status, n.Status != ""))
+				d.summary = append(d.summary, fmt.Sprintf("Helm release %s: %s → %s", key, orNone(o.Status), orNone(n.Status)))
 			}
 			if conflictChanged {
-				d.add(path+".conflictMessage", optionalMessage(o.conflictMessage, o.conflictMessage != ""), optionalMessage(n.conflictMessage, n.conflictMessage != ""))
+				d.add(path+".conflictMessage", optionalMessage(o.ConflictMessage, o.ConflictMessage != ""), optionalMessage(n.ConflictMessage, n.ConflictMessage != ""))
 				if !statusChanged {
-					if n.conflictMessage == "" {
+					if n.ConflictMessage == "" {
 						d.summary = append(d.summary, fmt.Sprintf("Helm release %s conflict cleared", key))
 					} else {
 						d.summary = append(d.summary, fmt.Sprintf("Helm release %s conflict changed", key))
@@ -1144,9 +696,9 @@ func diffSveltosHelmReleaseSummaries(d *statusDiff, oldU, newU *unstructured.Uns
 				}
 			}
 			if failureChanged {
-				d.add(path+".failureMessage", optionalMessage(o.failureMessage, o.failureMessage != ""), optionalMessage(n.failureMessage, n.failureMessage != ""))
+				d.add(path+".failureMessage", optionalMessage(o.FailureMessage, o.FailureMessage != ""), optionalMessage(n.FailureMessage, n.FailureMessage != ""))
 				if !statusChanged && !conflictChanged {
-					if n.failureMessage == "" {
+					if n.FailureMessage == "" {
 						d.summary = append(d.summary, fmt.Sprintf("Helm release %s failure cleared", key))
 					} else {
 						d.summary = append(d.summary, fmt.Sprintf("Helm release %s failure changed", key))
@@ -1154,9 +706,9 @@ func diffSveltosHelmReleaseSummaries(d *statusDiff, oldU, newU *unstructured.Uns
 				}
 			}
 			if versionChanged {
-				d.add(path+".chartVersion", optionalString(o.chartVersion, o.chartVersion != ""), optionalString(n.chartVersion, n.chartVersion != ""))
+				d.add(path+".chartVersion", optionalString(o.ChartVersion, o.ChartVersion != ""), optionalString(n.ChartVersion, n.ChartVersion != ""))
 				if !statusChanged && !conflictChanged && !failureChanged {
-					d.summary = append(d.summary, fmt.Sprintf("Helm release %s: version %s → %s", key, orNone(o.chartVersion), orNone(n.chartVersion)))
+					d.summary = append(d.summary, fmt.Sprintf("Helm release %s: version %s → %s", key, orNone(o.ChartVersion), orNone(n.ChartVersion)))
 				}
 			}
 		}
@@ -1164,7 +716,7 @@ func diffSveltosHelmReleaseSummaries(d *statusDiff, oldU, newU *unstructured.Uns
 }
 
 type sveltosReportKey struct {
-	source, group, kind, namespace, name string
+	list, group, kind, namespace, name string
 }
 
 func (k sveltosReportKey) targetID() string {
@@ -1172,7 +724,7 @@ func (k sveltosReportKey) targetID() string {
 	if k.namespace != "" {
 		obj = k.namespace + "/" + k.name
 	}
-	if k.source == "releaseReports" {
+	if k.list == "releaseReports" {
 		return obj
 	}
 	kindPart := k.kind
@@ -1189,111 +741,37 @@ func (k sveltosReportKey) targetID() string {
 	return kindPart + " " + obj
 }
 
-func (k sveltosReportKey) displayLabel() string {
-	if k.source == "releaseReports" {
-		return "Helm release " + k.targetID()
-	}
-	return k.targetID()
-}
-
-type sveltosReportEntry struct {
-	state        string
-	chartVersion string
-	message      string
-}
-
-func formatReportState(action, status string) string {
-	switch {
-	case action != "" && status != "" && action != status:
-		return fmt.Sprintf("%s (%s)", action, status)
-	case action != "":
-		return action
-	case status != "":
-		return status
-	default:
-		return "reported"
-	}
-}
-
-func sveltosReportEntryMap(u *unstructured.Unstructured) map[sveltosReportKey]sveltosReportEntry {
-	out := make(map[sveltosReportKey]sveltosReportEntry)
-	for _, listName := range sveltosReportResourceLists {
-		items, _, _ := unstructured.NestedSlice(u.Object, "status", listName)
-		for _, item := range items {
-			m, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			res, _ := m["resource"].(map[string]any)
-			if res == nil {
-				continue
-			}
-			name, _ := res["name"].(string)
-			if name == "" {
-				continue
-			}
-			group, _ := res["group"].(string)
-			kind, _ := res["kind"].(string)
-			ns, _ := res["namespace"].(string)
-			action, _ := m["action"].(string)
-			status, _ := m["status"].(string)
-			msg, _ := m["message"].(string)
-			key := sveltosReportKey{
-				source:    listName,
-				group:     group,
-				kind:      kind,
-				namespace: ns,
-				name:      name,
-			}
-			out[key] = sveltosReportEntry{
-				state:   formatReportState(action, status),
-				message: msg,
-			}
-		}
-	}
-
-	releases, _, _ := unstructured.NestedSlice(u.Object, "status", "releaseReports")
-	for _, item := range releases {
-		m, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		name, _ := m["releaseName"].(string)
-		if name == "" {
-			name, _ = m["chartName"].(string)
-		}
-		if name == "" {
-			continue
-		}
-		ns, _ := m["releaseNamespace"].(string)
-		action, _ := m["action"].(string)
-		status, _ := m["status"].(string)
-		version, _ := m["chartVersion"].(string)
-		msg, _ := m["message"].(string)
-		key := sveltosReportKey{
-			source:    "releaseReports",
-			kind:      "HelmRelease",
-			namespace: ns,
-			name:      name,
-		}
-		out[key] = sveltosReportEntry{
-			state:        formatReportState(action, status),
-			chartVersion: version,
-			message:      msg,
-		}
-	}
-	return out
-}
-
 func diffSveltosReportEntries(d *statusDiff, oldU, newU *unstructured.Unstructured) {
-	oldEntries := sveltosReportEntryMap(oldU)
-	newEntries := sveltosReportEntryMap(newU)
+	read := func(u *unstructured.Unstructured) map[sveltosReportKey]sveltos.PlanEntry {
+		plan := sveltos.ReadPlanWithDetail(nil, u, nil, nil, sveltos.PlanDetailFull, aicontext.RedactSecrets)
+		if len(plan.Entries) == 0 {
+			return nil
+		}
+		out := make(map[sveltosReportKey]sveltos.PlanEntry, len(plan.Entries))
+		for _, e := range plan.Entries {
+			if e.Name == "" {
+				continue
+			}
+			list := "resourceReports"
+			if e.Source == "Kustomize" {
+				list = "kustomizeResourceReports"
+			} else if e.Source == "Helm" {
+				if e.Kind == "Helm release" {
+					list = "releaseReports"
+				} else {
+					list = "helmResourceReports"
+				}
+			}
+			out[sveltosReportKey{list: list, group: e.Group, kind: e.Kind, namespace: e.Namespace, name: e.Name}] = e
+		}
+		return out
+	}
+	oldEntries, newEntries := read(oldU), read(newU)
 	if len(oldEntries) == 0 && len(newEntries) == 0 {
 		return
 	}
-
-	keys := make([]sveltosReportKey, 0, len(oldEntries)+len(newEntries))
 	seen := make(map[sveltosReportKey]struct{}, len(oldEntries)+len(newEntries))
+	keys := make([]sveltosReportKey, 0, len(oldEntries)+len(newEntries))
 	for k := range oldEntries {
 		seen[k] = struct{}{}
 		keys = append(keys, k)
@@ -1303,63 +781,50 @@ func diffSveltosReportEntries(d *statusDiff, oldU, newU *unstructured.Unstructur
 			keys = append(keys, k)
 		}
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		a, b := keys[i], keys[j]
-		if a.source != b.source {
-			return a.source < b.source
-		}
-		if a.group != b.group {
-			return a.group < b.group
-		}
-		if a.kind != b.kind {
-			return a.kind < b.kind
-		}
-		if a.namespace != b.namespace {
-			return a.namespace < b.namespace
-		}
-		return a.name < b.name
+	slices.SortFunc(keys, func(a, b sveltosReportKey) int {
+		return cmp.Or(cmp.Compare(a.list, b.list), cmp.Compare(a.group, b.group), cmp.Compare(a.kind, b.kind), cmp.Compare(a.namespace, b.namespace), cmp.Compare(a.name, b.name))
 	})
 
 	var entrySummaries []string
 	for _, k := range keys {
 		o, oldOK := oldEntries[k]
 		n, newOK := newEntries[k]
-		path := "status." + k.source + "[" + k.targetID() + "]"
-		label := k.displayLabel()
-
+		path := "status." + k.list + "[" + k.targetID() + "]"
+		label := k.targetID()
+		if k.list == "releaseReports" {
+			label = "Helm release " + label
+		}
 		switch {
 		case !oldOK:
-			d.add(path, nil, n.state)
-			if n.chartVersion != "" {
-				d.add(path+".chartVersion", nil, n.chartVersion)
+			d.add(path, nil, n.Action)
+			if n.Version != "" {
+				d.add(path+".chartVersion", nil, n.Version)
 			}
-			entrySummaries = append(entrySummaries, fmt.Sprintf("%s: %s", label, n.state))
+			entrySummaries = append(entrySummaries, fmt.Sprintf("%s: %s", label, n.Action))
 		case !newOK:
-			d.add(path, o.state, nil)
-			if o.chartVersion != "" {
-				d.add(path+".chartVersion", o.chartVersion, nil)
+			d.add(path, o.Action, nil)
+			if o.Version != "" {
+				d.add(path+".chartVersion", o.Version, nil)
 			}
 			entrySummaries = append(entrySummaries, label+" removed")
 		default:
-			stateChanged := o.state != n.state
-			versionChanged := o.chartVersion != n.chartVersion
-			msgChanged := o.message != n.message
-			if stateChanged {
-				d.add(path, o.state, n.state)
-				entrySummaries = append(entrySummaries, fmt.Sprintf("%s: %s → %s", label, o.state, n.state))
+			actionChanged := o.Action != n.Action
+			versionChanged := o.Version != n.Version
+			detailChanged := o.Diff != n.Diff || o.Note != n.Note || o.Withheld != n.Withheld
+			if actionChanged {
+				d.add(path, o.Action, n.Action)
+				entrySummaries = append(entrySummaries, fmt.Sprintf("%s: %s → %s", label, o.Action, n.Action))
 			}
 			if versionChanged {
-				d.add(path+".chartVersion", optionalString(o.chartVersion, o.chartVersion != ""), optionalString(n.chartVersion, n.chartVersion != ""))
-				if !stateChanged {
-					entrySummaries = append(entrySummaries, fmt.Sprintf("%s: version %s → %s", label, orNone(o.chartVersion), orNone(n.chartVersion)))
+				d.add(path+".chartVersion", optionalString(o.Version, o.Version != ""), optionalString(n.Version, n.Version != ""))
+				if !actionChanged {
+					entrySummaries = append(entrySummaries, fmt.Sprintf("%s: version %s → %s", label, orNone(o.Version), orNone(n.Version)))
 				}
 			}
-			// Report messages can contain rendered resource diffs or values regardless
-			// of prefix; compare them in memory and persist only an opaque marker.
-			if msgChanged {
-				oldVal, newVal := hiddenValues(o.message != "", n.message != "")
+			if detailChanged {
+				oldVal, newVal := hiddenValues(o.Diff != "" || o.Note != "" || o.Withheld != "", n.Diff != "" || n.Note != "" || n.Withheld != "")
 				d.add(path+".message", oldVal, newVal)
-				if !stateChanged && !versionChanged {
+				if !actionChanged && !versionChanged {
 					entrySummaries = append(entrySummaries, label+" details changed")
 				}
 			}
@@ -1370,158 +835,12 @@ func diffSveltosReportEntries(d *statusDiff, oldU, newU *unstructured.Unstructur
 	}
 }
 
-func isSveltosTimelineNoiseKey(key string) bool {
-	switch key {
-	case "lastAppliedTime", "nextReconcileTime", "lastCheckedTime":
-		return true
-	default:
-		return false
-	}
-}
-
-// SveltosDeliveryChangeNeedsSSE reports whether an update to a Sveltos delivery
-// or managed cluster object changes what the GitOps board, profile detail, or
-// cluster detail shows, independent of timeline storage.
-func SveltosDeliveryChangeNeedsSSE(kind, group string, oldObj, newObj any, timelineDiffComputed bool) bool {
-	oldU, newU, ok := unstructuredPair(oldObj, newObj)
-	if !ok {
-		return false
-	}
-	switch group {
-	case sveltos.ConfigGroup:
-		switch kind {
-		case "ClusterProfile", "Profile":
-			if !maps.Equal(oldU.GetLabels(), newU.GetLabels()) {
-				return true
-			}
-			if !reflect.DeepEqual(oldU.GetOwnerReferences(), newU.GetOwnerReferences()) {
-				return true
-			}
-			if !timelineDiffComputed && ComputeDiff(kind, oldU, newU) != nil {
-				return true
-			}
-			return false
-		case "ClusterSummary":
-			if sveltosSummaryDisplayFieldsChanged(oldU, newU) {
-				return true
-			}
-			if !timelineDiffComputed && ComputeDiff(kind, oldU, newU) != nil {
-				return true
-			}
-			return false
-		default:
-			return false
-		}
-	case sveltos.ClusterGroup:
-		if kind != "SveltosCluster" {
-			return false
-		}
-		return sveltosClusterDisplayFieldsChanged(oldU, newU)
-	case sveltos.CAPIGroup:
-		if kind != "Cluster" {
-			return false
-		}
-		return capiClusterDisplayFieldsChanged(oldU, newU)
-	default:
-		return false
-	}
-}
-
-func sveltosClusterDisplayFieldsChanged(oldU, newU *unstructured.Unstructured) bool {
-	if !maps.Equal(oldU.GetLabels(), newU.GetLabels()) {
-		return true
-	}
-	oldConn := sveltos.ReadRegistrationConnection(oldU)
-	newConn := sveltos.ReadRegistrationConnection(newU)
-	if (oldConn.Ready == nil) != (newConn.Ready == nil) ||
-		(oldConn.Ready != nil && *oldConn.Ready != *newConn.Ready) ||
-		oldConn.Connected != newConn.Connected ||
-		oldConn.Disconnected != newConn.Disconnected ||
-		oldConn.ConnectionStatus != newConn.ConnectionStatus ||
-		oldConn.Reason != newConn.Reason {
-		return true
-	}
-	oldPaused, _, _ := unstructured.NestedBool(oldU.Object, "spec", "paused")
-	newPaused, _, _ := unstructured.NestedBool(newU.Object, "spec", "paused")
-	if oldPaused != newPaused {
-		return true
-	}
-	oldPull, _, _ := unstructured.NestedBool(oldU.Object, "spec", "pullMode")
-	newPull, _, _ := unstructured.NestedBool(newU.Object, "spec", "pullMode")
-	if oldPull != newPull {
-		return true
-	}
-	oldVer, _, _ := unstructured.NestedString(oldU.Object, "status", "version")
-	newVer, _, _ := unstructured.NestedString(newU.Object, "status", "version")
-	return oldVer != newVer
-}
-
-func capiClusterDisplayFieldsChanged(oldU, newU *unstructured.Unstructured) bool {
-	if !maps.Equal(oldU.GetLabels(), newU.GetLabels()) {
-		return true
-	}
-	return capiClusterPaused(oldU) != capiClusterPaused(newU)
-}
-
-func capiClusterPaused(u *unstructured.Unstructured) bool {
-	if paused, ok, _ := unstructured.NestedBool(u.Object, "spec", "paused"); ok && paused {
-		return true
-	}
-	_, hasAnn := u.GetAnnotations()[sveltos.CAPIPauseAnnotation]
-	return hasAnn
-}
-
-func sveltosSummaryDisplayFieldsChanged(oldU, newU *unstructured.Unstructured) bool {
-	if !reflect.DeepEqual(oldU.GetOwnerReferences(), newU.GetOwnerReferences()) {
-		return true
-	}
-	oldSpec, _, _ := unstructured.NestedMap(oldU.Object, "spec")
-	newSpec, _, _ := unstructured.NestedMap(newU.Object, "spec")
-	if !reflect.DeepEqual(oldSpec, newSpec) {
-		return true
-	}
-	return !maps.Equal(sveltosSummaryBoardFeatureSnapshot(oldU), sveltosSummaryBoardFeatureSnapshot(newU))
-}
-
-type sveltosBoardFeatureSnapshot struct {
-	rawStatus           string
-	lastAppliedTime     string
-	consecutiveFailures int64
-}
-
-func sveltosSummaryBoardFeatureSnapshot(u *unstructured.Unstructured) map[string]sveltosBoardFeatureSnapshot {
-	items, _, _ := unstructured.NestedSlice(u.Object, "status", "featureSummaries")
-	if len(items) == 0 {
-		return nil
-	}
-	out := make(map[string]sveltosBoardFeatureSnapshot, len(items))
-	for _, item := range items {
-		fm, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		id, _ := fm["featureID"].(string)
-		if id == "" {
-			continue
-		}
-		rawStatus, _ := fm["status"].(string)
-		lastApplied, _ := fm["lastAppliedTime"].(string)
-		failures, _, _ := unstructured.NestedInt64(fm, "consecutiveFailures")
-		out[id] = sveltosBoardFeatureSnapshot{
-			rawStatus:           rawStatus,
-			lastAppliedTime:     lastApplied,
-			consecutiveFailures: failures,
-		}
-	}
-	return out
-}
-
 func stripSveltosNoise(v any) any {
 	switch typed := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(typed))
 		for k, child := range typed {
-			if !isSveltosTimelineNoiseKey(k) {
+			if k != "lastAppliedTime" && k != "nextReconcileTime" && k != "lastCheckedTime" {
 				out[k] = stripSveltosNoise(child)
 			}
 		}
@@ -1542,96 +861,61 @@ func sveltosStatusWithoutNoise(u *unstructured.Unstructured) *unstructured.Unstr
 	if !found {
 		return &unstructured.Unstructured{Object: map[string]any{}}
 	}
-	return &unstructured.Unstructured{
-		Object: map[string]any{
-			"status": stripSveltosNoise(status),
-		},
-	}
+	return &unstructured.Unstructured{Object: map[string]any{"status": stripSveltosNoise(status)}}
 }
 
-// sveltosProfileStatusForOtherStatus strips rollout bookkeeping hashes, drops
-// updatingClusters.clusters (diffed explicitly), and normalizes remaining
-// cluster reference slices by full cluster identity so reordering does not
-// trigger positional diffs.
 func sveltosProfileStatusForOtherStatus(u *unstructured.Unstructured) *unstructured.Unstructured {
 	cleaned := sveltosStatusWithoutNoise(u)
 	status, _ := cleaned.Object["status"].(map[string]any)
-	if status != nil {
-		cleanSveltosRolloutBlock(status, "updatedClusters", false)
-		cleanSveltosRolloutBlock(status, "updatingClusters", true)
+	for _, spec := range []struct {
+		field         string
+		stripClusters bool
+	}{{"updatedClusters", false}, {"updatingClusters", true}} {
+		block, ok := status[spec.field].(map[string]any)
+		if !ok {
+			continue
+		}
+		delete(block, "hash")
+		if spec.stripClusters {
+			delete(block, "clusters")
+		} else if clusters, ok := block["clusters"].([]any); ok {
+			if len(clusters) == 0 {
+				delete(block, "clusters")
+			} else if len(clusters) > 1 {
+				slices.SortStableFunc(clusters, compareSveltosClusterRef)
+			}
+		}
+		if len(block) == 0 {
+			delete(status, spec.field)
+		}
 	}
 	return cleaned
 }
 
-func cleanSveltosRolloutBlock(status map[string]any, field string, stripClusters bool) {
-	block, ok := status[field].(map[string]any)
-	if !ok {
-		return
-	}
-	delete(block, "hash")
-	if stripClusters {
-		delete(block, "clusters")
-	} else {
-		normalizeSveltosClusterList(block)
-	}
-	if len(block) == 0 {
-		delete(status, field)
-	}
-}
-
-func normalizeSveltosClusterList(block map[string]any) {
-	clusters, ok := block["clusters"].([]any)
-	if !ok {
-		return
-	}
-	if len(clusters) == 0 {
-		delete(block, "clusters")
-		return
-	}
-	if len(clusters) < 2 {
-		return
-	}
-	sort.SliceStable(clusters, func(i, j int) bool {
-		return sveltosClusterRefLess(clusters[i], clusters[j])
-	})
-}
-
-func sveltosClusterRefLess(a, b any) bool {
+func compareSveltosClusterRef(a, b any) int {
 	am, _ := a.(map[string]any)
 	bm, _ := b.(map[string]any)
-	ka, oka := sveltosClusterRefKey(am)
-	kb, okb := sveltosClusterRefKey(bm)
+	ka, oka := sveltosTargetKeyFromMap(am)
+	kb, okb := sveltosTargetKeyFromMap(bm)
 	if oka != okb {
-		return oka
+		if oka {
+			return -1
+		}
+		return 1
 	}
 	if !oka {
-		return false
-	}
-	if ka.kind != kb.kind {
-		return ka.kind < kb.kind
-	}
-	if ka.namespace != kb.namespace {
-		return ka.namespace < kb.namespace
-	}
-	if ka.name != kb.name {
-		return ka.name < kb.name
+		return 0
 	}
 	avA, _ := am["apiVersion"].(string)
 	avB, _ := bm["apiVersion"].(string)
-	if avA != avB {
-		return avA < avB
-	}
 	uidA, _ := am["uid"].(string)
 	uidB, _ := bm["uid"].(string)
-	return uidA < uidB
+	return cmp.Or(cmp.Compare(ka.Kind, kb.Kind), cmp.Compare(ka.Namespace, kb.Namespace), cmp.Compare(ka.Name, kb.Name), cmp.Compare(avA, avB), cmp.Compare(uidA, uidB))
 }
 
 func diffSveltosSummaryOtherStatus(d *statusDiff, oldU, newU *unstructured.Unstructured) {
-	oldClean := sveltosStatusWithoutNoise(oldU)
-	newClean := sveltosStatusWithoutNoise(newU)
-	oldS, _, _ := unstructured.NestedMap(oldClean.Object, "status")
-	newS, _, _ := unstructured.NestedMap(newClean.Object, "status")
-
+	oldS, _, _ := unstructured.NestedMap(sveltosStatusWithoutNoise(oldU).Object, "status")
+	newS, _, _ := unstructured.NestedMap(sveltosStatusWithoutNoise(newU).Object, "status")
 	var found []changedSpecPath
 	for _, key := range unionKeys(oldS, newS) {
 		if slices.Contains(sveltosSummaryHandledStatus, key) || isTimelineNoiseKey(key) {
@@ -1639,10 +923,9 @@ func diffSveltosSummaryOtherStatus(d *statusDiff, oldU, newU *unstructured.Unstr
 		}
 		collectChangedPaths("status."+key, stripTimelineNoise(oldS[key]), stripTimelineNoise(newS[key]), "", func(string) bool { return false }, &found)
 	}
-
-	collectSveltosMapRemainders("status.featureSummaries", sveltosFeatureRemainders(oldS), sveltosFeatureRemainders(newS), &found)
-	collectSveltosMapRemainders("status.helmReleaseSummaries", sveltosHelmReleaseRemainders(oldS), sveltosHelmReleaseRemainders(newS), &found)
-
+	featureKey := func(m map[string]any) (string, bool) { id, _ := m["featureID"].(string); return id, id != "" }
+	collectSveltosMapRemainders("status.featureSummaries", sveltosSliceRemainders(oldS, "featureSummaries", featureKey, sveltosFeatureIgnoredFields), sveltosSliceRemainders(newS, "featureSummaries", featureKey, sveltosFeatureIgnoredFields), &found)
+	collectSveltosMapRemainders("status.helmReleaseSummaries", sveltosSliceRemainders(oldS, "helmReleaseSummaries", sveltosHelmReleaseKey, sveltosHelmReleaseIgnoredFields), sveltosSliceRemainders(newS, "helmReleaseSummaries", sveltosHelmReleaseKey, sveltosHelmReleaseIgnoredFields), &found)
 	if len(found) == 0 {
 		return
 	}
@@ -1663,75 +946,79 @@ func diffSveltosSummaryOtherStatus(d *statusDiff, oldU, newU *unstructured.Unstr
 	d.summary = append(d.summary, "other status changes: "+strings.Join(labels, ", "))
 }
 
-// collectSveltosMapRemainders diffs unhandled fields on entries present on both
-// sides, keyed by Sveltos identity (added/removed entries are already reported
-// by the explicit feature/release differs).
+func sveltosSliceRemainders(status map[string]any, field string, keyFn func(map[string]any) (string, bool), ignored []string) map[string]map[string]any {
+	items, _ := status[field].([]any)
+	if len(items) == 0 {
+		return nil
+	}
+	out := make(map[string]map[string]any, len(items))
+	for _, item := range items {
+		m, ok := stripTimelineNoise(item).(map[string]any)
+		if !ok {
+			continue
+		}
+		key, ok := keyFn(m)
+		if !ok {
+			continue
+		}
+		for _, k := range ignored {
+			delete(m, k)
+		}
+		out[key] = m
+	}
+	return out
+}
+
 func collectSveltosMapRemainders(basePath string, oldItems, newItems map[string]map[string]any, out *[]changedSpecPath) {
 	if len(oldItems) == 0 || len(newItems) == 0 {
 		return
 	}
-	keys := make([]string, 0, len(oldItems))
+	var keys []string
 	for k := range oldItems {
 		if _, ok := newItems[k]; ok {
 			keys = append(keys, k)
 		}
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	for _, k := range keys {
 		collectChangedPaths(basePath+"["+k+"]", oldItems[k], newItems[k], "", func(string) bool { return false }, out)
 	}
 }
 
-func sveltosFeatureRemainders(status map[string]any) map[string]map[string]any {
-	items, _ := status["featureSummaries"].([]any)
-	if len(items) == 0 {
+func unionMapKeys[V any](a, b map[string]V) []string {
+	if len(a) == 0 && len(b) == 0 {
 		return nil
 	}
-	out := make(map[string]map[string]any, len(items))
-	for _, item := range items {
-		m, ok := stripTimelineNoise(item).(map[string]any)
-		if !ok {
-			continue
-		}
-		id, _ := m["featureID"].(string)
-		if id == "" {
-			continue
-		}
-		for _, key := range sveltosFeatureHandledFields {
-			delete(m, key)
-		}
-		if dh, ok := m["driftHistory"].(map[string]any); ok {
-			delete(dh, "lastDetectedTime")
-			if len(dh) == 0 {
-				delete(m, "driftHistory")
-			}
-		}
-		out[id] = m
+	seen := make(map[string]struct{}, len(a)+len(b))
+	keys := make([]string, 0, len(a)+len(b))
+	for k := range a {
+		seen[k] = struct{}{}
+		keys = append(keys, k)
 	}
-	return out
+	for k := range b {
+		if _, ok := seen[k]; !ok {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	return keys
 }
 
-func sveltosHelmReleaseRemainders(status map[string]any) map[string]map[string]any {
-	items, _ := status["helmReleaseSummaries"].([]any)
-	if len(items) == 0 {
+func optionalBoolPtr(p *bool) any {
+	if p == nil {
 		return nil
 	}
-	out := make(map[string]map[string]any, len(items))
-	for _, item := range items {
-		m, ok := stripTimelineNoise(item).(map[string]any)
-		if !ok {
-			continue
-		}
-		key, ok := sveltosHelmReleaseKey(m)
-		if !ok {
-			continue
-		}
-		for _, handled := range sveltosHelmReleaseHandledFields {
-			delete(m, handled)
-		}
-		out[key] = m
+	return *p
+}
+
+func formatBoolPtr(p *bool) string {
+	if p == nil {
+		return "(none)"
 	}
-	return out
+	if *p {
+		return "true"
+	}
+	return "false"
 }
 
 func optionalStringSlice(items []string) any {
@@ -1745,8 +1032,5 @@ func joinBoundedSummary(items []string, limit int) string {
 	if len(items) <= limit {
 		return strings.Join(items, ", ")
 	}
-	shown := make([]string, 0, limit+1)
-	shown = append(shown, items[:limit]...)
-	shown = append(shown, fmt.Sprintf("+%d more", len(items)-limit))
-	return strings.Join(shown, ", ")
+	return strings.Join(append(slices.Clone(items[:limit]), fmt.Sprintf("+%d more", len(items)-limit)), ", ")
 }

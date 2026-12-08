@@ -69,6 +69,11 @@ var recreateStashKinds = map[string]bool{
 	"RoleBinding":        true,
 	"ClusterRole":        true,
 	"ClusterRoleBinding": true,
+	"ClusterProfile":     true,
+	"Profile":            true,
+	"ClusterSummary":     true,
+	"ClusterReport":      true,
+	"SveltosCluster":     true,
 }
 
 // RecreateJoinKind reports whether deletes of this kind are stashed for

@@ -4,9 +4,12 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/health"
+	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // classifyTimelineHealth maps a changed resource to the timeline HealthState
@@ -27,6 +30,81 @@ func classifyTimelineHealth(kind string, obj any, now time.Time) timeline.Health
 		return levelToTimeline(health.PodDisplayLevel(pod, now))
 	case "Deployment", "ReplicaSet", "StatefulSet", "DaemonSet", "Job", "CronJob", "PersistentVolumeClaim":
 		return levelToTimeline(health.Workload(obj, now).Level)
+	case "ClusterSummary", "ClusterProfile", "Profile", "ClusterReport", "SveltosCluster":
+		return classifySveltosTimelineHealth(kind, obj, now)
+	}
+	return timeline.HealthUnknown
+}
+
+func classifySveltosTimelineHealth(kind string, obj any, now time.Time) timeline.HealthState {
+	u, ok := obj.(*unstructured.Unstructured)
+	if !ok || u == nil {
+		return timeline.HealthUnknown
+	}
+	group := resourceid.GroupFromAPIVersion(u.GetAPIVersion())
+	switch {
+	case group == sveltos.ConfigGroup && kind == "ClusterSummary":
+		facts := sveltos.DescribeObject(u)
+		if facts == nil || facts.Summary == nil {
+			return timeline.HealthUnknown
+		}
+		s := facts.Summary
+		switch s.State {
+		case sveltos.StateFailed, sveltos.StateConflict:
+			return timeline.HealthUnhealthy
+		case sveltos.StateWouldConflict, sveltos.StateBlocked:
+			return timeline.HealthDegraded
+		}
+		for _, f := range s.Features {
+			if f.Drift != nil && !f.Drift.Reconciled {
+				return timeline.HealthDegraded
+			}
+		}
+		if s.Paused || s.State == sveltos.StateDryRun || s.State == sveltos.StateCleanup {
+			return timeline.HealthNeutral
+		}
+		if s.State == sveltos.StateDelivered {
+			return timeline.HealthHealthy
+		}
+		return timeline.HealthUnknown
+
+	case group == sveltos.ConfigGroup && (kind == "ClusterProfile" || kind == "Profile"):
+		facts := sveltos.DescribeObject(u)
+		if facts == nil || facts.Profile == nil {
+			return timeline.HealthUnknown
+		}
+		if len(sveltos.EvaluateObjectIssues(u, now)) > 0 {
+			return timeline.HealthUnhealthy
+		}
+		if facts.Profile.Paused || facts.Profile.SyncMode == "DryRun" {
+			return timeline.HealthNeutral
+		}
+		if facts.Profile.MatchingCount > 0 {
+			return timeline.HealthHealthy
+		}
+		return timeline.HealthUnknown
+
+	case group == sveltos.ConfigGroup && kind == "ClusterReport":
+		plan := sveltos.ReadPlanWithDetail(nil, u, nil, nil, sveltos.PlanDetailStructure, nil)
+		for _, entry := range plan.Entries {
+			if entry.Action == "Conflict" {
+				return timeline.HealthDegraded
+			}
+		}
+		return timeline.HealthNeutral
+
+	case group == sveltos.ClusterGroup && kind == "SveltosCluster":
+		conn := sveltos.ReadRegistrationConnection(u)
+		if conn.Disconnected {
+			return timeline.HealthUnhealthy
+		}
+		if facts := sveltos.DescribeObject(u); facts != nil && facts.Cluster != nil && facts.Cluster.Paused {
+			return timeline.HealthNeutral
+		}
+		if conn.Connected {
+			return timeline.HealthHealthy
+		}
+		return timeline.HealthUnknown
 	}
 	return timeline.HealthUnknown
 }
