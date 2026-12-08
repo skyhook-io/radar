@@ -13,7 +13,6 @@ package gpuadvisory
 
 import (
 	"cmp"
-	"math"
 	"slices"
 	"time"
 
@@ -76,8 +75,8 @@ const (
 // Sample is one timestamped reading on the device attributed to the Pod.
 type Sample struct {
 	Timestamp time.Time
-	// GraphicsActivityPercent is graphics-engine activity (0–100). Nil means
-	// not measured, which is never treated as 0%.
+	// GraphicsActivityPercent is graphics-engine activity (0–100). Nil, NaN
+	// or out-of-range means not measured, which is never treated as 0%.
 	GraphicsActivityPercent *float64
 	// PodUID is the sample's pod_uid label; empty when the exporter does not
 	// emit it.
@@ -243,8 +242,11 @@ func Evaluate(in Input) Decision {
 	}
 }
 
+// measuredActivity treats NaN, infinities and values outside 0–100 as not
+// measured, as the telemetry engine does.
 func measuredActivity(s Sample) bool {
-	return s.GraphicsActivityPercent != nil && !math.IsNaN(*s.GraphicsActivityPercent)
+	v := s.GraphicsActivityPercent
+	return v != nil && *v >= 0 && *v <= 100
 }
 
 func suppress(r Reason) Decision {

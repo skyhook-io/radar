@@ -143,6 +143,12 @@ func TestEvaluate(t *testing.T) {
 				s.GraphicsActivityPercent = ptr(math.NaN())
 			}
 		}), want: ReasonSampleGap},
+		{name: "negative values are missing, not quiet", samples: window(-1), want: ReasonWindowIncomplete},
+		{name: "out-of-range values are a gap", samples: edit(window(0), 5*time.Hour, func(s *Sample) {
+			if s.Timestamp.Before(now.Add(-4 * time.Hour)) {
+				s.GraphicsActivityPercent = ptr(math.Inf(1))
+			}
+		}), want: ReasonSampleGap},
 		{name: "sparsely sampled busy stretch still counts by time", samples: drop(
 			edit(window(0), 3*time.Hour, func(s *Sample) {
 				if s.Timestamp.Before(now.Add(-time.Hour)) {
