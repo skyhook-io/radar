@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -107,8 +106,8 @@ func TestCapacityOverviewEmitsWarningForRepeatedLaunchFailures(t *testing.T) {
 	if found.Count != 1 || len(found.Pools) != 1 || found.Pools[0].Ref.Name != "gpu-batch-ready" {
 		t.Errorf("Pools = %+v (count=%d), want only gpu-batch-ready (not single-failure spot-flex)", found.Pools, found.Count)
 	}
-	if !strings.Contains(found.Detail, "VcpuLimitExceeded ×3") {
-		t.Errorf("Detail = %q, want VcpuLimitExceeded ×3", found.Detail)
+	if len(found.Reasons) != 1 || found.Reasons[0].Code != "VcpuLimitExceeded" || found.Reasons[0].Count != 3 {
+		t.Errorf("Reasons = %+v, want [{Code:VcpuLimitExceeded Count:3}]", found.Reasons)
 	}
 }
 

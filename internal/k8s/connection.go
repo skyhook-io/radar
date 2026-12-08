@@ -103,18 +103,18 @@ func (c *Connection) InitTimeline(cfg timeline.StoreConfig) error {
 }
 
 // TimelineStore returns the timeline store owned by this connection's binding.
-// A closed or superseded connection whose binding has been retired returns nil
-// rather than reading a newer connection's process-global store.
+// A closed connection returns nil rather than reading a newer connection's
+// process-global store.
 func (c *Connection) TimelineStore() timeline.EventStore {
-	if c == nil {
-		return timeline.GetStore()
+	if c == nil || c.closed.Load() {
+		return nil
 	}
 	binding := c.captureTimeline()
 	if binding == nil {
 		return nil
 	}
 	if binding.Retired() {
-		if !IsInstalled(c) {
+		if c.closed.Load() {
 			return nil
 		}
 		return timeline.GetStore()

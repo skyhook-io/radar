@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -946,6 +945,11 @@ func (s *Server) capacityLaunchFailureAction(r *http.Request, result capacityLoa
 		}
 	}
 	visibility := s.newCapacityActivityVisibility(r)
+	// pool_launches_failing requires repeated NodeClaim launch failures; skip
+	// querying the timeline when this caller cannot read NodeClaims.
+	if !visibility.claimAllowed {
+		return capacityapi.ActionSummary{}, false, k8s.KarpenterLaunchFailureCoverage{}
+	}
 	failures, cov := k8s.KarpenterPoolLaunchFailuresWithContext(
 		r.Context(),
 		result.identity.resource,
@@ -981,24 +985,40 @@ func (s *Server) capacityLaunchFailureAction(r *http.Request, result capacityLoa
 	action.Code = "pool_launches_failing"
 	action.HighestSeverity = "warning"
 	action.Count = len(failing)
+	reasonCounts := map[string]*capacityapi.ActionReasonCount{}
 	for _, item := range failing {
 		if len(action.Pools) < capacityActionSubjectLimit {
 			action.Pools = append(action.Pools, item.identity)
 		} else {
 			action.Truncated = true
 		}
+		for _, r := range item.summary.Reasons {
+			key := strings.ToLower(r.Reason)
+			entry := reasonCounts[key]
+			if entry == nil {
+				entry = &capacityapi.ActionReasonCount{Code: r.Reason}
+				reasonCounts[key] = entry
+			}
+			entry.Count += r.Count
+		}
 	}
-	if len(failing) == 1 {
-		action.Detail = failing[0].summary.FormatReasons(2)
-	} else {
-		parts := make([]string, 0, min(len(failing), 2))
-		for _, item := range failing[:min(len(failing), 2)] {
-			parts = append(parts, fmt.Sprintf("%s: %s", item.summary.PoolName, item.summary.FormatReasons(1)))
+	if len(reasonCounts) > 0 {
+		reasons := make([]capacityapi.ActionReasonCount, 0, len(reasonCounts))
+		for _, entry := range reasonCounts {
+			reasons = append(reasons, *entry)
 		}
-		if len(failing) > 2 {
-			parts = append(parts, fmt.Sprintf("+%d more", len(failing)-2))
-		}
-		action.Detail = strings.Join(parts, " · ")
+		sort.Slice(reasons, func(i, j int) bool {
+			iBlocked := strings.EqualFold(reasons[i].Code, "NoCompatibleInstanceTypes")
+			jBlocked := strings.EqualFold(reasons[j].Code, "NoCompatibleInstanceTypes")
+			if iBlocked != jBlocked {
+				return !iBlocked
+			}
+			if reasons[i].Count != reasons[j].Count {
+				return reasons[i].Count > reasons[j].Count
+			}
+			return reasons[i].Code < reasons[j].Code
+		})
+		action.Reasons = reasons
 	}
 	return action, true, cov
 }

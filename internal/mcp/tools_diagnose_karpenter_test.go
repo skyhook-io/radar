@@ -202,14 +202,11 @@ func TestHandleDiagnose_KarpenterPoolLaunchFailuresAndCounterfactual(t *testing.
 		if len(got.CapacityProvisioning.TargetPools) != 1 || got.CapacityProvisioning.TargetPools[0] != "gpu-batch-ready" {
 			t.Errorf("TargetPools = %v, want [gpu-batch-ready]", got.CapacityProvisioning.TargetPools)
 		}
-		if len(got.CapacityProvisioning.LaunchFailures) != 1 || got.CapacityProvisioning.LaunchFailures[0].TotalFailures != 2 {
-			t.Errorf("LaunchFailures = %+v, want 1 pool with 2 failures", got.CapacityProvisioning.LaunchFailures)
+		if len(got.CapacityProvisioning.Pools) != 1 || got.CapacityProvisioning.Pools[0].TotalFailures != 2 {
+			t.Errorf("Pools = %+v, want 1 pool with 2 failures", got.CapacityProvisioning.Pools)
 		}
 		if len(got.CapacityProvisioning.RecentEvents) != 2 {
 			t.Errorf("RecentEvents = %+v, want 2 NodePool/NodeClaim failure events", got.CapacityProvisioning.RecentEvents)
-		}
-		if got.CapacityProvisioning.ActivityLink != "/capacity/activity?pool=gpu-batch-ready" {
-			t.Errorf("ActivityLink = %q, want /capacity/activity?pool=gpu-batch-ready", got.CapacityProvisioning.ActivityLink)
 		}
 	})
 
@@ -248,25 +245,41 @@ func TestHandleDiagnose_KarpenterPoolLaunchFailuresAndCounterfactual(t *testing.
 		}
 	})
 
-	t.Run("rbac: allowed karpenter but denied nodes keeps CapacityProvisioning without ActivityLink", func(t *testing.T) {
+	t.Run("rbac: denied nodeclaims degrades startupBlocker and omits CapacityProvisioning", func(t *testing.T) {
+		t.Cleanup(invalidateTestPermCache)
+		perms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+		perms.SetCanI("list", karpenter.Group, "nodepools", "", true)
+		perms.SetCanI("list", karpenter.Group, "nodeclaims", "", false)
+		perms.SetCanI("list", "", "events", "", true)
+		perms.SetCanI("list", "", "nodes", "", true)
+		seedTestPermCache("no-nodeclaims", nil, perms)
+		userCtx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: "no-nodeclaims"})
+
+		blockers, capProv := startupBlockersAndProvisioning(userCtx, k8s.GetResourceCache(), "Pod", "", "ml", "gpu-job", []*corev1.Pod{gpuPod})
+		if capProv != nil {
+			t.Fatalf("CapacityProvisioning = %+v, want nil when nodeclaims denied", capProv)
+		}
+		if len(blockers) != 1 || strings.Contains(blockers[0].Message, "VcpuLimitExceeded") {
+			t.Fatalf("StartupBlockers = %+v, want degraded blocker without NodeClaim launch failures", blockers)
+		}
+	})
+
+	t.Run("rbac: allowed karpenter keeps CapacityProvisioning aligned with startupBlockers", func(t *testing.T) {
 		t.Cleanup(invalidateTestPermCache)
 		perms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"ml"}}
 		perms.SetCanI("list", karpenter.Group, "nodepools", "", true)
 		perms.SetCanI("list", karpenter.Group, "nodeclaims", "", true)
 		perms.SetCanI("list", "", "events", "", true)
 		perms.SetCanI("list", "", "nodes", "", false)
-		seedTestPermCache("no-nodes", nil, perms)
-		userCtx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: "no-nodes"})
+		seedTestPermCache("karpenter-reader", nil, perms)
+		userCtx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: "karpenter-reader"})
 
 		blockers, capProv := startupBlockersAndProvisioning(userCtx, k8s.GetResourceCache(), "Pod", "", "ml", "gpu-job", []*corev1.Pod{gpuPod})
 		if len(blockers) != 1 || !strings.Contains(blockers[0].Message, "VcpuLimitExceeded") {
 			t.Fatalf("StartupBlockers = %+v, want causal VcpuLimitExceeded blocker", blockers)
 		}
-		if capProv == nil || len(capProv.LaunchFailures) != 1 {
-			t.Fatalf("CapacityProvisioning = %+v, want populated launch failures", capProv)
-		}
-		if capProv.ActivityLink != "" {
-			t.Errorf("ActivityLink = %q, want empty when list nodes is denied", capProv.ActivityLink)
+		if capProv == nil || len(capProv.Pools) != 1 || capProv.Pools[0].Pool != "gpu-batch-ready" {
+			t.Fatalf("CapacityProvisioning = %+v, want populated pool summary", capProv)
 		}
 	})
 }

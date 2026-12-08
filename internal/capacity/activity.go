@@ -23,7 +23,6 @@ type ActivityRecord struct {
 	Episode capacityapi.ActivityEpisode
 	MaxSeq  int64
 
-	CapacityType       string
 	terminalAt         *time.Time
 	terminalReasonCode string
 }
@@ -127,9 +126,6 @@ func BuildActivityRecords(events []timeline.TimelineEvent) []ActivityRecord {
 			records[correlationKey] = record
 		}
 		attachActivitySubjects(&record.Episode, event, uid)
-		if ct := strings.TrimSpace(event.Labels[karpenter.CapacityTypeLabelKey]); ct != "" && record.CapacityType == "" {
-			record.CapacityType = ct
-		}
 		if startedAt.Before(record.Episode.StartedAt) {
 			record.Episode.StartedAt = startedAt
 		}
@@ -469,7 +465,6 @@ var karpenterEventClassifications = map[string]activityClassification{
 	"InsufficientCapacityError":         directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
 	"InsufficientInstanceCapacity":      directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
 	"UnfulfillableCapacity":             directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "unfulfillable_capacity"),
-	"VCPULimitExceeded":                 directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "vcpu_limit_exceeded"),
 	"VcpuLimitExceeded":                 directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "vcpu_limit_exceeded"),
 	"FleetQuotaExceeded":                directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
 	"SpotQuotaExceeded":                 directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),

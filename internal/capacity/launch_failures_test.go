@@ -69,7 +69,7 @@ func TestSummarizePoolLaunchFailures_AggregatesAndCanonicalizes(t *testing.T) {
 	}
 
 	records := BuildActivityRecords(events)
-	summaries := SummarizePoolLaunchFailures(records, now, DefaultLaunchFailureWindow)
+	summaries := SummarizePoolLaunchFailuresForPools(records, now, DefaultLaunchFailureWindow, nil)
 	got, ok := summaries["gpu-batch-ready"]
 	if !ok {
 		t.Fatalf("expected summary for gpu-batch-ready, got %#v", summaries)
@@ -164,7 +164,7 @@ func TestSummarizePoolLaunchFailures_WindowMixedOfferingsAndRepeatedThreshold(t 
 	}
 
 	records := BuildActivityRecords(events)
-	summaries := SummarizePoolLaunchFailures(records, now, DefaultLaunchFailureWindow)
+	summaries := SummarizePoolLaunchFailuresForPools(records, now, DefaultLaunchFailureWindow, nil)
 
 	mixed, ok := summaries["mixed"]
 	if !ok || mixed.LaunchFailures != 2 || !mixed.Repeated() {
@@ -231,7 +231,7 @@ func TestSummarizePoolLaunchFailures_ExtractsCloudCodeInsideInsufficientCapacity
 	}
 
 	records := BuildActivityRecords(events)
-	got := SummarizePoolLaunchFailures(records, now, DefaultLaunchFailureWindow)["gpu-batch-ready"]
+	got := SummarizePoolLaunchFailuresForPools(records, now, DefaultLaunchFailureWindow, nil)["gpu-batch-ready"]
 	want := "UnfulfillableCapacity ×2 · VcpuLimitExceeded"
 	if formatted := got.FormatReasons(2); formatted != want {
 		t.Fatalf("FormatReasons = %q, want %q", formatted, want)
@@ -314,7 +314,7 @@ func TestMatchingReadyNodePools(t *testing.T) {
 			Tolerations:  []corev1.Toleration{gpuToleration},
 			Containers:   []corev1.Container{{Name: "gpu", Resources: corev1.ResourceRequirements{Requests: gpuRequests}}},
 		}}
-		got := MatchingReadyNodePools(pod, pools, true)
+		got := MatchingReadyNodePools(pod, pools)
 		if len(got) != 1 || got[0] != "gpu-batch-ready" {
 			t.Fatalf("MatchingReadyNodePools = %v, want [gpu-batch-ready]", got)
 		}
@@ -326,7 +326,7 @@ func TestMatchingReadyNodePools(t *testing.T) {
 			Tolerations:  []corev1.Toleration{gpuToleration},
 			Containers:   []corev1.Container{{Name: "gpu", Resources: corev1.ResourceRequirements{Requests: gpuRequests}}},
 		}}
-		got := MatchingReadyNodePools(pod, pools, true)
+		got := MatchingReadyNodePools(pod, pools)
 		if len(got) != 1 || got[0] != "gpu-batch-ready" {
 			t.Fatalf("MatchingReadyNodePools = %v, want [gpu-batch-ready]", got)
 		}
@@ -336,7 +336,7 @@ func TestMatchingReadyNodePools(t *testing.T) {
 		pod := &corev1.Pod{Spec: corev1.PodSpec{
 			NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "does-not-exist"},
 		}}
-		if got := MatchingReadyNodePools(pod, pools, true); len(got) != 0 {
+		if got := MatchingReadyNodePools(pod, pools); len(got) != 0 {
 			t.Fatalf("MatchingReadyNodePools = %v, want empty", got)
 		}
 	})
@@ -345,7 +345,7 @@ func TestMatchingReadyNodePools(t *testing.T) {
 		pod := &corev1.Pod{Spec: corev1.PodSpec{
 			NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "broken-pool"},
 		}}
-		if got := MatchingReadyNodePools(pod, pools, true); len(got) != 0 {
+		if got := MatchingReadyNodePools(pod, pools); len(got) != 0 {
 			t.Fatalf("MatchingReadyNodePools = %v, want empty", got)
 		}
 	})
@@ -354,7 +354,7 @@ func TestMatchingReadyNodePools(t *testing.T) {
 		pod := &corev1.Pod{Spec: corev1.PodSpec{
 			NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "gpu-batch-ready"},
 		}}
-		if got := MatchingReadyNodePools(pod, pools, true); len(got) != 0 {
+		if got := MatchingReadyNodePools(pod, pools); len(got) != 0 {
 			t.Fatalf("MatchingReadyNodePools = %v, want empty", got)
 		}
 	})
@@ -363,7 +363,7 @@ func TestMatchingReadyNodePools(t *testing.T) {
 		pod := &corev1.Pod{Spec: corev1.PodSpec{
 			NodeSelector: map[string]string{"team": "paymnts"},
 		}}
-		if got := MatchingReadyNodePools(pod, pools, true); len(got) != 0 {
+		if got := MatchingReadyNodePools(pod, pools); len(got) != 0 {
 			t.Fatalf("MatchingReadyNodePools = %v, want empty", got)
 		}
 	})
@@ -373,7 +373,7 @@ func TestMatchingReadyNodePools(t *testing.T) {
 			NodeSelector: map[string]string{"workload-tier": "gpu-batchh"},
 			Tolerations:  []corev1.Toleration{gpuToleration},
 		}}
-		if got := MatchingReadyNodePools(pod, pools, true); len(got) != 0 {
+		if got := MatchingReadyNodePools(pod, pools); len(got) != 0 {
 			t.Fatalf("MatchingReadyNodePools = %v, want empty", got)
 		}
 	})
@@ -386,7 +386,7 @@ func TestMatchingReadyNodePools(t *testing.T) {
 			},
 			Tolerations: []corev1.Toleration{gpuToleration},
 		}}
-		if got := MatchingReadyNodePools(pod, pools, true); len(got) != 0 {
+		if got := MatchingReadyNodePools(pod, pools); len(got) != 0 {
 			t.Fatalf("MatchingReadyNodePools = %v, want empty when zone is undeclared on the pool", got)
 		}
 	})
@@ -402,7 +402,7 @@ func TestMatchingReadyNodePools(t *testing.T) {
 				Tolerations:  []corev1.Toleration{gpuToleration},
 			},
 		}
-		if got := MatchingReadyNodePools(dsPod, pools, true); len(got) != 0 {
+		if got := MatchingReadyNodePools(dsPod, pools); len(got) != 0 {
 			t.Fatalf("DaemonSet pod matched %v, want empty", got)
 		}
 		mirrorPod := &corev1.Pod{
@@ -414,7 +414,7 @@ func TestMatchingReadyNodePools(t *testing.T) {
 				Tolerations:  []corev1.Toleration{gpuToleration},
 			},
 		}
-		if got := MatchingReadyNodePools(mirrorPod, pools, true); len(got) != 0 {
+		if got := MatchingReadyNodePools(mirrorPod, pools); len(got) != 0 {
 			t.Fatalf("mirror pod matched %v, want empty", got)
 		}
 	})
@@ -435,7 +435,7 @@ func TestMatchingReadyNodePools(t *testing.T) {
 				},
 			},
 		}}
-		if got := MatchingReadyNodePools(pod, pools, true); len(got) != 0 {
+		if got := MatchingReadyNodePools(pod, pools); len(got) != 0 {
 			t.Fatalf("matchFields metadata.name pod matched %v, want empty", got)
 		}
 	})
@@ -451,7 +451,7 @@ func TestMatchingReadyNodePools(t *testing.T) {
 			NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "gpu-batch-ready"},
 			Tolerations:  []corev1.Toleration{gpuToleration},
 		}}
-		if got := MatchingReadyNodePools(pod, poolWithNotReadyClass, true); len(got) != 1 || got[0] != "gpu-batch-ready" {
+		if got := MatchingReadyNodePools(pod, poolWithNotReadyClass); len(got) != 1 || got[0] != "gpu-batch-ready" {
 			t.Fatalf("MatchingReadyNodePools = %v, want [gpu-batch-ready] (must not leak unread NodeClass state)", got)
 		}
 	})
@@ -528,33 +528,42 @@ func TestSummarizePoolLaunchFailuresForPools_IdentityAndCoherentLatest(t *testin
 				Reason: "NoCompatibleInstanceTypes", Message: "no compatible instance types",
 			},
 		}
-		got := SummarizePoolLaunchFailures(BuildActivityRecords(events), now, DefaultLaunchFailureWindow)
+		got := SummarizePoolLaunchFailuresForPools(BuildActivityRecords(events), now, DefaultLaunchFailureWindow, nil)
 		s := got["gpu-batch-ready"]
 		if !s.LatestAt.Equal(launchAt) || s.LatestReason != "VcpuLimitExceeded" || !strings.Contains(s.LatestMessage, "VcpuLimitExceeded") {
 			t.Fatalf("inconsistent Latest triple: at=%v reason=%q msg=%q (want launchAt=%v + VcpuLimitExceeded)", s.LatestAt, s.LatestReason, s.LatestMessage, launchAt)
 		}
+		// One launch failure plus one NoCompatibleInstanceTypes block must NOT
+		// count as repeated launch failures (requires >=2 actual launch failures).
+		if s.Repeated() {
+			t.Fatalf("expected Repeated() = false for 1 launch failure + 1 blocked provision, got %+v", s)
+		}
 	})
 
-	t.Run("FilterForCapacityTypes excludes contradicting Spot failure for On-Demand pod", func(t *testing.T) {
+	t.Run("concrete cloud error codes win over InsufficientCapacityError wrapper and Ready-rollup is excluded", func(t *testing.T) {
 		events := []timeline.TimelineEvent{
 			{
-				ID: "spot-fail", Timestamp: now.Add(-4 * time.Minute),
+				ID: "subnet-fail", Timestamp: now.Add(-5 * time.Minute),
 				Source: timeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
-				Name: "mixed-spot-1", UID: "nc-spot-1", EventType: timeline.EventTypeWarning,
-				Reason: "InsufficientCapacityError", Message: "InsufficientInstanceCapacity",
-				Labels: map[string]string{
-					karpenter.NodePoolLabelKey:     "mixed-pool",
-					karpenter.CapacityTypeLabelKey: "spot",
-				},
+				Name: "net-1", UID: "nc-net-1", EventType: timeline.EventTypeWarning,
+				Reason:  "InsufficientCapacityError",
+				Message: "creating instance, InsufficientFreeAddressesInSubnet: subnet full",
+				Labels:  map[string]string{karpenter.NodePoolLabelKey: "net-pool"},
+			},
+			{
+				ID: "ready-rollup", Timestamp: now.Add(-4 * time.Minute),
+				Source: timeline.SourceInformer, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+				Name: "ready-1", UID: "nc-ready-1", EventType: timeline.EventTypeUpdate,
+				Labels: map[string]string{karpenter.NodePoolLabelKey: "ready-only-pool"},
+				Diff:   &k8score.DiffInfo{Fields: []k8score.FieldChange{{Path: "status.conditions[Ready]", NewValue: "False\x00NodeNotReady"}}},
 			},
 		}
-		got := SummarizePoolLaunchFailures(BuildActivityRecords(events), now, DefaultLaunchFailureWindow)
-		s := got["mixed-pool"]
-		if _, ok := s.FilterForCapacityTypes(map[string]bool{"on-demand": true}); ok {
-			t.Fatalf("expected Spot-only failure to be filtered out for on-demand pod")
+		got := SummarizePoolLaunchFailuresForPools(BuildActivityRecords(events), now, DefaultLaunchFailureWindow, nil)
+		if netSummary, ok := got["net-pool"]; !ok || netSummary.LatestReason != "InsufficientFreeAddressesInSubnet" {
+			t.Fatalf("net-pool = %+v, want InsufficientFreeAddressesInSubnet ahead of InsufficientCapacityError", netSummary)
 		}
-		if narrowed, ok := s.FilterForCapacityTypes(map[string]bool{"spot": true}); !ok || narrowed.LaunchFailures != 1 {
-			t.Fatalf("expected Spot failure preserved for spot pod, got %+v (ok=%v)", narrowed, ok)
+		if _, ok := got["ready-only-pool"]; ok {
+			t.Fatalf("Ready-rollup condition failure must not be counted as a launch failure: %+v", got["ready-only-pool"])
 		}
 	})
 }

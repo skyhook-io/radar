@@ -14,10 +14,11 @@ const (
 	// failures are correlated onto live pending pods and Capacity Overview signals.
 	DefaultLaunchFailureWindow = 30 * time.Minute
 
-	// RepeatedLaunchFailureThreshold is the minimum number of failed/blocked
-	// provisioning episodes (with at least one actual launch failure) within the
-	// window before Capacity Overview escalates to a warning signal.
-	RepeatedLaunchFailureThreshold = 2
+	// repeatedLaunchFailureThreshold is the minimum number of actual NodeClaim
+	// launch failures within the window before Capacity Overview escalates to a
+	// warning signal or resource-shortage diagnosis overrides insufficient-resource
+	// advice.
+	repeatedLaunchFailureThreshold = 2
 
 	maxLaunchFailureMessageLen = 220
 )
@@ -33,34 +34,32 @@ type PoolIdentity struct {
 }
 
 type PoolFailureEvent struct {
-	At           time.Time                  `json:"at"`
-	Kind         string                     `json:"kind"`
-	Name         string                     `json:"name"`
-	Pool         string                     `json:"pool"`
-	Reason       string                     `json:"reason"`
-	Message      string                     `json:"message,omitempty"`
-	Source       capacityapi.EvidenceSource `json:"source,omitempty"`
-	CapacityType string                     `json:"-"`
-	IsBlocked    bool                       `json:"-"`
+	At      time.Time
+	Kind    string
+	Name    string
+	Pool    string
+	Reason  string
+	Message string
+	Source  capacityapi.EvidenceSource
 }
 
 type PoolLaunchFailureSummary struct {
-	PoolName          string                   `json:"poolName"`
-	TotalFailures     int                      `json:"totalFailures"`
-	LaunchFailures    int                      `json:"launchFailures"`
-	BlockedProvisions int                      `json:"blockedProvisions"`
-	Reasons           []PoolFailureReasonCount `json:"reasons"`
-	LatestAt          time.Time                `json:"latestAt"`
-	LatestReason      string                   `json:"latestReason"`
-	LatestMessage     string                   `json:"latestMessage,omitempty"`
-	RecentEvents      []PoolFailureEvent       `json:"recentEvents,omitempty"`
+	PoolName          string
+	TotalFailures     int
+	LaunchFailures    int
+	BlockedProvisions int
+	Reasons           []PoolFailureReasonCount
+	LatestAt          time.Time
+	LatestReason      string
+	LatestMessage     string
+	RecentEvents      []PoolFailureEvent
 }
 
-// Repeated reports whether the pool has repeated provisioning failures with at
-// least one actual NodeClaim launch failure (pure NoCompatibleInstanceTypes
-// blocks with zero launch attempts do not claim launches are failing).
+// Repeated reports whether the pool has repeated actual NodeClaim launch
+// failures within the activity window (single transient misses or pure
+// NoCompatibleInstanceTypes blocks do not escalate).
 func (s PoolLaunchFailureSummary) Repeated() bool {
-	return s.LaunchFailures >= 1 && s.TotalFailures >= RepeatedLaunchFailureThreshold
+	return s.LaunchFailures >= repeatedLaunchFailureThreshold
 }
 
 // FormatReasons formats the top failure reasons as "Reason ×N" joined with " · ".
@@ -83,9 +82,9 @@ func (s PoolLaunchFailureSummary) FormatReasons(maxReasons int) string {
 	return strings.Join(parts, " · ")
 }
 
-// knownFailureTokens lists provider/Karpenter failure codes in priority order so
-// a specific cloud error inside a generic wrapper reason (InsufficientCapacityError
-// or LaunchFailed) surfaces instead of the wrapper.
+// knownFailureTokens lists concrete provider/Karpenter failure codes ahead of
+// generic wrapper reasons (InsufficientCapacityError) so a specific cloud error
+// inside the message always wins over the wrapper.
 var knownFailureTokens = []struct {
 	needle    string
 	canonical string
@@ -93,12 +92,10 @@ var knownFailureTokens = []struct {
 	{"vcpulimitexceeded", "VcpuLimitExceeded"},
 	{"insufficientinstancecapacity", "InsufficientInstanceCapacity"},
 	{"unfulfillablecapacity", "UnfulfillableCapacity"},
-	{"insufficientcapacityerror", "InsufficientCapacityError"},
 	{"fleetquotaexceeded", "FleetQuotaExceeded"},
 	{"spotquotaexceeded", "SpotQuotaExceeded"},
 	{"requestlimitexceeded", "RequestLimitExceeded"},
 	{"insufficientfreeaddressesinsubnet", "InsufficientFreeAddressesInSubnet"},
-	{"nocompatibleinstancetypes", "NoCompatibleInstanceTypes"},
 	{"nodeclassnotready", "NodeClassNotReady"},
 	{"launchtemplatenotfound", "LaunchTemplateNotFound"},
 	{"securitygroupsubnetvpcmismatch", "SecurityGroupSubnetVPCMismatch"},
@@ -108,23 +105,17 @@ var knownFailureTokens = []struct {
 	{"freetierineligible", "FreeTierIneligible"},
 	{"accountpendingverification", "AccountPendingVerification"},
 	{"unauthorizedoperation", "UnauthorizedOperation"},
+	{"nocompatibleinstancetypes", "NoCompatibleInstanceTypes"},
+	{"insufficientcapacityerror", "InsufficientCapacityError"},
 }
 
-// SummarizePoolLaunchFailures groups recent failed launch and blocked
-// provisioning episodes by NodePool name within the trailing window. Failures
-// stay visible for the window even if another offering in the same pool
-// succeeds, because a mixed pool can succeed for On-Demand/CPU while Spot/GPU
-// launches keep failing.
-func SummarizePoolLaunchFailures(records []ActivityRecord, now time.Time, window time.Duration) map[string]PoolLaunchFailureSummary {
-	return SummarizePoolLaunchFailuresForPools(records, now, window, nil)
-}
-
-// SummarizePoolLaunchFailuresForPools behaves like SummarizePoolLaunchFailures,
-// and when currentPools is non-nil it scopes history to the current incarnation
-// of each live pool: episodes bearing a different pool UID are excluded, and
-// name-only episodes (without a pool UID) are excluded when they predate the
-// current pool's creation timestamp or when a predecessor pool with the same
-// name was observed in the window.
+// SummarizePoolLaunchFailuresForPools groups recent failed launch and blocked
+// provisioning episodes by NodePool name within the trailing window. When
+// currentPools is non-nil it scopes history to the current incarnation of each
+// live pool: episodes bearing a different pool UID are excluded, and name-only
+// episodes (without a pool UID) are excluded when they predate the current
+// pool's creation timestamp or when a predecessor pool with the same name was
+// observed in the window.
 func SummarizePoolLaunchFailuresForPools(
 	records []ActivityRecord,
 	now time.Time,
@@ -238,15 +229,13 @@ func SummarizePoolLaunchFailuresForPools(
 		bucket.count++
 
 		acc.summary.RecentEvents = append(acc.summary.RecentEvents, PoolFailureEvent{
-			At:           at,
-			Kind:         evKind,
-			Name:         evName,
-			Pool:         poolName,
-			Reason:       reason,
-			Message:      truncatedMsg,
-			Source:       evSource,
-			CapacityType: record.CapacityType,
-			IsBlocked:    isBlocked && !isLaunchFailure,
+			At:      at,
+			Kind:    evKind,
+			Name:    evName,
+			Pool:    poolName,
+			Reason:  reason,
+			Message: truncatedMsg,
+			Source:  evSource,
 		})
 	}
 
@@ -282,76 +271,6 @@ func SummarizePoolLaunchFailuresForPools(
 	return out
 }
 
-// FilterForCapacityTypes returns a narrowed summary excluding NodeClaim failure
-// events whose explicit capacity-type label contradicts the pod's allowed
-// capacity types (for example, a Spot launch failure when the pod requires
-// On-Demand). Events with no capacity-type label are preserved.
-func (s PoolLaunchFailureSummary) FilterForCapacityTypes(allowed map[string]bool) (PoolLaunchFailureSummary, bool) {
-	if len(allowed) == 0 || len(s.RecentEvents) == 0 {
-		return s, s.TotalFailures > 0
-	}
-	filtered := make([]PoolFailureEvent, 0, len(s.RecentEvents))
-	for _, ev := range s.RecentEvents {
-		if ev.CapacityType != "" && !allowed[ev.CapacityType] {
-			continue
-		}
-		filtered = append(filtered, ev)
-	}
-	if len(filtered) == 0 {
-		return PoolLaunchFailureSummary{}, false
-	}
-	if len(filtered) == len(s.RecentEvents) {
-		return s, true
-	}
-	type reasonBucket struct {
-		canonical string
-		count     int
-	}
-	reasonsMap := map[string]*reasonBucket{}
-	out := PoolLaunchFailureSummary{
-		PoolName:     s.PoolName,
-		RecentEvents: filtered,
-	}
-	var latestLaunch, latestBlocked *PoolFailureEvent
-	for i := range filtered {
-		ev := &filtered[i]
-		out.TotalFailures++
-		if ev.IsBlocked {
-			out.BlockedProvisions++
-			if latestBlocked == nil || ev.At.After(latestBlocked.At) {
-				latestBlocked = ev
-			}
-		} else {
-			out.LaunchFailures++
-			if latestLaunch == nil || ev.At.After(latestLaunch.At) {
-				latestLaunch = ev
-			}
-		}
-		key := strings.ToLower(ev.Reason)
-		bucket := reasonsMap[key]
-		if bucket == nil {
-			bucket = &reasonBucket{canonical: ev.Reason}
-			reasonsMap[key] = bucket
-		}
-		bucket.count++
-	}
-	chosen := latestBlocked
-	if latestLaunch != nil {
-		chosen = latestLaunch
-	}
-	if chosen != nil {
-		out.LatestAt = chosen.At
-		out.LatestReason = chosen.Reason
-		out.LatestMessage = chosen.Message
-	}
-	out.Reasons = make([]PoolFailureReasonCount, 0, len(reasonsMap))
-	for _, b := range reasonsMap {
-		out.Reasons = append(out.Reasons, PoolFailureReasonCount{Reason: b.canonical, Count: b.count})
-	}
-	sortPoolFailureReasons(out.Reasons)
-	return out, true
-}
-
 func sortPoolFailureReasons(reasons []PoolFailureReasonCount) {
 	sort.Slice(reasons, func(i, j int) bool {
 		iBlocked := strings.EqualFold(reasons[i].Reason, "NoCompatibleInstanceTypes")
@@ -371,9 +290,6 @@ func classifyFailureEpisode(ep capacityapi.ActivityEpisode) (launchFailure, bloc
 	case capacityapi.ActivityLaunchFailure:
 		return ep.State == capacityapi.ActivityFailed, false
 	case capacityapi.ActivityProvision:
-		if ep.State == capacityapi.ActivityFailed {
-			return true, false
-		}
 		if ep.State == capacityapi.ActivityBlocked && ep.PrimaryReasonCode == "no_compatible_instance_types" {
 			return false, true
 		}
@@ -421,7 +337,7 @@ func extractFailureDetail(ep capacityapi.ActivityEpisode) (reason, message, kind
 		}
 	}
 	if fallbackReason != "" {
-		return canonicalizeFailureToken(fallbackReason), fallbackMsg, kindOrSubject(kind, ep), nameOrSubject(name, ep), source
+		return fallbackReason, fallbackMsg, kindOrSubject(kind, ep), nameOrSubject(name, ep), source
 	}
 	if ep.PrimaryReasonCode != "" {
 		return humanizeReasonCode(ep.PrimaryReasonCode), fallbackMsg, kindOrSubject(kind, ep), nameOrSubject(name, ep), source
@@ -470,29 +386,6 @@ func matchKnownFailureToken(rawReason, rawMessage string) string {
 		}
 	}
 	return ""
-}
-
-func scanKnownFailureToken(s string) string {
-	if s == "" {
-		return ""
-	}
-	if strings.EqualFold(strings.TrimSpace(s), "Unauthorized") {
-		return "Unauthorized"
-	}
-	lower := strings.ToLower(s)
-	for _, entry := range knownFailureTokens {
-		if strings.Contains(lower, entry.needle) {
-			return entry.canonical
-		}
-	}
-	return ""
-}
-
-func canonicalizeFailureToken(raw string) string {
-	if tok := scanKnownFailureToken(raw); tok != "" {
-		return tok
-	}
-	return raw
 }
 
 func humanizeReasonCode(code string) string {

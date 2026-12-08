@@ -7,8 +7,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
 	internaltimeline "github.com/skyhook-io/radar/internal/timeline"
@@ -18,7 +16,10 @@ import (
 	"github.com/skyhook-io/radar/pkg/timeline"
 )
 
-const karpenterLaunchFailureQueryLimit = 10000
+const (
+	karpenterLaunchFailureQueryLimit = 10000
+	karpenterLaunchFailureMaxPages   = 3
+)
 
 // KarpenterLaunchFailureCoverage reports whether the timeline history query
 // backing launch-failure correlation failed or hit its row cap.
@@ -36,28 +37,16 @@ type KarpenterPoolProvisioning struct {
 	LaunchFailures  []capacitymodel.PoolLaunchFailureSummary
 	HasClaimFailure bool
 	HasEventFailure bool
-}
-
-// KarpenterPoolLaunchFailures reads recent NodePool and NodeClaim activity from
-// the connection's timeline binding (falling back to live K8s Events only when
-// the timeline store is not yet active) and returns per-pool launch-failure
-// summaries over the given window. When allows is non-nil it filters events
-// before aggregation for per-user RBAC.
-func KarpenterPoolLaunchFailures(
-	cache *ResourceCache,
-	now time.Time,
-	window time.Duration,
-	allows func(timeline.TimelineEvent) bool,
-) map[string]capacitymodel.PoolLaunchFailureSummary {
-	summaries, _ := KarpenterPoolLaunchFailuresWithContext(context.Background(), cache, nil, now, window, nil, allows)
-	return summaries
+	HistoryCoverage KarpenterLaunchFailureCoverage
 }
 
 // KarpenterPoolLaunchFailuresWithContext reads recent NodePool and NodeClaim
-// activity using the caller's context/deadline and the connection's bound
-// timeline store (or storeOverride when already pinned by the caller), scoping
-// history to currentPools by pool UID / creation timestamp when available and
-// returning explicit unavailable/truncated coverage.
+// activity from the connection's timeline binding (or storeOverride when
+// pinned by the caller), propagating ctx, scoping history to currentPools by
+// pool UID / creation timestamp, and returning explicit unavailable/truncated
+// coverage. When allows is non-nil it filters events for per-user RBAC and
+// continues paging across dropped rows up to the bounded page cap so
+// unauthorized rows do not prematurely displace visible ones.
 func KarpenterPoolLaunchFailuresWithContext(
 	ctx context.Context,
 	cache *ResourceCache,
@@ -91,71 +80,57 @@ func KarpenterPoolLaunchFailuresWithContext(
 	if store == nil {
 		store = conn.TimelineStore()
 	}
+	if store == nil || internaltimeline.ObservationStart().IsZero() {
+		return nil, KarpenterLaunchFailureCoverage{}
+	}
+
+	queryCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
 
 	var events []timeline.TimelineEvent
 	var cov KarpenterLaunchFailureCoverage
-	if store != nil && !internaltimeline.ObservationStart().IsZero() {
-		queryCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		rows, err := store.Query(queryCtx, timeline.QueryOptions{
+	var untilSeq int64
+	for page := 0; page < karpenterLaunchFailureMaxPages; page++ {
+		opts := timeline.QueryOptions{
 			Kinds:            []string{karpenter.NodePoolKind, karpenter.NodeClaimKind},
 			IncludeManaged:   true,
 			IncludeK8sEvents: true,
 			ClusterContext:   clusterContext,
 			Since:            cutoff,
+			UntilSeq:         untilSeq,
 			Limit:            karpenterLaunchFailureQueryLimit + 1,
 			SequenceOrder:    timeline.SequenceOrderDescending,
-		})
+		}
+		rows, err := store.Query(queryCtx, opts)
 		if err != nil {
 			return nil, KarpenterLaunchFailureCoverage{Unavailable: true, Err: err}
 		}
-		if len(rows) > karpenterLaunchFailureQueryLimit {
-			cov.Truncated = true
+		hasMore := len(rows) > karpenterLaunchFailureQueryLimit
+		if hasMore {
 			rows = rows[:karpenterLaunchFailureQueryLimit]
 		}
-		for _, ev := range rows {
+		for i, ev := range rows {
 			if allows != nil && !allows(ev) {
 				continue
 			}
 			events = append(events, ev)
-		}
-	} else if evLister := cache.Events(); evLister != nil {
-		// Fallback for environments/tests without an active timeline store.
-		if k8sEvents, err := evLister.List(labels.Everything()); err == nil {
-			claimPools := liveNodeClaimPoolIndex(conn)
-			for _, ev := range k8sEvents {
-				if ev == nil {
-					continue
-				}
-				kind := ev.InvolvedObject.Kind
-				if kind != karpenter.NodePoolKind && kind != karpenter.NodeClaimKind {
-					continue
-				}
-				group := schema.FromAPIVersionAndKind(ev.InvolvedObject.APIVersion, kind).Group
-				if group != "" && group != karpenter.Group {
-					continue
-				}
-				ts := eventLastTime(ev)
-				if ts.IsZero() || ts.Before(cutoff) {
-					continue
-				}
-				te := timeline.NewK8sEventTimelineEvent(ev, nil)
-				if te.APIVersion == "" {
-					te.APIVersion = karpenter.APIVersionV1
-				}
-				if kind == karpenter.NodeClaimKind {
-					if poolRef, ok := claimPools[nodeClaimIndexKey(te.Name, te.UID)]; ok {
-						attachClaimPoolRef(&te, poolRef)
-					} else if poolRef, ok := claimPools[nodeClaimIndexKey(te.Name, "")]; ok {
-						attachClaimPoolRef(&te, poolRef)
-					}
-				}
-				if allows != nil && !allows(te) {
-					continue
-				}
-				events = append(events, te)
+			if len(events) >= karpenterLaunchFailureQueryLimit {
+				cov.Truncated = hasMore || i < len(rows)-1
+				break
 			}
 		}
+		if len(events) >= karpenterLaunchFailureQueryLimit || !hasMore || len(rows) == 0 {
+			if hasMore && len(events) >= karpenterLaunchFailureQueryLimit {
+				cov.Truncated = true
+			}
+			break
+		}
+		lastSeq := rows[len(rows)-1].Seq
+		if lastSeq <= 0 || (untilSeq > 0 && lastSeq >= untilSeq) || page == karpenterLaunchFailureMaxPages-1 {
+			cov.Truncated = true
+			break
+		}
+		untilSeq = lastSeq
 	}
 
 	if len(events) == 0 {
@@ -163,33 +138,6 @@ func KarpenterPoolLaunchFailuresWithContext(
 	}
 	records := capacitymodel.BuildActivityRecords(events)
 	return capacitymodel.SummarizePoolLaunchFailuresForPools(records, now, window, currentPools), cov
-}
-
-type claimPoolRef struct {
-	name string
-	uid  string
-}
-
-func attachClaimPoolRef(te *timeline.TimelineEvent, ref claimPoolRef) {
-	if ref.name == "" {
-		return
-	}
-	if te.Labels == nil {
-		te.Labels = map[string]string{}
-	}
-	te.Labels[karpenter.NodePoolLabelKey] = ref.name
-	if ref.uid != "" && te.Owner == nil {
-		te.Owner = &timeline.OwnerInfo{
-			Kind:       karpenter.NodePoolKind,
-			Name:       ref.name,
-			APIVersion: karpenter.APIVersionV1,
-			UID:        ref.uid,
-		}
-	}
-}
-
-func nodeClaimIndexKey(name, uid string) string {
-	return name + "\x00" + uid
 }
 
 func karpenterPoolIdentitiesFromInputs(inputs []capacitymodel.DemandPoolInput) map[string]capacitymodel.PoolIdentity {
@@ -242,66 +190,20 @@ func liveNodePoolIdentities(conn *Connection) map[string]capacitymodel.PoolIdent
 	return out
 }
 
-func liveNodeClaimPoolIndex(conn *Connection) map[string]claimPoolRef {
-	if conn == nil {
-		return nil
-	}
-	disc := conn.Discovery()
-	dyn := conn.DynamicResourceCache()
-	if disc == nil || dyn == nil {
-		return nil
-	}
-	claimGVR, ok := disc.GetGVRWithGroup(karpenter.NodeClaimKind, karpenter.Group)
-	if !ok || !dyn.IsSynced(claimGVR) {
-		return nil
-	}
-	claims, err := dyn.List(claimGVR, "")
-	if err != nil || len(claims) == 0 {
-		return nil
-	}
-	index := make(map[string]claimPoolRef, len(claims)*2)
-	for _, claim := range claims {
-		if claim == nil || claim.GetName() == "" {
-			continue
-		}
-		ref := claimPoolRef{name: claim.GetLabels()[karpenter.NodePoolLabelKey]}
-		for _, owner := range claim.GetOwnerReferences() {
-			if owner.Kind == karpenter.NodePoolKind && owner.Name != "" {
-				if ref.name == "" {
-					ref.name = owner.Name
-				}
-				if owner.Name == ref.name {
-					ref.uid = string(owner.UID)
-				}
-				break
-			}
-		}
-		if ref.name == "" {
-			continue
-		}
-		if uid := string(claim.GetUID()); uid != "" {
-			index[nodeClaimIndexKey(claim.GetName(), uid)] = ref
-		}
-		index[nodeClaimIndexKey(claim.GetName(), "")] = ref
-	}
-	return index
-}
-
-// MatchKarpenterProvisioning checks whether an unschedulable pod is waiting on
+// matchKarpenterProvisioning checks whether an unschedulable pod is waiting on
 // one or more existing Ready Karpenter NodePools:
 //   - Selector/affinity mismatch on existing nodes where Ready pool(s)
 //     affirmatively accept the pod's declared selectors, affinity, and taints.
 //   - Insufficient resource on existing nodes where every matching Ready
-//     NodePool has repeated launch failures applicable to the pod's capacity
-//     type constraints (never blaming one degraded pool when another eligible
-//     pool has no repeated failures).
+//     NodePool has repeated launch failures (never blaming one degraded pool
+//     when another eligible pool has no repeated failures).
 //
 // getFailures is invoked lazily only after a Ready pool matches the pod.
-func MatchKarpenterProvisioning(
+func matchKarpenterProvisioning(
 	pod *corev1.Pod,
 	reasons []SchedulingReason,
 	pools []capacitymodel.DemandPoolInput,
-	getFailures func() map[string]capacitymodel.PoolLaunchFailureSummary,
+	getFailures func() (map[string]capacitymodel.PoolLaunchFailureSummary, KarpenterLaunchFailureCoverage),
 ) *KarpenterPoolProvisioning {
 	if pod == nil || len(pools) == 0 || len(reasons) == 0 {
 		return nil
@@ -329,25 +231,25 @@ func MatchKarpenterProvisioning(
 	}
 
 	laterFilter := usesDefaultScheduler(pod) && hasLaterFilterReason(reasons)
-	allowedCT := podAllowedCapacityTypes(pod)
 	if hasSelector && !laterFilter {
-		matched := capacitymodel.MatchingReadyNodePools(pod, pools, true)
+		matched := capacitymodel.MatchingReadyNodePools(pod, pools)
 		if len(matched) == 0 {
 			return nil
 		}
 		var failures map[string]capacitymodel.PoolLaunchFailureSummary
+		var cov KarpenterLaunchFailureCoverage
 		if getFailures != nil {
-			failures = filterFailuresForCapacityTypes(getFailures(), allowedCT)
+			failures, cov = getFailures()
 		}
-		return buildKarpenterProvisioningMatch(matched, failures)
+		return buildKarpenterProvisioningMatch(matched, failures, cov)
 	}
 
 	if hasInsufficient && getFailures != nil {
-		matched := capacitymodel.MatchingReadyNodePools(pod, pools, true)
+		matched := capacitymodel.MatchingReadyNodePools(pod, pools)
 		if len(matched) == 0 {
 			return nil
 		}
-		failures := filterFailuresForCapacityTypes(getFailures(), allowedCT)
+		failures, cov := getFailures()
 		if len(failures) == 0 {
 			return nil
 		}
@@ -364,99 +266,21 @@ func MatchKarpenterProvisioning(
 		if failingCount == 0 || failingCount < len(matched) {
 			return nil
 		}
-		return buildKarpenterProvisioningMatch(matched, failures)
+		return buildKarpenterProvisioningMatch(matched, failures, cov)
 	}
 
 	return nil
 }
 
-func filterFailuresForCapacityTypes(
+func buildKarpenterProvisioningMatch(
+	pools []string,
 	failures map[string]capacitymodel.PoolLaunchFailureSummary,
-	allowed map[string]bool,
-) map[string]capacitymodel.PoolLaunchFailureSummary {
-	if len(failures) == 0 || len(allowed) == 0 {
-		return failures
+	cov KarpenterLaunchFailureCoverage,
+) *KarpenterPoolProvisioning {
+	prov := &KarpenterPoolProvisioning{
+		Pools:           append([]string(nil), pools...),
+		HistoryCoverage: cov,
 	}
-	out := make(map[string]capacitymodel.PoolLaunchFailureSummary, len(failures))
-	for poolName, summary := range failures {
-		if narrowed, ok := summary.FilterForCapacityTypes(allowed); ok {
-			out[poolName] = narrowed
-		}
-	}
-	return out
-}
-
-// podAllowedCapacityTypes returns the set of karpenter.sh/capacity-type values
-// allowed by pod when every satisfiable placement path restricts that label to
-// an explicit set of values (e.g. on-demand only). Returns nil when the pod
-// imposes no explicit capacity-type allow-list.
-func podAllowedCapacityTypes(pod *corev1.Pod) map[string]bool {
-	if pod == nil {
-		return nil
-	}
-	var allowed map[string]bool
-	if v, ok := pod.Spec.NodeSelector[karpenter.CapacityTypeLabelKey]; ok && v != "" {
-		allowed = map[string]bool{v: true}
-	}
-	if pod.Spec.Affinity == nil || pod.Spec.Affinity.NodeAffinity == nil ||
-		pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution == nil {
-		return allowed
-	}
-	terms := pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
-	if len(terms) == 0 {
-		return allowed
-	}
-	// NodeSelectorTerms are OR'd: capacity types are restricted by affinity only
-	// if EVERY term restricts karpenter.sh/capacity-type with In.
-	union := map[string]bool{}
-	for _, term := range terms {
-		var termSet map[string]bool
-		for _, expr := range term.MatchExpressions {
-			if expr.Key != karpenter.CapacityTypeLabelKey || expr.Operator != corev1.NodeSelectorOpIn {
-				continue
-			}
-			exprSet := make(map[string]bool, len(expr.Values))
-			for _, v := range expr.Values {
-				if v != "" {
-					exprSet[v] = true
-				}
-			}
-			if termSet == nil {
-				termSet = exprSet
-			} else {
-				for k := range termSet {
-					if !exprSet[k] {
-						delete(termSet, k)
-					}
-				}
-			}
-		}
-		if termSet == nil {
-			// This term does not constrain capacity-type, so affinity as a whole
-			// does not restrict it.
-			return allowed
-		}
-		for k := range termSet {
-			union[k] = true
-		}
-	}
-	if len(union) == 0 {
-		return allowed
-	}
-	if allowed == nil {
-		return union
-	}
-	intersected := map[string]bool{}
-	for k := range allowed {
-		if union[k] {
-			intersected[k] = true
-		}
-	}
-	return intersected
-}
-
-func buildKarpenterProvisioningMatch(pools []string, failures map[string]capacitymodel.PoolLaunchFailureSummary) *KarpenterPoolProvisioning {
-	prov := &KarpenterPoolProvisioning{Pools: append([]string(nil), pools...)}
 	for _, poolName := range pools {
 		summary, ok := failures[poolName]
 		if !ok || summary.TotalFailures == 0 {

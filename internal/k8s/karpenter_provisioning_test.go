@@ -298,9 +298,13 @@ func TestMatchKarpenterProvisioning_InsufficientResourceRequiresPinOrAllPoolsFai
 	}
 	reasons := []SchedulingReason{{Class: SchedInsufficientResource, Resource: "cpu", NodeCount: 4}}
 
+	getFailures := func() (map[string]capacitymodel.PoolLaunchFailureSummary, KarpenterLaunchFailureCoverage) {
+		return failures, KarpenterLaunchFailureCoverage{}
+	}
+
 	// Generic CPU pod with healthy core-on-demand available must NOT blame spot-flex.
 	genericPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "prod"}}
-	if got := MatchKarpenterProvisioning(genericPod, reasons, pools, func() map[string]capacitymodel.PoolLaunchFailureSummary { return failures }); got != nil {
+	if got := matchKarpenterProvisioning(genericPod, reasons, pools, getFailures); got != nil {
 		t.Fatalf("generic pod with healthy alternate pool got %+v, want nil", got)
 	}
 
@@ -309,7 +313,7 @@ func TestMatchKarpenterProvisioning_InsufficientResourceRequiresPinOrAllPoolsFai
 		ObjectMeta: metav1.ObjectMeta{Name: "spot-worker", Namespace: "prod"},
 		Spec:       corev1.PodSpec{NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "spot-flex"}},
 	}
-	got := MatchKarpenterProvisioning(pinnedPod, reasons, pools, func() map[string]capacitymodel.PoolLaunchFailureSummary { return failures })
+	got := matchKarpenterProvisioning(pinnedPod, reasons, pools, getFailures)
 	if got == nil || len(got.LaunchFailures) != 1 || got.LaunchFailures[0].PoolName != "spot-flex" {
 		t.Fatalf("pinned pod got %+v, want spot-flex launch failure", got)
 	}
@@ -330,7 +334,7 @@ func TestMatchKarpenterProvisioning_InsufficientResourceRequiresPinOrAllPoolsFai
 			}},
 		},
 	}
-	if got := MatchKarpenterProvisioning(existsPod, reasons, pools, func() map[string]capacitymodel.PoolLaunchFailureSummary { return failures }); got != nil {
+	if got := matchKarpenterProvisioning(existsPod, reasons, pools, getFailures); got != nil {
 		t.Fatalf("Exists pod with healthy alternate pool got %+v, want nil", got)
 	}
 	multiInPod := &corev1.Pod{
@@ -347,7 +351,7 @@ func TestMatchKarpenterProvisioning_InsufficientResourceRequiresPinOrAllPoolsFai
 			}},
 		},
 	}
-	if got := MatchKarpenterProvisioning(multiInPod, reasons, pools, func() map[string]capacitymodel.PoolLaunchFailureSummary { return failures }); got != nil {
+	if got := matchKarpenterProvisioning(multiInPod, reasons, pools, getFailures); got != nil {
 		t.Fatalf("multi-pool In pod with healthy alternate pool got %+v, want nil", got)
 	}
 }

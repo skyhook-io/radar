@@ -318,6 +318,12 @@ func DetectSchedulingProblems(cache *ResourceCache, namespace string) []Detectio
 	return DetectSchedulingProblemsWithNodes(cache, namespace, nil)
 }
 
+// DetectSchedulingProblemsWithContext behaves like DetectSchedulingProblems
+// while propagating ctx to any bounded timeline history query.
+func DetectSchedulingProblemsWithContext(ctx context.Context, cache *ResourceCache, namespace string) []Detection {
+	return detectSchedulingProblemsInScope(ctx, cache, namespace, nil, nil)
+}
+
 // DetectSchedulingProblemsWithNodes uses the optional fresh, authorized Node
 // inventory only to establish shared blockers. Cached facts can explain an
 // individual issue but cannot establish that no node in the cluster matches.
@@ -328,6 +334,10 @@ func DetectSchedulingProblemsWithNodes(cache *ResourceCache, namespace string, f
 // DetectSchedulingProblemsInScope shares request-scoped Karpenter pool and
 // launch-failure reads across per-namespace sweeps via scope.
 func DetectSchedulingProblemsInScope(cache *ResourceCache, namespace string, freshNodes func() []NodeFacts, scope *DetectScope) []Detection {
+	return detectSchedulingProblemsInScope(context.Background(), cache, namespace, freshNodes, scope)
+}
+
+func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, namespace string, freshNodes func() []NodeFacts, scope *DetectScope) []Detection {
 	if cache == nil {
 		return nil
 	}
@@ -337,40 +347,37 @@ func DetectSchedulingProblemsInScope(cache *ResourceCache, namespace string, fre
 	// Lazy (and shared across namespaces when scope is provided): most sweeps
 	// have zero unschedulable pods, and loading NodePools or activity history
 	// is only worth it once a candidate pod appears.
-	var loadedPools []capacitymodel.DemandPoolInput
-	poolsLoaded := false
-	karpenterPools := func() []capacitymodel.DemandPoolInput {
+	localMemo := map[string]any{}
+	memo := func(key string, fn func() any) any {
 		if scope != nil {
-			return scope.get("karpenter-demand-pools", func() any {
-				return karpenterDemandPoolInputs(cache)
-			}).([]capacitymodel.DemandPoolInput)
+			return scope.get(key, fn)
 		}
-		if !poolsLoaded {
-			loadedPools = karpenterDemandPoolInputs(cache)
-			poolsLoaded = true
+		if v, ok := localMemo[key]; ok {
+			return v
 		}
-		return loadedPools
+		v := fn()
+		localMemo[key] = v
+		return v
 	}
-	var loadedFailures map[string]capacitymodel.PoolLaunchFailureSummary
-	failuresLoaded := false
-	karpenterLaunchFailures := func() map[string]capacitymodel.PoolLaunchFailureSummary {
-		if scope != nil {
-			return scope.get("karpenter-launch-failures", func() any {
-				pools := karpenterPools()
-				if len(pools) == 0 {
-					return map[string]capacitymodel.PoolLaunchFailureSummary(nil)
-				}
-				summaries, _ := KarpenterPoolLaunchFailuresWithContext(context.Background(), cache, nil, now, capacitymodel.DefaultLaunchFailureWindow, karpenterPoolIdentitiesFromInputs(pools), nil)
-				return summaries
-			}).(map[string]capacitymodel.PoolLaunchFailureSummary)
-		}
-		if !failuresLoaded {
-			if pools := karpenterPools(); len(pools) > 0 {
-				loadedFailures, _ = KarpenterPoolLaunchFailuresWithContext(context.Background(), cache, nil, now, capacitymodel.DefaultLaunchFailureWindow, karpenterPoolIdentitiesFromInputs(pools), nil)
+	karpenterPools := func() []capacitymodel.DemandPoolInput {
+		return memo("karpenter-demand-pools", func() any {
+			return karpenterDemandPoolInputs(cache)
+		}).([]capacitymodel.DemandPoolInput)
+	}
+	type launchFailureSnapshot struct {
+		summaries map[string]capacitymodel.PoolLaunchFailureSummary
+		cov       KarpenterLaunchFailureCoverage
+	}
+	karpenterLaunchFailures := func() (map[string]capacitymodel.PoolLaunchFailureSummary, KarpenterLaunchFailureCoverage) {
+		snap := memo("karpenter-launch-failures", func() any {
+			pools := karpenterPools()
+			if len(pools) == 0 {
+				return launchFailureSnapshot{}
 			}
-			failuresLoaded = true
-		}
-		return loadedFailures
+			summaries, cov := KarpenterPoolLaunchFailuresWithContext(ctx, cache, nil, now, capacitymodel.DefaultLaunchFailureWindow, karpenterPoolIdentitiesFromInputs(pools), nil)
+			return launchFailureSnapshot{summaries: summaries, cov: cov}
+		}).(launchFailureSnapshot)
+		return snap.summaries, snap.cov
 	}
 
 	for _, pods := range listPodsByNamespace(cache, namespace) {
@@ -400,7 +407,7 @@ func DetectSchedulingProblemsInScope(cache *ResourceCache, namespace string, fre
 			pools := karpenterPools()
 			var karpenterProv *KarpenterPoolProvisioning
 			if vol == nil && len(pools) > 0 {
-				karpenterProv = MatchKarpenterProvisioning(pod, reasons, pools, karpenterLaunchFailures)
+				karpenterProv = matchKarpenterProvisioning(pod, reasons, pools, karpenterLaunchFailures)
 			}
 			detection := Detection{
 				Kind:                       "Pod",

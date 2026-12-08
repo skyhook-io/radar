@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -19,7 +18,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 
 	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
@@ -34,12 +32,10 @@ import (
 	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
-	"github.com/skyhook-io/radar/pkg/karpenter"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/probe"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 	"github.com/skyhook-io/radar/pkg/resourceid"
-	"github.com/skyhook-io/radar/pkg/timeline"
 )
 
 // diagnoseCommonInput is the non-mutating diagnose contract shared by both MCP
@@ -230,12 +226,11 @@ const maxDiagnoseCapacityFailureEvents = 8
 
 type diagnoseCapacityProvisioning struct {
 	TargetPools           []string                       `json:"targetPools"`
-	LaunchFailures        []diagnosePoolLaunchFailure    `json:"launchFailures,omitempty"`
+	Pools                 []diagnosePoolLaunchFailure    `json:"pools,omitempty"`
 	RecentEvents          []diagnoseCapacityFailureEvent `json:"recentEvents,omitempty"`
 	RecentEventsTruncated bool                           `json:"recentEventsTruncated,omitempty"`
 	HistoryUnavailable    string                         `json:"historyUnavailable,omitempty"`
 	HistoryTruncated      bool                           `json:"historyTruncated,omitempty"`
-	ActivityLink          string                         `json:"activityLink,omitempty"`
 }
 
 type diagnosePoolLaunchFailure struct {
@@ -888,19 +883,14 @@ func textContainsDNSSymptom(text string) bool {
 		strings.Contains(low, "lookup ") && strings.Contains(low, ".svc")
 }
 
-// startupBlockersForWorkload runs the pre-Running detectors over the namespace
-// and keeps the rows relevant to THIS workload: its own pods (bind-time /
-// post-bind) and admission FailedCreate on the workload or its ReplicaSet.
-// Namespace-scoped findings that aren't tied to this workload (the prior
-// blanket "any ResourceQuota" case) are deliberately excluded — attaching a
-// namespace's quota state to an unrelated workload over-attributes failures.
-func startupBlockersForWorkload(cache *k8s.ResourceCache, kind, group, namespace, name string, pods []*corev1.Pod) []startupBlocker {
-	blockers, _ := startupBlockersAndProvisioning(context.Background(), cache, kind, group, namespace, name, pods)
-	return blockers
-}
-
+// startupBlockersAndProvisioning runs the pre-Running detectors over the
+// namespace and keeps the rows relevant to THIS workload: its own pods
+// (bind-time / post-bind) and admission FailedCreate on the workload or its
+// ReplicaSet. Any verified Karpenter provisioning matches are projected into a
+// bounded capacityProvisioning payload using the exact same authorized pool
+// summaries that informed the blockers.
 func startupBlockersAndProvisioning(ctx context.Context, cache *k8s.ResourceCache, kind, group, namespace, name string, pods []*corev1.Pod) ([]startupBlocker, *diagnoseCapacityProvisioning) {
-	all := k8s.DetectSchedulingProblems(cache, namespace)
+	all := k8s.DetectSchedulingProblemsWithContext(ctx, cache, namespace)
 	all = append(all, k8s.DetectAdmissionProblems(cache, namespace)...)
 	all = append(all, k8s.DetectPostBindProblems(cache, namespace)...)
 	if len(all) == 0 {
@@ -915,7 +905,7 @@ func startupBlockersAndProvisioning(ctx context.Context, cache *k8s.ResourceCach
 	canReadEvidence := issueEvidenceAccess(ctx)
 
 	var out []startupBlocker
-	targetPoolSet := map[string]bool{}
+	var verifiedProvisionings []*k8s.KarpenterPoolProvisioning
 	for _, p := range all {
 		problemGroup := p.Group
 		if problemGroup == "" {
@@ -945,12 +935,8 @@ func startupBlockersAndProvisioning(ctx context.Context, cache *k8s.ResourceCach
 				continue
 			}
 		}
-		if p.KarpenterPoolProvisioning != nil {
-			for _, poolName := range p.KarpenterPoolProvisioning.Pools {
-				if poolName != "" {
-					targetPoolSet[poolName] = true
-				}
-			}
+		if p.KarpenterPoolProvisioning != nil && len(p.KarpenterPoolProvisioning.Pools) > 0 {
+			verifiedProvisionings = append(verifiedProvisionings, p.KarpenterPoolProvisioning)
 		}
 		out = append(out, startupBlocker{
 			Kind:     p.Kind,
@@ -962,14 +948,40 @@ func startupBlockersAndProvisioning(ctx context.Context, cache *k8s.ResourceCach
 			Action:   p.Action,
 		})
 	}
-	if len(targetPoolSet) == 0 {
+	if len(verifiedProvisionings) == 0 {
 		return out, nil
 	}
-	return out, capacityProvisioningForDiagnose(ctx, cache, targetPoolSet)
+	return out, projectCapacityProvisioningForDiagnose(verifiedProvisionings)
 }
 
-func capacityProvisioningForDiagnose(ctx context.Context, cache *k8s.ResourceCache, targetPoolSet map[string]bool) *diagnoseCapacityProvisioning {
-	if !canReadInNamespace(ctx, karpenter.Group, "nodepools", "", "list") {
+func projectCapacityProvisioningForDiagnose(provisionings []*k8s.KarpenterPoolProvisioning) *diagnoseCapacityProvisioning {
+	targetPoolSet := map[string]bool{}
+	failuresByPool := map[string]capacitymodel.PoolLaunchFailureSummary{}
+	var cov k8s.KarpenterLaunchFailureCoverage
+	for _, prov := range provisionings {
+		for _, poolName := range prov.Pools {
+			if poolName != "" {
+				targetPoolSet[poolName] = true
+			}
+		}
+		for _, summary := range prov.LaunchFailures {
+			if summary.PoolName != "" && summary.TotalFailures > 0 {
+				if _, exists := failuresByPool[summary.PoolName]; !exists {
+					failuresByPool[summary.PoolName] = summary
+				}
+			}
+		}
+		if prov.HistoryCoverage.Unavailable {
+			cov.Unavailable = true
+			if cov.Err == nil && prov.HistoryCoverage.Err != nil {
+				cov.Err = prov.HistoryCoverage.Err
+			}
+		}
+		if prov.HistoryCoverage.Truncated {
+			cov.Truncated = true
+		}
+	}
+	if len(targetPoolSet) == 0 {
 		return nil
 	}
 	targetPools := make([]string, 0, len(targetPoolSet))
@@ -978,44 +990,25 @@ func capacityProvisioningForDiagnose(ctx context.Context, cache *k8s.ResourceCac
 	}
 	sort.Strings(targetPools)
 
-	claimAllowed := canReadInNamespace(ctx, karpenter.Group, "nodeclaims", "", "list")
-	clusterEventsAllowed := canReadInNamespace(ctx, "", "events", "", "list")
-	allows := func(ev timeline.TimelineEvent) bool {
-		group := schema.FromAPIVersionAndKind(ev.APIVersion, ev.Kind).Group
-		switch {
-		case ev.Kind == karpenter.NodePoolKind && group == karpenter.Group:
-		case ev.Kind == karpenter.NodeClaimKind && group == karpenter.Group:
-			if !claimAllowed {
-				return false
-			}
-		default:
-			return false
-		}
-		if ev.Source == timeline.SourceK8sEvent && !clusterEventsAllowed && !canReadInNamespace(ctx, "", "events", ev.Namespace, "list") {
-			return false
-		}
-		return true
-	}
-
-	failures, cov := k8s.KarpenterPoolLaunchFailuresWithContext(ctx, cache, nil, time.Now().UTC(), capacitymodel.DefaultLaunchFailureWindow, nil, allows)
 	out := &diagnoseCapacityProvisioning{
 		TargetPools:      targetPools,
 		HistoryTruncated: cov.Truncated,
 	}
 	if cov.Unavailable {
 		if cov.Err != nil {
-			out.HistoryUnavailable = cov.Err.Error()
+			log.Printf("[mcp] karpenter launch failure history query failed: %v", cov.Err)
+			out.HistoryUnavailable = "timeline_query_failed"
 		} else {
-			out.HistoryUnavailable = "timeline history unavailable"
+			out.HistoryUnavailable = "timeline_unavailable"
 		}
 	}
 	var allEvents []diagnoseCapacityFailureEvent
 	for _, poolName := range targetPools {
-		summary, ok := failures[poolName]
+		summary, ok := failuresByPool[poolName]
 		if !ok || summary.TotalFailures == 0 {
 			continue
 		}
-		out.LaunchFailures = append(out.LaunchFailures, diagnosePoolLaunchFailure{
+		out.Pools = append(out.Pools, diagnosePoolLaunchFailure{
 			Pool:              summary.PoolName,
 			TotalFailures:     summary.TotalFailures,
 			LaunchFailures:    summary.LaunchFailures,
@@ -1048,13 +1041,6 @@ func capacityProvisioningForDiagnose(ctx context.Context, cache *k8s.ResourceCac
 		out.RecentEventsTruncated = true
 	}
 	out.RecentEvents = allEvents
-	if canReadInNamespace(ctx, "", "nodes", "", "list") {
-		if len(out.TargetPools) == 1 {
-			out.ActivityLink = "/capacity/activity?pool=" + url.QueryEscape(out.TargetPools[0])
-		} else {
-			out.ActivityLink = "/capacity/activity"
-		}
-	}
 	return out
 }
 

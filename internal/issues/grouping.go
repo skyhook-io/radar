@@ -463,19 +463,7 @@ func membersAgreeOnKarpenterProvisioning(members []Issue) bool {
 		if (first == nil) != (other == nil) {
 			return false
 		}
-		if first != nil && (first.Message != other.Message || !sameRefs(first.Refs, other.Refs)) {
-			return false
-		}
-	}
-	return true
-}
-
-func sameRefs(a, b []Ref) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
+		if first != nil && (first.Message != other.Message || !slices.Equal(first.Refs, other.Refs)) {
 			return false
 		}
 	}

@@ -81,6 +81,7 @@ export interface CapacityIssueAction {
 export function capacityActionForIssue(
   issue: Issue,
   hasKarpenter: boolean,
+  canViewActivity = true,
 ): CapacityIssueAction | null {
   if (!hasKarpenter) return null;
   // (1) A NodePool-subject issue (not ready, limit pressure, …) → its pool detail.
@@ -92,24 +93,28 @@ export function capacityActionForIssue(
   }
   // (2) An unschedulable pod/workload waiting on Ready Karpenter NodePool(s) →
   // Capacity Activity filtered to that pool so launch failures are one click away.
-  const provisioningFact = issue.diagnostic_context?.facts?.find(
-    (fact) => fact.type === "karpenter_pool_provisioning",
-  );
-  if (provisioningFact) {
-    const pools = (provisioningFact.refs ?? []).filter(
-      (ref) => ref.kind === "NodePool" && ref.group === "karpenter.sh" && ref.name,
+  // Activity requires node visibility; when denied, omit the Activity shortcut
+  // without hiding Pool detail or Demand links.
+  if (canViewActivity) {
+    const provisioningFact = issue.diagnostic_context?.facts?.find(
+      (fact) => fact.type === "karpenter_pool_provisioning",
     );
-    if (pools.length === 1) {
-      return {
-        href: `/capacity/activity?pool=${encodeURIComponent(pools[0].name)}`,
-        label: "View pool activity →",
-      };
-    }
-    if (pools.length > 1) {
-      return {
-        href: "/capacity/activity",
-        label: "View pool activity →",
-      };
+    if (provisioningFact) {
+      const pools = (provisioningFact.refs ?? []).filter(
+        (ref) => ref.kind === "NodePool" && ref.group === "karpenter.sh" && ref.name,
+      );
+      if (pools.length === 1) {
+        return {
+          href: `/capacity/activity?pool=${encodeURIComponent(pools[0].name)}`,
+          label: "View pool activity →",
+        };
+      }
+      if (pools.length > 1) {
+        return {
+          href: "/capacity/activity",
+          label: "View pool activity →",
+        };
+      }
     }
   }
   // (3) A pod the backend flagged as requiring a Karpenter NodePool → the Demand
@@ -142,13 +147,6 @@ export function capacityActionForIssue(
     return { href: "/capacity/demand", label: "View in Capacity →" };
   }
   return null;
-}
-
-export function capacityHrefForIssue(
-  issue: Issue,
-  hasKarpenter: boolean,
-): string | null {
-  return capacityActionForIssue(issue, hasKarpenter)?.href ?? null;
 }
 
 /**
@@ -284,7 +282,6 @@ export function IssuesPane({
   const canListNodes = capabilities.resources?.nodes !== false;
   const hasKarpenter =
     !capacityDisabled &&
-    canListNodes &&
     karpenterCapacityAvailable(capabilities.karpenter, apiResources.data);
   const [severityFilter, setSeverityFilter] = useState<Set<IssueSeverity>>(
     new Set(),
@@ -662,7 +659,7 @@ export function IssuesPane({
           }
           onVisibleIssuesChange={rowNotes.onVisibleIssuesChange}
           renderActions={({ issue, open }) => {
-            const capacityAction = capacityActionForIssue(issue, hasKarpenter);
+            const capacityAction = capacityActionForIssue(issue, hasKarpenter, canListNodes);
             return (
               <div className="flex items-center gap-2">
                 {/* Only on the open issue: a link icon on every row would be noise. */}

@@ -2684,7 +2684,7 @@ describe("CapacityOverview repeated launch-failure warning signal", () => {
             code: "pool_launches_failing",
             count: 1,
             highestSeverity: "warning",
-            detail: "VcpuLimitExceeded ×4",
+            reasons: [{ code: "VcpuLimitExceeded", count: 4 }],
             pools: [gpuPoolRef],
             truncated: false,
           },
