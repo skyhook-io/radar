@@ -133,6 +133,8 @@ export interface Capabilities {
   podDebugImage?: string
   podDebug?: boolean
   exec: boolean           // Terminal feature (pods/exec)
+  /** Whether the node terminal can run (its debug pod lives in default). Constrained impersonation only; absent means it follows exec. */
+  nodeDebug?: boolean
   localTerminal: boolean  // Local terminal available (not in-cluster, not disabled)
   /** Shell family where a hand-off command runs; absent from older Radars. */
   localShell?: 'powershell' | 'posix'

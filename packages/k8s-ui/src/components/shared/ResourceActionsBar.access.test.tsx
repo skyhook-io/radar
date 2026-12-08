@@ -185,3 +185,27 @@ describe('Workload actions the ceiling refuses', () => {
     cleanup()
   })
 })
+
+describe('Node debug shell', () => {
+  const node = { apiVersion: 'v1', kind: 'Node', metadata: { name: 'n1' }, spec: {} }
+  const shell = (container: HTMLElement) => [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Debug Shell'))
+  const mountNode = (extra: Record<string, unknown>) => mount({ kind: 'nodes', namespace: '', data: node, extra: { onOpenNodeTerminal: vi.fn(), ...extra } })
+
+  it('follows exec when Radar sends no node-debug answer (older Radar or legacy mode)', () => {
+    const shown = mountNode({ canExec: true })
+    expect(shell(shown.container)).toBeTruthy()
+    shown.cleanup()
+    const hidden = mountNode({ canExec: false })
+    expect(shell(hidden.container)).toBeUndefined()
+    hidden.cleanup()
+  })
+
+  it('follows the node-debug answer over exec', () => {
+    const granted = mountNode({ canExec: false, canOpenNodeTerminal: true })
+    expect(shell(granted.container)).toBeTruthy()
+    granted.cleanup()
+    const refused = mountNode({ canExec: true, canOpenNodeTerminal: false })
+    expect(shell(refused.container)).toBeUndefined()
+    refused.cleanup()
+  })
+})

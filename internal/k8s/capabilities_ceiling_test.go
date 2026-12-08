@@ -93,13 +93,38 @@ func TestUserCapabilitiesLegacyIgnoreCeiling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !caps.WorkloadWrites.Deployments || !caps.Exec || !caps.NodeWrite || caps.Reasons != nil {
+	if !caps.WorkloadWrites.Deployments || !caps.Exec || !caps.NodeWrite || caps.Reasons != nil || caps.NodeDebug != nil {
 		t.Fatalf("legacy caps = deployments %v exec %v nodes %v reasons %v", caps.WorkloadWrites.Deployments, caps.Exec, caps.NodeWrite, caps.Reasons)
 	}
 	for _, g := range groups() {
 		if slices.Contains(g, "system:authenticated") {
 			t.Fatalf("legacy SAR groups changed: %v", g)
 		}
+	}
+}
+
+func TestUserCapabilitiesNodeDebugFollowsItsGrant(t *testing.T) {
+	setConstrained(t)
+	admin := map[string]bool{"create pods *": true, "create pods/exec *": true}
+	installReviewServer(t, admin, map[string]bool{"create pods default": true, "create pods/exec default": true})
+	caps, err := CheckCapabilitiesForUser(t.Context(), "alice", []string{"devs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caps.Exec || caps.NodeDebug == nil || !*caps.NodeDebug {
+		t.Fatalf("node-debug alone: exec %v nodeDebug %v, want the node terminal without cluster-wide exec", caps.Exec, caps.NodeDebug)
+	}
+	if _, ok := caps.Reasons["nodeDebug"]; ok {
+		t.Fatalf("an allowed node terminal has no reason: %v", caps.Reasons)
+	}
+
+	installReviewServer(t, admin, map[string]bool{"create pods/exec default": true})
+	caps, err = CheckCapabilitiesForUser(t.Context(), "carol", []string{"devs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caps.NodeDebug == nil || *caps.NodeDebug || caps.Reasons["nodeDebug"] != ReasonRadarCeiling || caps.Needs["nodeDebug"].String() != "node-debug" {
+		t.Fatalf("shell in default without node-debug: nodeDebug %v reason %q need %q", caps.NodeDebug, caps.Reasons["nodeDebug"], caps.Needs["nodeDebug"].String())
 	}
 }
 

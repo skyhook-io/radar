@@ -100,6 +100,8 @@ interface ResourceActionsBarProps {
 
   // Capabilities (injected by platform)
   canExec?: boolean
+  /** Whether the node terminal can run; follows canExec when absent. */
+  canOpenNodeTerminal?: boolean
   canViewLogs?: boolean
   canPortForward?: boolean
 
@@ -257,7 +259,7 @@ export function ResourceActionsBar({
   resource, data, leadingActions, onClose, hideLogs, compact, showYaml, onToggleYaml,
   onCompareTo,
   onCompareAcrossClusters,
-  canExec, canViewLogs, canPortForward,
+  canExec, canOpenNodeTerminal, canViewLogs, canPortForward,
   onOpenTerminal, onOpenLogs: openLogs, onOpenWorkloadLogs: openWorkloadLogs, replicaSetLogs, onCopyCommand,
   renderPortForward,
   onDelete, isDeleting, deleteAccess, impersonation, capabilityReasons, capabilityNeeds, workloadActionAccess, onDeletePreviewOpenChange, cascadeDetail, cascadeDependents, cascadeLoading, cascadeRootResolved, cascadePreviewFailed,
@@ -593,7 +595,7 @@ export function ResourceActionsBar({
       {/* Node actions */}
       {kind === 'nodes' && isCoreNode(data) && (
         <>
-          {canExec && onOpenNodeTerminal && (
+          {(canOpenNodeTerminal ?? canExec) && onOpenNodeTerminal && (
             <button
               onClick={() => onOpenNodeTerminal({ nodeName: resource.name })}
               className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium btn-brand-muted rounded-lg"

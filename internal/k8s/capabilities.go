@@ -157,6 +157,10 @@ type Capabilities struct {
 	// Impersonation reports how Radar impersonates users; omitted when it
 	// doesn't impersonate (sign-in off, or user-token mode).
 	Impersonation *ImpersonationCapability `json:"impersonation,omitempty"`
+	// NodeDebug is whether the node terminal can run: Radar creates its debug
+	// pod in default and execs into it. Constrained impersonation only; absent
+	// otherwise, where the node terminal follows exec.
+	NodeDebug *bool `json:"nodeDebug,omitempty"`
 	// Reasons says why each false capability above is false, keyed by its
 	// JSON name ("exec", "workloadWrites.deployments"). Constrained
 	// impersonation only; a false capability with no entry is the user's own
@@ -918,6 +922,7 @@ func (state *permissionState) checkCapabilitiesForUser(conn *Connection, fallbac
 
 	type capCheck struct {
 		key               string
+		namespace         string
 		group             string
 		resource          string
 		verb              string
@@ -937,6 +942,14 @@ func (state *permissionState) checkCapabilitiesForUser(conn *Connection, fallbac
 	}
 	for _, w := range workloadWriteChecks {
 		checks = append(checks, capCheck{key: w.key, group: w.group, resource: w.resource, verb: w.verb, result: w.permission(&caps.WorkloadWrites)})
+	}
+	var nodeDebugPods, nodeDebugExec bool
+	if pkgauth.ConstrainedImpersonation() && !disableExec {
+		caps.NodeDebug = new(bool)
+		checks = append(checks,
+			capCheck{key: "nodeDebug", namespace: nodeDebugNamespace, resource: "pods", verb: "create", result: &nodeDebugPods},
+			capCheck{key: "nodeDebug", namespace: nodeDebugNamespace, resource: "pods/exec", verb: "create", result: &nodeDebugExec},
+		)
 	}
 
 	ttl := userCapabilitiesTTL
@@ -961,7 +974,7 @@ func (state *permissionState) checkCapabilitiesForUser(conn *Connection, fallbac
 	for i, check := range checks {
 		go func(i int, c capCheck) {
 			defer wg.Done()
-			allowed, apiErr, reason := decideAs(checkCtx, conn, k8sClient, username, groups, "", c.group, c.resource, c.verb)
+			allowed, apiErr, reason := decideAs(checkCtx, conn, k8sClient, username, groups, c.namespace, c.group, c.resource, c.verb)
 			if allowed {
 				*c.result = true
 				return
@@ -990,9 +1003,18 @@ func (state *permissionState) checkCapabilitiesForUser(conn *Connection, fallbac
 		for i, c := range checks {
 			if !*c.result && reasons[i] != "" {
 				caps.Reasons[c.key] = reasons[i]
+				if c.key == "nodeDebug" {
+					if reasons[i] == ReasonRadarCeiling {
+						addNeed(&caps.Needs, c.key, need("", CapabilityNodeDebug))
+					}
+					continue
+				}
 				addCeilingNeed(&caps.Needs, c.key, reasons[i], "", c.group, c.resource, c.verb)
 			}
 		}
+	}
+	if caps.NodeDebug != nil {
+		*caps.NodeDebug = nodeDebugPods && nodeDebugExec
 	}
 
 	if disableHelmWrite {
@@ -2337,6 +2359,14 @@ func addCeilingNeed(needs *map[string]CeilingNeed, key string, reason AccessReas
 	if !ok || (namespace == "" && !slices.Contains(need.Capabilities, string(CapabilityNodes))) {
 		return
 	}
+	addNeed(needs, key, need)
+}
+
+// nodeDebugNamespace is where k8score.CreateNodeDebugPod creates node debug
+// pods, and where the chart binds node-debug.
+const nodeDebugNamespace = "default"
+
+func addNeed(needs *map[string]CeilingNeed, key string, need CeilingNeed) {
 	if *needs == nil {
 		*needs = map[string]CeilingNeed{}
 	}

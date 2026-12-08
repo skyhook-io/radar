@@ -386,7 +386,7 @@ function useActionsBarProps(
 ) {
   const [deletePreviewOpen, setDeletePreviewOpen] = useState(false)
   const { showCopied } = useToast()
-  const { features, impersonation } = useCapabilitiesContext()
+  const { features, impersonation, nodeDebug } = useCapabilitiesContext()
   const openTerminal = useOpenTerminal()
   const openLogs = useOpenLogs()
   const openWorkloadLogs = useOpenWorkloadLogs()
@@ -503,6 +503,7 @@ function useActionsBarProps(
 
   return {
     canExec,
+    canOpenNodeTerminal: nodeDebug,
     canViewLogs,
     canPortForward: showPortForward,
     onOpenTerminal: openTerminal,
