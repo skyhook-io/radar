@@ -22,11 +22,14 @@ import (
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/gitops"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 const sveltosResumePath = "/api/sveltos/clusterprofiles/_/platform/resume"
 const sveltosPausePath = "/api/sveltos/clusterprofiles/_/platform/pause"
 const sveltosReviewedVersion = `{"resourceVersion":"7"}`
+const sveltosProfileChanged = "the profile changed since you opened it; review it again"
 
 var sveltosClusterProfileTestGVR = schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clusterprofiles"}
 
@@ -39,8 +42,8 @@ func sveltosPauseTestServer(t *testing.T, config Config, objs ...runtime.Object)
 		profileGVR:                   "ProfileList",
 	}, objs...)
 	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
-		{Group: profileGVR.Group, Version: profileGVR.Version, Kind: "ClusterProfile", Name: "clusterprofiles", IsCRD: true, Verbs: []string{"get", "list"}},
-		{Group: profileGVR.Group, Version: profileGVR.Version, Kind: "Profile", Name: "profiles", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list"}},
+		{Group: profileGVR.Group, Version: profileGVR.Version, Kind: "ClusterProfile", Name: "clusterprofiles", IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+		{Group: profileGVR.Group, Version: profileGVR.Version, Kind: "Profile", Name: "profiles", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -67,18 +70,22 @@ func TestSveltosProfilePauseAndResume(t *testing.T) {
 			path := "/api/sveltos/" + scope.plural + "/" + scope.segment + "/platform/"
 			objs := dyn.Resource(sveltosClusterProfileTestGVR.GroupVersion().WithResource(scope.plural)).Namespace(scope.namespace)
 			for _, step := range []struct {
-				verb   string
-				paused bool
-				value  any
+				verb       string
+				paused     bool
+				pauseState sveltos.PauseState
+				value      any
 			}{
-				{verb: "pause", paused: true, value: "true"},
-				{verb: "resume", paused: false, value: nil},
+				{
+					verb: "pause", paused: true, value: "true",
+					pauseState: map[string]sveltos.PauseState{"ClusterProfile": sveltos.PauseRequested, "Profile": sveltos.PausePaused}[scope.kind],
+				},
+				{verb: "resume", paused: false, pauseState: sveltos.PauseActive, value: nil},
 			} {
 				dyn.ClearActions()
 				rec := serve(srv, http.MethodPost, path+step.verb, sveltosReviewedVersion)
 				var resp sveltosProfilePauseResponse
 				err := json.Unmarshal(rec.Body.Bytes(), &resp)
-				if rec.Code != http.StatusOK || err != nil || resp.Paused != step.paused || resp.ResourceVersion != "7" {
+				if rec.Code != http.StatusOK || err != nil || resp.Paused != step.paused || resp.PauseAnnotationPresent != step.paused || resp.PauseState != step.pauseState || resp.ResourceVersion != "7" {
 					t.Fatalf("%s: %d %s (%v)", step.verb, rec.Code, rec.Body, err)
 				}
 				actions := dyn.Actions()
@@ -180,19 +187,26 @@ func TestSveltosProfilePausePreconditions(t *testing.T) {
 
 func TestSveltosProfilePauseErrors(t *testing.T) {
 	resource := sveltosClusterProfileTestGVR.GroupResource()
+	vapErr := apierrors.NewForbidden(resource, "platform", errors.New(`ValidatingAdmissionPolicy 'freeze' with binding 'freeze' denied request: frozen`))
+	vapErr.ErrStatus.Reason, vapErr.ErrStatus.Code = metav1.StatusReasonInvalid, http.StatusUnprocessableEntity
 	for _, tc := range []struct {
 		name, verb string
 		err        error
 		want       int
+		wantCode   string
 	}{
-		{"gone", "get", apierrors.NewNotFound(resource, "platform"), 404},
-		{"forbidden to read", "get", apierrors.NewForbidden(resource, "platform", nil), 403},
-		{"conflict on read", "get", apierrors.NewConflict(resource, "platform", nil), 409},
-		{"connection failed", "get", apierrors.NewServiceUnavailable("apiserver restarting"), 503},
-		{"read timed out", "get", apierrors.NewTimeoutError("slow", 1), 503},
-		{"unexpected read failure", "get", apierrors.NewInternalError(errors.New("bad response")), 500},
-		{"edit racing the patch", "patch", apierrors.NewConflict(resource, "platform", nil), 409},
-		{"unexpected patch failure", "patch", errors.New("storage failure"), 500},
+		{"gone", "get", apierrors.NewNotFound(resource, "platform"), 404, ""},
+		{"rbac forbidden to read", "get", apierrors.NewForbidden(resource, "platform", errors.New(`User "alice" cannot get resource "clusterprofiles" in API group "config.projectsveltos.io" at the cluster scope`)), 403, "rbac_denied"},
+		{"rbac forbidden to patch", "patch", apierrors.NewForbidden(resource, "platform", errors.New(`User "alice" cannot patch resource "clusterprofiles" in API group "config.projectsveltos.io" at the cluster scope`)), 403, "rbac_denied"},
+		{"admission webhook denial", "patch", apierrors.NewForbidden(resource, "platform", errors.New(`admission webhook "kyverno.svc" denied the request: change freeze`)), 403, "admission_denied"},
+		{"validating admission policy 422", "patch", vapErr, 403, "admission_denied"},
+		{"non-admission 422 invalid", "patch", apierrors.NewInvalid(schema.GroupKind{Group: gitops.SveltosConfigGroup, Kind: "ClusterProfile"}, "platform", nil), 422, ""},
+		{"conflict on read", "get", apierrors.NewConflict(resource, "platform", nil), 409, ""},
+		{"connection failed", "get", apierrors.NewServiceUnavailable("apiserver restarting"), 503, ""},
+		{"read timed out", "get", apierrors.NewTimeoutError("slow", 1), 503, ""},
+		{"unexpected read failure", "get", apierrors.NewInternalError(errors.New("bad response")), 500, ""},
+		{"edit racing the patch", "patch", apierrors.NewConflict(resource, "platform", nil), 409, ""},
+		{"unexpected patch failure", "patch", errors.New("storage failure"), 500, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profile := cnpgObj("config.projectsveltos.io/v1beta1", "ClusterProfile", "", "platform", nil, nil)
@@ -204,6 +218,16 @@ func TestSveltosProfilePauseErrors(t *testing.T) {
 			rec := serve(srv, http.MethodPost, sveltosPausePath, sveltosReviewedVersion)
 			if rec.Code != tc.want {
 				t.Fatalf("status = %d, want %d: %s", rec.Code, tc.want, rec.Body)
+			}
+			var body map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("invalid json error body %q: %v", rec.Body.String(), err)
+			}
+			if tc.wantCode != "" && body["error_code"] != tc.wantCode {
+				t.Fatalf("error_code = %v, want %q: %s", body["error_code"], tc.wantCode, rec.Body)
+			}
+			if tc.wantCode == "rbac_denied" && (body["verb"] != tc.verb || body["resource"] != "clusterprofiles" || body["group"] != gitops.SveltosConfigGroup) {
+				t.Fatalf("rbac_denied fields = %v", body)
 			}
 			if tc.name == "conflict on read" && !strings.Contains(rec.Body.String(), sveltosProfileChanged) {
 				t.Fatalf("body = %q, want %q", rec.Body.String(), sveltosProfileChanged)
@@ -230,7 +254,8 @@ func TestSveltosProfilePauseUsesCallerAccess(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				if r.Method == http.MethodPatch {
 					if deny {
-						status := apierrors.NewForbidden(sveltosClusterProfileTestGVR.GroupResource(), "platform", nil).ErrStatus
+						status := apierrors.NewForbidden(sveltosClusterProfileTestGVR.GroupResource(), "platform", errors.New(`User "alice" cannot patch resource "clusterprofiles" in API group "config.projectsveltos.io" at the cluster scope`)).ErrStatus
+						status.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}
 						w.WriteHeader(http.StatusForbidden)
 						_ = json.NewEncoder(w).Encode(status)
 						return
@@ -252,12 +277,14 @@ func TestSveltosProfilePauseUsesCallerAccess(t *testing.T) {
 			router.ServeHTTP(rec, req)
 
 			if deny {
-				if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "no access to change") {
-					t.Fatalf("status = %d, want patch denial: %s", rec.Code, rec.Body)
+				var body map[string]any
+				_ = json.Unmarshal(rec.Body.Bytes(), &body)
+				if rec.Code != http.StatusForbidden || body["error_code"] != "rbac_denied" || body["verb"] != "patch" {
+					t.Fatalf("status = %d, want rbac_denied patch denial: %s", rec.Code, rec.Body)
 				}
 			} else {
 				var resp sveltosProfilePauseResponse
-				if err := json.Unmarshal(rec.Body.Bytes(), &resp); rec.Code != http.StatusOK || err != nil || resp.ResourceVersion != "8" || !resp.Paused {
+				if err := json.Unmarshal(rec.Body.Bytes(), &resp); rec.Code != http.StatusOK || err != nil || resp.ResourceVersion != "8" || !resp.Paused || !resp.PauseAnnotationPresent || resp.PauseState != sveltos.PauseRequested {
 					t.Fatalf("status = %d, response = %s (%v)", rec.Code, rec.Body, err)
 				}
 			}
@@ -310,5 +337,93 @@ func TestSveltosProfilePauseRefusesOutsideNamespacePin(t *testing.T) {
 	assertOutsidePin(t, rec.Result(), rec.Body.String())
 	if len(dyn.Actions()) != 0 {
 		t.Fatalf("profile outside the pin reached Kubernetes: %v", dyn.Actions())
+	}
+}
+
+func TestSveltosProfilePauseUsesDiscoveryServedVersion(t *testing.T) {
+	v1GVR := schema.GroupVersionResource{Group: gitops.SveltosConfigGroup, Version: "v1", Resource: "clusterprofiles"}
+	profile := cnpgObj("config.projectsveltos.io/v1", "ClusterProfile", "", "platform", nil, nil)
+	profile.SetResourceVersion("7")
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		v1GVR: "ClusterProfileList",
+	}, profile)
+	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
+		{Group: v1GVR.Group, Version: "v1", Kind: "ClusterProfile", Name: "clusterprofiles", IsCRD: true, Verbs: []string{"get", "list"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+	srv := New(Config{DevMode: true})
+	t.Cleanup(srv.Stop)
+
+	rec := serve(srv, http.MethodPost, sveltosPausePath, sveltosReviewedVersion)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body)
+	}
+	if len(dyn.Actions()) < 2 {
+		t.Fatalf("actions = %v", dyn.Actions())
+	}
+	for _, a := range dyn.Actions() {
+		if a.GetResource().Version != "v1" {
+			t.Fatalf("action used version %q, want v1", a.GetResource().Version)
+		}
+	}
+}
+
+func TestSveltosProfileDetailAndOverviewMinResourceVersionFallback(t *testing.T) {
+	cached := cnpgObj("config.projectsveltos.io/v1beta1", "ClusterProfile", "", "platform", nil, nil)
+	cached.SetResourceVersion("7")
+	srv, dyn := sveltosPauseTestServer(t, Config{DevMode: true}, cached)
+
+	// Warm the dynamic informer cache at RV 7.
+	rec := serve(srv, http.MethodGet, "/api/sveltos/profiles/clusterprofiles/_/platform", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("initial detail status = %d: %s", rec.Code, rec.Body)
+	}
+	var initial sveltos.ProfileDetail
+	if err := json.Unmarshal(rec.Body.Bytes(), &initial); err != nil || initial.ResourceVersion != "7" || initial.PauseAnnotationPresent {
+		t.Fatalf("initial = %+v (%v)", initial, err)
+	}
+
+	// Simulate an API server update to RV 8 that the informer cache hasn't observed yet.
+	fresh := cached.DeepCopy()
+	fresh.SetResourceVersion("8")
+	fresh.SetAnnotations(map[string]string{sveltosPauseAnnotation: "true"})
+	directGets := 0
+	dyn.PrependReactor("get", "clusterprofiles", func(k8stesting.Action) (bool, runtime.Object, error) {
+		directGets++
+		return true, fresh.DeepCopy(), nil
+	})
+
+	// Request with minResourceVersion=7 hits the cache (no direct GET).
+	rec = serve(srv, http.MethodGet, "/api/sveltos/profiles/clusterprofiles/_/platform?minResourceVersion=7", "")
+	if rec.Code != http.StatusOK || directGets != 0 {
+		t.Fatalf("minRV=7 status=%d directGets=%d body=%s", rec.Code, directGets, rec.Body)
+	}
+
+	// Request with minResourceVersion=8 falls back to a direct GET and returns fresh pause state.
+	rec = serve(srv, http.MethodGet, "/api/sveltos/profiles/clusterprofiles/_/platform?minResourceVersion=8", "")
+	if rec.Code != http.StatusOK || directGets != 1 {
+		t.Fatalf("minRV=8 status=%d directGets=%d body=%s", rec.Code, directGets, rec.Body)
+	}
+	var updated sveltos.ProfileDetail
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil || updated.ResourceVersion != "8" || !updated.PauseAnnotationPresent || updated.PauseState != sveltos.PauseRequested {
+		t.Fatalf("updated detail = %+v (%v)", updated, err)
+	}
+
+	// Overview with minResourceVersion=clusterprofiles/_/platform:8 refreshes that stale profile via direct GET.
+	rec = serve(srv, http.MethodGet, "/api/sveltos/overview?minResourceVersion=clusterprofiles/_/platform:8", "")
+	if rec.Code != http.StatusOK || directGets != 2 {
+		t.Fatalf("overview minRV status=%d directGets=%d body=%s", rec.Code, directGets, rec.Body)
+	}
+	var ov sveltos.Overview
+	if err := json.Unmarshal(rec.Body.Bytes(), &ov); err != nil || len(ov.Profiles) != 1 || ov.Profiles[0].ResourceVersion != "8" || !ov.Profiles[0].PauseAnnotationPresent || ov.Profiles[0].PauseState != sveltos.PauseRequested {
+		t.Fatalf("overview = %+v (%v)", ov, err)
+	}
+
+	// Malformed overview minResourceVersion returns 400.
+	rec = serve(srv, http.MethodGet, "/api/sveltos/overview?minResourceVersion=bad", "")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("malformed overview minRV status=%d, want 400", rec.Code)
 	}
 }

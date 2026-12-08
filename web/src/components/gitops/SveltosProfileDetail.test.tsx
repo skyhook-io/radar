@@ -8,17 +8,10 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { SVELTOS_CAPI_GROUP, SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP, SVELTOS_PAUSE_ANNOTATION, type SveltosProfileDetail } from '@skyhook-io/k8s-ui'
 import { getApiBase, setApiBase } from '../../api/config'
 import { CONNECTION_HEADER, observeConnectionStatus, resetConnectionBindingForTest } from '../../api/connectionBinding'
-import {
-  MAX_PENDING_PAUSE_WRITES,
-  getPendingSveltosPauseWrite,
-  recordPendingSveltosPauseWrite,
-  resetPendingSveltosPauseWritesForTest,
-} from '../../api/sveltos'
 import { GitOpsView } from './GitOpsView'
 import { SveltosProfilePause } from './SveltosProfilePause'
 
 afterEach(() => {
-  resetPendingSveltosPauseWritesForTest()
   resetConnectionBindingForTest()
   setApiBase('/api')
 })
@@ -700,7 +693,29 @@ it.each([
     requestedPaths.push(`${init?.method ?? 'GET'} ${pathname}`)
     if (pathname === '/api/sveltos/profiles/clusterprofiles/_/platform') {
       detailReads++
+      const minRV = new URL(String(input), 'http://radar.example').searchParams.get('minResourceVersion')
+      if (minRV === '8' && !writeMismatch) {
+        return Response.json({
+          ...detail,
+          resourceVersion: '8',
+          annotations: {
+            'example.org/keep': 'yes',
+            ...(!isPausedAnn ? { [SVELTOS_PAUSE_ANNOTATION]: 'true' } : {}),
+          },
+          paused: !isPausedAnn || Boolean(targetsNotEvaluated) || Boolean(suspension && isPausedAnn),
+          pauseAnnotationPresent: !isPausedAnn,
+          pauseState: !isPausedAnn
+            ? (targetsNotEvaluated ? 'suspended' : 'pause-requested')
+            : (suspension ? 'resume-requested' : 'active'),
+          reconciliationLabel: !isPausedAnn
+            ? (targetsNotEvaluated ? 'Suspended' : 'Pause requested')
+            : (suspension ? 'Resume requested' : undefined),
+        })
+      }
       return Response.json(detail)
+    }
+    if (pathname === '/api/gitops/capabilities/clusterprofiles/_/platform') {
+      return Response.json({ actions: { pause: { allowed: true }, resume: { allowed: true } } })
     }
     if (pathname === '/api/gitops/write-evidence') {
       const object = { group, kind: detail.kind, namespace: '', name: detail.name }
@@ -715,7 +730,18 @@ it.each([
       })
     }
     if (pathname === expectedPath && init?.method === 'POST') {
-      return Response.json({ resourceVersion: '8', paused: writeMismatch ? isPausedAnn : !isPausedAnn })
+      const nextAnn = writeMismatch ? isPausedAnn : !isPausedAnn
+      return Response.json({
+        resourceVersion: '8',
+        paused: nextAnn || Boolean(targetsNotEvaluated) || Boolean(suspension && !nextAnn),
+        pauseAnnotationPresent: nextAnn,
+        pauseState: nextAnn
+          ? (targetsNotEvaluated ? 'suspended' : 'pause-requested')
+          : (suspension ? 'resume-requested' : 'active'),
+        reconciliationLabel: nextAnn
+          ? (targetsNotEvaluated ? 'Suspended' : 'Pause requested')
+          : (suspension ? 'Resume requested' : undefined),
+      })
     }
     return Response.json({ error: 'Unexpected request' }, { status: 404 })
   })
@@ -824,44 +850,22 @@ it.each([
       expect(detailReads).toBeGreaterThan(1)
       expect(client.getQueryState(detailQueryKey)?.fetchStatus).toBe('idle')
       const cached = client.getQueryData<InfiniteData<SveltosProfileDetail, number>>(detailQueryKey)?.pages[0]
-      // Older detail facts must never be stamped with the write's newer resourceVersion.
-      expect(cached?.resourceVersion).toBe('7')
-      expect(cached?.specSummary.suspensionReason).toBe(suspension)
       if (writeMismatch) {
+        expect(cached?.resourceVersion).toBe('7')
         expect(dialog.textContent).toContain(isPausedAnn ? 'with the pause annotation still set' : 'without the pause annotation')
         expect(button(host, action)).toBeDefined()
         expect(onMutationSuccess).not.toHaveBeenCalled()
       } else {
         expect(onMutationSuccess).toHaveBeenCalledOnce()
-        // While the informer lags at version 7, do not offer the inverse action or confirmation.
-        expect(button(host, isPausedAnn ? 'Pause' : 'Resume')).toBeUndefined()
-        const pendingBtn = button(host, isPausedAnn ? 'Resume requested' : 'Pause requested')
-        expect(pendingBtn?.disabled).toBe(true)
+        expect(cached?.resourceVersion).toBe('8')
+        expect(fetchMock.mock.calls.some(([url]) => String(url).includes('minResourceVersion=8'))).toBe(true)
+        expect(button(host, isPausedAnn ? 'Pause' : 'Resume')).toBeDefined()
         if (!targetsNotEvaluated) {
           expect(host.querySelector('header')?.textContent).toContain(isPausedAnn ? 'Resume requested' : 'Pause requested')
         }
       }
     })
     if (!writeMismatch) {
-      detail = {
-        ...detail,
-        resourceVersion: '8',
-        annotations: {
-          'example.org/keep': 'yes',
-          ...(!isPausedAnn ? { [SVELTOS_PAUSE_ANNOTATION]: 'true' } : {}),
-        },
-        paused: !isPausedAnn || Boolean(targetsNotEvaluated),
-        pauseAnnotationPresent: !isPausedAnn,
-        pauseState: !isPausedAnn ? (targetsNotEvaluated ? 'suspended' : 'pause-requested') : 'active',
-        reconciliationLabel: !isPausedAnn ? (targetsNotEvaluated ? 'Suspended' : 'Pause requested') : undefined,
-        specSummary: isPausedAnn ? {} : detail.specSummary,
-      }
-      await act(async () => { await client.invalidateQueries({ queryKey: detailQueryKey }) })
-      await vi.waitFor(async () => {
-        await act(async () => {})
-        expect(client.getQueryData<InfiniteData<SveltosProfileDetail, number>>(detailQueryKey)?.pages[0]?.resourceVersion).toBe('8')
-        expect(button(host, isPausedAnn ? 'Pause' : 'Resume')).toBeDefined()
-      })
       if (terminating) expect(button(host, 'Pause')?.disabled).toBe(true)
     }
     if (syncMode === 'OneTime') {
@@ -875,6 +879,7 @@ it.each([
         reconciliationLabel: undefined,
         specSummary: {},
       }
+      client.setQueryData(['sveltos', 'profile-min-rv', '/api', 'clusterprofiles', '', 'platform'], '9')
       await act(async () => { await client.invalidateQueries({ queryKey: detailQueryKey }) })
       await vi.waitFor(async () => {
         await act(async () => {})
@@ -1088,9 +1093,9 @@ it('fetches candidate registrations and ?explain= lazily on Why-not disclosure a
   }
 })
 
-it('does not offer the inverse action on stale facts after a no-op at a newer version until detail catches up', async () => {
+it('refetches with minResourceVersion after a no-op at a newer version so Resume opens with fresh facts', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  let detail: SveltosProfileDetail = makeDetail({
+  const initialDetail: SveltosProfileDetail = makeDetail({
     name: 'platform',
     uid: 'noop-uid',
     resourceVersion: '7',
@@ -1101,13 +1106,29 @@ it('does not offer the inverse action on stale facts after a no-op at a newer ve
     reconciliationLabel: undefined,
     relationships: {},
   })
+  const freshDetail: SveltosProfileDetail = makeDetail({
+    name: 'platform',
+    uid: 'noop-uid',
+    resourceVersion: '8',
+    syncMode: 'OneTime',
+    annotations: { [SVELTOS_PAUSE_ANNOTATION]: 'true' },
+    pauseAnnotationPresent: true,
+    paused: true,
+    pauseState: 'paused',
+    reconciliationLabel: 'Paused',
+    specSummary: { suspensionReason: 'ClusterProfile is paused' },
+    relationships: {},
+  })
 
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const { pathname } = new URL(String(input), 'http://radar.example')
-    if (pathname === '/api/sveltos/profiles/clusterprofiles/_/platform') {
-      return Response.json(detail)
+    const url = new URL(String(input), 'http://radar.example')
+    if (url.pathname === '/api/sveltos/profiles/clusterprofiles/_/platform') {
+      return Response.json(url.searchParams.get('minResourceVersion') === '8' ? freshDetail : initialDetail)
     }
-    if (pathname === '/api/gitops/write-evidence') {
+    if (url.pathname === '/api/gitops/capabilities/clusterprofiles/_/platform') {
+      return Response.json({ actions: { pause: { allowed: true }, resume: { allowed: true } } })
+    }
+    if (url.pathname === '/api/gitops/write-evidence') {
       return Response.json({
         uid: 'noop-uid',
         resourceVersion: '7',
@@ -1115,9 +1136,15 @@ it('does not offer the inverse action on stale facts after a no-op at a newer ve
         manager: { state: 'none', direct: { object: { group, kind: 'ClusterProfile', namespace: '', name: 'platform' } } },
       })
     }
-    if (pathname === '/api/sveltos/clusterprofiles/_/platform/pause' && init?.method === 'POST') {
+    if (url.pathname === '/api/sveltos/clusterprofiles/_/platform/pause' && init?.method === 'POST') {
       // Another actor already paused the profile and changed syncMode to OneTime at version 8.
-      return Response.json({ resourceVersion: '8', paused: true })
+      return Response.json({
+        resourceVersion: '8',
+        paused: true,
+        pauseAnnotationPresent: true,
+        pauseState: 'paused',
+        reconciliationLabel: 'Paused',
+      })
     }
     return Response.json({ error: 'Unexpected request' }, { status: 404 })
   }))
@@ -1154,33 +1181,11 @@ it('does not offer the inverse action on stale facts after a no-op at a newer ve
     })
     await act(async () => button(dialog, 'Pause profile')!.click())
 
-    // Informer still returns version 7 (Continuous): Resume must not be offered and RV 8 must not be spliced onto RV 7 facts.
+    // Server-side minResourceVersion=8 refetch delivers RV 8 with syncMode OneTime immediately.
     await vi.waitFor(async () => {
       await act(async () => {})
       expect(document.querySelector('[role="dialog"]')).toBeNull()
-      expect(button(host, 'Pause requested')?.disabled).toBe(true)
-    })
-    expect(button(host, 'Resume')).toBeUndefined()
-    expect(host.querySelector('header')?.textContent).toContain('Pause requested')
-    expect(client.getQueryData<InfiniteData<SveltosProfileDetail, number>>(detailQueryKey)?.pages[0]?.resourceVersion).toBe('7')
-
-    // Once detail catches up to version 8 with the changed syncMode, Resume opens with the new facts.
-    detail = makeDetail({
-      name: 'platform',
-      uid: 'noop-uid',
-      resourceVersion: '8',
-      syncMode: 'OneTime',
-      annotations: { [SVELTOS_PAUSE_ANNOTATION]: 'true' },
-      pauseAnnotationPresent: true,
-      paused: true,
-      pauseState: 'paused',
-      reconciliationLabel: 'Paused',
-      specSummary: { suspensionReason: 'ClusterProfile is paused' },
-      relationships: {},
-    })
-    await act(async () => { await client.invalidateQueries({ queryKey: detailQueryKey }) })
-    await vi.waitFor(async () => {
-      await act(async () => {})
+      expect(client.getQueryData<InfiniteData<SveltosProfileDetail, number>>(detailQueryKey)?.pages[0]?.syncMode).toBe('OneTime')
       expect(button(host, 'Resume')?.disabled).toBe(false)
     })
     await act(async () => button(host, 'Resume')!.click())
@@ -1372,7 +1377,7 @@ it('closes an open confirmation dialog when the API base or profile UID changes'
   }
 })
 
-it('preserves page two on Load more and keeps the pending pause overlay across filter changes while the informer lags', async () => {
+it('preserves page two on Load more and sends minResourceVersion across refetches and filter changes after pause', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const makeTarget = (name: string, state: 'failed' | 'delivered'): SveltosProfileDetail['targets'][number] => ({
     ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name },
@@ -1381,13 +1386,16 @@ it('preserves page two on Load more and keeps the pending pause overlay across f
   })
   const pageZeroTarget = makeTarget('spoke-a', 'failed')
   const pageOneTarget = makeTarget('spoke-b', 'delivered')
-  let serverVersion = '7'
+  const minRVRequests: Array<string | null> = []
 
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'http://radar.example')
     if (url.pathname === '/api/sveltos/profiles/clusterprofiles/_/paging-lag') {
       const state = url.searchParams.get('state')
       const offset = Number(url.searchParams.get('offset') ?? '0')
+      const minRV = url.searchParams.get('minResourceVersion')
+      minRVRequests.push(minRV)
+      const fresh = minRV === '8'
       const targets = state === 'failed'
         ? [pageZeroTarget]
         : offset === 0
@@ -1397,11 +1405,11 @@ it('preserves page two on Load more and keeps the pending pause overlay across f
       return Response.json(makeDetail({
         name: 'paging-lag',
         uid: 'paging-lag-uid',
-        resourceVersion: serverVersion,
-        pauseAnnotationPresent: serverVersion !== '7',
-        paused: serverVersion !== '7',
-        pauseState: serverVersion !== '7' ? 'paused' : 'active',
-        reconciliationLabel: serverVersion !== '7' ? 'Paused' : undefined,
+        resourceVersion: fresh ? '8' : '7',
+        pauseAnnotationPresent: fresh,
+        paused: fresh,
+        pauseState: fresh ? 'pause-requested' : 'active',
+        reconciliationLabel: fresh ? 'Pause requested' : undefined,
         counts: { total: 12, failed: 1, delivered: 11, attention: 1 },
         targetCount: 12,
         targets,
@@ -1413,16 +1421,25 @@ it('preserves page two on Load more and keeps the pending pause overlay across f
         relationships: {},
       }))
     }
+    if (url.pathname === '/api/gitops/capabilities/clusterprofiles/_/paging-lag') {
+      return Response.json({ actions: { pause: { allowed: true }, resume: { allowed: true } } })
+    }
     if (url.pathname === '/api/gitops/write-evidence') {
       return Response.json({
         uid: 'paging-lag-uid',
-        resourceVersion: serverVersion,
+        resourceVersion: '7',
         paths: [],
         manager: { state: 'none', direct: { object: { group, kind: 'ClusterProfile', namespace: '', name: 'paging-lag' } } },
       })
     }
     if (url.pathname === '/api/sveltos/clusterprofiles/_/paging-lag/pause' && init?.method === 'POST') {
-      return Response.json({ resourceVersion: '8', paused: true })
+      return Response.json({
+        resourceVersion: '8',
+        paused: true,
+        pauseAnnotationPresent: true,
+        pauseState: 'pause-requested',
+        reconciliationLabel: 'Pause requested',
+      })
     }
     return Response.json({ error: 'Unexpected request' }, { status: 404 })
   }))
@@ -1452,7 +1469,7 @@ it('preserves page two on Load more and keeps the pending pause overlay across f
       expect(button(host, 'Pause')).toBeDefined()
     })
 
-    // Pause the profile; informer continues returning version 7.
+    // Pause the profile; server returns RV 8 and subsequent reads pass minResourceVersion=8.
     await act(async () => button(host, 'Pause')!.click())
     const dialog = document.querySelector('[role="dialog"]')!
     await vi.waitFor(async () => {
@@ -1462,10 +1479,11 @@ it('preserves page two on Load more and keeps the pending pause overlay across f
     await act(async () => button(dialog, 'Pause profile')!.click())
     await vi.waitFor(async () => {
       await act(async () => {})
-      expect(button(host, 'Pause requested')?.disabled).toBe(true)
+      expect(button(host, 'Resume')).toBeDefined()
+      expect(host.querySelector('header')?.textContent).toContain('Pause requested')
     })
 
-    // Load more while informer lags: must append page two (spoke-b) and clear nextOffset instead of duplicating page one.
+    // Load more sends minResourceVersion=8 and appends page two (spoke-b) without duplicating page one.
     const loadMoreBtn = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('Show 1 more'))!
     await act(async () => loadMoreBtn.click())
     await vi.waitFor(async () => {
@@ -1474,9 +1492,9 @@ it('preserves page two on Load more and keeps the pending pause overlay across f
     })
     expect([...host.querySelectorAll('button')].find(el => el.textContent?.includes('Show'))).toBeUndefined()
     expect(host.querySelector('header')?.textContent).toContain('Pause requested')
-    expect(button(host, 'Pause requested')?.disabled).toBe(true)
+    expect(button(host, 'Resume')).toBeDefined()
 
-    // Switching to a new filter key while informer still lags keeps the pending pause state.
+    // Switching to a new filter sends minResourceVersion=8 and preserves the fresh paused state.
     const failedChip = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('1 failed'))!
     await act(async () => failedChip.click())
     await vi.waitFor(async () => {
@@ -1484,49 +1502,9 @@ it('preserves page two on Load more and keeps the pending pause overlay across f
       expect(host.textContent).not.toContain('fleet/spoke-b')
       expect(host.textContent).toContain('fleet/spoke-a')
     })
+    expect(minRVRequests.slice(1).every(rv => rv === '8')).toBe(true)
     expect(host.querySelector('header')?.textContent).toContain('Pause requested')
-    expect(button(host, 'Pause requested')?.disabled).toBe(true)
-    expect(button(host, 'Pause')).toBeUndefined()
-
-    // Once informer catches up to version 8 on Filter A, returning to cached Filter B (still at RV 7)
-    // must keep showing the pending pause overlay until Filter B's own refetch finishes.
-    serverVersion = '8'
-    await act(async () => { await client.invalidateQueries({ queryKey: ['sveltos', 'profile'], refetchType: 'active' }) })
-    await vi.waitFor(async () => {
-      await act(async () => {})
-      expect(button(host, 'Resume')?.disabled).toBe(false)
-    })
-
-    // Hold Filter B's refetch in flight while switching back from Filter A to cached Filter B.
-    let releaseFilterBRefetch!: () => void
-    const filterBRefetchGate = new Promise<void>(resolve => { releaseFilterBRefetch = resolve })
-    const prevFetch = globalThis.fetch
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = new URL(String(input), 'http://radar.example')
-      if (url.pathname === '/api/sveltos/profiles/clusterprofiles/_/paging-lag' && !url.searchParams.get('state')) {
-        await filterBRefetchGate
-      }
-      return prevFetch(input, init)
-    }))
-
-    // Toggle off the "1 failed" filter chip to return to the already-cached unfiltered view (Filter B).
-    const activeFailedChip = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('1 failed'))!
-    await act(async () => activeFailedChip.click())
-    await vi.waitFor(async () => {
-      await act(async () => {})
-      expect(host.textContent).toContain('fleet/spoke-b')
-    })
-    // Cached Filter B is still at RV 7 while its refetch is in flight: overlay stays active, stale Pause is never offered.
-    expect(host.querySelector('header')?.textContent).toContain('Pause requested')
-    expect(button(host, 'Pause requested')?.disabled).toBe(true)
-    expect(button(host, 'Pause')).toBeUndefined()
-
-    // Once Filter B's refetch resolves at RV 8, the overlay becomes inert and Resume enables.
-    releaseFilterBRefetch()
-    await vi.waitFor(async () => {
-      await act(async () => {})
-      expect(button(host, 'Resume')?.disabled).toBe(false)
-    })
+    expect(button(host, 'Resume')).toBeDefined()
   } finally {
     await act(async () => root.unmount())
     host.remove()
@@ -1601,28 +1579,71 @@ it('sends the reviewed UID and open-time connection ID when context switches beh
   }
 })
 
-it('bounds pending pause overlays by cap, connection change, and queryClient.clear', () => {
-  const client = new QueryClient()
-  client.setQueryData(['dummy'], true)
+it('disables Pause with the shared permission disclosure when capabilities preflight denies patch', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const detail = makeDetail({ uid: 'uid-ro', resourceVersion: '7' })
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const { pathname } = new URL(String(input), 'http://radar.example')
+    if (pathname === '/api/sveltos/profiles/clusterprofiles/_/platform') {
+      return Response.json(detail)
+    }
+    if (pathname === '/api/gitops/capabilities/clusterprofiles/_/platform') {
+      return Response.json({
+        actions: {
+          pause: {
+            allowed: false,
+            denied: [{ verb: 'patch', group, resource: 'clusterprofiles', kind: 'ClusterProfile', namespace: '', name: 'platform' }],
+          },
+          resume: {
+            allowed: false,
+            denied: [{ verb: 'patch', group, resource: 'clusterprofiles', kind: 'ClusterProfile', namespace: '', name: 'platform' }],
+          },
+        },
+      })
+    }
+    return Response.json({ error: `Unexpected request: ${pathname}` }, { status: 404 })
+  }))
 
-  // Cap: inserting more than MAX_PENDING_PAUSE_WRITES evicts the oldest entry.
-  for (let i = 0; i < MAX_PENDING_PAUSE_WRITES + 5; i++) {
-    recordPendingSveltosPauseWrite(client, '/api', 'conn-1', `uid-${i}`, '1', { resourceVersion: '2', paused: true })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client.setQueryData(['capabilities'], {
+    features: { sveltosDelivery: true, sveltosProfilePause: true, gitopsActionCapabilities: true },
+  })
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const button = (container: ParentNode, text: string) =>
+    [...container.querySelectorAll('button')].find(el => el.textContent === text)
+
+  try {
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/platform?apiGroup=${group}`]}>
+        <QueryClientProvider client={client}>
+          <GitOpsView namespaces={[]} onOpenResource={vi.fn()} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(button(host, 'Pause')?.getAttribute('aria-disabled')).toBe('true')
+      expect(host.textContent).toContain('Read-only')
+    })
+    // Clicking the denied button must not open the confirmation dialog.
+    await act(async () => button(host, 'Pause')!.click())
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+
+    // Expanding "Read-only · Why?" explains the missing ClusterRoleBinding grant.
+    const whyBtn = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('Read-only'))!
+    await act(async () => whyBtn.click())
+    expect(host.textContent).toContain('Kubernetes denied permission to patch Sveltos ClusterProfile platform.')
+    expect(host.textContent).toContain('ClusterRoleBinding')
+    expect(host.textContent).toContain('patch')
+    expect(host.textContent).toContain('clusterprofiles.config.projectsveltos.io')
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    client.clear()
+    vi.unstubAllGlobals()
   }
-  expect(getPendingSveltosPauseWrite(client, '/api', 'conn-1', 'uid-0')).toBeUndefined()
-  expect(getPendingSveltosPauseWrite(client, '/api', 'conn-1', 'uid-4')).toBeUndefined()
-  expect(getPendingSveltosPauseWrite(client, '/api', 'conn-1', 'uid-5')?.writtenVersion).toBe('2')
-  expect(getPendingSveltosPauseWrite(client, '/api', 'conn-1', `uid-${MAX_PENDING_PAUSE_WRITES + 4}`)?.writtenVersion).toBe('2')
-
-  // Connection change evicts retired connection entries for that base without touching another base.
-  recordPendingSveltosPauseWrite(client, 'https://hub.example/c/b/api', 'hub-conn', 'uid-hub', '1', { resourceVersion: '2', paused: true })
-  observeConnectionStatus({ connectionId: 'conn-2' }, '/api')
-  expect(getPendingSveltosPauseWrite(client, '/api', 'conn-1', 'uid-5')).toBeUndefined()
-  expect(getPendingSveltosPauseWrite(client, 'https://hub.example/c/b/api', 'hub-conn', 'uid-hub')?.writtenVersion).toBe('2')
-
-  // Clearing the QueryClient resets all pending pause entries for that client.
-  client.clear()
-  expect(getPendingSveltosPauseWrite(client, 'https://hub.example/c/b/api', 'hub-conn', 'uid-hub')).toBeUndefined()
 })
 
 it('keeps ownership unknown and requires acknowledgement when detail has no relationships and live write evidence fails', async () => {
@@ -1730,7 +1751,7 @@ it('routes all SveltosProfilePause reads and writes to an explicit apiBase with 
       if (holdSecondPause) {
         await new Promise<void>(resolve => { releaseSecondPause = resolve })
       }
-      return Response.json({ resourceVersion: '8', paused: true })
+      return Response.json({ resourceVersion: '8', paused: true, pauseAnnotationPresent: true, pauseState: 'paused', reconciliationLabel: 'Paused' })
     }
     return Response.json({ error: `Unexpected request: ${url}` }, { status: 404 })
   }))
@@ -1773,7 +1794,7 @@ it('routes all SveltosProfilePause reads and writes to an explicit apiBase with 
     await act(async () => button(dialog, 'Pause profile')!.click())
     await vi.waitFor(async () => {
       await act(async () => {})
-      expect(onWritten).toHaveBeenCalledWith({ resourceVersion: '8', paused: true })
+      expect(onWritten).toHaveBeenCalledWith({ resourceVersion: '8', paused: true, pauseAnnotationPresent: true, pauseState: 'paused', reconciliationLabel: 'Paused' })
     })
     expect(recorded.map(r => `${r.method} ${r.url}`)).toEqual(expect.arrayContaining([
       `GET ${hubBase}/resources/deployments/fleet/parent-dep?group=apps`,
@@ -1817,7 +1838,7 @@ it('routes all SveltosProfilePause reads and writes to an explicit apiBase with 
     releaseSecondPause()
     await vi.waitFor(async () => {
       await act(async () => {})
-      expect(onWritten).toHaveBeenCalledWith({ resourceVersion: '8', paused: true })
+      expect(onWritten).toHaveBeenCalledWith({ resourceVersion: '8', paused: true, pauseAnnotationPresent: true, pauseState: 'paused', reconciliationLabel: 'Paused' })
     })
     expect(recorded.every(r => r.url.startsWith(hubBase) && r.connection === 'hub-conn')).toBe(true)
   } finally {

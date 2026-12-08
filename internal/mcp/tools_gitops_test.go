@@ -942,29 +942,67 @@ func TestManageGitOpsSveltosErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("forbidden on read", func(t *testing.T) {
+	t.Run("forbidden on read returns structured rbac_denied", func(t *testing.T) {
 		dyn := setupSveltosManageGitOps(t, makeSveltosProfileObj("ClusterProfile", "", "platform", "7", nil, false))
 		dyn.PrependReactor("get", "clusterprofiles", func(ktesting.Action) (bool, runtime.Object, error) {
-			return true, nil, apierrors.NewForbidden(cpGVR.GroupResource(), "platform", nil)
+			return true, nil, apierrors.NewForbidden(cpGVR.GroupResource(), "platform", errors.New(`User "alice" cannot get resource "clusterprofiles" in API group "config.projectsveltos.io" at the cluster scope`))
 		})
-		_, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
+		res, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
 			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform",
 		})
-		if err == nil || !strings.Contains(err.Error(), "cannot get") {
-			t.Fatalf("err = %v, want read forbidden", err)
+		if err != nil {
+			t.Fatalf("unexpected transport err: %v", err)
+		}
+		decoded := decodeToolResult(t, res)
+		if !res.IsError || decoded["error_code"] != "rbac_denied" || decoded["verb"] != "get" || decoded["resource"] != "clusterprofiles" || decoded["group"] != sveltos.ConfigGroup || decoded["kind"] != "ClusterProfile" {
+			t.Fatalf("decoded = %+v, want rbac_denied", decoded)
 		}
 	})
 
-	t.Run("forbidden on patch", func(t *testing.T) {
+	t.Run("forbidden on patch returns structured rbac_denied", func(t *testing.T) {
 		dyn := setupSveltosManageGitOps(t, makeSveltosProfileObj("ClusterProfile", "", "platform", "7", nil, false))
 		dyn.PrependReactor("patch", "clusterprofiles", func(ktesting.Action) (bool, runtime.Object, error) {
-			return true, nil, apierrors.NewForbidden(cpGVR.GroupResource(), "platform", nil)
+			return true, nil, apierrors.NewForbidden(cpGVR.GroupResource(), "platform", errors.New(`User "alice" cannot patch resource "clusterprofiles" in API group "config.projectsveltos.io" at the cluster scope`))
 		})
-		_, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
+		res, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
 			Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform",
 		})
-		if err == nil || !strings.Contains(err.Error(), "cannot patch") {
-			t.Fatalf("err = %v, want patch forbidden", err)
+		if err != nil {
+			t.Fatalf("unexpected transport err: %v", err)
+		}
+		decoded := decodeToolResult(t, res)
+		if !res.IsError || decoded["error_code"] != "rbac_denied" || decoded["verb"] != "patch" || decoded["resource"] != "clusterprofiles" || decoded["group"] != sveltos.ConfigGroup || decoded["kind"] != "ClusterProfile" {
+			t.Fatalf("decoded = %+v, want rbac_denied", decoded)
+		}
+	})
+
+	t.Run("admission denial returns structured admission_denied", func(t *testing.T) {
+		vap := apierrors.NewForbidden(cpGVR.GroupResource(), "platform", errors.New(`ValidatingAdmissionPolicy 'freeze' with binding 'freeze' denied request: ClusterProfile platform is change-frozen`))
+		vap.ErrStatus.Reason, vap.ErrStatus.Code = metav1.StatusReasonInvalid, 422
+		for _, tc := range []struct {
+			name string
+			err  error
+			want string
+		}{
+			{"webhook", apierrors.NewForbidden(cpGVR.GroupResource(), "platform", errors.New(`admission webhook "kyverno.svc" denied the request: change freeze`)), "Request for ClusterProfile platform rejected by admission webhook kyverno.svc: change freeze"},
+			{"validating admission policy", vap, "Request for ClusterProfile platform rejected by ValidatingAdmissionPolicy freeze: ClusterProfile platform is change-frozen"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dyn := setupSveltosManageGitOps(t, makeSveltosProfileObj("ClusterProfile", "", "platform", "7", nil, false))
+				dyn.PrependReactor("patch", "clusterprofiles", func(ktesting.Action) (bool, runtime.Object, error) {
+					return true, nil, tc.err
+				})
+				res, _, err := handleManageGitOps(context.Background(), nil, manageGitOpsInput{
+					Tool: "sveltos", Action: "pause", Kind: "ClusterProfile", Name: "platform",
+				})
+				if err != nil {
+					t.Fatalf("unexpected transport err: %v", err)
+				}
+				decoded := decodeToolResult(t, res)
+				if !res.IsError || decoded["error_code"] != "admission_denied" || decoded["error"] != tc.want {
+					t.Fatalf("decoded = %+v, want admission_denied %q", decoded, tc.want)
+				}
+			})
 		}
 	})
 }

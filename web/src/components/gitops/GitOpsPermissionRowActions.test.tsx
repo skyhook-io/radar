@@ -98,3 +98,24 @@ it('keeps a denied action disabled while the row menu closes', async () => {
   expect(host.querySelector('[role="menu"]')?.hasAttribute('inert')).toBe(true)
   expect(action().getAttribute('aria-disabled')).toBe('true')
 })
+
+it('probes Sveltos ClusterProfile capabilities with _ namespace and disables denied Pause', async () => {
+  const sveltosRow = { kindName: 'clusterprofiles', group: 'config.projectsveltos.io', namespace: '', name: 'platform' } as GitOpsRow
+  const pause = vi.fn()
+  answer = async () => Response.json({
+    actions: {
+      pause: {
+        allowed: false,
+        denied: [{ verb: 'patch', resource: 'clusterprofiles', group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'platform' }],
+      },
+    },
+  })
+  await act(async () => root.render(
+    <QueryClientProvider client={client}>
+      <GitOpsPermissionRowActions row={sveltosRow} items={[{ key: 'pause', label: 'Pause', icon: RefreshCw, onClick: pause }]} />
+    </QueryClientProvider>,
+  ))
+  await openMenu()
+  expect(requests.mock.calls.some(([url]) => String(url).includes('/gitops/capabilities/clusterprofiles/_/platform'))).toBe(true)
+  expect(action().getAttribute('aria-disabled')).toBe('true')
+})

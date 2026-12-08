@@ -7944,16 +7944,18 @@ type CachedGitOpsActionCapabilities = GitOpsActionCapabilities & {
 
 export function useGitOpsActionCapabilities(kind: string, group: string | undefined, namespace: string, name: string, enabled = true) {
   const active = isGitOpsActionTarget(kind, group);
+  const isClusterScoped = kind === "clusterprofiles" && group === "config.projectsveltos.io";
+  const nsSegment = isClusterScoped ? "_" : namespace;
   const queryClient = useQueryClient();
   const { support, guard, gatedKey } = useRadarFeature("gitopsActionCapabilities");
   const apiBase = getApiBase();
   const connection = useCurrentConnectionId(apiBase);
-  const queryKey = ["gitops-action-capabilities", apiBase, connection, kind, group, namespace, name, ...gatedKey];
+  const queryKey = ["gitops-action-capabilities", apiBase, connection, kind, group, nsSegment, name, ...gatedKey];
   const [, setExpiryTime] = useState(0);
   const query = useQuery<CachedGitOpsActionCapabilities>({
     queryKey,
     queryFn: ({ signal }) => guard(async () => {
-      const next = await fetchJSON<GitOpsActionCapabilities>(`/gitops/capabilities/${encodeURIComponent(kind)}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`, signal);
+      const next = await fetchJSON<GitOpsActionCapabilities>(`/gitops/capabilities/${encodeURIComponent(kind)}/${encodeURIComponent(nsSegment)}/${encodeURIComponent(name)}`, signal);
       const previous = queryClient.getQueryData<CachedGitOpsActionCapabilities>(queryKey);
       const now = Date.now();
       const confirmedAt: Record<string, number> = {};
@@ -7967,7 +7969,7 @@ export function useGitOpsActionCapabilities(kind: string, group: string | undefi
       }
       return { ...next, confirmedAt };
     }),
-    enabled: enabled && active && Boolean(namespace && name) && support !== 'unsupported',
+    enabled: enabled && active && Boolean((isClusterScoped || namespace) && name) && support !== 'unsupported',
     staleTime: 15_000,
     refetchInterval: query => enabled && active && !isRadarFeatureUnsupported(query.state.error, 'gitopsActionCapabilities') ? 30_000 : false,
   });

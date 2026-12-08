@@ -451,18 +451,23 @@ assert_not_contains 'name: radar-cluster-read$'                 "no cluster-read
 assert_not_contains 'name: radar-cloud-viewer-cluster-read$'    "no tier bindings outside cloud mode"
 echo
 
-render "the stock Cloud owner gets Argo CD actions by default" $CLOUD
-assert_contains 'name: radar-owner-access-argocd$'                     "write role rendered"
-assert_contains 'name: radar:owner-access:argocd$'         "owner-only write binding rendered"
+render "the stock Cloud owner gets Argo CD and Sveltos actions by default" $CLOUD
+assert_contains 'name: radar-owner-access-argocd$'                     "Argo CD write role rendered"
+assert_contains 'name: radar:owner-access:argocd$'         "Argo CD owner-only write binding rendered"
+assert_contains 'name: radar-owner-access-sveltos$'                    "Sveltos write role rendered"
+assert_contains 'name: radar:owner-access:sveltos$'        "Sveltos owner-only write binding rendered"
 echo
 
-render "explicit false disables the Cloud owner write grant on upgrade" $CLOUD --is-upgrade --set cloud.defaultRbac.integrationWrite.argocd.owner=false
-assert_not_contains 'name: radar-owner-access-argocd$'                 "no write role"
-assert_not_contains 'name: radar:owner-access:argocd$'     "no owner write binding"
+render "explicit false disables the Cloud owner write grants on upgrade" $CLOUD --is-upgrade --set cloud.defaultRbac.integrationWrite.argocd.owner=false --set cloud.defaultRbac.integrationWrite.sveltos.owner=false
+assert_not_contains 'name: radar-owner-access-argocd$'                 "no Argo CD write role"
+assert_not_contains 'name: radar:owner-access:argocd$'     "no Argo CD owner write binding"
+assert_not_contains 'name: radar-owner-access-sveltos$'                "no Sveltos write role"
+assert_not_contains 'name: radar:owner-access:sveltos$'    "no Sveltos owner write binding"
 echo
 
 render "legacy values (integrationWrite absent) follow the default: on" $CLOUD --is-upgrade --set cloud.defaultRbac.integrationWrite=null
-assert_contains 'name: radar-owner-access-argocd$'                     "absent map inherits the grant"
+assert_contains 'name: radar-owner-access-argocd$'                     "absent map inherits the Argo CD grant"
+assert_contains 'name: radar-owner-access-sveltos$'                    "absent map inherits the Sveltos grant"
 echo
 
 render "malformed integrationWrite map cannot fall back to the grant" $CLOUD --set-string cloud.defaultRbac.integrationWrite=false --skip-schema-validation

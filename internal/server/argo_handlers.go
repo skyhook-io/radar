@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	utilnet "k8s.io/apimachinery/pkg/util/net"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/pkg/gitops"
@@ -262,6 +264,8 @@ func (s *Server) writeGitOpsError(w http.ResponseWriter, err error, module, acti
 		status = http.StatusNotFound
 	case apierrors.IsForbidden(err):
 		status = http.StatusForbidden
+	case apierrors.IsInvalid(err):
+		status = http.StatusUnprocessableEntity
 	case errors.Is(err, gitops.ErrHistoryEntryNotFound):
 		status = http.StatusNotFound
 	case errors.Is(err, gitops.ErrOperationInProgress):
@@ -272,18 +276,22 @@ func (s *Server) writeGitOpsError(w http.ResponseWriter, err error, module, acti
 		// — both signal "request is well-formed but the resource isn't
 		// in a state where this verb can run".
 		status = http.StatusConflict
+	case errors.Is(err, gitops.ErrVersionChanged):
+		status = http.StatusConflict
 	case errors.Is(err, gitops.ErrAutoSyncEnabled):
 		status = http.StatusConflict
 	case errors.Is(err, gitops.ErrResourceSuspended):
 		status = http.StatusConflict
 	case errors.Is(err, gitops.ErrNoOperationInProgress):
 		status = http.StatusBadRequest
-	case errors.Is(err, gitops.ErrInvalidResourceSelection), errors.Is(err, gitops.ErrSyncWithSourceUnsupported):
+	case errors.Is(err, gitops.ErrInvalidResourceSelection), errors.Is(err, gitops.ErrSyncWithSourceUnsupported), errors.Is(err, gitops.ErrInvalidSveltosKind):
 		status = http.StatusBadRequest
 	case errors.Is(err, gitops.ErrInvalidRevision):
 		status = http.StatusBadRequest
 	case errors.Is(err, gitops.ErrHistoryEntryNotRollbackable):
 		status = http.StatusBadRequest
+	case gitOpsAPIUnavailable(err):
+		status = http.StatusServiceUnavailable
 	default:
 		status = http.StatusInternalServerError
 	}
@@ -312,4 +320,12 @@ func (s *Server) writeGitOpsError(w http.ResponseWriter, err error, module, acti
 		return
 	}
 	s.writeErrorFields(w, status, msg, fields)
+}
+
+func gitOpsAPIUnavailable(err error) bool {
+	if apierrors.IsServiceUnavailable(err) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) || apierrors.IsTooManyRequests(err) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) || utilnet.IsConnectionRefused(err) || utilnet.IsConnectionReset(err)
 }

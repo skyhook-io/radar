@@ -210,7 +210,7 @@ entries:
     verbs: ["get", "patch"]
     scope: Cluster
     reason: "Read the profile and patch only its pause annotation, bound to the reviewed version."
-    source: "internal/sveltosaction/pause.go; internal/server/sveltos_profile_pause.go; internal/mcp/tools_gitops.go"
+    source: "pkg/gitops/sveltos.go; internal/server/sveltos_profile_pause.go; internal/mcp/tools_gitops.go"
     actions:
       - "POST /api/sveltos/clusterprofiles/{namespace}/{name}/pause"
       - "POST /api/sveltos/clusterprofiles/{namespace}/{name}/resume"
@@ -221,7 +221,7 @@ entries:
     verbs: ["get", "patch"]
     scope: Namespaced
     reason: "Read the profile and patch only its pause annotation, bound to the reviewed version."
-    source: "internal/sveltosaction/pause.go; internal/server/sveltos_profile_pause.go; internal/mcp/tools_gitops.go"
+    source: "pkg/gitops/sveltos.go; internal/server/sveltos_profile_pause.go; internal/mcp/tools_gitops.go"
     actions:
       - "POST /api/sveltos/profiles/{namespace}/{name}/pause"
       - "POST /api/sveltos/profiles/{namespace}/{name}/resume"

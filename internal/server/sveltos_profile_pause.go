@@ -2,25 +2,24 @@ package server
 
 import (
 	"errors"
-	"log"
-	"net"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	utilnet "k8s.io/apimachinery/pkg/util/net"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
-	"github.com/skyhook-io/radar/internal/sveltosaction"
+	"github.com/skyhook-io/radar/pkg/gitops"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
-const sveltosPauseAnnotation = "profile.projectsveltos.io/paused"
-const sveltosProfileChanged = "the profile changed since you opened it; review it again"
+const sveltosPauseAnnotation = gitops.SveltosPauseAnnotation
 
 type sveltosProfilePauseResponse struct {
-	ResourceVersion string `json:"resourceVersion"`
-	Paused          bool   `json:"paused"`
+	ResourceVersion        string             `json:"resourceVersion"`
+	Paused                 bool               `json:"paused"`
+	PauseAnnotationPresent bool               `json:"pauseAnnotationPresent"`
+	PauseState             sveltos.PauseState `json:"pauseState"`
+	ReconciliationLabel    string             `json:"reconciliationLabel,omitempty"`
 }
 
 // handleSveltosProfilePause changes only the pause annotation. Both the read
@@ -29,17 +28,22 @@ type sveltosProfilePauseResponse struct {
 // On a shared listener without authentication both operations use Radar's
 // Kubernetes identity, behind the same browser origin guard as other writes.
 func (s *Server) handleSveltosProfilePause(resource string, paused bool) http.HandlerFunc {
-	kind := sveltosaction.KindProfile
-	if resource == "clusterprofiles" {
-		kind = sveltosaction.KindClusterProfile
+	action := "resume"
+	if paused {
+		action = "pause"
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.requireConnected(w) {
 			return
 		}
+		entry, err := gitops.ResolveSveltosKind(resource)
+		if err != nil {
+			s.writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		namespace := chi.URLParam(r, "namespace")
 		name := chi.URLParam(r, "name")
-		if resource == "clusterprofiles" {
+		if !entry.Namespaced {
 			if namespace != "_" {
 				s.writeError(w, http.StatusBadRequest, "use _ for the namespace of a ClusterProfile")
 				return
@@ -71,52 +75,32 @@ func (s *Server) handleSveltosProfilePause(resource string, paused bool) http.Ha
 			return
 		}
 
+		entry = entry.Served(k8s.ServedGVRFor(r.Context()))
 		auth.AuditLog(r, namespace, name)
 		client := s.getDynamicClientForRequest(r)
 		if client == nil {
 			s.writeError(w, http.StatusServiceUnavailable, "cluster client not available — check cluster connection")
 			return
 		}
-		res, err := sveltosaction.SetProfilePaused(r.Context(), client, kind, namespace, name, req.ResourceVersion, req.UID, paused)
+		res, err := gitops.SetSveltosProfilePaused(r.Context(), client, entry, namespace, name, paused, gitops.SveltosPauseOptions{
+			ExpectedResourceVersion: req.ResourceVersion,
+			ExpectedUID:             req.UID,
+		})
 		if err != nil {
-			s.writeSveltosProfilePauseError(w, err, namespace, name)
+			s.writeGitOpsError(w, err, "sveltos", action, namespace, name)
 			return
 		}
-		s.writeJSON(w, sveltosProfilePauseResponse{ResourceVersion: res.ResourceVersion, Paused: res.Paused})
-	}
-}
-
-func (s *Server) writeSveltosProfilePauseError(w http.ResponseWriter, err error, namespace, name string) {
-	switch {
-	case errors.Is(err, sveltosaction.ErrNotFound):
-		s.writeError(w, http.StatusNotFound, "Sveltos profile not found")
-	case errors.Is(err, sveltosaction.ErrReadForbidden):
-		s.writeError(w, http.StatusForbidden, "no access to this Sveltos profile")
-	case errors.Is(err, sveltosaction.ErrPatchForbidden):
-		s.writeError(w, http.StatusForbidden, "no access to change this Sveltos profile")
-	case errors.Is(err, sveltosaction.ErrTerminating):
-		s.writeError(w, http.StatusConflict, "the profile is being deleted")
-	case errors.Is(err, sveltosaction.ErrVersionChanged):
-		s.writeError(w, http.StatusConflict, sveltosProfileChanged)
-	case errors.Is(err, sveltosaction.ErrReadFailed):
-		log.Printf("[sveltos] Failed to read profile %s/%s: %v", sanitizeForLog(namespace), sanitizeForLog(name), err)
-		if sveltosReadUnavailable(err) {
-			s.writeError(w, http.StatusServiceUnavailable, "could not read the profile")
-			return
+		resp := sveltosProfilePauseResponse{
+			ResourceVersion:        res.ResourceVersion,
+			Paused:                 res.PauseAnnotationPresent,
+			PauseAnnotationPresent: res.PauseAnnotationPresent,
 		}
-		s.writeError(w, http.StatusInternalServerError, "could not read the profile")
-	default:
-		log.Printf("[sveltos] Failed to patch profile %s/%s: %v", sanitizeForLog(namespace), sanitizeForLog(name), err)
-		s.writeError(w, http.StatusInternalServerError, "could not change the profile")
+		if facts := sveltos.DescribeObject(res.Profile); facts != nil && facts.Profile != nil {
+			resp.Paused = facts.Profile.Paused
+			resp.PauseAnnotationPresent = facts.Profile.PauseAnnotationPresent
+			resp.PauseState = facts.Profile.PauseState
+			resp.ReconciliationLabel = facts.Profile.ReconciliationLabel
+		}
+		s.writeJSON(w, resp)
 	}
-}
-
-// sveltosReadUnavailable reports a read that failed because the API server
-// was unreachable or overloaded, which a retry can clear.
-func sveltosReadUnavailable(err error) bool {
-	if apierrors.IsServiceUnavailable(err) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) || apierrors.IsTooManyRequests(err) {
-		return true
-	}
-	var netErr net.Error
-	return errors.As(err, &netErr) || utilnet.IsConnectionRefused(err) || utilnet.IsConnectionReset(err)
 }

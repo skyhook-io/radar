@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   GitOpsTableView,
   buildFluxSourceUrlMap,
+  buildRowActionItems,
   computeGitOpsModeCounts,
   normalizeArgoApplication,
   normalizeFluxHelmRelease,
@@ -385,5 +386,49 @@ describe('sveltosOverviewToGitOpsRow', () => {
     expect(stripeFor(mkRow('podinfo-monitoring', 'blocked', 0))).toBe('bg-amber-500')
     expect(stripeFor(mkRow('podinfo', 'failed', 1))).toBe('bg-semantic-error')
     expect(stripeFor(mkRow('podinfo-rival', 'conflict', 1))).toBe('bg-semantic-error')
+  })
+
+  it('offers Pause/Resume row actions for Sveltos profiles with terminating-resume support', () => {
+    const dispatched: Array<{ id: string; action: string }> = []
+    const onAction = (row: ReturnType<typeof sveltosOverviewToGitOpsRow>, action: string) => {
+      dispatched.push({ id: row.id, action })
+    }
+
+    const activeRow = sveltosOverviewToGitOpsRow({
+      ...canaryConfig,
+      paused: false,
+      pauseAnnotationPresent: false,
+      pauseState: 'active',
+    })
+    const activeItems = buildRowActionItems(activeRow, onAction)
+    expect(activeItems.map(item => ({ key: item.key, label: item.label, disabled: !!item.disabled }))).toEqual([
+      { key: 'pause', label: 'Pause', disabled: false },
+    ])
+    activeItems[0].onClick()
+    expect(dispatched).toEqual([{ id: activeRow.id, action: 'pause' }])
+
+    const pausedTerminatingRow = sveltosOverviewToGitOpsRow({
+      ...canaryConfig,
+      paused: true,
+      pauseAnnotationPresent: true,
+      pauseState: 'paused',
+      deletionTimestamp: '2026-04-06T12:00:00Z',
+    })
+    const resumeItems = buildRowActionItems(pausedTerminatingRow, onAction)
+    expect(resumeItems.map(item => ({ key: item.key, label: item.label, disabled: !!item.disabled }))).toEqual([
+      { key: 'resume', label: 'Resume', disabled: false },
+    ])
+
+    const activeTerminatingRow = sveltosOverviewToGitOpsRow({
+      ...canaryConfig,
+      paused: false,
+      pauseAnnotationPresent: false,
+      pauseState: 'active',
+      deletionTimestamp: '2026-04-06T12:00:00Z',
+    })
+    const disabledItems = buildRowActionItems(activeTerminatingRow, onAction)
+    expect(disabledItems).toHaveLength(1)
+    expect(disabledItems[0].key).toBe('pause')
+    expect(disabledItems[0].disabled).toBe(true)
   })
 })

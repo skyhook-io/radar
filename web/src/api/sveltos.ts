@@ -1,255 +1,24 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import {
-  SVELTOS_PAUSE_ANNOTATION,
   parseSveltosTargetParam,
   sveltosClusterApiPath,
   sveltosProfileApiPath,
   type SveltosClusterDetail,
   type SveltosOverview,
-  type SveltosPauseState,
   type SveltosProfileDetail,
   type SveltosTargetState,
 } from '@skyhook-io/k8s-ui'
 import { fetchJSON, isStillLoadingError, isUnretryableReadError, useRadarFeature } from './client'
 import { getApiBase } from './config'
-import { subscribeConnectionChange, useCurrentConnectionId } from './connectionBinding'
 import { isRadarFeatureUnsupported, shouldRetryRadarQuery } from './radarFeatures'
 
-export interface PendingSveltosPauseWrite {
-  writtenVersion: string
-  paused: boolean
-  staleVersions: readonly string[]
+export function sveltosProfileMinRVKey(apiBase: string, kind: string, namespace: string, name: string) {
+  return ['sveltos', 'profile-min-rv', apiBase.replace(/\/+$/, ''), kind, namespace, name] as const
 }
 
-export const MAX_PENDING_PAUSE_WRITES = 64
-
-interface PendingPauseEntry {
-  apiBase: string
-  connectionId: string | undefined
-  value: PendingSveltosPauseWrite
-}
-
-interface PendingPauseStore {
-  entries: Map<string, PendingPauseEntry>
-  listeners: Set<() => void>
-  notify: () => void
-  clear: () => void
-  evictRetiredConnection: (apiBase: string, nextConnectionId: string | undefined) => void
-}
-
-const pendingPauseStores = new WeakMap<QueryClient, PendingPauseStore>()
-// Only non-empty stores stay in this set so retired QueryClients can be GC'd.
-const activePendingPauseStores = new Set<PendingPauseStore>()
-
-subscribeConnectionChange((base, nextConnectionId) => {
-  for (const store of [...activePendingPauseStores]) {
-    if (base === undefined) {
-      store.clear()
-    } else {
-      store.evictRetiredConnection(base, nextConnectionId)
-    }
-  }
-})
-
-function normalizePendingBase(apiBase: string): string {
-  return apiBase.replace(/\/+$/, '')
-}
-
-function pendingPauseKey(apiBase: string, connectionId: string | undefined, profileKey: string): string {
-  return `${normalizePendingBase(apiBase)}\0${connectionId ?? ''}\0${profileKey}`
-}
-
-function getPendingPauseStore(client: QueryClient): PendingPauseStore {
-  let store = pendingPauseStores.get(client)
-  if (!store) {
-    const entries = new Map<string, PendingPauseEntry>()
-    const listeners = new Set<() => void>()
-    const notify = () => {
-      listeners.forEach(listener => listener())
-    }
-    store = {
-      entries,
-      listeners,
-      notify,
-      clear: () => {
-        if (entries.size === 0) return
-        entries.clear()
-        activePendingPauseStores.delete(store!)
-        notify()
-      },
-      evictRetiredConnection: (apiBase, nextConnectionId) => {
-        const normalized = normalizePendingBase(apiBase)
-        let changed = false
-        for (const [key, entry] of entries) {
-          if (entry.apiBase === normalized && entry.connectionId !== nextConnectionId) {
-            entries.delete(key)
-            changed = true
-          }
-        }
-        if (entries.size === 0) activePendingPauseStores.delete(store!)
-        if (changed) notify()
-      },
-    }
-    pendingPauseStores.set(client, store)
-    client.getQueryCache().subscribe(event => {
-      if (event.type === 'removed' && client.getQueryCache().getAll().length === 0) {
-        store!.clear()
-      }
-    })
-  }
-  return store
-}
-
-export function sveltosPauseOverlayProfileKey(profile: { uid?: string; kind: string; namespace: string; name: string }): string {
-  return profile.uid || `${profile.kind}/${profile.namespace}/${profile.name}`
-}
-
-export function isSveltosResourceVersionAtLeast(
-  currentVersion: string | undefined,
-  writtenVersion: string,
-  staleVersions: readonly string[] = [],
-): boolean {
-  if (!currentVersion) return false
-  if (currentVersion === writtenVersion) return true
-  if (/^\d+$/.test(currentVersion) && /^\d+$/.test(writtenVersion)) {
-    return BigInt(currentVersion) >= BigInt(writtenVersion)
-  }
-  return !staleVersions.includes(currentVersion)
-}
-
-export function recordPendingSveltosPauseWrite(
-  client: QueryClient,
-  apiBase: string,
-  connectionId: string | undefined,
-  profileKey: string,
-  previousVersion: string,
-  updated: { resourceVersion: string; paused: boolean },
-): void {
-  if (!profileKey || !updated.resourceVersion) return
-  const store = getPendingPauseStore(client)
-  const normalizedBase = normalizePendingBase(apiBase)
-  const key = pendingPauseKey(normalizedBase, connectionId, profileKey)
-  const existing = store.entries.get(key)?.value
-  const stale = new Set(existing?.staleVersions ?? [])
-  if (previousVersion && previousVersion !== updated.resourceVersion) {
-    stale.add(previousVersion)
-  }
-  // Delete before re-inserting so Map order tracks recency for cap eviction.
-  store.entries.delete(key)
-  store.entries.set(key, {
-    apiBase: normalizedBase,
-    connectionId,
-    value: {
-      writtenVersion: updated.resourceVersion,
-      paused: updated.paused,
-      staleVersions: [...stale],
-    },
-  })
-  while (store.entries.size > MAX_PENDING_PAUSE_WRITES) {
-    const oldestKey = store.entries.keys().next().value
-    if (oldestKey === undefined) break
-    store.entries.delete(oldestKey)
-  }
-  activePendingPauseStores.add(store)
-  store.notify()
-}
-
-export function getPendingSveltosPauseWrite(
-  client: QueryClient,
-  apiBase: string,
-  connectionId: string | undefined,
-  profileKey: string | undefined,
-): PendingSveltosPauseWrite | undefined {
-  if (!profileKey) return undefined
-  return pendingPauseStores.get(client)?.entries.get(pendingPauseKey(apiBase, connectionId, profileKey))?.value
-}
-
-export function usePendingSveltosPauseWrite(
-  apiBase: string,
-  connectionId: string | undefined,
-  profileKey: string | undefined,
-): PendingSveltosPauseWrite | undefined {
-  const queryClient = useQueryClient()
-  const store = getPendingPauseStore(queryClient)
-  const subscribe = useCallback(
-    (listener: () => void) => {
-      store.listeners.add(listener)
-      return () => { store.listeners.delete(listener) }
-    },
-    [store],
-  )
-  const getSnapshot = useCallback(
-    () => (profileKey ? store.entries.get(pendingPauseKey(apiBase, connectionId, profileKey))?.value : undefined),
-    [store, apiBase, connectionId, profileKey],
-  )
-  return useSyncExternalStore(subscribe, getSnapshot, () => undefined)
-}
-
-export function resetPendingSveltosPauseWritesForTest(): void {
-  for (const store of [...activePendingPauseStores]) {
-    store.clear()
-  }
-}
-
-// Applies the pending pause annotation state without splicing the newer
-// resourceVersion onto older detail facts, and keeps targets, coverage, and
-// paging cursors untouched.
-export function applyPendingPauseOverlay(
-  page: SveltosProfileDetail,
-  pending: PendingSveltosPauseWrite | undefined,
-): SveltosProfileDetail {
-  if (!pending || isSveltosResourceVersionAtLeast(page.resourceVersion, pending.writtenVersion, pending.staleVersions)) {
-    return page
-  }
-  const annotations = { ...page.annotations }
-  if (pending.paused) annotations[SVELTOS_PAUSE_ANNOTATION] ??= 'true'
-  else delete annotations[SVELTOS_PAUSE_ANNOTATION]
-
-  let paused = page.paused
-  let pauseState: SveltosPauseState = page.pauseState
-  let reconciliationLabel = page.reconciliationLabel
-
-  if (pending.paused !== page.pauseAnnotationPresent) {
-    if (pending.paused) {
-      paused = true
-      if (page.pauseState === 'resume-requested') {
-        pauseState = 'paused'
-        reconciliationLabel = 'Paused'
-      } else if (page.pauseState !== 'suspended') {
-        if (page.kind === 'Profile') {
-          pauseState = 'paused'
-          reconciliationLabel = 'Paused'
-        } else {
-          pauseState = 'pause-requested'
-          reconciliationLabel = 'Pause requested'
-        }
-      }
-    } else if (page.pauseState === 'paused') {
-      if (page.specSummary.suspensionReason) {
-        paused = true
-        pauseState = 'resume-requested'
-        reconciliationLabel = 'Resume requested'
-      } else {
-        paused = false
-        pauseState = 'active'
-        reconciliationLabel = undefined
-      }
-    } else if (page.pauseState !== 'suspended') {
-      paused = false
-      pauseState = 'active'
-      reconciliationLabel = undefined
-    }
-  }
-
-  return {
-    ...page,
-    annotations,
-    pauseAnnotationPresent: pending.paused,
-    paused,
-    pauseState,
-    reconciliationLabel,
-  }
+export function sveltosOverviewMinRVKey(apiBase: string) {
+  return ['sveltos', 'overview-min-rv', apiBase.replace(/\/+$/, '')] as const
 }
 
 function retrySveltosQuery(failureCount: number, error: unknown): boolean {
@@ -263,6 +32,7 @@ export function useSveltosOverview(
   options?: { enabled?: boolean; refetchInterval?: number | false; include?: string },
 ) {
   const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosDelivery')
+  const queryClient = useQueryClient()
   const base = getApiBase()
   const ns = [...namespaces].sort().join(',')
   const include = options?.include?.trim() ?? ''
@@ -273,6 +43,8 @@ export function useSveltosOverview(
       const params = new URLSearchParams()
       if (ns) params.set('namespaces', ns)
       if (include) params.set('include', include)
+      const minRV = queryClient.getQueryData<string>(sveltosOverviewMinRVKey(base))
+      if (minRV) params.set('minResourceVersion', minRV)
       const qs = params.toString()
       return guard(() => fetchJSON<SveltosOverview>(`/sveltos/overview${qs ? `?${qs}` : ''}`, signal))
     },
@@ -323,8 +95,8 @@ export function useSveltosProfileDetail(
   options?: { enabled?: boolean; refetchInterval?: number | false; refetchOnMount?: boolean | 'always' },
 ) {
   const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosDelivery')
+  const queryClient = useQueryClient()
   const base = getApiBase()
-  const connectionId = useCurrentConnectionId(base)
   const isClusterScoped = kind.toLowerCase() === 'clusterprofile' || kind.toLowerCase() === 'clusterprofiles'
   const ns = isClusterScoped && params.namespaces?.length ? [...params.namespaces].sort().join(',') : ''
   const targetApiKey = parseSveltosTargetParam(params.target)?.apiKey ?? ''
@@ -364,6 +136,8 @@ export function useSveltosProfileDetail(
       if (limit !== 50) search.set('limit', String(limit))
       if (trimmedQ) search.set('q', trimmedQ)
       if (state) search.set('state', state)
+      const minRV = queryClient.getQueryData<string>(sveltosProfileMinRVKey(base, kind, namespace, name))
+      if (minRV) search.set('minResourceVersion', minRV)
       const qs = search.toString()
       const path = sveltosProfileApiPath(kind, namespace, name)
       return guard(() => fetchJSON<SveltosProfileDetail>(`${path}${qs ? `?${qs}` : ''}`, signal))
@@ -384,18 +158,7 @@ export function useSveltosProfileDetail(
     retry: retrySveltosQuery,
   })
 
-  const latestPage = query.data?.pages[query.data.pages.length - 1]
-  const profileKey = latestPage ? sveltosPauseOverlayProfileKey(latestPage) : undefined
-  const pending = usePendingSveltosPauseWrite(base, connectionId, profileKey)
-  const data = useMemo(() => {
-    if (!query.data || !pending) return query.data
-    return {
-      ...query.data,
-      pages: query.data.pages.map(page => applyPendingPauseOverlay(page, pending)),
-    }
-  }, [query.data, pending])
-
-  return { ...query, data, support, upgrade }
+  return { ...query, support, upgrade }
 }
 
 export function useSveltosTargetEvidence(

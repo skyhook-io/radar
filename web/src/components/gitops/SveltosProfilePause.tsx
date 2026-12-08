@@ -1,28 +1,25 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react'
 import { CirclePause, CirclePlay } from 'lucide-react'
 import {
   ActionConfirmDialog,
   GitOpsWriteWarning,
   SVELTOS_CONFIG_GROUP,
   SVELTOS_PAUSE_ANNOTATION,
+  Tooltip,
   canConfirmGitOpsWrite,
   gitOpsRouteForOwner,
   gitOpsWriteGuardKey,
   type GitOpsWrite,
   type SveltosProfileDetail,
+  type SveltosProfileOverview,
 } from '@skyhook-io/k8s-ui'
 import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
 import { getApiBase, subscribeApiBase } from '../../api/config'
-import { connectionHeaderValue, useCurrentConnectionId } from '../../api/connectionBinding'
+import { connectionHeaderValue } from '../../api/connectionBinding'
 import {
   useSveltosProfilePause,
   type SveltosProfilePauseResult,
 } from '../../api/resourceActions'
-import {
-  isSveltosResourceVersionAtLeast,
-  sveltosPauseOverlayProfileKey,
-  usePendingSveltosPauseWrite,
-} from '../../api/sveltos'
 import { useGitOpsWriteGuard } from '../../hooks/useGitOpsWriteGuard'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 
@@ -54,7 +51,7 @@ export type SveltosProfilePauseData = Pick<
   | 'relationships'
 >
 
-interface ReviewedProfile {
+export interface ReviewedSveltosProfile {
   profile: SveltosProfilePauseData
   uid: string
   resourceVersion: string
@@ -64,8 +61,29 @@ interface ReviewedProfile {
   pause: boolean
 }
 
+export function sveltosOverviewToPauseData(profile: SveltosProfileOverview): SveltosProfilePauseData {
+  return {
+    kind: profile.kind,
+    namespace: profile.namespace,
+    name: profile.name,
+    uid: profile.uid,
+    resourceVersion: profile.resourceVersion,
+    deletionTimestamp: profile.deletionTimestamp,
+    syncMode: profile.syncMode,
+    paused: profile.paused,
+    pauseAnnotationPresent: profile.pauseAnnotationPresent,
+    pauseState: profile.pauseState,
+    reconciliationLabel: profile.reconciliationLabel,
+    targetsNotEvaluated: profile.targetsNotEvaluated,
+    targetCount: profile.targetCount,
+    labels: profile.labels,
+  }
+}
+
 export interface SveltosProfilePauseProps {
   profile: SveltosProfilePauseData
+  /** Reason the Pause/Resume action is disabled (e.g. RBAC preflight denial). */
+  disabledReason?: string
   /**
    * Explicit Radar API base for hosts (such as Radar Hub) targeting a specific
    * cluster without mutating the global API base. When provided, every read and
@@ -85,14 +103,12 @@ export interface SveltosProfilePauseProps {
 
 type SveltosPauseOwnerRef = Parameters<typeof gitOpsRouteForOwner>[0]
 
-export function SveltosProfilePause({ profile, apiBase, onWritten, onOpenOwner }: SveltosProfilePauseProps) {
-  const [reviewed, setReviewed] = useState<ReviewedProfile | null>(null)
+export function SveltosProfilePause({ profile, disabledReason, apiBase, onWritten, onOpenOwner }: SveltosProfilePauseProps) {
+  const [reviewed, setReviewed] = useState<ReviewedSveltosProfile | null>(null)
+  const reasonId = useId()
   const globalApiBase = useSyncExternalStore(subscribeApiBase, getApiBase, getApiBase)
   const normalizedExplicitApiBase = apiBase ? apiBase.replace(/\/+$/, '') : undefined
   const resolvedApiBase = normalizedExplicitApiBase ?? globalApiBase
-  const connectionId = useCurrentConnectionId(resolvedApiBase)
-  const profileKey = sveltosPauseOverlayProfileKey(profile)
-  const pending = usePendingSveltosPauseWrite(resolvedApiBase, connectionId, profileKey)
 
   const targetChanged = Boolean(
     reviewed && (reviewed.apiBase !== resolvedApiBase || reviewed.uid !== profile.uid),
@@ -102,41 +118,44 @@ export function SveltosProfilePause({ profile, apiBase, onWritten, onOpenOwner }
     if (targetChanged) setReviewed(null)
   }, [targetChanged])
 
-  const awaitingFreshDetail = Boolean(
-    pending && !isSveltosResourceVersionAtLeast(profile.resourceVersion, pending.writtenVersion, pending.staleVersions),
-  )
-
   const { resourceVersion, deletionTimestamp, pauseAnnotationPresent } = profile
-  const buttonDisabled = awaitingFreshDetail || !resourceVersion || (Boolean(deletionTimestamp) && !pauseAnnotationPresent)
-  const buttonLabel = awaitingFreshDetail
-    ? (pending!.paused ? 'Pause requested' : 'Resume requested')
-    : (pauseAnnotationPresent ? 'Resume' : 'Pause')
-  const showPlayIcon = awaitingFreshDetail ? !pending!.paused : pauseAnnotationPresent
+  const lifecycleDisabled = !resourceVersion || (Boolean(deletionTimestamp) && !pauseAnnotationPresent)
+  const effectiveDisabledReason = lifecycleDisabled
+    ? (Boolean(deletionTimestamp) && !pauseAnnotationPresent ? 'Resource is terminating; mutating actions are gated until finalizers complete.' : undefined)
+    : disabledReason
+  const buttonDisabled = lifecycleDisabled || Boolean(disabledReason)
+  const hasDisabledReason = Boolean(buttonDisabled && effectiveDisabledReason)
+  const buttonLabel = pauseAnnotationPresent ? 'Resume' : 'Pause'
 
   return (
     <>
-      <button
-        type="button"
-        className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
-        disabled={buttonDisabled}
-        onClick={() => {
-          if (buttonDisabled || !resourceVersion) return
-          setReviewed({
-            profile,
-            uid: profile.uid,
-            resourceVersion,
-            apiBase: resolvedApiBase,
-            hasExplicitApiBase: Boolean(normalizedExplicitApiBase),
-            connectionId: connectionHeaderValue(resolvedApiBase),
-            pause: !pauseAnnotationPresent,
-          })
-        }}
-      >
-        {showPlayIcon ? <CirclePlay className="h-3.5 w-3.5" aria-hidden /> : <CirclePause className="h-3.5 w-3.5" aria-hidden />}
-        {buttonLabel}
-      </button>
+      {hasDisabledReason && <span id={reasonId} className="sr-only">{effectiveDisabledReason}</span>}
+      <Tooltip content={effectiveDisabledReason} disabled={!hasDisabledReason} preserveWords={hasDisabledReason}>
+        <button
+          type="button"
+          className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+          disabled={lifecycleDisabled}
+          aria-disabled={buttonDisabled || undefined}
+          aria-describedby={hasDisabledReason ? reasonId : undefined}
+          onClick={() => {
+            if (buttonDisabled || !resourceVersion) return
+            setReviewed({
+              profile,
+              uid: profile.uid,
+              resourceVersion,
+              apiBase: resolvedApiBase,
+              hasExplicitApiBase: Boolean(normalizedExplicitApiBase),
+              connectionId: connectionHeaderValue(resolvedApiBase),
+              pause: !pauseAnnotationPresent,
+            })
+          }}
+        >
+          {pauseAnnotationPresent ? <CirclePlay className="h-3.5 w-3.5" aria-hidden /> : <CirclePause className="h-3.5 w-3.5" aria-hidden />}
+          {buttonLabel}
+        </button>
+      </Tooltip>
       {reviewed && !targetChanged && (
-        <ProfilePauseDialog
+        <SveltosProfilePauseDialog
           reviewed={reviewed}
           changed={resourceVersion !== reviewed.resourceVersion}
           onWritten={onWritten}
@@ -148,8 +167,8 @@ export function SveltosProfilePause({ profile, apiBase, onWritten, onOpenOwner }
   )
 }
 
-function ProfilePauseDialog({ reviewed, changed, onWritten, onOpenOwner, onClose }: {
-  reviewed: ReviewedProfile
+export function SveltosProfilePauseDialog({ reviewed, changed, onWritten, onOpenOwner, onClose }: {
+  reviewed: ReviewedSveltosProfile
   changed: boolean
   onWritten?: (result: SveltosProfilePauseResult) => void
   onOpenOwner?: (owner: SveltosPauseOwnerRef) => void

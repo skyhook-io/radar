@@ -66,10 +66,23 @@ func (s *Server) handleGitOpsCapabilities(w http.ResponseWriter, r *http.Request
 	r = r.WithContext(k8s.CaptureConnection(r.Context()))
 	conn := k8s.BoundOrCurrent(r.Context())
 	kind := chi.URLParam(r, "kind")
+	namespace := chi.URLParam(r, "namespace")
+	name := chi.URLParam(r, "name")
 	user := auth.UserFromContext(r.Context())
 	useToken := user != nil && pkgauth.UserTokenMode()
 	var client dynamic.Interface
-	if !isArgoPermissionTarget(kind) {
+	if sveltosEntry, err := gitops.ResolveSveltosKind(kind); err == nil {
+		if !sveltosEntry.Namespaced {
+			if namespace != "_" {
+				s.writeError(w, http.StatusBadRequest, "use _ for the namespace of a ClusterProfile")
+				return
+			}
+			namespace = ""
+		} else if namespace == "_" {
+			s.writeError(w, http.StatusBadRequest, "a Profile needs a namespace")
+			return
+		}
+	} else if !isArgoPermissionTarget(kind) {
 		if _, err := gitops.ResolveFluxKind(kind); err != nil {
 			s.writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -116,13 +129,13 @@ func (s *Server) handleGitOpsCapabilities(w http.ResponseWriter, r *http.Request
 		}
 		return result.Status.Allowed, nil
 	}
-	capabilities, err := gitOpsCapabilities(r.Context(), client, kind, chi.URLParam(r, "namespace"), chi.URLParam(r, "name"), review)
+	capabilities, err := gitOpsCapabilities(r.Context(), client, kind, namespace, name, review)
 	if errors.Is(err, errGitOpsCapabilitiesClientUnavailable) {
 		s.writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
 	if err != nil {
-		s.writeGitOpsError(w, err, "gitops", "capabilities", chi.URLParam(r, "namespace"), chi.URLParam(r, "name"))
+		s.writeGitOpsError(w, err, "gitops", "capabilities", namespace, name)
 		return
 	}
 	s.writeJSON(w, map[string]any{"actions": capabilities})
@@ -138,13 +151,22 @@ func gitOpsCapabilities(ctx context.Context, client dynamic.Interface, kind, nam
 	argo := isArgoPermissionTarget(kind)
 	resolve := k8s.ServedGVRFor(ctx)
 	entry := gitops.FluxKindEntry{GVR: schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}, Kind: "Application"}
+	sveltosTarget := false
 	if !argo {
-		var err error
-		entry, err = gitops.ResolveFluxKind(kind)
-		if err != nil {
-			return nil, err
+		if sveltosEntry, err := gitops.ResolveSveltosKind(kind); err == nil {
+			sveltosTarget = true
+			sveltosEntry = sveltosEntry.Served(resolve)
+			if !sveltosEntry.Namespaced {
+				namespace = ""
+			}
+			entry = gitops.FluxKindEntry{GVR: sveltosEntry.GVR, Kind: sveltosEntry.Kind}
+		} else {
+			entry, err = gitops.ResolveFluxKind(kind)
+			if err != nil {
+				return nil, err
+			}
+			entry = entry.Served(resolve)
 		}
-		entry = entry.Served(resolve)
 	}
 	on := func(verb string, target gitops.FluxKindEntry, ns, targetName string, source bool) gitOpsPermission {
 		return gitOpsPermission{Verb: verb, Group: target.GVR.Group, Version: target.GVR.Version, Resource: target.GVR.Resource, Namespace: ns, Name: targetName, Kind: target.Kind, Source: source}
@@ -158,12 +180,17 @@ func gitOpsCapabilities(ctx context.Context, client dynamic.Interface, kind, nam
 	reviewed := map[gitOpsPermission]outcome{}
 	required := map[string][]gitOpsPermission{}
 	actions := map[string]gitOpsActionCapability{}
-	if argo {
+	switch {
+	case argo:
 		required["refresh"] = []gitOpsPermission{patch}
 		for _, action := range []string{"sync", "terminate", "suspend", "resume", "rollback", "validate"} {
 			required[action] = []gitOpsPermission{read, patch}
 		}
-	} else {
+	case sveltosTarget:
+		for _, action := range []string{"pause", "resume"} {
+			required[action] = []gitOpsPermission{read, patch}
+		}
+	default:
 		for _, action := range []string{"reconcile", "suspend", "resume"} {
 			required[action] = []gitOpsPermission{read, patch}
 		}
@@ -183,7 +210,7 @@ func gitOpsCapabilities(ctx context.Context, client dynamic.Interface, kind, nam
 		return actions, nil
 	}
 
-	if !argo {
+	if !argo && !sveltosTarget {
 		if client == nil {
 			return nil, errGitOpsCapabilitiesClientUnavailable
 		}

@@ -88,3 +88,28 @@ it.each(['buckets', 'helmcharts'])('probes %s only in its exact Flux API group',
   expect(isGitOpsActionTarget(kind, 'vendor.source.toolkit.fluxcd.io')).toBe(false)
   expect(isGitOpsActionTarget(kind, 'helm.toolkit.fluxcd.io')).toBe(false)
 })
+
+it('probes Sveltos profiles only in config.projectsveltos.io and formats cluster-scoped and namespaced denials', () => {
+  expect(isGitOpsActionTarget('clusterprofiles', 'config.projectsveltos.io')).toBe(true)
+  expect(isGitOpsActionTarget('profiles', 'config.projectsveltos.io')).toBe(true)
+  expect(isGitOpsActionTarget('clustersummaries', 'config.projectsveltos.io')).toBe(false)
+  expect(isGitOpsActionTarget('profiles', 'other.example.io')).toBe(false)
+
+  const reasons = gitOpsDisabledReasons('supported', {
+    actions: {
+      pause: {
+        allowed: false,
+        denied: [{ verb: 'patch', group: 'config.projectsveltos.io', resource: 'clusterprofiles', kind: 'ClusterProfile', namespace: '', name: 'platform' }],
+      },
+      resume: {
+        allowed: false,
+        denied: [
+          { verb: 'get', group: 'config.projectsveltos.io', resource: 'profiles', kind: 'Profile', namespace: 'fleet', name: 'app' },
+          { verb: 'patch', group: 'config.projectsveltos.io', resource: 'profiles', kind: 'Profile', namespace: 'fleet', name: 'app' },
+        ],
+      },
+    },
+  }, false)
+  expect(reasons.pause).toBe('Kubernetes denied permission to patch Sveltos ClusterProfile platform.')
+  expect(reasons.resume).toBe('Kubernetes denied permission to read or patch Sveltos Profile app in fleet.')
+})

@@ -1,9 +1,11 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
+	"math/big"
 	"net/http"
 	"net/url"
 	"slices"
@@ -78,6 +80,11 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
 		return
 	}
+	minProfileRV, err := parseSveltosOverviewMinRV(q.Get("minResourceVersion"))
+	if err != nil {
+		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
+		return
+	}
 
 	conn := k8s.BoundOrCurrent(r.Context())
 	started := readCache(conn)
@@ -139,6 +146,26 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 	if cpRead.Changed || pRead.Changed || scRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 		return
+	}
+
+	if minProfileRV != nil {
+		var items *[]*unstructured.Unstructured
+		if minProfileRV.kindPlural == "clusterprofiles" && needCP {
+			items = &cpRead.Items
+		} else if minProfileRV.kindPlural == "profiles" && needP {
+			items = &pRead.Items
+		}
+		if items != nil {
+			refreshErr := refreshStaleSveltosProfileInSlice(r.Context(), conn, startedDynamic, items, *minProfileRV)
+			if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+				s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
+				return
+			}
+			if refreshErr != nil {
+				s.writeCollectionFailure(w, minProfileRV.kindPlural, refreshErr)
+				return
+			}
+		}
 	}
 
 	readAuth := s.sveltosReadAuth(r)
@@ -380,7 +407,8 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		s.writeReadFailure(w, kindPlural, readFailuref(readreason.ClusterConnecting, "%s is not discovered yet, please retry shortly", kindPlural), nil)
 		return
 	}
-	if _, ok := conn.Discovery().GetGVRWithGroup(kindPlural, sveltos.ConfigGroup); !ok {
+	gvr, ok := conn.Discovery().GetGVRWithGroup(kindPlural, sveltos.ConfigGroup)
+	if !ok {
 		if startedDynamic != nil && startedDynamic.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete {
 			s.writeReadFailure(w, kindPlural, readFailuref(readreason.KindSyncPending, "Resource discovery is still loading"), nil)
 			return
@@ -400,10 +428,22 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
+	minRV := strings.TrimSpace(q.Get("minResourceVersion"))
 	obj, err := readDynamicResourceGet(r.Context(), started, kindPlural, sveltos.ConfigGroup, namespace, name)
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
 		return
+	}
+	if err == nil && minRV != "" && !sveltosResourceVersionAtLeast(obj.GetResourceVersion(), minRV) {
+		if startedDynamic == nil || startedDynamic.IsStopped() {
+			s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
+			return
+		}
+		obj, err = startedDynamic.GetDirect(r.Context(), gvr, namespace, name)
+		if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+			s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
+			return
+		}
 	}
 	if err != nil {
 		if errors.Is(err, k8s.ErrUnknownDynamicKind) {
@@ -1171,4 +1211,108 @@ func parseSveltosManagersQuery(q url.Values) (sveltos.ManagersInput, []string, e
 		OwnerKind:       ownerKind,
 		OwnerName:       ownerName,
 	}, nsSet, nil
+}
+
+type sveltosOverviewMinRV struct {
+	kindPlural string
+	namespace  string
+	name       string
+	minRV      string
+}
+
+func parseSveltosOverviewMinRV(raw string) (*sveltosOverviewMinRV, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	targetPart, minRV, ok := strings.Cut(raw, ":")
+	if !ok || strings.TrimSpace(minRV) == "" {
+		return nil, fmt.Errorf("invalid minResourceVersion %q: expected <kind>/<namespace>/<name>:<resourceVersion>", raw)
+	}
+	parts := strings.Split(targetPart, "/")
+	if len(parts) != 3 {
+		return nil, fmt.Errorf("invalid minResourceVersion %q: expected <kind>/<namespace>/<name>:<resourceVersion>", raw)
+	}
+	kindPlural, namespace, name, err := parseSveltosProfilePath(parts[0], parts[1], parts[2])
+	if err != nil {
+		return nil, fmt.Errorf("invalid minResourceVersion %q: %w", raw, err)
+	}
+	return &sveltosOverviewMinRV{
+		kindPlural: kindPlural,
+		namespace:  namespace,
+		name:       name,
+		minRV:      strings.TrimSpace(minRV),
+	}, nil
+}
+
+func refreshStaleSveltosProfileInSlice(
+	ctx context.Context,
+	conn *k8s.Connection,
+	dynamicCache *k8s.DynamicResourceCache,
+	items *[]*unstructured.Unstructured,
+	req sveltosOverviewMinRV,
+) error {
+	if items == nil || len(*items) == 0 || conn.Discovery() == nil {
+		return nil
+	}
+	idx := -1
+	for i, item := range *items {
+		if item != nil && item.GetNamespace() == req.namespace && item.GetName() == req.name {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 || sveltosResourceVersionAtLeast((*items)[idx].GetResourceVersion(), req.minRV) {
+		return nil
+	}
+	gvr, ok := conn.Discovery().GetGVRWithGroup(req.kindPlural, sveltos.ConfigGroup)
+	if !ok {
+		return nil
+	}
+	if dynamicCache == nil || dynamicCache.IsStopped() {
+		return errReadHandlesChanged
+	}
+	fresh, err := dynamicCache.GetDirect(ctx, gvr, req.namespace, req.name)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			*items = append((*items)[:idx], (*items)[idx+1:]...)
+			return nil
+		}
+		return err
+	}
+	(*items)[idx] = fresh
+	return nil
+}
+
+func sveltosResourceVersionAtLeast(current, min string) bool {
+	if min == "" {
+		return true
+	}
+	if current == "" {
+		return false
+	}
+	if current == min {
+		return true
+	}
+	if isASCIIDigits(current) && isASCIIDigits(min) {
+		var curVal, minVal big.Int
+		if _, ok := curVal.SetString(current, 10); ok {
+			if _, ok := minVal.SetString(min, 10); ok {
+				return curVal.Cmp(&minVal) >= 0
+			}
+		}
+	}
+	return false
+}
+
+func isASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }

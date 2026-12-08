@@ -66,6 +66,7 @@ import {
   type GitOpsTreeRef,
   type GitOpsTreePreset,
   type SelectedResource,
+  type SveltosProfileOverview,
 } from '@skyhook-io/k8s-ui'
 import { GitOpsActionError } from '../../api/httpErrors'
 import { GitOpsPermissionRowActions } from './GitOpsPermissionRowActions'
@@ -74,6 +75,11 @@ import { useContextSwitchFlow } from '../useContextSwitchFlow'
 import { FluxOperatorCard } from './FluxOperatorCard'
 import { SveltosClusterDetail } from './SveltosClusterDetail'
 import { SveltosProfileDetail } from './SveltosProfileDetail'
+import {
+  SveltosProfilePauseDialog,
+  sveltosOverviewToPauseData,
+  type ReviewedSveltosProfile,
+} from './SveltosProfilePause'
 import { gitOpsDetailPath, sveltosClusterLocation } from './gitops-navigation'
 import { useDestinationCluster } from './useDestinationCluster'
 import { destinationToast } from './destination-toast'
@@ -199,12 +205,16 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const { upgrade: argoResumeUpgrade, blockedReason: argoResumeBlockedReason } = useRadarFeature('argoAutoSyncEnable')
   const { support: argoInheritanceSupport } = useRadarFeature('argoSyncInheritance')
   const { support: sveltosClustersSupport } = useRadarFeature('sveltosClusters')
+  const { support: sveltosPauseSupport, upgrade: sveltosPauseUpgrade } = useRadarFeature('sveltosProfilePause')
   const sveltosClustersAdvertised = sveltosClustersSupport === 'supported'
 
   const clusterKey = JSON.stringify([getApiBase(), connection.context])
   const [syncSelection, setSyncSelection] = useState<{ rowId: string; clusterKey: string } | null>(null)
   if (syncSelection && syncSelection.clusterKey !== clusterKey) setSyncSelection(null)
   const syncDialogRowId = syncSelection?.clusterKey === clusterKey ? syncSelection.rowId : null
+  const [sveltosPauseSelection, setSveltosPauseSelection] = useState<{ reviewed: ReviewedSveltosProfile; clusterKey: string } | null>(null)
+  if (sveltosPauseSelection && sveltosPauseSelection.clusterKey !== clusterKey) setSveltosPauseSelection(null)
+  const activeSveltosPause = sveltosPauseSelection?.clusterKey === clusterKey ? sveltosPauseSelection.reviewed : null
   const [pendingActions, setPendingActions] = useState<Map<string, Set<GitOpsRowAction>>>(new Map())
 
   // Mark an action as in-flight (or done) for a given row. Cloning the
@@ -477,7 +487,25 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   }, [combinedRows.length, rowsQuery.isFetching, sveltosActive, sveltosOverview.isFetching, combinedError, apiResourcesLoading, hasActiveGitOpsRowResource])
 
   const handleRowAction = (row: GitOpsRow, action: GitOpsRowAction) => {
-    if (row.tool === 'sveltos') return
+    if (row.tool === 'sveltos') {
+      if ((action !== 'pause' && action !== 'resume') || sveltosPauseSupport === 'unsupported') return
+      const profile = row.raw as SveltosProfileOverview | undefined
+      if (!profile?.resourceVersion) return
+      const apiBase = getApiBase()
+      setSveltosPauseSelection({
+        clusterKey,
+        reviewed: {
+          profile: sveltosOverviewToPauseData(profile),
+          uid: profile.uid,
+          resourceVersion: profile.resourceVersion,
+          apiBase,
+          hasExplicitApiBase: false,
+          connectionId: connectionHeaderValue(apiBase),
+          pause: action === 'pause',
+        },
+      })
+      return
+    }
     const { kindName: kind, namespace, name, id } = row
     const settle = { onSuccess: refetchTableAfterMutation, onSettled: () => markAction(id, action, false) }
     markAction(id, action, true)
@@ -631,6 +659,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         pendingRowActions={pendingActions}
         argoResumeUpgrade={argoResumeUpgrade}
         argoResumeBlockedReason={argoResumeBlockedReason}
+        sveltosPauseUpgrade={sveltosPauseUpgrade}
         searchHotkey
         globalNamespaces={namespaces}
         onClearNamespaces={onClearNamespaces}
@@ -664,6 +693,21 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
           )
         }}
       />
+      {activeSveltosPause && (
+        <SveltosProfilePauseDialog
+          reviewed={activeSveltosPause}
+          changed={Boolean(
+            (sveltosOverview.data?.profiles ?? []).find(
+              p =>
+                p.kind === activeSveltosPause.profile.kind &&
+                p.namespace === activeSveltosPause.profile.namespace &&
+                p.name === activeSveltosPause.profile.name &&
+                (p.resourceVersion !== activeSveltosPause.resourceVersion || p.uid !== activeSveltosPause.uid),
+            ),
+          )}
+          onClose={() => setSveltosPauseSelection(null)}
+        />
+      )}
     </>
   )
 }

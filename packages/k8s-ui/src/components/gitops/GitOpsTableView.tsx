@@ -134,6 +134,7 @@ export type GitOpsRowAction =
   | 'hard-refresh'
   | 'terminate'
   | 'suspend'
+  | 'pause'
   | 'resume'
   | 'reconcile'
   | 'sync-with-source'
@@ -372,6 +373,7 @@ export interface GitOpsTableViewProps<ClusterRow = unknown> {
   // Application with automated.enabled: false; its Resume renders disabled.
   argoResumeUpgrade?: RadarUpgradeRequirement | null
   argoResumeBlockedReason?: string
+  sveltosPauseUpgrade?: RadarUpgradeRequirement | null
 }
 
 // ----- Main component --------------------------------------------------------
@@ -426,6 +428,7 @@ export function GitOpsTableView<ClusterRow = unknown>({
   pendingRowActions,
   argoResumeUpgrade,
   argoResumeBlockedReason,
+  sveltosPauseUpgrade,
   filtersSide = 'left',
 }: GitOpsTableViewProps<ClusterRow>) {
   const searchInputRef = useRef<HTMLInputElement>(null)
@@ -1022,6 +1025,7 @@ export function GitOpsTableView<ClusterRow = unknown>({
               pendingRowActions={pendingRowActions}
               argoResumeUpgrade={argoResumeUpgrade}
               argoResumeBlockedReason={argoResumeBlockedReason}
+              sveltosPauseUpgrade={sveltosPauseUpgrade}
             />
           )}
         </div>
@@ -1540,6 +1544,7 @@ function GitOpsTable({
   pendingRowActions,
   argoResumeUpgrade,
   argoResumeBlockedReason,
+  sveltosPauseUpgrade,
 }: {
   rows: GitOpsRow[]
   sort: { key: SortKey; dir: SortDir } | null
@@ -1555,6 +1560,7 @@ function GitOpsTable({
   pendingRowActions?: Map<string, Set<GitOpsRowAction>>
   argoResumeUpgrade?: RadarUpgradeRequirement | null
   argoResumeBlockedReason?: string
+  sveltosPauseUpgrade?: RadarUpgradeRequirement | null
 }) {
   const showActions = !!onRowAction
   const showHealth = rows.some(rowHasHealth)
@@ -1718,7 +1724,9 @@ function GitOpsTable({
                   className="overflow-visible border-b border-theme-border px-2 py-2 text-right align-middle"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  {renderRowActions ? renderRowActions(row, buildRowActionItems(row, onRowAction, pendingRowActions, argoResumeUpgrade, argoResumeBlockedReason)) : <RowActionMenu items={buildRowActionItems(row, onRowAction, pendingRowActions, argoResumeUpgrade, argoResumeBlockedReason)} />}
+                  {renderRowActions
+                    ? renderRowActions(row, buildRowActionItems(row, onRowAction, pendingRowActions, argoResumeUpgrade, argoResumeBlockedReason, sveltosPauseUpgrade))
+                    : <RowActionMenu items={buildRowActionItems(row, onRowAction, pendingRowActions, argoResumeUpgrade, argoResumeBlockedReason, sveltosPauseUpgrade)} />}
                 </td>
               )}
             </tr>
@@ -1786,6 +1794,7 @@ export function buildRowActionItems(
   pending?: Map<string, Set<GitOpsRowAction>>,
   argoResumeUpgrade?: RadarUpgradeRequirement | null,
   argoResumeBlockedReason?: string,
+  sveltosPauseUpgrade?: RadarUpgradeRequirement | null,
 ): RowActionItem[] {
   const inFlight = pending?.get(row.id)
   const isPending = (action: GitOpsRowAction) => inFlight?.has(action) ?? false
@@ -1875,6 +1884,36 @@ export function buildRowActionItems(
         onClick: () => onAction(row, 'terminate'),
         pending: isPending('terminate'),
         danger: true,
+      })
+    }
+    return items
+  }
+
+  // Sveltos (ClusterProfile / Profile)
+  if (row.tool === 'sveltos' && (row.kindName === 'clusterprofiles' || row.kindName === 'profiles')) {
+    const pauseAnnotated = typeof row.raw?.pauseAnnotationPresent === 'boolean'
+      ? row.raw.pauseAnnotationPresent
+      : suspended
+    const upgradeReason = sveltosPauseUpgrade ? radarUpgradeNoteText(sveltosPauseUpgrade) : undefined
+    if (pauseAnnotated) {
+      items.push({
+        key: 'resume',
+        label: 'Resume',
+        icon: Play,
+        onClick: () => !upgradeReason && onAction(row, 'resume'),
+        disabled: !!upgradeReason,
+        disabledReason: upgradeReason,
+        pending: isPending('resume'),
+      })
+    } else {
+      items.push({
+        key: 'pause',
+        label: 'Pause',
+        icon: Pause,
+        onClick: () => !upgradeReason && !terminating && onAction(row, 'pause'),
+        disabled: terminating || !!upgradeReason,
+        disabledReason: terminating ? terminatingReason : upgradeReason,
+        pending: isPending('pause'),
       })
     }
     return items

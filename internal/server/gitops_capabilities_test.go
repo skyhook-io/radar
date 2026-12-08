@@ -611,3 +611,145 @@ func TestGitOpsCapabilitiesUsesServedFluxVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestGitOpsCapabilitiesSveltos(t *testing.T) {
+	for _, scope := range []struct {
+		kind     string
+		canon    string
+		resource string
+		ns       string
+		wantNS   string
+	}{
+		{kind: "clusterprofiles", canon: "ClusterProfile", resource: "clusterprofiles", ns: "_", wantNS: ""},
+		{kind: "profiles", canon: "Profile", resource: "profiles", ns: "fleet", wantNS: "fleet"},
+	} {
+		for _, tc := range []struct {
+			name    string
+			getOK   bool
+			patchOK bool
+			err     error
+		}{
+			{"allowed", true, true, nil},
+			{"patch denied", true, false, nil},
+			{"both denied", false, false, nil},
+			{"review failed", false, false, errors.New("offline")},
+		} {
+			t.Run(scope.canon+"/"+tc.name, func(t *testing.T) {
+				calls := 0
+				actions, err := gitOpsCapabilities(context.Background(), nil, scope.kind, scope.ns, "platform", func(_ context.Context, a authv1.ResourceAttributes) (bool, error) {
+					calls++
+					if a.Group != gitops.SveltosConfigGroup || a.Version != "v1beta1" || a.Resource != scope.resource || a.Namespace != scope.wantNS || a.Name != "platform" || (a.Verb != "get" && a.Verb != "patch") {
+						t.Fatalf("wrong SAR: %+v", a)
+					}
+					if tc.err != nil {
+						return false, tc.err
+					}
+					if a.Verb == "get" {
+						return tc.getOK, nil
+					}
+					return tc.patchOK, nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if calls != 2 || len(actions) != 2 {
+					t.Fatalf("calls=%d actions=%+v", calls, actions)
+				}
+				for _, action := range []string{"pause", "resume"} {
+					cap := actions[action]
+					if tc.err != nil {
+						if cap.Allowed != nil || cap.Reason == "" {
+							t.Errorf("%s = %+v, want unknown reason", action, cap)
+						}
+						continue
+					}
+					wantAllowed := tc.getOK && tc.patchOK
+					if cap.Allowed == nil || *cap.Allowed != wantAllowed {
+						t.Errorf("%s allowed = %v, want %v", action, cap.Allowed, wantAllowed)
+					}
+					if !wantAllowed {
+						wantDenied := 0
+						if !tc.getOK {
+							wantDenied++
+						}
+						if !tc.patchOK {
+							wantDenied++
+						}
+						if len(cap.Denied) != wantDenied {
+							t.Errorf("%s denied = %+v, want %d", action, cap.Denied, wantDenied)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestGitOpsCapabilitiesSveltosUsesServedVersionAndValidatesScope(t *testing.T) {
+	discovery := fakeclientset.NewSimpleClientset().Discovery().(*fakediscovery.FakeDiscovery)
+	discovery.Resources = []*metav1.APIResourceList{{
+		GroupVersion: "config.projectsveltos.io/v1",
+		APIResources: []metav1.APIResource{
+			{Name: "clusterprofiles", Kind: "ClusterProfile", Namespaced: false, Verbs: metav1.Verbs{"get", "list", "watch", "patch"}},
+			{Name: "profiles", Kind: "Profile", Namespaced: true, Verbs: metav1.Verbs{"get", "list", "watch", "patch"}},
+		},
+	}}
+	restore, err := k8s.SetTestResourceDiscovery(discovery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restore()
+
+	actions, err := gitOpsCapabilities(context.Background(), nil, "clusterprofiles", "_", "platform", func(_ context.Context, attrs authv1.ResourceAttributes) (bool, error) {
+		if attrs.Version != "v1" || attrs.Namespace != "" {
+			t.Errorf("SAR = %+v, want served version v1 with empty namespace", attrs)
+		}
+		return true, nil
+	})
+	if err != nil || !*actions["pause"].Allowed || !*actions["resume"].Allowed {
+		t.Fatalf("actions=%+v err=%v", actions, err)
+	}
+
+	client := newInMemoryK8sClient(t, func(r *http.Request) (*http.Response, error) {
+		var review authv1.SelfSubjectAccessReview
+		if err := json.NewDecoder(r.Body).Decode(&review); err != nil {
+			t.Errorf("decode review: %v", err)
+			return nil, err
+		}
+		review.TypeMeta = metav1.TypeMeta{APIVersion: "authorization.k8s.io/v1", Kind: "SelfSubjectAccessReview"}
+		review.Status.Allowed = review.Spec.ResourceAttributes != nil && review.Spec.ResourceAttributes.Verb == "get"
+		b, _ := json.Marshal(review)
+		return jsonHTTPResponse(http.StatusCreated, string(b)), nil
+	})
+	previousClient := k8s.SetTestClient(client)
+	defer k8s.SetTestClient(previousClient)
+	previousConn := k8s.GetConnectionStatus()
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	defer k8s.PublishTestConnectionStatus(previousConn)
+	srv := New(Config{DevMode: true})
+	t.Cleanup(srv.Stop)
+
+	for _, bad := range []string{
+		"/api/gitops/capabilities/clusterprofiles/fleet/platform",
+		"/api/gitops/capabilities/profiles/_/platform",
+	} {
+		rec := serve(srv, http.MethodGet, bad, "")
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("GET %s status = %d, want 400: %s", bad, rec.Code, rec.Body)
+		}
+	}
+
+	rec := serve(srv, http.MethodGet, "/api/gitops/capabilities/clusterprofiles/_/platform", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET capabilities status = %d: %s", rec.Code, rec.Body)
+	}
+	var payload struct {
+		Actions map[string]gitOpsActionCapability `json:"actions"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Actions["pause"].Allowed == nil || *payload.Actions["pause"].Allowed || len(payload.Actions["pause"].Denied) != 1 || payload.Actions["pause"].Denied[0].Verb != "patch" {
+		t.Fatalf("pause capability = %+v, want patch denied", payload.Actions["pause"])
+	}
+}

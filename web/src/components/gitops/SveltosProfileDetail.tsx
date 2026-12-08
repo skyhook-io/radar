@@ -50,10 +50,11 @@ import { Collapse, CollapseChevron, useDisclosure } from '@skyhook-io/k8s-ui/com
 import { AlertBanner } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
 import type { ResourceRef } from '@skyhook-io/k8s-ui/types/core'
 import { SEVERITY_TEXT } from '@skyhook-io/k8s-ui/utils/badge-colors'
+import { uniqueGitOpsPermissions } from '@skyhook-io/k8s-ui/utils/gitops-permissions'
 import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
 import { gapReasonText } from '@skyhook-io/k8s-ui/utils/read-actions'
 import { resourceCoverageNotice, resourceNarrowedNotice } from '@skyhook-io/k8s-ui/utils/resource-coverage'
-import { isListTooLargeError, useRadarFeature, useResource } from '../../api/client'
+import { isListTooLargeError, useGitOpsActionCapabilities, useRadarFeature, useResource } from '../../api/client'
 import { isRadarFeatureUnsupported, RadarFeatureUnsupportedError } from '../../api/radarFeatures'
 import {
   useSveltosPlanOverview,
@@ -398,6 +399,39 @@ export function SveltosProfileDetail({
   const firstPage = pages?.[0]
   const detail = pages?.[pages.length - 1]
   const isDryRun = detail?.syncMode === 'DryRun'
+  const {
+    permissions: actionPermissions,
+    disabledReasons: actionDisabledReasons,
+    permissionCheckUnavailable,
+  } = useGitOpsActionCapabilities(
+    kind,
+    SVELTOS_CONFIG_GROUP,
+    namespace,
+    name,
+    pauseSupport === 'supported' && Boolean(detail),
+  )
+  const [permissionsOpen, setPermissionsOpen] = useState(false)
+  const permissionsDisclosure = useDisclosure(permissionsOpen)
+  const pauseActionKey = detail?.pauseAnnotationPresent ? 'resume' : 'pause'
+  const pauseDisabledReason = actionDisabledReasons[pauseActionKey]
+  const deniedPermissions = useMemo(
+    () => uniqueGitOpsPermissions(
+      Object.values(actionPermissions ?? {})
+        .filter(permission => !permission.unsupported && permission.allowed === false)
+        .flatMap(permission => permission.denied ?? []),
+    ),
+    [actionPermissions],
+  )
+  const deniedGrants = useMemo(
+    () => deniedPermissions.map(denial => {
+      const resource = denial.group ? `${denial.resource}.${denial.group}` : denial.resource
+      const target = denial.name ? ` "${denial.name}"` : ''
+      const scope = denial.namespace ? ` in namespace ${denial.namespace}` : ''
+      return `${denial.verb} ${resource}${target}${scope}`
+    }),
+    [deniedPermissions],
+  )
+  const bindingKind = expectedKind === 'ClusterProfile' ? 'ClusterRoleBinding' : 'RoleBinding'
   const activeTab: ProfileTab = userTab
     ? (userTab === 'Plan' && !isDryRun ? 'Clusters' : userTab)
     : (isDryRun ? 'Plan' : 'Clusters')
@@ -579,17 +613,59 @@ export function SveltosProfileDetail({
   ) : undefined
 
   const headerActions = detail ? (
-    <div className="flex flex-wrap items-center justify-end gap-2">
-      {pauseSupport === 'supported' && <SveltosProfilePause profile={detail} />}
-      <button
-        type="button"
-        onClick={() => onOpenResource({ kind, group: SVELTOS_CONFIG_GROUP, namespace, name })}
-        className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-theme-border bg-theme-surface px-2.5 py-1.5 text-xs font-medium text-theme-text-secondary transition-colors hover:bg-theme-hover hover:text-theme-text-primary"
-      >
-        <ExternalLink className="h-3.5 w-3.5" aria-hidden />
-        Open resource
-      </button>
-    </div>
+    <>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {pauseSupport === 'supported' && (
+          <SveltosProfilePause profile={detail} disabledReason={pauseDisabledReason} />
+        )}
+        <button
+          type="button"
+          onClick={() => onOpenResource({ kind, group: SVELTOS_CONFIG_GROUP, namespace, name })}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-theme-border bg-theme-surface px-2.5 py-1.5 text-xs font-medium text-theme-text-secondary transition-colors hover:bg-theme-hover hover:text-theme-text-primary"
+        >
+          <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+          Open resource
+        </button>
+      </div>
+      {pauseSupport === 'supported' && pauseDisabledReason && deniedPermissions.length > 0 && (
+        <div className="flex flex-col items-end text-[11px] text-theme-text-tertiary">
+          <button
+            type="button"
+            {...permissionsDisclosure.buttonProps}
+            onClick={() => setPermissionsOpen(value => !value)}
+            className="inline-flex items-center gap-1 rounded px-1 hover:text-theme-text-secondary"
+          >
+            Read-only · <span className="underline decoration-dotted underline-offset-2">Why?</span>
+            <CollapseChevron open={permissionsOpen} />
+          </button>
+          <Collapse open={permissionsOpen} id={permissionsDisclosure.panelId}>
+            <div className="mt-1 w-[min(36rem,calc(100vw-2rem))] space-y-2 rounded border border-theme-border bg-theme-surface p-3 text-left text-xs text-theme-text-secondary">
+              <p>{pauseDisabledReason}</p>
+              <p>An admin can grant the Kubernetes identity access with a {bindingKind}{deniedGrants.length > 0 ? ' allowing:' : '.'}</p>
+              {deniedGrants.length > 0 && (
+                <ul className="list-disc space-y-1 pl-4">
+                  {deniedGrants.slice(0, 4).map(grant => (
+                    <li key={grant}>
+                      {grant.split(' ').map((word, index) => (
+                        <span key={index}><span className="inline-block max-w-full [overflow-wrap:anywhere]">{word}</span>{' '}</span>
+                      ))}
+                    </li>
+                  ))}
+                  {deniedGrants.length > 4 && <li>And {deniedGrants.length - 4} more denied permission{deniedGrants.length === 5 ? '' : 's'}.</li>}
+                </ul>
+              )}
+              {deniedPermissions.some(denial => denial.name) && <p>Use <code>resourceNames</code> to limit access to the listed objects.</p>}
+              <div className="flex flex-wrap gap-3">
+                <a className="text-accent-text hover:underline" href="https://github.com/skyhook-io/radar/blob/main/docs/gitops.md#action-permissions" target="_blank" rel="noopener noreferrer">Action permissions</a>
+              </div>
+            </div>
+          </Collapse>
+        </div>
+      )}
+      {pauseSupport === 'supported' && permissionCheckUnavailable && (
+        <p className="text-[11px] text-theme-text-tertiary">Couldn't check your permissions. You can still try.</p>
+      )}
+    </>
   ) : undefined
 
   const headerFooter = detail && (hasExtraTruncatedMetadata || hasSelectorTruncated) ? (

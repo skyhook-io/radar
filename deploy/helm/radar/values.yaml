@@ -662,6 +662,8 @@ cloud:
     integrationWrite:
       argocd:
         owner: true
+      sveltos:
+        owner: true
       velero:
         owner: true
       # CNPG defaults on for built-in admin and cluster-admin Owner roles.

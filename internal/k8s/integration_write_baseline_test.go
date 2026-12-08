@@ -237,15 +237,15 @@ func TestIntegrationWriteCNPGOwnerApproval(t *testing.T) {
 		editDefaults    func(map[string]interface{})
 		wantGrants      string
 	}{
-		{name: "stock admin", wantGrants: "argocd,cnpg,velero"},
-		{name: "cluster-admin", overrides: "cloud.defaultRbac.ownerClusterRole=cluster-admin", wantGrants: "argocd,cnpg,velero"},
-		{name: "stock admin scoped to namespaces", overrides: "rbac.namespaces={databases}", wantGrants: "argocd,cnpg"},
-		{name: "stock admin explicit opt-out", overrides: "cloud.defaultRbac.integrationWrite.cnpg.owner=false", wantGrants: "argocd,velero"},
-		{name: "custom role", overrides: customOwner, wantGrants: "argocd"},
-		{name: "custom role explicit opt-in", overrides: customOwner + "," + approveCNPG, wantGrants: "argocd,cnpg"},
-		{name: "old stock values missing map", editDefaults: dropMap, wantGrants: "argocd,cnpg,velero"},
-		{name: "old custom values missing map", editDefaults: dropMap, overrides: customOwner, wantGrants: "argocd"},
-		{name: "old custom values explicit opt-in", editDefaults: dropMap, overrides: customOwner + "," + approveCNPG, wantGrants: "argocd,cnpg"},
+		{name: "stock admin", wantGrants: "argocd,cnpg,sveltos,velero"},
+		{name: "cluster-admin", overrides: "cloud.defaultRbac.ownerClusterRole=cluster-admin", wantGrants: "argocd,cnpg,sveltos,velero"},
+		{name: "stock admin scoped to namespaces", overrides: "rbac.namespaces={databases}", wantGrants: "argocd,cnpg,sveltos"},
+		{name: "stock admin explicit opt-out", overrides: "cloud.defaultRbac.integrationWrite.cnpg.owner=false", wantGrants: "argocd,sveltos,velero"},
+		{name: "custom role", overrides: customOwner, wantGrants: "argocd,sveltos"},
+		{name: "custom role explicit opt-in", overrides: customOwner + "," + approveCNPG, wantGrants: "argocd,cnpg,sveltos"},
+		{name: "old stock values missing map", editDefaults: dropMap, wantGrants: "argocd,cnpg,sveltos,velero"},
+		{name: "old custom values missing map", editDefaults: dropMap, overrides: customOwner, wantGrants: "argocd,sveltos"},
+		{name: "old custom values explicit opt-in", editDefaults: dropMap, overrides: customOwner + "," + approveCNPG, wantGrants: "argocd,cnpg,sveltos"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rendered := renderCloudChart(t, tc.overrides, tc.editDefaults)
@@ -274,11 +274,11 @@ func TestIntegrationWriteDoesNotChangeExistingManifests(t *testing.T) {
 	off := renderCloudChart(t, "rbac.helm=true,cloud.defaultRbac.integrationWrite.argocd.owner=false", nil)
 	for name, rendered := range on {
 		if name == "radar/templates/deployment.yaml" {
-			advertised := `value: "argocd,cnpg,velero"`
+			advertised := `value: "argocd,cnpg,sveltos,velero"`
 			if strings.Count(rendered, advertised) != 1 {
-				t.Fatal("deployment must advertise all three approved default grants")
+				t.Fatal("deployment must advertise all four approved default grants")
 			}
-			rendered = strings.Replace(rendered, advertised, `value: "cnpg,velero"`, 1)
+			rendered = strings.Replace(rendered, advertised, `value: "cnpg,sveltos,velero"`, 1)
 			const onSetup = `{"blocked":{"velero-download":"helm"},"mode":"standard"}`
 			const offSetup = `{"blocked":{"argocd":"helm","velero-download":"helm"},"mode":"standard"}`
 			if !strings.Contains(rendered, fmt.Sprintf("%q", onSetup)) {
@@ -303,6 +303,8 @@ func TestIntegrationWriteInstallGuidance(t *testing.T) {
 			mode: "custom-owner", blocked: map[string]string{"cnpg": "helm", "velero": "velero-scope", "velero-download": "velero-scope"}},
 		{name: "Argo collection disabled", overrides: "rbac.crdGroups.argo=false",
 			mode: "standard", blocked: map[string]string{"argocd": "collection", "velero-download": "helm"}},
+		{name: "Sveltos collection disabled", overrides: "rbac.crdGroups.sveltos=false",
+			mode: "standard", blocked: map[string]string{"sveltos": "collection", "velero-download": "helm"}},
 		{name: "scoped Velero", overrides: "rbac.namespaces={databases}",
 			mode: "standard", blocked: map[string]string{"velero": "velero-scope", "velero-download": "velero-scope"}},
 	} {
@@ -314,6 +316,47 @@ func TestIntegrationWriteInstallGuidance(t *testing.T) {
 			want := "- name: RADAR_CLOUD_OWNER_ACCESS_SETUP\n              value: " + fmt.Sprintf("%q", setup)
 			if got := renderCloudChart(t, tc.overrides, nil)["radar/templates/deployment.yaml"]; !strings.Contains(got, want) {
 				t.Errorf("deployment did not advertise setup %s", setup)
+			}
+		})
+	}
+}
+
+func TestIntegrationWriteSveltosOwnerSwitch(t *testing.T) {
+	wantRules := []rbacv1.PolicyRule{{
+		APIGroups: []string{"config.projectsveltos.io"},
+		Resources: []string{"clusterprofiles", "profiles"},
+		Verbs:     []string{"get", "patch"},
+	}}
+	for _, tc := range []struct {
+		name, overrides string
+		granted         bool
+	}{
+		{name: "default with stock admin", granted: true},
+		{name: "default with custom owner role", overrides: "cloud.defaultRbac.ownerClusterRole=platform-owner", granted: true},
+		{name: "explicit opt-out", overrides: "cloud.defaultRbac.integrationWrite.sveltos.owner=false"},
+		{name: "Sveltos collection off", overrides: "rbac.crdGroups.sveltos=false"},
+		{name: "Sveltos collection off, all on", overrides: "rbac.crdGroups.sveltos=false,rbac.crdGroups.all=true", granted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var docs []integrationRBACDocument
+			for _, doc := range renderIntegrationWriteChart(t, tc.overrides, nil) {
+				if doc.Name == "radar-owner-access-sveltos" {
+					docs = append(docs, doc)
+				}
+			}
+			if !tc.granted {
+				if len(docs) != 0 {
+					t.Fatalf("expected no Sveltos write add-on, rendered %+v", docs)
+				}
+				return
+			}
+			if len(docs) != 2 || docs[0].Kind != "ClusterRole" || !reflect.DeepEqual(docs[0].Rules, wantRules) {
+				t.Fatalf("unexpected Sveltos write role: %+v", docs)
+			}
+			if docs[1].Kind != "ClusterRoleBinding" || !reflect.DeepEqual(docs[1].Subjects, []rbacv1.Subject{
+				{Kind: "Group", Name: "radar:owner-access:sveltos", APIGroup: rbacv1.GroupName},
+			}) {
+				t.Fatalf("unexpected Sveltos write binding: %+v", docs[1])
 			}
 		})
 	}

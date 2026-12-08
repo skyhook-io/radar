@@ -35,9 +35,10 @@ func readOwnerAccessSetup() *k8s.OwnerAccessSetup {
 }
 
 type ownerGrantPermission struct {
-	resource    string
-	subresource string
-	verbs       []string
+	resource      string
+	subresource   string
+	clusterScoped bool
+	verbs         []string
 }
 
 type ownerGrantPermissions struct {
@@ -56,6 +57,10 @@ var ownerAccessReviewPermissions = map[string]ownerGrantPermissions{
 		{resource: "backups", verbs: []string{"get", "list", "create"}},
 		{resource: "scheduledbackups", verbs: []string{"get", "patch"}},
 		{resource: "poolers", verbs: []string{"get", "patch"}},
+	}},
+	"sveltos": {group: "config.projectsveltos.io", permissions: []ownerGrantPermission{
+		{resource: "clusterprofiles", clusterScoped: true, verbs: []string{"get", "patch"}},
+		{resource: "profiles", verbs: []string{"get", "patch"}},
 	}},
 	"velero": {group: "velero.io", permissions: []ownerGrantPermission{
 		{resource: "schedules", verbs: []string{"get", "patch"}},
@@ -289,10 +294,14 @@ func reviewOwnerGrant(ctx context.Context, client kubernetes.Interface, username
 		verdict = ownerAccessAlready
 	}
 	for _, permission := range grant.permissions {
+		ns := namespace
+		if permission.clusterScoped {
+			ns = ""
+		}
 		for _, verb := range permission.verbs {
 			attrs := authv1.ResourceAttributes{
 				Group: grant.group, Resource: permission.resource, Subresource: permission.subresource,
-				Verb: verb, Namespace: namespace,
+				Verb: verb, Namespace: ns,
 			}
 			if ctx.Err() != nil {
 				return ownerAccessUnknown

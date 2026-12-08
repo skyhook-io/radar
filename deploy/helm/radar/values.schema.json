@@ -431,6 +431,13 @@
                     "owner": { "type": "boolean" }
                   }
                 },
+                "sveltos": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "owner": { "type": "boolean" }
+                  }
+                },
                 "velero": {
                   "type": "object",
                   "additionalProperties": false,

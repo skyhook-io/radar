@@ -8,11 +8,9 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"k8s.io/client-go/dynamic"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/resourceactions"
-	"github.com/skyhook-io/radar/internal/sveltosaction"
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/sveltos"
@@ -91,6 +89,8 @@ func handleManageGitOps(ctx context.Context, req *mcp.CallToolRequest, input man
 	}
 
 	var result gitops.OperationResult
+	var sveltosResult *gitops.SveltosPauseResult
+	var sveltosRequestedPaused bool
 	var err error
 
 	switch tool {
@@ -167,7 +167,58 @@ func handleManageGitOps(ctx context.Context, req *mcp.CallToolRequest, input man
 		default:
 			return nil, nil, fmt.Errorf("unknown Sveltos action %q: must be pause or resume", action)
 		}
-		return handleSveltosManageGitOps(ctx, dynClient, input, paused)
+		switch strings.ToLower(strings.TrimSpace(input.Kind)) {
+		case "clusterprofile", "profile":
+		default:
+			return nil, nil, fmt.Errorf("kind for Sveltos must be ClusterProfile or Profile (got %q)", input.Kind)
+		}
+		entry, resolveErr := gitops.ResolveSveltosKind(input.Kind)
+		if resolveErr != nil {
+			return nil, nil, fmt.Errorf("kind for Sveltos must be ClusterProfile or Profile (got %q)", input.Kind)
+		}
+		namespace := strings.TrimSpace(input.Namespace)
+		if !entry.Namespaced {
+			if namespace != "" {
+				return nil, nil, fmt.Errorf("ClusterProfile is cluster-scoped; omit namespace")
+			}
+		} else {
+			if namespace == "" {
+				return nil, nil, fmt.Errorf("namespace is required for Sveltos Profile")
+			}
+			if !namespaceWithinPin(ctx, namespace) {
+				return nil, nil, fmt.Errorf("%s: namespace %q is outside Radar's --namespace-scope pin", ReasonOutsideNamespacePin, namespace)
+			}
+		}
+		name := strings.TrimSpace(input.Name)
+		if name == "" {
+			return nil, nil, fmt.Errorf("name is required for Sveltos %s", entry.Kind)
+		}
+		var expectedRV string
+		if input.ResourceVersion != nil {
+			expectedRV = *input.ResourceVersion
+			if expectedRV == "" {
+				return nil, nil, fmt.Errorf("resource_version must not be empty when provided (omit to bind to the version read)")
+			}
+		}
+		var expectedUID string
+		if input.UID != nil {
+			expectedUID = *input.UID
+			if expectedUID == "" {
+				return nil, nil, fmt.Errorf("uid must not be empty when provided (omit to skip UID check)")
+			}
+		}
+		entry = entry.Served(k8s.ServedGVRFor(ctx))
+		sveltosRequestedPaused = paused
+		res, pauseErr := gitops.SetSveltosProfilePaused(ctx, dynClient, entry, namespace, name, paused, gitops.SveltosPauseOptions{
+			ExpectedResourceVersion: expectedRV,
+			ExpectedUID:             expectedUID,
+		})
+		if pauseErr != nil {
+			err = pauseErr
+		} else {
+			result = res.OperationResult
+			sveltosResult = &res
+		}
 
 	default:
 		return nil, nil, fmt.Errorf("unknown tool %q: must be argocd, fluxcd, or sveltos", input.Tool)
@@ -209,6 +260,38 @@ func handleManageGitOps(ctx context.Context, req *mcp.CallToolRequest, input man
 		}
 	}
 
+	if sveltosResult != nil {
+		target := sveltosResult.Name
+		if sveltosResult.Namespace != "" {
+			target = sveltosResult.Namespace + "/" + sveltosResult.Name
+		}
+		if sveltosResult.PauseAnnotationPresent != sveltosRequestedPaused {
+			if sveltosRequestedPaused {
+				return nil, nil, fmt.Errorf("Kubernetes returned Sveltos %s %s without the pause annotation (resourceVersion %s)", sveltosResult.Kind, target, sveltosResult.ResourceVersion)
+			}
+			return nil, nil, fmt.Errorf("Kubernetes returned Sveltos %s %s with the pause annotation still set (resourceVersion %s)", sveltosResult.Kind, target, sveltosResult.ResourceVersion)
+		}
+		resp := map[string]any{
+			"status":                 "ok",
+			"message":                sveltosResult.Message,
+			"resourceVersion":        sveltosResult.ResourceVersion,
+			"paused":                 sveltosResult.PauseAnnotationPresent,
+			"pauseAnnotationPresent": sveltosResult.PauseAnnotationPresent,
+		}
+		if facts := sveltos.DescribeObject(sveltosResult.Profile); facts != nil && facts.Profile != nil {
+			resp["paused"] = facts.Profile.Paused
+			resp["pauseAnnotationPresent"] = facts.Profile.PauseAnnotationPresent
+			resp["pauseState"] = facts.Profile.PauseState
+			if facts.Profile.ReconciliationLabel != "" {
+				resp["reconciliationLabel"] = facts.Profile.ReconciliationLabel
+			}
+		}
+		if sveltosResult.NoChange {
+			resp["noChange"] = true
+		}
+		return toJSONResult(resp)
+	}
+
 	resp := map[string]any{
 		"status":  "ok",
 		"message": result.Message,
@@ -217,111 +300,6 @@ func handleManageGitOps(ctx context.Context, req *mcp.CallToolRequest, input man
 		resp["requestedAt"] = result.RequestedAt
 	}
 	if result.NoChange {
-		resp["noChange"] = true
-	}
-	return toJSONResult(resp)
-}
-
-func handleSveltosManageGitOps(ctx context.Context, dynClient dynamic.Interface, input manageGitOpsInput, paused bool) (*mcp.CallToolResult, any, error) {
-	var canonicalKind, resource string
-	switch strings.ToLower(strings.TrimSpace(input.Kind)) {
-	case "clusterprofile":
-		canonicalKind = sveltosaction.KindClusterProfile
-		resource = "clusterprofiles"
-	case "profile":
-		canonicalKind = sveltosaction.KindProfile
-		resource = "profiles"
-	default:
-		return nil, nil, fmt.Errorf("kind for Sveltos must be ClusterProfile or Profile (got %q)", input.Kind)
-	}
-
-	namespace := strings.TrimSpace(input.Namespace)
-	if canonicalKind == sveltosaction.KindClusterProfile {
-		if namespace != "" {
-			return nil, nil, fmt.Errorf("ClusterProfile is cluster-scoped; omit namespace")
-		}
-	} else {
-		if namespace == "" {
-			return nil, nil, fmt.Errorf("namespace is required for Sveltos Profile")
-		}
-		if !namespaceWithinPin(ctx, namespace) {
-			return nil, nil, fmt.Errorf("%s: namespace %q is outside Radar's --namespace-scope pin", ReasonOutsideNamespacePin, namespace)
-		}
-	}
-
-	name := strings.TrimSpace(input.Name)
-	if name == "" {
-		return nil, nil, fmt.Errorf("name is required for Sveltos %s", canonicalKind)
-	}
-
-	target := name
-	if namespace != "" {
-		target = namespace + "/" + name
-	}
-
-	var expectedRV string
-	if input.ResourceVersion != nil {
-		expectedRV = *input.ResourceVersion
-		if expectedRV == "" {
-			return nil, nil, fmt.Errorf("resource_version must not be empty when provided (omit to bind to the version read)")
-		}
-	}
-	var expectedUID string
-	if input.UID != nil {
-		expectedUID = *input.UID
-		if expectedUID == "" {
-			return nil, nil, fmt.Errorf("uid must not be empty when provided (omit to skip UID check)")
-		}
-	}
-
-	res, err := sveltosaction.SetProfilePaused(ctx, dynClient, canonicalKind, namespace, name, expectedRV, expectedUID, paused)
-	if err != nil {
-		switch {
-		case errors.Is(err, sveltosaction.ErrNotFound):
-			return nil, nil, fmt.Errorf("Sveltos %s %s not found", canonicalKind, target)
-		case errors.Is(err, sveltosaction.ErrReadForbidden):
-			return nil, nil, fmt.Errorf("permission denied: cannot get Sveltos %s %s (requires get on %s.%s)", canonicalKind, target, resource, sveltos.ConfigGroup)
-		case errors.Is(err, sveltosaction.ErrPatchForbidden):
-			return nil, nil, fmt.Errorf("permission denied: cannot patch Sveltos %s %s (requires patch on %s.%s)", canonicalKind, target, resource, sveltos.ConfigGroup)
-		case errors.Is(err, sveltosaction.ErrTerminating):
-			return nil, nil, fmt.Errorf("conflict: Sveltos %s %s is being deleted; a terminating profile can only be resumed while paused", canonicalKind, target)
-		case errors.Is(err, sveltosaction.ErrVersionChanged):
-			return nil, nil, fmt.Errorf("conflict: Sveltos %s %s changed since it was read; review the current profile and retry", canonicalKind, target)
-		case errors.Is(err, sveltosaction.ErrReadFailed):
-			return nil, nil, fmt.Errorf("could not read Sveltos %s %s: %w", canonicalKind, target, err)
-		default:
-			return nil, nil, fmt.Errorf("could not change Sveltos %s %s: %w", canonicalKind, target, err)
-		}
-	}
-
-	if res.Paused != paused {
-		if paused {
-			return nil, nil, fmt.Errorf("Kubernetes returned Sveltos %s %s without the pause annotation (resourceVersion %s)", canonicalKind, target, res.ResourceVersion)
-		}
-		return nil, nil, fmt.Errorf("Kubernetes returned Sveltos %s %s with the pause annotation still set (resourceVersion %s)", canonicalKind, target, res.ResourceVersion)
-	}
-
-	var message string
-	switch {
-	case paused && res.NoChange:
-		message = fmt.Sprintf("The pause annotation was already set on Sveltos %s %s (resourceVersion %s). Profile edits wait until you resume, new matching clusters get nothing, and existing clusters keep reconciling the last profile configuration they received (changes to already-referenced ConfigMaps or Secrets, retries, and enabled drift correction continue).", canonicalKind, target, res.ResourceVersion)
-	case paused:
-		message = fmt.Sprintf("Set the pause annotation on Sveltos %s %s (resourceVersion %s); Sveltos stops applying profile changes once its controller sees it. Profile edits wait until you resume, new matching clusters get nothing, and existing clusters keep reconciling the last profile configuration they received (changes to already-referenced ConfigMaps or Secrets, retries, and enabled drift correction continue).", canonicalKind, target, res.ResourceVersion)
-	case res.NoChange:
-		message = fmt.Sprintf("The pause annotation was already absent on Sveltos %s %s (resourceVersion %s).", canonicalKind, target, res.ResourceVersion)
-	case res.Terminating:
-		message = fmt.Sprintf("Removed the pause annotation from Sveltos %s %s (resourceVersion %s). Sveltos can now finish deleting this profile and clean up once its controller sees the change; any separate controller suspension stays in place.", canonicalKind, target, res.ResourceVersion)
-	default:
-		message = fmt.Sprintf("Removed the pause annotation from Sveltos %s %s (resourceVersion %s). Sveltos resumes matching clusters and applying the current profile in its sync mode once its controller sees the change (including cleanup of former targets); any separate controller suspension stays in place.", canonicalKind, target, res.ResourceVersion)
-	}
-
-	resp := map[string]any{
-		"status":          "ok",
-		"message":         message,
-		"resourceVersion": res.ResourceVersion,
-		"paused":          res.Paused,
-	}
-	if res.NoChange {
 		resp["noChange"] = true
 	}
 	return toJSONResult(resp)
