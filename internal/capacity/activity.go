@@ -31,6 +31,7 @@ type activityClassification struct {
 	activityType capacityapi.ActivityType
 	state        capacityapi.ActivityState
 	reasonCode   string
+	rawReason    string
 	relationship capacityapi.EvidenceRelationship
 	confidence   capacityapi.Confidence
 }
@@ -155,6 +156,9 @@ func BuildActivityRecords(events []timeline.TimelineEvent) []ActivityRecord {
 		evidence.Source = activityEvidenceSource(event.Source)
 		evidence.ReasonCode = classification.reasonCode
 		evidence.RawReason = event.Reason
+		if evidence.RawReason == "" && classification.rawReason != "" {
+			evidence.RawReason = classification.rawReason
+		}
 		evidence.RawMessage = event.Message
 		if evidence.RawMessage == "" && event.Diff != nil {
 			evidence.RawMessage = event.Diff.Summary
@@ -392,11 +396,17 @@ func classifyNodeClaimConditionChange(event timeline.TimelineEvent) (activityCla
 		}
 		switch conditionType {
 		case "Launched":
-			return directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"), true
+			c := directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed")
+			c.rawReason = reason
+			return c, true
 		case "Registered":
-			return directActivity(capacityapi.ActivityRegistrationFailure, capacityapi.ActivityFailed, "registration_failed"), true
+			c := directActivity(capacityapi.ActivityRegistrationFailure, capacityapi.ActivityFailed, "registration_failed")
+			c.rawReason = reason
+			return c, true
 		case "Initialized":
-			return directActivity(capacityapi.ActivityInitializationFailure, capacityapi.ActivityFailed, "initialization_failed"), true
+			c := directActivity(capacityapi.ActivityInitializationFailure, capacityapi.ActivityFailed, "initialization_failed")
+			c.rawReason = reason
+			return c, true
 		}
 	}
 	// Ready is a rollup: a bare False is just "not ready yet", so only
@@ -412,7 +422,9 @@ func classifyNodeClaimConditionChange(event timeline.TimelineEvent) (activityCla
 		}
 		status, reason := splitConditionSignal(signal)
 		if (status == string(metav1.ConditionFalse) || status == string(metav1.ConditionUnknown)) && karpenter.IsFailureReason(reason) {
-			return directActivity(capacityapi.ActivityProvision, capacityapi.ActivityFailed, "nodeclaim_not_ready"), true
+			c := directActivity(capacityapi.ActivityProvision, capacityapi.ActivityFailed, "nodeclaim_not_ready")
+			c.rawReason = reason
+			return c, true
 		}
 	}
 	return activityClassification{}, false
@@ -450,10 +462,17 @@ func splitConditionSignal(signal string) (string, string) {
 // opposite of what they mean — and launch failures like
 // InsufficientCapacityError disappear into generic termination.
 var karpenterEventClassifications = map[string]activityClassification{
-	"InsufficientCapacityError": directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"LaunchFailed":              directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"CreateError":               directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"NodeClassNotReady":         directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "nodeclass_not_ready"),
+	"InsufficientCapacityError":         directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
+	"InsufficientInstanceCapacity":      directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
+	"UnfulfillableCapacity":             directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "unfulfillable_capacity"),
+	"VcpuLimitExceeded":                 directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "vcpu_limit_exceeded"),
+	"FleetQuotaExceeded":                directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
+	"SpotQuotaExceeded":                 directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
+	"RequestLimitExceeded":              directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
+	"InsufficientFreeAddressesInSubnet": directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_subnet_ips"),
+	"LaunchFailed":                      directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
+	"CreateError":                       directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
+	"NodeClassNotReady":                 directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "nodeclass_not_ready"),
 	// Emitted by the NodePool, never by a NodeClaim: Karpenter could not even
 	// create one. Blocked, not failed — and never folded into a claim's
 	// provisioning lifecycle, which has not started.
@@ -527,22 +546,46 @@ func attachActivitySubjects(episode *capacityapi.ActivityEpisode, event timeline
 	identity := activityResourceIdentity(event, uid)
 	switch event.Kind {
 	case karpenter.NodePoolKind:
-		episode.Pool = &identity
+		mergeEpisodePool(&episode.Pool, identity)
 	case karpenter.NodeClaimKind:
 		episode.Claim = &identity
 		if event.Owner != nil && event.Owner.Kind == karpenter.NodePoolKind {
-			pool := capacityapi.ResourceIdentity{Ref: subject.Ref{Group: karpenter.Group, Kind: karpenter.NodePoolKind, Name: event.Owner.Name}}
-			episode.Pool = &pool
+			pool := capacityapi.ResourceIdentity{
+				Ref: subject.Ref{Group: karpenter.Group, Kind: karpenter.NodePoolKind, Name: event.Owner.Name},
+				UID: event.Owner.UID,
+			}
+			mergeEpisodePool(&episode.Pool, pool)
 		} else if poolName := event.Labels[karpenter.NodePoolLabelKey]; poolName != "" {
 			pool := capacityapi.ResourceIdentity{Ref: subject.Ref{Group: karpenter.Group, Kind: karpenter.NodePoolKind, Name: poolName}}
-			episode.Pool = &pool
+			mergeEpisodePool(&episode.Pool, pool)
 		}
 	case "Node":
 		episode.Node = &identity
 		if poolName := event.Labels[karpenter.NodePoolLabelKey]; poolName != "" {
 			pool := capacityapi.ResourceIdentity{Ref: subject.Ref{Group: karpenter.Group, Kind: karpenter.NodePoolKind, Name: poolName}}
-			episode.Pool = &pool
+			mergeEpisodePool(&episode.Pool, pool)
 		}
+	}
+}
+
+func mergeEpisodePool(dst **capacityapi.ResourceIdentity, incoming capacityapi.ResourceIdentity) {
+	if *dst == nil {
+		pool := incoming
+		*dst = &pool
+		return
+	}
+	if (*dst).Ref.Name == incoming.Ref.Name {
+		if (*dst).UID == "" && incoming.UID != "" {
+			(*dst).UID = incoming.UID
+		}
+		if (*dst).APIVersion == "" && incoming.APIVersion != "" {
+			(*dst).APIVersion = incoming.APIVersion
+		}
+		return
+	}
+	if incoming.UID != "" {
+		pool := incoming
+		*dst = &pool
 	}
 }
 

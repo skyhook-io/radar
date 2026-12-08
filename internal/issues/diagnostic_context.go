@@ -12,24 +12,25 @@ import (
 )
 
 const (
-	maxDiagnosticRefs            = 5
-	maxDiagnosticIssueRefs       = 5
-	maxDiagnosticFacts           = 4
-	factExplicitReference        = "explicit_reference"
-	factOwnerRollup              = "owner_rollup"
-	factNodeStartupCorroboration = "node_startup_corroboration"
-	factSelectedBackend          = "selected_backend_issue"
-	factServiceConfig            = "service_config_mismatch"
-	factServiceEnvReference      = "service_env_reference"
-	factProbeTarget              = "probe_target_mismatch"
-	factBlockedInit              = "blocked_init_container"
-	factRestartCause             = "restart_cause"
-	factNodeBlastRadius          = "node_blast_radius"
-	factPVCBlastRadius           = "pvc_blast_radius"
-	factAPIServiceHPA            = "apiservice_hpa"
-	factSecretNotReady           = "secret_not_ready"
-	factAdmissionWebhook         = "admission_webhook_backend"
-	factEvictedFromNode          = "evicted_from_node"
+	maxDiagnosticRefs             = 5
+	maxDiagnosticIssueRefs        = 5
+	maxDiagnosticFacts            = 4
+	factExplicitReference         = "explicit_reference"
+	factOwnerRollup               = "owner_rollup"
+	factNodeStartupCorroboration  = "node_startup_corroboration"
+	factSelectedBackend           = "selected_backend_issue"
+	factServiceConfig             = "service_config_mismatch"
+	factServiceEnvReference       = "service_env_reference"
+	factProbeTarget               = "probe_target_mismatch"
+	factBlockedInit               = "blocked_init_container"
+	factRestartCause              = "restart_cause"
+	factNodeBlastRadius           = "node_blast_radius"
+	factPVCBlastRadius            = "pvc_blast_radius"
+	factAPIServiceHPA             = "apiservice_hpa"
+	factSecretNotReady            = "secret_not_ready"
+	factAdmissionWebhook          = "admission_webhook_backend"
+	factEvictedFromNode           = "evicted_from_node"
+	factKarpenterPoolProvisioning = "karpenter_pool_provisioning"
 )
 
 type serviceBackendIssueProvider interface {
@@ -257,7 +258,7 @@ func enrichDiagnosticContextAuthorized(shaped, flat, grouped []Issue, p Provider
 					b.add(issuesapi.DiagnosticRoleCandidate, fact)
 				case factKueueAffectedRuns:
 					b.add(issuesapi.DiagnosticRoleAffected, fact)
-				case factKueueAdmission, factKueueAdmissionCheck, factKueueProvisioningRequest:
+				case factKueueAdmission, factKueueAdmissionCheck, factKueueProvisioningRequest, factKarpenterPoolProvisioning:
 					b.add(issuesapi.DiagnosticRoleContext, fact)
 				}
 			}

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Issue } from "@skyhook-io/k8s-ui";
 import type { SubjectIssuesResponse } from "../../api/client";
 import { writeViewParams } from "../../utils/navigation";
-import { capacityHrefForIssue, issueSubjectFromParams, issueSubjectKindLabel, issueSubjectState } from "./IssuesPane";
+import { capacityActionForIssue, issueSubjectFromParams, issueSubjectKindLabel, issueSubjectState } from "./IssuesPane";
 
 function issue(partial: Partial<Issue>): Issue {
   return {
@@ -19,11 +19,11 @@ function issue(partial: Partial<Issue>): Issue {
   } as Issue;
 }
 
-describe("capacityHrefForIssue", () => {
+describe("capacityActionForIssue", () => {
   it("returns null when Karpenter is not detected", () => {
-    expect(capacityHrefForIssue(issue({ source: "scheduling" }), false)).toBeNull();
+    expect(capacityActionForIssue(issue({ source: "scheduling" }), false)).toBeNull();
     expect(
-      capacityHrefForIssue(
+      capacityActionForIssue(
         issue({ kind: "NodePool", group: "karpenter.sh", name: "core" }),
         false),
     ).toBeNull();
@@ -31,22 +31,22 @@ describe("capacityHrefForIssue", () => {
 
   it("links a backend-flagged capacity-relevant pod to the Demand queue", () => {
     expect(
-      capacityHrefForIssue(
+      capacityActionForIssue(
         issue({ source: "scheduling", capacity_relevant: true }),
-        true),
+        true)?.href,
     ).toBe("/capacity/demand");
   });
 
   it("preserves namespace scope on the Demand link", () => {
     expect(
-      capacityHrefForIssue(
+      capacityActionForIssue(
         issue({
           source: "scheduling",
           capacity_relevant: true,
           namespace: "payments",
           owner: { kind: "Deployment", name: "api" },
         }),
-        true),
+        true)?.href,
     ).toBe(`/capacity/demand?owner=${encodeURIComponent("payments/Deployment/api")}`);
   });
 
@@ -55,7 +55,7 @@ describe("capacityHrefForIssue", () => {
     // node group): the backend leaves capacity_relevant unset → no link, even in
     // a Karpenter cluster. No message parsing is involved.
     expect(
-      capacityHrefForIssue(
+      capacityActionForIssue(
         issue({
           source: "scheduling",
           message: "Unschedulable — Insufficient cpu (0/9 nodes available)",
@@ -63,7 +63,7 @@ describe("capacityHrefForIssue", () => {
         true),
     ).toBeNull();
     expect(
-      capacityHrefForIssue(
+      capacityActionForIssue(
         issue({ source: "scheduling", capacity_relevant: false }),
         true),
     ).toBeNull();
@@ -71,34 +71,63 @@ describe("capacityHrefForIssue", () => {
 
   it("links a NodePool-subject issue to its pool detail", () => {
     expect(
-      capacityHrefForIssue(
+      capacityActionForIssue(
         issue({
           kind: "NodePool",
           group: "karpenter.sh",
           name: "core-on-demand",
           source: "condition",
         }),
-        true),
+        true)?.href,
     ).toBe("/capacity/pools/core-on-demand");
   });
 
   it("does not link non-Karpenter issues even when Karpenter is present", () => {
     expect(
-      capacityHrefForIssue(issue({ source: "problem", kind: "Service" }), true),
+      capacityActionForIssue(issue({ source: "problem", kind: "Service" }), true),
     ).toBeNull();
     // A NodePool from a different API group must not be treated as Karpenter's.
     expect(
-      capacityHrefForIssue(
+      capacityActionForIssue(
         issue({ kind: "NodePool", group: "example.com", name: "x" }),
         true),
     ).toBeNull();
   });
+
+  it("scopes node-visibility denial to Activity links without hiding Pool detail or Demand links", () => {
+    expect(
+      capacityActionForIssue(
+        issue({ kind: "NodePool", group: "karpenter.sh", name: "core-on-demand", source: "condition" }),
+        true,
+        false,
+      )?.href,
+    ).toBe("/capacity/pools/core-on-demand");
+    expect(
+      capacityActionForIssue(
+        issue({ source: "scheduling", capacity_relevant: true }),
+        true,
+        false,
+      )?.href,
+    ).toBe("/capacity/demand");
+    const activityOnly = issue({
+      source: "scheduling",
+      diagnostic_context: {
+        role: "context",
+        facts: [{
+          type: "karpenter_pool_provisioning",
+          message: "Recent provisioning failures",
+          refs: [{ group: "karpenter.sh", kind: "NodePool", name: "gpu-batch-ready" }],
+        }],
+      },
+    });
+    expect(capacityActionForIssue(activityOnly, true, false)).toBeNull();
+  });
 });
 
-describe("capacityHrefForIssue subject carry", () => {
+describe("capacityActionForIssue subject carry", () => {
   it("carries the grouped subject (the workload) into a filtered Demand", () => {
     expect(
-      capacityHrefForIssue(
+      capacityActionForIssue(
         issue({
           source: "scheduling",
           capacity_relevant: true,
@@ -107,13 +136,13 @@ describe("capacityHrefForIssue subject carry", () => {
           name: "web",
         }),
         true,
-      ),
+      )?.href,
     ).toBe("/capacity/demand?owner=shop%2FDeployment%2Fweb");
   });
 
   it("prefers the flat row's owner over its Pod subject", () => {
     expect(
-      capacityHrefForIssue(
+      capacityActionForIssue(
         issue({
           source: "scheduling",
           capacity_relevant: true,
@@ -123,13 +152,13 @@ describe("capacityHrefForIssue subject carry", () => {
           owner: { kind: "Deployment", name: "web" },
         }),
         true,
-      ),
+      )?.href,
     ).toBe("/capacity/demand?owner=shop%2FDeployment%2Fweb");
   });
 
   it("fails closed to the unfiltered link when no complete subject exists", () => {
     expect(
-      capacityHrefForIssue(
+      capacityActionForIssue(
         issue({
           source: "scheduling",
           capacity_relevant: true,
@@ -138,8 +167,57 @@ describe("capacityHrefForIssue subject carry", () => {
           name: "orphan-abc12",
         }),
         true,
-      ),
+      )?.href,
     ).toBe("/capacity/demand");
+  });
+
+  it("links Karpenter pool-provisioning scheduling issues directly to Capacity Activity filtered to that pool", () => {
+    const provisioningIssue = issue({
+      source: "scheduling",
+      capacity_relevant: true,
+      kind: "Pod",
+      namespace: "ml",
+      name: "gpu-job-abc",
+      diagnostic_context: {
+        role: "context",
+        facts: [
+          {
+            type: "karpenter_pool_provisioning",
+            message: 'Recent provisioning failures on NodePool "gpu-batch-ready": VcpuLimitExceeded ×4.',
+            refs: [{ group: "karpenter.sh", kind: "NodePool", name: "gpu-batch-ready" }],
+          },
+        ],
+      },
+    });
+    expect(capacityActionForIssue(provisioningIssue, true)).toEqual({
+      href: "/capacity/activity?pool=gpu-batch-ready",
+      label: "View pool activity →",
+    });
+    expect(capacityActionForIssue(provisioningIssue, false)).toBeNull();
+  });
+
+  it("links multi-pool provisioning issues to unfiltered Capacity Activity", () => {
+    const multiPoolIssue = issue({
+      source: "scheduling",
+      capacity_relevant: true,
+      diagnostic_context: {
+        role: "context",
+        facts: [
+          {
+            type: "karpenter_pool_provisioning",
+            message: "Recent provisioning failures across matching NodePools",
+            refs: [
+              { group: "karpenter.sh", kind: "NodePool", name: "gpu-a" },
+              { group: "karpenter.sh", kind: "NodePool", name: "gpu-b" },
+            ],
+          },
+        ],
+      },
+    });
+    expect(capacityActionForIssue(multiPoolIssue, true)).toEqual({
+      href: "/capacity/activity",
+      label: "View pool activity →",
+    });
   });
 });
 

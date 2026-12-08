@@ -373,10 +373,16 @@ export interface CapacityPoolMember {
   workload?: CapacityWorkloadMember;
 }
 
+export interface CapacityActionReasonCount {
+  code: string;
+  count: number;
+}
+
 export interface CapacityActionSummary {
   code: string;
   count: number;
   highestSeverity?: string;
+  reasons?: CapacityActionReasonCount[];
   pools: CapacityResourceIdentity[];
   truncated: boolean;
 }

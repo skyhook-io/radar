@@ -289,6 +289,95 @@ func EvaluateDemandGroupModels(models []DemandGroupModel, pools []DemandPoolInpu
 	return result
 }
 
+// MatchingReadyNodePools returns the sorted names of Ready Karpenter NodePools
+// whose declared placement, taint, and limit contracts affirmatively accept
+// pod. DaemonSet and mirror/static pods are excluded because Karpenter never
+// provisions nodes for them. Matching relies strictly on NodePool-owned fields
+// (ignoring cached NodeClass readiness and observed member shapes) so
+// list-NodePools RBAC covers every fact used, and every pod placement,
+// affinity, field-selector, and taint/toleration constraint must evaluate
+// without unknowns (preventing unevaluated constraints such as
+// matchFields: metadata.name or undeclared provider-offering labels from
+// suppressing a genuine scheduling blocker).
+func MatchingReadyNodePools(pod *corev1.Pod, pools []DemandPoolInput) []string {
+	if pod == nil || len(pools) == 0 || isDaemonSetPod(pod) || pod.Annotations[corev1.MirrorPodAnnotationKey] != "" {
+		return nil
+	}
+	requests := EffectivePodRequests(pod)
+	model := demandSchedulingModelForPod(pod, requests)
+	if hasUnevaluatedPlacementConstraint(model.Unknown) {
+		return nil
+	}
+	ordered := sortedDemandPoolInputs(pools)
+	var matched []string
+	for _, input := range ordered {
+		if karpenter.NodePoolReadiness(input.NodePool) != karpenter.ReadinessReady {
+			continue
+		}
+		// Derive readiness strictly from the NodePool object itself (Karpenter
+		// propagates NodeClassReady=False into NodePool Ready=False) so callers
+		// with NodePool access cannot observe unread NodeClass state.
+		poolOnly := input
+		poolOnly.NodeClassReady = nil
+		poolOnly.ObservedMemberShapes = nil
+		evaluation := evaluateDemandPool(model, requests, poolOnly)
+		if evaluation.Result == capacityapi.PoolIncompatible {
+			continue
+		}
+		spec := karpenter.NormalizeNodePoolSpec(input.NodePool)
+		_, selectorUnknown := evaluateDemandSelectors(model, spec, input.NodePool.GetName())
+		if len(selectorUnknown) > 0 || hasUnevaluatedPoolPlacementUnknown(evaluation.UnknownPredicates) {
+			continue
+		}
+		// Re-check taint unknowns against the untruncated pool spec in case
+		// evaluation.UnknownPredicates hit defaultDemandUnknownLimit.
+		if hasUnevaluatedTaintConstraint(model.Tolerations, spec.Taints) {
+			continue
+		}
+		matched = append(matched, input.NodePool.GetName())
+	}
+	return matched
+}
+
+func hasUnevaluatedPlacementConstraint(unknown []string) bool {
+	for _, u := range unknown {
+		switch u {
+		case "toleration.operator", "schedulerName", "dynamicResourceAllocation":
+			return true
+		}
+	}
+	return false
+}
+
+func hasUnevaluatedPoolPlacementUnknown(unknown []string) bool {
+	for _, u := range unknown {
+		switch u {
+		case "nodePool.readiness", "nodePool.taints", "staticCapacity", "requiredNodeAffinity.matchFields":
+			return true
+		}
+		if strings.HasPrefix(u, "providerOfferings.") || strings.HasPrefix(u, "nodeSelector.operator.") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasUnevaluatedTaintConstraint(tolerations []corev1.Toleration, taints []corev1.Taint) bool {
+	for _, taint := range taints {
+		switch taint.Effect {
+		case corev1.TaintEffectPreferNoSchedule:
+			continue
+		case corev1.TaintEffectNoSchedule, corev1.TaintEffectNoExecute:
+			if !tolerationsTolerateTaint(tolerations, taint) && unevaluableTolerationCouldMatch(tolerations, taint) {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
+
 // instanceShapeUnknowns records an unknown when no single observed member
 // shape fits the per-pod requests across every requested resource at once —
 // comparing whole vectors, not per-resource maxima, so a pool whose biggest

@@ -2668,3 +2668,46 @@ describe("Node lifecycle in Capacity", () => {
     expect(html.replace(/<!-- -->/g, "")).toContain("1 removing node has critical pressure or prolonged removal.");
   });
 });
+
+describe("CapacityOverview repeated launch-failure warning signal", () => {
+  it("renders Pool launches failing warning with reason detail and View activity link", () => {
+    const gpuPoolRef = {
+      ref: { group: "karpenter.sh", kind: "NodePool", name: "gpu-batch-ready" },
+      apiVersion: "karpenter.sh/v1",
+      uid: "gpu-uid",
+    };
+    const data = overview({
+      summary: {
+        ...overview().summary,
+        actions: [
+          {
+            code: "pool_launches_failing",
+            count: 1,
+            highestSeverity: "warning",
+            reasons: [{ code: "VcpuLimitExceeded", count: 4 }],
+            pools: [gpuPoolRef],
+            truncated: false,
+          },
+          {
+            code: "pool_without_nodes",
+            count: 1,
+            highestSeverity: "info",
+            pools: [gpuPoolRef],
+            truncated: false,
+          },
+        ],
+      },
+    });
+    const html = renderCapacity("/capacity", (client) =>
+      client.setQueryData(["capacity", "overview"], data),
+    );
+    expect(html).toContain("Pool launches failing");
+    expect(html).toContain("VcpuLimitExceeded ×4");
+    expect(html).toContain("View activity");
+    expect(html).toContain("gpu-batch-ready");
+    // Warning signal renders before info signal.
+    expect(html.indexOf("Pool launches failing")).toBeLessThan(
+      html.indexOf("Pool without nodes"),
+    );
+  });
+});

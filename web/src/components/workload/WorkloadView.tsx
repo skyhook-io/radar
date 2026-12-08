@@ -132,6 +132,7 @@ import {
 } from '../../api/workloadSource'
 import { useTrafficAvailable } from '../../api/traffic'
 import { useIssueExpansion, useIssueRowNotes } from '../issues/useIssueExpansion'
+import { capacityActionForIssue } from '../issues/IssuesPane'
 import { isNotFoundError, useResourceAudit, useResourceIssues, useSubjectIssues, useRadarFeature, useTrace, fetchTraceWithProbes, fetchInClusterCapability, runInClusterMerged } from '../../api/client'
 import { AuditAlerts, getRadarUpgradeRequirement, ResourceIssuesSection, ReachabilityView, TraceSummary, InClusterConsentDialog, traceFingerprint, staticPollUnreliable, summarizeInClusterTests, type Trace as NetworkTrace, type InClusterCapability, inClusterConsentGiven, consentRequestRows, getDefaultLogContainerName, getLogContainerNames, getInitContainerNames } from '@skyhook-io/k8s-ui'
 import { WorkloadLogsTab } from '../dock/WorkloadLogsTab'
@@ -899,7 +900,8 @@ export function WorkloadView({
 
   // RBAC
   const canUpdateSecrets = useCanUpdateSecrets()
-  const { features, karpenter } = useCapabilitiesContext()
+  const { features, karpenter, resources: resourcePermissions } = useCapabilitiesContext()
+  const canListNodes = resourcePermissions?.nodes !== false
   const { support: kagentWorkspace } = useRadarFeature('kagentWorkspace')
   const { canPortForward } = useNamespacedCapabilities(namespace)
   const isLocalDeployment = useIsLocalDeployment()
@@ -1665,6 +1667,19 @@ export function WorkloadView({
               if (schedulingEvidence?.state === 'reported' && issue.kind === 'CronJob' && issue.reason === schedulingEvidence.reason) return <CronJobSchedulingDetails evidence={schedulingEvidence} onViewTimeline={viewSchedulingReport} />
               if (certificateEvidence && issue.kind === 'Node' && issue.reason === 'NodeCertificateExpiry') return <NodeCertificateDetails evidence={certificateEvidence} onViewTimeline={viewCertificateReport} includeOriginalReport={false} />
               return resourceIssueDetail({ kind: apiKind, group: resource?.apiVersion ? resourceGroup : effectiveGroup, namespace, name }, { issue, resource })
+            }}
+            renderActions={({ issue }) => {
+              const capacityAction = capacityActionForIssue(issue, !capacityDisabled && canListNodes && karpenter?.state === 'available')
+              if (!capacityAction || !capacityAction.href.startsWith('/capacity/activity')) return null
+              return (
+                <button
+                  type="button"
+                  onClick={() => navigateRouter(capacityAction.href)}
+                  className="rounded-md border border-theme-border px-2 py-1 text-xs font-medium text-accent-text transition-colors hover:bg-theme-hover"
+                >
+                  {capacityAction.label}
+                </button>
+              )
             }}
             compact={!expanded}
             subjectResource={{ kind: apiKind, namespace, name, group: identityGroup }}

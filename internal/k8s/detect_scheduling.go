@@ -33,6 +33,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/scheduling"
+	"github.com/skyhook-io/radar/pkg/timeline"
 	"github.com/skyhook-io/radar/pkg/timeutil"
 )
 
@@ -318,26 +319,68 @@ func DetectSchedulingProblems(cache *ResourceCache, namespace string) []Detectio
 	return DetectSchedulingProblemsWithNodes(cache, namespace, nil)
 }
 
+// DetectSchedulingProblemsForCaller behaves like DetectSchedulingProblems
+// while propagating ctx and filtering timeline events through allows before
+// folding launch-failure summaries (preventing unread Event timestamps from
+// entering episode metadata).
+func DetectSchedulingProblemsForCaller(ctx context.Context, cache *ResourceCache, namespace string, allows func(timeline.TimelineEvent) bool) []Detection {
+	return detectSchedulingProblemsInScope(ctx, cache, namespace, nil, nil, allows)
+}
+
 // DetectSchedulingProblemsWithNodes uses the optional fresh, authorized Node
 // inventory only to establish shared blockers. Cached facts can explain an
 // individual issue but cannot establish that no node in the cluster matches.
 func DetectSchedulingProblemsWithNodes(cache *ResourceCache, namespace string, freshNodes func() []NodeFacts) []Detection {
+	return DetectSchedulingProblemsInScope(cache, namespace, freshNodes, nil)
+}
+
+// DetectSchedulingProblemsInScope shares request-scoped Karpenter pool and
+// launch-failure reads across per-namespace sweeps via scope.
+func DetectSchedulingProblemsInScope(cache *ResourceCache, namespace string, freshNodes func() []NodeFacts, scope *DetectScope) []Detection {
+	return detectSchedulingProblemsInScope(context.Background(), cache, namespace, freshNodes, scope, nil)
+}
+
+func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, namespace string, freshNodes func() []NodeFacts, scope *DetectScope, allows func(timeline.TimelineEvent) bool) []Detection {
 	if cache == nil {
 		return nil
 	}
 	var problems []Detection
 	now := time.Now()
 	nodes := schedulingNodeFacts(cache)
-	// Lazy: most sweeps have zero unschedulable pods, and loading the
-	// NodePool/NodeClass/Node inventory is only worth it once one appears.
-	var loadedPools []capacitymodel.DemandPoolInput
-	poolsLoaded := false
-	karpenterPools := func() []capacitymodel.DemandPoolInput {
-		if !poolsLoaded {
-			loadedPools = karpenterDemandPoolInputs(cache)
-			poolsLoaded = true
+	// Lazy (and shared across namespaces when scope is provided): most sweeps
+	// have zero unschedulable pods, and loading NodePools or activity history
+	// is only worth it once a candidate pod appears.
+	localMemo := map[string]any{}
+	memo := func(key string, fn func() any) any {
+		if scope != nil {
+			return scope.get(key, fn)
 		}
-		return loadedPools
+		if v, ok := localMemo[key]; ok {
+			return v
+		}
+		v := fn()
+		localMemo[key] = v
+		return v
+	}
+	karpenterPools := func() []capacitymodel.DemandPoolInput {
+		return memo("karpenter-demand-pools", func() any {
+			return karpenterDemandPoolInputs(cache)
+		}).([]capacitymodel.DemandPoolInput)
+	}
+	type launchFailureSnapshot struct {
+		summaries map[string]capacitymodel.PoolLaunchFailureSummary
+		cov       KarpenterLaunchFailureCoverage
+	}
+	karpenterLaunchFailures := func() (map[string]capacitymodel.PoolLaunchFailureSummary, KarpenterLaunchFailureCoverage) {
+		snap := memo("karpenter-launch-failures", func() any {
+			pools := karpenterPools()
+			if len(pools) == 0 {
+				return launchFailureSnapshot{}
+			}
+			summaries, cov := KarpenterPoolLaunchFailuresWithContext(ctx, cache, nil, now, capacitymodel.DefaultLaunchFailureWindow, karpenterPoolIdentitiesFromInputs(pools), allows)
+			return launchFailureSnapshot{summaries: summaries, cov: cov}
+		}).(launchFailureSnapshot)
+		return snap.summaries, snap.cov
 	}
 
 	for _, pods := range listPodsByNamespace(cache, namespace) {
@@ -364,6 +407,11 @@ func DetectSchedulingProblemsWithNodes(cache *ResourceCache, namespace string, f
 			total, reasons := parseSchedulerMessage(cond.Message)
 			vol := volumePlacementFor(cache, pod, pods, ownerKind, ownerName, reasons)
 			schedMessage, schedAction := diagnoseParsedUnschedulable(pod, cond.Message, total, reasons, nodes, vol)
+			pools := karpenterPools()
+			var karpenterProv *KarpenterPoolProvisioning
+			if vol == nil && len(pools) > 0 {
+				karpenterProv = matchKarpenterProvisioning(pod, reasons, pools, karpenterLaunchFailures)
+			}
 			detection := Detection{
 				Kind:                       "Pod",
 				Namespace:                  pod.Namespace,
@@ -379,12 +427,28 @@ func DetectSchedulingProblemsWithNodes(cache *ResourceCache, namespace string, f
 				OwnerKind:                  ownerKind,
 				OwnerName:                  ownerName,
 				CapacityRelevant:           podRequiresKarpenterNodePool(pod),
-				CapacityRelevantCorrelated: podEvaluatedAgainstKarpenterPools(pod, karpenterPools()),
+				CapacityRelevantCorrelated: podEvaluatedAgainstKarpenterPools(pod, pools),
 			}
 			if freshNodes != nil && vol == nil && selectorBlockerCandidate(pod, total, reasons) {
 				detection.SchedulingBlocker = missingNodeSelectorBlocker(pod.Spec.NodeSelector, total, freshNodes())
 				if detection.SchedulingBlocker != nil {
 					detection.SchedulingPodUID = string(pod.UID)
+				}
+			}
+			if karpenterProv != nil {
+				kMsg, kCause, kAction := formatKarpenterProvisioningDiagnosis(karpenterProv, total)
+				detection.Message = kMsg
+				detection.RawMessage = strings.TrimSpace(cond.Message)
+				detection.Cause = kCause
+				detection.Action = kAction
+				detection.KarpenterPoolProvisioning = karpenterProv
+				detection.SuppressSchedulingBlockerWhenVerified = true
+				detection.RequiredReads = karpenterProvisioningRequiredReads(karpenterProv)
+				detection.Degraded = &issuesapi.DegradedFinding{
+					Message:          schedMessage,
+					Action:           schedAction,
+					KeepSubjectOnset: true,
+					ClearRawMessage:  true,
 				}
 			}
 			setDetectionOnset(&detection, now, cond.LastTransitionTime.Time)

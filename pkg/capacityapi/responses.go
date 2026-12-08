@@ -2,12 +2,18 @@ package capacityapi
 
 import "time"
 
+type ActionReasonCount struct {
+	Code  string `json:"code"`
+	Count int    `json:"count"`
+}
+
 type ActionSummary struct {
-	Code            string             `json:"code"`
-	Count           int                `json:"count"`
-	HighestSeverity string             `json:"highestSeverity,omitempty"`
-	Pools           []ResourceIdentity `json:"pools"`
-	Truncated       bool               `json:"truncated"`
+	Code            string              `json:"code"`
+	Count           int                 `json:"count"`
+	HighestSeverity string              `json:"highestSeverity,omitempty"`
+	Reasons         []ActionReasonCount `json:"reasons,omitempty"`
+	Pools           []ResourceIdentity  `json:"pools"`
+	Truncated       bool                `json:"truncated"`
 }
 
 func NewActionSummary() ActionSummary {

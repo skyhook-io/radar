@@ -525,6 +525,10 @@ type DegradedFinding struct {
 	// KeepSubjectOnset preserves timing derived from the finding's own
 	// readable subject, independent of the withheld supporting evidence.
 	KeepSubjectOnset bool `json:"-"`
+	// ClearRawMessage clears RawMessage on degradation so a finding that only
+	// populates RawMessage when supporting evidence is present produces the
+	// exact same wire payload as the baseline finding when evidence is denied.
+	ClearRawMessage bool `json:"-"`
 }
 
 // ConditionalCleanup is a step that is right only when Condition holds. It is
@@ -581,6 +585,11 @@ type SchedulingBlockerMembership struct {
 type Issue struct {
 	SchedulingBlocker *SchedulingBlockerMembership `json:"scheduling_blocker,omitempty"`
 	SchedulingPodUID  string                       `json:"-"`
+	// SuppressSchedulingBlockerWhenVerified drops SchedulingBlocker once the
+	// caller is authorized for RequiredReads (e.g. a Ready Karpenter NodePool
+	// owns the selector). Denied callers keep SchedulingBlocker so hidden pools
+	// do not alter blocker-view membership.
+	SuppressSchedulingBlockerWhenVerified bool `json:"-"`
 
 	// Degraded replaces the message, cause and action for a caller who can't
 	// make RequiredReads. Evidence-derived onset is withheld too, unless the
