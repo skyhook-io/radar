@@ -2,12 +2,18 @@ import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { NodeGpuDebugHints, gpuDebugHintState } from './NodeGpuDebugHints'
 
-const node = (resources: Record<string, string>) => ({ status: { capacity: { cpu: '8', memory: '32Gi', ...resources }, allocatable: { cpu: '8', ...resources } } })
+const node = (resources: Record<string, string>, labels?: Record<string, string>) => ({ metadata: { labels }, status: { capacity: { cpu: '8', memory: '32Gi', ...resources }, allocatable: { cpu: '8', ...resources } } })
 
 describe('gpuDebugHintState', () => {
   it('shows commands on an NVIDIA GPU node', () => {
     expect(gpuDebugHintState(node({ 'nvidia.com/gpu': '1' }), true)).toBe('commands')
     expect(gpuDebugHintState(node({ 'nvidia.com/mig-1g.5gb': '7' }), true)).toBe('commands')
+  })
+
+  it('shows commands on NVIDIA-labelled nodes that advertise no GPUs', () => {
+    expect(gpuDebugHintState(node({ 'nvidia.com/gpu': '0' }, { 'nvidia.com/gpu.product': 'NVIDIA-A100-SXM4-80GB' }), true)).toBe('commands')
+    expect(gpuDebugHintState(node({}, { 'nvidia.com/gpu.present': 'true' }), true)).toBe('commands')
+    expect(gpuDebugHintState(node({}, { 'cloud.google.com/gke-accelerator': 'nvidia-tesla-t4' }), true)).toBe('commands')
   })
 
   it('says debug is unavailable on a GPU node when exec is disabled', () => {
@@ -19,6 +25,9 @@ describe('gpuDebugHintState', () => {
     expect(gpuDebugHintState(node({ 'nvidia.com/gpu': '0' }), true)).toBe('hidden')
     expect(gpuDebugHintState(node({ 'amd.com/gpu': '1' }), true)).toBe('hidden')
     expect(gpuDebugHintState(undefined, false)).toBe('hidden')
+    expect(gpuDebugHintState(node({}, { 'amd.com/gpu.product-name': 'AMD_Instinct_MI300X' }), true)).toBe('hidden')
+    expect(gpuDebugHintState(node({}, { 'cloud.google.com/gke-tpu-accelerator': 'tpu-v5-lite-podslice' }), true)).toBe('hidden')
+    expect(gpuDebugHintState(node({}, { 'nvidia.com/gpu.present': 'false' }), true)).toBe('hidden')
   })
 })
 

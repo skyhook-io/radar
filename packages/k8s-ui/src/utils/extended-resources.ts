@@ -256,3 +256,17 @@ export function getExtendedCapacityRows(capacity: any, allocatable: any): Extend
 export function hasAcceleratorCapacity(capacity: any, allocatable: any): boolean {
   return getExtendedCapacityRows(capacity, allocatable).some((row) => row.isAccelerator)
 }
+
+// NVIDIA node labels (GPU Feature Discovery / GPU Operator, GKE) that outlive
+// the advertised GPU count when the driver or device plugin breaks, and that
+// DRA-driver nodes carry without any extended resource. The product and count
+// labels are the ones pkg/accelerators/classify.go reads; keep them aligned.
+export function hasNvidiaGpuNodeLabels(labels: Record<string, string> | undefined): boolean {
+  if (!labels) return false
+  return (
+    labels['nvidia.com/gpu.present']?.toLowerCase() === 'true' ||
+    !!labels['nvidia.com/gpu.product']?.trim() ||
+    parseQuantityToNumber(labels['nvidia.com/gpu.count'] ?? '') > 0 ||
+    !!labels['cloud.google.com/gke-accelerator']?.toLowerCase().startsWith('nvidia-')
+  )
+}
