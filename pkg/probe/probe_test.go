@@ -543,8 +543,8 @@ func TestServiceProxy_RadarRefusal(t *testing.T) {
 				t.Fatal(err)
 			}
 			r := ServiceProxy(context.Background(), client, "shop", "echo", 80, "/", VantageInCluster)
-			if r.OK || r.Error != c.message {
-				t.Errorf("got OK=%v Error=%q, want not OK with Radar's message %q", r.OK, r.Error, c.message)
+			if r.OK || !r.Skipped || r.Reason != c.message || r.Error != "" {
+				t.Errorf("got OK=%v Skipped=%v Reason=%q Error=%q, want an untested path with Radar's message %q", r.OK, r.Skipped, r.Reason, r.Error, c.message)
 			}
 		})
 	}

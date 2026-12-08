@@ -685,9 +685,11 @@ func proxyResult(ctx context.Context, req *rest.Request, r Result) Result {
 	}
 	// Radar's constrained impersonation refused the call before the backend
 	// was reached. Its Status reason says so; its 503 is not the backend's and
-	// its 403 is not the user's own permissions.
+	// its 403 is not the user's own permissions. Nothing about the workload was
+	// tested, so it skips with Radar's reason rather than failing the path.
 	if radarRefused(err) {
-		r.Error = err.Error()
+		r.Skipped = true
+		r.Reason = err.Error()
 		return r
 	}
 	// The apiserver ITSELF was unreachable (radar→apiserver dial failed - the
