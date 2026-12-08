@@ -91,7 +91,8 @@ type Sample struct {
 	VRAMUsedBytes *int64
 }
 
-// Input is everything the decision needs for one Pod.
+// Input is everything the decision needs for one Pod on one GPU. Evaluate
+// each GPU of a multi-GPU Pod separately.
 type Input struct {
 	Now        time.Time
 	Telemetry  TelemetryStatus
@@ -306,16 +307,17 @@ func segmentBreak(prev, latest Sample, livePodUID string) Reason {
 }
 
 // percentile is a time-weighted nearest rank over samples sorted by time: each
-// reading holds until the next one (the last until end). Weighting by time
+// reading holds until the next later timestamp (the last until end). Weighting by time
 // keeps a busy stretch with sparse samples from vanishing behind densely
 // sampled quiet ones.
 func percentile(samples []Sample, end time.Time, p float64) float64 {
 	type point struct{ value, weight float64 }
 	points := make([]point, len(samples))
 	var total float64
-	for i, s := range samples {
-		next := end
-		if i+1 < len(samples) {
+	next := end
+	for i := len(samples) - 1; i >= 0; i-- {
+		s := samples[i]
+		if i+1 < len(samples) && samples[i+1].Timestamp.After(s.Timestamp) {
 			next = samples[i+1].Timestamp
 		}
 		points[i] = point{*s.GraphicsActivityPercent, next.Sub(s.Timestamp).Seconds()}

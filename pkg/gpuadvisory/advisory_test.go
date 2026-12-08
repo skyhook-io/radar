@@ -153,6 +153,8 @@ func TestEvaluate(t *testing.T) {
 				busy := !s.Timestamp.Before(now.Add(-3*time.Hour)) && s.Timestamp.Before(now.Add(-time.Hour))
 				return !busy || s.Timestamp.Minute()%10 == 0
 			}), want: ReasonActive},
+		{name: "busy duplicate at each timestamp counts (busy first)", samples: append(window(80), window(0)...), want: ReasonActive},
+		{name: "busy duplicate at each timestamp counts (quiet first)", samples: append(window(0), window(80)...), want: ReasonActive},
 		{name: "gap at the maximum is tolerated", samples: drop(window(0), func(s Sample) bool {
 			return !s.Timestamp.After(now.Add(-5*time.Hour)) || !s.Timestamp.Before(now.Add(-5*time.Hour+MaxSampleGap))
 		})},
