@@ -91,6 +91,8 @@ describe('web NodeRenderer /allocated polling gate', () => {
 
     expect(render(node({ cpu: '4', 'aws.amazon.com/neuron': '1' }))).not.toContain('GPU Utilization')
     expect(useNodeGPUTelemetryMock).toHaveBeenLastCalledWith('n1', false)
+    expect(render(node({ cpu: '4', 'amd.com/gpu': '1' }))).not.toContain('GPU Utilization')
+    expect(useNodeGPUTelemetryMock).toHaveBeenLastCalledWith('n1', false)
 
     expect(render(node({ cpu: '4', 'nvidia.com/gpu': '2' }))).toContain('GPU Utilization')
     expect(useNodeGPUTelemetryMock).toHaveBeenLastCalledWith('n1', true)

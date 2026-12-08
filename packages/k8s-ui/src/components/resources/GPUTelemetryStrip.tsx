@@ -9,6 +9,8 @@ export interface GPUTelemetryInput {
   data?: GPUTelemetryResponse
   loading?: boolean
   error?: string
+  /** Shown above the last good answer when a later refresh failed. */
+  refreshNotice?: ReactNode
 }
 
 const STATE_TITLES: Record<string, string> = {
@@ -34,14 +36,14 @@ const PROVENANCE: Record<string, { label: string; title: string }> = {
   device_only: { label: 'Device only', title: 'The reading is not attributed to a Pod.' },
 }
 
-export function gpuSharingLabel(device: Pick<GPUDeviceTelemetry, 'sharingMode' | 'migProfile'>): string {
+function gpuSharingLabel(device: Pick<GPUDeviceTelemetry, 'sharingMode' | 'migProfile'>): string {
   const label = SHARING_LABELS[device.sharingMode] ?? 'Sharing unknown'
   return device.sharingMode === 'mig' && device.migProfile ? `MIG ${device.migProfile}` : label
 }
 
 // DCGM's graphics-engine activity is the profiling metric; GPU_UTIL is the
 // coarser "any kernel running" fallback, so the label says which one this is.
-export function gpuComputeMetricLabel(family: string | undefined): string {
+function gpuComputeMetricLabel(family: string | undefined): string {
   if (family === 'gr_engine_util_ratio' || family === 'gr_engine_active') return 'graphics engine active'
   if (family === 'dev_gpu_util_ratio' || family === 'dev_gpu_util') return 'GPU utilization'
   return 'compute'
@@ -59,6 +61,10 @@ function deviceName(device: GPUDeviceTelemetry): string {
   const index = device.gpu ? `GPU ${device.gpu}` : device.device || device.uuid || 'GPU'
   const mig = device.migInstanceId ? ` · slice ${device.migInstanceId}${device.migComputeInstanceId ? `/${device.migComputeInstanceId}` : ''}` : ''
   return index + mig
+}
+
+function deviceKey(device: GPUDeviceTelemetry): string {
+  return [device.node, device.uuid ?? device.gpu ?? device.device, device.migInstanceId, device.migComputeInstanceId].join('/')
 }
 
 function podLabel(pod: GPUPodRef): string {
@@ -141,7 +147,7 @@ function Attribution({ device }: { device: GPUDeviceTelemetry }) {
   if (device.pod) {
     who = <span className="font-mono text-theme-text-primary">{podLabel(device.pod)}</span>
   } else if (device.podAccessWithheld) {
-    who = 'Pod hidden: you cannot read Pods in its namespace'
+    who = 'Pod hidden: its namespace is outside your access or Radar\'s view'
   } else if (device.podUidMismatch) {
     who = "Not attributed: the series' Pod UID does not match the live Pod"
   } else if (device.readingScope === 'device' && device.sharingMode !== 'exclusive' && (device.coResidentPods?.length || device.coResidentWithheld)) {
@@ -172,18 +178,12 @@ function SourceLine() {
 }
 
 /** Node detail: one row per observed GPU or MIG slice. */
-export function NodeGPUTelemetryStrip({
-  input,
-  renderDeviceBadges,
-}: {
-  input: GPUTelemetryInput
-  /** Health and advisory badges for a device. */
-  renderDeviceBadges?: (device: GPUDeviceTelemetry) => ReactNode
-}) {
+export function NodeGPUTelemetryStrip({ input }: { input: GPUTelemetryInput }) {
   const data = input.data
   if (data?.status !== 'available') {
     return (
       <div className="space-y-2">
+        {input.refreshNotice}
         <StateNotice input={input} emptyTitle="No GPU readings for this node" />
         <SourceLine />
       </div>
@@ -191,14 +191,14 @@ export function NodeGPUTelemetryStrip({
   }
   return (
     <div className="space-y-2">
+      {input.refreshNotice}
       {data.devices.map((device) => (
-        <div key={`${device.uuid ?? device.gpu}/${device.migInstanceId ?? ''}/${device.migComputeInstanceId ?? ''}`} className="card-inner" data-gpu-device={device.gpu}>
+        <div key={deviceKey(device)} className="card-inner" data-gpu-device={device.gpu}>
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <span className="font-semibold text-theme-text-primary">{deviceName(device)}</span>
             {device.modelName && <span className="text-theme-text-tertiary">{device.modelName}</span>}
             <Badge tone="structural" size="sm">{gpuSharingLabel(device)}</Badge>
             <Freshness device={device} />
-            {renderDeviceBadges?.(device)}
           </div>
           <Attribution device={device} />
           <Readings device={device} />
@@ -216,6 +216,7 @@ export function WorkloadGPUTelemetryStrip({ input }: { input: GPUTelemetryInput 
     const noPods = data?.status === 'no_series_for_target' && data.pods === 0
     return (
       <div className="space-y-2">
+        {input.refreshNotice}
         {noPods
           ? <Notice title="No GPU readings for this workload">It has no running Pods right now.</Notice>
           : <StateNotice input={input} emptyTitle="No GPU readings for this workload" />}
@@ -227,11 +228,12 @@ export function WorkloadGPUTelemetryStrip({ input }: { input: GPUTelemetryInput 
   const sharedDevices = data.devices.filter((device) => !(device.readingScope === 'pod' && device.pod))
   return (
     <div className="space-y-2">
+      {input.refreshNotice}
       {data.podsTotal != null && data.pods != null && data.podsTotal > data.pods && (
         <p className="text-xs text-theme-text-secondary">Read for {data.pods} of {data.podsTotal} Pods.</p>
       )}
       {podDevices.map((device) => (
-        <div key={`${device.pod!.uid ?? device.pod!.name}/${device.uuid ?? device.gpu}/${device.migInstanceId ?? ''}`} className="card-inner">
+        <div key={`${device.pod!.uid ?? device.pod!.name}/${deviceKey(device)}`} className="card-inner">
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <span className="font-mono font-semibold text-theme-text-primary break-all">{device.pod!.name}</span>
             <ProvenanceBadge provenance={device.provenance} />
@@ -244,7 +246,7 @@ export function WorkloadGPUTelemetryStrip({ input }: { input: GPUTelemetryInput 
         </div>
       ))}
       {sharedDevices.map((device) => (
-        <div key={`${device.node}/${device.uuid ?? device.gpu}/${device.migInstanceId ?? ''}`} className="card-inner" data-reading-scope="device">
+        <div key={deviceKey(device)} className="card-inner" data-reading-scope="device">
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <span className="font-semibold text-theme-text-primary">{deviceName(device)} on {device.node}</span>
             <Badge tone="structural" size="sm">{gpuSharingLabel(device)}</Badge>

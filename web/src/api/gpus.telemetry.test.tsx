@@ -42,7 +42,7 @@ async function mount(radar: 'supported' | 'older', resource: unknown, telemetry:
     )
   })
   const unmount = () => { act(() => root.unmount()); client.clear() }
-  return { host, requests, unmount, telemetryRequests: () => requests.filter((p) => p.includes('/prometheus/gpu/')) }
+  return { host, requests, unmount, client, telemetryRequests: () => requests.filter((p) => p.includes('/prometheus/gpu/')) }
 }
 
 it('an older Radar gets no strip and no GPU telemetry request', async () => {
@@ -81,6 +81,56 @@ it('reads the workload route and shows access_denied from its 403 body', async (
   try {
     await vi.waitFor(() => expect(m.host.textContent).toContain('GPU metrics not permitted'))
     expect(m.telemetryRequests()).toEqual(['/c/review/api/prometheus/gpu/workloads/Deployment/ml/trainer'])
+  } finally {
+    m.unmount()
+  }
+})
+
+it('keeps the last readings but says so when a refresh fails', async () => {
+  const available = {
+    status: 'available', target: { scope: 'workload', kind: 'Deployment', namespace: 'ml', name: 'trainer' }, schema: 'v4.10',
+    evaluatedAt: 1_700_000_000, physicalDeviceCount: 1, logicalDeviceCount: 1, pods: 1,
+    devices: [{
+      node: 'n1', gpu: '0', sharingMode: 'exclusive', readingScope: 'pod', provenance: 'uid_verified',
+      pod: { namespace: 'ml', name: 'trainer-0', uid: 'u' }, computePercent: 41, computeMetricFamily: 'gr_engine_util_ratio',
+      lastSampleTimestamp: 1_700_000_000, sampleAgeSeconds: 5, fresh: true, sampleCount: 1,
+    }],
+  }
+  let fail = false
+  const m = await mount('supported', gpuDeployment, () => (fail ? json({ error: 'upstream proxy error' }, 502) : json(available)))
+  try {
+    await vi.waitFor(() => expect(m.host.textContent).toContain('41%'))
+    expect(m.host.textContent).not.toContain('Last refresh failed')
+    fail = true
+    await act(async () => { await m.client.refetchQueries({ queryKey: ['gpu-telemetry'] }) })
+    await vi.waitFor(() => expect(m.host.textContent).toContain('Last refresh failed: upstream proxy error'))
+    expect(m.host.textContent).toContain('41%')
+  } finally {
+    m.unmount()
+  }
+})
+
+it('renders exactly the returned MIG slices across refreshes', async () => {
+  const slice = (gpu: string, ci: string) => ({
+    node: 'n1', gpu, uuid: `GPU-${gpu}`, migInstanceId: '1', migComputeInstanceId: ci, migProfile: '1g.5gb',
+    sharingMode: 'mig', readingScope: 'device', provenance: 'device_only', computePercent: 10,
+    lastSampleTimestamp: 1_700_000_000, sampleAgeSeconds: 5, fresh: true, sampleCount: 1,
+  })
+  const body = (devices: unknown[]) => ({
+    status: 'available', target: { scope: 'workload', kind: 'Deployment', namespace: 'ml', name: 'trainer' }, schema: 'v4.10',
+    evaluatedAt: 1_700_000_000, physicalDeviceCount: 1, logicalDeviceCount: devices.length, pods: 1, devices,
+  })
+  let devices = [slice('1', '0'), slice('1', '1')]
+  const m = await mount('supported', gpuDeployment, () => json(body(devices)))
+  const rows = () => m.host.querySelectorAll('[data-reading-scope="device"]').length
+  try {
+    await vi.waitFor(() => expect(rows()).toBe(2))
+    devices = [slice('0', '0'), slice('1', '0'), slice('1', '1')]
+    await act(async () => { await m.client.refetchQueries({ queryKey: ['gpu-telemetry'] }) })
+    await vi.waitFor(() => expect(rows()).toBe(3))
+    devices = [slice('1', '1')]
+    await act(async () => { await m.client.refetchQueries({ queryKey: ['gpu-telemetry'] }) })
+    await vi.waitFor(() => expect(rows()).toBe(1))
   } finally {
     m.unmount()
   }

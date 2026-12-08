@@ -16,7 +16,7 @@ import {
   getNodeGpuCount,
   getExtendedCapacityRows,
   hasAcceleratorCapacity,
-  workloadRequestsGpu,
+  workloadRequestsDcgmGpu,
 } from './extended-resources'
 
 describe('isGpuResourceKey', () => {
@@ -272,16 +272,19 @@ describe('accelerator classification and sharing evidence', () => {
   })
 })
 
-describe('workloadRequestsGpu', () => {
+describe('workloadRequestsDcgmGpu', () => {
   const template = (resources: any) => ({ spec: { containers: [{ name: 'c', resources }] } })
   it('reads the Pod spec, a template, and a CronJob job template', () => {
-    expect(workloadRequestsGpu({ kind: 'Pod', ...template({ limits: { 'nvidia.com/gpu': '1' } }) })).toBe(true)
-    expect(workloadRequestsGpu({ kind: 'Deployment', spec: { template: template({ limits: { 'nvidia.com/gpumem': '4000' } }) } })).toBe(true)
-    expect(workloadRequestsGpu({ kind: 'CronJob', spec: { jobTemplate: { spec: { template: template({ requests: { 'nvidia.com/mig-1g.5gb': '1' } }) } } } })).toBe(true)
+    expect(workloadRequestsDcgmGpu({ kind: 'Pod', ...template({ limits: { 'nvidia.com/gpu': '1' } }) })).toBe(true)
+    expect(workloadRequestsDcgmGpu({ kind: 'Deployment', spec: { template: template({ limits: { 'nvidia.com/gpumem': '4000' } }) } })).toBe(true)
+    expect(workloadRequestsDcgmGpu({ kind: 'Pod', ...template({ limits: { 'volcano.sh/vgpu-number': '1' } }) })).toBe(true)
+    expect(workloadRequestsDcgmGpu({ kind: 'CronJob', spec: { jobTemplate: { spec: { template: template({ requests: { 'nvidia.com/mig-1g.5gb': '1' } }) } } } })).toBe(true)
   })
-  it('ignores CPU-only, zero and non-GPU accelerator requests', () => {
-    expect(workloadRequestsGpu({ kind: 'Deployment', spec: { template: template({ requests: { cpu: '1' } }) } })).toBe(false)
-    expect(workloadRequestsGpu({ kind: 'Pod', ...template({ limits: { 'nvidia.com/gpu': '0' } }) })).toBe(false)
-    expect(workloadRequestsGpu({ kind: 'Pod', ...template({ limits: { 'aws.amazon.com/neuron': '1' } }) })).toBe(false)
+  it('ignores CPU-only, zero, non-NVIDIA GPU and non-GPU accelerator requests', () => {
+    expect(workloadRequestsDcgmGpu({ kind: 'Pod', ...template({ limits: { 'amd.com/gpu': '1' } }) })).toBe(false)
+    expect(workloadRequestsDcgmGpu({ kind: 'Pod', ...template({ limits: { 'gpu.intel.com/i915': '1' } }) })).toBe(false)
+    expect(workloadRequestsDcgmGpu({ kind: 'Deployment', spec: { template: template({ requests: { cpu: '1' } }) } })).toBe(false)
+    expect(workloadRequestsDcgmGpu({ kind: 'Pod', ...template({ limits: { 'nvidia.com/gpu': '0' } }) })).toBe(false)
+    expect(workloadRequestsDcgmGpu({ kind: 'Pod', ...template({ limits: { 'aws.amazon.com/neuron': '1' } }) })).toBe(false)
   })
 })
