@@ -743,7 +743,7 @@ func (k sveltosReportKey) targetID() string {
 
 func diffSveltosReportEntries(d *statusDiff, oldU, newU *unstructured.Unstructured) {
 	read := func(u *unstructured.Unstructured) map[sveltosReportKey]sveltos.PlanEntry {
-		plan := sveltos.ReadPlanWithDetail(nil, u, nil, nil, sveltos.PlanDetailFull, aicontext.RedactSecrets)
+		plan := sveltos.ReadPlanWithOptions(nil, u, nil, nil, sveltos.ReadPlanOptions{Detail: sveltos.PlanDetailFull, Redact: aicontext.RedactSecrets})
 		if len(plan.Entries) == 0 {
 			return nil
 		}

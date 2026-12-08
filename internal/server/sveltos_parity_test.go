@@ -2186,7 +2186,7 @@ func TestSveltosDryRunPlanConflictParity(t *testing.T) {
 		t.Fatalf("MCP get_resource(SveltosCluster) = %+v, want wouldConflict with %q", gotCluster, wantReason)
 	}
 
-	// 6. Issues endpoint emits SveltosWouldConflict.
+	// 6. Live Issues omits DryRun previews (SveltosWouldConflict stays on board/plan/detail surfaces).
 	var restIssues struct {
 		Issues []struct {
 			Reason   string `json:"reason"`
@@ -2195,14 +2195,9 @@ func TestSveltosDryRunPlanConflictParity(t *testing.T) {
 		} `json:"issues"`
 	}
 	getRESTJSON(t, srv.Handler(), "/api/issues", nil, &restIssues)
-	foundIssue := false
 	for _, iss := range restIssues.Issues {
-		if iss.Reason == "SveltosWouldConflict" && iss.Category == "gitops_resource_warning" && strings.Contains(iss.Message, wantReason) {
-			foundIssue = true
-			break
+		if iss.Reason == "SveltosWouldConflict" {
+			t.Fatalf("REST /api/issues unexpectedly emitted DryRun preview %+v", iss)
 		}
-	}
-	if !foundIssue {
-		t.Fatalf("REST /api/issues = %+v, want SveltosWouldConflict with %q", restIssues.Issues, wantReason)
 	}
 }

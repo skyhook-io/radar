@@ -652,20 +652,10 @@ func TestSveltosTargetBlockedGraceAndDependencyEvidence(t *testing.T) {
 			},
 		},
 	}}
-	mkBlockedSummary := func(uid string, createdAge time.Duration, blockedAge time.Duration, withCond bool, embeddedDeps []any) *unstructured.Unstructured {
+	mkBlockedSummary := func(uid string, createdAge time.Duration, embeddedDeps []any) *unstructured.Unstructured {
 		status := map[string]any{
 			"dependencies":     "waiting on ClusterProfile base",
 			"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Blocked"}},
-		}
-		if withCond {
-			status["conditions"] = []any{
-				map[string]any{
-					"type":               "Dependencies",
-					"status":             "False",
-					"reason":             "Blocked",
-					"lastTransitionTime": now.Add(-blockedAge).Format(time.RFC3339),
-				},
-			}
 		}
 		u := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterSummary",
@@ -704,12 +694,12 @@ func TestSveltosTargetBlockedGraceAndDependencyEvidence(t *testing.T) {
 		}}
 	}
 
-	// 1. Week-old summary with a newly added dependency (no condition timestamp, first observed now) -> suppressed during 5m grace.
+	// 1. Week-old summary first observed blocked now -> suppressed during 5m grace.
 	pOldSummaryFreshBlock := &sveltosSyncTestProvider{
 		fakeProvider: &fakeProvider{
 			dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
 				cpGVR:  {depCP, appCP},
-				sumGVR: {mkDepSummary(false), mkBlockedSummary("sum-old", 7*24*time.Hour, 0, false, []any{"base"})},
+				sumGVR: {mkDepSummary(false), mkBlockedSummary("sum-old", 7*24*time.Hour, []any{"base"})},
 			},
 			kinds:      map[schema.GroupVersionResource]string{cpGVR: "ClusterProfile", sumGVR: "ClusterSummary"},
 			namespaced: map[schema.GroupVersionResource]bool{cpGVR: false, sumGVR: true},
@@ -721,28 +711,34 @@ func TestSveltosTargetBlockedGraceAndDependencyEvidence(t *testing.T) {
 		}
 	}
 
-	// 2. Dependency still provisioning, blocked condition past 5m -> subject-only issue without RequiredReads.
-	pPastGrace := &fakeProvider{
-		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
-			cpGVR:  {depCP, appCP},
-			sumGVR: {mkDepSummary(false), mkBlockedSummary("sum-past", 6*time.Minute, 6*time.Minute, true, []any{"base"})},
+	// 2. Dependency still provisioning, first observed blocked past 5m -> subject-only issue without RequiredReads.
+	pPastGrace := &sveltosSyncTestProvider{
+		fakeProvider: &fakeProvider{
+			dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
+				cpGVR:  {depCP, appCP},
+				sumGVR: {mkDepSummary(false), mkBlockedSummary("sum-past", 6*time.Minute, []any{"base"})},
+			},
+			kinds:      map[schema.GroupVersionResource]string{cpGVR: "ClusterProfile", sumGVR: "ClusterSummary"},
+			namespaced: map[schema.GroupVersionResource]bool{cpGVR: false, sumGVR: true},
 		},
-		kinds:      map[schema.GroupVersionResource]string{cpGVR: "ClusterProfile", sumGVR: "ClusterSummary"},
-		namespaced: map[schema.GroupVersionResource]bool{cpGVR: false, sumGVR: true},
+		observed: map[types.UID]time.Time{"sum-past": now.Add(-6 * time.Minute)},
 	}
 	gotPast := Compose(pPastGrace, Filters{CanReadEvidence: func(EvidenceRead) bool { return false }})
 	if len(gotPast) != 1 || gotPast[0].Reason != "SveltosTargetBlocked" || gotPast[0].Category != "gitops_sync_failed" {
 		t.Fatalf("past-grace subject-only blocked issue = %+v", gotPast)
 	}
 
-	// 3. Dependency failed, blocked younger than 5m -> immediate issue for authorized caller, withheld for unauthorized caller.
-	pDepFailedYoung := &fakeProvider{
-		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
-			cpGVR:  {depCP, appCP},
-			sumGVR: {mkDepSummary(true), mkBlockedSummary("sum-young", 10*time.Second, 10*time.Second, true, []any{"base"})},
+	// 3. Dependency failed, observed blocked younger than 5m -> immediate issue for authorized caller, withheld for unauthorized caller.
+	pDepFailedYoung := &sveltosSyncTestProvider{
+		fakeProvider: &fakeProvider{
+			dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
+				cpGVR:  {depCP, appCP},
+				sumGVR: {mkDepSummary(true), mkBlockedSummary("sum-young", 10*time.Second, []any{"base"})},
+			},
+			kinds:      map[schema.GroupVersionResource]string{cpGVR: "ClusterProfile", sumGVR: "ClusterSummary"},
+			namespaced: map[schema.GroupVersionResource]bool{cpGVR: false, sumGVR: true},
 		},
-		kinds:      map[schema.GroupVersionResource]string{cpGVR: "ClusterProfile", sumGVR: "ClusterSummary"},
-		namespaced: map[schema.GroupVersionResource]bool{cpGVR: false, sumGVR: true},
+		observed: map[types.UID]time.Time{"sum-young": now.Add(-10 * time.Second)},
 	}
 	var gotImmediate *Issue
 	for _, iss := range Compose(pDepFailedYoung, Filters{CanReadEvidence: func(EvidenceRead) bool { return true }}) {
@@ -760,14 +756,17 @@ func TestSveltosTargetBlockedGraceAndDependencyEvidence(t *testing.T) {
 		}
 	}
 
-	// 4. Dependency failed, blocked past 5m -> degrades to subject-only for caller lacking clusterprofiles read.
-	pDepFailedOld := &fakeProvider{
-		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
-			cpGVR:  {depCP, appCP},
-			sumGVR: {mkDepSummary(true), mkBlockedSummary("sum-old-fail", 6*time.Minute, 6*time.Minute, true, []any{"base"})},
+	// 4. Dependency failed, observed blocked past 5m -> degrades to subject-only for caller lacking clusterprofiles read.
+	pDepFailedOld := &sveltosSyncTestProvider{
+		fakeProvider: &fakeProvider{
+			dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
+				cpGVR:  {depCP, appCP},
+				sumGVR: {mkDepSummary(true), mkBlockedSummary("sum-old-fail", 6*time.Minute, []any{"base"})},
+			},
+			kinds:      map[schema.GroupVersionResource]string{cpGVR: "ClusterProfile", sumGVR: "ClusterSummary"},
+			namespaced: map[schema.GroupVersionResource]bool{cpGVR: false, sumGVR: true},
 		},
-		kinds:      map[schema.GroupVersionResource]string{cpGVR: "ClusterProfile", sumGVR: "ClusterSummary"},
-		namespaced: map[schema.GroupVersionResource]bool{cpGVR: false, sumGVR: true},
+		observed: map[types.UID]time.Time{"sum-old-fail": now.Add(-6 * time.Minute)},
 	}
 	var gotDegraded *Issue
 	for _, iss := range Compose(pDepFailedOld, Filters{CanReadEvidence: func(r EvidenceRead) bool { return r.Resource != "clusterprofiles" }}) {
@@ -796,16 +795,19 @@ func TestSveltosTargetBlockedGraceAndDependencyEvidence(t *testing.T) {
 	sumV2 := mkDepSummary(true)
 	sumV2.SetName("base-v2-sveltos-spoke-a")
 	sumV2.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "config.projectsveltos.io/v1beta1", Kind: "ClusterProfile", Name: "base-v2", UID: "cp-base-v2"}})
-	sumStaged := mkBlockedSummary("sum-staged", 24*time.Hour, 30*time.Second, true, []any{"base-v1"})
+	sumStaged := mkBlockedSummary("sum-staged", 24*time.Hour, []any{"base-v1"})
 	_ = unstructured.SetNestedField(sumStaged.Object, "waiting on ClusterProfile base-v1", "status", "dependencies")
 
-	pStaged := &fakeProvider{
-		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
-			cpGVR:  {baseV1CP, baseV2CP, appStagedCP},
-			sumGVR: {sumV1, sumV2, sumStaged},
+	pStaged := &sveltosSyncTestProvider{
+		fakeProvider: &fakeProvider{
+			dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
+				cpGVR:  {baseV1CP, baseV2CP, appStagedCP},
+				sumGVR: {sumV1, sumV2, sumStaged},
+			},
+			kinds:      map[schema.GroupVersionResource]string{cpGVR: "ClusterProfile", sumGVR: "ClusterSummary"},
+			namespaced: map[schema.GroupVersionResource]bool{cpGVR: false, sumGVR: true},
 		},
-		kinds:      map[schema.GroupVersionResource]string{cpGVR: "ClusterProfile", sumGVR: "ClusterSummary"},
-		namespaced: map[schema.GroupVersionResource]bool{cpGVR: false, sumGVR: true},
+		observed: map[types.UID]time.Time{"sum-staged": now.Add(-30 * time.Second)},
 	}
 	for _, iss := range Compose(pStaged, Filters{CanReadEvidence: func(EvidenceRead) bool { return true }}) {
 		if iss.Reason == "SveltosTargetBlocked" {
@@ -830,7 +832,7 @@ func TestSveltosDriftDetectedIssueViaCompose(t *testing.T) {
 			"featureSummaries": []any{
 				map[string]any{
 					"featureID":       "Resources",
-					"status":          "Provisioned",
+					"status":          "Provisioning",
 					"lastAppliedTime": now.Add(-15 * time.Minute).Format(time.RFC3339),
 					"driftHistory": map[string]any{
 						"lastDetectedTime": now.Add(-10 * time.Minute).Format(time.RFC3339),

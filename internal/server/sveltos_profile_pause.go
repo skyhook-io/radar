@@ -15,6 +15,7 @@ import (
 const sveltosPauseAnnotation = gitops.SveltosPauseAnnotation
 
 type sveltosProfilePauseResponse struct {
+	UID                    string             `json:"uid,omitempty"`
 	ResourceVersion        string             `json:"resourceVersion"`
 	Paused                 bool               `json:"paused"`
 	PauseAnnotationPresent bool               `json:"pauseAnnotationPresent"`
@@ -94,6 +95,9 @@ func (s *Server) handleSveltosProfilePause(resource string, paused bool) http.Ha
 			ResourceVersion:        res.ResourceVersion,
 			Paused:                 res.PauseAnnotationPresent,
 			PauseAnnotationPresent: res.PauseAnnotationPresent,
+		}
+		if res.Profile != nil {
+			resp.UID = string(res.Profile.GetUID())
 		}
 		if facts := sveltos.DescribeObject(res.Profile); facts != nil && facts.Profile != nil {
 			resp.Paused = facts.Profile.Paused

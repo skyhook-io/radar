@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import {
+  SVELTOS_PAUSE_ANNOTATION,
   parseSveltosTargetParam,
   sveltosClusterApiPath,
   sveltosProfileApiPath,
   type SveltosClusterDetail,
   type SveltosOverview,
+  type SveltosPauseState,
   type SveltosProfileDetail,
   type SveltosTargetState,
 } from '@skyhook-io/k8s-ui'
@@ -13,12 +15,71 @@ import { fetchJSON, isStillLoadingError, isUnretryableReadError, useRadarFeature
 import { getApiBase } from './config'
 import { isRadarFeatureUnsupported, shouldRetryRadarQuery } from './radarFeatures'
 
-export function sveltosProfileMinRVKey(apiBase: string, kind: string, namespace: string, name: string) {
-  return ['sveltos', 'profile-min-rv', apiBase.replace(/\/+$/, ''), kind, namespace, name] as const
+export interface SveltosExpectedProfileWrite {
+  kind: 'clusterprofiles' | 'profiles'
+  namespace: string
+  name: string
+  uid?: string
+  resourceVersion: string
+  paused: boolean
+  pauseAnnotationPresent: boolean
+  pauseState: SveltosPauseState
+  reconciliationLabel?: string
 }
 
-export function sveltosOverviewMinRVKey(apiBase: string) {
-  return ['sveltos', 'overview-min-rv', apiBase.replace(/\/+$/, '')] as const
+export function sveltosProfileExpectedWriteKey(apiBase: string, kind: string, namespace: string, name: string) {
+  return ['sveltos', 'profile-expected-write', apiBase.replace(/\/+$/, ''), kind, namespace, name] as const
+}
+
+export function sveltosOverviewExpectedWriteKey(apiBase: string) {
+  return ['sveltos', 'overview-expected-write', apiBase.replace(/\/+$/, '')] as const
+}
+
+export function applyWrittenPauseToProfileDetail(
+  page: SveltosProfileDetail,
+  written: Pick<
+    SveltosExpectedProfileWrite,
+    'resourceVersion' | 'paused' | 'pauseAnnotationPresent' | 'pauseState' | 'reconciliationLabel'
+  >,
+): SveltosProfileDetail {
+  const annotations = { ...page.annotations }
+  if (written.pauseAnnotationPresent) annotations[SVELTOS_PAUSE_ANNOTATION] ??= 'true'
+  else delete annotations[SVELTOS_PAUSE_ANNOTATION]
+  return {
+    ...page,
+    resourceVersion: written.resourceVersion || page.resourceVersion,
+    annotations,
+    paused: written.paused,
+    pauseAnnotationPresent: written.pauseAnnotationPresent,
+    pauseState: written.pauseState,
+    reconciliationLabel: written.reconciliationLabel,
+  }
+}
+
+export function applyWrittenPauseToOverview(
+  overview: SveltosOverview,
+  written: Pick<
+    SveltosExpectedProfileWrite,
+    'kind' | 'namespace' | 'name' | 'resourceVersion' | 'paused' | 'pauseAnnotationPresent' | 'pauseState' | 'reconciliationLabel'
+  >,
+): SveltosOverview {
+  if (!overview.profiles) return overview
+  const expectedKind = written.kind === 'clusterprofiles' ? 'ClusterProfile' : 'Profile'
+  return {
+    ...overview,
+    profiles: overview.profiles.map(item =>
+      item.kind === expectedKind && item.namespace === written.namespace && item.name === written.name
+        ? {
+          ...item,
+          resourceVersion: written.resourceVersion || item.resourceVersion,
+          paused: written.paused,
+          pauseAnnotationPresent: written.pauseAnnotationPresent,
+          pauseState: written.pauseState,
+          reconciliationLabel: written.reconciliationLabel,
+        }
+        : item,
+    ),
+  }
 }
 
 function retrySveltosQuery(failureCount: number, error: unknown): boolean {
@@ -39,14 +100,31 @@ export function useSveltosOverview(
 
   const query = useQuery<SveltosOverview>({
     queryKey: ['sveltos', 'overview', base, ns, include, ...gatedKey],
-    queryFn: ({ signal }) => {
+    queryFn: async ({ signal }) => {
       const params = new URLSearchParams()
       if (ns) params.set('namespaces', ns)
       if (include) params.set('include', include)
-      const minRV = queryClient.getQueryData<string>(sveltosOverviewMinRVKey(base))
-      if (minRV) params.set('minResourceVersion', minRV)
+      const expectedKey = sveltosOverviewExpectedWriteKey(base)
+      const expected = queryClient.getQueryData<SveltosExpectedProfileWrite>(expectedKey)
+      if (expected?.resourceVersion) {
+        params.set('expectedProfile', `${expected.kind}/${expected.namespace || '_'}/${expected.name}`)
+        params.set('expectedResourceVersion', expected.resourceVersion)
+        if (expected.uid) params.set('expectedUid', expected.uid)
+      }
       const qs = params.toString()
-      return guard(() => fetchJSON<SveltosOverview>(`/sveltos/overview${qs ? `?${qs}` : ''}`, signal))
+      const data = await guard(() => fetchJSON<SveltosOverview>(`/sveltos/overview${qs ? `?${qs}` : ''}`, signal))
+      const current = queryClient.getQueryData<SveltosExpectedProfileWrite>(expectedKey)
+      if (!current || !data.profiles) return data
+      const expectedKind = current.kind === 'clusterprofiles' ? 'ClusterProfile' : 'Profile'
+      const item = data.profiles.find(
+        p => p.kind === expectedKind && p.namespace === current.namespace && p.name === current.name,
+      )
+      if (!item) return data
+      if ((current.uid && item.uid && item.uid !== current.uid) || item.resourceVersion === current.resourceVersion) {
+        queryClient.removeQueries({ queryKey: expectedKey, exact: true })
+        return data
+      }
+      return applyWrittenPauseToOverview(data, current)
     },
     enabled: (options?.enabled ?? true) && support !== 'unsupported',
     staleTime: 30_000,
@@ -136,11 +214,22 @@ export function useSveltosProfileDetail(
       if (limit !== 50) search.set('limit', String(limit))
       if (trimmedQ) search.set('q', trimmedQ)
       if (state) search.set('state', state)
-      const minRV = queryClient.getQueryData<string>(sveltosProfileMinRVKey(base, kind, namespace, name))
-      if (minRV) search.set('minResourceVersion', minRV)
+      const expectedKey = sveltosProfileExpectedWriteKey(base, kind, namespace, name)
+      const expected = queryClient.getQueryData<SveltosExpectedProfileWrite>(expectedKey)
+      if (expected?.resourceVersion) {
+        search.set('expectedResourceVersion', expected.resourceVersion)
+        if (expected.uid) search.set('expectedUid', expected.uid)
+      }
       const qs = search.toString()
       const path = sveltosProfileApiPath(kind, namespace, name)
-      return guard(() => fetchJSON<SveltosProfileDetail>(`${path}${qs ? `?${qs}` : ''}`, signal))
+      const data = await guard(() => fetchJSON<SveltosProfileDetail>(`${path}${qs ? `?${qs}` : ''}`, signal))
+      const current = queryClient.getQueryData<SveltosExpectedProfileWrite>(expectedKey)
+      if (!current) return data
+      if ((current.uid && data.uid && data.uid !== current.uid) || data.resourceVersion === current.resourceVersion) {
+        queryClient.removeQueries({ queryKey: expectedKey, exact: true })
+        return data
+      }
+      return applyWrittenPauseToProfileDetail(data, current)
     },
     getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.nextOffset : undefined),
     enabled: (options?.enabled ?? true) && Boolean(kind && name) && support !== 'unsupported',

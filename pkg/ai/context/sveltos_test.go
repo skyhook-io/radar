@@ -213,7 +213,7 @@ func TestSveltosDeliverySummaryReportsDriftAndDryRunMatchingCount(t *testing.T) 
 		"status": map[string]any{
 			"featureSummaries": []any{map[string]any{
 				"featureID":       "Resources",
-				"status":          "Provisioned",
+				"status":          "Provisioning",
 				"lastAppliedTime": now.Add(-15 * time.Minute).Format(time.RFC3339),
 				"driftHistory": map[string]any{
 					"lastDetectedTime": now.Add(-10 * time.Minute).Format(time.RFC3339),
@@ -224,6 +224,12 @@ func TestSveltosDeliverySummaryReportsDriftAndDryRunMatchingCount(t *testing.T) 
 	}}
 	if s := summarizeSveltosDeliveryAt(sum, now); s.Issue != "Resources drift detected" {
 		t.Fatalf("drifted ClusterSummary issue = %q, want Resources drift detected", s.Issue)
+	}
+
+	reconciledSum := sum.DeepCopy()
+	reconciledSum.Object["status"].(map[string]any)["featureSummaries"].([]any)[0].(map[string]any)["status"] = "Provisioned"
+	if s := summarizeSveltosDeliveryAt(reconciledSum, now); s.Issue != "" {
+		t.Fatalf("Provisioned ClusterSummary with driftHistory should be reconciled, got issue = %q", s.Issue)
 	}
 
 	dryProfile := &unstructured.Unstructured{Object: map[string]any{

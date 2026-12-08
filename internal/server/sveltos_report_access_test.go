@@ -19,7 +19,6 @@ import (
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
-	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/sveltos"
 )
@@ -674,23 +673,37 @@ func TestProxyAuth_SveltosWouldConflictCoverageAndIssueAccess(t *testing.T) {
 		return srv
 	}
 
-	t.Run("summary+profile reader without clusterreports sees SveltosWouldConflict; missing summary or owner profile hides it", func(t *testing.T) {
-		summaryAndProfile := seedViewer(t, true, true, false)
-		w := serveSveltosGet(summaryAndProfile.Handler(), "/api/issues/resource/ClusterSummary/fleet/guardrails-next-sveltos-spoke-a?group=config.projectsveltos.io", "viewer", "", "same-origin")
-		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"SveltosWouldConflict"`) {
-			t.Fatalf("summary+profile reader status=%d body=%s, want SveltosWouldConflict", w.Code, w.Body.String())
+	t.Run("DryRun ClusterReport conflicts stay out of live Issues while profile detail surfaces them for summary+profile readers", func(t *testing.T) {
+		fullReader := seedViewer(t, true, true, true)
+		wFull := serveSveltosGet(fullReader.Handler(), "/api/issues/resource/ClusterSummary/fleet/guardrails-next-sveltos-spoke-a?group=config.projectsveltos.io", "viewer", "", "same-origin")
+		if wFull.Code != http.StatusOK || strings.Contains(wFull.Body.String(), `"SveltosWouldConflict"`) {
+			t.Fatalf("full reader live issues status=%d body=%s, want no SveltosWouldConflict", wFull.Code, wFull.Body.String())
 		}
 
-		noOwnerProfile := seedViewer(t, false, true, true)
-		wNoProfile := serveSveltosGet(noOwnerProfile.Handler(), "/api/issues/resource/ClusterSummary/fleet/guardrails-next-sveltos-spoke-a?group=config.projectsveltos.io", "viewer", "", "same-origin")
-		if wNoProfile.Code != http.StatusOK || strings.Contains(wNoProfile.Body.String(), `"SveltosWouldConflict"`) {
-			t.Fatalf("caller without owner ClusterProfile access status=%d body=%s, want no SveltosWouldConflict", wNoProfile.Code, wNoProfile.Body.String())
+		summaryAndProfile := seedViewer(t, true, true, false)
+		wPD := serveSveltosGet(summaryAndProfile.Handler(), "/api/sveltos/profiles/clusterprofiles/_/guardrails-next", "viewer", "", "same-origin")
+		if wPD.Code != http.StatusOK {
+			t.Fatalf("summary+profile reader profile detail status=%d body=%s", wPD.Code, wPD.Body.String())
+		}
+		var pd sveltos.ProfileDetail
+		if err := json.Unmarshal(wPD.Body.Bytes(), &pd); err != nil {
+			t.Fatalf("decode profile detail: %v", err)
+		}
+		if pd.BoardState != sveltos.StateWouldConflict || pd.Counts.WouldConflict != 1 {
+			t.Fatalf("summary+profile reader profile detail = board=%q counts=%+v, want wouldConflict (1)", pd.BoardState, pd.Counts)
 		}
 
 		neither := seedViewer(t, true, false, false)
-		wDenied := serveSveltosGet(neither.Handler(), "/api/issues/resource/ClusterSummary/fleet/guardrails-next-sveltos-spoke-a?group=config.projectsveltos.io", "viewer", "", "same-origin")
-		if wDenied.Code != http.StatusOK || strings.Contains(wDenied.Body.String(), `"SveltosWouldConflict"`) {
-			t.Fatalf("caller without summary or report access status=%d body=%s, want no SveltosWouldConflict", wDenied.Code, wDenied.Body.String())
+		wDenied := serveSveltosGet(neither.Handler(), "/api/sveltos/profiles/clusterprofiles/_/guardrails-next", "viewer", "", "same-origin")
+		if wDenied.Code != http.StatusOK {
+			t.Fatalf("denied reader profile detail status=%d body=%s", wDenied.Code, wDenied.Body.String())
+		}
+		var pdDenied sveltos.ProfileDetail
+		if err := json.Unmarshal(wDenied.Body.Bytes(), &pdDenied); err != nil {
+			t.Fatalf("decode denied profile detail: %v", err)
+		}
+		if pdDenied.BoardState == sveltos.StateWouldConflict || pdDenied.Counts.WouldConflict != 0 {
+			t.Fatalf("caller without summary or report access leaked wouldConflict: board=%q counts=%+v", pdDenied.BoardState, pdDenied.Counts)
 		}
 	})
 
@@ -773,6 +786,11 @@ func TestSveltosResourceIssuesReportsUncheckedClusterReport(t *testing.T) {
 		"kind":       "ClusterProfile",
 		"metadata":   map[string]any{"name": "guardrails-next", "uid": string(cpUID)},
 		"spec":       map[string]any{"syncMode": "DryRun"},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"},
+			},
+		},
 	}}
 	sum := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "config.projectsveltos.io/v1beta1",
@@ -843,9 +861,19 @@ func TestSveltosResourceIssuesReportsUncheckedClusterReport(t *testing.T) {
 	if len(resp.Issues) != 0 {
 		t.Fatalf("issues = %+v, want empty", resp.Issues)
 	}
-	if len(resp.Unchecked) != 1 || resp.Unchecked[0].Source != issuesapi.UncheckedSourceCustomResources ||
-		resp.Unchecked[0].Reason != issuesapi.UncheckedReasonCollectorAccessDenied ||
-		len(resp.Unchecked[0].Kinds) != 1 || resp.Unchecked[0].Kinds[0].Kind != "ClusterReport" {
-		t.Fatalf("unchecked_sources = %+v, want collector_access_denied for ClusterReport", resp.Unchecked)
+	if len(resp.Unchecked) != 0 {
+		t.Fatalf("unchecked_sources = %+v, want empty since live Issues does not read ClusterReport", resp.Unchecked)
+	}
+
+	wPD := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/guardrails-next", "viewer", "", "same-origin")
+	if wPD.Code != http.StatusOK {
+		t.Fatalf("profile detail status=%d body=%s", wPD.Code, wPD.Body.String())
+	}
+	var pd sveltos.ProfileDetail
+	if err := json.Unmarshal(wPD.Body.Bytes(), &pd); err != nil {
+		t.Fatalf("decode profile detail: %v", err)
+	}
+	if cov := pd.Coverage["clusterreports"]; cov == nil || cov.Status != "partial" || len(cov.Gaps) == 0 || cov.Gaps[0].Code != "radar_forbidden" {
+		t.Fatalf("profile detail clusterreports coverage = %+v, want partial radar_forbidden", cov)
 	}
 }

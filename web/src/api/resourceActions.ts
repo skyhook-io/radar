@@ -3,7 +3,6 @@ import { useMutation, useQueryClient, type InfiniteData, type QueryClient } from
 import {
   RESOURCE_ACTION_IDS,
   SVELTOS_CONFIG_GROUP,
-  SVELTOS_PAUSE_ANNOTATION,
   buildResourceActionTarget,
   isConnectionChangedError,
   isResourceActionDispatchUncertain,
@@ -35,10 +34,17 @@ import { apiUrl, getApiBase } from './config'
 import { connectionHeaderValue, connectionHeaders } from './connectionBinding'
 import { httpStatusMessage, markShownInline, readErrorResponse } from './httpErrors'
 import { DEFAULT_OUTCOME_RECOVERY_INSTRUCTION, getReviewedActionOutcomeStore } from './reviewedActionMutation'
-import { sveltosOverviewMinRVKey, sveltosProfileMinRVKey } from './sveltos'
+import {
+  applyWrittenPauseToOverview,
+  applyWrittenPauseToProfileDetail,
+  sveltosOverviewExpectedWriteKey,
+  sveltosProfileExpectedWriteKey,
+  type SveltosExpectedProfileWrite,
+} from './sveltos'
 import { showApiError, showApiNotice, showApiSuccess } from '../components/ui/Toast'
 
 export interface SveltosProfilePauseResult {
+  uid?: string
   resourceVersion: string
   paused: boolean
   pauseAnnotationPresent: boolean
@@ -127,12 +133,20 @@ export function useSveltosProfilePause(pause: boolean, hookOptions?: SveltosProf
       }
 
       if (sameTarget) {
-        if (updated.resourceVersion) {
-          queryClient.setQueryData(sveltosProfileMinRVKey(resolvedApiBase, kind, namespace, name), updated.resourceVersion)
-          queryClient.setQueryData(
-            sveltosOverviewMinRVKey(resolvedApiBase),
-            `${kind}/${namespace || '_'}/${name}:${updated.resourceVersion}`,
-          )
+        const written: SveltosExpectedProfileWrite = {
+          kind,
+          namespace,
+          name,
+          uid: updated.uid || uid,
+          resourceVersion: updated.resourceVersion,
+          paused: updated.paused,
+          pauseAnnotationPresent: updated.pauseAnnotationPresent,
+          pauseState: updated.pauseState,
+          reconciliationLabel: updated.reconciliationLabel,
+        }
+        if (written.resourceVersion) {
+          queryClient.setQueryData(sveltosProfileExpectedWriteKey(resolvedApiBase, kind, namespace, name), written)
+          queryClient.setQueryData(sveltosOverviewExpectedWriteKey(resolvedApiBase), written)
         }
         queryClient.setQueriesData<InfiniteData<SveltosProfileDetail>>(
           { queryKey: ['sveltos', 'profile', resolvedApiBase, kind, namespace, name] },
@@ -140,44 +154,13 @@ export function useSveltosProfilePause(pause: boolean, hookOptions?: SveltosProf
             if (!prev) return prev
             return {
               ...prev,
-              pages: prev.pages.map(page => {
-                const annotations = { ...page.annotations }
-                if (updated.pauseAnnotationPresent) annotations[SVELTOS_PAUSE_ANNOTATION] ??= 'true'
-                else delete annotations[SVELTOS_PAUSE_ANNOTATION]
-                return {
-                  ...page,
-                  resourceVersion: updated.resourceVersion || page.resourceVersion,
-                  annotations,
-                  paused: updated.paused,
-                  pauseAnnotationPresent: updated.pauseAnnotationPresent,
-                  pauseState: updated.pauseState,
-                  reconciliationLabel: updated.reconciliationLabel,
-                }
-              }),
+              pages: prev.pages.map(page => applyWrittenPauseToProfileDetail(page, written)),
             }
           },
         )
-        const expectedKind = kind === 'clusterprofiles' ? 'ClusterProfile' : 'Profile'
         queryClient.setQueriesData<SveltosOverview>(
           { queryKey: ['sveltos', 'overview', resolvedApiBase] },
-          prev => {
-            if (!prev?.profiles) return prev
-            return {
-              ...prev,
-              profiles: prev.profiles.map(item =>
-                item.kind === expectedKind && item.namespace === namespace && item.name === name
-                  ? {
-                    ...item,
-                    resourceVersion: updated.resourceVersion || item.resourceVersion,
-                    paused: updated.paused,
-                    pauseAnnotationPresent: updated.pauseAnnotationPresent,
-                    pauseState: updated.pauseState,
-                    reconciliationLabel: updated.reconciliationLabel,
-                  }
-                  : item,
-              ),
-            }
-          },
+          prev => (prev ? applyWrittenPauseToOverview(prev, written) : prev),
         )
         void queryClient.invalidateQueries({ queryKey: ['sveltos', 'profile', resolvedApiBase, kind, namespace, name] })
         void queryClient.invalidateQueries({ queryKey: ['sveltos', 'overview', resolvedApiBase] })

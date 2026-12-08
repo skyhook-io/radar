@@ -693,8 +693,10 @@ it.each([
     requestedPaths.push(`${init?.method ?? 'GET'} ${pathname}`)
     if (pathname === '/api/sveltos/profiles/clusterprofiles/_/platform') {
       detailReads++
-      const minRV = new URL(String(input), 'http://radar.example').searchParams.get('minResourceVersion')
-      if (minRV === '8' && !writeMismatch) {
+      const searchParams = new URL(String(input), 'http://radar.example').searchParams
+      const expectedRV = searchParams.get('expectedResourceVersion')
+      const expectedUid = searchParams.get('expectedUid')
+      if (expectedRV === '8' && expectedUid === 'profile-uid' && !writeMismatch) {
         return Response.json({
           ...detail,
           resourceVersion: '8',
@@ -858,7 +860,12 @@ it.each([
       } else {
         expect(onMutationSuccess).toHaveBeenCalledOnce()
         expect(cached?.resourceVersion).toBe('8')
-        expect(fetchMock.mock.calls.some(([url]) => String(url).includes('minResourceVersion=8'))).toBe(true)
+        expect(
+          fetchMock.mock.calls.some(([url]) => {
+            const sp = new URL(String(url), 'http://radar.example').searchParams
+            return sp.get('expectedResourceVersion') === '8' && sp.get('expectedUid') === 'profile-uid'
+          }),
+        ).toBe(true)
         expect(button(host, isPausedAnn ? 'Pause' : 'Resume')).toBeDefined()
         if (!targetsNotEvaluated) {
           expect(host.querySelector('header')?.textContent).toContain(isPausedAnn ? 'Resume requested' : 'Pause requested')
@@ -879,7 +886,6 @@ it.each([
         reconciliationLabel: undefined,
         specSummary: {},
       }
-      client.setQueryData(['sveltos', 'profile-min-rv', '/api', 'clusterprofiles', '', 'platform'], '9')
       await act(async () => { await client.invalidateQueries({ queryKey: detailQueryKey }) })
       await vi.waitFor(async () => {
         await act(async () => {})
@@ -1093,7 +1099,7 @@ it('fetches candidate registrations and ?explain= lazily on Why-not disclosure a
   }
 })
 
-it('refetches with minResourceVersion after a no-op at a newer version so Resume opens with fresh facts', async () => {
+it('refetches with expectedUid and expectedResourceVersion after a no-op at a newer version so Resume opens with fresh facts', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const initialDetail: SveltosProfileDetail = makeDetail({
     name: 'platform',
@@ -1123,7 +1129,10 @@ it('refetches with minResourceVersion after a no-op at a newer version so Resume
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'http://radar.example')
     if (url.pathname === '/api/sveltos/profiles/clusterprofiles/_/platform') {
-      return Response.json(url.searchParams.get('minResourceVersion') === '8' ? freshDetail : initialDetail)
+      const matched =
+        url.searchParams.get('expectedResourceVersion') === '8' &&
+        url.searchParams.get('expectedUid') === 'noop-uid'
+      return Response.json(matched ? freshDetail : initialDetail)
     }
     if (url.pathname === '/api/gitops/capabilities/clusterprofiles/_/platform') {
       return Response.json({ actions: { pause: { allowed: true }, resume: { allowed: true } } })
@@ -1181,7 +1190,7 @@ it('refetches with minResourceVersion after a no-op at a newer version so Resume
     })
     await act(async () => button(dialog, 'Pause profile')!.click())
 
-    // Server-side minResourceVersion=8 refetch delivers RV 8 with syncMode OneTime immediately.
+    // Server-side expectedUid + expectedResourceVersion refetch delivers RV 8 with syncMode OneTime immediately.
     await vi.waitFor(async () => {
       await act(async () => {})
       expect(document.querySelector('[role="dialog"]')).toBeNull()
@@ -1377,7 +1386,7 @@ it('closes an open confirmation dialog when the API base or profile UID changes'
   }
 })
 
-it('preserves page two on Load more and sends minResourceVersion across refetches and filter changes after pause', async () => {
+it('keeps written paused fields authoritative until an equal RV arrives across Load more and filter changes', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const makeTarget = (name: string, state: 'failed' | 'delivered'): SveltosProfileDetail['targets'][number] => ({
     ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name },
@@ -1386,16 +1395,18 @@ it('preserves page two on Load more and sends minResourceVersion across refetche
   })
   const pageZeroTarget = makeTarget('spoke-a', 'failed')
   const pageOneTarget = makeTarget('spoke-b', 'delivered')
-  const minRVRequests: Array<string | null> = []
+  const expectedRequests: Array<{ uid: string | null; rv: string | null }> = []
+  let serverRV = '7'
 
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'http://radar.example')
     if (url.pathname === '/api/sveltos/profiles/clusterprofiles/_/paging-lag') {
       const state = url.searchParams.get('state')
       const offset = Number(url.searchParams.get('offset') ?? '0')
-      const minRV = url.searchParams.get('minResourceVersion')
-      minRVRequests.push(minRV)
-      const fresh = minRV === '8'
+      expectedRequests.push({
+        uid: url.searchParams.get('expectedUid'),
+        rv: url.searchParams.get('expectedResourceVersion'),
+      })
       const targets = state === 'failed'
         ? [pageZeroTarget]
         : offset === 0
@@ -1405,11 +1416,11 @@ it('preserves page two on Load more and sends minResourceVersion across refetche
       return Response.json(makeDetail({
         name: 'paging-lag',
         uid: 'paging-lag-uid',
-        resourceVersion: fresh ? '8' : '7',
-        pauseAnnotationPresent: fresh,
-        paused: fresh,
-        pauseState: fresh ? 'pause-requested' : 'active',
-        reconciliationLabel: fresh ? 'Pause requested' : undefined,
+        resourceVersion: serverRV,
+        pauseAnnotationPresent: serverRV === '8',
+        paused: serverRV === '8',
+        pauseState: serverRV === '8' ? 'pause-requested' : 'active',
+        reconciliationLabel: serverRV === '8' ? 'Pause requested' : undefined,
         counts: { total: 12, failed: 1, delivered: 11, attention: 1 },
         targetCount: 12,
         targets,
@@ -1434,6 +1445,7 @@ it('preserves page two on Load more and sends minResourceVersion across refetche
     }
     if (url.pathname === '/api/sveltos/clusterprofiles/_/paging-lag/pause' && init?.method === 'POST') {
       return Response.json({
+        uid: 'paging-lag-uid',
         resourceVersion: '8',
         paused: true,
         pauseAnnotationPresent: true,
@@ -1469,7 +1481,8 @@ it('preserves page two on Load more and sends minResourceVersion across refetche
       expect(button(host, 'Pause')).toBeDefined()
     })
 
-    // Pause the profile; server returns RV 8 and subsequent reads pass minResourceVersion=8.
+    // Pause the profile while reads still return stale RV 7: the write response
+    // stays authoritative for paused fields and requests send expectedUid + expectedResourceVersion.
     await act(async () => button(host, 'Pause')!.click())
     const dialog = document.querySelector('[role="dialog"]')!
     await vi.waitFor(async () => {
@@ -1483,7 +1496,7 @@ it('preserves page two on Load more and sends minResourceVersion across refetche
       expect(host.querySelector('header')?.textContent).toContain('Pause requested')
     })
 
-    // Load more sends minResourceVersion=8 and appends page two (spoke-b) without duplicating page one.
+    // Load more while still stale sends expectedUid + expectedResourceVersion and keeps paused state.
     const loadMoreBtn = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('Show 1 more'))!
     await act(async () => loadMoreBtn.click())
     await vi.waitFor(async () => {
@@ -1494,7 +1507,8 @@ it('preserves page two on Load more and sends minResourceVersion across refetche
     expect(host.querySelector('header')?.textContent).toContain('Pause requested')
     expect(button(host, 'Resume')).toBeDefined()
 
-    // Switching to a new filter sends minResourceVersion=8 and preserves the fresh paused state.
+    // Once the server returns equal RV 8 on filter switch, the pending write clears.
+    serverRV = '8'
     const failedChip = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('1 failed'))!
     await act(async () => failedChip.click())
     await vi.waitFor(async () => {
@@ -1502,9 +1516,20 @@ it('preserves page two on Load more and sends minResourceVersion across refetche
       expect(host.textContent).not.toContain('fleet/spoke-b')
       expect(host.textContent).toContain('fleet/spoke-a')
     })
-    expect(minRVRequests.slice(1).every(rv => rv === '8')).toBe(true)
+    expect(expectedRequests.slice(1).every(r => r.uid === 'paging-lag-uid' && r.rv === '8')).toBe(true)
     expect(host.querySelector('header')?.textContent).toContain('Pause requested')
     expect(button(host, 'Resume')).toBeDefined()
+
+    // Subsequent reads stop sending expectedResourceVersion and accept newer server state (RV 9).
+    const beforeCount = expectedRequests.length
+    serverRV = '9'
+    await act(async () => { await client.invalidateQueries({ queryKey: ['sveltos', 'profile'] }) })
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(expectedRequests.length).toBeGreaterThan(beforeCount)
+      expect(button(host, 'Pause')).toBeDefined()
+    })
+    expect(expectedRequests.at(-1)).toEqual({ uid: null, rv: null })
   } finally {
     await act(async () => root.unmount())
     host.remove()

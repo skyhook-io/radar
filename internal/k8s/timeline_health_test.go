@@ -342,7 +342,7 @@ func TestClassifyTimelineHealthSveltos(t *testing.T) {
 			obj: summary("ContinuousWithDriftDetection", map[string]any{
 				"featureSummaries": []any{map[string]any{
 					"featureID":       "Resources",
-					"status":          "Provisioned",
+					"status":          "Provisioning",
 					"lastAppliedTime": "2026-12-08T11:50:00Z",
 					"driftHistory":    map[string]any{"lastDetectedTime": "2026-12-08T11:55:00Z"},
 				}},

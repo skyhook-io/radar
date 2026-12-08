@@ -1,11 +1,9 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log"
-	"math/big"
 	"net/http"
 	"net/url"
 	"slices"
@@ -80,7 +78,7 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
 		return
 	}
-	minProfileRV, err := parseSveltosOverviewMinRV(q.Get("minResourceVersion"))
+	expectedProfile, err := parseSveltosOverviewExpectedProfile(q)
 	if err != nil {
 		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
 		return
@@ -148,21 +146,21 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if minProfileRV != nil {
+	if expectedProfile != nil {
 		var items *[]*unstructured.Unstructured
-		if minProfileRV.kindPlural == "clusterprofiles" && needCP {
+		if expectedProfile.kindPlural == "clusterprofiles" && needCP {
 			items = &cpRead.Items
-		} else if minProfileRV.kindPlural == "profiles" && needP {
+		} else if expectedProfile.kindPlural == "profiles" && needP {
 			items = &pRead.Items
 		}
 		if items != nil {
-			refreshErr := refreshStaleSveltosProfileInSlice(r.Context(), conn, startedDynamic, items, *minProfileRV)
+			refreshErr := s.refreshStaleSveltosProfileInSlice(r, conn, startedDynamic, items, *expectedProfile)
 			if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 				s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 				return
 			}
 			if refreshErr != nil {
-				s.writeCollectionFailure(w, minProfileRV.kindPlural, refreshErr)
+				s.writeCollectionFailure(w, expectedProfile.kindPlural, refreshErr)
 				return
 			}
 		}
@@ -428,13 +426,14 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	minRV := strings.TrimSpace(q.Get("minResourceVersion"))
+	expectedUID := strings.TrimSpace(q.Get("expectedUid"))
+	expectedRV := strings.TrimSpace(q.Get("expectedResourceVersion"))
 	obj, err := readDynamicResourceGet(r.Context(), started, kindPlural, sveltos.ConfigGroup, namespace, name)
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
 		return
 	}
-	if err == nil && minRV != "" && !sveltosResourceVersionAtLeast(obj.GetResourceVersion(), minRV) {
+	if err == nil && (expectedUID != "" || expectedRV != "") && !sveltosCachedObjectMatchesExpected(obj, expectedUID, expectedRV) {
 		if startedDynamic == nil || startedDynamic.IsStopped() {
 			s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
 			return
@@ -1213,44 +1212,47 @@ func parseSveltosManagersQuery(q url.Values) (sveltos.ManagersInput, []string, e
 	}, nsSet, nil
 }
 
-type sveltosOverviewMinRV struct {
-	kindPlural string
-	namespace  string
-	name       string
-	minRV      string
+type sveltosOverviewExpectedProfile struct {
+	kindPlural  string
+	namespace   string
+	name        string
+	expectedUID string
+	expectedRV  string
 }
 
-func parseSveltosOverviewMinRV(raw string) (*sveltosOverviewMinRV, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
+func parseSveltosOverviewExpectedProfile(q url.Values) (*sveltosOverviewExpectedProfile, error) {
+	rawProfile := strings.TrimSpace(q.Get("expectedProfile"))
+	expectedUID := strings.TrimSpace(q.Get("expectedUid"))
+	expectedRV := strings.TrimSpace(q.Get("expectedResourceVersion"))
+	if rawProfile == "" && expectedUID == "" && expectedRV == "" {
 		return nil, nil
 	}
-	targetPart, minRV, ok := strings.Cut(raw, ":")
-	if !ok || strings.TrimSpace(minRV) == "" {
-		return nil, fmt.Errorf("invalid minResourceVersion %q: expected <kind>/<namespace>/<name>:<resourceVersion>", raw)
+	if rawProfile == "" || (expectedUID == "" && expectedRV == "") {
+		return nil, fmt.Errorf("expectedProfile requires <kind>/<namespace>/<name> and expectedResourceVersion or expectedUid")
 	}
-	parts := strings.Split(targetPart, "/")
+	parts := strings.Split(rawProfile, "/")
 	if len(parts) != 3 {
-		return nil, fmt.Errorf("invalid minResourceVersion %q: expected <kind>/<namespace>/<name>:<resourceVersion>", raw)
+		return nil, fmt.Errorf("invalid expectedProfile %q: expected <kind>/<namespace>/<name>", rawProfile)
 	}
 	kindPlural, namespace, name, err := parseSveltosProfilePath(parts[0], parts[1], parts[2])
 	if err != nil {
-		return nil, fmt.Errorf("invalid minResourceVersion %q: %w", raw, err)
+		return nil, fmt.Errorf("invalid expectedProfile %q: %w", rawProfile, err)
 	}
-	return &sveltosOverviewMinRV{
-		kindPlural: kindPlural,
-		namespace:  namespace,
-		name:       name,
-		minRV:      strings.TrimSpace(minRV),
+	return &sveltosOverviewExpectedProfile{
+		kindPlural:  kindPlural,
+		namespace:   namespace,
+		name:        name,
+		expectedUID: expectedUID,
+		expectedRV:  expectedRV,
 	}, nil
 }
 
-func refreshStaleSveltosProfileInSlice(
-	ctx context.Context,
+func (s *Server) refreshStaleSveltosProfileInSlice(
+	r *http.Request,
 	conn *k8s.Connection,
 	dynamicCache *k8s.DynamicResourceCache,
 	items *[]*unstructured.Unstructured,
-	req sveltosOverviewMinRV,
+	req sveltosOverviewExpectedProfile,
 ) error {
 	if items == nil || len(*items) == 0 || conn.Discovery() == nil {
 		return nil
@@ -1262,7 +1264,10 @@ func refreshStaleSveltosProfileInSlice(
 			break
 		}
 	}
-	if idx < 0 || sveltosResourceVersionAtLeast((*items)[idx].GetResourceVersion(), req.minRV) {
+	if idx < 0 || sveltosCachedObjectMatchesExpected((*items)[idx], req.expectedUID, req.expectedRV) {
+		return nil
+	}
+	if allowed, _ := s.canReadDecision(r, sveltos.ConfigGroup, req.kindPlural, req.namespace, "get"); !allowed {
 		return nil
 	}
 	gvr, ok := conn.Discovery().GetGVRWithGroup(req.kindPlural, sveltos.ConfigGroup)
@@ -1272,7 +1277,7 @@ func refreshStaleSveltosProfileInSlice(
 	if dynamicCache == nil || dynamicCache.IsStopped() {
 		return errReadHandlesChanged
 	}
-	fresh, err := dynamicCache.GetDirect(ctx, gvr, req.namespace, req.name)
+	fresh, err := dynamicCache.GetDirect(r.Context(), gvr, req.namespace, req.name)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			*items = append((*items)[:idx], (*items)[idx+1:]...)
@@ -1284,35 +1289,15 @@ func refreshStaleSveltosProfileInSlice(
 	return nil
 }
 
-func sveltosResourceVersionAtLeast(current, min string) bool {
-	if min == "" {
-		return true
-	}
-	if current == "" {
+func sveltosCachedObjectMatchesExpected(obj *unstructured.Unstructured, expectedUID, expectedRV string) bool {
+	if obj == nil {
 		return false
 	}
-	if current == min {
-		return true
-	}
-	if isASCIIDigits(current) && isASCIIDigits(min) {
-		var curVal, minVal big.Int
-		if _, ok := curVal.SetString(current, 10); ok {
-			if _, ok := minVal.SetString(min, 10); ok {
-				return curVal.Cmp(&minVal) >= 0
-			}
-		}
-	}
-	return false
-}
-
-func isASCIIDigits(s string) bool {
-	if s == "" {
+	if expectedUID != "" && string(obj.GetUID()) != expectedUID {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
+	if expectedRV != "" && obj.GetResourceVersion() != expectedRV {
+		return false
 	}
 	return true
 }

@@ -370,24 +370,25 @@ func TestSveltosProfilePauseUsesDiscoveryServedVersion(t *testing.T) {
 	}
 }
 
-func TestSveltosProfileDetailAndOverviewMinResourceVersionFallback(t *testing.T) {
+func TestSveltosProfileDetailAndOverviewExpectedVersionFallback(t *testing.T) {
 	cached := cnpgObj("config.projectsveltos.io/v1beta1", "ClusterProfile", "", "platform", nil, nil)
-	cached.SetResourceVersion("7")
+	cached.SetUID("uid-a")
+	cached.SetResourceVersion("rv-7")
 	srv, dyn := sveltosPauseTestServer(t, Config{DevMode: true}, cached)
 
-	// Warm the dynamic informer cache at RV 7.
+	// Warm the dynamic informer cache at uid-a / rv-7.
 	rec := serve(srv, http.MethodGet, "/api/sveltos/profiles/clusterprofiles/_/platform", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("initial detail status = %d: %s", rec.Code, rec.Body)
 	}
 	var initial sveltos.ProfileDetail
-	if err := json.Unmarshal(rec.Body.Bytes(), &initial); err != nil || initial.ResourceVersion != "7" || initial.PauseAnnotationPresent {
+	if err := json.Unmarshal(rec.Body.Bytes(), &initial); err != nil || initial.ResourceVersion != "rv-7" || initial.PauseAnnotationPresent {
 		t.Fatalf("initial = %+v (%v)", initial, err)
 	}
 
-	// Simulate an API server update to RV 8 that the informer cache hasn't observed yet.
+	// Simulate an API server update to an opaque RV rv-8 that the informer cache hasn't observed yet.
 	fresh := cached.DeepCopy()
-	fresh.SetResourceVersion("8")
+	fresh.SetResourceVersion("rv-8")
 	fresh.SetAnnotations(map[string]string{sveltosPauseAnnotation: "true"})
 	directGets := 0
 	dyn.PrependReactor("get", "clusterprofiles", func(k8stesting.Action) (bool, runtime.Object, error) {
@@ -395,35 +396,93 @@ func TestSveltosProfileDetailAndOverviewMinResourceVersionFallback(t *testing.T)
 		return true, fresh.DeepCopy(), nil
 	})
 
-	// Request with minResourceVersion=7 hits the cache (no direct GET).
-	rec = serve(srv, http.MethodGet, "/api/sveltos/profiles/clusterprofiles/_/platform?minResourceVersion=7", "")
+	// Matching expectedUid + expectedResourceVersion hits the cache (no direct GET).
+	rec = serve(srv, http.MethodGet, "/api/sveltos/profiles/clusterprofiles/_/platform?expectedUid=uid-a&expectedResourceVersion=rv-7", "")
 	if rec.Code != http.StatusOK || directGets != 0 {
-		t.Fatalf("minRV=7 status=%d directGets=%d body=%s", rec.Code, directGets, rec.Body)
+		t.Fatalf("matching expected status=%d directGets=%d body=%s", rec.Code, directGets, rec.Body)
 	}
 
-	// Request with minResourceVersion=8 falls back to a direct GET and returns fresh pause state.
-	rec = serve(srv, http.MethodGet, "/api/sveltos/profiles/clusterprofiles/_/platform?minResourceVersion=8", "")
+	// Non-equal expectedResourceVersion falls back to a direct GET and returns fresh pause state.
+	rec = serve(srv, http.MethodGet, "/api/sveltos/profiles/clusterprofiles/_/platform?expectedUid=uid-a&expectedResourceVersion=rv-8", "")
 	if rec.Code != http.StatusOK || directGets != 1 {
-		t.Fatalf("minRV=8 status=%d directGets=%d body=%s", rec.Code, directGets, rec.Body)
+		t.Fatalf("rv mismatch status=%d directGets=%d body=%s", rec.Code, directGets, rec.Body)
 	}
 	var updated sveltos.ProfileDetail
-	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil || updated.ResourceVersion != "8" || !updated.PauseAnnotationPresent || updated.PauseState != sveltos.PauseRequested {
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil || updated.ResourceVersion != "rv-8" || !updated.PauseAnnotationPresent || updated.PauseState != sveltos.PauseRequested {
 		t.Fatalf("updated detail = %+v (%v)", updated, err)
 	}
 
-	// Overview with minResourceVersion=clusterprofiles/_/platform:8 refreshes that stale profile via direct GET.
-	rec = serve(srv, http.MethodGet, "/api/sveltos/overview?minResourceVersion=clusterprofiles/_/platform:8", "")
+	// Non-equal expectedUid also falls back to a direct GET even when RV matches.
+	rec = serve(srv, http.MethodGet, "/api/sveltos/profiles/clusterprofiles/_/platform?expectedUid=uid-b&expectedResourceVersion=rv-7", "")
 	if rec.Code != http.StatusOK || directGets != 2 {
-		t.Fatalf("overview minRV status=%d directGets=%d body=%s", rec.Code, directGets, rec.Body)
+		t.Fatalf("uid mismatch status=%d directGets=%d body=%s", rec.Code, directGets, rec.Body)
+	}
+
+	// Numeric RVs are treated as opaque equality (cached "rv-7" vs "1", or cached "10" vs "2" still triggers direct GET when unequal).
+	rec = serve(srv, http.MethodGet, "/api/sveltos/overview?expectedProfile=clusterprofiles/_/platform&expectedUid=uid-a&expectedResourceVersion=rv-7", "")
+	if rec.Code != http.StatusOK || directGets != 2 {
+		t.Fatalf("overview matching expected status=%d directGets=%d body=%s", rec.Code, directGets, rec.Body)
+	}
+
+	// Overview with mismatched expectedResourceVersion refreshes that stale profile via direct GET.
+	rec = serve(srv, http.MethodGet, "/api/sveltos/overview?expectedProfile=clusterprofiles/_/platform&expectedUid=uid-a&expectedResourceVersion=rv-8", "")
+	if rec.Code != http.StatusOK || directGets != 3 {
+		t.Fatalf("overview rv mismatch status=%d directGets=%d body=%s", rec.Code, directGets, rec.Body)
 	}
 	var ov sveltos.Overview
-	if err := json.Unmarshal(rec.Body.Bytes(), &ov); err != nil || len(ov.Profiles) != 1 || ov.Profiles[0].ResourceVersion != "8" || !ov.Profiles[0].PauseAnnotationPresent || ov.Profiles[0].PauseState != sveltos.PauseRequested {
+	if err := json.Unmarshal(rec.Body.Bytes(), &ov); err != nil || len(ov.Profiles) != 1 || ov.Profiles[0].ResourceVersion != "rv-8" || !ov.Profiles[0].PauseAnnotationPresent || ov.Profiles[0].PauseState != sveltos.PauseRequested {
 		t.Fatalf("overview = %+v (%v)", ov, err)
 	}
 
-	// Malformed overview minResourceVersion returns 400.
-	rec = serve(srv, http.MethodGet, "/api/sveltos/overview?minResourceVersion=bad", "")
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("malformed overview minRV status=%d, want 400", rec.Code)
+	// Malformed or incomplete overview expectedProfile returns 400.
+	for _, query := range []string{
+		"expectedProfile=bad&expectedResourceVersion=rv-8",
+		"expectedProfile=clusterprofiles/_/platform",
+		"expectedResourceVersion=rv-8",
+	} {
+		rec = serve(srv, http.MethodGet, "/api/sveltos/overview?"+query, "")
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("malformed overview %q status=%d, want 400", query, rec.Code)
+		}
 	}
+
+	t.Run("numeric RVs use opaque equality and overview direct GET honors get RBAC", func(t *testing.T) {
+		numCached := cnpgObj("config.projectsveltos.io/v1beta1", "ClusterProfile", "", "platform", nil, nil)
+		numCached.SetUID("uid-num")
+		numCached.SetResourceVersion("10")
+		numSrv, numDyn := sveltosPauseTestServer(t, Config{
+			AuthConfig: auth.Config{Mode: "proxy", UserHeader: "X-Forwarded-User"},
+		}, numCached)
+		// Warm the cache before adding the direct-GET reactor.
+		readerPerms := &auth.UserPermissions{}
+		readerPerms.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", true)
+		readerPerms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", true)
+		numSrv.seedUserPerms("full-reader", nil, readerPerms)
+		listOnlyPerms := &auth.UserPermissions{}
+		listOnlyPerms.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", true)
+		listOnlyPerms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", false)
+		numSrv.seedUserPerms("list-only", nil, listOnlyPerms)
+
+		if w := serveSveltosGet(numSrv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/platform", "full-reader", "", "same-origin"); w.Code != http.StatusOK {
+			t.Fatalf("warmup status=%d body=%s", w.Code, w.Body.String())
+		}
+
+		numGets := 0
+		numDyn.PrependReactor("get", "clusterprofiles", func(k8stesting.Action) (bool, runtime.Object, error) {
+			numGets++
+			return true, numCached.DeepCopy(), nil
+		})
+
+		// Cached "10" vs expected "2": not equal, so opaque equality still triggers an authorized direct GET.
+		w := serveSveltosGet(numSrv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/platform?expectedUid=uid-num&expectedResourceVersion=2", "full-reader", "", "same-origin")
+		if w.Code != http.StatusOK || numGets != 1 {
+			t.Fatalf("numeric unequal RV status=%d directGets=%d body=%s", w.Code, numGets, w.Body.String())
+		}
+
+		// Caller with list but without get on clusterprofiles must not trigger a direct GET from overview.
+		wListOnly := serveSveltosGet(numSrv.Handler(), "/api/sveltos/overview?expectedProfile=clusterprofiles/_/platform&expectedUid=uid-num&expectedResourceVersion=2", "list-only", "", "same-origin")
+		if wListOnly.Code != http.StatusOK || numGets != 1 {
+			t.Fatalf("list-only overview status=%d directGets=%d body=%s", wListOnly.Code, numGets, wListOnly.Body.String())
+		}
+	})
 }

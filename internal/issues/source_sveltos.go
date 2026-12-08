@@ -336,57 +336,29 @@ func detectSveltosRolloutHaltedIssues(p Provider, profileGVR schema.GroupVersion
 		if prof == nil || prof.GetDeletionTimestamp() != nil || !sveltos.HasActiveRolloutWave(prof) {
 			continue
 		}
-		updating, _, _ := unstructured.NestedSlice(prof.Object, "status", "updatingClusters", "clusters")
-		matching, _, _ := unstructured.NestedSlice(prof.Object, "status", "matchingClusters")
-		if len(matching) == 0 {
+		basePlan := sveltos.PlanDeliveryEvidence([]*unstructured.Unstructured{prof}, nil)
+		matchingNS := append(slices.Clone(basePlan.SveltosClusterNamespaces), basePlan.CAPIClusterNamespaces...)
+		if len(matchingNS) == 0 {
 			continue
 		}
-
-		sumNS := make(map[string]bool)
-		scNS := make(map[string]bool)
-		capiNS := make(map[string]bool)
-		addClusterNS := func(raw []any, collectRegs bool) {
-			for _, item := range raw {
-				m, ok := item.(map[string]any)
-				if !ok {
-					continue
-				}
-				ns, _ := m["namespace"].(string)
-				if ns == "" {
-					continue
-				}
-				if kind == "Profile" && ns != prof.GetNamespace() {
-					continue
-				}
-				sumNS[ns] = true
-				if collectRegs {
-					if cKind, _ := m["kind"].(string); cKind == "Cluster" {
-						capiNS[ns] = true
-					} else {
-						scNS[ns] = true
-					}
-				}
-			}
-		}
-		addClusterNS(updating, false)
-		addClusterNS(matching, true)
+		plan := sveltos.PlanDeliveryEvidence([]*unstructured.Unstructured{prof}, matchingNS)
 
 		var summaries []*unstructured.Unstructured
 		var regs []*unstructured.Unstructured
-		coveredNS := make(map[string]bool, len(sumNS))
-		for ns := range sumNS {
+		coveredNS := make(map[string]bool, len(plan.SummaryNamespaces))
+		for _, ns := range plan.SummaryNamespaces {
 			r := summariesIn(ns)
 			if r.ok {
 				coveredNS[ns] = true
 				summaries = append(summaries, r.items...)
 			}
 		}
-		for ns := range scNS {
+		for _, ns := range plan.SveltosClusterNamespaces {
 			if scR := regsIn(scGVR, hasSC, ns); scR.ok {
 				regs = append(regs, scR.items...)
 			}
 		}
-		for ns := range capiNS {
+		for _, ns := range plan.CAPIClusterNamespaces {
 			if capiR := regsIn(capiGVR, hasCAPI, ns); capiR.ok {
 				regs = append(regs, capiR.items...)
 			}
@@ -521,8 +493,8 @@ type sveltosBlockedPurger interface {
 // immediately (0s) when a dependency from the summary's embedded dependsOn is
 // failed or in conflict on that cluster (gated via RequiredReads with a
 // degraded subject-only fallback after TargetBlockedGrace), or after
-// TargetBlockedGrace measured from the blocked transition time (or Radar's
-// first observation when Sveltos records none).
+// TargetBlockedGrace measured from Radar's first observation of the blocked
+// state.
 func detectSveltosTargetBlockedIssues(p Provider, sumGVR schema.GroupVersionResource, summaries []*unstructured.Unstructured, now time.Time, clusterWide bool) []Issue {
 	if clusterWide {
 		if purger, ok := p.(sveltosBlockedPurger); ok {
