@@ -82,16 +82,18 @@ func describeSummary(u *unstructured.Unstructured, redact func(string) string) *
 	state := classifyTargetState(failed, len(conflicts) > 0, dryRun, "", "", cleaning, effective)
 
 	return &SummaryDrawerFacts{
-		Target:           target,
-		State:            state,
-		StateLabel:       targetStateLabel(state),
-		Paused:           IsPaused(u),
-		SuspensionReason: clipDiagnostic(redact, nestedString(u.Object, "status", "suspensionReason"), MaxDiagnosticBytes),
-		ModeNote:         ModeNote(syncMode),
-		FailureMessage:   clipDiagnostic(redact, summaryFailure, MaxDiagnosticBytes),
-		Dependencies:     clipDiagnostic(redact, meaningfulDependencies(strings.TrimSpace(nestedString(u.Object, "status", "dependencies"))), MaxDiagnosticBytes),
-		Features:         features,
-		HelmReleases:     helmReleases,
+		Target:               target,
+		State:                state,
+		StateLabel:           targetStateLabel(state),
+		Cleaning:             cleaning,
+		Paused:               IsPaused(u),
+		SuspensionReason:     clipDiagnostic(redact, nestedString(u.Object, "status", "suspensionReason"), MaxDiagnosticBytes),
+		ModeNote:             ModeNote(syncMode),
+		StopMatchingBehavior: truncateDiagnostic(nestedString(specCopy, "stopMatchingBehavior"), maxSpecStringBytes),
+		FailureMessage:       clipDiagnostic(redact, summaryFailure, MaxDiagnosticBytes),
+		Dependencies:         clipDiagnostic(redact, meaningfulDependencies(strings.TrimSpace(nestedString(u.Object, "status", "dependencies"))), MaxDiagnosticBytes),
+		Features:             features,
+		HelmReleases:         helmReleases,
 	}
 }
 

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactNode, type Ref } from 'react'
+import { useCallback, useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from 'react'
 import { clsx } from 'clsx'
 import { CheckCircle2, CircleAlert, Search } from 'lucide-react'
 import { Badge, type BadgeSeverity } from '../ui/Badge'
@@ -13,6 +13,7 @@ import type { ResourceCoverage } from '../../types/resource-coverage'
 import { getSeverityText } from '../../utils/badge-colors'
 import { boundedCountLabel } from '../../utils/resource-coverage'
 import type { GitOpsSummaryTile } from './GitOpsTableView'
+import { WorkloadHealthCell, workloadHealthSortRank } from './workload-health'
 import {
   sveltosClusterDeliverySegments,
   sveltosClusterKey,
@@ -198,7 +199,7 @@ export function SveltosClusterFilterFacets({
   )
 }
 
-type ClusterSortKey = 'cluster' | 'connection' | 'kubernetes' | 'profiles' | 'problems'
+type ClusterSortKey = 'cluster' | 'connection' | 'kubernetes' | 'profiles' | 'problems' | 'workloadHealth'
 
 const CLUSTER_SORT_DEFAULT_DIR: Record<ClusterSortKey, SortDir> = {
   cluster: 'asc',
@@ -206,6 +207,7 @@ const CLUSTER_SORT_DEFAULT_DIR: Record<ClusterSortKey, SortDir> = {
   kubernetes: 'desc',
   profiles: 'desc',
   problems: 'desc',
+  workloadHealth: 'asc',
 }
 
 const EMPHASIZED_SEVERITIES = new Set<BadgeSeverity>(['error', 'alert', 'warning'])
@@ -255,11 +257,17 @@ function deliveryProblemScore(row: SveltosRegistrationOverview): [number, number
   return [problems, severe, row.hasDeliveryProblem ? 1 : 0]
 }
 
+function workloadHealthRank(row: SveltosRegistrationOverview): number {
+  if (!row.workloadHealth) return 6
+  return workloadHealthSortRank(row.workloadHealth.level)
+}
+
 function compareClusterRows(a: SveltosRegistrationOverview, b: SveltosRegistrationOverview, key: ClusterSortKey): number {
   if (key === 'cluster') return clusterDisplayName(a).localeCompare(clusterDisplayName(b))
   if (key === 'connection') return connectionRank(a) - connectionRank(b) || clusterDisplayName(a).localeCompare(clusterDisplayName(b))
   if (key === 'kubernetes') return compareKubernetesVersion(a.kubernetesVersion, b.kubernetesVersion) || clusterDisplayName(a).localeCompare(clusterDisplayName(b))
   if (key === 'profiles') return profileSortValue(a) - profileSortValue(b) || clusterDisplayName(a).localeCompare(clusterDisplayName(b))
+  if (key === 'workloadHealth') return workloadHealthRank(a) - workloadHealthRank(b) || clusterDisplayName(a).localeCompare(clusterDisplayName(b))
   const [ap, as_, ah] = deliveryProblemScore(a)
   const [bp, bs, bh] = deliveryProblemScore(b)
   return (ap - bp) || (as_ - bs) || (ah - bh) || clusterDisplayName(a).localeCompare(clusterDisplayName(b))
@@ -312,6 +320,7 @@ export function SveltosClusterTable({
   filter,
   renderCluster,
   onOpenCluster,
+  onOpenWorkloadHealth,
   rowKey = row => sveltosClusterKey(row.ref),
   searchInputRef,
   onClearNamespaces,
@@ -329,6 +338,8 @@ export function SveltosClusterTable({
   }
   renderCluster: (row: SveltosRegistrationOverview) => ReactNode
   onOpenCluster?: (row: SveltosRegistrationOverview) => void
+  /** Optional click handler for host-supplied `row.workloadHealth.href` links (e.g. SPA routing). */
+  onOpenWorkloadHealth?: (row: SveltosRegistrationOverview, event: ReactMouseEvent<HTMLAnchorElement>) => void
   /** Rows from several management clusters can share a registration identity; the caller then keys them. */
   rowKey?: (row: SveltosRegistrationOverview) => string
   searchInputRef?: Ref<HTMLInputElement>
@@ -371,6 +382,7 @@ export function SveltosClusterTable({
     return [...filtered].sort((a, b) => compareClusterRows(a, b, sort.key) * mult)
   }, [searched, activeFilter, sort])
   const showTruncationNote = Boolean(truncated)
+  const showWorkloadHealth = useMemo(() => rows.some(row => row.workloadHealth != null), [rows])
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className={clsx('flex shrink-0 flex-wrap items-center gap-2 border-b border-theme-border bg-theme-surface/70', TABLE_DENSITY.toolbarClass)}>
@@ -430,6 +442,9 @@ export function SveltosClusterTable({
                 <th scope="col" className={TH_CLASS}>Mode</th>
                 <SortableTh label="Profiles" sortKey="profiles" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'desc'} onSort={onSort} />
                 <SortableTh label="Delivery" sortKey="problems" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'desc'} onSort={onSort} />
+                {showWorkloadHealth && (
+                  <SortableTh label="Workload health" sortKey="workloadHealth" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} />
+                )}
               </tr>
             </thead>
             <tbody>
@@ -502,6 +517,20 @@ export function SveltosClusterTable({
                         </span>
                       )}
                     </td>
+                    {showWorkloadHealth && (
+                      <td className={clsx(cellClass, 'min-w-36')}>
+                        {row.workloadHealth ? (
+                          <WorkloadHealthCell
+                            health={row.workloadHealth}
+                            onLinkClick={onOpenWorkloadHealth ? (event) => onOpenWorkloadHealth(row, event) : undefined}
+                            detailClassName="max-w-xs text-xs"
+                            plainDetailToneClass="text-theme-text-secondary"
+                          />
+                        ) : (
+                          <span className="text-theme-text-tertiary">—</span>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 )
               })}

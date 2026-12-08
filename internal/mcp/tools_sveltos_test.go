@@ -1314,3 +1314,83 @@ func TestMCPSveltosTargetingAutoExplainAndDisagreements(t *testing.T) {
 		}
 	})
 }
+
+func TestSveltosMCPPerTargetStopMatchingBehavior(t *testing.T) {
+	profileDetail := sveltos.ProfileDetail{
+		ProfileOverview: sveltos.ProfileOverview{
+			Kind:     "ClusterProfile",
+			Name:     "one-time-app",
+			SyncMode: "OneTime",
+		},
+		SpecSummary: sveltos.SpecSummary{
+			StopMatchingBehavior: "LeavePolicies",
+		},
+		Targets: []sveltos.TargetDetail{
+			{
+				TargetSummary: sveltos.TargetSummary{
+					Ref:      sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+					State:    sveltos.StateCleanup,
+					Cleaning: true,
+				},
+				StopMatchingBehavior: "WithdrawPolicies",
+				Features:             []sveltos.FeatureDetail{},
+			},
+		},
+		TargetsTotal: 1,
+		Cleanup: []sveltos.CleanupRecord{
+			{
+				Ref:                  sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"},
+				SummaryRef:           sveltos.ObjectRef{Namespace: "fleet", Name: "one-time-app-sveltos-spoke-b"},
+				Unmatched:            true,
+				State:                sveltos.StateCleanup,
+				Cleaning:             true,
+				StopMatchingBehavior: "WithdrawPolicies",
+			},
+			{
+				Ref:        sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-c"},
+				SummaryRef: sveltos.ObjectRef{Namespace: "fleet", Name: "one-time-app-sveltos-spoke-c"},
+				Unmatched:  true,
+				State:      sveltos.StateCleanup,
+				Cleaning:   true,
+			},
+		},
+		CleanupTotal: 2,
+	}
+
+	profCtx := projectSveltosProfileContext(profileDetail)
+	if profCtx.StopMatchingBehavior != "LeavePolicies" {
+		t.Fatalf("profile context StopMatchingBehavior = %q, want LeavePolicies", profCtx.StopMatchingBehavior)
+	}
+	if len(profCtx.Targets) != 1 || profCtx.Targets[0].StopMatchingBehavior != "WithdrawPolicies" {
+		t.Fatalf("profile context Targets = %+v, want per-target WithdrawPolicies", profCtx.Targets)
+	}
+	if len(profCtx.Cleanup) != 2 || profCtx.Cleanup[0].StopMatchingBehavior != "WithdrawPolicies" || profCtx.Cleanup[1].StopMatchingBehavior != "" {
+		t.Fatalf("profile context Cleanup = %+v, want [WithdrawPolicies, empty]", profCtx.Cleanup)
+	}
+	rawAbsent, err := json.Marshal(profCtx.Cleanup[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawAbsent), `"stopMatchingBehavior"`) {
+		t.Fatalf("cleanup record without observed policy must omit stopMatchingBehavior, got %s", string(rawAbsent))
+	}
+
+	clusterCtx := projectSveltosClusterContext(sveltos.ClusterDetail{
+		Registration: sveltos.RegistrationOverview{
+			Ref: sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+		},
+		Profiles: []sveltos.ClusterProfileTargeting{
+			{
+				Kind:                 "ClusterProfile",
+				Name:                 "one-time-app",
+				State:                sveltos.StateCleanup,
+				Cleaning:             true,
+				StopMatchingBehavior: "WithdrawPolicies",
+			},
+		},
+		ProfilesTotal: 1,
+	})
+	if len(clusterCtx.Profiles) != 1 || clusterCtx.Profiles[0].StopMatchingBehavior != "WithdrawPolicies" {
+		t.Fatalf("cluster context Profiles = %+v, want per-target WithdrawPolicies", clusterCtx.Profiles)
+	}
+}

@@ -148,6 +148,7 @@ type SveltosProfileContext struct {
 	Namespace                 string                           `json:"namespace,omitempty"`
 	Name                      string                           `json:"name,omitempty"`
 	SyncMode                  string                           `json:"syncMode"`
+	StopMatchingBehavior      string                           `json:"stopMatchingBehavior,omitempty"`
 	ModeNote                  string                           `json:"modeNote,omitempty"`
 	Paused                    bool                             `json:"paused"`
 	PauseState                sveltos.PauseState               `json:"pauseState"`

@@ -1432,6 +1432,8 @@ export function WorkloadView({
       targets: page.targets.map(target => ({
         ref: target.ref,
         state: target.state,
+        cleaning: target.cleaning,
+        stopMatchingBehavior: target.stopMatchingBehavior,
         reason: firstSveltosReasonLine(target.reason),
       })),
       refreshError: sveltosProfileDetailQuery.isError

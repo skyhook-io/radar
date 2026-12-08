@@ -554,20 +554,21 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 	for _, e := range entries {
 		d := e.target.Detail
 		allTargeting = append(allTargeting, ClusterProfileTargeting{
-			Kind:            e.profile.GetKind(),
-			Namespace:       e.profile.GetNamespace(),
-			Name:            e.profile.GetName(),
-			UID:             string(e.profile.GetUID()),
-			SyncMode:        e.delivery.SyncMode,
-			Paused:          e.delivery.Paused,
-			State:           d.State,
-			Cleaning:        d.Cleaning,
-			RolloutPosition: d.RolloutPosition,
-			HasDrift:        d.HasDrift,
-			DriftReconciled: d.DriftReconciled,
-			Reason:          d.Reason,
-			LastApplied:     d.LastApplied,
-			SummaryRef:      d.SummaryRef,
+			Kind:                 e.profile.GetKind(),
+			Namespace:            e.profile.GetNamespace(),
+			Name:                 e.profile.GetName(),
+			UID:                  string(e.profile.GetUID()),
+			SyncMode:             e.delivery.SyncMode,
+			StopMatchingBehavior: d.StopMatchingBehavior,
+			Paused:               e.delivery.Paused,
+			State:                d.State,
+			Cleaning:             d.Cleaning,
+			RolloutPosition:      d.RolloutPosition,
+			HasDrift:             d.HasDrift,
+			DriftReconciled:      d.DriftReconciled,
+			Reason:               d.Reason,
+			LastApplied:          d.LastApplied,
+			SummaryRef:           d.SummaryRef,
 		})
 	}
 

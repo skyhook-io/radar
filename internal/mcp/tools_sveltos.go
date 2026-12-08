@@ -524,6 +524,7 @@ func projectSveltosProfileContext(d sveltos.ProfileDetail) *resourcecontext.Svel
 		Namespace:                 d.Namespace,
 		Name:                      d.Name,
 		SyncMode:                  d.SyncMode,
+		StopMatchingBehavior:      d.SpecSummary.StopMatchingBehavior,
 		ModeNote:                  d.ModeNote,
 		Paused:                    d.Paused,
 		PauseState:                d.PauseState,

@@ -969,6 +969,7 @@ func extractSpecSummary(profile *unstructured.Unstructured, redact func(string) 
 	if spec == nil {
 		return summary, nil
 	}
+	summary.StopMatchingBehavior = truncateDiagnostic(nestedString(spec, "stopMatchingBehavior"), maxSpecStringBytes)
 
 	var truncated []string
 

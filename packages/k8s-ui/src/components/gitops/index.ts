@@ -36,6 +36,7 @@ export type {
   FleetDestinationStamp,
   FleetDestinationMatch,
 } from './GitOpsTableView'
+export type { GitOpsWorkloadHealth, GitOpsHealthFacetBucket } from './workload-health'
 export { GitOpsGraphFilterRail, buildTreeFacets, toggleSet } from './GitOpsGraphFilterRail'
 export {
   formatGitOpsSourceUrl,
@@ -115,6 +116,9 @@ export {
   sveltosDeliveryCertainty,
   stripSveltosPlanSummaryNotes,
   sveltosSyncModeLabel,
+  sveltosStopMatchingBehaviorLabel,
+  sveltosCleanupBehaviorLabel,
+  sveltosActiveCleanupBehaviorLabel,
   sveltosClusterConnectionStatus,
   sveltosProfileGitOpsPath,
   sveltosClusterGitOpsPath,

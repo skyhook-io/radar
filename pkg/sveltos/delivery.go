@@ -434,7 +434,7 @@ func evaluateTarget(
 
 	var summaryRef *ObjectRef
 	var summaryPaused bool
-	var summarySuspension, clusterPausedReason, summaryModeNote string
+	var summarySuspension, clusterPausedReason, summaryModeNote, summaryStopMatchingBehavior string
 	if summary != nil {
 		summaryRef = &ObjectRef{
 			Namespace: summary.GetNamespace(),
@@ -447,6 +447,7 @@ func evaluateTarget(
 			clusterPausedReason = summarySuspension
 		}
 		summaryModeNote = ModeNote(nestedString(summary.Object, "spec", "clusterProfileSpec", "syncMode"))
+		summaryStopMatchingBehavior = truncateDiagnostic(nestedString(summary.Object, "spec", "clusterProfileSpec", "stopMatchingBehavior"), maxSpecStringBytes)
 	}
 
 	detail := TargetDetail{
@@ -467,6 +468,7 @@ func evaluateTarget(
 		HasNonRetriableFailure: targetNonRetriable,
 		ClusterPausedReason:    clipDiagnostic(redact, clusterPausedReason, MaxDiagnosticBytes),
 		ModeNote:               summaryModeNote,
+		StopMatchingBehavior:   summaryStopMatchingBehavior,
 		ProfileFailure:         clipDiagnostic(redact, profileFailure, MaxDiagnosticBytes),
 		SummaryFailure:         clipDiagnostic(redact, summaryFailure, MaxDiagnosticBytes),
 		Dependencies:           clipDiagnostic(redact, deps, MaxDiagnosticBytes),
@@ -513,10 +515,11 @@ func evaluateCleanupRecord(
 			Name:      summary.GetName(),
 			UID:       string(summary.GetUID()),
 		},
-		Unmatched: unmatched,
-		State:     state,
-		Cleaning:  cleaning,
-		Reason:    reason,
+		Unmatched:            unmatched,
+		State:                state,
+		Cleaning:             cleaning,
+		StopMatchingBehavior: truncateDiagnostic(nestedString(summary.Object, "spec", "clusterProfileSpec", "stopMatchingBehavior"), maxSpecStringBytes),
+		Reason:               reason,
 	}
 }
 

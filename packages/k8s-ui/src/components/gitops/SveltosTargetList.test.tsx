@@ -386,4 +386,76 @@ describe('SveltosTargetList', () => {
       vi.unstubAllGlobals()
     }
   })
+
+  it('uses per-record observed cleanup policy and gates present-tense copy on real cleanup (never on DryRun or absent summary policy)', () => {
+    const withdrawCleanup: SveltosCleanupRecord = {
+      ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'old-spoke' },
+      summaryRef: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterSummary', namespace: 'fleet', name: 'podinfo-old-spoke', uid: 'u-old' },
+      unmatched: true,
+      state: 'cleanup',
+      cleaning: true,
+      stopMatchingBehavior: 'WithdrawPolicies',
+    }
+    const leaveCleanup: SveltosCleanupRecord = {
+      ...withdrawCleanup,
+      stopMatchingBehavior: 'LeavePolicies',
+    }
+    const absentCleanup: SveltosCleanupRecord = {
+      ...withdrawCleanup,
+      stopMatchingBehavior: undefined,
+    }
+    const dryRunUnmatched: SveltosCleanupRecord = {
+      ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'dryrun-spoke' },
+      summaryRef: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterSummary', namespace: 'fleet', name: 'podinfo-dryrun-spoke', uid: 'u-dry' },
+      unmatched: true,
+      state: 'dry-run',
+      cleaning: false,
+      stopMatchingBehavior: 'WithdrawPolicies',
+    }
+    const cleanupTargetWithdraw: SveltosTargetDetail = {
+      ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-cleaning' },
+      state: 'cleanup',
+      cleaning: true,
+      stopMatchingBehavior: 'WithdrawPolicies',
+      features: [],
+    }
+    const cleanupTargetLeave: SveltosTargetDetail = {
+      ...cleanupTargetWithdraw,
+      stopMatchingBehavior: 'LeavePolicies',
+    }
+    const cleanupTargetAbsent: SveltosTargetDetail = {
+      ...cleanupTargetWithdraw,
+      stopMatchingBehavior: undefined,
+    }
+
+    const withdrawHtml = render({
+      targets: [cleanupTargetWithdraw],
+      cleanup: [withdrawCleanup],
+    })
+    expect(withdrawHtml).toContain('Removing what this profile deployed')
+    expect(withdrawHtml).not.toContain('Leaving deployed objects in place (LeavePolicies)')
+
+    const leaveHtml = render({
+      targets: [cleanupTargetLeave],
+      cleanup: [leaveCleanup],
+    })
+    expect(leaveHtml).toContain('Leaving deployed objects in place (LeavePolicies)')
+    expect(leaveHtml).not.toContain('Removing what this profile deployed')
+
+    const absentHtml = render({
+      targets: [cleanupTargetAbsent],
+      cleanup: [absentCleanup],
+    })
+    expect(absentHtml).not.toContain('Removing what this profile deployed')
+    expect(absentHtml).not.toContain('Leaving deployed objects in place')
+
+    const dryRunHtml = render({
+      targets: [],
+      cleanup: [dryRunUnmatched],
+    })
+    expect(dryRunHtml).toContain('Dry run')
+    expect(dryRunHtml).toContain('No longer matched')
+    expect(dryRunHtml).not.toContain('Removing what this profile deployed')
+    expect(dryRunHtml).not.toContain('Leaving deployed objects in place')
+  })
 })

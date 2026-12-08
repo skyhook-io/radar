@@ -9,6 +9,7 @@ import { SveltosTargetLink } from '../resources/renderers/SveltosRenderers'
 import {
   SVELTOS_CLUSTER_GROUP,
   formatSveltosChartVersion,
+  sveltosStopMatchingBehaviorLabel,
   sveltosSyncModeLabel,
   sveltosClusterKey,
   sveltosPauseLabel,
@@ -186,6 +187,10 @@ export function SveltosProfileConfigView({
                     )}
                   </div>
                 }
+              />
+              <Property
+                label="When a cluster stops matching"
+                value={sveltosStopMatchingBehaviorLabel(specSummary.stopMatchingBehavior)}
               />
               <Property label="Max update" value={maxUpdate || undefined} />
               <Property label="Tier" value={tier} />

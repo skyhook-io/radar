@@ -1016,3 +1016,58 @@ it('shows upgrade note and read-error state in expanded managed-cluster profile 
     await failingPage.cleanup()
   }
 })
+
+it('shows per-target cleanup policy only when observed on the ClusterSummary and never on DryRun rows', async () => {
+  const page = await renderCluster({
+    detailOverride: {
+      profiles: [
+        {
+          kind: 'ClusterProfile',
+          namespace: '',
+          name: 'withdraw-app',
+          state: 'cleanup',
+          cleaning: true,
+          stopMatchingBehavior: 'WithdrawPolicies',
+        },
+        {
+          kind: 'ClusterProfile',
+          namespace: '',
+          name: 'leave-app',
+          state: 'cleanup',
+          cleaning: true,
+          stopMatchingBehavior: 'LeavePolicies',
+        },
+        {
+          kind: 'ClusterProfile',
+          namespace: '',
+          name: 'unknown-policy-app',
+          state: 'cleanup',
+          cleaning: true,
+        },
+        {
+          kind: 'ClusterProfile',
+          namespace: '',
+          name: 'dryrun-app',
+          state: 'dry-run',
+          cleaning: false,
+          stopMatchingBehavior: 'WithdrawPolicies',
+        },
+      ],
+      profilesTotal: 4,
+    },
+  })
+  try {
+    await page.contains('withdraw-app')
+    const rowFor = (name: string) =>
+      [...page.host.querySelectorAll('li')].find((li) => li.textContent?.includes(name))!
+
+    expect(rowFor('withdraw-app').textContent).toContain('Removing what this profile deployed')
+    expect(rowFor('leave-app').textContent).toContain('Leaving deployed objects in place (LeavePolicies)')
+    expect(rowFor('unknown-policy-app').textContent).not.toContain('Removing what this profile deployed')
+    expect(rowFor('unknown-policy-app').textContent).not.toContain('Leaving deployed objects in place')
+    expect(rowFor('dryrun-app').textContent).not.toContain('Removing what this profile deployed')
+    expect(rowFor('dryrun-app').textContent).not.toContain('Leaving deployed objects in place')
+  } finally {
+    await page.cleanup()
+  }
+})

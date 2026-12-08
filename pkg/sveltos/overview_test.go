@@ -1477,3 +1477,201 @@ func TestFormerTargetRequiresUncappedSummaryCoverage(t *testing.T) {
 		t.Fatalf("covered FilterTargets overview = partial:%v profiles:%+v, want empty non-partial", ovCovered.Partial, ovCovered.Profiles)
 	}
 }
+
+func TestSpecSummaryStopMatchingBehavior(t *testing.T) {
+	mkProfile := func(behavior string) *unstructured.Unstructured {
+		spec := map[string]any{"syncMode": "Continuous"}
+		if behavior != "" {
+			spec["stopMatchingBehavior"] = behavior
+		}
+		return &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": ConfigGroup + "/v1beta1",
+				"kind":       "ClusterProfile",
+				"metadata": map[string]any{
+					"name": "p1",
+					"uid":  "uid-p1",
+				},
+				"spec": spec,
+			},
+		}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		behavior string
+		want     string
+		wantJSON bool
+	}{
+		{name: "omitted defaults to empty and omitempty", behavior: "", want: "", wantJSON: false},
+		{name: "WithdrawPolicies preserved", behavior: "WithdrawPolicies", want: "WithdrawPolicies", wantJSON: true},
+		{name: "LeavePolicies preserved", behavior: "LeavePolicies", want: "LeavePolicies", wantJSON: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prof := mkProfile(tc.behavior)
+			detail, err := BuildProfileDetail(ProfileDetailInput{
+				Context:       "ctx",
+				Profile:       prof,
+				SummariesRead: ScopeRead{Complete: true},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if detail.SpecSummary.StopMatchingBehavior != tc.want {
+				t.Fatalf("ProfileDetail.SpecSummary.StopMatchingBehavior = %q, want %q", detail.SpecSummary.StopMatchingBehavior, tc.want)
+			}
+			raw, err := json.Marshal(detail.SpecSummary)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hasKey := strings.Contains(string(raw), `"stopMatchingBehavior"`)
+			if hasKey != tc.wantJSON {
+				t.Fatalf("SpecSummary JSON %s: has stopMatchingBehavior=%v, want %v", string(raw), hasKey, tc.wantJSON)
+			}
+
+			facts := DescribeObject(prof)
+			if facts == nil || facts.Profile == nil {
+				t.Fatal("expected ProfileDrawerFacts")
+			}
+			if facts.Profile.SpecSummary.StopMatchingBehavior != tc.want {
+				t.Fatalf("DescribeObject.Profile.SpecSummary.StopMatchingBehavior = %q, want %q", facts.Profile.SpecSummary.StopMatchingBehavior, tc.want)
+			}
+		})
+	}
+}
+
+func TestCleanupStopMatchingBehaviorReadsClusterSummary(t *testing.T) {
+	// Profile is OneTime and currently set to LeavePolicies, while the ClusterSummaries
+	// record WithdrawPolicies (for matched cleaning + unmatched cleanup) and absent (for a second unmatched summary).
+	profile := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1",
+			"kind":       "ClusterProfile",
+			"metadata": map[string]any{
+				"name": "one-time-app",
+				"uid":  "uid-ot",
+			},
+			"spec": map[string]any{
+				"syncMode":             "OneTime",
+				"stopMatchingBehavior": "LeavePolicies",
+			},
+			"status": map[string]any{
+				"matchingClusters": []any{
+					map[string]any{
+						"apiVersion": ClusterGroup + "/v1beta1",
+						"kind":       "SveltosCluster",
+						"namespace":  "fleet",
+						"name":       "spoke-a",
+					},
+				},
+			},
+		},
+	}
+
+	mkSummary := func(name, clusterName, summaryBehavior string, deleting bool) *unstructured.Unstructured {
+		profileSpecCopy := map[string]any{
+			"syncMode": "OneTime",
+		}
+		if summaryBehavior != "" {
+			profileSpecCopy["stopMatchingBehavior"] = summaryBehavior
+		}
+		meta := map[string]any{
+			"namespace": "fleet",
+			"name":      name,
+			"uid":       "uid-" + name,
+			"ownerReferences": []any{
+				map[string]any{
+					"apiVersion": ConfigGroup + "/v1beta1",
+					"kind":       "ClusterProfile",
+					"name":       "one-time-app",
+					"uid":        "uid-ot",
+				},
+			},
+		}
+		if deleting {
+			meta["deletionTimestamp"] = "2026-12-08T10:00:00Z"
+		}
+		return &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": ConfigGroup + "/v1beta1",
+				"kind":       "ClusterSummary",
+				"metadata":   meta,
+				"spec": map[string]any{
+					"clusterNamespace":   "fleet",
+					"clusterName":        clusterName,
+					"clusterType":        "Sveltos",
+					"clusterProfileSpec": profileSpecCopy,
+				},
+			},
+		}
+	}
+
+	matchedCleaning := mkSummary("one-time-app-sveltos-spoke-a", "spoke-a", "WithdrawPolicies", true)
+	unmatchedWithdraw := mkSummary("one-time-app-sveltos-spoke-b", "spoke-b", "WithdrawPolicies", true)
+	unmatchedAbsent := mkSummary("one-time-app-sveltos-spoke-c", "spoke-c", "", true)
+
+	detail, err := BuildProfileDetail(ProfileDetailInput{
+		Context:       "ctx",
+		Profile:       profile,
+		Summaries:     []*unstructured.Unstructured{matchedCleaning, unmatchedWithdraw, unmatchedAbsent},
+		SummariesRead: ScopeRead{Complete: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if detail.SpecSummary.StopMatchingBehavior != "LeavePolicies" {
+		t.Fatalf("SpecSummary.StopMatchingBehavior = %q, want LeavePolicies", detail.SpecSummary.StopMatchingBehavior)
+	}
+	if len(detail.Targets) != 1 || detail.Targets[0].StopMatchingBehavior != "WithdrawPolicies" {
+		t.Fatalf("Targets = %+v, want matched target carrying summary WithdrawPolicies", detail.Targets)
+	}
+
+	byCluster := map[string]CleanupRecord{}
+	for _, c := range detail.Cleanup {
+		byCluster[c.Ref.Name] = c
+	}
+	if got := byCluster["spoke-b"].StopMatchingBehavior; got != "WithdrawPolicies" {
+		t.Fatalf("cleanup[spoke-b].StopMatchingBehavior = %q, want WithdrawPolicies", got)
+	}
+	if got := byCluster["spoke-c"].StopMatchingBehavior; got != "" {
+		t.Fatalf("cleanup[spoke-c].StopMatchingBehavior = %q, want empty when summary copy is absent", got)
+	}
+	rawAbsent, err := json.Marshal(byCluster["spoke-c"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawAbsent), `"stopMatchingBehavior"`) {
+		t.Fatalf("absent summary policy must omit stopMatchingBehavior in JSON, got %s", string(rawAbsent))
+	}
+
+	// ClusterDetail reads the per-target ClusterSummary policy, not the profile's current setting.
+	clusterDetail, err := BuildClusterDetail(ClusterDetailInput{
+		Context:             "ctx",
+		Target:              ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+		ClusterProfiles:     []*unstructured.Unstructured{profile},
+		Summaries:           []*unstructured.Unstructured{matchedCleaning},
+		ClusterProfilesRead: ScopeRead{ClusterComplete: true},
+		ProfilesRead:        ScopeRead{Complete: true},
+		SummariesRead:       ScopeRead{Complete: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(clusterDetail.Profiles) != 1 || clusterDetail.Profiles[0].StopMatchingBehavior != "WithdrawPolicies" {
+		t.Fatalf("ClusterDetail.Profiles = %+v, want WithdrawPolicies from ClusterSummary", clusterDetail.Profiles)
+	}
+
+	// SummaryDrawerFacts carries Cleaning and StopMatchingBehavior from the ClusterSummary itself.
+	summaryFacts := DescribeObject(matchedCleaning)
+	if summaryFacts == nil || summaryFacts.Summary == nil {
+		t.Fatal("expected SummaryDrawerFacts")
+	}
+	if !summaryFacts.Summary.Cleaning || summaryFacts.Summary.StopMatchingBehavior != "WithdrawPolicies" {
+		t.Fatalf("SummaryDrawerFacts = %+v, want Cleaning=true StopMatchingBehavior=WithdrawPolicies", summaryFacts.Summary)
+	}
+	absentFacts := DescribeObject(unmatchedAbsent)
+	if absentFacts == nil || absentFacts.Summary == nil || absentFacts.Summary.StopMatchingBehavior != "" {
+		t.Fatalf("absent SummaryDrawerFacts = %+v, want empty StopMatchingBehavior", absentFacts)
+	}
+}

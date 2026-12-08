@@ -42,6 +42,13 @@ import type { ResourceCoverage } from '../../types/resource-coverage'
 import type { RadarUpgradeRequirement } from '../../types/fetch-error'
 import { BoardTableSkeleton, BoardRailSkeleton } from '../ui/BoardSkeleton'
 import { getGitOpsResourceStatus } from './detail-helpers'
+import { mapHealthToTone } from '../ui/status-tone'
+import {
+  WorkloadHealthCell,
+  gitOpsWorkloadHealthBucket,
+  workloadHealthSortRank,
+  type GitOpsWorkloadHealth,
+} from './workload-health'
 import {
   SVELTOS_CONFIG_GROUP,
   SVELTOS_STATE_TONE,
@@ -187,6 +194,8 @@ export interface GitOpsRow {
   /** True when a Sveltos profile was evaluated and matched zero clusters. */
   sveltosNoTargets?: boolean
   health: string
+  /** Optional host-supplied workload health rollup (drives badge, facets, distribution, and sort). */
+  workloadHealth?: GitOpsWorkloadHealth
   suspended: boolean
   /**
    * A reconcile pass is executing. Deliberately separate from sync: a pass
@@ -306,6 +315,8 @@ export interface GitOpsTableViewProps<ClusterRow = unknown> {
   /** Anchor equivalent of `onDestinationClick`. Same rationale as
    *  `rowHrefFor` — real `<a href>` for the destination chip. */
   destinationHrefFor?: (row: GitOpsRow, destination: FleetDestinationStamp) => string
+  /** Optional click handler for host-supplied `row.workloadHealth.href` links (e.g. SPA routing). */
+  onWorkloadHealthClick?: (row: GitOpsRow, event: ReactMouseEvent<HTMLAnchorElement>) => void
   // Cross-cluster surfaces (Hub-only); OSS leaves these undefined.
   crossClusterCount?: number
   destinationFilter?: DestinationFilter
@@ -400,6 +411,7 @@ export function GitOpsTableView<ClusterRow = unknown>({
   rowHrefFor,
   onDestinationClick,
   destinationHrefFor,
+  onWorkloadHealthClick,
   crossClusterCount,
   destinationFilter,
   onDestinationFilterChange,
@@ -529,7 +541,7 @@ export function GitOpsTableView<ClusterRow = unknown>({
     [allRows],
   )
   const syncCounts = useMemo(() => countMap(allRows.map(gitOpsSyncState)), [allRows])
-  const healthCounts = useMemo(() => countMap(allRows.filter((row) => row.tool !== 'sveltos').map((row) => row.health)), [allRows])
+  const healthCounts = useMemo(() => countMap(allRows.filter(rowHasHealth).map(rowHealthBucket)), [allRows])
   const toolCounts = useMemo(() => countMap(allRows.map((row) => row.tool)), [allRows])
   const automationCounts = useMemo(() => {
     const policyRows = allRows.filter(hasSyncPolicy)
@@ -582,7 +594,7 @@ export function GitOpsTableView<ClusterRow = unknown>({
       ].some((value) => value.toLowerCase().includes(q))) return false
       if (toolFilters.size > 0 && !toolFilters.has(row.tool)) return false
       if (syncFilters.size > 0 && !syncFilters.has(gitOpsSyncState(row))) return false
-      if (healthFilters.size > 0 && (row.tool === 'sveltos' || !healthFilters.has(row.health))) return false
+      if (healthFilters.size > 0 && (!rowHasHealth(row) || !healthFilters.has(rowHealthBucket(row)))) return false
       if (projectFilters.size > 0 && !projectFilters.has(row.project || '(none)')) return false
       if (namespaceFilters.size > 0 && !namespaceFilters.has(row.namespace || '(cluster)')) return false
       if (activeLabels.length > 0 && !activeLabels.every(({ key, value }) => row.labels[key] === value)) return false
@@ -1004,6 +1016,7 @@ export function GitOpsTableView<ClusterRow = unknown>({
               showDestination={showDestination}
               onDestinationClick={onDestinationClick}
               destinationHrefFor={destinationHrefFor}
+              onWorkloadHealthClick={onWorkloadHealthClick}
               renderRowActions={renderRowActions}
               onRowAction={onRowAction}
               pendingRowActions={pendingRowActions}
@@ -1285,6 +1298,7 @@ export function GitOpsIconToggle({ active, label, icon: Icon, onClick }: { activ
     <Tooltip content={label}>
       <button
         type="button"
+        aria-label={label}
         onClick={onClick}
         className={`inline-flex h-8 w-8 items-center justify-center transition-colors ${
           active ? 'bg-skyhook-500 text-white' : 'bg-theme-base text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary'
@@ -1461,7 +1475,12 @@ function LabelsDropdown({
 }
 
 function rowHasHealth(row: GitOpsRow): boolean {
-  return Boolean(row.health)
+  return row.workloadHealth != null || Boolean(row.health)
+}
+
+function rowHealthBucket(row: GitOpsRow): string {
+  if (row.workloadHealth) return gitOpsWorkloadHealthBucket(row.workloadHealth.level)
+  return row.health
 }
 
 function rowHasProject(row: GitOpsRow): boolean {
@@ -1480,10 +1499,14 @@ function StatusDistribution({ rows }: { rows: GitOpsRow[] }) {
   // over profiles it knows nothing about.
   if (rows.length === 0 || !rows.some(rowHasHealth)) return null
   const summary = summarizeGitOpsRows(rows)
-  const noHealth = rows.filter(row => row.tool === 'sveltos').length
+  const noHealthRows = rows.filter(row => !rowHasHealth(row))
+  const noHealth = noHealthRows.length
+  const noHealthLabel = noHealthRows.every(row => row.tool === 'sveltos')
+    ? `${noHealth} Sveltos ${noHealth === 1 ? 'profile reports' : 'profiles report'} no health`
+    : `${noHealth} ${noHealth === 1 ? 'row reports' : 'rows report'} no health`
   return (
     <DistributionBar
-      ariaLabel={noHealth ? `Health distribution; ${noHealth} Sveltos ${noHealth === 1 ? 'profile reports' : 'profiles report'} no health` : 'Health distribution'}
+      ariaLabel={noHealth ? `Health distribution; ${noHealthLabel}` : 'Health distribution'}
       segments={[
         { key: 'degraded', count: summary.degraded, fillClass: 'bg-red-500' },
         { key: 'progressing', count: summary.progressing, fillClass: 'bg-sky-500' },
@@ -1504,6 +1527,7 @@ function GitOpsTable({
   showDestination = true,
   onDestinationClick,
   destinationHrefFor,
+  onWorkloadHealthClick,
   onRowAction,
   renderRowActions,
   pendingRowActions,
@@ -1518,6 +1542,7 @@ function GitOpsTable({
   showDestination?: boolean
   onDestinationClick?: (row: GitOpsRow, destination: FleetDestinationStamp) => void
   destinationHrefFor?: (row: GitOpsRow, destination: FleetDestinationStamp) => string
+  onWorkloadHealthClick?: (row: GitOpsRow, event: ReactMouseEvent<HTMLAnchorElement>) => void
   renderRowActions?: (row: GitOpsRow, items: RowActionItem[]) => ReactNode
   onRowAction?: (row: GitOpsRow, action: GitOpsRowAction) => void
   pendingRowActions?: Map<string, Set<GitOpsRowAction>>
@@ -1649,15 +1674,17 @@ function GitOpsTable({
               </TableCell>
               {showHealth && (
                 <TableCell>
-                  {row.tool === 'sveltos'
-                    ? (
-                      <Tooltip content="Sveltos reports delivery, not workload health">
-                        <span className="text-xs text-theme-text-tertiary">—</span>
-                      </Tooltip>
-                    )
+                  {!rowHasHealth(row)
+                    ? row.tool === 'sveltos'
+                      ? (
+                        <Tooltip content="Sveltos reports delivery, not workload health">
+                          <span className="text-xs text-theme-text-tertiary">—</span>
+                        </Tooltip>
+                      )
+                      : <span className="text-xs text-theme-text-tertiary">—</span>
                     : row.terminating
                     ? <span className="text-[11px] text-theme-text-tertiary">—</span>
-                    : <HealthStatusBadge health={row.health as any} />}
+                    : <HealthCell row={row} onWorkloadHealthClick={onWorkloadHealthClick} />}
                 </TableCell>
               )}
               <TableCell>
@@ -1693,6 +1720,29 @@ function GitOpsTable({
       </tbody>
     </table>
   )
+}
+
+function HealthCell({
+  row,
+  onWorkloadHealthClick,
+  interactive = true,
+}: {
+  row: GitOpsRow
+  onWorkloadHealthClick?: (row: GitOpsRow, event: ReactMouseEvent<HTMLAnchorElement>) => void
+  interactive?: boolean
+}) {
+  if (row.workloadHealth) {
+    return (
+      <WorkloadHealthCell
+        health={row.workloadHealth}
+        interactive={interactive}
+        onLinkClick={onWorkloadHealthClick ? (event) => onWorkloadHealthClick(row, event) : undefined}
+        detailClassName="text-[11px]"
+        plainDetailToneClass="text-theme-text-tertiary"
+      />
+    )
+  }
+  return <HealthStatusBadge health={row.health as any} />
 }
 
 function SveltosSyncCell({ row }: { row: GitOpsRow }) {
@@ -1914,8 +1964,9 @@ function GitOpsTile({
         </div>
         <div className="flex flex-wrap gap-1.5">
           {row.tool === 'sveltos' ? (
-            <div className="w-full">
+            <div className="w-full space-y-1.5">
               <SveltosSyncCell row={row} />
+              {rowHasHealth(row) && !row.terminating && <HealthCell row={row} interactive={false} />}
             </div>
           ) : row.terminating ? (
             <span className="badge border border-orange-500/40 bg-orange-500/15 text-orange-400" title="Pending deletion — finalizers still running">
@@ -2104,13 +2155,14 @@ export function summarizeGitOpsRows(rows: GitOpsRow[]) {
   return rows.reduce(
     (summary, row) => {
       const sync = gitOpsSyncState(row)
+      const health = rowHasHealth(row) ? rowHealthBucket(row) : ''
       if (sync === 'Failed') summary.failed++
       if (sync === 'OutOfSync') summary.outOfSync++
-      if (row.health === 'Degraded') summary.degraded++
-      if (row.health === 'Healthy') summary.healthy++
-      if (row.health === 'Progressing') summary.progressing++
+      if (health === 'Degraded') summary.degraded++
+      if (health === 'Healthy') summary.healthy++
+      if (health === 'Progressing') summary.progressing++
       if (row.suspended) summary.suspended++
-      if (sync === 'Reconciling' || row.health === 'Progressing') summary.reconciling++
+      if (sync === 'Reconciling' || health === 'Progressing') summary.reconciling++
       return summary
     },
     { failed: 0, outOfSync: 0, degraded: 0, healthy: 0, progressing: 0, suspended: 0, reconciling: 0 },
@@ -2176,27 +2228,40 @@ function compareRows(a: GitOpsRow, b: GitOpsRow, sortKey: SortKey) {
 const HEALTH_RANK: Record<string, number> = {
   // Suspended is intentional/benign (neutral), so it sorts at the healthy end —
   // not near Degraded/Missing — matching its sky tone across the other surfaces.
-  Degraded: 0, Missing: 0, Unknown: 2, Progressing: 3, Healthy: 4, Suspended: 4,
+  // Ranks align with workloadHealthSortRank (0=unhealthy, 1=alert, 2=degraded,
+  // 3=unknown, 4=neutral/progressing, 5=healthy) so rows without health share
+  // the Unknown rank.
+  Degraded: 0, Missing: 0, Unknown: 3, Progressing: 4, Healthy: 5, Suspended: 5,
 }
 function healthRank(row: GitOpsRow): number {
-  return HEALTH_RANK[row.health] ?? 2
+  if (row.workloadHealth) return workloadHealthSortRank(row.workloadHealth.level)
+  return HEALTH_RANK[row.health] ?? 3
 }
 
 // urgencyRank groups rows by what the operator should do about them — the curated
 // DEFAULT order (sortKey 'urgency'), surfacing broken/drifted apps first.
-//   0 broken (Terminating/Degraded/Missing) · 1 OutOfSync, manual · 2 OutOfSync,
-//   auto · 3 Progressing/Reconciling · 4 Unknown · 5 Suspended · 6 Synced+Healthy.
+//   0 broken (Terminating/Degraded/Missing/unhealthy) · 1 alert · 2 degraded ·
+//   3 OutOfSync, manual · 4 OutOfSync, auto · 5 Progressing/Reconciling ·
+//   6 Unknown · 7 Suspended · 8 Synced+Healthy.
 function urgencyRank(row: GitOpsRow): number {
   if (row.terminating || row.sveltosFailedTargets || row.sveltosRolloutHalted) return 0
-  if (row.health === 'Degraded' || row.health === 'Missing') return 0
+  if (row.workloadHealth) {
+    const tone = mapHealthToTone(row.workloadHealth.level)
+    if (tone === 'unhealthy') return 0
+    if (tone === 'alert') return 1
+    if (tone === 'degraded') return 2
+  } else if (row.health === 'Degraded' || row.health === 'Missing') {
+    return 0
+  }
   const sync = gitOpsSyncState(row)
   if (sync === 'Failed') return 0
-  if (sync === 'OutOfSync' && !row.autoSync) return 1
-  if (sync === 'OutOfSync' || (row.sveltosDriftTargets ?? 0) > 0) return 2
-  if (row.health === 'Progressing' || sync === 'Reconciling') return 3
-  if (row.suspended || row.health === 'Suspended') return 5
-  if (sync === 'Synced' && (row.health === 'Healthy' || row.tool === 'sveltos')) return 6
-  return 4
+  if (sync === 'OutOfSync' && !row.autoSync) return 3
+  if (sync === 'OutOfSync' || (row.sveltosDriftTargets ?? 0) > 0) return 4
+  const health = rowHasHealth(row) ? rowHealthBucket(row) : ''
+  if (health === 'Progressing' || sync === 'Reconciling') return 5
+  if (row.suspended || health === 'Suspended') return 7
+  if (sync === 'Synced' && (health === 'Healthy' || !rowHasHealth(row))) return 8
+  return 6
 }
 
 function syncRank(sync: string) {
@@ -2210,14 +2275,18 @@ function modeLabel(mode: GitOpsMode) {
 function statusStripe(row: GitOpsRow) {
   if (row.terminating) return 'bg-orange-500'
   if (row.tool === 'sveltos') {
-    if (row.sveltosRolloutHalted) return 'bg-semantic-error'
-    if (row.suspended) return 'bg-sky-500'
+    const whTone = row.workloadHealth ? mapHealthToTone(row.workloadHealth.level) : undefined
     const tone = row.sveltosState ? SVELTOS_STATE_TONE[row.sveltosState]?.badge : undefined
-    if (tone === 'error') return 'bg-semantic-error'
-    if (tone === 'warning' || (row.sveltosDriftTargets ?? 0) > 0) return 'bg-amber-500'
-    if (tone === 'info') return 'bg-sky-500'
-    if (tone === 'success') return 'bg-emerald-500'
-    if (!row.sveltosState && row.sveltosFailedTargets) return 'bg-semantic-error'
+    if (row.sveltosRolloutHalted || whTone === 'unhealthy') return 'bg-semantic-error'
+    if (row.suspended) return 'bg-sky-500'
+    if (tone === 'error' || (!row.sveltosState && row.sveltosFailedTargets)) return 'bg-semantic-error'
+    if (whTone === 'alert') return 'bg-orange-500'
+    if (tone === 'warning' || (row.sveltosDriftTargets ?? 0) > 0 || whTone === 'degraded') return 'bg-amber-500'
+    if (tone === 'info' || whTone === 'neutral') return 'bg-sky-500'
+    if (tone === 'success') {
+      if (!whTone || whTone === 'healthy') return 'bg-emerald-500'
+      return 'bg-theme-text-tertiary'
+    }
     return 'bg-theme-text-tertiary'
   }
   if (row.health === 'Degraded') return 'bg-red-500'

@@ -19,6 +19,9 @@ import {
   sveltosClusterDeliverySegments,
   sveltosClusterDeliverySummary,
   sveltosClusterProfilesTooltip,
+  sveltosActiveCleanupBehaviorLabel,
+  sveltosCleanupBehaviorLabel,
+  sveltosStopMatchingBehaviorLabel,
   sveltosSyncModeLabel,
   sveltosDeliveryCountForState,
   sveltosPauseLabel,
@@ -380,5 +383,32 @@ describe('sveltosClusterDeliverySummary', () => {
     for (const [state, tone] of Object.entries(SVELTOS_STATE_TONE)) {
       expect(tone.dot, `dot tone for ${state} should match badge severity ${tone.badge}`).toBe(expectedDotByBadge[tone.badge])
     }
+  })
+
+  it('formats stopMatchingBehavior and cleanup behavior copy honestly for observed policy, absence, and dry-run', () => {
+    expect(sveltosStopMatchingBehaviorLabel(undefined)).toBe('Remove deployed objects (default)')
+    expect(sveltosStopMatchingBehaviorLabel('')).toBe('Remove deployed objects (default)')
+    expect(sveltosStopMatchingBehaviorLabel('WithdrawPolicies')).toBe('Remove deployed objects (default)')
+    expect(sveltosStopMatchingBehaviorLabel('LeavePolicies')).toBe('Leave deployed objects in place')
+
+    expect(sveltosCleanupBehaviorLabel(undefined)).toBeUndefined()
+    expect(sveltosCleanupBehaviorLabel('')).toBeUndefined()
+    expect(sveltosCleanupBehaviorLabel('WithdrawPolicies')).toBe('Removing what this profile deployed')
+    expect(sveltosCleanupBehaviorLabel('LeavePolicies')).toBe('Leaving deployed objects in place (LeavePolicies)')
+
+    expect(sveltosActiveCleanupBehaviorLabel({ state: 'cleanup', cleaning: true, stopMatchingBehavior: 'WithdrawPolicies' }))
+      .toBe('Removing what this profile deployed')
+    expect(sveltosActiveCleanupBehaviorLabel({ state: 'cleanup', cleaning: true, stopMatchingBehavior: 'LeavePolicies' }))
+      .toBe('Leaving deployed objects in place (LeavePolicies)')
+    expect(sveltosActiveCleanupBehaviorLabel({ state: 'cleanup', cleaning: true }))
+      .toBeUndefined()
+    expect(sveltosActiveCleanupBehaviorLabel({ state: 'dry-run', cleaning: false, stopMatchingBehavior: 'WithdrawPolicies' }))
+      .toBeUndefined()
+    expect(sveltosActiveCleanupBehaviorLabel({ state: 'wouldConflict', cleaning: false, stopMatchingBehavior: 'WithdrawPolicies' }))
+      .toBeUndefined()
+    expect(sveltosActiveCleanupBehaviorLabel({ state: 'delivered', cleaning: false, stopMatchingBehavior: 'WithdrawPolicies' }))
+      .toBeUndefined()
+    expect(sveltosActiveCleanupBehaviorLabel({ state: 'failed', cleaning: true, stopMatchingBehavior: 'WithdrawPolicies' }))
+      .toBe('Removing what this profile deployed')
   })
 })

@@ -12,6 +12,7 @@ import {
   SVELTOS_STATE_TONE,
   firstSveltosReasonLine,
   parseSveltosTargetParam,
+  sveltosActiveCleanupBehaviorLabel,
   sveltosClusterKey,
   sveltosDeliveryCountForState,
   sveltosTargetParam,
@@ -368,6 +369,10 @@ export function SveltosTargetList({
                 )
                 const isProblem = SVELTOS_PROBLEM_STATES.has(row.state)
                 const repeatedBelow = isProblem && hasExpandedProblemDetails
+                const cleanupNote = sveltosActiveCleanupBehaviorLabel(row)
+                const inlineReason = [cleanupNote, !(isOpen && repeatedBelow) ? firstSveltosReasonLine(reason) : undefined]
+                  .filter(Boolean)
+                  .join(' · ')
                 const summaryAction = row.summaryRef ? renderTargetSummary?.(row) : undefined
                 return (
                   <li key={key} className={clsx('@xl:col-span-full @xl:grid @xl:grid-cols-subgrid', key === selectedKey && 'bg-theme-hover/40')}>
@@ -393,16 +398,16 @@ export function SveltosTargetList({
                         <SveltosTargetBadge state={row.state} />
                         {row.hasDrift && !row.driftReconciled && <Badge severity="warning" size="sm">Drift</Badge>}
                       </span>
-                      {reason && !(isOpen && repeatedBelow) && (
+                      {inlineReason && (
                         <span
                           className={clsx(
                             'min-w-0 flex-1 basis-44',
                             !isProblem && 'line-clamp-2',
                             'break-words text-xs text-theme-text-secondary',
                           )}
-                          title={isProblem ? undefined : reason}
+                          title={isProblem ? undefined : (reason || cleanupNote)}
                         >
-                          {firstSveltosReasonLine(reason)}
+                          {inlineReason}
                         </span>
                       )}
                     </div>
@@ -521,6 +526,7 @@ export function SveltosTargetList({
                   )
                   const stateTone = SVELTOS_STATE_TONE[record.state] ?? SVELTOS_STATE_TONE.cleanup
                   const stateLabel = SVELTOS_STATE_LABEL[record.state] ?? record.state
+                  const cleanupNote = sveltosActiveCleanupBehaviorLabel(record)
                   return (
                     <li key={recordKey} className={clsx('space-y-1.5 p-3', isPinned && 'bg-theme-hover/40')}>
                       <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-theme-text-primary">
@@ -530,6 +536,11 @@ export function SveltosTargetList({
                         {record.state !== 'cleanup' && <Badge severity={stateTone.badge}>{stateLabel}</Badge>}
                         {renderCleanupSummary && <span className="text-xs font-normal text-theme-text-secondary">{renderCleanupSummary(record)}</span>}
                       </div>
+                      {cleanupNote && (
+                        <p className="text-xs text-theme-text-secondary">
+                          {cleanupNote}
+                        </p>
+                      )}
                       {record.reason && <p className="text-xs text-theme-text-secondary">{record.reason}</p>}
                     </li>
                   )

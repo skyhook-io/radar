@@ -631,21 +631,22 @@ type ClusterDetailInput struct {
 // ClusterProfileTargeting describes one profile targeting a cluster, with its
 // evaluated per-target delivery state on that cluster.
 type ClusterProfileTargeting struct {
-	Kind            string             `json:"kind"`
-	Namespace       string             `json:"namespace"`
-	Name            string             `json:"name"`
-	UID             string             `json:"uid,omitempty"`
-	SyncMode        string             `json:"syncMode,omitempty"`
-	Paused          bool               `json:"paused,omitempty"`
-	State           TargetState        `json:"state"`
-	Cleaning        bool               `json:"cleaning,omitempty"`
-	RolloutPosition RolloutPosition    `json:"rolloutPosition,omitempty"`
-	HasDrift        bool               `json:"hasDrift,omitempty"`
-	DriftReconciled bool               `json:"driftReconciled,omitempty"`
-	Reason          string             `json:"reason,omitempty"`
-	LastApplied     string             `json:"lastApplied,omitempty"`
-	SummaryRef      *ObjectRef         `json:"summaryRef,omitempty"`
-	Explanation     *TargetExplanation `json:"explanation,omitempty"`
+	Kind                 string             `json:"kind"`
+	Namespace            string             `json:"namespace"`
+	Name                 string             `json:"name"`
+	UID                  string             `json:"uid,omitempty"`
+	SyncMode             string             `json:"syncMode,omitempty"`
+	StopMatchingBehavior string             `json:"stopMatchingBehavior,omitempty"`
+	Paused               bool               `json:"paused,omitempty"`
+	State                TargetState        `json:"state"`
+	Cleaning             bool               `json:"cleaning,omitempty"`
+	RolloutPosition      RolloutPosition    `json:"rolloutPosition,omitempty"`
+	HasDrift             bool               `json:"hasDrift,omitempty"`
+	DriftReconciled      bool               `json:"driftReconciled,omitempty"`
+	Reason               string             `json:"reason,omitempty"`
+	LastApplied          string             `json:"lastApplied,omitempty"`
+	SummaryRef           *ObjectRef         `json:"summaryRef,omitempty"`
+	Explanation          *TargetExplanation `json:"explanation,omitempty"`
 }
 
 // ClusterDetail is the wire response for GET /api/sveltos/clusters/{type}/{namespace}/{name}.
@@ -836,6 +837,7 @@ type SpecSummary struct {
 	PolicyRefsTotal        int                       `json:"policyRefsTotal,omitempty"`
 	KustomizationRefs      []KustomizationRefSummary `json:"kustomizationRefs,omitempty"`
 	KustomizationRefsTotal int                       `json:"kustomizationRefsTotal,omitempty"`
+	StopMatchingBehavior   string                    `json:"stopMatchingBehavior,omitempty"`
 	SuspensionReason       string                    `json:"suspensionReason,omitempty"`
 }
 
@@ -874,6 +876,7 @@ type TargetDetail struct {
 	HasNonRetriableFailure bool                `json:"hasNonRetriableFailure,omitempty"`
 	ClusterPausedReason    string              `json:"clusterPausedReason,omitempty"`
 	ModeNote               string              `json:"modeNote,omitempty"`
+	StopMatchingBehavior   string              `json:"stopMatchingBehavior,omitempty"`
 	ProfileFailure         string              `json:"profileFailure,omitempty"`
 	SummaryFailure         string              `json:"summaryFailure,omitempty"`
 	Dependencies           string              `json:"dependencies,omitempty"`
@@ -888,13 +891,14 @@ type TargetDetail struct {
 // CleanupRecord describes an owned ClusterSummary that is terminating, removing
 // features, or targeting a cluster no longer in matchingClusters.
 type CleanupRecord struct {
-	Ref        ClusterRef  `json:"ref"`
-	SummaryRef ObjectRef   `json:"summaryRef"`
-	Unmatched  bool        `json:"unmatched"`
-	State      TargetState `json:"state"`
-	Cleaning   bool        `json:"cleaning"`
-	Reason     string      `json:"reason,omitempty"`
-	HubMatch   *HubMatch   `json:"hubMatch,omitempty"`
+	Ref                  ClusterRef  `json:"ref"`
+	SummaryRef           ObjectRef   `json:"summaryRef"`
+	Unmatched            bool        `json:"unmatched"`
+	State                TargetState `json:"state"`
+	Cleaning             bool        `json:"cleaning"`
+	StopMatchingBehavior string      `json:"stopMatchingBehavior,omitempty"`
+	Reason               string      `json:"reason,omitempty"`
+	HubMatch             *HubMatch   `json:"hubMatch,omitempty"`
 }
 
 // ProfileDetail is the wire response for GET /api/sveltos/profiles/{kind}/{namespace}/{name}.
@@ -1109,16 +1113,18 @@ type ProfileDrawerFacts struct {
 
 // SummaryDrawerFacts holds single-object facts for ClusterSummary drawers.
 type SummaryDrawerFacts struct {
-	Target           *ClusterRef         `json:"target,omitempty"`
-	State            TargetState         `json:"state,omitempty"`
-	StateLabel       string              `json:"stateLabel,omitempty"`
-	Paused           bool                `json:"paused"`
-	SuspensionReason string              `json:"suspensionReason,omitempty"`
-	ModeNote         string              `json:"modeNote,omitempty"`
-	FailureMessage   string              `json:"failureMessage,omitempty"`
-	Dependencies     string              `json:"dependencies,omitempty"`
-	Features         []FeatureDetail     `json:"features"`
-	HelmReleases     []HelmReleaseDetail `json:"helmReleases,omitempty"`
+	Target               *ClusterRef         `json:"target,omitempty"`
+	State                TargetState         `json:"state,omitempty"`
+	StateLabel           string              `json:"stateLabel,omitempty"`
+	Cleaning             bool                `json:"cleaning,omitempty"`
+	Paused               bool                `json:"paused"`
+	SuspensionReason     string              `json:"suspensionReason,omitempty"`
+	ModeNote             string              `json:"modeNote,omitempty"`
+	StopMatchingBehavior string              `json:"stopMatchingBehavior,omitempty"`
+	FailureMessage       string              `json:"failureMessage,omitempty"`
+	Dependencies         string              `json:"dependencies,omitempty"`
+	Features             []FeatureDetail     `json:"features"`
+	HelmReleases         []HelmReleaseDetail `json:"helmReleases,omitempty"`
 }
 
 // ClusterDrawerFacts holds single-object facts for SveltosCluster drawers.

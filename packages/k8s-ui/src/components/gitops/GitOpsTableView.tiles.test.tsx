@@ -327,4 +327,260 @@ describe('GitOpsTableView Failed and Degraded summary tiles', () => {
       await mounted.unmount()
     }
   })
+
+  it('uses typed workloadHealth on Sveltos rows for badges, facets, distribution, sort, and plain-text tiles without changing standalone Sveltos rows', async () => {
+    const sveltosUnhealthy: GitOpsRow = {
+      ...sveltosDelivered,
+      id: 'sveltos/clusterprofiles//podinfo-hub',
+      name: 'podinfo-hub',
+      health: '',
+      workloadHealth: {
+        level: 'unhealthy',
+        label: 'Unhealthy',
+        detail: 'deploy/podinfo on spoke-b',
+        title: 'Deployment podinfo/podinfo on spoke-b is CrashLoopBackOff',
+        href: '/c/spoke-b/resources/deployments/podinfo/podinfo',
+      },
+    }
+    const sveltosAlert: GitOpsRow = {
+      ...sveltosDelivered,
+      id: 'sveltos/clusterprofiles//edge-alert',
+      name: 'edge-alert',
+      health: '',
+      workloadHealth: {
+        level: 'alert',
+        label: 'High',
+        detail: '2 pods restarting',
+      },
+    }
+    const sveltosDegraded: GitOpsRow = {
+      ...sveltosDelivered,
+      id: 'sveltos/clusterprofiles//edge-degraded',
+      name: 'edge-degraded',
+      health: '',
+      workloadHealth: {
+        level: 'degraded',
+        label: 'Degraded',
+        detail: '1 pod pending',
+      },
+    }
+    const sveltosUnknown: GitOpsRow = {
+      ...sveltosDelivered,
+      id: 'sveltos/clusterprofiles//edge-unknown',
+      name: 'edge-unknown',
+      health: '',
+      workloadHealth: {
+        level: 'unknown',
+        label: 'Unknown',
+        detail: 'spoke-c disconnected',
+      },
+    }
+    const sveltosHealthy: GitOpsRow = {
+      ...sveltosDelivered,
+      id: 'sveltos/clusterprofiles//baseline-hub',
+      name: 'baseline-hub',
+      health: '',
+      workloadHealth: {
+        level: 'healthy',
+        label: 'Healthy',
+        detail: '3 workloads healthy',
+        title: 'All 3 workloads healthy across 2 clusters',
+      },
+    }
+    const sveltosWithoutHealth: GitOpsRow = {
+      ...sveltosDelivered,
+      id: 'sveltos/clusterprofiles//standalone-only',
+      name: 'standalone-only',
+      health: '',
+    }
+
+    const onRowClick = vi.fn()
+    const onWorkloadHealthClick = vi.fn((_row: GitOpsRow, e: React.MouseEvent<HTMLAnchorElement>) => e.preventDefault())
+    const host = document.createElement('div')
+    document.body.append(host)
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const root = createRoot(host)
+
+    function Harness() {
+      const [params, setParams] = useState(() => new URLSearchParams())
+      const update = useCallback(
+        (updater: (prev: URLSearchParams) => URLSearchParams) => {
+          setParams((prev) => updater(new URLSearchParams(prev)))
+        },
+        [],
+      )
+      return (
+        <FilterLocationProvider value={{ searchParams: params, update }}>
+          <output data-testid="search">{params.toString()}</output>
+          <GitOpsTableView
+            rows={[
+              sveltosWithoutHealth,
+              sveltosHealthy,
+              sveltosUnknown,
+              sveltosDegraded,
+              sveltosAlert,
+              sveltosUnhealthy,
+            ]}
+            counts={{}}
+            onRowClick={onRowClick}
+            onWorkloadHealthClick={onWorkloadHealthClick}
+          />
+        </FilterLocationProvider>
+      )
+    }
+
+    try {
+      await act(async () => {
+        root.render(<Harness />)
+      })
+
+      // Health column, distribution bar, Degraded tile (unhealthy + alert + degraded = 3), and Health facet are shown.
+      expect([...host.querySelectorAll('thead th')].map((th) => th.textContent)).toContain('Health')
+      expect(host.querySelector('[aria-label^="Health distribution"]')).not.toBeNull()
+      const tiles = getHeaderTiles(host)
+      expect(tiles.find((t) => t.label === 'Degraded')?.value).toBe('3')
+
+      // Urgency order preserves unhealthy -> alert -> degraded -> unknown -> healthy/no-health.
+      expect(getRenderedRowNames(host)).toEqual([
+        'podinfo-hub',
+        'edge-alert',
+        'edge-degraded',
+        'edge-unknown',
+        'baseline-hub',
+        'standalone-only',
+      ])
+
+      // Badges preserve distinct shared tones (rose/orange/amber/slate/emerald) instead of collapsing.
+      const rowByName = (name: string) => [...host.querySelectorAll('tbody tr')].find((tr) => tr.textContent?.includes(name))!
+      expect(rowByName('podinfo-hub').innerHTML).toContain('bg-rose-500')
+      expect(rowByName('edge-alert').innerHTML).toContain('bg-orange-500')
+      expect(rowByName('edge-degraded').innerHTML).toContain('bg-amber-500')
+      expect(rowByName('edge-unknown').innerHTML).toContain('bg-slate-400')
+      expect(rowByName('baseline-hub').innerHTML).toContain('bg-emerald-500')
+
+      // Unhealthy row renders workloadHealth link with title and click isolation.
+      const detailLink = host.querySelector<HTMLAnchorElement>('a[href="/c/spoke-b/resources/deployments/podinfo/podinfo"]')
+      expect(detailLink).not.toBeNull()
+      expect(detailLink!.textContent).toBe('deploy/podinfo on spoke-b')
+      expect(detailLink!.getAttribute('title')).toBe('Deployment podinfo/podinfo on spoke-b is CrashLoopBackOff')
+      await act(async () => {
+        detailLink!.click()
+      })
+      expect(onWorkloadHealthClick).toHaveBeenCalledTimes(1)
+      expect(onRowClick).not.toHaveBeenCalled()
+
+      // Non-linked workloadHealth renders muted text with title; no-health row renders em-dash.
+      const healthyDetail = [...host.querySelectorAll('td div[title]')].find((el) => el.textContent === '3 workloads healthy')
+      expect(healthyDetail?.getAttribute('title')).toBe('All 3 workloads healthy across 2 clusters')
+      expect(rowByName('standalone-only').textContent).toContain('—')
+
+      // Health facet counts only rows with health (3 Degraded, 1 Healthy, 1 Unknown — standalone-only excluded).
+      const aside = host.querySelector('aside')!
+      const healthSection = [...aside.querySelectorAll('button')].map((b) => b.textContent?.trim())
+      expect(healthSection).toContain('Degraded3')
+      expect(healthSection).toContain('Healthy1')
+      expect(healthSection).toContain('Unknown1')
+
+      // Filtering by health=Degraded includes unhealthy, alert, and degraded rows and excludes Healthy, Unknown, and no-health rows.
+      const degradedFacet = [...aside.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Degraded3')!
+      await act(async () => {
+        degradedFacet.click()
+      })
+      expect(host.querySelector('[data-testid="search"]')?.textContent).toBe('health=Degraded')
+      expect(getRenderedRowNames(host)).toEqual(['podinfo-hub', 'edge-alert', 'edge-degraded'])
+
+      // Clear filter and switch to tiles view: detail renders as plain text with title, never a nested link inside the clickable tile.
+      await act(async () => {
+        degradedFacet.click()
+      })
+      const tilesBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Tiles view"]')!
+      await act(async () => {
+        tilesBtn.click()
+      })
+      const podinfoTile = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('podinfo-hub'))!
+      expect(podinfoTile).toBeDefined()
+      expect(podinfoTile.querySelector('a')).toBeNull()
+      const tileDetail = [...podinfoTile.querySelectorAll('div[title]')].find((el) => el.textContent === 'deploy/podinfo on spoke-b')
+      expect(tileDetail?.getAttribute('title')).toBe('Deployment podinfo/podinfo on spoke-b is CrashLoopBackOff')
+      const alertTile = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('edge-alert'))!
+      const alertTileDetail = [...alertTile.querySelectorAll('div[title]')].find((el) => el.textContent === '2 pods restarting')
+      expect(alertTileDetail?.getAttribute('title')).toBe('2 pods restarting')
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+    }
+  })
+
+  it('keeps standalone Sveltos rows at the shared Unknown rank on explicit Health sort ascending and descending', async () => {
+    const argoUnknown = normalizeArgoApplication({
+      metadata: { namespace: 'argocd', name: 'middle-unknown' },
+      spec: {
+        project: 'default',
+        source: { repoURL: 'https://github.com/org/u.git', path: 'deploy' },
+        destination: { server: 'https://kubernetes.default.svc', namespace: 'u' },
+      },
+      status: {
+        sync: { status: 'Synced' },
+        health: { status: 'Unknown' },
+      },
+    })
+    const argoProgressing = normalizeArgoApplication({
+      metadata: { namespace: 'argocd', name: 'rollout-app' },
+      spec: {
+        project: 'default',
+        source: { repoURL: 'https://github.com/org/p.git', path: 'deploy' },
+        destination: { server: 'https://kubernetes.default.svc', namespace: 'p' },
+      },
+      status: {
+        sync: { status: 'Synced' },
+        health: { status: 'Progressing' },
+      },
+    })
+    const sveltosAlpha = makeSveltosRow('alpha-sveltos', 'delivered')
+    const sveltosZulu = makeSveltosRow('zulu-sveltos', 'delivered')
+
+    const mounted = mountTable([
+      argoHealthySynced,
+      sveltosZulu,
+      argoProgressing,
+      argoUnknown,
+      sveltosAlpha,
+      argoDegradedOutOfSync,
+    ])
+    try {
+      await mounted.render()
+      const healthHeaderBtn = [...mounted.host.querySelectorAll<HTMLButtonElement>('thead th button')].find(
+        (b) => b.textContent?.trim() === 'Health',
+      )!
+      expect(healthHeaderBtn).toBeDefined()
+
+      // First click sorts Health ascending (worst first): Degraded -> Unknown & standalone Sveltos (by name) -> Progressing -> Healthy.
+      await act(async () => {
+        healthHeaderBtn.click()
+      })
+      expect(getRenderedRowNames(mounted.host)).toEqual([
+        'payments',
+        'alpha-sveltos',
+        'middle-unknown',
+        'zulu-sveltos',
+        'rollout-app',
+        'guestbook',
+      ])
+
+      // Second click sorts Health descending (best first): Healthy -> Progressing -> Unknown & standalone Sveltos (reverse name) -> Degraded.
+      await act(async () => {
+        healthHeaderBtn.click()
+      })
+      expect(getRenderedRowNames(mounted.host)).toEqual([
+        'guestbook',
+        'rollout-app',
+        'zulu-sveltos',
+        'middle-unknown',
+        'alpha-sveltos',
+        'payments',
+      ])
+    } finally {
+      await mounted.unmount()
+    }
+  })
 })

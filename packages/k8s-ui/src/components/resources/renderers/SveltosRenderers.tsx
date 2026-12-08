@@ -18,6 +18,8 @@ import {
   sveltosRolloutWaitingSentence,
   sveltosPauseLabel,
   sveltosProfileGitOpsPath,
+  sveltosActiveCleanupBehaviorLabel,
+  sveltosStopMatchingBehaviorLabel,
   sveltosSyncModeLabel,
   type SveltosClusterDrawerFacts,
   type SveltosClusterRef,
@@ -298,6 +300,10 @@ export function SveltosProfileFacts({
         }
       />
       <Property label="Sync mode" value={syncModeDisplay || undefined} />
+      <Property
+        label="When a cluster stops matching"
+        value={sveltosStopMatchingBehaviorLabel(specSummary.stopMatchingBehavior)}
+      />
       <Property label="Max update" value={maxUpdate || undefined} />
       <Property label="Tier" value={tier} />
       <Property label="Reconciliation" value={pauseLabel ? <Badge severity="neutral">{pauseLabel}</Badge> : undefined} />
@@ -558,6 +564,8 @@ export function SveltosProfileRenderer({
           <ul className="divide-y divide-theme-border-subtle">
             {visibleTargets.map(target => {
               const reasonLine = firstSveltosReasonLine(target.reason)
+              const cleanupNote = sveltosActiveCleanupBehaviorLabel(target)
+              const summaryLine = [cleanupNote, reasonLine].filter(Boolean).join(' · ')
               const tone = SVELTOS_STATE_TONE[target.state]
               const isProblem = SVELTOS_PROBLEM_STATES.has(target.state)
               return (
@@ -570,12 +578,12 @@ export function SveltosProfileRenderer({
                       {SVELTOS_STATE_LABEL[target.state]}
                     </Badge>
                   </div>
-                  {reasonLine && (
+                  {summaryLine && (
                     <p
                       className={isProblem ? 'break-words text-xs text-theme-text-secondary' : 'line-clamp-2 break-words text-xs text-theme-text-secondary'}
-                      title={isProblem ? undefined : target.reason}
+                      title={isProblem ? undefined : (target.reason || cleanupNote)}
                     >
-                      {reasonLine}
+                      {summaryLine}
                     </p>
                   )}
                 </li>
@@ -702,6 +710,10 @@ export function SveltosClusterSummaryRenderer({
       glance={glance}
     >
       <SveltosCard title="Sveltos delivery" icon={Layers} fullscreen={expanded}>
+        {(() => {
+          const cleanupNote = sveltosActiveCleanupBehaviorLabel(facts)
+          return cleanupNote ? <p className="mb-2.5 text-xs text-theme-text-secondary">{cleanupNote}</p> : null
+        })()}
         <SveltosSummaryFacts facts={facts} />
       </SveltosCard>
     </SveltosDetailLayout>

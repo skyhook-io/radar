@@ -314,3 +314,97 @@ func TestSubstrateSandboxConfigProtectionOwner(t *testing.T) {
 		t.Fatal("the key must not resolve outside ate.dev")
 	}
 }
+
+func TestSveltosFinalizerOwners(t *testing.T) {
+	configObj := &unstructured.Unstructured{}
+	configObj.SetAPIVersion("config.projectsveltos.io/v1beta1")
+	libObj := &unstructured.Unstructured{}
+	libObj.SetAPIVersion("lib.projectsveltos.io/v1beta1")
+	wrongObj := &unstructured.Unstructured{}
+	wrongObj.SetAPIVersion("example.com/v1")
+
+	for _, tc := range []struct {
+		finalizer  string
+		root       *unstructured.Unstructured
+		wrongGroup *unstructured.Unstructured
+		controller string
+		selector   string
+		image      string
+		otherImage string
+	}{
+		{
+			finalizer:  "clustersummaryfinalizer.projectsveltos.io",
+			root:       configObj,
+			wrongGroup: libObj,
+			controller: "addon-controller",
+			selector:   "addon-controller",
+			image:      "docker.io/projectsveltos/addon-controller:v1.18.0",
+			otherImage: "docker.io/projectsveltos/sveltoscluster-manager:v1.18.0",
+		},
+		{
+			finalizer:  "clusterprofilefinalizer.projectsveltos.io",
+			root:       configObj,
+			wrongGroup: wrongObj,
+			controller: "addon-controller",
+			selector:   "addon-controller",
+			image:      "docker.io/projectsveltos/addon-controller:v1.18.0",
+			otherImage: "docker.io/projectsveltos/sveltoscluster-manager:v1.18.0",
+		},
+		{
+			finalizer:  "profilefinalizer.projectsveltos.io",
+			root:       configObj,
+			wrongGroup: wrongObj,
+			controller: "addon-controller",
+			selector:   "addon-controller",
+			image:      "docker.io/projectsveltos/addon-controller:v1.18.0",
+			otherImage: "docker.io/projectsveltos/sveltoscluster-manager:v1.18.0",
+		},
+		{
+			finalizer:  "sveltoscluster.finalizer.projectsveltos.io",
+			root:       libObj,
+			wrongGroup: configObj,
+			controller: "sc-manager",
+			selector:   "sc-manager",
+			image:      "docker.io/projectsveltos/sveltoscluster-manager:v1.18.0",
+			otherImage: "docker.io/projectsveltos/addon-controller:v1.18.0",
+		},
+	} {
+		t.Run(tc.finalizer, func(t *testing.T) {
+			owner := ResolveOwner(tc.finalizer, tc.root)
+			if owner == nil {
+				t.Fatal("expected catalog owner, got nil")
+			}
+			if owner.Controller != tc.controller ||
+				owner.Namespace != "projectsveltos" ||
+				owner.SelectorKey != "control-plane" ||
+				owner.SelectorValue != tc.selector ||
+				owner.AllowConditionalCleanup {
+				t.Fatalf("unexpected owner %+v", owner)
+			}
+			if !owner.MatchesWorkload(
+				&metav1.ObjectMeta{Name: "custom", Labels: map[string]string{"control-plane": tc.selector}},
+				corev1.PodTemplateSpec{},
+			) {
+				t.Fatal("expected control-plane label to match")
+			}
+			if !owner.MatchesWorkload(
+				&metav1.ObjectMeta{Name: "renamed"},
+				corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "manager", Image: tc.image}}}},
+			) {
+				t.Fatalf("expected published image %s to match", tc.image)
+			}
+			if owner.MatchesWorkload(
+				&metav1.ObjectMeta{Name: "other"},
+				corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "manager", Image: tc.otherImage}}}},
+			) {
+				t.Fatalf("sibling image %s must not match", tc.otherImage)
+			}
+			if got := ResolveOwner(tc.finalizer, tc.wrongGroup); got != nil {
+				t.Fatalf("expected nil for wrong API group, got %+v", got)
+			}
+			if got := ResolveOwner(tc.finalizer, nil); got != nil {
+				t.Fatalf("expected nil for nil root, got %+v", got)
+			}
+		})
+	}
+}

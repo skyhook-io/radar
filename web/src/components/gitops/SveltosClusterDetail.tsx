@@ -25,6 +25,7 @@ import {
   TimeValue,
   Tooltip,
   firstSveltosReasonLine,
+  sveltosActiveCleanupBehaviorLabel,
   gitOpsRouteForKind,
   kindToPluralWithGroup,
   radarUpgradeNoteText,
@@ -694,11 +695,21 @@ function ClusterProfileRow({
             <Badge severity="warning" size="sm">Drift</Badge>
           )}
         </span>
-        {profile.reason && (
-          <p title={profile.reason} className="min-w-0 flex-1 basis-44 line-clamp-2 break-words text-xs text-theme-text-secondary">
-            {firstSveltosReasonLine(profile.reason)}
-          </p>
-        )}
+        {(() => {
+          const cleanupNote = sveltosActiveCleanupBehaviorLabel(profile)
+          const inlineReason = [cleanupNote, firstSveltosReasonLine(profile.reason)]
+            .filter(Boolean)
+            .join(' · ')
+          if (!inlineReason) return null
+          return (
+            <p
+              title={profile.reason || cleanupNote}
+              className="min-w-0 flex-1 basis-44 line-clamp-2 break-words text-xs text-theme-text-secondary"
+            >
+              {inlineReason}
+            </p>
+          )
+        })()}
       </div>
       <div className="@xl:col-span-full">
         <Collapse open={open} id={panelId} unmountOnExit>

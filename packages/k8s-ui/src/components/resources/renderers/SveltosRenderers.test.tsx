@@ -1554,4 +1554,128 @@ describe('SveltosRenderers', () => {
     expect(profileClusterListHtml).toContain('<p class="line-clamp-2 break-words text-xs text-theme-text-secondary" title="Waiting for a rollout slot">Waiting for a rollout slot</p>')
     expect(profileClusterListHtml).toContain('bg-sky-100')
   })
+
+  it('shows profile current stopMatchingBehavior in facts/config while using per-target summary policy on cleanup rows and summary drawers', () => {
+    // Profile currently says LeavePolicies, but the cleaning target's ClusterSummary recorded WithdrawPolicies (e.g. OneTime).
+    const divergedDrawerHtml = renderToStaticMarkup(
+      <SveltosProfileRenderer
+        data={{ kind: 'ClusterProfile', metadata: { name: 'podinfo' } }}
+        facts={{
+          matchingCount: 2,
+          syncMode: 'OneTime',
+          paused: false,
+          pauseAnnotationPresent: false,
+          pauseState: 'active',
+          specSummary: { stopMatchingBehavior: 'LeavePolicies' },
+        }}
+        delivery={{
+          counts: { total: 2, cleanup: 2 },
+          targetsTotal: 2,
+          targets: [
+            {
+              ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+              state: 'cleanup',
+              cleaning: true,
+              stopMatchingBehavior: 'WithdrawPolicies',
+            },
+            {
+              ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
+              state: 'cleanup',
+              cleaning: true,
+            },
+          ],
+        }}
+      />,
+    )
+    expect(divergedDrawerHtml).toContain('When a cluster stops matching')
+    expect(divergedDrawerHtml).toContain('Leave deployed objects in place')
+    expect(divergedDrawerHtml).toContain('Removing what this profile deployed')
+    expect(divergedDrawerHtml).not.toContain('Leaving deployed objects in place (LeavePolicies)')
+
+    const leaveTargetDrawerHtml = renderToStaticMarkup(
+      <SveltosProfileRenderer
+        data={{ kind: 'Profile', metadata: { namespace: 'apps', name: 'podinfo' } }}
+        facts={{
+          matchingCount: 1,
+          syncMode: 'Continuous',
+          paused: false,
+          pauseAnnotationPresent: false,
+          pauseState: 'active',
+          specSummary: { stopMatchingBehavior: 'LeavePolicies' },
+        }}
+        delivery={{
+          counts: { total: 1, cleanup: 1 },
+          targetsTotal: 1,
+          targets: [
+            {
+              ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'apps', name: 'spoke-a' },
+              state: 'cleanup',
+              cleaning: true,
+              stopMatchingBehavior: 'LeavePolicies',
+            },
+          ],
+        }}
+      />,
+    )
+    expect(leaveTargetDrawerHtml).toContain('Leaving deployed objects in place (LeavePolicies)')
+    expect(leaveTargetDrawerHtml).not.toContain('Removing what this profile deployed')
+
+    const summaryCleanupHtml = renderToStaticMarkup(
+      <SveltosClusterSummaryRenderer
+        facts={{
+          target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+          state: 'cleanup',
+          stateLabel: 'Cleaning up',
+          cleaning: true,
+          paused: false,
+          stopMatchingBehavior: 'WithdrawPolicies',
+          features: [],
+        }}
+      />,
+    )
+    expect(summaryCleanupHtml).toContain('Removing what this profile deployed')
+
+    const summaryAbsentHtml = renderToStaticMarkup(
+      <SveltosClusterSummaryRenderer
+        facts={{
+          target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+          state: 'cleanup',
+          stateLabel: 'Cleaning up',
+          cleaning: true,
+          paused: false,
+          features: [],
+        }}
+      />,
+    )
+    expect(summaryAbsentHtml).not.toContain('Removing what this profile deployed')
+    expect(summaryAbsentHtml).not.toContain('Leaving deployed objects in place')
+
+    const defaultConfigHtml = renderToStaticMarkup(
+      <SveltosProfileConfigView
+        profile={{
+          kind: 'ClusterProfile',
+          namespace: '',
+          syncMode: 'Continuous',
+          pauseState: 'active',
+          specSummary: {},
+        }}
+      />,
+    )
+    expect(defaultConfigHtml).toContain('When a cluster stops matching')
+    expect(defaultConfigHtml).toContain('Remove deployed objects (default)')
+
+    const leaveConfigHtml = renderToStaticMarkup(
+      <SveltosProfileConfigView
+        profile={{
+          kind: 'Profile',
+          namespace: 'apps',
+          syncMode: 'Continuous',
+          pauseState: 'active',
+          specSummary: { stopMatchingBehavior: 'LeavePolicies' },
+        }}
+      />,
+    )
+    expect(leaveConfigHtml).toContain('When a cluster stops matching')
+    expect(leaveConfigHtml).toContain('Leave deployed objects in place')
+  })
 })

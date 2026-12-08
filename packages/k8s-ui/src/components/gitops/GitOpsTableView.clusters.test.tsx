@@ -421,3 +421,104 @@ it('makes the unknown fleet delivery problems KPI keyboard focusable with an acc
     vi.unstubAllGlobals()
   }
 })
+
+it('hides Workload health column when no row supplies it and renders, links, and sorts it when supplied', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const onOpenCluster = vi.fn()
+  const onOpenWorkloadHealth = vi.fn((_row: SveltosRegistrationOverview, e: React.MouseEvent<HTMLAnchorElement>) => e.preventDefault())
+  try {
+    // Standalone rows without workloadHealth: column stays hidden.
+    await act(async () => {
+      root.render(
+        <SveltosClusterTable
+          rows={[spokeBNotReady, spokeAHealthy]}
+          coverageStatus="complete"
+          renderCluster={({ ref }) => <span>{ref.namespace}/{ref.name}</span>}
+        />,
+      )
+    })
+    expect([...host.querySelectorAll('thead th')].map(th => th.textContent)).not.toContain('Workload health')
+
+    // Host-enriched rows: column renders badges, details, href link, em-dash for rows without it, and sorts worst-first.
+    const healthyCluster: SveltosRegistrationOverview = {
+      ...spokeAHealthy,
+      workloadHealth: {
+        level: 'healthy',
+        label: 'Healthy',
+        detail: '4/4 workloads ready',
+      },
+    }
+    const unhealthyCluster: SveltosRegistrationOverview = {
+      ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-c' },
+      registered: true,
+      ready: true,
+      connectionStatus: 'Healthy',
+      workloadHealth: {
+        level: 'unhealthy',
+        label: 'Unhealthy',
+        detail: 'deploy/podinfo CrashLoopBackOff',
+        title: 'Deployment podinfo/podinfo has CrashLoopBackOff',
+        href: '/c/spoke-c/resources/deployments/podinfo/podinfo',
+      },
+    }
+    const degradedCluster: SveltosRegistrationOverview = {
+      ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-d' },
+      registered: true,
+      ready: true,
+      connectionStatus: 'Healthy',
+      workloadHealth: {
+        level: 'degraded',
+        label: 'Degraded',
+        detail: '1 pod pending',
+      },
+    }
+
+    await act(async () => {
+      root.render(
+        <SveltosClusterTable
+          rows={[healthyCluster, spokeBNotReady, degradedCluster, unhealthyCluster]}
+          coverageStatus="complete"
+          onOpenCluster={onOpenCluster}
+          onOpenWorkloadHealth={onOpenWorkloadHealth}
+          renderCluster={({ ref }) => <span data-cluster>{ref.namespace}/{ref.name}</span>}
+        />,
+      )
+    })
+
+    const headers = [...host.querySelectorAll('thead th')].map(th => th.textContent)
+    expect(headers).toContain('Workload health')
+
+    // Default unsorted order preserves input order.
+    const names = () => [...host.querySelectorAll('tbody [data-cluster]')].map(el => el.textContent)
+    expect(names()).toEqual(['fleet/spoke-a', 'fleet/spoke-b', 'fleet/spoke-d', 'fleet/spoke-c'])
+
+    // Missing workloadHealth cell renders em-dash.
+    const spokeBRow = [...host.querySelectorAll('tbody tr')].find(tr => tr.textContent?.includes('fleet/spoke-b'))!
+    expect(spokeBRow.querySelector('td:nth-child(7)')?.textContent).toBe('—')
+
+    // Link inside workloadHealth stops row click propagation and fires onOpenWorkloadHealth.
+    const link = host.querySelector<HTMLAnchorElement>('a[href="/c/spoke-c/resources/deployments/podinfo/podinfo"]')
+    expect(link).not.toBeNull()
+    expect(link!.textContent).toBe('deploy/podinfo CrashLoopBackOff')
+    expect(link!.getAttribute('title')).toBe('Deployment podinfo/podinfo has CrashLoopBackOff')
+    await act(async () => {
+      link!.click()
+    })
+    expect(onOpenWorkloadHealth).toHaveBeenCalledTimes(1)
+    expect(onOpenCluster).not.toHaveBeenCalled()
+
+    // Clicking Workload health header sorts worst-first: unhealthy -> degraded -> healthy -> unset.
+    const sortBtn = [...host.querySelectorAll<HTMLButtonElement>('thead th button')].find(b => b.textContent === 'Workload health')!
+    await act(async () => {
+      sortBtn.click()
+    })
+    expect(names()).toEqual(['fleet/spoke-c', 'fleet/spoke-d', 'fleet/spoke-a', 'fleet/spoke-b'])
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
+  }
+})

@@ -1,5 +1,6 @@
 import type { Relationships } from '../../types/core'
 import type { ResourceCoverage } from '../../types/resource-coverage'
+import type { GitOpsWorkloadHealth } from './workload-health'
 import type { BadgeSeverity } from '../ui/Badge'
 import type { StatusTone } from '../ui/status-tone'
 import { pluralize } from '../../utils/pluralize'
@@ -203,6 +204,8 @@ export interface SveltosRegistrationOverview {
   partial?: boolean
   destination?: SveltosDestinationIdentity
   hubMatch?: SveltosHubMatch
+  /** Optional host-supplied workload health rollup for this managed cluster. */
+  workloadHealth?: GitOpsWorkloadHealth
 }
 
 export interface SveltosClusterProfileTargeting {
@@ -211,6 +214,7 @@ export interface SveltosClusterProfileTargeting {
   name: string
   uid?: string
   syncMode?: string
+  stopMatchingBehavior?: string
   paused?: boolean
   state: SveltosRowTargetState
   cleaning?: boolean
@@ -452,6 +456,7 @@ export interface SveltosSpecSummary {
   policyRefsTotal?: number
   kustomizationRefs?: SveltosKustomizationRefSummary[]
   kustomizationRefsTotal?: number
+  stopMatchingBehavior?: string
   suspensionReason?: string
 }
 
@@ -503,6 +508,7 @@ export interface SveltosTargetDetail extends SveltosTargetSummary {
   hasNonRetriableFailure?: boolean
   clusterPausedReason?: string
   modeNote?: string
+  stopMatchingBehavior?: string
   profileFailure?: string
   summaryFailure?: string
   dependencies?: string
@@ -520,6 +526,7 @@ export interface SveltosCleanupRecord {
   unmatched: boolean
   state: SveltosRowTargetState
   cleaning: boolean
+  stopMatchingBehavior?: string
   reason?: string
   hubMatch?: SveltosHubMatch
 }
@@ -578,9 +585,11 @@ export interface SveltosSummaryDrawerFacts {
   target?: SveltosClusterRef
   state?: SveltosRowTargetState
   stateLabel?: string
+  cleaning?: boolean
   paused: boolean
   suspensionReason?: string
   modeNote?: string
+  stopMatchingBehavior?: string
   failureMessage?: string
   dependencies?: string
   features: SveltosFeatureDetail[]
@@ -590,6 +599,8 @@ export interface SveltosSummaryDrawerFacts {
 export interface SveltosProfileDeliveryTarget {
   ref: SveltosClusterRef
   state: SveltosRowTargetState
+  cleaning?: boolean
+  stopMatchingBehavior?: string
   reason?: string
 }
 
@@ -1129,6 +1140,29 @@ export function sveltosSyncModeLabel(syncMode: string | undefined): string | und
     default:
       return syncMode || undefined
   }
+}
+
+export function sveltosStopMatchingBehaviorLabel(behavior: string | undefined): string {
+  if (!behavior || behavior === 'WithdrawPolicies') return 'Remove deployed objects (default)'
+  if (behavior === 'LeavePolicies') return 'Leave deployed objects in place'
+  return behavior
+}
+
+export function sveltosCleanupBehaviorLabel(behavior: string | undefined): string | undefined {
+  if (!behavior) return undefined
+  if (behavior === 'LeavePolicies') return 'Leaving deployed objects in place (LeavePolicies)'
+  if (behavior === 'WithdrawPolicies') return 'Removing what this profile deployed'
+  return behavior
+}
+
+export function sveltosActiveCleanupBehaviorLabel(record: {
+  state?: SveltosRowTargetState
+  cleaning?: boolean
+  stopMatchingBehavior?: string
+}): string | undefined {
+  if (!record.cleaning && record.state !== 'cleanup') return undefined
+  if (record.state === 'dry-run' || record.state === 'wouldConflict') return undefined
+  return sveltosCleanupBehaviorLabel(record.stopMatchingBehavior)
 }
 
 export interface SveltosClusterConnectionSummary {
