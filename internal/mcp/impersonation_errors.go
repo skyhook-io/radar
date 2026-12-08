@@ -23,7 +23,9 @@ func impersonationErrorCodes(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
 		}
 		result, err := next(ctx, method, req)
 		call, ok := result.(*mcpsdk.CallToolResult)
-		if method != "tools/call" || !ok || call == nil || !call.IsError {
+		// A structured error's text is its JSON body, which carries its own
+		// error_code; a suffix would make it unparseable.
+		if method != "tools/call" || !ok || call == nil || !call.IsError || call.StructuredContent != nil {
 			return result, err
 		}
 		for _, content := range call.Content {

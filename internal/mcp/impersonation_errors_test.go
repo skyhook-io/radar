@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/readreason"
 )
 
 func TestImpersonationErrorCodesNameOnlyRadarsRefusals(t *testing.T) {
@@ -55,5 +57,31 @@ func TestImpersonationErrorCodesNameOnlyRadarsRefusals(t *testing.T) {
 	}
 	if got := call(masters, failed, false); got != "failed to get deployment: "+k8s.MastersRefusalMessage {
 		t.Fatalf("a successful result changed: %q", got)
+	}
+}
+
+func TestImpersonationErrorCodesLeaveJSONErrorsParseable(t *testing.T) {
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained})
+	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
+	masters := &pkgauth.User{Username: "root", Groups: []string{"system:masters"}}
+	handler := impersonationErrorCodes(func(ctx context.Context, _ string, _ mcpsdk.Request) (mcpsdk.Result, error) {
+		client, err := kubernetes.NewForConfig(k8s.UserRESTConfig(&rest.Config{Host: "http://127.0.0.1:1"}, masters))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.CoreV1().Secrets("shop").Get(ctx, "db", metav1.GetOptions{})
+		result, ok := readErrorResult(readErrorf(readreason.ReadError, "Radar couldn't read Secret %q (%w).", "db", err))
+		if !ok {
+			t.Fatal("not a read error")
+		}
+		return result, nil
+	})
+	result, err := handler(context.Background(), "tools/call", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := result.(*mcpsdk.CallToolResult).Content[0].(*mcpsdk.TextContent).Text
+	if !json.Valid([]byte(text)) {
+		t.Fatalf("text is no longer JSON: %s", text)
 	}
 }
