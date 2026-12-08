@@ -80,7 +80,8 @@ import { ShortcutHelpOverlay } from './components/ui/ShortcutHelpOverlay'
 import { DiagnosticsOverlay, type DiagnosticsFocus } from './components/ui/DiagnosticsOverlay'
 import { useEventSource } from './hooks/useEventSource'
 import { useResetViewsOnContextChange } from './hooks/useResetViewsOnContextChange'
-import { debugNamespaceLog, refetchOnResourceEvents, resourceEventKey, useNamespaces, useNamespaceScope, useSetActiveNamespace, isAppliedNamespaceSwitch, useAuthMe, useAuditBadges, useClusterInfo, useCapabilities } from './api/client'
+import { debugNamespaceLog, refetchOnResourceEvents, resourceEventKey, useNamespaces, useNamespaceScope, useSetActiveNamespace, isAppliedNamespaceSwitch, useAuthMe, useAuditBadges, useClusterInfo, useCapabilities, useRadarFeature } from './api/client'
+import { useGPUSidebarDiscovery } from './api/gpus'
 import { createWorkloadSourceInvalidator, type WorkloadSourceInvalidator } from './api/workloadSource'
 import { buildAuditSeverityMap } from './utils/auditBadges'
 import { isInNamespaceScope, scopeNodesToNamespaces } from './utils/topology-namespace'
@@ -596,6 +597,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
   const whatsNewStatus = useWhatsNewStatus()
   const productHuntRailEntry = useProductHuntRailEntry()
+  const gpuWorkspaceFeature = useRadarFeature('gpuWorkspace')
+  const { data: gpuDiscovery } = useGPUSidebarDiscovery({
+    enabled: showNavRail && gpuWorkspaceFeature.support !== 'unsupported',
+  })
+  const showGPUsInNav = gpuWorkspaceFeature.support !== 'unsupported' && Boolean(gpuDiscovery?.discovered)
 
   const navigateToPath = useCallback((path: string) => {
     navigate(withCrossViewParams(path, location.search))
@@ -1181,6 +1187,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const cnpgInvalidationPendingRef = useRef(false)
   const veleroInvalidationPendingRef = useRef(false)
   const kagentInvalidationPendingRef = useRef(false)
+  const gpusInvalidationPendingRef = useRef(false)
+  const gpusDiscoveryInvalidationPendingRef = useRef(false)
+  const mainViewRef = useRef(mainView)
+  mainViewRef.current = mainView
   // Traefik route facts scan every visible IngressRoute per request, so an open
   // drawer refreshes at most once per batch of this length.
   const traefikInvalidationRef = useRef<{ timer: number | null }>({ timer: null })
@@ -1226,6 +1236,18 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (event.group?.endsWith('.cnpg.io')) cnpgInvalidationPendingRef.current = true
     if (event.group === 'velero.io') veleroInvalidationPendingRef.current = true
     if (event.group === 'api.kagent.dev' || event.kind === 'Namespace') kagentInvalidationPendingRef.current = true
+    if (
+      mainViewRef.current === 'gpus' &&
+      (event.kind === 'Node' ||
+        (structural && (event.kind === 'Pod' || applicationWorkload || event.kind === 'Job' || event.kind === 'JobSet' || event.kind === 'RayCluster')) ||
+        event.group === 'kueue.x-k8s.io' ||
+        event.group === 'resource.k8s.io')
+    ) {
+      gpusInvalidationPendingRef.current = true
+    }
+    if (structural && (event.kind === 'Node' || event.group === 'resource.k8s.io')) {
+      gpusDiscoveryInvalidationPendingRef.current = true
+    }
 
     const fast = fastInvalidationRef.current
     fast.changedKinds.add(kind)
@@ -1292,6 +1314,16 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           kagentInvalidationPendingRef.current = false
           queryClient.invalidateQueries({ queryKey: ['kagent', 'workspace'] })
           queryClient.invalidateQueries({ queryKey: ['substrate', getApiBase()], predicate: q => q.queryKey[3] === 'kagent-summary' })
+        }
+        if (gpusInvalidationPendingRef.current) {
+          gpusInvalidationPendingRef.current = false
+          queryClient.invalidateQueries({ queryKey: ['gpus', 'workspace'] })
+          queryClient.invalidateQueries({ queryKey: ['gpus', 'devices'] })
+          queryClient.invalidateQueries({ queryKey: ['gpus', 'workloads'] })
+        }
+        if (gpusDiscoveryInvalidationPendingRef.current) {
+          gpusDiscoveryInvalidationPendingRef.current = false
+          queryClient.invalidateQueries({ queryKey: ['gpus', 'sidebar'] })
         }
         fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
       }, 3000)
@@ -2026,6 +2058,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           onNavigate={handlePrimaryNavigate}
           pinned={navRailEffectivePinned}
           onTogglePinned={toggleNavRailPinned}
+          showGPUs={showGPUsInNav}
           showPinToggle={!railForcedSlim}
           onOpenSettings={() => openSettings()}
           accountSlot={<UserMenu variant="rail" pinned={navRailEffectivePinned} />}
@@ -2135,6 +2168,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             onToggleTheme={toggleTheme}
             onShowDiagnostics={() => setShowDiagnostics(true)}
             onShowWhatsNew={whatsNewStatus.available ? openWhatsNew : undefined}
+            showGPUs={showGPUsInNav}
             onOpenCommunity={() => openExternal(COMMUNITY_SLACK_URL)}
             onOpenResource={(hit) => navigateToResourceList(searchHitToSelectedResource(hit))}
           />

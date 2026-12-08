@@ -185,6 +185,7 @@ type Server struct {
 	gitopsIssuesMemo *gitopsIssuesMemo
 
 	capacityIssueMemo *capacityIssueMemo
+	gpuIssueMemo      *capacityIssueMemo
 
 	workloadRevisionMu    sync.Mutex
 	workloadRevisionCache map[string]workloadRevisionTargetCacheEntry
@@ -305,6 +306,7 @@ func New(cfg Config) *Server {
 		gitopsIssuesMemo:        newGitopsIssuesMemo(5 * time.Second),
 		rbacMemo:                rbac.NewMemoizer(5 * time.Second),
 		capacityIssueMemo:       newCapacityIssueMemo(5 * time.Second),
+		gpuIssueMemo:            newCapacityIssueMemo(5 * time.Second),
 		yamlSchemaCache:         make(map[string][]byte),
 		yamlSchemaPathCache:     make(map[string]yamlSchemaPathCacheEntry),
 		yamlSchemaBundleCache:   make(map[string]yamlSchemaBundleCacheEntry),
@@ -755,6 +757,9 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			// POST: creates a DeleteBackupRequest, the way Velero deletes a backup.
 			s.bindAction(r, http.MethodPost, "/velero/backups/{namespace}/{name}/delete", resourceactions.ActionVeleroBackupDelete, s.bindWrite(s.handleVeleroDeleteBackup))
 			r.Get("/velero/backups/{namespace}/{name}/deletion", s.handleVeleroBackupDeletion)
+			r.Get("/gpus/workspace", s.handleGPUsWorkspace)
+			r.Get("/gpus/devices", s.handleGPUsDevices)
+			r.Get("/gpus/workloads", s.handleGPUsWorkloads)
 
 			r.Get("/namespaces", s.handleNamespaces)
 			r.Get("/api-resources", s.handleAPIResources)
@@ -1713,6 +1718,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		OpenObserveLocalSetup:        true,
 		NodeAllocatedResources:       true,
 		GPUTelemetry:                 true,
+		GPUWorkspace:                 true,
 	}
 }
 

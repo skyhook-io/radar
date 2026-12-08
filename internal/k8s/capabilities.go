@@ -331,6 +331,8 @@ type FeatureCapabilities struct {
 	NodeAllocatedResources bool `json:"nodeAllocatedResources"`
 	// GET /api/prometheus/gpu/{cluster,nodes/{name},workloads/{kind}/{namespace}/{name}}.
 	GPUTelemetry bool `json:"gpuTelemetry"`
+	// GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads.
+	GPUWorkspace bool `json:"gpuWorkspace"`
 }
 
 // WorkloadWritePermissions records the permissions used by workload actions.

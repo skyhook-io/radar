@@ -19,13 +19,15 @@ export function isVgpuResourceKey(key: string): boolean {
 }
 
 // Broad GPU detection for badging/labeling: whole-GPU keys (nvidia.com/gpu,
-// amd.com/gpu, renamed nvidia.com/gpu.shared), NVIDIA MIG slices (including
-// .shared), Intel's gpu.intel.com family (i915/xe/millicores/memory.max/tiles),
-// and fractional/vGPU sharing keys (HAMi, Volcano vGPU, nvidia.com/gpumem*).
+// amd.com/gpu, renamed nvidia.com/gpu.shared, nvidia.com/vgpu), NVIDIA MIG
+// slices (including .shared), Intel's gpu.intel.com family
+// (i915/xe/millicores/memory.max/tiles), and fractional/vGPU sharing keys
+// (HAMi, Volcano vGPU, nvidia.com/gpumem*).
 export function isGpuResourceKey(key: string): boolean {
   return (
     key.endsWith('/gpu') ||
     key.endsWith('/gpu.shared') ||
+    key === 'nvidia.com/vgpu' ||
     key.startsWith('nvidia.com/mig-') ||
     key.startsWith('gpu.intel.com/') ||
     isVgpuResourceKey(key)
@@ -90,9 +92,11 @@ export function getAcceleratorSharingLabel(
   return undefined
 }
 
-// Count-like GPU keys only — values that mean "N devices/slices". Excludes
-// fractional dimensions (gpu.intel.com/millicores, memory.max, tiles) and
-// renamed /gpu.shared slots whose numbers would distort a device count.
+// Whole-GPU / MIG / Intel GPU device-count keys used by scalar Pod and Node
+// GPU columns. Excludes fractional dimensions (gpu.intel.com/millicores,
+// memory.max, tiles; nvidia.com/gpumem, gpucores) AND shared/vGPU keys
+// (*/gpu.shared, nvidia.com/vgpu) so scalar GPU columns never sum virtual
+// shares or vGPUs into whole-GPU device totals.
 export function isGpuCountKey(key: string): boolean {
   return (
     key.endsWith('/gpu') ||
@@ -100,6 +104,54 @@ export function isGpuCountKey(key: string): boolean {
     key === 'gpu.intel.com/i915' ||
     key === 'gpu.intel.com/xe'
   )
+}
+
+// GPU presence keys for cluster-level detection (e.g. CapacityCard) where
+// shared/vGPU keys also indicate GPU hardware without summing into whole GPUs.
+export function isGpuPresenceKey(key: string): boolean {
+  return isGpuCountKey(key) || key === 'nvidia.com/gpu.shared' || key === 'nvidia.com/vgpu'
+}
+
+const OTHER_ACCELERATOR_KEYS = new Set([
+  'aws.amazon.com/neuron',
+  'aws.amazon.com/neurondevice',
+  'aws.amazon.com/neuroncore',
+  'google.com/tpu',
+  'habana.ai/gaudi',
+])
+
+export function isOtherAcceleratorKey(key: string): boolean {
+  return OTHER_ACCELERATOR_KEYS.has(key)
+}
+
+export function isAcceleratorCountKey(key: string): boolean {
+  return isGpuPresenceKey(key) || isOtherAcceleratorKey(key)
+}
+
+export interface AcceleratorResourceEntry {
+  key: string
+  count: number
+  isGpu: boolean
+}
+
+export function getAcceleratorResourceSummary(
+  resources: Record<string, string | number> | undefined,
+): AcceleratorResourceEntry[] {
+  if (!resources) return []
+  const out: AcceleratorResourceEntry[] = []
+  for (const [key, raw] of Object.entries(resources)) {
+    if (!isAcceleratorCountKey(key)) continue
+    const count = asCount(raw)
+    if (count > 0) {
+      out.push({ key, count, isGpu: isGpuPresenceKey(key) })
+    }
+  }
+  out.sort((a, b) => {
+    if (a.isGpu !== b.isGpu) return a.isGpu ? -1 : 1
+    if (a.count !== b.count) return b.count - a.count
+    return a.key.localeCompare(b.key)
+  })
+  return out
 }
 
 // GPUs are canonically specified in limits only: the request defaults to the

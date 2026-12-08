@@ -6,6 +6,10 @@ import {
   getAcceleratorKindLabel,
   getAcceleratorSharingLabel,
   isGpuCountKey,
+  isGpuPresenceKey,
+  isOtherAcceleratorKey,
+  isAcceleratorCountKey,
+  getAcceleratorResourceSummary,
   getEffectiveResourceValue,
   getEffectiveResources,
   getPodGpuCount,
@@ -39,10 +43,32 @@ describe('isGpuCountKey', () => {
     expect(isGpuCountKey('gpu.intel.com/memory.max')).toBe(false)
     expect(isGpuCountKey('gpu.intel.com/tiles')).toBe(false)
   })
-  it('includes count-like keys', () => {
+  it('keeps scalar device-count keys separate from shared/vGPU virtual keys', () => {
     expect(isGpuCountKey('nvidia.com/gpu')).toBe(true)
     expect(isGpuCountKey('nvidia.com/mig-3g.20gb')).toBe(true)
     expect(isGpuCountKey('gpu.intel.com/i915')).toBe(true)
+    expect(isGpuCountKey('nvidia.com/gpu.shared')).toBe(false)
+    expect(isGpuCountKey('nvidia.com/vgpu')).toBe(false)
+    expect(isGpuPresenceKey('nvidia.com/gpu.shared')).toBe(true)
+    expect(isGpuPresenceKey('nvidia.com/vgpu')).toBe(true)
+  })
+})
+
+describe('non-GPU accelerators and resource summaries', () => {
+  it('recognizes Neuron, TPU, and Gaudi without feeding GPU count keys', () => {
+    for (const k of ['aws.amazon.com/neuron', 'aws.amazon.com/neurondevice', 'aws.amazon.com/neuroncore', 'google.com/tpu', 'habana.ai/gaudi']) {
+      expect(isOtherAcceleratorKey(k)).toBe(true)
+      expect(isGpuCountKey(k)).toBe(false)
+      expect(isAcceleratorCountKey(k)).toBe(true)
+    }
+  })
+  it('detects positive accelerator resources and ignores zero/CPU-only maps', () => {
+    expect(getAcceleratorResourceSummary({ cpu: '32', memory: '128Gi' }).length > 0).toBe(false)
+    expect(getAcceleratorResourceSummary({ cpu: '32', 'nvidia.com/gpu': '0' }).length > 0).toBe(false)
+    expect(getAcceleratorResourceSummary({ cpu: '32', 'nvidia.com/gpu': '4' }).length > 0).toBe(true)
+    expect(getAcceleratorResourceSummary({ 'nvidia.com/gpu.shared': '8' }).length > 0).toBe(true)
+    expect(getAcceleratorResourceSummary({ 'google.com/tpu': '4' }).length > 0).toBe(true)
+    expect(getAcceleratorResourceSummary({ 'google.com/tpu': '4', 'nvidia.com/gpu': '2' }).map(e => e.key)).toEqual(['nvidia.com/gpu', 'google.com/tpu'])
   })
 })
 
@@ -118,8 +144,17 @@ describe('getEffectiveResources', () => {
 })
 
 describe('getNodeGpuCount', () => {
-  it('sums allocatable count-like GPU keys', () => {
-    const node = { status: { allocatable: { 'nvidia.com/gpu': '8', cpu: '64' } } }
+  it('sums allocatable count-like GPU keys without adding shared/vGPU virtual shares', () => {
+    const node = {
+      status: {
+        allocatable: {
+          'nvidia.com/gpu': '8',
+          'nvidia.com/gpu.shared': '32',
+          'nvidia.com/vgpu': '16',
+          cpu: '64',
+        },
+      },
+    }
     expect(getNodeGpuCount(node)).toBe(8)
   })
   it('returns 0 without GPU keys', () => {

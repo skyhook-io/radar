@@ -607,20 +607,25 @@ type Issue struct {
 	// AffectedRefs are the resources a finding about another subject affects,
 	// all of them rather than the capped links a diagnostic fact shows.
 	// Related-issue lookup matches them; they are never serialized.
-	AffectedRefs  []Ref         `json:"-"`
-	Severity      Severity      `json:"severity"`
-	Source        Source        `json:"source"`
-	Category      Category      `json:"category"`
-	CategoryGroup CategoryGroup `json:"category_group"`
-	ID            string        `json:"id"`
-	GroupingScope Scope         `json:"grouping_scope"`
-	Kind          string        `json:"kind"`
-	Group         string        `json:"group,omitempty"`
-	Namespace     string        `json:"namespace,omitempty"`
-	Name          string        `json:"name"`
-	Reason        string        `json:"reason"`
-	Message       string        `json:"message,omitempty"`
-	RawMessage    string        `json:"raw_message,omitempty"`
+	AffectedRefs []Ref `json:"-"`
+	// DiagnosisSource names a secondary resource (e.g. a Pod's ReplicaSet)
+	// whose spec/template supplied Cause/Action/Hazard. Retained internally so
+	// memoized user-agnostic compositions can redact those fields at read time
+	// when the caller cannot read the source resource.
+	DiagnosisSource *Ref          `json:"-"`
+	Severity        Severity      `json:"severity"`
+	Source          Source        `json:"source"`
+	Category        Category      `json:"category"`
+	CategoryGroup   CategoryGroup `json:"category_group"`
+	ID              string        `json:"id"`
+	GroupingScope   Scope         `json:"grouping_scope"`
+	Kind            string        `json:"kind"`
+	Group           string        `json:"group,omitempty"`
+	Namespace       string        `json:"namespace,omitempty"`
+	Name            string        `json:"name"`
+	Reason          string        `json:"reason"`
+	Message         string        `json:"message,omitempty"`
+	RawMessage      string        `json:"raw_message,omitempty"`
 	// MessageSource is MessageSourceRadar when Message is Radar's own summary
 	// rather than text from Kubernetes or a controller, so a UI doesn't present
 	// it as raw output. A detector that sets it writes a Cause that stands on

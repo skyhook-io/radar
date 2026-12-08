@@ -436,9 +436,11 @@ export function isMetricsUnavailableError(error: unknown): boolean {
 export async function fetchJSON<T>(
   path: string,
   init?: RequestInit | AbortSignal,
+  baseOverride?: string,
 ): Promise<T> {
   const requestInit = init instanceof AbortSignal ? { signal: init } : init;
-  const response = await apiFetch(`${getApiBase()}${path}`, requestInit);
+  const base = baseOverride ?? getApiBase();
+  const response = await apiFetch(`${base}${path}`, requestInit);
   if (!response.ok) {
     const { body, unknownRoute } = await readErrorResponse(response);
     throw new ApiError(
