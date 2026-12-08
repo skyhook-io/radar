@@ -3,9 +3,12 @@ package server
 import (
 	"errors"
 	"log"
+	"net"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	utilnet "k8s.io/apimachinery/pkg/util/net"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -97,9 +100,23 @@ func (s *Server) writeSveltosProfilePauseError(w http.ResponseWriter, err error,
 		s.writeError(w, http.StatusConflict, sveltosProfileChanged)
 	case errors.Is(err, sveltosaction.ErrReadFailed):
 		log.Printf("[sveltos] Failed to read profile %s/%s: %v", sanitizeForLog(namespace), sanitizeForLog(name), err)
-		s.writeError(w, http.StatusServiceUnavailable, "could not read the profile")
+		if sveltosReadUnavailable(err) {
+			s.writeError(w, http.StatusServiceUnavailable, "could not read the profile")
+			return
+		}
+		s.writeError(w, http.StatusInternalServerError, "could not read the profile")
 	default:
 		log.Printf("[sveltos] Failed to patch profile %s/%s: %v", sanitizeForLog(namespace), sanitizeForLog(name), err)
 		s.writeError(w, http.StatusInternalServerError, "could not change the profile")
 	}
+}
+
+// sveltosReadUnavailable reports a read that failed because the API server
+// was unreachable or overloaded, which a retry can clear.
+func sveltosReadUnavailable(err error) bool {
+	if apierrors.IsServiceUnavailable(err) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) || apierrors.IsTooManyRequests(err) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) || utilnet.IsConnectionRefused(err) || utilnet.IsConnectionReset(err)
 }

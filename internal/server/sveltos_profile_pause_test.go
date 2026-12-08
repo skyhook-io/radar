@@ -189,6 +189,8 @@ func TestSveltosProfilePauseErrors(t *testing.T) {
 		{"forbidden to read", "get", apierrors.NewForbidden(resource, "platform", nil), 403},
 		{"conflict on read", "get", apierrors.NewConflict(resource, "platform", nil), 409},
 		{"connection failed", "get", apierrors.NewServiceUnavailable("apiserver restarting"), 503},
+		{"read timed out", "get", apierrors.NewTimeoutError("slow", 1), 503},
+		{"unexpected read failure", "get", apierrors.NewInternalError(errors.New("bad response")), 500},
 		{"edit racing the patch", "patch", apierrors.NewConflict(resource, "platform", nil), 409},
 		{"unexpected patch failure", "patch", errors.New("storage failure"), 500},
 	} {
