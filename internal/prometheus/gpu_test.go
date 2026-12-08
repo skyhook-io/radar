@@ -2048,8 +2048,8 @@ func TestGPU_SharingAttributionAndQuerySafety(t *testing.T) {
 		if d.FBUsedBytes != nil {
 			t.Fatalf("other Pod's FB leaked into pod-a summary: fbUsedBytes=%d", *d.FBUsedBytes)
 		}
-		if d.LastSampleTimestamp != now.Unix()-10 || !d.Fresh {
-			t.Fatalf("lastSampleTimestamp=%d fresh=%v, want merged timeline bound %d / true", d.LastSampleTimestamp, d.Fresh, now.Unix()-10)
+		if d.LastSampleTimestamp != now.Unix()-10 || d.Fresh || d.SampleAgeSeconds != 600 {
+			t.Fatalf("stale compute with fresh FB got lastTS=%d fresh=%v age=%v, want %d / false / 600", d.LastSampleTimestamp, d.Fresh, d.SampleAgeSeconds, now.Unix()-10)
 		}
 	})
 
@@ -2193,7 +2193,24 @@ func TestGPU_SharingAttributionAndQuerySafety(t *testing.T) {
 		}
 		batched := buildWorkloadDCGMQueries(dcgmMetricDevGPUUtil, "", "ml", manyPods)
 		if len(batched) != 3 {
-			t.Fatalf("expected fixed 50-pod POST batching to split 120 pods into 3 queries, got %d", len(batched))
+			t.Fatalf("expected 50-pod POST batching to split 120 short pods into 3 queries, got %d", len(batched))
+		}
+		longPods := make([]string, 0, 50)
+		for i := 0; i < 50; i++ {
+			name := fmt.Sprintf("gpu-training-worker-long-pod-name-%04d-%s", i, strings.Repeat("a", 41))
+			if len(name) != 80 {
+				t.Fatalf("expected 80-byte test pod name, got %d", len(name))
+			}
+			longPods = append(longPods, name)
+		}
+		longBatched := buildWorkloadDCGMQueries(dcgmMetricGREngineUtilRatio, "", "ml", longPods)
+		if len(longBatched) < 2 {
+			t.Fatalf("expected 50 x 80-byte pod names to split below prom.MaxWorkloadQueryBytes (%d), got %d query", prom.MaxWorkloadQueryBytes, len(longBatched))
+		}
+		for i, qStr := range longBatched {
+			if len(qStr) > prom.MaxWorkloadQueryBytes {
+				t.Fatalf("batch %d length %d exceeds prom.MaxWorkloadQueryBytes (%d)", i, len(qStr), prom.MaxWorkloadQueryBytes)
+			}
 		}
 	})
 

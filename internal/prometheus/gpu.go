@@ -282,8 +282,10 @@ type GPUDeviceTelemetry struct {
 	// merged compute/framebuffer timeline for this device.
 	LastSampleTimestamp  int64 `json:"lastSampleTimestamp"`
 	FirstSampleTimestamp int64 `json:"firstSampleTimestamp,omitempty"`
-	// SampleAgeSeconds is wall-clock EvaluatedAt minus LastSampleTimestamp (>= 0).
-	// On instant queries Prometheus returns the evaluation timestamp within its 5m lookback delta.
+	// SampleAgeSeconds is wall-clock EvaluatedAt minus the latest compute sample
+	// timestamp when ComputePercent != nil (falling back to LastSampleTimestamp
+	// when compute is absent), clamped >= 0. On instant queries Prometheus
+	// returns the evaluation timestamp within its 5m lookback delta.
 	SampleAgeSeconds float64 `json:"sampleAgeSeconds"`
 	// Fresh is true when SampleAgeSeconds <= 300s (gpuMaxFreshSampleAge).
 	Fresh bool `json:"fresh"`
@@ -751,15 +753,24 @@ func buildCuratedDCGMQueries(metric, scopeFilter string, target GPUTarget, podSc
 func buildWorkloadDCGMQueries(metric, scopeFilter, namespace string, pods []string) []string {
 	var queries []string
 	nsQuoted := strconv.Quote(namespace)
-	for i := 0; i < len(pods); i += gpuPodBatchSize {
-		batch := pods[i:min(i+gpuPodBatchSize, len(pods))]
+	buildBatch := func(batch []string) string {
 		podMatcher := labelRegexMatcher("pod", batch)
 		exportedPodMatcher := labelRegexMatcher("exported_pod", batch)
 		exportedBoth := vectorSelector(metric, withScope("exported_namespace="+nsQuoted+","+exportedPodMatcher, scopeFilter))
 		exportedPodDirectNS := vectorSelector(metric, withScope(`exported_namespace="",namespace=`+nsQuoted+","+exportedPodMatcher, scopeFilter))
 		exportedNSOnly := vectorSelector(metric, withScope(`exported_pod="",exported_namespace=`+nsQuoted+","+podMatcher, scopeFilter))
 		directBoth := vectorSelector(metric, withScope(`exported_pod="",exported_namespace="",namespace=`+nsQuoted+","+podMatcher, scopeFilter))
-		queries = append(queries, "("+exportedBoth+" or "+exportedPodDirectNS+" or "+exportedNSOnly+" or "+directBoth+")")
+		return "(" + exportedBoth + " or " + exportedPodDirectNS + " or " + exportedNSOnly + " or " + directBoth + ")"
+	}
+	for i := 0; i < len(pods); {
+		end := min(i+gpuPodBatchSize, len(pods))
+		expr := buildBatch(pods[i:end])
+		for end-i > 1 && len(expr) > prom.MaxWorkloadQueryBytes {
+			end = i + (end-i)/2
+			expr = buildBatch(pods[i:end])
+		}
+		queries = append(queries, expr)
+		i = end
 	}
 	return queries
 }
@@ -1039,8 +1050,9 @@ func buildGPUDeviceTelemetry(
 		devSchemas[sc] = true
 	}
 
+	var latestComputeTS int64
 	if len(computePts) > 0 {
-		latestComputeTS := maxMapKey(computePts)
+		latestComputeTS = maxMapKey(computePts)
 		latest := computePts[latestComputeTS]
 		v := latest.value
 		dev.ComputePercent = &v
@@ -1145,12 +1157,17 @@ func buildGPUDeviceTelemetry(
 	}
 
 	// Sample metadata & freshness (always evaluated against real wall-clock now,
-	// never against a coarse step-truncated range end). Note: Prometheus instant
-	// queries return the evaluation timestamp bounded by Prometheus's lookback
-	// delta (default 5m = gpuMaxFreshSampleAge).
+	// never against a coarse step-truncated range end). LastSampleTimestamp
+	// reflects the latest merged compute/FB timestamp, while SampleAgeSeconds
+	// and Fresh track the displayed compute reading when ComputePercent != nil
+	// so a newer FB sample cannot mark stale compute utilization as fresh.
 	dev.FirstSampleTimestamp = timestamps[0]
 	dev.LastSampleTimestamp = timestamps[len(timestamps)-1]
-	age := float64(nowUnix - dev.LastSampleTimestamp)
+	freshnessTS := dev.LastSampleTimestamp
+	if dev.ComputePercent != nil {
+		freshnessTS = latestComputeTS
+	}
+	age := float64(nowUnix - freshnessTS)
 	if age < 0 {
 		age = 0
 	}
