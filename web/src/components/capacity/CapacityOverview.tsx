@@ -342,11 +342,15 @@ export function CapacityOverview({
     kueueAwaiting?.declaredDemand,
   );
   const kueueReservedGpu = formatKueueGpuResources(
-    kueueAwaiting?.reservedUsage,
+    kueueAwaiting?.reservedQuota,
   );
-  const kueueLowerBound = kueueAdmission
-    ? kueueCoverageCertainty(kueueAdmission.workloadsCoverage) !== "exact"
-    : false;
+  const kueueCertainty = kueueAdmission
+    ? kueueAdmission.workloadsError
+      ? "unknown"
+      : (kueueAwaiting?.certainty ??
+        kueueCoverageCertainty(kueueAdmission.workloadsCoverage))
+    : "unknown";
+  const kueueLowerBound = kueueAdmission ? kueueCertainty !== "exact" : false;
   const kueueRejectedCount = kueueAdmission?.rejected?.count ?? 0;
   const kueueSubline = kueueAdmission
     ? kueueAdmission.workloadsError
@@ -355,7 +359,7 @@ export function CapacityOverview({
         ? kueueDeclaredGpu
           ? `Kueue · ${kueueAwaiting.declaredDemand?.certainty !== "exact" ? "≥" : ""}${kueueDeclaredGpu} declared`
           : kueueReservedGpu
-            ? `Kueue · ${kueueAwaiting.reservedUsage?.certainty !== "exact" ? "≥" : ""}${kueueReservedGpu} reserved`
+            ? `Kueue · ${kueueAwaiting.reservedQuota?.certainty !== "exact" ? "≥" : ""}${kueueReservedGpu} reserved`
             : "Kueue · awaiting admission"
         : kueueRejectedCount > 0
           ? `Kueue · ${kueueLowerBound ? "≥" : ""}${kueueRejectedCount} ${kueueRejectedCount === 1 ? "check" : "checks"} rejected`
@@ -519,11 +523,7 @@ export function CapacityOverview({
                 : kueueAwaiting.count
             }
             sub={kueueSubline}
-            certainty={
-              kueueAdmission.workloadsError
-                ? "unknown"
-                : kueueCoverageCertainty(kueueAdmission.workloadsCoverage)
-            }
+            certainty={kueueCertainty}
             certaintyTitle={kueueCoverageSummary(
               kueueAdmission.workloadsCoverage,
               kueueAdmission.workloadsError,

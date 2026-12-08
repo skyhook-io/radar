@@ -2,6 +2,7 @@ package capacity
 
 import (
 	"cmp"
+	"math/big"
 	"slices"
 	"strings"
 	"time"
@@ -58,10 +59,6 @@ type KueueAdmissionInput struct {
 	// above the Pod's immediate controller, plus chainComplete=true only when
 	// traversal proved the final controller has no further owner.
 	ResolvePodOwners func(*corev1.Pod) (ancestors []KueuePodOwner, chainComplete bool)
-
-	MaxAwaitingWorkloads        int
-	MaxSeparatedWorkloads       int
-	MaxAdmittedPendingWorkloads int
 }
 
 type reasonKey struct {
@@ -102,10 +99,10 @@ type admittedWorkloadEntry struct {
 	pendingPods     []*corev1.Pod
 }
 
-// IsCapacityPendingPod is the single predicate shared across Capacity's
+// isCapacityPendingPod is the single predicate shared across Capacity's
 // PendingPodCount, AccountResources.PendingRequests, and Kueue's
 // AdmittedWithPendingPods join so all three count the exact same Pod population.
-func IsCapacityPendingPod(pod *corev1.Pod) bool {
+func isCapacityPendingPod(pod *corev1.Pod) bool {
 	return pod != nil &&
 		pod.Spec.NodeName == "" &&
 		!isTerminal(pod) &&
@@ -124,11 +121,17 @@ func isKueueAdmissionCheckRejected(admission resourcecontext.KueueAdmissionState
 // as BuildKueueAdmissionOverview without reading LocalQueues or joining Pods.
 func BuildKueueAdmissionDemandSummary(input KueueAdmissionInput) capacityapi.KueueAdmissionDemandSummary {
 	out := capacityapi.KueueAdmissionDemandSummary{
+		Certainty:         capacityapi.CertaintyUnknown,
 		WorkloadsCoverage: input.WorkloadsCoverage,
 		WorkloadsError:    input.WorkloadsError,
 	}
 	if input.WorkloadsError != nil || input.WorkloadsCoverage == nil {
 		return out
+	}
+	if isResourceCoverageClusterExact(input.WorkloadsCoverage) {
+		out.Certainty = capacityapi.CertaintyExact
+	} else {
+		out.Certainty = capacityapi.CertaintyLowerBound
 	}
 	seen := make(map[string]bool, len(input.Workloads))
 	count := 0
@@ -160,12 +163,12 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 	if input.GeneratedAt.IsZero() {
 		input.GeneratedAt = time.Now().UTC()
 	}
-	limits := normalizeKueueLimits(input)
-	out := capacityapi.NewKueueAdmissionOverview()
-	out.WorkloadsCoverage = input.WorkloadsCoverage
-	out.WorkloadsError = input.WorkloadsError
-	out.LocalQueuesError = input.LocalQueuesError
-	out.SubmissionUnresolved = input.SubmissionUnresolved
+	out := capacityapi.KueueAdmissionOverview{
+		WorkloadsCoverage:    input.WorkloadsCoverage,
+		WorkloadsError:       input.WorkloadsError,
+		LocalQueuesError:     input.LocalQueuesError,
+		SubmissionUnresolved: input.SubmissionUnresolved,
+	}
 
 	if input.WorkloadsError != nil || input.WorkloadsCoverage == nil {
 		return out
@@ -178,13 +181,17 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 	}
 
 	awaiting := capacityapi.NewKueueAwaitingSummary()
+	awaiting.Certainty = baseCertainty
 	rejected := capacityapi.NewKueueSeparatedWorkloadsSummary()
+	rejected.Certainty = baseCertainty
 	deactivated := capacityapi.NewKueueSeparatedWorkloadsSummary()
+	deactivated.Certainty = baseCertainty
 
 	awaitingReasons := map[reasonKey]*reasonAccumulator{}
 	rejectedReasons := map[reasonKey]*reasonAccumulator{}
 	deactivatedReasons := map[reasonKey]*reasonAccumulator{}
 
+	unreservedAwaitingCount := 0
 	awaitingDeclared := corev1.ResourceList{}
 	awaitingDeclaredComplete := true
 	awaitingReserved := corev1.ResourceList{}
@@ -235,7 +242,7 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 			})
 
 		case classified.Phase == resourcecontext.KueuePhaseAdmitted:
-			reserved, reservedKnown := workloadReservedUsage(w)
+			reserved, reservedKnown := workloadReservedQuota(w)
 			prStatus := workloadPodsReadyStatus(w)
 			admittedEntries = append(admittedEntries, &admittedWorkloadEntry{
 				workload:        w,
@@ -291,28 +298,32 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 
 			if classified.Phase == resourcecontext.KueuePhaseQuotaReserved {
 				awaiting.QuotaReservedCount++
-				reserved, reservedKnown := workloadReservedUsage(w)
+				reserved, reservedKnown := workloadReservedQuota(w)
 				if !reservedKnown {
 					awaitingReservedComplete = false
 				}
 				if len(reserved) > 0 {
 					addResources(awaitingReserved, reserved)
+				}
+				if len(reserved) > 0 || !reservedKnown {
 					rowCertainty := capacityapi.CertaintyExact
 					if !reservedKnown {
 						rowCertainty = capacityapi.CertaintyLowerBound
 					}
 					obs := QuantityObservation(reserved, rowCertainty, capacityapi.GranularityAggregate, input.GeneratedAt, "kueue.workloads.status.admission.podSetAssignments")
-					row.ReservedUsage = &obs
+					row.ReservedQuota = &obs
 				}
 				accumulateReason(awaitingReasons, admission.State, admission.Attention, admission.Stale, fact, false, nil, false, true, reserved, reservedKnown, reasonQueue)
 			} else {
-				awaiting.PendingCount++
+				unreservedAwaitingCount++
 				declared, declaredKnown := workloadDeclaredRequests(w)
 				if !declaredKnown {
 					awaitingDeclaredComplete = false
 				}
 				if len(declared) > 0 {
 					addResources(awaitingDeclared, declared)
+				}
+				if len(declared) > 0 || !declaredKnown {
 					rowCertainty := capacityapi.CertaintyExact
 					if !declaredKnown {
 						rowCertainty = capacityapi.CertaintyLowerBound
@@ -326,7 +337,7 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 		}
 	}
 
-	if awaiting.PendingCount > 0 && (len(awaitingDeclared) > 0 || !awaitingDeclaredComplete) {
+	if unreservedAwaitingCount > 0 && (len(awaitingDeclared) > 0 || !awaitingDeclaredComplete) {
 		certainty := baseCertainty
 		if !awaitingDeclaredComplete {
 			certainty = capacityapi.CertaintyLowerBound
@@ -340,47 +351,27 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 			certainty = capacityapi.CertaintyLowerBound
 		}
 		obs := QuantityObservation(awaitingReserved, certainty, capacityapi.GranularityAggregate, input.GeneratedAt, "kueue.workloads.status.admission.podSetAssignments")
-		awaiting.ReservedUsage = &obs
+		awaiting.ReservedQuota = &obs
 	}
 
 	awaiting.ByReason = finalizeReasonBuckets(awaitingReasons, baseCertainty, input.GeneratedAt)
-	awaiting.Workloads, awaiting.WorkloadsMeta = sortAndBoundWorkloads(awaitingRows, limits.awaitingWorkloads)
+	awaiting.Workloads, awaiting.WorkloadsMeta = sortAndBoundWorkloads(awaitingRows, defaultKueueAwaitingWorkloadLimit)
 	out.Awaiting = &awaiting
 
 	rejected.ByReason = finalizeReasonBuckets(rejectedReasons, baseCertainty, input.GeneratedAt)
-	rejected.Workloads, rejected.WorkloadsMeta = sortAndBoundWorkloads(rejectedRows, limits.separatedWorkloads)
+	rejected.Workloads, rejected.WorkloadsMeta = sortAndBoundWorkloads(rejectedRows, defaultKueueSeparatedWorkloadLimit)
 	out.Rejected = &rejected
 
 	deactivated.ByReason = finalizeReasonBuckets(deactivatedReasons, baseCertainty, input.GeneratedAt)
-	deactivated.Workloads, deactivated.WorkloadsMeta = sortAndBoundWorkloads(deactivatedRows, limits.separatedWorkloads)
+	deactivated.Workloads, deactivated.WorkloadsMeta = sortAndBoundWorkloads(deactivatedRows, defaultKueueSeparatedWorkloadLimit)
 	out.Deactivated = &deactivated
 
 	if input.PodsObserved {
-		admittedSummary := buildAdmittedPendingPodsSummary(admittedEntries, input, workloadsExact, limits.admittedWorkloads)
+		admittedSummary := buildAdmittedPendingPodsSummary(admittedEntries, input, workloadsExact, defaultKueueAdmittedWorkloadLimit)
 		out.AdmittedWithPendingPods = &admittedSummary
 	}
 
 	return out
-}
-
-type kueueLimits struct {
-	awaitingWorkloads  int
-	separatedWorkloads int
-	admittedWorkloads  int
-}
-
-func normalizeKueueLimits(input KueueAdmissionInput) kueueLimits {
-	pick := func(v, def int) int {
-		if v > 0 {
-			return v
-		}
-		return def
-	}
-	return kueueLimits{
-		awaitingWorkloads:  pick(input.MaxAwaitingWorkloads, defaultKueueAwaitingWorkloadLimit),
-		separatedWorkloads: pick(input.MaxSeparatedWorkloads, defaultKueueSeparatedWorkloadLimit),
-		admittedWorkloads:  pick(input.MaxAdmittedPendingWorkloads, defaultKueueAdmittedWorkloadLimit),
-	}
 }
 
 func sortedNonNilWorkloads(workloads []*unstructured.Unstructured) []*unstructured.Unstructured {
@@ -643,7 +634,7 @@ func finalizeReasonBuckets(buckets map[reasonKey]*reasonAccumulator, baseCertain
 				certainty = capacityapi.CertaintyLowerBound
 			}
 			obs := QuantityObservation(acc.reserved, certainty, capacityapi.GranularityAggregate, generatedAt, "kueue.workloads.status.admission.podSetAssignments")
-			bucket.ReservedUsage = &obs
+			bucket.ReservedQuota = &obs
 		}
 		out = append(out, bucket)
 	}
@@ -787,7 +778,7 @@ func buildAdmittedPendingPodsSummary(
 	seenPods := make(map[string]bool, len(input.Pods))
 	incompleteJoin := false
 	for _, pod := range input.Pods {
-		if !IsCapacityPendingPod(pod) {
+		if !isCapacityPendingPod(pod) {
 			continue
 		}
 		// Kueue Workloads and their Pods always live in the same namespace, so
@@ -862,12 +853,14 @@ func buildAdmittedPendingPodsSummary(
 		}
 		if len(entry.reserved) > 0 {
 			addResources(totalReserved, entry.reserved)
+		}
+		if len(entry.reserved) > 0 || !entry.reservedKnown {
 			rowResCertainty := capacityapi.CertaintyExact
 			if !entry.reservedKnown {
 				rowResCertainty = capacityapi.CertaintyLowerBound
 			}
 			obs := QuantityObservation(entry.reserved, rowResCertainty, capacityapi.GranularityAggregate, input.GeneratedAt, "kueue.workloads.status.admission.podSetAssignments")
-			row.ReservedUsage = &obs
+			row.ReservedQuota = &obs
 		}
 		if !entry.reservedKnown {
 			allReservedKnown = false
@@ -886,7 +879,7 @@ func buildAdmittedPendingPodsSummary(
 				resCertainty = capacityapi.CertaintyLowerBound
 			}
 			obs := QuantityObservation(totalReserved, resCertainty, capacityapi.GranularityAggregate, input.GeneratedAt, "kueue.workloads.status.admission.podSetAssignments")
-			summary.ReservedUsage = &obs
+			summary.ReservedQuota = &obs
 		}
 	}
 
@@ -1047,13 +1040,13 @@ func applyContainerLimitRequestDefaults(spec *corev1.PodSpec) {
 	fill(spec.InitContainers)
 }
 
-// workloadReservedUsage sums Kueue's status.admission.podSetAssignments[].resourceUsage
+// workloadReservedQuota sums Kueue's status.admission.podSetAssignments[].resourceUsage
 // (each entry carries the podSet total for its admitted count), accounting for
 // partial admission + status.reclaimablePods (effective count is
 // min(admittedCount, specCount - reclaimable), with omitted assignment count
 // defaulting to spec.podSets[].count per Kueue's API contract) and treating
 // omitted resourceUsage on a flavor-free podSet assignment as zero.
-func workloadReservedUsage(w *unstructured.Unstructured) (corev1.ResourceList, bool) {
+func workloadReservedQuota(w *unstructured.Unstructured) (corev1.ResourceList, bool) {
 	rawAssignments, found, _ := unstructured.NestedSlice(w.Object, "status", "admission", "podSetAssignments")
 	if !found || len(rawAssignments) == 0 {
 		return nil, false
@@ -1185,25 +1178,55 @@ func parseUnstructuredInt64(raw any) (int64, bool) {
 	return 0, false
 }
 
-// scaleResourceListExact scales each resource quantity by num/den using exact
-// integer division when divisible; if any quantity is not evenly divisible, it
-// adds the integer floor and reports exact=false so certainty drops to lower_bound.
+// scaleResourceListExact scales each resource quantity by num/den using
+// arbitrary-precision arithmetic (avoiding int64 overflow on large memory
+// values) and milli-precision for CPU or already-fractional quantities so e.g.
+// reclaiming 1 of 2 Pods from a 3-CPU reservation yields 1500m (1.5 CPU) exact.
+// If any quantity is not evenly divisible at its precision, it stores the floor
+// and reports exact=false so certainty drops to lower_bound.
 func scaleResourceListExact(src corev1.ResourceList, num, den int64) (corev1.ResourceList, bool) {
 	out := corev1.ResourceList{}
 	exact := true
+	bigNum := big.NewInt(num)
+	bigDen := big.NewInt(den)
+	bigThousand := big.NewInt(1000)
+
 	for name, q := range src {
-		if q.MilliValue()%1000 == 0 {
-			v := q.Value()
-			if (v*num)%den != 0 {
-				exact = false
+		wholeVal := q.Value()
+		isWhole := q.Cmp(*resource.NewQuantity(wholeVal, q.Format)) == 0
+		if isWhole {
+			prod := new(big.Int).Mul(big.NewInt(wholeVal), bigNum)
+			quo, rem := new(big.Int).QuoRem(prod, bigDen, new(big.Int))
+			if rem.Sign() == 0 && quo.IsInt64() {
+				out[name] = *resource.NewQuantity(quo.Int64(), q.Format)
+				continue
 			}
-			out[name] = *resource.NewQuantity((v*num)/den, q.Format)
-		} else {
-			mv := q.MilliValue()
-			if (mv*num)%den != 0 {
-				exact = false
+			if name == corev1.ResourceCPU {
+				prodMilli := new(big.Int).Mul(prod, bigThousand)
+				quoM, remM := new(big.Int).QuoRem(prodMilli, bigDen, new(big.Int))
+				if remM.Sign() != 0 || !quoM.IsInt64() {
+					exact = false
+				}
+				if quoM.IsInt64() {
+					out[name] = *resource.NewMilliQuantity(quoM.Int64(), q.Format)
+				}
+				continue
 			}
-			out[name] = *resource.NewMilliQuantity((mv*num)/den, q.Format)
+			exact = false
+			if quo.IsInt64() {
+				out[name] = *resource.NewQuantity(quo.Int64(), q.Format)
+			}
+			continue
+		}
+
+		mv := q.MilliValue()
+		prod := new(big.Int).Mul(big.NewInt(mv), bigNum)
+		quo, rem := new(big.Int).QuoRem(prod, bigDen, new(big.Int))
+		if rem.Sign() != 0 || !quo.IsInt64() {
+			exact = false
+		}
+		if quo.IsInt64() {
+			out[name] = *resource.NewMilliQuantity(quo.Int64(), q.Format)
 		}
 	}
 	return out, exact

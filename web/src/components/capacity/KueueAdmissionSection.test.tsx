@@ -55,11 +55,11 @@ function sampleOverview(
   return {
     workloadsCoverage: completeCoverage,
     awaiting: {
+      certainty: "exact",
       count: 3,
-      pendingCount: 2,
       quotaReservedCount: 1,
       declaredDemand: qty({ "nvidia.com/gpu": "16", cpu: "8" }),
-      reservedUsage: qty({ "nvidia.com/gpu": "4", cpu: "2" }),
+      reservedQuota: qty({ "nvidia.com/gpu": "4", cpu: "2" }),
       byReason: [
         {
           state: "insufficient_quota",
@@ -75,7 +75,7 @@ function sampleOverview(
           attention: "waiting",
           count: 1,
           sampleMessage: "waiting for provisioning request",
-          reservedUsage: qty({ "nvidia.com/gpu": "4", cpu: "2" }),
+          reservedQuota: qty({ "nvidia.com/gpu": "4", cpu: "2" }),
           queues: [refId("ClusterQueue", "gpu-night-819-busy")],
           queuesMeta: { total: 1, returned: 1, truncated: false },
         },
@@ -104,6 +104,7 @@ function sampleOverview(
       workloadsMeta: { total: 3, returned: 1, truncated: true },
     },
     rejected: {
+      certainty: "exact",
       count: 1,
       byReason: [
         {
@@ -137,6 +138,7 @@ function sampleOverview(
       workloadsMeta: { total: 1, returned: 1, truncated: false },
     },
     deactivated: {
+      certainty: "exact",
       count: 2,
       byReason: [
         {
@@ -174,14 +176,14 @@ function sampleOverview(
       workloadCount: 1,
       pendingPodCount: 2,
       pendingPodRequests: qty({ "nvidia.com/gpu": "8" }),
-      reservedUsage: qty({ "nvidia.com/gpu": "16" }),
+      reservedQuota: qty({ "nvidia.com/gpu": "16" }),
       workloads: [
         {
           workload: refId("Workload", "jobset-pretrain", "ml-research"),
           clusterQueue: refId("ClusterQueue", "demo-gpu-training"),
           pendingPodCount: 2,
           pendingPodRequests: qty({ "nvidia.com/gpu": "8" }),
-          reservedUsage: qty({ "nvidia.com/gpu": "16" }),
+          reservedQuota: qty({ "nvidia.com/gpu": "16" }),
           podsReadyStatus: "False",
         },
       ],
@@ -235,8 +237,8 @@ describe("KueueAdmissionCard", () => {
     }));
     const overview = sampleOverview({
       awaiting: {
+        certainty: "exact",
         count: 372,
-        pendingCount: 372,
         quotaReservedCount: 0,
         declaredDemand: qty({ "nvidia.com/gpu": "2976" }),
         byReason: manyReasons,
@@ -304,6 +306,18 @@ describe("KueueAdmissionCard", () => {
       <KueueAdmissionCard
         overview={sampleOverview({
           workloadsCoverage: partialCov,
+          awaiting: {
+            ...sampleOverview().awaiting!,
+            certainty: "lower_bound",
+          },
+          rejected: {
+            ...sampleOverview().rejected!,
+            certainty: "lower_bound",
+          },
+          deactivated: {
+            ...sampleOverview().deactivated!,
+            certainty: "lower_bound",
+          },
           admittedWithPendingPods: undefined,
         })}
         onOpenResource={vi.fn()}
@@ -351,8 +365,8 @@ describe("KueueAdmissionCard", () => {
   it("renders non-existent LocalQueues as plain text rather than broken drawer links", () => {
     const overview = sampleOverview({
       awaiting: {
+        certainty: "exact",
         count: 1,
-        pendingCount: 1,
         quotaReservedCount: 0,
         byReason: [
           {
@@ -393,20 +407,22 @@ describe("KueueAdmissionCard", () => {
       <KueueAdmissionCard
         overview={sampleOverview({
           awaiting: {
+            certainty: "exact",
             count: 0,
-            pendingCount: 0,
             quotaReservedCount: 0,
             byReason: [],
             workloads: [],
             workloadsMeta: { total: 0, returned: 0, truncated: false },
           },
           rejected: {
+            certainty: "exact",
             count: 0,
             byReason: [],
             workloads: [],
             workloadsMeta: { total: 0, returned: 0, truncated: false },
           },
           deactivated: {
+            certainty: "exact",
             count: 0,
             byReason: [],
             workloads: [],
@@ -470,20 +486,22 @@ describe("KueueAdmissionCard", () => {
       <KueueAdmissionCard
         overview={sampleOverview({
           awaiting: {
+            certainty: "exact",
             count: 0,
-            pendingCount: 0,
             quotaReservedCount: 0,
             byReason: [],
             workloads: [],
             workloadsMeta: { total: 0, returned: 0, truncated: false },
           },
           rejected: {
+            certainty: "exact",
             count: 0,
             byReason: [],
             workloads: [],
             workloadsMeta: { total: 0, returned: 0, truncated: false },
           },
           deactivated: {
+            certainty: "exact",
             count: 0,
             byReason: [],
             workloads: [],
@@ -522,8 +540,8 @@ describe("KueueAdmissionCard", () => {
       <KueueAdmissionCard
         overview={sampleOverview({
           awaiting: {
+            certainty: "exact",
             count: 2,
-            pendingCount: 2,
             quotaReservedCount: 0,
             byReason: [
               {
@@ -558,20 +576,22 @@ describe("KueueAdmissionCard", () => {
         overview={sampleOverview({
           workloadsCoverage: partialCov,
           awaiting: {
+            certainty: "lower_bound",
             count: 0,
-            pendingCount: 0,
             quotaReservedCount: 0,
             byReason: [],
             workloads: [],
             workloadsMeta: { total: 0, returned: 0, truncated: false },
           },
           rejected: {
+            certainty: "lower_bound",
             count: 0,
             byReason: [],
             workloads: [],
             workloadsMeta: { total: 0, returned: 0, truncated: false },
           },
           deactivated: {
+            certainty: "lower_bound",
             count: 0,
             byReason: [],
             workloads: [],
@@ -582,5 +602,83 @@ describe("KueueAdmissionCard", () => {
       />,
     ).replaceAll("<!-- -->", "");
     expect(partialZeroHtml).toContain("None observed awaiting");
+  });
+
+  it("renders certainty and Incomplete for partial/empty observations and avoids linking confirmed-missing LocalQueues", () => {
+    const overview = sampleOverview({
+      awaiting: {
+        certainty: "exact",
+        count: 1,
+        quotaReservedCount: 0,
+        declaredDemand: qty({}, "lower_bound"),
+        byReason: [
+          {
+            state: "unknown",
+            attention: "unknown",
+            count: 1,
+            declaredDemand: qty({}, "lower_bound"),
+            queues: [
+              // Namespace read succeeded, LocalQueue absent -> no uid or apiVersion.
+              { ref: { group: "kueue.x-k8s.io", kind: "LocalQueue", namespace: "team-a", name: "missing-lq" } },
+            ],
+            queuesMeta: { total: 1, returned: 1, truncated: false },
+          },
+        ],
+        workloads: [
+          {
+            workload: refId("Workload", "wl-partial", "team-a"),
+            phase: "pending",
+            admission: { state: "unknown", attention: "unknown" },
+            localQueue: {
+              ref: { group: "kueue.x-k8s.io", kind: "LocalQueue", namespace: "team-a", name: "missing-lq" },
+            },
+            declaredDemand: qty({ "nvidia.com/gpu": "4" }, "lower_bound"),
+            createdAt: asOf,
+          },
+        ],
+        workloadsMeta: { total: 1, returned: 1, truncated: false },
+      },
+    });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <KueueAdmissionCard overview={overview} onOpenResource={vi.fn()} />,
+      );
+    });
+
+    expect(container.textContent).toContain("Incomplete");
+    expect(container.textContent).toContain("≥");
+    expect(container.textContent).toContain("team-a/missing-lq");
+    expect(
+      Array.from(container.querySelectorAll("th")).some(
+        (th) => th.textContent === "Queues",
+      ),
+    ).toBe(true);
+    const missingButton = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent?.includes("missing-lq"),
+    );
+    expect(missingButton).toBeUndefined();
+
+    // Expand workloads preview to verify row certainty glyph on partial declaredDemand.
+    const inspectBtn = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent?.includes("Inspect awaiting Workloads"),
+    );
+    expect(inspectBtn).toBeTruthy();
+    act(() => {
+      inspectBtn!.click();
+    });
+    expect(container.textContent).toContain("4 GPUs");
+    expect(
+      Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("missing-lq"),
+      ),
+    ).toBeUndefined();
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
   });
 });

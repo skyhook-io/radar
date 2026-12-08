@@ -199,10 +199,42 @@ function ResourceLinkButton({
 }
 
 /**
+ * Returns true when a LocalQueue reference was disproved to exist — either via
+ * Kueue's own `local_queue_missing` classification or because LocalQueues in
+ * that namespace were read completely and the queue was absent (so neither
+ * `uid` nor `apiVersion` was populated). Keeps links clickable whenever
+ * LocalQueues were unread or the queue was observed to exist.
+ */
+function isLocalQueueConfirmedMissing(
+  queue: CapacityResourceIdentity,
+  overview: CapacityKueueAdmissionOverview,
+  state?: string,
+): boolean {
+  if (queue.ref.kind !== "LocalQueue") return false;
+  if (state === "local_queue_missing") return true;
+  if (queue.uid || queue.apiVersion) return false;
+  if (overview.localQueuesError) return false;
+  const unresolved = overview.submissionUnresolved;
+  if (unresolved) {
+    if (unresolved.extent === "all") return false;
+    const ns = queue.ref.namespace;
+    if (!ns) return false;
+    if (
+      unresolved.names?.includes(ns) ||
+      unresolved.count === undefined ||
+      (unresolved.names?.length ?? 0) < unresolved.count
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
  * Full key-aware resource breakdown for tooltips (preserving explicit GPU
  * resource keys instead of collapsing every GPU key to "gpu N").
  */
-export function formatKueueAllResources(
+function formatKueueAllResources(
   observation?: CapacityQuantityObservation,
   max = 6,
 ): string | null {
@@ -240,6 +272,17 @@ function DemandCell({
 }) {
   const formatted = formatKueueResourceDemand(observation);
   if (!formatted) {
+    if (observation && observation.certainty !== "exact") {
+      return (
+        <span className="inline-flex items-center gap-1 text-xs text-theme-text-tertiary">
+          <span>Incomplete</span>
+          <CertaintyGlyph
+            certainty={observation.certainty}
+            title="Resource requests were incomplete or could not be parsed; value is a lower bound."
+          />
+        </span>
+      );
+    }
     return <span className="text-xs text-theme-text-tertiary">—</span>;
   }
   const fullText = formatKueueAllResources(observation, 6);
@@ -306,7 +349,13 @@ export function KueueAdmissionCard({
   const [showAdmitted, setShowAdmitted] = useState(false);
   const disclosureBaseId = useId();
 
-  const certainty = kueueCoverageCertainty(overview.workloadsCoverage);
+  const awaiting = overview.awaiting;
+  const rejected = overview.rejected;
+  const deactivated = overview.deactivated;
+  const admittedPending = overview.admittedWithPendingPods;
+
+  const certainty =
+    awaiting?.certainty ?? kueueCoverageCertainty(overview.workloadsCoverage);
   const lowerBound = certainty !== "exact";
   const countLabel = (n: number) => boundedCountLabel(n, lowerBound);
 
@@ -339,11 +388,6 @@ export function KueueAdmissionCard({
     if (unresolved) list.push(unresolved);
     return list;
   }, [overview]);
-
-  const awaiting = overview.awaiting;
-  const rejected = overview.rejected;
-  const deactivated = overview.deactivated;
-  const admittedPending = overview.admittedWithPendingPods;
 
   if (overview.workloadsError || !awaiting) {
     return (
@@ -388,7 +432,17 @@ export function KueueAdmissionCard({
   const hiddenReasonCount = awaiting.byReason.length - visibleReasons.length;
 
   const declaredSummary = formatKueueResourceDemand(awaiting.declaredDemand);
-  const reservedSummary = formatKueueResourceDemand(awaiting.reservedUsage);
+  const reservedSummary = formatKueueResourceDemand(awaiting.reservedQuota);
+  const showDeclaredHeader =
+    Boolean(declaredSummary) ||
+    Boolean(
+      awaiting.declaredDemand && awaiting.declaredDemand.certainty !== "exact",
+    );
+  const showReservedHeader =
+    Boolean(reservedSummary) ||
+    Boolean(
+      awaiting.reservedQuota && awaiting.reservedQuota.certainty !== "exact",
+    );
 
   return (
     <div ref={sectionRef} className="scroll-mt-4">
@@ -413,10 +467,10 @@ export function KueueAdmissionCard({
                 />
               )}
             </span>
-            {declaredSummary && (
+            {showDeclaredHeader && (
               <WithTooltip
                 tip={
-                  declaredSummary.isGpu
+                  declaredSummary?.isGpu
                     ? `Total declared across awaiting Workloads: ${formatKueueAllResources(awaiting.declaredDemand, 6)}`
                     : undefined
                 }
@@ -424,9 +478,15 @@ export function KueueAdmissionCard({
                 <span className="inline-flex items-center gap-1">
                   <span>
                     Declared:{" "}
-                    <span className="font-mono text-theme-text-primary">
-                      {declaredSummary.text}
-                    </span>
+                    {declaredSummary ? (
+                      <span className="font-mono text-theme-text-primary">
+                        {declaredSummary.text}
+                      </span>
+                    ) : (
+                      <span className="text-theme-text-tertiary">
+                        Incomplete
+                      </span>
+                    )}
                   </span>
                   {awaiting.declaredDemand &&
                     awaiting.declaredDemand.certainty !== "exact" && (
@@ -437,25 +497,31 @@ export function KueueAdmissionCard({
                 </span>
               </WithTooltip>
             )}
-            {reservedSummary && (
+            {showReservedHeader && (
               <WithTooltip
                 tip={
-                  reservedSummary.isGpu
-                    ? `Total reserved across awaiting Workloads: ${formatKueueAllResources(awaiting.reservedUsage, 6)}`
+                  reservedSummary?.isGpu
+                    ? `Total reserved across awaiting Workloads: ${formatKueueAllResources(awaiting.reservedQuota, 6)}`
                     : undefined
                 }
               >
                 <span className="inline-flex items-center gap-1">
                   <span>
                     Reserved:{" "}
-                    <span className="font-mono text-theme-text-primary">
-                      {reservedSummary.text}
-                    </span>
+                    {reservedSummary ? (
+                      <span className="font-mono text-theme-text-primary">
+                        {reservedSummary.text}
+                      </span>
+                    ) : (
+                      <span className="text-theme-text-tertiary">
+                        Incomplete
+                      </span>
+                    )}
                   </span>
-                  {awaiting.reservedUsage &&
-                    awaiting.reservedUsage.certainty !== "exact" && (
+                  {awaiting.reservedQuota &&
+                    awaiting.reservedQuota.certainty !== "exact" && (
                       <CertaintyGlyph
-                        certainty={awaiting.reservedUsage.certainty}
+                        certainty={awaiting.reservedQuota.certainty}
                       />
                     )}
                 </span>
@@ -485,7 +551,7 @@ export function KueueAdmissionCard({
             detail={
               lowerBound
                 ? "Additional Workloads may exist in namespaces Radar could not read."
-                : "Every observed Kueue Workload is either admitted with no Pending Pods, or finished."
+                : "No Workloads are actively awaiting admission, rejected, deactivated, or admitted with Pending Pods."
             }
           />
         ) : (
@@ -507,7 +573,7 @@ export function KueueAdmissionCard({
                         <th className={TH}>Workloads</th>
                         <th className={TH}>Declared demand</th>
                         <th className={TH}>Reserved quota</th>
-                        <th className={TH}>ClusterQueues</th>
+                        <th className={TH}>Queues</th>
                       </tr>
                     </thead>
                     <tbody className={TBODY}>
@@ -515,6 +581,7 @@ export function KueueAdmissionCard({
                         <ReasonRow
                           key={`${bucket.state}:${bucket.attention}:${bucket.stale ? "stale" : "fresh"}`}
                           bucket={bucket}
+                          overview={overview}
                           lowerBound={lowerBound}
                           onOpenResource={onOpenResource}
                         />
@@ -593,6 +660,7 @@ export function KueueAdmissionCard({
                               <AwaitingWorkloadRow
                                 key={`${wl.workload.ref.namespace}/${wl.workload.ref.name}`}
                                 row={wl}
+                                overview={overview}
                                 onOpenResource={onOpenResource}
                               />
                             ))}
@@ -656,7 +724,8 @@ export function KueueAdmissionCard({
                         <SeparatedWorkloadsTable
                           rows={rejected.workloads}
                           meta={rejected.workloadsMeta}
-                          lowerBound={lowerBound}
+                          overview={overview}
+                          lowerBound={rejected.certainty !== "exact"}
                           label="AdmissionCheck-rejected"
                           onOpenResource={onOpenResource}
                         />
@@ -689,7 +758,8 @@ export function KueueAdmissionCard({
                         <SeparatedWorkloadsTable
                           rows={deactivated.workloads}
                           meta={deactivated.workloadsMeta}
-                          lowerBound={lowerBound}
+                          overview={overview}
+                          lowerBound={deactivated.certainty !== "exact"}
                           label="deactivated or on-hold"
                           onOpenResource={onOpenResource}
                         />
@@ -784,11 +854,11 @@ export function KueueAdmissionCard({
                               />
                             </span>
                           )}
-                          {admittedPending.reservedUsage && (
+                          {admittedPending.reservedQuota && (
                             <span className="inline-flex items-center gap-1.5">
                               <span>Reserved Kueue quota:</span>
                               <DemandCell
-                                observation={admittedPending.reservedUsage}
+                                observation={admittedPending.reservedQuota}
                                 tooltipPrefix="Total reserved Kueue quota"
                               />
                             </span>
@@ -810,6 +880,7 @@ export function KueueAdmissionCard({
                                 <AdmittedPendingRow
                                   key={`${wl.workload.ref.namespace}/${wl.workload.ref.name}`}
                                   row={wl}
+                                  overview={overview}
                                   lowerBound={admittedLowerBound}
                                   onOpenResource={onOpenResource}
                                 />
@@ -841,10 +912,12 @@ export function KueueAdmissionCard({
 
 function ReasonRow({
   bucket,
+  overview,
   lowerBound,
   onOpenResource,
 }: {
   bucket: CapacityKueueReasonBucket;
+  overview: CapacityKueueAdmissionOverview;
   lowerBound: boolean;
   onOpenResource: (resource: SelectedResource) => void;
 }) {
@@ -887,7 +960,7 @@ function ReasonRow({
         <DemandCell observation={bucket.declaredDemand} />
       </td>
       <td className={TD}>
-        <DemandCell observation={bucket.reservedUsage} />
+        <DemandCell observation={bucket.reservedQuota} />
       </td>
       <td className={TD}>
         {bucket.queues.length === 0 ? (
@@ -912,8 +985,7 @@ function ReasonRow({
                     LQ
                   </Badge>
                 )}
-                {bucket.state === "local_queue_missing" &&
-                queue.ref.kind === "LocalQueue" ? (
+                {isLocalQueueConfirmedMissing(queue, overview, bucket.state) ? (
                   <WithTooltip tip="LocalQueue does not exist in this namespace">
                     <span className="font-mono text-xs text-theme-text-secondary break-all">
                       {queue.ref.namespace
@@ -952,15 +1024,23 @@ function ReasonRow({
 
 function AwaitingWorkloadRow({
   row,
+  overview,
   onOpenResource,
 }: {
   row: CapacityKueueAdmissionWorkload;
+  overview: CapacityKueueAdmissionOverview;
   onOpenResource: (resource: SelectedResource) => void;
 }) {
   const fact = primaryFact(row);
   const detail = fact?.message || fact?.reason;
-  const reserved = formatKueueResourceDemand(row.reservedUsage);
+  const reserved = formatKueueResourceDemand(row.reservedQuota);
   const declared = formatKueueResourceDemand(row.declaredDemand);
+  const showReserved =
+    Boolean(reserved) ||
+    Boolean(row.reservedQuota && row.reservedQuota.certainty !== "exact");
+  const showDeclared =
+    Boolean(declared) ||
+    Boolean(row.declaredDemand && row.declaredDemand.certainty !== "exact");
 
   return (
     <tr className={ROW_HOVER}>
@@ -998,10 +1078,16 @@ function AwaitingWorkloadRow({
           {row.localQueue && (
             <div className="text-[11px] text-theme-text-tertiary">
               LQ:{" "}
-              {row.admission.state === "local_queue_missing" ? (
-                <span className="font-mono text-theme-text-secondary">
-                  {row.localQueue.ref.name}
-                </span>
+              {isLocalQueueConfirmedMissing(
+                row.localQueue,
+                overview,
+                row.admission.state,
+              ) ? (
+                <WithTooltip tip="LocalQueue does not exist in this namespace">
+                  <span className="font-mono text-theme-text-secondary">
+                    {row.localQueue.ref.name}
+                  </span>
+                </WithTooltip>
               ) : (
                 <ResourceLinkButton
                   identity={row.localQueue}
@@ -1028,19 +1114,39 @@ function AwaitingWorkloadRow({
         </div>
       </td>
       <td className={TD}>
-        {reserved ? (
-          <div className="text-xs">
-            <span className="text-theme-text-tertiary">Reserved: </span>
-            <span className="font-mono text-theme-text-primary">
-              {reserved.text}
-            </span>
+        {showReserved ? (
+          <div className="inline-flex items-center gap-1 text-xs">
+            <span className="text-theme-text-tertiary">Reserved:</span>
+            {reserved ? (
+              <span className="font-mono text-theme-text-primary">
+                {reserved.text}
+              </span>
+            ) : (
+              <span className="text-theme-text-tertiary">Incomplete</span>
+            )}
+            {row.reservedQuota && row.reservedQuota.certainty !== "exact" && (
+              <CertaintyGlyph
+                certainty={row.reservedQuota.certainty}
+                title="Reserved quota was partially parsed or approximated; value is a lower bound."
+              />
+            )}
           </div>
-        ) : declared ? (
-          <div className="text-xs">
-            <span className="text-theme-text-tertiary">Declared: </span>
-            <span className="font-mono text-theme-text-primary">
-              {declared.text}
-            </span>
+        ) : showDeclared ? (
+          <div className="inline-flex items-center gap-1 text-xs">
+            <span className="text-theme-text-tertiary">Declared:</span>
+            {declared ? (
+              <span className="font-mono text-theme-text-primary">
+                {declared.text}
+              </span>
+            ) : (
+              <span className="text-theme-text-tertiary">Incomplete</span>
+            )}
+            {row.declaredDemand && row.declaredDemand.certainty !== "exact" && (
+              <CertaintyGlyph
+                certainty={row.declaredDemand.certainty}
+                title="Declared requests were partially parsed or missing podSets; value is a lower bound."
+              />
+            )}
           </div>
         ) : (
           <span className="text-xs text-theme-text-tertiary">—</span>
@@ -1058,12 +1164,14 @@ function AwaitingWorkloadRow({
 function SeparatedWorkloadsTable({
   rows,
   meta,
+  overview,
   lowerBound,
   label,
   onOpenResource,
 }: {
   rows: CapacityKueueAdmissionWorkload[];
   meta: { total: number; returned: number; truncated: boolean };
+  overview: CapacityKueueAdmissionOverview;
   lowerBound: boolean;
   label: string;
   onOpenResource: (resource: SelectedResource) => void;
@@ -1115,10 +1223,22 @@ function SeparatedWorkloadsTable({
                       {wl.localQueue && (
                         <div className="text-[11px] text-theme-text-tertiary">
                           LQ:{" "}
-                          <ResourceLinkButton
-                            identity={wl.localQueue}
-                            onOpenResource={onOpenResource}
-                          />
+                          {isLocalQueueConfirmedMissing(
+                            wl.localQueue,
+                            overview,
+                            wl.admission.state,
+                          ) ? (
+                            <WithTooltip tip="LocalQueue does not exist in this namespace">
+                              <span className="font-mono text-theme-text-secondary">
+                                {wl.localQueue.ref.name}
+                              </span>
+                            </WithTooltip>
+                          ) : (
+                            <ResourceLinkButton
+                              identity={wl.localQueue}
+                              onOpenResource={onOpenResource}
+                            />
+                          )}
                         </div>
                       )}
                     </div>
@@ -1161,10 +1281,12 @@ function SeparatedWorkloadsTable({
 
 function AdmittedPendingRow({
   row,
+  overview,
   lowerBound,
   onOpenResource,
 }: {
   row: CapacityKueueAdmittedPendingWorkload;
+  overview: CapacityKueueAdmissionOverview;
   lowerBound: boolean;
   onOpenResource: (resource: SelectedResource) => void;
 }) {
@@ -1202,10 +1324,18 @@ function AdmittedPendingRow({
           {row.localQueue && (
             <div className="text-[11px] text-theme-text-tertiary">
               LQ:{" "}
-              <ResourceLinkButton
-                identity={row.localQueue}
-                onOpenResource={onOpenResource}
-              />
+              {isLocalQueueConfirmedMissing(row.localQueue, overview) ? (
+                <WithTooltip tip="LocalQueue does not exist in this namespace">
+                  <span className="font-mono text-theme-text-secondary">
+                    {row.localQueue.ref.name}
+                  </span>
+                </WithTooltip>
+              ) : (
+                <ResourceLinkButton
+                  identity={row.localQueue}
+                  onOpenResource={onOpenResource}
+                />
+              )}
             </div>
           )}
         </div>
@@ -1228,7 +1358,7 @@ function AdmittedPendingRow({
       </td>
       <td className={TD}>
         <DemandCell
-          observation={row.reservedUsage}
+          observation={row.reservedQuota}
           tooltipPrefix="Reserved Kueue quota"
         />
       </td>

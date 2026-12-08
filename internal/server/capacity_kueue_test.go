@@ -256,12 +256,10 @@ func TestCapacityOverviewReportsKueueWorkloadsWithoutDoubleCountingPods(t *testi
 			if kueue.AdmittedWithPendingPods == nil || kueue.AdmittedWithPendingPods.WorkloadCount != 1 || kueue.AdmittedWithPendingPods.PendingPodCount != 1 {
 				t.Fatalf("admittedWithPendingPods = %+v, want 1 workload / 1 pending pod", kueue.AdmittedWithPendingPods)
 			}
-			if withKarpenter {
-				var demand capacityapi.DemandResponse
-				assertOK(t, get(t, "/api/capacity/demand"), &demand)
-				if demand.KueueAdmission == nil || demand.KueueAdmission.AwaitingCount == nil || *demand.KueueAdmission.AwaitingCount != 1 {
-					t.Fatalf("demand.kueueAdmission = %+v, want awaitingCount=1", demand.KueueAdmission)
-				}
+			var demand capacityapi.DemandResponse
+			assertOK(t, get(t, "/api/capacity/demand"), &demand)
+			if demand.KueueAdmission == nil || demand.KueueAdmission.AwaitingCount == nil || *demand.KueueAdmission.AwaitingCount != 1 || demand.KueueAdmission.Certainty != capacityapi.CertaintyExact {
+				t.Fatalf("demand.kueueAdmission (%s) = %+v, want exact awaitingCount=1", name, demand.KueueAdmission)
 			}
 		})
 	}
@@ -469,7 +467,28 @@ func TestCapacityKueueMultiHopOwnerChainAndLazyAuth(t *testing.T) {
 		}
 	})
 
-	t.Run("denied Deployment hop lowers admitted certainty instead of claiming exact zero", func(t *testing.T) {
+	t.Run("denied Deployment hop lowers admitted certainty and does not match unauthorized Deployment", func(t *testing.T) {
+		// Also verify a Deployment-owned admitted Workload is NOT matched when
+		// Deployment access is denied (no unverified parent appended before auth).
+		admittedDeploy := capacityKueueWorkload("team-a", "deploy-wl", "gpu-lq", "4", func(u *unstructured.Unstructured) {
+			u.SetOwnerReferences([]metav1.OwnerReference{{
+				APIVersion: "apps/v1",
+				Kind:       "Deployment",
+				Name:       "aw-deploy",
+				UID:        types.UID("deploy-uid-1"),
+				Controller: &isController,
+			}})
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"type": "QuotaReserved", "status": "True"},
+				map[string]any{"type": "Admitted", "status": "True"},
+			}, "status", "conditions")
+		})
+		initCapacityKueueCluster(t, false, coreObjs, []runtime.Object{
+			localQueue("team-a", "gpu-lq", "gpu-cq", 1),
+			admittedAW,
+			admittedDeploy,
+		})
+
 		env := newAuthTestServer(t)
 		perms := &auth.UserPermissions{AllowedNamespaces: nil}
 		perms.SetCanI("list", "", "nodes", "", true)
@@ -487,7 +506,7 @@ func TestCapacityKueueMultiHopOwnerChainAndLazyAuth(t *testing.T) {
 		assertOK(t, env.authGet(t, "/api/capacity", "carol", ""), &overview)
 		admitted := overview.KueueAdmission.AdmittedWithPendingPods
 		if admitted == nil || admitted.WorkloadCount != 0 || admitted.Certainty != capacityapi.CertaintyLowerBound {
-			t.Fatalf("denied Deployment hop must downgrade certainty to lower_bound, got %+v", admitted)
+			t.Fatalf("denied Deployment hop must downgrade certainty to lower_bound without matching unauthorized Deployment, got %+v", admitted)
 		}
 	})
 }

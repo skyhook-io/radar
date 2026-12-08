@@ -124,7 +124,7 @@ func TestBuildKueueAdmissionOverviewSeparatesAllFourPopulationsWithoutDoubleCoun
 		}, "status", "conditions")
 	})
 
-	// 3. Actively waiting — QuotaReserved=True, waiting on AdmissionCheck (reserves 4 GPUs -> ReservedUsage ONLY, NOT DeclaredDemand!).
+	// 3. Actively waiting — QuotaReserved=True, waiting on AdmissionCheck (reserves 4 GPUs -> ReservedQuota ONLY, NOT DeclaredDemand!).
 	wCheckPending := testKueueWorkload("ml", "c-check-pending", "gpu-lq", func(u *unstructured.Unstructured) {
 		_ = unstructured.SetNestedMap(u.Object, map[string]any{
 			"clusterQueue": "cq-gpu",
@@ -296,30 +296,30 @@ func TestBuildKueueAdmissionOverviewSeparatesAllFourPopulationsWithoutDoubleCoun
 		},
 	})
 
-	// Verify Awaiting: 3 total (2 pending + 1 quota_reserved).
-	if got.Awaiting == nil || got.Awaiting.Count != 3 || got.Awaiting.PendingCount != 2 || got.Awaiting.QuotaReservedCount != 1 {
-		t.Fatalf("awaiting = %+v, want count=3 (pending=2, reserved=1)", got.Awaiting)
+	// Verify Awaiting: 3 total (2 unreserved + 1 quota_reserved) with exact certainty.
+	if got.Awaiting == nil || got.Awaiting.Certainty != capacityapi.CertaintyExact || got.Awaiting.Count != 3 || got.Awaiting.QuotaReservedCount != 1 {
+		t.Fatalf("awaiting = %+v, want exact count=3 (quotaReserved=1)", got.Awaiting)
 	}
 	// DeclaredDemand = wQuota (8 GPU) + wStopped (2*4=8 GPU) = 16 GPU. Must NOT include wCheckPending (4 GPU) or wAdmittedJobSet (8 GPU) or rejected/deactivated!
 	if got.Awaiting.DeclaredDemand == nil || got.Awaiting.DeclaredDemand.Resources["nvidia.com/gpu"] != "16" || got.Awaiting.DeclaredDemand.Certainty != capacityapi.CertaintyExact {
 		t.Fatalf("awaiting.declaredDemand = %+v, want 16 GPUs exact", got.Awaiting.DeclaredDemand)
 	}
-	// ReservedUsage = wCheckPending (4 GPU) ONLY! Must NOT include wAdmittedJobSet!
-	if got.Awaiting.ReservedUsage == nil || got.Awaiting.ReservedUsage.Resources["nvidia.com/gpu"] != "4" || got.Awaiting.ReservedUsage.Certainty != capacityapi.CertaintyExact {
-		t.Fatalf("awaiting.reservedUsage = %+v, want 4 GPUs exact", got.Awaiting.ReservedUsage)
+	// ReservedQuota = wCheckPending (4 GPU) ONLY! Must NOT include wAdmittedJobSet!
+	if got.Awaiting.ReservedQuota == nil || got.Awaiting.ReservedQuota.Resources["nvidia.com/gpu"] != "4" || got.Awaiting.ReservedQuota.Certainty != capacityapi.CertaintyExact {
+		t.Fatalf("awaiting.reservedQuota = %+v, want 4 GPUs exact", got.Awaiting.ReservedQuota)
 	}
 
 	// Verify Rejected is distinct from Deactivated and Awaiting.
-	if got.Rejected == nil || got.Rejected.Count != 1 || len(got.Rejected.Workloads) != 1 {
-		t.Fatalf("rejected = %+v, want count=1", got.Rejected)
+	if got.Rejected == nil || got.Rejected.Certainty != capacityapi.CertaintyExact || got.Rejected.Count != 1 || len(got.Rejected.Workloads) != 1 {
+		t.Fatalf("rejected = %+v, want exact count=1", got.Rejected)
 	}
 	if got.Rejected.Workloads[0].Admission.State != resourcecontext.KueueAdmissionCheckRejected {
 		t.Fatalf("rejected state = %q, want admission_check_rejected", got.Rejected.Workloads[0].Admission.State)
 	}
 
 	// Verify Deactivated has both manual (paused) and Kueue-deactivated (action_needed) cleanly separated by reason.
-	if got.Deactivated == nil || got.Deactivated.Count != 2 || len(got.Deactivated.ByReason) != 2 {
-		t.Fatalf("deactivated = %+v, want count=2 across 2 reason buckets", got.Deactivated)
+	if got.Deactivated == nil || got.Deactivated.Certainty != capacityapi.CertaintyExact || got.Deactivated.Count != 2 || len(got.Deactivated.ByReason) != 2 {
+		t.Fatalf("deactivated = %+v, want exact count=2 across 2 reason buckets", got.Deactivated)
 	}
 
 	// Verify AdmittedWithPendingPods: 1 workload, 1 pending pod (4 GPUs), 8 GPUs reserved quota.
@@ -329,19 +329,22 @@ func TestBuildKueueAdmissionOverviewSeparatesAllFourPopulationsWithoutDoubleCoun
 	if got.AdmittedWithPendingPods.PendingPodRequests == nil || got.AdmittedWithPendingPods.PendingPodRequests.Resources["nvidia.com/gpu"] != "4" {
 		t.Fatalf("admitted pendingPodRequests = %+v, want 4 GPUs", got.AdmittedWithPendingPods.PendingPodRequests)
 	}
-	if got.AdmittedWithPendingPods.ReservedUsage == nil || got.AdmittedWithPendingPods.ReservedUsage.Resources["nvidia.com/gpu"] != "8" {
-		t.Fatalf("admitted reservedUsage = %+v, want 8 GPUs", got.AdmittedWithPendingPods.ReservedUsage)
+	if got.AdmittedWithPendingPods.ReservedQuota == nil || got.AdmittedWithPendingPods.ReservedQuota.Resources["nvidia.com/gpu"] != "8" {
+		t.Fatalf("admitted reservedQuota = %+v, want 8 GPUs", got.AdmittedWithPendingPods.ReservedQuota)
 	}
 	if got.AdmittedWithPendingPods.Workloads[0].PodsReadyStatus != "False" {
 		t.Fatalf("admitted podsReadyStatus = %q, want False", got.AdmittedWithPendingPods.Workloads[0].PodsReadyStatus)
 	}
 
-	// Verify Demand summary matches Overview's awaiting count identically.
+	// Verify Demand summary matches Overview's awaiting count and certainty identically.
 	demandSummary := BuildKueueAdmissionDemandSummary(KueueAdmissionInput{
 		GeneratedAt:       now,
 		Workloads:         []*unstructured.Unstructured{wQuota, wStopped, wCheckPending, wCheckRejected, wDeactivatedManual, wDeactivatedKueue, wAdmittedJobSet, wAdmittedRunning, wFinished, wDeleting, wVariant, wNoQueue},
 		WorkloadsCoverage: completeKueueCoverage(),
 	})
+	if demandSummary.Certainty != capacityapi.CertaintyExact {
+		t.Fatalf("demandSummary.certainty = %q, want exact", demandSummary.Certainty)
+	}
 	if demandSummary.AwaitingCount == nil || *demandSummary.AwaitingCount != got.Awaiting.Count {
 		t.Fatalf("demandSummary.AwaitingCount = %v, want %d", demandSummary.AwaitingCount, got.Awaiting.Count)
 	}
@@ -578,7 +581,7 @@ func TestBuildKueueAdmissionOverviewEdgeCasesFromCrossReview(t *testing.T) {
 			PodsObserved:      true,
 			PodsExact:         true,
 		})
-		if got.Awaiting == nil || got.Awaiting.Count != 0 || got.Awaiting.ReservedUsage != nil {
+		if got.Awaiting == nil || got.Awaiting.Count != 0 || got.Awaiting.ReservedQuota != nil {
 			t.Fatalf("rejected+evicted workload leaked into awaiting: %+v", got.Awaiting)
 		}
 		if got.Rejected == nil || got.Rejected.Count != 1 || got.Rejected.Workloads[0].Admission.State != resourcecontext.KueueAdmissionCheckRejected {
@@ -891,11 +894,11 @@ func TestBuildKueueAdmissionOverviewEdgeCasesFromCrossReview(t *testing.T) {
 			PodsObserved:      true,
 			PodsExact:         true,
 		})
-		if got.Awaiting.ReservedUsage == nil || got.Awaiting.ReservedUsage.Resources["nvidia.com/gpu"] != "4" || got.Awaiting.ReservedUsage.Certainty != capacityapi.CertaintyExact {
-			t.Fatalf("omitted sibling resourceUsage dropped GPUs: %+v", got.Awaiting.ReservedUsage)
+		if got.Awaiting.ReservedQuota == nil || got.Awaiting.ReservedQuota.Resources["nvidia.com/gpu"] != "4" || got.Awaiting.ReservedQuota.Certainty != capacityapi.CertaintyExact {
+			t.Fatalf("omitted sibling resourceUsage dropped GPUs: %+v", got.Awaiting.ReservedQuota)
 		}
-		if got.AdmittedWithPendingPods.ReservedUsage == nil || got.AdmittedWithPendingPods.ReservedUsage.Resources["nvidia.com/gpu"] != "2" || got.AdmittedWithPendingPods.ReservedUsage.Certainty != capacityapi.CertaintyExact {
-			t.Fatalf("reclaimablePods should reduce 8 GPUs (6/8 reclaimed) to 2 GPUs exact: %+v", got.AdmittedWithPendingPods.ReservedUsage)
+		if got.AdmittedWithPendingPods.ReservedQuota == nil || got.AdmittedWithPendingPods.ReservedQuota.Resources["nvidia.com/gpu"] != "2" || got.AdmittedWithPendingPods.ReservedQuota.Certainty != capacityapi.CertaintyExact {
+			t.Fatalf("reclaimablePods should reduce 8 GPUs (6/8 reclaimed) to 2 GPUs exact: %+v", got.AdmittedWithPendingPods.ReservedQuota)
 		}
 	})
 
@@ -971,8 +974,8 @@ func TestBuildKueueAdmissionOverviewEdgeCasesFromCrossReview(t *testing.T) {
 			LocalQueues:       lqs,
 		})
 		// 6 + 4 + 6 = 16 GPUs exact.
-		if got.Awaiting == nil || got.Awaiting.ReservedUsage == nil || got.Awaiting.ReservedUsage.Resources["nvidia.com/gpu"] != "16" || got.Awaiting.ReservedUsage.Certainty != capacityapi.CertaintyExact {
-			t.Fatalf("partial admission + omitted count reservedUsage = %+v, want 16 GPUs exact", got.Awaiting.ReservedUsage)
+		if got.Awaiting == nil || got.Awaiting.ReservedQuota == nil || got.Awaiting.ReservedQuota.Resources["nvidia.com/gpu"] != "16" || got.Awaiting.ReservedQuota.Certainty != capacityapi.CertaintyExact {
+			t.Fatalf("partial admission + omitted count reservedQuota = %+v, want 16 GPUs exact", got.Awaiting.ReservedQuota)
 		}
 		if len(got.Awaiting.Workloads) != 3 {
 			t.Fatalf("expected 3 awaiting workloads, got %d", len(got.Awaiting.Workloads))
@@ -984,8 +987,8 @@ func TestBuildKueueAdmissionOverviewEdgeCasesFromCrossReview(t *testing.T) {
 		}
 		for _, wl := range got.Awaiting.Workloads {
 			want := wantPerWL[wl.Workload.Ref.Name]
-			if wl.ReservedUsage == nil || wl.ReservedUsage.Resources["nvidia.com/gpu"] != want || wl.ReservedUsage.Certainty != capacityapi.CertaintyExact {
-				t.Fatalf("workload %s reservedUsage = %+v, want %s GPUs exact", wl.Workload.Ref.Name, wl.ReservedUsage, want)
+			if wl.ReservedQuota == nil || wl.ReservedQuota.Resources["nvidia.com/gpu"] != want || wl.ReservedQuota.Certainty != capacityapi.CertaintyExact {
+				t.Fatalf("workload %s reservedQuota = %+v, want %s GPUs exact", wl.Workload.Ref.Name, wl.ReservedQuota, want)
 			}
 		}
 	})
@@ -1106,6 +1109,34 @@ func TestBuildKueueAdmissionOverviewEdgeCasesFromCrossReview(t *testing.T) {
 		}
 		if !stale.Stale || len(stale.Queues) != 0 {
 			t.Fatalf("stale bucket = %+v, want Stale=true with no newly-edited ClusterQueue attributed", stale)
+		}
+	})
+
+	t.Run("scaleResourceListExact preserves fractional CPU millis and scales large memory without overflow", func(t *testing.T) {
+		// 3 CPU across 2 pods, 1 reclaimed -> 1500m (1.5 CPU) exact; 3Gi -> 1536Mi exact.
+		scaled, exact := scaleResourceListExact(corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("3"),
+			corev1.ResourceMemory: resource.MustParse("3Gi"),
+		}, 1, 2)
+		if !exact {
+			t.Fatalf("expected exact=true for 3 CPU and 3Gi scaled by 1/2, got %+v", scaled)
+		}
+		if gotCPU := scaled[corev1.ResourceCPU]; gotCPU.MilliValue() != 1500 {
+			t.Fatalf("scaled CPU = %s (%dm), want 1500m", gotCPU.String(), gotCPU.MilliValue())
+		}
+		if gotMem := scaled[corev1.ResourceMemory]; gotMem.Cmp(resource.MustParse("1536Mi")) != 0 {
+			t.Fatalf("scaled memory = %s, want 1536Mi", gotMem.String())
+		}
+
+		// 64Ti memory scaled by 500/1000 must not overflow int64.
+		scaledBig, exactBig := scaleResourceListExact(corev1.ResourceList{
+			corev1.ResourceMemory: resource.MustParse("64Ti"),
+		}, 500, 1000)
+		if !exactBig {
+			t.Fatalf("expected exact=true for 64Ti * 500/1000, got %+v", scaledBig)
+		}
+		if gotBig := scaledBig[corev1.ResourceMemory]; gotBig.Cmp(resource.MustParse("32Ti")) != 0 {
+			t.Fatalf("scaled 64Ti memory = %s, want 32Ti", gotBig.String())
 		}
 	})
 }

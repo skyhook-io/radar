@@ -287,7 +287,8 @@ export function CapacityDemand({
         <Notice>
           <span>
             {subjectScoped ? "Cluster-wide: " : ""}
-            {kueueCoverageCertainty(kueueDemandAdmission.workloadsCoverage) ===
+            {(kueueDemandAdmission.certainty ??
+              kueueCoverageCertainty(kueueDemandAdmission.workloadsCoverage)) ===
             "lower_bound"
               ? subjectScoped
                 ? "at least "
@@ -306,7 +307,8 @@ export function CapacityDemand({
           </LinkButton>
         </Notice>
       ) : kueueDemandAdmission?.awaitingCount === 0 &&
-        kueueCoverageCertainty(kueueDemandAdmission.workloadsCoverage) ===
+        (kueueDemandAdmission.certainty ??
+          kueueCoverageCertainty(kueueDemandAdmission.workloadsCoverage)) ===
           "lower_bound" ? (
         <Notice>
           <span>

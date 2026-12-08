@@ -162,7 +162,7 @@ func Build(snapshot Snapshot) Model {
 			// Gated pods are excluded to match aggregate demand: the scheduler
 			// (and Karpenter) will not act on them until a controller lifts
 			// the gates, so counting them as pending demand misleads.
-			if IsCapacityPendingPod(pod) {
+			if isCapacityPendingPod(pod) {
 				model.PendingPodCount++
 			}
 			continue

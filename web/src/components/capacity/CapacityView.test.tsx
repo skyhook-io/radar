@@ -666,8 +666,8 @@ describe("CapacityView overview", () => {
         kueueAdmission: {
           workloadsCoverage: partialCov,
           awaiting: {
+            certainty: "lower_bound" as const,
             count: 0,
-            pendingCount: 0,
             quotaReservedCount: 0,
             byReason: [],
             workloads: [],
@@ -2484,6 +2484,7 @@ describe("CapacityView demand", () => {
         ["capacity", "demand", 25, undefined, undefined, undefined, undefined, undefined],
         demandResponse({
           kueueAdmission: {
+            certainty: "lower_bound",
             workloadsCoverage: {
               status: "partial",
               scope: { type: "all_namespaces" },

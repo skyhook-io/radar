@@ -40,9 +40,7 @@ func (s *Server) loadCapacityKueueAdmission(r *http.Request, result capacityLoad
 		if discovery.GroupHadPartialDiscovery(kueueGroup) {
 			target, _ := s.namespaceListTarget(r, cache, parseNamespaces(r.URL.Query()))
 			body, _ := readErrorBody("workloads", dynamicPlanFailure("workloads", readreason.KindSyncPending), &target)
-			overview := capacityapi.NewKueueAdmissionOverview()
-			overview.WorkloadsError = &body
-			return &overview
+			return &capacityapi.KueueAdmissionOverview{WorkloadsError: &body}
 		}
 		return nil
 	}
@@ -108,7 +106,10 @@ func (s *Server) loadCapacityKueueDemandSummary(r *http.Request, result capacity
 		if discovery.GroupHadPartialDiscovery(kueueGroup) {
 			target, _ := s.namespaceListTarget(r, cache, parseNamespaces(r.URL.Query()))
 			body, _ := readErrorBody("workloads", dynamicPlanFailure("workloads", readreason.KindSyncPending), &target)
-			return &capacityapi.KueueAdmissionDemandSummary{WorkloadsError: &body}
+			return &capacityapi.KueueAdmissionDemandSummary{
+				Certainty:      capacityapi.CertaintyUnknown,
+				WorkloadsError: &body,
+			}
 		}
 		return nil
 	}
@@ -197,21 +198,8 @@ func (s *Server) kueuePodOwnerResolver(ctx context.Context, cache *k8s.ResourceC
 	}
 
 	readCoreController := func(namespace, group, kind, name string, expectedUID types.UID) (metav1.Object, bool) {
-		var resource string
-		switch {
-		case group == "apps" && kind == "ReplicaSet":
-			resource = "replicasets"
-		case group == "apps" && kind == "Deployment":
-			resource = "deployments"
-		case group == "apps" && kind == "StatefulSet":
-			resource = "statefulsets"
-		case group == "apps" && kind == "DaemonSet":
-			resource = "daemonsets"
-		case group == "batch" && kind == "Job":
-			resource = "jobs"
-		case group == "batch" && kind == "CronJob":
-			resource = "cronjobs"
-		default:
+		resource := coreControllerResource(group, kind)
+		if resource == "" {
 			return nil, false
 		}
 		if !canReadScope(group, resource, namespace) {
@@ -273,6 +261,18 @@ func (s *Server) kueuePodOwnerResolver(ctx context.Context, cache *k8s.ResourceC
 			if !ok {
 				return ancestors, false
 			}
+			// Append a core-controller ancestor only AFTER authorizing, reading,
+			// and UID-verifying it (hop 0 is the Pod's immediate controller,
+			// already checked directly before calling ResolvePodOwners).
+			if hop > 0 {
+				ancestors = append(ancestors, capacitymodel.KueuePodOwner{
+					Group:     refGroup,
+					Kind:      ref.Kind,
+					Namespace: pod.Namespace,
+					Name:      ref.Name,
+					UID:       obj.GetUID(),
+				})
+			}
 			next := podControllerOwnerRef(obj.GetOwnerReferences())
 			if next == nil {
 				// Read the final controller object with verified UID and
@@ -280,16 +280,45 @@ func (s *Server) kueuePodOwnerResolver(ctx context.Context, cache *k8s.ResourceC
 				return ancestors, true
 			}
 			nextGroup := resourceid.GroupFromAPIVersion(next.APIVersion)
-			ancestors = append(ancestors, capacitymodel.KueuePodOwner{
-				Group:     nextGroup,
-				Kind:      next.Kind,
-				Namespace: pod.Namespace,
-				Name:      next.Name,
-				UID:       next.UID,
-			})
+			if coreControllerResource(nextGroup, next.Kind) == "" {
+				// Non-core CRD parent (e.g. JobSet, AppWrapper, TrainJob): its
+				// UID comes from the authorized, UID-verified core child and is
+				// matched only against an already-authorized Workload with that
+				// exact UID. Because the CRD object itself is not read for any
+				// higher parent, chainComplete stays false if unmatched.
+				if next.UID != "" {
+					ancestors = append(ancestors, capacitymodel.KueuePodOwner{
+						Group:     nextGroup,
+						Kind:      next.Kind,
+						Namespace: pod.Namespace,
+						Name:      next.Name,
+						UID:       next.UID,
+					})
+				}
+				return ancestors, false
+			}
 			ref = next
 		}
 		return ancestors, false
+	}
+}
+
+func coreControllerResource(group, kind string) string {
+	switch {
+	case group == "apps" && kind == "ReplicaSet":
+		return "replicasets"
+	case group == "apps" && kind == "Deployment":
+		return "deployments"
+	case group == "apps" && kind == "StatefulSet":
+		return "statefulsets"
+	case group == "apps" && kind == "DaemonSet":
+		return "daemonsets"
+	case group == "batch" && kind == "Job":
+		return "jobs"
+	case group == "batch" && kind == "CronJob":
+		return "cronjobs"
+	default:
+		return ""
 	}
 }
 

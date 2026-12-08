@@ -479,7 +479,7 @@ func TestKueueAdmissionOverviewWireKeys(t *testing.T) {
 		t.Fatal("kueueAdmission must be omitted when Kueue is not detected")
 	}
 
-	kueue := NewKueueAdmissionOverview()
+	kueue := KueueAdmissionOverview{}
 	cov := resourceapi.Coverage{
 		Status: resourceapi.CoverageComplete,
 		Scope:  resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces},
@@ -488,8 +488,8 @@ func TestKueueAdmissionOverviewWireKeys(t *testing.T) {
 	}
 	kueue.WorkloadsCoverage = &cov
 	awaiting := NewKueueAwaitingSummary()
+	awaiting.Certainty = CertaintyExact
 	awaiting.Count = 2
-	awaiting.PendingCount = 1
 	awaiting.QuotaReservedCount = 1
 	declared := NewQuantityObservation(asOf)
 	declared.Resources["nvidia.com/gpu"] = "8"
@@ -498,7 +498,7 @@ func TestKueueAdmissionOverviewWireKeys(t *testing.T) {
 	reserved.Resources["nvidia.com/gpu"] = "4"
 	reserved.Certainty = CertaintyExact
 	awaiting.DeclaredDemand = &declared
-	awaiting.ReservedUsage = &reserved
+	awaiting.ReservedQuota = &reserved
 	awaiting.ByReason = []KueueReasonBucket{{
 		State:     resourcecontext.KueueAdmissionInsufficientQuota,
 		Attention: resourcecontext.KueueAttentionWaiting,
@@ -509,10 +509,12 @@ func TestKueueAdmissionOverviewWireKeys(t *testing.T) {
 	kueue.Awaiting = &awaiting
 
 	rejected := NewKueueSeparatedWorkloadsSummary()
+	rejected.Certainty = CertaintyExact
 	rejected.Count = 1
 	kueue.Rejected = &rejected
 
 	deactivated := NewKueueSeparatedWorkloadsSummary()
+	deactivated.Certainty = CertaintyExact
 	deactivated.Count = 1
 	kueue.Deactivated = &deactivated
 
@@ -526,15 +528,17 @@ func TestKueueAdmissionOverviewWireKeys(t *testing.T) {
 	got := marshalCapacityObject(t, overview)
 	assertCapacityJSONKeys(t, got,
 		[]string{"kueueAdmission", "workloadsCoverage", "status"},
+		[]string{"kueueAdmission", "awaiting", "certainty"},
 		[]string{"kueueAdmission", "awaiting", "count"},
-		[]string{"kueueAdmission", "awaiting", "pendingCount"},
 		[]string{"kueueAdmission", "awaiting", "quotaReservedCount"},
 		[]string{"kueueAdmission", "awaiting", "declaredDemand", "resources", "nvidia.com/gpu"},
-		[]string{"kueueAdmission", "awaiting", "reservedUsage", "resources", "nvidia.com/gpu"},
+		[]string{"kueueAdmission", "awaiting", "reservedQuota", "resources", "nvidia.com/gpu"},
 		[]string{"kueueAdmission", "awaiting", "byReason"},
 		[]string{"kueueAdmission", "awaiting", "workloads"},
 		[]string{"kueueAdmission", "awaiting", "workloadsMeta", "total"},
+		[]string{"kueueAdmission", "rejected", "certainty"},
 		[]string{"kueueAdmission", "rejected", "count"},
+		[]string{"kueueAdmission", "deactivated", "certainty"},
 		[]string{"kueueAdmission", "deactivated", "count"},
 		[]string{"kueueAdmission", "admittedWithPendingPods", "certainty"},
 		[]string{"kueueAdmission", "admittedWithPendingPods", "workloadCount"},
@@ -548,11 +552,13 @@ func TestKueueAdmissionOverviewWireKeys(t *testing.T) {
 	demand := NewDemandResponse(asOf)
 	awaitingCount := 3
 	demand.KueueAdmission = &KueueAdmissionDemandSummary{
+		Certainty:         CertaintyExact,
 		WorkloadsCoverage: &cov,
 		AwaitingCount:     &awaitingCount,
 	}
 	gotDemand := marshalCapacityObject(t, demand)
 	assertCapacityJSONKeys(t, gotDemand,
+		[]string{"kueueAdmission", "certainty"},
 		[]string{"kueueAdmission", "workloadsCoverage", "status"},
 		[]string{"kueueAdmission", "awaitingCount"},
 	)

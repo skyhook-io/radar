@@ -43,6 +43,7 @@ func (s *Server) handleCapacityDemand(w http.ResponseWriter, r *http.Request) {
 	response.ResponseMeta = result.meta
 	response.State = result.state
 	if result.model == nil || result.snapshot == nil {
+		response.KueueAdmission = s.loadCapacityKueueDemandSummary(r, result)
 		s.writeCapacityResponse(w, result, response)
 		return
 	}
