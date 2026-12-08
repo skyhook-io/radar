@@ -34,16 +34,24 @@ var stripContainerFields = map[string]bool{
 	"terminationMessagePolicy": true,
 }
 
-// Pod spec fields to strip at all levels
+// Pod spec fields to strip at all levels. Applied to a Pod's spec and to pod
+// templates only: other kinds reuse these names with their own meaning (a
+// Kueue ResourceFlavor's tolerations, a Kueue Workload's priorityClassName).
 var stripPodSpecFields = map[string]bool{
-	"tolerations":        true,
 	"dnsPolicy":          true,
-	"schedulerName":      true,
 	"priority":           true,
-	"priorityClassName":  true,
 	"preemptionPolicy":   true,
-	"nodeName":           true,
 	"enableServiceLinks": true,
+}
+
+// Pod spec scheduling fields: kept at Detail (minus defaults, see
+// prunePodSchedulingDefaults) because they explain where a Pod can run,
+// stripped at Compact.
+var stripPodSchedulingFieldsCompact = map[string]bool{
+	"tolerations":       true,
+	"schedulerName":     true,
+	"priorityClassName": true,
+	"nodeName":          true,
 }
 
 // Additional container fields to strip at Compact level (aggressive spec pruning)
@@ -332,20 +340,21 @@ var (
 	detailBaseProfile = func() prune.Profile {
 		p := prune.FromDropTables(map[string]map[string]bool{
 			"metadata":           stripMetadataKeys,
-			"spec":               stripPodSpecFields,
 			"spec.template.spec": stripPodSpecFields,
 		})
 		p.ElementDrops = containerElementDrops(stripContainerFields)
 		return p
 	}()
+	detailPodProfile    = prune.FromDropTables(map[string]map[string]bool{"spec": stripPodSpecFields})
 	compactExtraProfile = func() prune.Profile {
 		p := prune.FromDropTables(map[string]map[string]bool{
 			"spec":               stripPodSpecFieldsCompact,
-			"spec.template.spec": stripPodSpecFieldsCompact,
+			"spec.template.spec": mergeKeys(stripPodSpecFieldsCompact, stripPodSchedulingFieldsCompact),
 		})
 		p.ElementDrops = containerElementDrops(stripContainerFieldsCompact)
 		return p
 	}()
+	compactPodProfile   = prune.FromDropTables(map[string]map[string]bool{"spec": stripPodSchedulingFieldsCompact})
 	statusProfileByKind = map[string]prune.Profile{
 		"pod":         prune.FromDropTables(map[string]map[string]bool{"status": stripPodStatusFields}),
 		"deployment":  prune.FromDropTables(map[string]map[string]bool{"status": stripWorkloadStatusFields}),
@@ -354,3 +363,85 @@ var (
 		"replicaset":  prune.FromDropTables(map[string]map[string]bool{"status": stripWorkloadStatusFields}),
 	}
 )
+
+func mergeKeys(tables ...map[string]bool) map[string]bool {
+	out := map[string]bool{}
+	for _, t := range tables {
+		for k := range t {
+			out[k] = true
+		}
+	}
+	return out
+}
+
+// isCorePod reports whether an unstructured object is a core Pod.
+func isCorePod(m map[string]any) bool {
+	return m["apiVersion"] == "v1" && m["kind"] == "Pod"
+}
+
+// prunePodSchedulingDefaults drops the scheduling values every Pod carries
+// unasked at Detail level: the default scheduler's name, and the two
+// tolerations the DefaultTolerationSeconds admission plugin adds. A
+// toleration that differs in any field was set by someone and stays.
+func prunePodSchedulingDefaults(m map[string]any, pod bool) {
+	paths := [][]string{{"spec", "template", "spec"}}
+	if pod {
+		paths = append(paths, []string{"spec"})
+	}
+	for _, path := range paths {
+		spec, ok := nestedMapAt(m, path)
+		if !ok {
+			continue
+		}
+		if spec["schedulerName"] == "default-scheduler" {
+			delete(spec, "schedulerName")
+		}
+		tolerations, ok := spec["tolerations"].([]any)
+		if !ok {
+			continue
+		}
+		kept := make([]any, 0, len(tolerations))
+		for _, t := range tolerations {
+			if !isDefaultToleration(t) {
+				kept = append(kept, t)
+			}
+		}
+		if len(kept) == 0 {
+			delete(spec, "tolerations")
+		} else {
+			spec["tolerations"] = kept
+		}
+	}
+}
+
+func isDefaultToleration(t any) bool {
+	tol, ok := t.(map[string]any)
+	if !ok || len(tol) != 4 {
+		return false
+	}
+	key := tol["key"]
+	return (key == "node.kubernetes.io/not-ready" || key == "node.kubernetes.io/unreachable") &&
+		tol["operator"] == "Exists" && tol["effect"] == "NoExecute" && isNumber(tol["tolerationSeconds"], 300)
+}
+
+func isNumber(v any, want int64) bool {
+	switch n := v.(type) {
+	case int64:
+		return n == want
+	case float64:
+		return n == float64(want)
+	}
+	return false
+}
+
+func nestedMapAt(m map[string]any, path []string) (map[string]any, bool) {
+	cur := m
+	for _, seg := range path {
+		next, ok := cur[seg].(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		cur = next
+	}
+	return cur, true
+}

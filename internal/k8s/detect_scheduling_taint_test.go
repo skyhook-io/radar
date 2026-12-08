@@ -1,0 +1,114 @@
+package k8s
+
+import (
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
+)
+
+const gpuTaintVerdict = "0/1 nodes are available: 1 node(s) had untolerated taint {nvidia.com/gpu: present}. preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling."
+
+func gpuTaintedNodes(effects ...corev1.TaintEffect) []NodeFacts {
+	var nodes []NodeFacts
+	for _, e := range effects {
+		nodes = append(nodes, NodeFacts{Name: "gpu-" + string(e), Taints: []corev1.Taint{{Key: "nvidia.com/gpu", Value: "present", Effect: e}}})
+	}
+	return nodes
+}
+
+func TestTaintToleranceCause(t *testing.T) {
+	_, reasons := parseSchedulerMessage(gpuTaintVerdict)
+	tests := []struct {
+		name        string
+		tolerations []corev1.Toleration
+		nodes       []NodeFacts
+		want        string
+	}{
+		{
+			name:  "no toleration",
+			nodes: gpuTaintedNodes(corev1.TaintEffectNoSchedule),
+			want:  "Blocking taint nvidia.com/gpu=present:NoSchedule. This Pod has no toleration for it.",
+		},
+		{
+			name:  "no toleration, effect unknown",
+			nodes: nil,
+			want:  "Blocking taint nvidia.com/gpu=present. This Pod has no toleration for it.",
+		},
+		{
+			name:  "nodes disagree on the effect",
+			nodes: gpuTaintedNodes(corev1.TaintEffectNoSchedule, corev1.TaintEffectNoExecute),
+			want:  "Blocking taint nvidia.com/gpu=present. This Pod has no toleration for it.",
+		},
+		{
+			name:        "same key, wrong value and effect",
+			tolerations: []corev1.Toleration{{Key: "nvidia.com/gpu", Operator: corev1.TolerationOpEqual, Value: "true", Effect: corev1.TaintEffectNoExecute}},
+			nodes:       gpuTaintedNodes(corev1.TaintEffectNoSchedule),
+			want:        `Blocking taint nvidia.com/gpu=present:NoSchedule. This Pod's toleration for nvidia.com/gpu doesn't match it (operator Equal, value "true", effect NoExecute).`,
+		},
+		{
+			name:        "same key, effect unknown: can't tell",
+			tolerations: []corev1.Toleration{{Key: "nvidia.com/gpu", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute}},
+			nodes:       nil,
+			want:        "",
+		},
+		{
+			name:        "kubelet defaults only",
+			tolerations: []corev1.Toleration{{Key: "node.kubernetes.io/not-ready", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute}},
+			nodes:       gpuTaintedNodes(corev1.TaintEffectNoSchedule),
+			want:        "Blocking taint nvidia.com/gpu=present:NoSchedule. This Pod has no toleration for it.",
+		},
+		{
+			name:        "already tolerated on every carrying node (stale verdict)",
+			tolerations: []corev1.Toleration{{Key: "nvidia.com/gpu", Operator: corev1.TolerationOpExists}},
+			nodes:       gpuTaintedNodes(corev1.TaintEffectNoSchedule),
+			want:        "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pod := &corev1.Pod{Spec: corev1.PodSpec{Tolerations: tt.tolerations}}
+			if got := taintToleranceCause(pod, reasons, tt.nodes); got != tt.want {
+				t.Errorf("got  %q\nwant %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTaintToleranceCause_IgnoresOtherReasons(t *testing.T) {
+	_, reasons := parseSchedulerMessage("0/3 nodes are available: 3 Insufficient cpu, 1 node(s) had untolerated taint {node.kubernetes.io/not-ready: }.")
+	if got := taintToleranceCause(&corev1.Pod{}, reasons, nil); got != "" {
+		t.Errorf("got %q, want no taint answer for resources or lifecycle taints", got)
+	}
+}
+
+func TestDetectSchedulingProblems_BlockingTaintCause(t *testing.T) {
+	defer ResetTestState()
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpu-1"},
+		Spec:       corev1.NodeSpec{Taints: []corev1.Taint{{Key: "nvidia.com/gpu", Value: "present", Effect: corev1.TaintEffectNoSchedule}}},
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "trainer", Namespace: "ml"},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodPending,
+			Conditions: []corev1.PodCondition{{
+				Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable", Message: gpuTaintVerdict,
+			}},
+		},
+	}
+	if err := InitTestResourceCache(fake.NewClientset(node, pod)); err != nil {
+		t.Fatalf("InitTestResourceCache: %v", err)
+	}
+	for _, p := range DetectSchedulingProblems(GetResourceCache(), "ml") {
+		if p.Name == "trainer" {
+			const want = "Blocking taint nvidia.com/gpu=present:NoSchedule. This Pod has no toleration for it."
+			if p.Cause != want {
+				t.Errorf("Cause = %q, want %q", p.Cause, want)
+			}
+			return
+		}
+	}
+	t.Fatal("no Unschedulable detection for trainer")
+}

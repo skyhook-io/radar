@@ -113,6 +113,7 @@ func isNodeLifecycleTaint(key string) bool {
 type NodeFacts struct {
 	Name   string
 	Labels map[string]string
+	Taints []corev1.Taint
 }
 
 // MatchExpr is a node-affinity match expression (key, operator, values).
@@ -412,6 +413,7 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 			if vol == nil && len(pools) > 0 {
 				karpenterProv = matchKarpenterProvisioning(pod, reasons, pools, karpenterLaunchFailures)
 			}
+			taintCause := taintToleranceCause(pod, reasons, nodes)
 			detection := Detection{
 				Kind:                       "Pod",
 				Namespace:                  pod.Namespace,
@@ -420,6 +422,7 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 				Reason:                     "Unschedulable",
 				Action:                     schedAction,
 				Message:                    schedMessage,
+				Cause:                      taintCause,
 				Age:                        timeutil.FormatAgeShort(ageDur),
 				AgeSeconds:                 int64(ageDur.Seconds()),
 				ResourceCreatedAt:          pod.CreationTimestamp.Time,
@@ -446,6 +449,7 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 				detection.RequiredReads = karpenterProvisioningRequiredReads(karpenterProv)
 				detection.Degraded = &issuesapi.DegradedFinding{
 					Message:          schedMessage,
+					Cause:            taintCause,
 					Action:           schedAction,
 					KeepSubjectOnset: true,
 					ClearRawMessage:  true,
@@ -866,6 +870,115 @@ func actionForSchedClass(r SchedulingReason) string {
 	return ""
 }
 
+// taintToleranceCause answers, for each taint the scheduler says blocks the
+// Pod, what the Pod's own tolerations say about it: "Blocking taint
+// nvidia.com/gpu=present:NoSchedule. This Pod has no toleration for it." The
+// scheduler message carries the taint's key and value; the effect comes from
+// the nodes that carry it, and is left out when they disagree or none is
+// known. A taint the Pod already tolerates on every node carrying it (a stale
+// verdict) gets no sentence.
+func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeFacts) string {
+	var sentences []string
+	seen := map[string]bool{}
+	for _, r := range reasons {
+		if r.Class != SchedUntoleratedTaint || r.TaintKey == "" || seen[r.TaintKey+"="+r.TaintValue] {
+			continue
+		}
+		seen[r.TaintKey+"="+r.TaintValue] = true
+		carried, effects := false, map[corev1.TaintEffect]bool{}
+		for _, n := range nodes {
+			for _, taint := range n.Taints {
+				if taint.Key != r.TaintKey || taint.Value != r.TaintValue {
+					continue
+				}
+				carried = true
+				if !tolerates(pod.Spec.Tolerations, taint) {
+					effects[taint.Effect] = true
+				}
+			}
+		}
+		if carried && len(effects) == 0 {
+			continue
+		}
+		taint := corev1.Taint{Key: r.TaintKey, Value: r.TaintValue}
+		if len(effects) == 1 {
+			for e := range effects {
+				taint.Effect = e
+			}
+		}
+		var sameKey []corev1.Toleration
+		wildcard := false
+		for _, t := range pod.Spec.Tolerations {
+			switch {
+			case t.Key == taint.Key:
+				sameKey = append(sameKey, t)
+			case t.Key == "" && t.Operator == corev1.TolerationOpExists:
+				wildcard = true
+			}
+		}
+		name := taint.Key
+		if taint.Value != "" {
+			name += "=" + taint.Value
+		}
+		if taint.Effect != "" {
+			name += ":" + string(taint.Effect)
+		}
+		lead := "Blocking taint " + name + "."
+		switch {
+		case taint.Effect == "" && (wildcard || len(sameKey) > 0):
+			// Without the effect, whether these tolerations match can't be told.
+			continue
+		case len(sameKey) == 0:
+			sentences = append(sentences, lead+" This Pod has no toleration for it.")
+		default:
+			described := make([]string, 0, len(sameKey))
+			for _, t := range sameKey {
+				described = append(described, describeToleration(t))
+			}
+			sentences = append(sentences, fmt.Sprintf("%s This Pod's toleration for %s doesn't match it (%s).", lead, taint.Key, strings.Join(described, "; ")))
+		}
+	}
+	return strings.Join(sentences, " ")
+}
+
+// tolerates mirrors the scheduler's Exists/Equal toleration match.
+func tolerates(tolerations []corev1.Toleration, taint corev1.Taint) bool {
+	for _, t := range tolerations {
+		if t.Effect != "" && t.Effect != taint.Effect {
+			continue
+		}
+		if t.Key != "" && t.Key != taint.Key {
+			continue
+		}
+		switch t.Operator {
+		case corev1.TolerationOpExists:
+			return true
+		case "", corev1.TolerationOpEqual:
+			if t.Key != "" && t.Value == taint.Value {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func describeToleration(t corev1.Toleration) string {
+	op := t.Operator
+	if op == "" {
+		op = corev1.TolerationOpEqual
+	}
+	parts := []string{"operator " + string(op)}
+	if op == corev1.TolerationOpEqual {
+		parts = append(parts, fmt.Sprintf("value %q", t.Value))
+	}
+	if t.Effect == "" {
+		parts = append(parts, "any effect")
+	} else {
+		parts = append(parts, "effect "+string(t.Effect))
+	}
+	return strings.Join(parts, ", ")
+}
+
 // summarizeReasons renders the parsed predicate counts into a compact phrase.
 // When skipAffinity is set, the generic node-affinity/selector clause is
 // omitted because describeUnschedulable already emitted the resolved label.
@@ -1127,7 +1240,7 @@ func schedulingNodeFacts(cache *ResourceCache) []NodeFacts {
 	nodeList, _ := lister.List(labels.Everything())
 	facts := make([]NodeFacts, 0, len(nodeList))
 	for _, n := range nodeList {
-		facts = append(facts, NodeFacts{Name: n.Name, Labels: n.Labels})
+		facts = append(facts, NodeFacts{Name: n.Name, Labels: n.Labels, Taints: n.Spec.Taints})
 	}
 	return facts
 }

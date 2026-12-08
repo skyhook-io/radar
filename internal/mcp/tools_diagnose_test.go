@@ -840,3 +840,31 @@ func TestResolveDiagnosePodsKeepsMembershipErrorCause(t *testing.T) {
 		t.Fatalf("membership error cause lost: %v", err)
 	}
 }
+
+func TestStartupBlockers_BlockingTaintCause(t *testing.T) {
+	defer k8s.ResetTestState()
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpu-1"},
+		Spec:       corev1.NodeSpec{Taints: []corev1.Taint{{Key: "nvidia.com/gpu", Value: "present", Effect: corev1.TaintEffectNoSchedule}}},
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "trainer", Namespace: "ml"},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodPending,
+			Conditions: []corev1.PodCondition{{
+				Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable",
+				Message: "0/1 nodes are available: 1 node(s) had untolerated taint {nvidia.com/gpu: present}.",
+			}},
+		},
+	}
+	if err := k8s.InitTestResourceCache(fake.NewClientset(node, pod)); err != nil {
+		t.Fatalf("InitTestResourceCache: %v", err)
+	}
+	out, _ := startupBlockersAndProvisioning(context.Background(), k8s.GetResourceCache(), "pods", "", "ml", "trainer", []*corev1.Pod{pod})
+	if len(out) != 1 {
+		t.Fatalf("startupBlockers = %+v, want one", out)
+	}
+	if want := "Blocking taint nvidia.com/gpu=present:NoSchedule. This Pod has no toleration for it."; out[0].Cause != want {
+		t.Errorf("cause = %q, want %q", out[0].Cause, want)
+	}
+}
