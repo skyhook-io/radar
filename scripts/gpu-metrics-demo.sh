@@ -64,8 +64,8 @@ regen() {
   echo "Exposition regenerated: train-uid's pod_uid is the live UID; the stale GPU's samples are stamped ${STALE_AGE_SECONDS}s ago."
 }
 
-# kind writes through a symlinked kubeconfig, so a planted link in a shared /tmp
-# could redirect it into the user's own config.
+# kind writes through a symlinked kubeconfig and kubectl runs a kubeconfig's exec
+# plugins, so a state path planted in a shared /tmp must never be used.
 state_dir_safe() {
   local dir
   dir="$(dirname "$KUBECONFIG")"
@@ -77,7 +77,6 @@ state_dir_safe() {
 }
 
 up() {
-  state_dir_safe
   if ! kind get clusters | grep -qx "$CLUSTER_NAME"; then
     kind_config | kind create cluster --name "$CLUSTER_NAME" --kubeconfig "$KUBECONFIG" --config - --wait 120s
   else
@@ -158,6 +157,8 @@ check_radar() {
     "$(radar_get "nodes/$w?range=1h" | jq -r '.devices[] | select(.gpu == "3") | "\(.fresh) \(.provenance)"')" "false device_only"
 }
 
+case "${1:-help}" in up|regen|check|status|port-forward|down) state_dir_safe ;; esac
+
 case "${1:-help}" in
   up) up ;;
   regen) regen ;;
@@ -169,6 +170,6 @@ case "${1:-help}" in
     ;;
   status) kctl get nodes -L radar.skyhook.io/gpu-demo-case; kctl -n "$NS" get pods -o wide; kctl -n monitoring get pods ;;
   port-forward) kctl -n monitoring port-forward svc/prometheus-server 39091:80 ;;
-  down) state_dir_safe; kind delete cluster --name "$CLUSTER_NAME" --kubeconfig "$KUBECONFIG" ;;
+  down) kind delete cluster --name "$CLUSTER_NAME" --kubeconfig "$KUBECONFIG" ;;
   *) printf 'Usage: bash %s {up|regen|check|status|port-forward|down}\nRead %s/README.md first.\n' "$0" "$DEMO_DIR" ;;
 esac
