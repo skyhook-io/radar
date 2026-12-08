@@ -307,20 +307,31 @@ func segmentBreak(prev, latest Sample, livePodUID string) Reason {
 }
 
 // percentile is a time-weighted nearest rank over samples sorted by time: each
-// reading holds until the next later timestamp (the last until end). Weighting by time
-// keeps a busy stretch with sparse samples from vanishing behind densely
-// sampled quiet ones.
+// timestamp's reading holds until the next timestamp (the last until end).
+// Weighting by time keeps a busy stretch with sparse samples from vanishing
+// behind densely sampled quiet ones. Readings that share a timestamp count
+// once, at their highest value.
 func percentile(samples []Sample, end time.Time, p float64) float64 {
-	type point struct{ value, weight float64 }
-	points := make([]point, len(samples))
-	var total float64
-	next := end
-	for i := len(samples) - 1; i >= 0; i-- {
-		s := samples[i]
-		if i+1 < len(samples) && samples[i+1].Timestamp.After(s.Timestamp) {
-			next = samples[i+1].Timestamp
+	type point struct {
+		at            time.Time
+		value, weight float64
+	}
+	var points []point
+	for _, s := range samples {
+		v := *s.GraphicsActivityPercent
+		if n := len(points); n > 0 && points[n-1].at.Equal(s.Timestamp) {
+			points[n-1].value = max(points[n-1].value, v)
+			continue
 		}
-		points[i] = point{*s.GraphicsActivityPercent, next.Sub(s.Timestamp).Seconds()}
+		points = append(points, point{at: s.Timestamp, value: v})
+	}
+	var total float64
+	for i := range points {
+		next := end
+		if i+1 < len(points) {
+			next = points[i+1].at
+		}
+		points[i].weight = next.Sub(points[i].at).Seconds()
 		total += points[i].weight
 	}
 	slices.SortFunc(points, func(a, b point) int { return cmp.Compare(a.value, b.value) })

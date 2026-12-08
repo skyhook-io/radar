@@ -155,6 +155,10 @@ func TestEvaluate(t *testing.T) {
 			}), want: ReasonActive},
 		{name: "busy duplicate at each timestamp counts (busy first)", samples: append(window(80), window(0)...), want: ReasonActive},
 		{name: "busy duplicate at each timestamp counts (quiet first)", samples: append(window(0), window(80)...), want: ReasonActive},
+		{name: "duplicated quiet readings do not dilute a busy stretch", samples: func() []Sample {
+			busy := edit(window(0), 2*time.Hour, func(s *Sample) { s.GraphicsActivityPercent = ptr(80.0) })
+			return append(busy, drop(window(0), func(s Sample) bool { return s.Timestamp.Before(now.Add(-2 * time.Hour)) })...)
+		}(), want: ReasonActive},
 		{name: "gap at the maximum is tolerated", samples: drop(window(0), func(s Sample) bool {
 			return !s.Timestamp.After(now.Add(-5*time.Hour)) || !s.Timestamp.Before(now.Add(-5*time.Hour+MaxSampleGap))
 		})},
