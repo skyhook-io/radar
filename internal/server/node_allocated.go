@@ -3,13 +3,13 @@ package server
 import (
 	"fmt"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
+	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/capacity"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
@@ -41,9 +41,10 @@ type NodeAllocatedResponse struct {
 //   - Node read: requires the caller's `get nodes` permission (403 if denied,
 //     404 if the Node does not exist, 503 if Nodes are not synced yet or
 //     Radar's collector cannot watch Nodes).
-//   - Pod read: evaluated with per-user `list pods` RBAC and Radar's Pod cache
-//     coverage. Denied, syncing, or uncollected Pods return 200 with
-//     certainty="unknown", requests omitted, and podCoverage explaining why;
+//   - Pod read: evaluated with Radar's canonical Pod list authorization
+//     (namespace visibility + preflightResourceList, matching /api/resources/pods)
+//     and Pod cache coverage. Denied, syncing, or uncollected Pods return 200
+//     with certainty="unknown", requests omitted, and podCoverage explaining why;
 //     narrowed or partial Pod reads return certainty="lower_bound".
 //   - Shared without authentication: read-only cache projection bounded by
 //     Radar's own Kubernetes identity, matching /api/resources/pods.
@@ -131,7 +132,6 @@ func (s *Server) lookupNodeForAllocated(w http.ResponseWriter, cache *k8s.Resour
 func (s *Server) computeNodeAllocated(r *http.Request, cache *k8s.ResourceCache, node *corev1.Node, now time.Time) NodeAllocatedResponse {
 	nodeName := node.Name
 	nodeUID := string(node.UID)
-	target, selCode := s.namespaceListTarget(r, cache, nil)
 
 	unknownResponse := func(cov resourceapi.Coverage) NodeAllocatedResponse {
 		return NodeAllocatedResponse{
@@ -143,6 +143,19 @@ func (s *Server) computeNodeAllocated(r *http.Request, cache *k8s.ResourceCache,
 		}
 	}
 
+	if auth.UserFromContext(r.Context()) != nil && s.permCache == nil {
+		return unknownResponse(resourceapi.Coverage{
+			Status: resourceapi.CoveragePartial,
+			Scope:  resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces},
+			Gaps:   []resourceapi.Gap{{Code: readreason.UserPermissionCheckFailed, Namespaces: resourceapi.AllNames()}},
+		})
+	}
+
+	// Follow Radar's canonical Pod list authorization path (matching
+	// /api/resources/pods and relationships.pods): namespaceListTarget primes
+	// per-user namespace visibility and applies any --namespace-scope pin, then
+	// preflightResourceList enforces the Pod list RBAC gate.
+	target, selCode := s.namespaceListTarget(r, cache, nil)
 	if selCode == readreason.UserPermissionCheckFailed {
 		return unknownResponse(resourceapi.Coverage{
 			Status:     resourceapi.CoveragePartial,
@@ -151,121 +164,34 @@ func (s *Server) computeNodeAllocated(r *http.Request, cache *k8s.ResourceCache,
 			Gaps:       []resourceapi.Gap{{Code: readreason.UserPermissionCheckFailed, Namespaces: resourceapi.AllNames()}},
 		})
 	}
-	if readscope.NoNamespaceAccess(target.namespaces) {
-		code := readreason.UserNoNamespaceAccess
-		if selCode != "" {
-			code = selCode
+
+	authz, failure := s.preflightResourceList(r, k8score.Pods, "", target.namespaces)
+	target = target.withGaps(authz.gaps)
+	if failure != nil {
+		resolved := noAccessFailure(failure, target, selCode == readreason.UserPermissionCheckFailed)
+		if readscope.NoNamespaceAccess(target.namespaces) {
+			return unknownResponse(resourceapi.Coverage{
+				Status:     resourceapi.CoveragePartial,
+				Scope:      resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces},
+				NarrowedBy: target.narrowedBy,
+				Gaps:       []resourceapi.Gap{{Code: resolved.code, Namespaces: resourceapi.AllNames()}},
+			})
+		}
+		body, _ := readErrorBody(k8score.Pods, resolved, &target)
+		if body.Coverage != nil {
+			return unknownResponse(*body.Coverage)
 		}
 		return unknownResponse(resourceapi.Coverage{
 			Status:     resourceapi.CoveragePartial,
-			Scope:      resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces},
+			Scope:      target.scope(),
 			NarrowedBy: target.narrowedBy,
-			Gaps:       []resourceapi.Gap{{Code: code, Namespaces: resourceapi.AllNames()}},
+			Gaps:       []resourceapi.Gap{{Code: body.ErrorCode, Namespaces: resourceapi.AllNames()}},
 		})
 	}
 
-	namespaces := target.namespaces
-	if s.authConfig.Enabled() {
-		if namespaces == nil {
-			allowed, checked := s.canReadDecision(r, "", k8score.Pods, "", "list")
-			if !allowed {
-				if !checked {
-					return unknownResponse(resourceapi.Coverage{
-						Status:     resourceapi.CoveragePartial,
-						Scope:      resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces},
-						NarrowedBy: target.narrowedBy,
-						Gaps:       []resourceapi.Gap{{Code: readreason.UserPermissionCheckFailed, Namespaces: resourceapi.AllNames()}},
-					})
-				}
-				known := namespaceNamesInCache(cache)
-				if len(known) == 0 {
-					code := readreason.RadarForbidden
-					switch cache.KindReadinessFor(k8score.Namespaces) {
-					case k8s.KindPending:
-						code = readreason.KindSyncPending
-					case k8s.KindFailed:
-						code = readreason.KindSyncTimedOut
-					case k8s.KindReady:
-						code = readreason.UserForbidden
-					}
-					return unknownResponse(resourceapi.Coverage{
-						Status:     resourceapi.CoveragePartial,
-						Scope:      resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces},
-						NarrowedBy: target.narrowedBy,
-						Gaps:       []resourceapi.Gap{{Code: code, Namespaces: resourceapi.AllNames()}},
-					})
-				}
-				allowedNs, denied, unchecked := s.partitionNamespacesByCanRead(r, "", k8score.Pods, "list", known)
-				if len(allowedNs) == 0 {
-					code := readreason.UserForbidden
-					if len(unchecked) > 0 {
-						code = readreason.UserPermissionCheckFailed
-					}
-					return unknownResponse(resourceapi.Coverage{
-						Status:     resourceapi.CoveragePartial,
-						Scope:      resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces},
-						NarrowedBy: target.narrowedBy,
-						Gaps:       []resourceapi.Gap{{Code: code, Namespaces: resourceapi.AllNames()}},
-					})
-				}
-				namespaces = allowedNs
-				if !slices.Contains(target.narrowedBy, resourceapi.NarrowedByUserAccess) {
-					target.narrowedBy = append(slices.Clone(target.narrowedBy), resourceapi.NarrowedByUserAccess)
-				}
-				if len(denied) == 0 && len(unchecked) == 0 {
-					// Cluster-wide list pods was denied even though every cached namespace
-					// allowed it, so the answer covers only the enumerated namespaces.
-					target.namespaces = allowedNs
-				} else {
-					// Never expose raw denied/unchecked namespace names from Radar's global
-					// Namespace cache: emit an unnamed extent gap so hidden namespaces
-					// cannot be enumerated through this endpoint.
-					var gaps []resourceapi.Gap
-					if len(denied) > 0 {
-						gaps = append(gaps, resourceapi.Gap{Code: readreason.UserForbidden, Namespaces: resourceapi.UnknownNames()})
-					}
-					if len(unchecked) > 0 {
-						gaps = append(gaps, resourceapi.Gap{Code: readreason.UserPermissionCheckFailed, Namespaces: resourceapi.UnknownNames()})
-					}
-					target = target.withGaps(gaps)
-				}
-			}
-		} else {
-			allowedNs, denied, unchecked := s.partitionNamespacesByCanRead(r, "", k8score.Pods, "list", namespaces)
-			var gaps []resourceapi.Gap
-			if len(denied) > 0 {
-				gaps = append(gaps, gapOf(readreason.UserForbidden, denied))
-			}
-			if len(unchecked) > 0 {
-				gaps = append(gaps, gapOf(readreason.UserPermissionCheckFailed, unchecked))
-			}
-			if len(allowedNs) == 0 {
-				return unknownResponse(resourceapi.Coverage{
-					Status:     resourceapi.CoveragePartial,
-					Scope:      target.scope(),
-					NarrowedBy: target.narrowedBy,
-					Gaps:       target.placeGaps(append(slices.Clone(target.gaps), gaps...), nil),
-				})
-			}
-			namespaces = allowedNs
-			target = target.withGaps(gaps)
-		}
-	}
-
-	plan, err := typedReadCoverage(cache, k8score.Pods, namespaces, false, false)
+	plan, err := typedReadCoverage(cache, k8score.Pods, authz.namespaces, false, false)
 	if len(plan.collected) > 0 {
-		if target.namespaces == nil && len(target.gaps) > 0 {
-			// Keep ScopeAllNamespaces intact so existing per-namespace auth gaps
-			// stay inside scope, while recording collection gaps explicitly.
-			if !slices.Contains(target.narrowedBy, resourceapi.NarrowedByNamespaceCollection) {
-				target.narrowedBy = append(slices.Clone(target.narrowedBy), resourceapi.NarrowedByNamespaceCollection)
-			}
-			if len(plan.uncovered) > 0 {
-				plan.gaps = append(plan.gaps, gapOf(readreason.RadarNamespaceNotCollected, plan.uncovered))
-			}
-		} else {
-			target = target.narrowedByCollection(plan.collected, plan.uncovered)
-		}
+		target = target.narrowedByCollection(plan.collected, plan.uncovered)
 	}
 	if err != nil {
 		body, _ := readErrorBody(k8score.Pods, err, &target)
@@ -303,26 +229,8 @@ func (s *Server) computeNodeAllocated(r *http.Request, cache *k8s.ResourceCache,
 		}
 	}
 
-	var nodePods []*corev1.Pod
-	requestingPods := map[string]int{}
-	for _, pod := range pods {
-		if pod == nil || pod.Spec.NodeName != nodeName {
-			continue
-		}
-		nodePods = append(nodePods, pod)
-		if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
-			continue
-		}
-		eff := capacity.EffectivePodRequests(pod)
-		for name, qty := range eff {
-			if qty.Sign() > 0 {
-				requestingPods[string(name)]++
-			}
-		}
-	}
-
-	accounting := capacity.AccountResources(nil, nodePods)
-	vector := capacity.ResourceVector(accounting.ScheduledRequests)
+	scheduled, requestingPods := capacity.AccountNodeScheduledRequests(nodeName, pods)
+	vector := capacity.ResourceVector(scheduled)
 
 	return NodeAllocatedResponse{
 		Node:           nodeName,

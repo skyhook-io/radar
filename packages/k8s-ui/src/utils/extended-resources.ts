@@ -6,15 +6,29 @@ import { parseQuantityToNumber } from './format'
 
 const STANDARD_NODE_RESOURCES = new Set(['cpu', 'memory', 'pods', 'ephemeral-storage'])
 
+// Fractional / virtualized GPU keys (HAMi, Volcano vGPU, NVIDIA vGPU).
+// Classified as GPU accelerators for display and sharing badges, while excluded
+// from isGpuCountKey so fractional values never distort physical device counts.
+export function isVgpuResourceKey(key: string): boolean {
+  return (
+    key.startsWith('nvidia.com/gpumem') ||
+    key.startsWith('nvidia.com/gpucores') ||
+    key.startsWith('volcano.sh/vgpu') ||
+    key.startsWith('hami.io/')
+  )
+}
+
 // Broad GPU detection for badging/labeling: whole-GPU keys (nvidia.com/gpu,
 // amd.com/gpu, renamed nvidia.com/gpu.shared), NVIDIA MIG slices (including
-// .shared), and Intel's gpu.intel.com family (i915/xe/millicores/memory.max/tiles).
+// .shared), Intel's gpu.intel.com family (i915/xe/millicores/memory.max/tiles),
+// and fractional/vGPU sharing keys (HAMi, Volcano vGPU, nvidia.com/gpumem*).
 export function isGpuResourceKey(key: string): boolean {
   return (
     key.endsWith('/gpu') ||
     key.endsWith('/gpu.shared') ||
     key.startsWith('nvidia.com/mig-') ||
-    key.startsWith('gpu.intel.com/')
+    key.startsWith('gpu.intel.com/') ||
+    isVgpuResourceKey(key)
   )
 }
 
@@ -46,19 +60,15 @@ export function getAcceleratorSharingLabel(
   key: string,
   nodeLabels?: Record<string, string>,
 ): string | undefined {
-  if (
-    key.startsWith('nvidia.com/gpumem') ||
-    key.startsWith('nvidia.com/gpucores') ||
-    key.startsWith('volcano.sh/vgpu') ||
-    key.startsWith('hami.io/')
-  ) {
+  if (isVgpuResourceKey(key)) {
     return 'Shared vGPU'
   }
   const isRenamedShared = key.endsWith('/gpu.shared') || (key.startsWith('nvidia.com/mig-') && key.endsWith('.shared'))
-  const isNvidiaGpuOrMig = key === 'nvidia.com/gpu' || key.startsWith('nvidia.com/mig-') || isRenamedShared
+  const baseKey = isRenamedShared ? key.slice(0, -'.shared'.length) : key
+  const isNvidiaGpuOrMig = baseKey === 'nvidia.com/gpu' || baseKey.startsWith('nvidia.com/mig-')
   if (isNvidiaGpuOrMig && nodeLabels) {
-    const strategy = nodeLabels['nvidia.com/gpu.sharing-strategy']
-    const replicas = Number(nodeLabels['nvidia.com/gpu.replicas'])
+    const strategy = nodeLabels[`${baseKey}.sharing-strategy`]
+    const replicas = Number(nodeLabels[`${baseKey}.replicas`])
     const hasReplicas = Number.isFinite(replicas) && replicas > 1
     if (strategy === 'time-slicing') {
       return hasReplicas ? `Time-sliced (${replicas}×)` : 'Time-sliced'
@@ -66,7 +76,7 @@ export function getAcceleratorSharingLabel(
     if (strategy === 'mps') {
       return hasReplicas ? `MPS shared (${replicas}×)` : 'MPS shared'
     }
-    if (nodeLabels['nvidia.com/mps.capable'] === 'true') {
+    if (baseKey === 'nvidia.com/gpu' && nodeLabels['nvidia.com/mps.capable'] === 'true') {
       return hasReplicas ? `MPS shared (${replicas}×)` : 'MPS shared'
     }
     if (hasReplicas) {
@@ -186,4 +196,13 @@ export function getExtendedCapacityRows(capacity: any, allocatable: any): Extend
     return a.key.localeCompare(b.key)
   })
   return rows
+}
+
+// Whether a Node advertises any extended resource that Radar shows scheduled
+// Pod requests for (accelerators or hugepages). Excludes node-only capacities
+// like attachable-volumes-aws-ebs so CPU-only EKS nodes do not poll /allocated.
+export function hasRequestedExtendedCapacity(capacity: any, allocatable: any): boolean {
+  return getExtendedCapacityRows(capacity, allocatable).some(
+    (row) => row.isAccelerator || row.key.startsWith('hugepages-'),
+  )
 }

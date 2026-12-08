@@ -21,6 +21,7 @@ import {
 } from '../../../utils/extended-resources'
 import { getNodeLifecycle } from '../../../utils/node-lifecycle'
 import { pluralize } from '../../../utils/pluralize'
+import { primaryCoverageGapCode } from '../../../utils/resource-coverage'
 import type { DrainPlan } from '../../shared/DrainPlanDialog'
 import type { MetricsDataPoint, NodeAllocatedResources } from '../../../types/core'
 import type { RadarUpgradeRequirement } from '../../../types/fetch-error'
@@ -62,27 +63,6 @@ function formatStorage(value: string | undefined): string {
   return formatMemory(value)
 }
 
-const GAP_CODE_PRIORITY = [
-  'kind_sync_pending',
-  'user_permission_check_failed',
-  'user_forbidden',
-  'user_namespace_not_visible',
-  'outside_namespace_pin',
-  'radar_credentials_rejected',
-  'radar_forbidden',
-  'kind_sync_timed_out',
-  'radar_namespace_not_collected',
-  'radar_kind_not_collected',
-] as const
-
-function primaryGapCode(coverage: ResourceReadCoverage): string | undefined {
-  const codes = new Set(coverage.gaps.map((g) => g.code))
-  for (const candidate of GAP_CODE_PRIORITY) {
-    if (codes.has(candidate)) return candidate
-  }
-  return coverage.gaps[0]?.code
-}
-
 function hiddenNamespaceCountForCode(coverage: ResourceReadCoverage, code: string | undefined): number | undefined {
   if (!code) return undefined
   let count = 0
@@ -102,12 +82,16 @@ function describeNodePodCoverage(
   coverage: ResourceReadCoverage,
   upToMore?: number,
 ): string {
-  const gapCode = primaryGapCode(coverage)
+  const gapCode = primaryCoverageGapCode(coverage)
   if (certainty === 'unknown') {
     switch (gapCode) {
       case 'user_forbidden':
       case 'user_no_namespace_access':
         return 'Pods could not be read — your permissions exclude listing pods on this cluster.'
+      case 'user_namespace_not_visible':
+        return "Pods could not be read — no namespaces are visible to you on this cluster."
+      case 'outside_namespace_pin':
+        return 'Pods could not be read — Radar is pinned to another namespace with --namespace-scope.'
       case 'user_permission_check_failed':
         return 'Pods could not be read — pod permissions could not be verified.'
       case 'radar_forbidden':
@@ -181,12 +165,15 @@ function DeviceMeter({
     const requestedSlots = certainty === 'exact' || certainty === 'lower_bound'
       ? Math.round(clampedRequested)
       : 0
+    const unknownSlots = allocatable - requestedSlots
     const ariaLabel = unsupported
       ? `${label}: needs newer Radar to show requested count of ${allocatable}`
       : certainty === 'exact'
-        ? `${label}: ${requestedSlots} of ${allocatable} requested`
+        ? `${label}: ${requested} of ${allocatable} requested`
         : certainty === 'lower_bound'
-          ? `${label}: at least ${requestedSlots} of ${allocatable} requested, ${allocatable - requestedSlots} unknown`
+          ? unknownSlots > 0
+            ? `${label}: at least ${requested} of ${allocatable} requested, ${unknownSlots} unknown`
+            : `${label}: at least ${requested} of ${allocatable} requested`
           : `${label}: requested count unknown of ${allocatable}`
 
     return (
@@ -263,11 +250,10 @@ function AcceleratorCapacityCard({
 }) {
   const kindLabel = getAcceleratorKindLabel(row.key)
   const sharingLabel = getAcceleratorSharingLabel(row.key, nodeLabels)
-  // Compute headroom strictly from actual status.allocatable — never fall back
-  // to status.capacity, which can include unallocatable or unhealthy devices.
+  // Compute ratio denominator and headroom strictly from actual status.allocatable
+  // — never substitute status.capacity, which can include unallocatable devices.
   const allocStr = row.allocatable
   const allocNum = allocStr !== undefined ? parseQuantityToNumber(allocStr) : NaN
-  const displayDenominator = row.allocatable ?? row.capacity
 
   const rawRequested = allocated?.certainty === 'exact' || allocated?.certainty === 'lower_bound'
     ? (allocated.requests?.[row.key] ?? '0')
@@ -319,22 +305,22 @@ function AcceleratorCapacityCard({
           </span>
         ) : !allocated ? (
           <span className="text-theme-text-primary font-medium tabular-nums">
-            {displayDenominator ? `– of ${displayDenominator}` : '–'}
+            {allocStr ? `– of ${allocStr}` : '–'}
           </span>
         ) : allocated.certainty === 'unknown' ? (
           <span className="inline-flex items-center gap-1 text-theme-text-primary font-medium tabular-nums">
             <CertaintyGlyph certainty="unknown" title={coverageDetail} />
-            <span>{displayDenominator ? `of ${displayDenominator}` : '–'}</span>
+            <span>{allocStr ? `of ${allocStr}` : '–'}</span>
           </span>
         ) : allocated.certainty === 'lower_bound' ? (
           <span className="inline-flex items-center gap-1 text-theme-text-primary font-medium tabular-nums">
             <CertaintyGlyph certainty="lower_bound" title={coverageDetail} />
-            <span>{displayDenominator ? `${rawRequested} of ${displayDenominator}` : rawRequested}</span>
+            <span>{allocStr ? `${rawRequested} of ${allocStr}` : rawRequested}</span>
           </span>
         ) : (
           <span className="inline-flex items-baseline gap-1.5 tabular-nums">
             <span className="text-theme-text-primary font-medium">
-              {displayDenominator ? `${rawRequested} of ${displayDenominator}` : rawRequested}
+              {allocStr ? `${rawRequested} of ${allocStr}` : rawRequested}
             </span>
             {remaining !== undefined && remaining > 0 && (
               <span className="text-theme-text-tertiary">· {remaining} uncommitted</span>

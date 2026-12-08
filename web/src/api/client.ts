@@ -6705,10 +6705,15 @@ export function useNodeRemovalPlan(name: string | undefined, enabled: boolean) {
   })
 }
 
-export function useNodeAllocated(nodeName: string | undefined, enabled = true) {
+export function useNodeAllocated(
+  nodeName: string | undefined,
+  nodeUid?: string,
+  enabled = true,
+) {
+  const apiBase = getApiBase()
   const { support, guard, gatedKey, upgrade } = useRadarFeature('nodeAllocatedResources')
   const query = useQuery<NodeAllocatedResources>({
-    queryKey: ['node-allocated', nodeName, ...gatedKey],
+    queryKey: ['node-allocated', apiBase, nodeName, nodeUid ?? '', ...gatedKey],
     queryFn: ({ signal }) =>
       guard(() =>
         fetchJSON<NodeAllocatedResources>(

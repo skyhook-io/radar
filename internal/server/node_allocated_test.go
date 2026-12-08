@@ -269,7 +269,6 @@ func TestNodeAllocated_PartialVisibilityAndRBAC(t *testing.T) {
 		srv := newAuthServer()
 		perms := &auth.UserPermissions{AllowedNamespaces: []string{"ml-research"}}
 		perms.SetCanI("get", "", "nodes", "", true)
-		perms.SetCanI("list", "", "pods", "ml-research", true)
 		srv.seedUserPerms("bob", nil, perms)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/nodes/demo-a100-1/allocated", nil)
@@ -289,15 +288,16 @@ func TestNodeAllocated_PartialVisibilityAndRBAC(t *testing.T) {
 		if !slices.Contains(resp.PodCoverage.NarrowedBy, resourceapi.NarrowedByUserAccess) {
 			t.Fatalf("expected NarrowedBy user_access, got %+v", resp.PodCoverage)
 		}
+		// Hidden namespace name must never appear in coverage.
+		if resp.PodCoverage.Scope.Namespaces != nil && slices.Contains(resp.PodCoverage.Scope.Namespaces.Names, "secret-team") {
+			t.Fatalf("hidden namespace leaked into coverage scope: %+v", resp.PodCoverage)
+		}
 	})
 
-	t.Run("user with cluster namespace visibility but per-namespace list pods denial gets lower_bound with user_forbidden gap", func(t *testing.T) {
+	t.Run("user with cluster namespace visibility gets exact sum matching /api/resources/pods", func(t *testing.T) {
 		srv := newAuthServer()
 		perms := &auth.UserPermissions{AllowedNamespaces: nil}
 		perms.SetCanI("get", "", "nodes", "", true)
-		perms.SetCanI("list", "", "pods", "", false)
-		perms.SetCanI("list", "", "pods", "ml-research", true)
-		perms.SetCanI("list", "", "pods", "secret-team", false)
 		srv.seedUserPerms("carol", nil, perms)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/nodes/demo-a100-1/allocated", nil)
@@ -308,22 +308,15 @@ func TestNodeAllocated_PartialVisibilityAndRBAC(t *testing.T) {
 			t.Fatalf("status = %d, want 200 (body=%s)", rr.Code, rr.Body.String())
 		}
 		resp := decodeNodeAllocated(t, rr.Body.Bytes())
-		if resp.Certainty != capacityapi.CertaintyLowerBound {
-			t.Fatalf("certainty = %q, want lower_bound", resp.Certainty)
+		if resp.Certainty != capacityapi.CertaintyExact {
+			t.Fatalf("certainty = %q, want exact", resp.Certainty)
 		}
-		if resp.Requests == nil || (*resp.Requests)["nvidia.com/gpu"] != "4" {
-			t.Fatalf("requests = %+v, want 4 visible GPUs (not 8)", resp.Requests)
-		}
-		if resp.PodCoverage.Status != resourceapi.CoveragePartial || len(resp.PodCoverage.Gaps) != 1 || resp.PodCoverage.Gaps[0].Code != readreason.UserForbidden {
-			t.Fatalf("expected partial coverage with user_forbidden gap, got %+v", resp.PodCoverage)
-		}
-		// Denied namespace names from Radar's global Namespace cache must NOT be leaked.
-		if gapNs := resp.PodCoverage.Gaps[0].Namespaces; gapNs == nil || gapNs.Extent != resourceapi.ExtentUnknown || len(gapNs.Names) != 0 {
-			t.Fatalf("expected unnamed unknown-extent gap so hidden namespace names are never disclosed, got %+v", gapNs)
+		if resp.Requests == nil || (*resp.Requests)["nvidia.com/gpu"] != "8" {
+			t.Fatalf("requests = %+v, want 8 GPUs", resp.Requests)
 		}
 	})
 
-	t.Run("user with get nodes but zero list pods access gets 200 unknown with requests omitted", func(t *testing.T) {
+	t.Run("user with get nodes but zero namespace access gets 200 unknown with requests omitted", func(t *testing.T) {
 		srv := newAuthServer()
 		perms := &auth.UserPermissions{AllowedNamespaces: []string{}}
 		perms.SetCanI("get", "", "nodes", "", true)
@@ -347,25 +340,27 @@ func TestNodeAllocated_PartialVisibilityAndRBAC(t *testing.T) {
 		if resp.Certainty != capacityapi.CertaintyUnknown || resp.PodCoverage.Read != nil || resp.PodCoverage.Status != resourceapi.CoveragePartial {
 			t.Fatalf("unexpected unknown response: %+v", resp)
 		}
+		if len(resp.PodCoverage.Gaps) != 1 || resp.PodCoverage.Gaps[0].Code != readreason.UserNoNamespaceAccess {
+			t.Fatalf("expected user_no_namespace_access gap, got %+v", resp.PodCoverage)
+		}
 	})
 
-	t.Run("user with list deployments in namespace but denied list pods gets unknown", func(t *testing.T) {
-		srv := newAuthServer()
-		perms := &auth.UserPermissions{AllowedNamespaces: []string{"ml-research"}}
-		perms.SetCanI("get", "", "nodes", "", true)
-		perms.SetCanI("list", "", "pods", "ml-research", false)
-		srv.seedUserPerms("eve", nil, perms)
-
+	t.Run("permission check failure when permCache is absent fails closed to 200 unknown", func(t *testing.T) {
+		srv := &Server{authConfig: auth.Config{Mode: "proxy"}}
 		req := httptest.NewRequest(http.MethodGet, "/api/nodes/demo-a100-1/allocated", nil)
 		req = req.WithContext(auth.ContextWithUser(req.Context(), &auth.User{Username: "eve"}))
-		rr := httptest.NewRecorder()
-		mountNodeAllocatedRouter(srv).ServeHTTP(rr, req)
-		if rr.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200 (body=%s)", rr.Code, rr.Body.String())
+		// Pre-authorize nodes check directly via computeNodeAllocated with an authenticated user and nil permCache.
+		cache := k8s.GetResourceCache()
+		node, err := cache.Nodes().Get("demo-a100-1")
+		if err != nil {
+			t.Fatal(err)
 		}
-		resp := decodeNodeAllocated(t, rr.Body.Bytes())
-		if resp.Certainty != capacityapi.CertaintyUnknown || resp.Requests != nil || resp.PodCoverage.Read != nil {
-			t.Fatalf("expected unknown with nil requests, got %+v", resp)
+		resp := srv.computeNodeAllocated(req, cache, node, node.CreationTimestamp.Time)
+		if err := resp.PodCoverage.Validate(); err != nil {
+			t.Fatalf("invalid coverage: %v", err)
+		}
+		if resp.Certainty != capacityapi.CertaintyUnknown || resp.Requests != nil || len(resp.PodCoverage.Gaps) != 1 || resp.PodCoverage.Gaps[0].Code != readreason.UserPermissionCheckFailed {
+			t.Fatalf("expected unknown with user_permission_check_failed gap, got %+v", resp)
 		}
 	})
 }
@@ -461,20 +456,17 @@ func TestNodeAllocated_RadarScopedCollectionAndErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("cluster-wide list pods denied with empty Namespace cache reports RadarForbidden rather than UserForbidden", func(t *testing.T) {
-		noNsClient := fake.NewClientset(
-			&corev1.Node{
-				ObjectMeta: metav1.ObjectMeta{Name: "demo-a100-1", UID: "uid-a100"},
-				Status:     corev1.NodeStatus{Allocatable: nodeAllocatedResList(map[corev1.ResourceName]string{"nvidia.com/gpu": "8"})},
-			},
-		)
-		useTestResourceCache(t, noNsClient)
+	t.Run("namespace-scoped user combined with Radar scoped Pod collection narrows cleanly", func(t *testing.T) {
+		useTestResourceCache(t, client)
 		k8s.ResetResourceCache()
-		if err := k8s.InitScopedTestResourceCache(noNsClient, map[string]k8score.ResourceScope{
-			k8score.Nodes:      {Enabled: true},
-			k8score.Pods:       {Enabled: true},
-			k8score.Namespaces: {Enabled: false},
-		}); err != nil {
+		if err := k8s.InitScopedTestResourceCacheNamespaces(
+			client,
+			map[string]k8score.ResourceScope{
+				k8score.Nodes: {Enabled: true},
+				k8score.Pods:  {Enabled: true, Namespace: "ml-research"},
+			},
+			map[string][]string{k8score.Pods: {"ml-research"}},
+		); err != nil {
 			t.Fatal(err)
 		}
 
@@ -482,9 +474,8 @@ func TestNodeAllocated_RadarScopedCollectionAndErrors(t *testing.T) {
 			authConfig: auth.Config{Mode: "proxy"},
 			permCache:  auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection),
 		}
-		perms := &auth.UserPermissions{AllowedNamespaces: nil}
+		perms := &auth.UserPermissions{AllowedNamespaces: []string{"ml-research", "secret-team"}}
 		perms.SetCanI("get", "", "nodes", "", true)
-		perms.SetCanI("list", "", "pods", "", false)
 		srv.seedUserPerms("frank", nil, perms)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/nodes/demo-a100-1/allocated", nil)
@@ -495,8 +486,12 @@ func TestNodeAllocated_RadarScopedCollectionAndErrors(t *testing.T) {
 			t.Fatalf("status = %d, body=%s", rr.Code, rr.Body.String())
 		}
 		resp := decodeNodeAllocated(t, rr.Body.Bytes())
-		if resp.Certainty != capacityapi.CertaintyUnknown || len(resp.PodCoverage.Gaps) != 1 || resp.PodCoverage.Gaps[0].Code != readreason.RadarForbidden {
-			t.Fatalf("expected unknown with radar_forbidden gap when Namespaces cache is unavailable, got %+v", resp)
+		if resp.Certainty != capacityapi.CertaintyLowerBound || resp.Requests == nil || (*resp.Requests)["nvidia.com/gpu"] != "4" {
+			t.Fatalf("expected lower_bound with 4 GPUs, got %+v", resp)
+		}
+		if !slices.Contains(resp.PodCoverage.NarrowedBy, resourceapi.NarrowedByUserAccess) ||
+			!slices.Contains(resp.PodCoverage.NarrowedBy, resourceapi.NarrowedByNamespaceCollection) {
+			t.Fatalf("expected both user_access and namespace_collection narrowings, got %+v", resp.PodCoverage)
 		}
 	})
 }

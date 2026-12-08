@@ -3,7 +3,7 @@ import { NodeRenderer as BaseNodeRenderer } from '@skyhook-io/k8s-ui/components/
 import { useNavigate } from 'react-router-dom'
 import { getVisibleLiveMetrics, isLiveMetricsUnavailable, shouldFetchLiveMetrics, useNodeAllocated, useNodeRemovalPlan, useNodeMetrics, useNodeMetricsHistory, usePrometheusResourceMetrics, usePrometheusStatus } from '../../../api/client'
 import { getNodeLifecycle } from '@skyhook-io/k8s-ui/utils/node-lifecycle'
-import { getExtendedCapacityRows } from '@skyhook-io/k8s-ui/utils/extended-resources'
+import { hasRequestedExtendedCapacity } from '@skyhook-io/k8s-ui/utils/extended-resources'
 import { serializeColumnFilters } from '../resource-utils'
 
 interface NodeRendererProps {
@@ -15,10 +15,11 @@ interface NodeRendererProps {
 export function NodeRenderer({ data, relationships, expanded }: NodeRendererProps) {
   const navigate = useNavigate()
   const nodeName = data.metadata?.name
+  const nodeUid = data.metadata?.uid
   const lifecycle = getNodeLifecycle(data)
   const removalPlan = useNodeRemovalPlan(nodeName, lifecycle.removing)
-  const hasExtendedCapacity = getExtendedCapacityRows(data.status?.capacity, data.status?.allocatable).length > 0
-  const allocatedQuery = useNodeAllocated(nodeName, hasExtendedCapacity)
+  const shouldFetchAllocated = hasRequestedExtendedCapacity(data.status?.capacity, data.status?.allocatable)
+  const allocatedQuery = useNodeAllocated(nodeName, nodeUid, shouldFetchAllocated)
 
   // Fetch node metrics
   const metricsHistoryQuery = useNodeMetricsHistory(nodeName)

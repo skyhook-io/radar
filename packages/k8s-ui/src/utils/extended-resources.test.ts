@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
+  isVgpuResourceKey,
   isGpuResourceKey,
   isAcceleratorResourceKey,
   getAcceleratorKindLabel,
@@ -10,6 +11,7 @@ import {
   getPodGpuCount,
   getNodeGpuCount,
   getExtendedCapacityRows,
+  hasRequestedExtendedCapacity,
 } from './extended-resources'
 
 describe('isGpuResourceKey', () => {
@@ -173,17 +175,57 @@ describe('accelerator classification and sharing evidence', () => {
     expect(getAcceleratorKindLabel('nvidia.com/gpu')).toBeUndefined()
   })
 
-  it('detects sharing labels using sharing-strategy, renamed .shared keys, and HAMi keys', () => {
+  it('detects sharing labels using per-resource sharing-strategy, renamed .shared keys, and HAMi/vGPU keys', () => {
     expect(isGpuResourceKey('nvidia.com/gpu.shared')).toBe(true)
     expect(isGpuCountKey('nvidia.com/gpu.shared')).toBe(true)
     expect(getAcceleratorSharingLabel('nvidia.com/gpu', { 'nvidia.com/gpu.sharing-strategy': 'time-slicing', 'nvidia.com/gpu.replicas': '4' })).toBe('Time-sliced (4×)')
     expect(getAcceleratorSharingLabel('nvidia.com/gpu', { 'nvidia.com/gpu.sharing-strategy': 'mps', 'nvidia.com/gpu.replicas': '4' })).toBe('MPS shared (4×)')
     expect(getAcceleratorSharingLabel('nvidia.com/gpu', { 'nvidia.com/gpu.replicas': '4' })).toBe('Shared (4×)')
     expect(getAcceleratorSharingLabel('nvidia.com/gpu.shared', {})).toBe('Shared')
-    expect(getAcceleratorSharingLabel('nvidia.com/mig-1g.5gb.shared', { 'nvidia.com/gpu.sharing-strategy': 'time-slicing', 'nvidia.com/gpu.replicas': '2' })).toBe('Time-sliced (2×)')
     expect(getAcceleratorSharingLabel('nvidia.com/gpu', { 'nvidia.com/mps.capable': 'true' })).toBe('MPS shared')
-    expect(getAcceleratorSharingLabel('nvidia.com/gpumem', {})).toBe('Shared vGPU')
     expect(getAcceleratorSharingLabel('nvidia.com/gpu', { 'nvidia.com/gpu.replicas': '1' })).toBeUndefined()
     expect(getAcceleratorSharingLabel('nvidia.com/gpu', {})).toBeUndefined()
+
+    // Per-profile MIG sharing labels must not bleed across MIG profiles or from whole-GPU labels.
+    const mixedMigLabels = {
+      'nvidia.com/gpu.sharing-strategy': 'time-slicing',
+      'nvidia.com/gpu.replicas': '4',
+      'nvidia.com/mps.capable': 'true',
+      'nvidia.com/mig-1g.5gb.sharing-strategy': 'time-slicing',
+      'nvidia.com/mig-1g.5gb.replicas': '2',
+    }
+    expect(getAcceleratorSharingLabel('nvidia.com/mig-1g.5gb', mixedMigLabels)).toBe('Time-sliced (2×)')
+    expect(getAcceleratorSharingLabel('nvidia.com/mig-1g.5gb.shared', mixedMigLabels)).toBe('Time-sliced (2×)')
+    expect(getAcceleratorSharingLabel('nvidia.com/mig-3g.20gb', mixedMigLabels)).toBeUndefined()
+    expect(getAcceleratorSharingLabel('nvidia.com/mig-3g.20gb.shared', mixedMigLabels)).toBe('Shared')
+
+    // vGPU / HAMi fractional keys classify as GPU accelerators with sharing labels,
+    // while staying excluded from isGpuCountKey so physical GPU counts are never distorted.
+    for (const vgpuKey of ['nvidia.com/gpumem', 'nvidia.com/gpucores', 'volcano.sh/vgpu-memory', 'hami.io/gpu-mem']) {
+      expect(isVgpuResourceKey(vgpuKey)).toBe(true)
+      expect(isGpuResourceKey(vgpuKey)).toBe(true)
+      expect(isAcceleratorResourceKey(vgpuKey)).toBe(true)
+      expect(isGpuCountKey(vgpuKey)).toBe(false)
+      expect(getAcceleratorSharingLabel(vgpuKey, {})).toBe('Shared vGPU')
+    }
+  })
+
+  it('gates scheduled-request polling to accelerators and hugepages, excluding attachable-volumes-*', () => {
+    expect(hasRequestedExtendedCapacity(
+      { cpu: '4', memory: '8Gi', 'attachable-volumes-aws-ebs': '25' },
+      { cpu: '4', memory: '7Gi', 'attachable-volumes-aws-ebs': '25' },
+    )).toBe(false)
+    expect(hasRequestedExtendedCapacity(
+      { cpu: '4', 'hugepages-1Gi': '2Gi' },
+      { cpu: '4', 'hugepages-1Gi': '2Gi' },
+    )).toBe(true)
+    expect(hasRequestedExtendedCapacity(
+      { cpu: '96', 'nvidia.com/gpu': '8' },
+      { cpu: '96', 'nvidia.com/gpu': '8' },
+    )).toBe(true)
+    expect(hasRequestedExtendedCapacity(
+      { cpu: '96', 'nvidia.com/gpumem': '80000' },
+      { cpu: '96', 'nvidia.com/gpumem': '80000' },
+    )).toBe(true)
   })
 })

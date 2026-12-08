@@ -293,7 +293,35 @@ describe('NodeRenderer allocated extended resources', () => {
     )
 
     expect(html).toContain('6 of 4')
+    expect(html).toContain('aria-label="nvidia.com/gpu: 6 of 4 requested"')
     expect(html).not.toContain('uncommitted')
+
+    // Missing status.allocatable must never substitute status.capacity into "of <capacity>".
+    const noAllocNode = {
+      ...gpuNode,
+      status: {
+        ...gpuNode.status,
+        capacity: { cpu: '96', memory: '1100Gi', pods: '110', 'nvidia.com/gpu': '8' },
+        allocatable: { cpu: '96', memory: '1100Gi', pods: '110' },
+      },
+    }
+    const noAllocHtml = renderToStaticMarkup(
+      <NodeRenderer
+        data={noAllocNode}
+        allocated={{
+          node: 'demo-a100-1',
+          nodeUid: 'uid-a100-1',
+          certainty: 'exact',
+          requests: { 'nvidia.com/gpu': '4' },
+          requestingPods: { 'nvidia.com/gpu': 1 },
+          podCoverage: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
+          generatedAt: '2026-12-06T00:00:00Z',
+        }}
+      />,
+    )
+    expect(noAllocHtml).toContain('>4<')
+    expect(noAllocHtml).not.toContain('4 of 8')
+    expect(noAllocHtml).not.toContain('uncommitted')
   })
 
   it('does not fabricate Requested 0 on non-Pod-requested extended keys like attachable-volumes-*', () => {
@@ -500,5 +528,74 @@ describe('NodeRenderer allocated extended resources', () => {
 
     expect(html).toContain('– of 8')
     expect(html).not.toContain('8 of 8')
+  })
+
+  it('renders HAMi / vGPU fractional keys inside Accelerators with Shared vGPU badge', () => {
+    const vgpuNode = {
+      ...node,
+      metadata: { name: 'hami-gpu-1', uid: 'uid-hami-1', labels: {} },
+      status: {
+        ...node.status,
+        capacity: { cpu: '64', memory: '256Gi', pods: '110', 'nvidia.com/gpumem': '80000' },
+        allocatable: { cpu: '64', memory: '256Gi', pods: '110', 'nvidia.com/gpumem': '80000' },
+      },
+    }
+    const html = renderToStaticMarkup(
+      <NodeRenderer
+        data={vgpuNode}
+        allocated={{
+          node: 'hami-gpu-1',
+          nodeUid: 'uid-hami-1',
+          certainty: 'exact',
+          requests: { 'nvidia.com/gpumem': '20000' },
+          requestingPods: { 'nvidia.com/gpumem': 2 },
+          podCoverage: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
+          generatedAt: '2026-12-06T00:00:00Z',
+        }}
+      />,
+    )
+
+    expect(html).toContain('Accelerators')
+    expect(html).toContain('nvidia.com/gpumem')
+    expect(html).toContain('Shared vGPU')
+    expect(html).toContain('20000 of 80000')
+  })
+
+  it('explains user_namespace_not_visible and outside_namespace_pin in the unknown branch', () => {
+    const hiddenHtml = renderToStaticMarkup(
+      <NodeRenderer
+        data={gpuNode}
+        allocated={{
+          node: 'demo-a100-1',
+          nodeUid: 'uid-a100-1',
+          certainty: 'unknown',
+          podCoverage: {
+            status: 'partial',
+            scope: { type: 'all_namespaces' },
+            gaps: [{ code: 'user_namespace_not_visible', namespaces: { extent: 'all' } }],
+          },
+          generatedAt: '2026-12-06T00:00:00Z',
+        }}
+      />,
+    )
+    expect(hiddenHtml).toContain('no namespaces are visible to you')
+
+    const pinHtml = renderToStaticMarkup(
+      <NodeRenderer
+        data={gpuNode}
+        allocated={{
+          node: 'demo-a100-1',
+          nodeUid: 'uid-a100-1',
+          certainty: 'unknown',
+          podCoverage: {
+            status: 'partial',
+            scope: { type: 'all_namespaces' },
+            gaps: [{ code: 'outside_namespace_pin', namespaces: { extent: 'all' } }],
+          },
+          generatedAt: '2026-12-06T00:00:00Z',
+        }}
+      />,
+    )
+    expect(pinHtml).toContain('--namespace-scope')
   })
 })
