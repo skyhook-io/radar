@@ -344,6 +344,9 @@ export function CapacityOverview({
   const kueueReservedGpu = formatKueueGpuResources(
     kueueAwaiting?.reservedUsage,
   );
+  const kueueLowerBound = kueueAdmission
+    ? kueueCoverageCertainty(kueueAdmission.workloadsCoverage) !== "exact"
+    : false;
   const kueueRejectedCount = kueueAdmission?.rejected?.count ?? 0;
   const kueueSubline = kueueAdmission
     ? kueueAdmission.workloadsError
@@ -355,8 +358,10 @@ export function CapacityOverview({
             ? `Kueue · ${kueueAwaiting.reservedUsage?.certainty !== "exact" ? "≥" : ""}${kueueReservedGpu} reserved`
             : "Kueue · awaiting admission"
         : kueueRejectedCount > 0
-          ? `Kueue · ${kueueRejectedCount} ${kueueRejectedCount === 1 ? "check" : "checks"} rejected`
-          : "Kueue · none awaiting"
+          ? `Kueue · ${kueueLowerBound ? "≥" : ""}${kueueRejectedCount} ${kueueRejectedCount === 1 ? "check" : "checks"} rejected`
+          : kueueLowerBound
+            ? "Kueue · none observed"
+            : "Kueue · none awaiting"
     : undefined;
   const unavailableRefresh = query.error ? errorMessage(query.error) : null;
   // Cluster scope is the honest headline once the server measures every node;

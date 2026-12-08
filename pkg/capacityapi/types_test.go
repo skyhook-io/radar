@@ -502,6 +502,7 @@ func TestKueueAdmissionOverviewWireKeys(t *testing.T) {
 	awaiting.ByReason = []KueueReasonBucket{{
 		State:     resourcecontext.KueueAdmissionInsufficientQuota,
 		Attention: resourcecontext.KueueAttentionWaiting,
+		Stale:     true,
 		Count:     1,
 		Queues:    []ResourceIdentity{},
 	}}

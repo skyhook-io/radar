@@ -505,4 +505,82 @@ describe("KueueAdmissionCard", () => {
     expect(html).toContain("not a definitive zero");
     expect(html).not.toContain("admitted with no Pending Pods");
   });
+
+  it("labels stale reason buckets as last observed and shows none observed awaiting on partial zero", () => {
+    const partialCov: ResourceReadCoverage = {
+      status: "partial",
+      scope: { type: "all_namespaces" },
+      read: { type: "namespaces", namespaces: { count: 1, names: ["team-a"] } },
+      gaps: [
+        {
+          code: "user_forbidden",
+          namespaces: { count: 1, names: ["team-b"] },
+        },
+      ],
+    };
+    const staleHtml = renderToString(
+      <KueueAdmissionCard
+        overview={sampleOverview({
+          awaiting: {
+            count: 2,
+            pendingCount: 2,
+            quotaReservedCount: 0,
+            byReason: [
+              {
+                state: "insufficient_quota",
+                attention: "waiting",
+                count: 1,
+                queues: [refId("ClusterQueue", "cq-gpu")],
+                queuesMeta: { total: 1, returned: 1, truncated: false },
+              },
+              {
+                state: "insufficient_quota",
+                attention: "waiting",
+                stale: true,
+                count: 1,
+                sampleMessage: "insufficient unused quota in old queue",
+                queues: [],
+                queuesMeta: { total: 0, returned: 0, truncated: false },
+              },
+            ],
+            workloads: [],
+            workloadsMeta: { total: 2, returned: 0, truncated: true },
+          },
+        })}
+        onOpenResource={vi.fn()}
+      />,
+    ).replaceAll("<!-- -->", "");
+    expect(staleHtml).toContain("(last observed)");
+    expect(staleHtml).toContain("cq-gpu");
+
+    const partialZeroHtml = renderToString(
+      <KueueAdmissionCard
+        overview={sampleOverview({
+          workloadsCoverage: partialCov,
+          awaiting: {
+            count: 0,
+            pendingCount: 0,
+            quotaReservedCount: 0,
+            byReason: [],
+            workloads: [],
+            workloadsMeta: { total: 0, returned: 0, truncated: false },
+          },
+          rejected: {
+            count: 0,
+            byReason: [],
+            workloads: [],
+            workloadsMeta: { total: 0, returned: 0, truncated: false },
+          },
+          deactivated: {
+            count: 0,
+            byReason: [],
+            workloads: [],
+            workloadsMeta: { total: 0, returned: 0, truncated: false },
+          },
+        })}
+        onOpenResource={vi.fn()}
+      />,
+    ).replaceAll("<!-- -->", "");
+    expect(partialZeroHtml).toContain("None observed awaiting");
+  });
 });

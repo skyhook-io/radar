@@ -1,9 +1,12 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"sync/atomic"
+	"time"
 
+	"github.com/skyhook-io/radar/internal/auth"
 	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readplan"
@@ -15,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // attachCapacityKueue attaches Kueue admission visibility to a Capacity
@@ -52,8 +56,8 @@ func (s *Server) loadCapacityKueueAdmission(r *http.Request, result capacityLoad
 	}
 	target, code := s.namespaceListTarget(r, cache, parseNamespaces(r.URL.Query()))
 
-	workloads, wlFailure := s.readKueueAll(r, h, newKueueAccessBudget(2), target, code, "Workload", "workloads")
-	localQueues, lqFailure := s.readKueueAll(r, h, newKueueAccessBudget(2), target, code, "LocalQueue", "localqueues")
+	workloads, wlFailure := s.readKueueAll(r, h, newKueueAccessBudget(3), target, code, "Workload", "workloads")
+	localQueues, lqFailure := s.readKueueAll(r, h, newKueueAccessBudget(3), target, code, "LocalQueue", "localqueues")
 
 	input := capacitymodel.KueueAdmissionInput{
 		GeneratedAt: result.meta.GeneratedAt,
@@ -79,12 +83,12 @@ func (s *Server) loadCapacityKueueAdmission(r *http.Request, result capacityLoad
 
 	podCoverage := result.meta.Coverage[capacityapi.CoveragePods]
 	if wlFailure == nil && result.snapshot != nil && capacityCoverageObserved(podCoverage) {
+		ownerCtx, cancelOwner := context.WithTimeout(r.Context(), kueuePodOwnerAuthTimeout)
+		defer cancelOwner()
 		input.PodsObserved = true
 		input.PodsExact = podCoverage.Status == capacityapi.CoverageAvailable && podCoverage.Scope == capacityapi.CoverageScopeCluster
 		input.Pods = result.snapshot.Pods
-		resolveOwner, ownersPartial := s.kueuePodTopOwnerResolver(r, cache, result.snapshot.Pods)
-		input.ResolvePodOwner = resolveOwner
-		input.PodOwnersPartial = ownersPartial
+		input.ResolvePodOwners = s.kueuePodOwnerResolver(ownerCtx, cache, newKueueAccessBudget(3))
 	}
 
 	overview := capacitymodel.BuildKueueAdmissionOverview(input)
@@ -135,108 +139,158 @@ func (s *Server) loadCapacityKueueDemandSummary(r *http.Request, result capacity
 	return &summary
 }
 
-// kueuePodTopOwnerResolver walks Pod -> ReplicaSet/Job -> top controller owner
-// only for candidate pending Pods and verifies each intermediate object's UID
-// against the Pod's controller OwnerReference UID so a recreated Job or
-// ReplicaSet with the same name never links across generations. The second
-// return value reports whether the ownership chain reached a proven terminal
-// controller (false for unfollowed CRD hops like RayCluster->RayJob or
-// JobSet->TrainJob, or RBAC/cache gaps).
-func (s *Server) kueuePodTopOwnerResolver(r *http.Request, cache *k8s.ResourceCache, pods []*corev1.Pod) (func(*corev1.Pod) (*capacitymodel.KueuePodOwner, bool), bool) {
-	if cache == nil || len(pods) == 0 {
-		return nil, false
+const (
+	maxKueueOwnerHops        = 6
+	kueuePodOwnerAuthTimeout = 5 * time.Second
+)
+
+// kueuePodOwnerResolver lazily walks an unmatched Pending Pod's controller
+// ownership chain through cached core controllers (ReplicaSet, Deployment,
+// StatefulSet, DaemonSet, Job, CronJob), verifying each object's UID at every
+// hop and bounding fresh authorization checks with a request budget and timeout
+// so optional Kueue detail can never exhaust the Overview deadline.
+//
+// It returns all UID-verified ancestors above the Pod's immediate controller
+// (e.g. Pod -> RS -> Deployment -> AppWrapper yields [Deployment, AppWrapper])
+// and chainComplete=true ONLY when traversal actually read the final controller
+// object with a matching UID and confirmed it has no controller OwnerReference.
+func (s *Server) kueuePodOwnerResolver(ctx context.Context, cache *k8s.ResourceCache, budget *atomic.Int32) func(*corev1.Pod) ([]capacitymodel.KueuePodOwner, bool) {
+	if cache == nil {
+		return nil
 	}
-	var pending []*corev1.Pod
-	for _, pod := range pods {
-		if capacitymodel.IsCapacityPendingPod(pod) {
-			pending = append(pending, pod)
+	user := auth.UserFromContext(ctx)
+	permMemo := map[string]bool{}
+
+	canReadScope := func(group, resource, namespace string) bool {
+		key := namespace + "\x00" + group + "\x00" + resource
+		if allowed, ok := permMemo[key]; ok {
+			return allowed
 		}
+		if !cache.AssessKindRead(resource, []string{namespace}).Complete {
+			permMemo[key] = false
+			return false
+		}
+		if user == nil || s.permCache == nil {
+			permMemo[key] = true
+			return true
+		}
+		// Check cached permission first (cluster-wide or namespace-scoped)
+		// before spending the fresh-SAR budget.
+		if perms := k8s.PermissionCacheFor(ctx, s.permCache).Get(user.Username, user.Groups); perms != nil {
+			if allowed, ok := perms.CanI("list", group, resource, ""); ok && allowed {
+				permMemo[key] = true
+				return true
+			}
+			if allowed, ok := perms.CanI("list", group, resource, namespace); ok {
+				permMemo[key] = allowed
+				return allowed
+			}
+		}
+		if ctx.Err() != nil || budget.Add(-1) < 0 {
+			permMemo[key] = false
+			return false
+		}
+		allowed, decided := s.canReadUserDecision(ctx, user, group, resource, namespace, "list")
+		ok := decided && allowed
+		permMemo[key] = ok
+		return ok
 	}
-	if len(pending) == 0 {
-		return nil, false
+
+	readCoreController := func(namespace, group, kind, name string, expectedUID types.UID) (metav1.Object, bool) {
+		var resource string
+		switch {
+		case group == "apps" && kind == "ReplicaSet":
+			resource = "replicasets"
+		case group == "apps" && kind == "Deployment":
+			resource = "deployments"
+		case group == "apps" && kind == "StatefulSet":
+			resource = "statefulsets"
+		case group == "apps" && kind == "DaemonSet":
+			resource = "daemonsets"
+		case group == "batch" && kind == "Job":
+			resource = "jobs"
+		case group == "batch" && kind == "CronJob":
+			resource = "cronjobs"
+		default:
+			return nil, false
+		}
+		if !canReadScope(group, resource, namespace) {
+			return nil, false
+		}
+		var obj metav1.Object
+		var err error
+		switch resource {
+		case "replicasets":
+			if l := cache.ReplicaSets(); l != nil {
+				obj, err = l.ReplicaSets(namespace).Get(name)
+			}
+		case "deployments":
+			if l := cache.Deployments(); l != nil {
+				obj, err = l.Deployments(namespace).Get(name)
+			}
+		case "statefulsets":
+			if l := cache.StatefulSets(); l != nil {
+				obj, err = l.StatefulSets(namespace).Get(name)
+			}
+		case "daemonsets":
+			if l := cache.DaemonSets(); l != nil {
+				obj, err = l.DaemonSets(namespace).Get(name)
+			}
+		case "jobs":
+			if l := cache.Jobs(); l != nil {
+				obj, err = l.Jobs(namespace).Get(name)
+			}
+		case "cronjobs":
+			if l := cache.CronJobs(); l != nil {
+				obj, err = l.CronJobs(namespace).Get(name)
+			}
+		}
+		if err != nil || obj == nil {
+			return nil, false
+		}
+		if expectedUID != "" && obj.GetUID() != expectedUID {
+			return nil, false
+		}
+		return obj, true
 	}
-	allowedByPod, partial := capacityOwnerResolutionPermissions(pending, func(group, resource, namespace string) bool {
-		return s.canRead(r, group, resource, namespace, "list") && cache.AssessKindRead(resource, []string{namespace}).Complete
-	})
-	resolver := func(pod *corev1.Pod) (*capacitymodel.KueuePodOwner, bool) {
+
+	return func(pod *corev1.Pod) ([]capacitymodel.KueuePodOwner, bool) {
 		ref := podControllerOwnerRef(pod.OwnerReferences)
 		if ref == nil {
 			return nil, true
 		}
-		refGroup := resourceid.GroupFromAPIVersion(ref.APIVersion)
-		switch {
-		case (refGroup == "apps" && (ref.Kind == "StatefulSet" || ref.Kind == "DaemonSet" || ref.Kind == "Deployment")) ||
-			(refGroup == "" && ref.Kind == "ReplicationController"):
-			// Known terminal core controllers: step 2 already checked them directly.
-			return nil, true
-		case refGroup == "apps" && ref.Kind == "ReplicaSet":
-			allowed, needsResolution := allowedByPod[pod]
-			if !needsResolution || !allowed {
-				return nil, false
+		var ancestors []capacitymodel.KueuePodOwner
+		visited := map[string]bool{}
+		for hop := 0; hop < maxKueueOwnerHops; hop++ {
+			refGroup := resourceid.GroupFromAPIVersion(ref.APIVersion)
+			visitKey := refGroup + "\x00" + ref.Kind + "\x00" + ref.Name + "\x00" + string(ref.UID)
+			if visited[visitKey] {
+				return ancestors, false
 			}
-			rsl := cache.ReplicaSets()
-			if rsl == nil {
-				return nil, false
-			}
-			rs, err := rsl.ReplicaSets(pod.Namespace).Get(ref.Name)
-			if err != nil || rs == nil {
-				return nil, false
-			}
-			if ref.UID != "" && rs.UID != "" && rs.UID != ref.UID {
-				return nil, false
-			}
-			top := podControllerOwnerRef(rs.OwnerReferences)
-			if top == nil {
-				return nil, true
-			}
-			topGroup := resourceid.GroupFromAPIVersion(top.APIVersion)
-			return &capacitymodel.KueuePodOwner{
-				Group:     topGroup,
-				Kind:      top.Kind,
-				Namespace: pod.Namespace,
-				Name:      top.Name,
-				UID:       top.UID,
-			}, isTerminalCoreController(topGroup, top.Kind)
-		case refGroup == "batch" && ref.Kind == "Job":
-			allowed, needsResolution := allowedByPod[pod]
-			if !needsResolution || !allowed {
-				return nil, false
-			}
-			jl := cache.Jobs()
-			if jl == nil {
-				return nil, false
-			}
-			job, err := jl.Jobs(pod.Namespace).Get(ref.Name)
-			if err != nil || job == nil {
-				return nil, false
-			}
-			if ref.UID != "" && job.UID != "" && job.UID != ref.UID {
-				return nil, false
-			}
-			top := podControllerOwnerRef(job.OwnerReferences)
-			if top == nil {
-				return nil, true
-			}
-			topGroup := resourceid.GroupFromAPIVersion(top.APIVersion)
-			return &capacitymodel.KueuePodOwner{
-				Group:     topGroup,
-				Kind:      top.Kind,
-				Namespace: pod.Namespace,
-				Name:      top.Name,
-				UID:       top.UID,
-			}, isTerminalCoreController(topGroup, top.Kind)
-		default:
-			// Unfollowed CRD controller (e.g. RayCluster -> RayJob): step 2
-			// already checked direct ownership, but higher ancestors were not walked.
-			return nil, false
-		}
-	}
-	return resolver, partial
-}
+			visited[visitKey] = true
 
-func isTerminalCoreController(group, kind string) bool {
-	return (group == "apps" && (kind == "Deployment" || kind == "StatefulSet" || kind == "DaemonSet")) ||
-		(group == "batch" && kind == "CronJob")
+			obj, ok := readCoreController(pod.Namespace, refGroup, ref.Kind, ref.Name, ref.UID)
+			if !ok {
+				return ancestors, false
+			}
+			next := podControllerOwnerRef(obj.GetOwnerReferences())
+			if next == nil {
+				// Read the final controller object with verified UID and
+				// confirmed it has no controller owner above it.
+				return ancestors, true
+			}
+			nextGroup := resourceid.GroupFromAPIVersion(next.APIVersion)
+			ancestors = append(ancestors, capacitymodel.KueuePodOwner{
+				Group:     nextGroup,
+				Kind:      next.Kind,
+				Namespace: pod.Namespace,
+				Name:      next.Name,
+				UID:       next.UID,
+			})
+			ref = next
+		}
+		return ancestors, false
+	}
 }
 
 func podControllerOwnerRef(refs []metav1.OwnerReference) *metav1.OwnerReference {

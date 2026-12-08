@@ -645,6 +645,41 @@ describe("CapacityView overview", () => {
     expect(html).toContain("default");
   });
 
+  it("labels partial zero Kueue admission as none observed rather than none awaiting", () => {
+    const partialCov = {
+      status: "partial" as const,
+      scope: { type: "all_namespaces" as const },
+      read: {
+        type: "namespaces" as const,
+        namespaces: { count: 1, names: ["team-a"] },
+      },
+      gaps: [
+        {
+          code: "user_forbidden" as const,
+          namespaces: { count: 1, names: ["team-b"] },
+        },
+      ],
+    };
+    const html = renderCapacity("/capacity", (client) =>
+      client.setQueryData(["capacity", "overview"], {
+        ...overview(),
+        kueueAdmission: {
+          workloadsCoverage: partialCov,
+          awaiting: {
+            count: 0,
+            pendingCount: 0,
+            quotaReservedCount: 0,
+            byReason: [],
+            workloads: [],
+            workloadsMeta: { total: 0, returned: 0, truncated: false },
+          },
+        },
+      }),
+    ).replaceAll("<!-- -->", "");
+    expect(html).toContain("Kueue · none observed");
+    expect(html).not.toContain("Kueue · none awaiting");
+  });
+
   it("draws cluster scheduling capacity with honest scale semantics", () => {
     const html = renderCapacity("/capacity", (client) =>
       client.setQueryData(["capacity", "overview"], overview()),
@@ -2441,6 +2476,37 @@ describe("CapacityView demand", () => {
     const cleared = updateDemandSearchParam(selected, "pool", undefined);
     expect(new URLSearchParams(cleared).get("state")).toBe("blocked");
     expect(new URLSearchParams(cleared).has("pool")).toBe(false);
+  });
+
+  it("shows a partial-coverage Kueue notice on Demand even when observed awaitingCount is zero", () => {
+    const html = renderCapacity("/capacity/demand", (client) =>
+      client.setQueryData(
+        ["capacity", "demand", 25, undefined, undefined, undefined, undefined, undefined],
+        demandResponse({
+          kueueAdmission: {
+            workloadsCoverage: {
+              status: "partial",
+              scope: { type: "all_namespaces" },
+              read: {
+                type: "namespaces",
+                namespaces: { count: 1, names: ["team-a"] },
+              },
+              gaps: [
+                {
+                  code: "user_forbidden",
+                  namespaces: { count: 1, names: ["team-b"] },
+                },
+              ],
+            },
+            awaitingCount: 0,
+          },
+        }),
+      ),
+    ).replaceAll("<!-- -->", "");
+    expect(html).toContain(
+      "No Kueue Workloads awaiting admission observed in readable namespaces",
+    );
+    expect(html).toContain("Inspect Kueue admission on Capacity overview");
   });
 });
 

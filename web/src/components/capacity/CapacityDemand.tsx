@@ -305,6 +305,20 @@ export function CapacityDemand({
             Inspect Kueue admission on Capacity overview →
           </LinkButton>
         </Notice>
+      ) : kueueDemandAdmission?.awaitingCount === 0 &&
+        kueueCoverageCertainty(kueueDemandAdmission.workloadsCoverage) ===
+          "lower_bound" ? (
+        <Notice>
+          <span>
+            {subjectScoped ? "Cluster-wide: " : ""}
+            No Kueue Workloads awaiting admission observed in readable
+            namespaces — Workloads in unread namespaces are not visible here and
+            do not appear in Pending pods.{" "}
+          </span>
+          <LinkButton onClick={() => onNavigate("/capacity")}>
+            Inspect Kueue admission on Capacity overview →
+          </LinkButton>
+        </Notice>
       ) : null}
 
       {recoveredCursor && (

@@ -12,6 +12,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -365,4 +366,182 @@ func TestCapacityKueuePartialVisibilityAndRBACDenial(t *testing.T) {
 			t.Fatalf("admittedWithPendingPods must be omitted when pods are denied: %+v", kueue.AdmittedWithPendingPods)
 		}
 	})
+}
+
+func TestCapacityKueueMultiHopOwnerChainAndLazyAuth(t *testing.T) {
+	isController := true
+	admittedAW := capacityKueueWorkload("team-a", "aw-wl", "gpu-lq", "4", func(u *unstructured.Unstructured) {
+		u.SetOwnerReferences([]metav1.OwnerReference{{
+			APIVersion: "workload.codeflare.dev/v1beta2",
+			Kind:       "AppWrapper",
+			Name:       "my-aw",
+			UID:        types.UID("aw-uid-1"),
+			Controller: &isController,
+		}})
+		_ = unstructured.SetNestedMap(u.Object, map[string]any{
+			"clusterQueue": "gpu-cq",
+			"podSetAssignments": []any{
+				map[string]any{
+					"name":          "main",
+					"count":         int64(1),
+					"resourceUsage": map[string]any{"nvidia.com/gpu": "4"},
+				},
+			},
+		}, "status", "admission")
+		_ = unstructured.SetNestedSlice(u.Object, []any{
+			map[string]any{"type": "QuotaReserved", "status": "True"},
+			map[string]any{"type": "Admitted", "status": "True"},
+		}, "status", "conditions")
+	})
+
+	deploy := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "team-a",
+			Name:      "aw-deploy",
+			UID:       types.UID("deploy-uid-1"),
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "workload.codeflare.dev/v1beta2",
+				Kind:       "AppWrapper",
+				Name:       "my-aw",
+				UID:        types.UID("aw-uid-1"),
+				Controller: &isController,
+			}},
+		},
+	}
+	rs := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "team-a",
+			Name:      "aw-deploy-rs",
+			UID:       types.UID("rs-uid-1"),
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1",
+				Kind:       "Deployment",
+				Name:       "aw-deploy",
+				UID:        types.UID("deploy-uid-1"),
+				Controller: &isController,
+			}},
+		},
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "team-a",
+			Name:      "aw-deploy-rs-xyz",
+			UID:       types.UID("pod-uid-1"),
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1",
+				Kind:       "ReplicaSet",
+				Name:       "aw-deploy-rs",
+				UID:        types.UID("rs-uid-1"),
+				Controller: &isController,
+			}},
+		},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{
+				Name: "train",
+				Resources: corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{
+						corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("4"),
+					},
+				},
+			}},
+		},
+	}
+
+	coreObjs := []runtime.Object{
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}},
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-1"}},
+		deploy,
+		rs,
+		pod,
+	}
+	dynObjs := []runtime.Object{
+		localQueue("team-a", "gpu-lq", "gpu-cq", 1),
+		admittedAW,
+	}
+	initCapacityKueueCluster(t, false, coreObjs, dynObjs)
+
+	t.Run("Pod -> ReplicaSet -> Deployment -> AppWrapper matches admitted Workload", func(t *testing.T) {
+		var overview capacityapi.OverviewResponse
+		assertOK(t, get(t, "/api/capacity"), &overview)
+		admitted := overview.KueueAdmission.AdmittedWithPendingPods
+		if admitted == nil || admitted.WorkloadCount != 1 || admitted.PendingPodCount != 1 || admitted.Certainty != capacityapi.CertaintyExact {
+			t.Fatalf("admittedWithPendingPods = %+v, want 1 workload / 1 pod exact via 3-hop AppWrapper chain", admitted)
+		}
+	})
+
+	t.Run("denied Deployment hop lowers admitted certainty instead of claiming exact zero", func(t *testing.T) {
+		env := newAuthTestServer(t)
+		perms := &auth.UserPermissions{AllowedNamespaces: nil}
+		perms.SetCanI("list", "", "nodes", "", true)
+		perms.SetCanI("list", "", "pods", "", true)
+		perms.SetCanI("get", "", "configmaps", "kube-system", false)
+		perms.SetCanI("list", karpenter.Group, "nodepools", "", false)
+		perms.SetCanI("list", kueueGroup, "workloads", "", true)
+		perms.SetCanI("list", kueueGroup, "localqueues", "", true)
+		perms.SetCanI("list", "apps", "replicasets", "", true)
+		perms.SetCanI("list", "apps", "deployments", "", false)
+		perms.SetCanI("list", "apps", "deployments", "team-a", false)
+		env.srv.seedUserPerms("carol", nil, perms)
+
+		var overview capacityapi.OverviewResponse
+		assertOK(t, env.authGet(t, "/api/capacity", "carol", ""), &overview)
+		admitted := overview.KueueAdmission.AdmittedWithPendingPods
+		if admitted == nil || admitted.WorkloadCount != 0 || admitted.Certainty != capacityapi.CertaintyLowerBound {
+			t.Fatalf("denied Deployment hop must downgrade certainty to lower_bound, got %+v", admitted)
+		}
+	})
+}
+
+func TestCapacityKueueSkipsOwnerAuthWhenNoAdmittedWorkloads(t *testing.T) {
+	isController := true
+	waitingWL := capacityKueueWorkload("team-a", "waiting-wl", "gpu-lq", "4", func(u *unstructured.Unstructured) {
+		_ = unstructured.SetNestedSlice(u.Object, []any{
+			map[string]any{"type": "QuotaReserved", "status": "False", "reason": "Pending"},
+		}, "status", "conditions")
+	})
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "team-a",
+			Name:      "unrelated-rs-pod",
+			UID:       types.UID("pod-uid-unrelated"),
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1",
+				Kind:       "ReplicaSet",
+				Name:       "unrelated-rs",
+				UID:        types.UID("rs-uid-unrelated"),
+				Controller: &isController,
+			}},
+		},
+	}
+	initCapacityKueueCluster(t, false,
+		[]runtime.Object{
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}},
+			&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-1"}},
+			pod,
+		},
+		[]runtime.Object{
+			localQueue("team-a", "gpu-lq", "gpu-cq", 1),
+			waitingWL,
+		},
+	)
+
+	env := newAuthTestServer(t)
+	perms := &auth.UserPermissions{AllowedNamespaces: nil}
+	perms.SetCanI("list", "", "nodes", "", true)
+	perms.SetCanI("list", "", "pods", "", true)
+	perms.SetCanI("get", "", "configmaps", "kube-system", false)
+	perms.SetCanI("list", karpenter.Group, "nodepools", "", false)
+	perms.SetCanI("list", kueueGroup, "workloads", "", true)
+	perms.SetCanI("list", kueueGroup, "localqueues", "", true)
+	// Deliberately leave apps/replicasets unseeded (and fail-closed on fake client):
+	// since there are 0 admitted Workloads, the resolver must not even be called,
+	// so admittedWithPendingPods remains exact zero without touching RS permissions.
+	env.srv.seedUserPerms("dave", nil, perms)
+
+	var overview capacityapi.OverviewResponse
+	assertOK(t, env.authGet(t, "/api/capacity", "dave", ""), &overview)
+	admitted := overview.KueueAdmission.AdmittedWithPendingPods
+	if admitted == nil || admitted.WorkloadCount != 0 || admitted.Certainty != capacityapi.CertaintyExact {
+		t.Fatalf("with 0 admitted Workloads, expected exact zero without owner lookups, got %+v", admitted)
+	}
 }

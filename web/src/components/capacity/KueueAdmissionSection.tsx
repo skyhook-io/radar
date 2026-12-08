@@ -398,7 +398,11 @@ export function KueueAdmissionCard({
         actions={
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-theme-text-tertiary">
             <span className="inline-flex items-center gap-1 font-mono text-theme-text-primary">
-              <span>{countLabel(awaiting.count)} awaiting</span>
+              <span>
+                {awaiting.count === 0 && lowerBound
+                  ? "None observed awaiting"
+                  : `${countLabel(awaiting.count)} awaiting`}
+              </span>
               {lowerBound && (
                 <CertaintyGlyph
                   certainty={certainty}
@@ -509,7 +513,7 @@ export function KueueAdmissionCard({
                     <tbody className={TBODY}>
                       {visibleReasons.map((bucket) => (
                         <ReasonRow
-                          key={`${bucket.state}:${bucket.attention}`}
+                          key={`${bucket.state}:${bucket.attention}:${bucket.stale ? "stale" : "fresh"}`}
                           bucket={bucket}
                           lowerBound={lowerBound}
                           onOpenResource={onOpenResource}
@@ -669,9 +673,10 @@ export function KueueAdmissionCard({
                             </span>
                             {deactivated.byReason.map((bucket) => (
                               <ReasonBadge
-                                key={`${bucket.state}:${bucket.attention}`}
+                                key={`${bucket.state}:${bucket.attention}:${bucket.stale ? "stale" : "fresh"}`}
                                 state={bucket.state}
                                 attention={bucket.attention}
+                                stale={bucket.stale}
                               />
                             ))}
                           </span>
@@ -848,7 +853,12 @@ function ReasonRow({
     state: bucket.state,
     attention: bucket.attention,
   });
-  const tip = bucket.sampleMessage || hint;
+  const rawTip = bucket.sampleMessage || hint;
+  const tip = bucket.stale
+    ? rawTip
+      ? `Last observed before spec changed — ${rawTip}`
+      : "Last observed before spec changed — waiting for Kueue to re-evaluate."
+    : rawTip;
   const remainder = bucket.queuesMeta.total - bucket.queues.length;
 
   return (
@@ -856,8 +866,15 @@ function ReasonRow({
       <td className={TD}>
         <WithTooltip tip={tip}>
           <span className="inline-flex items-center gap-2 text-xs font-medium text-theme-text-primary">
-            <StatusDot tone={attentionToStatusTone(bucket.attention)} />
+            <StatusDot
+              tone={attentionToStatusTone(bucket.attention, bucket.stale)}
+            />
             <span>{label}</span>
+            {bucket.stale && (
+              <span className="text-[11px] font-normal text-theme-text-tertiary">
+                (last observed)
+              </span>
+            )}
           </span>
         </WithTooltip>
       </td>

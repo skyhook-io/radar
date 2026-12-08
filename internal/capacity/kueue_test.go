@@ -235,7 +235,7 @@ func TestBuildKueueAdmissionOverviewSeparatesAllFourPopulationsWithoutDoubleCoun
 	})
 	wNoQueue := testKueueWorkload("ml", "l-no-queue", "", nil)
 
-	// Pods: 1 Pending Pod belonging to JobSet atlas-pretrain (via Job -> ResolvePodOwner), 1 Running Pod, 1 gated Pod.
+	// Pods: 1 Pending Pod belonging to JobSet atlas-pretrain (via Job -> ResolvePodOwners), 1 Running Pod, 1 gated Pod.
 	pendingJobSetPod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: "ml",
@@ -288,9 +288,9 @@ func TestBuildKueueAdmissionOverviewSeparatesAllFourPopulationsWithoutDoubleCoun
 		Pods:              []*corev1.Pod{pendingJobSetPod, runningJobSetPod, gatedPod},
 		PodsObserved:      true,
 		PodsExact:         true,
-		ResolvePodOwner: func(pod *corev1.Pod) (*KueuePodOwner, bool) {
+		ResolvePodOwners: func(pod *corev1.Pod) ([]KueuePodOwner, bool) {
 			if pod.Name == "atlas-pretrain-workers-0-0" {
-				return &KueuePodOwner{Group: "jobset.x-k8s.io", Kind: "JobSet", Namespace: "ml", Name: "atlas-pretrain", UID: types.UID("js-uid-1")}, false
+				return []KueuePodOwner{{Group: "jobset.x-k8s.io", Kind: "JobSet", Namespace: "ml", Name: "atlas-pretrain", UID: types.UID("js-uid-1")}}, false
 			}
 			return nil, true
 		},
@@ -656,16 +656,50 @@ func TestBuildKueueAdmissionOverviewEdgeCasesFromCrossReview(t *testing.T) {
 		}
 	})
 
-	t.Run("partial pod owner resolution downgrades admitted certainty to lower_bound", func(t *testing.T) {
+	t.Run("incomplete pod owner resolution downgrades admitted certainty to lower_bound", func(t *testing.T) {
+		isController := true
+		admittedWL := testKueueWorkload("ml", "admitted-app", "gpu-lq", func(u *unstructured.Unstructured) {
+			u.SetOwnerReferences([]metav1.OwnerReference{{
+				APIVersion: "workload.codeflare.dev/v1beta2",
+				Kind:       "AppWrapper",
+				Name:       "aw-1",
+				UID:        types.UID("aw-uid-1"),
+				Controller: &isController,
+			}})
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"type": "QuotaReserved", "status": "True"},
+				map[string]any{"type": "Admitted", "status": "True"},
+			}, "status", "conditions")
+		})
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "ml",
+				Name:      "deploy-rs-pod",
+				UID:       types.UID("pod-uid-partial"),
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: "apps/v1",
+					Kind:       "ReplicaSet",
+					Name:       "deploy-rs",
+					UID:        types.UID("rs-uid-1"),
+					Controller: &isController,
+				}},
+			},
+		}
 		got := BuildKueueAdmissionOverview(KueueAdmissionInput{
 			GeneratedAt:       now,
+			Workloads:         []*unstructured.Unstructured{admittedWL},
 			WorkloadsCoverage: completeKueueCoverage(),
+			LocalQueues:       lqs,
+			Pods:              []*corev1.Pod{pod},
 			PodsObserved:      true,
 			PodsExact:         true,
-			PodOwnersPartial:  true,
+			ResolvePodOwners: func(*corev1.Pod) ([]KueuePodOwner, bool) {
+				// Deployment hop was denied/unavailable -> chainComplete=false.
+				return []KueuePodOwner{{Group: "apps", Kind: "Deployment", Namespace: "ml", Name: "my-deploy", UID: types.UID("deploy-uid-1")}}, false
+			},
 		})
 		if got.AdmittedWithPendingPods == nil || got.AdmittedWithPendingPods.Certainty != capacityapi.CertaintyLowerBound {
-			t.Fatalf("expected lower_bound certainty under PodOwnersPartial, got %+v", got.AdmittedWithPendingPods)
+			t.Fatalf("expected lower_bound certainty under incomplete owner chain, got %+v", got.AdmittedWithPendingPods)
 		}
 	})
 
@@ -738,8 +772,8 @@ func TestBuildKueueAdmissionOverviewEdgeCasesFromCrossReview(t *testing.T) {
 			Pods:              []*corev1.Pod{rayWorkerPod},
 			PodsObserved:      true,
 			PodsExact:         true,
-			ResolvePodOwner: func(pod *corev1.Pod) (*KueuePodOwner, bool) {
-				// Simulates kueuePodTopOwnerResolver returning (nil, false) for RayCluster.
+			ResolvePodOwners: func(pod *corev1.Pod) ([]KueuePodOwner, bool) {
+				// Simulates kueuePodOwnerResolver returning (nil, false) for unfollowed RayCluster.
 				return nil, false
 			},
 		})
@@ -817,6 +851,9 @@ func TestBuildKueueAdmissionOverviewEdgeCasesFromCrossReview(t *testing.T) {
 				UID:        types.UID("reclaim-job-uid"),
 				Controller: &isController,
 			}})
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"name": "workers", "count": int64(8)},
+			}, "spec", "podSets")
 			_ = unstructured.SetNestedMap(u.Object, map[string]any{
 				"clusterQueue": "cq-gpu",
 				"podSetAssignments": []any{
@@ -859,6 +896,216 @@ func TestBuildKueueAdmissionOverviewEdgeCasesFromCrossReview(t *testing.T) {
 		}
 		if got.AdmittedWithPendingPods.ReservedUsage == nil || got.AdmittedWithPendingPods.ReservedUsage.Resources["nvidia.com/gpu"] != "2" || got.AdmittedWithPendingPods.ReservedUsage.Certainty != capacityapi.CertaintyExact {
 			t.Fatalf("reclaimablePods should reduce 8 GPUs (6/8 reclaimed) to 2 GPUs exact: %+v", got.AdmittedWithPendingPods.ReservedUsage)
+		}
+	})
+
+	t.Run("partial admission + reclaimablePods keeps full admitted usage until post-reclaim spec count drops below admitted count, and omitted assignment count defaults to spec count", func(t *testing.T) {
+		// Case A: spec.count=10, admitted=6, reclaimable=2 -> postReclaimSpec=8 >= 6 -> stays 6 GPUs exact.
+		wPartialAbove := testKueueWorkload("ml", "a-partial-above", "gpu-lq", func(u *unstructured.Unstructured) {
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"name": "workers", "count": int64(10)},
+			}, "spec", "podSets")
+			_ = unstructured.SetNestedMap(u.Object, map[string]any{
+				"clusterQueue": "cq-gpu",
+				"podSetAssignments": []any{
+					map[string]any{"name": "workers", "count": int64(6), "resourceUsage": map[string]any{"nvidia.com/gpu": "6"}},
+				},
+			}, "status", "admission")
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"name": "workers", "count": int64(2)},
+			}, "status", "reclaimablePods")
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"type": "QuotaReserved", "status": "True"},
+			}, "status", "conditions")
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"name": "prov", "state": "Pending"},
+			}, "status", "admissionChecks")
+		})
+		// Case B: spec.count=10, admitted=6, reclaimable=6 -> postReclaimSpec=4 < 6 -> scales to 4 GPUs exact.
+		wPartialBelow := testKueueWorkload("ml", "b-partial-below", "gpu-lq", func(u *unstructured.Unstructured) {
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"name": "workers", "count": int64(10)},
+			}, "spec", "podSets")
+			_ = unstructured.SetNestedMap(u.Object, map[string]any{
+				"clusterQueue": "cq-gpu",
+				"podSetAssignments": []any{
+					map[string]any{"name": "workers", "count": int64(6), "resourceUsage": map[string]any{"nvidia.com/gpu": "6"}},
+				},
+			}, "status", "admission")
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"name": "workers", "count": int64(6)},
+			}, "status", "reclaimablePods")
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"type": "QuotaReserved", "status": "True"},
+			}, "status", "conditions")
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"name": "prov", "state": "Pending"},
+			}, "status", "admissionChecks")
+		})
+		// Case C: omitted assignment.count defaults to spec.podSets[].count (=8), reclaimable=2 -> 6 GPUs exact.
+		wOmittedCount := testKueueWorkload("ml", "c-omitted-count", "gpu-lq", func(u *unstructured.Unstructured) {
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"name": "workers", "count": int64(8)},
+			}, "spec", "podSets")
+			_ = unstructured.SetNestedMap(u.Object, map[string]any{
+				"clusterQueue": "cq-gpu",
+				"podSetAssignments": []any{
+					map[string]any{"name": "workers", "resourceUsage": map[string]any{"nvidia.com/gpu": "8"}},
+				},
+			}, "status", "admission")
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"name": "workers", "count": int64(2)},
+			}, "status", "reclaimablePods")
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"type": "QuotaReserved", "status": "True"},
+			}, "status", "conditions")
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"name": "prov", "state": "Pending"},
+			}, "status", "admissionChecks")
+		})
+
+		got := BuildKueueAdmissionOverview(KueueAdmissionInput{
+			GeneratedAt:       now,
+			Workloads:         []*unstructured.Unstructured{wPartialAbove, wPartialBelow, wOmittedCount},
+			WorkloadsCoverage: completeKueueCoverage(),
+			LocalQueues:       lqs,
+		})
+		// 6 + 4 + 6 = 16 GPUs exact.
+		if got.Awaiting == nil || got.Awaiting.ReservedUsage == nil || got.Awaiting.ReservedUsage.Resources["nvidia.com/gpu"] != "16" || got.Awaiting.ReservedUsage.Certainty != capacityapi.CertaintyExact {
+			t.Fatalf("partial admission + omitted count reservedUsage = %+v, want 16 GPUs exact", got.Awaiting.ReservedUsage)
+		}
+		if len(got.Awaiting.Workloads) != 3 {
+			t.Fatalf("expected 3 awaiting workloads, got %d", len(got.Awaiting.Workloads))
+		}
+		wantPerWL := map[string]string{
+			"a-partial-above": "6",
+			"b-partial-below": "4",
+			"c-omitted-count": "6",
+		}
+		for _, wl := range got.Awaiting.Workloads {
+			want := wantPerWL[wl.Workload.Ref.Name]
+			if wl.ReservedUsage == nil || wl.ReservedUsage.Resources["nvidia.com/gpu"] != want || wl.ReservedUsage.Certainty != capacityapi.CertaintyExact {
+				t.Fatalf("workload %s reservedUsage = %+v, want %s GPUs exact", wl.Workload.Ref.Name, wl.ReservedUsage, want)
+			}
+		}
+	})
+
+	t.Run("multi-hop Pod->RS->Deployment->AppWrapper matches and unrelated namespaces never invoke ResolvePodOwners", func(t *testing.T) {
+		isController := true
+		admittedAW := testKueueWorkload("ml", "aw-wl", "gpu-lq", func(u *unstructured.Unstructured) {
+			u.SetOwnerReferences([]metav1.OwnerReference{{
+				APIVersion: "workload.codeflare.dev/v1beta2",
+				Kind:       "AppWrapper",
+				Name:       "my-aw",
+				UID:        types.UID("aw-uid-1"),
+				Controller: &isController,
+			}})
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{"type": "QuotaReserved", "status": "True"},
+				map[string]any{"type": "Admitted", "status": "True"},
+			}, "status", "conditions")
+		})
+		awPod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "ml",
+				Name:      "my-deploy-rs-abc",
+				UID:       types.UID("aw-pod-1"),
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: "apps/v1",
+					Kind:       "ReplicaSet",
+					Name:       "my-deploy-rs",
+					UID:        types.UID("rs-uid-1"),
+					Controller: &isController,
+				}},
+			},
+		}
+		unrelatedNsPod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "other-ns",
+				Name:      "other-rs-xyz",
+				UID:       types.UID("other-pod-1"),
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: "apps/v1",
+					Kind:       "ReplicaSet",
+					Name:       "other-rs",
+					UID:        types.UID("other-rs-uid"),
+					Controller: &isController,
+				}},
+			},
+		}
+		var resolvedPods []string
+		got := BuildKueueAdmissionOverview(KueueAdmissionInput{
+			GeneratedAt:       now,
+			Workloads:         []*unstructured.Unstructured{admittedAW},
+			WorkloadsCoverage: completeKueueCoverage(),
+			LocalQueues:       lqs,
+			Pods:              []*corev1.Pod{awPod, unrelatedNsPod},
+			PodsObserved:      true,
+			PodsExact:         true,
+			ResolvePodOwners: func(pod *corev1.Pod) ([]KueuePodOwner, bool) {
+				resolvedPods = append(resolvedPods, pod.Namespace+"/"+pod.Name)
+				return []KueuePodOwner{
+					{Group: "apps", Kind: "Deployment", Namespace: "ml", Name: "my-deploy", UID: types.UID("deploy-uid-1")},
+					{Group: "workload.codeflare.dev", Kind: "AppWrapper", Namespace: "ml", Name: "my-aw", UID: types.UID("aw-uid-1")},
+				}, false
+			},
+		})
+		if len(resolvedPods) != 1 || resolvedPods[0] != "ml/my-deploy-rs-abc" {
+			t.Fatalf("ResolvePodOwners called for %v, want only [ml/my-deploy-rs-abc]", resolvedPods)
+		}
+		if got.AdmittedWithPendingPods == nil || got.AdmittedWithPendingPods.WorkloadCount != 1 || got.AdmittedWithPendingPods.PendingPodCount != 1 || got.AdmittedWithPendingPods.Certainty != capacityapi.CertaintyExact {
+			t.Fatalf("multi-hop AppWrapper join = %+v, want 1 workload / 1 pod exact", got.AdmittedWithPendingPods)
+		}
+	})
+
+	t.Run("stale controller evidence after queue move stays separated with Stale=true and omits newly-edited ClusterQueue", func(t *testing.T) {
+		lqsTwo := stubLocalQueues{
+			all: true,
+			items: map[string]*unstructured.Unstructured{
+				"ml/new-lq": testLocalQueue("ml", "new-lq", "cq-new"),
+				"ml/gpu-lq": testLocalQueue("ml", "gpu-lq", "cq-gpu"),
+			},
+		}
+		wStale := testKueueWorkload("ml", "moved-wl", "new-lq", func(u *unstructured.Unstructured) {
+			u.SetGeneration(2)
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{
+					"type":               "QuotaReserved",
+					"status":             "False",
+					"reason":             "Pending",
+					"message":            "insufficient unused quota in old queue",
+					"observedGeneration": int64(1),
+				},
+			}, "status", "conditions")
+		})
+		wFresh := testKueueWorkload("ml", "fresh-wl", "gpu-lq", func(u *unstructured.Unstructured) {
+			u.SetGeneration(2)
+			_ = unstructured.SetNestedSlice(u.Object, []any{
+				map[string]any{
+					"type":               "QuotaReserved",
+					"status":             "False",
+					"reason":             "Pending",
+					"message":            "insufficient unused quota in cq-gpu",
+					"observedGeneration": int64(2),
+				},
+			}, "status", "conditions")
+		})
+		got := BuildKueueAdmissionOverview(KueueAdmissionInput{
+			GeneratedAt:       now,
+			Workloads:         []*unstructured.Unstructured{wStale, wFresh},
+			WorkloadsCoverage: completeKueueCoverage(),
+			LocalQueues:       lqsTwo,
+		})
+		if got.Awaiting == nil || len(got.Awaiting.ByReason) != 2 {
+			t.Fatalf("expected 2 separate reason buckets (fresh + stale), got %+v", got.Awaiting)
+		}
+		// Fresh bucket sorts before stale bucket on tie.
+		fresh, stale := got.Awaiting.ByReason[0], got.Awaiting.ByReason[1]
+		if fresh.Stale || len(fresh.Queues) != 1 || fresh.Queues[0].Ref.Name != "cq-gpu" {
+			t.Fatalf("fresh bucket = %+v, want Stale=false with cq-gpu", fresh)
+		}
+		if !stale.Stale || len(stale.Queues) != 0 {
+			t.Fatalf("stale bucket = %+v, want Stale=true with no newly-edited ClusterQueue attributed", stale)
 		}
 	})
 }

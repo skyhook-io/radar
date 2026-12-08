@@ -519,6 +519,7 @@ export interface CapacityOverviewResponse extends CapacityResponseMeta {
 export interface CapacityKueueReasonBucket {
   state: string;
   attention: string;
+  stale?: boolean;
   count: number;
   sampleMessage?: string;
   declaredDemand?: CapacityQuantityObservation;

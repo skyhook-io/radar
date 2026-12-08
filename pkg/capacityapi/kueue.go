@@ -83,6 +83,7 @@ func NewKueueSeparatedWorkloadsSummary() KueueSeparatedWorkloadsSummary {
 type KueueReasonBucket struct {
 	State          resourcecontext.KueueAdmissionCode `json:"state"`
 	Attention      resourcecontext.KueueAttention     `json:"attention"`
+	Stale          bool                               `json:"stale,omitempty"`
 	Count          int                                `json:"count"`
 	SampleMessage  string                             `json:"sampleMessage,omitempty"`
 	DeclaredDemand *QuantityObservation               `json:"declaredDemand,omitempty"`
