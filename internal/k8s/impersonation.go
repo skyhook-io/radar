@@ -440,7 +440,7 @@ func (t *constrainedTransport) requestSpec(req *http.Request) (authv1.SelfSubjec
 	if !info.IsResourceRequest {
 		return authv1.SelfSubjectAccessReviewSpec{NonResourceAttributes: &authv1.NonResourceAttributes{Path: info.Path, Verb: info.Verb}}, info.Verb + " " + info.Path, true
 	}
-	attrs := authv1.ResourceAttributes{Namespace: info.Namespace, Verb: info.Verb, Group: info.APIGroup, Version: info.APIVersion, Resource: info.Resource, Subresource: info.Subresource, Name: info.Name}
+	attrs := authv1.ResourceAttributes{Namespace: info.Namespace, Verb: authorizationVerb(info), Group: info.APIGroup, Version: info.APIVersion, Resource: info.Resource, Subresource: info.Subresource, Name: info.Name}
 	return authv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &attrs}, describeAttributes(attrs), true
 }
 

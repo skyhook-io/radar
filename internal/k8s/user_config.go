@@ -75,6 +75,16 @@ var (
 	readVerbs          = sets.NewString("get", "list", "watch")
 )
 
+// authorizationVerb is the verb Kubernetes authorizes info's request with.
+// Exec, attach and port-forward over WebSocket arrive as GET; the API server
+// also requires create for them.
+func authorizationVerb(info *request.RequestInfo) string {
+	if streamSubresources.Has(info.Subresource) {
+		return "create"
+	}
+	return info.Verb
+}
+
 const systemReviewTTL = time.Minute
 
 type systemReviewTransport struct {
@@ -99,15 +109,9 @@ func (t *systemReviewTransport) RoundTrip(req *http.Request) (*http.Response, er
 	// and /version are granted through that group.
 	spec := authv1.SubjectAccessReviewSpec{User: t.user.Username, Groups: append(append([]string(nil), t.user.Groups...), "system:authenticated")}
 	if info.IsResourceRequest {
-		verb := info.Verb
-		if streamSubresources.Has(info.Subresource) {
-			// Exec, attach and port-forward over WebSocket arrive as GET; the
-			// API server also requires create for them.
-			verb = "create"
-		}
 		spec.ResourceAttributes = &authv1.ResourceAttributes{
 			Namespace:   info.Namespace,
-			Verb:        verb,
+			Verb:        authorizationVerb(info),
 			Group:       info.APIGroup,
 			Version:     info.APIVersion,
 			Resource:    info.Resource,

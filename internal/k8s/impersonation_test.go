@@ -226,6 +226,17 @@ func TestConstrainedTransportExplainsRefusals(t *testing.T) {
 	}
 }
 
+func TestConstrainedTransportExplainsStreamRefusalsWithCreate(t *testing.T) {
+	setConstrained(t)
+	srv := newCeilingAPIServer(t, map[string]bool{"get pods shop": true}, map[string]bool{})
+	err := userClient(t, srv, alice).CoreV1().RESTClient().Get().
+		Namespace("shop").Resource("pods").Name("web").SubResource("exec").
+		Do(context.Background()).Error()
+	if AccessReasonForError(err) != ReasonRadarCeiling {
+		t.Fatalf("exec over WebSocket needs create, which the ceiling refuses: %v", err)
+	}
+}
+
 func TestConstrainedTransportAppliesCeilingToReviews(t *testing.T) {
 	setConstrained(t)
 	srv := newCeilingAPIServer(t,
