@@ -514,7 +514,8 @@ func main() {
 		CloudTunnelConfigured:       cloudTunnelConfigured,
 		// The raw variable, not hubAppURL: that one is derived from RADAR_HUB_URL
 		// when unset, and a derived value must not override the joined Hub.
-		JoinedHubOrigin: joinedHubOrigin(cloudStart, *cloudURL, strings.TrimSpace(os.Getenv("RADAR_HUB_APP_URL"))),
+		JoinedHubOrigin:   joinedHubOrigin(cloudStart, *cloudURL, strings.TrimSpace(os.Getenv("RADAR_HUB_APP_URL"))),
+		HubAppURLExplicit: strings.TrimSpace(os.Getenv("RADAR_HUB_APP_URL")) != "",
 		AuthConfig: auth.Config{
 			Mode:                      *authMode,
 			TokenReviewer:             k8s.ReviewUserToken,
@@ -634,6 +635,10 @@ func main() {
 	app.InitializeCluster()
 	k8s.LogTiming(" Total startup (to connected): %v", time.Since(startupStart))
 
+	if cloudStart.mode == cloudOff && cloud.Mode() {
+		// The page Cloud mode serves would otherwise say it is connecting.
+		cloud.RecordJoinStopped()
+	}
 	// With a Hub configured, dial out to it and serve the existing router
 	// over yamux-tunneled streams. No behavior change when none is.
 	if cloudStart.mode != cloudOff {
@@ -641,6 +646,7 @@ func main() {
 			defer func() {
 				if r := recover(); r != nil {
 					log.Printf("[cloud] panic in cloud tunnel: %v — local Radar continues to serve", r)
+					cloud.RecordJoinStopped()
 				}
 			}()
 			// Try to discover the external API server URL from
@@ -679,6 +685,7 @@ func main() {
 				kc := k8s.GetClient()
 				if kc == nil {
 					log.Printf("[cloud] cannot join the Hub: no Kubernetes client, so this cluster's identity cannot be read")
+					cloud.RecordJoinStopped()
 					return
 				}
 				runErr = cloud.RunEnrollment(rootCtx, cloud.EnrollmentConfig{
@@ -701,6 +708,7 @@ func main() {
 			}
 			if runErr != nil && !errors.Is(runErr, context.Canceled) {
 				log.Printf("[cloud] tunnel exited: %v", runErr)
+				cloud.RecordJoinStopped()
 			}
 		}()
 	}

@@ -45,7 +45,7 @@ func dial(ctx context.Context, cfg Config, selfUpgrade bool) (*yamux.Session, er
 		if resp != nil {
 			defer resp.Body.Close()
 			if cfg.Enrolled && resp.StatusCode == http.StatusUnauthorized {
-				return nil, &handshakeStatusError{err: errEnrolledTokenRejected}
+				return nil, &handshakeStatusError{err: errEnrolledTokenRejected, status: resp.StatusCode}
 			}
 			return nil, handshakeRejectionError(resp.StatusCode, err)
 		}
@@ -140,7 +140,7 @@ func handshakeRejectionError(statusCode int, dialErr error) error {
 	default:
 		explained = fmt.Errorf("unexpected answer to the Cloud tunnel handshake (status=%d): %w", statusCode, dialErr)
 	}
-	return &handshakeStatusError{err: explained}
+	return &handshakeStatusError{err: explained, status: statusCode}
 }
 
 // handshakeStatusError marks a failure where the handshake was answered with
@@ -148,7 +148,8 @@ func handshakeRejectionError(statusCode int, dialErr error) error {
 // above already names what to check, so the reconnect loop suppresses its
 // generic "verify your flags" hint for these.
 type handshakeStatusError struct {
-	err error
+	err    error
+	status int
 }
 
 func (e *handshakeStatusError) Error() string { return e.err.Error() }

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Open Radar in Radar Cloud</title>
+<title>{{.Title}}</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <style>
   :root { color-scheme: light dark; --bg: #f6f8fa; --card: #ffffff; --text: #0f172a; --muted: #475569; --border: #e2e8f0; --accent: #0f766e; --accent-text: #ffffff; }
@@ -16,6 +16,7 @@
   img { width: 56px; height: 56px; border-radius: 12px; }
   h1 { font-size: 20px; margin: 16px 0 8px; }
   p { margin: 0 0 20px; color: var(--muted); }
+  p.note { margin: 20px 0 0; font-size: 13px; }
   a.button { display: inline-block; padding: 10px 18px; border-radius: 8px; background: var(--accent); color: var(--accent-text); font-weight: 600; text-decoration: none; }
   a.button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 </style>
@@ -23,9 +24,17 @@
 <body>
 <main>
   <img src="images/radar/radar-icon.svg" alt="">
-  <h1>Radar for this cluster is in Radar Cloud</h1>
-  <p>This cluster uses Radar through Radar Cloud, so Radar no longer opens at this address.</p>
-  <a class="button" href="{{.CloudURL}}">Open Radar Cloud</a>
+  <h1>{{.Title}}</h1>
+  <p>{{.Lead}}</p>
+  {{- if .Next}}
+  <p>{{.Next}}</p>
+  {{- end}}
+  {{- if .LinkURL}}
+  <a class="button" href="{{.LinkURL}}">{{.LinkLabel}}</a>
+  {{- end}}
+  {{- if .Latest}}
+  <p class="note">This page shows the latest result each time you load it.</p>
+  {{- end}}
 </main>
 </body>
 </html>

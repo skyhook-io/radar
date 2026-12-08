@@ -62,6 +62,10 @@ type EnrollError struct {
 	HasRetryAfter bool
 }
 
+// errHubRedirect: the Hub answered the enroll call with a redirect, which
+// Radar refuses to follow.
+var errHubRedirect = errors.New("Hub API redirects are not allowed")
+
 func (e *EnrollError) Error() string {
 	msg := fmt.Sprintf("enroll: Hub returned %d", e.StatusCode)
 	if e.Code != "" {
@@ -121,7 +125,7 @@ func ReadEnrollmentKey(path string) (string, error) {
 func (c *EnrollClient) Enroll(ctx context.Context, req EnrollRequest) (*EnrollResult, error) {
 	key, err := ReadEnrollmentKey(c.KeyFile)
 	if err != nil {
-		return nil, err
+		return nil, &keyFileError{err: err}
 	}
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -138,7 +142,7 @@ func (c *EnrollClient) Enroll(ctx context.Context, req EnrollRequest) (*EnrollRe
 	// including to plain HTTP.
 	client := *c.HTTP
 	client.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return errors.New("Hub API redirects are not allowed")
+		return errHubRedirect
 	}
 	resp, err := client.Do(httpReq)
 	if err != nil {

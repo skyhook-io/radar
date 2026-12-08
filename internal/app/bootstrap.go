@@ -113,6 +113,7 @@ type AppConfig struct {
 	HubAppURL                   string // Hub frontend origin override ("" = derived)
 	CloudTunnelConfigured       bool   // --cloud-url was set on this process
 	JoinedHubOrigin             string // origin of the Hub this process joins in Cloud mode ("" = none)
+	HubAppURLExplicit           bool   // RADAR_HUB_APP_URL was set, so HubAppURL is the browser address to use
 }
 
 // SetGlobals applies debug/test flags to global state.
@@ -537,6 +538,7 @@ func CreateServer(cfg AppConfig) *server.Server {
 			Kubeconfig:            cfg.Kubeconfig,
 			CloudTunnelConfigured: cfg.CloudTunnelConfigured,
 			JoinedHubOrigin:       cfg.JoinedHubOrigin,
+			HubAppURLExplicit:     cfg.HubAppURLExplicit,
 		},
 	}
 

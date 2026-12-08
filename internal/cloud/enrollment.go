@@ -125,6 +125,7 @@ func newEnroller(cfg EnrollmentConfig) (*enroller, error) {
 
 func (e *enroller) run(ctx context.Context) error {
 	log.Printf("[cloud] joining %s", e.cfg.HubOrigin)
+	setJoinHub(e.cfg.HubOrigin, hubTLSConfig(e.cfg.CA, false))
 	for ctx.Err() == nil {
 		res, delay := e.attempt(ctx)
 		if res == nil {
@@ -177,6 +178,7 @@ func (e *enroller) attempt(ctx context.Context) (*EnrollResult, time.Duration) {
 			delay := e.nextBackoff()
 			reason := fmt.Sprintf("Cannot join yet: %v.", err)
 			e.logRefusal(reason, retryPhrase(delay, false))
+			setJoinStatus(refused(RefusalClusterIdentity))
 			return nil, delay
 		}
 		e.uid = uid
@@ -208,10 +210,12 @@ func (e *enroller) attempt(ctx context.Context) (*EnrollResult, time.Duration) {
 	}
 	if err == nil {
 		e.lastReason = ""
+		setJoinStatus(JoinStatus{Phase: JoinConnecting})
 		log.Printf("[cloud] joined %s as cluster %s (%q)", e.cfg.HubOrigin, res.ClusterID, e.name)
 		return res, 0
 	}
 
+	setJoinStatus(enrollJoinStatus(err, e.cfg.HubOrigin))
 	out := classifyEnrollError(err)
 	delay := out.delay
 	if delay == 0 {
