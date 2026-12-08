@@ -636,7 +636,6 @@ type ClusterProfileTargeting struct {
 	Namespace            string             `json:"namespace"`
 	Name                 string             `json:"name"`
 	UID                  string             `json:"uid,omitempty"`
-	TargetUID            string             `json:"targetUID,omitempty"`
 	SyncMode             string             `json:"syncMode,omitempty"`
 	StopMatchingBehavior string             `json:"stopMatchingBehavior,omitempty"`
 	Paused               bool               `json:"paused,omitempty"`
