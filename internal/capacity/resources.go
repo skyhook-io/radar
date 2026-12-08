@@ -51,7 +51,7 @@ func AccountResources(nodes []*corev1.Node, pods []*corev1.Pod) ResourceAccounti
 		}
 		requests := EffectivePodRequests(pod)
 		if pod.Spec.NodeName == "" {
-			if !isDaemonSetPod(pod) && !isSchedulingGatedPod(pod) {
+			if isCapacityPendingPod(pod) {
 				addResources(accounting.PendingRequests, requests)
 			}
 			continue

@@ -235,6 +235,7 @@ func (s *Server) handleCapacityOverview(w http.ResponseWriter, r *http.Request) 
 			response.Summary.Actions = append(response.Summary.Actions, launchAction)
 		}
 	}
+	s.attachCapacityKueue(r, result, &response)
 	response.Summary.Actions = append(response.Summary.Actions, capacityActions(*result.model, issueProjection.available)...)
 	summaries := result.model.Summaries()
 	if len(summaries) > capacityOverviewPoolLimit {

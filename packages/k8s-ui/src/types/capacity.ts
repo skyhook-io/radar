@@ -1,6 +1,9 @@
 import type { Issue } from "../components/issues/types";
 import type { Certainty } from "../components/facts/certainty";
 import type { NodeLifecycleObservation } from "../utils/node-lifecycle";
+import type { ReadGapSet } from "./read-coverage";
+import type { ResourceReadCoverage, ResourceReadErrorBody } from "./resource-coverage";
+import type { KueueAdmissionState } from "./scheduling";
 
 export const CAPACITY_SCHEMA_VERSION = "v1alpha1" as const;
 
@@ -509,6 +512,149 @@ export interface CapacityOverviewResponse extends CapacityResponseMeta {
   /** Autoscaler-known groups with no joinable nodes (scale-to-zero included) — never counted as logical groups. */
   orphanAutoscalerGroups: CapacityAutoscalerChildObservation[];
   orphanAutoscalerGroupsMeta: CapacityBoundedResultMeta;
+  /** Kueue Workloads awaiting admission, separated from rejected, deactivated, and admitted-with-pending-pods Workloads. Omitted on non-Kueue clusters. */
+  kueueAdmission?: CapacityKueueAdmissionOverview;
+}
+
+/**
+ * Groups Kueue Workloads sharing the same classified admission state,
+ * attention level, and staleness flag.
+ */
+export interface CapacityKueueReasonBucket {
+  state: string;
+  attention: string;
+  /** True when the verdict came from an earlier Workload generation before a spec edit. Stale unreserved buckets omit newly-edited spec queues from `queues`. */
+  stale?: boolean;
+  count: number;
+  /** Deterministic representative controller message. Omitted when none reported. */
+  sampleMessage?: string;
+  /** Sum of `spec.podSets` requests across unreserved Workloads in this bucket. Omitted when none contribute demand (with complete parsing). */
+  declaredDemand?: CapacityQuantityObservation;
+  /** Sum of effective reserved Kueue quota across quota-reserved Workloads in this bucket. Omitted when none contribute quota (with complete parsing). */
+  reservedQuota?: CapacityQuantityObservation;
+  /** Up to 3 ClusterQueues (or LocalQueues when ClusterQueue is unresolved) affected by this reason, sorted by count descending. */
+  queues: CapacityResourceIdentity[];
+  queuesMeta: CapacityBoundedResultMeta;
+}
+
+/** Bounded preview row for an awaiting, rejected, or deactivated Kueue Workload. */
+export interface CapacityKueueAdmissionWorkload {
+  workload: CapacityResourceIdentity;
+  phase: "pending" | "quota_reserved" | "admitted" | "finished" | (string & {});
+  admission: KueueAdmissionState;
+  /** `spec.queueName` reference. `uid` and `apiVersion` are populated when the LocalQueue was observed to exist; both are omitted when LocalQueues were unread or the LocalQueue does not exist. Omitted when `spec.queueName` is empty. */
+  localQueue?: CapacityResourceIdentity;
+  /** Reserved ClusterQueue (`status.admission.clusterQueue`) or target of `LocalQueue.spec.clusterQueue`. Omitted when unresolved/missing and unreserved. */
+  clusterQueue?: CapacityResourceIdentity;
+  /** True when `clusterQueue` could not be determined because LocalQueues were not read in this Workload's namespace. */
+  clusterQueueUnresolved?: boolean;
+  /** Workload's controller OwnerReference, when present. */
+  owner?: CapacityResourceIdentity;
+  /** Set for unreserved awaiting Workloads from `spec.podSets` (including an empty `lower_bound` observation when parsing was incomplete). Omitted for quota-reserved or separated Workloads. */
+  declaredDemand?: CapacityQuantityObservation;
+  /** Set for quota-reserved awaiting Workloads from `status.admission.podSetAssignments` (including an empty `lower_bound` observation when parsing was incomplete). Omitted for unreserved or separated Workloads. */
+  reservedQuota?: CapacityQuantityObservation;
+  /** `metadata.creationTimestamp` in UTC. Omitted if unset. */
+  createdAt?: string;
+}
+
+/** Aggregates Workloads actively awaiting Kueue admission. */
+export interface CapacityKueueAwaitingSummary {
+  /** Certainty of `count` and `quotaReservedCount` (`exact` when all cluster namespaces were read without narrowing; `lower_bound` otherwise). */
+  certainty: CapacityCertainty;
+  /** Total actively awaiting Workloads (unreserved + quota-reserved). Unreserved count is `count - quotaReservedCount`. */
+  count: number;
+  /** Subset of `count` already holding reserved quota (awaiting AdmissionChecks or topology). */
+  quotaReservedCount: number;
+  /** Sum of `spec.podSets` requests across unreserved awaiting Workloads only. Omitted when there are no unreserved awaiting Workloads or none declare requests (with complete parsing). */
+  declaredDemand?: CapacityQuantityObservation;
+  /** Sum of effective reserved Kueue quota across quota-reserved awaiting Workloads only. Omitted when `quotaReservedCount` is 0 or none report quota (with complete parsing). */
+  reservedQuota?: CapacityQuantityObservation;
+  byReason: CapacityKueueReasonBucket[];
+  workloads: CapacityKueueAdmissionWorkload[];
+  workloadsMeta: CapacityBoundedResultMeta;
+}
+
+/** Aggregates a non-waiting Kueue Workload population (Rejected or Deactivated) kept separate from Awaiting demand. */
+export interface CapacityKueueSeparatedWorkloadsSummary {
+  /** Certainty of `count` (`exact` when all cluster namespaces were read without narrowing; `lower_bound` otherwise). */
+  certainty: CapacityCertainty;
+  count: number;
+  byReason: CapacityKueueReasonBucket[];
+  workloads: CapacityKueueAdmissionWorkload[];
+  workloadsMeta: CapacityBoundedResultMeta;
+}
+
+/** Bounded preview row for an admitted Workload with one or more matched Pending Pods. */
+export interface CapacityKueueAdmittedPendingWorkload {
+  workload: CapacityResourceIdentity;
+  localQueue?: CapacityResourceIdentity;
+  clusterQueue?: CapacityResourceIdentity;
+  owner?: CapacityResourceIdentity;
+  pendingPodCount: number;
+  /** Effective requests of this Workload's matched Pending Pods. Omitted if matched Pods declare no requests. */
+  pendingPodRequests?: CapacityQuantityObservation;
+  /** Effective reserved Kueue quota of this Workload (including an empty `lower_bound` observation when parsing was incomplete). Omitted when empty and complete. */
+  reservedQuota?: CapacityQuantityObservation;
+  /** Status of Kueue's `PodsReady` condition. Omitted when absent. */
+  podsReadyStatus?: "True" | "False" | "Unknown" | (string & {});
+}
+
+/** Summarizes admitted Workloads with observed unscheduled ungated Pending Pods (already counted in Capacity's Pending pods). */
+export interface CapacityKueueAdmittedPendingPodsSummary {
+  /** `exact` only when Workload coverage, Pod coverage, and every Pod-to-Workload ownership check in admitted namespaces completed without ambiguity; otherwise `lower_bound`. */
+  certainty: CapacityCertainty;
+  workloadCount: number;
+  pendingPodCount: number;
+  /** Sum of effective requests of matched Pending Pods (subset of Capacity's `aggregateDemand`, never additive). Omitted when `workloadCount` is 0 or matched Pods declare no requests. */
+  pendingPodRequests?: CapacityQuantityObservation;
+  /** Sum of effective reserved Kueue quota of matched admitted Workloads. Omitted when `workloadCount` is 0 or none report quota (with complete parsing). */
+  reservedQuota?: CapacityQuantityObservation;
+  workloads: CapacityKueueAdmittedPendingWorkload[];
+  workloadsMeta: CapacityBoundedResultMeta;
+}
+
+/**
+ * Kueue admission overview on Capacity Overview. Omitted entirely on non-Kueue
+ * clusters (except when Kueue group discovery was partial, in which case
+ * `workloadsError` is populated).
+ */
+export interface CapacityKueueAdmissionOverview {
+  /** Namespace coverage for the Kueue Workload read. Mutually exclusive with `workloadsError`. */
+  workloadsCoverage?: ResourceReadCoverage;
+  /** Set when Workloads could not be read at all (RBAC denial, sync pending, or partial discovery). When present, `workloadsCoverage` and all four population summaries are omitted — absence of data is never zero. */
+  workloadsError?: ResourceReadErrorBody;
+  /** Set when LocalQueues could not be read at all. Workload counts and demand remain populated; only unreserved ClusterQueue attribution is unavailable. */
+  localQueuesError?: ResourceReadErrorBody;
+  /** Namespaces where Workloads were read but LocalQueues were not read. Affects ClusterQueue attribution only — Workload counts and demand totals are unaffected. Omitted when every read Workload namespace also had LocalQueues read. */
+  submissionUnresolved?: ReadGapSet<string>;
+  /** Actively awaiting Workloads. Omitted when `workloadsError` is set. */
+  awaiting?: CapacityKueueAwaitingSummary;
+  /** AdmissionCheck-rejected Workloads not yet deactivated. Omitted when `workloadsError` is set. */
+  rejected?: CapacityKueueSeparatedWorkloadsSummary;
+  /** Deactivated and on-hold Workloads. Omitted when `workloadsError` is set. */
+  deactivated?: CapacityKueueSeparatedWorkloadsSummary;
+  /** Admitted Workloads with unscheduled ungated Pending Pods. Omitted whenever `workloadsError` is set OR Pods were not observed for the request. */
+  admittedWithPendingPods?: CapacityKueueAdmittedPendingPodsSummary;
+}
+
+/**
+ * Slim count-only Kueue summary on Capacity Demand. Always cluster-wide (scoped
+ * only by the caller's namespace/RBAC visibility): independent of Demand's
+ * `pool`, `state`, `owner`, and `pod` filters and populated even when Karpenter
+ * is not detected. Note that `/api/capacity/demand` still enforces Capacity's
+ * cluster-wide NodePool RBAC gate (returning 403 when NodePools exist and the
+ * caller is denied). Omitted on non-Kueue clusters.
+ */
+export interface CapacityKueueAdmissionDemandSummary {
+  /** Certainty of `awaitingCount`: `exact`, `lower_bound`, or `unknown` (when `workloadsError` is set). */
+  certainty: CapacityCertainty;
+  /** Namespace coverage for the Workload read. Mutually exclusive with `workloadsError`. */
+  workloadsCoverage?: ResourceReadCoverage;
+  /** Set when Workloads could not be read; `awaitingCount` and `workloadsCoverage` are omitted and `certainty` is `unknown`. */
+  workloadsError?: ResourceReadErrorBody;
+  /** Count of actively awaiting Workloads (same predicate as Overview's `awaiting.count`). Omitted when `workloadsError` is set. */
+  awaitingCount?: number;
 }
 
 export interface CapacityPoolDetailResponse extends CapacityResponseMeta {
@@ -626,6 +772,8 @@ export interface CapacityDemandGroup {
 export interface CapacityDemandResponse extends CapacityResponseMeta {
   state: CapacityIntegrationState;
   summary?: CapacityDemandSummary;
+  /** Slim cluster-wide Kueue awaiting-count summary (independent of Demand filters; populated even when `state === "not_detected"`). `/api/capacity/demand` still enforces Capacity's NodePool RBAC gate (403 when NodePools exist and the caller is denied). */
+  kueueAdmission?: CapacityKueueAdmissionDemandSummary;
   items: CapacityDemandGroup[];
   page: CapacityPageInfo;
 }

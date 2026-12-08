@@ -1697,6 +1697,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		ReplicaSetLogs:               true,
 		PodSidecarMarks:              true,
 		KueueQueueWorkloads:          true,
+		CapacityKueueAdmission:       true,
 		PodFileUpload:                true,
 		Vulnerabilities:              true,
 		VulnerabilitiesExport:        true,
