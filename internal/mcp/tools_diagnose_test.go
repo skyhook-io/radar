@@ -853,7 +853,7 @@ func TestStartupBlockers_BlockingTaintCause(t *testing.T) {
 			Phase: corev1.PodPending,
 			Conditions: []corev1.PodCondition{{
 				Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable",
-				Message: "0/1 nodes are available: 1 node(s) had untolerated taint {nvidia.com/gpu: present}.",
+				Message: "0/1 nodes are available: 1 node(s) had untolerated taint(s).",
 			}},
 		},
 	}

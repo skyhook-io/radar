@@ -872,35 +872,67 @@ func actionForSchedClass(r SchedulingReason) string {
 
 // taintToleranceCause answers, for each taint the scheduler says blocks the
 // Pod, what the Pod's own tolerations say about it: "Blocking taint
-// nvidia.com/gpu=present:NoSchedule. This Pod has no toleration for it." The
-// scheduler message carries the taint's key and value; the effect comes from
-// the nodes that carry it, and is left out when they disagree or none is
-// known. A taint the Pod already tolerates on every node carrying it (a stale
-// verdict) gets no sentence.
+// nvidia.com/gpu=present:NoSchedule. This Pod has no toleration for it."
+// Older schedulers name the taint's key and value; newer ones say only
+// "untolerated taint(s)", so the taints come from the nodes the Pod targets
+// (its nodeSelector and required node affinity). The effect comes from those
+// nodes, and is left out when they disagree or none is known. A taint the Pod
+// already tolerates on every target node carrying it gets no sentence.
 func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeFacts) string {
-	var sentences []string
+	targets := placementNodes(pod, nodes)
+	var blocking []corev1.Taint
 	seen := map[string]bool{}
+	add := func(key, value string) {
+		if !seen[key+"="+value] {
+			seen[key+"="+value] = true
+			blocking = append(blocking, corev1.Taint{Key: key, Value: value})
+		}
+	}
 	for _, r := range reasons {
-		if r.Class != SchedUntoleratedTaint || r.TaintKey == "" || seen[r.TaintKey+"="+r.TaintValue] {
+		if r.Class != SchedUntoleratedTaint {
 			continue
 		}
-		seen[r.TaintKey+"="+r.TaintValue] = true
+		if r.TaintKey != "" {
+			add(r.TaintKey, r.TaintValue)
+			continue
+		}
+		var derived []corev1.Taint
+		for _, n := range targets {
+			for _, t := range n.Taints {
+				if (t.Effect == corev1.TaintEffectNoSchedule || t.Effect == corev1.TaintEffectNoExecute) &&
+					!isNodeLifecycleTaint(t.Key) && !tolerates(pod.Spec.Tolerations, t) {
+					derived = append(derived, t)
+				}
+			}
+		}
+		sort.Slice(derived, func(i, j int) bool {
+			if derived[i].Key != derived[j].Key {
+				return derived[i].Key < derived[j].Key
+			}
+			return derived[i].Value < derived[j].Value
+		})
+		for _, t := range derived {
+			add(t.Key, t.Value)
+		}
+	}
+
+	var sentences []string
+	for _, taint := range blocking {
 		carried, effects := false, map[corev1.TaintEffect]bool{}
-		for _, n := range nodes {
-			for _, taint := range n.Taints {
-				if taint.Key != r.TaintKey || taint.Value != r.TaintValue {
+		for _, n := range targets {
+			for _, t := range n.Taints {
+				if t.Key != taint.Key || t.Value != taint.Value {
 					continue
 				}
 				carried = true
-				if !tolerates(pod.Spec.Tolerations, taint) {
-					effects[taint.Effect] = true
+				if !tolerates(pod.Spec.Tolerations, t) {
+					effects[t.Effect] = true
 				}
 			}
 		}
 		if carried && len(effects) == 0 {
 			continue
 		}
-		taint := corev1.Taint{Key: r.TaintKey, Value: r.TaintValue}
 		if len(effects) == 1 {
 			for e := range effects {
 				taint.Effect = e
@@ -938,7 +970,34 @@ func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []No
 			sentences = append(sentences, fmt.Sprintf("%s This Pod's toleration for %s doesn't match it (%s).", lead, taint.Key, strings.Join(described, "; ")))
 		}
 	}
+	if len(sentences) > maxBlockingTaintSentences {
+		sentences = append(sentences[:maxBlockingTaintSentences], fmt.Sprintf("%d more blocking taints.", len(sentences)-maxBlockingTaintSentences))
+	}
 	return strings.Join(sentences, " ")
+}
+
+const maxBlockingTaintSentences = 3
+
+// placementNodes keeps the nodes matching the Pod's nodeSelector and required
+// node affinity: taints on nodes the Pod doesn't target don't block it.
+func placementNodes(pod *corev1.Pod, nodes []NodeFacts) []NodeFacts {
+	p := extractPodPlacement(pod)
+	if len(p.NodeSelector) == 0 && len(p.RequiredNodeAffinity) == 0 {
+		return nodes
+	}
+	var out []NodeFacts
+	for _, n := range nodes {
+		matches := true
+		for k, v := range p.NodeSelector {
+			if n.Labels[k] != v {
+				matches = false
+			}
+		}
+		if matches && (len(p.RequiredNodeAffinity) == 0 || anyTermMatches(p.RequiredNodeAffinity, []NodeFacts{n})) {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // tolerates mirrors the scheduler's Exists/Equal toleration match.
