@@ -838,15 +838,16 @@ export function GPUOverview({
                       </Tooltip>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => openIssues(row)}
-                      className="mt-0.5 shrink-0 inline-flex items-center gap-1 text-xs font-medium text-theme-text-tertiary transition-colors hover:text-accent"
-                      title="See in Issues"
-                    >
-                      <span>Issues</span>
-                      <ExternalLink className="h-3 w-3" />
-                    </button>
+                    <Tooltip content="See in Issues">
+                      <button
+                        type="button"
+                        onClick={() => openIssues(row)}
+                        className="mt-0.5 shrink-0 inline-flex items-center gap-1 text-xs font-medium text-theme-text-tertiary transition-colors hover:text-accent"
+                      >
+                        <span>Issues</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </button>
+                    </Tooltip>
                   </div>
                 )
               })

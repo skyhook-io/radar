@@ -787,7 +787,7 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 			Spec: corev1.PodSpec{
 				NodeName: "gpu-h100-1",
 				Containers: []corev1.Container{{
-					Name:      "c",
+					Name: "c",
 					Resources: corev1.ResourceRequirements{
 						Requests: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse(strconv.Itoa(i))},
 						Limits:   corev1.ResourceList{"nvidia.com/gpu": resource.MustParse(strconv.Itoa(i))},
@@ -803,7 +803,7 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 		ObjectMeta: metav1.ObjectMeta{Name: "pending-giant", Namespace: "team-a"},
 		Spec: corev1.PodSpec{
 			Containers: []corev1.Container{{
-				Name:      "c",
+				Name: "c",
 				Resources: corev1.ResourceRequirements{
 					Requests: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("100")},
 					Limits:   corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("100")},
@@ -818,7 +818,7 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 		Spec: corev1.PodSpec{
 			NodeName: "gpu-h100-1",
 			Containers: []corev1.Container{{
-				Name:      "c",
+				Name: "c",
 				Resources: corev1.ResourceRequirements{
 					Requests: corev1.ResourceList{"nvidia.com/mig-1g.10gb": resource.MustParse("3")},
 					Limits:   corev1.ResourceList{"nvidia.com/mig-1g.10gb": resource.MustParse("3")},

@@ -565,8 +565,8 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	}
 	requestedByNodeKey := map[nodeKeyPair]int64{}
 	podsByNodeKey := map[nodeKeyPair]int64{}
-	gpuPodKeys := map[string]bool{}        // group/kind/ns/name
-	gpuPodClass := map[string]string{}     // group/kind/ns/name -> first classID
+	gpuPodKeys := map[string]bool{}    // group/kind/ns/name
+	gpuPodClass := map[string]string{} // group/kind/ns/name -> first classID
 	gpuPodPending := map[string]podPendingMeta{}
 	var pendingGPUPodCount int64
 	var pendingWholeGPUCount int64
