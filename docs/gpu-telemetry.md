@@ -5,6 +5,7 @@ Radar reads GPU compute utilization and framebuffer memory from your existing Pr
 - **Engine & normalization:** `internal/prometheus/gpu.go`
 - **HTTP handlers & RBAC gates:** `internal/prometheus/gpu_handlers.go`
 - **Capability flag:** `GET /api/capabilities` advertises `features.gpuTelemetry: true`
+- **Demo cluster:** `make gpu-metrics-demo` (fake GPU nodes and a static DCGM exposition, both schemas; see `scripts/gpu-metrics-demo/README.md`)
 
 ## Routes
 

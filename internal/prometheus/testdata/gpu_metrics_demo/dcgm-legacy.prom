@@ -1,0 +1,23 @@
+# SYNTHETIC fixture for Radar's gpu-metrics demo; no real GPU produced these readings.
+# Metric names and labels follow dcgm-exporter 4.8.4 etc/default-counters.csv; see scripts/gpu-metrics-demo/README.md.
+# __UID_<pod>__ and __STALE_TS_MS__ are filled in by scripts/gpu-metrics-demo.sh regen.
+# HELP DCGM_FI_DEV_GPU_UTIL GPU utilization (in %).
+# TYPE DCGM_FI_DEV_GPU_UTIL gauge
+DCGM_FI_DEV_GPU_UTIL{gpu="0",UUID="GPU-00000000-0000-4000-8000-0000000002a0",pci_bus_id="00000000:00:1E.0",device="nvidia0",modelName="NVIDIA A10G",Hostname="radar-gpu-metrics-demo-worker2",DCGM_FI_DRIVER_VERSION="570.124.06",container="main",namespace="radar-gpu-demo",pod="ts-a"} 61
+DCGM_FI_DEV_GPU_UTIL{gpu="0",UUID="GPU-00000000-0000-4000-8000-0000000002a0",pci_bus_id="00000000:00:1E.0",device="nvidia0",modelName="NVIDIA A10G",Hostname="radar-gpu-metrics-demo-worker2",DCGM_FI_DRIVER_VERSION="570.124.06",container="main",namespace="radar-gpu-demo",pod="ts-b"} 61
+DCGM_FI_DEV_GPU_UTIL{gpu="0",UUID="GPU-00000000-0000-4000-8000-0000000004a0",pci_bus_id="00000000:00:1E.0",device="nvidia0",modelName="NVIDIA A10G",Hostname="radar-gpu-metrics-demo-worker4",DCGM_FI_DRIVER_VERSION="570.124.06",container="main",namespace="radar-gpu-demo",pod="hami-vgpu"} 30
+# HELP DCGM_FI_DEV_FB_FREE Framebuffer memory free (in MiB).
+# TYPE DCGM_FI_DEV_FB_FREE gauge
+DCGM_FI_DEV_FB_FREE{gpu="0",UUID="GPU-00000000-0000-4000-8000-0000000002a0",pci_bus_id="00000000:00:1E.0",device="nvidia0",modelName="NVIDIA A10G",Hostname="radar-gpu-metrics-demo-worker2",DCGM_FI_DRIVER_VERSION="570.124.06",container="main",namespace="radar-gpu-demo",pod="ts-a"} 13812
+DCGM_FI_DEV_FB_FREE{gpu="0",UUID="GPU-00000000-0000-4000-8000-0000000002a0",pci_bus_id="00000000:00:1E.0",device="nvidia0",modelName="NVIDIA A10G",Hostname="radar-gpu-metrics-demo-worker2",DCGM_FI_DRIVER_VERSION="570.124.06",container="main",namespace="radar-gpu-demo",pod="ts-b"} 13812
+DCGM_FI_DEV_FB_FREE{gpu="0",UUID="GPU-00000000-0000-4000-8000-0000000004a0",pci_bus_id="00000000:00:1E.0",device="nvidia0",modelName="NVIDIA A10G",Hostname="radar-gpu-metrics-demo-worker4",DCGM_FI_DRIVER_VERSION="570.124.06",container="main",namespace="radar-gpu-demo",pod="hami-vgpu"} 19028
+# HELP DCGM_FI_DEV_FB_USED Framebuffer memory used (in MiB).
+# TYPE DCGM_FI_DEV_FB_USED gauge
+DCGM_FI_DEV_FB_USED{gpu="0",UUID="GPU-00000000-0000-4000-8000-0000000002a0",pci_bus_id="00000000:00:1E.0",device="nvidia0",modelName="NVIDIA A10G",Hostname="radar-gpu-metrics-demo-worker2",DCGM_FI_DRIVER_VERSION="570.124.06",container="main",namespace="radar-gpu-demo",pod="ts-a"} 9216
+DCGM_FI_DEV_FB_USED{gpu="0",UUID="GPU-00000000-0000-4000-8000-0000000002a0",pci_bus_id="00000000:00:1E.0",device="nvidia0",modelName="NVIDIA A10G",Hostname="radar-gpu-metrics-demo-worker2",DCGM_FI_DRIVER_VERSION="570.124.06",container="main",namespace="radar-gpu-demo",pod="ts-b"} 9216
+DCGM_FI_DEV_FB_USED{gpu="0",UUID="GPU-00000000-0000-4000-8000-0000000004a0",pci_bus_id="00000000:00:1E.0",device="nvidia0",modelName="NVIDIA A10G",Hostname="radar-gpu-metrics-demo-worker4",DCGM_FI_DRIVER_VERSION="570.124.06",container="main",namespace="radar-gpu-demo",pod="hami-vgpu"} 4000
+# HELP DCGM_FI_PROF_GR_ENGINE_ACTIVE Ratio of time the graphics engine is active.
+# TYPE DCGM_FI_PROF_GR_ENGINE_ACTIVE gauge
+DCGM_FI_PROF_GR_ENGINE_ACTIVE{gpu="0",UUID="GPU-00000000-0000-4000-8000-0000000002a0",pci_bus_id="00000000:00:1E.0",device="nvidia0",modelName="NVIDIA A10G",Hostname="radar-gpu-metrics-demo-worker2",DCGM_FI_DRIVER_VERSION="570.124.06",container="main",namespace="radar-gpu-demo",pod="ts-a"} 0.57
+DCGM_FI_PROF_GR_ENGINE_ACTIVE{gpu="0",UUID="GPU-00000000-0000-4000-8000-0000000002a0",pci_bus_id="00000000:00:1E.0",device="nvidia0",modelName="NVIDIA A10G",Hostname="radar-gpu-metrics-demo-worker2",DCGM_FI_DRIVER_VERSION="570.124.06",container="main",namespace="radar-gpu-demo",pod="ts-b"} 0.57
+DCGM_FI_PROF_GR_ENGINE_ACTIVE{gpu="0",UUID="GPU-00000000-0000-4000-8000-0000000004a0",pci_bus_id="00000000:00:1E.0",device="nvidia0",modelName="NVIDIA A10G",Hostname="radar-gpu-metrics-demo-worker4",DCGM_FI_DRIVER_VERSION="570.124.06",container="main",namespace="radar-gpu-demo",pod="hami-vgpu"} 0.24
