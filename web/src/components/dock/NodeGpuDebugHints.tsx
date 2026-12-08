@@ -41,7 +41,7 @@ export function NodeGpuDebugHints({ state, defaultOpen = false }: { state: GpuDe
   }
 
   return (
-    <div className="shrink-0 border-b border-theme-border bg-theme-surface">
+    <div className="shrink-0 max-h-[50%] overflow-y-auto border-b border-theme-border bg-theme-surface">
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
@@ -52,7 +52,7 @@ export function NodeGpuDebugHints({ state, defaultOpen = false }: { state: GpuDe
         NVIDIA GPU debug commands
       </button>
       <Collapse open={open} id={disclosure.panelId}>
-        <div className="max-h-56 overflow-y-auto px-3 pb-2 text-xs text-theme-text-secondary">
+        <div className="px-3 pb-2 text-xs text-theme-text-secondary">
           <p className="text-theme-text-tertiary">
             Use the location that matches how the driver was installed.
           </p>
@@ -61,7 +61,7 @@ export function NodeGpuDebugHints({ state, defaultOpen = false }: { state: GpuDe
               <div>{label}</div>
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-2">
                 <CopyableCommand command={prefix} />
-                <CopyableCommand command={`${prefix} pmon`} />
+                <CopyableCommand command={`${prefix} pmon -c 5`} />
               </div>
             </div>
           ))}

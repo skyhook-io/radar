@@ -26,7 +26,7 @@ describe('NodeGpuDebugHints', () => {
   it('renders the copyable commands', () => {
     const html = renderToStaticMarkup(<NodeGpuDebugHints state="commands" defaultOpen />).replace(/<[^>]+>/g, '')
     expect(html).toContain('chroot /host nvidia-smi')
-    expect(html).toContain('chroot /host/run/nvidia/driver nvidia-smi pmon')
+    expect(html).toContain('chroot /host/run/nvidia/driver nvidia-smi pmon -c 5')
     expect(html).toContain('chroot /host /home/kubernetes/bin/nvidia/bin/nvidia-smi')
     expect(html).toContain('dmesg | grep -i xid')
   })
