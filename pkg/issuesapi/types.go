@@ -100,6 +100,7 @@ const (
 	CategoryPodSecurityViolation     Category = "pod_security_violation"
 	CategoryTerminationStuck         Category = "termination_stuck"
 	CategoryNodeNotReady             Category = "node_not_ready"
+	CategoryNodeFault                Category = "node_fault"
 	CategoryAPIServiceUnavailable    Category = "apiservice_unavailable"
 	CategoryNodeProvisioningFail     Category = "node_provisioning_failed"
 	CategoryCrossplaneReconcile      Category = "crossplane_reconcile_failed"
@@ -188,6 +189,7 @@ var categoryGroup = map[Category]CategoryGroup{
 	CategoryPodSecurityViolation:     GroupSecurity,
 	CategoryTerminationStuck:         GroupControlPlane,
 	CategoryNodeNotReady:             GroupControlPlane,
+	CategoryNodeFault:                GroupControlPlane,
 	CategoryAPIServiceUnavailable:    GroupControlPlane,
 	CategoryNodeProvisioningFail:     GroupControlPlane,
 	CategoryCrossplaneReconcile:      GroupControlPlane,

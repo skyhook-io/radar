@@ -6,6 +6,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -220,5 +221,75 @@ func TestNodeRemovalDoesNotHideFailures(t *testing.T) {
 	node.DeletionTimestamp = &metav1.Time{Time: now.Add(-time.Minute)}
 	if got := DetectNodeProblems([]*corev1.Node{node}); len(got) != 1 || got[0].Problem != "Removal delayed" || got[0].Severity != "critical" {
 		t.Fatalf("deletion reset the removal clock: %+v", got)
+	}
+}
+
+func TestDetectNodeFaultConditions(t *testing.T) {
+	gpuNode := func(spec corev1.NodeSpec, conds ...corev1.NodeCondition) *corev1.Node {
+		return &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: "gpu-1"},
+			Spec:       spec,
+			Status: corev1.NodeStatus{
+				Conditions:  append([]corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}, conds...),
+				Capacity:    corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("8")},
+				Allocatable: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("7")},
+			},
+		}
+	}
+	tests := []struct {
+		name         string
+		node         *corev1.Node
+		want         []string
+		wantSeverity string
+		wantReason   string
+	}{
+		{name: "fewer allocatable GPUs than capacity is not a problem", node: gpuNode(corev1.NodeSpec{})},
+		{name: "plain cordon is not a problem", node: gpuNode(corev1.NodeSpec{Unschedulable: true})},
+		{
+			name: "NVSentinel fault",
+			node: gpuNode(corev1.NodeSpec{}, corev1.NodeCondition{Type: "GpuMemWatch", Status: corev1.ConditionTrue, Reason: "GpuMemWatchIsNotHealthy", Message: "DBE detected"}),
+			want: []string{"GpuMemWatch"}, wantSeverity: "critical",
+			wantReason: "NVSentinel reports GpuMemWatch=True (GpuMemWatchIsNotHealthy): DBE detected",
+		},
+		{name: "NVSentinel recovered", node: gpuNode(corev1.NodeSpec{}, corev1.NodeCondition{Type: "GpuMemWatch", Status: corev1.ConditionFalse})},
+		{name: "NVSentinel unknown", node: gpuNode(corev1.NodeSpec{}, corev1.NodeCondition{Type: "GpuMemWatch", Status: corev1.ConditionUnknown})},
+		{
+			name: "EKS False is the fault",
+			node: gpuNode(corev1.NodeSpec{}, corev1.NodeCondition{Type: "AcceleratedHardwareReady", Status: corev1.ConditionFalse, Reason: "NvidiaXID79Error"}),
+			want: []string{"AcceleratedHardwareReady"}, wantSeverity: "critical",
+			wantReason: "EKS node monitoring agent reports AcceleratedHardwareReady=False (NvidiaXID79Error)",
+		},
+		{name: "EKS True is fine", node: gpuNode(corev1.NodeSpec{}, corev1.NodeCondition{Type: "AcceleratedHardwareReady", Status: corev1.ConditionTrue})},
+		{
+			name: "AKS NVLink inactive is a warning",
+			node: gpuNode(corev1.NodeSpec{}, corev1.NodeCondition{Type: "NVLinkStatusInactive", Status: corev1.ConditionTrue}),
+			want: []string{"NVLinkStatusInactive"}, wantSeverity: "high",
+			wantReason: "AKS GPU health monitoring reports NVLinkStatusInactive=True",
+		},
+		{name: "unknown condition type ignored", node: gpuNode(corev1.NodeSpec{}, corev1.NodeCondition{Type: "VendorGpuWatch", Status: corev1.ConditionTrue})},
+		{
+			name: "quarantined node keeps its fault and raises no cordon problem",
+			node: gpuNode(corev1.NodeSpec{Unschedulable: true}, corev1.NodeCondition{Type: "KernelDeadlock", Status: corev1.ConditionTrue, Reason: "DockerHung"}),
+			want: []string{"KernelDeadlock"}, wantSeverity: "critical",
+			wantReason: "node-problem-detector reports KernelDeadlock=True (DockerHung)",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			problems := DetectNodeProblems([]*corev1.Node{tt.node})
+			var got []string
+			for _, p := range problems {
+				got = append(got, p.Problem)
+			}
+			if fmt.Sprint(got) != fmt.Sprint(tt.want) {
+				t.Fatalf("problems %v, want %v", got, tt.want)
+			}
+			if len(problems) == 1 {
+				p := problems[0]
+				if p.Severity != tt.wantSeverity || p.Reason != tt.wantReason || p.Fault == nil {
+					t.Fatalf("problem %+v", p)
+				}
+			}
+		})
 	}
 }

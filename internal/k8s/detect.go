@@ -1019,6 +1019,10 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 				if np.Problem == "Removal delayed" {
 					nodeOnsetAt = health.NodeLifecycle(n, now).StartedAt
 				}
+				if np.Fault != nil && !np.Fault.Since.IsZero() {
+					nodeOnsetAt = np.Fault.Since
+					nodeIssueTiming = IssueTimingFromConditionLTT(np.Fault.Since, n.CreationTimestamp.Time, "condition")
+				}
 				// Map each problem type to its own condition so issue_timing and
 				// DurationSeconds reflect the right LTT:
 				//   NotReady      → NodeReady condition
@@ -1071,6 +1075,9 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 			}
 			if np.Problem != "NotReady" {
 				detection.Fingerprint = "node:" + np.Problem
+			}
+			if np.Fault != nil && np.Fault.Accelerator {
+				detection.AffectedRefs = acceleratorPodsOnNode(cache, np.NodeName)
 			}
 			setDetectionOnset(&detection, now, nodeOnsetAt)
 			problems = append(problems, detection)

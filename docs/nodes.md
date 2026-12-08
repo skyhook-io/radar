@@ -15,6 +15,20 @@ Dashboard/vitals/MCP share exclusive Ready / NotReady / Cordoned / Removing buck
 
 NotReady retains its identity. Pressure/network issues have separate identities and condition-specific pod attribution. Removal delayed uses `termination_stuck`, timed from removal onset.
 
+## Health monitor faults
+
+Radar reads a closed list of node conditions written by GPU and node health monitors (`pkg/health/node_faults.go`, shared vectors in `pkg/health/testdata/node_faults.json`). Each row states which status means the fault; any other status, Unknown included, raises nothing, and conditions not on the list stay ignored.
+
+| Monitor | Conditions | Fault when | Severity |
+| --- | --- | --- | --- |
+| NVSentinel | `GpuMemWatch`, `GpuPcieWatch`, `GpuNvlinkWatch`, `GpuInforomWatch`, `GpuThermalWatch`, `GpuPowerWatch`, `GpuSmWatch`, `GpuPmuWatch`, `GpuMcuWatch`, `GpuDriverWatch`, `GpuNvswitchFatalWatch`, `SysLogsXIDError`, `SysLogsSXIDError`, `SysLogsGPUFallenOff` | True | critical |
+| EKS node monitoring agent | `AcceleratedHardwareReady` | **False** | critical |
+| AKS GPU health monitoring | `GPUMissing`, `XIDErrors` / `XIDError` | True | critical |
+| AKS GPU health monitoring | `NVLinkStatusInactive` / `NVLinkDown` | True | warning |
+| node-problem-detector | `KernelDeadlock`, `ReadonlyFilesystem` | True | critical |
+
+NVSentinel writes conditions only for fatal health events; EKS sets its condition only for faults that warrant a reboot or replacement; AKS describes NVLink inactivity as reduced multi-GPU performance. A fault is a `node_fault` Issue on the Node, one per condition, carrying the monitor's reason and message, timed from the condition's transition, and gone once the monitor reports recovery. GPU rows link the non-terminal Pods on the node that request accelerators, limited to Pods the caller can read. Cordon, quarantine taints and removal stay separate facts: a quarantined node keeps its fault Issue, and a plain cordon still raises none. A node offering fewer GPUs than it has (capacity above allocatable) is never an Issue.
+
 ## Certificate reports
 
 RKE2 and K3s node certificate warnings appear on the Node with the original
