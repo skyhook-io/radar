@@ -54,14 +54,18 @@ export function getAcceleratorKindLabel(key: string): string | undefined {
 }
 
 // Detects device-sharing evidence (NVIDIA time-slicing, MPS, renamed .shared
-// resources, or HAMi / vGPU fractional keys). Returns undefined when no sharing
-// evidence exists.
+// resources, or HAMi / vGPU fractional keys and node annotations). Returns
+// undefined when no sharing evidence exists.
 export function getAcceleratorSharingLabel(
   key: string,
   nodeLabels?: Record<string, string>,
+  nodeAnnotations?: Record<string, string>,
 ): string | undefined {
   if (isVgpuResourceKey(key)) {
     return 'Shared vGPU'
+  }
+  if (key === 'nvidia.com/gpu' && nodeAnnotations?.['hami.io/node-nvidia-register']) {
+    return 'Shared vGPU (HAMi)'
   }
   const isRenamedShared = key.endsWith('/gpu.shared') || (key.startsWith('nvidia.com/mig-') && key.endsWith('.shared'))
   const baseKey = isRenamedShared ? key.slice(0, -'.shared'.length) : key
@@ -89,14 +93,14 @@ export function getAcceleratorSharingLabel(
   return undefined
 }
 
-// Count-like GPU keys only — values that mean "N devices/slices". Excludes
-// fractional dimensions (gpu.intel.com/millicores, memory.max, tiles) whose
-// numbers would distort a device count.
+// Count-like GPU keys only — values that mean "N physical devices/slices".
+// Excludes fractional dimensions (gpu.intel.com/millicores, memory.max, tiles)
+// and renamed .shared replica slots (nvidia.com/gpu.shared, mig-*.shared) whose
+// inflated counts would distort scalar physical GPU columns.
 export function isGpuCountKey(key: string): boolean {
   return (
     key.endsWith('/gpu') ||
-    key.endsWith('/gpu.shared') ||
-    key.startsWith('nvidia.com/mig-') ||
+    (key.startsWith('nvidia.com/mig-') && !key.endsWith('.shared')) ||
     key === 'gpu.intel.com/i915' ||
     key === 'gpu.intel.com/xe'
   )

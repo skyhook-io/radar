@@ -264,6 +264,8 @@ describe('NodeRenderer allocated extended resources', () => {
 
     expect(html).toContain('Unavailable')
     expect(html).toContain('Pod requests unavailable: 503 Service Unavailable')
+    expect(html).toContain('aria-label="nvidia.com/gpu: requested count unavailable of 8"')
+    expect(html).not.toContain('needs newer Radar')
     expect(html).not.toContain('– of 8')
     expect(html).not.toContain('0 of 8')
   })
@@ -559,6 +561,31 @@ describe('NodeRenderer allocated extended resources', () => {
     expect(html).toContain('nvidia.com/gpumem')
     expect(html).toContain('Shared vGPU')
     expect(html).toContain('20000 of 80000')
+
+    // HAMi node annotation on nvidia.com/gpu renders Shared vGPU (HAMi) badge and proportional bar (not discrete cells).
+    const hamiAnnotatedNode = {
+      ...gpuNode,
+      metadata: {
+        ...gpuNode.metadata,
+        annotations: { 'hami.io/node-nvidia-register': 'GPU-1:80000' },
+      },
+    }
+    const hamiHtml = renderToStaticMarkup(
+      <NodeRenderer
+        data={hamiAnnotatedNode}
+        allocated={{
+          node: 'demo-a100-1',
+          nodeUid: 'uid-a100-1',
+          certainty: 'exact',
+          requests: { 'nvidia.com/gpu': '4' },
+          requestingPods: { 'nvidia.com/gpu': 4 },
+          podCoverage: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
+          generatedAt: '2026-12-06T00:00:00Z',
+        }}
+      />,
+    )
+    expect(hamiHtml).toContain('Shared vGPU (HAMi)')
+    expect(hamiHtml).toContain('rounded-full')
   })
 
   it('explains user_namespace_not_visible and outside_namespace_pin in the unknown branch', () => {

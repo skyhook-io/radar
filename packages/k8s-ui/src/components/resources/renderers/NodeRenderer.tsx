@@ -148,6 +148,7 @@ function DeviceMeter({
   certainty,
   isShared,
   unsupported,
+  unavailable,
 }: {
   label: string
   allocatable: number
@@ -155,6 +156,7 @@ function DeviceMeter({
   certainty: Certainty | undefined
   isShared: boolean
   unsupported: boolean
+  unavailable: boolean
 }) {
   if (!Number.isFinite(allocatable) || allocatable <= 0) return null
 
@@ -168,13 +170,15 @@ function DeviceMeter({
     const unknownSlots = allocatable - requestedSlots
     const ariaLabel = unsupported
       ? `${label}: needs newer Radar to show requested count of ${allocatable}`
-      : certainty === 'exact'
-        ? `${label}: ${requested} of ${allocatable} requested`
-        : certainty === 'lower_bound'
-          ? unknownSlots > 0
-            ? `${label}: at least ${requested} of ${allocatable} requested, ${unknownSlots} unknown`
-            : `${label}: at least ${requested} of ${allocatable} requested`
-          : `${label}: requested count unknown of ${allocatable}`
+      : unavailable
+        ? `${label}: requested count unavailable of ${allocatable}`
+        : certainty === 'exact'
+          ? `${label}: ${requested} of ${allocatable} requested`
+          : certainty === 'lower_bound'
+            ? unknownSlots > 0
+              ? `${label}: at least ${requested} of ${allocatable} requested, ${unknownSlots} unknown`
+              : `${label}: at least ${requested} of ${allocatable} requested`
+            : `${label}: requested count unknown of ${allocatable}`
 
     return (
       <div
@@ -184,7 +188,7 @@ function DeviceMeter({
       >
         {Array.from({ length: allocatable }, (_, i) => {
           const isRequested = i < requestedSlots
-          const isUnknown = unsupported || certainty === undefined || certainty === 'unknown' || (certainty === 'lower_bound' && !isRequested)
+          const isUnknown = unsupported || unavailable || certainty === undefined || certainty === 'unknown' || (certainty === 'lower_bound' && !isRequested)
           return (
             <span
               key={i}
@@ -207,12 +211,21 @@ function DeviceMeter({
   const reqPct = certainty === 'exact' || certainty === 'lower_bound'
     ? Math.max(0, Math.min(100, (clampedRequested / allocatable) * 100))
     : 0
-  const remainderUnknown = unsupported || certainty === undefined || certainty === 'unknown' || certainty === 'lower_bound'
+  const remainderUnknown = unsupported || unavailable || certainty === undefined || certainty === 'unknown' || certainty === 'lower_bound'
+  const barAriaLabel = unsupported
+    ? `${label}: needs newer Radar to show requested count of ${allocatable}`
+    : unavailable
+      ? `${label}: requested count unavailable of ${allocatable}`
+      : certainty === 'exact'
+        ? `${label}: ${requested} of ${allocatable} requested`
+        : certainty === 'lower_bound'
+          ? `${label}: at least ${requested} of ${allocatable} requested`
+          : `${label}: requested count unavailable of ${allocatable}`
 
   return (
     <div
       role="img"
-      aria-label={`${label}: ${certainty === 'exact' ? `${requested} of ${allocatable} requested` : certainty === 'lower_bound' ? `at least ${requested} of ${allocatable} requested` : `requested count unavailable of ${allocatable}`}`}
+      aria-label={barAriaLabel}
       className="h-1.5 w-full rounded-full bg-theme-elevated border border-theme-border-subtle overflow-hidden flex my-1.5"
     >
       {reqPct > 0 && (
@@ -234,6 +247,7 @@ function DeviceMeter({
 function AcceleratorCapacityCard({
   row,
   nodeLabels,
+  nodeAnnotations,
   allocated,
   allocatedUnavailable,
   allocatedError,
@@ -242,6 +256,7 @@ function AcceleratorCapacityCard({
 }: {
   row: ExtendedCapacityRow
   nodeLabels: Record<string, string>
+  nodeAnnotations: Record<string, string>
   allocated?: NodeAllocatedResources
   allocatedUnavailable?: boolean
   allocatedError?: string
@@ -249,7 +264,7 @@ function AcceleratorCapacityCard({
   allocatedUpgrade?: RadarUpgradeRequirement
 }) {
   const kindLabel = getAcceleratorKindLabel(row.key)
-  const sharingLabel = getAcceleratorSharingLabel(row.key, nodeLabels)
+  const sharingLabel = getAcceleratorSharingLabel(row.key, nodeLabels, nodeAnnotations)
   // Compute ratio denominator and headroom strictly from actual status.allocatable
   // — never substitute status.capacity, which can include unallocatable devices.
   const allocStr = row.allocatable
@@ -335,7 +350,8 @@ function AcceleratorCapacityCard({
         requested={reqNum}
         certainty={allocated?.certainty}
         isShared={Boolean(sharingLabel)}
-        unsupported={Boolean(allocatedUnsupported || allocatedUnavailable)}
+        unsupported={Boolean(allocatedUnsupported)}
+        unavailable={Boolean(allocatedUnavailable)}
       />
 
       <div className="space-y-0.5 text-xs">
@@ -418,6 +434,7 @@ export function NodeRenderer({
   const spec = data.spec || {}
   const metadata = data.metadata || {}
   const labels = metadata.labels || {}
+  const annotations = metadata.annotations || {}
   const nodeInfo = status.nodeInfo || {}
   const capacity = status.capacity || {}
   const allocatable = status.allocatable || {}
@@ -656,6 +673,7 @@ export function NodeRenderer({
                   key={row.key}
                   row={row}
                   nodeLabels={labels}
+                  nodeAnnotations={annotations}
                   allocated={currentAllocated}
                   allocatedUnavailable={allocatedUnavailable}
                   allocatedError={allocatedError}

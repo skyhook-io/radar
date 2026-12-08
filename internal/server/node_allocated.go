@@ -3,11 +3,13 @@ package server
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/capacity"
@@ -85,7 +87,29 @@ func (s *Server) handleNodeAllocated(w http.ResponseWriter, r *http.Request) {
 		s.writeCollectionFailure(w, k8score.Nodes, errReadHandlesChanged)
 		return
 	}
+	if !nodeStillCurrent(cache, nodeName, node.UID) {
+		s.writeErrorCode(w, http.StatusServiceUnavailable, string(readreason.ClusterConnecting),
+			fmt.Sprintf("Node %s changed while it was being read, please retry", nodeName))
+		return
+	}
 	s.writeJSON(w, resp)
+}
+
+// nodeStillCurrent verifies the Node in cache still exists with the same UID
+// before answering, mirroring servedSecret so a deleted or recreated Node
+// mid-request triggers a retryable 503 instead of returning mismatched data.
+func nodeStillCurrent(cache *k8s.ResourceCache, nodeName string, wantUID types.UID) bool {
+	if obj, found := cache.CachedObject(k8score.Nodes, "", nodeName); found {
+		if current, ok := obj.(*corev1.Node); ok {
+			return current.UID == wantUID
+		}
+	}
+	if cache.Nodes() != nil {
+		if current, err := cache.Nodes().Get(nodeName); err == nil && current != nil {
+			return current.UID == wantUID
+		}
+	}
+	return false
 }
 
 func (s *Server) lookupNodeForAllocated(w http.ResponseWriter, cache *k8s.ResourceCache, nodeName string) (*corev1.Node, bool) {
@@ -170,11 +194,17 @@ func (s *Server) computeNodeAllocated(r *http.Request, cache *k8s.ResourceCache,
 	if failure != nil {
 		resolved := noAccessFailure(failure, target, selCode == readreason.UserPermissionCheckFailed)
 		if readscope.NoNamespaceAccess(target.namespaces) {
+			code := resolved.code
+			if code == readreason.UserNoNamespaceAccess && slices.Contains(target.narrowedBy, resourceapi.NarrowedByNamespacePin) {
+				if ceiling, failed := s.getUserNamespacesWithStatus(r, nil); !failed && !readscope.NoNamespaceAccess(ceiling) {
+					code = readreason.OutsideNamespacePin
+				}
+			}
 			return unknownResponse(resourceapi.Coverage{
 				Status:     resourceapi.CoveragePartial,
 				Scope:      resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces},
 				NarrowedBy: target.narrowedBy,
-				Gaps:       []resourceapi.Gap{{Code: resolved.code, Namespaces: resourceapi.AllNames()}},
+				Gaps:       []resourceapi.Gap{{Code: code, Namespaces: resourceapi.AllNames()}},
 			})
 		}
 		body, _ := readErrorBody(k8score.Pods, resolved, &target)

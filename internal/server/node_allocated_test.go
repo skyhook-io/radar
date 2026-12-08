@@ -345,6 +345,53 @@ func TestNodeAllocated_PartialVisibilityAndRBAC(t *testing.T) {
 		}
 	})
 
+	t.Run("user with access outside --namespace-scope pin gets outside_namespace_pin gap instead of user_no_namespace_access", func(t *testing.T) {
+		origForce := k8s.ForceNamespaceScope
+		k8s.ForceNamespaceScope = true
+		k8s.SetFallbackNamespace("pinned-ns")
+		t.Cleanup(func() {
+			k8s.ForceNamespaceScope = origForce
+			k8s.SetFallbackNamespace("")
+		})
+
+		srv := newAuthServer()
+		perms := &auth.UserPermissions{AllowedNamespaces: []string{"ml-research"}}
+		perms.SetCanI("get", "", "nodes", "", true)
+		srv.seedUserPerms("pinned-user", nil, perms)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/nodes/demo-a100-1/allocated", nil)
+		req = req.WithContext(auth.ContextWithUser(req.Context(), &auth.User{Username: "pinned-user"}))
+		rr := httptest.NewRecorder()
+		mountNodeAllocatedRouter(srv).ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (body=%s)", rr.Code, rr.Body.String())
+		}
+		resp := decodeNodeAllocated(t, rr.Body.Bytes())
+		if resp.Certainty != capacityapi.CertaintyUnknown || resp.Requests != nil {
+			t.Fatalf("expected unknown with omitted requests, got %+v", resp)
+		}
+		if len(resp.PodCoverage.Gaps) != 1 || resp.PodCoverage.Gaps[0].Code != readreason.OutsideNamespacePin {
+			t.Fatalf("expected outside_namespace_pin gap, got %+v", resp.PodCoverage)
+		}
+	})
+
+	t.Run("nodeStillCurrent detects UID replacement or missing node", func(t *testing.T) {
+		cache := k8s.GetResourceCache()
+		node, err := cache.Nodes().Get("demo-a100-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !nodeStillCurrent(cache, "demo-a100-1", node.UID) {
+			t.Fatalf("expected nodeStillCurrent true for unchanged UID %q", node.UID)
+		}
+		if nodeStillCurrent(cache, "demo-a100-1", "uid-replaced") {
+			t.Fatalf("expected nodeStillCurrent false for mismatched UID")
+		}
+		if nodeStillCurrent(cache, "deleted-node", node.UID) {
+			t.Fatalf("expected nodeStillCurrent false for missing node")
+		}
+	})
+
 	t.Run("permission check failure when permCache is absent fails closed to 200 unknown", func(t *testing.T) {
 		srv := &Server{authConfig: auth.Config{Mode: "proxy"}}
 		req := httptest.NewRequest(http.MethodGet, "/api/nodes/demo-a100-1/allocated", nil)
