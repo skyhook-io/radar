@@ -63,9 +63,12 @@ const CRONJOB_DATA = {
   spec: { suspend: false },
 }
 
+// A reviewed scale never calls onScale, but the renderer offers Scale only when it is passed.
+const allowScale = async () => {}
+
 function WorkloadHarness(props: Omit<ComponentProps<typeof WorkloadRenderer>, 'resourceActionAdapter'>) {
   const adapter = useResourceActionAdapter()
-  return <WorkloadRenderer {...props} resourceActionAdapter={adapter} />
+  return <WorkloadRenderer onScale={allowScale} {...props} resourceActionAdapter={adapter} />
 }
 
 function ActionsBarHarness(props: Omit<ComponentProps<typeof ResourceActionsBar>, 'resourceActionAdapter'>) {

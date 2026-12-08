@@ -69,3 +69,8 @@ export function combinedListStatus(coverage: ResourceCoverage[], failed: boolean
 }
 
 export { isLowerBound as lowerBound } from '@skyhook-io/k8s-ui/utils/resource-coverage'
+
+/** Whether the caller's access, not a picked filter, narrowed any of these reads. */
+export function narrowedByUserAccess(coverage: ResourceCoverage[]): boolean {
+  return coverage.some(c => c.status !== 'unknown' && !!c.narrowedBy?.includes('user_access'))
+}

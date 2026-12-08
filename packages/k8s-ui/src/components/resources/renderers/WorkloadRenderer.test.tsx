@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
 import { WorkloadRenderer } from './WorkloadRenderer'
 import { OperationalIssuesShownContext } from '../../ui/drawer-components'
+import type { ResourceActionClientAdapter } from '../../../types/resource-actions'
 
 const deployment = {
   metadata: { name: 'api', namespace: 'prod' },
@@ -9,7 +10,25 @@ const deployment = {
   status: { readyReplicas: 3, availableReplicas: 3, updatedReplicas: 3 },
 }
 
+const reviewedActions: ResourceActionClientAdapter = {
+  support: 'supported',
+  supportsAction: () => true,
+  getOutcomeError: () => null,
+  preview: () => Promise.reject(new Error('not called')),
+  execute: () => Promise.reject(new Error('not called')),
+}
+
 describe('WorkloadRenderer', () => {
+  it('offers reviewed Scale only when the host passes onScale', () => {
+    const scaleButton = /<button[^>]*>(?:(?!<\/button>).)*Scale<\/button>/s
+    const data = { ...deployment, apiVersion: 'apps/v1' }
+    const withheld = renderToString(<WorkloadRenderer kind="deployments" data={data} resourceActionAdapter={reviewedActions} />)
+    const offered = renderToString(<WorkloadRenderer kind="deployments" data={data} resourceActionAdapter={reviewedActions} onScale={async () => {}} />)
+
+    expect(withheld).not.toMatch(scaleButton)
+    expect(offered).toMatch(scaleButton)
+  })
+
   it('shows a calm rollout notice even when every desired replica remains ready', () => {
     const html = renderToString(
       <WorkloadRenderer

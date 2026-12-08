@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ResourceReadCoverage } from '@skyhook-io/k8s-ui/types/resource-coverage'
-import { combinedListStatus, createListRefetchInterval, listSyncPending, normalizeResourceList } from './resourceLists'
+import { combinedListStatus, createListRefetchInterval, listSyncPending, normalizeResourceList, narrowedByUserAccess } from './resourceLists'
 
 const complete: ResourceReadCoverage = { status: 'complete', gaps: [], scope: { type: 'cluster' }, read: { type: 'cluster' } }
 const partial: ResourceReadCoverage = { ...complete, status: 'partial', gaps: [{ code: 'radar_namespace_not_collected' }] }
@@ -82,3 +82,20 @@ describe('combinedListStatus', () => {
    expect(interval(query)).toBe(5000)
   })
  })
+
+describe('narrowedByUserAccess', () => {
+  const narrowed: ResourceReadCoverage = {
+    ...complete,
+    scope: { type: 'all_namespaces', namespaces: { names: ['team-a'], count: 1 } },
+    narrowedBy: ['user_access'],
+  }
+
+  it('is true when access narrowed any read', () => {
+    expect(narrowedByUserAccess([complete, narrowed])).toBe(true)
+  })
+
+  it('is false when access narrowed nothing', () => {
+    expect(narrowedByUserAccess([complete, { status: 'unknown' }])).toBe(false)
+    expect(narrowedByUserAccess([{ ...complete, narrowedBy: ['namespace_collection'] }])).toBe(false)
+  })
+})

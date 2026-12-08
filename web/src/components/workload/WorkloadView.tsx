@@ -32,6 +32,7 @@ import {
   isRolloutKind,
   canSetWorkloadImages,
   canPauseDeployment,
+  canPatchWorkloadKind,
   canSubmitWorkflowTemplate,
   type WorkflowTemplateSubmission,
   canSuspendCronJob,
@@ -410,6 +411,11 @@ function useActionsBarProps(
   // answers — withholding while it loads would flicker the shared buttons.
   const rolloutAllows = (verb: 'restart' | 'rollback') =>
     !isRollout || !rolloutCapabilities || rolloutCapabilities[verb]
+  // Restart and Rollback patch the workload, the verb workloadWrites checks.
+  // A Rollout's probe checks the object each one really writes, which for a
+  // workloadRef rollback is the referenced workload, not the Rollout.
+  const canPatchWorkload = !workloadWritesPending && canPatchWorkloadKind({ name: kind, group }, workloadWrites)
+  const canWrite = (verb: 'restart' | 'rollback') => (isRollout ? rolloutAllows(verb) : canPatchWorkload)
   const imageUpdatesSupported = features?.workloadImages === true
   const canSetImages = isRolloutShape
     ? imageUpdatesSupported && isRollout && !rolloutCapabilitiesPending && rolloutCapabilities?.setImage === true
@@ -522,7 +528,7 @@ function useActionsBarProps(
     cascadeLoading,
     cascadeRootResolved: cascadePreview?.rootResolved,
     cascadePreviewFailed: Boolean(cascadeError),
-    onRestart: rolloutAllows('restart')
+    onRestart: canWrite('restart')
       ? (params: Parameters<typeof restartWorkloadMutation.mutate>[0]) =>
           restartWorkloadMutation.mutate(params)
       : undefined,
@@ -547,7 +553,7 @@ function useActionsBarProps(
     revisions: revisionsList,
     revisionsLoading,
     revisionsError: revisionsError ?? null,
-    onRollback: rolloutAllows('rollback')
+    onRollback: canWrite('rollback')
       ? (
           params: Parameters<typeof rollbackMutation.mutate>[0],
           callbacks?: { onSuccess?: () => void },
