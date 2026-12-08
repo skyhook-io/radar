@@ -11,7 +11,7 @@ import {
   getPodGpuCount,
   getNodeGpuCount,
   getExtendedCapacityRows,
-  hasRequestedExtendedCapacity,
+  hasAcceleratorCapacity,
 } from './extended-resources'
 
 describe('isGpuResourceKey', () => {
@@ -182,9 +182,11 @@ describe('accelerator classification and sharing evidence', () => {
     expect(isGpuCountKey('nvidia.com/mig-1g.5gb.shared')).toBe(false)
     expect(getAcceleratorSharingLabel('nvidia.com/gpu', { 'nvidia.com/gpu.sharing-strategy': 'time-slicing', 'nvidia.com/gpu.replicas': '4' })).toBe('Time-sliced (4×)')
     expect(getAcceleratorSharingLabel('nvidia.com/gpu', { 'nvidia.com/gpu.sharing-strategy': 'mps', 'nvidia.com/gpu.replicas': '4' })).toBe('MPS shared (4×)')
+    expect(getAcceleratorSharingLabel('nvidia.com/gpu', { 'nvidia.com/gpu.sharing-strategy': 'mps' })).toBe('MPS shared')
     expect(getAcceleratorSharingLabel('nvidia.com/gpu', { 'nvidia.com/gpu.replicas': '4' })).toBe('Shared (4×)')
     expect(getAcceleratorSharingLabel('nvidia.com/gpu.shared', {})).toBe('Shared')
-    expect(getAcceleratorSharingLabel('nvidia.com/gpu', { 'nvidia.com/mps.capable': 'true' })).toBe('MPS shared')
+    // Hardware-capability label alone must NOT imply active MPS sharing on unshared GPUs.
+    expect(getAcceleratorSharingLabel('nvidia.com/gpu', { 'nvidia.com/mps.capable': 'true' })).toBeUndefined()
     expect(getAcceleratorSharingLabel('nvidia.com/gpu', {}, { 'hami.io/node-nvidia-register': 'GPU-uuid-1:80000' })).toBe('Shared vGPU (HAMi)')
     expect(getAcceleratorSharingLabel('nvidia.com/mig-1g.5gb', {}, { 'hami.io/node-nvidia-register': 'GPU-uuid-1:80000' })).toBeUndefined()
     expect(getAcceleratorSharingLabel('nvidia.com/gpu', { 'nvidia.com/gpu.replicas': '1' })).toBeUndefined()
@@ -214,20 +216,20 @@ describe('accelerator classification and sharing evidence', () => {
     }
   })
 
-  it('gates scheduled-request polling to accelerators and hugepages, excluding attachable-volumes-*', () => {
-    expect(hasRequestedExtendedCapacity(
+  it('gates scheduled-request polling strictly to accelerator nodes, excluding attachable-volumes-* and hugepages-*', () => {
+    expect(hasAcceleratorCapacity(
       { cpu: '4', memory: '8Gi', 'attachable-volumes-aws-ebs': '25' },
       { cpu: '4', memory: '7Gi', 'attachable-volumes-aws-ebs': '25' },
     )).toBe(false)
-    expect(hasRequestedExtendedCapacity(
+    expect(hasAcceleratorCapacity(
       { cpu: '4', 'hugepages-1Gi': '2Gi' },
       { cpu: '4', 'hugepages-1Gi': '2Gi' },
-    )).toBe(true)
-    expect(hasRequestedExtendedCapacity(
+    )).toBe(false)
+    expect(hasAcceleratorCapacity(
       { cpu: '96', 'nvidia.com/gpu': '8' },
       { cpu: '96', 'nvidia.com/gpu': '8' },
     )).toBe(true)
-    expect(hasRequestedExtendedCapacity(
+    expect(hasAcceleratorCapacity(
       { cpu: '96', 'nvidia.com/gpumem': '80000' },
       { cpu: '96', 'nvidia.com/gpumem': '80000' },
     )).toBe(true)

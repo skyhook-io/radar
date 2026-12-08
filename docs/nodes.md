@@ -75,19 +75,22 @@ are accepted. Review the per-Pod results before proceeding with node removal.
 
 `GET /api/nodes/{name}/allocated` (capability `nodeAllocatedResources`) sums
 non-terminal scheduled Pod requests on the Node using the same Kubernetes
-scheduler accounting as Capacity (`capacity.AccountResources`), ignoring the UI
-namespace picker so a view filter cannot make a Node look under-requested. The
-response binds `nodeUid` and carries explicit `podCoverage` (`pkg/resourceapi`)
-plus `certainty` (`exact`, `lower_bound`, `unknown`):
+scheduler accounting as Capacity (`capacity.AccountNodeScheduledRequests`),
+ignoring the UI namespace picker so a view filter cannot make a Node look
+under-requested. The response always binds `nodeUid`, includes `requestingPods`
+(per-resource count of non-terminal bound Pods requesting a positive quantity),
+and carries explicit `podCoverage` (`pkg/resourceapi`) plus `certainty`
+(`exact`, `lower_bound`, `unknown`):
 
 - `exact` holds only when Pods were read across `all_namespaces` with no
   narrowing or gaps.
-- `lower_bound` applies whenever per-user RBAC, `--namespace-scope`, partial
-  sync, or namespace-scoped Pod collection narrows the read. Denied namespace
-  names from Radar's global Namespace cache are never disclosed.
-- `unknown` omits `requests` so denied or uncollected Pods never display as `0`.
+- `lower_bound` applies whenever per-user namespace visibility,
+  `--namespace-scope`, partial sync, or namespace-scoped Pod collection narrows
+  the read.
+- `unknown` omits `requests` and `requestingPods` so denied or uncollected Pods
+  never display as `0`.
 
-The Node detail drawer fetches this endpoint only for Nodes advertising extended
-resources, renders accelerator rows in an `Accelerators` sub-group labeled
-`Requested` (distinct from metrics-server `In Use`), and degrades to
+The Node detail drawer fetches this endpoint only for Nodes advertising
+accelerator resources, renders accelerator rows in an `Accelerators` sub-group
+labeled `Requested` (distinct from metrics-server `In Use`), and degrades to
 `Needs newer Radar` on older Radar agents under Hub.

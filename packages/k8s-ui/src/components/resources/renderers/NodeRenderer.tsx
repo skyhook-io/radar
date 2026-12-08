@@ -456,7 +456,7 @@ export function NodeRenderer({
 
   // Bind scheduled-requests data to both node name and UID so recreated nodes
   // or quick drawer switches never display stale counts.
-  const nodeUidMatches = !allocated?.nodeUid || !metadata.uid || allocated.nodeUid === metadata.uid
+  const nodeUidMatches = !metadata.uid || allocated?.nodeUid === metadata.uid
   const currentAllocated = !allocatedUnavailable && !allocatedUnsupported && allocated?.node === metadata.name && nodeUidMatches
     ? allocated
     : undefined
@@ -614,51 +614,14 @@ export function NodeRenderer({
 
         {otherExtendedRows.length > 0 && (
           <div className="mt-2.5 flex flex-wrap gap-2">
-            {otherExtendedRows.map((row) => {
-              const hasExplicitRequest = currentAllocated?.requests?.[row.key] !== undefined
-              const showRequested = hasExplicitRequest || row.key.startsWith('hugepages-')
-              const rawRequested = currentAllocated?.certainty === 'exact' || currentAllocated?.certainty === 'lower_bound'
-                ? (currentAllocated.requests?.[row.key] ?? '0')
-                : undefined
-              const coverageDetail = currentAllocated && currentAllocated.certainty !== 'exact'
-                ? describeNodePodCoverage(currentAllocated.certainty, currentAllocated.podCoverage)
-                : undefined
-              return (
-                <div key={row.key} className="card-inner inline-flex items-center gap-2 py-1.5 px-2.5">
-                  <span className="font-mono text-xs text-theme-text-secondary">{row.key}</span>
-                  <span className="text-xs font-semibold text-theme-text-primary tabular-nums">
-                    {row.allocatable ?? '-'}{row.capacity && row.capacity !== row.allocatable ? ` / ${row.capacity}` : ''}
-                  </span>
-                  {showRequested && (
-                    <span className="inline-flex items-center gap-1 text-[11px] text-theme-text-tertiary tabular-nums">
-                      <span>· Requested</span>
-                      {allocatedUnsupported ? (
-                        <Badge tone="note" size="sm" title={upgradeNoteText(allocatedUpgrade)}>Needs newer Radar</Badge>
-                      ) : allocatedUnavailable ? (
-                        <span className="inline-flex items-center gap-1">
-                          <CertaintyGlyph certainty="unknown" title={allocatedError || 'Failed to load scheduled requests'} />
-                          <span>Unavailable</span>
-                        </span>
-                      ) : !currentAllocated ? (
-                        <span>–</span>
-                      ) : currentAllocated.certainty === 'unknown' ? (
-                        <span className="inline-flex items-center gap-1">
-                          <CertaintyGlyph certainty="unknown" title={coverageDetail} />
-                          <span>–</span>
-                        </span>
-                      ) : currentAllocated.certainty === 'lower_bound' ? (
-                        <span className="inline-flex items-center gap-1 text-theme-text-primary font-medium">
-                          <CertaintyGlyph certainty="lower_bound" title={coverageDetail} />
-                          <span>{rawRequested}</span>
-                        </span>
-                      ) : (
-                        <span className="text-theme-text-primary font-medium">{rawRequested}</span>
-                      )}
-                    </span>
-                  )}
-                </div>
-              )
-            })}
+            {otherExtendedRows.map((row) => (
+              <div key={row.key} className="card-inner inline-flex items-center gap-2 py-1.5 px-2.5">
+                <span className="font-mono text-xs text-theme-text-secondary">{row.key}</span>
+                <span className="text-xs font-semibold text-theme-text-primary tabular-nums">
+                  {row.allocatable ?? '-'}{row.capacity && row.capacity !== row.allocatable ? ` / ${row.capacity}` : ''}
+                </span>
+              </div>
+            ))}
           </div>
         )}
 

@@ -80,9 +80,6 @@ export function getAcceleratorSharingLabel(
     if (strategy === 'mps') {
       return hasReplicas ? `MPS shared (${replicas}×)` : 'MPS shared'
     }
-    if (baseKey === 'nvidia.com/gpu' && nodeLabels['nvidia.com/mps.capable'] === 'true') {
-      return hasReplicas ? `MPS shared (${replicas}×)` : 'MPS shared'
-    }
     if (hasReplicas) {
       return `Shared (${replicas}×)`
     }
@@ -202,11 +199,9 @@ export function getExtendedCapacityRows(capacity: any, allocatable: any): Extend
   return rows
 }
 
-// Whether a Node advertises any extended resource that Radar shows scheduled
-// Pod requests for (accelerators or hugepages). Excludes node-only capacities
-// like attachable-volumes-aws-ebs so CPU-only EKS nodes do not poll /allocated.
-export function hasRequestedExtendedCapacity(capacity: any, allocatable: any): boolean {
-  return getExtendedCapacityRows(capacity, allocatable).some(
-    (row) => row.isAccelerator || row.key.startsWith('hugepages-'),
-  )
+// Whether a Node advertises any accelerator resource (GPU, MIG, vGPU, Neuron,
+// TPU, Gaudi). Used to gate /api/nodes/{name}/allocated so CPU-only nodes
+// (including EKS nodes with attachable-volumes-* or hugepages-*) never poll it.
+export function hasAcceleratorCapacity(capacity: any, allocatable: any): boolean {
+  return getExtendedCapacityRows(capacity, allocatable).some((row) => row.isAccelerator)
 }

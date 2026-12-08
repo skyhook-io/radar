@@ -32,14 +32,14 @@ describe('web NodeRenderer /allocated polling gate', () => {
     })
   })
 
-  it('does not fetch /allocated on a CPU-only EKS node with attachable-volumes-aws-ebs', () => {
+  it('does not fetch /allocated on CPU-only nodes with attachable-volumes-aws-ebs or hugepages-*', () => {
     const eksCpuNode = {
       metadata: { name: 'ip-10-0-26-7.ec2.internal', uid: 'uid-eks-cpu', labels: {} },
       spec: {},
       status: {
         nodeInfo: {},
-        capacity: { cpu: '2', memory: '8Gi', pods: '80', 'attachable-volumes-aws-ebs': '25' },
-        allocatable: { cpu: '1930m', memory: '7Gi', pods: '80', 'attachable-volumes-aws-ebs': '25' },
+        capacity: { cpu: '2', memory: '8Gi', pods: '80', 'attachable-volumes-aws-ebs': '25', 'hugepages-1Gi': '2Gi' },
+        allocatable: { cpu: '1930m', memory: '7Gi', pods: '80', 'attachable-volumes-aws-ebs': '25', 'hugepages-1Gi': '2Gi' },
         conditions: [],
       },
     }
@@ -53,7 +53,7 @@ describe('web NodeRenderer /allocated polling gate', () => {
     expect(useNodeAllocatedMock).toHaveBeenCalledWith('ip-10-0-26-7.ec2.internal', 'uid-eks-cpu', false)
   })
 
-  it('enables /allocated with nodeUid on GPU and hugepages nodes', () => {
+  it('enables /allocated with nodeUid on accelerator nodes', () => {
     const gpuNode = {
       metadata: { name: 'demo-a100-1', uid: 'uid-a100-1', labels: {} },
       spec: {},

@@ -210,6 +210,7 @@ describe('NodeRenderer allocated extended resources', () => {
         metrics={{ usage: { cpu: '500m', memory: '1Gi' } }}
         allocated={{
           node: 'kind-worker',
+          nodeUid: 'uid-kind-worker',
           certainty: 'exact',
           requests: { cpu: '1', memory: '2Gi', pods: '4' },
           requestingPods: { cpu: 4, memory: 4, pods: 4 },

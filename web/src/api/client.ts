@@ -6721,7 +6721,7 @@ export function useNodeAllocated(
           signal,
         ),
       ),
-    enabled: enabled && Boolean(nodeName) && support !== 'unsupported',
+    enabled: enabled && Boolean(nodeName) && support === 'supported',
     staleTime: 15_000,
     refetchInterval: (q) =>
       q.state.error instanceof RadarFeatureUnsupportedError ? false : 30_000,

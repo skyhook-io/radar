@@ -60,14 +60,14 @@ func TestNodeAllocated_SchedulerAccountingAndExactCoverage(t *testing.T) {
 			},
 		},
 		&corev1.Node{
-			ObjectMeta: metav1.ObjectMeta{Name: "idle-gpu-node"},
+			ObjectMeta: metav1.ObjectMeta{Name: "idle-gpu-node", UID: "uid-idle-gpu-node"},
 			Status: corev1.NodeStatus{
 				Capacity:    nodeAllocatedResList(map[corev1.ResourceName]string{corev1.ResourceCPU: "32", "nvidia.com/gpu": "4"}),
 				Allocatable: nodeAllocatedResList(map[corev1.ResourceName]string{corev1.ResourceCPU: "32", "nvidia.com/gpu": "4"}),
 			},
 		},
 		&corev1.Node{
-			ObjectMeta: metav1.ObjectMeta{Name: "cpu-node-1"},
+			ObjectMeta: metav1.ObjectMeta{Name: "cpu-node-1", UID: "uid-cpu-node-1"},
 			Status: corev1.NodeStatus{
 				Capacity:    nodeAllocatedResList(map[corev1.ResourceName]string{corev1.ResourceCPU: "16", corev1.ResourceMemory: "64Gi"}),
 				Allocatable: nodeAllocatedResList(map[corev1.ResourceName]string{corev1.ResourceCPU: "16", corev1.ResourceMemory: "64Gi"}),
@@ -195,15 +195,17 @@ func TestNodeAllocated_SchedulerAccountingAndExactCoverage(t *testing.T) {
 	if err := json.Unmarshal(rrIdle.Body.Bytes(), &rawIdle); err != nil {
 		t.Fatal(err)
 	}
+	if _, ok := rawIdle["nodeUid"]; !ok {
+		t.Fatalf("nodeUid must always be serialized, body=%s", rrIdle.Body.String())
+	}
 	if _, ok := rawIdle["requests"]; !ok {
 		t.Fatalf("idle exact node must serialize empty requests map, body=%s", rrIdle.Body.String())
 	}
 	idleResp := decodeNodeAllocated(t, rrIdle.Body.Bytes())
-	if idleResp.Certainty != capacityapi.CertaintyExact || idleResp.Requests == nil || len(*idleResp.Requests) != 0 {
+	if idleResp.Certainty != capacityapi.CertaintyExact || idleResp.NodeUID != "uid-idle-gpu-node" || idleResp.Requests == nil || len(*idleResp.Requests) != 0 {
 		t.Fatalf("unexpected idle response: %+v", idleResp)
 	}
 
-	// CPU-only node reports exact CPU/memory requests cleanly.
 	rrCPU := httptest.NewRecorder()
 	router.ServeHTTP(rrCPU, httptest.NewRequest(http.MethodGet, "/api/nodes/cpu-node-1/allocated", nil))
 	cpuResp := decodeNodeAllocated(t, rrCPU.Body.Bytes())

@@ -1,6 +1,5 @@
 import type { Issue, IssueResourceRef } from '../components/issues/types'
 import type { CapacityIntegrationState } from './capacity'
-import type { Certainty } from '../components/facts/certainty'
 import type { ReadGap, ReadGapSet, ReadKindRef, SearchCoverage } from './read-coverage'
 import type { ResourceReadCoverage } from './resource-coverage'
 import type { ReviewedActionsCapability } from './resource-actions'
@@ -2153,13 +2152,22 @@ export interface WorkloadLogStreamEvent {
   message?: string
 }
 
-/** Per-node scheduled resource requests summed from visible non-terminal Pods. */
-export interface NodeAllocatedResources {
+interface NodeAllocatedResourcesBase {
   node: string
-  nodeUid?: string
-  certainty: Certainty
-  requests?: Record<string, string>
-  requestingPods?: Record<string, number>
+  nodeUid: string
   podCoverage: ResourceReadCoverage
   generatedAt: string
 }
+
+/** Per-node scheduled resource requests summed from visible non-terminal Pods. */
+export type NodeAllocatedResources =
+  | (NodeAllocatedResourcesBase & {
+      certainty: 'exact' | 'lower_bound'
+      requests: Record<string, string>
+      requestingPods?: Record<string, number>
+    })
+  | (NodeAllocatedResourcesBase & {
+      certainty: 'unknown'
+      requests?: never
+      requestingPods?: never
+    })

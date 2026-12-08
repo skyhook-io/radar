@@ -27,7 +27,7 @@ import (
 // as exact totals or fabricated zeros.
 type NodeAllocatedResponse struct {
 	Node           string                      `json:"node"`
-	NodeUID        string                      `json:"nodeUid,omitempty"`
+	NodeUID        string                      `json:"nodeUid"`
 	Certainty      capacityapi.Certainty       `json:"certainty"`
 	Requests       *capacityapi.ResourceVector `json:"requests,omitempty"`
 	RequestingPods map[string]int              `json:"requestingPods,omitempty"`
@@ -166,13 +166,18 @@ func (s *Server) computeNodeAllocated(r *http.Request, cache *k8s.ResourceCache,
 			GeneratedAt: now,
 		}
 	}
+	unknownGap := func(scope resourceapi.Scope, narrowedBy []resourceapi.Narrowing, code readreason.Code) NodeAllocatedResponse {
+		return unknownResponse(resourceapi.Coverage{
+			Status:     resourceapi.CoveragePartial,
+			Scope:      scope,
+			NarrowedBy: narrowedBy,
+			Gaps:       []resourceapi.Gap{{Code: code, Namespaces: resourceapi.AllNames()}},
+		})
+	}
+	allNsScope := resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces}
 
 	if auth.UserFromContext(r.Context()) != nil && s.permCache == nil {
-		return unknownResponse(resourceapi.Coverage{
-			Status: resourceapi.CoveragePartial,
-			Scope:  resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces},
-			Gaps:   []resourceapi.Gap{{Code: readreason.UserPermissionCheckFailed, Namespaces: resourceapi.AllNames()}},
-		})
+		return unknownGap(allNsScope, nil, readreason.UserPermissionCheckFailed)
 	}
 
 	// Follow Radar's canonical Pod list authorization path (matching
@@ -181,18 +186,13 @@ func (s *Server) computeNodeAllocated(r *http.Request, cache *k8s.ResourceCache,
 	// preflightResourceList enforces the Pod list RBAC gate.
 	target, selCode := s.namespaceListTarget(r, cache, nil)
 	if selCode == readreason.UserPermissionCheckFailed {
-		return unknownResponse(resourceapi.Coverage{
-			Status:     resourceapi.CoveragePartial,
-			Scope:      resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces},
-			NarrowedBy: target.narrowedBy,
-			Gaps:       []resourceapi.Gap{{Code: readreason.UserPermissionCheckFailed, Namespaces: resourceapi.AllNames()}},
-		})
+		return unknownGap(allNsScope, target.narrowedBy, readreason.UserPermissionCheckFailed)
 	}
 
 	authz, failure := s.preflightResourceList(r, k8score.Pods, "", target.namespaces)
 	target = target.withGaps(authz.gaps)
 	if failure != nil {
-		resolved := noAccessFailure(failure, target, selCode == readreason.UserPermissionCheckFailed)
+		resolved := noAccessFailure(failure, target, false)
 		if readscope.NoNamespaceAccess(target.namespaces) {
 			code := resolved.code
 			if code == readreason.UserNoNamespaceAccess && slices.Contains(target.narrowedBy, resourceapi.NarrowedByNamespacePin) {
@@ -200,23 +200,13 @@ func (s *Server) computeNodeAllocated(r *http.Request, cache *k8s.ResourceCache,
 					code = readreason.OutsideNamespacePin
 				}
 			}
-			return unknownResponse(resourceapi.Coverage{
-				Status:     resourceapi.CoveragePartial,
-				Scope:      resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces},
-				NarrowedBy: target.narrowedBy,
-				Gaps:       []resourceapi.Gap{{Code: code, Namespaces: resourceapi.AllNames()}},
-			})
+			return unknownGap(allNsScope, target.narrowedBy, code)
 		}
 		body, _ := readErrorBody(k8score.Pods, resolved, &target)
 		if body.Coverage != nil {
 			return unknownResponse(*body.Coverage)
 		}
-		return unknownResponse(resourceapi.Coverage{
-			Status:     resourceapi.CoveragePartial,
-			Scope:      target.scope(),
-			NarrowedBy: target.narrowedBy,
-			Gaps:       []resourceapi.Gap{{Code: body.ErrorCode, Namespaces: resourceapi.AllNames()}},
-		})
+		return unknownGap(target.scope(), target.narrowedBy, body.ErrorCode)
 	}
 
 	plan, err := typedReadCoverage(cache, k8score.Pods, authz.namespaces, false, false)
@@ -228,12 +218,7 @@ func (s *Server) computeNodeAllocated(r *http.Request, cache *k8s.ResourceCache,
 		if body.Coverage != nil {
 			return unknownResponse(*body.Coverage)
 		}
-		return unknownResponse(resourceapi.Coverage{
-			Status:     resourceapi.CoveragePartial,
-			Scope:      target.scope(),
-			NarrowedBy: target.narrowedBy,
-			Gaps:       []resourceapi.Gap{{Code: body.ErrorCode, Namespaces: resourceapi.AllNames()}},
-		})
+		return unknownGap(target.scope(), target.narrowedBy, body.ErrorCode)
 	}
 
 	podCoverage := target.coverage(plan.read, plan.gaps)
@@ -244,12 +229,7 @@ func (s *Server) computeNodeAllocated(r *http.Request, cache *k8s.ResourceCache,
 	} else {
 		objs, ok := cache.ReadableObjects(k8score.Pods, plan.read)
 		if !ok {
-			return unknownResponse(resourceapi.Coverage{
-				Status:     resourceapi.CoveragePartial,
-				Scope:      target.scope(),
-				NarrowedBy: target.narrowedBy,
-				Gaps:       []resourceapi.Gap{{Code: readreason.KindSyncPending, Namespaces: resourceapi.AllNames()}},
-			})
+			return unknownGap(target.scope(), target.narrowedBy, readreason.KindSyncPending)
 		}
 		pods = make([]*corev1.Pod, 0, len(objs))
 		for _, obj := range objs {
