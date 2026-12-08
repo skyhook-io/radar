@@ -263,9 +263,10 @@ export function GPUWorkloads({
 
   const podsPartialOrDenied =
     data?.coverage.pods?.state === 'partial' || data?.coverage.pods?.state === 'denied'
-  const claimsPartialOrDenied =
-    data?.coverage.resourceClaims?.state === 'partial' ||
-    data?.coverage.resourceClaims?.state === 'denied'
+  const claimsIncomplete =
+    Boolean(claimsCoverage) &&
+    claimsCoverage?.state !== 'full' &&
+    claimsCoverage?.state !== 'notInstalled'
 
   return (
     <ScreenBody>
@@ -292,7 +293,7 @@ export function GPUWorkloads({
         </Notice>
       )}
 
-      {claimsPartialOrDenied && data && (
+      {claimsIncomplete && data && (
         <Notice>
           DRA ResourceClaim visibility is limited ({coverageLabel(data.coverage.resourceClaims)});
           DRA-only GPU workloads in unread namespaces may not be shown.

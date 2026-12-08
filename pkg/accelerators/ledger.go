@@ -132,6 +132,7 @@ type WorkspaceInput struct {
 	ResourceSlices      []*unstructured.Unstructured
 	ResourceSlicesState SourceState
 	ResourceClaims      []*unstructured.Unstructured
+	ResourceClaimsState SourceState
 	Issues              []AttentionItem // Caller-visible active Radar Issues
 	WorkloadSubjects    map[string]bool // optional SubjectKey set for root workload issues
 }
@@ -346,11 +347,12 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	podsReadable := in.PodsState == SourceFull || in.PodsState == SourcePartial
 
 	type classAgg struct {
-		class         AcceleratorClass
-		nodeNames     map[string]struct{}
-		allocTotal    int64
-		reqTotal      int64
-		draIncomplete bool
+		class          AcceleratorClass
+		nodeNames      map[string]struct{}
+		allocTotal     int64
+		reqTotal       int64
+		draIncomplete  bool
+		hasMissingNode bool
 	}
 	classesByID := map[string]*classAgg{}
 	nodeEntriesByNode := map[string][]NodeAcceleratorEntry{}
@@ -683,6 +685,9 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 						}
 					}
 					classesByID[cid].nodeNames[pod.Spec.NodeName] = struct{}{}
+					if nodeByName[pod.Spec.NodeName] == nil {
+						classesByID[cid].hasMissingNode = true
+					}
 				}
 				if _, set := gpuPodClass[podSubject]; !set {
 					gpuPodClass[podSubject] = cid
@@ -903,12 +908,17 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			c.Requested = UnknownCount()
 		} else if nodesReadable {
 			nc := nodeCertainty()
+			if agg.hasMissingNode && nc == CertaintyExact {
+				nc = CertaintyLowerBound
+			}
 			c.Nodes = CountFact{Value: &nCount, Certainty: nc}
 			alloc := agg.allocTotal
 			c.Allocatable = CountFact{Value: &alloc, Certainty: nc}
 			if nc == CertaintyExact && nCount == 1 {
 				for name := range agg.nodeNames {
-					c.SingleNodeName = name
+					if nodeByName[name] != nil {
+						c.SingleNodeName = name
+					}
 				}
 			}
 			if podsReadable {
@@ -1108,11 +1118,21 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	})
 
 	// 9. Waiting summary: plain count of unbound, non-terminal, non-gated,
-	// non-DaemonSet GPU Pods within caller-readable namespaces.
+	// non-DaemonSet GPU Pods within caller-readable namespaces. Any incomplete
+	// ResourceClaims read (partial, denied, syncing, uncached, error) downgrades
+	// exact counts to lower_bound so unread DRA-backed pending Pods never yield
+	// an exact claim.
+	claimsComplete := in.ResourceClaimsState == "" ||
+		in.ResourceClaimsState == SourceFull ||
+		in.ResourceClaimsState == SourceNotInstalled
 	var pendingFact CountFact
 	switch in.PodsState {
 	case SourceFull:
-		pendingFact = ExactCount(pendingGPUPodCount)
+		if claimsComplete {
+			pendingFact = ExactCount(pendingGPUPodCount)
+		} else {
+			pendingFact = LowerBoundCount(pendingGPUPodCount)
+		}
 	case SourcePartial:
 		pendingFact = LowerBoundCount(pendingGPUPodCount)
 	default:

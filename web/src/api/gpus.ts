@@ -18,6 +18,7 @@ export type AcceleratorUnit =
   | 'neuron_core'
   | 'tpu_chip'
   | 'gaudi_card'
+  | 'unknown'
 
 export type AcceleratorSharingMode =
   | 'exclusive'

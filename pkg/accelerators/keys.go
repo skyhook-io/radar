@@ -30,6 +30,7 @@ const (
 	UnitNeuronCore   Unit = "neuron_core"
 	UnitTPUChip      Unit = "tpu_chip"
 	UnitGaudiCard    Unit = "gaudi_card"
+	UnitUnknown      Unit = "unknown"
 )
 
 // SharingMode describes how physical hardware is partitioned or shared,
@@ -271,6 +272,8 @@ func UnitPlural(unit Unit) string {
 		return "TPU chips"
 	case UnitGaudiCard:
 		return "Gaudi cards"
+	case UnitUnknown:
+		return "units"
 	default:
 		return string(unit)
 	}

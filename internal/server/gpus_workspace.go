@@ -170,6 +170,7 @@ type gpuClusterSnapshot struct {
 	resourceSlices      []*unstructured.Unstructured
 	resourceSlicesState accelerators.SourceState
 	resourceClaims      []*unstructured.Unstructured
+	resourceClaimsState accelerators.SourceState
 	gpuClaimDrivers     map[string]string
 	issues              []accelerators.AttentionItem
 	telemetry           *accelerators.TelemetryStatus
@@ -332,7 +333,7 @@ func (s *Server) loadGPUClusterSnapshot(r *http.Request, opts gpuSnapshotOptions
 
 	snap.kueueWorkloads, _, snap.coverage["kueueWorkloads"] = s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusKueueWorkloadKind, snap.clusterScope, budget)
 	snap.resourceSlices, snap.resourceSlicesState, snap.coverage["resourceSlices"] = s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusDRAResourceSlice, nil, budget)
-	snap.resourceClaims, _, snap.coverage["resourceClaims"] = s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusDRAResourceClaim, snap.clusterScope, budget)
+	snap.resourceClaims, snap.resourceClaimsState, snap.coverage["resourceClaims"] = s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusDRAResourceClaim, snap.clusterScope, budget)
 	snap.gpuClaimDrivers = accelerators.GPUClaimDrivers(snap.resourceClaims)
 
 	baseInput := accelerators.WorkspaceInput{
@@ -344,6 +345,7 @@ func (s *Server) loadGPUClusterSnapshot(r *http.Request, opts gpuSnapshotOptions
 		ResourceSlices:      snap.resourceSlices,
 		ResourceSlicesState: snap.resourceSlicesState,
 		ResourceClaims:      snap.resourceClaims,
+		ResourceClaimsState: snap.resourceClaimsState,
 	}
 
 	// Fast discovery gate: CPU-only clusters skip issue composition, telemetry
@@ -678,10 +680,12 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 
 	var scopeSummary *GPUWorkloadsScopeSummary
 	if snap.model.Discovered {
-		claimsState := snap.coverage["resourceClaims"].State
+		claimsComplete := snap.resourceClaimsState == "" ||
+			snap.resourceClaimsState == accelerators.SourceFull ||
+			snap.resourceClaimsState == accelerators.SourceNotInstalled
 		scopeSummary = &GPUWorkloadsScopeSummary{
 			Total:              countResolvedWorkloadsInNamespaces(snap.resolvedRoots, selectedNamespaces),
-			LowerBound:         snap.podsState != accelerators.SourceFull || claimsState == integration.KindCoveragePartial || claimsState == integration.KindCoverageDenied,
+			LowerBound:         snap.podsState != accelerators.SourceFull || !claimsComplete,
 			SelectedNamespaces: nonNilStrings(selectedNamespaces),
 		}
 	}
@@ -997,12 +1001,21 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 			entry, found := a.reqs[rk]
 			if !found {
 				unit := accelerators.DefaultUnitForKey(k)
+				unitLabel := accelerators.UnitPlural(unit)
 				product := ""
 				sharing := accelerators.SharingUnknown
 				if cls, ok := classByID[cid]; ok {
 					unit = cls.Unit
+					unitLabel = accelerators.UnitPlural(unit)
 					product = cls.Product
 					sharing = cls.Sharing
+				}
+				// Unbound or unreadable-node nvidia.com/gpu requests may map to
+				// time-sliced shares or single-mode MIG slices once scheduled;
+				// keep the unit neutral instead of asserting whole physical GPUs.
+				if k == "nvidia.com/gpu" && (cid == "" || (sharing == accelerators.SharingUnknown && !snap.capacityAccessible)) {
+					unit = accelerators.UnitUnknown
+					unitLabel = k
 				}
 				entry = &GPUWorkloadRequestEntry{
 					ClassID:     cid,
@@ -1010,7 +1023,7 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 					Sharing:     sharing,
 					ResourceKey: k,
 					Unit:        unit,
-					UnitLabel:   accelerators.UnitPlural(unit),
+					UnitLabel:   unitLabel,
 				}
 				a.reqs[rk] = entry
 			}

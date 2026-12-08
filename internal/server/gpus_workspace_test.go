@@ -472,6 +472,9 @@ func TestGPUsWorkspaceSidebarViewAndPendingClassFilter(t *testing.T) {
 	if wl.Items[0].Requests[0].Product != "" {
 		t.Errorf("unscheduled pod request must omit product instead of copying resourceKey, got %q", wl.Items[0].Requests[0].Product)
 	}
+	if wl.Items[0].Requests[0].Unit != accelerators.UnitUnknown || wl.Items[0].Requests[0].UnitLabel != "nvidia.com/gpu" {
+		t.Errorf("unscheduled nvidia.com/gpu pod request must use neutral unit=unknown/label=nvidia.com/gpu, got unit=%q label=%q", wl.Items[0].Requests[0].Unit, wl.Items[0].Requests[0].UnitLabel)
+	}
 	for _, iss := range wl.Items[0].Issues {
 		if iss.Category != accelerators.AttentionWorkload {
 			t.Errorf("workload row issue must carry category=workload, got %q", iss.Category)

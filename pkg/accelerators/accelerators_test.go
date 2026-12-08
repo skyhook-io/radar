@@ -900,4 +900,27 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 			t.Fatalf("faulted node (capacity=4, allocatable=0) must preserve class with allocatable=0 and requested=2, got %+v", faultModel.Classes)
 		}
 	})
+
+	t.Run("deleted bound node omits SingleNodeName and downgrades node certainty; incomplete ResourceClaims downgrades waiting certainty", func(t *testing.T) {
+		deletedNodePod := makePod("ml", "lingering-0", "deleted-gpu-node", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "1"})
+		pendingPod := makePod("ml", "pending-0", "", corev1.PodPending, map[string]string{"nvidia.com/gpu": "1"})
+		model := BuildWorkspace(WorkspaceInput{
+			NodesState:          SourceFull,
+			Pods:                []*corev1.Pod{deletedNodePod, pendingPod},
+			PodsState:           SourceFull,
+			ResourceClaimsState: SourceSyncing,
+		})
+		if len(model.Classes) != 1 {
+			t.Fatalf("expected 1 fallback class for lingering bound pod, got %+v", model.Classes)
+		}
+		if model.Classes[0].SingleNodeName != "" {
+			t.Errorf("synthesized class for deleted/missing node must omit SingleNodeName, got %q", model.Classes[0].SingleNodeName)
+		}
+		if model.Classes[0].Nodes.Certainty != CertaintyLowerBound {
+			t.Errorf("synthesized class for deleted/missing node must report lower_bound nodes certainty, got %+v", model.Classes[0].Nodes)
+		}
+		if model.Waiting.UnscheduledGPUPods.Certainty != CertaintyLowerBound {
+			t.Errorf("syncing ResourceClaims must downgrade waiting.unscheduledGpuPods to lower_bound, got %+v", model.Waiting.UnscheduledGPUPods)
+		}
+	})
 }
