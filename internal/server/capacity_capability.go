@@ -36,9 +36,6 @@ func (s *Server) karpenterCapability(r *http.Request, conn *k8s.Connection) k8s.
 		}
 		return k8s.IntegrationCapability{State: capacityapi.IntegrationNotDetected}
 	}
-	if !s.canRead(r, "", "nodes", "", "list") {
-		return k8s.IntegrationCapability{State: capacityapi.IntegrationDenied, ReasonCode: "nodes_list_denied"}
-	}
 	if !s.canListNodePools(r) {
 		return k8s.IntegrationCapability{State: capacityapi.IntegrationDenied, ReasonCode: "nodepools_list_denied"}
 	}

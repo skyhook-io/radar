@@ -201,22 +201,3 @@ func TestCapacityOverviewIgnoresPredecessorFailuresAfterPoolRecreation(t *testin
 		}
 	}
 }
-
-func TestKarpenterCapabilityDeniesWhenNodesCannotBeListed(t *testing.T) {
-	initCapacityContractDynamicState(t, true, true, capacityContractNodePool("gpu-batch-ready"))
-	previousConnection := k8s.GetConnectionStatus()
-	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
-	defer k8s.PublishTestConnectionStatus(previousConnection)
-
-	env := newAuthTestServer(t)
-	permissions := &auth.UserPermissions{AllowedNamespaces: nil}
-	permissions.SetCanI("list", karpenter.Group, "nodepools", "", true)
-	permissions.SetCanI("list", "", "nodes", "", false)
-	env.srv.seedUserPerms("alice", nil, permissions)
-
-	r := requestWithUser("GET", "/api/capabilities", &auth.User{Username: "alice"})
-	got := env.srv.karpenterCapability(r, k8s.Current())
-	if got.State != capacityapi.IntegrationDenied || got.ReasonCode != "nodes_list_denied" {
-		t.Fatalf("karpenterCapability = %+v, want denied/nodes_list_denied when list nodes is denied", got)
-	}
-}
