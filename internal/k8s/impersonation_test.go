@@ -312,14 +312,6 @@ func TestImpersonationProbe(t *testing.T) {
 	}
 }
 
-func TestServerSupportsConstrainedImpersonation(t *testing.T) {
-	for v, want := range map[string]bool{"v1.36.4": true, "v1.37.0-gke.1": true, "1.36": true, "v1.35.8": false, "v1.9.0": false, "v2.0.0": true, "": false, "garbage": false} {
-		if got := ServerSupportsConstrainedImpersonation(v); got != want {
-			t.Errorf("%q = %v, want %v", v, got, want)
-		}
-	}
-}
-
 // Every impersonated client must come from UserRESTConfig, where constrained
 // mode refuses unsupported identities; a second builder would bypass it.
 func TestOnlyUserRESTConfigBuildsImpersonatedClients(t *testing.T) {
@@ -366,7 +358,6 @@ func TestImpersonationCapabilityJSON(t *testing.T) {
 		want string
 	}{
 		{"legacy", ImpersonationCapability{Mode: pkgauth.ImpersonationLegacy}, `{"mode":"legacy"}`},
-		{"legacy on 1.36", ImpersonationCapability{Mode: pkgauth.ImpersonationLegacy, ClusterSupportsConstrained: true}, `{"clusterSupportsConstrained":true,"mode":"legacy"}`},
 		{"not checked yet", ImpersonationCapability{Mode: pkgauth.ImpersonationConstrained}, `{"available":null,"mode":"constrained"}`},
 		{"unavailable", ImpersonationCapability{Mode: pkgauth.ImpersonationConstrained, Availability: ImpersonationAvailability{Available: &no, CheckedAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC), Message: ImpersonationUnavailableMessage}},
 			`{"available":false,"checkedAt":"2026-12-01T10:00:00Z","message":"` + ImpersonationUnavailableMessage + `","mode":"constrained"}`},

@@ -667,33 +667,11 @@ func RunImpersonationProbeLoop(ctx context.Context) {
 	}
 }
 
-// ServerSupportsConstrainedImpersonation reports whether a Kubernetes version
-// string is 1.36 or newer, where constrained impersonation is on by default.
-func ServerSupportsConstrainedImpersonation(version string) bool {
-	v := strings.TrimPrefix(strings.TrimSpace(version), "v")
-	majorStr, tail, ok := strings.Cut(v, ".")
-	if !ok {
-		return false
-	}
-	minorStr := tail
-	if i := strings.IndexFunc(tail, func(r rune) bool { return r < '0' || r > '9' }); i >= 0 {
-		minorStr = tail[:i]
-	}
-	major, err1 := strconv.Atoi(majorStr)
-	minor, err2 := strconv.Atoi(minorStr)
-	if err1 != nil || err2 != nil {
-		return false
-	}
-	return major > 1 || (major == 1 && minor >= 36)
-}
-
 // ImpersonationCapability is the impersonation section of /api/capabilities.
 type ImpersonationCapability struct {
 	Mode pkgauth.ImpersonationMode
 	// Availability is the startup check (constrained only).
 	Availability ImpersonationAvailability
-	// ClusterSupportsConstrained marks a 1.36+ cluster still in legacy mode.
-	ClusterSupportsConstrained bool
 	// IdentityRefusal is why Radar won't act for the requesting user.
 	IdentityRefusal *IdentityRefusalInfo
 }
@@ -709,9 +687,6 @@ type IdentityRefusalInfo struct {
 func (c ImpersonationCapability) MarshalJSON() ([]byte, error) {
 	out := map[string]any{"mode": c.Mode}
 	if c.Mode != pkgauth.ImpersonationConstrained {
-		if c.ClusterSupportsConstrained {
-			out["clusterSupportsConstrained"] = true
-		}
 		return json.Marshal(out)
 	}
 	out["available"] = c.Availability.Available
@@ -736,7 +711,6 @@ func ImpersonationCapabilityFor(conn *Connection, user *pkgauth.User) *Impersona
 	cfg := pkgauth.CurrentImpersonationConfig()
 	out := &ImpersonationCapability{Mode: cfg.Mode}
 	if cfg.Mode != pkgauth.ImpersonationConstrained {
-		out.ClusterSupportsConstrained = ServerSupportsConstrainedImpersonation(ServerVersionFor(conn))
 		return out
 	}
 	out.Availability = ImpersonationAvailabilityFor(conn)

@@ -64,11 +64,7 @@ export function deniedAccessCopy(answer: AccessAnswer | undefined, impersonation
   return accessReasonCopy(answer.reasonCode ?? 'user_denied', impersonation)
 }
 
-export type ImpersonationNotice =
-  | { kind: 'unavailable'; message: string }
-  | { kind: 'legacy-supported'; message: string }
-
-export const LEGACY_SUPPORTED_COPY = 'This cluster supports constrained impersonation, which caps what Radar can do as each user. Radar still uses legacy impersonation.'
+export type ImpersonationNotice = { kind: 'unavailable'; message: string }
 
 /** Picks the one impersonation notice to show, or null. */
 export function impersonationNotice(impersonation: ImpersonationCapability | undefined): ImpersonationNotice | null {
@@ -77,10 +73,6 @@ export function impersonationNotice(impersonation: ImpersonationCapability | und
     if (impersonation.available === false) {
       return { kind: 'unavailable', message: impersonation.message || IMPERSONATION_UNAVAILABLE_COPY }
     }
-    return null
-  }
-  if (impersonation.mode === 'legacy' && impersonation.clusterSupportsConstrained) {
-    return { kind: 'legacy-supported', message: LEGACY_SUPPORTED_COPY }
   }
   return null
 }

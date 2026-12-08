@@ -205,8 +205,6 @@ export interface ImpersonationCapability {
   available?: boolean | null
   checkedAt?: string
   message?: string
-  /** Legacy only: the cluster (1.36+) supports constrained impersonation. */
-  clusterSupportsConstrained?: boolean
 }
 
 /** One permission answer; allowed null means it couldn't be checked. */

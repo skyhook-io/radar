@@ -713,7 +713,7 @@ With sign-in on, Radar acts as each user, so by default it can do anything any u
 
 **Kubelet metrics and configuration.** Upgrade impact reads them through `nodes/proxy`, which also opens a terminal in every pod on the node. The ceiling never grants it, so in constrained mode Radar doesn't request them at all, and the checks that need them read as not collected, with that reason.
 
-**Requirements.** Kubernetes 1.36 or newer, or 1.35 with the `ConstrainedImpersonation` feature gate on. At startup, and every five minutes after, Radar impersonates `radar:impersonation-probe` and creates a SelfSubjectReview through the ceiling. If that fails, Radar refuses every call it would make as a user with `impersonation_unavailable` (503), and the UI shows "Constrained impersonation isn't available on this cluster (Kubernetes 1.36+, or the feature enabled)." A 1.36+ cluster still in legacy mode gets a quiet, dismissible note.
+**Requirements.** Kubernetes 1.36 or newer, or 1.35 with the `ConstrainedImpersonation` feature gate on. At startup, and every five minutes after, Radar impersonates `radar:impersonation-probe` and creates a SelfSubjectReview through the ceiling. If that fails, Radar refuses every call it would make as a user with `impersonation_unavailable` (503), and the UI shows "Constrained impersonation isn't available on this cluster (Kubernetes 1.36+, or the feature enabled)."
 
 **Check it holds.** The ceiling only holds if nothing else grants Radar's ServiceAccount plain impersonation or admin rights. This must answer `no`:
 

@@ -6,7 +6,6 @@ import {
   impersonationNotice,
   offeredWorkloadWrites,
   IMPERSONATION_UNAVAILABLE_COPY,
-  LEGACY_SUPPORTED_COPY,
   radarCapabilityCopy,
   RADAR_CEILING_COPY,
 } from './access-reason'
@@ -65,8 +64,7 @@ describe('impersonationNotice', () => {
     expect(impersonationNotice({ mode: 'constrained', available: false })).toEqual({ kind: 'unavailable', message: IMPERSONATION_UNAVAILABLE_COPY })
     expect(impersonationNotice({ mode: 'constrained', available: false, message: 'server msg' })?.message).toBe('server msg')
   })
-  it('notes legacy mode on a cluster that supports constrained', () => {
-    expect(impersonationNotice({ mode: 'legacy', clusterSupportsConstrained: true })).toEqual({ kind: 'legacy-supported', message: LEGACY_SUPPORTED_COPY })
+  it('shows nothing in legacy mode', () => {
     expect(impersonationNotice({ mode: 'legacy' })).toBeNull()
   })
 })
