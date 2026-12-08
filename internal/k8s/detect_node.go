@@ -149,29 +149,34 @@ func extractMinorVersion(version string) string {
 	return parts[0] + "." + parts[1]
 }
 
-// acceleratorPodsOnNode lists the non-terminal Pods bound to the node that
-// request GPUs or other accelerators. Callers redact the refs per user.
-func acceleratorPodsOnNode(cache *ResourceCache, nodeName string) []issuesapi.Ref {
-	lister := cache.Pods()
-	if lister == nil {
-		return nil
-	}
-	pods, _ := lister.List(labels.Everything())
-	var refs []issuesapi.Ref
-	for _, pod := range pods {
-		if pod.Spec.NodeName != nodeName || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
-			continue
+// acceleratorPodsByNode maps each node to its non-terminal Pods that request
+// GPUs or other accelerators, built once per detection scope. Callers redact
+// the refs per user.
+func acceleratorPodsByNode(cache *ResourceCache, scope *DetectScope) map[string][]issuesapi.Ref {
+	return scope.get("acceleratorPodsByNode", func() any {
+		byNode := map[string][]issuesapi.Ref{}
+		lister := cache.Pods()
+		if lister == nil {
+			return byNode
 		}
-		if accelerators.EffectivePodAcceleratorRequests(pod) == nil {
-			continue
+		pods, _ := lister.List(labels.Everything())
+		for _, pod := range pods {
+			if pod.Spec.NodeName == "" || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+				continue
+			}
+			if accelerators.EffectivePodAcceleratorRequests(pod) == nil {
+				continue
+			}
+			byNode[pod.Spec.NodeName] = append(byNode[pod.Spec.NodeName], issuesapi.Ref{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name})
 		}
-		refs = append(refs, issuesapi.Ref{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name})
-	}
-	sort.Slice(refs, func(i, j int) bool {
-		if refs[i].Namespace != refs[j].Namespace {
-			return refs[i].Namespace < refs[j].Namespace
+		for _, refs := range byNode {
+			sort.Slice(refs, func(i, j int) bool {
+				if refs[i].Namespace != refs[j].Namespace {
+					return refs[i].Namespace < refs[j].Namespace
+				}
+				return refs[i].Name < refs[j].Name
+			})
 		}
-		return refs[i].Name < refs[j].Name
-	})
-	return refs
+		return byNode
+	}).(map[string][]issuesapi.Ref)
 }
