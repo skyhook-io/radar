@@ -125,8 +125,15 @@ func statefulSetRollout(s *appsv1.StatefulSet) WorkloadRolloutActivity {
 		target = 0
 	}
 	if updated >= target {
-		if partition > 0 && s.Status.CurrentRevision != "" && s.Status.UpdateRevision != "" && s.Status.CurrentRevision != s.Status.UpdateRevision {
+		pendingRevision := s.Status.CurrentRevision != "" && s.Status.UpdateRevision != "" && s.Status.CurrentRevision != s.Status.UpdateRevision
+		if partition > 0 && pendingRevision {
 			return base.with(RolloutPartitionReached, false, "Partition reached", fmt.Sprintf("%d/%d Pods intentionally retained", partition, desired))
+		}
+		// Every Pod is updated but the controller hasn't recorded the update
+		// revision as current, which it does once they are ready: the last
+		// updated Pods are still coming up, or can't.
+		if pendingRevision {
+			return base.with(RolloutProgressing, true, "Rolling out", fmt.Sprintf("%d/%d target Pods updated · %d/%d ready", updated, target, ready, desired))
 		}
 		return base.with(RolloutIdle, false, "Stable", fmt.Sprintf("%d/%d ready", ready, desired))
 	}
