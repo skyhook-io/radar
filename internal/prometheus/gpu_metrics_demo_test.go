@@ -42,11 +42,13 @@ var (
 	gpuDemoMatcherRE  = regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_]*)(=~|!~|!=|=)"((?:[^"\\]|\\.)*)"`)
 )
 
-// visibleAt mirrors Prometheus' 5-minute lookback: a continuously scraped
+const gpuDemoPromLookback = 5 * time.Minute
+
+// visibleAt mirrors Prometheus' default lookback: a continuously scraped
 // series is always visible, an explicitly timestamped one only for five
 // minutes after its sample.
 func (s gpuDemoSample) visibleAt(t int64) bool {
-	return s.ts == 0 || (s.ts <= t && t <= s.ts+int64(gpuMaxFreshSampleAge.Seconds()))
+	return s.ts == 0 || (s.ts <= t && t <= s.ts+int64(gpuDemoPromLookback.Seconds()))
 }
 
 func (st gpuDemoStore) selectSeries(t *testing.T, query string) []gpuDemoSample {

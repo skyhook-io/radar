@@ -1,6 +1,6 @@
 # SYNTHETIC fixture for Radar's gpu-metrics demo; no real GPU produced these readings.
 # Metric names and labels follow dcgm-exporter 4.10.0 etc/default-counters.csv; see scripts/gpu-metrics-demo/README.md.
-# __UID_<pod>__ and __STALE_TS_MS__ are filled in by scripts/gpu-metrics-demo.sh regen.
+# The Pod UID and stale-timestamp placeholders are filled in by scripts/gpu-metrics-demo.sh regen.
 # HELP DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO Ratio of time the graphics engine is active.
 # TYPE DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO gauge
 DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{gpu="0",UUID="GPU-00000000-0000-4000-8000-0000000001a0",pci_bus_id="00000000:18:00.0",device="nvidia0",modelName="NVIDIA H100 80GB HBM3",hostname="radar-gpu-metrics-demo-worker",DCGM_FI_DRIVER_VERSION="570.124.06",container="main",namespace="radar-gpu-demo",pod="train-uid",pod_uid="__UID_train-uid__"} 0.83

@@ -19,7 +19,7 @@ bash scripts/gpu-metrics-demo.sh down
 ```
 
 Requires Docker, kind, kubectl, jq and curl. The script uses its own kubeconfig
-(`$TMPDIR/radar-gpu-metrics-demo/kubeconfig`, override the directory with
+(`${TMPDIR:-/tmp}/radar-gpu-metrics-demo/kubeconfig`, override the directory with
 `RADAR_GPU_DEMO_STATE`) and never touches your current context. `up` is
 idempotent: it re-patches the nodes, reapplies the Pods and regenerates the
 exposition.
@@ -28,7 +28,7 @@ exposition.
 
 ```sh
 make build
-./radar --kubeconfig "$TMPDIR/radar-gpu-metrics-demo/kubeconfig" --port 9384 --no-browser
+./radar --kubeconfig "${RADAR_GPU_DEMO_STATE:-${TMPDIR:-/tmp}/radar-gpu-metrics-demo}/kubeconfig" --port 9384 --no-browser
 RADAR_URL=http://localhost:9384 bash scripts/gpu-metrics-demo.sh check
 ```
 
@@ -113,10 +113,9 @@ runs the engine over the same files, so change them in one place.
     the real sample, and the engine measures freshness from that point. A series
     that stopped therefore stays `fresh` for up to ~10 minutes; 20 minutes keeps
     this one clearly stale.
-  The GPU stays in `?range=1h` for about 55 minutes after `regen`; `check` then
-  fails on it until you run `regen` again. Prometheus drops a sample older than
-  one it already has for the series, so a `regen` within minutes of a previous
-  one keeps the earlier timestamp; the GPU still reads stale.
+  The sample stays inside a 1-hour window for about 40 minutes after `regen`;
+  `check` then fails on it until you run `regen` again, which appends a newer
+  sample, again 20 minutes old.
 - **No exporter** cannot also show `exporter_absent`: that state is decided for
   the whole store, which has DCGM series from the other nodes. A node or Pod
   with no series reads `no_series_for_target`.
