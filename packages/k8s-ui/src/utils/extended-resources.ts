@@ -6,16 +6,93 @@ import { parseQuantityToNumber } from './format'
 
 const STANDARD_NODE_RESOURCES = new Set(['cpu', 'memory', 'pods', 'ephemeral-storage'])
 
+// Fractional / virtualized GPU keys (HAMi, Volcano vGPU, NVIDIA vGPU).
+// Classified as GPU accelerators for display and sharing badges, while excluded
+// from isGpuCountKey so fractional values never distort physical device counts.
+export function isVgpuResourceKey(key: string): boolean {
+  return (
+    key.startsWith('nvidia.com/gpumem') ||
+    key.startsWith('nvidia.com/gpucores') ||
+    key.startsWith('volcano.sh/vgpu') ||
+    key.startsWith('hami.io/')
+  )
+}
+
 // Broad GPU detection for badging/labeling: whole-GPU keys (nvidia.com/gpu,
-// amd.com/gpu), NVIDIA MIG slices, and Intel's gpu.intel.com family
-// (i915/xe/millicores/memory.max/tiles).
+// amd.com/gpu, renamed nvidia.com/gpu.shared), NVIDIA MIG slices (including
+// .shared), Intel's gpu.intel.com family (i915/xe/millicores/memory.max/tiles),
+// and fractional/vGPU sharing keys (HAMi, Volcano vGPU, nvidia.com/gpumem*).
 export function isGpuResourceKey(key: string): boolean {
-  return key.endsWith('/gpu') || key.startsWith('nvidia.com/mig-') || key.startsWith('gpu.intel.com/')
+  return (
+    key.endsWith('/gpu') ||
+    key.endsWith('/gpu.shared') ||
+    key.startsWith('nvidia.com/mig-') ||
+    key.startsWith('gpu.intel.com/') ||
+    isVgpuResourceKey(key)
+  )
+}
+
+// Accelerator keys include GPUs plus non-GPU ML/compute accelerators
+// (AWS Neuron, Google TPU, Intel Gaudi).
+export function isAcceleratorResourceKey(key: string): boolean {
+  return (
+    isGpuResourceKey(key) ||
+    key.startsWith('aws.amazon.com/neuron') ||
+    key === 'google.com/tpu' ||
+    key.startsWith('google.com/tpu-') ||
+    key.startsWith('habana.ai/')
+  )
+}
+
+// Non-GPU accelerators keep their own unit label so they are never collapsed
+// into "GPU".
+export function getAcceleratorKindLabel(key: string): string | undefined {
+  if (key.startsWith('aws.amazon.com/neuron')) return 'Neuron accelerator · not a GPU'
+  if (key === 'google.com/tpu' || key.startsWith('google.com/tpu-')) return 'TPU accelerator · not a GPU'
+  if (key.startsWith('habana.ai/')) return 'Gaudi accelerator · not a GPU'
+  return undefined
+}
+
+// Detects device-sharing evidence (NVIDIA time-slicing, MPS, renamed .shared
+// resources, or HAMi / vGPU fractional keys and node annotations). Returns
+// undefined when no sharing evidence exists.
+export function getAcceleratorSharingLabel(
+  key: string,
+  nodeLabels?: Record<string, string>,
+  nodeAnnotations?: Record<string, string>,
+): string | undefined {
+  if (isVgpuResourceKey(key)) {
+    return 'Shared vGPU'
+  }
+  if (key === 'nvidia.com/gpu' && nodeAnnotations?.['hami.io/node-nvidia-register']) {
+    return 'Shared vGPU (HAMi)'
+  }
+  const isRenamedShared = key.endsWith('/gpu.shared') || (key.startsWith('nvidia.com/mig-') && key.endsWith('.shared'))
+  const baseKey = isRenamedShared ? key.slice(0, -'.shared'.length) : key
+  const isNvidiaGpuOrMig = baseKey === 'nvidia.com/gpu' || baseKey.startsWith('nvidia.com/mig-')
+  if (isNvidiaGpuOrMig && nodeLabels) {
+    const strategy = nodeLabels[`${baseKey}.sharing-strategy`]
+    const replicas = Number(nodeLabels[`${baseKey}.replicas`])
+    const hasReplicas = Number.isFinite(replicas) && replicas > 1
+    if (strategy === 'time-slicing') {
+      return hasReplicas ? `Time-sliced (${replicas}×)` : 'Time-sliced'
+    }
+    if (strategy === 'mps') {
+      return hasReplicas ? `MPS shared (${replicas}×)` : 'MPS shared'
+    }
+    if (hasReplicas) {
+      return `Shared (${replicas}×)`
+    }
+  }
+  if (isRenamedShared) {
+    return 'Shared'
+  }
+  return undefined
 }
 
 // Count-like GPU keys only — values that mean "N devices/slices". Excludes
-// fractional dimensions (gpu.intel.com/millicores, memory.max, tiles) whose
-// numbers would distort a device count.
+// fractional dimensions (gpu.intel.com/millicores, memory.max, tiles) and
+// renamed /gpu.shared slots whose numbers would distort a device count.
 export function isGpuCountKey(key: string): boolean {
   return (
     key.endsWith('/gpu') ||
@@ -92,10 +169,12 @@ export interface ExtendedCapacityRow {
   capacity?: string
   allocatable?: string
   isGpu: boolean
+  isAccelerator: boolean
 }
 
 // Node capacity/allocatable keys beyond the curated cpu/memory/pods/ephemeral-storage
-// rows (hugepages, attachable-volumes, vendor GPU keys, ...). GPU keys sort first.
+// rows (hugepages, attachable-volumes, vendor GPU/accelerator keys, ...).
+// GPUs sort first, then other accelerators, then remaining extended keys.
 // All-zero rows are dropped — every node advertises hugepages-* as "0".
 export function getExtendedCapacityRows(capacity: any, allocatable: any): ExtendedCapacityRow[] {
   const keys = new Set([...Object.keys(capacity || {}), ...Object.keys(allocatable || {})])
@@ -108,11 +187,20 @@ export function getExtendedCapacityRows(capacity: any, allocatable: any): Extend
       capacity: capacity?.[key],
       allocatable: allocatable?.[key],
       isGpu: isGpuResourceKey(key),
+      isAccelerator: isAcceleratorResourceKey(key),
     })
   }
   rows.sort((a, b) => {
     if (a.isGpu !== b.isGpu) return a.isGpu ? -1 : 1
+    if (a.isAccelerator !== b.isAccelerator) return a.isAccelerator ? -1 : 1
     return a.key.localeCompare(b.key)
   })
   return rows
+}
+
+// Whether a Node advertises any accelerator resource (GPU, MIG, vGPU, Neuron,
+// TPU, Gaudi). Used to gate /api/nodes/{name}/allocated so CPU-only nodes
+// (including EKS nodes with attachable-volumes-* or hugepages-*) never poll it.
+export function hasAcceleratorCapacity(capacity: any, allocatable: any): boolean {
+  return getExtendedCapacityRows(capacity, allocatable).some((row) => row.isAccelerator)
 }

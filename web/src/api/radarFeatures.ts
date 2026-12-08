@@ -124,6 +124,9 @@ export const RADAR_FEATURES = {
   // when Radar Cloud provides them; without Radar Cloud the answers have no
   // `intel`.
   vulnerabilityIntel: { label: 'Known exploited CVEs and EPSS scores', flag: 'vulnerabilityIntel', flagShippedWithEndpoint: true },
+  // Never blocks a control: on an older Radar, Node detail leaves extended-resource
+  // Allocated as "–" rather than fabricating 0 or hitting a 404.
+  nodeAllocatedResources: { label: 'Node allocated resources', flag: 'nodeAllocatedResources', flagShippedWithEndpoint: true },
 } as const satisfies Record<string, RadarFeatureSpec>
 
 export type RadarFeature = keyof typeof RADAR_FEATURES

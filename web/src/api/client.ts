@@ -32,6 +32,7 @@ import type {
   CapacityPoolDetailResponse,
   CapacityPoolListResponse,
   NamespaceCollection,
+  NodeAllocatedResources,
   SetWorkloadImagesResult,
   WorkloadImageInventory,
   WorkloadImageUpdate,
@@ -6702,6 +6703,36 @@ export function useNodeRemovalPlan(name: string | undefined, enabled: boolean) {
     refetchInterval: (query) => query.state.error instanceof RadarFeatureUnsupportedError ? false : ISSUES_REFRESH_INTERVAL_MS,
     retry: shouldRetryRadarQuery,
   })
+}
+
+export function useNodeAllocated(
+  nodeName: string | undefined,
+  nodeUid?: string,
+  enabled = true,
+) {
+  const apiBase = getApiBase()
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('nodeAllocatedResources')
+  const query = useQuery<NodeAllocatedResources>({
+    queryKey: ['node-allocated', apiBase, nodeName, nodeUid ?? '', ...gatedKey],
+    queryFn: ({ signal }) =>
+      guard(() =>
+        fetchJSON<NodeAllocatedResources>(
+          `/nodes/${encodeURIComponent(nodeName!)}/allocated`,
+          signal,
+        ),
+      ),
+    enabled: enabled && Boolean(nodeName) && support === 'supported',
+    staleTime: 15_000,
+    refetchInterval: (q) =>
+      q.state.error instanceof RadarFeatureUnsupportedError ? false : 30_000,
+    retry: shouldRetryRadarQuery,
+  })
+  const unsupported = support === 'unsupported' || isRadarFeatureUnsupported(query.error, 'nodeAllocatedResources')
+  return {
+    ...query,
+    unsupported,
+    upgrade: unsupported ? upgrade : null,
+  }
 }
 
 export type NodeDrainActivity = {
