@@ -156,8 +156,8 @@ it('shows registration truncation total and unevaluated paused profiles without 
       />,
     ))
     expect(host.textContent).toContain('Showing 1 of 42 managed clusters because the response size limit was reached.')
-    expect(host.querySelector('tbody tr td:nth-child(5)')?.textContent).toBe('Unknown')
-    expect(host.querySelector('tbody tr td:nth-child(6)')?.textContent).toBe("2 paused profiles' targets not evaluated")
+    expect(host.querySelector('tbody tr td:nth-child(4)')?.textContent).toBe('Unknown')
+    expect(host.querySelector('tbody tr td:nth-child(3)')?.textContent).toBe("2 paused profiles' targets not evaluated")
   } finally {
     await act(async () => root.unmount())
     vi.unstubAllGlobals()
@@ -271,7 +271,7 @@ it('renders semantic-toned delivery segments, profile lower-bound tooltips, sort
 
     // Delivery cell renders semantic-toned segments as a wrapping row, separated by middots like the list rows.
     const spokeARow = [...host.querySelectorAll('tbody tr')].find(tr => tr.textContent?.includes('fleet/spoke-a'))!
-    const spokeADelivery = spokeARow.querySelector('td:nth-child(6)')!
+    const spokeADelivery = spokeARow.querySelector('td:nth-child(3)')!
     const segmentContainer = spokeADelivery.firstElementChild!.firstElementChild!
     expect(segmentContainer.className).toContain('flex-wrap')
     const segmentItems = [...segmentContainer.children]
@@ -283,12 +283,12 @@ it('renders semantic-toned delivery segments, profile lower-bound tooltips, sort
     expect(deliveredSpan.getAttribute('data-severity')).toBe('success')
 
     const spokeBRow = [...host.querySelectorAll('tbody tr')].find(tr => tr.textContent?.includes('fleet/spoke-b'))!
-    const blockedSpan = [...spokeBRow.querySelectorAll('td:nth-child(6) span')].find(s => s.textContent === '1 blocked')!
+    const blockedSpan = [...spokeBRow.querySelectorAll('td:nth-child(3) span')].find(s => s.textContent === '1 blocked')!
     expect(blockedSpan.getAttribute('data-severity')).toBe('warning')
 
     // Profiles cell wraps ≥N and Unknown in a Tooltip trigger (cursor-help) with explanation on hover.
     vi.useFakeTimers()
-    const profilesTrigger = spokeARow.querySelector('td:nth-child(5) .cursor-help')!
+    const profilesTrigger = spokeARow.querySelector('td:nth-child(4) .cursor-help')!
     expect(profilesTrigger.textContent).toBe('≥12')
     await act(async () => {
       profilesTrigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
@@ -497,7 +497,7 @@ it('hides Workload health column when no row supplies it and renders, links, and
 
     // Missing workloadHealth cell renders em-dash.
     const spokeBRow = [...host.querySelectorAll('tbody tr')].find(tr => tr.textContent?.includes('fleet/spoke-b'))!
-    expect(spokeBRow.querySelector('td:nth-child(7)')?.textContent).toBe('—')
+    expect(spokeBRow.querySelector('td:nth-child(4)')?.textContent).toBe('—')
 
     // Link inside workloadHealth stops row click propagation and fires onOpenWorkloadHealth.
     const link = host.querySelector<HTMLAnchorElement>('a[href="/c/spoke-c/resources/deployments/podinfo/podinfo"]')

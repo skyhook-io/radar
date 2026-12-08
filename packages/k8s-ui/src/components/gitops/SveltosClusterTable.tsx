@@ -438,13 +438,13 @@ export function SveltosClusterTable({
               <tr>
                 <SortableTh label="Cluster" sortKey="cluster" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} />
                 <SortableTh label="Connection" sortKey="connection" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} />
-                <SortableTh label="Kubernetes" sortKey="kubernetes" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'desc'} onSort={onSort} />
-                <th scope="col" className={TH_CLASS}>Mode</th>
-                <SortableTh label="Profiles" sortKey="profiles" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'desc'} onSort={onSort} />
                 <SortableTh label="Delivery" sortKey="problems" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'desc'} onSort={onSort} />
                 {showWorkloadHealth && (
                   <SortableTh label="Workload health" sortKey="workloadHealth" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} />
                 )}
+                <SortableTh label="Profiles" sortKey="profiles" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'desc'} onSort={onSort} />
+                <SortableTh label="Kubernetes" sortKey="kubernetes" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'desc'} onSort={onSort} />
+                <th scope="col" className={TH_CLASS}>Mode</th>
               </tr>
             </thead>
             <tbody>
@@ -479,15 +479,6 @@ export function SveltosClusterTable({
                           {row.reason}
                         </p>
                       )}
-                    </td>
-                    <td className={clsx(cellClass, 'whitespace-nowrap')}>{row.kubernetesVersion || 'Unknown'}</td>
-                    <td className={cellClass}><SveltosClusterMode registration={row} /></td>
-                    <td className={clsx(cellClass, 'whitespace-nowrap')}>
-                      {profilesTip ? (
-                        <Tooltip content={profilesTip}>
-                          <span className="cursor-help border-b border-dotted border-theme-text-tertiary/60">{profilesLabel}</span>
-                        </Tooltip>
-                      ) : profilesLabel}
                     </td>
                     <td className={clsx(cellClass, 'min-w-44')}>
                       {deliverySegments.length > 0 ? (
@@ -531,6 +522,15 @@ export function SveltosClusterTable({
                         )}
                       </td>
                     )}
+                    <td className={clsx(cellClass, 'whitespace-nowrap')}>
+                      {profilesTip ? (
+                        <Tooltip content={profilesTip}>
+                          <span className="cursor-help border-b border-dotted border-theme-text-tertiary/60">{profilesLabel}</span>
+                        </Tooltip>
+                      ) : profilesLabel}
+                    </td>
+                    <td className={clsx(cellClass, 'whitespace-nowrap')}>{row.kubernetesVersion || 'Unknown'}</td>
+                    <td className={cellClass}><SveltosClusterMode registration={row} /></td>
                   </tr>
                 )
               })}

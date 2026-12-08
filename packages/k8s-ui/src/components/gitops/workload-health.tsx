@@ -85,12 +85,19 @@ export function WorkloadHealthCell({
       onLinkClick(event)
     }
   }
-  const badge = (
-    <Badge severity={severity} size="sm" title={health.title}>
-      <StatusDot tone={tone} size="xs" />
-      {health.label}
-    </Badge>
-  )
+  // Neutral means there is nothing to judge (nothing applied, no workloads), so
+  // it reads as quiet text rather than a pill competing with real verdicts.
+  const badge =
+    tone === 'neutral' ? (
+      <span className="text-xs text-theme-text-tertiary" title={health.title}>
+        {health.label}
+      </span>
+    ) : (
+      <Badge severity={severity} size="sm" title={health.title}>
+        <StatusDot tone={tone} size="xs" />
+        {health.label}
+      </Badge>
+    )
   return (
     <div className="min-w-0 space-y-0.5">
       {interactive && health.href && !health.detail ? (
