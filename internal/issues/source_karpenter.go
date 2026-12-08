@@ -332,6 +332,13 @@ func RedactIssueRelatedRefs(issue Issue, canRead func(Ref) bool) Issue {
 	if canRead == nil {
 		return issue
 	}
+	if issue.DiagnosisSource != nil {
+		if !canRead(*issue.DiagnosisSource) {
+			issue.Cause, issue.Action, issue.Hazard = "", "", ""
+			issue.ActionPrimary, issue.ActionSecondaryTitle, issue.ActionSecondary = "", "", nil
+		}
+		issue.DiagnosisSource = nil
+	}
 	if len(issue.AffectedRefs) > 0 {
 		readable := make([]Ref, 0, len(issue.AffectedRefs))
 		for _, ref := range issue.AffectedRefs {

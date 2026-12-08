@@ -19,18 +19,24 @@ export function isGpuResourceKey(key: string): boolean {
   )
 }
 
-// Count-like GPU keys only — values that mean "N devices/slices/shares".
-// Excludes fractional dimensions (gpu.intel.com/millicores, memory.max, tiles;
-// nvidia.com/gpumem, gpucores) whose numbers would distort a device count.
+// Whole-GPU / MIG / Intel GPU device-count keys used by scalar Pod and Node
+// GPU columns. Excludes fractional dimensions (gpu.intel.com/millicores,
+// memory.max, tiles; nvidia.com/gpumem, gpucores) AND shared/vGPU keys
+// (nvidia.com/gpu.shared, nvidia.com/vgpu) so scalar GPU columns never sum
+// virtual shares or vGPUs into whole-GPU device totals.
 export function isGpuCountKey(key: string): boolean {
   return (
     key.endsWith('/gpu') ||
-    key === 'nvidia.com/gpu.shared' ||
-    key === 'nvidia.com/vgpu' ||
     key.startsWith('nvidia.com/mig-') ||
     key === 'gpu.intel.com/i915' ||
     key === 'gpu.intel.com/xe'
   )
+}
+
+// GPU presence keys for cluster-level detection (e.g. CapacityCard) where
+// shared/vGPU keys also indicate GPU hardware without summing into whole GPUs.
+export function isGpuPresenceKey(key: string): boolean {
+  return isGpuCountKey(key) || key === 'nvidia.com/gpu.shared' || key === 'nvidia.com/vgpu'
 }
 
 const OTHER_ACCELERATOR_KEYS = new Set([
@@ -46,7 +52,7 @@ export function isOtherAcceleratorKey(key: string): boolean {
 }
 
 export function isAcceleratorCountKey(key: string): boolean {
-  return isGpuCountKey(key) || isOtherAcceleratorKey(key)
+  return isGpuPresenceKey(key) || isOtherAcceleratorKey(key)
 }
 
 export interface AcceleratorResourceEntry {
@@ -64,7 +70,7 @@ export function getAcceleratorResourceSummary(
     if (!isAcceleratorCountKey(key)) continue
     const count = asCount(raw)
     if (count > 0) {
-      out.push({ key, count, isGpu: isGpuCountKey(key) })
+      out.push({ key, count, isGpu: isGpuPresenceKey(key) })
     }
   }
   out.sort((a, b) => {

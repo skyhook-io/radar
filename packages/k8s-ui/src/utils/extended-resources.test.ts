@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   isGpuResourceKey,
   isGpuCountKey,
+  isGpuPresenceKey,
   isOtherAcceleratorKey,
   isAcceleratorCountKey,
   hasPositiveAcceleratorResource,
@@ -38,12 +39,14 @@ describe('isGpuCountKey', () => {
     expect(isGpuCountKey('gpu.intel.com/memory.max')).toBe(false)
     expect(isGpuCountKey('gpu.intel.com/tiles')).toBe(false)
   })
-  it('includes count-like keys including shared and vGPU', () => {
+  it('keeps scalar device-count keys separate from shared/vGPU virtual keys', () => {
     expect(isGpuCountKey('nvidia.com/gpu')).toBe(true)
-    expect(isGpuCountKey('nvidia.com/gpu.shared')).toBe(true)
-    expect(isGpuCountKey('nvidia.com/vgpu')).toBe(true)
     expect(isGpuCountKey('nvidia.com/mig-3g.20gb')).toBe(true)
     expect(isGpuCountKey('gpu.intel.com/i915')).toBe(true)
+    expect(isGpuCountKey('nvidia.com/gpu.shared')).toBe(false)
+    expect(isGpuCountKey('nvidia.com/vgpu')).toBe(false)
+    expect(isGpuPresenceKey('nvidia.com/gpu.shared')).toBe(true)
+    expect(isGpuPresenceKey('nvidia.com/vgpu')).toBe(true)
   })
 })
 
@@ -137,8 +140,17 @@ describe('getEffectiveResources', () => {
 })
 
 describe('getNodeGpuCount', () => {
-  it('sums allocatable count-like GPU keys', () => {
-    const node = { status: { allocatable: { 'nvidia.com/gpu': '8', cpu: '64' } } }
+  it('sums allocatable count-like GPU keys without adding shared/vGPU virtual shares', () => {
+    const node = {
+      status: {
+        allocatable: {
+          'nvidia.com/gpu': '8',
+          'nvidia.com/gpu.shared': '32',
+          'nvidia.com/vgpu': '16',
+          cpu: '64',
+        },
+      },
+    }
     expect(getNodeGpuCount(node)).toBe(8)
   })
   it('returns 0 without GPU keys', () => {

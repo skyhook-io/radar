@@ -1188,6 +1188,9 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const veleroInvalidationPendingRef = useRef(false)
   const kagentInvalidationPendingRef = useRef(false)
   const gpusInvalidationPendingRef = useRef(false)
+  const gpusDiscoveryInvalidationPendingRef = useRef(false)
+  const mainViewRef = useRef(mainView)
+  mainViewRef.current = mainView
   // Traefik route facts scan every visible IngressRoute per request, so an open
   // drawer refreshes at most once per batch of this length.
   const traefikInvalidationRef = useRef<{ timer: number | null }>({ timer: null })
@@ -1234,12 +1237,16 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (event.group === 'velero.io') veleroInvalidationPendingRef.current = true
     if (event.group === 'api.kagent.dev' || event.kind === 'Namespace') kagentInvalidationPendingRef.current = true
     if (
-      event.kind === 'Node' ||
-      (structural && (event.kind === 'Pod' || applicationWorkload || event.kind === 'Job' || event.kind === 'JobSet' || event.kind === 'RayCluster')) ||
-      event.group === 'kueue.x-k8s.io' ||
-      event.group === 'resource.k8s.io'
+      mainViewRef.current === 'gpus' &&
+      (event.kind === 'Node' ||
+        (structural && (event.kind === 'Pod' || applicationWorkload || event.kind === 'Job' || event.kind === 'JobSet' || event.kind === 'RayCluster')) ||
+        event.group === 'kueue.x-k8s.io' ||
+        event.group === 'resource.k8s.io')
     ) {
       gpusInvalidationPendingRef.current = true
+    }
+    if (structural && (event.kind === 'Node' || event.group === 'resource.k8s.io')) {
+      gpusDiscoveryInvalidationPendingRef.current = true
     }
 
     const fast = fastInvalidationRef.current
@@ -1310,7 +1317,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         }
         if (gpusInvalidationPendingRef.current) {
           gpusInvalidationPendingRef.current = false
-          queryClient.invalidateQueries({ queryKey: ['gpus'] })
+          queryClient.invalidateQueries({ queryKey: ['gpus', 'workspace'] })
+          queryClient.invalidateQueries({ queryKey: ['gpus', 'devices'] })
+          queryClient.invalidateQueries({ queryKey: ['gpus', 'workloads'] })
+        }
+        if (gpusDiscoveryInvalidationPendingRef.current) {
+          gpusDiscoveryInvalidationPendingRef.current = false
+          queryClient.invalidateQueries({ queryKey: ['gpus', 'sidebar'] })
         }
         fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
       }, 3000)

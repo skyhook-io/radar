@@ -57,6 +57,15 @@ export function GPUView({
                 ? workspaceQuery.error.message
                 : 'Unexpected error while reading GPU inventory.'
             }
+            action={
+              <button
+                type="button"
+                onClick={() => workspaceQuery.refetch()}
+                className="btn-brand mt-4 px-4 py-2 text-sm font-medium"
+              >
+                Retry
+              </button>
+            }
           />
         )
       }
@@ -80,23 +89,17 @@ export function GPUView({
 
     const data = workspaceQuery.data
     if (!data || !data.discovered) {
-      const nodesState = data?.coverage.nodes?.state
-      const podsState = data?.coverage.pods?.state
-      const syncing = nodesState === 'syncing' || podsState === 'syncing'
-      const incomplete =
-        nodesState === 'denied' ||
-        nodesState === 'uncached' ||
-        nodesState === 'error' ||
-        podsState === 'denied' ||
-        podsState === 'partial' ||
-        podsState === 'uncached' ||
-        podsState === 'error'
+      const coverageStates = Object.values(data?.coverage ?? {}).map((c) => c?.state)
+      const syncing = coverageStates.some((s) => s === 'syncing')
+      const incomplete = coverageStates.some(
+        (s) => s === 'denied' || s === 'partial' || s === 'uncached' || s === 'error',
+      )
       if (syncing) {
         return (
           <ScreenEmptyState
             icon={Cpu}
             title="Loading GPU inventory"
-            detail="Node and Pod caches are still syncing. GPU classes will appear automatically once inventory is ready."
+            detail="Cluster GPU caches are still syncing. GPU classes will appear automatically once inventory is ready."
           />
         )
       }
@@ -105,7 +108,7 @@ export function GPUView({
           <ScreenEmptyState
             icon={Cpu}
             title="Could not verify GPU inventory"
-            detail="No GPUs were found in what Radar can read, but cluster Node or Pod visibility is limited with your current permissions or scope."
+            detail="No GPUs were found in what Radar can read, but visibility into one or more GPU sources (Nodes, Pods, DRA, or Kueue) is limited with your current permissions or scope."
           />
         )
       }

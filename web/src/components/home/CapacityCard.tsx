@@ -137,13 +137,13 @@ function formatAcceleratorStat(
   entries: AcceleratorResourceEntry[],
   certainty: string | undefined,
 ): { label: string; value: string } {
-  const hasGpu = entries.some((e) => e.isGpu)
+  const allGpu = entries.every((e) => e.isGpu)
   const prefix = certainty && certainty !== 'exact' ? '≥ ' : ''
-  const label = hasGpu ? 'GPUs' : 'Accelerators'
+  const label = allGpu ? 'GPUs' : 'Accelerators'
   const value =
     entries.length === 1
       ? `${prefix}Present`
-      : `${prefix}${entries.length} types`
+      : `${prefix}${entries.length} keys`
   return { label, value }
 }
 

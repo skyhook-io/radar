@@ -291,47 +291,70 @@ func humanizeProductName(raw string) string {
 // double-counted. Non-GPU accelerators never contribute.
 //
 // Returns (count, true) only when node evidence affirmatively establishes the
-// physical card count. Unlabeled nvidia.com/gpu returns (0, false) because
-// without GFD/replicas/HAMi evidence it could be time-sliced or single-mode MIG.
+// exact physical card count across every GPU vendor present on the node.
+// Unlabeled nvidia.com/gpu, single-mode MIG, or nodes mixing NVIDIA with an
+// unprovable non-NVIDIA GPU family return (0, false).
 func NodePhysicalGPUs(node *corev1.Node) (int64, bool) {
-	if node == nil {
+	count, exact, provable := nodePhysicalGPUs(node)
+	if !provable || !exact {
 		return 0, false
 	}
-	hasGPUKey := false
+	return count, true
+}
+
+// nodePhysicalGPUs returns (count, exact, provable):
+//   - exact=true when every GPU vendor on the node is provably accounted for.
+//   - exact=false, provable=true when NVIDIA physical cards are proven but
+//     another GPU vendor (e.g. AMD or Intel) is also advertised on the same node,
+//     so the proven NVIDIA subtotal is a valid lower bound rather than exact.
+func nodePhysicalGPUs(node *corev1.Node) (count int64, exact bool, provable bool) {
+	if node == nil {
+		return 0, false, false
+	}
+	hasNVIDIAGPU := false
+	hasOtherVendorGPU := false
 	var wholeGPUAlloc int64
 	for name, qty := range node.Status.Allocatable {
 		k := string(name)
 		if !IsGPUCountKey(k) || qty.Value() <= 0 {
 			continue
 		}
-		hasGPUKey = true
-		if k == "nvidia.com/gpu" || k == "nvidia.com/gpu.shared" {
-			wholeGPUAlloc += qty.Value()
+		if strings.HasPrefix(k, "nvidia.com/") {
+			hasNVIDIAGPU = true
+			if k == "nvidia.com/gpu" || k == "nvidia.com/gpu.shared" {
+				wholeGPUAlloc += qty.Value()
+			}
+		} else {
+			hasOtherVendorGPU = true
 		}
 	}
-	if !hasGPUKey {
-		return 0, false
+	if !hasNVIDIAGPU {
+		return 0, false, false
 	}
+	var nvidiaCount int64
 	if reg := strings.TrimSpace(node.Annotations[annotationHAMiNVIDIARegister]); reg != "" {
 		if n := countHAMiDevices(reg); n > 0 {
-			return n, true
+			nvidiaCount = n
 		}
 	}
-	// Under NVIDIA GFD single-mode MIG, nvidia.com/gpu.count reports the number
-	// of MIG instances rather than physical cards, so do not claim a physical
-	// card count from it.
-	if strings.EqualFold(node.Labels[labelNVIDIAMIGStrategy], "single") {
-		return 0, false
-	}
-	if count := parsePositiveInt64(node.Labels[labelNVIDIAGPUCount]); count > 0 {
-		return count, true
-	}
-	if wholeGPUAlloc > 0 {
-		if replicas := parsePositiveInt64(node.Labels[labelNVIDIAGPUReplicas]); replicas >= 1 && wholeGPUAlloc%replicas == 0 {
-			return wholeGPUAlloc / replicas, true
+	if nvidiaCount == 0 {
+		// Under NVIDIA GFD single-mode MIG, nvidia.com/gpu.count reports the number
+		// of MIG instances rather than physical cards, so do not claim a physical
+		// card count from it.
+		if !strings.EqualFold(node.Labels[labelNVIDIAMIGStrategy], "single") {
+			if c := parsePositiveInt64(node.Labels[labelNVIDIAGPUCount]); c > 0 {
+				nvidiaCount = c
+			} else if wholeGPUAlloc > 0 {
+				if replicas := parsePositiveInt64(node.Labels[labelNVIDIAGPUReplicas]); replicas >= 1 && wholeGPUAlloc%replicas == 0 {
+					nvidiaCount = wholeGPUAlloc / replicas
+				}
+			}
 		}
 	}
-	return 0, false
+	if nvidiaCount <= 0 {
+		return 0, false, false
+	}
+	return nvidiaCount, !hasOtherVendorGPU, true
 }
 
 // countHAMiDevices parses HAMi's hami.io/node-nvidia-register annotation

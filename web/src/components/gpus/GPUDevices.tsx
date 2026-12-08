@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Search, X } from 'lucide-react'
+import { Cpu, Search, X } from 'lucide-react'
 import { Badge, formatUpdatedAgo } from '@skyhook-io/k8s-ui'
 import { useGPUDevices, type GPUDeviceRow } from '../../api/gpus'
 import type { SelectedResource } from '../../types'
@@ -10,6 +10,7 @@ import {
   Notice,
   RefreshFailedNotice,
   ScreenBody,
+  ScreenEmptyState,
   SectionTable,
   Sub,
   type TableColumn,
@@ -83,6 +84,29 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
     }
     return [...groups.values()]
   }, [data?.items])
+
+  if (query.isError && !data) {
+    return (
+      <ScreenEmptyState
+        icon={Cpu}
+        title="Could not load GPU devices"
+        detail={
+          query.error instanceof Error
+            ? query.error.message
+            : 'Unexpected error while reading GPU devices.'
+        }
+        action={
+          <button
+            type="button"
+            onClick={() => query.refetch()}
+            className="btn-brand mt-4 px-4 py-2 text-sm font-medium"
+          >
+            Retry
+          </button>
+        }
+      />
+    )
+  }
 
   const columns: TableColumn<GPUDeviceRow>[] = [
     {

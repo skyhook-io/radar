@@ -737,3 +737,178 @@ func TestDiscoveryBoundariesAndDeniedMultiPod(t *testing.T) {
 		}
 	})
 }
+
+func TestPhysicalInventoryMixedVendorsAndDRACompleteness(t *testing.T) {
+	t.Run("mixed NVIDIA and AMD node produces lower-bound physical inventory rather than exact", func(t *testing.T) {
+		mixed := makeNode(
+			"mixed-gpu-1",
+			map[string]string{"nvidia.com/gpu.count": "4", "nvidia.com/gpu.product": "NVIDIA-A100-80GB"},
+			nil,
+			map[string]string{"nvidia.com/gpu": "4", "amd.com/gpu": "2"},
+			true,
+		)
+		if count, exact := NodePhysicalGPUs(mixed); exact || count != 0 {
+			t.Fatalf("NodePhysicalGPUs must not return exact total on mixed NVIDIA+AMD node, got count=%d exact=%v", count, exact)
+		}
+		model := BuildWorkspace(WorkspaceInput{
+			Nodes:      []*corev1.Node{mixed},
+			NodesState: SourceFull,
+			PodsState:  SourceFull,
+		})
+		if model.PhysicalInventory.Total.Certainty != CertaintyLowerBound {
+			t.Fatalf("expected lower_bound physical inventory on mixed NVIDIA+AMD node, got %+v", model.PhysicalInventory.Total)
+		}
+		if model.PhysicalInventory.Total.Value == nil || *model.PhysicalInventory.Total.Value != 4 {
+			t.Fatalf("expected lower bound of 4 NVIDIA GPUs, got %+v", model.PhysicalInventory.Total)
+		}
+	})
+
+	t.Run("denied DRA ResourceSlices prevents claiming exact 0 physical inventory", func(t *testing.T) {
+		claim := &unstructured.Unstructured{
+			Object: map[string]any{
+				"metadata": map[string]any{"namespace": "ml", "name": "gpu-claim"},
+				"status": map[string]any{
+					"allocation": map[string]any{
+						"devices": map[string]any{
+							"results": []any{map[string]any{"driver": "gpu.nvidia.com"}},
+						},
+					},
+				},
+			},
+		}
+		model := BuildWorkspace(WorkspaceInput{
+			NodesState:          SourceFull,
+			PodsState:           SourceFull,
+			ResourceSlicesState: SourceDenied,
+			ResourceClaims:      []*unstructured.Unstructured{claim},
+		})
+		if !model.Discovered {
+			t.Fatalf("expected Discovered=true from GPU ResourceClaim")
+		}
+		if model.PhysicalInventory.Total.Certainty == CertaintyExact {
+			t.Fatalf("denied ResourceSlices must never yield exact physical total, got %+v", model.PhysicalInventory.Total)
+		}
+	})
+}
+
+func TestAttentionDeduplicatesCanonicalIssueIDs(t *testing.T) {
+	node := makeNode("gpu-1", map[string]string{"nvidia.com/gpu.count": "4"}, nil, map[string]string{"nvidia.com/gpu": "4"}, true)
+	pods := make([]*corev1.Pod, 0, 6)
+	issues := make([]AttentionItem, 0, 6)
+	for i := 0; i < 5; i++ {
+		name := "worker-" + string(rune('a'+i))
+		pods = append(pods, makePod("ml", name, "gpu-1", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "1"}))
+		issues = append(issues, AttentionItem{
+			ID:        "same-canonical-id",
+			Severity:  "warning",
+			Reason:    "OOMKilled",
+			Title:     "Container OOMKilled",
+			Kind:      "Pod",
+			Namespace: "ml",
+			Name:      name,
+			Category:  AttentionWorkload,
+		})
+	}
+	issues = append(issues, AttentionItem{
+		ID:       "node-issue-1",
+		Severity: "critical",
+		Reason:   "NodeNotReady",
+		Title:    "Node gpu-1 is NotReady",
+		Kind:     "Node",
+		Name:     "gpu-1",
+		Category: AttentionDevice,
+	})
+	model := BuildWorkspace(WorkspaceInput{
+		Nodes:      []*corev1.Node{node},
+		NodesState: SourceFull,
+		Pods:       pods,
+		PodsState:  SourceFull,
+		Issues:     issues,
+	})
+	if model.AttentionTotal != 2 {
+		t.Fatalf("expected deduplicated AttentionTotal=2, got %d (%+v)", model.AttentionTotal, model.Attention)
+	}
+	if model.WorkloadAttentionCount != 1 || model.DeviceAttentionCount != 1 {
+		t.Fatalf("expected workload=1 device=1 after dedup, got workload=%d device=%d", model.WorkloadAttentionCount, model.DeviceAttentionCount)
+	}
+	if len(model.Attention) != 2 {
+		t.Fatalf("expected both unique issues in preview without duplicate slots, got %+v", model.Attention)
+	}
+}
+
+func TestDRACELSelectorRejectsTernaryAndCountsPodClaims(t *testing.T) {
+	ternaryDC := &unstructured.Unstructured{
+		Object: map[string]any{
+			"metadata": map[string]any{"name": "tricky-non-gpu"},
+			"spec": map[string]any{
+				"selectors": []any{
+					map[string]any{
+						"cel": map[string]any{
+							"expression": `device.driver == "gpu.nvidia.com" ? false : true`,
+						},
+					},
+				},
+			},
+		},
+	}
+	validDC := &unstructured.Unstructured{
+		Object: map[string]any{
+			"metadata": map[string]any{"name": "nvidia-gpu"},
+			"spec": map[string]any{
+				"selectors": []any{
+					map[string]any{
+						"cel": map[string]any{
+							"expression": `device.driver == "gpu.nvidia.com" && device.attributes["gpu.nvidia.com"].memory >= quantity("40Gi")`,
+						},
+					},
+				},
+			},
+		},
+	}
+	classes := GPUDeviceClasses([]*unstructured.Unstructured{ternaryDC, validDC})
+	if _, bad := classes["tricky-non-gpu"]; bad {
+		t.Fatalf("ternary CEL selector must not classify as GPU DeviceClass, got %+v", classes)
+	}
+	if classes["nvidia-gpu"] != "gpu.nvidia.com" {
+		t.Fatalf("valid GPU DeviceClass must resolve to gpu.nvidia.com, got %+v", classes)
+	}
+
+	claimDirect := &unstructured.Unstructured{
+		Object: map[string]any{
+			"metadata": map[string]any{"namespace": "ml", "name": "direct-claim"},
+			"spec": map[string]any{
+				"devices": map[string]any{
+					"requests": []any{map[string]any{"name": "gpu", "exactly": map[string]any{"deviceClassName": "nvidia-gpu"}}},
+				},
+			},
+		},
+	}
+	claimTemplate := &unstructured.Unstructured{
+		Object: map[string]any{
+			"metadata": map[string]any{"namespace": "ml", "name": "pod-tmpl-claim-0"},
+			"status": map[string]any{
+				"allocation": map[string]any{
+					"devices": map[string]any{
+						"results": []any{map[string]any{"driver": "gpu.nvidia.com"}},
+					},
+				},
+			},
+		},
+	}
+	claimDrivers := GPUClaimDrivers([]*unstructured.Unstructured{claimDirect, claimTemplate}, classes)
+	directName := "direct-claim"
+	tmplName := "pod-tmpl-claim-0"
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "dra-trainer"},
+		Spec: corev1.PodSpec{
+			ResourceClaims: []corev1.PodResourceClaim{{Name: "c1", ResourceClaimName: &directName}},
+		},
+		Status: corev1.PodStatus{
+			ResourceClaimStatuses: []corev1.PodResourceClaimStatus{{Name: "c2", ResourceClaimName: &tmplName}},
+		},
+	}
+	byDriver := PodGPUClaimDrivers(pod, claimDrivers)
+	if byDriver["gpu.nvidia.com"] != 2 {
+		t.Fatalf("expected 2 distinct GPU claims for gpu.nvidia.com, got %+v", byDriver)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -27,13 +28,14 @@ type DRASliceInfo struct {
 	DeviceCount        int64
 }
 
-// Positive equality match for `device.driver == "<driver>"` or `'<driver>'`,
-// deliberately rejecting negations (`!=`, `!(device.driver == ...)`) and
-// arbitrary substrings.
-var (
-	positiveDriverEqualityRE = regexp.MustCompile(`(^|[^!])\bdevice\.driver\s*==\s*['"]([a-z0-9.-]+)['"]`)
-	negatedExprRE            = regexp.MustCompile(`!\s*(\(|device\.driver\b)`)
-)
+// Strict positive CEL selector check for `device.driver == "<driver>"`:
+//   - Rejects any negation (`!`, `!=`) or ternary (`?`) anywhere in the selector
+//     so expressions like `device.driver == "gpu.nvidia.com" ? false : true` or
+//     `! (device.driver == "gpu.nvidia.com")` never classify as GPU-only.
+//   - Splits on top-level `||` and requires EVERY branch to have at least one
+//     top-level `&&` conjunct of the exact form `device.driver == "<gpu-driver>"`
+//     (optionally parenthesized), with every matched driver in the known GPU set.
+var exactDriverEqConjunctRE = regexp.MustCompile(`^\(*\s*device\.driver\s*==\s*['"]([a-z0-9.-]+)['"]\s*\)*$`)
 
 // GPUDeviceClasses returns a map of DeviceClass name -> GPU DRA driver for
 // DeviceClasses whose CEL selectors affirmatively select a known GPU DRA driver.
@@ -67,29 +69,38 @@ func positiveGPUDriverInCEL(expr string) string {
 	if lower == "" {
 		return ""
 	}
-	// Reject negated compound expressions including whitespace forms such as
-	// `!(device.driver == ...)` or `! (device.driver == ...)`.
-	if negatedExprRE.MatchString(lower) {
+	// Conservatively reject any negation (`!`, `!=`) or ternary (`?`) expression.
+	if strings.ContainsAny(lower, "!?") {
 		return ""
 	}
-	// Every top-level `||` branch must affirmatively constrain `device.driver == "<gpu-driver>"`
-	// so disjunctions like `device.driver == "gpu.nvidia.com" || device.driver.startsWith("example.com")`
-	// cannot falsely classify a mixed DeviceClass as GPU-only.
+	// Strip outer balanced parens when the entire expression is wrapped once.
 	branches := strings.Split(lower, "||")
 	foundDriver := ""
 	for _, branch := range branches {
-		matches := positiveDriverEqualityRE.FindAllStringSubmatch(branch, -1)
-		if len(matches) == 0 {
-			return ""
-		}
-		for _, m := range matches {
-			candidate := m[2]
-			if !IsGPUDRADriver(candidate) {
+		conjuncts := strings.Split(branch, "&&")
+		branchDriver := ""
+		for _, rawConj := range conjuncts {
+			c := strings.TrimSpace(rawConj)
+			m := exactDriverEqConjunctRE.FindStringSubmatch(c)
+			if len(m) == 2 {
+				candidate := m[1]
+				if !IsGPUDRADriver(candidate) {
+					return ""
+				}
+				if branchDriver == "" {
+					branchDriver = candidate
+				}
+			} else if strings.Contains(c, "device.driver") {
+				// Another predicate on device.driver (e.g. startsWith or in)
+				// whose GPU exclusivity we cannot prove statically.
 				return ""
 			}
-			if foundDriver == "" {
-				foundDriver = candidate
-			}
+		}
+		if branchDriver == "" {
+			return ""
+		}
+		if foundDriver == "" {
+			foundDriver = branchDriver
 		}
 	}
 	return foundDriver
@@ -241,8 +252,12 @@ func draPoolSliceMeta(slice *unstructured.Unstructured) (driver, poolName string
 // DeviceClass (including firstAvailable alternatives where every alternative
 // resolves to a GPU DeviceClass).
 func IsGPUResourceClaim(claim *unstructured.Unstructured, gpuClasses map[string]string) bool {
+	return gpuResourceClaimDriver(claim, gpuClasses) != ""
+}
+
+func gpuResourceClaimDriver(claim *unstructured.Unstructured, gpuClasses map[string]string) string {
 	if claim == nil {
-		return false
+		return ""
 	}
 	if results, found, _ := unstructured.NestedSlice(claim.Object, "status", "allocation", "devices", "results"); found {
 		for _, item := range results {
@@ -251,8 +266,9 @@ func IsGPUResourceClaim(claim *unstructured.Unstructured, gpuClasses map[string]
 				continue
 			}
 			driver, _, _ := unstructured.NestedString(res, "driver")
+			driver = strings.TrimSpace(driver)
 			if IsGPUDRADriver(driver) {
-				return true
+				return driver
 			}
 		}
 	}
@@ -262,12 +278,12 @@ func IsGPUResourceClaim(claim *unstructured.Unstructured, gpuClasses map[string]
 			if !ok {
 				continue
 			}
-			if _, _, ok := requestGPUDeviceClass(req, gpuClasses); ok {
-				return true
+			if _, driver, ok := requestGPUDeviceClass(req, gpuClasses); ok && driver != "" {
+				return driver
 			}
 		}
 	}
-	return false
+	return ""
 }
 
 func requestGPUDeviceClass(req map[string]any, gpuClasses map[string]string) (dcName, driver string, ok bool) {
@@ -308,4 +324,58 @@ func requestGPUDeviceClass(req map[string]any, gpuClasses map[string]string) (dc
 		}
 	}
 	return firstClass, firstDriver, firstClass != ""
+}
+
+// GPUClaimDrivers returns a map of "namespace/name" -> GPU DRA driver for all
+// ResourceClaims that affirmatively express GPU demand (allocated GPU driver
+// or GPU DeviceClass request).
+func GPUClaimDrivers(claims []*unstructured.Unstructured, gpuClasses map[string]string) map[string]string {
+	if len(claims) == 0 {
+		return nil
+	}
+	out := map[string]string{}
+	for _, claim := range claims {
+		if driver := gpuResourceClaimDriver(claim, gpuClasses); driver != "" {
+			out[claim.GetNamespace()+"/"+claim.GetName()] = driver
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// PodGPUClaimDrivers returns the count of distinct readable GPU ResourceClaims
+// referenced by pod, grouped by DRA driver — covering both direct
+// spec.resourceClaims[].resourceClaimName and template-generated
+// status.resourceClaimStatuses[].resourceClaimName.
+func PodGPUClaimDrivers(pod *corev1.Pod, claimDrivers map[string]string) map[string]int64 {
+	if pod == nil || len(claimDrivers) == 0 {
+		return nil
+	}
+	seen := map[string]string{}
+	for _, ref := range pod.Spec.ResourceClaims {
+		if ref.ResourceClaimName != nil && *ref.ResourceClaimName != "" {
+			key := pod.Namespace + "/" + *ref.ResourceClaimName
+			if drv, ok := claimDrivers[key]; ok {
+				seen[key] = drv
+			}
+		}
+	}
+	for _, st := range pod.Status.ResourceClaimStatuses {
+		if st.ResourceClaimName != nil && *st.ResourceClaimName != "" {
+			key := pod.Namespace + "/" + *st.ResourceClaimName
+			if drv, ok := claimDrivers[key]; ok {
+				seen[key] = drv
+			}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := map[string]int64{}
+	for _, drv := range seen {
+		out[drv]++
+	}
+	return out
 }

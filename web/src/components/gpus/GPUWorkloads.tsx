@@ -78,6 +78,28 @@ export function GPUWorkloads({
     () => data?.classes.find((c) => c.id === classFilter),
     [data?.classes, classFilter],
   )
+  if (query.isError && !data) {
+    return (
+      <ScreenEmptyState
+        icon={Cpu}
+        title="Could not load GPU workloads"
+        detail={
+          query.error instanceof Error
+            ? query.error.message
+            : 'Unexpected error while reading GPU workloads.'
+        }
+        action={
+          <button
+            type="button"
+            onClick={() => query.refetch()}
+            className="btn-brand mt-4 px-4 py-2 text-sm font-medium"
+          >
+            Retry
+          </button>
+        }
+      />
+    )
+  }
   const singleNamespacePicked = namespaces.length === 1
 
   const chips = [
@@ -92,15 +114,28 @@ export function GPUWorkloads({
   // syncing, uncached, errored, or partial without positive membership in
   // allowedNamespaces (cluster-wide partial reads omit deniedNamespaces).
   const podsCoverage = data?.coverage.pods
-  const selectedNamespacesReadable =
-    podsCoverage?.state === 'full' ||
-    (podsCoverage?.state === 'partial' &&
+  const claimsCoverage = data?.coverage.resourceClaims
+  const claimsReadableForSelection =
+    !claimsCoverage ||
+    claimsCoverage.state === 'notInstalled' ||
+    claimsCoverage.state === 'full' ||
+    (claimsCoverage.state === 'partial' &&
       namespaces.every(
         (ns) =>
-          (podsCoverage.allowedNamespaces?.includes(ns) ?? false) &&
-          !podsCoverage.deniedNamespaces?.includes(ns) &&
-          !podsCoverage.uncachedNamespaces?.includes(ns),
+          (claimsCoverage.allowedNamespaces?.includes(ns) ?? false) &&
+          !claimsCoverage.deniedNamespaces?.includes(ns) &&
+          !claimsCoverage.uncachedNamespaces?.includes(ns),
       ))
+  const selectedNamespacesReadable =
+    claimsReadableForSelection &&
+    (podsCoverage?.state === 'full' ||
+      (podsCoverage?.state === 'partial' &&
+        namespaces.every(
+          (ns) =>
+            (podsCoverage.allowedNamespaces?.includes(ns) ?? false) &&
+            !podsCoverage.deniedNamespaces?.includes(ns) &&
+            !podsCoverage.uncachedNamespaces?.includes(ns),
+        )))
 
   if (
     data &&
@@ -228,6 +263,9 @@ export function GPUWorkloads({
 
   const podsPartialOrDenied =
     data?.coverage.pods?.state === 'partial' || data?.coverage.pods?.state === 'denied'
+  const claimsPartialOrDenied =
+    data?.coverage.resourceClaims?.state === 'partial' ||
+    data?.coverage.resourceClaims?.state === 'denied'
 
   return (
     <ScreenBody>
@@ -251,6 +289,13 @@ export function GPUWorkloads({
         <Notice>
           Pod visibility is limited ({coverageLabel(data.coverage.pods)}); workloads in unread
           namespaces are not shown.
+        </Notice>
+      )}
+
+      {claimsPartialOrDenied && data && (
+        <Notice>
+          DRA ResourceClaim visibility is limited ({coverageLabel(data.coverage.resourceClaims)});
+          DRA-only GPU workloads in unread namespaces may not be shown.
         </Notice>
       )}
 

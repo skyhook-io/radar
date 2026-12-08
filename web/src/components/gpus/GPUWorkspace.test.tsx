@@ -447,4 +447,87 @@ describe('GPUView coverage-aware empty states', () => {
     expect(html).toContain('not enabled yet')
     expect(html).toContain('live DCGM Exporter GPU utilization is not queried in this view yet')
   })
+
+  it('does not claim No GPUs detected when DRA ResourceSlices are denied or syncing', () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, retryOnMount: false } },
+    })
+    const draDeniedWorkspace: GPUWorkspaceResponse = {
+      ...sampleWorkspace,
+      discovered: false,
+      discoverySources: [],
+      classes: [],
+      coverage: {
+        nodes: { state: 'full' },
+        pods: { state: 'full' },
+        resourceSlices: { state: 'denied' },
+      },
+    }
+    client.setQueryData(['gpus', 'workspace', '/api', ''], draDeniedWorkspace)
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/gpus']}>
+          <GPUView
+            namespaces={[]}
+            selectedResource={null}
+            onOpenResource={() => {}}
+            onCloseResource={() => {}}
+            onClearNamespaces={() => {}}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(html).toContain('Could not verify GPU inventory')
+    expect(html).not.toContain('No GPUs detected')
+  })
+
+  it('shows explicit error state with Retry on GPUDevices and GPUWorkloads initial query failure', () => {
+    const devClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, retryOnMount: false } },
+    })
+    devClient.getQueryCache().build(devClient, {
+      queryKey: ['gpus', 'devices', '/api', '', '', 50, 0],
+    }).setState({
+      status: 'error',
+      error: new Error('Service unavailable (503)'),
+      fetchStatus: 'idle',
+    })
+    const devHtml = renderToStaticMarkup(
+      <QueryClientProvider client={devClient}>
+        <MemoryRouter initialEntries={['/gpus/devices']}>
+          <GPUDevices onInspect={() => {}} inspected={null} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(devHtml).toContain('Could not load GPU devices')
+    expect(devHtml).toContain('Service unavailable (503)')
+    expect(devHtml).toContain('Retry')
+    expect(devHtml).not.toContain('No GPU devices match this filter')
+
+    const wlClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, retryOnMount: false } },
+    })
+    wlClient.getQueryCache().build(wlClient, {
+      queryKey: ['gpus', 'workloads', '/api', 'payments', '', '', 50, 0],
+    }).setState({
+      status: 'error',
+      error: new Error('Forbidden (403)'),
+      fetchStatus: 'idle',
+    })
+    const wlHtml = renderToStaticMarkup(
+      <QueryClientProvider client={wlClient}>
+        <MemoryRouter initialEntries={['/gpus/workloads']}>
+          <GPUWorkloads
+            namespaces={['payments']}
+            onClearNamespaces={() => {}}
+            onInspect={() => {}}
+            inspected={null}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(wlHtml).toContain('Could not load GPU workloads')
+    expect(wlHtml).toContain('Forbidden (403)')
+    expect(wlHtml).toContain('Retry')
+  })
 })

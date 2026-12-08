@@ -129,10 +129,6 @@ export interface GPUWorkspaceSidebarResponse {
   discoverySources: DiscoverySource[]
   forcedNamespace?: string
   coverage: Record<string, WorkspaceKindCoverage>
-  attentionTotal: number
-  attentionLowerBound: boolean
-  deviceAttentionCount: number
-  workloadAttentionCount: number
 }
 
 export interface GPUWorkspaceResponse {
@@ -219,10 +215,10 @@ export function useGPUSidebarDiscovery(options?: { enabled?: boolean }) {
   return useQuery<GPUWorkspaceSidebarResponse>({
     queryKey: ['gpus', 'sidebar', base, ...gatedKey],
     queryFn: ({ signal }) =>
-      guard(() => fetchJSON<GPUWorkspaceSidebarResponse>('/gpus/workspace?view=sidebar', signal)),
+      guard(() => fetchJSON<GPUWorkspaceSidebarResponse>('/gpus/workspace?view=sidebar', signal, base)),
     enabled: options?.enabled ?? true,
-    staleTime: 15_000,
-    refetchInterval: 30_000,
+    staleTime: 60_000,
+    refetchInterval: 60_000,
     placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === base ? prev : undefined),
     retry: shouldRetryRadarQuery,
   })
@@ -240,12 +236,13 @@ export function useGPUWorkspace(
     queryFn: ({ signal }) =>
       guard(() => {
         const qs = nsKey ? `?namespaces=${encodeURIComponent(nsKey)}` : ''
-        return fetchJSON<GPUWorkspaceResponse>(`/gpus/workspace${qs}`, signal)
+        return fetchJSON<GPUWorkspaceResponse>(`/gpus/workspace${qs}`, signal, base)
       }),
     enabled: options?.enabled ?? true,
     staleTime: 10_000,
     refetchInterval: 30_000,
-    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === base ? prev : undefined),
+    placeholderData: (prev, prevQuery) =>
+      prevQuery?.queryKey[2] === base && prevQuery?.queryKey[3] === nsKey ? prev : undefined,
     retry: shouldRetryRadarQuery,
   })
 }
@@ -269,12 +266,13 @@ export function useGPUDevices(
         if (q) qs.set('q', q)
         qs.set('limit', String(limit))
         qs.set('offset', String(offset))
-        return fetchJSON<GPUDevicesResponse>(`/gpus/devices?${qs}`, signal)
+        return fetchJSON<GPUDevicesResponse>(`/gpus/devices?${qs}`, signal, base)
       }),
     enabled: options?.enabled ?? true,
     staleTime: 10_000,
     refetchInterval: 30_000,
-    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === base ? prev : undefined),
+    placeholderData: (prev, prevQuery) =>
+      prevQuery?.queryKey[2] === base && prevQuery?.queryKey[3] === classId ? prev : undefined,
     retry: shouldRetryRadarQuery,
   })
 }
@@ -300,12 +298,13 @@ export function useGPUWorkloads(
         if (q) qs.set('q', q)
         qs.set('limit', String(limit))
         qs.set('offset', String(offset))
-        return fetchJSON<GPUWorkloadsResponse>(`/gpus/workloads?${qs}`, signal)
+        return fetchJSON<GPUWorkloadsResponse>(`/gpus/workloads?${qs}`, signal, base)
       }),
     enabled: options?.enabled ?? true,
     staleTime: 10_000,
     refetchInterval: 30_000,
-    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === base ? prev : undefined),
+    placeholderData: (prev, prevQuery) =>
+      prevQuery?.queryKey[2] === base && prevQuery?.queryKey[3] === nsKey ? prev : undefined,
     retry: shouldRetryRadarQuery,
   })
 }

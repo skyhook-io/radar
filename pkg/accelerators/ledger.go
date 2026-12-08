@@ -420,6 +420,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	provableNodes := 0
 	observedGPUNodes := 0
 	unprovableNodes := 0
+	hasPartialNodePhysical := false
 	hasUnmappedDRASupply := false
 
 	// 1. Classify readable Nodes + compute physical GPU inventory once per node.
@@ -469,9 +470,14 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		if nodeHasGPU {
 			gpuNodeNames[node.Name] = true
 			observedGPUNodes++
-			if phys, ok := NodePhysicalGPUs(node); ok {
+			if phys, exact, provable := nodePhysicalGPUs(node); provable {
 				provablePhysical += phys
-				provableNodes++
+				if exact {
+					provableNodes++
+				} else {
+					unprovableNodes++
+					hasPartialNodePhysical = true
+				}
 			} else {
 				unprovableNodes++
 			}
@@ -711,7 +717,12 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	model.Discovered = hasGPU
 
 	// Physical GPU inventory certainty. Omit node tallies when Nodes are
-	// unreadable so denied clusters never serialize zero GPU nodes.
+	// unreadable so denied clusters never serialize zero GPU nodes. Never claim
+	// exact zero or exact totals when ResourceSlices are unreadable/syncing or
+	// when any GPU node has uncounted/partial vendor cards.
+	draSupplyComplete := in.ResourceSlicesState == "" ||
+		in.ResourceSlicesState == SourceFull ||
+		in.ResourceSlicesState == SourceNotInstalled
 	if nodesReadable {
 		p := provableNodes
 		o := observedGPUNodes
@@ -722,22 +733,25 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	case !nodesReadable:
 		model.PhysicalInventory.Total = UnknownCount()
 	case observedGPUNodes == 0 && !hasUnmappedDRASupply:
-		if in.NodesState == SourceFull {
+		if in.NodesState == SourceFull && draSupplyComplete {
 			model.PhysicalInventory.Total = ExactCount(0)
 		} else {
 			model.PhysicalInventory.Total = LowerBoundCount(0)
 		}
-	case provableNodes == 0:
+	case provableNodes == 0 && !hasPartialNodePhysical:
 		model.PhysicalInventory.Total = UnknownCount()
-	case unprovableNodes == 0 && !hasUnmappedDRASupply && in.NodesState == SourceFull:
+	case unprovableNodes == 0 && !hasPartialNodePhysical && !hasUnmappedDRASupply && in.NodesState == SourceFull && draSupplyComplete:
 		model.PhysicalInventory.Total = ExactCount(provablePhysical)
 	default:
 		model.PhysicalInventory.Total = LowerBoundCount(provablePhysical)
 	}
 
 	// 6. Match active Radar Issues to GPU nodes, GPU pods, and resolved root
-	// GPU workloads using group-qualified subject keys.
+	// GPU workloads using group-qualified subject keys, deduplicating by
+	// canonical issue ID so multi-pod failures never consume all 5 preview slots
+	// or produce duplicate React keys.
 	nodeIssues := map[string][]AttentionItem{}
+	nodeIssueSeen := map[string]map[string]struct{}{}
 	classIssueCounts := map[string]int{}
 	seenClassIssue := map[string]struct{}{}
 	countClassIssue := func(cid, issID string) {
@@ -751,33 +765,59 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		seenClassIssue[k] = struct{}{}
 		classIssueCounts[cid]++
 	}
-	matchedAttention := make([]AttentionItem, 0)
+	matchedByID := map[string]AttentionItem{}
+	matchedOrder := make([]string, 0)
+	recordMatched := func(iss AttentionItem) {
+		key := iss.ID
+		if key == "" {
+			key = SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name) + "/" + iss.Reason
+		}
+		if prev, exists := matchedByID[key]; exists {
+			// Keep higher-severity or device-categorized representative.
+			if severityRank(iss.Severity) < severityRank(prev.Severity) ||
+				(severityRank(iss.Severity) == severityRank(prev.Severity) && iss.Category == AttentionDevice && prev.Category != AttentionDevice) {
+				matchedByID[key] = iss
+			}
+			return
+		}
+		matchedByID[key] = iss
+		matchedOrder = append(matchedOrder, key)
+	}
 	for _, iss := range in.Issues {
-		matched := false
 		subKey := SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name)
 		if iss.Group == "" && iss.Kind == "Node" && iss.Namespace == "" && gpuNodeNames[iss.Name] {
-			matched = true
 			iss.Category = AttentionDevice
 			for cid := range nodeClassSets[iss.Name] {
 				countClassIssue(cid, iss.ID)
 			}
-			nodeIssues[iss.Name] = append(nodeIssues[iss.Name], iss)
-			model.DeviceAttentionCount++
+			if nodeIssueSeen[iss.Name] == nil {
+				nodeIssueSeen[iss.Name] = map[string]struct{}{}
+			}
+			if _, dup := nodeIssueSeen[iss.Name][iss.ID]; !dup {
+				nodeIssueSeen[iss.Name][iss.ID] = struct{}{}
+				nodeIssues[iss.Name] = append(nodeIssues[iss.Name], iss)
+			}
+			recordMatched(iss)
 		} else if iss.Group == "" && iss.Kind == "Pod" && gpuPodKeys[subKey] {
-			matched = true
 			iss.Category = AttentionWorkload
 			if cid := gpuPodClass[subKey]; cid != "" {
 				countClassIssue(cid, iss.ID)
 			}
-			model.WorkloadAttentionCount++
+			recordMatched(iss)
 		} else if in.WorkloadSubjects[subKey] {
-			matched = true
 			iss.Category = AttentionWorkload
+			recordMatched(iss)
+		}
+	}
+	matchedAttention := make([]AttentionItem, 0, len(matchedOrder))
+	for _, key := range matchedOrder {
+		iss := matchedByID[key]
+		if iss.Category == AttentionDevice {
+			model.DeviceAttentionCount++
+		} else {
 			model.WorkloadAttentionCount++
 		}
-		if matched {
-			matchedAttention = append(matchedAttention, iss)
-		}
+		matchedAttention = append(matchedAttention, iss)
 	}
 	sort.Slice(matchedAttention, func(i, j int) bool {
 		si, sj := severityRank(matchedAttention[i].Severity), severityRank(matchedAttention[j].Severity)

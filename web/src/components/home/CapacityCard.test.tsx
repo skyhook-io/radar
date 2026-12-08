@@ -180,6 +180,37 @@ describe("CapacityCard", () => {
     expect(html).not.toContain("NodePools");
   });
 
+  it("labels mixed GPU and non-GPU accelerator keys as Accelerators instead of GPUs", () => {
+    mockKarpenterState = "not_detected";
+    const html = renderCard({
+      ...overview({
+        poolCount: undefined,
+        claimCount: undefined,
+        managers: [],
+        nodeCount: 2,
+        pendingPodCount: 0,
+        clusterScheduling: {
+          allocatable: {
+            resources: {
+              cpu: "64",
+              memory: "256Gi",
+              "nvidia.com/gpu": "4",
+              "google.com/tpu": "4",
+            },
+            certainty: "exact",
+            granularity: "aggregate_not_binpacked",
+            asOf: generatedAt,
+            sources: ["nodes.status.allocatable"],
+          },
+        },
+      }),
+      state: "not_detected",
+    });
+    expect(html).toContain("Accelerators");
+    expect(html).toContain("2 keys");
+    expect(html).not.toContain(">GPUs<");
+  });
+
   it("renders an omitted NodePool count as unavailable, never zero", () => {
     // The server omits poolCount when NodePools were not observed.
     const html = renderCard(overview({ poolCount: undefined }));

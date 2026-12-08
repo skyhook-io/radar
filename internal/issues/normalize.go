@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"time"
 
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/resourceid"
@@ -159,10 +161,27 @@ func fromProblem(p k8s.Detection, now time.Time, source Source) Issue {
 		}
 		reason = "RBACForbidden"
 	}
+	var diagSource *Ref
+	if p.DiagnosisSource != nil && (cause != "" || action != "" || hazard != "" || actionPrimary != "" || actionSecondaryTitle != "" || len(actionSecondary) > 0) {
+		if gv, err := schema.ParseGroupVersion(p.DiagnosisSource.APIVersion); err == nil {
+			ref := Ref{
+				Group:     gv.Group,
+				Kind:      p.DiagnosisSource.Kind,
+				Namespace: p.DiagnosisSource.Namespace,
+				Name:      p.DiagnosisSource.Name,
+			}
+			diagSource = &ref
+		} else {
+			// Unparseable APIVersion cannot be authorized at read time; strip now.
+			cause, action, hazard = "", "", ""
+			actionPrimary, actionSecondaryTitle, actionSecondary = "", "", nil
+		}
+	}
 	iss := Issue{
 		RequiredReads:        p.RequiredReads,
 		Degraded:             p.Degraded,
 		ExpectedWhenVerified: p.ExpectedWhenVerified,
+		DiagnosisSource:      diagSource,
 		Severity:             sev,
 		Source:               source,
 		Kind:                 p.Kind,

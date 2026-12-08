@@ -1,3 +1,4 @@
+import { useNavigate } from 'react-router-dom'
 import { ArrowRight, ExternalLink } from 'lucide-react'
 import {
   Badge,
@@ -60,6 +61,7 @@ export function GPUOverview({
   inspected,
 }: GPUOverviewProps) {
   const navigate = useWorkspaceNavigate()
+  const routerNavigate = useNavigate()
   const capacityDisabled = useIsFeatureDisabled('capacity')
   const canOpenCapacity = data.capacityAccessible && !capacityDisabled
   const nodesDenied = data.coverage.nodes?.state === 'denied'
@@ -220,7 +222,10 @@ export function GPUOverview({
           type="button"
           onClick={(e) => {
             e.stopPropagation()
-            navigate(
+            // Attention is cluster-wide, so navigate directly with the issue's
+            // own namespace (or none for cluster-scoped Nodes) instead of
+            // inheriting the GPU Workloads Namespace Picker via useWorkspaceNavigate.
+            routerNavigate(
               issuesPathForSubject(
                 {
                   kind: row.kind,
@@ -228,7 +233,7 @@ export function GPUOverview({
                   namespace: row.namespace ?? '',
                   name: row.name,
                 },
-                namespaces.length > 0 ? namespaces.join(',') : undefined,
+                row.namespace || undefined,
               ),
             )
           }}
@@ -309,7 +314,7 @@ export function GPUOverview({
             data.attentionTotal > data.attention.length ? (
               <button
                 type="button"
-                onClick={() => navigate('/issues')}
+                onClick={() => routerNavigate('/issues')}
                 className="inline-flex items-center gap-1 text-accent hover:underline"
               >
                 <span>
