@@ -1,6 +1,7 @@
 package gpuadvisory
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -90,6 +91,7 @@ func TestEvaluate(t *testing.T) {
 		{name: "scope unprovable", telemetry: TelemetryScopeUnprovable, samples: window(0), want: ReasonScopeUnprovable},
 		{name: "exporter absent", telemetry: TelemetryExporterAbsent, samples: window(0), want: ReasonExporterAbsent},
 		{name: "no series for target", telemetry: TelemetryNoSeriesForTarget, samples: window(0), want: ReasonNoSeriesForTarget},
+		{name: "unrecognized telemetry state", telemetry: "something_new", samples: window(0), want: ReasonTelemetryUnknown},
 
 		{name: "serving workload", serving: true, samples: window(0), want: ReasonServing},
 
@@ -113,6 +115,16 @@ func TestEvaluate(t *testing.T) {
 		{name: "migrated to another node", samples: editBefore(window(0), 3*time.Hour, func(s *Sample) { s.Node = "gpu-node-2" }), want: ReasonMigrated},
 		{name: "sharing changed mid-window", samples: editBefore(window(0), 3*time.Hour, sharing(accelerators.SharingTimeSliced)), want: ReasonSharingChanged},
 		{name: "MIG turned off mid-window", samples: editBefore(window(0), 3*time.Hour, func(s *Sample) { s.MIG = true }), want: ReasonSharingChanged},
+		{name: "compute-missing reading still breaks sharing continuity", samples: edit(window(0), 3*time.Hour, func(s *Sample) {
+			if s.Timestamp.Equal(now.Add(-3 * time.Hour)) {
+				s.GraphicsActivityPercent = nil
+				s.SharingMode = accelerators.SharingTimeSliced
+			}
+		}), want: ReasonSharingChanged},
+		{name: "compute-missing newest reading from another Pod", samples: append(window(0), Sample{
+			Timestamp: now, PodUID: "uid-next", Provenance: ProvenanceUIDVerified,
+			SharingMode: accelerators.SharingExclusive, DeviceUUID: "GPU-aaaa", Node: "gpu-node-1",
+		}), want: ReasonPodRecreated},
 		{name: "reset just inside the gap tolerance still fires", samples: editBefore(window(0), Window-MaxSampleGap, func(s *Sample) { s.PodUID = "uid-previous" })},
 
 		{name: "window too short (young Pod)", samples: drop(window(0), func(s Sample) bool { return s.Timestamp.After(now.Add(-6 * time.Hour)) }), want: ReasonWindowIncomplete},
@@ -126,6 +138,21 @@ func TestEvaluate(t *testing.T) {
 				s.GraphicsActivityPercent = nil
 			}
 		}), want: ReasonSampleGap},
+		{name: "NaN values are missing, not 0%", samples: edit(window(0), 5*time.Hour, func(s *Sample) {
+			if s.Timestamp.Before(now.Add(-4 * time.Hour)) {
+				s.GraphicsActivityPercent = ptr(math.NaN())
+			}
+		}), want: ReasonSampleGap},
+		{name: "sparsely sampled busy stretch still counts by time", samples: drop(
+			edit(window(0), 3*time.Hour, func(s *Sample) {
+				if s.Timestamp.Before(now.Add(-time.Hour)) {
+					s.GraphicsActivityPercent = ptr(80.0)
+				}
+			}),
+			func(s Sample) bool {
+				busy := !s.Timestamp.Before(now.Add(-3*time.Hour)) && s.Timestamp.Before(now.Add(-time.Hour))
+				return !busy || s.Timestamp.Minute()%10 == 0
+			}), want: ReasonActive},
 		{name: "gap at the maximum is tolerated", samples: drop(window(0), func(s Sample) bool {
 			return !s.Timestamp.After(now.Add(-5*time.Hour)) || !s.Timestamp.Before(now.Add(-5*time.Hour+MaxSampleGap))
 		})},

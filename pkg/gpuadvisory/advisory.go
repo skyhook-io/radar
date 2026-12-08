@@ -12,6 +12,7 @@
 package gpuadvisory
 
 import (
+	"cmp"
 	"math"
 	"slices"
 	"time"
@@ -111,6 +112,9 @@ const (
 	ReasonScopeUnprovable       Reason = Reason(TelemetryScopeUnprovable)
 	ReasonExporterAbsent        Reason = Reason(TelemetryExporterAbsent)
 	ReasonNoSeriesForTarget     Reason = Reason(TelemetryNoSeriesForTarget)
+	// ReasonTelemetryUnknown means Input.Telemetry was empty or not one of
+	// the engine's states.
+	ReasonTelemetryUnknown Reason = "telemetry_unknown"
 
 	ReasonServing Reason = "serving"
 	ReasonStale   Reason = "stale"
@@ -153,8 +157,13 @@ type Decision struct {
 
 // Evaluate decides the advisory for one Pod.
 func Evaluate(in Input) Decision {
-	if in.Telemetry != TelemetryAvailable {
+	switch in.Telemetry {
+	case TelemetryAvailable:
+	case TelemetryPrometheusUnavailable, TelemetryQueryFailed, TelemetryAccessDenied,
+		TelemetryScopeUnprovable, TelemetryExporterAbsent, TelemetryNoSeriesForTarget:
 		return suppress(Reason(in.Telemetry))
+	default:
+		return suppress(ReasonTelemetryUnknown)
 	}
 	if in.Serving {
 		return suppress(ReasonServing)
@@ -163,38 +172,51 @@ func Evaluate(in Input) Decision {
 	windowStart := in.Now.Add(-Window)
 	var samples []Sample
 	for _, s := range in.Samples {
-		if s.GraphicsActivityPercent != nil && !s.Timestamp.Before(windowStart) && !s.Timestamp.After(in.Now) {
+		if !s.Timestamp.Before(windowStart) && !s.Timestamp.After(in.Now) {
 			samples = append(samples, s)
 		}
 	}
-	if len(samples) == 0 {
-		return suppress(ReasonWindowIncomplete)
-	}
 	slices.SortFunc(samples, func(a, b Sample) int { return a.Timestamp.Compare(b.Timestamp) })
 
-	latest := samples[len(samples)-1]
+	// Identity and sharing continuity use every observation, measured or not:
+	// a framebuffer-only reading still shows who held which device.
+	var measured []Sample
+	for _, s := range samples {
+		if measuredActivity(s) {
+			measured = append(measured, s)
+		}
+	}
+	if len(measured) == 0 {
+		return suppress(ReasonWindowIncomplete)
+	}
+	latest := measured[len(measured)-1]
 	if in.Now.Sub(latest.Timestamp) > MaxSampleAge {
 		return suppress(ReasonStale)
 	}
-	if r := sharingReason(latest); r != "" {
+	newest := samples[len(samples)-1]
+	if r := sharingReason(newest); r != "" {
 		return suppress(r)
 	}
-	if r := attributionReason(latest, in.LivePodUID); r != "" {
+	if r := attributionReason(newest, in.LivePodUID); r != "" {
 		return suppress(r)
 	}
 
 	start := len(samples) - 1
 	var breakReason Reason
 	for start > 0 {
-		prev := samples[start-1]
-		if breakReason = segmentBreak(prev, latest, in.LivePodUID); breakReason != "" {
+		if breakReason = segmentBreak(samples[start-1], newest, in.LivePodUID); breakReason != "" {
 			break
 		}
 		start--
 	}
-	segment := samples[start:]
+	var segment []Sample
+	for _, s := range samples[start:] {
+		if measuredActivity(s) {
+			segment = append(segment, s)
+		}
+	}
 
-	if segment[0].Timestamp.Sub(windowStart) > MaxSampleGap {
+	if len(segment) == 0 || segment[0].Timestamp.Sub(windowStart) > MaxSampleGap {
 		if breakReason != "" {
 			return suppress(breakReason)
 		}
@@ -206,12 +228,7 @@ func Evaluate(in Input) Decision {
 		}
 	}
 
-	values := make([]float64, len(segment))
-	for i, s := range segment {
-		values[i] = *s.GraphicsActivityPercent
-	}
-	slices.Sort(values)
-	p95 := percentile(values, 0.95)
+	p95 := percentile(segment, in.Now, 0.95)
 	if p95 >= ActivityThresholdPercent {
 		return suppress(ReasonActive)
 	}
@@ -219,10 +236,14 @@ func Evaluate(in Input) Decision {
 		Fire:          true,
 		WindowStart:   segment[0].Timestamp,
 		WindowEnd:     latest.Timestamp,
-		P50Percent:    percentile(values, 0.50),
+		P50Percent:    percentile(segment, in.Now, 0.50),
 		P95Percent:    p95,
 		VRAMUsedBytes: latest.VRAMUsedBytes,
 	}
+}
+
+func measuredActivity(s Sample) bool {
+	return s.GraphicsActivityPercent != nil && !math.IsNaN(*s.GraphicsActivityPercent)
 }
 
 func suppress(r Reason) Decision {
@@ -284,8 +305,29 @@ func segmentBreak(prev, latest Sample, livePodUID string) Reason {
 	return ""
 }
 
-// percentile uses the nearest-rank method on ascending values.
-func percentile(sorted []float64, p float64) float64 {
-	rank := int(math.Ceil(p * float64(len(sorted))))
-	return sorted[max(rank, 1)-1]
+// percentile is a time-weighted nearest rank over samples sorted by time: each
+// reading holds until the next one (the last until end). Weighting by time
+// keeps a busy stretch with sparse samples from vanishing behind densely
+// sampled quiet ones.
+func percentile(samples []Sample, end time.Time, p float64) float64 {
+	type point struct{ value, weight float64 }
+	points := make([]point, len(samples))
+	var total float64
+	for i, s := range samples {
+		next := end
+		if i+1 < len(samples) {
+			next = samples[i+1].Timestamp
+		}
+		points[i] = point{*s.GraphicsActivityPercent, next.Sub(s.Timestamp).Seconds()}
+		total += points[i].weight
+	}
+	slices.SortFunc(points, func(a, b point) int { return cmp.Compare(a.value, b.value) })
+	var cum float64
+	for _, pt := range points {
+		cum += pt.weight
+		if cum >= p*total {
+			return pt.value
+		}
+	}
+	return points[len(points)-1].value
 }
