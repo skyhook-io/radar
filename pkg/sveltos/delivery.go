@@ -26,7 +26,7 @@ type TargetDelivery struct {
 	Delivered      bool
 }
 
-// Delivery is the full single-profile delivery evaluation returned by ReadDelivery.
+// Delivery is the full single-profile delivery evaluation returned by ReadDeliveryWithOptions.
 type Delivery struct {
 	SyncMode               string
 	ModeNote               string
@@ -80,22 +80,17 @@ type DeliveryOptions struct {
 	Reports []*unstructured.Unstructured
 }
 
-// ReadDelivery evaluates delivery state, counts, worst/board state, labels, and
-// independent cleanup records for a single ClusterProfile or Profile against
-// the provided ClusterSummaries and uncapped ScopeRead predicate.
+// ReadDeliveryWithOptions evaluates delivery state, counts, worst/board state,
+// labels, and independent cleanup records for a single ClusterProfile or
+// Profile against the provided ClusterSummaries and uncapped ScopeRead
+// predicate, using opts.Registrations to verify cluster readiness and pause
+// state before classifying targets as waiting for a rollout slot.
 //
 // Only ClusterSummaries whose ownerReferences carry profile's exact UID (and
 // match namespace for a namespaced Profile) are joined. When a matched target's
 // namespace is not covered by read, an absent summary reports StateUnknown
 // rather than StateNotStarted or StatePaused. Without Registrations, Radar
 // does not classify targets as waiting because slot eligibility is unproven.
-func ReadDelivery(profile *unstructured.Unstructured, summaries []*unstructured.Unstructured, read ScopeRead) Delivery {
-	return ReadDeliveryWithOptions(profile, summaries, read, DeliveryOptions{})
-}
-
-// ReadDeliveryWithOptions behaves like ReadDelivery and uses opts.Registrations
-// to verify cluster readiness and pause state before classifying targets as
-// waiting for a rollout slot.
 func ReadDeliveryWithOptions(profile *unstructured.Unstructured, summaries []*unstructured.Unstructured, read ScopeRead, opts DeliveryOptions) Delivery {
 	if profile == nil {
 		return Delivery{
@@ -191,6 +186,8 @@ func readDeliveryIndexed(profile *unstructured.Unstructured, owned []*unstructur
 	}
 
 	byTarget := make(map[TargetKey]*unstructured.Unstructured)
+	dryRunRemovals := make(map[TargetKey]*unstructured.Unstructured)
+	dryRunRemovalRefs := make(map[TargetKey]ClusterRef)
 	cleanup := []CleanupRecord{}
 	var hasClusterPausedTarget, hasNonRetriableFailure bool
 
@@ -217,6 +214,17 @@ func readDeliveryIndexed(profile *unstructured.Unstructured, owned []*unstructur
 		_, matched := targets[key]
 		unmatched := !targetsNotEvaluated && !matched
 		cleaning := isSummaryCleaning(s)
+		// In DryRun mode, Sveltos keeps an unmatched ClusterSummary alive (clearing
+		// its refs) so its ClusterReport previews add-on deletions. Keep it in
+		// Targets/Plans rather than misclassifying it as live Cleanup.
+		if unmatched && !cleaning && dryRun && profile.GetDeletionTimestamp() == nil {
+			current := dryRunRemovals[key]
+			if current == nil || compareSummaryPreference(s, current) < 0 {
+				dryRunRemovals[key] = s
+				dryRunRemovalRefs[key] = ref
+			}
+			continue
+		}
 		if unmatched || cleaning {
 			pf := ""
 			if matched {
@@ -242,17 +250,29 @@ func readDeliveryIndexed(profile *unstructured.Unstructured, owned []*unstructur
 		)
 	})
 
+	dryRunRemovalKeys := make([]TargetKey, 0, len(dryRunRemovals))
+	for k := range dryRunRemovals {
+		dryRunRemovalKeys = append(dryRunRemovalKeys, k)
+	}
+	slices.SortFunc(dryRunRemovalKeys, func(a, b TargetKey) int {
+		return cmp.Or(
+			cmp.Compare(a.Namespace, b.Namespace),
+			cmp.Compare(a.Name, b.Name),
+			cmp.Compare(a.Kind, b.Kind),
+		)
+	})
+
 	counts := DeliveryCounts{
-		Total:   len(targetOrder),
+		Total:   len(targetOrder) + len(dryRunRemovalKeys),
 		Cleanup: len(cleanup),
 	}
 	wave := parseRolloutWave(profile)
 	waveSummariesCovered := wave.allUpdatingNamespacesCovered(read)
 	var waitingReason string
 	if wave.waveFull {
-		waitingReason = buildWaitingReason(wave.updating, false, redact)
+		waitingReason = buildWaitingReason(wave.updating, false, false, redact)
 	}
-	rows := make([]TargetDelivery, 0, len(targetOrder))
+	rows := make([]TargetDelivery, 0, len(targetOrder)+len(dryRunRemovalKeys))
 	var lastApplied string
 	var partial, hasDrift bool
 	var driftTargets int
@@ -266,8 +286,13 @@ func readDeliveryIndexed(profile *unstructured.Unstructured, owned []*unstructur
 		summary := byTarget[key]
 		report := reportForTarget(profile, ownedReports, key, ref, summary)
 		pf := profileFailures[key]
-		slotEligible := waveSummariesCovered && nsCovered && targetRegistrationEligible(regs[normalizeTargetKey(key)], summary)
-		td := evaluateTarget(profile, profileSpec, dependsOn, &wave, waitingReason, slotEligible, dryRun, paused, ref, summary, report, pf, read, redact)
+		reg := regs[normalizeTargetKey(key)]
+		slotEligible := waveSummariesCovered && nsCovered && targetRegistrationEligible(reg, summary)
+		rolloutUnverified, rolloutUnverifiedReason := checkRolloutUnverified(&wave, key, summary, reg, nsCovered, waveSummariesCovered)
+		if rolloutUnverified {
+			partial = true
+		}
+		td := evaluateTarget(profile, profileSpec, dependsOn, &wave, waitingReason, slotEligible, rolloutUnverified, rolloutUnverifiedReason, dryRun, paused, false, ref, summary, report, pf, read, redact)
 		if td.Detail.State != StateCleanup {
 			incrementStateCount(&counts, td.Detail.State)
 		}
@@ -276,6 +301,18 @@ func readDeliveryIndexed(profile *unstructured.Unstructured, owned []*unstructur
 			if !td.Detail.DriftReconciled {
 				driftTargets++
 			}
+		}
+		lastApplied = latestTimestamp(lastApplied, td.Detail.LastApplied)
+		rows = append(rows, td)
+	}
+	for _, key := range dryRunRemovalKeys {
+		ref := dryRunRemovalRefs[key]
+		summary := dryRunRemovals[key]
+		report := reportForTarget(profile, ownedReports, key, ref, summary)
+		specCopy := nestedMap(summary.Object, "spec", "clusterProfileSpec")
+		td := evaluateTarget(profile, specCopy, dependsOn, nil, "", false, false, "", dryRun, paused, true, ref, summary, report, "", read, redact)
+		if td.Detail.State != StateCleanup {
+			incrementStateCount(&counts, td.Detail.State)
 		}
 		lastApplied = latestTimestamp(lastApplied, td.Detail.LastApplied)
 		rows = append(rows, td)
@@ -293,15 +330,21 @@ func readDeliveryIndexed(profile *unstructured.Unstructured, owned []*unstructur
 
 	var rolloutHaltedBy []ClusterRef
 	if counts.Waiting > 0 && len(wave.updatingSet) > 0 && waveSummariesCovered {
-		var failingWave []ClusterRef
+		var haltedWave []ClusterRef
+		var hasFailed, hasConflict bool
 		for _, r := range rows {
-			if r.Detail.State == StateFailed && wave.updatingSet[normalizeTargetKey(r.Detail.Ref.Key())] {
-				failingWave = append(failingWave, r.Detail.Ref)
+			if (r.Detail.State == StateFailed || r.Detail.State == StateConflict) && wave.updatingSet[normalizeTargetKey(r.Detail.Ref.Key())] {
+				haltedWave = append(haltedWave, r.Detail.Ref)
+				if r.Detail.State == StateFailed {
+					hasFailed = true
+				} else {
+					hasConflict = true
+				}
 			}
 		}
-		if len(failingWave) == len(wave.updatingSet) {
-			rolloutHaltedBy = failingWave
-			haltedReason := buildWaitingReason(rolloutHaltedBy, true, redact)
+		if len(haltedWave) == len(wave.updatingSet) {
+			rolloutHaltedBy = haltedWave
+			haltedReason := buildWaitingReason(rolloutHaltedBy, true, hasConflict && !hasFailed, redact)
 			for i := range rows {
 				if rows[i].Detail.State == StateWaiting {
 					rows[i].Detail.Reason = haltedReason
@@ -352,6 +395,40 @@ func readDeliveryIndexed(profile *unstructured.Unstructured, owned []*unstructur
 	}
 }
 
+// checkRolloutUnverified reports whether a target outside an active full
+// rollout wave could be waiting for a rollout slot, but Radar lacked either
+// active-wave summary coverage or the target's cluster registration to verify it.
+func checkRolloutUnverified(
+	wave *rolloutWave,
+	key TargetKey,
+	summary, reg *unstructured.Unstructured,
+	nsCovered, waveSummariesCovered bool,
+) (bool, string) {
+	if wave == nil || !wave.waveFull || wave.profilePaused || !nsCovered {
+		return false, ""
+	}
+	if wave.syncMode == "OneTime" && summary != nil {
+		return false, ""
+	}
+	normKey := normalizeTargetKey(key)
+	if wave.updatingSet[normKey] || wave.updatedSet[normKey] {
+		return false, ""
+	}
+	if summary != nil && IsPaused(summary) {
+		return false, ""
+	}
+	if reg != nil && !targetRegistrationEligible(reg, summary) {
+		return false, ""
+	}
+	if !waveSummariesCovered {
+		return true, "active rollout wave summaries unreadable"
+	}
+	if reg == nil {
+		return true, "cluster registration unreadable"
+	}
+	return false, ""
+}
+
 func evaluateTarget(
 	profile *unstructured.Unstructured,
 	profileSpec map[string]any,
@@ -359,7 +436,9 @@ func evaluateTarget(
 	wave *rolloutWave,
 	waitingReason string,
 	slotEligible bool,
-	profileDryRun, profilePaused bool,
+	rolloutUnverified bool,
+	rolloutUnverifiedReason string,
+	profileDryRun, profilePaused, dryRunRemoval bool,
 	ref ClusterRef,
 	summary *unstructured.Unstructured,
 	report *unstructured.Unstructured,
@@ -371,11 +450,12 @@ func evaluateTarget(
 	targetDryRun := profileDryRun || summaryDryRun
 
 	effective, featureDetails := evaluateFeatures(profileSpec, summary, targetDryRun, redact)
+	pendingFeatures := extractPendingFeatures(summary, redact)
 	// Release status badges reflect the summary snapshot's recorded syncMode,
 	// while target classification uses the combined profile/summary dry-run state.
 	helmDetails, conflicts := evaluateHelmReleases(summary, effective, summaryDryRun, redact)
 	var planConflicts []planConflict
-	if profileDryRun && summaryDryRun && report != nil && !planSpecMismatch(profile, summary) {
+	if profileDryRun && summaryDryRun && report != nil && !dryRunRemoval && !planSpecMismatch(profile, summary) {
 		planConflicts = extractPlanConflicts(report)
 	}
 	hasConflicts := len(conflicts) > 0 || len(planConflicts) > 0
@@ -387,6 +467,8 @@ func evaluateTarget(
 			absence = StateUnknown
 		case profilePaused:
 			absence = StatePaused
+		case rolloutUnverified:
+			absence = StateUnknown
 		default:
 			absence = StateNotStarted
 		}
@@ -399,16 +481,36 @@ func evaluateTarget(
 	cleaning := isSummaryCleaning(summary)
 
 	var position RolloutPosition
-	if !profilePaused && wave != nil {
+	if wave != nil {
 		position = wave.position(ref.Key(), summary, slotEligible)
 	}
 
+	summaryPaused := summary != nil && IsPaused(summary)
+	pausedPending := summaryPaused && (len(pendingFeatures) > 0 || !hasReportedFeature(effective))
+
 	failed := isTargetFailed(profileFailure, summaryFailure, effective, helmDetails, conflicts)
-	state := classifyTargetState(failed, hasConflicts, targetDryRun, position, absence, cleaning, effective)
+	if failed || hasConflicts || cleaning {
+		rolloutUnverified = false
+		rolloutUnverifiedReason = ""
+	}
+	state := classifyTargetState(failed, hasConflicts, targetDryRun, pausedPending, position, absence, cleaning, effective)
 
 	var rawDeps string
+	var summarySuspension, clusterPausedReason, summaryModeNote, summaryStopMatchingBehavior string
+	var summaryRef *ObjectRef
 	if summary != nil {
 		rawDeps = strings.TrimSpace(nestedString(summary.Object, "status", "dependencies"))
+		summaryRef = &ObjectRef{
+			Namespace: summary.GetNamespace(),
+			Name:      summary.GetName(),
+			UID:       string(summary.GetUID()),
+		}
+		summarySuspension = nestedString(summary.Object, "status", "suspensionReason")
+		if susp, ok := nestedBool(summary.Object, "status", "reconciliationSuspended"); ok && susp && summarySuspension == "Cluster is paused" {
+			clusterPausedReason = summarySuspension
+		}
+		summaryModeNote = ModeNote(nestedString(summary.Object, "spec", "clusterProfileSpec", "syncMode"))
+		summaryStopMatchingBehavior = truncateDiagnostic(nestedString(summary.Object, "spec", "clusterProfileSpec", "stopMatchingBehavior"), maxSpecStringBytes)
 	}
 	deps := meaningfulDependencies(rawDeps)
 	// Use the summary's embedded dependsOn snapshot (what Sveltos checks) when
@@ -416,7 +518,7 @@ func evaluateTarget(
 	evalDependsOn := summaryDependsOn(summary, dependsOn)
 	blockers := dependencyBlockers(deps, evalDependsOn)
 
-	reason := buildTargetReason(state, absence, summary != nil, profileFailure, summaryFailure, rawDeps, waitingReason, effective, helmDetails, conflicts, planConflicts, redact)
+	reason := buildTargetReason(state, absence, summary != nil, dryRunRemoval, rolloutUnverified, rolloutUnverifiedReason, profileFailure, summaryFailure, summarySuspension, pendingFeatures, rawDeps, waitingReason, effective, helmDetails, conflicts, planConflicts, redact)
 
 	var targetLastApplied string
 	var targetNonRetriable bool
@@ -439,39 +541,24 @@ func evaluateTarget(
 	}
 	driftReconciled := hasDrift && allDriftReconciled
 
-	var summaryRef *ObjectRef
-	var summaryPaused bool
-	var summarySuspension, clusterPausedReason, summaryModeNote, summaryStopMatchingBehavior string
-	if summary != nil {
-		summaryRef = &ObjectRef{
-			Namespace: summary.GetNamespace(),
-			Name:      summary.GetName(),
-			UID:       string(summary.GetUID()),
-		}
-		summaryPaused = IsPaused(summary)
-		summarySuspension = nestedString(summary.Object, "status", "suspensionReason")
-		if susp, ok := nestedBool(summary.Object, "status", "reconciliationSuspended"); ok && susp && summarySuspension == "Cluster is paused" {
-			clusterPausedReason = summarySuspension
-		}
-		summaryModeNote = ModeNote(nestedString(summary.Object, "spec", "clusterProfileSpec", "syncMode"))
-		summaryStopMatchingBehavior = truncateDiagnostic(nestedString(summary.Object, "spec", "clusterProfileSpec", "stopMatchingBehavior"), maxSpecStringBytes)
-	}
-
 	detail := TargetDetail{
 		TargetSummary: TargetSummary{
-			Ref:             ref,
-			State:           state,
-			Cleaning:        cleaning,
-			Reason:          reason,
-			RolloutPosition: position,
-			HasDrift:        hasDrift,
-			DriftReconciled: driftReconciled,
-			LastApplied:     targetLastApplied,
-			SummaryRef:      summaryRef,
-			HelmTargets:     HelmTargets(profile, summary),
+			Ref:                       ref,
+			State:                     state,
+			Cleaning:                  cleaning,
+			Unmatched:                 dryRunRemoval,
+			Reason:                    reason,
+			RolloutPosition:           position,
+			RolloutPositionUnverified: rolloutUnverified,
+			HasDrift:                  hasDrift,
+			DriftReconciled:           driftReconciled,
+			LastApplied:               targetLastApplied,
+			SummaryRef:                summaryRef,
+			HelmTargets:               HelmTargets(profile, summary),
 		},
 		SummaryPaused:          summaryPaused,
 		SummarySuspension:      clipDiagnostic(redact, summarySuspension, MaxDiagnosticBytes),
+		PendingFeatures:        pendingFeatures,
 		HasNonRetriableFailure: targetNonRetriable,
 		ClusterPausedReason:    clipDiagnostic(redact, clusterPausedReason, MaxDiagnosticBytes),
 		ModeNote:               summaryModeNote,
@@ -507,13 +594,16 @@ func evaluateCleanupRecord(
 	targetDryRun := profileDryRun || summaryDryRun
 
 	effective, _ := evaluateFeatures(profileSpec, summary, targetDryRun, redact)
+	pendingFeatures := extractPendingFeatures(summary, redact)
 	helmDetails, conflicts := evaluateHelmReleases(summary, effective, summaryDryRun, redact)
 	summaryFailure := nestedString(summary.Object, "status", "failureMessage")
+	summarySuspension := nestedString(summary.Object, "status", "suspensionReason")
 	rawDeps := strings.TrimSpace(nestedString(summary.Object, "status", "dependencies"))
 
+	pausedPending := IsPaused(summary) && (len(pendingFeatures) > 0 || !hasReportedFeature(effective))
 	failed := isTargetFailed(profileFailure, summaryFailure, effective, helmDetails, conflicts)
-	state := classifyTargetState(failed, len(conflicts) > 0, targetDryRun, "", "", cleaning, effective)
-	reason := buildTargetReason(state, "", true, profileFailure, summaryFailure, rawDeps, "", effective, helmDetails, conflicts, nil, redact)
+	state := classifyTargetState(failed, len(conflicts) > 0, targetDryRun, pausedPending, "", "", cleaning, effective)
+	reason := buildTargetReason(state, "", true, false, false, "", profileFailure, summaryFailure, summarySuspension, pendingFeatures, rawDeps, "", effective, helmDetails, conflicts, nil, redact)
 
 	return CleanupRecord{
 		Ref: ref,
@@ -551,7 +641,7 @@ func isTargetFailed(profileFailure, summaryFailure string, features []EffectiveF
 	return false
 }
 
-func classifyTargetState(failed, hasConflicts, targetDryRun bool, position RolloutPosition, absence TargetState, cleaning bool, features []EffectiveFeature) TargetState {
+func classifyTargetState(failed, hasConflicts, targetDryRun, pausedPending bool, position RolloutPosition, absence TargetState, cleaning bool, features []EffectiveFeature) TargetState {
 	switch {
 	case failed:
 		return StateFailed
@@ -572,6 +662,8 @@ func classifyTargetState(failed, hasConflicts, targetDryRun bool, position Rollo
 		return StateProvisioning
 	case position == RolloutPrevious:
 		return StatePrevious
+	case pausedPending:
+		return StatePaused
 	case targetDryRun:
 		return StateDryRun
 	case len(features) > 0 && !slices.ContainsFunc(features, func(f EffectiveFeature) bool { return f.DisplayStatus != "Provisioned" }):
@@ -614,7 +706,7 @@ func compareSummaryPreference(a, b *unstructured.Unstructured) int {
 
 // buildWaitingReason formats, redacts, and clips the rollout-slot waiting
 // message once per profile so large waves do not rebuild it per target.
-func buildWaitingReason(updatingWave []ClusterRef, failing bool, redact func(string) string) string {
+func buildWaitingReason(updatingWave []ClusterRef, halted, conflictOnly bool, redact func(string) string) string {
 	if len(updatingWave) == 0 {
 		return ""
 	}
@@ -633,14 +725,21 @@ func buildWaitingReason(updatingWave []ClusterRef, failing bool, redact func(str
 	if first == "" {
 		return ""
 	}
-	if failing && second == "" {
+	if halted && second == "" {
+		if conflictOnly {
+			return clipDiagnostic(redact, "Waiting for a rollout slot: the update on "+first+" has a conflict", MaxDiagnosticBytes)
+		}
 		return clipDiagnostic(redact, "Waiting for a rollout slot: the update on "+first+" is failing", MaxDiagnosticBytes)
 	}
 	prefix := "Waiting for a rollout slot: Sveltos is updating "
 	suffix := ""
-	if failing {
+	if halted {
 		prefix = "Waiting for a rollout slot: updates on "
-		suffix = " are failing"
+		if conflictOnly {
+			suffix = " have conflicts"
+		} else {
+			suffix = " are failing"
+		}
 	}
 	var b strings.Builder
 	b.Grow(min(MaxDiagnosticBytes+64, len(prefix)+len(updatingWave)*16+len(suffix)))
@@ -665,8 +764,11 @@ func buildWaitingReason(updatingWave []ClusterRef, failing bool, redact func(str
 
 func buildTargetReason(
 	state, absence TargetState,
-	hasSummary bool,
-	profileFailure, summaryFailure, rawDeps, waitingReason string,
+	hasSummary, dryRunRemoval, rolloutUnverified bool,
+	rolloutUnverifiedReason string,
+	profileFailure, summaryFailure, summarySuspension string,
+	pendingFeatures []PendingFeature,
+	rawDeps, waitingReason string,
 	features []EffectiveFeature,
 	releases []HelmReleaseDetail,
 	conflicts []rawHelmRelease,
@@ -676,13 +778,16 @@ func buildTargetReason(
 	if state == StateWaiting {
 		return waitingReason
 	}
-	return clipDiagnostic(redact, rawTargetReason(state, absence, hasSummary, profileFailure, summaryFailure, rawDeps, waitingReason, features, releases, conflicts, planConflicts), MaxDiagnosticBytes)
+	return clipDiagnostic(redact, rawTargetReason(state, absence, hasSummary, dryRunRemoval, rolloutUnverified, rolloutUnverifiedReason, profileFailure, summaryFailure, summarySuspension, pendingFeatures, rawDeps, waitingReason, features, releases, conflicts, planConflicts), MaxDiagnosticBytes)
 }
 
 func rawTargetReason(
 	state, absence TargetState,
-	hasSummary bool,
-	profileFailure, summaryFailure, rawDeps, waitingReason string,
+	hasSummary, dryRunRemoval, rolloutUnverified bool,
+	rolloutUnverifiedReason string,
+	profileFailure, summaryFailure, summarySuspension string,
+	pendingFeatures []PendingFeature,
+	rawDeps, waitingReason string,
 	features []EffectiveFeature,
 	releases []HelmReleaseDetail,
 	conflicts []rawHelmRelease,
@@ -728,6 +833,14 @@ func rawTargetReason(
 		return rawDeps
 	case StateWaiting:
 		return waitingReason
+	case StatePaused:
+		if hasSummary {
+			return formatPausedSummaryReason(summarySuspension, pendingFeatures)
+		}
+	case StateDryRun:
+		if dryRunRemoval {
+			return "No longer matches selector; deployed resources would be removed if applied"
+		}
 	}
 	if !hasSummary {
 		switch absence {
@@ -736,13 +849,42 @@ func rawTargetReason(
 		case StatePaused:
 			return "Paused before Sveltos evaluated this cluster"
 		default:
+			if rolloutUnverified {
+				if rolloutUnverifiedReason != "" {
+					return fmt.Sprintf("No ClusterSummary yet; rollout position unverified (%s)", rolloutUnverifiedReason)
+				}
+				return "No ClusterSummary yet; rollout position unverified"
+			}
 			return "Radar could not verify whether this namespace has a ClusterSummary"
 		}
+	}
+	if rolloutUnverified && state == StatePrevious {
+		if rolloutUnverifiedReason != "" {
+			return fmt.Sprintf("Rollout position unverified (%s)", rolloutUnverifiedReason)
+		}
+		return "Rollout position unverified"
 	}
 	if state == StateUnknown {
 		return "Delivery status not reported"
 	}
 	return ""
+}
+
+func formatPausedSummaryReason(suspensionReason string, pending []PendingFeature) string {
+	base := firstNonEmpty(strings.TrimSpace(suspensionReason), "Reconciliation is paused")
+	if len(pending) == 0 {
+		return base + ": delivery not yet applied"
+	}
+	ids := make([]string, 0, len(pending))
+	for _, pf := range pending {
+		if pf.FeatureID != "" {
+			ids = append(ids, pf.FeatureID)
+		}
+	}
+	if len(ids) == 0 {
+		return base + ": undeployed changes pending"
+	}
+	return fmt.Sprintf("%s: pending changes in %s", base, strings.Join(ids, ", "))
 }
 
 func incrementStateCount(counts *DeliveryCounts, state TargetState) {

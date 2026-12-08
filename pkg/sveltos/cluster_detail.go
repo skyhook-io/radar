@@ -346,7 +346,7 @@ func applyClusterRollup(
 	summariesGap := !sumRead.coversNamespace(ns)
 
 	counts := DeliveryCounts{Total: len(entries)}
-	var hasProblem bool
+	var hasProblem, anyRolloutUnverified bool
 	for _, e := range entries {
 		st := e.target.Detail.State
 		if st == StateCleanup {
@@ -357,6 +357,9 @@ func applyClusterRollup(
 		if st == StateFailed || st == StateConflict || st == StateBlocked {
 			hasProblem = true
 		}
+		if e.target.Detail.RolloutPositionUnverified {
+			anyRolloutUnverified = true
+		}
 	}
 	counts.Attention = counts.Failed + counts.Conflict + counts.WouldConflict
 
@@ -365,9 +368,9 @@ func applyClusterRollup(
 	reg.UnevaluatedProfiles = unevaluatedProfiles
 	reg.Counts = &counts
 	reg.HasDeliveryProblem = hasProblem
-	reg.Partial = profilesPartial || (len(entries) > 0 && summariesGap)
+	reg.Partial = profilesPartial || (len(entries) > 0 && (summariesGap || anyRolloutUnverified))
 	if len(entries) > 0 {
-		reg.DeliveryLabel = buildClusterDeliveryLabel(counts, profilesPartial || summariesGap)
+		reg.DeliveryLabel = buildClusterDeliveryLabel(counts, profilesPartial || summariesGap || anyRolloutUnverified)
 	} else if unevaluatedProfiles > 0 {
 		reg.DeliveryLabel = unevaluatedProfilesLabel(unevaluatedProfiles)
 	} else if profilesPartial {
@@ -456,7 +459,7 @@ func compareRegistrationOverview(a, b RegistrationOverview) int {
 
 // BuildClusterDetail constructs the single-cluster detail response with its
 // registration connection verdict, worst-first targeting profiles evaluated via
-// ReadDelivery, per-kind coverage, bounded metadata, and an encoded-byte budget
+// ReadDeliveryWithOptions, per-kind coverage, bounded metadata, and an encoded-byte budget
 // check.
 func BuildClusterDetail(in ClusterDetailInput) (ClusterDetail, error) {
 	detail, _, err := buildClusterDetail(in)
@@ -554,22 +557,23 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 	for _, e := range entries {
 		d := e.target.Detail
 		allTargeting = append(allTargeting, ClusterProfileTargeting{
-			Kind:                 e.profile.GetKind(),
-			Namespace:            e.profile.GetNamespace(),
-			Name:                 e.profile.GetName(),
-			UID:                  string(e.profile.GetUID()),
-			SyncMode:             e.delivery.SyncMode,
-			StopMatchingBehavior: d.StopMatchingBehavior,
-			Paused:               e.delivery.Paused,
-			State:                d.State,
-			Cleaning:             d.Cleaning,
-			RolloutPosition:      d.RolloutPosition,
-			HasDrift:             d.HasDrift,
-			DriftReconciled:      d.DriftReconciled,
-			Reason:               d.Reason,
-			LastApplied:          d.LastApplied,
-			SummaryRef:           d.SummaryRef,
-			ProfileTargetsDigest: e.delivery.TargetsDigest,
+			Kind:                      e.profile.GetKind(),
+			Namespace:                 e.profile.GetNamespace(),
+			Name:                      e.profile.GetName(),
+			UID:                       string(e.profile.GetUID()),
+			SyncMode:                  e.delivery.SyncMode,
+			StopMatchingBehavior:      d.StopMatchingBehavior,
+			Paused:                    e.delivery.Paused,
+			State:                     d.State,
+			Cleaning:                  d.Cleaning,
+			RolloutPosition:           d.RolloutPosition,
+			RolloutPositionUnverified: d.RolloutPositionUnverified,
+			HasDrift:                  d.HasDrift,
+			DriftReconciled:           d.DriftReconciled,
+			Reason:                    d.Reason,
+			LastApplied:               d.LastApplied,
+			SummaryRef:                d.SummaryRef,
+			ProfileTargetsDigest:      e.delivery.TargetsDigest,
 		})
 	}
 
@@ -587,8 +591,6 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 			in.Profiles,
 			in.ClusterSets,
 			in.Sets,
-			nil,
-			nil,
 		)
 		siblingVisits = targetIdx.siblingVisits
 	}
@@ -853,8 +855,6 @@ func packClusterDetail(
 	probe.ProfilesTruncated = true
 	if includeNonTargeting {
 		probe.NonTargeting = []NonTargetingProfile{}
-		probe.NonTargetingTruncated = true
-		probe.NonTargetingOmitted = ntTotal
 		if ntStart+1 < ntTotal {
 			probe.HasMore = true
 			next := ntTotal
@@ -914,12 +914,10 @@ func packClusterDetail(
 				if bDelta := comma + jsonLen(bounded); used+bDelta <= budget {
 					packedNT = append(packedNT, bounded)
 					used += bDelta
-					detail.NonTargetingTruncated = true
 					detail.Partial = true
 					continue
 				}
 			}
-			detail.NonTargetingTruncated = true
 			detail.Partial = true
 			if len(packedNT) == 0 {
 				omitted = 1
@@ -927,7 +925,6 @@ func packClusterDetail(
 			break
 		}
 		detail.NonTargeting = packedNT
-		detail.NonTargetingOmitted = omitted
 		if next := ntStart + len(packedNT) + omitted; next < ntTotal {
 			detail.HasMore = true
 			detail.NextOffset = &next

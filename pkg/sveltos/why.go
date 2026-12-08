@@ -1,7 +1,6 @@
 package sveltos
 
 import (
-	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -47,17 +46,15 @@ type compactTargetingOutcome struct {
 // and registration eligibility once for a single target cluster so evaluating
 // many profiles stays O(profiles + edges + sets) rather than O(profiles^2).
 type clusterTargetingIndex struct {
-	cluster               ClusterRef
-	key                   TargetKey
-	clusterLabel          string
-	registration          *unstructured.Unstructured
-	regLabels             map[string]string
-	eligibilityChecks     []TargetingCheck
-	eligibilityOutcome    TargetingVerdict
-	clusterPaused         bool
-	disconnected          bool
-	capiOnboardAnnotation *string
-	autoDeploy            *bool
+	cluster            ClusterRef
+	key                TargetKey
+	clusterLabel       string
+	registration       *unstructured.Unstructured
+	regLabels          map[string]string
+	eligibilityChecks  []TargetingCheck
+	eligibilityOutcome TargetingVerdict
+	clusterPaused      bool
+	disconnected       bool
 
 	setPresent        map[setLookupKey]bool
 	setSelected       map[setLookupKey]bool
@@ -70,8 +67,6 @@ func newClusterTargetingIndex(
 	registration *unstructured.Unstructured,
 	clusterProfiles, profiles []*unstructured.Unstructured,
 	clusterSets, sets []*unstructured.Unstructured,
-	autoDeploy *bool,
-	capiOnboardAnnotation *string,
 ) *clusterTargetingIndex {
 	if cluster.Group == "" {
 		cluster.Group = normalizeTargetKey(cluster.Key()).Group
@@ -82,22 +77,20 @@ func newClusterTargetingIndex(
 		clusterLabel = cluster.Namespace + "/" + cluster.Name
 	}
 
-	eligChecks, eligOutcome := buildEligibilityChecks(registration, capiOnboardAnnotation)
+	eligChecks, eligOutcome := buildEligibilityChecks(registration)
 
 	idx := &clusterTargetingIndex{
-		cluster:               cluster,
-		key:                   key,
-		clusterLabel:          clusterLabel,
-		registration:          registration,
-		eligibilityChecks:     eligChecks,
-		eligibilityOutcome:    eligOutcome,
-		clusterPaused:         isClusterPaused(registration),
-		disconnected:          isSveltosClusterObject(registration) && ReadRegistrationConnection(registration).Disconnected,
-		capiOnboardAnnotation: capiOnboardAnnotation,
-		autoDeploy:            autoDeploy,
-		setPresent:            make(map[setLookupKey]bool, len(clusterSets)+len(sets)),
-		setSelected:           make(map[setLookupKey]bool),
-		smallestDependent:     make(map[profileDepKey]string),
+		cluster:            cluster,
+		key:                key,
+		clusterLabel:       clusterLabel,
+		registration:       registration,
+		eligibilityChecks:  eligChecks,
+		eligibilityOutcome: eligOutcome,
+		clusterPaused:      isClusterPaused(registration),
+		disconnected:       isSveltosClusterObject(registration) && ReadRegistrationConnection(registration).Disconnected,
+		setPresent:         make(map[setLookupKey]bool, len(clusterSets)+len(sets)),
+		setSelected:        make(map[setLookupKey]bool),
+		smallestDependent:  make(map[profileDepKey]string),
 	}
 	if registration != nil {
 		idx.regLabels = registration.GetLabels()
@@ -159,50 +152,14 @@ func newClusterTargetingIndex(
 	return idx
 }
 
-func buildEligibilityChecks(reg *unstructured.Unstructured, capiOnboardAnnotation *string) ([]TargetingCheck, TargetingVerdict) {
+func buildEligibilityChecks(reg *unstructured.Unstructured) ([]TargetingCheck, TargetingVerdict) {
 	eligVerdict, eligText := registrationSelectorEligibility(reg)
 	checks := []TargetingCheck{{
 		Result: eligVerdict,
 		Kind:   "eligibility",
 		Text:   eligText,
 	}}
-	if reg != nil && reg.GetDeletionTimestamp() == nil && isCAPIClusterObject(reg) {
-		switch {
-		case capiOnboardAnnotation == nil:
-			checks = append(checks, TargetingCheck{
-				Result: VerdictUnknown,
-				Kind:   "eligibility",
-				Text:   "Sveltos’ Cluster API onboarding setting is unreadable",
-			})
-		case *capiOnboardAnnotation != "":
-			annKey := *capiOnboardAnnotation
-			if _, present := reg.GetAnnotations()[annKey]; present {
-				checks = append(checks, TargetingCheck{
-					Result: VerdictMatch,
-					Kind:   "eligibility",
-					Key:    annKey,
-					Text:   fmt.Sprintf("Cluster has onboarding annotation %s", annKey),
-				})
-			} else {
-				checks = append(checks, TargetingCheck{
-					Result: VerdictNoMatch,
-					Kind:   "eligibility",
-					Key:    annKey,
-					Text:   fmt.Sprintf("Cluster lacks onboarding annotation %s", annKey),
-				})
-			}
-		}
-	}
-	outcome := VerdictMatch
-	for _, c := range checks {
-		if c.Result == VerdictNoMatch {
-			return checks, VerdictNoMatch
-		}
-		if c.Result == VerdictUnknown {
-			outcome = VerdictUnknown
-		}
-	}
-	return checks, outcome
+	return checks, eligVerdict
 }
 
 // ExplainTargeting evaluates why a ClusterProfile or Profile does or does not
@@ -243,8 +200,6 @@ func ExplainTargeting(in TargetingInput) TargetExplanation {
 		ps,
 		csets,
 		nsets,
-		in.AutoDeployDependencies,
-		in.CAPIOnboardAnnotation,
 	)
 
 	namespaced := in.Profile.GetKind() == "Profile"
@@ -560,6 +515,23 @@ func (idx *clusterTargetingIndex) explainFull(
 	disagreement := decisive.Result != VerdictUnknown &&
 		recorded != RecordedNotEvaluated &&
 		string(decisive.Result) != string(recorded)
+
+	if disagreement && decisive.Result == VerdictMatch && recorded == RecordedNoMatch {
+		if decisive.Kind == "selector" && isCAPIClusterObject(idx.registration) {
+			checks = append(checks, redactCheck(TargetingCheck{
+				Result: VerdictUnknown,
+				Kind:   "eligibility",
+				Text:   "If addon-controller runs with --capi-onboard-annotation, this Cluster API cluster may lack that annotation",
+			}))
+		}
+		if decisive.Kind == "dependsOn" {
+			checks = append(checks, redactCheck(TargetingCheck{
+				Result: VerdictUnknown,
+				Kind:   "dependsOn",
+				Text:   "If addon-controller runs with --auto-deploy-dependencies=false, dependencies are not auto-targeted",
+			}))
+		}
+	}
 
 	return TargetExplanation{
 		Ref:           idx.cluster,
@@ -920,16 +892,9 @@ func (idx *clusterTargetingIndex) evaluateSetRefsFull(profile *unstructured.Unst
 func (idx *clusterTargetingIndex) evaluateDependentCompact(profile *unstructured.Unstructured, profileNS string, siblingScopeRead bool) TargetingVerdict {
 	dk := profileDepKey{kind: profile.GetKind(), namespace: profileNS, name: profile.GetName()}
 	if idx.smallestDependent[dk] != "" {
-		switch {
-		case idx.autoDeploy == nil:
-			return VerdictUnknown
-		case *idx.autoDeploy:
-			return VerdictMatch
-		default:
-			return VerdictNoMatch
-		}
+		return VerdictMatch
 	}
-	if !siblingScopeRead && (idx.autoDeploy == nil || *idx.autoDeploy) {
+	if !siblingScopeRead {
 		return VerdictUnknown
 	}
 	return VerdictNoMatch
@@ -938,27 +903,14 @@ func (idx *clusterTargetingIndex) evaluateDependentCompact(profile *unstructured
 func (idx *clusterTargetingIndex) evaluateDependentFull(profile *unstructured.Unstructured, profileNS string, siblingScopeRead, couldDecide bool) []TargetingCheck {
 	dk := profileDepKey{kind: profile.GetKind(), namespace: profileNS, name: profile.GetName()}
 	if dependentName := idx.smallestDependent[dk]; dependentName != "" {
-		var res TargetingVerdict
-		var suffix string
-		switch {
-		case idx.autoDeploy == nil:
-			res = VerdictUnknown
-			suffix = "Radar couldn’t read the automatic dependency deployment setting"
-		case *idx.autoDeploy:
-			res = VerdictMatch
-			suffix = "automatic dependency deployment is enabled"
-		default:
-			res = VerdictNoMatch
-			suffix = "automatic dependency deployment is disabled"
-		}
 		return []TargetingCheck{{
-			Result: res,
+			Result: VerdictMatch,
 			Kind:   "dependsOn",
 			Ref:    dependentName,
-			Text:   fmt.Sprintf("%s depends on this profile and targets this cluster · %s", dependentName, suffix),
+			Text:   fmt.Sprintf("%s depends on this profile and targets this cluster · automatic dependency deployment is enabled by default", dependentName),
 		}}
 	}
-	if couldDecide && !siblingScopeRead && (idx.autoDeploy == nil || *idx.autoDeploy) {
+	if couldDecide && !siblingScopeRead {
 		siblingKind := "ClusterProfiles"
 		if profile.GetKind() == "Profile" {
 			siblingKind = fmt.Sprintf("Profiles in %s", profileNS)
@@ -972,16 +924,8 @@ func (idx *clusterTargetingIndex) evaluateDependentFull(profile *unstructured.Un
 	return nil
 }
 
-// nonTargetingRank orders non-targeting explanations worst-surprise first:
+// nonTargetingRankCompact orders non-targeting explanations worst-surprise first:
 // disagreements first, then unknown, then un-evaluated matches, then no-match.
-func nonTargetingRank(e TargetExplanation) int {
-	return nonTargetingRankCompact(compactTargetingOutcome{
-		verdict:      e.Verdict,
-		recorded:     e.Recorded,
-		disagreement: e.Disagreement,
-	})
-}
-
 func nonTargetingRankCompact(c compactTargetingOutcome) int {
 	if c.disagreement {
 		return 0
@@ -994,13 +938,4 @@ func nonTargetingRankCompact(c compactTargetingOutcome) int {
 	default:
 		return 3
 	}
-}
-
-func compareNonTargetingProfile(a, b NonTargetingProfile) int {
-	return cmp.Or(
-		cmp.Compare(nonTargetingRank(a.Explanation), nonTargetingRank(b.Explanation)),
-		cmp.Compare(a.Name, b.Name),
-		cmp.Compare(a.Kind, b.Kind),
-		cmp.Compare(a.Namespace, b.Namespace),
-	)
 }

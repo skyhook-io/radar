@@ -187,7 +187,6 @@ export type {
   SveltosClusterConnectionSummary,
   SveltosResourceFacts,
   SveltosManagerMatch,
-  SveltosManagersResponse,
   ParsedSveltosTargetParam,
 } from './sveltos-display'
 export { SveltosTargetList, SveltosTargetBadge, type SveltosTargetListProps } from './SveltosTargetList'

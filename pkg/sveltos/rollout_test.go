@@ -57,9 +57,9 @@ func TestComputeRolloutPosition_LiveEKSFixture(t *testing.T) {
 				continue
 			}
 			clusterName := nestedString(s.Object, "spec", "clusterName")
-			got := ComputeRolloutPosition(owner, spokeRef(clusterName), s)
+			got := parseRolloutWave(owner).position(spokeRef(clusterName).Key(), s, true)
 			if got != RolloutCurrent {
-				t.Errorf("%s (%s): ComputeRolloutPosition = %q, want %q", s.GetName(), owner.GetName(), got, RolloutCurrent)
+				t.Errorf("%s (%s): rollout position = %q, want %q", s.GetName(), owner.GetName(), got, RolloutCurrent)
 			}
 			checked++
 		}
@@ -72,18 +72,18 @@ func TestComputeRolloutPosition_LiveEKSFixture(t *testing.T) {
 		edge := findByName(t, cps, "edge")
 		_ = unstructured.SetNestedField(edge.Object, int64(150), "spec", "tier")
 		sum := findSummaryFor(summaries, edge, "spoke-a")
-		if got := ComputeRolloutPosition(edge, spokeRef("spoke-a"), sum); got != RolloutPrevious {
-			t.Fatalf("ComputeRolloutPosition = %q, want %q", got, RolloutPrevious)
+		if got := parseRolloutWave(edge).position(spokeRef("spoke-a").Key(), sum, true); got != RolloutPrevious {
+			t.Fatalf("rollout position = %q, want %q", got, RolloutPrevious)
 		}
 	})
 
 	t.Run("cluster outside active wave reads waiting", func(t *testing.T) {
 		canary := findByName(t, cps, "canary-config")
-		if got := ComputeRolloutPosition(canary, spokeRef("spoke-b"), findSummaryFor(summaries, canary, "spoke-b")); got != RolloutWaiting {
-			t.Fatalf("spoke-b ComputeRolloutPosition = %q, want %q", got, RolloutWaiting)
+		if got := parseRolloutWave(canary).position(spokeRef("spoke-b").Key(), findSummaryFor(summaries, canary, "spoke-b"), true); got != RolloutWaiting {
+			t.Fatalf("spoke-b rollout position = %q, want %q", got, RolloutWaiting)
 		}
-		if got := ComputeRolloutPosition(canary, spokeRef("spoke-a"), findSummaryFor(summaries, canary, "spoke-a")); got != RolloutCurrent {
-			t.Fatalf("spoke-a ComputeRolloutPosition = %q, want %q", got, RolloutCurrent)
+		if got := parseRolloutWave(canary).position(spokeRef("spoke-a").Key(), findSummaryFor(summaries, canary, "spoke-a"), true); got != RolloutCurrent {
+			t.Fatalf("spoke-a rollout position = %q, want %q", got, RolloutCurrent)
 		}
 	})
 
@@ -114,7 +114,7 @@ func TestComputeRolloutPosition_LiveEKSFixture(t *testing.T) {
 					map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-b"},
 					map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-c"},
 				}, "status", "matchingClusters")
-				got := ComputeRolloutPosition(canary, spokeRef("spoke-b"), findSummaryFor(summaries, canary, "spoke-b"))
+				got := parseRolloutWave(canary).position(spokeRef("spoke-b").Key(), findSummaryFor(summaries, canary, "spoke-b"), true)
 				if got != tc.want {
 					t.Fatalf("maxUpdate=%v: got %q, want %q", tc.maxUpdate, got, tc.want)
 				}
@@ -128,10 +128,10 @@ func TestComputeRolloutPosition_LiveEKSFixture(t *testing.T) {
 		_ = unstructured.SetNestedField(sum.Object, "OneTime", "spec", "clusterProfileSpec", "syncMode")
 		_ = unstructured.SetNestedField(edge.Object, "OneTime", "spec", "syncMode")
 		_ = unstructured.SetNestedField(edge.Object, int64(150), "spec", "tier")
-		if got := ComputeRolloutPosition(edge, spokeRef("spoke-a"), sum); got != "" {
-			t.Fatalf("OneTime ComputeRolloutPosition = %q, want empty", got)
+		if got := parseRolloutWave(edge).position(spokeRef("spoke-a").Key(), sum, true); got != "" {
+			t.Fatalf("OneTime rollout position = %q, want empty", got)
 		}
-		d := ReadDelivery(edge, []*unstructured.Unstructured{sum}, ScopeReadFromCoverage(fleetCoverage()))
+		d := ReadDeliveryWithOptions(edge, []*unstructured.Unstructured{sum}, ScopeReadFromCoverage(fleetCoverage()), DeliveryOptions{})
 		for _, td := range d.Targets {
 			if td.Detail.Ref.Name == "spoke-a" && td.Detail.State != StateDelivered {
 				t.Fatalf("OneTime spoke-a state = %q, want delivered", td.Detail.State)
@@ -145,7 +145,7 @@ func TestComputeRolloutPosition_LiveEKSFixture(t *testing.T) {
 		_ = unstructured.SetNestedField(edge.Object, float64(100), "spec", "tier")
 		_ = unstructured.SetNestedField(sum.Object, int64(100), "spec", "clusterProfileSpec", "tier")
 		_ = unstructured.SetNestedMap(sum.Object, map[string]any{}, "spec", "clusterProfileSpec", "extraEmpty")
-		if got := ComputeRolloutPosition(edge, spokeRef("spoke-a"), sum); got != RolloutCurrent {
+		if got := parseRolloutWave(edge).position(spokeRef("spoke-a").Key(), sum, true); got != RolloutCurrent {
 			t.Fatalf("normalized float/empty comparison = %q, want current", got)
 		}
 	})
@@ -555,7 +555,7 @@ func TestFeatureDrift(t *testing.T) {
 
 	t.Run("platform-guardrails reports reconciled drift and podinfo has none", func(t *testing.T) {
 		pg := findByName(t, cps, "platform-guardrails")
-		d := ReadDelivery(pg, summaries, fleetRead)
+		d := ReadDeliveryWithOptions(pg, summaries, fleetRead, DeliveryOptions{})
 		if !d.HasDrift || d.DriftTargets != 0 {
 			t.Fatalf("platform-guardrails drift: hasDrift=%v driftTargets=%d", d.HasDrift, d.DriftTargets)
 		}
@@ -582,7 +582,7 @@ func TestFeatureDrift(t *testing.T) {
 		}
 
 		podinfo := findByName(t, cps, "podinfo")
-		dp := ReadDelivery(podinfo, summaries, fleetRead)
+		dp := ReadDeliveryWithOptions(podinfo, summaries, fleetRead, DeliveryOptions{})
 		if dp.HasDrift || dp.DriftTargets != 0 {
 			t.Fatalf("podinfo should not have drift: hasDrift=%v driftTargets=%d", dp.HasDrift, dp.DriftTargets)
 		}
@@ -593,7 +593,7 @@ func TestFeatureDrift(t *testing.T) {
 		sum := findSummaryFor(summaries, pg, "spoke-a")
 		fs := nestedSlice(sum.Object, "status", "featureSummaries")
 		fs[0].(map[string]any)["status"] = "Failed"
-		d := ReadDelivery(pg, []*unstructured.Unstructured{sum}, fleetRead)
+		d := ReadDeliveryWithOptions(pg, []*unstructured.Unstructured{sum}, fleetRead, DeliveryOptions{})
 		if !d.HasDrift || d.DriftTargets != 1 {
 			t.Fatalf("unreconciled drift: hasDrift=%v driftTargets=%d", d.HasDrift, d.DriftTargets)
 		}
@@ -618,7 +618,7 @@ func TestFeatureDrift(t *testing.T) {
 				},
 			},
 		}
-		drift := extractFeatureDrift(f)
+		drift := extractFeatureDrift(f, false)
 		if drift == nil || !drift.Reconciled || !drift.Truncated || len(drift.Latest) != 2 || len(drift.Other) != 1 || drift.OtherLabel != "Earlier" {
 			t.Fatalf("drift = %+v", drift)
 		}
@@ -626,7 +626,7 @@ func TestFeatureDrift(t *testing.T) {
 		f["driftHistory"].(map[string]any)["resources"] = []any{
 			map[string]any{"kind": "ConfigMap", "namespace": "fleet", "name": "later", "detectedTime": "2026-12-06T09:52:00Z"},
 		}
-		drift2 := extractFeatureDrift(f)
+		drift2 := extractFeatureDrift(f, false)
 		if drift2 == nil || len(drift2.Latest) != 0 || len(drift2.Other) != 1 || drift2.OtherLabel != "Other detections" {
 			t.Fatalf("drift2 = %+v", drift2)
 		}

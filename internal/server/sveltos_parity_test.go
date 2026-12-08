@@ -1658,7 +1658,7 @@ func assertClusterContextMatchesREST(t *testing.T, label string, got *resourceco
 	if !reflect.DeepEqual(got.Coverage, want.Coverage) {
 		t.Fatalf("%s coverage mismatch:\n got=%+v\nwant=%+v", label, got.Coverage, want.Coverage)
 	}
-	if !want.HasMore && !want.NonTargetingTruncated && !got.TargetingDisagreementsTruncated {
+	if !want.HasMore && !want.Partial && !got.TargetingDisagreementsTruncated {
 		var wantUnrecDisagreements []sveltos.NonTargetingProfile
 		for _, nt := range want.NonTargeting {
 			if nt.Explanation.Disagreement {
@@ -1794,7 +1794,7 @@ func TestSveltosEvidencePlanRedactionAndMCPParity(t *testing.T) {
 			"featureSummaries": []any{
 				map[string]any{
 					"featureID":       "Resources",
-					"status":          "Provisioned",
+					"status":          "Provisioning",
 					"lastAppliedTime": "2026-12-06T10:00:00Z",
 					"driftHistory": map[string]any{
 						"lastDetectedTime": "2026-12-06T10:05:00Z",

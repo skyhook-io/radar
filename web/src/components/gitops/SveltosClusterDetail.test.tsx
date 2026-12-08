@@ -831,8 +831,6 @@ it('shows budget-omitted wording with working Show more instead of zero profiles
         return {
           nonTargeting: [],
           nonTargetingTotal: 3,
-          nonTargetingOmitted: 1,
-          nonTargetingTruncated: true,
           offset: 0,
           limit: 50,
           nextOffset: 1,

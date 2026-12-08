@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -175,17 +174,6 @@ func ResolveAppliedForProfile(config, profile *unstructured.Unstructured) (*Appl
 	return nil, AppliedStateNoProfileGroup
 }
 
-// ReadAppliedForProfile returns the applied resources and Helm charts recorded
-// for profile in config, or nil when config is absent, has no entry for
-// profile, or records a different owner UID.
-func ReadAppliedForProfile(config, profile *unstructured.Unstructured) *AppliedGroup {
-	grp, state := ResolveAppliedForProfile(config, profile)
-	if state != AppliedStateRecorded {
-		return nil
-	}
-	return grp
-}
-
 func extractAppliedFeatures(features []any) ([]AppliedResource, []AppliedChart) {
 	var resources []AppliedResource
 	var charts []AppliedChart
@@ -303,14 +291,14 @@ func compareReportPreference(a, b *unstructured.Unstructured, canonicalName stri
 		}
 		return 1
 	}
-	ta := reportLastUpdatedTime(a)
-	tb := reportLastUpdatedTime(b)
+	ta, aOK := parseTimestamp(formatObjectTimestamp(a, "creationTimestamp"))
+	tb, bOK := parseTimestamp(formatObjectTimestamp(b, "creationTimestamp"))
 	switch {
-	case !ta.IsZero() && tb.IsZero():
+	case aOK && !bOK:
 		return -1
-	case ta.IsZero() && !tb.IsZero():
+	case !aOK && bOK:
 		return 1
-	case !ta.IsZero() && !tb.IsZero() && !ta.Equal(tb):
+	case aOK && bOK && !ta.Equal(tb):
 		if ta.After(tb) {
 			return -1
 		}
@@ -467,17 +455,6 @@ func formatPlanConflictReason(conflicts []planConflict) string {
 	return fmt.Sprintf("%s and %d more would conflict with another profile", first, len(conflicts)-1)
 }
 
-// ReadPlan parses a redacted Sveltos ClusterReport against profile and optional
-// target/summary context at full detail level, returning the full untruncated
-// Plan with its canonical SHA-256 Hash computed over the full content before
-// any truncation.
-//
-// As defense-in-depth, any unredacted unified diff on a core Secret or Helm
-// release report is withheld in the returned entry rather than emitted as diff.
-func ReadPlan(profile, report *unstructured.Unstructured, target *ClusterRef, summary *unstructured.Unstructured) Plan {
-	return ReadPlanWithDetail(profile, report, target, summary, PlanDetailFull, nil)
-}
-
 // ReadPlanOptions configures dry-run plan parsing in ReadPlanWithOptions.
 type ReadPlanOptions struct {
 	Detail               PlanDetailLevel
@@ -485,30 +462,15 @@ type ReadPlanOptions struct {
 	Redact               func(string) string
 }
 
-// ReadPlanWithDetail parses a Sveltos ClusterReport at the caller's authorized
-// detail level. PlanDetailStructure retains only entry structure (source,
-// action, group, kind, namespace, name, version) and withholds all diffs and
-// free-form messages so structure-only readers neither read nor distinguish
-// report messages via plan hashes. PlanDetailFull withholds Secret and
-// Helm-values diffs and passes remaining diffs and messages through redact.
-func ReadPlanWithDetail(
-	profile, report *unstructured.Unstructured,
-	target *ClusterRef,
-	summary *unstructured.Unstructured,
-	detail PlanDetailLevel,
-	redact func(string) string,
-) Plan {
-	return ReadPlanWithOptions(profile, report, target, summary, ReadPlanOptions{
-		Detail: detail,
-		Redact: redact,
-	})
-}
-
 // ReadPlanWithOptions parses a Sveltos ClusterReport with explicit detail
-// level, secret-source withholding, and redaction. When WithholdSecretSource
-// is true at PlanDetailFull, every non-empty diff and Sveltos message is
-// collapsed to a uniform withheld marker so plan hashes cannot distinguish
-// withheld contents.
+// level, secret-source withholding, and redaction. PlanDetailStructure retains
+// only entry structure (source, action, group, kind, namespace, name, version)
+// and withholds all diffs and free-form messages so structure-only readers
+// neither read nor distinguish report messages via plan hashes. PlanDetailFull
+// withholds Secret and Helm-values diffs and passes remaining diffs and
+// messages through opts.Redact. When WithholdSecretSource is true at
+// PlanDetailFull, every non-empty diff and Sveltos message is collapsed to a
+// uniform withheld marker so plan hashes cannot distinguish withheld contents.
 func ReadPlanWithOptions(
 	profile, report *unstructured.Unstructured,
 	target *ClusterRef,
@@ -525,7 +487,13 @@ func ReadPlanWithOptions(
 	if profile != nil {
 		profileSpec = nestedMap(profile.Object, "spec")
 	}
-	configured := configuredFeatureIDs(profileSpec)
+	dryRunRemoval := isDryRunRemovalPreviewSummary(profile, summary)
+	var configured []string
+	if dryRunRemoval {
+		configured = configuredFeatureIDs(nestedMap(summary.Object, "spec", "clusterProfileSpec"))
+	} else {
+		configured = configuredFeatureIDs(profileSpec)
+	}
 
 	var status map[string]any
 	if isClusterReportObject(report) {
@@ -624,9 +592,14 @@ func ReadPlanWithOptions(
 		}
 	}
 
-	var previous, mayPredate bool
+	var previous bool
 	if len(entries) > 0 {
-		previous, mayPredate = planStaleness(profile, summary, report)
+		if dryRunRemoval {
+			specCopy := nestedMap(summary.Object, "spec", "clusterProfileSpec")
+			previous = specCopy != nil && (nestedString(specCopy, "syncMode") != "DryRun" || len(configuredFeatureIDs(specCopy)) > 0)
+		} else {
+			previous = planSpecMismatch(profile, summary)
+		}
 	}
 
 	var failed []string
@@ -651,113 +624,55 @@ func ReadPlanWithOptions(
 	}
 
 	plan := Plan{
-		Detail:            detail,
-		Pending:           pending,
-		Entries:           entries,
-		EntriesTotal:      len(entries),
-		Changes:           changes,
-		Previous:          previous,
-		MayPredateProfile: mayPredate,
-		Failed:            failed,
-		HasWithheld:       hasWithheld,
+		Detail:       detail,
+		Pending:      pending,
+		Entries:      entries,
+		EntriesTotal: len(entries),
+		Changes:      changes,
+		Previous:     previous,
+		Failed:       failed,
+		HasWithheld:  hasWithheld,
 	}
 	plan.Summary = formatPlanSummary(plan)
 	plan.Hash = computePlanHash(plan)
 	return plan
 }
 
+// isDryRunRemovalPreviewSummary reports whether summary is a DryRun removal
+// preview kept alive by addon-controller after a selector narrowed (unmatched,
+// non-deleting summary on a non-deleting DryRun profile).
+func isDryRunRemovalPreviewSummary(profile, summary *unstructured.Unstructured) bool {
+	if profile == nil || summary == nil {
+		return false
+	}
+	if nestedString(profile.Object, "spec", "syncMode") != "DryRun" || profile.GetDeletionTimestamp() != nil {
+		return false
+	}
+	if isSummaryCleaning(summary) {
+		return false
+	}
+	if IsPaused(profile) && !hasNonNilField(profile.Object, "status", "matchingClusters") {
+		return false
+	}
+	ref, ok := SummaryTarget(summary)
+	if !ok {
+		return false
+	}
+	key := normalizeTargetKey(ref.Key())
+	for _, m := range extractClusterRefs(nestedSlice(profile.Object, "status", "matchingClusters")) {
+		if normalizeTargetKey(m.Key()) == key {
+			return false
+		}
+	}
+	return true
+}
+
 func planSpecMismatch(profile, summary *unstructured.Unstructured) bool {
 	if profile == nil || summary == nil {
 		return false
 	}
-	profileSpec := nestedMap(profile.Object, "spec")
 	specCopy := nestedMap(summary.Object, "spec", "clusterProfileSpec")
-	return specCopy != nil && !specsEqual(specCopy, profileSpec)
-}
-
-func planStaleness(profile, summary, report *unstructured.Unstructured) (previous, mayPredate bool) {
-	previous = planSpecMismatch(profile, summary)
-	if !previous && profile != nil && isClusterReportObject(report) {
-		mayPredate = planMayPredateProfileChange(profile, report)
-	}
-	return previous, mayPredate
-}
-
-// planMayPredateProfileChange reports whether report cannot be proven current
-// against profile: if the report itself records an observedGeneration matching
-// profile.generation, it proves currency; otherwise, if profile changed after
-// the report's last recorded update time (or profile.generation > 1 with no
-// proving revision on the report), the plan may predate the latest change.
-func planMayPredateProfileChange(profile, report *unstructured.Unstructured) bool {
-	if profile == nil || report == nil {
-		return false
-	}
-	profGen := profile.GetGeneration()
-	if profGen > 0 {
-		if obsGen, ok := nestedInt64(report.Object, "status", "observedGeneration"); ok && obsGen >= profGen {
-			return false
-		}
-		if obsGen, ok := nestedInt64(report.Object, "status", "profileGeneration"); ok && obsGen >= profGen {
-			return false
-		}
-	}
-	profChanged := profileLastChangedTime(profile)
-	repUpdated := reportLastUpdatedTime(report)
-	if !profChanged.IsZero() && !repUpdated.IsZero() && profChanged.After(repUpdated) {
-		return true
-	}
-	return profGen > 1
-}
-
-func profileLastChangedTime(profile *unstructured.Unstructured) time.Time {
-	latest := profile.GetCreationTimestamp().Time
-	for _, mf := range profile.GetManagedFields() {
-		if mf.Subresource != "" || mf.Time == nil {
-			continue
-		}
-		if mf.Time.Time.After(latest) {
-			latest = mf.Time.Time
-		}
-	}
-	if ts, ok := parseTimestamp(nestedString(profile.Object, "status", "lastUpdateTime")); ok && ts.After(latest) {
-		latest = ts
-	}
-	return latest
-}
-
-func reportLastUpdatedTime(report *unstructured.Unstructured) time.Time {
-	latest := report.GetCreationTimestamp().Time
-	for _, mf := range report.GetManagedFields() {
-		if mf.Time != nil && mf.Time.Time.After(latest) {
-			latest = mf.Time.Time
-		}
-	}
-	status := nestedMap(report.Object, "status")
-	if ts, ok := parseTimestamp(nestedString(status, "lastUpdateTime")); ok && ts.After(latest) {
-		latest = ts
-	}
-	for _, list := range []string{"resourceReports", "kustomizeResourceReports", "helmResourceReports"} {
-		for _, item := range nestedSlice(status, list) {
-			m, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			res := nestedMap(m, "resource")
-			if ts, ok := parseTimestamp(nestedString(res, "lastAppliedTime")); ok && ts.After(latest) {
-				latest = ts
-			}
-		}
-	}
-	for _, item := range nestedSlice(status, "releaseReports") {
-		m, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		if ts, ok := parseTimestamp(nestedString(m, "lastAppliedTime")); ok && ts.After(latest) {
-			latest = ts
-		}
-	}
-	return latest
+	return specCopy != nil && !profileSpecMatches(profile, specCopy)
 }
 
 func applyPlanMessage(entry *PlanEntry, message string, isCoreSecret, isRelease, withholdSecretSource bool, redact func(string) string) {
@@ -843,8 +758,6 @@ func formatPlanSummary(plan Plan) string {
 	parts = append(parts, actions...)
 	if plan.Previous {
 		parts = append(parts, "Computed for the previous profile spec")
-	} else if plan.MayPredateProfile {
-		parts = append(parts, "Plan may predate the latest profile change")
 	}
 	if len(plan.Failed) > 0 {
 		parts = append(parts, fmt.Sprintf("Plan may be partial (%s failed)", strings.Join(plan.Failed, " and ")))
@@ -853,12 +766,11 @@ func formatPlanSummary(plan Plan) string {
 }
 
 type canonicalPlanDigest struct {
-	Detail            PlanDetailLevel `json:"detail,omitempty"`
-	Pending           []string        `json:"pending"`
-	Entries           []PlanEntry     `json:"entries"`
-	Previous          bool            `json:"previous"`
-	MayPredateProfile bool            `json:"mayPredateProfile,omitempty"`
-	Failed            []string        `json:"failed"`
+	Detail   PlanDetailLevel `json:"detail,omitempty"`
+	Pending  []string        `json:"pending"`
+	Entries  []PlanEntry     `json:"entries"`
+	Previous bool            `json:"previous"`
+	Failed   []string        `json:"failed"`
 }
 
 func computePlanHash(plan Plan) string {
@@ -882,26 +794,21 @@ func computePlanHash(plan Plan) string {
 	failed := slices.Clone(plan.Failed)
 	slices.Sort(failed)
 	raw, _ := json.Marshal(canonicalPlanDigest{
-		Detail:            plan.Detail,
-		Pending:           pending,
-		Entries:           entries,
-		Previous:          plan.Previous,
-		MayPredateProfile: plan.MayPredateProfile,
-		Failed:            failed,
+		Detail:   plan.Detail,
+		Pending:  pending,
+		Entries:  entries,
+		Previous: plan.Previous,
+		Failed:   failed,
 	})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
 
-// GroupPlans groups targets strictly by each plan's full pre-truncation
+// groupPlansRedacted groups targets strictly by each plan's full pre-truncation
 // SHA-256 hash so plans differing only past a diff or entry cap never merge.
 // After grouping, it applies MaxPlanEntriesPerTarget, MaxPlanDiffBytes (8 KiB),
 // and totalDiffBudget (default MaxPlanTotalDiffBytes = 256 KiB). The second
 // return value reports whether any entry list or diff was truncated.
-func GroupPlans(items []TargetPlan, totalDiffBudget int) ([]PlanGroup, bool) {
-	return groupPlansRedacted(items, totalDiffBudget, nil)
-}
-
 func groupPlansRedacted(items []TargetPlan, totalDiffBudget int, redact func(string) string) ([]PlanGroup, bool) {
 	if totalDiffBudget <= 0 {
 		totalDiffBudget = MaxPlanTotalDiffBytes

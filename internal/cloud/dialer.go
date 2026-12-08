@@ -85,8 +85,10 @@ func cloudHandshakeHeaders(cfg Config, selfUpgrade bool) http.Header {
 	if apiURL, err := validateAPIServerURL(cfg.APIServerURL); err == nil && apiURL != "" {
 		headers.Set("X-Radar-API-Server-URL", apiURL)
 	}
-	if len(cfg.ClusterCAFingerprints) != 0 {
-		headers.Set("X-Radar-Cluster-CA-Fingerprints", strings.Join(cfg.ClusterCAFingerprints, ","))
+	if cfg.ClusterCAFingerprints != nil {
+		if fps := cfg.ClusterCAFingerprints(); len(fps) != 0 {
+			headers.Set("X-Radar-Cluster-CA-Fingerprints", strings.Join(fps, ","))
+		}
 	}
 	return headers
 }

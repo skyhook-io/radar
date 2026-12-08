@@ -1,0 +1,69 @@
+package sveltos
+
+import (
+	"slices"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+func TestPlanDeliveryEvidenceAndForCluster(t *testing.T) {
+	rolloutCP := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "rollout-app", "uid": "cp-rollout"},
+		"spec":       map[string]any{"syncMode": "Continuous", "maxUpdate": int64(1)},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "canary", "name": "a"},
+				map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "production", "name": "b"},
+			},
+			"updatingClusters": map[string]any{
+				"clusters": []any{
+					map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "canary", "name": "a"},
+				},
+			},
+		},
+	}}
+	dryCP := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "dry-app", "uid": "cp-dry"},
+		"spec":       map[string]any{"syncMode": "DryRun"},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "production", "name": "b"},
+			},
+		},
+	}}
+
+	t.Run("PlanDeliveryEvidence with requestedNS pulls in active-wave summary namespace", func(t *testing.T) {
+		plan := PlanDeliveryEvidence([]*unstructured.Unstructured{rolloutCP, dryCP}, []string{"production"})
+		if plan.SummaryAllNamespaces {
+			t.Fatalf("SummaryAllNamespaces = true, want false")
+		}
+		if !slices.Equal(plan.SummaryNamespaces, []string{"canary", "production"}) {
+			t.Fatalf("SummaryNamespaces = %v, want [canary production]", plan.SummaryNamespaces)
+		}
+		if !slices.Equal(plan.SveltosClusterNamespaces, []string{"production"}) {
+			t.Fatalf("SveltosClusterNamespaces = %v, want [production]", plan.SveltosClusterNamespaces)
+		}
+		if !slices.Equal(plan.DryRunReportNamespaces, []string{"production"}) {
+			t.Fatalf("DryRunReportNamespaces = %v, want [production]", plan.DryRunReportNamespaces)
+		}
+	})
+
+	t.Run("PlanDeliveryEvidenceForCluster includes target namespace and active-wave holder namespaces", func(t *testing.T) {
+		targetB := ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "production", Name: "b"}
+		plan := PlanDeliveryEvidenceForCluster(targetB, []*unstructured.Unstructured{rolloutCP, dryCP})
+		if plan.SummaryAllNamespaces {
+			t.Fatalf("SummaryAllNamespaces = true, want false")
+		}
+		if !slices.Equal(plan.SummaryNamespaces, []string{"canary", "production"}) {
+			t.Fatalf("SummaryNamespaces = %v, want [canary production]", plan.SummaryNamespaces)
+		}
+		if !slices.Equal(plan.DryRunReportNamespaces, []string{"production"}) {
+			t.Fatalf("DryRunReportNamespaces = %v, want [production]", plan.DryRunReportNamespaces)
+		}
+	})
+}

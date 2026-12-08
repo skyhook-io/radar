@@ -48,60 +48,6 @@ func SummaryHasBlockedFeature(summary *unstructured.Unstructured) bool {
 	return false
 }
 
-// SummaryBlockedTransitionTime returns the timestamp Sveltos recorded for
-// entering the blocked state (from status.conditions or blocked feature status
-// transition times). It intentionally never falls back to creationTimestamp so
-// a newly added dependency on an old ClusterSummary gets a fresh grace window.
-func SummaryBlockedTransitionTime(summary *unstructured.Unstructured) (time.Time, bool) {
-	if summary == nil {
-		return time.Time{}, false
-	}
-	var latest time.Time
-	consider := func(ts time.Time) {
-		if !ts.IsZero() && ts.After(latest) {
-			latest = ts
-		}
-	}
-	for _, raw := range nestedSlice(summary.Object, "status", "conditions") {
-		cm, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		condType := strings.ToLower(nestedString(cm, "type"))
-		condStatus := nestedString(cm, "status")
-		reason := strings.ToLower(nestedString(cm, "reason"))
-		msg := strings.ToLower(nestedString(cm, "message"))
-		isBlockedCond := strings.Contains(reason, "blocked") ||
-			strings.Contains(reason, "dependenc") ||
-			(strings.Contains(condType, "dependenc") && condStatus == "False") ||
-			(condStatus == "False" && (strings.Contains(msg, "blocked") || strings.Contains(msg, "dependenc")))
-		if !isBlockedCond {
-			continue
-		}
-		if ts, ok := parseTimestamp(nestedString(cm, "lastTransitionTime")); ok {
-			consider(ts)
-		}
-	}
-	specCopy := nestedMap(summary.Object, "spec", "clusterProfileSpec")
-	dryRun := nestedString(specCopy, "syncMode") == "DryRun"
-	for _, raw := range nestedSlice(summary.Object, "status", "featureSummaries") {
-		fm, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		if EffectiveFeatureState(fm, dryRun).DisplayStatus != "Blocked" {
-			continue
-		}
-		if ts, ok := parseTimestamp(firstNonEmpty(nestedString(fm, "lastTransitionTime"), nestedString(fm, "transitionTime"))); ok {
-			consider(ts)
-		}
-	}
-	if latest.IsZero() {
-		return time.Time{}, false
-	}
-	return latest, true
-}
-
 // TargetBlockedInput feeds EvaluateTargetBlocked.
 type TargetBlockedInput struct {
 	Summary            *unstructured.Unstructured
@@ -109,8 +55,7 @@ type TargetBlockedInput struct {
 	TargetSummaries    []*unstructured.Unstructured
 	TargetReports      []*unstructured.Unstructured
 	TargetSummariesOK  bool
-	// ObservedSince is Radar's first observation of this summary in the Blocked
-	// state, used only when Sveltos recorded no blocked transition timestamp.
+	// ObservedSince is Radar's first observation of this summary in the Blocked state.
 	ObservedSince time.Time
 	Now           time.Time
 	Redact        func(string) string
@@ -120,7 +65,6 @@ type TargetBlockedInput struct {
 type BlockedEvaluation struct {
 	Blocked          bool
 	Onset            time.Time
-	OnsetFromSveltos bool
 	PastGrace        bool
 	DependenciesText string
 	Blockers         []string
@@ -142,10 +86,7 @@ func EvaluateTargetBlocked(in TargetBlockedInput) BlockedEvaluation {
 		return BlockedEvaluation{}
 	}
 
-	onset, fromSveltos := SummaryBlockedTransitionTime(sum)
-	if !fromSveltos {
-		onset = in.ObservedSince
-	}
+	onset := in.ObservedSince
 	pastGrace := !onset.IsZero() && !in.Now.IsZero() && in.Now.Sub(onset) >= TargetBlockedGrace
 
 	rawDeps := strings.TrimSpace(nestedString(sum.Object, "status", "dependencies"))
@@ -167,7 +108,6 @@ func EvaluateTargetBlocked(in TargetBlockedInput) BlockedEvaluation {
 	ev := BlockedEvaluation{
 		Blocked:          true,
 		Onset:            onset,
-		OnsetFromSveltos: fromSveltos,
 		PastGrace:        pastGrace,
 		DependenciesText: depsText,
 		Blockers:         blockers,
@@ -272,13 +212,8 @@ func SummaryOwner(summary *unstructured.Unstructured) (kind, namespace, name, ui
 	return "", "", "", "", false
 }
 
-// EvaluateObjectIssues derives single-object operational findings for
-// SveltosCluster, ClusterSummary, ClusterProfile, and Profile objects.
-func EvaluateObjectIssues(u *unstructured.Unstructured, now time.Time) []ObjectFinding {
-	return EvaluateObjectIssuesRedacted(u, now, nil)
-}
-
-// EvaluateObjectIssuesRedacted behaves like EvaluateObjectIssues and runs
+// EvaluateObjectIssuesRedacted derives single-object operational findings for
+// SveltosCluster, ClusterSummary, ClusterProfile, and Profile objects and runs
 // redact over free-text diagnostic fields before clipping.
 func EvaluateObjectIssuesRedacted(u *unstructured.Unstructured, now time.Time, redact func(string) string) []ObjectFinding {
 	if u == nil {
@@ -464,16 +399,6 @@ func evaluateProfileIssues(u *unstructured.Unstructured, redact func(string) str
 	return out
 }
 
-// EvaluateSummaryPlanIssues derives dry-run plan conflict findings
-// (SveltosWouldConflict) for a dry-run ClusterSummary from its matching
-// ClusterReport. Both the owning profile's current spec.syncMode and the
-// summary's recorded syncMode must be DryRun, and the report must be current
-// against profile. Only report structure (action, kind, namespace, name) is
-// inspected; diffs and messages are ignored.
-func EvaluateSummaryPlanIssues(profile, summary *unstructured.Unstructured, reports []*unstructured.Unstructured) []ObjectFinding {
-	return EvaluateSummaryPlanIssuesIndexed(profile, summary, IndexReports(reports))
-}
-
 // PlanConflictApplicable reports whether a ClusterReport could yield a
 // would-conflict finding for summary: both the owning profile's current spec and
 // the summary are dry run and the summary reflects that spec. Callers use it to
@@ -488,9 +413,12 @@ func PlanConflictApplicable(profile, summary *unstructured.Unstructured) bool {
 	return !planSpecMismatch(profile, summary)
 }
 
-// EvaluateSummaryPlanIssuesIndexed is EvaluateSummaryPlanIssues using a
-// prebuilt ReportIndex so callers scanning many summaries in a namespace index
-// its ClusterReports once.
+// EvaluateSummaryPlanIssuesIndexed derives dry-run plan conflict findings
+// (SveltosWouldConflict) for a dry-run ClusterSummary using a prebuilt
+// ReportIndex. Both the owning profile's current spec.syncMode and the
+// summary's recorded syncMode must be DryRun, and the report must be current
+// against profile. Only report structure (action, kind, namespace, name) is
+// inspected; diffs and messages are ignored.
 func EvaluateSummaryPlanIssuesIndexed(profile, summary *unstructured.Unstructured, reports *ReportIndex) []ObjectFinding {
 	if profile == nil || summary == nil || summary.GetDeletionTimestamp() != nil || reports == nil {
 		return nil

@@ -13,14 +13,13 @@ import {
   type SveltosSummaryDrawerFacts,
 } from '../../gitops/sveltos-display'
 import { SveltosProfileConfigView } from '../../gitops/SveltosProfileConfigView'
+import { SveltosTargetDiagnostics, type SveltosTargetDiagnosticsData } from '../../gitops/SveltosTargetDiagnostics'
 import { ResourceRendererDispatch, diagnoseHealthHint, getResourceStatus } from '../../shared/ResourceRendererDispatch'
 import {
   SveltosClusterRenderer,
   SveltosClusterSummaryRenderer,
   SveltosProfileFacts,
   SveltosProfileRenderer,
-  SveltosSummaryFacts,
-  type SveltosSummaryFactsData,
 } from './SveltosRenderers'
 import {
   SveltosClassifierRenderer,
@@ -30,7 +29,7 @@ import {
 } from './SveltosExtraRenderers'
 import { SveltosTile, SveltosTileGrid } from './SveltosRendererLayout'
 
-const failedInstallFacts: SveltosSummaryFactsData = {
+const failedInstallFacts: SveltosTargetDiagnosticsData = {
   paused: false,
   features: [
     {
@@ -55,7 +54,7 @@ const failedInstallFacts: SveltosSummaryFactsData = {
 
 describe('SveltosRenderers', () => {
   it('suppresses repeated release failure when repeatsFeatureFailure is true and shows derived status', () => {
-    const html = renderToStaticMarkup(<SveltosSummaryFacts facts={failedInstallFacts} />)
+    const html = renderToStaticMarkup(<SveltosTargetDiagnostics facts={failedInstallFacts} />)
 
     expect(html).toContain('Install failed')
     expect(html).not.toContain('Managing')
@@ -65,7 +64,7 @@ describe('SveltosRenderers', () => {
   })
 
   it('keeps distinct release failures when repeatsFeatureFailure is false', () => {
-    const facts: SveltosSummaryFactsData = {
+    const facts: SveltosTargetDiagnosticsData = {
       ...failedInstallFacts,
       helmReleases: [
         {
@@ -87,7 +86,7 @@ describe('SveltosRenderers', () => {
         },
       ],
     }
-    const html = renderToStaticMarkup(<SveltosSummaryFacts facts={facts} />)
+    const html = renderToStaticMarkup(<SveltosTargetDiagnostics facts={facts} />)
 
     expect(html).toContain('Reconciliation failed')
     expect(html).toContain('A separate Helm error')
@@ -95,7 +94,7 @@ describe('SveltosRenderers', () => {
   })
 
   it('renders server-derived retrying feature status and dependency blockers', () => {
-    const facts: SveltosSummaryFactsData = {
+    const facts: SveltosTargetDiagnosticsData = {
       dependencies: 'ClusterProfile podinfo is a dependency and it is not fully deployed yet.',
       dependencyBlockers: ['podinfo'],
       features: [
@@ -109,7 +108,7 @@ describe('SveltosRenderers', () => {
         },
       ],
     }
-    const html = renderToStaticMarkup(<SveltosSummaryFacts facts={facts} onOpenDependency={() => {}} />)
+    const html = renderToStaticMarkup(<SveltosTargetDiagnostics facts={facts} onOpenDependency={() => {}} />)
 
     expect(html).toContain('Failed · retrying')
     expect(html).toContain('namespace &quot;canary-missing-ns&quot; not found')
@@ -118,7 +117,7 @@ describe('SveltosRenderers', () => {
   })
 
   it('omits Dependencies section when Go omitted routine dependency strings', () => {
-    const html = renderToStaticMarkup(<SveltosSummaryFacts facts={failedInstallFacts} />)
+    const html = renderToStaticMarkup(<SveltosTargetDiagnostics facts={failedInstallFacts} />)
     expect(html).not.toContain('Dependencies')
   })
 
@@ -299,7 +298,7 @@ describe('SveltosRenderers', () => {
 
   it('renders inline feature drift summary with earlier detections and unreconciled status', () => {
     const html = renderToStaticMarkup(
-      <SveltosSummaryFacts
+      <SveltosTargetDiagnostics
         facts={{
           features: [
             {
@@ -556,7 +555,7 @@ describe('SveltosRenderers', () => {
   it('drops an optimistic-concurrency conflict beside another failure on a ClusterSummary', () => {
     const conflictMsg = 'Operation cannot be fulfilled on clustersummaries.config.projectsveltos.io "podinfo": the object has been modified; please apply your changes to the latest version and try again'
     const htmlWithFeatureFailure = renderToStaticMarkup(
-      <SveltosSummaryFacts
+      <SveltosTargetDiagnostics
         facts={{
           profileFailure: conflictMsg,
           features: [
@@ -577,7 +576,7 @@ describe('SveltosRenderers', () => {
 
     // When it is the only failure, it stays prominent.
     const htmlOnlyConflict = renderToStaticMarkup(
-      <SveltosSummaryFacts
+      <SveltosTargetDiagnostics
         facts={{
           profileFailure: conflictMsg,
           features: [{ featureID: 'Helm', status: 'Provisioned' }],

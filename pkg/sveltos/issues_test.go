@@ -17,7 +17,7 @@ func TestEffectiveFeatureStateDryRunBenignRetry(t *testing.T) {
 		"consecutiveFailures": int64(3),
 		"failureMessage":      DryRunMessage,
 	}, true)
-	if benignRetry.Failing || benignRetry.Retrying || !benignRetry.BenignDryRun || benignRetry.DisplayStatus != "Dry run" {
+	if benignRetry.Failing || benignRetry.Retrying || benignRetry.DisplayStatus != "Dry run" {
 		t.Fatalf("benign DryRun retry = %+v", benignRetry)
 	}
 
@@ -26,7 +26,7 @@ func TestEffectiveFeatureStateDryRunBenignRetry(t *testing.T) {
 		"status":         "FailedNonRetriable",
 		"failureMessage": DryRunMessage,
 	}, true)
-	if benignNonRetriable.Failing || benignNonRetriable.Retrying || benignNonRetriable.NonRetriable || !benignNonRetriable.BenignDryRun || benignNonRetriable.DisplayStatus != "Dry run" || benignNonRetriable.FailureMessage != "" {
+	if benignNonRetriable.Failing || benignNonRetriable.Retrying || benignNonRetriable.NonRetriable || benignNonRetriable.DisplayStatus != "Dry run" || benignNonRetriable.FailureMessage != "" {
 		t.Fatalf("benign DryRun FailedNonRetriable = %+v", benignNonRetriable)
 	}
 
@@ -35,7 +35,7 @@ func TestEffectiveFeatureStateDryRunBenignRetry(t *testing.T) {
 		"status":         "FailedNonRetriable",
 		"failureMessage": "cannot manage chart",
 	}, true)
-	if !realNonRetriable.Failing || !realNonRetriable.NonRetriable || realNonRetriable.BenignDryRun {
+	if !realNonRetriable.Failing || !realNonRetriable.NonRetriable {
 		t.Fatalf("real DryRun FailedNonRetriable = %+v", realNonRetriable)
 	}
 
@@ -45,7 +45,7 @@ func TestEffectiveFeatureStateDryRunBenignRetry(t *testing.T) {
 		"consecutiveFailures": int64(3),
 		"failureMessage":      "chart version not found",
 	}, true)
-	if !realRetry.Failing || !realRetry.Retrying || realRetry.BenignDryRun || realRetry.DisplayStatus != "Failed · retrying" {
+	if !realRetry.Failing || !realRetry.Retrying || realRetry.DisplayStatus != "Failed · retrying" {
 		t.Fatalf("real DryRun retry = %+v", realRetry)
 	}
 }
@@ -65,19 +65,19 @@ func TestEvaluateObjectIssuesClusterNotReadyGrace(t *testing.T) {
 		return u
 	}
 
-	if got := EvaluateObjectIssues(mkCluster(30*time.Second, map[string]any{"ready": false}), now); len(got) != 0 {
+	if got := EvaluateObjectIssuesRedacted(mkCluster(30*time.Second, map[string]any{"ready": false}), now, nil); len(got) != 0 {
 		t.Fatalf("within 60s grace should suppress SveltosClusterNotReady, got %+v", got)
 	}
-	if got := EvaluateObjectIssues(mkCluster(60*time.Second, map[string]any{"ready": false}), now); len(got) != 1 || got[0].Reason != "SveltosClusterNotReady" {
+	if got := EvaluateObjectIssuesRedacted(mkCluster(60*time.Second, map[string]any{"ready": false}), now, nil); len(got) != 1 || got[0].Reason != "SveltosClusterNotReady" {
 		t.Fatalf("at 60s should emit SveltosClusterNotReady, got %+v", got)
 	}
-	if got := EvaluateObjectIssues(mkCluster(2*time.Minute, map[string]any{"ready": false, "connectionStatus": "Down"}), now); len(got) != 1 || got[0].Reason != "SveltosConnectionDown" {
+	if got := EvaluateObjectIssuesRedacted(mkCluster(2*time.Minute, map[string]any{"ready": false, "connectionStatus": "Down"}), now, nil); len(got) != 1 || got[0].Reason != "SveltosConnectionDown" {
 		t.Fatalf("Down takes precedence over NotReady, got %+v", got)
 	}
-	if got := EvaluateObjectIssues(mkCluster(10*time.Second, map[string]any{"ready": false, "failureMessage": "dial failed"}), now); len(got) != 1 || got[0].Reason != "SveltosClusterFailure" {
+	if got := EvaluateObjectIssuesRedacted(mkCluster(10*time.Second, map[string]any{"ready": false, "failureMessage": "dial failed"}), now, nil); len(got) != 1 || got[0].Reason != "SveltosClusterFailure" {
 		t.Fatalf("failureMessage fires immediately, got %+v", got)
 	}
-	if got := EvaluateObjectIssues(mkCluster(2*time.Minute, map[string]any{}), now); len(got) != 0 {
+	if got := EvaluateObjectIssuesRedacted(mkCluster(2*time.Minute, map[string]any{}), now, nil); len(got) != 0 {
 		t.Fatalf("omitted ready should not fire, got %+v", got)
 	}
 }
@@ -107,7 +107,7 @@ func TestEvaluateObjectIssuesReleaseFailedDedup(t *testing.T) {
 			},
 		},
 	}}
-	got := EvaluateObjectIssues(u, time.Now())
+	got := EvaluateObjectIssuesRedacted(u, time.Now(), nil)
 	var reasons []string
 	var releaseMsgs []string
 	for _, f := range got {
@@ -132,7 +132,7 @@ func TestEvaluateObjectIssuesReleaseFailedDedup(t *testing.T) {
 	u.Object["status"].(map[string]any)["helmReleaseSummaries"] = []any{
 		map[string]any{"releaseNamespace": "app", "releaseName": "web", "status": "Managing", "failureMessage": "chart missing"},
 	}
-	gotBare := EvaluateObjectIssues(u, time.Now())
+	gotBare := EvaluateObjectIssuesRedacted(u, time.Now(), nil)
 	var bareReasons []string
 	for _, f := range gotBare {
 		bareReasons = append(bareReasons, f.Reason)
@@ -150,7 +150,7 @@ func TestEvaluateObjectIssuesReleaseFailedDedup(t *testing.T) {
 		map[string]any{"releaseNamespace": "team-a", "releaseName": "web", "status": "Managing", "failureMessage": "timeout"},
 		map[string]any{"releaseNamespace": "podinfo", "releaseName": "podinfo", "status": "Managing", "failureMessage": "timeout"},
 	}
-	gotKeyed := EvaluateObjectIssues(u, time.Now())
+	gotKeyed := EvaluateObjectIssuesRedacted(u, time.Now(), nil)
 	var keyedReleases []string
 	for _, f := range gotKeyed {
 		if f.Reason == "SveltosReleaseFailed" {
@@ -174,7 +174,7 @@ func TestEvaluateObjectIssuesHelmConflictEmptyNamespaceFingerprint(t *testing.T)
 			},
 		},
 	}}
-	got := EvaluateObjectIssues(u, time.Now())
+	got := EvaluateObjectIssuesRedacted(u, time.Now(), nil)
 	if len(got) != 1 || got[0].Reason != "SveltosHelmConflict" || got[0].Fingerprint != "/chart" {
 		t.Fatalf("conflict finding = %+v, want Fingerprint=/chart", got)
 	}
@@ -183,7 +183,7 @@ func TestEvaluateObjectIssuesHelmConflictEmptyNamespaceFingerprint(t *testing.T)
 	}
 
 	u.Object["spec"].(map[string]any)["clusterProfileSpec"] = map[string]any{"syncMode": "DryRun"}
-	gotDry := EvaluateObjectIssues(u, time.Now())
+	gotDry := EvaluateObjectIssuesRedacted(u, time.Now(), nil)
 	if len(gotDry) != 1 || gotDry[0].Reason != "SveltosHelmWouldConflict" || gotDry[0].Fingerprint != "/chart" {
 		t.Fatalf("dry-run conflict finding = %+v, want Fingerprint=/chart", gotDry)
 	}
@@ -258,7 +258,7 @@ func TestEvaluateObjectIssuesProfileFailedTargetUIDAndCurrentFilter(t *testing.T
 			},
 		},
 	}}
-	got := EvaluateObjectIssues(u, time.Now())
+	got := EvaluateObjectIssuesRedacted(u, time.Now(), nil)
 	if len(got) != 1 || got[0].Reason != "SveltosProfileFailedTarget" || !strings.Contains(got[0].Message, "fleet/spoke-a") || !strings.Contains(got[0].Message, "quota exceeded") {
 		t.Fatalf("profile failed targets = %+v", got)
 	}
@@ -266,10 +266,10 @@ func TestEvaluateObjectIssuesProfileFailedTargetUIDAndCurrentFilter(t *testing.T
 
 func TestEvaluateObjectIssuesDriftDetectedGraceAndReconcile(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 10, 0, 0, time.UTC)
-	mkSummary := func(lastDetected, lastApplied string, resources []any) *unstructured.Unstructured {
+	mkSummary := func(status, lastDetected, lastApplied string, resources []any) *unstructured.Unstructured {
 		fs := map[string]any{
 			"featureID": "Resources",
-			"status":    "Provisioned",
+			"status":    status,
 			"driftHistory": map[string]any{
 				"lastDetectedTime": lastDetected,
 				"resources":        resources,
@@ -296,18 +296,18 @@ func TestEvaluateObjectIssuesDriftDetectedGraceAndReconcile(t *testing.T) {
 		map[string]any{"kind": "ConfigMap", "namespace": "app", "name": "cfg", "detectedTime": "2026-12-06T12:05:00Z"},
 	}
 
-	// Within 5m grace -> suppressed, though underlying FeatureDrift remains intact.
-	withinGrace := mkSummary("2026-12-06T12:06:00Z", "2026-12-06T12:00:00Z", drifted)
-	if got := EvaluateObjectIssues(withinGrace, now); len(got) != 0 {
+	// Within 5m grace while Provisioning (unreconciled) -> suppressed, though underlying FeatureDrift remains intact.
+	withinGrace := mkSummary("Provisioning", "2026-12-06T12:06:00Z", "2026-12-06T12:00:00Z", drifted)
+	if got := EvaluateObjectIssuesRedacted(withinGrace, now, nil); len(got) != 0 {
 		t.Fatalf("within 5m grace should suppress SveltosDriftDetected, got %+v", got)
 	}
 	if facts := DescribeObject(withinGrace); facts == nil || facts.Summary == nil || facts.Summary.Features[0].Drift == nil || facts.Summary.Features[0].Drift.Reconciled {
 		t.Fatalf("underlying FeatureDrift must stay intact during grace: %+v", facts)
 	}
 
-	// At/past 5m grace and unreconciled -> emitted.
-	pastGrace := mkSummary("2026-12-06T12:05:00Z", "2026-12-06T12:00:00Z", drifted)
-	got := EvaluateObjectIssues(pastGrace, now)
+	// At/past 5m grace and unreconciled (Provisioning) -> emitted.
+	pastGrace := mkSummary("Provisioning", "2026-12-06T12:05:00Z", "2026-12-06T12:00:00Z", drifted)
+	got := EvaluateObjectIssuesRedacted(pastGrace, now, nil)
 	if len(got) != 1 || got[0].Reason != "SveltosDriftDetected" || got[0].Fingerprint != "drift/Resources" {
 		t.Fatalf("at 5m grace = %+v, want SveltosDriftDetected", got)
 	}
@@ -315,14 +315,17 @@ func TestEvaluateObjectIssuesDriftDetectedGraceAndReconcile(t *testing.T) {
 		t.Fatalf("drift issue message = %q, want drifted resource name", got[0].Message)
 	}
 
-	// Reconciled (lastAppliedTime >= lastDetectedTime) -> suppressed even past grace.
-	reconciled := mkSummary("2026-12-06T12:00:00Z", "2026-12-06T12:01:00Z", drifted)
-	if got := EvaluateObjectIssues(reconciled, now); len(got) != 0 {
-		t.Fatalf("reconciled drift should not raise issue, got %+v", got)
+	// Reconciled (Provisioned) -> suppressed even when spoke clock (lastDetectedTime) is ahead of mgmt clock (lastAppliedTime).
+	reconciledSkewed := mkSummary("Provisioned", "2026-12-06T12:05:00Z", "2026-12-06T12:00:00Z", drifted)
+	if got := EvaluateObjectIssuesRedacted(reconciledSkewed, now, nil); len(got) != 0 {
+		t.Fatalf("reconciled drift under spoke clock skew should not raise issue, got %+v", got)
+	}
+	if facts := DescribeObject(reconciledSkewed); facts == nil || facts.Summary == nil || facts.Summary.Features[0].Drift == nil || !facts.Summary.Features[0].Drift.Reconciled {
+		t.Fatalf("reconciled drift under clock skew should report Reconciled=true: %+v", facts)
 	}
 
 	// Zero now -> suppressed.
-	if got := EvaluateObjectIssues(pastGrace, time.Time{}); len(got) != 0 {
+	if got := EvaluateObjectIssuesRedacted(pastGrace, time.Time{}, nil); len(got) != 0 {
 		t.Fatalf("zero now should suppress drift issue, got %+v", got)
 	}
 }
@@ -370,25 +373,6 @@ func TestEvaluateTargetBlockedOnsetAndEmbeddedDependsOn(t *testing.T) {
 		})
 		if !evOldObs.Blocked || !evOldObs.PastGrace || !evOldObs.Onset.Equal(now.Add(-6*time.Minute)) {
 			t.Fatalf("observed past grace = %+v, want PastGrace=true", evOldObs)
-		}
-
-		// When Sveltos records a blocked transition timestamp on status.conditions, that timestamp drives grace.
-		sumWithCond := sum.DeepCopy()
-		_ = unstructured.SetNestedSlice(sumWithCond.Object, []any{
-			map[string]any{
-				"type":               "Dependencies",
-				"status":             "False",
-				"reason":             "BlockedOnDependencies",
-				"lastTransitionTime": now.Add(-2 * time.Minute).Format(time.RFC3339),
-			},
-		}, "status", "conditions")
-		evCondYoung := EvaluateTargetBlocked(TargetBlockedInput{
-			Summary:       sumWithCond,
-			ObservedSince: now.Add(-10 * time.Minute),
-			Now:           now,
-		})
-		if !evCondYoung.OnsetFromSveltos || evCondYoung.PastGrace {
-			t.Fatalf("condition transition 2m ago = %+v, want OnsetFromSveltos=true PastGrace=false", evCondYoung)
 		}
 	})
 
@@ -518,8 +502,10 @@ func TestEvaluateSummaryPlanIssues(t *testing.T) {
 		},
 	})
 
+	conflictReports := IndexReports([]*unstructured.Unstructured{conflictReport})
+
 	// Dry-run profile + dry-run summary with current Conflict report -> SveltosWouldConflict.
-	got := EvaluateSummaryPlanIssues(mkProfile("DryRun"), mkSummary("DryRun", nil), []*unstructured.Unstructured{conflictReport})
+	got := EvaluateSummaryPlanIssuesIndexed(mkProfile("DryRun"), mkSummary("DryRun", nil), conflictReports)
 	if len(got) != 1 || got[0].Reason != "SveltosWouldConflict" {
 		t.Fatalf("got = %+v, want 1 SveltosWouldConflict", got)
 	}
@@ -529,32 +515,32 @@ func TestEvaluateSummaryPlanIssues(t *testing.T) {
 	}
 
 	// Sync mode mismatch (either profile or summary non-DryRun, or nil profile) -> nil.
-	if got := EvaluateSummaryPlanIssues(mkProfile("Continuous"), mkSummary("DryRun", nil), []*unstructured.Unstructured{conflictReport}); len(got) != 0 {
+	if got := EvaluateSummaryPlanIssuesIndexed(mkProfile("Continuous"), mkSummary("DryRun", nil), conflictReports); len(got) != 0 {
 		t.Fatalf("profile=Continuous summary=DryRun = %+v, want nil", got)
 	}
-	if got := EvaluateSummaryPlanIssues(mkProfile("DryRun"), mkSummary("Continuous", nil), []*unstructured.Unstructured{conflictReport}); len(got) != 0 {
+	if got := EvaluateSummaryPlanIssuesIndexed(mkProfile("DryRun"), mkSummary("Continuous", nil), conflictReports); len(got) != 0 {
 		t.Fatalf("profile=DryRun summary=Continuous = %+v, want nil", got)
 	}
-	if got := EvaluateSummaryPlanIssues(nil, mkSummary("DryRun", nil), []*unstructured.Unstructured{conflictReport}); len(got) != 0 {
+	if got := EvaluateSummaryPlanIssuesIndexed(nil, mkSummary("DryRun", nil), conflictReports); len(got) != 0 {
 		t.Fatalf("nil profile = %+v, want nil", got)
 	}
 
 	// Stale report (profile spec changed relative to summary snapshot) -> nil.
 	editedProfile := mkProfile("DryRun")
 	_ = unstructured.SetNestedSlice(editedProfile.Object, []any{map[string]any{"kind": "ConfigMap", "name": "other"}}, "spec", "policyRefs")
-	if got := EvaluateSummaryPlanIssues(editedProfile, mkSummary("DryRun", nil), []*unstructured.Unstructured{conflictReport}); len(got) != 0 {
+	if got := EvaluateSummaryPlanIssuesIndexed(editedProfile, mkSummary("DryRun", nil), conflictReports); len(got) != 0 {
 		t.Fatalf("stale report = %+v, want nil", got)
 	}
 
 	// Generation 2 with matching specs and a Conflict report -> SveltosWouldConflict.
 	gen2Profile := mkProfile("DryRun")
 	gen2Profile.SetGeneration(2)
-	if got := EvaluateSummaryPlanIssues(gen2Profile, mkSummary("DryRun", nil), []*unstructured.Unstructured{conflictReport}); len(got) != 1 || got[0].Reason != "SveltosWouldConflict" {
+	if got := EvaluateSummaryPlanIssuesIndexed(gen2Profile, mkSummary("DryRun", nil), conflictReports); len(got) != 1 || got[0].Reason != "SveltosWouldConflict" {
 		t.Fatalf("gen2 matching specs = %+v, want 1 SveltosWouldConflict", got)
 	}
 
 	// No ClusterReport -> nil.
-	if got := EvaluateSummaryPlanIssues(mkProfile("DryRun"), mkSummary("DryRun", nil), nil); len(got) != 0 {
+	if got := EvaluateSummaryPlanIssuesIndexed(mkProfile("DryRun"), mkSummary("DryRun", nil), IndexReports(nil)); len(got) != 0 {
 		t.Fatalf("no reports = %+v, want nil", got)
 	}
 
@@ -567,7 +553,7 @@ func TestEvaluateSummaryPlanIssues(t *testing.T) {
 	sumWithHelm := mkSummary("DryRun", []any{
 		map[string]any{"releaseNamespace": "apps", "releaseName": "podinfo", "status": "Conflict"},
 	})
-	if got := EvaluateSummaryPlanIssues(mkProfile("DryRun"), sumWithHelm, []*unstructured.Unstructured{helmOnlyReport}); len(got) != 0 {
+	if got := EvaluateSummaryPlanIssuesIndexed(mkProfile("DryRun"), sumWithHelm, IndexReports([]*unstructured.Unstructured{helmOnlyReport})); len(got) != 0 {
 		t.Fatalf("duplicate helm conflict = %+v, want nil", got)
 	}
 }

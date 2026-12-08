@@ -43,7 +43,7 @@ func TestBuildOverviewLiveEKS(t *testing.T) {
 	if ov.Truncated || ov.TotalProfiles != 14 || ov.TotalRegistrations != 2 {
 		t.Fatalf("overview totals: truncated=%v profiles=%d regs=%d", ov.Truncated, ov.TotalProfiles, ov.TotalRegistrations)
 	}
-	if ov.Counts.ClusterProfiles != 13 || ov.Counts.Profiles != 1 || ov.Counts.Registrations != 2 || ov.Counts.AttentionProfiles != 4 || ov.Counts.HaltedRollouts != 1 || ov.Counts.DriftProfiles != 0 {
+	if ov.Counts.ClusterProfiles != 13 || ov.Counts.Profiles != 1 || ov.Counts.Registrations != 2 || ov.Counts.AttentionProfiles != 4 {
 		t.Fatalf("overview counts = %+v", ov.Counts)
 	}
 	// Worst-first ordering: failed profiles first, then conflict, then blocked.
@@ -264,12 +264,12 @@ func TestProjectProfileForTargets(t *testing.T) {
 		t.Fatalf("projected spoke-b = (%+v, %+v, %v)", scB, ptsB, okB)
 	}
 
-	prodOnly := ReadDelivery(findByName(t, cps, "prod-only"), summaries, fleetRead)
+	prodOnly := ReadDeliveryWithOptions(findByName(t, cps, "prod-only"), summaries, fleetRead, DeliveryOptions{})
 	if _, _, ok := ProjectProfileForTargets(prodOnly, map[TargetKey]bool{spokeA: true}); ok {
 		t.Fatal("prod-only should not match spoke-a")
 	}
 
-	guardrails := ReadDelivery(findByName(t, cps, "guardrails-next"), summaries, fleetRead)
+	guardrails := ReadDeliveryWithOptions(findByName(t, cps, "guardrails-next"), summaries, fleetRead, DeliveryOptions{})
 	scG, _, okG := ProjectProfileForTargets(guardrails, map[TargetKey]bool{spokeB: true})
 	if !okG || scG.BoardState != StateDryRun {
 		t.Fatalf("guardrails projected = (%+v, %v)", scG, okG)
@@ -330,7 +330,7 @@ func TestProjectProfileForTargets(t *testing.T) {
 	podinfo := findByName(t, cps, "podinfo")
 	mc := nestedSlice(podinfo.Object, "status", "matchingClusters")
 	podinfo.Object["status"] = map[string]any{"matchingClusters": []any{mc[0]}} // drops spoke-b -> unmatched cleanup
-	dCleanup := ReadDelivery(podinfo, summaries, fleetRead)
+	dCleanup := ReadDeliveryWithOptions(podinfo, summaries, fleetRead, DeliveryOptions{})
 	scC, ptsC, okC := ProjectProfileForTargets(dCleanup, map[TargetKey]bool{spokeB: true})
 	if !okC || len(ptsC) != 1 || !ptsC[0].Unmatched || ptsC[0].State != StateCleanup ||
 		scC.CleanupCount != 1 || scC.Worst != "" || scC.BoardState != "" || scC.Attention != 0 ||
@@ -380,10 +380,10 @@ func TestProjectProfileForTargetsFormerCleanupSemantics(t *testing.T) {
 	}
 
 	// Former target with old Provisioned summary never shows Delivered on that spoke.
-	dProv := ReadDelivery(profile, []*unstructured.Unstructured{
+	dProv := ReadDeliveryWithOptions(profile, []*unstructured.Unstructured{
 		makeSum("app-spoke-a", "spoke-a", "Provisioned", ""),
 		makeSum("app-spoke-b-old", "spoke-b", "Provisioned", ""),
-	}, fleetRead)
+	}, fleetRead, DeliveryOptions{})
 	scProv, ptsProv, okProv := ProjectProfileForTargets(dProv, map[TargetKey]bool{spokeB: true})
 	if !okProv || len(ptsProv) != 1 || ptsProv[0].State != StateCleanup || !ptsProv[0].Unmatched ||
 		ptsProv[0].Reason != "Delivered" || scProv.DeliveryLabel != "Cleaning up" ||
@@ -393,11 +393,11 @@ func TestProjectProfileForTargetsFormerCleanupSemantics(t *testing.T) {
 
 	// Multiple former summaries for the same former target key deduplicate to one projected entry
 	// and never increment scoped Attention or set Worst.
-	dDup := ReadDelivery(profile, []*unstructured.Unstructured{
+	dDup := ReadDeliveryWithOptions(profile, []*unstructured.Unstructured{
 		makeSum("app-spoke-a", "spoke-a", "Provisioned", ""),
 		makeSum("app-spoke-b-1", "spoke-b", "Provisioned", ""),
 		makeSum("app-spoke-b-2", "spoke-b", "Failed", "old error"),
-	}, fleetRead)
+	}, fleetRead, DeliveryOptions{})
 	scDup, ptsDup, okDup := ProjectProfileForTargets(dDup, map[TargetKey]bool{spokeB: true})
 	if !okDup || len(ptsDup) != 1 || ptsDup[0].State != StateCleanup || !ptsDup[0].Unmatched ||
 		!strings.Contains(ptsDup[0].Reason, "Failed: Resources: old error") ||

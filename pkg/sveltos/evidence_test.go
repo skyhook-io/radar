@@ -68,17 +68,17 @@ func TestReadAppliedGroupsAndForProfile(t *testing.T) {
 		t.Fatalf("CAPI config name = %q, want capi--prod", got)
 	}
 
-	guardrails := ReadAppliedForProfile(cfg, findByName(t, cps, "platform-guardrails"))
-	if guardrails == nil || len(guardrails.Resources) != 2 ||
+	guardrails, guardrailsState := ResolveAppliedForProfile(cfg, findByName(t, cps, "platform-guardrails"))
+	if guardrailsState != AppliedStateRecorded || guardrails == nil || len(guardrails.Resources) != 2 ||
 		guardrails.Resources[0].Kind != "Namespace" || guardrails.Resources[0].Name != "platform-guardrails" ||
 		guardrails.Resources[1].Kind != "ConfigMap" || guardrails.Resources[1].Namespace != "platform-guardrails" || guardrails.Resources[1].Name != "guardrails" {
-		t.Fatalf("guardrails applied = %+v", guardrails)
+		t.Fatalf("guardrails applied = %+v (state=%q)", guardrails, guardrailsState)
 	}
 
-	podinfo := ReadAppliedForProfile(cfg, findByName(t, cps, "podinfo"))
-	if podinfo == nil || len(podinfo.Charts) != 1 ||
+	podinfo, podinfoState := ResolveAppliedForProfile(cfg, findByName(t, cps, "podinfo"))
+	if podinfoState != AppliedStateRecorded || podinfo == nil || len(podinfo.Charts) != 1 ||
 		podinfo.Charts[0].ReleaseNamespace != "podinfo" || podinfo.Charts[0].ReleaseName != "podinfo" || podinfo.Charts[0].ChartVersion != "6.17.0" {
-		t.Fatalf("podinfo applied = %+v", podinfo)
+		t.Fatalf("podinfo applied = %+v (state=%q)", podinfo, podinfoState)
 	}
 	if podinfo.State != AppliedStateRecorded || podinfo.UID != string(findByName(t, cps, "podinfo").GetUID()) {
 		t.Fatalf("podinfo state/uid = %q/%q, want recorded/%q", podinfo.State, podinfo.UID, findByName(t, cps, "podinfo").GetUID())
@@ -93,9 +93,9 @@ func TestReadAppliedGroupsAndForProfile(t *testing.T) {
 		t.Fatalf("core AppliedResource omitted explicit group: %s", wire)
 	}
 
-	teamA := ReadAppliedForProfile(cfg, findByName(t, ps, "team-a"))
-	if teamA == nil || len(teamA.Resources) != 1 {
-		t.Fatalf("team-a applied = %+v", teamA)
+	teamA, teamAState := ResolveAppliedForProfile(cfg, findByName(t, ps, "team-a"))
+	if teamAState != AppliedStateRecorded || teamA == nil || len(teamA.Resources) != 1 {
+		t.Fatalf("team-a applied = %+v (state=%q)", teamA, teamAState)
 	}
 
 	allGroups := ReadAppliedGroups(cfg)
@@ -200,7 +200,7 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 
 	t.Run("reads previewed change with diff and withheld Secret diff", func(t *testing.T) {
 		tq := findByName(t, cps, "team-quotas")
-		plan := ReadPlan(tq, reportFor(tq, "spoke-a"), nil, nil)
+		plan := ReadPlanWithOptions(tq, reportFor(tq, "spoke-a"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
 		if len(plan.Pending) != 0 || len(plan.Entries) != 2 || plan.Summary != "2 updates" || !plan.HasWithheld {
 			t.Fatalf("team-quotas plan = %+v", plan)
 		}
@@ -221,7 +221,7 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 		_ = unstructured.SetNestedSlice(rep.Object, []any{
 			map[string]any{"chartName": "app", "releaseNamespace": "apps", "action": "Update Values", "message": "--- old\n+++ new\n-  pw: raw\n"},
 		}, "status", "releaseReports")
-		plan := ReadPlan(tq, rep, nil, nil)
+		plan := ReadPlanWithOptions(tq, rep, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
 		for _, e := range plan.Entries {
 			if strings.Contains(e.Diff, "raw") || strings.Contains(e.Note, "raw") {
 				t.Fatalf("raw secret/values diff leaked: %+v", e)
@@ -234,7 +234,7 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 
 	t.Run("keeps conflict and creates of raw-object dry run", func(t *testing.T) {
 		gn := findByName(t, cps, "guardrails-next")
-		plan := ReadPlan(gn, reportFor(gn, "spoke-a"), nil, nil)
+		plan := ReadPlanWithOptions(gn, reportFor(gn, "spoke-a"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
 		if len(plan.Entries) != 3 ||
 			plan.Entries[0].Action != "Conflict" || plan.Entries[0].Kind != "ConfigMap" || !strings.Contains(plan.Entries[0].Note, "ClusterProfile platform-guardrails") ||
 			plan.Entries[1].Action != "Create" || plan.Entries[1].Kind != "ConfigMap" ||
@@ -246,7 +246,7 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 
 	t.Run("reads Helm install plan", func(t *testing.T) {
 		p := findByName(t, cps, "podinfo-upgrade-preview")
-		plan := ReadPlan(p, reportFor(p, "spoke-b"), nil, nil)
+		plan := ReadPlanWithOptions(p, reportFor(p, "spoke-b"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
 		if len(plan.Entries) != 1 || plan.Entries[0].Source != "Helm" || plan.Entries[0].Action != "Install" ||
 			plan.Entries[0].Name != "podinfo-preview" || plan.Entries[0].Version != "6.17.0" || plan.Summary != "1 install" {
 			t.Fatalf("helm plan = %+v", plan)
@@ -255,7 +255,7 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 
 	t.Run("says pending when report is absent for configured feature", func(t *testing.T) {
 		tq := findByName(t, cps, "team-quotas")
-		plan := ReadPlan(tq, nil, nil, nil)
+		plan := ReadPlanWithOptions(tq, nil, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
 		if len(plan.Pending) != 1 || plan.Pending[0] != "Resources" || plan.Summary != "Plan pending" {
 			t.Fatalf("absent report plan = %+v", plan)
 		}
@@ -270,14 +270,14 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 		}
 		sum := findSummaryFor(summaries, p, target.Name)
 
-		current := ReadPlan(p, rep, &target, sum)
+		current := ReadPlanWithOptions(p, rep, &target, sum, ReadPlanOptions{Detail: PlanDetailFull})
 		if current.Summary != "No changes reported" {
 			t.Fatalf("unchanged summary = %q", current.Summary)
 		}
 
 		stillPending := p.DeepCopy()
 		_ = unstructured.SetNestedSlice(stillPending.Object, []any{map[string]any{"kind": "ConfigMap"}}, "spec", "policyRefs")
-		if got := ReadPlan(stillPending, rep, nil, nil).Summary; got != "Plan pending · No changes reported" {
+		if got := ReadPlanWithOptions(stillPending, rep, nil, nil, ReadPlanOptions{Detail: PlanDetailFull}).Summary; got != "Plan pending · No changes reported" {
 			t.Fatalf("stillPending summary = %q", got)
 		}
 
@@ -288,13 +288,13 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 			map[string]any{"featureID": "Helm", "status": "Provisioning", "consecutiveFailures": int64(2), "failureMessage": "chart could not be rendered"},
 			map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": "no longer configured"},
 		}, "status", "featureSummaries")
-		prev := ReadPlan(updated, rep, &target, retrying)
+		prev := ReadPlanWithOptions(updated, rep, &target, retrying, ReadPlanOptions{Detail: PlanDetailFull})
 		want := "No changes reported · Computed for the previous profile spec · Plan may be partial (Helm failed)"
 		if prev.Summary != want {
 			t.Fatalf("previous+failed summary = %q, want %q", prev.Summary, want)
 		}
 
-		groups, _ := GroupPlans([]TargetPlan{{Target: target, Plan: prev}, {Target: target, Plan: current}}, 0)
+		groups, _ := groupPlansRedacted([]TargetPlan{{Target: target, Plan: prev}, {Target: target, Plan: current}}, 0, nil)
 		if len(groups) != 2 {
 			t.Fatalf("expected 2 distinct plan groups, got %d", len(groups))
 		}
@@ -306,7 +306,7 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 		for _, item := range nestedSlice(rep.Object, "status", "releaseReports") {
 			delete(item.(map[string]any), "action")
 		}
-		plan := ReadPlan(p, rep, nil, nil)
+		plan := ReadPlanWithOptions(p, rep, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
 		if plan.Summary != "1 unrecognized action" {
 			t.Fatalf("unrecognized action summary = %q", plan.Summary)
 		}
@@ -326,7 +326,7 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 		_ = unstructured.SetNestedSlice(rep.Object, []any{resDel("kustomized-object")}, "status", "kustomizeResourceReports")
 		p.Object["spec"] = map[string]any{"syncMode": "DryRun"}
 
-		plan := ReadPlan(p, rep, nil, nil)
+		plan := ReadPlanWithOptions(p, rep, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
 		if len(plan.Pending) != 0 || plan.Summary != "4 deletes" || len(plan.Entries) != 4 ||
 			plan.Entries[0].Name != "podinfo-preview" || plan.Entries[1].Name != "rendered-by-helm" ||
 			plan.Entries[2].Name != "raw-object" || plan.Entries[3].Name != "kustomized-object" {
@@ -336,10 +336,10 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 
 	t.Run("groups identical targets and never merges plans differing past diff cap", func(t *testing.T) {
 		p := findByName(t, cps, "podinfo-upgrade-preview")
-		groups, trunc := GroupPlans([]TargetPlan{
-			{Target: spokeRef("spoke-a"), Plan: ReadPlan(p, reportFor(p, "spoke-a"), nil, nil)},
-			{Target: spokeRef("spoke-b"), Plan: ReadPlan(p, reportFor(p, "spoke-b"), nil, nil)},
-		}, 0)
+		groups, trunc := groupPlansRedacted([]TargetPlan{
+			{Target: spokeRef("spoke-a"), Plan: ReadPlanWithOptions(p, reportFor(p, "spoke-a"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})},
+			{Target: spokeRef("spoke-b"), Plan: ReadPlanWithOptions(p, reportFor(p, "spoke-b"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})},
+		}, 0, nil)
 		if trunc || len(groups) != 1 || len(groups[0].Targets) != 2 {
 			t.Fatalf("identical plans = %+v trunc=%v", groups, trunc)
 		}
@@ -355,15 +355,15 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 			}, "status", "resourceReports")
 			return rep
 		}
-		planA := ReadPlan(tq, mkRep("spoke-a", "+ alpha\n"), nil, nil)
-		planB := ReadPlan(tq, mkRep("spoke-b", "+ beta\n"), nil, nil)
+		planA := ReadPlanWithOptions(tq, mkRep("spoke-a", "+ alpha\n"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		planB := ReadPlanWithOptions(tq, mkRep("spoke-b", "+ beta\n"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
 		if planA.Hash == planB.Hash {
 			t.Fatalf("expected distinct full-content hashes, both %s", planA.Hash)
 		}
-		diffGroups, diffTrunc := GroupPlans([]TargetPlan{
+		diffGroups, diffTrunc := groupPlansRedacted([]TargetPlan{
 			{Target: spokeRef("spoke-a"), Plan: planA},
 			{Target: spokeRef("spoke-b"), Plan: planB},
-		}, 0)
+		}, 0, nil)
 		if !diffTrunc || len(diffGroups) != 2 {
 			t.Fatalf("expected 2 groups with truncated diffs, got len=%d trunc=%v", len(diffGroups), diffTrunc)
 		}
@@ -455,34 +455,27 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 		reversed := []any{rrB[1], rrB[0]}
 		_ = unstructured.SetNestedSlice(repB.Object, reversed, "status", "resourceReports")
 
-		pA := ReadPlan(tq, repA, &ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}, sumA)
-		pB := ReadPlan(tq, repB, &ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"}, sumA)
+		pA := ReadPlanWithOptions(tq, repA, &ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}, sumA, ReadPlanOptions{Detail: PlanDetailFull})
+		pB := ReadPlanWithOptions(tq, repB, &ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"}, sumA, ReadPlanOptions{Detail: PlanDetailFull})
 		if pA.Hash != pB.Hash {
 			t.Fatalf("reordered identical entries produced different hashes: %q vs %q", pA.Hash, pB.Hash)
 		}
-		groups, _ := GroupPlans([]TargetPlan{
+		groups, _ := groupPlansRedacted([]TargetPlan{
 			{Target: spokeRef("spoke-a"), Plan: pA},
 			{Target: spokeRef("spoke-b"), Plan: pB},
-		}, 0)
+		}, 0, nil)
 		if len(groups) != 1 || len(groups[0].Targets) != 2 {
 			t.Fatalf("reordered identical plans did not merge: %+v", groups)
 		}
 
-		// Even when summary spec already matches profile spec, an edited profile (generation > 1
-		// or timestamp newer than report's last update) must warn "may predate the latest profile change".
+		// When summary spec matches profile spec, an edited profile (generation > 1)
+		// must not emit a false staleness warning because Sveltos ClusterReport exposes
+		// no generation/revision field.
 		tqEdited := tq.DeepCopy()
 		tqEdited.SetGeneration(2)
-		planEdited := ReadPlan(tqEdited, repA, &ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}, sumA)
-		if planEdited.Previous || !planEdited.MayPredateProfile || !strings.Contains(planEdited.Summary, "may predate the latest profile change") {
-			t.Fatalf("edited profile plan = %+v, want MayPredateProfile=true and warning", planEdited)
-		}
-
-		// Profile with newer creation/update timestamp than report's lastAppliedTime also warns.
-		tqNewer := tq.DeepCopy()
-		_ = unstructured.SetNestedField(tqNewer.Object, "2026-12-05T22:00:00Z", "metadata", "creationTimestamp")
-		planNewer := ReadPlan(tqNewer, repA, &ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}, sumA)
-		if !planNewer.MayPredateProfile {
-			t.Fatalf("newer profile timestamp plan = %+v, want MayPredateProfile=true", planNewer)
+		planEdited := ReadPlanWithOptions(tqEdited, repA, &ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}, sumA, ReadPlanOptions{})
+		if planEdited.Previous || strings.Contains(planEdited.Summary, "may predate") {
+			t.Fatalf("edited profile plan = %+v, want Previous=false without false staleness warning", planEdited)
 		}
 	})
 

@@ -228,12 +228,6 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 			if po.Counts.Attention > 0 {
 				out.Counts.AttentionProfiles++
 			}
-			if len(po.RolloutHaltedBy) > 0 {
-				out.Counts.HaltedRollouts++
-			}
-			if po.DriftTargets > 0 {
-				out.Counts.DriftProfiles++
-			}
 			if po.Partial {
 				out.Partial = true
 			}

@@ -163,18 +163,16 @@ type TargetingCheck struct {
 
 // TargetingInput feeds ExplainTargeting.
 type TargetingInput struct {
-	Profile                *unstructured.Unstructured
-	Cluster                ClusterRef
-	Registration           *unstructured.Unstructured
-	Sets                   []*unstructured.Unstructured
-	SetRead                ScopeRead
-	RelatedProfiles        []*unstructured.Unstructured
-	SiblingProfilesRead    ScopeRead
-	Summary                *unstructured.Unstructured
-	Delivery               *TargetSummary
-	AutoDeployDependencies *bool
-	CAPIOnboardAnnotation  *string
-	Redact                 func(string) string
+	Profile             *unstructured.Unstructured
+	Cluster             ClusterRef
+	Registration        *unstructured.Unstructured
+	Sets                []*unstructured.Unstructured
+	SetRead             ScopeRead
+	RelatedProfiles     []*unstructured.Unstructured
+	SiblingProfilesRead ScopeRead
+	Summary             *unstructured.Unstructured
+	Delivery            *TargetSummary
+	Redact              func(string) string
 }
 
 // TargetExplanation explains why a ClusterProfile or Profile does or does not
@@ -417,7 +415,6 @@ type EffectiveFeature struct {
 	Failing             bool   `json:"failing"`
 	Retrying            bool   `json:"retrying,omitempty"`
 	NonRetriable        bool   `json:"nonRetriable,omitempty"`
-	BenignDryRun        bool   `json:"benignDryRun,omitempty"`
 	Cleaning            bool   `json:"cleaning,omitempty"`
 	FailureMessage      string `json:"failureMessage,omitempty"`
 	FailureReason       string `json:"failureReason,omitempty"`
@@ -464,18 +461,19 @@ type DeliveryCounts struct {
 // TargetSummary is the compact per-target record used in problemTargets[],
 // projectedTargets[], and target lists.
 type TargetSummary struct {
-	Ref             ClusterRef      `json:"ref"`
-	State           TargetState     `json:"state"`
-	Cleaning        bool            `json:"cleaning,omitempty"`
-	Unmatched       bool            `json:"unmatched,omitempty"`
-	Reason          string          `json:"reason,omitempty"`
-	RolloutPosition RolloutPosition `json:"rolloutPosition,omitempty"`
-	HasDrift        bool            `json:"hasDrift,omitempty"`
-	DriftReconciled bool            `json:"driftReconciled,omitempty"`
-	LastApplied     string          `json:"lastApplied,omitempty"`
-	SummaryRef      *ObjectRef      `json:"summaryRef,omitempty"`
-	HelmTargets     []HelmTarget    `json:"helmTargets,omitempty"`
-	HubMatch        *HubMatch       `json:"hubMatch,omitempty"`
+	Ref                       ClusterRef      `json:"ref"`
+	State                     TargetState     `json:"state"`
+	Cleaning                  bool            `json:"cleaning,omitempty"`
+	Unmatched                 bool            `json:"unmatched,omitempty"`
+	Reason                    string          `json:"reason,omitempty"`
+	RolloutPosition           RolloutPosition `json:"rolloutPosition,omitempty"`
+	RolloutPositionUnverified bool            `json:"rolloutPositionUnverified,omitempty"`
+	HasDrift                  bool            `json:"hasDrift,omitempty"`
+	DriftReconciled           bool            `json:"driftReconciled,omitempty"`
+	LastApplied               string          `json:"lastApplied,omitempty"`
+	SummaryRef                *ObjectRef      `json:"summaryRef,omitempty"`
+	HelmTargets               []HelmTarget    `json:"helmTargets,omitempty"`
+	HubMatch                  *HubMatch       `json:"hubMatch,omitempty"`
 }
 
 // ProfileOverview is one compact board row for a ClusterProfile or Profile.
@@ -632,23 +630,24 @@ type ClusterDetailInput struct {
 // ClusterProfileTargeting describes one profile targeting a cluster, with its
 // evaluated per-target delivery state on that cluster.
 type ClusterProfileTargeting struct {
-	Kind                 string             `json:"kind"`
-	Namespace            string             `json:"namespace"`
-	Name                 string             `json:"name"`
-	UID                  string             `json:"uid,omitempty"`
-	SyncMode             string             `json:"syncMode,omitempty"`
-	StopMatchingBehavior string             `json:"stopMatchingBehavior,omitempty"`
-	Paused               bool               `json:"paused,omitempty"`
-	State                TargetState        `json:"state"`
-	Cleaning             bool               `json:"cleaning,omitempty"`
-	RolloutPosition      RolloutPosition    `json:"rolloutPosition,omitempty"`
-	HasDrift             bool               `json:"hasDrift,omitempty"`
-	DriftReconciled      bool               `json:"driftReconciled,omitempty"`
-	Reason               string             `json:"reason,omitempty"`
-	LastApplied          string             `json:"lastApplied,omitempty"`
-	SummaryRef           *ObjectRef         `json:"summaryRef,omitempty"`
-	ProfileTargetsDigest string             `json:"profileTargetsDigest,omitempty"`
-	Explanation          *TargetExplanation `json:"explanation,omitempty"`
+	Kind                      string             `json:"kind"`
+	Namespace                 string             `json:"namespace"`
+	Name                      string             `json:"name"`
+	UID                       string             `json:"uid,omitempty"`
+	SyncMode                  string             `json:"syncMode,omitempty"`
+	StopMatchingBehavior      string             `json:"stopMatchingBehavior,omitempty"`
+	Paused                    bool               `json:"paused,omitempty"`
+	State                     TargetState        `json:"state"`
+	Cleaning                  bool               `json:"cleaning,omitempty"`
+	RolloutPosition           RolloutPosition    `json:"rolloutPosition,omitempty"`
+	RolloutPositionUnverified bool               `json:"rolloutPositionUnverified,omitempty"`
+	HasDrift                  bool               `json:"hasDrift,omitempty"`
+	DriftReconciled           bool               `json:"driftReconciled,omitempty"`
+	Reason                    string             `json:"reason,omitempty"`
+	LastApplied               string             `json:"lastApplied,omitempty"`
+	SummaryRef                *ObjectRef         `json:"summaryRef,omitempty"`
+	ProfileTargetsDigest      string             `json:"profileTargetsDigest,omitempty"`
+	Explanation               *TargetExplanation `json:"explanation,omitempty"`
 }
 
 // ClusterDetail is the wire response for GET /api/sveltos/clusters/{type}/{namespace}/{name}.
@@ -660,8 +659,6 @@ type ClusterDetail struct {
 	ProfilesTruncated      bool                             `json:"profilesTruncated,omitempty"`
 	NonTargeting           []NonTargetingProfile            `json:"nonTargeting,omitzero"`
 	NonTargetingTotal      int                              `json:"nonTargetingTotal,omitempty"`
-	NonTargetingOmitted    int                              `json:"nonTargetingOmitted,omitempty"`
-	NonTargetingTruncated  bool                             `json:"nonTargetingTruncated,omitempty"`
 	Offset                 int                              `json:"offset,omitempty"`
 	Limit                  int                              `json:"limit,omitempty"`
 	NextOffset             *int                             `json:"nextOffset,omitempty"`
@@ -720,8 +717,6 @@ type OverviewCounts struct {
 	Profiles          int `json:"profiles"`
 	Registrations     int `json:"registrations"`
 	AttentionProfiles int `json:"attentionProfiles"`
-	HaltedRollouts    int `json:"haltedRollouts,omitempty"`
-	DriftProfiles     int `json:"driftProfiles,omitempty"`
 }
 
 // Overview is the wire response for GET /api/sveltos/overview.
@@ -870,11 +865,32 @@ type HelmReleaseDetail struct {
 	RepeatsFeatureFailure bool   `json:"repeatsFeatureFailure,omitempty"`
 }
 
+// PendingItem describes one undeployed change recorded in ClusterSummary
+// status.pendingFeatures[].items while reconciliation is suspended.
+type PendingItem struct {
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name"`
+	Change    string `json:"change"`
+	Detail    string `json:"detail,omitempty"`
+}
+
+// PendingFeature describes a feature with undeployed changes while
+// reconciliation of a ClusterSummary is suspended.
+type PendingFeature struct {
+	FeatureID      string        `json:"featureID"`
+	Reason         string        `json:"reason"`
+	Message        string        `json:"message,omitempty"`
+	Items          []PendingItem `json:"items,omitempty"`
+	ItemsTruncated bool          `json:"itemsTruncated,omitempty"`
+}
+
 // TargetDetail holds the full per-target delivery evaluation for ProfileDetail.
 type TargetDetail struct {
 	TargetSummary
 	SummaryPaused          bool                `json:"summaryPaused,omitempty"`
 	SummarySuspension      string              `json:"summarySuspension,omitempty"`
+	PendingFeatures        []PendingFeature    `json:"pendingFeatures,omitempty"`
 	HasNonRetriableFailure bool                `json:"hasNonRetriableFailure,omitempty"`
 	ClusterPausedReason    string              `json:"clusterPausedReason,omitempty"`
 	ModeNote               string              `json:"modeNote,omitempty"`
@@ -1045,18 +1061,17 @@ const (
 // computed over the full untruncated content visible to the caller before any
 // entry or diff cap.
 type Plan struct {
-	Detail            PlanDetailLevel `json:"detail,omitempty"`
-	Hash              string          `json:"hash,omitempty"`
-	Summary           string          `json:"summary"`
-	Pending           []string        `json:"pending,omitempty"`
-	Entries           []PlanEntry     `json:"entries,omitempty"`
-	EntriesTotal      int             `json:"entriesTotal,omitempty"`
-	Changes           int             `json:"changes,omitempty"`
-	Previous          bool            `json:"previous,omitempty"`
-	MayPredateProfile bool            `json:"mayPredateProfile,omitempty"`
-	Failed            []string        `json:"failed,omitempty"`
-	HasWithheld       bool            `json:"hasWithheld,omitempty"`
-	Truncated         bool            `json:"truncated,omitempty"`
+	Detail       PlanDetailLevel `json:"detail,omitempty"`
+	Hash         string          `json:"hash,omitempty"`
+	Summary      string          `json:"summary"`
+	Pending      []string        `json:"pending,omitempty"`
+	Entries      []PlanEntry     `json:"entries,omitempty"`
+	EntriesTotal int             `json:"entriesTotal,omitempty"`
+	Changes      int             `json:"changes,omitempty"`
+	Previous     bool            `json:"previous,omitempty"`
+	Failed       []string        `json:"failed,omitempty"`
+	HasWithheld  bool            `json:"hasWithheld,omitempty"`
+	Truncated    bool            `json:"truncated,omitempty"`
 }
 
 // PlanEvidence is the bounded dry-run plan attached to a TargetDetail.
@@ -1065,7 +1080,7 @@ type PlanEvidence struct {
 	Unavailable string `json:"unavailable,omitempty"`
 }
 
-// TargetPlan pairs a target cluster reference with its evaluated Plan for GroupPlans.
+// TargetPlan pairs a target cluster reference with its evaluated Plan for plan grouping.
 type TargetPlan struct {
 	Target ClusterRef
 	Plan   Plan
@@ -1121,6 +1136,7 @@ type SummaryDrawerFacts struct {
 	Cleaning             bool                `json:"cleaning,omitempty"`
 	Paused               bool                `json:"paused"`
 	SuspensionReason     string              `json:"suspensionReason,omitempty"`
+	PendingFeatures      []PendingFeature    `json:"pendingFeatures,omitempty"`
 	ModeNote             string              `json:"modeNote,omitempty"`
 	StopMatchingBehavior string              `json:"stopMatchingBehavior,omitempty"`
 	FailureMessage       string              `json:"failureMessage,omitempty"`
@@ -1223,13 +1239,21 @@ func PauseAnnotationPresent(obj *unstructured.Unstructured) bool {
 	return ok
 }
 
-// IsPaused reports whether a ClusterProfile, Profile, or ClusterSummary is paused
-// via either the pause annotation or status.reconciliationSuspended.
+// IsPaused reports whether a ClusterProfile, Profile, or ClusterSummary is paused.
+// Profiles pause via profile.projectsveltos.io/paused or status.reconciliationSuspended;
+// ClusterSummaries pause via cluster.x-k8s.io/paused or status.reconciliationSuspended
+// (addon-controller ignores profile.projectsveltos.io/paused on ClusterSummary).
 func IsPaused(obj *unstructured.Unstructured) bool {
 	if obj == nil {
 		return false
 	}
-	if PauseAnnotationPresent(obj) {
+	isSummary := obj.GetKind() == "ClusterSummary" &&
+		(obj.GetAPIVersion() == "" || resourceid.GroupFromAPIVersion(obj.GetAPIVersion()) == ConfigGroup)
+	if isSummary {
+		if _, ok := obj.GetAnnotations()[CAPIPauseAnnotation]; ok {
+			return true
+		}
+	} else if PauseAnnotationPresent(obj) {
 		return true
 	}
 	suspended, _, _ := unstructured.NestedBool(obj.Object, "status", "reconciliationSuspended")

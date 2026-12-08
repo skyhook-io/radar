@@ -29,7 +29,7 @@ import {
   type SveltosSpecSummary,
   type SveltosSummaryDrawerFacts,
 } from '../../gitops/sveltos-display'
-import { SveltosTargetDiagnostics, type SveltosTargetDiagnosticsData } from '../../gitops/SveltosTargetDiagnostics'
+import { SveltosTargetDiagnostics } from '../../gitops/SveltosTargetDiagnostics'
 import { Badge } from '../../ui/Badge'
 import { TimeValue } from '../../ui/ScheduleValue'
 import { AlertBanner, LabelSelectorDisplay, Property, PropertyList, ResourceLink } from '../../ui/drawer-components'
@@ -50,8 +50,6 @@ export interface SveltosProfileFactsData {
   dependsOn?: string[]
   envelopeTruncated?: string[]
 }
-
-export type SveltosSummaryFactsData = SveltosTargetDiagnosticsData
 
 export function SveltosTargetLink({
   target,
@@ -624,18 +622,6 @@ export function SveltosProfileRenderer({
   )
 }
 
-export function SveltosSummaryFacts({
-  facts,
-  paused,
-  onOpenDependency,
-}: {
-  facts: SveltosSummaryFactsData
-  paused?: boolean
-  onOpenDependency?: (profile: string) => void
-}) {
-  return <SveltosTargetDiagnostics facts={facts} paused={paused} onOpenDependency={onOpenDependency} />
-}
-
 export function SveltosClusterSummaryRenderer({
   data,
   facts,
@@ -714,7 +700,7 @@ export function SveltosClusterSummaryRenderer({
           const cleanupNote = sveltosActiveCleanupBehaviorLabel(facts)
           return cleanupNote ? <p className="mb-2.5 text-xs text-theme-text-secondary">{cleanupNote}</p> : null
         })()}
-        <SveltosSummaryFacts facts={facts} />
+        <SveltosTargetDiagnostics facts={facts} />
       </SveltosCard>
     </SveltosDetailLayout>
   )

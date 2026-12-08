@@ -660,7 +660,12 @@ func main() {
 				Namespace:             namespace,
 				Release:               helmRelease,
 				APIServerURL:          apiServerURL,
-				ClusterCAFingerprints: cloud.DiscoverClusterCAFingerprints(conn.Config()),
+				ClusterCAFingerprints: func() []string {
+					if c := k8s.Current(); c != nil {
+						return cloud.DiscoverClusterCAFingerprints(c.Config())
+					}
+					return nil
+				},
 				InsecureSkipVerify:    *cloudInsecureSkipVerify,
 				// Ask the apiserver whether this ServiceAccount may actually
 				// patch its own Deployment. Env presence is NOT the signal:

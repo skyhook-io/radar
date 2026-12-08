@@ -116,7 +116,7 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var cpRead, pRead, sumRead, scRead sveltosKindRead
+	var cpRead, pRead, scRead sveltosKindRead
 
 	var wg sync.WaitGroup
 	if needCP {
@@ -129,11 +129,6 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 			pRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindProfiles, requested)
 		})
 	}
-	if needSum {
-		wg.Go(func() {
-			sumRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindClusterSummaries, requested)
-		})
-	}
 	if needSC {
 		wg.Go(func() {
 			scRead = s.readSveltosKind(r, conn, started, startedDynamic, scSpec, requested)
@@ -141,14 +136,15 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	wg.Wait()
 
-	if cpRead.Changed || pRead.Changed || sumRead.Changed || scRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+	if cpRead.Changed || pRead.Changed || scRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 		return
 	}
 
+	readAuth := s.sveltosReadAuth(r)
 	var regNamespaceAllowed func(string) bool
 	if includeRegistrations || includeDestinations {
-		regNamespaceAllowed = sveltosRegistrationNamespaceFilter(r.Context(), s.sveltosReadAuth(r), conn, requested, scRead.ScopeRead, pRead.ScopeRead, includeDestinations)
+		regNamespaceAllowed = sveltosRegistrationNamespaceFilter(r.Context(), readAuth, conn, requested, scRead.ScopeRead, pRead.ScopeRead, includeDestinations)
 		if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 			s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 			return
@@ -171,9 +167,6 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 	if needP && pRead.Coverage != nil {
 		coverage[sveltosKindProfiles.Key] = pRead.Coverage
 	}
-	if needSum && sumRead.Coverage != nil {
-		coverage[sveltosKindClusterSummaries.Key] = sumRead.Coverage
-	}
 	if needSC && scRead.Coverage != nil {
 		coverage[sveltosKindSveltosClusters.Key] = scRead.Coverage
 	}
@@ -183,60 +176,45 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		installed = *inst
 	}
 
-	var capiRead, repRead sveltosKindRead
+	var sumRead, capiRead, repRead sveltosKindRead
 	sveltosClusters := scRead.Items
 	var rolloutRegs []*unstructured.Unstructured
 	var hasRolloutRegs bool
-	if includeProfiles || includeRegistrations {
+	if needSum {
 		allProfs := make([]*unstructured.Unstructured, 0, len(cpRead.Items)+len(pRead.Items))
 		allProfs = append(allProfs, cpRead.Items...)
 		allProfs = append(allProfs, pRead.Items...)
-		var scWaveNS, capiWaveNS []string
-		if includeProfiles {
-			scWaveNS, capiWaveNS = sveltosRolloutRegistrationNamespaces(allProfs, requested)
-		}
-		needRolloutSC := len(scWaveNS) > 0 && !(needSC && includeDestinations)
-		dryRunReportNS := sveltosDryRunReportNamespaces(allProfs, requested)
-		var extraSC sveltosKindRead
-		var extraWG sync.WaitGroup
-		if needRolloutSC {
-			extraWG.Go(func() {
-				extraSC = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindSveltosClusters, scWaveNS)
-			})
-		}
-		if len(capiWaveNS) > 0 {
-			extraWG.Go(func() {
-				capiRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindCAPIClusters, capiWaveNS)
-			})
-		}
-		if len(dryRunReportNS) > 0 {
-			extraWG.Go(func() {
-				repRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindClusterReports, dryRunReportNS)
-			})
-		}
-		extraWG.Wait()
-		if extraSC.Changed || capiRead.Changed || repRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		plan := sveltos.PlanDeliveryEvidence(allProfs, requested)
+		skipRolloutSC := needSC && includeDestinations
+		ev := loadSveltosDeliveryEvidence(r.Context(), readAuth, conn, started, startedDynamic, plan, sveltosDeliveryEvidenceOptions{
+			SkipSveltosClusters: skipRolloutSC,
+		})
+		if ev.Changed {
 			s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 			return
 		}
-		if needRolloutSC && extraSC.Coverage != nil && extraSC.Coverage.Status != resourceapi.CoverageComplete {
-			coverage[sveltosKindSveltosClusters.Key] = extraSC.Coverage
+		sumRead = ev.Summaries
+		capiRead = ev.CAPIClusters
+		repRead = ev.Reports
+		if sumRead.Coverage != nil {
+			coverage[sveltosKindClusterSummaries.Key] = sumRead.Coverage
 		}
-		if len(capiWaveNS) > 0 && capiRead.Coverage != nil && capiRead.Coverage.Status != resourceapi.CoverageComplete {
+		if ev.ReadSveltos && ev.SveltosClusters.Coverage != nil && ev.SveltosClusters.Coverage.Status != resourceapi.CoverageComplete {
+			coverage[sveltosKindSveltosClusters.Key] = ev.SveltosClusters.Coverage
+		}
+		if ev.ReadCAPI && capiRead.Coverage != nil && capiRead.Coverage.Status != resourceapi.CoverageComplete {
 			coverage[sveltosKindCAPIClusters.Key] = capiRead.Coverage
 		}
-		if len(dryRunReportNS) > 0 && repRead.Coverage != nil && repRead.Coverage.Status != resourceapi.CoverageComplete {
+		if ev.ReadReports && repRead.Coverage != nil && repRead.Coverage.Status != resourceapi.CoverageComplete {
 			coverage[sveltosKindClusterReports.Key] = repRead.Coverage
 		}
-		if includeProfiles {
-			if !needSC {
-				sveltosClusters = extraSC.Items
-			} else if needRolloutSC {
-				hasRolloutRegs = true
-				rolloutRegs = make([]*unstructured.Unstructured, 0, len(extraSC.Items)+len(capiRead.Items))
-				rolloutRegs = append(rolloutRegs, extraSC.Items...)
-				rolloutRegs = append(rolloutRegs, capiRead.Items...)
-			}
+		if !needSC {
+			sveltosClusters = ev.SveltosClusters.Items
+		} else if ev.ReadSveltos {
+			hasRolloutRegs = true
+			rolloutRegs = make([]*unstructured.Unstructured, 0, len(ev.SveltosClusters.Items)+len(capiRead.Items))
+			rolloutRegs = append(rolloutRegs, ev.SveltosClusters.Items...)
+			rolloutRegs = append(rolloutRegs, capiRead.Items...)
 		}
 	}
 
@@ -487,7 +465,7 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 
 // GET /api/sveltos/clusters/{type}/{namespace}/{name} returns single-cluster
 // registration connection status, worst-first targeting profiles evaluated via
-// pkg/sveltos.ReadDelivery, and per-kind secondary read coverage.
+// pkg/sveltos.ReadDeliveryWithOptions, and per-kind secondary read coverage.
 //
 // Authorization: applies the same target-namespace visibility and pin rule as
 // the board before reading anything — targets outside the pin or in a hidden

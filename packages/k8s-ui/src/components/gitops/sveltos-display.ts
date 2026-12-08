@@ -123,6 +123,7 @@ export interface SveltosTargetSummary {
   unmatched?: boolean
   reason?: string
   rolloutPosition?: SveltosRolloutPosition
+  rolloutPositionUnverified?: boolean
   hasDrift?: boolean
   driftReconciled?: boolean
   lastApplied?: string
@@ -220,6 +221,7 @@ export interface SveltosClusterProfileTargeting {
   cleaning?: boolean
   reason?: string
   rolloutPosition?: SveltosRolloutPosition
+  rolloutPositionUnverified?: boolean
   hasDrift?: boolean
   driftReconciled?: boolean
   lastApplied?: string
@@ -367,8 +369,6 @@ export interface SveltosClusterDetail {
   profilesTruncated?: boolean
   nonTargeting?: SveltosNonTargetingProfile[]
   nonTargetingTotal?: number
-  nonTargetingOmitted?: number
-  nonTargetingTruncated?: boolean
   offset?: number
   limit?: number
   nextOffset?: number
@@ -388,8 +388,6 @@ export interface SveltosOverviewCounts {
   profiles: number
   registrations: number
   attentionProfiles: number
-  haltedRollouts?: number
-  driftProfiles?: number
 }
 
 export interface SveltosOverview {
@@ -502,6 +500,20 @@ export interface SveltosHelmReleaseDetail {
   repeatsFeatureFailure?: boolean
 }
 
+export interface SveltosPendingItem {
+  kind?: string
+  namespace?: string
+  name: string
+  action?: string
+  reason?: string
+}
+
+export interface SveltosPendingFeature {
+  featureID: string
+  summary?: string
+  items?: SveltosPendingItem[]
+}
+
 export interface SveltosTargetDetail extends SveltosTargetSummary {
   summaryPaused?: boolean
   summarySuspension?: string
@@ -514,6 +526,7 @@ export interface SveltosTargetDetail extends SveltosTargetSummary {
   dependencies?: string
   dependencyBlockers?: string[]
   features: SveltosFeatureDetail[]
+  pendingFeatures?: SveltosPendingFeature[]
   helmReleases?: SveltosHelmReleaseDetail[]
   applied?: SveltosAppliedEvidence
   plan?: SveltosPlanEvidence
@@ -593,6 +606,7 @@ export interface SveltosSummaryDrawerFacts {
   failureMessage?: string
   dependencies?: string
   features: SveltosFeatureDetail[]
+  pendingFeatures?: SveltosPendingFeature[]
   helmReleases?: SveltosHelmReleaseDetail[]
 }
 
@@ -648,12 +662,6 @@ export interface SveltosManagerMatch {
   registeredAs: SveltosClusterRef
   evidence: SveltosManagerEvidence
   message?: string
-}
-
-export interface SveltosManagersResponse {
-  context: string
-  managers: SveltosManagerMatch[]
-  coverage: Record<string, ResourceCoverage>
 }
 
 // Display-only helpers

@@ -131,10 +131,6 @@ type sveltosKindRead struct {
 
 func neverCovers(string) bool { return false }
 
-func zeroScopeRead() sveltos.ScopeRead {
-	return sveltos.ScopeRead{Covers: neverCovers}
-}
-
 func zeroScopeReadWithCoverage(cov *resourceapi.Coverage) sveltos.ScopeRead {
 	return sveltos.ScopeRead{
 		Covers:  neverCovers,
@@ -897,11 +893,13 @@ func buildUncappedScopeRead(target listTarget, read []string, cov *resourceapi.C
 // --- Destination identity resolution (for GET /api/sveltos/overview?include=destinations) ---
 
 type sveltosDestinationTarget struct {
-	key        sveltos.TargetKey
-	pullMode   bool
-	endpoint   string
-	secretName string
-	secretKey  string
+	key                      sveltos.TargetKey
+	pullMode                 bool
+	endpoint                 string
+	caSecretName             string
+	workloadIdentityInsecure bool
+	secretName               string
+	secretKey                string
 }
 
 func sveltosRegisteredTarget(obj *unstructured.Unstructured) sveltosDestinationTarget {
@@ -915,6 +913,8 @@ func sveltosRegisteredTarget(obj *unstructured.Unstructured) sveltosDestinationT
 	}
 	t.pullMode, _, _ = unstructured.NestedBool(obj.Object, "spec", "pullMode")
 	t.endpoint, _, _ = unstructured.NestedString(obj.Object, "spec", "workloadIdentity", "endpoint")
+	t.caSecretName, _, _ = unstructured.NestedString(obj.Object, "spec", "workloadIdentity", "caSecretRef", "name")
+	t.workloadIdentityInsecure, _, _ = unstructured.NestedBool(obj.Object, "spec", "workloadIdentity", "insecureSkipTLSVerify")
 	t.secretName, _, _ = unstructured.NestedString(obj.Object, "spec", "kubeconfigName")
 	t.secretKey, _, _ = unstructured.NestedString(obj.Object, "spec", "kubeconfigKeyName")
 	if t.secretName == "" {
@@ -1106,7 +1106,15 @@ func resolveSveltosDestination(
 	}
 
 	server, source := target.endpoint, "workloadIdentity"
-	if server == "" {
+	if server != "" {
+		if target.caSecretName != "" && !target.workloadIdentityInsecure && readSecret != nil && !k8s.OwnSecretReadBlocked(nil) {
+			if secret, err := readSecret(ctx, target.key.Namespace, target.caSecretName); err == nil && secret != nil {
+				if caPEM := secret.Data["ca.crt"]; len(caPEM) > 0 {
+					dest.CAFingerprints = clusterid.CAFingerprints(caPEM)
+				}
+			}
+		}
+	} else {
 		if readSecret == nil || k8s.OwnSecretReadBlocked(nil) {
 			dest.UnresolvedReason = "secret-unreadable"
 			return dest
@@ -1356,89 +1364,6 @@ func sveltosProfileEvidenceNamespaces(
 	}
 	if pinnedTarget != nil && pinnedTarget.Namespace != "" {
 		add(pinnedTarget.Namespace)
-	}
-	slices.Sort(out)
-	return out
-}
-
-// sveltosRolloutRegistrationNamespaces collects unique target namespaces for
-// profiles with an active rollout wave (maxUpdate + updatingClusters), split
-// into SveltosCluster and CAPI Cluster namespaces.
-func sveltosRolloutRegistrationNamespaces(profiles []*unstructured.Unstructured, requestedNS []string) (sveltosNS, capiNS []string) {
-	seenSveltos := make(map[string]bool)
-	seenCAPI := make(map[string]bool)
-	for _, p := range profiles {
-		if !sveltos.HasActiveRolloutWave(p) {
-			continue
-		}
-		matching, _, _ := unstructured.NestedSlice(p.Object, "status", "matchingClusters")
-		for _, raw := range matching {
-			m, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			ns, _ := m["namespace"].(string)
-			if ns == "" {
-				continue
-			}
-			if p.GetKind() == "Profile" && ns != p.GetNamespace() {
-				continue
-			}
-			if requestedNS != nil && !slices.Contains(requestedNS, ns) {
-				continue
-			}
-			kind, _ := m["kind"].(string)
-			if kind == "Cluster" {
-				if !seenCAPI[ns] {
-					seenCAPI[ns] = true
-					capiNS = append(capiNS, ns)
-				}
-			} else if !seenSveltos[ns] {
-				seenSveltos[ns] = true
-				sveltosNS = append(sveltosNS, ns)
-			}
-		}
-	}
-	slices.Sort(sveltosNS)
-	slices.Sort(capiNS)
-	return sveltosNS, capiNS
-}
-
-// sveltosDryRunReportNamespaces collects unique target namespaces for DryRun
-// profiles so callers can read ClusterReports from the dynamic cache once per
-// namespace to classify dry-run plan conflicts as StateWouldConflict.
-func sveltosDryRunReportNamespaces(profiles []*unstructured.Unstructured, requestedNS []string) []string {
-	seen := make(map[string]bool)
-	var out []string
-	for _, p := range profiles {
-		if p == nil {
-			continue
-		}
-		syncMode, _, _ := unstructured.NestedString(p.Object, "spec", "syncMode")
-		if syncMode != "DryRun" {
-			continue
-		}
-		matching, _, _ := unstructured.NestedSlice(p.Object, "status", "matchingClusters")
-		for _, raw := range matching {
-			m, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			ns, _ := m["namespace"].(string)
-			if ns == "" {
-				continue
-			}
-			if p.GetKind() == "Profile" && ns != p.GetNamespace() {
-				continue
-			}
-			if requestedNS != nil && !slices.Contains(requestedNS, ns) {
-				continue
-			}
-			if !seen[ns] {
-				seen[ns] = true
-				out = append(out, ns)
-			}
-		}
 	}
 	slices.Sort(out)
 	return out
