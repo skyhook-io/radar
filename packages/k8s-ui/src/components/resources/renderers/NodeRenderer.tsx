@@ -5,6 +5,7 @@ import { Badge } from '../../ui/Badge'
 import { CertaintyGlyph, type Certainty } from '../../facts/certainty'
 import { MetricsChart } from '../../ui/MetricsChart'
 import { ResourceBar } from '../../ui/ResourceBar'
+import { WithTooltip } from '../../ui/Tooltip'
 import {
   formatCPUString,
   formatMemoryString,
@@ -246,17 +247,18 @@ function DeviceMeter({
 
 // Format a CPU/memory lower bound without ever rounding upward (so "≥ X" is
 // always mathematically <= the visible sum) and without emitting "<0.01 cores"
-// beside "≥".
+// beside "≥". Integer step division avoids IEEE-754 scaling drift (e.g. 0.29 * 100 = 28.999999999999996).
 function formatLowerBoundCPU(raw: string): string {
-  const cores = parseCPUToNanocores(raw) / 1_000_000_000
-  if (!Number.isFinite(cores) || cores <= 0) return '0 cores'
-  if (cores >= 1) {
-    const floored = Math.floor(cores * 10) / 10
-    const formatted = floored % 1 === 0 ? floored.toFixed(0) : floored.toFixed(1)
+  const nanocores = parseCPUToNanocores(raw)
+  if (!Number.isFinite(nanocores) || nanocores <= 0) return '0 cores'
+  if (nanocores >= 1_000_000_000) {
+    const tenths = Math.floor(nanocores / 100_000_000)
+    const formatted = tenths % 10 === 0 ? String(tenths / 10) : (tenths / 10).toFixed(1)
     return `${formatted} cores`
   }
-  if (cores >= 0.01) {
-    return `${(Math.floor(cores * 100) / 100).toFixed(2)} cores`
+  if (nanocores >= 10_000_000) {
+    const hundredths = Math.floor(nanocores / 10_000_000)
+    return `${(hundredths / 100).toFixed(2)} cores`
   }
   return raw
 }
@@ -267,10 +269,16 @@ function formatLowerBoundMemory(raw: string): string {
   const gib = 1024 ** 3
   const mib = 1024 ** 2
   if (bytes >= gib) {
-    const val = bytes / gib
-    return val >= 10
-      ? `${(Math.floor(val * 10) / 10).toFixed(1)} GiB`
-      : `${(Math.floor(val * 100) / 100).toFixed(2)} GiB`
+    if (bytes >= 10 * gib) {
+      const tenths = bytes <= Number.MAX_SAFE_INTEGER / 10
+        ? Math.floor((bytes * 10) / gib)
+        : Math.floor((bytes / gib) * 10)
+      return `${(tenths / 10).toFixed(1)} GiB`
+    }
+    const hundredths = bytes <= Number.MAX_SAFE_INTEGER / 100
+      ? Math.floor((bytes * 100) / gib)
+      : Math.floor((bytes / gib) * 100)
+    return `${(hundredths / 100).toFixed(2)} GiB`
   }
   if (bytes >= mib) {
     return `${Math.floor(bytes / mib)} MiB`
@@ -350,14 +358,20 @@ function NodeCapacityRequestedRow({
   const exactTitle = `Scheduled non-terminal Pod requests${pctPart}${podPart}`
 
   return (
-    <div className="pt-1.5 border-t border-theme-border-subtle flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-[11px]" title={exactTitle}>
+    <div className="pt-1.5 border-t border-theme-border-subtle flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-[11px]">
       <span className="text-theme-text-tertiary">Requested</span>
-      <span className="font-mono font-medium text-theme-text-primary tabular-nums">
-        {reqFmt}
-        {reqPct !== null && (
-          <span className="font-normal text-theme-text-tertiary"> ({reqPct}%)</span>
-        )}
-      </span>
+      <WithTooltip tip={exactTitle}>
+        <span
+          tabIndex={0}
+          aria-label={exactTitle}
+          className="cursor-help rounded font-mono font-medium text-theme-text-primary tabular-nums focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500"
+        >
+          {reqFmt}
+          {reqPct !== null && (
+            <span className="font-normal text-theme-text-tertiary"> ({reqPct}%)</span>
+          )}
+        </span>
+      </WithTooltip>
     </div>
   )
 }

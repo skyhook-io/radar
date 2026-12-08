@@ -228,8 +228,8 @@ describe('NodeRenderer allocated extended resources', () => {
     expect(html).toContain('(25%)')
     expect(html).toContain('2.00 GiB')
     expect(html).toContain('(29%)')
-    expect(html).toContain('Scheduled non-terminal Pod requests · 25% of allocatable (4 Pods)')
-    expect(html).toContain('Scheduled non-terminal Pod requests · 29% of allocatable (4 Pods)')
+    expect(html).toContain('tabindex="0" aria-label="Scheduled non-terminal Pod requests · 25% of allocatable (4 Pods)"')
+    expect(html).toContain('tabindex="0" aria-label="Scheduled non-terminal Pod requests · 29% of allocatable (4 Pods)"')
   })
 
   it('shows CPU and Memory Requested rows even when metrics-server is unavailable', () => {
@@ -351,6 +351,51 @@ describe('NodeRenderer allocated extended resources', () => {
     )
     expect(tinyCpuHtml).toContain('>6m<')
     expect(tinyCpuHtml).not.toContain('&lt;0.01 cores')
+
+    // Exact decimal multiples like 290m and 1100m must not lose a unit to float drift.
+    const exactDecHtml = renderToStaticMarkup(
+      <NodeRenderer
+        data={node}
+        allocated={{
+          node: 'kind-worker',
+          nodeUid: 'uid-kind-worker',
+          certainty: 'lower_bound',
+          requests: { cpu: '290m', memory: '256Mi' },
+          podCoverage: {
+            status: 'partial',
+            scope: { type: 'all_namespaces' },
+            narrowedBy: ['user_access'],
+            read: { type: 'namespaces', namespaces: { count: 1, names: ['team-a'] } },
+            gaps: [{ code: 'user_forbidden', namespaces: { count: 1, names: ['secret-a'] } }],
+          },
+          generatedAt: '2026-12-06T00:00:00Z',
+        }}
+      />,
+    )
+    expect(exactDecHtml).toContain('>0.29 cores<')
+    expect(exactDecHtml).not.toContain('0.28 cores')
+
+    const exactTenthHtml = renderToStaticMarkup(
+      <NodeRenderer
+        data={node}
+        allocated={{
+          node: 'kind-worker',
+          nodeUid: 'uid-kind-worker',
+          certainty: 'lower_bound',
+          requests: { cpu: '1100m', memory: '2Gi' },
+          podCoverage: {
+            status: 'partial',
+            scope: { type: 'all_namespaces' },
+            narrowedBy: ['user_access'],
+            read: { type: 'namespaces', namespaces: { count: 1, names: ['team-a'] } },
+            gaps: [{ code: 'user_forbidden', namespaces: { count: 1, names: ['secret-a'] } }],
+          },
+          generatedAt: '2026-12-06T00:00:00Z',
+        }}
+      />,
+    )
+    expect(exactTenthHtml).toContain('>1.1 cores<')
+    expect(exactTenthHtml).not.toContain('>1 cores<')
   })
 
   it('renders CPU and Memory Requested as Unavailable with tooltip when Pods are denied or fetch fails', () => {
