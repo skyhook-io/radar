@@ -64,8 +64,20 @@ regen() {
   echo "Exposition regenerated: train-uid's pod_uid is the live UID; the stale GPU's samples are stamped ${STALE_AGE_SECONDS}s ago."
 }
 
+# kind writes through a symlinked kubeconfig, so a planted link in a shared /tmp
+# could redirect it into the user's own config.
+state_dir_safe() {
+  local dir
+  dir="$(dirname "$KUBECONFIG")"
+  mkdir -p -m 700 "$dir"
+  if [ -L "$dir" ] || [ ! -O "$dir" ] || [ -L "$KUBECONFIG" ]; then
+    echo "Refusing to use $KUBECONFIG: its directory must be yours and neither may be a symlink." >&2
+    exit 1
+  fi
+}
+
 up() {
-  mkdir -p "$(dirname "$KUBECONFIG")"
+  state_dir_safe
   if ! kind get clusters | grep -qx "$CLUSTER_NAME"; then
     kind_config | kind create cluster --name "$CLUSTER_NAME" --kubeconfig "$KUBECONFIG" --config - --wait 120s
   else
@@ -157,6 +169,6 @@ case "${1:-help}" in
     ;;
   status) kctl get nodes -L radar.skyhook.io/gpu-demo-case; kctl -n "$NS" get pods -o wide; kctl -n monitoring get pods ;;
   port-forward) kctl -n monitoring port-forward svc/prometheus-server 39091:80 ;;
-  down) kind delete cluster --name "$CLUSTER_NAME" --kubeconfig "$KUBECONFIG" ;;
+  down) state_dir_safe; kind delete cluster --name "$CLUSTER_NAME" --kubeconfig "$KUBECONFIG" ;;
   *) printf 'Usage: bash %s {up|regen|check|status|port-forward|down}\nRead %s/README.md first.\n' "$0" "$DEMO_DIR" ;;
 esac
