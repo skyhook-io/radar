@@ -22,9 +22,9 @@ import (
 )
 
 // NodeAllocatedResponse reports per-node scheduled resource requests summed
-// from visible non-terminal Pods via capacity.AccountResources, qualified by
-// explicit Pod-visibility coverage so partial or denied Pod reads never appear
-// as exact totals or fabricated zeros.
+// from visible non-terminal Pods via capacity.AccountNodeScheduledRequests,
+// qualified by explicit Pod-visibility coverage so partial or denied Pod reads
+// never appear as exact totals or fabricated zeros.
 type NodeAllocatedResponse struct {
 	Node           string                      `json:"node"`
 	NodeUID        string                      `json:"nodeUid"`
@@ -239,13 +239,18 @@ func (s *Server) computeNodeAllocated(r *http.Request, cache *k8s.ResourceCache,
 		}
 	}
 
+	certainty := nodeAllocatedCertainty(podCoverage)
+	if certainty == capacityapi.CertaintyUnknown {
+		return unknownResponse(podCoverage)
+	}
+
 	scheduled, requestingPods := capacity.AccountNodeScheduledRequests(nodeName, pods)
 	vector := capacity.ResourceVector(scheduled)
 
 	return NodeAllocatedResponse{
 		Node:           nodeName,
 		NodeUID:        nodeUID,
-		Certainty:      nodeAllocatedCertainty(podCoverage),
+		Certainty:      certainty,
 		Requests:       &vector,
 		RequestingPods: requestingPods,
 		PodCoverage:    podCoverage,

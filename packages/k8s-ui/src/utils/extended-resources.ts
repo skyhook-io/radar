@@ -90,14 +90,13 @@ export function getAcceleratorSharingLabel(
   return undefined
 }
 
-// Count-like GPU keys only — values that mean "N physical devices/slices".
-// Excludes fractional dimensions (gpu.intel.com/millicores, memory.max, tiles)
-// and renamed .shared replica slots (nvidia.com/gpu.shared, mig-*.shared) whose
-// inflated counts would distort scalar physical GPU columns.
+// Count-like GPU keys only — values that mean "N devices/slices". Excludes
+// fractional dimensions (gpu.intel.com/millicores, memory.max, tiles) and
+// renamed /gpu.shared slots whose numbers would distort a device count.
 export function isGpuCountKey(key: string): boolean {
   return (
     key.endsWith('/gpu') ||
-    (key.startsWith('nvidia.com/mig-') && !key.endsWith('.shared')) ||
+    key.startsWith('nvidia.com/mig-') ||
     key === 'gpu.intel.com/i915' ||
     key === 'gpu.intel.com/xe'
   )
