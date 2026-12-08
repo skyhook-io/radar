@@ -49,8 +49,8 @@ func registerScalarActions(e *Engine) error {
 		{id: pkgactions.ActionCronJobResume, resource: "cronjobs", fieldPath: k8score.CronJobSuspendPatchPath(), boolTarget: false},
 		{id: pkgactions.ActionNodeCordon, resource: "nodes", fieldPath: k8score.NodeUnschedulablePatchPath(), boolTarget: true},
 		{id: pkgactions.ActionNodeUncordon, resource: "nodes", fieldPath: k8score.NodeUnschedulablePatchPath(), boolTarget: false},
-		{id: pkgactions.ActionKueueWorkloadStop, resource: "workloads", fieldPath: kueueWorkloadActivePath, discoverCRD: true, boolTarget: false, omittedBool: true},
-		{id: pkgactions.ActionKueueWorkloadResume, resource: "workloads", fieldPath: kueueWorkloadActivePath, discoverCRD: true, boolTarget: true, omittedBool: true},
+		{id: pkgactions.ActionKueueWorkloadStop, resource: "workloads", fieldPath: kueueWorkloadActivePath, discoverCRD: true, boolTarget: false, omittedBool: true, checkTarget: rejectFinishedKueueWorkload},
+		{id: pkgactions.ActionKueueWorkloadResume, resource: "workloads", fieldPath: kueueWorkloadActivePath, discoverCRD: true, boolTarget: true, omittedBool: true, checkTarget: rejectFinishedKueueWorkload},
 	}
 
 	for _, fk := range gitops.FluxKinds() {
@@ -91,6 +91,16 @@ func registerScalarActions(e *Engine) error {
 }
 
 var kueueWorkloadActivePath = []string{"spec", "active"}
+
+func rejectFinishedKueueWorkload(live *unstructured.Unstructured, targetDesc string) error {
+	conditions, _, _ := unstructured.NestedSlice(live.Object, "status", "conditions")
+	for _, c := range conditions {
+		if m, ok := c.(map[string]any); ok && m["type"] == "Finished" && m["status"] == "True" {
+			return ErrActionNotApplicable(targetDesc+" has finished", nil)
+		}
+	}
+	return nil
+}
 
 func resolveServedGVR(group, kind, resource string) func(GVRResolver) (schema.GroupVersionResource, string, error) {
 	return func(resolver GVRResolver) (schema.GroupVersionResource, string, error) {

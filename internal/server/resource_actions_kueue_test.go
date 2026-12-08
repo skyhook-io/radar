@@ -186,6 +186,36 @@ func TestMountedD4KueueWorkloadStopRefusesChangedWorkload(t *testing.T) {
 	}
 }
 
+func TestMountedD4KueueWorkloadRefusesFinishedWorkload(t *testing.T) {
+	stub := newMountedFluxStub(t, kueueTestAPIResources(), map[string]map[string]any{
+		kueueTestWorkloadPath: kueueTestWorkload("10", map[string]any{"active": true}),
+	})
+	s, calls := stub.server, stub.calls
+
+	// The Workload finishes after the review; Execute must not patch it.
+	prev := kueuePreview(t, s, "stop")
+	finished := kueueTestWorkload("20", map[string]any{"active": true})
+	finished["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Finished", "status": "True"}}}
+	stub.mu.Lock()
+	stub.objects[kueueTestWorkloadPath] = finished
+	stub.mu.Unlock()
+
+	rec := doD4Request(t, s.router, http.MethodPost, kueueTestActionBase+"/stop/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "kueue-demo", Name: "job-train"}, ExecutionID: "exec-kueue-finished", FromPreview: &prev.FromPreview,
+	}, nil)
+	assertD4ErrorResponse(t, rec, http.StatusUnprocessableEntity, pkgactions.ErrCodeActionNotApplicable, pkgactions.RetryNone, pkgactions.DispatchNotDispatched)
+	for _, verb := range []string{"stop", "resume"} {
+		rec = doD4Request(t, s.router, http.MethodPost, kueueTestActionBase+"/"+verb+"/preview",
+			map[string]any{"target": map[string]string{"namespace": "kueue-demo", "name": "job-train"}}, nil)
+		assertD4ErrorResponse(t, rec, http.StatusUnprocessableEntity, pkgactions.ErrCodeActionNotApplicable, pkgactions.RetryNone, pkgactions.DispatchNotDispatched)
+	}
+	for _, c := range *calls {
+		if c.Method == http.MethodPatch {
+			t.Fatalf("finished Workload dispatched PATCH: %+v", c)
+		}
+	}
+}
+
 func TestMountedD4KueueWorkloadStopAccessDenied(t *testing.T) {
 	s, calls := setupInProcessK8sStubWithResources(t, kueueTestAPIResources(), func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews" {

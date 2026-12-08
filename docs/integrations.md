@@ -2333,7 +2333,8 @@ Both are reviewed actions (`kueue.x-k8s.io/Workload/stop` and `/resume`, see
 [Resource Actions](resource-actions.md)): the preview shows the change and the
 write is bound to the Workload the user reviewed. The button appears only when
 the caller may `get` and `patch` that Workload, and not on a finished or
-deleting Workload.
+deleting Workload; Radar refuses both actions on one, including when it
+finishes after the preview.
 
 ### KubeRay
 
