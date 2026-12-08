@@ -1,5 +1,6 @@
 import { renderToString } from 'react-dom/server'
 import { afterEach, expect, it, vi } from 'vitest'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { NodeTerminalTabProps } from '@skyhook-io/k8s-ui'
 import { NodeTerminalTab } from './NodeTerminalTab'
 
@@ -21,7 +22,7 @@ it('passes the created UID to exact-pod cleanup query parameters with keepalive'
   const fetch = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify(pod)))
     .mockResolvedValueOnce(new Response('{}'))
   vi.stubGlobal('fetch', fetch)
-  renderToString(<NodeTerminalTab nodeName="node/a" />)
+  renderToString(<QueryClientProvider client={new QueryClient()}><NodeTerminalTab nodeName="node/a" /></QueryClientProvider>)
   const props = captured.props!
   const result = await props.createNodeDebugPod('node/a')
   expect(result).toEqual(pod)

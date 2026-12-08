@@ -1,8 +1,10 @@
 import { NodeTerminalTab as SharedNodeTerminalTab, type NodeTerminalTabProps as SharedNodeTerminalTabProps } from '@skyhook-io/k8s-ui'
 import { apiUrl, getWsUrl } from '../../api/config'
-import { apiFetch } from '../../api/client'
+import { apiFetch, useResource } from '../../api/client'
 import { connectionHeaders, useOpenedConnection, withConnectionParam } from '../../api/connectionBinding'
 import { readErrorBody } from '../../api/httpErrors'
+import { useCanExec } from '../../contexts/CapabilitiesContext'
+import { NodeGpuDebugHints, gpuDebugHintState } from './NodeGpuDebugHints'
 
 interface NodeTerminalTabProps {
   nodeName: string
@@ -11,6 +13,8 @@ interface NodeTerminalTabProps {
 
 export function NodeTerminalTab({ nodeName, isActive }: NodeTerminalTabProps) {
   const connection = useOpenedConnection()
+  const canExec = useCanExec()
+  const { data: node } = useResource<any>('nodes', '', nodeName)
   const createNodeDebugPod = async (name: string) => {
     const response = await apiFetch(apiUrl(`/nodes/${encodeURIComponent(name)}/debug`), {
       method: 'POST',
@@ -42,12 +46,17 @@ export function NodeTerminalTab({ nodeName, isActive }: NodeTerminalTabProps) {
   })
 
   return (
-    <SharedNodeTerminalTab
-      nodeName={nodeName}
-      isActive={isActive}
-      createNodeDebugPod={createNodeDebugPod}
-      cleanupNodeDebugPod={cleanupNodeDebugPod}
-      createSession={createSession}
-    />
+    <div className="h-full flex flex-col">
+      <NodeGpuDebugHints state={gpuDebugHintState(node, canExec)} />
+      <div className="flex-1 min-h-0">
+        <SharedNodeTerminalTab
+          nodeName={nodeName}
+          isActive={isActive}
+          createNodeDebugPod={createNodeDebugPod}
+          cleanupNodeDebugPod={cleanupNodeDebugPod}
+          createSession={createSession}
+        />
+      </div>
+    </div>
   )
 }
