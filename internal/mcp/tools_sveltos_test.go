@@ -1394,3 +1394,70 @@ func TestSveltosMCPPerTargetStopMatchingBehavior(t *testing.T) {
 		t.Fatalf("cluster context Profiles = %+v, want per-target WithdrawPolicies", clusterCtx.Profiles)
 	}
 }
+
+func TestSveltosDiagnoseDoesNotInterceptCAPIClusterWithoutSveltos(t *testing.T) {
+	t.Cleanup(k8s.SwapResourceCacheForTest(nil))
+	t.Cleanup(k8s.ResetResourceCache)
+	if err := k8s.InitTestResourceCache(fake.NewClientset(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "fleet"}},
+	)); err != nil {
+		t.Fatalf("init typed cache: %v", err)
+	}
+	capiGVR := schema.GroupVersionResource{Group: sveltos.CAPIGroup, Version: "v1beta1", Resource: "clusters"}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		capiGVR: "ClusterList",
+	})
+	verbs := []string{"get", "list", "watch"}
+	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
+		{Group: sveltos.CAPIGroup, Version: "v1beta1", Kind: "Cluster", Name: "clusters", Namespaced: true, Verbs: verbs},
+	}); err != nil {
+		t.Fatalf("init dynamic cache: %v", err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+
+	conn := k8s.Current()
+	if _, _, _, _, ok := sveltosDiagnoseTarget(conn, "Cluster", sveltos.CAPIGroup); ok {
+		t.Fatalf("sveltosDiagnoseTarget intercepted CAPI Cluster when Sveltos is not installed")
+	}
+	if _, _, _, _, ok := sveltosDiagnoseTarget(conn, "Cluster", ""); ok {
+		t.Fatalf("sveltosDiagnoseTarget intercepted unqualified CAPI Cluster when Sveltos is not installed")
+	}
+	// handleDiagnose falls through to the normal unsupported-kind path instead of returning an empty Sveltos shell.
+	if _, _, err := handleDiagnose(context.Background(), nil, diagnoseInput{
+		diagnoseCommonInput: diagnoseCommonInput{Kind: "Cluster", Group: sveltos.CAPIGroup, Namespace: "fleet", Name: "prod"},
+	}); err == nil || !strings.Contains(err.Error(), "invalid kind") {
+		t.Fatalf("handleDiagnose(CAPI Cluster without Sveltos) err = %v, want fallthrough invalid kind error", err)
+	}
+
+	// Once Sveltos is installed, CAPI Cluster resolves to the Sveltos cluster diagnose path.
+	cpGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clusterprofiles"}
+	dynWithSveltos := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		capiGVR: "ClusterList",
+		cpGVR:   "ClusterProfileList",
+	})
+	if err := k8s.InitTestDynamicResourceCache(dynWithSveltos, []k8s.APIResource{
+		{Group: sveltos.CAPIGroup, Version: "v1beta1", Kind: "Cluster", Name: "clusters", Namespaced: true, Verbs: verbs},
+		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterProfile", Name: "clusterprofiles", Namespaced: false, Verbs: verbs},
+	}); err != nil {
+		t.Fatalf("init dynamic cache with Sveltos: %v", err)
+	}
+	kind, group, res, clusterScoped, ok := sveltosDiagnoseTarget(k8s.Current(), "Cluster", sveltos.CAPIGroup)
+	if !ok || kind != "Cluster" || group != sveltos.CAPIGroup || res != "clusters" || clusterScoped {
+		t.Fatalf("sveltosDiagnoseTarget with Sveltos installed = (%q, %q, %q, %v, %v)", kind, group, res, clusterScoped, ok)
+	}
+}
+
+func TestSveltosProfileListIssueSync(t *testing.T) {
+	if got := sveltosProfileListIssue(sveltos.ProfileOverview{Counts: sveltos.DeliveryCounts{Failed: 3}}); got != "3 target(s) failed delivery" {
+		t.Fatalf("failed targets issue = %q", got)
+	}
+	if got := sveltosProfileListIssue(sveltos.ProfileOverview{
+		RolloutHaltedBy: []sveltos.ClusterRef{{Namespace: "fleet", Name: "spoke-1"}},
+		Counts:          sveltos.DeliveryCounts{Failed: 1},
+	}); got != "rollout halted" {
+		t.Fatalf("halted rollout issue = %q", got)
+	}
+	if got := sveltosProfileListIssue(sveltos.ProfileOverview{Counts: sveltos.DeliveryCounts{Delivered: 3}}); got != "" {
+		t.Fatalf("healthy profile issue = %q, want empty", got)
+	}
+}

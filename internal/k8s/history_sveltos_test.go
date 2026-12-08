@@ -2042,21 +2042,22 @@ func TestSveltosBlockedObserverBoundsAndPurge(t *testing.T) {
 		}
 	})
 
-	t.Run("DetectGitOpsProblems cluster-wide pass purges stale sveltosBlocked entries", func(t *testing.T) {
+	t.Run("PurgeSveltosBlocked drops stale entries and preserves fresh ones", func(t *testing.T) {
 		rc := &ResourceCache{
 			argoDrift:      newArgoDriftTracker(),
 			sveltosBlocked: newArgoDriftTracker(),
 		}
-		stale := time.Now().Add(-argoDriftRetain - time.Minute)
+		now := time.Now()
+		stale := now.Add(-argoDriftRetain - time.Minute)
 		rc.ObserveSveltosBlocked("stale-uid", true, stale)
-		rc.ObserveSveltosBlocked("fresh-uid", true, time.Now())
+		rc.ObserveSveltosBlocked("fresh-uid", true, now)
 
-		DetectGitOpsProblems(rc, &DynamicResourceCache{}, &ResourceDiscovery{}, "")
+		rc.PurgeSveltosBlocked(now)
 		if _, exists := rc.sveltosBlocked.entries["stale-uid"]; exists {
-			t.Fatalf("expected stale-uid to be purged by DetectGitOpsProblems")
+			t.Fatalf("expected stale-uid to be purged")
 		}
 		if _, exists := rc.sveltosBlocked.entries["fresh-uid"]; !exists {
-			t.Fatalf("expected fresh-uid to remain after DetectGitOpsProblems")
+			t.Fatalf("expected fresh-uid to remain")
 		}
 	})
 }

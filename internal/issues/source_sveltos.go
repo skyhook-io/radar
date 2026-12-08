@@ -9,10 +9,17 @@ import (
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/sveltos"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+)
+
+const (
+	sveltosFeatureCriticalRetries         = 3
+	maxSveltosInlineClusters              = 5
+	factSveltosAffectedClusters           = "sveltos_affected_clusters"
+	factSveltosConnectionAffectedProfiles = "sveltos_connection_affected_profiles"
+	sveltosRolloutHaltedFingerprint       = "rollout-halted"
 )
 
 func isSveltosIssueKind(group, kind string) bool {
@@ -28,29 +35,230 @@ func detectSveltosIssues(gvr schema.GroupVersionResource, kind string, u *unstru
 	return detectSveltosIssuesAt(gvr, kind, u, time.Now())
 }
 
-func sveltosFindingSeverity(reason string) Severity {
-	switch reason {
-	case "SveltosFeatureFailed", "SveltosSummaryFailure", "SveltosReleaseFailed", "SveltosProfileFailedTarget", "SveltosHelmConflict":
+func sveltosSummaryOwner(u *unstructured.Unstructured) Ref {
+	ownerKind, ownerNS, ownerName, _, ok := sveltos.SummaryOwner(u)
+	if !ok {
+		return Ref{}
+	}
+	return Ref{
+		Group:     sveltos.ConfigGroup,
+		Kind:      ownerKind,
+		Namespace: ownerNS,
+		Name:      ownerName,
+	}
+}
+
+func sveltosSummaryTargetRef(u *unstructured.Unstructured) (Ref, bool) {
+	targetRef, ok := sveltos.SummaryTarget(u)
+	if !ok || targetRef.Name == "" {
+		return Ref{}, false
+	}
+	return Ref{
+		Group:     targetRef.Group,
+		Kind:      targetRef.Kind,
+		Namespace: targetRef.Namespace,
+		Name:      targetRef.Name,
+	}, true
+}
+
+func sveltosFeatureSeverity(u *unstructured.Unstructured, featureID string) Severity {
+	if u == nil {
 		return SeverityCritical
+	}
+	dryRun := sveltos.SummarySyncMode(u) == "DryRun"
+	rawFeatures, _, _ := unstructured.NestedSlice(u.Object, "status", "featureSummaries")
+	for _, item := range rawFeatures {
+		fm, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		ef := sveltos.EffectiveFeatureState(fm, dryRun)
+		id := ef.FeatureID
+		if id == "" {
+			id = "Feature"
+		}
+		if id != featureID {
+			continue
+		}
+		if ef.Retrying && ef.ConsecutiveFailures < sveltosFeatureCriticalRetries {
+			return SeverityWarning
+		}
+		return SeverityCritical
+	}
+	return SeverityCritical
+}
+
+func sveltosFindingSeverity(u *unstructured.Unstructured, reason, fingerprint string) Severity {
+	switch reason {
+	case "SveltosConnectionDown", "SveltosRolloutHalted", "SveltosSummaryFailure", "SveltosReleaseFailed", "SveltosProfileFailedTarget":
+		return SeverityCritical
+	case "SveltosFeatureFailed":
+		return sveltosFeatureSeverity(u, fingerprint)
 	default:
 		return SeverityWarning
 	}
+}
+
+func sveltosCauseAndAction(reason string) (cause, action string) {
+	switch reason {
+	case "SveltosConnectionDown":
+		return "Sveltos cannot reach this managed cluster's API server, so profile deliveries and updates to it cannot run.",
+			"Check the cluster's kubeconfig Secret, network connectivity, and API server health; if pull mode is enabled, check the Sveltos agent on the managed cluster."
+	case "SveltosClusterFailure":
+		return "Sveltos reported an error reconciling this managed cluster registration.",
+			"Inspect the SveltosCluster failure message and sveltoscluster-manager logs, then fix the registration or credential error."
+	case "SveltosClusterNotReady":
+		return "Sveltos has not marked this managed cluster ready, so profiles may not be delivered to it.",
+			"Check the SveltosCluster status and kubeconfig Secret, and confirm the target cluster's API server is reachable."
+	case "SveltosSummaryFailure":
+		return "Sveltos failed to reconcile the ClusterSummary for this target cluster.",
+			"Open the profile's target details to inspect the ClusterSummary failure message and addon-controller logs, then fix the profile configuration or target error."
+	case "SveltosFeatureFailed":
+		return "Sveltos failed to deliver a configured feature (Helm chart, policy resource, or Kustomization) to the target cluster.",
+			"Open the profile's target details to read the feature failure message, then fix the failing chart, manifest, template, or target cluster permissions."
+	case "SveltosReleaseFailed":
+		return "A Helm release managed by this Sveltos profile failed to install or upgrade on the target cluster.",
+			"Open the profile's target details to check the Helm release error, chart values, and target cluster events, then fix the release configuration."
+	case "SveltosHelmConflict":
+		return "Another Sveltos profile already manages this Helm release on the target cluster, so this profile cannot take ownership of it.",
+			"Remove the duplicate Helm chart from one of the conflicting profiles, or adjust cluster selectors so only one profile targets this cluster."
+	case "SveltosDriftDetected":
+		return "Resources deployed by this Sveltos profile were modified on the target cluster and have not yet been reconciled back to desired state.",
+			"Open the profile's target details to see which resources drifted, check whether another controller or manual edit is reverting them, and verify Sveltos can reconcile."
+	case "SveltosTargetBlocked":
+		return "This profile's delivery is blocked waiting on one or more profiles listed in spec.dependsOn to finish deploying on the target cluster.",
+			"Inspect the blocking dependency profile on the same target cluster and resolve its delivery failure or conflict so this profile can proceed."
+	case "SveltosProfileFailedTarget":
+		return "Sveltos failed to create or update the ClusterSummary for one or more matched target clusters.",
+			"Inspect the profile's target failure message and addon-controller logs, then check cluster selectors, referenced ConfigMaps/Secrets, and RBAC."
+	case "SveltosRolloutHalted":
+		return "The profile's rolling update (maxUpdate) is stalled because every cluster in the active wave is failing, blocking remaining targets from receiving updates.",
+			"Fix the delivery failure on the failing wave clusters, or pause the profile while you correct the rollout change."
+	default:
+		return "", ""
+	}
+}
+
+func newSveltosIssue(gvr schema.GroupVersionResource, kind, namespace, name string, owner Ref, severity Severity, reason, message string, transitionAt time.Time, transitionKnown bool, fingerprint string, createdAt time.Time, affected []Ref) Issue {
+	iss := newConditionIssue(gvr, kind, namespace, name, severity, reason, message, transitionAt, transitionKnown, fingerprint, createdAt)
+	iss.Source = SourceProblem
+	iss.Owner = owner
+	iss.Cause, iss.Action = sveltosCauseAndAction(reason)
+	if len(affected) > 0 {
+		iss.AffectedRefs = slices.Clone(affected)
+		sortRefs(iss.AffectedRefs)
+	}
+	classifyIssue(&iss)
+	enrichIdentity(&iss)
+	return iss
 }
 
 func detectSveltosIssuesAt(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured, now time.Time) []Issue {
 	if u == nil || !sveltos.IsIssueKind(gvr.Group, kind) {
 		return nil
 	}
+	if kind == "ClusterSummary" && u.GetDeletionTimestamp() != nil {
+		return nil
+	}
 	findings := sveltos.EvaluateObjectIssuesRedacted(u, now, aicontext.RedactSecrets)
 	if len(findings) == 0 {
 		return nil
 	}
-	out := make([]Issue, 0, len(findings))
 	created := u.GetCreationTimestamp().Time
-	for _, f := range findings {
-		out = append(out, newConditionIssue(gvr, kind, u.GetNamespace(), u.GetName(), sveltosFindingSeverity(f.Reason),
-			f.Reason, f.Message, time.Time{}, false, f.Fingerprint, created))
+	if kind == "ClusterProfile" || kind == "Profile" {
+		return detectSveltosProfileFindings(gvr, kind, u, findings, created)
 	}
+
+	var owner Ref
+	var affected []Ref
+	if kind == "ClusterSummary" {
+		owner = sveltosSummaryOwner(u)
+		if targetRef, ok := sveltosSummaryTargetRef(u); ok {
+			affected = []Ref{targetRef}
+		}
+	}
+
+	out := make([]Issue, 0, len(findings))
+	for _, f := range findings {
+		if f.Reason == "SveltosHelmWouldConflict" || f.Reason == "SveltosWouldConflict" {
+			continue
+		}
+		sev := sveltosFindingSeverity(u, f.Reason, f.Fingerprint)
+		iss := newSveltosIssue(gvr, kind, u.GetNamespace(), u.GetName(), owner, sev,
+			f.Reason, f.Message, time.Time{}, false, "", created, affected)
+		if len(affected) > 0 {
+			iss.DiagnosticContext = &issuesapi.DiagnosticContext{
+				Role:  issuesapi.DiagnosticRoleContext,
+				Facts: []issuesapi.DiagnosticFact{affectedRefsFact(factSveltosAffectedClusters, "Target cluster affected by this profile issue.", affected)},
+			}
+		}
+		out = append(out, iss)
+	}
+	return out
+}
+
+func detectSveltosProfileFindings(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured, findings []sveltos.ObjectFinding, created time.Time) []Issue {
+	var failedTargets []sveltos.ObjectFinding
+	var out []Issue
+	for _, f := range findings {
+		if f.Reason == "SveltosHelmWouldConflict" || f.Reason == "SveltosWouldConflict" {
+			continue
+		}
+		if f.Reason == "SveltosProfileFailedTarget" {
+			failedTargets = append(failedTargets, f)
+			continue
+		}
+		sev := sveltosFindingSeverity(u, f.Reason, f.Fingerprint)
+		out = append(out, newSveltosIssue(gvr, kind, u.GetNamespace(), u.GetName(), Ref{}, sev,
+			f.Reason, f.Message, time.Time{}, false, "", created, nil))
+	}
+	if len(failedTargets) == 0 {
+		return out
+	}
+
+	d := sveltos.ReadDeliveryWithOptions(u, nil, sveltos.ScopeRead{}, sveltos.DeliveryOptions{})
+	var targetRefs []Ref
+	var targetNames []string
+	var firstFailure string
+	for _, td := range d.Targets {
+		if td.Detail.ProfileFailure == "" {
+			continue
+		}
+		ref := Ref{
+			Group:     td.Detail.Ref.Group,
+			Kind:      td.Detail.Ref.Kind,
+			Namespace: td.Detail.Ref.Namespace,
+			Name:      td.Detail.Ref.Name,
+		}
+		targetRefs = append(targetRefs, ref)
+		targetNames = append(targetNames, formatSveltosClusterLabel(ref))
+		if firstFailure == "" {
+			firstFailure = aicontext.RedactSecrets(td.Detail.ProfileFailure)
+		}
+	}
+	sortRefs(targetRefs)
+	slices.Sort(targetNames)
+
+	msg := failedTargets[0].Message
+	if len(targetNames) > 1 {
+		profileLabel := sveltosProfileLabel(kind, u.GetNamespace(), u.GetName())
+		msg = fmt.Sprintf("%s failed to reconcile %d targets (%s): %s",
+			profileLabel, len(targetNames), formatBoundedClusterNames(targetNames, maxSveltosInlineClusters), firstFailure)
+	}
+
+	iss := newSveltosIssue(gvr, kind, u.GetNamespace(), u.GetName(), Ref{}, SeverityCritical,
+		"SveltosProfileFailedTarget", msg, time.Time{}, false, "", created, targetRefs)
+	if len(targetRefs) > 0 {
+		factMsg := "Target cluster affected by this profile issue."
+		if len(targetRefs) > 1 {
+			factMsg = fmt.Sprintf("Target clusters affected by this profile issue (%d total).", len(targetRefs))
+		}
+		iss.DiagnosticContext = &issuesapi.DiagnosticContext{
+			Role:  issuesapi.DiagnosticRoleContext,
+			Facts: []issuesapi.DiagnosticFact{affectedRefsFact(factSveltosAffectedClusters, factMsg, targetRefs)},
+		}
+	}
+	out = append(out, iss)
 	return out
 }
 
@@ -198,11 +406,18 @@ func detectSveltosRolloutHaltedIssues(p Provider, profileGVR schema.GroupVersion
 		reqSCNS := make(map[string]bool)
 		reqCAPINS := make(map[string]bool)
 		haltedNames := make([]string, 0, len(d.RolloutHaltedBy))
+		haltedRefs := make([]Ref, 0, len(d.RolloutHaltedBy))
 		for _, ref := range d.RolloutHaltedBy {
 			if ref.Namespace != "" {
 				reqNS[ref.Namespace] = true
 			}
 			haltedNames = append(haltedNames, ref.Name)
+			haltedRefs = append(haltedRefs, Ref{
+				Group:     ref.Group,
+				Kind:      ref.Kind,
+				Namespace: ref.Namespace,
+				Name:      ref.Name,
+			})
 		}
 		for _, td := range d.Targets {
 			if td.Detail.State == sveltos.StateWaiting && td.Detail.Ref.Namespace != "" {
@@ -271,20 +486,23 @@ func detectSveltosRolloutHaltedIssues(p Provider, profileGVR schema.GroupVersion
 			}
 		}
 
-		profileLabel := "ClusterProfile " + prof.GetName()
-		if kind == "Profile" {
-			profileLabel = "Profile " + prof.GetNamespace() + "/" + prof.GetName()
-		}
+		profileLabel := sveltosProfileLabel(kind, prof.GetNamespace(), prof.GetName())
 		waitingWord := "clusters are"
 		if d.Counts.Waiting == 1 {
 			waitingWord = "cluster is"
 		}
 		msg := fmt.Sprintf("%s rollout is halted: updates are failing on %s and %d %s waiting for a rollout slot.",
-			profileLabel, strings.Join(haltedNames, ", "), d.Counts.Waiting, waitingWord)
+			profileLabel, formatBoundedClusterNames(haltedNames, maxSveltosInlineClusters), d.Counts.Waiting, waitingWord)
 
-		iss := newConditionIssue(profileGVR, kind, prof.GetNamespace(), prof.GetName(), SeverityWarning,
-			"SveltosRolloutHalted", aicontext.RedactSecrets(msg), time.Time{}, false, "", prof.GetCreationTimestamp().Time)
+		iss := newSveltosIssue(profileGVR, kind, prof.GetNamespace(), prof.GetName(), Ref{}, SeverityCritical,
+			"SveltosRolloutHalted", aicontext.RedactSecrets(msg), time.Time{}, false, sveltosRolloutHaltedFingerprint, prof.GetCreationTimestamp().Time, haltedRefs)
 		iss.RequiredReads = requiredReads
+		if len(haltedRefs) > 0 {
+			iss.DiagnosticContext = &issuesapi.DiagnosticContext{
+				Role:  issuesapi.DiagnosticRoleContext,
+				Facts: []issuesapi.DiagnosticFact{affectedRefsFact(factSveltosAffectedClusters, "Failing rollout wave clusters blocking remaining targets.", haltedRefs)},
+			}
+		}
 		out = append(out, iss)
 	}
 	return out
@@ -294,6 +512,10 @@ type sveltosBlockedObserver interface {
 	ObserveSveltosBlocked(uid types.UID, blocked bool, now time.Time) time.Time
 }
 
+type sveltosBlockedPurger interface {
+	PurgeSveltosBlocked(now time.Time)
+}
+
 // detectSveltosTargetBlockedIssues raises SveltosTargetBlocked on a
 // ClusterSummary with a Blocked feature using pkg/sveltos.EvaluateTargetBlocked:
 // immediately (0s) when a dependency from the summary's embedded dependsOn is
@@ -301,7 +523,12 @@ type sveltosBlockedObserver interface {
 // degraded subject-only fallback after TargetBlockedGrace), or after
 // TargetBlockedGrace measured from the blocked transition time (or Radar's
 // first observation when Sveltos records none).
-func detectSveltosTargetBlockedIssues(p Provider, sumGVR schema.GroupVersionResource, summaries []*unstructured.Unstructured, now time.Time) []Issue {
+func detectSveltosTargetBlockedIssues(p Provider, sumGVR schema.GroupVersionResource, summaries []*unstructured.Unstructured, now time.Time, clusterWide bool) []Issue {
+	if clusterWide {
+		if purger, ok := p.(sveltosBlockedPurger); ok {
+			defer purger.PurgeSveltosBlocked(now)
+		}
+	}
 	if len(summaries) == 0 {
 		return nil
 	}
@@ -388,9 +615,15 @@ func detectSveltosTargetBlockedIssues(p Provider, sumGVR schema.GroupVersionReso
 
 		created := sum.GetCreationTimestamp().Time
 		onsetKnown := !ev.Onset.IsZero()
+		owner := sveltosSummaryOwner(sum)
+		var affected []Ref
+		if targetRef, ok := sveltosSummaryTargetRef(sum); ok {
+			affected = []Ref{targetRef}
+		}
+
 		if ev.FailingDepName != "" {
-			iss := newConditionIssue(sumGVR, "ClusterSummary", sum.GetNamespace(), sum.GetName(), SeverityWarning,
-				"SveltosTargetBlocked", ev.FullMessage, ev.Onset, onsetKnown, "", created)
+			iss := newSveltosIssue(sumGVR, "ClusterSummary", sum.GetNamespace(), sum.GetName(), owner, SeverityWarning,
+				"SveltosTargetBlocked", ev.FullMessage, ev.Onset, onsetKnown, "", created, affected)
 			iss.RequiredReads = []EvidenceRead{
 				{Group: sveltos.ConfigGroup, Resource: depResource, Namespace: ev.FailingDepNS, Verb: "list", Exact: true},
 				{Group: sveltos.ConfigGroup, Resource: sumGVR.Resource, Namespace: sum.GetNamespace(), Verb: "list", Exact: true},
@@ -401,219 +634,196 @@ func detectSveltosTargetBlockedIssues(p Provider, sumGVR schema.GroupVersionReso
 					KeepSubjectOnset: true,
 				}
 			}
+			if len(affected) > 0 {
+				iss.DiagnosticContext = &issuesapi.DiagnosticContext{
+					Role:  issuesapi.DiagnosticRoleContext,
+					Facts: []issuesapi.DiagnosticFact{affectedRefsFact(factSveltosAffectedClusters, "Target cluster affected by this profile issue.", affected)},
+				}
+			}
 			out = append(out, iss)
 			continue
 		}
 
 		if ev.PastGrace {
-			out = append(out, newConditionIssue(sumGVR, "ClusterSummary", sum.GetNamespace(), sum.GetName(), SeverityWarning,
-				"SveltosTargetBlocked", ev.SubjectMessage, ev.Onset, onsetKnown, "", created))
-		}
-	}
-	return out
-}
-
-type sveltosReportProvider interface {
-	sveltosClusterReportGVR() (schema.GroupVersionResource, bool)
-}
-
-func reportListGapReason(err error) issuesapi.UncheckedReason {
-	if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
-		return issuesapi.UncheckedReasonCollectorAccessDenied
-	}
-	return issuesapi.UncheckedReasonReadFailed
-}
-
-// detectSveltosPlanConflictIssues raises SveltosWouldConflict on a dry-run
-// ClusterSummary when both its owning profile's current syncMode and the
-// summary's recorded syncMode are DryRun and its current ClusterReport reports
-// any Conflict action. When ClusterReport is installed but not yet watched in a
-// dry-run summary's namespace, listing it kicks off the dynamic cache watch and
-// records the read as unchecked for that summary until synced.
-func detectSveltosPlanConflictIssues(p Provider, f Filters, sumGVR schema.GroupVersionResource, summaries []*unstructured.Unstructured, unchecked *uncheckedSet) []Issue {
-	if len(summaries) == 0 {
-		return nil
-	}
-	repGVR, hasRep := findWatchedSveltosGVR(p, "ClusterReport")
-	cpGVR, hasCP := findWatchedSveltosGVR(p, "ClusterProfile")
-	profGVR, hasProf := findWatchedSveltosGVR(p, "Profile")
-
-	var cpByUID map[string]*unstructured.Unstructured
-	cpLoaded := false
-	loadClusterProfile := func(uid string) *unstructured.Unstructured {
-		if !cpLoaded {
-			cpLoaded = true
-			if hasCP {
-				if items, ok := listSyncedDynamicNS(p, cpGVR, ""); ok && len(items) > 0 {
-					cpByUID = make(map[string]*unstructured.Unstructured, len(items))
-					for _, cp := range items {
-						if cp != nil && cp.GetUID() != "" {
-							cpByUID[string(cp.GetUID())] = cp
-						}
-					}
+			iss := newSveltosIssue(sumGVR, "ClusterSummary", sum.GetNamespace(), sum.GetName(), owner, SeverityWarning,
+				"SveltosTargetBlocked", ev.SubjectMessage, ev.Onset, onsetKnown, "", created, affected)
+			if len(affected) > 0 {
+				iss.DiagnosticContext = &issuesapi.DiagnosticContext{
+					Role:  issuesapi.DiagnosticRoleContext,
+					Facts: []issuesapi.DiagnosticFact{affectedRefsFact(factSveltosAffectedClusters, "Target cluster affected by this profile issue.", affected)},
 				}
 			}
-		}
-		return cpByUID[uid]
-	}
-
-	profByNS := make(map[string]map[string]*unstructured.Unstructured)
-	loadProfile := func(ns, uid string) *unstructured.Unstructured {
-		m, loaded := profByNS[ns]
-		if !loaded {
-			if hasProf {
-				if items, ok := listSyncedDynamicNS(p, profGVR, ns); ok && len(items) > 0 {
-					m = make(map[string]*unstructured.Unstructured, len(items))
-					for _, prof := range items {
-						if prof != nil && prof.GetUID() != "" {
-							m[string(prof.GetUID())] = prof
-						}
-					}
-				}
-			}
-			profByNS[ns] = m
-		}
-		return m[uid]
-	}
-
-	type repNSRead struct {
-		index *sveltos.ReportIndex
-		ok    bool
-		gap   issuesapi.UncheckedReason
-	}
-	repByNS := make(map[string]repNSRead)
-	repDiscoveryTried := hasRep
-	reportsIn := func(ns string) repNSRead {
-		if !hasRep && !repDiscoveryTried {
-			repDiscoveryTried = true
-			if rp, ok := p.(sveltosReportProvider); ok {
-				repGVR, hasRep = rp.sveltosClusterReportGVR()
-			}
-		}
-		if !hasRep {
-			return repNSRead{}
-		}
-		if r, ok := repByNS[ns]; ok {
-			return r
-		}
-		// Start a cold ClusterReport watch separately from listSyncedDynamicNS
-		// so the synced-before-list check never sees a half-synced snapshot.
-		if sp, hasSync := p.(dynamicSyncProvider); hasSync && !sp.DynamicNamespaceSynced(repGVR, ns) {
-			if _, err := p.ListDynamic(repGVR, ns); err != nil {
-				r := repNSRead{gap: reportListGapReason(err)}
-				repByNS[ns] = r
-				return r
-			}
-			if !sp.DynamicNamespaceSynced(repGVR, ns) {
-				gap := issuesapi.UncheckedReasonSyncPending
-				if rp, ok := p.(dynamicReadinessProvider); ok {
-					if syncGap := rp.dynamicSyncGap(repGVR, []string{ns}); syncGap != "" {
-						gap = syncGap
-					}
-				}
-				r := repNSRead{gap: gap}
-				repByNS[ns] = r
-				return r
-			}
-		}
-		items, err := p.ListDynamic(repGVR, ns)
-		if err != nil {
-			r := repNSRead{gap: reportListGapReason(err)}
-			repByNS[ns] = r
-			return r
-		}
-		var r repNSRead
-		r.ok = true
-		if len(items) > 0 {
-			r.index = sveltos.IndexReports(items)
-		}
-		repByNS[ns] = r
-		return r
-	}
-
-	var out []Issue
-	for _, sum := range summaries {
-		if sum == nil || sum.GetDeletionTimestamp() != nil || sveltos.SummarySyncMode(sum) != "DryRun" {
-			continue
-		}
-		ns := sum.GetNamespace()
-		if ns == "" {
-			continue
-		}
-		ownerKind, ownerNS, _, ownerUID, hasOwner := sveltos.SummaryOwner(sum)
-		if !hasOwner || ownerUID == "" {
-			continue
-		}
-		var ownerProf *unstructured.Unstructured
-		var ownerRead EvidenceRead
-		switch ownerKind {
-		case "ClusterProfile":
-			ownerProf = loadClusterProfile(ownerUID)
-			res := cpGVR.Resource
-			if res == "" {
-				res = "clusterprofiles"
-			}
-			ownerRead = EvidenceRead{
-				Group:    sveltos.ConfigGroup,
-				Resource: res,
-				Verb:     "list",
-				Exact:    true,
-			}
-		case "Profile":
-			ownerProf = loadProfile(ownerNS, ownerUID)
-			res := profGVR.Resource
-			if res == "" {
-				res = "profiles"
-			}
-			ownerRead = EvidenceRead{
-				Group:     sveltos.ConfigGroup,
-				Resource:  res,
-				Namespace: ns,
-				Verb:      "list",
-				Exact:     true,
-			}
-		}
-		if ownerProf == nil {
-			continue
-		}
-		if !sveltos.PlanConflictApplicable(ownerProf, sum) {
-			continue
-		}
-		sumRead := EvidenceRead{
-			Group:     sveltos.ConfigGroup,
-			Resource:  sumGVR.Resource,
-			Namespace: ns,
-			Verb:      "list",
-			Exact:     true,
-		}
-		r := reportsIn(ns)
-		if !r.ok {
-			if r.gap != "" && (f.CanReadEvidence == nil || (f.CanReadEvidence(sumRead) && f.CanReadEvidence(ownerRead))) {
-				unchecked.addFor(
-					issuesapi.UncheckedSourceCustomResources,
-					r.gap,
-					issuesapi.UncheckedKind{Group: sveltos.ConfigGroup, Kind: "ClusterReport"},
-					[]Ref{{Group: sumGVR.Group, Kind: "ClusterSummary", Namespace: ns, Name: sum.GetName()}},
-				)
-			}
-			continue
-		}
-		if r.index == nil {
-			continue
-		}
-		findings := sveltos.EvaluateSummaryPlanIssuesIndexed(ownerProf, sum, r.index)
-		if len(findings) == 0 {
-			continue
-		}
-		created := sum.GetCreationTimestamp().Time
-		for _, f := range findings {
-			iss := newConditionIssue(sumGVR, "ClusterSummary", ns, sum.GetName(), SeverityWarning,
-				f.Reason, aicontext.RedactSecrets(f.Message), time.Time{}, false, f.Fingerprint, created)
-			// Match REST's structure-only ClusterReport access rule while gating
-			// on the owner profile whose current spec this finding depends on.
-			iss.RequiredReads = []EvidenceRead{sumRead, ownerRead}
 			out = append(out, iss)
 		}
 	}
 	return out
+}
+
+func isSveltosDeliveryFailureFoldableUnderConnectionDown(iss Issue) bool {
+	if iss.Group != sveltos.ConfigGroup || iss.Kind != "ClusterSummary" {
+		return false
+	}
+	switch iss.Reason {
+	case "SveltosFeatureFailed", "SveltosSummaryFailure", "SveltosReleaseFailed", "SveltosDriftDetected", "SveltosTargetBlocked":
+		return true
+	default:
+		return false
+	}
+}
+
+// foldSveltosConnectionDownFailures suppresses ClusterSummary delivery failures
+// targeting a SveltosCluster whose SveltosConnectionDown issue is active, and
+// records the affected profiles (or summaries when the caller cannot read the
+// owning profile) under that connection issue.
+func foldSveltosConnectionDownFailures(in []Issue) []Issue {
+	downIdx := make(map[string]int)
+	for i, iss := range in {
+		if iss.Group == sveltos.ClusterGroup && iss.Kind == "SveltosCluster" && iss.Reason == "SveltosConnectionDown" {
+			downIdx[resourceKey(iss.Group, iss.Kind, iss.Namespace, iss.Name)] = i
+		}
+	}
+	if len(downIdx) == 0 {
+		return in
+	}
+
+	covered := make(map[int][]Ref)
+	seen := make(map[int]map[Ref]bool)
+	out := make([]Issue, 0, len(in))
+	for _, iss := range in {
+		if isSveltosDeliveryFailureFoldableUnderConnectionDown(iss) && len(iss.AffectedRefs) == 1 {
+			target := iss.AffectedRefs[0]
+			if idx, ok := downIdx[resourceKey(target.Group, target.Kind, target.Namespace, target.Name)]; ok {
+				affected := iss.Owner
+				if affected.Kind == "" {
+					affected = Ref{Group: iss.Group, Kind: iss.Kind, Namespace: iss.Namespace, Name: iss.Name}
+				}
+				if seen[idx] == nil {
+					seen[idx] = make(map[Ref]bool)
+				}
+				if !seen[idx][affected] {
+					seen[idx][affected] = true
+					covered[idx] = append(covered[idx], affected)
+				}
+				continue
+			}
+		}
+		out = append(out, iss)
+	}
+	if len(covered) == 0 {
+		return in
+	}
+
+	for i := range out {
+		if out[i].Group != sveltos.ClusterGroup || out[i].Kind != "SveltosCluster" || out[i].Reason != "SveltosConnectionDown" {
+			continue
+		}
+		idx := downIdx[resourceKey(out[i].Group, out[i].Kind, out[i].Namespace, out[i].Name)]
+		refs := covered[idx]
+		if len(refs) == 0 {
+			continue
+		}
+		sortRefs(refs)
+		out[i].AffectedRefs = append(slices.Clone(out[i].AffectedRefs), refs...)
+		if out[i].DiagnosticContext == nil {
+			out[i].DiagnosticContext = &issuesapi.DiagnosticContext{Role: issuesapi.DiagnosticRoleRollup}
+		}
+		out[i].DiagnosticContext = withFact(out[i].DiagnosticContext, affectedRefsFact(
+			factSveltosConnectionAffectedProfiles,
+			"Sveltos cannot deliver these profiles while this cluster is unreachable.",
+			refs,
+		))
+	}
+	return out
+}
+
+func foldSveltosGroupedIssue(g *Issue, members []Issue) {
+	if g.Group != sveltos.ConfigGroup || (g.Kind != "ClusterProfile" && g.Kind != "Profile") {
+		return
+	}
+	var targetRefs []Ref
+	seen := make(map[Ref]bool)
+	for _, m := range members {
+		for _, ref := range m.AffectedRefs {
+			if !seen[ref] {
+				seen[ref] = true
+				targetRefs = append(targetRefs, ref)
+			}
+		}
+	}
+	sortRefs(targetRefs)
+	if len(targetRefs) > 0 {
+		g.AffectedRefs = targetRefs
+		factMsg := "Target cluster affected by this profile issue."
+		if len(targetRefs) > 1 {
+			factMsg = fmt.Sprintf("Target clusters affected by this profile issue (%d total).", len(targetRefs))
+		}
+		if g.DiagnosticContext == nil {
+			g.DiagnosticContext = &issuesapi.DiagnosticContext{Role: issuesapi.DiagnosticRoleContext}
+		}
+		g.DiagnosticContext = withFact(g.DiagnosticContext, affectedRefsFact(factSveltosAffectedClusters, factMsg, targetRefs))
+	}
+	if g.Count < 2 {
+		return
+	}
+	var names []string
+	if len(targetRefs) > 0 {
+		names = make([]string, 0, len(targetRefs))
+		for _, ref := range targetRefs {
+			names = append(names, formatSveltosClusterLabel(ref))
+		}
+	} else {
+		seenNames := make(map[string]bool)
+		for _, m := range members {
+			if m.Kind != "ClusterSummary" {
+				continue
+			}
+			label := m.Name
+			if m.Namespace != "" {
+				label = m.Namespace + "/" + m.Name
+			}
+			if !seenNames[label] {
+				seenNames[label] = true
+				names = append(names, label)
+			}
+		}
+		slices.Sort(names)
+	}
+	if len(names) == 0 {
+		return
+	}
+	g.Message = formatSveltosMultiClusterMessage(g.Kind, g.Namespace, g.Name, names, g.Message)
+}
+
+func sveltosProfileLabel(kind, namespace, name string) string {
+	if kind == "Profile" && namespace != "" {
+		return "Profile " + namespace + "/" + name
+	}
+	return kind + " " + name
+}
+
+func formatSveltosClusterLabel(ref Ref) string {
+	if ref.Namespace != "" {
+		return ref.Namespace + "/" + ref.Name
+	}
+	return ref.Name
+}
+
+func formatBoundedClusterNames(names []string, limit int) string {
+	if len(names) <= limit {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s, and %d more", strings.Join(names[:limit], ", "), len(names)-limit)
+}
+
+func formatSveltosMultiClusterMessage(kind, namespace, name string, clusters []string, repMessage string) string {
+	profileLabel := sveltosProfileLabel(kind, namespace, name)
+	detail := repMessage
+	prefix := profileLabel + " on "
+	if strings.HasPrefix(repMessage, prefix) {
+		if _, after, ok := strings.Cut(repMessage[len(prefix):], ": "); ok {
+			detail = after
+		}
+	}
+	return fmt.Sprintf("%s on %d clusters (%s): %s",
+		profileLabel, len(clusters), formatBoundedClusterNames(clusters, maxSveltosInlineClusters), detail)
 }

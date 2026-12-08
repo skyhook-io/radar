@@ -72,6 +72,10 @@ export function diagnosticFactLabel(type: string): string {
       return 'Admission check';
     case 'kueue_provisioning_request':
       return 'Provisioning request';
+    case 'sveltos_affected_clusters':
+      return 'Affected clusters';
+    case 'sveltos_connection_affected_profiles':
+      return 'Affected profiles';
     default:
       return type.replace(/_/g, ' ');
   }

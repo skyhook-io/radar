@@ -81,7 +81,7 @@ export interface IssuesViewProps {
   /** In-app resource navigation. When set, resource lines call this (no reload)
    *  instead of following resourceHref — OSS opens its own drawer this way.
    *  Takes precedence over resourceHref. */
-  onResourceClick?: (ref: IssueResourceRef) => void;
+  onResourceClick?: (ref: IssueResourceRef, issue?: Issue) => void;
   /** Display label for an issue's source cluster. Omit (or return falsy) to
    *  hide the cluster line — e.g. single-cluster OSS. */
   clusterLabel?: (issue: Issue) => string | undefined;
@@ -316,7 +316,7 @@ export interface IssueRowProps {
   open: boolean;
   onToggle: () => void;
   resourceHref?: (ref: IssueResourceRef) => string;
-  onResourceClick?: (ref: IssueResourceRef) => void;
+  onResourceClick?: (ref: IssueResourceRef, issue?: Issue) => void;
   as?: 'li' | 'div';
   compact?: boolean;
   className?: string;
@@ -371,6 +371,7 @@ export function IssueRow({
 }: IssueRowProps) {
   const inAppPanel = useContext(AppIssuePanelContext);
   const issue = open && expandedIssue?.issue ? expandedIssue.issue : listIssue;
+  const handleResourceClick = onResourceClick ? (ref: IssueResourceRef) => onResourceClick(ref, issue) : undefined;
   // An answer read for an earlier occurrence of this issue id describes
   // another window, so it isn't shown.
   const rowNote = rowChange && issueOccurrence(rowChange) === issueOccurrence(listIssue) ? rowChange.change : undefined;
@@ -604,7 +605,7 @@ export function IssueRow({
                 source={diagnosisSource}
                 hideChangeContext={recentChangesReplaceChangeContext(issue, expandedIssue)}
                 recentChanges={expandedIssue ? (
-                  <IssueRecentChanges issue={issue} expansion={expandedIssue} resourceHref={resourceHref} onResourceClick={onResourceClick} {...timelineLinks} />
+                  <IssueRecentChanges issue={issue} expansion={expandedIssue} resourceHref={resourceHref} onResourceClick={handleResourceClick} {...timelineLinks} />
                 ) : null}
               />
               {issue.incident_parent ? (
@@ -620,12 +621,12 @@ export function IssueRow({
                     ) : null}
                   </h4>
                   <ul className="flex flex-col gap-px">
-                    <ResourceLine refForLink={memberRef(issue, issue.incident_parent.ref)} resourceHref={resourceHref} onResourceClick={onResourceClick} ResourceLinkIcon={ResourceLinkIcon} />
+                    <ResourceLine refForLink={memberRef(issue, issue.incident_parent.ref)} resourceHref={resourceHref} onResourceClick={handleResourceClick} ResourceLinkIcon={ResourceLinkIcon} />
                   </ul>
                 </section>
               ) : null}
-              <DiagnosticContext issue={issue} resourceHref={resourceHref} onResourceClick={onResourceClick} ResourceLinkIcon={ResourceLinkIcon} />
-              <AffectedResources issue={issue} hideSubject={hideSubject} resourceHref={resourceHref} onResourceClick={onResourceClick} ResourceLinkIcon={ResourceLinkIcon} />
+              <DiagnosticContext issue={issue} resourceHref={resourceHref} onResourceClick={handleResourceClick} ResourceLinkIcon={ResourceLinkIcon} />
+              <AffectedResources issue={issue} hideSubject={hideSubject} resourceHref={resourceHref} onResourceClick={handleResourceClick} ResourceLinkIcon={ResourceLinkIcon} />
               {renderDetailSection?.(slotCtx)}
             </div>
           </div>

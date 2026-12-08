@@ -50,6 +50,10 @@ func stripSveltosInlineConfig(obj map[string]any) {
 }
 
 func summarizeSveltosDelivery(obj *unstructured.Unstructured) *ResourceSummary {
+	return summarizeSveltosDeliveryAt(obj, time.Now())
+}
+
+func summarizeSveltosDeliveryAt(obj *unstructured.Unstructured, now time.Time) *ResourceSummary {
 	s := &ResourceSummary{
 		Kind: obj.GetKind(), Name: obj.GetName(), Namespace: obj.GetNamespace(),
 		Age: age(obj.GetCreationTimestamp().Time),
@@ -65,12 +69,14 @@ func summarizeSveltosDelivery(obj *unstructured.Unstructured) *ResourceSummary {
 		}
 		s.Strategy = RedactSecrets(p.SyncMode)
 		switch {
+		case p.SyncMode == "DryRun" && p.MatchingCount > 0:
+			s.Status = fmt.Sprintf("Dry run: nothing applied (%d matching clusters)", p.MatchingCount)
 		case p.SyncMode == "DryRun":
 			s.Status = "Dry run: nothing applied"
 		case p.MatchingCount > 0:
 			s.Status = fmt.Sprintf("%d matching clusters", p.MatchingCount)
 		}
-		if findings := sveltos.EvaluateObjectIssuesRedacted(obj, time.Time{}, RedactSecrets); len(findings) > 0 {
+		if findings := sveltos.EvaluateObjectIssuesRedacted(obj, now, RedactSecrets); len(findings) > 0 {
 			s.Issue = fmt.Sprintf("%d target(s) failed ClusterSummary reconciliation", len(findings))
 		}
 		return s
@@ -109,13 +115,13 @@ func summarizeSveltosDelivery(obj *unstructured.Unstructured) *ResourceSummary {
 		}
 	}
 	s.Status = strings.Join(statuses, ", ")
-	s.Issue = summarizeSveltosSummaryFindings(sveltos.EvaluateObjectIssuesRedacted(obj, time.Time{}, RedactSecrets))
+	s.Issue = summarizeSveltosSummaryFindings(sveltos.EvaluateObjectIssuesRedacted(obj, now, RedactSecrets))
 	return s
 }
 
 func summarizeSveltosSummaryFindings(findings []sveltos.ObjectFinding) string {
 	var problems []string
-	var sawConflict, sawWouldConflict, sawPlanWouldConflict, sawReleaseFailed bool
+	var sawConflict, sawWouldConflict, sawReleaseFailed bool
 	for _, f := range findings {
 		switch f.Reason {
 		case "SveltosSummaryFailure":
@@ -126,6 +132,12 @@ func summarizeSveltosSummaryFindings(findings []sveltos.ObjectFinding) string {
 			} else {
 				problems = append(problems, "feature failed")
 			}
+		case "SveltosDriftDetected":
+			if id := strings.TrimPrefix(f.Fingerprint, "drift/"); id != "" && id != f.Fingerprint {
+				problems = append(problems, RedactSecrets(id)+" drift detected")
+			} else {
+				problems = append(problems, "configuration drift detected")
+			}
 		case "SveltosHelmConflict":
 			if !sawConflict {
 				sawConflict = true
@@ -135,11 +147,6 @@ func summarizeSveltosSummaryFindings(findings []sveltos.ObjectFinding) string {
 			if !sawWouldConflict {
 				sawWouldConflict = true
 				problems = append(problems, "Helm release would conflict")
-			}
-		case "SveltosWouldConflict":
-			if !sawPlanWouldConflict {
-				sawPlanWouldConflict = true
-				problems = append(problems, "dry-run plan would conflict")
 			}
 		case "SveltosReleaseFailed":
 			if !sawReleaseFailed {
@@ -152,6 +159,10 @@ func summarizeSveltosSummaryFindings(findings []sveltos.ObjectFinding) string {
 }
 
 func summarizeSveltosCluster(obj *unstructured.Unstructured) *ResourceSummary {
+	return summarizeSveltosClusterAt(obj, time.Now())
+}
+
+func summarizeSveltosClusterAt(obj *unstructured.Unstructured, now time.Time) *ResourceSummary {
 	s := &ResourceSummary{
 		Kind: obj.GetKind(), Name: obj.GetName(), Namespace: obj.GetNamespace(),
 		Age: age(obj.GetCreationTimestamp().Time),
@@ -173,11 +184,25 @@ func summarizeSveltosCluster(obj *unstructured.Unstructured) *ResourceSummary {
 	if c.PullMode {
 		s.Strategy = "Pull"
 	}
-	switch {
-	case c.FailureMessage != "" || c.ConnectionStatus == "Down":
-		s.Issue = "Sveltos reports a cluster connection or reconciliation failure"
-	case c.Ready != nil && !*c.Ready:
-		s.Issue = "Sveltos cluster is not ready"
-	}
+	s.Issue = summarizeSveltosClusterFindings(sveltos.EvaluateObjectIssuesRedacted(obj, now, RedactSecrets))
 	return s
+}
+
+func summarizeSveltosClusterFindings(findings []sveltos.ObjectFinding) string {
+	var problems []string
+	for _, f := range findings {
+		switch f.Reason {
+		case "SveltosConnectionDown":
+			problems = append(problems, "Sveltos cluster connection is down")
+		case "SveltosClusterFailure":
+			problems = append(problems, "Sveltos cluster reconciliation failed")
+		case "SveltosClusterNotReady":
+			problems = append(problems, "Sveltos cluster is not ready")
+		default:
+			if f.Message != "" {
+				problems = append(problems, RedactSecrets(f.Message))
+			}
+		}
+	}
+	return strings.Join(problems, ", ")
 }

@@ -320,12 +320,14 @@ func foldGroup(members []Issue) Issue {
 	}
 
 	var refs []Ref
+	seenRefs := make(map[Ref]bool, len(members))
 	for _, m := range members {
 		if m.LastSeen.After(g.LastSeen) {
 			g.LastSeen = m.LastSeen
 		}
 		own := Ref{Group: m.Group, Kind: m.Kind, Namespace: m.Namespace, Name: m.Name}
-		if own != subject {
+		if own != subject && !seenRefs[own] {
+			seenRefs[own] = true
 			refs = append(refs, own)
 		}
 	}
@@ -392,6 +394,7 @@ func foldGroup(members []Issue) Issue {
 		refs = refs[:maxInlineMembers]
 	}
 	g.Members = refs
+	foldSveltosGroupedIssue(&g, members)
 	return g
 }
 

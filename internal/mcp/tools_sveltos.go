@@ -223,6 +223,13 @@ func enrichSveltosClusterList(
 			continue
 		}
 		summary.SveltosCluster = cs
+		if summary.Issue == "" && r.HasDeliveryProblem {
+			if r.DeliveryLabel != "" {
+				summary.Issue = "Sveltos delivery problem: " + r.DeliveryLabel
+			} else {
+				summary.Issue = "Sveltos delivery problem"
+			}
+		}
 		enrichedCount++
 		enrichedBytes += len(encoded)
 	}
@@ -307,6 +314,12 @@ func enrichSveltosProfileList(
 			DriftTargets:    p.DriftTargets,
 			TargetCount:     p.TargetCount,
 		}
+		if p.DeliveryLabel != "" {
+			summary.Status = p.DeliveryLabel
+		}
+		if summary.Issue == "" {
+			summary.Issue = sveltosProfileListIssue(p)
+		}
 	}
 
 	if len(ov.Coverage) > 0 {
@@ -331,6 +344,23 @@ func enrichSveltosProfileList(
 		summarySuffix = fmt.Sprintf(" Delivery status is partial: %s could not be read in full (see relatedCoverage).", strings.Join(partialKinds, ", "))
 	}
 	return relatedCoverage, summarySuffix, false
+}
+
+func sveltosProfileListIssue(p sveltos.ProfileOverview) string {
+	switch {
+	case len(p.RolloutHaltedBy) > 0:
+		return "rollout halted"
+	case p.Counts.Failed > 0:
+		return fmt.Sprintf("%d target(s) failed delivery", p.Counts.Failed)
+	case p.Counts.Conflict > 0:
+		return fmt.Sprintf("%d target(s) in conflict", p.Counts.Conflict)
+	case p.Counts.Blocked > 0:
+		return fmt.Sprintf("%d target(s) blocked", p.Counts.Blocked)
+	case p.DriftTargets > 0:
+		return fmt.Sprintf("%d target(s) drifted", p.DriftTargets)
+	default:
+		return ""
+	}
 }
 
 func buildMCPSveltosContext(
@@ -1109,6 +1139,9 @@ func sveltosDiagnoseTarget(conn *k8s.Connection, kind, group string) (canonicalK
 	case "sveltoscluster", "sveltosclusters":
 		return "SveltosCluster", sveltos.ClusterGroup, "sveltosclusters", false, true
 	case "cluster", "clusters":
+		if !sveltosAPIInstalled(conn) {
+			return "", "", "", false, false
+		}
 		if strings.EqualFold(strings.TrimSpace(group), sveltos.CAPIGroup) {
 			return "Cluster", sveltos.CAPIGroup, "clusters", false, true
 		}
@@ -1214,41 +1247,37 @@ func handleSveltosDiagnose(ctx context.Context, input diagnoseInput, canonicalKi
 		ds.ParentProfileNotice = notice
 
 	case "SveltosCluster", "Cluster":
-		if canonicalKind == "SveltosCluster" || sveltosAPIInstalled(conn) {
-			target := sveltos.ClusterRef{
-				Group:     group,
-				Kind:      canonicalKind,
-				Namespace: u.GetNamespace(),
-				Name:      u.GetName(),
-				UID:       string(u.GetUID()),
-			}
-			detail, changed, detailErr := server.ReadSveltosClusterDetailWithOptions(
-				ctx,
-				mcpSveltosReadAuth(ctx),
-				conn,
-				started,
-				startedDynamic,
-				target,
-				server.SveltosClusterRegistrationRead{Object: u},
-				resourceapi.MCPSetLimit,
-				aicontext.RedactSecrets,
-				server.SveltosClusterDetailOptions{
-					IncludeApplied:               true,
-					IncludeTargetingExplanations: true,
-					TargetingDisagreementsLimit:  mcpSveltosDisagreementsLimit,
-				},
-			)
-			if changed {
-				return nil, nil, errConnectionChanged()
-			}
-			if detailErr != nil {
-				return nil, nil, fmt.Errorf("failed to build Sveltos cluster diagnosis: %w", detailErr)
-			}
-			ds.Cluster = projectSveltosClusterContext(detail)
-			gd = &gitopsDiagnosis{Tool: "sveltos", Suspended: detail.Registration.Paused}
-		} else {
-			ds = nil
+		target := sveltos.ClusterRef{
+			Group:     group,
+			Kind:      canonicalKind,
+			Namespace: u.GetNamespace(),
+			Name:      u.GetName(),
+			UID:       string(u.GetUID()),
 		}
+		detail, changed, detailErr := server.ReadSveltosClusterDetailWithOptions(
+			ctx,
+			mcpSveltosReadAuth(ctx),
+			conn,
+			started,
+			startedDynamic,
+			target,
+			server.SveltosClusterRegistrationRead{Object: u},
+			resourceapi.MCPSetLimit,
+			aicontext.RedactSecrets,
+			server.SveltosClusterDetailOptions{
+				IncludeApplied:               true,
+				IncludeTargetingExplanations: true,
+				TargetingDisagreementsLimit:  mcpSveltosDisagreementsLimit,
+			},
+		)
+		if changed {
+			return nil, nil, errConnectionChanged()
+		}
+		if detailErr != nil {
+			return nil, nil, fmt.Errorf("failed to build Sveltos cluster diagnosis: %w", detailErr)
+		}
+		ds.Cluster = projectSveltosClusterContext(detail)
+		gd = &gitopsDiagnosis{Tool: "sveltos", Suspended: detail.Registration.Paused}
 	}
 
 	if !resourceReadCacheIsCurrent(conn, started) {

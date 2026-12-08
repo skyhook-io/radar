@@ -216,7 +216,6 @@ func DetectGitOpsProblems(cache *ResourceCache, dynamicCache *DynamicResourceCac
 	// other namespaces' drift clocks and restart their 24h gate.
 	if namespace == "" {
 		driftTracker(cache).purge(now, argoDriftRetain)
-		cache.PurgeSveltosBlocked(now)
 		problems = append(problems, detectArgoStaleFromCache(cache, argoApps, now)...)
 	}
 	problems = append(problems, detectFluxProblems(list("Kustomization", fluxKustGrp), "Kustomization", fluxKustGrp, now)...)
