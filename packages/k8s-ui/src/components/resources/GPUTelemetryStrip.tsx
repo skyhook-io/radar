@@ -1,0 +1,263 @@
+import type { ReactNode } from 'react'
+import { Badge } from '../ui/Badge'
+import { ClusterScopeNote } from '../ui/ClusterScopeNote'
+import { isClusterScopeWithheld } from '../../types/cluster-scope'
+import { formatMemoryBytes } from '../../utils/format'
+import type { GPUDeviceTelemetry, GPUPodRef, GPUTelemetryResponse } from '../../types/gpu-telemetry'
+
+export interface GPUTelemetryInput {
+  data?: GPUTelemetryResponse
+  loading?: boolean
+  error?: string
+}
+
+const STATE_TITLES: Record<string, string> = {
+  prometheus_unavailable: 'GPU metrics need Prometheus',
+  query_failed: 'GPU metrics could not be read',
+  access_denied: 'GPU metrics not permitted',
+  scope_unprovable: 'GPU metrics withheld for this cluster',
+  exporter_absent: 'No DCGM Exporter metrics found',
+}
+
+const SHARING_LABELS: Record<string, string> = {
+  exclusive: 'Exclusive',
+  mig: 'MIG',
+  time_sliced: 'Time-sliced',
+  mps: 'MPS',
+  hami: 'HAMi',
+  dra: 'DRA',
+}
+
+const PROVENANCE: Record<string, { label: string; title: string }> = {
+  uid_verified: { label: 'UID verified', title: "The series' Pod UID matches the live Pod." },
+  name_matched: { label: 'Name matched', title: 'Matched by Pod name and namespace; the Pod UID was not verified.' },
+  device_only: { label: 'Device only', title: 'The reading is not attributed to a Pod.' },
+}
+
+export function gpuSharingLabel(device: Pick<GPUDeviceTelemetry, 'sharingMode' | 'migProfile'>): string {
+  const label = SHARING_LABELS[device.sharingMode] ?? 'Sharing unknown'
+  return device.sharingMode === 'mig' && device.migProfile ? `MIG ${device.migProfile}` : label
+}
+
+// DCGM's graphics-engine activity is the profiling metric; GPU_UTIL is the
+// coarser "any kernel running" fallback, so the label says which one this is.
+export function gpuComputeMetricLabel(family: string | undefined): string {
+  if (family === 'gr_engine_util_ratio' || family === 'gr_engine_active') return 'graphics engine active'
+  if (family === 'dev_gpu_util_ratio' || family === 'dev_gpu_util') return 'GPU utilization'
+  return 'compute'
+}
+
+function formatAgeSeconds(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds))
+  if (s < 60) return `${s}s`
+  if (s < 3600) return `${Math.floor(s / 60)}m`
+  if (s < 86400) return `${Math.floor(s / 3600)}h`
+  return `${Math.floor(s / 86400)}d`
+}
+
+function deviceName(device: GPUDeviceTelemetry): string {
+  const index = device.gpu ? `GPU ${device.gpu}` : device.device || device.uuid || 'GPU'
+  const mig = device.migInstanceId ? ` · slice ${device.migInstanceId}${device.migComputeInstanceId ? `/${device.migComputeInstanceId}` : ''}` : ''
+  return index + mig
+}
+
+function podLabel(pod: GPUPodRef): string {
+  return `${pod.namespace}/${pod.name}`
+}
+
+function Notice({ title, children }: { title: string; children?: ReactNode }) {
+  return (
+    <div role="note" className="rounded-lg border border-theme-border bg-theme-surface px-3 py-2 text-xs text-theme-text-secondary">
+      <p className="font-medium text-theme-text-primary">{title}</p>
+      {children && <p className="mt-0.5 break-words">{children}</p>}
+    </div>
+  )
+}
+
+function StateNotice({ input, emptyTitle }: { input: GPUTelemetryInput; emptyTitle: string }) {
+  if (input.loading && !input.data) return <p role="status" className="text-xs text-theme-text-tertiary">Loading GPU metrics…</p>
+  if (!input.data) return <Notice title="GPU metrics could not be read">{input.error}</Notice>
+  const { status, reason, clusterScope } = input.data
+  if (status === 'scope_unprovable' && isClusterScopeWithheld(clusterScope)) {
+    return <ClusterScopeNote scope={clusterScope} title={STATE_TITLES.scope_unprovable} />
+  }
+  if (status === 'no_series_for_target') return <Notice title={emptyTitle}>{reason}</Notice>
+  return <Notice title={STATE_TITLES[status] ?? 'GPU metrics state unknown'}>{reason}</Notice>
+}
+
+function ComputeValue({ device }: { device: GPUDeviceTelemetry }) {
+  if (device.computePercent == null) {
+    return <span className="text-theme-text-tertiary" title="No compute reading was reported">not reported</span>
+  }
+  return (
+    <span className={device.fresh ? 'text-theme-text-primary' : 'text-theme-text-tertiary'}>
+      {Math.round(device.computePercent)}%
+      <span className="ml-1 text-[11px] font-normal text-theme-text-tertiary">{gpuComputeMetricLabel(device.computeMetricFamily)}</span>
+    </span>
+  )
+}
+
+function MemoryValue({ device }: { device: GPUDeviceTelemetry }) {
+  if (device.fbUsedBytes == null) return <span className="text-theme-text-tertiary">not reported</span>
+  return (
+    <span className={device.fresh ? 'text-theme-text-primary' : 'text-theme-text-tertiary'}>
+      {formatMemoryBytes(device.fbUsedBytes)}
+      {device.fbTotalBytes != null && <span className="text-theme-text-tertiary"> / {formatMemoryBytes(device.fbTotalBytes)}</span>}
+    </span>
+  )
+}
+
+function Freshness({ device }: { device: GPUDeviceTelemetry }) {
+  if (device.fresh) return null
+  return (
+    <Badge severity="warning" size="sm" title="The newest reading is older than five minutes.">
+      stale · {formatAgeSeconds(device.sampleAgeSeconds)} ago
+    </Badge>
+  )
+}
+
+function Readings({ device, scopeLabel }: { device: GPUDeviceTelemetry; scopeLabel?: string }) {
+  return (
+    <div className="mt-1.5 grid grid-cols-2 gap-2 text-xs">
+      <div className="min-w-0">
+        <div className="text-[11px] text-theme-text-tertiary">Compute{scopeLabel}</div>
+        <div className="font-semibold tabular-nums"><ComputeValue device={device} /></div>
+      </div>
+      <div className="min-w-0">
+        <div className="text-[11px] text-theme-text-tertiary">VRAM{scopeLabel}</div>
+        <div className="font-semibold tabular-nums"><MemoryValue device={device} /></div>
+      </div>
+    </div>
+  )
+}
+
+function ProvenanceBadge({ provenance }: { provenance: string }) {
+  const p = PROVENANCE[provenance]
+  return p ? <Badge tone="note" size="sm" title={p.title}>{p.label}</Badge> : null
+}
+
+function Attribution({ device }: { device: GPUDeviceTelemetry }) {
+  let who: ReactNode
+  if (device.pod) {
+    who = <span className="font-mono text-theme-text-primary">{podLabel(device.pod)}</span>
+  } else if (device.podAccessWithheld) {
+    who = 'Pod hidden: you cannot read Pods in its namespace'
+  } else if (device.podUidMismatch) {
+    who = "Not attributed: the series' Pod UID does not match the live Pod"
+  } else if (device.readingScope === 'device' && device.sharingMode !== 'exclusive' && (device.coResidentPods?.length || device.coResidentWithheld)) {
+    const pods = device.coResidentPods ?? []
+    who = (
+      <>
+        Shared by <span className="font-mono text-theme-text-primary">{pods.map(podLabel).join(', ')}</span>
+        {device.coResidentWithheld ? ` +${device.coResidentWithheld} hidden` : ''}
+      </>
+    )
+  } else {
+    who = 'No Pod attributed'
+  }
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-theme-text-secondary">
+      <span className="min-w-0 break-all">{who}</span>
+      <ProvenanceBadge provenance={device.provenance} />
+    </div>
+  )
+}
+
+function SourceLine() {
+  return (
+    <p className="text-[11px] text-theme-text-tertiary">
+      Measured by DCGM Exporter through Prometheus. Separate from the GPUs Kubernetes has allocated.
+    </p>
+  )
+}
+
+/** Node detail: one row per observed GPU or MIG slice. */
+export function NodeGPUTelemetryStrip({
+  input,
+  renderDeviceBadges,
+}: {
+  input: GPUTelemetryInput
+  /** Health and advisory badges for a device. */
+  renderDeviceBadges?: (device: GPUDeviceTelemetry) => ReactNode
+}) {
+  const data = input.data
+  if (data?.status !== 'available') {
+    return (
+      <div className="space-y-2">
+        <StateNotice input={input} emptyTitle="No GPU readings for this node" />
+        <SourceLine />
+      </div>
+    )
+  }
+  return (
+    <div className="space-y-2">
+      {data.devices.map((device) => (
+        <div key={`${device.uuid ?? device.gpu}/${device.migInstanceId ?? ''}/${device.migComputeInstanceId ?? ''}`} className="card-inner" data-gpu-device={device.gpu}>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="font-semibold text-theme-text-primary">{deviceName(device)}</span>
+            {device.modelName && <span className="text-theme-text-tertiary">{device.modelName}</span>}
+            <Badge tone="structural" size="sm">{gpuSharingLabel(device)}</Badge>
+            <Freshness device={device} />
+            {renderDeviceBadges?.(device)}
+          </div>
+          <Attribution device={device} />
+          <Readings device={device} />
+        </div>
+      ))}
+      <SourceLine />
+    </div>
+  )
+}
+
+/** Workload Metrics tab: per-Pod readings on exclusive GPUs, a device-scope notice on shared ones. */
+export function WorkloadGPUTelemetryStrip({ input }: { input: GPUTelemetryInput }) {
+  const data = input.data
+  if (data?.status !== 'available') {
+    const noPods = data?.status === 'no_series_for_target' && data.pods === 0
+    return (
+      <div className="space-y-2">
+        {noPods
+          ? <Notice title="No GPU readings for this workload">It has no running Pods right now.</Notice>
+          : <StateNotice input={input} emptyTitle="No GPU readings for this workload" />}
+        <SourceLine />
+      </div>
+    )
+  }
+  const podDevices = data.devices.filter((device) => device.readingScope === 'pod' && device.pod)
+  const sharedDevices = data.devices.filter((device) => !(device.readingScope === 'pod' && device.pod))
+  return (
+    <div className="space-y-2">
+      {data.podsTotal != null && data.pods != null && data.podsTotal > data.pods && (
+        <p className="text-xs text-theme-text-secondary">Read for {data.pods} of {data.podsTotal} Pods.</p>
+      )}
+      {podDevices.map((device) => (
+        <div key={`${device.pod!.uid ?? device.pod!.name}/${device.uuid ?? device.gpu}/${device.migInstanceId ?? ''}`} className="card-inner">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="font-mono font-semibold text-theme-text-primary break-all">{device.pod!.name}</span>
+            <ProvenanceBadge provenance={device.provenance} />
+            <Freshness device={device} />
+          </div>
+          <div className="mt-0.5 text-[11px] text-theme-text-tertiary">
+            {deviceName(device)}{device.modelName ? ` · ${device.modelName}` : ''} on {device.node} · {gpuSharingLabel(device)}
+          </div>
+          <Readings device={device} />
+        </div>
+      ))}
+      {sharedDevices.map((device) => (
+        <div key={`${device.node}/${device.uuid ?? device.gpu}/${device.migInstanceId ?? ''}`} className="card-inner" data-reading-scope="device">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="font-semibold text-theme-text-primary">{deviceName(device)} on {device.node}</span>
+            <Badge tone="structural" size="sm">{gpuSharingLabel(device)}</Badge>
+            <Freshness device={device} />
+          </div>
+          <p className="mt-1 text-xs text-theme-text-secondary">
+            This GPU is shared, so its reading covers the whole device. Radar does not split it between the Pods that use it.
+          </p>
+          <Attribution device={device} />
+          <Readings device={device} scopeLabel=" · whole device" />
+        </div>
+      ))}
+      <SourceLine />
+    </div>
+  )
+}

@@ -114,6 +114,8 @@ import {
 } from '../../api/client'
 import { TIME_RANGES, PrometheusCharts, isPrometheusSupported } from '../resource/PrometheusCharts'
 import { RightsizingStrip } from '../resource/RightsizingStrip'
+import { WorkloadGPUTelemetry } from '../resource/WorkloadGPUTelemetry'
+import { workloadRequestsGpu } from '@skyhook-io/k8s-ui/utils/extended-resources'
 import { PrometheusChartsGrid } from '../resource/PrometheusChartsGrid'
 import { DatadogSetupHint, DatadogWorkloadCharts, useDatadogWorkloadCharts, WorkloadCostRightsizing } from '../resource/DatadogWorkloadCharts'
 import { PodDebugAction, usePodDetailAccess, type PodDebugTarget } from '../resources/PodDebugAction'
@@ -1550,13 +1552,14 @@ export function WorkloadView({
           </div>
         ) : (
           <>
+            <WorkloadGPUTelemetry kind={kind} namespace={ns} name={n} resource={resource} />
             <MetricsTabContent
               kind={kind}
               namespace={ns}
               name={n}
               resource={resource}
               expanded={expanded}
-              fill={!(isNode && servesSubstrate)}
+              fill={!(isNode && servesSubstrate) && !workloadRequestsGpu(resource)}
             />
             {isNode && servesSubstrate && <div className="pt-4"><SubstrateHealthCharts target={{ kind: 'node', name: n }} collapsible={!expanded} /></div>}
           </>

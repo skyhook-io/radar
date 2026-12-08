@@ -16,6 +16,7 @@ import {
   getNodeGpuCount,
   getExtendedCapacityRows,
   hasAcceleratorCapacity,
+  workloadRequestsGpu,
 } from './extended-resources'
 
 describe('isGpuResourceKey', () => {
@@ -268,5 +269,19 @@ describe('accelerator classification and sharing evidence', () => {
       { cpu: '96', 'nvidia.com/gpumem': '80000' },
       { cpu: '96', 'nvidia.com/gpumem': '80000' },
     )).toBe(true)
+  })
+})
+
+describe('workloadRequestsGpu', () => {
+  const template = (resources: any) => ({ spec: { containers: [{ name: 'c', resources }] } })
+  it('reads the Pod spec, a template, and a CronJob job template', () => {
+    expect(workloadRequestsGpu({ kind: 'Pod', ...template({ limits: { 'nvidia.com/gpu': '1' } }) })).toBe(true)
+    expect(workloadRequestsGpu({ kind: 'Deployment', spec: { template: template({ limits: { 'nvidia.com/gpumem': '4000' } }) } })).toBe(true)
+    expect(workloadRequestsGpu({ kind: 'CronJob', spec: { jobTemplate: { spec: { template: template({ requests: { 'nvidia.com/mig-1g.5gb': '1' } }) } } } })).toBe(true)
+  })
+  it('ignores CPU-only, zero and non-GPU accelerator requests', () => {
+    expect(workloadRequestsGpu({ kind: 'Deployment', spec: { template: template({ requests: { cpu: '1' } }) } })).toBe(false)
+    expect(workloadRequestsGpu({ kind: 'Pod', ...template({ limits: { 'nvidia.com/gpu': '0' } }) })).toBe(false)
+    expect(workloadRequestsGpu({ kind: 'Pod', ...template({ limits: { 'aws.amazon.com/neuron': '1' } }) })).toBe(false)
   })
 })

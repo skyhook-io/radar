@@ -256,3 +256,15 @@ export function getExtendedCapacityRows(capacity: any, allocatable: any): Extend
 export function hasAcceleratorCapacity(capacity: any, allocatable: any): boolean {
   return getExtendedCapacityRows(capacity, allocatable).some((row) => row.isAccelerator)
 }
+
+// Whether a Pod or a workload's Pod template asks for any GPU resource,
+// fractional and shared keys included.
+export function workloadRequestsGpu(resource: any): boolean {
+  const spec = resource?.kind === 'Pod'
+    ? resource.spec
+    : resource?.kind === 'CronJob'
+      ? resource.spec?.jobTemplate?.spec?.template?.spec
+      : resource?.spec?.template?.spec
+  const containers: any[] = [...(spec?.containers || []), ...(spec?.initContainers || [])]
+  return containers.some((c) => Object.entries(getEffectiveResources(c?.resources)).some(([key, value]) => isGpuResourceKey(key) && asCount(value) > 0))
+}

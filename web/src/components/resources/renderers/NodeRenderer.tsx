@@ -3,7 +3,8 @@ import { NodeRenderer as BaseNodeRenderer } from '@skyhook-io/k8s-ui/components/
 import { useNavigate } from 'react-router-dom'
 import { getVisibleLiveMetrics, isLiveMetricsUnavailable, shouldFetchLiveMetrics, useNodeAllocated, useNodeRemovalPlan, useNodeMetrics, useNodeMetricsHistory, usePrometheusResourceMetrics, usePrometheusStatus } from '../../../api/client'
 import { getNodeLifecycle } from '@skyhook-io/k8s-ui/utils/node-lifecycle'
-import { hasAcceleratorCapacity } from '@skyhook-io/k8s-ui/utils/extended-resources'
+import { getExtendedCapacityRows, hasAcceleratorCapacity } from '@skyhook-io/k8s-ui/utils/extended-resources'
+import { useNodeGPUTelemetry } from '../../../api/gpus'
 import { serializeColumnFilters } from '../resource-utils'
 
 interface NodeRendererProps {
@@ -20,6 +21,8 @@ export function NodeRenderer({ data, relationships, expanded }: NodeRendererProp
   const removalPlan = useNodeRemovalPlan(nodeName, lifecycle.removing)
   const shouldFetchAllocated = hasAcceleratorCapacity(data.status?.capacity, data.status?.allocatable)
   const allocatedQuery = useNodeAllocated(nodeName, nodeUid, shouldFetchAllocated)
+  const hasGpus = getExtendedCapacityRows(data.status?.capacity, data.status?.allocatable).some((row) => row.isGpu)
+  const gpuQuery = useNodeGPUTelemetry(nodeName, hasGpus)
 
   // Fetch node metrics
   const metricsHistoryQuery = useNodeMetricsHistory(nodeName)
@@ -63,6 +66,9 @@ export function NodeRenderer({ data, relationships, expanded }: NodeRendererProp
       allocatedError={allocatedQuery.isError && !allocatedQuery.unsupported ? allocatedQuery.error?.message : undefined}
       allocatedUnsupported={allocatedQuery.unsupported}
       allocatedUpgrade={allocatedQuery.upgrade ?? undefined}
+      gpuTelemetry={hasGpus && gpuQuery.supported
+        ? { data: gpuQuery.data, loading: gpuQuery.isLoading, error: gpuQuery.error?.message }
+        : undefined}
     />
   )
 }

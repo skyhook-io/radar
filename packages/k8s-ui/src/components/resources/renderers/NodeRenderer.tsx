@@ -1,4 +1,4 @@
-import { Server, HardDrive, Globe, Activity, ExternalLink } from 'lucide-react'
+import { Server, HardDrive, Globe, Activity, ExternalLink, Gauge } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner } from '../../ui/drawer-components'
 import { Badge } from '../../ui/Badge'
@@ -27,6 +27,7 @@ import type { MetricsDataPoint, NodeAllocatedResources } from '../../../types/co
 import type { RadarUpgradeRequirement } from '../../../types/fetch-error'
 import type { ResourceReadCoverage } from '../../../types/resource-coverage'
 import { MetricsUnavailableNotice } from './MetricsUnavailableNotice'
+import { NodeGPUTelemetryStrip, type GPUTelemetryInput } from '../GPUTelemetryStrip'
 
 interface NodeRendererProps {
   data: any
@@ -45,6 +46,8 @@ interface NodeRendererProps {
   removalPlan?: DrainPlan
   removalPlanLoading?: boolean
   removalPlanError?: string
+  /** Measured DCGM readings; omit to hide the section (no GPUs, or an older Radar). */
+  gpuTelemetry?: GPUTelemetryInput
 }
 
 const UNKNOWN_STRIPE_STYLE = {
@@ -429,6 +432,7 @@ export function NodeRenderer({
   removalPlan,
   removalPlanLoading,
   removalPlanError,
+  gpuTelemetry,
 }: NodeRendererProps) {
   const status = data.status || {}
   const spec = data.spec || {}
@@ -660,6 +664,12 @@ export function NodeRenderer({
           </div>
         )}
       </Section>
+
+      {gpuTelemetry && (
+        <Section title="GPU Utilization" icon={Gauge} defaultExpanded>
+          <NodeGPUTelemetryStrip input={gpuTelemetry} />
+        </Section>
+      )}
 
       {/* Compact combined Node & Platform Info */}
       <Section title="Node & Platform" icon={Server} defaultExpanded>

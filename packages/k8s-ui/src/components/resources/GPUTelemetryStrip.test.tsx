@@ -1,0 +1,196 @@
+import { describe, expect, it } from 'vitest'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { NodeGPUTelemetryStrip, WorkloadGPUTelemetryStrip } from './GPUTelemetryStrip'
+import type { GPUDeviceTelemetry, GPUTelemetryResponse } from '../../types/gpu-telemetry'
+
+const GiB = 1024 * 1024 * 1024
+
+const device = (overrides: Partial<GPUDeviceTelemetry> = {}): GPUDeviceTelemetry => ({
+  node: 'gpu-node-1',
+  gpu: '0',
+  device: 'nvidia0',
+  uuid: 'GPU-aaaa',
+  modelName: 'NVIDIA A100-SXM4-40GB',
+  sharingMode: 'exclusive',
+  readingScope: 'pod',
+  provenance: 'uid_verified',
+  pod: { namespace: 'ml', name: 'trainer-0', uid: 'uid-1' },
+  computePercent: 72.4,
+  computeMetricFamily: 'gr_engine_util_ratio',
+  fbUsedBytes: 12 * GiB,
+  fbFreeBytes: 28 * GiB,
+  fbTotalBytes: 40 * GiB,
+  lastSampleTimestamp: 1_700_000_000,
+  sampleAgeSeconds: 8,
+  fresh: true,
+  sampleCount: 1,
+  ...overrides,
+})
+
+const response = (overrides: Partial<GPUTelemetryResponse> = {}): GPUTelemetryResponse => ({
+  status: 'available',
+  target: { scope: 'node', kind: 'Node', name: 'gpu-node-1' },
+  schema: 'v4.10',
+  evaluatedAt: 1_700_000_008,
+  physicalDeviceCount: 1,
+  logicalDeviceCount: 1,
+  devices: [device()],
+  ...overrides,
+})
+
+const unavailable = (status: string, reason: string, extra: Partial<GPUTelemetryResponse> = {}) =>
+  response({ status, reason, schema: 'none', physicalDeviceCount: 0, logicalDeviceCount: 0, devices: [], ...extra })
+
+const node = (data?: GPUTelemetryResponse, extra: { loading?: boolean; error?: string } = {}) =>
+  renderToStaticMarkup(<NodeGPUTelemetryStrip input={{ data, ...extra }} />)
+const workload = (data?: GPUTelemetryResponse, extra: { loading?: boolean; error?: string } = {}) =>
+  renderToStaticMarkup(<WorkloadGPUTelemetryStrip input={{ data, ...extra }} />)
+
+describe('NodeGPUTelemetryStrip', () => {
+  it('renders an exclusive device with its Pod, provenance, measured metric and VRAM', () => {
+    const html = node(response())
+    expect(html).toContain('GPU 0')
+    expect(html).toContain('NVIDIA A100-SXM4-40GB')
+    expect(html).toContain('Exclusive')
+    expect(html).toContain('ml/trainer-0')
+    expect(html).toContain('UID verified')
+    expect(html).toContain('72%')
+    expect(html).toContain('graphics engine active')
+    expect(html).toContain('12.0 GiB')
+    expect(html).toContain('40.0 GiB')
+    expect(html).toContain('Separate from the GPUs Kubernetes has allocated')
+    expect(html).not.toContain('stale')
+  })
+
+  it('names the GPU_UTIL fallback and name-only attribution', () => {
+    const html = node(response({ devices: [device({ computeMetricFamily: 'dev_gpu_util', provenance: 'name_matched', pod: { namespace: 'ml', name: 'p' } })] }))
+    expect(html).toContain('GPU utilization')
+    expect(html).not.toContain('graphics engine active')
+    expect(html).toContain('Name matched')
+  })
+
+  it('keeps a fresh measured 0%', () => {
+    expect(node(response({ devices: [device({ computePercent: 0 })] }))).toContain('0%')
+  })
+
+  it('never renders a missing compute or VRAM reading as 0', () => {
+    const html = node(response({ devices: [device({ computePercent: undefined, computeMetricFamily: undefined, fbUsedBytes: undefined, fbTotalBytes: undefined })] }))
+    expect(html).toContain('not reported')
+    expect(html).not.toContain('0%')
+    expect(html).not.toContain('0 B')
+  })
+
+  it('marks a stale reading with its age', () => {
+    const html = node(response({ devices: [device({ fresh: false, sampleAgeSeconds: 720 })] }))
+    expect(html).toContain('stale · 12m ago')
+  })
+
+  it('shows a shared device as device-scoped with its co-resident Pods', () => {
+    const html = node(response({
+      devices: [device({
+        sharingMode: 'time_sliced', readingScope: 'device', provenance: 'device_only', pod: undefined,
+        coResidentPods: [{ namespace: 'ml', name: 'a' }, { namespace: 'ml', name: 'b' }], coResidentWithheld: 2,
+      })],
+    }))
+    expect(html).toContain('Time-sliced')
+    expect(html).toContain('Shared by')
+    expect(html).toContain('ml/a, ml/b')
+    expect(html).toContain('+2 hidden')
+    expect(html).toContain('Device only')
+  })
+
+  it('says why a Pod is not shown when access is withheld or the UID mismatches', () => {
+    expect(node(response({ devices: [device({ pod: undefined, provenance: 'device_only', readingScope: 'device', podAccessWithheld: true })] })))
+      .toContain('Pod hidden')
+    expect(node(response({ devices: [device({ pod: undefined, provenance: 'device_only', readingScope: 'device', podUidMismatch: true })] })))
+      .toContain('does not match the live Pod')
+  })
+
+  it.each([
+    ['mig', 'MIG 1g.5gb'],
+    ['mps', 'MPS'],
+    ['hami', 'HAMi'],
+    ['dra', 'DRA'],
+    ['unknown', 'Sharing unknown'],
+    ['something-new', 'Sharing unknown'],
+  ])('labels sharing mode %s', (mode, label) => {
+    expect(node(response({ devices: [device({ sharingMode: mode, migProfile: '1g.5gb', migInstanceId: '1' })] }))).toContain(label)
+  })
+
+  it.each([
+    ['prometheus_unavailable', 'GPU metrics need Prometheus'],
+    ['query_failed', 'GPU metrics could not be read'],
+    ['access_denied', 'GPU metrics not permitted'],
+    ['scope_unprovable', 'GPU metrics withheld for this cluster'],
+    ['exporter_absent', 'No DCGM Exporter metrics found'],
+    ['no_series_for_target', 'No GPU readings for this node'],
+    ['future_state', 'GPU metrics state unknown'],
+  ])('renders %s with its reason and no reading', (status, title) => {
+    const html = node(unavailable(status, `reason for ${status}`))
+    expect(html).toContain(title)
+    expect(html).toContain(`reason for ${status}`)
+    expect(html).not.toContain('%')
+  })
+
+  it('uses the cluster scope note when the scope was withheld', () => {
+    const html = node(unavailable('scope_unprovable', 'r', { clusterScope: { state: 'several_clusters', note: 'Several clusters share this store.' } }))
+    expect(html).toContain('data-cluster-scope="several_clusters"')
+    expect(html).toContain('Several clusters share this store.')
+  })
+
+  it('renders loading and request errors without a reading', () => {
+    expect(node(undefined, { loading: true })).toContain('Loading GPU metrics')
+    const html = node(undefined, { error: 'metrics connection changed; retry the request' })
+    expect(html).toContain('GPU metrics could not be read')
+    expect(html).toContain('metrics connection changed')
+  })
+})
+
+describe('WorkloadGPUTelemetryStrip', () => {
+  const target = { scope: 'workload' as const, kind: 'Deployment', namespace: 'ml', name: 'trainer' }
+
+  it('shows per-Pod readings on exclusive GPUs', () => {
+    const html = workload(response({
+      target, pods: 2,
+      devices: [device(), device({ gpu: '1', uuid: 'GPU-bbbb', pod: { namespace: 'ml', name: 'trainer-1', uid: 'uid-2' }, computePercent: 0 })],
+    }))
+    expect(html).toContain('trainer-0')
+    expect(html).toContain('trainer-1')
+    expect(html).toContain('72%')
+    expect(html).toContain('0%')
+    expect(html).toContain('on gpu-node-1')
+    expect(html).not.toContain('whole device')
+  })
+
+  it('shows a device-scope notice on a shared GPU and does not split it between Pods', () => {
+    const html = workload(response({
+      target, pods: 2,
+      devices: [device({
+        sharingMode: 'mps', readingScope: 'device', provenance: 'device_only', pod: undefined, computePercent: 60,
+        coResidentPods: [{ namespace: 'ml', name: 'trainer-0' }, { namespace: 'ml', name: 'trainer-1' }],
+      })],
+    }))
+    expect(html).toContain('data-reading-scope="device"')
+    expect(html).toContain('This GPU is shared')
+    expect(html).toContain('Compute · whole device')
+    expect(html).toContain('60%')
+    expect(html).not.toContain('30%')
+  })
+
+  it('says when the Pod list was capped', () => {
+    expect(workload(response({ target, pods: 500, podsTotal: 640 }))).toContain('Read for 500 of 640 Pods.')
+  })
+
+  it('distinguishes a workload with no Pods from one with no readings', () => {
+    expect(workload(unavailable('no_series_for_target', 'r', { target, pods: 0 }))).toContain('It has no running Pods right now.')
+    const html = workload(unavailable('no_series_for_target', 'No curated readings matched.', { target, pods: 3 }))
+    expect(html).toContain('No GPU readings for this workload')
+    expect(html).toContain('No curated readings matched.')
+  })
+
+  it('renders access_denied from a 403 body', () => {
+    const html = workload(unavailable('access_denied', 'GPU telemetry for a workload requires permission.', { target, error: 'GPU telemetry for a workload requires permission.' }))
+    expect(html).toContain('GPU metrics not permitted')
+    expect(html).not.toContain('%')
+  })
+})

@@ -3,6 +3,11 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
 
 const useNodeAllocatedMock = vi.fn()
+const useNodeGPUTelemetryMock = vi.fn()
+
+vi.mock('../../../api/gpus', () => ({
+  useNodeGPUTelemetry: (...args: unknown[]) => useNodeGPUTelemetryMock(...args),
+}))
 
 vi.mock('../../../api/client', async () => {
   return {
@@ -23,6 +28,8 @@ import { NodeRenderer } from './NodeRenderer'
 describe('web NodeRenderer /allocated polling gate', () => {
   beforeEach(() => {
     useNodeAllocatedMock.mockReset()
+    useNodeGPUTelemetryMock.mockReset()
+    useNodeGPUTelemetryMock.mockReturnValue({ supported: true, data: undefined, isLoading: true, error: null })
     useNodeAllocatedMock.mockReturnValue({
       data: undefined,
       isError: false,
@@ -72,5 +79,23 @@ describe('web NodeRenderer /allocated polling gate', () => {
     )
 
     expect(useNodeAllocatedMock).toHaveBeenCalledWith('demo-a100-1', 'uid-a100-1', true)
+  })
+
+  it('asks for GPU telemetry only on GPU nodes and hides the section on an older Radar', () => {
+    const node = (capacity: Record<string, string>) => ({
+      metadata: { name: 'n1', uid: 'u1', labels: {} },
+      spec: {},
+      status: { nodeInfo: {}, capacity, allocatable: capacity, conditions: [] },
+    })
+    const render = (data: any) => renderToStaticMarkup(<MemoryRouter><NodeRenderer data={data} /></MemoryRouter>)
+
+    expect(render(node({ cpu: '4', 'aws.amazon.com/neuron': '1' }))).not.toContain('GPU Utilization')
+    expect(useNodeGPUTelemetryMock).toHaveBeenLastCalledWith('n1', false)
+
+    expect(render(node({ cpu: '4', 'nvidia.com/gpu': '2' }))).toContain('GPU Utilization')
+    expect(useNodeGPUTelemetryMock).toHaveBeenLastCalledWith('n1', true)
+
+    useNodeGPUTelemetryMock.mockReturnValue({ supported: false, data: undefined, isLoading: false, error: null })
+    expect(render(node({ cpu: '4', 'nvidia.com/gpu': '2' }))).not.toContain('GPU Utilization')
   })
 })
