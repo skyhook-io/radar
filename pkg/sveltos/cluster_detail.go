@@ -558,6 +558,7 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 			Namespace:            e.profile.GetNamespace(),
 			Name:                 e.profile.GetName(),
 			UID:                  string(e.profile.GetUID()),
+			TargetUID:            d.Ref.UID,
 			SyncMode:             e.delivery.SyncMode,
 			StopMatchingBehavior: d.StopMatchingBehavior,
 			Paused:               e.delivery.Paused,
