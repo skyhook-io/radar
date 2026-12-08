@@ -1,3 +1,4 @@
+import { Cpu } from 'lucide-react'
 import {
   Badge,
   CertaintyGlyph,
@@ -12,6 +13,7 @@ import type {
   CountFact,
   PhysicalGPUInventory,
 } from '../../api/gpus'
+import { ScreenEmptyState } from '../workspace/layout'
 
 export function issueSeverityToTone(severity: AttentionSeverity): StatusTone {
   return severity === 'critical' ? 'unhealthy' : 'degraded'
@@ -255,5 +257,90 @@ export function DeviceHealthDot({
       <StatusDot tone="unknown" size="sm" />
       <span>Unknown</span>
     </span>
+  )
+}
+
+/**
+ * Where a server page sits in the whole list. A page past the end — the list
+ * shrank while it was open — says so instead of a backwards range.
+ */
+export function pageRangeText({ offset, count, total }: { offset: number; count: number; total: number }): string {
+  if (count === 0) return `No rows on this page · ${total} in total`
+  return `Showing ${offset + 1}–${offset + count} of ${total}`
+}
+
+export function OffsetPager({
+  offset,
+  count,
+  total,
+  hasMore,
+  pageSize,
+  onOffset,
+}: {
+  offset: number
+  count: number
+  total: number
+  hasMore: boolean
+  pageSize: number
+  onOffset: (offset: number) => void
+}) {
+  if (offset === 0 && !hasMore) return null
+  return (
+    <div className="flex items-center justify-between pt-1 text-xs text-theme-text-tertiary">
+      <span>{pageRangeText({ offset, count, total })}</span>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          disabled={offset === 0}
+          onClick={() => onOffset(Math.max(0, offset - pageSize))}
+          className="btn-secondary px-3 py-1 text-xs font-medium disabled:opacity-40"
+        >
+          Previous
+        </button>
+        <button
+          type="button"
+          disabled={!hasMore}
+          onClick={() => onOffset(offset + pageSize)}
+          className="btn-secondary px-3 py-1 text-xs font-medium disabled:opacity-40"
+        >
+          Next
+        </button>
+      </div>
+    </div>
+  )
+}
+
+export function ListSkeleton() {
+  return (
+    <div className="space-y-3">
+      {[1, 2, 3].map((i) => (
+        <div key={i} className="h-14 animate-pulse rounded-xl border border-theme-border bg-theme-surface" />
+      ))}
+    </div>
+  )
+}
+
+export function LoadErrorState({
+  title,
+  error,
+  fallback,
+  onRetry,
+}: {
+  title: string
+  error: unknown
+  fallback: string
+  onRetry: () => void
+}) {
+  return (
+    <ScreenEmptyState
+      icon={Cpu}
+      title={title}
+      detail={error instanceof Error ? error.message : fallback}
+      action={
+        <button type="button" onClick={onRetry} className="btn-brand mt-4 px-4 py-2 text-sm font-medium">
+          Retry
+        </button>
+      }
+    />
   )
 }
