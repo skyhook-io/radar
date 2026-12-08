@@ -219,7 +219,11 @@ func (s *Server) handleCapacityOverview(w http.ResponseWriter, r *http.Request) 
 	if nodePoolsObserved {
 		launchAction, ok, cov := s.capacityLaunchFailureAction(r, result)
 		if cov.Unavailable {
-			response.ResponseMeta.Coverage[capacityapi.CoverageTimeline] = errorCoverage("timeline_query_failed", []string{"summary.actions"})
+			if cov.Err != nil {
+				response.ResponseMeta.Coverage[capacityapi.CoverageTimeline] = errorCoverage("timeline_query_failed", []string{"summary.actions"})
+			} else {
+				response.ResponseMeta.Coverage[capacityapi.CoverageTimeline] = unavailableCoverage("timeline_unavailable", []string{"summary.actions"})
+			}
 		} else if cov.Truncated {
 			partial := availableClusterCoverage(result.meta.GeneratedAt, 0, []string{"summary.actions"})
 			partial.Status = capacityapi.CoveragePartial

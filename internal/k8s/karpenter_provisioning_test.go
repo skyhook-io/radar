@@ -430,4 +430,56 @@ func TestKarpenterPoolLaunchFailuresWithContext_QueryErrorReportsUnavailable(t *
 	if !cov.Unavailable || !errors.Is(cov.Err, wantErr) {
 		t.Fatalf("coverage = %+v, want Unavailable=true with store timeout", cov)
 	}
+
+	// Zero ObservationStart (uninitialized timeline) reports Unavailable=true with nil Err.
+	timeline.SetObservationStartForTest(time.Time{})
+	summaries, cov = KarpenterPoolLaunchFailuresWithContext(context.Background(), GetResourceCache(), nil, now, capacitymodel.DefaultLaunchFailureWindow, nil, nil)
+	if summaries != nil || !cov.Unavailable || cov.Err != nil {
+		t.Fatalf("zero ObservationStart: summaries=%+v cov=%+v, want nil + Unavailable=true + Err=nil", summaries, cov)
+	}
+}
+
+func TestMatchKarpenterProvisioning_MixedCapacityTypePoolUnpinnedKeepsSchedulerDiagnosis(t *testing.T) {
+	mixedPool := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": karpenter.APIVersionV1, "kind": karpenter.NodePoolKind,
+		"metadata": map[string]any{"name": "mixed-pool", "generation": int64(1)},
+		"spec": map[string]any{
+			"template": map[string]any{
+				"spec": map[string]any{
+					"requirements": []any{
+						map[string]any{
+							"key":      karpenter.CapacityTypeLabelKey,
+							"operator": "In",
+							"values":   []any{"spot", "on-demand"},
+						},
+					},
+				},
+			},
+		},
+		"status": map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)}}},
+	}}
+	pools := []capacitymodel.DemandPoolInput{{NodePool: mixedPool, ProvisionedKnown: true}}
+	failures := map[string]capacitymodel.PoolLaunchFailureSummary{
+		"mixed-pool": {
+			PoolName: "mixed-pool", TotalFailures: 3, LaunchFailures: 3,
+			Reasons: []capacitymodel.PoolFailureReasonCount{{Reason: "InsufficientInstanceCapacity", Count: 3}},
+		},
+	}
+	getFailures := func() (map[string]capacitymodel.PoolLaunchFailureSummary, KarpenterLaunchFailureCoverage) {
+		return failures, KarpenterLaunchFailureCoverage{}
+	}
+	reasons := []SchedulingReason{{Class: SchedInsufficientResource, Resource: "cpu", NodeCount: 4}}
+
+	unpinned := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "prod"}}
+	if got := matchKarpenterProvisioning(unpinned, reasons, pools, getFailures); got != nil {
+		t.Fatalf("unpinned pod on mixed spot+on-demand pool got %+v, want nil (keep scheduler diagnosis)", got)
+	}
+
+	pinned := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "pinned-web", Namespace: "prod"},
+		Spec:       corev1.PodSpec{NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "mixed-pool"}},
+	}
+	if got := matchKarpenterProvisioning(pinned, reasons, pools, getFailures); got == nil || len(got.LaunchFailures) != 1 {
+		t.Fatalf("explicitly pinned pod got %+v, want mixed-pool launch failure", got)
+	}
 }

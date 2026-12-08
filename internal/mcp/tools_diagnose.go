@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 
 	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
@@ -32,10 +33,12 @@ import (
 	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/karpenter"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/probe"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/timeline"
 )
 
 // diagnoseCommonInput is the non-mutating diagnose contract shared by both MCP
@@ -102,8 +105,8 @@ type diagnoseResponse struct {
 	StartupBlockers []startupBlocker `json:"startupBlockers,omitempty"`
 	// CapacityProvisioning is attached when pending pods of this workload are
 	// waiting on Ready Karpenter NodePool(s). It carries the matched pool(s),
-	// recent launch-failure summaries, a bounded sample of NodePool/NodeClaim
-	// launch-failure events, and a link to Capacity Activity.
+	// recent launch-failure summaries, and a bounded sample of NodePool/NodeClaim
+	// launch-failure events.
 	CapacityProvisioning *diagnoseCapacityProvisioning `json:"capacityProvisioning,omitempty"`
 	// RelatedIssues is what Radar's issues engine already classified for this
 	// object: the grouped issues whose subject OR an affected member is the
@@ -890,7 +893,7 @@ func textContainsDNSSymptom(text string) bool {
 // bounded capacityProvisioning payload using the exact same authorized pool
 // summaries that informed the blockers.
 func startupBlockersAndProvisioning(ctx context.Context, cache *k8s.ResourceCache, kind, group, namespace, name string, pods []*corev1.Pod) ([]startupBlocker, *diagnoseCapacityProvisioning) {
-	all := k8s.DetectSchedulingProblemsWithContext(ctx, cache, namespace)
+	all := k8s.DetectSchedulingProblemsForCaller(ctx, cache, namespace, karpenterTimelineEventFilter(ctx))
 	all = append(all, k8s.DetectAdmissionProblems(cache, namespace)...)
 	all = append(all, k8s.DetectPostBindProblems(cache, namespace)...)
 	if len(all) == 0 {
@@ -952,6 +955,30 @@ func startupBlockersAndProvisioning(ctx context.Context, cache *k8s.ResourceCach
 		return out, nil
 	}
 	return out, projectCapacityProvisioningForDiagnose(verifiedProvisionings)
+}
+
+func karpenterTimelineEventFilter(ctx context.Context) func(timeline.TimelineEvent) bool {
+	if !canReadInNamespace(ctx, karpenter.Group, "nodepools", "", "list") {
+		return func(timeline.TimelineEvent) bool { return false }
+	}
+	claimAllowed := canReadInNamespace(ctx, karpenter.Group, "nodeclaims", "", "list")
+	clusterEventsAllowed := canReadInNamespace(ctx, "", "events", "", "list")
+	return func(ev timeline.TimelineEvent) bool {
+		group := schema.FromAPIVersionAndKind(ev.APIVersion, ev.Kind).Group
+		switch {
+		case ev.Kind == karpenter.NodePoolKind && group == karpenter.Group:
+		case ev.Kind == karpenter.NodeClaimKind && group == karpenter.Group:
+			if !claimAllowed {
+				return false
+			}
+		default:
+			return false
+		}
+		if ev.Source == timeline.SourceK8sEvent && !clusterEventsAllowed && !canReadInNamespace(ctx, "", "events", ev.Namespace, "list") {
+			return false
+		}
+		return true
+	}
 }
 
 func projectCapacityProvisioningForDiagnose(provisionings []*k8s.KarpenterPoolProvisioning) *diagnoseCapacityProvisioning {

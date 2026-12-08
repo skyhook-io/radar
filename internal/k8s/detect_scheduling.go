@@ -33,6 +33,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/scheduling"
+	"github.com/skyhook-io/radar/pkg/timeline"
 	"github.com/skyhook-io/radar/pkg/timeutil"
 )
 
@@ -318,10 +319,12 @@ func DetectSchedulingProblems(cache *ResourceCache, namespace string) []Detectio
 	return DetectSchedulingProblemsWithNodes(cache, namespace, nil)
 }
 
-// DetectSchedulingProblemsWithContext behaves like DetectSchedulingProblems
-// while propagating ctx to any bounded timeline history query.
-func DetectSchedulingProblemsWithContext(ctx context.Context, cache *ResourceCache, namespace string) []Detection {
-	return detectSchedulingProblemsInScope(ctx, cache, namespace, nil, nil)
+// DetectSchedulingProblemsForCaller behaves like DetectSchedulingProblems
+// while propagating ctx and filtering timeline events through allows before
+// folding launch-failure summaries (preventing unread Event timestamps from
+// entering episode metadata).
+func DetectSchedulingProblemsForCaller(ctx context.Context, cache *ResourceCache, namespace string, allows func(timeline.TimelineEvent) bool) []Detection {
+	return detectSchedulingProblemsInScope(ctx, cache, namespace, nil, nil, allows)
 }
 
 // DetectSchedulingProblemsWithNodes uses the optional fresh, authorized Node
@@ -334,10 +337,10 @@ func DetectSchedulingProblemsWithNodes(cache *ResourceCache, namespace string, f
 // DetectSchedulingProblemsInScope shares request-scoped Karpenter pool and
 // launch-failure reads across per-namespace sweeps via scope.
 func DetectSchedulingProblemsInScope(cache *ResourceCache, namespace string, freshNodes func() []NodeFacts, scope *DetectScope) []Detection {
-	return detectSchedulingProblemsInScope(context.Background(), cache, namespace, freshNodes, scope)
+	return detectSchedulingProblemsInScope(context.Background(), cache, namespace, freshNodes, scope, nil)
 }
 
-func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, namespace string, freshNodes func() []NodeFacts, scope *DetectScope) []Detection {
+func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, namespace string, freshNodes func() []NodeFacts, scope *DetectScope, allows func(timeline.TimelineEvent) bool) []Detection {
 	if cache == nil {
 		return nil
 	}
@@ -374,7 +377,7 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 			if len(pools) == 0 {
 				return launchFailureSnapshot{}
 			}
-			summaries, cov := KarpenterPoolLaunchFailuresWithContext(ctx, cache, nil, now, capacitymodel.DefaultLaunchFailureWindow, karpenterPoolIdentitiesFromInputs(pools), nil)
+			summaries, cov := KarpenterPoolLaunchFailuresWithContext(ctx, cache, nil, now, capacitymodel.DefaultLaunchFailureWindow, karpenterPoolIdentitiesFromInputs(pools), allows)
 			return launchFailureSnapshot{summaries: summaries, cov: cov}
 		}).(launchFailureSnapshot)
 		return snap.summaries, snap.cov

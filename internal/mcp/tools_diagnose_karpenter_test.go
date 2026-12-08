@@ -245,7 +245,7 @@ func TestHandleDiagnose_KarpenterPoolLaunchFailuresAndCounterfactual(t *testing.
 		}
 	})
 
-	t.Run("rbac: denied nodeclaims degrades startupBlocker and omits CapacityProvisioning", func(t *testing.T) {
+	t.Run("rbac: denied nodeclaims filters NodeClaim launch failures before folding while keeping authorized NodePool events", func(t *testing.T) {
 		t.Cleanup(invalidateTestPermCache)
 		perms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"ml"}}
 		perms.SetCanI("list", karpenter.Group, "nodepools", "", true)
@@ -256,11 +256,35 @@ func TestHandleDiagnose_KarpenterPoolLaunchFailuresAndCounterfactual(t *testing.
 		userCtx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: "no-nodeclaims"})
 
 		blockers, capProv := startupBlockersAndProvisioning(userCtx, k8s.GetResourceCache(), "Pod", "", "ml", "gpu-job", []*corev1.Pod{gpuPod})
-		if capProv != nil {
-			t.Fatalf("CapacityProvisioning = %+v, want nil when nodeclaims denied", capProv)
-		}
 		if len(blockers) != 1 || strings.Contains(blockers[0].Message, "VcpuLimitExceeded") {
-			t.Fatalf("StartupBlockers = %+v, want degraded blocker without NodeClaim launch failures", blockers)
+			t.Fatalf("StartupBlockers = %+v, must not leak denied NodeClaim VcpuLimitExceeded", blockers)
+		}
+		if capProv != nil {
+			for _, ev := range capProv.RecentEvents {
+				if ev.Kind == karpenter.NodeClaimKind {
+					t.Fatalf("CapacityProvisioning leaked denied NodeClaim event: %+v", ev)
+				}
+			}
+		}
+	})
+
+	t.Run("rbac: denied events filters unread K8s Events before folding so their timestamps never leak", func(t *testing.T) {
+		t.Cleanup(invalidateTestPermCache)
+		perms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+		perms.SetCanI("list", karpenter.Group, "nodepools", "", true)
+		perms.SetCanI("list", karpenter.Group, "nodeclaims", "", true)
+		perms.SetCanI("list", "", "events", "", false)
+		perms.SetCanI("list", "", "events", "default", false)
+		perms.SetCanI("list", "", "nodes", "", true)
+		seedTestPermCache("no-events", nil, perms)
+		userCtx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: "no-events"})
+
+		blockers, capProv := startupBlockersAndProvisioning(userCtx, k8s.GetResourceCache(), "Pod", "", "ml", "gpu-job", []*corev1.Pod{gpuPod})
+		if len(blockers) != 1 || strings.Contains(blockers[0].Message, "VcpuLimitExceeded") {
+			t.Fatalf("StartupBlockers = %+v, must not leak unread Event failure", blockers)
+		}
+		if capProv == nil || len(capProv.RecentEvents) != 0 || len(capProv.Pools) != 0 {
+			t.Fatalf("CapacityProvisioning = %+v, want zero unread Event records when list events is denied", capProv)
 		}
 	})
 

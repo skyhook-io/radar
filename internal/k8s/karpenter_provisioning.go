@@ -7,6 +7,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
 	internaltimeline "github.com/skyhook-io/radar/internal/timeline"
@@ -81,7 +82,7 @@ func KarpenterPoolLaunchFailuresWithContext(
 		store = conn.TimelineStore()
 	}
 	if store == nil || internaltimeline.ObservationStart().IsZero() {
-		return nil, KarpenterLaunchFailureCoverage{}
+		return nil, KarpenterLaunchFailureCoverage{Unavailable: true}
 	}
 
 	queryCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -259,6 +260,13 @@ func matchKarpenterProvisioning(
 				failingCount++
 			}
 		}
+		// When the pod is not explicitly pinned to a NodePool and a matching
+		// pool offers multiple capacity types (e.g. both spot and on-demand),
+		// keep the scheduler diagnosis intact rather than overriding it with
+		// pool failures that may belong to another capacity type.
+		if !podRequiresKarpenterNodePool(pod) && anyPoolHasMultipleCapacityTypes(matched, pools) {
+			return nil
+		}
 		// Only override resource-shortage advice when EVERY matching Ready pool
 		// is repeatedly failing launches — never blame one degraded pool when
 		// another eligible pool can serve the pod (including pods using
@@ -270,6 +278,34 @@ func matchKarpenterProvisioning(
 	}
 
 	return nil
+}
+
+func anyPoolHasMultipleCapacityTypes(matched []string, pools []capacitymodel.DemandPoolInput) bool {
+	byName := make(map[string]*unstructured.Unstructured, len(pools))
+	for _, in := range pools {
+		if in.NodePool != nil && in.NodePool.GetName() != "" {
+			byName[in.NodePool.GetName()] = in.NodePool
+		}
+	}
+	for _, name := range matched {
+		if poolHasMultipleCapacityTypes(byName[name]) {
+			return true
+		}
+	}
+	return false
+}
+
+func poolHasMultipleCapacityTypes(pool *unstructured.Unstructured) bool {
+	if pool == nil {
+		return false
+	}
+	spec := karpenter.NormalizeNodePoolSpec(pool)
+	for _, req := range spec.Requirements {
+		if req.Key == karpenter.CapacityTypeLabelKey && req.Operator == corev1.NodeSelectorOpIn && len(req.Values) > 1 {
+			return true
+		}
+	}
+	return false
 }
 
 func buildKarpenterProvisioningMatch(
@@ -289,6 +325,9 @@ func buildKarpenterProvisioningMatch(
 		prov.LaunchFailures = append(prov.LaunchFailures, summary)
 		if summary.LaunchFailures > 0 {
 			prov.HasClaimFailure = true
+		}
+		if summary.HasEventEvidence {
+			prov.HasEventFailure = true
 		}
 		for _, ev := range summary.RecentEvents {
 			if ev.Kind == karpenter.NodeClaimKind {

@@ -48,6 +48,7 @@ type PoolLaunchFailureSummary struct {
 	TotalFailures     int
 	LaunchFailures    int
 	BlockedProvisions int
+	HasEventEvidence  bool
 	Reasons           []PoolFailureReasonCount
 	LatestAt          time.Time
 	LatestReason      string
@@ -208,6 +209,12 @@ func SummarizePoolLaunchFailuresForPools(
 			byPool[poolName] = acc
 		}
 		acc.summary.TotalFailures++
+		for _, ev := range ep.Evidence {
+			if ev.Source == capacityapi.EvidenceKubernetesEvent {
+				acc.summary.HasEventEvidence = true
+				break
+			}
+		}
 		if isLaunchFailure {
 			acc.summary.LaunchFailures++
 			if !acc.latestLaunch.set || !at.Before(acc.latestLaunch.at) {
