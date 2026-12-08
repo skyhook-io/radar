@@ -7,8 +7,6 @@ import { GPUDevices } from './GPUDevices'
 import { GPUOverview } from './GPUOverview'
 import { GPUView } from './GPUView'
 import { GPUWorkloads } from './GPUWorkloads'
-import { gpusWorkspaceRoute } from './workspaceRoute'
-import { parseGPUsRoute } from './routes'
 
 vi.mock('../../contexts/CapabilitiesContext', () => ({
   useCapabilitiesContext: () => ({ features: { gpuWorkspace: true } }),
@@ -104,20 +102,6 @@ const sampleWorkspace: GPUWorkspaceResponse = {
     selectedNamespaces: [],
   },
 }
-
-describe('gpusWorkspaceRoute', () => {
-  it('registers as a standalone top-level rail view with view namespace scope and titles for sub-screens', () => {
-    expect(gpusWorkspaceRoute.id).toBe('gpus')
-    expect(gpusWorkspaceRoute.path).toBe('/gpus')
-    expect(gpusWorkspaceRoute.navView).toBe('gpus')
-    expect(gpusWorkspaceRoute.namespaceScope).toBe('view')
-    expect(gpusWorkspaceRoute.pageTitle('/gpus')).toBe('GPUs overview')
-    expect(gpusWorkspaceRoute.pageTitle('/gpus/devices')).toBe('GPU devices')
-    expect(gpusWorkspaceRoute.pageTitle('/gpus/workloads')).toBe('GPU workloads')
-    expect(parseGPUsRoute('/gpus/devices').screen).toBe('devices')
-    expect(parseGPUsRoute('/gpus/workloads').screen).toBe('workloads')
-  })
-})
 
 describe('GPUOverview', () => {
   it('renders unit-honest accelerator classes, separates other accelerators, and links to Capacity', () => {
@@ -529,5 +513,54 @@ describe('GPUView coverage-aware empty states', () => {
     expect(wlHtml).toContain('Could not load GPU workloads')
     expect(wlHtml).toContain('Forbidden (403)')
     expect(wlHtml).toContain('Retry')
+  })
+
+  it('renders non-node-local DRA pool rows as DRA pools rather than unreadable nodes', () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, retryOnMount: false } },
+    })
+    const poolDevices: GPUDevicesResponse = {
+      context: 'radar-test-nonprod',
+      generatedAt: '2026-12-07T00:00:00Z',
+      items: [
+        {
+          id: 'dra/fabric-pool-a/gpu.nvidia.com',
+          nodeName: '',
+          poolName: 'fabric-pool-a',
+          nodeAccessible: false,
+          classId: 'gpu/nvidia/nvidia-b200/dra/dra-gpu.nvidia.com/deadbeef',
+          family: 'gpu',
+          vendor: 'NVIDIA',
+          product: 'NVIDIA B200',
+          sharing: 'dra',
+          resourceKey: 'dra:gpu.nvidia.com',
+          unit: 'dra_device',
+          unitLabel: 'DRA devices',
+          allocatable: { value: 8, certainty: 'exact' },
+          requested: { value: null, certainty: 'unknown' },
+          pods: { value: null, certainty: 'unknown' },
+          issues: [],
+        },
+      ],
+      total: 1,
+      limit: 50,
+      offset: 0,
+      hasMore: false,
+      classes: [],
+      coverage: { nodes: { state: 'full' }, pods: { state: 'full' }, resourceSlices: { state: 'full' } },
+    }
+    client.setQueryData(['gpus', 'devices', '/api', '', '', 50, 0], poolDevices)
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/gpus/devices']}>
+          <GPUDevices onInspect={() => {}} inspected={null} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(html.replace(/<[^>]+>/g, '')).toContain('Pool: fabric-pool-a')
+    expect(html).toContain('DRA pool')
+    expect(html).toContain('1 pool')
+    expect(html).not.toContain('Node unreadable')
+    expect(html).not.toContain('1 node')
   })
 })

@@ -22,7 +22,7 @@ import {
   type TableColumn,
 } from '../workspace/layout'
 import { coverageLabel } from '../workspace/coverage'
-import { useIsFeatureDisabled } from '../../context/NavCustomization'
+import { useIsFeatureDisabled, useNavCustomization } from '../../context/NavCustomization'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { gpusDevicesPath, gpusWorkloadsPath } from './routes'
 import {
@@ -62,7 +62,33 @@ export function GPUOverview({
 }: GPUOverviewProps) {
   const navigate = useWorkspaceNavigate()
   const routerNavigate = useNavigate()
+  const navCustomization = useNavCustomization()
   const capacityDisabled = useIsFeatureDisabled('capacity')
+  const openIssues = (row?: GPUAttentionItem) => {
+    let path = '/issues'
+    let search = ''
+    if (row) {
+      const base = issuesPathForSubject(
+        {
+          kind: row.kind,
+          group: row.group,
+          namespace: row.namespace ?? '',
+          name: row.name,
+        },
+        row.namespace || undefined,
+      )
+      path = row.id ? `${base}&issue=${encodeURIComponent(row.id)}` : base
+      const qIdx = path.indexOf('?')
+      search = qIdx >= 0 ? path.slice(qIdx) : ''
+    }
+    const takeoverHref = navCustomization.fleetTakeoverHref?.('issues', search)
+    if (takeoverHref) {
+      if (navCustomization.onHostNavigate) navCustomization.onHostNavigate(takeoverHref)
+      else window.location.assign(takeoverHref)
+      return
+    }
+    routerNavigate(path)
+  }
   const canOpenCapacity = data.capacityAccessible && !capacityDisabled
   const nodesDenied = data.coverage.nodes?.state === 'denied'
   const podsPartialOrDenied =
@@ -223,19 +249,9 @@ export function GPUOverview({
           onClick={(e) => {
             e.stopPropagation()
             // Attention is cluster-wide, so navigate directly with the issue's
-            // own namespace (or none for cluster-scoped Nodes) instead of
-            // inheriting the GPU Workloads Namespace Picker via useWorkspaceNavigate.
-            routerNavigate(
-              issuesPathForSubject(
-                {
-                  kind: row.kind,
-                  group: row.group,
-                  namespace: row.namespace ?? '',
-                  name: row.name,
-                },
-                row.namespace || undefined,
-              ),
-            )
+            // own namespace + issue ID (and Hub fleet takeover when embedded)
+            // instead of inheriting the GPU Workloads Namespace Picker.
+            openIssues(row)
           }}
           className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
         >
@@ -314,7 +330,7 @@ export function GPUOverview({
             data.attentionTotal > data.attention.length ? (
               <button
                 type="button"
-                onClick={() => routerNavigate('/issues')}
+                onClick={() => openIssues()}
                 className="inline-flex items-center gap-1 text-accent hover:underline"
               >
                 <span>

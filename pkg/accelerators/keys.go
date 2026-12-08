@@ -25,6 +25,7 @@ const (
 	UnitShare        Unit = "share"
 	UnitVGPU         Unit = "vgpu"
 	UnitDRADevice    Unit = "dra_device"
+	UnitDRAClaim     Unit = "dra_claim"
 	UnitNeuronDevice Unit = "neuron_device"
 	UnitNeuronCore   Unit = "neuron_core"
 	UnitTPUChip      Unit = "tpu_chip"
@@ -82,7 +83,6 @@ type Certainty = capacityapi.Certainty
 const (
 	CertaintyExact      Certainty = capacityapi.CertaintyExact
 	CertaintyLowerBound Certainty = capacityapi.CertaintyLowerBound
-	CertaintyUpperBound Certainty = capacityapi.CertaintyUpperBound
 	CertaintyUnknown    Certainty = capacityapi.CertaintyUnknown
 )
 
@@ -261,6 +261,8 @@ func UnitPlural(unit Unit) string {
 		return "vGPUs"
 	case UnitDRADevice:
 		return "DRA devices"
+	case UnitDRAClaim:
+		return "DRA claims"
 	case UnitNeuronDevice:
 		return "Neuron devices"
 	case UnitNeuronCore:

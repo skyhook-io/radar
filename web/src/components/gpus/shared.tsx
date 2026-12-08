@@ -8,37 +8,20 @@ import {
 } from '@skyhook-io/k8s-ui'
 import type {
   AcceleratorSharingMode,
+  AttentionSeverity,
   CountFact,
   PhysicalGPUInventory,
 } from '../../api/gpus'
 
-export function issueSeverityToTone(severity: string): StatusTone {
-  switch (severity.toLowerCase()) {
-    case 'critical':
-    case 'error':
-      return 'unhealthy'
-    case 'high':
-    case 'alert':
-      return 'alert'
-    case 'warning':
-    case 'medium':
-      return 'degraded'
-    default:
-      return 'neutral'
-  }
+export function issueSeverityToTone(severity: AttentionSeverity): StatusTone {
+  return severity === 'critical' ? 'unhealthy' : 'degraded'
 }
 
-export function IssueSeverityBadge({ severity }: { severity: string }) {
+export function IssueSeverityBadge({ severity }: { severity: AttentionSeverity }) {
   const tone = issueSeverityToTone(severity)
-  const label =
-    severity.toLowerCase() === 'critical'
-      ? 'Critical'
-      : severity.toLowerCase() === 'warning'
-        ? 'Warning'
-        : severity.charAt(0).toUpperCase() + severity.slice(1)
   return (
     <Badge severity={healthToSeverity(tone)} size="sm">
-      {label}
+      {severity === 'critical' ? 'Critical' : 'Warning'}
     </Badge>
   )
 }
@@ -203,12 +186,30 @@ export function DeviceHealthDot({
   unschedulable,
   hasIssues,
   nodeAccessible,
+  isPool,
 }: {
   ready?: boolean
   unschedulable?: boolean
   hasIssues: boolean
   nodeAccessible: boolean
+  isPool?: boolean
 }) {
+  if (isPool) {
+    if (hasIssues) {
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs text-theme-text-primary">
+          <StatusDot tone="degraded" size="sm" />
+          <span>Attention</span>
+        </span>
+      )
+    }
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs text-theme-text-secondary">
+        <StatusDot tone="healthy" size="sm" />
+        <span>DRA pool</span>
+      </span>
+    )
+  }
   if (!nodeAccessible) {
     return (
       <span className="inline-flex items-center gap-1.5 text-xs text-theme-text-tertiary">

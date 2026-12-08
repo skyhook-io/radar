@@ -142,7 +142,7 @@ function formatAcceleratorStat(
   const label = allGpu ? 'GPUs' : 'Accelerators'
   const value =
     entries.length === 1
-      ? `${prefix}Present`
+      ? 'Present'
       : `${prefix}${entries.length} keys`
   return { label, value }
 }

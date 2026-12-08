@@ -211,6 +211,31 @@ describe("CapacityCard", () => {
     expect(html).not.toContain(">GPUs<");
   });
 
+  it("never prepends >= to non-numeric Present when allocatable certainty is lower_bound", () => {
+    mockKarpenterState = "not_detected";
+    const html = renderCard({
+      ...overview({
+        poolCount: undefined,
+        claimCount: undefined,
+        managers: [],
+        nodeCount: 2,
+        pendingPodCount: 0,
+        clusterScheduling: {
+          allocatable: {
+            resources: { cpu: "64", memory: "256Gi", "nvidia.com/gpu": "4" },
+            certainty: "lower_bound",
+            granularity: "aggregate_not_binpacked",
+            asOf: generatedAt,
+            sources: ["nodes.status.allocatable"],
+          },
+        },
+      }),
+      state: "not_detected",
+    });
+    expect(html).toContain("Present");
+    expect(html).not.toContain("≥ Present");
+  });
+
   it("renders an omitted NodePool count as unavailable, never zero", () => {
     // The server omits poolCount when NodePools were not observed.
     const html = renderCard(overview({ poolCount: undefined }));

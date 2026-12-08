@@ -7,21 +7,13 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// KueueWorkloadAcceleratorDemand reports whether a Kueue Workload
-// (kueue.x-k8s.io) requests GPUs or other hardware accelerators in its podSets
-// or recorded admission assignments.
-type KueueWorkloadAcceleratorDemand struct {
-	HasGPU              bool
-	HasOtherAccelerator bool
-}
-
-// InspectKueueWorkload inspects an active (non-finished) Kueue Workload object
-// for positive GPU or other accelerator requests. Finished workloads are
-// skipped so historical completed jobs never keep /gpus open on CPU clusters.
-func InspectKueueWorkload(workload *unstructured.Unstructured) KueueWorkloadAcceleratorDemand {
-	var out KueueWorkloadAcceleratorDemand
+// KueueWorkloadRequestsGPU reports whether an active (non-finished) Kueue
+// Workload (kueue.x-k8s.io) requests positive GPU count keys in its podSets or
+// recorded admission assignments. Finished workloads return false so historical
+// completed jobs never keep /gpus open on CPU clusters.
+func KueueWorkloadRequestsGPU(workload *unstructured.Unstructured) bool {
 	if workload == nil || isKueueWorkloadFinished(workload) {
-		return out
+		return false
 	}
 	podSets, found, _ := unstructured.NestedSlice(workload.Object, "spec", "podSets")
 	if found {
@@ -30,8 +22,10 @@ func InspectKueueWorkload(workload *unstructured.Unstructured) KueueWorkloadAcce
 			if !ok {
 				continue
 			}
-			inspectContainerList(ps, []string{"template", "spec", "containers"}, &out)
-			inspectContainerList(ps, []string{"template", "spec", "initContainers"}, &out)
+			if containerListRequestsGPU(ps, []string{"template", "spec", "containers"}) ||
+				containerListRequestsGPU(ps, []string{"template", "spec", "initContainers"}) {
+				return true
+			}
 		}
 	}
 	assignments, found, _ := unstructured.NestedSlice(workload.Object, "status", "admission", "podSetAssignments")
@@ -41,13 +35,12 @@ func InspectKueueWorkload(workload *unstructured.Unstructured) KueueWorkloadAcce
 			if !ok {
 				continue
 			}
-			usage, ok, _ := unstructured.NestedMap(a, "resourceUsage")
-			if ok {
-				inspectResourceMap(usage, &out)
+			if usage, ok, _ := unstructured.NestedMap(a, "resourceUsage"); ok && resourceMapRequestsGPU(usage) {
+				return true
 			}
 		}
 	}
-	return out
+	return false
 }
 
 func isKueueWorkloadFinished(workload *unstructured.Unstructured) bool {
@@ -69,39 +62,33 @@ func isKueueWorkloadFinished(workload *unstructured.Unstructured) bool {
 	return false
 }
 
-func inspectContainerList(root map[string]any, path []string, out *KueueWorkloadAcceleratorDemand) {
+func containerListRequestsGPU(root map[string]any, path []string) bool {
 	containers, found, _ := unstructured.NestedSlice(root, path...)
 	if !found {
-		return
+		return false
 	}
 	for _, rawC := range containers {
 		c, ok := rawC.(map[string]any)
 		if !ok {
 			continue
 		}
-		if req, found, _ := unstructured.NestedMap(c, "resources", "requests"); found {
-			inspectResourceMap(req, out)
+		if req, found, _ := unstructured.NestedMap(c, "resources", "requests"); found && resourceMapRequestsGPU(req) {
+			return true
 		}
-		if lim, found, _ := unstructured.NestedMap(c, "resources", "limits"); found {
-			inspectResourceMap(lim, out)
+		if lim, found, _ := unstructured.NestedMap(c, "resources", "limits"); found && resourceMapRequestsGPU(lim) {
+			return true
 		}
 	}
+	return false
 }
 
-func inspectResourceMap(res map[string]any, out *KueueWorkloadAcceleratorDemand) {
+func resourceMapRequestsGPU(res map[string]any) bool {
 	for k, rawVal := range res {
-		if !IsAcceleratorCountKey(k) {
-			continue
-		}
-		if !positiveUnstructuredQuantity(rawVal) {
-			continue
-		}
-		if IsGPUCountKey(k) {
-			out.HasGPU = true
-		} else if IsOtherAcceleratorKey(k) {
-			out.HasOtherAccelerator = true
+		if IsGPUCountKey(k) && positiveUnstructuredQuantity(rawVal) {
+			return true
 		}
 	}
+	return false
 }
 
 func positiveUnstructuredQuantity(v any) bool {

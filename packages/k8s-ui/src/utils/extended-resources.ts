@@ -81,12 +81,6 @@ export function getAcceleratorResourceSummary(
   return out
 }
 
-export function hasPositiveAcceleratorResource(
-  resources: Record<string, string | number> | undefined,
-): boolean {
-  return getAcceleratorResourceSummary(resources).length > 0
-}
-
 // GPUs are canonically specified in limits only: the request defaults to the
 // limit, and the two must be equal when both are set (no overcommit).
 export function getEffectiveResourceValue(resources: any, key: string): string | undefined {

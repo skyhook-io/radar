@@ -5,7 +5,6 @@ import {
   isGpuPresenceKey,
   isOtherAcceleratorKey,
   isAcceleratorCountKey,
-  hasPositiveAcceleratorResource,
   getAcceleratorResourceSummary,
   getEffectiveResourceValue,
   getEffectiveResources,
@@ -59,11 +58,11 @@ describe('non-GPU accelerators and resource summaries', () => {
     }
   })
   it('detects positive accelerator resources and ignores zero/CPU-only maps', () => {
-    expect(hasPositiveAcceleratorResource({ cpu: '32', memory: '128Gi' })).toBe(false)
-    expect(hasPositiveAcceleratorResource({ cpu: '32', 'nvidia.com/gpu': '0' })).toBe(false)
-    expect(hasPositiveAcceleratorResource({ cpu: '32', 'nvidia.com/gpu': '4' })).toBe(true)
-    expect(hasPositiveAcceleratorResource({ 'nvidia.com/gpu.shared': '8' })).toBe(true)
-    expect(hasPositiveAcceleratorResource({ 'google.com/tpu': '4' })).toBe(true)
+    expect(getAcceleratorResourceSummary({ cpu: '32', memory: '128Gi' }).length > 0).toBe(false)
+    expect(getAcceleratorResourceSummary({ cpu: '32', 'nvidia.com/gpu': '0' }).length > 0).toBe(false)
+    expect(getAcceleratorResourceSummary({ cpu: '32', 'nvidia.com/gpu': '4' }).length > 0).toBe(true)
+    expect(getAcceleratorResourceSummary({ 'nvidia.com/gpu.shared': '8' }).length > 0).toBe(true)
+    expect(getAcceleratorResourceSummary({ 'google.com/tpu': '4' }).length > 0).toBe(true)
     expect(getAcceleratorResourceSummary({ 'google.com/tpu': '4', 'nvidia.com/gpu': '2' }).map(e => e.key)).toEqual(['nvidia.com/gpu', 'google.com/tpu'])
   })
 })

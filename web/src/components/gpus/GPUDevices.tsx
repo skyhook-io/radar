@@ -150,6 +150,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
             unschedulable={row.unschedulable}
             hasIssues={row.issues.length > 0}
             nodeAccessible={row.nodeAccessible}
+            isPool={!row.nodeName && Boolean(row.poolName)}
           />
           {row.issues.length > 0 && (
             <Badge severity="warning" size="sm">
@@ -255,8 +256,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
               }
               subtitle={
                 <span className="font-mono text-[11px]">
-                  {group.resourceKey} · {group.rows.length}{' '}
-                  {group.rows.length === 1 ? 'node' : 'nodes'}
+                  {group.resourceKey} · {formatDeviceGroupCount(group.rows)}
                 </span>
               }
               columns={columns}
@@ -303,4 +303,27 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
       )}
     </ScreenBody>
   )
+}
+
+function formatDeviceGroupCount(rows: GPUDeviceRow[]): string {
+  const realNodes = new Set<string>()
+  let pools = 0
+  for (const row of rows) {
+    if (row.nodeName) {
+      realNodes.add(row.nodeName)
+    } else if (row.poolName) {
+      pools++
+    }
+  }
+  const parts: string[] = []
+  if (realNodes.size > 0) {
+    parts.push(`${realNodes.size} ${realNodes.size === 1 ? 'node' : 'nodes'}`)
+  }
+  if (pools > 0) {
+    parts.push(`${pools} ${pools === 1 ? 'pool' : 'pools'}`)
+  }
+  if (parts.length === 0) {
+    return `${rows.length} ${rows.length === 1 ? 'entry' : 'entries'}`
+  }
+  return parts.join(' · ')
 }

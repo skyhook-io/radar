@@ -13,6 +13,7 @@ export type AcceleratorUnit =
   | 'share'
   | 'vgpu'
   | 'dra_device'
+  | 'dra_claim'
   | 'neuron_device'
   | 'neuron_core'
   | 'tpu_chip'
@@ -124,11 +125,7 @@ export interface GPUWorkloadsScopeSummary {
 
 export interface GPUWorkspaceSidebarResponse {
   context: string
-  generatedAt: string
   discovered: boolean
-  discoverySources: DiscoverySource[]
-  forcedNamespace?: string
-  coverage: Record<string, WorkspaceKindCoverage>
 }
 
 export interface GPUWorkspaceResponse {
@@ -272,7 +269,13 @@ export function useGPUDevices(
     staleTime: 10_000,
     refetchInterval: 30_000,
     placeholderData: (prev, prevQuery) =>
-      prevQuery?.queryKey[2] === base && prevQuery?.queryKey[3] === classId ? prev : undefined,
+      prevQuery?.queryKey[2] === base &&
+      prevQuery?.queryKey[3] === classId &&
+      prevQuery?.queryKey[4] === q &&
+      prevQuery?.queryKey[5] === limit &&
+      prevQuery?.queryKey[6] === offset
+        ? prev
+        : undefined,
     retry: shouldRetryRadarQuery,
   })
 }
@@ -304,7 +307,14 @@ export function useGPUWorkloads(
     staleTime: 10_000,
     refetchInterval: 30_000,
     placeholderData: (prev, prevQuery) =>
-      prevQuery?.queryKey[2] === base && prevQuery?.queryKey[3] === nsKey ? prev : undefined,
+      prevQuery?.queryKey[2] === base &&
+      prevQuery?.queryKey[3] === nsKey &&
+      prevQuery?.queryKey[4] === classId &&
+      prevQuery?.queryKey[5] === q &&
+      prevQuery?.queryKey[6] === limit &&
+      prevQuery?.queryKey[7] === offset
+        ? prev
+        : undefined,
     retry: shouldRetryRadarQuery,
   })
 }

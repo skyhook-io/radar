@@ -88,7 +88,7 @@ func gpuTestPod(ns, name, nodeName string, phase corev1.PodPhase, limits map[str
 			Containers: []corev1.Container{
 				{
 					Name:      "worker",
-					Resources: corev1.ResourceRequirements{Limits: rl},
+					Resources: corev1.ResourceRequirements{Requests: rl, Limits: rl},
 				},
 			},
 		},
@@ -432,7 +432,7 @@ func TestGPUsWorkspaceSidebarViewAndPendingClassFilter(t *testing.T) {
 	if err := json.Unmarshal(recSidebar.Body.Bytes(), &sidebarRaw); err != nil {
 		t.Fatalf("decode sidebar raw: %v", err)
 	}
-	for _, forbidden := range []string{"classes", "attention", "attentionTotal", "deviceAttentionCount", "workloadAttentionCount", "telemetry", "workloadsInScope"} {
+	for _, forbidden := range []string{"classes", "attention", "attentionTotal", "deviceAttentionCount", "workloadAttentionCount", "telemetry", "workloadsInScope", "coverage", "discoverySources"} {
 		if _, present := sidebarRaw[forbidden]; present {
 			t.Errorf("sidebar DTO must omit %q, got %s", forbidden, string(sidebarRaw[forbidden]))
 		}
@@ -441,8 +441,8 @@ func TestGPUsWorkspaceSidebarViewAndPendingClassFilter(t *testing.T) {
 	if err := json.Unmarshal(recSidebar.Body.Bytes(), &sidebar); err != nil {
 		t.Fatalf("decode sidebar: %v", err)
 	}
-	if !sidebar.Discovered || len(sidebar.DiscoverySources) != 1 || sidebar.DiscoverySources[0] != accelerators.DiscoveryNodes {
-		t.Fatalf("expected early-exit discovered=true from nodes in sidebar DTO, got %+v", sidebar)
+	if !sidebar.Discovered {
+		t.Fatalf("expected early-exit discovered=true in sidebar DTO, got %+v", sidebar)
 	}
 
 	// Fetch full workspace to get the L4 class ID, then filter workloads by that class.
@@ -660,8 +660,40 @@ func TestGPUsWorkloadsIncludesDRAOnlyPods(t *testing.T) {
 	if resp.Total != 1 || len(resp.Items) != 1 || resp.Items[0].Ref.Name != "dra-trainer-0" {
 		t.Fatalf("expected DRA-only pod in /api/gpus/workloads, got %+v", resp)
 	}
-	if len(resp.Items[0].Requests) != 1 || resp.Items[0].Requests[0].ResourceKey != "dra:gpu.nvidia.com" || resp.Items[0].Requests[0].Quantity != 1 || resp.Items[0].Requests[0].UnitLabel != "DRA claims" {
-		t.Fatalf("expected DRA claim request entry on workload row, got %+v", resp.Items[0].Requests)
+	if len(resp.Items[0].Requests) != 1 || resp.Items[0].Requests[0].ResourceKey != "dra:gpu.nvidia.com" || resp.Items[0].Requests[0].Quantity != 1 || resp.Items[0].Requests[0].Unit != accelerators.UnitDRAClaim || resp.Items[0].Requests[0].UnitLabel != "DRA claims" {
+		t.Fatalf("expected DRA claim request entry (unit=dra_claim) on workload row, got %+v", resp.Items[0].Requests)
+	}
+}
+
+func TestGPUsWorkloadsNamespaceFilterAppliedBeforeClusterScopedRollup(t *testing.T) {
+	node1 := gpuTestNode("gpu-1", map[string]string{"nvidia.com/gpu.product": "NVIDIA-L4", "nvidia.com/gpu.count": "4"}, map[string]string{"nvidia.com/gpu": "4"}, true)
+	node2 := gpuTestNode("gpu-2", map[string]string{"nvidia.com/gpu.product": "NVIDIA-L4", "nvidia.com/gpu.count": "4"}, map[string]string{"nvidia.com/gpu": "4"}, true)
+	podML := gpuTestPod("ml", "job-ml", "gpu-1", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "1"}, nil)
+	podProd := gpuTestPod("prod", "job-prod", "gpu-2", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "3"}, nil)
+	snap := &gpuClusterSnapshot{
+		nodes: []*corev1.Node{node1, node2},
+		pods:  []*corev1.Pod{podML, podProd},
+		model: accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+			Nodes:      []*corev1.Node{node1, node2},
+			NodesState: accelerators.SourceFull,
+			Pods:       []*corev1.Pod{podML, podProd},
+			PodsState:  accelerators.SourceFull,
+		}),
+	}
+	clusterRoot := GPUWorkloadRef{Kind: "ClusterRunner", Group: "example.io", Name: "shared-runner"}
+	roots := map[string]GPUWorkloadRef{
+		"ml/job-ml":     clusterRoot,
+		"prod/job-prod": clusterRoot,
+	}
+	rows := aggregateGPUWorkloads(snap, roots, []string{"ml"})
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 scoped row for cluster-scoped root, got %+v", rows)
+	}
+	if rows[0].PodCount != 1 || len(rows[0].Requests) != 1 || rows[0].Requests[0].Quantity != 1 || len(rows[0].Nodes) != 1 || rows[0].Nodes[0] != "gpu-1" {
+		t.Fatalf("expected namespace filter applied before cluster-scoped rollup (1 pod, 1 GPU, gpu-1), got %+v", rows[0])
+	}
+	if rows[0].Status != GPUWorkloadStatusRunning {
+		t.Errorf("expected typed GPUWorkloadStatusRunning, got %q", rows[0].Status)
 	}
 }
 

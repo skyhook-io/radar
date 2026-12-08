@@ -48,7 +48,8 @@ func makePod(ns, name, nodeName string, phase corev1.PodPhase, limits map[string
 				{
 					Name: "main",
 					Resources: corev1.ResourceRequirements{
-						Limits: rl,
+						Requests: rl,
+						Limits:   rl,
 					},
 				},
 			},
@@ -123,7 +124,7 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 		if entries[0].Product != "Unidentified NVIDIA GPU" {
 			t.Errorf("Product = %q", entries[0].Product)
 		}
-		if _, ok := NodePhysicalGPUs(node); ok {
+		if _, _, provable := nodePhysicalGPUs(node); provable {
 			t.Errorf("expected unprovable physical GPUs for unlabeled node")
 		}
 	})
@@ -137,9 +138,9 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 		if len(entries) != 1 || entries[0].Sharing != SharingExclusive || entries[0].Unit != UnitGPU {
 			t.Fatalf("unexpected entries: %+v", entries)
 		}
-		phys, ok := NodePhysicalGPUs(node)
-		if !ok || phys != 8 {
-			t.Errorf("NodePhysicalGPUs = (%d, %v), want (8, true)", phys, ok)
+		phys, exact, provable := nodePhysicalGPUs(node)
+		if !provable || !exact || phys != 8 {
+			t.Errorf("nodePhysicalGPUs = (%d, %v, %v), want (8, true, true)", phys, exact, provable)
 		}
 	})
 
@@ -152,9 +153,9 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 		if len(entries) != 1 || entries[0].Sharing != SharingTimeSliced || entries[0].Unit != UnitShare || entries[0].SharingFactor != 4 {
 			t.Fatalf("unexpected entries: %+v", entries)
 		}
-		phys, ok := NodePhysicalGPUs(node)
-		if !ok || phys != 4 {
-			t.Errorf("NodePhysicalGPUs = (%d, %v), want (4, true)", phys, ok)
+		phys, exact, provable := nodePhysicalGPUs(node)
+		if !provable || !exact || phys != 4 {
+			t.Errorf("nodePhysicalGPUs = (%d, %v, %v), want (4, true, true)", phys, exact, provable)
 		}
 	})
 
@@ -200,7 +201,7 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 		if entries[0].Product != "NVIDIA A100 SXM4 80GB" {
 			t.Errorf("Product = %q, want cleaned base product", entries[0].Product)
 		}
-		if _, ok := NodePhysicalGPUs(node); ok {
+		if _, _, provable := nodePhysicalGPUs(node); provable {
 			t.Errorf("single-mode MIG nvidia.com/gpu.count counts slices, not physical cards; must be unprovable")
 		}
 	})
@@ -216,6 +217,30 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 		}
 	})
 
+	t.Run("whole-GPU time-slicing does not override an unshared MIG profile on the same node", func(t *testing.T) {
+		node := makeNode("mig-mixed-ts", map[string]string{
+			"nvidia.com/gpu.product":          "NVIDIA-A100-SXM4-80GB",
+			"nvidia.com/gpu.sharing-strategy": "time-slicing",
+			"nvidia.com/gpu.replicas":         "4",
+			"nvidia.com/mps.capable":          "true",
+		}, nil, map[string]string{
+			"nvidia.com/mig-3g.40gb": "2",
+			"nvidia.com/gpu":         "4",
+		}, true)
+		entries := ClassifyNode(node)
+		if len(entries) != 2 {
+			t.Fatalf("expected 2 entries, got %+v", entries)
+		}
+		for _, e := range entries {
+			if e.ResourceKey == "nvidia.com/mig-3g.40gb" && (e.Sharing != SharingMIG || e.Unit != UnitMIGSlice) {
+				t.Errorf("unshared MIG profile must stay SharingMIG, got %+v", e)
+			}
+			if e.ResourceKey == "nvidia.com/gpu" && e.Sharing != SharingTimeSliced {
+				t.Errorf("explicit time-slicing must beat mps.capable=true on nvidia.com/gpu, got %+v", e)
+			}
+		}
+	})
+
 	t.Run("HAMi vGPU counts only physical GPU- UUIDs and ignores MIG- partitions", func(t *testing.T) {
 		node := makeNode("hami-1", map[string]string{
 			"nvidia.com/gpu.product": "NVIDIA-L40S",
@@ -226,9 +251,9 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 		if len(entries) != 1 || entries[0].Sharing != SharingHAMi || entries[0].Unit != UnitVGPU {
 			t.Fatalf("unexpected entries: %+v", entries)
 		}
-		phys, ok := NodePhysicalGPUs(node)
-		if !ok || phys != 2 {
-			t.Errorf("NodePhysicalGPUs = (%d, %v), want (2, true)", phys, ok)
+		phys, exact, provable := nodePhysicalGPUs(node)
+		if !provable || !exact || phys != 2 {
+			t.Errorf("nodePhysicalGPUs = (%d, %v, %v), want (2, true, true)", phys, exact, provable)
 		}
 	})
 
@@ -289,23 +314,15 @@ func TestDRADiscoveryAndKueue(t *testing.T) {
 		t.Fatalf("expected populated DRA slice to establish discovery in dra_device unit, got %+v", model)
 	}
 
-	gpuDC := &unstructured.Unstructured{
-		Object: map[string]any{
-			"metadata": map[string]any{"name": "nvidia-gpu"},
-			"spec": map[string]any{
-				"selectors": []any{
-					map[string]any{"cel": map[string]any{"expression": `device.driver == "gpu.nvidia.com"`}},
-				},
-			},
-		},
-	}
 	gpuClaim := &unstructured.Unstructured{
 		Object: map[string]any{
 			"metadata": map[string]any{"namespace": "ml", "name": "train-claim"},
-			"spec": map[string]any{
-				"devices": map[string]any{
-					"requests": []any{
-						map[string]any{"name": "gpu", "deviceClassName": "nvidia-gpu"},
+			"status": map[string]any{
+				"allocation": map[string]any{
+					"devices": map[string]any{
+						"results": []any{
+							map[string]any{"driver": "gpu.nvidia.com"},
+						},
 					},
 				},
 			},
@@ -314,11 +331,10 @@ func TestDRADiscoveryAndKueue(t *testing.T) {
 	model = BuildWorkspace(WorkspaceInput{
 		NodesState:     SourceFull,
 		PodsState:      SourceFull,
-		DeviceClasses:  []*unstructured.Unstructured{gpuDC},
 		ResourceClaims: []*unstructured.Unstructured{gpuClaim},
 	})
 	if !model.Discovered {
-		t.Fatalf("typed GPU ResourceClaim must establish discovery")
+		t.Fatalf("allocated GPU ResourceClaim must establish discovery")
 	}
 
 	kueueGPU := &unstructured.Unstructured{
@@ -450,106 +466,47 @@ func TestAttentionCapAndProblemsFirstDevices(t *testing.T) {
 	}
 }
 
-func TestDRACrossReviewHardening(t *testing.T) {
+func TestDRAPoolGenerationsAndAllocationClaims(t *testing.T) {
 	t.Run("compute-domain IMEX driver is not classified as GPU", func(t *testing.T) {
 		if IsGPUDRADriver("compute-domain.nvidia.com") {
 			t.Fatalf("compute-domain.nvidia.com must not be classified as a GPU DRA driver")
 		}
 	})
 
-	t.Run("negated CEL expressions do not mark DeviceClass as GPU", func(t *testing.T) {
-		negNotEqual := &unstructured.Unstructured{
+	t.Run("stale DRA generation with GPU devices does not trigger HasGPUEvidence when winning generation is empty", func(t *testing.T) {
+		stale := &unstructured.Unstructured{
 			Object: map[string]any{
-				"metadata": map[string]any{"name": "not-gpu"},
+				"metadata": map[string]any{"name": "pool-gen1"},
 				"spec": map[string]any{
-					"selectors": []any{
-						map[string]any{"cel": map[string]any{"expression": `device.driver != "gpu.nvidia.com"`}},
-					},
+					"driver":   "gpu.nvidia.com",
+					"nodeName": "dra-node-1",
+					"pool":     map[string]any{"name": "dra-node-1", "generation": int64(1), "resourceSliceCount": int64(1)},
+					"devices":  []any{map[string]any{"name": "gpu-0"}},
 				},
 			},
 		}
-		negBang := &unstructured.Unstructured{
+		winningEmpty := &unstructured.Unstructured{
 			Object: map[string]any{
-				"metadata": map[string]any{"name": "not-gpu-2"},
+				"metadata": map[string]any{"name": "pool-gen2"},
 				"spec": map[string]any{
-					"selectors": []any{
-						map[string]any{"cel": map[string]any{"expression": `!(device.driver == "gpu.nvidia.com")`}},
-					},
+					"driver":   "gpu.nvidia.com",
+					"nodeName": "dra-node-1",
+					"pool":     map[string]any{"name": "dra-node-1", "generation": int64(2), "resourceSliceCount": int64(1)},
+					"devices":  []any{},
 				},
 			},
 		}
-		negBangSpace := &unstructured.Unstructured{
-			Object: map[string]any{
-				"metadata": map[string]any{"name": "not-gpu-3"},
-				"spec": map[string]any{
-					"selectors": []any{
-						map[string]any{"cel": map[string]any{"expression": `! (device.driver == "gpu.nvidia.com")`}},
-					},
-				},
-			},
+		in := WorkspaceInput{
+			NodesState:          SourceFull,
+			PodsState:           SourceFull,
+			ResourceSlices:      []*unstructured.Unstructured{stale, winningEmpty},
+			ResourceSlicesState: SourceFull,
 		}
-		mixedOr := &unstructured.Unstructured{
-			Object: map[string]any{
-				"metadata": map[string]any{"name": "mixed-or"},
-				"spec": map[string]any{
-					"selectors": []any{
-						map[string]any{"cel": map[string]any{"expression": `device.driver == "gpu.nvidia.com" || device.driver.startsWith("example.com")`}},
-					},
-				},
-			},
+		if HasGPUEvidence(in) {
+			t.Fatalf("stale DRA generation must not trigger HasGPUEvidence")
 		}
-		gpuClasses := GPUDeviceClasses([]*unstructured.Unstructured{negNotEqual, negBang, negBangSpace, mixedOr})
-		if len(gpuClasses) != 0 {
-			t.Fatalf("expected 0 GPU device classes for negated/mixed-OR CEL, got %+v", gpuClasses)
-		}
-	})
-
-	t.Run("firstAvailable claim requires all alternatives to be GPU DeviceClasses", func(t *testing.T) {
-		gpuClasses := map[string]string{
-			"gpu-a": "gpu.nvidia.com",
-			"gpu-b": "gpu.amd.com",
-		}
-		allGPU := &unstructured.Unstructured{
-			Object: map[string]any{
-				"metadata": map[string]any{"namespace": "ml", "name": "claim-all-gpu"},
-				"spec": map[string]any{
-					"devices": map[string]any{
-						"requests": []any{
-							map[string]any{
-								"name": "req",
-								"firstAvailable": []any{
-									map[string]any{"name": "a", "deviceClassName": "gpu-a"},
-									map[string]any{"name": "b", "deviceClassName": "gpu-b"},
-								},
-							},
-						},
-					},
-				},
-			},
-		}
-		if !IsGPUResourceClaim(allGPU, gpuClasses) {
-			t.Fatalf("expected all-GPU firstAvailable claim to classify as GPU")
-		}
-		mixed := &unstructured.Unstructured{
-			Object: map[string]any{
-				"metadata": map[string]any{"namespace": "ml", "name": "claim-mixed"},
-				"spec": map[string]any{
-					"devices": map[string]any{
-						"requests": []any{
-							map[string]any{
-								"name": "req",
-								"firstAvailable": []any{
-									map[string]any{"name": "a", "deviceClassName": "gpu-a"},
-									map[string]any{"name": "b", "deviceClassName": "nic-class"},
-								},
-							},
-						},
-					},
-				},
-			},
-		}
-		if IsGPUResourceClaim(mixed, gpuClasses) {
-			t.Fatalf("mixed GPU/non-GPU firstAvailable claim must not assume GPU demand")
+		if model := BuildWorkspace(in); model.Discovered {
+			t.Fatalf("stale DRA generation must not set Discovered=true")
 		}
 	})
 
@@ -747,8 +704,8 @@ func TestPhysicalInventoryMixedVendorsAndDRACompleteness(t *testing.T) {
 			map[string]string{"nvidia.com/gpu": "4", "amd.com/gpu": "2"},
 			true,
 		)
-		if count, exact := NodePhysicalGPUs(mixed); exact || count != 0 {
-			t.Fatalf("NodePhysicalGPUs must not return exact total on mixed NVIDIA+AMD node, got count=%d exact=%v", count, exact)
+		if count, exact, provable := nodePhysicalGPUs(mixed); !provable || exact || count != 4 {
+			t.Fatalf("nodePhysicalGPUs must return lower-bound subtotal (4, false, true) on mixed NVIDIA+AMD node, got count=%d exact=%v provable=%v", count, exact, provable)
 		}
 		model := BuildWorkspace(WorkspaceInput{
 			Nodes:      []*corev1.Node{mixed},
@@ -836,79 +793,111 @@ func TestAttentionDeduplicatesCanonicalIssueIDs(t *testing.T) {
 	}
 }
 
-func TestDRACELSelectorRejectsTernaryAndCountsPodClaims(t *testing.T) {
-	ternaryDC := &unstructured.Unstructured{
-		Object: map[string]any{
-			"metadata": map[string]any{"name": "tricky-non-gpu"},
-			"spec": map[string]any{
-				"selectors": []any{
-					map[string]any{
-						"cel": map[string]any{
-							"expression": `device.driver == "gpu.nvidia.com" ? false : true`,
-						},
-					},
-				},
-			},
-		},
-	}
-	validDC := &unstructured.Unstructured{
-		Object: map[string]any{
-			"metadata": map[string]any{"name": "nvidia-gpu"},
-			"spec": map[string]any{
-				"selectors": []any{
-					map[string]any{
-						"cel": map[string]any{
-							"expression": `device.driver == "gpu.nvidia.com" && device.attributes["gpu.nvidia.com"].memory >= quantity("40Gi")`,
-						},
-					},
-				},
-			},
-		},
-	}
-	classes := GPUDeviceClasses([]*unstructured.Unstructured{ternaryDC, validDC})
-	if _, bad := classes["tricky-non-gpu"]; bad {
-		t.Fatalf("ternary CEL selector must not classify as GPU DeviceClass, got %+v", classes)
-	}
-	if classes["nvidia-gpu"] != "gpu.nvidia.com" {
-		t.Fatalf("valid GPU DeviceClass must resolve to gpu.nvidia.com, got %+v", classes)
-	}
+func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
+	t.Run("ClassID avoids slug collisions for distinct raw resource keys", func(t *testing.T) {
+		a := NodeAcceleratorEntry{Family: FamilyGPU, Vendor: "lab", Product: "GPU", Sharing: SharingUnknown, ResourceKey: "lab-east.example/gpu"}
+		b := NodeAcceleratorEntry{Family: FamilyGPU, Vendor: "lab", Product: "GPU", Sharing: SharingUnknown, ResourceKey: "lab--east.example/gpu"}
+		if a.ClassID() == b.ClassID() {
+			t.Fatalf("distinct resource keys must not produce identical ClassID: %q", a.ClassID())
+		}
+	})
 
-	claimDirect := &unstructured.Unstructured{
-		Object: map[string]any{
-			"metadata": map[string]any{"namespace": "ml", "name": "direct-claim"},
-			"spec": map[string]any{
-				"devices": map[string]any{
-					"requests": []any{map[string]any{"name": "gpu", "exactly": map[string]any{"deviceClassName": "nvidia-gpu"}}},
-				},
-			},
-		},
-	}
-	claimTemplate := &unstructured.Unstructured{
-		Object: map[string]any{
-			"metadata": map[string]any{"namespace": "ml", "name": "pod-tmpl-claim-0"},
-			"status": map[string]any{
-				"allocation": map[string]any{
-					"devices": map[string]any{
-						"results": []any{map[string]any{"driver": "gpu.nvidia.com"}},
+	t.Run("allocated direct and template DRA claims count per driver, surface in waiting and attention, while Neuron issues stay out of GPU attention", func(t *testing.T) {
+		claimDirect := &unstructured.Unstructured{
+			Object: map[string]any{
+				"metadata": map[string]any{"namespace": "ml", "name": "direct-claim"},
+				"status": map[string]any{
+					"allocation": map[string]any{
+						"devices": map[string]any{
+							"results": []any{map[string]any{"driver": "gpu.nvidia.com"}},
+						},
 					},
 				},
 			},
-		},
-	}
-	claimDrivers := GPUClaimDrivers([]*unstructured.Unstructured{claimDirect, claimTemplate}, classes)
-	directName := "direct-claim"
-	tmplName := "pod-tmpl-claim-0"
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "dra-trainer"},
-		Spec: corev1.PodSpec{
-			ResourceClaims: []corev1.PodResourceClaim{{Name: "c1", ResourceClaimName: &directName}},
-		},
-		Status: corev1.PodStatus{
-			ResourceClaimStatuses: []corev1.PodResourceClaimStatus{{Name: "c2", ResourceClaimName: &tmplName}},
-		},
-	}
-	byDriver := PodGPUClaimDrivers(pod, claimDrivers)
-	if byDriver["gpu.nvidia.com"] != 2 {
-		t.Fatalf("expected 2 distinct GPU claims for gpu.nvidia.com, got %+v", byDriver)
-	}
+		}
+		claimTemplate := &unstructured.Unstructured{
+			Object: map[string]any{
+				"metadata": map[string]any{"namespace": "ml", "name": "pod-tmpl-claim-0"},
+				"status": map[string]any{
+					"allocation": map[string]any{
+						"devices": map[string]any{
+							"results": []any{map[string]any{"driver": "gpu.nvidia.com"}},
+						},
+					},
+				},
+			},
+		}
+		claimDrivers := GPUClaimDrivers([]*unstructured.Unstructured{claimDirect, claimTemplate})
+		directName := "direct-claim"
+		tmplName := "pod-tmpl-claim-0"
+		draPod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "dra-trainer"},
+			Spec: corev1.PodSpec{
+				ResourceClaims: []corev1.PodResourceClaim{{Name: "c1", ResourceClaimName: &directName}},
+			},
+			Status: corev1.PodStatus{
+				Phase:                 corev1.PodPending,
+				ResourceClaimStatuses: []corev1.PodResourceClaimStatus{{Name: "c2", ResourceClaimName: &tmplName}},
+			},
+		}
+		if byDriver := PodGPUClaimDrivers(draPod, claimDrivers); byDriver["gpu.nvidia.com"] != 2 {
+			t.Fatalf("expected 2 distinct GPU claims for gpu.nvidia.com, got %+v", byDriver)
+		}
+
+		neuronPod := makePod("ml", "neuron-pod", "inf2-1", corev1.PodRunning, map[string]string{"aws.amazon.com/neuron": "1"})
+		model := BuildWorkspace(WorkspaceInput{
+			NodesState:     SourceFull,
+			Pods:           []*corev1.Pod{draPod, neuronPod},
+			PodsState:      SourceFull,
+			ResourceClaims: []*unstructured.Unstructured{claimDirect, claimTemplate},
+			Issues: []AttentionItem{
+				{ID: "dra-iss", Severity: issuesapi.SeverityWarning, Reason: "Unschedulable", Title: "DRA pending", Kind: "Pod", Namespace: "ml", Name: "dra-trainer"},
+				{ID: "neuron-iss", Severity: issuesapi.SeverityCritical, Reason: "OOMKilled", Title: "Neuron OOM", Kind: "Pod", Namespace: "ml", Name: "neuron-pod"},
+			},
+		})
+		if model.Waiting.UnscheduledGPUPods.Value == nil || *model.Waiting.UnscheduledGPUPods.Value != 1 {
+			t.Fatalf("expected DRA pending pod in waiting.unscheduledGpuPods=1, got %+v", model.Waiting.UnscheduledGPUPods)
+		}
+		if model.WorkloadAttentionCount != 1 || len(model.Attention) != 1 || model.Attention[0].ID != "dra-iss" {
+			t.Fatalf("expected only DRA GPU pod issue (excluding Neuron pod issue), got %+v", model.Attention)
+		}
+	})
+
+	t.Run("hybrid extended+DRA node downgrades physicalInventory to lower_bound and faulted allocatable=0 node preserves bound Pod requests", func(t *testing.T) {
+		hybridNode := makeNode("hybrid-1", map[string]string{"nvidia.com/gpu.count": "4"}, nil, map[string]string{"nvidia.com/gpu": "4"}, true)
+		draSlice := &unstructured.Unstructured{
+			Object: map[string]any{
+				"metadata": map[string]any{"name": "hybrid-slice"},
+				"spec": map[string]any{
+					"driver":   "gpu.nvidia.com",
+					"nodeName": "hybrid-1",
+					"pool":     map[string]any{"name": "hybrid-1", "generation": int64(1), "resourceSliceCount": int64(1)},
+					"devices":  []any{map[string]any{"name": "gpu-0"}},
+				},
+			},
+		}
+		model := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{hybridNode},
+			NodesState:          SourceFull,
+			PodsState:           SourceFull,
+			ResourceSlices:      []*unstructured.Unstructured{draSlice},
+			ResourceSlicesState: SourceFull,
+		})
+		if model.PhysicalInventory.Total.Certainty != CertaintyLowerBound {
+			t.Fatalf("hybrid extended+DRA node must downgrade physicalInventory.total to lower_bound, got %+v", model.PhysicalInventory.Total)
+		}
+
+		faultedNode := makeNode("fault-1", map[string]string{"nvidia.com/gpu.product": "NVIDIA-L4"}, nil, map[string]string{"nvidia.com/gpu": "0"}, true)
+		faultedNode.Status.Capacity = corev1.ResourceList{corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("4")}
+		boundPod := makePod("ml", "bound-0", "fault-1", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "2"})
+		faultModel := BuildWorkspace(WorkspaceInput{
+			Nodes:      []*corev1.Node{faultedNode},
+			NodesState: SourceFull,
+			Pods:       []*corev1.Pod{boundPod},
+			PodsState:  SourceFull,
+		})
+		if len(faultModel.Classes) != 1 || *faultModel.Classes[0].Allocatable.Value != 0 || *faultModel.Classes[0].Requested.Value != 2 {
+			t.Fatalf("faulted node (capacity=4, allocatable=0) must preserve class with allocatable=0 and requested=2, got %+v", faultModel.Classes)
+		}
+	})
 }

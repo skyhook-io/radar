@@ -30,7 +30,6 @@ const (
 
 var (
 	gpusKueueWorkloadKind = integration.WorkspaceKind{Key: "kueueWorkloads", Group: "kueue.x-k8s.io", Kind: "Workload", Resource: "workloads"}
-	gpusDRADeviceClass    = integration.WorkspaceKind{Key: "deviceClasses", Group: "resource.k8s.io", Kind: "DeviceClass", Resource: "deviceclasses", ClusterScoped: true}
 	gpusDRAResourceSlice  = integration.WorkspaceKind{Key: "resourceSlices", Group: "resource.k8s.io", Kind: "ResourceSlice", Resource: "resourceslices", ClusterScoped: true}
 	gpusDRAResourceClaim  = integration.WorkspaceKind{Key: "resourceClaims", Group: "resource.k8s.io", Kind: "ResourceClaim", Resource: "resourceclaims"}
 )
@@ -44,15 +43,11 @@ type GPUWorkloadsScopeSummary struct {
 }
 
 // GPUWorkspaceSidebarResponse is GET /api/gpus/workspace?view=sidebar:
-// a fast discovery-only check for PrimaryNavRail visibility with early positive
-// exit and without issue composition, ownership walks, or telemetry probes.
+// a minimal discovery-only check for PrimaryNavRail visibility with early
+// positive exit and without issue composition, ownership walks, or telemetry.
 type GPUWorkspaceSidebarResponse struct {
-	Context          string                              `json:"context"`
-	GeneratedAt      time.Time                           `json:"generatedAt"`
-	Discovered       bool                                `json:"discovered"`
-	DiscoverySources []accelerators.DiscoverySource      `json:"discoverySources"`
-	ForcedNamespace  string                              `json:"forcedNamespace,omitempty"`
-	Coverage         map[string]integration.KindCoverage `json:"coverage"`
+	Context    string `json:"context"`
+	Discovered bool   `json:"discovered"`
 }
 
 // GPUWorkspaceResponse is GET /api/gpus/workspace.
@@ -113,23 +108,31 @@ type GPUWorkloadRef struct {
 	Name      string `json:"name"`
 }
 
+// GPUWorkloadStatus summarizes the aggregate health of a GPU workload's Pods.
+type GPUWorkloadStatus string
+
+const (
+	GPUWorkloadStatusRunning  GPUWorkloadStatus = "running"
+	GPUWorkloadStatusPending  GPUWorkloadStatus = "pending"
+	GPUWorkloadStatusDegraded GPUWorkloadStatus = "degraded"
+)
+
 // GPUWorkloadRow is one aggregated root workload in /gpus/workloads.
 // Nodes carries a sorted preview of up to 5 bound node names while NodeCount
 // reports all distinct bound nodes (and ?q= searches the full node set).
 type GPUWorkloadRow struct {
-	ID            string                       `json:"id"`
-	Ref           GPUWorkloadRef               `json:"ref"`
-	PodCount      int                          `json:"podCount"`
-	RunningPods   int                          `json:"runningPods"`
-	PendingPods   int                          `json:"pendingPods"`
-	UnknownPods   int                          `json:"unknownPods"`
-	Status        string                       `json:"status"` // "running" | "pending" | "degraded"
-	Requests      []GPUWorkloadRequestEntry    `json:"requests"`
-	Nodes         []string                     `json:"nodes"`
-	NodeCount     int                          `json:"nodeCount"`
-	Issues        []accelerators.AttentionItem `json:"issues"`
-	allNodes      []string
-	podNamespaces []string
+	ID          string                       `json:"id"`
+	Ref         GPUWorkloadRef               `json:"ref"`
+	PodCount    int                          `json:"podCount"`
+	RunningPods int                          `json:"runningPods"`
+	PendingPods int                          `json:"pendingPods"`
+	UnknownPods int                          `json:"unknownPods"`
+	Status      GPUWorkloadStatus            `json:"status"`
+	Requests    []GPUWorkloadRequestEntry    `json:"requests"`
+	Nodes       []string                     `json:"nodes"`
+	NodeCount   int                          `json:"nodeCount"`
+	Issues      []accelerators.AttentionItem `json:"issues"`
+	allNodes    []string
 }
 
 // GPUWorkloadsResponse is GET /api/gpus/workloads.
@@ -164,7 +167,6 @@ type gpuClusterSnapshot struct {
 	pods                []*corev1.Pod
 	podsState           accelerators.SourceState
 	kueueWorkloads      []*unstructured.Unstructured
-	deviceClasses       []*unstructured.Unstructured
 	resourceSlices      []*unstructured.Unstructured
 	resourceSlicesState accelerators.SourceState
 	resourceClaims      []*unstructured.Unstructured
@@ -172,7 +174,7 @@ type gpuClusterSnapshot struct {
 	issues              []accelerators.AttentionItem
 	telemetry           *accelerators.TelemetryStatus
 	model               accelerators.WorkspaceModel
-	workloads           []GPUWorkloadRow
+	resolvedRoots       map[string]GPUWorkloadRef
 }
 
 func (snap *gpuClusterSnapshot) stillCurrent(ctx context.Context) bool {
@@ -188,14 +190,14 @@ func (snap *gpuClusterSnapshot) stillCurrent(ctx context.Context) bool {
 }
 
 type gpuSnapshotOptions struct {
-	includeTelemetry   bool
-	aggregateWorkloads bool
+	includeTelemetry bool
+	resolveRoots     bool
 }
 
-// loadGPUDiscoveryOnly runs a lightweight, early-exit discovery probe for
-// GET /api/gpus/workspace?view=sidebar so PrimaryNavRail visibility never
-// composes issues, walks ownership chains, or probes Prometheus on any cluster.
-func (s *Server) loadGPUDiscoveryOnly(r *http.Request) (*GPUWorkspaceSidebarResponse, bool, bool) {
+// captureGPUClusterSnapshot pins the bound connection's caches and namespace
+// scope once so discovery-only probes and full workspace snapshots share one
+// coherent snapshot setup.
+func captureGPUClusterSnapshot(r *http.Request) (*gpuClusterSnapshot, bool) {
 	conn := k8s.BoundOrCurrent(r.Context())
 	var operation context.Context
 	var cache *k8s.ResourceCache
@@ -210,20 +212,8 @@ func (s *Server) loadGPUDiscoveryOnly(r *http.Request) (*GPUWorkspaceSidebarResp
 		forceScope, target = k8s.ForceNamespaceScope, conn.NamespaceScopeTarget()
 	})
 	if !captured || cache == nil {
-		return nil, false, false
+		return nil, false
 	}
-	stillCurrent := func() bool {
-		if !k8s.StillBound(r.Context()) {
-			return false
-		}
-		if operation != nil && operation.Err() != nil {
-			return false
-		}
-		return conn.ResourceCache() == cache &&
-			conn.DynamicResourceCache() == dynamicCache &&
-			conn.Discovery() == discovery
-	}
-
 	var clusterScope []string
 	forcedNamespace := ""
 	if forceScope {
@@ -234,119 +224,7 @@ func (s *Server) loadGPUDiscoveryOnly(r *http.Request) (*GPUWorkspaceSidebarResp
 			clusterScope = []string{target}
 		}
 	}
-
-	coverage := map[string]integration.KindCoverage{}
-	resp := func(discovered bool, sources []accelerators.DiscoverySource) (*GPUWorkspaceSidebarResponse, bool, bool) {
-		if sources == nil {
-			sources = []accelerators.DiscoverySource{}
-		}
-		return &GPUWorkspaceSidebarResponse{
-			Context:          clusterContext,
-			GeneratedAt:      time.Now().UTC(),
-			Discovered:       discovered,
-			DiscoverySources: sources,
-			ForcedNamespace:  forcedNamespace,
-			Coverage:         coverage,
-		}, stillCurrent(), true
-	}
-
-	// 1. Nodes (cheapest check; early exit on first positive GPU allocatable).
-	nodes, _, nodesCov := s.readGPUNodes(r, cache)
-	coverage["nodes"] = nodesCov
-	for _, node := range nodes {
-		if node == nil {
-			continue
-		}
-		for name, qty := range node.Status.Allocatable {
-			if accelerators.IsGPUCountKey(string(name)) && qty.Value() > 0 {
-				return resp(true, []accelerators.DiscoverySource{accelerators.DiscoveryNodes})
-			}
-		}
-	}
-
-	// 2. Active Pods requesting GPUs.
-	pods, _, podsCov := s.readGPUPods(r, cache, clusterScope)
-	coverage["pods"] = podsCov
-	for _, pod := range pods {
-		if pod == nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
-			continue
-		}
-		for k := range accelerators.EffectivePodAcceleratorRequests(pod) {
-			if accelerators.IsGPUCountKey(k) {
-				return resp(true, []accelerators.DiscoverySource{accelerators.DiscoveryPods})
-			}
-		}
-	}
-
-	// 3. Optional DRA ResourceSlices, DRA ResourceClaims, and Kueue Workloads.
-	budget := newSyncBudget(r.Context())
-	budget.bound, budget.discovery, budget.dynamicCache, budget.readOnly = true, discovery, dynamicCache, true
-
-	slicesList, _, slicesCov := s.readOptionalGPUKind(r, cache, discovery, gpusDRAResourceSlice, nil, budget)
-	coverage["resourceSlices"] = slicesCov
-	for _, rawSlice := range slicesList {
-		if _, ok := accelerators.ClassifyResourceSlice(rawSlice); ok {
-			return resp(true, []accelerators.DiscoverySource{accelerators.DiscoveryResourceSlices})
-		}
-	}
-
-	claims, _, claimsCov := s.readOptionalGPUKind(r, cache, discovery, gpusDRAResourceClaim, clusterScope, budget)
-	coverage["resourceClaims"] = claimsCov
-	if len(claims) > 0 {
-		deviceClasses, _, dcCov := s.readOptionalGPUKind(r, cache, discovery, gpusDRADeviceClass, nil, budget)
-		coverage["deviceClasses"] = dcCov
-		gpuClasses := accelerators.GPUDeviceClasses(deviceClasses)
-		for _, claim := range claims {
-			if accelerators.IsGPUResourceClaim(claim, gpuClasses) {
-				return resp(true, []accelerators.DiscoverySource{accelerators.DiscoveryResourceClaims})
-			}
-		}
-	}
-
-	kueueWorkloads, _, kueueCov := s.readOptionalGPUKind(r, cache, discovery, gpusKueueWorkloadKind, clusterScope, budget)
-	coverage["kueueWorkloads"] = kueueCov
-	for _, wl := range kueueWorkloads {
-		if accelerators.InspectKueueWorkload(wl).HasGPU {
-			return resp(true, []accelerators.DiscoverySource{accelerators.DiscoveryKueueWorkloads})
-		}
-	}
-
-	return resp(false, nil)
-}
-
-// loadGPUClusterSnapshot captures cluster sources once and builds the model.
-// Returns (snap, coherent, ok): ok=false when no cache exists, coherent=false
-// when caches swapped mid-read so the caller returns a retryable 503.
-func (s *Server) loadGPUClusterSnapshot(r *http.Request, opts gpuSnapshotOptions) (*gpuClusterSnapshot, bool, bool) {
-	conn := k8s.BoundOrCurrent(r.Context())
-	var operation context.Context
-	var cache *k8s.ResourceCache
-	var discovery *k8s.ResourceDiscovery
-	var dynamicCache *k8s.DynamicResourceCache
-	var clusterContext, target string
-	var forceScope bool
-	captured := k8s.CaptureClusterReads(func() {
-		operation = k8s.OperationContext()
-		cache, discovery, dynamicCache = conn.ResourceCache(), conn.Discovery(), conn.DynamicResourceCache()
-		clusterContext = k8s.TimelineClusterContext(conn.ContextName())
-		forceScope, target = k8s.ForceNamespaceScope, conn.NamespaceScopeTarget()
-	})
-	if !captured || cache == nil {
-		return nil, false, false
-	}
-
-	var clusterScope []string
-	forcedNamespace := ""
-	if forceScope {
-		forcedNamespace = target
-		if target == "" {
-			clusterScope = []string{}
-		} else {
-			clusterScope = []string{target}
-		}
-	}
-
-	snap := &gpuClusterSnapshot{
+	return &gpuClusterSnapshot{
 		conn:            conn,
 		operation:       operation,
 		cache:           cache,
@@ -356,24 +234,106 @@ func (s *Server) loadGPUClusterSnapshot(r *http.Request, opts gpuSnapshotOptions
 		forcedNamespace: forcedNamespace,
 		clusterScope:    clusterScope,
 		coverage:        map[string]integration.KindCoverage{},
+	}, true
+}
+
+// loadGPUDiscoveryOnly runs a lightweight, early-exit discovery probe for
+// GET /api/gpus/workspace?view=sidebar so PrimaryNavRail visibility never
+// composes issues, walks ownership chains, or probes Prometheus on any cluster.
+func (s *Server) loadGPUDiscoveryOnly(r *http.Request) (*GPUWorkspaceSidebarResponse, bool, bool) {
+	snap, ok := captureGPUClusterSnapshot(r)
+	if !ok {
+		return nil, false, false
+	}
+	resp := func(discovered bool) (*GPUWorkspaceSidebarResponse, bool, bool) {
+		return &GPUWorkspaceSidebarResponse{
+			Context:    snap.clusterContext,
+			Discovered: discovered,
+		}, snap.stillCurrent(r.Context()), true
+	}
+
+	// 1. Nodes (cheapest check; early exit on first positive GPU allocatable or capacity).
+	nodes, _, _ := s.readGPUNodes(r, snap.cache)
+	for _, node := range nodes {
+		if node == nil {
+			continue
+		}
+		for name, qty := range node.Status.Allocatable {
+			if accelerators.IsGPUCountKey(string(name)) && qty.Value() > 0 {
+				return resp(true)
+			}
+		}
+		for name, qty := range node.Status.Capacity {
+			if accelerators.IsGPUCountKey(string(name)) && qty.Value() > 0 {
+				return resp(true)
+			}
+		}
+	}
+
+	// 2. Active Pods requesting GPUs.
+	pods, _, _ := s.readGPUPods(r, snap.cache, snap.clusterScope)
+	for _, pod := range pods {
+		if pod == nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		for k := range accelerators.EffectivePodAcceleratorRequests(pod) {
+			if accelerators.IsGPUCountKey(k) {
+				return resp(true)
+			}
+		}
+	}
+
+	// 3. Optional DRA ResourceSlices (current pool generation), allocated DRA
+	// ResourceClaims, and active Kueue Workloads.
+	budget := newSyncBudget(r.Context())
+	budget.bound, budget.discovery, budget.dynamicCache, budget.readOnly = true, snap.discovery, snap.dynamicCache, true
+
+	slicesList, _, _ := s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusDRAResourceSlice, nil, budget)
+	if accelerators.HasCurrentDRAGPUSlices(slicesList) {
+		return resp(true)
+	}
+
+	claims, _, _ := s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusDRAResourceClaim, snap.clusterScope, budget)
+	for _, claim := range claims {
+		if accelerators.IsGPUResourceClaim(claim) {
+			return resp(true)
+		}
+	}
+
+	kueueWorkloads, _, _ := s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusKueueWorkloadKind, snap.clusterScope, budget)
+	for _, wl := range kueueWorkloads {
+		if accelerators.KueueWorkloadRequestsGPU(wl) {
+			return resp(true)
+		}
+	}
+
+	return resp(false)
+}
+
+// loadGPUClusterSnapshot captures cluster sources once and builds the model.
+// Returns (snap, coherent, ok): ok=false when no cache exists, coherent=false
+// when caches swapped mid-read so the caller returns a retryable 503.
+func (s *Server) loadGPUClusterSnapshot(r *http.Request, opts gpuSnapshotOptions) (*gpuClusterSnapshot, bool, bool) {
+	snap, ok := captureGPUClusterSnapshot(r)
+	if !ok {
+		return nil, false, false
 	}
 
 	// 1. Nodes (never returns whole-page 403 when list nodes is denied).
-	snap.nodes, snap.nodesState, snap.coverage["nodes"] = s.readGPUNodes(r, cache)
+	snap.nodes, snap.nodesState, snap.coverage["nodes"] = s.readGPUNodes(r, snap.cache)
 	snap.capacityAccessible = s.canRead(r, "", "nodes", "", "list")
 
 	// 2. Pods across caller's readable namespaces (independent of Namespace Picker).
-	snap.pods, snap.podsState, snap.coverage["pods"] = s.readGPUPods(r, cache, clusterScope)
+	snap.pods, snap.podsState, snap.coverage["pods"] = s.readGPUPods(r, snap.cache, snap.clusterScope)
 
 	// 3. Optional Kueue Workloads and DRA kinds (only read when served by discovery).
 	budget := newSyncBudget(r.Context())
-	budget.bound, budget.discovery, budget.dynamicCache, budget.readOnly = true, discovery, dynamicCache, true
+	budget.bound, budget.discovery, budget.dynamicCache, budget.readOnly = true, snap.discovery, snap.dynamicCache, true
 
-	snap.kueueWorkloads, _, snap.coverage["kueueWorkloads"] = s.readOptionalGPUKind(r, cache, discovery, gpusKueueWorkloadKind, clusterScope, budget)
-	snap.deviceClasses, _, snap.coverage["deviceClasses"] = s.readOptionalGPUKind(r, cache, discovery, gpusDRADeviceClass, nil, budget)
-	snap.resourceSlices, snap.resourceSlicesState, snap.coverage["resourceSlices"] = s.readOptionalGPUKind(r, cache, discovery, gpusDRAResourceSlice, nil, budget)
-	snap.resourceClaims, _, snap.coverage["resourceClaims"] = s.readOptionalGPUKind(r, cache, discovery, gpusDRAResourceClaim, clusterScope, budget)
-	snap.gpuClaimDrivers = accelerators.GPUClaimDrivers(snap.resourceClaims, accelerators.GPUDeviceClasses(snap.deviceClasses))
+	snap.kueueWorkloads, _, snap.coverage["kueueWorkloads"] = s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusKueueWorkloadKind, snap.clusterScope, budget)
+	snap.resourceSlices, snap.resourceSlicesState, snap.coverage["resourceSlices"] = s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusDRAResourceSlice, nil, budget)
+	snap.resourceClaims, _, snap.coverage["resourceClaims"] = s.readOptionalGPUKind(r, snap.cache, snap.discovery, gpusDRAResourceClaim, snap.clusterScope, budget)
+	snap.gpuClaimDrivers = accelerators.GPUClaimDrivers(snap.resourceClaims)
 
 	baseInput := accelerators.WorkspaceInput{
 		Nodes:               snap.nodes,
@@ -381,7 +341,6 @@ func (s *Server) loadGPUClusterSnapshot(r *http.Request, opts gpuSnapshotOptions
 		Pods:                snap.pods,
 		PodsState:           snap.podsState,
 		KueueWorkloads:      snap.kueueWorkloads,
-		DeviceClasses:       snap.deviceClasses,
 		ResourceSlices:      snap.resourceSlices,
 		ResourceSlicesState: snap.resourceSlicesState,
 		ResourceClaims:      snap.resourceClaims,
@@ -395,17 +354,16 @@ func (s *Server) loadGPUClusterSnapshot(r *http.Request, opts gpuSnapshotOptions
 	}
 
 	// Resolve GPU pod roots once when requested so root-workload issues and
-	// aggregated workload rows share one consistent ownership walk.
+	// workload counts/rows share one consistent ownership walk.
 	var workloadSubjects map[string]bool
-	var resolvedRoots map[string]GPUWorkloadRef
-	if opts.aggregateWorkloads {
-		var ok bool
-		resolvedRoots, ok = s.resolveGPUPodRoots(r, snap)
-		if !ok {
+	if opts.resolveRoots {
+		var resolvedOK bool
+		snap.resolvedRoots, resolvedOK = s.resolveGPUPodRoots(r, snap)
+		if !resolvedOK {
 			return snap, false, true
 		}
-		workloadSubjects = make(map[string]bool, len(resolvedRoots))
-		for _, ref := range resolvedRoots {
+		workloadSubjects = make(map[string]bool, len(snap.resolvedRoots))
+		for _, ref := range snap.resolvedRoots {
 			if ref.Group != "" || ref.Kind != "Pod" {
 				workloadSubjects[accelerators.SubjectKey(ref.Group, ref.Kind, ref.Namespace, ref.Name)] = true
 			}
@@ -427,10 +385,6 @@ func (s *Server) loadGPUClusterSnapshot(r *http.Request, opts gpuSnapshotOptions
 	baseInput.Issues = snap.issues
 	baseInput.WorkloadSubjects = workloadSubjects
 	snap.model = accelerators.BuildWorkspace(baseInput)
-
-	if opts.aggregateWorkloads {
-		snap.workloads = aggregateGPUWorkloads(snap, resolvedRoots)
-	}
 
 	return snap, snap.stillCurrent(r.Context()), true
 }
@@ -588,10 +542,20 @@ func (s *Server) loadGPUAttentionIssues(
 		}
 	}
 	for _, pod := range snap.pods {
-		if pod != nil && pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
-			if len(accelerators.EffectivePodAcceleratorRequests(pod)) > 0 || len(accelerators.PodGPUClaimDrivers(pod, snap.gpuClaimDrivers)) > 0 {
-				relevantSubjects[accelerators.SubjectKey("", "Pod", pod.Namespace, pod.Name)] = true
+		if pod == nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		hasGPU := len(accelerators.PodGPUClaimDrivers(pod, snap.gpuClaimDrivers)) > 0
+		if !hasGPU {
+			for k := range accelerators.EffectivePodAcceleratorRequests(pod) {
+				if accelerators.IsGPUCountKey(k) {
+					hasGPU = true
+					break
+				}
 			}
+		}
+		if hasGPU {
+			relevantSubjects[accelerators.SubjectKey("", "Pod", pod.Namespace, pod.Name)] = true
 		}
 	}
 	for key := range workloadSubjects {
@@ -603,7 +567,7 @@ func (s *Server) loadGPUAttentionIssues(
 
 	// Evaluate attention across the caller's cluster-wide readable namespaces
 	// (respecting any --namespace-scope pin) independently of the Namespace
-	// Picker so Overview, Devices, and sidebar badges always agree.
+	// Picker so Overview and Devices always agree.
 	allowedNamespaces := s.getUserNamespaces(r, snap.clusterScope)
 	visible, ok := s.memoizedVisibleIssuesForSubjects(
 		r,
@@ -694,8 +658,8 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	snap, coherent, ok := s.loadGPUClusterSnapshot(r, gpuSnapshotOptions{
-		includeTelemetry:   true,
-		aggregateWorkloads: true,
+		includeTelemetry: true,
+		resolveRoots:     true,
 	})
 	if !ok {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
@@ -716,7 +680,7 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 	if snap.model.Discovered {
 		claimsState := snap.coverage["resourceClaims"].State
 		scopeSummary = &GPUWorkloadsScopeSummary{
-			Total:              countWorkloadsInNamespaces(snap.workloads, selectedNamespaces),
+			Total:              countResolvedWorkloadsInNamespaces(snap.resolvedRoots, selectedNamespaces),
 			LowerBound:         snap.podsState != accelerators.SourceFull || claimsState == integration.KindCoveragePartial || claimsState == integration.KindCoverageDenied,
 			SelectedNamespaces: nonNilStrings(selectedNamespaces),
 		}
@@ -808,7 +772,7 @@ func (s *Server) handleGPUsWorkloads(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
-	snap, coherent, ok := s.loadGPUClusterSnapshot(r, gpuSnapshotOptions{aggregateWorkloads: true})
+	snap, coherent, ok := s.loadGPUClusterSnapshot(r, gpuSnapshotOptions{resolveRoots: true})
 	if !ok {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return
@@ -837,11 +801,13 @@ func (s *Server) handleGPUsWorkloads(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	filtered := make([]GPUWorkloadRow, 0, len(snap.workloads))
-	for _, row := range snap.workloads {
-		if len(selectedNamespaces) > 0 && !workloadMatchesNamespaces(row, selectedNamespaces) {
-			continue
-		}
+	// Scope Pod aggregation to selectedNamespaces BEFORE rolling up into
+	// controller roots so cluster-scoped controllers never leak Pod counts,
+	// requests, or nodes from unselected namespaces.
+	visibleTotal := countResolvedWorkloadsInNamespaces(snap.resolvedRoots, nil)
+	scopedRows := aggregateGPUWorkloads(snap, snap.resolvedRoots, selectedNamespaces)
+	filtered := make([]GPUWorkloadRow, 0, len(scopedRows))
+	for _, row := range scopedRows {
 		if classFilter != "" && !workloadMatchesClass(row, classFilter, classResourceKey) {
 			continue
 		}
@@ -862,7 +828,7 @@ func (s *Server) handleGPUsWorkloads(w http.ResponseWriter, r *http.Request) {
 		GeneratedAt:        time.Now().UTC(),
 		Items:              page,
 		Total:              total,
-		VisibleTotal:       len(snap.workloads),
+		VisibleTotal:       visibleTotal,
 		Limit:              limit,
 		Offset:             offset,
 		HasMore:            hasMore,
@@ -937,7 +903,7 @@ func (s *Server) resolveGPUPodRoots(r *http.Request, snap *gpuClusterSnapshot) (
 	return roots, true
 }
 
-func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWorkloadRef) []GPUWorkloadRow {
+func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWorkloadRef, selectedNamespaces []string) []GPUWorkloadRow {
 	classByID := make(map[string]accelerators.AcceleratorClass, len(snap.model.Classes))
 	for _, c := range snap.model.Classes {
 		classByID[c.ID] = c
@@ -961,7 +927,6 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		unknown   int
 		reqs      map[reqKey]*GPUWorkloadRequestEntry
 		nodes     map[string]struct{}
-		podNS     map[string]struct{}
 		issueSeen map[string]struct{}
 		issues    []accelerators.AttentionItem
 	}
@@ -969,6 +934,9 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 
 	for _, pod := range snap.pods {
 		if pod == nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		if len(selectedNamespaces) > 0 && !slices.Contains(selectedNamespaces, pod.Namespace) {
 			continue
 		}
 		reqs := accelerators.EffectivePodAcceleratorRequests(pod)
@@ -987,7 +955,6 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 				ref:       root,
 				reqs:      map[reqKey]*GPUWorkloadRequestEntry{},
 				nodes:     map[string]struct{}{},
-				podNS:     map[string]struct{}{},
 				issueSeen: map[string]struct{}{},
 				issues:    []accelerators.AttentionItem{},
 			}
@@ -1002,9 +969,6 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		}
 
 		a.pods++
-		if pod.Namespace != "" {
-			a.podNS[pod.Namespace] = struct{}{}
-		}
 		switch pod.Status.Phase {
 		case corev1.PodRunning:
 			a.running++
@@ -1074,8 +1038,8 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 					Product:     product,
 					Sharing:     accelerators.SharingDRA,
 					ResourceKey: resKey,
-					Unit:        accelerators.UnitDRADevice,
-					UnitLabel:   "DRA claims",
+					Unit:        accelerators.UnitDRAClaim,
+					UnitLabel:   accelerators.UnitPlural(accelerators.UnitDRAClaim),
 				}
 				a.reqs[rk] = entry
 			}
@@ -1105,32 +1069,26 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		if len(nodePreview) > 5 {
 			nodePreview = nodePreview[:5]
 		}
-		status := "running"
+		status := GPUWorkloadStatusRunning
 		switch {
 		case a.pending > 0 && a.running == 0 && a.unknown == 0:
-			status = "pending"
+			status = GPUWorkloadStatusPending
 		case a.pending > 0 || a.unknown > 0 || len(a.issues) > 0:
-			status = "degraded"
+			status = GPUWorkloadStatusDegraded
 		}
-		podNamespaces := make([]string, 0, len(a.podNS))
-		for ns := range a.podNS {
-			podNamespaces = append(podNamespaces, ns)
-		}
-		sort.Strings(podNamespaces)
 		rows = append(rows, GPUWorkloadRow{
-			ID:            rootKey,
-			Ref:           a.ref,
-			PodCount:      a.pods,
-			RunningPods:   a.running,
-			PendingPods:   a.pending,
-			UnknownPods:   a.unknown,
-			Status:        status,
-			Requests:      reqList,
-			Nodes:         nodePreview,
-			NodeCount:     nodeCount,
-			Issues:        a.issues,
-			allNodes:      allNodes,
-			podNamespaces: podNamespaces,
+			ID:          rootKey,
+			Ref:         a.ref,
+			PodCount:    a.pods,
+			RunningPods: a.running,
+			PendingPods: a.pending,
+			UnknownPods: a.unknown,
+			Status:      status,
+			Requests:    reqList,
+			Nodes:       nodePreview,
+			NodeCount:   nodeCount,
+			Issues:      a.issues,
+			allNodes:    allNodes,
 		})
 	}
 
@@ -1157,29 +1115,18 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 	return rows
 }
 
-func workloadMatchesNamespaces(row GPUWorkloadRow, namespaces []string) bool {
-	if row.Ref.Namespace != "" && slices.Contains(namespaces, row.Ref.Namespace) {
-		return true
-	}
-	for _, ns := range row.podNamespaces {
-		if slices.Contains(namespaces, ns) {
-			return true
+func countResolvedWorkloadsInNamespaces(podRoots map[string]GPUWorkloadRef, namespaces []string) int {
+	roots := map[string]struct{}{}
+	for podKey, ref := range podRoots {
+		if len(namespaces) > 0 {
+			podNS, _, _ := strings.Cut(podKey, "/")
+			if !slices.Contains(namespaces, podNS) {
+				continue
+			}
 		}
+		roots[accelerators.SubjectKey(ref.Group, ref.Kind, ref.Namespace, ref.Name)] = struct{}{}
 	}
-	return false
-}
-
-func countWorkloadsInNamespaces(rows []GPUWorkloadRow, namespaces []string) int {
-	if len(namespaces) == 0 {
-		return len(rows)
-	}
-	n := 0
-	for _, r := range rows {
-		if workloadMatchesNamespaces(r, namespaces) {
-			n++
-		}
-	}
-	return n
+	return len(roots)
 }
 
 func workloadLeadQuantity(row GPUWorkloadRow) int64 {
