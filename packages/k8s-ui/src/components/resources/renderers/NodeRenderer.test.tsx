@@ -203,7 +203,7 @@ describe('NodeRenderer allocated extended resources', () => {
     },
   }
 
-  it('keeps CPU-only nodes completely unchanged with no Accelerators sub-group', () => {
+  it('shows CPU and Memory Requested rows distinct from In Use on CPU-only nodes with no Accelerators sub-group', () => {
     const html = renderToStaticMarkup(
       <NodeRenderer
         data={node}
@@ -221,8 +221,204 @@ describe('NodeRenderer allocated extended resources', () => {
     )
 
     expect(html).not.toContain('Accelerators')
-    expect(html).not.toContain('Requested')
+    expect(html).toContain('In Use')
     expect(html).toContain('0.50 cores')
+    expect(html).toContain('Requested')
+    expect(html).toContain('1 cores')
+    expect(html).toContain('(25%)')
+    expect(html).toContain('2.00 GiB')
+    expect(html).toContain('(29%)')
+    expect(html).toContain('Scheduled non-terminal Pod requests · 25% of allocatable (4 Pods)')
+    expect(html).toContain('Scheduled non-terminal Pod requests · 29% of allocatable (4 Pods)')
+  })
+
+  it('shows CPU and Memory Requested rows even when metrics-server is unavailable', () => {
+    const html = renderToStaticMarkup(
+      <NodeRenderer
+        data={node}
+        metricsUnavailable
+        allocated={{
+          node: 'kind-worker',
+          nodeUid: 'uid-kind-worker',
+          certainty: 'exact',
+          requests: { cpu: '1500m', memory: '3584Mi' },
+          requestingPods: { cpu: 3, memory: 3 },
+          podCoverage: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
+          generatedAt: '2026-12-06T00:00:00Z',
+        }}
+      />,
+    )
+
+    expect(html).toContain('Usage unavailable')
+    expect(html).toContain('Requested')
+    expect(html).toContain('1.5 cores')
+    expect(html).toContain('(38%)')
+    expect(html).toContain('3.50 GiB')
+    expect(html).toContain('(50%)')
+  })
+
+  it('omits CPU and Memory Requested rows cleanly on older Radar servers without fabricating 0', () => {
+    const html = renderToStaticMarkup(
+      <NodeRenderer
+        data={node}
+        metrics={{ usage: { cpu: '500m', memory: '1Gi' } }}
+        allocatedUnsupported
+        allocatedUpgrade={{ feature: 'Node allocated resources', minimumVersion: 'v1.24.0' }}
+      />,
+    )
+
+    expect(html).not.toContain('Requested')
+    expect(html).not.toContain('Needs newer Radar')
+    expect(html).not.toContain('>0 cores')
+    expect(html).not.toContain('>0 B')
+  })
+
+  it('renders CPU and Memory Requested as lower bound without exact percentage under partial Pod visibility', () => {
+    const html = renderToStaticMarkup(
+      <NodeRenderer
+        data={node}
+        metrics={{ usage: { cpu: '500m', memory: '1Gi' } }}
+        allocated={{
+          node: 'kind-worker',
+          nodeUid: 'uid-kind-worker',
+          certainty: 'lower_bound',
+          requests: { cpu: '1', memory: '2Gi' },
+          requestingPods: { cpu: 2, memory: 2 },
+          podCoverage: {
+            status: 'partial',
+            scope: { type: 'all_namespaces' },
+            narrowedBy: ['user_access'],
+            read: { type: 'namespaces', namespaces: { count: 1, names: ['team-a'] } },
+            gaps: [{ code: 'user_forbidden', namespaces: { count: 2, names: ['secret-a', 'secret-b'] } }],
+          },
+          generatedAt: '2026-12-06T00:00:00Z',
+        }}
+      />,
+    )
+
+    expect(html).toContain('Requested')
+    expect(html).toContain('>≥<')
+    expect(html).toContain('1 cores')
+    expect(html).toContain('2.00 GiB')
+    expect(html).not.toContain('(25%)')
+    expect(html).not.toContain('(29%)')
+    expect(html).toContain('Pods in 2 namespaces aren&#x27;t visible to you.')
+
+    // Lower bounds must never round upward (1060m -> 1 cores, not 1.1; 11223Mi -> 10.9 GiB, not 11.0)
+    // and tiny CPU lower bounds must not render "≥ <0.01 cores".
+    const edgeHtml = renderToStaticMarkup(
+      <NodeRenderer
+        data={node}
+        allocated={{
+          node: 'kind-worker',
+          nodeUid: 'uid-kind-worker',
+          certainty: 'lower_bound',
+          requests: { cpu: '1060m', memory: '11223Mi' },
+          podCoverage: {
+            status: 'partial',
+            scope: { type: 'all_namespaces' },
+            narrowedBy: ['user_access'],
+            read: { type: 'namespaces', namespaces: { count: 1, names: ['team-a'] } },
+            gaps: [{ code: 'user_forbidden', namespaces: { count: 1, names: ['secret-a'] } }],
+          },
+          generatedAt: '2026-12-06T00:00:00Z',
+        }}
+      />,
+    )
+    expect(edgeHtml).toContain('>1 cores<')
+    expect(edgeHtml).not.toContain('1.1 cores')
+    expect(edgeHtml).toContain('>10.9 GiB<')
+    expect(edgeHtml).not.toContain('11.0 GiB')
+
+    const tinyCpuHtml = renderToStaticMarkup(
+      <NodeRenderer
+        data={node}
+        allocated={{
+          node: 'kind-worker',
+          nodeUid: 'uid-kind-worker',
+          certainty: 'lower_bound',
+          requests: { cpu: '6m', memory: '512Ki' },
+          podCoverage: {
+            status: 'partial',
+            scope: { type: 'all_namespaces' },
+            narrowedBy: ['user_access'],
+            read: { type: 'namespaces', namespaces: { count: 1, names: ['team-a'] } },
+            gaps: [{ code: 'user_forbidden', namespaces: { count: 1, names: ['secret-a'] } }],
+          },
+          generatedAt: '2026-12-06T00:00:00Z',
+        }}
+      />,
+    )
+    expect(tinyCpuHtml).toContain('>6m<')
+    expect(tinyCpuHtml).not.toContain('&lt;0.01 cores')
+  })
+
+  it('renders CPU and Memory Requested as Unavailable with tooltip when Pods are denied or fetch fails', () => {
+    const deniedHtml = renderToStaticMarkup(
+      <NodeRenderer
+        data={node}
+        allocated={{
+          node: 'kind-worker',
+          nodeUid: 'uid-kind-worker',
+          certainty: 'unknown',
+          podCoverage: {
+            status: 'partial',
+            scope: { type: 'all_namespaces' },
+            gaps: [{ code: 'user_forbidden', namespaces: { extent: 'all' } }],
+          },
+          generatedAt: '2026-12-06T00:00:00Z',
+        }}
+      />,
+    )
+
+    expect(deniedHtml).toContain('Requested')
+    expect(deniedHtml).toContain('>?<')
+    expect(deniedHtml).toContain('Unavailable')
+    expect(deniedHtml).toContain('Pods could not be read — your permissions exclude listing pods on this cluster.')
+    expect(deniedHtml).not.toContain('0 cores')
+    expect(deniedHtml).not.toContain('0 B')
+
+    const errHtml = renderToStaticMarkup(
+      <NodeRenderer
+        data={node}
+        allocatedUnavailable
+        allocatedError="503 Service Unavailable"
+      />,
+    )
+    expect(errHtml).toContain('Requested')
+    expect(errHtml).toContain('>?<')
+    expect(errHtml).toContain('Unavailable')
+    expect(errHtml).toContain('Pod requests unavailable: 503 Service Unavailable')
+    expect(errHtml).not.toContain('0 cores')
+  })
+
+  it('omits percentage on CPU/Memory Requested when status.allocatable is missing', () => {
+    const noAllocCpuNode = {
+      ...node,
+      status: {
+        ...node.status,
+        capacity: { cpu: '4', memory: '8Gi', pods: '110' },
+        allocatable: { pods: '110' },
+      },
+    }
+    const html = renderToStaticMarkup(
+      <NodeRenderer
+        data={noAllocCpuNode}
+        allocated={{
+          node: 'kind-worker',
+          nodeUid: 'uid-kind-worker',
+          certainty: 'exact',
+          requests: { cpu: '1', memory: '2Gi' },
+          podCoverage: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
+          generatedAt: '2026-12-06T00:00:00Z',
+        }}
+      />,
+    )
+
+    expect(html).toContain('1 cores')
+    expect(html).toContain('2.00 GiB')
+    expect(html).not.toContain('NaN')
+    expect(html).not.toContain('(25%)')
   })
 
   it('renders Accelerators sub-group with Requested label, uncommitted count, discrete device cells, and Pod source caption', () => {
@@ -250,6 +446,10 @@ describe('NodeRenderer allocated extended resources', () => {
     expect(html).toContain('from Pod requests · 2 Pods')
     expect(html).toContain('aria-label="nvidia.com/gpu: 6 of 8 requested"')
     expect(html).toContain('12 cores')
+    expect(html).toContain('64 cores')
+    expect(html).toContain('(67%)')
+    expect(html).toContain('500.0 GiB')
+    expect(html).toContain('(45%)')
     expect(html).not.toContain('free to schedule')
     expect(html).not.toContain('≥')
   })
@@ -353,8 +553,12 @@ describe('NodeRenderer allocated extended resources', () => {
     )
 
     expect(html).toContain('attachable-volumes-aws-ebs')
-    expect(html).not.toContain('Requested')
+    expect(html).toContain('25')
+    expect(html).not.toContain('0 of 25')
     expect(html).not.toContain('Accelerators')
+    // CPU and Memory still show Requested rows.
+    expect(html).toContain('1 cores')
+    expect(html).toContain('(25%)')
   })
 
   it('shows 0 of 1 requested and 1 uncommitted on an idle GPU node when Pod coverage is exact', () => {

@@ -14,7 +14,9 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/capacity"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
@@ -542,5 +544,141 @@ func TestNodeAllocated_RadarScopedCollectionAndErrors(t *testing.T) {
 			!slices.Contains(resp.PodCoverage.NarrowedBy, resourceapi.NarrowedByNamespaceCollection) {
 			t.Fatalf("expected both user_access and namespace_collection narrowings, got %+v", resp.PodCoverage)
 		}
+	})
+
+	t.Run("indexed lookup matches full-scan accounting across CPU, Memory, GPUs, and RBAC scopes", func(t *testing.T) {
+		parityClient := fake.NewClientset(
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}},
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-b"}},
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-secret"}},
+			&corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{Name: "cpu-node-1", UID: "uid-cpu-1"},
+				Status: corev1.NodeStatus{
+					Capacity:    nodeAllocatedResList(map[corev1.ResourceName]string{corev1.ResourceCPU: "16", corev1.ResourceMemory: "64Gi"}),
+					Allocatable: nodeAllocatedResList(map[corev1.ResourceName]string{corev1.ResourceCPU: "15500m", corev1.ResourceMemory: "60Gi"}),
+				},
+			},
+			&corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{Name: "cpu-node-2", UID: "uid-cpu-2"},
+				Status: corev1.NodeStatus{
+					Capacity:    nodeAllocatedResList(map[corev1.ResourceName]string{corev1.ResourceCPU: "8", corev1.ResourceMemory: "32Gi"}),
+					Allocatable: nodeAllocatedResList(map[corev1.ResourceName]string{corev1.ResourceCPU: "8", corev1.ResourceMemory: "32Gi"}),
+				},
+			},
+			&corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "a-web", Namespace: "team-a"},
+				Spec: corev1.PodSpec{
+					NodeName:   "cpu-node-1",
+					Containers: []corev1.Container{{Name: "web", Resources: corev1.ResourceRequirements{Requests: nodeAllocatedResList(map[corev1.ResourceName]string{corev1.ResourceCPU: "1500m", corev1.ResourceMemory: "2Gi"})}}},
+				},
+				Status: corev1.PodStatus{Phase: corev1.PodRunning},
+			},
+			&corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "b-worker", Namespace: "team-b"},
+				Spec: corev1.PodSpec{
+					NodeName:   "cpu-node-1",
+					Containers: []corev1.Container{{Name: "worker", Resources: corev1.ResourceRequirements{Requests: nodeAllocatedResList(map[corev1.ResourceName]string{corev1.ResourceCPU: "2", corev1.ResourceMemory: "4Gi"})}}},
+				},
+				Status: corev1.PodStatus{Phase: corev1.PodRunning},
+			},
+			&corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "secret-job", Namespace: "team-secret"},
+				Spec: corev1.PodSpec{
+					NodeName:   "cpu-node-1",
+					Containers: []corev1.Container{{Name: "secret", Resources: corev1.ResourceRequirements{Requests: nodeAllocatedResList(map[corev1.ResourceName]string{corev1.ResourceCPU: "4", corev1.ResourceMemory: "8Gi"})}}},
+				},
+				Status: corev1.PodStatus{Phase: corev1.PodRunning},
+			},
+			// Terminal, unscheduled, and other-node pods must be excluded identically.
+			&corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "done-a", Namespace: "team-a"},
+				Spec: corev1.PodSpec{
+					NodeName:   "cpu-node-1",
+					Containers: []corev1.Container{{Name: "c", Resources: corev1.ResourceRequirements{Requests: nodeAllocatedResList(map[corev1.ResourceName]string{corev1.ResourceCPU: "3", corev1.ResourceMemory: "6Gi"})}}},
+				},
+				Status: corev1.PodStatus{Phase: corev1.PodSucceeded},
+			},
+			&corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "pending-unsched", Namespace: "team-a"},
+				Spec: corev1.PodSpec{
+					NodeName:   "",
+					Containers: []corev1.Container{{Name: "c", Resources: corev1.ResourceRequirements{Requests: nodeAllocatedResList(map[corev1.ResourceName]string{corev1.ResourceCPU: "5", corev1.ResourceMemory: "10Gi"})}}},
+				},
+				Status: corev1.PodStatus{Phase: corev1.PodPending},
+			},
+			&corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "other-node", Namespace: "team-a"},
+				Spec: corev1.PodSpec{
+					NodeName:   "cpu-node-2",
+					Containers: []corev1.Container{{Name: "c", Resources: corev1.ResourceRequirements{Requests: nodeAllocatedResList(map[corev1.ResourceName]string{corev1.ResourceCPU: "6", corev1.ResourceMemory: "12Gi"})}}},
+				},
+				Status: corev1.PodStatus{Phase: corev1.PodRunning},
+			},
+		)
+
+		checkParity := func(t *testing.T, srv *Server, user *auth.User, allowedNS []string, wantCertainty capacityapi.Certainty) {
+			t.Helper()
+			req := httptest.NewRequest(http.MethodGet, "/api/nodes/cpu-node-1/allocated", nil)
+			if user != nil {
+				req = req.WithContext(auth.ContextWithUser(req.Context(), user))
+			}
+			rr := httptest.NewRecorder()
+			mountNodeAllocatedRouter(srv).ServeHTTP(rr, req)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status = %d, body=%s", rr.Code, rr.Body.String())
+			}
+			resp := decodeNodeAllocated(t, rr.Body.Bytes())
+			if resp.Certainty != wantCertainty || resp.Requests == nil {
+				t.Fatalf("got certainty=%q requests=%+v, want %q", resp.Certainty, resp.Requests, wantCertainty)
+			}
+
+			// Compare against a reference full-scan over the same visible namespaces.
+			fullPods := readscope.ListPodsScoped(k8s.GetResourceCache().Pods(), allowedNS)
+			wantScheduled, wantPods := capacity.AccountNodeScheduledRequests("cpu-node-1", fullPods)
+			wantVec := capacity.ResourceVector(wantScheduled)
+			if len(*resp.Requests) != len(wantVec) {
+				t.Fatalf("requests mismatch: got %+v, want %+v", *resp.Requests, wantVec)
+			}
+			for k, v := range wantVec {
+				if (*resp.Requests)[k] != v {
+					t.Fatalf("request[%s] = %q, want %q", k, (*resp.Requests)[k], v)
+				}
+			}
+			if len(resp.RequestingPods) != len(wantPods) {
+				t.Fatalf("requestingPods mismatch: got %+v, want %+v", resp.RequestingPods, wantPods)
+			}
+			for k, v := range wantPods {
+				if resp.RequestingPods[k] != v {
+					t.Fatalf("requestingPods[%s] = %d, want %d", k, resp.RequestingPods[k], v)
+				}
+			}
+		}
+
+		// Cluster-wide cache, full access + RBAC-narrowed user.
+		useTestResourceCache(t, parityClient)
+		checkParity(t, &Server{}, nil, nil, capacityapi.CertaintyExact)
+
+		srvAuth := &Server{
+			authConfig: auth.Config{Mode: "proxy"},
+			permCache:  auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection),
+		}
+		perms := &auth.UserPermissions{AllowedNamespaces: []string{"team-a", "team-b"}}
+		perms.SetCanI("get", "", "nodes", "", true)
+		srvAuth.seedUserPerms("grace", nil, perms)
+		checkParity(t, srvAuth, &auth.User{Username: "grace"}, []string{"team-a", "team-b"}, capacityapi.CertaintyLowerBound)
+
+		// Multi-namespace partitioned informer cache.
+		k8s.ResetResourceCache()
+		if err := k8s.InitScopedTestResourceCacheNamespaces(
+			parityClient,
+			map[string]k8score.ResourceScope{
+				k8score.Nodes: {Enabled: true},
+				k8score.Pods:  {Enabled: true, Namespace: "team-a"},
+			},
+			map[string][]string{k8score.Pods: {"team-a", "team-b"}},
+		); err != nil {
+			t.Fatal(err)
+		}
+		checkParity(t, &Server{}, nil, []string{"team-a", "team-b"}, capacityapi.CertaintyLowerBound)
 	})
 }

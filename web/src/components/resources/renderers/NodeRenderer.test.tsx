@@ -20,7 +20,7 @@ vi.mock('../../../api/client', async () => {
 
 import { NodeRenderer } from './NodeRenderer'
 
-describe('web NodeRenderer /allocated polling gate', () => {
+describe('web NodeRenderer /allocated polling', () => {
   beforeEach(() => {
     useNodeAllocatedMock.mockReset()
     useNodeAllocatedMock.mockReturnValue({
@@ -32,7 +32,7 @@ describe('web NodeRenderer /allocated polling gate', () => {
     })
   })
 
-  it('does not fetch /allocated on CPU-only nodes with attachable-volumes-aws-ebs or hugepages-*', () => {
+  it('fetches /allocated on CPU-only nodes as well as nodes with non-accelerator extended resources', () => {
     const eksCpuNode = {
       metadata: { name: 'ip-10-0-26-7.ec2.internal', uid: 'uid-eks-cpu', labels: {} },
       spec: {},
@@ -50,10 +50,10 @@ describe('web NodeRenderer /allocated polling gate', () => {
       </MemoryRouter>,
     )
 
-    expect(useNodeAllocatedMock).toHaveBeenCalledWith('ip-10-0-26-7.ec2.internal', 'uid-eks-cpu', false)
+    expect(useNodeAllocatedMock).toHaveBeenCalledWith('ip-10-0-26-7.ec2.internal', 'uid-eks-cpu')
   })
 
-  it('enables /allocated with nodeUid on accelerator nodes', () => {
+  it('fetches /allocated with nodeUid on accelerator nodes', () => {
     const gpuNode = {
       metadata: { name: 'demo-a100-1', uid: 'uid-a100-1', labels: {} },
       spec: {},
@@ -71,6 +71,6 @@ describe('web NodeRenderer /allocated polling gate', () => {
       </MemoryRouter>,
     )
 
-    expect(useNodeAllocatedMock).toHaveBeenCalledWith('demo-a100-1', 'uid-a100-1', true)
+    expect(useNodeAllocatedMock).toHaveBeenCalledWith('demo-a100-1', 'uid-a100-1')
   })
 })
