@@ -123,6 +123,15 @@ func TestTaintToleranceCause_UnnamedTaintFromTargetNodes(t *testing.T) {
 			want: "Blocking taint dedicated=system:NoSchedule. This Pod has no toleration for it. Blocking taint nvidia.com/gpu=present:NoSchedule. This Pod has no toleration for it.",
 		},
 		{
+			name: "required affinity on metadata.name targets the system node",
+			spec: corev1.PodSpec{Affinity: &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+				RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+					MatchFields: []corev1.NodeSelectorRequirement{{Key: "metadata.name", Operator: corev1.NodeSelectorOpIn, Values: []string{"cp"}}},
+				}}},
+			}}},
+			want: "Blocking taint dedicated=system:NoSchedule. This Pod has no toleration for it.",
+		},
+		{
 			name: "selector matches no node",
 			spec: corev1.PodSpec{NodeSelector: map[string]string{"pool": "missing"}},
 			want: "",
@@ -180,8 +189,25 @@ func TestDetectSchedulingProblems_BlockingTaintCause(t *testing.T) {
 			if p.Cause != want {
 				t.Errorf("Cause = %q, want %q", p.Cause, want)
 			}
+			if len(p.RequiredReads) != 1 || p.RequiredReads[0].Resource != "nodes" || p.Degraded == nil || p.Degraded.Cause != "" {
+				t.Errorf("RequiredReads = %+v, Degraded = %+v: a caller without node access must not see the Node's taint", p.RequiredReads, p.Degraded)
+			}
 			return
 		}
 	}
 	t.Fatal("no Unschedulable detection for trainer")
+}
+
+func TestTaintToleranceCause_NumericTolerations(t *testing.T) {
+	_, reasons := parseSchedulerMessage(unnamedTaintVerdict)
+	nodes := []NodeFacts{{Name: "n", Taints: []corev1.Taint{{Key: "budget", Value: "5", Effect: corev1.TaintEffectNoSchedule}}}}
+	tolerating := []corev1.Toleration{{Key: "budget", Operator: corev1.TolerationOpLt, Value: "10"}}
+	if got := taintToleranceCause(&corev1.Pod{Spec: corev1.PodSpec{Tolerations: tolerating}}, reasons, nodes); got != "" {
+		t.Errorf("Lt 10 tolerates budget=5, got %q", got)
+	}
+	short := []corev1.Toleration{{Key: "budget", Operator: corev1.TolerationOpLt, Value: "3"}}
+	const want = `Blocking taint budget=5:NoSchedule. This Pod's toleration for budget doesn't match it (operator Lt, value "3", any effect).`
+	if got := taintToleranceCause(&corev1.Pod{Spec: corev1.PodSpec{Tolerations: short}}, reasons, nodes); got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
 }

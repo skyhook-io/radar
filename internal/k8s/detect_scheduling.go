@@ -23,6 +23,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/metadata"
+	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
+	"k8s.io/klog/v2"
 
 	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
@@ -414,6 +416,7 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 				karpenterProv = matchKarpenterProvisioning(pod, reasons, pools, karpenterLaunchFailures)
 			}
 			taintCause := taintToleranceCause(pod, reasons, nodes)
+			podTaintCause := taintToleranceCause(pod, reasons, nil)
 			detection := Detection{
 				Kind:                       "Pod",
 				Namespace:                  pod.Namespace,
@@ -432,6 +435,17 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 				CapacityRelevant:           podRequiresKarpenterNodePool(pod),
 				CapacityRelevantCorrelated: podEvaluatedAgainstKarpenterPools(pod, pools),
 			}
+			// Node taints are cluster-scoped: a caller who can't list Nodes
+			// gets only what the Pod's own scheduler verdict names.
+			if taintCause != podTaintCause {
+				detection.RequiredReads = []issuesapi.EvidenceRead{{Resource: "nodes", Verb: "list"}}
+				detection.Degraded = &issuesapi.DegradedFinding{
+					Message:          schedMessage,
+					Cause:            podTaintCause,
+					Action:           schedAction,
+					KeepSubjectOnset: true,
+				}
+			}
 			if freshNodes != nil && vol == nil && selectorBlockerCandidate(pod, total, reasons) {
 				detection.SchedulingBlocker = missingNodeSelectorBlocker(pod.Spec.NodeSelector, total, freshNodes())
 				if detection.SchedulingBlocker != nil {
@@ -449,7 +463,7 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 				detection.RequiredReads = karpenterProvisioningRequiredReads(karpenterProv)
 				detection.Degraded = &issuesapi.DegradedFinding{
 					Message:          schedMessage,
-					Cause:            taintCause,
+					Cause:            podTaintCause,
 					Action:           schedAction,
 					KeepSubjectOnset: true,
 					ClearRawMessage:  true,
@@ -981,41 +995,23 @@ const maxBlockingTaintSentences = 3
 // placementNodes keeps the nodes matching the Pod's nodeSelector and required
 // node affinity: taints on nodes the Pod doesn't target don't block it.
 func placementNodes(pod *corev1.Pod, nodes []NodeFacts) []NodeFacts {
-	p := extractPodPlacement(pod)
-	if len(p.NodeSelector) == 0 && len(p.RequiredNodeAffinity) == 0 {
-		return nodes
-	}
+	required := nodeaffinity.GetRequiredNodeAffinity(pod)
 	var out []NodeFacts
 	for _, n := range nodes {
-		matches := true
-		for k, v := range p.NodeSelector {
-			if n.Labels[k] != v {
-				matches = false
-			}
-		}
-		if matches && (len(p.RequiredNodeAffinity) == 0 || anyTermMatches(p.RequiredNodeAffinity, []NodeFacts{n})) {
+		if ok, _ := required.Match(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: n.Name, Labels: n.Labels}}); ok {
 			out = append(out, n)
 		}
 	}
 	return out
 }
 
-// tolerates mirrors the scheduler's Exists/Equal toleration match.
+// tolerates is the scheduler's toleration match. Lt/Gt are evaluated as if
+// their feature gate were on: when it is off they never tolerate, so the
+// cause only stays quiet about a taint the scheduler still rejects.
 func tolerates(tolerations []corev1.Toleration, taint corev1.Taint) bool {
-	for _, t := range tolerations {
-		if t.Effect != "" && t.Effect != taint.Effect {
-			continue
-		}
-		if t.Key != "" && t.Key != taint.Key {
-			continue
-		}
-		switch t.Operator {
-		case corev1.TolerationOpExists:
+	for i := range tolerations {
+		if tolerations[i].ToleratesTaint(klog.Background(), &taint, true) {
 			return true
-		case "", corev1.TolerationOpEqual:
-			if t.Key != "" && t.Value == taint.Value {
-				return true
-			}
 		}
 	}
 	return false
@@ -1027,7 +1023,7 @@ func describeToleration(t corev1.Toleration) string {
 		op = corev1.TolerationOpEqual
 	}
 	parts := []string{"operator " + string(op)}
-	if op == corev1.TolerationOpEqual {
+	if op != corev1.TolerationOpExists {
 		parts = append(parts, fmt.Sprintf("value %q", t.Value))
 	}
 	if t.Effect == "" {

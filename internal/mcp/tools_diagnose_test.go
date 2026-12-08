@@ -21,6 +21,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 )
 
@@ -866,5 +867,18 @@ func TestStartupBlockers_BlockingTaintCause(t *testing.T) {
 	}
 	if want := "Blocking taint nvidia.com/gpu=present:NoSchedule. This Pod has no toleration for it."; out[0].Cause != want {
 		t.Errorf("cause = %q, want %q", out[0].Cause, want)
+	}
+
+	t.Cleanup(invalidateTestPermCache)
+	perms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+	perms.SetCanI("list", "", "nodes", "", false)
+	seedTestPermCache("no-nodes", nil, perms)
+	userCtx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: "no-nodes"})
+	out, _ = startupBlockersAndProvisioning(userCtx, k8s.GetResourceCache(), "pods", "", "ml", "trainer", []*corev1.Pod{pod})
+	if len(out) != 1 {
+		t.Fatalf("startupBlockers without node access = %+v, want one", out)
+	}
+	if out[0].Cause != "" {
+		t.Errorf("cause without node access = %q, want none: the taint is only on the Node", out[0].Cause)
 	}
 }
