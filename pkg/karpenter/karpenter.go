@@ -231,6 +231,8 @@ var nodeClaimFailureReasons = map[string]bool{
 	"InstanceProfileNameInvalid":        true,
 	"RequestLimitExceeded":              true,
 	"VCPULimitExceeded":                 true,
+	"VcpuLimitExceeded":                 true,
+	"UnfulfillableCapacity":             true,
 	"InsufficientInstanceCapacity":      true,
 	"InsufficientFreeAddressesInSubnet": true,
 	"InvalidAMIID":                      true,

@@ -645,6 +645,41 @@ describe("CapacityView overview", () => {
     expect(html).toContain("default");
   });
 
+  it("labels partial zero Kueue admission as none observed rather than none awaiting", () => {
+    const partialCov = {
+      status: "partial" as const,
+      scope: { type: "all_namespaces" as const },
+      read: {
+        type: "namespaces" as const,
+        namespaces: { count: 1, names: ["team-a"] },
+      },
+      gaps: [
+        {
+          code: "user_forbidden" as const,
+          namespaces: { count: 1, names: ["team-b"] },
+        },
+      ],
+    };
+    const html = renderCapacity("/capacity", (client) =>
+      client.setQueryData(["capacity", "overview"], {
+        ...overview(),
+        kueueAdmission: {
+          workloadsCoverage: partialCov,
+          awaiting: {
+            certainty: "lower_bound" as const,
+            count: 0,
+            quotaReservedCount: 0,
+            byReason: [],
+            workloads: [],
+            workloadsMeta: { total: 0, returned: 0, truncated: false },
+          },
+        },
+      }),
+    ).replaceAll("<!-- -->", "");
+    expect(html).toContain("Kueue · none observed");
+    expect(html).not.toContain("Kueue · none awaiting");
+  });
+
   it("draws cluster scheduling capacity with honest scale semantics", () => {
     const html = renderCapacity("/capacity", (client) =>
       client.setQueryData(["capacity", "overview"], overview()),
@@ -2442,6 +2477,64 @@ describe("CapacityView demand", () => {
     expect(new URLSearchParams(cleared).get("state")).toBe("blocked");
     expect(new URLSearchParams(cleared).has("pool")).toBe(false);
   });
+
+  it("shows a partial-coverage Kueue notice on Demand even when observed awaitingCount is zero", () => {
+    const html = renderCapacity("/capacity/demand", (client) =>
+      client.setQueryData(
+        ["capacity", "demand", 25, undefined, undefined, undefined, undefined, undefined],
+        demandResponse({
+          kueueAdmission: {
+            certainty: "lower_bound",
+            workloadsCoverage: {
+              status: "partial",
+              scope: { type: "all_namespaces" },
+              read: {
+                type: "namespaces",
+                namespaces: { count: 1, names: ["team-a"] },
+              },
+              gaps: [
+                {
+                  code: "user_forbidden",
+                  namespaces: { count: 1, names: ["team-b"] },
+                },
+              ],
+            },
+            awaitingCount: 0,
+          },
+        }),
+      ),
+    ).replaceAll("<!-- -->", "");
+    expect(html).toContain(
+      "No Kueue Workloads awaiting admission observed in readable namespaces",
+    );
+    expect(html).toContain("Inspect Kueue admission on Capacity overview");
+  });
+
+  it("renders the Kueue notice on Demand even when Karpenter is not detected", () => {
+    const html = renderCapacity("/capacity/demand", (client) =>
+      client.setQueryData(
+        ["capacity", "demand", 25, undefined, undefined, undefined, undefined, undefined],
+        demandResponse({
+          state: "not_detected",
+          summary: undefined,
+          items: [],
+          kueueAdmission: {
+            certainty: "exact",
+            workloadsCoverage: {
+              status: "complete",
+              scope: { type: "all_namespaces" },
+              read: { type: "all_namespaces" },
+              gaps: [],
+            },
+            awaitingCount: 4,
+          },
+        }),
+      ),
+    ).replaceAll("<!-- -->", "");
+    expect(html).toContain("4 Workloads are awaiting Kueue admission");
+    expect(html).toContain("Inspect Kueue admission on Capacity overview");
+    expect(html).toContain("Karpenter not detected");
+  });
 });
 
 describe("CapacityView activity", () => {
@@ -2666,5 +2759,48 @@ describe("Node lifecycle in Capacity", () => {
     expect(html).toMatch(/>1<\/div><div[^>]*>Not ready<\/div>/);
     expect(html).toMatch(/>2<\/div><div[^>]*>Removing<\/div>/);
     expect(html.replace(/<!-- -->/g, "")).toContain("1 removing node has critical pressure or prolonged removal.");
+  });
+});
+
+describe("CapacityOverview repeated launch-failure warning signal", () => {
+  it("renders Pool launches failing warning with reason detail and View activity link", () => {
+    const gpuPoolRef = {
+      ref: { group: "karpenter.sh", kind: "NodePool", name: "gpu-batch-ready" },
+      apiVersion: "karpenter.sh/v1",
+      uid: "gpu-uid",
+    };
+    const data = overview({
+      summary: {
+        ...overview().summary,
+        actions: [
+          {
+            code: "pool_launches_failing",
+            count: 1,
+            highestSeverity: "warning",
+            reasons: [{ code: "VcpuLimitExceeded", count: 4 }],
+            pools: [gpuPoolRef],
+            truncated: false,
+          },
+          {
+            code: "pool_without_nodes",
+            count: 1,
+            highestSeverity: "info",
+            pools: [gpuPoolRef],
+            truncated: false,
+          },
+        ],
+      },
+    });
+    const html = renderCapacity("/capacity", (client) =>
+      client.setQueryData(["capacity", "overview"], data),
+    );
+    expect(html).toContain("Pool launches failing");
+    expect(html).toContain("VcpuLimitExceeded ×4");
+    expect(html).toContain("View activity");
+    expect(html).toContain("gpu-batch-ready");
+    // Warning signal renders before info signal.
+    expect(html.indexOf("Pool launches failing")).toBeLessThan(
+      html.indexOf("Pool without nodes"),
+    );
   });
 });

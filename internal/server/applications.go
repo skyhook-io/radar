@@ -1203,29 +1203,14 @@ func applicationRevisionTargets(ctx context.Context, cache *k8s.ResourceCache, n
 }
 
 func attributeApplicationRolloutFailure(activity *health.WorkloadRolloutActivity, pods []*corev1.Pod, target workloadRevisionTarget) *health.WorkloadRolloutActivity {
-	if activity == nil || (!activity.Active && activity.Phase != health.RolloutStalled) || activity.Phase == health.RolloutApplying || target.label == "" || target.value == "" {
+	if activity == nil {
+		return nil
+	}
+	result := health.UpdatedRevisionFailure(*activity, pods, target.label, target.value, true, time.Now())
+	if result == *activity {
 		return activity
 	}
-	now := time.Now()
-	var failed *corev1.Pod
-	for _, pod := range pods {
-		if pod.Labels[target.label] != target.value || health.Pod(pod, now).Level != health.LevelUnhealthy {
-			continue
-		}
-		if failed == nil || pod.Name < failed.Name {
-			failed = pod
-		}
-	}
-	if failed == nil {
-		return activity
-	}
-	copy := *activity
-	copy.Phase = health.RolloutStalled
-	copy.Active = false
-	copy.Manual = false
-	copy.Label = "New revision cannot start"
-	copy.Detail = fmt.Sprintf("%s · Pod %s", health.PodProblemReason(failed, now), failed.Name)
-	return &copy
+	return &result
 }
 
 func appDesiredReplicas(replicas *int32) int {

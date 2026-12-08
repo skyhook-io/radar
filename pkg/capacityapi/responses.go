@@ -2,12 +2,18 @@ package capacityapi
 
 import "time"
 
+type ActionReasonCount struct {
+	Code  string `json:"code"`
+	Count int    `json:"count"`
+}
+
 type ActionSummary struct {
-	Code            string             `json:"code"`
-	Count           int                `json:"count"`
-	HighestSeverity string             `json:"highestSeverity,omitempty"`
-	Pools           []ResourceIdentity `json:"pools"`
-	Truncated       bool               `json:"truncated"`
+	Code            string              `json:"code"`
+	Count           int                 `json:"count"`
+	HighestSeverity string              `json:"highestSeverity,omitempty"`
+	Reasons         []ActionReasonCount `json:"reasons,omitempty"`
+	Pools           []ResourceIdentity  `json:"pools"`
+	Truncated       bool                `json:"truncated"`
 }
 
 func NewActionSummary() ActionSummary {
@@ -71,6 +77,10 @@ type OverviewResponse struct {
 	// nodes (scale-to-zero included) — never counted as logical groups.
 	OrphanAutoscalerGroups     []AutoscalerChildObservation `json:"orphanAutoscalerGroups"`
 	OrphanAutoscalerGroupsMeta BoundedResultMeta            `json:"orphanAutoscalerGroupsMeta"`
+	// KueueAdmission summarizes Kueue Workloads awaiting admission, separated
+	// from rejected, deactivated, and admitted-with-pending-pods Workloads.
+	// Omitted when Kueue is not detected on the cluster.
+	KueueAdmission *KueueAdmissionOverview `json:"kueueAdmission,omitempty"`
 }
 
 func NewOverviewResponse(generatedAt time.Time) OverviewResponse {
@@ -133,8 +143,14 @@ type DemandResponse struct {
 	ResponseMeta
 	State   IntegrationState `json:"state"`
 	Summary *DemandSummary   `json:"summary,omitempty"`
-	Items   []DemandGroup    `json:"items"`
-	Page    PageInfo         `json:"page"`
+	// KueueAdmission is the slim cluster-wide Kueue awaiting-count summary,
+	// independent of Demand's pool/state/owner/pod filters and populated even
+	// when Karpenter is not detected. Note that /api/capacity/demand still
+	// enforces Capacity's cluster-wide NodePool RBAC gate (returning 403 when
+	// NodePools exist on the cluster and the caller cannot list them).
+	KueueAdmission *KueueAdmissionDemandSummary `json:"kueueAdmission,omitempty"`
+	Items          []DemandGroup                `json:"items"`
+	Page           PageInfo                     `json:"page"`
 }
 
 func NewDemandResponse(generatedAt time.Time) DemandResponse {

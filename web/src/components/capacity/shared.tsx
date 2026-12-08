@@ -26,6 +26,7 @@ import {
   WithTooltip,
   certaintyValueLabel,
   CertaintyGlyph,
+  type CapacityActionReasonCount,
   type CapacityActivityEpisode,
   type CapacityCertainty,
   type CapacityClaimStage,
@@ -475,6 +476,19 @@ export function humanizeCode(code: string): string {
     .replaceAll("Nodeclass", "NodeClass")
     .replaceAll("Node Class", "NodeClass")
     .replaceAll("Node Pool", "NodePool");
+}
+
+export function formatActionReasons(
+  reasons?: CapacityActionReasonCount[],
+  maxReasons = 2,
+): string {
+  if (!reasons || reasons.length === 0) return "";
+  const shown = maxReasons > 0 ? reasons.slice(0, maxReasons) : reasons;
+  const parts = shown.map((r) => (r.count > 1 ? `${r.code} ×${r.count}` : r.code));
+  if (reasons.length > shown.length) {
+    parts.push(`+${reasons.length - shown.length} more`);
+  }
+  return parts.join(" · ");
 }
 
 export function conditionSummary(

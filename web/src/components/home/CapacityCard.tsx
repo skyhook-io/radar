@@ -5,7 +5,7 @@ import { getAcceleratorResourceSummary, type AcceleratorResourceEntry } from '@s
 import { useCapacityOverview } from '../../api/client'
 import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { useCapabilitiesContext } from '../../contexts/CapabilitiesContext'
-import { coverageIsLowerBound, humanizeCode } from '../capacity/shared'
+import { coverageIsLowerBound, formatActionReasons, humanizeCode } from '../capacity/shared'
 
 // CapacityCard surfaces the cluster's capacity posture on the Home dashboard
 // so morning triage reaches the Capacity view without knowing it exists. It
@@ -107,7 +107,10 @@ export function CapacityCard({ onNavigate }: { onNavigate: () => void }) {
                   <StatusDot tone={actionSeverityTone(action.highestSeverity)} size="xs" className="shrink-0" />
                   <span className="truncate">
                     {humanizeCode(action.code)}
-                    {action.count > 1 ? ` (${action.count})` : ''}
+                    {(() => {
+                      const detail = formatActionReasons(action.reasons)
+                      return detail ? `: ${detail}` : action.count > 1 ? ` (${action.count})` : ''
+                    })()}
                   </span>
                 </div>
               ))}

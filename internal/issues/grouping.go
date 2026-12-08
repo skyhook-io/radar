@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"sort"
@@ -288,16 +289,52 @@ func foldGroup(members []Issue) Issue {
 	reads := map[EvidenceRead]bool{}
 	g.SchedulingBlocker = rep.SchedulingBlocker
 	g.ExpectedWhenVerified = true
+	g.SuppressSchedulingBlockerWhenVerified = true
 	for _, member := range members {
 		if g.SchedulingBlocker != nil && (member.SchedulingBlocker == nil || *member.SchedulingBlocker != *g.SchedulingBlocker) {
 			g.SchedulingBlocker = nil
 		}
 		g.ExpectedWhenVerified = g.ExpectedWhenVerified && member.ExpectedWhenVerified
+		g.SuppressSchedulingBlockerWhenVerified = g.SuppressSchedulingBlockerWhenVerified && member.SuppressSchedulingBlockerWhenVerified
 		for _, read := range member.RequiredReads {
 			if !reads[read] {
 				reads[read] = true
 				g.RequiredReads = append(g.RequiredReads, read)
 			}
+		}
+	}
+	// Only keep karpenter_pool_provisioning and a Karpenter headline on the
+	// grouped row when every folded member agrees on the exact same
+	// provisioning fact; otherwise a rolling-update pod with a genuine selector
+	// error would inherit a sibling pod's Karpenter headline, cause, and
+	// Activity link. Each member retains its own specific diagnosis.
+	if anyMemberHasKarpenterProvisioning(members) && !membersAgreeOnKarpenterProvisioning(members) {
+		if g.DiagnosticContext != nil {
+			kept := make([]issuesapi.DiagnosticFact, 0, len(g.DiagnosticContext.Facts))
+			for _, fact := range g.DiagnosticContext.Facts {
+				if fact.Type == factKarpenterPoolProvisioning {
+					continue
+				}
+				kept = append(kept, fact)
+			}
+			if len(kept) == 0 {
+				g.DiagnosticContext = nil
+			} else {
+				copyCtx := *g.DiagnosticContext
+				copyCtx.Facts = kept
+				g.DiagnosticContext = &copyCtx
+			}
+		}
+		neutralHeadline := fmt.Sprintf("%d unschedulable pods have mixed scheduling blockers — inspect individual pods for details", len(members))
+		g.Message = neutralHeadline
+		g.RawMessage = ""
+		if g.Degraded != nil {
+			d := *g.Degraded
+			d.Message = neutralHeadline
+			d.Cause = ""
+			d.Action = ""
+			d.ClearRawMessage = true
+			g.Degraded = &d
 		}
 	}
 	// A parsed diagnosis (cause/action/remediation) describes ONE resource's
@@ -393,6 +430,44 @@ func foldGroup(members []Issue) Issue {
 	}
 	g.Members = refs
 	return g
+}
+
+func karpenterProvisioningFact(issue Issue) *issuesapi.DiagnosticFact {
+	if issue.DiagnosticContext == nil {
+		return nil
+	}
+	for i := range issue.DiagnosticContext.Facts {
+		if issue.DiagnosticContext.Facts[i].Type == factKarpenterPoolProvisioning {
+			return &issue.DiagnosticContext.Facts[i]
+		}
+	}
+	return nil
+}
+
+func anyMemberHasKarpenterProvisioning(members []Issue) bool {
+	for _, m := range members {
+		if karpenterProvisioningFact(m) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func membersAgreeOnKarpenterProvisioning(members []Issue) bool {
+	if len(members) <= 1 {
+		return true
+	}
+	first := karpenterProvisioningFact(members[0])
+	for _, m := range members[1:] {
+		other := karpenterProvisioningFact(m)
+		if (first == nil) != (other == nil) {
+			return false
+		}
+		if first != nil && (first.Message != other.Message || !slices.Equal(first.Refs, other.Refs)) {
+			return false
+		}
+	}
+	return true
 }
 
 func foldIssueOnset(members []Issue) (time.Time, bool, *issuesapi.OnsetCoverage, time.Time) {

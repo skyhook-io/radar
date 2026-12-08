@@ -860,11 +860,12 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			s.bindAction(r, http.MethodPost, "/nodes/{name}/debug", resourceactions.ActionNodeDebug, s.execWrite(s.handleNodeDebug))
 			s.bindAction(r, http.MethodDelete, "/nodes/{name}/debug", resourceactions.ActionNodeDebugCleanup, s.bindWrite(s.handleNodeDebugCleanup))
 
-			// Node operations (cordon/uncordon) and the read-only drain plan.
+			// Node operations (cordon/uncordon), read-only drain plan, and scheduled resource allocation.
 			// The drain itself lives outside this timeout group, see above.
 			s.bindAction(r, http.MethodPost, "/nodes/{name}/cordon", resourceactions.ActionNodeCordon, s.bindWrite(s.handleCordonNode))
 			s.bindAction(r, http.MethodPost, "/nodes/{name}/uncordon", resourceactions.ActionNodeUncordon, s.bindWrite(s.handleUncordonNode))
 			r.Post("/nodes/{name}/drain-plan", s.handleDrainPlan)
+			r.Get("/nodes/{name}/allocated", s.handleNodeAllocated)
 
 			// Pod file browser
 			r.Get("/pods/{namespace}/{name}/files", s.handlePodFileList)
@@ -1701,6 +1702,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		ReplicaSetLogs:               true,
 		PodSidecarMarks:              true,
 		KueueQueueWorkloads:          true,
+		CapacityKueueAdmission:       true,
 		PodFileUpload:                true,
 		Vulnerabilities:              true,
 		VulnerabilitiesExport:        true,
@@ -1714,6 +1716,8 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 
 		OpenObserveCollectorPresence: true,
 		OpenObserveLocalSetup:        true,
+		NodeAllocatedResources:       true,
+		GPUTelemetry:                 true,
 		GPUWorkspace:                 true,
 	}
 }

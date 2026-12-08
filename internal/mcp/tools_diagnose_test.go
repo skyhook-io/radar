@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -710,7 +711,7 @@ func TestStartupBlockersForWorkload_ScopesToWorkload(t *testing.T) {
 
 	// pods arg = cart's own pods (none created). The RS attaches via the
 	// ReplicaSet-of-Deployment match, not via pod-name.
-	out := startupBlockersForWorkload(k8s.GetResourceCache(), "deployments", "apps", "alpha", "cart", nil)
+	out, _ := startupBlockersAndProvisioning(context.Background(), k8s.GetResourceCache(), "deployments", "apps", "alpha", "cart", nil)
 
 	var sawRS bool
 	for _, b := range out {
@@ -746,12 +747,12 @@ func TestStartupBlockersForWorkload_AttributesReplicaSetToArgoRollout(t *testing
 		t.Fatalf("InitTestResourceCache: %v", err)
 	}
 
-	argo := startupBlockersForWorkload(k8s.GetResourceCache(), "rollouts", "argoproj.io", "alpha", "checkout", nil)
+	argo, _ := startupBlockersAndProvisioning(context.Background(), k8s.GetResourceCache(), "rollouts", "argoproj.io", "alpha", "checkout", nil)
 	if len(argo) != 1 || argo[0].Kind != "ReplicaSet" || argo[0].Name != "checkout-abc123" {
 		t.Fatalf("Argo Rollout blockers = %+v, want its blocked apps/v1 ReplicaSet", argo)
 	}
 
-	wrongGroup := startupBlockersForWorkload(k8s.GetResourceCache(), "rollouts", "delivery.example.io", "alpha", "checkout", nil)
+	wrongGroup, _ := startupBlockersAndProvisioning(context.Background(), k8s.GetResourceCache(), "rollouts", "delivery.example.io", "alpha", "checkout", nil)
 	if len(wrongGroup) != 0 {
 		t.Fatalf("non-Argo Rollout blockers = %+v, want no cross-group ReplicaSet attribution", wrongGroup)
 	}
@@ -791,11 +792,11 @@ func TestStartupBlockersForWorkload_RequiresExactAPIGroup(t *testing.T) {
 		t.Fatalf("InitTestResourceCache: %v", err)
 	}
 
-	apps := startupBlockersForWorkload(k8s.GetResourceCache(), "deployments", "apps", "alpha", "cart", nil)
+	apps, _ := startupBlockersAndProvisioning(context.Background(), k8s.GetResourceCache(), "deployments", "apps", "alpha", "cart", nil)
 	if len(apps) != 1 || !strings.Contains(apps[0].Message, "apps-quota") {
 		t.Fatalf("apps Deployment blockers = %+v, want only apps-group evidence", apps)
 	}
-	custom := startupBlockersForWorkload(k8s.GetResourceCache(), "deployments", "workloads.example.io", "alpha", "cart", nil)
+	custom, _ := startupBlockersAndProvisioning(context.Background(), k8s.GetResourceCache(), "deployments", "workloads.example.io", "alpha", "cart", nil)
 	if len(custom) != 1 || !strings.Contains(custom[0].Message, "custom-quota") {
 		t.Fatalf("custom Deployment blockers = %+v, want only custom-group evidence", custom)
 	}

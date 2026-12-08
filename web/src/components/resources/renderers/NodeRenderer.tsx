@@ -1,8 +1,9 @@
 import { hasPrometheusCharts } from '../../../api/prometheusCharts'
 import { NodeRenderer as BaseNodeRenderer } from '@skyhook-io/k8s-ui/components/resources/renderers/NodeRenderer'
 import { useNavigate } from 'react-router-dom'
-import { getVisibleLiveMetrics, isLiveMetricsUnavailable, shouldFetchLiveMetrics, useNodeRemovalPlan, useNodeMetrics, useNodeMetricsHistory, usePrometheusResourceMetrics, usePrometheusStatus } from '../../../api/client'
+import { getVisibleLiveMetrics, isLiveMetricsUnavailable, shouldFetchLiveMetrics, useNodeAllocated, useNodeRemovalPlan, useNodeMetrics, useNodeMetricsHistory, usePrometheusResourceMetrics, usePrometheusStatus } from '../../../api/client'
 import { getNodeLifecycle } from '@skyhook-io/k8s-ui/utils/node-lifecycle'
+import { hasAcceleratorCapacity } from '@skyhook-io/k8s-ui/utils/extended-resources'
 import { serializeColumnFilters } from '../resource-utils'
 
 interface NodeRendererProps {
@@ -14,8 +15,11 @@ interface NodeRendererProps {
 export function NodeRenderer({ data, relationships, expanded }: NodeRendererProps) {
   const navigate = useNavigate()
   const nodeName = data.metadata?.name
+  const nodeUid = data.metadata?.uid
   const lifecycle = getNodeLifecycle(data)
   const removalPlan = useNodeRemovalPlan(nodeName, lifecycle.removing)
+  const shouldFetchAllocated = hasAcceleratorCapacity(data.status?.capacity, data.status?.allocatable)
+  const allocatedQuery = useNodeAllocated(nodeName, nodeUid, shouldFetchAllocated)
 
   // Fetch node metrics
   const metricsHistoryQuery = useNodeMetricsHistory(nodeName)
@@ -54,6 +58,11 @@ export function NodeRenderer({ data, relationships, expanded }: NodeRendererProp
       metricsHistory={metricsHistory}
       metricsUnavailable={metricsUnavailable}
       hideMetricsServer={hideMetricsServer}
+      allocated={allocatedQuery.data}
+      allocatedUnavailable={allocatedQuery.isError && !allocatedQuery.unsupported}
+      allocatedError={allocatedQuery.isError && !allocatedQuery.unsupported ? allocatedQuery.error?.message : undefined}
+      allocatedUnsupported={allocatedQuery.unsupported}
+      allocatedUpgrade={allocatedQuery.upgrade ?? undefined}
     />
   )
 }

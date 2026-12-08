@@ -86,20 +86,22 @@ type Detection struct {
 	// TerminatingRemovals maps each operator finalizer to a dry-run removal.
 	// Issue composition offers one only as a ConditionalCleanup, after finding
 	// no running copy of the finalizer's catalog controller.
-	TerminatingRemovals        map[string]issuesapi.FinalizerRemoval `json:"-"`
-	ConditionalCleanup         *issuesapi.ConditionalCleanup         `json:"-"`
-	NodeStartupCorroboration   *NodeStartupCorroboration             `json:"-"`
-	SchedulingBlocker          *issuesapi.SchedulingBlocker          `json:"-"`
-	SchedulingPodUID           string                                `json:"-"`
-	MessageBeforeCorroboration string                                `json:"-"`
-	Kind                       string
-	Namespace                  string
-	Name                       string
-	Group                      string // API group for CRD disambiguation (e.g., "cluster.x-k8s.io")
-	Severity                   string // "critical", "high", "medium", "warning", or "info"
-	Reason                     string
-	Message                    string
-	RawMessage                 string
+	TerminatingRemovals                   map[string]issuesapi.FinalizerRemoval `json:"-"`
+	ConditionalCleanup                    *issuesapi.ConditionalCleanup         `json:"-"`
+	NodeStartupCorroboration              *NodeStartupCorroboration             `json:"-"`
+	KarpenterPoolProvisioning             *KarpenterPoolProvisioning            `json:"-"`
+	SchedulingBlocker                     *issuesapi.SchedulingBlocker          `json:"-"`
+	SchedulingPodUID                      string                                `json:"-"`
+	SuppressSchedulingBlockerWhenVerified bool                                  `json:"-"`
+	MessageBeforeCorroboration            string                                `json:"-"`
+	Kind                                  string
+	Namespace                             string
+	Name                                  string
+	Group                                 string // API group for CRD disambiguation (e.g., "cluster.x-k8s.io")
+	Severity                              string // "critical", "high", "medium", "warning", or "info"
+	Reason                                string
+	Message                               string
+	RawMessage                            string
 	// MessageSource is issuesapi.MessageSourceRadar when Message is Radar's
 	// own summary rather than text from Kubernetes or a controller.
 	MessageSource     string

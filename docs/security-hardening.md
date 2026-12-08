@@ -28,7 +28,7 @@ Kubernetes RBAC only adds permissions. Turning off a grant here removes the char
 | Helm release install, upgrade, rollback, uninstall | Radar itself and the Helm add-on roles | | `disableHelmWrite: true`. Also needs `rbac.helm: false` | Those Helm actions. Without auth, Helm repository changes too; signed-in people still manage repositories. Release status and history stay readable for signed-in people who can read Secrets, and without auth only with `rbac.secrets: true`; otherwise the Helm view lists releases from labels on deployed objects |
 | Upgrading Radar from Radar Cloud | Radar itself | | `disableSelfUpgrade: true`. Also needs `rbac.selfUpgrade: false` | One-click upgrades from Radar Cloud, even where Radar's RBAC allows them. Upgrade Radar with Helm |
 | Wildcard read of every API group | ServiceAccount | Only with `rbac.crdGroups.all: true` | `rbac.crdGroups.all: false` (default) | Collection of CRDs outside the named groups |
-| `admin`, `edit`, `view` for the owner, member and viewer tiers | Radar Cloud people | Default access by role | `cloud.defaultRbac.<tier>ClusterRole`, or `cloud.defaultRbac.<tier>: false`, or `cloud.defaultRbac.create: false` | |
+| `admin`, `edit`, `view` for the owner, member and viewer tiers | Radar Cloud people | Default access by role | `cloud.defaultRbac.<tier>ClusterRole`, or `cloud.defaultRbac.<tier>: false`, or `cloud.defaultRbac.create: false` | A tier bound to another role gets a binding named after that role, such as `radar-cloud-owner-role-view`, so changing the role replaces the binding in the same upgrade without a gap |
 | Argo CD, Velero, CloudNativePG write actions | Radar Cloud owners | Integration actions | `cloud.defaultRbac.integrationWrite.<name>.owner: false` | Those actions for owners |
 | Node cordon and drain | Radar Cloud owners | Only with `cloud.defaultRbac.nodeOps: true` | `cloud.defaultRbac.nodeOps: false` (default) | |
 | Cluster-scoped and integration reads | Radar Cloud people | Nodes, PVs, CRDs and curated integrations that `view` doesn't cover. See [the default read policy](cloud-rbac-baseline.md) | `cloud.defaultRbac.clusterScopedRead.<tier>`, `cloud.defaultRbac.integrationRead.<tier>` | Those views for that tier |
@@ -107,6 +107,10 @@ Signed-in people still browse Secrets. Their Secrets list and Secret pages (and 
 disableExec: true
 disableHelmWrite: true
 rbac:
+  secretAccess: none
+  traffic: false
+  secrets: false
+  selfUpgrade: false
   helm: false
 cloud:
   defaultRbac:
@@ -121,7 +125,16 @@ cloud:
       velero-download: {owner: false}
 ```
 
-Mapping the tiers to `view` alone leaves the owner integration-write grants in place.
+Mapping the tiers to `view` alone leaves the owner integration-write grants in place. `secretAccess: none` keeps Radar from reading Secrets, and `view` keeps people from reading them; drop those two lines if Radar may keep reading them. `traffic: false` turns off live traffic from Hubble and Calico, which needs two Secrets. Radar Cloud's install command turns on `secrets`, `selfUpgrade` and `helm`, and the chart refuses them together with `secretAccess: none` and `disableHelmWrite`, so the recipe turns them off.
+
+Add these to the values the cluster already runs with, or the cluster loses its name and token and disconnects from Radar Cloud. You don't need the original install command:
+
+```bash
+helm get values radar -n radar          # what the cluster runs with now
+helm upgrade radar skyhook/radar -n radar --reset-then-reuse-values -f read-only.yaml
+```
+
+Use your release name and namespace. If the chart refuses to render, nothing has changed on the cluster yet; fix the value it names and run the upgrade again.
 
 ### Only some people on this cluster
 
@@ -131,32 +144,45 @@ Turn off the tier bindings on this cluster and bind the people or groups you cho
 |---|---|
 | `radar:email:<email in lowercase>` | `radar:email:alice@example.com` |
 | `radar:user:<user id>` | the `user_id` from the organization members API |
-| `radar:idp:<group>` | a group from your identity provider, when it sends groups. Google sends none at sign-in: on a self-hosted Radar Hub, turn on `auth.oidc.googleGroups` |
+| `radar:idp:<group>` | a group from your identity provider, when it sends groups. Google sends none at sign-in: on a self-hosted Radar Hub, turn on `auth.oidc.googleGroups` ([setup](https://radarhq.io/docs/cloud/self-hosted/auth#google-workspace-groups)), and groups arrive as `radar:idp:<group email>` |
 
-```yaml
-cloud:
-  defaultRbac:
-    create: false
-```
+Do it in this order, so nobody loses access in between:
 
-```yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: radar-prod-readers
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: view
-subjects:
-  - apiGroup: rbac.authorization.k8s.io
-    kind: Group
-    name: radar:email:alice@example.com
-```
+1. Check that the group arrives. A member of the group opens Settings → Sessions and finds it under Directory groups.
+2. Bind the group. `view` covers workloads, logs and events. The chart's own read roles add what `view` doesn't: `<release>-cluster-read` for Nodes, PersistentVolumes, StorageClasses and CRDs, and `<release>-integration-read-cluster` and `<release>-integration-read-namespaced` for the integrations Radar shows. None of them grants Secrets, changes or exec. Find their names with `kubectl get clusterrole | grep -E 'cluster-read|integration-read'`. They exist while `cloud.systemRbac` or `cloud.aiRbac` is on, as it is by default.
 
-This controls what those people can read and do in this cluster. Radar Cloud still lists the cluster for everyone in the organization.
+   ```yaml
+   apiVersion: rbac.authorization.k8s.io/v1
+   kind: ClusterRoleBinding
+   metadata:
+     name: radar-prod-readers
+   roleRef:
+     apiGroup: rbac.authorization.k8s.io
+     kind: ClusterRole
+     name: view
+   subjects:
+     - apiGroup: rbac.authorization.k8s.io
+       kind: Group
+       name: radar:idp:prod-team@example.com
+   ```
 
-An email binding follows the address: if it is renamed or given to someone else, update the binding. A `radar:user:` binding follows the person.
+   Repeat for `radar-cluster-read` and the two integration read roles, using your release's names. With `rbac.namespaces`, use a RoleBinding to `view` and to `radar-integration-read-namespaced` in each listed namespace instead, so the group gets nothing outside the list.
+3. Check the binding: `kubectl auth can-i --list --as=someone --as-group=radar:idp:prod-team@example.com`.
+4. Upgrade with the tier bindings off, keeping the values the cluster runs with (`--reset-then-reuse-values`):
+
+   ```yaml
+   cloud:
+     defaultRbac:
+       create: false
+   ```
+
+Kubernetes permissions only add up. While the tier bindings exist, everyone in the organization keeps their tier's access, and a group binding adds to it rather than limiting it.
+
+This controls what those people can read and do in this cluster. Radar Cloud still lists the cluster for everyone in the organization. Clusters connected later keep the tier bindings unless the organization's cluster access for new clusters is set to IdP groups (`auth.oidc.clusterAccess: idp` on a self-hosted Radar Hub). For the whole path, see [Read-only clusters](https://radarhq.io/docs/cloud/read-only-clusters) and [Switching an existing cluster to IdP groups](https://radarhq.io/docs/cloud/idp-groups#switching-an-existing-cluster-to-idp-groups).
+
+Bind only specific groups your own organization owns. An identity provider can send every group a person is in, including all-staff groups and groups another organization owns. Those grant nothing until you bind them.
+
+An email binding follows the address: if it is renamed or given to someone else, update the binding. A `radar:user:` binding follows the person. A group email can be renamed too; update the binding when it is.
 
 ### Bring your own RBAC
 

@@ -299,7 +299,9 @@ type FeatureCapabilities struct {
 	PodSidecarMarks bool `json:"podSidecarMarks"`
 	// GET /api/kueue/clusterqueues/{name}/workloads and
 	// /api/kueue/localqueues/{namespace}/{name}/workloads
-	KueueQueueWorkloads     bool `json:"kueueQueueWorkloads"`
+	KueueQueueWorkloads bool `json:"kueueQueueWorkloads"`
+	// GET /api/capacity carries kueueAdmission when Kueue is detected.
+	CapacityKueueAdmission  bool `json:"capacityKueueAdmission"`
 	PodFileUpload           bool `json:"podFileUpload"`           // POST /api/pods/{namespace}/{name}/files/upload
 	Vulnerabilities         bool `json:"vulnerabilities"`         // GET /api/vulnerabilities
 	VulnerabilitiesExport   bool `json:"vulnerabilitiesExport"`   // GET /api/vulnerabilities/export
@@ -325,6 +327,10 @@ type FeatureCapabilities struct {
 	// GET/DELETE /api/integrations/openobserve, POST .../setup and DELETE
 	// .../cluster: local Radar's OpenObserve setup in Settings → Metrics.
 	OpenObserveLocalSetup bool `json:"openobserveLocalSetup"`
+	// GET /api/nodes/{name}/allocated — per-node scheduled resource requests with Pod visibility coverage.
+	NodeAllocatedResources bool `json:"nodeAllocatedResources"`
+	// GET /api/prometheus/gpu/{cluster,nodes/{name},workloads/{kind}/{namespace}/{name}}.
+	GPUTelemetry bool `json:"gpuTelemetry"`
 	// GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads.
 	GPUWorkspace bool `json:"gpuWorkspace"`
 }
