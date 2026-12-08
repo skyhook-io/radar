@@ -428,6 +428,8 @@ const ACTION_SUCCESS_COPY: Record<string, { applied: string; noop?: string; acce
   'CronJob/trigger': { applied: 'CronJob triggered' },
   'CronJob/suspend': { applied: 'CronJob suspended', noop: 'CronJob already suspended' },
   'CronJob/resume': { applied: 'CronJob resumed', noop: 'CronJob already active' },
+  'Workload/stop': { applied: 'Workload stopped', noop: 'Workload already stopped' },
+  'Workload/resume': { applied: 'Workload resumed', noop: 'Workload already active' },
   'Pod/evict': {
     applied: 'Eviction accepted',
     accepted: {
