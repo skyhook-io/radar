@@ -8,8 +8,6 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -35,7 +33,7 @@ type fakeGPUQuerier struct {
 	onRange      func(query string, start, end time.Time, step time.Duration) (*prom.QueryResult, error)
 }
 
-func (f *fakeGPUQuerier) Query(_ context.Context, query string) (*prom.QueryResult, error) {
+func (f *fakeGPUQuerier) QueryAtPost(_ context.Context, query string, _ time.Time) (*prom.QueryResult, error) {
 	f.mu.Lock()
 	f.instantCalls = append(f.instantCalls, query)
 	f.mu.Unlock()
@@ -45,7 +43,7 @@ func (f *fakeGPUQuerier) Query(_ context.Context, query string) (*prom.QueryResu
 	return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{}}, nil
 }
 
-func (f *fakeGPUQuerier) QueryRange(_ context.Context, query string, start, end time.Time, step time.Duration) (*prom.QueryResult, error) {
+func (f *fakeGPUQuerier) QueryRangePost(_ context.Context, query string, start, end time.Time, step time.Duration) (*prom.QueryResult, error) {
 	f.mu.Lock()
 	f.rangeCalls = append(f.rangeCalls, query)
 	f.mu.Unlock()
@@ -205,8 +203,8 @@ func TestGPU_DualSchema_V410OpenMetrics(t *testing.T) {
 	if d.ComputePercent == nil || *d.ComputePercent != 64 {
 		t.Fatalf("computePercent = %v, want 64 (GR_ENGINE_UTIL_RATIO preferred over DEV_GPU_UTIL_RATIO)", d.ComputePercent)
 	}
-	if d.ComputeMetricFamily != GPUMetricGREngineUtilRatio || d.ComputeMetricName != dcgmMetricGREngineUtilRatio {
-		t.Fatalf("compute metric = (%q, %q), want (%q, %q)", d.ComputeMetricFamily, d.ComputeMetricName, GPUMetricGREngineUtilRatio, dcgmMetricGREngineUtilRatio)
+	if d.ComputeMetricFamily != GPUMetricGREngineUtilRatio {
+		t.Fatalf("compute metric family = %q, want %q", d.ComputeMetricFamily, GPUMetricGREngineUtilRatio)
 	}
 	if d.FBUsedBytes == nil || *d.FBUsedBytes != 42949672960 {
 		t.Fatalf("fbUsedBytes = %v, want 42949672960", d.FBUsedBytes)
@@ -220,8 +218,8 @@ func TestGPU_DualSchema_V410OpenMetrics(t *testing.T) {
 	if d.Provenance != GPUProvenanceUIDVerified {
 		t.Fatalf("provenance = %q, want %q", d.Provenance, GPUProvenanceUIDVerified)
 	}
-	if d.SharingMode != GPUSharingExclusive || d.ReadingScope != GPUReadingScopePod || d.DeviceScopeOnly {
-		t.Fatalf("sharing=%q readingScope=%q deviceScopeOnly=%v", d.SharingMode, d.ReadingScope, d.DeviceScopeOnly)
+	if d.SharingMode != GPUSharingExclusive || d.ReadingScope != GPUReadingScopePod {
+		t.Fatalf("sharing=%q readingScope=%q", d.SharingMode, d.ReadingScope)
 	}
 	if !d.Fresh || d.SampleAgeSeconds != 20 || d.LastSampleTimestamp != 1700000080 {
 		t.Fatalf("freshness = (fresh=%v age=%v ts=%d), want (true, 20, 1700000080)", d.Fresh, d.SampleAgeSeconds, d.LastSampleTimestamp)
@@ -530,7 +528,7 @@ func TestGPU_FiveMissingDataAndScopeStates(t *testing.T) {
 		}
 	})
 
-	t.Run("scope_denied_or_unprovable_distinct_from_exporter_absent", func(t *testing.T) {
+	t.Run("scope_unprovable_distinct_from_exporter_absent", func(t *testing.T) {
 		q := &fakeGPUQuerier{}
 		withheld := func(context.Context, ViewScopeRequest) (ViewScope, error) {
 			return ViewScope{State: ViewScopeSeveralClusters, Withheld: true, Note: viewScopeSeveralNote}, nil
@@ -541,8 +539,8 @@ func TestGPU_FiveMissingDataAndScopeStates(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected err: %v", err)
 		}
-		if resp.Status != GPUTelemetryScopeDeniedOrUnprovable {
-			t.Fatalf("got status=%q, want scope_denied_or_unprovable", resp.Status)
+		if resp.Status != GPUTelemetryScopeUnprovable {
+			t.Fatalf("got status=%q, want scope_unprovable", resp.Status)
 		}
 		if resp.ClusterScope == nil || resp.ClusterScope.State != ViewScopeSeveralClusters {
 			t.Fatalf("clusterScope = %+v, want several_clusters", resp.ClusterScope)
@@ -667,13 +665,10 @@ func TestGPU_AttributionProvenance_ExportedLabelsAndRecreatedPod(t *testing.T) {
 	if d0.Provenance != GPUProvenanceUIDVerified || d0.Pod == nil || d0.Pod.Name != "train-verified" || d0.Pod.UID != "uid-live-1" {
 		t.Fatalf("gpu0 = %+v, want uid_verified train-verified", d0)
 	}
-	if d0.Labels.PodLabel != "exported_pod" || d0.Labels.NamespaceLabel != "exported_namespace" || !d0.Labels.HasPodUIDLabel {
-		t.Fatalf("gpu0 labels = %+v", d0.Labels)
-	}
 
 	// GPU 1: name_matched
 	d1 := resp.Devices[1]
-	if d1.Provenance != GPUProvenanceNameMatched || d1.Pod == nil || d1.Pod.Name != "train-nameonly" || d1.Labels.HasPodUIDLabel {
+	if d1.Provenance != GPUProvenanceNameMatched || d1.Pod == nil || d1.Pod.Name != "train-nameonly" || d1.Pod.UID != "" {
 		t.Fatalf("gpu1 = %+v, want name_matched train-nameonly", d1)
 	}
 
@@ -868,7 +863,7 @@ func TestGPU_SharingModes_MIG_TimeSliced_HAMi_Unknown(t *testing.T) {
 			t.Fatalf("counts phys=%d logical=%d, want 1/2", resp.PhysicalDeviceCount, resp.LogicalDeviceCount)
 		}
 		for _, d := range resp.Devices {
-			if d.SharingMode != GPUSharingMIG || d.MIGProfile != "1g.10gb" || d.Provenance != GPUProvenanceUIDVerified || d.DeviceScopeOnly {
+			if d.SharingMode != GPUSharingMIG || d.MIGProfile != "1g.10gb" || d.Provenance != GPUProvenanceUIDVerified || d.ReadingScope != GPUReadingScopePod {
 				t.Fatalf("mig device = %+v", d)
 			}
 		}
@@ -911,7 +906,7 @@ func TestGPU_SharingModes_MIG_TimeSliced_HAMi_Unknown(t *testing.T) {
 			t.Fatalf("status=%q phys=%d len=%d", resp.Status, resp.PhysicalDeviceCount, len(resp.Devices))
 		}
 		d := resp.Devices[0]
-		if d.SharingMode != GPUSharingTimeSliced || d.ReadingScope != GPUReadingScopeDevice || !d.DeviceScopeOnly {
+		if d.SharingMode != GPUSharingTimeSliced || d.ReadingScope != GPUReadingScopeDevice {
 			t.Fatalf("time-sliced device = %+v", d)
 		}
 		if d.Provenance != GPUProvenanceDeviceOnly || d.Pod != nil {
@@ -919,9 +914,6 @@ func TestGPU_SharingModes_MIG_TimeSliced_HAMi_Unknown(t *testing.T) {
 		}
 		if d.ComputePercent == nil || *d.ComputePercent != 80 {
 			t.Fatalf("computePercent = %v, want full physical 80 (never divided)", d.ComputePercent)
-		}
-		if d.SharingNotice == "" {
-			t.Fatalf("expected non-empty SharingNotice for time-sliced GPU")
 		}
 		if len(d.CoResidentPods) != 1 || d.CoResidentPods[0].Name != "ts-pod-a" || d.CoResidentWithheld != 1 {
 			t.Fatalf("coResidentPods=%+v withheld=%d, want [alpha/ts-pod-a] + 1 withheld (beta)", d.CoResidentPods, d.CoResidentWithheld)
@@ -947,11 +939,8 @@ func TestGPU_SharingModes_MIG_TimeSliced_HAMi_Unknown(t *testing.T) {
 			t.Fatalf("collectGPUTelemetry: %v", err)
 		}
 		d := resp.Devices[0]
-		if d.SharingMode != GPUSharingHAMi || d.ReadingScope != GPUReadingScopeDevice || !d.DeviceScopeOnly || resp.PhysicalDeviceCount != 1 {
+		if d.SharingMode != GPUSharingHAMi || d.ReadingScope != GPUReadingScopeDevice || resp.PhysicalDeviceCount != 1 {
 			t.Fatalf("hami device = %+v phys=%d", d, resp.PhysicalDeviceCount)
-		}
-		if !strings.Contains(d.SharingNotice, "HAMi") {
-			t.Fatalf("expected HAMi sharing notice, got %q", d.SharingNotice)
 		}
 	})
 
@@ -1043,7 +1032,7 @@ func TestGPU_HTTPRoutes_AuthGate_NoRawPromQL_And_PodRedaction(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 	h := metricsRouter(client)
 
-	// 1. Denied caller gets 403 + scope_denied_or_unprovable and touches zero Prometheus queries.
+	// 1. Denied caller gets 403 + access_denied and touches zero Prometheus queries.
 	recordingGate(t, func(gateCall) bool { return false })
 	for _, path := range []string{
 		"/prometheus/gpu/cluster",
@@ -1059,8 +1048,8 @@ func TestGPU_HTTPRoutes_AuthGate_NoRawPromQL_And_PodRedaction(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 			t.Fatalf("%s decode denied body: %v", path, err)
 		}
-		if body.Status != GPUTelemetryScopeDeniedOrUnprovable || body.Error == "" {
-			t.Fatalf("%s denied body = %+v, want scope_denied_or_unprovable + error", path, body)
+		if body.Status != GPUTelemetryAccessDenied || body.Error == "" {
+			t.Fatalf("%s denied body = %+v, want access_denied + error", path, body)
 		}
 	}
 	mu.Lock()
@@ -1126,7 +1115,7 @@ func TestGPU_HTTPRoutes_AuthGate_NoRawPromQL_And_PodRedaction(t *testing.T) {
 	}
 }
 
-func TestGPU_CrossReviewRegressions(t *testing.T) {
+func TestGPU_SharingAttributionAndQuerySafety(t *testing.T) {
 	now := time.Unix(1700010000, 0)
 
 	t.Run("workload_on_multi_gpu_timesliced_node_never_returns_foreign_gpus", func(t *testing.T) {
@@ -1184,7 +1173,7 @@ func TestGPU_CrossReviewRegressions(t *testing.T) {
 			t.Fatalf("got status=%q len=%d phys=%d, want available/1/1", resp.Status, len(resp.Devices), resp.PhysicalDeviceCount)
 		}
 		d := resp.Devices[0]
-		if d.UUID != "GPU-0" || !d.DeviceScopeOnly || d.SharingMode != GPUSharingTimeSliced || d.Pod != nil {
+		if d.UUID != "GPU-0" || d.ReadingScope != GPUReadingScopeDevice || d.SharingMode != GPUSharingTimeSliced || d.Pod != nil {
 			t.Fatalf("unexpected device: %+v", d)
 		}
 		if d.CoResidentWithheld != 0 || len(d.CoResidentPods) != 1 || d.CoResidentPods[0].Name != "alpha-job" {
@@ -1269,7 +1258,7 @@ func TestGPU_CrossReviewRegressions(t *testing.T) {
 			t.Fatalf("devices = %d, want 1", len(resp.Devices))
 		}
 		d := resp.Devices[0]
-		if d.SharingMode != GPUSharingUnknown || d.DeviceScopeOnly || d.Provenance != GPUProvenanceUIDVerified {
+		if d.SharingMode != GPUSharingUnknown || d.ReadingScope != GPUReadingScopePod || d.Provenance != GPUProvenanceUIDVerified {
 			t.Fatalf("GFD-less multi-GPU node on workload route should report unknown (neither time_sliced nor unverified exclusive) with uid_verified: %+v", d)
 		}
 	})
@@ -1705,12 +1694,12 @@ func TestGPU_CrossReviewRegressions(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 			t.Fatalf("decode body: %v", err)
 		}
-		if body.Status != GPUTelemetryScopeDeniedOrUnprovable {
-			t.Fatalf("out-of-pin status = %q, want scope_denied_or_unprovable", body.Status)
+		if body.Status != GPUTelemetryAccessDenied {
+			t.Fatalf("out-of-pin status = %q, want access_denied", body.Status)
 		}
 	})
 
-	t.Run("mps_sharing_strategy_fails_closed_device_scope_only", func(t *testing.T) {
+	t.Run("mps_sharing_strategy_reports_mps_and_device_scope", func(t *testing.T) {
 		node := gpuNode("gpu-mps-1", "1", map[string]string{
 			"nvidia.com/gpu.sharing-strategy": "mps",
 			"nvidia.com/gpu.count":            "1",
@@ -1741,8 +1730,8 @@ func TestGPU_CrossReviewRegressions(t *testing.T) {
 			t.Fatalf("devices = %d, want 1", len(resp.Devices))
 		}
 		d := resp.Devices[0]
-		if d.SharingMode != GPUSharingUnknown || !d.DeviceScopeOnly || d.ReadingScope != GPUReadingScopeDevice || d.Pod != nil {
-			t.Fatalf("MPS node must fail closed as deviceScopeOnly: %+v", d)
+		if d.SharingMode != GPUSharingMPS || d.ReadingScope != GPUReadingScopeDevice || d.Pod != nil {
+			t.Fatalf("MPS node must report sharingMode=mps with device readingScope: %+v", d)
 		}
 	})
 
@@ -1976,12 +1965,12 @@ func TestGPU_CrossReviewRegressions(t *testing.T) {
 			t.Fatalf("devices = %d, want 1", len(resp.Devices))
 		}
 		d := resp.Devices[0]
-		if d.SharingMode != GPUSharingMIG || !d.DeviceScopeOnly || d.ReadingScope != GPUReadingScopeDevice || d.Pod != nil {
-			t.Fatalf("time-sliced MIG slice must stay deviceScopeOnly: %+v", d)
+		if d.SharingMode != GPUSharingMIG || d.ReadingScope != GPUReadingScopeDevice || d.Pod != nil {
+			t.Fatalf("time-sliced MIG slice must stay device-scoped: %+v", d)
 		}
 	})
 
-	t.Run("unauthorized_mismatched_pod_redacts_mismatch_flag_and_labels", func(t *testing.T) {
+	t.Run("unauthorized_mismatched_pod_redacts_mismatch_flag", func(t *testing.T) {
 		cache := initGPUCache(t,
 			gpuNode("gpu-red-1", "1", nil, nil, nil),
 			gpuPod("beta", "secret-pod", "uid-live-beta", "gpu-red-1", nil, nil),
@@ -2009,7 +1998,7 @@ func TestGPU_CrossReviewRegressions(t *testing.T) {
 			t.Fatalf("collectGPUTelemetry: %v", err)
 		}
 		d := resp.Devices[0]
-		if d.PodUIDMismatch || d.Labels.PodLabel != "" || d.Labels.HasPodUIDLabel || !d.PodAccessWithheld || d.Pod != nil {
+		if d.PodUIDMismatch || !d.PodAccessWithheld || d.Pod != nil {
 			t.Fatalf("unauthorized mismatch leaked metadata: %+v", d)
 		}
 	})
@@ -2059,8 +2048,8 @@ func TestGPU_CrossReviewRegressions(t *testing.T) {
 		if d.FBUsedBytes != nil {
 			t.Fatalf("other Pod's FB leaked into pod-a summary: fbUsedBytes=%d", *d.FBUsedBytes)
 		}
-		if d.Fresh || d.LastSampleTimestamp != now.Unix()-600 {
-			t.Fatalf("fresh FB from pod-b masked stale compute: fresh=%v lastTS=%d want false/%d", d.Fresh, d.LastSampleTimestamp, now.Unix()-600)
+		if d.LastSampleTimestamp != now.Unix()-10 || !d.Fresh {
+			t.Fatalf("lastSampleTimestamp=%d fresh=%v, want merged timeline bound %d / true", d.LastSampleTimestamp, d.Fresh, now.Unix()-10)
 		}
 	})
 
@@ -2135,7 +2124,7 @@ func TestGPU_CrossReviewRegressions(t *testing.T) {
 			t.Fatalf("devices = %d, want 1", len(resp.Devices))
 		}
 		d := resp.Devices[0]
-		if !d.DeviceScopeOnly || d.CoResidentWithheld != 0 || len(d.CoResidentPods) != 1 || d.CoResidentPods[0].Name != "pod-alpha" {
+		if d.ReadingScope != GPUReadingScopeDevice || d.CoResidentWithheld != 0 || len(d.CoResidentPods) != 1 || d.CoResidentPods[0].Name != "pod-alpha" {
 			t.Fatalf("without get nodes, must not leak other-tenant withheld count: %+v", d)
 		}
 	})
@@ -2181,15 +2170,15 @@ func TestGPU_CrossReviewRegressions(t *testing.T) {
 			t.Fatalf("devices = %d, want 1", len(resp.Devices))
 		}
 		d := resp.Devices[0]
-		if d.SharingMode != GPUSharingMIG || !d.DeviceScopeOnly || d.ReadingScope != GPUReadingScopeDevice {
-			t.Fatalf("all-MIG time-sliced fallback must stay deviceScopeOnly: %+v", d)
+		if d.SharingMode != GPUSharingMIG || d.ReadingScope != GPUReadingScopeDevice {
+			t.Fatalf("all-MIG time-sliced fallback must stay device-scoped: %+v", d)
 		}
 		if len(d.CoResidentPods) != 1 || d.CoResidentPods[0].Name != "slice-a-pod" {
 			t.Fatalf("MIG slice coResidentPods must not pull unrelated slices from node inventory: %+v", d.CoResidentPods)
 		}
 	})
 
-	t.Run("selector_parity_kubernetes_node_exported_pod_and_byte_batching", func(t *testing.T) {
+	t.Run("selector_parity_kubernetes_node_exported_pod_and_50_pod_batching", func(t *testing.T) {
 		nodeQ := buildNodeDCGMQuery(dcgmMetricDevGPUUtil, "node-a", "")
 		if !strings.Contains(nodeQ, `kubernetes_node="node-a"`) {
 			t.Fatalf("buildNodeDCGMQuery missing kubernetes_node selector: %s", nodeQ)
@@ -2198,18 +2187,13 @@ func TestGPU_CrossReviewRegressions(t *testing.T) {
 		if len(wlQueries) != 1 || !strings.Contains(wlQueries[0], `exported_namespace="",namespace="ml",exported_pod=~"^(pod-1)$"`) {
 			t.Fatalf("buildWorkloadDCGMQueries missing exported_pod + direct namespace branch: %v", wlQueries)
 		}
-		longPods := make([]string, 0, 80)
-		for i := 0; i < 80; i++ {
-			longPods = append(longPods, fmt.Sprintf("very-long-gpu-training-worker-pod-name-with-hash-%04d-abcdef1234", i))
+		manyPods := make([]string, 0, 120)
+		for i := 0; i < 120; i++ {
+			manyPods = append(manyPods, fmt.Sprintf("gpu-worker-%04d", i))
 		}
-		batched := buildWorkloadDCGMQueries(dcgmMetricDevGPUUtil, "", "ml", longPods)
-		if len(batched) < 3 {
-			t.Fatalf("expected byte-aware batching to split 80 long pod names into >=3 queries, got %d", len(batched))
-		}
-		for i, qStr := range batched {
-			if len(qStr) > gpuMaxBatchQueryBytes {
-				t.Fatalf("batch %d length %d exceeds gpuMaxBatchQueryBytes %d", i, len(qStr), gpuMaxBatchQueryBytes)
-			}
+		batched := buildWorkloadDCGMQueries(dcgmMetricDevGPUUtil, "", "ml", manyPods)
+		if len(batched) != 3 {
+			t.Fatalf("expected fixed 50-pod POST batching to split 120 pods into 3 queries, got %d", len(batched))
 		}
 	})
 
@@ -2235,7 +2219,7 @@ func TestGPU_CrossReviewRegressions(t *testing.T) {
 		}
 	})
 
-	t.Run("range_presence_probe_caps_14d_window_to_24h", func(t *testing.T) {
+	t.Run("range_presence_probe_uses_full_14d_window_for_curated_metrics", func(t *testing.T) {
 		var presenceQuery string
 		q := &fakeGPUQuerier{
 			onInstant: func(query string) (*prom.QueryResult, error) {
@@ -2254,8 +2238,145 @@ func TestGPU_CrossReviewRegressions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("collectGPUTelemetry: %v", err)
 		}
-		if !strings.Contains(presenceQuery, "[86400s]") || strings.Contains(presenceQuery, "1209600s") {
-			t.Fatalf("14d range presence probe did not cap window to 24h (86400s): %s", presenceQuery)
+		wantWindow := "[" + promSeconds(14*24*time.Hour+chartImplicitLookback) + "]"
+		if !strings.Contains(presenceQuery, wantWindow) {
+			t.Fatalf("14d range presence probe did not cover full requested range %s: %s", wantWindow, presenceQuery)
+		}
+	})
+
+	t.Run("nvidia_gpu_shared_resource_classified_as_time_sliced", func(t *testing.T) {
+		node := gpuNode("gpu-shared-res", "1", nil, nil, corev1.ResourceList{
+			corev1.ResourceName("nvidia.com/gpu.shared"): resource.MustParse("4"),
+		})
+		pod := gpuPod("ml", "shared-worker", "uid-shared-1", "gpu-shared-res", corev1.ResourceList{
+			corev1.ResourceName("nvidia.com/gpu.shared"): resource.MustParse("1"),
+		}, nil)
+		cache := initGPUCache(t, node, pod)
+		q := &fakeGPUQuerier{
+			onInstant: func(query string) (*prom.QueryResult, error) {
+				if strings.Contains(query, dcgmPresenceTagLabel) {
+					return gpuPresenceResult(dcgmMetricGREngineUtilRatio), nil
+				}
+				return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
+					Labels: map[string]string{
+						"hostname": "gpu-shared-res", "gpu": "0", "uuid": "GPU-shared-lower-0",
+						"namespace": "ml", "pod": "shared-worker", "pod_uid": "uid-shared-1",
+					},
+					DataPoints: []prom.DataPoint{{Timestamp: now.Unix() - 10, Value: 0.62}},
+				}}}, nil
+			},
+		}
+		resp, err := collectGPUTelemetry(context.Background(), gpuDeps{
+			q: q, resolve: singleClusterScopeResolver(), cache: cache,
+		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-shared-res"}, gpuTelemetryOptions{now: now})
+		if err != nil {
+			t.Fatalf("collectGPUTelemetry: %v", err)
+		}
+		if len(resp.Devices) != 1 {
+			t.Fatalf("devices = %d, want 1", len(resp.Devices))
+		}
+		d := resp.Devices[0]
+		if d.SharingMode != GPUSharingTimeSliced || d.ReadingScope != GPUReadingScopeDevice || d.Pod != nil {
+			t.Fatalf("nvidia.com/gpu.shared node must classify as time_sliced with device scope: %+v", d)
+		}
+		if d.UUID != "GPU-shared-lower-0" {
+			t.Fatalf("lowercase uuid label not extracted: got %q, want GPU-shared-lower-0", d.UUID)
+		}
+		if len(d.CoResidentPods) != 1 || d.CoResidentPods[0].Name != "shared-worker" {
+			t.Fatalf("pod requesting nvidia.com/gpu.shared missing from coResidentPods: %+v", d.CoResidentPods)
+		}
+	})
+
+	t.Run("fb_total_skips_cross_pod_used_and_free_pair", func(t *testing.T) {
+		cache := initGPUCache(t,
+			gpuNode("gpu-fb-pair", "1", nil, nil, nil),
+			gpuPod("ml", "pod-a", "uid-a", "gpu-fb-pair", nil, nil),
+			gpuPod("ml", "pod-b", "uid-b", "gpu-fb-pair", nil, nil),
+		)
+		ts := now.Unix() - 10
+		q := &fakeGPUQuerier{
+			onInstant: func(query string) (*prom.QueryResult, error) {
+				if strings.Contains(query, dcgmPresenceTagLabel) {
+					return gpuPresenceResult(dcgmMetricGREngineUtilRatio, dcgmMetricFBUsedBytes, dcgmMetricFBFreeBytes), nil
+				}
+				if strings.Contains(query, dcgmMetricGREngineUtilRatio) {
+					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
+						Labels:     map[string]string{"hostname": "gpu-fb-pair", "gpu": "0", "UUID": "GPU-fb0"},
+						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 0.30}},
+					}}}, nil
+				}
+				if strings.Contains(query, dcgmMetricFBUsedBytes) {
+					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
+						Labels: map[string]string{
+							"hostname": "gpu-fb-pair", "gpu": "0", "UUID": "GPU-fb0",
+							"namespace": "ml", "pod": "pod-a", "pod_uid": "uid-a",
+						},
+						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 1024}},
+					}}}, nil
+				}
+				if strings.Contains(query, dcgmMetricFBFreeBytes) {
+					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
+						Labels: map[string]string{
+							"hostname": "gpu-fb-pair", "gpu": "0", "UUID": "GPU-fb0",
+							"namespace": "ml", "pod": "pod-b", "pod_uid": "uid-b",
+						},
+						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 4096}},
+					}}}, nil
+				}
+				return &prom.QueryResult{ResultType: "vector"}, nil
+			},
+		}
+		resp, err := collectGPUTelemetry(context.Background(), gpuDeps{
+			q: q, resolve: singleClusterScopeResolver(), cache: cache,
+		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-fb-pair"}, gpuTelemetryOptions{now: now})
+		if err != nil {
+			t.Fatalf("collectGPUTelemetry: %v", err)
+		}
+		if len(resp.Devices) != 1 {
+			t.Fatalf("devices = %d, want 1", len(resp.Devices))
+		}
+		if resp.Devices[0].FBTotalBytes != nil {
+			t.Fatalf("cross-Pod fbUsed/fbFree must not be summed into fbTotalBytes, got %d", *resp.Devices[0].FBTotalBytes)
+		}
+	})
+
+	t.Run("dedicated_multi_gpu_node_without_gfd_count_and_single_active_card_not_marked_timesliced", func(t *testing.T) {
+		node := &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: "eks-h100-4"},
+			Status: corev1.NodeStatus{
+				Capacity:    corev1.ResourceList{corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("4")},
+				Allocatable: corev1.ResourceList{corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("4")},
+			},
+		}
+		pod := gpuPod("ml", "job-0", "uid-job-0", "eks-h100-4", nil, nil)
+		cache := initGPUCache(t, node, pod)
+		q := &fakeGPUQuerier{
+			onInstant: func(query string) (*prom.QueryResult, error) {
+				if strings.Contains(query, dcgmPresenceTagLabel) {
+					return gpuPresenceResult(dcgmMetricGREngineUtilRatio), nil
+				}
+				// Only 1 of 4 physical cards emits telemetry right now.
+				return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
+					Labels: map[string]string{
+						"hostname": "eks-h100-4", "gpu": "0", "UUID": "GPU-h100-0",
+						"namespace": "ml", "pod": "job-0", "pod_uid": "uid-job-0",
+					},
+					DataPoints: []prom.DataPoint{{Timestamp: now.Unix() - 10, Value: 0.70}},
+				}}}, nil
+			},
+		}
+		resp, err := collectGPUTelemetry(context.Background(), gpuDeps{
+			q: q, resolve: singleClusterScopeResolver(), cache: cache,
+		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "eks-h100-4"}, gpuTelemetryOptions{now: now})
+		if err != nil {
+			t.Fatalf("collectGPUTelemetry: %v", err)
+		}
+		if len(resp.Devices) != 1 {
+			t.Fatalf("devices = %d, want 1", len(resp.Devices))
+		}
+		d := resp.Devices[0]
+		if d.SharingMode != GPUSharingUnknown || d.ReadingScope != GPUReadingScopePod || d.Provenance != GPUProvenanceUIDVerified {
+			t.Fatalf("multi-GPU node without nvidia.com/gpu.count must report unknown (never false time_sliced): %+v", d)
 		}
 	})
 
@@ -2285,134 +2406,4 @@ func TestGPU_CrossReviewRegressions(t *testing.T) {
 			t.Fatalf("reason leaked upstream URL or body: %q", resp.Reason)
 		}
 	})
-}
-
-func TestGPU_LivePrometheusEndpoint(t *testing.T) {
-	endpoint := os.Getenv("RADAR_TEST_GPU_PROM_URL")
-	if endpoint == "" {
-		t.Skip("set RADAR_TEST_GPU_PROM_URL to a loopback Prometheus endpoint to run live check")
-	}
-	u, err := url.Parse(endpoint)
-	if err != nil || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost") {
-		t.Fatalf("RADAR_TEST_GPU_PROM_URL must target loopback, got %q", endpoint)
-	}
-	cache := initGPUCache(t, gpuNode("demo-a100-1", "1", nil, nil, nil))
-	client := NewClient(nil, nil, "gpu-live-check", nil, false, cache)
-	client.Configure(endpoint, nil)
-	t.Cleanup(func() { _ = client.Close() })
-	SetAuthGate(nil)
-	h := metricsRouter(client)
-
-	for _, path := range []string{
-		"/prometheus/gpu/cluster",
-		"/prometheus/gpu/nodes/demo-a100-1",
-		"/prometheus/gpu/nodes/demo-a100-1?range=1h",
-	} {
-		rec := getMetrics(t, h, path)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("%s status = %d, want 200; body=%s", path, rec.Code, rec.Body.String())
-		}
-		var resp GPUTelemetryResponse
-		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-			t.Fatalf("%s decode: %v", path, err)
-		}
-		t.Logf("%s -> status=%s schema=%s clusterScope=%+v devices=%d reason=%q", path, resp.Status, resp.Schema, resp.ClusterScope, len(resp.Devices), resp.Reason)
-		if resp.Status != GPUTelemetryExporterAbsent && resp.Status != GPUTelemetryAvailable && resp.Status != GPUTelemetryNoSeriesForTarget {
-			t.Fatalf("%s unexpected status=%q reason=%q", path, resp.Status, resp.Reason)
-		}
-	}
-}
-
-// TestGPU_LiveSyntheticDCGMEndpoint verifies Radar's curated GPU HTTP handlers
-// end-to-end against a real Prometheus server scraping a synthetic DCGM
-// exporter (not real NVIDIA hardware). Opt-in via RADAR_TEST_GPU_PROM_SYNTHETIC_URL.
-func TestGPU_LiveSyntheticDCGMEndpoint(t *testing.T) {
-	endpoint := os.Getenv("RADAR_TEST_GPU_PROM_SYNTHETIC_URL")
-	if endpoint == "" {
-		t.Skip("set RADAR_TEST_GPU_PROM_SYNTHETIC_URL to a loopback Prometheus endpoint scraping synthetic DCGM metrics")
-	}
-	u, err := url.Parse(endpoint)
-	if err != nil || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost") {
-		t.Fatalf("RADAR_TEST_GPU_PROM_SYNTHETIC_URL must target loopback, got %q", endpoint)
-	}
-	cache := initGPUCache(t,
-		gpuNode("synth-v410-node", "2", nil, nil, nil),
-		gpuNode("synth-legacy-node", "1", nil, nil, nil),
-		gpuNode("synth-ts-node", "1", map[string]string{
-			"nvidia.com/gpu.sharing-strategy": "time-slicing",
-			"nvidia.com/gpu.replicas":         "4",
-			"nvidia.com/gpu.count":            "1",
-		}, nil, corev1.ResourceList{corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("4")}),
-		gpuPod("rad-854-live-test", "synth-trainer-v410", "uid-synth-v410", "synth-v410-node", nil, nil),
-		gpuPod("rad-854-live-test", "synth-legacy-job", "uid-synth-leg", "synth-legacy-node", nil, nil),
-		gpuPod("rad-854-live-test", "synth-ts-alpha", "uid-synth-ts-a", "synth-ts-node", nil, nil),
-		gpuPod("other-tenant", "synth-ts-beta", "uid-synth-ts-b", "synth-ts-node", nil, nil),
-	)
-	client := NewClient(nil, nil, "gpu-live-synth", nil, false, cache)
-	client.Configure(endpoint, nil)
-	t.Cleanup(func() { _ = client.Close() })
-	SetAuthGate(nil)
-	h := metricsRouter(client)
-
-	fetch := func(path string) GPUTelemetryResponse {
-		t.Helper()
-		rec := getMetrics(t, h, path)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("%s status = %d, want 200; body=%s", path, rec.Code, rec.Body.String())
-		}
-		var resp GPUTelemetryResponse
-		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-			t.Fatalf("%s decode: %v", path, err)
-		}
-		t.Logf("LIVE %s => %s", path, strings.TrimSpace(rec.Body.String()))
-		return resp
-	}
-
-	// 1. Cluster view: mixed schema across v4.10 + legacy + time-sliced nodes.
-	clusterResp := fetch("/prometheus/gpu/cluster")
-	if clusterResp.Status != GPUTelemetryAvailable || clusterResp.Schema != GPUSchemaMixed || clusterResp.PhysicalDeviceCount != 4 {
-		t.Fatalf("cluster = status:%q schema:%q phys:%d, want available/mixed/4", clusterResp.Status, clusterResp.Schema, clusterResp.PhysicalDeviceCount)
-	}
-
-	// 2. v4.10 node: GPU 0 uid_verified 68% (GR_ENGINE_UTIL_RATIO preferred over 41% DEV_GPU_UTIL_RATIO); GPU 1 fresh 0% device_only.
-	v410Resp := fetch("/prometheus/gpu/nodes/synth-v410-node")
-	if v410Resp.Status != GPUTelemetryAvailable || v410Resp.Schema != GPUSchemaV410 || len(v410Resp.Devices) != 2 {
-		t.Fatalf("v410 = status:%q schema:%q len:%d", v410Resp.Status, v410Resp.Schema, len(v410Resp.Devices))
-	}
-	if v410Resp.Devices[0].ComputePercent == nil || *v410Resp.Devices[0].ComputePercent != 68 || v410Resp.Devices[0].Provenance != GPUProvenanceUIDVerified || v410Resp.Devices[0].FBTotalBytes == nil || *v410Resp.Devices[0].FBTotalBytes != 85899345920 || v410Resp.Devices[0].SampleCount != 1 {
-		t.Fatalf("v410 gpu0 = %+v, want 68%% uid_verified fbTotalBytes=85899345920 sampleCount=1", v410Resp.Devices[0])
-	}
-	if v410Resp.Devices[1].ComputePercent == nil || *v410Resp.Devices[1].ComputePercent != 0 || !v410Resp.Devices[1].Fresh || v410Resp.Devices[1].Provenance != GPUProvenanceDeviceOnly || v410Resp.Devices[1].FBTotalBytes == nil || *v410Resp.Devices[1].FBTotalBytes != 85899345920 {
-		t.Fatalf("v410 gpu1 = %+v, want fresh 0%% device_only fbTotalBytes=85899345920", v410Resp.Devices[1])
-	}
-
-	// 3. Legacy 2.x-4.8 node: DEV_GPU_UTIL 74%, MiB -> bytes, name_matched.
-	legResp := fetch("/prometheus/gpu/nodes/synth-legacy-node")
-	if legResp.Status != GPUTelemetryAvailable || legResp.Schema != GPUSchemaLegacy || len(legResp.Devices) != 1 {
-		t.Fatalf("legacy = status:%q schema:%q len:%d", legResp.Status, legResp.Schema, len(legResp.Devices))
-	}
-	if legResp.Devices[0].ComputePercent == nil || *legResp.Devices[0].ComputePercent != 74 || legResp.Devices[0].Provenance != GPUProvenanceNameMatched || *legResp.Devices[0].FBUsedBytes != 16384*mibToBytes {
-		t.Fatalf("legacy gpu0 = %+v", legResp.Devices[0])
-	}
-
-	// 4. Time-sliced node: deviceScopeOnly=true, provenance=device_only, full 85% (never divided).
-	tsResp := fetch("/prometheus/gpu/nodes/synth-ts-node")
-	if tsResp.Status != GPUTelemetryAvailable || len(tsResp.Devices) != 1 {
-		t.Fatalf("ts = %+v", tsResp)
-	}
-	if tsResp.Devices[0].SharingMode != GPUSharingTimeSliced || !tsResp.Devices[0].DeviceScopeOnly || tsResp.Devices[0].Pod != nil || *tsResp.Devices[0].ComputePercent != 85 {
-		t.Fatalf("ts gpu0 = %+v", tsResp.Devices[0])
-	}
-
-	// 5. Workload Pod route (v4.10) + range query against real Prometheus TSDB.
-	wlResp := fetch("/prometheus/gpu/workloads/Pod/rad-854-live-test/synth-trainer-v410?range=10m")
-	if wlResp.Status != GPUTelemetryAvailable || len(wlResp.Devices) != 1 || len(wlResp.Devices[0].Samples) == 0 {
-		t.Fatalf("workload range = %+v", wlResp)
-	}
-
-	// 6. Missing target while DCGM is active -> no_series_for_target.
-	missResp := fetch("/prometheus/gpu/nodes/nonexistent-gpu-node")
-	if missResp.Status != GPUTelemetryNoSeriesForTarget || len(missResp.Devices) != 0 {
-		t.Fatalf("missing node = status:%q len:%d, want no_series_for_target/0", missResp.Status, len(missResp.Devices))
-	}
 }

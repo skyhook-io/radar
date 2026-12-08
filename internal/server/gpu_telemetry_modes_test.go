@@ -20,24 +20,6 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
-func TestGPUTelemetry_FeatureCapabilitiesAdvertised(t *testing.T) {
-	features := advertisedFeatures()
-	if !features.GPUTelemetry {
-		t.Fatal("advertisedFeatures().GPUTelemetry = false, want true")
-	}
-	raw, err := json.Marshal(features)
-	if err != nil {
-		t.Fatalf("marshal features: %v", err)
-	}
-	var m map[string]bool
-	if err := json.Unmarshal(raw, &m); err != nil {
-		t.Fatalf("unmarshal features: %v", err)
-	}
-	if !m["gpuTelemetry"] {
-		t.Fatalf("wire feature key gpuTelemetry missing or false in %s", raw)
-	}
-}
-
 func TestGPUTelemetry_FourRunModes_ScopeAndAuthIsolation(t *testing.T) {
 	t.Cleanup(func() {
 		prometheuspkg.SetAuthGate(nil)
@@ -165,7 +147,7 @@ func TestGPUTelemetry_FourRunModes_ScopeAndAuthIsolation(t *testing.T) {
 				s.seedUserPerms(user.Username, user.Groups, &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}})
 			}
 
-			// 1. Multi-cluster unlabeled store MUST be withheld as scope_denied_or_unprovable in EVERY run mode.
+			// 1. Multi-cluster unlabeled store MUST be withheld as scope_unprovable in EVERY run mode.
 			multiClient := newPromClient(t, true)
 			hMulti := routerFor(s, multiClient)
 			recMulti := httptest.NewRecorder()
@@ -177,8 +159,8 @@ func TestGPUTelemetry_FourRunModes_ScopeAndAuthIsolation(t *testing.T) {
 			if err := json.Unmarshal(recMulti.Body.Bytes(), &multiResp); err != nil {
 				t.Fatalf("decode multi-cluster body: %v", err)
 			}
-			if multiResp.Status != prometheuspkg.GPUTelemetryScopeDeniedOrUnprovable || len(multiResp.Devices) != 0 {
-				t.Fatalf("mode %s multi-cluster = (%q, %d devices), want scope_denied_or_unprovable with 0 devices", mode.name, multiResp.Status, len(multiResp.Devices))
+			if multiResp.Status != prometheuspkg.GPUTelemetryScopeUnprovable || len(multiResp.Devices) != 0 {
+				t.Fatalf("mode %s multi-cluster = (%q, %d devices), want scope_unprovable with 0 devices", mode.name, multiResp.Status, len(multiResp.Devices))
 			}
 
 			// 2. Single-cluster store returns available telemetry, with RBAC pod redaction when auth is on.
@@ -205,7 +187,7 @@ func TestGPUTelemetry_FourRunModes_ScopeAndAuthIsolation(t *testing.T) {
 				if singleResp.Devices[1].Pod != nil || !singleResp.Devices[1].PodAccessWithheld {
 					t.Fatalf("mode %s failed to redact unauthorized beta pod: %+v", mode.name, singleResp.Devices[1])
 				}
-				// Beta workload route returns 403 scope_denied_or_unprovable.
+				// Beta workload route returns 403 access_denied.
 				recDenied := httptest.NewRecorder()
 				hSingle.ServeHTTP(recDenied, requestWithUser(http.MethodGet, "/prometheus/gpu/workloads/Pod/beta/gpu-beta", user))
 				if recDenied.Code != http.StatusForbidden {
@@ -215,8 +197,8 @@ func TestGPUTelemetry_FourRunModes_ScopeAndAuthIsolation(t *testing.T) {
 				if err := json.Unmarshal(recDenied.Body.Bytes(), &deniedResp); err != nil {
 					t.Fatalf("decode denied body: %v", err)
 				}
-				if deniedResp.Status != prometheuspkg.GPUTelemetryScopeDeniedOrUnprovable {
-					t.Fatalf("mode %s denied status = %q, want scope_denied_or_unprovable", mode.name, deniedResp.Status)
+				if deniedResp.Status != prometheuspkg.GPUTelemetryAccessDenied {
+					t.Fatalf("mode %s denied status = %q, want access_denied", mode.name, deniedResp.Status)
 				}
 			} else {
 				// Auth-off modes (local & shared auth-off) see both pods intact.

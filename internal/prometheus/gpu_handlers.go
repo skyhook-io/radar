@@ -57,9 +57,9 @@ func gpuRequestOptions(r *http.Request) gpuTelemetryOptions {
 // HTTP status contract across GPU telemetry routes:
 //   - 200: GPUTelemetryResponse for available, prometheus_unavailable,
 //     query_failed, exporter_absent, no_series_for_target, and withheld
-//     clusterScope (scope_denied_or_unprovable). Callers must check status.
+//     clusterScope (scope_unprovable). Callers must check status.
 //   - 400: {"error": ...} for unsupported workload kind.
-//   - 403: GPUTelemetryResponse (status=scope_denied_or_unprovable + error)
+//   - 403: GPUTelemetryResponse (status=access_denied + error)
 //     for RBAC or cache namespace-pin denials.
 //   - 409: {"error": ...} when the metrics connection changed mid-request.
 //   - 502/503: GPUTelemetryResponse (cache readiness/pod-scope failure) or
@@ -68,7 +68,7 @@ func (h Routes) handleNodeGPUTelemetry(w http.ResponseWriter, r *http.Request) {
 	nodeName := chi.URLParam(r, "name")
 	target := GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: nodeName}
 	if !canRead(r, "", "nodes", "", "get") {
-		writeGPUTelemetryStatus(w, http.StatusForbidden, GPUTelemetryScopeDeniedOrUnprovable, target, "GPU telemetry for a Node requires permission to get Nodes.")
+		writeGPUTelemetryStatus(w, http.StatusForbidden, GPUTelemetryAccessDenied, target, "GPU telemetry for a Node requires permission to get Nodes.")
 		return
 	}
 	opts := gpuRequestOptions(r)
@@ -106,12 +106,12 @@ func (h Routes) handleWorkloadGPUTelemetry(w http.ResponseWriter, r *http.Reques
 
 	if strings.EqualFold(kind, "Pod") {
 		if !canReadMetricsResource(r, kind, namespace) {
-			writeGPUTelemetryStatus(w, http.StatusForbidden, GPUTelemetryScopeDeniedOrUnprovable, target, "GPU telemetry for a Pod requires permission to get Pods in its namespace.")
+			writeGPUTelemetryStatus(w, http.StatusForbidden, GPUTelemetryAccessDenied, target, "GPU telemetry for a Pod requires permission to get Pods in its namespace.")
 			return
 		}
 	} else {
 		if !canReadMetricsResource(r, kind, namespace) || !canRead(r, "", "pods", namespace, "list") {
-			writeGPUTelemetryStatus(w, http.StatusForbidden, GPUTelemetryScopeDeniedOrUnprovable, target, "GPU telemetry for a workload requires permission to get the workload and list Pods in its namespace.")
+			writeGPUTelemetryStatus(w, http.StatusForbidden, GPUTelemetryAccessDenied, target, "GPU telemetry for a workload requires permission to get the workload and list Pods in its namespace.")
 			return
 		}
 	}
@@ -135,7 +135,7 @@ func (h Routes) handleWorkloadGPUTelemetry(w http.ResponseWriter, r *http.Reques
 	var podScope PodScope
 	if strings.EqualFold(kind, "Pod") {
 		if !cache.KindCoversNamespace("pods", namespace) {
-			writeGPUTelemetryStatus(w, http.StatusForbidden, GPUTelemetryScopeDeniedOrUnprovable, target, "Cluster cache is not scoped to namespace "+namespace+".")
+			writeGPUTelemetryStatus(w, http.StatusForbidden, GPUTelemetryAccessDenied, target, "Cluster cache is not scoped to namespace "+namespace+".")
 			return
 		}
 		if cache.Pods() != nil {
@@ -158,7 +158,7 @@ func (h Routes) handleWorkloadGPUTelemetry(w http.ResponseWriter, r *http.Reques
 		if err != nil {
 			switch {
 			case errors.Is(err, k8s.ErrWorkloadAccessDenied):
-				writeGPUTelemetryStatus(w, http.StatusForbidden, GPUTelemetryScopeDeniedOrUnprovable, target, "Cluster cache cannot establish the workload's Pod membership: "+err.Error())
+				writeGPUTelemetryStatus(w, http.StatusForbidden, GPUTelemetryAccessDenied, target, "Cluster cache cannot establish the workload's Pod membership: "+err.Error())
 			case errors.Is(err, k8s.ErrWorkloadCacheWarming):
 				writeGPUTelemetryStatus(w, http.StatusServiceUnavailable, GPUTelemetryQueryFailed, target, "Cluster cache is still loading the workload's Pods: "+err.Error())
 			case errors.Is(err, context.Canceled):
@@ -187,7 +187,7 @@ func (h Routes) handleWorkloadGPUTelemetry(w http.ResponseWriter, r *http.Reques
 func (h Routes) handleClusterGPUTelemetry(w http.ResponseWriter, r *http.Request) {
 	target := GPUTarget{Scope: GPUTargetScopeCluster}
 	if !canReadClusterWideMetrics(r) || !canRead(r, "", "nodes", "", "list") {
-		writeGPUTelemetryStatus(w, http.StatusForbidden, GPUTelemetryScopeDeniedOrUnprovable, target, "Cluster-wide GPU telemetry requires permission to list Pods and Nodes across all namespaces.")
+		writeGPUTelemetryStatus(w, http.StatusForbidden, GPUTelemetryAccessDenied, target, "Cluster-wide GPU telemetry requires permission to list Pods and Nodes across all namespaces.")
 		return
 	}
 	opts := gpuRequestOptions(r)
