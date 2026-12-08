@@ -252,6 +252,9 @@ func (c *Client) getActionConfigForUser(namespace string, user *pkgauth.User) (*
 // actionConfigForRequest is getActionConfigForUser for a request that
 // records Radar's impersonation refusals in ctx.
 func (c *Client) actionConfigForRequest(ctx context.Context, namespace string, user *pkgauth.User) (*action.Configuration, error) {
+	if err := k8s.ImpersonationBlockError(ctx, user); err != nil {
+		return nil, err
+	}
 	cfg := c.config()
 	if cfg == nil {
 		return nil, fmt.Errorf("helm: no resolved rest.Config available")

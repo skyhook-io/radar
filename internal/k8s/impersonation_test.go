@@ -369,3 +369,34 @@ func TestImpersonationCapabilityJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestImpersonationBlockError(t *testing.T) {
+	if err := ImpersonationBlockError(context.Background(), &pkgauth.User{Username: "root", Groups: []string{"system:masters"}}); err != nil {
+		t.Fatalf("legacy mode blocks nobody: %v", err)
+	}
+	setConstrained(t)
+	installReviewServer(t, nil, nil)
+	ctx := WithImpersonationRefusals(context.Background())
+
+	err := ImpersonationBlockError(ctx, &pkgauth.User{Username: "root", Groups: []string{"system:masters"}})
+	if code, status, ok := RadarRefusal(err); !ok || code != ErrorCodeIdentityUnsupported || status != http.StatusForbidden {
+		t.Fatalf("system:masters: %v (%s %d)", err, code, status)
+	}
+	if r, ok := ImpersonationRefusalInContext(ctx, err.Error()); !ok || r.Code != ErrorCodeIdentityUnsupported {
+		t.Fatal("the refusal is recorded for the request, so error writers can name it")
+	}
+	if err := ImpersonationBlockError(ctx, alice); err != nil {
+		t.Fatalf("alice isn't blocked: %v", err)
+	}
+
+	e := impersonationProbeEntryFor(Current().Config())
+	no := false
+	e.mu.Lock()
+	e.state = ImpersonationAvailability{Available: &no, CheckedAt: time.Now()}
+	e.mu.Unlock()
+	t.Cleanup(func() { impersonationProbes.Delete(reviewerKey(Current().Config())) })
+	err = ImpersonationBlockError(ctx, alice)
+	if code, status, ok := RadarRefusal(err); !ok || code != ErrorCodeImpersonationUnavailable || status != http.StatusServiceUnavailable {
+		t.Fatalf("unavailable: %v (%s %d)", err, code, status)
+	}
+}

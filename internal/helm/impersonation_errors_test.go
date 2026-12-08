@@ -34,7 +34,8 @@ func helmRequestError(t *testing.T, user *pkgauth.User) *httptest.ResponseRecord
 	k8s.RecordImpersonationRefusals(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cfg, err := NewStandaloneClient(&rest.Config{Host: "http://127.0.0.1:1"}).actionConfigForRequest(r.Context(), "shop", user)
 		if err != nil {
-			t.Fatal(err)
+			writeError(w, http.StatusInternalServerError, "upgrade failed: "+err.Error())
+			return
 		}
 		restCfg, err := cfg.RESTClientGetter.ToRESTConfig()
 		if err != nil {
@@ -111,5 +112,21 @@ func TestHelmReadsKeepRadarsRefusal(t *testing.T) {
 	}
 	if got := read(func(*http.Request) context.Context { return context.Background() }); got["error_code"] == k8s.ErrorCodeRadarCeiling {
 		t.Fatalf("without the request the refusal can't be recovered, so this test would not catch a regression: %v", got)
+	}
+}
+
+// A person Radar refuses outright gets Radar's reason from Helm, not the
+// "cluster unreachable" its reachability check would make of the refusal.
+func TestHelmReadsForBlockedPeopleKeepRadarsReason(t *testing.T) {
+	setConstrainedImpersonation(t)
+	rec := httptest.NewRecorder()
+	k8s.RecordImpersonationRefusals(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, err := NewStandaloneClient(&rest.Config{Host: "http://127.0.0.1:1"}).GetValuesRevisionAsUser(r.Context(), "shop", "web", true, 0, mastersUser)
+		writeReleaseReadError(w, err)
+	})).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/helm/releases/shop/web/values", nil))
+	var body map[string]string
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if rec.Code != http.StatusForbidden || body["error_code"] != k8s.ErrorCodeIdentityUnsupported || strings.Contains(body["error"], "unreachable") {
+		t.Fatalf("values for a system:masters member: %d %v", rec.Code, body)
 	}
 }

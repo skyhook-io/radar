@@ -141,6 +141,26 @@ func ImpersonationBlockReason(ctx context.Context, user *pkgauth.User) AccessRea
 	return ""
 }
 
+// ImpersonationBlockError is the refusal Radar's transport gives every request
+// made for user while ImpersonationBlockReason blocks them, recorded for the
+// request in ctx; nil when nothing blocks the user. Helm returns it before
+// sending anything: its reachability check would flatten the refusal into
+// "cluster unreachable" and lose the reason.
+func ImpersonationBlockError(ctx context.Context, user *pkgauth.User) error {
+	var code, message string
+	status := http.StatusForbidden
+	switch ImpersonationBlockReason(ctx, user) {
+	case ReasonIdentityUnsupported:
+		code, message = ErrorCodeIdentityUnsupported, IdentityRefusal(user)
+	case ReasonImpersonationUnavailable:
+		code, message, status = ErrorCodeImpersonationUnavailable, ImpersonationUnavailableMessage, http.StatusServiceUnavailable
+	default:
+		return nil
+	}
+	recordRefusal(ctx, refusalRecord{code: code, message: message})
+	return &apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: int32(status), Reason: metav1.StatusReason(code), Message: message}}
+}
+
 // ImpersonationSystemGroups returns the groups a SubjectAccessReview for an
 // impersonated user should carry in constrained mode: the API server adds
 // system:authenticated to every impersonated user, and a review checks only
