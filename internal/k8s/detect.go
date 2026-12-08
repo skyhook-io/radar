@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"math"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1078,7 +1077,7 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 				detection.Fingerprint = "node:" + np.Problem
 			}
 			if np.Fault != nil && np.Fault.Accelerator {
-				detection.AffectedRefs = slices.Clone(acceleratorPodsByNode(cache, scope)[np.NodeName])
+				detection.AffectedRefs = acceleratorPodsByNode(cache, scope)[np.NodeName]
 			}
 			setDetectionOnset(&detection, now, nodeOnsetAt)
 			problems = append(problems, detection)

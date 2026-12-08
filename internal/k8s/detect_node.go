@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -169,13 +170,15 @@ func acceleratorPodsByNode(cache *ResourceCache, scope *DetectScope) map[string]
 			}
 			byNode[pod.Spec.NodeName] = append(byNode[pod.Spec.NodeName], issuesapi.Ref{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name})
 		}
-		for _, refs := range byNode {
+		for node, refs := range byNode {
 			sort.Slice(refs, func(i, j int) bool {
 				if refs[i].Namespace != refs[j].Namespace {
 					return refs[i].Namespace < refs[j].Namespace
 				}
 				return refs[i].Name < refs[j].Name
 			})
+			// Detections share these slices; clipping makes any append copy.
+			byNode[node] = slices.Clip(refs)
 		}
 		return byNode
 	}).(map[string][]issuesapi.Ref)
