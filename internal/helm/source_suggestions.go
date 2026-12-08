@@ -1,6 +1,7 @@
 package helm
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -96,8 +97,8 @@ var freshVersionsTimeout = 30 * time.Second
 // classic index (never the local cache, which can be cold or stale) or the
 // registry's OCI tags. Unlike AvailableVersionsAsUser, which returns an empty
 // list when no source is usable, it returns an error saying why.
-func (c *Client) FreshReleaseVersionsAsUser(namespace, name string, user *pkgauth.User) (*ReleaseVersions, error) {
-	cfg, err := c.getActionConfigForUser(namespace, user)
+func (c *Client) FreshReleaseVersionsAsUser(ctx context.Context, namespace, name string, user *pkgauth.User) (*ReleaseVersions, error) {
+	cfg, err := c.actionConfigForRequest(ctx, namespace, user)
 	if err != nil {
 		return nil, err
 	}

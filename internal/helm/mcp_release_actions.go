@@ -247,8 +247,8 @@ type MCPHookPreview struct {
 }
 
 // UninstallPreviewAsUser reads the latest stored release as the caller.
-func (c *Client) UninstallPreviewAsUser(namespace, name string, user *pkgauth.User) (*MCPUninstallPreview, error) {
-	cfg, err := c.getActionConfigForUser(namespace, user)
+func (c *Client) UninstallPreviewAsUser(ctx context.Context, namespace, name string, user *pkgauth.User) (*MCPUninstallPreview, error) {
+	cfg, err := c.actionConfigForRequest(ctx, namespace, user)
 	if err != nil {
 		return nil, err
 	}

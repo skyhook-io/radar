@@ -561,8 +561,8 @@ func (c *Client) SourceStatus(namespace, name string) (*ChartSourceStatus, error
 	return c.sourceStatusWith(cfg, name)
 }
 
-func (c *Client) SourceStatusAsUser(namespace, name string, user *pkgauth.User) (*ChartSourceStatus, error) {
-	cfg, err := c.getActionConfigForUser(namespace, user)
+func (c *Client) SourceStatusAsUser(ctx context.Context, namespace, name string, user *pkgauth.User) (*ChartSourceStatus, error) {
+	cfg, err := c.actionConfigForRequest(ctx, namespace, user)
 	if err != nil {
 		return nil, err
 	}

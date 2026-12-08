@@ -253,7 +253,7 @@ func (h *Handlers) handleSourceStatus(w http.ResponseWriter, r *http.Request) {
 	var status *ChartSourceStatus
 	var err error
 	if user := auth.UserFromContext(r.Context()); user != nil {
-		status, err = client.SourceStatusAsUser(namespace, name, user)
+		status, err = client.SourceStatusAsUser(r.Context(), namespace, name, user)
 	} else {
 		status, err = client.SourceStatus(namespace, name)
 	}
@@ -461,7 +461,7 @@ func (h *Handlers) handleGetManifest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user := userCreds(r)
-	manifest, err := client.GetManifestAsUser(namespace, name, revision, user)
+	manifest, err := client.GetManifestAsUser(r.Context(), namespace, name, revision, user)
 	if err != nil {
 		writeReleaseReadError(w, err)
 		return
@@ -494,7 +494,7 @@ func (h *Handlers) handleGetValues(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user := userCreds(r)
-	values, err := client.GetValuesRevisionAsUser(namespace, name, allValues, revision, user)
+	values, err := client.GetValuesRevisionAsUser(r.Context(), namespace, name, allValues, revision, user)
 	if err != nil {
 		writeReleaseReadError(w, err)
 		return
@@ -520,7 +520,7 @@ func (h *Handlers) handleGetValuesDiff(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "name")
 	allValues := r.URL.Query().Get("all") == "true"
 	user := userCreds(r)
-	diff, err := client.GetValuesDiffAsUser(namespace, name, rev1, rev2, allValues, user)
+	diff, err := client.GetValuesDiffAsUser(r.Context(), namespace, name, rev1, rev2, allValues, user)
 	if err != nil {
 		writeReleaseReadError(w, err)
 		return
@@ -545,7 +545,7 @@ func (h *Handlers) handleGetDiff(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user := userCreds(r)
-	diff, err := client.GetManifestDiffAsUser(namespace, name, rev1, rev2, user)
+	diff, err := client.GetManifestDiffAsUser(r.Context(), namespace, name, rev1, rev2, user)
 	if err != nil {
 		writeReleaseReadError(w, err)
 		return
@@ -568,7 +568,7 @@ func (h *Handlers) handleGetNotesDiff(w http.ResponseWriter, r *http.Request) {
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 	user := userCreds(r)
-	diff, err := client.GetNotesDiffAsUser(namespace, name, rev1, rev2, user)
+	diff, err := client.GetNotesDiffAsUser(r.Context(), namespace, name, rev1, rev2, user)
 	if err != nil {
 		writeReleaseReadError(w, err)
 		return
@@ -590,7 +590,7 @@ func (h *Handlers) handleGetHooksDiff(w http.ResponseWriter, r *http.Request) {
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 	user := userCreds(r)
-	diff, err := client.GetHooksDiffAsUser(namespace, name, rev1, rev2, user)
+	diff, err := client.GetHooksDiffAsUser(r.Context(), namespace, name, rev1, rev2, user)
 	if err != nil {
 		writeReleaseReadError(w, err)
 		return
@@ -612,7 +612,7 @@ func (h *Handlers) handleGetResourceDiff(w http.ResponseWriter, r *http.Request)
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 	user := userCreds(r)
-	diff, err := client.GetResourceDiffAsUser(namespace, name, rev1, rev2, user)
+	diff, err := client.GetResourceDiffAsUser(r.Context(), namespace, name, rev1, rev2, user)
 	if err != nil {
 		writeReleaseReadError(w, err)
 		return
@@ -656,7 +656,7 @@ func (h *Handlers) handleCheckUpgrade(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "name")
 
 	user := userCreds(r)
-	info, err := client.CheckForUpgradeAsUser(namespace, name, user)
+	info, err := client.CheckForUpgradeAsUser(r.Context(), namespace, name, user)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -679,7 +679,7 @@ func (h *Handlers) handleAvailableVersions(w http.ResponseWriter, r *http.Reques
 	name := chi.URLParam(r, "name")
 
 	user := userCreds(r)
-	versions, err := client.AvailableVersionsAsUser(namespace, name, user)
+	versions, err := client.AvailableVersionsAsUser(r.Context(), namespace, name, user)
 	if err != nil {
 		if IsForbiddenError(err) {
 			writeError(w, http.StatusForbidden, "insufficient permissions to read Helm release")
@@ -1068,14 +1068,14 @@ func (h *Handlers) handlePreviewValues(w http.ResponseWriter, r *http.Request) {
 	var preview *ValuesPreviewResponse
 	var err error
 	if req.SourceUpgrade != nil {
-		cfg, cfgErr := client.getActionConfigForUser(namespace, user)
+		cfg, cfgErr := client.actionConfigForRequest(r.Context(), namespace, user)
 		if cfgErr != nil {
 			writeReleaseReadError(w, cfgErr)
 			return
 		}
 		preview, err = client.sourceUpgradeWith(cfg, name, req.Version, req.Values, *req.SourceUpgrade, true, func(string, string, string) {})
 	} else {
-		preview, err = client.PreviewValuesChangeAsUser(namespace, name, req.Values, req.Version, req.Repository, user)
+		preview, err = client.PreviewValuesChangeAsUser(r.Context(), namespace, name, req.Values, req.Version, req.Repository, user)
 	}
 
 	if err != nil {

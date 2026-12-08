@@ -478,7 +478,7 @@ func TestMCPNotesDiffRedactsBeforeAddingLinePrefixes(t *testing.T) {
 	}))
 	defer api.Close()
 	client := NewStandaloneClient(&rest.Config{Host: api.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}})
-	result, err := client.GetRedactedNotesDiffAsUser("default", "demo", 1, 2, nil, func(notes string, values map[string]any) string {
+	result, err := client.GetRedactedNotesDiffAsUser(context.Background(), "default", "demo", 1, 2, nil, func(notes string, values map[string]any) string {
 		secret, _ := values["password"].(string)
 		if secret != "" {
 			return strings.ReplaceAll(notes, secret, "[REDACTED]")

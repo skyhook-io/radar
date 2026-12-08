@@ -113,8 +113,8 @@ func mcpUpgradeResult(conn *k8s.Connection, before, after *release.Release, dryR
 
 // StoredChartAsUser reads a release revision (<=0 means latest); it never fetches a chart
 // from a repository. Helm storage may omit dependency chart bodies.
-func (c *Client) StoredChartAsUser(namespace, name string, revision int, user *pkgauth.User) (*chart.Chart, error) {
-	rel, err := c.getReleaseRevisionAsUser(namespace, name, revision, user)
+func (c *Client) StoredChartAsUser(ctx context.Context, namespace, name string, revision int, user *pkgauth.User) (*chart.Chart, error) {
+	rel, err := c.getReleaseRevisionAsUser(ctx, namespace, name, revision, user)
 	if err != nil {
 		return nil, err
 	}

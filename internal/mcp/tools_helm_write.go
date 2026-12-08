@@ -173,7 +173,7 @@ func storedSensitiveValues(ctx context.Context, client *helm.Client, in manageHe
 	secrets := map[string]bool{}
 	if detail, readErr := client.GetReleaseAsUser(ctx, in.Namespace, in.Name, user, nil); readErr == nil {
 		for _, revision := range detail.History {
-			if v, readErr := client.GetValuesRevisionAsUser(in.Namespace, in.Name, true, revision.Revision, user); readErr == nil {
+			if v, readErr := client.GetValuesRevisionAsUser(ctx, in.Namespace, in.Name, true, revision.Revision, user); readErr == nil {
 				collectSensitiveValues(v.UserSupplied, secrets)
 				collectSensitiveValues(v.Computed, secrets)
 			}
@@ -293,7 +293,7 @@ func manageHelm(ctx context.Context, _ *mcp.CallToolRequest, in manageHelmInput)
 					return nil, nil, fmt.Errorf("release changed since the preview; omit confirm and review a new preview")
 				}
 			} else {
-				preview, err := client.UninstallPreviewAsUser(in.Namespace, in.Name, user)
+				preview, err := client.UninstallPreviewAsUser(ctx, in.Namespace, in.Name, user)
 				if err != nil {
 					return nil, nil, fmt.Errorf("read release for the uninstall preview: %w", err)
 				}
