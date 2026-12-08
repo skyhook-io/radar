@@ -169,6 +169,17 @@ function Attribution({ device }: { device: GPUDeviceTelemetry }) {
   )
 }
 
+// A Pod-attributed reading is only known to be that Pod's own when the device
+// was confirmed unshared (exclusive, or a MIG slice of its own).
+function UnconfirmedSharing({ device }: { device: GPUDeviceTelemetry }) {
+  if (device.readingScope !== 'pod' || device.sharingMode === 'exclusive' || device.sharingMode === 'mig') return null
+  return (
+    <p className="mt-1 text-xs text-theme-text-secondary">
+      Radar could not confirm this GPU is unshared, so the reading may include other Pods' work.
+    </p>
+  )
+}
+
 function SourceLine() {
   return (
     <p className="text-[11px] text-theme-text-tertiary">
@@ -201,6 +212,7 @@ export function NodeGPUTelemetryStrip({ input }: { input: GPUTelemetryInput }) {
             <Freshness device={device} />
           </div>
           <Attribution device={device} />
+          <UnconfirmedSharing device={device} />
           <Readings device={device} />
         </div>
       ))}
@@ -242,6 +254,7 @@ export function WorkloadGPUTelemetryStrip({ input }: { input: GPUTelemetryInput 
           <div className="mt-0.5 text-[11px] text-theme-text-tertiary">
             {deviceName(device)}{device.modelName ? ` · ${device.modelName}` : ''} on {device.node} · {gpuSharingLabel(device)}
           </div>
+          <UnconfirmedSharing device={device} />
           <Readings device={device} />
         </div>
       ))}

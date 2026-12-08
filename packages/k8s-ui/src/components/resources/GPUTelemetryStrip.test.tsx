@@ -177,6 +177,13 @@ describe('WorkloadGPUTelemetryStrip', () => {
     expect(html).not.toContain('30%')
   })
 
+  it('warns that a Pod reading may include other Pods when sharing is unconfirmed', () => {
+    expect(workload(response({ target, pods: 1, devices: [device({ sharingMode: 'unknown' })] }))).toContain('could not confirm this GPU is unshared')
+    expect(workload(response({ target, pods: 1, devices: [device()] }))).not.toContain('could not confirm')
+    expect(workload(response({ target, pods: 1, devices: [device({ sharingMode: 'mig', migInstanceId: '1' })] }))).not.toContain('could not confirm')
+    expect(node(response({ devices: [device({ sharingMode: 'unknown' })] }))).toContain('could not confirm this GPU is unshared')
+  })
+
   it('says when the Pod list was capped', () => {
     expect(workload(response({ target, pods: 500, podsTotal: 640 }))).toContain('Read for 500 of 640 Pods.')
   })
