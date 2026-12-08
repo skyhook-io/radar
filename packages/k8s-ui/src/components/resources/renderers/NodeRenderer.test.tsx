@@ -228,8 +228,8 @@ describe('NodeRenderer allocated extended resources', () => {
     expect(html).toContain('(25%)')
     expect(html).toContain('2.00 GiB')
     expect(html).toContain('(29%)')
-    expect(html).toContain('tabindex="0" aria-label="Scheduled non-terminal Pod requests · 25% of allocatable (4 Pods)"')
-    expect(html).toContain('tabindex="0" aria-label="Scheduled non-terminal Pod requests · 29% of allocatable (4 Pods)"')
+    expect(html).toContain('tabindex="0" role="note" aria-label="CPU requested: 1 cores (Scheduled non-terminal Pod requests · 25% of allocatable (4 Pods))"')
+    expect(html).toContain('tabindex="0" role="note" aria-label="Memory requested: 2.00 GiB (Scheduled non-terminal Pod requests · 29% of allocatable (4 Pods))"')
   })
 
   it('shows CPU and Memory Requested rows even when metrics-server is unavailable', () => {

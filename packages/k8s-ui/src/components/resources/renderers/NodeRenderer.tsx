@@ -357,13 +357,17 @@ function NodeCapacityRequestedRow({
   const podPart = podCount !== undefined ? ` (${pluralize(podCount, 'Pod')})` : ''
   const exactTitle = `Scheduled non-terminal Pod requests${pctPart}${podPart}`
 
+  const resourceLabel = resourceKey === 'cpu' ? 'CPU' : 'Memory'
+  const exactAriaLabel = `${resourceLabel} requested: ${reqFmt} (${exactTitle})`
+
   return (
     <div className="pt-1.5 border-t border-theme-border-subtle flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-[11px]">
       <span className="text-theme-text-tertiary">Requested</span>
       <WithTooltip tip={exactTitle}>
         <span
           tabIndex={0}
-          aria-label={exactTitle}
+          role="note"
+          aria-label={exactAriaLabel}
           className="cursor-help rounded font-mono font-medium text-theme-text-primary tabular-nums focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500"
         >
           {reqFmt}
