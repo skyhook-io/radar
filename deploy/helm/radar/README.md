@@ -652,7 +652,7 @@ With sign-in on (`auth.mode` proxy or oidc) or Radar Cloud, Radar acts as each p
 
 In constrained mode you set a ceiling and Kubernetes enforces it: every request Radar sends as a person must pass both the ceiling and that person's own permissions. Radar can't go past the ceiling, even for an admin. An admin who can delete namespaces with their own credentials can't delete one through Radar unless the ceiling names it.
 
-Requirements: Kubernetes 1.36 or later (or 1.35 with the `ConstrainedImpersonation` feature gate on), Radar 1.23.0 or later, and `auth.kubernetesCredentials: impersonate`.
+Requirements: Kubernetes 1.36 or later (or 1.35 with the `ConstrainedImpersonation` feature gate on), Radar 1.23.2 or later, and `auth.kubernetesCredentials: impersonate`.
 
 Reading is always on. Everything else is a grant: a capability allowed in a list of namespaces. Grants are a map keyed by a name you pick, so values files merge grant by grant.
 

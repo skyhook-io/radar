@@ -156,8 +156,8 @@ capability, and the bindings the grants ask for.
 {{- fail (printf "%s needs auth.mode=proxy or oidc, or cloud.enabled=true: without sign-in Radar acts as its ServiceAccount and never impersonates anyone, so there is nothing to constrain." $p) -}}
 {{- end -}}
 {{- $tag := regexReplaceAll "[+@].*$" (toString .Values.image.tag) "" -}}
-{{- if and (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$" $tag) (semverCompare "<1.23.0-0" $tag) -}}
-{{- fail (printf "%s requires Radar 1.23.0 or later, but image.tag pins %s. Unset image.tag to use the chart's version, or pin 1.23.0 or later." $p $tag) -}}
+{{- if and (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$" $tag) (semverCompare "<1.23.2-0" $tag) -}}
+{{- fail (printf "%s requires Radar 1.23.2 or later, but image.tag pins %s. Unset image.tag to use the chart's version, or pin 1.23.2 or later." $p $tag) -}}
 {{- end -}}
 {{- if not (kindIs "map" ($imp.grants | default dict)) -}}
 {{- fail "auth.impersonation.grants must be a map of named grants, e.g. grants: {prod: {allow: [operate], namespaces: [shop]}}." -}}

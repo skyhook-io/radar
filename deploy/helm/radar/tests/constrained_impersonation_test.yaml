@@ -352,6 +352,10 @@ tests:
           path: rules[-1:].apiGroups
           content: velero.io
       - documentIndex: 5
+        contains:
+          path: rules[-1:].apiGroups
+          content: api.kagent.dev
+      - documentIndex: 5
         equal:
           path: rules[-1:].resources
           value: ["*"]
@@ -396,7 +400,7 @@ tests:
         equal:
           path: rules
           value:
-            - {apiGroups: [""], resources: ["secrets"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:delete"]}
+            - {apiGroups: [""], resources: ["secrets"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
       - documentIndex: 9
         equal:
           path: rules

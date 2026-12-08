@@ -72,11 +72,18 @@ tests:
       image.tag: "1.22.1"
     asserts:
       - failedTemplate:
-          errorPattern: "requires Radar 1.23.0 or later, but image.tag pins 1.22.1"
+          errorPattern: "requires Radar 1.23.2 or later, but image.tag pins 1.22.1"
 
-  - it: accepts a pinned image at 1.23.0 and a non-release tag
+  - it: refuses 1.23.1, released before Radar followed the ceiling
     set:
-      image.tag: "v1.23.0"
+      image.tag: "1.23.1"
+    asserts:
+      - failedTemplate:
+          errorPattern: "requires Radar 1.23.2 or later, but image.tag pins 1.23.1"
+
+  - it: accepts a pinned image at 1.23.2 and a non-release tag
+    set:
+      image.tag: "v1.23.2"
     asserts:
       - notFailedTemplate: {}
 
@@ -489,7 +496,7 @@ tests:
       image.tag: "1.22.0@sha256:0000000000000000000000000000000000000000000000000000000000000000"
     asserts:
       - failedTemplate:
-          errorPattern: "requires Radar 1.23.0 or later, but image.tag pins 1.22.0"
+          errorPattern: "requires Radar 1.23.2 or later, but image.tag pins 1.22.0"
 
   - it: refuses clusterScoped RBAC, webhook and proxy types
     set:
