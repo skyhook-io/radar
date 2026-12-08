@@ -1,0 +1,187 @@
+package gpuadvisory
+
+import (
+	"testing"
+	"time"
+
+	"github.com/skyhook-io/radar/pkg/accelerators"
+)
+
+const liveUID = "uid-live"
+
+var now = time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+func ptr[T any](v T) *T { return &v }
+
+// window returns one sample per ExpectedSampleInterval from the window start
+// to now, all verified, exclusive, on one device, at the given activity.
+func window(activity float64) []Sample {
+	var out []Sample
+	for ts := now.Add(-Window); !ts.After(now); ts = ts.Add(ExpectedSampleInterval) {
+		out = append(out, Sample{
+			Timestamp:               ts,
+			GraphicsActivityPercent: ptr(activity),
+			PodUID:                  liveUID,
+			Provenance:              ProvenanceUIDVerified,
+			SharingMode:             accelerators.SharingExclusive,
+			DeviceUUID:              "GPU-aaaa",
+			Node:                    "gpu-node-1",
+			VRAMUsedBytes:           ptr(int64(40 << 30)),
+		})
+	}
+	return out
+}
+
+// edit applies f to every sample at or after now-ago.
+func edit(samples []Sample, ago time.Duration, f func(*Sample)) []Sample {
+	cut := now.Add(-ago)
+	for i := range samples {
+		if !samples[i].Timestamp.Before(cut) {
+			f(&samples[i])
+		}
+	}
+	return samples
+}
+
+// editBefore applies f to every sample before now-ago.
+func editBefore(samples []Sample, ago time.Duration, f func(*Sample)) []Sample {
+	cut := now.Add(-ago)
+	for i := range samples {
+		if samples[i].Timestamp.Before(cut) {
+			f(&samples[i])
+		}
+	}
+	return samples
+}
+
+func drop(samples []Sample, keep func(Sample) bool) []Sample {
+	var out []Sample
+	for _, s := range samples {
+		if keep(s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func sharing(m accelerators.SharingMode) func(*Sample) {
+	return func(s *Sample) { s.SharingMode = m }
+}
+
+func TestEvaluate(t *testing.T) {
+	tests := []struct {
+		name      string
+		telemetry TelemetryStatus
+		serving   bool
+		samples   []Sample
+		want      Reason
+	}{
+		{name: "fresh measured 0% fires", samples: window(0)},
+		{name: "quiet below threshold fires", samples: window(ActivityThresholdPercent - 0.1)},
+		{name: "short bursts under 5% of samples still fire", samples: edit(window(0), time.Hour, func(s *Sample) { s.GraphicsActivityPercent = ptr(90.0) })},
+		{name: "older samples outside the window are ignored", samples: append(window(0), Sample{
+			Timestamp: now.Add(-Window - time.Hour), GraphicsActivityPercent: ptr(99.0), PodUID: "uid-old",
+			Provenance: ProvenanceUIDVerified, SharingMode: accelerators.SharingTimeSliced,
+		})},
+
+		{name: "prometheus unavailable", telemetry: TelemetryPrometheusUnavailable, samples: window(0), want: ReasonPrometheusUnavailable},
+		{name: "query failed", telemetry: TelemetryQueryFailed, samples: window(0), want: ReasonQueryFailed},
+		{name: "access denied", telemetry: TelemetryAccessDenied, samples: window(0), want: ReasonAccessDenied},
+		{name: "scope unprovable", telemetry: TelemetryScopeUnprovable, samples: window(0), want: ReasonScopeUnprovable},
+		{name: "exporter absent", telemetry: TelemetryExporterAbsent, samples: window(0), want: ReasonExporterAbsent},
+		{name: "no series for target", telemetry: TelemetryNoSeriesForTarget, samples: window(0), want: ReasonNoSeriesForTarget},
+
+		{name: "serving workload", serving: true, samples: window(0), want: ReasonServing},
+
+		{name: "MIG mode", samples: edit(window(0), Window, sharing(accelerators.SharingMIG)), want: ReasonMIG},
+		{name: "MIG slice labels on an otherwise exclusive reading", samples: edit(window(0), Window, func(s *Sample) { s.MIG = true }), want: ReasonMIG},
+		{name: "time-sliced", samples: edit(window(0), Window, sharing(accelerators.SharingTimeSliced)), want: ReasonTimeSliced},
+		{name: "MPS", samples: edit(window(0), Window, sharing(accelerators.SharingMPS)), want: ReasonMPS},
+		{name: "HAMi", samples: edit(window(0), Window, sharing(accelerators.SharingHAMi)), want: ReasonHAMi},
+		{name: "DRA", samples: edit(window(0), Window, sharing(accelerators.SharingDRA)), want: ReasonDRA},
+		{name: "unknown sharing", samples: edit(window(0), Window, sharing(accelerators.SharingUnknown)), want: ReasonSharingUnknown},
+		{name: "missing sharing mode", samples: edit(window(0), Window, sharing("")), want: ReasonSharingUnknown},
+
+		{name: "no pod_uid on samples", samples: edit(window(0), Window, func(s *Sample) { s.PodUID = ""; s.Provenance = ProvenanceNameMatched }), want: ReasonNoPodUID},
+		{name: "name-matched attribution", samples: edit(window(0), Window, func(s *Sample) { s.Provenance = ProvenanceNameMatched }), want: ReasonNameMatched},
+		{name: "device-only attribution", samples: edit(window(0), Window, func(s *Sample) { s.Provenance = ProvenanceDeviceOnly }), want: ReasonDeviceOnly},
+		{name: "pod_uid lost mid-window", samples: editBefore(window(0), 2*time.Hour, func(s *Sample) { s.PodUID = "" }), want: ReasonNoPodUID},
+		{name: "latest pod_uid is not the live Pod", samples: edit(window(0), Window, func(s *Sample) { s.PodUID = "uid-other" }), want: ReasonPodRecreated},
+
+		{name: "Pod recreated mid-window", samples: editBefore(window(0), 3*time.Hour, func(s *Sample) { s.PodUID = "uid-previous" }), want: ReasonPodRecreated},
+		{name: "migrated to another device", samples: editBefore(window(0), 3*time.Hour, func(s *Sample) { s.DeviceUUID = "GPU-bbbb" }), want: ReasonMigrated},
+		{name: "migrated to another node", samples: editBefore(window(0), 3*time.Hour, func(s *Sample) { s.Node = "gpu-node-2" }), want: ReasonMigrated},
+		{name: "sharing changed mid-window", samples: editBefore(window(0), 3*time.Hour, sharing(accelerators.SharingTimeSliced)), want: ReasonSharingChanged},
+		{name: "MIG turned off mid-window", samples: editBefore(window(0), 3*time.Hour, func(s *Sample) { s.MIG = true }), want: ReasonSharingChanged},
+		{name: "reset just inside the gap tolerance still fires", samples: editBefore(window(0), Window-MaxSampleGap, func(s *Sample) { s.PodUID = "uid-previous" })},
+
+		{name: "window too short (young Pod)", samples: drop(window(0), func(s Sample) bool { return s.Timestamp.After(now.Add(-6 * time.Hour)) }), want: ReasonWindowIncomplete},
+		{name: "no samples", samples: nil, want: ReasonWindowIncomplete},
+		{name: "all values missing", samples: edit(window(0), Window, func(s *Sample) { s.GraphicsActivityPercent = nil }), want: ReasonWindowIncomplete},
+		{name: "sample gap larger than the maximum", samples: drop(window(0), func(s Sample) bool {
+			return s.Timestamp.Before(now.Add(-5*time.Hour)) || s.Timestamp.After(now.Add(-5*time.Hour+MaxSampleGap+time.Minute))
+		}), want: ReasonSampleGap},
+		{name: "missing values are a gap, not 0%", samples: edit(window(0), 5*time.Hour, func(s *Sample) {
+			if s.Timestamp.Before(now.Add(-4 * time.Hour)) {
+				s.GraphicsActivityPercent = nil
+			}
+		}), want: ReasonSampleGap},
+		{name: "gap at the maximum is tolerated", samples: drop(window(0), func(s Sample) bool {
+			return !s.Timestamp.After(now.Add(-5*time.Hour)) || !s.Timestamp.Before(now.Add(-5*time.Hour+MaxSampleGap))
+		})},
+		{name: "stale data", samples: drop(window(0), func(s Sample) bool { return s.Timestamp.Before(now.Add(-MaxSampleAge - time.Minute)) }), want: ReasonStale},
+
+		{name: "activity at threshold", samples: window(ActivityThresholdPercent), want: ReasonActive},
+		{name: "busy GPU", samples: window(80), want: ReasonActive},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			telemetry := tt.telemetry
+			if telemetry == "" {
+				telemetry = TelemetryAvailable
+			}
+			got := Evaluate(Input{Now: now, Telemetry: telemetry, LivePodUID: liveUID, Serving: tt.serving, Samples: tt.samples})
+			if got.Reason != tt.want || got.Fire != (tt.want == "") {
+				t.Fatalf("got fire=%v reason=%q, want reason %q", got.Fire, got.Reason, tt.want)
+			}
+		})
+	}
+}
+
+func TestEvaluateFireFacts(t *testing.T) {
+	samples := window(1)
+	samples = edit(samples, 2*time.Hour, func(s *Sample) { s.GraphicsActivityPercent = ptr(3.0) })
+	got := Evaluate(Input{Now: now, Telemetry: TelemetryAvailable, LivePodUID: liveUID, Samples: samples})
+	if !got.Fire {
+		t.Fatalf("want fire, got %q", got.Reason)
+	}
+	if !got.WindowStart.Equal(now.Add(-Window)) || !got.WindowEnd.Equal(now) {
+		t.Errorf("window = %v..%v", got.WindowStart, got.WindowEnd)
+	}
+	if got.P50Percent != 1 || got.P95Percent != 3 {
+		t.Errorf("p50=%v p95=%v, want 1 and 3", got.P50Percent, got.P95Percent)
+	}
+	if got.VRAMUsedBytes == nil || *got.VRAMUsedBytes != 40<<30 {
+		t.Errorf("vram = %v", got.VRAMUsedBytes)
+	}
+}
+
+func TestEvaluateUnsortedSamples(t *testing.T) {
+	samples := window(0)
+	for i, j := 0, len(samples)-1; i < j; i, j = i+1, j-1 {
+		samples[i], samples[j] = samples[j], samples[i]
+	}
+	if got := Evaluate(Input{Now: now, Telemetry: TelemetryAvailable, LivePodUID: liveUID, Samples: samples}); !got.Fire {
+		t.Fatalf("want fire, got %q", got.Reason)
+	}
+}
+
+func TestConstants(t *testing.T) {
+	if Window != 24*time.Hour || ExpectedSampleInterval != time.Minute || MaxSampleGap != 10*time.Minute ||
+		MaxSampleAge != 5*time.Minute || ActivityThresholdPercent != 5 {
+		t.Fatal("advisory defaults changed; update docs and callers deliberately")
+	}
+	if !(ExpectedSampleInterval <= MaxSampleAge && MaxSampleAge <= MaxSampleGap && MaxSampleGap < Window) {
+		t.Fatal("sampling constants must satisfy interval <= max age <= max gap < window")
+	}
+}

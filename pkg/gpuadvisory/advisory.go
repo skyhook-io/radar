@@ -1,0 +1,291 @@
+// Package gpuadvisory decides whether one Pod's GPU has been compute-quiet over
+// a sustained window. It judges compute activity only: GPU memory in use is
+// passed through when collected but never decides the outcome. It is a pure
+// function over readings the caller has already collected; it never queries
+// Prometheus or the cluster.
+//
+// The advisory fires only on evidence strong enough to show a user: one live
+// Pod, verified by pod_uid, alone on a whole physical GPU, measured
+// continuously and freshly for the full window. Anything less returns a single
+// suppression reason instead, so a missing or ambiguous reading is never shown
+// as a quiet GPU.
+package gpuadvisory
+
+import (
+	"math"
+	"slices"
+	"time"
+
+	"github.com/skyhook-io/radar/pkg/accelerators"
+)
+
+const (
+	// Window is how long the Pod must stay compute-quiet before the advisory
+	// fires. One day spans a full daily cycle (nightly jobs, working hours)
+	// while still catching an idle notebook or dev Pod before it has held the
+	// GPU for a week.
+	Window = 24 * time.Hour
+
+	// ExpectedSampleInterval is the step callers should query the window at.
+	// It sits well inside Prometheus's default 5m lookback, so a missing step
+	// means the exporter really reported nothing for minutes.
+	ExpectedSampleInterval = time.Minute
+
+	// MaxSampleGap is the largest tolerated gap between consecutive measured
+	// samples, and between the window start and the first sample. It absorbs
+	// an exporter restart or a few failed scrapes, not an outage.
+	MaxSampleGap = 10 * time.Minute
+
+	// MaxSampleAge is how old the latest measured sample may be at evaluation
+	// time. It matches the telemetry engine's own freshness bound.
+	MaxSampleAge = 5 * time.Minute
+
+	// ActivityThresholdPercent is the graphics-engine activity (DCGM
+	// GR_ENGINE_ACTIVE, or GPU_UTIL where profiling metrics are absent) that
+	// the window's p95 must stay strictly below. Any real training or
+	// inference loop holds this far above 5%; an idle CUDA context reads 0%.
+	// Using p95 tolerates short bursts, such as running one notebook cell.
+	ActivityThresholdPercent = 5.0
+)
+
+// TelemetryStatus is the telemetry engine's read state for the target, using
+// the engine's names.
+type TelemetryStatus string
+
+const (
+	TelemetryAvailable             TelemetryStatus = "available"
+	TelemetryPrometheusUnavailable TelemetryStatus = "prometheus_unavailable"
+	TelemetryQueryFailed           TelemetryStatus = "query_failed"
+	TelemetryAccessDenied          TelemetryStatus = "access_denied"
+	TelemetryScopeUnprovable       TelemetryStatus = "scope_unprovable"
+	TelemetryExporterAbsent        TelemetryStatus = "exporter_absent"
+	TelemetryNoSeriesForTarget     TelemetryStatus = "no_series_for_target"
+)
+
+// Provenance is how a sample was attributed to a Pod, using the telemetry
+// engine's names.
+type Provenance string
+
+const (
+	ProvenanceUIDVerified Provenance = "uid_verified"
+	ProvenanceNameMatched Provenance = "name_matched"
+	ProvenanceDeviceOnly  Provenance = "device_only"
+)
+
+// Sample is one timestamped reading on the device attributed to the Pod.
+type Sample struct {
+	Timestamp time.Time
+	// GraphicsActivityPercent is graphics-engine activity (0–100). Nil means
+	// not measured, which is never treated as 0%.
+	GraphicsActivityPercent *float64
+	// PodUID is the sample's pod_uid label; empty when the exporter does not
+	// emit it.
+	PodUID      string
+	Provenance  Provenance
+	SharingMode accelerators.SharingMode
+	MIG         bool
+	DeviceUUID  string
+	Node        string
+	// VRAMUsedBytes is framebuffer used, when collected.
+	VRAMUsedBytes *int64
+}
+
+// Input is everything the decision needs for one Pod.
+type Input struct {
+	Now        time.Time
+	Telemetry  TelemetryStatus
+	LivePodUID string
+	// Serving marks inference servers, which legitimately hold a model in
+	// VRAM while waiting for requests. Detecting them is the caller's job.
+	Serving bool
+	Samples []Sample
+}
+
+// Reason is why the advisory did not fire.
+type Reason string
+
+const (
+	ReasonPrometheusUnavailable Reason = Reason(TelemetryPrometheusUnavailable)
+	ReasonQueryFailed           Reason = Reason(TelemetryQueryFailed)
+	ReasonAccessDenied          Reason = Reason(TelemetryAccessDenied)
+	ReasonScopeUnprovable       Reason = Reason(TelemetryScopeUnprovable)
+	ReasonExporterAbsent        Reason = Reason(TelemetryExporterAbsent)
+	ReasonNoSeriesForTarget     Reason = Reason(TelemetryNoSeriesForTarget)
+
+	ReasonServing Reason = "serving"
+	ReasonStale   Reason = "stale"
+
+	ReasonMIG            Reason = "mig"
+	ReasonTimeSliced     Reason = "time_sliced"
+	ReasonMPS            Reason = "mps"
+	ReasonHAMi           Reason = "hami"
+	ReasonDRA            Reason = "dra"
+	ReasonSharingUnknown Reason = "sharing_unknown"
+
+	// ReasonNoPodUID means samples carry no pod_uid label at all, which
+	// dcgm-exporter emits only with --kubernetes-enable-pod-uid.
+	ReasonNoPodUID    Reason = "no_pod_uid"
+	ReasonNameMatched Reason = "name_matched"
+	ReasonDeviceOnly  Reason = "device_only"
+
+	ReasonPodRecreated   Reason = "pod_recreated"
+	ReasonMigrated       Reason = "migrated"
+	ReasonSharingChanged Reason = "sharing_changed"
+
+	ReasonWindowIncomplete Reason = "window_incomplete"
+	ReasonSampleGap        Reason = "sample_gap"
+	ReasonActive           Reason = "activity_above_threshold"
+)
+
+// Decision is the outcome: Fire with the facts behind it, or one Reason.
+type Decision struct {
+	Fire   bool
+	Reason Reason
+
+	// Set only when Fire.
+	WindowStart time.Time
+	WindowEnd   time.Time
+	P50Percent  float64
+	P95Percent  float64
+	// VRAMUsedBytes is the latest sample's framebuffer used, when collected.
+	VRAMUsedBytes *int64
+}
+
+// Evaluate decides the advisory for one Pod.
+func Evaluate(in Input) Decision {
+	if in.Telemetry != TelemetryAvailable {
+		return suppress(Reason(in.Telemetry))
+	}
+	if in.Serving {
+		return suppress(ReasonServing)
+	}
+
+	windowStart := in.Now.Add(-Window)
+	var samples []Sample
+	for _, s := range in.Samples {
+		if s.GraphicsActivityPercent != nil && !s.Timestamp.Before(windowStart) && !s.Timestamp.After(in.Now) {
+			samples = append(samples, s)
+		}
+	}
+	if len(samples) == 0 {
+		return suppress(ReasonWindowIncomplete)
+	}
+	slices.SortFunc(samples, func(a, b Sample) int { return a.Timestamp.Compare(b.Timestamp) })
+
+	latest := samples[len(samples)-1]
+	if in.Now.Sub(latest.Timestamp) > MaxSampleAge {
+		return suppress(ReasonStale)
+	}
+	if r := sharingReason(latest); r != "" {
+		return suppress(r)
+	}
+	if r := attributionReason(latest, in.LivePodUID); r != "" {
+		return suppress(r)
+	}
+
+	start := len(samples) - 1
+	var breakReason Reason
+	for start > 0 {
+		prev := samples[start-1]
+		if breakReason = segmentBreak(prev, latest, in.LivePodUID); breakReason != "" {
+			break
+		}
+		start--
+	}
+	segment := samples[start:]
+
+	if segment[0].Timestamp.Sub(windowStart) > MaxSampleGap {
+		if breakReason != "" {
+			return suppress(breakReason)
+		}
+		return suppress(ReasonWindowIncomplete)
+	}
+	for i := 1; i < len(segment); i++ {
+		if segment[i].Timestamp.Sub(segment[i-1].Timestamp) > MaxSampleGap {
+			return suppress(ReasonSampleGap)
+		}
+	}
+
+	values := make([]float64, len(segment))
+	for i, s := range segment {
+		values[i] = *s.GraphicsActivityPercent
+	}
+	slices.Sort(values)
+	p95 := percentile(values, 0.95)
+	if p95 >= ActivityThresholdPercent {
+		return suppress(ReasonActive)
+	}
+	return Decision{
+		Fire:          true,
+		WindowStart:   segment[0].Timestamp,
+		WindowEnd:     latest.Timestamp,
+		P50Percent:    percentile(values, 0.50),
+		P95Percent:    p95,
+		VRAMUsedBytes: latest.VRAMUsedBytes,
+	}
+}
+
+func suppress(r Reason) Decision {
+	return Decision{Reason: r}
+}
+
+// sharingReason accepts only an exclusive whole GPU. DRA is refused because a
+// ResourceClaim can be shared by several Pods and the NVIDIA DRA driver can
+// time-slice or MPS-share a device through opaque claim config, neither of
+// which the telemetry shows.
+func sharingReason(s Sample) Reason {
+	if s.MIG {
+		return ReasonMIG
+	}
+	switch s.SharingMode {
+	case accelerators.SharingExclusive:
+		return ""
+	case accelerators.SharingMIG:
+		return ReasonMIG
+	case accelerators.SharingTimeSliced:
+		return ReasonTimeSliced
+	case accelerators.SharingMPS:
+		return ReasonMPS
+	case accelerators.SharingHAMi:
+		return ReasonHAMi
+	case accelerators.SharingDRA:
+		return ReasonDRA
+	default:
+		return ReasonSharingUnknown
+	}
+}
+
+func attributionReason(s Sample, livePodUID string) Reason {
+	switch {
+	case s.PodUID == "":
+		return ReasonNoPodUID
+	case s.Provenance == ProvenanceNameMatched:
+		return ReasonNameMatched
+	case s.Provenance != ProvenanceUIDVerified:
+		return ReasonDeviceOnly
+	case s.PodUID != livePodUID:
+		return ReasonPodRecreated
+	}
+	return ""
+}
+
+// segmentBreak reports why prev cannot extend the continuous segment that ends
+// at latest.
+func segmentBreak(prev, latest Sample, livePodUID string) Reason {
+	if r := attributionReason(prev, livePodUID); r != "" {
+		return r
+	}
+	if prev.DeviceUUID != latest.DeviceUUID || prev.Node != latest.Node {
+		return ReasonMigrated
+	}
+	if prev.SharingMode != latest.SharingMode || prev.MIG != latest.MIG {
+		return ReasonSharingChanged
+	}
+	return ""
+}
+
+// percentile uses the nearest-rank method on ascending values.
+func percentile(sorted []float64, p float64) float64 {
+	rank := int(math.Ceil(p * float64(len(sorted))))
+	return sorted[max(rank, 1)-1]
+}
