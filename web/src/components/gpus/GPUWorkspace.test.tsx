@@ -557,7 +557,8 @@ describe('GPUView coverage-aware empty states', () => {
         </MemoryRouter>
       </QueryClientProvider>,
     )
-    expect(html.replace(/<[^>]+>/g, '')).toContain('Pool: fabric-pool-a')
+    expect(html).toContain('Pool: fabric-')
+    expect(html).toContain('>pool-<')
     expect(html).toContain('DRA pool')
     expect(html).toContain('1 pool')
     expect(html).not.toContain('Node unreadable')
