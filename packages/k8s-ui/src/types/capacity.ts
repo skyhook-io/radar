@@ -641,7 +641,10 @@ export interface CapacityKueueAdmissionOverview {
 /**
  * Slim count-only Kueue summary on Capacity Demand. Always cluster-wide (scoped
  * only by the caller's namespace/RBAC visibility): independent of Demand's
- * `pool`, `state`, `owner`, and `pod` filters. Omitted on non-Kueue clusters.
+ * `pool`, `state`, `owner`, and `pod` filters and populated even when Karpenter
+ * is not detected. Note that `/api/capacity/demand` still enforces Capacity's
+ * cluster-wide NodePool RBAC gate (returning 403 when NodePools exist and the
+ * caller is denied). Omitted on non-Kueue clusters.
  */
 export interface CapacityKueueAdmissionDemandSummary {
   /** Certainty of `awaitingCount`: `exact`, `lower_bound`, or `unknown` (when `workloadsError` is set). */
@@ -769,6 +772,7 @@ export interface CapacityDemandGroup {
 export interface CapacityDemandResponse extends CapacityResponseMeta {
   state: CapacityIntegrationState;
   summary?: CapacityDemandSummary;
+  /** Slim cluster-wide Kueue awaiting-count summary (independent of Demand filters; populated even when `state === "not_detected"`). `/api/capacity/demand` still enforces Capacity's NodePool RBAC gate (403 when NodePools exist and the caller is denied). */
   kueueAdmission?: CapacityKueueAdmissionDemandSummary;
   items: CapacityDemandGroup[];
   page: CapacityPageInfo;

@@ -362,23 +362,29 @@ describe("KueueAdmissionCard", () => {
     container.remove();
   });
 
-  it("renders non-existent LocalQueues as plain text rather than broken drawer links", () => {
+  it("renders non-existent LocalQueues as plain text while keeping observed LocalQueues clickable even under stale local_queue_missing", () => {
     const overview = sampleOverview({
       awaiting: {
         certainty: "exact",
-        count: 1,
+        count: 2,
         quotaReservedCount: 0,
         byReason: [
           {
             state: "local_queue_missing",
             attention: "action_needed",
-            count: 1,
-            queues: [refId("LocalQueue", "typo-lq", "team-a")],
-            queuesMeta: { total: 1, returned: 1, truncated: false },
+            count: 2,
+            queues: [
+              // Absent LocalQueue: neither uid nor apiVersion populated.
+              { ref: { group: "kueue.x-k8s.io", kind: "LocalQueue", namespace: "team-a", name: "typo-lq" } },
+              // Newly created LocalQueue already observed in Radar's inventory
+              // while Kueue's local_queue_missing verdict is still reconciling.
+              refId("LocalQueue", "reconciling-lq", "team-a"),
+            ],
+            queuesMeta: { total: 2, returned: 2, truncated: false },
           },
         ],
         workloads: [],
-        workloadsMeta: { total: 1, returned: 0, truncated: true },
+        workloadsMeta: { total: 2, returned: 0, truncated: true },
       },
     });
     const container = document.createElement("div");
@@ -391,10 +397,15 @@ describe("KueueAdmissionCard", () => {
     });
 
     expect(container.textContent).toContain("team-a/typo-lq");
-    const lqButton = Array.from(container.querySelectorAll("button")).find(
+    const typoButton = Array.from(container.querySelectorAll("button")).find(
       (b) => b.textContent?.includes("typo-lq"),
     );
-    expect(lqButton).toBeUndefined();
+    expect(typoButton).toBeUndefined();
+
+    const observedButton = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent?.includes("reconciling-lq"),
+    );
+    expect(observedButton).toBeTruthy();
 
     act(() => {
       root.unmount();

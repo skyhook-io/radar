@@ -200,10 +200,11 @@ function ResourceLinkButton({
 
 /**
  * Returns true when a LocalQueue reference was disproved to exist — either via
- * Kueue's own `local_queue_missing` classification or because LocalQueues in
- * that namespace were read completely and the queue was absent (so neither
- * `uid` nor `apiVersion` was populated). Keeps links clickable whenever
- * LocalQueues were unread or the queue was observed to exist.
+ * Kueue's own `local_queue_missing` classification (when the queue is not
+ * observed in Radar's inventory) or because LocalQueues in that namespace were
+ * read completely and the queue was absent (so neither `uid` nor `apiVersion`
+ * was populated). Observed LocalQueue identity always beats a stale
+ * `local_queue_missing` verdict while Kueue finishes reconciling.
  */
 function isLocalQueueConfirmedMissing(
   queue: CapacityResourceIdentity,
@@ -211,8 +212,8 @@ function isLocalQueueConfirmedMissing(
   state?: string,
 ): boolean {
   if (queue.ref.kind !== "LocalQueue") return false;
-  if (state === "local_queue_missing") return true;
   if (queue.uid || queue.apiVersion) return false;
+  if (state === "local_queue_missing") return true;
   if (overview.localQueuesError) return false;
   const unresolved = overview.submissionUnresolved;
   if (unresolved) {

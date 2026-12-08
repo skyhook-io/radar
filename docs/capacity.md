@@ -50,7 +50,7 @@ Filterable by state, by pool ("how does observed demand evaluate against this po
 
 Evaluations cover Karpenter NodePools only: `blocked` means no NodePool can take the demand, not that no node can — on mixed clusters, capacity Karpenter doesn't manage may still satisfy it.
 
-On clusters with Kueue, `/api/capacity/demand` also attaches a lightweight cluster-wide `kueueAdmission` summary (`certainty`, `workloadsCoverage` / `workloadsError`, and `awaitingCount`), even when Karpenter is absent or NodePools are denied. It is always independent of Demand's `pool`, `state`, `owner`, and `pod` filters and surfaces a notice whenever Workloads are awaiting Kueue admission, Workload coverage is partial (even at observed zero), or Workloads could not be read, linking back to Capacity overview.
+On clusters with Kueue, `/api/capacity/demand` also attaches a lightweight cluster-wide `kueueAdmission` summary (`certainty`, `workloadsCoverage` / `workloadsError`, and `awaitingCount`), even when Karpenter is not detected (note that `/api/capacity/demand` still enforces Capacity's cluster-wide NodePool RBAC gate, returning `403` when NodePools exist and the caller cannot list them). It is always independent of Demand's `pool`, `state`, `owner`, and `pod` filters and surfaces a notice whenever Workloads are awaiting Kueue admission, Workload coverage is partial (even at observed zero), or Workloads could not be read, linking back to Capacity overview.
 
 ### Activity
 

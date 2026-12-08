@@ -69,8 +69,11 @@ type KueueAdmissionOverview struct {
 // transferring Overview's full Workload/Pod join.
 //
 // Always cluster-wide (scoped only by the caller's namespace/RBAC visibility):
-// independent of Demand's pool, state, owner, and pod query filters. Omitted
-// (nil on DemandResponse) on non-Kueue clusters.
+// independent of Demand's pool, state, owner, and pod query filters, and
+// populated even when Karpenter is not detected. The /api/capacity/demand
+// endpoint still enforces Capacity's cluster-wide NodePool RBAC gate (403 when
+// NodePools exist and the caller is denied). Omitted (nil on DemandResponse) on
+// non-Kueue clusters.
 type KueueAdmissionDemandSummary struct {
 	// Certainty of AwaitingCount: "exact" when all cluster namespaces were read
 	// without narrowing, "lower_bound" under partial/narrowed coverage, and

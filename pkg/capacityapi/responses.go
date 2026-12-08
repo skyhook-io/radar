@@ -141,8 +141,13 @@ func NewMemberListResponse(generatedAt time.Time) MemberListResponse {
 
 type DemandResponse struct {
 	ResponseMeta
-	State          IntegrationState             `json:"state"`
-	Summary        *DemandSummary               `json:"summary,omitempty"`
+	State   IntegrationState `json:"state"`
+	Summary *DemandSummary   `json:"summary,omitempty"`
+	// KueueAdmission is the slim cluster-wide Kueue awaiting-count summary,
+	// independent of Demand's pool/state/owner/pod filters and populated even
+	// when Karpenter is not detected. Note that /api/capacity/demand still
+	// enforces Capacity's cluster-wide NodePool RBAC gate (returning 403 when
+	// NodePools exist on the cluster and the caller cannot list them).
 	KueueAdmission *KueueAdmissionDemandSummary `json:"kueueAdmission,omitempty"`
 	Items          []DemandGroup                `json:"items"`
 	Page           PageInfo                     `json:"page"`

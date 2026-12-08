@@ -2509,6 +2509,32 @@ describe("CapacityView demand", () => {
     );
     expect(html).toContain("Inspect Kueue admission on Capacity overview");
   });
+
+  it("renders the Kueue notice on Demand even when Karpenter is not detected", () => {
+    const html = renderCapacity("/capacity/demand", (client) =>
+      client.setQueryData(
+        ["capacity", "demand", 25, undefined, undefined, undefined, undefined, undefined],
+        demandResponse({
+          state: "not_detected",
+          summary: undefined,
+          items: [],
+          kueueAdmission: {
+            certainty: "exact",
+            workloadsCoverage: {
+              status: "complete",
+              scope: { type: "all_namespaces" },
+              read: { type: "all_namespaces" },
+              gaps: [],
+            },
+            awaitingCount: 4,
+          },
+        }),
+      ),
+    ).replaceAll("<!-- -->", "");
+    expect(html).toContain("4 Workloads are awaiting Kueue admission");
+    expect(html).toContain("Inspect Kueue admission on Capacity overview");
+    expect(html).toContain("Karpenter not detected");
+  });
 });
 
 describe("CapacityView activity", () => {
