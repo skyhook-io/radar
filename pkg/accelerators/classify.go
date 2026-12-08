@@ -39,6 +39,7 @@ type NodeAcceleratorEntry struct {
 	MIGProfile    string
 	ResourceKey   string
 	Unit          Unit
+	Capacity      int64
 	Allocatable   int64
 }
 
@@ -162,6 +163,7 @@ func classifyNodeKey(node *corev1.Node, key string) NodeAcceleratorEntry {
 		MIGProfile:    migProfile,
 		ResourceKey:   key,
 		Unit:          unit,
+		Capacity:      capVal,
 		Allocatable:   alloc,
 	}
 }

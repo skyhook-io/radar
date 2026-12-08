@@ -149,7 +149,7 @@ func BuildKueueAdmissionDemandSummary(input KueueAdmissionInput) capacityapi.Kue
 		if !ok || classified.Variant || classified.Deleting || classified.Phase == resourcecontext.KueuePhaseFinished {
 			continue
 		}
-		if classified.AwaitingAdmission() && !isKueueAdmissionCheckRejected(classified.Admission) {
+		if classified.ActivelyAwaitingAdmission() {
 			count++
 		}
 	}

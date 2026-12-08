@@ -40,6 +40,7 @@ const sampleWorkspace: GPUWorkspaceResponse = {
       nodes: { value: 2, certainty: 'exact' },
       allocatable: { value: 8, certainty: 'exact' },
       requested: { value: 6, certainty: 'exact' },
+      unallocated: { value: 2, certainty: 'exact' },
       attentionCount: 1,
     },
     {
@@ -91,6 +92,8 @@ const sampleWorkspace: GPUWorkspaceResponse = {
   workloadAttentionCount: 0,
   waiting: {
     unscheduledGpuPods: { value: 2, certainty: 'exact' },
+    unscheduledGpuRequests: { value: 4, certainty: 'exact' },
+    kueueAwaitingWorkloads: { value: 3, certainty: 'exact' },
   },
   telemetry: {
     state: 'prometheus_unavailable',
@@ -101,10 +104,45 @@ const sampleWorkspace: GPUWorkspaceResponse = {
     lowerBound: false,
     selectedNamespaces: [],
   },
+  holders: {
+    byWorkload: [
+      {
+        ref: { kind: 'Deployment', group: 'apps', namespace: 'ml', name: 'llama3-finetune' },
+        pods: 2,
+        wholeGpus: 4,
+        primaryProduct: 'NVIDIA A100 80GB',
+      },
+      {
+        ref: { kind: 'StatefulSet', group: 'apps', namespace: 'inference', name: 'vllm-chat' },
+        pods: 1,
+        wholeGpus: 2,
+        primaryProduct: 'NVIDIA A100 80GB',
+      },
+    ],
+    totalWorkloads: 2,
+    byNamespace: [
+      {
+        namespace: 'ml',
+        workloads: 1,
+        pods: 2,
+        wholeGpus: 4,
+        primaryProduct: 'NVIDIA A100 80GB',
+      },
+      {
+        namespace: 'inference',
+        workloads: 1,
+        pods: 1,
+        wholeGpus: 2,
+        primaryProduct: 'NVIDIA A100 80GB',
+      },
+    ],
+    totalNamespaces: 2,
+    lowerBound: false,
+  },
 }
 
 describe('GPUOverview', () => {
-  it('renders unit-honest accelerator classes, separates other accelerators, and links to Capacity', () => {
+  it('renders headline summary, fixed-scale class bars, own-units separation, inline attention, and bound holders', () => {
     const html = renderToStaticMarkup(
       <MemoryRouter initialEntries={['/gpus']}>
         <GPUOverview
@@ -118,21 +156,139 @@ describe('GPUOverview', () => {
         />
       </MemoryRouter>,
     )
-    expect(html).toContain('Accelerator classes')
+    expect(html).toContain('8 whole GPUs')
+    expect(html).toContain('6 requested')
+    expect(html).toContain('2 unallocated')
+    expect(html).toContain('4 GPU requests pending')
     expect(html).toContain('NVIDIA A100 80GB')
+    expect(html).toContain('width:75%')
+    expect(html).toContain('1 issue')
+    expect(html).toContain('In their own units')
     expect(html).toContain('NVIDIA L4')
     expect(html).toContain('Time-sliced 4×')
-    expect(html).toContain('Other accelerators (not counted as GPUs)')
     expect(html).toContain('AWS Neuron')
     expect(html).toContain('Neuron devices')
+    expect(html).not.toContain('partitioned/shared')
     expect(html).toContain('Needs attention')
     expect(html).toContain('+5 more in Issues')
-    expect(html).toContain('Open in Capacity')
+    expect(html).toContain('3 GPU workloads awaiting Kueue')
+    expect(html).toContain('Who holds GPUs')
+    expect(html).toContain('llama3-finetune')
+    expect(html).toContain('4 × A100 80GB')
     expect(html).toContain('GPU activity:')
+    expect(html).toContain('Set up')
     expect(html).not.toContain('Coming Soon')
   })
 
-  it('degrades gracefully when list nodes is denied and links to Workloads instead of Capacity', () => {
+  it('keeps identical percentage bars equal across classes, renders neutral not-allocatable badge, and renders folded pod metadata', () => {
+    const multiClass: GPUWorkspaceResponse = {
+      ...sampleWorkspace,
+      classes: [
+        {
+          id: 'h100',
+          family: 'gpu',
+          vendor: 'NVIDIA',
+          product: 'NVIDIA H100',
+          sharing: 'exclusive',
+          resourceKey: 'nvidia.com/gpu',
+          unit: 'gpu',
+          unitLabel: 'GPUs',
+          nodes: { value: 4, certainty: 'exact' },
+          allocatable: { value: 32, certainty: 'exact' },
+          requested: { value: 28, certainty: 'exact' },
+          notAllocatable: 2,
+          attentionCount: 2,
+        },
+        {
+          id: 'a100',
+          family: 'gpu',
+          vendor: 'NVIDIA',
+          product: 'NVIDIA A100',
+          sharing: 'exclusive',
+          resourceKey: 'nvidia.com/gpu',
+          unit: 'gpu',
+          unitLabel: 'GPUs',
+          nodes: { value: 2, certainty: 'exact' },
+          allocatable: { value: 16, certainty: 'exact' },
+          requested: { value: 14, certainty: 'exact' },
+          attentionCount: 0,
+        },
+      ],
+      attention: [
+        {
+          id: 'iss-fold',
+          severity: 'critical',
+          reason: 'Unschedulable',
+          title: 'Insufficient nvidia.com/gpu',
+          message: '0/4 nodes are available: 4 Insufficient nvidia.com/gpu.',
+          kind: 'Deployment',
+          group: 'apps',
+          namespace: 'ml',
+          name: 'llm-inference',
+          category: 'workload',
+          affectedCount: 2,
+          gpuRequested: 4,
+          waitingSince: new Date(Date.now() - 10 * 60_000).toISOString(),
+        },
+      ],
+      attentionTotal: 1,
+    }
+    const html = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={multiClass}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    const widthMatches = html.match(/width:87\.5%/g) ?? []
+    expect(widthMatches.length).toBe(2)
+    expect(html).toContain('2 not allocatable')
+    expect(html).toContain('2 issues')
+    expect(html).toContain('2 pods')
+    expect(html).toContain('4 GPUs requested')
+    expect(html).toContain('waiting ')
+  })
+
+  it('shows pending demand on a zero-supply cluster and qualifies empty states under partial coverage', () => {
+    const zeroSupply: GPUWorkspaceResponse = {
+      ...sampleWorkspace,
+      classes: [],
+      attention: [],
+      attentionTotal: 0,
+      attentionLowerBound: true,
+      holders: {
+        byWorkload: [],
+        totalWorkloads: 0,
+        byNamespace: [],
+        totalNamespaces: 0,
+        lowerBound: true,
+      },
+    }
+    const html = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={zeroSupply}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(html).toContain('4 GPU requests pending')
+    expect(html).toContain('No active GPU issues observed in readable scope.')
+    expect(html).toContain('No bound GPU workloads observed in readable scope')
+  })
+
+  it('degrades gracefully when list nodes is denied and omits fabricated unallocated count', () => {
     const deniedData: GPUWorkspaceResponse = {
       ...sampleWorkspace,
       capacityAccessible: false,
@@ -162,6 +318,7 @@ describe('GPUOverview', () => {
       waiting: {
         unscheduledGpuPods: { value: 1, certainty: 'lower_bound' },
       },
+      holders: undefined,
     }
     const html = renderToStaticMarkup(
       <MemoryRouter initialEntries={['/gpus']}>
@@ -179,8 +336,9 @@ describe('GPUOverview', () => {
     expect(html).toContain('list Nodes')
     expect(html).toContain('Unknown (no Node access)')
     expect(html).toContain('Sharing unknown')
-    expect(html).toContain('View your GPU workloads')
-    expect(html).not.toContain('Open in Capacity')
+    expect(html).toContain('View GPU workloads')
+    expect(html).not.toContain('Queues in Capacity')
+    expect(html).not.toContain('unallocated')
   })
 })
 
@@ -429,7 +587,7 @@ describe('GPUView coverage-aware empty states', () => {
       </MemoryRouter>,
     )
     expect(html).toContain('not enabled yet')
-    expect(html).toContain('live DCGM Exporter GPU utilization is not queried in this view yet')
+    expect(html).not.toContain('>Set up<')
   })
 
   it('does not claim No GPUs detected when DRA ResourceSlices are denied or syncing', () => {

@@ -70,6 +70,8 @@ export interface AcceleratorClass {
   singleNodeName?: string
   allocatable: CountFact
   requested: CountFact
+  unallocated?: CountFact
+  notAllocatable?: number
   attentionCount: number
 }
 
@@ -84,6 +86,9 @@ export interface GPUAttentionItem {
   namespace?: string
   name: string
   category: AttentionCategory
+  affectedCount?: number
+  gpuRequested?: number
+  waitingSince?: string
 }
 
 export interface GPUDeviceRow {
@@ -116,6 +121,39 @@ export interface GPUTelemetryStatus {
 
 export interface GPUWaitingSummary {
   unscheduledGpuPods: CountFact
+  unscheduledGpuRequests?: CountFact
+  kueueAwaitingWorkloads?: CountFact
+}
+
+export interface GPUHolderUnit {
+  unit: AcceleratorUnit
+  unitLabel: string
+  quantity: number
+}
+
+export interface GPUHolderRow {
+  ref: GPUWorkloadRef
+  pods: number
+  wholeGpus: number
+  primaryProduct?: string
+  otherUnits?: GPUHolderUnit[]
+}
+
+export interface GPUNamespaceHolderRow {
+  namespace: string
+  workloads: number
+  pods: number
+  wholeGpus: number
+  primaryProduct?: string
+  otherUnits?: GPUHolderUnit[]
+}
+
+export interface GPUOverviewHolders {
+  byWorkload: GPUHolderRow[]
+  totalWorkloads: number
+  byNamespace: GPUNamespaceHolderRow[]
+  totalNamespaces: number
+  lowerBound: boolean
 }
 
 export interface GPUWorkloadsScopeSummary {
@@ -147,6 +185,7 @@ export interface GPUWorkspaceResponse {
   waiting: GPUWaitingSummary
   telemetry?: GPUTelemetryStatus
   workloadsInScope?: GPUWorkloadsScopeSummary
+  holders?: GPUOverviewHolders
 }
 
 export interface GPUDevicesResponse {

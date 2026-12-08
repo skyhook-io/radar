@@ -2,6 +2,7 @@ package accelerators
 
 import (
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -921,6 +922,141 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		}
 		if model.Waiting.UnscheduledGPUPods.Certainty != CertaintyLowerBound {
 			t.Errorf("syncing ResourceClaims must downgrade waiting.unscheduledGpuPods to lower_bound, got %+v", model.Waiting.UnscheduledGPUPods)
+		}
+	})
+
+	t.Run("notAllocatable, sibling pod attention folding, whole-GPU waiting count, and Kueue awaiting count", func(t *testing.T) {
+		node := makeNode("gpu-1", map[string]string{"nvidia.com/gpu.product": "NVIDIA-A100-SXM4-80GB", "nvidia.com/gpu.count": "8"}, nil, map[string]string{"nvidia.com/gpu": "6"}, true)
+		node.Status.Capacity = corev1.ResourceList{corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("8")}
+
+		t1 := metav1.NewTime(time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC))
+		t2 := metav1.NewTime(time.Date(2026, 12, 8, 10, 5, 0, 0, time.UTC))
+		p1 := makePod("ml", "llm-a", "", corev1.PodPending, map[string]string{"nvidia.com/gpu": "2"})
+		p1.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable", LastTransitionTime: t2}}
+		p2 := makePod("ml", "llm-b", "", corev1.PodPending, map[string]string{"nvidia.com/gpu": "2"})
+		p2.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable", LastTransitionTime: t1}}
+		migPending := makePod("ml", "mig-p", "", corev1.PodPending, map[string]string{"nvidia.com/mig-1g.10gb": "3"})
+
+		kueueAwaiting := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "kueue.x-k8s.io/v1beta2",
+			"kind":       "Workload",
+			"metadata":   map[string]any{"name": "wl-wait", "namespace": "ml"},
+			"spec": map[string]any{
+				"queueName": "gpu-queue",
+				"podSets": []any{map[string]any{
+					"name":  "main",
+					"count": int64(1),
+					"template": map[string]any{
+						"spec": map[string]any{
+							"containers": []any{map[string]any{
+								"name":      "train",
+								"resources": map[string]any{"limits": map[string]any{"nvidia.com/gpu": "4"}},
+							}},
+						},
+					},
+				}},
+			},
+			"status": map[string]any{
+				"conditions": []any{map[string]any{
+					"type":   "QuotaReserved",
+					"status": "False",
+					"reason": "Pending",
+				}},
+			},
+		}}
+		kueueAdmitted := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "kueue.x-k8s.io/v1beta2",
+			"kind":       "Workload",
+			"metadata":   map[string]any{"name": "wl-done", "namespace": "ml"},
+			"spec": map[string]any{
+				"queueName": "gpu-queue",
+				"podSets": []any{map[string]any{
+					"name":  "main",
+					"count": int64(1),
+					"template": map[string]any{
+						"spec": map[string]any{
+							"containers": []any{map[string]any{
+								"name":      "train",
+								"resources": map[string]any{"limits": map[string]any{"nvidia.com/gpu": "4"}},
+							}},
+						},
+					},
+				}},
+			},
+			"status": map[string]any{
+				"conditions": []any{
+					map[string]any{"type": "QuotaReserved", "status": "True", "reason": "QuotaReserved"},
+					map[string]any{"type": "Admitted", "status": "True", "reason": "Admitted"},
+				},
+			},
+		}}
+
+		model := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{node},
+			NodesState:          SourceFull,
+			Pods:                []*corev1.Pod{p1, p2, migPending},
+			PodsState:           SourceFull,
+			KueueWorkloads:      []*unstructured.Unstructured{kueueAwaiting, kueueAdmitted},
+			KueueWorkloadsState: SourceFull,
+			Issues: []AttentionItem{
+				{ID: "shared-llm-unsched", Severity: issuesapi.SeverityCritical, Reason: "Unschedulable", Title: "Insufficient nvidia.com/gpu", Kind: "Pod", Namespace: "ml", Name: "llm-a", OwnerKind: "Deployment", OwnerGroup: "apps", OwnerName: "llm-inference"},
+				{ID: "shared-llm-unsched", Severity: issuesapi.SeverityCritical, Reason: "Unschedulable", Title: "Insufficient nvidia.com/gpu", Kind: "Pod", Namespace: "ml", Name: "llm-b", OwnerKind: "Deployment", OwnerGroup: "apps", OwnerName: "llm-inference"},
+			},
+		})
+		if len(model.Classes) != 1 || model.Classes[0].NotAllocatable != 2 {
+			t.Fatalf("expected notAllocatable=2 (capacity 8 - allocatable 6), got %+v", model.Classes)
+		}
+		if model.Classes[0].Unallocated.Value == nil || *model.Classes[0].Unallocated.Value != 6 || model.Classes[0].Unallocated.Certainty != CertaintyExact {
+			t.Fatalf("expected exact unallocated=6, got %+v", model.Classes[0].Unallocated)
+		}
+		if model.AttentionTotal != 1 || len(model.Attention) != 1 {
+			t.Fatalf("expected 2 sibling Pod issues with shared Radar ID to fold into 1 item, got total=%d len=%d (%+v)", model.AttentionTotal, len(model.Attention), model.Attention)
+		}
+		folded := model.Attention[0]
+		if folded.Kind != "Deployment" || folded.Name != "llm-inference" || folded.AffectedCount != 2 || folded.GPURequested != 4 {
+			t.Errorf("unexpected folded attention item: %+v", folded)
+		}
+		if folded.WaitingSince == nil || !folded.WaitingSince.Equal(t1.Time) {
+			t.Errorf("expected earliest waitingSince %v, got %v", t1.Time, folded.WaitingSince)
+		}
+		if model.DeviceAttentionCount+model.WorkloadAttentionCount != model.AttentionTotal {
+			t.Errorf("attention category counts (%d+%d) != AttentionTotal (%d)", model.DeviceAttentionCount, model.WorkloadAttentionCount, model.AttentionTotal)
+		}
+		if model.Waiting.UnscheduledGPUPods.Value == nil || *model.Waiting.UnscheduledGPUPods.Value != 3 {
+			t.Errorf("expected 3 unscheduled GPU pods, got %+v", model.Waiting.UnscheduledGPUPods)
+		}
+		if model.Waiting.UnscheduledGPURequests.Value == nil || *model.Waiting.UnscheduledGPURequests.Value != 4 {
+			t.Errorf("expected 4 unscheduled GPU requests (excluding MIG slices), got %+v", model.Waiting.UnscheduledGPURequests)
+		}
+		if model.Waiting.KueueAwaitingWorkloads == nil || model.Waiting.KueueAwaitingWorkloads.Value == nil || *model.Waiting.KueueAwaitingWorkloads.Value != 1 {
+			t.Errorf("expected 1 Kueue awaiting GPU workload, got %+v", model.Waiting.KueueAwaitingWorkloads)
+		}
+	})
+
+	t.Run("node-level unallocated survives over-requested faulted sibling node and claims denial marks attention lower bound", func(t *testing.T) {
+		faulted := makeNode("gpu-fault", map[string]string{"nvidia.com/gpu.product": "NVIDIA-A100", "nvidia.com/gpu.count": "4"}, nil, map[string]string{"nvidia.com/gpu": "0"}, true)
+		faulted.Status.Capacity = corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("4")}
+		healthy := makeNode("gpu-ok", map[string]string{"nvidia.com/gpu.product": "NVIDIA-A100", "nvidia.com/gpu.count": "4"}, nil, map[string]string{"nvidia.com/gpu": "4"}, true)
+		healthy.Status.Capacity = corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("4")}
+		pFault := makePod("ml", "bound-fault", "gpu-fault", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "2"})
+		pHealthy := makePod("ml", "bound-ok", "gpu-ok", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "2"})
+
+		model := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{faulted, healthy},
+			NodesState:          SourceFull,
+			Pods:                []*corev1.Pod{pFault, pHealthy},
+			PodsState:           SourceFull,
+			ResourceClaimsState: SourceDenied,
+		})
+		if len(model.Classes) != 1 {
+			t.Fatalf("expected 1 merged A100 class, got %+v", model.Classes)
+		}
+		// Total allocatable=4, total requested=4, yet healthy node still has 2 genuinely unallocated GPUs.
+		if model.Classes[0].Unallocated.Value == nil || *model.Classes[0].Unallocated.Value != 2 {
+			t.Errorf("expected per-node unallocated=2 despite faulted sibling over-request, got %+v", model.Classes[0].Unallocated)
+		}
+		if !model.AttentionLowerBound {
+			t.Errorf("denied ResourceClaims must mark AttentionLowerBound=true")
 		}
 	})
 }

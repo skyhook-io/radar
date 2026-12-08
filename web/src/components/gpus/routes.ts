@@ -25,7 +25,10 @@ export function gpusDevicesPath(classId?: string): string {
   return `${GPUS_SCREENS.devices.path}?class=${encodeURIComponent(classId)}`
 }
 
-export function gpusWorkloadsPath(classId?: string): string {
-  if (!classId) return GPUS_SCREENS.workloads.path
-  return `${GPUS_SCREENS.workloads.path}?class=${encodeURIComponent(classId)}`
+export function gpusWorkloadsPath(classId?: string, namespace?: string): string {
+  const qs = new URLSearchParams()
+  if (classId) qs.set('class', classId)
+  if (namespace) qs.set('namespaces', namespace)
+  const query = qs.toString()
+  return query ? `${GPUS_SCREENS.workloads.path}?${query}` : GPUS_SCREENS.workloads.path
 }

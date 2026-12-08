@@ -5,7 +5,19 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/skyhook-io/radar/pkg/schedulinginsight"
 )
+
+// IsKueueWorkloadAwaitingAdmission reports whether workload is actively
+// awaiting Kueue admission using Radar's shared schedulinginsight classifier.
+func IsKueueWorkloadAwaitingAdmission(workload *unstructured.Unstructured) bool {
+	if workload == nil {
+		return false
+	}
+	classified, ok := schedulinginsight.ClassifyKueueWorkload(workload)
+	return ok && classified.ActivelyAwaitingAdmission()
+}
 
 // KueueWorkloadRequestsGPU reports whether an active (non-finished) Kueue
 // Workload (kueue.x-k8s.io) requests positive GPU count keys in its podSets or

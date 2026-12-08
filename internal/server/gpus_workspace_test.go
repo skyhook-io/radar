@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -754,5 +755,137 @@ func TestGPUsWorkspaceNamespaceScopedWithoutNamespacesCache(t *testing.T) {
 	}
 	if resp.Coverage["pods"].State != integration.KindCoveragePartial {
 		t.Errorf("expected partial pod coverage in namespace-scoped install, got %+v", resp.Coverage["pods"])
+	}
+}
+
+func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.T) {
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "gpu-h100-1",
+			Labels: map[string]string{
+				"nvidia.com/gpu.product": "NVIDIA-H100-80GB",
+				"nvidia.com/gpu.count":   "64",
+			},
+		},
+		Status: corev1.NodeStatus{
+			Capacity:    corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("64"), "nvidia.com/mig-1g.10gb": resource.MustParse("7")},
+			Allocatable: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("64"), "nvidia.com/mig-1g.10gb": resource.MustParse("7")},
+		},
+	}
+
+	var pods []*corev1.Pod
+	roots := map[string]GPUWorkloadRef{}
+	// 10 bound whole-GPU workloads (so top-8 cap is exercised).
+	for i := 1; i <= 10; i++ {
+		ns := "team-a"
+		if i%2 == 0 {
+			ns = "team-b"
+		}
+		name := "train-" + strconv.Itoa(i)
+		pods = append(pods, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name + "-0", Namespace: ns},
+			Spec: corev1.PodSpec{
+				NodeName: "gpu-h100-1",
+				Containers: []corev1.Container{{
+					Name:      "c",
+					Resources: corev1.ResourceRequirements{
+						Requests: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse(strconv.Itoa(i))},
+						Limits:   corev1.ResourceList{"nvidia.com/gpu": resource.MustParse(strconv.Itoa(i))},
+					},
+				}},
+			},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		})
+		roots[ns+"/"+name+"-0"] = GPUWorkloadRef{Kind: "Job", Group: "batch", Namespace: ns, Name: name}
+	}
+	// Pending unbound Pod requesting 100 GPUs must NOT appear as a current holder.
+	pods = append(pods, &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "pending-giant", Namespace: "team-a"},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{
+				Name:      "c",
+				Resources: corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("100")},
+					Limits:   corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("100")},
+				},
+			}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodPending},
+	})
+	// MIG-only bound Pod must stay in OtherUnit and never sum into WholeGPUs.
+	pods = append(pods, &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "mig-pod", Namespace: "team-mig"},
+		Spec: corev1.PodSpec{
+			NodeName: "gpu-h100-1",
+			Containers: []corev1.Container{{
+				Name:      "c",
+				Resources: corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{"nvidia.com/mig-1g.10gb": resource.MustParse("3")},
+					Limits:   corev1.ResourceList{"nvidia.com/mig-1g.10gb": resource.MustParse("3")},
+				},
+			}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	})
+
+	model := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+		Nodes:      []*corev1.Node{node},
+		NodesState: accelerators.SourceFull,
+		Pods:       pods,
+		PodsState:  accelerators.SourceFull,
+	})
+	snap := &gpuClusterSnapshot{
+		nodes:      []*corev1.Node{node},
+		nodesState: accelerators.SourceFull,
+		pods:       pods,
+		podsState:  accelerators.SourceFull,
+		model:      model,
+	}
+
+	holders := computeGPUOverviewHolders(snap, roots, nil, false)
+	if holders.TotalWorkloads != 11 {
+		t.Fatalf("expected 11 bound workloads (10 whole + 1 MIG, excluding pending-giant), got %d", holders.TotalWorkloads)
+	}
+	if len(holders.ByWorkload) != 8 {
+		t.Fatalf("expected top-8 workload cap, got %d", len(holders.ByWorkload))
+	}
+	if holders.ByWorkload[0].Ref.Name != "train-10" || holders.ByWorkload[0].WholeGPUs != 10 {
+		t.Errorf("expected train-10 (10 GPUs) ranked #1, got %+v", holders.ByWorkload[0])
+	}
+	for _, r := range holders.ByWorkload {
+		if r.Ref.Name == "pending-giant" {
+			t.Errorf("unbound pending pod must never be ranked as a current holder")
+		}
+	}
+	if holders.TotalNamespaces != 3 || len(holders.ByNamespace) != 3 {
+		t.Fatalf("expected 3 namespaces, got %+v", holders.ByNamespace)
+	}
+	// team-b has 2+4+6+8+10 = 30 whole GPUs; team-a has 1+3+5+7+9 = 25; team-mig has 0 whole GPUs + "3 slices".
+	if holders.ByNamespace[0].Namespace != "team-b" || holders.ByNamespace[0].WholeGPUs != 30 {
+		t.Errorf("expected team-b with 30 whole GPUs first, got %+v", holders.ByNamespace[0])
+	}
+	if holders.ByNamespace[2].Namespace != "team-mig" || holders.ByNamespace[2].WholeGPUs != 0 ||
+		len(holders.ByNamespace[2].OtherUnits) != 1 || holders.ByNamespace[2].OtherUnits[0].Unit != accelerators.UnitMIGSlice || holders.ByNamespace[2].OtherUnits[0].Quantity != 3 {
+		t.Errorf("expected team-mig with 0 whole GPUs and structured 3 MIG slices, got %+v", holders.ByNamespace[2])
+	}
+
+	// Namespace picker filter must scope holders strictly to selected namespaces.
+	filtered := computeGPUOverviewHolders(snap, roots, []string{"team-mig"}, false)
+	if filtered.TotalWorkloads != 1 || filtered.ByWorkload[0].WholeGPUs != 0 ||
+		len(filtered.ByWorkload[0].OtherUnits) != 1 || filtered.ByWorkload[0].OtherUnits[0].Quantity != 3 {
+		t.Errorf("expected namespace-scoped MIG holder, got %+v", filtered)
+	}
+
+	// When list nodes is denied, nvidia.com/gpu requests must stay in neutral OtherUnits, not WholeGPUs.
+	deniedSnap := &gpuClusterSnapshot{
+		nodesState: accelerators.SourceDenied,
+		pods:       pods[:1],
+		podsState:  accelerators.SourceFull,
+		model:      accelerators.BuildWorkspace(accelerators.WorkspaceInput{NodesState: accelerators.SourceDenied, Pods: pods[:1], PodsState: accelerators.SourceFull}),
+	}
+	deniedHolders := computeGPUOverviewHolders(deniedSnap, roots, nil, false)
+	if len(deniedHolders.ByWorkload) != 1 || deniedHolders.ByWorkload[0].WholeGPUs != 0 ||
+		len(deniedHolders.ByWorkload[0].OtherUnits) != 1 || deniedHolders.ByWorkload[0].OtherUnits[0].Unit != accelerators.UnitUnknown {
+		t.Errorf("node-denied holder must keep unresolved nvidia.com/gpu in neutral OtherUnits, got %+v", deniedHolders.ByWorkload)
 	}
 }

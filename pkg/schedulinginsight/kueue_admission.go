@@ -39,6 +39,18 @@ func (c KueueClassification) AwaitingAdmission() bool {
 		c.Phase != rc.KueuePhaseAdmitted && c.Phase != rc.KueuePhaseFinished
 }
 
+// ActivelyAwaitingAdmission reports whether the Workload is actively waiting
+// for Kueue admission, excluding AdmissionCheck-rejected Workloads that carry
+// rejection evidence rather than active waiting demand. Shared by Capacity and
+// /gpus Overview.
+func (c KueueClassification) ActivelyAwaitingAdmission() bool {
+	if !c.AwaitingAdmission() {
+		return false
+	}
+	return c.Admission.State != rc.KueueAdmissionCheckRejected &&
+		(c.Admission.Blocker == nil || c.Admission.Blocker.Code != rc.KueueAdmissionCheckRejected)
+}
+
 // ClassifyKueueWorkload classifies one Workload from its own object, as an
 // *unstructured.Unstructured of kueue.x-k8s.io/v1beta2 or v1beta1 kind
 // Workload (how Radar's dynamic cache holds it). ok is false, with a zero

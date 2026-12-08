@@ -1,14 +1,21 @@
+import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ArrowRight, ExternalLink } from 'lucide-react'
+import { AlertTriangle, ArrowRight, ExternalLink, Info } from 'lucide-react'
 import {
   Badge,
+  CertaintyGlyph,
   StatusDot,
+  Tooltip,
+  formatAge,
   formatUpdatedAgo,
 } from '@skyhook-io/k8s-ui'
 import type {
   AcceleratorClass,
   DiscoverySource,
   GPUAttentionItem,
+  GPUHolderRow,
+  GPUHolderUnit,
+  GPUNamespaceHolderRow,
   GPUWorkspaceResponse,
 } from '../../api/gpus'
 import type { SelectedResource } from '../../types'
@@ -17,9 +24,6 @@ import {
   Notice,
   RefreshFailedNotice,
   ScreenBody,
-  SectionTable,
-  Sub,
-  type TableColumn,
 } from '../workspace/layout'
 import { coverageLabel } from '../workspace/coverage'
 import { useIsFeatureDisabled, useNavCustomization } from '../../context/NavCustomization'
@@ -29,7 +33,6 @@ import {
   IssueSeverityBadge,
   PhysicalInventorySummary,
   SharingBadge,
-  UnitQuantityCell,
   issueSeverityToTone,
 } from './shared'
 
@@ -43,12 +46,312 @@ export interface GPUOverviewProps {
   inspected: SelectedResource | null
 }
 
+type HolderView = 'workload' | 'namespace'
+
 const DISCOVERY_SOURCE_LABELS: Record<DiscoverySource, string> = {
   nodes: 'GPU Nodes',
   pods: 'GPU Pods',
   kueueWorkloads: 'Kueue GPU Workloads',
   resourceSlices: 'DRA ResourceSlices',
   resourceClaims: 'DRA ResourceClaims',
+}
+
+function openMetricsSettings() {
+  window.dispatchEvent(new CustomEvent('radar:open-settings', { detail: { section: 'prometheus' } }))
+}
+
+function compactProductName(product: string): string {
+  return product
+    .replace(/^NVIDIA\s+/i, '')
+    .replace(/^AMD\s+/i, '')
+    .replace(/^Intel\s+/i, '')
+    .replace(/\s+(SXM\d|PCIe|NVL)\b.*$/i, '')
+    .trim()
+}
+
+function formatHolderUnits(units?: GPUHolderUnit[]): string {
+  if (!units || units.length === 0) return ''
+  return units.map((u) => `${u.quantity.toLocaleString()} ${u.unitLabel}`).join(' · ')
+}
+
+function formatHolderCount(
+  wholeGpus: number,
+  primaryProduct?: string,
+  otherUnits?: GPUHolderUnit[],
+): string {
+  const otherText = formatHolderUnits(otherUnits)
+  if (wholeGpus > 0) {
+    const shortProd = primaryProduct ? compactProductName(primaryProduct) : ''
+    const base = shortProd
+      ? `${wholeGpus.toLocaleString()} × ${shortProd}`
+      : `${wholeGpus.toLocaleString()} ${wholeGpus === 1 ? 'GPU' : 'GPUs'}`
+    return otherText ? `${base} + ${otherText}` : base
+  }
+  return otherText || '0 GPUs'
+}
+
+interface PrimaryGPUSummary {
+  allocatable: number | null
+  allocLowerBound: boolean
+  requested: number | null
+  reqLowerBound: boolean
+  unallocated: number | null
+  allExclusive: boolean
+}
+
+function summarizePrimaryGPUs(classes: AcceleratorClass[]): PrimaryGPUSummary {
+  if (classes.length === 0) {
+    return {
+      allocatable: null,
+      allocLowerBound: false,
+      requested: null,
+      reqLowerBound: false,
+      unallocated: null,
+      allExclusive: false,
+    }
+  }
+  let allocSum = 0
+  let allocKnown = true
+  let allocLowerBound = false
+  let reqSum = 0
+  let reqKnown = true
+  let reqLowerBound = false
+  let unallocSum = 0
+  let unallocExact = true
+  let allExclusive = true
+
+  for (const c of classes) {
+    if (c.sharing !== 'exclusive') {
+      allExclusive = false
+    }
+    if (c.allocatable.certainty === 'unknown' || c.allocatable.value === null) {
+      allocKnown = false
+    } else {
+      allocSum += c.allocatable.value
+      if (c.allocatable.certainty !== 'exact') allocLowerBound = true
+    }
+    if (c.requested.certainty === 'unknown' || c.requested.value === null) {
+      reqKnown = false
+    } else {
+      reqSum += c.requested.value
+      if (c.requested.certainty !== 'exact') reqLowerBound = true
+    }
+    if (c.unallocated && c.unallocated.certainty === 'exact' && c.unallocated.value !== null) {
+      unallocSum += c.unallocated.value
+    } else {
+      unallocExact = false
+    }
+  }
+
+  return {
+    allocatable: allocKnown ? allocSum : null,
+    allocLowerBound,
+    requested: reqKnown ? reqSum : null,
+    reqLowerBound,
+    // Use server-computed per-node unallocated totals so an over-requested
+    // faulted node never erases genuinely unallocated GPUs on healthy nodes.
+    unallocated: unallocExact ? unallocSum : null,
+    allExclusive,
+  }
+}
+
+function ClassAllocationRow({
+  row,
+  tone,
+  nodesDenied,
+  podsPartialOrDenied,
+  podsCoverageText,
+  onClick,
+}: {
+  row: AcceleratorClass
+  tone: 'whole' | 'other'
+  nodesDenied: boolean
+  podsPartialOrDenied: boolean
+  podsCoverageText: string
+  onClick: () => void
+}) {
+  const alloc = row.allocatable.certainty !== 'unknown' ? row.allocatable.value : null
+  const req = row.requested.certainty !== 'unknown' ? row.requested.value : null
+  const pct =
+    alloc !== null && alloc > 0 && req !== null
+      ? Math.min(100, Math.max(0, (req / alloc) * 100))
+      : 0
+  const hasBar = alloc !== null && alloc > 0
+
+  const reqDisplay =
+    req === null
+      ? '—'
+      : `${row.requested.certainty !== 'exact' ? '≥' : ''}${req.toLocaleString()}`
+  const allocDisplay =
+    alloc === null
+      ? '—'
+      : `${row.allocatable.certainty !== 'exact' ? '≥' : ''}${alloc.toLocaleString()}`
+
+  const nodesVal = row.nodes.certainty !== 'unknown' ? row.nodes.value : null
+  const nodesText =
+    nodesVal === null
+      ? '—'
+      : `${row.nodes.certainty !== 'exact' ? '≥' : ''}${nodesVal.toLocaleString()} ${nodesVal === 1 ? 'node' : 'nodes'}`
+
+  const barTitle =
+    row.sharing === 'dra'
+      ? 'DRA device allocation is tracked via ResourceClaims rather than Pod extended resource requests.'
+      : nodesDenied
+        ? 'Node supply is unknown because list nodes is denied.'
+        : podsPartialOrDenied
+          ? `Pod requests coverage: ${podsCoverageText}`
+          : `${reqDisplay} requested of ${allocDisplay} allocatable ${row.unitLabel}`
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="group grid w-full grid-cols-1 gap-2 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-theme-hover sm:grid-cols-[minmax(180px,1.25fr)_minmax(140px,1.6fr)_minmax(175px,auto)] sm:items-center sm:gap-4"
+    >
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Tooltip content={`Resource key: ${row.resourceKey}`}>
+            <span className="truncate text-sm font-medium text-theme-text-primary group-hover:text-accent">
+              {row.product}
+            </span>
+          </Tooltip>
+          {row.sharing !== 'exclusive' && (
+            <SharingBadge
+              sharing={row.sharing}
+              sharingFactor={row.sharingFactor}
+              migProfile={row.migProfile}
+            />
+          )}
+        </div>
+        <div className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-theme-text-tertiary">
+          <span className="font-mono truncate">{row.resourceKey}</span>
+          {row.nodes.value === 1 && row.singleNodeName && !nodesDenied && (
+            <Tooltip content={`Single-node class on ${row.singleNodeName} — click to open Node`}>
+              <span className="truncate">· {row.singleNodeName}</span>
+            </Tooltip>
+          )}
+        </div>
+      </div>
+
+      {/* Fixed 100%-of-allocatable track — never rescales for overflow demand so
+          identical utilization ratios always have identical bar lengths. */}
+      <Tooltip content={barTitle}>
+        <div className="w-full">
+          <div
+            className="h-2.5 w-full overflow-hidden rounded-full bg-theme-elevated ring-1 ring-inset ring-theme-border-subtle"
+            role="meter"
+            aria-label={`${row.product} allocation`}
+            aria-valuemin={0}
+            aria-valuemax={alloc ?? 0}
+            aria-valuenow={req ?? 0}
+          >
+            {hasBar && req !== null && req > 0 && (
+              <div
+                className={
+                  tone === 'whole'
+                    ? 'h-full rounded-full bg-accent transition-[width] duration-200'
+                    : 'h-full rounded-full bg-theme-text-tertiary/65 transition-[width] duration-200'
+                }
+                style={{ width: `${pct}%` }}
+              />
+            )}
+          </div>
+        </div>
+      </Tooltip>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end">
+        <span className="inline-flex items-baseline gap-1 font-mono text-xs tabular-nums text-theme-text-primary">
+          <span className="font-semibold">{reqDisplay}</span>
+          <span className="text-theme-text-tertiary">/</span>
+          <span>{allocDisplay}</span>
+          <span className="font-sans text-[11px] text-theme-text-tertiary">{row.unitLabel}</span>
+          {(row.allocatable.certainty !== 'exact' || row.requested.certainty !== 'exact') && (
+            <CertaintyGlyph
+              certainty={
+                row.allocatable.certainty === 'unknown' || row.requested.certainty === 'unknown'
+                  ? 'unknown'
+                  : 'lower_bound'
+              }
+              title={barTitle}
+            />
+          )}
+        </span>
+
+        <span className="min-w-[54px] text-right text-xs tabular-nums text-theme-text-tertiary">
+          {nodesText}
+        </span>
+
+        {row.notAllocatable && row.notAllocatable > 0 ? (
+          <Tooltip content="Node capacity minus allocatable for this class. May reflect device-plugin reserve, unready plugin, or reconfiguration — not by itself a hardware fault.">
+            <span>
+              <Badge tone="note" size="sm">
+                {row.notAllocatable} not allocatable
+              </Badge>
+            </span>
+          </Tooltip>
+        ) : null}
+
+        {row.attentionCount > 0 ? (
+          <Badge severity="warning" size="sm">
+            <span className="inline-flex items-center gap-1">
+              <AlertTriangle className="h-3 w-3" />
+              <span>
+                {row.attentionCount} {row.attentionCount === 1 ? 'issue' : 'issues'}
+              </span>
+            </span>
+          </Badge>
+        ) : null}
+      </div>
+    </button>
+  )
+}
+
+function HolderBarRow({
+  title,
+  subtitle,
+  wholeGpus,
+  maxGpus,
+  primaryProduct,
+  otherUnits,
+  selected,
+  onClick,
+}: {
+  title: string
+  subtitle: string
+  wholeGpus: number
+  maxGpus: number
+  primaryProduct?: string
+  otherUnits?: GPUHolderUnit[]
+  selected?: boolean
+  onClick: () => void
+}) {
+  const pct = maxGpus > 0 && wholeGpus > 0 ? Math.max(4, (wholeGpus / maxGpus) * 100) : 0
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`group grid w-full grid-cols-[minmax(120px,1.2fr)_minmax(70px,1fr)_auto] items-center gap-3 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-theme-hover ${
+        selected ? 'bg-accent/10' : ''
+      }`}
+    >
+      <div className="min-w-0">
+        <div className="truncate text-xs font-medium text-theme-text-primary group-hover:text-accent">
+          {title}
+        </div>
+        <div className="truncate text-[11px] text-theme-text-tertiary">{subtitle}</div>
+      </div>
+
+      <div className="h-2 w-full overflow-hidden rounded-full bg-theme-elevated ring-1 ring-inset ring-theme-border-subtle">
+        {pct > 0 && (
+          <div className="h-full rounded-full bg-accent/85" style={{ width: `${pct}%` }} />
+        )}
+      </div>
+
+      <span className="shrink-0 font-mono text-xs tabular-nums text-theme-text-primary">
+        {formatHolderCount(wholeGpus, primaryProduct, otherUnits)}
+      </span>
+    </button>
+  )
 }
 
 export function GPUOverview({
@@ -60,10 +363,13 @@ export function GPUOverview({
   onInspect,
   inspected,
 }: GPUOverviewProps) {
+  const [holderView, setHolderView] = useState<HolderView>('workload')
   const navigate = useWorkspaceNavigate()
   const routerNavigate = useNavigate()
   const navCustomization = useNavCustomization()
   const capacityDisabled = useIsFeatureDisabled('capacity')
+  const settingsAvailable = !navCustomization.embedded
+
   const openIssues = (row?: GPUAttentionItem) => {
     let path = '/issues'
     let search = ''
@@ -89,20 +395,30 @@ export function GPUOverview({
     }
     routerNavigate(path)
   }
+
   const canOpenCapacity = data.capacityAccessible && !capacityDisabled
   const nodesDenied = data.coverage.nodes?.state === 'denied'
   const podsPartialOrDenied =
     data.coverage.pods?.state === 'partial' || data.coverage.pods?.state === 'denied'
+  const claimsIncomplete =
+    data.coverage.resourceClaims?.state !== undefined &&
+    data.coverage.resourceClaims.state !== 'full' &&
+    data.coverage.resourceClaims.state !== 'notInstalled'
+  const podsCoverageText = coverageLabel(data.coverage.pods)
 
   const gpuClasses = data.classes.filter((c) => c.family === 'gpu')
-  const otherClasses = data.classes.filter((c) => c.family === 'other_accelerator')
+  const otherAcceleratorClasses = data.classes.filter((c) => c.family === 'other_accelerator')
+  const primaryGpuClasses = gpuClasses.filter((c) => c.unit === 'gpu')
+  const ownUnitClasses = [
+    ...gpuClasses.filter((c) => c.unit !== 'gpu'),
+    ...otherAcceleratorClasses,
+  ]
 
+  const primarySummary = summarizePrimaryGPUs(primaryGpuClasses)
   const workloadScopeLabel =
     namespaces.length > 0 ? namespaces.join(', ') : 'all namespaces'
 
   const openClassRow = (row: AcceleratorClass) => {
-    // Small-cluster polish: when a class sits on a single readable node,
-    // clicking opens that Node directly instead of an intermediate 1-row list.
     if (row.nodes.value === 1 && row.singleNodeName && !nodesDenied) {
       onInspect({ kind: 'Node', group: '', namespace: '', name: row.singleNodeName })
       return
@@ -110,173 +426,81 @@ export function GPUOverview({
     navigate(gpusDevicesPath(row.id))
   }
 
-  const classColumns: TableColumn<AcceleratorClass>[] = [
-    {
-      header: 'Class',
-      width: '28%',
-      cell: (row) => (
-        <div className="min-w-0">
-          <div className="font-medium text-theme-text-primary">
-            {row.product}
-          </div>
-          <Sub>
-            <span className="font-mono text-[11px]">{row.resourceKey}</span>
-            {row.nodes.value === 1 && row.singleNodeName && !nodesDenied ? (
-              <span className="ml-1.5 text-theme-text-tertiary">· {row.singleNodeName}</span>
-            ) : null}
-          </Sub>
-        </div>
-      ),
-    },
-    {
-      header: 'Sharing',
-      width: '18%',
-      cell: (row) => (
-        <SharingBadge
-          sharing={row.sharing}
-          sharingFactor={row.sharingFactor}
-          migProfile={row.migProfile}
-        />
-      ),
-    },
-    {
-      header: 'Nodes',
-      width: '10%',
-      cell: (row) => (
-        <UnitQuantityCell
-          fact={row.nodes}
-          title={
-            nodesDenied
-              ? 'Nodes your readable Pods run on (list nodes denied)'
-              : undefined
-          }
-        />
-      ),
-    },
-    {
-      header: 'Allocatable',
-      width: '18%',
-      cell: (row) => (
-        <UnitQuantityCell
-          fact={row.allocatable}
-          unitLabel={row.unitLabel}
-          title={
-            nodesDenied
-              ? 'Node supply is unknown because list nodes is denied.'
-              : undefined
-          }
-        />
-      ),
-    },
-    {
-      header: 'Requested',
-      width: '18%',
-      cell: (row) => (
-        <UnitQuantityCell
-          fact={row.requested}
-          unitLabel={row.unitLabel}
-          title={
-            row.sharing === 'dra'
-              ? 'DRA device allocation is tracked via ResourceClaims rather than Pod extended resource requests.'
-              : podsPartialOrDenied
-                ? `Pod requests coverage: ${coverageLabel(data.coverage.pods)}`
-                : undefined
-          }
-        />
-      ),
-    },
-    {
-      header: 'Issues',
-      width: '8%',
-      cell: (row) =>
-        row.attentionCount > 0 ? (
-          <Badge severity="warning" size="sm">
-            {row.attentionCount}
-          </Badge>
-        ) : (
-          <span className="text-xs text-theme-text-tertiary">—</span>
-        ),
-    },
-  ]
-
-  const attentionColumns: TableColumn<GPUAttentionItem>[] = [
-    {
-      header: 'Severity',
-      width: '12%',
-      cell: (row) => (
-        <span className="inline-flex items-center gap-1.5">
-          <StatusDot tone={issueSeverityToTone(row.severity)} size="sm" />
-          <IssueSeverityBadge severity={row.severity} />
-        </span>
-      ),
-    },
-    {
-      header: 'Resource',
-      width: '28%',
-      cell: (row) => (
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
-            <Badge kind={row.kind} size="sm">
-              {row.kind}
-            </Badge>
-            <span className="truncate font-medium text-theme-text-primary">{row.name}</span>
-          </div>
-          {row.namespace && <Sub>{row.namespace}</Sub>}
-        </div>
-      ),
-    },
-    {
-      header: 'Issue',
-      width: '44%',
-      cell: (row) => (
-        <div className="min-w-0">
-          <div className="text-sm text-theme-text-primary break-words">{row.title}</div>
-          {row.reason && row.reason !== row.title && (
-            <Sub>
-              <span className="font-mono text-[11px]">{row.reason}</span>
-            </Sub>
-          )}
-        </div>
-      ),
-    },
-    {
-      header: '',
-      width: '16%',
-      className: 'text-right',
-      cell: (row) => (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation()
-            // Attention is cluster-wide, so navigate directly with the issue's
-            // own namespace + issue ID (and Hub fleet takeover when embedded)
-            // instead of inheriting the GPU Workloads Namespace Picker.
-            openIssues(row)
-          }}
-          className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
-        >
-          <span>See in Issues</span>
-          <ExternalLink className="h-3 w-3" />
-        </button>
-      ),
-    },
-  ]
-
   const pendingPods = data.waiting.unscheduledGpuPods
+  const pendingReqs = data.waiting.unscheduledGpuRequests
+  const kueueAwaiting = data.waiting.kueueAwaitingWorkloads
   const hasPendingPods = pendingPods.value !== null && pendingPods.value > 0
+  const hasPendingReqs =
+    pendingReqs !== undefined && pendingReqs.value !== null && pendingReqs.value > 0
+  const hasKueueAwaiting =
+    kueueAwaiting !== undefined && kueueAwaiting.value !== null && kueueAwaiting.value > 0
+
+  const hasCriticalAttention = data.attention.some((a) => a.severity === 'critical')
+
+  const holders = data.holders
+  const activeWorkloadHolders: GPUHolderRow[] = holders?.byWorkload ?? []
+  const activeNamespaceHolders: GPUNamespaceHolderRow[] = holders?.byNamespace ?? []
+  const maxWorkloadGPUs = activeWorkloadHolders.reduce((m, r) => Math.max(m, r.wholeGpus), 0)
+  const maxNamespaceGPUs = activeNamespaceHolders.reduce((m, r) => Math.max(m, r.wholeGpus), 0)
+
+  const holdersCoverageReason = [
+    podsPartialOrDenied ? `Pod visibility is limited (${podsCoverageText})` : '',
+    claimsIncomplete ? 'DRA ResourceClaims coverage is incomplete' : '',
+  ]
+    .filter(Boolean)
+    .join('; ')
+
+  const isInspected = (
+    kind: string,
+    group: string | undefined,
+    ns: string | undefined,
+    name: string,
+  ) =>
+    inspected !== null &&
+    inspected.kind === kind &&
+    (inspected.group ?? '') === (group ?? '') &&
+    (inspected.namespace ?? '') === (ns ?? '') &&
+    inspected.name === name
+
+  const pendingDemandBadge = hasPendingReqs ? (
+    <Tooltip content="Scheduling-effective */gpu requests from unscheduled, ungated Pods. Final physical vs shared unit depends on the node they schedule onto; Kueue pre-Pod queues live in Capacity.">
+      <span className="inline-flex items-center gap-1.5 font-medium tabular-nums text-accent">
+        <span className="h-2 w-2 rounded-full bg-accent" />
+        <span>
+          {pendingReqs.certainty !== 'exact' ? '≥' : ''}
+          {pendingReqs.value?.toLocaleString()}{' '}
+          {pendingReqs.value === 1 ? 'GPU request' : 'GPU requests'} pending
+        </span>
+        {hasPendingPods && (
+          <span className="text-xs font-normal text-theme-text-tertiary">
+            ({pendingPods.certainty !== 'exact' ? '≥' : ''}
+            {pendingPods.value} {pendingPods.value === 1 ? 'pod' : 'pods'})
+          </span>
+        )}
+      </span>
+    </Tooltip>
+  ) : hasPendingPods ? (
+    <span className="inline-flex items-center gap-1.5 font-medium tabular-nums text-accent">
+      <span className="h-2 w-2 rounded-full bg-accent" />
+      <span>
+        {pendingPods.certainty !== 'exact' ? '≥' : ''}
+        {pendingPods.value} {pendingPods.value === 1 ? 'GPU pod' : 'GPU pods'} pending
+      </span>
+    </span>
+  ) : null
 
   return (
     <ScreenBody>
+      {/* Compact Header */}
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
           <h1 className="text-lg font-semibold text-theme-text-primary">GPUs</h1>
-          <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-theme-text-tertiary">
+          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-theme-text-tertiary">
             <span>
-              Devices: whole cluster · Workloads: <span className="text-theme-text-secondary">{workloadScopeLabel}</span>
+              Devices: whole cluster · Workloads:{' '}
+              <span className="text-theme-text-secondary">{workloadScopeLabel}</span>
             </span>
-            {data.forcedNamespace && (
-              <span>· Pinned to namespace {data.forcedNamespace}</span>
-            )}
+            {data.forcedNamespace && <span>· Pinned to namespace {data.forcedNamespace}</span>}
           </div>
         </div>
         {dataUpdatedAt > 0 && (
@@ -299,176 +523,498 @@ export function GPUOverview({
 
       {!nodesDenied && podsPartialOrDenied && (
         <Notice>
-          Pod visibility is limited ({coverageLabel(data.coverage.pods)}), so Requested counts are
-          lower bounds or unavailable.
+          Pod visibility is limited ({podsCoverageText}), so Requested counts are lower bounds or
+          unavailable.
         </Notice>
       )}
 
-      {data.attention.length > 0 && (
-        <SectionTable
-          title="Needs attention"
-          subtitle={
+      {/* Card 1: Fleet Allocation Overview (Question 1: How are my GPUs allocated?) */}
+      {data.classes.length > 0 ? (
+        <section className="rounded-lg border border-theme-border bg-theme-surface">
+          {/* Headline Summary Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-theme-border-subtle px-4 py-3">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm">
+              {primarySummary.allocatable !== null ? (
+                <>
+                  <Tooltip
+                    content={
+                      primarySummary.allExclusive
+                        ? 'Confirmed exclusive whole GPUs advertised across readable GPU nodes.'
+                        : 'Scheduler-visible GPU units (*/gpu); sharing mode is unconfirmed on one or more nodes.'
+                    }
+                  >
+                    <span className="font-semibold tabular-nums text-theme-text-primary">
+                      {primarySummary.allocLowerBound ? '≥' : ''}
+                      {primarySummary.allocatable.toLocaleString()}{' '}
+                      {primarySummary.allExclusive
+                        ? primarySummary.allocatable === 1
+                          ? 'whole GPU'
+                          : 'whole GPUs'
+                        : primarySummary.allocatable === 1
+                          ? 'GPU'
+                          : 'GPUs'}
+                    </span>
+                  </Tooltip>
+                  {primarySummary.requested !== null && (
+                    <>
+                      <span className="text-theme-text-tertiary">·</span>
+                      <Tooltip content="Requested counts come from bound Pod resource requests, not measured GPU utilization.">
+                        <span className="inline-flex items-center gap-1.5 tabular-nums text-theme-text-primary">
+                          <span className="h-2 w-2 rounded-full bg-accent" />
+                          <span>
+                            {primarySummary.reqLowerBound ? '≥' : ''}
+                            {primarySummary.requested.toLocaleString()} requested
+                          </span>
+                        </span>
+                      </Tooltip>
+                    </>
+                  )}
+                  {primarySummary.unallocated !== null && (
+                    <>
+                      <span className="text-theme-text-tertiary">·</span>
+                      <Tooltip content="Unused allocatable GPUs summed per node (not currently requested by any bound Pod).">
+                        <span className="inline-flex items-center gap-1.5 tabular-nums text-theme-text-secondary">
+                          <span className="h-2 w-2 rounded-full bg-theme-border" />
+                          <span>{primarySummary.unallocated.toLocaleString()} unallocated</span>
+                        </span>
+                      </Tooltip>
+                    </>
+                  )}
+                </>
+              ) : (
+                <span className="font-semibold text-theme-text-primary">
+                  Accelerator inventory
+                </span>
+              )}
+
+              {pendingDemandBadge && (
+                <>
+                  <span className="text-theme-text-tertiary">·</span>
+                  {pendingDemandBadge}
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {data.attentionTotal > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    document
+                      .getElementById('gpu-needs-attention')
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+                  }}
+                  className="inline-flex items-center"
+                >
+                  <Badge severity={hasCriticalAttention ? 'error' : 'warning'} size="sm">
+                    <span className="inline-flex items-center gap-1">
+                      <AlertTriangle className="h-3 w-3" />
+                      <span>
+                        {data.attentionLowerBound ? '≥' : ''}
+                        {data.attentionTotal} {data.attentionTotal === 1 ? 'issue' : 'issues'}
+                      </span>
+                    </span>
+                  </Badge>
+                </button>
+              )}
+              <Tooltip content="Supply is cluster-wide. Requested counts are from bound Pod requests, not measured GPU utilization. Click any class to inspect its devices.">
+                <span className="inline-flex cursor-help items-center text-theme-text-tertiary hover:text-theme-text-secondary">
+                  <Info className="h-3.5 w-3.5" />
+                </span>
+              </Tooltip>
+            </div>
+          </div>
+
+          {/* Per-Class Allocation Bars */}
+          <div className="divide-y divide-theme-border-subtle/50 px-2 py-1.5">
+            {primaryGpuClasses.map((row) => (
+              <ClassAllocationRow
+                key={row.id}
+                row={row}
+                tone="whole"
+                nodesDenied={nodesDenied}
+                podsPartialOrDenied={podsPartialOrDenied}
+                podsCoverageText={podsCoverageText}
+                onClick={() => openClassRow(row)}
+              />
+            ))}
+
+            {ownUnitClasses.length > 0 && (
+              <div className="pt-2 pb-1">
+                <div className="flex items-center gap-1.5 px-2.5 pb-1 text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
+                  <span>In their own units</span>
+                  <Tooltip content="MIG slices, shared virtual GPUs, DRA devices, and non-GPU accelerators (Neuron, TPU, Gaudi) stay in their own units and never feed whole-GPU totals.">
+                    <span className="inline-flex cursor-help items-center">
+                      <Info className="h-3 w-3" />
+                    </span>
+                  </Tooltip>
+                </div>
+                {ownUnitClasses.map((row) => (
+                  <ClassAllocationRow
+                    key={row.id}
+                    row={row}
+                    tone="other"
+                    nodesDenied={nodesDenied}
+                    podsPartialOrDenied={podsPartialOrDenied}
+                    podsCoverageText={podsCoverageText}
+                    onClick={() => openClassRow(row)}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Compact Card Footer: Physical GPU Inventory + Activity Status */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-theme-border-subtle px-4 py-2 text-xs text-theme-text-tertiary">
+            <PhysicalInventorySummary inventory={data.physicalInventory} />
+
+            {data.telemetry && (
+              <div className="flex items-center gap-2">
+                <Tooltip
+                  content={
+                    data.telemetry.detail ||
+                    'Radar reads live GPU utilization from NVIDIA DCGM Exporter through Prometheus.'
+                  }
+                >
+                  <span className="inline-flex cursor-help items-center gap-1 text-theme-text-tertiary">
+                    <span>
+                      GPU activity:{' '}
+                      <span className="text-theme-text-secondary">
+                        {data.telemetry.state === 'not_queried'
+                          ? 'not enabled yet'
+                          : data.telemetry.state === 'configured_failed'
+                            ? 'unavailable'
+                            : 'not connected'}
+                      </span>
+                    </span>
+                    <Info className="h-3 w-3" />
+                  </span>
+                </Tooltip>
+                {settingsAvailable && data.telemetry.state !== 'not_queried' && (
+                  <button
+                    type="button"
+                    onClick={openMetricsSettings}
+                    className="font-medium text-accent hover:underline"
+                  >
+                    Set up
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+      ) : (
+        <Notice>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span>
-              {data.attentionLowerBound ? '≥' : ''}
-              {data.attentionTotal} active GPU-related {data.attentionTotal === 1 ? 'issue' : 'issues'}
+              GPU demand was detected (
+              {data.discoverySources
+                .map((src) => DISCOVERY_SOURCE_LABELS[src] ?? src)
+                .join(', ')}
+              ), but no nodes currently advertise allocatable GPU inventory.
             </span>
-          }
-          columns={attentionColumns}
-          rows={data.attention}
-          rowKey={(r) => r.id}
-          rowResource={(r) => ({
-            kind: r.kind,
-            group: r.group ?? '',
-            namespace: r.namespace ?? '',
-            name: r.name,
-          })}
-          onInspect={onInspect}
-          inspected={inspected}
-          empty="No active GPU issues."
-          minWidth={760}
-          footer={
-            data.attentionTotal > data.attention.length ? (
+            {pendingDemandBadge}
+          </div>
+        </Notice>
+      )}
+
+      {/* 2-Column Action Grid: Question 2 (Needs attention) & Question 3 (Who holds GPUs) */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {/* Left: Needs attention (Inline Issues projection, worst first) */}
+        <section
+          id="gpu-needs-attention"
+          className="flex flex-col rounded-lg border border-theme-border bg-theme-surface"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-theme-border-subtle px-4 py-2.5">
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-theme-text-primary">Needs attention</h2>
+              {data.attentionTotal > 0 && (
+                <Badge severity={hasCriticalAttention ? 'error' : 'warning'} size="sm">
+                  {data.attentionLowerBound ? '≥' : ''}
+                  {data.attentionTotal}
+                </Badge>
+              )}
+            </div>
+
+            <div className="flex items-center gap-3 text-xs">
+              {canOpenCapacity ? (
+                <Tooltip content="Cluster scheduling, Kueue pre-Pod admission queues, and Karpenter node provisioning live in Capacity.">
+                  <button
+                    type="button"
+                    onClick={() => navigate('/capacity')}
+                    className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
+                  >
+                    <span>
+                      {hasKueueAwaiting
+                        ? `${kueueAwaiting.certainty !== 'exact' ? '≥' : ''}${kueueAwaiting.value} GPU ${kueueAwaiting.value === 1 ? 'workload' : 'workloads'} awaiting Kueue`
+                        : 'Queues in Capacity'}
+                    </span>
+                    <ArrowRight className="h-3 w-3" />
+                  </button>
+                </Tooltip>
+              ) : hasKueueAwaiting ? (
+                <span className="text-theme-text-tertiary">
+                  {kueueAwaiting.certainty !== 'exact' ? '≥' : ''}
+                  {kueueAwaiting.value} GPU {kueueAwaiting.value === 1 ? 'workload' : 'workloads'}{' '}
+                  awaiting Kueue
+                </span>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="flex-1 divide-y divide-theme-border-subtle/60">
+            {data.attention.length === 0 ? (
+              <div className="px-4 py-6 text-xs text-theme-text-tertiary">
+                {data.attentionLowerBound
+                  ? 'No active GPU issues observed in readable scope.'
+                  : 'No active GPU faults or blocked GPU workloads.'}
+              </div>
+            ) : (
+              data.attention.map((row) => {
+                const selected = isInspected(row.kind, row.group, row.namespace, row.name)
+                const detailText = row.message && row.message !== row.title ? row.message : row.title
+                const waitingLabel = row.waitingSince ? formatAge(row.waitingSince) : ''
+                const hasMetaChips =
+                  (row.affectedCount !== undefined && row.affectedCount > 1) ||
+                  (row.gpuRequested !== undefined && row.gpuRequested > 0) ||
+                  Boolean(waitingLabel)
+                return (
+                  <div
+                    key={row.id}
+                    className={`group flex items-start justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-theme-hover ${
+                      selected ? 'bg-accent/10' : ''
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onInspect({
+                          kind: row.kind,
+                          group: row.group ?? '',
+                          namespace: row.namespace ?? '',
+                          name: row.name,
+                        })
+                      }
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <StatusDot tone={issueSeverityToTone(row.severity)} size="sm" />
+                        <IssueSeverityBadge severity={row.severity} />
+                        <Badge kind={row.kind} size="sm">
+                          {row.kind}
+                        </Badge>
+                        <span className="truncate text-sm font-medium text-theme-text-primary group-hover:text-accent">
+                          {row.name}
+                        </span>
+                        {row.namespace && (
+                          <span className="text-xs text-theme-text-tertiary">{row.namespace}</span>
+                        )}
+                      </div>
+
+                      {hasMetaChips && (
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-theme-text-tertiary">
+                          {row.affectedCount && row.affectedCount > 1 ? (
+                            <Badge tone="structural" size="sm">
+                              {row.affectedCount} pods
+                            </Badge>
+                          ) : null}
+                          {row.gpuRequested && row.gpuRequested > 0 ? (
+                            <Badge tone="note" size="sm">
+                              {row.gpuRequested} {row.gpuRequested === 1 ? 'GPU' : 'GPUs'} requested
+                            </Badge>
+                          ) : null}
+                          {waitingLabel ? (
+                            <Tooltip content="Time since PodScheduled=False transition.">
+                              <span className="tabular-nums">waiting {waitingLabel}</span>
+                            </Tooltip>
+                          ) : null}
+                        </div>
+                      )}
+
+                      <Tooltip content={detailText}>
+                        <p className="mt-1 line-clamp-2 text-xs text-theme-text-secondary break-words">
+                          {detailText}
+                        </p>
+                      </Tooltip>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => openIssues(row)}
+                      className="mt-0.5 shrink-0 inline-flex items-center gap-1 text-xs font-medium text-theme-text-tertiary transition-colors hover:text-accent"
+                      title="See in Issues"
+                    >
+                      <span>Issues</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </button>
+                  </div>
+                )
+              })
+            )}
+          </div>
+
+          {data.attentionTotal > data.attention.length && (
+            <div className="border-t border-theme-border-subtle px-4 py-2 text-xs">
               <button
                 type="button"
                 onClick={() => openIssues()}
-                className="inline-flex items-center gap-1 text-accent hover:underline"
+                className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
               >
-                <span>
-                  +{data.attentionTotal - data.attention.length} more in Issues
-                </span>
+                <span>+{data.attentionTotal - data.attention.length} more in Issues</span>
                 <ArrowRight className="h-3 w-3" />
               </button>
-            ) : undefined
-          }
-        />
-      )}
+            </div>
+          )}
+        </section>
 
-      {gpuClasses.length > 0 && (
-        <SectionTable
-          title="Accelerator classes"
-          subtitle={
-            <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
-              <span>Supply is cluster-wide. Requested counts are from Pod requests, not measured use.</span>
-              <PhysicalInventorySummary inventory={data.physicalInventory} />
-            </span>
-          }
-          columns={classColumns}
-          rows={gpuClasses}
-          rowKey={(r) => r.id}
-          onRowClick={openClassRow}
-          empty="No GPU classes observed."
-          minWidth={780}
-          footer={
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs text-theme-text-tertiary">
-                Click a class to inspect its devices
-                {gpuClasses.some((c) => c.nodes.value === 1 && c.singleNodeName && !nodesDenied)
-                  ? ' (single-node classes open the Node directly).'
-                  : '.'}
-              </span>
-              <div className="flex items-center gap-4 text-xs">
+        {/* Right: Who holds GPUs (Top 8 server-side bound holders) */}
+        <section className="flex flex-col rounded-lg border border-theme-border bg-theme-surface">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-theme-border-subtle px-4 py-2.5">
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-theme-text-primary">Who holds GPUs</h2>
+              {holders?.lowerBound && (
+                <CertaintyGlyph
+                  certainty="lower_bound"
+                  title={
+                    holdersCoverageReason
+                      ? `${holdersCoverageReason}; rankings reflect only readable bound Pods.`
+                      : 'Visibility is partial; rankings reflect only readable bound Pods.'
+                  }
+                />
+              )}
+            </div>
+
+            {holders && (
+              <div
+                className="inline-flex rounded-md border border-theme-border bg-theme-elevated p-0.5 text-xs"
+                role="tablist"
+                aria-label="Group GPU holders"
+              >
                 <button
                   type="button"
-                  onClick={() => navigate(gpusDevicesPath())}
-                  className="inline-flex items-center gap-1 text-accent hover:underline"
+                  role="tab"
+                  aria-selected={holderView === 'workload'}
+                  onClick={() => setHolderView('workload')}
+                  className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                    holderView === 'workload'
+                      ? 'bg-theme-surface text-theme-text-primary shadow-sm'
+                      : 'text-theme-text-tertiary hover:text-theme-text-secondary'
+                  }`}
                 >
-                  <span>All devices</span>
-                  <ArrowRight className="h-3 w-3" />
+                  Workload
                 </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={holderView === 'namespace'}
+                  onClick={() => setHolderView('namespace')}
+                  className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                    holderView === 'namespace'
+                      ? 'bg-theme-surface text-theme-text-primary shadow-sm'
+                      : 'text-theme-text-tertiary hover:text-theme-text-secondary'
+                  }`}
+                >
+                  Namespace
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex-1 divide-y divide-theme-border-subtle/50 px-2 py-1.5">
+            {!holders ? (
+              <div className="px-2.5 py-5 text-xs text-theme-text-tertiary">
+                Bound holder rankings are available in newer Radar versions.{' '}
                 <button
                   type="button"
                   onClick={() => navigate(gpusWorkloadsPath())}
-                  className="inline-flex items-center gap-1 text-accent hover:underline"
+                  className="font-medium text-accent hover:underline"
                 >
-                  <span>
-                    {data.workloadsInScope
-                      ? `Workloads (${data.workloadsInScope.lowerBound ? '≥' : ''}${data.workloadsInScope.total})`
-                      : 'Workloads'}
-                  </span>
-                  <ArrowRight className="h-3 w-3" />
+                  View GPU workloads
                 </button>
               </div>
-            </div>
-          }
-        />
-      )}
-
-      {otherClasses.length > 0 && (
-        <SectionTable
-          title="Other accelerators (not counted as GPUs)"
-          subtitle="Neuron, TPU, and Gaudi devices stay in their own units and never feed GPU totals."
-          columns={classColumns}
-          rows={otherClasses}
-          rowKey={(r) => r.id}
-          onRowClick={openClassRow}
-          empty="No other accelerators observed."
-          minWidth={780}
-        />
-      )}
-
-      {gpuClasses.length === 0 && otherClasses.length === 0 && (
-        <Notice>
-          GPU demand was detected (
-          {data.discoverySources
-            .map((src) => DISCOVERY_SOURCE_LABELS[src] ?? src)
-            .join(', ')}
-          ), but no nodes currently advertise allocatable GPU inventory.
-        </Notice>
-      )}
-
-      <div className="flex flex-col gap-2 border-t border-theme-border-subtle pt-3 text-xs text-theme-text-tertiary">
-        {data.telemetry && (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span>
-              <span className="font-medium text-theme-text-secondary">GPU activity:</span>{' '}
-              {data.telemetry.state === 'not_queried'
-                ? 'not enabled yet'
-                : data.telemetry.state === 'configured_failed'
-                  ? 'unavailable'
-                  : 'not connected'}
-              {data.telemetry.detail ? ` · ${data.telemetry.detail}` : ''}
-            </span>
+            ) : holderView === 'workload' ? (
+              activeWorkloadHolders.length === 0 ? (
+                <div className="px-2.5 py-5 text-xs text-theme-text-tertiary">
+                  {holders.lowerBound
+                    ? `No bound GPU workloads observed in readable scope (${workloadScopeLabel}).`
+                    : `No bound GPU workloads in ${workloadScopeLabel}.`}
+                </div>
+              ) : (
+                activeWorkloadHolders.map((row) => (
+                  <HolderBarRow
+                    key={`${row.ref.group ?? ''}/${row.ref.kind}/${row.ref.namespace ?? ''}/${row.ref.name}`}
+                    title={row.ref.name}
+                    subtitle={`${row.ref.namespace ? `${row.ref.namespace} · ` : ''}${row.pods} ${row.pods === 1 ? 'pod' : 'pods'}`}
+                    wholeGpus={row.wholeGpus}
+                    maxGpus={maxWorkloadGPUs}
+                    primaryProduct={row.primaryProduct}
+                    otherUnits={row.otherUnits}
+                    selected={isInspected(row.ref.kind, row.ref.group, row.ref.namespace, row.ref.name)}
+                    onClick={() =>
+                      onInspect({
+                        kind: row.ref.kind,
+                        group: row.ref.group ?? '',
+                        namespace: row.ref.namespace ?? '',
+                        name: row.ref.name,
+                      })
+                    }
+                  />
+                ))
+              )
+            ) : activeNamespaceHolders.length === 0 ? (
+              <div className="px-2.5 py-5 text-xs text-theme-text-tertiary">
+                {holders.lowerBound
+                  ? `No bound GPU namespaces observed in readable scope (${workloadScopeLabel}).`
+                  : `No bound GPU namespaces in ${workloadScopeLabel}.`}
+              </div>
+            ) : (
+              activeNamespaceHolders.map((row) => (
+                <HolderBarRow
+                  key={row.namespace}
+                  title={row.namespace}
+                  subtitle={`${row.workloads} ${row.workloads === 1 ? 'workload' : 'workloads'} · ${row.pods} ${row.pods === 1 ? 'pod' : 'pods'}`}
+                  wholeGpus={row.wholeGpus}
+                  maxGpus={maxNamespaceGPUs}
+                  primaryProduct={row.primaryProduct}
+                  otherUnits={row.otherUnits}
+                  onClick={() => navigate(gpusWorkloadsPath(undefined, row.namespace))}
+                />
+              ))
+            )}
           </div>
-        )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span>
-            <span className="font-medium text-theme-text-secondary">Scheduling &amp; queueing:</span>{' '}
-            {hasPendingPods ? (
-              <>
-                <span className="font-mono text-theme-text-primary">
-                  {pendingPods.certainty !== 'exact' ? '≥' : ''}
-                  {pendingPods.value}
-                </span>{' '}
-                GPU {pendingPods.value === 1 ? 'Pod' : 'Pods'} pending.{' '}
-              </>
-            ) : null}
-            {canOpenCapacity
-              ? 'Cluster scheduling, node provisioning, and Kueue admission live in Capacity.'
-              : capacityDisabled
-                ? 'View your active and pending GPU workloads.'
-                : 'Node-level Capacity requires cluster-wide Node read access; view your readable GPU workloads instead.'}
-          </span>
-          {canOpenCapacity ? (
-            <button
-              type="button"
-              onClick={() => navigate('/capacity')}
-              className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
-            >
-              <span>Open in Capacity</span>
-              <ArrowRight className="h-3 w-3" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => navigate(gpusWorkloadsPath())}
-              className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
-            >
-              <span>View your GPU workloads</span>
-              <ArrowRight className="h-3 w-3" />
-            </button>
-          )}
-        </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-theme-border-subtle px-4 py-2 text-xs">
+            <span className="text-theme-text-tertiary">
+              {holders
+                ? holderView === 'workload'
+                  ? `Top ${activeWorkloadHolders.length} of ${holders.totalWorkloads} bound ${holders.totalWorkloads === 1 ? 'workload' : 'workloads'}`
+                  : `Top ${activeNamespaceHolders.length} of ${holders.totalNamespaces} ${holders.totalNamespaces === 1 ? 'namespace' : 'namespaces'}`
+                : 'Bound GPU consumers'}
+            </span>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => navigate(gpusDevicesPath())}
+                className="inline-flex items-center gap-1 text-theme-text-secondary hover:text-accent hover:underline"
+              >
+                <span>Devices</span>
+                <ArrowRight className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate(gpusWorkloadsPath())}
+                className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
+              >
+                <span>
+                  {data.workloadsInScope
+                    ? `Workloads (${data.workloadsInScope.lowerBound ? '≥' : ''}${data.workloadsInScope.total})`
+                    : 'All workloads'}
+                </span>
+                <ArrowRight className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+        </section>
       </div>
     </ScreenBody>
   )
