@@ -934,6 +934,7 @@ func startupBlockersAndProvisioning(ctx context.Context, cache *k8s.ResourceCach
 			case issues.EvidenceDegraded:
 				p.Message, p.Cause, p.Action = p.Degraded.Message, p.Degraded.Cause, p.Degraded.Action
 				p.KarpenterPoolProvisioning = nil
+				p.KarpenterPinnedPool = nil
 			case issues.EvidenceWithheld, issues.EvidenceExpected:
 				continue
 			}

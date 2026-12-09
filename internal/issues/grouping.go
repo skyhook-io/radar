@@ -303,16 +303,16 @@ func foldGroup(members []Issue) Issue {
 			}
 		}
 	}
-	// Only keep karpenter_pool_provisioning and a Karpenter headline on the
-	// grouped row when every folded member agrees on the exact same
-	// provisioning fact; otherwise a rolling-update pod with a genuine selector
-	// error would inherit a sibling pod's Karpenter headline, cause, and
-	// Activity link. Each member retains its own specific diagnosis.
-	if anyMemberHasKarpenterProvisioning(members) && !membersAgreeOnKarpenterProvisioning(members) {
+	// Only keep Karpenter scheduling facts and headlines on the grouped row
+	// when every folded member agrees on the exact same fact; otherwise a
+	// rolling-update pod with a genuine selector error would inherit a sibling
+	// pod's Karpenter headline, cause, and links. Each member retains its own
+	// specific diagnosis.
+	if anyMemberHasKarpenterScheduling(members) && !membersAgreeOnKarpenterScheduling(members) {
 		if g.DiagnosticContext != nil {
 			kept := make([]issuesapi.DiagnosticFact, 0, len(g.DiagnosticContext.Facts))
 			for _, fact := range g.DiagnosticContext.Facts {
-				if fact.Type == factKarpenterPoolProvisioning {
+				if fact.Type == factKarpenterPoolProvisioning || fact.Type == factKarpenterPinnedPool {
 					continue
 				}
 				kept = append(kept, fact)
@@ -335,6 +335,12 @@ func foldGroup(members []Issue) Issue {
 			d.Action = ""
 			d.ClearRawMessage = true
 			g.Degraded = &d
+		} else if len(g.RequiredReads) > 0 && allRequiredReadMembersHaveDegraded(members) {
+			g.Degraded = &issuesapi.DegradedFinding{
+				Message:          neutralHeadline,
+				KeepSubjectOnset: true,
+				ClearRawMessage:  true,
+			}
 		}
 	}
 	// A parsed diagnosis (cause/action/remediation) describes ONE resource's
@@ -432,38 +438,59 @@ func foldGroup(members []Issue) Issue {
 	return g
 }
 
-func karpenterProvisioningFact(issue Issue) *issuesapi.DiagnosticFact {
+func karpenterSchedulingFact(issue Issue) *issuesapi.DiagnosticFact {
 	if issue.DiagnosticContext == nil {
 		return nil
 	}
 	for i := range issue.DiagnosticContext.Facts {
-		if issue.DiagnosticContext.Facts[i].Type == factKarpenterPoolProvisioning {
+		t := issue.DiagnosticContext.Facts[i].Type
+		if t == factKarpenterPoolProvisioning || t == factKarpenterPinnedPool {
 			return &issue.DiagnosticContext.Facts[i]
 		}
 	}
 	return nil
 }
 
-func anyMemberHasKarpenterProvisioning(members []Issue) bool {
+func hasKarpenterScheduling(issue Issue) bool {
+	return karpenterSchedulingFact(issue) != nil || issue.SuppressSchedulingBlockerWhenVerified
+}
+
+func anyMemberHasKarpenterScheduling(members []Issue) bool {
 	for _, m := range members {
-		if karpenterProvisioningFact(m) != nil {
+		if hasKarpenterScheduling(m) {
 			return true
 		}
 	}
 	return false
 }
 
-func membersAgreeOnKarpenterProvisioning(members []Issue) bool {
+func membersAgreeOnKarpenterScheduling(members []Issue) bool {
 	if len(members) <= 1 {
 		return true
 	}
-	first := karpenterProvisioningFact(members[0])
+	firstHas := hasKarpenterScheduling(members[0])
+	firstFact := karpenterSchedulingFact(members[0])
 	for _, m := range members[1:] {
-		other := karpenterProvisioningFact(m)
-		if (first == nil) != (other == nil) {
+		if hasKarpenterScheduling(m) != firstHas {
 			return false
 		}
-		if first != nil && (first.Message != other.Message || !slices.Equal(first.Refs, other.Refs)) {
+		otherFact := karpenterSchedulingFact(m)
+		if (firstFact == nil) != (otherFact == nil) {
+			return false
+		}
+		if firstFact != nil && (firstFact.Type != otherFact.Type || firstFact.Message != otherFact.Message || !slices.Equal(firstFact.Refs, otherFact.Refs)) {
+			return false
+		}
+		if firstHas && (m.Message != members[0].Message || m.Cause != members[0].Cause || m.Action != members[0].Action) {
+			return false
+		}
+	}
+	return true
+}
+
+func allRequiredReadMembersHaveDegraded(members []Issue) bool {
+	for _, m := range members {
+		if len(m.RequiredReads) > 0 && m.Degraded == nil {
 			return false
 		}
 	}

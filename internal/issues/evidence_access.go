@@ -89,7 +89,7 @@ func degradeIssue(issue Issue) Issue {
 	if issue.DiagnosticContext != nil {
 		kept := make([]issuesapi.DiagnosticFact, 0, len(issue.DiagnosticContext.Facts))
 		for _, fact := range issue.DiagnosticContext.Facts {
-			if fact.Type == factKarpenterPoolProvisioning {
+			if fact.Type == factKarpenterPoolProvisioning || fact.Type == factKarpenterPinnedPool {
 				continue
 			}
 			kept = append(kept, fact)
@@ -107,6 +107,7 @@ func degradeIssue(issue Issue) Issue {
 		issue.IssueTiming, issue.IssueTimingBasis = "", ""
 	}
 	issue.RequiredReads, issue.Degraded = nil, nil
+	issue.SuppressSchedulingBlockerWhenVerified = false
 	return issue
 }
 
@@ -130,7 +131,7 @@ func forEvidence(issue Issue, canRead func(EvidenceRead) bool, allowUnfiltered b
 		issue.SchedulingBlocker = nil
 	}
 	view := ViewEvidence(issue.RequiredReads, issue.Degraded, issue.ExpectedWhenVerified, canRead, allowUnfiltered)
-	if view == EvidenceFull && issue.SuppressSchedulingBlockerWhenVerified {
+	if view == EvidenceFull && issue.SuppressSchedulingBlockerWhenVerified && !(canRead == nil && allowUnfiltered) {
 		issue.SchedulingBlocker = nil
 	}
 	if view == EvidenceDegraded {

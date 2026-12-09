@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
 	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
@@ -207,4 +209,283 @@ func TestCompose_KarpenterPoolProvisioningGroupingAndRBACDegradation(t *testing.
 			t.Errorf("mixed group RawMessage = %q, want empty", got[0].RawMessage)
 		}
 	})
+}
+
+func TestCompose_KarpenterPinnedPoolGroupingAndRBACDegradation(t *testing.T) {
+	now := time.Now().UTC()
+	notReadyDet := k8s.Detection{
+		Kind:             "Pod",
+		Namespace:        "ml",
+		Name:             "train-abc12",
+		OwnerGroup:       "apps",
+		OwnerKind:        "Deployment",
+		OwnerName:        "train",
+		Severity:         "high",
+		Reason:           "Unschedulable",
+		Message:          `Targeted Karpenter NodePool "gpu-broken" is NotReady (ec2nodeclasses.karpenter.k8s.aws "gpu" is forbidden: User "system:serviceaccount:karpenter:karpenter" cannot get resource) (0/12 nodes available)`,
+		RawMessage:       "0/12 nodes are available: 12 node(s) didn't match Pod's node affinity/selector.",
+		Cause:            `Pod targets Karpenter NodePool "gpu-broken", which exists but is NotReady (NodeClassNotReady), so Karpenter cannot provision nodes for it.`,
+		Action:           `Inspect NodePool "gpu-broken" and its referenced NodeClass to resolve why the pool is NotReady; keep the pod's placement unless you intend to move it to another pool.`,
+		OnsetAt:          now.Add(-5 * time.Minute),
+		CapacityRelevant: true,
+		KarpenterPinnedPool: &k8s.KarpenterPinnedPoolDiagnosis{
+			Kind: capacitymodel.PinnedNodePoolNotReady,
+			Pools: []capacitymodel.PinnedNodePoolBlocker{{
+				PoolName:    "gpu-broken",
+				ReadyReason: "NodeClassNotReady",
+			}},
+		},
+		SchedulingBlocker:                     &issuesapi.SchedulingBlocker{Kind: issuesapi.MissingNodeSelectorBlocker, Key: karpenter.NodePoolLabelKey, Value: "gpu-broken"},
+		SchedulingPodUID:                      "pod-uid-1",
+		SuppressSchedulingBlockerWhenVerified: true,
+		RequiredReads:                         []issuesapi.EvidenceRead{{Group: karpenter.Group, Resource: "nodepools", Verb: "list"}},
+		Degraded: &issuesapi.DegradedFinding{
+			Message:          "no node has karpenter.sh/nodepool=gpu-broken (0/12 nodes available)",
+			Action:           "No node matches the pod's nodeSelector/affinity — relax it, or label (or add) a matching node.",
+			KeepSubjectOnset: true,
+			ClearRawMessage:  true,
+		},
+	}
+
+	t.Run("authorized caller keeps Unschedulable identity even when condition contains forbidden text, attaches karpenter_pinned_pool, and suppresses SchedulingBlocker", func(t *testing.T) {
+		got := Compose(&fakeProvider{scheduling: []k8s.Detection{notReadyDet}}, Filters{
+			Grouped:         true,
+			CanReadEvidence: func(EvidenceRead) bool { return true },
+		})
+		if len(got) != 1 {
+			t.Fatalf("issues = %d, want 1", len(got))
+		}
+		iss := got[0]
+		if iss.Reason != "Unschedulable" || iss.Category != issuesapi.CategoryUnschedulable {
+			t.Fatalf("reason/category = %q/%q, want Unschedulable/%q", iss.Reason, iss.Category, issuesapi.CategoryUnschedulable)
+		}
+		if iss.SchedulingBlocker != nil {
+			t.Errorf("authorized caller must suppress SchedulingBlocker, got %+v", iss.SchedulingBlocker)
+		}
+		if iss.DiagnosticContext == nil || len(iss.DiagnosticContext.Facts) == 0 || iss.DiagnosticContext.Facts[0].Type != factKarpenterPinnedPool {
+			t.Fatalf("expected karpenter_pinned_pool fact, got %+v", iss.DiagnosticContext)
+		}
+		redacted := RedactIssueRelatedRefs(iss, func(ref Ref) bool { return ref.Kind != karpenter.NodePoolKind })
+		if redacted.DiagnosticContext != nil {
+			for _, f := range redacted.DiagnosticContext.Facts {
+				if f.Type == factKarpenterPinnedPool {
+					t.Errorf("RedactIssueRelatedRefs must strip karpenter_pinned_pool when NodePool unreadable: %+v", f)
+				}
+			}
+		}
+	})
+
+	t.Run("denied caller degrades byte-for-byte identically to absent-pool baseline and survives repeated ForEvidence projection", func(t *testing.T) {
+		denyNodePools := func(read EvidenceRead) bool { return read.Group != karpenter.Group }
+		got := Compose(&fakeProvider{scheduling: []k8s.Detection{notReadyDet}}, Filters{
+			Grouped:         true,
+			CanReadEvidence: denyNodePools,
+		})
+		if len(got) != 1 {
+			t.Fatalf("issues = %d, want 1", len(got))
+		}
+		iss := got[0]
+		if iss.SchedulingBlocker == nil || iss.SchedulingBlocker.Value != "gpu-broken" {
+			t.Fatalf("denied caller must keep SchedulingBlocker, got %+v", iss.SchedulingBlocker)
+		}
+		// Repeated projection (as in RelatedIssuesFrom) must NOT erase SchedulingBlocker.
+		reprojected, ok := ForEvidence(iss, denyNodePools, false)
+		if !ok || reprojected.SchedulingBlocker == nil || reprojected.SchedulingBlocker.Value != "gpu-broken" {
+			t.Fatalf("reprojected degraded issue lost SchedulingBlocker: ok=%v blocker=%+v", ok, reprojected.SchedulingBlocker)
+		}
+
+		absentDet := k8s.Detection{
+			Kind:              "Pod",
+			Namespace:         "ml",
+			Name:              "train-abc12",
+			OwnerGroup:        "apps",
+			OwnerKind:         "Deployment",
+			OwnerName:         "train",
+			Severity:          "high",
+			Reason:            "Unschedulable",
+			Message:           "no node has karpenter.sh/nodepool=gpu-broken (0/12 nodes available)",
+			Action:            "No node matches the pod's nodeSelector/affinity — relax it, or label (or add) a matching node.",
+			OnsetAt:           now.Add(-5 * time.Minute),
+			CapacityRelevant:  true,
+			SchedulingBlocker: &issuesapi.SchedulingBlocker{Kind: issuesapi.MissingNodeSelectorBlocker, Key: karpenter.NodePoolLabelKey, Value: "gpu-broken"},
+			SchedulingPodUID:  "pod-uid-1",
+		}
+		absentGot := Compose(&fakeProvider{scheduling: []k8s.Detection{absentDet}}, Filters{
+			Grouped:         true,
+			CanReadEvidence: denyNodePools,
+		})
+		if len(absentGot) != 1 {
+			t.Fatalf("absent issues = %d, want 1", len(absentGot))
+		}
+		iss.LastSeen = now
+		absentGot[0].LastSeen = now
+		deniedJSON, _ := json.Marshal(iss)
+		absentJSON, _ := json.Marshal(absentGot[0])
+		if string(deniedJSON) != string(absentJSON) {
+			t.Errorf("denied JSON differs from absent-pool JSON:\ndenied: %s\nabsent: %s", deniedJSON, absentJSON)
+		}
+	})
+
+	t.Run("mixed rolling-update pods neutralize headline regardless of representative ordering and never withhold for denied caller", func(t *testing.T) {
+		taintDet := notReadyDet
+		taintDet.Name = "train-zzz99"
+		taintDet.Message = `Pod targets Karpenter NodePool "gpu-ready" but does not tolerate taint nvidia.com/gpu=true:NoSchedule (0/12 nodes available)`
+		taintDet.KarpenterPinnedPool = &k8s.KarpenterPinnedPoolDiagnosis{
+			Kind: capacitymodel.PinnedNodePoolUntoleratedTaint,
+			Pools: []capacitymodel.PinnedNodePoolBlocker{{
+				PoolName:          "gpu-ready",
+				UntoleratedTaints: []corev1.Taint{{Key: "nvidia.com/gpu", Value: "true", Effect: corev1.TaintEffectNoSchedule}},
+			}},
+		}
+		// Name "train-aaa00" sorts BEFORE "train-zzz99" so the generic pod wins betterRepresentative!
+		genericSibling := k8s.Detection{
+			Kind:       "Pod",
+			Namespace:  "ml",
+			Name:       "train-aaa00",
+			OwnerGroup: "apps",
+			OwnerKind:  "Deployment",
+			OwnerName:  "train",
+			Severity:   "high",
+			Reason:     "Unschedulable",
+			Message:    "no node has custom=typo (0/12 nodes available)",
+			Action:     "No node matches the pod's nodeSelector/affinity — relax it, or label (or add) a matching node.",
+			OnsetAt:    now.Add(-5 * time.Minute),
+		}
+
+		// Precomposed unfiltered flat -> GroupIssues -> per-user ForEvidence (denied nodepools).
+		flat := Compose(&fakeProvider{scheduling: []k8s.Detection{taintDet, genericSibling}}, Filters{
+			Grouped:                 false,
+			AllowUnfilteredEvidence: true,
+		})
+		grouped := GroupIssues(flat)
+		if len(grouped) != 1 {
+			t.Fatalf("grouped = %d, want 1", len(grouped))
+		}
+		if !strings.Contains(grouped[0].Message, "mixed scheduling blockers") {
+			t.Errorf("grouped headline = %q, want mixed scheduling blockers", grouped[0].Message)
+		}
+		if grouped[0].DiagnosticContext != nil {
+			for _, f := range grouped[0].DiagnosticContext.Facts {
+				if f.Type == factKarpenterPinnedPool {
+					t.Errorf("mixed group retained karpenter_pinned_pool: %+v", f)
+				}
+			}
+		}
+		shown, ok := ForEvidence(grouped[0], func(read EvidenceRead) bool { return read.Group != karpenter.Group }, false)
+		if !ok {
+			t.Fatalf("denied caller had mixed Deployment issue withheld when generic sibling won representative")
+		}
+		if !strings.Contains(shown.Message, "mixed scheduling blockers") {
+			t.Errorf("denied mixed message = %q, want neutral mixed headline", shown.Message)
+		}
+
+		// On the standard Compose path (which authorizes flat members BEFORE GroupIssues),
+		// a caller denied NodePools sees exact byte-for-byte parity with the absent-pool baseline.
+		denyNodePools := func(read EvidenceRead) bool { return read.Group != karpenter.Group }
+		deniedGrouped := Compose(&fakeProvider{scheduling: []k8s.Detection{taintDet, genericSibling}}, Filters{
+			Grouped:         true,
+			CanReadEvidence: denyNodePools,
+		})
+		absentSibling := k8s.Detection{
+			Kind:              "Pod",
+			Namespace:         "ml",
+			Name:              "train-zzz99",
+			OwnerGroup:        "apps",
+			OwnerKind:         "Deployment",
+			OwnerName:         "train",
+			Severity:          "high",
+			Reason:            "Unschedulable",
+			Message:           "no node has karpenter.sh/nodepool=gpu-broken (0/12 nodes available)",
+			Action:            "No node matches the pod's nodeSelector/affinity — relax it, or label (or add) a matching node.",
+			OnsetAt:           now.Add(-5 * time.Minute),
+			CapacityRelevant:  true,
+			SchedulingBlocker: &issuesapi.SchedulingBlocker{Kind: issuesapi.MissingNodeSelectorBlocker, Key: karpenter.NodePoolLabelKey, Value: "gpu-broken"},
+			SchedulingPodUID:  "pod-uid-1",
+		}
+		absentGrouped := Compose(&fakeProvider{scheduling: []k8s.Detection{absentSibling, genericSibling}}, Filters{
+			Grouped:         true,
+			CanReadEvidence: denyNodePools,
+		})
+		if len(deniedGrouped) != 1 || len(absentGrouped) != 1 {
+			t.Fatalf("deniedGrouped=%d absentGrouped=%d, want 1 each", len(deniedGrouped), len(absentGrouped))
+		}
+		deniedGrouped[0].LastSeen = now
+		absentGrouped[0].LastSeen = now
+		dBytes, _ := json.Marshal(deniedGrouped[0])
+		aBytes, _ := json.Marshal(absentGrouped[0])
+		if string(dBytes) != string(aBytes) {
+			t.Errorf("Compose mixed-group denied JSON differs from absent-pool baseline:\ndenied: %s\nabsent: %s", dBytes, aBytes)
+		}
+
+		// Caller with list nodepools (passes CanReadEvidence) but without get nodepools
+		// (fails CanReadRelated -> fact stripped before GroupIssues) must STILL get a
+		// neutralized mixed headline rather than inheriting one sibling's pinned-pool headline.
+		listOnlyGrouped := Compose(&fakeProvider{scheduling: []k8s.Detection{taintDet, genericSibling}}, Filters{
+			Grouped:         true,
+			CanReadEvidence: func(EvidenceRead) bool { return true },
+			CanReadRelated:  func(ref Ref) bool { return ref.Kind != karpenter.NodePoolKind },
+		})
+		if len(listOnlyGrouped) != 1 || !strings.Contains(listOnlyGrouped[0].Message, "mixed scheduling blockers") {
+			t.Errorf("list-without-get mixed group = %+v, want neutralized mixed scheduling blockers headline", listOnlyGrouped)
+		}
+	})
+}
+
+func TestForEvidence_AllowUnfilteredPreservesSchedulingBlockerForMemoProjection(t *testing.T) {
+	now := time.Now().UTC()
+	det := k8s.Detection{
+		Kind:                                  "Pod",
+		Namespace:                             "ml",
+		Name:                                  "train-1",
+		Severity:                              "high",
+		Reason:                                "Unschedulable",
+		Message:                               `Targeted Karpenter NodePool "gpu-broken" is NotReady (0/4 nodes available)`,
+		RawMessage:                            "0/4 nodes are available: 4 node(s) didn't match Pod's node affinity/selector.",
+		Cause:                                 `Pod targets Karpenter NodePool "gpu-broken", which exists but is NotReady.`,
+		Action:                                `Inspect NodePool "gpu-broken".`,
+		OnsetAt:                               now.Add(-3 * time.Minute),
+		CapacityRelevant:                      true,
+		SchedulingBlocker:                     &issuesapi.SchedulingBlocker{Kind: issuesapi.MissingNodeSelectorBlocker, Key: karpenter.NodePoolLabelKey, Value: "gpu-broken"},
+		SchedulingPodUID:                      "uid-1",
+		SuppressSchedulingBlockerWhenVerified: true,
+		RequiredReads:                         []issuesapi.EvidenceRead{{Group: karpenter.Group, Resource: "nodepools", Verb: "list"}},
+		Degraded: &issuesapi.DegradedFinding{
+			Message:          "no node has karpenter.sh/nodepool=gpu-broken (0/4 nodes available)",
+			Action:           "No node matches the pod's nodeSelector/affinity — relax it, or label (or add) a matching node.",
+			KeepSubjectOnset: true,
+			ClearRawMessage:  true,
+		},
+	}
+
+	// Shared memo compose (AllowUnfilteredEvidence=true, CanReadEvidence=nil) MUST keep SchedulingBlocker intact.
+	memoFlat := Compose(&fakeProvider{scheduling: []k8s.Detection{det}}, Filters{
+		AllowUnfilteredEvidence: true,
+	})
+	if len(memoFlat) != 1 {
+		t.Fatalf("memoFlat = %d, want 1", len(memoFlat))
+	}
+	if memoFlat[0].SchedulingBlocker == nil || memoFlat[0].SchedulingBlocker.Value != "gpu-broken" {
+		t.Fatalf("unfiltered memo prematurely wiped SchedulingBlocker: %+v", memoFlat[0].SchedulingBlocker)
+	}
+
+	// Authorized per-user projection suppresses SchedulingBlocker.
+	authorized, ok := ForEvidence(memoFlat[0], func(EvidenceRead) bool { return true }, false)
+	if !ok {
+		t.Fatal("authorized projection unexpectedly withheld")
+	}
+	if authorized.SchedulingBlocker != nil {
+		t.Errorf("authorized caller should have SchedulingBlocker suppressed, got %+v", authorized.SchedulingBlocker)
+	}
+
+	// Denied per-user projection degrades and preserves SchedulingBlocker (zero existence oracle).
+	denied, ok := ForEvidence(memoFlat[0], func(read EvidenceRead) bool { return read.Group != karpenter.Group }, false)
+	if !ok {
+		t.Fatal("denied projection unexpectedly withheld")
+	}
+	if denied.SchedulingBlocker == nil || denied.SchedulingBlocker.Value != "gpu-broken" {
+		t.Errorf("denied caller must preserve SchedulingBlocker from memo, got %+v", denied.SchedulingBlocker)
+	}
+	if denied.RawMessage != "" {
+		t.Errorf("denied caller leaked RawMessage = %q", denied.RawMessage)
+	}
 }

@@ -41,6 +41,14 @@ type KarpenterPoolProvisioning struct {
 	HistoryCoverage KarpenterLaunchFailureCoverage
 }
 
+// KarpenterPinnedPoolDiagnosis aliases capacity's NodePool-only diagnosis for
+// unschedulable pods whose explicitly pinned Karpenter NodePool(s) exist but
+// cannot provision because they are NotReady or require permanent taint
+// tolerations the pod lacks. Kept distinct from KarpenterPoolProvisioning so
+// non-launching pools never query launch history or emit Capacity Activity
+// links / MCP capacityProvisioning payloads.
+type KarpenterPinnedPoolDiagnosis = capacitymodel.PinnedNodePoolDiagnosis
+
 // KarpenterPoolLaunchFailuresWithContext reads recent NodePool and NodeClaim
 // activity from the connection's timeline binding (or storeOverride when
 // pinned by the caller), propagating ctx, scoping history to currentPools by
@@ -458,6 +466,306 @@ func karpenterProvisioningRequiredReads(prov *KarpenterPoolProvisioning) []issue
 		reads = append(reads, issuesapi.EvidenceRead{Group: "", Resource: "events", Verb: "list"})
 	}
 	return reads
+}
+
+func karpenterPinnedPoolRequiredReads(checkedLiveNodes bool) []issuesapi.EvidenceRead {
+	reads := []issuesapi.EvidenceRead{
+		{Group: karpenter.Group, Resource: "nodepools", Verb: "list"},
+	}
+	if checkedLiveNodes {
+		reads = append(reads, issuesapi.EvidenceRead{Group: "", Resource: "nodes", Verb: "list"})
+	}
+	return reads
+}
+
+// matchKarpenterPinnedPoolBlocker checks whether an unschedulable Pod whose
+// scheduler verdict shows a live-node selector/affinity mismatch (without
+// non-provisionable or post-affinity blockers) or the explicit zero-node
+// verdict explicitly pins existing Karpenter NodePool(s) that are NotReady or
+// require permanent taint tolerations the Pod lacks. It uses only live
+// NodePool spec/status (zero timeline queries), and reports checkedLiveNodes
+// when it consulted cached Node labels to rule out a live target node under
+// early-filter (cordon/taint) rejections so callers gate that read on list nodes.
+func matchKarpenterPinnedPoolBlocker(
+	pod *corev1.Pod,
+	total int,
+	reasons []SchedulingReason,
+	nodes []NodeFacts,
+	pools []capacitymodel.DemandPoolInput,
+) (diag *KarpenterPinnedPoolDiagnosis, checkedLiveNodes bool) {
+	if pod == nil || len(pools) == 0 || len(reasons) == 0 {
+		return nil, false
+	}
+	zeroNodesVerdict := isZeroNodesAvailableVerdict(total, reasons)
+	hasSelector := false
+	hasEarlyFilter := false
+	if !zeroNodesVerdict {
+		for _, r := range reasons {
+			switch r.Class {
+			case SchedNodeAffinitySelector:
+				if r.NodeCount > 0 {
+					hasSelector = true
+				}
+			case SchedNodeUnschedulable, SchedUntoleratedTaint:
+				if r.NodeCount > 0 {
+					hasEarlyFilter = true
+				}
+			case SchedVolumeBinding, SchedVolumeNodeAffinity, SchedVolumeCount,
+				SchedNoPorts, SchedPodAffinity, SchedPodAntiAffinity, SchedTopologySpread, SchedOther:
+				return nil, false
+			}
+		}
+		if !hasSelector || (usesDefaultScheduler(pod) && hasLaterFilterReason(reasons)) {
+			return nil, false
+		}
+	}
+	diag = capacitymodel.DiagnosePinnedNodePools(pod, pools)
+	if diag == nil {
+		return nil, false
+	}
+	// Taint and unschedulable filters run before NodeAffinity, so a live node
+	// belonging to a pinned pool may have failed one of those early filters.
+	// Only override when the live node inventory affirmatively proves no live
+	// node belongs to any pinned pool; fail closed if node facts are absent.
+	if hasEarlyFilter {
+		if total > 0 && len(nodes) == 0 {
+			return nil, false
+		}
+		for _, p := range diag.Pools {
+			if countNodesWithLabel(nodes, karpenter.NodePoolLabelKey, p.PoolName) > 0 {
+				return nil, false
+			}
+		}
+		checkedLiveNodes = true
+	}
+	return diag, checkedLiveNodes
+}
+
+func isZeroNodesAvailableVerdict(total int, reasons []SchedulingReason) bool {
+	return total == 0 && len(reasons) == 1 && reasons[0].Class == SchedOther &&
+		strings.EqualFold(strings.TrimSpace(reasons[0].Raw), "no nodes available to schedule pods")
+}
+
+// formatKarpenterPinnedPoolDiagnosis builds the operator-facing message, cause,
+// and action for a pending pod whose explicitly pinned Karpenter NodePool(s)
+// exist but are NotReady or require untolerated permanent taint(s).
+func formatKarpenterPinnedPoolDiagnosis(diag *KarpenterPinnedPoolDiagnosis, total int) (message, cause, action string) {
+	if diag == nil || len(diag.Pools) == 0 {
+		return "", "", ""
+	}
+	nodesSuffix := ""
+	if total > 0 {
+		nodesSuffix = fmt.Sprintf(" (0/%d nodes available)", total)
+	}
+	poolNames := make([]string, 0, len(diag.Pools))
+	for _, p := range diag.Pools {
+		poolNames = append(poolNames, p.PoolName)
+	}
+
+	switch diag.Kind {
+	case capacitymodel.PinnedNodePoolNotReady:
+		if len(diag.Pools) == 1 {
+			p := diag.Pools[0]
+			headlineDetail := pinnedPoolHeadlineReadyDetail(p)
+			if headlineDetail != "" {
+				message = fmt.Sprintf("Targeted Karpenter NodePool %q is NotReady (%s)%s", p.PoolName, headlineDetail, nodesSuffix)
+			} else {
+				message = fmt.Sprintf("Targeted Karpenter NodePool %q is NotReady%s", p.PoolName, nodesSuffix)
+			}
+			causeDetail := pinnedPoolCauseReadyDetail(p)
+			if causeDetail != "" {
+				cause = fmt.Sprintf("Pod targets Karpenter NodePool %q, which exists but is NotReady (%s), so Karpenter cannot provision nodes for it.", p.PoolName, causeDetail)
+			} else {
+				cause = fmt.Sprintf("Pod targets Karpenter NodePool %q, which exists but is NotReady, so Karpenter cannot provision nodes for it.", p.PoolName)
+			}
+			if len(p.UntoleratedTaints) > 0 {
+				taintWord, tolPhrase := taintPhrasing(len(p.UntoleratedTaints))
+				taintsText := FormatOperatorTaints(p.UntoleratedTaints, 3)
+				cause += fmt.Sprintf(" The pod also does not tolerate permanent %s %s on this pool.", taintWord, taintsText)
+				action = fmt.Sprintf("Inspect NodePool %q and its referenced NodeClass to resolve why the pool is NotReady, and add %s for %s to the pod spec; keep the pod's placement unless you intend to move it to another pool.", p.PoolName, tolPhrase, taintsText)
+			} else {
+				action = fmt.Sprintf("Inspect NodePool %q and its referenced NodeClass to resolve why the pool is NotReady; keep the pod's placement unless you intend to move it to another pool.", p.PoolName)
+			}
+			return message, cause, action
+		}
+
+		allPoolsText := quotePoolNamesLimited(poolNames, 3)
+		summary := formatMultiPoolNotReadyReasons(diag.Pools)
+		if summary != "" {
+			message = fmt.Sprintf("Targeted Karpenter NodePools (%s) are NotReady (%s)%s", allPoolsText, summary, nodesSuffix)
+			cause = fmt.Sprintf("Pod targets Karpenter NodePools (%s), which exist but are all NotReady (%s), so Karpenter cannot provision nodes for it.", allPoolsText, summary)
+		} else {
+			message = fmt.Sprintf("Targeted Karpenter NodePools (%s) are NotReady%s", allPoolsText, nodesSuffix)
+			cause = fmt.Sprintf("Pod targets Karpenter NodePools (%s), which exist but are all NotReady, so Karpenter cannot provision nodes for it.", allPoolsText)
+		}
+		if sharedTaints := sharedUntoleratedTaints(diag.Pools); len(sharedTaints) > 0 {
+			taintWord, tolPhrase := taintPhrasing(len(sharedTaints))
+			taintsText := FormatOperatorTaints(sharedTaints, 3)
+			cause += fmt.Sprintf(" The pod also does not tolerate permanent %s %s on these pools.", taintWord, taintsText)
+			action = fmt.Sprintf("Inspect the targeted NodePools and their referenced NodeClasses to resolve why they are NotReady, and add %s for %s to the pod spec; keep the pod's placement unless you intend to move it to another pool.", tolPhrase, taintsText)
+		} else {
+			action = "Inspect the targeted NodePools and their referenced NodeClasses to resolve why they are NotReady; keep the pod's placement unless you intend to move it to another pool."
+		}
+		return message, cause, action
+
+	case capacitymodel.PinnedNodePoolUntoleratedTaint:
+		taints := diag.Pools[0].UntoleratedTaints
+		taintWord, tolPhrase := taintPhrasing(len(taints))
+		taintsText := FormatOperatorTaints(taints, 3)
+		if len(diag.Pools) == 1 {
+			pool := diag.Pools[0].PoolName
+			message = fmt.Sprintf("Pod targets Karpenter NodePool %q but does not tolerate %s %s%s", pool, taintWord, taintsText, nodesSuffix)
+			cause = fmt.Sprintf("Karpenter NodePool %q is Ready and matches the pod's declared selector/affinity, but declares permanent %s %s that the pod does not tolerate.", pool, taintWord, taintsText)
+			action = fmt.Sprintf("Add %s for %s to the pod spec (or workload template) if this workload is intended for Karpenter NodePool %q; otherwise update its placement to target another pool.", tolPhrase, taintsText, pool)
+			return message, cause, action
+		}
+		allPoolsText := quotePoolNamesLimited(poolNames, 3)
+		message = fmt.Sprintf("Pod targets Karpenter NodePools (%s) but does not tolerate %s %s%s", allPoolsText, taintWord, taintsText, nodesSuffix)
+		cause = fmt.Sprintf("Karpenter NodePools (%s) are Ready and match the pod's declared selector/affinity, but declare permanent %s %s that the pod does not tolerate.", allPoolsText, taintWord, taintsText)
+		action = fmt.Sprintf("Add %s for %s to the pod spec (or workload template) if this workload is intended for the targeted Karpenter NodePools; otherwise update its placement to target another pool.", tolPhrase, taintsText)
+		return message, cause, action
+	}
+	return "", "", ""
+}
+
+// FormatOperatorTaint renders a taint in standard Kubernetes operator notation:
+// key=value:Effect when Value is non-empty, or key:Effect when Value is empty.
+func FormatOperatorTaint(taint corev1.Taint) string {
+	var b strings.Builder
+	b.WriteString(taint.Key)
+	if taint.Value != "" {
+		b.WriteByte('=')
+		b.WriteString(taint.Value)
+	}
+	if taint.Effect != "" {
+		b.WriteByte(':')
+		b.WriteString(string(taint.Effect))
+	}
+	return b.String()
+}
+
+// FormatOperatorTaints renders up to maxShown taints joined by ", ", appending
+// " (+N more)" if additional taints are omitted.
+func FormatOperatorTaints(taints []corev1.Taint, maxShown int) string {
+	if len(taints) == 0 {
+		return ""
+	}
+	limit := len(taints)
+	if maxShown > 0 && limit > maxShown {
+		limit = maxShown
+	}
+	parts := make([]string, 0, limit)
+	for _, t := range taints[:limit] {
+		parts = append(parts, FormatOperatorTaint(t))
+	}
+	out := strings.Join(parts, ", ")
+	if len(taints) > limit {
+		out += fmt.Sprintf(" (+%d more)", len(taints)-limit)
+	}
+	return out
+}
+
+func taintPhrasing(count int) (taintWord, tolPhrase string) {
+	if count == 1 {
+		return "taint", "a matching toleration"
+	}
+	return "taints", "matching tolerations"
+}
+
+func pinnedPoolHeadlineReadyDetail(p capacitymodel.PinnedNodePoolBlocker) string {
+	if reason := compactSingleLine(p.ReadyReason, 80); reason != "" {
+		return reason
+	}
+	return compactSingleLine(p.ReadyMessage, 100)
+}
+
+func pinnedPoolCauseReadyDetail(p capacitymodel.PinnedNodePoolBlocker) string {
+	reason := compactSingleLine(p.ReadyReason, 80)
+	msg := compactSingleLine(p.ReadyMessage, 160)
+	switch {
+	case reason != "" && msg != "":
+		if strings.EqualFold(reason, msg) || strings.HasPrefix(strings.ToLower(msg), strings.ToLower(reason)+":") {
+			return msg
+		}
+		return reason + ": " + msg
+	case reason != "":
+		return reason
+	default:
+		return msg
+	}
+}
+
+func formatMultiPoolNotReadyReasons(pools []capacitymodel.PinnedNodePoolBlocker) string {
+	parts := make([]string, 0, min(len(pools), 2))
+	withDetail := 0
+	for _, p := range pools {
+		detail := pinnedPoolHeadlineReadyDetail(p)
+		if detail == "" {
+			continue
+		}
+		withDetail++
+		if len(parts) < 2 {
+			parts = append(parts, fmt.Sprintf("%s: %s", p.PoolName, detail))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	if withDetail > 2 {
+		parts = append(parts, fmt.Sprintf("+%d more", withDetail-2))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func sharedUntoleratedTaints(pools []capacitymodel.PinnedNodePoolBlocker) []corev1.Taint {
+	if len(pools) == 0 || len(pools[0].UntoleratedTaints) == 0 {
+		return nil
+	}
+	base := pools[0].UntoleratedTaints
+	for _, p := range pools[1:] {
+		if len(p.UntoleratedTaints) != len(base) {
+			return nil
+		}
+		for i := range base {
+			if p.UntoleratedTaints[i].Key != base[i].Key ||
+				p.UntoleratedTaints[i].Value != base[i].Value ||
+				p.UntoleratedTaints[i].Effect != base[i].Effect {
+				return nil
+			}
+		}
+	}
+	return base
+}
+
+func quotePoolNamesLimited(pools []string, maxShown int) string {
+	if len(pools) == 0 {
+		return ""
+	}
+	limit := len(pools)
+	if maxShown > 0 && limit > maxShown {
+		limit = maxShown
+	}
+	out := quotePoolNames(pools[:limit])
+	if len(pools) > limit {
+		out += fmt.Sprintf(" (+%d more)", len(pools)-limit)
+	}
+	return out
+}
+
+func compactSingleLine(s string, maxRunes int) string {
+	fields := strings.Fields(s)
+	if len(fields) == 0 {
+		return ""
+	}
+	compact := strings.Join(fields, " ")
+	if maxRunes <= 0 {
+		return compact
+	}
+	runes := []rune(compact)
+	if len(runes) <= maxRunes {
+		return compact
+	}
+	return strings.TrimRight(string(runes[:maxRunes-1]), " ,;:") + "…"
 }
 
 func ensureSentencePeriod(s string) string {

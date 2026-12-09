@@ -264,13 +264,24 @@ func TestDetectSchedulingProblems_KarpenterPoolLaunchFailuresAndCounterfactuals(
 		t.Errorf("missing-pool: SchedulingBlocker = %+v, want missing_node_selector blocker", badPool.SchedulingBlocker)
 	}
 
-	// Counterfactual 2: pod missing permanent pool taint toleration is incompatible with the pool.
+	// Counterfactual 2: pod missing permanent pool taint toleration is NOT awaiting
+	// provisioning (no VcpuLimitExceeded launch-failure leakage), and instead gets
+	// a pinned-pool untolerated-taint diagnosis naming the required toleration.
 	missingTol, ok := detectionFor(problems, "missing-toleration")
 	if !ok {
 		t.Fatalf("missing-toleration: expected detection")
 	}
 	if missingTol.KarpenterPoolProvisioning != nil {
 		t.Errorf("missing-toleration: KarpenterPoolProvisioning = %+v, want nil when pod misses pool taint", missingTol.KarpenterPoolProvisioning)
+	}
+	if strings.Contains(missingTol.Message, "VcpuLimitExceeded") {
+		t.Errorf("missing-toleration must not inherit launch-failure history: %q", missingTol.Message)
+	}
+	if missingTol.KarpenterPinnedPool == nil || missingTol.KarpenterPinnedPool.Kind != capacitymodel.PinnedNodePoolUntoleratedTaint {
+		t.Fatalf("missing-toleration: KarpenterPinnedPool = %+v, want PinnedNodePoolUntoleratedTaint", missingTol.KarpenterPinnedPool)
+	}
+	if !strings.Contains(missingTol.Message, "nvidia.com/gpu=true:NoSchedule") || strings.Contains(strings.ToLower(missingTol.Action), "relax") {
+		t.Errorf("missing-toleration: msg=%q action=%q, want nvidia.com/gpu=true:NoSchedule without relax", missingTol.Message, missingTol.Action)
 	}
 }
 
@@ -481,5 +492,218 @@ func TestMatchKarpenterProvisioning_MixedCapacityTypePoolUnpinnedKeepsSchedulerD
 	}
 	if got := matchKarpenterProvisioning(pinned, reasons, pools, getFailures); got == nil || len(got.LaunchFailures) != 1 {
 		t.Fatalf("explicitly pinned pod got %+v, want mixed-pool launch failure", got)
+	}
+}
+
+func TestDetectSchedulingProblems_PinnedNotReadyAndUntoleratedPoolsZeroTimelineQueries(t *testing.T) {
+	defer ResetTestState()
+	timeline.ResetStore()
+	t.Cleanup(timeline.ResetStore)
+	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 50}); err != nil {
+		t.Fatalf("InitStore: %v", err)
+	}
+	now := time.Now().UTC()
+	timeline.SetObservationStartForTest(now.Add(-time.Hour))
+
+	notReadyPool := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": karpenter.APIVersionV1,
+		"kind":       karpenter.NodePoolKind,
+		"metadata":   map[string]any{"name": "gpu-broken", "generation": int64(1)},
+		"spec": map[string]any{
+			"template": map[string]any{
+				"spec": map[string]any{
+					"nodeClassRef": map[string]any{"group": "karpenter.k8s.aws", "kind": "EC2NodeClass", "name": "missing-nc"},
+					"taints": []any{
+						map[string]any{"key": "nvidia.com/gpu", "value": "true", "effect": "NoSchedule"},
+					},
+				},
+			},
+		},
+		"status": map[string]any{
+			"conditions": []any{map[string]any{
+				"type": "Ready", "status": "False", "observedGeneration": int64(1),
+				"reason": "NodeClassNotReady", "message": `EC2NodeClass "missing-nc" not found`,
+			}},
+		},
+	}}
+	readyTaintedPool := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": karpenter.APIVersionV1,
+		"kind":       karpenter.NodePoolKind,
+		"metadata":   map[string]any{"name": "gpu-tainted", "generation": int64(1)},
+		"spec": map[string]any{
+			"template": map[string]any{
+				"spec": map[string]any{
+					"nodeClassRef": map[string]any{"group": "karpenter.k8s.aws", "kind": "EC2NodeClass", "name": "playground-al2023"},
+					"taints": []any{
+						map[string]any{"key": "nvidia.com/gpu", "value": "true", "effect": "NoSchedule"},
+						map[string]any{"key": "dedicated", "effect": "NoSchedule"},
+					},
+					"startupTaints": []any{
+						map[string]any{"key": "node.cilium.io/agent-not-ready", "value": "true", "effect": "NoExecute"},
+					},
+				},
+			},
+		},
+		"status": map[string]any{
+			"conditions": []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)}},
+		},
+	}}
+	seedKarpenterNodePoolsForTest(t, notReadyPool, readyTaintedPool, testReadyEC2NodeClass("playground-al2023"))
+
+	node1 := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "cpu-1", Labels: map[string]string{karpenter.NodePoolLabelKey: "core-on-demand"}}}
+	schedMsg := "0/1 nodes are available: 1 node(s) didn't match Pod's node affinity/selector."
+	mkPod := func(name string, spec corev1.PodSpec) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ml", UID: types.UID("uid-" + name)},
+			Spec:       spec,
+			Status: corev1.PodStatus{
+				Phase: corev1.PodPending,
+				Conditions: []corev1.PodCondition{{
+					Type: corev1.PodScheduled, Status: corev1.ConditionFalse,
+					Reason: corev1.PodReasonUnschedulable, Message: schedMsg,
+				}},
+			},
+		}
+	}
+
+	notReadyPod := mkPod("notready-pod", corev1.PodSpec{
+		NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "gpu-broken"},
+		Tolerations:  []corev1.Toleration{{Key: "nvidia.com/gpu", Value: "true", Effect: corev1.TaintEffectNoSchedule}},
+	})
+	notReadyAlsoUntolerated := mkPod("notready-plus-taint", corev1.PodSpec{
+		NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "gpu-broken"},
+	})
+	untoleratedPod := mkPod("untolerated-pod", corev1.PodSpec{
+		NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "gpu-tainted"},
+	})
+	absentPoolPod := mkPod("absent-pool", corev1.PodSpec{
+		NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "does-not-exist"},
+	})
+	typoOnTaintedPod := mkPod("typo-plus-taint", corev1.PodSpec{
+		NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "gpu-tainted", "custom": "typo"},
+	})
+
+	if err := InitTestResourceCache(fake.NewClientset(node1, notReadyPod, notReadyAlsoUntolerated, untoleratedPod, absentPoolPod, typoOnTaintedPod)); err != nil {
+		t.Fatalf("InitTestResourceCache: %v", err)
+	}
+
+	freshNodes := func() []NodeFacts { return []NodeFacts{{Name: "cpu-1", Labels: node1.Labels}} }
+	scope := NewDetectScope()
+	problems := DetectSchedulingProblemsInScope(GetResourceCache(), "ml", freshNodes, scope)
+
+	if _, queried := scope.values["karpenter-launch-failures"]; queried {
+		t.Fatalf("karpenter-launch-failures timeline query was triggered; want 0 timeline queries for NotReady/untolerated-taint pods")
+	}
+
+	// Also prove matchKarpenterProvisioning never invokes getFailures for NotReady or untolerated-taint pods.
+	poolsInput := karpenterDemandPoolInputs(GetResourceCache())
+	_, parsedReasons := parseSchedulerMessage(schedMsg)
+	for _, pod := range []*corev1.Pod{notReadyPod, notReadyAlsoUntolerated, untoleratedPod} {
+		if prov := matchKarpenterProvisioning(pod, parsedReasons, poolsInput, func() (map[string]capacitymodel.PoolLaunchFailureSummary, KarpenterLaunchFailureCoverage) {
+			t.Fatalf("%s: unexpected getFailures callback invoked", pod.Name)
+			return nil, KarpenterLaunchFailureCoverage{}
+		}); prov != nil {
+			t.Fatalf("%s: matchKarpenterProvisioning = %+v, want nil", pod.Name, prov)
+		}
+	}
+
+	nr, ok := detectionFor(problems, "notready-pod")
+	if !ok || nr.KarpenterPinnedPool == nil || nr.KarpenterPinnedPool.Kind != capacitymodel.PinnedNodePoolNotReady {
+		t.Fatalf("notready-pod = %+v, want PinnedNodePoolNotReady", nr)
+	}
+	if !strings.Contains(nr.Message, `NodePool "gpu-broken" is NotReady (NodeClassNotReady)`) {
+		t.Errorf("notready-pod Message = %q", nr.Message)
+	}
+	if !strings.Contains(nr.Cause, `EC2NodeClass "missing-nc" not found`) || strings.Contains(nr.Cause, "tolerate") {
+		t.Errorf("notready-pod Cause = %q, want NodeClass detail and no untolerated-taint note", nr.Cause)
+	}
+	if strings.Contains(strings.ToLower(nr.Action), "relax") || !strings.Contains(nr.Action, "NodeClass") {
+		t.Errorf("notready-pod Action = %q, want NodePool/NodeClass advice without relax", nr.Action)
+	}
+	if len(nr.RequiredReads) != 1 || nr.RequiredReads[0].Resource != "nodepools" {
+		t.Errorf("notready-pod RequiredReads = %+v, want [list nodepools]", nr.RequiredReads)
+	}
+	if !nr.SuppressSchedulingBlockerWhenVerified || nr.Degraded == nil || !nr.Degraded.ClearRawMessage || nr.RawMessage != schedMsg {
+		t.Errorf("notready-pod RBAC/degraded metadata invalid: suppress=%v degraded=%+v raw=%q", nr.SuppressSchedulingBlockerWhenVerified, nr.Degraded, nr.RawMessage)
+	}
+
+	// Precedence: NotReady pool that ALSO has untolerated taint leads with NotReady and notes the taint.
+	nrTaint, ok := detectionFor(problems, "notready-plus-taint")
+	if !ok || nrTaint.KarpenterPinnedPool == nil || nrTaint.KarpenterPinnedPool.Kind != capacitymodel.PinnedNodePoolNotReady {
+		t.Fatalf("notready-plus-taint = %+v, want PinnedNodePoolNotReady", nrTaint)
+	}
+	if !strings.Contains(nrTaint.Message, "NotReady") || !strings.Contains(nrTaint.Cause, "nvidia.com/gpu=true:NoSchedule") || !strings.Contains(nrTaint.Action, "nvidia.com/gpu=true:NoSchedule") {
+		t.Errorf("notready-plus-taint should lead with NotReady and note secondary taint: msg=%q cause=%q action=%q", nrTaint.Message, nrTaint.Cause, nrTaint.Action)
+	}
+
+	// Untolerated permanent taints (key=value:Effect and key:Effect); startupTaints excluded.
+	ut, ok := detectionFor(problems, "untolerated-pod")
+	if !ok || ut.KarpenterPinnedPool == nil || ut.KarpenterPinnedPool.Kind != capacitymodel.PinnedNodePoolUntoleratedTaint {
+		t.Fatalf("untolerated-pod = %+v, want PinnedNodePoolUntoleratedTaint", ut)
+	}
+	if !strings.Contains(ut.Message, "dedicated:NoSchedule") || !strings.Contains(ut.Message, "nvidia.com/gpu=true:NoSchedule") {
+		t.Errorf("untolerated-pod Message = %q, want dedicated:NoSchedule and nvidia.com/gpu=true:NoSchedule", ut.Message)
+	}
+	if strings.Contains(ut.Message, "cilium") || strings.Contains(ut.Cause, "cilium") {
+		t.Errorf("untolerated-pod must not report startupTaints: msg=%q cause=%q", ut.Message, ut.Cause)
+	}
+	if strings.Contains(strings.ToLower(ut.Action), "relax") || !strings.Contains(ut.Action, "toleration") {
+		t.Errorf("untolerated-pod Action = %q, want toleration advice without relax", ut.Action)
+	}
+
+	// Counterfactuals keep baseline selector mismatch + relax advice.
+	for _, podName := range []string{"absent-pool", "typo-plus-taint"} {
+		det, ok := detectionFor(problems, podName)
+		if !ok {
+			t.Fatalf("%s: expected detection", podName)
+		}
+		if det.KarpenterPinnedPool != nil || det.KarpenterPoolProvisioning != nil {
+			t.Errorf("%s: got pinned=%+v prov=%+v, want both nil", podName, det.KarpenterPinnedPool, det.KarpenterPoolProvisioning)
+		}
+		if !strings.Contains(det.Action, "relax it") {
+			t.Errorf("%s: Action = %q, want baseline relax advice", podName, det.Action)
+		}
+	}
+
+	// Cordoned or tainted live node in the pinned pool keeps baseline live-node advice;
+	// cordoned/tainted off-pool node still diagnoses scale-to-zero pool AND marks
+	// checkedLiveNodes so RequiredReads includes list nodes.
+	totalCordoned, cordonedReasons := parseSchedulerMessage("0/2 nodes are available: 1 node(s) were unschedulable, 1 node(s) didn't match Pod's node affinity/selector.")
+	totalTainted, taintedReasons := parseSchedulerMessage("0/2 nodes are available: 1 node(s) had untolerated taint {maintenance: true}, 1 node(s) didn't match Pod's node affinity/selector.")
+	offPoolNodes := []NodeFacts{
+		{Name: "cp-1", Labels: map[string]string{"node-role.kubernetes.io/control-plane": ""}},
+		{Name: "cpu-1", Labels: map[string]string{karpenter.NodePoolLabelKey: "core-on-demand"}},
+	}
+	if got, checkedNodes := matchKarpenterPinnedPoolBlocker(notReadyPod, totalCordoned, cordonedReasons, offPoolNodes, poolsInput); got == nil || got.Kind != capacitymodel.PinnedNodePoolNotReady || !checkedNodes {
+		t.Errorf("cordoned off-pool node should diagnose scale-to-zero NotReady pool with checkedNodes=true, got diag=%+v checkedNodes=%v", got, checkedNodes)
+	}
+	if got, checkedNodes := matchKarpenterPinnedPoolBlocker(notReadyPod, totalCordoned, cordonedReasons, nil, poolsInput); got != nil || checkedNodes {
+		t.Errorf("missing node facts under early-filter verdict must fail closed, got diag=%+v checkedNodes=%v", got, checkedNodes)
+	}
+	onPoolBrokenNodes := []NodeFacts{
+		{Name: "gpu-1", Labels: map[string]string{karpenter.NodePoolLabelKey: "gpu-broken"}},
+		{Name: "cpu-1", Labels: map[string]string{karpenter.NodePoolLabelKey: "core-on-demand"}},
+	}
+	if got, _ := matchKarpenterPinnedPoolBlocker(notReadyPod, totalCordoned, cordonedReasons, onPoolBrokenNodes, poolsInput); got != nil {
+		t.Errorf("cordoned live node in pinned NotReady pool must keep uncordon advice, got %+v", got)
+	}
+	if got, _ := matchKarpenterPinnedPoolBlocker(notReadyPod, totalTainted, taintedReasons, onPoolBrokenNodes, poolsInput); got != nil {
+		t.Errorf("tainted live node in pinned NotReady pool must keep live-node taint advice, got %+v", got)
+	}
+	onPoolTaintedNodes := []NodeFacts{
+		{Name: "gpu-2", Labels: map[string]string{karpenter.NodePoolLabelKey: "gpu-tainted"}},
+		{Name: "cpu-1", Labels: map[string]string{karpenter.NodePoolLabelKey: "core-on-demand"}},
+	}
+	if got, _ := matchKarpenterPinnedPoolBlocker(untoleratedPod, totalCordoned, cordonedReasons, onPoolTaintedNodes, poolsInput); got != nil {
+		t.Errorf("cordoned live node in pinned Ready tainted pool must keep uncordon advice, got %+v", got)
+	}
+
+	// Zero-node cluster ("no nodes available to schedule pods") diagnoses pinned NotReady / untolerated pools without node reads.
+	zeroTotal, zeroReasons := parseSchedulerMessage("no nodes available to schedule pods")
+	if got, checkedNodes := matchKarpenterPinnedPoolBlocker(notReadyPod, zeroTotal, zeroReasons, nil, poolsInput); got == nil || got.Kind != capacitymodel.PinnedNodePoolNotReady || checkedNodes {
+		t.Errorf("zero-node cluster NotReady got diag=%+v checkedNodes=%v, want NotReady + checkedNodes=false", got, checkedNodes)
+	}
+	if got, checkedNodes := matchKarpenterPinnedPoolBlocker(untoleratedPod, zeroTotal, zeroReasons, nil, poolsInput); got == nil || got.Kind != capacitymodel.PinnedNodePoolUntoleratedTaint || checkedNodes {
+		t.Errorf("zero-node cluster untolerated taint got diag=%+v checkedNodes=%v, want UntoleratedTaint + checkedNodes=false", got, checkedNodes)
 	}
 }
