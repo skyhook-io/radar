@@ -548,10 +548,11 @@ func (s *Server) readGPUPods(r *http.Request, cache *k8s.ResourceCache, scope []
 			UncachedNamespaces: sortedCopy(assessment.Uncovered),
 		}
 	}
-	// Preserve synced namespaces even if another allowed namespace's informer is
-	// still loading or failed; only return syncing/error/uncached when no usable
-	// Pod inventory is readable yet.
-	hasUsablePods := assessment.AllNamespaces || len(assessment.Read) > 0
+	// Preserve individually synced namespaces when another namespace informer is
+	// still loading or failed; for unpartitioned cluster-wide reads
+	// (AllNamespaces), require KindReady so a cold-start syncing informer never
+	// falls through as partial.
+	hasUsablePods := (assessment.AllNamespaces && assessment.TargetReadiness() == k8s.KindReady) || len(assessment.Read) > 0
 	if !hasUsablePods {
 		switch assessment.TargetReadiness() {
 		case k8s.KindPending:
@@ -1264,6 +1265,7 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 	type draClaimInfo struct {
 		driver   string
 		classIDs []string
+		partial  bool
 	}
 	type agg struct {
 		ref       GPUWorkloadRef
@@ -1427,6 +1429,7 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 			a.draClaims[claimKey] = draClaimInfo{
 				driver:   driver,
 				classIDs: snap.model.ClaimClassesByKey[claimKey],
+				partial:  snap.model.PartialClaimKeys[claimKey],
 			}
 		}
 	}
@@ -1437,11 +1440,14 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 			resKey := "dra:" + info.driver
 			singleClassID := ""
 			groupKey := ""
-			if len(info.classIDs) == 1 {
+			if len(info.classIDs) == 1 && !info.partial {
 				singleClassID = info.classIDs[0]
 				groupKey = singleClassID
-			} else if len(info.classIDs) > 1 {
+			} else if len(info.classIDs) > 0 {
 				groupKey = strings.Join(info.classIDs, "\x00")
+				if info.partial {
+					groupKey += "\x00partial"
+				}
 			}
 			rk := reqKey{classID: groupKey, resourceKey: resKey, sharing: accelerators.SharingDRA}
 			entry, found := a.reqs[rk]
@@ -1601,11 +1607,7 @@ func workloadMatchesSearch(row GPUWorkloadRow, q string) bool {
 		strings.Contains(strings.ToLower(row.Ref.Kind), q) {
 		return true
 	}
-	searchNodes := row.allNodes
-	if len(searchNodes) == 0 {
-		searchNodes = row.Nodes
-	}
-	for _, n := range searchNodes {
+	for _, n := range row.allNodes {
 		if strings.Contains(strings.ToLower(n), q) {
 			return true
 		}

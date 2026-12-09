@@ -239,4 +239,74 @@ describe('RadarApp non-GPU namespace URL synchronization', () => {
       vi.unstubAllGlobals()
     }
   })
+
+  it('discards a queued history write when an independent NamespaceSwitcher update supersedes it', async () => {
+    sessionStorage.clear()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const harness = makeNamespaceSyncHarness('ns-sync-picker-wins')
+
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+    vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    vi.stubGlobal('fetch', harness.fetchMock)
+
+    window.history.replaceState({}, '', '/resources')
+    try {
+      await act(async () => {
+        root.render(<RadarApp router="browser" queryClient={client} />)
+      })
+      await flush()
+
+      // 1. Stalled history navigation to `ml`, followed by queued history navigation to `payments`.
+      harness.holdNextPost()
+      await act(async () => {
+        window.history.pushState({}, '', '/resources?namespaces=ml')
+        window.dispatchEvent(new PopStateEvent('popstate'))
+      })
+      await flush(3)
+
+      await act(async () => {
+        window.history.pushState({}, '', '/resources?namespaces=payments')
+        window.dispatchEvent(new PopStateEvent('popstate'))
+      })
+      await flush(2)
+
+      // 2. Simulate an independent header NamespaceSwitcher mutation succeeding with `default`
+      //    updating ['namespace-scope'] while `ml` is still in flight.
+      await act(async () => {
+        client.setQueryData(['namespace-scope'], {
+          actives: ['default'],
+          accessibleNamespaces: ['default', 'ml', 'payments'],
+          deniedNamespaces: [],
+          authoritative: true,
+          mode: 'namespace',
+          cacheScoped: false,
+          namespaceRescope: false,
+          canClearNamespace: true,
+          context: 'ns-sync-picker-wins',
+          accessChecked: true,
+          kubeconfigNamespace: '',
+        })
+      })
+      await flush(3)
+
+      // 3. When the older `ml` POST settles, the stale queued `payments` write must be discarded
+      //    so the newer `default` preference is never overwritten.
+      await act(async () => {
+        harness.resolvePending(0)
+      })
+      await flush(6)
+      expect(harness.namespacePosts).toEqual([['ml']])
+      expect(harness.namespacePosts).not.toContainEqual(['payments'])
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      client.clear()
+      sessionStorage.clear()
+      vi.unstubAllGlobals()
+    }
+  })
 })

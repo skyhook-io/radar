@@ -216,6 +216,11 @@ type WorkspaceModel struct {
 	// for allocated GPU DRA ResourceClaims whose allocated (driver, pool, device)
 	// entries match current winning ResourceSlices.
 	ClaimClassesByKey map[string][]string
+	// PartialClaimKeys marks allocated GPU DRA ResourceClaims where at least one
+	// allocated GPU device result did not uniquely resolve to a winning slice
+	// class (missing slice or ambiguous device), so callers retain confirmed
+	// class membership for filtering without labeling the whole claim with one product.
+	PartialClaimKeys map[string]bool
 	// UnresolvedDRAPodNamespaces marks namespaces containing an unbound
 	// non-terminal Pod with an unresolved DRA claim or DeviceClass key whose
 	// GPU demand cannot yet be proven or excluded.
@@ -350,6 +355,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		WorkloadAttentionKeysByNS:  map[string][]string{},
 		NodeClassByKey:             map[string]string{},
 		ClaimClassesByKey:          map[string][]string{},
+		PartialClaimKeys:           map[string]bool{},
 		UnresolvedDRAPodNamespaces: map[string]bool{},
 	}
 
@@ -612,13 +618,17 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			continue
 		}
 		resolvedSet := map[string]struct{}{}
+		hasUnresolvedRef := false
 		for _, ref := range refs {
 			if ref.pool == "" || ref.device == "" {
+				hasUnresolvedRef = true
 				continue
 			}
 			dk := draDeviceKey{driver: ref.driver, pool: ref.pool, device: ref.device}
 			if cid := draDeviceClass[dk]; cid != "" {
 				resolvedSet[cid] = struct{}{}
+			} else {
+				hasUnresolvedRef = true
 			}
 		}
 		if len(resolvedSet) > 0 {
@@ -628,6 +638,9 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			}
 			sort.Strings(resolvedList)
 			model.ClaimClassesByKey[claimKey] = resolvedList
+			if hasUnresolvedRef {
+				model.PartialClaimKeys[claimKey] = true
+			}
 		}
 	}
 
@@ -1295,8 +1308,12 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				c.Allocatable = UnknownCount()
 			} else {
 				if nCount > 0 {
-					c.Nodes = CountFact{Value: &nCount, Certainty: dc}
-					if dc == CertaintyExact && nCount == 1 && nodesReadable && !agg.hasPoolScopedSlice {
+					nodeCertainty := dc
+					if agg.hasPoolScopedSlice && nodeCertainty == CertaintyExact {
+						nodeCertainty = CertaintyLowerBound
+					}
+					c.Nodes = CountFact{Value: &nCount, Certainty: nodeCertainty}
+					if nodeCertainty == CertaintyExact && nCount == 1 && nodesReadable {
 						for name := range agg.nodeNames {
 							if nodeByName[name] != nil {
 								c.SingleNodeName = name

@@ -758,8 +758,15 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const lastSyncedUrlNamespacesRef = useRef(namespacesFromSearch(searchParams).join(','))
   // Coalesces a newer URL-driven namespace write while an earlier POST is in
   // flight so the server always receives the final preference in order (never
-  // letting an older in-flight POST overwrite a newer Back/navigation pick).
-  const pendingNamespaceWriteRef = useRef<{ context: string; namespaces: string[] } | null>(null)
+  // letting an older in-flight POST overwrite a newer Back/navigation pick),
+  // while discarding the queued write if an independent entry point (such as
+  // the header NamespaceSwitcher) already committed a newer preference.
+  const pendingNamespaceWriteRef = useRef<{
+    context: string
+    namespaces: string[]
+    seenScopeKey: string | null
+  } | null>(null)
+  const inFlightNamespaceKeyRef = useRef<string | null>(null)
 
   // Close resource drawer when the /resources route no longer matches the
   // selected drawer resource. This covers both in-view kind switches and
@@ -1736,18 +1743,39 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   }, [namespaceScope, namespaceScopeKey, setActiveNamespace.isPending])
 
   // Flush any coalesced URL-driven namespace preference write once the in-flight
-  // mutation settles, dropping it if the cluster context changed meanwhile.
+  // mutation settles, dropping it if the cluster context changed or an
+  // independent entry point (e.g. header NamespaceSwitcher) already superseded it.
   useEffect(() => {
     const queued = pendingNamespaceWriteRef.current
-    if (!queued) return
+    if (!queued) {
+      if (!setActiveNamespace.isPending) {
+        inFlightNamespaceKeyRef.current = null
+      }
+      return
+    }
     if (namespaceScope?.context && queued.context !== namespaceScope.context) {
       pendingNamespaceWriteRef.current = null
+      inFlightNamespaceKeyRef.current = null
+      return
+    }
+    if (
+      namespaceScopeKey !== queued.seenScopeKey &&
+      namespaceScopeKey !== inFlightNamespaceKeyRef.current
+    ) {
+      // Another entry point (such as header NamespaceSwitcher) updated
+      // ['namespace-scope'] after this URL write was queued; let the newer
+      // preference win instead of overwriting it.
+      pendingNamespaceWriteRef.current = null
+      if (!setActiveNamespace.isPending) {
+        inFlightNamespaceKeyRef.current = null
+      }
       return
     }
     if (setActiveNamespace.isPending) return
     pendingNamespaceWriteRef.current = null
+    inFlightNamespaceKeyRef.current = [...queued.namespaces].sort().join(',')
     setActiveNamespace.mutate({ namespaces: queued.namespaces })
-  }, [setActiveNamespace.isPending, namespaceScope?.context, setActiveNamespace])
+  }, [setActiveNamespace.isPending, namespaceScope?.context, namespaceScopeKey, setActiveNamespace])
 
   // Arm the skip on every history Pop (location.key changes per nav), then
   // clear it on the next macrotask. The revert/oscillation is a synchronous
@@ -1838,9 +1866,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             pendingNamespaceWriteRef.current = {
               context: namespaceScope.context ?? '',
               namespaces: urlNamespaces,
+              seenScopeKey: namespaceScopeKey,
             }
           } else {
             pendingNamespaceWriteRef.current = null
+            inFlightNamespaceKeyRef.current = sortedURL.join(',')
             setActiveNamespace.mutate({ namespaces: urlNamespaces })
           }
         }

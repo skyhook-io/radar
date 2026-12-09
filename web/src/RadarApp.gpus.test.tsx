@@ -226,7 +226,7 @@ it.each(['memory', 'browser', 'browser-back'] as const)(
     }
 
     // Workloads tab must be active (not reverted to Overview!) and namespace pick pushed.
-    const activeTab = host.querySelector('nav[aria-label="GPUs sections"] button[aria-current="page"]')
+    const activeTab = host.querySelector('nav[aria-label="GPUs sections"] [aria-current="page"]')
     expect(activeTab?.textContent?.trim()).toBe('Workloads')
     expect(namespacePosts).toContainEqual(['ml'])
     const workloadsReq = fetchMock.mock.calls.find(([url]) =>

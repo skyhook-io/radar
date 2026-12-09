@@ -303,14 +303,17 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 			sort.Strings(nodes)
 			for _, effNode := range nodes {
 				gpuDevices := gpuDevicesByNode[effNode]
-				avail, tainted := countDRAAvailableAndTainted(gpuDevices)
+				_, tainted := countDRAAvailableAndTainted(gpuDevices)
+				// Report total advertised devices in the slice without subtracting
+				// tolerable NoSchedule/NoExecute taints (claims with matching
+				// tolerations can still schedule onto tainted DRA devices).
 				inv.WholeGPUSlices = append(inv.WholeGPUSlices, DRASliceInfo{
 					Name:           s.name,
 					NodeName:       effNode,
 					PoolName:       s.poolName,
 					Driver:         s.driver,
 					Product:        extractDRAProduct(gpuDevices, s.driver),
-					DeviceCount:    avail,
+					DeviceCount:    int64(len(gpuDevices)),
 					TaintedCount:   tainted,
 					DeviceNames:    extractDRADeviceNames(gpuDevices),
 					PoolIncomplete: incompletePool[pk],
@@ -335,7 +338,7 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 				sort.Strings(profiles)
 				for _, profile := range profiles {
 					devs := byProf[profile]
-					avail, tainted := countDRAAvailableAndTainted(devs)
+					_, tainted := countDRAAvailableAndTainted(devs)
 					product := extractDRAProduct(devs, s.driver)
 					if !strings.Contains(strings.ToLower(product), "mig") {
 						product = fmt.Sprintf("%s MIG %s", product, profile)
@@ -347,7 +350,7 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 						Driver:         s.driver,
 						Product:        product,
 						MIGProfile:     profile,
-						DeviceCount:    avail,
+						DeviceCount:    int64(len(devs)),
 						TaintedCount:   tainted,
 						DeviceNames:    extractDRADeviceNames(devs),
 						PoolIncomplete: incompletePool[pk],

@@ -2018,10 +2018,10 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 			ResourceSlicesState: SourceFull,
 		})
 		if len(taintedModel.Classes) != 1 ||
-			taintedModel.Classes[0].Allocatable.Value == nil || *taintedModel.Classes[0].Allocatable.Value != 1 ||
+			taintedModel.Classes[0].Allocatable.Value == nil || *taintedModel.Classes[0].Allocatable.Value != 2 ||
 			taintedModel.Classes[0].NotAllocatable != 1 ||
 			len(taintedModel.Devices) != 1 || taintedModel.Devices[0].NotAllocatable != 1 {
-			t.Errorf("NoSchedule-tainted DRA device must be excluded from Allocatable (want 1) and counted in Class+Device NotAllocatable (want 1), got classes=%+v devices=%+v", taintedModel.Classes, taintedModel.Devices)
+			t.Errorf("NoSchedule-tainted DRA device must keep total advertised count (want 2) and surface blocking slice taint in Class+Device NotAllocatable (want 1), got classes=%+v devices=%+v", taintedModel.Classes, taintedModel.Devices)
 		}
 
 		// Pre-admission Kueue Workload expressing demand solely through a PodSet
@@ -2234,9 +2234,10 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 			},
 		})
 		if len(perDevModel.Classes) != 1 || perDevModel.Classes[0].Nodes.Value == nil || *perDevModel.Classes[0].Nodes.Value != 2 ||
+			perDevModel.Classes[0].Nodes.Certainty != CertaintyLowerBound ||
 			perDevModel.Classes[0].Allocatable.Value == nil || *perDevModel.Classes[0].Allocatable.Value != 3 ||
 			perDevModel.DeviceAttentionCount != 1 {
-			t.Errorf("perDeviceNodeSelection slice must preserve 2 explicit nodes, 3 allocatable devices, and match Node issue on dra-n1, got classes=%+v devAttn=%d",
+			t.Errorf("perDeviceNodeSelection slice with pool-scoped device must preserve 2 explicit nodes as lower_bound, 3 advertised devices, and match Node issue on dra-n1, got classes=%+v devAttn=%d",
 				perDevModel.Classes, perDevModel.DeviceAttentionCount)
 		}
 		if len(perDevModel.Devices) != 3 {

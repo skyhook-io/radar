@@ -215,7 +215,7 @@ function describeClassBar({
   excessLowerBound: boolean
 }): string {
   if (row.sharing === 'dra') {
-    return 'DRA device allocation is tracked via ResourceClaims rather than Pod extended resource requests.'
+    return 'DRA supply counts advertised devices in winning ResourceSlices (claim-specific eligibility depends on device taints, tolerations, and admin taint rules). DRA allocation is tracked via ResourceClaims rather than Pod extended resource requests.'
   }
   if (nodesDenied) {
     return 'Node supply is unknown because list nodes is denied.'
@@ -445,7 +445,9 @@ function ClassAllocationRow({
               <>
                 <span>{allocDisplay}</span>
                 <span className="font-sans text-[11px] text-theme-text-tertiary">
-                  {`alloc ${displayUnitLabel}`}
+                  {row.sharing === 'dra'
+                    ? `adv ${displayUnitLabel}`
+                    : `alloc ${displayUnitLabel}`}
                 </span>
               </>
             ) : (
@@ -1355,10 +1357,10 @@ export function GPUOverview({
                 />
               )}
               {canOpenCapacity && (kueueInstalled || hasKueueAwaiting || hasPendingPods || hasPendingReqs) ? (
-                <Tooltip content="Cluster scheduling, Kueue pre-Pod admission queues, and Karpenter node provisioning live in Capacity.">
+                <Tooltip content="Cluster scheduling, Kueue pre-Pod admission queues, and Karpenter node provisioning live in Capacity Demand.">
                   <button
                     type="button"
-                    onClick={() => navigate('/capacity')}
+                    onClick={() => navigate('/capacity/demand')}
                     className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
                   >
                     <span>
@@ -1399,7 +1401,7 @@ export function GPUOverview({
                     {canOpenCapacity ? (
                       <button
                         type="button"
-                        onClick={() => navigate('/capacity')}
+                        onClick={() => navigate('/capacity/demand')}
                         className="font-medium text-accent hover:underline"
                       >
                         Capacity
@@ -1471,19 +1473,27 @@ export function GPUOverview({
                   </button>
                 )}
                 {data.workloadAttentionCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => (namespaces.length > 0 ? openAllWorkloads() : navigate(gpusWorkloadsPath()))}
-                    className="inline-flex items-center gap-1 text-theme-text-secondary hover:text-accent hover:underline"
+                  <Tooltip
+                    content={
+                      namespaces.length > 0
+                        ? 'Clears your active namespace filter across Radar to show GPU workloads in all readable namespaces.'
+                        : 'Opens GPU Workloads.'
+                    }
                   >
-                    <span>{namespaces.length > 0 ? 'All workloads' : 'Workloads'}</span>
-                    <ArrowRight className="h-3 w-3" />
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => (namespaces.length > 0 ? openAllWorkloads() : navigate(gpusWorkloadsPath()))}
+                      className="inline-flex items-center gap-1 text-theme-text-secondary hover:text-accent hover:underline"
+                    >
+                      <span>{namespaces.length > 0 ? 'All workloads (clears filter)' : 'Workloads'}</span>
+                      <ArrowRight className="h-3 w-3" />
+                    </button>
+                  </Tooltip>
                 )}
                 <Tooltip
                   content={
                     namespaces.length > 0
-                      ? 'Opens the full cluster Issues queue across all readable namespaces (not GPU-filtered).'
+                      ? 'Opens the full cluster Issues queue across all readable namespaces and clears your active namespace filter across Radar (not GPU-filtered).'
                       : 'Opens the full cluster Issues queue (not GPU-filtered).'
                   }
                 >
@@ -1492,7 +1502,7 @@ export function GPUOverview({
                     onClick={() => openIssues()}
                     className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
                   >
-                    <span>Open all Issues</span>
+                    <span>{namespaces.length > 0 ? 'Open all Issues (clears filter)' : 'Open all Issues'}</span>
                     <ArrowRight className="h-3 w-3" />
                   </button>
                 </Tooltip>

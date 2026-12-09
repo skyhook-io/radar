@@ -918,7 +918,7 @@ describe('GPUView coverage-aware empty states', () => {
 
       // Cluster-wide overflow shows factual GPU count and "Open all Issues" opens all readable namespaces.
       expect(container.textContent).toContain('Showing 2 of 6 GPU issues')
-      expect(container.textContent).toContain('Open all Issues')
+      expect(container.textContent).toContain('Open all Issues (clears filter)')
       const overflowBtn = Array.from(container.querySelectorAll('button')).find((b) =>
         b.textContent?.includes('Open all Issues'),
       )
@@ -1647,6 +1647,7 @@ describe('GPUView coverage-aware empty states', () => {
       </MemoryRouter>,
     )
     expect(taintedDRAOverviewHtml).toContain('1 with blocking slice taint')
+    expect(taintedDRAOverviewHtml).toContain('adv DRA devices')
     expect(taintedDRAOverviewHtml).not.toContain('not allocatable')
 
     // Direct /gpus with discovered: false and unresolved DRA pending demand
