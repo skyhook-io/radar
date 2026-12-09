@@ -14,7 +14,7 @@ import { useNavigate } from 'react-router-dom'
 import { useOpenTerminal, useOpenLogs } from '../../dock'
 import { useCapabilitiesContext, useNamespacedCapabilities, useIsLocalDeployment } from '../../../contexts/CapabilitiesContext'
 import { useIsFeatureDisabled } from '../../../context/NavCustomization'
-import { getVisibleLiveMetrics, isLiveMetricsUnavailable, shouldFetchLiveMetrics, usePodEnvironment, usePodMetrics, usePodMetricsHistory, usePrometheusResourceMetrics, usePrometheusStatus, useRadarFeature, useResourceEvents, useResources, useRevealPodEnvironment } from '../../../api/client'
+import { getVisibleLiveMetrics, isLiveMetricsUnavailable, shouldFetchLiveMetrics, usePodEnvironment, usePodMetrics, useNodeFaults, usePodMetricsHistory, usePrometheusResourceMetrics, usePrometheusStatus, useRadarFeature, useResourceEvents, useResources, useRevealPodEnvironment } from '../../../api/client'
 import { toSecretsStoreRead } from '../../../api/secretsStore'
 import {
   SECRETS_STORE_GROUP, SECRET_PROVIDER_CLASSES, SECRET_PROVIDER_CLASS_POD_STATUSES, getSecretsStoreVolumes,
@@ -82,6 +82,7 @@ export function PodRenderer({
     .some((container: any) => container.env?.length > 0 || container.envFrom?.length > 0)
   const environmentQuery = usePodEnvironment(namespace ?? '', podName ?? '', environmentEnabled)
   const revealEnvironment = useRevealPodEnvironment()
+  const nodeFaults = useNodeFaults(data.spec?.nodeName)
 
   const openTerminal = useOpenTerminal()
   const openLogsPanel = useOpenLogs()
@@ -230,6 +231,7 @@ export function PodRenderer({
       }
       extraFooter={extraFooter}
       substrateWorkerContext={substrateWorkspace !== 'unsupported' && substratePool && namespace && podName ? <SubstrateWorkerPodContext namespace={namespace} pool={substratePool} pod={podName} resource={data} framed={expanded} /> : undefined}
+      nodeFaults={nodeFaults}
       onCopy={onCopy}
       copied={copied}
       onNavigate={onNavigate}

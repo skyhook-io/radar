@@ -1082,7 +1082,8 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 			if np.Problem != "NotReady" {
 				detection.Fingerprint = "node:" + np.Problem
 			}
-			if np.Fault != nil && np.Fault.Accelerator {
+			// A namespace-filtered compose drops Node rows, so skip the Pod scan.
+			if namespace == "" && np.Fault != nil && np.Fault.Accelerator {
 				detection.AffectedRefs = acceleratorPodsByNode(cache, scope)[np.NodeName]
 			}
 			setDetectionOnset(&detection, now, nodeOnsetAt)

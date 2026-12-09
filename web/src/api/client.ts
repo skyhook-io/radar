@@ -1046,6 +1046,15 @@ export function useResourceIssues(
   return query;
 }
 
+// The Node's own issues read refuses a caller who can't get the Node, so a
+// denied caller or an older Radar leaves this empty rather than erroring. React
+// Query keeps data from before a failed read, which may be a refusal, so any
+// failure drops it until a read succeeds again.
+export function useNodeFaults(nodeName: string | undefined): Issue[] {
+  const { data, error } = useResourceIssues("nodes", undefined, "", nodeName ?? "", !!nodeName);
+  return useMemo(() => (error ? undefined : data)?.filter((issue) => issue.category === "node_fault") ?? [], [data, error]);
+}
+
 // The Issues page narrowed to one subject: the same per-resource lookup with
 // ?coverage=1, which also says whether Radar reads the subject's kind and what
 // the caller's RBAC withheld. Polls like the page list.
