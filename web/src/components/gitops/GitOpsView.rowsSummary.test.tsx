@@ -90,7 +90,7 @@ it('loads Sveltos rows from one GET /api/sveltos/overview?include=profiles,regis
     context: 'eks-mgmt',
     installed: true,
     truncated: false,
-    profilesPage: { total: 2, limit: 200, hasMore: false, pageReset: false },
+    profilesPage: { total: 2, limit: 200, hasMore: false },
     counts: { clusterProfiles: 2, profiles: 0, registrations: 0, attentionProfiles: 1 },
     profiles: [
       {
@@ -248,7 +248,7 @@ it('shows returned vs totalProfiles (not unread namespaces) when the Sveltos ove
     context: 'eks-mgmt',
     installed: true,
     truncated: true,
-    profilesPage: { total: 42, limit: 200, hasMore: true, pageReset: false },
+    profilesPage: { total: 42, limit: 200, hasMore: true },
     counts: { clusterProfiles: 42, profiles: 0, registrations: 0, attentionProfiles: 1 },
     profiles: [
       {
@@ -335,7 +335,7 @@ it('does not refetch /api/sveltos/overview after an Argo/Flux row mutation', asy
     context: 'eks-mgmt',
     installed: true,
     truncated: false,
-    profilesPage: { total: 1, limit: 200, hasMore: false, pageReset: false },
+    profilesPage: { total: 1, limit: 200, hasMore: false },
     counts: { clusterProfiles: 1, profiles: 0, registrations: 0, attentionProfiles: 0 },
     profiles: [{
       kind: 'ClusterProfile',
@@ -444,8 +444,8 @@ function makeClustersOverview(overrides: Partial<SveltosOverview> = {}): Sveltos
     context: 'eks-mgmt',
     installed: true,
     truncated: false,
-    profilesPage: { total: 1, limit: 200, hasMore: false, pageReset: false },
-    registrationsPage: { total: 2, limit: 200, hasMore: false, pageReset: false },
+    profilesPage: { total: 1, limit: 200, hasMore: false },
+    registrationsPage: { total: 2, limit: 200, hasMore: false },
     counts: { clusterProfiles: 1, profiles: 0, registrations: 2, attentionProfiles: 1 },
     profiles: [
       {
@@ -664,7 +664,7 @@ it('keeps profile targets visible and names the registration gap when registrati
   ]
   const overview = makeClustersOverview({
     partial: true,
-    registrationsPage: { total: 1, limit: 200, hasMore: false, pageReset: false },
+    registrationsPage: { total: 1, limit: 200, hasMore: false },
     registrations: [
       {
         ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
@@ -841,8 +841,8 @@ it('shows registrationsTruncated total in the Clusters table without claiming pr
   const overview = makeClustersOverview({
     truncated: true,
     registrationsTruncated: true,
-    profilesPage: { total: 1, limit: 200, hasMore: false, pageReset: false },
-    registrationsPage: { total: 25, limit: 200, hasMore: true, pageReset: false },
+    profilesPage: { total: 1, limit: 200, hasMore: false },
+    registrationsPage: { total: 25, limit: 200, hasMore: true },
     registrations: makeClustersOverview().registrations!.slice(0, 1),
   })
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {

@@ -36,7 +36,7 @@ export type SveltosPauseState =
   | 'resume-requested'
   | 'suspended'
 
-export type SveltosRolloutPosition = 'current' | 'previous' | 'waiting' | 'unknown'
+export type SveltosRolloutPosition = 'current' | 'previous' | 'waiting'
 
 export type SveltosDeliveryScope = 'all' | 'selectedTargets'
 
@@ -118,7 +118,7 @@ export interface SveltosOverviewPage {
   limit: number
   hasMore: boolean
   nextCursor?: string
-  pageReset: boolean
+  partial?: boolean
 }
 
 export type SveltosTargetMembership =
@@ -242,8 +242,6 @@ export interface SveltosTargetSummary {
   unmatched?: boolean
   reason?: string
   rolloutPosition?: SveltosRolloutPosition
-  rolloutPositionUnverified?: boolean
-  rolloutEvidenceGap?: boolean
   hasDrift?: boolean
   driftReconciled?: boolean
   lastApplied?: string
@@ -320,7 +318,6 @@ export interface SveltosClusterProfileTargeting {
   cleaning?: boolean
   reason?: string
   rolloutPosition?: SveltosRolloutPosition
-  rolloutPositionUnverified?: boolean
   hasDrift?: boolean
   driftReconciled?: boolean
   lastApplied?: string
@@ -485,7 +482,6 @@ export interface SveltosPlan {
   detail?: SveltosPlanDetailLevel
   structureReason?: SveltosPlanStructureReason
   previewState?: SveltosPlanPreviewState
-  hash?: string
   summary: string
   actionCounts?: SveltosPlanActionCounts
   freshness?: SveltosPlanFreshness
@@ -503,6 +499,7 @@ export interface SveltosPlan {
 export type SveltosPlanEvidence = SveltosPlan
 
 export interface SveltosPlanGroup extends SveltosPlan {
+  groupingBasis?: 'action_outline' | string
   targets: SveltosClusterRef[]
   targetsTotal?: number
 }
@@ -538,9 +535,7 @@ export interface SveltosOverviewCounts {
 
 export interface SveltosOverview {
   context: string
-  sessionGen?: string
   installed: boolean
-  expectedSatisfied?: boolean
   scope?: SveltosDeliveryScope
   truncated?: boolean
   registrationsTruncated?: boolean
@@ -697,7 +692,6 @@ export interface SveltosCleanupRecord {
 
 export interface SveltosProfileDetail extends SveltosProfileOverview {
   context: string
-  expectedSatisfied?: boolean
   stateCounts?: SveltosDeliveryCounts
   hasClusterPausedTarget?: boolean
   hasNonRetriableFailure?: boolean
@@ -711,13 +705,10 @@ export interface SveltosProfileDetail extends SveltosProfileOverview {
   cleanup: SveltosCleanupRecord[]
   cleanupTotal?: number
   cleanupTruncated?: boolean
-  cleanupCursor?: string
-  cleanupPageReset?: boolean
   removalPreviews?: SveltosTargetDetail[]
   removalPreviewsTotal?: number
   removalPreviewsTruncated?: boolean
   removalPreviewsCursor?: string
-  removalPreviewsPageReset?: boolean
   planOverview?: SveltosPlanGroup[]
   planOverviewTotal?: number
   planOverviewOmittedGroups?: number

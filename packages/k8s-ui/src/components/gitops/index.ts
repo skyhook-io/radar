@@ -273,6 +273,7 @@ export {
   type SveltosProfileDetailHost,
   type SveltosClusterDetailHost,
   type SveltosHostLink,
+  type SveltosHostTargetMeta,
   type SveltosHostPauseAction,
   type SveltosHostYamlState,
   type SveltosHostTargetingCandidatesState,

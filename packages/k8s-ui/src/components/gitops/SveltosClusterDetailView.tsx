@@ -786,6 +786,7 @@ function ClusterProfileDeliveryDiagnostics({
   const renderAppliedChart = createHostAppliedChartRenderer(host, target, linkClass)
 
   if (resolved) {
+    const targetMeta = host.resolveTargetMeta?.(target, resolved)
     return (
       <div className="space-y-2.5">
         {resolved.summaryRef ? (
@@ -827,6 +828,7 @@ function ClusterProfileDeliveryDiagnostics({
             )}
           </div>
         )}
+        {targetMeta?.renderWorkloadHealth?.(resolved)}
         <div className={dryRun ? host.sensitiveClassName : undefined}>
           <SveltosTargetEvidence
             target={target}

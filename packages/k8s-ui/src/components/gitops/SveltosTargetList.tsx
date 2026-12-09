@@ -64,6 +64,10 @@ export interface SveltosTargetListProps {
   removalPreviews?: SveltosTargetDetail[]
   removalPreviewsTotal?: number
   removalPreviewsTruncated?: boolean
+  removalPreviewsHasMore?: boolean
+  onLoadMoreRemovalPreviews?: () => void
+  loadingMoreRemovalPreviews?: boolean
+  removalPreviewsLoadMoreError?: string
   selectedTarget?: SveltosSelectedTarget
   targetsNotEvaluated?: boolean
   /** Targets in an active rollout wave whose failures are blocking waiting clusters. */
@@ -98,8 +102,6 @@ export interface SveltosTargetListProps {
   emptyState?: ReactNode
   /** Optional action shown beside the missing-selected notice. */
   missingSelectedAction?: ReactNode
-  /** Additional text local search matches when server-side search isn't wired. */
-  targetSearchText?: (ref: SveltosClusterRef) => string | undefined
   /** "namespace/name" (or "capi:namespace/name") of a target to open and reveal. */
   selected?: string
   onOpenDependency?: (profile: string, target: SveltosClusterRef) => void
@@ -116,6 +118,10 @@ export function SveltosTargetList({
   removalPreviews = [],
   removalPreviewsTotal,
   removalPreviewsTruncated = false,
+  removalPreviewsHasMore = false,
+  onLoadMoreRemovalPreviews,
+  loadingMoreRemovalPreviews = false,
+  removalPreviewsLoadMoreError,
   selectedTarget,
   targetsNotEvaluated = false,
   rolloutHaltedBy,
@@ -140,28 +146,12 @@ export function SveltosTargetList({
   toolbarAction,
   emptyState,
   missingSelectedAction,
-  targetSearchText,
   selected,
   onOpenDependency,
 }: SveltosTargetListProps) {
   const panelBase = useId()
-  const serverControlled = Boolean(onQueryChange || onStateFilterChange || onLoadMore)
-  const [localQuery, setLocalQuery] = useState('')
-  const [localStateFilter, setLocalStateFilter] = useState<SveltosTargetState | undefined>()
-  const [shown, setShown] = useState(PAGE)
-
-  const query = controlledQuery ?? localQuery
-  const stateFilter = onStateFilterChange ? controlledStateFilter : localStateFilter
-  const setQuery = (next: string) => {
-    if (onQueryChange) onQueryChange(next)
-    else setLocalQuery(next)
-    setShown(PAGE)
-  }
-  const setStateFilter = (next: SveltosTargetState | undefined) => {
-    if (onStateFilterChange) onStateFilterChange(next)
-    else setLocalStateFilter(next)
-    setShown(PAGE)
-  }
+  const query = controlledQuery ?? ''
+  const stateFilter = controlledStateFilter
 
   const pinnedTarget = selectedTarget?.membership === 'active' ? selectedTarget.target : undefined
   const pinnedCleanup = selectedTarget?.membership === 'cleanup' ? selectedTarget.cleanup : undefined
@@ -201,6 +191,17 @@ export function SveltosTargetList({
       const base = prev.scope === disclosureScope ? prev : { scope: disclosureScope, rows: new Map<string, boolean>() }
       const nextRows = new Map(base.rows)
       nextRows.set(key, !(base.rows.get(key) ?? (key === selectedKey)))
+      return { ...base, rows: nextRows }
+    })
+
+  const removalRowMapKey = (key: string) => `removal:${key}`
+  const isOpenRemovalRow = (key: string) => activeDisclosure.rows.get(removalRowMapKey(key)) ?? (key === pinnedRemovalKey)
+  const toggleRemovalRow = (key: string) =>
+    setToggledState(prev => {
+      const base = prev.scope === disclosureScope ? prev : { scope: disclosureScope, rows: new Map<string, boolean>() }
+      const nextRows = new Map(base.rows)
+      const mapKey = removalRowMapKey(key)
+      nextRows.set(mapKey, !(base.rows.get(mapKey) ?? (key === pinnedRemovalKey)))
       return { ...base, rows: nextRows }
     })
 
@@ -245,29 +246,21 @@ export function SveltosTargetList({
 
   const fleetTotal = counts?.total ?? targetsTotal ?? targets.length
   const filtering = query !== '' || stateFilter !== undefined
-  const filterable = fleetTotal > FILTER_THRESHOLD || filtering
-  const needle = query.trim().toLowerCase()
+  const canFilter = Boolean(onQueryChange || onStateFilterChange)
+  const filterable = canFilter && (fleetTotal > FILTER_THRESHOLD || filtering)
 
-  const visible = useMemo(() => {
-    const base = serverControlled
-      ? targets
-      : targets.filter(row => {
-          if (stateFilter && row.state !== stateFilter) return false
-          return !needle || [sveltosTargetParam(row.ref), targetSearchText?.(row.ref)].some(text => text?.toLowerCase().includes(needle))
-        })
+  const page = useMemo(() => {
     if (pinnedTarget && selectedKey) {
-      return [pinnedTarget, ...base.filter(row => sveltosClusterKey(row.ref) !== selectedKey)]
+      return [pinnedTarget, ...targets.filter(row => sveltosClusterKey(row.ref) !== selectedKey)]
     }
-    return base
-  }, [needle, pinnedTarget, selectedKey, serverControlled, stateFilter, targetSearchText, targets])
+    return targets
+  }, [pinnedTarget, selectedKey, targets])
 
-  const page = serverControlled ? visible : visible.slice(0, shown)
-  const localRemaining = serverControlled ? 0 : visible.length - page.length
-  const serverRemaining = serverControlled && targetsTotal != null ? Math.max(0, targetsTotal - targets.length) : 0
+  const serverRemaining = targetsTotal != null ? Math.max(0, targetsTotal - targets.length) : 0
+  const removalRemaining = Math.max(0, effectiveRemovalPreviewsTotal - effectiveRemovalPreviews.length)
   const resetFilters = () => {
-    setQuery('')
-    setStateFilter(undefined)
-    setShown(PAGE)
+    onQueryChange?.('')
+    onStateFilterChange?.(undefined)
   }
   const chipStates = SVELTOS_STATE_ORDER.filter(state => stateCounts.has(state) || state === stateFilter)
   const showMissingSelected = Boolean(
@@ -303,27 +296,31 @@ export function SveltosTargetList({
           <div className="flex flex-wrap items-center gap-2">
             {filterable && (
               <>
-                <input
-                  type="search"
-                  value={query}
-                  onChange={event => setQuery(event.target.value)}
-                  placeholder={`Filter ${boundedCountLabel(fleetTotal, countsLowerBound)} clusters…`}
-                  aria-label="Filter target clusters"
-                  className="w-56 rounded-md border border-theme-border bg-theme-surface px-2.5 py-1.5 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary"
-                />
-                <SveltosStateFilter
-                  label="Filter by delivery state"
-                  items={chipStates.map(state => ({
-                    state,
-                    label: SVELTOS_STATE_LABEL[state].toLowerCase(),
-                    count: countsLowerBound
-                      ? boundedCountLabel(stateCounts.get(state) ?? 0, true)
-                      : (stateCounts.get(state) ?? 0),
-                    tone: SVELTOS_STATE_TONE[state].dot,
-                  }))}
-                  selected={stateFilter}
-                  onSelect={setStateFilter}
-                />
+                {onQueryChange && (
+                  <input
+                    type="search"
+                    value={query}
+                    onChange={event => onQueryChange(event.target.value)}
+                    placeholder={`Filter ${boundedCountLabel(fleetTotal, countsLowerBound)} clusters…`}
+                    aria-label="Filter target clusters"
+                    className="w-56 rounded-md border border-theme-border bg-theme-surface px-2.5 py-1.5 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary"
+                  />
+                )}
+                {onStateFilterChange && (
+                  <SveltosStateFilter
+                    label="Filter by delivery state"
+                    items={chipStates.map(state => ({
+                      state,
+                      label: SVELTOS_STATE_LABEL[state].toLowerCase(),
+                      count: countsLowerBound
+                        ? boundedCountLabel(stateCounts.get(state) ?? 0, true)
+                        : (stateCounts.get(state) ?? 0),
+                      tone: SVELTOS_STATE_TONE[state].dot,
+                    }))}
+                    selected={stateFilter}
+                    onSelect={onStateFilterChange}
+                  />
+                )}
                 {filtering && (
                   <button type="button" onClick={resetFilters} className="text-xs text-accent-text hover:underline">
                     Clear filters
@@ -480,12 +477,12 @@ export function SveltosTargetList({
       ) : !loading && emptyState ? (
         emptyState
       ) : null}
-      {serverControlled && pageReset && (
+      {pageReset && (
         <p role="status" className="text-xs text-theme-text-tertiary">
           Targets changed — showing the updated first page.
         </p>
       )}
-      {serverControlled && loadMoreError && (
+      {loadMoreError && (
         <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-red-500">
           <span>Could not load more target clusters: {loadMoreError}</span>
           {onLoadMore && (
@@ -500,7 +497,7 @@ export function SveltosTargetList({
           )}
         </div>
       )}
-      {serverControlled && hasMore && onLoadMore && !loadMoreError && (
+      {hasMore && onLoadMore && !loadMoreError && (
         <button
           type="button"
           disabled={loadingMore}
@@ -514,12 +511,7 @@ export function SveltosTargetList({
               : 'Load more'}
         </button>
       )}
-      {!serverControlled && localRemaining > 0 && (
-        <button type="button" onClick={() => setShown(count => count + PAGE)} className="text-xs text-accent-text hover:underline">
-          Show {Math.min(PAGE, localRemaining)} more{localRemaining > PAGE ? ` of ${localRemaining}` : ''}
-        </button>
-      )}
-      {(effectiveRemovalPreviews.length > 0 || removalPreviewsTruncated) && (
+      {(effectiveRemovalPreviews.length > 0 || removalPreviewsTruncated || removalPreviewsHasMore) && (
         <section className="space-y-2">
           <button
             type="button"
@@ -532,32 +524,90 @@ export function SveltosTargetList({
             Removal previews · {effectiveRemovalPreviewsTotal} {effectiveRemovalPreviewsTotal === 1 ? 'cluster' : 'clusters'}
           </button>
           <Collapse open={removalPreviewsOpen} id={`${panelBase}-removal-previews`} mountLazily>
-            {effectiveRemovalPreviews.length > 0 && (
-              <ul className="divide-y divide-theme-border rounded-lg border border-theme-border bg-theme-surface">
-                {effectiveRemovalPreviews.map(row => {
-                  const rowKey = sveltosClusterKey(row.ref)
-                  const isPinned = Boolean(pinnedRemovalKey && pinnedRemovalKey === rowKey)
-                  return (
-                    <li key={rowKey} className={clsx('space-y-2 p-3', isPinned && 'bg-theme-hover/40')}>
-                      <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-theme-text-primary">
-                        {renderTarget(row.ref, row)}
-                        <SveltosTargetBadge state={row.state} />
-                        {row.unmatched && <Badge severity="neutral">No longer matched</Badge>}
-                        {row.summaryRef && renderTargetSummary && (
-                          <span className="text-xs font-normal text-theme-text-secondary">{renderTargetSummary(row)}</span>
-                        )}
-                      </div>
-                      {row.reason && <p className="text-xs text-theme-text-secondary">{row.reason}</p>}
-                      {renderTargetEvidence && (
-                        <TargetEvidenceSlot row={row} isOpen={removalPreviewsOpen} render={renderTargetEvidence} />
-                      )}
-                    </li>
-                  )
-                })}
-              </ul>
-            )}
+            <div className="space-y-2">
+              {effectiveRemovalPreviews.length > 0 && (
+                <ul className="divide-y divide-theme-border rounded-lg border border-theme-border bg-theme-surface">
+                  {effectiveRemovalPreviews.map(row => {
+                    const rowKey = sveltosClusterKey(row.ref)
+                    const isPinned = Boolean(pinnedRemovalKey && pinnedRemovalKey === rowKey)
+                    const rowOpen = isOpenRemovalRow(rowKey)
+                    const rowPanelId = disclosurePanelId(panelBase, `removal-${rowKey}`)
+                    const details = renderTargetDetails?.(row)
+                    return (
+                      <li key={rowKey} className={clsx(isPinned && 'bg-theme-hover/40')}>
+                        <div className="flex flex-wrap items-center gap-2 px-2.5 py-2 text-sm font-medium text-theme-text-primary">
+                          <button
+                            type="button"
+                            aria-expanded={rowOpen}
+                            aria-controls={rowPanelId}
+                            aria-label={`${rowOpen ? 'Hide' : 'Show'} details for ${sveltosTargetParam(row.ref)}`}
+                            onClick={() => toggleRemovalRow(rowKey)}
+                            className="shrink-0 rounded p-1.5 hover:bg-theme-hover"
+                          >
+                            <CollapseChevron open={rowOpen} className="h-4 w-4" />
+                          </button>
+                          {renderTarget(row.ref, row)}
+                          <SveltosTargetBadge state={row.state} />
+                          {row.unmatched && <Badge severity="neutral">No longer matched</Badge>}
+                          {row.summaryRef && renderTargetSummary && (
+                            <span className="text-xs font-normal text-theme-text-secondary">{renderTargetSummary(row)}</span>
+                          )}
+                          {row.reason && (
+                            <span className="min-w-0 flex-1 basis-44 truncate text-xs font-normal text-theme-text-secondary" title={row.reason}>
+                              {firstSveltosReasonLine(row.reason)}
+                            </span>
+                          )}
+                        </div>
+                        <Collapse open={rowOpen} id={rowPanelId} mountLazily>
+                          <div className="flex flex-col gap-2 px-3 pb-3 pl-11">
+                            {details && (
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-theme-text-secondary">
+                                {details}
+                              </div>
+                            )}
+                            {row.reason && <p className="text-xs text-theme-text-secondary">{row.reason}</p>}
+                            {renderTargetEvidence && (
+                              <TargetEvidenceSlot row={row} isOpen={rowOpen} render={renderTargetEvidence} />
+                            )}
+                          </div>
+                        </Collapse>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+              {removalPreviewsLoadMoreError && (
+                <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-red-500">
+                  <span>Could not load more removal previews: {removalPreviewsLoadMoreError}</span>
+                  {onLoadMoreRemovalPreviews && (
+                    <button
+                      type="button"
+                      disabled={loadingMoreRemovalPreviews}
+                      onClick={() => onLoadMoreRemovalPreviews()}
+                      className="font-medium text-accent-text hover:underline disabled:opacity-60"
+                    >
+                      Retry
+                    </button>
+                  )}
+                </div>
+              )}
+              {removalPreviewsHasMore && onLoadMoreRemovalPreviews && !removalPreviewsLoadMoreError && (
+                <button
+                  type="button"
+                  disabled={loadingMoreRemovalPreviews}
+                  onClick={() => onLoadMoreRemovalPreviews()}
+                  className="text-xs text-accent-text hover:underline disabled:opacity-60"
+                >
+                  {loadingMoreRemovalPreviews
+                    ? 'Loading more…'
+                    : removalRemaining > 0
+                      ? `Show ${Math.min(limit, removalRemaining)} more${removalRemaining > limit ? ` of ${removalRemaining}` : ''}`
+                      : 'Load more'}
+                </button>
+              )}
+            </div>
           </Collapse>
-          {removalPreviewsTruncated && (
+          {removalPreviewsTruncated && !(removalPreviewsHasMore && onLoadMoreRemovalPreviews) && (
             <p className="text-xs text-theme-text-tertiary">
               List shortened (showing {effectiveRemovalPreviews.length} of {effectiveRemovalPreviewsTotal} removal previews).
             </p>

@@ -174,6 +174,7 @@ export function WorkloadHealthCell({
       ? `${health.checked} checked · ${health.notGraded} not graded`
       : undefined
   const observedLine = formatWorkloadHealthObservedLine(health.observedAt, health.alignedWithApply, health.now)
+  const predatesApply = health.alignedWithApply === 'predatesApply'
 
   const supportingLine =
     health.detail ??
@@ -182,6 +183,7 @@ export function WorkloadHealthCell({
     coverageLine ??
     countsLine ??
     observedLine
+  const showPredatesQualifier = predatesApply && !(supportingLine && supportingLine === observedLine)
 
   const tooltipParts = [
     health.label,
@@ -190,7 +192,7 @@ export function WorkloadHealthCell({
     unverifiedLine,
     reasonLine,
     coverageLine,
-    observedLine,
+    observedLine ?? (predatesApply ? 'May predate latest apply' : undefined),
   ].filter((part): part is string => Boolean(part))
 
   const resolvedTitle = health.title ?? (tooltipParts.length > 1 ? tooltipParts.join(' — ') : undefined)
@@ -240,6 +242,14 @@ export function WorkloadHealthCell({
             {supportingLine}
           </div>
         )
+      )}
+      {showPredatesQualifier && (
+        <div
+          title={resolvedTitle ?? 'May predate latest apply'}
+          className={clsx('truncate text-warning-text', detailClassName)}
+        >
+          May predate latest apply
+        </div>
       )}
     </div>
   )

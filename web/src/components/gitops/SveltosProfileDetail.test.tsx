@@ -657,10 +657,11 @@ it('fetches target evidence on expand, links only Local applied resources, and l
     ...dryDetail,
     planOverview: [
       {
-        hash: 'sha256:h-1',
+        groupingBasis: 'action_outline',
         summary: '1 update',
         entries: [{ source: 'resources', action: 'Update', ref: { kind: 'ConfigMap', namespace: 'apps', name: 'quotas' } }],
         targets: [targetRef, { ...targetRef, name: 'spoke-b' }],
+        targetsTotal: 2,
       },
     ],
     planUnavailableCount: 0,
@@ -671,7 +672,6 @@ it('fetches target evidence on expand, links only Local applied resources, and l
       state: 'reported' as const,
       detail: 'full' as const,
       previewState: 'changes' as const,
-      hash: 'sha256:h-1',
       summary: '1 update',
       entries: [{ source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'quotas' }, diff: '--- a\n+++ b\n' }],
       entriesTotal: 1,
@@ -712,12 +712,14 @@ it('fetches target evidence on expand, links only Local applied resources, and l
     await vi.waitFor(async () => {
       await act(async () => {})
       expect(host.textContent).toContain('1 update reported on 2 clusters')
-      expect(host.textContent).toContain('Inspect fleet/spoke-a')
-      expect(host.textContent).toContain('+1 more')
+      expect(host.textContent).toContain('Grouped by action outline')
+      expect(host.textContent).toContain('apps/quotas')
+      expect(host.textContent).toContain('fleet/spoke-a')
+      expect(host.textContent).toContain('fleet/spoke-b')
     })
-    // DryRun defaults to the Plan tab with compact overview cards; full entries load per cluster on expand.
+    // DryRun defaults to the Plan tab showing action outline and member clusters; full diffs load per cluster on expand.
     expect(host.querySelector('[role="tablist"][aria-label="Profile view"] [role="tab"][aria-selected="true"]')?.textContent).toBe('Plan')
-    expect(host.textContent).not.toContain('apps/quotas')
+    expect(host.textContent).not.toContain('--- a')
     // Before expanding a target row, no per-target include=evidence fetch happens.
     expect(requests.some(u => u.includes('include=evidence'))).toBe(false)
 
@@ -805,9 +807,7 @@ it.each([
     if (pathname === '/api/sveltos/profiles/clusterprofiles/_/platform') {
       detailReads++
       const searchParams = new URL(String(input), 'http://radar.example').searchParams
-      const expectedRV = searchParams.get('expectedResourceVersion')
-      const expectedUid = searchParams.get('expectedUid')
-      if (expectedRV === '8' && expectedUid === 'profile-uid' && !writeMismatch) {
+      if (searchParams.get('refresh') === '1' && !writeMismatch) {
         return Response.json({
           ...detail,
           resourceVersion: '8',
@@ -976,7 +976,7 @@ it.each([
         expect(
           fetchMock.mock.calls.some(([url]) => {
             const sp = new URL(String(url), 'http://radar.example').searchParams
-            return sp.get('expectedResourceVersion') === '8' && sp.get('expectedUid') === 'profile-uid'
+            return sp.get('refresh') === '1' && !sp.get('expectedResourceVersion') && !sp.get('expectedUid') && !sp.get('include')
           }),
         ).toBe(true)
         expect(button(host, isPausedAnn ? 'Pause' : 'Resume')).toBeDefined()
@@ -1226,7 +1226,7 @@ it('fetches candidate registrations and ?explain= lazily on Why-not disclosure a
   }
 })
 
-it('refetches with expectedUid and expectedResourceVersion after a no-op at a newer version so Resume opens with fresh facts', async () => {
+it('refetches with refresh=1 without expected* or workload-health after a no-op at a newer version so Resume opens with fresh facts', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const initialDetail: SveltosProfileDetail = makeDetail({
     name: 'platform',
@@ -1257,8 +1257,10 @@ it('refetches with expectedUid and expectedResourceVersion after a no-op at a ne
     const url = new URL(String(input), 'http://radar.example')
     if (url.pathname === '/api/sveltos/profiles/clusterprofiles/_/platform') {
       const matched =
-        url.searchParams.get('expectedResourceVersion') === '8' &&
-        url.searchParams.get('expectedUid') === 'noop-uid'
+        url.searchParams.get('refresh') === '1' &&
+        !url.searchParams.get('expectedResourceVersion') &&
+        !url.searchParams.get('expectedUid') &&
+        !url.searchParams.get('include')
       return Response.json(matched ? freshDetail : initialDetail)
     }
     if (url.pathname === '/api/gitops/capabilities/clusterprofiles/_/platform') {
@@ -1319,7 +1321,7 @@ it('refetches with expectedUid and expectedResourceVersion after a no-op at a ne
     })
     await act(async () => button(dialog, 'Pause profile')!.click())
 
-    // Server-side expectedUid + expectedResourceVersion refetch delivers RV 8 with syncMode OneTime immediately.
+    // Post-write refresh=1 refetch delivers RV 8 with syncMode OneTime immediately.
     await vi.waitFor(async () => {
       await act(async () => {})
       expect(document.querySelector('[role="dialog"]')).toBeNull()
@@ -1524,7 +1526,7 @@ it('issues one scoped fresh read after pause without sticky query hints, and sur
   })
   const pageZeroTarget = makeTarget('spoke-a', 'failed')
   const pageOneTarget = makeTarget('spoke-b', 'delivered')
-  const expectedRequests: Array<{ uid: string | null; rv: string | null; refresh: string | null; cursor: string | null }> = []
+  const expectedRequests: Array<{ uid: string | null; rv: string | null; refresh: string | null; include: string | null; cursor: string | null }> = []
   let serverRV = '7'
   let failPostWriteRefresh = false
 
@@ -1538,6 +1540,7 @@ it('issues one scoped fresh read after pause without sticky query hints, and sur
           uid: url.searchParams.get('expectedUid'),
           rv: url.searchParams.get('expectedResourceVersion'),
           refresh: url.searchParams.get('refresh'),
+          include: url.searchParams.get('include'),
           cursor,
         })
       }
@@ -1649,9 +1652,10 @@ it('issues one scoped fresh read after pause without sticky query hints, and sur
       expect(button(host, 'Reload')).toBeDefined()
     })
     expect(expectedRequests.at(-1)).toEqual({
-      uid: 'paging-lag-uid',
-      rv: '8',
+      uid: null,
+      rv: null,
       refresh: '1',
+      include: null,
       cursor: null,
     })
 
@@ -1663,14 +1667,14 @@ it('issues one scoped fresh read after pause without sticky query hints, and sur
       expect(host.textContent).not.toContain('fresh read timed out')
     })
 
-    // Subsequent pagination and filter reads do NOT carry expectedUid / expectedResourceVersion.
+    // Subsequent pagination and filter reads do NOT carry refresh=1 or expected*.
     const loadMoreBtn = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('Show 1 more'))!
     await act(async () => loadMoreBtn.click())
     await vi.waitFor(async () => {
       await act(async () => {})
       expect(host.textContent).toContain('fleet/spoke-b')
     })
-    expect(expectedRequests.at(-1)).toEqual({ uid: null, rv: null, refresh: null, cursor: 'cursor-page-2' })
+    expect(expectedRequests.at(-1)).toEqual({ uid: null, rv: null, refresh: null, include: null, cursor: 'cursor-page-2' })
   } finally {
     await act(async () => root.unmount())
     host.remove()
@@ -2710,7 +2714,7 @@ it('keeps per-cluster plan rows collapsed when the summary card reports the same
     ...dryConflictDetail,
     planOverview: [
       {
-        hash: 'same-conflict-plan',
+        groupingBasis: 'action_outline',
         summary: '1 conflict · 2 creates',
         entriesTotal: 1,
         entries: [{ source: 'resources', action: 'Conflict', ref: { kind: 'ConfigMap', namespace: 'platform-guardrails', name: 'guardrails' } }],
@@ -2746,8 +2750,10 @@ it('keeps per-cluster plan rows collapsed when the summary card reports the same
     await vi.waitFor(async () => {
       await act(async () => {})
       expect(host.textContent).toContain('1 conflict · 2 creates reported on 2 clusters')
-      expect(host.textContent).toContain('Inspect fleet/spoke-a')
-      expect(host.textContent).toContain('+1 more')
+      expect(host.textContent).toContain('Grouped by action outline')
+      expect(host.textContent).toContain('platform-guardrails/guardrails')
+      expect(host.textContent).toContain('fleet/spoke-a')
+      expect(host.textContent).toContain('fleet/spoke-b')
     })
     // Per-cluster plan rows stay collapsed on initial load with zero eager evidence fetches.
     expect(host.querySelectorAll('button[aria-expanded="true"]').length).toBe(0)
@@ -2861,6 +2867,135 @@ it('replaces accumulated target pages on pageReset and keeps Show more available
       expect(host.textContent).toContain('fleet/spoke-fresh-1')
       expect(host.textContent).toContain('fleet/spoke-fresh-2')
     })
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    client.clear()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('loads dry-run removal previews on demand via removalPreviewsCursor and fetches row evidence lazily per row', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const makeDryTarget = (name: string) => ({
+    ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name },
+    state: 'dry-run' as const,
+    summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: `dry-removal-${name}` },
+    features: [{ featureID: 'Resources', status: 'Dry run', failing: false }],
+  })
+  const rm1 = { ...makeDryTarget('rm-1'), unmatched: true, reason: 'Would delete ConfigMap apps/old' }
+  const rm2 = { ...makeDryTarget('rm-2'), unmatched: true, reason: 'Would delete ConfigMap apps/old-2' }
+  const rm2WithPlan = {
+    ...rm2,
+    plan: {
+      state: 'reported' as const,
+      detail: 'full' as const,
+      previewState: 'changes' as const,
+      summary: '1 delete',
+      entries: [{ source: 'resources', action: 'Delete', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'old-2' } }],
+      entriesTotal: 1,
+    },
+  }
+  const baseDetail = makeDetail({
+    name: 'dry-removal',
+    syncMode: 'DryRun',
+    delivery: {
+      scope: 'all',
+      bucket: 'dryRun',
+      state: 'dry-run',
+      urgency: 'info',
+      badgeLabel: 'Dry run',
+      badgeSeverity: 'neutral',
+      breakdown: 'Dry run · 1 cluster',
+      certainty: 'exact',
+      coverageStatus: 'complete',
+      counts: { total: 1, dryRun: 1, removalPreview: 2 },
+    },
+    targets: {
+      items: [makeDryTarget('active-1')],
+      total: 1,
+      limit: 50,
+      hasMore: false,
+      pageReset: false,
+    },
+    removalPreviews: [rm1],
+    removalPreviewsTotal: 2,
+    removalPreviewsTruncated: true,
+    removalPreviewsCursor: 'rm-cur-2',
+    relationships: {},
+  })
+
+  const requests: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://radar.example')
+    requests.push(url.pathname + url.search)
+    if (url.searchParams.get('include') === 'plan-overview') {
+      return Response.json({ ...baseDetail, planOverview: [], planUnavailableCount: 0 })
+    }
+    if (url.searchParams.get('include') === 'evidence') {
+      return Response.json({
+        ...baseDetail,
+        selectedTarget: { ref: rm2.ref, membership: 'removal_preview', removalPreview: rm2WithPlan },
+      })
+    }
+    if (url.searchParams.get('removalPreviewsCursor') === 'rm-cur-2') {
+      return Response.json({
+        ...baseDetail,
+        removalPreviews: [rm2],
+        removalPreviewsTotal: 2,
+        removalPreviewsTruncated: false,
+        removalPreviewsCursor: undefined,
+      })
+    }
+    return Response.json(baseDetail)
+  }))
+
+  const client = createTestClient(true)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/dry-removal?apiGroup=${group}`]}>
+        <QueryClientProvider client={client}>
+          <GitOpsView namespaces={[]} onOpenResource={vi.fn()} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('Removal previews · 2 clusters')
+    })
+
+    // Expanding Removal previews reveals page 0 without eager per-row evidence fetches.
+    const sectionBtn = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('Removal previews · 2 clusters'))!
+    await act(async () => sectionBtn.click())
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('fleet/rm-1')
+    })
+    expect(requests.some(u => u.includes('include=evidence'))).toBe(false)
+
+    // Clicking Show 1 more fetches removalPreviewsCursor and appends rm-2.
+    const loadMoreBtn = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('Show 1 more'))!
+    await act(async () => loadMoreBtn.click())
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('fleet/rm-2')
+    })
+    expect(requests.some(u => u.includes('removalPreviewsCursor=rm-cur-2'))).toBe(true)
+    expect(requests.some(u => u.includes('include=evidence'))).toBe(false)
+
+    // Expanding rm-2 fetches evidence lazily for rm-2 only.
+    const rm2Toggle = host.querySelector('button[aria-label="Show details for fleet/rm-2"]') as HTMLButtonElement
+    await act(async () => rm2Toggle.click())
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('Dry-run plan: 1 delete')
+      expect(host.textContent).toContain('apps/old-2')
+    })
+    expect(requests.filter(u => u.includes('include=evidence'))).toHaveLength(1)
+    expect(requests.some(u => u.includes('target=sveltos%2Ffleet%2Frm-2&include=evidence'))).toBe(true)
   } finally {
     await act(async () => root.unmount())
     host.remove()

@@ -107,7 +107,7 @@ function makeProfileDetailPage(overrides: Partial<SveltosProfileDetail> = {}): S
   }
 }
 
-it('paginates overview profiles explicitly without auto-draining, replaces on pageReset, and trims to page 0 on refetch', async () => {
+it('paginates overview profiles explicitly without auto-draining and trims to page 0 on refetch', async () => {
   const requests: string[] = []
   let refetchCount = 0
 
@@ -120,21 +120,21 @@ it('paginates overview profiles explicitly without auto-draining, replaces on pa
       refetchCount++
       return Response.json(makeOverview({
         profiles: [makeOverviewProfile(refetchCount === 1 ? 'p-001' : 'p-refreshed')],
-        profilesPage: { total: 3, limit: 1, hasMore: true, nextCursor: 'p-cur-2', pageReset: false },
+        profilesPage: { total: 3, limit: 1, hasMore: true, nextCursor: 'p-cur-2' },
         truncated: true,
       }))
     }
     if (cursor === 'p-cur-2') {
       return Response.json(makeOverview({
         profiles: [makeOverviewProfile('p-002')],
-        profilesPage: { total: 3, limit: 1, hasMore: true, nextCursor: 'p-cur-3', pageReset: false },
+        profilesPage: { total: 3, limit: 1, hasMore: true, nextCursor: 'p-cur-3' },
         truncated: true,
       }))
     }
     if (cursor === 'p-cur-3') {
       return Response.json(makeOverview({
-        profiles: [makeOverviewProfile('p-reset')],
-        profilesPage: { total: 1, limit: 1, hasMore: false, pageReset: true },
+        profiles: [makeOverviewProfile('p-003')],
+        profilesPage: { total: 3, limit: 1, hasMore: false },
         truncated: false,
       }))
     }
@@ -166,8 +166,7 @@ it('paginates overview profiles explicitly without auto-draining, replaces on pa
 
   await act(async () => { await latest!.fetchNextPage() })
   await vi.waitFor(() => {
-    expect(latest?.data?.profiles?.map(p => p.name)).toEqual(['p-reset'])
-    expect(latest?.pageReset).toBe(true)
+    expect(latest?.data?.profiles?.map(p => p.name)).toEqual(['p-001', 'p-002', 'p-003'])
     expect(latest?.hasNextPage).toBe(false)
   })
 
@@ -191,7 +190,7 @@ it('paginates overview registrations with retryable loadMoreError while keeping 
         registrations: [
           { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'c-1' }, registered: true },
         ],
-        registrationsPage: { total: 2, limit: 1, hasMore: true, nextCursor: 'r-cur-2', pageReset: false },
+        registrationsPage: { total: 2, limit: 1, hasMore: true, nextCursor: 'r-cur-2' },
         registrationsTruncated: true,
       }))
     }
@@ -203,7 +202,7 @@ it('paginates overview registrations with retryable loadMoreError while keeping 
       registrations: [
         { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'c-2' }, registered: true },
       ],
-      registrationsPage: { total: 2, limit: 1, hasMore: false, pageReset: false },
+      registrationsPage: { total: 2, limit: 1, hasMore: false },
       registrationsTruncated: false,
     }))
   }))
@@ -322,7 +321,7 @@ it('replaces accumulated profile targets on pageReset, preserves loaded rows on 
   await vi.waitFor(() => expect(latest?.targets.map(t => t.ref.name)).toEqual(['c-1-refetched']))
 })
 
-it('issues one scoped fresh read after write, accepts any live returned object, and surfaces writeRefreshFailure until reloadPages', async () => {
+it('issues one live refresh=1 read without expected* or workload-health after write, accepts any live returned object, and surfaces writeRefreshFailure until reloadPages', async () => {
   const requests: string[] = []
   let mode: 'initial' | 'newer-rv' | 'recreated' | 'fail' | 'reload' = 'initial'
 
@@ -339,9 +338,10 @@ it('issues one scoped fresh read after write, accepts any live returned object, 
       }))
     }
     if (mode === 'newer-rv') {
-      expect(url.searchParams.get('expectedUid')).toBe('uid-prof-1')
-      expect(url.searchParams.get('expectedResourceVersion')).toBe('11')
       expect(url.searchParams.get('refresh')).toBe('1')
+      expect(url.searchParams.get('expectedUid')).toBeNull()
+      expect(url.searchParams.get('expectedResourceVersion')).toBeNull()
+      expect(url.searchParams.get('include')).toBeNull()
       return Response.json(makeProfileDetailPage({
         uid: 'uid-prof-1',
         resourceVersion: '12',
@@ -351,6 +351,8 @@ it('issues one scoped fresh read after write, accepts any live returned object, 
       }))
     }
     if (mode === 'recreated') {
+      expect(url.searchParams.get('refresh')).toBe('1')
+      expect(url.searchParams.get('include')).toBeNull()
       return Response.json(makeProfileDetailPage({
         uid: 'uid-prof-new',
         resourceVersion: '1',
@@ -387,12 +389,10 @@ it('issues one scoped fresh read after write, accepts any live returned object, 
 
   await vi.waitFor(() => expect(latest?.detail?.resourceVersion).toBe('10'))
 
-  // Accepts a newer live RV without any client overlay.
+  // Accepts a newer live RV without any client overlay or expected* params.
   mode = 'newer-rv'
   await act(async () => {
     await latest!.refreshAfterWrite({
-      uid: 'uid-prof-1',
-      resourceVersion: '11',
       outcomeMessage: 'Pause requested on ClusterProfile baseline.',
     })
   })
@@ -404,8 +404,6 @@ it('issues one scoped fresh read after write, accepts any live returned object, 
   mode = 'recreated'
   await act(async () => {
     await latest!.refreshAfterWrite({
-      uid: 'uid-prof-1',
-      resourceVersion: '13',
       outcomeMessage: 'Resumed ClusterProfile baseline.',
     })
   })
@@ -416,8 +414,6 @@ it('issues one scoped fresh read after write, accepts any live returned object, 
   mode = 'fail'
   await act(async () => {
     await latest!.refreshAfterWrite({
-      uid: 'uid-prof-new',
-      resourceVersion: '2',
       outcomeMessage: 'Pause requested on ClusterProfile baseline.',
     })
   })
@@ -431,4 +427,87 @@ it('issues one scoped fresh read after write, accepts any live returned object, 
   await act(async () => { await latest!.reloadPages() })
   await vi.waitFor(() => expect(latest?.detail?.resourceVersion).toBe('2'))
   expect(latest?.writeRefreshFailure).toBeNull()
+})
+
+it('paginates removal previews on demand via removalPreviewsCursor with retryable error and clears extra pages on reloadPages', async () => {
+  const requests: string[] = []
+  let failRmCur2Once = true
+
+  vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+    const url = new URL(String(input), 'http://radar.example')
+    requests.push(url.pathname + url.search)
+    const rmCursor = url.searchParams.get('removalPreviewsCursor')
+
+    if (!rmCursor) {
+      return Response.json(makeProfileDetailPage({
+        syncMode: 'DryRun',
+        removalPreviews: [{ ...makeTarget('rm-1'), state: 'dry-run', unmatched: true }],
+        removalPreviewsTotal: 3,
+        removalPreviewsTruncated: true,
+        removalPreviewsCursor: 'rm-cur-2',
+      }))
+    }
+    if (rmCursor === 'rm-cur-2' && failRmCur2Once) {
+      failRmCur2Once = false
+      return Response.json({ error: 'forbidden removal page' }, { status: 403 })
+    }
+    if (rmCursor === 'rm-cur-2') {
+      return Response.json(makeProfileDetailPage({
+        syncMode: 'DryRun',
+        removalPreviews: [{ ...makeTarget('rm-2'), state: 'dry-run', unmatched: true }],
+        removalPreviewsTotal: 3,
+        removalPreviewsTruncated: true,
+        removalPreviewsCursor: 'rm-cur-3',
+      }))
+    }
+    if (rmCursor === 'rm-cur-3') {
+      return Response.json(makeProfileDetailPage({
+        syncMode: 'DryRun',
+        removalPreviews: [{ ...makeTarget('rm-3'), state: 'dry-run', unmatched: true }],
+        removalPreviewsTotal: 3,
+        removalPreviewsTruncated: false,
+      }))
+    }
+    return Response.json({ error: `unexpected query ${url.search}` }, { status: 400 })
+  }))
+
+  let latest: ReturnType<typeof useSveltosProfileDetail> | undefined
+  function Harness() {
+    latest = useSveltosProfileDetail('clusterprofiles', '', 'baseline', {}, { refetchInterval: false })
+    return null
+  }
+
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={client}>
+        <Harness />
+      </QueryClientProvider>,
+    )
+  })
+
+  await vi.waitFor(() => expect(latest?.removalPreviews.map(r => r.ref.name)).toEqual(['rm-1']))
+  expect(latest?.hasMoreRemovalPreviews).toBe(true)
+  expect(requests).toEqual(['/api/sveltos/profiles/clusterprofiles/_/baseline'])
+
+  // First Load more fails -> preserves page-0 removal previews and surfaces retryable error.
+  await act(async () => { await latest!.fetchMoreRemovalPreviews() })
+  await vi.waitFor(() => expect(latest?.removalPreviewsLoadMoreError?.message).toContain('forbidden removal page'))
+  expect(latest?.removalPreviews.map(r => r.ref.name)).toEqual(['rm-1'])
+
+  // Retry succeeds -> appends page 2.
+  await act(async () => { await latest!.fetchMoreRemovalPreviews() })
+  await vi.waitFor(() => expect(latest?.removalPreviews.map(r => r.ref.name)).toEqual(['rm-1', 'rm-2']))
+  expect(latest?.removalPreviewsLoadMoreError).toBeNull()
+  expect(latest?.hasMoreRemovalPreviews).toBe(true)
+
+  // Second Load more appends page 3 and finishes.
+  await act(async () => { await latest!.fetchMoreRemovalPreviews() })
+  await vi.waitFor(() => expect(latest?.removalPreviews.map(r => r.ref.name)).toEqual(['rm-1', 'rm-2', 'rm-3']))
+  expect(latest?.hasMoreRemovalPreviews).toBe(false)
+  expect(latest?.removalPreviewsTruncated).toBe(false)
+
+  // Reloading profile pages clears continuation removal pages back to page 0.
+  await act(async () => { await latest!.reloadPages() })
+  await vi.waitFor(() => expect(latest?.removalPreviews.map(r => r.ref.name)).toEqual(['rm-1']))
+  expect(latest?.hasMoreRemovalPreviews).toBe(true)
 })

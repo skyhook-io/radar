@@ -13,7 +13,7 @@ import {
   type SveltosTargetState,
 } from '@skyhook-io/k8s-ui'
 import { resourceCoverageNotice, resourceNarrowedNotice } from '@skyhook-io/k8s-ui/utils/resource-coverage'
-import { isListTooLargeError, useGitOpsActionCapabilities, useRadarFeature, useResource } from '../../api/client'
+import { isListTooLargeError, useGitOpsActionCapabilities, useResource } from '../../api/client'
 import { isRadarFeatureUnsupported, RadarFeatureUnsupportedError } from '../../api/radarFeatures'
 import {
   useSveltosPlanOverview,
@@ -62,7 +62,6 @@ export function SveltosProfileDetail({
   const [stateFilter, setStateFilter] = useState<SveltosTargetState | undefined>()
   const [limit, setLimit] = useState(DEFAULT_LIMIT)
 
-  const { support: sveltosSupport } = useRadarFeature('sveltos')
   const detailQuery = useSveltosProfileDetail(kind, namespace, name, {
     namespaces,
     target: selectedTarget,
@@ -71,6 +70,7 @@ export function SveltosProfileDetail({
     state: stateFilter,
   })
   const detail = detailQuery.detail
+  const sveltosSupport = detailQuery.support
 
   const {
     permissions: actionPermissions,
@@ -113,8 +113,6 @@ export function SveltosProfileDetail({
               skipProfileRefetch
               onWritten={result => {
                 void detailQuery.refreshAfterWrite({
-                  uid: result.uid || profile.uid,
-                  resourceVersion: result.resourceVersion,
                   outcomeMessage: sveltosPauseOutcomeMessage(result.pauseAnnotationPresent, result.outcome),
                 })
               }}
@@ -186,7 +184,6 @@ export function SveltosProfileDetail({
       }
     },
     useProfileCandidates: (filter, enabled) => {
-      const targetingFeature = useRadarFeature('sveltos')
       const candidatesQuery = useSveltosProfileExplainCandidates(
         kind,
         namespace,
@@ -210,29 +207,28 @@ export function SveltosProfileDetail({
         loading: candidatesQuery.isLoading && !candidatesQuery.data,
         filtering: candidatesQuery.isFetching && candidatesQuery.isPlaceholderData,
         error: candidatesQuery.isError ? (candidatesQuery.error?.message ?? 'Error') : undefined,
-        support: targetingFeature.support,
+        support: candidatesQuery.support,
         unsupportedNote: formatUnsupportedNote(
-          targetingFeature.support,
+          candidatesQuery.support,
           candidatesQuery.error,
-          targetingFeature.upgrade,
+          candidatesQuery.upgrade,
           'Targeting explanations need a newer Radar.',
         ),
       }
     },
     useExplainTarget: (profile, targetApiKey, enabled) => {
-      const targetingFeature = useRadarFeature('sveltos')
       const explainQuery = useSveltosProfileExplain(profile.kind, profile.namespace, profile.name, targetApiKey ? [targetApiKey] : [], {
-        enabled: enabled && targetingFeature.support === 'supported',
+        enabled,
       })
       return {
         explanation: explainQuery.data?.targeting?.[0],
         loading: explainQuery.isLoading,
         error: explainQuery.error?.message,
-        support: targetingFeature.support,
+        support: explainQuery.support,
         unsupportedNote: formatUnsupportedNote(
-          targetingFeature.support,
+          explainQuery.support,
           explainQuery.error,
-          targetingFeature.upgrade,
+          explainQuery.upgrade,
           'Targeting explanations need a newer Radar.',
         ),
       }
@@ -277,6 +273,15 @@ export function SveltosProfileDetail({
       loadingMore={detailQuery.isFetchingNextPage}
       pageReset={detailQuery.pageReset}
       loadMoreError={detailQuery.loadMoreError?.message}
+      removalPreviews={detailQuery.removalPreviews}
+      removalPreviewsTotal={detailQuery.removalPreviewsTotal}
+      removalPreviewsTruncated={detailQuery.removalPreviewsTruncated}
+      removalPreviewsHasMore={detailQuery.hasMoreRemovalPreviews}
+      onLoadMoreRemovalPreviews={() => {
+        void detailQuery.fetchMoreRemovalPreviews()
+      }}
+      loadingMoreRemovalPreviews={detailQuery.isFetchingMoreRemovalPreviews}
+      removalPreviewsLoadMoreError={detailQuery.removalPreviewsLoadMoreError?.message}
       writeRefreshNotice={detailQuery.writeRefreshFailure ? {
         ...detailQuery.writeRefreshFailure,
         onReload: () => { void detailQuery.reloadPages() },

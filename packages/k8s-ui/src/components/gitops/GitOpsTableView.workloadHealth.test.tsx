@@ -76,6 +76,16 @@ describe('GitOpsTableView workloadHealth states and Argo/Flux-only boards', () =
         now: NOW,
       },
     }
+    const predatesOnlyRow: GitOpsRow = {
+      ...makeProfile('stale-observed-app'),
+      workloadHealth: {
+        level: 'healthy',
+        label: 'Healthy',
+        observedAt: '2026-12-08T17:57:00Z',
+        alignedWithApply: 'predatesApply',
+        now: NOW,
+      },
+    }
     const unverifiedRow: GitOpsRow = {
       ...makeProfile('unverified-app'),
       workloadHealth: {
@@ -119,7 +129,7 @@ describe('GitOpsTableView workloadHealth states and Argo/Flux-only boards', () =
       return (
         <FilterLocationProvider value={{ searchParams: params, update }}>
           <GitOpsTableView
-            rows={[progressingRow, certManagerRow, partialCoverageRow, unverifiedRow, offlineRow, neutralRow]}
+            rows={[progressingRow, certManagerRow, partialCoverageRow, predatesOnlyRow, unverifiedRow, offlineRow, neutralRow]}
             counts={{}}
             onRowClick={() => {}}
           />
@@ -145,7 +155,7 @@ describe('GitOpsTableView workloadHealth states and Argo/Flux-only boards', () =
 
       const asideButtons = [...host.querySelectorAll('aside button')].map(b => b.textContent?.trim())
       expect(asideButtons).toContain('Progressing1')
-      expect(asideButtons).toContain('Healthy2')
+      expect(asideButtons).toContain('Healthy3')
       expect(asideButtons).toContain('Unknown2')
 
       // Checked + not graded summary renders as the single supporting line, with observed age & kinds in tooltip.
@@ -154,10 +164,16 @@ describe('GitOpsTableView workloadHealth states and Argo/Flux-only boards', () =
       expect(cmTr.querySelector('[title*="ServiceMonitor, Certificate"]')).not.toBeNull()
       expect(cmTr.querySelector('[title*="Last observed 18s ago"]')).not.toBeNull()
 
-      // Partial coverage renders as the supporting line, with stale predatesApply note in tooltip.
+      // Partial coverage keeps the "May predate latest apply" qualifier visibly rendered alongside the supporting line.
       const partialTr = rowByName('partial-app')
       expect(partialTr.textContent).toContain('Incomplete workload coverage')
+      expect(partialTr.textContent).toContain('May predate latest apply')
       expect(partialTr.querySelector('[title*="Last observed 3m ago · may predate latest apply"]')).not.toBeNull()
+
+      // When observedLine itself is the supporting line, predatesApply is shown once without duplication.
+      const staleObservedTr = rowByName('stale-observed-app')
+      expect(staleObservedTr.textContent).toContain('Last observed 3m ago · may predate latest apply')
+      expect(staleObservedTr.textContent?.match(/may predate latest apply/gi)).toHaveLength(1)
 
       // Unverified attribution stays explicit and does not stack extra hint lines.
       const unverifiedTr = rowByName('unverified-app')

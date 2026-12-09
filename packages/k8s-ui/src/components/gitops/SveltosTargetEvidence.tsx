@@ -6,6 +6,7 @@ import { TimeValue } from '../ui/ScheduleValue'
 import { DiffLine } from '../shared/UnifiedDiff'
 import { pluralize } from '../../utils/pluralize'
 import {
+  sveltosClusterKey,
   type SveltosAppliedChart,
   type SveltosAppliedEvidence,
   type SveltosAppliedResource,
@@ -81,16 +82,11 @@ function Disclosure({ summary, children, defaultOpen = false }: { summary: React
 
 const objectName = (namespace: string | undefined, name: string) => [namespace, name].filter(Boolean).join('/')
 
-export function SveltosPlanEntryRow({
-  entry,
-  showSource = false,
-  className,
-}: {
-  entry: SveltosPlanEntry
-  showSource?: boolean
-  className?: string
-}) {
-  const head = (
+const MAX_GROUP_TARGETS_SHOWN = 8
+const MAX_GROUP_OUTLINE_ENTRIES = 10
+
+function PlanEntryHead({ entry, showSource = false }: { entry: SveltosPlanEntry; showSource?: boolean }) {
+  return (
     <span className="flex min-w-0 flex-wrap items-center gap-2">
       <Badge severity={ACTION_TONE[entry.action] ?? 'neutral'} size="sm" className="min-w-[4.5rem] shrink-0 justify-center">
         {entry.action}
@@ -114,6 +110,18 @@ export function SveltosPlanEntryRow({
       </span>
     </span>
   )
+}
+
+export function SveltosPlanEntryRow({
+  entry,
+  showSource = false,
+  className,
+}: {
+  entry: SveltosPlanEntry
+  showSource?: boolean
+  className?: string
+}) {
+  const head = <PlanEntryHead entry={entry} showSource={showSource} />
   if (entry.withheldReason) {
     return (
       <li className={className}>
@@ -454,7 +462,7 @@ export interface SveltosPlanOverviewProps {
   onSelectTarget?: (target: SveltosClusterRef) => void
 }
 
-/** Renders compact server-grouped dry-run plan summaries; full entries open on each cluster row. */
+/** Renders server-grouped dry-run plan outlines with selectable member clusters; full diffs open per target. */
 export function SveltosPlanOverview({
   groups = [],
   omittedGroups = 0,
@@ -513,44 +521,91 @@ export function SveltosPlanOverview({
                 (group.withheldReasons?.length ?? 0) > 0 || group.entries?.some(entry => entry.withheldReason),
               )
               const showPrevious = group.freshness?.status === 'previousSpec'
-              const representative = group.targets[0]
-              const representativeLabel = representative ? objectName(representative.namespace, representative.name) : undefined
-              const remainingTargets = Math.max(0, targetCount - (representative ? 1 : 0))
+              const isActionOutline = group.groupingBasis === 'action_outline'
+              const entries = group.entries ?? []
+              const visibleEntries = entries.slice(0, MAX_GROUP_OUTLINE_ENTRIES)
+              const outlineTotal = Math.max(group.entriesTotal ?? entries.length, entries.length)
+              const hiddenEntries = Math.max(0, outlineTotal - visibleEntries.length)
+              const visibleTargets = group.targets.slice(0, MAX_GROUP_TARGETS_SHOWN)
+              const hiddenTargets = Math.max(0, targetCount - visibleTargets.length)
+              const groupKey = group.targets[0] ? `${sveltosClusterKey(group.targets[0])}:${index}` : String(index)
 
               return (
                 <div
-                  key={group.hash || index}
-                  className={groups.length > 1 ? 'card-inner space-y-1.5 p-3' : 'space-y-1.5'}
+                  key={groupKey}
+                  className={groups.length > 1 ? 'card-inner space-y-2 p-3' : 'space-y-2'}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold text-theme-text-primary">{headline}</span>
-                      {group.detail === 'structure' && (
-                        <Badge tone="note" size="sm">Structure only</Badge>
-                      )}
-                      {group.detail !== 'structure' && hasWithheld && (
-                        <Badge tone="note" size="sm">Diffs withheld</Badge>
-                      )}
-                    </div>
-                    {representative && representativeLabel && (
-                      <span className="inline-flex flex-wrap items-center gap-1.5 text-theme-text-secondary">
-                        {onSelectTarget ? (
-                          <button
-                            type="button"
-                            onClick={() => onSelectTarget(representative)}
-                            className="font-medium text-accent-text hover:underline"
-                          >
-                            Inspect {representativeLabel}
-                          </button>
-                        ) : (
-                          <span className="font-medium text-theme-text-primary">{representativeLabel}</span>
-                        )}
-                        {remainingTargets > 0 && (
-                          <span className="text-theme-text-tertiary">+{remainingTargets} more</span>
-                        )}
-                      </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold text-theme-text-primary">{headline}</span>
+                    {isActionOutline && (
+                      <Badge tone="structural" size="sm">Grouped by action outline</Badge>
+                    )}
+                    {group.detail === 'structure' && (
+                      <Badge tone="note" size="sm">Structure only</Badge>
+                    )}
+                    {group.detail !== 'structure' && hasWithheld && (
+                      <Badge tone="note" size="sm">Diffs withheld</Badge>
                     )}
                   </div>
+
+                  {isActionOutline && (
+                    <p className="text-theme-text-tertiary">
+                      Grouped by visible action and resource outline. Select a cluster to inspect its full diff.
+                    </p>
+                  )}
+
+                  {visibleTargets.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-theme-text-tertiary">
+                        {pluralize(targetCount, 'cluster')}:
+                      </span>
+                      {visibleTargets.map(ref => {
+                        const label = objectName(ref.namespace, ref.name)
+                        return onSelectTarget ? (
+                          <button
+                            key={sveltosClusterKey(ref)}
+                            type="button"
+                            onClick={() => onSelectTarget(ref)}
+                            className="rounded border border-theme-border bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] font-medium text-accent-text hover:bg-theme-hover hover:underline"
+                          >
+                            {label}
+                          </button>
+                        ) : (
+                          <span
+                            key={sveltosClusterKey(ref)}
+                            className="rounded border border-theme-border bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-primary"
+                          >
+                            {label}
+                          </span>
+                        )
+                      })}
+                      {hiddenTargets > 0 && (
+                        <span className="text-theme-text-tertiary">
+                          +{hiddenTargets} more ({targetCount} total)
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {visibleEntries.length > 0 && (
+                    <ul className="space-y-1.5 border-t border-theme-border-subtle pt-2">
+                      {visibleEntries.map((entry, entryIndex) => (
+                        <li key={entryIndex}>
+                          <PlanEntryHead entry={entry} />
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {hiddenEntries > 0 && (
+                    <p className="text-theme-text-tertiary">
+                      +{pluralize(hiddenEntries, 'more entry', 'more entries')} — select a cluster to inspect its full report.
+                    </p>
+                  )}
+                  {(group.entriesExcludedNoAction ?? 0) > 0 && (
+                    <p className="text-theme-text-tertiary">
+                      {pluralize(group.entriesExcludedNoAction!, 'unchanged entry', 'unchanged entries')} omitted.
+                    </p>
+                  )}
 
                   {pending.length > 0 && (
                     <p className="text-theme-text-secondary">

@@ -20,7 +20,6 @@ const spoke = (name: string): SveltosClusterRef => ({
 const quotasPlan: SveltosPlanEvidence = {
   state: 'reported',
   previewState: 'changes',
-  hash: 'sha256:h-quotas',
   summary: '2 updates',
   actionCounts: { update: 2 },
   withheldReasons: ['secret_object'],
@@ -161,32 +160,52 @@ describe('SveltosTargetEvidence', () => {
     expect(html).toContain('Sveltos has reapplied the profile since')
   })
 
-  it('renders a compact plan overview card with withheld badge and a representative cluster link', () => {
+  it('renders action-outline plan groups with outline entries, selectable member clusters, targetsTotal cap, and no full diffs or equivalence claims', () => {
     const groups: SveltosPlanGroup[] = [
-      { ...quotasPlan, targets: [spoke('spoke-a'), spoke('spoke-b')] },
+      {
+        ...quotasPlan,
+        groupingBasis: 'action_outline',
+        targets: [spoke('spoke-a'), spoke('spoke-b')],
+        targetsTotal: 2,
+      },
     ]
     const html = renderToStaticMarkup(<SveltosPlanOverview groups={groups} unavailableCount={0} />)
     expect(html).toContain('2 updates reported on 2 clusters')
+    expect(html).toContain('Grouped by action outline')
     expect(html).toContain('Diffs withheld')
     expect(html).not.toContain('Same reported plan')
     expect(html).not.toContain('Same visible actions')
-    expect(html).not.toContain('platform-baseline/team-quotas')
+    // Action/object outline is visible, but per-target full diffs never render in overview.
+    expect(html).toContain('platform-baseline/team-quotas')
+    expect(html).toContain('platform-baseline/quota-api-key')
+    expect(html).not.toContain('--- deployed')
     expect(html).toContain('fleet/spoke-a')
-    expect(html).toContain('+1 more')
+    expect(html).toContain('fleet/spoke-b')
 
     const linkedHtml = renderToStaticMarkup(
-      <SveltosPlanOverview groups={groups} unavailableCount={0} onSelectTarget={() => {}} />,
+      <SveltosPlanOverview
+        groups={[{
+          ...quotasPlan,
+          groupingBasis: 'action_outline',
+          targets: Array.from({ length: 10 }, (_, i) => spoke(`spoke-${i}`)),
+          targetsTotal: 15,
+        }]}
+        unavailableCount={0}
+        onSelectTarget={() => {}}
+      />,
     )
-    expect(linkedHtml).toContain('>Inspect fleet/spoke-a</button>')
-    expect(linkedHtml).toContain('+1 more')
+    expect(linkedHtml).toContain('>fleet/spoke-0</button>')
+    expect(linkedHtml).toContain('>fleet/spoke-7</button>')
+    expect(linkedHtml).not.toContain('>fleet/spoke-8</button>')
+    expect(linkedHtml).toContain('+7 more (15 total)')
   })
 
-  it('summarizes clean multi-cluster groups without equivalence claims or inline entries', () => {
+  it('summarizes clean multi-cluster outline groups without equivalence claims or full diffs', () => {
     const groups: SveltosPlanGroup[] = [
       {
         state: 'reported',
         previewState: 'changes',
-        hash: 'sha256:h-clean',
+        groupingBasis: 'action_outline',
         summary: '1 update · 1 delete',
         actionCounts: { update: 1, delete: 1 },
         entries: [
@@ -195,19 +214,23 @@ describe('SveltosTargetEvidence', () => {
         ],
         entriesTotal: 2,
         targets: [spoke('spoke-a'), spoke('spoke-b')],
+        targetsTotal: 2,
       },
     ]
     const html = renderToStaticMarkup(<SveltosPlanOverview groups={groups} unavailableCount={0} />)
     expect(html).toContain('1 update · 1 delete reported on 2 clusters')
+    expect(html).toContain('Grouped by action outline')
     expect(html).not.toContain('Same reported plan')
     expect(html).not.toContain('Diffs withheld')
-    expect(html).not.toContain('apps/obsolete')
+    expect(html).toContain('apps/cfg')
+    expect(html).toContain('apps/obsolete')
+    expect(html).not.toContain('--- a')
   })
 
   it('groups unchanged reports without inferring that the dry run found no changes', () => {
     const groups: SveltosPlanGroup[] = [
       {
-        hash: 'h-noop',
+        groupingBasis: 'action_outline',
         summary: 'No changes reported',
         entries: [],
         targets: [spoke('spoke-a'), spoke('spoke-b')],
@@ -223,7 +246,7 @@ describe('SveltosTargetEvidence', () => {
       {
         state: 'reported',
         previewState: 'changes',
-        hash: 'sha256:h-values',
+        groupingBasis: 'action_outline',
         summary: '1 values update',
         actionCounts: { update: 1 },
         withheldReasons: ['helm_values'],
@@ -239,8 +262,8 @@ describe('SveltosTargetEvidence', () => {
 
   it('reports unavailable and pending clusters separately', () => {
     const groups: SveltosPlanGroup[] = [
-      { ...quotasPlan, targets: [spoke('spoke-a')] },
-      { hash: 'h-pending', summary: 'Plan pending', pending: ['Resources'], entries: [], targets: [spoke('spoke-c')] },
+      { ...quotasPlan, groupingBasis: 'action_outline', targets: [spoke('spoke-a')] },
+      { groupingBasis: 'action_outline', summary: 'Plan pending', pending: ['Resources'], entries: [], targets: [spoke('spoke-c')] },
     ]
     const html = renderToStaticMarkup(<SveltosPlanOverview groups={groups} unavailableCount={2} />)
     expect(html).toContain('Plan unavailable for 2 clusters')
@@ -319,7 +342,7 @@ describe('SveltosTargetEvidence', () => {
           detail: 'structure',
           structureReason: 'owner_unresolved',
           previewState: 'changes',
-          hash: 'sha256:h-struct',
+          groupingBasis: 'action_outline',
           summary: '1 update',
           freshness: { status: 'previousSpec', basis: 'spec_copy_diff' },
           entries: [],
@@ -342,7 +365,6 @@ describe('SveltosTargetEvidence', () => {
       state: 'reported',
       detail: 'full',
       previewState: 'error',
-      hash: 'sha256:h-secret-src',
       summary: '1 update · 1 error',
       withheldReasons: ['secret_source_profile'],
       entries: [
@@ -396,7 +418,6 @@ describe('SveltosTargetEvidence', () => {
         plan={{
           state: 'reported',
           previewState: 'wouldConflict',
-          hash: 'sha256:h1',
           summary: '1 conflict · 1 create',
           entries: [
             { source: 'resources', action: 'Conflict', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'a' } },

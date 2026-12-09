@@ -325,7 +325,6 @@ export function SveltosClusterTable({
   loadingMore,
   onLoadMore,
   loadMoreError,
-  pageReset,
   loading,
   filter,
   renderCluster,
@@ -344,7 +343,6 @@ export function SveltosClusterTable({
   loadingMore?: boolean
   onLoadMore?: () => void
   loadMoreError?: string
-  pageReset?: boolean
   loading?: boolean
   filter?: {
     query: string
@@ -557,11 +555,8 @@ export function SveltosClusterTable({
               })}
             </tbody>
           </table>
-          {(pageReset || (hasMore && onLoadMore) || loadMoreError) && (
+          {((hasMore && onLoadMore) || loadMoreError) && (
             <div className="flex flex-wrap items-center gap-3 border-t border-theme-border px-4 py-2.5 text-xs text-theme-text-secondary">
-              {pageReset && (
-                <span>Managed clusters changed — showing the updated first page.</span>
-              )}
               {hasMore && onLoadMore && !loadMoreError && (
                 <>
                   <span>
