@@ -486,6 +486,7 @@ var karpenterEventClassifications = map[string]activityClassification{
 	"ZonalAllocationFailure":                directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
 	"OverconstrainedAllocationFailure":      directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
 	"OverconstrainedZonalAllocationFailure": directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
+	"ResourceNotReady":                      directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
 	"ZONE_RESOURCE_POOL_EXHAUSTED":          directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
 	"IP_SPACE_EXHAUSTED":                    directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_subnet_ips"),
 	"MACHINE_TYPE_UNSUPPORTED":              directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),

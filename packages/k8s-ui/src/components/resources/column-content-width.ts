@@ -43,7 +43,7 @@ import {
 import { getClusterQueueCohort, getKueueWorkloadAdmittedBy, getLocalQueueClusterQueue } from './resource-utils-kueue'
 import { getBackupExpiry } from './resource-utils-velero'
 import { getCrossplanePauseState, isComposite, isManagedResource } from './resource-utils-crossplane'
-import { getPodGpuCount } from '../../utils/extended-resources'
+import { getPodGpuCount, getPodSharedGpuLabel } from '../../utils/extended-resources'
 import { getCRDColumnValue } from './resource-utils-crd'
 import { getMachineNodeRef } from './resource-utils-capi'
 import { TABLE_DENSITY } from '../ui/table-density'
@@ -325,7 +325,9 @@ const EXACT_CELL_WIDTHS: Record<string, CellWidth> = {
   },
   'pods:gpu': (r, measure) => {
     const count = getPodGpuCount(r)
-    return count ? measure(String(count), 'monoSm') : measure('-', 'body')
+    if (count) return measure(String(count), 'monoSm')
+    const shared = getPodSharedGpuLabel(r)
+    return shared ? measure(shared, 'body') : measure('-', 'body')
   },
   'events:type': badge(r => r.type || 'Normal'),
   'events:count': (r, measure) => {

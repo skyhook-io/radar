@@ -2908,5 +2908,27 @@ describe("CapacityOverview repeated launch-failure warning signal", () => {
       container.remove();
       vi.unstubAllGlobals();
     }
+
+    // A resource with active pending demand (e.g. a MIG profile ranked past
+    // VISIBLE_ROW_LIMIT) must stay visible above the fold while non-pending
+    // overflow rows fold behind "+N more resources".
+    const pendingBelowFoldData = overview({
+      summary: {
+        ...overview().summary,
+        aggregateDemand: quantity({ "nvidia.com/mig-1g.5gb": "3" }),
+        clusterScheduling: makeScheduling({
+          ...sixResources,
+          "z.example.com/extra": "4",
+          "nvidia.com/mig-1g.5gb": "0",
+        }),
+      },
+    });
+    const pendingHtml = renderCapacity("/capacity", (client) =>
+      client.setQueryData(["capacity", "overview"], pendingBelowFoldData),
+    );
+    expect(pendingHtml).toContain("nvidia.com/mig-1g.5gb");
+    expect(pendingHtml).toContain("pending demand");
+    expect(pendingHtml).toContain("+2 more resources");
+    expect(pendingHtml).not.toContain("hugepages-2Mi");
   });
 });

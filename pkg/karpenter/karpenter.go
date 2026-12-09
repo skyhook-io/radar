@@ -239,8 +239,12 @@ var nodeClaimFailureReasons = map[string]bool{
 	"AMINotFound":                       true,
 	"FreeTierIneligible":                true,
 	"FleetQuotaExceeded":                true,
+	"MaxFleetCountExceeded":             true,
 	"AccountPendingVerification":        true,
 	"SpotQuotaExceeded":                 true,
+	"MaxSpotInstanceCountExceeded":      true,
+	"SpotMaxPriceTooLow":                true,
+	"ReservationCapacityExceeded":       true,
 	"UserDataSizeLimitExceeded":         true,
 	// Azure AKS Karpenter provider CreateError reasons (including the ones
 	// lacking "fail"/"error" plus allocation failures for taxonomy parity).
@@ -252,6 +256,13 @@ var nodeClaimFailureReasons = map[string]bool{
 	"ZonalAllocationFailure":                true,
 	"OverconstrainedAllocationFailure":      true,
 	"OverconstrainedZonalAllocationFailure": true,
+	// GCP Karpenter provider CreateError reasons (CloudPilot karpenter-provider-gcp
+	// emits ResourceNotReady via CreateError onto Launched=Unknown, plus GCE API codes).
+	"ResourceNotReady":             true,
+	"ZONE_RESOURCE_POOL_EXHAUSTED": true,
+	"IP_SPACE_EXHAUSTED":           true,
+	"MACHINE_TYPE_UNSUPPORTED":     true,
+	"QUOTA_EXCEEDED":               true,
 }
 
 // IsFailedLifecycleCondition reports whether a NodeClaim lifecycle condition

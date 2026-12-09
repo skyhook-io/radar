@@ -3247,6 +3247,48 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		if d.FBFreeBytes == nil || *d.FBFreeBytes != 40_000_000_000 {
 			t.Fatalf("whole-GPU FB_FREE must be retained: %+v", d)
 		}
+
+		// Pod-stripped vgpu series (e.g. relabeling removed pod label) must still
+		// be excluded from whole-device compute and FB_USED, and a workload whose
+		// only matching series were per-process vGPU readings must get an explicit
+		// shared-device reason rather than "no curated GPU series matched".
+		qPodStripped := &fakeGPUQuerier{
+			onInstant: func(query string) (*prom.QueryResult, error) {
+				if strings.Contains(query, dcgmPresenceTagLabel) {
+					return gpuPresenceResult(dcgmMetricDevGPUUtilRatio, dcgmMetricFBUsedBytes), nil
+				}
+				switch {
+				case strings.Contains(query, dcgmMetricDevGPUUtilRatio):
+					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
+						Labels: map[string]string{
+							"hostname": "gpu-vgpu-unlabeled", "gpu": "0", "UUID": "GPU-vu-0", "vgpu": "0",
+						},
+						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 0.15}},
+					}}}, nil
+				case strings.Contains(query, dcgmMetricFBUsedBytes):
+					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
+						Labels: map[string]string{
+							"hostname": "gpu-vgpu-unlabeled", "gpu": "0", "UUID": "GPU-vu-0", "vgpu": "0",
+						},
+						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 1_048_576}},
+					}}}, nil
+				default:
+					return &prom.QueryResult{ResultType: "vector"}, nil
+				}
+			},
+		}
+		strippedResp, err := collectGPUTelemetry(context.Background(), gpuDeps{
+			q: qPodStripped, resolve: singleClusterScopeResolver(), cache: cache,
+		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-vgpu-unlabeled"}, gpuTelemetryOptions{now: now})
+		if err != nil {
+			t.Fatalf("collectGPUTelemetry pod-stripped: %v", err)
+		}
+		if strippedResp.Status != GPUTelemetryNoSeriesForTarget || len(strippedResp.Devices) != 0 {
+			t.Fatalf("pod-stripped vgpu per-process series must never leak as whole-device readings: %+v", strippedResp)
+		}
+		if !strings.Contains(strippedResp.Reason, "per-process vGPU") {
+			t.Fatalf("reason = %q, want explicit per-process vGPU omission explanation", strippedResp.Reason)
+		}
 	})
 
 	t.Run("mig_parent_suppression_is_timestamp_scoped_preserving_pre_mig_history", func(t *testing.T) {

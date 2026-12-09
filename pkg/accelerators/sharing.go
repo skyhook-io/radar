@@ -145,13 +145,28 @@ func classifyNodeResourceSharing(node *corev1.Node, key string) NodeSharingResul
 			return NodeSharingResult{Mode: SharingTimeSliced, Shared: true, SharingFactor: replicas, Unit: UnitShare}
 		}
 
-		physicalCount := parsePositiveInt64(labels[labelNVIDIAGPUCount])
+		gkePhysicalCount := parsePositiveInt64(labels[labelGKEAcceleratorCount])
+		nvidiaPhysicalCount := parsePositiveInt64(labels[labelNVIDIAGPUCount])
 		virtualCount := effectiveVirtualGPUCount(node)
+		// If both GKE and NVIDIA GFD publish physical counts that disagree,
+		// fail closed to unknown (marking Shared=true if virtual slots exceed
+		// either count so telemetry stays device-scoped).
+		if gkePhysicalCount > 0 && nvidiaPhysicalCount > 0 && gkePhysicalCount != nvidiaPhysicalCount {
+			return NodeSharingResult{
+				Mode:   SharingUnknown,
+				Shared: virtualCount > min(gkePhysicalCount, nvidiaPhysicalCount),
+				Unit:   UnitGPU,
+			}
+		}
+		physicalCount := gkePhysicalCount
+		if physicalCount == 0 {
+			physicalCount = nvidiaPhysicalCount
+		}
 		// When gpu.replicas=1 explicitly claims 1:1 scheduling while advertised
-		// nvidia.com/gpu exceeds gpu.count (e.g. GFD's per-model gpu.count on a
-		// heterogeneous multi-GPU node or stale labels), the positive signals
-		// disagree: report unknown and keep Shared=true so telemetry fails
-		// closed to device scope rather than claiming Pod attribution.
+		// nvidia.com/gpu exceeds the physical card count (e.g. GFD's per-model
+		// gpu.count on a heterogeneous multi-GPU node or stale labels), the
+		// positive signals disagree: report unknown and keep Shared=true so
+		// telemetry fails closed to device scope rather than claiming Pod attribution.
 		if physicalCount > 0 && virtualCount > physicalCount {
 			if hasReplicas && replicas == 1 {
 				return NodeSharingResult{Mode: SharingUnknown, Shared: true, Unit: UnitGPU}
@@ -164,10 +179,10 @@ func classifyNodeResourceSharing(node *corev1.Node, key string) NodeSharingResul
 		}
 
 		// Only classify as exclusive when node evidence affirmatively confirms
-		// non-oversubscribed 1:1 physical devices (replicas == 1, or GFD's
-		// gpu.count is present and >= advertised nvidia.com/gpu count — covering
-		// both full-node 1:1 and mixed-MIG nodes where only a subset of cards
-		// stay whole — with no sharing strategy).
+		// non-oversubscribed 1:1 physical devices (replicas == 1, or GKE's
+		// gke-accelerator-count / GFD's gpu.count is present and >= advertised
+		// nvidia.com/gpu count — covering both full-node 1:1 and mixed-MIG nodes
+		// where only a subset of cards stay whole — with no sharing strategy).
 		if hasReplicas && replicas == 1 {
 			return NodeSharingResult{Mode: SharingExclusive, SharingFactor: 1, Unit: UnitGPU}
 		}

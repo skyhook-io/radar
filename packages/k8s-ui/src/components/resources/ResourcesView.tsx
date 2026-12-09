@@ -182,7 +182,14 @@ import {
 } from './printer-columns'
 import { SEVERITY_BADGE, SEVERITY_TEXT, healthToSeverity, EVENT_TYPE_COLORS } from '../../utils/badge-colors'
 import { englishPlural, isEnglishPlural, pluralize } from '../../utils/pluralize'
-import { getPodGpuCount, getNodeGpuCount } from '../../utils/extended-resources'
+import {
+  getPodGpuCount,
+  getNodeGpuCount,
+  getPodSharedGpuLabel,
+  getNodeSharedGpuLabel,
+  hasPodGpuPresence,
+  hasNodeGpuPresence,
+} from '../../utils/extended-resources'
 import { formatRelativeAgeTime, parseQuantityToNumber } from '../../utils/format'
 import { type CustomColumnDef, type CustomColumnSource, customColumnKey, readCustomColumnValue, sanitizeCustomColumnDefs } from '../../utils/custom-columns'
 import { isRolloutActivityVisible } from '../../utils/workload-rollout'
@@ -5689,8 +5696,8 @@ export function ResourcesView({
   const gpuInData = useMemo(() => {
     const kindLower = selectedKind.name.toLowerCase()
     const rows = (resources as any[] | undefined) ?? []
-    if (kindLower === 'pods') return rows.some(r => getPodGpuCount(r) > 0)
-    if (kindLower === 'nodes') return rows.some(r => getNodeGpuCount(r) > 0)
+    if (kindLower === 'pods') return rows.some(r => hasPodGpuPresence(r))
+    if (kindLower === 'nodes') return rows.some(r => hasNodeGpuPresence(r))
     return false
   }, [resources, selectedKind.name])
 
@@ -6081,8 +6088,8 @@ export function ResourcesView({
         return 0
       }
       case 'gpu': {
-        if (kindLower === 'pods') return getPodGpuCount(resource)
-        if (kindLower === 'nodes') return getNodeGpuCount(resource)
+        if (kindLower === 'pods') return getPodGpuCount(resource) || (getPodSharedGpuLabel(resource) ? 0.5 : 0)
+        if (kindLower === 'nodes') return getNodeGpuCount(resource) || (getNodeSharedGpuLabel(resource) ? 0.5 : 0)
         return 0
       }
       case 'artifacts':
@@ -9465,8 +9472,10 @@ function PodCell({ resource, column }: { resource: any; column: string }) {
     }
     case 'gpu': {
       const count = getPodGpuCount(resource)
-      if (!count) return <span className="text-sm text-theme-text-tertiary">-</span>
-      return <span className="text-sm text-theme-text-secondary font-mono">{count}</span>
+      if (count) return <span className="text-sm text-theme-text-secondary font-mono">{count}</span>
+      const shared = getPodSharedGpuLabel(resource)
+      if (shared) return <span className="text-xs text-theme-text-secondary">{shared}</span>
+      return <span className="text-sm text-theme-text-tertiary">-</span>
     }
     default:
       return <span className="text-sm text-theme-text-tertiary">-</span>
@@ -10296,8 +10305,10 @@ function NodeCell({ resource, column, majorityNodeMinorVersion }: { resource: an
     }
     case 'gpu': {
       const count = getNodeGpuCount(resource)
-      if (!count) return <span className="text-sm text-theme-text-tertiary">-</span>
-      return <span className="text-sm text-theme-text-secondary font-mono">{count}</span>
+      if (count) return <span className="text-sm text-theme-text-secondary font-mono">{count}</span>
+      const shared = getNodeSharedGpuLabel(resource)
+      if (shared) return <span className="text-xs text-theme-text-secondary">{shared}</span>
+      return <span className="text-sm text-theme-text-tertiary">-</span>
     }
     default:
       return <span className="text-sm text-theme-text-tertiary">-</span>

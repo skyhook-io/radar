@@ -14,6 +14,10 @@ import {
   getEffectiveResources,
   getPodGpuCount,
   getNodeGpuCount,
+  getPodSharedGpuLabel,
+  getNodeSharedGpuLabel,
+  hasPodGpuPresence,
+  hasNodeGpuPresence,
   getExtendedCapacityRows,
   hasAcceleratorCapacity,
 } from './extended-resources'
@@ -163,6 +167,35 @@ describe('getNodeGpuCount', () => {
   it('returns 0 without GPU keys', () => {
     expect(getNodeGpuCount({ status: { allocatable: { cpu: '64' } } })).toBe(0)
     expect(getNodeGpuCount({})).toBe(0)
+  })
+})
+
+describe('shared GPU presence and labels for table columns', () => {
+  it('identifies shared MIG, shared whole GPU, and vGPU without inflating scalar counts', () => {
+    const sharedMigPod = {
+      spec: { containers: [{ resources: { limits: { 'nvidia.com/mig-1g.5gb.shared': '2' } } }] },
+    }
+    expect(getPodGpuCount(sharedMigPod)).toBe(0)
+    expect(hasPodGpuPresence(sharedMigPod)).toBe(true)
+    expect(getPodSharedGpuLabel(sharedMigPod)).toBe('Shared MIG')
+
+    const vgpuPod = {
+      spec: { containers: [{ resources: { limits: { 'nvidia.com/vgpu': '1' } } }] },
+    }
+    expect(getPodGpuCount(vgpuPod)).toBe(0)
+    expect(hasPodGpuPresence(vgpuPod)).toBe(true)
+    expect(getPodSharedGpuLabel(vgpuPod)).toBe('vGPU')
+
+    const sharedNode = {
+      status: { allocatable: { 'nvidia.com/mig-1g.5gb.shared': '8', cpu: '32' } },
+    }
+    expect(getNodeGpuCount(sharedNode)).toBe(0)
+    expect(hasNodeGpuPresence(sharedNode)).toBe(true)
+    expect(getNodeSharedGpuLabel(sharedNode)).toBe('Shared MIG')
+
+    const cpuOnly = { status: { allocatable: { cpu: '32' } } }
+    expect(hasNodeGpuPresence(cpuOnly)).toBe(false)
+    expect(getNodeSharedGpuLabel(cpuOnly)).toBeUndefined()
   })
 })
 

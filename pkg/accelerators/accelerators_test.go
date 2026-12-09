@@ -1345,5 +1345,39 @@ func TestNodePhysicalGPUCount_GKEAndDegradedSharedNode(t *testing.T) {
 		if !provable || !exact || count != 2 {
 			t.Fatalf("GKE 2-GPU MPS node = (%d, exact=%v, provable=%v), want (2, true, true)", count, exact, provable)
 		}
+
+		// Coexisting GFD nvidia.com/gpu.replicas="1" must not invalidate an
+		// explicit GKE hardware count validated by gke-max-shared-clients-per-gpu.
+		gkeWithGFD := makeNode("gke-ts-gfd", map[string]string{
+			"cloud.google.com/gke-accelerator-count":          "1",
+			"cloud.google.com/gke-gpu-sharing-strategy":       "time-sharing",
+			"cloud.google.com/gke-max-shared-clients-per-gpu": "8",
+			"nvidia.com/gpu.replicas":                         "1",
+		}, nil, map[string]string{"nvidia.com/gpu": "8"}, true)
+		count, exact, provable = NodePhysicalGPUCount(gkeWithGFD)
+		if !provable || !exact || count != 1 {
+			t.Fatalf("GKE 1-GPU time-sharing with GFD replicas=1 = (%d, exact=%v, provable=%v), want (1, true, true)", count, exact, provable)
+		}
+
+		// Explicit conflicting GKE hardware count must fail closed rather than
+		// falling through to slot-division.
+		gkeConflict := makeNode("gke-conflict", map[string]string{
+			"cloud.google.com/gke-accelerator-count":          "1",
+			"cloud.google.com/gke-gpu-sharing-strategy":       "time-sharing",
+			"cloud.google.com/gke-max-shared-clients-per-gpu": "8",
+		}, nil, map[string]string{"nvidia.com/gpu": "16"}, true)
+		if c, _, ok := NodePhysicalGPUCount(gkeConflict); ok || c != 0 {
+			t.Fatalf("conflicting GKE hardware count (1 vs 16 slots / 8) must fail closed, got (%d, provable=%v)", c, ok)
+		}
+
+		// Exclusive GKE GPU node with gke-accelerator-count and no sharing labels
+		// classifies as SharingExclusive (unifying sharing.go and classify.go).
+		gkeExclusive := makeNode("gke-excl", map[string]string{
+			"cloud.google.com/gke-accelerator":       "nvidia-l4",
+			"cloud.google.com/gke-accelerator-count": "2",
+		}, nil, map[string]string{"nvidia.com/gpu": "2"}, true)
+		if res := ClassifyNodeGPUSharing(gkeExclusive, "", false); res.Mode != SharingExclusive || res.Shared || res.SharingFactor != 1 {
+			t.Fatalf("exclusive GKE GPU node = %+v, want SharingExclusive/Shared=false/factor=1", res)
+		}
 	})
 }

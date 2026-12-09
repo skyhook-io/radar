@@ -481,12 +481,18 @@ func TestNodeClaimFailureReasonVocabulary(t *testing.T) {
 		"SpotSLRCreationFailed", "Unauthorized", "AMIAuthorizationFailure",
 		"SecurityGroupSubnetVPCMismatch", "InstanceProfileNameInvalid",
 		"LaunchTemplateNotFound", "InvalidAMIID", "AMINotFound", "RequestLimitExceeded",
-		"InternalError", "FreeTierIneligible", "FleetQuotaExceeded",
-		"AccountPendingVerification", "SpotQuotaExceeded", "VCPULimitExceeded",
+		"InternalError", "FreeTierIneligible", "FleetQuotaExceeded", "MaxFleetCountExceeded",
+		"AccountPendingVerification", "SpotQuotaExceeded", "MaxSpotInstanceCountExceeded",
+		"SpotMaxPriceTooLow", "ReservationCapacityExceeded", "VCPULimitExceeded",
 		"InsufficientFreeAddressesInSubnet", "UserDataSizeLimitExceeded",
 		// azure provider (pkg/providers/instance/offerings CreateError reasons)
 		"SubscriptionQuotaReached", "RegionalQuotaReached",
 		"SKUNotAvailable", "InvalidAvailabilityZone",
+		"AllocationFailure", "ZonalAllocationFailure",
+		"OverconstrainedAllocationFailure", "OverconstrainedZonalAllocationFailure",
+		// gcp provider (CloudPilot karpenter-provider-gcp CreateError + GCE codes)
+		"ResourceNotReady", "ZONE_RESOURCE_POOL_EXHAUSTED",
+		"IP_SPACE_EXHAUSTED", "MACHINE_TYPE_UNSUPPORTED", "QUOTA_EXCEEDED",
 	}
 	reasons := append([]string{}, documented...)
 	for reason := range nodeClaimFailureReasons {

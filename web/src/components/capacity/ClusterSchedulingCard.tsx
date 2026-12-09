@@ -298,11 +298,30 @@ export function ClusterSchedulingCard({
   const overflowDisclosure = useDisclosure(expanded);
   if (!scheduling) return null;
   const copy = SCOPE_COPY[scope];
-  // Never collapse for a single orphan row ("+1 more resource" takes as much
-  // space as the row itself); only fold when at least 2 rows would be hidden.
-  const collapsible = rows.length > VISIBLE_ROW_LIMIT + 1;
-  const primaryRows = collapsible ? rows.slice(0, VISIBLE_ROW_LIMIT) : rows;
-  const overflowRows = collapsible ? rows.slice(VISIBLE_ROW_LIMIT) : [];
+  // Never collapse rows with active pending demand (they are the card's
+  // headline signal), and never collapse for a single orphan row ("+1 more
+  // resource" takes as much space as the row itself): only fold when at least
+  // 2 non-pending rows would be hidden.
+  const hasPendingDemand = (row: SchedulingBarRow) =>
+    row.pending !== null && (quantityToNumber(row.resource, row.pending) ?? 0) > 0;
+  const nonPendingOverflow: SchedulingBarRow[] = [];
+  let nonPendingKept = 0;
+  for (const row of rows) {
+    if (hasPendingDemand(row)) continue;
+    if (nonPendingKept < VISIBLE_ROW_LIMIT) {
+      nonPendingKept++;
+    } else {
+      nonPendingOverflow.push(row);
+    }
+  }
+  const collapsible = nonPendingOverflow.length >= 2;
+  const overflowSet = collapsible
+    ? new Set(nonPendingOverflow.map((r) => r.resource))
+    : undefined;
+  const primaryRows = overflowSet
+    ? rows.filter((row) => !overflowSet.has(row.resource))
+    : rows;
+  const overflowRows = collapsible ? nonPendingOverflow : [];
   // The hatch legend swatch describes a drawn sub-band; under non-exact
   // certainty the negative-priority value is a text annotation instead, which is
   // self-describing, so the swatch would describe nothing.

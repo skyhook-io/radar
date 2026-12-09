@@ -225,6 +225,65 @@ export function getNodeGpuCount(node: any): number {
   return total
 }
 
+function classifySharedGpuKeys(keys: Iterable<string>): string | undefined {
+  let hasSharedMig = false
+  let hasSharedWhole = false
+  let hasVgpu = false
+  for (const key of keys) {
+    if (!isGpuPresenceKey(key) || isWholeOrMigGpuKey(key)) continue
+    if (key.startsWith('nvidia.com/mig-') && key.endsWith('.shared')) hasSharedMig = true
+    else if (key === 'nvidia.com/vgpu') hasVgpu = true
+    else hasSharedWhole = true
+  }
+  if (!hasSharedMig && !hasSharedWhole && !hasVgpu) return undefined
+  if (hasSharedMig && !hasSharedWhole && !hasVgpu) return 'Shared MIG'
+  if (hasVgpu && !hasSharedMig && !hasSharedWhole) return 'vGPU'
+  return 'Shared'
+}
+
+// Label for Pods requesting only shared/virtual GPU keys (nvidia.com/mig-*.shared,
+// nvidia.com/gpu.shared, nvidia.com/vgpu) that are excluded from scalar GPU totals.
+export function getPodSharedGpuLabel(pod: any): string | undefined {
+  const allContainers: any[] = [
+    ...(pod?.spec?.containers || []),
+    ...(pod?.spec?.initContainers || []),
+  ]
+  const sharedKeys = new Set<string>()
+  for (const container of allContainers) {
+    const resources = container?.resources
+    const keys = new Set([
+      ...Object.keys(resources?.requests || {}),
+      ...Object.keys(resources?.limits || {}),
+    ])
+    for (const key of keys) {
+      if (isGpuPresenceKey(key) && !isWholeOrMigGpuKey(key) && asCount(getEffectiveResourceValue(resources, key)) > 0) {
+        sharedKeys.add(key)
+      }
+    }
+  }
+  return classifySharedGpuKeys(sharedKeys)
+}
+
+// Label for Nodes advertising only shared/virtual GPU keys excluded from scalar GPU totals.
+export function getNodeSharedGpuLabel(node: any): string | undefined {
+  const allocatable = node?.status?.allocatable || {}
+  const sharedKeys: string[] = []
+  for (const [key, value] of Object.entries(allocatable)) {
+    if (isGpuPresenceKey(key) && !isWholeOrMigGpuKey(key) && asCount(value) > 0) {
+      sharedKeys.push(key)
+    }
+  }
+  return classifySharedGpuKeys(sharedKeys)
+}
+
+export function hasPodGpuPresence(pod: any): boolean {
+  return getPodGpuCount(pod) > 0 || getPodSharedGpuLabel(pod) !== undefined
+}
+
+export function hasNodeGpuPresence(node: any): boolean {
+  return getNodeGpuCount(node) > 0 || getNodeSharedGpuLabel(node) !== undefined
+}
+
 export interface ExtendedCapacityRow {
   key: string
   capacity?: string

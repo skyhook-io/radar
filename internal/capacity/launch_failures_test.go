@@ -597,7 +597,7 @@ func TestSummarizePoolLaunchFailuresForPools_IdentityAndCoherentLatest(t *testin
 			{"googleapi: Error 400: IP_SPACE_EXHAUSTED in subnetwork", "IP_SPACE_EXHAUSTED"},
 			{"MACHINE_TYPE_UNSUPPORTED in zone us-central1-a", "MACHINE_TYPE_UNSUPPORTED"},
 			{"googleapi: Error 403: QUOTA_EXCEEDED for NVIDIA_H100_GPUS", "QUOTA_EXCEEDED"},
-			{"googleapi: Error 403: quotaExceeded for GPUS_ALL_REGIONS", "QUOTA_EXCEEDED"},
+			{"Azure ARM QuotaExceeded: core quota exceeded", "QuotaExceeded"},
 		}
 		for i, tc := range cases {
 			poolName := fmt.Sprintf("cloud-pool-%d", i)
@@ -639,6 +639,13 @@ func TestSummarizePoolLaunchFailuresForPools_IdentityAndCoherentLatest(t *testin
 				Labels: map[string]string{karpenter.NodePoolLabelKey: "aws-gpu"},
 				Diff:   &k8score.DiffInfo{Fields: []k8score.FieldChange{{Path: "status.conditions[Launched]", NewValue: "Unknown\x00UserDataSizeLimitExceeded"}}},
 			},
+			{
+				ID: "gcp-cond", Seq: 4, Timestamp: now.Add(-2 * time.Minute),
+				Source: timeline.SourceInformer, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+				Name: "gcp-claim-1", UID: "gcp-1", EventType: timeline.EventTypeUpdate,
+				Labels: map[string]string{karpenter.NodePoolLabelKey: "gcp-gpu"},
+				Diff:   &k8score.DiffInfo{Fields: []k8score.FieldChange{{Path: "status.conditions[Launched]", NewValue: "Unknown\x00ResourceNotReady"}}},
+			},
 		}
 		got := SummarizePoolLaunchFailuresForPools(BuildActivityRecords(events), now, DefaultLaunchFailureWindow, nil)
 		aks, ok := got["aks-gpu"]
@@ -648,6 +655,18 @@ func TestSummarizePoolLaunchFailuresForPools_IdentityAndCoherentLatest(t *testin
 		aws, ok := got["aws-gpu"]
 		if !ok || aws.LaunchFailures != 1 || aws.LatestReason != "UserDataSizeLimitExceeded" {
 			t.Fatalf("aws-gpu summary = %+v, want 1 launch failure (UserDataSizeLimitExceeded)", aws)
+		}
+		gcp, ok := got["gcp-gpu"]
+		if !ok || gcp.LaunchFailures != 1 || gcp.LatestReason != "ResourceNotReady" {
+			t.Fatalf("gcp-gpu summary = %+v, want 1 launch failure (ResourceNotReady)", gcp)
+		}
+	})
+
+	t.Run("every_launch_failure_event_classification_satisfies_karpenter_IsFailureReason", func(t *testing.T) {
+		for reason, cls := range karpenterEventClassifications {
+			if cls.activityType == capacityapi.ActivityLaunchFailure && !karpenter.IsFailureReason(reason) {
+				t.Errorf("karpenterEventClassifications[%q] is ActivityLaunchFailure but karpenter.IsFailureReason(%q) = false", reason, reason)
+			}
 		}
 	})
 }
