@@ -218,7 +218,7 @@ export interface GPUDevicesResponse {
 }
 
 export interface GPUWorkloadRequestEntry {
-  id?: string
+  id: string
   classId?: string
   product?: string
   sharing: AcceleratorSharingMode
@@ -261,6 +261,7 @@ export interface GPUWorkloadsResponse {
   classes: AcceleratorClass[]
   selectedNamespaces: string[]
   forcedNamespace?: string
+  unresolvedDemand?: boolean
   coverage: Record<string, WorkspaceKindCoverage>
 }
 

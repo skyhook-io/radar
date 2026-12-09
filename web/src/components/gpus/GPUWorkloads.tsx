@@ -151,6 +151,7 @@ export function GPUWorkloads({
     data.total === 0 &&
     namespaces.length > 0 &&
     selectedNamespacesReadable &&
+    !data.unresolvedDemand &&
     !search.trim() &&
     !classFilter
   ) {
@@ -219,7 +220,7 @@ export function GPUWorkloads({
         <div className="space-y-0.5">
           {row.requests.map((req) => (
             <div
-              key={req.id || `${req.classId ?? ''}:${req.resourceKey}:${req.sharing}`}
+              key={req.id}
               className="font-mono text-xs text-theme-text-primary tabular-nums"
             >
               <span>
@@ -306,6 +307,13 @@ export function GPUWorkloads({
         <Notice>
           DRA ResourceClaim visibility is limited ({coverageLabel(data.coverage.resourceClaims)});
           DRA-only GPU workloads in unread namespaces may not be shown.
+        </Notice>
+      )}
+
+      {data?.unresolvedDemand && (
+        <Notice>
+          One or more pending Pods in this scope reference unresolved DRA claims or DeviceClasses
+          whose GPU device type is not yet allocated, so workload counts are lower bounds.
         </Notice>
       )}
 

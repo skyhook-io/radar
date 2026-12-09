@@ -72,6 +72,7 @@ it('embedded MemoryRouter namespace drill-down from GPUs Overview lands on Workl
         ref: { kind: 'Deployment', group: 'apps', namespace: 'ml', name: 'trainer' },
         requests: [
           {
+            id: 'req-h100',
             classId: 'gpu:nvidia:h100:exclusive:nvidia.com/gpu',
             product: 'NVIDIA H100',
             sharing: 'exclusive',

@@ -484,7 +484,7 @@ function ClassAllocationRow({
           )}
 
           {row.unavailableUnallocated && row.unavailableUnallocated > 0 ? (
-            <Tooltip content="Unrequested units on cordoned or NotReady nodes; excluded from schedulable unallocated headroom.">
+            <Tooltip content="Unrequested units on cordoned, NotReady, or unknown-readiness nodes; excluded from schedulable unallocated headroom.">
               <span>
                 <Badge severity="warning" size="sm">
                   {row.unavailableUnallocated.toLocaleString()} cordoned/NotReady
@@ -494,13 +494,23 @@ function ClassAllocationRow({
           ) : null}
 
           {row.notAllocatable && row.notAllocatable > 0 ? (
-            <Tooltip content="Node capacity minus allocatable for this class. May reflect device-plugin reserve, unready plugin, or reconfiguration — not by itself a hardware fault.">
-              <span>
-                <Badge tone="note" size="sm">
-                  {row.notAllocatable} {notAllocUnitLabel} not allocatable
-                </Badge>
-              </span>
-            </Tooltip>
+            row.sharing === 'dra' ? (
+              <Tooltip content="Advertised DRA devices carrying NoSchedule or NoExecute slice taints. Claims with matching tolerations may still schedule, and external admin taint rules are not reflected here.">
+                <span>
+                  <Badge tone="note" size="sm">
+                    {row.notAllocatable} with blocking slice {row.notAllocatable === 1 ? 'taint' : 'taints'}
+                  </Badge>
+                </span>
+              </Tooltip>
+            ) : (
+              <Tooltip content="Node capacity minus allocatable for this class. May reflect device-plugin reserve, unready plugin, or reconfiguration — not by itself a hardware fault.">
+                <span>
+                  <Badge tone="note" size="sm">
+                    {row.notAllocatable} {notAllocUnitLabel} not allocatable
+                  </Badge>
+                </span>
+              </Tooltip>
+            )
           ) : null}
 
           {row.attentionCount > 0 ? (
@@ -1135,7 +1145,7 @@ export function GPUOverview({
         </section>
       )}
 
-      <div className="grid grid-cols-1 gap-4 @[900px]/gpus:grid-cols-2">
+      <div className="grid grid-cols-1 items-start gap-4 @[900px]/gpus:grid-cols-2">
         <section
           id="gpu-needs-attention"
           tabIndex={-1}

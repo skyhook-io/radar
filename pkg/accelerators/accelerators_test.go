@@ -2015,5 +2015,28 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 			*claimTplKueueModel.Waiting.KueueAwaitingWorkloads.Value != 0 {
 			t.Errorf("ResourceClaimTemplate Kueue workload must downgrade KueueAwaitingWorkloads to lower_bound 0, got %+v", claimTplKueueModel.Waiting.KueueAwaitingWorkloads)
 		}
+
+		// Node missing a Ready condition must NOT contribute to proven schedulable
+		// Unallocated; its idle GPUs enter UnavailableUnallocated instead.
+		noReadyCondNode := &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   "gpu-no-ready-cond",
+				Labels: map[string]string{"nvidia.com/gpu.product": "NVIDIA-H100-80GB", "nvidia.com/gpu.replicas": "1"},
+			},
+			Status: corev1.NodeStatus{
+				Capacity:    corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("4")},
+				Allocatable: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("4")},
+			},
+		}
+		noReadyModel := BuildWorkspace(WorkspaceInput{
+			Nodes:      []*corev1.Node{noReadyCondNode},
+			NodesState: SourceFull,
+			PodsState:  SourceFull,
+		})
+		if len(noReadyModel.Classes) != 1 ||
+			noReadyModel.Classes[0].Unallocated.Value == nil || *noReadyModel.Classes[0].Unallocated.Value != 0 ||
+			noReadyModel.Classes[0].UnavailableUnallocated != 4 {
+			t.Errorf("node without Ready condition must report Unallocated=0 and UnavailableUnallocated=4, got %+v", noReadyModel.Classes)
+		}
 	})
 }

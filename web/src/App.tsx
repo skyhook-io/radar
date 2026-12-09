@@ -1723,12 +1723,12 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       }
     }
 
-    if (!sameAsState) {
+    if (!sameAsState && !setActiveNamespace.isPending) {
       debugNamespaceLog('app:scope-mirror-set-namespaces', { nextNamespaces: scopeActives })
       setNamespaces(scopeActives)
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- namespaces and setActiveNamespace are intentionally excluded; we only react to server-side changes.
-  }, [namespaceScope, namespaceScopeKey])
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- namespaces and setActiveNamespace are intentionally excluded; we only react to server-side changes or a settled switch.
+  }, [namespaceScope, namespaceScopeKey, setActiveNamespace.isPending])
 
   // Arm the skip on every history Pop (location.key changes per nav), then
   // clear it on the next macrotask. The revert/oscillation is a synchronous
@@ -1808,7 +1808,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         const sortedURL = [...urlNamespaces].sort()
         const sortedScope = [...(namespaceScope.actives ?? [])].sort()
         const same = sortedURL.length === sortedScope.length && sortedURL.every((ns, i) => ns === sortedScope[i])
-        if (!same) {
+        if (!same || setActiveNamespace.isPending) {
           debugNamespaceLog('app:url-sync-mutate-server', {
             urlNamespaces,
             scopeActives: namespaceScope.actives ?? [],

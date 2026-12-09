@@ -210,6 +210,10 @@ type WorkspaceModel struct {
 	// for allocated GPU DRA ResourceClaims whose allocated (driver, pool, device)
 	// entries match current winning ResourceSlices.
 	ClaimClassesByKey map[string][]string
+	// UnresolvedDRAPodNamespaces marks namespaces containing an unbound
+	// non-terminal Pod with an unresolved DRA claim or DeviceClass key whose
+	// GPU demand cannot yet be proven or excluded.
+	UnresolvedDRAPodNamespaces map[string]bool
 }
 
 // SubjectKey returns a group-qualified key for matching Radar Issues against
@@ -333,13 +337,14 @@ func isNodeReady(node *corev1.Node) *bool {
 // BuildWorkspace builds the pure GPU/accelerator workspace model.
 func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	model := WorkspaceModel{
-		DiscoverySources:      []DiscoverySource{},
-		Classes:               []AcceleratorClass{},
-		Devices:               []DeviceRow{},
-		Attention:             []AttentionItem{},
-		WorkloadAttentionByNS: map[string]int{},
-		NodeClassByKey:        map[string]string{},
-		ClaimClassesByKey:     map[string][]string{},
+		DiscoverySources:           []DiscoverySource{},
+		Classes:                    []AcceleratorClass{},
+		Devices:                    []DeviceRow{},
+		Attention:                  []AttentionItem{},
+		WorkloadAttentionByNS:      map[string]int{},
+		NodeClassByKey:             map[string]string{},
+		ClaimClassesByKey:          map[string][]string{},
+		UnresolvedDRAPodNamespaces: map[string]bool{},
 	}
 
 	hasGPU := false
@@ -730,6 +735,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			if pod.Spec.NodeName == "" &&
 				(podHasUnresolvedPendingDRAClaim(pod, allocatedNonGPUClaims, gpuClaimDrivers) || podHasUnresolvedDeviceClassKey(pod)) {
 				hasUnresolvedAttentionDRAClaims = true
+				model.UnresolvedDRAPodNamespaces[pod.Namespace] = true
 				if isPendingUnscheduledPod(pod) {
 					hasUnresolvedPendingDRAClaims = true
 				}
@@ -762,6 +768,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		} else if pod.Spec.NodeName == "" &&
 			(podHasUnresolvedPendingDRAClaim(pod, allocatedNonGPUClaims, gpuClaimDrivers) || podHasUnresolvedDeviceClassKey(pod)) {
 			hasUnresolvedAttentionDRAClaims = true
+			model.UnresolvedDRAPodNamespaces[pod.Namespace] = true
 			if isPendingUnscheduledPod(pod) {
 				hasUnresolvedPendingDRAClaims = true
 			}
@@ -1154,7 +1161,10 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			nodeSchedulable := false
 			if nodePresent && !node.Spec.Unschedulable {
 				ready := isNodeReady(node)
-				nodeSchedulable = ready == nil || *ready
+				// Require proven Ready=True for schedulable unallocated headroom;
+				// nodes missing a Ready condition stay in unavailableUnallocated so
+				// bound occupancy remains exact without fabricating free capacity.
+				nodeSchedulable = ready != nil && *ready
 			}
 			for _, e := range entries {
 				pair := nodeKeyPair{node: nodeName, key: e.ResourceKey}

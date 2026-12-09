@@ -1285,6 +1285,7 @@ describe('GPUView coverage-aware empty states', () => {
           ref: { kind: 'Deployment', group: 'apps', namespace: 'ml', name: 'rollout' },
           requests: [
             {
+              id: 'dra-ext-1',
               sharing: 'dra',
               resourceKey: 'nvidia.com/gpu',
               quantity: 1,
@@ -1292,6 +1293,7 @@ describe('GPUView coverage-aware empty states', () => {
               unitLabel: 'nvidia.com/gpu (DRA)',
             },
             {
+              id: 'ext-1',
               sharing: 'unknown',
               resourceKey: 'nvidia.com/gpu',
               quantity: 1,
@@ -1582,6 +1584,70 @@ describe('GPUView coverage-aware empty states', () => {
     )
     expect(taintedDevicesHtml).toContain('1 tainted')
     expect(taintedDevicesHtml).toContain('Attention')
+
+    // Workloads with unresolved DRA demand must NOT render definitive "No GPU workloads in namespace".
+    const unresolvedWlClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    unresolvedWlClient.setQueryData(['gpus', 'workloads', '/api', 'ml', '', '', 50, 0], {
+      context: 'radar-test-nonprod',
+      generatedAt: '2026-12-07T00:00:00Z',
+      items: [],
+      total: 0,
+      visibleTotal: 0,
+      limit: 50,
+      offset: 0,
+      hasMore: false,
+      classes: [],
+      selectedNamespaces: ['ml'],
+      unresolvedDemand: true,
+      coverage: { nodes: { state: 'full' }, pods: { state: 'full' }, resourceClaims: { state: 'full' } },
+    } satisfies GPUWorkloadsResponse)
+    const unresolvedWlHtml = renderToStaticMarkup(
+      <QueryClientProvider client={unresolvedWlClient}>
+        <MemoryRouter initialEntries={['/gpus/workloads?namespaces=ml']}>
+          <GPUWorkloads
+            namespaces={['ml']}
+            onClearNamespaces={() => {}}
+            onInspect={() => {}}
+            inspected={null}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(unresolvedWlHtml).toContain('unresolved DRA claims')
+    expect(unresolvedWlHtml).not.toContain('No GPU workloads in namespace ml')
+
+    // Tainted DRA class on Overview must use DRA-specific slice-taint copy, never extended capacity copy.
+    const taintedDRAOverviewHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={{
+            ...sampleWorkspace,
+            classes: [
+              {
+                ...sampleWorkspace.classes[0],
+                id: 'gpu/nvidia/nvidia-h100/dra/dra-gpu.nvidia.com/12345678',
+                sharing: 'dra',
+                resourceKey: 'dra:gpu.nvidia.com',
+                unit: 'dra_device',
+                unitLabel: 'DRA devices',
+                allocatable: { value: 1, certainty: 'exact' },
+                requested: { value: null, certainty: 'unknown' },
+                unallocated: { value: null, certainty: 'unknown' },
+                notAllocatable: 1,
+              },
+            ],
+          }}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(taintedDRAOverviewHtml).toContain('1 with blocking slice taint')
+    expect(taintedDRAOverviewHtml).not.toContain('not allocatable')
 
     // Direct /gpus with discovered: false and unresolved DRA pending demand
     // (lower_bound) must report "Could not verify GPU inventory" instead of "No GPUs detected".

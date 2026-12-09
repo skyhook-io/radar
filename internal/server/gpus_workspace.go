@@ -215,6 +215,7 @@ type GPUWorkloadsResponse struct {
 	Classes            []accelerators.AcceleratorClass     `json:"classes"`
 	SelectedNamespaces []string                            `json:"selectedNamespaces"`
 	ForcedNamespace    string                              `json:"forcedNamespace,omitempty"`
+	UnresolvedDemand   bool                                `json:"unresolvedDemand,omitempty"`
 	Coverage           map[string]integration.KindCoverage `json:"coverage"`
 }
 
@@ -839,7 +840,8 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 	if snap.model.Discovered {
 		podsCompleteForScope := scopedSourceComplete(snap.podsState, snap.coverage["pods"], selectedNamespaces, false)
 		claimsCompleteForScope := scopedSourceComplete(snap.resourceClaimsState, snap.coverage["resourceClaims"], selectedNamespaces, true)
-		scopeLowerBound := !podsCompleteForScope || !claimsCompleteForScope
+		unresolvedDRA := hasUnresolvedDRAInScope(snap.model.UnresolvedDRAPodNamespaces, selectedNamespaces)
+		scopeLowerBound := !podsCompleteForScope || !claimsCompleteForScope || unresolvedDRA
 		scopeAttention := snap.model.WorkloadAttentionCount
 		if len(selectedNamespaces) > 0 {
 			scopeAttention = 0
@@ -1029,8 +1031,24 @@ func (s *Server) handleGPUsWorkloads(w http.ResponseWriter, r *http.Request) {
 		Classes:            snap.model.Classes,
 		SelectedNamespaces: nonNilStrings(selectedNamespaces),
 		ForcedNamespace:    snap.forcedNamespace,
+		UnresolvedDemand:   hasUnresolvedDRAInScope(snap.model.UnresolvedDRAPodNamespaces, selectedNamespaces),
 		Coverage:           snap.coverage,
 	})
+}
+
+func hasUnresolvedDRAInScope(unresolvedNS map[string]bool, selectedNamespaces []string) bool {
+	if len(unresolvedNS) == 0 {
+		return false
+	}
+	if len(selectedNamespaces) == 0 {
+		return true
+	}
+	for _, ns := range selectedNamespaces {
+		if unresolvedNS[ns] {
+			return true
+		}
+	}
+	return false
 }
 
 // seededPodOwnershipAccess admits the exact Pod namespaces already authorized
