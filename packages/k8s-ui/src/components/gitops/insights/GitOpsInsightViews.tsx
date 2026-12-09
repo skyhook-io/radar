@@ -1752,7 +1752,7 @@ function ArgoDiffRowPrompt({ prompt }: { prompt: ArgoDiffPromptProps }) {
         </>
       ) : (
         <>
-          Radar can&apos;t show what differs for this resource: it was applied without the last-applied record Radar compares against.{' '}
+          Argo CD marks this resource out of sync, but Radar can&apos;t see which fields differ.{' '}
           {prompt.settingsNote && <>{prompt.settingsNote} </>}
           <button type="button" onClick={handleClick} className="font-medium text-accent-text hover:underline">
             Connect Argo CD

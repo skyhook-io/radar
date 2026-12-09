@@ -114,7 +114,7 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     const panel = getPanel(toggle)!
     expect(panel).not.toBeNull()
     expect(panel.textContent).toContain(
-      "Radar can't show what differs for this resource: it was applied without the last-applied record Radar compares against.",
+      "Argo CD marks this resource out of sync, but Radar can't see which fields differ.",
     )
     expect(panel.textContent).toContain("to see Argo's own diff here.")
 
