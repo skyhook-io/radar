@@ -8,7 +8,9 @@ DEMO_DIR="$SCRIPT_DIR/gpu-metrics-demo"
 FIXTURES="$SCRIPT_DIR/../internal/prometheus/testdata/gpu_metrics_demo"
 CLUSTER_NAME=radar-gpu-metrics-demo
 CTX="kind-$CLUSTER_NAME"
-export KUBECONFIG="${RADAR_GPU_DEMO_STATE:-${TMPDIR:-/tmp}/radar-gpu-metrics-demo}/kubeconfig"
+STATE_DIR="${RADAR_GPU_DEMO_STATE:-${TMPDIR:-/tmp}/radar-gpu-metrics-demo}"
+while [ "${STATE_DIR%/}" != "$STATE_DIR" ] && [ "$STATE_DIR" != / ]; do STATE_DIR="${STATE_DIR%/}"; done
+export KUBECONFIG="$STATE_DIR/kubeconfig"
 NS=radar-gpu-demo
 STALE_AGE_SECONDS="${STALE_AGE_SECONDS:-1200}"
 RADAR_URL="${RADAR_URL:-http://localhost:9384}"
@@ -67,12 +69,9 @@ regen() {
 # kind writes through a symlinked kubeconfig and kubectl runs a kubeconfig's exec
 # plugins, so a state path planted in a shared /tmp must never be used.
 state_dir_safe() {
-  local dir
-  dir="$(dirname "$KUBECONFIG")"
-  mkdir -p -m 700 "$dir"
-  if [ -L "$dir" ] || [ ! -O "$dir" ] || [ -L "$KUBECONFIG" ] || { [ -e "$KUBECONFIG" ] && [ ! -O "$KUBECONFIG" ]; } ||
-    [ -n "$(find "$dir" -maxdepth 1 \( -path "$dir" -o -path "$KUBECONFIG" \) \( -perm -020 -o -perm -002 \))" ]; then
-    echo "Refusing to use $KUBECONFIG: it and its directory must be yours, writable only by you, and neither a symlink." >&2
+  mkdir -p -m 700 "$STATE_DIR"
+  if [ -L "$STATE_DIR" ] || [ ! -O "$STATE_DIR" ] || [ -L "$KUBECONFIG" ] || { [ -e "$KUBECONFIG" ] && [ ! -O "$KUBECONFIG" ]; }; then
+    echo "Refusing to use $KUBECONFIG: it and its directory must be yours and neither a symlink." >&2
     exit 1
   fi
 }
