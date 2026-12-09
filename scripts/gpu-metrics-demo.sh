@@ -70,9 +70,9 @@ state_dir_safe() {
   local dir
   dir="$(dirname "$KUBECONFIG")"
   mkdir -p -m 700 "$dir"
-  if [ -L "$dir" ] || [ ! -O "$dir" ] || [ -n "$(find "$dir" -maxdepth 0 \( -perm -020 -o -perm -002 \))" ] ||
-    [ -L "$KUBECONFIG" ] || { [ -e "$KUBECONFIG" ] && [ ! -O "$KUBECONFIG" ]; }; then
-    echo "Refusing to use $KUBECONFIG: it and its directory must be yours, the directory writable only by you, and neither a symlink." >&2
+  if [ -L "$dir" ] || [ ! -O "$dir" ] || [ -L "$KUBECONFIG" ] || { [ -e "$KUBECONFIG" ] && [ ! -O "$KUBECONFIG" ]; } ||
+    [ -n "$(find "$dir" -maxdepth 1 \( -path "$dir" -o -path "$KUBECONFIG" \) \( -perm -020 -o -perm -002 \))" ]; then
+    echo "Refusing to use $KUBECONFIG: it and its directory must be yours, writable only by you, and neither a symlink." >&2
     exit 1
   fi
 }
