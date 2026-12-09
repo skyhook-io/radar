@@ -596,7 +596,7 @@ func TestSummarizePoolLaunchFailuresForPools_IdentityAndCoherentLatest(t *testin
 			{"googleapi: Error 503: ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS", "ZONE_RESOURCE_POOL_EXHAUSTED"},
 			{"googleapi: Error 400: IP_SPACE_EXHAUSTED in subnetwork", "IP_SPACE_EXHAUSTED"},
 			{"MACHINE_TYPE_UNSUPPORTED in zone us-central1-a", "MACHINE_TYPE_UNSUPPORTED"},
-			{"googleapi: Error 403: QUOTA_EXCEEDED for NVIDIA_H100_GPUS", "QUOTA_EXCEEDED"},
+			{"googleapi: Error 403: QUOTA_EXCEEDED for NVIDIA_H100_GPUS", "QuotaExceeded"},
 			{"Azure ARM QuotaExceeded: core quota exceeded", "QuotaExceeded"},
 		}
 		for i, tc := range cases {
@@ -726,6 +726,16 @@ func TestSummarizePoolLaunchFailuresForPools_IdentityAndCoherentLatest(t *testin
 		}
 		if byClaim["gcp-wrap-1"] != "quota_exceeded" || byClaim["camel-1"] != "quota_exceeded" || byClaim["aws-vcpu-1"] != "vcpu_limit_exceeded" {
 			t.Fatalf("Activity PrimaryReasonCodes = %+v, want quota_exceeded / quota_exceeded / vcpu_limit_exceeded", byClaim)
+		}
+		// GCE zone-operation QUOTA_EXCEEDED and synchronous quotaExceeded on
+		// the same pool must collapse into one QuotaExceeded aggregation bucket
+		// while preserving each raw provider message in RecentEvents.
+		gcpWrapped := SummarizePoolLaunchFailuresForPools(wrapped, now, DefaultLaunchFailureWindow, nil)["gcp-wrap"]
+		if len(gcpWrapped.Reasons) != 1 || gcpWrapped.Reasons[0].Reason != "QuotaExceeded" || gcpWrapped.Reasons[0].Count != 2 {
+			t.Fatalf("gcp-wrap reasons = %+v, want single QuotaExceeded×2 bucket", gcpWrapped.Reasons)
+		}
+		if len(gcpWrapped.RecentEvents) != 2 || !strings.Contains(gcpWrapped.RecentEvents[0].Message, "quotaExceeded") || !strings.Contains(gcpWrapped.RecentEvents[1].Message, "QUOTA_EXCEEDED") {
+			t.Fatalf("gcp-wrap RecentEvents = %+v, want both raw provider messages preserved", gcpWrapped.RecentEvents)
 		}
 	})
 }

@@ -26,13 +26,13 @@ Callers must inspect `status` before interpreting `devices` or device counts. Mi
 
 | `status` | HTTP | `schema` | Key fields | Meaning |
 |----------|------|----------|------------|---------|
-| `available` | `200` | `openmetrics` \| `legacy` \| `mixed` | `devices[]`, `observedPhysicalDeviceCount` | At least one usable curated compute or framebuffer reading matched the target. |
+| `available` | `200` | `openmetrics` \| `legacy` \| `mixed` | `devices[]`, `observedPhysicalDeviceCount`, optional `reason` | At least one usable curated compute or framebuffer reading matched the target. `reason` is populated when ambiguous `vgpu`-labeled compute or framebuffer-used series were withheld without an unattributed whole-device substitute while other readings survived. |
 | `prometheus_unavailable` | `200` | `none` | `reason` | No Prometheus backend is configured or reachable. |
 | `query_failed` | `200` / `502` / `503` | `none` | `reason` | Upstream query failed, timed out, returned partial/warning data, or cluster cache could not resolve workload Pods. Upstream URLs and raw error bodies are sanitized from `reason` and recorded via `internal/errorlog`. |
 | `access_denied` | `403` | `none` | `reason`, `error` | Caller lacks Kubernetes RBAC permission or the cluster cache is namespace-pinned away from the target. Zero Prometheus queries are issued. |
 | `scope_unprovable` | `200` | `none` | `reason`, `clusterScope` | `ResolveChartScope` withheld the read because this cluster's identity could not be proven in a shared/multi-cluster store. |
 | `no_dcgm_series` | `200` | `none` | `reason`, `clusterScope` | Prometheus is reachable and passed cluster-scope checks, but the scoped presence probe found zero `DCGM_FI_*` series. |
-| `no_series_for_target` | `200` | `none` | `reason`, `clusterScope` | No usable curated measurements matched this target — either `DCGM_FI_*` series exist without matching curated metrics for this target, matching series were intentionally discarded (for example, per-process `vgpu` readings on a shared GPU without whole-device metrics, named directly in `reason`), or a workload controls zero current Pods (which short-circuits to `no_series_for_target` before probing DCGM). |
+| `no_series_for_target` | `200` | `none` | `reason`, `clusterScope` | No usable curated measurements matched this target — either `DCGM_FI_*` series exist without matching curated metrics for this target, matching series were intentionally withheld (for example, `vgpu`-labeled series with ambiguous per-Pod vs whole-device provenance on a shared GPU without unattributed whole-device metrics, named directly in `reason`), or a workload controls zero current Pods (which short-circuits to `no_series_for_target` before probing DCGM). |
 
 HTTP `400` (`{"error": ...}`) is returned for unsupported workload kinds, and HTTP `409` when the Prometheus connection changes mid-request.
 
@@ -70,7 +70,7 @@ Sharing modes (`sharing`, using `pkg/accelerators.SharingMode`; `dra` is never e
 
 Rules for shared devices (`time_sliced`, `mps`, `hami`, shared MIG, invalid/unrecognized strategy, conflicting sharing/count evidence, disagreeing shared MIG profiles, or runtime sharing/co-residency):
 
-- Readings stay physical/slice-device scoped (`readingScope: "device"`, `provenance: "device_only"`, `pod: nil`) and are **never divided across co-resident Pods**. When `KubernetesVirtualGPUs=true` emits per-process `vgpu`-labeled `DEV_GPU_UTIL*` or `FB_USED*` series alongside whole-device series, those `vgpu`-labeled series are excluded from whole-device compute/used metrics (regardless of whether `pod` labels were retained) and unattributed whole-device series win tie-breaks over per-pod series.
+- Readings stay physical/slice-device scoped (`readingScope: "device"`, `provenance: "device_only"`, `pod: nil`) and are **never divided across co-resident Pods**. Under `KubernetesVirtualGPUs=true`, `dcgm-exporter` attaches `vgpu` both to per-process `DEV_GPU_UTIL*` / `FB_USED*` series and to fallback copies when process collection fails; those `vgpu`-labeled series have ambiguous provenance, so they are withheld from whole-device compute/used metrics (regardless of whether `pod` labels were retained) and unattributed whole-device series win tie-breaks over per-pod series. Whenever withholding leaves compute or framebuffer-used readings without a whole-device substitute (including when `FB_FREE` or `GR_ENGINE` survives), `reason` explicitly reports the omission.
 - On workload routes, if the caller lacks cluster-scoped `get nodes`, `coResidentPods` only includes visible series-observed Pods and `coResidentWithheld` is suppressed to `0` so namespace-scoped callers cannot count hidden other-tenant GPU Pods on the node.
 
 ## Phase-1 boundaries & design notes

@@ -292,7 +292,9 @@ type GPUDeviceTelemetry struct {
 // responses carry Schema="none" and Devices=[].
 type GPUTelemetryResponse struct {
 	Status GPUTelemetryState `json:"status"`
-	// Reason is human-readable presentation context for non-available states.
+	// Reason is human-readable presentation context for non-available states,
+	// or partial-omission warnings on available responses (for example when
+	// ambiguous vgpu-labeled series were withheld on a shared physical GPU).
 	Reason string `json:"reason,omitempty"`
 	// Error mirrors Reason on typed HTTP >= 400 responses so generic error handlers work.
 	Error        string             `json:"error,omitempty"`
@@ -574,7 +576,7 @@ func collectGPUTelemetry(ctx context.Context, deps gpuDeps, target GPUTarget, op
 		rawByMetric[spec.name] = series
 	}
 
-	devices, schema, droppedSharedPerProcess := normalizeDCGMSeries(rawByMetric, deps.cache, target, opts, targetPodUIDs, now)
+	devices, schema, vgpuOmission := normalizeDCGMSeries(rawByMetric, deps.cache, target, opts, targetPodUIDs, now)
 	if len(devices) == 0 {
 		hadRawSeries := false
 		for _, list := range rawByMetric {
@@ -584,7 +586,7 @@ func collectGPUTelemetry(ctx context.Context, deps gpuDeps, target GPUTarget, op
 			}
 		}
 		resp.Status = GPUTelemetryNoSeriesForTarget
-		resp.Reason = noSeriesReasonForTarget(target, hadRawSeries, droppedSharedPerProcess)
+		resp.Reason = noSeriesReasonForTarget(target, hadRawSeries, vgpuOmission.any())
 		return resp, nil
 	}
 
@@ -592,10 +594,48 @@ func collectGPUTelemetry(ctx context.Context, deps gpuDeps, target GPUTarget, op
 	resp.Schema = schema
 	resp.Devices = devices
 	resp.ObservedPhysicalDeviceCount = countDistinctPhysicalGPUs(devices)
+	if vgpuOmission.any() {
+		resp.Reason = partialSharedVGPUReason(target, vgpuOmission)
+	}
 	return resp, nil
 }
 
-func noSeriesReasonForTarget(target GPUTarget, hadRawSeries, droppedSharedPerProcess bool) string {
+type sharedVGPUOmission struct {
+	computeWithheld bool
+	fbUsedWithheld  bool
+}
+
+func (o sharedVGPUOmission) any() bool {
+	return o.computeWithheld || o.fbUsedWithheld
+}
+
+func (o *sharedVGPUOmission) merge(other sharedVGPUOmission) {
+	if other.computeWithheld {
+		o.computeWithheld = true
+	}
+	if other.fbUsedWithheld {
+		o.fbUsedWithheld = true
+	}
+}
+
+func partialSharedVGPUReason(target GPUTarget, omission sharedVGPUOmission) string {
+	var what string
+	switch {
+	case omission.computeWithheld && omission.fbUsedWithheld:
+		what = "Compute utilization and framebuffer-used series"
+	case omission.computeWithheld:
+		what = "Compute utilization series"
+	default:
+		what = "Framebuffer-used series"
+	}
+	msg := fmt.Sprintf("%s carrying the vgpu label from dcgm-exporter's KubernetesVirtualGPUs mode were withheld on a shared physical GPU because per-Pod vs whole-device provenance is ambiguous; remaining readings are device-scoped.", what)
+	if target.Scope == GPUTargetScopeWorkload {
+		msg += " Check Node GPU telemetry (requires get nodes) if unattributed whole-device metrics are exported."
+	}
+	return msg
+}
+
+func noSeriesReasonForTarget(target GPUTarget, hadRawSeries, withheldAmbiguousVGPU bool) string {
 	var subject string
 	switch target.Scope {
 	case GPUTargetScopeNode:
@@ -605,11 +645,11 @@ func noSeriesReasonForTarget(target GPUTarget, hadRawSeries, droppedSharedPerPro
 	default:
 		subject = "the cluster"
 	}
-	if droppedSharedPerProcess {
+	if withheldAmbiguousVGPU {
 		if target.Scope == GPUTargetScopeWorkload {
-			return fmt.Sprintf("Matching DCGM series were found for %s, but only per-Pod readings from dcgm-exporter's KubernetesVirtualGPUs mode were present on a shared physical GPU; no usable device-wide readings matched this workload (check Node GPU telemetry, which requires get nodes, if whole-device metrics are exported).", subject)
+			return fmt.Sprintf("Matching DCGM series were found for %s, but only vgpu-labeled series from dcgm-exporter's KubernetesVirtualGPUs mode were present on a shared physical GPU (whose per-Pod vs whole-device provenance is ambiguous); no usable unattributed device-wide readings matched this workload (check Node GPU telemetry, which requires get nodes, if whole-device metrics are exported).", subject)
 		}
-		return fmt.Sprintf("Matching DCGM series were found for %s, but only per-Pod readings from dcgm-exporter's KubernetesVirtualGPUs mode were present on a shared physical GPU; whole-device compute or memory series are required.", subject)
+		return fmt.Sprintf("Matching DCGM series were found for %s, but only vgpu-labeled series from dcgm-exporter's KubernetesVirtualGPUs mode were present on a shared physical GPU (whose per-Pod vs whole-device provenance is ambiguous); unattributed whole-device compute or memory series are required.", subject)
 	}
 	if hadRawSeries {
 		return fmt.Sprintf("DCGM_FI_* series matched %s, but no usable GPU measurements remained after normalization and attribution checks.", subject)
@@ -830,7 +870,7 @@ func normalizeDCGMSeries(
 	opts gpuTelemetryOptions,
 	targetPodUIDs map[string]string,
 	now time.Time,
-) ([]GPUDeviceTelemetry, GPUTelemetrySchema, bool) {
+) ([]GPUDeviceTelemetry, GPUTelemetrySchema, sharedVGPUOmission) {
 	exportedTargets := detectExportedPodTargets(rawByMetric)
 	liveNodes := liveNodeSet(cache)
 	gpuPodsByNode, podCacheErr := indexGPUPodsByNode(cache)
@@ -908,7 +948,7 @@ func normalizeDCGMSeries(
 	migComputeTSByParent := map[string]map[int64]bool{}
 	migFBUsedTSByParent := map[string]map[int64]bool{}
 	migFBFreeTSByParent := map[string]map[int64]bool{}
-	droppedSharedPerProcess := false
+	var vgpuOmission sharedVGPUOmission
 
 	addTS := func(dst map[string]map[int64]bool, parentID string, timestamps []int64) {
 		if len(timestamps) == 0 {
@@ -931,7 +971,7 @@ func normalizeDCGMSeries(
 		if !isMIGObs(obs) {
 			continue
 		}
-		dev, devSchemas, cov, droppedVGPU, keep := buildGPUDeviceTelemetry(
+		dev, devSchemas, cov, devOmission, keep := buildGPUDeviceTelemetry(
 			obs,
 			exportedTargets,
 			liveNodes,
@@ -943,9 +983,7 @@ func normalizeDCGMSeries(
 			targetPodUIDs,
 			nowUnix,
 		)
-		if droppedVGPU {
-			droppedSharedPerProcess = true
-		}
+		vgpuOmission.merge(devOmission)
 		if !keep {
 			continue
 		}
@@ -982,7 +1020,7 @@ func normalizeDCGMSeries(
 		if len(suppressCompute) > 0 || len(suppressFBUsed) > 0 || len(suppressFBFree) > 0 {
 			effectiveObs = dropObservationTimestamps(obs, suppressCompute, suppressFBUsed, suppressFBFree)
 		}
-		dev, devSchemas, _, droppedVGPU, keep := buildGPUDeviceTelemetry(
+		dev, devSchemas, _, devOmission, keep := buildGPUDeviceTelemetry(
 			effectiveObs,
 			exportedTargets,
 			liveNodes,
@@ -994,9 +1032,7 @@ func normalizeDCGMSeries(
 			targetPodUIDs,
 			nowUnix,
 		)
-		if droppedVGPU {
-			droppedSharedPerProcess = true
-		}
+		vgpuOmission.merge(devOmission)
 		if !keep {
 			continue
 		}
@@ -1024,7 +1060,7 @@ func normalizeDCGMSeries(
 		return out[i].UUID < out[j].UUID
 	})
 
-	return out, resolveAggregateSchema(schemasUsed), droppedSharedPerProcess
+	return out, resolveAggregateSchema(schemasUsed), vgpuOmission
 }
 
 type deviceMetricCoverage struct {
@@ -1085,7 +1121,7 @@ func buildGPUDeviceTelemetry(
 	opts gpuTelemetryOptions,
 	targetPodUIDs map[string]string,
 	nowUnix int64,
-) (GPUDeviceTelemetry, map[GPUTelemetrySchema]bool, deviceMetricCoverage, bool, bool) {
+) (GPUDeviceTelemetry, map[GPUTelemetrySchema]bool, deviceMetricCoverage, sharedVGPUOmission, bool) {
 	// Detect co-resident pods and vgpu virtual-GPU markers on the raw device
 	// series before any workload filtering so sharing detection sees every pod
 	// sharing this device.
@@ -1104,12 +1140,15 @@ func buildGPUDeviceTelemetry(
 		effectiveObs = filterObservationForWorkload(obs, target, opts.podScope, targetPodUIDs, exportedTargets, liveNodes, cache)
 	}
 
-	computePts, droppedComputeVGPU := selectWinningCompute(effectiveObs, exportedTargets, cache, sharedPhysical)
-	fbUsedPts, fbFreePts, fbCapPts, droppedFBVGPU := selectWinningFB(effectiveObs, exportedTargets, cache, sharedPhysical)
-	droppedSharedPerProcess := droppedComputeVGPU || droppedFBVGPU
+	computePts, computeWithheld := selectWinningCompute(effectiveObs, exportedTargets, cache, sharedPhysical)
+	fbUsedPts, fbFreePts, fbCapPts, fbUsedWithheld := selectWinningFB(effectiveObs, exportedTargets, cache, sharedPhysical)
+	omission := sharedVGPUOmission{
+		computeWithheld: computeWithheld,
+		fbUsedWithheld:  fbUsedWithheld,
+	}
 
 	if len(computePts) == 0 && len(fbUsedPts) == 0 && len(fbFreePts) == 0 {
-		return GPUDeviceTelemetry{}, nil, deviceMetricCoverage{}, droppedSharedPerProcess, false
+		return GPUDeviceTelemetry{}, nil, deviceMetricCoverage{}, omission, false
 	}
 
 	dev := GPUDeviceTelemetry{
@@ -1321,13 +1360,13 @@ func buildGPUDeviceTelemetry(
 	// Final workload target guard on non-shared devices.
 	if target.Scope == "workload" && !sharedPhysical {
 		if dev.AttributionMismatch {
-			return GPUDeviceTelemetry{}, nil, deviceMetricCoverage{}, droppedSharedPerProcess, false
+			return GPUDeviceTelemetry{}, nil, deviceMetricCoverage{}, omission, false
 		}
 		if dev.Pod == nil || dev.Pod.Namespace != target.Namespace {
-			return GPUDeviceTelemetry{}, nil, deviceMetricCoverage{}, droppedSharedPerProcess, false
+			return GPUDeviceTelemetry{}, nil, deviceMetricCoverage{}, omission, false
 		}
 		if expectedUID := targetPodUIDs[dev.Pod.Name]; expectedUID != "" && dev.Pod.UID != "" && dev.Pod.UID != expectedUID {
-			return GPUDeviceTelemetry{}, nil, deviceMetricCoverage{}, droppedSharedPerProcess, false
+			return GPUDeviceTelemetry{}, nil, deviceMetricCoverage{}, omission, false
 		}
 	}
 
@@ -1380,7 +1419,7 @@ func buildGPUDeviceTelemetry(
 			cov.fbFreeTS = append(cov.fbFreeTS, sp.Timestamp)
 		}
 	}
-	return dev, devSchemas, cov, droppedSharedPerProcess, true
+	return dev, devSchemas, cov, omission, true
 }
 
 // attributionsCompatible reports whether two sample attributions can belong to
@@ -1555,10 +1594,11 @@ type normalizedIntPoint struct {
 // per timestamp: GR_ENGINE_UTIL_RATIO > GR_ENGINE_ACTIVE > DEV_GPU_UTIL_RATIO >
 // DEV_GPU_UTIL. Higher-preference metrics always win overlapping timestamps
 // (zero double-summing), while lower-preference metrics fill timestamps before
-// a mid-range exporter upgrade.
+// a mid-range exporter upgrade. The returned bool reports whether any dropped
+// vgpu-labeled DEV_GPU_UTIL* timestamp had no surviving compute substitute.
 func selectWinningCompute(obs *rawDeviceObservation, exportedTargets map[string]bool, cache *k8s.ResourceCache, sharedPhysical bool) (map[int64]normalizedFloatPoint, bool) {
 	merged := map[int64]normalizedFloatPoint{}
-	droppedPerProcess := false
+	droppedTS := map[int64]bool{}
 	for i := range dcgmMetrics {
 		spec := &dcgmMetrics[i]
 		if spec.kind != dcgmKindCompute {
@@ -1569,8 +1609,8 @@ func selectWinningCompute(obs *rawDeviceObservation, exportedTargets map[string]
 			continue
 		}
 		pts, dropped := normalizeComputeSeries(series, spec, exportedTargets, cache, sharedPhysical)
-		if dropped {
-			droppedPerProcess = true
+		for ts := range dropped {
+			droppedTS[ts] = true
 		}
 		for ts, pt := range pts {
 			if _, exists := merged[ts]; !exists {
@@ -1578,20 +1618,29 @@ func selectWinningCompute(obs *rawDeviceObservation, exportedTargets map[string]
 			}
 		}
 	}
-	return merged, droppedPerProcess
+	withheld := false
+	for ts := range droppedTS {
+		if _, covered := merged[ts]; !covered {
+			withheld = true
+			break
+		}
+	}
+	return merged, withheld
 }
 
 // selectWinningFB prefers OpenMetrics *_BYTES over legacy MiB per timestamp,
 // filling only timestamps absent from OpenMetrics (e.g., mid-range exporter upgrades).
+// The returned bool reports whether any dropped vgpu-labeled FB_USED* timestamp
+// had no surviving whole-device FB_USED substitute.
 func selectWinningFB(obs *rawDeviceObservation, exportedTargets map[string]bool, cache *k8s.ResourceCache, sharedPhysical bool) (map[int64]normalizedIntPoint, map[int64]normalizedIntPoint, map[int64]normalizedIntPoint, bool) {
 	used := map[int64]normalizedIntPoint{}
 	free := map[int64]normalizedIntPoint{}
 	capPts := map[int64]normalizedIntPoint{}
-	droppedPerProcess := false
+	droppedUsedTS := map[int64]bool{}
 
-	mergeFB := func(dst map[int64]normalizedIntPoint, pts map[int64]normalizedIntPoint, dropped bool, schema GPUTelemetrySchema) {
-		if dropped {
-			droppedPerProcess = true
+	mergeFB := func(dst map[int64]normalizedIntPoint, pts map[int64]normalizedIntPoint, dropped map[int64]bool, schema GPUTelemetrySchema) {
+		for ts := range dropped {
+			droppedUsedTS[ts] = true
 		}
 		for ts, pt := range pts {
 			if _, exists := dst[ts]; !exists {
@@ -1616,31 +1665,46 @@ func selectWinningFB(obs *rawDeviceObservation, exportedTargets map[string]bool,
 			mergeFB(used, pts, dropped, spec.schema)
 		case dcgmMetricFBFreeBytes, dcgmMetricFBFreeMiB:
 			pts, _ := normalizeFBSeries(series, spec.scale, exportedTargets, cache, sharedPhysical, false)
-			mergeFB(free, pts, false, spec.schema)
+			mergeFB(free, pts, nil, spec.schema)
 		case dcgmMetricFBCapacityBytes:
 			pts, _ := normalizeFBSeries(series, spec.scale, exportedTargets, cache, sharedPhysical, false)
-			mergeFB(capPts, pts, false, spec.schema)
+			mergeFB(capPts, pts, nil, spec.schema)
 		}
 	}
 
-	return used, free, capPts, droppedPerProcess
+	withheld := false
+	for ts := range droppedUsedTS {
+		if _, covered := used[ts]; !covered {
+			withheld = true
+			break
+		}
+	}
+	return used, free, capPts, withheld
 }
 
-func normalizeComputeSeries(series []prom.Series, spec *dcgmMetricSpec, exportedTargets map[string]bool, cache *k8s.ResourceCache, sharedPhysical bool) (map[int64]normalizedFloatPoint, bool) {
+func normalizeComputeSeries(series []prom.Series, spec *dcgmMetricSpec, exportedTargets map[string]bool, cache *k8s.ResourceCache, sharedPhysical bool) (map[int64]normalizedFloatPoint, map[int64]bool) {
 	type candidate struct {
 		pt   normalizedFloatPoint
 		rank string
 	}
 	byTS := map[int64]candidate{}
-	excludePerProcess := sharedPhysical && (spec.name == dcgmMetricDevGPUUtil || spec.name == dcgmMetricDevGPUUtilRatio)
-	droppedPerProcess := false
+	excludeAmbiguousVGPU := sharedPhysical && (spec.name == dcgmMetricDevGPUUtil || spec.name == dcgmMetricDevGPUUtilRatio)
+	var droppedTS map[int64]bool
 
 	for _, s := range series {
-		// Under KubernetesVirtualGPUs=true, dcgm-exporter attaches the vgpu label
-		// exclusively to per-process DEV_GPU_UTIL* series (never to whole-device
+		// Under KubernetesVirtualGPUs=true, dcgm-exporter attaches the vgpu
+		// label to per-process DEV_GPU_UTIL* series and also to fallback copies
+		// when process collection fails (never to unattributed whole-device
 		// series). Exclude on vgpu itself even if relabeling stripped pod labels.
-		if excludePerProcess && strings.TrimSpace(s.Labels["vgpu"]) != "" {
-			droppedPerProcess = true
+		if excludeAmbiguousVGPU && strings.TrimSpace(s.Labels["vgpu"]) != "" {
+			for _, dp := range s.DataPoints {
+				if !math.IsNaN(dp.Value) && !math.IsInf(dp.Value, 0) && dp.Value >= 0 {
+					if droppedTS == nil {
+						droppedTS = map[int64]bool{}
+					}
+					droppedTS[dp.Timestamp] = true
+				}
+			}
 			continue
 		}
 		attr := extractAttribution(s.Labels, exportedTargets, cache)
@@ -1664,19 +1728,26 @@ func normalizeComputeSeries(series []prom.Series, spec *dcgmMetricSpec, exported
 	for ts, c := range byTS {
 		out[ts] = c.pt
 	}
-	return out, droppedPerProcess
+	return out, droppedTS
 }
 
-func normalizeFBSeries(series []prom.Series, scale float64, exportedTargets map[string]bool, cache *k8s.ResourceCache, preferUnattributed bool, excludePerProcess bool) (map[int64]normalizedIntPoint, bool) {
+func normalizeFBSeries(series []prom.Series, scale float64, exportedTargets map[string]bool, cache *k8s.ResourceCache, preferUnattributed bool, excludeAmbiguousVGPU bool) (map[int64]normalizedIntPoint, map[int64]bool) {
 	type candidate struct {
 		pt   normalizedIntPoint
 		rank string
 	}
 	byTS := map[int64]candidate{}
-	droppedPerProcess := false
+	var droppedTS map[int64]bool
 	for _, s := range series {
-		if excludePerProcess && strings.TrimSpace(s.Labels["vgpu"]) != "" {
-			droppedPerProcess = true
+		if excludeAmbiguousVGPU && strings.TrimSpace(s.Labels["vgpu"]) != "" {
+			for _, dp := range s.DataPoints {
+				if _, ok := normalizeFBValue(dp.Value, scale); ok {
+					if droppedTS == nil {
+						droppedTS = map[int64]bool{}
+					}
+					droppedTS[dp.Timestamp] = true
+				}
+			}
 			continue
 		}
 		attr := extractAttribution(s.Labels, exportedTargets, cache)
@@ -1699,7 +1770,7 @@ func normalizeFBSeries(series []prom.Series, scale float64, exportedTargets map[
 	for ts, c := range byTS {
 		out[ts] = c.pt
 	}
-	return out, droppedPerProcess
+	return out, droppedTS
 }
 
 func normalizeComputeValue(raw, scale float64) (float64, bool) {

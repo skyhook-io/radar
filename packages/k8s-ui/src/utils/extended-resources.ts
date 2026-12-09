@@ -256,13 +256,8 @@ export function getPodSharedGpuLabel(pod: any): string | undefined {
   ]
   const sharedKeys = new Set<string>()
   for (const container of allContainers) {
-    const resources = container?.resources
-    const keys = new Set([
-      ...Object.keys(resources?.requests || {}),
-      ...Object.keys(resources?.limits || {}),
-    ])
-    for (const key of keys) {
-      if (isGpuPresenceKey(key) && !isWholeOrMigGpuKey(key) && asCount(getEffectiveResourceValue(resources, key)) > 0) {
+    for (const [key, value] of Object.entries(getEffectiveResources(container?.resources))) {
+      if (isGpuPresenceKey(key) && !isWholeOrMigGpuKey(key) && asCount(value) > 0) {
         sharedKeys.add(key)
       }
     }

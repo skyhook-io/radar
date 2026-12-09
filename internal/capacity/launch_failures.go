@@ -129,7 +129,10 @@ var knownFailureTokens = []struct {
 	{"ip_space_exhausted", "IP_SPACE_EXHAUSTED"},
 	{"machine_type_unsupported", "MACHINE_TYPE_UNSUPPORTED"},
 	{"bootdisktoosmall", "BootDiskTooSmall"},
-	{"quota_exceeded", "QUOTA_EXCEEDED"},
+	// Unify GCE zone-operation QUOTA_EXCEEDED and synchronous quotaExceeded
+	// (plus Azure ARM QuotaExceeded and humanizeReasonCode("quota_exceeded"))
+	// into one aggregation bucket while raw evidence keeps provider text.
+	{"quota_exceeded", "QuotaExceeded"},
 	{"quotaexceeded", "QuotaExceeded"},
 	// Generic Karpenter wrapper/block reasons last so concrete cloud errors above always win.
 	{"nocompatibleinstancetypes", "NoCompatibleInstanceTypes"},

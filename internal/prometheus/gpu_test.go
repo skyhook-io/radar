@@ -3180,6 +3180,63 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		if d.FBTotalBytes == nil || *d.FBTotalBytes != 80_000_000_000 {
 			t.Fatalf("shared GPU fbTotalBytes = %v, want 80000000000 from FB_CAPACITY_BYTES (never per-pod 2GB + whole-GPU 40GB)", d.FBTotalBytes)
 		}
+		if !strings.Contains(resp.Reason, "Framebuffer-used series") || !strings.Contains(resp.Reason, "ambiguous") {
+			t.Fatalf("partial vgpu omission must surface in available response reason, got %q", resp.Reason)
+		}
+
+		// When unattributed whole-device compute AND FB_USED are both present
+		// alongside vgpu series at the same timestamps, nothing is omitted and
+		// resp.Reason stays empty.
+		qBothUnattributed := &fakeGPUQuerier{
+			onInstant: func(query string) (*prom.QueryResult, error) {
+				if strings.Contains(query, dcgmPresenceTagLabel) {
+					return gpuPresenceResult(dcgmMetricDevGPUUtilRatio, dcgmMetricFBUsedBytes, dcgmMetricFBFreeBytes), nil
+				}
+				switch {
+				case strings.Contains(query, dcgmMetricDevGPUUtilRatio):
+					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{
+						{
+							Labels:     map[string]string{"hostname": "gpu-vgpus-1", "gpu": "0", "UUID": "GPU-vg-0"},
+							DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 0.85}},
+						},
+						{
+							Labels:     map[string]string{"hostname": "gpu-vgpus-1", "gpu": "0", "UUID": "GPU-vg-0", "vgpu": "0", "namespace": "ml", "pod": "idle-pod", "pod_uid": "uid-idle"},
+							DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 0.0}},
+						},
+					}}, nil
+				case strings.Contains(query, dcgmMetricFBUsedBytes):
+					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{
+						{
+							Labels:     map[string]string{"hostname": "gpu-vgpus-1", "gpu": "0", "UUID": "GPU-vg-0"},
+							DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 40_000_000_000}},
+						},
+						{
+							Labels:     map[string]string{"hostname": "gpu-vgpus-1", "gpu": "0", "UUID": "GPU-vg-0", "vgpu": "0", "namespace": "ml", "pod": "busy-pod", "pod_uid": "uid-busy"},
+							DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 2_000_000_000}},
+						},
+					}}, nil
+				case strings.Contains(query, dcgmMetricFBFreeBytes):
+					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
+						Labels:     map[string]string{"hostname": "gpu-vgpus-1", "gpu": "0", "UUID": "GPU-vg-0", "vgpu": "0", "namespace": "ml", "pod": "busy-pod", "pod_uid": "uid-busy"},
+						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 40_000_000_000}},
+					}}}, nil
+				default:
+					return &prom.QueryResult{ResultType: "vector"}, nil
+				}
+			},
+		}
+		healthyResp, err := collectGPUTelemetry(context.Background(), gpuDeps{
+			q: qBothUnattributed, resolve: singleClusterScopeResolver(), cache: cache,
+		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-vgpus-1"}, gpuTelemetryOptions{now: now})
+		if err != nil {
+			t.Fatalf("collectGPUTelemetry healthy vgpu: %v", err)
+		}
+		if healthyResp.Status != GPUTelemetryAvailable || healthyResp.Reason != "" {
+			t.Fatalf("healthy whole-device + vgpu response should have empty reason, got status=%q reason=%q", healthyResp.Status, healthyResp.Reason)
+		}
+		if len(healthyResp.Devices) != 1 || healthyResp.Devices[0].FBUsedBytes == nil || *healthyResp.Devices[0].FBUsedBytes != 40_000_000_000 {
+			t.Fatalf("healthy whole-device FBUsedBytes = %+v, want 40000000000", healthyResp.Devices)
+		}
 	})
 
 	t.Run("vgpu_label_proves_runtime_sharing_and_excludes_per_process_series_on_workload_and_unlabeled_nodes", func(t *testing.T) {
@@ -3247,6 +3304,77 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		if d.FBFreeBytes == nil || *d.FBFreeBytes != 40_000_000_000 {
 			t.Fatalf("whole-GPU FB_FREE must be retained: %+v", d)
 		}
+		if resp.Status != GPUTelemetryAvailable || !strings.Contains(resp.Reason, "Compute utilization and framebuffer-used series") || !strings.Contains(resp.Reason, "ambiguous") {
+			t.Fatalf("partial vgpu survival must surface ambiguous-provenance omission in reason, got status=%q reason=%q", resp.Status, resp.Reason)
+		}
+		if strings.Contains(resp.Reason, "only per-Pod readings") {
+			t.Fatalf("reason must not overclaim confirmed per-Pod provenance: %q", resp.Reason)
+		}
+
+		// MIG process-memory lookup fallback (dcgm-exporter v4.9+): when process
+		// collection falls back and clones FB_USED with the vgpu label while
+		// GR_ENGINE_UTIL_RATIO and FB_FREE_BYTES survive, Radar must keep
+		// withholding the ambiguous vgpu FB_USED and explain the omission.
+		migNode := gpuNode("gpu-mig-vgpu-fb", "0", map[string]string{
+			"nvidia.com/mig.strategy": "mixed",
+		}, nil, corev1.ResourceList{
+			corev1.ResourceName("nvidia.com/mig-1g.10gb.shared"): resource.MustParse("4"),
+		})
+		migCache := initGPUCache(t, migNode)
+		qMigFallback := &fakeGPUQuerier{
+			onInstant: func(query string) (*prom.QueryResult, error) {
+				if strings.Contains(query, dcgmPresenceTagLabel) {
+					return gpuPresenceResult(dcgmMetricGREngineUtilRatio, dcgmMetricFBUsedBytes, dcgmMetricFBFreeBytes), nil
+				}
+				switch {
+				case strings.Contains(query, dcgmMetricGREngineUtilRatio):
+					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
+						Labels: map[string]string{
+							"hostname": "gpu-mig-vgpu-fb", "gpu": "0", "UUID": "GPU-mv-0",
+							"GPU_I_ID": "0", "GPU_CI_ID": "0", "GPU_I_PROFILE": "1g.10gb",
+							"vgpu": "0", "namespace": "ml", "pod": "mig-pod", "pod_uid": "uid-mp",
+						},
+						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 0.62}},
+					}}}, nil
+				case strings.Contains(query, dcgmMetricFBUsedBytes):
+					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
+						Labels: map[string]string{
+							"hostname": "gpu-mig-vgpu-fb", "gpu": "0", "UUID": "GPU-mv-0",
+							"GPU_I_ID": "0", "GPU_CI_ID": "0", "GPU_I_PROFILE": "1g.10gb",
+							"vgpu": "0", "namespace": "ml", "pod": "mig-pod", "pod_uid": "uid-mp",
+						},
+						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 4_000_000_000}},
+					}}}, nil
+				case strings.Contains(query, dcgmMetricFBFreeBytes):
+					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
+						Labels: map[string]string{
+							"hostname": "gpu-mig-vgpu-fb", "gpu": "0", "UUID": "GPU-mv-0",
+							"GPU_I_ID": "0", "GPU_CI_ID": "0", "GPU_I_PROFILE": "1g.10gb",
+							"vgpu": "0", "namespace": "ml", "pod": "mig-pod", "pod_uid": "uid-mp",
+						},
+						DataPoints: []prom.DataPoint{{Timestamp: ts, Value: 6_000_000_000}},
+					}}}, nil
+				default:
+					return &prom.QueryResult{ResultType: "vector"}, nil
+				}
+			},
+		}
+		migResp, err := collectGPUTelemetry(context.Background(), gpuDeps{
+			q: qMigFallback, resolve: singleClusterScopeResolver(), cache: migCache,
+		}, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "gpu-mig-vgpu-fb"}, gpuTelemetryOptions{now: now})
+		if err != nil {
+			t.Fatalf("collectGPUTelemetry mig vgpu fallback: %v", err)
+		}
+		if migResp.Status != GPUTelemetryAvailable || len(migResp.Devices) != 1 {
+			t.Fatalf("mig fallback resp = (status=%q devices=%d), want available with 1 device", migResp.Status, len(migResp.Devices))
+		}
+		md := migResp.Devices[0]
+		if md.ComputePercent == nil || *md.ComputePercent != 62 || md.FBUsedBytes != nil || md.FBFreeBytes == nil || *md.FBFreeBytes != 6_000_000_000 {
+			t.Fatalf("mig fallback device = %+v, want compute=62 fbUsed=nil fbFree=6GB", md)
+		}
+		if !strings.Contains(migResp.Reason, "Framebuffer-used series") || !strings.Contains(migResp.Reason, "ambiguous") {
+			t.Fatalf("mig fallback reason = %q, want ambiguous vgpu framebuffer-used omission explanation", migResp.Reason)
+		}
 
 		// Pod-stripped vgpu series (e.g. relabeling removed pod label) must still
 		// be excluded from whole-device compute and FB_USED, and a workload whose
@@ -3286,8 +3414,11 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		if strippedResp.Status != GPUTelemetryNoSeriesForTarget || len(strippedResp.Devices) != 0 {
 			t.Fatalf("pod-stripped vgpu per-process series must never leak as whole-device readings: %+v", strippedResp)
 		}
-		if !strings.Contains(strippedResp.Reason, "KubernetesVirtualGPUs") {
-			t.Fatalf("reason = %q, want explicit KubernetesVirtualGPUs omission explanation", strippedResp.Reason)
+		if !strings.Contains(strippedResp.Reason, "KubernetesVirtualGPUs") || !strings.Contains(strippedResp.Reason, "ambiguous") {
+			t.Fatalf("reason = %q, want explicit KubernetesVirtualGPUs ambiguous-provenance explanation", strippedResp.Reason)
+		}
+		if strings.Contains(strippedResp.Reason, "only per-Pod readings") {
+			t.Fatalf("reason must not overclaim confirmed per-Pod provenance: %q", strippedResp.Reason)
 		}
 	})
 
