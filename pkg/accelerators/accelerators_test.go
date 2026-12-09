@@ -1267,5 +1267,46 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 			tieA.Attention[0].Reason != "DiskPressure" || tieB.Attention[0].Reason != "DiskPressure" {
 			t.Errorf("same-subject attention items must sort deterministically by Reason/ID regardless of input order: A=%+v B=%+v", tieA.Attention, tieB.Attention)
 		}
+
+		// Partial Pod coverage on a mixed-node class (healthy node=4 allocatable,
+		// faulted node=0 allocatable + 2 visible bound requests) must keep
+		// Unallocated unknown while exposing provable ExcessRequested=2 (lower_bound).
+		partialMixed := BuildWorkspace(WorkspaceInput{
+			Nodes: []*corev1.Node{
+				makeNode("gpu-ok-4", map[string]string{"nvidia.com/gpu.product": "NVIDIA-A100-80GB"}, map[string]string{"nvidia.com/gpu": "4"}, map[string]string{"nvidia.com/gpu": "4"}, true),
+				makeNode("gpu-fault-0", map[string]string{"nvidia.com/gpu.product": "NVIDIA-A100-80GB"}, map[string]string{"nvidia.com/gpu": "4"}, map[string]string{"nvidia.com/gpu": "0"}, false),
+			},
+			NodesState: SourceFull,
+			Pods: []*corev1.Pod{
+				makePod("ml", "bound-fault", "gpu-fault-0", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "2"}),
+			},
+			PodsState: SourcePartial,
+		})
+		if len(partialMixed.Classes) != 1 {
+			t.Fatalf("expected 1 class, got %d", len(partialMixed.Classes))
+		}
+		pmCls := partialMixed.Classes[0]
+		if pmCls.Unallocated.Certainty != CertaintyUnknown {
+			t.Errorf("expected Unallocated unknown under partial Pods, got %+v", pmCls.Unallocated)
+		}
+		if pmCls.ExcessRequested == nil || pmCls.ExcessRequested.Certainty != CertaintyLowerBound || pmCls.ExcessRequested.Value == nil || *pmCls.ExcessRequested.Value != 2 {
+			t.Errorf("expected ExcessRequested=2 (lower_bound) on partial mixed class, got %+v", pmCls.ExcessRequested)
+		}
+
+		// Missing node (pod bound to node absent from partial node list) must NOT
+		// fabricate ExcessRequested against an unknown node allocatable.
+		missingNode := BuildWorkspace(WorkspaceInput{
+			Nodes:      []*corev1.Node{healthy},
+			NodesState: SourcePartial,
+			Pods: []*corev1.Pod{
+				makePod("ml", "bound-absent", "gpu-missing-node", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "2"}),
+			},
+			PodsState: SourceFull,
+		})
+		for _, c := range missingNode.Classes {
+			if c.ExcessRequested != nil {
+				t.Errorf("pod on absent node must not fabricate ExcessRequested, got %+v on %s", c.ExcessRequested, c.ID)
+			}
+		}
 	})
 }

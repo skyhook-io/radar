@@ -71,6 +71,7 @@ export interface AcceleratorClass {
   allocatable: CountFact
   requested: CountFact
   unallocated: CountFact
+  excessRequested?: CountFact
   notAllocatable?: number
   attentionCount: number
 }

@@ -50,23 +50,24 @@ type PhysicalGPUInventory struct {
 // into class rows yet). SingleNodeName is populated only when Nodes has
 // CertaintyExact and equals 1.
 type AcceleratorClass struct {
-	ID             string      `json:"id"`
-	Family         Family      `json:"family"`
-	Vendor         string      `json:"vendor"`
-	Product        string      `json:"product"`
-	Sharing        SharingMode `json:"sharing"`
-	SharingFactor  int         `json:"sharingFactor,omitempty"`
-	MIGProfile     string      `json:"migProfile,omitempty"`
-	ResourceKey    string      `json:"resourceKey"`
-	Unit           Unit        `json:"unit"`
-	UnitLabel      string      `json:"unitLabel"` // plural display noun for Unit
-	Nodes          CountFact   `json:"nodes"`
-	SingleNodeName string      `json:"singleNodeName,omitempty"`
-	Allocatable    CountFact   `json:"allocatable"`
-	Requested      CountFact   `json:"requested"`
-	Unallocated    CountFact   `json:"unallocated"`
-	NotAllocatable int64       `json:"notAllocatable,omitempty"`
-	AttentionCount int         `json:"attentionCount"`
+	ID              string      `json:"id"`
+	Family          Family      `json:"family"`
+	Vendor          string      `json:"vendor"`
+	Product         string      `json:"product"`
+	Sharing         SharingMode `json:"sharing"`
+	SharingFactor   int         `json:"sharingFactor,omitempty"`
+	MIGProfile      string      `json:"migProfile,omitempty"`
+	ResourceKey     string      `json:"resourceKey"`
+	Unit            Unit        `json:"unit"`
+	UnitLabel       string      `json:"unitLabel"` // plural display noun for Unit
+	Nodes           CountFact   `json:"nodes"`
+	SingleNodeName  string      `json:"singleNodeName,omitempty"`
+	Allocatable     CountFact   `json:"allocatable"`
+	Requested       CountFact   `json:"requested"`
+	Unallocated     CountFact   `json:"unallocated"`
+	ExcessRequested *CountFact  `json:"excessRequested,omitempty"`
+	NotAllocatable  int64       `json:"notAllocatable,omitempty"`
+	AttentionCount  int         `json:"attentionCount"`
 }
 
 // AttentionTarget identifies the Kubernetes resource to pass to /issues when
@@ -105,17 +106,24 @@ type AttentionItem struct {
 // AttentionInput wraps an AttentionItem with optional permission-filtered
 // controller owner metadata so BuildWorkspace can promote and fold grouped Pod
 // issues within the caller's authorized ownership boundary without leaking
-// internal owner fields onto the wire. DedupKey distinguishes redacted issues
-// whose wire ID was cleared to prevent cross-boundary correlation.
+// internal owner fields onto the wire.
 type AttentionInput struct {
 	Item           AttentionItem
-	DedupKey       string
 	GroupKey       string
 	OwnerKind      string
 	OwnerGroup     string
 	OwnerNamespace string
 	OwnerName      string
 	IssueTarget    *AttentionTarget
+}
+
+// AttentionDedupKey returns the canonical deduplication key for an
+// AttentionItem across workspace overview, class counters, and workload rows.
+func AttentionDedupKey(item AttentionItem) string {
+	if item.ID != "" {
+		return item.ID
+	}
+	return SubjectKey(item.Group, item.Kind, item.Namespace, item.Name) + "\x00" + item.Reason
 }
 
 // DeviceRow is one node/resource-key or DRA ResourceSlice accelerator entry
@@ -383,14 +391,15 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	podsReadable := in.PodsState == SourceFull || in.PodsState == SourcePartial
 
 	type classAgg struct {
-		class            AcceleratorClass
-		nodeNames        map[string]struct{}
-		allocTotal       int64
-		reqTotal         int64
-		unallocatedTotal int64
-		notAllocTotal    int64
-		draIncomplete    bool
-		hasMissingNode   bool
+		class                AcceleratorClass
+		nodeNames            map[string]struct{}
+		allocTotal           int64
+		reqTotal             int64
+		unallocatedTotal     int64
+		excessRequestedTotal int64
+		notAllocTotal        int64
+		draIncomplete        bool
+		hasMissingNode       bool
 	}
 	classesByID := map[string]*classAgg{}
 	nodeEntriesByNode := map[string][]NodeAcceleratorEntry{}
@@ -849,27 +858,17 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		seenClassIssue[k] = struct{}{}
 		classIssueCounts[cid]++
 	}
-	// Group matched issues by canonical Radar Issue ID (or authorized DedupKey
-	// when the wire ID was redacted) scoped by GroupKey, aggregating distinct
-	// Pod count, requested GPU demand, and earliest PodScheduled=False wait
-	// time inside recordMatched before capping at 5.
+	// Group matched issues by canonical or rebound Radar Issue ID scoped by
+	// GroupKey, aggregating distinct Pod count, requested GPU demand, and
+	// earliest PodScheduled=False wait time inside recordMatched before capping at 5.
 	matchedByID := map[string]AttentionItem{}
 	matchedPodsByID := map[string]map[string]struct{}{}
 	matchedOrder := make([]string, 0)
-	inputDedupKey := func(inp AttentionInput) string {
-		if inp.DedupKey != "" {
-			return inp.DedupKey
-		}
-		if inp.Item.ID != "" {
-			return inp.Item.ID
-		}
-		return SubjectKey(inp.Item.Group, inp.Item.Kind, inp.Item.Namespace, inp.Item.Name) + "/" + inp.Item.Reason
-	}
 	recordMatched := func(inp AttentionInput) {
 		iss := inp.Item
 		isPod := iss.Group == "" && iss.Kind == "Pod"
 		sub := SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name)
-		key := inputDedupKey(inp)
+		key := AttentionDedupKey(iss)
 		if inp.GroupKey != "" {
 			key = key + "\x00" + inp.GroupKey
 		}
@@ -919,7 +918,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	}
 	for _, inp := range in.Issues {
 		iss := inp.Item
-		dedupKey := inputDedupKey(inp)
+		dedupKey := AttentionDedupKey(iss)
 		subKey := SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name)
 		if iss.Group == "" && iss.Kind == "Node" && iss.Namespace == "" && gpuNodeNames[iss.Name] {
 			iss.Category = AttentionDevice
@@ -1007,17 +1006,24 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		in.ResourceSlicesState == SourceNotInstalled
 	model.AttentionLowerBound = in.NodesState != SourceFull || in.PodsState != SourceFull || !claimsComplete || !slicesComplete || draIncomplete
 
-	// Compute node-level unallocated counts per class so an over-requested
-	// faulted node (allocatable=0, requested>0) never cancels genuinely
-	// unallocated GPUs on healthy nodes.
+	// Compute node-level unallocated and excess-requested counts per class so an
+	// over-requested faulted node (allocatable=0, requested>0) never cancels
+	// genuinely unallocated GPUs on healthy nodes, and provable per-node overflow
+	// remains visible as a lower bound even under partial Pod visibility.
 	if nodesReadable && podsReadable {
 		for nodeName, entries := range nodeEntriesByNode {
+			nodePresent := nodeByName[nodeName] != nil
 			for _, e := range entries {
 				pair := nodeKeyPair{node: nodeName, key: e.ResourceKey}
-				rem := e.Allocatable - requestedByNodeKey[pair]
-				if rem > 0 {
-					if agg := classesByID[e.ClassID()]; agg != nil {
+				req := requestedByNodeKey[pair]
+				if agg := classesByID[e.ClassID()]; agg != nil {
+					if rem := e.Allocatable - req; rem > 0 {
 						agg.unallocatedTotal += rem
+					}
+					if nodePresent {
+						if excess := req - e.Allocatable; excess > 0 {
+							agg.excessRequestedTotal += excess
+						}
 					}
 				}
 			}
@@ -1107,6 +1113,15 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 					c.Unallocated = ExactCount(unalloc)
 				} else {
 					c.Unallocated = UnknownCount()
+				}
+				if agg.excessRequestedTotal > 0 {
+					var cf CountFact
+					if nc == CertaintyExact && rc == CertaintyExact {
+						cf = ExactCount(agg.excessRequestedTotal)
+					} else {
+						cf = LowerBoundCount(agg.excessRequestedTotal)
+					}
+					c.ExcessRequested = &cf
 				}
 			} else {
 				c.Requested = UnknownCount()

@@ -905,9 +905,16 @@ describe('GPUView coverage-aware empty states', () => {
         )
       })
 
-      // Filtered view uses "Open Issues" rather than promising "+N more in Issues" for cluster-wide counts.
-      expect(container.textContent).toContain('Open Issues')
-      expect(container.textContent).not.toContain('+4 more in Issues')
+      // Cluster-wide overflow links to all-readable /issues so 6th+ findings outside payments are not excluded.
+      expect(container.textContent).toContain('+4 more in Issues')
+      const overflowBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('+4 more in Issues'),
+      )
+      expect(overflowBtn).toBeTruthy()
+      act(() => {
+        overflowBtn!.click()
+      })
+      expect(latestLocation).toBe('/issues')
 
       // 1. Clicking Issues on cluster-scoped Node preserves the active namespace filter.
       const issueButtons = Array.from(container.querySelectorAll('button')).filter(
@@ -954,24 +961,27 @@ describe('GPUView coverage-aware empty states', () => {
     }
   })
 
-  it('reconciles over-requested faulted or zero-allocatable classes, renders mixedCauses and lower-bound-zero pending, and survives pre-redesign payloads', () => {
-    const faultedAndZero: GPUWorkspaceResponse = {
+  it('reconciles over-requested faulted or partial classes, qualifies partial supply and holders, and uses GPU units when sharing is unconfirmed', () => {
+    const faultedAndPartial: GPUWorkspaceResponse = {
       ...sampleWorkspace,
       classes: [
         {
           ...sampleWorkspace.classes[0],
+          sharing: 'unknown',
           allocatable: { value: 4, certainty: 'exact' },
           requested: { value: 6, certainty: 'exact' },
           unallocated: { value: 0, certainty: 'exact' },
+          excessRequested: { value: 2, certainty: 'exact' },
           notAllocatable: 2,
         },
         {
           ...sampleWorkspace.classes[0],
-          id: 'zero-alloc-class',
+          id: 'partial-mixed-class',
           product: 'NVIDIA H100 80GB',
-          allocatable: { value: 0, certainty: 'exact' },
+          allocatable: { value: 4, certainty: 'exact' },
           requested: { value: 2, certainty: 'lower_bound' },
           unallocated: { value: null, certainty: 'unknown' },
+          excessRequested: { value: 2, certainty: 'lower_bound' },
           notAllocatable: 4,
         },
       ],
@@ -994,11 +1004,18 @@ describe('GPUView coverage-aware empty states', () => {
         unscheduledGpuPods: { value: 0, certainty: 'lower_bound' },
         unscheduledGpuRequests: { value: 0, certainty: 'lower_bound' },
       },
+      holders: {
+        byWorkload: sampleWorkspace.holders!.byWorkload,
+        byNamespace: sampleWorkspace.holders!.byNamespace,
+        totalWorkloads: 12,
+        totalNamespaces: 1,
+        lowerBound: true,
+      },
     }
     const faultedHtml = renderToStaticMarkup(
       <MemoryRouter initialEntries={['/gpus']}>
         <GPUOverview
-          data={faultedAndZero}
+          data={faultedAndPartial}
           dataUpdatedAt={Date.now()}
           isRefetchError={false}
           refetchError={null}
@@ -1008,11 +1025,14 @@ describe('GPUView coverage-aware empty states', () => {
         />
       </MemoryRouter>,
     )
+    expect(faultedHtml).toContain('GPU units')
+    expect(faultedHtml).toContain('Kubernetes allocation')
     expect(faultedHtml).toContain('+2 above node allocatable')
     expect(faultedHtml).toContain('+≥2 above node allocatable')
-    expect(faultedHtml).toContain('NVIDIA H100 80GB: 0 allocatable')
+    expect(faultedHtml).toContain('(≥4 above node allocatable)')
     expect(faultedHtml).toContain('Mixed issues across 2 pods — see Issues for per-pod causes')
     expect(faultedHtml).toContain('≥0 GPU pods pending')
+    expect(faultedHtml).toContain('Top 2 of ≥12 bound workloads')
 
     const podsDeniedAndKueuePartialZero: GPUWorkspaceResponse = {
       ...sampleWorkspace,
@@ -1070,16 +1090,20 @@ describe('GPUView coverage-aware empty states', () => {
     )
     expect(noKueueHtml).not.toContain('Queues in Capacity')
 
-    // Intermediate main build payload lacking unallocated/unscheduledGpuRequests must not throw.
-    const minimalPayload = {
+    const draZeroSupply: GPUWorkspaceResponse = {
       ...sampleWorkspace,
-      classes: [{ ...sampleWorkspace.classes[0], unallocated: undefined }],
-      waiting: { unscheduledGpuPods: { value: 0, certainty: 'exact' } },
-    } as unknown as GPUWorkspaceResponse
-    const minimalHtml = renderToStaticMarkup(
+      classes: [],
+      discoverySources: ['pods'],
+      coverage: {
+        nodes: { state: 'full' },
+        pods: { state: 'full' },
+        resourceSlices: { state: 'denied' },
+      },
+    }
+    const draZeroHtml = renderToStaticMarkup(
       <MemoryRouter initialEntries={['/gpus']}>
         <GPUOverview
-          data={minimalPayload}
+          data={draZeroSupply}
           dataUpdatedAt={Date.now()}
           isRefetchError={false}
           refetchError={null}
@@ -1089,7 +1113,7 @@ describe('GPUView coverage-aware empty states', () => {
         />
       </MemoryRouter>,
     )
-    expect(minimalHtml).toContain('NVIDIA A100 80GB')
-    expect(minimalHtml).not.toContain('role="meter"')
+    expect(draZeroHtml).toContain('DRA ResourceSlices visibility is')
+    expect(draZeroHtml).toContain('so DRA supply cannot be verified')
   })
 })

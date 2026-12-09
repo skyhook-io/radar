@@ -22,8 +22,10 @@ import (
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/integration"
+	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/accelerators"
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
@@ -1277,13 +1279,49 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 		skipRSIDs[item.ID] = true
 	}
 
-	// Regression: two distinct redacted findings with identical subject, reason,
-	// and title (e.g. two missing ConfigMaps) get distinct opaque redacted IDs
-	// so Attention, class counts, Workloads, and React keys never collide.
-	redactedA := redactedAttentionID(accelerators.SubjectKey("apps", "ReplicaSet", "ml", "llm-rs-1"), "config", "MissingConfigMap", "fp-cm-1")
-	redactedB := redactedAttentionID(accelerators.SubjectKey("apps", "ReplicaSet", "ml", "llm-rs-1"), "config", "MissingConfigMap", "fp-cm-2")
+	// Regression: rebound RBAC identities use the shared Issues discriminator so
+	// equivalent single-cause reasons (ErrImagePull + ImagePullBackOff) on sibling
+	// Pods under a readable ReplicaSet fold into ONE issue, while two distinct
+	// fingerprints (e.g. two MissingConfigMap targets) remain separate across
+	// Attention, Workloads, and React keys.
+	imgA := issues.Issue{
+		Kind:      "Pod",
+		Namespace: "ml",
+		Name:      "llm-rs-1-a",
+		Owner:     issues.Ref{Group: "apps", Kind: "ReplicaSet", Namespace: "ml", Name: "llm-rs-1"},
+		Category:  issuesapi.CategoryImagePullFailed,
+		Reason:    "ErrImagePull",
+	}
+	issues.RebindIdentity(&imgA)
+	imgB := issues.Issue{
+		Kind:      "Pod",
+		Namespace: "ml",
+		Name:      "llm-rs-1-b",
+		Owner:     issues.Ref{Group: "apps", Kind: "ReplicaSet", Namespace: "ml", Name: "llm-rs-1"},
+		Category:  issuesapi.CategoryImagePullFailed,
+		Reason:    "ImagePullBackOff",
+	}
+	issues.RebindIdentity(&imgB)
+	if imgA.ID != imgB.ID {
+		t.Fatalf("equivalent single-cause reasons under same authorized ReplicaSet must share rebound ID: %q vs %q", imgA.ID, imgB.ID)
+	}
+	cmA := issues.Issue{
+		Kind:        "Pod",
+		Namespace:   "ml",
+		Name:        p1.Name,
+		Owner:       issues.Ref{Group: "apps", Kind: "ReplicaSet", Namespace: "ml", Name: "llm-rs-1"},
+		Category:    issuesapi.CategoryMissingConfigRef,
+		Reason:      "MissingConfigMap",
+		Fingerprint: "fp-cm-1",
+	}
+	issues.RebindIdentity(&cmA)
+	cmB := cmA
+	cmB.Fingerprint = "fp-cm-2"
+	issues.RebindIdentity(&cmB)
+	redactedA := "redacted:" + cmA.ID
+	redactedB := "redacted:" + cmB.ID
 	if redactedA == redactedB {
-		t.Fatalf("distinct fingerprints must produce distinct redacted IDs: %q", redactedA)
+		t.Fatalf("distinct fingerprints must produce distinct rebound IDs: %q", redactedA)
 	}
 	snapDistinct := &gpuClusterSnapshot{
 		nodes:      []*corev1.Node{node},
@@ -1293,7 +1331,6 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 		issues: []accelerators.AttentionInput{
 			{
 				Item:           accelerators.AttentionItem{ID: redactedA, Severity: "warning", Reason: "MissingConfigMap", Title: "Missing ConfigMap", Kind: "Pod", Namespace: "ml", Name: p1.Name},
-				DedupKey:       redactedA,
 				GroupKey:       accelerators.SubjectKey("apps", "ReplicaSet", "ml", "llm-rs-1"),
 				OwnerKind:      "ReplicaSet",
 				OwnerGroup:     "apps",
@@ -1302,7 +1339,6 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 			},
 			{
 				Item:           accelerators.AttentionItem{ID: redactedB, Severity: "warning", Reason: "MissingConfigMap", Title: "Missing ConfigMap", Kind: "Pod", Namespace: "ml", Name: p1.Name},
-				DedupKey:       redactedB,
 				GroupKey:       accelerators.SubjectKey("apps", "ReplicaSet", "ml", "llm-rs-1"),
 				OwnerKind:      "ReplicaSet",
 				OwnerGroup:     "apps",
@@ -1319,12 +1355,85 @@ func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
 		Issues:     snapDistinct.issues,
 	})
 	if len(snapDistinct.model.Attention) != 2 {
-		t.Fatalf("distinct redacted issues (wire ID==\"\") must both survive in Attention, got %+v", snapDistinct.model.Attention)
+		t.Fatalf("distinct rebound redacted issues must both survive in Attention, got %+v", snapDistinct.model.Attention)
 	}
 	wlDistinct := aggregateGPUWorkloads(snapDistinct, map[string]GPUWorkloadRef{
 		"ml/" + p1.Name: {Kind: "ReplicaSet", Group: "apps", Namespace: "ml", Name: "llm-rs-1"},
 	}, nil)
 	if len(wlDistinct) != 1 || len(wlDistinct[0].Issues) != 2 {
-		t.Fatalf("distinct redacted issues (wire ID==\"\") must both survive in Workloads, got %+v", wlDistinct)
+		t.Fatalf("distinct rebound redacted issues must both survive in Workloads, got %+v", wlDistinct)
+	}
+
+	// Regression: two distinct shared resource keys with identical display unit
+	// labels in the same holder must be disambiguated by resource key.
+	sharedNodeA := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "shared-key-a",
+			Labels: map[string]string{"nvidia.com/gpu.sharing-strategy": "time-slicing"},
+		},
+		Status: corev1.NodeStatus{
+			Allocatable: corev1.ResourceList{
+				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("8"),
+			},
+		},
+	}
+	sharedNodeB := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "shared-key-b"},
+		Status: corev1.NodeStatus{
+			Allocatable: corev1.ResourceList{
+				corev1.ResourceName("nvidia.com/gpu.shared"): resource.MustParse("8"),
+			},
+		},
+	}
+	sharedPodA := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "multi-share-a", Namespace: "ml"},
+		Spec: corev1.PodSpec{
+			NodeName: "shared-key-a",
+			Containers: []corev1.Container{{
+				Name: "c",
+				Resources: corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("2")},
+					Limits:   corev1.ResourceList{corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("2")},
+				},
+			}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	sharedPodB := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "multi-share-b", Namespace: "ml"},
+		Spec: corev1.PodSpec{
+			NodeName: "shared-key-b",
+			Containers: []corev1.Container{{
+				Name: "c",
+				Resources: corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceName("nvidia.com/gpu.shared"): resource.MustParse("3")},
+					Limits:   corev1.ResourceList{corev1.ResourceName("nvidia.com/gpu.shared"): resource.MustParse("3")},
+				},
+			}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	sharedSnap := &gpuClusterSnapshot{
+		nodes:      []*corev1.Node{sharedNodeA, sharedNodeB},
+		nodesState: accelerators.SourceFull,
+		pods:       []*corev1.Pod{sharedPodA, sharedPodB},
+		podsState:  accelerators.SourceFull,
+	}
+	sharedSnap.model = accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+		Nodes:      sharedSnap.nodes,
+		NodesState: accelerators.SourceFull,
+		Pods:       sharedSnap.pods,
+		PodsState:  accelerators.SourceFull,
+	})
+	sharedHolders := computeGPUOverviewHolders(sharedSnap, map[string]GPUWorkloadRef{
+		"ml/multi-share-a": {Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "multi-share"},
+		"ml/multi-share-b": {Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "multi-share"},
+	}, nil, false)
+	if len(sharedHolders.ByWorkload) != 1 || len(sharedHolders.ByWorkload[0].OtherUnits) != 2 {
+		t.Fatalf("expected 2 separate OtherUnits entries for two shared resource keys, got %+v", sharedHolders.ByWorkload)
+	}
+	u0, u1 := sharedHolders.ByWorkload[0].OtherUnits[0].UnitLabel, sharedHolders.ByWorkload[0].OtherUnits[1].UnitLabel
+	if u0 == u1 || !strings.Contains(u0, "nvidia.com/gpu") || !strings.Contains(u1, "nvidia.com/gpu.shared") {
+		t.Errorf("expected identical otherUnits labels disambiguated by resource key, got %q and %q", u0, u1)
 	}
 }

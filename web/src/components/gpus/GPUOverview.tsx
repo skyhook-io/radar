@@ -100,6 +100,8 @@ interface PrimaryGPUSummary {
   requested: number | null
   reqLowerBound: boolean
   unallocated: number | null
+  excessRequested: number
+  excessLowerBound: boolean
   allExclusive: boolean
 }
 
@@ -111,6 +113,8 @@ function summarizePrimaryGPUs(classes: AcceleratorClass[]): PrimaryGPUSummary {
       requested: null,
       reqLowerBound: false,
       unallocated: null,
+      excessRequested: 0,
+      excessLowerBound: false,
       allExclusive: false,
     }
   }
@@ -122,6 +126,8 @@ function summarizePrimaryGPUs(classes: AcceleratorClass[]): PrimaryGPUSummary {
   let reqLowerBound = false
   let unallocSum = 0
   let unallocExact = true
+  let excessSum = 0
+  let excessLowerBound = false
   let allExclusive = true
 
   for (const c of classes) {
@@ -140,11 +146,23 @@ function summarizePrimaryGPUs(classes: AcceleratorClass[]): PrimaryGPUSummary {
       reqSum += c.requested.value
       if (c.requested.certainty !== 'exact') reqLowerBound = true
     }
-    if (c.unallocated?.certainty === 'exact' && c.unallocated.value !== null) {
+    if (c.unallocated.certainty === 'exact' && c.unallocated.value !== null) {
       unallocSum += c.unallocated.value
     } else {
       unallocExact = false
     }
+    if (
+      c.excessRequested &&
+      c.excessRequested.certainty !== 'unknown' &&
+      c.excessRequested.value !== null &&
+      c.excessRequested.value > 0
+    ) {
+      excessSum += c.excessRequested.value
+      if (c.excessRequested.certainty !== 'exact') excessLowerBound = true
+    }
+  }
+  if (!unallocExact) {
+    excessLowerBound = true
   }
 
   return {
@@ -155,8 +173,64 @@ function summarizePrimaryGPUs(classes: AcceleratorClass[]): PrimaryGPUSummary {
     // Use server-computed per-node unallocated totals so an over-requested
     // faulted node never erases genuinely unallocated GPUs on healthy nodes.
     unallocated: unallocExact ? unallocSum : null,
+    excessRequested: excessSum,
+    excessLowerBound,
     allExclusive,
   }
+}
+
+function describeClassBar({
+  row,
+  displayUnitLabel,
+  nodesDenied,
+  podsPartialOrDenied,
+  podsCoverageText,
+  knownZeroAllocatable,
+  hasBar,
+  clampedOccupied,
+  allocDisplay,
+  reqDisplay,
+  excessAboveAllocatable,
+  excessLowerBound,
+}: {
+  row: AcceleratorClass
+  displayUnitLabel: string
+  nodesDenied: boolean
+  podsPartialOrDenied: boolean
+  podsCoverageText: string
+  knownZeroAllocatable: boolean
+  hasBar: boolean
+  clampedOccupied: number | null
+  allocDisplay: string
+  reqDisplay: string
+  excessAboveAllocatable: number
+  excessLowerBound: boolean
+}): string {
+  if (row.sharing === 'dra') {
+    return 'DRA device allocation is tracked via ResourceClaims rather than Pod extended resource requests.'
+  }
+  if (nodesDenied) {
+    return 'Node supply is unknown because list nodes is denied.'
+  }
+  if (podsPartialOrDenied) {
+    if (excessAboveAllocatable > 0) {
+      return `Per-node occupancy unavailable (Pod requests coverage is ${podsCoverageText}); at least ${excessAboveAllocatable.toLocaleString()} bound ${displayUnitLabel} exceed their nodes' current allocatable.`
+    }
+    return `Occupancy unavailable: Pod requests coverage is ${podsCoverageText}.`
+  }
+  if (knownZeroAllocatable) {
+    if (excessAboveAllocatable > 0) {
+      return `0 allocatable ${displayUnitLabel}; ${excessLowerBound ? 'at least ' : ''}${excessAboveAllocatable.toLocaleString()} requested by bound Pods above current node allocatable.`
+    }
+    return `0 allocatable ${displayUnitLabel}.`
+  }
+  if (!hasBar) {
+    return 'Per-node occupancy unavailable with current cluster coverage.'
+  }
+  if (excessAboveAllocatable > 0) {
+    return `${clampedOccupied?.toLocaleString()} occupied of ${allocDisplay} allocatable ${displayUnitLabel}; ${excessAboveAllocatable.toLocaleString()} more requested beyond what their nodes currently advertise (${reqDisplay} requested total).`
+  }
+  return `${clampedOccupied?.toLocaleString()} occupied of ${allocDisplay} allocatable ${displayUnitLabel} (${reqDisplay} requested across bound Pods)`
 }
 
 function ClassAllocationRow({
@@ -176,7 +250,7 @@ function ClassAllocationRow({
 }) {
   const alloc = row.allocatable.certainty !== 'unknown' ? row.allocatable.value : null
   const req = row.requested.certainty !== 'unknown' ? row.requested.value : null
-  const unalloc = row.unallocated?.certainty !== 'unknown' ? (row.unallocated?.value ?? null) : null
+  const unalloc = row.unallocated.certainty !== 'unknown' ? row.unallocated.value : null
   // Derive bar occupancy strictly from per-node unallocated counts (alloc - unalloc)
   // so an over-requested faulted sibling node or partial Pod coverage never draws a
   // misleading 100% bar when healthy nodes still have free GPUs.
@@ -190,12 +264,20 @@ function ClassAllocationRow({
   const hasBar = alloc !== null && alloc > 0 && clampedOccupied !== null
   const knownZeroAllocatable = alloc === 0 && row.allocatable.certainty === 'exact'
   const excessAboveAllocatable =
-    clampedOccupied !== null && req !== null && req > clampedOccupied
-      ? req - clampedOccupied
-      : knownZeroAllocatable && req !== null && req > 0
-        ? req
-        : 0
-  const excessLowerBound = knownZeroAllocatable && row.requested.certainty !== 'exact'
+    row.excessRequested &&
+    row.excessRequested.certainty !== 'unknown' &&
+    row.excessRequested.value !== null &&
+    row.excessRequested.value > 0
+      ? row.excessRequested.value
+      : 0
+  const excessLowerBound =
+    excessAboveAllocatable > 0 && row.excessRequested?.certainty !== 'exact'
+  const displayUnitLabel =
+    row.unit === 'gpu' && row.sharing !== 'exclusive'
+      ? alloc === 1
+        ? 'GPU unit'
+        : 'GPU units'
+      : row.unitLabel
 
   const reqDisplay =
     req === null
@@ -218,22 +300,20 @@ function ClassAllocationRow({
       ? '—'
       : `${row.nodes.certainty !== 'exact' ? '≥' : ''}${nodesVal.toLocaleString()} ${nodesVal === 1 ? 'node' : 'nodes'}`
 
-  const barTitle =
-    row.sharing === 'dra'
-      ? 'DRA device allocation is tracked via ResourceClaims rather than Pod extended resource requests.'
-      : nodesDenied
-        ? 'Node supply is unknown because list nodes is denied.'
-        : podsPartialOrDenied
-          ? `Occupancy unavailable: Pod requests coverage is ${podsCoverageText}.`
-          : knownZeroAllocatable
-            ? excessAboveAllocatable > 0
-              ? `0 allocatable ${row.unitLabel}; ${excessAboveAllocatable.toLocaleString()} requested by bound Pods above current node allocatable.`
-              : `0 allocatable ${row.unitLabel}.`
-            : !hasBar
-              ? 'Per-node occupancy unavailable with current cluster coverage.'
-              : excessAboveAllocatable > 0
-                ? `${clampedOccupied?.toLocaleString()} occupied of ${allocDisplay} allocatable ${row.unitLabel}; ${excessAboveAllocatable.toLocaleString()} more requested beyond what their nodes currently advertise (${reqDisplay} requested total).`
-                : `${clampedOccupied?.toLocaleString()} occupied of ${allocDisplay} allocatable ${row.unitLabel} (${reqDisplay} requested across bound Pods)`
+  const barTitle = describeClassBar({
+    row,
+    displayUnitLabel,
+    nodesDenied,
+    podsPartialOrDenied,
+    podsCoverageText,
+    knownZeroAllocatable,
+    hasBar,
+    clampedOccupied,
+    allocDisplay,
+    reqDisplay,
+    excessAboveAllocatable,
+    excessLowerBound,
+  })
 
   return (
     <button
@@ -310,7 +390,9 @@ function ClassAllocationRow({
           <span className="font-semibold">{numeratorDisplay}</span>
           <span className="text-theme-text-tertiary">/</span>
           <span>{allocDisplay}</span>
-          <span className="font-sans text-[11px] text-theme-text-tertiary">{row.unitLabel}</span>
+          <span className="font-sans text-[11px] text-theme-text-tertiary">
+            {displayUnitLabel}
+          </span>
           {(row.allocatable.certainty !== 'exact' || row.requested.certainty !== 'exact') && (
             <CertaintyGlyph
               certainty={
@@ -324,7 +406,7 @@ function ClassAllocationRow({
         </span>
 
         {excessAboveAllocatable > 0 && (
-          <Tooltip content={`${excessLowerBound ? 'At least ' : ''}${excessAboveAllocatable.toLocaleString()} bound ${row.unitLabel} requested beyond what their nodes currently advertise (${reqDisplay} requested total).`}>
+          <Tooltip content={`${excessLowerBound ? 'At least ' : ''}${excessAboveAllocatable.toLocaleString()} bound ${displayUnitLabel} requested beyond what their nodes currently advertise (${reqDisplay} requested total).`}>
             <span>
               <Badge tone="note" size="sm">
                 +{excessLowerBound ? '≥' : ''}
@@ -390,12 +472,12 @@ function HolderBarRow({
   const countNode =
     gpus > 0 && !confirmedExclusive ? (
       <Tooltip content="Sharing mode is unconfirmed on one or more nodes; counts scheduler-visible GPU units rather than confirmed exclusive cards.">
-        <span className="shrink-0 font-mono text-xs tabular-nums text-theme-text-primary">
+        <span className="min-w-0 text-right font-mono text-xs tabular-nums text-theme-text-primary break-words">
           {countText}
         </span>
       </Tooltip>
     ) : (
-      <span className="shrink-0 font-mono text-xs tabular-nums text-theme-text-primary">
+      <span className="min-w-0 text-right font-mono text-xs tabular-nums text-theme-text-primary break-words">
         {countText}
       </span>
     )
@@ -406,8 +488,8 @@ function HolderBarRow({
       onClick={onClick}
       className={`group grid w-full items-center gap-3 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-theme-hover ${
         showBar
-          ? 'grid-cols-[minmax(120px,1.2fr)_minmax(70px,1fr)_auto]'
-          : 'grid-cols-[minmax(140px,1fr)_auto]'
+          ? 'grid-cols-[minmax(110px,1.2fr)_minmax(64px,0.9fr)_minmax(0,auto)]'
+          : 'grid-cols-[minmax(120px,1fr)_minmax(0,auto)]'
       } ${selected ? 'bg-accent/10' : ''}`}
     >
       <div className="min-w-0">
@@ -451,8 +533,10 @@ export function GPUOverview({
 
   const openIssues = (row?: GPUAttentionItem) => {
     const currentNsParam = namespaces.length > 0 ? namespaces.join(',') : undefined
-    let path = currentNsParam ? `/issues?namespaces=${encodeURIComponent(currentNsParam)}` : '/issues'
-    let search = currentNsParam ? `?namespaces=${encodeURIComponent(currentNsParam)}` : ''
+    // Attention is cluster-wide across all readable namespaces, so the overflow
+    // link clears any narrow Namespace Picker filter to avoid hiding 6th+ findings.
+    let path = '/issues'
+    let search = ''
     if (row) {
       const target = row.issueTarget ?? {
         kind: row.kind,
@@ -498,6 +582,10 @@ export function GPUOverview({
     data.coverage.resourceClaims?.state !== undefined &&
     data.coverage.resourceClaims.state !== 'full' &&
     data.coverage.resourceClaims.state !== 'notInstalled'
+  const slicesIncomplete =
+    data.coverage.resourceSlices?.state !== undefined &&
+    data.coverage.resourceSlices.state !== 'full' &&
+    data.coverage.resourceSlices.state !== 'notInstalled'
   const podsCoverageText = coverageLabel(data.coverage.pods)
   const kueueCoverageText = coverageLabel(data.coverage.kueueWorkloads)
 
@@ -528,8 +616,7 @@ export function GPUOverview({
     data.coverage.kueueWorkloads?.state !== undefined &&
     data.coverage.kueueWorkloads.state !== 'notInstalled'
   const hasPendingPods = pendingPods.value !== null && pendingPods.value > 0
-  const hasPendingReqs =
-    pendingReqs !== undefined && pendingReqs.value !== null && pendingReqs.value > 0
+  const hasPendingReqs = pendingReqs.value !== null && pendingReqs.value > 0
   const pendingUnknown = pendingPods.certainty === 'unknown'
   const hasKueueAwaiting =
     kueueAwaiting !== undefined && kueueAwaiting.value !== null && kueueAwaiting.value > 0
@@ -639,13 +726,8 @@ export function GPUOverview({
     </span>
   ) : null
 
-  const primaryExcessAboveAllocatable =
-    primarySummary.allocatable !== null &&
-    primarySummary.requested !== null &&
-    primarySummary.unallocated !== null &&
-    primarySummary.requested > primarySummary.allocatable - primarySummary.unallocated
-      ? primarySummary.requested - (primarySummary.allocatable - primarySummary.unallocated)
-      : 0
+  const primaryExcessAboveAllocatable = primarySummary.excessRequested
+  const primaryExcessLowerBound = primarySummary.excessLowerBound
 
   return (
     <ScreenBody>
@@ -706,8 +788,8 @@ export function GPUOverview({
                           ? 'whole GPU'
                           : 'whole GPUs'
                         : primarySummary.allocatable === 1
-                          ? 'GPU'
-                          : 'GPUs'}
+                          ? 'GPU unit'
+                          : 'GPU units'}
                     </span>
                   </Tooltip>
                   {primarySummary.requested !== null && (
@@ -716,7 +798,7 @@ export function GPUOverview({
                       <Tooltip
                         content={
                           primaryExcessAboveAllocatable > 0
-                            ? `Requested counts come from bound Pod requests, not measured GPU utilization. Includes ${primaryExcessAboveAllocatable.toLocaleString()} requested beyond what their nodes currently advertise.`
+                            ? `Requested counts come from bound Pod requests, not measured GPU utilization. Includes ${primaryExcessLowerBound ? 'at least ' : ''}${primaryExcessAboveAllocatable.toLocaleString()} requested beyond what their nodes currently advertise.`
                             : 'Requested counts come from bound Pod resource requests, not measured GPU utilization.'
                         }
                       >
@@ -727,7 +809,8 @@ export function GPUOverview({
                             {primarySummary.requested.toLocaleString()} requested
                             {primaryExcessAboveAllocatable > 0 && (
                               <span className="ml-1 text-xs font-normal text-theme-text-tertiary">
-                                ({primaryExcessAboveAllocatable.toLocaleString()} above node allocatable)
+                                ({primaryExcessLowerBound ? '≥' : ''}
+                                {primaryExcessAboveAllocatable.toLocaleString()} above node allocatable)
                               </span>
                             )}
                           </span>
@@ -738,7 +821,7 @@ export function GPUOverview({
                   {primarySummary.unallocated !== null && (
                     <>
                       <span className="text-theme-text-tertiary">·</span>
-                      <Tooltip content="Advertised allocatable GPUs minus bound requests per node. Placement still depends on node health, cordons, taints, and selectors.">
+                      <Tooltip content="Advertised allocatable GPUs minus bound requests per node. Free GPUs may be spread across nodes (largest single-node block may be smaller), and placement still depends on node health, cordons, taints, and selectors.">
                         <span className="inline-flex items-center gap-1.5 tabular-nums text-theme-text-secondary">
                           <span className="h-2 w-2 rounded-full bg-theme-border" />
                           <span>{primarySummary.unallocated.toLocaleString()} unallocated</span>
@@ -784,7 +867,8 @@ export function GPUOverview({
                 </button>
               )}
               <Tooltip content="Supply is cluster-wide. Requested counts are from bound Pod requests, not measured GPU utilization. Click any class to inspect its devices.">
-                <span className="inline-flex cursor-help items-center text-theme-text-tertiary hover:text-theme-text-secondary">
+                <span className="inline-flex cursor-help items-center gap-1 text-xs text-theme-text-tertiary hover:text-theme-text-secondary">
+                  <span>Kubernetes allocation</span>
                   <Info className="h-3.5 w-3.5" />
                 </span>
               </Tooltip>
@@ -846,7 +930,9 @@ export function GPUOverview({
                 ),{' '}
                 {data.coverage.nodes?.state && data.coverage.nodes.state !== 'full'
                   ? `but node inventory is ${coverageLabel(data.coverage.nodes) || data.coverage.nodes.state} so allocatable GPU supply cannot be verified.`
-                  : 'but no nodes currently advertise allocatable GPU inventory.'}
+                  : slicesIncomplete
+                    ? `but no nodes advertise extended GPU resources and DRA ResourceSlices visibility is ${coverageLabel(data.coverage.resourceSlices) || data.coverage.resourceSlices?.state}, so DRA supply cannot be verified.`
+                    : 'but no nodes currently advertise allocatable GPU inventory.'}
               </span>
               {pendingDemandBadge}
             </div>
@@ -1017,11 +1103,11 @@ export function GPUOverview({
           </div>
 
           {data.attentionTotal > data.attention.length && (
-            <div className="border-t border-theme-border-subtle px-4 py-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-theme-border-subtle px-4 py-2 text-xs">
               <Tooltip
                 content={
                   namespaces.length > 0
-                    ? 'Opens Issues with your current namespace filter; cluster-wide GPU attention counts may include other namespaces.'
+                    ? 'Opens Issues across all readable namespaces so GPU findings outside your current namespace filter are included.'
                     : 'View all active issues in Issues.'
                 }
               >
@@ -1031,13 +1117,33 @@ export function GPUOverview({
                   className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
                 >
                   <span>
-                    {namespaces.length > 0
-                      ? 'Open Issues'
-                      : `+${data.attentionTotal - data.attention.length} more in Issues`}
+                    +{data.attentionTotal - data.attention.length} more in Issues
                   </span>
                   <ArrowRight className="h-3 w-3" />
                 </button>
               </Tooltip>
+              <div className="flex items-center gap-3">
+                {data.deviceAttentionCount > 0 && !nodesDenied && (
+                  <button
+                    type="button"
+                    onClick={() => navigate(gpusDevicesPath())}
+                    className="inline-flex items-center gap-1 text-theme-text-secondary hover:text-accent hover:underline"
+                  >
+                    <span>Devices</span>
+                    <ArrowRight className="h-3 w-3" />
+                  </button>
+                )}
+                {data.workloadAttentionCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => routerNavigate(gpusWorkloadsPath())}
+                    className="inline-flex items-center gap-1 text-theme-text-secondary hover:text-accent hover:underline"
+                  >
+                    <span>Workloads</span>
+                    <ArrowRight className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </section>
@@ -1159,15 +1265,28 @@ export function GPUOverview({
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-theme-border-subtle px-4 py-2 text-xs">
             <span className="text-theme-text-tertiary">
-              {holders
-                ? holderView === 'workload'
-                  ? holders.totalWorkloads === 0
-                    ? 'No bound workloads'
-                    : `Top ${activeWorkloadHolders.length} of ${holders.totalWorkloads} bound ${holders.totalWorkloads === 1 ? 'workload' : 'workloads'}`
-                  : holders.totalNamespaces === 0
-                    ? 'No bound namespaces'
-                    : `Top ${activeNamespaceHolders.length} of ${holders.totalNamespaces} ${holders.totalNamespaces === 1 ? 'namespace' : 'namespaces'}`
-                : 'Bound GPU consumers'}
+              {(() => {
+                if (!holders) return 'Bound GPU consumers'
+                const totalPrefix = holders.lowerBound ? '≥' : ''
+                if (holderView === 'workload') {
+                  if (holders.totalWorkloads === 0) {
+                    return holders.lowerBound ? 'None seen in readable scope' : 'No bound workloads'
+                  }
+                  const noun = holders.totalWorkloads === 1 ? 'workload' : 'workloads'
+                  if (activeWorkloadHolders.length === holders.totalWorkloads) {
+                    return `${totalPrefix}${holders.totalWorkloads} bound ${noun}`
+                  }
+                  return `Top ${activeWorkloadHolders.length} of ${totalPrefix}${holders.totalWorkloads} bound ${noun}`
+                }
+                if (holders.totalNamespaces === 0) {
+                  return holders.lowerBound ? 'None seen in readable scope' : 'No bound namespaces'
+                }
+                const noun = holders.totalNamespaces === 1 ? 'namespace' : 'namespaces'
+                if (activeNamespaceHolders.length === holders.totalNamespaces) {
+                  return `${totalPrefix}${holders.totalNamespaces} ${noun}`
+                }
+                return `Top ${activeNamespaceHolders.length} of ${totalPrefix}${holders.totalNamespaces} ${noun}`
+              })()}
             </span>
             <div className="flex items-center gap-3">
               <button

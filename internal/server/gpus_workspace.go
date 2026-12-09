@@ -2,8 +2,6 @@ package server
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"net/http"
 	"slices"
@@ -18,6 +16,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/integration"
+	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/internal/readscope"
@@ -664,7 +663,6 @@ func (s *Server) loadGPUAttentionIssues(
 			category = accelerators.AttentionDevice
 		}
 		itemID := iss.ID
-		dedupKey := iss.ID
 		var groupKey, ownerKind, ownerGroup, ownerNamespace, ownerName string
 		var issueTarget *accelerators.AttentionTarget
 		if iss.Group == "" && iss.Kind == "Pod" {
@@ -680,12 +678,19 @@ func (s *Server) loadGPUAttentionIssues(
 				if iss.Owner.Kind != root.Kind || iss.Owner.Group != root.Group || iss.Owner.Namespace != root.Namespace || iss.Owner.Name != root.Name {
 					// When the authorized root diverges from the Issue's own owner
 					// (e.g. Deployment denied → ReplicaSet, or deeper CRD root),
-					// keep the owner-derived ID off the wire so split rows cannot
-					// correlate across the hidden parent, retain an authorized
-					// internal dedup key so distinct failures do not collide, and
-					// route /issues through the readable Pod.
-					itemID = redactedAttentionID(groupKey, string(iss.Category), iss.Reason, iss.Fingerprint)
-					dedupKey = itemID
+					// rebind the identity onto the authorized root via the shared
+					// Issues discriminator so equivalent single-cause reasons still
+					// fold together without correlating across the hidden parent,
+					// and route /issues through the readable Pod.
+					rebound := iss
+					rebound.Owner = issues.Ref{
+						Group:     root.Group,
+						Kind:      root.Kind,
+						Namespace: root.Namespace,
+						Name:      root.Name,
+					}
+					issues.RebindIdentity(&rebound)
+					itemID = "redacted:" + rebound.ID
 					issueTarget = &accelerators.AttentionTarget{
 						Kind:      "Pod",
 						Namespace: iss.Namespace,
@@ -696,16 +701,16 @@ func (s *Server) loadGPUAttentionIssues(
 				groupKey = accelerators.SubjectKey("", "Pod", iss.Namespace, iss.Name)
 				if iss.Owner.Kind != "" {
 					// Authorized chain stopped at Pod while the Issue carried an
-					// unwalked owner: keep the owner-derived ID off the wire.
-					itemID = redactedAttentionID(groupKey, string(iss.Category), iss.Reason, iss.Fingerprint)
-					dedupKey = itemID
+					// unwalked owner: rebind identity onto the Pod itself so rows
+					// never share a hidden-owner correlation ID.
+					rebound := iss
+					rebound.Owner = issues.Ref{}
+					issues.RebindIdentity(&rebound)
+					itemID = "redacted:" + rebound.ID
 				}
 			}
 		} else {
 			groupKey = accelerators.SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name)
-		}
-		if dedupKey == "" {
-			dedupKey = accelerators.SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name) + "\x00" + iss.Reason + "\x00" + iss.Fingerprint
 		}
 		out = append(out, accelerators.AttentionInput{
 			Item: accelerators.AttentionItem{
@@ -720,7 +725,6 @@ func (s *Server) loadGPUAttentionIssues(
 				Name:      iss.Name,
 				Category:  category,
 			},
-			DedupKey:       dedupKey,
 			GroupKey:       groupKey,
 			OwnerKind:      ownerKind,
 			OwnerGroup:     ownerGroup,
@@ -730,11 +734,6 @@ func (s *Server) loadGPUAttentionIssues(
 		})
 	}
 	return out, true
-}
-
-func redactedAttentionID(groupKey, category, reason, fingerprint string) string {
-	sum := sha256.Sum256([]byte(groupKey + "\x00" + category + "\x00" + reason + "\x00" + fingerprint))
-	return "redacted:" + hex.EncodeToString(sum[:8])
 }
 
 func gpuPrometheusStatus(ctx context.Context) GPUPrometheusStatus {
@@ -1043,15 +1042,6 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		key := accelerators.SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name)
 		issuesBySubject[key] = append(issuesBySubject[key], inp)
 	}
-	attentionDedupKey := func(inp accelerators.AttentionInput) string {
-		if inp.DedupKey != "" {
-			return inp.DedupKey
-		}
-		if inp.Item.ID != "" {
-			return inp.Item.ID
-		}
-		return accelerators.SubjectKey(inp.Item.Group, inp.Item.Kind, inp.Item.Namespace, inp.Item.Name) + "\x00" + inp.Item.Reason
-	}
 
 	type reqKey struct {
 		classID     string
@@ -1104,7 +1094,7 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 			}
 			byRoot[rootKey] = a
 			for _, inp := range issuesBySubject[rootKey] {
-				dk := attentionDedupKey(inp)
+				dk := accelerators.AttentionDedupKey(inp.Item)
 				if _, dup := a.issueSeen[dk]; !dup {
 					a.issueSeen[dk] = struct{}{}
 					iss := inp.Item
@@ -1127,7 +1117,7 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 			a.nodes[pod.Spec.NodeName] = struct{}{}
 		}
 		for _, inp := range issuesBySubject[accelerators.SubjectKey("", "Pod", pod.Namespace, pod.Name)] {
-			dk := attentionDedupKey(inp)
+			dk := accelerators.AttentionDedupKey(inp.Item)
 			if _, dup := a.issueSeen[dk]; !dup {
 				a.issueSeen[dk] = struct{}{}
 				iss := inp.Item
@@ -1720,15 +1710,23 @@ func computeGPUOverviewHolders(
 			}
 			return keys[i].sharingFactor < keys[j].sharingFactor
 		})
+		labelCounts := make(map[string]int, len(keys))
+		for _, uk := range keys {
+			labelCounts[uk.unitLabel]++
+		}
 		out := make([]GPUHolderUnit, 0, len(keys))
 		for _, uk := range keys {
 			qty := b.otherByUnit[uk]
 			if uk == draUnitKey {
 				qty = int64(len(b.draClaims))
 			}
+			label := uk.unitLabel
+			if labelCounts[label] > 1 && uk.resourceKey != "" {
+				label = fmt.Sprintf("%s (%s)", label, uk.resourceKey)
+			}
 			out = append(out, GPUHolderUnit{
 				Unit:      uk.unit,
-				UnitLabel: uk.unitLabel,
+				UnitLabel: label,
 				Quantity:  qty,
 			})
 		}
