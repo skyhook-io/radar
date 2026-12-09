@@ -55,7 +55,7 @@ import { jobSetMemberRunKey, neighborhoodFor, seedNodeIds, topologyNodeResourceK
 import { TopologyGraph } from '../topology/TopologyGraph'
 import { gitOpsOwnerFromRelationships, managerChipCoversGroup, managerChipPresentation, managerListing, type GitOpsOwnerRef } from '../../utils/gitops-owner'
 import { normalizeGitOpsManager, type GitOpsManager } from '../../utils/app-code'
-import { gitOpsRouteForResource } from '../../utils/gitops-route'
+import { gitOpsRouteForResource, sveltosDrawerTargetForResource } from '../../utils/gitops-route'
 import { buildResourceHierarchy, getAllEventsFromHierarchy, isProblematicEvent, type ResourceLane } from '../../utils/resource-hierarchy'
 import { TimelineSwimlanes, type TimeWindow } from '../timeline/TimelineSwimlanes'
 import { TimelineList } from '../timeline/TimelineList'
@@ -906,7 +906,7 @@ export function WorkloadView({
     const sveltosLink = sveltosHeaderLink(sveltos)
     if (sveltosLink) return sveltosLink
     const path = gitOpsRouteForResource(resource)
-    return path ? { path, label: 'Open in GitOps', target: undefined } : null
+    return path ? { path, label: 'Open in GitOps', target: sveltosDrawerTargetForResource(resource) ?? undefined } : null
   }, [resource, sveltos])
   const openHeaderGitOpsLink = useCallback(() => {
     if (!headerGitOpsLink) return

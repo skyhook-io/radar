@@ -87,3 +87,7 @@ export function useTheme() {
   }
   return context
 }
+
+export function useOptionalTheme(): Theme {
+  return useContext(ThemeContext)?.theme ?? 'dark'
+}

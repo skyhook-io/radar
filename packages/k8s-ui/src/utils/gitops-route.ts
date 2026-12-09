@@ -24,9 +24,11 @@ import {
   SVELTOS_CAPI_GROUP,
   SVELTOS_CLUSTER_GROUP,
   SVELTOS_CONFIG_GROUP,
-  sveltosClusterGitOpsPath,
-  sveltosProfileGitOpsPath,
+  resolveSveltosDetailPath,
+  sveltosTargetParam,
+  type SveltosDrawerDetailTarget,
 } from '../components/gitops/sveltos-display'
+import type { SveltosDetailRouteTarget } from '../components/gitops/sveltos-host-adapter'
 import type { Issue, IssueResourceRef } from '../components/issues/types'
 import type { GitOpsOwnerRef } from './gitops-owner'
 
@@ -147,21 +149,87 @@ function isSveltosProfileRef<T extends { group?: string; kind?: string; name?: s
   )
 }
 
+export function gitOpsDetailTargetForOwner(owner: GitOpsOwnerRef): SveltosDetailRouteTarget | null {
+  if (owner.tool === 'argocd' && !owner.namespace) {
+    return null
+  }
+  const group =
+    owner.tool === 'argocd'
+      ? 'argoproj.io'
+      : owner.tool === 'fluxcd'
+        ? (owner.kind === 'helmreleases'
+            ? 'helm.toolkit.fluxcd.io'
+            : 'kustomize.toolkit.fluxcd.io')
+        : SVELTOS_CONFIG_GROUP
+  return {
+    kind: owner.kind,
+    group,
+    namespace: owner.namespace || undefined,
+    name: owner.name,
+  }
+}
+
+export function gitOpsDetailTargetForResource(resource: GitOpsResource | null | undefined): SveltosDetailRouteTarget | null {
+  if (!resource) return null
+  const kind = resource.kind
+  const kindLower = kind?.toLowerCase()
+  const group = apiGroup(resource.apiVersion)
+  const ns = resource.metadata?.namespace ?? ''
+  const name = resource.metadata?.name ?? ''
+  if (!kind || !kindLower || !name) return null
+  const plural = portalPluralFor(kindLower, group, ns)
+  if (!plural) return null
+  return {
+    kind,
+    group: group || undefined,
+    namespace: ns || undefined,
+    name,
+  }
+}
+
+export function sveltosDrawerTargetForResource(resource: GitOpsResource | null | undefined): SveltosDrawerDetailTarget | null {
+  if (!resource) return null
+  const kindLower = resource.kind?.toLowerCase()
+  const group = apiGroup(resource.apiVersion)
+  const namespace = resource.metadata?.namespace ?? ''
+  const name = resource.metadata?.name ?? ''
+  if (!kindLower || !name) return null
+  if (group === SVELTOS_CONFIG_GROUP && (kindLower === 'clusterprofile' || kindLower === 'profile')) {
+    return {
+      group,
+      kind: kindLower === 'clusterprofile' ? 'ClusterProfile' : 'Profile',
+      namespace: namespace || undefined,
+      name,
+    }
+  }
+  if (group === SVELTOS_CLUSTER_GROUP && kindLower === 'sveltoscluster' && namespace) {
+    return {
+      group,
+      kind: 'SveltosCluster',
+      namespace,
+      name,
+    }
+  }
+  return null
+}
+
 /**
- * Resolves a Radar GitOps detail URL for a resource clicked inside a Sveltos
- * issue, pinning `?target=` when opening a profile for a specific cluster.
+ * Resolves a structured GitOps detail target for a resource clicked inside a
+ * Sveltos issue, pinning `target` when opening a profile for a specific cluster.
  */
-export function sveltosIssueGitOpsPath(
+export function sveltosIssueGitOpsTarget(
   ref: IssueResourceRef,
   issue?: Pick<Issue, 'group' | 'kind' | 'namespace' | 'name' | 'count' | 'diagnostic_context'>,
-): string | null {
+): SveltosDetailRouteTarget | null {
   if (issue && isSveltosProfileRef(issue)) {
     if (isSveltosTargetRef(ref)) {
-      return sveltosProfileGitOpsPath(issue.kind, issue.namespace, issue.name, {
-        kind: ref.kind,
-        namespace: ref.namespace,
-        name: ref.name,
-      })
+      return {
+        group: SVELTOS_CONFIG_GROUP,
+        kind: issue.kind,
+        namespace: issue.namespace || undefined,
+        name: issue.name,
+        target: sveltosTargetParam({ kind: ref.kind, namespace: ref.namespace, name: ref.name }),
+      }
     }
     const isSubject =
       (ref.group ?? '') === (issue.group ?? '') &&
@@ -172,28 +240,60 @@ export function sveltosIssueGitOpsPath(
       const targetFact = issue.diagnostic_context?.facts?.find(f => f.type === 'sveltos_affected_clusters')
       const targetRefs = targetFact?.refs?.filter(isSveltosTargetRef) ?? []
       const singleTarget = targetRefs.length === 1 && (issue.count ?? 0) <= 1 ? targetRefs[0] : undefined
-      return sveltosProfileGitOpsPath(
-        issue.kind,
-        issue.namespace,
-        issue.name,
-        singleTarget ? { kind: singleTarget.kind, namespace: singleTarget.namespace, name: singleTarget.name } : undefined,
-      )
+      return {
+        group: SVELTOS_CONFIG_GROUP,
+        kind: issue.kind,
+        namespace: issue.namespace || undefined,
+        name: issue.name,
+        target: singleTarget
+          ? sveltosTargetParam({ kind: singleTarget.kind, namespace: singleTarget.namespace, name: singleTarget.name })
+          : undefined,
+      }
     }
   }
   if (issue && isSveltosTargetRef(issue) && isSveltosProfileRef(ref)) {
-    return sveltosProfileGitOpsPath(ref.kind, ref.namespace, ref.name, {
-      kind: issue.kind,
-      namespace: issue.namespace,
-      name: issue.name,
-    })
+    return {
+      group: SVELTOS_CONFIG_GROUP,
+      kind: ref.kind,
+      namespace: ref.namespace || undefined,
+      name: ref.name,
+      target: sveltosTargetParam({ kind: issue.kind, namespace: issue.namespace, name: issue.name }),
+    }
   }
   if (ref.group === SVELTOS_CLUSTER_GROUP && ref.kind === 'SveltosCluster' && ref.namespace && ref.name) {
-    return sveltosClusterGitOpsPath({
+    return {
       group: ref.group,
       kind: ref.kind,
       namespace: ref.namespace,
       name: ref.name,
-    })
+    }
   }
   return null
+}
+
+/**
+ * Resolves a Radar GitOps detail URL for a resource clicked inside a Sveltos
+ * issue, pinning `?target=` when opening a profile for a specific cluster.
+ */
+export function sveltosIssueGitOpsPath(
+  ref: IssueResourceRef,
+  issue?: Pick<Issue, 'group' | 'kind' | 'namespace' | 'name' | 'count' | 'diagnostic_context'>,
+): string | null {
+  const detail = sveltosIssueGitOpsTarget(ref, issue)
+  if (!detail) return null
+  if (detail.kind === 'ClusterProfile' || detail.kind === 'Profile') {
+    const base = resolveSveltosDetailPath({
+      group: detail.group ?? SVELTOS_CONFIG_GROUP,
+      kind: detail.kind,
+      namespace: detail.namespace,
+      name: detail.name,
+    })
+    return detail.target ? `${base}&target=${encodeURIComponent(detail.target)}` : base
+  }
+  return resolveSveltosDetailPath({
+    group: detail.group ?? SVELTOS_CLUSTER_GROUP,
+    kind: detail.kind,
+    namespace: detail.namespace,
+    name: detail.name,
+  })
 }

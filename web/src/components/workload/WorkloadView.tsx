@@ -29,6 +29,7 @@ import {
   type ServingResourceDetail,
   type AuditFinding,
   dedupeResourceRefs,
+  gitOpsDetailTargetForOwner,
   gitOpsRouteForOwner,
   gitOpsOwnerFromRelationships,
   resolveSveltosDetailPath,
@@ -1110,6 +1111,15 @@ export function WorkloadView({
   const { resolveGitOpsDetailRoute, onHostNavigate } = useNavCustomization()
   const handleOpenGitOpsResource = useCallback(
     (ref: GitOpsOwnerRef) => {
+      if (resolveGitOpsDetailRoute) {
+        const target = gitOpsDetailTargetForOwner(ref)
+        if (target) {
+          const url = resolveGitOpsDetailRoute(target)
+          if (onHostNavigate) onHostNavigate(url)
+          else window.location.assign(url)
+          return
+        }
+      }
       const params = new URLSearchParams()
       const namespaces = searchParams.get('namespaces')
       if (namespaces) params.set('namespaces', namespaces)
@@ -1118,7 +1128,7 @@ export function WorkloadView({
         search: params.toString(),
       })
     },
-    [navigateRouter, searchParams],
+    [resolveGitOpsDetailRoute, onHostNavigate, navigateRouter, searchParams],
   )
   const handleNavigateGitOpsPath = useCallback(
     (path: string) => navigateRouter(withCrossViewParams(path, searchParams.toString())),

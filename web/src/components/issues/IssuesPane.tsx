@@ -25,7 +25,7 @@ import {
   type SchedulingBlockerSummary,
   type SummaryTone,
   formatRelativeAgeTime,
-  sveltosIssueGitOpsPath,
+  sveltosIssueGitOpsTarget,
 } from "@skyhook-io/k8s-ui";
 import { Tooltip } from "../ui/Tooltip";
 import { buildIssueAppIndex } from "@skyhook-io/k8s-ui/components/issues";
@@ -40,7 +40,7 @@ import { recordUsageEvent } from "../../api/usage-data";
 import { uncheckedSourceLines, uncheckedSubjectWhy } from "./uncheckedSources";
 import { UncheckedSourceHelp } from "./UncheckedSourceHelp";
 import { useClearLinkedIssue } from "../../utils/page-links";
-import { withCrossViewParams } from "../../utils/navigation";
+import { useGitOpsDetailNav } from '../gitops/gitops-navigation'
 import { useIssueExpansion, useIssueRowNotes } from "./useIssueExpansion";
 import {
   advanceVisit,
@@ -233,6 +233,7 @@ export function IssuesPane({
     : undefined, [canGroup, inventory, namespaces.length]);
   const { connection } = useConnection();
   const navigate = useNavigate();
+  const { navigateToDetail } = useGitOpsDetailNav();
   const location = useLocation();
   const cloudHints = useCloudHintsEnabled();
   const diagnose = useDiagnose();
@@ -369,9 +370,9 @@ export function IssuesPane({
 
   const onResourceClick = (ref: IssueResourceRef, issue?: Issue) => {
     recordUsageEvent({ type: "ui", name: "issue_action:open" });
-    const sveltosPath = sveltosIssueGitOpsPath(ref, issue);
-    if (sveltosPath) {
-      navigate(withCrossViewParams(sveltosPath, searchParams.toString()));
+    const sveltosTarget = sveltosIssueGitOpsTarget(ref, issue);
+    if (sveltosTarget) {
+      navigateToDetail(sveltosTarget);
       return;
     }
     onNavigateToResource({

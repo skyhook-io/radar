@@ -1,0 +1,211 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { describe, expect, it, vi } from 'vitest'
+import {
+  SVELTOS_CLUSTER_GROUP,
+  SVELTOS_CONFIG_GROUP,
+  type SveltosClusterDetail,
+  type SveltosClusterRef,
+} from './sveltos-display'
+import type { SveltosHostAdapter } from './sveltos-host-adapter'
+import { SveltosClusterDetailView } from './SveltosClusterDetailView'
+
+vi.mock('../ui/CodeViewer', () => ({
+  CodeViewer: ({ code }: { code: string }) => <pre data-testid="code-viewer">{code}</pre>,
+}))
+
+const targetRef: SveltosClusterRef = {
+  group: SVELTOS_CLUSTER_GROUP,
+  kind: 'SveltosCluster',
+  namespace: 'fleet',
+  name: 'prod-eks',
+}
+
+function makeClusterDetail(overrides: Partial<SveltosClusterDetail> = {}): SveltosClusterDetail {
+  return {
+    context: 'mgmt-us',
+    registration: {
+      ref: targetRef,
+      registered: true,
+      ready: true,
+      kubernetesVersion: 'v1.31.2',
+      labels: { env: 'prod', tier: 'critical' },
+      profileCount: 2,
+      delivery: {
+        scope: 'selectedTargets',
+        bucket: 'failed',
+        state: 'failed',
+        urgency: 'critical',
+        badgeLabel: 'Failed',
+        badgeSeverity: 'error',
+        breakdown: '1/2 delivered · 1 failed',
+        certainty: 'exact',
+        coverageStatus: 'complete',
+        counts: { total: 2, delivered: 1, failed: 1 },
+      },
+    },
+    profiles: [
+      {
+        kind: 'ClusterProfile',
+        namespace: '',
+        name: 'podinfo',
+        state: 'failed',
+        reason: 'Helm upgrade failed',
+        summaryRef: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterSummary', namespace: 'fleet', name: 'podinfo-prod-eks' },
+      },
+      {
+        kind: 'Profile',
+        namespace: 'fleet',
+        name: 'team-a',
+        state: 'delivered',
+      },
+    ],
+    profilesTotal: 2,
+    coverage: {},
+    ...overrides,
+  }
+}
+
+function makeAdapter(overrides: Partial<SveltosHostAdapter> = {}): SveltosHostAdapter {
+  return {
+    backHref: '/gitops',
+    onNavigateBack: vi.fn(),
+    clustersBackHref: '/gitops?view=clusters',
+    onNavigateClustersBack: vi.fn(),
+    resolveResourceLink: vi.fn((resource) => ({
+      href: `/c/spoke-1/resources/${resource.kind}/${resource.namespace ?? '_'}/${resource.name}`,
+      onClick: vi.fn(),
+    })),
+    resolveChartLink: vi.fn((chart) => ({
+      href: `/c/spoke-1/helm/${chart.releaseNamespace}/${chart.releaseName}`,
+      onClick: vi.fn(),
+    })),
+    resolveDetailLink: vi.fn((target) => ({
+      href: `/gitops/detail/mgmt-us/${target.kind}/${target.namespace || '_'}/${target.name}${target.target ? `?target=${target.target}` : ''}`,
+      onClick: vi.fn((e) => e.preventDefault()),
+    })),
+    onOpenResource: vi.fn(),
+    loadRawYaml: vi.fn((enabled) => ({
+      data: enabled ? { kind: 'SveltosCluster', metadata: { namespace: 'fleet', name: 'prod-eks' } } : undefined,
+    })),
+    useClusterApplied: vi.fn((enabled) => ({
+      support: 'supported' as const,
+      data: enabled
+        ? {
+            ...makeClusterDetail(),
+            applied: [
+              {
+                kind: 'ClusterProfile' as const,
+                namespace: '',
+                name: 'podinfo',
+                state: 'recorded' as const,
+                resources: [{ group: 'apps', kind: 'Deployment', namespace: 'edge', name: 'podinfo', deploymentType: 'Remote' as const }],
+                charts: [{ releaseNamespace: 'edge', releaseName: 'podinfo', chartVersion: '6.7.0' }],
+              },
+              {
+                kind: 'Profile' as const,
+                namespace: 'fleet',
+                name: 'empty-prof',
+                state: 'recorded' as const,
+                resources: [],
+                charts: [],
+              },
+            ],
+          }
+        : undefined,
+    })),
+    targetingAdapter: {
+      useExplainTarget: vi.fn(() => ({
+        support: 'supported' as const,
+        explanation: {
+          ref: targetRef,
+          verdict: 'match' as const,
+          recorded: 'match' as const,
+          reason: 'Matched env=prod',
+          checks: [],
+        },
+      })),
+      useClusterNonTargeting: vi.fn(() => ({
+        support: 'supported' as const,
+        loaded: true,
+        total: 1,
+        items: [{
+          kind: 'ClusterProfile' as const,
+          namespace: '',
+          name: 'staging-only',
+          explanation: {
+            ref: targetRef,
+            verdict: 'no-match' as const,
+            recorded: 'no-match' as const,
+            reason: 'Label env=staging did not match',
+            checks: [],
+          },
+        }],
+      })),
+    },
+    ...overrides,
+  }
+}
+
+describe('SveltosClusterDetailView', () => {
+  it('renders header, breadcrumbs, glance strip, profile links, Applied tab links, Non-targeting panel, and lazy YAML via SveltosHostAdapter', async () => {
+    const detail = makeClusterDetail()
+    const adapter = makeAdapter({
+      contextChip: <span data-testid="ctx-chip">Management cluster mgmt-us</span>,
+    })
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const root = createRoot(host)
+
+    try {
+      await act(async () => {
+        root.render(
+          <SveltosClusterDetailView
+            target={targetRef}
+            detail={detail}
+            adapter={adapter}
+          />,
+        )
+      })
+
+      expect(host.querySelector('[data-testid="ctx-chip"]')?.textContent).toBe('Management cluster mgmt-us')
+      expect(host.textContent).toContain('fleet/prod-eks')
+      expect(host.textContent).toContain('v1.31.2')
+      expect(host.textContent).toContain('1/2 delivered · 1 failed')
+      expect(host.querySelector('a[href="/gitops/detail/mgmt-us/ClusterProfile/_/podinfo?target=fleet/prod-eks"]')).not.toBeNull()
+
+      // Open "Not targeting this cluster" panel.
+      const nonTargetingBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Not targeting this cluster'))!
+      await act(async () => {
+        nonTargetingBtn.click()
+      })
+      expect(host.textContent).toContain('staging-only')
+      expect(host.textContent).toContain('Label env=staging did not match')
+
+      // Switch to Applied tab and verify profile links + resource/chart links route through adapter.
+      const appliedTab = [...host.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].find(b => b.textContent?.includes('Applied'))!
+      await act(async () => {
+        appliedTab.click()
+      })
+      expect(host.querySelector('a[href="/c/spoke-1/resources/Deployment/edge/podinfo"]')).not.toBeNull()
+      expect(host.querySelector('a[href="/c/spoke-1/helm/edge/podinfo"]')).not.toBeNull()
+      expect(host.querySelector('a[href="/gitops/detail/mgmt-us/Profile/fleet/empty-prof?target=fleet/prod-eks"]')).not.toBeNull()
+
+      // Switch to YAML tab and verify lazy loadRawYaml.
+      const yamlTab = [...host.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].find(b => b.textContent?.includes('YAML'))!
+      await act(async () => {
+        yamlTab.click()
+      })
+      expect(adapter.loadRawYaml).toHaveBeenLastCalledWith(true)
+      expect(host.querySelector('[data-testid="code-viewer"]')?.textContent).toContain('SveltosCluster')
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      host.remove()
+    }
+  })
+})

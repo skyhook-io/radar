@@ -1,6 +1,6 @@
 import type { ResourceCoverage } from '@skyhook-io/k8s-ui'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import yaml from 'yaml'
 import { hasHealthSettingsHint } from '@skyhook-io/k8s-ui/components/gitops/GitOpsHealthSourceNotice'
@@ -48,6 +48,7 @@ import {
   SVELTOS_CAPI_GROUP,
   SveltosClusterFilterFacets,
   SveltosClusterTable,
+  SveltosHostLinkElement,
   buildSveltosClusterSummaryTiles,
   parseArgoRollbackID,
   radarUpgradeNoteText,
@@ -80,7 +81,7 @@ import {
   sveltosOverviewToPauseData,
   type ReviewedSveltosProfile,
 } from './SveltosProfilePause'
-import { gitOpsDetailPath, sveltosClusterLocation } from './gitops-navigation'
+import { gitOpsDetailPath, useGitOpsDetailNav } from './gitops-navigation'
 import { useDestinationCluster } from './useDestinationCluster'
 import { destinationToast } from './destination-toast'
 
@@ -187,6 +188,7 @@ export function GitOpsView({ namespaces, onOpenResource, onClearNamespaces, onOp
 function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string[]; onClearNamespaces?: () => void }) {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
+  const { detailLink, navigateToDetail } = useGitOpsDetailNav()
   const mode = searchParams.get('view') === 'clusters' ? 'clusters' : 'applications'
   const { connection } = useConnection()
   const namespacesParam = namespaces.join(',')
@@ -623,11 +625,16 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
             searchInputRef={searchInputRef}
             onClearNamespaces={namespaces.length > 0 ? onClearNamespaces : undefined}
             renderCluster={({ ref }) => (
-              <Link className="text-accent-text hover:underline" to={sveltosClusterLocation(ref, searchParams)}>
+              <SveltosHostLinkElement
+                link={detailLink({ kind: ref.kind, group: ref.group, namespace: ref.namespace, name: ref.name })}
+                className="text-accent-text hover:underline"
+              >
                 {ref.namespace}/{ref.name}
-              </Link>
+              </SveltosHostLinkElement>
             )}
-            onOpenCluster={({ ref }) => navigate(sveltosClusterLocation(ref, searchParams))}
+            onOpenCluster={({ ref }) =>
+              navigateToDetail({ kind: ref.kind, group: ref.group, namespace: ref.namespace, name: ref.name })
+            }
           />,
         } : undefined}
         counts={countsQuery.data?.counts ?? {}}
@@ -642,6 +649,15 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
           />
         }
         onRowClick={(row) => {
+          if (row.tool === 'sveltos') {
+            navigateToDetail({
+              kind: row.kind,
+              group: row.group,
+              namespace: row.namespace || undefined,
+              name: row.name,
+            })
+            return
+          }
           const ns = row.namespace || '_'
           const params = new URLSearchParams()
           params.set('apiGroup', row.group)

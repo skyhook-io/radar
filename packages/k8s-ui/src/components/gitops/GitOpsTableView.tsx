@@ -1217,7 +1217,7 @@ function GitOpsFilterSidebar({
         )}
 
         {mode === 'clusters' ? clusterFilters : <>
-        {(hasMultiTargetRows || toolCounts.size > 1 || toolFilters.size > 0) && (
+        {(hasMultiTargetRows || toolFilters.size > 0) && (
           <GitOpsFilterSection icon={Layers} title="Tool">
             {Object.entries(GITOPS_TOOL_LABELS).filter(([tool]) => toolCounts.has(tool) || toolFilters.has(tool)).map(([tool, label]) => (
               <GitOpsFacetButton key={tool} label={label} count={toolCounts.get(tool) ?? 0} active={toolFilters.has(tool)} onClick={() => onToggleTool(tool)} />
@@ -2323,10 +2323,12 @@ function healthRank(row: GitOpsRow): number {
 function urgencyRank(row: GitOpsRow): number {
   if (row.terminating || row.delivery?.urgency === 'critical' || row.delivery?.rolloutHalted) return 0
   if (row.workloadHealth) {
-    const tone = mapHealthToTone(row.workloadHealth.level)
-    if (tone === 'unhealthy') return 0
-    if (tone === 'alert') return 1
-    if (tone === 'degraded') return 2
+    if (row.workloadHealth.level !== 'progressing') {
+      const tone = mapHealthToTone(row.workloadHealth.level)
+      if (tone === 'unhealthy') return 0
+      if (tone === 'alert') return 1
+      if (tone === 'degraded') return 2
+    }
   } else if (row.health === 'Degraded' || row.health === 'Missing') {
     return 0
   }
@@ -2352,14 +2354,15 @@ function modeLabel(mode: GitOpsMode) {
 function statusStripe(row: GitOpsRow) {
   if (row.terminating) return 'bg-orange-500'
   if (row.delivery) {
-    const whTone = row.workloadHealth ? mapHealthToTone(row.workloadHealth.level) : undefined
+    const whLevel = row.workloadHealth?.level
+    const whTone = whLevel && whLevel !== 'progressing' ? mapHealthToTone(whLevel) : undefined
     if (row.delivery.rolloutHalted || row.delivery.badgeSeverity === 'error' || whTone === 'unhealthy') return 'bg-semantic-error'
     if (row.delivery.bucket === 'paused' || row.suspended) return 'bg-sky-500'
     if (whTone === 'alert') return 'bg-orange-500'
     if (row.delivery.badgeSeverity === 'warning' || (row.delivery.driftTargets ?? 0) > 0 || whTone === 'degraded') return 'bg-amber-500'
-    if (row.delivery.badgeSeverity === 'info' || whTone === 'neutral') return 'bg-sky-500'
+    if (row.delivery.badgeSeverity === 'info' || whLevel === 'progressing' || whTone === 'neutral') return 'bg-sky-500'
     if (row.delivery.badgeSeverity === 'success') {
-      if (!whTone || whTone === 'healthy') return 'bg-emerald-500'
+      if (!whLevel || whTone === 'healthy') return 'bg-emerald-500'
       return 'bg-theme-text-tertiary'
     }
     return 'bg-theme-text-tertiary'
