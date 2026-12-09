@@ -110,6 +110,66 @@ it('keeps the last readings but says so when a refresh fails', async () => {
   }
 })
 
+const availableBody = (sampleAgeSeconds = 5) => ({
+  status: 'available', target: { scope: 'workload', kind: 'Deployment', namespace: 'ml', name: 'trainer' }, schema: 'v4.10',
+  evaluatedAt: 1_700_000_000, physicalDeviceCount: 1, logicalDeviceCount: 1, pods: 1,
+  devices: [{
+    node: 'n1', gpu: '0', sharingMode: 'exclusive', readingScope: 'pod', provenance: 'uid_verified',
+    pod: { namespace: 'ml', name: 'trainer-0', uid: 'u' }, computePercent: 41, computeMetricFamily: 'gr_engine_util_ratio',
+    lastSampleTimestamp: 1_700_000_000, sampleAgeSeconds, fresh: true, sampleCount: 1,
+  }],
+})
+const queryFailedBody = {
+  status: 'query_failed', reason: 'Prometheus query timed out', error: 'Prometheus query timed out',
+  target: { scope: 'workload', kind: 'Deployment', namespace: 'ml', name: 'trainer' }, schema: 'none',
+  evaluatedAt: 1_700_000_030, physicalDeviceCount: 0, logicalDeviceCount: 0, devices: [],
+}
+
+it.each([200, 502])('a query_failed answer (HTTP %i) keeps the last readings under the refresh notice', async (status) => {
+  let fail = false
+  const m = await mount('supported', gpuDeployment, () => (fail ? json(queryFailedBody, status) : json(availableBody())))
+  try {
+    await vi.waitFor(() => expect(m.host.textContent).toContain('41%'))
+    fail = true
+    await act(async () => { await m.client.refetchQueries({ queryKey: ['gpu-telemetry'] }) })
+    await vi.waitFor(() => expect(m.host.textContent).toContain('Last refresh failed: Prometheus query timed out'))
+    expect(m.host.textContent).toContain('41%')
+  } finally {
+    m.unmount()
+  }
+})
+
+it('a query_failed first answer names the failure', async () => {
+  const m = await mount('supported', gpuDeployment, () => json(queryFailedBody))
+  try {
+    await vi.waitFor(() => expect(m.host.textContent).toContain('GPU metrics could not be read'), { timeout: 3000 })
+    expect(m.host.textContent).toContain('Prometheus query timed out')
+  } finally {
+    m.unmount()
+  }
+})
+
+it('a fresh reading turns stale as time passes without a new answer', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+  let answered = false
+  // Later polls never answer, as when the tab is offline.
+  const m = await mount('supported', gpuDeployment, () => {
+    if (answered) return new Promise<Response>(() => {}) as unknown as Response
+    answered = true
+    return json(availableBody(280))
+  })
+  try {
+    await vi.waitFor(() => expect(m.host.textContent).toContain('41%'))
+    expect(m.host.textContent).not.toContain('stale')
+    await act(async () => { vi.advanceTimersByTime(60_000) })
+    expect(m.host.textContent).toContain('stale · 5m ago')
+    expect(m.host.textContent).toContain('41%')
+  } finally {
+    vi.useRealTimers()
+    m.unmount()
+  }
+})
+
 it('renders exactly the returned MIG slices across refreshes', async () => {
   const slice = (gpu: string, ci: string) => ({
     node: 'n1', gpu, uuid: `GPU-${gpu}`, migInstanceId: '1', migComputeInstanceId: ci, migProfile: '1g.5gb',

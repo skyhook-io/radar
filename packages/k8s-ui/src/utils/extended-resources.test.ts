@@ -286,5 +286,15 @@ describe('workloadRequestsDcgmGpu', () => {
     expect(workloadRequestsDcgmGpu({ kind: 'Deployment', spec: { template: template({ requests: { cpu: '1' } }) } })).toBe(false)
     expect(workloadRequestsDcgmGpu({ kind: 'Pod', ...template({ limits: { 'nvidia.com/gpu': '0' } }) })).toBe(false)
     expect(workloadRequestsDcgmGpu({ kind: 'Pod', ...template({ limits: { 'aws.amazon.com/neuron': '1' } }) })).toBe(false)
+    expect(workloadRequestsDcgmGpu({ kind: 'Pod', ...template({ limits: { 'metax-tech.com/gpu': '1' } }) })).toBe(false)
+    expect(workloadRequestsDcgmGpu({ kind: 'Pod', ...template({ limits: { 'example.com/gpu.shared': '1' } }) })).toBe(false)
+  })
+  it('accepts built-in kinds only, so a CRD reusing a Kind name never qualifies', () => {
+    const gpu = { template: template({ limits: { 'nvidia.com/gpu': '1' } }) }
+    expect(workloadRequestsDcgmGpu({ apiVersion: 'apps/v1', kind: 'Deployment', spec: gpu })).toBe(true)
+    expect(workloadRequestsDcgmGpu({ apiVersion: 'v1', kind: 'Pod', ...template({ limits: { 'nvidia.com/gpu': '1' } }) })).toBe(true)
+    expect(workloadRequestsDcgmGpu({ apiVersion: 'example.com/v1', kind: 'Deployment', spec: gpu })).toBe(false)
+    expect(workloadRequestsDcgmGpu({ apiVersion: 'example.com/v1', kind: 'Pod', ...template({ limits: { 'nvidia.com/gpu': '1' } }) })).toBe(false)
+    expect(workloadRequestsDcgmGpu({ apiVersion: 'ray.io/v1', kind: 'RayJob', spec: gpu })).toBe(false)
   })
 })

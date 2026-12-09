@@ -68,7 +68,7 @@ export function NodeRenderer({ data, relationships, expanded }: NodeRendererProp
       allocatedUnsupported={allocatedQuery.unsupported}
       allocatedUpgrade={allocatedQuery.upgrade ?? undefined}
       gpuTelemetry={hasDcgmGpus && gpuQuery.supported
-        ? { data: gpuQuery.data, loading: gpuQuery.isLoading, error: gpuQuery.error?.message, refreshNotice: <RefreshFailedNotice queries={[gpuQuery]} /> }
+        ? { data: gpuQuery.data, loading: gpuQuery.isLoading, error: gpuQuery.error?.message, refreshNotice: <RefreshFailedNotice queries={[gpuQuery]} />, updatedAt: gpuQuery.dataUpdatedAt }
         : undefined}
     />
   )

@@ -3,6 +3,7 @@ import { Badge } from '../ui/Badge'
 import { ClusterScopeNote } from '../ui/ClusterScopeNote'
 import { isClusterScopeWithheld } from '../../types/cluster-scope'
 import { formatMemoryBytes } from '../../utils/format'
+import { useNow } from '../../hooks/useNow'
 import type { GPUDeviceTelemetry, GPUPodRef, GPUTelemetryResponse } from '../../types/gpu-telemetry'
 
 export interface GPUTelemetryInput {
@@ -11,7 +12,12 @@ export interface GPUTelemetryInput {
   error?: string
   /** Shown above the last good answer when a later refresh failed. */
   refreshNotice?: ReactNode
+  /** When the answer arrived (ms since epoch), so readings keep ageing while no new answer comes. */
+  updatedAt?: number
 }
+
+// The engine's fresh limit (gpuMaxFreshSampleAge).
+const MAX_FRESH_SAMPLE_AGE_SECONDS = 300
 
 const STATE_TITLES: Record<string, string> = {
   prometheus_unavailable: 'GPU metrics need Prometheus',
@@ -65,6 +71,18 @@ function deviceName(device: GPUDeviceTelemetry): string {
 
 function deviceKey(device: GPUDeviceTelemetry): string {
   return [device.node, device.uuid ?? device.gpu ?? device.device, device.migInstanceId, device.migComputeInstanceId].join('/')
+}
+
+// sampleAgeSeconds and fresh describe the answer when the server evaluated
+// it; add the time since it arrived so a paused poll cannot keep a reading fresh.
+function useAgedDevices(input: GPUTelemetryInput): GPUDeviceTelemetry[] {
+  const devices = input.data?.status === 'available' ? input.data.devices : []
+  const now = useNow(devices.length > 0 && input.updatedAt != null, 15_000)
+  const elapsed = input.updatedAt ? Math.max(0, (now - input.updatedAt) / 1000) : 0
+  return devices.map((device) => {
+    const sampleAgeSeconds = device.sampleAgeSeconds + elapsed
+    return { ...device, sampleAgeSeconds, fresh: device.fresh && sampleAgeSeconds <= MAX_FRESH_SAMPLE_AGE_SECONDS }
+  })
 }
 
 function podLabel(pod: GPUPodRef): string {
@@ -191,6 +209,7 @@ function SourceLine() {
 /** Node detail: one row per observed GPU or MIG slice. */
 export function NodeGPUTelemetryStrip({ input }: { input: GPUTelemetryInput }) {
   const data = input.data
+  const devices = useAgedDevices(input)
   if (data?.status !== 'available') {
     return (
       <div className="space-y-2">
@@ -203,7 +222,7 @@ export function NodeGPUTelemetryStrip({ input }: { input: GPUTelemetryInput }) {
   return (
     <div className="space-y-2">
       {input.refreshNotice}
-      {data.devices.map((device) => (
+      {devices.map((device) => (
         <div key={deviceKey(device)} className="card-inner" data-gpu-device={device.gpu}>
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <span className="font-semibold text-theme-text-primary">{deviceName(device)}</span>
@@ -224,6 +243,7 @@ export function NodeGPUTelemetryStrip({ input }: { input: GPUTelemetryInput }) {
 /** Workload Metrics tab: per-Pod readings on exclusive GPUs, a device-scope notice on shared ones. */
 export function WorkloadGPUTelemetryStrip({ input }: { input: GPUTelemetryInput }) {
   const data = input.data
+  const devices = useAgedDevices(input)
   if (data?.status !== 'available') {
     const noPods = data?.status === 'no_series_for_target' && data.pods === 0
     return (
@@ -236,8 +256,8 @@ export function WorkloadGPUTelemetryStrip({ input }: { input: GPUTelemetryInput 
       </div>
     )
   }
-  const podDevices = data.devices.filter((device) => device.readingScope === 'pod' && device.pod)
-  const sharedDevices = data.devices.filter((device) => !(device.readingScope === 'pod' && device.pod))
+  const podDevices = devices.filter((device) => device.readingScope === 'pod' && device.pod)
+  const sharedDevices = devices.filter((device) => !(device.readingScope === 'pod' && device.pod))
   return (
     <div className="space-y-2">
       {input.refreshNotice}

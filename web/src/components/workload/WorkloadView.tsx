@@ -743,6 +743,7 @@ export function WorkloadView({
   // Substrate's node charts are asked of Prometheus only on a cluster that serves it.
   const { data: apiResources } = useAPIResources()
   const servesSubstrate = isNode && apiResources?.some(r => r.group === SUBSTRATE_GROUP && r.name === 'workerpools') === true
+  const { support: gpuTelemetrySupport } = useRadarFeature('gpuTelemetry')
   const batchKind = pluralToKind(apiKind)
   const batchExecution = supportsBatchExecution(batchKind, apiKind, effectiveGroup, resource?.apiVersion)
   const batchRunsQuery = useWorkloadRuns(apiKind, namespace, name, expanded && batchExecution, {
@@ -1559,7 +1560,7 @@ export function WorkloadView({
               name={n}
               resource={resource}
               expanded={expanded}
-              fill={!(isNode && servesSubstrate) && !workloadRequestsDcgmGpu(resource)}
+              fill={!(isNode && servesSubstrate) && !(gpuTelemetrySupport === 'supported' && workloadRequestsDcgmGpu(resource))}
             />
             {isNode && servesSubstrate && <div className="pt-4"><SubstrateHealthCharts target={{ kind: 'node', name: n }} collapsible={!expanded} /></div>}
           </>
@@ -2567,7 +2568,7 @@ export function MetricsTabContent({
       </div>
     )
   }
-  if (!fill) return <PrometheusChartsGrid {...workload} resource={resource} fill={false} />
+  if (!fill) return <>{setupHint}<PrometheusChartsGrid {...workload} resource={resource} fill={false} /></>
   return (
     <div className="flex flex-col h-full">
       {setupHint}

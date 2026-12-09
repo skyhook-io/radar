@@ -257,14 +257,24 @@ export function hasAcceleratorCapacity(capacity: any, allocatable: any): boolean
   return getExtendedCapacityRows(capacity, allocatable).some((row) => row.isAccelerator)
 }
 
-// GPU keys DCGM Exporter can measure: every GPU key except the AMD and Intel families.
+// GPU keys DCGM Exporter can measure: NVIDIA's own families and Volcano's
+// NVIDIA vGPU. Other vendors' GPUs have no DCGM metrics.
 export function isDcgmGpuKey(key: string): boolean {
-  return isGpuResourceKey(key) && !key.startsWith('amd.com/') && !key.startsWith('gpu.intel.com/')
+  return isGpuResourceKey(key) && (key.startsWith('nvidia.com/') || key.startsWith('volcano.sh/vgpu'))
+}
+
+const BUILTIN_WORKLOAD_GROUPS: Record<string, string> = {
+  Pod: '', Deployment: 'apps', StatefulSet: 'apps', DaemonSet: 'apps', ReplicaSet: 'apps', Job: 'batch', CronJob: 'batch',
 }
 
 // Whether a Pod or a workload's Pod template asks for a GPU DCGM Exporter
-// can measure, fractional and shared keys included.
+// can measure, fractional and shared keys included. The telemetry route reads
+// only built-in kinds, so a CRD reusing one of their Kind names never qualifies.
 export function workloadRequestsDcgmGpu(resource: any): boolean {
+  const group = BUILTIN_WORKLOAD_GROUPS[resource?.kind]
+  if (group === undefined) return false
+  const apiVersion = resource?.apiVersion
+  if (typeof apiVersion === 'string' && (apiVersion.includes('/') ? apiVersion.slice(0, apiVersion.lastIndexOf('/')) : '') !== group) return false
   const spec = resource?.kind === 'Pod'
     ? resource.spec
     : resource?.kind === 'CronJob'

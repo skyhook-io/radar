@@ -323,15 +323,18 @@ export function useGPUWorkloads(
 
 // access_denied (403) and some query_failed (502/503) answers arrive as error
 // statuses whose body is still the telemetry contract, so the strip can name them.
+// query_failed (also sent as 200) says nothing about the GPUs, so it is an error:
+// the last good readings stay on screen under the failed-refresh notice.
 async function fetchGPUTelemetry(path: string, signal: AbortSignal, base: string): Promise<GPUTelemetryResponse> {
+  let body: GPUTelemetryResponse
   try {
-    return await fetchJSON<GPUTelemetryResponse>(path, signal, base)
+    body = await fetchJSON<GPUTelemetryResponse>(path, signal, base)
   } catch (err) {
-    if (err instanceof ApiError && typeof err.data?.status === 'string' && Array.isArray(err.data.devices)) {
-      return err.data as unknown as GPUTelemetryResponse
-    }
-    throw err
+    if (!(err instanceof ApiError && typeof err.data?.status === 'string' && Array.isArray(err.data.devices))) throw err
+    body = err.data as unknown as GPUTelemetryResponse
   }
+  if (body.status === 'query_failed') throw new Error(body.reason || body.error || 'GPU metrics could not be read')
+  return body
 }
 
 function useGPUTelemetry(path: string, enabled: boolean) {

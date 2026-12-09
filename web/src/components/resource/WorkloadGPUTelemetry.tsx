@@ -15,7 +15,7 @@ export function WorkloadGPUTelemetry({ kind, namespace, name, resource }: {
   return (
     <section aria-label="GPU utilization" className="mb-4 space-y-2">
       <h3 className="text-[11px] font-semibold uppercase tracking-wider text-theme-text-tertiary">GPU utilization</h3>
-      <WorkloadGPUTelemetryStrip input={{ data: query.data, loading: query.isLoading, error: query.error?.message, refreshNotice: <RefreshFailedNotice queries={[query]} /> }} />
+      <WorkloadGPUTelemetryStrip input={{ data: query.data, loading: query.isLoading, error: query.error?.message, refreshNotice: <RefreshFailedNotice queries={[query]} />, updatedAt: query.dataUpdatedAt }} />
     </section>
   )
 }
