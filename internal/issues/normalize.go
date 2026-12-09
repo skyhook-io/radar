@@ -244,7 +244,6 @@ func fromProblem(p k8s.Detection, now time.Time, source Source) Issue {
 		if ctx := karpenterPoolProvisioningContext(p.KarpenterPoolProvisioning); ctx != nil {
 			iss.DiagnosticContext = ctx
 		}
-		iss.KarpenterSchedulingKey = karpenterPoolProvisioningKey(p.KarpenterPoolProvisioning)
 	}
 	if p.KarpenterPinnedPool != nil && reason == p.Reason {
 		if ctx := karpenterPinnedPoolContext(p.KarpenterPinnedPool); ctx != nil {
@@ -376,102 +375,48 @@ func karpenterPoolProvisioningContext(prov *k8s.KarpenterPoolProvisioning) *issu
 }
 
 func karpenterPinnedPoolContext(diag *k8s.KarpenterPinnedPoolDiagnosis) *issuesapi.DiagnosticContext {
-	if diag == nil || len(diag.Pools) == 0 {
+	if diag == nil || diag.PoolName == "" {
 		return nil
 	}
-	refs := make([]Ref, 0, min(len(diag.Pools), maxDiagnosticRefs))
-	for _, p := range diag.Pools[:min(len(diag.Pools), maxDiagnosticRefs)] {
-		refs = append(refs, Ref{Group: karpenter.Group, Kind: karpenter.NodePoolKind, Name: p.PoolName})
-	}
-	shownNames := min(len(diag.Pools), 3)
-	quoted := make([]string, 0, shownNames)
-	for _, p := range diag.Pools[:shownNames] {
-		quoted = append(quoted, fmt.Sprintf("%q", p.PoolName))
-	}
-	poolsText := strings.Join(quoted, ", ")
-	if len(diag.Pools) > shownNames {
-		poolsText += fmt.Sprintf(" (+%d more)", len(diag.Pools)-shownNames)
-	}
-
 	var message string
 	switch diag.Kind {
 	case capacitymodel.PinnedNodePoolNotReady:
-		if len(diag.Pools) == 1 {
-			p := diag.Pools[0]
-			detail := k8s.FormatPinnedPoolReadyDetail(p)
-			if detail != "" {
-				message = fmt.Sprintf("Pod targets NodePool %q, which is NotReady (%s).", p.PoolName, detail)
-			} else {
-				message = fmt.Sprintf("Pod targets NodePool %q, which is NotReady.", p.PoolName)
-			}
+		if detail := k8s.FormatPinnedPoolReadyDetail(diag, false); detail != "" {
+			message = fmt.Sprintf("Pod targets NodePool %q, which is NotReady (%s).", diag.PoolName, detail)
 		} else {
-			message = fmt.Sprintf("Pod targets NodePools (%s), which are all NotReady.", poolsText)
+			message = fmt.Sprintf("Pod targets NodePool %q, which is NotReady.", diag.PoolName)
 		}
 	case capacitymodel.PinnedNodePoolUntoleratedTaint:
-		taints := diag.Pools[0].UntoleratedTaints
 		taintWord := "taint"
-		if len(taints) > 1 {
+		if len(diag.UntoleratedTaints) > 1 {
 			taintWord = "taints"
 		}
-		taintsText := k8s.FormatOperatorTaints(taints, 3)
-		if len(diag.Pools) == 1 {
-			message = fmt.Sprintf("Pod targets Ready NodePool %q, which requires tolerating %s %s.", diag.Pools[0].PoolName, taintWord, taintsText)
-		} else {
-			message = fmt.Sprintf("Pod targets Ready NodePools (%s), which require tolerating %s %s.", poolsText, taintWord, taintsText)
-		}
+		message = fmt.Sprintf("Pod targets Ready NodePool %q, which requires tolerating %s %s.", diag.PoolName, taintWord, k8s.FormatOperatorTaints(diag.UntoleratedTaints, 3))
 	default:
 		return nil
 	}
-
 	return &issuesapi.DiagnosticContext{
 		Role: issuesapi.DiagnosticRoleContext,
 		Facts: []issuesapi.DiagnosticFact{{
 			Type:    factKarpenterPinnedPool,
 			Message: message,
-			Refs:    refs,
+			Refs:    []Ref{{Group: karpenter.Group, Kind: karpenter.NodePoolKind, Name: diag.PoolName}},
 		}},
 	}
 }
 
-func karpenterPoolProvisioningKey(prov *k8s.KarpenterPoolProvisioning) string {
-	if prov == nil || len(prov.Pools) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	b.WriteString("prov:")
-	for _, pool := range prov.Pools {
-		b.WriteString(pool)
-		b.WriteByte('\x1f')
-	}
-	for _, f := range prov.LaunchFailures {
-		fmt.Fprintf(&b, "|%s:%d:%d:%s:%s", f.PoolName, f.LaunchFailures, f.BlockedProvisions, f.FormatReasons(0), f.LatestMessage)
-	}
-	return b.String()
-}
-
 func karpenterPinnedPoolKey(diag *k8s.KarpenterPinnedPoolDiagnosis) string {
-	if diag == nil || len(diag.Pools) == 0 {
+	if diag == nil || diag.PoolName == "" {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("pinned:")
-	b.WriteString(string(diag.Kind))
-	for _, p := range diag.Pools {
-		b.WriteByte('\x1e')
-		b.WriteString(p.PoolName)
-		b.WriteByte('\x1f')
-		b.WriteString(p.ReadyConditionType)
-		b.WriteByte('\x1f')
-		b.WriteString(p.ReadyReason)
-		b.WriteByte('\x1f')
-		b.WriteString(p.ReadyMessage)
-		if p.NodeClassRef != nil {
-			fmt.Fprintf(&b, "\x1f%s/%s/%s", p.NodeClassRef.Group, p.NodeClassRef.Kind, p.NodeClassRef.Name)
-		}
-		for _, t := range p.UntoleratedTaints {
-			b.WriteByte('\x1d')
-			b.WriteString(t.ToString())
-		}
+	fmt.Fprintf(&b, "pinned:%s\x1f%s\x1f%s\x1f%s\x1f%s", diag.Kind, diag.PoolName, diag.ReadyConditionType, diag.ReadyReason, diag.ReadyMessage)
+	if diag.NodeClassRef != nil {
+		fmt.Fprintf(&b, "\x1f%s/%s/%s", diag.NodeClassRef.Group, diag.NodeClassRef.Kind, diag.NodeClassRef.Name)
+	}
+	for _, t := range diag.UntoleratedTaints {
+		b.WriteByte('\x1d')
+		b.WriteString(t.ToString())
 	}
 	return b.String()
 }

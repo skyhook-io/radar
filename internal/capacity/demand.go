@@ -401,9 +401,11 @@ const (
 	PinnedNodePoolUntoleratedTaint PinnedNodePoolBlockerKind = "untolerated_taint"
 )
 
-// PinnedNodePoolBlocker captures the NodePool-owned facts for a single pinned
-// pool that cannot provision for a pod.
-type PinnedNodePoolBlocker struct {
+// PinnedNodePoolDiagnosis holds a verified single-pool blocker derived
+// strictly from the live NodePool object so list-NodePools RBAC covers every
+// fact used.
+type PinnedNodePoolDiagnosis struct {
+	Kind               PinnedNodePoolBlockerKind
 	PoolName           string
 	ReadyConditionType string
 	ReadyReason        string
@@ -412,27 +414,13 @@ type PinnedNodePoolBlocker struct {
 	UntoleratedTaints  []corev1.Taint
 }
 
-// PinnedNodePoolDiagnosis holds a verified pinned-pool blocker across all
-// explicitly pinned Karpenter NodePools. Every field is derived strictly from
-// the live NodePool objects so list-NodePools RBAC covers every fact used.
-type PinnedNodePoolDiagnosis struct {
-	Kind  PinnedNodePoolBlockerKind
-	Pools []PinnedNodePoolBlocker
-}
-
-// DiagnosePinnedNodePools checks whether an unschedulable non-DaemonSet,
-// non-mirror Pod explicitly pins one or more existing Karpenter NodePools (via
-// spec.nodeSelector or required nodeAffinity on karpenter.sh/nodepool) that
-// failed to match as Ready because every pinned pool is NotReady, or every
-// pinned pool is Ready and satisfies all other declared constraints but rejects
-// the Pod on the same permanent taint(s).
-//
-// Startup taints (spec.template.spec.startupTaints) and PreferNoSchedule taints
-// are ignored, matching Karpenter's scheduling model. NotReady takes precedence
-// over untolerated taints because a NotReady pool cannot provision for any pod
-// until repaired; any untolerated permanent taints on a NotReady pool are
-// recorded alongside it as secondary context.
-func DiagnosePinnedNodePools(pod *corev1.Pod, pools []DemandPoolInput) *PinnedNodePoolDiagnosis {
+// DiagnosePinnedNodePool checks whether an unschedulable non-DaemonSet,
+// non-mirror Pod explicitly pins a single existing Karpenter NodePool (via
+// spec.nodeSelector or required nodeAffinity on karpenter.sh/nodepool) that is
+// NotReady or Ready with untolerated permanent NoSchedule/NoExecute taint(s).
+// Fails closed on multi-pool or ambiguous pins, deleting/static pools,
+// startupTaints, and PreferNoSchedule taints.
+func DiagnosePinnedNodePool(pod *corev1.Pod, pools []DemandPoolInput) *PinnedNodePoolDiagnosis {
 	if pod == nil || len(pools) == 0 || isDaemonSetPod(pod) || pod.Annotations[corev1.MirrorPodAnnotationKey] != "" ||
 		pod.Spec.NodeName != "" || pod.DeletionTimestamp != nil || pod.Status.NominatedNodeName != "" {
 		return nil
@@ -442,446 +430,193 @@ func DiagnosePinnedNodePools(pod *corev1.Pod, pools []DemandPoolInput) *PinnedNo
 	if hasUnevaluatedPlacementConstraint(model.Unknown) || hasRequiredMatchFields(model) {
 		return nil
 	}
-	pinnedNames := pinnedKarpenterNodePools(model)
-	if len(pinnedNames) == 0 {
+	poolName, ok := pinnedKarpenterNodePool(model)
+	if !ok {
 		return nil
 	}
 
-	byName := make(map[string]DemandPoolInput, len(pools))
-	for _, input := range pools {
-		if input.NodePool == nil || input.NodePool.GetName() == "" {
-			continue
-		}
-		byName[input.NodePool.GetName()] = input
-	}
-	for _, name := range pinnedNames {
-		if _, ok := byName[name]; !ok {
-			return nil
+	var input DemandPoolInput
+	for _, p := range pools {
+		if p.NodePool != nil && p.NodePool.GetName() == poolName {
+			input = p
+			break
 		}
 	}
+	if input.NodePool == nil || input.NodePool.GetDeletionTimestamp() != nil {
+		return nil
+	}
+	pool := input.NodePool
+	spec := karpenter.NormalizeNodePoolSpec(pool)
+	if spec.Replicas != nil {
+		return nil
+	}
+	selectorEvidence, selectorUnknown := evaluateDemandSelectors(model, spec, poolName)
 
-	var notReadyPools []PinnedNodePoolBlocker
-	var taintPools []PinnedNodePoolBlocker
-	for _, name := range pinnedNames {
-		input := byName[name]
-		pool := input.NodePool
-		if pool.GetDeletionTimestamp() != nil {
+	switch karpenter.NodePoolReadiness(pool) {
+	case karpenter.ReadinessNotReady:
+		if selectorEvidence.total > 0 {
 			return nil
 		}
-		spec := karpenter.NormalizeNodePoolSpec(pool)
-		if spec.Replicas != nil {
-			return nil
+		for _, u := range selectorUnknown {
+			if strings.HasPrefix(u, "nodeSelector.operator.") {
+				return nil
+			}
 		}
-		readiness := karpenter.NodePoolReadiness(pool)
-		selectorEvidence, selectorUnknown := evaluateDemandSelectors(model, spec, name)
-
-		switch readiness {
-		case karpenter.ReadinessNotReady:
-			if selectorEvidence.total > 0 || hasHardSelectorUnknown(selectorUnknown) || podContradictsNodeClassRef(model, spec, name) {
-				return nil
-			}
-			condType, readyReason, readyMessage := extractNodePoolNotReadyDetail(pool)
-			var missingTaints []corev1.Taint
-			if !hasUnevaluatedTaintConstraint(model.Tolerations, spec.Taints) {
-				missingTaints = untoleratedPermanentTaints(model.Tolerations, spec.Taints)
-			}
-			notReadyPools = append(notReadyPools, PinnedNodePoolBlocker{
-				PoolName:           name,
-				ReadyConditionType: condType,
-				ReadyReason:        readyReason,
-				ReadyMessage:       readyMessage,
-				NodeClassRef:       spec.NodeClassRef,
-				UntoleratedTaints:  missingTaints,
-			})
-		case karpenter.ReadinessReady:
-			if selectorEvidence.total > 0 || len(selectorUnknown) > 0 {
-				return nil
-			}
-			if exceedsAbsolutePoolLimits(spec.Limits, requests) {
-				return nil
-			}
-			limitEvidence, limitUnknown := evaluateDemandLimits(pool, spec, requests, input.ProvisionedKnown)
-			if limitEvidence.total > 0 || hasSaturatedLimitUnknown(limitUnknown) {
-				return nil
-			}
-			if hasUnevaluatedTaintConstraint(model.Tolerations, spec.Taints) {
-				return nil
-			}
-			missingTaints := untoleratedPermanentTaints(model.Tolerations, spec.Taints)
-			if len(missingTaints) == 0 {
-				return nil
-			}
-			taintPools = append(taintPools, PinnedNodePoolBlocker{
-				PoolName:          name,
-				UntoleratedTaints: missingTaints,
-			})
-		default:
-			return nil
-		}
-	}
-
-	if len(notReadyPools) == len(pinnedNames) {
-		return &PinnedNodePoolDiagnosis{
-			Kind:  PinnedNodePoolNotReady,
-			Pools: notReadyPools,
-		}
-	}
-	if len(taintPools) == len(pinnedNames) {
-		baseTaints := taintPools[0].UntoleratedTaints
-		for _, p := range taintPools[1:] {
-			if !taintsEqual(baseTaints, p.UntoleratedTaints) {
-				return nil
-			}
+		condType, readyReason, readyMessage := extractNodePoolNotReadyDetail(pool)
+		var missingTaints []corev1.Taint
+		if !hasUnevaluatedTaintConstraint(model.Tolerations, spec.Taints) {
+			missingTaints = untoleratedPermanentTaints(model.Tolerations, spec.Taints)
 		}
 		return &PinnedNodePoolDiagnosis{
-			Kind:  PinnedNodePoolUntoleratedTaint,
-			Pools: taintPools,
+			Kind:               PinnedNodePoolNotReady,
+			PoolName:           poolName,
+			ReadyConditionType: condType,
+			ReadyReason:        readyReason,
+			ReadyMessage:       readyMessage,
+			NodeClassRef:       spec.NodeClassRef,
+			UntoleratedTaints:  missingTaints,
 		}
+	case karpenter.ReadinessReady:
+		if selectorEvidence.total > 0 || len(selectorUnknown) > 0 || exceedsAbsolutePoolLimits(spec.Limits, requests) {
+			return nil
+		}
+		limitEvidence, limitUnknown := evaluateDemandLimits(pool, spec, requests, input.ProvisionedKnown)
+		if limitEvidence.total > 0 {
+			return nil
+		}
+		for _, u := range limitUnknown {
+			if strings.HasSuffix(u, ".capacityShape") {
+				return nil
+			}
+		}
+		if hasUnevaluatedTaintConstraint(model.Tolerations, spec.Taints) {
+			return nil
+		}
+		missingTaints := untoleratedPermanentTaints(model.Tolerations, spec.Taints)
+		if len(missingTaints) == 0 {
+			return nil
+		}
+		return &PinnedNodePoolDiagnosis{
+			Kind:              PinnedNodePoolUntoleratedTaint,
+			PoolName:          poolName,
+			UntoleratedTaints: missingTaints,
+		}
+	default:
+		return nil
 	}
-	return nil
 }
 
-// pinnedKarpenterNodePools returns the sorted finite set of Karpenter NodePool
-// names that every viable scheduling branch of model requires. Returns nil when
-// any viable branch is unbounded on karpenter.sh/nodepool, admits an empty
-// label value, carries unevaluable matchFields, or when all branches are
-// impossible.
-func pinnedKarpenterNodePools(model demandSchedulingModel) []string {
+// pinnedKarpenterNodePool returns the single non-empty Karpenter NodePool name
+// required by every non-empty scheduling branch of model, failing closed on
+// multi-pool sets, unbounded branches, Exists/DoesNotExist, or ambiguity.
+func pinnedKarpenterNodePool(model demandSchedulingModel) (string, bool) {
 	if model.RequiredEmpty {
-		return nil
+		return "", false
 	}
-	var globalReqs []demandRequirement
+	globalPool := ""
 	for _, req := range model.NodeSelector {
 		if req.Key == karpenter.NodePoolLabelKey {
-			globalReqs = append(globalReqs, req)
+			if len(req.Values) != 1 || req.Values[0] == "" {
+				return "", false
+			}
+			globalPool = req.Values[0]
 		}
 	}
-	terms := model.AffinityTerms
 	if !model.HasRequiredAffinity {
-		terms = []demandAffinityTerm{{Requirements: []demandRequirement{}}}
+		return globalPool, globalPool != ""
 	}
-
-	union := map[string]struct{}{}
-	for _, term := range terms {
+	pinned := ""
+	for _, term := range model.AffinityTerms {
 		if term.Empty {
 			continue
 		}
-		// Skip any branch whose combined label requirements contradict each
-		// other on any key (for example global nodeSelector tier=gpu paired
-		// with an OR branch requiring tier In [cpu]).
-		if !termCombinedRequirementsFeasible(model.NodeSelector, term.Requirements) {
-			continue
-		}
-		reqs := make([]demandRequirement, 0, len(globalReqs))
-		reqs = append(reqs, globalReqs...)
+		termPool := globalPool
 		for _, req := range term.Requirements {
-			if req.Key == karpenter.NodePoolLabelKey {
-				reqs = append(reqs, req)
+			if req.Key != karpenter.NodePoolLabelKey {
+				continue
+			}
+			switch req.Operator {
+			case corev1.NodeSelectorOpIn:
+				if len(req.Values) != 1 || req.Values[0] == "" || (termPool != "" && termPool != req.Values[0]) {
+					return "", false
+				}
+				termPool = req.Values[0]
+			case corev1.NodeSelectorOpExists:
+				if len(req.Values) != 0 {
+					return "", false
+				}
+			default:
+				return "", false
 			}
 		}
-		names, feasible, bounded := boundedNodePoolNamesForTerm(reqs)
-		if !feasible {
-			continue
+		if termPool == "" || (pinned != "" && pinned != termPool) {
+			return "", false
 		}
-		if !bounded {
-			return nil
-		}
-		for _, name := range names {
-			union[name] = struct{}{}
-		}
+		pinned = termPool
 	}
-	if len(union) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(union))
-	for name := range union {
-		out = append(out, name)
-	}
-	sort.Strings(out)
-	return out
+	return pinned, pinned != ""
 }
 
-func termCombinedRequirementsFeasible(globalSelector, termReqs []demandRequirement) bool {
-	if len(globalSelector) == 0 && len(termReqs) == 0 {
-		return true
-	}
-	byKey := map[string][]demandRequirement{}
-	for _, req := range globalSelector {
-		byKey[req.Key] = append(byKey[req.Key], req)
-	}
-	for _, req := range termReqs {
-		byKey[req.Key] = append(byKey[req.Key], req)
-	}
-	for _, reqs := range byKey {
-		feasible, supported := demandRequirementsFeasible(reqs)
-		if supported && !feasible {
-			return false
-		}
-	}
-	return true
-}
-
-func boundedNodePoolNamesForTerm(reqs []demandRequirement) (names []string, feasible bool, bounded bool) {
-	var finite map[string]struct{}
-	excluded := map[string]struct{}{}
-	absentRequired := false
-	presentRequired := false
-
-	for _, req := range reqs {
-		switch req.Operator {
-		case corev1.NodeSelectorOpIn:
-			if len(req.Values) == 0 {
-				return nil, true, false
-			}
-			presentRequired = true
-			set := stringSet(req.Values)
-			if finite == nil {
-				finite = set
-			} else {
-				finite = intersectStringSets(finite, set)
-			}
-		case corev1.NodeSelectorOpNotIn:
-			if len(req.Values) == 0 {
-				return nil, true, false
-			}
-			for _, v := range req.Values {
-				excluded[v] = struct{}{}
-			}
-		case corev1.NodeSelectorOpExists:
-			if len(req.Values) != 0 {
-				return nil, true, false
-			}
-			presentRequired = true
-		case corev1.NodeSelectorOpDoesNotExist:
-			if len(req.Values) != 0 {
-				return nil, true, false
-			}
-			absentRequired = true
-		default:
-			return nil, true, false
-		}
-	}
-	if absentRequired && presentRequired {
-		return nil, false, true
-	}
-	if absentRequired || finite == nil {
-		return nil, true, false
-	}
-	out := make([]string, 0, len(finite))
-	for v := range finite {
-		if _, blocked := excluded[v]; blocked {
-			continue
-		}
-		if v == "" {
-			return nil, true, false
-		}
-		out = append(out, v)
-	}
-	if len(out) == 0 {
-		return nil, false, true
-	}
-	sort.Strings(out)
-	return out, true, true
-}
-
-func hasHardSelectorUnknown(unknown []string) bool {
-	for _, u := range unknown {
-		if strings.HasPrefix(u, "nodeSelector.operator.") {
-			return true
-		}
-	}
-	return false
-}
-
-func hasSaturatedLimitUnknown(unknown []string) bool {
-	for _, u := range unknown {
-		if strings.HasSuffix(u, ".capacityShape") {
-			return true
-		}
-	}
-	return false
-}
-
-// extractNodePoolNotReadyDetail extracts the most actionable current-generation
-// failure condition from a NotReady NodePool object. Karpenter v1 aggregates
-// dependent failures under Ready=False/UnhealthyDependents (e.g.
-// "NodeClassReady=False" or "ValidationSucceeded=False"), while the concrete
-// reason and message sit on the failing dependent condition on the same object.
+// extractNodePoolNotReadyDetail returns the failing condition on a NotReady
+// NodePool, resolving Karpenter v1's Ready=False/UnhealthyDependents to the
+// current-generation NodeClassReady or ValidationSucceeded condition when set.
 func extractNodePoolNotReadyDetail(pool *unstructured.Unstructured) (condType, reason, message string) {
-	ready := karpenter.NodePoolReadyCondition(pool)
-	if ready != nil {
-		condType = ready.Type
-		reason = ready.Reason
-		message = ready.Message
+	if ready := karpenter.NodePoolReadyCondition(pool); ready != nil {
+		condType, reason, message = ready.Type, ready.Reason, ready.Message
 	}
-	if !isGenericAggregateReadyReason(reason) {
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case "", "unhealthydependents", "notready", "false":
+	default:
 		return condType, reason, message
 	}
 	gen := pool.GetGeneration()
-	var failed []metav1.Condition
+	var validation *metav1.Condition
 	for _, c := range karpenter.NodePoolConditions(pool) {
-		if c.Status != metav1.ConditionFalse || (c.Type != "NodeClassReady" && c.Type != "ValidationSucceeded") {
+		if c.Status != metav1.ConditionFalse || (gen > 0 && c.ObservedGeneration > 0 && c.ObservedGeneration < gen) {
 			continue
 		}
-		if gen > 0 && c.ObservedGeneration > 0 && c.ObservedGeneration < gen {
-			continue
+		if c.Type == "NodeClassReady" {
+			return c.Type, c.Reason, c.Message
 		}
-		failed = append(failed, c)
-	}
-	if len(failed) == 0 {
-		return condType, reason, message
-	}
-	sort.Slice(failed, func(i, j int) bool {
-		pi, pj := notReadyDependentPriority(failed[i].Type), notReadyDependentPriority(failed[j].Type)
-		if pi != pj {
-			return pi < pj
+		if c.Type == "ValidationSucceeded" && validation == nil {
+			cp := c
+			validation = &cp
 		}
-		return failed[i].Type < failed[j].Type
-	})
-	best := failed[0]
-	return best.Type, best.Reason, best.Message
-}
-
-func isGenericAggregateReadyReason(reason string) bool {
-	switch strings.ToLower(strings.TrimSpace(reason)) {
-	case "", "unhealthydependents", "notready", "false":
-		return true
-	default:
-		return false
 	}
-}
-
-func notReadyDependentPriority(condType string) int {
-	switch condType {
-	case "NodeClassReady":
-		return 0
-	case "ValidationSucceeded":
-		return 1
-	default:
-		return 2
+	if validation != nil {
+		return validation.Type, validation.Reason, validation.Message
 	}
+	return condType, reason, message
 }
 
-// exceedsAbsolutePoolLimits reports whether a NodePool's configured spec.limits
-// provably blocks provisioning even at zero current usage: any negative limit,
-// any limit smaller than the Pod's own minimum request, or a zero limit on a
-// universal node resource (cpu, memory, pods, ephemeral-storage, nodes) that
-// every launched node necessarily consumes.
 func exceedsAbsolutePoolLimits(limits, requests corev1.ResourceList) bool {
 	for name, limit := range limits {
-		if limit.Sign() < 0 {
+		requested := requests[name]
+		if limit.Sign() < 0 || (requested.Sign() > 0 && requested.Cmp(limit) > 0) {
 			return true
 		}
-		if requested := requests[name]; requested.Sign() > 0 && requested.Cmp(limit) > 0 {
-			return true
-		}
-		if limit.Sign() == 0 && isUniversalNodeResource(name) {
+		if limit.Sign() == 0 && (name == corev1.ResourceCPU || name == corev1.ResourceMemory ||
+			name == corev1.ResourcePods || name == corev1.ResourceEphemeralStorage || name == corev1.ResourceName("nodes")) {
 			return true
 		}
 	}
 	return false
-}
-
-func isUniversalNodeResource(name corev1.ResourceName) bool {
-	switch name {
-	case corev1.ResourceCPU, corev1.ResourceMemory, corev1.ResourcePods, corev1.ResourceEphemeralStorage, corev1.ResourceName("nodes"):
-		return true
-	default:
-		return false
-	}
-}
-
-// podContradictsNodeClassRef reports whether every viable placement branch on
-// model that can match poolName requires a Karpenter NodeClass label
-// (<group>/<lowercase(kind)>) contradicting spec.NodeClassRef.Name. Because
-// neither Karpenter v1.0 (which omits the label) nor v1.1+ (which stamps
-// spec.NodeClassRef.Name) can satisfy a different class name, a NotReady pool
-// referencing another NodeClass cannot serve the Pod even if repaired.
-func podContradictsNodeClassRef(model demandSchedulingModel, spec karpenter.NodePoolSpec, poolName string) bool {
-	if spec.NodeClassRef == nil || spec.NodeClassRef.Group == "" || spec.NodeClassRef.Kind == "" || spec.NodeClassRef.Name == "" {
-		return false
-	}
-	classLabel := strings.ToLower(spec.NodeClassRef.Group + "/" + spec.NodeClassRef.Kind)
-	poolNameReq := demandRequirement{
-		Key: karpenter.NodePoolLabelKey, Operator: corev1.NodeSelectorOpIn, Values: []string{poolName},
-	}
-	poolClassReq := demandRequirement{
-		Key: classLabel, Operator: corev1.NodeSelectorOpIn, Values: []string{spec.NodeClassRef.Name},
-	}
-	terms := model.AffinityTerms
-	if !model.HasRequiredAffinity {
-		terms = []demandAffinityTerm{{Requirements: []demandRequirement{}}}
-	}
-	checkedAny := false
-	for _, term := range terms {
-		if term.Empty || !termCombinedRequirementsFeasible(model.NodeSelector, term.Requirements) {
-			continue
-		}
-		// Only consider branches that can match this specific poolName.
-		poolReqs := []demandRequirement{poolNameReq}
-		var classReqs []demandRequirement
-		for _, req := range model.NodeSelector {
-			switch req.Key {
-			case karpenter.NodePoolLabelKey:
-				poolReqs = append(poolReqs, req)
-			case classLabel:
-				classReqs = append(classReqs, req)
-			}
-		}
-		for _, req := range term.Requirements {
-			switch req.Key {
-			case karpenter.NodePoolLabelKey:
-				poolReqs = append(poolReqs, req)
-			case classLabel:
-				classReqs = append(classReqs, req)
-			}
-		}
-		if poolFeasible, poolSupported := demandRequirementsFeasible(poolReqs); poolSupported && !poolFeasible {
-			continue
-		}
-		if len(classReqs) == 0 {
-			return false
-		}
-		checkedAny = true
-		combined := append(append([]demandRequirement{}, classReqs...), poolClassReq)
-		feasible, supported := demandRequirementsFeasible(combined)
-		if !supported || feasible {
-			return false
-		}
-	}
-	return checkedAny
 }
 
 func untoleratedPermanentTaints(tolerations []corev1.Toleration, taints []corev1.Taint) []corev1.Taint {
 	var missing []corev1.Taint
 	seen := map[string]bool{}
 	for _, taint := range sortedTaints(taints) {
-		if taint.Effect != corev1.TaintEffectNoSchedule && taint.Effect != corev1.TaintEffectNoExecute {
+		if (taint.Effect != corev1.TaintEffectNoSchedule && taint.Effect != corev1.TaintEffectNoExecute) ||
+			tolerationsTolerateTaint(tolerations, taint) {
 			continue
 		}
-		if tolerationsTolerateTaint(tolerations, taint) {
-			continue
+		if key := formatTaint(taint); !seen[key] {
+			seen[key] = true
+			missing = append(missing, taint)
 		}
-		key := formatTaint(taint)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		missing = append(missing, taint)
 	}
 	return missing
-}
-
-func taintsEqual(a, b []corev1.Taint) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i].Key != b[i].Key || a[i].Value != b[i].Value || a[i].Effect != b[i].Effect {
-			return false
-		}
-	}
-	return true
 }
 
 // instanceShapeUnknowns records an unknown when no single observed member
