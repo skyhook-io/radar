@@ -375,21 +375,17 @@ func buildScopedProfileContext(
 	rolloutCAPIRead ScopeRead,
 ) *ProfileContext {
 	scopedHasWaiting := false
-	scopedHasRolloutUnverified := false
 	for _, td := range scopedTargets {
 		if td.Detail.State == StateWaiting {
 			scopedHasWaiting = true
 		}
-		if td.Detail.RolloutPositionUnverified {
-			scopedHasRolloutUnverified = true
-		}
 	}
 	hasOutOfScope := len(d.Targets) > len(scopedTargets)
-	if !hasOutOfScope && !scopedHasRolloutUnverified {
+	if !hasOutOfScope {
 		return nil
 	}
 	fullRolloutHalted := len(d.RolloutHaltedBy) > 0
-	if !fullRolloutHalted && !scopedHasWaiting && !scopedHasRolloutUnverified {
+	if !fullRolloutHalted && !scopedHasWaiting {
 		return nil
 	}
 
@@ -406,7 +402,7 @@ func buildScopedProfileContext(
 		}
 	}
 	var waitingVisible, totalVisible int
-	ctxPartial := scopedHasRolloutUnverified
+	ctxPartial := false
 	for _, td := range d.Targets {
 		ref := td.Detail.Ref
 		if (targetAllowed != nil && !targetAllowed(ref.Namespace)) ||
@@ -551,7 +547,7 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 			counts.AwaitingStatus++
 			hasNotStarted = true
 		case StateUnknown:
-			if td.Detail.RolloutPositionUnverified || (p.summariesRead.Covers != nil && !p.summariesRead.coversNamespace(td.Detail.Ref.Namespace)) {
+			if p.summariesRead.Covers != nil && !p.summariesRead.coversNamespace(td.Detail.Ref.Namespace) {
 				counts.Unread++
 			} else {
 				counts.AwaitingStatus++
@@ -568,7 +564,7 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 		if (p.profilePaused || td.Detail.SummaryPaused) && len(td.Detail.PendingFeatures) > 0 {
 			pausedWithPending = true
 		}
-		if td.Detail.RolloutPositionUnverified || td.Detail.Historical || td.Detail.StaleRegistration {
+		if td.Detail.Historical || td.Detail.StaleRegistration {
 			p.partial = true
 		}
 		if !p.isRegistration && p.summariesRead.Covers != nil && !p.summariesRead.coversNamespace(td.Detail.Ref.Namespace) {

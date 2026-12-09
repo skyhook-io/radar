@@ -3,6 +3,7 @@ package sveltos
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -172,9 +173,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 	}
 	out := Overview{
 		Context:              in.Context,
-		SessionGen:           in.SessionGen,
 		Installed:            in.Installed,
-		ExpectedSatisfied:    in.ExpectedSatisfied,
 		Scope:                scope,
 		DestinationsDisabled: in.DestinationsDisabled,
 		Coverage:             coverage,
@@ -337,14 +336,6 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		regsPartial = true
 	}
 
-	profAuthDigest := in.ProfilesAuthDigest
-	if profAuthDigest == "" {
-		profAuthDigest = in.AuthDigest
-	}
-	regAuthDigest := in.RegistrationsAuthDigest
-	if regAuthDigest == "" {
-		regAuthDigest = in.AuthDigest
-	}
 	profFilterHash := in.ProfilesFilterHash
 	if profFilterHash == "" {
 		profFilterHash = in.FilterHash
@@ -354,29 +345,26 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		regFilterHash = in.FilterHash
 	}
 
-	// Resolve display-page start/limit/reset for profiles and registrations.
-	profStart, profLimit, profOrderHash, profReset, err := resolveOverviewPage(
+	profStart, profLimit, err := resolveOverviewPage(
 		CursorRouteOverviewProfiles,
 		in.ProfilesCursor,
 		in.ProfilesLimit,
 		in.ByteBudget > 0,
-		in.SessionGen,
-		profAuthDigest,
 		profFilterHash,
-		profileOrderKeys(allProfiles),
+		allProfiles,
+		profileSeekKey,
 	)
 	if err != nil {
 		return Overview{}, err
 	}
-	regStart, regLimit, regOrderHash, regReset, err := resolveOverviewPage(
+	regStart, regLimit, err := resolveOverviewPage(
 		CursorRouteOverviewRegistrations,
 		in.RegistrationsCursor,
 		in.RegistrationsLimit,
 		in.ByteBudget > 0,
-		in.SessionGen,
-		regAuthDigest,
 		regFilterHash,
-		registrationOrderKeys(allRegs),
+		allRegs,
+		registrationSeekKey,
 	)
 	if err != nil {
 		return Overview{}, err
@@ -394,51 +382,38 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 	if in.ByteBudget <= 0 {
 		out.Profiles = profSlice
 		out.Registrations = regSlice
-		finalizeOverviewPages(&out, in, len(allProfiles), profStart, profLimit, profOrderHash, profReset, profilesPartial, len(allRegs), regStart, regLimit, regOrderHash, regReset, regsPartial, includeRegs)
+		finalizeOverviewPages(&out, in, len(allProfiles), profStart, profLimit, profilesPartial, len(allRegs), regStart, regLimit, regsPartial, includeRegs)
 		return out, nil
 	}
 
-	// Reserve worst-case page envelopes before packing slices into ByteBudget.
-	// Only reserve a continuation cursor when packing at least one row could
-	// still leave another row behind.
 	if in.IncludeProfiles {
 		page := &OverviewPage{
-			Total:     len(allProfiles),
-			Limit:     profLimit,
-			PageReset: profReset,
-			Revision:  profOrderHash,
-			Partial:   profilesPartial,
+			Total:   len(allProfiles),
+			Limit:   profLimit,
+			Partial: profilesPartial,
 		}
 		if profStart+1 < len(allProfiles) {
 			page.HasMore = true
 			page.NextCursor = EncodePageCursor(PageCursor{
 				Route:      CursorRouteOverviewProfiles,
-				SessionGen: in.SessionGen,
-				AuthDigest: profAuthDigest,
 				FilterHash: profFilterHash,
-				Revision:   profOrderHash,
-				NextIndex:  len(allProfiles),
+				LastKey:    longestSeekKey(profSlice, profileSeekKey),
 			})
 		}
 		out.ProfilesPage = page
 	}
 	if includeRegs {
 		page := &OverviewPage{
-			Total:     len(allRegs),
-			Limit:     regLimit,
-			PageReset: regReset,
-			Revision:  regOrderHash,
-			Partial:   regsPartial,
+			Total:   len(allRegs),
+			Limit:   regLimit,
+			Partial: regsPartial,
 		}
 		if regStart+1 < len(allRegs) {
 			page.HasMore = true
 			page.NextCursor = EncodePageCursor(PageCursor{
 				Route:      CursorRouteOverviewRegistrations,
-				SessionGen: in.SessionGen,
-				AuthDigest: regAuthDigest,
 				FilterHash: regFilterHash,
-				Revision:   regOrderHash,
-				NextIndex:  len(allRegs),
+				LastKey:    longestSeekKey(regSlice, registrationSeekKey),
 			})
 		}
 		out.RegistrationsPage = page
@@ -447,7 +422,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 	if err := packOverview(&out, profSlice, regSlice, in.IncludeProfiles, includeRegs, in.IncludeDestinations && !in.DestinationsDisabled, in.ByteBudget); err != nil {
 		return Overview{}, err
 	}
-	finalizeOverviewPages(&out, in, len(allProfiles), profStart, profLimit, profOrderHash, profReset, profilesPartial, len(allRegs), regStart, regLimit, regOrderHash, regReset, regsPartial, includeRegs)
+	finalizeOverviewPages(&out, in, len(allProfiles), profStart, profLimit, profilesPartial, len(allRegs), regStart, regLimit, regsPartial, includeRegs)
 
 	wire, err := json.Marshal(out)
 	if err != nil {
@@ -459,16 +434,16 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 	return out, nil
 }
 
-func resolveOverviewPage(
+func resolveOverviewPage[T any](
 	route CursorRoute,
 	cursor string,
 	reqLimit int,
 	bounded bool,
-	sessionGen, authDigest, filterHash string,
-	orderKeys []string,
-) (start, limit int, orderHash string, pageReset bool, err error) {
-	orderHash = shortDigestHex(orderKeys...)
-	total := len(orderKeys)
+	filterHash string,
+	items []T,
+	keyFn func(T) string,
+) (start, limit int, err error) {
+	total := len(items)
 	switch {
 	case reqLimit > 0:
 		limit = min(reqLimit, MaxOverviewPageLimit)
@@ -478,39 +453,27 @@ func resolveOverviewPage(
 		limit = DefaultOverviewPageLimit
 	}
 	if cursor == "" {
-		return 0, limit, orderHash, false, nil
+		return 0, limit, nil
 	}
 	cur, decErr := DecodePageCursor(cursor, route)
 	if decErr != nil {
-		return 0, 0, "", false, decErr
+		return 0, 0, decErr
 	}
-	if cur.SessionGen != sessionGen ||
-		cur.AuthDigest != authDigest || cur.FilterHash != filterHash ||
-		cur.Revision != orderHash || cur.NextIndex > total {
-		return 0, limit, orderHash, true, nil
+	if cur.FilterHash != filterHash {
+		return 0, limit, nil
 	}
-	return cur.NextIndex, limit, orderHash, false, nil
+	return seekAfterKey(items, cur.LastKey, keyFn), limit, nil
 }
 
 func finalizeOverviewPages(
 	out *Overview,
 	in OverviewInput,
 	totalProfiles, profStart, profLimit int,
-	profOrderHash string,
-	profReset, profilesPartial bool,
+	profilesPartial bool,
 	totalRegs, regStart, regLimit int,
-	regOrderHash string,
-	regReset, regsPartial bool,
+	regsPartial bool,
 	includeRegs bool,
 ) {
-	profAuthDigest := in.ProfilesAuthDigest
-	if profAuthDigest == "" {
-		profAuthDigest = in.AuthDigest
-	}
-	regAuthDigest := in.RegistrationsAuthDigest
-	if regAuthDigest == "" {
-		regAuthDigest = in.AuthDigest
-	}
 	profFilterHash := in.ProfilesFilterHash
 	if profFilterHash == "" {
 		profFilterHash = in.FilterHash
@@ -521,16 +484,13 @@ func finalizeOverviewPages(
 	}
 	if in.IncludeProfiles {
 		nextIdx := profStart + len(out.Profiles)
-		hasMore := nextIdx < totalProfiles
+		hasMore := nextIdx < totalProfiles && len(out.Profiles) > 0
 		var nextCur string
 		if hasMore {
 			nextCur = EncodePageCursor(PageCursor{
 				Route:      CursorRouteOverviewProfiles,
-				SessionGen: in.SessionGen,
-				AuthDigest: profAuthDigest,
 				FilterHash: profFilterHash,
-				Revision:   profOrderHash,
-				NextIndex:  nextIdx,
+				LastKey:    profileSeekKey(out.Profiles[len(out.Profiles)-1]),
 			})
 			out.Truncated = true
 		}
@@ -539,23 +499,18 @@ func finalizeOverviewPages(
 			Limit:      profLimit,
 			HasMore:    hasMore,
 			NextCursor: nextCur,
-			PageReset:  profReset,
-			Revision:   profOrderHash,
 			Partial:    profilesPartial,
 		}
 	}
 	if includeRegs {
 		nextIdx := regStart + len(out.Registrations)
-		hasMore := nextIdx < totalRegs
+		hasMore := nextIdx < totalRegs && len(out.Registrations) > 0
 		var nextCur string
 		if hasMore {
 			nextCur = EncodePageCursor(PageCursor{
 				Route:      CursorRouteOverviewRegistrations,
-				SessionGen: in.SessionGen,
-				AuthDigest: regAuthDigest,
 				FilterHash: regFilterHash,
-				Revision:   regOrderHash,
-				NextIndex:  nextIdx,
+				LastKey:    registrationSeekKey(out.Registrations[len(out.Registrations)-1]),
 			})
 			out.RegistrationsTruncated = true
 			out.Truncated = true
@@ -565,27 +520,28 @@ func finalizeOverviewPages(
 			Limit:      regLimit,
 			HasMore:    hasMore,
 			NextCursor: nextCur,
-			PageReset:  regReset,
-			Revision:   regOrderHash,
 			Partial:    regsPartial,
 		}
 	}
 }
 
-func profileOrderKeys(profiles []ProfileOverview) []string {
-	keys := make([]string, len(profiles))
-	for i, p := range profiles {
-		keys[i] = p.Kind + "/" + p.Namespace + "/" + p.Name + ":" + p.UID
-	}
-	return keys
+func profileSeekKey(p ProfileOverview) string {
+	return fmt.Sprintf("%02d\x00%s\x00%s\x00%s", DeliveryUrgencyRank(p.Delivery.Urgency), p.Kind, p.Namespace, p.Name)
 }
 
-func registrationOrderKeys(regs []RegistrationOverview) []string {
-	keys := make([]string, len(regs))
-	for i, r := range regs {
-		keys[i] = TargetAPIKey(r.Ref) + ":" + r.Ref.UID
+func registrationSeekKey(r RegistrationOverview) string {
+	rank := 3
+	if r.Disconnected {
+		rank = 0
+	} else if r.Delivery != nil {
+		switch r.Delivery.Urgency {
+		case DeliveryUrgencyCritical:
+			rank = 1
+		case DeliveryUrgencyWarning:
+			rank = 2
+		}
 	}
-	return keys
+	return fmt.Sprintf("%d\x00%s\x00%s\x00%s", rank, r.Ref.Name, r.Ref.Namespace, r.Ref.Kind)
 }
 
 func buildProfileOverview(profile *unstructured.Unstructured, d Delivery, rollup DeliveryRollup, profileCtx *ProfileContext) ProfileOverview {

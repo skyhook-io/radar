@@ -7,22 +7,13 @@ import (
 )
 
 // DeliveryEvidencePlan lists the secondary Kubernetes resource namespaces
-// required to evaluate delivery accurately for a set of profiles or a single
-// target cluster. Caller-requested namespaces are kept separate from
-// internally discovered namespaces (active-wave holders, DryRun reports,
-// rollout registrations) so adapters never report internally discovered
-// namespaces as caller-named scopes or leak hidden namespace names.
+// needed to evaluate delivery for a set of profiles or a single target cluster.
 type DeliveryEvidencePlan struct {
-	// SummaryAllNamespaces is true when ClusterSummaries must be listed across
-	// all namespaces; otherwise SummaryNamespaces holds the caller-requested
-	// namespaces and ImplicitSummaryNamespaces holds additional active-wave
-	// holder namespaces discovered from profile status.
-	SummaryAllNamespaces      bool
-	SummaryNamespaces         []string
-	ImplicitSummaryNamespaces []string
-	SveltosClusterNamespaces  []string
-	CAPIClusterNamespaces     []string
-	DryRunReportNamespaces    []string
+	SummaryAllNamespaces     bool
+	SummaryNamespaces        []string
+	SveltosClusterNamespaces []string
+	CAPIClusterNamespaces    []string
+	DryRunReportNamespaces   []string
 }
 
 // PlanDeliveryEvidence computes the secondary evidence namespaces required to
@@ -43,7 +34,6 @@ func PlanDeliveryEvidenceForScope(
 	var plan DeliveryEvidencePlan
 
 	sumNS := make(map[string]bool)
-	implicitSumNS := make(map[string]bool)
 	scNS := make(map[string]bool)
 	capiNS := make(map[string]bool)
 	repNS := make(map[string]bool)
@@ -58,8 +48,14 @@ func PlanDeliveryEvidenceForScope(
 		plan.SummaryAllNamespaces = true
 	}
 
-	allowImplicit := func(ns string) bool {
+	allowInScope := func(ns string, namespaced bool, profileNS string) bool {
 		if ns == "" {
+			return false
+		}
+		if namespaced && ns != profileNS {
+			return false
+		}
+		if requestedNS != nil && !slices.Contains(requestedNS, ns) {
 			return false
 		}
 		if targetAllowed != nil && !targetAllowed(ns) {
@@ -74,56 +70,24 @@ func PlanDeliveryEvidenceForScope(
 		}
 		namespaced := p.GetKind() == "Profile"
 		profileNS := p.GetNamespace()
-
 		matching := extractClusterRefs(nestedSlice(p.Object, "status", "matchingClusters"))
+
 		if hasVisibleActiveRolloutWave(p, targetAllowed) {
-			hasMatchingInScope := false
 			for _, ref := range matching {
-				if !allowImplicit(ref.Namespace) {
+				if !allowInScope(ref.Namespace, namespaced, profileNS) {
 					continue
 				}
-				if namespaced && ref.Namespace != profileNS {
-					continue
-				}
-				if requestedNS != nil && !slices.Contains(requestedNS, ref.Namespace) {
-					continue
-				}
-				hasMatchingInScope = true
 				if ref.Kind == "Cluster" {
 					capiNS[ref.Namespace] = true
 				} else {
 					scNS[ref.Namespace] = true
 				}
 			}
-			if hasMatchingInScope {
-				for _, ref := range extractClusterRefs(nestedSlice(p.Object, "status", "updatingClusters", "clusters")) {
-					if !allowImplicit(ref.Namespace) {
-						continue
-					}
-					if namespaced && ref.Namespace != profileNS {
-						continue
-					}
-					if !plan.SummaryAllNamespaces && !sumNS[ref.Namespace] {
-						implicitSumNS[ref.Namespace] = true
-					}
-					if ref.Kind == "Cluster" {
-						capiNS[ref.Namespace] = true
-					} else {
-						scNS[ref.Namespace] = true
-					}
-				}
-			}
 		}
 
 		if nestedString(p.Object, "spec", "syncMode") == "DryRun" {
 			for _, ref := range matching {
-				if !allowImplicit(ref.Namespace) {
-					continue
-				}
-				if namespaced && ref.Namespace != profileNS {
-					continue
-				}
-				if requestedNS != nil && !slices.Contains(requestedNS, ref.Namespace) {
+				if !allowInScope(ref.Namespace, namespaced, profileNS) {
 					continue
 				}
 				repNS[ref.Namespace] = true
@@ -133,7 +97,6 @@ func PlanDeliveryEvidenceForScope(
 
 	if !plan.SummaryAllNamespaces {
 		plan.SummaryNamespaces = sortedKeys(sumNS)
-		plan.ImplicitSummaryNamespaces = sortedKeys(implicitSumNS)
 	}
 	plan.SveltosClusterNamespaces = sortedKeys(scNS)
 	plan.CAPIClusterNamespaces = sortedKeys(capiNS)
@@ -148,36 +111,33 @@ func PlanDeliveryEvidenceForCluster(target ClusterRef, profiles []*unstructured.
 }
 
 // PlanDeliveryEvidenceForClusterScope computes the secondary evidence
-// namespaces required to evaluate delivery on target across profiles, keeping
-// internally discovered active-wave namespaces separate and filtered through
-// targetAllowed (when non-nil).
+// namespaces required to evaluate delivery on target across profiles, including
+// visible active rollout wave-holder namespaces so the cluster page agrees with
+// the unscoped profile page without probing hidden namespaces.
 func PlanDeliveryEvidenceForClusterScope(
 	target ClusterRef,
 	profiles []*unstructured.Unstructured,
 	targetAllowed func(ns string) bool,
 ) DeliveryEvidencePlan {
+	if target.Namespace == "" {
+		return DeliveryEvidencePlan{}
+	}
+	plan := PlanDeliveryEvidenceForScope(profiles, []string{target.Namespace}, targetAllowed)
+	sumNS := map[string]bool{}
+	scNS := map[string]bool{}
+	capiNS := map[string]bool{}
+	for _, ns := range plan.SummaryNamespaces {
+		sumNS[ns] = true
+	}
+	for _, ns := range plan.SveltosClusterNamespaces {
+		scNS[ns] = true
+	}
+	for _, ns := range plan.CAPIClusterNamespaces {
+		capiNS[ns] = true
+	}
 	targetKey := normalizeTargetKey(target.Key())
-	sumNS := make(map[string]bool)
-	implicitSumNS := make(map[string]bool)
-	scNS := make(map[string]bool)
-	capiNS := make(map[string]bool)
-	repNS := make(map[string]bool)
-	if target.Namespace != "" {
-		sumNS[target.Namespace] = true
-	}
-
-	allowImplicit := func(ns string) bool {
-		if ns == "" {
-			return false
-		}
-		if targetAllowed != nil && !targetAllowed(ns) {
-			return false
-		}
-		return true
-	}
-
 	for _, p := range profiles {
-		if p == nil {
+		if p == nil || !hasVisibleActiveRolloutWave(p, targetAllowed) {
 			continue
 		}
 		namespaced := p.GetKind() == "Profile"
@@ -185,54 +145,35 @@ func PlanDeliveryEvidenceForClusterScope(
 		if namespaced && profileNS != target.Namespace {
 			continue
 		}
-
-		matching := extractClusterRefs(nestedSlice(p.Object, "status", "matchingClusters"))
-		targetsCluster := false
-		for _, ref := range matching {
+		matched := false
+		for _, ref := range extractClusterRefs(nestedSlice(p.Object, "status", "matchingClusters")) {
 			if normalizeTargetKey(ref.Key()) == targetKey {
-				targetsCluster = true
+				matched = true
 				break
 			}
 		}
-
-		if targetsCluster && hasVisibleActiveRolloutWave(p, targetAllowed) {
-			if allowImplicit(target.Namespace) {
-				if target.Kind == "Cluster" || target.Group == CAPIGroup {
-					capiNS[target.Namespace] = true
-				} else {
-					scNS[target.Namespace] = true
-				}
+		if !matched {
+			continue
+		}
+		for _, ref := range extractClusterRefs(nestedSlice(p.Object, "status", "updatingClusters", "clusters")) {
+			if ref.Namespace == "" || (namespaced && ref.Namespace != profileNS) {
+				continue
 			}
-			for _, ref := range extractClusterRefs(nestedSlice(p.Object, "status", "updatingClusters", "clusters")) {
-				if !allowImplicit(ref.Namespace) {
-					continue
-				}
-				if namespaced && ref.Namespace != profileNS {
-					continue
-				}
-				if !sumNS[ref.Namespace] {
-					implicitSumNS[ref.Namespace] = true
-				}
-				if ref.Kind == "Cluster" {
-					capiNS[ref.Namespace] = true
-				} else {
-					scNS[ref.Namespace] = true
-				}
+			if targetAllowed != nil && !targetAllowed(ref.Namespace) {
+				continue
+			}
+			sumNS[ref.Namespace] = true
+			if ref.Kind == "Cluster" {
+				capiNS[ref.Namespace] = true
+			} else {
+				scNS[ref.Namespace] = true
 			}
 		}
-
-		if target.Namespace != "" && nestedString(p.Object, "spec", "syncMode") == "DryRun" {
-			repNS[target.Namespace] = true
-		}
 	}
-
-	return DeliveryEvidencePlan{
-		SummaryNamespaces:         sortedKeys(sumNS),
-		ImplicitSummaryNamespaces: sortedKeys(implicitSumNS),
-		SveltosClusterNamespaces:  sortedKeys(scNS),
-		CAPIClusterNamespaces:     sortedKeys(capiNS),
-		DryRunReportNamespaces:    sortedKeys(repNS),
-	}
+	plan.SummaryNamespaces = sortedKeys(sumNS)
+	plan.SveltosClusterNamespaces = sortedKeys(scNS)
+	plan.CAPIClusterNamespaces = sortedKeys(capiNS)
+	return plan
 }
 
 func sortedKeys(m map[string]bool) []string {

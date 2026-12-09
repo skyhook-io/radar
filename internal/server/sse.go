@@ -22,46 +22,9 @@ import (
 // MaxSSEClients limits the number of concurrent SSE connections to prevent resource exhaustion
 const MaxSSEClients = 100
 
-const (
-	maxColdReportAuthWorkers      = 32
-	maxColdReportPending          = 64
-	maxColdReportQueuedPerViewer  = 8
-	maxColdReportQueuedIdentities = MaxSSEClients
-)
-
-type coldReportKey struct {
-	admissionID string
-	identityKey string
-	namespace   string
-	exactOnly   bool
-}
-
-type coldReportDelivery struct {
-	ch    chan SSEEvent
-	event SSEEvent
-}
-
-type coldReportFlight struct {
-	pending []coldReportDelivery
-}
-
-type coldReportTask struct {
-	key               coldReportKey
-	info              ClientInfo
-	namespace         string
-	group             string
-	resource          string
-	kind              string
-	sourceAdmissionID string
-	reportMessageOnly bool
-}
-
 type sseClientAuthorizer struct {
-	IdentityKey           string
-	Authorize             func(group, resource, namespace, verb string) bool
-	AuthorizeCached       func(group, resource, namespace, verb string) (allowed, ok bool)
-	AuthorizeReport       func(namespace string, exactOnly bool) bool
-	AuthorizeReportCached func(namespace string, exactOnly bool) (allowed, ok bool)
+	Authorize       func(group, resource, namespace, verb string) bool
+	AuthorizeCached func(group, resource, namespace, verb string) (allowed, ok bool)
 }
 
 // SSEBroadcaster manages Server-Sent Events connections
@@ -100,15 +63,6 @@ type SSEBroadcaster struct {
 	// reason: the worker's scheduling (what a trigger arriving mid-build does)
 	// is otherwise only observable by running real multi-second builds.
 	topoBuild func() bool
-
-	// coldReportSem bounds off-loop authorization goroutines for Sveltos
-	// ClusterReport frames so a slow SAR never blocks the shared broadcast loop.
-	coldReportSem           chan struct{}
-	coldReportMu            sync.Mutex
-	coldReportInflight      map[coldReportKey]*coldReportFlight
-	coldReportQueued        map[coldReportKey]*coldReportFlight
-	coldReportQueueByViewer map[string][]*coldReportTask
-	coldReportViewerOrder   []string
 }
 
 // ClientInfo stores information about a connected client
@@ -134,25 +88,19 @@ type ClientInfo struct {
 	// request. nil when no authorizer was wired (defensive / tests) —
 	// clientCanSeeChange then falls back to the namespace + denied-kind gate.
 	// When auth is disabled the closure is still set and returns true.
-	Authorize             func(group, resource, namespace, verb string) bool
-	AuthorizeCached       func(group, resource, namespace, verb string) (allowed, ok bool)
-	AuthorizeReport       func(namespace string, exactOnly bool) bool
-	AuthorizeReportCached func(namespace string, exactOnly bool) (allowed, ok bool)
-	AuthIdentityKey       string
+	Authorize       func(group, resource, namespace, verb string) bool
+	AuthorizeCached func(group, resource, namespace, verb string) (allowed, ok bool)
 }
 
 type clientRegistration struct {
-	ch                    chan SSEEvent
-	namespaces            []string
-	viewMode              string
-	showPolicyEffect      bool
-	topology              bool
-	deniedKinds           map[topology.NodeKind]bool
-	authorize             func(group, resource, namespace, verb string) bool
-	authorizeCached       func(group, resource, namespace, verb string) (allowed, ok bool)
-	authorizeReport       func(namespace string, exactOnly bool) bool
-	authorizeReportCached func(namespace string, exactOnly bool) (allowed, ok bool)
-	authIdentityKey       string
+	ch               chan SSEEvent
+	namespaces       []string
+	viewMode         string
+	showPolicyEffect bool
+	topology         bool
+	deniedKinds      map[topology.NodeKind]bool
+	authorize        func(group, resource, namespace, verb string) bool
+	authorizeCached  func(group, resource, namespace, verb string) (allowed, ok bool)
 }
 
 // SSEEvent represents an event to send to clients
@@ -217,12 +165,11 @@ func safeSend(ch chan SSEEvent, event SSEEvent) {
 // NewSSEBroadcaster creates a new SSE broadcaster
 func NewSSEBroadcaster() *SSEBroadcaster {
 	b := &SSEBroadcaster{
-		clients:       make(map[chan SSEEvent]ClientInfo),
-		register:      make(chan clientRegistration),
-		unregister:    make(chan chan SSEEvent),
-		stopCh:        make(chan struct{}),
-		topoTrigger:   make(chan struct{}, 1),
-		coldReportSem: make(chan struct{}, maxColdReportAuthWorkers),
+		clients:     make(map[chan SSEEvent]ClientInfo),
+		register:    make(chan clientRegistration),
+		unregister:  make(chan chan SSEEvent),
+		stopCh:      make(chan struct{}),
+		topoTrigger: make(chan struct{}, 1),
 	}
 	b.topoBuild = func() bool {
 		return b.broadcastTopologyUpdate((*topology.Builder).Build)
@@ -430,16 +377,13 @@ func (b *SSEBroadcaster) run() {
 				continue
 			}
 			b.clients[reg.ch] = ClientInfo{
-				Namespaces:            reg.namespaces,
-				ViewMode:              reg.viewMode,
-				ShowPolicyEffect:      reg.showPolicyEffect,
-				Topology:              reg.topology,
-				DeniedKinds:           reg.deniedKinds,
-				Authorize:             reg.authorize,
-				AuthorizeCached:       reg.authorizeCached,
-				AuthorizeReport:       reg.authorizeReport,
-				AuthorizeReportCached: reg.authorizeReportCached,
-				AuthIdentityKey:       reg.authIdentityKey,
+				Namespaces:       reg.namespaces,
+				ViewMode:         reg.viewMode,
+				ShowPolicyEffect: reg.showPolicyEffect,
+				Topology:         reg.topology,
+				DeniedKinds:      reg.deniedKinds,
+				Authorize:        reg.authorize,
+				AuthorizeCached:  reg.authorizeCached,
 			}
 			b.mu.Unlock()
 			log.Printf("SSE client connected (namespaces=%v, view=%s, topology=%t), total clients: %d", reg.namespaces, reg.viewMode, reg.topology, len(b.clients))
@@ -515,12 +459,10 @@ func (b *SSEBroadcaster) watchResourceChanges(adm k8s.Admission, warmupDone <-ch
 					}
 				}
 				eventData := resourceChangeEventData(change, group)
-				reportMessageOnly := group == sveltos.ConfigGroup && resource == "clusterreports" &&
-					change.Operation == "update" && k8s.SveltosReportDiffIsMessageOnly(change.Diff)
-				b.broadcastResourceChangeWithAdmission(SSEEvent{
+				b.broadcastResourceChange(SSEEvent{
 					Event: "k8s_event",
 					Data:  eventData,
-				}, namespace, group, resource, change.Kind, adm.ID(), reportMessageOnly)
+				}, namespace, group, resource, change.Kind)
 			}
 
 			// Schedule debounced topology update. Re-evaluate debounce on
@@ -1017,10 +959,6 @@ func (b *SSEBroadcaster) Broadcast(event SSEEvent) {
 // b.mu across that would stall registrations and other broadcasts. safeSend
 // tolerates a channel closed by a concurrent Unsubscribe after the snapshot.
 func (b *SSEBroadcaster) broadcastResourceChange(event SSEEvent, namespace, group, resource, kind string) {
-	b.broadcastResourceChangeWithAdmission(event, namespace, group, resource, kind, k8s.ServingConnectionID(), false)
-}
-
-func (b *SSEBroadcaster) broadcastResourceChangeWithAdmission(event SSEEvent, namespace, group, resource, kind, sourceAdmissionID string, reportMessageOnly bool) {
 	event = premarshalEventData(event)
 
 	type target struct {
@@ -1036,234 +974,30 @@ func (b *SSEBroadcaster) broadcastResourceChangeWithAdmission(event SSEEvent, na
 
 	isSveltosReport := group == sveltos.ConfigGroup && resource == "clusterreports"
 	for _, t := range targets {
-		if !isSveltosReport || (t.info.Authorize == nil && t.info.AuthorizeReport == nil && t.info.AuthorizeReportCached == nil) {
-			if clientCanSeeChange(t.info, namespace, group, resource, kind) {
-				safeSend(t.ch, event)
-			}
-			continue
-		}
-		if namespace != "" && t.info.Namespaces != nil && !slices.Contains(t.info.Namespaces, namespace) {
-			continue
-		}
-		// Fast path: cached allow/deny decisions deliver or drop inline without
-		// consuming a cold report authorization worker slot.
-		if t.info.AuthorizeReportCached != nil {
-			if allowed, ok := t.info.AuthorizeReportCached(namespace, reportMessageOnly); ok {
-				if allowed {
+		if isSveltosReport {
+			if t.info.Authorize == nil && t.info.AuthorizeCached == nil {
+				if clientCanSeeChange(t.info, namespace, group, resource, kind) {
 					safeSend(t.ch, event)
 				}
 				continue
 			}
-		} else if t.info.AuthorizeCached != nil && !reportMessageOnly {
-			if allowed, ok := t.info.AuthorizeCached(group, resource, namespace, "list"); ok {
-				if allowed {
-					safeSend(t.ch, event)
-				}
+			if namespace != "" && t.info.Namespaces != nil && !slices.Contains(t.info.Namespaces, namespace) {
 				continue
 			}
-		}
-		b.dispatchReportChange(t.ch, t.info, event, namespace, group, resource, kind, sourceAdmissionID, reportMessageOnly)
-	}
-}
-
-func (b *SSEBroadcaster) dispatchReportChange(ch chan SSEEvent, info ClientInfo, event SSEEvent, namespace, group, resource, kind, sourceAdmissionID string, reportMessageOnly bool) {
-	idKey := info.AuthIdentityKey
-	if idKey == "" {
-		idKey = fmt.Sprintf("ch:%p", ch)
-	}
-	key := coldReportKey{
-		admissionID: sourceAdmissionID,
-		identityKey: idKey,
-		namespace:   namespace,
-		exactOnly:   reportMessageOnly,
-	}
-
-	task := &coldReportTask{
-		key:               key,
-		info:              info,
-		namespace:         namespace,
-		group:             group,
-		resource:          resource,
-		kind:              kind,
-		sourceAdmissionID: sourceAdmissionID,
-		reportMessageOnly: reportMessageOnly,
-	}
-
-	b.coldReportMu.Lock()
-	if b.coldReportInflight == nil {
-		b.coldReportInflight = make(map[coldReportKey]*coldReportFlight)
-	}
-	if flight, exists := b.coldReportInflight[key]; exists {
-		if len(flight.pending) < maxColdReportPending {
-			flight.pending = append(flight.pending, coldReportDelivery{ch: ch, event: event})
-		} else {
-			perfstats.IncSSEDrop()
-		}
-		b.coldReportMu.Unlock()
-		return
-	}
-	if flight, exists := b.coldReportQueued[key]; exists {
-		if len(flight.pending) < maxColdReportPending {
-			flight.pending = append(flight.pending, coldReportDelivery{ch: ch, event: event})
-		} else {
-			perfstats.IncSSEDrop()
-		}
-		b.coldReportMu.Unlock()
-		return
-	}
-	sem := b.coldReportSem
-	if sem != nil {
-		select {
-		case sem <- struct{}{}:
-		default:
-			if b.coldReportQueued == nil {
-				b.coldReportQueued = make(map[coldReportKey]*coldReportFlight)
+			// Deliver structural ClusterReport invalidations only on an existing
+			// cached permit (or auth-off, where AuthorizeCached returns true,true);
+			// cold misses wait for the ordinary plan fetch/refresh.
+			if t.info.AuthorizeCached != nil {
+				if allowed, ok := t.info.AuthorizeCached(group, resource, namespace, "list"); ok && allowed {
+					safeSend(t.ch, event)
+				}
 			}
-			if b.coldReportQueueByViewer == nil {
-				b.coldReportQueueByViewer = make(map[string][]*coldReportTask)
-			}
-			q, viewerQueued := b.coldReportQueueByViewer[idKey]
-			if (!viewerQueued && len(b.coldReportQueueByViewer) >= maxColdReportQueuedIdentities) || len(q) >= maxColdReportQueuedPerViewer {
-				b.coldReportMu.Unlock()
-				perfstats.IncSSEDrop()
-				return
-			}
-			b.coldReportQueued[key] = &coldReportFlight{
-				pending: []coldReportDelivery{{ch: ch, event: event}},
-			}
-			b.coldReportQueueByViewer[idKey] = append(q, task)
-			if !viewerQueued {
-				b.coldReportViewerOrder = append(b.coldReportViewerOrder, idKey)
-			}
-			b.coldReportMu.Unlock()
-			return
-		}
-	}
-	flight := &coldReportFlight{
-		pending: []coldReportDelivery{{ch: ch, event: event}},
-	}
-	b.coldReportInflight[key] = flight
-	b.coldReportMu.Unlock()
-
-	go b.runColdReportWorker(sem, task, flight)
-}
-
-func (b *SSEBroadcaster) runColdReportWorker(sem chan struct{}, task *coldReportTask, flight *coldReportFlight) {
-	if sem != nil {
-		defer func() { <-sem }()
-	}
-	for task != nil && flight != nil {
-		b.executeColdReportTask(task, flight)
-		task, flight = b.dequeueNextColdReportTask()
-	}
-}
-
-func (b *SSEBroadcaster) executeColdReportTask(task *coldReportTask, flight *coldReportFlight) {
-	if b.stopCh != nil {
-		select {
-		case <-b.stopCh:
-			b.coldReportMu.Lock()
-			delete(b.coldReportInflight, task.key)
-			b.coldReportMu.Unlock()
-			return
-		default:
-		}
-	}
-	if task.sourceAdmissionID != "" && k8s.ServingConnectionID() != task.sourceAdmissionID {
-		b.coldReportMu.Lock()
-		delete(b.coldReportInflight, task.key)
-		b.coldReportMu.Unlock()
-		return
-	}
-	b.coldReportMu.Lock()
-	hasActive := false
-	b.mu.RLock()
-	for _, item := range flight.pending {
-		if _, ok := b.clients[item.ch]; ok {
-			hasActive = true
-			break
-		}
-	}
-	b.mu.RUnlock()
-	if !hasActive {
-		delete(b.coldReportInflight, task.key)
-		b.coldReportMu.Unlock()
-		return
-	}
-	b.coldReportMu.Unlock()
-	var allowed bool
-	switch {
-	case task.info.AuthorizeReport != nil:
-		allowed = task.info.AuthorizeReport(task.namespace, task.reportMessageOnly)
-	case task.reportMessageOnly:
-		allowed = false
-	default:
-		allowed = clientCanSeeChange(task.info, task.namespace, task.group, task.resource, task.kind)
-	}
-
-	b.coldReportMu.Lock()
-	pending := flight.pending
-	delete(b.coldReportInflight, task.key)
-	b.coldReportMu.Unlock()
-
-	if !allowed {
-		return
-	}
-	if b.stopCh != nil {
-		select {
-		case <-b.stopCh:
-			return
-		default:
-		}
-	}
-	if task.sourceAdmissionID != "" && k8s.ServingConnectionID() != task.sourceAdmissionID {
-		return
-	}
-	for _, item := range pending {
-		b.mu.RLock()
-		_, active := b.clients[item.ch]
-		b.mu.RUnlock()
-		if active {
-			safeSend(item.ch, item.event)
-		}
-	}
-}
-
-func (b *SSEBroadcaster) dequeueNextColdReportTask() (*coldReportTask, *coldReportFlight) {
-	if b.stopCh != nil {
-		select {
-		case <-b.stopCh:
-			return nil, nil
-		default:
-		}
-	}
-	b.coldReportMu.Lock()
-	defer b.coldReportMu.Unlock()
-	for len(b.coldReportViewerOrder) > 0 {
-		idKey := b.coldReportViewerOrder[0]
-		b.coldReportViewerOrder = b.coldReportViewerOrder[1:]
-		q := b.coldReportQueueByViewer[idKey]
-		if len(q) == 0 {
-			delete(b.coldReportQueueByViewer, idKey)
 			continue
 		}
-		task := q[0]
-		q = q[1:]
-		if len(q) > 0 {
-			b.coldReportQueueByViewer[idKey] = q
-			b.coldReportViewerOrder = append(b.coldReportViewerOrder, idKey)
-		} else {
-			delete(b.coldReportQueueByViewer, idKey)
+		if clientCanSeeChange(t.info, namespace, group, resource, kind) {
+			safeSend(t.ch, event)
 		}
-		flight := b.coldReportQueued[task.key]
-		delete(b.coldReportQueued, task.key)
-		if flight == nil {
-			continue
-		}
-		b.coldReportInflight[task.key] = flight
-		return task, flight
 	}
-	return nil, nil
 }
 
 // clientCanSeeChange reports whether a client's RBAC allows a change frame for
@@ -1326,17 +1060,14 @@ func (b *SSEBroadcaster) subscribeWithAuthorizer(namespaces []string, viewMode s
 
 	ch := make(chan SSEEvent, 10)
 	b.register <- clientRegistration{
-		ch:                    ch,
-		namespaces:            sortedNs,
-		viewMode:              viewMode,
-		showPolicyEffect:      showPolicyEffect,
-		topology:              wantsTopology,
-		deniedKinds:           deniedKinds,
-		authorize:             authz.Authorize,
-		authorizeCached:       authz.AuthorizeCached,
-		authorizeReport:       authz.AuthorizeReport,
-		authorizeReportCached: authz.AuthorizeReportCached,
-		authIdentityKey:       authz.IdentityKey,
+		ch:               ch,
+		namespaces:       sortedNs,
+		viewMode:         viewMode,
+		showPolicyEffect: showPolicyEffect,
+		topology:         wantsTopology,
+		deniedKinds:      deniedKinds,
+		authorize:        authz.Authorize,
+		authorizeCached:  authz.AuthorizeCached,
 	}
 	return ch
 }

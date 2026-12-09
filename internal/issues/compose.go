@@ -205,7 +205,6 @@ func ComposeWithStats(p Provider, f Filters) ([]Issue, ComposeStats) {
 	out = applySubjectAccess(out, f.CanReadSubject)
 	out = applyOwnerAccess(out, f)
 	out = applyEvidenceAccess(out, f.CanReadEvidence, f.AllowUnfilteredEvidence, f.OnEvidenceWithheld)
-	out = foldSveltosConnectionDownFailures(out)
 	out = redactUnreadableRelatedRefs(out, f.CanReadRelated)
 	out = dedupePodSchedulingOverProblem(out)
 	// Same-resource structural-root → symptom: fold a pod's runtime symptom into

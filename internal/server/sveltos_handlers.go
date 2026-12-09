@@ -17,16 +17,12 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
-	"k8s.io/client-go/dynamic"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
-	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
@@ -40,38 +36,6 @@ const (
 	sveltosInvalidRequestCode       = "invalid_request"
 	sveltosTargetsLimitExceededCode = "targets_limit_exceeded"
 )
-
-func sveltosCallerIdentityKey(r *http.Request) string {
-	if r == nil {
-		return "local"
-	}
-	user := auth.UserFromContext(r.Context())
-	if user == nil {
-		return "local"
-	}
-	return pkgauth.IdentityCacheKey(user.Username, user.Groups)
-}
-
-func sveltosAuthDigest(identityKey string, conn *k8s.Connection, cov map[string]*resourceapi.Coverage) string {
-	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "id=%s\x00pin=%v:%s\x00", identityKey, k8s.ForceNamespaceScope, func() string {
-		if conn == nil {
-			return ""
-		}
-		return conn.NamespaceScopeTarget()
-	}())
-	keys := make([]string, 0, len(cov))
-	for k := range cov {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	for _, k := range keys {
-		b, _ := json.Marshal(cov[k])
-		_, _ = fmt.Fprintf(h, "%s=%s\x00", k, b)
-	}
-	sum := h.Sum(nil)
-	return hex.EncodeToString(sum[:8])
-}
 
 func sveltosShortDigest(parts ...string) string {
 	h := sha256.New()
@@ -152,14 +116,11 @@ type sveltosOverviewPageParams struct {
 }
 
 type sveltosOverviewPostRequest struct {
-	Namespaces              []string                   `json:"namespaces,omitempty"`
-	Include                 []string                   `json:"include,omitempty"`
-	Targets                 []string                   `json:"targets"`
-	ProfilesPage            *sveltosOverviewPageParams `json:"profilesPage,omitempty"`
-	RegistrationsPage       *sveltosOverviewPageParams `json:"registrationsPage,omitempty"`
-	ExpectedProfile         string                     `json:"expectedProfile,omitempty"`
-	ExpectedUID             string                     `json:"expectedUid,omitempty"`
-	ExpectedResourceVersion string                     `json:"expectedResourceVersion,omitempty"`
+	Namespaces        []string                   `json:"namespaces,omitempty"`
+	Include           []string                   `json:"include,omitempty"`
+	Targets           []string                   `json:"targets"`
+	ProfilesPage      *sveltosOverviewPageParams `json:"profilesPage,omitempty"`
+	RegistrationsPage *sveltosOverviewPageParams `json:"registrationsPage,omitempty"`
 }
 
 type sveltosOverviewRequestParams struct {
@@ -174,7 +135,6 @@ type sveltosOverviewRequestParams struct {
 	ProfilesCursor          string
 	RegistrationsLimit      int
 	RegistrationsCursor     string
-	ExpectedProfile         *sveltosOverviewExpectedProfile
 }
 
 // GET /api/sveltos/overview returns unscoped display-only Sveltos profile
@@ -195,11 +155,6 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	includeProfiles, includeRegistrations, includeDestinations, err := parseSveltosOverviewInclude(q.Get("include"))
-	if err != nil {
-		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
-		return
-	}
-	expectedProfile, err := parseSveltosOverviewExpectedProfile(q)
 	if err != nil {
 		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
 		return
@@ -235,7 +190,6 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		ProfilesCursor:          profCursor,
 		RegistrationsLimit:      regLimit,
 		RegistrationsCursor:     regCursor,
-		ExpectedProfile:         expectedProfile,
 	})
 }
 
@@ -293,12 +247,6 @@ func (s *Server) handleSveltosOverviewPost(w http.ResponseWriter, r *http.Reques
 		regCursor = strings.TrimSpace(req.RegistrationsPage.Cursor)
 	}
 
-	expectedProfile, err := parseSveltosExpectedProfileFields(req.ExpectedProfile, req.ExpectedUID, req.ExpectedResourceVersion)
-	if err != nil {
-		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
-		return
-	}
-
 	s.serveSveltosOverview(w, r, sveltosOverviewRequestParams{
 		Requested:               requested,
 		IncludeProfiles:         includeProfiles,
@@ -311,7 +259,6 @@ func (s *Server) handleSveltosOverviewPost(w http.ResponseWriter, r *http.Reques
 		ProfilesCursor:          profCursor,
 		RegistrationsLimit:      regLimit,
 		RegistrationsCursor:     regCursor,
-		ExpectedProfile:         expectedProfile,
 	})
 }
 
@@ -342,7 +289,6 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 	includeRegistrations := params.IncludeRegistrations
 	includeDestinations := params.IncludeDestinations
 	filterTargets := params.FilterTargets
-	expectedProfile := params.ExpectedProfile
 
 	conn := k8s.BoundOrCurrent(r.Context())
 	started := readCache(conn)
@@ -364,14 +310,8 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 		sveltosOverviewBaseBudget = 48
 		sveltosDestinationsBudget = readscope.MaxAccessChecks - sveltosOverviewBaseBudget
 	)
-	baseBudget := readscope.NewStagedBudget(sveltosOverviewBaseBudget)
-	if needCP || needP || needSum {
-		baseBudget.Reserve(readscope.StagePrimaryInventory, 24)
-	}
-	if needSC {
-		baseBudget.Reserve(readscope.StageRegistrations, 16)
-	}
-	r = withRequestAuthState(r, nil, baseBudget)
+	baseBudget := readscope.NewAccessBudget(sveltosOverviewBaseBudget)
+	r = withRequestAccessBudget(r, baseBudget)
 
 	var pinSpecs []sveltosKindSpec
 	if needP {
@@ -414,35 +354,10 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 		})
 	}
 	wg.Wait()
-	if !needSum {
-		readAuth.Budget.Finish(readscope.StagePrimaryInventory)
-	}
 
 	if cpRead.Changed || pRead.Changed || scRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 		return
-	}
-
-	expectedSatisfied := false
-	if expectedProfile != nil {
-		var items *[]*unstructured.Unstructured
-		if expectedProfile.kindPlural == "clusterprofiles" && needCP {
-			items = &cpRead.Items
-		} else if expectedProfile.kindPlural == "profiles" && needP {
-			items = &pRead.Items
-		}
-		if items != nil {
-			var refreshErr error
-			expectedSatisfied, refreshErr = s.refreshStaleSveltosProfileInSlice(r, conn, startedDynamic, items, *expectedProfile)
-			if !sveltosCacheUnchanged(conn, started, startedDynamic) {
-				s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
-				return
-			}
-			if refreshErr != nil {
-				s.writeCollectionFailure(w, expectedProfile.kindPlural, refreshErr)
-				return
-			}
-		}
 	}
 
 	baseVis := SveltosTargetNamespaceVisibility(r.Context(), readAuth, conn, nil)
@@ -520,13 +435,10 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 			rolloutRegs = append(rolloutRegs, capiRead.Items...)
 		}
 	}
-	readAuth.Budget.Finish(readscope.StagePrimaryInventory)
-	readAuth.Budget.Finish(readscope.StageRegistrations)
-
 	var destinations map[sveltos.TargetKey]sveltos.DestinationIdentity
 	if includeDestinations && !s.noSveltosDestinations {
 		destAuth := readAuth
-		destAuth.Budget = readscope.NewStagedBudget(sveltosDestinationsBudget)
+		destAuth.Budget = readscope.NewAccessBudget(sveltosDestinationsBudget)
 		destRead := readSveltosKindWithAuth(r.Context(), destAuth, conn, started, startedDynamic, sveltosKindSveltosClusterDestinations, requested)
 		if destRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 			s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
@@ -546,14 +458,7 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 		}
 	}
 
-	sessionGen := connectionSessionGen(conn)
-	callerKey := sveltosCallerIdentityKey(r)
-	authDigest := sveltosAuthDigest(callerKey, conn, coverage)
-
-	// Hash profile and registration section cursors against only the coverage keys
-	// that section reads, so continuing ?include=profiles from an initial
-	// ?include=profiles,registrations page keeps a stable authDigest.
-	profilesAuthCoverage := make(map[string]*resourceapi.Coverage, len(coverage))
+	profilesCoverage := make(map[string]*resourceapi.Coverage, len(coverage))
 	for _, key := range []string{
 		sveltosKindClusterProfiles.Key,
 		sveltosKindProfiles.Key,
@@ -562,14 +467,12 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 		sveltosKindClusterReports.Key,
 	} {
 		if c := coverage[key]; c != nil {
-			profilesAuthCoverage[key] = c
+			profilesCoverage[key] = c
 		}
 	}
 	if rolloutSCCov != nil {
-		profilesAuthCoverage[sveltosKindSveltosClusters.Key] = rolloutSCCov
+		profilesCoverage[sveltosKindSveltosClusters.Key] = rolloutSCCov
 	}
-	profilesAuthDigest := sveltosAuthDigest(callerKey, conn, profilesAuthCoverage)
-	registrationsAuthDigest := authDigest
 
 	var displayAllowed func(string) bool
 	regAllowed := baseVis.CallerAllowed()
@@ -579,16 +482,11 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 	}
 	overview, buildErr := sveltos.BuildOverview(sveltos.OverviewInput{
 		Context:                      conn.ContextName(),
-		SessionGen:                   sessionGen,
-		AuthDigest:                   authDigest,
-		ProfilesAuthDigest:           profilesAuthDigest,
-		RegistrationsAuthDigest:      registrationsAuthDigest,
 		ProfilesFilterHash:           params.ProfilesFilterHash,
 		RegistrationsFilterHash:      params.RegistrationsFilterHash,
-		ProfilesCoverage:             profilesAuthCoverage,
+		ProfilesCoverage:             profilesCoverage,
 		RegistrationsCoverage:        coverage,
 		Installed:                    installed,
-		ExpectedSatisfied:            expectedSatisfied,
 		ClusterProfiles:              cpRead.Items,
 		Profiles:                     pRead.Items,
 		Summaries:                    sumRead.Items,
@@ -708,13 +606,8 @@ func (s *Server) handleSveltosJoinInventory(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	tracker := &authExpiryTracker{}
-	if auth.UserFromContext(r.Context()) == nil || s.permCache == nil {
-		tracker.markNonReusable()
-	}
-	budget := readscope.NewStagedBudget(readscope.MaxAccessChecks)
-	budget.Reserve(readscope.StagePrimaryInventory, 32)
-	r = withRequestAuthState(r, tracker, budget)
+	budget := readscope.NewAccessBudget(readscope.MaxAccessChecks)
+	r = withRequestAccessBudget(r, budget)
 
 	pinSpecs := []sveltosKindSpec{sveltosKindProfiles, sveltosKindClusterSummaries, sveltosKindSveltosClusterRegistrations}
 	pinFail := s.checkExplicitOutsidePin(r, conn, requested, pinSpecs, false)
@@ -741,7 +634,6 @@ func (s *Server) handleSveltosJoinInventory(w http.ResponseWriter, r *http.Reque
 		sumRead = readSveltosKindWithAuth(r.Context(), readAuth, conn, started, startedDynamic, sveltosKindClusterSummaries, requested)
 	})
 	wg.Wait()
-	budget.Finish(readscope.StagePrimaryInventory)
 	if cpRead.Changed || pRead.Changed || sumRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 		return
@@ -804,15 +696,8 @@ func (s *Server) handleSveltosJoinInventory(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	sessionGen := connectionSessionGen(conn)
-	authDigest := sveltosAuthDigest(sveltosCallerIdentityKey(r), conn, coverage)
-	authExpiresAt := tracker.expiresAt()
-
 	inv, buildErr := sveltos.BuildJoinInventory(sveltos.JoinInventoryInput{
 		Context:                conn.ContextName(),
-		SessionGen:             sessionGen,
-		AuthDigest:             authDigest,
-		AuthExpiresAt:          authExpiresAt,
 		InputDigest:            sveltosShortDigest(inputParts...),
 		Cursor:                 strings.TrimSpace(req.Cursor),
 		Limit:                  req.Limit,
@@ -951,8 +836,8 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 
 	// Enforce an exact per-kind `get` decision on the requested profile kind so
 	// namespace visibility (e.g. list pods) never bypasses profile identity RBAC.
-	budget := readscope.NewStagedBudget(readscope.MaxAccessChecks)
-	r = withRequestAuthState(r, nil, budget)
+	budget := readscope.NewAccessBudget(readscope.MaxAccessChecks)
+	r = withRequestAccessBudget(r, budget)
 	readAuth := s.sveltosReadAuth(r)
 	if allowed, checked := s.canReadDecision(r, sveltos.ConfigGroup, kindPlural, namespace, "get"); !allowed {
 		if !sveltosCacheUnchanged(conn, started, startedDynamic) {
@@ -986,8 +871,7 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		s.writeReadFailure(w, kindPlural, readFailuref(readreason.ClusterConnecting, "%s is not discovered yet, please retry shortly", kindPlural), nil)
 		return
 	}
-	gvr, ok := conn.Discovery().GetGVRWithGroup(kindPlural, sveltos.ConfigGroup)
-	if !ok {
+	if _, ok := conn.Discovery().GetGVRWithGroup(kindPlural, sveltos.ConfigGroup); !ok {
 		if startedDynamic != nil && startedDynamic.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete {
 			s.writeReadFailure(w, kindPlural, readFailuref(readreason.KindSyncPending, "Resource discovery is still loading"), nil)
 			return
@@ -1007,40 +891,10 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	expectedUID := strings.TrimSpace(q.Get("expectedUid"))
-	expectedRV := strings.TrimSpace(q.Get("expectedResourceVersion"))
-	expectedSatisfied := false
 	obj, err := readDynamicResourceGet(r.Context(), started, kindPlural, sveltos.ConfigGroup, namespace, name)
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
 		return
-	}
-	if err == nil && (expectedUID != "" || expectedRV != "") {
-		if sveltosCachedObjectMatchesExpected(obj, expectedUID, expectedRV) {
-			expectedSatisfied = true
-		} else {
-			if startedDynamic == nil || startedDynamic.IsStopped() {
-				s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
-				return
-			}
-			fresh, freshErr := s.getLiveSveltosProfileAsCaller(r, conn, gvr, namespace, name)
-			if !sveltosCacheUnchanged(conn, started, startedDynamic) {
-				s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
-				return
-			}
-			switch {
-			case freshErr == nil:
-				obj = fresh
-				expectedSatisfied = sveltosCachedObjectMatchesExpected(obj, expectedUID, expectedRV)
-			case errors.Is(freshErr, errCallerDynamicClientUnavailable) || k8s.IsUserTokenRequired(freshErr.Error()):
-				// Tokenless / unavailable caller client: keep cached read without privileged retry.
-			case apierrors.IsForbidden(freshErr) || apierrors.IsUnauthorized(freshErr):
-				s.writeReadFailure(w, kindPlural, readFailuref(readreason.UserForbidden, "no access to %s %s", kindPlural, name), nil)
-				return
-			default:
-				obj, err = nil, freshErr
-			}
-		}
 	}
 	if err != nil {
 		if errors.Is(err, k8s.ErrUnknownDynamicKind) {
@@ -1091,8 +945,6 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 			CleanupLimit:             cleanupLimit,
 			RemovalPreviewsCursor:    removalPreviewsCursor,
 			RemovalPreviewsLimit:     removalPreviewsLimit,
-			ExpectedSatisfied:        expectedSatisfied,
-			AuthDigest:               sveltosCallerIdentityKey(r),
 			FilterHash:               nsHash,
 			Query:                    q.Get("q"),
 			StateFilter:              stateFilter,
@@ -1183,8 +1035,8 @@ func (s *Server) handleSveltosClusterDetail(w http.ResponseWriter, r *http.Reque
 
 	// Gate target.Namespace before reading anything so hidden or out-of-pin
 	// namespaces never disclose existence, pin membership, or secondary coverage.
-	budget := readscope.NewStagedBudget(readscope.MaxAccessChecks)
-	r = withRequestAuthState(r, nil, budget)
+	budget := readscope.NewAccessBudget(readscope.MaxAccessChecks)
+	r = withRequestAccessBudget(r, budget)
 	readAuth := s.sveltosReadAuth(r)
 	selection, selCode := readAuth.namespaceSelection(r.Context(), conn, started, []string{target.Namespace})
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
@@ -1384,8 +1236,8 @@ func (s *Server) handleSveltosManagers(w http.ResponseWriter, r *http.Request) {
 	needCP := in.Helm || in.OwnerKind == "ClusterProfile"
 	needP := in.Helm || in.OwnerKind == "Profile"
 
-	budget := readscope.NewStagedBudget(readscope.MaxAccessChecks)
-	r = withRequestAuthState(r, nil, budget)
+	budget := readscope.NewAccessBudget(readscope.MaxAccessChecks)
+	r = withRequestAccessBudget(r, budget)
 
 	pinSpecs := []sveltosKindSpec{sveltosKindClusterSummaries}
 	if needP {
@@ -1770,131 +1622,4 @@ func parseSveltosManagersQuery(q url.Values) (sveltos.ManagersInput, []string, e
 		OwnerKind:       ownerKind,
 		OwnerName:       ownerName,
 	}, nsSet, nil
-}
-
-type sveltosOverviewExpectedProfile struct {
-	kindPlural  string
-	namespace   string
-	name        string
-	expectedUID string
-	expectedRV  string
-}
-
-func parseSveltosOverviewExpectedProfile(q url.Values) (*sveltosOverviewExpectedProfile, error) {
-	return parseSveltosExpectedProfileFields(q.Get("expectedProfile"), q.Get("expectedUid"), q.Get("expectedResourceVersion"))
-}
-
-func parseSveltosExpectedProfileFields(rawProfile, expectedUID, expectedRV string) (*sveltosOverviewExpectedProfile, error) {
-	rawProfile = strings.TrimSpace(rawProfile)
-	expectedUID = strings.TrimSpace(expectedUID)
-	expectedRV = strings.TrimSpace(expectedRV)
-	if rawProfile == "" && expectedUID == "" && expectedRV == "" {
-		return nil, nil
-	}
-	if rawProfile == "" || (expectedUID == "" && expectedRV == "") {
-		return nil, fmt.Errorf("expectedProfile requires <kind>/<namespace>/<name> and expectedResourceVersion or expectedUid")
-	}
-	parts := strings.Split(rawProfile, "/")
-	if len(parts) != 3 {
-		return nil, fmt.Errorf("invalid expectedProfile %q: expected <kind>/<namespace>/<name>", rawProfile)
-	}
-	kindPlural, namespace, name, err := parseSveltosProfilePath(parts[0], parts[1], parts[2])
-	if err != nil {
-		return nil, fmt.Errorf("invalid expectedProfile %q: %w", rawProfile, err)
-	}
-	return &sveltosOverviewExpectedProfile{
-		kindPlural:  kindPlural,
-		namespace:   namespace,
-		name:        name,
-		expectedUID: expectedUID,
-		expectedRV:  expectedRV,
-	}, nil
-}
-
-var errCallerDynamicClientUnavailable = errors.New("caller dynamic client unavailable")
-
-func (s *Server) getLiveSveltosProfileAsCaller(
-	r *http.Request,
-	conn *k8s.Connection,
-	gvr schema.GroupVersionResource,
-	namespace, name string,
-) (*unstructured.Unstructured, error) {
-	if k8s.BoundOrCurrent(r.Context()) != conn {
-		return nil, errReadHandlesChanged
-	}
-	client := k8s.DynamicClientFromContext(r.Context())
-	if client == nil {
-		return nil, errCallerDynamicClientUnavailable
-	}
-	var res dynamic.ResourceInterface = client.Resource(gvr)
-	if namespace != "" {
-		res = client.Resource(gvr).Namespace(namespace)
-	}
-	fresh, err := res.Get(r.Context(), name, metav1.GetOptions{})
-	if err != nil {
-		return nil, err
-	}
-	return k8score.StripUnstructuredFields(fresh), nil
-}
-
-func (s *Server) refreshStaleSveltosProfileInSlice(
-	r *http.Request,
-	conn *k8s.Connection,
-	dynamicCache *k8s.DynamicResourceCache,
-	items *[]*unstructured.Unstructured,
-	req sveltosOverviewExpectedProfile,
-) (bool, error) {
-	if items == nil || len(*items) == 0 || conn.Discovery() == nil {
-		return false, nil
-	}
-	idx := -1
-	for i, item := range *items {
-		if item != nil && item.GetNamespace() == req.namespace && item.GetName() == req.name {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		return false, nil
-	}
-	if sveltosCachedObjectMatchesExpected((*items)[idx], req.expectedUID, req.expectedRV) {
-		return true, nil
-	}
-	if allowed, _ := s.canReadDecision(r, sveltos.ConfigGroup, req.kindPlural, req.namespace, "get"); !allowed {
-		return false, nil
-	}
-	gvr, ok := conn.Discovery().GetGVRWithGroup(req.kindPlural, sveltos.ConfigGroup)
-	if !ok {
-		return false, nil
-	}
-	if dynamicCache == nil || dynamicCache.IsStopped() {
-		return false, errReadHandlesChanged
-	}
-	fresh, err := s.getLiveSveltosProfileAsCaller(r, conn, gvr, req.namespace, req.name)
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			*items = append((*items)[:idx], (*items)[idx+1:]...)
-			return false, nil
-		}
-		if errors.Is(err, errCallerDynamicClientUnavailable) || k8s.IsUserTokenRequired(err.Error()) ||
-			apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
-			return false, nil
-		}
-		return false, err
-	}
-	(*items)[idx] = fresh
-	return sveltosCachedObjectMatchesExpected(fresh, req.expectedUID, req.expectedRV), nil
-}
-
-func sveltosCachedObjectMatchesExpected(obj *unstructured.Unstructured, expectedUID, expectedRV string) bool {
-	if obj == nil {
-		return false
-	}
-	if expectedUID != "" && string(obj.GetUID()) != expectedUID {
-		return false
-	}
-	if expectedRV != "" && obj.GetResourceVersion() != expectedRV {
-		return false
-	}
-	return true
 }

@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"strconv"
+	"sync/atomic"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -15,20 +16,17 @@ import (
 
 // trivyCountAccess decides where the caller may list exact-access CRD kinds
 // (Trivy reports, Sveltos ClusterReports, etc.) for count and dashboard surfaces.
-// Fresh SARs across every kind — including cluster-wide probes — share one
-// per-request StagedBudget(MaxAccessChecks). For Sveltos ClusterReports,
-// Tiers 1–3 all authorize object existence/identity, so admitted identities are
-// counted and only unchecked namespaces mark the count unavailable.
+// Fresh SARs across every kind share one per-request cap of MaxAccessChecks.
 type trivyCountAccess struct {
 	s      *Server
 	r      *http.Request
-	budget *readscope.StagedBudget
+	budget *atomic.Int32
 }
 
 func (s *Server) newTrivyCountAccess(r *http.Request) *trivyCountAccess {
-	budget := requestAuthBudget(r.Context())
+	budget := requestAccessBudget(r.Context())
 	if budget == nil {
-		budget = readscope.NewStagedBudget(readscope.MaxAccessChecks)
+		budget = readscope.NewAccessBudget(readscope.MaxAccessChecks)
 	}
 	return &trivyCountAccess{
 		s:      s,
@@ -40,9 +38,6 @@ func (s *Server) newTrivyCountAccess(r *http.Request) *trivyCountAccess {
 func (a *trivyCountAccess) scope(gvr schema.GroupVersionResource, namespaces []string) (allowed, denied []string, all, complete bool) {
 	if gvr.Group == sveltos.ConfigGroup && gvr.Resource == "clusterreports" {
 		access := k8s.EvaluateClusterReportAccessNamespaces(a.r.Context(), a.s.sveltosReportAccessChecker(a.r, a.budget), namespaces, "list")
-		if len(access.Unchecked) > 0 || access.ClusterWideExactUnchecked || len(access.StructureOnly) > 0 {
-			markRequestAuthNonReusable(a.r.Context())
-		}
 		if namespaces == nil {
 			if access.Allowed == nil {
 				return nil, nil, true, true
@@ -65,27 +60,20 @@ func (a *trivyCountAccess) scope(gvr schema.GroupVersionResource, namespaces []s
 		if perms == nil {
 			return false, false
 		}
-		v, hit, exp := a.s.accessReviews.CachedWithExpiry(perms, genStr, pkgauth.AccessReviewQuestion{
+		return a.s.accessReviews.Cached(perms, genStr, pkgauth.AccessReviewQuestion{
 			Verb: "list", Group: gvr.Group, Resource: gvr.Resource, Namespace: ns,
 		})
-		if hit {
-			recordRequestAuthExpiry(a.r.Context(), exp)
-		}
-		return v, hit
 	}
 	check := func(ns string) (bool, bool) {
 		return a.s.canReadDecisionModeBudgeted(a.r, gvr.Group, gvr.Resource, ns, "list", false, false)
 	}
-	allowed, denied, unchecked := readscope.ClusterFirstNamespaceAccessWith(
+	allowed, denied, unchecked := readscope.ClusterFirstNamespaceAccess(
 		a.r.Context(),
 		namespaces,
-		a.budget.StageConsumer(readscope.StagePrimaryInventory),
+		a.budget,
 		cached,
 		check,
 	)
-	if len(unchecked) > 0 {
-		markRequestAuthNonReusable(a.r.Context())
-	}
 	if namespaces == nil && allowed == nil && len(denied) == 0 && len(unchecked) == 0 {
 		return nil, nil, true, true
 	}

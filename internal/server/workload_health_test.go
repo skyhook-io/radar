@@ -248,7 +248,6 @@ metadata:
 	alice := &auth.UserPermissions{AllowedNamespaces: nil}
 	alice.SetCanI("list", "", "secrets", "", true)
 	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), srv.permCache).Set("alice", nil, alice)
-	wantExp := alice.ExpiresAt.UTC().Format(time.RFC3339)
 
 	reqBody := workloadHealthRequest{
 		Items: []workloadHealthItemReq{
@@ -273,23 +272,8 @@ metadata:
 	}
 	var got workloadHealthResponse
 	_ = json.Unmarshal(w.Body.Bytes(), &got)
-	if got.AuthExpiresAt != "" {
-		t.Fatalf("authExpiresAt = %q, want empty when live impersonated storage read participated", got.AuthExpiresAt)
-	}
 	if got.Coverage == nil || got.Coverage.Validate() != nil || got.Coverage.Status != "complete" {
 		t.Fatalf("coverage = %+v, err=%v", got.Coverage, got.Coverage.Validate())
-	}
-
-	// Direct-items-only request (no live storage read) preserves the cached SAR expiry.
-	directOnly := workloadHealthRequest{Items: reqBody.Items[:1]}
-	wd := servePostJSON(srv.Handler(), "/api/workloads/health", directOnly, "alice", "", "same-origin")
-	if wd.Code != http.StatusOK {
-		t.Fatalf("direct-only status = %d body = %s", wd.Code, wd.Body.String())
-	}
-	var gotDirect workloadHealthResponse
-	_ = json.Unmarshal(wd.Body.Bytes(), &gotDirect)
-	if gotDirect.AuthExpiresAt != wantExp {
-		t.Fatalf("direct-only authExpiresAt = %q, want %q", gotDirect.AuthExpiresAt, wantExp)
 	}
 
 	byName := map[string]health.RollupMember{}
@@ -375,14 +359,6 @@ metadata:
 		HelmReleases: []workloadHealthHelmReq{{ClaimID: "h1", StorageNamespace: "team-a", ReleaseName: "app", OwnerBinding: "bound"}},
 	}
 
-	normalize := func(raw []byte) []byte {
-		var m map[string]any
-		_ = json.Unmarshal(raw, &m)
-		m["observedAt"] = "FIXED"
-		b, _ := json.Marshal(m)
-		return b
-	}
-
 	wA := servePostJSON(srv.Handler(), "/api/workloads/health", reqBody, "alice", "", "same-origin")
 	if wA.Code != http.StatusOK {
 		t.Fatalf("world A status = %d body = %s", wA.Code, wA.Body.String())
@@ -394,12 +370,24 @@ metadata:
 		t.Fatalf("world B status = %d body = %s", wB.Code, wB.Body.String())
 	}
 
-	normA, normB := normalize(wA.Body.Bytes()), normalize(wB.Body.Bytes())
-	if !bytes.Equal(normA, normB) {
-		t.Fatalf("hidden manifest members altered response!\nworldA: %s\nworldB: %s", normA, normB)
+	var respA, respB workloadHealthResponse
+	if err := json.Unmarshal(wA.Body.Bytes(), &respA); err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(string(normB), "member_access_denied") || strings.Contains(string(normB), "hid-app") || strings.Contains(string(normB), "hidden-ci") {
-		t.Fatalf("response leaked hidden member info: %s", normB)
+	if err := json.Unmarshal(wB.Body.Bytes(), &respB); err != nil {
+		t.Fatal(err)
+	}
+	if len(respA.Members) != 1 || len(respB.Members) != 1 || respB.Members[0].Ref != respA.Members[0].Ref || respB.Members[0].Level != respA.Members[0].Level {
+		t.Fatalf("visible members diverged: A=%+v B=%+v", respA.Members, respB.Members)
+	}
+	if len(respB.DeniedClaims) != 0 || respB.Coverage.Status != respA.Coverage.Status {
+		t.Fatalf("hidden manifest members altered coverage or deniedClaims: A=%+v B=%+v", respA.Coverage, respB.Coverage)
+	}
+	bodyB := wB.Body.String()
+	for _, forbidden := range []string{"member_access_denied", "hid-app", "u-hid", "hidden-ci", "u-ci", "top-secret"} {
+		if strings.Contains(bodyB, forbidden) {
+			t.Fatalf("response leaked hidden member %q: %s", forbidden, bodyB)
+		}
 	}
 }
 
@@ -499,9 +487,6 @@ func TestWorkloadsHealth_ZeroSecretCallsOnRefusalsFallbackAndCoverageAccuracy(t 
 	_ = json.Unmarshal(wTok.Body.Bytes(), &tokGot)
 	if len(tokGot.HelmReleases) != 1 || tokGot.HelmReleases[0].InventorySource != "none" || !slices.Contains(tokGot.HelmReleases[0].Coverage.IncompleteReasons, "auth_failed") {
 		t.Fatalf("401 storage error must report auth_failed, got %+v", tokGot.HelmReleases)
-	}
-	if tokGot.AuthExpiresAt != "" {
-		t.Fatalf("401 storage error must omit authExpiresAt, got %q", tokGot.AuthExpiresAt)
 	}
 	beforeTokenless := secretCalls.Load()
 	reqNoTok := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/workloads/health", strings.NewReader(`{"helmReleases":[{"claimId":"h1","storageNamespace":"team-a","releaseName":"my-app","ownerBinding":"bound"}]}`))
@@ -603,9 +588,6 @@ func TestWorkloadsHealth_ProofBeforeMissingAttributionOriginsAndByteCap(t *testi
 	}
 	var got workloadHealthResponse
 	_ = json.Unmarshal(w.Body.Bytes(), &got)
-	if got.AuthExpiresAt != "" {
-		t.Fatalf("auth-off must omit authExpiresAt, got %q", got.AuthExpiresAt)
-	}
 
 	byClaim := map[string]health.RollupMemberClaim{}
 	byName := map[string]health.RollupMember{}
@@ -640,13 +622,13 @@ func TestWorkloadsHealth_ProofBeforeMissingAttributionOriginsAndByteCap(t *testi
 	// Real byte cap: packBoundedWorkloadHealthResponse enforces exact byte bound with terminal ListTooLarge.
 	eval := &workloadHealthEvaluator{s: srv, r: httptest.NewRequest(http.MethodPost, "/api/workloads/health", nil), conn: k8s.Current(), cache: k8s.GetResourceCache(), coverageGaps: map[readreason.Code]bool{}, completedReadNS: map[string]bool{}}
 	bigResp := workloadHealthResponse{
-		ObservedAt: "2026-12-08T18:00:00Z", SessionGen: "g1",
-		Members: make([]health.RollupMember, 20), DeniedClaims: []workloadHealthDeniedClaim{}, HelmReleases: []workloadHealthHelmResult{},
+		ObservedAt: "2026-12-08T18:00:00Z",
+		Members:    make([]health.RollupMember, 20), DeniedClaims: []workloadHealthDeniedClaim{}, HelmReleases: []workloadHealthHelmResult{},
 		Coverage: eval.buildCoverage(),
 	}
 	for i := range bigResp.Members {
 		bigResp.Members[i] = health.RollupMember{
-			Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", strings.Repeat("x", 100))},
+			Ref:       health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", strings.Repeat("x", 100))},
 			KindClass: health.KindClassWorkload, CollectionState: "synced", Exists: boolPtr(true), Level: health.FleetHealthy,
 			Claims: []health.RollupMemberClaim{{ClaimID: "c", Source: "direct", Attribution: health.ClaimBound}},
 		}
@@ -679,28 +661,18 @@ func TestWorkloadsHealth_ProofBeforeMissingAttributionOriginsAndByteCap(t *testi
 		t.Fatalf("outside-pin must emit unpinned_namespace with nil Exists: %+v", pinGot.Members)
 	}
 
-	// Exhausted SAR budget in ClusterFirstNamespaceAccess (unchecked partition without callback)
-	// must omit authExpiresAt even when an earlier reusable namespace expiry was recorded.
+	// Exhausted SAR budget leaves uncached namespaces unchecked.
 	k8s.ForceNamespaceScope = false
 	authSrv := newProxyAuthServer(t)
 	dan := &auth.UserPermissions{AllowedNamespaces: []string{"app", "other-ns"}}
 	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), authSrv.permCache).Set("dan", nil, dan)
-	tracker := &authExpiryTracker{}
-	zeroBudget := readscope.NewStagedBudget(0) // exhausted before ClusterFirstNamespaceAccess runs
 	reqEx := httptest.NewRequest(http.MethodPost, "/api/workloads/health", nil)
 	reqEx = reqEx.WithContext(k8s.CaptureConnection(auth.ContextWithUser(reqEx.Context(), &auth.User{Username: "dan"})))
-	reqEx = withRequestAuthState(reqEx, tracker, zeroBudget)
-	_, _ = authSrv.getUserNamespacesWithStatus(reqEx, nil)
-	if tracker.expiresAt() == "" {
-		t.Fatalf("expected non-empty expiry after namespace lookup")
-	}
+	reqEx = withRequestAccessBudget(reqEx, readscope.NewAccessBudget(0))
 	kindGate := authSrv.computeSearchKindRBAC(reqEx)
 	_, _, unchecked := kindGate([]string{"app", "other-ns"}, "", "secrets")
 	if len(unchecked) == 0 {
 		t.Fatalf("expected unchecked partition with exhausted budget")
-	}
-	if tracker.expiresAt() != "" {
-		t.Fatalf("exhausted ClusterFirstNamespaceAccess partition must omit authExpiresAt, got %q", tracker.expiresAt())
 	}
 
 	// Validation: empty (400), empty storageNamespace (400), >512 KiB (413).

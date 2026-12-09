@@ -95,8 +95,7 @@ func TestResolveAppliedBatch_EKSFixtureGroupRevisionAndRepoURLRedaction(t *testi
 	}
 
 	// Mutating sibling group + bumping RV + enabling includeDisplayMeta:
-	// podinfo evidenceRevision MUST stay identical, orderRevision MUST change,
-	// and repoURL MUST be redacted.
+	// podinfo evidenceRevision MUST stay identical and repoURL MUST be redacted.
 	mutConfigs := make([]*unstructured.Unstructured, len(credConfigs))
 	for i, c := range credConfigs {
 		cp := c.DeepCopy()
@@ -120,11 +119,7 @@ func TestResolveAppliedBatch_EKSFixtureGroupRevisionAndRepoURLRedaction(t *testi
 	mutIn := baseIn
 	mutIn.Configurations = mutConfigs
 	mutIn.IncludeDisplayMeta = true
-	mutIn.ExpectedOrderRevision = res.OrderRevision
 	mutRes := ResolveAppliedBatch(mutIn)
-	if !mutRes.RevisionChanged {
-		t.Fatalf("expected RevisionChanged=true after sibling edit + displayMeta toggle")
-	}
 	mutByProf := map[string]AppliedBatchItem{}
 	for _, it := range mutRes.Items {
 		mutByProf[it.Profile.Name] = it
@@ -328,34 +323,38 @@ func TestResolveAppliedBatch_ByteCapChartOnlyAndOversizedUnitAdvance(t *testing.
 		ByteBudget:          950, // fits 1 chart at a time, NOT 2 charts
 	}
 
-	// Page 1: chart-only halving must emit 1 chart (never stall at 0), mark pair partial, and advance offset to 1.
+	// Page 1: whole-pair budget caps p1-charts to 1 chart with pair_truncated, and advances to p2-next without splicing p1 across pages.
 	p1 := ResolveAppliedBatch(in)
 	raw1, _ := json.Marshal(p1.Items)
 	if len(raw1) > in.ByteBudget {
 		t.Fatalf("page 1 exceeded byteBudget: %d > %d", len(raw1), in.ByteBudget)
 	}
-	if !p1.HasMore || len(p1.Items) != 1 || len(p1.Items[0].Charts) != 1 || !p1.Items[0].PairHasMore || p1.NextItemOffset != 1 {
+	if !p1.HasMore || len(p1.Items) != 1 || p1.Items[0].Profile.Name != "p1-charts" || len(p1.Items[0].Charts) != 1 || p1.Items[0].ChartsTotal != 2 {
 		t.Fatalf("chart-only page 1 = %+v", p1)
 	}
-	if p1.Items[0].Coverage.Status != "partial" || !slices.Contains(p1.Items[0].Coverage.IncompleteReasons, "pair_incomplete") {
-		t.Fatalf("incomplete pair must be partial with pair_incomplete: %+v", p1.Items[0].Coverage)
+	if p1.Items[0].Coverage.Status != "partial" || !slices.Contains(p1.Items[0].Coverage.IncompleteReasons, "pair_truncated") {
+		t.Fatalf("truncated pair must be partial with pair_truncated: %+v", p1.Items[0].Coverage)
 	}
 
-	// Page 2: final chart of p1, PairHasMore=false -> complete!
-	in.StartPairKey = p1.NextPairKey
-	in.StartItemOffset = p1.NextItemOffset
+	// Page 2: advances directly to p2-next (whole pair, never splits p1 across pages).
+	in.AfterPairKey = p1.LastPairKey
 	p2 := ResolveAppliedBatch(in)
-	if len(p2.Items) < 1 || p2.Items[0].PairHasMore || len(p2.Items[0].Charts) != 1 || p2.Items[0].Coverage.Status != "complete" {
-		t.Fatalf("chart-only page 2 = %+v", p2)
+	if len(p2.Items) != 1 || p2.Items[0].Profile.Name != "p2-next" || p2.HasMore || p2.Items[0].Coverage.Status != "complete" {
+		t.Fatalf("page 2 = %+v", p2)
 	}
 
 	// Oversized single unit (budget too small for even 1 chart, fits metadata) emits coded partial item_too_large and advances to p2-next.
-	in.StartPairKey = nil
-	in.StartItemOffset = 0
+	in.AfterPairKey = ""
 	in.ByteBudget = 600
 	over := ResolveAppliedBatch(in)
-	if len(over.Items) != 1 || !slices.Contains(over.Items[0].Coverage.IncompleteReasons, "item_too_large") || !over.HasMore || over.NextPairKey == nil || over.NextPairKey.ProfileName != "p2-next" {
-		t.Fatalf("oversized single unit must emit item_too_large and advance to p2-next, got %+v", over)
+	if len(over.Items) != 1 || !slices.Contains(over.Items[0].Coverage.IncompleteReasons, "item_too_large") || !over.HasMore || over.LastPairKey == "" {
+		t.Fatalf("oversized single unit must emit item_too_large and advance, got %+v", over)
+	}
+	in.AfterPairKey = over.LastPairKey
+	in.ByteBudget = 950
+	afterOver := ResolveAppliedBatch(in)
+	if len(afterOver.Items) != 1 || afterOver.Items[0].Profile.Name != "p2-next" || afterOver.HasMore {
+		t.Fatalf("page after oversized unit = %+v, want p2-next", afterOver)
 	}
 
 	// Unavailable namespace produces collectionState=unavailable + partial coverage.
@@ -595,7 +594,7 @@ func TestRegistrationRecreationAndAbsenceBinding(t *testing.T) {
 
 			// 2. Cluster detail for B: must not attach A's failed delivery.
 			detail, err := BuildClusterDetail(ClusterDetailInput{
-				Target: ClusterRef{Group: kind.clusterGroup, Kind: kind.clusterKind, Namespace: "fleet", Name: "edge", UID: "uid-B"},
+				Target:       ClusterRef{Group: kind.clusterGroup, Kind: kind.clusterKind, Namespace: "fleet", Name: "edge", UID: "uid-B"},
 				Registration: regB, ClusterProfiles: []*unstructured.Unstructured{prof}, Summaries: []*unstructured.Unstructured{sum},
 				ClusterProfilesRead: allRead, ProfilesRead: allRead, SummariesRead: allRead,
 			})
@@ -620,12 +619,12 @@ func TestRegistrationRecreationAndAbsenceBinding(t *testing.T) {
 
 			// 4. Applied requesting B while profile status still records A: ownerMismatch.
 			appMismatch := ResolveAppliedBatch(AppliedBatchInput{
-				Pairs:               []AppliedBatchPairRequest{{Target: tk, TargetUID: "uid-B", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "app", UID: "cp-1"}}},
-				ClusterProfiles:     []*unstructured.Unstructured{prof}, ClusterProfilesRead: allRead,
-				Summaries:           []*unstructured.Unstructured{sum}, SummariesRead: allRead,
-				SveltosClusters:     sveltosRegs, SveltosClustersRead: allRead,
-				CAPIClusters:        capiRegs, CAPIClustersRead: allRead,
-				Configurations:      []*unstructured.Unstructured{cfg}, ConfigurationsRead: allRead,
+				Pairs:           []AppliedBatchPairRequest{{Target: tk, TargetUID: "uid-B", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "app", UID: "cp-1"}}},
+				ClusterProfiles: []*unstructured.Unstructured{prof}, ClusterProfilesRead: allRead,
+				Summaries: []*unstructured.Unstructured{sum}, SummariesRead: allRead,
+				SveltosClusters: sveltosRegs, SveltosClustersRead: allRead,
+				CAPIClusters: capiRegs, CAPIClustersRead: allRead,
+				Configurations: []*unstructured.Unstructured{cfg}, ConfigurationsRead: allRead,
 			})
 			if len(appMismatch.Items) != 1 || appMismatch.Items[0].CollectionState != AppliedStateOwnerMismatch || appMismatch.Items[0].OwnerBinding != OwnerBindingMismatch {
 				t.Fatalf("applied mismatch = %+v, want ownerMismatch/mismatch", appMismatch.Items)
@@ -648,12 +647,12 @@ func TestRegistrationRecreationAndAbsenceBinding(t *testing.T) {
 				map[string]any{"apiVersion": kind.apiVersion, "kind": kind.clusterKind, "namespace": "fleet", "name": "edge", "uid": "uid-B"},
 			}, "status", "matchingClusters")
 			appPredate := ResolveAppliedBatch(AppliedBatchInput{
-				Pairs:               []AppliedBatchPairRequest{{Target: tk, TargetUID: "uid-B", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "app", UID: "cp-1"}}},
-				ClusterProfiles:     []*unstructured.Unstructured{profB}, ClusterProfilesRead: allRead,
-				Summaries:           []*unstructured.Unstructured{sum}, SummariesRead: allRead,
-				SveltosClusters:     sveltosRegs, SveltosClustersRead: allRead,
-				CAPIClusters:        capiRegs, CAPIClustersRead: allRead,
-				Configurations:      []*unstructured.Unstructured{cfg}, ConfigurationsRead: allRead,
+				Pairs:           []AppliedBatchPairRequest{{Target: tk, TargetUID: "uid-B", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "app", UID: "cp-1"}}},
+				ClusterProfiles: []*unstructured.Unstructured{profB}, ClusterProfilesRead: allRead,
+				Summaries: []*unstructured.Unstructured{sum}, SummariesRead: allRead,
+				SveltosClusters: sveltosRegs, SveltosClustersRead: allRead,
+				CAPIClusters: capiRegs, CAPIClustersRead: allRead,
+				Configurations: []*unstructured.Unstructured{cfg}, ConfigurationsRead: allRead,
 			})
 			if len(appPredate.Items) != 1 || appPredate.Items[0].OwnerBinding != OwnerBindingUnverified ||
 				!appPredate.Items[0].Historical || appPredate.Items[0].HealthEligibility != HealthEligibilityNotDeployed ||
@@ -674,12 +673,12 @@ func TestRegistrationRecreationAndAbsenceBinding(t *testing.T) {
 				},
 			}, "status", "clusterProfileResources")
 			appPost := ResolveAppliedBatch(AppliedBatchInput{
-				Pairs:               []AppliedBatchPairRequest{{Target: tk, TargetUID: "uid-B", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "app", UID: "cp-1"}}},
-				ClusterProfiles:     []*unstructured.Unstructured{profB}, ClusterProfilesRead: allRead,
-				Summaries:           []*unstructured.Unstructured{sum}, SummariesRead: allRead,
-				SveltosClusters:     sveltosRegs, SveltosClustersRead: allRead,
-				CAPIClusters:        capiRegs, CAPIClustersRead: allRead,
-				Configurations:      []*unstructured.Unstructured{cfgPost}, ConfigurationsRead: allRead,
+				Pairs:           []AppliedBatchPairRequest{{Target: tk, TargetUID: "uid-B", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "app", UID: "cp-1"}}},
+				ClusterProfiles: []*unstructured.Unstructured{profB}, ClusterProfilesRead: allRead,
+				Summaries: []*unstructured.Unstructured{sum}, SummariesRead: allRead,
+				SveltosClusters: sveltosRegs, SveltosClustersRead: allRead,
+				CAPIClusters: capiRegs, CAPIClustersRead: allRead,
+				Configurations: []*unstructured.Unstructured{cfgPost}, ConfigurationsRead: allRead,
 			})
 			if len(appPost.Items) != 1 || appPost.Items[0].OwnerBinding != OwnerBindingBound {
 				t.Fatalf("applied post-recreation = %+v, want bound", appPost.Items)
@@ -739,11 +738,11 @@ func TestResolveAppliedBatch_UnmatchedCleanupIneligibleAndHiddenMembershipStable
 		"status":   map[string]any{"matchingClusters": []any{}},
 	}}
 	unmatchedRes := ResolveAppliedBatch(AppliedBatchInput{
-		Pairs:               []AppliedBatchPairRequest{{Target: tkVis, TargetUID: "uid-prod", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "app", UID: "cp-1"}}},
-		ClusterProfiles:     []*unstructured.Unstructured{cpUnmatched}, ClusterProfilesRead: allRead,
-		Summaries:           []*unstructured.Unstructured{sumVis}, SummariesRead: allRead,
-		SveltosClusters:     []*unstructured.Unstructured{regVis}, SveltosClustersRead: allRead,
-		Configurations:      []*unstructured.Unstructured{cfgVis}, ConfigurationsRead: allRead,
+		Pairs:           []AppliedBatchPairRequest{{Target: tkVis, TargetUID: "uid-prod", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "app", UID: "cp-1"}}},
+		ClusterProfiles: []*unstructured.Unstructured{cpUnmatched}, ClusterProfilesRead: allRead,
+		Summaries: []*unstructured.Unstructured{sumVis}, SummariesRead: allRead,
+		SveltosClusters: []*unstructured.Unstructured{regVis}, SveltosClustersRead: allRead,
+		Configurations: []*unstructured.Unstructured{cfgVis}, ConfigurationsRead: allRead,
 	})
 	if len(unmatchedRes.Items) != 1 || unmatchedRes.Items[0].HealthEligibility != HealthEligibilityCleaning || len(unmatchedRes.Items[0].Resources) != 1 {
 		t.Fatalf("unmatched cleanup pair = %+v, want healthEligibility=cleaning with preserved recorded resources", unmatchedRes.Items)
@@ -770,31 +769,27 @@ func TestResolveAppliedBatch_UnmatchedCleanupIneligibleAndHiddenMembershipStable
 		map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "private", "name": "secret", "uid": "uid-secret-real"},
 	}, "status", "matchingClusters")
 
-	run := func(cp *unstructured.Unstructured, pairs []AppliedBatchPairRequest, expectedRev string) AppliedBatchResult {
+	run := func(cp *unstructured.Unstructured, pairs []AppliedBatchPairRequest) AppliedBatchResult {
 		return ResolveAppliedBatch(AppliedBatchInput{
-			Pairs:                  pairs,
-			ClusterProfiles:        []*unstructured.Unstructured{cp}, ClusterProfilesRead: allRead,
-			Summaries:              []*unstructured.Unstructured{sumVis}, SummariesRead: fleetOnly,
-			SveltosClusters:        []*unstructured.Unstructured{regVis, regHidden}, SveltosClustersRead: fleetOnly,
-			Configurations:         []*unstructured.Unstructured{cfgVis}, ConfigurationsRead: fleetOnly,
+			Pairs:           pairs,
+			ClusterProfiles: []*unstructured.Unstructured{cp}, ClusterProfilesRead: allRead,
+			Summaries: []*unstructured.Unstructured{sumVis}, SummariesRead: fleetOnly,
+			SveltosClusters: []*unstructured.Unstructured{regVis, regHidden}, SveltosClustersRead: fleetOnly,
+			Configurations: []*unstructured.Unstructured{cfgVis}, ConfigurationsRead: fleetOnly,
 			TargetNamespaceAllowed: allowFleet,
-			ExpectedOrderRevision:  expectedRev,
 		})
 	}
 	visPairs := []AppliedBatchPairRequest{{Target: tkVis, TargetUID: "uid-prod", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "app", UID: "cp-1"}}}
-	r1 := run(cpBefore, visPairs, "")
-	r2 := run(cpAfter, visPairs, r1.OrderRevision)
-	if r2.RevisionChanged || r2.OrderRevision != r1.OrderRevision {
-		t.Fatalf("hidden match changed applied cursor revision: before=%s after=%s changed=%v", r1.OrderRevision, r2.OrderRevision, r2.RevisionChanged)
+	r1 := run(cpBefore, visPairs)
+	r2 := run(cpAfter, visPairs)
+	if len(r1.Items) != 1 || len(r2.Items) != 1 || r1.Items[0].EvidenceRevision != r2.Items[0].EvidenceRevision {
+		t.Fatalf("hidden match changed applied item: before=%+v after=%+v", r1.Items, r2.Items)
 	}
 	// Requesting a hidden target explicitly with a wrong UID must NOT derive mismatch from hidden membership.
 	hiddenPairs := []AppliedBatchPairRequest{{Target: tkHidden, TargetUID: "uid-guessed", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "app", UID: "cp-1"}}}
-	rhBefore := run(cpBefore, hiddenPairs, "")
-	rhAfter := run(cpAfter, hiddenPairs, rhBefore.OrderRevision)
-	if rhAfter.RevisionChanged || rhAfter.OrderRevision != rhBefore.OrderRevision {
-		t.Fatalf("hidden target existence altered cursor revision: before=%s after=%s", rhBefore.OrderRevision, rhAfter.OrderRevision)
-	}
-	if len(rhAfter.Items) != 1 || rhAfter.Items[0].OwnerBinding == OwnerBindingMismatch || rhAfter.Items[0].CollectionState != AppliedStateUnavailable {
+	rhBefore := run(cpBefore, hiddenPairs)
+	rhAfter := run(cpAfter, hiddenPairs)
+	if len(rhBefore.Items) != 1 || len(rhAfter.Items) != 1 || rhAfter.Items[0].OwnerBinding == OwnerBindingMismatch || rhAfter.Items[0].CollectionState != AppliedStateUnavailable {
 		t.Fatalf("hidden target leaked mismatch from parent matchingClusters: %+v", rhAfter.Items)
 	}
 }

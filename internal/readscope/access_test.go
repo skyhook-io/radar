@@ -58,52 +58,49 @@ func TestPartitionAccessBoundsConcurrency(t *testing.T) {
 	}
 }
 
-func TestStagedBudget(t *testing.T) {
-	t.Run("total cap and stage reservations protect higher priority", func(t *testing.T) {
-		b := NewStagedBudget(10)
-		if got := b.Reserve(StagePrimaryInventory, 6); got != 6 {
-			t.Fatalf("Reserve(primary) = %d, want 6", got)
+func TestAccessBudget(t *testing.T) {
+	t.Run("cap limits uncached checks and leaves overflow unchecked while cached hits are free", func(t *testing.T) {
+		b := NewAccessBudget(2)
+		var calls atomic.Int32
+		ns := []string{"cached-allow", "cached-deny", "fresh-1", "fresh-2", "fresh-3"}
+		allowed, unchecked := BudgetedNamespaceAccess(
+			context.Background(),
+			ns,
+			b,
+			func(target string) (bool, bool) {
+				switch target {
+				case "cached-allow":
+					return true, true
+				case "cached-deny":
+					return false, true
+				default:
+					return false, false
+				}
+			},
+			func(target string) (bool, bool) {
+				calls.Add(1)
+				return true, true
+			},
+		)
+		if calls.Load() != 2 {
+			t.Fatalf("fresh calls = %d, want 2", calls.Load())
 		}
-		if got := b.Reserve(StageDestinations, 2); got != 2 {
-			t.Fatalf("Reserve(destinations) = %d, want 2", got)
+		if !reflect.DeepEqual(allowed, []string{"cached-allow", "fresh-1", "fresh-2"}) {
+			t.Fatalf("allowed = %v", allowed)
 		}
-		// Unreserved pool has 2 checks; report details has 0 reserved so it can
-		// consume at most 2 checks without stealing from primary or destinations.
-		var reportConsumed int
-		for b.Consume(StageReportDetails) {
-			reportConsumed++
-		}
-		if reportConsumed != 2 {
-			t.Fatalf("report consumed %d, want 2", reportConsumed)
-		}
-		// Primary still has its full 6 reserved checks.
-		// Primary uses 2, then finishes and returns 4 to the shared pool.
-		if !b.Consume(StagePrimaryInventory) || !b.Consume(StagePrimaryInventory) {
-			t.Fatal("expected primary to consume 2 reserved checks")
-		}
-		b.Finish(StagePrimaryInventory)
-
-		// Now destinations can consume its 2 reserved + 4 released = 6.
-		var destConsumed int
-		for b.Consume(StageDestinations) {
-			destConsumed++
-		}
-		if destConsumed != 6 {
-			t.Fatalf("destinations consumed %d, want 6", destConsumed)
-		}
-		if b.Consume(StageRegistrations) {
-			t.Fatal("consumed past total cap")
+		if !reflect.DeepEqual(unchecked, []string{"fresh-3"}) {
+			t.Fatalf("unchecked = %v, want [fresh-3]", unchecked)
 		}
 	})
 
-	t.Run("cluster-wide allow short-circuits per-namespace checks and cached is free", func(t *testing.T) {
-		b := NewStagedBudget(MaxAccessChecks)
+	t.Run("cluster-wide allow short-circuits per-namespace checks", func(t *testing.T) {
+		b := NewAccessBudget(MaxAccessChecks)
 		var calls atomic.Int32
 		ns := []string{"ns-a", "ns-b", "ns-c"}
-		allowed, denied, unchecked := ClusterFirstNamespaceAccessWith(
+		allowed, denied, unchecked := ClusterFirstNamespaceAccess(
 			context.Background(),
 			ns,
-			b.StageConsumer(StageReportDetails),
+			b,
 			func(string) (bool, bool) { return false, false },
 			func(target string) (bool, bool) {
 				calls.Add(1)
@@ -118,29 +115,24 @@ func TestStagedBudget(t *testing.T) {
 		}
 	})
 
-	t.Run("concurrent stages never exceed MaxAccessChecks", func(t *testing.T) {
-		b := NewStagedBudget(MaxAccessChecks)
-		b.Reserve(StagePrimaryInventory, 24)
-		b.Reserve(StageRegistrations, 16)
-		b.Reserve(StageDestinations, 16)
+	t.Run("concurrent consumers never exceed MaxAccessChecks", func(t *testing.T) {
+		b := NewAccessBudget(MaxAccessChecks)
 		var wg sync.WaitGroup
 		var total atomic.Int32
-		stages := []AccessStage{StagePrimaryInventory, StageRegistrations, StageConfigurations, StageReportDetails, StageDestinations}
-		for _, stage := range stages {
+		for i := 0; i < 5; i++ {
 			wg.Add(1)
-			go func(st AccessStage) {
+			go func() {
 				defer wg.Done()
-				for i := 0; i < 40; i++ {
-					if b.Consume(st) {
+				for j := 0; j < 40; j++ {
+					if ConsumeAccessBudget(b) {
 						total.Add(1)
 					}
 				}
-				b.Finish(st)
-			}(stage)
+			}()
 		}
 		wg.Wait()
-		if total.Load() > MaxAccessChecks {
-			t.Fatalf("total=%d exceeded %d", total.Load(), MaxAccessChecks)
+		if total.Load() != MaxAccessChecks {
+			t.Fatalf("total=%d, want %d", total.Load(), MaxAccessChecks)
 		}
 	})
 }

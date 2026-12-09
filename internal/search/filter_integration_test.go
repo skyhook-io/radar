@@ -150,7 +150,23 @@ func TestSearch_SveltosClusterReportRedactsAndGates(t *testing.T) {
 		kinds:   map[schema.GroupVersionResource]string{gvr: "ClusterReport"},
 	}
 
-	// Local / no-auth: visible non-secret diff is searchable, while Secret diff and inline secret are redacted before matching, CEL, and raw hits.
+	// Broad free-text search (no kind:ClusterReport) matches identity/structure only, not diff text.
+	broadDiffRes, err := Search(context.Background(), p, Parse(visibleChange), Options{Include: IncludeRaw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(broadDiffRes.Hits) != 0 {
+		t.Fatalf("broad search without kind:ClusterReport matched diff text: %+v", broadDiffRes.Hits)
+	}
+	broadStructRes, err := Search(context.Background(), p, Parse("prof--sveltos--spoke-a"), Options{Include: IncludeRaw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(broadStructRes.Hits) != 1 {
+		t.Fatalf("broad search missed ClusterReport identity match: %+v", broadStructRes.Hits)
+	}
+
+	// Local / no-auth: explicit kind:ClusterReport searches authorized diff text while Secret diff and inline secret are redacted before matching, CEL, and raw hits.
 	res, err := Search(context.Background(), p, Parse("kind:ClusterReport "+visibleChange), Options{Include: IncludeRaw})
 	if err != nil {
 		t.Fatal(err)

@@ -37,7 +37,7 @@ func TestPlanDeliveryEvidenceAndForCluster(t *testing.T) {
 		},
 	}}
 
-	t.Run("PlanDeliveryEvidence with requestedNS pulls in active-wave summary namespace", func(t *testing.T) {
+	t.Run("PlanDeliveryEvidence with requestedNS scopes secondary reads strictly to requested namespaces", func(t *testing.T) {
 		plan := PlanDeliveryEvidence([]*unstructured.Unstructured{rolloutCP, dryCP}, []string{"production"})
 		if plan.SummaryAllNamespaces {
 			t.Fatalf("SummaryAllNamespaces = true, want false")
@@ -45,34 +45,36 @@ func TestPlanDeliveryEvidenceAndForCluster(t *testing.T) {
 		if !slices.Equal(plan.SummaryNamespaces, []string{"production"}) {
 			t.Fatalf("SummaryNamespaces = %v, want [production]", plan.SummaryNamespaces)
 		}
-		if !slices.Equal(plan.ImplicitSummaryNamespaces, []string{"canary"}) {
-			t.Fatalf("ImplicitSummaryNamespaces = %v, want [canary]", plan.ImplicitSummaryNamespaces)
-		}
-		if !slices.Equal(plan.SveltosClusterNamespaces, []string{"canary", "production"}) {
-			t.Fatalf("SveltosClusterNamespaces = %v, want [canary production]", plan.SveltosClusterNamespaces)
+		if !slices.Equal(plan.SveltosClusterNamespaces, []string{"production"}) {
+			t.Fatalf("SveltosClusterNamespaces = %v, want [production]", plan.SveltosClusterNamespaces)
 		}
 		if !slices.Equal(plan.DryRunReportNamespaces, []string{"production"}) {
 			t.Fatalf("DryRunReportNamespaces = %v, want [production]", plan.DryRunReportNamespaces)
 		}
 	})
 
-	t.Run("PlanDeliveryEvidenceForCluster includes target namespace and active-wave holder namespaces", func(t *testing.T) {
+	t.Run("PlanDeliveryEvidenceForCluster includes visible active wave namespaces and skips hidden ones", func(t *testing.T) {
 		targetB := ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "production", Name: "b"}
 		plan := PlanDeliveryEvidenceForCluster(targetB, []*unstructured.Unstructured{rolloutCP, dryCP})
 		if plan.SummaryAllNamespaces {
 			t.Fatalf("SummaryAllNamespaces = true, want false")
 		}
-		if !slices.Equal(plan.SummaryNamespaces, []string{"production"}) {
-			t.Fatalf("SummaryNamespaces = %v, want [production]", plan.SummaryNamespaces)
-		}
-		if !slices.Equal(plan.ImplicitSummaryNamespaces, []string{"canary"}) {
-			t.Fatalf("ImplicitSummaryNamespaces = %v, want [canary]", plan.ImplicitSummaryNamespaces)
+		if !slices.Equal(plan.SummaryNamespaces, []string{"canary", "production"}) {
+			t.Fatalf("SummaryNamespaces = %v, want [canary production]", plan.SummaryNamespaces)
 		}
 		if !slices.Equal(plan.SveltosClusterNamespaces, []string{"canary", "production"}) {
 			t.Fatalf("SveltosClusterNamespaces = %v, want [canary production]", plan.SveltosClusterNamespaces)
 		}
 		if !slices.Equal(plan.DryRunReportNamespaces, []string{"production"}) {
 			t.Fatalf("DryRunReportNamespaces = %v, want [production]", plan.DryRunReportNamespaces)
+		}
+
+		restricted := PlanDeliveryEvidenceForClusterScope(targetB, []*unstructured.Unstructured{rolloutCP, dryCP}, func(ns string) bool { return ns == "production" })
+		if !slices.Equal(restricted.SummaryNamespaces, []string{"production"}) {
+			t.Fatalf("restricted SummaryNamespaces = %v, want [production]", restricted.SummaryNamespaces)
+		}
+		if len(restricted.SveltosClusterNamespaces) != 0 {
+			t.Fatalf("restricted SveltosClusterNamespaces = %v, want empty", restricted.SveltosClusterNamespaces)
 		}
 	})
 
@@ -82,8 +84,7 @@ func TestPlanDeliveryEvidenceAndForCluster(t *testing.T) {
 		noWaveCP := rolloutCP.DeepCopy()
 		noWaveCP.Object["status"].(map[string]any)["updatingClusters"] = map[string]any{"clusters": []any{}}
 		planWithoutHidden := PlanDeliveryEvidenceForScope([]*unstructured.Unstructured{noWaveCP}, nil, onlyProd)
-		if !slices.Equal(planWithHidden.SveltosClusterNamespaces, planWithoutHidden.SveltosClusterNamespaces) ||
-			!slices.Equal(planWithHidden.ImplicitSummaryNamespaces, planWithoutHidden.ImplicitSummaryNamespaces) {
+		if !slices.Equal(planWithHidden.SveltosClusterNamespaces, planWithoutHidden.SveltosClusterNamespaces) {
 			t.Fatalf("hidden wave holder changed plan: with=%+v without=%+v", planWithHidden, planWithoutHidden)
 		}
 		if len(planWithHidden.SveltosClusterNamespaces) != 0 {

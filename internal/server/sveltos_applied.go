@@ -2,7 +2,6 @@ package server
 
 import (
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,7 +13,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
@@ -45,54 +43,13 @@ type sveltosAppliedProfileReq struct {
 }
 
 type sveltosAppliedResponse struct {
-	Context       string                           `json:"context"`
-	SessionGen    string                           `json:"sessionGen"`
-	AuthExpiresAt string                           `json:"authExpiresAt,omitempty"`
-	Items         []sveltos.AppliedBatchItem       `json:"items"`
-	HasMore       bool                             `json:"hasMore"`
-	NextCursor    string                           `json:"nextCursor,omitempty"`
-	StreamReset   bool                             `json:"streamReset,omitempty"`
-	ResetReason   string                           `json:"resetReason,omitempty"`
-	Coverage      map[string]*resourceapi.Coverage `json:"coverage"`
+	Context    string                           `json:"context"`
+	Items      []sveltos.AppliedBatchItem       `json:"items"`
+	HasMore    bool                             `json:"hasMore"`
+	NextCursor string                           `json:"nextCursor,omitempty"`
+	Coverage   map[string]*resourceapi.Coverage `json:"coverage"`
 }
 
-type appliedBatchCursor struct {
-	V                 int                          `json:"v"`
-	ManagerSessionGen string                       `json:"managerSessionGen"`
-	InputDigest       string                       `json:"inputDigest"`
-	AuthDigest        string                       `json:"authDigest"`
-	OrderRevision     string                       `json:"orderRevision"`
-	PairKey           sveltos.AppliedPairCursorKey `json:"pairKey"`
-	ItemOffset        int                          `json:"itemOffset"`
-}
-
-func encodeAppliedCursor(c appliedBatchCursor) string {
-	raw, _ := json.Marshal(c)
-	return base64.RawURLEncoding.EncodeToString(raw)
-}
-
-func decodeAppliedCursor(raw string) (*appliedBatchCursor, error) {
-	b, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(raw))
-	if err != nil {
-		return nil, errors.New("invalid cursor encoding")
-	}
-	var c appliedBatchCursor
-	if err := json.Unmarshal(b, &c); err != nil || c.V != 1 || c.PairKey.TargetName == "" || c.PairKey.ProfileName == "" || c.ItemOffset < 0 {
-		return nil, errors.New("invalid cursor payload")
-	}
-	return &c, nil
-}
-
-// handleSveltosApplied serves POST /api/sveltos/applied.
-//
-// Run modes:
-//   - Local (auth off, loopback): kubeconfig identity, --namespace-scope pin, no authExpiresAt.
-//   - In-cluster shared (auth on) / Radar Hub: per-caller RBAC via sveltosReadAuth under one
-//     shared 64-SAR budget; authExpiresAt is the earliest expiry across evaluated decisions and
-//     is omitted if any decision was non-reusable or unanswered.
-//   - Shared without auth (0.0.0.0, auth.mode: none): direct clients that can reach the listener
-//     read with Radar's ServiceAccount identity; requireSameOrigin blocks cross-site browser
-//     requests except configured trusted origins.
 func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnectedOrSyncing(w, r) {
 		return
@@ -106,12 +63,14 @@ func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
 		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
 		return
 	}
-	var cursor *appliedBatchCursor
-	if strings.TrimSpace(req.Cursor) != "" {
-		if cursor, err = decodeAppliedCursor(req.Cursor); err != nil {
-			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
+	var cursor *sveltos.PageCursor
+	if rawCursor := strings.TrimSpace(req.Cursor); rawCursor != "" {
+		c, err := sveltos.DecodePageCursor(rawCursor, sveltos.CursorRouteApplied)
+		if err != nil {
+			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, "invalid pagination cursor")
 			return
 		}
+		cursor = &c
 	}
 
 	conn := k8s.BoundOrCurrent(r.Context())
@@ -121,15 +80,10 @@ func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sessionGen := connectionSessionGen(conn)
 	inputDigest := appliedRequestInputDigest(parsed.pairs, req.IncludeDisplayMeta)
 
-	tracker := &authExpiryTracker{}
-	if auth.UserFromContext(r.Context()) == nil || s.permCache == nil {
-		tracker.markNonReusable()
-	}
-	budget := readscope.NewStagedBudget(readscope.MaxAccessChecks)
-	r = withRequestAuthState(r, tracker, budget)
+	budget := readscope.NewAccessBudget(readscope.MaxAccessChecks)
+	r = withRequestAccessBudget(r, budget)
 	readAuth := s.sveltosReadAuth(r)
 
 	// Stage reads so profiles/summaries, registrations, then ClusterConfigurations
@@ -199,43 +153,29 @@ func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
 			coverage[e.k] = CapCoverage(e.c, resourceapi.RESTSetLimit)
 		}
 	}
-	authDigest := sveltosAuthDigest(callerAuthDigest(r), conn, coverage)
-
-	var streamReset bool
-	var resetReason, expectedOrderRev string
-	var startPairKey *sveltos.AppliedPairCursorKey
-	startItemOffset := 0
-	if cursor != nil {
-		switch {
-		case cursor.ManagerSessionGen != sessionGen:
-			streamReset, resetReason = true, "connection_changed"
-		case cursor.AuthDigest != authDigest:
-			streamReset, resetReason = true, "auth_changed"
-		case cursor.InputDigest != inputDigest:
-			streamReset, resetReason = true, "input_changed"
-		default:
-			k := cursor.PairKey
-			startPairKey, startItemOffset, expectedOrderRev = &k, cursor.ItemOffset, cursor.OrderRevision
-		}
+	var afterPairKey string
+	if cursor != nil && cursor.FilterHash == inputDigest {
+		afterPairKey = cursor.LastKey
 	}
 
-	authExp := tracker.expiresAt()
-	makeCursor := func(rev string, pk sveltos.AppliedPairCursorKey, off int) string {
-		return encodeAppliedCursor(appliedBatchCursor{
-			V: 1, ManagerSessionGen: sessionGen, InputDigest: inputDigest, AuthDigest: authDigest,
-			OrderRevision: rev, PairKey: pk, ItemOffset: off,
+	makeCursor := func(lastKey string) string {
+		return sveltos.EncodePageCursor(sveltos.PageCursor{
+			Route:      sveltos.CursorRouteApplied,
+			FilterHash: inputDigest,
+			LastKey:    lastKey,
 		})
 	}
-	sampleCursor := makeCursor("ar:0000000000000000", sveltos.AppliedPairCursorKey{
-		TargetGroup: "cluster.x-k8s.io", TargetKind: "SveltosCluster", TargetNamespace: strings.Repeat("n", 63),
-		TargetName: strings.Repeat("t", 253), TargetUID: strings.Repeat("u", maxAppliedUIDLength),
-		ProfileKind: "ClusterProfile", ProfileNamespace: strings.Repeat("p", 63),
-		ProfileName: strings.Repeat("m", 253), ProfileUID: strings.Repeat("v", maxAppliedUIDLength),
-	}, 999999)
+	var longestKey string
+	for _, p := range parsed.pairs {
+		if k := sveltos.AppliedPairKey(p); len(k) > len(longestKey) {
+			longestKey = k
+		}
+	}
+	sampleCursor := makeCursor(longestKey)
 	baseProbe, _ := json.Marshal(sveltosAppliedResponse{
-		Context: conn.ContextName(), SessionGen: sessionGen, AuthExpiresAt: authExp,
-		Items: []sveltos.AppliedBatchItem{}, HasMore: true, NextCursor: sampleCursor,
-		StreamReset: true, ResetReason: "connection_changed", Coverage: coverage,
+		Context: conn.ContextName(),
+		Items:   []sveltos.AppliedBatchItem{}, HasMore: true, NextCursor: sampleCursor,
+		Coverage: coverage,
 	})
 	itemsBudget := max(sveltos.MaxAppliedBatchResponseBytes-len(baseProbe)-1, 0)
 
@@ -248,23 +188,19 @@ func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
 		CAPIClusters: capiRead.Items, CAPIClustersRead: capiRead.ScopeRead,
 		Configurations: cfgRead.Items, ConfigurationsRead: cfgRead.ScopeRead, ConfigurationsCoverage: cfgRead.Coverage,
 		TargetNamespaceAllowed: baseVis.CallerAllowed(),
-		PairLimit: req.Limit, ByteBudget: itemsBudget, ExpectedOrderRevision: expectedOrderRev,
-		StartPairKey: startPairKey, StartItemOffset: startItemOffset,
+		PairLimit:              req.Limit, ByteBudget: itemsBudget, AfterPairKey: afterPairKey,
 	})
-	if res.RevisionChanged && !streamReset {
-		streamReset, resetReason = true, "revision_changed"
-	}
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 		return
 	}
 
 	resp := sveltosAppliedResponse{
-		Context: conn.ContextName(), SessionGen: sessionGen, AuthExpiresAt: authExp,
-		Items: res.Items, HasMore: res.HasMore, StreamReset: streamReset, ResetReason: resetReason, Coverage: coverage,
+		Context: conn.ContextName(),
+		Items:   res.Items, HasMore: res.HasMore, Coverage: coverage,
 	}
-	if res.HasMore && res.NextPairKey != nil {
-		resp.NextCursor = makeCursor(res.OrderRevision, *res.NextPairKey, res.NextItemOffset)
+	if res.HasMore && res.LastPairKey != "" {
+		resp.NextCursor = makeCursor(res.LastPairKey)
 	}
 	raw, err := json.Marshal(resp)
 	if err != nil {
@@ -272,14 +208,13 @@ func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for len(raw)+1 > sveltos.MaxAppliedBatchResponseBytes && len(resp.Items) > 0 {
-		d := resp.Items[len(resp.Items)-1]
 		resp.Items = resp.Items[:len(resp.Items)-1]
 		resp.HasMore = true
-		resp.NextCursor = makeCursor(res.OrderRevision, sveltos.AppliedPairCursorKey{
-			TargetGroup: d.Target.Group, TargetKind: d.Target.Kind, TargetNamespace: d.Target.Namespace,
-			TargetName: d.Target.Name, TargetUID: d.Target.UID, ProfileKind: d.Profile.Kind,
-			ProfileNamespace: d.Profile.Namespace, ProfileName: d.Profile.Name, ProfileUID: d.Profile.UID,
-		}, 0)
+		if len(resp.Items) > 0 && len(resp.Items) <= len(res.ItemKeys) {
+			resp.NextCursor = makeCursor(res.ItemKeys[len(resp.Items)-1])
+		} else {
+			resp.NextCursor = ""
+		}
 		raw, _ = json.Marshal(resp)
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -422,8 +357,7 @@ func appliedRequestInputDigest(pairs []sveltos.AppliedBatchPairRequest, includeD
 	_, _ = fmt.Fprintf(h, "meta=%v\n", includeDisplayMeta)
 	encoded := make([]string, 0, len(pairs))
 	for _, p := range pairs {
-		raw, _ := json.Marshal(sveltos.MakeAppliedPairCursorKey(p))
-		encoded = append(encoded, string(raw))
+		encoded = append(encoded, sveltos.AppliedPairKey(p))
 	}
 	slices.Sort(encoded)
 	for _, s := range encoded {

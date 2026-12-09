@@ -10,58 +10,40 @@ import (
 )
 
 const (
-	// CursorVersion is the schema version embedded in opaque pagination cursors.
 	CursorVersion = 1
 
-	// MaxJoinInventoryPageBytes caps one serialized POST /api/sveltos/join-inventory page (512 KiB).
 	MaxJoinInventoryPageBytes = 512 << 10
-	// DefaultJoinInventoryLimit is the default page size for POST /api/sveltos/join-inventory.
 	DefaultJoinInventoryLimit = 500
-	// MaxJoinInventoryLimit is the maximum page size for POST /api/sveltos/join-inventory.
-	MaxJoinInventoryLimit = 1000
-	// DefaultOverviewPageLimit is the default display page size for overview sections.
-	DefaultOverviewPageLimit = 200
-	// MaxOverviewPageLimit is the maximum display page size for overview sections.
-	MaxOverviewPageLimit = 1000
-	// MaxPostTargets is the maximum number of target keys accepted by POST overview / join-inventory.
-	MaxPostTargets = 2048
-	// MaxPostBodyBytes is the maximum JSON request body size accepted by POST overview / join-inventory (512 KiB).
-	MaxPostBodyBytes = 512 << 10
-	// MaxInlineCleanupRecords caps inline cleanup[] and removalPreviews[] on ProfileDetail.
-	MaxInlineCleanupRecords = 200
+	MaxJoinInventoryLimit     = 1000
+	DefaultOverviewPageLimit  = 200
+	MaxOverviewPageLimit      = 1000
+	MaxPostTargets            = 2048
+	MaxPostBodyBytes          = 512 << 10
+	MaxInlineCleanupRecords   = 200
 )
 
-// ErrInvalidCursor indicates a structurally malformed cursor token (400 invalid_request).
 var ErrInvalidCursor = errors.New("invalid cursor")
 
-// CursorRoute identifies the route and section a PageCursor belongs to so
-// tokens cannot be replayed across endpoints or sections.
 type CursorRoute string
 
 const (
 	CursorRouteOverviewProfiles       CursorRoute = "overview.profiles"
 	CursorRouteOverviewRegistrations  CursorRoute = "overview.registrations"
 	CursorRouteJoinInventory          CursorRoute = "join-inventory"
+	CursorRouteApplied                CursorRoute = "applied"
 	CursorRouteProfileTargets         CursorRoute = "profile.targets"
 	CursorRouteProfileCleanup         CursorRoute = "profile.cleanup"
 	CursorRouteProfileRemovalPreviews CursorRoute = "profile.removal-previews"
 )
 
-// PageCursor is the single versioned seek token shared across Sveltos paged
-// routes. Every request rebuilds and authorizes its rows and revalidates route,
-// session/UID, auth digest, filter digest, and order revision before seeking.
 type PageCursor struct {
 	V          int         `json:"v"`
 	Route      CursorRoute `json:"r"`
-	SessionGen string      `json:"sg,omitempty"`
 	UID        string      `json:"uid,omitempty"`
-	AuthDigest string      `json:"ad,omitempty"`
 	FilterHash string      `json:"fh,omitempty"`
-	Revision   string      `json:"rev,omitempty"`
-	NextIndex  int         `json:"i"`
+	LastKey    string      `json:"k"`
 }
 
-// EncodePageCursor encodes a versioned seek token as base64url JSON.
 func EncodePageCursor(c PageCursor) string {
 	c.V = CursorVersion
 	raw, err := json.Marshal(c)
@@ -71,8 +53,6 @@ func EncodePageCursor(c PageCursor) string {
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
-// DecodePageCursor parses and validates the schema, version, non-negative seek
-// index, and expected route/section claim of a cursor token.
 func DecodePageCursor(raw string, expectedRoute CursorRoute) (PageCursor, error) {
 	b, err := base64.RawURLEncoding.DecodeString(raw)
 	if err != nil {
@@ -85,10 +65,29 @@ func DecodePageCursor(raw string, expectedRoute CursorRoute) (PageCursor, error)
 	if err := json.Unmarshal(b, &c); err != nil {
 		return PageCursor{}, ErrInvalidCursor
 	}
-	if c.V != CursorVersion || c.Route != expectedRoute || c.NextIndex < 0 {
+	if c.V != CursorVersion || c.Route != expectedRoute || c.LastKey == "" {
 		return PageCursor{}, ErrInvalidCursor
 	}
 	return c, nil
+}
+
+func seekAfterKey[T any](items []T, lastKey string, keyFn func(T) string) int {
+	for i, item := range items {
+		if keyFn(item) > lastKey {
+			return i
+		}
+	}
+	return len(items)
+}
+
+func longestSeekKey[T any](items []T, keyFn func(T) string) string {
+	var longest string
+	for _, item := range items {
+		if k := keyFn(item); len(k) > len(longest) {
+			longest = k
+		}
+	}
+	return longest
 }
 
 func shortDigestHex(parts ...string) string {

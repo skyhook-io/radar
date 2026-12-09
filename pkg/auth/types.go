@@ -70,12 +70,11 @@ type User struct {
 	// System marks an allow-listed background identity with no token.
 	// HubGroups are the upstream's radar:* groups, kept apart from the
 	// Kubernetes identity so Hub-role gates still see them.
-	Token                string              `json:"-"`
-	TokenReviewExpiresAt time.Time           `json:"-"`
-	UID                  string              `json:"-"`
-	Extra                map[string][]string `json:"-"`
-	System               bool                `json:"-"`
-	HubGroups            []string            `json:"-"`
+	Token     string              `json:"-"`
+	UID       string              `json:"-"`
+	Extra     map[string][]string `json:"-"`
+	System    bool                `json:"-"`
+	HubGroups []string            `json:"-"`
 }
 
 // Defaults applies default values to config fields that are empty

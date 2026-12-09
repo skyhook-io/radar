@@ -7,11 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/k8score"
@@ -1165,8 +1163,8 @@ func TestSveltosClusterReportDiff_HeartbeatMembershipActionsAndRedaction(t *test
 		t.Fatalf("ComputeDiff mutated ClusterReport input: message = %v", msg)
 	}
 
-	// Non-Secret rendered Deployment env diff and non-"--- " Helm Update Values
-	// messages must emit only an opaque details-changed marker with zero text stored.
+	// Message-only changes (Deployment env diff or Helm Update Values text)
+	// produce no diff so report text churn never enters the timeline or SSE.
 	deployOld := sveltosClusterReport(sveltosV1Beta1, func(obj map[string]any) {
 		obj["status"] = map[string]any{
 			"helmResourceReports": []any{
@@ -1193,21 +1191,16 @@ func TestSveltosClusterReportDiff_HeartbeatMembershipActionsAndRedaction(t *test
 	deployNew.Object["status"].(map[string]any)["helmResourceReports"].([]any)[0].(map[string]any)["message"] = "--- deployed: Deployment web\n+++ proposed: Deployment web\n-  value: sample-old\n+  value: sample-new\n"
 	deployNew.Object["status"].(map[string]any)["releaseReports"].([]any)[0].(map[string]any)["message"] = "values changed: token=plain-new-token"
 
-	d = ComputeDiff("ClusterReport", deployOld, deployNew)
-	if d == nil {
-		t.Fatal("expected opaque details-changed diff for Deployment env and Update Values changes")
+	if d := ComputeDiff("ClusterReport", deployOld, deployNew); d != nil {
+		t.Fatalf("message-only ClusterReport update must produce nil diff, got %+v", d)
 	}
-	for _, path := range []string{
-		"status.helmResourceReports[Deployment.apps default/web].message",
-		"status.releaseReports[podinfo/podinfo].message",
-	} {
-		got := field(t, d, path)
-		if got.OldValue != hiddenValueMarker || got.NewValue != hiddenValueMarker {
-			t.Fatalf("%s = %v → %v, want %q → %q", path, got.OldValue, got.NewValue, hiddenValueMarker, hiddenValueMarker)
-		}
-	}
-	if !strings.Contains(d.Summary, "Deployment.apps default/web details changed") || !strings.Contains(d.Summary, "Helm release podinfo/podinfo details changed") {
-		t.Fatalf("details changed summary = %q", d.Summary)
+
+	// Mixed update (action + message) records only the structural action change.
+	mixedNew := deployNew.DeepCopy()
+	mixedNew.Object["status"].(map[string]any)["helmResourceReports"].([]any)[0].(map[string]any)["action"] = "Delete"
+	d = ComputeDiff("ClusterReport", deployOld, mixedNew)
+	if d == nil || len(d.Fields) != 1 || d.Fields[0].Path != "status.helmResourceReports[Deployment.apps default/web]" {
+		t.Fatalf("mixed ClusterReport diff = %+v, want single structural action field", d)
 	}
 	for _, leaked := range []string{"sample-old", "sample-v1", "sample-new", "plain-old-token", "plain-new-token", "values changed", "--- deployed"} {
 		if diffContainsString(d, leaked) {
@@ -1472,7 +1465,7 @@ func TestRecordToTimelineStore_SveltosPrecomputedInformerPath(t *testing.T) {
 		return string(raw)
 	}
 
-	t.Run("ClusterReport rendered Deployment env change stores opaque marker without literals", func(t *testing.T) {
+	t.Run("ClusterReport message-only update is skipped before occupying a timeline row", func(t *testing.T) {
 		state := setupStore(t)
 		oldRep := sveltosClusterReport(sveltosV1Beta1, func(obj map[string]any) {
 			obj["status"] = map[string]any{
@@ -1494,6 +1487,9 @@ func TestRecordToTimelineStore_SveltosPrecomputedInformerPath(t *testing.T) {
 		k8score.RedactSveltosUnstructured(oldRep)
 		k8score.RedactSveltosUnstructured(newRep)
 		precomputed := ComputeDiff("ClusterReport", oldRep, newRep)
+		if precomputed != nil {
+			t.Fatalf("expected nil diff for message-only update, got %+v", precomputed)
+		}
 		state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "ClusterReport", "fleet", newRep.GetName(), string(newRep.GetUID()), "update", oldRep, newRep, precomputed, true)
 
 		events, err := timeline.GetStore().Query(context.Background(), timeline.QueryOptions{
@@ -1504,22 +1500,8 @@ func TestRecordToTimelineStore_SveltosPrecomputedInformerPath(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Query: %v", err)
 		}
-		if len(events) != 1 {
-			t.Fatalf("want 1 stored ClusterReport event, got %d: %+v", len(events), events)
-		}
-		ev := events[0]
-		if ev.Diff == nil || ev.Diff.Summary != "Deployment.apps default/web details changed" {
-			t.Fatalf("stored diff = %+v", ev.Diff)
-		}
-		if len(ev.Diff.Fields) != 1 || ev.Diff.Fields[0].Path != "status.helmResourceReports[Deployment.apps default/web].message" ||
-			ev.Diff.Fields[0].OldValue != hiddenValueMarker || ev.Diff.Fields[0].NewValue != hiddenValueMarker {
-			t.Fatalf("stored fields = %+v", ev.Diff.Fields)
-		}
-		serialized := mustJSON(t, ev)
-		for _, leaked := range []string{"sample-old", "sample-prev", "sample-new", "--- deployed"} {
-			if strings.Contains(serialized, leaked) {
-				t.Fatalf("stored event leaked %q: %s", leaked, serialized)
-			}
+		if len(events) != 0 {
+			t.Fatalf("want 0 stored ClusterReport events for message-only update, got %d: %+v", len(events), events)
 		}
 	})
 
@@ -1865,110 +1847,6 @@ func TestRecordToTimelineStore_SveltosPrecomputedInformerPath(t *testing.T) {
 			if ev.Diff.Fields[1].Path != "spec.tier" {
 				t.Fatalf("edit event[%d] second field = %+v, want spec.tier", idx, ev.Diff.Fields[1])
 			}
-		}
-	})
-}
-
-func TestSveltosBlockedObserverBoundsAndPurge(t *testing.T) {
-	t0 := time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC)
-	t1 := t0.Add(2 * time.Minute)
-	t2 := t0.Add(6 * time.Minute)
-
-	mkSummary := func(uid types.UID, status string) *unstructured.Unstructured {
-		return &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": sveltosV1Beta1,
-			"kind":       "ClusterSummary",
-			"metadata":   map[string]any{"namespace": "fleet", "name": "s-" + string(uid), "uid": string(uid)},
-			"status": map[string]any{
-				"featureSummaries": []any{
-					map[string]any{"featureID": "Resources", "status": status},
-				},
-			},
-		}}
-	}
-
-	t.Run("delete purges tracked entry", func(t *testing.T) {
-		rc := &ResourceCache{sveltosBlocked: newArgoDriftTracker()}
-		uid := types.UID("sum-del")
-		if got := rc.ObserveSveltosBlocked(uid, true, t0); !got.Equal(t0) {
-			t.Fatalf("initial onset = %v, want %v", got, t0)
-		}
-		handleSveltosSummaryBlockedChange(rc, ResourceChange{
-			Group:     sveltos.ConfigGroup,
-			Kind:      "ClusterSummary",
-			UID:       string(uid),
-			Operation: "delete",
-		}, nil)
-		if len(rc.sveltosBlocked.entries) != 0 {
-			t.Fatalf("expected delete to purge entry, got %+v", rc.sveltosBlocked.entries)
-		}
-		if got := rc.ObserveSveltosBlocked(uid, true, t2); !got.Equal(t2) {
-			t.Fatalf("onset after delete = %v, want fresh %v", got, t2)
-		}
-	})
-
-	t.Run("recover between scans then re-block starts fresh onset", func(t *testing.T) {
-		rc := &ResourceCache{sveltosBlocked: newArgoDriftTracker()}
-		uid := types.UID("sum-recover")
-		if got := rc.ObserveSveltosBlocked(uid, true, t0); !got.Equal(t0) {
-			t.Fatalf("initial onset = %v, want %v", got, t0)
-		}
-		// Summary recovers between Issues scans; informer update clears tracker.
-		handleSveltosSummaryBlockedChange(rc, ResourceChange{
-			Group:     sveltos.ConfigGroup,
-			Kind:      "ClusterSummary",
-			UID:       string(uid),
-			Operation: "update",
-		}, mkSummary(uid, "Provisioned"))
-		if len(rc.sveltosBlocked.entries) != 0 {
-			t.Fatalf("expected recovery update to clear entry, got %+v", rc.sveltosBlocked.entries)
-		}
-		// Later re-block starts a new onset rather than inheriting t0.
-		if got := rc.ObserveSveltosBlocked(uid, true, t2); !got.Equal(t2) {
-			t.Fatalf("onset after recover+reblock = %v, want fresh %v (not old %v)", got, t2, t0)
-		}
-	})
-
-	t.Run("cap evicts oldest entry", func(t *testing.T) {
-		tr := &argoDriftTracker{
-			entries:    map[types.UID]argoDriftEntry{},
-			maxEntries: 3,
-		}
-		tr.observe("u1", true, t0)
-		tr.observe("u2", true, t0.Add(time.Second))
-		tr.observe("u3", true, t0.Add(2*time.Second))
-		// Refresh u1 so u2 becomes the oldest lastObserved.
-		tr.observe("u1", true, t1)
-		tr.observe("u4", true, t1.Add(time.Second))
-		if len(tr.entries) != 3 {
-			t.Fatalf("entries len = %d, want 3", len(tr.entries))
-		}
-		if _, exists := tr.entries["u2"]; exists {
-			t.Fatalf("expected oldest u2 to be evicted, got %+v", tr.entries)
-		}
-		for _, want := range []types.UID{"u1", "u3", "u4"} {
-			if _, exists := tr.entries[want]; !exists {
-				t.Fatalf("expected %s to remain, got %+v", want, tr.entries)
-			}
-		}
-	})
-
-	t.Run("PurgeSveltosBlocked drops stale entries and preserves fresh ones", func(t *testing.T) {
-		rc := &ResourceCache{
-			argoDrift:      newArgoDriftTracker(),
-			sveltosBlocked: newArgoDriftTracker(),
-		}
-		now := time.Now()
-		stale := now.Add(-argoDriftRetain - time.Minute)
-		rc.ObserveSveltosBlocked("stale-uid", true, stale)
-		rc.ObserveSveltosBlocked("fresh-uid", true, now)
-
-		rc.PurgeSveltosBlocked(now)
-		if _, exists := rc.sveltosBlocked.entries["stale-uid"]; exists {
-			t.Fatalf("expected stale-uid to be purged")
-		}
-		if _, exists := rc.sveltosBlocked.entries["fresh-uid"]; !exists {
-			t.Fatalf("expected fresh-uid to remain")
 		}
 	})
 }

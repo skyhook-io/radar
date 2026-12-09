@@ -156,7 +156,7 @@ func TestEvaluateClusterReportAccess_FourTiers(t *testing.T) {
 
 	// Tier 3: clustersummaries allowed (cached), exact clusterreports budget exhausted -> structure-only.
 	t.Run("tier3_budget_exhausted_after_summary", func(t *testing.T) {
-		budget := readscope.NewStagedBudget(0)
+		budget := readscope.NewAccessBudget(0)
 		d := EvaluateClusterReportAccess(ctx, ReportAccessChecker{
 			Budget: budget,
 			Cached: func(_, res, _, _ string) (bool, bool) {
@@ -188,7 +188,7 @@ func TestEvaluateClusterReportAccess_FourTiers(t *testing.T) {
 
 	// Tier 4b: budget exhausted before summary check (unchecked denial).
 	t.Run("tier4_budget_exhausted_before_summary", func(t *testing.T) {
-		budget := readscope.NewStagedBudget(0)
+		budget := readscope.NewAccessBudget(0)
 		d := EvaluateClusterReportAccess(ctx, ReportAccessChecker{
 			Budget: budget,
 			Check: func(_ context.Context, _, _, _, _ string) (bool, bool) {

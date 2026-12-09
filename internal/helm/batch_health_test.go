@@ -136,17 +136,11 @@ kind: Deployment
 	if g := got["good"]; g.Status != StoredReleaseComplete || g.Revision != 2 || g.ParseErrors != 1 || len(g.Resources) != 1 || g.Resources[0].Name != "good-dep" {
 		t.Fatalf("good = %+v", g)
 	}
-	// Invalid siblings isolated (never aborting good).
-	for _, name := range []string{"mismatch", "wrongtype", "corrupt"} {
-		if got[name].Status != StoredReleaseInvalid {
-			t.Fatalf("%s status = %q, want invalid (%+v)", name, got[name].Status, got[name])
+	// Unproven / invalid / oversized / absent siblings stay isolated as unchecked (never aborting good).
+	for _, name := range []string{"mismatch", "wrongtype", "corrupt", "huge", "absent"} {
+		if got[name].Status != StoredReleaseUnchecked || len(got[name].Resources) != 0 {
+			t.Fatalf("%s = %+v, want unchecked with no resources", name, got[name])
 		}
-	}
-	if got["huge"].Status != StoredReleaseTruncated || len(got["huge"].Resources) != 0 {
-		t.Fatalf("huge = %+v, want truncated", got["huge"])
-	}
-	if got["absent"].Status != StoredReleaseAbsent || len(got["absent"].Resources) != 0 {
-		t.Fatalf("absent = %+v, want absent", got["absent"])
 	}
 
 	// User-token mode: Bearer token reaches storage transport; tokenless caller
@@ -195,9 +189,9 @@ type fakeBatchSearchProvider struct {
 	dynamicList atomic.Int32
 }
 
-func (f *fakeBatchSearchProvider) Current() bool                                      { return true }
-func (f *fakeBatchSearchProvider) DynamicCacheStopped() bool                          { return false }
-func (f *fakeBatchSearchProvider) KnownMissingNamespaces([]string) []string           { return nil }
+func (f *fakeBatchSearchProvider) Current() bool                                            { return true }
+func (f *fakeBatchSearchProvider) DynamicCacheStopped() bool                                { return false }
+func (f *fakeBatchSearchProvider) KnownMissingNamespaces([]string) []string                 { return nil }
 func (f *fakeBatchSearchProvider) PrepareDynamicObservations([]schema.GroupVersionResource) {}
 func (f *fakeBatchSearchProvider) WarmDynamic(context.Context, schema.GroupVersionResource, string) error {
 	return nil
@@ -349,8 +343,8 @@ func TestReadStoredReleaseManifests_SelectsDeployedRevisionOverFailedAndPending(
 			t.Fatalf("%s = %+v, want rev 1 deployed with v1-dep only", name, m)
 		}
 	}
-	if m := got["only-failed"]; m.Status != StoredReleaseNotDeployed || len(m.Resources) != 0 {
-		t.Fatalf("only-failed = %+v, want not_deployed with no resources", m)
+	if m := got["only-failed"]; m.Status != StoredReleaseUnchecked || len(m.Resources) != 0 {
+		t.Fatalf("only-failed = %+v, want unchecked with no resources", m)
 	}
 }
 

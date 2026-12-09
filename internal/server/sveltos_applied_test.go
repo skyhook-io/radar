@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -185,29 +184,10 @@ func TestSveltosAppliedHandler_ExactConfigGateRedactionAndRotation(t *testing.T)
 		},
 	}}
 
-	var srv *Server
-	var failSAR atomic.Bool
-	earlierExp := time.Now().UTC().Add(35 * time.Second).Truncate(time.Second)
-	laterExp := time.Now().UTC().Add(95 * time.Second).Truncate(time.Second)
-
 	sarClient := newInMemoryK8sClient(t, func(req *http.Request) (*http.Response, error) {
-		if failSAR.Load() {
-			return jsonHTTPResponse(http.StatusInternalServerError, `{"kind":"Status","status":"Failure","code":500}`), nil
-		}
 		var sar authv1.SubjectAccessReview
 		_ = json.NewDecoder(req.Body).Decode(&sar)
 		ra := sar.Spec.ResourceAttributes
-		// Rotate alice's permission entry mid-request during Stage 1 (profiles SAR)
-		// before Stage 3 (clusterconfigurations SAR) runs, proving authExpiresAt
-		// captures the minimum across all entries used during the request.
-		if ra != nil && ra.Resource == "profiles" && srv != nil {
-			rotated := &auth.UserPermissions{AllowedNamespaces: []string{"fleet", "team-no-cfg"}}
-			rotated.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", true)
-			k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), srv.permCache).Set("alice", nil, rotated)
-			if got := k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), srv.permCache).Get("alice", nil); got != nil {
-				got.ExpiresAt = earlierExp
-			}
-		}
 		allowed := false
 		if sar.Spec.User == "alice" && ra != nil {
 			switch ra.Resource {
@@ -228,13 +208,10 @@ func TestSveltosAppliedHandler_ExactConfigGateRedactionAndRotation(t *testing.T)
 		regFleet, regDeniedCfg, cpPodinfo, cpDry, cfgFleet, cfgLocked,
 	})
 
-	srv = newProxyAuthServer(t)
+	srv := newProxyAuthServer(t)
 	alicePerms := &auth.UserPermissions{AllowedNamespaces: []string{"fleet", "team-no-cfg"}}
 	alicePerms.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", true)
 	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), srv.permCache).Set("alice", nil, alicePerms)
-	if got := k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), srv.permCache).Get("alice", nil); got != nil {
-		got.ExpiresAt = laterExp
-	}
 
 	reqBody := sveltosAppliedRequest{
 		IncludeDisplayMeta: true,
@@ -270,9 +247,6 @@ func TestSveltosAppliedHandler_ExactConfigGateRedactionAndRotation(t *testing.T)
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.AuthExpiresAt != earlierExp.Format(time.RFC3339) {
-		t.Fatalf("authExpiresAt = %q, want rotated earlier expiry %q", got.AuthExpiresAt, earlierExp.Format(time.RFC3339))
-	}
 	assertValidCoverageMap(t, got.Coverage)
 
 	byKey := map[string]sveltos.AppliedBatchItem{}
@@ -287,19 +261,6 @@ func TestSveltosAppliedHandler_ExactConfigGateRedactionAndRotation(t *testing.T)
 	}
 	if denied := byKey["team-no-cfg/podinfo"]; denied.CollectionState != sveltos.AppliedStateUnavailable || denied.UnavailableCode != readreason.UserForbidden || len(denied.Resources) != 0 {
 		t.Fatalf("denied ClusterConfiguration in visible ns = %+v, want unavailable/user_forbidden", denied)
-	}
-
-	// Unanswered SAR (500) must omit authExpiresAt completely.
-	failSAR.Store(true)
-	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), srv.permCache).Set("bob", nil, &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}})
-	wFail := servePostJSON(srv.Handler(), "/api/sveltos/applied", reqBody, "bob", "", "same-origin")
-	if wFail.Code != http.StatusOK {
-		t.Fatalf("failed SAR status = %d", wFail.Code)
-	}
-	var failResp sveltosAppliedResponse
-	_ = json.Unmarshal(wFail.Body.Bytes(), &failResp)
-	if failResp.AuthExpiresAt != "" {
-		t.Fatalf("unanswered SAR must omit authExpiresAt, got %q", failResp.AuthExpiresAt)
 	}
 
 	// Conflicting duplicate pair (same target+profile, different UID) -> 400.
@@ -359,67 +320,46 @@ func TestSveltosAppliedHandler_SharedWithoutAuthOriginsAndCursorReset(t *testing
 	if wSame.Code != http.StatusOK {
 		t.Fatalf("same-origin status = %d body = %s", wSame.Code, wSame.Body.String())
 	}
-	var got sveltosAppliedResponse
-	_ = json.Unmarshal(wSame.Body.Bytes(), &got)
-	if got.AuthExpiresAt != "" {
-		t.Fatalf("auth-off must omit authExpiresAt, got %q", got.AuthExpiresAt)
-	}
 
-	// Stale sessionGen structured cursor resets cleanly to page 0.
-	reqBody.Cursor = encodeAppliedCursor(appliedBatchCursor{
-		V: 1, ManagerSessionGen: "stale-gen", InputDigest: "x", AuthDigest: "y", OrderRevision: "z",
-		PairKey: sveltos.AppliedPairCursorKey{TargetName: "prod-eks", ProfileName: "podinfo"}, ItemOffset: 5,
+	// Cursor with a different filterHash restarts cleanly from page 0.
+	reqBody.Cursor = sveltos.EncodePageCursor(sveltos.PageCursor{
+		Route: sveltos.CursorRouteApplied, FilterHash: "other-input", LastKey: "z",
 	})
 	wReset := servePostJSON(srv.Handler(), "/api/sveltos/applied", reqBody, "", "", "same-origin")
 	var resetResp sveltosAppliedResponse
 	_ = json.Unmarshal(wReset.Body.Bytes(), &resetResp)
-	if !resetResp.StreamReset || resetResp.ResetReason != "connection_changed" || len(resetResp.Items) != 1 {
-		t.Fatalf("expected streamReset connection_changed, got %+v", resetResp)
+	if wReset.Code != http.StatusOK || len(resetResp.Items) != 1 {
+		t.Fatalf("expected restart from page 0 on filterHash mismatch, got status=%d resp=%+v", wReset.Code, resetResp)
 	}
 }
 
-func TestRequestAuthState_StagedBudgetExpiryAndReportCheckerParity(t *testing.T) {
+func TestRequestAccessBudget_ExhaustionAndCachedGrantParity(t *testing.T) {
 	setupSveltosAppliedTestCluster(t, nil, []string{"fleet"}, nil)
 	srv := newProxyAuthServer(t)
 
-	exp := time.Now().UTC().Add(45 * time.Second).Truncate(time.Second)
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}}
 	perms.SetCanI("list", sveltos.ConfigGroup, "clustersummaries", "fleet", true)
 	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), srv.permCache).Set("carol", nil, perms)
-	if got := k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), srv.permCache).Get("carol", nil); got != nil {
-		got.ExpiresAt = exp
-	}
 
-	// Exhausted StagedBudget on requestAuthState forces Tier 3 structure fallback
-	// on clusterreports via computeSearchKindRBACWith and must omit authExpiresAt.
-	tracker := &authExpiryTracker{}
-	zeroBudget := readscope.NewStagedBudget(0)
+	// Exhausted budget forces Tier 3 structure admission on clusterreports.
 	req := httptest.NewRequest(http.MethodPost, "/api/workloads/health", nil)
 	req = req.WithContext(k8s.CaptureConnection(auth.ContextWithUser(req.Context(), &auth.User{Username: "carol"})))
-	req = withRequestAuthState(req, tracker, zeroBudget)
+	req = withRequestAccessBudget(req, readscope.NewAccessBudget(0))
 
-	_, _ = srv.getUserNamespacesWithStatus(req, nil)
-	if tracker.expiresAt() != exp.Format(time.RFC3339) {
-		t.Fatalf("expiresAt after namespace lookup = %q, want %q", tracker.expiresAt(), exp.Format(time.RFC3339))
-	}
 	gate := srv.computeSearchKindRBAC(req)
 	allowed, _, _ := gate([]string{"fleet"}, sveltos.ConfigGroup, "clusterreports")
 	if len(allowed) != 1 || allowed[0] != "fleet" {
 		t.Fatalf("expected Tier 3 structure admission for fleet, got allowed=%v", allowed)
 	}
-	if tracker.expiresAt() != "" {
-		t.Fatalf("Tier 3 structure fallback on exhausted StagedBudget must omit authExpiresAt, got %q", tracker.expiresAt())
-	}
 
-	// Cached exact grant records expiry through sveltosReportAccessChecker without spending budget.
+	// Cached exact grant succeeds without spending budget.
 	perms.SetCanI("list", sveltos.ConfigGroup, "clusterreports", "fleet", true)
-	tracker2 := &authExpiryTracker{}
 	req2 := httptest.NewRequest(http.MethodPost, "/api/workloads/health", nil)
 	req2 = req2.WithContext(k8s.CaptureConnection(auth.ContextWithUser(req2.Context(), &auth.User{Username: "carol"})))
-	req2 = withRequestAuthState(req2, tracker2, readscope.NewStagedBudget(0))
+	req2 = withRequestAccessBudget(req2, readscope.NewAccessBudget(0))
 	gate2 := srv.computeSearchKindRBAC(req2)
 	allowed2, _, unchecked2 := gate2([]string{"fleet"}, sveltos.ConfigGroup, "clusterreports")
-	if len(allowed2) != 1 || len(unchecked2) != 0 || tracker2.expiresAt() != exp.Format(time.RFC3339) {
-		t.Fatalf("cached report grant got allowed=%v unchecked=%v exp=%q, want exp=%q", allowed2, unchecked2, tracker2.expiresAt(), exp.Format(time.RFC3339))
+	if len(allowed2) != 1 || len(unchecked2) != 0 {
+		t.Fatalf("cached report grant got allowed=%v unchecked=%v", allowed2, unchecked2)
 	}
 }

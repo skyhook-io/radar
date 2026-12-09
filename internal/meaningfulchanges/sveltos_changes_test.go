@@ -201,7 +201,7 @@ func TestSveltosChangesVisibleInRecentFeed(t *testing.T) {
 	}
 }
 
-func TestSveltosReportSummaryRebuiltAfterMessageStrippingNoStaleMore(t *testing.T) {
+func TestSveltosReportMixedUpdateCarriesOnlyStructuralDiff(t *testing.T) {
 	oldReports := []any{
 		map[string]any{"action": "Create", "message": "v1", "resource": map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": "cfg-00"}},
 	}
@@ -226,97 +226,14 @@ func TestSveltosReportSummaryRebuiltAfterMessageStrippingNoStaleMore(t *testing.
 		"status":     map[string]any{"resourceReports": newReports},
 	}}
 	diff := k8s.ComputeDiff("ClusterReport", oldRep, newRep)
-	if diff == nil || !strings.Contains(diff.Summary, "+2 more") {
-		t.Fatalf("expected raw diff summary to exceed 6-item cap with +2 more, got %+v", diff)
+	if diff == nil {
+		t.Fatal("expected structural diff for mixed report update")
 	}
-	ev := timeline.TimelineEvent{
-		ID:         "mixed-report",
-		APIVersion: sveltos.ConfigGroup + "/v1beta1",
-		Kind:       "ClusterReport",
-		Namespace:  "fleet",
-		Name:       "app--sveltos--spoke-a",
-		EventType:  timeline.EventTypeUpdate,
-		Diff:       toTimelineDiff(diff),
+	if strings.Contains(diff.Summary, "+2 more") || strings.Contains(diff.Summary, "details changed") {
+		t.Fatalf("diff summary leaked message-only count or text: %q", diff.Summary)
 	}
-	filtered, ok := FilterSveltosReportEventForViewer(ev, func(string) bool { return false })
-	if !ok || filtered.Diff == nil {
-		t.Fatalf("expected mixed report update to remain visible, got ok=%v diff=%+v", ok, filtered.Diff)
-	}
-	if strings.Contains(filtered.Diff.Summary, "+2 more") || strings.Contains(filtered.Diff.Summary, "details changed") {
-		t.Fatalf("filtered summary leaked hidden message count or text: %q", filtered.Diff.Summary)
-	}
-	if filtered.Diff.Summary != "ConfigMap apps/cfg-00: Create → Update" {
-		t.Fatalf("filtered summary = %q, want %q", filtered.Diff.Summary, "ConfigMap apps/cfg-00: Create → Update")
-	}
-}
-
-func TestSveltosHiddenReportBurstDoesNotSetFetchSaturated(t *testing.T) {
-	timeline.ResetStore()
-	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 4000}); err != nil {
-		t.Fatalf("init store: %v", err)
-	}
-	t.Cleanup(timeline.ResetStore)
-	store := timeline.GetStore()
-	now := time.Now().UTC()
-	clusterCtx := k8s.ActiveClusterContext()
-
-	// Record 2 visible Deployment spec updates, then > FetchBound withheld message-only ClusterReport updates.
-	for i := 0; i < 2; i++ {
-		if err := store.Append(context.Background(), timeline.TimelineEvent{
-			ID:             fmt.Sprintf("dep-%d", i),
-			Timestamp:      now.Add(-10*time.Minute + time.Duration(i)*time.Second),
-			Source:         timeline.SourceInformer,
-			ClusterContext: clusterCtx,
-			APIVersion:     "apps/v1",
-			Kind:           "Deployment",
-			Namespace:      "fleet",
-			Name:           fmt.Sprintf("web-%d", i),
-			EventType:      timeline.EventTypeUpdate,
-			Diff: &timeline.DiffInfo{
-				Summary: "image updated",
-				Fields:  []timeline.FieldChange{{Path: "spec.template.spec.containers[0].image", OldValue: "v1", NewValue: "v2"}},
-			},
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for i := 0; i < FetchBound+50; i++ {
-		if err := store.Append(context.Background(), timeline.TimelineEvent{
-			ID:             fmt.Sprintf("rep-msg-%d", i),
-			Timestamp:      now.Add(-5*time.Minute + time.Duration(i)*time.Millisecond),
-			Source:         timeline.SourceInformer,
-			ClusterContext: clusterCtx,
-			APIVersion:     sveltos.ConfigGroup + "/v1beta1",
-			Kind:           "ClusterReport",
-			Namespace:      "fleet",
-			Name:           "app--sveltos--spoke-a",
-			EventType:      timeline.EventTypeUpdate,
-			Diff: &timeline.DiffInfo{
-				Summary: "ConfigMap apps/cfg details changed",
-				Fields:  []timeline.FieldChange{{Path: "status.resourceReports[ConfigMap apps/cfg].message", OldValue: "(hidden)", NewValue: "(hidden)"}},
-			},
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	res, err := Recent(context.Background(), Query{
-		Namespaces: []string{"fleet"},
-		Since:      time.Hour,
-		Limit:      20,
-		EventIDs:   true,
-		Viewer: Viewer{
-			CanReadSveltosReportMessages: func(string) bool { return false },
-		},
-	})
-	if err != nil {
-		t.Fatalf("Recent: %v", err)
-	}
-	if res.FetchSaturated {
-		t.Fatalf("FetchSaturated = true after burst of withheld message-only ClusterReport updates, want false")
-	}
-	if len(res.Changes) != 2 {
-		t.Fatalf("got %d visible changes, want 2 Deployment updates: %+v", len(res.Changes), res.Changes)
+	if diff.Summary != "ConfigMap apps/cfg-00: Create → Update" {
+		t.Fatalf("diff summary = %q, want %q", diff.Summary, "ConfigMap apps/cfg-00: Create → Update")
 	}
 }
 

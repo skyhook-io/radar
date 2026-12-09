@@ -25,7 +25,6 @@ type rolloutWave struct {
 	updatingSet     map[TargetKey]bool
 	updatedSet      map[TargetKey]bool
 	waveFull        bool
-	grantUncertain  bool
 	restrictedScope bool
 }
 
@@ -83,21 +82,14 @@ func parseRolloutWaveForScope(profile *unstructured.Unstructured, callerAllowed 
 	paused := IsPaused(profile)
 	intLimit, isPercent, hasLimit := parseMaxUpdateSpec(profile)
 	var limit int
-	var waveFull, grantUncertain bool
-	if !restrictedScope {
-		if isPercent {
-			limit = maxUpdatePercentLimit(profile, intLimit)
-		} else {
+	var waveFull bool
+	if hasLimit && !paused {
+		if !isPercent {
 			limit = intLimit
+		} else if !restrictedScope {
+			limit = maxUpdatePercentLimit(profile, intLimit)
 		}
 		waveFull = limit > 0 && len(updating) >= limit
-	} else if hasLimit && !paused {
-		if !isPercent && len(updating) >= intLimit {
-			limit = intLimit
-			waveFull = true
-		} else {
-			grantUncertain = true
-		}
 	}
 
 	return rolloutWave{
@@ -112,7 +104,6 @@ func parseRolloutWaveForScope(profile *unstructured.Unstructured, callerAllowed 
 		updatingSet:     updatingSet,
 		updatedSet:      updatedSet,
 		waveFull:        waveFull,
-		grantUncertain:  grantUncertain,
 		restrictedScope: restrictedScope,
 	}
 }
@@ -222,21 +213,8 @@ func isClusterPaused(reg *unstructured.Unstructured) bool {
 	return false
 }
 
-// isRegistrationPaused reports whether Sveltos treats a cluster registration as
-// paused (releasing an unprovisioned maxUpdate slot during rollout).
-func isRegistrationPaused(reg *unstructured.Unstructured) bool {
-	if reg == nil {
-		return false
-	}
-	if isClusterPaused(reg) || PauseAnnotationPresent(reg) {
-		return true
-	}
-	_, hasCAPI := reg.GetAnnotations()[CAPIPauseAnnotation]
-	return hasCAPI
-}
-
 // isSummaryProvisioned reports whether all feature summaries on summary are
-// marked Provisioned (matching upstream reviseUpdatingClusterList).
+// marked Provisioned.
 func isSummaryProvisioned(summary *unstructured.Unstructured) bool {
 	if summary == nil {
 		return false

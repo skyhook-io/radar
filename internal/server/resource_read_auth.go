@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"net/http"
+	"sync/atomic"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
@@ -19,7 +20,7 @@ type listAuthorization struct {
 	namespaces   []string
 	gaps         []resourceapi.Gap
 	reportAccess *k8s.ReportNamespaceAccess
-	reportBudget *readscope.StagedBudget
+	reportBudget *atomic.Int32
 }
 
 // preflightResourceList runs the per-user RBAC gates shared by the REST
@@ -86,14 +87,11 @@ func (s *Server) preflightResourceList(r *http.Request, kind, group string, name
 		return listAuthorization{namespaces: namespaces}, nil
 	}
 	if resourceGroup == sveltos.ConfigGroup && resource == "clusterreports" {
-		budget := requestAuthBudget(r.Context())
+		budget := requestAccessBudget(r.Context())
 		if budget == nil {
-			budget = readscope.NewStagedBudget(readscope.MaxAccessChecks)
+			budget = readscope.NewAccessBudget(readscope.MaxAccessChecks)
 		}
 		access := k8s.EvaluateClusterReportAccessNamespaces(r.Context(), s.sveltosReportAccessChecker(r, budget), namespaces, "list")
-		if len(access.Unchecked) > 0 || access.ClusterWideExactUnchecked || len(access.StructureOnly) > 0 {
-			markRequestAuthNonReusable(r.Context())
-		}
 		authz := listAuthorization{
 			namespaces:   access.Allowed,
 			reportAccess: &access,

@@ -412,42 +412,29 @@ func TestFlight_CanceledCallerWithReadyResult(t *testing.T) {
 	}
 }
 
-func TestAccessReviews_DecideWithExpiry(t *testing.T) {
+func TestAccessReviews_Cached(t *testing.T) {
 	var a AccessReviews
-	exp := time.Date(2026, 12, 8, 18, 2, 0, 0, time.UTC)
-	perms := &UserPermissions{connection: "1", ExpiresAt: exp}
+	perms := &UserPermissions{connection: "1"}
 	q := AccessReviewQuestion{Verb: "list", Resource: "secrets", Namespace: "default"}
 
-	allowed, authoritative, gotExp := a.DecideWithExpiry(context.Background(), reviewer, perms, "1", q, func(context.Context) (bool, bool) {
+	if _, hit := a.Cached(perms, "1", q); hit {
+		t.Fatal("expected cache miss before Decide")
+	}
+
+	allowed, authoritative := a.Decide(context.Background(), reviewer, perms, "1", q, func(context.Context) (bool, bool) {
 		return true, true
 	})
-	if !allowed || !authoritative || !gotExp.Equal(exp) {
-		t.Fatalf("fresh authoritative: got (%v, %v, %v), want (true, true, %v)", allowed, authoritative, gotExp, exp)
+	if !allowed || !authoritative {
+		t.Fatalf("fresh authoritative: got (%v, %v), want (true, true)", allowed, authoritative)
 	}
 
-	// Cached hit returns the same expiry without running the review.
-	allowed, authoritative, gotExp = a.DecideWithExpiry(context.Background(), reviewer, perms, "1", q, func(context.Context) (bool, bool) {
-		t.Fatal("review should not run on cache hit")
-		return false, false
-	})
-	if !allowed || !authoritative || !gotExp.Equal(exp) {
-		t.Fatalf("cached hit: got (%v, %v, %v), want (true, true, %v)", allowed, authoritative, gotExp, exp)
+	if got, hit := a.Cached(perms, "1", q); !hit || !got {
+		t.Fatalf("Cached on matching connection: got (%v, %v), want (true, true)", got, hit)
 	}
-
-	// Non-authoritative failure returns zero expiry.
-	q2 := AccessReviewQuestion{Verb: "list", Resource: "pods", Namespace: "default"}
-	allowed, authoritative, gotExp = a.DecideWithExpiry(context.Background(), reviewer, perms, "1", q2, func(context.Context) (bool, bool) {
-		return false, false
-	})
-	if allowed || authoritative || !gotExp.IsZero() {
-		t.Fatalf("non-authoritative: got (%v, %v, %v), want (false, false, zero)", allowed, authoritative, gotExp)
+	if _, hit := a.Cached(perms, "2", q); hit {
+		t.Fatal("Cached on mismatched connection must miss")
 	}
-
-	// Nil perms (uncached identity) returns zero expiry even when authoritative.
-	allowed, authoritative, gotExp = a.DecideWithExpiry(context.Background(), reviewer, nil, "1", q2, func(context.Context) (bool, bool) {
-		return true, true
-	})
-	if !allowed || !authoritative || !gotExp.IsZero() {
-		t.Fatalf("nil perms: got (%v, %v, %v), want (true, true, zero)", allowed, authoritative, gotExp)
+	if _, hit := a.Cached(nil, "1", q); hit {
+		t.Fatal("Cached on nil perms must miss")
 	}
 }

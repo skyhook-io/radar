@@ -783,11 +783,10 @@ func TestReadDeliveryLiveEKSFixture(t *testing.T) {
 			t.Fatalf("canary targets = %+v haltedBy=%+v", d.Targets, d.RolloutHaltedBy)
 		}
 
-		// Without registrations, Radar cannot verify spoke-b's eligibility, so it reports rollout position unverified (unknown) rather than not-started.
+		// Without registrations, Radar cannot verify holder eligibility, so it omits inferred waiting/halted attribution and shows spoke-b's recorded state (not-started).
 		dNoReg := ReadDeliveryWithOptions(canary, summaries, fleetRead, DeliveryOptions{})
-		if dNoReg.Targets[1].Detail.State != StateUnknown || !dNoReg.Targets[1].Detail.RolloutPositionUnverified || len(dNoReg.RolloutHaltedBy) != 0 ||
-			!strings.Contains(dNoReg.Targets[1].Detail.Reason, "rollout position unverified") {
-			t.Fatalf("without registrations: spoke-b=%+v haltedBy=%+v, want unknown + rolloutPositionUnverified and not halted", dNoReg.Targets[1].Detail, dNoReg.RolloutHaltedBy)
+		if dNoReg.Targets[1].Detail.State != StateNotStarted || len(dNoReg.RolloutHaltedBy) != 0 {
+			t.Fatalf("without registrations: spoke-b=%+v haltedBy=%+v, want notStarted and not halted", dNoReg.Targets[1].Detail, dNoReg.RolloutHaltedBy)
 		}
 
 		// Retrying cycle: mutating canary's summary feature to Provisioning keeps spoke-a Failed.
@@ -1227,16 +1226,16 @@ func TestTargetReasonPrefersSpecificFailureOverBookkeeping(t *testing.T) {
 	releases := []HelmReleaseDetail{{ReleaseNamespace: "podinfo", ReleaseName: "podinfo", FailureMessage: `chart "podinfo" matching 99.0.0 not found`}}
 	features := []EffectiveFeature{{FeatureID: "Helm", Failing: true, FailureMessage: "helm install failed"}}
 
-	if got := rawTargetReason(StateFailed, "", true, false, false, "", conflict, conflict, "", nil, "", "", features, releases, nil, nil); got != `podinfo/podinfo: chart "podinfo" matching 99.0.0 not found` {
+	if got := rawTargetReason(StateFailed, "", true, false, conflict, conflict, "", nil, "", "", features, releases, nil, nil); got != `podinfo/podinfo: chart "podinfo" matching 99.0.0 not found` {
 		t.Fatalf("release failure should lead, got %q", got)
 	}
-	if got := rawTargetReason(StateFailed, "", true, false, false, "", conflict, "", "", nil, "", "", features, nil, nil, nil); got != "Helm: helm install failed" {
+	if got := rawTargetReason(StateFailed, "", true, false, conflict, "", "", nil, "", "", features, nil, nil, nil); got != "Helm: helm install failed" {
 		t.Fatalf("feature failure should lead over profile failure, got %q", got)
 	}
-	if got := rawTargetReason(StateFailed, "", true, false, false, "", conflict, "summary failed", "", nil, "", "", nil, nil, nil, nil); got != "summary failed" {
+	if got := rawTargetReason(StateFailed, "", true, false, conflict, "summary failed", "", nil, "", "", nil, nil, nil, nil); got != "summary failed" {
 		t.Fatalf("summary failure should lead over profile failure, got %q", got)
 	}
-	if got := rawTargetReason(StateFailed, "", true, false, false, "", conflict, "", "", nil, "", "", nil, nil, nil, nil); got != conflict {
+	if got := rawTargetReason(StateFailed, "", true, false, conflict, "", "", nil, "", "", nil, nil, nil, nil); got != conflict {
 		t.Fatalf("profile failure is the fallback, got %q", got)
 	}
 }

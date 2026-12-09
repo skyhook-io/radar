@@ -12,102 +12,20 @@ import (
 // can see hundreds of namespaces.
 const MaxAccessChecks = 64
 
-// AccessStage identifies the stage drawing from a shared per-request SAR budget.
-type AccessStage int
-
-const (
-	StagePrimaryInventory AccessStage = iota // Stage 1: profiles / clustersummaries
-	StageRegistrations                       // Stage 2: registrations / active rollout-wave namespaces
-	StageConfigurations                      // Stage 3: clusterconfigurations
-	StageReportDetails                       // Stage 4: exact clusterreports text checks
-	StageDestinations                        // Isolated destination enrichment reservation
-)
-
-// StagedBudget enforces one shared per-request cap (typically MaxAccessChecks)
-// across exact-kind SAR checks while guaranteeing reserved allowances for
-// higher-priority stages running concurrently. Cached decisions never consume
-// budget; unused reserved checks return to the shared pool when Finish is called.
-type StagedBudget struct {
-	mu       sync.Mutex
-	total    int32
-	spent    int32
-	reserved map[AccessStage]int32
+// NewAccessBudget creates a per-request SAR budget seeded with limit checks.
+func NewAccessBudget(limit int32) *atomic.Int32 {
+	if limit < 0 {
+		limit = 0
+	}
+	var b atomic.Int32
+	b.Store(limit)
+	return &b
 }
 
-// NewStagedBudget seeds a per-request staged SAR budget with total checks.
-func NewStagedBudget(total int32) *StagedBudget {
-	if total < 0 {
-		total = 0
-	}
-	return &StagedBudget{
-		total:    total,
-		reserved: make(map[AccessStage]int32),
-	}
-}
-
-func (b *StagedBudget) totalReservedLocked() int32 {
-	var sum int32
-	for _, n := range b.reserved {
-		sum += n
-	}
-	return sum
-}
-
-// Reserve sets aside up to count checks exclusively for stage from the
-// unreserved shared pool. Returns the number of checks actually reserved.
-func (b *StagedBudget) Reserve(stage AccessStage, count int32) int32 {
-	if b == nil || count <= 0 {
-		return 0
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	unreserved := b.total - b.spent - b.totalReservedLocked()
-	if unreserved <= 0 {
-		return 0
-	}
-	add := min(count, unreserved)
-	b.reserved[stage] += add
-	return add
-}
-
-// Finish releases any unused reservation held by stage back to the shared pool.
-func (b *StagedBudget) Finish(stage AccessStage) {
-	if b == nil {
-		return
-	}
-	b.mu.Lock()
-	delete(b.reserved, stage)
-	b.mu.Unlock()
-}
-
-// Consume attempts to spend one check for stage, drawing from stage's
-// reservation first and then from the unreserved shared pool.
-func (b *StagedBudget) Consume(stage AccessStage) bool {
-	if b == nil {
-		return true
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.spent >= b.total {
-		return false
-	}
-	if b.reserved[stage] > 0 {
-		b.reserved[stage]--
-		b.spent++
-		return true
-	}
-	if b.total-b.spent-b.totalReservedLocked() <= 0 {
-		return false
-	}
-	b.spent++
-	return true
-}
-
-// StageConsumer returns a consume callback bound to stage.
-func (b *StagedBudget) StageConsumer(stage AccessStage) func() bool {
-	return func() bool {
-		return b.Consume(stage)
-	}
+// ConsumeAccessBudget spends one check from budget, reporting false when budget
+// is nil or exhausted.
+func ConsumeAccessBudget(budget *atomic.Int32) bool {
+	return budget != nil && budget.Add(-1) >= 0
 }
 
 // BudgetedNamespaceAccess partitions a finite namespace set using cached
@@ -120,14 +38,6 @@ func (b *StagedBudget) StageConsumer(stage AccessStage) func() bool {
 // unchecked. Both callbacks return (false, false) for no answer. Fresh callbacks
 // run concurrently (at most 16) and must honor the request context they capture.
 func BudgetedNamespaceAccess(ctx context.Context, namespaces []string, budget *atomic.Int32, cached func(ns string) (allowed, ok bool), check func(ns string) (allowed, answered bool)) (allowed, unchecked []string) {
-	return BudgetedNamespaceAccessWith(ctx, namespaces, func() bool {
-		return budget != nil && budget.Add(-1) >= 0
-	}, cached, check)
-}
-
-// BudgetedNamespaceAccessWith behaves like BudgetedNamespaceAccess using a
-// custom budget consumer (for example StagedBudget.StageConsumer).
-func BudgetedNamespaceAccessWith(ctx context.Context, namespaces []string, consume func() bool, cached func(ns string) (allowed, ok bool), check func(ns string) (allowed, answered bool)) (allowed, unchecked []string) {
 	var pending []string
 	for _, ns := range namespaces {
 		if cached != nil {
@@ -138,7 +48,7 @@ func BudgetedNamespaceAccessWith(ctx context.Context, namespaces []string, consu
 				continue
 			}
 		}
-		if ctx.Err() != nil || (consume != nil && !consume()) {
+		if ctx.Err() != nil || !ConsumeAccessBudget(budget) {
 			unchecked = append(unchecked, ns)
 			continue
 		}
@@ -201,15 +111,7 @@ func BudgetedNamespaceAccessWith(ctx context.Context, namespaces []string, consu
 // run at most 16 at once and must honor ctx. After an unanswered whole-scope
 // check only cached namespace decisions are used; the rest remain unchecked.
 func ClusterFirstNamespaceAccess(ctx context.Context, namespaces []string, budget *atomic.Int32, cached func(ns string) (allowed, ok bool), check func(ns string) (allowed, answered bool)) (allowed, denied, unchecked []string) {
-	return ClusterFirstNamespaceAccessWith(ctx, namespaces, func() bool {
-		return budget != nil && budget.Add(-1) >= 0
-	}, cached, check)
-}
-
-// ClusterFirstNamespaceAccessWith behaves like ClusterFirstNamespaceAccess
-// using a custom budget consumer (for example StagedBudget.StageConsumer).
-func ClusterFirstNamespaceAccessWith(ctx context.Context, namespaces []string, consume func() bool, cached func(ns string) (allowed, ok bool), check func(ns string) (allowed, answered bool)) (allowed, denied, unchecked []string) {
-	all, unknown := BudgetedNamespaceAccessWith(ctx, []string{""}, consume, cached, check)
+	all, unknown := BudgetedNamespaceAccess(ctx, []string{""}, budget, cached, check)
 	if len(all) > 0 {
 		return namespaces, nil, nil
 	}
@@ -219,12 +121,13 @@ func ClusterFirstNamespaceAccessWith(ctx context.Context, namespaces []string, c
 	if namespaces == nil {
 		return []string{}, []string{""}, nil
 	}
+	nsBudget := budget
 	if len(unknown) > 0 {
 		// A failed cluster check cannot invalidate known namespace decisions.
 		// Leave the rest unchecked without starting more reviews.
-		consume = func() bool { return false }
+		nsBudget = NewAccessBudget(0)
 	}
-	allowed, unchecked = BudgetedNamespaceAccessWith(ctx, namespaces, consume, cached, check)
+	allowed, unchecked = BudgetedNamespaceAccess(ctx, namespaces, nsBudget, cached, check)
 	decided := make(map[string]bool, len(allowed)+len(unchecked))
 	for _, ns := range allowed {
 		decided[ns] = true

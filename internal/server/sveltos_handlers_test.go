@@ -3597,8 +3597,8 @@ func TestSveltosRolloutEvidenceParityAcrossProfileAndClusterPages(t *testing.T) 
 			gotB.State, gotB.RolloutPosition, gotB.Reason)
 	}
 
-	// Production-only caller (denied canary wave namespace): must emit explicit
-	// rolloutPositionUnverified + StateUnknown instead of falling through to not-started.
+	// Production-only caller (denied canary wave namespace): must not infer
+	// waiting or leak the hidden canary wave holder.
 	prodOnlyPerms := &auth.UserPermissions{AllowedNamespaces: []string{"production"}}
 	prodOnlyPerms.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", true)
 	prodOnlyPerms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", true)
@@ -3620,10 +3620,9 @@ func TestSveltosRolloutEvidenceParityAcrossProfileAndClusterPages(t *testing.T) 
 	if len(clusterDenied.Profiles) != 1 {
 		t.Fatalf("prod-viewer cluster profiles = %+v, want 1", clusterDenied.Profiles)
 	}
-	unverifiedB := clusterDenied.Profiles[0]
-	if unverifiedB.State != sveltos.StateUnknown || !unverifiedB.RolloutPositionUnverified || !clusterDenied.Partial ||
-		!strings.Contains(unverifiedB.Reason, "rollout position unverified") {
-		t.Fatalf("denied wave caller got %+v (partial=%v), want StateUnknown + RolloutPositionUnverified", unverifiedB, clusterDenied.Partial)
+	deniedB := clusterDenied.Profiles[0]
+	if deniedB.State != sveltos.StateNotStarted || deniedB.RolloutPosition != "" || strings.Contains(deniedB.Reason, "canary") {
+		t.Fatalf("denied wave caller got %+v, want not-started without rollout position or canary leakage", deniedB)
 	}
 }
 
@@ -3875,11 +3874,11 @@ func TestSveltosClusterDetailNoPhantomRegistrationBudgetAndJoinPinAccounting(t *
 		perms.SetCanI("list", sveltos.ConfigGroup, "clustersummaries", "fleet", true)
 		srv.seedUserPerms("ns-reg-user", nil, perms)
 
-		budget := readscope.NewStagedBudget(readscope.MaxAccessChecks)
+		budget := readscope.NewAccessBudget(readscope.MaxAccessChecks)
 		req := httptest.NewRequest(http.MethodGet, "/api/sveltos/clusters/sveltos/fleet/spoke-a", nil)
 		req.Header.Set("X-Forwarded-User", "ns-reg-user")
 		req.Header.Set("Sec-Fetch-Site", "same-origin")
-		req = withRequestAuthState(req, &authExpiryTracker{}, budget)
+		req = withRequestAccessBudget(req, budget)
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -3889,52 +3888,6 @@ func TestSveltosClusterDetailNoPhantomRegistrationBudgetAndJoinPinAccounting(t *
 			if _, cached := p.CanI("get", sveltos.ClusterGroup, "sveltosclusters", "fleet"); cached {
 				t.Fatalf("cluster detail unexpectedly populated exact sveltosclusters get cache entry")
 			}
-		}
-	})
-
-	t.Run("join-inventory installs auth tracker before pin preflight", func(t *testing.T) {
-		pinNamespaceScope(t)
-		seedSyncedCNPGWorkspace(t, sveltosAPIResources(),
-			cnpgObj(sveltos.ClusterGroup+"/v1beta1", "SveltosCluster", "apps", "spoke-a", nil, map[string]any{"ready": true}),
-		)
-		srv := New(Config{
-			ListenAddress: "127.0.0.1",
-			AuthConfig:    auth.Config{Mode: "proxy", UserHeader: "X-Forwarded-User"},
-		})
-		t.Cleanup(srv.Stop)
-
-		fixedExp := time.Now().UTC().Add(3 * time.Minute).Truncate(time.Second)
-		perms := &auth.UserPermissions{AllowedNamespaces: []string{"apps"}}
-		perms.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", true)
-		for _, res := range []struct{ group, resource string }{
-			{sveltos.ConfigGroup, "profiles"},
-			{sveltos.ConfigGroup, "clustersummaries"},
-			{sveltos.ClusterGroup, "sveltosclusters"},
-			{sveltos.CAPIGroup, "clusters"},
-		} {
-			perms.SetCanI("list", res.group, res.resource, "", false)
-			perms.SetCanI("list", res.group, res.resource, "apps", true)
-		}
-		srv.seedUserPerms("pin-user", nil, perms)
-		if cached := srv.permCache.Get("pin-user", nil); cached != nil {
-			cached.ExpiresAt = fixedExp
-		}
-
-		req := httptest.NewRequest(http.MethodPost, "/api/sveltos/join-inventory", strings.NewReader(`{"namespaces":["apps"]}`))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Forwarded-User", "pin-user")
-		req.Header.Set("Sec-Fetch-Site", "same-origin")
-		w := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Fatalf("join-inventory status = %d %s", w.Code, w.Body.String())
-		}
-		var resp sveltos.JoinInventory
-		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-			t.Fatal(err)
-		}
-		if resp.AuthExpiresAt != fixedExp.Format(time.RFC3339) {
-			t.Fatalf("join-inventory authExpiresAt = %q, want %q", resp.AuthExpiresAt, fixedExp.Format(time.RFC3339))
 		}
 	})
 }

@@ -50,21 +50,9 @@ type JoinRelation struct {
 	Coverage        JoinRelationCoverage `json:"coverage"`
 }
 
-// JoinResetReason explains why POST /api/sveltos/join-inventory reset a stream to page 0.
-type JoinResetReason string
-
-const (
-	JoinResetConnectionChanged JoinResetReason = "connection_changed"
-	JoinResetAuthChanged       JoinResetReason = "auth_changed"
-	JoinResetRevisionChanged   JoinResetReason = "revision_changed"
-)
-
 // JoinInventoryInput feeds BuildJoinInventory.
 type JoinInventoryInput struct {
 	Context                string
-	SessionGen             string
-	AuthDigest             string
-	AuthExpiresAt          string
 	InputDigest            string
 	Cursor                 string
 	Limit                  int
@@ -87,16 +75,11 @@ type JoinInventoryInput struct {
 
 // JoinInventory is the wire response for POST /api/sveltos/join-inventory.
 type JoinInventory struct {
-	Context       string                           `json:"context"`
-	SessionGen    string                           `json:"sessionGen"`
-	AuthExpiresAt string                           `json:"authExpiresAt,omitempty"`
-	OrderRevision string                           `json:"orderRevision"`
-	StreamReset   bool                             `json:"streamReset"`
-	ResetReason   JoinResetReason                  `json:"resetReason,omitempty"`
-	Relations     []JoinRelation                   `json:"relations"`
-	HasMore       bool                             `json:"hasMore"`
-	NextCursor    string                           `json:"nextCursor,omitempty"`
-	Coverage      map[string]*resourceapi.Coverage `json:"coverage"`
+	Context    string                           `json:"context"`
+	Relations  []JoinRelation                   `json:"relations"`
+	HasMore    bool                             `json:"hasMore"`
+	NextCursor string                           `json:"nextCursor,omitempty"`
+	Coverage   map[string]*resourceapi.Coverage `json:"coverage"`
 }
 
 // BuildJoinInventory constructs one deterministic, cursor-bound page of
@@ -265,71 +248,29 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 
 	slices.SortFunc(all, compareJoinRelation)
 
-	// orderRevision hashes the complete authorized relation output (including
-	// profile ref and per-relation coverage facts whose change requires restart)
-	// so hidden writes never shift the revision and visible row changes always do.
-	orderParts := make([]string, 0, len(all))
-	for _, r := range all {
-		orderParts = append(orderParts,
-			r.TargetKey+"|"+
-				r.RegistrationUID+"|"+
-				r.ProfileUID+"|"+
-				r.ProfileRef.Kind+"/"+r.ProfileRef.Namespace+"/"+r.ProfileRef.Name+"|"+
-				string(r.Membership)+"|"+
-				string(r.Coverage.Status)+"|"+
-				r.Coverage.Reason,
-		)
-	}
-	orderRevision := "jr:" + shortDigestHex(orderParts...)
-
 	start := 0
-	var streamReset bool
-	var resetReason JoinResetReason
 	if in.Cursor != "" {
 		cur, err := DecodePageCursor(in.Cursor, CursorRouteJoinInventory)
 		if err != nil {
 			return JoinInventory{}, err
 		}
-		switch {
-		case cur.SessionGen != in.SessionGen:
-			streamReset = true
-			resetReason = JoinResetConnectionChanged
-		case cur.AuthDigest != in.AuthDigest:
-			streamReset = true
-			resetReason = JoinResetAuthChanged
-		case cur.Revision != orderRevision || cur.FilterHash != in.InputDigest:
-			streamReset = true
-			resetReason = JoinResetRevisionChanged
-		default:
-			if cur.NextIndex > len(all) {
-				start = len(all)
-			} else {
-				start = cur.NextIndex
-			}
+		if cur.FilterHash == in.InputDigest {
+			start = seekAfterKey(all, cur.LastKey, joinRelationSeekKey)
 		}
 	}
 
 	out := JoinInventory{
-		Context:       in.Context,
-		SessionGen:    in.SessionGen,
-		AuthExpiresAt: in.AuthExpiresAt,
-		OrderRevision: orderRevision,
-		StreamReset:   streamReset,
-		ResetReason:   resetReason,
-		Relations:     []JoinRelation{},
-		Coverage:      coverage,
+		Context:   in.Context,
+		Relations: []JoinRelation{},
+		Coverage:  coverage,
 	}
 
-	// Measure base envelope with worst-case pagination fields so serialized page stays <= budget.
 	probe := out
 	probe.HasMore = true
 	probe.NextCursor = EncodePageCursor(PageCursor{
 		Route:      CursorRouteJoinInventory,
-		SessionGen: in.SessionGen,
-		AuthDigest: in.AuthDigest,
 		FilterHash: in.InputDigest,
-		Revision:   orderRevision,
-		NextIndex:  len(all),
+		LastKey:    longestSeekKey(all[start:min(start+limit, len(all))], joinRelationSeekKey),
 	})
 	baseBytes := jsonLen(probe) + 1
 	if baseBytes > budget {
@@ -358,15 +299,12 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 
 	out.Relations = packed
 	nextIdx := start + len(packed)
-	if nextIdx < len(all) {
+	if nextIdx < len(all) && len(packed) > 0 {
 		out.HasMore = true
 		out.NextCursor = EncodePageCursor(PageCursor{
 			Route:      CursorRouteJoinInventory,
-			SessionGen: in.SessionGen,
-			AuthDigest: in.AuthDigest,
 			FilterHash: in.InputDigest,
-			Revision:   orderRevision,
-			NextIndex:  nextIdx,
+			LastKey:    joinRelationSeekKey(packed[len(packed)-1]),
 		})
 	}
 
@@ -378,6 +316,16 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 		return JoinInventory{}, ErrDetailTooLarge
 	}
 	return out, nil
+}
+
+func joinRelationSeekKey(r JoinRelation) string {
+	return r.TargetKey + "\x00" +
+		r.RegistrationUID + "\x00" +
+		r.ProfileUID + "\x00" +
+		string(r.Membership) + "\x00" +
+		r.ProfileRef.Kind + "\x00" +
+		r.ProfileRef.Namespace + "\x00" +
+		r.ProfileRef.Name
 }
 
 func compareJoinRelation(a, b JoinRelation) int {

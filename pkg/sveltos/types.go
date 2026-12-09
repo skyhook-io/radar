@@ -211,7 +211,6 @@ const (
 	RolloutCurrent  RolloutPosition = "current"
 	RolloutPrevious RolloutPosition = "previous"
 	RolloutWaiting  RolloutPosition = "waiting"
-	RolloutUnknown  RolloutPosition = "unknown"
 )
 
 // ScopeRead is an uncapped predicate describing which namespaces or cluster
@@ -468,24 +467,22 @@ type DeliveryCounts struct {
 // TargetSummary is the compact per-target record used in problemTargets[],
 // projectedTargets[], and target lists.
 type TargetSummary struct {
-	Ref                       ClusterRef        `json:"ref"`
-	State                     TargetState       `json:"state"`
-	HealthEligibility         HealthEligibility `json:"healthEligibility,omitempty"`
-	Cleaning                  bool              `json:"cleaning,omitempty"`
-	Unmatched                 bool              `json:"unmatched,omitempty"`
-	Historical                bool              `json:"historical,omitempty"`
-	Reason                    string            `json:"reason,omitempty"`
-	RolloutPosition           RolloutPosition   `json:"rolloutPosition,omitempty"`
-	RolloutPositionUnverified bool              `json:"rolloutPositionUnverified,omitempty"`
-	RolloutEvidenceGap        bool              `json:"rolloutEvidenceGap,omitempty"`
-	HasDrift                  bool              `json:"hasDrift,omitempty"`
-	DriftReconciled           bool              `json:"driftReconciled,omitempty"`
-	LastApplied               string            `json:"lastApplied,omitempty"`
-	LastAttemptTime           string            `json:"lastAttemptTime,omitempty"`
-	SummaryRef                *ObjectRef        `json:"summaryRef,omitempty"`
-	StaleRegistration         bool              `json:"staleRegistration,omitempty"`
-	HelmTargets               []HelmTarget      `json:"helmTargets,omitempty"`
-	HubMatch                  *HubMatch         `json:"hubMatch,omitempty"`
+	Ref               ClusterRef        `json:"ref"`
+	State             TargetState       `json:"state"`
+	HealthEligibility HealthEligibility `json:"healthEligibility,omitempty"`
+	Cleaning          bool              `json:"cleaning,omitempty"`
+	Unmatched         bool              `json:"unmatched,omitempty"`
+	Historical        bool              `json:"historical,omitempty"`
+	Reason            string            `json:"reason,omitempty"`
+	RolloutPosition   RolloutPosition   `json:"rolloutPosition,omitempty"`
+	HasDrift          bool              `json:"hasDrift,omitempty"`
+	DriftReconciled   bool              `json:"driftReconciled,omitempty"`
+	LastApplied       string            `json:"lastApplied,omitempty"`
+	LastAttemptTime   string            `json:"lastAttemptTime,omitempty"`
+	SummaryRef        *ObjectRef        `json:"summaryRef,omitempty"`
+	StaleRegistration bool              `json:"staleRegistration,omitempty"`
+	HelmTargets       []HelmTarget      `json:"helmTargets,omitempty"`
+	HubMatch          *HubMatch         `json:"hubMatch,omitempty"`
 }
 
 // ProfileOverview is one display-only board row for a ClusterProfile or Profile.
@@ -549,20 +546,20 @@ const (
 // RegistrationOverview describes one registered target (SveltosCluster or
 // profile-derived CAPI Cluster).
 type RegistrationOverview struct {
-	Ref                 ClusterRef           `json:"ref"`
-	APIVersion          string               `json:"apiVersion,omitempty"`
-	Labels              map[string]string    `json:"labels,omitempty"`
-	Registered          bool                 `json:"registered,omitempty"`
-	RegistrationState   RegistrationState    `json:"registrationState,omitempty"`
-	Ready               *bool                `json:"ready,omitempty"`
-	Disconnected        bool                 `json:"disconnected,omitempty"`
-	ConnectionStatus    string               `json:"connectionStatus,omitempty"`
-	Reason              string               `json:"reason,omitempty"`
-	KubernetesVersion   string               `json:"kubernetesVersion,omitempty"`
-	Paused              bool                 `json:"paused,omitempty"`
-	PullMode            bool                 `json:"pullMode,omitempty"`
-	AgentLastReportTime string               `json:"agentLastReportTime,omitempty"`
-	KubeconfigSecret    string               `json:"kubeconfigSecret,omitempty"`
+	Ref                    ClusterRef           `json:"ref"`
+	APIVersion             string               `json:"apiVersion,omitempty"`
+	Labels                 map[string]string    `json:"labels,omitempty"`
+	Registered             bool                 `json:"registered,omitempty"`
+	RegistrationState      RegistrationState    `json:"registrationState,omitempty"`
+	Ready                  *bool                `json:"ready,omitempty"`
+	Disconnected           bool                 `json:"disconnected,omitempty"`
+	ConnectionStatus       string               `json:"connectionStatus,omitempty"`
+	Reason                 string               `json:"reason,omitempty"`
+	KubernetesVersion      string               `json:"kubernetesVersion,omitempty"`
+	Paused                 bool                 `json:"paused,omitempty"`
+	PullMode               bool                 `json:"pullMode,omitempty"`
+	AgentLastReportTime    string               `json:"agentLastReportTime,omitempty"`
+	KubeconfigSecret       string               `json:"kubeconfigSecret,omitempty"`
 	ProfileCount           int                  `json:"profileCount,omitempty"`
 	HealthEligibleProfiles int                  `json:"healthEligibleProfiles,omitempty"`
 	ProfilesPartial        bool                 `json:"profilesPartial,omitempty"`
@@ -598,10 +595,10 @@ type ClusterRowsInput struct {
 
 // ClusterDetailInput feeds BuildClusterDetail for GET /api/sveltos/clusters/{type}/{namespace}/{name}.
 type ClusterDetailInput struct {
-	Context                       string
-	Target                        ClusterRef
-	Registration                  *unstructured.Unstructured
-	RegistrationState             RegistrationState
+	Context           string
+	Target            ClusterRef
+	Registration      *unstructured.Unstructured
+	RegistrationState RegistrationState
 	// RolloutRegistration supplies the registration object authorized for
 	// rollout-slot eligibility under the shared per-kind registration policy.
 	// When HasRolloutRegistration is true and RolloutRegistration is nil, the
@@ -645,25 +642,24 @@ type ClusterDetailInput struct {
 // ClusterProfileTargeting describes one profile targeting a cluster, with its
 // evaluated per-target delivery state on that cluster.
 type ClusterProfileTargeting struct {
-	Kind                      string             `json:"kind"`
-	Namespace                 string             `json:"namespace"`
-	Name                      string             `json:"name"`
-	UID                       string             `json:"uid,omitempty"`
-	SyncMode                  string             `json:"syncMode,omitempty"`
-	StopMatchingBehavior      string             `json:"stopMatchingBehavior,omitempty"`
-	Paused                    bool               `json:"paused,omitempty"`
-	State                     TargetState        `json:"state"`
-	Cleaning                  bool               `json:"cleaning,omitempty"`
-	Historical                bool               `json:"historical,omitempty"`
-	RolloutPosition           RolloutPosition    `json:"rolloutPosition,omitempty"`
-	RolloutPositionUnverified bool               `json:"rolloutPositionUnverified,omitempty"`
-	HasDrift                  bool               `json:"hasDrift,omitempty"`
-	DriftReconciled           bool               `json:"driftReconciled,omitempty"`
-	Reason                    string             `json:"reason,omitempty"`
-	LastApplied               string             `json:"lastApplied,omitempty"`
-	LastAttemptTime           string             `json:"lastAttemptTime,omitempty"`
-	SummaryRef                *ObjectRef         `json:"summaryRef,omitempty"`
-	Explanation               *TargetExplanation `json:"explanation,omitempty"`
+	Kind                 string             `json:"kind"`
+	Namespace            string             `json:"namespace"`
+	Name                 string             `json:"name"`
+	UID                  string             `json:"uid,omitempty"`
+	SyncMode             string             `json:"syncMode,omitempty"`
+	StopMatchingBehavior string             `json:"stopMatchingBehavior,omitempty"`
+	Paused               bool               `json:"paused,omitempty"`
+	State                TargetState        `json:"state"`
+	Cleaning             bool               `json:"cleaning,omitempty"`
+	Historical           bool               `json:"historical,omitempty"`
+	RolloutPosition      RolloutPosition    `json:"rolloutPosition,omitempty"`
+	HasDrift             bool               `json:"hasDrift,omitempty"`
+	DriftReconciled      bool               `json:"driftReconciled,omitempty"`
+	Reason               string             `json:"reason,omitempty"`
+	LastApplied          string             `json:"lastApplied,omitempty"`
+	LastAttemptTime      string             `json:"lastAttemptTime,omitempty"`
+	SummaryRef           *ObjectRef         `json:"summaryRef,omitempty"`
+	Explanation          *TargetExplanation `json:"explanation,omitempty"`
 }
 
 // ClusterDetail is the wire response for GET /api/sveltos/clusters/{type}/{namespace}/{name}.
@@ -697,18 +693,13 @@ type ClusterDetail struct {
 
 // OverviewInput feeds BuildOverview. Objects should be unstripped.
 type OverviewInput struct {
-	Context                 string
-	SessionGen              string
-	AuthDigest              string
-	ProfilesAuthDigest      string
-	RegistrationsAuthDigest string
-	FilterHash              string
-	ProfilesFilterHash      string
-	RegistrationsFilterHash string
-	ProfilesCoverage        map[string]*resourceapi.Coverage
-	RegistrationsCoverage   map[string]*resourceapi.Coverage
+	Context                    string
+	FilterHash                 string
+	ProfilesFilterHash         string
+	RegistrationsFilterHash    string
+	ProfilesCoverage           map[string]*resourceapi.Coverage
+	RegistrationsCoverage      map[string]*resourceapi.Coverage
 	Installed                  bool
-	ExpectedSatisfied          bool
 	ClusterProfiles            []*unstructured.Unstructured
 	Profiles                   []*unstructured.Unstructured
 	Summaries                  []*unstructured.Unstructured
@@ -758,23 +749,19 @@ type OverviewCounts struct {
 	AttentionProfiles int `json:"attentionProfiles"`
 }
 
-// OverviewPage carries revision-bound display paging metadata for overview sections.
+// OverviewPage carries display paging metadata for overview sections.
 type OverviewPage struct {
 	Total      int    `json:"total"`
 	Limit      int    `json:"limit"`
 	HasMore    bool   `json:"hasMore"`
 	NextCursor string `json:"nextCursor,omitempty"`
-	PageReset  bool   `json:"pageReset"`
-	Revision   string `json:"revision,omitempty"`
 	Partial    bool   `json:"partial,omitempty"`
 }
 
 // Overview is the wire response for GET/POST /api/sveltos/overview.
 type Overview struct {
 	Context                string                           `json:"context"`
-	SessionGen             string                           `json:"sessionGen,omitempty"`
 	Installed              bool                             `json:"installed"`
-	ExpectedSatisfied      bool                             `json:"expectedSatisfied,omitempty"`
 	Scope                  DeliveryScope                    `json:"scope"`
 	Truncated              bool                             `json:"truncated,omitempty"`
 	RegistrationsTruncated bool                             `json:"registrationsTruncated,omitempty"`
@@ -791,7 +778,6 @@ type Overview struct {
 // ProfileDetailInput feeds BuildProfileDetail.
 type ProfileDetailInput struct {
 	Context                    string
-	ExpectedSatisfied          bool
 	Profile                    *unstructured.Unstructured
 	Summaries                  []*unstructured.Unstructured
 	SummariesRead              ScopeRead
@@ -806,7 +792,6 @@ type ProfileDetailInput struct {
 	Cursor                     string
 	CleanupCursor              string
 	RemovalPreviewsCursor      string
-	AuthDigest                 string
 	FilterHash                 string
 	Limit                      int
 	CleanupLimit               int
@@ -815,10 +800,10 @@ type ProfileDetailInput struct {
 	StateFilter                TargetState
 	IncludeEvidence            bool
 	IncludePlanOverview        bool
-	Configurations      []*unstructured.Unstructured
-	ConfigurationsRead  ScopeRead
-	Reports             []*unstructured.Unstructured
-	ReportsRead         ScopeRead
+	Configurations             []*unstructured.Unstructured
+	ConfigurationsRead         ScopeRead
+	Reports                    []*unstructured.Unstructured
+	ReportsRead                ScopeRead
 	// ReportsFullRead names the namespaces where the caller has exact
 	// clusterreports access and receives full (standard-redacted) diffs and
 	// messages even when the profile reads from a Secret. Namespaces covered
@@ -961,24 +946,24 @@ type PendingFeature struct {
 // TargetDetail holds the full per-target delivery evaluation for ProfileDetail.
 type TargetDetail struct {
 	TargetSummary
-	SummaryPaused          bool                `json:"summaryPaused,omitempty"`
-	SummarySuspension      string              `json:"summarySuspension,omitempty"`
-	PendingFeatures        []PendingFeature    `json:"pendingFeatures,omitempty"`
-	HasNonRetriableFailure bool                `json:"hasNonRetriableFailure,omitempty"`
-	ClusterPausedReason    string              `json:"clusterPausedReason,omitempty"`
-	ModeNote               string              `json:"modeNote,omitempty"`
-	StopMatchingBehavior   string              `json:"stopMatchingBehavior,omitempty"`
+	SummaryPaused                          bool                `json:"summaryPaused,omitempty"`
+	SummarySuspension                      string              `json:"summarySuspension,omitempty"`
+	PendingFeatures                        []PendingFeature    `json:"pendingFeatures,omitempty"`
+	HasNonRetriableFailure                 bool                `json:"hasNonRetriableFailure,omitempty"`
+	ClusterPausedReason                    string              `json:"clusterPausedReason,omitempty"`
+	ModeNote                               string              `json:"modeNote,omitempty"`
+	StopMatchingBehavior                   string              `json:"stopMatchingBehavior,omitempty"`
 	ProfileFailure                         string              `json:"profileFailure,omitempty"`
 	ProfileFailureIsOptimisticLockConflict bool                `json:"profileFailureIsOptimisticLockConflict,omitempty"`
 	SummaryFailure                         string              `json:"summaryFailure,omitempty"`
 	SummaryFailureIsOptimisticLockConflict bool                `json:"summaryFailureIsOptimisticLockConflict,omitempty"`
-	Dependencies           string              `json:"dependencies,omitempty"`
-	DependencyBlockers     []string            `json:"dependencyBlockers,omitempty"`
-	Features               []FeatureDetail     `json:"features"`
-	HelmReleases           []HelmReleaseDetail `json:"helmReleases,omitempty"`
-	Applied                *AppliedEvidence    `json:"applied,omitempty"`
-	Plan                   *PlanEvidence       `json:"plan,omitempty"`
-	Truncated              bool                `json:"truncated,omitempty"`
+	Dependencies                           string              `json:"dependencies,omitempty"`
+	DependencyBlockers                     []string            `json:"dependencyBlockers,omitempty"`
+	Features                               []FeatureDetail     `json:"features"`
+	HelmReleases                           []HelmReleaseDetail `json:"helmReleases,omitempty"`
+	Applied                                *AppliedEvidence    `json:"applied,omitempty"`
+	Plan                                   *PlanEvidence       `json:"plan,omitempty"`
+	Truncated                              bool                `json:"truncated,omitempty"`
 }
 
 // CleanupRecord describes an owned ClusterSummary that is terminating, removing
@@ -1042,17 +1027,14 @@ type ProfileDetail struct {
 	EnvelopeTruncated          []string                         `json:"envelopeTruncated,omitempty"`
 	Targets                    TargetPage                       `json:"targets"`
 	SelectedTarget             *SelectedTarget                  `json:"selectedTarget,omitempty"`
-	ExpectedSatisfied          bool                             `json:"expectedSatisfied,omitempty"`
 	Cleanup                    []CleanupRecord                  `json:"cleanup"`
 	CleanupTotal               int                              `json:"cleanupTotal,omitempty"`
 	CleanupTruncated           bool                             `json:"cleanupTruncated,omitempty"`
 	CleanupCursor              string                           `json:"cleanupCursor,omitempty"`
-	CleanupPageReset           bool                             `json:"cleanupPageReset,omitempty"`
 	RemovalPreviews            []TargetDetail                   `json:"removalPreviews,omitempty"`
 	RemovalPreviewsTotal       int                              `json:"removalPreviewsTotal,omitempty"`
 	RemovalPreviewsTruncated   bool                             `json:"removalPreviewsTruncated,omitempty"`
 	RemovalPreviewsCursor      string                           `json:"removalPreviewsCursor,omitempty"`
-	RemovalPreviewsPageReset   bool                             `json:"removalPreviewsPageReset,omitempty"`
 	PlanOverview               []PlanGroup                      `json:"planOverview,omitzero"`
 	PlanOverviewTotal          int                              `json:"planOverviewTotal,omitempty"`
 	PlanOverviewOmittedGroups  int                              `json:"planOverviewOmittedGroups,omitempty"`
@@ -1273,15 +1255,12 @@ const (
 )
 
 // Plan is the evaluated dry-run plan for one target cluster derived from its
-// redacted ClusterReport, profile spec, and optional ClusterSummary. Hash is
-// computed over the full untruncated content visible to the caller before any
-// entry or diff cap.
+// redacted ClusterReport, profile spec, and optional ClusterSummary.
 type Plan struct {
 	State                   PlanState            `json:"state"`
 	Detail                  PlanDetailLevel      `json:"detail,omitempty"`
 	StructureReason         PlanStructureReason  `json:"structureReason,omitempty"`
 	PreviewState            PlanPreviewState     `json:"previewState,omitempty"`
-	Hash                    string               `json:"hash,omitempty"`
 	Summary                 string               `json:"summary,omitempty"`
 	ActionCounts            *PlanActionCounts    `json:"actionCounts,omitempty"`
 	Freshness               *PlanFreshness       `json:"freshness,omitempty"`
@@ -1307,11 +1286,16 @@ type TargetPlan struct {
 	Plan   Plan
 }
 
-// PlanGroup groups targets whose pre-truncation full-content plan hashes match.
+// PlanGroupBasisActionOutline identifies PlanGroups grouped by visible action/ref outline.
+const PlanGroupBasisActionOutline = "action_outline"
+
+// PlanGroup groups targets whose visible action/ref plan outlines match.
+// Concrete per-target diffs are fetched on the selected target.
 type PlanGroup struct {
 	Plan
-	Targets      []ClusterRef `json:"targets"`
-	TargetsTotal int          `json:"targetsTotal,omitempty"`
+	GroupingBasis string       `json:"groupingBasis,omitempty"`
+	Targets       []ClusterRef `json:"targets"`
+	TargetsTotal  int          `json:"targetsTotal,omitempty"`
 }
 
 // DriftResourceRef identifies one drifted resource recorded in feature driftHistory.

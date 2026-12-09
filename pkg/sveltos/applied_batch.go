@@ -76,7 +76,6 @@ type AppliedBatchItem struct {
 	Charts            []AppliedBatchChart    `json:"charts,omitempty"`
 	ResourcesTotal    int                    `json:"resourcesTotal,omitempty"`
 	ChartsTotal       int                    `json:"chartsTotal,omitempty"`
-	PairHasMore       bool                   `json:"pairHasMore"`
 }
 
 type AppliedBatchPairRequest struct {
@@ -85,28 +84,15 @@ type AppliedBatchPairRequest struct {
 	Profile   AppliedProfileRef
 }
 
-type AppliedPairCursorKey struct {
-	TargetGroup      string `json:"targetGroup"`
-	TargetKind       string `json:"targetKind"`
-	TargetNamespace  string `json:"targetNamespace"`
-	TargetName       string `json:"targetName"`
-	TargetUID        string `json:"targetUid,omitempty"`
-	ProfileKind      string `json:"profileKind"`
-	ProfileNamespace string `json:"profileNamespace,omitempty"`
-	ProfileName      string `json:"profileName"`
-	ProfileUID       string `json:"profileUid,omitempty"`
-}
-
-func MakeAppliedPairCursorKey(req AppliedBatchPairRequest) AppliedPairCursorKey {
+func AppliedPairKey(req AppliedBatchPairRequest) string {
 	t := normalizeTargetKey(req.Target)
 	ns := req.Profile.Namespace
 	if req.Profile.Kind == "ClusterProfile" {
 		ns = ""
 	}
-	return AppliedPairCursorKey{
-		TargetGroup: t.Group, TargetKind: t.Kind, TargetNamespace: t.Namespace, TargetName: t.Name, TargetUID: req.TargetUID,
-		ProfileKind: req.Profile.Kind, ProfileNamespace: ns, ProfileName: req.Profile.Name, ProfileUID: req.Profile.UID,
-	}
+	return t.Namespace + "\x00" + t.Name + "\x00" + t.Kind + "\x00" +
+		req.Profile.Kind + "\x00" + ns + "\x00" + req.Profile.Name + "\x00" +
+		req.Profile.UID + "\x00" + req.TargetUID
 }
 
 type AppliedBatchInput struct {
@@ -131,18 +117,14 @@ type AppliedBatchInput struct {
 	MaxResourcesPerPageItem int
 	MaxChartsPerPageItem    int
 	ByteBudget              int
-	ExpectedOrderRevision   string
-	StartPairKey            *AppliedPairCursorKey
-	StartItemOffset         int
+	AfterPairKey            string
 }
 
 type AppliedBatchResult struct {
-	Items           []AppliedBatchItem
-	OrderRevision   string
-	RevisionChanged bool
-	HasMore         bool
-	NextPairKey     *AppliedPairCursorKey
-	NextItemOffset  int
+	Items       []AppliedBatchItem
+	ItemKeys    []string
+	HasMore     bool
+	LastPairKey string
 }
 
 type appliedProfileKey struct{ kind, namespace, name string }
@@ -177,14 +159,14 @@ type pairEvidence struct {
 }
 
 type resolvedAppliedPair struct {
-	key       AppliedPairCursorKey
+	key       string
 	item      AppliedBatchItem
 	resources []AppliedBatchResource
 	charts    []AppliedBatchChart
 }
 
-// ResolveAppliedBatch indexes ClusterConfigurations once and projects only the
-// requested page of (target, profile) pairs within item and byte budgets.
+// ResolveAppliedBatch indexes ClusterConfigurations once and projects whole
+// (target, profile) pairs within item and byte budgets.
 func ResolveAppliedBatch(in AppliedBatchInput) AppliedBatchResult {
 	clamp := func(v, def, hi int) int {
 		if v <= 0 {
@@ -202,77 +184,56 @@ func ResolveAppliedBatch(in AppliedBatchInput) AppliedBatchResult {
 
 	pairs := canonicalAppliedPairs(in.Pairs)
 	if len(pairs) == 0 {
-		return AppliedBatchResult{Items: []AppliedBatchItem{}, OrderRevision: "ar:empty"}
+		return AppliedBatchResult{Items: []AppliedBatchItem{}}
 	}
 
 	idx := buildAppliedIndex(pairs, in)
-	orderRev := computeAppliedOrderRevision(pairs, in, &idx)
 
-	revChanged, startIdx, startOffset := false, 0, max(in.StartItemOffset, 0)
-	if in.ExpectedOrderRevision != "" && in.ExpectedOrderRevision != orderRev {
-		revChanged, startIdx, startOffset = true, 0, 0
-	} else if in.StartPairKey != nil {
-		if pos := slices.IndexFunc(pairs, func(p AppliedBatchPairRequest) bool {
-			return MakeAppliedPairCursorKey(p) == *in.StartPairKey
-		}); pos >= 0 {
-			startIdx = pos
-		} else {
-			startOffset = 0
-		}
-	} else {
-		startOffset = 0
+	startIdx := 0
+	if in.AfterPairKey != "" {
+		startIdx = seekAfterKey(pairs, in.AfterPairKey, AppliedPairKey)
 	}
 
 	out := AppliedBatchResult{
-		Items:           make([]AppliedBatchItem, 0, min(pairLimit, len(pairs)-startIdx)),
-		OrderRevision:   orderRev,
-		RevisionChanged: revChanged,
+		Items:    make([]AppliedBatchItem, 0, min(pairLimit, max(0, len(pairs)-startIdx))),
+		ItemKeys: make([]string, 0, min(pairLimit, max(0, len(pairs)-startIdx))),
 	}
 	usedBytes := 2 // JSON array brackets "[]"
 	for i := startIdx; i < len(pairs); i++ {
 		if len(out.Items) >= pairLimit {
-			k := MakeAppliedPairCursorKey(pairs[i])
-			out.HasMore, out.NextPairKey, out.NextItemOffset = true, &k, 0
+			out.HasMore = true
 			break
 		}
 		rp := resolveSingleAppliedPair(pairs[i], in, &idx)
-		itemOffset := 0
-		if i == startIdx {
-			itemOffset = min(startOffset, len(rp.resources)+len(rp.charts))
-		}
 		comma := 0
 		if len(out.Items) > 0 {
 			comma = 1
 		}
 		remaining := byteBudget - usedBytes - comma
-		item, nextOffset, pairHasMore, itemBytes, fits := packAppliedPairSlice(rp, itemOffset, maxRes, maxCharts, remaining, len(out.Items) == 0)
+		item, itemBytes, fits := packAppliedPair(rp, maxRes, maxCharts, remaining, len(out.Items) == 0)
 		if !fits {
 			if len(out.Items) > 0 {
-				k := rp.key
-				out.HasMore, out.NextPairKey, out.NextItemOffset = true, &k, itemOffset
+				out.HasMore = true
 				break
 			}
-			// Single unit exceeds the entire page budget: emit coded partial
-			// metadata and advance past this pair instead of stalling the cursor.
 			ov := rp.item
-			ov.Resources, ov.Charts, ov.PairHasMore = nil, nil, false
+			ov.Resources, ov.Charts = nil, nil
 			ov.Coverage = addPairIncompleteReason(ov.Coverage, "item_too_large")
 			if raw, _ := json.Marshal(ov); len(raw) <= remaining {
 				out.Items = append(out.Items, ov)
+				out.ItemKeys = append(out.ItemKeys, rp.key)
+				out.LastPairKey = rp.key
 			}
 			if i+1 < len(pairs) {
-				k := MakeAppliedPairCursorKey(pairs[i+1])
-				out.HasMore, out.NextPairKey, out.NextItemOffset = true, &k, 0
+				out.HasMore = true
+				out.LastPairKey = rp.key
 			}
 			break
 		}
 		out.Items = append(out.Items, item)
+		out.ItemKeys = append(out.ItemKeys, rp.key)
+		out.LastPairKey = rp.key
 		usedBytes += comma + itemBytes
-		if pairHasMore {
-			k := rp.key
-			out.HasMore, out.NextPairKey, out.NextItemOffset = true, &k, nextOffset
-			break
-		}
 	}
 	return out
 }
@@ -286,27 +247,15 @@ func addPairIncompleteReason(cov AppliedPairCoverage, reason string) AppliedPair
 	return AppliedPairCoverage{Status: "partial", IncompleteReasons: reasons}
 }
 
-func packAppliedPairSlice(
-	rp resolvedAppliedPair, itemOffset, maxRes, maxCharts, remainingBytes int, isFirst bool,
-) (AppliedBatchItem, int, bool, int, bool) {
+func packAppliedPair(
+	rp resolvedAppliedPair, maxRes, maxCharts, remainingBytes int, isFirst bool,
+) (AppliedBatchItem, int, bool) {
 	resCount, chartCount := len(rp.resources), len(rp.charts)
-	total := resCount + chartCount
+	resSlice := rp.resources[:min(resCount, maxRes)]
+	chartSlice := rp.charts[:min(chartCount, maxCharts)]
 
-	var resSlice []AppliedBatchResource
-	var chartSlice []AppliedBatchChart
-	resStart := min(itemOffset, resCount)
-	resEnd := min(resCount, resStart+maxRes)
-	if resStart < resEnd {
-		resSlice = rp.resources[resStart:resEnd]
-	}
-	chartStart := max(min(itemOffset-resCount, chartCount), 0)
-	if resEnd == resCount && chartStart < chartCount {
-		chartSlice = rp.charts[chartStart:min(chartCount, chartStart+maxCharts)]
-	}
-
-	trySlice := func(r []AppliedBatchResource, c []AppliedBatchChart) (AppliedBatchItem, int, bool, int, bool) {
-		consumed := len(r) + len(c)
-		hasMore := itemOffset+consumed < total
+	trySlice := func(r []AppliedBatchResource, c []AppliedBatchChart) (AppliedBatchItem, int, bool) {
+		truncated := len(r) < resCount || len(c) < chartCount
 		cand := rp.item
 		if cand.CollectionState == AppliedStateRecorded {
 			if r == nil {
@@ -317,19 +266,21 @@ func packAppliedPairSlice(
 			}
 			cand.Resources, cand.Charts, cand.ResourcesTotal, cand.ChartsTotal = r, c, resCount, chartCount
 		}
-		cand.PairHasMore = hasMore
-		if hasMore {
-			cand.Coverage = addPairIncompleteReason(cand.Coverage, "pair_incomplete")
+		if truncated {
+			cand.Coverage = addPairIncompleteReason(cand.Coverage, "pair_truncated")
 		}
 		raw, _ := json.Marshal(cand)
 		if len(raw) <= remainingBytes {
-			return cand, itemOffset + consumed, hasMore, len(raw), true
+			return cand, len(raw), true
 		}
-		return AppliedBatchItem{}, itemOffset, false, len(raw), false
+		return AppliedBatchItem{}, len(raw), false
 	}
 
-	if cand, next, more, sz, ok := trySlice(resSlice, chartSlice); ok {
-		return cand, next, more, sz, true
+	if cand, sz, ok := trySlice(resSlice, chartSlice); ok {
+		return cand, sz, true
+	}
+	if !isFirst {
+		return AppliedBatchItem{}, 0, false
 	}
 	minCharts := 0
 	if len(resSlice) == 0 && len(chartSlice) > 0 {
@@ -337,30 +288,22 @@ func packAppliedPairSlice(
 	}
 	for len(chartSlice) > minCharts {
 		chartSlice = chartSlice[:max(len(chartSlice)/2, minCharts)]
-		if cand, next, more, sz, ok := trySlice(resSlice, chartSlice); ok {
-			return cand, next, more, sz, true
+		if cand, sz, ok := trySlice(resSlice, chartSlice); ok {
+			return cand, sz, true
 		}
 	}
 	for len(resSlice) > 1 {
 		resSlice = resSlice[:max(len(resSlice)/2, 1)]
-		if cand, next, more, sz, ok := trySlice(resSlice, nil); ok {
-			return cand, next, more, sz, true
+		if cand, sz, ok := trySlice(resSlice, nil); ok {
+			return cand, sz, true
 		}
 	}
-	if isFirst {
-		if len(resSlice) > 0 {
-			return trySlice(resSlice[:1], nil)
-		}
-		if len(chartSlice) > 0 {
-			return trySlice(nil, chartSlice[:1])
-		}
-	}
-	return AppliedBatchItem{}, itemOffset, false, 0, false
+	return AppliedBatchItem{}, 0, false
 }
 
 func canonicalAppliedPairs(raw []AppliedBatchPairRequest) []AppliedBatchPairRequest {
 	out := make([]AppliedBatchPairRequest, 0, len(raw))
-	seen := make(map[AppliedPairCursorKey]bool, len(raw))
+	seen := make(map[string]bool, len(raw))
 	for _, p := range raw {
 		p.Target = normalizeTargetKey(p.Target)
 		if p.Profile.Group == "" {
@@ -369,7 +312,7 @@ func canonicalAppliedPairs(raw []AppliedBatchPairRequest) []AppliedBatchPairRequ
 		if p.Profile.Kind == "ClusterProfile" {
 			p.Profile.Namespace = ""
 		}
-		k := MakeAppliedPairCursorKey(p)
+		k := AppliedPairKey(p)
 		if !seen[k] {
 			seen[k] = true
 			out = append(out, p)
@@ -573,52 +516,6 @@ func lookupPairEvidence(req AppliedBatchPairRequest, in AppliedBatchInput, idx *
 	return ev
 }
 
-func computeAppliedOrderRevision(pairs []AppliedBatchPairRequest, in AppliedBatchInput, idx *appliedIndex) string {
-	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "display=%v\n", in.IncludeDisplayMeta)
-	for _, req := range pairs {
-		ev := lookupPairEvidence(req, in, idx)
-		rawKey, _ := json.Marshal(MakeAppliedPairCursorKey(req))
-		_, _ = h.Write(rawKey)
-		_, _ = fmt.Fprintf(h, " rc=%v rv=%v rm=%v pc=%v pv=%v pm=%v sc=%v cc=%v gf=%v am=%v rp=%v uc=%v cl=%v sp=%v pr=%v cuid=%s ",
-			ev.regCovered, ev.regVerified, ev.regMismatch, ev.profCovered, ev.profUIDVerified, ev.profUIDMismatch,
-			ev.sumCovered, ev.cfgCovered, ev.groupFound, ev.activeMember, ev.removalPreview, ev.unmatchedCleanup,
-			ev.cleaning, ev.summaryPredatesReg, ev.appliedPredatesReg, ev.cfgUID)
-		if ev.liveReg != nil {
-			writeDigestField(h, string(ev.liveReg.GetUID()))
-			writeDigestField(h, formatObjectTimestamp(ev.liveReg, "creationTimestamp"))
-		}
-		if ev.profile != nil {
-			writeDigestField(h, string(ev.profile.GetUID()))
-			writeDigestField(h, nestedString(ev.profile.Object, "spec", "syncMode"))
-			if ev.profile.GetDeletionTimestamp() != nil {
-				writeDigestField(h, "deleting")
-			}
-		}
-		if ev.summary != nil {
-			writeDigestField(h, string(ev.summary.GetUID()))
-			writeDigestField(h, ev.summary.GetResourceVersion())
-		}
-		if ev.groupFound {
-			writeDigestField(h, ev.pg.explicitUID)
-			for _, u := range ev.pg.ownerRefUIDs {
-				writeDigestField(h, u)
-			}
-			for _, r := range ev.pg.group.Resources {
-				_, _ = fmt.Fprintf(h, "r:%s|%s|%s|%s|%s|%s\n", r.Group, r.Kind, r.Namespace, r.Name, r.DeploymentType, r.LastAppliedTime)
-			}
-			for _, c := range ev.pg.group.Charts {
-				repo := ""
-				if in.IncludeDisplayMeta {
-					repo = redactRepoURL(c.RepoURL, in.Redact)
-				}
-				_, _ = fmt.Fprintf(h, "c:%s|%s|%s|%s|%s\n", c.ReleaseNamespace, c.ReleaseName, c.ChartVersion, c.LastAppliedTime, repo)
-			}
-		}
-	}
-	return "ar:" + hex.EncodeToString(h.Sum(nil))[:16]
-}
-
 func resolveSingleAppliedPair(req AppliedBatchPairRequest, in AppliedBatchInput, idx *appliedIndex) resolvedAppliedPair {
 	tk := req.Target
 	ev := lookupPairEvidence(req, in, idx)
@@ -711,7 +608,7 @@ func resolveSingleAppliedPair(req AppliedBatchPairRequest, in AppliedBatchInput,
 		item.Coverage = AppliedPairCoverage{Status: "complete"}
 	}
 	item.EvidenceRevision = computeGroupEvidenceRevision(profileRef.UID, targetRef.UID, ev.summary, item.HealthEligibility, item.CollectionState, item.OwnerBinding, ev.cfgUID, resources, charts)
-	return resolvedAppliedPair{key: MakeAppliedPairCursorKey(req), item: item, resources: resources, charts: charts}
+	return resolvedAppliedPair{key: AppliedPairKey(req), item: item, resources: resources, charts: charts}
 }
 
 func projectAppliedBatchGroup(grp AppliedGroup, includeDisplayMeta bool, redact func(string) string) ([]AppliedBatchResource, []AppliedBatchChart, bool) {

@@ -272,7 +272,6 @@ func TestReviewUserToken_SendsOnlyTheTokenAndCaches(t *testing.T) {
 	t.Cleanup(srv.Close)
 	swapGlobals(t, &rest.Config{Host: srv.URL, BearerToken: "sa-token", ContentConfig: rest.ContentConfig{ContentType: "application/json"}})
 
-	var firstExp time.Time
 	for i := 0; i < 2; i++ {
 		u, err := ReviewUserToken(context.Background(), "alice-token")
 		if err != nil {
@@ -280,14 +279,6 @@ func TestReviewUserToken_SendsOnlyTheTokenAndCaches(t *testing.T) {
 		}
 		if u.Username != "oidc:alice" || u.UID != "u1" || !slices.Contains(u.Groups, "oidc:admins") || u.Extra["k"][0] != "v" {
 			t.Fatalf("review = %+v", u)
-		}
-		if u.TokenReviewExpiresAt.IsZero() {
-			t.Fatalf("call %d: TokenReviewExpiresAt is zero", i)
-		}
-		if i == 0 {
-			firstExp = u.TokenReviewExpiresAt
-		} else if !u.TokenReviewExpiresAt.Equal(firstExp) {
-			t.Fatalf("cached TokenReviewExpiresAt = %v, want %v", u.TokenReviewExpiresAt, firstExp)
 		}
 	}
 	mu.Lock()

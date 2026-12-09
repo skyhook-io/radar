@@ -27,11 +27,8 @@ const (
 type StoredReleaseStatus string
 
 const (
-	StoredReleaseComplete    StoredReleaseStatus = "complete"
-	StoredReleaseAbsent      StoredReleaseStatus = "absent"
-	StoredReleaseNotDeployed StoredReleaseStatus = "not_deployed"
-	StoredReleaseInvalid     StoredReleaseStatus = "invalid"
-	StoredReleaseTruncated   StoredReleaseStatus = "truncated"
+	StoredReleaseComplete  StoredReleaseStatus = "complete"
+	StoredReleaseUnchecked StoredReleaseStatus = "unchecked"
 )
 
 type StoredReleaseManifest struct {
@@ -44,7 +41,7 @@ type StoredReleaseManifest struct {
 // ReadStoredReleaseManifests reads Helm release Secrets in storageNamespace as
 // user (honoring Secret policy and impersonation via storageClient), filtering
 // storage queries to releaseNames with bounded pagination/transport budgets and
-// validating each release Secret's type, name, revision, and manifest independently.
+// validating each release Secret's type, name, revision, and deployed status.
 func (c *Client) ReadStoredReleaseManifests(
 	ctx context.Context,
 	storageNamespace string,
@@ -83,7 +80,7 @@ func (c *Client) ReadStoredReleaseManifests(
 		version int
 	}
 	candidates := make(map[string][]releaseSecretCandidate, len(orderedNames))
-	sawInvalidRecord := make(map[string]bool, len(orderedNames))
+	chunkComplete := make(map[string]bool, len(orderedNames))
 
 	transportLimit := maxStoredTransportBytesCap
 	if batchRemainingBytes != nil && *batchRemainingBytes > 0 {
@@ -91,11 +88,9 @@ func (c *Client) ReadStoredReleaseManifests(
 	}
 	var transportBytes int64
 	var scannedSecrets int
-	listTruncated := false
 
-	for start := 0; start < len(orderedNames) && !listTruncated; start += maxStoredReleaseNameChunk {
-		if batchRemainingBytes != nil && *batchRemainingBytes <= 0 {
-			listTruncated = true
+	for start := 0; start < len(orderedNames); start += maxStoredReleaseNameChunk {
+		if ctx.Err() != nil || (batchRemainingBytes != nil && *batchRemainingBytes <= 0) || scannedSecrets >= maxStoredSecretsPerNS || transportBytes > transportLimit {
 			break
 		}
 		chunk := orderedNames[start:min(start+maxStoredReleaseNameChunk, len(orderedNames))]
@@ -104,9 +99,10 @@ func (c *Client) ReadStoredReleaseManifests(
 			selector = "owner=helm,name in (" + strings.Join(chunk, ",") + ")"
 		}
 		continueToken := ""
+		truncated := false
 		for {
-			if err := ctx.Err(); err != nil {
-				listTruncated = true
+			if ctx.Err() != nil {
+				truncated = true
 				break
 			}
 			secretList, listErr := client.CoreV1().Secrets(storageNamespace).List(ctx, metav1.ListOptions{
@@ -122,47 +118,41 @@ func (c *Client) ReadStoredReleaseManifests(
 				scannedSecrets++
 				transportBytes += int64(len(sec.Data["release"]))
 				relName := sec.Labels["name"]
-				if wanted[relName] {
-					ver, verErr := strconv.Atoi(sec.Labels["version"])
-					if sec.Type != helmReleaseSecretType || verErr != nil || ver <= 0 || len(sec.Data["release"]) == 0 {
-						sawInvalidRecord[relName] = true
-					} else {
+				if wanted[relName] && sec.Type == helmReleaseSecretType && len(sec.Data["release"]) > 0 {
+					if ver, verErr := strconv.Atoi(sec.Labels["version"]); verErr == nil && ver > 0 {
 						candidates[relName] = append(candidates[relName], releaseSecretCandidate{secret: sec, version: ver})
 					}
 				}
 				if scannedSecrets >= maxStoredSecretsPerNS || transportBytes > transportLimit {
-					listTruncated = true
+					truncated = true
 					break
 				}
 			}
-			if listTruncated || secretList.Continue == "" {
+			if truncated || secretList.Continue == "" {
 				break
 			}
 			continueToken = secretList.Continue
+		}
+		if !truncated && ctx.Err() == nil {
+			for _, name := range chunk {
+				chunkComplete[name] = true
+			}
 		}
 	}
 
 	out := make(map[string]StoredReleaseManifest, len(orderedNames))
 	for _, relName := range orderedNames {
-		if err := ctx.Err(); err != nil || listTruncated {
-			// Incomplete history scan cannot prove the highest seen revision is the active deployed one.
-			out[relName] = StoredReleaseManifest{Status: StoredReleaseTruncated}
+		out[relName] = StoredReleaseManifest{Status: StoredReleaseUnchecked}
+		if ctx.Err() != nil || !chunkComplete[relName] {
 			continue
 		}
 		cands := candidates[relName]
 		if len(cands) == 0 {
-			if sawInvalidRecord[relName] {
-				out[relName] = StoredReleaseManifest{Status: StoredReleaseInvalid}
-			} else {
-				out[relName] = StoredReleaseManifest{Status: StoredReleaseAbsent}
-			}
 			continue
 		}
 		slices.SortFunc(cands, func(a, b releaseSecretCandidate) int {
 			return cmp.Or(cmp.Compare(b.version, a.version), cmp.Compare(b.secret.Name, a.secret.Name))
 		})
-
-		resolved := false
 		for _, cand := range cands {
 			if st := cand.secret.Labels["status"]; st != "" && st != string(release.StatusDeployed) {
 				continue
@@ -171,8 +161,6 @@ func (c *Client) ReadStoredReleaseManifests(
 			if batchRemainingBytes != nil {
 				rem := *batchRemainingBytes
 				if rem <= 0 {
-					out[relName] = StoredReleaseManifest{Revision: cand.version, Status: StoredReleaseTruncated}
-					resolved = true
 					break
 				}
 				if limit <= 0 || rem < limit {
@@ -183,18 +171,7 @@ func (c *Client) ReadStoredReleaseManifests(
 			if batchRemainingBytes != nil {
 				*batchRemainingBytes = max(*batchRemainingBytes-decodedBytes, 0)
 			}
-			if decErr != nil {
-				if errors.Is(decErr, ErrDecodedReleaseTooLarge) {
-					out[relName] = StoredReleaseManifest{Revision: cand.version, Status: StoredReleaseTruncated}
-				} else {
-					out[relName] = StoredReleaseManifest{Revision: cand.version, Status: StoredReleaseInvalid}
-				}
-				resolved = true
-				break
-			}
-			if rel == nil || rel.Name != relName || rel.Version != cand.version || rel.Version <= 0 {
-				out[relName] = StoredReleaseManifest{Revision: cand.version, Status: StoredReleaseInvalid}
-				resolved = true
+			if decErr != nil || rel == nil || rel.Name != relName || rel.Version != cand.version || rel.Version <= 0 {
 				break
 			}
 			if rel.Info == nil || rel.Info.Status != release.StatusDeployed {
@@ -218,15 +195,7 @@ func (c *Client) ReadStoredReleaseManifests(
 				ParseErrors: parseErrors,
 				Resources:   refs,
 			}
-			resolved = true
 			break
-		}
-		if !resolved {
-			if sawInvalidRecord[relName] {
-				out[relName] = StoredReleaseManifest{Revision: cands[0].version, Status: StoredReleaseInvalid}
-			} else {
-				out[relName] = StoredReleaseManifest{Revision: cands[0].version, Status: StoredReleaseNotDeployed}
-			}
 		}
 	}
 	return out, nil

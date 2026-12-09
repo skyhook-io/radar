@@ -78,7 +78,7 @@ func setupMCPSveltosClusterBudgetCluster(t *testing.T, objs ...runtime.Object) {
 	}
 }
 
-func TestEnrichSveltosClusterListCountAndByteBudgets(t *testing.T) {
+func TestEnrichSveltosClusterListCountCap(t *testing.T) {
 	var raw []*unstructured.Unstructured
 	var objs []runtime.Object
 	for i := range 6 {
@@ -115,85 +115,36 @@ func TestEnrichSveltosClusterListCountAndByteBudgets(t *testing.T) {
 	started := currentReadCache(conn)
 	startedDyn := conn.DynamicResourceCache()
 
-	t.Run("count cap prioritizes disconnected cluster and reports truncation note", func(t *testing.T) {
-		prevCount := mcpSveltosClusterEnrichMaxCount
-		prevBytes := mcpSveltosClusterEnrichMaxBytes
-		mcpSveltosClusterEnrichMaxCount = 2
-		mcpSveltosClusterEnrichMaxBytes = 1 << 20
-		t.Cleanup(func() {
-			mcpSveltosClusterEnrichMaxCount = prevCount
-			mcpSveltosClusterEnrichMaxBytes = prevBytes
-		})
-
-		minified := make([]any, len(raw))
-		for i, u := range raw {
-			minified[i] = aicontext.MinifyUnstructured(u, aicontext.LevelSummary)
-		}
-		_, suffix, changed := enrichSveltosClusterList(
-			context.Background(), conn, started, startedDyn,
-			sveltos.ClusterGroup, "sveltosclusters", raw, minified, readTarget{},
-		)
-		if changed {
-			t.Fatal("unexpected connection change")
-		}
-		var enriched []string
-		for _, item := range minified {
-			s := item.(*aicontext.ResourceSummary)
-			if s.SveltosCluster != nil {
-				enriched = append(enriched, s.Name)
-			}
-		}
-		if len(enriched) != 2 || enriched[0] != "spoke-00" {
-			t.Fatalf("enriched = %v, want 2 items led by disconnected spoke-00", enriched)
-		}
-		if !strings.Contains(suffix, "attached to 2 of 6 clusters") {
-			t.Fatalf("summary suffix = %q, want truncation note", suffix)
-		}
+	prevCount := mcpSveltosClusterEnrichMaxCount
+	mcpSveltosClusterEnrichMaxCount = 2
+	t.Cleanup(func() {
+		mcpSveltosClusterEnrichMaxCount = prevCount
 	})
 
-	t.Run("byte cap bounds total serialized sveltosCluster payload and reports truncation note", func(t *testing.T) {
-		prevCount := mcpSveltosClusterEnrichMaxCount
-		prevBytes := mcpSveltosClusterEnrichMaxBytes
-		mcpSveltosClusterEnrichMaxCount = 100
-		mcpSveltosClusterEnrichMaxBytes = 1200
-		t.Cleanup(func() {
-			mcpSveltosClusterEnrichMaxCount = prevCount
-			mcpSveltosClusterEnrichMaxBytes = prevBytes
-		})
-
-		minified := make([]any, len(raw))
-		for i, u := range raw {
-			minified[i] = aicontext.MinifyUnstructured(u, aicontext.LevelSummary)
+	minified := make([]any, len(raw))
+	for i, u := range raw {
+		minified[i] = aicontext.MinifyUnstructured(u, aicontext.LevelSummary)
+	}
+	_, suffix, changed := enrichSveltosClusterList(
+		context.Background(), conn, started, startedDyn,
+		sveltos.ClusterGroup, "sveltosclusters", raw, minified, readTarget{},
+	)
+	if changed {
+		t.Fatal("unexpected connection change")
+	}
+	var enriched []string
+	for _, item := range minified {
+		s := item.(*aicontext.ResourceSummary)
+		if s.SveltosCluster != nil {
+			enriched = append(enriched, s.Name)
 		}
-		_, suffix, changed := enrichSveltosClusterList(
-			context.Background(), conn, started, startedDyn,
-			sveltos.ClusterGroup, "sveltosclusters", raw, minified, readTarget{},
-		)
-		if changed {
-			t.Fatal("unexpected connection change")
-		}
-		var count, totalBytes int
-		for _, item := range minified {
-			s := item.(*aicontext.ResourceSummary)
-			if s.SveltosCluster != nil {
-				b, err := json.Marshal(s.SveltosCluster)
-				if err != nil {
-					t.Fatal(err)
-				}
-				count++
-				totalBytes += len(b)
-			}
-		}
-		if count == 0 || count >= len(raw) {
-			t.Fatalf("byte-capped enriched count = %d of %d, want partial non-zero subset", count, len(raw))
-		}
-		if totalBytes > mcpSveltosClusterEnrichMaxBytes {
-			t.Fatalf("total enriched bytes = %d, exceeds cap %d", totalBytes, mcpSveltosClusterEnrichMaxBytes)
-		}
-		if !strings.Contains(suffix, "enrichment budget reached") {
-			t.Fatalf("summary suffix = %q, want truncation note", suffix)
-		}
-	})
+	}
+	if len(enriched) != 2 || enriched[0] != "spoke-00" {
+		t.Fatalf("enriched = %v, want 2 items led by disconnected spoke-00", enriched)
+	}
+	if !strings.Contains(suffix, "attached to 2 of 6 clusters") {
+		t.Fatalf("summary suffix = %q, want truncation note", suffix)
+	}
 }
 
 func TestMCPSveltosReportDisclosureAuthMode(t *testing.T) {
@@ -640,7 +591,7 @@ func TestMCPSveltosReportDisclosureAuthMode(t *testing.T) {
 }
 
 func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
-	t.Run("profile context trims diffs then entries then groups within encoded byte budget", func(t *testing.T) {
+	t.Run("profile context projects bounded sample and falls back to core on tight budget", func(t *testing.T) {
 		groups := make([]sveltos.PlanGroup, 7)
 		for i := range 7 {
 			entries := make([]sveltos.PlanEntry, 25)
@@ -661,7 +612,6 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 					State:        sveltos.PlanStateReported,
 					Detail:       sveltos.PlanDetailFull,
 					PreviewState: sveltos.PlanPreviewChanges,
-					Hash:         fmt.Sprintf("sha256:hash-%d", i),
 					Summary:      "25 updates",
 					ActionCounts: &sveltos.PlanActionCounts{Update: 25},
 					Entries:      entries,
@@ -672,7 +622,7 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 			}
 		}
 
-		// With default 64 KiB budget, 7x25x1KiB (~180 KiB) must be trimmed under 64 KiB.
+		// With default 64 KiB budget, fixed-size projection bounds diffs/entries/groups under 64 KiB.
 		ctxObj := projectSveltosProfileContext(sveltos.ProfileDetail{
 			ProfileOverview: sveltos.ProfileOverview{Kind: "ClusterProfile", Name: "big-dryrun", SyncMode: "DryRun"},
 			PlanOverview:    groups,
@@ -684,17 +634,22 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 		if len(wire) > mcpSveltosContextMaxBytes {
 			t.Fatalf("encoded profile context = %d bytes, exceeds budget %d", len(wire), mcpSveltosContextMaxBytes)
 		}
-		if !ctxObj.EvidenceTruncated || !strings.Contains(ctxObj.EvidenceOmitted, "diffs trimmed") {
-			t.Fatalf("expected truncation + omitted notice, got trunc=%v omitted=%q", ctxObj.EvidenceTruncated, ctxObj.EvidenceOmitted)
+		if !ctxObj.Partial || ctxObj.PlanOverviewTotal != 7 || len(ctxObj.PlanOverview) > mcpSveltosPlanGroupsLimit {
+			t.Fatalf("expected bounded sample with partial=true and total=7, got partial=%v groups=%d total=%d",
+				ctxObj.Partial, len(ctxObj.PlanOverview), ctxObj.PlanOverviewTotal)
 		}
 
-		// With a very tight budget (700 bytes), entries and groups are also trimmed and reported.
+		// With a tight budget (700 bytes), fallback drops secondary arrays while keeping totals and selectedTarget.
 		prev := mcpSveltosContextMaxBytes
 		mcpSveltosContextMaxBytes = 700
 		t.Cleanup(func() { mcpSveltosContextMaxBytes = prev })
 		tight := projectSveltosProfileContext(sveltos.ProfileDetail{
 			ProfileOverview: sveltos.ProfileOverview{Kind: "ClusterProfile", Name: "big-dryrun", SyncMode: "DryRun"},
 			PlanOverview:    groups,
+			SelectedTarget: &sveltos.SelectedTarget{
+				Ref:        sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-0"},
+				Membership: sveltos.MembershipActive,
+			},
 		})
 		wireTight, err := json.Marshal(tight)
 		if err != nil {
@@ -703,13 +658,13 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 		if len(wireTight) > 700 {
 			t.Fatalf("tight encoded profile context = %d bytes, exceeds 700", len(wireTight))
 		}
-		if tight.PlanOverviewTotal != 7 || tight.PlanOverviewOmittedGroups == 0 || !strings.Contains(tight.EvidenceOmitted, "plan groups omitted") {
-			t.Fatalf("tight budget omitted = %q groups=%d total=%d omittedGroups=%d",
-				tight.EvidenceOmitted, len(tight.PlanOverview), tight.PlanOverviewTotal, tight.PlanOverviewOmittedGroups)
+		if !tight.Partial || tight.PlanOverviewTotal != 7 || len(tight.PlanOverview) != 0 || tight.SelectedTarget == nil {
+			t.Fatalf("tight budget fallback = partial:%v groups:%d total:%d selectedTarget:%v",
+				tight.Partial, len(tight.PlanOverview), tight.PlanOverviewTotal, tight.SelectedTarget)
 		}
 	})
 
-	t.Run("cluster context trims applied rows before groups and reports omitted", func(t *testing.T) {
+	t.Run("cluster context falls back to bounded core on tight budget and preserves totals", func(t *testing.T) {
 		groups := make([]sveltos.AppliedGroup, 5)
 		for i := range 5 {
 			res := make([]sveltos.AppliedResource, 20)
@@ -742,9 +697,9 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 		if len(wire) > 1200 {
 			t.Fatalf("encoded cluster context = %d bytes, exceeds 1200", len(wire))
 		}
-		if !ctxObj.AppliedTruncated || ctxObj.AppliedGroupsTotal != 5 || !strings.Contains(ctxObj.EvidenceOmitted, "applied rows omitted") {
-			t.Fatalf("cluster context cap = trunc:%v total:%d omittedGroups:%d omitted:%q",
-				ctxObj.AppliedTruncated, ctxObj.AppliedGroupsTotal, ctxObj.AppliedOmittedGroups, ctxObj.EvidenceOmitted)
+		if !ctxObj.Partial || ctxObj.AppliedGroupsTotal != 5 || len(ctxObj.Applied) != 0 {
+			t.Fatalf("cluster context cap = partial:%v total:%d groups:%d",
+				ctxObj.Partial, ctxObj.AppliedGroupsTotal, len(ctxObj.Applied))
 		}
 	})
 
@@ -772,11 +727,12 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 		if len(wireCluster) > mcpSveltosContextMaxBytes {
 			t.Fatalf("cluster context with 20x4KiB reasons = %d bytes, exceeds %d", len(wireCluster), mcpSveltosContextMaxBytes)
 		}
-		if clusterCtx.ProfilesTotal != 20 || !strings.Contains(clusterCtx.EvidenceOmitted, "reasons clipped") {
-			t.Fatalf("cluster context unexpected metadata: total=%d omitted=%q", clusterCtx.ProfilesTotal, clusterCtx.EvidenceOmitted)
+		if clusterCtx.ProfilesTotal != 20 || !clusterCtx.Partial || len(clusterCtx.Profiles[0].Reason) > mcpSveltosStringCap {
+			t.Fatalf("cluster context unexpected metadata: total=%d partial=%v reasonLen=%d",
+				clusterCtx.ProfilesTotal, clusterCtx.Partial, len(clusterCtx.Profiles[0].Reason))
 		}
 
-		// Tight cluster budget where clipping alone is not enough drops tail profile rows and keeps ProfilesTotal.
+		// Tight cluster budget drops profile rows and keeps ProfilesTotal.
 		prev := mcpSveltosContextMaxBytes
 		mcpSveltosContextMaxBytes = 1500
 		t.Cleanup(func() { mcpSveltosContextMaxBytes = prev })
@@ -791,9 +747,9 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 		if len(wireTightCluster) > 1500 {
 			t.Fatalf("tight cluster context = %d bytes, exceeds 1500", len(wireTightCluster))
 		}
-		if clusterTight.ProfilesTotal != 20 || !clusterTight.ProfilesTruncated || len(clusterTight.Profiles) >= 20 || !strings.Contains(clusterTight.EvidenceOmitted, "profile rows omitted") {
-			t.Fatalf("tight cluster context = kept:%d total:%d trunc:%v omitted:%q",
-				len(clusterTight.Profiles), clusterTight.ProfilesTotal, clusterTight.ProfilesTruncated, clusterTight.EvidenceOmitted)
+		if clusterTight.ProfilesTotal != 20 || !clusterTight.Partial || len(clusterTight.Profiles) != 0 {
+			t.Fatalf("tight cluster context = kept:%d total:%d partial:%v",
+				len(clusterTight.Profiles), clusterTight.ProfilesTotal, clusterTight.Partial)
 		}
 		mcpSveltosContextMaxBytes = prev
 
@@ -848,18 +804,9 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 		if len(wireProf) > mcpSveltosContextMaxBytes {
 			t.Fatalf("profile context with 20x4KiB reasons + cleanup + halted = %d bytes, exceeds %d", len(wireProf), mcpSveltosContextMaxBytes)
 		}
-		if profCtx.CleanupTotal != 300 || len(profCtx.Cleanup) != 0 || !profCtx.CleanupTruncated {
-			t.Fatalf("expected cleanup rows dropped while keeping CleanupTotal=300, got len=%d total=%d trunc=%v",
-				len(profCtx.Cleanup), profCtx.CleanupTotal, profCtx.CleanupTruncated)
-		}
-		if profCtx.RolloutHaltedByTotal != 800 || len(profCtx.Delivery.RolloutHaltedBy) != 0 {
-			t.Fatalf("expected halted-wave refs dropped while keeping RolloutHaltedByTotal=800, got len=%d total=%d",
-				len(profCtx.Delivery.RolloutHaltedBy), profCtx.RolloutHaltedByTotal)
-		}
-		if !strings.Contains(profCtx.EvidenceOmitted, "reasons clipped") ||
-			!strings.Contains(profCtx.EvidenceOmitted, "cleanup rows omitted") ||
-			!strings.Contains(profCtx.EvidenceOmitted, "halted-wave references omitted") {
-			t.Fatalf("profile EvidenceOmitted missing expected categories: %q", profCtx.EvidenceOmitted)
+		if !profCtx.Partial || profCtx.CleanupTotal != 300 || len(profCtx.Cleanup) > mcpSveltosCleanupLimit || len(profCtx.Delivery.RolloutHaltedBy) > mcpSveltosTargetsLimit {
+			t.Fatalf("expected bounded sample with partial=true, got partial=%v cleanupLen=%d cleanupTotal=%d haltedLen=%d",
+				profCtx.Partial, len(profCtx.Cleanup), profCtx.CleanupTotal, len(profCtx.Delivery.RolloutHaltedBy))
 		}
 	})
 
@@ -874,9 +821,9 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 			AppliedState:         sveltos.AppliedStateRecorded,
 			AppliedTruncated:     true,
 		})
-		if ctxObj.AppliedGroupsTotal != 10 || ctxObj.AppliedOmittedGroups != 7 || !ctxObj.AppliedTruncated {
-			t.Fatalf("expected true AppliedGroupsTotal=10 and AppliedOmittedGroups=7, got total=%d omitted=%d trunc=%v",
-				ctxObj.AppliedGroupsTotal, ctxObj.AppliedOmittedGroups, ctxObj.AppliedTruncated)
+		if ctxObj.AppliedGroupsTotal != 10 || !ctxObj.Partial {
+			t.Fatalf("expected true AppliedGroupsTotal=10 and Partial=true, got total=%d partial=%v",
+				ctxObj.AppliedGroupsTotal, ctxObj.Partial)
 		}
 	})
 }
@@ -1050,8 +997,9 @@ func TestMCPSveltosTargetingAutoExplainAndDisagreements(t *testing.T) {
 		if len(wire) > 1000 {
 			t.Fatalf("tight profile context = %d bytes, exceeds 1000", len(wire))
 		}
-		if !out.TargetingTruncated || !strings.Contains(out.EvidenceOmitted, "targeting explanations omitted") {
-			t.Fatalf("expected targeting truncation metadata, got trunc=%v omitted=%q", out.TargetingTruncated, out.EvidenceOmitted)
+		if !out.Partial || out.TargetingTotal != 10 || len(out.Targeting) != 0 {
+			t.Fatalf("expected bounded-core fallback with partial=true and total=10, got partial=%v len=%d total=%d",
+				out.Partial, len(out.Targeting), out.TargetingTotal)
 		}
 		if strings.Contains(string(wire), `"checks":null`) {
 			t.Fatalf("tight profile context serialized checks:null: %s", string(wire))
@@ -1107,9 +1055,9 @@ func TestMCPSveltosTargetingAutoExplainAndDisagreements(t *testing.T) {
 		if len(wire) > mcpSveltosContextMaxBytes {
 			t.Fatalf("huge-zero MCP profile context = %d bytes, exceeds %d", len(wire), mcpSveltosContextMaxBytes)
 		}
-		if resp.Sveltos.Profile.TargetingTotal != sveltos.MaxExplainTargets || !resp.Sveltos.Profile.TargetingTruncated {
-			t.Fatalf("huge-zero targetingTotal=%d truncated=%v, want %d/true",
-				resp.Sveltos.Profile.TargetingTotal, resp.Sveltos.Profile.TargetingTruncated, sveltos.MaxExplainTargets)
+		if resp.Sveltos.Profile.TargetingTotal != sveltos.MaxExplainTargets || !resp.Sveltos.Profile.Partial {
+			t.Fatalf("huge-zero targetingTotal=%d partial=%v, want %d/true",
+				resp.Sveltos.Profile.TargetingTotal, resp.Sveltos.Profile.Partial, sveltos.MaxExplainTargets)
 		}
 		if strings.Contains(string(wire), `"checks":null`) {
 			t.Fatalf("huge-zero serialized checks:null")
@@ -1152,11 +1100,9 @@ func TestMCPSveltosTargetingAutoExplainAndDisagreements(t *testing.T) {
 		if cl == nil {
 			t.Fatalf("missing cluster context: %s", tc.Text)
 		}
-		if cl.TargetingDisagreementsTotal != 201 || len(cl.TargetingDisagreements) != mcpSveltosDisagreementsLimit ||
-			!cl.TargetingDisagreementsTruncated || cl.TargetingDisagreementsTotalIsLowerBound {
-			t.Fatalf("201 disagreements = total:%d len:%d trunc:%v lowerBound:%v, want 201/%d/true/false",
-				cl.TargetingDisagreementsTotal, len(cl.TargetingDisagreements),
-				cl.TargetingDisagreementsTruncated, cl.TargetingDisagreementsTotalIsLowerBound, mcpSveltosDisagreementsLimit)
+		if cl.TargetingDisagreementsTotal != 201 || len(cl.TargetingDisagreements) != mcpSveltosDisagreementsLimit || !cl.Partial {
+			t.Fatalf("201 disagreements = total:%d len:%d partial:%v, want 201/%d/true",
+				cl.TargetingDisagreementsTotal, len(cl.TargetingDisagreements), cl.Partial, mcpSveltosDisagreementsLimit)
 		}
 	})
 
@@ -1216,7 +1162,7 @@ func TestMCPSveltosTargetingAutoExplainAndDisagreements(t *testing.T) {
 		}
 	})
 
-	t.Run("applied evidence survives an 80 KiB targeting disagreement in MCP 64 KiB trim", func(t *testing.T) {
+	t.Run("applied evidence survives an 80 KiB targeting disagreement under fixed-size check capping", func(t *testing.T) {
 		checks := make([]sveltos.TargetingCheck, 0, 1000)
 		for i := range 1000 {
 			checks = append(checks, sveltos.TargetingCheck{
@@ -1278,52 +1224,12 @@ func TestMCPSveltosTargetingAutoExplainAndDisagreements(t *testing.T) {
 		if len(ctxOut.Applied) != 1 || len(ctxOut.Applied[0].Resources) != 1 || len(ctxOut.Applied[0].Charts) != 1 {
 			t.Fatalf("applied group was evicted/stripped by targeting disagreement: %+v", ctxOut.Applied)
 		}
-		if ctxOut.AppliedTruncated || ctxOut.AppliedOmittedGroups != 0 {
-			t.Fatalf("applied group marked truncated/omitted: trunc=%v omitted=%d", ctxOut.AppliedTruncated, ctxOut.AppliedOmittedGroups)
+		if !ctxOut.Partial || ctxOut.TargetingDisagreementsTotal != 1 {
+			t.Fatalf("targeting disagreements metadata = total:%d partial:%v, want 1/true", ctxOut.TargetingDisagreementsTotal, ctxOut.Partial)
 		}
-		if ctxOut.TargetingDisagreementsTotal != 1 || !ctxOut.TargetingDisagreementsTruncated {
-			t.Fatalf("targeting disagreements metadata = total:%d trunc:%v, want 1/true", ctxOut.TargetingDisagreementsTotal, ctxOut.TargetingDisagreementsTruncated)
-		}
-		if len(ctxOut.TargetingDisagreements) != 1 || len(ctxOut.TargetingDisagreements[0].Explanation.Checks) != 0 ||
+		if len(ctxOut.TargetingDisagreements) != 1 || len(ctxOut.TargetingDisagreements[0].Explanation.Checks) > mcpSveltosChecksLimit ||
 			ctxOut.TargetingDisagreements[0].Explanation.ChecksTotal != len(checks) || !ctxOut.TargetingDisagreements[0].Explanation.ChecksTruncated {
-			t.Fatalf("expected disagreement checks trimmed with count preserved, got %+v", ctxOut.TargetingDisagreements)
-		}
-
-		// Even when disagreement samples alone exceed the budget (tight budget), samples drop before applied rows/groups.
-		prev := mcpSveltosContextMaxBytes
-		mcpSveltosContextMaxBytes = 1200
-		t.Cleanup(func() { mcpSveltosContextMaxBytes = prev })
-		manyDisagreements := make([]sveltos.NonTargetingProfile, 10)
-		for i := range 10 {
-			manyDisagreements[i] = sveltos.NonTargetingProfile{
-				Kind: "ClusterProfile",
-				Name: fmt.Sprintf("disagree-%02d", i),
-				Explanation: sveltos.TargetExplanation{
-					Ref:          sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
-					Verdict:      sveltos.VerdictMatch,
-					Recorded:     sveltos.RecordedNoMatch,
-					Disagreement: true,
-					Reason:       "Cluster matches the selector",
-					Checks:       []sveltos.TargetingCheck{},
-				},
-			}
-		}
-		detail.TargetingDisagreements = manyDisagreements
-		detail.TargetingDisagreementsTotal = len(manyDisagreements)
-		tight := projectSveltosClusterContext(detail)
-		tightWire, err := json.Marshal(tight)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(tightWire) > 1200 {
-			t.Fatalf("tight cluster context = %d bytes, exceeds 1200", len(tightWire))
-		}
-		if len(tight.Applied) != 1 || len(tight.Applied[0].Resources) != 1 || len(tight.Applied[0].Charts) != 1 {
-			t.Fatalf("applied group did not outrank disagreement samples: %+v", tight.Applied)
-		}
-		if tight.TargetingDisagreementsTotal != 10 || len(tight.TargetingDisagreements) >= 10 || !tight.TargetingDisagreementsTruncated {
-			t.Fatalf("expected disagreement samples dropped with total preserved, got total=%d len=%d trunc=%v",
-				tight.TargetingDisagreementsTotal, len(tight.TargetingDisagreements), tight.TargetingDisagreementsTruncated)
+			t.Fatalf("expected disagreement checks capped with count preserved, got %+v", ctxOut.TargetingDisagreements)
 		}
 	})
 }

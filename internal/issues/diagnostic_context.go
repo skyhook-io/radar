@@ -259,8 +259,6 @@ func enrichDiagnosticContextAuthorized(shaped, flat, grouped []Issue, p Provider
 					b.add(issuesapi.DiagnosticRoleAffected, fact)
 				case factKueueAdmission, factKueueAdmissionCheck, factKueueProvisioningRequest, factSveltosAffectedClusters:
 					b.add(issuesapi.DiagnosticRoleContext, fact)
-				case factSveltosConnectionAffectedProfiles:
-					b.add(issuesapi.DiagnosticRoleRollup, fact)
 				}
 			}
 		}

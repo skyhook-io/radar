@@ -439,14 +439,12 @@ func classifyProblem(in classifyInput) issuesapi.Category {
 
 func classifySveltosReason(reason string) (issuesapi.Category, bool) {
 	switch reason {
-	case "SveltosFeatureFailed", "SveltosSummaryFailure", "SveltosReleaseFailed", "SveltosProfileFailedTarget", "SveltosRolloutHalted":
+	case "SveltosFeatureFailed", "SveltosSummaryFailure", "SveltosReleaseFailed", "SveltosProfileFailedTarget":
 		return issuesapi.CategoryGitOpsOperationFailed, true
 	case "SveltosDriftDetected":
 		return issuesapi.CategoryGitOpsOutOfSync, true
 	case "SveltosHelmConflict":
 		return issuesapi.CategoryGitOpsResourceWarning, true
-	case "SveltosTargetBlocked":
-		return issuesapi.CategoryGitOpsSyncFailed, true
 	case "SveltosConnectionDown", "SveltosClusterFailure", "SveltosClusterNotReady":
 		return issuesapi.CategoryOperatorConditionFail, true
 	default:

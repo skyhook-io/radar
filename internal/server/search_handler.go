@@ -63,9 +63,10 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	searchBudget := requestAuthBudget(r.Context())
+	searchBudget := requestAccessBudget(r.Context())
 	if searchBudget == nil {
-		searchBudget = readscope.NewStagedBudget(readscope.MaxAccessChecks)
+		searchBudget = readscope.NewAccessBudget(readscope.MaxAccessChecks)
+		r = withRequestAccessBudget(r, searchBudget)
 	}
 	var reportProjector *k8s.SveltosReportProjector
 	var canReadReport func(*unstructured.Unstructured) bool
@@ -81,7 +82,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		}
 		reportFallback = reportProjector.StructureFallback
 	}
-	kindRBAC := s.computeSearchKindRBACWith(r, searchBudget, reportProjector)
+	kindRBAC := s.computeSearchKindRBAC(r)
 	opts := search.Options{
 		TypedKindAccess: kindRBAC,
 		Limit:           parseLimit(r.URL.Query().Get("limit")),

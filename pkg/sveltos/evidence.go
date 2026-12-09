@@ -427,45 +427,22 @@ func reportForTarget(
 	return rep
 }
 
-// extractPlanConflicts inspects only ClusterReport entry structure (action,
-// kind, namespace, name), never diffs or free-form messages.
 func extractPlanConflicts(report *unstructured.Unstructured) []planConflict {
 	if !isClusterReportObject(report) {
 		return nil
 	}
-	status := nestedMap(report.Object, "status")
-	if status == nil {
-		return nil
-	}
+	plan := ReadPlanWithOptions(nil, report, nil, nil, ReadPlanOptions{Detail: PlanDetailStructure})
 	var out []planConflict
-	for _, item := range nestedSlice(status, "releaseReports") {
-		m, ok := item.(map[string]any)
-		if !ok || nestedString(m, "action") != "Conflict" {
+	for _, e := range plan.Entries {
+		if e.Action != "Conflict" {
 			continue
 		}
 		out = append(out, planConflict{
-			Kind:          "Helm release",
-			Namespace:     nestedString(m, "releaseNamespace"),
-			Name:          firstNonEmpty(nestedString(m, "releaseName"), nestedString(m, "chartName")),
-			IsHelmRelease: true,
+			Kind:          e.Ref.Kind,
+			Namespace:     e.Ref.Namespace,
+			Name:          e.Ref.Name,
+			IsHelmRelease: e.Category == PlanEntryCategoryHelmRelease,
 		})
-	}
-	for _, field := range []string{"helmResourceReports", "resourceReports", "kustomizeResourceReports"} {
-		for _, item := range nestedSlice(status, field) {
-			m, ok := item.(map[string]any)
-			if !ok || nestedString(m, "action") != "Conflict" {
-				continue
-			}
-			res := nestedMap(m, "resource")
-			if res == nil {
-				continue
-			}
-			out = append(out, planConflict{
-				Kind:      nestedString(res, "kind"),
-				Namespace: nestedString(res, "namespace"),
-				Name:      nestedString(res, "name"),
-			})
-		}
 	}
 	return out
 }
@@ -802,7 +779,6 @@ func ReadPlanWithOptions(
 		EntriesTotal:            len(entries),
 	}
 	plan.Summary = formatPlanSummary(plan)
-	plan.Hash = computePlanHash(plan)
 	return plan
 }
 
@@ -957,23 +933,39 @@ func formatPlanSummary(plan Plan) string {
 	return strings.Join(parts, " · ")
 }
 
-type canonicalPlanDigest struct {
-	State                   PlanState            `json:"state"`
-	Detail                  PlanDetailLevel      `json:"detail,omitempty"`
-	StructureReason         PlanStructureReason  `json:"structureReason,omitempty"`
-	PreviewState            PlanPreviewState     `json:"previewState,omitempty"`
-	ActionCounts            *PlanActionCounts    `json:"actionCounts,omitempty"`
-	Freshness               *PlanFreshness       `json:"freshness,omitempty"`
-	Pending                 []string             `json:"pending"`
-	Failed                  []string             `json:"failed"`
-	WithheldReasons         []PlanWithheldReason `json:"withheldReasons,omitempty"`
-	EntriesExcludedNoAction int                  `json:"entriesExcludedNoAction,omitempty"`
-	Entries                 []PlanEntry          `json:"entries"`
+type planOutlineEntry struct {
+	Source   string            `json:"source"`
+	Category PlanEntryCategory `json:"category"`
+	Action   string            `json:"action"`
+	Ref      PlanEntryRef      `json:"ref"`
+	Version  string            `json:"version,omitempty"`
 }
 
-func computePlanHash(plan Plan) string {
-	entries := slices.Clone(plan.Entries)
-	slices.SortFunc(entries, func(a, b PlanEntry) int {
+type planOutlineDigest struct {
+	State                   PlanState           `json:"state"`
+	Detail                  PlanDetailLevel     `json:"detail,omitempty"`
+	StructureReason         PlanStructureReason `json:"structureReason,omitempty"`
+	PreviewState            PlanPreviewState    `json:"previewState,omitempty"`
+	ActionCounts            *PlanActionCounts   `json:"actionCounts,omitempty"`
+	Freshness               *PlanFreshness      `json:"freshness,omitempty"`
+	Pending                 []string            `json:"pending"`
+	Failed                  []string            `json:"failed"`
+	EntriesExcludedNoAction int                 `json:"entriesExcludedNoAction,omitempty"`
+	Entries                 []planOutlineEntry  `json:"entries"`
+}
+
+func planOutlineKey(plan Plan) string {
+	entries := make([]planOutlineEntry, len(plan.Entries))
+	for i, e := range plan.Entries {
+		entries[i] = planOutlineEntry{
+			Source:   e.Source,
+			Category: e.Category,
+			Action:   e.Action,
+			Ref:      e.Ref,
+			Version:  e.Version,
+		}
+	}
+	slices.SortFunc(entries, func(a, b planOutlineEntry) int {
 		return cmp.Or(
 			cmp.Compare(a.Source, b.Source),
 			cmp.Compare(a.Category, b.Category),
@@ -986,19 +978,13 @@ func computePlanHash(plan Plan) string {
 			cmp.Compare(a.Ref.ReleaseName, b.Ref.ReleaseName),
 			cmp.Compare(a.Ref.ReleaseNamespace, b.Ref.ReleaseNamespace),
 			cmp.Compare(a.Version, b.Version),
-			cmp.Compare(a.Diff, b.Diff),
-			cmp.Compare(a.Note, b.Note),
-			cmp.Compare(a.WithheldReason, b.WithheldReason),
-			cmp.Compare(a.WithheldContent, b.WithheldContent),
 		)
 	})
 	pending := slices.Clone(plan.Pending)
 	slices.Sort(pending)
 	failed := slices.Clone(plan.Failed)
 	slices.Sort(failed)
-	withheld := slices.Clone(plan.WithheldReasons)
-	slices.Sort(withheld)
-	raw, _ := json.Marshal(canonicalPlanDigest{
+	raw, _ := json.Marshal(planOutlineDigest{
 		State:                   plan.State,
 		Detail:                  plan.Detail,
 		StructureReason:         plan.StructureReason,
@@ -1007,76 +993,98 @@ func computePlanHash(plan Plan) string {
 		Freshness:               plan.Freshness,
 		Pending:                 pending,
 		Failed:                  failed,
-		WithheldReasons:         withheld,
 		EntriesExcludedNoAction: plan.EntriesExcludedNoAction,
 		Entries:                 entries,
 	})
 	sum := sha256.Sum256(raw)
-	return "sha256:" + hex.EncodeToString(sum[:])
+	return hex.EncodeToString(sum[:])
 }
 
-// groupPlansRedacted groups targets strictly by each plan's full pre-truncation
-// SHA-256 hash so plans differing only past a diff or entry cap never merge.
-// After grouping, it applies MaxPlanEntriesPerTarget, MaxPlanDiffBytes (8 KiB),
-// and totalDiffBudget (default MaxPlanTotalDiffBytes = 256 KiB). The second
-// return value reports whether any entry list or diff was truncated.
-func groupPlansRedacted(items []TargetPlan, totalDiffBudget int, redact func(string) string) ([]PlanGroup, bool) {
-	if totalDiffBudget <= 0 {
-		totalDiffBudget = MaxPlanTotalDiffBytes
+func stripPlanToOutline(plan Plan) (Plan, bool) {
+	out := plan
+	truncated := plan.Truncated
+	if out.EntriesTotal == 0 && len(out.Entries) > 0 {
+		out.EntriesTotal = len(out.Entries)
 	}
+	src := out.Entries
+	if len(src) > MaxPlanEntriesPerTarget {
+		src = src[:MaxPlanEntriesPerTarget]
+		truncated = true
+	}
+	if len(src) > 0 {
+		outline := make([]PlanEntry, len(src))
+		for i, e := range src {
+			outline[i] = PlanEntry{
+				Source:         e.Source,
+				Category:       e.Category,
+				Action:         e.Action,
+				Ref:            e.Ref,
+				Version:        e.Version,
+				WithheldReason: e.WithheldReason,
+			}
+		}
+		out.Entries = outline
+	}
+	out.Truncated = truncated
+	return out, truncated
+}
+
+// groupPlansByOutline groups targets by their visible action/ref outline.
+// Concrete per-target diffs and notes are omitted from grouped entries so
+// differing targets sharing an outline never cross-display another target's diff.
+func groupPlansByOutline(items []TargetPlan) ([]PlanGroup, bool) {
 	if len(items) == 0 {
 		return []PlanGroup{}, false
 	}
 
-	var order []string
-	byHash := make(map[string]*PlanGroup, len(items))
+	type grouped struct {
+		key   string
+		group *PlanGroup
+	}
+	var order []grouped
+	byKey := make(map[string]*PlanGroup, len(items))
 	for _, item := range items {
-		hash := item.Plan.Hash
-		if hash == "" {
-			hash = computePlanHash(item.Plan)
-			item.Plan.Hash = hash
-		}
-		if g, ok := byHash[hash]; ok {
+		key := planOutlineKey(item.Plan)
+		if g, ok := byKey[key]; ok {
 			g.Targets = append(g.Targets, item.Target)
 		} else {
-			order = append(order, hash)
-			byHash[hash] = &PlanGroup{
-				Plan:    item.Plan,
-				Targets: []ClusterRef{item.Target},
+			g := &PlanGroup{
+				Plan:          item.Plan,
+				GroupingBasis: PlanGroupBasisActionOutline,
+				Targets:       []ClusterRef{item.Target},
 			}
+			byKey[key] = g
+			order = append(order, grouped{key: key, group: g})
 		}
 	}
 
-	groups := make([]PlanGroup, 0, len(order))
-	for _, hash := range order {
-		g := *byHash[hash]
-		g.TargetsTotal = len(g.Targets)
-		groups = append(groups, g)
-	}
-	slices.SortFunc(groups, func(a, b PlanGroup) int {
-		if c := cmp.Compare(len(b.Targets), len(a.Targets)); c != 0 {
+	slices.SortFunc(order, func(a, b grouped) int {
+		if c := cmp.Compare(len(b.group.Targets), len(a.group.Targets)); c != 0 {
 			return c
 		}
-		if len(a.Targets) > 0 && len(b.Targets) > 0 {
+		if len(a.group.Targets) > 0 && len(b.group.Targets) > 0 {
 			if c := cmp.Or(
-				cmp.Compare(a.Targets[0].Namespace, b.Targets[0].Namespace),
-				cmp.Compare(a.Targets[0].Name, b.Targets[0].Name),
-				cmp.Compare(a.Targets[0].Kind, b.Targets[0].Kind),
+				cmp.Compare(a.group.Targets[0].Namespace, b.group.Targets[0].Namespace),
+				cmp.Compare(a.group.Targets[0].Name, b.group.Targets[0].Name),
+				cmp.Compare(a.group.Targets[0].Kind, b.group.Targets[0].Kind),
 			); c != 0 {
 				return c
 			}
 		}
-		return cmp.Compare(a.Hash, b.Hash)
+		return cmp.Compare(a.key, b.key)
 	})
 
-	remainingDiff := totalDiffBudget
+	groups := make([]PlanGroup, len(order))
 	anyTruncated := false
-	for i := range groups {
+	for i, item := range order {
+		g := *item.group
+		g.TargetsTotal = len(g.Targets)
 		var truncated bool
-		groups[i].Plan, remainingDiff, truncated = boundPlan(groups[i].Plan, remainingDiff, redact)
+		g.Plan, truncated = stripPlanToOutline(g.Plan)
 		if truncated {
 			anyTruncated = true
 		}
+		groups[i] = g
 	}
 	return groups, anyTruncated
 }

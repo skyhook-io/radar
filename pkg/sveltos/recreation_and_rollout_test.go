@@ -159,11 +159,11 @@ func TestRegistrationRecreationCatchUpWindowAcrossSurfaces(t *testing.T) {
 
 	// 4. Applied batch agrees: historical + notDeployed + empty LastApplied + inspectable resources.
 	appRes := ResolveAppliedBatch(AppliedBatchInput{
-		Pairs:               []AppliedBatchPairRequest{{Target: tk, TargetUID: "uid-B", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "app", UID: "cp-1"}}},
-		ClusterProfiles:     []*unstructured.Unstructured{profB}, ClusterProfilesRead: allRead,
-		Summaries:           []*unstructured.Unstructured{sumA}, SummariesRead: allRead,
-		SveltosClusters:     []*unstructured.Unstructured{regB}, SveltosClustersRead: allRead,
-		Configurations:      []*unstructured.Unstructured{cfgA}, ConfigurationsRead: allRead,
+		Pairs:           []AppliedBatchPairRequest{{Target: tk, TargetUID: "uid-B", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "app", UID: "cp-1"}}},
+		ClusterProfiles: []*unstructured.Unstructured{profB}, ClusterProfilesRead: allRead,
+		Summaries: []*unstructured.Unstructured{sumA}, SummariesRead: allRead,
+		SveltosClusters: []*unstructured.Unstructured{regB}, SveltosClustersRead: allRead,
+		Configurations: []*unstructured.Unstructured{cfgA}, ConfigurationsRead: allRead,
 	})
 	if len(appRes.Items) != 1 || !appRes.Items[0].Historical || appRes.Items[0].HealthEligibility != HealthEligibilityNotDeployed ||
 		appRes.Items[0].LastApplied != "" || len(appRes.Items[0].Resources) != 1 {
@@ -256,7 +256,7 @@ func TestPausedCanaryReleasesRolloutWaveSlot(t *testing.T) {
 		t.Fatalf("cluster detail for prod behind paused canary = %+v, must not be waiting/halted", cdPaused.Profiles)
 	}
 
-	// 3. Unavailable holder registration: position is unverified, no confirmed halt.
+	// 3. Unavailable holder registration: omit inferred waiting/halted attribution.
 	cdUnv, err := BuildClusterDetail(ClusterDetailInput{
 		Context:                    "mgmt",
 		Target:                     ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "prod", UID: "u-prod"},
@@ -271,8 +271,8 @@ func TestPausedCanaryReleasesRolloutWaveSlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cdUnv.Profiles) != 1 || cdUnv.Profiles[0].RolloutPosition != RolloutUnknown || !cdUnv.Profiles[0].RolloutPositionUnverified {
-		t.Fatalf("cluster detail with unavailable wave holder = %+v, want unknown+unverified", cdUnv.Profiles)
+	if len(cdUnv.Profiles) != 1 || cdUnv.Profiles[0].State == StateWaiting {
+		t.Fatalf("cluster detail with unavailable wave holder = %+v, must omit inferred waiting/halted", cdUnv.Profiles)
 	}
 }
 

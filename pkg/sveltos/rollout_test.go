@@ -726,7 +726,7 @@ func TestRolloutHiddenWaveMemberAndPercentageInvariance(t *testing.T) {
 			t.Fatalf("targets len: without=%d with=%d", len(dWithout.Targets), len(dWith.Targets))
 		}
 		a, b := dWithout.Targets[0].Detail, dWith.Targets[0].Detail
-		if a.State != StateUnknown || !a.RolloutPositionUnverified || a.State != b.State || a.Reason != b.Reason || a.RolloutPosition != b.RolloutPosition {
+		if a.State == StateWaiting || a.State != b.State || a.Reason != b.Reason || a.RolloutPosition != b.RolloutPosition {
 			t.Fatalf("hidden wave holder changed visible target: without=%+v with=%+v", a, b)
 		}
 		if dWithout.Counts != dWith.Counts || dWithout.Partial != dWith.Partial {
@@ -765,7 +765,7 @@ func TestRolloutHiddenWaveMemberAndPercentageInvariance(t *testing.T) {
 				largeB = td.Detail
 			}
 		}
-		if smallB.State != StateUnknown || !smallB.RolloutPositionUnverified || smallB.State != largeB.State || smallB.Reason != largeB.Reason {
+		if smallB.State == StateWaiting || smallB.State != largeB.State || smallB.Reason != largeB.Reason {
 			t.Fatalf("hidden matches changed percentage rollout state: small=%+v large=%+v", smallB, largeB)
 		}
 		planSmall := PlanDeliveryEvidenceForScope([]*unstructured.Unstructured{mkPctCP([]any{visibleRef, visibleRefB})}, nil, onlyTeamA)

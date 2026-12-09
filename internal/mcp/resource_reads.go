@@ -8,6 +8,7 @@ import (
 	"log"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -1017,13 +1018,13 @@ func narrowByExactAccess(ctx context.Context, target []string, group, resource, 
 	return allowed, gaps, err
 }
 
-func narrowByExactAccessWithReport(ctx context.Context, target []string, group, resource, verb string) ([]string, gapSet, *k8s.ReportNamespaceAccess, *readscope.StagedBudget, error) {
+func narrowByExactAccessWithReport(ctx context.Context, target []string, group, resource, verb string) ([]string, gapSet, *k8s.ReportNamespaceAccess, *atomic.Int32, error) {
 	var gaps gapSet
 	if group == sveltos.ConfigGroup && resource == "clusterreports" && (verb == "get" || verb == "list" || verb == "watch") {
 		if user, _ := resolveUserPerms(ctx); user == nil {
 			return target, gaps, nil, nil, nil
 		}
-		budget := readscope.NewStagedBudget(readscope.MaxAccessChecks)
+		budget := readscope.NewAccessBudget(readscope.MaxAccessChecks)
 		access := k8s.EvaluateClusterReportAccessNamespaces(ctx, mcpReportAccessChecker(ctx, budget), target, verb)
 		if target == nil {
 			if access.Allowed == nil && (access.ClusterWideFull || access.ClusterWideExactUnchecked || len(access.Denied) == 0 && len(access.Unchecked) == 0) {

@@ -310,7 +310,7 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 			t.Fatalf("previous+failed plan = %+v", prev)
 		}
 
-		groups, _ := groupPlansRedacted([]TargetPlan{{Target: target, Plan: prev}, {Target: target, Plan: current}}, 0, nil)
+		groups, _ := groupPlansByOutline([]TargetPlan{{Target: target, Plan: prev}, {Target: target, Plan: current}})
 		if len(groups) != 2 {
 			t.Fatalf("expected 2 distinct plan groups, got %d", len(groups))
 		}
@@ -351,17 +351,18 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 		}
 	})
 
-	t.Run("groups identical targets and never merges plans differing past diff cap", func(t *testing.T) {
+	t.Run("groups targets by visible action/ref outline and omits per-target diffs", func(t *testing.T) {
 		p := findByName(t, cps, "podinfo-upgrade-preview")
-		groups, trunc := groupPlansRedacted([]TargetPlan{
+		groups, trunc := groupPlansByOutline([]TargetPlan{
 			{Target: spokeRef("spoke-a"), Plan: ReadPlanWithOptions(p, reportFor(p, "spoke-a"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})},
 			{Target: spokeRef("spoke-b"), Plan: ReadPlanWithOptions(p, reportFor(p, "spoke-b"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})},
-		}, 0, nil)
-		if trunc || len(groups) != 1 || len(groups[0].Targets) != 2 {
-			t.Fatalf("identical plans = %+v trunc=%v", groups, trunc)
+		})
+		if trunc || len(groups) != 1 || len(groups[0].Targets) != 2 || groups[0].GroupingBasis != PlanGroupBasisActionOutline {
+			t.Fatalf("identical outline plans = %+v trunc=%v", groups, trunc)
 		}
 
-		// Two plans identical for the first 9 KiB and differing after byte 9,000 must stay in 2 groups!
+		// Two plans with the same action/ref outline and differing diffs group together
+		// by outline, with concrete diffs omitted on the group (fetched on selected target).
 		prefix := "--- deployed\n+++ proposed\n" + strings.Repeat(" same line\n", 900)
 		tq := findByName(t, cps, "team-quotas")
 		mkRep := func(cluster, suffix string) *unstructured.Unstructured {
@@ -374,20 +375,20 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 		}
 		planA := ReadPlanWithOptions(tq, mkRep("spoke-a", "+ alpha\n"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
 		planB := ReadPlanWithOptions(tq, mkRep("spoke-b", "+ beta\n"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
-		if planA.Hash == planB.Hash {
-			t.Fatalf("expected distinct full-content hashes, both %s", planA.Hash)
-		}
-		diffGroups, diffTrunc := groupPlansRedacted([]TargetPlan{
+		outlineGroups, _ := groupPlansByOutline([]TargetPlan{
 			{Target: spokeRef("spoke-a"), Plan: planA},
 			{Target: spokeRef("spoke-b"), Plan: planB},
-		}, 0, nil)
-		if !diffTrunc || len(diffGroups) != 2 {
-			t.Fatalf("expected 2 groups with truncated diffs, got len=%d trunc=%v", len(diffGroups), diffTrunc)
+		})
+		if len(outlineGroups) != 1 || len(outlineGroups[0].Targets) != 2 || outlineGroups[0].GroupingBasis != PlanGroupBasisActionOutline {
+			t.Fatalf("same action/ref outline should merge into 1 group, got %+v", outlineGroups)
 		}
-		for _, g := range diffGroups {
-			if !g.Truncated || !g.Entries[0].DiffTruncated || len(g.Entries[0].Diff) > MaxPlanDiffBytes {
-				t.Fatalf("group diff not capped at 8 KiB: len=%d trunc=%v entryTrunc=%v", len(g.Entries[0].Diff), g.Truncated, g.Entries[0].DiffTruncated)
-			}
+		if outlineGroups[0].Entries[0].Diff != "" || outlineGroups[0].Entries[0].Note != "" {
+			t.Fatalf("grouped outline must omit per-target diff/note, got %+v", outlineGroups[0].Entries[0])
+		}
+		// Selected target retains its own bounded diff.
+		boundedA, _, truncA := boundPlan(planA, MaxPlanTotalDiffBytes, nil)
+		if !truncA || !boundedA.Entries[0].DiffTruncated || len(boundedA.Entries[0].Diff) > MaxPlanDiffBytes {
+			t.Fatalf("selected target diff not capped at 8 KiB: len=%d trunc=%v", len(boundedA.Entries[0].Diff), truncA)
 		}
 	})
 }
@@ -474,13 +475,10 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 
 		pA := ReadPlanWithOptions(tq, repA, &ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}, sumA, ReadPlanOptions{Detail: PlanDetailFull})
 		pB := ReadPlanWithOptions(tq, repB, &ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"}, sumA, ReadPlanOptions{Detail: PlanDetailFull})
-		if pA.Hash != pB.Hash {
-			t.Fatalf("reordered identical entries produced different hashes: %q vs %q", pA.Hash, pB.Hash)
-		}
-		groups, _ := groupPlansRedacted([]TargetPlan{
+		groups, _ := groupPlansByOutline([]TargetPlan{
 			{Target: spokeRef("spoke-a"), Plan: pA},
 			{Target: spokeRef("spoke-b"), Plan: pB},
-		}, 0, nil)
+		})
 		if len(groups) != 1 || len(groups[0].Targets) != 2 {
 			t.Fatalf("reordered identical plans did not merge: %+v", groups)
 		}
@@ -553,8 +551,8 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 				unvRow = &detailBUnverified.Profiles[i]
 			}
 		}
-		if unvRow == nil || unvRow.RolloutPosition != RolloutUnknown || !unvRow.RolloutPositionUnverified {
-			t.Fatalf("spoke-b canary-config without holder registrations = %+v, want unknown+unverified", unvRow)
+		if unvRow == nil || unvRow.State == StateWaiting {
+			t.Fatalf("spoke-b canary-config without holder registrations = %+v, must not infer waiting", unvRow)
 		}
 
 		detailB, err := BuildClusterDetail(ClusterDetailInput{
@@ -958,9 +956,6 @@ func TestTypedPlan_SharedRunningExampleAndUpstreamActions(t *testing.T) {
 		}
 		if plan.PreviewState != PlanPreviewWouldConflict {
 			t.Fatalf("previewState = %q, want %q", plan.PreviewState, PlanPreviewWouldConflict)
-		}
-		if !strings.HasPrefix(plan.Hash, "sha256:") {
-			t.Fatalf("hash = %q, want sha256: prefix", plan.Hash)
 		}
 		if plan.EntriesTotal != 3 || len(plan.Entries) != 3 || plan.EntriesExcludedNoAction != 2 {
 			t.Fatalf("entriesTotal=%d len=%d excluded=%d, want 3/3/2", plan.EntriesTotal, len(plan.Entries), plan.EntriesExcludedNoAction)

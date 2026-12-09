@@ -122,61 +122,47 @@ type SveltosContext struct {
 // SveltosClusterContext is the compact cluster-detail projection reused across
 // get_resource (SveltosCluster and CAPI Cluster) and diagnose (SveltosCluster).
 type SveltosClusterContext struct {
-	Registration                            sveltos.RegistrationOverview      `json:"registration"`
-	Profiles                                []sveltos.ClusterProfileTargeting `json:"profiles"`
-	ProfilesTotal                           int                               `json:"profilesTotal"`
-	ProfilesTruncated                       bool                              `json:"profilesTruncated,omitempty"`
-	Applied                                 []sveltos.AppliedGroup            `json:"applied,omitempty"`
-	AppliedGroupsTotal                      int                               `json:"appliedGroupsTotal,omitempty"`
-	AppliedOmittedGroups                    int                               `json:"appliedOmittedGroups,omitempty"`
-	AppliedState                            sveltos.AppliedState              `json:"appliedState,omitempty"`
-	AppliedUnavailableCode                  readreason.Code                   `json:"appliedUnavailableCode,omitempty"`
-	AppliedTruncated                        bool                              `json:"appliedTruncated,omitempty"`
-	TargetingDisagreements                  []sveltos.NonTargetingProfile     `json:"targetingDisagreements,omitempty"`
-	TargetingDisagreementsTotal             int                               `json:"targetingDisagreementsTotal,omitempty"`
-	TargetingDisagreementsTruncated         bool                              `json:"targetingDisagreementsTruncated,omitempty"`
-	TargetingDisagreementsTotalIsLowerBound bool                              `json:"targetingDisagreementsTotalIsLowerBound,omitempty"`
-	EvidenceOmitted                         string                            `json:"evidenceOmitted,omitempty"`
-	Partial                                 bool                              `json:"partial,omitempty"`
-	Coverage                                map[string]*resourceapi.Coverage  `json:"coverage,omitempty"`
+	Registration                sveltos.RegistrationOverview      `json:"registration"`
+	Profiles                    []sveltos.ClusterProfileTargeting `json:"profiles"`
+	ProfilesTotal               int                               `json:"profilesTotal"`
+	Applied                     []sveltos.AppliedGroup            `json:"applied,omitempty"`
+	AppliedGroupsTotal          int                               `json:"appliedGroupsTotal,omitempty"`
+	AppliedState                sveltos.AppliedState              `json:"appliedState,omitempty"`
+	AppliedUnavailableCode      readreason.Code                   `json:"appliedUnavailableCode,omitempty"`
+	TargetingDisagreements      []sveltos.NonTargetingProfile     `json:"targetingDisagreements,omitempty"`
+	TargetingDisagreementsTotal int                               `json:"targetingDisagreementsTotal,omitempty"`
+	Partial                     bool                              `json:"partial,omitempty"`
+	Coverage                    map[string]*resourceapi.Coverage  `json:"coverage,omitempty"`
 }
 
 // SveltosProfileContext is the compact profile-detail projection reused across
 // get_resource and diagnose on ClusterProfile and Profile objects.
 type SveltosProfileContext struct {
-	Kind                      string                           `json:"kind,omitempty"`
-	Namespace                 string                           `json:"namespace,omitempty"`
-	Name                      string                           `json:"name,omitempty"`
-	SyncMode                  string                           `json:"syncMode"`
-	StopMatchingBehavior      string                           `json:"stopMatchingBehavior,omitempty"`
-	ModeNote                  *sveltos.ModeNoteInfo            `json:"modeNote,omitempty"`
-	Paused                    bool                             `json:"paused"`
-	PauseState                sveltos.PauseState               `json:"pauseState"`
-	Delivery                  sveltos.DeliveryRollup           `json:"delivery"`
-	Partial                   bool                             `json:"partial,omitempty"`
-	RolloutHaltedByTotal      int                              `json:"rolloutHaltedByTotal,omitempty"`
-	HasClusterPausedTarget    bool                             `json:"hasClusterPausedTarget,omitempty"`
-	HasNonRetriableFailure    bool                             `json:"hasNonRetriableFailure,omitempty"`
-	Targets                   []sveltos.TargetDetail           `json:"targets,omitempty"`
-	TargetsTotal              int                              `json:"targetsTotal,omitempty"`
-	TargetsTruncated          bool                             `json:"targetsTruncated,omitempty"`
-	SelectedTarget            *sveltos.SelectedTarget          `json:"selectedTarget,omitempty"`
-	Cleanup                   []sveltos.CleanupRecord          `json:"cleanup,omitempty"`
-	CleanupTotal              int                              `json:"cleanupTotal,omitempty"`
-	CleanupTruncated          bool                             `json:"cleanupTruncated,omitempty"`
-	RemovalPreviews           []sveltos.TargetDetail           `json:"removalPreviews,omitempty"`
-	RemovalPreviewsTotal      int                              `json:"removalPreviewsTotal,omitempty"`
-	RemovalPreviewsTruncated  bool                             `json:"removalPreviewsTruncated,omitempty"`
-	PlanOverview              []sveltos.PlanGroup              `json:"planOverview,omitempty"`
-	PlanOverviewTotal         int                              `json:"planOverviewTotal,omitempty"`
-	PlanOverviewOmittedGroups int                              `json:"planOverviewOmittedGroups,omitempty"`
-	PlanUnavailableCount      int                              `json:"planUnavailableCount,omitempty"`
-	Targeting                 []sveltos.TargetExplanation      `json:"targeting,omitempty"`
-	TargetingTotal            int                              `json:"targetingTotal,omitempty"`
-	TargetingTruncated        bool                             `json:"targetingTruncated,omitempty"`
-	EvidenceTruncated         bool                             `json:"evidenceTruncated,omitempty"`
-	EvidenceOmitted           string                           `json:"evidenceOmitted,omitempty"`
-	Coverage                  map[string]*resourceapi.Coverage `json:"coverage,omitempty"`
+	Kind                   string                           `json:"kind,omitempty"`
+	Namespace              string                           `json:"namespace,omitempty"`
+	Name                   string                           `json:"name,omitempty"`
+	SyncMode               string                           `json:"syncMode"`
+	StopMatchingBehavior   string                           `json:"stopMatchingBehavior,omitempty"`
+	ModeNote               *sveltos.ModeNoteInfo            `json:"modeNote,omitempty"`
+	Paused                 bool                             `json:"paused"`
+	PauseState             sveltos.PauseState               `json:"pauseState"`
+	Delivery               sveltos.DeliveryRollup           `json:"delivery"`
+	Partial                bool                             `json:"partial,omitempty"`
+	HasClusterPausedTarget bool                             `json:"hasClusterPausedTarget,omitempty"`
+	HasNonRetriableFailure bool                             `json:"hasNonRetriableFailure,omitempty"`
+	Targets                []sveltos.TargetDetail           `json:"targets,omitempty"`
+	TargetsTotal           int                              `json:"targetsTotal,omitempty"`
+	SelectedTarget         *sveltos.SelectedTarget          `json:"selectedTarget,omitempty"`
+	Cleanup                []sveltos.CleanupRecord          `json:"cleanup,omitempty"`
+	CleanupTotal           int                              `json:"cleanupTotal,omitempty"`
+	RemovalPreviews        []sveltos.TargetDetail           `json:"removalPreviews,omitempty"`
+	RemovalPreviewsTotal   int                              `json:"removalPreviewsTotal,omitempty"`
+	PlanOverview           []sveltos.PlanGroup              `json:"planOverview,omitempty"`
+	PlanOverviewTotal      int                              `json:"planOverviewTotal,omitempty"`
+	PlanUnavailableCount   int                              `json:"planUnavailableCount,omitempty"`
+	Targeting              []sveltos.TargetExplanation      `json:"targeting,omitempty"`
+	TargetingTotal         int                              `json:"targetingTotal,omitempty"`
+	Coverage               map[string]*resourceapi.Coverage `json:"coverage,omitempty"`
 }
 
 // AutoInstrumentationContext separates native provider observations. Missing

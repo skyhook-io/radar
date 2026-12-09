@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	authzv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -26,12 +26,10 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/skyhook-io/radar/internal/auth"
-	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/meaningfulchanges"
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/internal/timeline"
-	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/sveltos"
@@ -171,7 +169,7 @@ func TestSveltosOverviewPostGetPagingAndBounds(t *testing.T) {
 	if err := json.Unmarshal(wGet2.Body.Bytes(), &getPage2); err != nil {
 		t.Fatal(err)
 	}
-	if len(getPage2.Registrations) != 1 || getPage2.RegistrationsPage == nil || getPage2.RegistrationsPage.HasMore || getPage2.RegistrationsPage.PageReset {
+	if len(getPage2.Registrations) != 1 || getPage2.RegistrationsPage == nil || getPage2.RegistrationsPage.HasMore {
 		t.Fatalf("GET overview registrations page2 = len=%d page=%+v", len(getPage2.Registrations), getPage2.RegistrationsPage)
 	}
 
@@ -214,7 +212,7 @@ func TestSveltosOverviewPostGetPagingAndBounds(t *testing.T) {
 	if err := json.Unmarshal(wPage2.Body.Bytes(), &page2); err != nil {
 		t.Fatal(err)
 	}
-	if len(page2.Profiles) != 1 || page2.ProfilesPage == nil || page2.ProfilesPage.HasMore || page2.ProfilesPage.PageReset {
+	if len(page2.Profiles) != 1 || page2.ProfilesPage == nil || page2.ProfilesPage.HasMore {
 		t.Fatalf("POST scoped page2 = len=%d page=%+v", len(page2.Profiles), page2.ProfilesPage)
 	}
 
@@ -260,12 +258,8 @@ func TestSveltosJoinInventoryAuthExpiryAndRevocation(t *testing.T) {
 	useTestResourceCache(t, fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "fleet"}}))
 	seedSyncedCNPGWorkspace(t, sveltosAPIResources(), seedOverviewRunningExampleObjects()...)
 
-	var sarFail atomic.Bool
 	client := newInMemoryK8sClient(t, func(req *http.Request) (*http.Response, error) {
 		if strings.Contains(req.URL.Path, "subjectaccessreviews") {
-			if sarFail.Load() {
-				return jsonHTTPResponse(http.StatusInternalServerError, `{"message":"sar unavailable"}`), nil
-			}
 			var sar struct {
 				Spec struct {
 					ResourceAttributes struct {
@@ -309,7 +303,7 @@ func TestSveltosJoinInventoryAuthExpiryAndRevocation(t *testing.T) {
 	seedPerms("join-bob", []string{"ops"}, true, aliceExp)
 	handler := srv.Handler()
 
-	// Page 1 returns authExpiresAt matching the earliest participating expiry.
+	// Page 1 returns a bounded page with a nextCursor.
 	w1 := serveSveltosPost(handler, "/api/sveltos/join-inventory", `{"limit":2,"membershipKinds":["active"]}`, "join-alice", "devs", "same-origin")
 	if w1.Code != http.StatusOK {
 		t.Fatalf("join-inventory page1 = %d %s", w1.Code, w1.Body.String())
@@ -318,15 +312,8 @@ func TestSveltosJoinInventoryAuthExpiryAndRevocation(t *testing.T) {
 	if err := json.Unmarshal(w1.Body.Bytes(), &j1); err != nil {
 		t.Fatal(err)
 	}
-	if j1.StreamReset || len(j1.Relations) != 2 || !j1.HasMore || j1.NextCursor == "" || j1.OrderRevision == "" {
+	if len(j1.Relations) != 2 || !j1.HasMore || j1.NextCursor == "" {
 		t.Fatalf("join-inventory page1 = %+v", j1)
-	}
-	if j1.AuthExpiresAt == "" {
-		t.Fatal("join-inventory must include authExpiresAt")
-	}
-	gotExp, err := time.Parse(time.RFC3339, j1.AuthExpiresAt)
-	if err != nil || gotExp.After(aliceExp.Add(time.Second)) {
-		t.Fatalf("authExpiresAt = %q, want <= %s", j1.AuthExpiresAt, aliceExp.Format(time.RFC3339))
 	}
 	for _, r := range j1.Relations {
 		if r.Coverage.Status != sveltos.JoinCoverageVerified {
@@ -344,41 +331,21 @@ func TestSveltosJoinInventoryAuthExpiryAndRevocation(t *testing.T) {
 	if err := json.Unmarshal(w2.Body.Bytes(), &j2); err != nil {
 		t.Fatal(err)
 	}
-	if j2.StreamReset || len(j2.Relations) != 2 {
-		t.Fatalf("join-inventory page2 = reset=%v len=%d", j2.StreamReset, len(j2.Relations))
+	if len(j2.Relations) != 2 {
+		t.Fatalf("join-inventory page2 = len=%d", len(j2.Relations))
 	}
 
-	// Different caller with alice's cursor triggers streamReset + auth_changed.
-	wAuth := serveSveltosPost(handler, "/api/sveltos/join-inventory", string(b2), "join-bob", "ops", "same-origin")
-	var jAuth sveltos.JoinInventory
-	if wAuth.Code != http.StatusOK || json.Unmarshal(wAuth.Body.Bytes(), &jAuth) != nil {
-		t.Fatalf("join-inventory auth change = %d %s", wAuth.Code, wAuth.Body.String())
-	}
-	if !jAuth.StreamReset || jAuth.ResetReason != sveltos.JoinResetAuthChanged {
-		t.Fatalf("different caller = reset=%v reason=%q, want auth_changed", jAuth.StreamReset, jAuth.ResetReason)
-	}
-
-	// Same caller whose grant is revoked between pages triggers streamReset + auth_changed.
+	// Fresh authorization runs on every page: revoking profiles grant omits profiles on the continuation page.
 	seedPerms("join-alice", []string{"devs"}, false, aliceExp)
 	wRevoked := serveSveltosPost(handler, "/api/sveltos/join-inventory", string(b2), "join-alice", "devs", "same-origin")
 	var jRevoked sveltos.JoinInventory
 	if wRevoked.Code != http.StatusOK || json.Unmarshal(wRevoked.Body.Bytes(), &jRevoked) != nil {
 		t.Fatalf("join-inventory same-caller revoke = %d %s", wRevoked.Code, wRevoked.Body.String())
 	}
-	if !jRevoked.StreamReset || jRevoked.ResetReason != sveltos.JoinResetAuthChanged {
-		t.Fatalf("same-caller grant revocation = reset=%v reason=%q, want auth_changed", jRevoked.StreamReset, jRevoked.ResetReason)
-	}
-
-	// Failed SAR omits authExpiresAt (non-reusable).
-	sarFail.Store(true)
-	srv.seedUserPerms("join-uncached", []string{"qa"}, &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}, ExpiresAt: aliceExp})
-	wFail := serveSveltosPost(handler, "/api/sveltos/join-inventory", `{"limit":2,"membershipKinds":["active"]}`, "join-uncached", "qa", "same-origin")
-	var jFail sveltos.JoinInventory
-	if wFail.Code != http.StatusOK || json.Unmarshal(wFail.Body.Bytes(), &jFail) != nil {
-		t.Fatalf("join-inventory sar-fail = %d %s", wFail.Code, wFail.Body.String())
-	}
-	if jFail.AuthExpiresAt != "" {
-		t.Fatalf("failed SAR must omit authExpiresAt, got %q", jFail.AuthExpiresAt)
+	for _, r := range jRevoked.Relations {
+		if r.ProfileRef.Kind == "Profile" {
+			t.Fatalf("revoked caller received namespaced Profile relation on continuation page: %+v", r)
+		}
 	}
 }
 
@@ -437,8 +404,8 @@ func TestSveltosProfileDetailCursorsAndContinuation(t *testing.T) {
 	}
 }
 
-func TestSveltosHiddenNamespacesByteIdentityAndSARInvariance(t *testing.T) {
-	runFixture := func(withHidden bool) (ovGet, ovPost, joinPost, profDetail, hiddenTargetDetail []byte, sarCount int64, hiddenSARs []string) {
+func TestSveltosHiddenNamespacesNonDisclosure(t *testing.T) {
+	runFixture := func(withHidden bool) (ovGet, ovPost, joinPost, profDetail, hiddenTargetDetail []byte, hiddenSARs []string) {
 		nsObjs := []runtime.Object{
 			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "fleet"}},
 		}
@@ -491,11 +458,9 @@ func TestSveltosHiddenNamespacesByteIdentityAndSARInvariance(t *testing.T) {
 		useTestResourceCache(t, fake.NewClientset(nsObjs...))
 		seedSyncedCNPGWorkspace(t, sveltosAPIResources(), dynObjs...)
 
-		var reviews atomic.Int64
 		var leaked []string
 		client := newInMemoryK8sClient(t, func(req *http.Request) (*http.Response, error) {
 			if strings.Contains(req.URL.Path, "subjectaccessreviews") {
-				reviews.Add(1)
 				var sar struct {
 					Spec struct {
 						ResourceAttributes struct {
@@ -548,45 +513,58 @@ func TestSveltosHiddenNamespacesByteIdentityAndSARInvariance(t *testing.T) {
 			t.Fatalf("profile detail hidden target = %d %s", wHiddenTarget.Code, wHiddenTarget.Body.String())
 		}
 
-		// Strip volatile sessionGen + authExpiresAt so we compare exact deterministic payloads.
-		normalize := func(raw []byte) []byte {
-			var m map[string]any
-			if err := json.Unmarshal(raw, &m); err != nil {
-				return raw
-			}
-			delete(m, "sessionGen")
-			delete(m, "authExpiresAt")
-			b, _ := json.Marshal(m)
-			return b
-		}
-		return normalize(wOvGet.Body.Bytes()), normalize(wOvPost.Body.Bytes()), normalize(wJoin.Body.Bytes()),
-			normalize(wDetail.Body.Bytes()), normalize(wHiddenTarget.Body.Bytes()), reviews.Load(), leaked
+		return wOvGet.Body.Bytes(), wOvPost.Body.Bytes(), wJoin.Body.Bytes(),
+			wDetail.Body.Bytes(), wHiddenTarget.Body.Bytes(), leaked
 	}
 
-	ovGetA, ovPostA, joinA, detA, hiddenA, sarA, leakedA := runFixture(false)
-	ovGetB, ovPostB, joinB, detB, hiddenB, sarB, leakedB := runFixture(true)
+	_, _, _, _, _, leakedA := runFixture(false)
+	ovGetB, ovPostB, joinB, detB, hiddenB, leakedB := runFixture(true)
 
 	if len(leakedA) > 0 || len(leakedB) > 0 {
 		t.Fatalf("SARs probed hidden namespaces: A=%v B=%v", leakedA, leakedB)
 	}
-	if sarA != sarB {
-		t.Fatalf("SAR review count diverged with hidden namespaces: A=%d, B=%d", sarA, sarB)
+	var ovGet, ovPost sveltos.Overview
+	var join sveltos.JoinInventory
+	var det, detHidden sveltos.ProfileDetail
+	for _, dec := range []struct {
+		raw []byte
+		dst any
+	}{
+		{ovGetB, &ovGet}, {ovPostB, &ovPost}, {joinB, &join}, {detB, &det}, {hiddenB, &detHidden},
+	} {
+		if err := json.Unmarshal(dec.raw, dec.dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ovGet.Counts.ClusterProfiles != 1 || ovGet.Counts.Profiles != 0 || ovGet.Counts.Registrations != 1 || len(ovGet.Profiles) != 1 || ovGet.Profiles[0].Delivery.Counts.Total != 1 {
+		t.Fatalf("GET overview counts leaked hidden namespaces: counts=%+v profiles=%+v", ovGet.Counts, ovGet.Profiles)
+	}
+	if len(ovPost.Profiles) != 1 || len(ovPost.Registrations) != 1 || ovPost.Registrations[0].Ref.Name != "spoke-a" {
+		t.Fatalf("POST overview leaked hidden namespaces: profiles=%+v regs=%+v", ovPost.Profiles, ovPost.Registrations)
+	}
+	if len(join.Relations) != 1 || join.Relations[0].TargetKey != "sveltos/fleet/spoke-a" {
+		t.Fatalf("join-inventory leaked hidden relations: %+v", join.Relations)
+	}
+	if det.Targets.Total != 1 || len(det.Targets.Items) != 1 || det.Targets.Items[0].Ref.Name != "spoke-a" {
+		t.Fatalf("profile detail leaked hidden targets: %+v", det.Targets)
+	}
+	if detHidden.SelectedTarget == nil || detHidden.SelectedTarget.Membership != sveltos.MembershipNotTargeted || detHidden.SelectedTarget.Target != nil {
+		t.Fatalf("hidden selectedTarget disclosed membership: %+v", detHidden.SelectedTarget)
 	}
 	for _, tc := range []struct {
 		name string
-		a, b []byte
+		body string
 	}{
-		{"GET /api/sveltos/overview", ovGetA, ovGetB},
-		{"POST /api/sveltos/overview", ovPostA, ovPostB},
-		{"POST /api/sveltos/join-inventory", joinA, joinB},
-		{"GET /api/sveltos/profiles/.../shared-cp", detA, detB},
-		{"GET /api/sveltos/profiles/.../shared-cp?target=sveltos/private-00/hidden-00", hiddenA, hiddenB},
+		{"GET /api/sveltos/overview", string(ovGetB)},
+		{"POST /api/sveltos/overview", string(ovPostB)},
+		{"POST /api/sveltos/join-inventory", string(joinB)},
+		{"GET /api/sveltos/profiles/.../shared-cp", string(detB)},
+		{"GET /api/sveltos/profiles/.../shared-cp?target=sveltos/private-00/hidden-00", string(hiddenB)},
 	} {
-		if !bytes.Equal(tc.a, tc.b) {
-			t.Fatalf("%s diverged when hidden namespaces were added:\nA=%s\nB=%s", tc.name, tc.a, tc.b)
-		}
-		if strings.Contains(string(tc.b), "private-01") || strings.Contains(string(tc.b), "secret failure") {
-			t.Fatalf("%s leaked hidden namespace content: %s", tc.name, tc.b)
+		for _, secret := range []string{"private-01", "hidden-01", "sc-hidden-00", "hidden-prof", "secret failure"} {
+			if strings.Contains(tc.body, secret) {
+				t.Fatalf("%s leaked hidden token %q: %s", tc.name, secret, tc.body)
+			}
 		}
 	}
 }
@@ -678,80 +656,6 @@ func TestSveltosSharedWithoutAuthPostOriginAndPin(t *testing.T) {
 	})
 }
 
-func TestSveltosExpectedSatisfiedOnNewerRV(t *testing.T) {
-	cached := cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "podinfo", map[string]any{"syncMode": "Continuous"}, nil)
-	cached.SetUID("cp-pod-1")
-	cached.SetResourceVersion("10")
-	srv, dyn := sveltosPauseTestServer(t, Config{ListenAddress: "127.0.0.1"}, cached)
-	h := srv.Handler()
-
-	// Warm informer cache at RV "10".
-	wWarm := serveSveltosGet(h, "/api/sveltos/profiles/clusterprofiles/_/podinfo", "", "", "same-origin")
-	if wWarm.Code != http.StatusOK {
-		t.Fatalf("warm detail = %d %s", wWarm.Code, wWarm.Body.String())
-	}
-
-	// Live apiserver already moved from caller's expected RV "11" to newer RV "12" (same UID).
-	live := cached.DeepCopy()
-	live.SetResourceVersion("12")
-	live.SetAnnotations(map[string]string{sveltosPauseAnnotation: "true"})
-	dyn.PrependReactor("get", "clusterprofiles", func(k8stesting.Action) (bool, runtime.Object, error) {
-		return true, live.DeepCopy(), nil
-	})
-
-	// Profile detail refreshes to live RV "12" but keeps expectedSatisfied=false
-	// because RV "12" does not equal expectedResourceVersion "11".
-	wDet := serveSveltosGet(h, "/api/sveltos/profiles/clusterprofiles/_/podinfo?expectedUid=cp-pod-1&expectedResourceVersion=11", "", "", "same-origin")
-	if wDet.Code != http.StatusOK {
-		t.Fatalf("detail expectedRV = %d %s", wDet.Code, wDet.Body.String())
-	}
-	var det sveltos.ProfileDetail
-	if err := json.Unmarshal(wDet.Body.Bytes(), &det); err != nil {
-		t.Fatal(err)
-	}
-	if det.ExpectedSatisfied || det.ResourceVersion != "12" || !det.PauseAnnotationPresent {
-		t.Fatalf("detail expectedSatisfied=%v rv=%q pauseAnnotation=%v, want false/12/true", det.ExpectedSatisfied, det.ResourceVersion, det.PauseAnnotationPresent)
-	}
-
-	// Exact UID+RV match sets expectedSatisfied=true.
-	wDetMatch := serveSveltosGet(h, "/api/sveltos/profiles/clusterprofiles/_/podinfo?expectedUid=cp-pod-1&expectedResourceVersion=12", "", "", "same-origin")
-	if wDetMatch.Code != http.StatusOK {
-		t.Fatalf("detail matching expectedRV = %d %s", wDetMatch.Code, wDetMatch.Body.String())
-	}
-	var detMatch sveltos.ProfileDetail
-	if err := json.Unmarshal(wDetMatch.Body.Bytes(), &detMatch); err != nil {
-		t.Fatal(err)
-	}
-	if !detMatch.ExpectedSatisfied || detMatch.ResourceVersion != "12" {
-		t.Fatalf("matching detail expectedSatisfied=%v rv=%q, want true/12", detMatch.ExpectedSatisfied, detMatch.ResourceVersion)
-	}
-
-	// Overview refreshes to live RV "12" and sets expectedSatisfied=false on unequal RV.
-	wOv := serveSveltosGet(h, "/api/sveltos/overview?include=profiles&expectedProfile=clusterprofiles/_/podinfo&expectedUid=cp-pod-1&expectedResourceVersion=11", "", "", "same-origin")
-	if wOv.Code != http.StatusOK {
-		t.Fatalf("overview expectedRV = %d %s", wOv.Code, wOv.Body.String())
-	}
-	var ov sveltos.Overview
-	if err := json.Unmarshal(wOv.Body.Bytes(), &ov); err != nil {
-		t.Fatal(err)
-	}
-	if ov.ExpectedSatisfied {
-		t.Fatalf("overview expectedSatisfied = true on unequal RV 12 vs 11, want false")
-	}
-	var found bool
-	for _, p := range ov.Profiles {
-		if p.Name == "podinfo" {
-			found = true
-			if p.ResourceVersion != "12" || !p.PauseAnnotationPresent {
-				t.Fatalf("overview podinfo rv=%q pauseAnnotation=%v, want 12/true", p.ResourceVersion, p.PauseAnnotationPresent)
-			}
-		}
-	}
-	if !found {
-		t.Fatal("podinfo missing from overview")
-	}
-}
-
 func TestSveltosClusterReportMessageDiffGating(t *testing.T) {
 	useTestResourceCache(t, fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "fleet"}}))
 	seedSyncedCNPGWorkspace(t, sveltosEvidenceAPIResources())
@@ -767,8 +671,8 @@ func TestSveltosClusterReportMessageDiffGating(t *testing.T) {
 		"status": map[string]any{
 			"resourceReports": []any{
 				map[string]any{
-					"action":  "Update",
-					"message": "--- deployed\n+++ proposed\n- value: old-secret-derived",
+					"action":   "Update",
+					"message":  "--- deployed\n+++ proposed\n- value: old-secret-derived",
 					"resource": map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": "rendered"},
 				},
 			},
@@ -777,20 +681,32 @@ func TestSveltosClusterReportMessageDiffGating(t *testing.T) {
 	msgOnlyNew := oldRep.DeepCopy()
 	_ = unstructured.SetNestedSlice(msgOnlyNew.Object, []any{
 		map[string]any{
-			"action":  "Update",
-			"message": "--- deployed\n+++ proposed\n+ value: rotated-secret-derived",
+			"action":   "Update",
+			"message":  "--- deployed\n+++ proposed\n+ value: rotated-secret-derived",
 			"resource": map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": "rendered"},
 		},
 	}, "status", "resourceReports")
-	msgDiff := k8s.ComputeDiff("ClusterReport", oldRep, msgOnlyNew)
-	if msgDiff == nil || len(msgDiff.Fields) == 0 {
-		t.Fatalf("expected non-empty message-only ClusterReport diff, got %+v", msgDiff)
+	if msgDiff := k8s.ComputeDiff("ClusterReport", oldRep, msgOnlyNew); msgDiff != nil {
+		t.Fatalf("message-only ClusterReport edit must return nil diff, got %+v", msgDiff)
+	}
+
+	structNew := oldRep.DeepCopy()
+	_ = unstructured.SetNestedSlice(structNew.Object, []any{
+		map[string]any{
+			"action":   "Delete",
+			"message":  "--- deployed\n+++ proposed\n+ value: rotated-secret-derived",
+			"resource": map[string]any{"kind": "ConfigMap", "namespace": "apps", "name": "rendered"},
+		},
+	}, "status", "resourceReports")
+	structDiff := k8s.ComputeDiff("ClusterReport", oldRep, structNew)
+	if structDiff == nil || len(structDiff.Fields) == 0 {
+		t.Fatalf("expected structural ClusterReport diff, got %+v", structDiff)
 	}
 
 	now := time.Now().UTC()
 	ctxName := k8s.TimelineClusterContext(k8s.ActiveClusterContext())
 	if err := timeline.GetStore().Append(context.Background(), timeline.TimelineEvent{
-		ID:             "cr-msg-only",
+		ID:             "cr-struct",
 		Timestamp:      now.Add(-30 * time.Second),
 		Source:         timeline.SourceInformer,
 		ClusterContext: ctxName,
@@ -799,57 +715,48 @@ func TestSveltosClusterReportMessageDiffGating(t *testing.T) {
 		Namespace:      "fleet",
 		Name:           "secret-dryrun--sveltos--spoke-a",
 		EventType:      timeline.EventTypeUpdate,
-		Diff:           msgDiff,
+		Diff:           structDiff,
 	}); err != nil {
 		t.Fatal(err)
 	}
 
 	srv := newProxyAuthServer(t)
 
-	// Tier 2 caller: has ClusterSummary list access in fleet, DENIED exact ClusterReport list access.
+	denied := &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}}
+	denied.SetCanI("list", sveltos.ConfigGroup, "clustersummaries", "fleet", false)
+	denied.SetCanI("list", sveltos.ConfigGroup, "clusterreports", "fleet", false)
+	srv.seedUserPerms("denied-user", nil, denied)
+
 	tier2 := &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}}
 	tier2.SetCanI("list", sveltos.ConfigGroup, "clustersummaries", "fleet", true)
 	tier2.SetCanI("list", sveltos.ConfigGroup, "clusterreports", "", false)
 	tier2.SetCanI("list", sveltos.ConfigGroup, "clusterreports", "fleet", false)
 	srv.seedUserPerms("tier2-summary-only", nil, tier2)
 
-	// Tier 1 caller: has exact ClusterReport list access in fleet.
-	tier1 := &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}}
-	tier1.SetCanI("list", sveltos.ConfigGroup, "clusterreports", "fleet", true)
-	srv.seedUserPerms("tier1-exact-reports", nil, tier1)
+	// Denied user sees 0 events on /api/changes.
+	reqDenied := httptest.NewRequest(http.MethodGet, "/api/changes?namespaces=fleet&kind=ClusterReport", nil)
+	reqDenied.Header.Set("X-Forwarded-User", "denied-user")
+	wDenied := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(wDenied, reqDenied)
+	var deniedEvents []timeline.TimelineEvent
+	if wDenied.Code != http.StatusOK || json.Unmarshal(wDenied.Body.Bytes(), &deniedEvents) != nil || len(deniedEvents) != 0 {
+		t.Fatalf("denied caller /api/changes = %d %+v", wDenied.Code, deniedEvents)
+	}
 
-	// REST /api/changes: Tier 2 sees 0 events; Tier 1 sees the message-only event.
+	// Tier 2 caller sees the structural event without any message text.
 	reqTier2 := httptest.NewRequest(http.MethodGet, "/api/changes?namespaces=fleet&kind=ClusterReport", nil)
 	reqTier2.Header.Set("X-Forwarded-User", "tier2-summary-only")
 	wTier2 := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(wTier2, reqTier2)
-	if wTier2.Code != http.StatusOK {
-		t.Fatalf("tier2 /api/changes = %d %s", wTier2.Code, wTier2.Body.String())
-	}
 	var tier2Events []timeline.TimelineEvent
-	if err := json.Unmarshal(wTier2.Body.Bytes(), &tier2Events); err != nil {
-		t.Fatal(err)
+	if wTier2.Code != http.StatusOK || json.Unmarshal(wTier2.Body.Bytes(), &tier2Events) != nil || len(tier2Events) != 1 {
+		t.Fatalf("tier2 /api/changes = %d %+v", wTier2.Code, tier2Events)
 	}
-	if len(tier2Events) != 0 {
-		t.Fatalf("tier2 summary-only caller saw message-only ClusterReport change via /api/changes: %+v", tier2Events)
-	}
-
-	reqTier1 := httptest.NewRequest(http.MethodGet, "/api/changes?namespaces=fleet&kind=ClusterReport", nil)
-	reqTier1.Header.Set("X-Forwarded-User", "tier1-exact-reports")
-	wTier1 := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(wTier1, reqTier1)
-	if wTier1.Code != http.StatusOK {
-		t.Fatalf("tier1 /api/changes = %d %s", wTier1.Code, wTier1.Body.String())
-	}
-	var tier1Events []timeline.TimelineEvent
-	if err := json.Unmarshal(wTier1.Body.Bytes(), &tier1Events); err != nil {
-		t.Fatal(err)
-	}
-	if len(tier1Events) != 1 {
-		t.Fatalf("tier1 exact-reports caller expected 1 event via /api/changes, got %d", len(tier1Events))
+	if strings.Contains(wTier2.Body.String(), "secret-derived") {
+		t.Fatalf("structural ClusterReport change leaked message text: %s", wTier2.Body.String())
 	}
 
-	// meaningfulchanges.Recent (shared by MCP get_changes + issues): Tier 2 gets 0, Tier 1 gets 1.
+	// meaningfulchanges.Recent agrees.
 	ctxTier2 := auth.ContextWithUser(context.Background(), &auth.User{Username: "tier2-summary-only"})
 	resTier2, err := meaningfulchanges.Recent(ctxTier2, meaningfulchanges.Query{
 		Namespaces: []string{"fleet"},
@@ -858,131 +765,8 @@ func TestSveltosClusterReportMessageDiffGating(t *testing.T) {
 		Allow:      srv.recentChangeReadFilter(ctxTier2),
 		Viewer:     srv.recentChangeViewer(ctxTier2),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(resTier2.Changes) != 0 {
-		t.Fatalf("tier2 meaningfulchanges.Recent leaked message-only ClusterReport event: %+v", resTier2.Changes)
-	}
-
-	ctxTier1 := auth.ContextWithUser(context.Background(), &auth.User{Username: "tier1-exact-reports"})
-	resTier1, err := meaningfulchanges.Recent(ctxTier1, meaningfulchanges.Query{
-		Namespaces: []string{"fleet"},
-		Kinds:      []string{"ClusterReport"},
-		Since:      time.Hour,
-		Allow:      srv.recentChangeReadFilter(ctxTier1),
-		Viewer:     srv.recentChangeViewer(ctxTier1),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(resTier1.Changes) != 1 {
-		t.Fatalf("tier1 meaningfulchanges.Recent expected 1 event, got %+v", resTier1.Changes)
-	}
-}
-
-func TestSveltosOverviewContinuationIndependentAuthDigestAndWriteHint(t *testing.T) {
-	cpAlpha := cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "alpha",
-		map[string]any{"syncMode": "Continuous"},
-		map[string]any{},
-	)
-	cpAlpha.SetUID("cp-alpha-1")
-	cpAlpha.SetResourceVersion("5")
-
-	cpPod := cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "podinfo",
-		map[string]any{"syncMode": "Continuous"},
-		map[string]any{},
-	)
-	cpPod.SetUID("cp-pod-1")
-	cpPod.SetResourceVersion("10")
-
-	sc := cnpgObj(sveltos.ClusterGroup+"/v1beta1", "SveltosCluster", "fleet", "spoke-a",
-		map[string]any{},
-		map[string]any{"ready": true, "connectionStatus": "Healthy"},
-	)
-	sc.SetUID("sc-1")
-
-	useTestResourceCache(t, fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "fleet"}}))
-	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
-		{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clusterprofiles"}:  "ClusterProfileList",
-		{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "profiles"}:         "ProfileList",
-		{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clustersummaries"}: "ClusterSummaryList",
-		{Group: sveltos.ClusterGroup, Version: "v1beta1", Resource: "sveltosclusters"}: "SveltosClusterList",
-	}, cpAlpha, cpPod, sc)
-	if err := k8s.InitTestDynamicResourceCache(dyn, sveltosAPIResources()); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(k8s.ResetTestDynamicState)
-	srv := New(Config{ListenAddress: "127.0.0.1"})
-	t.Cleanup(srv.Stop)
-	h := srv.Handler()
-
-	// Warm informer cache with stale RV "10" for podinfo.
-	wWarm := serveSveltosGet(h, "/api/sveltos/overview?include=profiles,registrations", "", "", "same-origin")
-	if wWarm.Code != http.StatusOK {
-		t.Fatalf("warm overview = %d %s", wWarm.Code, wWarm.Body.String())
-	}
-
-	// Live apiserver has podinfo paused at RV "11" while the informer still holds RV "10".
-	livePod := cpPod.DeepCopy()
-	livePod.SetResourceVersion("11")
-	livePod.SetAnnotations(map[string]string{sveltosPauseAnnotation: "true"})
-	dyn.PrependReactor("get", "clusterprofiles", func(act k8stesting.Action) (bool, runtime.Object, error) {
-		if g, ok := act.(k8stesting.GetAction); ok && g.GetName() == "podinfo" {
-			return true, livePod.DeepCopy(), nil
-		}
-		return false, nil, nil
-	})
-
-	// Page 0 reads profiles + registrations with limit=1 and the write hint.
-	wPage0 := serveSveltosGet(h,
-		"/api/sveltos/overview?include=profiles,registrations&limit=1&expectedProfile=clusterprofiles/_/podinfo&expectedUid=cp-pod-1&expectedResourceVersion=11",
-		"", "", "same-origin",
-	)
-	if wPage0.Code != http.StatusOK {
-		t.Fatalf("page0 = %d %s", wPage0.Code, wPage0.Body.String())
-	}
-	var page0 sveltos.Overview
-	if err := json.Unmarshal(wPage0.Body.Bytes(), &page0); err != nil {
-		t.Fatal(err)
-	}
-	if page0.Partial {
-		t.Fatalf("page0.Partial = true on complete inventory, want false (only truncated should reflect paging)")
-	}
-	if !page0.Truncated || page0.ProfilesPage == nil || !page0.ProfilesPage.HasMore || page0.ProfilesPage.NextCursor == "" {
-		t.Fatalf("page0 paging = truncated=%v page=%+v", page0.Truncated, page0.ProfilesPage)
-	}
-	if !page0.ExpectedSatisfied {
-		t.Fatalf("page0 ExpectedSatisfied = false, want true")
-	}
-	if len(page0.Profiles) != 1 || page0.Profiles[0].Name != "podinfo" || page0.Profiles[0].ResourceVersion != "11" || !page0.Profiles[0].PauseAnnotationPresent {
-		t.Fatalf("page0 profiles = %+v, want refreshed paused podinfo@11", page0.Profiles)
-	}
-
-	// Continuation reads only include=profiles with the cursor from page 0 + the same write hint.
-	// It must NOT trigger pageReset despite omitting registrations, and must deliver page 1 cleanly.
-	wPage1 := serveSveltosGet(h,
-		"/api/sveltos/overview?include=profiles&limit=1&cursor="+page0.ProfilesPage.NextCursor+"&expectedProfile=clusterprofiles/_/podinfo&expectedUid=cp-pod-1&expectedResourceVersion=11",
-		"", "", "same-origin",
-	)
-	if wPage1.Code != http.StatusOK {
-		t.Fatalf("page1 = %d %s", wPage1.Code, wPage1.Body.String())
-	}
-	var page1 sveltos.Overview
-	if err := json.Unmarshal(wPage1.Body.Bytes(), &page1); err != nil {
-		t.Fatal(err)
-	}
-	if page1.ProfilesPage == nil || page1.ProfilesPage.PageReset || page1.ProfilesPage.HasMore {
-		t.Fatalf("page1 ProfilesPage = %+v, want pageReset=false hasMore=false", page1.ProfilesPage)
-	}
-	if page1.Partial || page1.Truncated {
-		t.Fatalf("page1 partial=%v truncated=%v, want false/false", page1.Partial, page1.Truncated)
-	}
-	if !page1.ExpectedSatisfied {
-		t.Fatalf("page1 ExpectedSatisfied = false, want true")
-	}
-	if len(page1.Profiles) != 1 || page1.Profiles[0].Name != "alpha" {
-		t.Fatalf("page1 profiles = %+v, want [alpha]", page1.Profiles)
+	if err != nil || len(resTier2.Changes) != 1 {
+		t.Fatalf("tier2 meaningfulchanges.Recent = err:%v changes:%+v", err, resTier2.Changes)
 	}
 }
 
@@ -1028,12 +812,12 @@ func TestSveltosOverviewDestinationsProfilesContinuationAndResetMetadata(t *test
 	if err := json.Unmarshal(wPage0.Body.Bytes(), &page0); err != nil {
 		t.Fatal(err)
 	}
-	if page0.ProfilesPage == nil || !page0.ProfilesPage.HasMore || page0.ProfilesPage.NextCursor == "" || page0.ProfilesPage.Revision == "" {
-		t.Fatalf("page0 ProfilesPage = %+v, want cursor + revision", page0.ProfilesPage)
+	if page0.ProfilesPage == nil || !page0.ProfilesPage.HasMore || page0.ProfilesPage.NextCursor == "" {
+		t.Fatalf("page0 ProfilesPage = %+v, want cursor", page0.ProfilesPage)
 	}
 
 	// Following profilesPage.nextCursor with include=profiles (omitting destinations)
-	// must NOT reset because destinations only bind the registrations filter hash.
+	// continues cleanly because destinations only bind the registrations filter hash.
 	wPage1 := serveSveltosGet(h, "/api/sveltos/overview?include=profiles&limit=1&cursor="+page0.ProfilesPage.NextCursor, "", "", "same-origin")
 	if wPage1.Code != http.StatusOK {
 		t.Fatalf("page1 = %d %s", wPage1.Code, wPage1.Body.String())
@@ -1042,15 +826,14 @@ func TestSveltosOverviewDestinationsProfilesContinuationAndResetMetadata(t *test
 	if err := json.Unmarshal(wPage1.Body.Bytes(), &page1); err != nil {
 		t.Fatal(err)
 	}
-	if page1.ProfilesPage == nil || page1.ProfilesPage.PageReset || page1.ProfilesPage.HasMore || page1.ProfilesPage.Partial {
-		t.Fatalf("page1 ProfilesPage = %+v, want pageReset=false hasMore=false partial=false", page1.ProfilesPage)
+	if page1.ProfilesPage == nil || page1.ProfilesPage.HasMore || page1.ProfilesPage.Partial {
+		t.Fatalf("page1 ProfilesPage = %+v, want hasMore=false partial=false", page1.ProfilesPage)
 	}
 	if len(page1.Profiles) != 1 || page1.Profiles[0].Name != "podinfo" {
 		t.Fatalf("page1 profiles = %+v, want [podinfo]", page1.Profiles)
 	}
 
-	// A well-formed cursor for a different filter hash resets cleanly and returns
-	// the fresh page's own non-partial metadata and revision.
+	// A cursor from a different filter hash restarts from page 0.
 	wReset := serveSveltosGet(h, "/api/sveltos/overview?include=profiles&namespaces=fleet&limit=1&cursor="+page0.ProfilesPage.NextCursor, "", "", "same-origin")
 	if wReset.Code != http.StatusOK {
 		t.Fatalf("reset = %d %s", wReset.Code, wReset.Body.String())
@@ -1059,8 +842,8 @@ func TestSveltosOverviewDestinationsProfilesContinuationAndResetMetadata(t *test
 	if err := json.Unmarshal(wReset.Body.Bytes(), &resetOv); err != nil {
 		t.Fatal(err)
 	}
-	if resetOv.ProfilesPage == nil || !resetOv.ProfilesPage.PageReset || resetOv.ProfilesPage.Partial || resetOv.ProfilesPage.Revision == "" || resetOv.ProfilesPage.Total != 2 {
-		t.Fatalf("reset ProfilesPage = %+v, want pageReset=true partial=false total=2 revision", resetOv.ProfilesPage)
+	if resetOv.ProfilesPage == nil || resetOv.ProfilesPage.Partial || resetOv.ProfilesPage.Total != 2 || len(resetOv.Profiles) != 1 || resetOv.Profiles[0].Name != "alpha" {
+		t.Fatalf("reset ProfilesPage = %+v profiles=%+v, want restart from alpha", resetOv.ProfilesPage, resetOv.Profiles)
 	}
 }
 
@@ -1144,167 +927,5 @@ func TestSveltosOverviewExplicitOutsidePinBoundedSARs(t *testing.T) {
 	}
 	if got := sarCalls.Load(); got > readscope.MaxAccessChecks {
 		t.Fatalf("POST cold SAR count = %d, want <= %d", got, readscope.MaxAccessChecks)
-	}
-}
-
-func TestSveltosAndWorkloadHealthCapAuthExpiresAtTokenReviewDeadline(t *testing.T) {
-	cp := cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterProfile", "", "podinfo", nil, map[string]any{
-		"matchingClusters": []any{
-			map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "prod-eks"},
-		},
-	})
-	csum := cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterSummary", "fleet", "podinfo-sveltos-prod-eks", map[string]any{
-		"clusterNamespace": "fleet",
-		"clusterName":      "prod-eks",
-		"clusterType":      "Sveltos",
-	}, map[string]any{
-		"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioned"}},
-	})
-	csum.SetOwnerReferences([]metav1.OwnerReference{{
-		APIVersion: sveltos.ConfigGroup + "/v1beta1",
-		Kind:       "ClusterProfile",
-		Name:       "podinfo",
-		UID:        "cp-uid",
-	}})
-	cp.SetUID("cp-uid")
-	cc := cnpgObj(sveltos.ConfigGroup+"/v1beta1", "ClusterConfiguration", "fleet", "sveltos--prod-eks", nil, map[string]any{
-		"status": map[string]any{"clusterProfileResources": []any{}},
-	})
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "fleet"},
-		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
-	}
-
-	cs := fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "fleet"}}, pod)
-	sarClient := newInMemoryK8sClient(t, func(req *http.Request) (*http.Response, error) {
-		if req.Method == http.MethodPost && strings.Contains(req.URL.Path, "subjectaccessreviews") {
-			var sar authzv1.SubjectAccessReview
-			_ = json.NewDecoder(req.Body).Decode(&sar)
-			sar.Status.Allowed = true
-			raw, _ := json.Marshal(sar)
-			return jsonHTTPResponse(http.StatusCreated, string(raw)), nil
-		}
-		return jsonHTTPResponse(http.StatusOK, `{}`), nil
-	})
-	prevClient := k8s.SetTestClient(sarClient)
-	t.Cleanup(func() { k8s.SetTestClient(prevClient) })
-	useTestResourceCache(t, cs)
-	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), sveltosOverviewTestListKinds(), cp, csum, cc)
-	if err := k8s.InitTestDynamicResourceCache(dyn, sveltosEvidenceAPIResources()); err != nil {
-		t.Fatalf("init dynamic cache: %v", err)
-	}
-	t.Cleanup(k8s.ResetTestDynamicState)
-
-	t.Setenv("RADAR_CLOUD_MODE", "true")
-	prevCred := pkgauth.CurrentCredentialMode()
-	pkgauth.SetCredentialMode(pkgauth.CredentialsUserToken)
-	t.Cleanup(func() { pkgauth.SetCredentialMode(prevCred) })
-
-	shortExp := time.Now().UTC().Add(5 * time.Second).Truncate(time.Second)
-	var reviewerExp time.Time
-	srv := New(Config{
-		AuthConfig: auth.Config{
-			Mode:         "proxy",
-			UserHeader:   "X-Forwarded-User",
-			GroupsHeader: "X-Forwarded-Groups",
-			TokenReviewer: func(context.Context, string) (*auth.User, error) {
-				return &auth.User{
-					Username:             "oidc:alice",
-					Groups:               []string{"system:authenticated"},
-					TokenReviewExpiresAt: reviewerExp,
-				}, nil
-			},
-		},
-	})
-	t.Cleanup(srv.Stop)
-	h := cloud.AuthenticatedTunnelHandler(srv.Handler())
-
-	// Seed long-lived RBAC entries (5m) while token review expires in 5s.
-	perms := &auth.UserPermissions{}
-	for _, spec := range []struct{ verb, group, res, ns string }{
-		{"list", sveltos.ConfigGroup, "clusterprofiles", ""},
-		{"list", sveltos.ConfigGroup, "profiles", ""},
-		{"list", sveltos.ConfigGroup, "clustersummaries", ""},
-		{"list", sveltos.ConfigGroup, "clusterconfigurations", ""},
-		{"list", sveltos.ConfigGroup, "clusterreports", ""},
-		{"list", sveltos.ClusterGroup, "sveltosclusters", ""},
-		{"list", sveltos.CAPIGroup, "clusters", ""},
-		{"get", "", "pods", "fleet"},
-		{"list", "", "pods", "fleet"},
-		{"list", "", "pods", ""},
-	} {
-		perms.SetCanI(spec.verb, spec.group, spec.res, spec.ns, true)
-	}
-	srv.seedUserPerms("oidc:alice", []string{"system:authenticated"}, perms)
-
-	postAsTokenUser := func(path, body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Forwarded-User", "oidc:alice")
-		req.Header.Set("X-Forwarded-Groups", "radar:owner")
-		req.Header.Set(pkgauth.UserTokenHeader, "tok-alice")
-		req.Header.Set("Sec-Fetch-Site", "same-origin")
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		return rec
-	}
-
-	joinBody := `{"namespaces":["fleet"]}`
-	appliedBody := `{"targets":[{"key":"sveltos/fleet/prod-eks","profiles":[{"kind":"ClusterProfile","name":"podinfo"}]}]}`
-	healthBody := `{"items":[{"claimId":"c1","ref":{"kind":"Pod","namespace":"fleet","name":"web"}}]}`
-
-	reviewerExp = shortExp
-	for _, tc := range []struct {
-		name string
-		path string
-		body string
-	}{
-		{"join-inventory", "/api/sveltos/join-inventory", joinBody},
-		{"applied", "/api/sveltos/applied", appliedBody},
-		{"workloads-health", "/api/workloads/health", healthBody},
-	} {
-		rec := postAsTokenUser(tc.path, tc.body)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("%s status=%d body=%s", tc.name, rec.Code, rec.Body.String())
-		}
-		var env struct {
-			AuthExpiresAt string `json:"authExpiresAt"`
-		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
-			t.Fatalf("%s json: %v", tc.name, err)
-		}
-		got, err := time.Parse(time.RFC3339, env.AuthExpiresAt)
-		if err != nil {
-			t.Fatalf("%s authExpiresAt=%q parse err: %v", tc.name, env.AuthExpiresAt, err)
-		}
-		if got.After(shortExp) {
-			t.Fatalf("%s authExpiresAt=%v exceeds token review deadline %v", tc.name, got, shortExp)
-		}
-	}
-
-	// Zero TokenReviewExpiresAt on a bearer-token user must omit authExpiresAt.
-	reviewerExp = time.Time{}
-	for _, tc := range []struct {
-		name string
-		path string
-		body string
-	}{
-		{"join-inventory", "/api/sveltos/join-inventory", joinBody},
-		{"applied", "/api/sveltos/applied", appliedBody},
-		{"workloads-health", "/api/workloads/health", healthBody},
-	} {
-		rec := postAsTokenUser(tc.path, tc.body)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("%s zero-exp status=%d body=%s", tc.name, rec.Code, rec.Body.String())
-		}
-		var env struct {
-			AuthExpiresAt string `json:"authExpiresAt"`
-		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
-			t.Fatalf("%s zero-exp json: %v", tc.name, err)
-		}
-		if env.AuthExpiresAt != "" {
-			t.Fatalf("%s zero-exp authExpiresAt=%q, want omitted", tc.name, env.AuthExpiresAt)
-		}
 	}
 }

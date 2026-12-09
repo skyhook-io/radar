@@ -421,9 +421,8 @@ func TestScopedProfileContextWithholdsHiddenAndUnreadableRegistrations(t *testin
 	if strings.Contains(string(wire), "secret-ns") || strings.Contains(string(wire), "secret-spoke") {
 		t.Fatalf("overview leaked hidden target into response: %s", wire)
 	}
-	pc := scoped.Profiles[0].ProfileContext
-	if pc == nil || !pc.Partial || pc.TotalTargets != 2 {
-		t.Fatalf("profileContext = %+v, want partial=true totalTargets=2", pc)
+	if pc := scoped.Profiles[0].ProfileContext; pc != nil {
+		t.Fatalf("profileContext = %+v, want nil when wave evidence is incomplete", pc)
 	}
 
 	// Case 2: caller can list summaries in both namespaces, but has registration
@@ -448,9 +447,8 @@ func TestScopedProfileContextWithholdsHiddenAndUnreadableRegistrations(t *testin
 	if strings.Contains(string(wireSplit), "secret-spoke") {
 		t.Fatalf("profileContext leaked registration ref from namespace without registration visibility: %s", wireSplit)
 	}
-	pcSplit := splitRegs.Profiles[0].ProfileContext
-	if pcSplit == nil || !pcSplit.Partial || len(pcSplit.RolloutHaltedBy) != 0 {
-		t.Fatalf("splitRegs profileContext = %+v, want partial=true and empty RolloutHaltedBy", pcSplit)
+	if pcSplit := splitRegs.Profiles[0].ProfileContext; pcSplit != nil {
+		t.Fatalf("splitRegs profileContext = %+v, want nil when wave holder registration is unreadable", pcSplit)
 	}
 }
 
@@ -468,9 +466,7 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 
 	baseIn := JoinInventoryInput{
 		Context:             "cl_mgmt_us",
-		SessionGen:          "g42",
-		AuthDigest:          "auth-a",
-		AuthExpiresAt:       "2026-12-09T03:00:00Z",
+		InputDigest:         "in-1",
 		ClusterProfiles:     cps,
 		Profiles:            profs,
 		Summaries:           sumsAll,
@@ -488,20 +484,14 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildJoinInventory(page1): %v", err)
 	}
-	if page1.StreamReset {
-		t.Fatalf("page1 should not reset: %+v", page1)
-	}
-	if len(page1.Relations) != 3 || !page1.HasMore || page1.NextCursor == "" || page1.OrderRevision == "" {
-		t.Fatalf("page1 paging = len=%d hasMore=%v next=%q rev=%q", len(page1.Relations), page1.HasMore, page1.NextCursor, page1.OrderRevision)
+	if len(page1.Relations) != 3 || !page1.HasMore || page1.NextCursor == "" {
+		t.Fatalf("page1 paging = len=%d hasMore=%v next=%q", len(page1.Relations), page1.HasMore, page1.NextCursor)
 	}
 
 	// Cursor from another route is rejected as ErrInvalidCursor.
 	wrongRoute := EncodePageCursor(PageCursor{
-		Route:      CursorRouteOverviewProfiles,
-		SessionGen: "g42",
-		AuthDigest: "auth-a",
-		Revision:   page1.OrderRevision,
-		NextIndex:  1,
+		Route:   CursorRouteOverviewProfiles,
+		LastKey: "k1",
 	})
 	badRouteIn := baseIn
 	badRouteIn.Cursor = wrongRoute
@@ -518,9 +508,6 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 		pg, err := BuildJoinInventory(nextIn)
 		if err != nil {
 			t.Fatalf("BuildJoinInventory(next): %v", err)
-		}
-		if pg.StreamReset {
-			t.Fatalf("unexpected streamReset while draining stable snapshot: %+v", pg)
 		}
 		allRels = append(allRels, pg.Relations...)
 		cursor = pg.NextCursor
@@ -543,7 +530,7 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 		t.Fatalf("memberships = active:%d cleanup:%d removal_preview:%d, want 8/1/1", seenActive, seenCleanup, seenRemoval)
 	}
 
-	// Unverified coverage when summary namespace is not readable changes orderRevision.
+	// Unverified coverage when summary namespace is not readable.
 	unverifiedIn := baseIn
 	unverifiedIn.SummariesRead = testNamespaceScope("other-ns")
 	unverifiedIn.Limit = 20
@@ -551,42 +538,27 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildJoinInventory(unverified): %v", err)
 	}
-	if unverifiedPage.OrderRevision == page1.OrderRevision {
-		t.Fatal("orderRevision must change when relation coverage transitions from verified to unverified")
-	}
 	for _, r := range unverifiedPage.Relations {
 		if r.Coverage.Status != JoinCoverageUnverified {
 			t.Fatalf("expected unverified relation when summariesRead misses namespace, got %+v", r)
 		}
 	}
 
-	// Reset on SessionGen change -> connection_changed
-	connResetIn := baseIn
-	connResetIn.Cursor = page1.NextCursor
-	connResetIn.SessionGen = "g43"
-	connReset, err := BuildJoinInventory(connResetIn)
+	// Changed query inputDigest restarts cleanly from page 0.
+	changedInput := baseIn
+	changedInput.Cursor = page1.NextCursor
+	changedInput.InputDigest = "in-2"
+	restarted, err := BuildJoinInventory(changedInput)
 	if err != nil {
-		t.Fatalf("BuildJoinInventory(connReset): %v", err)
+		t.Fatalf("BuildJoinInventory(changedInput): %v", err)
 	}
-	if !connReset.StreamReset || connReset.ResetReason != JoinResetConnectionChanged {
-		t.Fatalf("connection change reset = %+v", connReset)
+	if len(restarted.Relations) != 3 || restarted.Relations[0] != page1.Relations[0] {
+		t.Fatalf("changed inputDigest did not restart from page 0: got %+v", restarted.Relations)
 	}
 
-	// Reset on AuthDigest change -> auth_changed
-	authResetIn := baseIn
-	authResetIn.Cursor = page1.NextCursor
-	authResetIn.AuthDigest = "auth-b"
-	authReset, err := BuildJoinInventory(authResetIn)
-	if err != nil {
-		t.Fatalf("BuildJoinInventory(authReset): %v", err)
-	}
-	if !authReset.StreamReset || authReset.ResetReason != JoinResetAuthChanged {
-		t.Fatalf("auth change reset = %+v", authReset)
-	}
-
-	// Reset on OrderRevision change (new target matched) -> revision_changed
-	revResetIn := baseIn
-	revResetIn.Cursor = page1.NextCursor
+	// Adding a new profile mid-scan continues forward past LastKey without stalling.
+	churnIn := baseIn
+	churnIn.Cursor = page1.NextCursor
 	extraCP := makeTestUnstructured(testConfigAPIVersion, "ClusterProfile", "", "zz-extra", nil,
 		map[string]any{"syncMode": "Continuous"},
 		map[string]any{"matchingClusters": []any{
@@ -594,13 +566,13 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 		}},
 	)
 	extraCP.SetUID("cp-extra")
-	revResetIn.ClusterProfiles = append(append([]*unstructured.Unstructured(nil), cps...), extraCP)
-	revReset, err := BuildJoinInventory(revResetIn)
+	churnIn.ClusterProfiles = append(append([]*unstructured.Unstructured(nil), cps...), extraCP)
+	churnPage, err := BuildJoinInventory(churnIn)
 	if err != nil {
-		t.Fatalf("BuildJoinInventory(revReset): %v", err)
+		t.Fatalf("BuildJoinInventory(churn): %v", err)
 	}
-	if !revReset.StreamReset || revReset.ResetReason != JoinResetRevisionChanged {
-		t.Fatalf("revision change reset = %+v", revReset)
+	if len(churnPage.Relations) == 0 || churnPage.Relations[0] == page1.Relations[0] {
+		t.Fatalf("churn continuation did not advance past page1: %+v", churnPage.Relations)
 	}
 
 	// Byte budget forces page split even with a large Limit.
@@ -646,8 +618,6 @@ func TestJoinAndDetailHonorRecordedUIDAndConcurrentCleanup(t *testing.T) {
 
 	inv, err := BuildJoinInventory(JoinInventoryInput{
 		Context:             "mgmt",
-		SessionGen:          "g1",
-		AuthDigest:          "ad1",
 		ClusterProfiles:     []*unstructured.Unstructured{cp},
 		Summaries:           []*unstructured.Unstructured{deletingSum},
 		SveltosClusters:     []*unstructured.Unstructured{liveB},
@@ -716,8 +686,6 @@ func TestOverviewContiguousRegistrationPrefixAndOversizedRow(t *testing.T) {
 	// forcing B and C onto page 2, and drain both pages without skipping/repeating.
 	in := OverviewInput{
 		Context:              "mgmt",
-		SessionGen:           "g1",
-		AuthDigest:           "ad1",
 		Installed:            true,
 		IncludeProfiles:      true,
 		IncludeRegistrations: true,
@@ -788,14 +756,13 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndContinuation(t *tes
 	cleanupSum.SetDeletionTimestamp(testNowTime())
 	sums = append(sums, cleanupSum)
 
-	// 1. Cursor paging + pageReset on authDigest change
+	// 1. Cursor paging + pageReset on profile UID replacement
 	p1, err := BuildProfileDetail(ProfileDetailInput{
 		Context:       "mgmt",
 		Profile:       cp,
 		Summaries:     sums,
 		SummariesRead: testCompleteScope(),
 		Limit:         2,
-		AuthDigest:    "auth-1",
 	})
 	if err != nil {
 		t.Fatalf("BuildProfileDetail(p1): %v", err)
@@ -811,7 +778,6 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndContinuation(t *tes
 		SummariesRead: testCompleteScope(),
 		Limit:         2,
 		Cursor:        p1.Targets.NextCursor,
-		AuthDigest:    "auth-1",
 	})
 	if err != nil {
 		t.Fatalf("BuildProfileDetail(p2): %v", err)
@@ -820,14 +786,15 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndContinuation(t *tes
 		t.Fatalf("p2 targets = %+v", p2.Targets)
 	}
 
+	cpReplaced := cp.DeepCopy()
+	cpReplaced.SetUID("uid-2")
 	pReset, err := BuildProfileDetail(ProfileDetailInput{
 		Context:       "mgmt",
-		Profile:       cp,
+		Profile:       cpReplaced,
 		Summaries:     sums,
 		SummariesRead: testCompleteScope(),
 		Limit:         2,
 		Cursor:        p1.Targets.NextCursor,
-		AuthDigest:    "auth-2",
 	})
 	if err != nil {
 		t.Fatalf("BuildProfileDetail(pReset): %v", err)
@@ -941,11 +908,11 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndContinuation(t *tes
 	if err != nil {
 		t.Fatalf("BuildProfileDetail(capPage1): %v", err)
 	}
-	if len(capPage1.Cleanup) != MaxInlineCleanupRecords || !capPage1.CleanupTruncated || capPage1.CleanupTotal != 205 || capPage1.CleanupCursor == "" || capPage1.CleanupPageReset {
-		t.Fatalf("cleanup cap page1 = len=%d total=%d trunc=%v next=%q reset=%v", len(capPage1.Cleanup), capPage1.CleanupTotal, capPage1.CleanupTruncated, capPage1.CleanupCursor, capPage1.CleanupPageReset)
+	if len(capPage1.Cleanup) != MaxInlineCleanupRecords || !capPage1.CleanupTruncated || capPage1.CleanupTotal != 205 || capPage1.CleanupCursor == "" {
+		t.Fatalf("cleanup cap page1 = len=%d total=%d trunc=%v next=%q", len(capPage1.Cleanup), capPage1.CleanupTotal, capPage1.CleanupTruncated, capPage1.CleanupCursor)
 	}
-	if len(capPage1.RemovalPreviews) != 50 || !capPage1.RemovalPreviewsTruncated || capPage1.RemovalPreviewsTotal != 60 || capPage1.RemovalPreviewsCursor == "" || capPage1.RemovalPreviewsPageReset {
-		t.Fatalf("removal previews page1 = len=%d total=%d trunc=%v next=%q reset=%v", len(capPage1.RemovalPreviews), capPage1.RemovalPreviewsTotal, capPage1.RemovalPreviewsTruncated, capPage1.RemovalPreviewsCursor, capPage1.RemovalPreviewsPageReset)
+	if len(capPage1.RemovalPreviews) != 50 || !capPage1.RemovalPreviewsTruncated || capPage1.RemovalPreviewsTotal != 60 || capPage1.RemovalPreviewsCursor == "" {
+		t.Fatalf("removal previews page1 = len=%d total=%d trunc=%v next=%q", len(capPage1.RemovalPreviews), capPage1.RemovalPreviewsTotal, capPage1.RemovalPreviewsTruncated, capPage1.RemovalPreviewsCursor)
 	}
 
 	capPage2, err := BuildProfileDetail(ProfileDetailInput{
@@ -960,15 +927,15 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndContinuation(t *tes
 	if err != nil {
 		t.Fatalf("BuildProfileDetail(capPage2): %v", err)
 	}
-	if len(capPage2.Cleanup) != 5 || capPage2.CleanupTruncated || capPage2.CleanupCursor != "" || capPage2.CleanupPageReset {
-		t.Fatalf("cleanup cap page2 = len=%d trunc=%v next=%q reset=%v", len(capPage2.Cleanup), capPage2.CleanupTruncated, capPage2.CleanupCursor, capPage2.CleanupPageReset)
+	if len(capPage2.Cleanup) != 5 || capPage2.CleanupTruncated || capPage2.CleanupCursor != "" {
+		t.Fatalf("cleanup cap page2 = len=%d trunc=%v next=%q", len(capPage2.Cleanup), capPage2.CleanupTruncated, capPage2.CleanupCursor)
 	}
-	if len(capPage2.RemovalPreviews) != 10 || capPage2.RemovalPreviewsTruncated || capPage2.RemovalPreviewsCursor != "" || capPage2.RemovalPreviewsPageReset {
-		t.Fatalf("removal previews page2 = len=%d trunc=%v next=%q reset=%v", len(capPage2.RemovalPreviews), capPage2.RemovalPreviewsTruncated, capPage2.RemovalPreviewsCursor, capPage2.RemovalPreviewsPageReset)
+	if len(capPage2.RemovalPreviews) != 10 || capPage2.RemovalPreviewsTruncated || capPage2.RemovalPreviewsCursor != "" {
+		t.Fatalf("removal previews page2 = len=%d trunc=%v next=%q", len(capPage2.RemovalPreviews), capPage2.RemovalPreviewsTruncated, capPage2.RemovalPreviewsCursor)
 	}
 
-	// Changing cleanup/removal ordering triggers explicit CleanupPageReset / RemovalPreviewsPageReset.
-	resetPage, err := BuildProfileDetail(ProfileDetailInput{
+	// Continuation seeks forward past LastKey even when earlier items are removed.
+	churnPage, err := BuildProfileDetail(ProfileDetailInput{
 		Context:               "mgmt",
 		Profile:               cpMany,
 		Summaries:             manySums[1 : len(manySums)-1],
@@ -978,9 +945,9 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndContinuation(t *tes
 		RemovalPreviewsLimit:  50,
 	})
 	if err != nil {
-		t.Fatalf("BuildProfileDetail(resetPage): %v", err)
+		t.Fatalf("BuildProfileDetail(churnPage): %v", err)
 	}
-	if !resetPage.CleanupPageReset || !resetPage.RemovalPreviewsPageReset {
-		t.Fatalf("expected explicit reset signals when ordering changes: cleanupReset=%v removalReset=%v", resetPage.CleanupPageReset, resetPage.RemovalPreviewsPageReset)
+	if len(churnPage.Cleanup) != 5 || len(churnPage.RemovalPreviews) != 9 {
+		t.Fatalf("expected stable seek continuation after churn: cleanup=%d removal=%d", len(churnPage.Cleanup), len(churnPage.RemovalPreviews))
 	}
 }

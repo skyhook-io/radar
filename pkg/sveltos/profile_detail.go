@@ -62,8 +62,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		needle := strings.ToLower(strings.TrimSpace(in.Query))
 		candidates, total, truncated := selectExplainCandidates(in.Profile, in.SveltosClusters, in.CAPIClusters, combineNamespaceFilters(in.TargetNamespaceAllowed, in.DisplayNamespaceAllowed), needle, limit)
 		detail := ProfileDetail{
-			Context:           ctx,
-			ExpectedSatisfied: in.ExpectedSatisfied,
+			Context: ctx,
 			ProfileOverview: ProfileOverview{
 				Kind:      in.Profile.GetKind(),
 				Namespace: in.Profile.GetNamespace(),
@@ -429,7 +428,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 			}
 		}
 		var planTrunc bool
-		planOverview, planTrunc = groupPlansRedacted(planItems, remainingDiffBudget, planRedact)
+		planOverview, planTrunc = groupPlansByOutline(planItems)
 		if planTrunc {
 			evidenceTruncated = true
 		}
@@ -482,11 +481,6 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 
 	profileUID := string(in.Profile.GetUID())
 	filterHash := shortDigestHex(in.FilterHash, needle, string(in.StateFilter))
-	orderParts := make([]string, len(filtered))
-	for i, t := range filtered {
-		orderParts[i] = TargetAPIKey(t.Ref) + ":" + t.Ref.UID
-	}
-	orderHash := shortDigestHex(orderParts...)
 
 	start := 0
 	pageReset := false
@@ -495,75 +489,44 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		if err != nil {
 			return ProfileDetail{}, err
 		}
-		if cur.UID != profileUID || cur.FilterHash != filterHash ||
-			cur.AuthDigest != in.AuthDigest || cur.Revision != orderHash ||
-			cur.NextIndex > len(filtered) {
+		if cur.UID != profileUID {
 			pageReset = true
-			start = 0
-		} else {
-			start = cur.NextIndex
+		} else if cur.FilterHash == filterHash {
+			start = seekAfterKey(filtered, cur.LastKey, targetDetailSeekKey)
 		}
 	}
 
 	targetsTotal := len(filtered)
 	regular := filtered[start:min(start+limit, targetsTotal)]
 
-	// Resolve cleanup continuation cursor with explicit reset semantics.
 	cleanupLimit := in.CleanupLimit
 	if cleanupLimit <= 0 || cleanupLimit > MaxInlineCleanupRecords {
 		cleanupLimit = MaxInlineCleanupRecords
 	}
 	cleanupStart := 0
-	cleanupPageReset := false
-	cleanupOrderParts := make([]string, len(d.Cleanup))
-	for i, c := range d.Cleanup {
-		cleanupOrderParts[i] = TargetAPIKey(c.Ref) + ":" + c.SummaryRef.UID
-	}
-	cleanupOrderHash := shortDigestHex(cleanupOrderParts...)
 	if in.CleanupCursor != "" {
 		cur, err := DecodePageCursor(in.CleanupCursor, CursorRouteProfileCleanup)
 		if err != nil {
 			return ProfileDetail{}, err
 		}
-		if cur.UID != profileUID || cur.FilterHash != in.FilterHash ||
-			cur.AuthDigest != in.AuthDigest || cur.Revision != cleanupOrderHash ||
-			cur.NextIndex > len(d.Cleanup) {
-			cleanupPageReset = true
-			cleanupStart = 0
-		} else {
-			cleanupStart = cur.NextIndex
+		if cur.UID == profileUID && cur.FilterHash == in.FilterHash {
+			cleanupStart = seekAfterKey(d.Cleanup, cur.LastKey, cleanupSeekKey)
 		}
 	}
 	cleanupWindow := d.Cleanup[cleanupStart:min(cleanupStart+cleanupLimit, len(d.Cleanup))]
 
-	// Resolve removal previews continuation cursor with explicit reset semantics.
 	removalLimit := in.RemovalPreviewsLimit
 	if removalLimit <= 0 || removalLimit > MaxInlineCleanupRecords {
 		removalLimit = MaxInlineCleanupRecords
 	}
 	removalStart := 0
-	removalPageReset := false
-	removalOrderParts := make([]string, len(removalPreviews))
-	for i, rp := range removalPreviews {
-		uid := rp.Ref.UID
-		if uid == "" && rp.SummaryRef != nil {
-			uid = rp.SummaryRef.UID
-		}
-		removalOrderParts[i] = TargetAPIKey(rp.Ref) + ":" + uid
-	}
-	removalOrderHash := shortDigestHex(removalOrderParts...)
 	if in.RemovalPreviewsCursor != "" {
 		cur, err := DecodePageCursor(in.RemovalPreviewsCursor, CursorRouteProfileRemovalPreviews)
 		if err != nil {
 			return ProfileDetail{}, err
 		}
-		if cur.UID != profileUID || cur.FilterHash != in.FilterHash ||
-			cur.AuthDigest != in.AuthDigest || cur.Revision != removalOrderHash ||
-			cur.NextIndex > len(removalPreviews) {
-			removalPageReset = true
-			removalStart = 0
-		} else {
-			removalStart = cur.NextIndex
+		if cur.UID == profileUID && cur.FilterHash == in.FilterHash {
+			removalStart = seekAfterKey(removalPreviews, cur.LastKey, targetDetailSeekKey)
 		}
 	}
 	removalWindow := removalPreviews[removalStart:min(removalStart+removalLimit, len(removalPreviews))]
@@ -673,7 +636,6 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 	detail := ProfileDetail{
 		Context:                ctx,
 		ProfileOverview:        overview,
-		ExpectedSatisfied:      in.ExpectedSatisfied,
 		StateCounts:            d.Counts,
 		HasClusterPausedTarget: d.HasClusterPausedTarget,
 		HasNonRetriableFailure: d.HasNonRetriableFailure,
@@ -691,9 +653,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		SelectedTarget:             selectedTarget,
 		Cleanup:                    []CleanupRecord{},
 		CleanupTotal:               len(d.Cleanup),
-		CleanupPageReset:           cleanupPageReset,
 		RemovalPreviewsTotal:       len(removalPreviews),
-		RemovalPreviewsPageReset:   removalPageReset,
 		PlanOverview:               planOverview,
 		PlanOverviewTotal:          len(planOverview),
 		PlanUnavailableCount:       planUnavailableCount,
@@ -706,34 +666,28 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		Coverage:                   coverage,
 	}
 
-	nextCursorFn := func(nextIdx int) string {
+	nextCursorFn := func(lastKey string) string {
 		return EncodePageCursor(PageCursor{
 			Route:      CursorRouteProfileTargets,
 			UID:        profileUID,
 			FilterHash: filterHash,
-			AuthDigest: in.AuthDigest,
-			Revision:   orderHash,
-			NextIndex:  nextIdx,
+			LastKey:    lastKey,
 		})
 	}
-	cleanupCursorFn := func(nextIdx int) string {
+	cleanupCursorFn := func(lastKey string) string {
 		return EncodePageCursor(PageCursor{
 			Route:      CursorRouteProfileCleanup,
 			UID:        profileUID,
 			FilterHash: in.FilterHash,
-			AuthDigest: in.AuthDigest,
-			Revision:   cleanupOrderHash,
-			NextIndex:  nextIdx,
+			LastKey:    lastKey,
 		})
 	}
-	removalCursorFn := func(nextIdx int) string {
+	removalCursorFn := func(lastKey string) string {
 		return EncodePageCursor(PageCursor{
 			Route:      CursorRouteProfileRemovalPreviews,
 			UID:        profileUID,
 			FilterHash: in.FilterHash,
-			AuthDigest: in.AuthDigest,
-			Revision:   removalOrderHash,
-			NextIndex:  nextIdx,
+			LastKey:    lastKey,
 		})
 	}
 
@@ -1002,19 +956,27 @@ func boundSelectedTarget(st SelectedTarget, maxBytes int) SelectedTarget {
 	return out
 }
 
+func targetDetailSeekKey(t TargetDetail) string {
+	return fmt.Sprintf("%02d\x00%s\x00%s\x00%s", StateRank(t.State), t.Ref.Namespace, t.Ref.Name, t.Ref.Kind)
+}
+
+func cleanupSeekKey(c CleanupRecord) string {
+	return c.Ref.Namespace + "\x00" + c.Ref.Name + "\x00" + c.Ref.Kind + "\x00" + c.SummaryRef.Name
+}
+
 func packProfileDetail(
 	detail *ProfileDetail,
 	regular []TargetDetail,
 	start, targetsTotal int,
-	nextCursorFn func(int) string,
+	nextCursorFn func(string) string,
 	cleanupWindow []CleanupRecord,
 	cleanupStart, cleanupTotal int,
 	explicitCleanupPage bool,
-	cleanupCursorFn func(int) string,
+	cleanupCursorFn func(string) string,
 	removalWindow []TargetDetail,
 	removalStart, removalTotal int,
 	explicitRemovalPage bool,
-	removalCursorFn func(int) string,
+	removalCursorFn func(string) string,
 	selectedTarget *SelectedTarget,
 	budget int,
 ) error {
@@ -1036,33 +998,20 @@ func packProfileDetail(
 	}
 	minRequired := minFirstRow + minSelRow + minCleanupRow + minRemovalRow
 
-	sampleNextCursor := nextCursorFn(targetsTotal)
-	sampleCleanupCursor := cleanupCursorFn(cleanupTotal)
-	sampleRemovalCursor := removalCursorFn(removalTotal)
+	sampleNextCursor := nextCursorFn(longestSeekKey(regular, targetDetailSeekKey))
+	sampleCleanupCursor := cleanupCursorFn(longestSeekKey(cleanupWindow, cleanupSeekKey))
+	sampleRemovalCursor := removalCursorFn(longestSeekKey(removalWindow, targetDetailSeekKey))
 	used := probeEnvelopeSize(*detail, start, targetsTotal, cleanupTotal, removalTotal, sampleNextCursor, sampleCleanupCursor, sampleRemovalCursor)
 
 	if used+minRequired > budget && len(detail.PlanOverview) > 0 {
 		for i := range detail.PlanOverview {
-			for j := range detail.PlanOverview[i].Entries {
-				if detail.PlanOverview[i].Entries[j].Diff != "" {
-					detail.PlanOverview[i].Entries[j].Diff = ""
-					detail.PlanOverview[i].Entries[j].DiffTruncated = true
-					detail.PlanOverview[i].Truncated = true
-					detail.EvidenceTruncated = true
-				}
+			if len(detail.PlanOverview[i].Entries) > 0 {
+				detail.PlanOverview[i].Entries = nil
+				detail.PlanOverview[i].Truncated = true
+				detail.EvidenceTruncated = true
 			}
 		}
 		used = probeEnvelopeSize(*detail, start, targetsTotal, cleanupTotal, removalTotal, sampleNextCursor, sampleCleanupCursor, sampleRemovalCursor)
-		if used+minRequired > budget {
-			for i := range detail.PlanOverview {
-				if len(detail.PlanOverview[i].Entries) > 0 {
-					detail.PlanOverview[i].Entries = nil
-					detail.PlanOverview[i].Truncated = true
-					detail.EvidenceTruncated = true
-				}
-			}
-			used = probeEnvelopeSize(*detail, start, targetsTotal, cleanupTotal, removalTotal, sampleNextCursor, sampleCleanupCursor, sampleRemovalCursor)
-		}
 		if used+minRequired > budget {
 			for i := range detail.PlanOverview {
 				if len(detail.PlanOverview[i].Targets) > 0 {
@@ -1165,6 +1114,9 @@ func packProfileDetail(
 		if used+delta+tailReserve > budget {
 			if len(packedTargets) == 0 {
 				bounded := boundTargetDetail(t, max(0, budget-used-tailReserve))
+				if (bounded.Plan != nil && bounded.Plan.Truncated) || (bounded.Applied != nil && bounded.Applied.Truncated) {
+					detail.EvidenceTruncated = true
+				}
 				packedTargets = append(packedTargets, bounded)
 				used += jsonLen(bounded)
 			}
@@ -1174,9 +1126,9 @@ func packProfileDetail(
 		used += delta
 	}
 	detail.Targets.Items = packedTargets
-	if next := start + len(packedTargets); next < targetsTotal {
+	if next := start + len(packedTargets); next < targetsTotal && len(packedTargets) > 0 {
 		detail.Targets.HasMore = true
-		detail.Targets.NextCursor = nextCursorFn(next)
+		detail.Targets.NextCursor = nextCursorFn(targetDetailSeekKey(packedTargets[len(packedTargets)-1]))
 	}
 
 	if selectedTarget != nil {
@@ -1209,9 +1161,9 @@ func packProfileDetail(
 		return ErrDetailTooLarge
 	}
 	detail.Cleanup = packedCleanup
-	if nextCleanup := cleanupStart + len(packedCleanup); nextCleanup < cleanupTotal {
+	if nextCleanup := cleanupStart + len(packedCleanup); nextCleanup < cleanupTotal && len(packedCleanup) > 0 {
 		detail.CleanupTruncated = true
-		detail.CleanupCursor = cleanupCursorFn(nextCleanup)
+		detail.CleanupCursor = cleanupCursorFn(cleanupSeekKey(packedCleanup[len(packedCleanup)-1]))
 	}
 
 	if len(removalWindow) > 0 {
@@ -1239,9 +1191,9 @@ func packProfileDetail(
 			return ErrDetailTooLarge
 		}
 		detail.RemovalPreviews = packedRemovals
-		if nextRemoval := removalStart + len(packedRemovals); nextRemoval < removalTotal {
+		if nextRemoval := removalStart + len(packedRemovals); nextRemoval < removalTotal && len(packedRemovals) > 0 {
 			detail.RemovalPreviewsTruncated = true
-			detail.RemovalPreviewsCursor = removalCursorFn(nextRemoval)
+			detail.RemovalPreviewsCursor = removalCursorFn(targetDetailSeekKey(packedRemovals[len(packedRemovals)-1]))
 		}
 	}
 	return nil

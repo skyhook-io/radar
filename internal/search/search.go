@@ -724,12 +724,19 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 			}
 			matchObject := u
 			hitObject := u
-			if isReportObj && (len(q.Tokens) > 0 || opts.Filter != nil || opts.Include != IncludeNone || opts.SummaryBuilder != nil) {
-				matchObject = projectReportObj()
-				if matchObject == nil {
-					continue
+			explicitReportQuery := isReportObj && len(q.KindFilter) > 0
+			if isReportObj {
+				if explicitReportQuery {
+					if len(q.Tokens) > 0 || opts.Filter != nil || opts.Include != IncludeNone || opts.SummaryBuilder != nil {
+						matchObject = projectReportObj()
+						if matchObject == nil {
+							continue
+						}
+						hitObject = matchObject
+					}
+				} else if len(q.Tokens) > 0 || opts.Filter != nil {
+					matchObject = k8score.ProjectSveltosReportStructureCopy(u)
 				}
-				hitObject = matchObject
 			}
 			if gvr.Group == kagent.Group && (len(q.Tokens) > 0 || opts.Filter != nil) {
 				matchObject = u.DeepCopy()
@@ -761,6 +768,12 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 					continue
 				}
 				if !ok {
+					continue
+				}
+			}
+			if isReportObj && !explicitReportQuery && (opts.Include != IncludeNone || opts.SummaryBuilder != nil) {
+				hitObject = projectReportObj()
+				if hitObject == nil {
 					continue
 				}
 			}

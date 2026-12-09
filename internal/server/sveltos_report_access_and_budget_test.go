@@ -1033,35 +1033,32 @@ func TestSSEBroadcasterSveltosFanoutIsolationAndCachedFastPath(t *testing.T) {
 	b := NewSSEBroadcaster()
 	t.Cleanup(b.Stop)
 
-	gate := make(chan struct{})
-	var exactSARCalls atomic.Int32
-
-	chExact := make(chan SSEEvent, 4)
+	var coldSARCalls atomic.Int32
+	chCold := make(chan SSEEvent, 4)
 	chSummary := make(chan SSEEvent, 4)
 	chDenied := make(chan SSEEvent, 4)
 	chArgo := make(chan SSEEvent, 4)
 
 	b.mu.Lock()
-	b.clients[chExact] = ClientInfo{
+	b.clients[chCold] = ClientInfo{
 		Namespaces: []string{"fleet"},
 		Authorize: func(group, resource, namespace, verb string) bool {
-			if group == sveltos.ConfigGroup && resource == "clusterreports" {
-				exactSARCalls.Add(1)
-				<-gate // simulate slow apiserver SAR
-				return true
-			}
-			return false
+			coldSARCalls.Add(1)
+			return true
 		},
+		AuthorizeCached: func(_, _, _, _ string) (bool, bool) { return false, false },
 	}
 	b.clients[chSummary] = ClientInfo{
 		Namespaces: []string{"fleet"},
-		Authorize: func(group, resource, namespace, verb string) bool {
-			return group == sveltos.ConfigGroup && resource == "clusterreports" && namespace == "fleet"
+		Authorize:  func(_, _, _, _ string) bool { return false },
+		AuthorizeCached: func(group, resource, namespace, verb string) (bool, bool) {
+			return group == sveltos.ConfigGroup && resource == "clusterreports" && namespace == "fleet", true
 		},
 	}
 	b.clients[chDenied] = ClientInfo{
-		Namespaces: []string{"fleet"},
-		Authorize:  func(_, _, _, _ string) bool { return false },
+		Namespaces:      []string{"fleet"},
+		Authorize:       func(_, _, _, _ string) bool { return false },
+		AuthorizeCached: func(_, _, _, _ string) (bool, bool) { return false, true },
 	}
 	b.clients[chArgo] = ClientInfo{
 		Namespaces: []string{"argocd"},
@@ -1090,11 +1087,20 @@ func TestSSEBroadcasterSveltosFanoutIsolationAndCachedFastPath(t *testing.T) {
 		Diff:      &k8s.DiffInfo{Summary: "spec.source.targetRevision: v1 -> v2"},
 	}, "argoproj.io")
 
-	// Broadcast ClusterReport, then immediately broadcast Argo Application while exact client is blocked on gate.
 	b.broadcastResourceChange(SSEEvent{Event: "k8s_event", Data: reportEventData}, "fleet", sveltos.ConfigGroup, "clusterreports", "ClusterReport")
 	b.broadcastResourceChange(SSEEvent{Event: "k8s_event", Data: argoEventData}, "argocd", "argoproj.io", "applications", "Application")
 
-	// Argo client must receive its frame WITH diff immediately without waiting for exact client's slow SAR.
+	// Cold client must not trigger an inline SAR or receive the frame.
+	if coldSARCalls.Load() != 0 {
+		t.Fatalf("cold report client triggered %d inline SAR calls, want 0", coldSARCalls.Load())
+	}
+	select {
+	case ev := <-chCold:
+		t.Fatalf("cold client received unexpected frame: %+v", ev)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Argo client receives its frame WITH diff.
 	select {
 	case ev := <-chArgo:
 		raw, _ := json.Marshal(ev.Data)
@@ -1102,10 +1108,10 @@ func TestSSEBroadcasterSveltosFanoutIsolationAndCachedFastPath(t *testing.T) {
 			t.Fatalf("Argo SSE frame lost diff: %s", raw)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("Argo client was blocked by slow Sveltos ClusterReport SAR")
+		t.Fatal("Argo client missed frame")
 	}
 
-	// Summary-only client must receive text-free ClusterReport frame immediately without waiting for exact client.
+	// Cached summary-only client receives text-free ClusterReport frame immediately.
 	select {
 	case ev := <-chSummary:
 		raw, _ := json.Marshal(ev.Data)
@@ -1113,29 +1119,17 @@ func TestSSEBroadcasterSveltosFanoutIsolationAndCachedFastPath(t *testing.T) {
 			t.Fatalf("ClusterReport SSE frame leaked diff: %s", raw)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("summary-only client was blocked by slow exact client SAR")
+		t.Fatal("cached summary-only client missed ClusterReport frame")
 	}
 
-	// Unblock exact client and verify it receives the text-free ClusterReport frame.
-	close(gate)
-	select {
-	case ev := <-chExact:
-		raw, _ := json.Marshal(ev.Data)
-		if strings.Contains(string(raw), `"diff"`) {
-			t.Fatalf("exact client ClusterReport frame leaked diff: %s", raw)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("exact client did not receive ClusterReport frame after gate opened")
-	}
-
-	// Denied client must receive nothing.
+	// Denied client receives nothing.
 	select {
 	case ev := <-chDenied:
 		t.Fatalf("denied client received unexpected frame: %+v", ev)
 	case <-time.After(50 * time.Millisecond):
 	}
 
-	// Cached grant fast path: newSSEChangeAuthorizer must reuse cached permCache grants with 0 fresh SARs.
+	// Cached grant fast path: newSSEClientAuthorizer reuses cached permCache grants with 0 fresh SARs.
 	t.Cleanup(k8s.SnapshotTestConnection())
 	var freshSARs atomic.Int32
 	sarClient := newInMemoryK8sClient(t, func(req *http.Request) (*http.Response, error) {
@@ -1150,9 +1144,9 @@ func TestSSEBroadcasterSveltosFanoutIsolationAndCachedFastPath(t *testing.T) {
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}}
 	perms.SetCanI("list", sveltos.ConfigGroup, "clustersummaries", "fleet", true)
 	srv.seedUserPerms("warm-sse-viewer", nil, perms)
-	authz := srv.newSSEChangeAuthorizer(context.Background(), &auth.User{Username: "warm-sse-viewer"})
-	if !authz(sveltos.ConfigGroup, "clusterreports", "fleet", "list") {
-		t.Fatal("warm cached clustersummaries grant must authorize ClusterReport SSE frame")
+	authz := srv.newSSEClientAuthorizer(context.Background(), &auth.User{Username: "warm-sse-viewer"})
+	if allowed, hit := authz.AuthorizeCached(sveltos.ConfigGroup, "clusterreports", "fleet", "list"); !hit || !allowed {
+		t.Fatalf("warm cached clustersummaries grant got (%v, %v), want (true, true)", allowed, hit)
 	}
 	if freshSARs.Load() != 0 {
 		t.Fatalf("warm cached grant issued %d fresh SARs, want 0", freshSARs.Load())

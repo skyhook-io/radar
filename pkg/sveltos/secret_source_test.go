@@ -450,8 +450,8 @@ func TestReadPlanWithOptions_SecretSourceWithholdingAndHashEquivalence(t *testin
 	if planA.Detail != PlanDetailFull || !slices.Contains(planA.WithheldReasons, WithheldSecretSourceProfile) || planA.EntriesExcludedNoAction != 1 {
 		t.Fatalf("planA = %+v, want detail=full WithheldReasons including secret_source_profile and 1 excluded No Action", planA)
 	}
-	if planA.Hash != planB.Hash {
-		t.Fatalf("secret-source withheld plans with differing diffs/messages must share identical hash: %s != %s", planA.Hash, planB.Hash)
+	if planOutlineKey(planA) != planOutlineKey(planB) {
+		t.Fatalf("secret-source withheld plans with differing diffs/messages must share identical outline key")
 	}
 	for _, e := range planA.Entries {
 		if e.Diff != "" || e.Note != "" {
@@ -473,12 +473,5 @@ func TestReadPlanWithOptions_SecretSourceWithholdingAndHashEquivalence(t *testin
 		default:
 			t.Errorf("unexpected entry in planA: %+v", e)
 		}
-	}
-
-	// Full reader (WithholdSecretSource=false) distinguishes differing diffs.
-	fullA := ReadPlanWithOptions(prof, repA, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
-	fullB := ReadPlanWithOptions(prof, repB, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
-	if fullA.Hash == fullB.Hash {
-		t.Fatalf("full reader should see distinct hashes for differing diffs")
 	}
 }

@@ -158,21 +158,6 @@ func diffSveltosClusterReport(oldObj, newObj any) ([]FieldChange, []string) {
 	return d.changes, d.summary
 }
 
-// SveltosReportDiffIsMessageOnly reports whether every field in a ClusterReport
-// diff represents a .message change (no entry add/remove, action, chartVersion,
-// deletion, or other status change).
-func SveltosReportDiffIsMessageOnly(diff *DiffInfo) bool {
-	if diff == nil || len(diff.Fields) == 0 {
-		return false
-	}
-	for _, f := range diff.Fields {
-		if !strings.HasSuffix(f.Path, ".message") {
-			return false
-		}
-	}
-	return true
-}
-
 func diffSveltosCluster(oldObj, newObj any) ([]FieldChange, []string) {
 	oldU, newU, ok := unstructuredPair(oldObj, newObj)
 	if !ok {
@@ -751,9 +736,8 @@ func (k sveltosReportKey) targetID() string {
 func diffSveltosReportEntries(d *statusDiff, oldU, newU *unstructured.Unstructured) {
 	read := func(u *unstructured.Unstructured) map[sveltosReportKey]sveltos.PlanEntry {
 		plan := sveltos.ReadPlanWithOptions(nil, u, nil, nil, sveltos.ReadPlanOptions{
-			Detail:          sveltos.PlanDetailFull,
+			Detail:          sveltos.PlanDetailStructure,
 			IncludeNoAction: true,
-			Redact:          aicontext.RedactSecrets,
 		})
 		if len(plan.Entries) == 0 {
 			return nil
@@ -821,7 +805,6 @@ func diffSveltosReportEntries(d *statusDiff, oldU, newU *unstructured.Unstructur
 		default:
 			actionChanged := o.Action != n.Action
 			versionChanged := o.Version != n.Version
-			detailChanged := o.Diff != n.Diff || o.Note != n.Note || o.WithheldReason != n.WithheldReason
 			if actionChanged {
 				d.add(path, o.Action, n.Action)
 				entrySummaries = append(entrySummaries, fmt.Sprintf("%s: %s → %s", label, o.Action, n.Action))
@@ -830,13 +813,6 @@ func diffSveltosReportEntries(d *statusDiff, oldU, newU *unstructured.Unstructur
 				d.add(path+".chartVersion", optionalString(o.Version, o.Version != ""), optionalString(n.Version, n.Version != ""))
 				if !actionChanged {
 					entrySummaries = append(entrySummaries, fmt.Sprintf("%s: version %s → %s", label, orNone(o.Version), orNone(n.Version)))
-				}
-			}
-			if detailChanged {
-				oldVal, newVal := hiddenValues(o.Diff != "" || o.Note != "" || o.WithheldReason != "", n.Diff != "" || n.Note != "" || n.WithheldReason != "")
-				d.add(path+".message", oldVal, newVal)
-				if !actionChanged && !versionChanged {
-					entrySummaries = append(entrySummaries, label+" details changed")
 				}
 			}
 		}
