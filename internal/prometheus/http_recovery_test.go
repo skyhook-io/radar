@@ -334,19 +334,20 @@ func TestHTTPRecoveryRequiresCoherentMetricScope(t *testing.T) {
 	}
 }
 
-func TestRecoveryRequiresContinuityOnEachContinuingPod(t *testing.T) {
+func TestRecoveryRequiresContinuityAcrossPodsAndRequestDimensions(t *testing.T) {
 	ok := func(pod string) prom.Series { return recoveryRow(500, "job", "app", "pod", pod, "status", "200") }
-	fail := func(pod string, v float64) prom.Series {
-		return recoveryRow(v, "job", "app", "pod", pod, "status", "500")
+	fail := func(pod string, v float64, route string) prom.Series {
+		return recoveryRow(v, "job", "app", "pod", pod, "instance", pod+":8080", "status", "500", "route", route)
 	}
-	before := recoveryWindowAnswer{coverage: recoveryCoverage(2, 2, 1), counters: recoveryVector(ok("a"), ok("b"), fail("a", 20), fail("b", 0))}
+	before := recoveryWindowAnswer{coverage: recoveryCoverage(2, 2, 1), counters: recoveryVector(ok("a"), ok("b"), fail("a", 20, "/checkout"), fail("b", 0, "/checkout"))}
 	for _, tc := range []struct {
 		name  string
 		after []prom.Series
 		want  string
 	}{
-		{"other Pod cannot hide missing counter", []prom.Series{ok("a"), ok("b"), fail("b", 0)}, httpRecoveryUnavailable},
-		{"stable replacement with initialized counters", []prom.Series{ok("new-a"), ok("new-b"), fail("new-a", 0), fail("new-b", 0)}, httpRecoveryAvailable},
+		{"other Pod cannot hide missing counter", []prom.Series{ok("a"), ok("b"), fail("b", 0, "/checkout")}, httpRecoveryUnavailable},
+		{"replacement cannot substitute another route", []prom.Series{ok("new-a"), ok("new-b"), fail("new-a", 0, "/health"), fail("new-b", 0, "/checkout")}, httpRecoveryUnavailable},
+		{"stable replacement with initialized counters", []prom.Series{ok("new-a"), ok("new-b"), fail("new-a", 0, "/checkout"), fail("new-b", 0, "/checkout")}, httpRecoveryAvailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result := newHTTPRecovery("shop", "api", recoveryFixedAt)

@@ -88,6 +88,10 @@ func TestHTTPRecoveryPromQL(t *testing.T) {
 	owned("west", "replaced", "r-new", "r-new-a", "_ _ _ _ _ _ _ _ _ _ _ 1+0x4", "_ _ _ _ _ _ _ _ _ _ _ 1+0x4")
 	counter("west", "r-old-a", "app", "500", "0+6x10 stale")
 	counter("west", "r-new-a", "app", "500", "_ _ _ _ _ _ _ _ _ _ _ 0+0x4")
+	// The query must preserve route labels for the consumer to distinguish
+	// the replacement pod's idle /health counter from the failed /checkout.
+	add("http_requests_total", `cluster="west",namespace="shop",pod="r-old-a",job="app",instance="r-old-a:9898",status="503",route="/checkout"`, "0+6x10 stale")
+	add("http_requests_total", `cluster="west",namespace="shop",pod="r-new-a",job="app",instance="r-new-a:9898",status="503",route="/health"`, "_ _ _ _ _ _ _ _ _ _ _ 0+0x4")
 	// No sample can disappear from increase() just because it was scraped once.
 	owned("west", "once", "once-rs", "once-p", whole, whole)
 	counter("west", "once-p", "app", "200", "0+60x15")
@@ -142,6 +146,9 @@ func TestHTTPRecoveryPromQL(t *testing.T) {
 	for _, at := range []string{"10m", "15m"} {
 		check(queries("replaced").Coverage, at, sample(`{check="owned"}`, 1), sample(`{check="observed"}`, 1), sample(`{check="targets"}`, 1))
 	}
+	routes := "sum by (route) (" + queries("replaced").Counters + ")"
+	check(routes, "10m", sample(`{}`, 30), sample(`{route="/checkout"}`, 30))
+	check(routes, "15m", sample(`{}`, 0), sample(`{route="/health"}`, 0))
 	for _, name := range []string{"once", "both-gap", "adopted"} {
 		check("sum("+queries(name).Coverage+`) by (check)`+` and on(check) label_replace(vector(1),"check","partial","",".*")`, "15m", sample(`{check="partial"}`, 1))
 	}

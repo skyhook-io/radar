@@ -793,7 +793,9 @@ minute for each pod throughout that window. The two windows may contain differen
 pod sets after a rollout. If a window includes active pod churn, evidence is withheld.
 A later recheck can move past a changing post window. Churn inside the original baseline
 continues to limit every comparison for that fix time. A new pod can omit a
-5xx counter until its first error. If a previously failing status disappears,
+5xx counter until its first error. Replacement pods must expose the same
+error-counter dimensions, including any route or method labels. If a previously
+failing counter disappears,
 the response includes the observed request totals and leaves the post-fix
 error count unknown. Missing series, gaps, or a different observer return
 `unavailable` with a reason. This read reports counts. The consumer decides

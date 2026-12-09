@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -200,20 +201,20 @@ func (r *httpRecoveryResponse) measure(ctx context.Context, q instantQuerier, sc
 	r.Source.Job = after.population[0]
 	r.Before.Requests, r.Before.Errors5xx, r.Before.Pods = &before.requests, &before.errors5xx, &before.pods
 	r.After.Requests, r.After.Pods = &after.requests, &after.pods
-	for key, series := range before.errors {
-		if series.increase == 0 {
+	for series, increase := range before.errors {
+		if increase == 0 {
 			continue
 		}
-		if _, continuing := after.podStatuses[series.pod]; continuing {
-			if _, present := after.errors[key]; present {
+		if _, continuing := after.podErrors[series.pod]; continuing {
+			if _, present := after.errors[series]; present {
 				continue
 			}
 		} else {
 			// For replaced pods there is no identical series to compare. The
-			// new and remaining population must still expose that error status.
+			// new and remaining population must expose the same request dimensions.
 			covered := true
-			for _, statuses := range after.podStatuses {
-				if !statuses[series.status] {
+			for _, dimensions := range after.podErrors {
+				if !dimensions[series.dimensions] {
 					covered = false
 					break
 				}
@@ -235,17 +236,16 @@ type httpRecoveryMeasurement struct {
 	requests, errors5xx float64
 	pods                int
 	population          [8]string
-	errors              map[string]recoveryErrorSeries
-	podStatuses         map[string]map[string]bool
+	errors              map[recoveryErrorSeries]float64
+	podErrors           map[string]map[string]bool
 }
 
 type recoveryErrorSeries struct {
-	pod, status string
-	increase    float64
+	pod, instance, dimensions string
 }
 
 func measureHTTPRecoveryWindow(ctx context.Context, q instantQuerier, queries prom.HTTPRecoveryQueries, end time.Time) (httpRecoveryMeasurement, string, string) {
-	m := httpRecoveryMeasurement{errors: make(map[string]recoveryErrorSeries), podStatuses: make(map[string]map[string]bool)}
+	m := httpRecoveryMeasurement{errors: make(map[recoveryErrorSeries]float64), podErrors: make(map[string]map[string]bool)}
 	failed := func() (httpRecoveryMeasurement, string, string) {
 		return m, httpRecoveryQueryFailed, "the metrics query failed or returned an incomplete answer. No counts are reported."
 	}
@@ -312,16 +312,21 @@ func measureHTTPRecoveryWindow(ctx context.Context, q instantQuerier, queries pr
 		if pod == "" {
 			return failed()
 		}
-		if m.podStatuses[pod] == nil {
-			m.podStatuses[pod] = make(map[string]bool)
+		if m.podErrors[pod] == nil {
+			m.podErrors[pod] = make(map[string]bool)
 		}
-		m.podStatuses[pod][status] = true
 		m.requests += value
 		if status[0] == '5' {
 			m.errors5xx += value
-			labels, _ := json.Marshal(series.Labels) // Sorted map keys form the exact Prometheus series identity.
-			key := string(labels)
-			m.errors[key] = recoveryErrorSeries{pod: pod, status: status, increase: value}
+			// A replacement can change the pod and scrape address. Route, method,
+			// status and all other dimensions still identify what was measured.
+			labels := maps.Clone(series.Labels)
+			delete(labels, "pod")
+			delete(labels, "instance")
+			dimensions, _ := json.Marshal(labels) // Stable ordering for string label maps.
+			key := recoveryErrorSeries{pod: pod, instance: series.Labels["instance"], dimensions: string(dimensions)}
+			m.errors[key] = value
+			m.podErrors[pod][key.dimensions] = true
 		}
 	}
 	switch {
@@ -332,7 +337,7 @@ func measureHTTPRecoveryWindow(ctx context.Context, q instantQuerier, queries pr
 	case invalidStatus:
 		return m, httpRecoveryInvalidStatus, "some counted responses carry no valid HTTP status label, so 5xx responses cannot be separated from them."
 	}
-	if len(m.podStatuses) != int(observed) {
+	if len(m.podErrors) != int(observed) {
 		return failed()
 	}
 	m.pods = int(owned)
