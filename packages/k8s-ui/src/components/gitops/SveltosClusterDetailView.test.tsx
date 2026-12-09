@@ -346,4 +346,87 @@ describe('SveltosClusterDetailView', () => {
       host.remove()
     }
   })
+
+  it('renders registration rollup and per-profile WorkloadHealthCell when host supplies them, and nothing when omitted', async () => {
+    const onOpenWorkloadHealth = vi.fn((_href, event) => event.preventDefault())
+    const host = document.createElement('div')
+    document.body.append(host)
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const root = createRoot(host)
+
+    try {
+      // Radar OSS default (no workloadHealth supplied): neither card nor row health renders.
+      await act(async () => {
+        root.render(<SveltosClusterDetailView target={targetRef} detail={makeClusterDetail()} host={makeHost()} />)
+      })
+      expect(host.textContent).not.toContain('Workload health')
+      expect(host.textContent).not.toContain('CrashLoopBackOff')
+
+      // Host-supplied registration rollup and per-profile health render through shared WorkloadHealthCell.
+      const detailWithHealth = makeClusterDetail({
+        registration: {
+          ...makeClusterDetail().registration,
+          workloadHealth: {
+            level: 'degraded',
+            label: 'Degraded',
+            detail: 'Deployment edge/podinfo',
+            href: '/c/spoke-1/resources/deployments/edge/podinfo',
+            checked: 2,
+            alignedWithApply: 'predatesApply',
+          },
+        },
+        profiles: [
+          {
+            ...makeClusterDetail().profiles[0],
+            workloadHealth: {
+              level: 'unhealthy',
+              label: 'Unhealthy',
+              detail: 'Pod edge/podinfo-0 CrashLoopBackOff',
+              href: '/c/spoke-1/resources/pods/edge/podinfo-0',
+              checked: 1,
+            },
+          },
+          {
+            ...makeClusterDetail().profiles[1],
+            workloadHealth: {
+              level: 'healthy',
+              label: 'Healthy',
+              checked: 1,
+            },
+          },
+        ],
+      })
+
+      await act(async () => {
+        root.render(
+          <SveltosClusterDetailView
+            target={targetRef}
+            detail={detailWithHealth}
+            host={makeHost({ onOpenWorkloadHealth })}
+          />,
+        )
+      })
+
+      expect(host.textContent).toContain('Workload health')
+      expect(host.textContent).toContain('Degraded')
+      expect(host.textContent).toContain('May predate latest apply')
+      expect(host.textContent).toContain('Unhealthy')
+      expect(host.textContent).toContain('Healthy')
+
+      const regHealthLink = host.querySelector<HTMLAnchorElement>('a[href="/c/spoke-1/resources/deployments/edge/podinfo"]')
+      const rowHealthLink = host.querySelector<HTMLAnchorElement>('a[href="/c/spoke-1/resources/pods/edge/podinfo-0"]')
+      expect(regHealthLink?.textContent).toBe('Deployment edge/podinfo')
+      expect(rowHealthLink?.textContent).toBe('Pod edge/podinfo-0 CrashLoopBackOff')
+
+      await act(async () => {
+        rowHealthLink!.click()
+      })
+      expect(onOpenWorkloadHealth).toHaveBeenCalledWith('/c/spoke-1/resources/pods/edge/podinfo-0', expect.anything())
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      host.remove()
+    }
+  })
 })

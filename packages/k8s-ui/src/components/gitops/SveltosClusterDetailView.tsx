@@ -20,6 +20,7 @@ import { SveltosTargetDiagnostics } from './SveltosTargetDiagnostics'
 import { SveltosAppliedList, SveltosEmptyAppliedProfilesLine, SveltosTargetEvidence } from './SveltosTargetEvidence'
 import { SveltosTargetBadge } from './SveltosTargetList'
 import { SveltosTargetingEvidence } from './SveltosTargetingEvidence'
+import { WorkloadHealthCell } from './workload-health'
 import {
   SVELTOS_CONFIG_GROUP,
   SVELTOS_PROBLEM_STATES,
@@ -93,11 +94,13 @@ function ClusterGlanceStrip({
   deliveryIncomplete,
   profilesBoundText,
   profilesTooltip,
+  host,
 }: {
   detail: SveltosClusterDetail
   deliveryIncomplete: boolean
   profilesBoundText: string
   profilesTooltip?: string
+  host: SveltosClusterDetailHost
 }) {
   const reg = detail.registration
   const labelCount = Object.keys(reg.labels ?? {}).length
@@ -117,9 +120,10 @@ function ClusterGlanceStrip({
         ? 'Partial coverage'
         : undefined)
     : (deliveryIncomplete ? 'Partial coverage' : undefined)
+  const workloadHealth = reg.workloadHealth
 
   return (
-    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+    <div className={clsx('grid grid-cols-2 gap-3', workloadHealth ? 'lg:grid-cols-5' : 'lg:grid-cols-4')}>
       <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm">
         <div className="flex h-6 items-center justify-between gap-2">
           <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
@@ -175,6 +179,26 @@ function ClusterGlanceStrip({
           </div>
         )}
       </div>
+
+      {workloadHealth && (
+        <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm">
+          <div className="flex h-6 items-center justify-between gap-2">
+            <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
+              Workload health
+            </span>
+          </div>
+          <div className="mt-1.5">
+            <WorkloadHealthCell
+              health={workloadHealth}
+              onLinkClick={
+                host.onOpenWorkloadHealth && workloadHealth.href
+                  ? event => host.onOpenWorkloadHealth!(workloadHealth.href!, event)
+                  : undefined
+              }
+            />
+          </div>
+        </div>
+      )}
 
       <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm">
         <div className="flex h-6 items-center justify-between gap-2">
@@ -479,6 +503,7 @@ export function SveltosClusterDetailView({
                     deliveryIncomplete={deliveryIncomplete}
                     profilesBoundText={profilesBoundText}
                     profilesTooltip={profilesTooltip}
+                    host={host}
                   />
 
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -586,27 +611,40 @@ export function SveltosClusterDetailView({
                       </button>
                     </p>
                   ) : (
-                    <div className="@container">
-                      <ul className="divide-y divide-theme-border rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm @xl:grid @xl:grid-cols-[auto_minmax(0,max-content)_auto_minmax(0,1fr)] @xl:gap-x-3">
-                        {filteredProfiles.map(profile => {
-                          const key = `${profile.kind}/${profile.namespace}/${profile.name}`
-                          const open = expandedProfiles.has(key)
-                          const panelId = disclosurePanelId(targetPanelBase, key)
-                          return (
-                            <ClusterProfileRow
-                              key={key}
-                              profile={profile}
-                              target={target}
-                              targetApiKey={targetApiKey}
-                              open={open}
-                              panelId={panelId}
-                              onToggle={() => toggleProfile(key)}
-                              host={host}
-                            />
-                          )
-                        })}
-                      </ul>
-                    </div>
+                    (() => {
+                      const showProfileWorkloadHealth = detail.profiles.some(profile => profile.workloadHealth != null)
+                      return (
+                        <div className="@container">
+                          <ul
+                            className={clsx(
+                              'divide-y divide-theme-border rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm @xl:grid @xl:gap-x-3',
+                              showProfileWorkloadHealth
+                                ? '@xl:grid-cols-[auto_minmax(0,max-content)_auto_auto_minmax(0,1fr)]'
+                                : '@xl:grid-cols-[auto_minmax(0,max-content)_auto_minmax(0,1fr)]',
+                            )}
+                          >
+                            {filteredProfiles.map(profile => {
+                              const key = `${profile.kind}/${profile.namespace}/${profile.name}`
+                              const open = expandedProfiles.has(key)
+                              const panelId = disclosurePanelId(targetPanelBase, key)
+                              return (
+                                <ClusterProfileRow
+                                  key={key}
+                                  profile={profile}
+                                  target={target}
+                                  targetApiKey={targetApiKey}
+                                  open={open}
+                                  panelId={panelId}
+                                  onToggle={() => toggleProfile(key)}
+                                  showWorkloadHealth={showProfileWorkloadHealth}
+                                  host={host}
+                                />
+                              )
+                            })}
+                          </ul>
+                        </div>
+                      )
+                    })()
                   )}
                 </>
               )}
@@ -651,6 +689,7 @@ function ClusterProfileRow({
   open,
   panelId,
   onToggle,
+  showWorkloadHealth,
   host,
 }: {
   profile: SveltosClusterProfileTargeting
@@ -659,6 +698,7 @@ function ClusterProfileRow({
   open: boolean
   panelId: string
   onToggle: () => void
+  showWorkloadHealth: boolean
   host: SveltosClusterDetailHost
 }) {
   const profileLink = host.resolveDetailLink?.(profileRouteTarget(profile.kind, profile.namespace, profile.name, target))
@@ -696,6 +736,20 @@ function ClusterProfileRow({
             <Badge severity="warning" size="sm">Drift</Badge>
           )}
         </span>
+        {showWorkloadHealth && (
+          <div className="min-w-0 max-w-56">
+            {profile.workloadHealth && (
+              <WorkloadHealthCell
+                health={profile.workloadHealth}
+                onLinkClick={
+                  host.onOpenWorkloadHealth && profile.workloadHealth.href
+                    ? event => host.onOpenWorkloadHealth!(profile.workloadHealth!.href!, event)
+                    : undefined
+                }
+              />
+            )}
+          </div>
+        )}
         {(() => {
           const cleanupNote = sveltosActiveCleanupBehaviorLabel(profile)
           const inlineReason = [cleanupNote, firstSveltosReasonLine(profile.reason)]

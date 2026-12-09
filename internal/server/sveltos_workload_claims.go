@@ -80,10 +80,7 @@ func (a sveltosDirectClaim) MatchDirect(suppliedUID string, obj apiruntime.Objec
 		!validOwnerKind || stamp.OwnerKind != a.expected.Kind || stamp.OwnerName != a.expected.Name {
 		return health.ClaimUnverified, false, ""
 	}
-	if a.expected.RegisteredCluster != "" {
-		if stamp.RegisteredCluster == "" {
-			return health.ClaimUnverified, false, ""
-		}
+	if a.expected.RegisteredCluster != "" && stamp.RegisteredCluster != "" {
 		return health.ClaimBound, true, stamp.OwnerKind + "/" + stamp.OwnerName + "@" + stamp.RegisteredCluster
 	}
 	return health.ClaimBound, false, stamp.OwnerKind + "/" + stamp.OwnerName

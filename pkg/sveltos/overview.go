@@ -159,7 +159,7 @@ func compareFormerCleanupPreference(a, b CleanupRecord) int {
 }
 
 // BuildOverview builds display-only profile board rows, registration rows,
-// pre-truncation totals, and revision-bound display pages for GET/POST
+// pre-truncation totals, and stable-seek display pages for GET/POST
 // /api/sveltos/overview.
 func BuildOverview(in OverviewInput) (Overview, error) {
 	coverage := in.Coverage
@@ -535,7 +535,7 @@ func buildProfileOverview(profile *unstructured.Unstructured, d Delivery, rollup
 		SourceSummary:          ExtractSourceSummary(profile),
 		Delivery:               rollup,
 		ProfileContext:         profileCtx,
-		Partial:                d.Partial || rollup.CoverageStatus == RollupCoveragePartial,
+		Partial:                rollup.CoverageStatus == RollupCoveragePartial,
 	}
 }
 

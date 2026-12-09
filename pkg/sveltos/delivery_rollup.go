@@ -564,7 +564,7 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 		if (p.profilePaused || td.Detail.SummaryPaused) && len(td.Detail.PendingFeatures) > 0 {
 			pausedWithPending = true
 		}
-		if td.Detail.Historical || td.Detail.StaleRegistration {
+		if td.Detail.Historical || td.Detail.StaleRegistration || td.RegistrationUnverified {
 			p.partial = true
 		}
 		if !p.isRegistration && p.summariesRead.Covers != nil && !p.summariesRead.coversNamespace(td.Detail.Ref.Namespace) {

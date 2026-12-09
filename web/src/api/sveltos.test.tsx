@@ -12,6 +12,7 @@ import {
 } from '@skyhook-io/k8s-ui'
 import { resetConnectionBindingForTest } from './connectionBinding'
 import {
+  settleSveltosOverviewProfileRow,
   trimInfinitePages,
   useSveltosOverview,
   useSveltosProfileDetail,
@@ -608,4 +609,79 @@ it('cancels an in-flight pre-write detail read before installing refresh=1 readb
     outcomeMessage: 'Resume requested on ClusterProfile baseline.',
     errorMessage: 'apiserver unreachable',
   }))
+})
+
+it('settleSveltosOverviewProfileRow settles only the exact namespace, connection, and matching UID', () => {
+  const mkOverview = (uid: string, breakdown: string, failedCount: number): { pages: SveltosOverview[]; pageParams: (string | undefined)[] } => ({
+    pages: [makeOverview({
+      counts: { clusterProfiles: 1, profiles: 0, registrations: 0, attentionProfiles: failedCount > 0 ? 1 : 0 },
+      profiles: [makeOverviewProfile('shared', {
+        uid,
+        resourceVersion: '10',
+        paused: false,
+        pauseAnnotationPresent: false,
+        pauseState: 'active',
+        delivery: {
+          scope: 'selectedTargets',
+          bucket: failedCount > 0 ? 'failed' : 'delivered',
+          state: failedCount > 0 ? 'failed' : 'delivered',
+          urgency: failedCount > 0 ? 'critical' : 'ok',
+          badgeLabel: failedCount > 0 ? 'Failed' : 'Delivered',
+          badgeSeverity: failedCount > 0 ? 'error' : 'success',
+          breakdown,
+          certainty: 'exact',
+          coverageStatus: 'complete',
+          counts: { total: 1, delivered: failedCount > 0 ? 0 : 1, failed: failedCount },
+        },
+      })],
+    })],
+    pageParams: [undefined],
+  })
+
+  const keyTeamAConn1 = ['sveltos', 'overview', '/api', 'team-a', 'profiles', 'conn-1'] as const
+  const keyTeamBConn1 = ['sveltos', 'overview', '/api', 'team-b', 'profiles', 'conn-1'] as const
+  const keyTeamAConn2 = ['sveltos', 'overview', '/api', 'team-a', 'profiles', 'conn-2'] as const
+
+  client.setQueryData(keyTeamAConn1, mkOverview('uid-1', '1/1 delivered', 0))
+  client.setQueryData(keyTeamBConn1, mkOverview('uid-1', '1/1 delivered (team-b)', 0))
+  client.setQueryData(keyTeamAConn2, mkOverview('uid-other-cluster', '1/1 delivered (conn-2)', 0))
+
+  const freshTeamA = makeProfileDetailPage({
+    name: 'shared',
+    uid: 'uid-1',
+    resourceVersion: '11',
+    paused: true,
+    pauseAnnotationPresent: true,
+    pauseState: 'paused',
+    delivery: {
+      scope: 'selectedTargets',
+      bucket: 'failed',
+      state: 'failed',
+      urgency: 'critical',
+      badgeLabel: 'Failed',
+      badgeSeverity: 'error',
+      breakdown: '0/1 delivered · 1 failed (team-a)',
+      certainty: 'exact',
+      coverageStatus: 'complete',
+      counts: { total: 1, delivered: 0, failed: 1 },
+    },
+  })
+
+  settleSveltosOverviewProfileRow(client, { apiBase: '/api', namespaces: 'team-a', connectionId: 'conn-1' }, freshTeamA)
+
+  const afterA1 = client.getQueryData<{ pages: SveltosOverview[] }>(keyTeamAConn1)?.pages[0].profiles?.[0]
+  const afterB1 = client.getQueryData<{ pages: SveltosOverview[] }>(keyTeamBConn1)?.pages[0].profiles?.[0]
+  const afterA2 = client.getQueryData<{ pages: SveltosOverview[] }>(keyTeamAConn2)?.pages[0].profiles?.[0]
+
+  expect(afterA1?.resourceVersion).toBe('11')
+  expect(afterA1?.paused).toBe(true)
+  expect(afterA1?.delivery.breakdown).toBe('0/1 delivered · 1 failed (team-a)')
+
+  expect(afterB1?.resourceVersion).toBe('10')
+  expect(afterB1?.paused).toBe(false)
+  expect(afterB1?.delivery.breakdown).toBe('1/1 delivered (team-b)')
+
+  expect(afterA2?.uid).toBe('uid-other-cluster')
+  expect(afterA2?.resourceVersion).toBe('10')
+  expect(afterA2?.delivery.breakdown).toBe('1/1 delivered (conn-2)')
 })

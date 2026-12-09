@@ -168,6 +168,8 @@ export interface SveltosClusterDetailHost extends SveltosDetailHost {
   clustersBackHref?: string
   /** Optional SPA navigator for clustersBackHref. */
   onNavigateClustersBack?: () => void
+  /** Optional click handler for host-supplied workloadHealth.href links (e.g. SPA routing). */
+  onOpenWorkloadHealth?: (href: string, event: ReactMouseEvent<HTMLAnchorElement>) => void
   /** Hook loading ClusterConfiguration applied inventory when the Applied tab is active. */
   useClusterApplied: (enabled: boolean) => SveltosHostClusterAppliedState
   /** Hook loading profiles that do not target this cluster when the inverse panel is opened. */

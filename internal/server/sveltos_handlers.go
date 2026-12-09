@@ -519,6 +519,7 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 		RegistrationNamespaceAllowed: regAllowed,
 		Coverage:                     coverage,
 		ByteBudget:                   sveltosOverviewByteBudget,
+		Redact:                       aicontext.RedactSecrets,
 	})
 
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
@@ -951,7 +952,7 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		selectedTarget,
 		limit,
 		resourceapi.RESTSetLimit,
-		nil,
+		aicontext.RedactSecrets,
 		SveltosProfileDetailOptions{
 			RequestedNamespaces:      requestedNS,
 			IncludeEvidence:          includeEvidence,
@@ -1089,7 +1090,7 @@ func (s *Server) handleSveltosClusterDetail(w http.ResponseWriter, r *http.Reque
 		target,
 		regRead,
 		resourceapi.RESTSetLimit,
-		nil,
+		aicontext.RedactSecrets,
 		SveltosClusterDetailOptions{
 			IncludeApplied:      includeApplied,
 			IncludeNonTargeting: includeNonTargeting,
@@ -1269,7 +1270,23 @@ func (s *Server) handleSveltosManagers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var sumRead, cpRead, pRead sveltosKindRead
+	var scTargetNS, capiTargetNS []string
+	for _, tk := range in.Targets {
+		if tk.Namespace == "" {
+			continue
+		}
+		if tk.Kind == "Cluster" || tk.Group == sveltos.CAPIGroup {
+			capiTargetNS = append(capiTargetNS, tk.Namespace)
+		} else {
+			scTargetNS = append(scTargetNS, tk.Namespace)
+		}
+	}
+	slices.Sort(scTargetNS)
+	scTargetNS = slices.Compact(scTargetNS)
+	slices.Sort(capiTargetNS)
+	capiTargetNS = slices.Compact(capiTargetNS)
+
+	var sumRead, cpRead, pRead, scRead, capiRead sveltosKindRead
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		sumRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindClusterSummaries, targetNS)
@@ -1284,9 +1301,19 @@ func (s *Server) handleSveltosManagers(w http.ResponseWriter, r *http.Request) {
 			pRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindProfiles, targetNS)
 		})
 	}
+	if len(scTargetNS) > 0 {
+		wg.Go(func() {
+			scRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindSveltosClusters, scTargetNS)
+		})
+	}
+	if len(capiTargetNS) > 0 {
+		wg.Go(func() {
+			capiRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindCAPIClusters, capiTargetNS)
+		})
+	}
 	wg.Wait()
 
-	if sumRead.Changed || cpRead.Changed || pRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+	if sumRead.Changed || cpRead.Changed || pRead.Changed || scRead.Changed || capiRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
 		return
 	}
@@ -1294,8 +1321,12 @@ func (s *Server) handleSveltosManagers(w http.ResponseWriter, r *http.Request) {
 	in.Summaries = sumRead.Items
 	in.ClusterProfiles = cpRead.Items
 	in.Profiles = pRead.Items
+	in.SveltosClusters = scRead.Items
+	in.CAPIClusters = capiRead.Items
+	in.SveltosClustersRead = scRead.ScopeRead
+	in.CAPIClustersRead = capiRead.ScopeRead
 	in.Redact = aicontext.RedactSecrets
-	managers := sveltos.FindManagers(in)
+	managers, partial := sveltos.EvaluateManagers(in)
 
 	coverage := map[string]*resourceapi.Coverage{}
 	if sumRead.Coverage != nil {
@@ -1307,6 +1338,18 @@ func (s *Server) handleSveltosManagers(w http.ResponseWriter, r *http.Request) {
 	if needP && pRead.Coverage != nil {
 		coverage[sveltosKindProfiles.Key] = pRead.Coverage
 	}
+	if len(scTargetNS) > 0 && scRead.Coverage != nil {
+		coverage[sveltosKindSveltosClusters.Key] = scRead.Coverage
+	}
+	if len(capiTargetNS) > 0 && capiRead.Coverage != nil {
+		coverage[sveltosKindCAPIClusters.Key] = capiRead.Coverage
+	}
+	for _, cov := range coverage {
+		if cov != nil && (cov.Status != resourceapi.CoverageComplete || len(cov.Gaps) > 0 || len(cov.NarrowedBy) > 0) {
+			partial = true
+			break
+		}
+	}
 
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
@@ -1316,6 +1359,7 @@ func (s *Server) handleSveltosManagers(w http.ResponseWriter, r *http.Request) {
 		Context:  conn.ContextName(),
 		Managers: managers,
 		Coverage: coverage,
+		Partial:  partial,
 	})
 }
 

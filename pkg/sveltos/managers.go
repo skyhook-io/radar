@@ -33,9 +33,17 @@ type profileIdentityKey struct {
 // Always returns a non-nil slice sorted by evidence rank (winning manager
 // before conflicting claimant).
 func FindManagers(in ManagersInput) []ManagerMatch {
+	matches, _ := EvaluateManagers(in)
+	return matches
+}
+
+// EvaluateManagers evaluates reverse-lookup management evidence and reports
+// whether any candidate match was withheld because its target registration
+// could not be verified or the ClusterSummary predates the live registration.
+func EvaluateManagers(in ManagersInput) ([]ManagerMatch, bool) {
 	matches := []ManagerMatch{}
 	if len(in.Targets) == 0 || len(in.Summaries) == 0 {
-		return matches
+		return matches, false
 	}
 
 	targetSet := make(map[TargetKey]bool, len(in.Targets))
@@ -61,6 +69,12 @@ func FindManagers(in ManagersInput) []ManagerMatch {
 		}
 	}
 
+	var regs map[TargetKey]*unstructured.Unstructured
+	if len(in.SveltosClusters) > 0 || len(in.CAPIClusters) > 0 {
+		regs = indexRegistrations(in.SveltosClusters, in.CAPIClusters)
+	}
+
+	partial := false
 	for _, sum := range in.Summaries {
 		if !isSummaryObject(sum) {
 			continue
@@ -82,6 +96,11 @@ func FindManagers(in ManagersInput) []ManagerMatch {
 			continue
 		}
 
+		regScopeProvided := registrationReadActive(ref, in.SveltosClustersRead, in.CAPIClustersRead) ||
+			((ref.Kind == "Cluster" || ref.Group == CAPIGroup) && len(in.CAPIClusters) > 0) ||
+			((ref.Kind != "Cluster" && ref.Group != CAPIGroup) && len(in.SveltosClusters) > 0)
+		regCovered := !regScopeProvided || registrationScopeCovers(ref, in.SveltosClustersRead, in.CAPIClustersRead)
+
 		for _, owner := range sum.GetOwnerReferences() {
 			if !acceptsManagerOwner(in, owner.Kind, owner.Name, owner.APIVersion) || owner.UID == "" {
 				continue
@@ -101,6 +120,27 @@ func FindManagers(in ManagersInput) []ManagerMatch {
 			evidence, message := classifyManagerEvidence(in, profile, sum, release)
 			if evidence == "" {
 				continue
+			}
+			if regScopeProvided {
+				if !regCovered {
+					partial = true
+					continue
+				}
+				resolveRef := ref
+				for _, mc := range extractClusterRefs(nestedSlice(profile.Object, "status", "matchingClusters")) {
+					if normalizeTargetKey(mc.Key()) == key && mc.UID != "" {
+						resolveRef.UID = mc.UID
+						break
+					}
+				}
+				resolved := ResolveRegistration(resolveRef, regs)
+				if resolved.UIDMismatch || (resolved.Object != nil && SummaryPredatesRegistration(resolved.Object, sum)) {
+					partial = true
+					continue
+				}
+				if resolved.Object == nil {
+					continue
+				}
 			}
 			matches = append(matches, ManagerMatch{
 				Profile: ObjectRef{
@@ -134,7 +174,7 @@ func FindManagers(in ManagersInput) []ManagerMatch {
 			cmp.Compare(a.Profile.Name, b.Profile.Name),
 		)
 	})
-	return matches
+	return matches, partial
 }
 
 func acceptsManagerOwner(in ManagersInput, kind, name, apiVersion string) bool {

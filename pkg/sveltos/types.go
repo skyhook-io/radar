@@ -1421,19 +1421,23 @@ const (
 
 // ManagersInput feeds FindManagers for per-management-cluster reverse lookup.
 type ManagersInput struct {
-	Kind            string
-	Group           string
-	Namespace       string
-	Name            string
-	Helm            bool
-	Targets         []TargetKey
-	AnnotatedTarget *TargetKey
-	OwnerKind       string
-	OwnerName       string
-	Summaries       []*unstructured.Unstructured
-	ClusterProfiles []*unstructured.Unstructured
-	Profiles        []*unstructured.Unstructured
-	Redact          func(string) string
+	Kind                string
+	Group               string
+	Namespace           string
+	Name                string
+	Helm                bool
+	Targets             []TargetKey
+	AnnotatedTarget     *TargetKey
+	OwnerKind           string
+	OwnerName           string
+	Summaries           []*unstructured.Unstructured
+	ClusterProfiles     []*unstructured.Unstructured
+	Profiles            []*unstructured.Unstructured
+	SveltosClusters     []*unstructured.Unstructured
+	CAPIClusters        []*unstructured.Unstructured
+	SveltosClustersRead ScopeRead
+	CAPIClustersRead    ScopeRead
+	Redact              func(string) string
 }
 
 // ManagerMatch is one UID-verified profile managing a spoke Helm release or object.
@@ -1450,6 +1454,7 @@ type ManagersResponse struct {
 	Context  string                           `json:"context"`
 	Managers []ManagerMatch                   `json:"managers"`
 	Coverage map[string]*resourceapi.Coverage `json:"coverage"`
+	Partial  bool                             `json:"partial,omitempty"`
 }
 
 // ModeNote returns the user-facing sync mode note for DryRun and OneTime modes,

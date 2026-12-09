@@ -362,7 +362,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
       return { inventory: 'unknown' as ResourceCoverage['status'], deliveryIncomplete: sveltosRegistrations.isError }
     }
     const cov = sveltosRegistrations.data.coverage ?? {}
-    const inventoryList = (['clusterprofiles', 'profiles', 'sveltosclusters'] as const)
+    const inventoryList = (['clusterprofiles', 'profiles', 'sveltosclusters', 'clusters'] as const)
       .flatMap(key => (cov[key] ? [cov[key]] : []))
     const inventoryHasGap = inventoryList.some(c =>
       c.status !== 'complete' ||
@@ -370,7 +370,10 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
       ('narrowedBy' in c && (c.narrowedBy?.length ?? 0) > 0),
     )
     const inventory: ResourceCoverage['status'] =
-      inventoryHasGap || sveltosRegistrations.data.registrationsTruncated || sveltosRegistrations.hasNextPage
+      inventoryHasGap ||
+      Boolean(sveltosRegistrations.data.registrationsPage?.partial) ||
+      sveltosRegistrations.data.registrationsTruncated ||
+      sveltosRegistrations.hasNextPage
         ? 'partial'
         : combinedListStatus(inventoryList, false, false)
     const sumCov = cov.clustersummaries

@@ -430,19 +430,19 @@ func TestRolloutWaitingPrecisionAndOneTime(t *testing.T) {
 		}
 	})
 
-	t.Run("HasActiveRolloutWave is true only when wave is actually full and unpaused", func(t *testing.T) {
+	t.Run("hasVisibleActiveRolloutWave is true only when wave is actually full and unpaused", func(t *testing.T) {
 		notFull := canary.DeepCopy()
 		_ = unstructured.SetNestedField(notFull.Object, int64(5), "spec", "maxUpdate")
-		if HasActiveRolloutWave(notFull) {
-			t.Fatal("HasActiveRolloutWave must be false when updatingClusters(1) < maxUpdate(5)")
+		if hasVisibleActiveRolloutWave(notFull, nil) {
+			t.Fatal("hasVisibleActiveRolloutWave must be false when updatingClusters(1) < maxUpdate(5)")
 		}
-		if !HasActiveRolloutWave(canary) {
-			t.Fatal("HasActiveRolloutWave must be true when updatingClusters(1) >= maxUpdate(1)")
+		if !hasVisibleActiveRolloutWave(canary, nil) {
+			t.Fatal("hasVisibleActiveRolloutWave must be true when updatingClusters(1) >= maxUpdate(1)")
 		}
 		pausedCanary := canary.DeepCopy()
 		pausedCanary.SetAnnotations(map[string]string{PauseAnnotation: "true"})
-		if HasActiveRolloutWave(pausedCanary) {
-			t.Fatal("HasActiveRolloutWave must be false on paused profile")
+		if hasVisibleActiveRolloutWave(pausedCanary, nil) {
+			t.Fatal("hasVisibleActiveRolloutWave must be false on paused profile")
 		}
 	})
 }

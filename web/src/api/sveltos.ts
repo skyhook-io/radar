@@ -83,11 +83,19 @@ export function fetchSveltosProfileLiveReadback(
 
 export function settleSveltosOverviewProfileRow(
   queryClient: Pick<QueryClient, 'setQueriesData'>,
-  apiBase: string,
+  scope: { apiBase: string; namespaces: string; connectionId?: string },
   fresh: SveltosProfileDetail,
 ): void {
+  const expectedConn = scope.connectionId || undefined
   queryClient.setQueriesData<InfiniteData<SveltosOverview, string | undefined>>(
-    { queryKey: ['sveltos', 'overview', apiBase] },
+    {
+      queryKey: ['sveltos', 'overview', scope.apiBase, scope.namespaces, 'profiles'],
+      predicate: query => {
+        const keyConn = query.queryKey[5]
+        const queryConn = typeof keyConn === 'string' && keyConn !== 'radar-feature-unsupported' ? keyConn : undefined
+        return queryConn === expectedConn
+      },
+    },
     data => {
       if (!data) return data
       let changed = false
@@ -96,6 +104,9 @@ export function settleSveltosOverviewProfileRow(
         let pageChanged = false
         const profiles = page.profiles.map(p => {
           if (p.kind !== fresh.kind || p.namespace !== fresh.namespace || p.name !== fresh.name) {
+            return p
+          }
+          if (p.uid && fresh.uid && p.uid !== fresh.uid) {
             return p
           }
           pageChanged = true
@@ -246,7 +257,7 @@ export function useSveltosOverview(
           queryClient.cancelQueries({ queryKey: detailPrefix }),
         ])
         if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
-        settleSveltosOverviewProfileRow(queryClient, base, fresh)
+        settleSveltosOverviewProfileRow(queryClient, { apiBase: base, namespaces: ns, connectionId }, fresh)
         void queryClient.invalidateQueries({ queryKey: overviewPrefix, refetchType: 'none' })
         void queryClient.invalidateQueries({ queryKey: detailPrefix, refetchType: 'none' })
       } catch (err) {
@@ -264,7 +275,7 @@ export function useSveltosOverview(
         }
       }
     },
-    [base, guard, ns, queryClient],
+    [base, connectionId, guard, ns, queryClient],
   )
 
   const loadMoreError = query.isFetchNextPageError ? query.error : null
@@ -555,7 +566,8 @@ export function useSveltosProfileDetail(
           pages: [fresh],
           pageParams: [undefined],
         })
-        settleSveltosOverviewProfileRow(queryClient, base, fresh)
+        settleSveltosOverviewProfileRow(queryClient, { apiBase: base, namespaces: ns, connectionId }, fresh)
+        void queryClient.invalidateQueries({ queryKey: ['sveltos', 'overview', base], refetchType: 'none' })
       } catch (err) {
         if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
         setWriteRefreshFailure({
@@ -571,7 +583,7 @@ export function useSveltosProfileDetail(
         }
       }
     },
-    [base, buildSearchParams, guard, kind, name, namespace, queryClient, queryKey, removalQueryKey],
+    [base, buildSearchParams, connectionId, guard, kind, name, namespace, ns, queryClient, queryKey, removalQueryKey],
   )
 
   const loadMoreError = query.isFetchNextPageError ? query.error : null

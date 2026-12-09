@@ -19,11 +19,12 @@ var (
 
 // TargetDelivery is the evaluated delivery state for one matched target cluster.
 type TargetDelivery struct {
-	Detail         TargetDetail
-	Summary        *unstructured.Unstructured
-	Absence        TargetState
-	NeedsAttention bool
-	Delivered      bool
+	Detail                 TargetDetail
+	Summary                *unstructured.Unstructured
+	Absence                TargetState
+	NeedsAttention         bool
+	Delivered              bool
+	RegistrationUnverified bool
 }
 
 // Delivery is the full single-profile delivery evaluation returned by ReadDeliveryWithOptions.
@@ -149,6 +150,13 @@ func ownedSummaries(profile *unstructured.Unstructured, summaries []*unstructure
 	return owned
 }
 
+func registrationReadActive(ref ClusterRef, scRead, capiRead ScopeRead) bool {
+	if ref.Kind == "Cluster" || ref.Group == CAPIGroup {
+		return capiRead.Complete || capiRead.Covers != nil
+	}
+	return scRead.Complete || scRead.Covers != nil
+}
+
 func registrationScopeCovers(ref ClusterRef, scRead, capiRead ScopeRead) bool {
 	if ref.Kind == "Cluster" || ref.Group == CAPIGroup {
 		if capiRead.Covers == nil && !capiRead.Complete {
@@ -268,17 +276,19 @@ func readDeliveryIndexed(
 		report := reportForTarget(profile, ownedReports, key, ref, summary)
 		pf := m.ProfileFailure
 		reg := m.Registration.Object
+		regReadActive := registrationReadActive(ref, rolloutSCRead, rolloutCAPIRead)
 		regCovered := registrationScopeCovers(ref, rolloutSCRead, rolloutCAPIRead)
 		regUnavailable := !regCovered && reg == nil
-		if m.Registration.UIDMismatch || regUnavailable {
+		regAbsent := regReadActive && regCovered && reg == nil && !m.Registration.UIDMismatch
+		if m.Registration.UIDMismatch || regUnavailable || regAbsent {
 			partial = true
 		}
-		summaryHistorical := m.Registration.UIDMismatch || SummaryPredatesRegistration(reg, summary)
+		summaryHistorical := m.Registration.UIDMismatch || regAbsent || SummaryPredatesRegistration(reg, summary)
 		if summaryHistorical {
 			partial = true
 		}
 		slotEligible := waveProvable && nsCovered && targetRegistrationEligible(reg, summary)
-		td := evaluateTarget(profile, profileSpec, dependsOn, &wave, waitingReason, slotEligible, dryRun, paused, false, summaryHistorical, m.Registration.UIDMismatch, regUnavailable, ref, summary, report, pf, read, redact)
+		td := evaluateTarget(profile, profileSpec, dependsOn, &wave, waitingReason, slotEligible, dryRun, paused, false, summaryHistorical, m.Registration.UIDMismatch, regAbsent, regUnavailable, ref, summary, report, pf, read, redact)
 		if td.Detail.State != StateCleanup {
 			incrementStateCount(&counts, td.Detail.State)
 		}
@@ -297,7 +307,7 @@ func readDeliveryIndexed(
 		summary := rp.Summary
 		report := reportForTarget(profile, ownedReports, key, ref, summary)
 		specCopy := nestedMap(summary.Object, "spec", "clusterProfileSpec")
-		td := evaluateTarget(profile, specCopy, dependsOn, nil, "", false, dryRun, paused, true, false, false, false, ref, summary, report, "", read, redact)
+		td := evaluateTarget(profile, specCopy, dependsOn, nil, "", false, dryRun, paused, true, false, false, false, false, ref, summary, report, "", read, redact)
 		if td.Detail.State != StateCleanup {
 			incrementStateCount(&counts, td.Detail.State)
 		}
@@ -405,7 +415,7 @@ func evaluateTarget(
 	wave *rolloutWave,
 	waitingReason string,
 	slotEligible bool,
-	profileDryRun, profilePaused, dryRunRemoval, summaryHistorical, staleRegistration, regUnavailable bool,
+	profileDryRun, profilePaused, dryRunRemoval, summaryHistorical, staleRegistration, regAbsent, regUnavailable bool,
 	ref ClusterRef,
 	summary *unstructured.Unstructured,
 	report *unstructured.Unstructured,
@@ -425,6 +435,12 @@ func evaluateTarget(
 		reason := "ClusterSummary predates the current cluster registration; awaiting reconciliation"
 		if staleRegistration {
 			reason = "Recorded target predates the current cluster registration; awaiting reconciliation"
+		} else if regAbsent {
+			if summary != nil {
+				reason = "Cluster registration no longer exists; last recorded delivery is historical"
+			} else {
+				reason = "Cluster registration no longer exists"
+			}
 		}
 		if profileFailure != "" {
 			reason = clipDiagnostic(redact, profileFailure, MaxDiagnosticBytes)
@@ -578,11 +594,12 @@ func evaluateTarget(
 	}
 
 	td := TargetDelivery{
-		Detail:         detail,
-		Summary:        summary,
-		Absence:        absence,
-		NeedsAttention: failed || hasConflicts,
-		Delivered:      state == StateDelivered,
+		Detail:                 detail,
+		Summary:                summary,
+		Absence:                absence,
+		NeedsAttention:         failed || hasConflicts,
+		Delivered:              state == StateDelivered,
+		RegistrationUnverified: regUnavailable,
 	}
 	td.Detail.HealthEligibility = TargetHealthEligibility(HealthEligibilityInput{
 		Profile:          profile,

@@ -657,3 +657,95 @@ func TestFindManagers_ReleaseFailureOverridesProvisionedAndRedactsClipsMessage(t
 		t.Fatalf("healthy sibling under Provisioned Helm feature = %+v, want EvidenceProvisioned", gotOK)
 	}
 }
+
+func TestEvaluateManagersGuardsRecreatedDeletedAndUnreadableRegistrations(t *testing.T) {
+	allRead := ScopeRead{Complete: true, ClusterComplete: true, Covers: func(ns string) bool { return ns != "" }}
+	noneRead := ScopeRead{Covers: func(string) bool { return false }}
+	target := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "prod"}
+
+	regB := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster",
+		"metadata": map[string]any{
+			"namespace": "fleet", "name": "prod", "uid": "uid-B",
+			"creationTimestamp": "2026-12-08T12:00:00Z",
+		},
+		"status": map[string]any{"ready": true, "connectionStatus": "Healthy"},
+	}}
+	cp := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
+		"metadata": map[string]any{"name": "app", "uid": "cp-1", "creationTimestamp": "2026-12-08T09:00:00Z"},
+		"spec":     map[string]any{"syncMode": "Continuous"},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "prod", "uid": "uid-B"},
+			},
+		},
+	}}
+	sumOld := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
+		"metadata": map[string]any{
+			"namespace": "fleet", "name": "app-sveltos-prod", "uid": "sum-1",
+			"creationTimestamp": "2026-12-08T10:00:00Z",
+			"ownerReferences":   []any{map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "app", "uid": "cp-1"}},
+		},
+		"spec": map[string]any{"clusterNamespace": "fleet", "clusterName": "prod", "clusterType": "Sveltos"},
+		"status": map[string]any{
+			"featureSummaries":     []any{map[string]any{"featureID": "Helm", "status": "Provisioned", "lastAppliedTime": "2026-12-08T10:05:00Z"}},
+			"helmReleaseSummaries": []any{map[string]any{"releaseNamespace": "apps", "releaseName": "api", "status": "Managing"}},
+		},
+	}}
+
+	// 1. Reused summary predating recreated registration B is withheld and marked partial.
+	gotPredating, partialPredating := EvaluateManagers(ManagersInput{
+		Helm: true, Namespace: "apps", Name: "api", Targets: []TargetKey{target},
+		Summaries: []*unstructured.Unstructured{sumOld}, ClusterProfiles: []*unstructured.Unstructured{cp},
+		SveltosClusters: []*unstructured.Unstructured{regB}, SveltosClustersRead: allRead,
+	})
+	if len(gotPredating) != 0 || !partialPredating {
+		t.Fatalf("predating summary = (%+v, partial=%v), want empty + partial=true", gotPredating, partialPredating)
+	}
+
+	// 2. Profile recording stale UID against live registration B is withheld and marked partial.
+	cpStale := cp.DeepCopy()
+	cpStale.Object["status"].(map[string]any)["matchingClusters"].([]any)[0].(map[string]any)["uid"] = "uid-A"
+	sumFresh := sumOld.DeepCopy()
+	sumFresh.Object["status"].(map[string]any)["featureSummaries"].([]any)[0].(map[string]any)["lastAppliedTime"] = "2026-12-08T12:05:00Z"
+	gotMismatch, partialMismatch := EvaluateManagers(ManagersInput{
+		Helm: true, Namespace: "apps", Name: "api", Targets: []TargetKey{target},
+		Summaries: []*unstructured.Unstructured{sumFresh}, ClusterProfiles: []*unstructured.Unstructured{cpStale},
+		SveltosClusters: []*unstructured.Unstructured{regB}, SveltosClustersRead: allRead,
+	})
+	if len(gotMismatch) != 0 || !partialMismatch {
+		t.Fatalf("UID mismatch = (%+v, partial=%v), want empty + partial=true", gotMismatch, partialMismatch)
+	}
+
+	// 3. Uncovered registration read withholds match and marks partial.
+	gotUnreadable, partialUnreadable := EvaluateManagers(ManagersInput{
+		Helm: true, Namespace: "apps", Name: "api", Targets: []TargetKey{target},
+		Summaries: []*unstructured.Unstructured{sumFresh}, ClusterProfiles: []*unstructured.Unstructured{cp},
+		SveltosClustersRead: noneRead,
+	})
+	if len(gotUnreadable) != 0 || !partialUnreadable {
+		t.Fatalf("unreadable registration = (%+v, partial=%v), want empty + partial=true", gotUnreadable, partialUnreadable)
+	}
+
+	// 4. Covered absence (deleted registration) withholds stale summary without claiming partial.
+	gotDeleted, partialDeleted := EvaluateManagers(ManagersInput{
+		Helm: true, Namespace: "apps", Name: "api", Targets: []TargetKey{target},
+		Summaries: []*unstructured.Unstructured{sumFresh}, ClusterProfiles: []*unstructured.Unstructured{cp},
+		SveltosClustersRead: allRead,
+	})
+	if len(gotDeleted) != 0 || partialDeleted {
+		t.Fatalf("deleted registration = (%+v, partial=%v), want empty + partial=false", gotDeleted, partialDeleted)
+	}
+
+	// 5. Post-recreation reconciled summary on current registration B returns EvidenceProvisioned.
+	gotCurrent, partialCurrent := EvaluateManagers(ManagersInput{
+		Helm: true, Namespace: "apps", Name: "api", Targets: []TargetKey{target},
+		Summaries: []*unstructured.Unstructured{sumFresh}, ClusterProfiles: []*unstructured.Unstructured{cp},
+		SveltosClusters: []*unstructured.Unstructured{regB}, SveltosClustersRead: allRead,
+	})
+	if len(gotCurrent) != 1 || gotCurrent[0].Evidence != EvidenceProvisioned || partialCurrent {
+		t.Fatalf("current registration = (%+v, partial=%v), want provisioned + partial=false", gotCurrent, partialCurrent)
+	}
+}

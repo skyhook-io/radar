@@ -962,3 +962,82 @@ func TestWorkloadsHealth_SessionGenAndPerReleaseWorkBound(t *testing.T) {
 		t.Fatalf("expanded counts huge=%d sib=%d, want %d and 2", hugeCount, sibCount, maxWorkloadHealthExpandedPerRelease)
 	}
 }
+
+func TestWorkloadHealthSveltosOwnerOnlyStampBindsWithoutClusterStampAndRejectsContradiction(t *testing.T) {
+	depOwnerOnly := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "app", Name: "owner-only", UID: "u-oo",
+			Annotations: map[string]string{
+				"projectsveltos.io/owner-kind": "ClusterProfile",
+				"projectsveltos.io/owner-name": "prof-a",
+			},
+		},
+		Spec:   appsv1.DeploymentSpec{Replicas: int32Ptr(1)},
+		Status: appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1},
+	}
+	depWrongCluster := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "app", Name: "wrong-cluster", UID: "u-wc",
+			Annotations: map[string]string{
+				"projectsveltos.io/owner-kind": "ClusterProfile",
+				"projectsveltos.io/owner-name": "prof-a",
+				"projectsveltos.io/cluster":    "sveltos/other/cluster",
+			},
+		},
+		Spec:   appsv1.DeploymentSpec{Replicas: int32Ptr(1)},
+		Status: appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1},
+	}
+
+	useTestResourceCache(t, fake.NewClientset(append(testNamespaces("app"), depOwnerOnly, depWrongCluster)...))
+	setupWorkloadHealthDynamicCRDs(t, true)
+
+	srv := New(Config{ListenAddress: "127.0.0.1", AuthConfig: auth.Config{Mode: "none"}})
+	t.Cleanup(srv.Stop)
+
+	reqBody := workloadHealthRequest{
+		Items: []workloadHealthItemReq{
+			{
+				ClaimID:       "owner-only-bound",
+				Ref:           health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "owner-only")},
+				ExpectedOwner: &workloadHealthExpectedOwner{Kind: "ClusterProfile", Name: "prof-a", RegisteredCluster: "sveltos/fleet/prod"},
+				OwnerBinding:  "bound",
+			},
+			{
+				ClaimID:       "owner-only-unverified",
+				Ref:           health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "owner-only")},
+				ExpectedOwner: &workloadHealthExpectedOwner{Kind: "ClusterProfile", Name: "prof-a", RegisteredCluster: "sveltos/fleet/prod"},
+				OwnerBinding:  "unverified",
+			},
+			{
+				ClaimID:       "contradictory-cluster",
+				Ref:           health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "wrong-cluster")},
+				ExpectedOwner: &workloadHealthExpectedOwner{Kind: "ClusterProfile", Name: "prof-a", RegisteredCluster: "sveltos/fleet/prod"},
+				OwnerBinding:  "bound",
+			},
+		},
+	}
+
+	w := servePostJSON(srv.Handler(), "/api/workloads/health", reqBody, "", "", "same-origin")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", w.Code, w.Body.String())
+	}
+	var got workloadHealthResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	byClaim := map[string]health.RollupMemberClaim{}
+	for _, m := range got.Members {
+		for _, c := range m.Claims {
+			byClaim[c.ClaimID] = c
+		}
+	}
+	if c := byClaim["owner-only-bound"]; c.Attribution != health.ClaimBound || c.ClusterStamped || c.StampKey != "ClusterProfile/prof-a" {
+		t.Fatalf("owner-only-bound = %+v, want bound + clusterStamped=false + StampKey=ClusterProfile/prof-a", c)
+	}
+	if c := byClaim["owner-only-unverified"]; c.Attribution != health.ClaimUnverified {
+		t.Fatalf("owner-only-unverified = %+v, want unverified", c)
+	}
+	if c := byClaim["contradictory-cluster"]; c.Attribution != health.ClaimContradictory {
+		t.Fatalf("contradictory-cluster = %+v, want contradictory", c)
+	}
+}

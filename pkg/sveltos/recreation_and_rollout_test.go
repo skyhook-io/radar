@@ -471,3 +471,192 @@ func TestSelectedTargetNeverWidensProfileListScope(t *testing.T) {
 		t.Fatalf("canary targets leaked into prod-filtered list")
 	}
 }
+
+func TestMissingRegistrationEvidenceGuardsExactDelivery(t *testing.T) {
+	allRead := ScopeRead{Complete: true, ClusterComplete: true, Covers: func(ns string) bool { return ns != "" }}
+	keyA := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "team-a", Name: "spoke-a"}
+	keyB := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "team-b", Name: "spoke-b"}
+
+	regA := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster",
+		"metadata": map[string]any{"namespace": "team-a", "name": "spoke-a", "uid": "uid-a", "creationTimestamp": "2026-12-08T09:00:00Z"},
+		"status":   map[string]any{"ready": true, "connectionStatus": "Healthy"},
+	}}
+	cp := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile",
+		"metadata": map[string]any{"name": "shared", "uid": "cp-shared", "creationTimestamp": "2026-12-08T09:00:00Z"},
+		"spec":     map[string]any{"syncMode": "Continuous"},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "team-a", "name": "spoke-a", "uid": "uid-a"},
+				map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "team-b", "name": "spoke-b", "uid": "uid-b"},
+			},
+		},
+	}}
+	makeSum := func(ns, name string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
+			"metadata": map[string]any{
+				"namespace": ns, "name": "shared-sveltos-" + name, "uid": "sum-" + name,
+				"creationTimestamp": "2026-12-08T10:00:00Z",
+				"ownerReferences":   []any{map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "shared", "uid": "cp-shared"}},
+			},
+			"spec": map[string]any{"clusterNamespace": ns, "clusterName": name, "clusterType": "Sveltos"},
+			"status": map[string]any{
+				"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioned", "lastAppliedTime": "2026-12-08T10:05:00Z"}},
+			},
+		}}
+	}
+	sumA := makeSum("team-a", "spoke-a")
+	sumB := makeSum("team-b", "spoke-b")
+	cfgB := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterConfiguration",
+		"metadata": map[string]any{
+			"namespace": "team-b", "name": "sveltos--spoke-b", "uid": "cfg-b",
+			"creationTimestamp": "2026-12-08T10:00:00Z",
+			"labels":            map[string]any{"projectsveltos.io/cluster-name": "spoke-b", "projectsveltos.io/cluster-type": "Sveltos"},
+			"ownerReferences":   []any{map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "shared", "uid": "cp-shared"}},
+		},
+		"status": map[string]any{
+			"clusterProfileResources": []any{map[string]any{
+				"clusterProfileName": "shared",
+				"Features": []any{map[string]any{
+					"featureID": "Resources",
+					"resources": []any{map[string]any{"group": "apps", "kind": "Deployment", "namespace": "default", "name": "web", "lastAppliedTime": "2026-12-08T10:05:00Z"}},
+				}},
+			}},
+		},
+	}}
+
+	// 1. Covered absence of deleted cluster spoke-b marks target historical (not delivered/eligible/exact)
+	// while preserving recorded inventory with Historical=true on both profile detail and cluster detail.
+	pdDeleted, err := BuildProfileDetail(ProfileDetailInput{
+		Context:                    "mgmt",
+		Profile:                    cp,
+		Summaries:                  []*unstructured.Unstructured{sumA, sumB},
+		SummariesRead:              allRead,
+		SveltosClusters:            []*unstructured.Unstructured{regA},
+		RolloutSveltosClustersRead: allRead,
+		Configurations:             []*unstructured.Unstructured{cfgB},
+		ConfigurationsRead:         allRead,
+		IncludeEvidence:            true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tgtA, tgtB *TargetDetail
+	for i := range pdDeleted.Targets.Items {
+		switch pdDeleted.Targets.Items[i].Ref.Name {
+		case "spoke-a":
+			tgtA = &pdDeleted.Targets.Items[i]
+		case "spoke-b":
+			tgtB = &pdDeleted.Targets.Items[i]
+		}
+	}
+	if tgtA == nil || tgtA.State != StateDelivered || tgtA.Historical {
+		t.Fatalf("live spoke-a = %+v, want delivered and non-historical", tgtA)
+	}
+	if tgtB == nil || tgtB.State == StateDelivered || !tgtB.Historical ||
+		tgtB.HealthEligibility != HealthEligibilityNotDeployed || tgtB.Reason == "" {
+		t.Fatalf("deleted spoke-b = %+v, want historical non-delivered notDeployed with reason", tgtB)
+	}
+	if tgtB.Applied == nil || !tgtB.Applied.Historical || len(tgtB.Applied.Resources) != 1 {
+		t.Fatalf("deleted spoke-b applied = %+v, want historical=true with recorded resources", tgtB.Applied)
+	}
+	if pdDeleted.Delivery.Certainty == DeliveryCertaintyExact || !pdDeleted.Partial {
+		t.Fatalf("profile detail with deleted target = partial:%v certainty:%q", pdDeleted.Partial, pdDeleted.Delivery.Certainty)
+	}
+
+	cdDeleted, err := BuildClusterDetail(ClusterDetailInput{
+		Context:                    "mgmt",
+		Target:                     ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "team-b", Name: "spoke-b"},
+		RegistrationState:          RegistrationNotRegistered,
+		ClusterProfiles:            []*unstructured.Unstructured{cp},
+		Summaries:                  []*unstructured.Unstructured{sumA, sumB},
+		ClusterProfilesRead:        allRead,
+		ProfilesRead:               allRead,
+		SummariesRead:              allRead,
+		RolloutSveltosClustersRead: allRead,
+		IncludeApplied:             true,
+		Configuration:              cfgB,
+		ConfigurationRead:          allRead,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cdDeleted.Profiles) != 1 || cdDeleted.Profiles[0].State == StateDelivered || !cdDeleted.Profiles[0].Historical {
+		t.Fatalf("deleted cluster detail profiles = %+v, want 1 historical non-delivered profile", cdDeleted.Profiles)
+	}
+	if !cdDeleted.Registration.Partial || cdDeleted.Registration.Delivery == nil || cdDeleted.Registration.Delivery.CoverageStatus != RollupCoveragePartial {
+		t.Fatalf("deleted cluster detail registration = %+v, want partial rollup", cdDeleted.Registration)
+	}
+	if len(cdDeleted.Applied) != 1 || !cdDeleted.Applied[0].Historical || len(cdDeleted.Applied[0].Resources) != 1 {
+		t.Fatalf("deleted cluster detail applied = %+v, want historical=true with recorded resources", cdDeleted.Applied)
+	}
+
+	// 2. Denied registration read in team-b (team-a covered): scoped rollup for team-b is partial/lowerBound,
+	// while scoped rollup for team-a stays exact (qualification remains local to affected target).
+	onlyTeamAReg := ScopeRead{Covers: func(ns string) bool { return ns == "team-a" }}
+	ovScopedB, err := BuildOverview(OverviewInput{
+		Context:                    "mgmt",
+		Installed:                  true,
+		IncludeProfiles:            true,
+		FilterTargets:              map[TargetKey]bool{keyB: true},
+		ClusterProfiles:            []*unstructured.Unstructured{cp},
+		Summaries:                  []*unstructured.Unstructured{sumA, sumB},
+		SveltosClusters:            []*unstructured.Unstructured{regA},
+		ClusterProfilesRead:        allRead,
+		ProfilesRead:               allRead,
+		SummariesRead:              allRead,
+		RolloutSveltosClustersRead: onlyTeamAReg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ovScopedB.Profiles) != 1 || ovScopedB.Profiles[0].Delivery.CoverageStatus != RollupCoveragePartial ||
+		ovScopedB.Profiles[0].Delivery.Certainty != DeliveryCertaintyLowerBound || !ovScopedB.Profiles[0].Partial {
+		t.Fatalf("scoped overview for unread registration team-b = %+v, want partial + lowerBound", ovScopedB.Profiles)
+	}
+
+	ovScopedA, err := BuildOverview(OverviewInput{
+		Context:                    "mgmt",
+		Installed:                  true,
+		IncludeProfiles:            true,
+		FilterTargets:              map[TargetKey]bool{keyA: true},
+		ClusterProfiles:            []*unstructured.Unstructured{cp},
+		Summaries:                  []*unstructured.Unstructured{sumA, sumB},
+		SveltosClusters:            []*unstructured.Unstructured{regA},
+		ClusterProfilesRead:        allRead,
+		ProfilesRead:               allRead,
+		SummariesRead:              allRead,
+		RolloutSveltosClustersRead: onlyTeamAReg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ovScopedA.Profiles) != 1 || ovScopedA.Profiles[0].Delivery.CoverageStatus != RollupCoverageComplete ||
+		ovScopedA.Profiles[0].Delivery.Certainty != DeliveryCertaintyExact || ovScopedA.Profiles[0].Partial {
+		t.Fatalf("scoped overview for verified registration team-a = %+v, want complete + exact + partial=false", ovScopedA.Profiles)
+	}
+
+	// 3. Registration rollup for unread registration team-b marks Partial=true and CoverageStatus=partial.
+	cdUnreadable, err := BuildClusterDetail(ClusterDetailInput{
+		Context:                    "mgmt",
+		Target:                     ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "team-b", Name: "spoke-b"},
+		RegistrationState:          RegistrationUnreadable,
+		ClusterProfiles:            []*unstructured.Unstructured{cp},
+		Summaries:                  []*unstructured.Unstructured{sumA, sumB},
+		ClusterProfilesRead:        allRead,
+		ProfilesRead:               allRead,
+		SummariesRead:              allRead,
+		RolloutSveltosClustersRead: onlyTeamAReg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cdUnreadable.Registration.Partial || cdUnreadable.Registration.Delivery == nil ||
+		cdUnreadable.Registration.Delivery.CoverageStatus != RollupCoveragePartial ||
+		cdUnreadable.Registration.Delivery.Certainty != DeliveryCertaintyLowerBound {
+		t.Fatalf("unreadable registration rollup = %+v, want partial + lowerBound", cdUnreadable.Registration)
+	}
+}

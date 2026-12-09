@@ -552,6 +552,16 @@ func TestSveltosRESTMCPParityCoverageCapAndParentDenial(t *testing.T) {
 			"namespace":  ns,
 			"name":       "spoke",
 		})
+		dynObjs = append(dynObjs, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+			"kind":       "SveltosCluster",
+			"metadata": map[string]any{
+				"name":      "spoke",
+				"namespace": ns,
+				"uid":       "uid-" + ns + "-spoke",
+			},
+			"status": map[string]any{"ready": true, "connectionStatus": "Healthy"},
+		}})
 		// Leave ns-17 (a readable namespace past MCPSetLimit=16) without a
 		// ClusterSummary so uncapped ScopeRead must classify it as not-started
 		// rather than unknown.

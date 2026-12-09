@@ -1335,6 +1335,12 @@ func TestSveltosOversizedReadsAndBudgets(t *testing.T) {
 			}
 			objs = append(objs, u)
 		}
+		objs = append(objs, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+			"kind":       "SveltosCluster",
+			"metadata":   map[string]any{"namespace": "default", "name": "spoke-a", "uid": "uid-spoke-a"},
+			"status":     map[string]any{"ready": true, "connectionStatus": "Healthy"},
+		}})
 		seedSyncedCNPGWorkspace(t, sveltosAPIResources(), objs...)
 
 		srv := New(Config{ListenAddress: "127.0.0.1"})
@@ -3987,7 +3993,122 @@ func TestSveltosOrdinaryProfileReadsGuardRecreatedRegistrationAndManagersRedacts
 	if err := json.Unmarshal(wMgr.Body.Bytes(), &mgrResp); err != nil {
 		t.Fatal(err)
 	}
-	if len(mgrResp.Managers) != 1 || mgrResp.Managers[0].Evidence != sveltos.EvidenceFailed || !strings.Contains(mgrResp.Managers[0].Message, "[REDACTED]") {
-		t.Fatalf("managers response = %+v, want failed with redacted message", mgrResp.Managers)
+	if len(mgrResp.Managers) != 0 || !mgrResp.Partial {
+		t.Fatalf("managers on recreated registration = %+v, want empty managers + partial=true", mgrResp)
+	}
+}
+
+func TestSveltosDerivedRESTRedactsCredentialsAndManagersGuardsUnreadableRegistration(t *testing.T) {
+	useTestResourceCache(t, fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "fleet"}}))
+	reg := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+		"kind":       "SveltosCluster",
+		"metadata": map[string]any{
+			"namespace": "fleet", "name": "prod", "uid": "uid-cur",
+			"creationTimestamp": "2026-12-08T09:00:00Z",
+		},
+		"status": map[string]any{"ready": true, "connectionStatus": "Healthy"},
+	}}
+	cp := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterProfile",
+		"metadata":   map[string]any{"name": "app", "uid": "cp-1", "creationTimestamp": "2026-12-08T09:00:00Z"},
+		"spec": map[string]any{
+			"syncMode": "Continuous",
+			"helmCharts": []any{map[string]any{
+				"releaseNamespace": "apps", "releaseName": "api", "chartName": "api",
+			}},
+		},
+		"status": map[string]any{
+			"matchingClusters": []any{
+				map[string]any{"apiVersion": sveltos.ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "prod", "uid": "uid-cur"},
+			},
+		},
+	}}
+	sum := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+		"kind":       "ClusterSummary",
+		"metadata": map[string]any{
+			"namespace": "fleet", "name": "app-sveltos-prod", "uid": "sum-1",
+			"creationTimestamp": "2026-12-08T10:00:00Z",
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": sveltos.ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "app", "uid": "cp-1",
+			}},
+		},
+		"spec": map[string]any{
+			"clusterNamespace": "fleet", "clusterName": "prod", "clusterType": "Sveltos",
+			"clusterProfileSpec": map[string]any{
+				"syncMode": "Continuous",
+				"helmCharts": []any{map[string]any{
+					"releaseNamespace": "apps", "releaseName": "api", "chartName": "api",
+				}},
+			},
+		},
+		"status": map[string]any{
+			"featureSummaries": []any{
+				map[string]any{"featureID": "Helm", "status": "Provisioned", "lastAppliedTime": "2026-12-08T10:05:00Z"},
+			},
+			"helmReleaseSummaries": []any{
+				map[string]any{"releaseNamespace": "apps", "releaseName": "api", "status": "Managing", "failureMessage": "upgrade failed: password=top-secret-password"},
+			},
+		},
+	}}
+	seedSyncedCNPGWorkspace(t, sveltosAPIResources(), cp, sum, reg)
+
+	srv := New(Config{ListenAddress: "127.0.0.1"})
+	t.Cleanup(srv.Stop)
+
+	postReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/sveltos/overview",
+		strings.NewReader(`{"include":["profiles"],"targets":["sveltos/fleet/prod"]}`))
+	postReq.Header.Set("Content-Type", "application/json")
+	postReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	wPost := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(wPost, postReq)
+
+	checks := []struct {
+		name string
+		w    *httptest.ResponseRecorder
+	}{
+		{"GET overview", serveSveltosGet(srv.Handler(), "/api/sveltos/overview?include=profiles", "", "", "same-origin")},
+		{"POST overview", wPost},
+		{"profile detail", serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/app", "", "", "same-origin")},
+		{"cluster detail", serveSveltosGet(srv.Handler(), "/api/sveltos/clusters/sveltos/fleet/prod", "", "", "same-origin")},
+		{"managers", serveSveltosGet(srv.Handler(), "/api/sveltos/managers?kind=HelmRelease&group=helm.sh&namespace=apps&name=api&target=sveltos/fleet/prod", "", "", "same-origin")},
+	}
+	for _, tc := range checks {
+		if tc.w.Code != http.StatusOK {
+			t.Fatalf("%s = %d %s", tc.name, tc.w.Code, tc.w.Body.String())
+		}
+		body := tc.w.Body.String()
+		if strings.Contains(body, "top-secret-password") {
+			t.Fatalf("%s leaked raw credential: %s", tc.name, body)
+		}
+		if !strings.Contains(body, "[REDACTED]") {
+			t.Fatalf("%s missing redacted diagnostic marker: %s", tc.name, body)
+		}
+	}
+
+	// Managers with denied SveltosCluster read withholds match and preserves partial coverage.
+	authSrv := newProxyAuthServer(t)
+	perms := &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}}
+	perms.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", true)
+	perms.SetCanI("list", sveltos.ConfigGroup, "profiles", "", true)
+	perms.SetCanI("list", sveltos.ConfigGroup, "profiles", "fleet", true)
+	perms.SetCanI("list", sveltos.ClusterGroup, "sveltosclusters", "", false)
+	perms.SetCanI("list", sveltos.ClusterGroup, "sveltosclusters", "fleet", false)
+	authSrv.seedUserPerms("no-regs", nil, perms)
+
+	wDenied := serveSveltosGet(authSrv.Handler(), "/api/sveltos/managers?kind=HelmRelease&group=helm.sh&namespace=apps&name=api&target=sveltos/fleet/prod", "no-regs", "", "same-origin")
+	if wDenied.Code != http.StatusOK {
+		t.Fatalf("managers without reg read = %d %s", wDenied.Code, wDenied.Body.String())
+	}
+	var deniedResp sveltos.ManagersResponse
+	if err := json.Unmarshal(wDenied.Body.Bytes(), &deniedResp); err != nil {
+		t.Fatal(err)
+	}
+	assertValidCoverageMap(t, deniedResp.Coverage)
+	if len(deniedResp.Managers) != 0 || !deniedResp.Partial || deniedResp.Coverage["sveltosclusters"] == nil ||
+		deniedResp.Coverage["sveltosclusters"].Status == resourceapi.CoverageComplete {
+		t.Fatalf("managers without reg read = %+v, want empty + partial + sveltosclusters gap", deniedResp)
 	}
 }

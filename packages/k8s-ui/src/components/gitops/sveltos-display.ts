@@ -324,6 +324,8 @@ export interface SveltosClusterProfileTargeting {
   lastApplied?: string
   summaryRef?: SveltosObjectRef
   explanation?: SveltosTargetExplanation
+  /** Optional host-supplied workload health for this profile on this cluster. */
+  workloadHealth?: GitOpsWorkloadHealth
 }
 
 export type SveltosTargetingVerdict = 'match' | 'no-match' | 'unknown'

@@ -393,11 +393,14 @@ func applyClusterRollup(
 	ns := reg.Ref.Namespace
 	profilesPartial := !cpRead.ClusterComplete || !pRead.coversNamespace(ns)
 	summariesGap := !sumRead.coversNamespace(ns)
+	targetPartial := slices.ContainsFunc(entries, func(e clusterProfileEntry) bool {
+		return e.target.Detail.Historical || e.target.Detail.StaleRegistration || e.target.RegistrationUnverified
+	})
 
 	reg.ProfileCount = len(entries)
 	reg.ProfilesPartial = profilesPartial
 	reg.UnevaluatedProfiles = unevaluatedProfiles
-	reg.Partial = profilesPartial || staleMismatch || (len(entries) > 0 && summariesGap)
+	reg.Partial = profilesPartial || staleMismatch || targetPartial || (len(entries) > 0 && summariesGap)
 	rollup, healthEligible := BuildRegistrationDeliveryRollup(entries, reg.Partial, profilesPartial, unevaluatedProfiles)
 	reg.HealthEligibleProfiles = healthEligible
 	reg.Delivery = &rollup
@@ -751,7 +754,8 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 			}
 			for i := range rawGroups {
 				pk := appliedProfileKey{rawGroups[i].Kind, rawGroups[i].Namespace, rawGroups[i].Name}
-				if AppliedGroupPredatesRegistration(in.Registration, in.Configuration, summaryByProfile[pk], rawGroups[i]) {
+				if in.RegistrationState == RegistrationNotRegistered ||
+					AppliedGroupPredatesRegistration(in.Registration, in.Configuration, summaryByProfile[pk], rawGroups[i]) {
 					rawGroups[i].Historical = true
 					partial = true
 				}

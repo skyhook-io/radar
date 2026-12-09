@@ -108,14 +108,6 @@ func parseRolloutWaveForScope(profile *unstructured.Unstructured, callerAllowed 
 	}
 }
 
-// HasActiveRolloutWave reports whether profile has a full rollout wave (an
-// unpaused profile with maxUpdate > 0 and at least maxUpdate clusters in
-// status.updatingClusters), meaning targets outside the wave may be waiting
-// and callers should supply cluster registrations to verify eligibility.
-func HasActiveRolloutWave(profile *unstructured.Unstructured) bool {
-	return hasVisibleActiveRolloutWave(profile, nil)
-}
-
 func hasVisibleActiveRolloutWave(profile *unstructured.Unstructured, callerAllowed func(ns string) bool) bool {
 	if profile == nil || IsPaused(profile) {
 		return false

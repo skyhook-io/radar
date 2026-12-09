@@ -82,8 +82,8 @@ func (idx *EvidenceIndex) ConfigForTarget(key TargetKey) *unstructured.Unstructu
 //     UID, UIDMismatch is true and Object is nil so stale membership is never
 //     stamped onto a recreated registration.
 //   - If the recorded ref carries no UID (e.g. a ClusterSummary spec target or
-//     synthetic ref without uid), the live registration UID is adopted when
-//     available and UIDUnverified is true only if no UID exists on either side.
+//     synthetic ref without uid), Object and UID are adopted from the live
+//     registration when present (leaving UID empty if neither side has one).
 type ResolvedRegistration struct {
 	Object      *unstructured.Unstructured
 	UID         string
