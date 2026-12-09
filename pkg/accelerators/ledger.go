@@ -146,6 +146,7 @@ type DeviceRow struct {
 	Unit           Unit            `json:"unit"`
 	UnitLabel      string          `json:"unitLabel"` // plural display noun for Unit
 	Allocatable    CountFact       `json:"allocatable"`
+	NotAllocatable int64           `json:"notAllocatable,omitempty"`
 	Requested      CountFact       `json:"requested"`
 	Pods           CountFact       `json:"pods"`
 	NodeReady      *bool           `json:"nodeReady,omitempty"`
@@ -1358,6 +1359,14 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 						req = UnknownCount()
 						pCount = UnknownCount()
 					}
+					unitLabel := UnitPlural(e.Unit)
+					if e.Unit == UnitGPU && e.Sharing != SharingExclusive {
+						unitLabel = "GPU units"
+					}
+					var notAlloc int64
+					if node != nil && e.Capacity > e.Allocatable {
+						notAlloc = e.Capacity - e.Allocatable
+					}
 					model.Devices = append(model.Devices, DeviceRow{
 						ID:             fmt.Sprintf("%s/%s", nodeName, e.ResourceKey),
 						NodeName:       nodeName,
@@ -1371,8 +1380,9 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 						MIGProfile:     e.MIGProfile,
 						ResourceKey:    e.ResourceKey,
 						Unit:           e.Unit,
-						UnitLabel:      UnitPlural(e.Unit),
+						UnitLabel:      unitLabel,
 						Allocatable:    alloc,
+						NotAllocatable: notAlloc,
 						Requested:      req,
 						Pods:           pCount,
 						NodeReady:      ready,
@@ -1459,6 +1469,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				Unit:           rec.entry.Unit,
 				UnitLabel:      unitLabel,
 				Allocatable:    alloc,
+				NotAllocatable: rec.info.TaintedCount,
 				Requested:      UnknownCount(),
 				Pods:           UnknownCount(),
 				NodeReady:      ready,
@@ -1567,6 +1578,9 @@ func deviceProblemRank(d DeviceRow) int {
 	}
 	if d.NodeReady != nil && !*d.NodeReady {
 		return 15
+	}
+	if d.Sharing == SharingDRA && d.NotAllocatable > 0 {
+		return 18
 	}
 	if d.Unschedulable != nil && *d.Unschedulable {
 		return 20

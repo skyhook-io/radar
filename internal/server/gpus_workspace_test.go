@@ -1992,4 +1992,42 @@ func TestGPUsWorkspaceIncompleteDRAPoolAndMIGNodeAttention(t *testing.T) {
 	if !labels["nvidia.com/mig-1g.5gb"] || !labels["nvidia.com/mig-3g.20gb"] {
 		t.Errorf("denied-node unsuffixed MIG requests must preserve resource keys as UnitLabel, got %+v", deniedMIGRows[0].Requests)
 	}
+
+	// 4. Unconfirmed-sharing bound GPU node and unbound unsuffixed MIG pod must
+	// emit neutral unit labels ("GPU units" and resource key) in Workloads, and
+	// every request entry must carry a unique deterministic ID.
+	unlabeledGPUNode := gpuTestNode("unlabeled-gpu", nil, map[string]string{"nvidia.com/gpu": "4"}, true)
+	boundUnlabeledPod := gpuTestPod("ml", "u-bound", "unlabeled-gpu", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "2"}, nil)
+	unboundMIGPod := gpuTestPod("ml", "u-mig", "", corev1.PodPending, map[string]string{"nvidia.com/mig-1g.5gb": "1"}, nil)
+	neutralModel := accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+		Nodes:      []*corev1.Node{unlabeledGPUNode},
+		NodesState: accelerators.SourceFull,
+		Pods:       []*corev1.Pod{boundUnlabeledPod, unboundMIGPod},
+		PodsState:  accelerators.SourceFull,
+	})
+	neutralRows := aggregateGPUWorkloads(&gpuClusterSnapshot{
+		nodes:      []*corev1.Node{unlabeledGPUNode},
+		nodesState: accelerators.SourceFull,
+		pods:       []*corev1.Pod{boundUnlabeledPod, unboundMIGPod},
+		podsState:  accelerators.SourceFull,
+		model:      neutralModel,
+	}, map[string]GPUWorkloadRef{
+		"ml/u-bound": {Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "neutral-app"},
+		"ml/u-mig":   {Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "neutral-app"},
+	}, nil)
+	if len(neutralRows) != 1 || len(neutralRows[0].Requests) != 2 {
+		t.Fatalf("expected 2 request entries, got %+v", neutralRows)
+	}
+	seenIDs := map[string]bool{}
+	seenLabels := map[string]bool{}
+	for _, req := range neutralRows[0].Requests {
+		if req.ID == "" || seenIDs[req.ID] {
+			t.Errorf("expected unique non-empty request entry ID, got %+v", neutralRows[0].Requests)
+		}
+		seenIDs[req.ID] = true
+		seenLabels[req.UnitLabel] = true
+	}
+	if !seenLabels["GPU units"] || !seenLabels["nvidia.com/mig-1g.5gb"] {
+		t.Errorf("expected neutral 'GPU units' and 'nvidia.com/mig-1g.5gb' labels in Workloads, got %+v", neutralRows[0].Requests)
+	}
 }

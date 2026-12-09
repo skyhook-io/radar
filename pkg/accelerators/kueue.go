@@ -52,7 +52,7 @@ func workloadPodSetsHaveResourceClaims(workload *unstructured.Unstructured) bool
 }
 
 func isUnresolvedDRADeviceClassKey(key string) bool {
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(key)), "deviceclass.resource.kubernetes.io/")
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(key)), DRADeviceClassResourcePrefix)
 }
 
 func kueueWorkloadFinished(workload *unstructured.Unstructured) bool {

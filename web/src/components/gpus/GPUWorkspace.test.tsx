@@ -916,7 +916,7 @@ describe('GPUView coverage-aware empty states', () => {
         )
       })
 
-      // Overflow shows factual GPU count and "Open all Issues" preserves active namespace filter.
+      // Cluster-wide overflow shows factual GPU count and "Open all Issues" opens all readable namespaces.
       expect(container.textContent).toContain('Showing 2 of 6 GPU issues')
       expect(container.textContent).toContain('Open all Issues')
       const overflowBtn = Array.from(container.querySelectorAll('button')).find((b) =>
@@ -926,7 +926,7 @@ describe('GPUView coverage-aware empty states', () => {
       act(() => {
         overflowBtn!.click()
       })
-      expect(latestLocation).toBe('/issues?namespaces=payments')
+      expect(latestLocation).toBe('/issues')
 
       // Re-mount starting in payments for row + namespace holder tests.
       act(() => {
@@ -1462,8 +1462,19 @@ describe('GPUView coverage-aware empty states', () => {
     expect(devicesTabHtml).not.toContain('>2<')
 
     // Cordoned/NotReady unrequested GPUs surface transparently in headline and class
-    // row without inflating schedulable unallocated headroom; overflow GPU issues
-    // offer an inline continuation button ("Show all 7 GPU issues").
+    // row without inflating schedulable unallocated headroom; overflow GPU issues (>5
+    // in the single snapshot) offer local inline disclosure ("Show all 7 GPU issues")
+    // with aria-expanded / aria-controls and zero extra polls.
+    const sevenIssues = Array.from({ length: 7 }, (_, i) => ({
+      id: `gpu-iss-${i + 1}`,
+      severity: 'warning' as const,
+      reason: 'Unschedulable',
+      title: `GPU issue ${i + 1}`,
+      kind: 'Pod',
+      namespace: 'ml',
+      name: `pod-${i + 1}`,
+      category: 'workload' as const,
+    }))
     const cordonedAndOverflowHtml = renderToStaticMarkup(
       <MemoryRouter initialEntries={['/gpus']}>
         <GPUOverview
@@ -1478,6 +1489,7 @@ describe('GPUView coverage-aware empty states', () => {
                 unavailableUnallocated: 8,
               },
             ],
+            attention: sevenIssues,
             attentionTotal: 7,
           }}
           dataUpdatedAt={Date.now()}
@@ -1486,7 +1498,6 @@ describe('GPUView coverage-aware empty states', () => {
           namespaces={[]}
           onInspect={() => {}}
           inspected={null}
-          onToggleAttentionExpanded={() => {}}
         />
       </MemoryRouter>,
     )
@@ -1494,11 +1505,13 @@ describe('GPUView coverage-aware empty states', () => {
     expect(cordonedAndOverflowHtml).toContain('8 on cordoned/NotReady nodes')
     expect(cordonedAndOverflowHtml).toContain('8 cordoned/NotReady')
     expect(cordonedAndOverflowHtml).toContain('Show all 7 GPU issues')
+    expect(cordonedAndOverflowHtml).toContain('aria-expanded="false"')
+    expect(cordonedAndOverflowHtml).toContain('aria-controls="gpu-needs-attention-list"')
     expect(cordonedAndOverflowHtml).toContain('aria-valuenow="8"')
     expect(cordonedAndOverflowHtml).toContain('width:50%')
 
     // Idle cordoned 8-GPU node (alloc=8, req=0, unallocated=0, unavailableUnallocated=8)
-    // must render 0 / 8 with aria-valuenow="0" and 0% bar (never a full meter).
+    // must render 0 / 8 with aria-valuenow="0" (never a full meter).
     const idleCordonedHtml = renderToStaticMarkup(
       <MemoryRouter initialEntries={['/gpus']}>
         <GPUOverview
@@ -1513,7 +1526,6 @@ describe('GPUView coverage-aware empty states', () => {
                 unavailableUnallocated: 8,
               },
             ],
-            attentionTotal: 7,
           }}
           dataUpdatedAt={Date.now()}
           isRefetchError={false}
@@ -1521,17 +1533,55 @@ describe('GPUView coverage-aware empty states', () => {
           namespaces={[]}
           onInspect={() => {}}
           inspected={null}
-          attentionExpanded
-          attentionExpandError={new Error('503 Service Unavailable')}
-          onRetryAttentionExpand={() => {}}
-          onToggleAttentionExpanded={() => {}}
         />
       </MemoryRouter>,
     )
     expect(idleCordonedHtml).toContain('aria-valuenow="0"')
     expect(idleCordonedHtml).not.toContain('aria-valuenow="8"')
-    expect(idleCordonedHtml).toContain('Could not load more GPU issues')
-    expect(idleCordonedHtml).toContain('Retry')
+
+    // Tainted DRA DeviceRow must surface warning status ("1 tainted") rather than healthy.
+    const taintedDevicesClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    taintedDevicesClient.setQueryData(['gpus', 'devices', '/api', '', '', 50, 0], {
+      context: 'radar-test-nonprod',
+      generatedAt: '2026-12-07T00:00:00Z',
+      items: [
+        {
+          id: 'dra/slice-xid',
+          nodeName: 'gpu-xid-1',
+          nodeAccessible: true,
+          classId: 'gpu/nvidia/nvidia-h100/dra/dra-gpu.nvidia.com/12345678',
+          family: 'gpu',
+          vendor: 'NVIDIA',
+          product: 'NVIDIA H100',
+          sharing: 'dra',
+          resourceKey: 'dra:gpu.nvidia.com',
+          unit: 'dra_device',
+          unitLabel: 'DRA devices',
+          allocatable: { value: 1, certainty: 'exact' },
+          notAllocatable: 1,
+          requested: { value: null, certainty: 'unknown' },
+          pods: { value: null, certainty: 'unknown' },
+          nodeReady: true,
+          unschedulable: false,
+          issues: [],
+        },
+      ],
+      total: 1,
+      limit: 50,
+      offset: 0,
+      hasMore: false,
+      classes: [],
+      coverage: { nodes: { state: 'full' }, pods: { state: 'full' } },
+    } satisfies GPUDevicesResponse)
+    const taintedDevicesHtml = renderToStaticMarkup(
+      <QueryClientProvider client={taintedDevicesClient}>
+        <MemoryRouter initialEntries={['/gpus/devices']}>
+          <GPUDevices onInspect={() => {}} inspected={null} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(taintedDevicesHtml).toContain('1 tainted')
+    expect(taintedDevicesHtml).toContain('Attention')
 
     // Direct /gpus with discovered: false and unresolved DRA pending demand
     // (lower_bound) must report "Could not verify GPU inventory" instead of "No GPUs detected".

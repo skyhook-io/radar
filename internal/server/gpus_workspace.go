@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"slices"
@@ -153,6 +155,7 @@ type GPUDevicesResponse struct {
 // GPUWorkloadRequestEntry carries one unit-honest accelerator request on a workload.
 // ClassID and Product are omitted when no class resolved (e.g. unscheduled Pods).
 type GPUWorkloadRequestEntry struct {
+	ID              string                   `json:"id,omitempty"`
 	ClassID         string                   `json:"classId,omitempty"`
 	Product         string                   `json:"product,omitempty"`
 	Sharing         accelerators.SharingMode `json:"sharing"`
@@ -808,22 +811,13 @@ func (s *Server) handleGPUsWorkspace(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, resp)
 		return
 	}
-	attentionLimit := 5
-	if rawLimit := strings.TrimSpace(r.URL.Query().Get("attentionLimit")); rawLimit != "" {
-		if parsed, err := strconv.Atoi(rawLimit); err == nil && parsed > 0 {
-			if parsed < 5 {
-				parsed = 5
-			}
-			if parsed > 50 {
-				parsed = 50
-			}
-			attentionLimit = parsed
-		}
-	}
+	// Return up to 50 folded GPU attention items in a single consistent snapshot
+	// so Overview can expand from 5 to 50 locally without a second poll or
+	// cross-snapshot mismatch.
 	snap, coherent, ok := s.loadGPUClusterSnapshot(r, gpuSnapshotOptions{
 		includeTelemetry: true,
 		resolveRoots:     true,
-		attentionLimit:   attentionLimit,
+		attentionLimit:   50,
 	})
 	if !ok {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
@@ -1211,6 +1205,7 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 				entry, found := a.reqs[rk]
 				if !found {
 					entry = &GPUWorkloadRequestEntry{
+						ID:          workloadRequestEntryID(accelerators.SharingDRA, k, ""),
 						Sharing:     accelerators.SharingDRA,
 						ResourceKey: k,
 						Unit:        accelerators.UnitUnknown,
@@ -1248,11 +1243,21 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 			if k == "nvidia.com/gpu" && (cid == "" || (sharing == accelerators.SharingUnknown && snap.nodesState == accelerators.SourceDenied)) {
 				unit = accelerators.UnitUnknown
 				unitLabel = k
+			} else if cid == "" && !strings.HasSuffix(k, ".shared") {
+				if _, isMIG := accelerators.ParseMIGProfile(k); isMIG {
+					// Unbound unsuffixed MIG request: sharing mode is unknown until scheduled.
+					unit = accelerators.UnitUnknown
+					unitLabel = k
+				}
+			}
+			if unit == accelerators.UnitGPU && sharing != accelerators.SharingExclusive {
+				unitLabel = "GPU units"
 			}
 			rk := reqKey{classID: cid, resourceKey: k, sharing: sharing}
 			entry, found := a.reqs[rk]
 			if !found {
 				entry = &GPUWorkloadRequestEntry{
+					ID:          workloadRequestEntryID(rk.sharing, rk.resourceKey, rk.classID),
 					ClassID:     cid,
 					Product:     product,
 					Sharing:     sharing,
@@ -1302,6 +1307,7 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 					}
 				}
 				entry = &GPUWorkloadRequestEntry{
+					ID:              workloadRequestEntryID(accelerators.SharingDRA, resKey, groupKey),
 					ClassID:         singleClassID,
 					Product:         product,
 					Sharing:         accelerators.SharingDRA,
@@ -1328,7 +1334,10 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 			if reqList[i].Sharing != reqList[j].Sharing {
 				return reqList[i].Sharing < reqList[j].Sharing
 			}
-			return reqList[i].ClassID < reqList[j].ClassID
+			if reqList[i].ClassID != reqList[j].ClassID {
+				return reqList[i].ClassID < reqList[j].ClassID
+			}
+			return reqList[i].ID < reqList[j].ID
 		})
 		allNodes := make([]string, 0, len(a.nodes))
 		for n := range a.nodes {
@@ -1417,6 +1426,11 @@ func deviceMatchesSearch(dev accelerators.DeviceRow, q string) bool {
 		strings.Contains(strings.ToLower(dev.ResourceKey), q) ||
 		strings.Contains(strings.ToLower(string(dev.Sharing)), q) ||
 		strings.Contains(strings.ToLower(dev.MIGProfile), q)
+}
+
+func workloadRequestEntryID(sharing accelerators.SharingMode, resourceKey, groupKey string) string {
+	sum := sha256.Sum256([]byte(string(sharing) + "\x00" + resourceKey + "\x00" + groupKey))
+	return hex.EncodeToString(sum[:6])
 }
 
 func workloadMatchesClass(row GPUWorkloadRow, classID, classResourceKey string) bool {

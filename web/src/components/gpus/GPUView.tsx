@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { Cpu } from 'lucide-react'
 import { clsx } from 'clsx'
@@ -39,15 +38,10 @@ export function GPUView({
     onCloseResource,
   })
   const isOverview = route.screen === 'overview'
-  const [attentionExpanded, setAttentionExpanded] = useState(false)
   const gpuWorkspaceFeature = useRadarFeature('gpuWorkspace')
-  // Keep the base 5-row Overview query on a stable key so expanding to 50 GPU
-  // issues never takes down the Fleet card, Holders, or tabs if expansion fails.
+  // Only poll /api/gpus/workspace on Overview; Devices and Workloads own their
+  // own bounded endpoints without duplicating fleet-wide ledger or holder work.
   const workspaceQuery = useGPUWorkspace(namespaces, { enabled: isOverview })
-  const expandedAttentionQuery = useGPUWorkspace(namespaces, {
-    enabled: isOverview && attentionExpanded,
-    attentionLimit: 50,
-  })
 
   const renderContent = () => {
     if (gpuWorkspaceFeature.support === 'unsupported' && gpuWorkspaceFeature.upgrade) {
@@ -105,16 +99,7 @@ export function GPUView({
       )
     }
 
-    const baseData = workspaceQuery.data
-    const data =
-      attentionExpanded && baseData && expandedAttentionQuery.data
-        ? {
-            ...baseData,
-            attention: expandedAttentionQuery.data.attention,
-            attentionTotal: expandedAttentionQuery.data.attentionTotal,
-            attentionLowerBound: expandedAttentionQuery.data.attentionLowerBound,
-          }
-        : baseData
+    const data = workspaceQuery.data
     if (isOverview && (!data || !data.discovered)) {
       const coverageStates = Object.values(data?.coverage ?? {}).map((c) => c?.state)
       const syncing = coverageStates.some((s) => s === 'syncing')
@@ -224,13 +209,6 @@ export function GPUView({
             namespaces={namespaces}
             onInspect={inspect}
             inspected={drawerTarget}
-            attentionExpanded={attentionExpanded}
-            attentionExpanding={attentionExpanded && expandedAttentionQuery.isFetching && !expandedAttentionQuery.data}
-            attentionExpandError={attentionExpanded && expandedAttentionQuery.isError ? expandedAttentionQuery.error : null}
-            onRetryAttentionExpand={() => {
-              void expandedAttentionQuery.refetch()
-            }}
-            onToggleAttentionExpanded={() => setAttentionExpanded((v) => !v)}
           />
         ) : null}
       </>

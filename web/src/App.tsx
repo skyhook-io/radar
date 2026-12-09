@@ -1758,7 +1758,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     // Pop — the read effect below owns syncing state from the popped URL. The
     // flag auto-clears on the next macrotask, so this never blocks a later
     // user-driven write.
-    if (searchParams.toString() !== lastSyncedSearchRef.current) return
+    if (
+      searchParams.toString() !== lastSyncedSearchRef.current &&
+      namespacesFromSearch(searchParams).join(',') !== namespacesKey
+    ) return
     if (skipUrlWriteAfterPopRef.current) return
     const currentSearch = memoryRouter ? locationRef.current.search : window.location.search
     const params = new URLSearchParams(currentSearch)

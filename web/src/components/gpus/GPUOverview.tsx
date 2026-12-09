@@ -45,11 +45,6 @@ export interface GPUOverviewProps {
   namespaces: string[]
   onInspect: (resource: SelectedResource) => void
   inspected: SelectedResource | null
-  attentionExpanded?: boolean
-  attentionExpanding?: boolean
-  attentionExpandError?: Error | null
-  onRetryAttentionExpand?: () => void
-  onToggleAttentionExpanded?: () => void
 }
 
 type HolderView = 'workload' | 'namespace'
@@ -611,13 +606,9 @@ export function GPUOverview({
   namespaces,
   onInspect,
   inspected,
-  attentionExpanded = false,
-  attentionExpanding = false,
-  attentionExpandError = null,
-  onRetryAttentionExpand,
-  onToggleAttentionExpanded,
 }: GPUOverviewProps) {
   const [holderView, setHolderView] = useState<HolderView>('workload')
+  const [attentionExpanded, setAttentionExpanded] = useState(false)
   const location = useLocation()
   const navigate = useWorkspaceNavigate()
   const routerNavigate = useNavigate()
@@ -627,11 +618,10 @@ export function GPUOverview({
 
   const openIssues = (row?: GPUAttentionItem) => {
     const currentNsParam = namespaces.length > 0 ? namespaces.join(',') : undefined
-    // Keep the user's current namespace filter for the generic "Open all Issues"
-    // link (Overview's inline expansion shows up to 50 cluster-wide GPU issues
-    // without wiping the picker); for a specific issue row, add its namespace
-    // when the picker currently excludes it.
-    let path = currentNsParam ? `/issues?namespaces=${encodeURIComponent(currentNsParam)}` : '/issues'
+    // Attention is cluster-wide across all readable namespaces, so the overflow
+    // link opens all readable namespaces (matching its tooltip) while a specific
+    // row link preserves the active picker and adds the row's namespace if excluded.
+    let path = '/issues'
     if (row) {
       const target = row.issueTarget ?? {
         kind: row.kind,
@@ -725,7 +715,9 @@ export function GPUOverview({
     namespaces.length > 0 ? namespaces.join(', ') : 'all namespaces'
 
   const openClassRow = (row: AcceleratorClass) => {
-    if (row.nodes.value === 1 && row.singleNodeName && !nodesDenied) {
+    // Route DRA classes to Devices even on a single Node so operators see
+    // ResourceSlice device rows and blocking-taint status directly.
+    if (row.sharing !== 'dra' && row.nodes.value === 1 && row.singleNodeName && !nodesDenied) {
       onInspect({ kind: 'Node', group: '', namespace: '', name: row.singleNodeName })
       return
     }
@@ -757,6 +749,8 @@ export function GPUOverview({
     kueueAwaiting.value === 0
 
   const hasCriticalAttention = data.attention.some((a) => a.severity === 'critical')
+  const visibleAttention = attentionExpanded ? data.attention : data.attention.slice(0, 5)
+  const canExpandAttention = data.attention.length > 5
 
   const holders: GPUOverviewHolders | undefined = data.holders
   const activeWorkloadHolders: GPUHolderRow[] = holders?.byWorkload ?? []
@@ -1196,8 +1190,8 @@ export function GPUOverview({
             </div>
           </div>
 
-          <div className="flex-1 divide-y divide-theme-border-subtle/60">
-            {data.attention.length === 0 ? (
+          <div id="gpu-needs-attention-list" className="flex-1 divide-y divide-theme-border-subtle/60">
+            {visibleAttention.length === 0 ? (
               <div className="space-y-1.5 px-4 py-6 text-xs text-theme-text-tertiary">
                 <p>
                   {data.attentionLowerBound
@@ -1231,7 +1225,7 @@ export function GPUOverview({
                 )}
               </div>
             ) : (
-              data.attention.map((row) => {
+              visibleAttention.map((row) => {
                 const selected = isInspected(row.kind, row.group, row.namespace, row.name)
                 const primaryText = row.title || row.message || row.reason
                 const secondaryMessage =
@@ -1346,42 +1340,27 @@ export function GPUOverview({
             )}
           </div>
 
-          {(data.attentionTotal > data.attention.length || (attentionExpanded && data.attentionTotal > 5)) && (
+          {(data.attentionTotal > visibleAttention.length || (attentionExpanded && canExpandAttention)) && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-theme-border-subtle px-4 py-2 text-xs">
               <span className="text-theme-text-tertiary">
-                Showing {data.attention.length} of {data.attentionLowerBound ? '≥' : ''}
+                Showing {visibleAttention.length} of {data.attentionLowerBound ? '≥' : ''}
                 {data.attentionTotal} GPU issues
               </span>
               <div className="flex flex-wrap items-center gap-3">
-                {attentionExpandError && (
-                  <span className="inline-flex items-center gap-1.5 text-status-error">
-                    <span>Could not load more GPU issues</span>
-                    {onRetryAttentionExpand && (
-                      <button
-                        type="button"
-                        onClick={onRetryAttentionExpand}
-                        className="font-medium underline hover:opacity-80"
-                      >
-                        Retry
-                      </button>
-                    )}
-                  </span>
-                )}
-                {onToggleAttentionExpanded && data.attentionTotal > 5 && (
+                {canExpandAttention && (
                   <button
                     type="button"
-                    disabled={attentionExpanding}
-                    onClick={onToggleAttentionExpanded}
-                    className="inline-flex items-center gap-1 font-medium text-accent hover:underline disabled:opacity-60"
+                    aria-expanded={attentionExpanded}
+                    aria-controls="gpu-needs-attention-list"
+                    onClick={() => setAttentionExpanded((v) => !v)}
+                    className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
                   >
                     <span>
-                      {attentionExpanding
-                        ? 'Loading GPU issues…'
-                        : attentionExpanded
-                          ? 'Show top 5'
-                          : data.attentionTotal <= 50
-                            ? `Show all ${data.attentionLowerBound ? '≥' : ''}${data.attentionTotal} GPU issues`
-                            : 'Show up to 50 GPU issues'}
+                      {attentionExpanded
+                        ? 'Show top 5'
+                        : data.attentionTotal <= data.attention.length
+                          ? `Show all ${data.attentionLowerBound ? '≥' : ''}${data.attentionTotal} GPU issues`
+                          : `Show ${data.attention.length} GPU issues`}
                     </span>
                   </button>
                 )}

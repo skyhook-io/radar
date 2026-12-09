@@ -219,7 +219,7 @@ export function GPUWorkloads({
         <div className="space-y-0.5">
           {row.requests.map((req) => (
             <div
-              key={`${req.classId ?? ''}:${req.resourceKey}:${req.sharing}`}
+              key={req.id || `${req.classId ?? ''}:${req.resourceKey}:${req.sharing}`}
               className="font-mono text-xs text-theme-text-primary tabular-nums"
             >
               <span>

@@ -165,22 +165,30 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
     {
       header: 'Status',
       width: '22%',
-      cell: (row) => (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <DeviceHealthDot
-            ready={row.nodeReady}
-            unschedulable={row.unschedulable}
-            hasIssues={row.issues.length > 0}
-            nodeAccessible={row.nodeAccessible}
-            isPool={!row.nodeName && Boolean(row.poolName)}
-          />
-          {row.issues.length > 0 && (
-            <Badge severity="warning" size="sm">
-              {row.issues.length} {row.issues.length === 1 ? 'issue' : 'issues'}
-            </Badge>
-          )}
-        </div>
-      ),
+      cell: (row) => {
+        const draTainted = row.sharing === 'dra' && (row.notAllocatable ?? 0) > 0
+        return (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <DeviceHealthDot
+              ready={row.nodeReady}
+              unschedulable={row.unschedulable}
+              hasIssues={row.issues.length > 0 || draTainted}
+              nodeAccessible={row.nodeAccessible}
+              isPool={!row.nodeName && Boolean(row.poolName)}
+            />
+            {draTainted && (
+              <Badge severity="warning" size="sm">
+                {row.notAllocatable} tainted
+              </Badge>
+            )}
+            {row.issues.length > 0 && (
+              <Badge severity="warning" size="sm">
+                {row.issues.length} {row.issues.length === 1 ? 'issue' : 'issues'}
+              </Badge>
+            )}
+          </div>
+        )
+      },
     },
   ]
 

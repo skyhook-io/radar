@@ -1973,8 +1973,9 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		})
 		if len(taintedModel.Classes) != 1 ||
 			taintedModel.Classes[0].Allocatable.Value == nil || *taintedModel.Classes[0].Allocatable.Value != 1 ||
-			taintedModel.Classes[0].NotAllocatable != 1 {
-			t.Errorf("NoSchedule-tainted DRA device must be excluded from Allocatable (want 1) and counted in NotAllocatable (want 1), got %+v", taintedModel.Classes)
+			taintedModel.Classes[0].NotAllocatable != 1 ||
+			len(taintedModel.Devices) != 1 || taintedModel.Devices[0].NotAllocatable != 1 {
+			t.Errorf("NoSchedule-tainted DRA device must be excluded from Allocatable (want 1) and counted in Class+Device NotAllocatable (want 1), got classes=%+v devices=%+v", taintedModel.Classes, taintedModel.Devices)
 		}
 
 		// Pre-admission Kueue Workload expressing demand solely through a PodSet
