@@ -498,7 +498,7 @@ export function SveltosClusterTable({
                     </td>
                     <td className={clsx(cellClass, 'min-w-44')}>
                       {delivery ? (
-                        <div className="min-w-0 space-y-0.5">
+                        <div className="min-w-0 max-w-sm space-y-0.5">
                           {delivery.badgeLabel && (
                             <div className="flex flex-wrap items-center gap-1">
                               <Badge
@@ -516,7 +516,7 @@ export function SveltosClusterTable({
                             </span>
                           )}
                           {delivery.reason && (
-                            <span className="block max-w-xs truncate text-[11px] text-theme-text-tertiary" title={delivery.reason}>
+                            <span className="block truncate text-[11px] text-theme-text-tertiary" title={delivery.reason}>
                               {delivery.reason}
                             </span>
                           )}
