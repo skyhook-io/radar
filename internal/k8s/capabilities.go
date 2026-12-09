@@ -586,8 +586,8 @@ func CheckCapabilities(ctx context.Context) (*Capabilities, error) {
 	// Check each capability in parallel.
 	// Try cluster-wide first, then namespace-scoped as fallback for namespace-scoped users.
 	// Track API errors to avoid caching transient failures for the full TTL.
-	inCluster := IsInCluster()
-	localTerminal := !inCluster && !ForceDisableLocalTerminal
+	server := RunsAsServer()
+	localTerminal := !server && !ForceDisableLocalTerminal
 	// Radar's own identity does the Helm writes these capabilities describe.
 	disableHelmWrite, disableExec := !HelmWriteAvailable(false), ForceDisableExec
 	fallbackNs := conn.capabilityProbeNamespace()
@@ -650,10 +650,10 @@ func CheckCapabilities(ctx context.Context) (*Capabilities, error) {
 	caps.LocalTerminal = localTerminal
 
 	// Port-forward binds a local TCP listener on the radar host; like the local
-	// terminal it's meaningless in-cluster (the listener would be on the radar
+	// terminal it's meaningless in a pod (the listener would be on the radar
 	// pod, not the user's machine), so force it off regardless of RBAC. The HTTP
 	// capabilities handler re-applies this after its namespace merge.
-	if inCluster {
+	if server {
 		caps.PortForward = false
 	}
 
