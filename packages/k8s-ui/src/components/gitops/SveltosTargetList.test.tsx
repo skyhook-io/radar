@@ -76,15 +76,14 @@ describe('SveltosTargetList', () => {
     expect(html.match(/aria-expanded="true"/g)).toHaveLength(1)
     expect(html.indexOf('spoke-a')).toBeLessThan(html.indexOf('spoke-b'))
 
-    // Out-of-page server pin (pinnedTarget returned separately from targets[])
+    // Out-of-page server pin (selectedTarget returned separately from targets[])
     const outOfPageHtml = render({
       targets: [spokeB],
       targetsTotal: 2,
       counts: { total: 2, failed: 1, delivered: 1, attention: 1 },
-      pinnedTarget: spokeA,
+      selectedTarget: { ref: spokeA.ref, membership: 'active', target: spokeA },
       selected: 'fleet/spoke-a',
       hasMore: true,
-      nextOffset: 1,
       onLoadMore: () => {},
     })
     expect(outOfPageHtml.indexOf('spoke-a')).toBeLessThan(outOfPageHtml.indexOf('spoke-b'))
@@ -94,10 +93,23 @@ describe('SveltosTargetList', () => {
     expect(render({
       targets: [spokeB, spokeA],
       selected: 'fleet/elsewhere',
-      pinnedTargetMissing: true,
+      selectedTarget: {
+        ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'elsewhere' },
+        membership: 'not_targeted',
+      },
     })).toContain("This profile doesn&#x27;t target fleet/elsewhere.")
 
-    // Omitted pinnedTargetMissing (e.g. partial coverage or filtered-out target) must not claim it is untargeted.
+    // Unverified selectedTarget does not claim the profile doesn't target the cluster.
+    expect(render({
+      targets: [spokeB],
+      selected: 'fleet/elsewhere',
+      selectedTarget: {
+        ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'elsewhere' },
+        membership: 'unverified',
+      },
+    })).toContain("Radar couldn&#x27;t verify whether this profile targets fleet/elsewhere")
+
+    // Omitted selectedTarget (e.g. placeholderData) must not claim it is untargeted.
     expect(render({
       targets: [spokeB],
       selected: 'fleet/elsewhere',
@@ -162,7 +174,6 @@ describe('SveltosTargetList', () => {
       targetsTotal: 60,
       counts,
       hasMore: true,
-      nextOffset: 50,
       limit: 50,
       onLoadMore: () => {},
       onQueryChange: () => {},
@@ -187,7 +198,7 @@ describe('SveltosTargetList', () => {
       cleanup: [pinnedCleanup],
       cleanupTotal: 12,
       cleanupTruncated: true,
-      pinnedCleanup,
+      selectedTarget: { ref: pinnedCleanup.ref, membership: 'cleanup', cleanup: pinnedCleanup },
       selected: 'fleet/old-spoke',
     })
     expect(html).toContain('Cleanup · 12 records')
@@ -373,7 +384,7 @@ describe('SveltosTargetList', () => {
           paused={false}
           targets={[spokeA]}
           selected="fleet/spoke-b"
-          pinnedTarget={spokeB}
+          selectedTarget={{ ref: spokeB.ref, membership: 'active', target: spokeB }}
           renderTarget={ref => <span>{ref.name}</span>}
         />,
       ))

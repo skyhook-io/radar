@@ -43,7 +43,7 @@ export type SveltosProfilePauseData = Pick<
   | 'pauseState'
   | 'reconciliationLabel'
   | 'targetsNotEvaluated'
-  | 'targetCount'
+  | 'delivery'
   | 'hasClusterPausedTarget'
   | 'hasNonRetriableFailure'
   | 'labels'
@@ -76,7 +76,7 @@ export function sveltosOverviewToPauseData(profile: SveltosProfileOverview): Sve
     pauseState: profile.pauseState,
     reconciliationLabel: profile.reconciliationLabel,
     targetsNotEvaluated: profile.targetsNotEvaluated,
-    targetCount: profile.targetCount,
+    delivery: profile.delivery,
     labels: profile.labels,
   }
 }
@@ -216,7 +216,8 @@ function SveltosProfilePauseDialogInner({
   checkingPermissions?: boolean
 }) {
   const { profile, resourceVersion, pause, apiBase: boundApiBase, hasExplicitApiBase, connectionId: boundConnectionId } = reviewed
-  const { kind, name, namespace, deletionTimestamp, syncMode, targetsNotEvaluated, targetCount, hasClusterPausedTarget, hasNonRetriableFailure } = profile
+  const { kind, name, namespace, deletionTimestamp, syncMode, targetsNotEvaluated, delivery, hasClusterPausedTarget, hasNonRetriableFailure } = profile
+  const targetCount = delivery.counts.total
   const explicitApiBase = hasExplicitApiBase ? boundApiBase : undefined
   const kindPlural = kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
   const mutation = useSveltosProfilePause(pause, { apiBase: explicitApiBase, onWritten })

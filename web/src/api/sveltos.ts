@@ -92,7 +92,7 @@ export function useSveltosOverview(
   namespaces: string[],
   options?: { enabled?: boolean; refetchInterval?: number | false; include?: string },
 ) {
-  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosDelivery')
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltos')
   const queryClient = useQueryClient()
   const base = getApiBase()
   const ns = [...namespaces].sort().join(',')
@@ -141,7 +141,7 @@ export function useSveltosClusterDetail(
   name: string,
   options?: { enabled?: boolean },
 ) {
-  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosClusters')
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltos')
   const base = getApiBase()
 
   const query = useQuery<SveltosClusterDetail>({
@@ -172,7 +172,7 @@ export function useSveltosProfileDetail(
   params: SveltosProfileDetailParams = {},
   options?: { enabled?: boolean; refetchInterval?: number | false; refetchOnMount?: boolean | 'always' },
 ) {
-  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosDelivery')
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltos')
   const queryClient = useQueryClient()
   const base = getApiBase()
   const isClusterScoped = kind.toLowerCase() === 'clusterprofile' || kind.toLowerCase() === 'clusterprofiles'
@@ -181,6 +181,10 @@ export function useSveltosProfileDetail(
   const limit = params.limit ?? 50
   const trimmedQ = params.q?.trim() ?? ''
   const state = params.state ?? ''
+
+  const scopeKey = `${base}|${kind}|${namespace}|${name}|${ns}|${targetApiKey}|${limit}|${trimmedQ}|${state}`
+  const [resetState, setResetState] = useState<{ scopeKey: string; count: number }>({ scopeKey, count: 0 })
+  const consecutiveResets = resetState.scopeKey === scopeKey ? resetState.count : 0
 
   const queryKey = [
     'sveltos',
@@ -200,17 +204,17 @@ export function useSveltosProfileDetail(
   const query = useInfiniteQuery<
     SveltosProfileDetail,
     Error,
-    InfiniteData<SveltosProfileDetail, number>,
+    InfiniteData<SveltosProfileDetail, string | undefined>,
     readonly unknown[],
-    number
+    string | undefined
   >({
     queryKey,
-    initialPageParam: 0,
+    initialPageParam: undefined,
     queryFn: async ({ pageParam, signal }) => {
       const search = new URLSearchParams()
       if (ns) search.set('namespaces', ns)
       if (targetApiKey) search.set('target', targetApiKey)
-      if (pageParam > 0) search.set('offset', String(pageParam))
+      if (pageParam) search.set('cursor', pageParam)
       if (limit !== 50) search.set('limit', String(limit))
       if (trimmedQ) search.set('q', trimmedQ)
       if (state) search.set('state', state)
@@ -222,16 +226,41 @@ export function useSveltosProfileDetail(
       }
       const qs = search.toString()
       const path = sveltosProfileApiPath(kind, namespace, name)
-      const data = await guard(() => fetchJSON<SveltosProfileDetail>(`${path}${qs ? `?${qs}` : ''}`, signal))
+      let data = await guard(() => fetchJSON<SveltosProfileDetail>(`${path}${qs ? `?${qs}` : ''}`, signal))
       const current = queryClient.getQueryData<SveltosExpectedProfileWrite>(expectedKey)
-      if (!current) return data
-      if ((current.uid && data.uid && data.uid !== current.uid) || data.resourceVersion === current.resourceVersion) {
-        queryClient.removeQueries({ queryKey: expectedKey, exact: true })
-        return data
+      if (current) {
+        if ((current.uid && data.uid && data.uid !== current.uid) || data.resourceVersion === current.resourceVersion) {
+          queryClient.removeQueries({ queryKey: expectedKey, exact: true })
+        } else {
+          data = applyWrittenPauseToProfileDetail(data, current)
+        }
       }
-      return applyWrittenPauseToProfileDetail(data, current)
+      if (pageParam && data.targets?.pageReset) {
+        setResetState(prev => ({
+          scopeKey,
+          count: prev.scopeKey === scopeKey ? prev.count + 1 : 1,
+        }))
+      } else {
+        setResetState(prev => (prev.scopeKey === scopeKey && prev.count === 0 ? prev : { scopeKey, count: 0 }))
+      }
+      return data
     },
-    getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.nextOffset : undefined),
+    getNextPageParam: (lastPage) => (lastPage.targets?.hasMore && lastPage.targets.nextCursor ? lastPage.targets.nextCursor : undefined),
+    select: (infinite) => {
+      // On pageReset: true, replace accumulated pages with the returned page-1 payload (never append).
+      let lastResetIdx = -1
+      for (let i = infinite.pages.length - 1; i >= 0; i--) {
+        if (infinite.pages[i]?.targets?.pageReset) {
+          lastResetIdx = i
+          break
+        }
+      }
+      if (lastResetIdx <= 0) return infinite
+      return {
+        pages: infinite.pages.slice(lastResetIdx),
+        pageParams: infinite.pageParams.slice(lastResetIdx),
+      }
+    },
     enabled: (options?.enabled ?? true) && Boolean(kind && name) && support !== 'unsupported',
     staleTime: 15_000,
     refetchInterval: options?.refetchInterval !== undefined ? options.refetchInterval : 120_000,
@@ -247,7 +276,16 @@ export function useSveltosProfileDetail(
     retry: retrySveltosQuery,
   })
 
-  return { ...query, support, upgrade }
+  const reloadPages = useCallback(() => {
+    setResetState({ scopeKey, count: 0 })
+    void queryClient.resetQueries({ queryKey, exact: true })
+  }, [queryClient, queryKey, scopeKey])
+
+  const lastPage = query.data?.pages[query.data.pages.length - 1]
+  const pageReset = Boolean(lastPage?.targets?.pageReset)
+  const pageResetPaused = consecutiveResets >= 2
+
+  return { ...query, support, upgrade, pageReset, pageResetPaused, reloadPages }
 }
 
 export function useSveltosTargetEvidence(
@@ -257,7 +295,7 @@ export function useSveltosTargetEvidence(
   targetParam: string,
   options?: { enabled?: boolean; namespaces?: string[] },
 ) {
-  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosEvidence')
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltos')
   const base = getApiBase()
   const isClusterScoped = kind.toLowerCase() === 'clusterprofile' || kind.toLowerCase() === 'clusterprofiles'
   const ns = isClusterScoped && options?.namespaces?.length ? [...options.namespaces].sort().join(',') : ''
@@ -280,12 +318,11 @@ export function useSveltosTargetEvidence(
     retry: retrySveltosQuery,
   })
 
-  // The server places the requested target in targets[] when it falls on the
-  // returned page and only populates pinnedTarget when it falls outside it.
   const target =
-    query.data?.pinnedTarget ??
+    query.data?.selectedTarget?.target ??
+    query.data?.selectedTarget?.removalPreview ??
     (parsedTarget
-      ? query.data?.targets?.find(
+      ? query.data?.targets?.items?.find(
           item =>
             item.ref.kind === parsedTarget.kind &&
             item.ref.namespace === parsedTarget.namespace &&
@@ -302,7 +339,7 @@ export function useSveltosPlanOverview(
   name: string,
   options?: { enabled?: boolean; namespaces?: string[] },
 ) {
-  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosEvidence')
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltos')
   const base = getApiBase()
   const isClusterScoped = kind.toLowerCase() === 'clusterprofile' || kind.toLowerCase() === 'clusterprofiles'
   const ns = isClusterScoped && options?.namespaces?.length ? [...options.namespaces].sort().join(',') : ''
@@ -332,7 +369,7 @@ export function useSveltosClusterApplied(
   name: string,
   options?: { enabled?: boolean },
 ) {
-  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosEvidence')
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltos')
   const base = getApiBase()
 
   const query = useQuery<SveltosClusterDetail>({
@@ -355,7 +392,7 @@ export function useSveltosProfileExplain(
   explainApiKeys: readonly string[],
   options?: { enabled?: boolean },
 ) {
-  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosTargeting')
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltos')
   const base = getApiBase()
   const keys = explainApiKeys.filter(Boolean)
   const explainParam = keys.join(',')
@@ -385,7 +422,7 @@ export function useSveltosProfileExplainCandidates(
   params: { q?: string; limit?: number; namespaces?: string[] } = {},
   options?: { enabled?: boolean },
 ) {
-  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosTargeting')
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltos')
   const base = getApiBase()
   const isClusterScoped = kind.toLowerCase() === 'clusterprofile' || kind.toLowerCase() === 'clusterprofiles'
   const ns = isClusterScoped && params.namespaces?.length ? [...params.namespaces].sort().join(',') : ''
@@ -420,7 +457,7 @@ export function useSveltosClusterNonTargeting(
   params: { q?: string; limit?: number } = {},
   options?: { enabled?: boolean },
 ) {
-  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltosTargeting')
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltos')
   const base = getApiBase()
   const trimmedQ = params.q?.trim() ?? ''
   const limit = params.limit ?? 50

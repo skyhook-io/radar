@@ -160,10 +160,7 @@ async function renderCluster({
   capi = false,
   denyProfiles = false,
   pendingReads = 0,
-  sveltosDelivery = true,
-  sveltosClusters = true,
-  sveltosEvidence = true,
-  sveltosTargeting = true,
+  sveltos = true,
   capabilitiesPending = false,
   tooLarge = false,
   detailOverride,
@@ -175,10 +172,7 @@ async function renderCluster({
   capi?: boolean
   denyProfiles?: boolean
   pendingReads?: number
-  sveltosDelivery?: boolean
-  sveltosClusters?: boolean
-  sveltosEvidence?: boolean
-  sveltosTargeting?: boolean
+  sveltos?: boolean
   capabilitiesPending?: boolean
   tooLarge?: boolean
   detailOverride?: Partial<SveltosClusterDetail>
@@ -241,8 +235,8 @@ async function renderCluster({
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   if (!capabilitiesPending) {
-    client.setQueryData(['capabilities'], { features: { sveltosDelivery, sveltosClusters, sveltosEvidence, sveltosTargeting } })
-    client.setQueryData(['version-check', '/api'], { currentVersion: sveltosClusters ? 'dev' : 'v1.22.0' })
+    client.setQueryData(['capabilities'], { features: sveltos ? { sveltos: true } : {} })
+    client.setQueryData(['version-check', '/api'], { currentVersion: sveltos ? 'dev' : 'v1.22.0' })
   }
   const onOpenResource = vi.fn()
   const host = document.createElement('div')
@@ -362,8 +356,8 @@ it('shows unknown connection and capi target links for a CAPI cluster without ca
   }
 })
 
-it('shows the upgrade note on a sveltosDelivery-only Radar without sveltosClusters and handles list_too_large cleanly', async () => {
-  const older = await renderCluster({ sveltosDelivery: true, sveltosClusters: false })
+it('shows the upgrade note when features.sveltos is absent and handles list_too_large cleanly', async () => {
+  const older = await renderCluster({ sveltos: false })
   try {
     await older.contains('Sveltos cluster details need a newer Radar')
     expect(older.fetch).not.toHaveBeenCalled()
@@ -552,16 +546,6 @@ it('fetches applied objects lazily on the Applied tab, links only Local objects,
     await page.cleanup()
   }
 
-  const older = await renderCluster({ sveltosEvidence: false })
-  try {
-    await older.contains('In conflict')
-    await older.click('Applied')
-    await older.contains('Applied objects need a newer Radar')
-    expect(older.fetch.mock.calls.some(([url]) => String(url).includes('include=applied'))).toBe(false)
-  } finally {
-    await older.cleanup()
-  }
-
   const pending = await renderCluster({ capabilitiesPending: true })
   try {
     await pending.contains('In conflict')
@@ -694,17 +678,6 @@ it('loads non-targeting profiles lazily with search and paging, and shows older-
     expect(page.fetch.mock.calls.filter(([url]) => String(url).includes('include=non-targeting'))).toHaveLength(countWhenClosed)
   } finally {
     await page.cleanup()
-  }
-
-  // Older Radar without sveltosTargeting shows upgrade note and sends zero requests.
-  const older = await renderCluster({ sveltosTargeting: false })
-  try {
-    await older.contains('In conflict')
-    await older.click('Not targeting this cluster')
-    await older.contains('Sveltos targeting explanations need a newer Radar')
-    expect(older.fetch.mock.calls.some(([url]) => String(url).includes('include=non-targeting'))).toBe(false)
-  } finally {
-    await older.cleanup()
   }
 })
 
@@ -993,18 +966,8 @@ it('shows budget-shortened message instead of recorded nothing when an Applied g
   }
 })
 
-it('shows upgrade note and read-error state in expanded managed-cluster profile rows when evidence is unsupported or fails', async () => {
-  const unsupportedPage = await renderCluster({ sveltosEvidence: false })
-  try {
-    await unsupportedPage.contains('In conflict')
-    const expandBtn = unsupportedPage.host.querySelector<HTMLButtonElement>('button[aria-label*="canary-config"]')!
-    await act(async () => expandBtn.click())
-    await unsupportedPage.contains('Applied objects unavailable:')
-  } finally {
-    await unsupportedPage.cleanup()
-  }
-
-  const failingPage = await renderCluster({ sveltosEvidence: true })
+it('shows read-error state in expanded managed-cluster profile rows when evidence fetch fails', async () => {
+  const failingPage = await renderCluster({ sveltos: true })
   try {
     await failingPage.contains('In conflict')
     const expandBtn = failingPage.host.querySelector<HTMLButtonElement>('button[aria-label*="canary-config"]')!

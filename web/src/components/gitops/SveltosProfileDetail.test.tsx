@@ -25,14 +25,22 @@ vi.mock('../ui/CodeViewer', () => ({
   CodeViewer: ({ code }: { code: string }) => <pre>{code}</pre>,
 }))
 
-function createTestClient(sveltosDelivery = true, sveltosEvidence = false, sveltosTargeting = false) {
+function createTestClient(sveltos = true) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  client.setQueryData(['capabilities'], { features: { sveltosDelivery, sveltosEvidence, sveltosTargeting } })
+  client.setQueryData(['capabilities'], { features: sveltos ? { sveltos: true } : {} })
   client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
   return client
 }
 
 function makeDetail(overrides: Partial<SveltosProfileDetail> = {}): SveltosProfileDetail {
+  const defaultItems: SveltosProfileDetail['targets']['items'] = [
+    {
+      ref: targetRef,
+      state: 'delivered',
+      summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'platform-spoke-a' },
+      features: [{ featureID: 'Resources', status: 'Provisioned' }],
+    },
+  ]
   return {
     context: 'eks-mgmt',
     kind: 'ClusterProfile',
@@ -40,32 +48,35 @@ function makeDetail(overrides: Partial<SveltosProfileDetail> = {}): SveltosProfi
     name: 'platform',
     uid: 'profile-uid',
     syncMode: 'OneTime',
-    modeNote: 'OneTime: later spec changes are not applied',
+    modeNote: { code: 'one_time', text: 'OneTime: later spec changes are not applied' },
     paused: false,
     pauseAnnotationPresent: false,
     pauseState: 'active',
     tier: 100,
     source: { referencedCount: 1, label: '1 referenced ConfigMap/Secret' },
-    worst: 'delivered',
-    boardState: 'delivered',
-    deliveryLabel: '1/1 delivered',
-    counts: { total: 1, delivered: 1 },
-    targetCount: 1,
+    delivery: {
+      scope: 'all',
+      bucket: 'delivered',
+      state: 'delivered',
+      urgency: 'ok',
+      badgeLabel: 'Delivered',
+      badgeSeverity: 'success',
+      breakdown: '1/1 delivered',
+      certainty: 'exact',
+      coverageStatus: 'complete',
+      counts: { total: 1, delivered: 1 },
+    },
+    stateCounts: { total: 1, delivered: 1 },
     specSummary: {
       policyRefs: [{ kind: 'ConfigMap', name: 'platform-cm' }],
     },
-    targets: [
-      {
-        ref: targetRef,
-        state: 'delivered',
-        summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'platform-spoke-a' },
-        features: [{ featureID: 'Resources', status: 'Provisioned' }],
-      },
-    ],
-    targetsTotal: 1,
-    offset: 0,
-    limit: 50,
-    hasMore: false,
+    targets: {
+      items: defaultItems,
+      total: 1,
+      limit: 50,
+      hasMore: false,
+      pageReset: false,
+    },
     cleanup: [],
     coverage: {
       clustersummaries: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
@@ -92,14 +103,20 @@ it.each([
   const detail = makeDetail({
     kind,
     namespace,
-    targets: [
-      {
-        ref: target,
-        state: 'delivered',
-        summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'platform-spoke-a' },
-        features: [{ featureID: 'Resources', status: 'Provisioned' }],
-      },
-    ],
+    targets: {
+      items: [
+        {
+          ref: target,
+          state: 'delivered',
+          summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'platform-spoke-a' },
+          features: [{ featureID: 'Resources', status: 'Provisioned' }],
+        },
+      ],
+      total: 1,
+      limit: 50,
+      hasMore: false,
+      pageReset: false,
+    },
     relationships: {
       ownership: {
         children: { complete: true },
@@ -157,7 +174,8 @@ it.each([
     expect(requests).toEqual([`/api/sveltos/profiles${path}`])
 
     const button = (label: string) => Array.from(host.querySelectorAll('button')).find(el => el.textContent === label)!
-    expect(button('Pause')).toBeUndefined()
+    // Pause control is gated on the single features.sveltos flag (disabled here because resourceVersion is absent).
+    expect(button('Pause')?.disabled).toBe(true)
     expect(button('Resume')).toBeUndefined()
     const targetLink = Array.from(host.querySelectorAll('a')).find(link => link.textContent === 'fleet/spoke-a')
     expect(targetLink?.getAttribute('href')).toBe(
@@ -213,17 +231,23 @@ it.each([
           pauseState,
           reconciliationLabel,
           targetsNotEvaluated: true,
-          deliveryLabel: 'Paused · targets not evaluated',
-          worst: undefined,
-          boardState: undefined,
-          counts: { total: 0 },
-          targetCount: 0,
-          targets: [],
-          targetsTotal: 0,
+          delivery: {
+            scope: 'all',
+            bucket: 'paused',
+            urgency: 'info',
+            badgeLabel: 'Paused',
+            badgeSeverity: 'info',
+            breakdown: 'Paused · targets not evaluated',
+            certainty: 'exact',
+            coverageStatus: 'complete',
+            counts: { total: 0 },
+          },
+          stateCounts: { total: 0 },
+          targets: { items: [], total: 0, limit: 50, hasMore: false, pageReset: false },
           specSummary: { suspensionReason: reason },
         }),
       ],
-      pageParams: [0],
+      pageParams: [undefined],
     },
   )
   const markup = renderToStaticMarkup(
@@ -242,54 +266,65 @@ it.each([
   client.clear()
 })
 
-it('renders EKS-shaped canary-config detail, supports nextOffset paging, pinnedTarget, and envelopeTruncated note', async () => {
+it('renders EKS-shaped canary-config detail, supports cursor paging, selectedTarget, and envelopeTruncated note', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  const spokeA: SveltosProfileDetail['targets'][number] = {
+  const spokeA: SveltosProfileDetail['targets']['items'][number] = {
     ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
     state: 'failed',
     reason: 'Resources: namespace "canary-missing-ns" not found',
     summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'canary-config-sveltos-spoke-a' },
     features: [{ featureID: 'Resources', status: 'Failed · retrying', failing: true, retrying: true, failureMessage: 'namespace "canary-missing-ns" not found' }],
   }
-  const spokeB: SveltosProfileDetail['targets'][number] = {
+  const spokeB: SveltosProfileDetail['targets']['items'][number] = {
     ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
     state: 'not-started',
     reason: 'No ClusterSummary yet',
     features: [],
   }
+  const canaryDelivery: SveltosProfileDetail['delivery'] = {
+    scope: 'all',
+    bucket: 'failed',
+    state: 'failed',
+    urgency: 'critical',
+    badgeLabel: 'Failed',
+    badgeSeverity: 'error',
+    breakdown: '0/2 delivered · 1 failed · 1 not started',
+    certainty: 'exact',
+    coverageStatus: 'complete',
+    counts: { total: 2, failed: 1, progressing: 1 },
+  }
   const requestedUrls: string[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), 'http://radar.example')
     requestedUrls.push(url.pathname + url.search)
-    if (url.searchParams.get('offset') === '1') {
+    if (url.searchParams.get('cursor') === 'cur-page-2') {
       return Response.json(makeDetail({
         name: 'canary-config',
-        deliveryLabel: '0/2 delivered · 1 failed · 1 not started',
-        worst: 'failed',
-        boardState: 'failed',
-        counts: { total: 2, failed: 1, notStarted: 1, attention: 1 },
-        targetCount: 2,
-        targets: [spokeB],
-        targetsTotal: 2,
-        offset: 1,
-        limit: 50,
-        hasMore: false,
+        delivery: canaryDelivery,
+        stateCounts: { total: 2, failed: 1, notStarted: 1, attention: 1 },
+        targets: {
+          items: [spokeB],
+          total: 2,
+          limit: 50,
+          hasMore: false,
+          pageReset: false,
+        },
+        selectedTarget: { ref: spokeB.ref, membership: 'active', target: spokeB },
       }))
     }
     return Response.json(makeDetail({
       name: 'canary-config',
-      deliveryLabel: '0/2 delivered · 1 failed · 1 not started',
-        worst: 'failed',
-        boardState: 'failed',
-      counts: { total: 2, failed: 1, notStarted: 1, attention: 1 },
-      targetCount: 2,
-      targets: [spokeA],
-      targetsTotal: 2,
-      offset: 0,
-      limit: 50,
-      nextOffset: 1,
-      hasMore: true,
-      pinnedTarget: spokeB,
+      delivery: canaryDelivery,
+      stateCounts: { total: 2, failed: 1, notStarted: 1, attention: 1 },
+      targets: {
+        items: [spokeA],
+        total: 2,
+        limit: 50,
+        hasMore: true,
+        nextCursor: 'cur-page-2',
+        pageReset: false,
+      },
+      selectedTarget: { ref: spokeB.ref, membership: 'active', target: spokeB },
       envelopeTruncated: ['specSummary.clusterSelector.matchLabels', 'annotations'],
     }))
   }))
@@ -316,7 +351,7 @@ it('renders EKS-shaped canary-config detail, supports nextOffset paging, pinnedT
     expect(host.textContent).toContain('List shortened')
     expect(host.textContent).not.toContain('No label selector specified')
     expect(host.textContent).toContain('Some profile metadata lists were shortened to fit the response size limit.')
-    // Pinned out-of-page target (spoke-b) appears before regular page target (spoke-a).
+    // Selected out-of-page target (spoke-b) appears before regular page target (spoke-a).
     expect(host.textContent!.indexOf('fleet/spoke-b')).toBeLessThan(host.textContent!.indexOf('fleet/spoke-a'))
     // Expanding spoke-a reveals the server-derived "Failed · retrying" feature status.
     const expandSpokeA = host.querySelector('button[aria-label="Show details for fleet/spoke-a"]') as HTMLButtonElement
@@ -327,9 +362,9 @@ it('renders EKS-shaped canary-config detail, supports nextOffset paging, pinnedT
     await act(async () => loadMoreBtn.click())
     await vi.waitFor(async () => {
       await act(async () => {})
-      expect(requestedUrls).toHaveLength(2)
+      expect(requestedUrls.filter(u => !u.includes('include=evidence'))).toHaveLength(2)
     })
-    expect(requestedUrls[1]).toContain('offset=1')
+    expect(requestedUrls.filter(u => !u.includes('include=evidence'))[1]).toContain('cursor=cur-page-2')
   } finally {
     await act(async () => root.unmount())
     host.remove()
@@ -415,7 +450,7 @@ it('shows ClusterSummary coverage banner from Go clustersummaries key, narrowedB
     const client = createTestClient(true)
     client.setQueryData(
       ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'cov-test', '', '', 50, '', ''],
-      { pages: [makeDetail({ name: 'cov-test', ...tc.overrides })], pageParams: [0] },
+      { pages: [makeDetail({ name: 'cov-test', ...tc.overrides })], pageParams: [undefined] },
     )
     const markup = renderToStaticMarkup(
       <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/cov-test?apiGroup=${group}`]}>
@@ -431,7 +466,7 @@ it('shows ClusterSummary coverage banner from Go clustersummaries key, narrowedB
 
 it('rebuilds all loaded pages on refresh without retaining stale page-one rows and disables paging on filter placeholders', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  const makeTarget = (name: string, state: 'failed' | 'delivered', reason?: string): SveltosProfileDetail['targets'][number] => ({
+  const makeTarget = (name: string, state: 'failed' | 'delivered', reason?: string): SveltosProfileDetail['targets']['items'][number] => ({
     ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name },
     state,
     reason,
@@ -449,21 +484,34 @@ it('rebuilds all loaded pages on refresh without retaining stale page-one rows a
     if (url.searchParams.get('state') === 'failed') {
       return new Promise<Response>(resolve => { resolveFiltered = resolve })
     }
-    const offset = Number(url.searchParams.get('offset') ?? '0')
+    const pageIdx = url.searchParams.get('cursor') ? 1 : 0
     const ordered = generation === 1
       ? [makeTarget('spoke-a', 'failed', 'gen1 failure'), makeTarget('spoke-b', 'delivered')]
       : [makeTarget('spoke-b', 'failed', 'gen2 failure'), makeTarget('spoke-a', 'delivered')]
-    const pageTargets = [ordered[offset]]
+    const pageTargets = [ordered[pageIdx]]
     return Promise.resolve(Response.json(makeDetail({
       name: 'paging-test',
-      counts: { total: 12, failed: 1, delivered: 11, attention: 1 },
-      targetCount: 12,
-      targets: pageTargets,
-      targetsTotal: 2,
-      offset,
-      limit: 50,
-      hasMore: offset === 0,
-      nextOffset: offset === 0 ? 1 : undefined,
+      delivery: {
+        scope: 'all',
+        bucket: 'failed',
+        state: 'failed',
+        urgency: 'critical',
+        badgeLabel: 'Failed',
+        badgeSeverity: 'error',
+        breakdown: '11/12 delivered · 1 failed',
+        certainty: 'exact',
+        coverageStatus: 'complete',
+        counts: { total: 12, failed: 1, delivered: 11 },
+      },
+      stateCounts: { total: 12, failed: 1, delivered: 11, attention: 1 },
+      targets: {
+        items: pageTargets,
+        total: 2,
+        limit: 50,
+        hasMore: pageIdx === 0,
+        nextCursor: pageIdx === 0 ? 'cur-1' : undefined,
+        pageReset: false,
+      },
     })))
   }))
 
@@ -517,12 +565,26 @@ it('rebuilds all loaded pages on refresh without retaining stale page-one rows a
     expect(Array.from(host.querySelectorAll('button')).find(el => el.textContent?.includes('Show'))).toBeUndefined()
     resolveFiltered!(Response.json(makeDetail({
       name: 'paging-test',
-      counts: { total: 12, failed: 1, delivered: 11, attention: 1 },
-      targets: [makeTarget('spoke-b', 'failed', 'gen2 failure')],
-      targetsTotal: 1,
-      offset: 0,
-      limit: 50,
-      hasMore: false,
+      delivery: {
+        scope: 'all',
+        bucket: 'failed',
+        state: 'failed',
+        urgency: 'critical',
+        badgeLabel: 'Failed',
+        badgeSeverity: 'error',
+        breakdown: '11/12 delivered · 1 failed',
+        certainty: 'exact',
+        coverageStatus: 'complete',
+        counts: { total: 12, failed: 1, delivered: 11 },
+      },
+      stateCounts: { total: 12, failed: 1, delivered: 11, attention: 1 },
+      targets: {
+        items: [makeTarget('spoke-b', 'failed', 'gen2 failure')],
+        total: 1,
+        limit: 50,
+        hasMore: false,
+        pageReset: false,
+      },
     })))
   } finally {
     await act(async () => root.unmount())
@@ -532,30 +594,45 @@ it('rebuilds all loaded pages on refresh without retaining stale page-one rows a
   }
 })
 
-it('fetches target evidence on expand, links only Local applied resources, and loads DryRun plan-overview when sveltosEvidence is supported', async () => {
+it('fetches target evidence on expand, links only Local applied resources, and loads DryRun plan-overview when features.sveltos is supported', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const requests: string[] = []
   const dryDetail = makeDetail({
     name: 'team-quotas',
     syncMode: 'DryRun',
-    deliveryLabel: '2 dry run',
-    counts: { total: 2, dryRun: 2 },
-    targetCount: 2,
-    targetsTotal: 2,
-    targets: [
-      {
-        ref: targetRef,
-        state: 'dry-run',
-        summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'team-quotas-sveltos-spoke-a' },
-        features: [{ featureID: 'Resources', status: 'Dry run' }],
-      },
-      {
-        ref: { ...targetRef, name: 'spoke-b' },
-        state: 'dry-run',
-        summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'team-quotas-sveltos-spoke-b' },
-        features: [{ featureID: 'Resources', status: 'Dry run' }],
-      },
-    ],
+    delivery: {
+      scope: 'all',
+      bucket: 'dryRun',
+      state: 'dry-run',
+      urgency: 'info',
+      badgeLabel: 'Dry run',
+      badgeSeverity: 'neutral',
+      breakdown: '2 dry run',
+      certainty: 'exact',
+      coverageStatus: 'complete',
+      counts: { total: 2, dryRun: 2 },
+    },
+    stateCounts: { total: 2, dryRun: 2 },
+    targets: {
+      items: [
+        {
+          ref: targetRef,
+          state: 'dry-run',
+          summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'team-quotas-sveltos-spoke-a' },
+          features: [{ featureID: 'Resources', status: 'Dry run' }],
+        },
+        {
+          ref: { ...targetRef, name: 'spoke-b' },
+          state: 'dry-run',
+          summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'team-quotas-sveltos-spoke-b' },
+          features: [{ featureID: 'Resources', status: 'Dry run' }],
+        },
+      ],
+      total: 2,
+      limit: 50,
+      hasMore: false,
+      pageReset: false,
+    },
   })
   const dryOverview: SveltosProfileDetail = {
     ...dryDetail,
@@ -569,23 +646,23 @@ it('fetches target evidence on expand, links only Local applied resources, and l
     ],
     planUnavailableCount: 0,
   }
-  // Real server response when spoke-a is already on the returned page:
-  // pinnedTarget is OMITTED and evidence lives on targets[0].plan.
+  const spokeAWithPlan = {
+    ...dryDetail.targets.items[0],
+    plan: {
+      detail: 'full' as const,
+      hash: 'h-1',
+      summary: '1 update',
+      entries: [{ source: 'Resources', action: 'Update', kind: 'ConfigMap', namespace: 'apps', name: 'quotas', diff: '--- a\n+++ b\n' }],
+      entriesTotal: 1,
+    },
+  }
   const dryTargetEvidence: SveltosProfileDetail = {
     ...dryDetail,
-    targets: [
-      {
-        ...dryDetail.targets[0],
-        plan: {
-          detail: 'full',
-          hash: 'sha256:h-1',
-          summary: '1 update',
-          entries: [{ source: 'resources', action: 'Update', ref: { kind: 'ConfigMap', namespace: 'apps', name: 'quotas' }, diff: '--- a\n+++ b\n' }],
-          entriesTotal: 1,
-        },
-      },
-      dryDetail.targets[1],
-    ],
+    selectedTarget: { ref: targetRef, membership: 'active', target: spokeAWithPlan },
+    targets: {
+      ...dryDetail.targets,
+      items: [spokeAWithPlan, dryDetail.targets.items[1]],
+    },
   }
 
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
@@ -597,7 +674,7 @@ it('fetches target evidence on expand, links only Local applied resources, and l
     return Response.json(dryDetail)
   }))
 
-  const client = createTestClient(true, true)
+  const client = createTestClient(true)
   const onOpenResource = vi.fn()
   const host = document.createElement('div')
   document.body.append(host)
@@ -674,8 +751,19 @@ it.each([
     pauseState: isPausedAnn ? 'paused' : targetsNotEvaluated ? 'suspended' : 'active',
     reconciliationLabel: isPausedAnn ? 'Paused' : targetsNotEvaluated ? 'Suspended' : undefined,
     targetsNotEvaluated: Boolean(targetsNotEvaluated),
-    targetCount,
-    counts: { total: targetCount, delivered: targetCount },
+    delivery: {
+      scope: 'all',
+      bucket: isPausedAnn || targetsNotEvaluated ? 'paused' : targetCount > 0 ? 'delivered' : 'noTargets',
+      state: isPausedAnn || targetsNotEvaluated ? 'paused' : targetCount > 0 ? 'delivered' : undefined,
+      urgency: isPausedAnn || targetsNotEvaluated ? 'info' : 'ok',
+      badgeLabel: isPausedAnn ? 'Paused' : targetsNotEvaluated ? 'Suspended' : targetCount > 0 ? 'Delivered' : 'No targets',
+      badgeSeverity: isPausedAnn || targetsNotEvaluated ? 'info' : targetCount > 0 ? 'success' : 'neutral',
+      breakdown: `${targetCount}/${targetCount} delivered`,
+      certainty: 'exact',
+      coverageStatus: 'complete',
+      counts: { total: targetCount, delivered: targetCount },
+    },
+    stateCounts: { total: targetCount, delivered: targetCount },
     hasClusterPausedTarget,
     hasNonRetriableFailure,
     specSummary: suspension ? { suspensionReason: suspension } : {},
@@ -755,7 +843,7 @@ it.each([
     mutationCache: new MutationCache({ onSuccess: onMutationSuccess }),
   })
   client.setQueryData(['capabilities'], {
-    features: { sveltosDelivery: true, sveltosProfilePause: true, gitopsWriteEvidence: true },
+    features: { sveltos: true, gitopsWriteEvidence: true },
   })
   client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
   const detailQueryKey = ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'platform', '', '', 50, '', ''] as const
@@ -851,7 +939,7 @@ it.each([
       await act(async () => {})
       expect(detailReads).toBeGreaterThan(1)
       expect(client.getQueryState(detailQueryKey)?.fetchStatus).toBe('idle')
-      const cached = client.getQueryData<InfiniteData<SveltosProfileDetail, number>>(detailQueryKey)?.pages[0]
+      const cached = client.getQueryData<InfiniteData<SveltosProfileDetail, string | undefined>>(detailQueryKey)?.pages[0]
       if (writeMismatch) {
         expect(cached?.resourceVersion).toBe('7')
         expect(dialog.textContent).toContain(isPausedAnn ? 'with the pause annotation still set' : 'without the pause annotation')
@@ -890,7 +978,7 @@ it.each([
       await vi.waitFor(async () => {
         await act(async () => {})
         expect(host.querySelector('header')?.textContent).not.toContain('Resume requested')
-        expect(client.getQueryData<InfiniteData<SveltosProfileDetail, number>>(detailQueryKey)?.pages[0]?.resourceVersion).toBe('9')
+        expect(client.getQueryData<InfiniteData<SveltosProfileDetail, string | undefined>>(detailQueryKey)?.pages[0]?.resourceVersion).toBe('9')
       })
     }
   } finally {
@@ -907,24 +995,39 @@ it('does not send include=plan-overview or include=evidence while capabilities a
   const dryDetail = makeDetail({
     name: 'team-quotas',
     syncMode: 'DryRun',
-    deliveryLabel: 'Dry run · nothing applied',
-    counts: { total: 2, dryRun: 2 },
-    targetCount: 2,
-    targetsTotal: 2,
-    targets: [
-      {
-        ref: targetRef,
-        state: 'dry-run',
-        summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'team-quotas-sveltos-spoke-a' },
-        features: [{ featureID: 'Resources', status: 'Dry run' }],
-      },
-      {
-        ref: { ...targetRef, name: 'spoke-b' },
-        state: 'dry-run',
-        summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'team-quotas-sveltos-spoke-b' },
-        features: [{ featureID: 'Resources', status: 'Dry run' }],
-      },
-    ],
+    delivery: {
+      scope: 'all',
+      bucket: 'dryRun',
+      state: 'dry-run',
+      urgency: 'info',
+      badgeLabel: 'Dry run',
+      badgeSeverity: 'neutral',
+      breakdown: 'Dry run · nothing applied',
+      certainty: 'exact',
+      coverageStatus: 'complete',
+      counts: { total: 2, dryRun: 2 },
+    },
+    stateCounts: { total: 2, dryRun: 2 },
+    targets: {
+      items: [
+        {
+          ref: targetRef,
+          state: 'dry-run',
+          summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'team-quotas-sveltos-spoke-a' },
+          features: [{ featureID: 'Resources', status: 'Dry run' }],
+        },
+        {
+          ref: { ...targetRef, name: 'spoke-b' },
+          state: 'dry-run',
+          summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'team-quotas-sveltos-spoke-b' },
+          features: [{ featureID: 'Resources', status: 'Dry run' }],
+        },
+      ],
+      total: 2,
+      limit: 50,
+      hasMore: false,
+      pageReset: false,
+    },
   })
 
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
@@ -976,13 +1079,19 @@ it('fetches candidate registrations and ?explain= lazily on Why-not disclosure a
   const requests: string[] = []
   const detail = makeDetail({
     name: 'tier1-observability',
-    targets: [
-      {
-        ref: targetRef,
-        state: 'delivered',
-        features: [{ featureID: 'Resources', status: 'Provisioned' }],
-      },
-    ],
+    targets: {
+      items: [
+        {
+          ref: targetRef,
+          state: 'delivered',
+          features: [{ featureID: 'Resources', status: 'Provisioned' }],
+        },
+      ],
+      total: 1,
+      limit: 50,
+      hasMore: false,
+      pageReset: false,
+    },
   })
   const candidatesDetail: SveltosProfileDetail = {
     ...detail,
@@ -1017,7 +1126,7 @@ it('fetches candidate registrations and ?explain= lazily on Why-not disclosure a
   }))
 
   // 1. Supported Radar: lazy fetch only after opening disclosure and choosing a cluster.
-  const client = createTestClient(true, true, true)
+  const client = createTestClient(true)
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
@@ -1065,9 +1174,9 @@ it('fetches candidate registrations and ?explain= lazily on Why-not disclosure a
     client.clear()
   }
 
-  // 2. Older Radar without sveltosTargeting: shows upgrade note and sends zero targeting requests.
+  // 2. Older Radar without features.sveltos: shows upgrade note and sends zero Sveltos requests.
   requests.length = 0
-  const olderClient = createTestClient(true, true, false)
+  const olderClient = createTestClient(false)
   const olderHost = document.createElement('div')
   document.body.append(olderHost)
   const olderRoot = createRoot(olderHost)
@@ -1079,18 +1188,11 @@ it('fetches candidate registrations and ?explain= lazily on Why-not disclosure a
         </QueryClientProvider>
       </MemoryRouter>,
     ))
-    const toggle = await vi.waitFor(async () => {
-      await act(async () => {})
-      const btn = [...olderHost.querySelectorAll('button')].find(el => el.textContent === 'Explain targeting')
-      expect(btn).toBeDefined()
-      return btn!
-    })
-    await act(async () => toggle.click())
     await vi.waitFor(async () => {
       await act(async () => {})
-      expect(olderHost.textContent).toContain('Sveltos targeting explanations need a newer Radar')
+      expect(olderHost.textContent).toContain('Sveltos profile details need a newer Radar')
     })
-    expect(requests.some(u => u.includes('/sveltos/overview') || u.includes('explain='))).toBe(false)
+    expect(requests.some(u => u.includes('/sveltos/'))).toBe(false)
   } finally {
     await act(async () => olderRoot.unmount())
     olderHost.remove()
@@ -1160,7 +1262,7 @@ it('refetches with expectedUid and expectedResourceVersion after a no-op at a ne
 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   client.setQueryData(['capabilities'], {
-    features: { sveltosDelivery: true, sveltosProfilePause: true, gitopsWriteEvidence: true },
+    features: { sveltos: true, gitopsWriteEvidence: true },
   })
   client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
   const detailQueryKey = ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'platform', '', '', 50, '', ''] as const
@@ -1194,7 +1296,7 @@ it('refetches with expectedUid and expectedResourceVersion after a no-op at a ne
     await vi.waitFor(async () => {
       await act(async () => {})
       expect(document.querySelector('[role="dialog"]')).toBeNull()
-      expect(client.getQueryData<InfiniteData<SveltosProfileDetail, number>>(detailQueryKey)?.pages[0]?.syncMode).toBe('OneTime')
+      expect(client.getQueryData<InfiniteData<SveltosProfileDetail, string | undefined>>(detailQueryKey)?.pages[0]?.syncMode).toBe('OneTime')
       expect(button(host, 'Resume')?.disabled).toBe(false)
     })
     await act(async () => button(host, 'Resume')!.click())
@@ -1237,7 +1339,7 @@ it('candidate filter input stays mounted and keeps focus across consecutive unca
     return Response.json(detail)
   }))
 
-  const client = createTestClient(true, true, true)
+  const client = createTestClient(true)
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
@@ -1388,31 +1490,34 @@ it('closes an open confirmation dialog when the API base or profile UID changes'
 
 it('keeps written paused fields authoritative until an equal RV arrives across Load more and filter changes', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  const makeTarget = (name: string, state: 'failed' | 'delivered'): SveltosProfileDetail['targets'][number] => ({
+  const makeTarget = (name: string, state: 'failed' | 'delivered'): SveltosProfileDetail['targets']['items'][number] => ({
     ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name },
     state,
     features: [],
   })
   const pageZeroTarget = makeTarget('spoke-a', 'failed')
   const pageOneTarget = makeTarget('spoke-b', 'delivered')
-  const expectedRequests: Array<{ uid: string | null; rv: string | null }> = []
+  const expectedRequests: Array<{ uid: string | null; rv: string | null; cursor: string | null }> = []
   let serverRV = '7'
 
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'http://radar.example')
     if (url.pathname === '/api/sveltos/profiles/clusterprofiles/_/paging-lag') {
       const state = url.searchParams.get('state')
-      const offset = Number(url.searchParams.get('offset') ?? '0')
-      expectedRequests.push({
-        uid: url.searchParams.get('expectedUid'),
-        rv: url.searchParams.get('expectedResourceVersion'),
-      })
-      const targets = state === 'failed'
+      const cursor = url.searchParams.get('cursor')
+      if (!url.searchParams.get('include')) {
+        expectedRequests.push({
+          uid: url.searchParams.get('expectedUid'),
+          rv: url.searchParams.get('expectedResourceVersion'),
+          cursor,
+        })
+      }
+      const items = state === 'failed'
         ? [pageZeroTarget]
-        : offset === 0
+        : !cursor
           ? [pageZeroTarget]
           : [pageOneTarget]
-      const hasMore = !state && offset === 0
+      const hasMore = !state && !cursor
       return Response.json(makeDetail({
         name: 'paging-lag',
         uid: 'paging-lag-uid',
@@ -1421,14 +1526,27 @@ it('keeps written paused fields authoritative until an equal RV arrives across L
         paused: serverRV === '8',
         pauseState: serverRV === '8' ? 'pause-requested' : 'active',
         reconciliationLabel: serverRV === '8' ? 'Pause requested' : undefined,
-        counts: { total: 12, failed: 1, delivered: 11, attention: 1 },
-        targetCount: 12,
-        targets,
-        targetsTotal: state === 'failed' ? 1 : 2,
-        offset,
-        limit: 50,
-        hasMore,
-        nextOffset: hasMore ? 1 : undefined,
+        delivery: {
+          scope: 'all',
+          bucket: 'failed',
+          state: 'failed',
+          urgency: 'critical',
+          badgeLabel: 'Failed',
+          badgeSeverity: 'error',
+          breakdown: '11/12 delivered · 1 failed',
+          certainty: 'exact',
+          coverageStatus: 'complete',
+          counts: { total: 12, failed: 1, delivered: 11 },
+        },
+        stateCounts: { total: 12, failed: 1, delivered: 11, attention: 1 },
+        targets: {
+          items,
+          total: state === 'failed' ? 1 : 2,
+          limit: 50,
+          hasMore,
+          pageReset: false,
+          nextCursor: hasMore ? 'cursor-page-2' : undefined,
+        },
         relationships: {},
       }))
     }
@@ -1458,7 +1576,7 @@ it('keeps written paused fields authoritative until an equal RV arrives across L
 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   client.setQueryData(['capabilities'], {
-    features: { sveltosDelivery: true, sveltosProfilePause: true, gitopsWriteEvidence: true },
+    features: { sveltos: true, gitopsWriteEvidence: true },
   })
   client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
   const host = document.createElement('div')
@@ -1529,7 +1647,7 @@ it('keeps written paused fields authoritative until an equal RV arrives across L
       expect(expectedRequests.length).toBeGreaterThan(beforeCount)
       expect(button(host, 'Pause')).toBeDefined()
     })
-    expect(expectedRequests.at(-1)).toEqual({ uid: null, rv: null })
+    expect(expectedRequests.at(-1)).toEqual({ uid: null, rv: null, cursor: null })
   } finally {
     await act(async () => root.unmount())
     host.remove()
@@ -1563,7 +1681,7 @@ it('sends the reviewed UID and open-time connection ID when context switches beh
 
   const client = createTestClient(true)
   client.setQueryData(['capabilities'], {
-    features: { sveltosDelivery: true, sveltosProfilePause: true, gitopsWriteEvidence: true },
+    features: { sveltos: true, gitopsWriteEvidence: true },
   })
   const profile = makeDetail({ uid: 'uid-cluster-1', resourceVersion: '7', relationships: {} })
   const host = document.createElement('div')
@@ -1631,7 +1749,7 @@ it('disables Pause with the shared permission disclosure when capabilities prefl
 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   client.setQueryData(['capabilities'], {
-    features: { sveltosDelivery: true, sveltosProfilePause: true, gitopsActionCapabilities: true },
+    features: { sveltos: true, gitopsActionCapabilities: true },
   })
   const host = document.createElement('div')
   document.body.append(host)
@@ -1685,7 +1803,7 @@ it('keeps ownership unknown and requires acknowledgement when detail has no rela
 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   client.setQueryData(['capabilities'], {
-    features: { sveltosDelivery: true, sveltosProfilePause: true, gitopsWriteEvidence: true },
+    features: { sveltos: true, gitopsWriteEvidence: true },
   })
   client.setQueryData(['version-check', '/api'], { currentVersion: 'dev' })
   const profile = makeDetail({
@@ -1942,34 +2060,49 @@ it('renders persistent Rollout halted banner with clickable cluster pin, Open Cl
     syncMode: 'ContinuousWithDriftDetection',
     maxUpdate: '1',
     tier: 100,
-    worst: 'failed',
-    boardState: 'failed',
-    driftTargets: 1,
-    hasDrift: true,
-    rolloutHaltedBy: [targetRef],
-    counts: { total: 2, failed: 1, waiting: 1, attention: 1 },
-    targetCount: 2,
-    targetsTotal: 2,
-    targets: [
-      {
-        ref: targetRef,
-        state: 'failed',
-        reason: "health check 'canary-ready' failed",
-        summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'canary-config-sveltos-spoke-a' },
-        features: [{ featureID: 'Resources', status: 'Failed · retrying', failing: true, failureMessage: "health check 'canary-ready' failed" }],
-      },
-      {
-        ref: spokeB,
-        state: 'waiting',
-        rolloutPosition: 'waiting',
-        reason: 'Waiting for a rollout slot',
-        features: [],
-      },
-    ],
+    delivery: {
+      scope: 'all',
+      bucket: 'failed',
+      state: 'failed',
+      urgency: 'critical',
+      badgeLabel: 'Failed',
+      badgeSeverity: 'error',
+      breakdown: '0/2 delivered · 1 failed · 1 waiting for rollout',
+      certainty: 'exact',
+      coverageStatus: 'complete',
+      counts: { total: 2, failed: 1, waiting: 1 },
+      driftTargets: 1,
+      rolloutHalted: true,
+      rolloutHaltedBy: [targetRef],
+      warnings: ['rollout_halted', 'drift_active'],
+    },
+    stateCounts: { total: 2, failed: 1, waiting: 1, attention: 1 },
+    targets: {
+      items: [
+        {
+          ref: targetRef,
+          state: 'failed',
+          reason: "health check 'canary-ready' failed",
+          summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'canary-config-sveltos-spoke-a' },
+          features: [{ featureID: 'Resources', status: 'Failed · retrying', failing: true, failureMessage: "health check 'canary-ready' failed" }],
+        },
+        {
+          ref: spokeB,
+          state: 'waiting',
+          rolloutPosition: 'waiting',
+          reason: 'Waiting for a rollout slot',
+          features: [],
+        },
+      ],
+      total: 2,
+      limit: 50,
+      hasMore: false,
+      pageReset: false,
+    },
   })
 
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(detail)))
-  const client = createTestClient(true, false, true)
+  const client = createTestClient(true)
   const onOpenResource = vi.fn()
   const host = document.createElement('div')
   document.body.append(host)
@@ -2034,20 +2167,33 @@ it('renders persistent Rollout halted banner with clickable cluster pin, Open Cl
   }
 
   // Zero-target profile leads with "No cluster matches this profile" and Explain targeting action.
-  const emptyClient = createTestClient(true, false, true)
+  const emptyClient = createTestClient(true)
   emptyClient.setQueryData(
     ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'prod-only', '', '', 50, '', ''],
     {
       pages: [makeDetail({
         name: 'prod-only',
-        worst: undefined,
-        boardState: undefined,
-        counts: { total: 0 },
-        targetCount: 0,
-        targets: [],
-        targetsTotal: 0,
+        delivery: {
+          scope: 'all',
+          bucket: 'noTargets',
+          urgency: 'ok',
+          badgeLabel: 'No targets',
+          badgeSeverity: 'neutral',
+          breakdown: 'No matching clusters',
+          certainty: 'exact',
+          coverageStatus: 'complete',
+          counts: { total: 0 },
+        },
+        stateCounts: { total: 0 },
+        targets: {
+          items: [],
+          total: 0,
+          limit: 50,
+          hasMore: false,
+          pageReset: false,
+        },
       })],
-      pageParams: [0],
+      pageParams: [undefined],
     },
   )
   const emptyMarkup = renderToStaticMarkup(
@@ -2071,14 +2217,23 @@ it('truncates long multi-line Rollout halted causes, omits tab-bar summary and t
   const detail = makeDetail({
     name: 'templated-canary',
     syncMode: 'Continuous',
-    lastApplied: '2026-12-06T11:00:00Z',
-    worst: 'failed',
-    boardState: 'failed',
-    deliveryLabel: '0/2 delivered · 1 failed · 1 waiting for rollout',
-    rolloutHaltedBy: [targetRef],
-    counts: { total: 2, failed: 1, waiting: 1, attention: 1 },
-    targetCount: 2,
-    targetsTotal: 2,
+    delivery: {
+      scope: 'all',
+      bucket: 'failed',
+      state: 'failed',
+      urgency: 'critical',
+      badgeLabel: 'Failed',
+      badgeSeverity: 'error',
+      breakdown: '0/2 delivered · 1 failed · 1 waiting for rollout',
+      certainty: 'exact',
+      coverageStatus: 'complete',
+      counts: { total: 2, failed: 1, waiting: 1 },
+      rolloutHalted: true,
+      rolloutHaltedBy: [targetRef],
+      warnings: ['rollout_halted'],
+      lastApplied: '2026-12-06T11:00:00Z',
+    },
+    stateCounts: { total: 2, failed: 1, waiting: 1, attention: 1 },
     source: { repositoryURL: 'https://stefanprodan.github.io/podinfo', chartName: 'podinfo/podinfo', chartVersion: 'version set per cluster' },
     specSummary: {
       helmCharts: [{
@@ -2089,22 +2244,28 @@ it('truncates long multi-line Rollout halted causes, omits tab-bar summary and t
         releaseName: 'podinfo',
       }],
     },
-    targets: [
-      {
-        ref: targetRef,
-        state: 'failed',
-        reason: fullReason,
-        summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'templated-canary-spoke-a' },
-        features: [{ featureID: 'Helm', status: 'Failed', failing: true, failureMessage: fullReason }],
-      },
-      {
-        ref: spokeB,
-        state: 'waiting',
-        rolloutPosition: 'waiting',
-        reason: 'Waiting for a rollout slot',
-        features: [],
-      },
-    ],
+    targets: {
+      items: [
+        {
+          ref: targetRef,
+          state: 'failed',
+          reason: fullReason,
+          summaryRef: { group, kind: 'ClusterSummary', namespace: 'fleet', name: 'templated-canary-spoke-a' },
+          features: [{ featureID: 'Helm', status: 'Failed', failing: true, failureMessage: fullReason }],
+        },
+        {
+          ref: spokeB,
+          state: 'waiting',
+          rolloutPosition: 'waiting',
+          reason: 'Waiting for a rollout slot',
+          features: [],
+        },
+      ],
+      total: 2,
+      limit: 50,
+      hasMore: false,
+      pageReset: false,
+    },
   })
 
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(detail)))
@@ -2162,42 +2323,68 @@ it('honors unknown and partial delivery counts in profile tiles without printing
   const unknownDetail = makeDetail({
     name: 'unreadable-profile',
     syncMode: 'Continuous',
-    worst: 'unknown',
-    boardState: 'unknown',
     partial: true,
-    deliveryLabel: 'Delivery count unknown · 2 unknown',
-    counts: { total: 2, unknown: 2 },
-    targetCount: 2,
-    targetsTotal: 2,
-    targets: [
-      { ref: targetRef, state: 'unknown', features: [] },
-      { ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' }, state: 'unknown', features: [] },
-    ],
+    delivery: {
+      scope: 'all',
+      bucket: 'unknown',
+      state: 'unknown',
+      urgency: 'info',
+      badgeLabel: 'Unknown',
+      badgeSeverity: 'neutral',
+      breakdown: 'Delivery count unknown · 2 unread',
+      certainty: 'unknown',
+      coverageStatus: 'partial',
+      counts: { total: 2, unread: 2 },
+    },
+    stateCounts: { total: 2, unknown: 2 },
+    targets: {
+      items: [
+        { ref: targetRef, state: 'unknown', features: [] },
+        { ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' }, state: 'unknown', features: [] },
+      ],
+      total: 2,
+      limit: 50,
+      hasMore: false,
+      pageReset: false,
+    },
   })
   const partialFailDetail = makeDetail({
     name: 'partial-fail-profile',
     syncMode: 'Continuous',
-    worst: 'failed',
-    boardState: 'failed',
     partial: true,
-    deliveryLabel: 'Delivery count unknown · ≥1 failed · 1 unknown',
-    counts: { total: 2, failed: 1, unknown: 1, attention: 1 },
-    targetCount: 2,
-    targetsTotal: 2,
-    targets: [
-      { ref: targetRef, state: 'failed', reason: 'chart missing', features: [] },
-      { ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' }, state: 'unknown', features: [] },
-    ],
+    delivery: {
+      scope: 'all',
+      bucket: 'failed',
+      state: 'failed',
+      urgency: 'critical',
+      badgeLabel: 'Failed',
+      badgeSeverity: 'error',
+      breakdown: '≥0/2 delivered · ≥1 failed · 1 unread',
+      certainty: 'lowerBound',
+      coverageStatus: 'partial',
+      counts: { total: 2, failed: 1, unread: 1 },
+    },
+    stateCounts: { total: 2, failed: 1, unknown: 1, attention: 1 },
+    targets: {
+      items: [
+        { ref: targetRef, state: 'failed', reason: 'chart missing', features: [] },
+        { ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' }, state: 'unknown', features: [] },
+      ],
+      total: 2,
+      limit: 50,
+      hasMore: false,
+      pageReset: false,
+    },
   })
 
   const client = createTestClient(true)
   client.setQueryData(
     ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'unreadable-profile', 'fleet', '', 50, '', ''],
-    { pages: [unknownDetail], pageParams: [0] },
+    { pages: [unknownDetail], pageParams: [undefined] },
   )
   client.setQueryData(
     ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'partial-fail-profile', 'fleet', '', 50, '', ''],
-    { pages: [partialFailDetail], pageParams: [0] },
+    { pages: [partialFailDetail], pageParams: [undefined] },
   )
 
   const host = document.createElement('div')
@@ -2259,23 +2446,36 @@ it('shows exact profile tile counts when every matched target was read despite e
   const scopedCompleteDetail = makeDetail({
     name: 'scoped-complete-profile',
     syncMode: 'Continuous',
-    worst: 'failed',
-    boardState: 'failed',
     partial: true,
-    deliveryLabel: '0/2 delivered · 1 failed · 1 in progress',
-    counts: { total: 2, failed: 1, provisioning: 1, attention: 1 },
-    targetCount: 2,
-    targetsTotal: 2,
-    targets: [
-      { ref: targetRef, state: 'failed', reason: 'chart missing', features: [] },
-      { ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' }, state: 'provisioning', features: [] },
-    ],
+    delivery: {
+      scope: 'all',
+      bucket: 'failed',
+      state: 'failed',
+      urgency: 'critical',
+      badgeLabel: 'Failed',
+      badgeSeverity: 'error',
+      breakdown: '0/2 delivered · 1 failed · 1 in progress',
+      certainty: 'exact',
+      coverageStatus: 'complete',
+      counts: { total: 2, failed: 1, progressing: 1 },
+    },
+    stateCounts: { total: 2, failed: 1, provisioning: 1, attention: 1 },
+    targets: {
+      items: [
+        { ref: targetRef, state: 'failed', reason: 'chart missing', features: [] },
+        { ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' }, state: 'provisioning', features: [] },
+      ],
+      total: 2,
+      limit: 50,
+      hasMore: false,
+      pageReset: false,
+    },
   })
 
   const client = createTestClient(true)
   client.setQueryData(
     ['sveltos', 'profile', '/api', 'clusterprofiles', '', 'scoped-complete-profile', 'fleet', '', 50, '', ''],
-    { pages: [scopedCompleteDetail], pageParams: [0] },
+    { pages: [scopedCompleteDetail], pageParams: [undefined] },
   )
 
   const host = document.createElement('div')
@@ -2314,13 +2514,22 @@ it('shows neutral None headline on healthy profiles in the Needs attention tile 
         makeDetail({
           name: 'platform-guardrails',
           syncMode: 'ContinuousWithDriftDetection',
-          counts: { total: 2, delivered: 2 },
-          targetCount: 2,
-          targetsTotal: 2,
-          deliveryLabel: '2/2 delivered',
+          delivery: {
+            scope: 'all',
+            bucket: 'delivered',
+            state: 'delivered',
+            urgency: 'ok',
+            badgeLabel: 'Delivered',
+            badgeSeverity: 'success',
+            breakdown: '2/2 delivered',
+            certainty: 'exact',
+            coverageStatus: 'complete',
+            counts: { total: 2, delivered: 2 },
+          },
+          stateCounts: { total: 2, delivered: 2 },
         }),
       ],
-      pageParams: [0],
+      pageParams: [undefined],
     },
   )
   const markup = renderToStaticMarkup(
@@ -2346,23 +2555,36 @@ it('labels dry-run profile header freshness as Last evaluated and titles the Pla
         makeDetail({
           name: 'guardrails-next',
           syncMode: 'DryRun',
-          lastApplied: '2026-12-06T11:00:00Z',
-          worst: 'dry-run',
-          boardState: 'dry-run',
-          deliveryLabel: 'Dry run · 1 target',
-          counts: { total: 1, dryRun: 1 },
-          targetCount: 1,
-          targetsTotal: 1,
-          targets: [
-            {
-              ref: targetRef,
-              state: 'dry-run',
-              features: [],
-            },
-          ],
+          delivery: {
+            scope: 'all',
+            bucket: 'dryRun',
+            state: 'dry-run',
+            urgency: 'info',
+            badgeLabel: 'Dry run',
+            badgeSeverity: 'neutral',
+            breakdown: 'Dry run · 1 target',
+            certainty: 'exact',
+            coverageStatus: 'complete',
+            counts: { total: 1, dryRun: 1 },
+            lastApplied: '2026-12-06T11:00:00Z',
+          },
+          stateCounts: { total: 1, dryRun: 1 },
+          targets: {
+            items: [
+              {
+                ref: targetRef,
+                state: 'dry-run',
+                features: [],
+              },
+            ],
+            total: 1,
+            limit: 50,
+            hasMore: false,
+            pageReset: false,
+          },
         }),
       ],
-      pageParams: [0],
+      pageParams: [undefined],
     },
   )
   const markup = renderToStaticMarkup(
@@ -2389,16 +2611,30 @@ it('labels dry-run profile header freshness as Last evaluated and titles the Pla
         makeDetail({
           name: 'guardrails-next',
           syncMode: 'DryRun',
-          worst: 'wouldConflict',
-          boardState: 'wouldConflict',
-          deliveryLabel: 'Dry run · 1 would conflict',
-          counts: { total: 1, wouldConflict: 1, attention: 1 },
-          targetCount: 1,
-          targetsTotal: 1,
-          targets: [{ ref: targetRef, state: 'wouldConflict', features: [] }],
+          delivery: {
+            scope: 'all',
+            bucket: 'warning',
+            state: 'wouldConflict',
+            urgency: 'warning',
+            badgeLabel: 'Would conflict',
+            badgeSeverity: 'warning',
+            breakdown: 'Dry run · 1 would conflict',
+            certainty: 'exact',
+            coverageStatus: 'complete',
+            counts: { total: 1, wouldConflict: 1 },
+            warnings: ['would_conflict'],
+          },
+          stateCounts: { total: 1, wouldConflict: 1, attention: 1 },
+          targets: {
+            items: [{ ref: targetRef, state: 'wouldConflict', features: [] }],
+            total: 1,
+            limit: 50,
+            hasMore: false,
+            pageReset: false,
+          },
         }),
       ],
-      pageParams: [0],
+      pageParams: [undefined],
     },
   )
   const conflictMarkup = renderToStaticMarkup(
@@ -2418,31 +2654,45 @@ it('keeps per-cluster plan rows collapsed when the summary card reports the same
   const dryConflictDetail = makeDetail({
     name: 'guardrails-next',
     syncMode: 'DryRun',
-    modeNote: 'Dry run · nothing applied',
-    worst: 'wouldConflict',
-    boardState: 'wouldConflict',
-    deliveryLabel: 'Dry run · nothing applied · 2 would conflict',
-    counts: { total: 2, wouldConflict: 2, attention: 2 },
-    targetCount: 2,
-    targetsTotal: 2,
-    targets: [
-      {
-        ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
-        state: 'wouldConflict',
-        reason: 'ConfigMap platform-guardrails/guardrails would conflict with another profile',
-        modeNote: 'Dry run · nothing applied',
-        summaryRef: { namespace: 'fleet', name: 'guardrails-next-sveltos-spoke-a', uid: 'sum-a' },
-        features: [{ featureID: 'Resources', status: 'Dry run', failing: false }],
-      },
-      {
-        ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
-        state: 'wouldConflict',
-        reason: 'ConfigMap platform-guardrails/guardrails would conflict with another profile',
-        modeNote: 'Dry run · nothing applied',
-        summaryRef: { namespace: 'fleet', name: 'guardrails-next-sveltos-spoke-b', uid: 'sum-b' },
-        features: [{ featureID: 'Resources', status: 'Dry run', failing: false }],
-      },
-    ],
+    modeNote: { code: 'dry_run', text: 'Dry run · nothing applied' },
+    delivery: {
+      scope: 'all',
+      bucket: 'warning',
+      state: 'wouldConflict',
+      urgency: 'warning',
+      badgeLabel: 'Would conflict',
+      badgeSeverity: 'warning',
+      breakdown: 'Dry run · nothing applied · 2 would conflict',
+      certainty: 'exact',
+      coverageStatus: 'complete',
+      counts: { total: 2, wouldConflict: 2 },
+      warnings: ['would_conflict'],
+    },
+    stateCounts: { total: 2, wouldConflict: 2, attention: 2 },
+    targets: {
+      items: [
+        {
+          ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+          state: 'wouldConflict',
+          reason: 'ConfigMap platform-guardrails/guardrails would conflict with another profile',
+          modeNote: 'Dry run · nothing applied',
+          summaryRef: { namespace: 'fleet', name: 'guardrails-next-sveltos-spoke-a', uid: 'sum-a' },
+          features: [{ featureID: 'Resources', status: 'Dry run', failing: false }],
+        },
+        {
+          ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
+          state: 'wouldConflict',
+          reason: 'ConfigMap platform-guardrails/guardrails would conflict with another profile',
+          modeNote: 'Dry run · nothing applied',
+          summaryRef: { namespace: 'fleet', name: 'guardrails-next-sveltos-spoke-b', uid: 'sum-b' },
+          features: [{ featureID: 'Resources', status: 'Dry run', failing: false }],
+        },
+      ],
+      total: 2,
+      limit: 50,
+      hasMore: false,
+      pageReset: false,
+    },
   })
   const samePlanOverview = {
     ...dryConflictDetail,
@@ -2469,7 +2719,7 @@ it('keeps per-cluster plan rows collapsed when the summary card reports the same
     return Response.json(dryConflictDetail)
   }))
 
-  const client = createTestClient(true, true)
+  const client = createTestClient(true)
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
@@ -2489,6 +2739,135 @@ it('keeps per-cluster plan rows collapsed when the summary card reports the same
     expect(host.querySelectorAll('button[aria-expanded="true"]').length).toBe(0)
     expect(host.querySelectorAll('button[aria-expanded="false"][aria-label^="Show details for"]').length).toBe(2)
     expect(requests.some(u => u.includes('include=evidence'))).toBe(false)
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    client.clear()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('replaces accumulated target pages on pageReset and pauses after 2 consecutive resets with a Reload control', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const makeTarget = (name: string): SveltosProfileDetail['targets']['items'][number] => ({
+    ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name },
+    state: 'delivered',
+    features: [{ featureID: 'Resources', status: 'Provisioned' }],
+  })
+  let callIndex = 0
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://radar.example')
+    if (url.pathname === '/api/sveltos/profiles/clusterprofiles/_/reset-profile') {
+      callIndex++
+      if (callIndex === 1) {
+        return Response.json(makeDetail({
+          name: 'reset-profile',
+          delivery: {
+            scope: 'all',
+            bucket: 'delivered',
+            state: 'delivered',
+            urgency: 'ok',
+            badgeLabel: 'Delivered',
+            badgeSeverity: 'success',
+            breakdown: '2/2 delivered',
+            certainty: 'exact',
+            coverageStatus: 'complete',
+            counts: { total: 2, delivered: 2 },
+          },
+          stateCounts: { total: 2, delivered: 2 },
+          targets: {
+            items: [makeTarget('spoke-old-1')],
+            total: 2,
+            limit: 1,
+            hasMore: true,
+            pageReset: false,
+            nextCursor: 'cursor-1',
+          },
+        }))
+      }
+      if (callIndex === 2) {
+        // First pageReset: replaces accumulated slice with fresh page 0.
+        return Response.json(makeDetail({
+          name: 'reset-profile',
+          targets: {
+            items: [makeTarget('spoke-fresh-1')],
+            total: 2,
+            limit: 1,
+            hasMore: true,
+            pageReset: true,
+            nextCursor: 'cursor-2',
+          },
+        }))
+      }
+      if (callIndex === 3) {
+        // Second consecutive pageReset: pauses paging and offers Reload.
+        return Response.json(makeDetail({
+          name: 'reset-profile',
+          targets: {
+            items: [makeTarget('spoke-fresh-2')],
+            total: 2,
+            limit: 1,
+            hasMore: true,
+            pageReset: true,
+            nextCursor: 'cursor-3',
+          },
+        }))
+      }
+      return Response.json(makeDetail({
+        name: 'reset-profile',
+        targets: {
+          items: [makeTarget('spoke-reloaded')],
+          total: 1,
+          limit: 1,
+          hasMore: false,
+          pageReset: false,
+        },
+      }))
+    }
+    return Response.json({ error: 'Unexpected request' }, { status: 404 })
+  }))
+
+  const client = createTestClient(true)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/reset-profile?apiGroup=${group}`]}>
+        <QueryClientProvider client={client}>
+          <GitOpsView namespaces={[]} onOpenResource={vi.fn()} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    ))
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('fleet/spoke-old-1')
+    })
+
+    // First Load more receives pageReset: true -> replaces old page without duplicating/mixing.
+    const loadMore1 = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('Show'))!
+    await act(async () => loadMore1.click())
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('fleet/spoke-fresh-1')
+      expect(host.textContent).not.toContain('fleet/spoke-old-1')
+    })
+
+    // Second consecutive pageReset -> pauses paging and surfaces a Reload targets control.
+    const loadMore2 = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('Show'))!
+    await act(async () => loadMore2.click())
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('fleet/spoke-fresh-2')
+      expect(host.textContent).toContain('Reload targets')
+    })
+
+    const reloadBtn = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('Reload targets'))!
+    await act(async () => reloadBtn.click())
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('fleet/spoke-reloaded')
+    })
   } finally {
     await act(async () => root.unmount())
     host.remove()

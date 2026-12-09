@@ -822,13 +822,22 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 		}
 		profCtx := projectSveltosProfileContext(sveltos.ProfileDetail{
 			ProfileOverview: sveltos.ProfileOverview{
-				Kind:            "ClusterProfile",
-				Name:            "noisy-prof",
-				SyncMode:        "Continuous",
-				RolloutHaltedBy: halted,
+				Kind:     "ClusterProfile",
+				Name:     "noisy-prof",
+				SyncMode: "Continuous",
+				Delivery: sveltos.DeliveryRollup{
+					Scope:           sveltos.DeliveryScopeAll,
+					Bucket:          sveltos.DeliveryBucketFailed,
+					State:           sveltos.StateFailed,
+					Urgency:         sveltos.DeliveryUrgencyCritical,
+					BadgeLabel:      "Failed",
+					BadgeSeverity:   sveltos.BadgeSeverityError,
+					RolloutHalted:   true,
+					RolloutHaltedBy: halted,
+					Counts:          sveltos.DeliveryRollupCounts{Total: 20, Failed: 20},
+				},
 			},
-			Targets:      targets,
-			TargetsTotal: 20,
+			Targets:      sveltos.TargetPage{Items: targets, Total: 20, Limit: 20},
 			Cleanup:      cleanups,
 			CleanupTotal: 300,
 		})
@@ -843,9 +852,9 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 			t.Fatalf("expected cleanup rows dropped while keeping CleanupTotal=300, got len=%d total=%d trunc=%v",
 				len(profCtx.Cleanup), profCtx.CleanupTotal, profCtx.CleanupTruncated)
 		}
-		if profCtx.RolloutHaltedByTotal != 800 || len(profCtx.RolloutHaltedBy) != 0 {
+		if profCtx.RolloutHaltedByTotal != 800 || len(profCtx.Delivery.RolloutHaltedBy) != 0 {
 			t.Fatalf("expected halted-wave refs dropped while keeping RolloutHaltedByTotal=800, got len=%d total=%d",
-				len(profCtx.RolloutHaltedBy), profCtx.RolloutHaltedByTotal)
+				len(profCtx.Delivery.RolloutHaltedBy), profCtx.RolloutHaltedByTotal)
 		}
 		if !strings.Contains(profCtx.EvidenceOmitted, "reasons clipped") ||
 			!strings.Contains(profCtx.EvidenceOmitted, "cleanup rows omitted") ||
@@ -954,8 +963,8 @@ func TestMCPSveltosTargetingAutoExplainAndDisagreements(t *testing.T) {
 			t.Fatalf("missing sveltos profile context: %s", tc.Text)
 		}
 		prof := resp.Sveltos.Profile
-		if prof.TargetCount != 0 {
-			t.Fatalf("TargetCount = %d, want 0", prof.TargetCount)
+		if prof.Delivery.Counts.Total != 0 {
+			t.Fatalf("Delivery.Counts.Total = %d, want 0", prof.Delivery.Counts.Total)
 		}
 		if len(prof.Targeting) != sveltos.MaxExplainTargets {
 			t.Fatalf("len(Targeting) = %d, want %d", len(prof.Targeting), sveltos.MaxExplainTargets)
@@ -1329,18 +1338,21 @@ func TestSveltosMCPPerTargetStopMatchingBehavior(t *testing.T) {
 		SpecSummary: sveltos.SpecSummary{
 			StopMatchingBehavior: "LeavePolicies",
 		},
-		Targets: []sveltos.TargetDetail{
-			{
-				TargetSummary: sveltos.TargetSummary{
-					Ref:      sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
-					State:    sveltos.StateCleanup,
-					Cleaning: true,
+		Targets: sveltos.TargetPage{
+			Items: []sveltos.TargetDetail{
+				{
+					TargetSummary: sveltos.TargetSummary{
+						Ref:      sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+						State:    sveltos.StateCleanup,
+						Cleaning: true,
+					},
+					StopMatchingBehavior: "WithdrawPolicies",
+					Features:             []sveltos.FeatureDetail{},
 				},
-				StopMatchingBehavior: "WithdrawPolicies",
-				Features:             []sveltos.FeatureDetail{},
 			},
+			Total: 1,
+			Limit: 50,
 		},
-		TargetsTotal: 1,
 		Cleanup: []sveltos.CleanupRecord{
 			{
 				Ref:                  sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"},
@@ -1452,16 +1464,19 @@ func TestSveltosDiagnoseDoesNotInterceptCAPIClusterWithoutSveltos(t *testing.T) 
 }
 
 func TestSveltosProfileListIssueSync(t *testing.T) {
-	if got := sveltosProfileListIssue(sveltos.ProfileOverview{Counts: sveltos.DeliveryCounts{Failed: 3}}); got != "3 target(s) failed delivery" {
+	if got := sveltosProfileListIssue(sveltos.ProfileOverview{Delivery: sveltos.DeliveryRollup{Counts: sveltos.DeliveryRollupCounts{Failed: 3}}}); got != "3 target(s) failed delivery" {
 		t.Fatalf("failed targets issue = %q", got)
 	}
 	if got := sveltosProfileListIssue(sveltos.ProfileOverview{
-		RolloutHaltedBy: []sveltos.ClusterRef{{Namespace: "fleet", Name: "spoke-1"}},
-		Counts:          sveltos.DeliveryCounts{Failed: 1},
+		Delivery: sveltos.DeliveryRollup{
+			RolloutHalted:   true,
+			RolloutHaltedBy: []sveltos.ClusterRef{{Namespace: "fleet", Name: "spoke-1"}},
+			Counts:          sveltos.DeliveryRollupCounts{Failed: 1},
+		},
 	}); got != "rollout halted" {
 		t.Fatalf("halted rollout issue = %q", got)
 	}
-	if got := sveltosProfileListIssue(sveltos.ProfileOverview{Counts: sveltos.DeliveryCounts{Delivered: 3}}); got != "" {
+	if got := sveltosProfileListIssue(sveltos.ProfileOverview{Delivery: sveltos.DeliveryRollup{Counts: sveltos.DeliveryRollupCounts{Delivered: 3}}}); got != "" {
 		t.Fatalf("healthy profile issue = %q, want empty", got)
 	}
 }

@@ -323,7 +323,11 @@ type SveltosProfileDetailOptions struct {
 	IncludeExplainCandidates bool
 	ExplainTargets           []sveltos.TargetKey
 	AutoExplainZeroTargets   bool
-	Offset                   int
+	Cursor                   string
+	CleanupCursor            string
+	AuthDigest               string
+	FilterHash               string
+	CursorKey                []byte
 	Query                    string
 	StateFilter              sveltos.TargetState
 }
@@ -338,7 +342,7 @@ func ReadSveltosProfileDetailWithOptions(
 	startedDynamic *k8s.DynamicResourceCache,
 	profile *unstructured.Unstructured,
 	rels *topology.Relationships,
-	pinnedTarget *sveltos.TargetKey,
+	selectedTarget *sveltos.TargetKey,
 	limit int,
 	setLimit int,
 	redact func(string) string,
@@ -352,9 +356,9 @@ func ReadSveltosProfileDetailWithOptions(
 		!opts.IncludePlanOverview &&
 		len(opts.ExplainTargets) == 0 &&
 		!opts.AutoExplainZeroTargets &&
-		pinnedTarget == nil &&
+		selectedTarget == nil &&
 		opts.StateFilter == "" &&
-		opts.Offset == 0
+		opts.Cursor == ""
 
 	var sumRequested []string
 	var dryRun, readReports, readConfigs bool
@@ -372,8 +376,8 @@ func ReadSveltosProfileDetailWithOptions(
 			sumRequested = []string{profile.GetNamespace()}
 		} else {
 			sumRequested = opts.RequestedNamespaces
-			if sumRequested != nil && pinnedTarget != nil && pinnedTarget.Namespace != "" && !slices.Contains(sumRequested, pinnedTarget.Namespace) {
-				sumRequested = append(slices.Clone(sumRequested), pinnedTarget.Namespace)
+			if sumRequested != nil && selectedTarget != nil && selectedTarget.Namespace != "" && !slices.Contains(sumRequested, selectedTarget.Namespace) {
+				sumRequested = append(slices.Clone(sumRequested), selectedTarget.Namespace)
 			}
 		}
 
@@ -381,7 +385,7 @@ func ReadSveltosProfileDetailWithOptions(
 
 		syncMode, _, _ := unstructured.NestedString(profile.Object, "spec", "syncMode")
 		dryRun = syncMode == "DryRun"
-		evidenceNS = sveltosProfileEvidenceNamespaces(profile, pinnedTarget, opts.RequestedNamespaces, opts.IncludeEvidence, opts.IncludePlanOverview)
+		evidenceNS = sveltosProfileEvidenceNamespaces(profile, selectedTarget, opts.RequestedNamespaces, opts.IncludeEvidence, opts.IncludePlanOverview)
 		readReports = dryRun && (opts.IncludeEvidence || opts.IncludePlanOverview) && len(evidenceNS) > 0
 		readConfigs = !dryRun && opts.IncludeEvidence && len(evidenceNS) > 0
 
@@ -478,7 +482,7 @@ func ReadSveltosProfileDetailWithOptions(
 	repRead := ev.Reports
 	if !explainCandidatesOnly && dryRun && (opts.IncludeEvidence || opts.IncludePlanOverview) && profile.GetDeletionTimestamp() == nil {
 		loadedReportNS := mergeSortedStrings(plan.DryRunReportNamespaces, evidenceNS)
-		extraRemovalNS := sveltosDryRunRemovalReportNamespaces(profile, ev.Summaries.Items, loadedReportNS, sumRequested, pinnedTarget, opts.IncludePlanOverview)
+		extraRemovalNS := sveltosDryRunRemovalReportNamespaces(profile, ev.Summaries.Items, loadedReportNS, sumRequested, selectedTarget, opts.IncludePlanOverview)
 		if len(extraRemovalNS) > 0 {
 			extraRep := readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterReports, extraRemovalNS)
 			if extraRep.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
@@ -572,8 +576,12 @@ func ReadSveltosProfileDetailWithOptions(
 		SveltosClusters:          scRead.Items,
 		CAPIClusters:             capiRead.Items,
 		Relationships:            rels,
-		PinnedTarget:             pinnedTarget,
-		Offset:                   opts.Offset,
+		SelectedTarget:           selectedTarget,
+		Cursor:                   opts.Cursor,
+		CleanupCursor:            opts.CleanupCursor,
+		AuthDigest:               sveltosAuthDigest(opts.AuthDigest, conn, coverage),
+		FilterHash:               opts.FilterHash,
+		CursorKey:                opts.CursorKey,
 		Limit:                    limit,
 		Query:                    opts.Query,
 		StateFilter:              opts.StateFilter,

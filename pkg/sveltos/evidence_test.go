@@ -133,9 +133,9 @@ func TestReadAppliedGroupsAndForProfile(t *testing.T) {
 			t.Fatal(err)
 		}
 		var spokeAMismatch *TargetDetail
-		for i := range detailMismatch.Targets {
-			if detailMismatch.Targets[i].Ref.Name == "spoke-a" {
-				spokeAMismatch = &detailMismatch.Targets[i]
+		for i := range detailMismatch.Targets.Items {
+			if detailMismatch.Targets.Items[i].Ref.Name == "spoke-a" {
+				spokeAMismatch = &detailMismatch.Targets.Items[i]
 			}
 		}
 		if spokeAMismatch == nil || spokeAMismatch.Applied == nil || spokeAMismatch.Applied.State != AppliedStateOwnerMismatch || len(spokeAMismatch.Applied.Resources) != 0 {
@@ -163,8 +163,8 @@ func TestReadAppliedGroupsAndForProfile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if detailNoCfg.Targets[0].Applied == nil || detailNoCfg.Targets[0].Applied.State != AppliedStateNoConfiguration {
-			t.Fatalf("noConfiguration applied = %+v", detailNoCfg.Targets[0].Applied)
+		if detailNoCfg.Targets.Items[0].Applied == nil || detailNoCfg.Targets.Items[0].Applied.State != AppliedStateNoConfiguration {
+			t.Fatalf("noConfiguration applied = %+v", detailNoCfg.Targets.Items[0].Applied)
 		}
 
 		// 5. unavailable carries the pkg/readreason code
@@ -185,7 +185,7 @@ func TestReadAppliedGroupsAndForProfile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ap := detailUnavail.Targets[0].Applied
+		ap := detailUnavail.Targets.Items[0].Applied
 		if ap == nil || ap.State != AppliedStateUnavailable || ap.UnavailableCode != readreason.UserForbidden {
 			t.Fatalf("unavailable applied = %+v, want state=unavailable code=user_forbidden", ap)
 		}
@@ -411,9 +411,9 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 			t.Fatal(err)
 		}
 		var spokeA *TargetDetail
-		for i := range detail.Targets {
-			if detail.Targets[i].Ref.Name == "spoke-a" {
-				spokeA = &detail.Targets[i]
+		for i := range detail.Targets.Items {
+			if detail.Targets.Items[i].Ref.Name == "spoke-a" {
+				spokeA = &detail.Targets.Items[i]
 			}
 		}
 		if spokeA == nil || spokeA.Applied == nil || len(spokeA.Applied.Charts) != 1 || spokeA.Applied.Charts[0].ReleaseName != "podinfo" {
@@ -433,8 +433,8 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if unavail.Targets[0].Applied == nil || unavail.Targets[0].Applied.State != AppliedStateUnavailable || !strings.Contains(unavail.Targets[0].Applied.Unavailable, "ClusterConfigurations in fleet") {
-			t.Fatalf("unread applied = %+v", unavail.Targets[0].Applied)
+		if unavail.Targets.Items[0].Applied == nil || unavail.Targets.Items[0].Applied.State != AppliedStateUnavailable || !strings.Contains(unavail.Targets.Items[0].Applied.Unavailable, "ClusterConfigurations in fleet") {
+			t.Fatalf("unread applied = %+v", unavail.Targets.Items[0].Applied)
 		}
 	})
 
@@ -456,8 +456,8 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 		if len(detail.PlanOverview) != 1 || len(detail.PlanOverview[0].Targets) != 2 || detail.PlanOverview[0].Summary != "2 updates" || detail.PlanUnavailableCount != 0 {
 			t.Fatalf("planOverview = %+v unavail=%d", detail.PlanOverview, detail.PlanUnavailableCount)
 		}
-		if detail.Targets[0].Plan == nil || detail.Targets[0].Plan.Summary != "2 updates" {
-			t.Fatalf("target0 plan = %+v", detail.Targets[0].Plan)
+		if detail.Targets.Items[0].Plan == nil || detail.Targets.Items[0].Plan.Summary != "2 updates" {
+			t.Fatalf("target0 plan = %+v", detail.Targets.Items[0].Plan)
 		}
 	})
 
@@ -846,12 +846,12 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 			t.Fatalf("response leaked team-a report diff to team-b-only full reader: %s", raw)
 		}
 		var targetA, targetB *TargetDetail
-		for i := range detail.Targets {
-			switch detail.Targets[i].Ref.Name {
+		for i := range detail.Targets.Items {
+			switch detail.Targets.Items[i].Ref.Name {
 			case "spoke-a":
-				targetA = &detail.Targets[i]
+				targetA = &detail.Targets.Items[i]
 			case "spoke-b":
-				targetB = &detail.Targets[i]
+				targetB = &detail.Targets.Items[i]
 			}
 		}
 		if targetA == nil || targetA.Plan == nil || targetA.Plan.Detail != PlanDetailFull || len(targetA.Plan.Entries) != 1 || targetA.Plan.Entries[0].Diff != "" || targetA.Plan.Entries[0].WithheldReason != WithheldSecretSourceProfile {

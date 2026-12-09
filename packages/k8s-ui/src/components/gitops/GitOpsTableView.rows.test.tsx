@@ -193,45 +193,56 @@ describe('sveltosOverviewToGitOpsRow', () => {
     pauseState: 'active',
     maxUpdate: '1',
     source: { referencedCount: 1, label: '1 ConfigMap/Secret' },
-    worst: 'failed',
-    boardState: 'failed',
-    deliveryLabel: '0/2 delivered · 1 failed · 1 not started',
-    counts: { total: 2, failed: 1, notStarted: 1, attention: 1 },
-    targetCount: 2,
+    delivery: {
+      scope: 'all',
+      bucket: 'failed',
+      state: 'failed',
+      urgency: 'critical',
+      badgeLabel: 'Failed',
+      badgeSeverity: 'error',
+      breakdown: '0/2 delivered · 1 failed · 1 not started',
+      certainty: 'exact',
+      coverageStatus: 'complete',
+      counts: { total: 2, failed: 1 },
+    },
   }
 
-  it('maps Go ProfileOverview rows cleanly including scoped projections and halted/drift badges', () => {
+  it('maps Go ProfileOverview rows cleanly including scoped rollups and halted/drift badges', () => {
     const row = sveltosOverviewToGitOpsRow(canaryConfig)
     expect(row.id).toBe('sveltos/clusterprofiles//canary-config')
     expect(row.sync).toBe('0/2 delivered · 1 failed · 1 not started')
-    expect(row.sveltosState).toBe('failed')
-    expect(row.sveltosFailedTargets).toBe(1)
+    expect(row.delivery?.state).toBe('failed')
+    expect(row.delivery?.counts.failed).toBe(1)
+    expect(row.capabilities?.supportsPause).toBe(true)
+    expect(row.capabilities?.hasTargets).toBe(true)
     expect(row.destination).toBe('2 clusters')
     expect(row.repository).toBe('1 ConfigMap/Secret')
     expect(row.labels).toEqual({ 'sveltos-demo': 'true' })
 
     const scopedRow = sveltosOverviewToGitOpsRow({
       ...canaryConfig,
-      scoped: {
-        deliveryLabel: 'Failed',
-        reason: "Resources: health check 'canary-ready' failed\nsecond line",
-        worst: 'failed',
-        boardState: 'failed',
-        attention: 1,
-        destination: 'fleet/spoke-a',
+      delivery: {
+        ...canaryConfig.delivery,
+        scope: 'selectedTargets',
+        breakdown: undefined,
+        reason: "Resources: health check 'canary-ready' failed",
+        counts: { total: 1, failed: 1 },
       },
     })
     expect(scopedRow.sync).toBe('Failed')
-    expect(scopedRow.sveltosState).toBe('failed')
-    expect(scopedRow.sveltosFailedTargets).toBe(1)
-    expect(scopedRow.sveltosReason).toBe("Resources: health check 'canary-ready' failed")
-    expect(scopedRow.destination).toBe('fleet/spoke-a')
+    expect(scopedRow.delivery?.state).toBe('failed')
+    expect(scopedRow.delivery?.counts.failed).toBe(1)
+    expect(scopedRow.delivery?.reason).toBe("Resources: health check 'canary-ready' failed")
+    expect(scopedRow.destination).toBe('1 cluster')
 
     const haltedAndDrifted = sveltosOverviewToGitOpsRow({
       ...canaryConfig,
-      rolloutHaltedBy: [{ group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }],
-      driftTargets: 2,
-      hasDrift: true,
+      delivery: {
+        ...canaryConfig.delivery,
+        rolloutHalted: true,
+        rolloutHaltedBy: [{ group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }],
+        driftTargets: 2,
+      },
     })
     const html = renderToStaticMarkup(
       <GitOpsTableView rows={[haltedAndDrifted, scopedRow]} counts={{}} onRowClick={() => {}} />,
@@ -251,42 +262,62 @@ describe('sveltosOverviewToGitOpsRow', () => {
       paused: true,
       pauseState: 'paused',
       targetsNotEvaluated: true,
-      worst: undefined,
-      boardState: undefined,
-      deliveryLabel: 'Paused · targets not evaluated',
-      counts: { total: 0 },
-      targetCount: 0,
+      delivery: {
+        scope: 'all',
+        bucket: 'paused',
+        state: 'paused',
+        urgency: 'info',
+        badgeLabel: 'Paused',
+        badgeSeverity: 'info',
+        breakdown: 'Targets not evaluated',
+        certainty: 'exact',
+        coverageStatus: 'complete',
+        counts: { total: 0 },
+      },
     })
     const noTargetsProfile = sveltosOverviewToGitOpsRow({
       ...canaryConfig,
       name: 'prod-only',
       uid: 'uid-notargets',
-      worst: undefined,
-      boardState: undefined,
-      deliveryLabel: 'No matching clusters',
-      counts: { total: 0 },
-      targetCount: 0,
+      delivery: {
+        scope: 'all',
+        bucket: 'noTargets',
+        urgency: 'info',
+        badgeLabel: 'No targets',
+        badgeSeverity: 'neutral',
+        breakdown: 'No matching clusters',
+        certainty: 'exact',
+        coverageStatus: 'complete',
+        counts: { total: 0 },
+      },
     })
     const deliveredProfile = sveltosOverviewToGitOpsRow({
       ...canaryConfig,
       name: 'baseline',
       uid: 'uid-delivered',
       source: { repositoryURL: 'https://charts.example.com', chartName: 'podinfo', chartVersion: '6.16.0', label: 'https://charts.example.com' },
-      worst: 'delivered',
-      boardState: 'delivered',
-      deliveryLabel: '2/2 delivered',
-      counts: { total: 2, delivered: 2 },
-      targetCount: 2,
+      delivery: {
+        scope: 'all',
+        bucket: 'delivered',
+        state: 'delivered',
+        urgency: 'ok',
+        badgeLabel: 'Delivered',
+        badgeSeverity: 'success',
+        breakdown: '2/2 delivered',
+        certainty: 'exact',
+        coverageStatus: 'complete',
+        counts: { total: 2, delivered: 2 },
+      },
     })
 
-    expect(pausedProfile.sveltosNoTargets).toBe(false)
-    expect(noTargetsProfile.sveltosNoTargets).toBe(true)
+    expect(pausedProfile.delivery?.bucket).toBe('paused')
+    expect(noTargetsProfile.delivery?.bucket).toBe('noTargets')
 
     const html = renderToStaticMarkup(
       <GitOpsTableView rows={[pausedProfile, noTargetsProfile, deliveredProfile]} counts={{}} onRowClick={() => {}} />,
     )
 
-    // Paused does not inflate Unknown; No targets gets its own Sync facet button with count 1.
+    // Paused gets its own Sync facet button (count 1) and does not inflate Unknown; No targets gets count 1.
     expect(html).toContain('No targets')
     expect(html).toContain('Paused · targets not evaluated')
     expect(html).toContain('No matching clusters')
@@ -295,6 +326,7 @@ describe('sveltosOverviewToGitOpsRow', () => {
     expect(html).toContain('6.16.0 · podinfo')
     // Sync Unknown facet count is 0 (FacetButton omits count span when 0).
     expect(html).toMatch(/Unknown<\/span><\/button>/)
+    expect(html).toMatch(/Paused<\/span><span[^>]*>1<\/span><\/button>/)
     expect(html).toMatch(/No targets<\/span><span[^>]*>1<\/span><\/button>/)
     expect(html).toMatch(/Out of sync<\/span><\/button>/)
     expect(html).not.toContain('>OutOfSync<')
@@ -364,28 +396,37 @@ describe('sveltosOverviewToGitOpsRow', () => {
     expect(headerRow(mixed)).toContain('w-[14%]')
   })
 
-  it('derives Sveltos row left stripe color from the row worst state tone (amber for wouldConflict/blocked, red for failed/conflict)', () => {
-    const mkRow = (name: string, boardState: 'wouldConflict' | 'blocked' | 'failed' | 'conflict', attention: number) =>
-      sveltosOverviewToGitOpsRow({
+  it('derives Sveltos row left stripe color from Go delivery badgeSeverity (amber for warning, red for error)', () => {
+    const mkRow = (name: string, state: 'wouldConflict' | 'blocked' | 'failed' | 'conflict') => {
+      const isError = state === 'failed' || state === 'conflict'
+      return sveltosOverviewToGitOpsRow({
         ...canaryConfig,
         name,
         uid: `uid-${name}`,
-        rolloutHaltedBy: undefined,
-        worst: boardState,
-        boardState,
-        deliveryLabel: boardState === 'wouldConflict' ? 'Dry run · nothing applied · 2 would conflict' : `0/2 delivered · 1 ${boardState}`,
-        counts: { total: 2, attention, [boardState]: attention },
+        delivery: {
+          scope: 'all',
+          bucket: isError ? 'failed' : 'warning',
+          state,
+          urgency: isError ? 'critical' : 'warning',
+          badgeLabel: state,
+          badgeSeverity: isError ? 'error' : 'warning',
+          breakdown: state === 'wouldConflict' ? 'Dry run · nothing applied · 2 would conflict' : `0/2 delivered · 1 ${state}`,
+          certainty: 'exact',
+          coverageStatus: 'complete',
+          counts: { total: 2, ...(isError ? { failed: 1 } : {}), ...(state === 'wouldConflict' ? { wouldConflict: 2 } : {}) },
+        },
       })
+    }
 
     const stripeFor = (row: ReturnType<typeof sveltosOverviewToGitOpsRow>) => {
       const html = renderToStaticMarkup(<GitOpsTableView rows={[row]} counts={{}} onRowClick={() => {}} />)
       return html.match(/<span class="h-8 w-1 shrink-0 rounded-full ([^"]+)"><\/span>/)?.[1]
     }
 
-    expect(stripeFor(mkRow('guardrails-next', 'wouldConflict', 2))).toBe('bg-amber-500')
-    expect(stripeFor(mkRow('podinfo-monitoring', 'blocked', 0))).toBe('bg-amber-500')
-    expect(stripeFor(mkRow('podinfo', 'failed', 1))).toBe('bg-semantic-error')
-    expect(stripeFor(mkRow('podinfo-rival', 'conflict', 1))).toBe('bg-semantic-error')
+    expect(stripeFor(mkRow('guardrails-next', 'wouldConflict'))).toBe('bg-amber-500')
+    expect(stripeFor(mkRow('podinfo-monitoring', 'blocked'))).toBe('bg-amber-500')
+    expect(stripeFor(mkRow('podinfo', 'failed'))).toBe('bg-semantic-error')
+    expect(stripeFor(mkRow('podinfo-rival', 'conflict'))).toBe('bg-semantic-error')
   })
 
   it('offers Pause/Resume row actions for Sveltos profiles with terminating-resume support', () => {

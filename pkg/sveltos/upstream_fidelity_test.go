@@ -552,13 +552,13 @@ func TestF3_DryRunSelectorNarrowingDeletionPreview(t *testing.T) {
 	if len(detail.Cleanup) != 0 {
 		t.Fatalf("DryRun removal preview leaked into Cleanup: %+v", detail.Cleanup)
 	}
-	if len(detail.Targets) != 2 {
-		t.Fatalf("Targets = %d, want 2 (spoke-a + dry-run removal preview spoke-b)", len(detail.Targets))
+	if len(detail.Targets.Items) != 1 || detail.Targets.Items[0].Ref.Name != "spoke-a" {
+		t.Fatalf("Targets.Items = %+v, want [spoke-a] (dry-run removal preview belongs in RemovalPreviews)", detail.Targets.Items)
 	}
 	var spokeB *TargetDetail
-	for i := range detail.Targets {
-		if detail.Targets[i].Ref.Name == "spoke-b" {
-			spokeB = &detail.Targets[i]
+	for i := range detail.RemovalPreviews {
+		if detail.RemovalPreviews[i].Ref.Name == "spoke-b" {
+			spokeB = &detail.RemovalPreviews[i]
 		}
 	}
 	if spokeB == nil || !spokeB.Unmatched || spokeB.State != StateDryRun || spokeB.Plan == nil ||

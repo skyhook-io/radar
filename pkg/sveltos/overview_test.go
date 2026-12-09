@@ -40,15 +40,15 @@ func TestBuildOverviewLiveEKS(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if ov.Truncated || ov.TotalProfiles != 14 || ov.TotalRegistrations != 2 {
-		t.Fatalf("overview totals: truncated=%v profiles=%d regs=%d", ov.Truncated, ov.TotalProfiles, ov.TotalRegistrations)
+	if ov.Truncated || ov.ProfilesPage == nil || ov.ProfilesPage.Total != 14 || ov.RegistrationsPage == nil || ov.RegistrationsPage.Total != 2 {
+		t.Fatalf("overview totals: truncated=%v profilesPage=%+v regsPage=%+v", ov.Truncated, ov.ProfilesPage, ov.RegistrationsPage)
 	}
 	if ov.Counts.ClusterProfiles != 13 || ov.Counts.Profiles != 1 || ov.Counts.Registrations != 2 || ov.Counts.AttentionProfiles != 4 {
 		t.Fatalf("overview counts = %+v", ov.Counts)
 	}
 	// Worst-first ordering: failed profiles first, then conflict, then blocked.
-	if ov.Profiles[0].BoardState != StateFailed || ov.Profiles[0].Name != "canary-config" {
-		t.Fatalf("first profile = %s (%s), want canary-config (failed)", ov.Profiles[0].Name, ov.Profiles[0].BoardState)
+	if ov.Profiles[0].Delivery.State != StateFailed || ov.Profiles[0].Name != "canary-config" {
+		t.Fatalf("first profile = %s (%s), want canary-config (failed)", ov.Profiles[0].Name, ov.Profiles[0].Delivery.State)
 	}
 	if ov.Registrations[0].Ref.Name != "spoke-a" || ov.Registrations[0].Destination == nil || ov.Registrations[0].Destination.Server != "https://spoke-a.example" {
 		t.Fatalf("spoke-a registration = %+v", ov.Registrations[0])
@@ -130,9 +130,8 @@ func TestBuildOverviewProblemTargetsCapAndByteBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ov.Profiles) != 1 || len(ov.Profiles[0].ProblemTargets) != MaxProblemTargets || !ov.Profiles[0].ProblemTargetsTruncated || ov.Profiles[0].TargetCount != 15 {
-		t.Fatalf("problemTargets cap failed: len=%d truncated=%v total=%d",
-			len(ov.Profiles[0].ProblemTargets), ov.Profiles[0].ProblemTargetsTruncated, ov.Profiles[0].TargetCount)
+	if len(ov.Profiles) != 1 || ov.Profiles[0].Delivery.Counts.Total != 15 {
+		t.Fatalf("overview profile rollup failed: profiles=%+v", ov.Profiles)
 	}
 
 	// ByteBudget truncation keeps exact pre-truncation counts and stays within budget.
@@ -159,9 +158,9 @@ func TestBuildOverviewProblemTargetsCapAndByteBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !packed.Truncated || !packed.Partial || packed.TotalProfiles != 10 || packed.Counts.ClusterProfiles != 10 {
-		t.Fatalf("expected truncated overview with exact totals: truncated=%v partial=%v total=%d counts=%+v",
-			packed.Truncated, packed.Partial, packed.TotalProfiles, packed.Counts)
+	if !packed.Truncated || !packed.Partial || packed.ProfilesPage == nil || packed.ProfilesPage.Total != 10 || !packed.ProfilesPage.HasMore || packed.Counts.ClusterProfiles != 10 {
+		t.Fatalf("expected truncated overview with exact totals: truncated=%v partial=%v page=%+v counts=%+v",
+			packed.Truncated, packed.Partial, packed.ProfilesPage, packed.Counts)
 	}
 	if len(packed.Profiles) == 0 || len(packed.Profiles) >= 10 {
 		t.Fatalf("expected partial packed profiles, got %d", len(packed.Profiles))
@@ -275,7 +274,7 @@ func TestProjectProfileForTargets(t *testing.T) {
 		t.Fatalf("guardrails projected = (%+v, %v)", scG, okG)
 	}
 
-	// FilterTargets inside BuildOverview filters profiles and populates Scoped + ProjectedTargets.
+	// FilterTargets inside BuildOverview filters profiles and populates scoped Delivery rollups.
 	ov, err := BuildOverview(OverviewInput{
 		Context:         "eks-mgmt",
 		Installed:       true,
@@ -288,12 +287,15 @@ func TestProjectProfileForTargets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if ov.Scope != DeliveryScopeSelectedTargets {
+		t.Fatalf("ov.Scope = %q, want %q", ov.Scope, DeliveryScopeSelectedTargets)
+	}
 	for _, p := range ov.Profiles {
 		if p.Name == "prod-only" || p.Name == "experimental-flags" {
 			t.Fatalf("unmatched profile %q leaked into FilterTargets overview", p.Name)
 		}
-		if p.Scoped == nil || len(p.ProjectedTargets) == 0 {
-			t.Fatalf("profile %q missing Scoped/ProjectedTargets", p.Name)
+		if p.Delivery.Scope != DeliveryScopeSelectedTargets || p.Delivery.Counts.Total == 0 {
+			t.Fatalf("profile %q missing scoped Delivery rollup: %+v", p.Name, p.Delivery)
 		}
 	}
 
@@ -322,8 +324,8 @@ func TestProjectProfileForTargets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(scoped.Registrations) != 1 || scoped.Registrations[0].Ref.Name != "spoke-a" || scoped.TotalRegistrations != 1 {
-		t.Fatalf("scoped registrations = %d (total %d), want only spoke-a", len(scoped.Registrations), scoped.TotalRegistrations)
+	if len(scoped.Registrations) != 1 || scoped.Registrations[0].Ref.Name != "spoke-a" || scoped.RegistrationsPage == nil || scoped.RegistrationsPage.Total != 1 {
+		t.Fatalf("scoped registrations = %d (page %+v), want only spoke-a", len(scoped.Registrations), scoped.RegistrationsPage)
 	}
 
 	// Unmatched cleanup target is included by ProjectProfileForTargets as cleanup, not delivery or attention.
@@ -444,26 +446,25 @@ func TestBuildProfileDetailPaginationPinningAndWriteGuard(t *testing.T) {
 	spokeAKey := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
 	rels := &topology.Relationships{}
 
-	// Limit=1 puts spoke-b (failed) in Targets; pinning spoke-a puts it in PinnedTarget without displacing Targets or distorting TargetsTotal/HasMore/NextOffset.
+	// Limit=1 puts spoke-b (failed) in Targets.Items; selecting spoke-a populates SelectedTarget without displacing Targets or distorting TargetPage pagination.
 	detail, err := BuildProfileDetail(ProfileDetailInput{
-		Context:       "eks-mgmt",
-		Profile:       podinfo,
-		Summaries:     mutSums,
-		SummariesRead: fleetRead,
-		Relationships: rels,
-		PinnedTarget:  &spokeAKey,
-		Offset:        0,
-		Limit:         1,
+		Context:        "eks-mgmt",
+		Profile:        podinfo,
+		Summaries:      mutSums,
+		SummariesRead:  fleetRead,
+		Relationships:  rels,
+		SelectedTarget: &spokeAKey,
+		Limit:          1,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if detail.TargetsTotal != 2 || !detail.HasMore || detail.NextOffset == nil || *detail.NextOffset != 1 || len(detail.Targets) != 1 || detail.PinnedTargetMissing {
-		t.Fatalf("pagination+pinning: total=%d hasMore=%v nextOffset=%v len=%d missing=%v", detail.TargetsTotal, detail.HasMore, detail.NextOffset, len(detail.Targets), detail.PinnedTargetMissing)
+	if detail.Targets.Total != 2 || !detail.Targets.HasMore || detail.Targets.NextCursor == "" || detail.Targets.PageReset || len(detail.Targets.Items) != 1 {
+		t.Fatalf("pagination+selectedTarget: page=%+v", detail.Targets)
 	}
-	if detail.Targets[0].Ref.Name != "spoke-b" || detail.PinnedTarget == nil || detail.PinnedTarget.Ref.Name != "spoke-a" {
-		t.Fatalf("unexpected target/pin split: targets=%+v pinned=%+v", detail.Targets, detail.PinnedTarget)
+	if detail.Targets.Items[0].Ref.Name != "spoke-b" || detail.SelectedTarget == nil || detail.SelectedTarget.Membership != MembershipActive || detail.SelectedTarget.Target == nil || detail.SelectedTarget.Target.Ref.Name != "spoke-a" {
+		t.Fatalf("unexpected target/selected split: targets=%+v selected=%+v", detail.Targets.Items, detail.SelectedTarget)
 	}
 	if !detail.HasClusterPausedTarget || !detail.HasNonRetriableFailure {
 		t.Fatalf("profile-wide pause/non-retriable flags: clusterPaused=%v nonRetriable=%v", detail.HasClusterPausedTarget, detail.HasNonRetriableFailure)
@@ -484,36 +485,36 @@ func TestBuildProfileDetailPaginationPinningAndWriteGuard(t *testing.T) {
 		t.Fatal("Cleanup must be non-nil []")
 	}
 
-	// Pinning a target already inside the returned prefix must not duplicate it into PinnedTarget.
+	// Selecting a target already on the returned page still populates SelectedTarget with MembershipActive.
 	spokeBKey := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"}
-	dupCheck, err := BuildProfileDetail(ProfileDetailInput{
-		Profile:       podinfo,
-		Summaries:     mutSums,
-		SummariesRead: fleetRead,
-		PinnedTarget:  &spokeBKey,
-		Limit:         1,
+	onPageCheck, err := BuildProfileDetail(ProfileDetailInput{
+		Profile:        podinfo,
+		Summaries:      mutSums,
+		SummariesRead:  fleetRead,
+		SelectedTarget: &spokeBKey,
+		Limit:          1,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(dupCheck.Targets) != 1 || dupCheck.PinnedTarget != nil {
-		t.Fatalf("pinned target already on page was duplicated: len=%d pinned=%+v", len(dupCheck.Targets), dupCheck.PinnedTarget)
+	if len(onPageCheck.Targets.Items) != 1 || onPageCheck.SelectedTarget == nil || onPageCheck.SelectedTarget.Membership != MembershipActive || onPageCheck.SelectedTarget.Target == nil || onPageCheck.SelectedTarget.Target.Ref.Name != "spoke-b" {
+		t.Fatalf("selected target on page: targets=%+v selected=%+v", onPageCheck.Targets.Items, onPageCheck.SelectedTarget)
 	}
 
-	// Pinning an absent target sets PinnedTargetMissing=true.
+	// Selecting an absent target sets SelectedTarget.Membership = not_targeted.
 	missingKey := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "ghost"}
 	missDetail, err := BuildProfileDetail(ProfileDetailInput{
-		Profile:       podinfo,
-		Summaries:     mutSums,
-		SummariesRead: fleetRead,
-		PinnedTarget:  &missingKey,
-		Query:         "spoke-a",
+		Profile:        podinfo,
+		Summaries:      mutSums,
+		SummariesRead:  fleetRead,
+		SelectedTarget: &missingKey,
+		Query:          "spoke-a",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !missDetail.PinnedTargetMissing || missDetail.PinnedTarget != nil || missDetail.TargetsTotal != 1 || missDetail.Targets[0].Ref.Name != "spoke-a" || missDetail.NextOffset != nil || missDetail.HasMore {
-		t.Fatalf("missing pin + query filter: missing=%v pinned=%+v total=%d next=%v hasMore=%v", missDetail.PinnedTargetMissing, missDetail.PinnedTarget, missDetail.TargetsTotal, missDetail.NextOffset, missDetail.HasMore)
+	if missDetail.SelectedTarget == nil || missDetail.SelectedTarget.Membership != MembershipNotTargeted || missDetail.SelectedTarget.Target != nil || missDetail.Targets.Total != 1 || missDetail.Targets.Items[0].Ref.Name != "spoke-a" || missDetail.Targets.NextCursor != "" || missDetail.Targets.HasMore {
+		t.Fatalf("missing selected + query filter: selected=%+v page=%+v", missDetail.SelectedTarget, missDetail.Targets)
 	}
 
 	// StateFilter works cleanly.
@@ -526,11 +527,11 @@ func TestBuildProfileDetailPaginationPinningAndWriteGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if failedOnly.TargetsTotal != 1 || failedOnly.Targets[0].Ref.Name != "spoke-b" || failedOnly.NextOffset != nil {
-		t.Fatalf("state filter failed: total=%d next=%v targets=%+v", failedOnly.TargetsTotal, failedOnly.NextOffset, failedOnly.Targets)
+	if failedOnly.Targets.Total != 1 || failedOnly.Targets.Items[0].Ref.Name != "spoke-b" || failedOnly.Targets.NextCursor != "" {
+		t.Fatalf("state filter failed: page=%+v", failedOnly.Targets)
 	}
 
-	// Empty BuildProfileDetail serializes non-nil [] for targets and cleanup.
+	// Empty BuildProfileDetail serializes non-nil [] for targets.items and cleanup.
 	emptyDetail, err := BuildProfileDetail(ProfileDetailInput{Context: "c"})
 	if err != nil {
 		t.Fatal(err)
@@ -539,7 +540,7 @@ func TestBuildProfileDetailPaginationPinningAndWriteGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(emptyWire), `"targets":[]`) || !strings.Contains(string(emptyWire), `"cleanup":[]`) {
+	if !strings.Contains(string(emptyWire), `"items":[]`) || !strings.Contains(string(emptyWire), `"cleanup":[]`) {
 		t.Fatalf("expected non-nil empty arrays in ProfileDetail JSON: %s", string(emptyWire))
 	}
 }
@@ -711,7 +712,7 @@ func TestBuildProfileDetailBoundedEnvelopeAndTargetProgress(t *testing.T) {
 
 		// Envelope alone must stay far under 2 MiB (< 1 MiB) by construction.
 		envOnly := detail
-		envOnly.Targets = []TargetDetail{}
+		envOnly.Targets = TargetPage{Items: []TargetDetail{}}
 		envOnly.Cleanup = []CleanupRecord{}
 		envWire, err := json.Marshal(envOnly)
 		if err != nil {
@@ -731,14 +732,11 @@ func TestBuildProfileDetailBoundedEnvelopeAndTargetProgress(t *testing.T) {
 		if len(detail.Context) > MaxDiagnosticBytes || !strings.HasSuffix(detail.Context, diagnosticTruncatedSuffix) {
 			t.Fatalf("Context was not capped at MaxDiagnosticBytes: len=%d", len(detail.Context))
 		}
-		if len(detail.SpecSummary.SuspensionReason) > MaxDiagnosticBytes || len(detail.ProblemTargets[0].Reason) > MaxDiagnosticBytes {
-			t.Fatalf("diagnostic strings not capped: susp=%d reason=%d", len(detail.SpecSummary.SuspensionReason), len(detail.ProblemTargets[0].Reason))
+		if len(detail.SpecSummary.SuspensionReason) > MaxDiagnosticBytes || len(detail.Delivery.Reason) > MaxDiagnosticBytes {
+			t.Fatalf("diagnostic strings not capped: susp=%d reason=%d", len(detail.SpecSummary.SuspensionReason), len(detail.Delivery.Reason))
 		}
 		if len(detail.Annotations) != MaxEnvelopeAnnotations || len(detail.Labels) != MaxEnvelopeLabels || len(detail.DependsOn) != MaxSpecSummaryItems {
 			t.Fatalf("envelope caps mismatch: ann=%d labels=%d dependsOn=%d", len(detail.Annotations), len(detail.Labels), len(detail.DependsOn))
-		}
-		if len(detail.ProblemTargets) != MaxProblemTargets || !detail.ProblemTargetsTruncated {
-			t.Fatalf("problemTargets cap: len=%d truncated=%v", len(detail.ProblemTargets), detail.ProblemTargetsTruncated)
 		}
 
 		// SpecSummary per-list caps and totals.
@@ -757,7 +755,6 @@ func TestBuildProfileDetailBoundedEnvelopeAndTargetProgress(t *testing.T) {
 		wantTruncated := []string{
 			"labels",
 			"dependsOn",
-			"problemTargets",
 			"annotations",
 			"specSummary.clusterSelector.matchLabels",
 			"specSummary.clusterSelector.matchExpressions",
@@ -823,21 +820,21 @@ func TestBuildProfileDetailBoundedEnvelopeAndTargetProgress(t *testing.T) {
 		return profile, []*unstructured.Unstructured{makeSum("spoke-a"), makeSum("spoke-b"), makeSum("spoke-c")}
 	}
 
-	t.Run("in-page pin with heavy rows makes progress and advances nextOffset", func(t *testing.T) {
+	t.Run("in-page selected target with heavy rows makes progress and advances cursor", func(t *testing.T) {
 		profile, sums := makeHeavyProfile()
 		pinB := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"}
 		// Smaller than a single full target (~40 KiB), large enough for envelope (~8 KiB) + bounded rows.
 		const heavyBudget = 12 << 10
 
-		// Page 0 with default limit and pin on spoke-b (later in the same page):
-		// Targets gets bounded spoke-a, NextOffset advances to 1, and spoke-b goes in PinnedTarget.
+		// Page 0 with default limit and selected spoke-b:
+		// Targets.Items gets bounded spoke-a, NextCursor advances, and spoke-b goes in SelectedTarget.
 		page0, err := BuildProfileDetail(ProfileDetailInput{
-			Context:       "ctx",
-			Profile:       profile,
-			Summaries:     sums,
-			SummariesRead: allRead,
-			PinnedTarget:  &pinB,
-			ByteBudget:    heavyBudget,
+			Context:        "ctx",
+			Profile:        profile,
+			Summaries:      sums,
+			SummariesRead:  allRead,
+			SelectedTarget: &pinB,
+			ByteBudget:     heavyBudget,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -846,25 +843,25 @@ func TestBuildProfileDetailBoundedEnvelopeAndTargetProgress(t *testing.T) {
 		if len(wire0) > heavyBudget {
 			t.Fatalf("page0 %d bytes exceeded budget %d", len(wire0), heavyBudget)
 		}
-		if len(page0.Targets) != 1 || page0.Targets[0].Ref.Name != "spoke-a" || !page0.Targets[0].Truncated {
-			t.Fatalf("page0 targets = %+v", page0.Targets)
+		if len(page0.Targets.Items) != 1 || page0.Targets.Items[0].Ref.Name != "spoke-a" || !page0.Targets.Items[0].Truncated {
+			t.Fatalf("page0 targets = %+v", page0.Targets.Items)
 		}
-		if !page0.HasMore || page0.NextOffset == nil || *page0.NextOffset != 1 {
-			t.Fatalf("page0 paging = hasMore=%v nextOffset=%v", page0.HasMore, page0.NextOffset)
+		if !page0.Targets.HasMore || page0.Targets.NextCursor == "" {
+			t.Fatalf("page0 paging = %+v", page0.Targets)
 		}
-		if page0.PinnedTargetMissing || page0.PinnedTarget == nil || page0.PinnedTarget.Ref.Name != "spoke-b" || !page0.PinnedTarget.Truncated {
-			t.Fatalf("page0 pin = missing=%v pinned=%+v", page0.PinnedTargetMissing, page0.PinnedTarget)
+		if page0.SelectedTarget == nil || page0.SelectedTarget.Membership != MembershipActive || page0.SelectedTarget.Target == nil || page0.SelectedTarget.Target.Ref.Name != "spoke-b" || !page0.SelectedTarget.Target.Truncated {
+			t.Fatalf("page0 selected = %+v", page0.SelectedTarget)
 		}
 
-		// Following NextOffset=1 visits spoke-b in Targets without duplicating into PinnedTarget.
+		// Following NextCursor visits spoke-b in Targets.Items and keeps SelectedTarget populated.
 		page1, err := BuildProfileDetail(ProfileDetailInput{
-			Context:       "ctx",
-			Profile:       profile,
-			Summaries:     sums,
-			SummariesRead: allRead,
-			PinnedTarget:  &pinB,
-			Offset:        *page0.NextOffset,
-			ByteBudget:    heavyBudget,
+			Context:        "ctx",
+			Profile:        profile,
+			Summaries:      sums,
+			SummariesRead:  allRead,
+			SelectedTarget: &pinB,
+			Cursor:         page0.Targets.NextCursor,
+			ByteBudget:     heavyBudget,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -873,25 +870,25 @@ func TestBuildProfileDetailBoundedEnvelopeAndTargetProgress(t *testing.T) {
 		if len(wire1) > heavyBudget {
 			t.Fatalf("page1 %d bytes exceeded budget %d", len(wire1), heavyBudget)
 		}
-		if len(page1.Targets) != 1 || page1.Targets[0].Ref.Name != "spoke-b" || !page1.Targets[0].Truncated {
-			t.Fatalf("page1 targets = %+v", page1.Targets)
+		if len(page1.Targets.Items) != 1 || page1.Targets.Items[0].Ref.Name != "spoke-b" || !page1.Targets.Items[0].Truncated {
+			t.Fatalf("page1 targets = %+v", page1.Targets.Items)
 		}
-		if page1.PinnedTarget != nil || page1.PinnedTargetMissing {
-			t.Fatalf("page1 pin should be nil when already in Targets: missing=%v pinned=%+v", page1.PinnedTargetMissing, page1.PinnedTarget)
+		if page1.SelectedTarget == nil || page1.SelectedTarget.Membership != MembershipActive || page1.SelectedTarget.Target == nil || page1.SelectedTarget.Target.Ref.Name != "spoke-b" {
+			t.Fatalf("page1 selected = %+v", page1.SelectedTarget)
 		}
-		if !page1.HasMore || page1.NextOffset == nil || *page1.NextOffset != 2 {
-			t.Fatalf("page1 paging = hasMore=%v nextOffset=%v", page1.HasMore, page1.NextOffset)
+		if !page1.Targets.HasMore || page1.Targets.NextCursor == "" || page1.Targets.PageReset {
+			t.Fatalf("page1 paging = %+v", page1.Targets)
 		}
 
-		// Following NextOffset=2 finishes on spoke-c with NextOffset absent and spoke-b in PinnedTarget.
+		// Following page1 NextCursor finishes on spoke-c with NextCursor empty and spoke-b in SelectedTarget.
 		page2, err := BuildProfileDetail(ProfileDetailInput{
-			Context:       "ctx",
-			Profile:       profile,
-			Summaries:     sums,
-			SummariesRead: allRead,
-			PinnedTarget:  &pinB,
-			Offset:        *page1.NextOffset,
-			ByteBudget:    heavyBudget,
+			Context:        "ctx",
+			Profile:        profile,
+			Summaries:      sums,
+			SummariesRead:  allRead,
+			SelectedTarget: &pinB,
+			Cursor:         page1.Targets.NextCursor,
+			ByteBudget:     heavyBudget,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -900,59 +897,58 @@ func TestBuildProfileDetailBoundedEnvelopeAndTargetProgress(t *testing.T) {
 		if len(wire2) > heavyBudget {
 			t.Fatalf("page2 %d bytes exceeded budget %d", len(wire2), heavyBudget)
 		}
-		if len(page2.Targets) != 1 || page2.Targets[0].Ref.Name != "spoke-c" || page2.HasMore || page2.NextOffset != nil {
-			t.Fatalf("page2 = targets=%+v hasMore=%v nextOffset=%v", page2.Targets, page2.HasMore, page2.NextOffset)
+		if len(page2.Targets.Items) != 1 || page2.Targets.Items[0].Ref.Name != "spoke-c" || page2.Targets.HasMore || page2.Targets.NextCursor != "" {
+			t.Fatalf("page2 = %+v", page2.Targets)
 		}
-		if page2.PinnedTarget == nil || page2.PinnedTarget.Ref.Name != "spoke-b" {
-			t.Fatalf("page2 pin = %+v", page2.PinnedTarget)
+		if page2.SelectedTarget == nil || page2.SelectedTarget.Membership != MembershipActive || page2.SelectedTarget.Target == nil || page2.SelectedTarget.Target.Ref.Name != "spoke-b" {
+			t.Fatalf("page2 selected = %+v", page2.SelectedTarget)
 		}
 	})
 
-	t.Run("out-of-page pin stays in pinnedTarget without displacing regular rows", func(t *testing.T) {
+	t.Run("out-of-page selected target stays in selectedTarget without displacing regular rows", func(t *testing.T) {
 		profile, sums := makeHeavyProfile()
 		pinC := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-c"}
 		const heavyBudget = 12 << 10
 
 		detail, err := BuildProfileDetail(ProfileDetailInput{
-			Context:       "ctx",
-			Profile:       profile,
-			Summaries:     sums,
-			SummariesRead: allRead,
-			PinnedTarget:  &pinC,
-			Offset:        0,
-			Limit:         1,
-			ByteBudget:    heavyBudget,
+			Context:        "ctx",
+			Profile:        profile,
+			Summaries:      sums,
+			SummariesRead:  allRead,
+			SelectedTarget: &pinC,
+			Limit:          1,
+			ByteBudget:     heavyBudget,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		wire, _ := json.Marshal(detail)
 		if len(wire) > heavyBudget {
-			t.Fatalf("out-of-page pin %d bytes exceeded budget %d", len(wire), heavyBudget)
+			t.Fatalf("out-of-page selected %d bytes exceeded budget %d", len(wire), heavyBudget)
 		}
-		if detail.PinnedTargetMissing || len(detail.Targets) != 1 || detail.Targets[0].Ref.Name != "spoke-a" ||
-			detail.PinnedTarget == nil || detail.PinnedTarget.Ref.Name != "spoke-c" ||
-			!detail.HasMore || detail.NextOffset == nil || *detail.NextOffset != 1 {
-			t.Fatalf("out-of-page pin = missing=%v targets=%+v pinned=%+v hasMore=%v next=%v",
-				detail.PinnedTargetMissing, detail.Targets, detail.PinnedTarget, detail.HasMore, detail.NextOffset)
+		if len(detail.Targets.Items) != 1 || detail.Targets.Items[0].Ref.Name != "spoke-a" ||
+			detail.SelectedTarget == nil || detail.SelectedTarget.Membership != MembershipActive || detail.SelectedTarget.Target == nil || detail.SelectedTarget.Target.Ref.Name != "spoke-c" ||
+			!detail.Targets.HasMore || detail.Targets.NextCursor == "" {
+			t.Fatalf("out-of-page selected = targets=%+v selected=%+v", detail.Targets, detail.SelectedTarget)
 		}
 
-		// Pinned target filtered out by query still returns in PinnedTarget with empty/filtered Targets.
+		// Selected target filtered out by query still returns in SelectedTarget with filtered Targets.
 		filteredOut, err := BuildProfileDetail(ProfileDetailInput{
-			Context:       "ctx",
-			Profile:       profile,
-			Summaries:     sums,
-			SummariesRead: allRead,
-			PinnedTarget:  &pinC,
-			Query:         "spoke-a",
+			Context:        "ctx",
+			Profile:        profile,
+			Summaries:      sums,
+			SummariesRead:  allRead,
+			SelectedTarget: &pinC,
+			Query:          "spoke-a",
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if filteredOut.PinnedTargetMissing || filteredOut.TargetsTotal != 1 || len(filteredOut.Targets) != 1 ||
-			filteredOut.Targets[0].Ref.Name != "spoke-a" || filteredOut.PinnedTarget == nil ||
-			filteredOut.PinnedTarget.Ref.Name != "spoke-c" || filteredOut.HasMore || filteredOut.NextOffset != nil {
-			t.Fatalf("filtered-out pin = %+v", filteredOut)
+		if filteredOut.Targets.Total != 1 || len(filteredOut.Targets.Items) != 1 ||
+			filteredOut.Targets.Items[0].Ref.Name != "spoke-a" || filteredOut.SelectedTarget == nil ||
+			filteredOut.SelectedTarget.Membership != MembershipActive || filteredOut.SelectedTarget.Target == nil ||
+			filteredOut.SelectedTarget.Target.Ref.Name != "spoke-c" || filteredOut.Targets.HasMore || filteredOut.Targets.NextCursor != "" {
+			t.Fatalf("filtered-out selected = %+v", filteredOut)
 		}
 	})
 
@@ -1045,8 +1041,8 @@ func TestBuildProfileDetailSecondaryReadGapsSetPartial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !dGap.Partial || dGap.TargetCount != 0 || len(dGap.Cleanup) != 0 {
-		t.Fatalf("list_too_large detail = partial=%v targetCount=%d cleanup=%d", dGap.Partial, dGap.TargetCount, len(dGap.Cleanup))
+	if !dGap.Partial || dGap.Delivery.Counts.Total != 0 || len(dGap.Cleanup) != 0 {
+		t.Fatalf("list_too_large detail = partial=%v total=%d cleanup=%d", dGap.Partial, dGap.Delivery.Counts.Total, len(dGap.Cleanup))
 	}
 
 	// Zero matching clusters + complete all_namespaces read has partial=false.
@@ -1059,8 +1055,8 @@ func TestBuildProfileDetailSecondaryReadGapsSetPartial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dComplete.Partial || dComplete.TargetCount != 0 {
-		t.Fatalf("complete ClusterProfile detail = partial=%v targetCount=%d", dComplete.Partial, dComplete.TargetCount)
+	if dComplete.Partial || dComplete.Delivery.Counts.Total != 0 {
+		t.Fatalf("complete ClusterProfile detail = partial=%v total=%d", dComplete.Partial, dComplete.Delivery.Counts.Total)
 	}
 
 	// Namespaced Profile with complete namespace read has partial=false; denied summary read has partial=true.
@@ -1135,12 +1131,12 @@ func TestBuildProfileDetailCleanupTruncationSignal(t *testing.T) {
 
 	pinFormer := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "former-29"}
 	detail, err := BuildProfileDetail(ProfileDetailInput{
-		Context:       "ctx",
-		Profile:       emptyCP,
-		Summaries:     sums,
-		SummariesRead: allRead,
-		PinnedTarget:  &pinFormer,
-		ByteBudget:    MinByteBudget,
+		Context:        "ctx",
+		Profile:        emptyCP,
+		Summaries:      sums,
+		SummariesRead:  allRead,
+		SelectedTarget: &pinFormer,
+		ByteBudget:     MinByteBudget,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1152,21 +1148,21 @@ func TestBuildProfileDetailCleanupTruncationSignal(t *testing.T) {
 	if len(wire) > MinByteBudget {
 		t.Fatalf("encoded %d bytes exceeded budget %d", len(wire), MinByteBudget)
 	}
-	if detail.HasMore || detail.NextOffset != nil {
-		t.Fatalf("cleanup truncation must keep matched-target HasMore=false and NextOffset=nil")
+	if detail.Targets.HasMore || detail.Targets.NextCursor != "" {
+		t.Fatalf("cleanup truncation must keep matched-target HasMore=false and NextCursor empty")
 	}
 	if !detail.CleanupTruncated || detail.CleanupTotal != totalCleanup || len(detail.Cleanup) == 0 || len(detail.Cleanup) >= totalCleanup {
 		t.Fatalf("cleanup truncation signal: truncated=%v total=%d len=%d", detail.CleanupTruncated, detail.CleanupTotal, len(detail.Cleanup))
 	}
-	if detail.PinnedTargetMissing || detail.PinnedTarget != nil {
-		t.Fatalf("pinned former cleanup target should not be marked missing or placed in PinnedTarget: missing=%v pinnedTarget=%+v", detail.PinnedTargetMissing, detail.PinnedTarget)
+	if detail.SelectedTarget == nil || detail.SelectedTarget.Membership != MembershipCleanup || detail.SelectedTarget.Target != nil {
+		t.Fatalf("selected former cleanup target should have membership=cleanup: %+v", detail.SelectedTarget)
 	}
-	if detail.PinnedCleanup == nil || detail.PinnedCleanup.Ref.Name != "former-29" {
-		t.Fatalf("pinned former cleanup target should be in PinnedCleanup: %+v", detail.PinnedCleanup)
+	if detail.SelectedTarget.Cleanup == nil || detail.SelectedTarget.Cleanup.Ref.Name != "former-29" {
+		t.Fatalf("selected former cleanup target should populate Cleanup: %+v", detail.SelectedTarget)
 	}
 	for _, c := range detail.Cleanup {
 		if c.Ref.Name == "former-29" {
-			t.Fatalf("pinned former cleanup target should not be duplicated in Cleanup when placed in PinnedCleanup")
+			t.Fatalf("selected former cleanup target should not be duplicated in Cleanup when placed in SelectedTarget.Cleanup")
 		}
 	}
 }
@@ -1357,8 +1353,8 @@ func TestBuildOverviewRegistrationNamespaceFilter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ov.TotalRegistrations != 2 || ov.Counts.Registrations != 2 || len(ov.Registrations) != 2 {
-		t.Fatalf("filtered registrations = %d (total=%d counts=%+v): %+v", len(ov.Registrations), ov.TotalRegistrations, ov.Counts, ov.Registrations)
+	if ov.RegistrationsPage == nil || ov.RegistrationsPage.Total != 2 || ov.Counts.Registrations != 2 || len(ov.Registrations) != 2 {
+		t.Fatalf("filtered registrations = %d (page=%+v counts=%+v): %+v", len(ov.Registrations), ov.RegistrationsPage, ov.Counts, ov.Registrations)
 	}
 	for _, r := range ov.Registrations {
 		if r.Ref.Namespace != "apps" {
@@ -1387,60 +1383,60 @@ func TestFormerTargetRequiresUncappedSummaryCoverage(t *testing.T) {
 	otherKey := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "other", Name: "spoke"}
 	appsKey := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "apps", Name: "spoke"}
 
-	// ClusterProfile detail: uncovered candidate namespace must not assert pinnedTargetMissing and must set Partial.
+	// ClusterProfile detail: uncovered candidate namespace sets MembershipUnverified and Partial=true.
 	dUncovered, err := BuildProfileDetail(ProfileDetailInput{
-		Context:       "ctx",
-		Profile:       cp,
-		SummariesRead: appsOnlyRead,
-		PinnedTarget:  &otherKey,
+		Context:        "ctx",
+		Profile:        cp,
+		SummariesRead:  appsOnlyRead,
+		SelectedTarget: &otherKey,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dUncovered.PinnedTargetMissing || !dUncovered.Partial {
-		t.Fatalf("uncovered ClusterProfile detail: missing=%v partial=%v, want false/true", dUncovered.PinnedTargetMissing, dUncovered.Partial)
+	if dUncovered.SelectedTarget == nil || dUncovered.SelectedTarget.Membership != MembershipUnverified || !dUncovered.Partial {
+		t.Fatalf("uncovered ClusterProfile detail: selected=%+v partial=%v, want unverified/true", dUncovered.SelectedTarget, dUncovered.Partial)
 	}
 
-	// ClusterProfile detail: covered candidate namespace confirms absence.
+	// ClusterProfile detail: covered candidate namespace confirms not_targeted.
 	dCovered, err := BuildProfileDetail(ProfileDetailInput{
-		Context:       "ctx",
-		Profile:       cp,
-		SummariesRead: appsOnlyRead,
-		PinnedTarget:  &appsKey,
+		Context:        "ctx",
+		Profile:        cp,
+		SummariesRead:  appsOnlyRead,
+		SelectedTarget: &appsKey,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !dCovered.PinnedTargetMissing {
-		t.Fatalf("covered ClusterProfile detail: missing=%v, want true", dCovered.PinnedTargetMissing)
+	if dCovered.SelectedTarget == nil || dCovered.SelectedTarget.Membership != MembershipNotTargeted {
+		t.Fatalf("covered ClusterProfile detail: selected=%+v, want not_targeted", dCovered.SelectedTarget)
 	}
 
-	// Namespaced Profile in apps cannot own a summary in other -> missing=true even when other is uncovered.
+	// Namespaced Profile in apps cannot own a summary in other -> not_targeted even when other is uncovered.
 	dProfOther, err := BuildProfileDetail(ProfileDetailInput{
-		Context:       "ctx",
-		Profile:       profApps,
-		SummariesRead: appsOnlyRead,
-		PinnedTarget:  &otherKey,
+		Context:        "ctx",
+		Profile:        profApps,
+		SummariesRead:  appsOnlyRead,
+		SelectedTarget: &otherKey,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !dProfOther.PinnedTargetMissing || dProfOther.Partial {
-		t.Fatalf("namespaced Profile for other ns: missing=%v partial=%v, want true/false", dProfOther.PinnedTargetMissing, dProfOther.Partial)
+	if dProfOther.SelectedTarget == nil || dProfOther.SelectedTarget.Membership != MembershipNotTargeted || dProfOther.Partial {
+		t.Fatalf("namespaced Profile for other ns: selected=%+v partial=%v, want not_targeted/false", dProfOther.SelectedTarget, dProfOther.Partial)
 	}
 
-	// Namespaced Profile in apps with apps uncovered -> missing=false, partial=true.
+	// Namespaced Profile in apps with apps uncovered -> unverified, partial=true.
 	dProfAppsUncovered, err := BuildProfileDetail(ProfileDetailInput{
-		Context:       "ctx",
-		Profile:       profApps,
-		SummariesRead: ScopeRead{},
-		PinnedTarget:  &appsKey,
+		Context:        "ctx",
+		Profile:        profApps,
+		SummariesRead:  ScopeRead{},
+		SelectedTarget: &appsKey,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dProfAppsUncovered.PinnedTargetMissing || !dProfAppsUncovered.Partial {
-		t.Fatalf("namespaced Profile with own ns uncovered: missing=%v partial=%v, want false/true", dProfAppsUncovered.PinnedTargetMissing, dProfAppsUncovered.Partial)
+	if dProfAppsUncovered.SelectedTarget == nil || dProfAppsUncovered.SelectedTarget.Membership != MembershipUnverified || !dProfAppsUncovered.Partial {
+		t.Fatalf("namespaced Profile with own ns uncovered: selected=%+v partial=%v, want unverified/true", dProfAppsUncovered.SelectedTarget, dProfAppsUncovered.Partial)
 	}
 
 	// Overview FilterTargets with uncovered candidate namespace: keeps ClusterProfile marked partial, omits Profile in other ns.
@@ -1623,8 +1619,8 @@ func TestCleanupStopMatchingBehaviorReadsClusterSummary(t *testing.T) {
 	if detail.SpecSummary.StopMatchingBehavior != "LeavePolicies" {
 		t.Fatalf("SpecSummary.StopMatchingBehavior = %q, want LeavePolicies", detail.SpecSummary.StopMatchingBehavior)
 	}
-	if len(detail.Targets) != 1 || detail.Targets[0].StopMatchingBehavior != "WithdrawPolicies" {
-		t.Fatalf("Targets = %+v, want matched target carrying summary WithdrawPolicies", detail.Targets)
+	if len(detail.Targets.Items) != 1 || detail.Targets.Items[0].StopMatchingBehavior != "WithdrawPolicies" {
+		t.Fatalf("Targets = %+v, want matched target carrying summary WithdrawPolicies", detail.Targets.Items)
 	}
 
 	byCluster := map[string]CleanupRecord{}

@@ -117,6 +117,7 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
       { arg: 'group', desc: 'API group for CRDs or kind collisions (for example argoproj.io for Rollout); built-ins are inferred' },
       { arg: 'namespace', required: true, desc: 'resource namespace' },
       { arg: 'name', required: true, desc: 'resource name' },
+      { arg: 'target', desc: 'Sveltos profiles only: <sveltos|capi>/<namespace>/<name> cluster to inspect delivery and targeting for' },
       { arg: 'probe', desc: 'network kinds only: add active DNS/TCP/TLS/HTTP probes against the declared path (0-3s wall time)' },
       { arg: 'in_cluster', desc: 'network kinds: run the probe from inside the cluster via short-lived self-destructing pods (real dataplane) - confirms a route the apiserver proxy could only reach indirectly. Creates up to 5 short-lived probe pods (one per dialed target) under your RBAC' },
       { arg: 'container', desc: 'log-collecting targets only: specific container (defaults to all)' },

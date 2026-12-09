@@ -204,9 +204,10 @@ function ProfileGlanceStrip({
   onSelectStateFilter: (next: SveltosTargetState | undefined) => void
 }) {
   const isDryRun = detail.syncMode === 'DryRun'
-  const delivered = detail.counts.delivered ?? 0
-  const total = detail.counts.total
-  const unknownCount = detail.counts.unknown ?? 0
+  const stateCounts = detail.stateCounts ?? { total: detail.delivery.counts.total }
+  const delivered = stateCounts.delivered ?? detail.delivery.counts.delivered ?? 0
+  const total = stateCounts.total
+  const unknownCount = stateCounts.unknown ?? detail.delivery.counts.unread ?? 0
   const summariesPartial = Boolean(detail.coverage?.clustersummaries && detail.coverage.clustersummaries.status !== 'complete')
   const hasUnreadTargets = unknownCount > 0 || summariesPartial
   const deliveryUnknown =
@@ -218,18 +219,18 @@ function ProfileGlanceStrip({
 
   const attentionCounts = ATTENTION_STATES.map(state => {
     const count =
-      state === 'failed' ? (detail.counts.failed ?? 0)
-        : state === 'conflict' ? (detail.counts.conflict ?? 0)
-        : state === 'wouldConflict' ? (detail.counts.wouldConflict ?? 0)
-        : state === 'blocked' ? (detail.counts.blocked ?? 0)
-        : (detail.counts.waiting ?? 0)
+      state === 'failed' ? (stateCounts.failed ?? 0)
+        : state === 'conflict' ? (stateCounts.conflict ?? 0)
+        : state === 'wouldConflict' ? (stateCounts.wouldConflict ?? 0)
+        : state === 'blocked' ? (stateCounts.blocked ?? 0)
+        : (stateCounts.waiting ?? 0)
     return { state, count }
   }).filter(item => item.count > 0)
   const attentionTotal = attentionCounts.reduce((sum, item) => sum + item.count, 0)
   const attentionToneClass =
-    (detail.counts.failed ?? 0) > 0 || (detail.counts.conflict ?? 0) > 0
+    (stateCounts.failed ?? 0) > 0 || (stateCounts.conflict ?? 0) > 0
       ? SEVERITY_TEXT.error
-      : (detail.counts.blocked ?? 0) > 0 || (detail.counts.wouldConflict ?? 0) > 0
+      : (stateCounts.blocked ?? 0) > 0 || (stateCounts.wouldConflict ?? 0) > 0
         ? SEVERITY_TEXT.warning
         : 'text-theme-text-primary'
 
@@ -354,8 +355,8 @@ function ProfileGlanceStrip({
         <div className="mt-1.5 truncate text-sm font-semibold text-theme-text-primary">
           {(sveltosSyncModeLabel(detail.syncMode) ?? 'Unknown')}
         </div>
-        <div className="mt-1 truncate text-[11px] text-theme-text-tertiary" title={rolloutMeta || detail.modeNote}>
-          {rolloutMeta || detail.modeNote || 'Default rollout settings'}
+        <div className="mt-1 truncate text-[11px] text-theme-text-tertiary" title={rolloutMeta || detail.modeNote?.text}>
+          {rolloutMeta || detail.modeNote?.text || 'Default rollout settings'}
         </div>
       </div>
     </div>
@@ -387,7 +388,7 @@ export function SveltosProfileDetail({
   const [limit, setLimit] = useState(DEFAULT_LIMIT)
 
   const expectedKind = kind === 'clusterprofiles' ? 'ClusterProfile' : 'Profile'
-  const { support: pauseSupport } = useRadarFeature('sveltosProfilePause')
+  const { support: sveltosSupport } = useRadarFeature('sveltos')
 
   const detailQuery = useSveltosProfileDetail(kind, namespace, name, {
     namespaces,
@@ -409,7 +410,7 @@ export function SveltosProfileDetail({
     SVELTOS_CONFIG_GROUP,
     namespace,
     name,
-    pauseSupport === 'supported' && Boolean(detail),
+    sveltosSupport === 'supported' && Boolean(detail),
   )
   const [permissionsOpen, setPermissionsOpen] = useState(false)
   const permissionsDisclosure = useDisclosure(permissionsOpen)
@@ -447,7 +448,7 @@ export function SveltosProfileDetail({
     const seen = new Set<string>()
     const merged: SveltosTargetDetail[] = []
     for (const page of pages) {
-      for (const target of page.targets) {
+      for (const target of page.targets.items) {
         const key = sveltosClusterKey(target.ref)
         if (seen.has(key)) continue
         seen.add(key)
@@ -457,8 +458,7 @@ export function SveltosProfileDetail({
     return merged
   }, [pages])
 
-  const pinnedTarget = detail?.pinnedTarget ?? firstPage?.pinnedTarget
-  const pinnedCleanup = detail?.pinnedCleanup ?? firstPage?.pinnedCleanup
+  const selectedTargetEnvelope = detail?.selectedTarget ?? firstPage?.selectedTarget
 
   const pinTarget = (ref: SveltosClusterRef, switchToTab?: ProfileTab) => {
     const next = new URLSearchParams(searchParams)
@@ -538,9 +538,11 @@ export function SveltosProfileDetail({
     : detailQuery.upgrade
   const tooLargeError = isListTooLargeError(detailQuery.error)
 
-  const worstState = detail ? (detail.boardState ?? detail.worst) : undefined
+  const worstState = detail?.delivery.state
   const pauseLabel = detail ? sveltosPauseLabel(detail.pauseState, detail.reconciliationLabel) : undefined
-  const unreconciledDrift = detail?.driftTargets ?? 0
+  const unreconciledDrift = detail?.delivery.driftTargets ?? 0
+  const rolloutHaltedBy = detail?.delivery.rolloutHaltedBy
+  const totalTargetCount = detail?.delivery.counts.total ?? 0
   const cleanupTotal = detail ? (detail.cleanupTotal ?? detail.cleanup.length) : 0
   const title = namespace ? `${namespace}/${name}` : name
 
@@ -553,7 +555,7 @@ export function SveltosProfileDetail({
       {isDryRun && !(showingStateBadge && worstState === 'dry-run') && (
         <Badge severity="neutral" size="sm">Dry run</Badge>
       )}
-      {detail.rolloutHaltedBy && detail.rolloutHaltedBy.length > 0 && (
+      {rolloutHaltedBy && rolloutHaltedBy.length > 0 && (
         <Badge severity="alert" size="sm">Rollout halted</Badge>
       )}
       {unreconciledDrift > 0 && (
@@ -616,7 +618,7 @@ export function SveltosProfileDetail({
   const headerActions = detail ? (
     <>
       <div className="flex flex-wrap items-center justify-end gap-2">
-        {pauseSupport === 'supported' && (
+        {sveltosSupport === 'supported' && (
           <SveltosProfilePause profile={detail} disabledReason={pauseDisabledReason} />
         )}
         <button
@@ -628,7 +630,7 @@ export function SveltosProfileDetail({
           Open resource
         </button>
       </div>
-      {pauseSupport === 'supported' && pauseDisabledReason && deniedPermissions.length > 0 && (
+      {sveltosSupport === 'supported' && pauseDisabledReason && deniedPermissions.length > 0 && (
         <div className="flex flex-col items-end text-[11px] text-theme-text-tertiary">
           <button
             type="button"
@@ -663,7 +665,7 @@ export function SveltosProfileDetail({
           </Collapse>
         </div>
       )}
-      {pauseSupport === 'supported' && permissionCheckUnavailable && (
+      {sveltosSupport === 'supported' && permissionCheckUnavailable && (
         <p className="text-[11px] text-theme-text-tertiary">Couldn't check your permissions. You can still try.</p>
       )}
     </>
@@ -678,7 +680,7 @@ export function SveltosProfileDetail({
   ) : undefined
 
   const tabItems = useMemo<readonly GitOpsDetailTabItem<ProfileTab>[]>(() => {
-    const targetCount = detail && !detail.targetsNotEvaluated ? detail.targetCount : undefined
+    const targetCount = detail && !detail.targetsNotEvaluated ? totalTargetCount : undefined
     const items: GitOpsDetailTabItem<ProfileTab>[] = [
       { id: 'Clusters', label: 'Clusters', icon: Server, count: targetCount },
     ]
@@ -690,7 +692,7 @@ export function SveltosProfileDetail({
       { id: 'YAML', label: 'YAML', icon: FileCode2 },
     )
     return items
-  }, [detail, isDryRun])
+  }, [detail, isDryRun, totalTargetCount])
 
   const openExplainForCluster = (preselect?: { apiKey: string; label: string }) => {
     if (preselect) setExplainPreselect(preselect)
@@ -714,7 +716,7 @@ export function SveltosProfileDetail({
     </button>
   )
 
-  const planOverviewEnabled = Boolean(detail && activeTab === 'Plan' && isDryRun && detail.targetCount > 0)
+  const planOverviewEnabled = Boolean(detail && activeTab === 'Plan' && isDryRun && totalTargetCount > 0)
   const planOverviewQuery = useSveltosPlanOverview(kind, namespace, name, {
     enabled: planOverviewEnabled,
     namespaces,
@@ -734,20 +736,23 @@ export function SveltosProfileDetail({
       heading={activeTab === 'Plan' ? 'Per-cluster plans' : undefined}
       autoExpandProblems={!planSameAcrossClusters}
       targets={allTargets}
-      targetsTotal={detail.targetsTotal}
-      counts={detail.counts}
+      targetsTotal={detail.targets.total}
+      counts={detail.stateCounts}
       cleanup={detail.cleanup}
       cleanupTotal={detail.cleanupTotal}
       cleanupTruncated={detail.cleanupTruncated}
-      pinnedTarget={pinnedTarget}
-      pinnedCleanup={pinnedCleanup}
-      pinnedTargetMissing={detailQuery.isPlaceholderData ? undefined : detail.pinnedTargetMissing}
+      removalPreviews={detail.removalPreviews}
+      removalPreviewsTotal={detail.removalPreviewsTotal}
+      removalPreviewsTruncated={detail.removalPreviewsTruncated}
+      selectedTarget={detailQuery.isPlaceholderData ? undefined : selectedTargetEnvelope}
       targetsNotEvaluated={detail.targetsNotEvaluated}
       paused={detail.paused}
       loading={detailQuery.isLoading || planOverviewPending}
       hasMore={!detailQuery.isPlaceholderData && Boolean(detailQuery.hasNextPage)}
-      nextOffset={detailQuery.isPlaceholderData ? undefined : detail.nextOffset}
-      limit={detail.limit}
+      pageReset={detailQuery.pageReset}
+      pageResetPaused={detailQuery.pageResetPaused}
+      onReloadPages={detailQuery.reloadPages}
+      limit={detail.targets.limit}
       onLoadMore={handleLoadMore}
       loadingMore={detailQuery.isFetchingNextPage}
       query={query}
@@ -836,7 +841,7 @@ export function SveltosProfileDetail({
   ) : null
 
   const renderRolloutHaltedMessage = (haltedRefs: SveltosClusterRef[]) => {
-    const waitingCount = detail?.counts.waiting ?? 0
+    const waitingCount = detail?.stateCounts?.waiting ?? detail?.delivery.counts.waiting ?? 0
     return (
       <span>
         Updates are failing on{' '}
@@ -873,7 +878,7 @@ export function SveltosProfileDetail({
             onOpen={owner => navigate(withCrossViewParams(gitOpsRouteForOwner(owner), searchParams.toString()))}
           />
         )}
-        freshness={detail?.lastApplied ? <>{isDryRun ? 'Last evaluated' : 'Last applied'} <TimeValue timestamp={detail.lastApplied} /></> : undefined}
+        freshness={detail?.delivery.lastApplied ? <>{isDryRun ? 'Last evaluated' : 'Last applied'} <TimeValue timestamp={detail.delivery.lastApplied} /></> : undefined}
         facts={headerFacts}
         actions={headerActions}
         footer={headerFooter}
@@ -933,11 +938,11 @@ export function SveltosProfileDetail({
       ) : (
         <>
           {/* Persistent critical banners visible on every tab */}
-          {detail.rolloutHaltedBy && detail.rolloutHaltedBy.length > 0 && (
+          {rolloutHaltedBy && rolloutHaltedBy.length > 0 && (
             <AlertBanner
               variant="alert"
               title="Rollout halted"
-              message={renderRolloutHaltedMessage(detail.rolloutHaltedBy)}
+              message={renderRolloutHaltedMessage(rolloutHaltedBy)}
               className="shrink-0 rounded-none border-x-0 border-t-0"
             />
           )}
@@ -998,7 +1003,7 @@ export function SveltosProfileDetail({
             <div className="space-y-4">
               {activeTab === 'Plan' && isDryRun && (
                 <>
-                  {detail.targetCount > 0 ? (
+                  {totalTargetCount > 0 ? (
                     <SveltosProfilePlanOverview
                       overviewQuery={planOverviewQuery}
                       onSelectTarget={ref => pinTarget(ref)}
@@ -1097,7 +1102,7 @@ function SveltosProfileTargetingPanel({
     if (preselected) setSelectedCandidate(preselected)
   }
 
-  const targetingFeature = useRadarFeature('sveltosTargeting')
+  const targetingFeature = useRadarFeature('sveltos')
   const candidatesQuery = useSveltosProfileExplainCandidates(
     kind,
     namespace,

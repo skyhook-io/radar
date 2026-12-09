@@ -204,9 +204,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const fluxResume = useFluxResume()
   const { upgrade: argoResumeUpgrade, blockedReason: argoResumeBlockedReason } = useRadarFeature('argoAutoSyncEnable')
   const { support: argoInheritanceSupport } = useRadarFeature('argoSyncInheritance')
-  const { support: sveltosClustersSupport } = useRadarFeature('sveltosClusters')
-  const { support: sveltosPauseSupport, upgrade: sveltosPauseUpgrade } = useRadarFeature('sveltosProfilePause')
-  const sveltosClustersAdvertised = sveltosClustersSupport === 'supported'
+  const { support: sveltosSupport, upgrade: sveltosUpgrade } = useRadarFeature('sveltos')
 
   const clusterKey = JSON.stringify([getApiBase(), connection.context])
   const [syncSelection, setSyncSelection] = useState<{ rowId: string; clusterKey: string } | null>(null)
@@ -329,20 +327,16 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     refetchInterval: GITOPS_ROWS_REFRESH_INTERVAL_MS,
   })
 
-  const sveltosInclude = sveltosClustersAdvertised
-    ? (hasSveltosProfiles ? 'profiles,registrations' : 'registrations')
-    : undefined
-  const sveltosOverviewEnabled = !apiResourcesLoading && (
-    hasSveltosProfiles || (hasSveltosRegistrations && sveltosClustersAdvertised)
-  )
+  const sveltosInclude = hasSveltosProfiles ? 'profiles,registrations' : 'registrations'
+  const sveltosOverviewEnabled = !apiResourcesLoading && hasSveltosInventory
   const sveltosOverview = useSveltosOverview(namespaces, {
     include: sveltosInclude,
     enabled: sveltosOverviewEnabled,
     refetchInterval: GITOPS_ROWS_REFRESH_INTERVAL_MS,
   })
-  const sveltosUnsupported = hasSveltosInventory && sveltosOverview.support === 'unsupported'
-  const sveltosActive = (hasSveltosProfiles || (hasSveltosRegistrations && sveltosClustersAdvertised)) && !sveltosUnsupported
-  const sveltosClustersEnabled = hasSveltosInventory && sveltosClustersAdvertised && !sveltosUnsupported
+  const sveltosUnsupported = hasSveltosInventory && (sveltosSupport === 'unsupported' || sveltosOverview.support === 'unsupported')
+  const sveltosActive = hasSveltosInventory && !sveltosUnsupported
+  const sveltosClustersEnabled = hasSveltosInventory && !sveltosUnsupported
   const hasActiveGitOpsRowResource = hasArgoFluxRowResource || (hasSveltosProfiles && !sveltosUnsupported)
   const sveltosRows = useMemo(
     () => (sveltosActive && hasSveltosProfiles ? (sveltosOverview.data?.profiles ?? []).map(sveltosOverviewToGitOpsRow) : []),
@@ -389,7 +383,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const sveltosProfilesTruncated = sveltosActive && Boolean(
     sveltosOverview.data?.truncated && (
       !sveltosOverview.data.registrationsTruncated ||
-      (sveltosOverview.data.profiles?.length ?? 0) < (sveltosOverview.data.totalProfiles ?? 0)
+      (sveltosOverview.data.profiles?.length ?? 0) < (sveltosOverview.data.profilesPage?.total ?? 0)
     ),
   )
   const sveltosBudgetTruncated = sveltosProfilesTruncated
@@ -405,7 +399,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const partialCoverageMessage = useMemo(() => {
     if (combinedCoverageStatus !== 'partial') return undefined
     const returned = sveltosOverview.data?.profiles?.length ?? 0
-    const total = sveltosOverview.data?.totalProfiles ?? returned
+    const total = sveltosOverview.data?.profilesPage?.total ?? returned
     const hasNamespaceGap = baseCoveragePartial || sveltosCoveragePartial
     if (sveltosUnsupported) {
       return hasNamespaceGap
@@ -488,7 +482,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
 
   const handleRowAction = (row: GitOpsRow, action: GitOpsRowAction) => {
     if (row.tool === 'sveltos') {
-      if ((action !== 'pause' && action !== 'resume') || sveltosPauseSupport === 'unsupported') return
+      if ((action !== 'pause' && action !== 'resume') || sveltosSupport === 'unsupported') return
       const profile = row.raw as SveltosProfileOverview | undefined
       if (!profile?.resourceVersion) return
       const apiBase = getApiBase()
@@ -591,9 +585,9 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         partialCoverageMessage={partialCoverageMessage}
         loading={apiResourcesLoading || countsQuery.isLoading || rowsQuery.isLoading || (sveltosActive && sveltosOverview.isLoading) || coldRetrying}
         error={combinedError}
-        clusters={sveltosClustersEnabled || (mode === 'clusters' && apiResourcesLoading && sveltosClustersSupport !== 'unsupported') ? {
+        clusters={sveltosClustersEnabled || (mode === 'clusters' && apiResourcesLoading && sveltosSupport !== 'unsupported') ? {
           rows: sveltosClusterRows,
-          total: sveltosOverview.data?.totalRegistrations,
+          total: sveltosOverview.data?.registrationsPage?.total,
           coverageStatus: clusterCoverage?.inventory,
           loading: clustersLoading,
           summaryTiles: buildSveltosClusterSummaryTiles(sveltosClusterRows, {
@@ -620,7 +614,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
             coverageStatus={clusterCoverage?.inventory ?? (sveltosOverview.isError ? 'unknown' : 'complete')}
             deliveryIncomplete={clusterCoverage?.deliveryIncomplete}
             truncated={sveltosOverview.data?.registrationsTruncated}
-            totalRegistrations={sveltosOverview.data?.totalRegistrations}
+            totalRegistrations={sveltosOverview.data?.registrationsPage?.total}
             loading={clustersLoading}
             filter={{
               query: clusterQuery,
@@ -659,7 +653,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         pendingRowActions={pendingActions}
         argoResumeUpgrade={argoResumeUpgrade}
         argoResumeBlockedReason={argoResumeBlockedReason}
-        sveltosPauseUpgrade={sveltosPauseUpgrade}
+        sveltosPauseUpgrade={sveltosUpgrade}
         searchHotkey
         globalNamespaces={namespaces}
         onClearNamespaces={onClearNamespaces}

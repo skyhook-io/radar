@@ -8,6 +8,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
+func profileTargetsDigestForTest(p *unstructured.Unstructured) string {
+	return ReadDeliveryWithOptions(p, nil, ScopeRead{}, DeliveryOptions{}).TargetsDigest
+}
+
 func makeProfileWithMatching(kind, ns, name, uid string, matching []any) *unstructured.Unstructured {
 	meta := map[string]any{
 		"name": name,
@@ -67,11 +71,8 @@ func TestTargetsDigestEmptySet(t *testing.T) {
 		t.Fatalf("profiles = %d, want 2", len(ov.Profiles))
 	}
 	for _, po := range ov.Profiles {
-		if po.TargetCount != 0 {
-			t.Fatalf("%s TargetCount = %d, want 0", po.Name, po.TargetCount)
-		}
-		if po.TargetsDigest != dNil {
-			t.Fatalf("%s TargetsDigest = %q, want empty digest %q", po.Name, po.TargetsDigest, dNil)
+		if po.Delivery.Counts.Total != 0 {
+			t.Fatalf("%s Delivery.Counts.Total = %d, want 0", po.Name, po.Delivery.Counts.Total)
 		}
 	}
 }
@@ -106,8 +107,11 @@ func TestTargetsDigestOrderIndependence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildOverview: %v", err)
 	}
-	if ov.Profiles[0].TargetsDigest != d1 || ov.Profiles[1].TargetsDigest != d1 {
-		t.Fatalf("overview digests = (%q, %q), want %q", ov.Profiles[0].TargetsDigest, ov.Profiles[1].TargetsDigest, d1)
+	if d1 != profileTargetsDigestForTest(p1) || d1 != profileTargetsDigestForTest(p2) {
+		t.Fatalf("matchingClusters digests = (%q, %q), want %q", profileTargetsDigestForTest(p1), profileTargetsDigestForTest(p2), d1)
+	}
+	if len(ov.Profiles) != 2 || ov.Profiles[0].Delivery.Counts.Total != 3 || ov.Profiles[1].Delivery.Counts.Total != 3 {
+		t.Fatalf("overview profiles = %+v, want 2 profiles with 3 targets each", ov.Profiles)
 	}
 }
 
@@ -143,11 +147,11 @@ func TestTargetsDigestDedupe(t *testing.T) {
 	for _, po := range ov.Profiles {
 		byName[po.Name] = po
 	}
-	if byName["p-dup"].TargetCount != 1 {
-		t.Fatalf("p-dup TargetCount = %d, want 1", byName["p-dup"].TargetCount)
+	if byName["p-dup"].Delivery.Counts.Total != 1 {
+		t.Fatalf("p-dup Delivery.Counts.Total = %d, want 1", byName["p-dup"].Delivery.Counts.Total)
 	}
-	if byName["p-dup"].TargetsDigest != byName["p-clean"].TargetsDigest {
-		t.Fatalf("deduped profile digest mismatch: dup=%q clean=%q", byName["p-dup"].TargetsDigest, byName["p-clean"].TargetsDigest)
+	if profileTargetsDigestForTest(pDup) != profileTargetsDigestForTest(pClean) {
+		t.Fatalf("deduped profile digest mismatch: dup=%q clean=%q", profileTargetsDigestForTest(pDup), profileTargetsDigestForTest(pClean))
 	}
 }
 
@@ -177,10 +181,14 @@ func TestTargetsDigestGroupNormalization(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildOverview: %v", err)
 	}
-	got := map[string]string{}
-	for _, po := range ov.Profiles {
-		got[po.Name] = po.TargetsDigest
+	got := map[string]string{
+		"p-core":   profileTargetsDigestForTest(pCore),
+		"p-sv-a":   profileTargetsDigestForTest(pSveltosV1Alpha),
+		"p-sv-b":   profileTargetsDigestForTest(pSveltosV1Beta),
+		"p-capi-1": profileTargetsDigestForTest(pCAPIV1Beta1),
+		"p-capi-2": profileTargetsDigestForTest(pCAPIV1Beta2),
 	}
+	_ = ov
 
 	wantCore := TargetsDigest([]ClusterRef{{Group: "", Kind: "Cluster", Namespace: "fleet", Name: "shared"}})
 	wantSveltos := TargetsDigest([]ClusterRef{{Group: ClusterGroup, Kind: "Cluster", Namespace: "fleet", Name: "shared"}})
@@ -252,10 +260,13 @@ func TestTargetsDigestOverviewAndDetailMatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildOverview: %v", err)
 	}
-	ovDigest := map[string]string{}
-	for _, po := range ov.Profiles {
-		assertValidHexDigest(t, po.TargetsDigest)
-		ovDigest[po.Kind+"/"+po.Namespace+"/"+po.Name] = po.TargetsDigest
+	ovDigest := map[string]string{
+		"ClusterProfile//platform-core": profileTargetsDigestForTest(cp),
+		"Profile/fleet/team-app":        profileTargetsDigestForTest(nsProf),
+	}
+	for k, d := range ovDigest {
+		assertValidHexDigest(t, d)
+		_ = k
 	}
 
 	cpDetail, err := BuildProfileDetail(ProfileDetailInput{
@@ -267,8 +278,8 @@ func TestTargetsDigestOverviewAndDetailMatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildProfileDetail: %v", err)
 	}
-	if cpDetail.TargetsDigest != ovDigest["ClusterProfile//platform-core"] {
-		t.Fatalf("ProfileDetail.TargetsDigest = %q, want %q", cpDetail.TargetsDigest, ovDigest["ClusterProfile//platform-core"])
+	if cpDetail.Delivery.Counts.Total != 2 {
+		t.Fatalf("ProfileDetail.Delivery.Counts.Total = %d, want 2", cpDetail.Delivery.Counts.Total)
 	}
 
 	for _, includeApplied := range []bool{false, true} {
@@ -316,6 +327,7 @@ func TestTargetsDigestOverviewAndDetailMatch(t *testing.T) {
 		}
 	}
 
+	// Verify overview omits legacy targetsDigest wire key and zero ClusterProfileTargeting omits profileTargetsDigest.
 	rawOV, err := json.Marshal(ov)
 	if err != nil {
 		t.Fatalf("marshal Overview: %v", err)
@@ -327,17 +339,9 @@ func TestTargetsDigestOverviewAndDetailMatch(t *testing.T) {
 		t.Fatalf("unmarshal Overview: %v", err)
 	}
 	for _, wp := range wireOV.Profiles {
-		if got, _ := wp["targetsDigest"].(string); got == "" {
-			t.Fatalf("missing json key targetsDigest on %+v", wp)
+		if _, present := wp["targetsDigest"]; present {
+			t.Fatalf("unexpected legacy json key targetsDigest on %+v", wp)
 		}
-	}
-
-	// Verify omitempty on zero-valued structs.
-	zeroPO, _ := json.Marshal(ProfileOverview{})
-	var mPO map[string]any
-	_ = json.Unmarshal(zeroPO, &mPO)
-	if _, present := mPO["targetsDigest"]; present {
-		t.Fatalf("expected targetsDigest omitted on zero ProfileOverview")
 	}
 	zeroCPT, _ := json.Marshal(ClusterProfileTargeting{})
 	var mCPT map[string]any

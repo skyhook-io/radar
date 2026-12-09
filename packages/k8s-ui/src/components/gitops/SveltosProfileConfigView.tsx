@@ -182,8 +182,8 @@ export function SveltosProfileConfigView({
                 value={
                   <div className="space-y-0.5">
                     <span>{(sveltosSyncModeLabel(syncMode) ?? 'Unknown')}</span>
-                    {modeNote && modeNote.toLowerCase() !== (sveltosSyncModeLabel(syncMode) ?? 'Unknown').toLowerCase() && (
-                      <p className="text-xs text-theme-text-tertiary">{modeNote}</p>
+                    {modeNote?.text && modeNote.text.toLowerCase() !== (sveltosSyncModeLabel(syncMode) ?? 'Unknown').toLowerCase() && (
+                      <p className="text-xs text-theme-text-tertiary">{modeNote.text}</p>
                     )}
                   </div>
                 }

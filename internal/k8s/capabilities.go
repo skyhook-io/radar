@@ -260,7 +260,7 @@ type FeatureCapabilities struct {
 	VeleroWorkspace     bool `json:"veleroWorkspace"`
 	VeleroBackupNow     bool `json:"veleroBackupNow"`     // POST /api/velero/schedules/{namespace}/{name}/backup
 	VeleroSchedulePause bool `json:"veleroSchedulePause"` // POST /api/velero/schedules/{namespace}/{name}/{pause|resume}
-	SveltosProfilePause bool `json:"sveltosProfilePause"` // POST /api/sveltos/{clusterprofiles|profiles}/{namespace}/{name}/{pause|resume}
+	Sveltos             bool `json:"sveltos"`             // Sveltos overview, join-inventory, profile/cluster detail, managers, and pause/resume
 	VeleroRunVolumes    bool `json:"veleroRunVolumes"`    // Run volume record and current operations
 	VeleroRunArtifacts  bool `json:"veleroRunArtifacts"`  // POST /api/velero/{backups|restores}/{namespace}/{name}/{contents|log}
 	VeleroRuns          bool `json:"veleroRuns"`          // GET /api/velero/runs/{backups|restores}
@@ -274,10 +274,6 @@ type FeatureCapabilities struct {
 	ResourceActions              bool `json:"resourceActions"`          // GET /api/resource-actions and POST /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute,observe}
 	ServiceEndpointSlices        bool `json:"serviceEndpointSlices"`    // GET /api/services/{namespace}/{name}/endpointslices
 	TrafficRecords               bool `json:"trafficRecords"`           // GET /api/traffic/flows/records
-	SveltosDelivery              bool `json:"sveltosDelivery"`          // GET /api/sveltos/{overview,profiles,managers} and resourceReadResponse.sveltos
-	SveltosClusters              bool `json:"sveltosClusters"`          // GET /api/sveltos/overview?include=registrations and GET /api/sveltos/clusters/{type}/{namespace}/{name}
-	SveltosEvidence              bool `json:"sveltosEvidence"`          // GET /api/sveltos/profiles/...?include=evidence|plan-overview and GET /api/sveltos/clusters/...?include=applied
-	SveltosTargeting             bool `json:"sveltosTargeting"`         // GET /api/sveltos/profiles/...?explain= and GET /api/sveltos/clusters/...?include=non-targeting
 	GitOpsWriteEvidence          bool `json:"gitopsWriteEvidence"`      // POST /api/gitops/write-evidence
 	OwnerAccessGrantReview       bool `json:"ownerAccessGrantReview"`   // GET /api/cloud/owner-access/review
 	CloudClusterAccess           bool `json:"cloudClusterAccess"`       // GET /api/cloud/cluster-access

@@ -80,26 +80,31 @@ func evaluateProfiles(
 	regs map[TargetKey]*unstructured.Unstructured,
 	redact func(string) string,
 ) []evaluatedProfile {
-	byOwner := indexSummaries(summaries)
-	var reportsByOwner map[string]map[TargetKey]*unstructured.Unstructured
-	if len(reports) > 0 {
-		reportsByOwner = indexReports(reports)
+	idx := &EvidenceIndex{
+		SummariesByOwner: indexSummaries(summaries),
+		Registrations:    regs,
 	}
+	if len(reports) > 0 {
+		idx.ReportsByOwner = indexReports(reports)
+	}
+	return evaluateProfilesIndexed(clusterProfiles, profiles, idx, summariesRead, redact)
+}
+
+func evaluateProfilesIndexed(
+	clusterProfiles, profiles []*unstructured.Unstructured,
+	idx *EvidenceIndex,
+	summariesRead ScopeRead,
+	redact func(string) string,
+) []evaluatedProfile {
 	out := make([]evaluatedProfile, 0, len(clusterProfiles)+len(profiles))
 	for _, list := range [][]*unstructured.Unstructured{clusterProfiles, profiles} {
 		for _, p := range list {
 			if !isProfileObject(p) {
 				continue
 			}
-			var owned []*unstructured.Unstructured
-			var ownedReports map[TargetKey]*unstructured.Unstructured
-			if uid := string(p.GetUID()); uid != "" {
-				owned = byOwner[uid]
-				ownedReports = reportsByOwner[uid]
-			}
 			out = append(out, evaluatedProfile{
 				profile:  p,
-				delivery: readDeliveryIndexed(p, owned, ownedReports, summariesRead, regs, redact),
+				delivery: readDeliveryIndexed(p, idx.OwnedSummaries(p), idx.OwnedReports(p), summariesRead, idx.Registrations, redact),
 			})
 		}
 	}
@@ -301,8 +306,10 @@ func buildRegistrationRows(in ClusterRowsInput, evaluated []evaluatedProfile, wi
 	regs := make([]RegistrationOverview, 0, len(byKey))
 	for key, reg := range byKey {
 		if withRollups {
+			entries := byTarget[key]
+			sortClusterProfileEntries(entries)
 			unevaluated := globalUnevaluated + nsUnevaluated[reg.Ref.Namespace]
-			applyClusterRollup(&reg, byTarget[key], in.ClusterProfilesRead, in.ProfilesRead, in.SummariesRead, unevaluated)
+			applyClusterRollup(&reg, entries, in.ClusterProfilesRead, in.ProfilesRead, in.SummariesRead, unevaluated)
 		}
 		if in.IncludeDestinations && !in.DestinationsDisabled {
 			if dest, ok := normDests[key]; ok {
@@ -333,6 +340,17 @@ func matchingClusterAPIVersions(profile *unstructured.Unstructured) map[TargetKe
 		}
 	}
 	return out
+}
+
+func sortClusterProfileEntries(entries []clusterProfileEntry) {
+	slices.SortFunc(entries, func(a, b clusterProfileEntry) int {
+		return cmp.Or(
+			cmp.Compare(StateRank(a.target.Detail.State), StateRank(b.target.Detail.State)),
+			cmp.Compare(a.profile.GetName(), b.profile.GetName()),
+			cmp.Compare(a.profile.GetKind(), b.profile.GetKind()),
+			cmp.Compare(a.profile.GetNamespace(), b.profile.GetNamespace()),
+		)
+	})
 }
 
 func applyClusterRollup(
@@ -369,6 +387,9 @@ func applyClusterRollup(
 	reg.Counts = &counts
 	reg.HasDeliveryProblem = hasProblem
 	reg.Partial = profilesPartial || (len(entries) > 0 && (summariesGap || anyRolloutUnverified))
+	rollup, healthEligible := BuildRegistrationDeliveryRollup(entries, reg.Partial, profilesPartial, unevaluatedProfiles)
+	reg.HealthEligibleProfiles = healthEligible
+	reg.Delivery = &rollup
 	if len(entries) > 0 {
 		reg.DeliveryLabel = buildClusterDeliveryLabel(counts, profilesPartial || summariesGap || anyRolloutUnverified)
 	} else if unevaluatedProfiles > 0 {
@@ -542,16 +563,8 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 		}
 	}
 
+	sortClusterProfileEntries(entries)
 	applyClusterRollup(&reg, entries, in.ClusterProfilesRead, in.ProfilesRead, in.SummariesRead, unevaluatedCount)
-
-	slices.SortFunc(entries, func(a, b clusterProfileEntry) int {
-		return cmp.Or(
-			cmp.Compare(StateRank(a.target.Detail.State), StateRank(b.target.Detail.State)),
-			cmp.Compare(a.profile.GetName(), b.profile.GetName()),
-			cmp.Compare(a.profile.GetKind(), b.profile.GetKind()),
-			cmp.Compare(a.profile.GetNamespace(), b.profile.GetNamespace()),
-		)
-	})
 
 	allTargeting := make([]ClusterProfileTargeting, 0, len(entries))
 	for _, e := range entries {

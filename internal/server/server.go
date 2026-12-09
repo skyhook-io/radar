@@ -203,6 +203,9 @@ type Server struct {
 	// accessReviews collapses identical access reviews in flight at once.
 	accessReviews pkgauth.AccessReviews
 
+	sveltosCursorKeyOnce sync.Once
+	sveltosCursorKey     []byte
+
 	// actionEngine serves the D4 resource-actions API; nil falls back to DefaultEngine.
 	actionEngine *resourceactions.Engine
 
@@ -993,6 +996,8 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 
 			// Sveltos read routes
 			r.Get("/sveltos/overview", s.handleSveltosOverview)
+			r.Post("/sveltos/overview", s.handleSveltosOverviewPost)
+			r.Post("/sveltos/join-inventory", s.handleSveltosJoinInventory)
 			r.Get("/sveltos/profiles/{kind}/{namespace}/{name}", s.handleSveltosProfileDetail)
 			r.Get("/sveltos/clusters/{type}/{namespace}/{name}", s.handleSveltosClusterDetail)
 			r.Get("/sveltos/managers", s.handleSveltosManagers)
@@ -1685,7 +1690,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		VeleroWorkspace:              true,
 		VeleroBackupNow:              true,
 		VeleroSchedulePause:          true,
-		SveltosProfilePause:          true,
+		Sveltos:                      true,
 		VeleroRuns:                   true,
 		VeleroDeleteBackup:           true,
 		ResourceDeletePreconditions:  true,
@@ -1696,10 +1701,6 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		ServiceEndpointSlices:        true,
 		TrafficRecords:               true,
 		GitOpsWriteEvidence:          true,
-		SveltosDelivery:              true,
-		SveltosClusters:              true,
-		SveltosEvidence:              true,
-		SveltosTargeting:             true,
 		GitOpsActionCapabilities:     true,
 		OwnerAccessGrantReview:       true,
 		CloudClusterAccess:           true,

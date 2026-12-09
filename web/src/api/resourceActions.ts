@@ -71,7 +71,7 @@ export function resolveSveltosPauseApiBase(apiBase?: string): string {
 export function useSveltosProfilePause(pause: boolean, hookOptions?: SveltosProfilePauseOptions) {
   const queryClient = useQueryClient()
   const hasExplicitHookBase = Boolean(hookOptions?.apiBase)
-  const { guard } = useRadarFeature('sveltosProfilePause', { enabled: !hasExplicitHookBase })
+  const { guard } = useRadarFeature('sveltos', { enabled: !hasExplicitHookBase })
   const onWrittenRef = useRef(hookOptions?.onWritten)
   onWrittenRef.current = hookOptions?.onWritten
   return useMutation({

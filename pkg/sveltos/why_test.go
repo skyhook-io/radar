@@ -1015,7 +1015,7 @@ func TestTargetingBudgetsNeverBreakProfileOrClusterResponses(t *testing.T) {
 			Summaries:           []*unstructured.Unstructured{summary},
 			SummariesRead:       allRead,
 			SveltosClusters:     []*unstructured.Unstructured{pinnedSpoke, explainSpoke},
-			PinnedTarget:        &pinKey,
+			SelectedTarget:      &pinKey,
 			Query:               "no-regular-match",
 			ExplainTargets:      []TargetKey{explainKey},
 			SiblingProfilesRead: allRead,
@@ -1024,8 +1024,8 @@ func TestTargetingBudgetsNeverBreakProfileOrClusterResponses(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildProfileDetail(target + explain) failed with %v (budget=%d)", err, tightBudget)
 		}
-		if pinned.PinnedTarget == nil || pinned.PinnedTarget.Ref.Name != "pinned-spoke" {
-			t.Fatalf("expected PinnedTarget pinned-spoke, got %+v", pinned.PinnedTarget)
+		if pinned.SelectedTarget == nil || pinned.SelectedTarget.Membership != MembershipActive || pinned.SelectedTarget.Target == nil || pinned.SelectedTarget.Target.Ref.Name != "pinned-spoke" {
+			t.Fatalf("expected SelectedTarget active pinned-spoke, got %+v", pinned.SelectedTarget)
 		}
 		if !pinned.TargetingTruncated {
 			t.Fatalf("expected TargetingTruncated=true when reserving space for pinnedTarget")
@@ -1298,8 +1298,8 @@ func TestBuildProfileDetailExplainCandidatesExcludesFullMatchingClusters(t *test
 	}
 	// ExplainCandidatesOnly skips building delivery targets while still excluding
 	// all 100 recorded matchingClusters (including page-2 targets).
-	if len(detail.Targets) != 0 || detail.TargetsTotal != 0 {
-		t.Fatalf("ExplainCandidatesOnly built targets len=%d total=%d, want 0/0", len(detail.Targets), detail.TargetsTotal)
+	if len(detail.Targets.Items) != 0 || detail.Targets.Total != 0 {
+		t.Fatalf("ExplainCandidatesOnly built targets len=%d total=%d, want 0/0", len(detail.Targets.Items), detail.Targets.Total)
 	}
 	if detail.ExplainCandidatesTotal != 2 || len(detail.ExplainCandidates) != 2 {
 		t.Fatalf("ExplainCandidates = %+v (total=%d), want only unmatched-alpha and unmatched-beta", detail.ExplainCandidates, detail.ExplainCandidatesTotal)

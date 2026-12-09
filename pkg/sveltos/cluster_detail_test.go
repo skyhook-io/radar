@@ -691,8 +691,8 @@ func TestBuildOverviewRegistrationBudgetShare(t *testing.T) {
 	if len(ov.Profiles) == 0 || len(ov.Profiles) >= len(manyCPs) {
 		t.Fatalf("profiles packed = %d of %d, want partial non-zero share", len(ov.Profiles), len(manyCPs))
 	}
-	if len(ov.Registrations) == 0 || len(ov.Registrations) >= len(manySCs) || ov.TotalRegistrations != len(manySCs) {
-		t.Fatalf("registrations packed = %d (total %d), want partial non-zero share out of %d", len(ov.Registrations), ov.TotalRegistrations, len(manySCs))
+	if len(ov.Registrations) == 0 || len(ov.Registrations) >= len(manySCs) || ov.RegistrationsPage == nil || ov.RegistrationsPage.Total != len(manySCs) {
+		t.Fatalf("registrations packed = %d (page %+v), want partial non-zero share out of %d", len(ov.Registrations), ov.RegistrationsPage, len(manySCs))
 	}
 
 	// Few registrations with huge profiles: registrations keep 100% of rows while profiles truncate.
@@ -766,9 +766,9 @@ func TestBuildOverviewRegistrationBudgetShare(t *testing.T) {
 	if !ovSkipHuge.RegistrationsTruncated || !ovSkipHuge.Truncated || !ovSkipHuge.Partial {
 		t.Fatalf("expected truncated flags when skipping huge registration: %+v", ovSkipHuge)
 	}
-	if ovSkipHuge.TotalRegistrations != 3 || len(ovSkipHuge.Registrations) != 2 ||
+	if ovSkipHuge.RegistrationsPage == nil || ovSkipHuge.RegistrationsPage.Total != 3 || len(ovSkipHuge.Registrations) != 2 ||
 		ovSkipHuge.Registrations[0].Ref.Name != "small-a" || ovSkipHuge.Registrations[1].Ref.Name != "small-b" {
-		t.Fatalf("expected small-a and small-b to pack after skipping huge-first: total=%d regs=%+v", ovSkipHuge.TotalRegistrations, ovSkipHuge.Registrations)
+		t.Fatalf("expected small-a and small-b to pack after skipping huge-first: page=%+v regs=%+v", ovSkipHuge.RegistrationsPage, ovSkipHuge.Registrations)
 	}
 
 	// Envelope alone exceeding the budget (including the trailing newline) returns ErrDetailTooLarge.

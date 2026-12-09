@@ -689,8 +689,8 @@ func TestProxyAuth_SveltosWouldConflictCoverageAndIssueAccess(t *testing.T) {
 		if err := json.Unmarshal(wPD.Body.Bytes(), &pd); err != nil {
 			t.Fatalf("decode profile detail: %v", err)
 		}
-		if pd.BoardState != sveltos.StateWouldConflict || pd.Counts.WouldConflict != 1 {
-			t.Fatalf("summary+profile reader profile detail = board=%q counts=%+v, want wouldConflict (1)", pd.BoardState, pd.Counts)
+		if pd.Delivery.State != sveltos.StateWouldConflict || pd.Delivery.Counts.WouldConflict != 1 {
+			t.Fatalf("summary+profile reader profile detail = delivery=%+v, want wouldConflict (1)", pd.Delivery)
 		}
 
 		neither := seedViewer(t, true, false, false)
@@ -702,8 +702,8 @@ func TestProxyAuth_SveltosWouldConflictCoverageAndIssueAccess(t *testing.T) {
 		if err := json.Unmarshal(wDenied.Body.Bytes(), &pdDenied); err != nil {
 			t.Fatalf("decode denied profile detail: %v", err)
 		}
-		if pdDenied.BoardState == sveltos.StateWouldConflict || pdDenied.Counts.WouldConflict != 0 {
-			t.Fatalf("caller without summary or report access leaked wouldConflict: board=%q counts=%+v", pdDenied.BoardState, pdDenied.Counts)
+		if pdDenied.Delivery.State == sveltos.StateWouldConflict || pdDenied.Delivery.Counts.WouldConflict != 0 {
+			t.Fatalf("caller without summary or report access leaked wouldConflict: delivery=%+v", pdDenied.Delivery)
 		}
 	})
 

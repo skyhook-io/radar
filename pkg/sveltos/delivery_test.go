@@ -1507,7 +1507,7 @@ func TestDryRunPlanConflictsClassifyAsWouldConflict(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildOverview: %v", err)
 		}
-		if len(ov.Profiles) != 1 || ov.Profiles[0].BoardState != StateWouldConflict || ov.Profiles[0].Counts.WouldConflict != 2 {
+		if len(ov.Profiles) != 1 || ov.Profiles[0].Delivery.State != StateWouldConflict || ov.Profiles[0].Delivery.Counts.WouldConflict != 2 {
 			t.Fatalf("overview guardrails-next = %+v, want wouldConflict (2)", ov.Profiles)
 		}
 		if len(ov.Registrations) == 0 || ov.Registrations[0].Counts == nil || ov.Registrations[0].Counts.WouldConflict != 1 {
@@ -1523,12 +1523,12 @@ func TestDryRunPlanConflictsClassifyAsWouldConflict(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildProfileDetail: %v", err)
 		}
-		if pd.BoardState != StateWouldConflict || pd.Counts.WouldConflict != 2 || len(pd.Targets) != 2 || pd.Targets[0].State != StateWouldConflict {
-			t.Fatalf("profileDetail guardrails-next = board=%q counts=%+v targets=%+v", pd.BoardState, pd.Counts, pd.Targets)
+		if pd.Delivery.State != StateWouldConflict || pd.Delivery.Counts.WouldConflict != 2 || len(pd.Targets.Items) != 2 || pd.Targets.Items[0].State != StateWouldConflict {
+			t.Fatalf("profileDetail guardrails-next = delivery=%+v targets=%+v", pd.Delivery, pd.Targets)
 		}
 		wantReason := "ConfigMap platform-guardrails/guardrails would conflict with another profile"
-		if pd.Targets[0].Reason != wantReason {
-			t.Fatalf("profileDetail target reason = %q, want %q", pd.Targets[0].Reason, wantReason)
+		if pd.Targets.Items[0].Reason != wantReason {
+			t.Fatalf("profileDetail target reason = %q, want %q", pd.Targets.Items[0].Reason, wantReason)
 		}
 
 		spokeA := findByName(t, clusters, "spoke-a")

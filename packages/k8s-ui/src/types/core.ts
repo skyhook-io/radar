@@ -238,7 +238,7 @@ export interface FeatureCapabilities {
   veleroBackupNow?: boolean
   /** POST /api/velero/schedules/{namespace}/{name}/{pause|resume} */
   veleroSchedulePause?: boolean
-  sveltosProfilePause?: boolean
+  sveltos?: boolean
   /** GET /api/velero/runs/{backups|restores} */
   veleroRuns?: boolean
   /** POST /api/velero/backups/{namespace}/{name}/delete and GET .../deletion */
@@ -252,10 +252,6 @@ export interface FeatureCapabilities {
   /** /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute,observe} */
   resourceActions?: boolean
   gitopsWriteEvidence?: boolean
-  sveltosDelivery?: boolean
-  sveltosClusters?: boolean
-  sveltosEvidence?: boolean
-  sveltosTargeting?: boolean
   agentSigninCheck?: boolean
   serviceEndpointSlices?: boolean
   trafficRecords?: boolean

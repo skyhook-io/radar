@@ -1380,6 +1380,22 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 			attachRunningCode(ctx, cache, result, runningKind, gvk.Group, namespace, name, objectMeta.GetUID())
 		}
 	}
+	if resourceCtx != nil && resourceCtx.Sveltos != nil {
+		resAny := result["resource"]
+		capSveltosProfileResourceArrays(resAny, mcpSveltosStatusClusterCap)
+		result["resource"] = resAny
+		enforceMCPSveltosCombinedBudget(
+			&resAny,
+			resourceCtx.Sveltos.Profile,
+			resourceCtx.Sveltos.Cluster,
+			func() int {
+				result["resource"] = resAny
+				return encodedJSONSize(result)
+			},
+			mcpSveltosContextMaxBytes,
+		)
+		result["resource"] = resAny
+	}
 	return toJSONResult(result)
 }
 

@@ -210,6 +210,7 @@ const (
 	RolloutCurrent  RolloutPosition = "current"
 	RolloutPrevious RolloutPosition = "previous"
 	RolloutWaiting  RolloutPosition = "waiting"
+	RolloutUnknown  RolloutPosition = "unknown"
 )
 
 // ScopeRead is an uncapped predicate describing which namespaces or cluster
@@ -465,57 +466,48 @@ type DeliveryCounts struct {
 // TargetSummary is the compact per-target record used in problemTargets[],
 // projectedTargets[], and target lists.
 type TargetSummary struct {
-	Ref                       ClusterRef      `json:"ref"`
-	State                     TargetState     `json:"state"`
-	Cleaning                  bool            `json:"cleaning,omitempty"`
-	Unmatched                 bool            `json:"unmatched,omitempty"`
-	Reason                    string          `json:"reason,omitempty"`
-	RolloutPosition           RolloutPosition `json:"rolloutPosition,omitempty"`
-	RolloutPositionUnverified bool            `json:"rolloutPositionUnverified,omitempty"`
-	HasDrift                  bool            `json:"hasDrift,omitempty"`
-	DriftReconciled           bool            `json:"driftReconciled,omitempty"`
-	LastApplied               string          `json:"lastApplied,omitempty"`
-	SummaryRef                *ObjectRef      `json:"summaryRef,omitempty"`
-	HelmTargets               []HelmTarget    `json:"helmTargets,omitempty"`
-	HubMatch                  *HubMatch       `json:"hubMatch,omitempty"`
+	Ref                       ClusterRef        `json:"ref"`
+	State                     TargetState       `json:"state"`
+	HealthEligibility         HealthEligibility `json:"healthEligibility,omitempty"`
+	Cleaning                  bool              `json:"cleaning,omitempty"`
+	Unmatched                 bool              `json:"unmatched,omitempty"`
+	Reason                    string            `json:"reason,omitempty"`
+	RolloutPosition           RolloutPosition   `json:"rolloutPosition,omitempty"`
+	RolloutPositionUnverified bool              `json:"rolloutPositionUnverified,omitempty"`
+	RolloutEvidenceGap        bool              `json:"rolloutEvidenceGap,omitempty"`
+	HasDrift                  bool              `json:"hasDrift,omitempty"`
+	DriftReconciled           bool              `json:"driftReconciled,omitempty"`
+	LastApplied               string            `json:"lastApplied,omitempty"`
+	SummaryRef                *ObjectRef        `json:"summaryRef,omitempty"`
+	HelmTargets               []HelmTarget      `json:"helmTargets,omitempty"`
+	HubMatch                  *HubMatch         `json:"hubMatch,omitempty"`
 }
 
-// ProfileOverview is one compact board row for a ClusterProfile or Profile.
+// ProfileOverview is one display-only board row for a ClusterProfile or Profile.
 type ProfileOverview struct {
-	Kind                    string             `json:"kind"`
-	Namespace               string             `json:"namespace"`
-	Name                    string             `json:"name"`
-	UID                     string             `json:"uid"`
-	ResourceVersion         string             `json:"resourceVersion,omitempty"`
-	Labels                  map[string]string  `json:"labels,omitempty"`
-	CreationTimestamp       string             `json:"creationTimestamp,omitempty"`
-	DeletionTimestamp       string             `json:"deletionTimestamp,omitempty"`
-	SyncMode                string             `json:"syncMode"`
-	ModeNote                string             `json:"modeNote,omitempty"`
-	Paused                  bool               `json:"paused"`
-	PauseAnnotationPresent  bool               `json:"pauseAnnotationPresent"`
-	PauseState              PauseState         `json:"pauseState"`
-	ReconciliationLabel     string             `json:"reconciliationLabel,omitempty"`
-	TargetsNotEvaluated     bool               `json:"targetsNotEvaluated,omitempty"`
-	Tier                    *int64             `json:"tier,omitempty"`
-	MaxUpdate               string             `json:"maxUpdate,omitempty"`
-	DependsOn               []string           `json:"dependsOn,omitempty"`
-	Source                  ProfileSource      `json:"source"`
-	Worst                   TargetState        `json:"worst,omitempty"`
-	BoardState              TargetState        `json:"boardState,omitempty"`
-	DeliveryLabel           string             `json:"deliveryLabel"`
-	Partial                 bool               `json:"partial,omitempty"`
-	Counts                  DeliveryCounts     `json:"counts"`
-	RolloutHaltedBy         []ClusterRef       `json:"rolloutHaltedBy,omitempty"`
-	DriftTargets            int                `json:"driftTargets,omitempty"`
-	HasDrift                bool               `json:"hasDrift,omitempty"`
-	LastApplied             string             `json:"lastApplied,omitempty"`
-	TargetCount             int                `json:"targetCount"`
-	TargetsDigest           string             `json:"targetsDigest,omitempty"`
-	ProblemTargets          []TargetSummary    `json:"problemTargets,omitempty"`
-	ProblemTargetsTruncated bool               `json:"problemTargetsTruncated,omitempty"`
-	ProjectedTargets        []TargetSummary    `json:"projectedTargets,omitempty"`
-	Scoped                  *ScopedProfileView `json:"scoped,omitempty"`
+	Kind                   string            `json:"kind"`
+	Namespace              string            `json:"namespace"`
+	Name                   string            `json:"name"`
+	UID                    string            `json:"uid"`
+	ResourceVersion        string            `json:"resourceVersion,omitempty"`
+	Labels                 map[string]string `json:"labels,omitempty"`
+	CreationTimestamp      string            `json:"creationTimestamp,omitempty"`
+	DeletionTimestamp      string            `json:"deletionTimestamp,omitempty"`
+	SyncMode               string            `json:"syncMode"`
+	ModeNote               *ModeNoteInfo     `json:"modeNote,omitempty"`
+	Paused                 bool              `json:"paused"`
+	PauseAnnotationPresent bool              `json:"pauseAnnotationPresent"`
+	PauseState             PauseState        `json:"pauseState"`
+	ReconciliationLabel    string            `json:"reconciliationLabel,omitempty"`
+	TargetsNotEvaluated    bool              `json:"targetsNotEvaluated,omitempty"`
+	Tier                   *int64            `json:"tier,omitempty"`
+	MaxUpdate              string            `json:"maxUpdate,omitempty"`
+	DependsOn              []string          `json:"dependsOn,omitempty"`
+	Source                 ProfileSource     `json:"source"`
+	SourceSummary          SourceSummary     `json:"sourceSummary"`
+	Delivery               DeliveryRollup    `json:"delivery"`
+	ProfileContext         *ProfileContext   `json:"profileContext,omitempty"`
+	Partial                bool              `json:"partial,omitempty"`
 }
 
 // ScopedProfileView carries a profile's delivery projected onto a selected subset of target keys.
@@ -566,12 +558,14 @@ type RegistrationOverview struct {
 	PullMode            bool                 `json:"pullMode,omitempty"`
 	AgentLastReportTime string               `json:"agentLastReportTime,omitempty"`
 	KubeconfigSecret    string               `json:"kubeconfigSecret,omitempty"`
-	ProfileCount        int                  `json:"profileCount,omitempty"`
-	ProfilesPartial     bool                 `json:"profilesPartial,omitempty"`
-	UnevaluatedProfiles int                  `json:"unevaluatedProfiles,omitempty"`
-	Counts              *DeliveryCounts      `json:"counts,omitempty"`
-	DeliveryLabel       string               `json:"deliveryLabel,omitempty"`
-	HasDeliveryProblem  bool                 `json:"hasDeliveryProblem,omitempty"`
+	ProfileCount           int                  `json:"profileCount,omitempty"`
+	HealthEligibleProfiles int                  `json:"healthEligibleProfiles,omitempty"`
+	ProfilesPartial        bool                 `json:"profilesPartial,omitempty"`
+	UnevaluatedProfiles    int                  `json:"unevaluatedProfiles,omitempty"`
+	Delivery               *DeliveryRollup      `json:"delivery,omitempty"`
+	Counts                 *DeliveryCounts      `json:"counts,omitempty"`
+	DeliveryLabel          string               `json:"deliveryLabel,omitempty"`
+	HasDeliveryProblem     bool                 `json:"hasDeliveryProblem,omitempty"`
 	Partial             bool                 `json:"partial,omitempty"`
 	Destination         *DestinationIdentity `json:"destination,omitempty"`
 	HubMatch            *HubMatch            `json:"hubMatch,omitempty"`
@@ -686,6 +680,10 @@ type ClusterDetail struct {
 // OverviewInput feeds BuildOverview. Objects should be unstripped.
 type OverviewInput struct {
 	Context                 string
+	SessionGen              string
+	AuthDigest              string
+	FilterHash              string
+	CursorKey               []byte
 	Installed               bool
 	ClusterProfiles         []*unstructured.Unstructured
 	Profiles                []*unstructured.Unstructured
@@ -705,6 +703,10 @@ type OverviewInput struct {
 	DestinationsDisabled    bool
 	Destinations            map[TargetKey]DestinationIdentity
 	FilterTargets           map[TargetKey]bool
+	ProfilesLimit           int
+	ProfilesCursor          string
+	RegistrationsLimit      int
+	RegistrationsCursor     string
 	// RegistrationNamespaceAllowed, when non-nil, filters SveltosCluster and
 	// profile-derived CAPI Cluster refs before building registrations[] and totals.
 	RegistrationNamespaceAllowed func(ns string) bool
@@ -723,19 +725,30 @@ type OverviewCounts struct {
 	AttentionProfiles int `json:"attentionProfiles"`
 }
 
-// Overview is the wire response for GET /api/sveltos/overview.
+// OverviewPage carries revision-bound display paging metadata for overview sections.
+type OverviewPage struct {
+	Total      int    `json:"total"`
+	Limit      int    `json:"limit"`
+	HasMore    bool   `json:"hasMore"`
+	NextCursor string `json:"nextCursor,omitempty"`
+	PageReset  bool   `json:"pageReset"`
+}
+
+// Overview is the wire response for GET/POST /api/sveltos/overview.
 type Overview struct {
 	Context                string                           `json:"context"`
+	SessionGen             string                           `json:"sessionGen,omitempty"`
 	Installed              bool                             `json:"installed"`
-	Truncated              bool                             `json:"truncated"`
+	Scope                  DeliveryScope                    `json:"scope"`
+	Truncated              bool                             `json:"truncated,omitempty"`
 	RegistrationsTruncated bool                             `json:"registrationsTruncated,omitempty"`
 	Partial                bool                             `json:"partial,omitempty"`
 	DestinationsDisabled   bool                             `json:"destinationsDisabled,omitempty"`
-	TotalProfiles          int                              `json:"totalProfiles,omitempty"`
-	TotalRegistrations     int                              `json:"totalRegistrations,omitempty"`
 	Counts                 OverviewCounts                   `json:"counts"`
 	Profiles               []ProfileOverview                `json:"profiles,omitzero"`
+	ProfilesPage           *OverviewPage                    `json:"profilesPage,omitempty"`
 	Registrations          []RegistrationOverview           `json:"registrations,omitzero"`
+	RegistrationsPage      *OverviewPage                    `json:"registrationsPage,omitempty"`
 	Coverage               map[string]*resourceapi.Coverage `json:"coverage"`
 }
 
@@ -748,8 +761,12 @@ type ProfileDetailInput struct {
 	SveltosClusters     []*unstructured.Unstructured
 	CAPIClusters        []*unstructured.Unstructured
 	Relationships       *topology.Relationships
-	PinnedTarget        *TargetKey
-	Offset              int
+	SelectedTarget      *TargetKey
+	Cursor              string
+	CleanupCursor       string
+	AuthDigest          string
+	FilterHash          string
+	CursorKey           []byte
 	Limit               int
 	Query               string
 	StateFilter         TargetState
@@ -929,10 +946,44 @@ type CleanupRecord struct {
 	HubMatch             *HubMatch   `json:"hubMatch,omitempty"`
 }
 
+// TargetMembership classifies how a requested target relates to a profile.
+type TargetMembership string
+
+const (
+	MembershipActive         TargetMembership = "active"
+	MembershipCleanup        TargetMembership = "cleanup"
+	MembershipRemovalPreview TargetMembership = "removal_preview"
+	MembershipNotTargeted    TargetMembership = "not_targeted"
+	MembershipUnverified     TargetMembership = "unverified"
+)
+
+// TargetPage is the cursor-paginated targets envelope on ProfileDetail.
+type TargetPage struct {
+	Items      []TargetDetail `json:"items"`
+	Total      int            `json:"total"`
+	Limit      int            `json:"limit"`
+	HasMore    bool           `json:"hasMore"`
+	PageReset  bool           `json:"pageReset"`
+	NextCursor string         `json:"nextCursor,omitempty"`
+}
+
+// SelectedTarget is the complete target slot populated whenever ?target=<key>
+// is set on ProfileDetail or MCP diagnose(target=...), independent of list filters.
+type SelectedTarget struct {
+	Ref            ClusterRef                       `json:"ref"`
+	Membership     TargetMembership                 `json:"membership"`
+	Target         *TargetDetail                    `json:"target,omitempty"`
+	Cleanup        *CleanupRecord                   `json:"cleanup,omitempty"`
+	RemovalPreview *TargetDetail                    `json:"removalPreview,omitempty"`
+	Targeting      *TargetExplanation               `json:"targeting,omitempty"`
+	Coverage       map[string]*resourceapi.Coverage `json:"coverage,omitempty"`
+}
+
 // ProfileDetail is the wire response for GET /api/sveltos/profiles/{kind}/{namespace}/{name}.
 type ProfileDetail struct {
 	Context string `json:"context"`
 	ProfileOverview
+	StateCounts                DeliveryCounts                   `json:"stateCounts,omitempty"`
 	HasClusterPausedTarget     bool                             `json:"hasClusterPausedTarget,omitempty"`
 	HasNonRetriableFailure     bool                             `json:"hasNonRetriableFailure,omitempty"`
 	Annotations                map[string]string                `json:"annotations,omitempty"`
@@ -940,18 +991,15 @@ type ProfileDetail struct {
 	Relationships              *topology.Relationships          `json:"relationships,omitempty"`
 	SpecSummary                SpecSummary                      `json:"specSummary"`
 	EnvelopeTruncated          []string                         `json:"envelopeTruncated,omitempty"`
-	Targets                    []TargetDetail                   `json:"targets"`
-	TargetsTotal               int                              `json:"targetsTotal"`
-	Offset                     int                              `json:"offset"`
-	Limit                      int                              `json:"limit"`
-	NextOffset                 *int                             `json:"nextOffset,omitempty"`
-	HasMore                    bool                             `json:"hasMore"`
-	PinnedTarget               *TargetDetail                    `json:"pinnedTarget,omitempty"`
-	PinnedTargetMissing        bool                             `json:"pinnedTargetMissing,omitempty"`
+	Targets                    TargetPage                       `json:"targets"`
+	SelectedTarget             *SelectedTarget                  `json:"selectedTarget,omitempty"`
 	Cleanup                    []CleanupRecord                  `json:"cleanup"`
 	CleanupTotal               int                              `json:"cleanupTotal,omitempty"`
 	CleanupTruncated           bool                             `json:"cleanupTruncated,omitempty"`
-	PinnedCleanup              *CleanupRecord                   `json:"pinnedCleanup,omitempty"`
+	CleanupCursor              string                           `json:"cleanupCursor,omitempty"`
+	RemovalPreviews            []TargetDetail                   `json:"removalPreviews,omitempty"`
+	RemovalPreviewsTotal       int                              `json:"removalPreviewsTotal,omitempty"`
+	RemovalPreviewsTruncated   bool                             `json:"removalPreviewsTruncated,omitempty"`
 	PlanOverview               []PlanGroup                      `json:"planOverview,omitzero"`
 	PlanOverviewTotal          int                              `json:"planOverviewTotal,omitempty"`
 	PlanOverviewOmittedGroups  int                              `json:"planOverviewOmittedGroups,omitempty"`

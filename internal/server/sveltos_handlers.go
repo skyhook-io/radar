@@ -1,8 +1,13 @@
 package server
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -10,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -19,6 +25,7 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
@@ -27,43 +34,175 @@ import (
 )
 
 const (
-	maxOverviewTargetsParam   = 64
-	maxManagersTargetsParam   = 32
-	maxExplainTargetsParam    = sveltos.MaxExplainTargets
-	sveltosInvalidRequestCode = "invalid_request"
+	maxManagersTargetsParam         = 32
+	maxExplainTargetsParam          = sveltos.MaxExplainTargets
+	sveltosInvalidRequestCode       = "invalid_request"
+	sveltosTargetsLimitExceededCode = "targets_limit_exceeded"
 )
 
-// GET /api/sveltos/overview returns compact Sveltos profile delivery rows
-// (include=profiles, default), registered cluster rows with per-cluster
-// delivery rollups (include=registrations), and/or lightweight registered
-// cluster identities with optional kubeconfig Secret destination resolution
-// (include=destinations).
-//
-// Authorization across run modes:
-//   - Local (auth off, loopback): reads with Radar's kubeconfig identity;
-//     enforces --namespace-scope pin; honors RADAR_SVELTOS_DESTINATIONS_ENABLED
-//     and OwnSecretReadBlocked.
-//   - In-cluster auth / Radar Hub: enforces per-kind `list` SAR on
-//     clusterprofiles (cluster-scoped) and profiles (namespaced).
-//     sveltosclusters follows caller namespace visibility for
-//     include=registrations and keeps per-kind `list` SAR when
-//     include=destinations resolves kubeconfig Secret fingerprints.
-//     clustersummaries uses caller namespace visibility (skipped on
-//     include=destinations alone). Unscoped reads never disclose hidden
-//     namespace names.
-//   - Shared without auth (0.0.0.0): requireSameOrigin blocks cross-site
-//     browser reads; reads use Radar's own ServiceAccount access.
-//
-// Responses are bounded to 2 MiB before serialization (truncated: true with
-// exact pre-truncation counts); cached informers are read without the 25k raw
-// wire abort, and direct-read ErrResourceListTooLarge degrades into a coverage
-// gap rather than failing the overview.
+func (s *Server) sveltosCursorHMACKey() []byte {
+	s.sveltosCursorKeyOnce.Do(func() {
+		key := make([]byte, 32)
+		if _, err := rand.Read(key); err != nil {
+			sum := sha256.Sum256([]byte(time.Now().UTC().String()))
+			copy(key, sum[:])
+		}
+		s.sveltosCursorKey = key
+	})
+	return s.sveltosCursorKey
+}
+
+func sveltosSessionGen(conn *k8s.Connection) string {
+	if conn == nil {
+		return ""
+	}
+	gen := fmt.Sprintf("g%d", conn.ClientGeneration())
+	if id := conn.ID(); id != "" {
+		return id + ":" + gen
+	}
+	return gen
+}
+
+func sveltosCallerIdentityKey(r *http.Request) string {
+	if r == nil {
+		return "local"
+	}
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		return "local"
+	}
+	return pkgauth.IdentityCacheKey(user.Username, user.Groups)
+}
+
+func sveltosAuthDigest(identityKey string, conn *k8s.Connection, cov map[string]*resourceapi.Coverage) string {
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "id=%s\x00pin=%v:%s\x00", identityKey, k8s.ForceNamespaceScope, func() string {
+		if conn == nil {
+			return ""
+		}
+		return conn.NamespaceScopeTarget()
+	}())
+	keys := make([]string, 0, len(cov))
+	for k := range cov {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		b, _ := json.Marshal(cov[k])
+		_, _ = fmt.Fprintf(h, "%s=%s\x00", k, b)
+	}
+	sum := h.Sum(nil)
+	return hex.EncodeToString(sum[:8])
+}
+
+func sveltosShortDigest(parts ...string) string {
+	h := sha256.New()
+	for _, p := range parts {
+		_, _ = fmt.Fprintf(h, "%d:%s\x00", len(p), p)
+	}
+	sum := h.Sum(nil)
+	return hex.EncodeToString(sum[:8])
+}
+
+func (s *Server) sveltosAuthExpiresAt(r *http.Request, cov map[string]*resourceapi.Coverage) string {
+	if r == nil || s.permCache == nil {
+		return ""
+	}
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		return ""
+	}
+	// If any participating kind hit a permission-check failure, omit authExpiresAt
+	// to signal zero cross-request reuse.
+	for _, c := range cov {
+		if c == nil {
+			continue
+		}
+		for _, g := range c.Gaps {
+			if g.Code == readreason.UserPermissionCheckFailed {
+				return ""
+			}
+		}
+	}
+	perms := k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups)
+	if perms == nil || perms.ExpiresAt.IsZero() {
+		return ""
+	}
+	return perms.ExpiresAt.UTC().Format(time.RFC3339)
+}
+
+func (s *Server) writeSveltosTargetsLimitExceeded(w http.ResponseWriter, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusRequestEntityTooLarge)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"error":      msg,
+		"error_code": sveltosTargetsLimitExceededCode,
+		"maxTargets": sveltos.MaxPostTargets,
+		"maxBytes":   sveltos.MaxPostBodyBytes,
+	})
+}
+
+func readBoundedJSONBody(r *http.Request, maxBytes int64) ([]byte, bool, error) {
+	if r.Body == nil {
+		return nil, false, nil
+	}
+	limited := io.LimitReader(r.Body, maxBytes+1)
+	raw, err := io.ReadAll(limited)
+	if err != nil {
+		return nil, false, err
+	}
+	if int64(len(raw)) > maxBytes {
+		return nil, true, nil
+	}
+	return raw, false, nil
+}
+
+type sveltosOverviewPageParams struct {
+	Limit  int    `json:"limit,omitempty"`
+	Cursor string `json:"cursor,omitempty"`
+}
+
+type sveltosOverviewPostRequest struct {
+	Namespaces              []string                   `json:"namespaces,omitempty"`
+	Include                 []string                   `json:"include,omitempty"`
+	Targets                 []string                   `json:"targets"`
+	ProfilesPage            *sveltosOverviewPageParams `json:"profilesPage,omitempty"`
+	RegistrationsPage       *sveltosOverviewPageParams `json:"registrationsPage,omitempty"`
+	ExpectedProfile         string                     `json:"expectedProfile,omitempty"`
+	ExpectedUID             string                     `json:"expectedUid,omitempty"`
+	ExpectedResourceVersion string                     `json:"expectedResourceVersion,omitempty"`
+}
+
+type sveltosOverviewRequestParams struct {
+	Requested            []string
+	IncludeProfiles      bool
+	IncludeRegistrations bool
+	IncludeDestinations  bool
+	FilterTargets        map[sveltos.TargetKey]bool
+	FilterHash           string
+	ProfilesLimit        int
+	ProfilesCursor       string
+	RegistrationsLimit   int
+	RegistrationsCursor  string
+	ExpectedProfile      *sveltosOverviewExpectedProfile
+}
+
+// GET /api/sveltos/overview returns unscoped display-only Sveltos profile
+// delivery rows (include=profiles, default), registered cluster rows with
+// per-cluster delivery rollups (include=registrations), and/or lightweight
+// registered cluster identities with optional kubeconfig Secret destination
+// resolution (include=destinations). Scoped target filtering uses POST
+// /api/sveltos/overview.
 func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnectedOrSyncing(w, r) {
 		return
 	}
 
 	q := r.URL.Query()
+	if _, hasTargets := q["targets"]; hasTargets {
+		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, "targets filtering requires POST /api/sveltos/overview")
+		return
+	}
 	requested, err := parseSveltosNamespaces(q)
 	if err != nil {
 		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
@@ -74,16 +213,168 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
 		return
 	}
-	filterTargets, err := parseSveltosTargetsFilter(q)
-	if err != nil {
-		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
-		return
-	}
 	expectedProfile, err := parseSveltosOverviewExpectedProfile(q)
 	if err != nil {
 		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
 		return
 	}
+	var profLimit int
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		v, err := strconv.Atoi(rawLimit)
+		if err != nil || v < 1 || v > sveltos.MaxOverviewPageLimit {
+			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("limit must be between 1 and %d", sveltos.MaxOverviewPageLimit))
+			return
+		}
+		profLimit = v
+	}
+	profCursor := strings.TrimSpace(q.Get("cursor"))
+
+	s.serveSveltosOverview(w, r, sveltosOverviewRequestParams{
+		Requested:            requested,
+		IncludeProfiles:      includeProfiles,
+		IncludeRegistrations: includeRegistrations,
+		IncludeDestinations:  includeDestinations,
+		FilterHash:           overviewFilterHash(requested, includeProfiles, includeRegistrations, includeDestinations, nil),
+		ProfilesLimit:        profLimit,
+		ProfilesCursor:       profCursor,
+		ExpectedProfile:      expectedProfile,
+	})
+}
+
+// POST /api/sveltos/overview serves display-only profile and registration rows
+// with optional target scoping (up to 2,048 target keys, 512 KiB request cap)
+// and revision-bound display paging.
+func (s *Server) handleSveltosOverviewPost(w http.ResponseWriter, r *http.Request) {
+	if !s.requireConnectedOrSyncing(w, r) {
+		return
+	}
+
+	raw, tooLarge, err := readBoundedJSONBody(r, sveltos.MaxPostBodyBytes)
+	if err != nil {
+		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, "failed to read request body")
+		return
+	}
+	if tooLarge {
+		s.writeSveltosTargetsLimitExceeded(w, fmt.Sprintf("request body exceeds maximum of %d bytes", sveltos.MaxPostBodyBytes))
+		return
+	}
+
+	var req sveltosOverviewPostRequest
+	if len(strings.TrimSpace(string(raw))) > 0 {
+		dec := json.NewDecoder(strings.NewReader(string(raw)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("invalid JSON body: %v", err))
+			return
+		}
+	}
+
+	var requested []string
+	if len(req.Namespaces) > 0 {
+		for _, ns := range req.Namespaces {
+			ns = strings.TrimSpace(ns)
+			if errs := validation.IsDNS1123Label(ns); len(errs) > 0 {
+				s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("invalid namespace %q", ns))
+				return
+			}
+			requested = append(requested, ns)
+		}
+	}
+
+	includeProfiles, includeRegistrations, includeDestinations, err := parseSveltosOverviewIncludeSlice(req.Include)
+	if err != nil {
+		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
+		return
+	}
+
+	var filterTargets map[sveltos.TargetKey]bool
+	if req.Targets != nil {
+		if len(req.Targets) == 0 {
+			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, "targets must not be empty")
+			return
+		}
+		if len(req.Targets) > sveltos.MaxPostTargets {
+			s.writeSveltosTargetsLimitExceeded(w, fmt.Sprintf("targets exceeds maximum of %d entries", sveltos.MaxPostTargets))
+			return
+		}
+		filterTargets = make(map[sveltos.TargetKey]bool, len(req.Targets))
+		for _, rawTarget := range req.Targets {
+			tk, err := sveltos.ParseTargetKey(rawTarget)
+			if err != nil {
+				s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("invalid targets entry %q: %v", rawTarget, err))
+				return
+			}
+			filterTargets[tk] = true
+		}
+	}
+
+	var profLimit, regLimit int
+	var profCursor, regCursor string
+	if req.ProfilesPage != nil {
+		if req.ProfilesPage.Limit < 0 || req.ProfilesPage.Limit > sveltos.MaxOverviewPageLimit {
+			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("profilesPage.limit must be between 1 and %d", sveltos.MaxOverviewPageLimit))
+			return
+		}
+		profLimit = req.ProfilesPage.Limit
+		profCursor = strings.TrimSpace(req.ProfilesPage.Cursor)
+	}
+	if req.RegistrationsPage != nil {
+		if req.RegistrationsPage.Limit < 0 || req.RegistrationsPage.Limit > sveltos.MaxOverviewPageLimit {
+			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("registrationsPage.limit must be between 1 and %d", sveltos.MaxOverviewPageLimit))
+			return
+		}
+		regLimit = req.RegistrationsPage.Limit
+		regCursor = strings.TrimSpace(req.RegistrationsPage.Cursor)
+	}
+
+	expectedProfile, err := parseSveltosExpectedProfileFields(req.ExpectedProfile, req.ExpectedUID, req.ExpectedResourceVersion)
+	if err != nil {
+		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
+		return
+	}
+
+	s.serveSveltosOverview(w, r, sveltosOverviewRequestParams{
+		Requested:            requested,
+		IncludeProfiles:      includeProfiles,
+		IncludeRegistrations: includeRegistrations,
+		IncludeDestinations:  includeDestinations,
+		FilterTargets:        filterTargets,
+		FilterHash:           overviewFilterHash(requested, includeProfiles, includeRegistrations, includeDestinations, filterTargets),
+		ProfilesLimit:        profLimit,
+		ProfilesCursor:       profCursor,
+		RegistrationsLimit:   regLimit,
+		RegistrationsCursor:  regCursor,
+		ExpectedProfile:      expectedProfile,
+	})
+}
+
+func overviewFilterHash(requested []string, incProf, incReg, incDest bool, filterTargets map[sveltos.TargetKey]bool) string {
+	parts := []string{
+		fmt.Sprintf("inc=%v,%v,%v", incProf, incReg, incDest),
+	}
+	if len(requested) > 0 {
+		ns := slices.Clone(requested)
+		slices.Sort(ns)
+		parts = append(parts, "ns="+strings.Join(ns, ","))
+	}
+	if len(filterTargets) > 0 {
+		tks := make([]string, 0, len(filterTargets))
+		for k := range filterTargets {
+			tks = append(tks, sveltos.TargetKeyAPIString(k))
+		}
+		slices.Sort(tks)
+		parts = append(parts, "targets="+strings.Join(tks, ","))
+	}
+	return sveltosShortDigest(parts...)
+}
+
+func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, params sveltosOverviewRequestParams) {
+	requested := params.Requested
+	includeProfiles := params.IncludeProfiles
+	includeRegistrations := params.IncludeRegistrations
+	includeDestinations := params.IncludeDestinations
+	filterTargets := params.FilterTargets
+	expectedProfile := params.ExpectedProfile
 
 	conn := k8s.BoundOrCurrent(r.Context())
 	started := readCache(conn)
@@ -262,8 +553,15 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	sessionGen := sveltosSessionGen(conn)
+	authDigest := sveltosAuthDigest(sveltosCallerIdentityKey(r), conn, coverage)
+
 	overview, buildErr := sveltos.BuildOverview(sveltos.OverviewInput{
 		Context:                      conn.ContextName(),
+		SessionGen:                   sessionGen,
+		AuthDigest:                   authDigest,
+		FilterHash:                   params.FilterHash,
+		CursorKey:                    s.sveltosCursorHMACKey(),
 		Installed:                    installed,
 		ClusterProfiles:              cpRead.Items,
 		Profiles:                     pRead.Items,
@@ -283,6 +581,10 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		DestinationsDisabled:         s.noSveltosDestinations,
 		Destinations:                 destinations,
 		FilterTargets:                filterTargets,
+		ProfilesLimit:                params.ProfilesLimit,
+		ProfilesCursor:               params.ProfilesCursor,
+		RegistrationsLimit:           params.RegistrationsLimit,
+		RegistrationsCursor:          params.RegistrationsCursor,
 		RegistrationNamespaceAllowed: regNamespaceAllowed,
 		Coverage:                     coverage,
 		ByteBudget:                   sveltosOverviewByteBudget,
@@ -293,6 +595,10 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if buildErr != nil {
+		if errors.Is(buildErr, sveltos.ErrInvalidCursor) {
+			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, "invalid pagination cursor")
+			return
+		}
 		if errors.Is(buildErr, sveltos.ErrDetailTooLarge) {
 			s.writeReadFailure(w, "sveltos", readFailuref(readreason.ListTooLarge, "Sveltos overview exceeds the response size budget"), nil)
 			return
@@ -302,6 +608,229 @@ func (s *Server) handleSveltosOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeJSON(w, overview)
+}
+
+type sveltosJoinInventoryPostRequest struct {
+	Namespaces      []string `json:"namespaces,omitempty"`
+	Targets         []string `json:"targets"`
+	MembershipKinds []string `json:"membershipKinds,omitempty"`
+	Limit           int      `json:"limit,omitempty"`
+	Cursor          string   `json:"cursor,omitempty"`
+}
+
+// POST /api/sveltos/join-inventory returns the deterministic, cursor-bound
+// profile↔target membership relation independent of applied-evidence grants.
+func (s *Server) handleSveltosJoinInventory(w http.ResponseWriter, r *http.Request) {
+	if !s.requireConnectedOrSyncing(w, r) {
+		return
+	}
+
+	raw, tooLarge, err := readBoundedJSONBody(r, sveltos.MaxPostBodyBytes)
+	if err != nil {
+		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, "failed to read request body")
+		return
+	}
+	if tooLarge {
+		s.writeSveltosTargetsLimitExceeded(w, fmt.Sprintf("request body exceeds maximum of %d bytes", sveltos.MaxPostBodyBytes))
+		return
+	}
+
+	var req sveltosJoinInventoryPostRequest
+	if len(strings.TrimSpace(string(raw))) > 0 {
+		dec := json.NewDecoder(strings.NewReader(string(raw)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("invalid JSON body: %v", err))
+			return
+		}
+	}
+
+	var requested []string
+	if len(req.Namespaces) > 0 {
+		for _, ns := range req.Namespaces {
+			ns = strings.TrimSpace(ns)
+			if errs := validation.IsDNS1123Label(ns); len(errs) > 0 {
+				s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("invalid namespace %q", ns))
+				return
+			}
+			requested = append(requested, ns)
+		}
+	}
+
+	var filterTargets map[sveltos.TargetKey]bool
+	if req.Targets != nil {
+		if len(req.Targets) == 0 {
+			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, "targets must not be empty")
+			return
+		}
+		if len(req.Targets) > sveltos.MaxPostTargets {
+			s.writeSveltosTargetsLimitExceeded(w, fmt.Sprintf("targets exceeds maximum of %d entries", sveltos.MaxPostTargets))
+			return
+		}
+		filterTargets = make(map[sveltos.TargetKey]bool, len(req.Targets))
+		for _, rawTarget := range req.Targets {
+			tk, err := sveltos.ParseTargetKey(rawTarget)
+			if err != nil {
+				s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("invalid targets entry %q: %v", rawTarget, err))
+				return
+			}
+			filterTargets[tk] = true
+		}
+	}
+
+	var membershipKinds []sveltos.JoinMembership
+	if len(req.MembershipKinds) == 0 {
+		membershipKinds = []sveltos.JoinMembership{sveltos.JoinMembershipActive}
+	} else {
+		for _, rawKind := range req.MembershipKinds {
+			switch sveltos.JoinMembership(strings.TrimSpace(rawKind)) {
+			case sveltos.JoinMembershipActive:
+				membershipKinds = append(membershipKinds, sveltos.JoinMembershipActive)
+			case sveltos.JoinMembershipCleanup:
+				membershipKinds = append(membershipKinds, sveltos.JoinMembershipCleanup)
+			case sveltos.JoinMembershipRemovalPreview:
+				membershipKinds = append(membershipKinds, sveltos.JoinMembershipRemovalPreview)
+			default:
+				s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("unknown membershipKind %q", rawKind))
+				return
+			}
+		}
+	}
+
+	if req.Limit < 0 || req.Limit > sveltos.MaxJoinInventoryLimit {
+		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("limit must be between 1 and %d", sveltos.MaxJoinInventoryLimit))
+		return
+	}
+
+	conn := k8s.BoundOrCurrent(r.Context())
+	started := readCache(conn)
+	startedDynamic := conn.DynamicResourceCache()
+	if started == nil {
+		s.writeNotConnected(w)
+		return
+	}
+
+	pinSpecs := []sveltosKindSpec{sveltosKindProfiles, sveltosKindClusterSummaries, sveltosKindSveltosClusterRegistrations}
+	pinFail := s.checkExplicitOutsidePin(r, conn, requested, pinSpecs, false)
+	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
+		return
+	}
+	if pinFail != nil {
+		s.writeReadFailure(w, "sveltos", pinFail, nil)
+		return
+	}
+
+	var cpRead, pRead, sumRead, scRead, capiRead sveltosKindRead
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		cpRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindClusterProfiles, nil)
+	})
+	wg.Go(func() {
+		pRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindProfiles, requested)
+	})
+	wg.Go(func() {
+		sumRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindClusterSummaries, requested)
+	})
+	wg.Go(func() {
+		scRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindSveltosClusterRegistrations, requested)
+	})
+	wg.Go(func() {
+		capiRead = s.readSveltosKind(r, conn, started, startedDynamic, sveltosKindCAPIClusters, requested)
+	})
+	wg.Wait()
+
+	if cpRead.Changed || pRead.Changed || sumRead.Changed || scRead.Changed || capiRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
+		return
+	}
+
+	coverage := map[string]*resourceapi.Coverage{}
+	if cpRead.Coverage != nil {
+		coverage[sveltosKindClusterProfiles.Key] = cpRead.Coverage
+	}
+	if pRead.Coverage != nil {
+		coverage[sveltosKindProfiles.Key] = pRead.Coverage
+	}
+	if sumRead.Coverage != nil {
+		coverage[sveltosKindClusterSummaries.Key] = sumRead.Coverage
+	}
+	if scRead.Coverage != nil {
+		coverage[sveltosKindSveltosClusters.Key] = scRead.Coverage
+	}
+	if capiRead.Coverage != nil && (capiRead.Coverage.Status != resourceapi.CoverageComplete || len(capiRead.Items) > 0) {
+		coverage[sveltosKindCAPIClusters.Key] = capiRead.Coverage
+	}
+
+	// Build a deterministic inputDigest over requested namespaces, targets, and membershipKinds.
+	var inputParts []string
+	if len(requested) > 0 {
+		ns := slices.Clone(requested)
+		slices.Sort(ns)
+		inputParts = append(inputParts, "ns="+strings.Join(ns, ","))
+	}
+	if len(filterTargets) > 0 {
+		tks := make([]string, 0, len(filterTargets))
+		for k := range filterTargets {
+			tks = append(tks, sveltos.TargetKeyAPIString(k))
+		}
+		slices.Sort(tks)
+		inputParts = append(inputParts, "targets="+strings.Join(tks, ","))
+	}
+	mkStrings := make([]string, len(membershipKinds))
+	for i, k := range membershipKinds {
+		mkStrings[i] = string(k)
+	}
+	slices.Sort(mkStrings)
+	inputParts = append(inputParts, "kinds="+strings.Join(slices.Compact(mkStrings), ","))
+
+	sessionGen := sveltosSessionGen(conn)
+	authDigest := sveltosAuthDigest(sveltosCallerIdentityKey(r), conn, coverage)
+	authExpiresAt := s.sveltosAuthExpiresAt(r, coverage)
+
+	inv, buildErr := sveltos.BuildJoinInventory(sveltos.JoinInventoryInput{
+		Context:             conn.ContextName(),
+		SessionGen:          sessionGen,
+		SnapshotGen:         sessionGen,
+		AuthDigest:          authDigest,
+		AuthExpiresAt:       authExpiresAt,
+		InputDigest:         sveltosShortDigest(inputParts...),
+		Cursor:              strings.TrimSpace(req.Cursor),
+		CursorKey:           s.sveltosCursorHMACKey(),
+		Limit:               req.Limit,
+		ByteBudget:          sveltos.MaxJoinInventoryPageBytes,
+		ClusterProfiles:     cpRead.Items,
+		Profiles:            pRead.Items,
+		Summaries:           sumRead.Items,
+		SveltosClusters:     scRead.Items,
+		CAPIClusters:        capiRead.Items,
+		ClusterProfilesRead: cpRead.ScopeRead,
+		ProfilesRead:        pRead.ScopeRead,
+		SummariesRead:       sumRead.ScopeRead,
+		SveltosClustersRead: scRead.ScopeRead,
+		CAPIClustersRead:    capiRead.ScopeRead,
+		FilterTargets:       filterTargets,
+		MembershipKinds:     membershipKinds,
+		Coverage:            coverage,
+	})
+	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
+		return
+	}
+	if buildErr != nil {
+		if errors.Is(buildErr, sveltos.ErrInvalidCursor) {
+			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, "invalid pagination cursor")
+			return
+		}
+		if errors.Is(buildErr, sveltos.ErrDetailTooLarge) {
+			s.writeReadFailure(w, "sveltos", readFailuref(readreason.ListTooLarge, "Sveltos join-inventory page exceeds response size budget"), nil)
+			return
+		}
+		log.Printf("[sveltos] Failed to build join-inventory: %v", buildErr)
+		s.writeError(w, http.StatusInternalServerError, "Failed to build Sveltos join-inventory")
+		return
+	}
+	s.writeJSON(w, inv)
 }
 
 // GET /api/sveltos/profiles/{kind}/{namespace}/{name} returns single-profile
@@ -345,24 +874,21 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
 		return
 	}
-	var pinnedTarget *sveltos.TargetKey
+	if _, hasOffset := q["offset"]; hasOffset {
+		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, "offset pagination has been replaced by cursor")
+		return
+	}
+	var selectedTarget *sveltos.TargetKey
 	if rawTarget := strings.TrimSpace(q.Get("target")); rawTarget != "" {
 		tk, err := parseSveltosTargetKey(rawTarget)
 		if err != nil {
 			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("invalid target: %v", err))
 			return
 		}
-		pinnedTarget = &tk
+		selectedTarget = &tk
 	}
-	offset := 0
-	if rawOffset := strings.TrimSpace(q.Get("offset")); rawOffset != "" {
-		v, err := strconv.Atoi(rawOffset)
-		if err != nil || v < 0 {
-			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, "offset must be a non-negative integer")
-			return
-		}
-		offset = v
-	}
+	cursor := strings.TrimSpace(q.Get("cursor"))
+	cleanupCursor := strings.TrimSpace(q.Get("cleanupCursor"))
 	limit := sveltos.DefaultTargetsLimit
 	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
 		v, err := strconv.Atoi(rawLimit)
@@ -478,8 +1004,15 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 
 	setTypeMeta(obj)
 	var rels *topology.Relationships
-	if !(includeExplainCandidates && !includeEvidence && !includePlanOverview && len(explainTargets) == 0 && pinnedTarget == nil && stateFilter == "" && offset == 0) {
+	if !(includeExplainCandidates && !includeEvidence && !includePlanOverview && len(explainTargets) == 0 && selectedTarget == nil && stateFilter == "" && cursor == "") {
 		rels = s.relationshipsFor(r, obj)
+	}
+
+	var nsHash string
+	if len(requestedNS) > 0 {
+		nsCopy := slices.Clone(requestedNS)
+		slices.Sort(nsCopy)
+		nsHash = strings.Join(nsCopy, ",")
 	}
 
 	detail, changed, err := ReadSveltosProfileDetailWithOptions(
@@ -490,7 +1023,7 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		startedDynamic,
 		obj,
 		rels,
-		pinnedTarget,
+		selectedTarget,
 		limit,
 		resourceapi.RESTSetLimit,
 		nil,
@@ -500,7 +1033,11 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 			IncludePlanOverview:      includePlanOverview,
 			IncludeExplainCandidates: includeExplainCandidates,
 			ExplainTargets:           explainTargets,
-			Offset:                   offset,
+			Cursor:                   cursor,
+			CleanupCursor:            cleanupCursor,
+			AuthDigest:               sveltosCallerIdentityKey(r),
+			FilterHash:               nsHash,
+			CursorKey:                s.sveltosCursorHMACKey(),
 			Query:                    q.Get("q"),
 			StateFilter:              stateFilter,
 		},
@@ -510,6 +1047,10 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if err != nil {
+		if errors.Is(err, sveltos.ErrInvalidCursor) {
+			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, "invalid pagination cursor")
+			return
+		}
 		if errors.Is(err, sveltos.ErrDetailTooLarge) {
 			s.writeReadFailure(w, kindPlural, readFailuref(readreason.ListTooLarge, "Sveltos profile detail exceeds the response size budget; reduce limit or narrow filters"), nil)
 			return
@@ -950,12 +1491,11 @@ func parseSveltosNamespaces(q url.Values) ([]string, error) {
 	return namespaces, nil
 }
 
-func parseSveltosOverviewInclude(raw string) (profiles, registrations, destinations bool, err error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+func parseSveltosOverviewIncludeSlice(tokens []string) (profiles, registrations, destinations bool, err error) {
+	if len(tokens) == 0 {
 		return true, false, false, nil
 	}
-	for _, part := range strings.Split(trimmed, ",") {
+	for _, part := range tokens {
 		tok := strings.TrimSpace(part)
 		switch tok {
 		case "profiles":
@@ -969,6 +1509,14 @@ func parseSveltosOverviewInclude(raw string) (profiles, registrations, destinati
 		}
 	}
 	return profiles, registrations, destinations, nil
+}
+
+func parseSveltosOverviewInclude(raw string) (profiles, registrations, destinations bool, err error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return true, false, false, nil
+	}
+	return parseSveltosOverviewIncludeSlice(strings.Split(trimmed, ","))
 }
 
 func parseSveltosProfileInclude(raw string) (evidence, planOverview, explainCandidates bool, err error) {
@@ -1040,63 +1588,8 @@ func parseSveltosExplainParam(q url.Values) ([]sveltos.TargetKey, error) {
 	return out, nil
 }
 
-func parseSveltosTargetsFilter(q url.Values) (map[sveltos.TargetKey]bool, error) {
-	rawVals, present := q["targets"]
-	if !present {
-		return nil, nil
-	}
-	out := make(map[sveltos.TargetKey]bool)
-	count := 0
-	for _, raw := range rawVals {
-		if strings.TrimSpace(raw) == "" {
-			return nil, errors.New("targets must not be empty")
-		}
-		parts := strings.Split(raw, ",")
-		for _, p := range parts {
-			count++
-			if count > maxOverviewTargetsParam {
-				return nil, fmt.Errorf("targets exceeds maximum of %d entries", maxOverviewTargetsParam)
-			}
-			tk, err := parseSveltosTargetKey(p)
-			if err != nil {
-				return nil, fmt.Errorf("invalid targets entry %q: %v", p, err)
-			}
-			out[tk] = true
-		}
-	}
-	if len(out) == 0 {
-		return nil, errors.New("targets must not be empty")
-	}
-	return out, nil
-}
-
 func parseSveltosTargetKey(raw string) (sveltos.TargetKey, error) {
-	parts := strings.Split(strings.TrimSpace(raw), "/")
-	if len(parts) != 3 {
-		return sveltos.TargetKey{}, fmt.Errorf("expected <sveltos|capi>/<namespace>/<name>")
-	}
-	var group, kind string
-	switch strings.ToLower(parts[0]) {
-	case "sveltos":
-		group, kind = sveltos.ClusterGroup, "SveltosCluster"
-	case "capi":
-		group, kind = sveltos.CAPIGroup, "Cluster"
-	default:
-		return sveltos.TargetKey{}, fmt.Errorf("unknown cluster type %q", parts[0])
-	}
-	ns, name := parts[1], parts[2]
-	if len(validation.IsDNS1123Label(ns)) > 0 {
-		return sveltos.TargetKey{}, fmt.Errorf("invalid target namespace %q", ns)
-	}
-	if name == "" || len(validation.IsDNS1123Subdomain(name)) > 0 {
-		return sveltos.TargetKey{}, fmt.Errorf("invalid target name %q", name)
-	}
-	return sveltos.TargetKey{
-		Group:     group,
-		Kind:      kind,
-		Namespace: ns,
-		Name:      name,
-	}, nil
+	return sveltos.ParseTargetKey(raw)
 }
 
 func parseSveltosProfilePath(rawKind, rawNS, rawName string) (kindPlural, namespace, name string, err error) {
@@ -1240,9 +1733,13 @@ type sveltosOverviewExpectedProfile struct {
 }
 
 func parseSveltosOverviewExpectedProfile(q url.Values) (*sveltosOverviewExpectedProfile, error) {
-	rawProfile := strings.TrimSpace(q.Get("expectedProfile"))
-	expectedUID := strings.TrimSpace(q.Get("expectedUid"))
-	expectedRV := strings.TrimSpace(q.Get("expectedResourceVersion"))
+	return parseSveltosExpectedProfileFields(q.Get("expectedProfile"), q.Get("expectedUid"), q.Get("expectedResourceVersion"))
+}
+
+func parseSveltosExpectedProfileFields(rawProfile, expectedUID, expectedRV string) (*sveltosOverviewExpectedProfile, error) {
+	rawProfile = strings.TrimSpace(rawProfile)
+	expectedUID = strings.TrimSpace(expectedUID)
+	expectedRV = strings.TrimSpace(expectedRV)
 	if rawProfile == "" && expectedUID == "" && expectedRV == "" {
 		return nil, nil
 	}

@@ -16,6 +16,7 @@ import (
 // the selected target keys (matched targets plus any unmatched cleanup records
 // for those keys). Returns ok=false when the profile neither targets nor cleans
 // up any key in allowed.
+// Kept exported until Radar Hub migrates to POST /api/sveltos/overview DeliveryRollup.
 func ProjectProfileForTargets(d Delivery, allowed map[TargetKey]bool) (ScopedProfileView, []TargetSummary, bool) {
 	if len(allowed) == 0 {
 		return ScopedProfileView{}, nil, false
@@ -105,8 +106,6 @@ func ProjectProfileForTargets(d Delivery, allowed map[TargetKey]bool) (ScopedPro
 		}
 	}
 
-	// Derive worst state, attention, and lastApplied strictly from matched rows
-	// so former cleanup summaries never report as current delivery or attention.
 	var worst TargetState
 	var attention int
 	var lastApplied string
@@ -159,20 +158,23 @@ func compareFormerCleanupPreference(a, b CleanupRecord) int {
 	)
 }
 
-// BuildOverview builds compact profile board rows, registration rows, and
-// pre-truncation totals for GET /api/sveltos/overview. When in.ByteBudget > 0,
-// profiles and registrations are packed in worst-first order within the budget
-// (accounting for the trailing newline added by HTTP JSON encoders), Truncated
-// is set if any items are omitted, and ErrDetailTooLarge is returned if even
-// the envelope alone exceeds the budget.
+// BuildOverview builds display-only profile board rows, registration rows,
+// pre-truncation totals, and revision-bound display pages for GET/POST
+// /api/sveltos/overview.
 func BuildOverview(in OverviewInput) (Overview, error) {
 	coverage := in.Coverage
 	if coverage == nil {
 		coverage = map[string]*resourceapi.Coverage{}
 	}
+	scope := DeliveryScopeAll
+	if len(in.FilterTargets) > 0 {
+		scope = DeliveryScopeSelectedTargets
+	}
 	out := Overview{
 		Context:              in.Context,
+		SessionGen:           in.SessionGen,
 		Installed:            in.Installed,
+		Scope:                scope,
 		DestinationsDisabled: in.DestinationsDisabled,
 		Coverage:             coverage,
 	}
@@ -185,7 +187,14 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		} else {
 			regs = indexRegistrations(in.SveltosClusters, in.CAPIClusters)
 		}
-		evaluated = evaluateProfiles(in.ClusterProfiles, in.Profiles, in.Summaries, in.Reports, in.SummariesRead, regs, in.Redact)
+		idx := &EvidenceIndex{
+			SummariesByOwner: indexSummaries(in.Summaries),
+			Registrations:    regs,
+		}
+		if len(in.Reports) > 0 {
+			idx.ReportsByOwner = indexReports(in.Reports)
+		}
+		evaluated = evaluateProfilesIndexed(in.ClusterProfiles, in.Profiles, idx, in.SummariesRead, in.Redact)
 	}
 
 	var allProfiles []ProfileOverview
@@ -193,31 +202,15 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		allProfiles = []ProfileOverview{}
 		for _, ep := range evaluated {
 			p, d := ep.profile, ep.delivery
-
-			var scoped *ScopedProfileView
-			var projected []TargetSummary
-			var projectionPartial bool
-			if len(in.FilterTargets) > 0 {
-				sv, pts, matched := ProjectProfileForTargets(d, in.FilterTargets)
-				uncovered := hasUncoveredFilterTarget(p, in.FilterTargets, in.SummariesRead)
-				if !matched && !uncovered {
-					continue
-				}
-				if matched {
-					scoped = &sv
-					projected = pts
-				}
-				if uncovered {
-					projectionPartial = true
-				}
+			rollup, profileCtx, matched := BuildProfileDeliveryRollup(p, d, in.FilterTargets, in.SummariesRead)
+			if !matched {
+				continue
 			}
 
-			po := buildProfileOverview(p, d)
-			if projectionPartial {
+			po := buildProfileOverview(p, d, rollup, profileCtx)
+			if rollup.CoverageStatus == RollupCoveragePartial {
 				po.Partial = true
 			}
-			po.ProjectedTargets = projected
-			po.Scoped = scoped
 			allProfiles = append(allProfiles, po)
 
 			if po.Kind == "ClusterProfile" {
@@ -225,7 +218,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 			} else {
 				out.Counts.Profiles++
 			}
-			if po.Counts.Attention > 0 {
+			if po.Delivery.Counts.Failed > 0 || po.Delivery.Counts.WouldConflict > 0 {
 				out.Counts.AttentionProfiles++
 			}
 			if po.Partial {
@@ -234,17 +227,18 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		}
 
 		slices.SortFunc(allProfiles, compareProfileOverview)
-		out.TotalProfiles = len(allProfiles)
 	}
 
 	var allRegs []RegistrationOverview
-	if in.IncludeRegistrations || in.IncludeDestinations {
+	includeRegs := in.IncludeRegistrations || in.IncludeDestinations
+	if includeRegs {
 		allRegs = buildRegistrationRows(ClusterRowsInput{
 			ClusterProfiles:              in.ClusterProfiles,
 			Profiles:                     in.Profiles,
 			Summaries:                    in.Summaries,
 			Reports:                      in.Reports,
 			SveltosClusters:              in.SveltosClusters,
+			CAPIClusters:                 in.CAPIClusters,
 			ClusterProfilesRead:          in.ClusterProfilesRead,
 			ProfilesRead:                 in.ProfilesRead,
 			SummariesRead:                in.SummariesRead,
@@ -255,8 +249,6 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 			Redact:                       in.Redact,
 		}, evaluated, in.IncludeRegistrations)
 		if len(in.FilterTargets) > 0 && in.IncludeRegistrations {
-			// Filter before packing: otherwise unrelated registrations can use
-			// the byte budget and push a requested target out of the response.
 			allowed := make(map[TargetKey]bool, len(in.FilterTargets))
 			for k := range in.FilterTargets {
 				allowed[normalizeTargetKey(k)] = true
@@ -269,7 +261,6 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 			}
 			allRegs = kept
 		}
-		out.TotalRegistrations = len(allRegs)
 		out.Counts.Registrations = len(allRegs)
 		for _, r := range allRegs {
 			if r.Partial {
@@ -286,13 +277,75 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		}
 	}
 
+	// Resolve display-page start/limit/reset for profiles and registrations.
+	profStart, profLimit, profOrderHash, profReset, err := resolveOverviewPage(
+		"profiles",
+		in.ProfilesCursor,
+		in.ProfilesLimit,
+		in.ByteBudget > 0,
+		in.SessionGen,
+		in.AuthDigest,
+		in.FilterHash,
+		in.CursorKey,
+		profileOrderKeys(allProfiles),
+	)
+	if err != nil {
+		return Overview{}, err
+	}
+	regStart, regLimit, regOrderHash, regReset, err := resolveOverviewPage(
+		"registrations",
+		in.RegistrationsCursor,
+		in.RegistrationsLimit,
+		in.ByteBudget > 0,
+		in.SessionGen,
+		in.AuthDigest,
+		in.FilterHash,
+		in.CursorKey,
+		registrationOrderKeys(allRegs),
+	)
+	if err != nil {
+		return Overview{}, err
+	}
+
+	var profSlice []ProfileOverview
+	if in.IncludeProfiles {
+		profSlice = allProfiles[profStart:min(profStart+profLimit, len(allProfiles))]
+	}
+	var regSlice []RegistrationOverview
+	if includeRegs {
+		regSlice = allRegs[regStart:min(regStart+regLimit, len(allRegs))]
+	}
+
 	if in.ByteBudget <= 0 {
-		out.Profiles = allProfiles
-		out.Registrations = allRegs
+		out.Profiles = profSlice
+		out.Registrations = regSlice
+		finalizeOverviewPages(&out, in, len(allProfiles), profStart, profLimit, profOrderHash, profReset, len(allRegs), regStart, regLimit, regOrderHash, regReset, includeRegs)
 		return out, nil
 	}
 
-	packOverview(&out, allProfiles, allRegs, in.IncludeProfiles, in.IncludeRegistrations || in.IncludeDestinations, in.ByteBudget)
+	// Reserve worst-case page envelopes before packing slices into ByteBudget.
+	if in.IncludeProfiles {
+		out.ProfilesPage = &OverviewPage{
+			Total:      len(allProfiles),
+			Limit:      profLimit,
+			HasMore:    true,
+			PageReset:  profReset,
+			NextCursor: EncodeOverviewPageCursor(OverviewPageCursor{Section: "profiles", SessionGen: in.SessionGen, FilterHash: in.FilterHash, AuthDigest: in.AuthDigest, OrderHash: profOrderHash, NextIndex: len(allProfiles)}, in.CursorKey),
+		}
+	}
+	if includeRegs {
+		out.RegistrationsPage = &OverviewPage{
+			Total:      len(allRegs),
+			Limit:      regLimit,
+			HasMore:    true,
+			PageReset:  regReset,
+			NextCursor: EncodeOverviewPageCursor(OverviewPageCursor{Section: "registrations", SessionGen: in.SessionGen, FilterHash: in.FilterHash, AuthDigest: in.AuthDigest, OrderHash: regOrderHash, NextIndex: len(allRegs)}, in.CursorKey),
+		}
+	}
+
+	packOverview(&out, profSlice, regSlice, in.IncludeProfiles, includeRegs, in.ByteBudget)
+	finalizeOverviewPages(&out, in, len(allProfiles), profStart, profLimit, profOrderHash, profReset, len(allRegs), regStart, regLimit, regOrderHash, regReset, includeRegs)
+
 	wire, err := json.Marshal(out)
 	if err != nil {
 		return Overview{}, err
@@ -303,7 +356,118 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 	return out, nil
 }
 
-func buildProfileOverview(profile *unstructured.Unstructured, d Delivery) ProfileOverview {
+func resolveOverviewPage(
+	section, cursor string,
+	reqLimit int,
+	bounded bool,
+	sessionGen, authDigest, filterHash string,
+	cursorKey []byte,
+	orderKeys []string,
+) (start, limit int, orderHash string, pageReset bool, err error) {
+	orderHash = shortDigestHex(orderKeys...)
+	total := len(orderKeys)
+	switch {
+	case reqLimit > 0:
+		limit = min(reqLimit, MaxOverviewPageLimit)
+	case !bounded && cursor == "":
+		limit = max(DefaultOverviewPageLimit, total)
+	default:
+		limit = DefaultOverviewPageLimit
+	}
+	if cursor == "" {
+		return 0, limit, orderHash, false, nil
+	}
+	cur, sigOK, decErr := DecodeOverviewPageCursor(cursor, cursorKey)
+	if decErr != nil {
+		return 0, 0, "", false, decErr
+	}
+	if !sigOK || cur.Section != section || cur.SessionGen != sessionGen ||
+		cur.AuthDigest != authDigest || cur.FilterHash != filterHash ||
+		cur.OrderHash != orderHash || cur.NextIndex > total {
+		return 0, limit, orderHash, true, nil
+	}
+	return cur.NextIndex, limit, orderHash, false, nil
+}
+
+func finalizeOverviewPages(
+	out *Overview,
+	in OverviewInput,
+	totalProfiles, profStart, profLimit int,
+	profOrderHash string,
+	profReset bool,
+	totalRegs, regStart, regLimit int,
+	regOrderHash string,
+	regReset bool,
+	includeRegs bool,
+) {
+	if in.IncludeProfiles {
+		nextIdx := profStart + len(out.Profiles)
+		hasMore := nextIdx < totalProfiles
+		var nextCur string
+		if hasMore {
+			nextCur = EncodeOverviewPageCursor(OverviewPageCursor{
+				Section:    "profiles",
+				SessionGen: in.SessionGen,
+				FilterHash: in.FilterHash,
+				AuthDigest: in.AuthDigest,
+				OrderHash:  profOrderHash,
+				NextIndex:  nextIdx,
+			}, in.CursorKey)
+			out.Truncated = true
+			out.Partial = true
+		}
+		out.ProfilesPage = &OverviewPage{
+			Total:      totalProfiles,
+			Limit:      profLimit,
+			HasMore:    hasMore,
+			NextCursor: nextCur,
+			PageReset:  profReset,
+		}
+	}
+	if includeRegs {
+		nextIdx := regStart + len(out.Registrations)
+		hasMore := nextIdx < totalRegs
+		var nextCur string
+		if hasMore {
+			nextCur = EncodeOverviewPageCursor(OverviewPageCursor{
+				Section:    "registrations",
+				SessionGen: in.SessionGen,
+				FilterHash: in.FilterHash,
+				AuthDigest: in.AuthDigest,
+				OrderHash:  regOrderHash,
+				NextIndex:  nextIdx,
+			}, in.CursorKey)
+			out.RegistrationsTruncated = true
+			out.Truncated = true
+			out.Partial = true
+		}
+		out.RegistrationsPage = &OverviewPage{
+			Total:      totalRegs,
+			Limit:      regLimit,
+			HasMore:    hasMore,
+			NextCursor: nextCur,
+			PageReset:  regReset,
+		}
+	}
+}
+
+func profileOrderKeys(profiles []ProfileOverview) []string {
+	keys := make([]string, len(profiles))
+	for i, p := range profiles {
+		keys[i] = p.Kind + "/" + p.Namespace + "/" + p.Name + ":" + p.UID
+	}
+	return keys
+}
+
+func registrationOrderKeys(regs []RegistrationOverview) []string {
+	keys := make([]string, len(regs))
+	for i, r := range regs {
+		keys[i] = TargetAPIKey(r.Ref) + ":" + r.Ref.UID
+	}
+	return keys
+}
+
+func buildProfileOverview(profile *unstructured.Unstructured, d Delivery, rollup DeliveryRollup, profileCtx *ProfileContext) ProfileOverview {
 	var tier *int64
 	if v, ok := nestedInt64(profile.Object, "spec", "tier"); ok {
 		tier = &v
@@ -314,79 +478,36 @@ func buildProfileOverview(profile *unstructured.Unstructured, d Delivery) Profil
 		labels = maps.Clone(l)
 	}
 
-	var problems []TargetSummary
-	var problemsTruncated bool
-	for _, t := range d.Targets {
-		if t.Detail.State == StateDelivered {
-			continue
-		}
-		if len(problems) >= MaxProblemTargets {
-			problemsTruncated = true
-			break
-		}
-		problems = append(problems, t.Detail.TargetSummary)
-	}
-
 	return ProfileOverview{
-		Kind:                    profile.GetKind(),
-		Namespace:               profile.GetNamespace(),
-		Name:                    profile.GetName(),
-		UID:                     string(profile.GetUID()),
-		ResourceVersion:         profile.GetResourceVersion(),
-		Labels:                  labels,
-		CreationTimestamp:       formatObjectTimestamp(profile, "creationTimestamp"),
-		DeletionTimestamp:       formatObjectTimestamp(profile, "deletionTimestamp"),
-		SyncMode:                d.SyncMode,
-		ModeNote:                d.ModeNote,
-		Paused:                  d.Paused,
-		PauseAnnotationPresent:  d.PauseAnnotationPresent,
-		PauseState:              d.PauseState,
-		ReconciliationLabel:     d.ReconciliationLabel,
-		TargetsNotEvaluated:     d.TargetsNotEvaluated,
-		Tier:                    tier,
-		MaxUpdate:               nestedMaxUpdate(profile.Object),
-		DependsOn:               nestedStringSlice(profile.Object, "spec", "dependsOn"),
-		Source:                  extractProfileSource(profile),
-		Worst:                   d.Worst,
-		BoardState:              d.BoardState,
-		DeliveryLabel:           d.DeliveryLabel,
-		Partial:                 d.Partial,
-		Counts:                  d.Counts,
-		RolloutHaltedBy:         d.RolloutHaltedBy,
-		DriftTargets:            d.DriftTargets,
-		HasDrift:                d.HasDrift,
-		LastApplied:             d.LastApplied,
-		TargetCount:             d.Counts.Total,
-		TargetsDigest:           d.TargetsDigest,
-		ProblemTargets:          problems,
-		ProblemTargetsTruncated: problemsTruncated,
+		Kind:                   profile.GetKind(),
+		Namespace:              profile.GetNamespace(),
+		Name:                   profile.GetName(),
+		UID:                    string(profile.GetUID()),
+		ResourceVersion:        profile.GetResourceVersion(),
+		Labels:                 labels,
+		CreationTimestamp:      formatObjectTimestamp(profile, "creationTimestamp"),
+		DeletionTimestamp:      formatObjectTimestamp(profile, "deletionTimestamp"),
+		SyncMode:               d.SyncMode,
+		ModeNote:               ModeNoteDetail(d.SyncMode),
+		Paused:                 d.Paused,
+		PauseAnnotationPresent: d.PauseAnnotationPresent,
+		PauseState:             d.PauseState,
+		ReconciliationLabel:    d.ReconciliationLabel,
+		TargetsNotEvaluated:    d.TargetsNotEvaluated,
+		Tier:                   tier,
+		MaxUpdate:              nestedMaxUpdate(profile.Object),
+		DependsOn:              nestedStringSlice(profile.Object, "spec", "dependsOn"),
+		Source:                 extractProfileSource(profile),
+		SourceSummary:          ExtractSourceSummary(profile),
+		Delivery:               rollup,
+		ProfileContext:         profileCtx,
+		Partial:                d.Partial || rollup.CoverageStatus == RollupCoveragePartial,
 	}
-}
-
-func overviewProfileRank(p ProfileOverview) int {
-	switch p.BoardState {
-	case StateFailed:
-		return 0
-	case StateConflict:
-		return 1
-	case StateWouldConflict:
-		return 2
-	}
-	if len(p.RolloutHaltedBy) > 0 {
-		return 3
-	}
-	if p.DriftTargets > 0 {
-		return 4
-	}
-	if p.BoardState == "" {
-		return 5 + len(StateOrder) + 1
-	}
-	return 5 + StateRank(p.BoardState)
 }
 
 func compareProfileOverview(a, b ProfileOverview) int {
 	return cmp.Or(
-		cmp.Compare(overviewProfileRank(a), overviewProfileRank(b)),
+		cmp.Compare(DeliveryUrgencyRank(a.Delivery.Urgency), DeliveryUrgencyRank(b.Delivery.Urgency)),
 		cmp.Compare(a.Kind, b.Kind),
 		cmp.Compare(a.Namespace, b.Namespace),
 		cmp.Compare(a.Name, b.Name),
@@ -450,8 +571,6 @@ func packOverview(
 	includeProfiles, includeRegs bool,
 	budget int,
 ) {
-	// Measure the envelope with worst-case truncation flags and empty requested
-	// slices so the final serialized response stays within budget.
 	probe := *out
 	probe.Truncated = true
 	probe.RegistrationsTruncated = true
@@ -463,7 +582,6 @@ func packOverview(
 		probe.Registrations = []RegistrationOverview{}
 	}
 	base, _ := json.Marshal(probe)
-	// Account for the trailing newline added by the HTTP JSON writer.
 	remaining := max(0, budget-len(base)-1)
 
 	var profLens, regLens []int
@@ -475,9 +593,6 @@ func packOverview(
 		regLens, regNeed = measureOverviewItems(allRegs, remaining)
 	}
 
-	// Reserve half of the payload budget for registrations when both sections
-	// exceed it so large profile lists never starve the Clusters view, while
-	// letting whichever section needs less donate its unused share to the other.
 	var profBudget, regBudget int
 	switch {
 	case includeProfiles && includeRegs:

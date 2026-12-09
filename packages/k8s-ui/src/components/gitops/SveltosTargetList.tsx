@@ -20,6 +20,7 @@ import {
   type SveltosClusterRef,
   type SveltosDeliveryCounts,
   type SveltosRowTargetState,
+  type SveltosSelectedTarget,
   type SveltosTargetDetail,
   type SveltosTargetState,
   sveltosRolloutWaitingSentence,
@@ -56,18 +57,21 @@ export interface SveltosTargetListProps {
   cleanup?: SveltosCleanupRecord[]
   cleanupTotal?: number
   cleanupTruncated?: boolean
-  pinnedTarget?: SveltosTargetDetail
-  pinnedCleanup?: SveltosCleanupRecord
-  pinnedTargetMissing?: boolean
+  removalPreviews?: SveltosTargetDetail[]
+  removalPreviewsTotal?: number
+  removalPreviewsTruncated?: boolean
+  selectedTarget?: SveltosSelectedTarget
   targetsNotEvaluated?: boolean
   /** Targets in an active rollout wave whose failures are blocking waiting clusters. */
   rolloutHaltedBy?: SveltosClusterRef[]
   paused: boolean
   loading?: boolean
   hasMore?: boolean
-  nextOffset?: number
+  pageReset?: boolean
+  pageResetPaused?: boolean
+  onReloadPages?: () => void
   limit?: number
-  onLoadMore?: (nextOffset: number) => void
+  onLoadMore?: () => void
   loadingMore?: boolean
   query?: string
   onQueryChange?: (q: string) => void
@@ -107,15 +111,18 @@ export function SveltosTargetList({
   cleanup = [],
   cleanupTotal,
   cleanupTruncated = false,
-  pinnedTarget,
-  pinnedCleanup,
-  pinnedTargetMissing,
+  removalPreviews = [],
+  removalPreviewsTotal,
+  removalPreviewsTruncated = false,
+  selectedTarget,
   targetsNotEvaluated = false,
   rolloutHaltedBy,
   paused,
   loading = false,
   hasMore = false,
-  nextOffset,
+  pageReset = false,
+  pageResetPaused = false,
+  onReloadPages,
   limit = PAGE,
   onLoadMore,
   loadingMore = false,
@@ -156,6 +163,10 @@ export function SveltosTargetList({
     setShown(PAGE)
   }
 
+  const pinnedTarget = selectedTarget?.membership === 'active' ? selectedTarget.target : undefined
+  const pinnedCleanup = selectedTarget?.membership === 'cleanup' ? selectedTarget.cleanup : undefined
+  const pinnedRemovalPreview = selectedTarget?.membership === 'removal_preview' ? selectedTarget.removalPreview : undefined
+
   const matchedCleanup = useMemo(
     () => pinnedCleanup ?? (selected ? cleanup.find(record => targetMatchesSelected(record.ref, selected)) : undefined),
     [cleanup, pinnedCleanup, selected],
@@ -167,9 +178,24 @@ export function SveltosTargetList({
     return [matchedCleanup, ...cleanup.filter(record => cleanupRecordKey(record) !== pinKey)]
   }, [cleanup, matchedCleanup])
 
+  const matchedRemovalPreview = useMemo(
+    () => pinnedRemovalPreview ?? (selected ? removalPreviews.find(row => targetMatchesSelected(row.ref, selected)) : undefined),
+    [removalPreviews, pinnedRemovalPreview, selected],
+  )
+
+  const effectiveRemovalPreviews = useMemo(() => {
+    if (!matchedRemovalPreview) return removalPreviews
+    const pinKey = sveltosClusterKey(matchedRemovalPreview.ref)
+    return [matchedRemovalPreview, ...removalPreviews.filter(row => sveltosClusterKey(row.ref) !== pinKey)]
+  }, [removalPreviews, matchedRemovalPreview])
+
   const effectiveCleanupTotal = cleanupTotal ?? effectiveCleanup.length
+  const effectiveRemovalPreviewsTotal = removalPreviewsTotal ?? effectiveRemovalPreviews.length
   const [cleanupOpen, setCleanupOpen] = useState(
     Boolean(matchedCleanup) || effectiveCleanup.length <= MAX_OPEN_PROBLEMS,
+  )
+  const [removalPreviewsOpen, setRemovalPreviewsOpen] = useState(
+    Boolean(matchedRemovalPreview) || effectiveRemovalPreviews.length <= MAX_OPEN_PROBLEMS,
   )
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map())
   // Which rows start open is decided once, after the first read settles, so a
@@ -185,6 +211,7 @@ export function SveltosTargetList({
     if (!onStateFilterChange) setLocalStateFilter(undefined)
     setShown(PAGE)
     if (matchedCleanup) setCleanupOpen(true)
+    if (matchedRemovalPreview) setRemovalPreviewsOpen(true)
   }
 
   const currentMatchedCleanupKey = matchedCleanup ? cleanupRecordKey(matchedCleanup) : undefined
@@ -192,6 +219,13 @@ export function SveltosTargetList({
   if (currentMatchedCleanupKey !== prevMatchedCleanupKey) {
     setPrevMatchedCleanupKey(currentMatchedCleanupKey)
     if (currentMatchedCleanupKey) setCleanupOpen(true)
+  }
+
+  const currentMatchedRemovalKey = matchedRemovalPreview ? sveltosClusterKey(matchedRemovalPreview.ref) : undefined
+  const [prevMatchedRemovalKey, setPrevMatchedRemovalKey] = useState(currentMatchedRemovalKey)
+  if (currentMatchedRemovalKey !== prevMatchedRemovalKey) {
+    setPrevMatchedRemovalKey(currentMatchedRemovalKey)
+    if (currentMatchedRemovalKey) setRemovalPreviewsOpen(true)
   }
 
   const selectedInTargets = selected ? targets.find(row => targetMatchesSelected(row.ref, selected)) : undefined
@@ -285,7 +319,12 @@ export function SveltosTargetList({
     setShown(PAGE)
   }
   const chipStates = SVELTOS_STATE_ORDER.filter(state => stateCounts.has(state) || state === stateFilter)
-  const showMissingSelected = Boolean(selected && !loading && pinnedTargetMissing === true)
+  const showMissingSelected = Boolean(
+    selected &&
+    !loading &&
+    selectedTarget &&
+    (selectedTarget.membership === 'not_targeted' || selectedTarget.membership === 'unverified'),
+  )
 
   return (
     <div className="space-y-3">
@@ -299,8 +338,10 @@ export function SveltosTargetList({
       {showMissingSelected && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-theme-text-secondary">
           <p>
-            {targetsNotEvaluated
-              ? `Sveltos hasn't evaluated this profile's targets, so Radar can't show ${selected}.`
+            {selectedTarget?.membership === 'unverified'
+              ? targetsNotEvaluated
+                ? `Sveltos hasn't evaluated this profile's targets, so Radar can't show ${selected}.`
+                : `Radar couldn't verify whether this profile targets ${selected} because some cluster data couldn't be read.`
               : `This profile doesn't target ${selected}.`}
           </p>
           {missingSelectedAction}
@@ -486,11 +527,28 @@ export function SveltosTargetList({
       ) : !loading && emptyState ? (
         emptyState
       ) : null}
-      {serverControlled && hasMore && nextOffset != null && onLoadMore && (
+      {serverControlled && pageResetPaused && onReloadPages && (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-theme-text-secondary">
+          <span>Target order changed while paging.</span>
+          <button
+            type="button"
+            onClick={onReloadPages}
+            className="font-medium text-accent-text hover:underline"
+          >
+            Reload targets
+          </button>
+        </div>
+      )}
+      {serverControlled && !pageResetPaused && pageReset && (
+        <p className="text-xs text-theme-text-tertiary">
+          Target list refreshed from the start because cluster state changed.
+        </p>
+      )}
+      {serverControlled && !pageResetPaused && hasMore && onLoadMore && (
         <button
           type="button"
           disabled={loadingMore}
-          onClick={() => onLoadMore(nextOffset)}
+          onClick={() => onLoadMore()}
           className="text-xs text-accent-text hover:underline disabled:opacity-60"
         >
           {loadingMore
@@ -504,6 +562,52 @@ export function SveltosTargetList({
         <button type="button" onClick={() => setShown(count => count + PAGE)} className="text-xs text-accent-text hover:underline">
           Show {Math.min(PAGE, localRemaining)} more{localRemaining > PAGE ? ` of ${localRemaining}` : ''}
         </button>
+      )}
+      {(effectiveRemovalPreviews.length > 0 || removalPreviewsTruncated) && (
+        <section className="space-y-2">
+          <button
+            type="button"
+            aria-expanded={removalPreviewsOpen}
+            aria-controls={`${panelBase}-removal-previews`}
+            onClick={() => setRemovalPreviewsOpen(open => !open)}
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-theme-text-primary"
+          >
+            <CollapseChevron open={removalPreviewsOpen} className="h-4 w-4" />
+            Removal previews · {effectiveRemovalPreviewsTotal} {effectiveRemovalPreviewsTotal === 1 ? 'cluster' : 'clusters'}
+          </button>
+          <Collapse open={removalPreviewsOpen} id={`${panelBase}-removal-previews`} mountLazily>
+            {effectiveRemovalPreviews.length > 0 && (
+              <ul className="divide-y divide-theme-border rounded-lg border border-theme-border bg-theme-surface">
+                {effectiveRemovalPreviews.slice(0, PAGE).map(row => {
+                  const rowKey = sveltosClusterKey(row.ref)
+                  const isPinned = Boolean(
+                    (matchedRemovalPreview && sveltosClusterKey(matchedRemovalPreview.ref) === rowKey) ||
+                    targetMatchesSelected(row.ref, selected),
+                  )
+                  return (
+                    <li key={rowKey} className={clsx('space-y-2 p-3', isPinned && 'bg-theme-hover/40')}>
+                      <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-theme-text-primary">
+                        {renderTarget(row.ref, row)}
+                        <SveltosTargetBadge state={row.state} />
+                        {row.unmatched && <Badge severity="neutral">No longer matched</Badge>}
+                        {row.summaryRef && renderTargetSummary && (
+                          <span className="text-xs font-normal text-theme-text-secondary">{renderTargetSummary(row)}</span>
+                        )}
+                      </div>
+                      {row.reason && <p className="text-xs text-theme-text-secondary">{row.reason}</p>}
+                      {renderTargetEvidence?.(row)}
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+            {(removalPreviewsTruncated || effectiveRemovalPreviews.length > PAGE) && (
+              <p className={clsx('text-xs text-theme-text-tertiary', effectiveRemovalPreviews.length > 0 && 'pt-2')}>
+                List shortened (showing {Math.min(effectiveRemovalPreviews.length, PAGE)} of {effectiveRemovalPreviewsTotal} removal previews).
+              </p>
+            )}
+          </Collapse>
+        </section>
       )}
       {(effectiveCleanup.length > 0 || cleanupTruncated) && (
         <section className="space-y-2">

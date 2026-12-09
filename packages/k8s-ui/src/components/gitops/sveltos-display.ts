@@ -35,7 +35,121 @@ export type SveltosPauseState =
   | 'resume-requested'
   | 'suspended'
 
-export type SveltosRolloutPosition = 'current' | 'previous' | 'waiting'
+export type SveltosRolloutPosition = 'current' | 'previous' | 'waiting' | 'unknown'
+
+export type SveltosDeliveryScope = 'all' | 'selectedTargets'
+
+export type SveltosDeliveryBucket =
+  | 'failed'
+  | 'warning'
+  | 'progressing'
+  | 'paused'
+  | 'dryRun'
+  | 'delivered'
+  | 'noTargets'
+  | 'unknown'
+
+export type SveltosDeliveryUrgency = 'critical' | 'warning' | 'progressing' | 'info' | 'ok'
+
+export type SveltosRollupCertainty = 'exact' | 'lowerBound' | 'unknown'
+
+export type SveltosRollupCoverageStatus = 'complete' | 'partial'
+
+export type SveltosDeliveryWarning =
+  | 'would_conflict'
+  | 'rollout_halted'
+  | 'drift_active'
+  | 'cleanup_active'
+  | 'paused_with_pending'
+
+export type SveltosHealthEligibility = 'eligible' | 'dryRun' | 'cleaning' | 'notDeployed'
+
+export interface SveltosDeliveryRollupCounts {
+  total: number
+  delivered?: number
+  failed?: number
+  waiting?: number
+  progressing?: number
+  wouldConflict?: number
+  dryRun?: number
+  paused?: number
+  cleanup?: number
+  removalPreview?: number
+  unread?: number
+  awaitingStatus?: number
+  healthEligible?: number
+}
+
+export interface SveltosDeliveryRollup {
+  scope: SveltosDeliveryScope
+  bucket: SveltosDeliveryBucket
+  state?: SveltosTargetState
+  urgency: SveltosDeliveryUrgency
+  badgeLabel: string
+  badgeSeverity: BadgeSeverity
+  breakdown?: string
+  reason?: string
+  certainty: SveltosRollupCertainty
+  coverageStatus: SveltosRollupCoverageStatus
+  counts: SveltosDeliveryRollupCounts
+  driftTargets?: number
+  rolloutHalted?: boolean
+  rolloutHaltedBy?: SveltosClusterRef[]
+  warnings?: SveltosDeliveryWarning[]
+  lastApplied?: string
+}
+
+export interface SveltosProfileContext {
+  rolloutHalted?: boolean
+  rolloutHaltedBy?: SveltosClusterRef[]
+  waitingTargets?: number
+  totalTargets?: number
+  partial?: boolean
+}
+
+export interface SveltosSourceSummary {
+  kinds?: string[]
+  count: number
+}
+
+export interface SveltosModeNote {
+  code: string
+  text: string
+}
+
+export interface SveltosOverviewPage {
+  total: number
+  limit: number
+  hasMore: boolean
+  nextCursor?: string
+  pageReset: boolean
+}
+
+export type SveltosTargetMembership =
+  | 'active'
+  | 'cleanup'
+  | 'removal_preview'
+  | 'not_targeted'
+  | 'unverified'
+
+export interface SveltosTargetPage {
+  items: SveltosTargetDetail[]
+  total: number
+  limit: number
+  hasMore: boolean
+  pageReset: boolean
+  nextCursor?: string
+}
+
+export interface SveltosSelectedTarget {
+  ref: SveltosClusterRef
+  membership: SveltosTargetMembership
+  target?: SveltosTargetDetail
+  cleanup?: SveltosCleanupRecord
+  removalPreview?: SveltosTargetDetail
+  targeting?: SveltosTargetExplanation
+  coverage?: Record<string, ResourceCoverage>
+}
 
 export type SveltosManagerEvidence =
   | 'provisioned'
@@ -126,11 +240,13 @@ export interface SveltosDeliveryCounts {
 export interface SveltosTargetSummary {
   ref: SveltosClusterRef
   state: SveltosRowTargetState
+  healthEligibility?: SveltosHealthEligibility
   cleaning?: boolean
   unmatched?: boolean
   reason?: string
   rolloutPosition?: SveltosRolloutPosition
   rolloutPositionUnverified?: boolean
+  rolloutEvidenceGap?: boolean
   hasDrift?: boolean
   driftReconciled?: boolean
   lastApplied?: string
@@ -160,7 +276,7 @@ export interface SveltosProfileOverview {
   creationTimestamp?: string
   deletionTimestamp?: string
   syncMode: string
-  modeNote?: string
+  modeNote?: SveltosModeNote
   paused: boolean
   pauseAnnotationPresent: boolean
   pauseState: SveltosPauseState
@@ -170,20 +286,10 @@ export interface SveltosProfileOverview {
   maxUpdate?: string
   dependsOn?: string[]
   source: SveltosProfileSource
-  worst?: SveltosTargetState
-  boardState?: SveltosTargetState
-  deliveryLabel: string
+  sourceSummary?: SveltosSourceSummary
+  delivery: SveltosDeliveryRollup
+  profileContext?: SveltosProfileContext
   partial?: boolean
-  counts: SveltosDeliveryCounts
-  rolloutHaltedBy?: SveltosClusterRef[]
-  driftTargets?: number
-  hasDrift?: boolean
-  lastApplied?: string
-  targetCount: number
-  problemTargets?: SveltosTargetSummary[]
-  problemTargetsTruncated?: boolean
-  projectedTargets?: SveltosTargetSummary[]
-  scoped?: SveltosScopedProfileView
 }
 
 export type SveltosRegistrationState = 'unreadable' | 'not-registered' | 'unknown'
@@ -204,8 +310,10 @@ export interface SveltosRegistrationOverview {
   agentLastReportTime?: string
   kubeconfigSecret?: string
   profileCount?: number
+  healthEligibleProfiles?: number
   profilesPartial?: boolean
   unevaluatedProfiles?: number
+  delivery?: SveltosDeliveryRollup
   counts?: SveltosDeliveryCounts
   deliveryLabel?: string
   hasDeliveryProblem?: boolean
@@ -434,16 +542,18 @@ export interface SveltosOverviewCounts {
 
 export interface SveltosOverview {
   context: string
+  sessionGen?: string
   installed: boolean
-  truncated: boolean
+  scope?: SveltosDeliveryScope
+  truncated?: boolean
   registrationsTruncated?: boolean
   partial?: boolean
   destinationsDisabled?: boolean
-  totalProfiles?: number
-  totalRegistrations?: number
   counts: SveltosOverviewCounts
   profiles?: SveltosProfileOverview[]
+  profilesPage?: SveltosOverviewPage
   registrations?: SveltosRegistrationOverview[]
+  registrationsPage?: SveltosOverviewPage
   coverage: Record<string, ResourceCoverage>
 }
 
@@ -590,6 +700,7 @@ export interface SveltosCleanupRecord {
 
 export interface SveltosProfileDetail extends SveltosProfileOverview {
   context: string
+  stateCounts?: SveltosDeliveryCounts
   hasClusterPausedTarget?: boolean
   hasNonRetriableFailure?: boolean
   annotations?: Record<string, string>
@@ -597,18 +708,15 @@ export interface SveltosProfileDetail extends SveltosProfileOverview {
   relationships?: Relationships
   specSummary: SveltosSpecSummary
   envelopeTruncated?: string[]
-  targets: SveltosTargetDetail[]
-  targetsTotal: number
-  offset: number
-  limit: number
-  nextOffset?: number
-  hasMore: boolean
-  pinnedTarget?: SveltosTargetDetail
-  pinnedTargetMissing?: boolean
+  targets: SveltosTargetPage
+  selectedTarget?: SveltosSelectedTarget
   cleanup: SveltosCleanupRecord[]
   cleanupTotal?: number
   cleanupTruncated?: boolean
-  pinnedCleanup?: SveltosCleanupRecord
+  cleanupCursor?: string
+  removalPreviews?: SveltosTargetDetail[]
+  removalPreviewsTotal?: number
+  removalPreviewsTruncated?: boolean
   planOverview?: SveltosPlanGroup[]
   planOverviewTotal?: number
   planOverviewOmittedGroups?: number
@@ -774,6 +882,27 @@ export const SVELTOS_STATE_TONE: Record<SveltosRowTargetState, { badge: BadgeSev
 
 export function isSveltosProfileKind(kind: string, group: string | undefined): boolean {
   return group === SVELTOS_CONFIG_GROUP && (kind === 'clusterprofiles' || kind === 'profiles')
+}
+
+export function sveltosRollupSyncBucket(bucket: SveltosDeliveryBucket): string {
+  switch (bucket) {
+    case 'failed':
+      return 'Failed'
+    case 'warning':
+      return 'OutOfSync'
+    case 'progressing':
+      return 'Reconciling'
+    case 'paused':
+      return 'Paused'
+    case 'dryRun':
+      return 'DryRun'
+    case 'delivered':
+      return 'Synced'
+    case 'noTargets':
+      return 'NoTargets'
+    default:
+      return 'Unknown'
+  }
 }
 
 export function sveltosSyncBucket(

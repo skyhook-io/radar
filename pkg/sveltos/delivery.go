@@ -484,6 +484,9 @@ func evaluateTarget(
 	if wave != nil {
 		position = wave.position(ref.Key(), summary, slotEligible)
 	}
+	if rolloutUnverified && position == "" {
+		position = RolloutUnknown
+	}
 
 	summaryPaused := summary != nil && IsPaused(summary)
 	pausedPending := summaryPausedWithPendingWork(summary, pendingFeatures, effective)
@@ -550,6 +553,7 @@ func evaluateTarget(
 			Reason:                    reason,
 			RolloutPosition:           position,
 			RolloutPositionUnverified: rolloutUnverified,
+			RolloutEvidenceGap:        rolloutUnverified,
 			HasDrift:                  hasDrift,
 			DriftReconciled:           driftReconciled,
 			LastApplied:               targetLastApplied,
@@ -573,13 +577,15 @@ func evaluateTarget(
 		HelmReleases:           helmDetails,
 	}
 
-	return TargetDelivery{
+	td := TargetDelivery{
 		Detail:         detail,
 		Summary:        summary,
 		Absence:        absence,
 		NeedsAttention: failed || hasConflicts,
 		Delivered:      state == StateDelivered,
 	}
+	td.Detail.HealthEligibility = TargetHealthEligibility(profileDryRun, td)
+	return td
 }
 
 func evaluateCleanupRecord(

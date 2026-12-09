@@ -14,7 +14,26 @@ import {
 import type { SveltosProfileOverview, SveltosTargetState } from './sveltos-display'
 
 function makeSveltosRow(name: string, boardState: SveltosTargetState, overrides: Partial<SveltosProfileOverview> = {}): GitOpsRow {
-  const attention = boardState === 'failed' || boardState === 'conflict' || boardState === 'wouldConflict' ? 1 : 0
+  const bucket =
+    boardState === 'failed' || boardState === 'conflict' ? 'failed'
+      : boardState === 'blocked' || boardState === 'wouldConflict' ? 'warning'
+      : boardState === 'waiting' || boardState === 'provisioning' || boardState === 'previous' || boardState === 'not-started' ? 'progressing'
+      : boardState === 'paused' ? 'paused'
+      : boardState === 'dry-run' ? 'dryRun'
+      : boardState === 'delivered' ? 'delivered'
+      : 'unknown'
+  const urgency =
+    bucket === 'failed' ? 'critical'
+      : bucket === 'warning' ? 'warning'
+      : bucket === 'progressing' ? 'progressing'
+      : bucket === 'delivered' ? 'ok'
+      : 'info'
+  const badgeSeverity =
+    bucket === 'failed' ? 'error'
+      : bucket === 'warning' ? 'warning'
+      : bucket === 'progressing' || bucket === 'paused' ? 'info'
+      : bucket === 'delivered' ? 'success'
+      : 'neutral'
   return sveltosOverviewToGitOpsRow({
     kind: 'ClusterProfile',
     namespace: '',
@@ -25,11 +44,24 @@ function makeSveltosRow(name: string, boardState: SveltosTargetState, overrides:
     pauseAnnotationPresent: boardState === 'paused',
     pauseState: boardState === 'paused' ? 'paused' : 'active',
     source: { referencedCount: 1, label: '1 ConfigMap/Secret' },
-    worst: boardState,
-    boardState,
-    deliveryLabel: boardState === 'delivered' ? '2/2 delivered' : `0/2 delivered · 1 ${boardState}`,
-    counts: { total: 2, attention },
-    targetCount: 2,
+    delivery: {
+      scope: 'all',
+      bucket,
+      state: boardState,
+      urgency,
+      badgeLabel: boardState,
+      badgeSeverity,
+      breakdown: boardState === 'delivered' ? '2/2 delivered' : `0/2 delivered · 1 ${boardState}`,
+      certainty: 'exact',
+      coverageStatus: 'complete',
+      counts: {
+        total: 2,
+        ...(bucket === 'failed' ? { failed: 1 } : {}),
+        ...(boardState === 'wouldConflict' ? { wouldConflict: 1 } : {}),
+        ...(boardState === 'waiting' ? { waiting: 1 } : {}),
+        ...(boardState === 'delivered' ? { delivered: 2 } : {}),
+      },
+    },
     ...overrides,
   })
 }
@@ -147,7 +179,7 @@ describe('GitOpsTableView Failed and Degraded summary tiles', () => {
     ])
     expect(sveltosOnly).toEqual({
       failed: 2,
-      outOfSync: 1,
+      outOfSync: 2,
       degraded: 0,
       healthy: 0,
       progressing: 0,
@@ -186,7 +218,7 @@ describe('GitOpsTableView Failed and Degraded summary tiles', () => {
     })
   })
 
-  it('shows a red Failed tile, hides Degraded, and filters by sync=Failed on a Sveltos-only list', async () => {
+  it('shows a red Delivery failed tile, hides Degraded, and filters by sync=Failed on a Sveltos-only list', async () => {
     const rows = [sveltosFailed, sveltosConflict, sveltosBlocked, sveltosWaiting, sveltosDelivered, sveltosWouldConflict]
     const mounted = mountTable(rows)
     try {
@@ -194,29 +226,29 @@ describe('GitOpsTableView Failed and Degraded summary tiles', () => {
       const tiles = getHeaderTiles(mounted.host)
       expect(tiles.map((t) => [t.label, t.value])).toEqual([
         ['Total Applications', '6'],
-        ['Out of sync', '1'],
-        ['Failed', '2'],
+        ['Out of sync', '2'],
+        ['Delivery failed', '2'],
         ['Suspended', '0'],
         ['Reconciling', '1'],
       ])
       expect(tiles.some((t) => t.label === 'Degraded')).toBe(false)
 
-      const failedTile = tiles.find((t) => t.label === 'Failed')!
+      const failedTile = tiles.find((t) => t.label === 'Delivery failed')!
       expect(failedTile.toneClass).toContain('text-red-')
 
-      // Focusing Failed displays its tooltip.
+      // Focusing Delivery failed displays its tooltip.
       vi.useFakeTimers()
       try {
         await act(async () => {
           failedTile.button.focus()
           vi.advanceTimersByTime(350)
         })
-        expect(document.body.textContent).toContain('Sveltos profiles that failed to deliver to at least one cluster')
+        expect(document.body.textContent).toContain('Multi-target profiles that failed to deliver to at least one cluster')
       } finally {
         vi.useRealTimers()
       }
 
-      // Clicking Failed filters to failed + conflict rows and sets sync=Failed in URL.
+      // Clicking Delivery failed filters to failed + conflict rows and sets sync=Failed in URL.
       await act(async () => {
         failedTile.button.click()
       })
@@ -224,26 +256,26 @@ describe('GitOpsTableView Failed and Degraded summary tiles', () => {
       expect(failedTile.button.getAttribute('aria-pressed')).toBe('true')
       expect(getRenderedRowNames(mounted.host).sort()).toEqual(['canary-config', 'podinfo-rival'])
 
-      // Clicking Failed again clears the filter.
+      // Clicking Delivery failed again clears the filter.
       await act(async () => {
         failedTile.button.click()
       })
       expect(mounted.host.querySelector('[data-testid="search"]')?.textContent).toBe('')
       expect(getRenderedRowNames(mounted.host)).toHaveLength(6)
 
-      // Clicking Out of sync filters only to non-failed OutOfSync Sveltos rows (blocked).
+      // Clicking Out of sync filters to warning-bucket Sveltos rows (blocked + wouldConflict).
       const outOfSyncTile = getHeaderTiles(mounted.host).find((t) => t.label === 'Out of sync')!
       await act(async () => {
         outOfSyncTile.button.click()
       })
       expect(mounted.host.querySelector('[data-testid="search"]')?.textContent).toBe('sync=OutOfSync')
-      expect(getRenderedRowNames(mounted.host)).toEqual(['podinfo-monitoring'])
+      expect(getRenderedRowNames(mounted.host).sort()).toEqual(['guardrails-next', 'podinfo-monitoring'])
     } finally {
       await mounted.unmount()
     }
   })
 
-  it('places Failed next to Degraded and filters each independently on a mixed Argo CD, Flux, and Sveltos list', async () => {
+  it('places Delivery failed next to Degraded and filters each independently on a mixed Argo CD, Flux, and Sveltos list', async () => {
     const rows = [
       argoDegradedOutOfSync,
       argoHealthySynced,
@@ -261,12 +293,12 @@ describe('GitOpsTableView Failed and Degraded summary tiles', () => {
         ['Total Applications', '7'],
         ['Out of sync', '3'],
         ['Degraded', '2'],
-        ['Failed', '2'],
+        ['Delivery failed', '2'],
         ['Suspended', '0'],
         ['Reconciling', '0'],
       ])
 
-      const failedTile = tiles.find((t) => t.label === 'Failed')!
+      const failedTile = tiles.find((t) => t.label === 'Delivery failed')!
       await act(async () => {
         failedTile.button.click()
       })

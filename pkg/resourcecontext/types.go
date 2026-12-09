@@ -149,28 +149,24 @@ type SveltosProfileContext struct {
 	Name                      string                           `json:"name,omitempty"`
 	SyncMode                  string                           `json:"syncMode"`
 	StopMatchingBehavior      string                           `json:"stopMatchingBehavior,omitempty"`
-	ModeNote                  string                           `json:"modeNote,omitempty"`
+	ModeNote                  *sveltos.ModeNoteInfo            `json:"modeNote,omitempty"`
 	Paused                    bool                             `json:"paused"`
 	PauseState                sveltos.PauseState               `json:"pauseState"`
-	Worst                     sveltos.TargetState              `json:"worst,omitempty"`
-	BoardState                sveltos.TargetState              `json:"boardState,omitempty"`
-	DeliveryLabel             string                           `json:"deliveryLabel"`
+	Delivery                  sveltos.DeliveryRollup           `json:"delivery"`
 	Partial                   bool                             `json:"partial,omitempty"`
-	Counts                    sveltos.DeliveryCounts           `json:"counts"`
-	TargetCount               int                              `json:"targetCount"`
-	RolloutHaltedBy           []sveltos.ClusterRef             `json:"rolloutHaltedBy,omitempty"`
 	RolloutHaltedByTotal      int                              `json:"rolloutHaltedByTotal,omitempty"`
-	DriftTargets              int                              `json:"driftTargets,omitempty"`
 	HasClusterPausedTarget    bool                             `json:"hasClusterPausedTarget,omitempty"`
 	HasNonRetriableFailure    bool                             `json:"hasNonRetriableFailure,omitempty"`
 	Targets                   []sveltos.TargetDetail           `json:"targets,omitempty"`
 	TargetsTotal              int                              `json:"targetsTotal,omitempty"`
 	TargetsTruncated          bool                             `json:"targetsTruncated,omitempty"`
-	PinnedTarget              *sveltos.TargetDetail            `json:"pinnedTarget,omitempty"`
+	SelectedTarget            *sveltos.SelectedTarget          `json:"selectedTarget,omitempty"`
 	Cleanup                   []sveltos.CleanupRecord          `json:"cleanup,omitempty"`
 	CleanupTotal              int                              `json:"cleanupTotal,omitempty"`
 	CleanupTruncated          bool                             `json:"cleanupTruncated,omitempty"`
-	PinnedCleanup             *sveltos.CleanupRecord           `json:"pinnedCleanup,omitempty"`
+	RemovalPreviews           []sveltos.TargetDetail           `json:"removalPreviews,omitempty"`
+	RemovalPreviewsTotal      int                              `json:"removalPreviewsTotal,omitempty"`
+	RemovalPreviewsTruncated  bool                             `json:"removalPreviewsTruncated,omitempty"`
 	PlanOverview              []sveltos.PlanGroup              `json:"planOverview,omitempty"`
 	PlanOverviewTotal         int                              `json:"planOverviewTotal,omitempty"`
 	PlanOverviewOmittedGroups int                              `json:"planOverviewOmittedGroups,omitempty"`
