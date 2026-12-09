@@ -1,3 +1,4 @@
+{{- if not .Values.rbacOnly }}
 {{- if .Values.httpRoute.enabled -}}
 {{- if .Values.ingress.enabled -}}
 {{- fail "Enable only ONE of ingress.enabled or httpRoute.enabled, not both." -}}
@@ -41,4 +42,5 @@ spec:
         request: {{ . | quote }}
       {{- end }}
     {{- end }}
+{{- end }}
 {{- end }}

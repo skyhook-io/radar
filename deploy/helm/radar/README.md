@@ -536,6 +536,7 @@ trend charts remain unavailable for Kubecost.
 | `disableHelmWrite` | Turn off Helm release install, upgrade, rollback and uninstall through Radar for everyone on this cluster (`--disable-helm-write`). Refuses to render with `rbac.helm: true` | `false` |
 | `disableSelfUpgrade` | Turn off upgrading Radar from Radar Cloud on this cluster, whatever Radar's RBAC allows (`--disable-self-upgrade`). Radar Cloud offers no one-click upgrade; upgrade with Helm. Refuses to render with `rbac.selfUpgrade: true` | `false` |
 | `rbac.secretAccess` | `none` and `manual` remove every Secret read this chart gives Radar's ServiceAccount and `radar:system`, and the VictoriaMetrics, MetalLB BGPPeer and kagent RemoteMCPServer, ModelConfig, Harness and SandboxTemplate reads that share it. Both require `rbac.traffic: false`. With `none` Radar never reads Secrets, and signed-in people's Secrets list and Secret pages are read from Kubernetes as them on each request; with `manual` it reads them wherever you grant its ServiceAccount access yourself, for example only in its own and cert-manager's namespaces. See [Hardening Radar's permissions](../../../docs/security-hardening.md#choosing-who-grants-radars-secret-access) | `auto` |
+| `rbacOnly` | Install only Radar's RBAC: its ServiceAccount, ClusterRoles and bindings, and the Radar Cloud bindings for people, alerts and AI. No Radar pod, Service or Secret. See [Radar reading another cluster](#radar-reading-another-cluster). Requires `rbac.create: true` | `false` |
 | `rbac.create` | `false` renders no Role, ClusterRole or binding, for Radar or for people; you supply them (see Hardening Radar's permissions in the docs). Requires `cloud.defaultRbac.create: false` and `rbac.selfUpgrade: false` | `true` |
 | `mcp.execTools` | Opt in to `exec_pod` (`--mcp-exec-tools`); requires pods/exec. With auth off, every reachable client shares Radar’s ServiceAccount permissions. Ignored with `--disable-exec` or `--mcp-read-only` | `false` |
 | `mcp.httpTools` | Opt in to in-cluster `curl_service` (`--mcp-http-tools`); requires get services/proxy. With auth off, every reachable client shares Radar’s ServiceAccount permissions. Ignored with disabled or read-only MCP; independent of exec | `false` |
@@ -615,6 +616,39 @@ Grant changes take effect when the Radar pod restarts: Radar decides what it can
 read at startup and keeps serving objects it already cached after a grant is
 removed. `helm upgrade` rolls the pod whenever `rbac` values change. If you change
 Radar's RBAC outside Helm, restart Radar.
+
+### Radar reading another cluster
+
+Radar can run in one cluster and read another through a kubeconfig, for example
+a vCluster read from its host cluster with `extraArgs: ["--kubeconfig=/path/config"]`
+and the kubeconfig Secret mounted through `extraVolumes` and `extraVolumeMounts`.
+Radar's own access and every Radar Cloud person's access are then checked by the
+cluster it reads, so the RBAC has to exist there, not where the Radar pod runs.
+
+Install the chart twice:
+
+- In the cluster Radar reads, with `rbacOnly: true`, `cloud.enabled: true` and the
+  `rbac` and `cloud.defaultRbac` choices you want people to get. No Radar Cloud
+  key or token goes here. Point the
+  kubeconfig at the ServiceAccount this creates, or at an identity bound to the
+  same ClusterRole.
+- Where the Radar pod runs, with `cloud.enabled: true` and your usual Radar
+  Cloud connection settings, so this pod joins Radar Cloud. Keep the key or
+  token in a Secret here through `existingSecret`: the chart refuses them in the
+  `rbacOnly` install. Also set `rbac.create: false` and
+  `cloud.defaultRbac.create: false`, so the people bindings aren't also created
+  in the cluster Radar doesn't read. Set `disableSelfUpgrade: true` and
+  `rbac.selfUpgrade: false` too: Radar checks and patches its own Deployment
+  through the kubeconfig, which points at the other cluster.
+
+Set `rbac.namespaces` and `rbac.secretAccess` to the same values in both
+installs: the first install turns them into permissions, the second into Radar's
+own settings.
+
+Radar reaches Prometheus, Argo CD and Kubecost in the cluster it reads by
+port-forwarding through that cluster's API server, so set `rbac.portForward: true`
+on the `rbacOnly` install. Without it, metrics show "port-forward denied". The
+install where the pod runs creates no RBAC, so setting it there does nothing.
 
 ### Limit Radar to selected namespaces
 
