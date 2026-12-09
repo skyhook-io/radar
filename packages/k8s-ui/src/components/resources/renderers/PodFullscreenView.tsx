@@ -68,6 +68,7 @@ export interface PodFullscreenSharedProps {
   eventsError?: Error | null
   leadContent?: ReactNode
   introContent?: ReactNode
+  nodeFaultBanner?: ReactNode
   substrateWorkerBanner?: ReactNode
   onSwitchToConfig?: () => void
   onSwitchToMetrics?: () => void
@@ -154,6 +155,7 @@ export function PodFullscreenOverview({
   eventsError,
   leadContent,
   introContent,
+  nodeFaultBanner,
   substrateWorkerBanner,
   onSwitchToConfig,
   onSwitchToMetrics,
@@ -281,6 +283,7 @@ export function PodFullscreenOverview({
         {/* Top operational issues / host lead & intro */}
         {leadContent}
         {introContent}
+        {nodeFaultBanner}
         {substrateWorkerBanner}
 
         {/* Karpenter pending shortcut when applicable */}

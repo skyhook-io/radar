@@ -46,6 +46,7 @@ import {
   getPodRestartSummary,
 } from './PodDetailHelpers'
 import { PodFullscreenConfig, PodFullscreenOverview } from './PodFullscreenView'
+import type { Issue } from '../../issues/types'
 
 function parseValidDate(dateStr: string): Date | null {
   const d = new Date(dateStr)
@@ -85,6 +86,9 @@ interface PodRendererProps {
   onCopy: CopyHandler
   copied: string | null
   substrateWorkerContext?: ReactNode
+  /** Node fault Issues of the node this Pod runs on, read as the caller. The
+   *  host passes them only when the caller can read that Node. */
+  nodeFaults?: Issue[]
   onNavigate?: (ref: { kind: string; namespace: string; name: string }) => void
   /** When provided, container-level Logs buttons call this instead of onOpenLogsPanel */
   onOpenLogs?: (podName: string, containerName: string) => void
@@ -323,6 +327,7 @@ export function PodRenderer({
   copied,
   onNavigate,
   substrateWorkerContext,
+  nodeFaults,
   onOpenLogs: onOpenLogsOverride,
   onEvaluateCapacity,
   canExec,
@@ -633,6 +638,16 @@ export function PodRenderer({
     />
   ) : null)
 
+  const nodeFaultBanner = nodeFaults?.length && data.spec?.nodeName ? (
+    <AlertBanner
+      variant={nodeFaults.some((f) => f.severity === 'critical') ? 'error' : 'warning'}
+      title={<>This Pod's node <ResourceLink name={data.spec.nodeName} kind="nodes" onNavigate={onNavigate} /> reports {nodeFaults.length === 1 ? 'a fault' : 'faults'}</>}
+      items={nodeFaults.map((f) => (
+        <>{f.message || f.reason}{f.first_seen && <span className="text-theme-text-tertiary">, since {formatRelativeAgeTime(f.first_seen)}</span>}</>
+      ))}
+    />
+  ) : null
+
   const policyBlock = policyData !== undefined ? (
     <PolicySection data={policyData} loading={policyLoading} error={policyError} />
   ) : null
@@ -656,6 +671,7 @@ export function PodRenderer({
         </AlertBanner>
       )}
 
+      {nodeFaultBanner}
       {substrateWorkerBanner}
 
       {onEvaluateCapacity && (
@@ -1338,6 +1354,7 @@ export function PodRenderer({
         </AlertBanner>
       ) : null),
       introContent,
+      nodeFaultBanner,
       substrateWorkerBanner,
       onSwitchToConfig,
       onSwitchToMetrics,
