@@ -139,18 +139,18 @@ check_radar() {
   echo "Radar GPU telemetry ($RADAR_URL):"
   r="$(radar_get cluster)"
   expect "cluster: status / schema / devices (stale GPU absent on instant reads)" \
-    "$(jq -r '"\(.status) \(.schema) \(.logicalDeviceCount)"' <<<"$r")" "available mixed 6"
+    "$(jq -r '"\(.status) \(.schema) \(.devices | length)"' <<<"$r")" "available mixed 6"
   pod_case() { # pod, jq projection, expected
     expect "Pod $1" "$(radar_get "workloads/Pod/$NS/$1" | jq -r "$2")" "$3"
   }
-  local dev='.status + " " + (.devices[0] | "\(.sharingMode) \(.provenance) \(.readingScope)")'
+  local dev='.status + " " + (.devices[0] | "\(.sharing) \(.provenance) \(.readingScope)")'
   local reading='" " + (.devices[0] | "\(.computePercent | round) \(.computeMetricFamily) fb \(.fbUsedBytes)/\(.fbTotalBytes)")'
-  pod_case train-uid "$dev + \" \" + .schema + $reading" "available exclusive uid_verified pod v4.10 83 gr_engine_util_ratio fb 64424509440/85520809984"
-  pod_case infer-name "$dev + $reading" "available exclusive name_matched pod 42 gr_engine_util_ratio fb 17179869184/85520809984"
-  pod_case idle-zero "$dev + \" \" + (.devices[0] | \"\(.computePercent) \(.fresh)\")" "available exclusive name_matched pod 0 true"
+  pod_case train-uid "$dev + \" \" + .schema + $reading" "available exclusive uid_verified pod openmetrics 83 gr_engine_util_ratio fb 64424509440/85520809984"
+  pod_case infer-name "$dev + $reading" "available exclusive pod_label_only pod 42 gr_engine_util_ratio fb 17179869184/85520809984"
+  pod_case idle-zero "$dev + \" \" + (.devices[0] | \"\(.computePercent) \(.fresh)\")" "available exclusive pod_label_only pod 0 true"
   pod_case ts-a "$dev + \" \" + .schema + \" \" + ([.devices[0].coResidentPods[].name] | join(\",\"))" "available time_sliced device_only device legacy ts-a,ts-b"
   pod_case ts-b "$dev + \" \" + (.devices[0].computePercent | tostring)" "available time_sliced device_only device 57"
-  pod_case mig-slice "$dev + \" \" + .devices[0].migProfile" "available mig name_matched pod 1g.5gb"
+  pod_case mig-slice "$dev + \" \" + .devices[0].migProfile" "available mig pod_label_only pod 1g.5gb"
   pod_case hami-vgpu "$dev + $reading" "available hami device_only device 24 gr_engine_active fb 4194304000/24146608128"
   pod_case no-exporter '.status' "no_series_for_target"
   expect "node ${w}5 (no exporter)" "$(radar_get "nodes/${w}5" | jq -r .status)" "no_series_for_target"
