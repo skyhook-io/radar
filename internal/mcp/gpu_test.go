@@ -30,6 +30,7 @@ const emptyVector = `{"status":"success","data":{"resultType":"vector","result":
 func gpuFakeProm(t *testing.T, mode string) *atomic.Int32 {
 	t.Helper()
 	var queries atomic.Int32
+	now := time.Now().Unix()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		q := r.Form.Get("query")
@@ -58,7 +59,6 @@ func gpuFakeProm(t *testing.T, mode string) *atomic.Int32 {
 			}
 			_, _ = w.Write([]byte(emptyVector))
 		case mode == "available" && strings.Contains(q, "DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO"):
-			now := time.Now().Unix()
 			_, _ = fmt.Fprintf(w, `{"status":"success","data":{"resultType":"vector","result":[`+
 				`{"metric":{"Hostname":"gpu-node","gpu":"0","UUID":"GPU-0","namespace":"ml","pod":"train-0","pod_uid":"uid-train"},"value":[%d,"0.64"]},`+
 				`{"metric":{"Hostname":"gpu-node","gpu":"1","UUID":"GPU-1","namespace":"ml","pod":"trainer-rs-0","pod_uid":"uid-rs-pod"},"value":[%d,"0"]}]}}`, now, now)
