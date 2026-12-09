@@ -139,12 +139,6 @@ type ProfileContext struct {
 	Partial         bool         `json:"partial,omitempty"`
 }
 
-// SourceSummary classifies what source families a profile deploys.
-type SourceSummary struct {
-	Kinds []string `json:"kinds,omitempty"`
-	Count int      `json:"count"`
-}
-
 // ModeNoteInfo pairs a stable sync-mode code with user-facing explanatory text.
 type ModeNoteInfo struct {
 	Code string `json:"code"`
