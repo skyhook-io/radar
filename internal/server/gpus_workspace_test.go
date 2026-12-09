@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -754,5 +755,55 @@ func TestGPUsWorkspaceNamespaceScopedWithoutNamespacesCache(t *testing.T) {
 	}
 	if resp.Coverage["pods"].State != integration.KindCoveragePartial {
 		t.Errorf("expected partial pod coverage in namespace-scoped install, got %+v", resp.Coverage["pods"])
+	}
+}
+
+func TestGPUsWorkloadsNamesKueueWorkloadOwnedByRoot(t *testing.T) {
+	node := gpuTestNode("gpu-1", map[string]string{"nvidia.com/gpu.product": "NVIDIA-L4", "nvidia.com/gpu.count": "4"}, map[string]string{"nvidia.com/gpu": "4"}, true)
+	podA := gpuTestPod("ml", "train-a-0", "gpu-1", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "1"}, nil)
+	podB := gpuTestPod("ml", "train-b-0", "gpu-1", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "1"}, nil)
+	podC := gpuTestPod("ml", "train-c-0", "gpu-1", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "1"}, nil)
+	kueueWL := func(name, ownerKind, ownerName string, finished bool) *unstructured.Unstructured {
+		obj := map[string]any{
+			"apiVersion": "kueue.x-k8s.io/v1beta1",
+			"kind":       "Workload",
+			"metadata": map[string]any{
+				"namespace": "ml",
+				"name":      name,
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": "batch/v1", "kind": ownerKind, "name": ownerName, "controller": true,
+				}},
+			},
+		}
+		if finished {
+			obj["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Finished", "status": "True"}}}
+		}
+		return &unstructured.Unstructured{Object: obj}
+	}
+	snap := &gpuClusterSnapshot{
+		pods: []*corev1.Pod{podA, podB, podC},
+		kueueWorkloads: []*unstructured.Unstructured{
+			kueueWL("job-train-a-1", "Job", "train-a", false),
+			kueueWL("job-train-b-old", "Job", "train-b", true),
+			kueueWL("job-train-c-1", "Job", "train-c", false),
+			kueueWL("job-train-c-2", "Job", "train-c", false),
+		},
+		model: accelerators.BuildWorkspace(accelerators.WorkspaceInput{
+			Nodes: []*corev1.Node{node}, NodesState: accelerators.SourceFull,
+			Pods: []*corev1.Pod{podA, podB, podC}, PodsState: accelerators.SourceFull,
+		}),
+	}
+	roots := map[string]GPUWorkloadRef{
+		"ml/train-a-0": {Kind: "Job", Group: "batch", Namespace: "ml", Name: "train-a"},
+		"ml/train-b-0": {Kind: "Job", Group: "batch", Namespace: "ml", Name: "train-b"},
+		"ml/train-c-0": {Kind: "Job", Group: "batch", Namespace: "ml", Name: "train-c"},
+	}
+	got := map[string]string{}
+	for _, row := range aggregateGPUWorkloads(snap, roots, nil) {
+		got[row.Ref.Name] = row.KueueWorkload
+	}
+	want := map[string]string{"train-a": "job-train-a-1", "train-b": "", "train-c": ""}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("kueueWorkload by root = %v, want %v (finished and ambiguous Workloads are not named)", got, want)
 	}
 }

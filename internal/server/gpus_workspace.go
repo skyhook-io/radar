@@ -10,6 +10,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 
@@ -132,7 +133,10 @@ type GPUWorkloadRow struct {
 	Nodes       []string                     `json:"nodes"`
 	NodeCount   int                          `json:"nodeCount"`
 	Issues      []accelerators.AttentionItem `json:"issues"`
-	allNodes    []string
+	// KueueWorkload names the one unfinished Kueue Workload the root controls,
+	// in the root's namespace; omitted when there is none or more than one.
+	KueueWorkload string `json:"kueueWorkload,omitempty"`
+	allNodes      []string
 }
 
 // GPUWorkloadsResponse is GET /api/gpus/workloads.
@@ -1060,6 +1064,7 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		}
 	}
 
+	kueueByOwner := kueueWorkloadsByController(snap.kueueWorkloads)
 	rows := make([]GPUWorkloadRow, 0, len(byRoot))
 	for rootKey, a := range byRoot {
 		reqList := make([]GPUWorkloadRequestEntry, 0, len(a.reqs))
@@ -1090,18 +1095,19 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 			status = GPUWorkloadStatusDegraded
 		}
 		rows = append(rows, GPUWorkloadRow{
-			ID:          rootKey,
-			Ref:         a.ref,
-			PodCount:    a.pods,
-			RunningPods: a.running,
-			PendingPods: a.pending,
-			UnknownPods: a.unknown,
-			Status:      status,
-			Requests:    reqList,
-			Nodes:       nodePreview,
-			NodeCount:   nodeCount,
-			Issues:      a.issues,
-			allNodes:    allNodes,
+			ID:            rootKey,
+			Ref:           a.ref,
+			PodCount:      a.pods,
+			RunningPods:   a.running,
+			PendingPods:   a.pending,
+			UnknownPods:   a.unknown,
+			Status:        status,
+			Requests:      reqList,
+			Nodes:         nodePreview,
+			NodeCount:     nodeCount,
+			Issues:        a.issues,
+			KueueWorkload: kueueByOwner[rootKey],
+			allNodes:      allNodes,
 		})
 	}
 
@@ -1126,6 +1132,38 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		return rows[i].ID < rows[j].ID
 	})
 	return rows
+}
+
+// kueueWorkloadsByController maps a controller's subject key to the unfinished,
+// undeleted Kueue Workload it controls, or "" when it controls several.
+func kueueWorkloadsByController(workloads []*unstructured.Unstructured) map[string]string {
+	out := map[string]string{}
+	for _, wl := range workloads {
+		if wl == nil || wl.GetDeletionTimestamp() != nil || kueueWorkloadFinished(wl) {
+			continue
+		}
+		owner := metav1.GetControllerOfNoCopy(wl)
+		if owner == nil {
+			continue
+		}
+		key := accelerators.SubjectKey(resourceid.GroupFromAPIVersion(owner.APIVersion), owner.Kind, wl.GetNamespace(), owner.Name)
+		if _, seen := out[key]; seen {
+			out[key] = ""
+			continue
+		}
+		out[key] = wl.GetName()
+	}
+	return out
+}
+
+func kueueWorkloadFinished(wl *unstructured.Unstructured) bool {
+	conditions, _, _ := unstructured.NestedSlice(wl.Object, "status", "conditions")
+	for _, raw := range conditions {
+		if c, ok := raw.(map[string]any); ok && c["type"] == "Finished" && c["status"] == "True" {
+			return true
+		}
+	}
+	return false
 }
 
 func countResolvedWorkloadsInNamespaces(podRoots map[string]GPUWorkloadRef, namespaces []string) int {

@@ -36,11 +36,11 @@ export function kueueWorkloadAccessKey(
   return ['resource-action-access', actionId, base, connection ?? '', namespace, name, uid] as const
 }
 
-export function KueueWorkloadActiveAction({ workload, adapter, enabled = true }: {
-  workload: KueueWorkloadTarget
-  adapter: ResourceActionClientAdapter
-  enabled?: boolean
-}) {
+export function useKueueWorkloadActiveAction(
+  workload: KueueWorkloadTarget,
+  adapter: ResourceActionClientAdapter,
+  enabled = true,
+) {
   const apiBase = getApiBase()
   const headerConnectionId = useCurrentConnectionId(apiBase)
   const connectionId = adapter.getConnectionId ? adapter.getConnectionId() : headerConnectionId
@@ -89,24 +89,42 @@ export function KueueWorkloadActiveAction({ workload, adapter, enabled = true }:
     })
   }
 
-  if (!session.draft && !canOffer) return null
-  const Icon = stopping ? Square : Play
+  return {
+    stopping,
+    checking: queryEnabled && access.isPending,
+    access: access.data,
+    canOffer,
+    busy: session.isBusy(slot),
+    openDialog,
+    dialog: <ReviewedActionDialog session={session} adapter={adapter} />,
+    dialogOpen: !!session.draft,
+  }
+}
+
+export function KueueWorkloadActiveAction({ workload, adapter, enabled = true }: {
+  workload: KueueWorkloadTarget
+  adapter: ResourceActionClientAdapter
+  enabled?: boolean
+}) {
+  const action = useKueueWorkloadActiveAction(workload, adapter, enabled)
+  if (!action.dialogOpen && !action.canOffer) return null
+  const Icon = action.stopping ? Square : Play
 
   return (
     <>
-      {canOffer && (
+      {action.canOffer && (
         <button
           type="button"
-          onClick={openDialog}
-          disabled={session.isBusy(slot)}
-          aria-busy={session.isBusy(slot)}
+          onClick={action.openDialog}
+          disabled={action.busy}
+          aria-busy={action.busy}
           className="btn-secondary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
         >
           <Icon className="h-3.5 w-3.5" />
-          {stopping ? 'Stop' : 'Resume'}
+          {action.stopping ? 'Stop' : 'Resume'}
         </button>
       )}
-      <ReviewedActionDialog session={session} adapter={adapter} />
+      {action.dialog}
     </>
   )
 }

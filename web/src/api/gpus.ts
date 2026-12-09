@@ -191,6 +191,7 @@ export interface GPUWorkloadRow {
   nodes: string[]
   nodeCount: number
   issues: GPUAttentionItem[]
+  kueueWorkload?: string
 }
 
 export interface GPUWorkloadsResponse {

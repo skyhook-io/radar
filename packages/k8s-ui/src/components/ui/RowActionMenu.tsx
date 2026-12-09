@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, useId, type ComponentType, type ReactNode } from 'react'
 import { Check, Loader2, MoreVertical } from 'lucide-react'
 import { clsx } from 'clsx'
@@ -34,9 +35,12 @@ interface RowActionMenuProps {
   ariaLabel?: string
   /** Compact button variant (default: true) — sized for table-row anchoring. */
   compact?: boolean
+  /** Render the menu in document.body so a scrolling table can't clip it; it
+   *  closes on scroll or resize instead of following the trigger. */
+  portal?: boolean
 }
 
-export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact = true, onOpenChange, renderOpenItems }: RowActionMenuProps) {
+export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact = true, onOpenChange, renderOpenItems, portal = false }: RowActionMenuProps) {
   const descriptionId = useId()
   const [open, setOpen] = useState(false)
   const { shouldRender, isOpen } = useAnimatedUnmount(open, overlayExitMs('menu'))
@@ -51,6 +55,7 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
   const [openUp, setOpenUp] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
+  const [anchor, setAnchor] = useState<DOMRect | null>(null)
 
   useLayoutEffect(() => {
     if (!open || !shouldRender) return
@@ -70,11 +75,13 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
 
   useEffect(() => {
     if (!open) return
+    const close = () => {
+      setOpen(false)
+      onOpenChange?.(false)
+    }
     const onDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false)
-        onOpenChange?.(false)
-      }
+      const target = e.target as Node
+      if (ref.current && !ref.current.contains(target) && !menuRef.current?.contains(target)) close()
     }
     // Capture phase, consumed: Escape that closes the menu must not also run
     // the page's own Escape (close the drawer, leave the full view).
@@ -87,11 +94,17 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
     }
     document.addEventListener('mousedown', onDown)
     document.addEventListener('keydown', onKey, true)
+    if (portal) {
+      window.addEventListener('scroll', close, true)
+      window.addEventListener('resize', close)
+    }
     return () => {
       document.removeEventListener('mousedown', onDown)
       document.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('scroll', close, true)
+      window.removeEventListener('resize', close)
     }
-  }, [open, onOpenChange])
+  }, [open, onOpenChange, portal])
 
   const triggerSize = compact ? 'p-1' : 'p-1.5'
   const iconSize = compact ? 'h-4 w-4' : 'h-5 w-5'
@@ -172,6 +185,13 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
     </>
   )
 
+  const portalPlacement = portal && anchor
+    ? openUp
+      ? { right: window.innerWidth - anchor.right, bottom: window.innerHeight - anchor.top + 4 }
+      : { right: window.innerWidth - anchor.right, top: anchor.bottom + 4 }
+    : undefined
+  const wrap = (menu: ReactNode) => (portal ? createPortal(menu, document.body) : menu)
+
   return (
     <div ref={ref} className="relative inline-block">
       <button
@@ -181,6 +201,7 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
         aria-expanded={open}
         onClick={(e) => {
           e.stopPropagation()
+          if (!open && portal) setAnchor(ref.current?.getBoundingClientRect() ?? null)
           onOpenChange?.(!open)
           setOpen(!open)
         }}
@@ -191,14 +212,16 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
       >
         <MoreVertical className={iconSize} />
       </button>
-      {shouldRender && (
+      {shouldRender && (!portal || anchor) && wrap(
         <div
           ref={menuRef}
           role="menu"
           inert={!open}
           className={clsx(
-            'absolute right-0 z-50 min-w-[180px] rounded-lg border border-theme-border bg-theme-surface py-1 shadow-xl',
-            openUp ? 'bottom-full mb-1 origin-bottom-right' : 'top-full mt-1 origin-top-right',
+            'z-50 min-w-[180px] rounded-lg border border-theme-border bg-theme-surface py-1 shadow-xl',
+            portal ? 'fixed' : 'absolute right-0',
+            openUp ? 'origin-bottom-right' : 'origin-top-right',
+            !portal && (openUp ? 'bottom-full mb-1' : 'top-full mt-1'),
             TRANSITION_MENU,
             isOpen
               ? 'opacity-100 translate-y-0 scale-100'
@@ -207,11 +230,11 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
                 : 'opacity-0 -translate-y-1 scale-[0.97]',
             !open && 'pointer-events-none',
           )}
-          style={overlayTransitionStyle(isOpen, 'menu')}
+          style={{ ...portalPlacement, ...overlayTransitionStyle(isOpen, 'menu') }}
           onClick={(e) => e.stopPropagation()}
         >
           {renderOpenItems ? renderOpenItems(renderItems, open) : renderItems(items, note)}
-        </div>
+        </div>,
       )}
     </div>
   )

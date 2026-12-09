@@ -24,6 +24,7 @@ import {
   type TableColumn,
 } from '../workspace/layout'
 import { coverageLabel } from '../workspace/coverage'
+import { GPUWorkloadRowActions } from './GPUWorkloadRowActions'
 import { ListSkeleton, LoadErrorState, OffsetPager, pageRangeText, useRetriableLoadError } from './shared'
 
 const PAGE_SIZE = 50
@@ -244,6 +245,12 @@ export function GPUWorkloads({
             )}
           </div>
         ),
+    },
+    {
+      header: <span className="sr-only">Actions</span>,
+      width: '44px',
+      className: 'text-right',
+      cell: (row) => <GPUWorkloadRowActions row={row} />,
     },
   ]
 
