@@ -574,6 +574,8 @@ func TestSummarizePoolLaunchFailuresForPools_IdentityAndCoherentLatest(t *testin
 			want    string
 		}{
 			{"CreateFleet: MaxSpotInstanceCountExceeded: Max spot instance count exceeded", "MaxSpotInstanceCountExceeded"},
+			{"NodeClaim gpu-batch-ready-csmcf event: creating instance, insufficient capacity, with fleet error(s), MaxSpotInstanceCountExceeded: Max spot instance count exceeded; UnfulfillableCapacity: Unable to fulfill capacity due to your request configuration. Please adjust your request and try again. (aws-error-code=UnfulfillableCapacity)", "MaxSpotInstanceCountExceeded"},
+			{"UnfulfillableCapacity: Unable to fulfill capacity due to your request configuration", "UnfulfillableCapacity"},
 			{"Not enough free addresses in subnet subnet-123", "InsufficientFreeAddressesInSubnet"},
 			{"Subnet subnet-123 does not have sufficient free IPv4 addresses or prefixes", "InsufficientFreeAddressesInSubnet"},
 			{"There aren't sufficient free Ipv4 addresses or prefixes", "InsufficientFreeAddressesInSubnet"},
@@ -726,6 +728,86 @@ func TestSummarizePoolLaunchFailuresForPools_IdentityAndCoherentLatest(t *testin
 		}
 		if len(gcpWrapped.RecentEvents) != 2 || !strings.Contains(gcpWrapped.RecentEvents[0].Message, "quotaExceeded") || !strings.Contains(gcpWrapped.RecentEvents[1].Message, "QUOTA_EXCEEDED") {
 			t.Fatalf("gcp-wrap RecentEvents = %+v, want both raw provider messages preserved", gcpWrapped.RecentEvents)
+		}
+	})
+
+	t.Run("infers_pool_for_pre_boot_deleted_nodeclaim_events_with_generateName_and_guards", func(t *testing.T) {
+		poolCreated := now.Add(-15 * time.Minute)
+		events := []timeline.TimelineEvent{
+			{
+				ID: "deleted-claim-ok", Seq: 1, Timestamp: now.Add(-5 * time.Minute),
+				Source: timeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+				Name: "gpu-batch-ready-6zc68", UID: "nc-del-1", EventType: timeline.EventTypeWarning,
+				Reason:  "InsufficientCapacityError",
+				Message: "MaxSpotInstanceCountExceeded: Max spot instance count exceeded; UnfulfillableCapacity: unable to fulfill",
+			},
+			{
+				ID: "longest-prefix", Seq: 2, Timestamp: now.Add(-4 * time.Minute),
+				Source: timeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+				Name: "gpu-batch-abc12", UID: "nc-del-2", EventType: timeline.EventTypeWarning,
+				Reason:  "InsufficientCapacityError",
+				Message: "InsufficientInstanceCapacity: capacity unavailable",
+			},
+			{
+				ID: "invalid-suffix-extra", Seq: 3, Timestamp: now.Add(-3 * time.Minute),
+				Source: timeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+				Name: "gpu-batch-ready-extra-suffix", UID: "nc-del-3", EventType: timeline.EventTypeWarning,
+				Reason: "InsufficientCapacityError", Message: "VcpuLimitExceeded",
+			},
+			{
+				ID: "invalid-suffix-upper", Seq: 4, Timestamp: now.Add(-3 * time.Minute),
+				Source: timeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+				Name: "gpu-batch-ready-ABC12", UID: "nc-del-4", EventType: timeline.EventTypeWarning,
+				Reason: "InsufficientCapacityError", Message: "VcpuLimitExceeded",
+			},
+			{
+				ID: "predates-pool-created", Seq: 5, Timestamp: now.Add(-20 * time.Minute),
+				Source: timeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+				Name: "gpu-batch-ready-old99", UID: "nc-del-5", EventType: timeline.EventTypeWarning,
+				Reason: "InsufficientCapacityError", Message: "VcpuLimitExceeded",
+			},
+			// Predecessor UID on "recreated" pool marks it recreated, so a
+			// deleted-claim event on "recreated-ab12c" must be excluded.
+			{
+				ID: "recreated-pred", Seq: 6, Timestamp: now.Add(-8 * time.Minute),
+				Source: timeline.SourceInformer, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+				Name: "recreated-old11", UID: "nc-rec-old", EventType: timeline.EventTypeUpdate,
+				Owner: &timeline.OwnerInfo{Kind: "NodePool", Name: "recreated", UID: "pool-old-uid"},
+				Diff:  &k8score.DiffInfo{Fields: []k8score.FieldChange{{Path: "status.conditions[Launched]", NewValue: "Unknown\x00LaunchFailed"}}},
+			},
+			{
+				ID: "recreated-deleted-claim", Seq: 7, Timestamp: now.Add(-2 * time.Minute),
+				Source: timeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+				Name: "recreated-ab12c", UID: "nc-rec-2", EventType: timeline.EventTypeWarning,
+				Reason: "InsufficientCapacityError", Message: "VcpuLimitExceeded",
+			},
+		}
+		records := BuildActivityRecords(events)
+		currentPools := map[string]PoolIdentity{
+			"gpu":             {UID: "uid-gpu", CreatedAt: poolCreated},
+			"gpu-batch":       {UID: "uid-gpu-batch", CreatedAt: poolCreated},
+			"gpu-batch-ready": {UID: "uid-gpu-batch-ready", CreatedAt: poolCreated},
+			"recreated":       {UID: "pool-new-uid", CreatedAt: poolCreated},
+		}
+		got := SummarizePoolLaunchFailuresForPools(records, now, DefaultLaunchFailureWindow, currentPools)
+
+		if s, ok := got["gpu-batch-ready"]; !ok || s.LaunchFailures != 1 || s.LatestReason != "MaxSpotInstanceCountExceeded" {
+			t.Fatalf("gpu-batch-ready = %+v (ok=%v), want 1 failure with MaxSpotInstanceCountExceeded (excluding invalid suffixes and pre-creation event)", s, ok)
+		}
+		if s, ok := got["gpu-batch"]; !ok || s.LaunchFailures != 1 || s.LatestReason != "InsufficientInstanceCapacity" {
+			t.Fatalf("gpu-batch = %+v (ok=%v), want 1 failure matched by longest prefix", s, ok)
+		}
+		if _, ok := got["gpu"]; ok {
+			t.Fatalf("shorter prefix pool 'gpu' must not receive gpu-batch-abc12: %+v", got["gpu"])
+		}
+		if _, ok := got["recreated"]; ok {
+			t.Fatalf("recreated pool must exclude inferred deleted-claim event: %+v", got["recreated"])
+		}
+		// Ensure SummarizePoolLaunchFailuresForPools did not mutate shared Episode.Pool.
+		for _, rec := range records {
+			if rec.Episode.Claim != nil && rec.Episode.Claim.Ref.Name == "gpu-batch-ready-6zc68" && rec.Episode.Pool != nil {
+				t.Fatalf("SummarizePoolLaunchFailuresForPools mutated shared Episode.Pool: %+v", rec.Episode.Pool)
+			}
 		}
 	})
 }

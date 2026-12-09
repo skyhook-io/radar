@@ -227,7 +227,6 @@ var LaunchFailureReasons = []LaunchFailureReason{
 	// AWS EC2 / karpenter-provider-aws concrete quota, capacity, networking, and config errors.
 	{Canonical: "VcpuLimitExceeded", Aliases: []string{"VCPULimitExceeded"}, ActivityCode: "vcpu_limit_exceeded"},
 	{Canonical: "InsufficientInstanceCapacity", ActivityCode: "insufficient_capacity"},
-	{Canonical: "UnfulfillableCapacity", ActivityCode: "unfulfillable_capacity"},
 	{Canonical: "FleetQuotaExceeded", ActivityCode: "quota_exceeded"},
 	{Canonical: "MaxFleetCountExceeded", ActivityCode: "quota_exceeded"},
 	{Canonical: "SpotQuotaExceeded", ActivityCode: "quota_exceeded"},
@@ -280,6 +279,10 @@ var LaunchFailureReasons = []LaunchFailureReason{
 	// (plus Azure ARM QuotaExceeded) into one aggregation bucket while raw
 	// evidence preserves provider text.
 	{Canonical: "QuotaExceeded", Aliases: []string{"QUOTA_EXCEEDED"}, Needles: []string{"quota_exceeded", "quotaexceeded"}, ActivityCode: "quota_exceeded"},
+	// AWS CreateFleet appends UnfulfillableCapacity alongside concrete fleet
+	// errors (e.g. MaxSpotInstanceCountExceeded) in multi-error messages, so
+	// keep it after all concrete provider error codes.
+	{Canonical: "UnfulfillableCapacity", ActivityCode: "unfulfillable_capacity"},
 }
 
 // MatchLaunchFailureReason matches a concrete provider/Karpenter launch failure

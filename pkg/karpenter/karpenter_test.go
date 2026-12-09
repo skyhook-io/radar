@@ -537,3 +537,16 @@ func TestNodeClaimFailureReasonVocabulary(t *testing.T) {
 		}
 	}
 }
+
+func TestMatchLaunchFailureReasonPrecedence(t *testing.T) {
+	multiErr := "NodeClaim gpu-batch-ready-csmcf event: creating instance, insufficient capacity, with fleet error(s), MaxSpotInstanceCountExceeded: Max spot instance count exceeded; UnfulfillableCapacity: Unable to fulfill capacity due to your request configuration. Please adjust your request and try again. (aws-error-code=UnfulfillableCapacity)"
+	got, ok := MatchLaunchFailureReason("InsufficientCapacityError", multiErr)
+	if !ok || got.Canonical != "MaxSpotInstanceCountExceeded" || got.ActivityCode != "quota_exceeded" {
+		t.Fatalf("multi-error CreateFleet match = (%+v, %v), want MaxSpotInstanceCountExceeded/quota_exceeded", got, ok)
+	}
+
+	standalone, ok := MatchLaunchFailureReason("InsufficientCapacityError", "creating instance, UnfulfillableCapacity: Unable to fulfill capacity due to your request configuration")
+	if !ok || standalone.Canonical != "UnfulfillableCapacity" || standalone.ActivityCode != "unfulfillable_capacity" {
+		t.Fatalf("standalone UnfulfillableCapacity match = (%+v, %v), want UnfulfillableCapacity/unfulfillable_capacity", standalone, ok)
+	}
+}

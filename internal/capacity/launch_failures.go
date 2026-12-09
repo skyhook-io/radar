@@ -133,7 +133,18 @@ func SummarizePoolLaunchFailuresForPools(
 
 	for _, record := range records {
 		ep := record.Episode
-		if ep.Pool == nil || ep.Pool.Ref.Name == "" {
+		var poolName, poolUID string
+		if ep.Pool != nil && ep.Pool.Ref.Name != "" {
+			poolName = ep.Pool.Ref.Name
+			poolUID = ep.Pool.UID
+		} else if ep.Claim != nil && ep.Claim.Ref.Name != "" && len(currentPools) > 0 {
+			// When a failed NodeClaim was deleted before Radar started, only its
+			// Kubernetes Event remains (ep.Pool == nil). Infer the live NodePool
+			// from the "<pool>-<5-char-alnum>" GenerateName pattern and keep
+			// poolUID empty so name-only recreation/CreatedAt guards still apply.
+			poolName = inferPoolFromClaimName(ep.Claim.Ref.Name, currentPools)
+		}
+		if poolName == "" {
 			continue
 		}
 		isLaunchFailure, isBlocked := classifyFailureEpisode(ep)
@@ -144,14 +155,13 @@ func SummarizePoolLaunchFailuresForPools(
 		if !cutoff.IsZero() && (at.IsZero() || at.Before(cutoff)) {
 			continue
 		}
-		poolName := ep.Pool.Ref.Name
 		if len(currentPools) > 0 {
 			cur, exists := currentPools[poolName]
 			if !exists {
 				continue
 			}
-			if ep.Pool.UID != "" {
-				if cur.UID != "" && ep.Pool.UID != cur.UID {
+			if poolUID != "" {
+				if cur.UID != "" && poolUID != cur.UID {
 					continue
 				}
 			} else {
@@ -262,6 +272,35 @@ func SortActionReasons(reasons []capacityapi.ActionReasonCount) {
 		}
 		return reasons[i].Reason < reasons[j].Reason
 	})
+}
+
+// inferPoolFromClaimName matches claimName against the longest live pool in
+// currentPools whose "<pool>-<5-char-alnum>" Kubernetes GenerateName pattern
+// matches.
+func inferPoolFromClaimName(claimName string, currentPools map[string]PoolIdentity) string {
+	best := ""
+	for poolName := range currentPools {
+		if len(poolName) <= len(best) || len(claimName) != len(poolName)+1+5 {
+			continue
+		}
+		if strings.HasPrefix(claimName, poolName) && claimName[len(poolName)] == '-' && isK8sGenerateNameSuffix(claimName[len(poolName)+1:]) {
+			best = poolName
+		}
+	}
+	return best
+}
+
+func isK8sGenerateNameSuffix(s string) bool {
+	if len(s) != 5 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
 }
 
 func classifyFailureEpisode(ep capacityapi.ActivityEpisode) (launchFailure, blocked bool) {
