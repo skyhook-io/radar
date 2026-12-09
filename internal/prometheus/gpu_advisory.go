@@ -70,6 +70,8 @@ type GPUAdvisoryResponse struct {
 	PodsTotal        int     `json:"podsTotal,omitempty"`
 	// Devices is always a non-null JSON array.
 	Devices []GPUAdvisoryDevice `json:"devices"`
+	// httpStatus, when set, is the REST status for a Pod scope failure.
+	httpStatus int
 	// ReviewedActions is set only when every GPU of a Deployment or
 	// StatefulSet fires: its reviewed scale action and the evidence for it.
 	ReviewedActions []GPUAdvisoryReviewedAction `json:"reviewed_actions,omitempty"`
@@ -99,12 +101,15 @@ type GPUAdvisoryWorkloadRef struct {
 // on. Fire means compute-quiet for the whole window; otherwise Reason says why
 // not. Memory in use is reported as a fact and never decides the outcome.
 type GPUAdvisoryDevice struct {
-	Node       string                   `json:"node"`
-	GPU        string                   `json:"gpu,omitempty"`
-	UUID       string                   `json:"uuid,omitempty"`
-	ModelName  string                   `json:"modelName,omitempty"`
-	MIGProfile string                   `json:"migProfile,omitempty"`
-	Sharing    accelerators.SharingMode `json:"sharing"`
+	Node       string `json:"node"`
+	GPU        string `json:"gpu,omitempty"`
+	UUID       string `json:"uuid,omitempty"`
+	ModelName  string `json:"modelName,omitempty"`
+	MIGProfile string `json:"migProfile,omitempty"`
+	// MIGInstanceID and MIGComputeInstanceID name a MIG slice, as on telemetry.
+	MIGInstanceID        string                   `json:"migInstanceId,omitempty"`
+	MIGComputeInstanceID string                   `json:"migComputeInstanceId,omitempty"`
+	Sharing              accelerators.SharingMode `json:"sharing"`
 	// Pod is set when the reading is attributed to one Pod on an unshared GPU.
 	Pod *GPUPodRef `json:"pod,omitempty"`
 	// Workload is set on a firing GPU in a node read: the Pod's controller.
@@ -126,13 +131,15 @@ type GPUAdvisoryDevice struct {
 // Scope failures come back as a response Status; errors are reserved for a
 // closed or changed connection and cancellation.
 func (client *Client) GPUAdvisoryForWorkload(ctx context.Context, kind, namespace, name string) (GPUAdvisoryResponse, error) {
-	target := GPUTarget{Scope: GPUTargetScopeWorkload, Kind: canonicalGPUWorkloadKind(kind), Namespace: namespace, Name: name}
+	target := GPUTarget{Scope: GPUTargetScopeWorkload, Kind: CanonicalGPUWorkloadKind(kind), Namespace: namespace, Name: name}
 	podScope, failure := resolveGPUWorkloadPodScope(ctx, client.cache, target.Kind, namespace, name)
 	if failure != nil {
 		if failure.status == "" {
 			return GPUAdvisoryResponse{}, context.Canceled
 		}
-		return gpuAdvisoryStatus(target, failure.status, failure.reason), nil
+		resp := GPUAdvisoryStatusResponse(target, failure.status, failure.reason)
+		resp.httpStatus = failure.httpStatus
+		return resp, nil
 	}
 	return client.runGPUAdvisory(ctx, target, func(queryCtx context.Context, deps gpuDeps) (GPUAdvisoryResponse, error) {
 		return collectGPUAdvisory(queryCtx, deps, target, &podScope, time.Now())
@@ -173,7 +180,7 @@ func (client *Client) runGPUAdvisory(ctx context.Context, target GPUTarget, coll
 		if ctx.Err() != nil {
 			return GPUAdvisoryResponse{}, ctx.Err()
 		}
-		return gpuAdvisoryStatus(target, GPUTelemetryQueryFailed, sanitizeGPUQueryError("advisory", err)), nil
+		return GPUAdvisoryStatusResponse(target, GPUTelemetryQueryFailed, sanitizeGPUQueryError("advisory", err)), nil
 	}
 	return resp, nil
 }
@@ -208,7 +215,7 @@ func (h Routes) handleNodeGPUAdvisory(w http.ResponseWriter, r *http.Request) {
 	}
 	target := GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: chi.URLParam(r, "name")}
 	if !canRead(r, "", "nodes", "", "get") {
-		writeJSON(w, http.StatusForbidden, gpuAdvisoryStatus(target, GPUTelemetryAccessDenied, "GPU telemetry for a Node requires permission to get Nodes."))
+		writeJSON(w, http.StatusForbidden, GPUAdvisoryStatusResponse(target, GPUTelemetryAccessDenied, "GPU telemetry for a Node requires permission to get Nodes."))
 		return
 	}
 	access := GPUAdvisoryNodeAccess{
@@ -224,7 +231,7 @@ func (h Routes) serveGPUAdvisory(w http.ResponseWriter, r *http.Request, target 
 	client, connectionErr := h.Capture(r.Context())
 	if connectionErr != nil {
 		if errors.Is(connectionErr, ErrPrometheusUnavailable) {
-			writeJSON(w, http.StatusOK, gpuAdvisoryStatus(target, GPUTelemetryPrometheusUnavailable, connectionErr.Error()))
+			writeJSON(w, http.StatusOK, GPUAdvisoryStatusResponse(target, GPUTelemetryPrometheusUnavailable, connectionErr.Error()))
 			return
 		}
 		writeError(w, http.StatusServiceUnavailable, connectionErr.Error())
@@ -241,17 +248,22 @@ func (h Routes) serveGPUAdvisory(w http.ResponseWriter, r *http.Request, target 
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
-	writeJSON(w, gpuAdvisoryHTTPStatus(resp.Status), resp)
+	writeJSON(w, gpuAdvisoryHTTPStatus(resp), resp)
 }
 
-func gpuAdvisoryHTTPStatus(status GPUTelemetryState) int {
-	if status == GPUTelemetryAccessDenied {
+func gpuAdvisoryHTTPStatus(resp GPUAdvisoryResponse) int {
+	switch {
+	case resp.httpStatus != 0:
+		return resp.httpStatus
+	case resp.Status == GPUTelemetryAccessDenied:
 		return http.StatusForbidden
 	}
 	return http.StatusOK
 }
 
-func gpuAdvisoryStatus(target GPUTarget, status GPUTelemetryState, reason string) GPUAdvisoryResponse {
+// GPUAdvisoryStatusResponse is the advisory envelope for a read that has no
+// devices to judge, in the same shape REST and MCP both return.
+func GPUAdvisoryStatusResponse(target GPUTarget, status GPUTelemetryState, reason string) GPUAdvisoryResponse {
 	resp := newGPUAdvisoryResponse(target, time.Now())
 	resp.Status = status
 	resp.Reason = reason
@@ -286,8 +298,32 @@ func collectGPUAdvisory(ctx context.Context, deps gpuDeps, target GPUTarget, pod
 	for _, dev := range tel.Devices {
 		resp.Devices = append(resp.Devices, evaluateGPUDevice(dev, deps.cache, uids, now))
 	}
-	resp.ReviewedActions = gpuAdvisoryScalePointer(target, resp.Devices)
+	if gpuAdvisoryEveryGPUObserved(resp.Devices, podScope, deps.cache) {
+		resp.ReviewedActions = gpuAdvisoryScalePointer(target, resp.Devices)
+	}
 	return resp, nil
+}
+
+// gpuAdvisoryEveryGPUObserved reports whether the devices account for every
+// GPU the workload's current Pods request: no Pod cut by the scope cap, and as
+// many devices for each Pod as it requests.
+func gpuAdvisoryEveryGPUObserved(devices []GPUAdvisoryDevice, podScope *PodScope, cache *k8s.ResourceCache) bool {
+	if podScope.Partial() || len(podScope.CurrentPods) == 0 {
+		return false
+	}
+	seen := map[string]int64{}
+	for _, d := range devices {
+		if d.Pod != nil {
+			seen[d.Pod.Name]++
+		}
+	}
+	for _, name := range podScope.CurrentPods {
+		pod := cachedPod(cache, podScope.Namespace, name)
+		if pod == nil || seen[name] < max(1, accelerators.EffectivePodAcceleratorRequests(pod)["nvidia.com/gpu"]) {
+			return false
+		}
+	}
+	return true
 }
 
 // gpuAdvisoryScalePointer points at the workload's reviewed scale action when
@@ -341,6 +377,7 @@ func collectNodeGPUAdvisory(ctx context.Context, deps gpuDeps, target GPUTarget,
 		if dev.Pod == nil && dev.PodAccessWithheld {
 			resp.Devices = append(resp.Devices, GPUAdvisoryDevice{
 				Node: dev.Node, GPU: dev.GPU, UUID: dev.UUID, ModelName: dev.ModelName, MIGProfile: dev.MIGProfile,
+				MIGInstanceID: dev.MIGInstanceID, MIGComputeInstanceID: dev.MIGComputeInstanceID,
 				Sharing: dev.Sharing, ComputeMetricFamily: dev.ComputeMetricFamily, Reason: gpuadvisory.ReasonAccessDenied,
 			})
 			continue
@@ -455,16 +492,18 @@ func evaluateGPUDevice(dev GPUDeviceTelemetry, cache *k8s.ResourceCache, uids ma
 	}
 	d := gpuadvisory.Evaluate(in)
 	out := GPUAdvisoryDevice{
-		Node:                dev.Node,
-		GPU:                 dev.GPU,
-		UUID:                dev.UUID,
-		ModelName:           dev.ModelName,
-		MIGProfile:          dev.MIGProfile,
-		Sharing:             dev.Sharing,
-		Pod:                 dev.Pod,
-		ComputeMetricFamily: dev.ComputeMetricFamily,
-		Fire:                d.Fire,
-		Reason:              d.Reason,
+		Node:                 dev.Node,
+		GPU:                  dev.GPU,
+		UUID:                 dev.UUID,
+		ModelName:            dev.ModelName,
+		MIGProfile:           dev.MIGProfile,
+		MIGInstanceID:        dev.MIGInstanceID,
+		MIGComputeInstanceID: dev.MIGComputeInstanceID,
+		Sharing:              dev.Sharing,
+		Pod:                  dev.Pod,
+		ComputeMetricFamily:  dev.ComputeMetricFamily,
+		Fire:                 d.Fire,
+		Reason:               d.Reason,
 	}
 	if d.Fire {
 		out.WindowStart = d.WindowStart.Unix()

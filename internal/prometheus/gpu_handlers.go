@@ -342,7 +342,7 @@ func resolveGPUWorkloadPodScope(ctx context.Context, cache *k8s.ResourceCache, k
 // its per-user gate: `get` on the kind in its namespace, plus `list pods`
 // there for controller kinds. A non-nil body is the refusal to write.
 func gpuWorkloadTarget(r *http.Request, rawKind, namespace, name string) (GPUTarget, int, any) {
-	kind := canonicalGPUWorkloadKind(rawKind)
+	kind := CanonicalGPUWorkloadKind(rawKind)
 	if kind == "" {
 		status, body := gpuTelemetryError(http.StatusBadRequest, "unsupported resource kind for GPU telemetry: "+rawKind)
 		return GPUTarget{}, status, body
@@ -360,14 +360,9 @@ func gpuWorkloadTarget(r *http.Request, rawKind, namespace, name string) (GPUTar
 	return target, 0, nil
 }
 
-// IsGPUWorkloadKind reports whether the workload GPU routes accept kind.
-func IsGPUWorkloadKind(kind string) bool {
-	return canonicalGPUWorkloadKind(kind) != ""
-}
-
-// canonicalGPUWorkloadKind returns the canonical casing of a workload kind the
+// CanonicalGPUWorkloadKind returns the canonical casing of a workload kind the
 // GPU routes accept, or "" when unsupported.
-func canonicalGPUWorkloadKind(raw string) string {
+func CanonicalGPUWorkloadKind(raw string) string {
 	for _, k := range prom.SupportedKinds() {
 		if strings.EqualFold(k, raw) && !strings.EqualFold(k, "Node") {
 			return k

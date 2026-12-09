@@ -293,10 +293,11 @@ describe('WorkloadGPUTelemetryStrip efficiency advisory', () => {
     expect(html).not.toContain('Scale on Overview')
   })
 
-  it('points to the scale action only when every GPU fires and the kind can scale', () => {
+  it('points to the scale action only when the server sent a reviewed scale action', () => {
     const onOpenScale = () => {}
-    expect(withAdvisory({ data: advisoryResponse([fired]), scaleKind: 'Deployment', onOpenScale })).toContain('If this Deployment is no longer needed, scaling it to 0 releases its GPUs.')
-    expect(withAdvisory({ data: advisoryResponse([fired, advisoryDevice({ gpu: '1', reason: 'activity_above_threshold' })]), scaleKind: 'Deployment', onOpenScale })).not.toContain('Scale on Overview')
+    const pointer = [{ action_id: 'apps/Deployment/scale', target: { namespace: 'ml', name: 'trainer' }, evidence: ['gpu_advisory:compute_quiet'] }]
+    expect(withAdvisory({ data: advisoryResponse([fired], { reviewed_actions: pointer }), scaleKind: 'Deployment', onOpenScale })).toContain('If this Deployment is no longer needed, scaling it to 0 releases its GPUs.')
+    expect(withAdvisory({ data: advisoryResponse([fired]), scaleKind: 'Deployment', onOpenScale })).not.toContain('Scale on Overview')
   })
 
   it.each([
@@ -375,6 +376,16 @@ describe('NodeGPUTelemetryStrip efficiency advisory', () => {
     const denied = advisoryDevice({ gpu: '1', uuid: 'GPU-bbbb', pod: undefined, reason: 'access_denied' })
     expect(row(withNodeAdvisory({ data: nodeAdvisory([quiet, busy]), showReasons: true }), '1')).toContain('No advisory: GPU compute (graphics engine active) was at or above 5%')
     expect(row(withNodeAdvisory({ data: nodeAdvisory([quiet, denied]), showReasons: true }), '1')).toContain('No advisory: Its Pod is outside your access.')
+  })
+
+  it('matches each MIG slice to its own decision', () => {
+    const slices = [device({ migInstanceId: '1', migComputeInstanceId: '0', gpu: '0' }), device({ migInstanceId: '2', migComputeInstanceId: '0', gpu: '0' })]
+    const html = renderToStaticMarkup(<NodeGPUTelemetryStrip input={{ data: response({ devices: slices }) }} advisory={{ showReasons: true, data: advisoryResponse([
+      advisoryDevice({ uuid: 'GPU-aaaa', migInstanceId: '1', migComputeInstanceId: '0', reason: 'mig' }),
+      advisoryDevice({ uuid: 'GPU-aaaa', migInstanceId: '2', migComputeInstanceId: '0', reason: 'stale' }),
+    ]) }} />)
+    expect(html).toContain('shared or partitioned (MIG)')
+    expect(html).toContain('older than five minutes')
   })
 
   it('shows the Pod UID setup hint once, in either mode', () => {

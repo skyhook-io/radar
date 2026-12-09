@@ -419,6 +419,32 @@ func TestGPUAdvisory_ScalePointerOnlyWhenEveryGPUFires(t *testing.T) {
 	}
 }
 
+func TestGPUAdvisory_NoScalePointerWithoutEveryGPUObserved(t *testing.T) {
+	node := gpuNode("n1", "2", map[string]string{"nvidia.com/gpu.sharing-strategy": "none", "nvidia.com/gpu.replicas": "1"}, nil, nil)
+	p0 := gpuPod("ml", "trainer-0", "uid-0", "n1", nil, nil)
+	p1 := gpuPod("ml", "trainer-1", "uid-1", "n1", nil, nil)
+	cache := initGPUCache(t, node, p0, p1)
+	target := GPUTarget{Scope: GPUTargetScopeWorkload, Kind: "Deployment", Namespace: "ml", Name: "trainer"}
+	for name, c := range map[string]struct {
+		maxPods int
+		series  []prom.Series
+	}{
+		"a Pod with no readings": {10, []prom.Series{podGPUSeries("ml", "trainer-0", "uid-0", "0", 0.01)}},
+		"Pods cut by the scope cap": {1, []prom.Series{podGPUSeries("ml", "trainer-0", "uid-0", "0", 0.01)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			scope := PodScopeFromPods("Deployment", "ml", "trainer", []*corev1.Pod{p0, p1}, c.maxPods)
+			resp, err := collectGPUAdvisory(context.Background(), gpuDeps{q: advisoryQuerier(c.series...), resolve: singleClusterScopeResolver(), cache: cache}, target, &scope, advisoryNow)
+			if err != nil || len(resp.Devices) != 1 || !resp.Devices[0].Fire {
+				t.Fatalf("resp = %+v err = %v", resp, err)
+			}
+			if resp.ReviewedActions != nil {
+				t.Fatalf("reviewed_actions = %+v, want none", resp.ReviewedActions)
+			}
+		})
+	}
+}
+
 func TestGPUAdvisory_NodeRead(t *testing.T) {
 	ctrl := true
 	node := gpuNode("n1", "3", map[string]string{"nvidia.com/gpu.sharing-strategy": "none", "nvidia.com/gpu.replicas": "1"}, nil, nil)
@@ -537,5 +563,20 @@ func TestGPUAdvisory_NodeReadJudgesTheCurrentPodLikeItsWorkload(t *testing.T) {
 	}
 	if n, p := nodeResp.Devices[0].Reason, podResp.Devices[0].Reason; n != gpuadvisory.ReasonWindowIncomplete || n != p {
 		t.Fatalf("recreated Pod: node reason %q, workload reason %q, want both %q", n, p, gpuadvisory.ReasonWindowIncomplete)
+	}
+}
+
+func TestGPUAdvisory_HTTPRouteKeepsPodScopeFailureStatus(t *testing.T) {
+	srv, _ := gpuAdvisoryFakeProm(t)
+	client := NewClient(nil, nil, "gpu-advisory-test", nil, false, nil)
+	client.Configure(srv.URL, nil)
+	t.Cleanup(func() { _ = client.Close() })
+	h := metricsRouter(client)
+	t.Setenv("RADAR_GPU_ADVISORY", "on")
+	recordingGate(t, func(gateCall) bool { return true })
+	telemetry := getMetrics(t, h, "/prometheus/gpu/workloads/Deployment/ml/trainer")
+	advisory := getMetrics(t, h, "/prometheus/gpu/workloads/Deployment/ml/trainer/advisory")
+	if advisory.Code != http.StatusServiceUnavailable || telemetry.Code != advisory.Code {
+		t.Fatalf("cache not ready: advisory %d, telemetry %d (%s)", advisory.Code, telemetry.Code, advisory.Body.String())
 	}
 }

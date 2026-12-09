@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/prometheus"
 	appsv1 "k8s.io/api/apps/v1"
@@ -279,5 +280,35 @@ func TestGetResourceGPUAdvisory_ScalePointerParity(t *testing.T) {
 	body := sameAdvisory(t, got["gpuAdvisory"], rest)
 	if !strings.Contains(body, `"reviewed_actions":[{"action_id":"apps/Deployment/scale","target":{"namespace":"ml","name":"trainer"},"evidence":["gpu_advisory:compute_quiet","gpu_device:n1/GPU-0"]}]`) {
 		t.Fatalf("advisory = %s", body)
+	}
+}
+
+func TestGetResourceGPUAdvisory_PrometheusUnavailableParity(t *testing.T) {
+	if err := k8s.InitTestResourceCache(fake.NewClientset()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestState)
+	t.Cleanup(k8s.SetTestIntegrations(&connectionruntime.Set{}))
+	t.Setenv("RADAR_GPU_ADVISORY", "on")
+	prometheus.SetAuthGate(func(*http.Request, string, string, string, string) bool { return true })
+	t.Cleanup(func() { prometheus.SetAuthGate(nil) })
+	r := chi.NewRouter()
+	prometheus.Routes{Capture: func(context.Context) (*prometheus.Client, error) { return nil, prometheus.ErrPrometheusUnavailable }}.RegisterRoutes(r)
+
+	for _, c := range []struct{ kind, namespace, name, path string }{
+		{"Node", "", "n1", "/prometheus/gpu/nodes/n1/advisory"},
+		{"Pod", "ml", "train-0", "/prometheus/gpu/workloads/Pod/ml/train-0/advisory"},
+	} {
+		got := map[string]any{}
+		ctx := withClusterAdmin(t, "admin")
+		getPermCache().Get("admin", nil).SetCanI("get", "", "nodes", "", true)
+		attachGPUAdvisory(ctx, got, c.kind, "", c.namespace, c.name)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, c.path, nil))
+		var rest prometheus.GPUAdvisoryResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &rest); err != nil || rec.Code != http.StatusOK || rest.Status != prometheus.GPUTelemetryPrometheusUnavailable {
+			t.Fatalf("REST %s: %d %s", c.path, rec.Code, rec.Body.String())
+		}
+		sameAdvisory(t, got["gpuAdvisory"], rest)
 	}
 }

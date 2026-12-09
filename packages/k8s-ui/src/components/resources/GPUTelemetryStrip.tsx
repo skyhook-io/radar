@@ -237,7 +237,8 @@ export interface NodeGPUAdvisoryInput {
 
 function advisoryFor(device: GPUDeviceTelemetry, advisory: NodeGPUAdvisoryInput | undefined): GPUAdvisoryDevice | undefined {
   if (advisory?.data?.status !== 'available') return undefined
-  return advisory.data.devices.find((d) => d.node === device.node && (d.uuid ? d.uuid === device.uuid : d.gpu === device.gpu))
+  return advisory.data.devices.find((d) => d.node === device.node && (d.uuid ? d.uuid === device.uuid : d.gpu === device.gpu) &&
+    d.migInstanceId === device.migInstanceId && d.migComputeInstanceId === device.migComputeInstanceId)
 }
 
 function NodeDeviceAdvisory({ device, advisory, input }: { device: GPUAdvisoryDevice; advisory: GPUAdvisoryResponse; input: NodeGPUAdvisoryInput }) {
@@ -313,7 +314,7 @@ export function NodeGPUTelemetryStrip({ input, advisory }: { input: GPUTelemetry
 
 export interface GPUAdvisoryInput {
   data?: GPUAdvisoryResponse
-  /** The workload's kind, when it has a scale action; the pointer names it. */
+  /** The workload's kind, named by the scale pointer when the advisory carries one. */
   scaleKind?: string
   /** Opens the tab where the workload's scale action lives. */
   onOpenScale?: () => void
@@ -376,7 +377,6 @@ function GPUAdvisorySection({ advisory }: { advisory: GPUAdvisoryInput }) {
   const window = `${hours}h`
   const threshold = data.thresholdPercent
   const needsPodUID = data.devices.some((d) => d.reason === 'no_pod_uid')
-  const allFire = data.devices.every((d) => d.fire)
   const shown = data.devices.filter((d) => d.fire || (advisory.showReasons && d.reason !== 'no_pod_uid'))
   if (!needsPodUID && shown.length === 0) return null
   return (
@@ -400,7 +400,7 @@ function GPUAdvisorySection({ advisory }: { advisory: GPUAdvisoryInput }) {
           )}
         </div>
       ))}
-      {allFire && advisory.scaleKind && advisory.onOpenScale && (
+      {Boolean(data.reviewed_actions?.length) && advisory.scaleKind && advisory.onOpenScale && (
         <p className="text-xs text-theme-text-secondary">
           If this {advisory.scaleKind} is no longer needed, scaling it to 0 releases its GPUs.{' '}
           <button type="button" className="btn-secondary px-2 py-0.5 text-xs" onClick={advisory.onOpenScale}>Scale on Overview</button>

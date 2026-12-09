@@ -18,6 +18,7 @@ func attachGPUAdvisory(ctx context.Context, result map[string]any, kind, group, 
 		return
 	}
 	var read func(*prometheuspkg.Client) (prometheuspkg.GPUAdvisoryResponse, error)
+	var target prometheuspkg.GPUTarget
 	wantGroup, _, builtin := k8s.NamespacedBuiltinGVR(kind)
 	switch {
 	case normalizeDisplayKind(kind) == "Node" && group == "":
@@ -27,6 +28,7 @@ func attachGPUAdvisory(ctx context.Context, result map[string]any, kind, group, 
 			result["gpuAdvisoryError"] = "forbidden: the GPU advisory for a Node needs permission to get Nodes"
 			return
 		}
+		target = prometheuspkg.GPUTarget{Scope: prometheuspkg.GPUTargetScopeNode, Kind: "Node", Name: name}
 		access := prometheuspkg.GPUAdvisoryNodeAccess{
 			CanReadPod: func(ns string) bool { return canReadInNamespace(ctx, "", "pods", ns, "get") },
 			CanGet:     func(g, resource, ns string) bool { return canReadInNamespace(ctx, g, resource, ns, "get") },
@@ -34,12 +36,13 @@ func attachGPUAdvisory(ctx context.Context, result map[string]any, kind, group, 
 		read = func(c *prometheuspkg.Client) (prometheuspkg.GPUAdvisoryResponse, error) {
 			return c.GPUAdvisoryForNode(ctx, name, access)
 		}
-	case prometheuspkg.IsGPUWorkloadKind(kind) && builtin && group == wantGroup:
+	case prometheuspkg.CanonicalGPUWorkloadKind(kind) != "" && builtin && group == wantGroup:
 		if pinExcludesVisible(ctx, []string{namespace}) || !checkNamespaceAccess(ctx, namespace) ||
 			(normalizeDisplayKind(kind) != "Pod" && !canReadInNamespace(ctx, "", "pods", namespace, "list")) {
 			result["gpuAdvisoryError"] = "forbidden: the GPU advisory needs access to the workload's namespace and permission to list its Pods"
 			return
 		}
+		target = prometheuspkg.GPUTarget{Scope: prometheuspkg.GPUTargetScopeWorkload, Kind: prometheuspkg.CanonicalGPUWorkloadKind(kind), Namespace: namespace, Name: name}
 		read = func(c *prometheuspkg.Client) (prometheuspkg.GPUAdvisoryResponse, error) {
 			return c.GPUAdvisoryForWorkload(ctx, kind, namespace, name)
 		}
@@ -49,7 +52,7 @@ func attachGPUAdvisory(ctx context.Context, result map[string]any, kind, group, 
 	}
 	client, err := connectionruntime.CaptureMetrics(ctx)
 	if errors.Is(err, prometheuspkg.ErrPrometheusUnavailable) {
-		result["gpuAdvisory"] = map[string]any{"status": prometheuspkg.GPUTelemetryPrometheusUnavailable, "reason": err.Error()}
+		result["gpuAdvisory"] = prometheuspkg.GPUAdvisoryStatusResponse(target, prometheuspkg.GPUTelemetryPrometheusUnavailable, err.Error())
 		return
 	}
 	if err != nil {

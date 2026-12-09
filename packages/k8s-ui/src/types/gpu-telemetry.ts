@@ -75,6 +75,8 @@ export interface GPUAdvisoryDevice {
   uuid?: string
   modelName?: string
   migProfile?: string
+  migInstanceId?: string
+  migComputeInstanceId?: string
   sharing: GPUSharingMode | string
   pod?: GPUPodRef
   /** Set on a firing GPU in a node read: the Pod's controller, as far as the caller can read it. */
@@ -98,4 +100,6 @@ export interface GPUAdvisoryResponse {
   pods?: number
   podsTotal?: number
   devices: GPUAdvisoryDevice[]
+  /** Set only when every GPU of a Deployment or StatefulSet fired: its reviewed scale action. */
+  reviewed_actions?: { action_id: string; target: { namespace?: string; name: string }; evidence: string[] }[]
 }
