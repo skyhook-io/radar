@@ -17,7 +17,6 @@ const (
 	labelNVIDIAGPUReplicas        = "nvidia.com/gpu.replicas"
 	labelNVIDIAGPUSharingStrategy = "nvidia.com/gpu.sharing-strategy"
 	labelNVIDIAMIGStrategy        = "nvidia.com/mig.strategy"
-	labelNVIDIAMPSCapable         = "nvidia.com/mps.capable"
 	labelGKEAccelerator           = "cloud.google.com/gke-accelerator"
 	labelGKETPUAccelerator        = "cloud.google.com/gke-tpu-accelerator"
 	labelKarpenterGPUName         = "karpenter.k8s.aws/instance-gpu-name"
@@ -167,104 +166,8 @@ func classifyNodeKey(node *corev1.Node, key string) NodeAcceleratorEntry {
 }
 
 func resolveNodeSharing(node *corev1.Node, key string, alloc int64) (SharingMode, int, string, Unit) {
-	var labels, annotations map[string]string
-	if node != nil {
-		labels = node.Labels
-		annotations = node.Annotations
-	}
-	strategy := strings.ToLower(strings.TrimSpace(labels[labelNVIDIAGPUSharingStrategy]))
-	replicas := parsePositiveInt(labels[labelNVIDIAGPUReplicas])
-
-	if profile, ok := ParseMIGProfile(key); ok {
-		// MIG profiles use per-profile sharing labels (or an explicit .shared
-		// key suffix); whole-GPU time-slicing must not override an unshared MIG
-		// profile on the same node.
-		migStrategy := strings.ToLower(strings.TrimSpace(labels["nvidia.com/mig-"+profile+".sharing-strategy"]))
-		migReplicas := parsePositiveInt(labels["nvidia.com/mig-"+profile+".replicas"])
-		if strings.HasSuffix(key, ".shared") || migStrategy == "time-slicing" || migStrategy == "mps" || migReplicas > 1 {
-			effStrategy := migStrategy
-			if effStrategy == "" {
-				effStrategy = strategy
-			}
-			effReplicas := migReplicas
-			if effReplicas == 0 && strings.HasSuffix(key, ".shared") {
-				effReplicas = replicas
-			}
-			if effStrategy == "mps" {
-				return SharingMPS, effReplicas, profile, UnitShare
-			}
-			if effStrategy == "time-slicing" {
-				return SharingTimeSliced, effReplicas, profile, UnitShare
-			}
-			if strings.EqualFold(labels[labelNVIDIAMPSCapable], "true") {
-				return SharingMPS, effReplicas, profile, UnitShare
-			}
-			return SharingTimeSliced, effReplicas, profile, UnitShare
-		}
-		return SharingMIG, 0, profile, UnitMIGSlice
-	}
-	if key == "nvidia.com/vgpu" {
-		return SharingHAMi, 0, "", UnitVGPU
-	}
-	if key == "nvidia.com/gpu.shared" {
-		if strategy == "mps" {
-			return SharingMPS, replicas, "", UnitShare
-		}
-		if strategy == "time-slicing" {
-			return SharingTimeSliced, replicas, "", UnitShare
-		}
-		if strings.EqualFold(labels[labelNVIDIAMPSCapable], "true") {
-			return SharingMPS, replicas, "", UnitShare
-		}
-		return SharingTimeSliced, replicas, "", UnitShare
-	}
-	if IsOtherAcceleratorKey(key) {
-		return SharingUnknown, 0, "", DefaultUnitForKey(key)
-	}
-	if key == "nvidia.com/gpu" {
-		if strings.EqualFold(labels[labelNVIDIAMIGStrategy], "single") {
-			profile := extractMIGProfileFromProduct(labels[labelNVIDIAGPUProduct])
-			if strategy == "mps" {
-				return SharingMPS, replicas, profile, UnitShare
-			}
-			if strategy == "time-slicing" {
-				return SharingTimeSliced, replicas, profile, UnitShare
-			}
-			if replicas > 1 {
-				if strings.EqualFold(labels[labelNVIDIAMPSCapable], "true") {
-					return SharingMPS, replicas, profile, UnitShare
-				}
-				return SharingTimeSliced, replicas, profile, UnitShare
-			}
-			return SharingMIG, 0, profile, UnitMIGSlice
-		}
-		if annotations[annotationHAMiNVIDIARegister] != "" {
-			return SharingHAMi, 0, "", UnitVGPU
-		}
-		if strategy == "mps" {
-			return SharingMPS, replicas, "", UnitShare
-		}
-		if strategy == "time-slicing" {
-			return SharingTimeSliced, replicas, "", UnitShare
-		}
-		if replicas > 1 {
-			if strings.EqualFold(labels[labelNVIDIAMPSCapable], "true") {
-				return SharingMPS, replicas, "", UnitShare
-			}
-			return SharingTimeSliced, replicas, "", UnitShare
-		}
-		// Only classify as exclusive when node evidence affirmatively confirms
-		// 1:1 physical devices (replicas == 1, or gpu.count equals allocatable
-		// with no sharing strategy or single-mode MIG).
-		if replicas == 1 && (strategy == "" || strategy == "none") {
-			return SharingExclusive, 1, "", UnitGPU
-		}
-		if gpuCount := parsePositiveInt64(labels[labelNVIDIAGPUCount]); gpuCount > 0 && gpuCount == alloc && (strategy == "" || strategy == "none") {
-			return SharingExclusive, 1, "", UnitGPU
-		}
-		return SharingUnknown, 0, "", UnitGPU
-	}
-	return SharingUnknown, 0, "", DefaultUnitForKey(key)
+	res := ClassifyNodeResourceSharing(node, key, alloc)
+	return res.Mode, res.SharingFactor, res.MIGProfile, res.Unit
 }
 
 func resolveNodeProduct(node *corev1.Node, key, vendor string, family Family, migProfile string) string {
@@ -447,14 +350,6 @@ func countHAMiDevices(raw string) int64 {
 		}
 	}
 	return int64(len(seen))
-}
-
-func parsePositiveInt(s string) int {
-	n, err := strconv.Atoi(strings.TrimSpace(s))
-	if err != nil || n <= 0 {
-		return 0
-	}
-	return n
 }
 
 func parsePositiveInt64(s string) int64 {

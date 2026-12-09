@@ -268,6 +268,124 @@ func TestSharingAndPhysicalGPUs(t *testing.T) {
 			t.Fatalf("expected explicit time-slicing precedence, got %+v", entries)
 		}
 	})
+
+	t.Run("mps.capable alone never implies active MPS", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			labels map[string]string
+			res    map[string]string
+		}{
+			{
+				name: "replicas>1 with mps.capable=true",
+				labels: map[string]string{
+					"nvidia.com/mps.capable":  "true",
+					"nvidia.com/gpu.replicas": "4",
+					"nvidia.com/gpu.count":    "1",
+				},
+				res: map[string]string{"nvidia.com/gpu": "4"},
+			},
+			{
+				name: "gpu.shared with mps.capable=true",
+				labels: map[string]string{
+					"nvidia.com/mps.capable":  "true",
+					"nvidia.com/gpu.replicas": "4",
+					"nvidia.com/gpu.count":    "1",
+				},
+				res: map[string]string{"nvidia.com/gpu.shared": "4"},
+			},
+			{
+				name: "mig.shared with mps.capable=true",
+				labels: map[string]string{
+					"nvidia.com/mps.capable":  "true",
+					"nvidia.com/gpu.replicas": "2",
+				},
+				res: map[string]string{"nvidia.com/mig-1g.10gb.shared": "4"},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				node := makeNode("node-mps-cap", tc.labels, nil, tc.res, true)
+				entries := ClassifyNode(node)
+				if len(entries) != 1 || entries[0].Sharing != SharingTimeSliced {
+					t.Fatalf("%s: got %+v, want SharingTimeSliced", tc.name, entries)
+				}
+			})
+		}
+	})
+
+	t.Run("shared product suffix, virtualCap>physicalCount, custom strategy, invalid replicas, and MIG MPS", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			labels  map[string]string
+			res     map[string]string
+			want    SharingMode
+			wantMIG string
+		}{
+			{
+				name: "product -SHARED suffix",
+				labels: map[string]string{
+					"nvidia.com/gpu.product": "NVIDIA-A100-SXM4-80GB-SHARED",
+					"nvidia.com/gpu.count":   "1",
+				},
+				res:  map[string]string{"nvidia.com/gpu": "4"},
+				want: SharingTimeSliced,
+			},
+			{
+				name: "virtual capacity exceeds physical count",
+				labels: map[string]string{
+					"nvidia.com/gpu.count": "2",
+				},
+				res:  map[string]string{"nvidia.com/gpu": "8"},
+				want: SharingTimeSliced,
+			},
+			{
+				name: "custom unrecognized sharing strategy",
+				labels: map[string]string{
+					"nvidia.com/gpu.sharing-strategy": "custom-mux",
+					"nvidia.com/gpu.count":            "1",
+				},
+				res:  map[string]string{"nvidia.com/gpu": "4"},
+				want: SharingUnknown,
+			},
+			{
+				name: "invalid replicas label",
+				labels: map[string]string{
+					"nvidia.com/gpu.replicas": "not-an-int",
+					"nvidia.com/gpu.count":    "2",
+				},
+				res:  map[string]string{"nvidia.com/gpu": "2"},
+				want: SharingUnknown,
+			},
+			{
+				name: "per-profile MIG MPS",
+				labels: map[string]string{
+					"nvidia.com/mig-1g.10gb.sharing-strategy": "mps",
+					"nvidia.com/mig-1g.10gb.replicas":         "2",
+				},
+				res:     map[string]string{"nvidia.com/mig-1g.10gb": "4"},
+				want:    SharingMPS,
+				wantMIG: "1g.10gb",
+			},
+			{
+				name: "explicit node MPS strategy",
+				labels: map[string]string{
+					"nvidia.com/gpu.sharing-strategy": "mps",
+					"nvidia.com/gpu.replicas":         "4",
+					"nvidia.com/gpu.count":            "1",
+				},
+				res:  map[string]string{"nvidia.com/gpu": "4"},
+				want: SharingMPS,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				node := makeNode("node-case", tc.labels, nil, tc.res, true)
+				entries := ClassifyNode(node)
+				if len(entries) != 1 || entries[0].Sharing != tc.want || entries[0].MIGProfile != tc.wantMIG {
+					t.Fatalf("%s: got %+v, want sharing=%q mig=%q", tc.name, entries, tc.want, tc.wantMIG)
+				}
+			})
+		}
+	})
 }
 
 func TestDRADiscoveryAndKueue(t *testing.T) {

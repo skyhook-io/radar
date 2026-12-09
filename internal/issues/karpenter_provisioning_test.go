@@ -10,6 +10,7 @@ import (
 
 	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/karpenter"
 )
@@ -37,7 +38,7 @@ func TestCompose_KarpenterPoolProvisioningGroupingAndRBACDegradation(t *testing.
 				PoolName:       "gpu-batch-ready",
 				TotalFailures:  4,
 				LaunchFailures: 4,
-				Reasons:        []capacitymodel.PoolFailureReasonCount{{Reason: "VcpuLimitExceeded", Count: 4}},
+				Reasons:        []capacityapi.ActionReasonCount{{Reason: "VcpuLimitExceeded", Count: 4}},
 				LatestReason:   "VcpuLimitExceeded",
 				LatestMessage:  "VcpuLimitExceeded: You have requested more vCPU capacity than your current vCPU limit of 0 allows",
 			}},

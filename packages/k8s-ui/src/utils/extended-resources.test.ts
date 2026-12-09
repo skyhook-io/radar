@@ -5,7 +5,7 @@ import {
   isAcceleratorResourceKey,
   getAcceleratorKindLabel,
   getAcceleratorSharingLabel,
-  isGpuCountKey,
+  isWholeOrMigGpuKey,
   isGpuPresenceKey,
   isOtherAcceleratorKey,
   isAcceleratorCountKey,
@@ -37,19 +37,21 @@ describe('isGpuResourceKey', () => {
   })
 })
 
-describe('isGpuCountKey', () => {
+describe('isWholeOrMigGpuKey', () => {
   it('excludes fractional Intel dimensions', () => {
-    expect(isGpuCountKey('gpu.intel.com/millicores')).toBe(false)
-    expect(isGpuCountKey('gpu.intel.com/memory.max')).toBe(false)
-    expect(isGpuCountKey('gpu.intel.com/tiles')).toBe(false)
+    expect(isWholeOrMigGpuKey('gpu.intel.com/millicores')).toBe(false)
+    expect(isWholeOrMigGpuKey('gpu.intel.com/memory.max')).toBe(false)
+    expect(isWholeOrMigGpuKey('gpu.intel.com/tiles')).toBe(false)
   })
   it('keeps scalar device-count keys separate from shared/vGPU virtual keys', () => {
-    expect(isGpuCountKey('nvidia.com/gpu')).toBe(true)
-    expect(isGpuCountKey('nvidia.com/mig-3g.20gb')).toBe(true)
-    expect(isGpuCountKey('gpu.intel.com/i915')).toBe(true)
-    expect(isGpuCountKey('nvidia.com/gpu.shared')).toBe(false)
-    expect(isGpuCountKey('nvidia.com/vgpu')).toBe(false)
+    expect(isWholeOrMigGpuKey('nvidia.com/gpu')).toBe(true)
+    expect(isWholeOrMigGpuKey('nvidia.com/mig-3g.20gb')).toBe(true)
+    expect(isWholeOrMigGpuKey('gpu.intel.com/i915')).toBe(true)
+    expect(isWholeOrMigGpuKey('nvidia.com/gpu.shared')).toBe(false)
+    expect(isWholeOrMigGpuKey('nvidia.com/mig-1g.5gb.shared')).toBe(false)
+    expect(isWholeOrMigGpuKey('nvidia.com/vgpu')).toBe(false)
     expect(isGpuPresenceKey('nvidia.com/gpu.shared')).toBe(true)
+    expect(isGpuPresenceKey('nvidia.com/mig-1g.5gb.shared')).toBe(true)
     expect(isGpuPresenceKey('nvidia.com/vgpu')).toBe(true)
   })
 })
@@ -58,7 +60,7 @@ describe('non-GPU accelerators and resource summaries', () => {
   it('recognizes Neuron, TPU, and Gaudi without feeding GPU count keys', () => {
     for (const k of ['aws.amazon.com/neuron', 'aws.amazon.com/neurondevice', 'aws.amazon.com/neuroncore', 'google.com/tpu', 'habana.ai/gaudi']) {
       expect(isOtherAcceleratorKey(k)).toBe(true)
-      expect(isGpuCountKey(k)).toBe(false)
+      expect(isWholeOrMigGpuKey(k)).toBe(false)
       expect(isAcceleratorCountKey(k)).toBe(true)
     }
   })
@@ -150,6 +152,7 @@ describe('getNodeGpuCount', () => {
         allocatable: {
           'nvidia.com/gpu': '8',
           'nvidia.com/gpu.shared': '32',
+          'nvidia.com/mig-1g.5gb.shared': '16',
           'nvidia.com/vgpu': '16',
           cpu: '64',
         },
@@ -213,8 +216,9 @@ describe('accelerator classification and sharing evidence', () => {
   it('detects sharing labels using per-resource sharing-strategy, renamed .shared keys, and HAMi/vGPU keys', () => {
     expect(isGpuResourceKey('nvidia.com/gpu.shared')).toBe(true)
     expect(isAcceleratorResourceKey('nvidia.com/gpu.shared')).toBe(true)
-    expect(isGpuCountKey('nvidia.com/gpu.shared')).toBe(false)
-    expect(isGpuCountKey('nvidia.com/mig-1g.5gb.shared')).toBe(true)
+    expect(isWholeOrMigGpuKey('nvidia.com/gpu.shared')).toBe(false)
+    expect(isWholeOrMigGpuKey('nvidia.com/mig-1g.5gb.shared')).toBe(false)
+    expect(isGpuPresenceKey('nvidia.com/mig-1g.5gb.shared')).toBe(true)
     expect(getAcceleratorSharingLabel('nvidia.com/gpu', { 'nvidia.com/gpu.sharing-strategy': 'time-slicing', 'nvidia.com/gpu.replicas': '4' })).toBe('Time-sliced (4×)')
     expect(getAcceleratorSharingLabel('nvidia.com/gpu', { 'nvidia.com/gpu.sharing-strategy': 'mps', 'nvidia.com/gpu.replicas': '4' })).toBe('MPS shared (4×)')
     expect(getAcceleratorSharingLabel('nvidia.com/gpu', { 'nvidia.com/gpu.sharing-strategy': 'mps' })).toBe('MPS shared')
@@ -241,12 +245,12 @@ describe('accelerator classification and sharing evidence', () => {
     expect(getAcceleratorSharingLabel('nvidia.com/mig-3g.20gb.shared', mixedMigLabels)).toBe('Shared')
 
     // vGPU / HAMi fractional keys classify as GPU accelerators with sharing labels,
-    // while staying excluded from isGpuCountKey so physical GPU counts are never distorted.
+    // while staying excluded from isWholeOrMigGpuKey so physical GPU counts are never distorted.
     for (const vgpuKey of ['nvidia.com/gpumem', 'nvidia.com/gpucores', 'volcano.sh/vgpu-memory', 'hami.io/gpu-mem']) {
       expect(isVgpuResourceKey(vgpuKey)).toBe(true)
       expect(isGpuResourceKey(vgpuKey)).toBe(true)
       expect(isAcceleratorResourceKey(vgpuKey)).toBe(true)
-      expect(isGpuCountKey(vgpuKey)).toBe(false)
+      expect(isWholeOrMigGpuKey(vgpuKey)).toBe(false)
       expect(getAcceleratorSharingLabel(vgpuKey, {})).toBe('Shared vGPU')
     }
   })

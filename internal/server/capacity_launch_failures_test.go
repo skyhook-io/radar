@@ -106,8 +106,8 @@ func TestCapacityOverviewEmitsWarningForRepeatedLaunchFailures(t *testing.T) {
 	if found.Count != 1 || len(found.Pools) != 1 || found.Pools[0].Ref.Name != "gpu-batch-ready" {
 		t.Errorf("Pools = %+v (count=%d), want only gpu-batch-ready (not single-failure spot-flex)", found.Pools, found.Count)
 	}
-	if len(found.Reasons) != 1 || found.Reasons[0].Code != "VcpuLimitExceeded" || found.Reasons[0].Count != 3 {
-		t.Errorf("Reasons = %+v, want [{Code:VcpuLimitExceeded Count:3}]", found.Reasons)
+	if len(found.Reasons) != 1 || found.Reasons[0].Reason != "VcpuLimitExceeded" || found.Reasons[0].Count != 3 {
+		t.Errorf("Reasons = %+v, want [{Reason:VcpuLimitExceeded Count:3}]", found.Reasons)
 	}
 }
 

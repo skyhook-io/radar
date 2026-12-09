@@ -564,3 +564,49 @@ func TestCapacityKueueSkipsOwnerAuthWhenNoAdmittedWorkloads(t *testing.T) {
 		t.Fatalf("with 0 admitted Workloads, expected exact zero without owner lookups, got %+v", admitted)
 	}
 }
+
+func TestCapacityKueueIgnoresNamespacesQueryFilter(t *testing.T) {
+	wlA := capacityKueueWorkload("team-a", "waiting-a", "lq-a", "2", func(u *unstructured.Unstructured) {
+		_ = unstructured.SetNestedSlice(u.Object, []any{
+			map[string]any{"type": "QuotaReserved", "status": "False", "reason": "Pending"},
+		}, "status", "conditions")
+	})
+	wlB := capacityKueueWorkload("team-b", "waiting-b", "lq-b", "4", func(u *unstructured.Unstructured) {
+		_ = unstructured.SetNestedSlice(u.Object, []any{
+			map[string]any{"type": "QuotaReserved", "status": "False", "reason": "Pending"},
+		}, "status", "conditions")
+	})
+	initCapacityKueueCluster(t, false,
+		[]runtime.Object{
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}},
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-b"}},
+			&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-1"}},
+		},
+		[]runtime.Object{
+			localQueue("team-a", "lq-a", "cq-a", 1),
+			localQueue("team-b", "lq-b", "cq-b", 1),
+			wlA,
+			wlB,
+		},
+	)
+
+	var overview capacityapi.OverviewResponse
+	assertOK(t, get(t, "/api/capacity?namespaces=team-a"), &overview)
+	if overview.KueueAdmission == nil || overview.KueueAdmission.Awaiting == nil {
+		t.Fatalf("expected kueueAdmission awaiting summary on Overview, got %+v", overview.KueueAdmission)
+	}
+	if overview.KueueAdmission.Awaiting.Count != 2 || overview.KueueAdmission.Awaiting.Certainty != capacityapi.CertaintyExact {
+		t.Fatalf("Overview ?namespaces=team-a must not narrow kueueAdmission: count=%d certainty=%q, want 2/exact",
+			overview.KueueAdmission.Awaiting.Count, overview.KueueAdmission.Awaiting.Certainty)
+	}
+
+	var demand capacityapi.DemandResponse
+	assertOK(t, get(t, "/api/capacity/demand?namespaces=team-a"), &demand)
+	if demand.KueueAdmission == nil || demand.KueueAdmission.AwaitingCount == nil {
+		t.Fatalf("expected kueueAdmission awaitingCount on Demand, got %+v", demand.KueueAdmission)
+	}
+	if *demand.KueueAdmission.AwaitingCount != 2 || demand.KueueAdmission.Certainty != capacityapi.CertaintyExact {
+		t.Fatalf("Demand ?namespaces=team-a must not narrow kueueAdmission: count=%d certainty=%q, want 2/exact",
+			*demand.KueueAdmission.AwaitingCount, demand.KueueAdmission.Certainty)
+	}
+}

@@ -97,10 +97,12 @@ under-requested. Reads are backed by the Pod informer's `spec.nodeName` index
 (`k8score.PodNodeNameIndex` / `ResourceCache.ReadablePodsByNode`), avoiding
 full-cluster Pod scans (O(pods-on-node) per queried store) across cluster-wide,
 single-namespace, multi-namespace partitioned, and paged Pod informers while
-enforcing the same per-namespace readiness and RBAC boundaries. The response always binds `nodeUid`, includes
-`requestingPods` (per-resource count of non-terminal bound Pods requesting a
-positive quantity), and carries explicit `podCoverage` (`pkg/resourceapi`) plus
-`certainty` (`exact`, `lower_bound`, `unknown`):
+enforcing the same per-namespace readiness and RBAC boundaries. The response
+always binds `nodeUid`, includes `requestingPods` (per-resource count of
+non-terminal bound Pods requesting a positive quantity; omitted via `omitempty`
+when 0 observed Pods request resources on an observed Node as well as when
+`certainty` is `unknown`), and carries explicit `podCoverage` (`pkg/resourceapi`)
+plus `certainty` (`exact`, `lower_bound`, `unknown`):
 
 - `exact` holds only when Pods were read across `all_namespaces` with no
   narrowing or gaps.

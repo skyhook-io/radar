@@ -1,0 +1,579 @@
+package accelerators
+
+import (
+	"sort"
+	"strconv"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+)
+
+// NodeSharingResult is the canonical node-level GPU sharing classification
+// shared by the /gpus inventory classifier (pkg/accelerators) and the DCGM
+// telemetry engine (internal/prometheus).
+type NodeSharingResult struct {
+	Mode          SharingMode
+	Shared        bool
+	SharingFactor int
+	MIG           bool
+	MIGProfile    string
+	Unit          Unit
+}
+
+// NodeHasHAMi reports whether node carries HAMi virtual-GPU capacity/allocatable
+// resources or hami.io/* labels/annotations.
+func NodeHasHAMi(node *corev1.Node) bool {
+	if node == nil {
+		return false
+	}
+	for _, resName := range []corev1.ResourceName{
+		"nvidia.com/vgpu",
+		"nvidia.com/gpumem",
+		"nvidia.com/gpucores",
+		"nvidia.com/gpumem-percentage",
+	} {
+		if nodeResourceInt64(node.Status.Capacity, resName) > 0 || nodeResourceInt64(node.Status.Allocatable, resName) > 0 {
+			return true
+		}
+	}
+	for k := range node.Annotations {
+		if strings.HasPrefix(k, "hami.io/") {
+			return true
+		}
+	}
+	for k := range node.Labels {
+		if strings.HasPrefix(k, "hami.io/") {
+			return true
+		}
+	}
+	return false
+}
+
+// ClassifyNodeResourceSharing resolves the canonical sharing mode, sharing
+// factor, MIG profile, and scheduler unit for one resource key advertised on
+// node. refCount is the caller's positive reference count (allocatable, or
+// capacity when allocatable is 0) when known, or 0 to read from node status.
+//
+// Only explicit sharing-strategy=mps (per-profile first, then node-level)
+// classifies as SharingMPS; nvidia.com/mps.capable=true only indicates hardware
+// capability and never implies active MPS.
+func ClassifyNodeResourceSharing(node *corev1.Node, key string, refCount int64) NodeSharingResult {
+	var labels map[string]string
+	if node != nil {
+		labels = node.Labels
+	}
+
+	if profile, ok := ParseMIGProfile(key); ok {
+		if NodeHasHAMi(node) {
+			return NodeSharingResult{
+				Mode:       SharingHAMi,
+				Shared:     true,
+				MIG:        true,
+				MIGProfile: profile,
+				Unit:       UnitVGPU,
+			}
+		}
+		return classifyMIGProfileSharing(node, profile, strings.HasSuffix(key, ".shared"))
+	}
+	if key == "nvidia.com/vgpu" {
+		return NodeSharingResult{Mode: SharingHAMi, Shared: true, Unit: UnitVGPU}
+	}
+	if key == "nvidia.com/gpu.shared" {
+		if NodeHasHAMi(node) {
+			return NodeSharingResult{Mode: SharingHAMi, Shared: true, Unit: UnitVGPU}
+		}
+		strategy := labels[labelNVIDIAGPUSharingStrategy]
+		replicas, hasReplicas, replicasValid := parseReplicasLabel(labels[labelNVIDIAGPUReplicas])
+		mode, stratRec, stratActive := classifySharingStrategy(strategy)
+		if !stratRec {
+			return NodeSharingResult{Mode: SharingUnknown, Shared: true, SharingFactor: replicas, Unit: UnitShare}
+		}
+		if stratActive {
+			return NodeSharingResult{Mode: mode, Shared: true, SharingFactor: replicas, Unit: UnitShare}
+		}
+		if hasReplicas && !replicasValid {
+			return NodeSharingResult{Mode: SharingUnknown, Shared: true, Unit: UnitShare}
+		}
+		return NodeSharingResult{Mode: SharingTimeSliced, Shared: true, SharingFactor: replicas, Unit: UnitShare}
+	}
+	if IsOtherAcceleratorKey(key) {
+		return NodeSharingResult{Mode: SharingUnknown, Unit: DefaultUnitForKey(key)}
+	}
+	if key == "nvidia.com/gpu" {
+		if NodeHasHAMi(node) {
+			return NodeSharingResult{Mode: SharingHAMi, Shared: true, Unit: UnitVGPU}
+		}
+		if nodeIsSingleMIG(node) {
+			return classifySingleModeMIG(node, "", refCount)
+		}
+
+		strategy := labels[labelNVIDIAGPUSharingStrategy]
+		replicas, hasReplicas, replicasValid := parseReplicasLabel(labels[labelNVIDIAGPUReplicas])
+		mode, stratRec, stratActive := classifySharingStrategy(strategy)
+		if !stratRec {
+			return NodeSharingResult{Mode: SharingUnknown, Shared: true, Unit: UnitGPU}
+		}
+		if stratActive {
+			return NodeSharingResult{Mode: mode, Shared: true, SharingFactor: replicas, Unit: UnitShare}
+		}
+
+		if nodeHasSharedProductSuffix(node) || nodeHasPositiveResource(node, "nvidia.com/gpu.shared") {
+			return NodeSharingResult{Mode: SharingTimeSliced, Shared: true, SharingFactor: replicas, Unit: UnitShare}
+		}
+
+		if hasReplicas && !replicasValid {
+			return NodeSharingResult{Mode: SharingUnknown, Shared: true, Unit: UnitGPU}
+		}
+		if replicas > 1 {
+			return NodeSharingResult{Mode: SharingTimeSliced, Shared: true, SharingFactor: replicas, Unit: UnitShare}
+		}
+
+		physicalCount := parsePositiveInt64(labels[labelNVIDIAGPUCount])
+		var virtualCap, virtualAlloc int64
+		if node != nil {
+			virtualCap = nodeResourceInt64(node.Status.Capacity, "nvidia.com/gpu")
+			virtualAlloc = nodeResourceInt64(node.Status.Allocatable, "nvidia.com/gpu")
+		}
+		virtualCount := virtualCap
+		if virtualCount == 0 {
+			virtualCount = virtualAlloc
+		}
+		if virtualCount == 0 {
+			virtualCount = refCount
+		}
+		if physicalCount > 0 && virtualCount > physicalCount {
+			return NodeSharingResult{Mode: SharingTimeSliced, Shared: true, Unit: UnitShare}
+		}
+
+		// Only classify as exclusive when node evidence affirmatively confirms
+		// non-oversubscribed 1:1 physical devices (replicas == 1, or GFD's
+		// gpu.count is present and >= advertised nvidia.com/gpu count — covering
+		// both full-node 1:1 and mixed-MIG nodes where only a subset of cards
+		// stay whole — with no sharing strategy).
+		if hasReplicas && replicas == 1 {
+			return NodeSharingResult{Mode: SharingExclusive, SharingFactor: 1, Unit: UnitGPU}
+		}
+		if physicalCount > 0 && virtualCount > 0 && virtualCount <= physicalCount {
+			return NodeSharingResult{Mode: SharingExclusive, SharingFactor: 1, Unit: UnitGPU}
+		}
+		return NodeSharingResult{Mode: SharingUnknown, Unit: UnitGPU}
+	}
+	return NodeSharingResult{Mode: SharingUnknown, Unit: DefaultUnitForKey(key)}
+}
+
+// ClassifyNodeGPUSharing classifies node-level GPU sharing for a telemetry
+// device observation on node (where no single Kubernetes resource key is
+// pre-selected). Pass migProfile when DCGM reports GPU_I_PROFILE, and set
+// hasDCGMMIGLabel when any DCGM MIG label (GPU_I_ID, GPU_CI_ID, GPU_I_PROFILE)
+// is present on the series.
+func ClassifyNodeGPUSharing(node *corev1.Node, migProfile string, hasDCGMMIGLabel bool) NodeSharingResult {
+	profile := strings.ToLower(strings.TrimSpace(migProfile))
+	isMIG := hasDCGMMIGLabel || profile != ""
+	if node == nil {
+		if isMIG {
+			return NodeSharingResult{Mode: SharingMIG, MIG: true, MIGProfile: profile, Unit: UnitMIGSlice}
+		}
+		return NodeSharingResult{Mode: SharingUnknown, Unit: UnitGPU}
+	}
+	if NodeHasHAMi(node) {
+		return NodeSharingResult{Mode: SharingHAMi, Shared: true, MIG: isMIG, MIGProfile: profile, Unit: UnitVGPU}
+	}
+	if profile != "" {
+		if nodeIsSingleMIG(node) {
+			return classifySingleModeMIG(node, profile, 0)
+		}
+		keyIsShared := nodeHasPositiveResource(node, corev1.ResourceName("nvidia.com/mig-"+profile+".shared"))
+		return classifyMIGProfileSharing(node, profile, keyIsShared)
+	}
+	if hasDCGMMIGLabel || nodeIsAllMIG(node) {
+		if nodeIsSingleMIG(node) {
+			return classifySingleModeMIG(node, "", 0)
+		}
+		return classifyAllMIGNodeSharing(node)
+	}
+	if nodeIsSingleMIG(node) {
+		return classifySingleModeMIG(node, "", 0)
+	}
+	if nodeHasPositiveResource(node, "nvidia.com/gpu.shared") && !nodeHasPositiveResource(node, "nvidia.com/gpu") {
+		return ClassifyNodeResourceSharing(node, "nvidia.com/gpu.shared", 0)
+	}
+	return ClassifyNodeResourceSharing(node, "nvidia.com/gpu", 0)
+}
+
+func classifyMIGProfileSharing(node *corev1.Node, profile string, keyIsShared bool) NodeSharingResult {
+	var labels map[string]string
+	if node != nil {
+		labels = node.Labels
+	}
+	defaultUnit := UnitMIGSlice
+	if keyIsShared {
+		defaultUnit = UnitShare
+	}
+
+	migStrategy := labels["nvidia.com/mig-"+profile+".sharing-strategy"]
+	migReplicas, hasMigReplicas, migReplicasValid := parseReplicasLabel(labels["nvidia.com/mig-"+profile+".replicas"])
+	nodeStrategy := labels[labelNVIDIAGPUSharingStrategy]
+	nodeReplicas, hasNodeReplicas, nodeReplicasValid := parseReplicasLabel(labels[labelNVIDIAGPUReplicas])
+
+	if hasMigReplicas && !migReplicasValid {
+		return NodeSharingResult{Mode: SharingUnknown, Shared: true, MIG: true, MIGProfile: profile, Unit: defaultUnit}
+	}
+	migMode, migStratRec, migStratActive := classifySharingStrategy(migStrategy)
+	if !migStratRec {
+		return NodeSharingResult{Mode: SharingUnknown, Shared: true, MIG: true, MIGProfile: profile, Unit: UnitShare}
+	}
+	if migStratActive {
+		factor := migReplicas
+		if factor == 0 && keyIsShared {
+			factor = nodeReplicas
+		}
+		return NodeSharingResult{Mode: migMode, Shared: true, SharingFactor: factor, MIG: true, MIGProfile: profile, Unit: UnitShare}
+	}
+
+	if migReplicas > 1 || keyIsShared {
+		factor := migReplicas
+		if factor == 0 && keyIsShared {
+			factor = nodeReplicas
+		}
+		if strings.ToLower(strings.TrimSpace(migStrategy)) != "none" {
+			nodeMode, nodeStratRec, nodeStratActive := classifySharingStrategy(nodeStrategy)
+			if !nodeStratRec {
+				return NodeSharingResult{Mode: SharingUnknown, Shared: true, SharingFactor: factor, MIG: true, MIGProfile: profile, Unit: UnitShare}
+			}
+			if nodeStratActive {
+				return NodeSharingResult{Mode: nodeMode, Shared: true, SharingFactor: factor, MIG: true, MIGProfile: profile, Unit: UnitShare}
+			}
+		}
+		return NodeSharingResult{Mode: SharingTimeSliced, Shared: true, SharingFactor: factor, MIG: true, MIGProfile: profile, Unit: UnitShare}
+	}
+
+	if strings.ToLower(strings.TrimSpace(migStrategy)) == "none" || (hasMigReplicas && migReplicas == 1) {
+		return NodeSharingResult{Mode: SharingMIG, Shared: false, MIG: true, MIGProfile: profile, Unit: UnitMIGSlice}
+	}
+
+	// Whole-GPU time-slicing/MPS must not override an unshared MIG profile on a
+	// mixed node that also advertises whole GPUs or per-profile MIG sharing on
+	// another profile. When neither is present, node-level sharing labels apply
+	// to the MIG slices.
+	if !nodeHasWholeGPU(node) && !nodeHasAnyPerProfileMIGSharing(node) {
+		nodeMode, nodeStratRec, nodeStratActive := classifySharingStrategy(nodeStrategy)
+		if !nodeStratRec {
+			return NodeSharingResult{Mode: SharingUnknown, Shared: true, MIG: true, MIGProfile: profile, Unit: UnitMIGSlice}
+		}
+		if nodeStratActive {
+			return NodeSharingResult{Mode: nodeMode, Shared: true, SharingFactor: nodeReplicas, MIG: true, MIGProfile: profile, Unit: UnitShare}
+		}
+		if hasNodeReplicas && !nodeReplicasValid {
+			return NodeSharingResult{Mode: SharingUnknown, Shared: true, MIG: true, MIGProfile: profile, Unit: UnitMIGSlice}
+		}
+		if nodeReplicas > 1 || nodeHasSharedProductSuffix(node) {
+			return NodeSharingResult{Mode: SharingTimeSliced, Shared: true, SharingFactor: nodeReplicas, MIG: true, MIGProfile: profile, Unit: UnitShare}
+		}
+	}
+
+	return NodeSharingResult{Mode: SharingMIG, Shared: false, MIG: true, MIGProfile: profile, Unit: UnitMIGSlice}
+}
+
+func classifySingleModeMIG(node *corev1.Node, overrideProfile string, refCount int64) NodeSharingResult {
+	var labels map[string]string
+	if node != nil {
+		labels = node.Labels
+	}
+	profile := strings.ToLower(strings.TrimSpace(overrideProfile))
+	if profile == "" {
+		profile = extractMIGProfileFromProduct(labels[labelNVIDIAGPUProduct])
+	}
+
+	var migStrategy string
+	var migReplicas int
+	var hasMigReplicas bool
+	migReplicasValid := true
+	if profile != "" {
+		migStrategy = labels["nvidia.com/mig-"+profile+".sharing-strategy"]
+		migReplicas, hasMigReplicas, migReplicasValid = parseReplicasLabel(labels["nvidia.com/mig-"+profile+".replicas"])
+	}
+	nodeStrategy := labels[labelNVIDIAGPUSharingStrategy]
+	nodeReplicas, hasNodeReplicas, nodeReplicasValid := parseReplicasLabel(labels[labelNVIDIAGPUReplicas])
+
+	if hasMigReplicas && !migReplicasValid {
+		return NodeSharingResult{Mode: SharingUnknown, Shared: true, MIG: true, MIGProfile: profile, Unit: UnitMIGSlice}
+	}
+
+	effStrategy := migStrategy
+	if strings.TrimSpace(effStrategy) == "" {
+		effStrategy = nodeStrategy
+	}
+	effReplicas := migReplicas
+	if effReplicas == 0 {
+		effReplicas = nodeReplicas
+	}
+
+	mode, stratRec, stratActive := classifySharingStrategy(effStrategy)
+	if !stratRec {
+		return NodeSharingResult{Mode: SharingUnknown, Shared: true, MIG: true, MIGProfile: profile, Unit: UnitMIGSlice}
+	}
+	if stratActive {
+		return NodeSharingResult{Mode: mode, Shared: true, SharingFactor: effReplicas, MIG: true, MIGProfile: profile, Unit: UnitShare}
+	}
+
+	if nodeHasSharedProductSuffix(node) || nodeHasPositiveResource(node, "nvidia.com/gpu.shared") {
+		return NodeSharingResult{Mode: SharingTimeSliced, Shared: true, SharingFactor: effReplicas, MIG: true, MIGProfile: profile, Unit: UnitShare}
+	}
+	if !hasMigReplicas && hasNodeReplicas && !nodeReplicasValid {
+		return NodeSharingResult{Mode: SharingUnknown, Shared: true, MIG: true, MIGProfile: profile, Unit: UnitMIGSlice}
+	}
+	if effReplicas > 1 {
+		return NodeSharingResult{Mode: SharingTimeSliced, Shared: true, SharingFactor: effReplicas, MIG: true, MIGProfile: profile, Unit: UnitShare}
+	}
+
+	gpuCount := parsePositiveInt64(labels[labelNVIDIAGPUCount])
+	var virtualCap, virtualAlloc int64
+	if node != nil {
+		virtualCap = nodeResourceInt64(node.Status.Capacity, "nvidia.com/gpu")
+		virtualAlloc = nodeResourceInt64(node.Status.Allocatable, "nvidia.com/gpu")
+	}
+	virtualCount := virtualCap
+	if virtualCount == 0 {
+		virtualCount = virtualAlloc
+	}
+	if virtualCount == 0 {
+		virtualCount = refCount
+	}
+	if gpuCount > 0 && virtualCount > gpuCount {
+		return NodeSharingResult{Mode: SharingTimeSliced, Shared: true, MIG: true, MIGProfile: profile, Unit: UnitShare}
+	}
+
+	return NodeSharingResult{Mode: SharingMIG, Shared: false, MIG: true, MIGProfile: profile, Unit: UnitMIGSlice}
+}
+
+func classifyAllMIGNodeSharing(node *corev1.Node) NodeSharingResult {
+	migKeys := advertisedMIGKeys(node)
+	if len(migKeys) > 0 {
+		var results []NodeSharingResult
+		for _, k := range migKeys {
+			if profile, ok := ParseMIGProfile(k); ok {
+				results = append(results, classifyMIGProfileSharing(node, profile, strings.HasSuffix(k, ".shared")))
+			}
+		}
+		if len(results) == 1 {
+			return results[0]
+		}
+		if len(results) > 1 {
+			return mergeMIGResults(results)
+		}
+	}
+
+	// Fallback when DCGM emits MIG labels (e.g. GPU_I_ID without GPU_I_PROFILE)
+	// before node MIG resource keys are present in status.
+	profiles := labeledMIGProfiles(node)
+	if len(profiles) > 0 {
+		var results []NodeSharingResult
+		for _, p := range profiles {
+			results = append(results, classifyMIGProfileSharing(node, p, false))
+		}
+		if len(results) == 1 {
+			return results[0]
+		}
+		return mergeMIGResults(results)
+	}
+
+	// No per-profile keys or labels at all: check node-level sharing only if no
+	// whole GPUs are advertised on the node.
+	if node != nil && !nodeHasWholeGPU(node) {
+		nodeStrategy := node.Labels[labelNVIDIAGPUSharingStrategy]
+		nodeReplicas, hasNodeReplicas, nodeReplicasValid := parseReplicasLabel(node.Labels[labelNVIDIAGPUReplicas])
+		mode, stratRec, stratActive := classifySharingStrategy(nodeStrategy)
+		if !stratRec {
+			return NodeSharingResult{Mode: SharingUnknown, Shared: true, MIG: true, Unit: UnitMIGSlice}
+		}
+		if stratActive {
+			return NodeSharingResult{Mode: mode, Shared: true, SharingFactor: nodeReplicas, MIG: true, Unit: UnitShare}
+		}
+		if hasNodeReplicas && !nodeReplicasValid {
+			return NodeSharingResult{Mode: SharingUnknown, Shared: true, MIG: true, Unit: UnitMIGSlice}
+		}
+		if nodeReplicas > 1 || nodeHasSharedProductSuffix(node) {
+			return NodeSharingResult{Mode: SharingTimeSliced, Shared: true, SharingFactor: nodeReplicas, MIG: true, Unit: UnitShare}
+		}
+	}
+	return NodeSharingResult{Mode: SharingMIG, Shared: false, MIG: true, Unit: UnitMIGSlice}
+}
+
+func mergeMIGResults(results []NodeSharingResult) NodeSharingResult {
+	// Fail closed when multiple MIG profiles exist and no profile label
+	// distinguishes which slice a telemetry series came from: SharingUnknown
+	// (shared) > SharingMPS > SharingTimeSliced > SharingMIG.
+	best := NodeSharingResult{Mode: SharingMIG, Shared: false, MIG: true, Unit: UnitMIGSlice}
+	bestRank := 0
+	for _, r := range results {
+		rank := 0
+		switch {
+		case r.Shared && r.Mode == SharingUnknown:
+			rank = 3
+		case r.Mode == SharingMPS:
+			rank = 2
+		case r.Mode == SharingTimeSliced:
+			rank = 1
+		}
+		if rank > bestRank {
+			bestRank = rank
+			best = NodeSharingResult{
+				Mode:          r.Mode,
+				Shared:        r.Shared,
+				SharingFactor: r.SharingFactor,
+				MIG:           true,
+				Unit:          r.Unit,
+			}
+		}
+	}
+	return best
+}
+
+func classifySharingStrategy(raw string) (mode SharingMode, recognized bool, active bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "none":
+		return "", true, false
+	case "mps":
+		return SharingMPS, true, true
+	case "time-slicing":
+		return SharingTimeSliced, true, true
+	default:
+		return SharingUnknown, false, true
+	}
+}
+
+func parseReplicasLabel(raw string) (replicas int, present bool, valid bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0, false, true
+	}
+	n, err := strconv.Atoi(trimmed)
+	if err != nil || n < 1 {
+		return 0, true, false
+	}
+	return n, true, true
+}
+
+func nodeIsSingleMIG(node *corev1.Node) bool {
+	if node == nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(node.Labels[labelNVIDIAMIGStrategy]), "single")
+}
+
+func nodeIsAllMIG(node *corev1.Node) bool {
+	if node == nil {
+		return false
+	}
+	return len(advertisedMIGKeys(node)) > 0 && !nodeHasWholeGPU(node)
+}
+
+func nodeHasWholeGPU(node *corev1.Node) bool {
+	if node == nil {
+		return false
+	}
+	return nodeHasPositiveResource(node, "nvidia.com/gpu") || nodeHasPositiveResource(node, "nvidia.com/gpu.shared")
+}
+
+func nodeHasSharedProductSuffix(node *corev1.Node) bool {
+	if node == nil {
+		return false
+	}
+	return strings.HasSuffix(strings.ToUpper(strings.TrimSpace(node.Labels[labelNVIDIAGPUProduct])), "-SHARED")
+}
+
+func nodeHasPositiveResource(node *corev1.Node, name corev1.ResourceName) bool {
+	if node == nil {
+		return false
+	}
+	return nodeResourceInt64(node.Status.Capacity, name) > 0 || nodeResourceInt64(node.Status.Allocatable, name) > 0
+}
+
+func nodeResourceInt64(list corev1.ResourceList, name corev1.ResourceName) int64 {
+	if q, ok := list[name]; ok {
+		return q.Value()
+	}
+	return 0
+}
+
+func advertisedMIGKeys(node *corev1.Node) []string {
+	if node == nil {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	collect := func(list corev1.ResourceList) {
+		for k, q := range list {
+			name := string(k)
+			if q.Value() > 0 {
+				if _, ok := ParseMIGProfile(name); ok {
+					seen[name] = struct{}{}
+				}
+			}
+		}
+	}
+	collect(node.Status.Capacity)
+	collect(node.Status.Allocatable)
+	if len(seen) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(seen))
+	for k := range seen {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func labeledMIGProfiles(node *corev1.Node) []string {
+	if node == nil {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	for k := range node.Labels {
+		rest, ok := strings.CutPrefix(k, "nvidia.com/mig-")
+		if !ok {
+			continue
+		}
+		if p, ok := strings.CutSuffix(rest, ".replicas"); ok && p != "" {
+			seen[p] = struct{}{}
+		} else if p, ok := strings.CutSuffix(rest, ".sharing-strategy"); ok && p != "" {
+			seen[p] = struct{}{}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	profiles := make([]string, 0, len(seen))
+	for p := range seen {
+		profiles = append(profiles, p)
+	}
+	sort.Strings(profiles)
+	return profiles
+}
+
+func nodeHasAnyPerProfileMIGSharing(node *corev1.Node) bool {
+	if node == nil {
+		return false
+	}
+	for _, k := range advertisedMIGKeys(node) {
+		if strings.HasSuffix(k, ".shared") {
+			return true
+		}
+	}
+	for k, v := range node.Labels {
+		if !strings.HasPrefix(k, "nvidia.com/mig-") {
+			continue
+		}
+		if strings.HasSuffix(k, ".replicas") {
+			if n, present, valid := parseReplicasLabel(v); present && (!valid || n > 1) {
+				return true
+			}
+		}
+		if strings.HasSuffix(k, ".sharing-strategy") {
+			if _, rec, active := classifySharingStrategy(v); !rec || active {
+				return true
+			}
+		}
+	}
+	return false
+}

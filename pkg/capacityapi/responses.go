@@ -3,17 +3,20 @@ package capacityapi
 import "time"
 
 type ActionReasonCount struct {
-	Code  string `json:"code"`
-	Count int    `json:"count"`
+	Reason string `json:"reason"`
+	Count  int    `json:"count"`
 }
 
 type ActionSummary struct {
-	Code            string              `json:"code"`
-	Count           int                 `json:"count"`
-	HighestSeverity string              `json:"highestSeverity,omitempty"`
-	Reasons         []ActionReasonCount `json:"reasons,omitempty"`
-	Pools           []ResourceIdentity  `json:"pools"`
-	Truncated       bool                `json:"truncated"`
+	Code            string `json:"code"`
+	Count           int    `json:"count"`
+	HighestSeverity string `json:"highestSeverity,omitempty"`
+	// Reasons aggregates failure-reason observation counts summed across all
+	// qualifying pools (whereas Count above counts the qualifying pools
+	// themselves).
+	Reasons   []ActionReasonCount `json:"reasons,omitempty"`
+	Pools     []ResourceIdentity  `json:"pools"`
+	Truncated bool                `json:"truncated"`
 }
 
 func NewActionSummary() ActionSummary {

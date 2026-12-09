@@ -241,7 +241,7 @@ export function deriveSchedulingRows(
   return rows;
 }
 
-const VISIBLE_ROW_LIMIT = 3;
+const VISIBLE_ROW_LIMIT = 5;
 
 // The bar has one explicit scope. Cluster scope draws scheduled requests vs
 // allocatable across EVERY observed node (all managers); Karpenter scope keeps
@@ -290,7 +290,11 @@ export function ClusterSchedulingCard({
   const [expanded, setExpanded] = useState(false);
   if (!scheduling) return null;
   const copy = SCOPE_COPY[scope];
-  const visible = expanded ? rows : rows.slice(0, VISIBLE_ROW_LIMIT);
+  // Never collapse for a single orphan row ("+1 more resource" takes as much
+  // space as the row itself); only fold when at least 2 rows would be hidden.
+  const collapsible = rows.length > VISIBLE_ROW_LIMIT + 1;
+  const visible =
+    expanded || !collapsible ? rows : rows.slice(0, VISIBLE_ROW_LIMIT);
   const hidden = rows.length - visible.length;
   // The hatch legend swatch describes a drawn sub-band; under non-exact
   // certainty the negative-priority value is a text annotation instead, which is
@@ -324,10 +328,10 @@ export function ClusterSchedulingCard({
       ))}
       {hidden > 0 && (
         <LinkButton onClick={() => setExpanded(true)}>
-          +{hidden} more {hidden === 1 ? "resource" : "resources"} ▾
+          {`+${hidden} more resources ▾`}
         </LinkButton>
       )}
-      {expanded && rows.length > VISIBLE_ROW_LIMIT && (
+      {expanded && collapsible && (
         <LinkButton onClick={() => setExpanded(false)}>Show less ▴</LinkButton>
       )}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-theme-border-subtle pt-2 text-[11px] text-theme-text-tertiary">

@@ -2777,7 +2777,7 @@ describe("CapacityOverview repeated launch-failure warning signal", () => {
             code: "pool_launches_failing",
             count: 1,
             highestSeverity: "warning",
-            reasons: [{ code: "VcpuLimitExceeded", count: 4 }],
+            reasons: [{ reason: "VcpuLimitExceeded", count: 4 }],
             pools: [gpuPoolRef],
             truncated: false,
           },
@@ -2802,5 +2802,49 @@ describe("CapacityOverview repeated launch-failure warning signal", () => {
     expect(html.indexOf("Pool launches failing")).toBeLessThan(
       html.indexOf("Pool without nodes"),
     );
+  });
+
+  it("shows up to 6 scheduling bar rows without collapsing a single orphan row, and collapses 7+ rows to 5", () => {
+    const makeScheduling = (resources: Record<string, string>) => ({
+      allocatable: quantity(resources),
+      scheduledRequests: quantity(
+        Object.fromEntries(Object.keys(resources).map((k) => [k, "1"])),
+      ),
+    });
+
+    const sixResources = {
+      cpu: "64",
+      memory: "256Gi",
+      "nvidia.com/gpu": "8",
+      "ephemeral-storage": "500Gi",
+      "hugepages-2Mi": "4Gi",
+      "example.com/fpga": "2",
+    };
+    const sixData = overview({
+      summary: {
+        ...overview().summary,
+        clusterScheduling: makeScheduling(sixResources),
+      },
+    });
+    const sixHtml = renderCapacity("/capacity", (client) =>
+      client.setQueryData(["capacity", "overview"], sixData),
+    );
+    expect(sixHtml).not.toContain("more resource");
+    expect(sixHtml).toContain("hugepages-2Mi");
+
+    const sevenData = overview({
+      summary: {
+        ...overview().summary,
+        clusterScheduling: makeScheduling({
+          ...sixResources,
+          "z.example.com/extra": "4",
+        }),
+      },
+    });
+    const sevenHtml = renderCapacity("/capacity", (client) =>
+      client.setQueryData(["capacity", "overview"], sevenData),
+    );
+    expect(sevenHtml).toContain("+2 more resources ▾");
+    expect(sevenHtml).not.toContain("hugepages-2Mi");
   });
 });

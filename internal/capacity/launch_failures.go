@@ -23,11 +23,6 @@ const (
 	maxLaunchFailureMessageLen = 220
 )
 
-type PoolFailureReasonCount struct {
-	Reason string `json:"reason"`
-	Count  int    `json:"count"`
-}
-
 type PoolIdentity struct {
 	UID       string
 	CreatedAt time.Time
@@ -49,7 +44,7 @@ type PoolLaunchFailureSummary struct {
 	LaunchFailures    int
 	BlockedProvisions int
 	HasEventEvidence  bool
-	Reasons           []PoolFailureReasonCount
+	Reasons           []capacityapi.ActionReasonCount
 	LatestAt          time.Time
 	LatestReason      string
 	LatestMessage     string
@@ -261,11 +256,11 @@ func SummarizePoolLaunchFailuresForPools(
 		acc.summary.LatestAt = chosen.at
 		acc.summary.LatestReason = chosen.reason
 		acc.summary.LatestMessage = chosen.message
-		reasons := make([]PoolFailureReasonCount, 0, len(acc.reasons))
+		reasons := make([]capacityapi.ActionReasonCount, 0, len(acc.reasons))
 		for _, b := range acc.reasons {
-			reasons = append(reasons, PoolFailureReasonCount{Reason: b.canonical, Count: b.count})
+			reasons = append(reasons, capacityapi.ActionReasonCount{Reason: b.canonical, Count: b.count})
 		}
-		sortPoolFailureReasons(reasons)
+		SortActionReasons(reasons)
 		acc.summary.Reasons = reasons
 		sort.SliceStable(acc.summary.RecentEvents, func(i, j int) bool {
 			if !acc.summary.RecentEvents[i].At.Equal(acc.summary.RecentEvents[j].At) {
@@ -278,7 +273,10 @@ func SummarizePoolLaunchFailuresForPools(
 	return out
 }
 
-func sortPoolFailureReasons(reasons []PoolFailureReasonCount) {
+// SortActionReasons orders launch-failure reason counts deterministically:
+// concrete cloud/launch failure reasons ahead of NoCompatibleInstanceTypes
+// blocks, then count descending, then reason name ascending.
+func SortActionReasons(reasons []capacityapi.ActionReasonCount) {
 	sort.Slice(reasons, func(i, j int) bool {
 		iBlocked := strings.EqualFold(reasons[i].Reason, "NoCompatibleInstanceTypes")
 		jBlocked := strings.EqualFold(reasons[j].Reason, "NoCompatibleInstanceTypes")
