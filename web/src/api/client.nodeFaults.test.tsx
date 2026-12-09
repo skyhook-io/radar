@@ -42,7 +42,7 @@ async function renderWith(issues: (path: string) => Response, opts: { node?: str
   const root = createRoot(host)
   cleanups.push(() => { act(() => root.unmount()); client.clear(); host.remove() })
   await act(async () => { root.render(<QueryClientProvider client={client}><Probe node={node} /></QueryClientProvider>) })
-  return { host, issueRequests: () => requests.filter(p => p.includes('/issues/resource/')) }
+  return { host, client, issueRequests: () => requests.filter(p => p.includes('/issues/resource/')) }
 }
 
 it('keeps only the node fault Issues of the Pod\'s node', async () => {
@@ -65,6 +65,16 @@ it('is empty, not an error, when the caller cannot read the Node', async () => {
   await vi.waitFor(() => expect(h.issueRequests()).toHaveLength(1))
   await act(async () => { await Promise.resolve() })
   expect(h.host.textContent).toBe('none')
+})
+
+it('drops faults it had shown once the read is refused', async () => {
+  let denied = false
+  const h = await renderWith(() => denied ? json({ error: 'forbidden' }, 403) : json([{ id: '1', category: 'node_fault', reason: 'GpuMemWatch', severity: 'critical' }]))
+  await vi.waitFor(() => expect(h.host.textContent).toBe('GpuMemWatch'))
+  denied = true
+  await act(async () => { await h.client.refetchQueries({ queryKey: ['issues', 'resource'] }) })
+  await vi.waitFor(() => expect(h.host.textContent).toBe('none'))
+  expect(h.issueRequests()).toHaveLength(2)
 })
 
 it('is empty against a Radar without the per-resource issues read', async () => {

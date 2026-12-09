@@ -1047,10 +1047,12 @@ export function useResourceIssues(
 }
 
 // The Node's own issues read refuses a caller who can't get the Node, so a
-// denied caller or an older Radar leaves this empty rather than erroring.
+// denied caller or an older Radar leaves this empty rather than erroring. React
+// Query keeps data from before a refusal, so a refusal also drops it.
 export function useNodeFaults(nodeName: string | undefined): Issue[] {
-  const { data } = useResourceIssues("nodes", undefined, "", nodeName ?? "", !!nodeName);
-  return useMemo(() => data?.filter((issue) => issue.category === "node_fault") ?? [], [data]);
+  const { data, error } = useResourceIssues("nodes", undefined, "", nodeName ?? "", !!nodeName);
+  const denied = isForbiddenError(error);
+  return useMemo(() => (denied ? undefined : data)?.filter((issue) => issue.category === "node_fault") ?? [], [data, denied]);
 }
 
 // The Issues page narrowed to one subject: the same per-resource lookup with
