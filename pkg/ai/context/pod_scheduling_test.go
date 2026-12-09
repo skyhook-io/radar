@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -107,6 +108,25 @@ func TestMinifyDetail_DefaultTolerationsDroppedOnlyOnExactMatch(t *testing.T) {
 		if first["key"] != "node.kubernetes.io/not-ready" || first["tolerationSeconds"] == nil {
 			t.Errorf("%s: same key with different seconds should stay: %#v", name, first)
 		}
+	}
+}
+
+func TestMinifyDetail_TemplateKeepsDeclaredEvictionTolerations(t *testing.T) {
+	deploy := &appsv1.Deployment{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
+		ObjectMeta: metav1.ObjectMeta{Name: "trainer", Namespace: "ml"},
+		Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: gpuPod(kubeletDefaultTolerations(), "").Spec}},
+	}
+	out, err := Minify(deploy, LevelDetail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl, _ := nestedMapAt(out.(map[string]any), []string{"spec", "template", "spec"})
+	if got, _ := tmpl["tolerations"].([]any); len(got) != 2 {
+		t.Errorf("template tolerations = %#v, want both declared ones kept", tmpl["tolerations"])
+	}
+	if _, ok := tmpl["schedulerName"]; ok {
+		t.Errorf("default schedulerName kept on template: %v", tmpl["schedulerName"])
 	}
 }
 

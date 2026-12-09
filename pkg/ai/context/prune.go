@@ -380,37 +380,43 @@ func isCorePod(m map[string]any) bool {
 }
 
 // prunePodSchedulingDefaults drops the scheduling values every Pod carries
-// unasked at Detail level: the default scheduler's name, and the two
-// tolerations the DefaultTolerationSeconds admission plugin adds. A
-// toleration that differs in any field was set by someone and stays.
+// unasked at Detail level: the default scheduler's name (API defaulting sets
+// it on templates too), and on a Pod the two tolerations the
+// DefaultTolerationSeconds admission plugin adds. Admission doesn't touch
+// templates, so a template's tolerations were all declared and stay, as does
+// a Pod toleration that differs in any field.
 func prunePodSchedulingDefaults(m map[string]any, pod bool) {
-	paths := [][]string{{"spec", "template", "spec"}}
-	if pod {
-		paths = append(paths, []string{"spec"})
+	if tmpl, ok := nestedMapAt(m, []string{"spec", "template", "spec"}); ok {
+		pruneDefaultSchedulerName(tmpl)
 	}
-	for _, path := range paths {
-		spec, ok := nestedMapAt(m, path)
-		if !ok {
-			continue
+	if !pod {
+		return
+	}
+	spec, ok := m["spec"].(map[string]any)
+	if !ok {
+		return
+	}
+	pruneDefaultSchedulerName(spec)
+	tolerations, ok := spec["tolerations"].([]any)
+	if !ok {
+		return
+	}
+	kept := make([]any, 0, len(tolerations))
+	for _, t := range tolerations {
+		if !isDefaultToleration(t) {
+			kept = append(kept, t)
 		}
-		if spec["schedulerName"] == "default-scheduler" {
-			delete(spec, "schedulerName")
-		}
-		tolerations, ok := spec["tolerations"].([]any)
-		if !ok {
-			continue
-		}
-		kept := make([]any, 0, len(tolerations))
-		for _, t := range tolerations {
-			if !isDefaultToleration(t) {
-				kept = append(kept, t)
-			}
-		}
-		if len(kept) == 0 {
-			delete(spec, "tolerations")
-		} else {
-			spec["tolerations"] = kept
-		}
+	}
+	if len(kept) == 0 {
+		delete(spec, "tolerations")
+	} else {
+		spec["tolerations"] = kept
+	}
+}
+
+func pruneDefaultSchedulerName(spec map[string]any) {
+	if spec["schedulerName"] == "default-scheduler" {
+		delete(spec, "schedulerName")
 	}
 }
 
