@@ -690,18 +690,42 @@ func TestSummarizePoolLaunchFailuresForPools_IdentityAndCoherentLatest(t *testin
 				t.Errorf("karpenterEventClassifications[%q] is ActivityLaunchFailure but karpenter.IsFailureReason(%q) = false", reason, reason)
 			}
 		}
-		// Wrapper event InsufficientCapacityError carrying GCP QUOTA_EXCEEDED in
-		// its message must promote Activity PrimaryReasonCode to quota_exceeded.
-		wrapped := BuildActivityRecords([]timeline.TimelineEvent{{
-			ID: "gcp-wrap", Seq: 1, Timestamp: now.Add(-1 * time.Minute),
-			Source: timeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
-			Name: "gcp-wrap-1", UID: "gw-1", EventType: timeline.EventTypeWarning,
-			Reason:  "InsufficientCapacityError",
-			Message: "googleapi: Error 403: QUOTA_EXCEEDED for NVIDIA_H100_GPUS",
-			Labels:  map[string]string{karpenter.NodePoolLabelKey: "gcp-wrap"},
-		}})
-		if len(wrapped) != 1 || wrapped[0].Episode.PrimaryReasonCode != "quota_exceeded" {
-			t.Fatalf("wrapped GCP quota failure PrimaryReasonCode = %+v, want quota_exceeded", wrapped)
+		// Wrapper events carrying provider tokens (e.g. GCP QUOTA_EXCEEDED,
+		// camelCase quotaExceeded) and Launched=Unknown/VCPULimitExceeded must
+		// emit the same specific Activity PrimaryReasonCode as Overview/MCP.
+		wrapped := BuildActivityRecords([]timeline.TimelineEvent{
+			{
+				ID: "gcp-wrap", Seq: 1, Timestamp: now.Add(-3 * time.Minute),
+				Source: timeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+				Name: "gcp-wrap-1", UID: "gw-1", EventType: timeline.EventTypeWarning,
+				Reason:  "InsufficientCapacityError",
+				Message: "googleapi: Error 403: QUOTA_EXCEEDED for NVIDIA_H100_GPUS",
+				Labels:  map[string]string{karpenter.NodePoolLabelKey: "gcp-wrap"},
+			},
+			{
+				ID: "camel-quota", Seq: 2, Timestamp: now.Add(-2 * time.Minute),
+				Source: timeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+				Name: "camel-1", UID: "gw-2", EventType: timeline.EventTypeWarning,
+				Reason:  "InsufficientCapacityError",
+				Message: "googleapi: Error 403: quotaExceeded for GPUS_ALL_REGIONS",
+				Labels:  map[string]string{karpenter.NodePoolLabelKey: "gcp-wrap"},
+			},
+			{
+				ID: "aws-vcpu-cond", Seq: 3, Timestamp: now.Add(-1 * time.Minute),
+				Source: timeline.SourceInformer, Kind: "NodeClaim", APIVersion: karpenter.APIVersionV1,
+				Name: "aws-vcpu-1", UID: "gw-3", EventType: timeline.EventTypeUpdate,
+				Labels: map[string]string{karpenter.NodePoolLabelKey: "aws-wrap"},
+				Diff:   &k8score.DiffInfo{Fields: []k8score.FieldChange{{Path: "status.conditions[Launched]", NewValue: "Unknown\x00VCPULimitExceeded"}}},
+			},
+		})
+		byClaim := map[string]string{}
+		for _, rec := range wrapped {
+			if rec.Episode.Claim != nil {
+				byClaim[rec.Episode.Claim.Ref.Name] = rec.Episode.PrimaryReasonCode
+			}
+		}
+		if byClaim["gcp-wrap-1"] != "quota_exceeded" || byClaim["camel-1"] != "quota_exceeded" || byClaim["aws-vcpu-1"] != "vcpu_limit_exceeded" {
+			t.Fatalf("Activity PrimaryReasonCodes = %+v, want quota_exceeded / quota_exceeded / vcpu_limit_exceeded", byClaim)
 		}
 	})
 }

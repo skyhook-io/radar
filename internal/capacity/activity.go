@@ -399,6 +399,10 @@ func classifyNodeClaimConditionChange(event timeline.TimelineEvent) (activityCla
 			reasonCode := "launch_failed"
 			if cls, ok := karpenterEventClassifications[reason]; ok && cls.activityType == capacityapi.ActivityLaunchFailure {
 				reasonCode = cls.reasonCode
+			} else if canonical := matchKnownFailureToken(reason, ""); canonical != "" {
+				if cls, ok := karpenterEventClassifications[canonical]; ok && cls.activityType == capacityapi.ActivityLaunchFailure {
+					reasonCode = cls.reasonCode
+				}
 			}
 			c := directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, reasonCode)
 			c.rawReason = reason
@@ -466,39 +470,42 @@ func splitConditionSignal(signal string) (string, string) {
 // opposite of what they mean — and launch failures like
 // InsufficientCapacityError disappear into generic termination.
 var karpenterEventClassifications = map[string]activityClassification{
-	"InsufficientCapacityError":             directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"InsufficientInstanceCapacity":          directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"UnfulfillableCapacity":                 directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "unfulfillable_capacity"),
-	"VcpuLimitExceeded":                     directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "vcpu_limit_exceeded"),
-	"FleetQuotaExceeded":                    directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
-	"MaxFleetCountExceeded":                 directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
-	"SpotQuotaExceeded":                     directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
-	"MaxSpotInstanceCountExceeded":          directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
-	"SpotMaxPriceTooLow":                    directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"ReservationCapacityExceeded":           directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"RequestLimitExceeded":                  directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
-	"InsufficientFreeAddressesInSubnet":     directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_subnet_ips"),
-	"SubnetResolutionFailed":                directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"UserDataSizeLimitExceeded":             directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"SpotSLRCreationFailed":                 directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"AMIAuthorizationFailure":               directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"SubscriptionQuotaReached":              directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
-	"RegionalQuotaReached":                  directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
-	"SKUNotAvailable":                       directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"InvalidAvailabilityZone":               directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"AllocationFailure":                     directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"ZonalAllocationFailure":                directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"OverconstrainedAllocationFailure":      directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"OverconstrainedZonalAllocationFailure": directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"ResourceNotReady":                      directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"BootDiskTooSmall":                      directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"ZONE_RESOURCE_POOL_EXHAUSTED":          directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"IP_SPACE_EXHAUSTED":                    directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_subnet_ips"),
-	"MACHINE_TYPE_UNSUPPORTED":              directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"QUOTA_EXCEEDED":                        directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
-	"LaunchFailed":                          directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"CreateError":                           directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"NodeClassNotReady":                     directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "nodeclass_not_ready"),
+	"InsufficientCapacityError":                   directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
+	"InsufficientInstanceCapacity":                directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
+	"UnfulfillableCapacity":                       directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "unfulfillable_capacity"),
+	"VcpuLimitExceeded":                           directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "vcpu_limit_exceeded"),
+	"VCPULimitExceeded":                           directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "vcpu_limit_exceeded"),
+	"FleetQuotaExceeded":                          directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
+	"MaxFleetCountExceeded":                       directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
+	"SpotQuotaExceeded":                           directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
+	"MaxSpotInstanceCountExceeded":                directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
+	"SpotMaxPriceTooLow":                          directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
+	"ReservationCapacityExceeded":                 directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
+	"InvalidCapacityReservationState.Unavailable": directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
+	"RequestLimitExceeded":                        directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
+	"InsufficientFreeAddressesInSubnet":           directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_subnet_ips"),
+	"SubnetResolutionFailed":                      directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
+	"UserDataSizeLimitExceeded":                   directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
+	"SpotSLRCreationFailed":                       directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
+	"AMIAuthorizationFailure":                     directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
+	"SubscriptionQuotaReached":                    directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
+	"RegionalQuotaReached":                        directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
+	"SKUNotAvailable":                             directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
+	"InvalidAvailabilityZone":                     directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
+	"AllocationFailure":                           directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
+	"ZonalAllocationFailure":                      directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
+	"OverconstrainedAllocationFailure":            directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
+	"OverconstrainedZonalAllocationFailure":       directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
+	"ResourceNotReady":                            directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
+	"BootDiskTooSmall":                            directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
+	"ZONE_RESOURCE_POOL_EXHAUSTED":                directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
+	"IP_SPACE_EXHAUSTED":                          directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_subnet_ips"),
+	"MACHINE_TYPE_UNSUPPORTED":                    directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
+	"QUOTA_EXCEEDED":                              directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
+	"QuotaExceeded":                               directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "quota_exceeded"),
+	"LaunchFailed":                                directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
+	"CreateError":                                 directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
+	"NodeClassNotReady":                           directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "nodeclass_not_ready"),
 	// Emitted by the NodePool, never by a NodeClaim: Karpenter could not even
 	// create one. Blocked, not failed — and never folded into a claim's
 	// provisioning lifecycle, which has not started.

@@ -607,7 +607,7 @@ func noSeriesReasonForTarget(target GPUTarget, hadRawSeries, droppedSharedPerPro
 	}
 	if droppedSharedPerProcess {
 		if target.Scope == GPUTargetScopeWorkload {
-			return fmt.Sprintf("Matching DCGM series were found for %s, but only per-Pod readings from dcgm-exporter's KubernetesVirtualGPUs mode were present on a shared physical GPU; whole-device metrics are available on the Node's GPU telemetry (requires get nodes).", subject)
+			return fmt.Sprintf("Matching DCGM series were found for %s, but only per-Pod readings from dcgm-exporter's KubernetesVirtualGPUs mode were present on a shared physical GPU; no usable device-wide readings matched this workload (check Node GPU telemetry, which requires get nodes, if whole-device metrics are exported).", subject)
 		}
 		return fmt.Sprintf("Matching DCGM series were found for %s, but only per-Pod readings from dcgm-exporter's KubernetesVirtualGPUs mode were present on a shared physical GPU; whole-device compute or memory series are required.", subject)
 	}
@@ -1045,12 +1045,10 @@ func dropObservationTimestamps(obs *rawDeviceObservation, suppressCompute, suppr
 			suppress = suppressFBUsed
 		case dcgmMetricFBFreeBytes, dcgmMetricFBFreeMiB:
 			suppress = suppressFBFree
-		case dcgmMetricFBCapacityBytes:
-			// Only suppress parent capacity at timestamps where slices report both used and free.
-			if len(suppressFBUsed) > 0 && len(suppressFBFree) > 0 {
-				suppress = suppressFBUsed
-			}
 		}
+		// Never suppress DCGM_FI_DEV_FB_CAPACITY_BYTES: buildGPUDeviceTelemetry
+		// refuses to admit a device on capacity alone, so phantom parent rows
+		// still drop while surviving parent compute rows keep their capacity fallback.
 		if len(suppress) == 0 {
 			cp.byMetric[metric] = seriesList
 			continue
@@ -1059,12 +1057,6 @@ func dropObservationTimestamps(obs *rawDeviceObservation, suppressCompute, suppr
 		for _, s := range seriesList {
 			var pts []prom.DataPoint
 			for _, dp := range s.DataPoints {
-				if metric == dcgmMetricFBCapacityBytes {
-					if !(suppressFBUsed[dp.Timestamp] && suppressFBFree[dp.Timestamp]) {
-						pts = append(pts, dp)
-					}
-					continue
-				}
 				if !suppress[dp.Timestamp] {
 					pts = append(pts, dp)
 				}
@@ -1376,19 +1368,17 @@ func buildGPUDeviceTelemetry(
 		redactUnauthorizedPodAttribution(&dev, opts.canReadPod)
 	}
 
-	cov := deviceMetricCoverage{
-		computeTS: make([]int64, 0, len(computePts)),
-		fbUsedTS:  make([]int64, 0, len(fbUsedPts)),
-		fbFreeTS:  make([]int64, 0, len(fbFreePts)),
-	}
-	for ts := range computePts {
-		cov.computeTS = append(cov.computeTS, ts)
-	}
-	for ts := range fbUsedPts {
-		cov.fbUsedTS = append(cov.fbUsedTS, ts)
-	}
-	for ts := range fbFreePts {
-		cov.fbFreeTS = append(cov.fbFreeTS, ts)
+	cov := deviceMetricCoverage{}
+	for _, sp := range samples {
+		if sp.ComputePercent != nil {
+			cov.computeTS = append(cov.computeTS, sp.Timestamp)
+		}
+		if sp.FBUsedBytes != nil {
+			cov.fbUsedTS = append(cov.fbUsedTS, sp.Timestamp)
+		}
+		if sp.FBFreeBytes != nil {
+			cov.fbFreeTS = append(cov.fbFreeTS, sp.Timestamp)
+		}
 	}
 	return dev, devSchemas, cov, droppedSharedPerProcess, true
 }

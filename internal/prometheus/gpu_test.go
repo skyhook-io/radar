@@ -3359,12 +3359,13 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		cache := initGPUCache(t, node)
 		t1 := now.Unix() - 60
 
-		// Free-only MIG slice + parent GPU compute (81%) and FB used -> preserve
-		// both parent compute and parent FB used while deduplicating physical count to 1.
+		// Free-only MIG slice + parent GPU compute (81%), FB used, and FB capacity ->
+		// preserve parent compute, parent FB used, and parent FBTotalBytes capacity
+		// fallback while deduplicating physical count to 1.
 		qFBOnly := &fakeGPUQuerier{
 			onInstant: func(query string) (*prom.QueryResult, error) {
 				if strings.Contains(query, dcgmPresenceTagLabel) {
-					return gpuPresenceResult(dcgmMetricDevGPUUtilRatio, dcgmMetricFBUsedBytes, dcgmMetricFBFreeBytes), nil
+					return gpuPresenceResult(dcgmMetricDevGPUUtilRatio, dcgmMetricFBUsedBytes, dcgmMetricFBFreeBytes, dcgmMetricFBCapacityBytes), nil
 				}
 				switch {
 				case strings.Contains(query, dcgmMetricFBFreeBytes):
@@ -3381,6 +3382,13 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 							"hostname": "gpu-mig-fb-only", "gpu": "0", "UUID": "GPU-fbo-0",
 						},
 						DataPoints: []prom.DataPoint{{Timestamp: t1, Value: 4_000_000_000}},
+					}}}, nil
+				case strings.Contains(query, dcgmMetricFBCapacityBytes):
+					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
+						Labels: map[string]string{
+							"hostname": "gpu-mig-fb-only", "gpu": "0", "UUID": "GPU-fbo-0",
+						},
+						DataPoints: []prom.DataPoint{{Timestamp: t1, Value: 80_000_000_000}},
 					}}}, nil
 				case strings.Contains(query, dcgmMetricDevGPUUtilRatio):
 					return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
@@ -3406,12 +3414,12 @@ func TestGPU_SharingParityWithAccelerators(t *testing.T) {
 		}
 		foundParent := false
 		for _, d := range fbOnlyResp.Devices {
-			if d.MIGInstanceID == "" && d.ComputePercent != nil && *d.ComputePercent == 81 && d.FBUsedBytes != nil && *d.FBUsedBytes == 4_000_000_000 {
+			if d.MIGInstanceID == "" && d.ComputePercent != nil && *d.ComputePercent == 81 && d.FBUsedBytes != nil && *d.FBUsedBytes == 4_000_000_000 && d.FBTotalBytes != nil && *d.FBTotalBytes == 80_000_000_000 {
 				foundParent = true
 			}
 		}
 		if !foundParent {
-			t.Fatalf("expected parent 81%% compute and 4GB FB used to survive when MIG slice only reports FB free: %+v", fbOnlyResp.Devices)
+			t.Fatalf("expected parent 81%% compute, 4GB FB used, and 80GB FBTotalBytes capacity fallback to survive when MIG slice only reports FB free: %+v", fbOnlyResp.Devices)
 		}
 
 		// FE_GPU_I (no GPU_CI_ID) and FE_GPU_CI (GPU_CI_ID="0") stay distinct so

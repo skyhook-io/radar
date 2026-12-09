@@ -9470,17 +9470,8 @@ function PodCell({ resource, column }: { resource: any; column: string }) {
         </Tooltip>
       )
     }
-    case 'gpu': {
-      const count = getPodGpuCount(resource)
-      const shared = getPodSharedGpuLabel(resource)
-      if (count && shared) {
-        const label = `${count} + ${shared}`
-        return <Tooltip content={label}><span className="block truncate text-sm text-theme-text-secondary font-mono">{count} <span className="font-sans text-xs">+ {shared}</span></span></Tooltip>
-      }
-      if (count) return <span className="text-sm text-theme-text-secondary font-mono">{count}</span>
-      if (shared) return <Tooltip content={shared}><span className="block truncate text-xs text-theme-text-secondary">{shared}</span></Tooltip>
-      return <span className="text-sm text-theme-text-tertiary">-</span>
-    }
+    case 'gpu':
+      return <GpuResourceCell count={getPodGpuCount(resource)} shared={getPodSharedGpuLabel(resource)} />
     default:
       return <span className="text-sm text-theme-text-tertiary">-</span>
   }
@@ -10307,20 +10298,24 @@ function NodeCell({ resource, column, majorityNodeMinorVersion }: { resource: an
       const pct = (podCount / max) * 100
       return <ResourceBar used={String(podCount)} total={String(max)} percent={pct} colorScheme="count" />
     }
-    case 'gpu': {
-      const count = getNodeGpuCount(resource)
-      const shared = getNodeSharedGpuLabel(resource)
-      if (count && shared) {
-        const label = `${count} + ${shared}`
-        return <Tooltip content={label}><span className="block truncate text-sm text-theme-text-secondary font-mono">{count} <span className="font-sans text-xs">+ {shared}</span></span></Tooltip>
-      }
-      if (count) return <span className="text-sm text-theme-text-secondary font-mono">{count}</span>
-      if (shared) return <Tooltip content={shared}><span className="block truncate text-xs text-theme-text-secondary">{shared}</span></Tooltip>
-      return <span className="text-sm text-theme-text-tertiary">-</span>
-    }
+    case 'gpu':
+      return <GpuResourceCell count={getNodeGpuCount(resource)} shared={getNodeSharedGpuLabel(resource)} />
     default:
       return <span className="text-sm text-theme-text-tertiary">-</span>
   }
+}
+
+function GpuResourceCell({ count, shared }: { count: number; shared: string | undefined }) {
+  if (count && shared) {
+    return (
+      <TruncatedText text={`${count} + ${shared}`} className="text-sm text-theme-text-secondary font-mono">
+        {count} <span className="font-sans text-xs">+ {shared}</span>
+      </TruncatedText>
+    )
+  }
+  if (count) return <span className="text-sm text-theme-text-secondary font-mono">{count}</span>
+  if (shared) return <TruncatedText text={shared} className="text-xs text-theme-text-secondary" />
+  return <span className="text-sm text-theme-text-tertiary">-</span>
 }
 
 function PVCCell({ resource, column }: { resource: any; column: string }) {
