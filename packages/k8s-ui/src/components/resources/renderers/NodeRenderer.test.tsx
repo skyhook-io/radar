@@ -1412,4 +1412,13 @@ describe('NodeRenderer accelerators not allocatable', () => {
     expect(renderToStaticMarkup(<NodeRenderer data={gpuNode('16', '12', 'aws.amazon.com/neuroncore')} />)).toContain('not allocatable')
     expect(renderToStaticMarkup(<NodeRenderer data={gpuNode('80', '60', 'nvidia.com/gpumem')} />)).not.toContain('not allocatable')
   })
+
+  it('states each key on its own, including MIG profiles and none allocatable', () => {
+    const mig = 'nvidia.com/mig-1g.5gb'
+    const gpu = gpuNode('8', '0')
+    const data = { ...gpu, status: { ...gpu.status, capacity: { ...gpu.status.capacity, [mig]: '7' }, allocatable: { ...gpu.status.allocatable, [mig]: '4' } } }
+    const html = renderToStaticMarkup(<NodeRenderer data={data} />)
+    expect(html).toContain(' · 8 of 8 not allocatable')
+    expect(html).toContain(' · 3 of 7 not allocatable')
+  })
 })
