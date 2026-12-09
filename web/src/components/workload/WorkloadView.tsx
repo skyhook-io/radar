@@ -1563,7 +1563,7 @@ export function WorkloadView({
           </div>
         ) : (
           <>
-            <WorkloadGPUTelemetry kind={kind} namespace={ns} name={n} resource={resource} />
+            <WorkloadGPUTelemetry kind={kind} namespace={ns} name={n} resource={resource} onOpenScale={() => handleTabChange('overview')} />
             <MetricsTabContent
               kind={kind}
               namespace={ns}

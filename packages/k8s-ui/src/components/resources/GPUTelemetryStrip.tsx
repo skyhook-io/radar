@@ -5,7 +5,7 @@ import { ClusterScopeNote } from '../ui/ClusterScopeNote'
 import { isClusterScopeWithheld } from '../../types/cluster-scope'
 import { formatMemoryBytes } from '../../utils/format'
 import { useNow } from '../../hooks/useNow'
-import type { GPUDeviceTelemetry, GPUPodRef, GPUTelemetryResponse } from '../../types/gpu-telemetry'
+import type { GPUAdvisoryDevice, GPUAdvisoryResponse, GPUDeviceTelemetry, GPUPodRef, GPUTelemetryResponse } from '../../types/gpu-telemetry'
 
 export interface GPUTelemetryInput {
   data?: GPUTelemetryResponse
@@ -255,8 +255,101 @@ export function NodeGPUTelemetryStrip({ input }: { input: GPUTelemetryInput }) {
   )
 }
 
+export interface GPUAdvisoryInput {
+  data?: GPUAdvisoryResponse
+  /** The workload's kind, when it has a scale action; the pointer names it. */
+  scaleKind?: string
+  /** Opens the tab where the workload's scale action lives. */
+  onOpenScale?: () => void
+}
+
+const SHARING_REASONS = new Set(['mig', 'time_sliced', 'mps', 'hami', 'dra'])
+
+function advisoryReasonText(reason: string | undefined, device: GPUAdvisoryDevice, window: string, threshold: number): string {
+  if (reason && SHARING_REASONS.has(reason)) {
+    return `This GPU is shared or partitioned: ${SHARING_LABELS[reason]}. One Pod's use cannot be judged.`
+  }
+  switch (reason) {
+    case 'activity_above_threshold': return `GPU compute (${gpuComputeMetricLabel(device.computeMetricFamily)}) was at or above ${threshold}% in the last ${window}.`
+    case 'serving': return 'Inference servers wait for requests while holding a GPU, so Radar does not judge them.'
+    case 'stale': return 'The newest reading is older than five minutes.'
+    case 'window_incomplete': return `Radar does not have ${window} of readings for this Pod on this GPU yet.`
+    case 'sample_gap': return `Readings stopped for more than ten minutes in the last ${window}.`
+    case 'sharing_unknown': return 'Radar could not confirm this GPU is unshared.'
+    case 'sharing_changed': return `How this GPU is shared changed in the last ${window}.`
+    case 'name_matched': return 'Readings are matched to this Pod by name only, not by its UID.'
+    case 'device_only': return 'Readings are not attributed to this Pod.'
+    case 'pod_recreated': return `The Pod was recreated in the last ${window}.`
+    case 'migrated': return `The Pod moved to another GPU or node in the last ${window}.`
+    default: return 'Radar could not judge this GPU.'
+  }
+}
+
+function formatPercent(value: number | undefined): string {
+  return value == null ? '?' : `${value < 10 ? Math.round(value * 10) / 10 : Math.round(value)}%`
+}
+
+function capitalize(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
+function advisoryDeviceLabel(device: GPUAdvisoryDevice): string {
+  const gpu = device.gpu ? `GPU ${device.gpu}` : 'GPU'
+  return device.pod ? `${device.pod.name} · ${gpu} on ${device.node}` : `${gpu} on ${device.node}`
+}
+
+function PodUIDSetupHint() {
+  return (
+    <Notice title="GPU efficiency advisories need Pod UIDs on GPU readings">
+      DCGM Exporter adds each Pod's UID to its readings only when started with <code>--kubernetes-enable-pod-uid</code> (or{' '}
+      <code>DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID=true</code>; with the NVIDIA GPU Operator, set it under <code>dcgmExporter.env</code>).
+      It is off by default. Turn it on, and the advisory can judge a Pod after 24 hours of readings.
+    </Notice>
+  )
+}
+
+/** The validation-only efficiency advisory: whether each GPU has been compute-quiet for the whole window. */
+function GPUAdvisorySection({ advisory }: { advisory: GPUAdvisoryInput }) {
+  const data = advisory.data
+  if (data?.status !== 'available' || data.devices.length === 0) return null
+  const hours = Math.round(data.windowSeconds / 3600)
+  const window = `${hours}h`
+  const threshold = data.thresholdPercent
+  const needsPodUID = data.devices.some((d) => d.reason === 'no_pod_uid')
+  const allFire = data.devices.every((d) => d.fire)
+  return (
+    <section aria-label="GPU efficiency advisory" className="space-y-2">
+      <h4 className="text-[11px] font-semibold uppercase tracking-wider text-theme-text-tertiary">Efficiency advisory</h4>
+      {needsPodUID && <PodUIDSetupHint />}
+      {data.devices.filter((d) => d.reason !== 'no_pod_uid').map((device) => (
+        <div key={`${device.node}/${device.uuid ?? device.gpu}/${device.pod?.uid ?? ''}`} className="card-inner text-xs" data-advisory={device.fire ? 'fire' : device.reason}>
+          <div className="font-mono font-semibold text-theme-text-primary break-all">{advisoryDeviceLabel(device)}</div>
+          {device.fire ? (
+            <>
+              <p className="mt-1 font-medium text-theme-text-primary">Compute-quiet: GPU compute under {threshold}% for {window}</p>
+              <p className="mt-0.5 text-theme-text-secondary">
+                {capitalize(gpuComputeMetricLabel(device.computeMetricFamily))}: p95 {formatPercent(device.p95Percent)}, p50 {formatPercent(device.p50Percent)}.
+                {device.vramUsedBytes != null && ` VRAM in use at the latest reading: ${formatMemoryBytes(device.vramUsedBytes)}.`}
+                {' '}Whether the GPU is still needed is the owner's call.
+              </p>
+            </>
+          ) : (
+            <p className="mt-1 text-theme-text-secondary">No advisory: {advisoryReasonText(device.reason, device, window, threshold)}</p>
+          )}
+        </div>
+      ))}
+      {allFire && advisory.scaleKind && advisory.onOpenScale && (
+        <p className="text-xs text-theme-text-secondary">
+          If this {advisory.scaleKind} is no longer needed, scaling it to 0 releases its GPUs.{' '}
+          <button type="button" className="btn-secondary px-2 py-0.5 text-xs" onClick={advisory.onOpenScale}>Scale on Overview</button>
+        </p>
+      )}
+    </section>
+  )
+}
+
 /** Workload Metrics tab: per-Pod readings on exclusive GPUs, a device-scope notice on shared ones. */
-export function WorkloadGPUTelemetryStrip({ input }: { input: GPUTelemetryInput }) {
+export function WorkloadGPUTelemetryStrip({ input, advisory }: { input: GPUTelemetryInput; advisory?: GPUAdvisoryInput }) {
   const data = input.data
   const devices = useAgedDevices(input)
   if (data?.status !== 'available') {
@@ -315,6 +408,7 @@ export function WorkloadGPUTelemetryStrip({ input }: { input: GPUTelemetryInput 
           </div>
         )
       })}
+      {advisory && <GPUAdvisorySection advisory={advisory} />}
       <SourceLine />
     </div>
   )

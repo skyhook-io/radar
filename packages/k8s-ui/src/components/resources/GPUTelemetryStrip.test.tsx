@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { NodeGPUTelemetryStrip, WorkloadGPUTelemetryStrip } from './GPUTelemetryStrip'
-import type { GPUDeviceTelemetry, GPUTelemetryResponse } from '../../types/gpu-telemetry'
+import type { GPUAdvisoryDevice, GPUAdvisoryResponse, GPUDeviceTelemetry, GPUTelemetryResponse } from '../../types/gpu-telemetry'
+import type { GPUAdvisoryInput } from './GPUTelemetryStrip'
 // Captured from GET /api/prometheus/gpu/nodes/{name} against make gpu-metrics-demo.
 import demoNodeResponse from './testdata/gpu-telemetry-node.json'
 
@@ -255,5 +256,79 @@ describe('WorkloadGPUTelemetryStrip', () => {
     const html = workload(unavailable('access_denied', 'GPU telemetry for a workload requires permission.', { target, error: 'GPU telemetry for a workload requires permission.' }))
     expect(html).toContain('GPU activity not permitted')
     expect(html).not.toContain('%')
+  })
+})
+
+const advisoryDevice = (overrides: Partial<GPUAdvisoryDevice> = {}): GPUAdvisoryDevice => ({
+  node: 'gpu-node-1',
+  gpu: '0',
+  sharing: 'exclusive',
+  pod: { namespace: 'ml', name: 'trainer-0', uid: 'uid-1' },
+  computeMetricFamily: 'gr_engine_util_ratio',
+  fire: false,
+  ...overrides,
+})
+
+const advisoryResponse = (devices: GPUAdvisoryDevice[], overrides: Partial<GPUAdvisoryResponse> = {}): GPUAdvisoryResponse => ({
+  status: 'available', windowSeconds: 86400, thresholdPercent: 5, devices, ...overrides,
+})
+
+const withAdvisory = (advisory?: GPUAdvisoryInput) =>
+  renderToStaticMarkup(<WorkloadGPUTelemetryStrip input={{ data: response() }} advisory={advisory} />)
+
+const fired = advisoryDevice({ fire: true, p95Percent: 1.84, p50Percent: 0, vramUsedBytes: 12 * GiB, windowStart: 1_699_913_600, windowEnd: 1_700_000_000 })
+
+describe('WorkloadGPUTelemetryStrip efficiency advisory', () => {
+  it('shows nothing when the advisory is off', () => {
+    expect(withAdvisory(undefined)).not.toContain('Efficiency advisory')
+  })
+
+  it('fires as compute-quiet with the measured metric, percentiles and VRAM as a fact', () => {
+    const html = withAdvisory({ data: advisoryResponse([fired]) })
+    expect(html).toContain('Efficiency advisory')
+    expect(html).toContain('Compute-quiet: GPU compute under 5% for 24h')
+    expect(html).toContain('Graphics engine active: p95 1.8%, p50 0%')
+    expect(html).toContain('VRAM in use at the latest reading: 12.0 GiB')
+    expect(html).not.toMatch(/memory-resident|waste/i)
+    expect(html).not.toContain('Scale on Overview')
+  })
+
+  it('points to the scale action only when every GPU fires and the kind can scale', () => {
+    const onOpenScale = () => {}
+    expect(withAdvisory({ data: advisoryResponse([fired]), scaleKind: 'Deployment', onOpenScale })).toContain('If this Deployment is no longer needed, scaling it to 0 releases its GPUs.')
+    expect(withAdvisory({ data: advisoryResponse([fired, advisoryDevice({ gpu: '1', reason: 'activity_above_threshold' })]), scaleKind: 'Deployment', onOpenScale })).not.toContain('Scale on Overview')
+  })
+
+  it.each([
+    ['activity_above_threshold', 'was at or above 5% in the last 24h'],
+    ['time_sliced', 'shared or partitioned: Time-sliced'],
+    ['mig', 'shared or partitioned: MIG'],
+    ['hami', 'shared or partitioned: Shared vGPU (HAMi)'],
+    ['sharing_unknown', 'could not confirm this GPU is unshared'],
+    ['window_incomplete', 'does not have 24h of readings'],
+    ['sample_gap', 'stopped for more than ten minutes'],
+    ['stale', 'older than five minutes'],
+    ['name_matched', 'by name only'],
+    ['device_only', 'not attributed to this Pod'],
+    ['pod_recreated', 'recreated in the last 24h'],
+    ['migrated', 'moved to another GPU or node'],
+    ['serving', 'Inference servers'],
+  ])('names the %s suppression plainly', (reason, text) => {
+    const html = withAdvisory({ data: advisoryResponse([advisoryDevice({ reason })]) })
+    expect(html).toContain('No advisory:')
+    expect(html).toContain(text)
+    expect(html).not.toContain('Compute-quiet')
+  })
+
+  it('says what to configure when readings carry no pod_uid', () => {
+    const html = withAdvisory({ data: advisoryResponse([advisoryDevice({ reason: 'no_pod_uid' })]) })
+    expect(html).toContain('GPU efficiency advisories need Pod UIDs on GPU readings')
+    expect(html).toContain('--kubernetes-enable-pod-uid')
+    expect(html).toContain('dcgmExporter.env')
+    expect(html).not.toContain('No advisory:')
+  })
+
+  it('adds nothing when the advisory read is not available', () => {
+    expect(withAdvisory({ data: advisoryResponse([], { status: 'query_failed', reason: 'timeout' }) })).not.toContain('Efficiency advisory')
   })
 })

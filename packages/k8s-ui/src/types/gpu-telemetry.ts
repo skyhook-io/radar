@@ -67,3 +67,33 @@ export interface GPUTelemetryResponse {
   podsTotal?: number
   devices: GPUDeviceTelemetry[]
 }
+
+/** Mirrors the efficiency advisory wire types in internal/prometheus/gpu_advisory.go; reasons come from pkg/gpuadvisory. */
+export interface GPUAdvisoryDevice {
+  node: string
+  gpu?: string
+  uuid?: string
+  modelName?: string
+  migProfile?: string
+  sharing: GPUSharingMode | string
+  pod?: GPUPodRef
+  computeMetricFamily?: GPUMetricFamily | string
+  fire: boolean
+  reason?: string
+  windowStart?: number
+  windowEnd?: number
+  p50Percent?: number
+  p95Percent?: number
+  vramUsedBytes?: number
+}
+
+export interface GPUAdvisoryResponse {
+  status: GPUTelemetryState | string
+  reason?: string
+  error?: string
+  windowSeconds: number
+  thresholdPercent: number
+  pods?: number
+  podsTotal?: number
+  devices: GPUAdvisoryDevice[]
+}
