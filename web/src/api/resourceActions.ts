@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useSyncExternalStore } from 'react'
-import { useMutation, useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import {
   RESOURCE_ACTION_IDS,
   SVELTOS_CONFIG_GROUP,
@@ -37,8 +37,7 @@ import { DEFAULT_OUTCOME_RECOVERY_INSTRUCTION, getReviewedActionOutcomeStore } f
 import {
   applyWrittenPauseToOverview,
   applyWrittenPauseToProfileDetail,
-  sveltosOverviewExpectedWriteKey,
-  sveltosProfileExpectedWriteKey,
+  recordSveltosPendingWrite,
   type SveltosExpectedProfileWrite,
 } from './sveltos'
 import { showApiError, showApiNotice, showApiSuccess } from '../components/ui/Toast'
@@ -148,19 +147,12 @@ export function useSveltosProfilePause(pause: boolean, hookOptions?: SveltosProf
           pauseState: updated.pauseState,
           reconciliationLabel: updated.reconciliationLabel,
         }
-        if (written.resourceVersion) {
-          queryClient.setQueryData(sveltosProfileExpectedWriteKey(resolvedApiBase, kind, namespace, name), written)
-          queryClient.setQueryData(sveltosOverviewExpectedWriteKey(resolvedApiBase), written)
+        if (written.uid && written.resourceVersion) {
+          recordSveltosPendingWrite(queryClient, resolvedApiBase, connectionId, written)
         }
-        queryClient.setQueriesData<InfiniteData<SveltosProfileDetail>>(
+        queryClient.setQueriesData<SveltosProfileDetail>(
           { queryKey: ['sveltos', 'profile', resolvedApiBase, kind, namespace, name] },
-          prev => {
-            if (!prev) return prev
-            return {
-              ...prev,
-              pages: prev.pages.map(page => applyWrittenPauseToProfileDetail(page, written)),
-            }
-          },
+          prev => (prev ? applyWrittenPauseToProfileDetail(prev, written) : prev),
         )
         queryClient.setQueriesData<SveltosOverview>(
           { queryKey: ['sveltos', 'overview', resolvedApiBase] },

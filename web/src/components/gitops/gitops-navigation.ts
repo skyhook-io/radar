@@ -7,6 +7,7 @@ import {
   gitOpsDetailTargetForOwner,
   gitOpsRouteForKind,
   gitOpsRouteForOwner,
+  isSveltosDetailRouteTarget,
   sveltosClusterGitOpsPath,
   sveltosProfileGitOpsPath,
   type GitOpsOwnerRef,
@@ -107,7 +108,9 @@ export function useGitOpsDetailNav() {
 
   const resolveHref = useCallback(
     (target: GitOpsDetailRouteTarget): string | undefined => {
-      if (resolveGitOpsDetailRoute) return resolveGitOpsDetailRoute(target)
+      if (resolveGitOpsDetailRoute && isSveltosDetailRouteTarget(target)) {
+        return resolveGitOpsDetailRoute(target)
+      }
       const fallback = defaultGitOpsDetailPath(target, searchParams)
       return fallback ? withCrossViewParams(fallback, searchString) : undefined
     },
@@ -116,7 +119,7 @@ export function useGitOpsDetailNav() {
 
   const navigateToDetail = useCallback(
     (target: GitOpsDetailRouteTarget, options?: { investigationRunID?: string | null }) => {
-      if (resolveGitOpsDetailRoute) {
+      if (resolveGitOpsDetailRoute && isSveltosDetailRouteTarget(target)) {
         const url = resolveGitOpsDetailRoute(target)
         if (onHostNavigate) onHostNavigate(url)
         else window.location.assign(url)
@@ -155,7 +158,7 @@ export function useGitOpsDetailNav() {
   const openOwner = useCallback(
     (owner: GitOpsOwnerRef) => {
       const target = gitOpsDetailTargetForOwner(owner)
-      if (target && resolveGitOpsDetailRoute) {
+      if (target && resolveGitOpsDetailRoute && isSveltosDetailRouteTarget(target)) {
         navigateToDetail(target)
         return
       }

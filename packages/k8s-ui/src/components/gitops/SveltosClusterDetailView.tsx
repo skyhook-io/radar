@@ -119,7 +119,9 @@ function ClusterGlanceStrip({
     ? (delivery.breakdown || delivery.badgeLabel)
     : (deliveryIncomplete ? 'Unknown' : '—')
   const deliverySubtitle = delivery
-    ? (delivery.coverageStatus === 'partial' ? 'Partial coverage' : undefined)
+    ? (delivery.coverageStatus === 'partial' || delivery.certainty === 'lowerBound' || delivery.certainty === 'unknown'
+        ? 'Partial coverage'
+        : undefined)
     : (deliveryIncomplete ? 'Partial coverage' : undefined)
 
   return (
@@ -158,7 +160,7 @@ function ClusterGlanceStrip({
           <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
             Delivery
           </span>
-          {delivery?.badgeLabel && (
+          {delivery?.badgeLabel && delivery.badgeLabel !== deliveryValue && (
             <Badge severity={delivery.badgeSeverity} size="sm">{delivery.badgeLabel}</Badge>
           )}
         </div>
@@ -508,17 +510,31 @@ export function SveltosClusterDetailView({
                             className="w-56 rounded-md border border-theme-border bg-theme-surface px-2.5 py-1.5 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary"
                           />
                           {chipStates.length > 1 && (
-                            <SveltosStateFilter
-                              label="Filter targeting profiles by delivery state"
-                              items={chipStates.map(state => ({
-                                state,
-                                label: SVELTOS_STATE_LABEL[state].toLowerCase(),
-                                count: profileStateCounts.get(state) ?? 0,
-                                tone: SVELTOS_STATE_TONE[state].dot,
-                              }))}
-                              selected={stateFilter}
-                              onSelect={setStateFilter}
-                            />
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {detail.profilesTruncated && (
+                                <span className="text-[11px] text-theme-text-tertiary">Shown rows:</span>
+                              )}
+                              <SveltosStateFilter
+                                label={
+                                  detail.profilesTruncated
+                                    ? 'Filter shown targeting profiles by delivery state'
+                                    : 'Filter targeting profiles by delivery state'
+                                }
+                                items={chipStates.map(state => {
+                                  const rawCount = profileStateCounts.get(state) ?? 0
+                                  return {
+                                    state,
+                                    label: SVELTOS_STATE_LABEL[state].toLowerCase(),
+                                    count: !detail.profilesTruncated && profilesIncomplete
+                                      ? boundedCountLabel(rawCount, true)
+                                      : rawCount,
+                                    tone: SVELTOS_STATE_TONE[state].dot,
+                                  }
+                                })}
+                                selected={stateFilter}
+                                onSelect={setStateFilter}
+                              />
+                            </div>
                           )}
                           {(profileQuery || stateFilter) && (
                             <button
@@ -556,7 +572,7 @@ export function SveltosClusterDetailView({
 
                   {detail.profilesTruncated && (
                     <p role="status" className="text-xs text-theme-text-tertiary">
-                      Showing {detail.profiles.length} of {detail.profilesTotal} targeting profiles because the response size limit was reached.
+                      Showing {detail.profiles.length} of {boundedCountLabel(detail.profilesTotal, profilesIncomplete)} targeting profiles because the response size limit was reached.
                     </p>
                   )}
 

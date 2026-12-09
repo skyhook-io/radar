@@ -3,6 +3,7 @@ import { clsx } from 'clsx'
 import { Badge } from '../ui/Badge'
 import { Collapse, CollapseChevron, disclosurePanelId } from '../ui/Collapse'
 import { AlertBanner } from '../ui/drawer-components'
+import { boundedCountLabel } from '../../utils/resource-coverage'
 import { SveltosTargetDiagnostics } from './SveltosTargetDiagnostics'
 import { SveltosStateFilter } from './SveltosStateFilter'
 import {
@@ -54,11 +55,13 @@ export interface SveltosTargetListProps {
   targets: SveltosTargetDetail[]
   targetsTotal?: number
   counts?: SveltosDeliveryCounts
+  countsLowerBound?: boolean
   cleanup?: SveltosCleanupRecord[]
   cleanupTotal?: number
   cleanupTruncated?: boolean
   cleanupHasMore?: boolean
   cleanupPageReset?: boolean
+  cleanupPageResetPaused?: boolean
   onLoadMoreCleanup?: () => void
   loadingMoreCleanup?: boolean
   removalPreviews?: SveltosTargetDetail[]
@@ -66,6 +69,7 @@ export interface SveltosTargetListProps {
   removalPreviewsTruncated?: boolean
   removalPreviewsHasMore?: boolean
   removalPreviewsPageReset?: boolean
+  removalPreviewsPageResetPaused?: boolean
   onLoadMoreRemovalPreviews?: () => void
   loadingMoreRemovalPreviews?: boolean
   selectedTarget?: SveltosSelectedTarget
@@ -116,11 +120,13 @@ export function SveltosTargetList({
   targets,
   targetsTotal,
   counts,
+  countsLowerBound = false,
   cleanup = [],
   cleanupTotal,
   cleanupTruncated = false,
   cleanupHasMore = false,
   cleanupPageReset = false,
+  cleanupPageResetPaused = false,
   onLoadMoreCleanup,
   loadingMoreCleanup = false,
   removalPreviews = [],
@@ -128,6 +134,7 @@ export function SveltosTargetList({
   removalPreviewsTruncated = false,
   removalPreviewsHasMore = false,
   removalPreviewsPageReset = false,
+  removalPreviewsPageResetPaused = false,
   onLoadMoreRemovalPreviews,
   loadingMoreRemovalPreviews = false,
   selectedTarget,
@@ -374,7 +381,7 @@ export function SveltosTargetList({
                   type="search"
                   value={query}
                   onChange={event => setQuery(event.target.value)}
-                  placeholder={`Filter ${fleetTotal} clusters…`}
+                  placeholder={`Filter ${boundedCountLabel(fleetTotal, countsLowerBound)} clusters…`}
                   aria-label="Filter target clusters"
                   className="w-56 rounded-md border border-theme-border bg-theme-surface px-2.5 py-1.5 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary"
                 />
@@ -383,7 +390,9 @@ export function SveltosTargetList({
                   items={chipStates.map(state => ({
                     state,
                     label: SVELTOS_STATE_LABEL[state].toLowerCase(),
-                    count: stateCounts.get(state) ?? 0,
+                    count: countsLowerBound
+                      ? boundedCountLabel(stateCounts.get(state) ?? 0, true)
+                      : (stateCounts.get(state) ?? 0),
                     tone: SVELTOS_STATE_TONE[state].dot,
                   }))}
                   selected={stateFilter}
@@ -628,12 +637,23 @@ export function SveltosTargetList({
                   })}
                 </ul>
               )}
-              {removalPreviewsPageReset && (
+              {removalServerControlled && removalPreviewsPageResetPaused && onReloadPages ? (
+                <div className="flex flex-wrap items-center gap-2 pt-2 text-xs text-theme-text-secondary">
+                  <span>Removal preview order changed while paging.</span>
+                  <button
+                    type="button"
+                    onClick={onReloadPages}
+                    className="font-medium text-accent-text hover:underline"
+                  >
+                    Reload targets
+                  </button>
+                </div>
+              ) : removalPreviewsPageReset && (
                 <p className="pt-2 text-xs text-theme-text-tertiary">
                   Removal previews refreshed from the start because cluster state changed.
                 </p>
               )}
-              {removalServerControlled && removalPreviewsHasMore && onLoadMoreRemovalPreviews ? (
+              {removalServerControlled && !removalPreviewsPageResetPaused && removalPreviewsHasMore && onLoadMoreRemovalPreviews ? (
                 <button
                   type="button"
                   disabled={loadingMoreRemovalPreviews}
@@ -716,12 +736,23 @@ export function SveltosTargetList({
                   })}
                 </ul>
               )}
-              {cleanupPageReset && (
+              {cleanupServerControlled && cleanupPageResetPaused && onReloadPages ? (
+                <div className="flex flex-wrap items-center gap-2 pt-2 text-xs text-theme-text-secondary">
+                  <span>Cleanup record order changed while paging.</span>
+                  <button
+                    type="button"
+                    onClick={onReloadPages}
+                    className="font-medium text-accent-text hover:underline"
+                  >
+                    Reload targets
+                  </button>
+                </div>
+              ) : cleanupPageReset && (
                 <p className="pt-2 text-xs text-theme-text-tertiary">
                   Cleanup records refreshed from the start because cluster state changed.
                 </p>
               )}
-              {cleanupServerControlled && cleanupHasMore && onLoadMoreCleanup ? (
+              {cleanupServerControlled && !cleanupPageResetPaused && cleanupHasMore && onLoadMoreCleanup ? (
                 <button
                   type="button"
                   disabled={loadingMoreCleanup}

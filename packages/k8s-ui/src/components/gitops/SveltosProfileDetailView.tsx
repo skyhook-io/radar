@@ -17,6 +17,7 @@ import { uniqueGitOpsPermissions } from '../../utils/gitops-permissions'
 import { kindToPluralWithGroup } from '../../utils/navigation'
 import { pluralize } from '../../utils/pluralize'
 import { gapReasonText } from '../../utils/read-actions'
+import { boundedCountLabel } from '../../utils/resource-coverage'
 import { GitOpsDetailFact, GitOpsDetailHeader, GitOpsDetailTabBar, type GitOpsDetailTabItem } from './GitOpsDetailHeader'
 import { SveltosProfileConfigView } from './SveltosProfileConfigView'
 import { SveltosPlanOverview, SveltosTargetEvidence, isSveltosPlanSameAcrossClusters } from './SveltosTargetEvidence'
@@ -81,14 +82,21 @@ export interface SveltosProfileDetailViewProps {
   namespaces?: readonly string[]
   detail?: SveltosProfileDetail
   targets: SveltosTargetDetail[]
+  targetsTotal?: number
   cleanup?: SveltosCleanupRecord[]
+  cleanupTotal?: number
+  cleanupTruncated?: boolean
   cleanupHasMore?: boolean
   cleanupPageReset?: boolean
+  cleanupPageResetPaused?: boolean
   onLoadMoreCleanup?: () => void
   loadingMoreCleanup?: boolean
   removalPreviews?: SveltosTargetDetail[]
+  removalPreviewsTotal?: number
+  removalPreviewsTruncated?: boolean
   removalPreviewsHasMore?: boolean
   removalPreviewsPageReset?: boolean
+  removalPreviewsPageResetPaused?: boolean
   onLoadMoreRemovalPreviews?: () => void
   loadingMoreRemovalPreviews?: boolean
   selectedTarget?: string
@@ -178,8 +186,9 @@ function ProfileGlanceStrip({
   const total = delivery.counts.total
   const unreadCount = delivery.counts.unread ?? 0
   const isPartial = delivery.coverageStatus === 'partial'
-  const isLowerBound = delivery.certainty === 'lowerBound'
-  const boundCount = (n: number) => (isLowerBound && n < total ? `≥${n}` : String(n))
+  const isUnknownCertainty = delivery.certainty === 'unknown'
+  const isLowerBound = delivery.certainty === 'lowerBound' || (isPartial && !isUnknownCertainty)
+  const boundCount = (n: number) => (isLowerBound ? `≥${n}` : String(n))
 
   const attentionCounts = ATTENTION_STATES.map(state => {
     const count =
@@ -223,7 +232,13 @@ function ProfileGlanceStrip({
         <div className="mt-1 truncate text-[11px] text-theme-text-tertiary">
           {detail.targetsNotEvaluated
             ? 'Targets not evaluated while paused'
-            : pluralize(total, 'matching cluster')}
+            : isUnknownCertainty && total === 0
+              ? 'Matching clusters unknown · partial coverage'
+              : isLowerBound
+                ? total === 0
+                  ? 'Partial coverage'
+                  : `≥${pluralize(total, 'matching cluster')} · partial coverage`
+                : pluralize(total, 'matching cluster')}
         </div>
       </div>
 
@@ -250,7 +265,7 @@ function ProfileGlanceStrip({
         ) : attentionCounts.length > 0 ? (
           <>
             <div className={clsx('mt-1.5 text-sm font-semibold', attentionToneClass)}>
-              {isLowerBound && attentionTotal < total ? '≥' : ''}{pluralize(attentionTotal, 'cluster')}
+              {isLowerBound ? '≥' : ''}{pluralize(attentionTotal, 'cluster')}
             </div>
             <div className="mt-1.5 flex flex-wrap gap-1.5">
               {attentionCounts.map(({ state, count }) => {
@@ -275,11 +290,15 @@ function ProfileGlanceStrip({
                 )
               })}
             </div>
-            {unreadCount > 0 && (
+            {unreadCount > 0 ? (
               <div className="mt-1 text-[11px] text-theme-text-tertiary">
                 {pluralize(unreadCount, 'target')} unreadable
               </div>
-            )}
+            ) : isPartial ? (
+              <div className="mt-1 text-[11px] text-theme-text-tertiary">
+                Partial coverage
+              </div>
+            ) : null}
           </>
         ) : isPartial ? (
           <>
@@ -326,14 +345,21 @@ export function SveltosProfileDetailView({
   namespaces = [],
   detail,
   targets,
+  targetsTotal: targetsTotalProp,
   cleanup,
+  cleanupTotal: cleanupTotalProp,
+  cleanupTruncated: cleanupTruncatedProp,
   cleanupHasMore,
   cleanupPageReset,
+  cleanupPageResetPaused,
   onLoadMoreCleanup,
   loadingMoreCleanup,
   removalPreviews,
+  removalPreviewsTotal: removalPreviewsTotalProp,
+  removalPreviewsTruncated: removalPreviewsTruncatedProp,
   removalPreviewsHasMore,
   removalPreviewsPageReset,
+  removalPreviewsPageResetPaused,
   onLoadMoreRemovalPreviews,
   loadingMoreRemovalPreviews,
   selectedTarget,
@@ -470,22 +496,34 @@ export function SveltosProfileDetailView({
   const pauseLabel = detail ? sveltosPauseLabel(detail.pauseState, detail.reconciliationLabel) : undefined
   const unreconciledDrift = detail?.delivery.driftTargets ?? 0
   const rolloutHaltedBy = detail?.delivery.rolloutHaltedBy
-  const cleanupTotal = detail ? (detail.cleanupTotal ?? detail.cleanup.length) : 0
+  const cleanupTotal = detail ? (cleanupTotalProp ?? detail.cleanupTotal ?? detail.cleanup.length) : 0
   const title = namespace ? `${namespace}/${name}` : name
 
-  const showingStateBadge = Boolean(worstState && !detail?.targetsNotEvaluated && !detail?.deletionTimestamp)
+  const deliveryIncomplete = Boolean(
+    detail && (
+      detail.delivery.certainty === 'lowerBound' ||
+      detail.delivery.certainty === 'unknown' ||
+      detail.delivery.coverageStatus === 'partial'
+    ),
+  )
+  const rollupBadgeLabel = detail?.delivery.badgeLabel
+  const showingRollupBadge = Boolean(rollupBadgeLabel && !detail?.targetsNotEvaluated && !detail?.deletionTimestamp)
+  const showingStateBadge = Boolean(!showingRollupBadge && worstState && !detail?.targetsNotEvaluated && !detail?.deletionTimestamp)
   const headerBadges = detail ? (
     <>
+      {showingRollupBadge && rollupBadgeLabel && (
+        <Badge severity={detail.delivery.badgeSeverity} size="sm">{rollupBadgeLabel}</Badge>
+      )}
       {showingStateBadge && worstState && (
         <SveltosTargetBadge state={worstState} />
       )}
-      {isDryRun && !(showingStateBadge && worstState === 'dry-run') && (
+      {isDryRun && !(showingRollupBadge && rollupBadgeLabel === 'Dry run') && !(showingStateBadge && worstState === 'dry-run') && (
         <Badge severity="neutral" size="sm">Dry run</Badge>
       )}
-      {rolloutHaltedBy && rolloutHaltedBy.length > 0 && (
+      {rolloutHaltedBy && rolloutHaltedBy.length > 0 && !(showingRollupBadge && rollupBadgeLabel === 'Rollout halted') && (
         <Badge severity="alert" size="sm">Rollout halted</Badge>
       )}
-      {unreconciledDrift > 0 && (
+      {unreconciledDrift > 0 && !(showingRollupBadge && rollupBadgeLabel === 'Drifted') && (
         <Badge severity="warning" size="sm">
           {unreconciledDrift === 1 ? '1 drifted' : `${unreconciledDrift} drifted`}
         </Badge>
@@ -603,7 +641,13 @@ export function SveltosProfileDetailView({
   ) : undefined
 
   const tabItems = useMemo<readonly GitOpsDetailTabItem<SveltosProfileDetailTab>[]>(() => {
-    const targetCount = detail && !detail.targetsNotEvaluated ? totalTargetCount : undefined
+    const targetCount = detail && !detail.targetsNotEvaluated
+      ? (detail.delivery.certainty === 'unknown' && totalTargetCount === 0
+          ? 'Unknown'
+          : deliveryIncomplete
+            ? boundedCountLabel(totalTargetCount, true)
+            : totalTargetCount)
+      : undefined
     const items: GitOpsDetailTabItem<SveltosProfileDetailTab>[] = [
       { id: 'Clusters', label: 'Clusters', icon: Server, count: targetCount },
     ]
@@ -615,7 +659,7 @@ export function SveltosProfileDetailView({
       { id: 'YAML', label: 'YAML', icon: FileCode2 },
     )
     return items
-  }, [detail, isDryRun, totalTargetCount])
+  }, [deliveryIncomplete, detail, isDryRun, totalTargetCount])
 
   const pinTarget = (ref: SveltosClusterRef, switchToTab?: SveltosProfileDetailTab) => {
     onSelectTarget?.(ref)
@@ -649,20 +693,23 @@ export function SveltosProfileDetailView({
       heading={activeTab === 'Plan' ? 'Per-cluster plans' : undefined}
       autoExpandProblems={!planSameAcrossClusters}
       targets={targets}
-      targetsTotal={detail.targets.total}
+      targetsTotal={targetsTotalProp ?? detail.targets.total}
       counts={detail.stateCounts}
+      countsLowerBound={deliveryIncomplete}
       cleanup={cleanup ?? detail.cleanup}
-      cleanupTotal={detail.cleanupTotal}
-      cleanupTruncated={detail.cleanupTruncated}
+      cleanupTotal={cleanupTotalProp ?? detail.cleanupTotal}
+      cleanupTruncated={cleanupTruncatedProp ?? detail.cleanupTruncated}
       cleanupHasMore={cleanupHasMore}
       cleanupPageReset={cleanupPageReset}
+      cleanupPageResetPaused={cleanupPageResetPaused}
       onLoadMoreCleanup={onLoadMoreCleanup}
       loadingMoreCleanup={loadingMoreCleanup}
       removalPreviews={removalPreviews ?? detail.removalPreviews}
-      removalPreviewsTotal={detail.removalPreviewsTotal}
-      removalPreviewsTruncated={detail.removalPreviewsTruncated}
+      removalPreviewsTotal={removalPreviewsTotalProp ?? detail.removalPreviewsTotal}
+      removalPreviewsTruncated={removalPreviewsTruncatedProp ?? detail.removalPreviewsTruncated}
       removalPreviewsHasMore={removalPreviewsHasMore}
       removalPreviewsPageReset={removalPreviewsPageReset}
+      removalPreviewsPageResetPaused={removalPreviewsPageResetPaused}
       onLoadMoreRemovalPreviews={onLoadMoreRemovalPreviews}
       loadingMoreRemovalPreviews={loadingMoreRemovalPreviews}
       selectedTarget={isPlaceholderData ? undefined : selectedTargetEnvelope}

@@ -11,7 +11,7 @@ import {
   type SveltosProfileDetail as SveltosProfileDetailData,
 } from '@skyhook-io/k8s-ui'
 import { NavCustomizationProvider, type GitOpsDetailRouteTarget } from '../../context/NavCustomization'
-import { defaultGitOpsDetailPath } from './gitops-navigation'
+import { defaultGitOpsDetailPath, useGitOpsDetailNav } from './gitops-navigation'
 import { SveltosClusterDetail } from './SveltosClusterDetail'
 import { SveltosProfileDetail } from './SveltosProfileDetail'
 
@@ -149,7 +149,7 @@ afterEach(() => {
 })
 
 describe('resolveGitOpsDetailRoute host navigation seam', () => {
-  it('routes every SveltosProfileDetail cross-link (cluster target, dependency, ManagedByChip owner) through resolveGitOpsDetailRoute + onHostNavigate', async () => {
+  it('routes SveltosProfileDetail Sveltos cross-links through resolveGitOpsDetailRoute while keeping Argo CD ManagedByChip owner on Radar built-in routes', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input)
       if (url.includes('/api/sveltos/profiles/clusterprofiles/_/podinfo')) {
@@ -179,14 +179,24 @@ describe('resolveGitOpsDetailRoute host navigation seam', () => {
         root.render(
           <QueryClientProvider client={client}>
             <NavCustomizationProvider value={{ embedded: true, resolveGitOpsDetailRoute, onHostNavigate }}>
-              <MemoryRouter initialEntries={['/gitops/detail/clusterprofiles/_/podinfo']}>
-                <SveltosProfileDetail
-                  kind="clusterprofiles"
-                  namespace=""
-                  name="podinfo"
-                  namespaces={[]}
-                  onOpenResource={() => {}}
-                />
+              <MemoryRouter initialEntries={['/gitops/detail/clusterprofiles/_/podinfo?namespaces=fleet']}>
+                <Routes>
+                  <Route
+                    path="*"
+                    element={
+                      <>
+                        <LocationProbe />
+                        <SveltosProfileDetail
+                          kind="clusterprofiles"
+                          namespace=""
+                          name="podinfo"
+                          namespaces={['fleet']}
+                          onOpenResource={() => {}}
+                        />
+                      </>
+                    }
+                  />
+                </Routes>
               </MemoryRouter>
             </NavCustomizationProvider>
           </QueryClientProvider>,
@@ -212,13 +222,103 @@ describe('resolveGitOpsDetailRoute host navigation seam', () => {
       })
       expect(onHostNavigate).toHaveBeenCalledWith('/hub/gitops/detail/cl_mgmt/ClusterProfile/_/platform-base')
 
-      // 3. ManagedByChip owner jump (profile -> owning Argo Application).
+      // 3. ManagedByChip owner jump (profile -> owning Argo Application) stays on Radar's built-in route with namespaces preserved.
+      const callsBeforeOwner = onHostNavigate.mock.calls.length
       const ownerBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('fleet-profiles'))
       expect(ownerBtn).toBeDefined()
       await act(async () => {
         ownerBtn!.click()
       })
-      expect(onHostNavigate).toHaveBeenCalledWith('/hub/gitops/detail/cl_mgmt/applications/argocd/fleet-profiles')
+      expect(onHostNavigate.mock.calls.length).toBe(callsBeforeOwner)
+      expect(resolveGitOpsDetailRoute).not.toHaveBeenCalledWith(expect.objectContaining({ name: 'fleet-profiles' }))
+      expect(host.querySelector('[data-testid="loc"]')?.textContent).toBe(
+        '/gitops/detail/applications/argocd/fleet-profiles?namespaces=fleet',
+      )
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      host.remove()
+    }
+  })
+
+  it('keeps Argo CD and Flux routes, namespaces, and ai-run context intact when resolveGitOpsDetailRoute is installed', async () => {
+    const onHostNavigate = vi.fn()
+    const resolveGitOpsDetailRoute = vi.fn((t: GitOpsDetailRouteTarget) => `/hub/sveltos/${t.kind}/${t.namespace || '_'}/${t.name}`)
+
+    let navApi: ReturnType<typeof useGitOpsDetailNav> | undefined
+    function Harness() {
+      navApi = useGitOpsDetailNav()
+      return <LocationProbe />
+    }
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+
+    try {
+      await act(async () => {
+        root.render(
+          <NavCustomizationProvider value={{ embedded: true, resolveGitOpsDetailRoute, onHostNavigate }}>
+            <MemoryRouter initialEntries={['/issues?namespaces=prod&ai-run=run-old']}>
+              <Routes>
+                <Route path="*" element={<Harness />} />
+              </Routes>
+            </MemoryRouter>
+          </NavCustomizationProvider>,
+        )
+      })
+
+      // Argo Application and Flux HelmRelease/Kustomization bypass the Sveltos host resolver and preserve cross-view params.
+      expect(navApi!.resolveHref({ kind: 'Application', group: 'argoproj.io', namespace: 'argocd', name: 'payments' }))
+        .toBe('/gitops/detail/applications/argocd/payments?namespaces=prod&ai-run=run-old')
+      expect(navApi!.resolveHref({ kind: 'HelmRelease', group: 'helm.toolkit.fluxcd.io', namespace: 'flux-system', name: 'ingress' }))
+        .toBe('/gitops/detail/helmreleases/flux-system/ingress?namespaces=prod&ai-run=run-old')
+
+      await act(async () => {
+        navApi!.navigateToDetail(
+          { kind: 'Application', group: 'argoproj.io', namespace: 'argocd', name: 'payments' },
+          { investigationRunID: 'run-123' },
+        )
+      })
+      expect(resolveGitOpsDetailRoute).not.toHaveBeenCalled()
+      expect(onHostNavigate).not.toHaveBeenCalled()
+      expect(host.querySelector('[data-testid="loc"]')?.textContent).toBe(
+        '/gitops/detail/applications/argocd/payments?namespaces=prod&ai-run=run-123',
+      )
+
+      // Flux owner jump also keeps built-in route + namespaces + ai-run.
+      await act(async () => {
+        navApi!.openOwner({ tool: 'fluxcd', kind: 'kustomizations', namespace: 'flux-system', name: 'infra' })
+      })
+      expect(resolveGitOpsDetailRoute).not.toHaveBeenCalled()
+      expect(onHostNavigate).not.toHaveBeenCalled()
+      expect(host.querySelector('[data-testid="loc"]')?.textContent).toBe(
+        '/gitops/detail/kustomizations/flux-system/infra?namespaces=prod&ai-run=run-123',
+      )
+
+      // Clearing ai-run via investigationRunID: null works on Flux targets too.
+      await act(async () => {
+        navApi!.navigateToDetail(
+          { kind: 'HelmRelease', group: 'helm.toolkit.fluxcd.io', namespace: 'flux-system', name: 'ingress' },
+          { investigationRunID: null },
+        )
+      })
+      expect(resolveGitOpsDetailRoute).not.toHaveBeenCalled()
+      expect(host.querySelector('[data-testid="loc"]')?.textContent).toBe(
+        '/gitops/detail/helmreleases/flux-system/ingress?namespaces=prod',
+      )
+
+      // Sveltos target still routes through resolveGitOpsDetailRoute + onHostNavigate.
+      await act(async () => {
+        navApi!.navigateToDetail({ kind: 'ClusterProfile', group: SVELTOS_CONFIG_GROUP, name: 'baseline' })
+      })
+      expect(resolveGitOpsDetailRoute).toHaveBeenCalledWith({
+        kind: 'ClusterProfile',
+        group: SVELTOS_CONFIG_GROUP,
+        name: 'baseline',
+      })
+      expect(onHostNavigate).toHaveBeenCalledWith('/hub/sveltos/ClusterProfile/_/baseline')
     } finally {
       await act(async () => {
         root.unmount()

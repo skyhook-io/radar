@@ -10,6 +10,7 @@ import {
   gitOpsDetailTargetForOwner,
   gitOpsRouteForOwner,
   gitOpsWriteGuardKey,
+  isSveltosDetailRouteTarget,
   type GitOpsWrite,
   type SveltosProfileDetail,
   type SveltosProfileOverview,
@@ -227,7 +228,7 @@ function SveltosProfilePauseDialogInner({
   const { resolveGitOpsDetailRoute, onHostNavigate } = useNavCustomization()
   const openDefaultOwner = (owner: SveltosPauseOwnerRef) => {
     const target = gitOpsDetailTargetForOwner(owner)
-    if (target && resolveGitOpsDetailRoute) {
+    if (target && isSveltosDetailRouteTarget(target) && resolveGitOpsDetailRoute) {
       const url = resolveGitOpsDetailRoute(target)
       if (onHostNavigate) onHostNavigate(url)
       else window.location.assign(url)

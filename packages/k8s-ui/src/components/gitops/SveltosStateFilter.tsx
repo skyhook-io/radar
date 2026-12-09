@@ -3,7 +3,7 @@ import { StatusDot, type StatusTone } from '../ui/status-tone'
 
 export function SveltosStateFilter<State extends string>({ label, items, selected, onSelect }: {
   label: string
-  items: readonly { state: State; label: string; count: number; tone: StatusTone }[]
+  items: readonly { state: State; label: string; count: number | string; tone: StatusTone }[]
   selected: State | undefined
   onSelect: (state: State | undefined) => void
 }) {

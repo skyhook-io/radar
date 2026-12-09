@@ -233,4 +233,82 @@ describe('WorkloadView thin Sveltos drawers and host-aware GitOps navigation', (
     })
     expect(onHostNavigate).toHaveBeenCalledWith('/gitops/detail/cl_mgmt_us/ClusterProfile/_/podinfo')
   })
+
+  it('keeps Argo CD ManagedBy owner clicks on Radar built-in routes with namespaces when resolveGitOpsDetailRoute is installed', async () => {
+    client.setQueryData(['resource', 'deployments', 'prod', 'payments', 'apps'], {
+      resource: {
+        apiVersion: 'apps/v1',
+        kind: 'Deployment',
+        metadata: { name: 'payments', namespace: 'prod', uid: 'dep-1' },
+        spec: { replicas: 1 },
+        status: { readyReplicas: 1 },
+      },
+      relationships: {
+        ownership: {
+          children: { complete: true },
+          manager: {
+            state: 'agree',
+            lead: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'payments-app' },
+            direct: {
+              object: { group: 'apps', kind: 'Deployment', namespace: 'prod', name: 'payments' },
+              recorders: [{ group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'payments-app' }],
+              claims: [{
+                manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'payments-app' },
+                source: 'argo-tracking-id',
+                check: 'recorded',
+              }],
+            },
+          },
+        },
+      },
+    })
+
+    const onHostNavigate = vi.fn()
+    const resolveGitOpsDetailRoute = vi.fn(({ kind, name }) => `/gitops/detail/cl_mgmt_us/${kind}/_/${name}`)
+    let navigatedTo = ''
+    function CaptureRoute() {
+      const loc = useLocation()
+      navigatedTo = `${loc.pathname}${loc.search}`
+      return <div data-testid="captured">{navigatedTo}</div>
+    }
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <NavCustomizationProvider value={{ embedded: true, resolveGitOpsDetailRoute, onHostNavigate }}>
+            <ToastProvider>
+              <DockProvider>
+                <MemoryRouter initialEntries={['/resources/deployments?namespaces=prod']}>
+                  <Routes>
+                    <Route path="/gitops/*" element={<CaptureRoute />} />
+                    <Route
+                      path="*"
+                      element={
+                        <WorkloadView
+                          kind="deployments"
+                          group="apps"
+                          namespace="prod"
+                          name="payments"
+                          expanded={false}
+                          onBack={() => {}}
+                        />
+                      }
+                    />
+                  </Routes>
+                </MemoryRouter>
+              </DockProvider>
+            </ToastProvider>
+          </NavCustomizationProvider>
+        </QueryClientProvider>,
+      )
+    })
+
+    const ownerBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(el => el.textContent?.includes('payments-app'))
+    expect(ownerBtn).toBeDefined()
+    await act(async () => ownerBtn!.click())
+
+    expect(resolveGitOpsDetailRoute).not.toHaveBeenCalled()
+    expect(onHostNavigate).not.toHaveBeenCalled()
+    expect(navigatedTo).toBe('/gitops/detail/applications/argocd/payments-app?namespaces=prod')
+  })
 })
