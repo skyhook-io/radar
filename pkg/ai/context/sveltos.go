@@ -35,9 +35,6 @@ type SveltosClusterSummary struct {
 	ProfilesPartial        bool                    `json:"profilesPartial,omitempty"`
 	UnevaluatedProfiles    int                     `json:"unevaluatedProfiles,omitempty"`
 	Delivery               *sveltos.DeliveryRollup `json:"delivery,omitempty"`
-	Counts                 *sveltos.DeliveryCounts `json:"counts,omitempty"`
-	DeliveryLabel          string                  `json:"deliveryLabel"`
-	HasDeliveryProblem     bool                    `json:"hasDeliveryProblem,omitempty"`
 	Partial                bool                    `json:"partial,omitempty"`
 }
 

@@ -483,9 +483,18 @@ function makeClustersOverview(overrides: Partial<SveltosOverview> = {}): Sveltos
         connectionStatus: 'Healthy',
         kubernetesVersion: 'v1.37.1',
         profileCount: 3,
-        counts: { total: 3, failed: 2, conflict: 1, attention: 3 },
-        deliveryLabel: '2 failed · 1 in conflict',
-        hasDeliveryProblem: true,
+        delivery: {
+          scope: 'selectedTargets',
+          bucket: 'failed',
+          state: 'failed',
+          urgency: 'critical',
+          badgeLabel: 'Failed',
+          badgeSeverity: 'error',
+          breakdown: '0/3 delivered · 3 failed',
+          certainty: 'exact',
+          coverageStatus: 'complete',
+          counts: { total: 3, failed: 3 },
+        },
       },
       {
         ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
@@ -497,9 +506,18 @@ function makeClustersOverview(overrides: Partial<SveltosOverview> = {}): Sveltos
         connectionStatus: 'Healthy',
         kubernetesVersion: 'v1.37.1',
         profileCount: 2,
-        counts: { total: 2, failed: 1, blocked: 1, attention: 1 },
-        deliveryLabel: '1 failed · 1 blocked',
-        hasDeliveryProblem: true,
+        delivery: {
+          scope: 'selectedTargets',
+          bucket: 'failed',
+          state: 'failed',
+          urgency: 'critical',
+          badgeLabel: 'Failed',
+          badgeSeverity: 'error',
+          breakdown: '0/2 delivered · 1 failed · 1 in progress',
+          certainty: 'exact',
+          coverageStatus: 'complete',
+          counts: { total: 2, failed: 1, progressing: 1 },
+        },
       },
     ],
     coverage: {
@@ -601,7 +619,7 @@ it('keeps Clusters and its filters through a scope refetch and a detail round tr
     const spokeB = [...host.querySelectorAll('tbody tr')].find(row => row.textContent?.includes('fleet/spoke-b'))
     expect(spokeB?.querySelector('a')?.getAttribute('href')).toBe(`/gitops/detail/sveltosclusters/fleet/spoke-b?apiGroup=${SVELTOS_CLUSTER_GROUP}&namespaces=fleet`)
     expect(spokeB?.textContent).toContain('1 failed')
-    expect(spokeB?.textContent).toContain('1 blocked')
+    expect(spokeB?.textContent).toContain('1 in progress')
     // No duplicate toolbar state filter chips below the KPI tiles.
     expect(host.querySelector('[aria-label="Filter by cluster state"]')).toBeNull()
     await act(async () => {
@@ -649,8 +667,18 @@ it('keeps profile targets visible and names the registration gap when registrati
         ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
         registered: false,
         profileCount: 1,
-        deliveryLabel: '1 failed',
-        hasDeliveryProblem: true,
+        delivery: {
+          scope: 'selectedTargets',
+          bucket: 'failed',
+          state: 'failed',
+          urgency: 'critical',
+          badgeLabel: 'Failed',
+          badgeSeverity: 'error',
+          breakdown: '0/1 delivered · 1 failed',
+          certainty: 'exact',
+          coverageStatus: 'complete',
+          counts: { total: 1, failed: 1 },
+        },
       },
     ],
     coverage: {

@@ -57,9 +57,17 @@ export interface SveltosTargetListProps {
   cleanup?: SveltosCleanupRecord[]
   cleanupTotal?: number
   cleanupTruncated?: boolean
+  cleanupHasMore?: boolean
+  cleanupPageReset?: boolean
+  onLoadMoreCleanup?: () => void
+  loadingMoreCleanup?: boolean
   removalPreviews?: SveltosTargetDetail[]
   removalPreviewsTotal?: number
   removalPreviewsTruncated?: boolean
+  removalPreviewsHasMore?: boolean
+  removalPreviewsPageReset?: boolean
+  onLoadMoreRemovalPreviews?: () => void
+  loadingMoreRemovalPreviews?: boolean
   selectedTarget?: SveltosSelectedTarget
   targetsNotEvaluated?: boolean
   /** Targets in an active rollout wave whose failures are blocking waiting clusters. */
@@ -111,9 +119,17 @@ export function SveltosTargetList({
   cleanup = [],
   cleanupTotal,
   cleanupTruncated = false,
+  cleanupHasMore = false,
+  cleanupPageReset = false,
+  onLoadMoreCleanup,
+  loadingMoreCleanup = false,
   removalPreviews = [],
   removalPreviewsTotal,
   removalPreviewsTruncated = false,
+  removalPreviewsHasMore = false,
+  removalPreviewsPageReset = false,
+  onLoadMoreRemovalPreviews,
+  loadingMoreRemovalPreviews = false,
   selectedTarget,
   targetsNotEvaluated = false,
   rolloutHaltedBy,
@@ -149,6 +165,8 @@ export function SveltosTargetList({
   const [localQuery, setLocalQuery] = useState('')
   const [localStateFilter, setLocalStateFilter] = useState<SveltosTargetState | undefined>()
   const [shown, setShown] = useState(PAGE)
+  const [cleanupShown, setCleanupShown] = useState(PAGE)
+  const [removalPreviewsShown, setRemovalPreviewsShown] = useState(PAGE)
 
   const query = controlledQuery ?? localQuery
   const stateFilter = onStateFilterChange ? controlledStateFilter : localStateFilter
@@ -563,104 +581,176 @@ export function SveltosTargetList({
           Show {Math.min(PAGE, localRemaining)} more{localRemaining > PAGE ? ` of ${localRemaining}` : ''}
         </button>
       )}
-      {(effectiveRemovalPreviews.length > 0 || removalPreviewsTruncated) && (
-        <section className="space-y-2">
-          <button
-            type="button"
-            aria-expanded={removalPreviewsOpen}
-            aria-controls={`${panelBase}-removal-previews`}
-            onClick={() => setRemovalPreviewsOpen(open => !open)}
-            className="inline-flex items-center gap-1.5 text-sm font-medium text-theme-text-primary"
-          >
-            <CollapseChevron open={removalPreviewsOpen} className="h-4 w-4" />
-            Removal previews · {effectiveRemovalPreviewsTotal} {effectiveRemovalPreviewsTotal === 1 ? 'cluster' : 'clusters'}
-          </button>
-          <Collapse open={removalPreviewsOpen} id={`${panelBase}-removal-previews`} mountLazily>
-            {effectiveRemovalPreviews.length > 0 && (
-              <ul className="divide-y divide-theme-border rounded-lg border border-theme-border bg-theme-surface">
-                {effectiveRemovalPreviews.slice(0, PAGE).map(row => {
-                  const rowKey = sveltosClusterKey(row.ref)
-                  const isPinned = Boolean(
-                    (matchedRemovalPreview && sveltosClusterKey(matchedRemovalPreview.ref) === rowKey) ||
-                    targetMatchesSelected(row.ref, selected),
-                  )
-                  return (
-                    <li key={rowKey} className={clsx('space-y-2 p-3', isPinned && 'bg-theme-hover/40')}>
-                      <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-theme-text-primary">
-                        {renderTarget(row.ref, row)}
-                        <SveltosTargetBadge state={row.state} />
-                        {row.unmatched && <Badge severity="neutral">No longer matched</Badge>}
-                        {row.summaryRef && renderTargetSummary && (
-                          <span className="text-xs font-normal text-theme-text-secondary">{renderTargetSummary(row)}</span>
+      {(effectiveRemovalPreviews.length > 0 || removalPreviewsTruncated || removalPreviewsHasMore) && (() => {
+        const removalServerControlled = Boolean(onLoadMoreRemovalPreviews)
+        const visibleRemovalPreviews = removalServerControlled
+          ? effectiveRemovalPreviews
+          : effectiveRemovalPreviews.slice(0, removalPreviewsShown)
+        const localRemovalRemaining = removalServerControlled ? 0 : effectiveRemovalPreviews.length - visibleRemovalPreviews.length
+        const serverRemovalRemaining = removalServerControlled
+          ? Math.max(0, effectiveRemovalPreviewsTotal - effectiveRemovalPreviews.length)
+          : 0
+        return (
+          <section className="space-y-2">
+            <button
+              type="button"
+              aria-expanded={removalPreviewsOpen}
+              aria-controls={`${panelBase}-removal-previews`}
+              onClick={() => setRemovalPreviewsOpen(open => !open)}
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-theme-text-primary"
+            >
+              <CollapseChevron open={removalPreviewsOpen} className="h-4 w-4" />
+              Removal previews · {effectiveRemovalPreviewsTotal} {effectiveRemovalPreviewsTotal === 1 ? 'cluster' : 'clusters'}
+            </button>
+            <Collapse open={removalPreviewsOpen} id={`${panelBase}-removal-previews`} mountLazily>
+              {visibleRemovalPreviews.length > 0 && (
+                <ul className="divide-y divide-theme-border rounded-lg border border-theme-border bg-theme-surface">
+                  {visibleRemovalPreviews.map(row => {
+                    const rowKey = sveltosClusterKey(row.ref)
+                    const isPinned = Boolean(
+                      (matchedRemovalPreview && sveltosClusterKey(matchedRemovalPreview.ref) === rowKey) ||
+                      targetMatchesSelected(row.ref, selected),
+                    )
+                    return (
+                      <li key={rowKey} className={clsx('space-y-2 p-3', isPinned && 'bg-theme-hover/40')}>
+                        <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-theme-text-primary">
+                          {renderTarget(row.ref, row)}
+                          <SveltosTargetBadge state={row.state} />
+                          {row.unmatched && <Badge severity="neutral">No longer matched</Badge>}
+                          {row.summaryRef && renderTargetSummary && (
+                            <span className="text-xs font-normal text-theme-text-secondary">{renderTargetSummary(row)}</span>
+                          )}
+                        </div>
+                        {row.reason && <p className="text-xs text-theme-text-secondary">{row.reason}</p>}
+                        {renderTargetEvidence?.(row)}
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+              {removalPreviewsPageReset && (
+                <p className="pt-2 text-xs text-theme-text-tertiary">
+                  Removal previews refreshed from the start because cluster state changed.
+                </p>
+              )}
+              {removalServerControlled && removalPreviewsHasMore && onLoadMoreRemovalPreviews ? (
+                <button
+                  type="button"
+                  disabled={loadingMoreRemovalPreviews}
+                  onClick={() => onLoadMoreRemovalPreviews()}
+                  className="pt-2 text-xs text-accent-text hover:underline disabled:opacity-60"
+                >
+                  {loadingMoreRemovalPreviews
+                    ? 'Loading more removal previews…'
+                    : serverRemovalRemaining > 0
+                      ? `Show ${Math.min(PAGE, serverRemovalRemaining)} more${serverRemovalRemaining > PAGE ? ` of ${serverRemovalRemaining}` : ''}`
+                      : 'Show more removal previews'}
+                </button>
+              ) : localRemovalRemaining > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setRemovalPreviewsShown(count => count + PAGE)}
+                  className="pt-2 text-xs text-accent-text hover:underline"
+                >
+                  Show {Math.min(PAGE, localRemovalRemaining)} more{localRemovalRemaining > PAGE ? ` of ${localRemovalRemaining}` : ''}
+                </button>
+              ) : removalPreviewsTruncated ? (
+                <p className={clsx('text-xs text-theme-text-tertiary', visibleRemovalPreviews.length > 0 && 'pt-2')}>
+                  List shortened (showing {visibleRemovalPreviews.length} of {effectiveRemovalPreviewsTotal} removal previews).
+                </p>
+              ) : null}
+            </Collapse>
+          </section>
+        )
+      })()}
+      {(effectiveCleanup.length > 0 || cleanupTruncated || cleanupHasMore) && (() => {
+        const cleanupServerControlled = Boolean(onLoadMoreCleanup)
+        const visibleCleanup = cleanupServerControlled
+          ? effectiveCleanup
+          : effectiveCleanup.slice(0, cleanupShown)
+        const localCleanupRemaining = cleanupServerControlled ? 0 : effectiveCleanup.length - visibleCleanup.length
+        const serverCleanupRemaining = cleanupServerControlled
+          ? Math.max(0, effectiveCleanupTotal - effectiveCleanup.length)
+          : 0
+        return (
+          <section className="space-y-2">
+            <button
+              type="button"
+              aria-expanded={cleanupOpen}
+              aria-controls={`${panelBase}-cleanup`}
+              onClick={() => setCleanupOpen(open => !open)}
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-theme-text-primary"
+            >
+              <CollapseChevron open={cleanupOpen} className="h-4 w-4" />
+              Cleanup · {effectiveCleanupTotal} {effectiveCleanupTotal === 1 ? 'record' : 'records'}
+            </button>
+            <Collapse open={cleanupOpen} id={`${panelBase}-cleanup`} mountLazily>
+              {visibleCleanup.length > 0 && (
+                <ul className="divide-y divide-theme-border rounded-lg border border-theme-border bg-theme-surface">
+                  {visibleCleanup.map(record => {
+                    const recordKey = cleanupRecordKey(record)
+                    const isPinned = Boolean(
+                      (matchedCleanup && cleanupRecordKey(matchedCleanup) === recordKey) ||
+                      targetMatchesSelected(record.ref, selected),
+                    )
+                    const stateTone = SVELTOS_STATE_TONE[record.state] ?? SVELTOS_STATE_TONE.cleanup
+                    const stateLabel = SVELTOS_STATE_LABEL[record.state] ?? record.state
+                    const cleanupNote = sveltosActiveCleanupBehaviorLabel(record)
+                    return (
+                      <li key={recordKey} className={clsx('space-y-1.5 p-3', isPinned && 'bg-theme-hover/40')}>
+                        <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-theme-text-primary">
+                          {renderTarget(record.ref)}
+                          {record.unmatched && <Badge severity="neutral">No longer matched</Badge>}
+                          {record.cleaning && <Badge severity="warning">Cleaning up</Badge>}
+                          {record.state !== 'cleanup' && <Badge severity={stateTone.badge}>{stateLabel}</Badge>}
+                          {renderCleanupSummary && <span className="text-xs font-normal text-theme-text-secondary">{renderCleanupSummary(record)}</span>}
+                        </div>
+                        {cleanupNote && (
+                          <p className="text-xs text-theme-text-secondary">
+                            {cleanupNote}
+                          </p>
                         )}
-                      </div>
-                      {row.reason && <p className="text-xs text-theme-text-secondary">{row.reason}</p>}
-                      {renderTargetEvidence?.(row)}
-                    </li>
-                  )
-                })}
-              </ul>
-            )}
-            {(removalPreviewsTruncated || effectiveRemovalPreviews.length > PAGE) && (
-              <p className={clsx('text-xs text-theme-text-tertiary', effectiveRemovalPreviews.length > 0 && 'pt-2')}>
-                List shortened (showing {Math.min(effectiveRemovalPreviews.length, PAGE)} of {effectiveRemovalPreviewsTotal} removal previews).
-              </p>
-            )}
-          </Collapse>
-        </section>
-      )}
-      {(effectiveCleanup.length > 0 || cleanupTruncated) && (
-        <section className="space-y-2">
-          <button
-            type="button"
-            aria-expanded={cleanupOpen}
-            aria-controls={`${panelBase}-cleanup`}
-            onClick={() => setCleanupOpen(open => !open)}
-            className="inline-flex items-center gap-1.5 text-sm font-medium text-theme-text-primary"
-          >
-            <CollapseChevron open={cleanupOpen} className="h-4 w-4" />
-            Cleanup · {effectiveCleanupTotal} {effectiveCleanupTotal === 1 ? 'record' : 'records'}
-          </button>
-          <Collapse open={cleanupOpen} id={`${panelBase}-cleanup`} mountLazily>
-            {effectiveCleanup.length > 0 && (
-              <ul className="divide-y divide-theme-border rounded-lg border border-theme-border bg-theme-surface">
-                {effectiveCleanup.slice(0, PAGE).map(record => {
-                  const recordKey = cleanupRecordKey(record)
-                  const isPinned = Boolean(
-                    (matchedCleanup && cleanupRecordKey(matchedCleanup) === recordKey) ||
-                    targetMatchesSelected(record.ref, selected),
-                  )
-                  const stateTone = SVELTOS_STATE_TONE[record.state] ?? SVELTOS_STATE_TONE.cleanup
-                  const stateLabel = SVELTOS_STATE_LABEL[record.state] ?? record.state
-                  const cleanupNote = sveltosActiveCleanupBehaviorLabel(record)
-                  return (
-                    <li key={recordKey} className={clsx('space-y-1.5 p-3', isPinned && 'bg-theme-hover/40')}>
-                      <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-theme-text-primary">
-                        {renderTarget(record.ref)}
-                        {record.unmatched && <Badge severity="neutral">No longer matched</Badge>}
-                        {record.cleaning && <Badge severity="warning">Cleaning up</Badge>}
-                        {record.state !== 'cleanup' && <Badge severity={stateTone.badge}>{stateLabel}</Badge>}
-                        {renderCleanupSummary && <span className="text-xs font-normal text-theme-text-secondary">{renderCleanupSummary(record)}</span>}
-                      </div>
-                      {cleanupNote && (
-                        <p className="text-xs text-theme-text-secondary">
-                          {cleanupNote}
-                        </p>
-                      )}
-                      {record.reason && <p className="text-xs text-theme-text-secondary">{record.reason}</p>}
-                    </li>
-                  )
-                })}
-              </ul>
-            )}
-            {(cleanupTruncated || effectiveCleanup.length > PAGE) && (
-              <p className={clsx('text-xs text-theme-text-tertiary', effectiveCleanup.length > 0 && 'pt-2')}>
-                List shortened (showing {Math.min(effectiveCleanup.length, PAGE)} of {effectiveCleanupTotal} cleanup records).
-              </p>
-            )}
-          </Collapse>
-        </section>
-      )}
+                        {record.reason && <p className="text-xs text-theme-text-secondary">{record.reason}</p>}
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+              {cleanupPageReset && (
+                <p className="pt-2 text-xs text-theme-text-tertiary">
+                  Cleanup records refreshed from the start because cluster state changed.
+                </p>
+              )}
+              {cleanupServerControlled && cleanupHasMore && onLoadMoreCleanup ? (
+                <button
+                  type="button"
+                  disabled={loadingMoreCleanup}
+                  onClick={() => onLoadMoreCleanup()}
+                  className="pt-2 text-xs text-accent-text hover:underline disabled:opacity-60"
+                >
+                  {loadingMoreCleanup
+                    ? 'Loading more cleanup records…'
+                    : serverCleanupRemaining > 0
+                      ? `Show ${Math.min(PAGE, serverCleanupRemaining)} more${serverCleanupRemaining > PAGE ? ` of ${serverCleanupRemaining}` : ''}`
+                      : 'Show more cleanup records'}
+                </button>
+              ) : localCleanupRemaining > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setCleanupShown(count => count + PAGE)}
+                  className="pt-2 text-xs text-accent-text hover:underline"
+                >
+                  Show {Math.min(PAGE, localCleanupRemaining)} more{localCleanupRemaining > PAGE ? ` of ${localCleanupRemaining}` : ''}
+                </button>
+              ) : cleanupTruncated ? (
+                <p className={clsx('text-xs text-theme-text-tertiary', visibleCleanup.length > 0 && 'pt-2')}>
+                  List shortened (showing {visibleCleanup.length} of {effectiveCleanupTotal} cleanup records).
+                </p>
+              ) : null}
+            </Collapse>
+          </section>
+        )
+      })()}
     </div>
   )
 }

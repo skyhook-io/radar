@@ -479,6 +479,7 @@ type TargetSummary struct {
 	DriftReconciled           bool              `json:"driftReconciled,omitempty"`
 	LastApplied               string            `json:"lastApplied,omitempty"`
 	SummaryRef                *ObjectRef        `json:"summaryRef,omitempty"`
+	StaleRegistration         bool              `json:"staleRegistration,omitempty"`
 	HelmTargets               []HelmTarget      `json:"helmTargets,omitempty"`
 	HubMatch                  *HubMatch         `json:"hubMatch,omitempty"`
 }
@@ -563,12 +564,9 @@ type RegistrationOverview struct {
 	ProfilesPartial        bool                 `json:"profilesPartial,omitempty"`
 	UnevaluatedProfiles    int                  `json:"unevaluatedProfiles,omitempty"`
 	Delivery               *DeliveryRollup      `json:"delivery,omitempty"`
-	Counts                 *DeliveryCounts      `json:"counts,omitempty"`
-	DeliveryLabel          string               `json:"deliveryLabel,omitempty"`
-	HasDeliveryProblem     bool                 `json:"hasDeliveryProblem,omitempty"`
-	Partial             bool                 `json:"partial,omitempty"`
-	Destination         *DestinationIdentity `json:"destination,omitempty"`
-	HubMatch            *HubMatch            `json:"hubMatch,omitempty"`
+	Partial                bool                 `json:"partial,omitempty"`
+	Destination            *DestinationIdentity `json:"destination,omitempty"`
+	HubMatch               *HubMatch            `json:"hubMatch,omitempty"`
 }
 
 // ClusterRowsInput feeds BuildClusterRows to build registration rows with
@@ -583,10 +581,13 @@ type ClusterRowsInput struct {
 	ClusterProfilesRead          ScopeRead
 	ProfilesRead                 ScopeRead
 	SummariesRead                ScopeRead
+	RolloutSveltosClustersRead   ScopeRead
+	RolloutCAPIClustersRead      ScopeRead
 	IncludeDestinations          bool
 	DestinationsDisabled         bool
 	Destinations                 map[TargetKey]DestinationIdentity
 	RegistrationNamespaceAllowed func(ns string) bool
+	TargetNamespaceAllowed       func(ns string) bool
 	Redact                       func(string) string
 }
 
@@ -596,6 +597,13 @@ type ClusterDetailInput struct {
 	Target                        ClusterRef
 	Registration                  *unstructured.Unstructured
 	RegistrationState             RegistrationState
+	// RolloutRegistration supplies the registration object authorized for
+	// rollout-slot eligibility under the shared per-kind registration policy.
+	// When HasRolloutRegistration is true and RolloutRegistration is nil, the
+	// rollout evaluator treats registration readiness as unread while
+	// Registration still populates the registration header.
+	RolloutRegistration           *unstructured.Unstructured
+	HasRolloutRegistration        bool
 	ClusterProfiles               []*unstructured.Unstructured
 	Profiles                      []*unstructured.Unstructured
 	Summaries                     []*unstructured.Unstructured
@@ -603,6 +611,7 @@ type ClusterDetailInput struct {
 	ClusterProfilesRead           ScopeRead
 	ProfilesRead                  ScopeRead
 	SummariesRead                 ScopeRead
+	TargetNamespaceAllowed        func(ns string) bool
 	IncludeApplied                bool
 	Configuration                 *unstructured.Unstructured
 	ConfigurationRead             ScopeRead
@@ -679,34 +688,40 @@ type ClusterDetail struct {
 
 // OverviewInput feeds BuildOverview. Objects should be unstripped.
 type OverviewInput struct {
-	Context                 string
-	SessionGen              string
-	AuthDigest              string
-	FilterHash              string
-	CursorKey               []byte
-	Installed               bool
-	ClusterProfiles         []*unstructured.Unstructured
-	Profiles                []*unstructured.Unstructured
-	Summaries               []*unstructured.Unstructured
-	Reports                 []*unstructured.Unstructured
-	SveltosClusters         []*unstructured.Unstructured
-	CAPIClusters            []*unstructured.Unstructured
-	RolloutRegistrations    []*unstructured.Unstructured
-	HasRolloutRegistrations bool
-	ClusterProfilesRead     ScopeRead
-	ProfilesRead            ScopeRead
-	SummariesRead           ScopeRead
-	SveltosClustersRead     ScopeRead
-	IncludeProfiles         bool
-	IncludeRegistrations    bool
-	IncludeDestinations     bool
-	DestinationsDisabled    bool
-	Destinations            map[TargetKey]DestinationIdentity
-	FilterTargets           map[TargetKey]bool
-	ProfilesLimit           int
-	ProfilesCursor          string
-	RegistrationsLimit      int
-	RegistrationsCursor     string
+	Context                    string
+	SessionGen                 string
+	AuthDigest                 string
+	FilterHash                 string
+	Installed                  bool
+	ExpectedSatisfied          bool
+	ClusterProfiles            []*unstructured.Unstructured
+	Profiles                   []*unstructured.Unstructured
+	Summaries                  []*unstructured.Unstructured
+	Reports                    []*unstructured.Unstructured
+	SveltosClusters            []*unstructured.Unstructured
+	CAPIClusters               []*unstructured.Unstructured
+	RolloutRegistrations       []*unstructured.Unstructured
+	HasRolloutRegistrations    bool
+	ClusterProfilesRead        ScopeRead
+	ProfilesRead               ScopeRead
+	SummariesRead              ScopeRead
+	SveltosClustersRead        ScopeRead
+	RolloutSveltosClustersRead ScopeRead
+	RolloutCAPIClustersRead    ScopeRead
+	IncludeProfiles            bool
+	IncludeRegistrations       bool
+	IncludeDestinations        bool
+	DestinationsDisabled       bool
+	Destinations               map[TargetKey]DestinationIdentity
+	FilterTargets              map[TargetKey]bool
+	ProfilesLimit              int
+	ProfilesCursor             string
+	RegistrationsLimit         int
+	RegistrationsCursor        string
+	// TargetNamespaceAllowed, when non-nil, projects target membership through
+	// the caller's target-namespace visibility before building rows, counts,
+	// reasons, coverage, cursors, or revisions.
+	TargetNamespaceAllowed func(ns string) bool
 	// RegistrationNamespaceAllowed, when non-nil, filters SveltosCluster and
 	// profile-derived CAPI Cluster refs before building registrations[] and totals.
 	RegistrationNamespaceAllowed func(ns string) bool
@@ -739,6 +754,7 @@ type Overview struct {
 	Context                string                           `json:"context"`
 	SessionGen             string                           `json:"sessionGen,omitempty"`
 	Installed              bool                             `json:"installed"`
+	ExpectedSatisfied      bool                             `json:"expectedSatisfied,omitempty"`
 	Scope                  DeliveryScope                    `json:"scope"`
 	Truncated              bool                             `json:"truncated,omitempty"`
 	RegistrationsTruncated bool                             `json:"registrationsTruncated,omitempty"`
@@ -754,24 +770,30 @@ type Overview struct {
 
 // ProfileDetailInput feeds BuildProfileDetail.
 type ProfileDetailInput struct {
-	Context             string
-	Profile             *unstructured.Unstructured
-	Summaries           []*unstructured.Unstructured
-	SummariesRead       ScopeRead
-	SveltosClusters     []*unstructured.Unstructured
-	CAPIClusters        []*unstructured.Unstructured
-	Relationships       *topology.Relationships
-	SelectedTarget      *TargetKey
-	Cursor              string
-	CleanupCursor       string
-	AuthDigest          string
-	FilterHash          string
-	CursorKey           []byte
-	Limit               int
-	Query               string
-	StateFilter         TargetState
-	IncludeEvidence     bool
-	IncludePlanOverview bool
+	Context                    string
+	ExpectedSatisfied          bool
+	Profile                    *unstructured.Unstructured
+	Summaries                  []*unstructured.Unstructured
+	SummariesRead              ScopeRead
+	SveltosClusters            []*unstructured.Unstructured
+	CAPIClusters               []*unstructured.Unstructured
+	RolloutSveltosClustersRead ScopeRead
+	RolloutCAPIClustersRead    ScopeRead
+	TargetNamespaceAllowed     func(ns string) bool
+	Relationships              *topology.Relationships
+	SelectedTarget             *TargetKey
+	Cursor                     string
+	CleanupCursor              string
+	RemovalPreviewsCursor      string
+	AuthDigest                 string
+	FilterHash                 string
+	Limit                      int
+	CleanupLimit               int
+	RemovalPreviewsLimit       int
+	Query                      string
+	StateFilter                TargetState
+	IncludeEvidence            bool
+	IncludePlanOverview        bool
 	Configurations      []*unstructured.Unstructured
 	ConfigurationsRead  ScopeRead
 	Reports             []*unstructured.Unstructured
@@ -974,13 +996,14 @@ type TargetPage struct {
 // SelectedTarget is the complete target slot populated whenever ?target=<key>
 // is set on ProfileDetail or MCP diagnose(target=...), independent of list filters.
 type SelectedTarget struct {
-	Ref            ClusterRef                       `json:"ref"`
-	Membership     TargetMembership                 `json:"membership"`
-	Target         *TargetDetail                    `json:"target,omitempty"`
-	Cleanup        *CleanupRecord                   `json:"cleanup,omitempty"`
-	RemovalPreview *TargetDetail                    `json:"removalPreview,omitempty"`
-	Targeting      *TargetExplanation               `json:"targeting,omitempty"`
-	Coverage       map[string]*resourceapi.Coverage `json:"coverage,omitempty"`
+	Ref               ClusterRef                       `json:"ref"`
+	Membership        TargetMembership                 `json:"membership"`
+	StaleRegistration bool                             `json:"staleRegistration,omitempty"`
+	Target            *TargetDetail                    `json:"target,omitempty"`
+	Cleanup           *CleanupRecord                   `json:"cleanup,omitempty"`
+	RemovalPreview    *TargetDetail                    `json:"removalPreview,omitempty"`
+	Targeting         *TargetExplanation               `json:"targeting,omitempty"`
+	Coverage          map[string]*resourceapi.Coverage `json:"coverage,omitempty"`
 }
 
 // ProfileDetail is the wire response for GET /api/sveltos/profiles/{kind}/{namespace}/{name}.
@@ -997,13 +1020,17 @@ type ProfileDetail struct {
 	EnvelopeTruncated          []string                         `json:"envelopeTruncated,omitempty"`
 	Targets                    TargetPage                       `json:"targets"`
 	SelectedTarget             *SelectedTarget                  `json:"selectedTarget,omitempty"`
+	ExpectedSatisfied          bool                             `json:"expectedSatisfied,omitempty"`
 	Cleanup                    []CleanupRecord                  `json:"cleanup"`
 	CleanupTotal               int                              `json:"cleanupTotal,omitempty"`
 	CleanupTruncated           bool                             `json:"cleanupTruncated,omitempty"`
 	CleanupCursor              string                           `json:"cleanupCursor,omitempty"`
+	CleanupPageReset           bool                             `json:"cleanupPageReset,omitempty"`
 	RemovalPreviews            []TargetDetail                   `json:"removalPreviews,omitempty"`
 	RemovalPreviewsTotal       int                              `json:"removalPreviewsTotal,omitempty"`
 	RemovalPreviewsTruncated   bool                             `json:"removalPreviewsTruncated,omitempty"`
+	RemovalPreviewsCursor      string                           `json:"removalPreviewsCursor,omitempty"`
+	RemovalPreviewsPageReset   bool                             `json:"removalPreviewsPageReset,omitempty"`
 	PlanOverview               []PlanGroup                      `json:"planOverview,omitzero"`
 	PlanOverviewTotal          int                              `json:"planOverviewTotal,omitempty"`
 	PlanOverviewOmittedGroups  int                              `json:"planOverviewOmittedGroups,omitempty"`

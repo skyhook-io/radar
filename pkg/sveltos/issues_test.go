@@ -443,13 +443,18 @@ func TestEvaluateTargetBlockedOnsetAndEmbeddedDependsOn(t *testing.T) {
 	})
 }
 
-func TestEvaluateSummaryPlanIssues(t *testing.T) {
+func TestDryRunPlanConflictDeliveryAndPlan(t *testing.T) {
 	mkProfile := func(syncMode string) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": ConfigGroup + "/v1beta1",
 			"kind":       "ClusterProfile",
 			"metadata":   map[string]any{"name": "guardrails-next", "uid": "cp-gn"},
 			"spec":       map[string]any{"syncMode": syncMode},
+			"status": map[string]any{
+				"matchingClusters": []any{
+					map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"},
+				},
+			},
 		}}
 	}
 	mkSummary := func(syncMode string, helmSummaries []any) *unstructured.Unstructured {
@@ -502,58 +507,55 @@ func TestEvaluateSummaryPlanIssues(t *testing.T) {
 		},
 	})
 
-	conflictReports := IndexReports([]*unstructured.Unstructured{conflictReport})
+	fleetRead := ScopeRead{Covers: func(ns string) bool { return ns == "fleet" }}
+	reports := []*unstructured.Unstructured{conflictReport}
 
-	// Dry-run profile + dry-run summary with current Conflict report -> SveltosWouldConflict.
-	got := EvaluateSummaryPlanIssuesIndexed(mkProfile("DryRun"), mkSummary("DryRun", nil), conflictReports)
-	if len(got) != 1 || got[0].Reason != "SveltosWouldConflict" {
-		t.Fatalf("got = %+v, want 1 SveltosWouldConflict", got)
+	// Dry-run profile + dry-run summary with current Conflict report -> StateWouldConflict in delivery & PlanPreviewWouldConflict in Plan.
+	dConflict := ReadDeliveryWithOptions(mkProfile("DryRun"), []*unstructured.Unstructured{mkSummary("DryRun", nil)}, fleetRead, DeliveryOptions{Reports: reports})
+	if len(dConflict.Targets) != 1 || dConflict.Targets[0].Detail.State != StateWouldConflict {
+		t.Fatalf("dry-run conflict delivery = %+v, want StateWouldConflict", dConflict.Targets)
 	}
-	wantMsg := "ClusterProfile guardrails-next on fleet/spoke-a: ConfigMap platform-guardrails/guardrails would conflict with another profile if applied."
-	if got[0].Message != wantMsg {
-		t.Fatalf("message = %q, want %q", got[0].Message, wantMsg)
+	if !strings.Contains(dConflict.Targets[0].Detail.Reason, "platform-guardrails/guardrails") {
+		t.Fatalf("reason = %q, want platform-guardrails/guardrails", dConflict.Targets[0].Detail.Reason)
 	}
-
-	// Sync mode mismatch (either profile or summary non-DryRun, or nil profile) -> nil.
-	if got := EvaluateSummaryPlanIssuesIndexed(mkProfile("Continuous"), mkSummary("DryRun", nil), conflictReports); len(got) != 0 {
-		t.Fatalf("profile=Continuous summary=DryRun = %+v, want nil", got)
-	}
-	if got := EvaluateSummaryPlanIssuesIndexed(mkProfile("DryRun"), mkSummary("Continuous", nil), conflictReports); len(got) != 0 {
-		t.Fatalf("profile=DryRun summary=Continuous = %+v, want nil", got)
-	}
-	if got := EvaluateSummaryPlanIssuesIndexed(nil, mkSummary("DryRun", nil), conflictReports); len(got) != 0 {
-		t.Fatalf("nil profile = %+v, want nil", got)
+	plan := ReadPlanWithOptions(mkProfile("DryRun"), conflictReport, nil, mkSummary("DryRun", nil), ReadPlanOptions{})
+	if plan.PreviewState != PlanPreviewWouldConflict || plan.ActionCounts == nil || plan.ActionCounts.Conflict != 1 {
+		t.Fatalf("plan = %+v, want wouldConflict", plan)
 	}
 
-	// Stale report (profile spec changed relative to summary snapshot) -> nil.
+	// Sync mode mismatch (either profile or summary non-DryRun) -> never StateWouldConflict.
+	dContProf := ReadDeliveryWithOptions(mkProfile("Continuous"), []*unstructured.Unstructured{mkSummary("DryRun", nil)}, fleetRead, DeliveryOptions{Reports: reports})
+	if len(dContProf.Targets) == 1 && dContProf.Targets[0].Detail.State == StateWouldConflict {
+		t.Fatalf("profile=Continuous summary=DryRun = %+v, must not be wouldConflict", dContProf.Targets[0].Detail)
+	}
+	dContSum := ReadDeliveryWithOptions(mkProfile("DryRun"), []*unstructured.Unstructured{mkSummary("Continuous", nil)}, fleetRead, DeliveryOptions{Reports: reports})
+	if len(dContSum.Targets) == 1 && dContSum.Targets[0].Detail.State == StateWouldConflict {
+		t.Fatalf("profile=DryRun summary=Continuous = %+v, must not be wouldConflict", dContSum.Targets[0].Detail)
+	}
+
+	// Stale report (profile spec changed relative to summary snapshot) -> previousSpec, not wouldConflict.
 	editedProfile := mkProfile("DryRun")
 	_ = unstructured.SetNestedSlice(editedProfile.Object, []any{map[string]any{"kind": "ConfigMap", "name": "other"}}, "spec", "policyRefs")
-	if got := EvaluateSummaryPlanIssuesIndexed(editedProfile, mkSummary("DryRun", nil), conflictReports); len(got) != 0 {
-		t.Fatalf("stale report = %+v, want nil", got)
+	dStale := ReadDeliveryWithOptions(editedProfile, []*unstructured.Unstructured{mkSummary("DryRun", nil)}, fleetRead, DeliveryOptions{Reports: reports})
+	if len(dStale.Targets) != 1 || dStale.Targets[0].Detail.State == StateWouldConflict {
+		t.Fatalf("stale report delivery = %+v, must not be wouldConflict", dStale.Targets)
+	}
+	stalePlan := ReadPlanWithOptions(editedProfile, conflictReport, nil, mkSummary("DryRun", nil), ReadPlanOptions{})
+	if stalePlan.Freshness == nil || stalePlan.Freshness.Status != PlanFreshnessPreviousSpec {
+		t.Fatalf("stale plan freshness = %+v, want previousSpec", stalePlan.Freshness)
 	}
 
-	// Generation 2 with matching specs and a Conflict report -> SveltosWouldConflict.
+	// Generation 2 with matching specs and a Conflict report -> StateWouldConflict.
 	gen2Profile := mkProfile("DryRun")
 	gen2Profile.SetGeneration(2)
-	if got := EvaluateSummaryPlanIssuesIndexed(gen2Profile, mkSummary("DryRun", nil), conflictReports); len(got) != 1 || got[0].Reason != "SveltosWouldConflict" {
-		t.Fatalf("gen2 matching specs = %+v, want 1 SveltosWouldConflict", got)
+	dGen2 := ReadDeliveryWithOptions(gen2Profile, []*unstructured.Unstructured{mkSummary("DryRun", nil)}, fleetRead, DeliveryOptions{Reports: reports})
+	if len(dGen2.Targets) != 1 || dGen2.Targets[0].Detail.State != StateWouldConflict {
+		t.Fatalf("gen2 matching specs delivery = %+v, want StateWouldConflict", dGen2.Targets)
 	}
 
-	// No ClusterReport -> nil.
-	if got := EvaluateSummaryPlanIssuesIndexed(mkProfile("DryRun"), mkSummary("DryRun", nil), IndexReports(nil)); len(got) != 0 {
-		t.Fatalf("no reports = %+v, want nil", got)
-	}
-
-	// Helm conflict already reported via helmReleaseSummaries is not duplicated.
-	helmOnlyReport := mkReport(map[string]any{
-		"releaseReports": []any{
-			map[string]any{"action": "Conflict", "releaseNamespace": "apps", "releaseName": "podinfo"},
-		},
-	})
-	sumWithHelm := mkSummary("DryRun", []any{
-		map[string]any{"releaseNamespace": "apps", "releaseName": "podinfo", "status": "Conflict"},
-	})
-	if got := EvaluateSummaryPlanIssuesIndexed(mkProfile("DryRun"), sumWithHelm, IndexReports([]*unstructured.Unstructured{helmOnlyReport})); len(got) != 0 {
-		t.Fatalf("duplicate helm conflict = %+v, want nil", got)
+	// No ClusterReport -> StateDryRun (not wouldConflict).
+	dNoRep := ReadDeliveryWithOptions(mkProfile("DryRun"), []*unstructured.Unstructured{mkSummary("DryRun", nil)}, fleetRead, DeliveryOptions{})
+	if len(dNoRep.Targets) != 1 || dNoRep.Targets[0].Detail.State != StateDryRun {
+		t.Fatalf("no reports delivery = %+v, want StateDryRun", dNoRep.Targets)
 	}
 }

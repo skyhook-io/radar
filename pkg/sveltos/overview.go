@@ -175,9 +175,15 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		Context:              in.Context,
 		SessionGen:           in.SessionGen,
 		Installed:            in.Installed,
+		ExpectedSatisfied:    in.ExpectedSatisfied,
 		Scope:                scope,
 		DestinationsDisabled: in.DestinationsDisabled,
 		Coverage:             coverage,
+	}
+
+	targetAllowed := in.TargetNamespaceAllowed
+	if targetAllowed == nil {
+		targetAllowed = in.RegistrationNamespaceAllowed
 	}
 
 	var evaluated []evaluatedProfile
@@ -195,7 +201,16 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		if len(in.Reports) > 0 {
 			idx.ReportsByOwner = indexReports(in.Reports)
 		}
-		evaluated = evaluateProfilesIndexed(in.ClusterProfiles, in.Profiles, idx, in.SummariesRead, in.Redact)
+		evaluated = evaluateProfilesIndexed(
+			in.ClusterProfiles,
+			in.Profiles,
+			idx,
+			in.SummariesRead,
+			targetAllowed,
+			in.RolloutSveltosClustersRead,
+			in.RolloutCAPIClustersRead,
+			in.Redact,
+		)
 	}
 
 	var allProfiles []ProfileOverview
@@ -203,7 +218,10 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		allProfiles = []ProfileOverview{}
 		for _, ep := range evaluated {
 			p, d := ep.profile, ep.delivery
-			rollup, profileCtx, matched := BuildProfileDeliveryRollup(p, d, in.FilterTargets, in.SummariesRead)
+			rollup, profileCtx, matched := BuildProfileDeliveryRollup(
+				p, d, in.FilterTargets, in.SummariesRead, targetAllowed,
+				in.RolloutSveltosClustersRead, in.RolloutCAPIClustersRead,
+			)
 			if !matched {
 				continue
 			}
@@ -243,10 +261,13 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 			ClusterProfilesRead:          in.ClusterProfilesRead,
 			ProfilesRead:                 in.ProfilesRead,
 			SummariesRead:                in.SummariesRead,
+			RolloutSveltosClustersRead:   in.RolloutSveltosClustersRead,
+			RolloutCAPIClustersRead:      in.RolloutCAPIClustersRead,
 			IncludeDestinations:          in.IncludeDestinations,
 			DestinationsDisabled:         in.DestinationsDisabled,
 			Destinations:                 in.Destinations,
 			RegistrationNamespaceAllowed: in.RegistrationNamespaceAllowed,
+			TargetNamespaceAllowed:       targetAllowed,
 			Redact:                       in.Redact,
 		}, evaluated, in.IncludeRegistrations)
 		if len(in.FilterTargets) > 0 && in.IncludeRegistrations {
@@ -280,28 +301,26 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 
 	// Resolve display-page start/limit/reset for profiles and registrations.
 	profStart, profLimit, profOrderHash, profReset, err := resolveOverviewPage(
-		"profiles",
+		CursorRouteOverviewProfiles,
 		in.ProfilesCursor,
 		in.ProfilesLimit,
 		in.ByteBudget > 0,
 		in.SessionGen,
 		in.AuthDigest,
 		in.FilterHash,
-		in.CursorKey,
 		profileOrderKeys(allProfiles),
 	)
 	if err != nil {
 		return Overview{}, err
 	}
 	regStart, regLimit, regOrderHash, regReset, err := resolveOverviewPage(
-		"registrations",
+		CursorRouteOverviewRegistrations,
 		in.RegistrationsCursor,
 		in.RegistrationsLimit,
 		in.ByteBudget > 0,
 		in.SessionGen,
 		in.AuthDigest,
 		in.FilterHash,
-		in.CursorKey,
 		registrationOrderKeys(allRegs),
 	)
 	if err != nil {
@@ -325,26 +344,50 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 	}
 
 	// Reserve worst-case page envelopes before packing slices into ByteBudget.
+	// Only reserve a continuation cursor when packing at least one row could
+	// still leave another row behind.
 	if in.IncludeProfiles {
-		out.ProfilesPage = &OverviewPage{
-			Total:      len(allProfiles),
-			Limit:      profLimit,
-			HasMore:    true,
-			PageReset:  profReset,
-			NextCursor: EncodeOverviewPageCursor(OverviewPageCursor{Section: "profiles", SessionGen: in.SessionGen, FilterHash: in.FilterHash, AuthDigest: in.AuthDigest, OrderHash: profOrderHash, NextIndex: len(allProfiles)}, in.CursorKey),
+		page := &OverviewPage{
+			Total:     len(allProfiles),
+			Limit:     profLimit,
+			PageReset: profReset,
 		}
+		if profStart+1 < len(allProfiles) {
+			page.HasMore = true
+			page.NextCursor = EncodePageCursor(PageCursor{
+				Route:      CursorRouteOverviewProfiles,
+				SessionGen: in.SessionGen,
+				AuthDigest: in.AuthDigest,
+				FilterHash: in.FilterHash,
+				Revision:   profOrderHash,
+				NextIndex:  len(allProfiles),
+			})
+		}
+		out.ProfilesPage = page
 	}
 	if includeRegs {
-		out.RegistrationsPage = &OverviewPage{
-			Total:      len(allRegs),
-			Limit:      regLimit,
-			HasMore:    true,
-			PageReset:  regReset,
-			NextCursor: EncodeOverviewPageCursor(OverviewPageCursor{Section: "registrations", SessionGen: in.SessionGen, FilterHash: in.FilterHash, AuthDigest: in.AuthDigest, OrderHash: regOrderHash, NextIndex: len(allRegs)}, in.CursorKey),
+		page := &OverviewPage{
+			Total:     len(allRegs),
+			Limit:     regLimit,
+			PageReset: regReset,
 		}
+		if regStart+1 < len(allRegs) {
+			page.HasMore = true
+			page.NextCursor = EncodePageCursor(PageCursor{
+				Route:      CursorRouteOverviewRegistrations,
+				SessionGen: in.SessionGen,
+				AuthDigest: in.AuthDigest,
+				FilterHash: in.FilterHash,
+				Revision:   regOrderHash,
+				NextIndex:  len(allRegs),
+			})
+		}
+		out.RegistrationsPage = page
 	}
 
-	packOverview(&out, profSlice, regSlice, in.IncludeProfiles, includeRegs, in.IncludeDestinations && !in.DestinationsDisabled, in.ByteBudget)
+	if err := packOverview(&out, profSlice, regSlice, in.IncludeProfiles, includeRegs, in.IncludeDestinations && !in.DestinationsDisabled, in.ByteBudget); err != nil {
+		return Overview{}, err
+	}
 	finalizeOverviewPages(&out, in, len(allProfiles), profStart, profLimit, profOrderHash, profReset, len(allRegs), regStart, regLimit, regOrderHash, regReset, includeRegs)
 
 	wire, err := json.Marshal(out)
@@ -358,11 +401,11 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 }
 
 func resolveOverviewPage(
-	section, cursor string,
+	route CursorRoute,
+	cursor string,
 	reqLimit int,
 	bounded bool,
 	sessionGen, authDigest, filterHash string,
-	cursorKey []byte,
 	orderKeys []string,
 ) (start, limit int, orderHash string, pageReset bool, err error) {
 	orderHash = shortDigestHex(orderKeys...)
@@ -378,13 +421,13 @@ func resolveOverviewPage(
 	if cursor == "" {
 		return 0, limit, orderHash, false, nil
 	}
-	cur, sigOK, decErr := DecodeOverviewPageCursor(cursor, cursorKey)
+	cur, decErr := DecodePageCursor(cursor, route)
 	if decErr != nil {
 		return 0, 0, "", false, decErr
 	}
-	if !sigOK || cur.Section != section || cur.SessionGen != sessionGen ||
+	if cur.SessionGen != sessionGen ||
 		cur.AuthDigest != authDigest || cur.FilterHash != filterHash ||
-		cur.OrderHash != orderHash || cur.NextIndex > total {
+		cur.Revision != orderHash || cur.NextIndex > total {
 		return 0, limit, orderHash, true, nil
 	}
 	return cur.NextIndex, limit, orderHash, false, nil
@@ -406,14 +449,14 @@ func finalizeOverviewPages(
 		hasMore := nextIdx < totalProfiles
 		var nextCur string
 		if hasMore {
-			nextCur = EncodeOverviewPageCursor(OverviewPageCursor{
-				Section:    "profiles",
+			nextCur = EncodePageCursor(PageCursor{
+				Route:      CursorRouteOverviewProfiles,
 				SessionGen: in.SessionGen,
-				FilterHash: in.FilterHash,
 				AuthDigest: in.AuthDigest,
-				OrderHash:  profOrderHash,
+				FilterHash: in.FilterHash,
+				Revision:   profOrderHash,
 				NextIndex:  nextIdx,
-			}, in.CursorKey)
+			})
 			out.Truncated = true
 			out.Partial = true
 		}
@@ -430,14 +473,14 @@ func finalizeOverviewPages(
 		hasMore := nextIdx < totalRegs
 		var nextCur string
 		if hasMore {
-			nextCur = EncodeOverviewPageCursor(OverviewPageCursor{
-				Section:    "registrations",
+			nextCur = EncodePageCursor(PageCursor{
+				Route:      CursorRouteOverviewRegistrations,
 				SessionGen: in.SessionGen,
-				FilterHash: in.FilterHash,
 				AuthDigest: in.AuthDigest,
-				OrderHash:  regOrderHash,
+				FilterHash: in.FilterHash,
+				Revision:   regOrderHash,
 				NextIndex:  nextIdx,
-			}, in.CursorKey)
+			})
 			out.RegistrationsTruncated = true
 			out.Truncated = true
 			out.Partial = true
@@ -571,7 +614,7 @@ func packOverview(
 	allRegs []RegistrationOverview,
 	includeProfiles, includeRegs, includeDestinations bool,
 	budget int,
-) {
+) error {
 	// Exclude destination payloads and coverage["destinations"] while sizing
 	// base profiles and registrations so include=destinations never displaces
 	// a base registration row under the shared byte cap.
@@ -641,6 +684,15 @@ func packOverview(
 		default:
 			regBudget = half
 			profBudget = remaining - half
+			if len(profLens) > 0 && len(regLens) > 0 && profLens[0]+regLens[0] <= remaining {
+				if profLens[0] > profBudget {
+					profBudget = profLens[0]
+					regBudget = remaining - profBudget
+				} else if regLens[0] > regBudget {
+					regBudget = regLens[0]
+					profBudget = remaining - regBudget
+				}
+			}
 		}
 	case includeProfiles:
 		profBudget = remaining
@@ -648,6 +700,10 @@ func packOverview(
 		regBudget = remaining
 	}
 
+	// Pack a strict contiguous prefix per section so every non-terminal page
+	// advances its cursor without skipping or repeating rows. If the first row
+	// of a non-empty section cannot fit in its budget, fail explicitly with
+	// ErrDetailTooLarge instead of returning a non-advancing cursor.
 	var packedProfiles []ProfileOverview
 	if includeProfiles {
 		packedProfiles = []ProfileOverview{}
@@ -658,12 +714,18 @@ func packOverview(
 				delta++
 			}
 			if used+delta > profBudget {
+				if len(packedProfiles) == 0 {
+					return ErrDetailTooLarge
+				}
 				out.Truncated = true
 				out.Partial = true
 				break
 			}
 			packedProfiles = append(packedProfiles, allProfiles[i])
 			used += delta
+		}
+		if len(allProfiles) > 0 && len(packedProfiles) == 0 {
+			return ErrDetailTooLarge
 		}
 		if len(packedProfiles) < len(allProfiles) {
 			out.Truncated = true
@@ -672,38 +734,28 @@ func packOverview(
 	}
 
 	var packedRegs []RegistrationOverview
-	var packedRegIdx []int
 	if includeRegs {
 		packedRegs = []RegistrationOverview{}
-		packedRegIdx = make([]int, 0, len(baseRegs))
 		used := 0
-		for i, reg := range baseRegs {
-			var itemLen int
-			if i < len(regLens) {
-				itemLen = regLens[i]
-			} else {
-				b, err := json.Marshal(reg)
-				if err != nil {
-					continue
-				}
-				itemLen = len(b)
-			}
+		for i, itemLen := range regLens {
 			delta := itemLen
 			if len(packedRegs) > 0 {
 				delta++
 			}
 			if used+delta > regBudget {
+				if len(packedRegs) == 0 {
+					return ErrDetailTooLarge
+				}
 				out.RegistrationsTruncated = true
 				out.Truncated = true
 				out.Partial = true
-				if regBudget-used < 32 {
-					break
-				}
-				continue
+				break
 			}
-			packedRegs = append(packedRegs, reg)
-			packedRegIdx = append(packedRegIdx, i)
+			packedRegs = append(packedRegs, baseRegs[i])
 			used += delta
+		}
+		if len(baseRegs) > 0 && len(packedRegs) == 0 {
+			return ErrDetailTooLarge
 		}
 		if len(packedRegs) < len(baseRegs) {
 			out.RegistrationsTruncated = true
@@ -731,8 +783,8 @@ func packOverview(
 			const gapReserve = 128
 			headroom := budget - len(baseWire) - 1
 			destOmitted := false
-			for i, origIdx := range packedRegIdx {
-				dest := regDests[origIdx]
+			for i := range packedRegs {
+				dest := regDests[i]
 				if dest == nil {
 					continue
 				}
@@ -770,6 +822,7 @@ func packOverview(
 			}
 		}
 	}
+	return nil
 }
 
 func measureOverviewItems[T any](items []T, capBytes int) (itemLens []int, total int) {

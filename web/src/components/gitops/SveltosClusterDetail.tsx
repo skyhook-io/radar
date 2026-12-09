@@ -30,10 +30,10 @@ import {
   kindToPluralWithGroup,
   radarUpgradeNoteText,
   sveltosClusterConnectionStatus,
+  sveltosClusterDeliverySegments,
   sveltosClusterType,
   sveltosTargetApiKey,
   sveltosTargetParam,
-  sveltosWorstDeliveryState,
   type GitOpsDetailTabItem,
   type ResourceCoverage,
   type SelectedResource,
@@ -282,14 +282,18 @@ export function SveltosClusterDetail({
 
   const labelEntries = Object.entries(reg?.labels ?? {})
   const deliveryIncomplete = Boolean(reg?.partial || reg?.profilesPartial || unread.length > 0)
-  const worstDelivery = sveltosWorstDeliveryState(reg?.counts)
+  const worstDelivery = reg ? sveltosClusterDeliverySegments({
+    delivery: reg.delivery,
+    partial: reg.partial || unread.length > 0,
+    profilesPartial: reg.profilesPartial,
+  })[0] : undefined
 
   const headerBadges = reg ? (
     <>
       <SveltosClusterConnectionBadges registration={reg} />
       {worstDelivery && (
-        <Badge severity={SVELTOS_STATE_TONE[worstDelivery.state].badge} size="sm">
-          {deliveryIncomplete && worstDelivery.state !== 'unknown' ? '≥' : ''}{worstDelivery.count} {SVELTOS_STATE_LABEL[worstDelivery.state].toLowerCase()}
+        <Badge severity={worstDelivery.severity} size="sm">
+          {worstDelivery.text}
         </Badge>
       )}
     </>

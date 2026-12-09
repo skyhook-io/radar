@@ -210,11 +210,7 @@ func loadSveltosDeliveryEvidence(
 	opts sveltosDeliveryEvidenceOptions,
 ) sveltosDeliveryEvidence {
 	var out sveltosDeliveryEvidence
-	var sumRequested []string
-	readSum := !opts.SkipSummaries && (plan.SummaryAllNamespaces || len(plan.SummaryNamespaces) > 0)
-	if !plan.SummaryAllNamespaces {
-		sumRequested = plan.SummaryNamespaces
-	}
+	readSum := !opts.SkipSummaries && (plan.SummaryAllNamespaces || len(plan.SummaryNamespaces) > 0 || len(plan.ImplicitSummaryNamespaces) > 0)
 
 	var scNS []string
 	if !opts.SkipSveltosClusters {
@@ -242,7 +238,23 @@ func loadSveltosDeliveryEvidence(
 	// Phase 1: ClusterSummaries before registrations and report text so
 	// delivery counts and status get priority in the shared SAR budget.
 	if readSum {
-		out.Summaries = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterSummaries, sumRequested)
+		if plan.SummaryAllNamespaces {
+			out.Summaries = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterSummaries, nil)
+		} else {
+			if len(plan.SummaryNamespaces) > 0 {
+				out.Summaries = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterSummaries, plan.SummaryNamespaces)
+			}
+			if !out.Summaries.Changed && len(plan.ImplicitSummaryNamespaces) > 0 {
+				imp := readSveltosKindImplicitWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterSummaries, plan.ImplicitSummaryNamespaces)
+				if imp.Changed {
+					out.Summaries.Changed = true
+				} else if len(plan.SummaryNamespaces) == 0 {
+					out.Summaries = imp
+				} else {
+					out.Summaries = mergeSveltosKindReads(out.Summaries, imp)
+				}
+			}
+		}
 	}
 	// Phase 2: Cluster registrations (SveltosCluster + CAPI Cluster) before
 	// exact ClusterReport checks.
@@ -250,12 +262,20 @@ func loadSveltosDeliveryEvidence(
 		var regWG sync.WaitGroup
 		if out.ReadSveltos {
 			regWG.Go(func() {
-				out.SveltosClusters = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindSveltosClusters, scNS)
+				if opts.ReadAllSveltosClusters || len(opts.ExtraSveltosClusterNamespaces) > 0 {
+					out.SveltosClusters = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindSveltosClusters, scNS)
+				} else {
+					out.SveltosClusters = readSveltosKindImplicitWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindSveltosClusters, scNS)
+				}
 			})
 		}
 		if out.ReadCAPI {
 			regWG.Go(func() {
-				out.CAPIClusters = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindCAPIClusters, capiNS)
+				if opts.ReadAllCAPIClusters || len(opts.ExtraCAPIClusterNamespaces) > 0 {
+					out.CAPIClusters = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindCAPIClusters, capiNS)
+				} else {
+					out.CAPIClusters = readSveltosKindImplicitWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindCAPIClusters, capiNS)
+				}
 			})
 		}
 		regWG.Wait()
@@ -263,7 +283,11 @@ func loadSveltosDeliveryEvidence(
 	// Phase 3: Exact ClusterReport checks run only after summaries and
 	// registrations have had their allowance.
 	if out.ReadReports {
-		out.Reports = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterReports, reportNS)
+		if len(opts.ExtraReportNamespaces) > 0 {
+			out.Reports = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterReports, reportNS)
+		} else {
+			out.Reports = readSveltosKindImplicitWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterReports, reportNS)
+		}
 	}
 
 	if out.Summaries.Changed || out.SveltosClusters.Changed || out.CAPIClusters.Changed || out.Reports.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
@@ -287,7 +311,12 @@ func ReadSveltosProfilesDelivery(
 	setLimit int,
 	redact func(string) string,
 ) (overview sveltos.Overview, summariesCoverage *resourceapi.Coverage, changed bool) {
-	plan := sveltos.PlanDeliveryEvidence(profiles, requested)
+	baseVis := SveltosTargetNamespaceVisibility(ctx, readAuth, conn, nil)
+	targetVis := SveltosTargetNamespaceVisibility(ctx, readAuth, conn, requested)
+	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		return sveltos.Overview{}, nil, true
+	}
+	plan := sveltos.PlanDeliveryEvidenceForScope(profiles, requested, baseVis.Allowed)
 	ev := loadSveltosDeliveryEvidence(ctx, readAuth, conn, started, startedDynamic, plan, sveltosDeliveryEvidenceOptions{})
 	if ev.Changed {
 		return sveltos.Overview{}, nil, true
@@ -313,17 +342,20 @@ func ReadSveltosProfilesDelivery(
 	}
 
 	in := sveltos.OverviewInput{
-		Context:         conn.ContextName(),
-		Installed:       installed,
-		Summaries:       ev.Summaries.Items,
-		Reports:         ev.Reports.Items,
-		SveltosClusters: ev.SveltosClusters.Items,
-		CAPIClusters:    ev.CAPIClusters.Items,
-		SummariesRead:   ev.Summaries.ScopeRead,
-		IncludeProfiles: true,
-		Coverage:        coverage,
-		ByteBudget:      0,
-		Redact:          redact,
+		Context:                    conn.ContextName(),
+		Installed:                  installed,
+		Summaries:                  ev.Summaries.Items,
+		Reports:                    ev.Reports.Items,
+		SveltosClusters:            ev.SveltosClusters.Items,
+		CAPIClusters:               ev.CAPIClusters.Items,
+		SummariesRead:              ev.Summaries.ScopeRead,
+		RolloutSveltosClustersRead: ev.SveltosClusters.ScopeRead,
+		RolloutCAPIClustersRead:    ev.CAPIClusters.ScopeRead,
+		TargetNamespaceAllowed:     targetVis.Allowed,
+		IncludeProfiles:            true,
+		Coverage:                   coverage,
+		ByteBudget:                 0,
+		Redact:                     redact,
 	}
 	if kindPlural == "profiles" {
 		in.Profiles = profiles
@@ -348,11 +380,14 @@ type SveltosProfileDetailOptions struct {
 	AutoExplainZeroTargets   bool
 	Cursor                   string
 	CleanupCursor            string
+	RemovalPreviewsCursor    string
+	CleanupLimit             int
+	RemovalPreviewsLimit     int
 	AuthDigest               string
 	FilterHash               string
-	CursorKey                []byte
 	Query                    string
 	StateFilter              sveltos.TargetState
+	ExpectedSatisfied        bool
 }
 
 // ReadSveltosProfileDetailWithOptions evaluates single-profile delivery detail
@@ -383,6 +418,12 @@ func ReadSveltosProfileDetailWithOptions(
 		opts.StateFilter == "" &&
 		opts.Cursor == ""
 
+	baseVis := SveltosTargetNamespaceVisibility(ctx, readAuth, conn, nil)
+	targetVis := SveltosTargetNamespaceVisibility(ctx, readAuth, conn, opts.RequestedNamespaces)
+	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		return sveltos.ProfileDetail{}, true, nil
+	}
+
 	var sumRequested []string
 	var dryRun, readReports, readConfigs bool
 	var evidenceNS []string
@@ -399,24 +440,34 @@ func ReadSveltosProfileDetailWithOptions(
 			sumRequested = []string{profile.GetNamespace()}
 		} else {
 			sumRequested = opts.RequestedNamespaces
-			if sumRequested != nil && selectedTarget != nil && selectedTarget.Namespace != "" && !slices.Contains(sumRequested, selectedTarget.Namespace) {
+			if sumRequested != nil && selectedTarget != nil && selectedTarget.Namespace != "" &&
+				baseVis.Allowed(selectedTarget.Namespace) &&
+				!slices.Contains(sumRequested, selectedTarget.Namespace) {
 				sumRequested = append(slices.Clone(sumRequested), selectedTarget.Namespace)
 			}
 		}
 
-		plan = sveltos.PlanDeliveryEvidence([]*unstructured.Unstructured{profile}, sumRequested)
+		plan = sveltos.PlanDeliveryEvidenceForScope([]*unstructured.Unstructured{profile}, sumRequested, baseVis.Allowed)
 
 		syncMode, _, _ := unstructured.NestedString(profile.Object, "spec", "syncMode")
 		dryRun = syncMode == "DryRun"
-		evidenceNS = sveltosProfileEvidenceNamespaces(profile, selectedTarget, opts.RequestedNamespaces, opts.IncludeEvidence, opts.IncludePlanOverview)
+		evidenceNS = sveltosProfileEvidenceNamespaces(profile, selectedTarget, opts.RequestedNamespaces, baseVis.Allowed, opts.IncludeEvidence, opts.IncludePlanOverview)
 		readReports = dryRun && (opts.IncludeEvidence || opts.IncludePlanOverview) && len(evidenceNS) > 0
 		readConfigs = !dryRun && opts.IncludeEvidence && len(evidenceNS) > 0
 
 		explainTargets = opts.ExplainTargets
 		matchingRaw, _, _ := unstructured.NestedSlice(profile.Object, "status", "matchingClusters")
-		autoExplain = opts.AutoExplainZeroTargets && len(explainTargets) == 0 && len(matchingRaw) == 0
+		visibleMatches := 0
+		for _, raw := range matchingRaw {
+			if m, ok := raw.(map[string]any); ok {
+				if ns, _ := m["namespace"].(string); baseVis.Allowed(ns) {
+					visibleMatches++
+				}
+			}
+		}
+		autoExplain = opts.AutoExplainZeroTargets && len(explainTargets) == 0 && visibleMatches == 0
 
-		explainSCNS, explainCAPINS, explainSameScope = sveltosExplainRegistrationNamespaces(profile, explainTargets)
+		explainSCNS, explainCAPINS, explainSameScope = sveltosExplainRegistrationNamespaces(profile, explainTargets, baseVis.Allowed)
 
 		if autoExplain {
 			if profile.GetKind() == "Profile" && profile.GetNamespace() != "" {
@@ -471,7 +522,7 @@ func ReadSveltosProfileDetailWithOptions(
 	})
 	if readConfigs {
 		wg.Go(func() {
-			cfgRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterConfigurations, evidenceNS)
+			cfgRead = readSveltosKindImplicitWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterConfigurations, evidenceNS)
 		})
 	}
 	if readSets {
@@ -508,7 +559,7 @@ func ReadSveltosProfileDetailWithOptions(
 			reportNS = plan.DryRunReportNamespaces
 		}
 		if dryRun && (opts.IncludeEvidence || opts.IncludePlanOverview) && profile.GetDeletionTimestamp() == nil {
-			extraRemovalNS := sveltosDryRunRemovalReportNamespaces(profile, ev.Summaries.Items, reportNS, sumRequested, selectedTarget, opts.IncludePlanOverview)
+			extraRemovalNS := sveltosDryRunRemovalReportNamespaces(profile, ev.Summaries.Items, reportNS, sumRequested, selectedTarget, opts.IncludePlanOverview, baseVis.Allowed)
 			if len(extraRemovalNS) > 0 {
 				reportNS = mergeSortedStrings(reportNS, extraRemovalNS)
 				readReports = true
@@ -517,7 +568,7 @@ func ReadSveltosProfileDetailWithOptions(
 	}
 	var repRead sveltosKindRead
 	if len(reportNS) > 0 {
-		repRead = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterReports, reportNS)
+		repRead = readSveltosKindImplicitWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterReports, reportNS)
 		if repRead.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 			return sveltos.ProfileDetail{}, true, nil
 		}
@@ -618,43 +669,60 @@ func ReadSveltosProfileDetailWithOptions(
 		coverage[sveltosKindClusterReports.Key] = CapCoverage(repRead.Coverage, setLimit)
 	}
 
+	// Allow targets in requested namespaces plus an explicitly selected visible
+	// target namespace (selectedTarget is independent of list namespace filters
+	// as long as the caller can see its namespace).
+	detailTargetAllowed := targetVis.Allowed
+	if selectedTarget != nil && opts.RequestedNamespaces != nil && baseVis.Allowed(selectedTarget.Namespace) {
+		selNS := selectedTarget.Namespace
+		detailTargetAllowed = func(ns string) bool {
+			return ns == selNS || targetVis.Allowed(ns)
+		}
+	}
+
 	d, err := buildSveltosProfileDetail(sveltos.ProfileDetailInput{
-		Context:                  conn.ContextName(),
-		Profile:                  profile,
-		Summaries:                sumRead.Items,
-		SummariesRead:            sumRead.ScopeRead,
-		SveltosClusters:          scRead.Items,
-		CAPIClusters:             capiRead.Items,
-		Relationships:            rels,
-		SelectedTarget:           selectedTarget,
-		Cursor:                   opts.Cursor,
-		CleanupCursor:            opts.CleanupCursor,
-		AuthDigest:               sveltosAuthDigest(opts.AuthDigest, conn, coverage),
-		FilterHash:               opts.FilterHash,
-		CursorKey:                opts.CursorKey,
-		Limit:                    limit,
-		Query:                    opts.Query,
-		StateFilter:              opts.StateFilter,
-		IncludeEvidence:          opts.IncludeEvidence,
-		IncludePlanOverview:      opts.IncludePlanOverview,
-		Configurations:           cfgRead.Items,
-		ConfigurationsRead:       cfgRead.ScopeRead,
-		Reports:                  repRead.Items,
-		ReportsRead:              repRead.ScopeRead,
-		ReportsFullRead:          reportsFullRead,
-		ReportsExactChecked:      reportsExactChecked,
-		PlanOptionsForReport:     planOptionsForReport,
-		ExplainTargets:           explainTargets,
-		IncludeExplainCandidates: opts.IncludeExplainCandidates,
-		ExplainCandidatesOnly:    explainCandidatesOnly,
-		Sets:                     setsRead.Items,
-		SetsRead:                 setsRead.ScopeRead,
-		SiblingProfiles:          siblingRead.Items,
-		SiblingProfilesRead:      siblingRead.ScopeRead,
-		Coverage:                 coverage,
-		ByteBudget:               sveltosProfileDetailByteBudget,
-		Redact:                   redact,
-		PlanRedact:               aicontext.RedactSecrets,
+		Context:                    conn.ContextName(),
+		ExpectedSatisfied:          opts.ExpectedSatisfied,
+		Profile:                    profile,
+		Summaries:                  sumRead.Items,
+		SummariesRead:              sumRead.ScopeRead,
+		SveltosClusters:            scRead.Items,
+		CAPIClusters:               capiRead.Items,
+		RolloutSveltosClustersRead: scRead.ScopeRead,
+		RolloutCAPIClustersRead:    capiRead.ScopeRead,
+		TargetNamespaceAllowed:     detailTargetAllowed,
+		Relationships:              rels,
+		SelectedTarget:             selectedTarget,
+		Cursor:                     opts.Cursor,
+		CleanupCursor:              opts.CleanupCursor,
+		RemovalPreviewsCursor:      opts.RemovalPreviewsCursor,
+		AuthDigest:                 sveltosAuthDigest(opts.AuthDigest, conn, coverage),
+		FilterHash:                 opts.FilterHash,
+		Limit:                      limit,
+		CleanupLimit:               opts.CleanupLimit,
+		RemovalPreviewsLimit:       opts.RemovalPreviewsLimit,
+		Query:                      opts.Query,
+		StateFilter:                opts.StateFilter,
+		IncludeEvidence:            opts.IncludeEvidence,
+		IncludePlanOverview:        opts.IncludePlanOverview,
+		Configurations:             cfgRead.Items,
+		ConfigurationsRead:         cfgRead.ScopeRead,
+		Reports:                    repRead.Items,
+		ReportsRead:                repRead.ScopeRead,
+		ReportsFullRead:            reportsFullRead,
+		ReportsExactChecked:        reportsExactChecked,
+		PlanOptionsForReport:       planOptionsForReport,
+		ExplainTargets:             explainTargets,
+		IncludeExplainCandidates:   opts.IncludeExplainCandidates,
+		ExplainCandidatesOnly:      explainCandidatesOnly,
+		Sets:                       setsRead.Items,
+		SetsRead:                   setsRead.ScopeRead,
+		SiblingProfiles:            siblingRead.Items,
+		SiblingProfilesRead:        siblingRead.ScopeRead,
+		Coverage:                   coverage,
+		ByteBudget:                 sveltosProfileDetailByteBudget,
+		Redact:                     redact,
+		PlanRedact:                 aicontext.RedactSecrets,
 	})
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		return sveltos.ProfileDetail{}, true, nil
@@ -693,10 +761,16 @@ func ReadSveltosClustersRollup(
 		return nil, nil, true
 	}
 
+	baseVis := SveltosTargetNamespaceVisibility(ctx, readAuth, conn, nil)
+	targetVis := SveltosTargetNamespaceVisibility(ctx, readAuth, conn, requested)
+	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		return nil, nil, true
+	}
+
 	allProfs := make([]*unstructured.Unstructured, 0, len(cpRead.Items)+len(pRead.Items))
 	allProfs = append(allProfs, cpRead.Items...)
 	allProfs = append(allProfs, pRead.Items...)
-	plan := sveltos.PlanDeliveryEvidence(allProfs, requested)
+	plan := sveltos.PlanDeliveryEvidenceForScope(allProfs, requested, baseVis.Allowed)
 	ev := loadSveltosDeliveryEvidence(ctx, readAuth, conn, started, startedDynamic, plan, sveltosDeliveryEvidenceOptions{})
 	if ev.Changed {
 		return nil, nil, true
@@ -733,29 +807,40 @@ func ReadSveltosClustersRollup(
 			sveltosClusters = append(sveltosClusters, c)
 		}
 	}
-	if len(ev.SveltosClusters.Items) > 0 {
-		sveltosClusters = mergeUnstructuredByKey(sveltosClusters, ev.SveltosClusters.Items)
-	}
-	if len(ev.CAPIClusters.Items) > 0 {
-		capiClusters = mergeUnstructuredByKey(capiClusters, ev.CAPIClusters.Items)
+	var rolloutRegs []*unstructured.Unstructured
+	hasRolloutRegs := false
+	if ev.ReadSveltos || ev.ReadCAPI {
+		hasRolloutRegs = true
+		rolloutRegs = make([]*unstructured.Unstructured, 0, len(ev.SveltosClusters.Items)+len(ev.CAPIClusters.Items))
+		rolloutRegs = append(rolloutRegs, ev.SveltosClusters.Items...)
+		rolloutRegs = append(rolloutRegs, ev.CAPIClusters.Items...)
 	}
 
-	out := sveltos.BuildClusterRows(sveltos.ClusterRowsInput{
-		ClusterProfiles:     cpRead.Items,
-		Profiles:            pRead.Items,
-		Summaries:           ev.Summaries.Items,
-		Reports:             ev.Reports.Items,
-		SveltosClusters:     sveltosClusters,
-		CAPIClusters:        capiClusters,
-		ClusterProfilesRead: cpRead.ScopeRead,
-		ProfilesRead:        pRead.ScopeRead,
-		SummariesRead:       ev.Summaries.ScopeRead,
-		Redact:              redact,
+	ov, _ := sveltos.BuildOverview(sveltos.OverviewInput{
+		Context:                      conn.ContextName(),
+		ClusterProfiles:              cpRead.Items,
+		Profiles:                     pRead.Items,
+		Summaries:                    ev.Summaries.Items,
+		Reports:                      ev.Reports.Items,
+		SveltosClusters:              sveltosClusters,
+		CAPIClusters:                 capiClusters,
+		RolloutRegistrations:         rolloutRegs,
+		HasRolloutRegistrations:      hasRolloutRegs,
+		ClusterProfilesRead:          cpRead.ScopeRead,
+		ProfilesRead:                 pRead.ScopeRead,
+		SummariesRead:                ev.Summaries.ScopeRead,
+		RolloutSveltosClustersRead:   ev.SveltosClusters.ScopeRead,
+		RolloutCAPIClustersRead:      ev.CAPIClusters.ScopeRead,
+		TargetNamespaceAllowed:       targetVis.Allowed,
+		RegistrationNamespaceAllowed: targetVis.Allowed,
+		IncludeRegistrations:         true,
+		ByteBudget:                   0,
+		Redact:                       redact,
 	})
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		return nil, nil, true
 	}
-	return out, relatedCoverage, false
+	return ov.Registrations, relatedCoverage, false
 }
 
 // SveltosClusterRegistrationRead carries the registration object read result
@@ -863,10 +948,22 @@ func ReadSveltosClusterDetailWithOptions(
 		return sveltos.ClusterDetail{}, true, nil
 	}
 
+	baseVis := SveltosTargetNamespaceVisibility(ctx, readAuth, conn, nil)
+	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
+		return sveltos.ClusterDetail{}, true, nil
+	}
+
 	allProfs := make([]*unstructured.Unstructured, 0, len(cpRead.Items)+len(pRead.Items))
 	allProfs = append(allProfs, cpRead.Items...)
 	allProfs = append(allProfs, pRead.Items...)
-	plan := sveltos.PlanDeliveryEvidenceForCluster(target, allProfs)
+	plan := sveltos.PlanDeliveryEvidenceForClusterScope(target, allProfs, baseVis.Allowed)
+	hasActiveWave := false
+	for _, p := range allProfs {
+		if sveltos.HasActiveRolloutWave(p) {
+			hasActiveWave = true
+			break
+		}
+	}
 
 	var ev sveltosDeliveryEvidence
 	var setsRead, clusterSetsRead sveltosKindRead
@@ -895,7 +992,7 @@ func ReadSveltosClusterDetailWithOptions(
 		return sveltos.ClusterDetail{}, true, nil
 	}
 	if len(plan.DryRunReportNamespaces) > 0 {
-		ev.Reports = readSveltosKindWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterReports, plan.DryRunReportNamespaces)
+		ev.Reports = readSveltosKindImplicitWithAuth(ctx, readAuth, conn, started, startedDynamic, sveltosKindClusterReports, plan.DryRunReportNamespaces)
 		ev.ReadReports = true
 		if ev.Reports.Changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 			return sveltos.ClusterDetail{}, true, nil
@@ -905,10 +1002,16 @@ func ReadSveltosClusterDetailWithOptions(
 	repRead := ev.Reports
 	needReports := ev.ReadReports
 
+	// Apply the exact same per-kind registration policy as profile detail / overview
+	// before feeding registration evidence into the rollout evaluator or targeting
+	// explanations, while preserving the registration header object policy.
 	explainRegUnreadable := false
-	var explainRegCovKey string
-	var explainRegCov *resourceapi.Coverage
-	if (opts.IncludeNonTargeting || opts.IncludeTargetingExplanations) && auth.UserFromContext(ctx) != nil {
+	hasRolloutReg := false
+	rolloutReg := registration.Object
+	var perKindRegCovKey string
+	var perKindRegCov *resourceapi.Coverage
+	needPerKindReg := (hasActiveWave || opts.IncludeNonTargeting || opts.IncludeTargetingExplanations) && auth.UserFromContext(ctx) != nil
+	if needPerKindReg {
 		regSpec := sveltosKindSveltosClusters
 		if target.Group == sveltos.CAPIGroup && target.Kind == "Cluster" {
 			regSpec = sveltosKindCAPIClusters
@@ -920,9 +1023,11 @@ func ReadSveltosClusterDetailWithOptions(
 			return sveltos.ClusterDetail{}, true, nil
 		}
 		if earlyCov != nil {
+			hasRolloutReg = true
+			rolloutReg = nil
 			explainRegUnreadable = true
-			explainRegCovKey = regSpec.Key
-			explainRegCov = earlyCov
+			perKindRegCovKey = regSpec.Key
+			perKindRegCov = earlyCov
 		}
 	}
 
@@ -930,8 +1035,8 @@ func ReadSveltosClusterDetailWithOptions(
 	if registration.CoverageKey != "" && registration.Coverage != nil {
 		coverage[registration.CoverageKey] = CapCoverage(registration.Coverage, setLimit)
 	}
-	if explainRegCovKey != "" && explainRegCov != nil {
-		coverage[explainRegCovKey] = CapCoverage(explainRegCov, setLimit)
+	if perKindRegCovKey != "" && perKindRegCov != nil {
+		coverage[perKindRegCovKey] = CapCoverage(perKindRegCov, setLimit)
 	}
 	if cpRead.Coverage != nil {
 		coverage[sveltosKindClusterProfiles.Key] = CapCoverage(cpRead.Coverage, setLimit)
@@ -960,6 +1065,8 @@ func ReadSveltosClusterDetailWithOptions(
 		Target:                        target,
 		Registration:                  registration.Object,
 		RegistrationState:             registration.State,
+		RolloutRegistration:           rolloutReg,
+		HasRolloutRegistration:        hasRolloutReg,
 		ClusterProfiles:               cpRead.Items,
 		Profiles:                      pRead.Items,
 		Summaries:                     sumRead.Items,
@@ -967,6 +1074,7 @@ func ReadSveltosClusterDetailWithOptions(
 		ClusterProfilesRead:           cpRead.ScopeRead,
 		ProfilesRead:                  pRead.ScopeRead,
 		SummariesRead:                 sumRead.ScopeRead,
+		TargetNamespaceAllowed:        baseVis.Allowed,
 		IncludeApplied:                opts.IncludeApplied,
 		Configuration:                 cfgRead.Object,
 		ConfigurationRead:             cfgRead.ScopeRead,
@@ -998,8 +1106,9 @@ func sveltosDryRunRemovalReportNamespaces(
 	profile *unstructured.Unstructured,
 	summaries []*unstructured.Unstructured,
 	loadedNS, requestedNS []string,
-	pinnedTarget *sveltos.TargetKey,
+	selectedTarget *sveltos.TargetKey,
 	includePlanOverview bool,
+	targetAllowed func(string) bool,
 ) []string {
 	uid := string(profile.GetUID())
 	if uid == "" {
@@ -1028,10 +1137,13 @@ func sveltosDryRunRemovalReportNamespaces(
 		if ns == "" || seen[ns] {
 			continue
 		}
+		if targetAllowed != nil && !targetAllowed(ns) {
+			continue
+		}
 		if profile.GetKind() == "Profile" && ns != profile.GetNamespace() {
 			continue
 		}
-		if !includePlanOverview && pinnedTarget != nil && pinnedTarget.Namespace != "" && ns != pinnedTarget.Namespace {
+		if !includePlanOverview && selectedTarget != nil && selectedTarget.Namespace != "" && ns != selectedTarget.Namespace {
 			continue
 		}
 		if requestedNS != nil && !slices.Contains(requestedNS, ns) {

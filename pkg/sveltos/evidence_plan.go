@@ -8,25 +8,42 @@ import (
 
 // DeliveryEvidencePlan lists the secondary Kubernetes resource namespaces
 // required to evaluate delivery accurately for a set of profiles or a single
-// target cluster. Adapters keep Kubernetes collection and caller authorization
-// and load the exact namespaces planned here.
+// target cluster. Caller-requested namespaces are kept separate from
+// internally discovered namespaces (active-wave holders, DryRun reports,
+// rollout registrations) so adapters never report internally discovered
+// namespaces as caller-named scopes or leak hidden namespace names.
 type DeliveryEvidencePlan struct {
 	// SummaryAllNamespaces is true when ClusterSummaries must be listed across
-	// all namespaces; otherwise SummaryNamespaces holds the sorted namespaces
-	// to read (including active-wave holder namespaces for staged rollouts).
-	SummaryAllNamespaces     bool
-	SummaryNamespaces        []string
-	SveltosClusterNamespaces []string
-	CAPIClusterNamespaces    []string
-	DryRunReportNamespaces   []string
+	// all namespaces; otherwise SummaryNamespaces holds the caller-requested
+	// namespaces and ImplicitSummaryNamespaces holds additional active-wave
+	// holder namespaces discovered from profile status.
+	SummaryAllNamespaces      bool
+	SummaryNamespaces         []string
+	ImplicitSummaryNamespaces []string
+	SveltosClusterNamespaces  []string
+	CAPIClusterNamespaces     []string
+	DryRunReportNamespaces    []string
 }
 
 // PlanDeliveryEvidence computes the secondary evidence namespaces required to
 // evaluate delivery for profiles within requestedNS (nil means all namespaces).
 func PlanDeliveryEvidence(profiles []*unstructured.Unstructured, requestedNS []string) DeliveryEvidencePlan {
+	return PlanDeliveryEvidenceForScope(profiles, requestedNS, nil)
+}
+
+// PlanDeliveryEvidenceForScope computes the secondary evidence namespaces
+// required to evaluate delivery for profiles within requestedNS, filtering
+// internally discovered namespaces through targetAllowed (when non-nil) so
+// hidden namespaces are never probed or reported.
+func PlanDeliveryEvidenceForScope(
+	profiles []*unstructured.Unstructured,
+	requestedNS []string,
+	targetAllowed func(ns string) bool,
+) DeliveryEvidencePlan {
 	var plan DeliveryEvidencePlan
 
 	sumNS := make(map[string]bool)
+	implicitSumNS := make(map[string]bool)
 	scNS := make(map[string]bool)
 	capiNS := make(map[string]bool)
 	repNS := make(map[string]bool)
@@ -41,6 +58,16 @@ func PlanDeliveryEvidence(profiles []*unstructured.Unstructured, requestedNS []s
 		plan.SummaryAllNamespaces = true
 	}
 
+	allowImplicit := func(ns string) bool {
+		if ns == "" {
+			return false
+		}
+		if targetAllowed != nil && !targetAllowed(ns) {
+			return false
+		}
+		return true
+	}
+
 	for _, p := range profiles {
 		if p == nil {
 			continue
@@ -52,7 +79,7 @@ func PlanDeliveryEvidence(profiles []*unstructured.Unstructured, requestedNS []s
 		if HasActiveRolloutWave(p) {
 			hasMatchingInScope := false
 			for _, ref := range matching {
-				if ref.Namespace == "" {
+				if !allowImplicit(ref.Namespace) {
 					continue
 				}
 				if namespaced && ref.Namespace != profileNS {
@@ -70,20 +97,22 @@ func PlanDeliveryEvidence(profiles []*unstructured.Unstructured, requestedNS []s
 			}
 			if !plan.SummaryAllNamespaces && hasMatchingInScope {
 				for _, ref := range extractClusterRefs(nestedSlice(p.Object, "status", "updatingClusters", "clusters")) {
-					if ref.Namespace == "" {
+					if !allowImplicit(ref.Namespace) {
 						continue
 					}
 					if namespaced && ref.Namespace != profileNS {
 						continue
 					}
-					sumNS[ref.Namespace] = true
+					if !sumNS[ref.Namespace] {
+						implicitSumNS[ref.Namespace] = true
+					}
 				}
 			}
 		}
 
 		if nestedString(p.Object, "spec", "syncMode") == "DryRun" {
 			for _, ref := range matching {
-				if ref.Namespace == "" {
+				if !allowImplicit(ref.Namespace) {
 					continue
 				}
 				if namespaced && ref.Namespace != profileNS {
@@ -99,6 +128,7 @@ func PlanDeliveryEvidence(profiles []*unstructured.Unstructured, requestedNS []s
 
 	if !plan.SummaryAllNamespaces {
 		plan.SummaryNamespaces = sortedKeys(sumNS)
+		plan.ImplicitSummaryNamespaces = sortedKeys(implicitSumNS)
 	}
 	plan.SveltosClusterNamespaces = sortedKeys(scNS)
 	plan.CAPIClusterNamespaces = sortedKeys(capiNS)
@@ -107,15 +137,36 @@ func PlanDeliveryEvidence(profiles []*unstructured.Unstructured, requestedNS []s
 }
 
 // PlanDeliveryEvidenceForCluster computes the secondary evidence namespaces
-// required to evaluate delivery on target across profiles: target's own summary
-// namespace, active-wave summary namespaces of every profile targeting target,
-// and target's DryRun report namespace when any DryRun profile can apply there.
+// required to evaluate delivery on target across profiles.
 func PlanDeliveryEvidenceForCluster(target ClusterRef, profiles []*unstructured.Unstructured) DeliveryEvidencePlan {
+	return PlanDeliveryEvidenceForClusterScope(target, profiles, nil)
+}
+
+// PlanDeliveryEvidenceForClusterScope computes the secondary evidence
+// namespaces required to evaluate delivery on target across profiles, keeping
+// internally discovered active-wave namespaces separate and filtered through
+// targetAllowed (when non-nil).
+func PlanDeliveryEvidenceForClusterScope(
+	target ClusterRef,
+	profiles []*unstructured.Unstructured,
+	targetAllowed func(ns string) bool,
+) DeliveryEvidencePlan {
 	targetKey := normalizeTargetKey(target.Key())
 	sumNS := make(map[string]bool)
+	implicitSumNS := make(map[string]bool)
 	repNS := make(map[string]bool)
 	if target.Namespace != "" {
 		sumNS[target.Namespace] = true
+	}
+
+	allowImplicit := func(ns string) bool {
+		if ns == "" {
+			return false
+		}
+		if targetAllowed != nil && !targetAllowed(ns) {
+			return false
+		}
+		return true
 	}
 
 	for _, p := range profiles {
@@ -139,13 +190,15 @@ func PlanDeliveryEvidenceForCluster(target ClusterRef, profiles []*unstructured.
 
 		if targetsCluster && HasActiveRolloutWave(p) {
 			for _, ref := range extractClusterRefs(nestedSlice(p.Object, "status", "updatingClusters", "clusters")) {
-				if ref.Namespace == "" {
+				if !allowImplicit(ref.Namespace) {
 					continue
 				}
 				if namespaced && ref.Namespace != profileNS {
 					continue
 				}
-				sumNS[ref.Namespace] = true
+				if !sumNS[ref.Namespace] {
+					implicitSumNS[ref.Namespace] = true
+				}
 			}
 		}
 
@@ -155,8 +208,9 @@ func PlanDeliveryEvidenceForCluster(target ClusterRef, profiles []*unstructured.
 	}
 
 	return DeliveryEvidencePlan{
-		SummaryNamespaces:      sortedKeys(sumNS),
-		DryRunReportNamespaces: sortedKeys(repNS),
+		SummaryNamespaces:         sortedKeys(sumNS),
+		ImplicitSummaryNamespaces: sortedKeys(implicitSumNS),
+		DryRunReportNamespaces:    sortedKeys(repNS),
 	}
 }
 

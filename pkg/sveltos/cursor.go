@@ -1,7 +1,6 @@
 package sveltos
 
 import (
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -35,173 +34,61 @@ const (
 // ErrInvalidCursor indicates a structurally malformed cursor token (400 invalid_request).
 var ErrInvalidCursor = errors.New("invalid cursor")
 
-// ProfileDetailCursor is the opaque authenticated payload encoded in
-// GET /api/sveltos/profiles/{kind}/{ns}/{name}?cursor=.
-type ProfileDetailCursor struct {
-	V          int    `json:"v"`
-	UID        string `json:"uid"`
-	FilterHash string `json:"filterHash"`
-	AuthDigest string `json:"authDigest"`
-	OrderHash  string `json:"orderHash"`
-	NextIndex  int    `json:"nextIndex"`
-	Sig        string `json:"sig,omitempty"`
+// CursorRoute identifies the route and section a PageCursor belongs to so
+// tokens cannot be replayed across endpoints or sections.
+type CursorRoute string
+
+const (
+	CursorRouteOverviewProfiles       CursorRoute = "overview.profiles"
+	CursorRouteOverviewRegistrations  CursorRoute = "overview.registrations"
+	CursorRouteJoinInventory          CursorRoute = "join-inventory"
+	CursorRouteProfileTargets         CursorRoute = "profile.targets"
+	CursorRouteProfileCleanup         CursorRoute = "profile.cleanup"
+	CursorRouteProfileRemovalPreviews CursorRoute = "profile.removal-previews"
+)
+
+// PageCursor is the single versioned seek token shared across Sveltos paged
+// routes. Every request rebuilds and authorizes its rows and revalidates route,
+// session/UID, auth digest, filter digest, and order revision before seeking.
+type PageCursor struct {
+	V          int         `json:"v"`
+	Route      CursorRoute `json:"r"`
+	SessionGen string      `json:"sg,omitempty"`
+	UID        string      `json:"uid,omitempty"`
+	AuthDigest string      `json:"ad,omitempty"`
+	FilterHash string      `json:"fh,omitempty"`
+	Revision   string      `json:"rev,omitempty"`
+	NextIndex  int         `json:"i"`
 }
 
-// OverviewPageCursor is the opaque authenticated payload encoded in
-// POST /api/sveltos/overview display paging cursors.
-type OverviewPageCursor struct {
-	V          int    `json:"v"`
-	Section    string `json:"section"`
-	SessionGen string `json:"sessionGen"`
-	FilterHash string `json:"filterHash"`
-	AuthDigest string `json:"authDigest"`
-	OrderHash  string `json:"orderHash"`
-	NextIndex  int    `json:"nextIndex"`
-	Sig        string `json:"sig,omitempty"`
-}
-
-// JoinInventoryCursor is the opaque authenticated payload encoded in
-// POST /api/sveltos/join-inventory stream cursors.
-type JoinInventoryCursor struct {
-	V                 int    `json:"v"`
-	ManagerSessionGen string `json:"managerSessionGen"`
-	AuthDigest        string `json:"authDigest"`
-	OrderRevision     string `json:"orderRevision"`
-	InputDigest       string `json:"inputDigest"`
-	NextIndex         int    `json:"nextIndex"`
-	Sig               string `json:"sig,omitempty"`
-}
-
-func cursorMAC(key []byte, payload []byte) string {
-	if len(key) == 0 {
-		return ""
-	}
-	mac := hmac.New(sha256.New, key)
-	_, _ = mac.Write(payload)
-	sum := mac.Sum(nil)
-	return hex.EncodeToString(sum[:16])
-}
-
-func verifyCursorMAC(key []byte, payload []byte, got string) bool {
-	if len(key) == 0 {
-		return true
-	}
-	want := cursorMAC(key, payload)
-	return hmac.Equal([]byte(want), []byte(got))
-}
-
-func encodeSignedCursor(key []byte, unsigned any, withSig func(sig string) any) string {
-	raw, err := json.Marshal(unsigned)
+// EncodePageCursor encodes a versioned seek token as base64url JSON.
+func EncodePageCursor(c PageCursor) string {
+	c.V = CursorVersion
+	raw, err := json.Marshal(c)
 	if err != nil {
 		return ""
 	}
-	sig := cursorMAC(key, raw)
-	full, err := json.Marshal(withSig(sig))
-	if err != nil {
-		return ""
-	}
-	return base64.RawURLEncoding.EncodeToString(full)
+	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
-func decodeBase64Cursor(raw string, dst any) error {
+// DecodePageCursor parses and validates the schema, version, non-negative seek
+// index, and expected route/section claim of a cursor token.
+func DecodePageCursor(raw string, expectedRoute CursorRoute) (PageCursor, error) {
 	b, err := base64.RawURLEncoding.DecodeString(raw)
 	if err != nil {
-		// Accept padded base64url as well in case a caller re-encoded.
 		b, err = base64.URLEncoding.DecodeString(raw)
 		if err != nil {
-			return ErrInvalidCursor
+			return PageCursor{}, ErrInvalidCursor
 		}
 	}
-	if err := json.Unmarshal(b, dst); err != nil {
-		return ErrInvalidCursor
+	var c PageCursor
+	if err := json.Unmarshal(b, &c); err != nil {
+		return PageCursor{}, ErrInvalidCursor
 	}
-	return nil
-}
-
-// EncodeProfileDetailCursor encodes and signs a ProfileDetail pagination cursor.
-func EncodeProfileDetailCursor(c ProfileDetailCursor, key []byte) string {
-	c.V = CursorVersion
-	c.Sig = ""
-	return encodeSignedCursor(key, c, func(sig string) any {
-		c.Sig = sig
-		return c
-	})
-}
-
-// DecodeProfileDetailCursor parses and verifies a ProfileDetail cursor.
-// Returns (cursor, sigOK, nil) for structurally valid tokens, or ErrInvalidCursor
-// when malformed.
-func DecodeProfileDetailCursor(raw string, key []byte) (ProfileDetailCursor, bool, error) {
-	var c ProfileDetailCursor
-	if err := decodeBase64Cursor(raw, &c); err != nil {
-		return ProfileDetailCursor{}, false, err
+	if c.V != CursorVersion || c.Route != expectedRoute || c.NextIndex < 0 {
+		return PageCursor{}, ErrInvalidCursor
 	}
-	if c.V != CursorVersion || c.NextIndex < 0 {
-		return ProfileDetailCursor{}, false, ErrInvalidCursor
-	}
-	sig := c.Sig
-	c.Sig = ""
-	unsigned, err := json.Marshal(c)
-	if err != nil {
-		return ProfileDetailCursor{}, false, ErrInvalidCursor
-	}
-	return c, verifyCursorMAC(key, unsigned, sig), nil
-}
-
-// EncodeOverviewPageCursor encodes and signs an Overview display-page cursor.
-func EncodeOverviewPageCursor(c OverviewPageCursor, key []byte) string {
-	c.V = CursorVersion
-	c.Sig = ""
-	return encodeSignedCursor(key, c, func(sig string) any {
-		c.Sig = sig
-		return c
-	})
-}
-
-// DecodeOverviewPageCursor parses and verifies an Overview display-page cursor.
-func DecodeOverviewPageCursor(raw string, key []byte) (OverviewPageCursor, bool, error) {
-	var c OverviewPageCursor
-	if err := decodeBase64Cursor(raw, &c); err != nil {
-		return OverviewPageCursor{}, false, err
-	}
-	if c.V != CursorVersion || c.NextIndex < 0 {
-		return OverviewPageCursor{}, false, ErrInvalidCursor
-	}
-	sig := c.Sig
-	c.Sig = ""
-	unsigned, err := json.Marshal(c)
-	if err != nil {
-		return OverviewPageCursor{}, false, ErrInvalidCursor
-	}
-	return c, verifyCursorMAC(key, unsigned, sig), nil
-}
-
-// EncodeJoinInventoryCursor encodes and signs a join-inventory stream cursor.
-func EncodeJoinInventoryCursor(c JoinInventoryCursor, key []byte) string {
-	c.V = CursorVersion
-	c.Sig = ""
-	return encodeSignedCursor(key, c, func(sig string) any {
-		c.Sig = sig
-		return c
-	})
-}
-
-// DecodeJoinInventoryCursor parses and verifies a join-inventory stream cursor.
-func DecodeJoinInventoryCursor(raw string, key []byte) (JoinInventoryCursor, bool, error) {
-	var c JoinInventoryCursor
-	if err := decodeBase64Cursor(raw, &c); err != nil {
-		return JoinInventoryCursor{}, false, err
-	}
-	if c.V != CursorVersion || c.NextIndex < 0 {
-		return JoinInventoryCursor{}, false, ErrInvalidCursor
-	}
-	sig := c.Sig
-	c.Sig = ""
-	unsigned, err := json.Marshal(c)
-	if err != nil {
-		return JoinInventoryCursor{}, false, ErrInvalidCursor
-	}
-	return c, verifyCursorMAC(key, unsigned, sig), nil
+	return c, nil
 }
 
 func shortDigestHex(parts ...string) string {

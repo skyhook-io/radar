@@ -19,7 +19,7 @@ const (
 )
 
 // JoinRelationCoverageStatus states whether both summaries and registrations
-// were verified read for the relation's target namespace.
+// were verified read (and UID-compatible) for the relation's target namespace.
 type JoinRelationCoverageStatus string
 
 const (
@@ -61,29 +61,28 @@ const (
 
 // JoinInventoryInput feeds BuildJoinInventory.
 type JoinInventoryInput struct {
-	Context             string
-	SessionGen          string
-	SnapshotGen         string
-	AuthDigest          string
-	AuthExpiresAt       string
-	InputDigest         string
-	Cursor              string
-	CursorKey           []byte
-	Limit               int
-	ByteBudget          int
-	ClusterProfiles     []*unstructured.Unstructured
-	Profiles            []*unstructured.Unstructured
-	Summaries           []*unstructured.Unstructured
-	SveltosClusters     []*unstructured.Unstructured
-	CAPIClusters        []*unstructured.Unstructured
-	ClusterProfilesRead ScopeRead
-	ProfilesRead        ScopeRead
-	SummariesRead       ScopeRead
-	SveltosClustersRead ScopeRead
-	CAPIClustersRead    ScopeRead
-	FilterTargets       map[TargetKey]bool
-	MembershipKinds     []JoinMembership
-	Coverage            map[string]*resourceapi.Coverage
+	Context                string
+	SessionGen             string
+	AuthDigest             string
+	AuthExpiresAt          string
+	InputDigest            string
+	Cursor                 string
+	Limit                  int
+	ByteBudget             int
+	ClusterProfiles        []*unstructured.Unstructured
+	Profiles               []*unstructured.Unstructured
+	Summaries              []*unstructured.Unstructured
+	SveltosClusters        []*unstructured.Unstructured
+	CAPIClusters           []*unstructured.Unstructured
+	ClusterProfilesRead    ScopeRead
+	ProfilesRead           ScopeRead
+	SummariesRead          ScopeRead
+	SveltosClustersRead    ScopeRead
+	CAPIClustersRead       ScopeRead
+	TargetNamespaceAllowed func(ns string) bool
+	FilterTargets          map[TargetKey]bool
+	MembershipKinds        []JoinMembership
+	Coverage               map[string]*resourceapi.Coverage
 }
 
 // JoinInventory is the wire response for POST /api/sveltos/join-inventory.
@@ -101,8 +100,8 @@ type JoinInventory struct {
 }
 
 // BuildJoinInventory constructs one deterministic, cursor-bound page of
-// profile↔target membership relations independent of ClusterConfiguration /
-// applied-evidence grants.
+// authorized profile↔target membership relations independent of
+// ClusterConfiguration / applied-evidence grants.
 func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 	coverage := in.Coverage
 	if coverage == nil {
@@ -135,9 +134,19 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 		normTargets = make(map[TargetKey]bool, len(in.FilterTargets))
 		for k, ok := range in.FilterTargets {
 			if ok {
-				normTargets[normalizeTargetKey(k)] = true
+				nk := normalizeTargetKey(k)
+				if in.TargetNamespaceAllowed != nil && !in.TargetNamespaceAllowed(nk.Namespace) {
+					continue
+				}
+				normTargets[nk] = true
 			}
 		}
+	}
+	targetMatchesFilter := func(key TargetKey) bool {
+		if len(in.FilterTargets) == 0 {
+			return true
+		}
+		return normTargets[key]
 	}
 
 	idx := NewEvidenceIndex(in.Summaries, nil, nil, in.SveltosClusters, in.CAPIClusters)
@@ -159,7 +168,6 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 			membership:      rel.Membership,
 		}
 		if existingIdx, exists := seen[dk]; exists {
-			// If either observation is unverified, keep the conservative unverified status.
 			if rel.Coverage.Status == JoinCoverageUnverified && all[existingIdx].Coverage.Status == JoinCoverageVerified {
 				all[existingIdx].Coverage = rel.Coverage
 			}
@@ -169,7 +177,10 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 		all = append(all, rel)
 	}
 
-	relationCoverageFor := func(ref ClusterRef, profile *unstructured.Unstructured) JoinRelationCoverage {
+	relationCoverageFor := func(ref ClusterRef, resolved ResolvedRegistration, profile *unstructured.Unstructured) JoinRelationCoverage {
+		if resolved.UIDMismatch {
+			return JoinRelationCoverage{Status: JoinCoverageUnverified, Reason: "registration_uid_mismatch"}
+		}
 		sumOK := summaryCoversCandidateNamespace(profile, ref.Namespace, in.SummariesRead)
 		regOK := false
 		if ref.Kind == "Cluster" {
@@ -189,13 +200,6 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 		}
 	}
 
-	regUIDFor := func(ref ClusterRef) string {
-		if reg := idx.RegistrationForTarget(ref.Key()); reg != nil && reg.GetUID() != "" {
-			return string(reg.GetUID())
-		}
-		return ref.UID
-	}
-
 	for _, list := range [][]*unstructured.Unstructured{in.ClusterProfiles, in.Profiles} {
 		for _, p := range list {
 			if !isProfileObject(p) {
@@ -207,75 +211,50 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 				Namespace: p.GetNamespace(),
 				Name:      p.GetName(),
 			}
-			dryRun := nestedString(p.Object, "spec", "syncMode") == "DryRun"
-			paused := IsPaused(p)
-			targetsNotEvaluated := paused && !hasNonNilField(p.Object, "status", "matchingClusters")
+			membership := SelectProfileMembership(p, idx.OwnedSummaries(p), idx.Registrations, in.TargetNamespaceAllowed)
 
-			matched := make(map[TargetKey]ClusterRef)
-			for _, ref := range extractClusterRefs(nestedSlice(p.Object, "status", "matchingClusters")) {
-				if !isValidClusterTarget(ref) {
-					continue
-				}
-				if p.GetKind() == "Profile" && ref.Namespace != p.GetNamespace() {
-					continue
-				}
-				key := normalizeTargetKey(ref.Key())
-				matched[key] = ref
-				if !wantKind[JoinMembershipActive] {
-					continue
-				}
-				if len(normTargets) > 0 && !normTargets[key] {
-					continue
-				}
-				addRelation(JoinRelation{
-					TargetKey:       TargetAPIKey(ref),
-					RegistrationUID: regUIDFor(ref),
-					ProfileUID:      profileUID,
-					ProfileRef:      profileRef,
-					Membership:      JoinMembershipActive,
-					Coverage:        relationCoverageFor(ref, p),
-				})
-			}
-
-			if !wantKind[JoinMembershipCleanup] && !wantKind[JoinMembershipRemovalPreview] {
-				continue
-			}
-			for _, s := range idx.OwnedSummaries(p) {
-				if p.GetKind() == "Profile" && s.GetNamespace() != p.GetNamespace() {
-					continue
-				}
-				ref, ok := SummaryTarget(s)
-				if !ok || !isValidClusterTarget(ref) {
-					continue
-				}
-				key := normalizeTargetKey(ref.Key())
-				if len(normTargets) > 0 && !normTargets[key] {
-					continue
-				}
-				_, isMatched := matched[key]
-				unmatched := !targetsNotEvaluated && !isMatched
-				cleaning := isSummaryCleaning(s)
-				if unmatched && !cleaning && dryRun && p.GetDeletionTimestamp() == nil {
-					if wantKind[JoinMembershipRemovalPreview] {
-						addRelation(JoinRelation{
-							TargetKey:       TargetAPIKey(ref),
-							RegistrationUID: regUIDFor(ref),
-							ProfileUID:      profileUID,
-							ProfileRef:      profileRef,
-							Membership:      JoinMembershipRemovalPreview,
-							Coverage:        relationCoverageFor(ref, p),
-						})
+			if wantKind[JoinMembershipActive] {
+				for _, m := range membership.Active {
+					if !isValidClusterTarget(m.Ref) || !targetMatchesFilter(normalizeTargetKey(m.Key)) {
+						continue
 					}
-					continue
-				}
-				if (unmatched || cleaning) && wantKind[JoinMembershipCleanup] {
 					addRelation(JoinRelation{
-						TargetKey:       TargetAPIKey(ref),
-						RegistrationUID: regUIDFor(ref),
+						TargetKey:       TargetAPIKey(m.Ref),
+						RegistrationUID: m.Registration.UID,
+						ProfileUID:      profileUID,
+						ProfileRef:      profileRef,
+						Membership:      JoinMembershipActive,
+						Coverage:        relationCoverageFor(m.Ref, m.Registration, p),
+					})
+				}
+			}
+			if wantKind[JoinMembershipRemovalPreview] {
+				for _, rp := range membership.RemovalPreviews {
+					if !isValidClusterTarget(rp.Ref) || !targetMatchesFilter(normalizeTargetKey(rp.Key)) {
+						continue
+					}
+					addRelation(JoinRelation{
+						TargetKey:       TargetAPIKey(rp.Ref),
+						RegistrationUID: rp.Registration.UID,
+						ProfileUID:      profileUID,
+						ProfileRef:      profileRef,
+						Membership:      JoinMembershipRemovalPreview,
+						Coverage:        relationCoverageFor(rp.Ref, rp.Registration, p),
+					})
+				}
+			}
+			if wantKind[JoinMembershipCleanup] {
+				for _, cm := range membership.Cleanup {
+					if !isValidClusterTarget(cm.Ref) || !targetMatchesFilter(normalizeTargetKey(cm.Key)) {
+						continue
+					}
+					addRelation(JoinRelation{
+						TargetKey:       TargetAPIKey(cm.Ref),
+						RegistrationUID: cm.Registration.UID,
 						ProfileUID:      profileUID,
 						ProfileRef:      profileRef,
 						Membership:      JoinMembershipCleanup,
-						Coverage:        relationCoverageFor(ref, p),
+						Coverage:        relationCoverageFor(cm.Ref, cm.Registration, p),
 					})
 				}
 			}
@@ -284,10 +263,20 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 
 	slices.SortFunc(all, compareJoinRelation)
 
-	orderParts := make([]string, 0, len(all)+2)
-	orderParts = append(orderParts, in.SessionGen, in.SnapshotGen)
+	// orderRevision hashes the complete authorized relation output (including
+	// profile ref and per-relation coverage facts whose change requires restart)
+	// so hidden writes never shift the revision and visible row changes always do.
+	orderParts := make([]string, 0, len(all))
 	for _, r := range all {
-		orderParts = append(orderParts, r.TargetKey+"|"+r.RegistrationUID+"|"+r.ProfileUID+"|"+string(r.Membership))
+		orderParts = append(orderParts,
+			r.TargetKey+"|"+
+				r.RegistrationUID+"|"+
+				r.ProfileUID+"|"+
+				r.ProfileRef.Kind+"/"+r.ProfileRef.Namespace+"/"+r.ProfileRef.Name+"|"+
+				string(r.Membership)+"|"+
+				string(r.Coverage.Status)+"|"+
+				r.Coverage.Reason,
+		)
 	}
 	orderRevision := "jr:" + shortDigestHex(orderParts...)
 
@@ -295,18 +284,18 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 	var streamReset bool
 	var resetReason JoinResetReason
 	if in.Cursor != "" {
-		cur, sigOK, err := DecodeJoinInventoryCursor(in.Cursor, in.CursorKey)
+		cur, err := DecodePageCursor(in.Cursor, CursorRouteJoinInventory)
 		if err != nil {
 			return JoinInventory{}, err
 		}
 		switch {
-		case !sigOK || cur.ManagerSessionGen != in.SessionGen:
+		case cur.SessionGen != in.SessionGen:
 			streamReset = true
 			resetReason = JoinResetConnectionChanged
 		case cur.AuthDigest != in.AuthDigest:
 			streamReset = true
 			resetReason = JoinResetAuthChanged
-		case cur.OrderRevision != orderRevision || cur.InputDigest != in.InputDigest:
+		case cur.Revision != orderRevision || cur.FilterHash != in.InputDigest:
 			streamReset = true
 			resetReason = JoinResetRevisionChanged
 		default:
@@ -332,13 +321,14 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 	// Measure base envelope with worst-case pagination fields so serialized page stays <= budget.
 	probe := out
 	probe.HasMore = true
-	probe.NextCursor = EncodeJoinInventoryCursor(JoinInventoryCursor{
-		ManagerSessionGen: in.SessionGen,
-		AuthDigest:        in.AuthDigest,
-		OrderRevision:     orderRevision,
-		InputDigest:       in.InputDigest,
-		NextIndex:         len(all),
-	}, in.CursorKey)
+	probe.NextCursor = EncodePageCursor(PageCursor{
+		Route:      CursorRouteJoinInventory,
+		SessionGen: in.SessionGen,
+		AuthDigest: in.AuthDigest,
+		FilterHash: in.InputDigest,
+		Revision:   orderRevision,
+		NextIndex:  len(all),
+	})
 	baseBytes := jsonLen(probe) + 1
 	if baseBytes > budget {
 		return JoinInventory{}, ErrDetailTooLarge
@@ -368,13 +358,14 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 	nextIdx := start + len(packed)
 	if nextIdx < len(all) {
 		out.HasMore = true
-		out.NextCursor = EncodeJoinInventoryCursor(JoinInventoryCursor{
-			ManagerSessionGen: in.SessionGen,
-			AuthDigest:        in.AuthDigest,
-			OrderRevision:     orderRevision,
-			InputDigest:       in.InputDigest,
-			NextIndex:         nextIdx,
-		}, in.CursorKey)
+		out.NextCursor = EncodePageCursor(PageCursor{
+			Route:      CursorRouteJoinInventory,
+			SessionGen: in.SessionGen,
+			AuthDigest: in.AuthDigest,
+			FilterHash: in.InputDigest,
+			Revision:   orderRevision,
+			NextIndex:  nextIdx,
+		})
 	}
 
 	wire, err := json.Marshal(out)

@@ -181,7 +181,7 @@ func TestRolloutHaltedByConditions(t *testing.T) {
 		"kind":       "SveltosCluster",
 		"namespace":  "fleet",
 		"name":       "spoke-c",
-		"uid":        "spoke-c",
+		"uid":        "fleet-spoke-c",
 	}
 	allRegs := append(append([]*unstructured.Unstructured{}, clusters...), makeReadySveltosCluster("fleet", "spoke-c", true, false))
 

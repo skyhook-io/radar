@@ -84,13 +84,16 @@ func recentChangeReadFilter(ctx context.Context) func(issuesapi.RecentChange) bo
 	}
 }
 
-// recentChangeViewer gates the Pod and workload names change rows carry.
-// The zero Viewer when auth is off.
+// recentChangeViewer gates the Pod and workload names change rows carry, plus
+// exact ClusterReport message diff visibility. The zero Viewer when auth is off.
 func recentChangeViewer(ctx context.Context) meaningfulchanges.Viewer {
 	if pkgauth.UserFromContext(ctx) == nil {
 		return meaningfulchanges.Viewer{}
 	}
 	canGetPods := map[string]bool{}
+	canListReportsExact := map[string]bool{}
+	clusterReportsChecked := false
+	clusterReportsAllowed := false
 	return meaningfulchanges.Viewer{
 		CanReadPods: func(namespace string) bool {
 			if namespace == "" {
@@ -104,6 +107,24 @@ func recentChangeViewer(ctx context.Context) meaningfulchanges.Viewer {
 			return allowed
 		},
 		CanReadConsumer: recentChangeReadFilter(ctx),
+		CanReadSveltosReportMessages: func(namespace string) bool {
+			if namespace == "" {
+				return false
+			}
+			if !clusterReportsChecked {
+				clusterReportsAllowed, _ = canReadExactInNamespaceDecision(ctx, sveltos.ConfigGroup, "clusterreports", "", "list")
+				clusterReportsChecked = true
+			}
+			if clusterReportsAllowed {
+				return true
+			}
+			allowed, checked := canListReportsExact[namespace]
+			if !checked {
+				allowed, _ = canReadExactInNamespaceDecision(ctx, sveltos.ConfigGroup, "clusterreports", namespace, "list")
+				canListReportsExact[namespace] = allowed
+			}
+			return allowed
+		},
 	}
 }
 

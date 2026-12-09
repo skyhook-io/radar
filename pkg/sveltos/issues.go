@@ -375,7 +375,7 @@ func evaluateSummaryIssues(u *unstructured.Unstructured, now time.Time, redact f
 }
 
 func evaluateProfileIssues(u *unstructured.Unstructured, redact func(string) string) []ObjectFinding {
-	d := readDeliveryIndexed(u, nil, nil, ScopeRead{}, nil, redact)
+	d := readDeliveryIndexed(u, nil, nil, ScopeRead{}, nil, nil, ScopeRead{}, ScopeRead{}, redact)
 	profileLabel := "ClusterProfile " + u.GetName()
 	if u.GetKind() == "Profile" {
 		profileLabel = "Profile " + u.GetNamespace() + "/" + u.GetName()
@@ -397,78 +397,6 @@ func evaluateProfileIssues(u *unstructured.Unstructured, redact func(string) str
 		})
 	}
 	return out
-}
-
-// PlanConflictApplicable reports whether a ClusterReport could yield a
-// would-conflict finding for summary: both the owning profile's current spec and
-// the summary are dry run and the summary reflects that spec. Callers use it to
-// skip report reads that cannot change the answer.
-func PlanConflictApplicable(profile, summary *unstructured.Unstructured) bool {
-	if profile == nil || summary == nil {
-		return false
-	}
-	if nestedString(profile.Object, "spec", "syncMode") != "DryRun" || SummarySyncMode(summary) != "DryRun" {
-		return false
-	}
-	return !planSpecMismatch(profile, summary)
-}
-
-// EvaluateSummaryPlanIssuesIndexed derives dry-run plan conflict findings
-// (SveltosWouldConflict) for a dry-run ClusterSummary using a prebuilt
-// ReportIndex. Both the owning profile's current spec.syncMode and the
-// summary's recorded syncMode must be DryRun, and the report must be current
-// against profile. Only report structure (action, kind, namespace, name) is
-// inspected; diffs and messages are ignored.
-func EvaluateSummaryPlanIssuesIndexed(profile, summary *unstructured.Unstructured, reports *ReportIndex) []ObjectFinding {
-	if profile == nil || summary == nil || summary.GetDeletionTimestamp() != nil || reports == nil {
-		return nil
-	}
-	if nestedString(profile.Object, "spec", "syncMode") != "DryRun" || SummarySyncMode(summary) != "DryRun" {
-		return nil
-	}
-	ownerKind, ownerNS, _, ownerUID, hasOwner := SummaryOwner(summary)
-	targetRef, hasTarget := SummaryTarget(summary)
-	if !hasOwner || ownerUID == "" || !hasTarget {
-		return nil
-	}
-	if string(profile.GetUID()) != ownerUID || profile.GetKind() != ownerKind {
-		return nil
-	}
-	if ownerKind == "Profile" && profile.GetNamespace() != ownerNS {
-		return nil
-	}
-	ownedReports := reports.byOwner[ownerUID]
-	rep := reportForTarget(profile, ownedReports, targetRef.Key(), targetRef, summary)
-	if rep == nil || planSpecMismatch(profile, summary) {
-		return nil
-	}
-	planConflicts := extractPlanConflicts(rep)
-	if len(planConflicts) == 0 {
-		return nil
-	}
-	// Skip Helm release report conflicts already reported via ClusterSummary helmReleaseSummaries.
-	helmConflicts := make(map[string]bool)
-	for _, raw := range nestedSlice(summary.Object, "status", "helmReleaseSummaries") {
-		m, ok := raw.(map[string]any)
-		if !ok || nestedString(m, "status") != "Conflict" {
-			continue
-		}
-		helmConflicts[nestedString(m, "releaseNamespace")+"/"+nestedString(m, "releaseName")] = true
-	}
-	var filtered []planConflict
-	for _, c := range planConflicts {
-		if c.IsHelmRelease && helmConflicts[c.Namespace+"/"+c.Name] {
-			continue
-		}
-		filtered = append(filtered, c)
-	}
-	if len(filtered) == 0 {
-		return nil
-	}
-	return []ObjectFinding{{
-		Reason:  "SveltosWouldConflict",
-		Message: fmt.Sprintf("%s: %s if applied.", summarySubject(summary), formatPlanConflictReason(filtered)),
-	}}
 }
 
 func summarySubject(u *unstructured.Unstructured) string {

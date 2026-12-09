@@ -16,9 +16,18 @@ const spokeBNotReady: SveltosRegistrationOverview = {
   reason: 'API timed out',
   kubernetesVersion: 'v1.37.1-eks-91f89a9',
   profileCount: 10,
-  counts: { total: 10, failed: 1, blocked: 1, delivered: 8, attention: 1 },
-  deliveryLabel: '1 failed · 1 blocked · 8 delivered',
-  hasDeliveryProblem: true,
+  delivery: {
+    scope: 'all',
+    bucket: 'failed',
+    state: 'failed',
+    urgency: 'critical',
+    badgeLabel: 'Failed',
+    badgeSeverity: 'error',
+    breakdown: '8/10 delivered · 1 failed · 1 in progress',
+    certainty: 'exact',
+    coverageStatus: 'complete',
+    counts: { total: 10, failed: 1, progressing: 1, delivered: 8 },
+  },
 }
 
 const spokeAHealthy: SveltosRegistrationOverview = {
@@ -31,9 +40,18 @@ const spokeAHealthy: SveltosRegistrationOverview = {
   connectionStatus: 'Healthy',
   kubernetesVersion: 'v1.37.1-eks-91f89a9',
   profileCount: 12,
-  counts: { total: 12, failed: 2, conflict: 1, dryRun: 3, delivered: 6, attention: 3 },
-  deliveryLabel: '2 failed · 1 in conflict · 3 dry run · 6 delivered',
-  hasDeliveryProblem: true,
+  delivery: {
+    scope: 'all',
+    bucket: 'failed',
+    state: 'failed',
+    urgency: 'critical',
+    badgeLabel: 'Failed',
+    badgeSeverity: 'error',
+    breakdown: '6/12 delivered · 3 failed · 3 dry run',
+    certainty: 'exact',
+    coverageStatus: 'complete',
+    counts: { total: 12, failed: 3, dryRun: 3, delivered: 6 },
+  },
 }
 
 it('shows the cluster mode with prepared rows, working state and search filters, and the application switch', async () => {
@@ -75,7 +93,7 @@ it('shows the cluster mode with prepared rows, working state and search filters,
     expect([...host.querySelectorAll('tbody a')].map(link => link.textContent)).toEqual(['fleet/spoke-b', 'fleet/spoke-a'])
     expect(host.textContent).toContain('API timed out')
     expect(host.textContent).toContain('1 failed')
-    expect(host.textContent).toContain('1 blocked')
+    expect(host.textContent).toContain('1 in progress')
     expect(host.textContent).not.toContain('Search applications')
     expect(host.textContent).toContain('Not ready')
     // Duplicate toolbar state chips are dropped in favour of the header KPI tiles.
@@ -139,8 +157,17 @@ it('shows registration truncation total and unevaluated paused profiles without 
     connectionStatus: 'Healthy',
     profileCount: 0,
     unevaluatedProfiles: 2,
-    counts: { total: 0 },
-    deliveryLabel: "2 paused profiles' targets not evaluated",
+    delivery: {
+      scope: 'all',
+      bucket: 'paused',
+      urgency: 'info',
+      badgeLabel: 'Paused',
+      badgeSeverity: 'info',
+      breakdown: "2 paused profiles' targets not evaluated",
+      certainty: 'unknown',
+      coverageStatus: 'partial',
+      counts: { total: 0 },
+    },
   }
   const host = document.createElement('div')
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -174,9 +201,17 @@ it('renders semantic-toned delivery segments, profile lower-bound tooltips, sort
     kubernetesVersion: 'v1.35.9-eks-91f89a9',
     profileCount: 0,
     unevaluatedProfiles: 1,
-    counts: { total: 0 },
-    deliveryLabel: "1 paused profile's targets not evaluated",
-    hasDeliveryProblem: false,
+    delivery: {
+      scope: 'all',
+      bucket: 'paused',
+      urgency: 'info',
+      badgeLabel: 'Paused',
+      badgeSeverity: 'info',
+      breakdown: "1 paused profile's targets not evaluated",
+      certainty: 'unknown',
+      coverageStatus: 'partial',
+      counts: { total: 0 },
+    },
   }
   const spokeAWithUnevaluated: SveltosRegistrationOverview = {
     ...spokeAHealthy,
@@ -275,16 +310,16 @@ it('renders semantic-toned delivery segments, profile lower-bound tooltips, sort
     const segmentContainer = spokeADelivery.firstElementChild!.firstElementChild!
     expect(segmentContainer.className).toContain('flex-wrap')
     const segmentItems = [...segmentContainer.children]
-    expect(segmentItems.map(el => el.textContent)).toEqual(['·2 failed', '·1 in conflict', '·3 dry run', '·6 delivered'])
+    expect(segmentItems.map(el => el.textContent)).toEqual(['·3 failed', '·3 dry run', '·6 delivered'])
     expect(segmentItems.every(el => el.className.includes('whitespace-nowrap'))).toBe(true)
-    const failedSpan = [...spokeADelivery.querySelectorAll('span[data-severity]')].find(s => s.textContent === '2 failed')!
+    const failedSpan = [...spokeADelivery.querySelectorAll('span[data-severity]')].find(s => s.textContent === '3 failed')!
     const deliveredSpan = [...spokeADelivery.querySelectorAll('span[data-severity]')].find(s => s.textContent === '6 delivered')!
     expect(failedSpan.getAttribute('data-severity')).toBe('error')
     expect(deliveredSpan.getAttribute('data-severity')).toBe('success')
 
     const spokeBRow = [...host.querySelectorAll('tbody tr')].find(tr => tr.textContent?.includes('fleet/spoke-b'))!
-    const blockedSpan = [...spokeBRow.querySelectorAll('td:nth-child(3) span')].find(s => s.textContent === '1 blocked')!
-    expect(blockedSpan.getAttribute('data-severity')).toBe('warning')
+    const progressingSpan = [...spokeBRow.querySelectorAll('td:nth-child(3) span')].find(s => s.textContent === '1 in progress')!
+    expect(progressingSpan.getAttribute('data-severity')).toBe('info')
 
     // Profiles cell wraps ≥N and Unknown in a Tooltip trigger (cursor-help) with explanation on hover.
     vi.useFakeTimers()
@@ -335,8 +370,36 @@ it('shows unknown or lower-bound delivery problems KPI when ClusterSummaries or 
     registered: true,
     ready: true,
     connectionStatus: 'Healthy',
-    hasDeliveryProblem: false,
+    delivery: {
+      scope: 'all',
+      bucket: 'delivered',
+      urgency: 'ok',
+      badgeLabel: 'Delivered',
+      badgeSeverity: 'success',
+      certainty: 'exact',
+      coverageStatus: 'complete',
+      counts: { total: 1, delivered: 1 },
+    },
   }
+  const warningRow: SveltosRegistrationOverview = {
+    ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-warn' },
+    registered: true,
+    ready: true,
+    connectionStatus: 'Healthy',
+    delivery: {
+      scope: 'all',
+      bucket: 'warning',
+      state: 'wouldConflict',
+      urgency: 'warning',
+      badgeLabel: 'Would conflict',
+      badgeSeverity: 'warning',
+      certainty: 'exact',
+      coverageStatus: 'complete',
+      counts: { total: 1, wouldConflict: 1 },
+    },
+  }
+  expect(buildSveltosClusterSummaryTiles([cleanRow, warningRow], { coverageStatus: 'complete' })
+    .find(t => t.key === 'deliveryProblems')?.value).toBe(1)
   const unknownTiles = buildSveltosClusterSummaryTiles([cleanRow], {
     coverageStatus: 'complete',
     deliveryIncomplete: true,
@@ -369,7 +432,6 @@ it('makes the unknown fleet delivery problems KPI keyboard focusable with an acc
     registered: true,
     ready: true,
     connectionStatus: 'Healthy',
-    hasDeliveryProblem: false,
   }
   const host = document.createElement('div')
   document.body.append(host)

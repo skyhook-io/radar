@@ -26,7 +26,7 @@ import {
 } from 'lucide-react'
 
 import { HealthStatusBadge, ReconcilingIndicator, SyncStatusBadge } from './GitOpsStatusBadge'
-import { Badge } from '../ui/Badge'
+import { Badge, type BadgeSeverity } from '../ui/Badge'
 import { Tooltip } from '../ui/Tooltip'
 import { TruncatedText } from '../ui/TruncatedText'
 import { Input } from '../ui/Input'
@@ -52,7 +52,6 @@ import {
 import {
   SVELTOS_CONFIG_GROUP,
   sveltosRollupSyncBucket,
-  type SveltosDeliveryRollup,
   type SveltosProfileOverview,
 } from './sveltos-display'
 import { isArgoAutoSyncEnabled, isArgoAutoSyncSwitchedOff, isArgoOperationInProgress, isArgoSuspendedByRadar } from '../resources/resource-utils-argo'
@@ -167,7 +166,44 @@ export interface FleetDestinationStamp {
   raw_name?: string
 }
 
-export type MultiTargetDelivery = SveltosDeliveryRollup
+export type MultiTargetDeliveryBucket =
+  | 'failed'
+  | 'warning'
+  | 'progressing'
+  | 'paused'
+  | 'dryRun'
+  | 'delivered'
+  | 'noTargets'
+  | 'unknown'
+
+export type MultiTargetDeliveryUrgency = 'critical' | 'warning' | 'progressing' | 'info' | 'ok'
+
+export type MultiTargetDeliverySyncFacet =
+  | 'Failed'
+  | 'Warning'
+  | 'Reconciling'
+  | 'Paused'
+  | 'DryRun'
+  | 'NoTargets'
+  | 'Synced'
+  | 'Unknown'
+
+export interface MultiTargetDelivery {
+  bucket: MultiTargetDeliveryBucket
+  urgency: MultiTargetDeliveryUrgency
+  syncFacet: MultiTargetDeliverySyncFacet
+  badgeLabel: string
+  badgeSeverity: BadgeSeverity
+  breakdown?: string
+  reason?: string
+  certainty?: 'exact' | 'lowerBound' | 'unknown'
+  coverageStatus?: 'complete' | 'partial'
+  totalTargets: number
+  driftTargets?: number
+  rolloutHalted?: boolean
+  rolloutHaltedBy?: Array<{ namespace: string; name: string }>
+  lastApplied?: string
+}
 
 export interface GitOpsRowCapabilities {
   supportsPause?: boolean
@@ -1195,6 +1231,9 @@ function GitOpsFilterSidebar({
           {(hasMultiTargetRows || (syncCounts.get('Failed') ?? 0) > 0 || syncFilters.has('Failed')) && (
             <GitOpsFacetButton label="Failed" count={syncCounts.get('Failed') ?? 0} active={syncFilters.has('Failed')} tone="error" onClick={() => onToggleSync('Failed')} />
           )}
+          {((syncCounts.get('Warning') ?? 0) > 0 || syncFilters.has('Warning')) && (
+            <GitOpsFacetButton label="Warning" count={syncCounts.get('Warning') ?? 0} active={syncFilters.has('Warning')} tone="warning" onClick={() => onToggleSync('Warning')} />
+          )}
           <GitOpsFacetButton label="Reconciling" count={syncCounts.get('Reconciling') ?? 0} active={syncFilters.has('Reconciling')} tone="info" onClick={() => onToggleSync('Reconciling')} />
           {((syncCounts.get('Paused') ?? 0) > 0 || syncFilters.has('Paused')) && (
             <GitOpsFacetButton label="Paused" count={syncCounts.get('Paused') ?? 0} active={syncFilters.has('Paused')} onClick={() => onToggleSync('Paused')} />
@@ -2200,7 +2239,7 @@ export function summarizeGitOpsRows(rows: GitOpsRow[]) {
     (summary, row) => {
       const sync = gitOpsSyncState(row)
       const health = rowHasHealthVerdict(row) ? rowHealthBucket(row) : ''
-      if (sync === 'Failed') summary.failed++
+      if (row.delivery && row.delivery.bucket === 'failed') summary.failed++
       if (sync === 'OutOfSync') summary.outOfSync++
       if (health === 'Degraded') summary.degraded++
       if (health === 'Healthy') summary.healthy++
@@ -2238,7 +2277,7 @@ function canSuspend(row: GitOpsRow): boolean {
 }
 
 export function gitOpsSyncState(row: GitOpsRow): string {
-  return row.delivery ? sveltosRollupSyncBucket(row.delivery.bucket) : row.sync
+  return row.delivery ? row.delivery.syncFacet : row.sync
 }
 
 // Natural direction per column, used the first time a column is clicked: the
@@ -2293,8 +2332,8 @@ function urgencyRank(row: GitOpsRow): number {
   }
   const sync = gitOpsSyncState(row)
   if (sync === 'Failed') return 0
-  if (sync === 'OutOfSync' && !row.autoSync) return 3
-  if (sync === 'OutOfSync' || row.delivery?.urgency === 'warning' || (row.delivery?.driftTargets ?? 0) > 0) return 4
+  if (!row.delivery && sync === 'OutOfSync' && !row.autoSync) return 3
+  if (sync === 'OutOfSync' || sync === 'Warning' || row.delivery?.urgency === 'warning' || (row.delivery?.driftTargets ?? 0) > 0) return 4
   const health = rowHasHealthVerdict(row) ? rowHealthBucket(row) : ''
   if (health === 'Progressing' || sync === 'Reconciling' || row.delivery?.urgency === 'progressing') return 5
   if (row.suspended || sync === 'Paused' || health === 'Suspended') return 7
@@ -2303,7 +2342,7 @@ function urgencyRank(row: GitOpsRow): number {
 }
 
 function syncRank(sync: string) {
-  return ({ Failed: 0, OutOfSync: 1, Reconciling: 2, Unknown: 3, DryRun: 4, NoTargets: 5, Paused: 6, Synced: 7 } as Record<string, number>)[sync] ?? 3
+  return ({ Failed: 0, OutOfSync: 1, Warning: 1, Reconciling: 2, Unknown: 3, DryRun: 4, NoTargets: 5, Paused: 6, Synced: 7 } as Record<string, number>)[sync] ?? 3
 }
 
 function modeLabel(mode: GitOpsMode) {
@@ -2440,8 +2479,24 @@ export function computeGitOpsModeCounts(
 
 export function sveltosOverviewToGitOpsRow(profile: SveltosProfileOverview): GitOpsRow {
   const kindName = profile.kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
-  const delivery = profile.delivery
-  const targetTotal = delivery.counts.total
+  const rollup = profile.delivery
+  const targetTotal = rollup.counts.total
+  const delivery: MultiTargetDelivery = {
+    bucket: rollup.bucket,
+    urgency: rollup.urgency,
+    syncFacet: sveltosRollupSyncBucket(rollup.bucket),
+    badgeLabel: rollup.badgeLabel,
+    badgeSeverity: rollup.badgeSeverity,
+    breakdown: rollup.breakdown,
+    reason: rollup.reason,
+    certainty: rollup.certainty,
+    coverageStatus: rollup.coverageStatus,
+    totalTargets: targetTotal,
+    driftTargets: rollup.driftTargets,
+    rolloutHalted: rollup.rolloutHalted,
+    rolloutHaltedBy: rollup.rolloutHaltedBy,
+    lastApplied: rollup.lastApplied,
+  }
   return {
     id: `sveltos/${kindName}/${profile.namespace}/${profile.name}`,
     mode: 'applications',

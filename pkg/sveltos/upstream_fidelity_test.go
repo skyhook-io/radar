@@ -172,9 +172,6 @@ func TestF1_NamespacedProfileRefsWithoutNamespace(t *testing.T) {
 		},
 	}}
 
-	if !PlanConflictApplicable(dryProfile, drySummary) {
-		t.Fatal("PlanConflictApplicable = false for matching namespaced Profile, want true")
-	}
 	dDry := ReadDeliveryWithOptions(dryProfile, []*unstructured.Unstructured{drySummary}, tenantRead, DeliveryOptions{
 		Reports: []*unstructured.Unstructured{report},
 	})
@@ -185,8 +182,8 @@ func TestF1_NamespacedProfileRefsWithoutNamespace(t *testing.T) {
 	if plan.Freshness != nil && plan.Freshness.Status == PlanFreshnessPreviousSpec {
 		t.Fatalf("dry-run namespaced Profile plan freshness = %+v, want not previousSpec", plan.Freshness)
 	}
-	if findings := EvaluateSummaryPlanIssuesIndexed(dryProfile, drySummary, IndexReports([]*unstructured.Unstructured{report})); len(findings) != 1 || findings[0].Reason != "SveltosWouldConflict" {
-		t.Fatalf("dry-run namespaced Profile findings = %+v, want SveltosWouldConflict", findings)
+	if plan.PreviewState != PlanPreviewWouldConflict || plan.ActionCounts == nil || plan.ActionCounts.Conflict != 1 {
+		t.Fatalf("dry-run namespaced Profile plan = %+v, want wouldConflict with 1 conflict", plan)
 	}
 
 	// Real edit to a ref name still marks RolloutPrevious / plan.Previous.

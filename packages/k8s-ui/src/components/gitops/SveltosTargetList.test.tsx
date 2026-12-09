@@ -232,7 +232,37 @@ describe('SveltosTargetList', () => {
     expect(html).toContain('aria-expanded="true"')
     expect(html).toContain('old-52')
     expect(html.indexOf('old-52')).toBeLessThan(html.indexOf('old-0'))
-    expect(html).toContain('List shortened (showing 50 of 55 cleanup records).')
+    expect(html).toContain('Show 5 more')
+  })
+
+  it('offers server-backed continuation and reset notices for cleanup and removal previews', () => {
+    const html = render({
+      targets: [spokeA],
+      cleanup: [{
+        ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'old-0' },
+        summaryRef: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterSummary', namespace: 'fleet', name: 'sum-0', uid: 'uid-0' },
+        unmatched: true,
+        state: 'cleanup',
+        cleaning: true,
+      }],
+      cleanupTotal: 3,
+      cleanupHasMore: true,
+      cleanupPageReset: true,
+      onLoadMoreCleanup: () => {},
+      removalPreviews: [{
+        ...spokeA,
+        ref: { ...spokeA.ref, name: 'rm-0' },
+        unmatched: true,
+      }],
+      removalPreviewsTotal: 4,
+      removalPreviewsHasMore: true,
+      removalPreviewsPageReset: true,
+      onLoadMoreRemovalPreviews: () => {},
+    })
+    expect(html).toContain('Cleanup records refreshed from the start because cluster state changed.')
+    expect(html).toContain('Show 2 more')
+    expect(html).toContain('Removal previews refreshed from the start because cluster state changed.')
+    expect(html).toContain('Show 3 more')
   })
 
   it('shows cleanup truncation even when the cleanup list itself is empty', () => {

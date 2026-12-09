@@ -8,6 +8,7 @@ import {
   normalizeArgoApplication,
   normalizeFluxHelmRelease,
   normalizeFluxKustomization,
+  summarizeGitOpsRows,
   sveltosOverviewToGitOpsRow,
 } from './GitOpsTableView'
 import { SVELTOS_CLUSTER_GROUP, type SveltosProfileOverview } from './sveltos-display'
@@ -211,8 +212,9 @@ describe('sveltosOverviewToGitOpsRow', () => {
     const row = sveltosOverviewToGitOpsRow(canaryConfig)
     expect(row.id).toBe('sveltos/clusterprofiles//canary-config')
     expect(row.sync).toBe('0/2 delivered · 1 failed · 1 not started')
-    expect(row.delivery?.state).toBe('failed')
-    expect(row.delivery?.counts.failed).toBe(1)
+    expect(row.delivery?.bucket).toBe('failed')
+    expect(row.delivery?.syncFacet).toBe('Failed')
+    expect(row.delivery?.totalTargets).toBe(2)
     expect(row.capabilities?.supportsPause).toBe(true)
     expect(row.capabilities?.hasTargets).toBe(true)
     expect(row.destination).toBe('2 clusters')
@@ -230,8 +232,8 @@ describe('sveltosOverviewToGitOpsRow', () => {
       },
     })
     expect(scopedRow.sync).toBe('Failed')
-    expect(scopedRow.delivery?.state).toBe('failed')
-    expect(scopedRow.delivery?.counts.failed).toBe(1)
+    expect(scopedRow.delivery?.bucket).toBe('failed')
+    expect(scopedRow.delivery?.totalTargets).toBe(1)
     expect(scopedRow.delivery?.reason).toBe("Resources: health check 'canary-ready' failed")
     expect(scopedRow.destination).toBe('1 cluster')
 
@@ -472,5 +474,65 @@ describe('sveltosOverviewToGitOpsRow', () => {
     expect(disabledItems).toHaveLength(1)
     expect(disabledItems[0].key).toBe('pause')
     expect(disabledItems[0].disabled).toBe(true)
+  })
+
+  it('keeps multi-target delivery warnings distinct from Argo/Flux OutOfSync drift and counts Delivery failed only on multi-target rows', () => {
+    const argoManualDrift = normalizeArgoApplication({
+      metadata: { name: 'argo-manual-drift', namespace: 'argocd', creationTimestamp: '2026-04-06T00:00:00Z' },
+      spec: {
+        project: 'default',
+        source: { repoURL: 'https://github.com/org/repo', path: 'apps/a' },
+        destination: { server: 'https://kubernetes.default.svc', namespace: 'prod' },
+      },
+      status: {
+        sync: { status: 'OutOfSync' },
+        health: { status: 'Healthy' },
+      },
+    })
+    const argoUnknown = normalizeArgoApplication({
+      metadata: { name: 'argo-failed-sync', namespace: 'argocd', creationTimestamp: '2026-04-06T00:00:00Z' },
+      spec: {
+        project: 'default',
+        source: { repoURL: 'https://github.com/org/repo', path: 'apps/b' },
+        destination: { server: 'https://kubernetes.default.svc', namespace: 'prod' },
+      },
+      status: {
+        sync: { status: 'Synced' },
+        health: { status: 'Healthy' },
+      },
+    })
+    argoUnknown.sync = 'Failed'
+
+    const sveltosWarning = sveltosOverviewToGitOpsRow({
+      ...canaryConfig,
+      name: 'aaa-dryrun-would-conflict',
+      syncMode: 'DryRun',
+      delivery: {
+        scope: 'all',
+        bucket: 'warning',
+        state: 'wouldConflict',
+        urgency: 'warning',
+        badgeLabel: 'Would conflict',
+        badgeSeverity: 'warning',
+        breakdown: 'Dry run · 1 would conflict',
+        certainty: 'exact',
+        coverageStatus: 'complete',
+        counts: { total: 1, wouldConflict: 1 },
+        warnings: ['would_conflict'],
+      },
+    })
+    const sveltosFailed = sveltosOverviewToGitOpsRow(canaryConfig)
+
+    // Summary counts: only Argo OutOfSync counts toward outOfSync; only multi-target failed counts toward failed.
+    const summary = summarizeGitOpsRows([argoManualDrift, argoUnknown, sveltosWarning, sveltosFailed])
+    expect(summary.outOfSync).toBe(1)
+    expect(summary.failed).toBe(1)
+
+    // Default urgency sort places Argo manual OutOfSync (rank 3) ahead of multi-target delivery warning (rank 4),
+    // even though the warning row's name sorts alphabetically first.
+    const html = renderToStaticMarkup(
+      <GitOpsTableView rows={[sveltosWarning, argoManualDrift]} counts={{}} onRowClick={() => {}} />,
+    )
+    expect(html.indexOf('argo-manual-drift')).toBeLessThan(html.indexOf('aaa-dryrun-would-conflict'))
   })
 })

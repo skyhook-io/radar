@@ -446,12 +446,12 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 			t.Fatalf("expected no summary for other namespace/uid, got %v", dOther.Targets[0].Summary)
 		}
 
-		// Same UID in another namespace must still not join a Profile's summaries from fleet.
+		// Same UID in another namespace must neither keep cross-namespace matches nor join fleet summaries.
 		wrongNS := base.DeepCopy()
 		wrongNS.SetNamespace("other")
 		dWrongNS := ReadDeliveryWithOptions(wrongNS, summaries, fleetRead, DeliveryOptions{})
-		if dWrongNS.Targets[0].Summary != nil || len(dWrongNS.Cleanup) != 0 {
-			t.Fatalf("cross-namespace Profile joined fleet summaries: targets=%+v cleanup=%+v", dWrongNS.Targets, dWrongNS.Cleanup)
+		if len(dWrongNS.Targets) != 0 || len(dWrongNS.Cleanup) != 0 {
+			t.Fatalf("cross-namespace Profile joined fleet targets/summaries: targets=%+v cleanup=%+v", dWrongNS.Targets, dWrongNS.Cleanup)
 		}
 
 		replaced := base.DeepCopy()
@@ -1510,7 +1510,7 @@ func TestDryRunPlanConflictsClassifyAsWouldConflict(t *testing.T) {
 		if len(ov.Profiles) != 1 || ov.Profiles[0].Delivery.State != StateWouldConflict || ov.Profiles[0].Delivery.Counts.WouldConflict != 2 {
 			t.Fatalf("overview guardrails-next = %+v, want wouldConflict (2)", ov.Profiles)
 		}
-		if len(ov.Registrations) == 0 || ov.Registrations[0].Counts == nil || ov.Registrations[0].Counts.WouldConflict != 1 {
+		if len(ov.Registrations) == 0 || ov.Registrations[0].Delivery == nil || ov.Registrations[0].Delivery.Counts.WouldConflict != 1 {
 			t.Fatalf("overview registration rollup = %+v, want wouldConflict=1", ov.Registrations)
 		}
 

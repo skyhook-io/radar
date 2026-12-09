@@ -1,7 +1,10 @@
 package sveltos
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -102,7 +105,6 @@ func runningExampleFixture() (
 	edgeRef := map[string]any{"apiVersion": testClusterAPIVersion, "kind": "SveltosCluster", "namespace": "fleet", "name": "edge-pull"}
 	stagingRef := map[string]any{"apiVersion": testClusterAPIVersion, "kind": "SveltosCluster", "namespace": "fleet", "name": "staging-onprem"}
 
-	// 1. ClusterProfile/guardrails-next (DryRun, would-conflict on prod-eks, clean on staging-onprem)
 	cpGuardrails := makeTestUnstructured(testConfigAPIVersion, "ClusterProfile", "", "guardrails-next",
 		nil,
 		map[string]any{
@@ -152,8 +154,6 @@ func runningExampleFixture() (
 	)
 	repGuardrailsProd.SetOwnerReferences(makeTestOwnerRef("ClusterProfile", "guardrails-next", "cp-dry-1"))
 
-	// 2. ClusterProfile/podinfo (ContinuousWithDriftDetection, maxUpdate: "1")
-	// failing on staging-onprem (halting rollout), waiting on edge-pull, delivered on prod-eks.
 	cpPodinfo := makeTestUnstructured(testConfigAPIVersion, "ClusterProfile", "", "podinfo",
 		nil,
 		map[string]any{
@@ -184,7 +184,6 @@ func runningExampleFixture() (
 		map[string]any{"repositoryURL": "https://stefanprodan.github.io/podinfo", "chartName": "podinfo/podinfo", "chartVersion": "6.7.0"},
 	}, "spec", "clusterProfileSpec", "helmCharts")
 
-	// 3. Profile/fleet/experimental-flags (paused with pending feature, targets staging-onprem)
 	profExp := makeTestUnstructured(testConfigAPIVersion, "Profile", "fleet", "experimental-flags",
 		nil,
 		map[string]any{
@@ -207,7 +206,6 @@ func runningExampleFixture() (
 		map[string]any{"featureID": "Resources", "reason": "Profile is paused"},
 	}, "status", "pendingFeatures")
 
-	// 4. ClusterProfile/cert-manager (Continuous, 2/2 delivered on prod-eks and staging-onprem)
 	cpCert := makeTestUnstructured(testConfigAPIVersion, "ClusterProfile", "", "cert-manager",
 		nil,
 		map[string]any{
@@ -272,7 +270,6 @@ func makeSummary(ns, name, ownerKind, ownerName, ownerUID, clusterKind, clusterN
 func TestRunningExampleScopedOverviewAndProfileContext(t *testing.T) {
 	cps, profs, sums, reps, scs := runningExampleFixture()
 
-	// Unscoped overview
 	unscoped, err := BuildOverview(OverviewInput{
 		Context:              "cl_mgmt_us",
 		Installed:            true,
@@ -316,7 +313,6 @@ func TestRunningExampleScopedOverviewAndProfileContext(t *testing.T) {
 		t.Fatalf("unscoped cert-manager delivery = %+v", byName["cert-manager"].Delivery)
 	}
 
-	// Scoped overview for prod-eks
 	prodKey := ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "prod-eks"}.Key()
 	scoped, err := BuildOverview(OverviewInput{
 		Context:             "cl_mgmt_us",
@@ -373,7 +369,7 @@ func TestRunningExampleScopedOverviewAndProfileContext(t *testing.T) {
 	}
 }
 
-func TestScopedProfileContextRBACDoesNotLeakHiddenNamespaces(t *testing.T) {
+func TestScopedProfileContextWithholdsHiddenAndUnreadableRegistrations(t *testing.T) {
 	prodRef := map[string]any{"apiVersion": testClusterAPIVersion, "kind": "SveltosCluster", "namespace": "visible-ns", "name": "prod-eks"}
 	secretRef := map[string]any{"apiVersion": testClusterAPIVersion, "kind": "SveltosCluster", "namespace": "secret-ns", "name": "secret-spoke"}
 	edgeRef := map[string]any{"apiVersion": testClusterAPIVersion, "kind": "SveltosCluster", "namespace": "visible-ns", "name": "edge-pull"}
@@ -395,48 +391,72 @@ func TestScopedProfileContextRBACDoesNotLeakHiddenNamespaces(t *testing.T) {
 	sumSecret := makeSummary("secret-ns", "podinfo-sveltos-secret-spoke", "ClusterProfile", "podinfo", "cp-rbac-1", "SveltosCluster", "secret-spoke", "Continuous",
 		[]any{map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "secret-failure-details"}},
 	)
+	scProd := makeTestUnstructured(testClusterAPIVersion, "SveltosCluster", "visible-ns", "prod-eks", nil, nil, map[string]any{"ready": true, "connectionStatus": "Healthy"})
+	scEdge := makeTestUnstructured(testClusterAPIVersion, "SveltosCluster", "visible-ns", "edge-pull", nil, nil, map[string]any{"ready": true, "connectionStatus": "Healthy"})
 
 	prodKey := ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "visible-ns", Name: "prod-eks"}.Key()
 	edgeKey := ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "visible-ns", Name: "edge-pull"}.Key()
 
+	// Case 1: caller can only see visible-ns (secret-ns is hidden).
 	scoped, err := BuildOverview(OverviewInput{
-		Context:             "mgmt",
-		Installed:           true,
-		IncludeProfiles:     true,
-		FilterTargets:       map[TargetKey]bool{prodKey: true, edgeKey: true},
-		ClusterProfiles:     []*unstructured.Unstructured{cp},
-		Summaries:           []*unstructured.Unstructured{sumProd, sumSecret},
-		ClusterProfilesRead: testCompleteScope(),
-		ProfilesRead:        testCompleteScope(),
-		SummariesRead:       testNamespaceScope("visible-ns"),
+		Context:                "mgmt",
+		Installed:              true,
+		IncludeProfiles:        true,
+		FilterTargets:          map[TargetKey]bool{prodKey: true, edgeKey: true},
+		ClusterProfiles:        []*unstructured.Unstructured{cp},
+		Summaries:              []*unstructured.Unstructured{sumProd},
+		SveltosClusters:        []*unstructured.Unstructured{scProd, scEdge},
+		ClusterProfilesRead:    testCompleteScope(),
+		ProfilesRead:           testCompleteScope(),
+		SummariesRead:          testNamespaceScope("visible-ns"),
+		TargetNamespaceAllowed: func(ns string) bool { return ns == "visible-ns" },
 	})
 	if err != nil {
-		t.Fatalf("BuildOverview(rbac): %v", err)
+		t.Fatalf("BuildOverview(hidden): %v", err)
 	}
 	if len(scoped.Profiles) != 1 {
 		t.Fatalf("scoped profiles = %d, want 1", len(scoped.Profiles))
 	}
+	wire, _ := json.Marshal(scoped)
+	if strings.Contains(string(wire), "secret-ns") || strings.Contains(string(wire), "secret-spoke") {
+		t.Fatalf("overview leaked hidden target into response: %s", wire)
+	}
 	pc := scoped.Profiles[0].ProfileContext
-	if pc == nil {
-		t.Fatal("expected profileContext when waiting target is affected by hidden namespace")
+	if pc == nil || !pc.Partial || pc.TotalTargets != 2 {
+		t.Fatalf("profileContext = %+v, want partial=true totalTargets=2", pc)
 	}
-	if !pc.Partial {
-		t.Fatalf("profileContext.Partial = false, want true when hidden namespace exists: %+v", pc)
+
+	// Case 2: caller can list summaries in both namespaces, but has registration
+	// visibility only in visible-ns (denied registrations in secret-ns).
+	splitRegs, err := BuildOverview(OverviewInput{
+		Context:                    "mgmt",
+		Installed:                  true,
+		IncludeProfiles:            true,
+		FilterTargets:              map[TargetKey]bool{prodKey: true, edgeKey: true},
+		ClusterProfiles:            []*unstructured.Unstructured{cp},
+		Summaries:                  []*unstructured.Unstructured{sumProd, sumSecret},
+		SveltosClusters:            []*unstructured.Unstructured{scProd, scEdge},
+		ClusterProfilesRead:        testCompleteScope(),
+		ProfilesRead:               testCompleteScope(),
+		SummariesRead:              testNamespaceScope("visible-ns", "secret-ns"),
+		RolloutSveltosClustersRead: testNamespaceScope("visible-ns"),
+	})
+	if err != nil {
+		t.Fatalf("BuildOverview(splitRegs): %v", err)
 	}
-	for _, ref := range pc.RolloutHaltedBy {
-		if ref.Namespace == "secret-ns" || ref.Name == "secret-spoke" {
-			t.Fatalf("profileContext leaked hidden namespace ref: %+v", ref)
-		}
+	wireSplit, _ := json.Marshal(splitRegs)
+	if strings.Contains(string(wireSplit), "secret-spoke") {
+		t.Fatalf("profileContext leaked registration ref from namespace without registration visibility: %s", wireSplit)
 	}
-	if pc.TotalTargets != 2 {
-		t.Fatalf("profileContext.TotalTargets = %d, want 2 (only visible-ns targets counted)", pc.TotalTargets)
+	pcSplit := splitRegs.Profiles[0].ProfileContext
+	if pcSplit == nil || !pcSplit.Partial || len(pcSplit.RolloutHaltedBy) != 0 {
+		t.Fatalf("splitRegs profileContext = %+v, want partial=true and empty RolloutHaltedBy", pcSplit)
 	}
 }
 
 func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 	cps, profs, sums, _, scs := runningExampleFixture()
 
-	// Add an unmatched cleanup ClusterSummary on prod-eks and an unmatched DryRun removal preview on edge-pull.
 	cleanupSum := makeSummary("fleet", "cert-manager-sveltos-edge-pull", "ClusterProfile", "cert-manager", "cp-cm-1", "SveltosCluster", "edge-pull", "Continuous",
 		[]any{map[string]any{"featureID": "Resources", "status": "Removing"}},
 	)
@@ -446,13 +466,11 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 	)
 	sumsAll := append(append([]*unstructured.Unstructured(nil), sums...), cleanupSum, removalSum)
 
-	key := []byte("test-cursor-hmac-key")
 	baseIn := JoinInventoryInput{
 		Context:             "cl_mgmt_us",
 		SessionGen:          "g42",
 		AuthDigest:          "auth-a",
 		AuthExpiresAt:       "2026-12-09T03:00:00Z",
-		CursorKey:           key,
 		ClusterProfiles:     cps,
 		Profiles:            profs,
 		Summaries:           sumsAll,
@@ -461,7 +479,7 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 		ProfilesRead:        testCompleteScope(),
 		SummariesRead:       testCompleteScope(),
 		SveltosClustersRead: testCompleteScope(),
-		CAPIClustersRead:    testNamespaceScope(), // unreadable => unverified for CAPI targets
+		CAPIClustersRead:    testNamespaceScope(),
 		MembershipKinds:     []JoinMembership{JoinMembershipActive, JoinMembershipCleanup, JoinMembershipRemovalPreview},
 		Limit:               3,
 	}
@@ -477,7 +495,21 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 		t.Fatalf("page1 paging = len=%d hasMore=%v next=%q rev=%q", len(page1.Relations), page1.HasMore, page1.NextCursor, page1.OrderRevision)
 	}
 
-	// Drain remaining pages and verify all memberships (active, cleanup, removal_preview) + verified coverage.
+	// Cursor from another route is rejected as ErrInvalidCursor.
+	wrongRoute := EncodePageCursor(PageCursor{
+		Route:      CursorRouteOverviewProfiles,
+		SessionGen: "g42",
+		AuthDigest: "auth-a",
+		Revision:   page1.OrderRevision,
+		NextIndex:  1,
+	})
+	badRouteIn := baseIn
+	badRouteIn.Cursor = wrongRoute
+	if _, err := BuildJoinInventory(badRouteIn); !errors.Is(err, ErrInvalidCursor) {
+		t.Fatalf("wrong route cursor err = %v, want ErrInvalidCursor", err)
+	}
+
+	// Drain remaining pages and verify all memberships + verified coverage.
 	allRels := append([]JoinRelation(nil), page1.Relations...)
 	cursor := page1.NextCursor
 	for cursor != "" {
@@ -511,13 +543,16 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 		t.Fatalf("memberships = active:%d cleanup:%d removal_preview:%d, want 8/1/1", seenActive, seenCleanup, seenRemoval)
 	}
 
-	// Unverified coverage when summary namespace is not readable.
+	// Unverified coverage when summary namespace is not readable changes orderRevision.
 	unverifiedIn := baseIn
 	unverifiedIn.SummariesRead = testNamespaceScope("other-ns")
 	unverifiedIn.Limit = 20
 	unverifiedPage, err := BuildJoinInventory(unverifiedIn)
 	if err != nil {
 		t.Fatalf("BuildJoinInventory(unverified): %v", err)
+	}
+	if unverifiedPage.OrderRevision == page1.OrderRevision {
+		t.Fatal("orderRevision must change when relation coverage transitions from verified to unverified")
 	}
 	for _, r := range unverifiedPage.Relations {
 		if r.Coverage.Status != JoinCoverageUnverified {
@@ -581,7 +616,153 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 	}
 }
 
-func TestProfileDetailCursorResetSelectedTargetMembershipsAndInlineCaps(t *testing.T) {
+func TestJoinAndDetailHonorRecordedUIDAndConcurrentCleanup(t *testing.T) {
+	// Recreated registration: profile status still records uid-A, live cluster has uid-B.
+	refA := map[string]any{
+		"apiVersion": testClusterAPIVersion,
+		"kind":       "SveltosCluster",
+		"namespace":  "fleet",
+		"name":       "spoke-recreated",
+		"uid":        "uid-A",
+	}
+	cp := makeTestUnstructured(testConfigAPIVersion, "ClusterProfile", "", "recreate-cp",
+		nil,
+		map[string]any{"syncMode": "Continuous"},
+		map[string]any{"matchingClusters": []any{refA}},
+	)
+	cp.SetUID("cp-rec-1")
+
+	liveB := makeTestUnstructured(testClusterAPIVersion, "SveltosCluster", "fleet", "spoke-recreated",
+		nil, nil, map[string]any{"ready": true, "connectionStatus": "Healthy"},
+	)
+	liveB.SetUID("uid-B")
+
+	// Also attach a deleting ClusterSummary for the same target (re-matched while cleaning up).
+	deletingSum := makeSummary("fleet", "recreate-cp-sveltos-spoke-recreated", "ClusterProfile", "recreate-cp", "cp-rec-1", "SveltosCluster", "spoke-recreated", "Continuous",
+		[]any{map[string]any{"featureID": "Resources", "status": "Removing"}},
+	)
+	deletingSum.SetUID("sum-del-1")
+	deletingSum.SetDeletionTimestamp(testNowTime())
+
+	inv, err := BuildJoinInventory(JoinInventoryInput{
+		Context:             "mgmt",
+		SessionGen:          "g1",
+		AuthDigest:          "ad1",
+		ClusterProfiles:     []*unstructured.Unstructured{cp},
+		Summaries:           []*unstructured.Unstructured{deletingSum},
+		SveltosClusters:     []*unstructured.Unstructured{liveB},
+		ClusterProfilesRead: testCompleteScope(),
+		ProfilesRead:        testCompleteScope(),
+		SummariesRead:       testCompleteScope(),
+		SveltosClustersRead: testCompleteScope(),
+		MembershipKinds:     []JoinMembership{JoinMembershipActive, JoinMembershipCleanup},
+	})
+	if err != nil {
+		t.Fatalf("BuildJoinInventory: %v", err)
+	}
+	if len(inv.Relations) != 2 {
+		t.Fatalf("relations = %+v, want 2 (active + concurrent cleanup)", inv.Relations)
+	}
+	for _, rel := range inv.Relations {
+		if rel.RegistrationUID != "uid-A" {
+			t.Fatalf("relation %s stamped live UID %q instead of recorded uid-A", rel.Membership, rel.RegistrationUID)
+		}
+		if rel.Coverage.Status != JoinCoverageUnverified || rel.Coverage.Reason != "registration_uid_mismatch" {
+			t.Fatalf("relation %s coverage = %+v, want unverified/registration_uid_mismatch", rel.Membership, rel.Coverage)
+		}
+	}
+
+	selKey := ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-recreated"}.Key()
+	det, err := BuildProfileDetail(ProfileDetailInput{
+		Context:         "mgmt",
+		Profile:         cp,
+		Summaries:       []*unstructured.Unstructured{deletingSum},
+		SummariesRead:   testCompleteScope(),
+		SveltosClusters: []*unstructured.Unstructured{liveB},
+		SelectedTarget:  &selKey,
+	})
+	if err != nil {
+		t.Fatalf("BuildProfileDetail: %v", err)
+	}
+	if det.SelectedTarget == nil || det.SelectedTarget.Membership != MembershipActive {
+		t.Fatalf("selectedTarget = %+v, want active", det.SelectedTarget)
+	}
+	if det.SelectedTarget.Ref.UID != "uid-A" || !det.SelectedTarget.StaleRegistration {
+		t.Fatalf("selectedTarget UID/stale = uid=%q stale=%v, want uid-A / true", det.SelectedTarget.Ref.UID, det.SelectedTarget.StaleRegistration)
+	}
+	if det.SelectedTarget.Target == nil || det.SelectedTarget.Cleanup == nil {
+		t.Fatalf("selectedTarget must retain both active Target and concurrent Cleanup evidence: %+v", det.SelectedTarget)
+	}
+}
+
+func TestOverviewContiguousRegistrationPrefixAndOversizedRow(t *testing.T) {
+	// Mixed-size registrations: large row A followed by small rows B, C.
+	// Packing must never skip A to pack B and advance by 1 (which would lose A and repeat B).
+	largeA := makeTestUnstructured(testClusterAPIVersion, "SveltosCluster", "fleet", "a-large",
+		map[string]any{"note": strings.Repeat("x", 900)},
+		nil,
+		map[string]any{"ready": true, "connectionStatus": "Healthy"},
+	)
+	smallB := makeTestUnstructured(testClusterAPIVersion, "SveltosCluster", "fleet", "b-small",
+		nil, nil, map[string]any{"ready": true, "connectionStatus": "Healthy"},
+	)
+	smallC := makeTestUnstructured(testClusterAPIVersion, "SveltosCluster", "fleet", "c-small",
+		nil, nil, map[string]any{"ready": true, "connectionStatus": "Healthy"},
+	)
+	cp := makeTestUnstructured(testConfigAPIVersion, "ClusterProfile", "", "p1", nil, map[string]any{"syncMode": "Continuous"}, nil)
+	cp.SetUID("cp-1")
+
+	// Measure base + largeA to pick a budget where largeA fits on page 1,
+	// forcing B and C onto page 2, and drain both pages without skipping/repeating.
+	in := OverviewInput{
+		Context:              "mgmt",
+		SessionGen:           "g1",
+		AuthDigest:           "ad1",
+		Installed:            true,
+		IncludeProfiles:      true,
+		IncludeRegistrations: true,
+		ClusterProfiles:      []*unstructured.Unstructured{cp},
+		SveltosClusters:      []*unstructured.Unstructured{largeA, smallB, smallC},
+		ClusterProfilesRead:  testCompleteScope(),
+		ProfilesRead:         testCompleteScope(),
+		SummariesRead:        testCompleteScope(),
+		SveltosClustersRead:  testCompleteScope(),
+		ByteBudget:           4200,
+	}
+	var drained []string
+	cur := ""
+	for range 5 {
+		pageIn := in
+		pageIn.RegistrationsCursor = cur
+		ov, err := BuildOverview(pageIn)
+		if err != nil {
+			t.Fatalf("BuildOverview(cur=%q): %v", cur, err)
+		}
+		for _, r := range ov.Registrations {
+			drained = append(drained, r.Ref.Name)
+		}
+		if ov.RegistrationsPage == nil || !ov.RegistrationsPage.HasMore {
+			break
+		}
+		if len(ov.Registrations) == 0 {
+			t.Fatal("non-terminal page returned 0 registrations")
+		}
+		cur = ov.RegistrationsPage.NextCursor
+	}
+	want := []string{"a-large", "b-small", "c-small"}
+	if fmt.Sprint(drained) != fmt.Sprint(want) {
+		t.Fatalf("drained registrations = %v, want %v", drained, want)
+	}
+
+	// When the first row itself exceeds the budget, BuildOverview fails explicitly with ErrDetailTooLarge.
+	tinyIn := in
+	tinyIn.ByteBudget = 900
+	if _, err := BuildOverview(tinyIn); !errors.Is(err, ErrDetailTooLarge) {
+		t.Fatalf("oversized first registration err = %v, want ErrDetailTooLarge", err)
+	}
+}
+
+func TestProfileDetailCursorResetSelectedTargetMembershipsAndContinuation(t *testing.T) {
 	mkRef := func(name string) map[string]any {
 		return map[string]any{"apiVersion": testClusterAPIVersion, "kind": "SveltosCluster", "namespace": "fleet", "name": name}
 	}
@@ -607,8 +788,6 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndInlineCaps(t *testi
 	cleanupSum.SetDeletionTimestamp(testNowTime())
 	sums = append(sums, cleanupSum)
 
-	key := []byte("profile-cursor-key")
-
 	// 1. Cursor paging + pageReset on authDigest change
 	p1, err := BuildProfileDetail(ProfileDetailInput{
 		Context:       "mgmt",
@@ -617,7 +796,6 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndInlineCaps(t *testi
 		SummariesRead: testCompleteScope(),
 		Limit:         2,
 		AuthDigest:    "auth-1",
-		CursorKey:     key,
 	})
 	if err != nil {
 		t.Fatalf("BuildProfileDetail(p1): %v", err)
@@ -634,7 +812,6 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndInlineCaps(t *testi
 		Limit:         2,
 		Cursor:        p1.Targets.NextCursor,
 		AuthDigest:    "auth-1",
-		CursorKey:     key,
 	})
 	if err != nil {
 		t.Fatalf("BuildProfileDetail(p2): %v", err)
@@ -651,7 +828,6 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndInlineCaps(t *testi
 		Limit:         2,
 		Cursor:        p1.Targets.NextCursor,
 		AuthDigest:    "auth-2",
-		CursorKey:     key,
 	})
 	if err != nil {
 		t.Fatalf("BuildProfileDetail(pReset): %v", err)
@@ -660,11 +836,12 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndInlineCaps(t *testi
 		t.Fatalf("pReset targets = %+v, want pageReset=true len=2", pReset.Targets)
 	}
 
-	// 2. All 5 selectedTarget memberships
+	// 2. All 5 selectedTarget memberships + hidden namespace indistinguishable from unknown key.
 	cases := []struct {
 		name           string
 		target         TargetKey
 		summariesRead  ScopeRead
+		targetAllowed  func(string) bool
 		wantMembership TargetMembership
 	}{
 		{
@@ -692,22 +869,31 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndInlineCaps(t *testi
 			wantMembership: MembershipNotTargeted,
 		},
 		{
-			name:           "unverified",
-			target:         ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "denied-ns", Name: "hidden-cluster"}.Key(),
+			name:           "unverified_visible_ns",
+			target:         ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "visible-unread", Name: "c-unread"}.Key(),
 			summariesRead:  testNamespaceScope("fleet"),
+			targetAllowed:  func(ns string) bool { return ns == "fleet" || ns == "visible-unread" },
 			wantMembership: MembershipUnverified,
+		},
+		{
+			name:           "hidden_ns_indistinguishable_from_unknown",
+			target:         ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-1"}.Key(),
+			summariesRead:  testNamespaceScope("other"),
+			targetAllowed:  func(ns string) bool { return ns == "other" },
+			wantMembership: MembershipNotTargeted,
 		},
 	}
 	for _, tc := range cases {
 		t.Run("selectedTarget_"+tc.name, func(t *testing.T) {
 			tk := tc.target
 			det, err := BuildProfileDetail(ProfileDetailInput{
-				Context:        "mgmt",
-				Profile:        cp,
-				Summaries:      sums,
-				SummariesRead:  tc.summariesRead,
-				Limit:          1,
-				SelectedTarget: &tk,
+				Context:                "mgmt",
+				Profile:                cp,
+				Summaries:              sums,
+				SummariesRead:          tc.summariesRead,
+				TargetNamespaceAllowed: tc.targetAllowed,
+				Limit:                  1,
+				SelectedTarget:         &tk,
 			})
 			if err != nil {
 				t.Fatalf("BuildProfileDetail(%s): %v", tc.name, err)
@@ -727,41 +913,74 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndInlineCaps(t *testi
 		})
 	}
 
-	// 3. Inline cap (200) on cleanup[] + cleanupCursor paging
-	cpMany := makeTestUnstructured(testConfigAPIVersion, "ClusterProfile", "", "many-cleanup", nil, map[string]any{"syncMode": "Continuous"}, nil)
+	// 3. Cleanup and removal preview continuation with explicit reset signals.
+	cpMany := makeTestUnstructured(testConfigAPIVersion, "ClusterProfile", "", "many-preview-cleanup", nil, map[string]any{"syncMode": "DryRun"}, nil)
 	cpMany.SetUID("uid-many")
-	manyCleanup := make([]*unstructured.Unstructured, 0, 205)
-	for i := 0; i < 205; i++ {
-		s := makeSummary("fleet", fmt.Sprintf("many-cleanup-sveltos-c-%03d", i), "ClusterProfile", "many-cleanup", "uid-many", "SveltosCluster", fmt.Sprintf("c-%03d", i), "Continuous",
+	manySums := make([]*unstructured.Unstructured, 0, 270)
+	for i := range 205 {
+		s := makeSummary("fleet", fmt.Sprintf("many-cleanup-sveltos-c-%03d", i), "ClusterProfile", "many-preview-cleanup", "uid-many", "SveltosCluster", fmt.Sprintf("c-%03d", i), "Continuous",
 			[]any{map[string]any{"featureID": "Resources", "status": "Removing"}})
+		s.SetUID(types.UID(fmt.Sprintf("sum-c-%03d", i)))
 		s.SetDeletionTimestamp(testNowTime())
-		manyCleanup = append(manyCleanup, s)
+		manySums = append(manySums, s)
 	}
+	for i := range 60 {
+		s := makeSummary("fleet", fmt.Sprintf("many-preview-sveltos-r-%03d", i), "ClusterProfile", "many-preview-cleanup", "uid-many", "SveltosCluster", fmt.Sprintf("r-%03d", i), "DryRun",
+			[]any{map[string]any{"featureID": "Resources", "status": "Provisioned"}})
+		s.SetUID(types.UID(fmt.Sprintf("sum-r-%03d", i)))
+		manySums = append(manySums, s)
+	}
+
 	capPage1, err := BuildProfileDetail(ProfileDetailInput{
-		Context:       "mgmt",
-		Profile:       cpMany,
-		Summaries:     manyCleanup,
-		SummariesRead: testCompleteScope(),
-		CursorKey:     key,
+		Context:              "mgmt",
+		Profile:              cpMany,
+		Summaries:            manySums,
+		SummariesRead:        testCompleteScope(),
+		RemovalPreviewsLimit: 50,
 	})
 	if err != nil {
 		t.Fatalf("BuildProfileDetail(capPage1): %v", err)
 	}
-	if len(capPage1.Cleanup) != MaxTargetsLimit || !capPage1.CleanupTruncated || capPage1.CleanupTotal != 205 || capPage1.CleanupCursor == "" {
-		t.Fatalf("cleanup cap page1 = len=%d total=%d trunc=%v next=%q", len(capPage1.Cleanup), capPage1.CleanupTotal, capPage1.CleanupTruncated, capPage1.CleanupCursor)
+	if len(capPage1.Cleanup) != MaxInlineCleanupRecords || !capPage1.CleanupTruncated || capPage1.CleanupTotal != 205 || capPage1.CleanupCursor == "" || capPage1.CleanupPageReset {
+		t.Fatalf("cleanup cap page1 = len=%d total=%d trunc=%v next=%q reset=%v", len(capPage1.Cleanup), capPage1.CleanupTotal, capPage1.CleanupTruncated, capPage1.CleanupCursor, capPage1.CleanupPageReset)
 	}
+	if len(capPage1.RemovalPreviews) != 50 || !capPage1.RemovalPreviewsTruncated || capPage1.RemovalPreviewsTotal != 60 || capPage1.RemovalPreviewsCursor == "" || capPage1.RemovalPreviewsPageReset {
+		t.Fatalf("removal previews page1 = len=%d total=%d trunc=%v next=%q reset=%v", len(capPage1.RemovalPreviews), capPage1.RemovalPreviewsTotal, capPage1.RemovalPreviewsTruncated, capPage1.RemovalPreviewsCursor, capPage1.RemovalPreviewsPageReset)
+	}
+
 	capPage2, err := BuildProfileDetail(ProfileDetailInput{
-		Context:       "mgmt",
-		Profile:       cpMany,
-		Summaries:     manyCleanup,
-		SummariesRead: testCompleteScope(),
-		CleanupCursor: capPage1.CleanupCursor,
-		CursorKey:     key,
+		Context:               "mgmt",
+		Profile:               cpMany,
+		Summaries:             manySums,
+		SummariesRead:         testCompleteScope(),
+		CleanupCursor:         capPage1.CleanupCursor,
+		RemovalPreviewsCursor: capPage1.RemovalPreviewsCursor,
+		RemovalPreviewsLimit:  50,
 	})
 	if err != nil {
 		t.Fatalf("BuildProfileDetail(capPage2): %v", err)
 	}
-	if len(capPage2.Cleanup) != 5 || capPage2.CleanupTruncated || capPage2.CleanupCursor != "" {
-		t.Fatalf("cleanup cap page2 = len=%d trunc=%v next=%q", len(capPage2.Cleanup), capPage2.CleanupTruncated, capPage2.CleanupCursor)
+	if len(capPage2.Cleanup) != 5 || capPage2.CleanupTruncated || capPage2.CleanupCursor != "" || capPage2.CleanupPageReset {
+		t.Fatalf("cleanup cap page2 = len=%d trunc=%v next=%q reset=%v", len(capPage2.Cleanup), capPage2.CleanupTruncated, capPage2.CleanupCursor, capPage2.CleanupPageReset)
+	}
+	if len(capPage2.RemovalPreviews) != 10 || capPage2.RemovalPreviewsTruncated || capPage2.RemovalPreviewsCursor != "" || capPage2.RemovalPreviewsPageReset {
+		t.Fatalf("removal previews page2 = len=%d trunc=%v next=%q reset=%v", len(capPage2.RemovalPreviews), capPage2.RemovalPreviewsTruncated, capPage2.RemovalPreviewsCursor, capPage2.RemovalPreviewsPageReset)
+	}
+
+	// Changing cleanup/removal ordering triggers explicit CleanupPageReset / RemovalPreviewsPageReset.
+	resetPage, err := BuildProfileDetail(ProfileDetailInput{
+		Context:               "mgmt",
+		Profile:               cpMany,
+		Summaries:             manySums[1 : len(manySums)-1],
+		SummariesRead:         testCompleteScope(),
+		CleanupCursor:         capPage1.CleanupCursor,
+		RemovalPreviewsCursor: capPage1.RemovalPreviewsCursor,
+		RemovalPreviewsLimit:  50,
+	})
+	if err != nil {
+		t.Fatalf("BuildProfileDetail(resetPage): %v", err)
+	}
+	if !resetPage.CleanupPageReset || !resetPage.RemovalPreviewsPageReset {
+		t.Fatalf("expected explicit reset signals when ordering changes: cleanupReset=%v removalReset=%v", resetPage.CleanupPageReset, resetPage.RemovalPreviewsPageReset)
 	}
 }

@@ -266,13 +266,16 @@ func summaryHasDeploymentEvidence(summary *unstructured.Unstructured) bool {
 // BuildProfileDeliveryRollup computes the single Go-derived DeliveryRollup for
 // a profile (unscoped when filterTargets is empty, or scoped to filterTargets).
 // Returns (rollup, profileContext, matched). When filterTargets is non-empty
-// and the profile has no matched targets, cleanup records, or uncovered filter
-// target namespaces, matched is false.
+// and the profile has no matched targets, cleanup records, or uncovered visible
+// filter target namespaces, matched is false.
 func BuildProfileDeliveryRollup(
 	profile *unstructured.Unstructured,
 	d Delivery,
 	filterTargets map[TargetKey]bool,
 	summariesRead ScopeRead,
+	targetAllowed func(ns string) bool,
+	rolloutSCRead ScopeRead,
+	rolloutCAPIRead ScopeRead,
 ) (DeliveryRollup, *ProfileContext, bool) {
 	dryRun := d.SyncMode == "DryRun"
 	scoped := len(filterTargets) > 0
@@ -285,9 +288,14 @@ func BuildProfileDeliveryRollup(
 	if scoped {
 		normAllowed = make(map[TargetKey]bool, len(filterTargets))
 		for k, ok := range filterTargets {
-			if ok {
-				normAllowed[normalizeTargetKey(k)] = true
+			if !ok {
+				continue
 			}
+			nk := normalizeTargetKey(k)
+			if targetAllowed != nil && !targetAllowed(nk.Namespace) {
+				continue
+			}
+			normAllowed[nk] = true
 		}
 		if len(normAllowed) == 0 {
 			return DeliveryRollup{}, nil, false
@@ -351,7 +359,7 @@ func BuildProfileDeliveryRollup(
 
 	var profileCtx *ProfileContext
 	if scoped {
-		profileCtx = buildScopedProfileContext(d, activeTargets, normAllowed, summariesRead)
+		profileCtx = buildScopedProfileContext(d, activeTargets, normAllowed, summariesRead, targetAllowed, rolloutSCRead, rolloutCAPIRead)
 	}
 
 	return rollup, profileCtx, true
@@ -362,11 +370,10 @@ func buildScopedProfileContext(
 	scopedTargets []TargetDelivery,
 	normAllowed map[TargetKey]bool,
 	summariesRead ScopeRead,
+	targetAllowed func(ns string) bool,
+	rolloutSCRead ScopeRead,
+	rolloutCAPIRead ScopeRead,
 ) *ProfileContext {
-	hasOutOfScope := len(d.Targets) > len(scopedTargets)
-	if !hasOutOfScope {
-		return nil
-	}
 	scopedHasWaiting := false
 	scopedHasRolloutUnverified := false
 	for _, td := range scopedTargets {
@@ -377,24 +384,34 @@ func buildScopedProfileContext(
 			scopedHasRolloutUnverified = true
 		}
 	}
+	hasOutOfScope := len(d.Targets) > len(scopedTargets)
+	if !hasOutOfScope && !scopedHasRolloutUnverified {
+		return nil
+	}
 	fullRolloutHalted := len(d.RolloutHaltedBy) > 0
 	if !fullRolloutHalted && !scopedHasWaiting && !scopedHasRolloutUnverified {
 		return nil
 	}
 
-	// Strictly RBAC-filtered: only caller-authorized targets count toward
-	// rolloutHaltedBy, waitingTargets, and totalTargets. Hidden namespaces
-	// set partial=true with zero hidden names or counts.
+	// Strictly RBAC-filtered: only caller-authorized targets (namespace
+	// visibility + summary + registration visibility when checked) count
+	// toward rolloutHaltedBy, waitingTargets, and totalTargets. Hidden or
+	// unreadable scopes set partial=true with zero leaked names or counts.
 	var haltedVisible []ClusterRef
 	for _, ref := range d.RolloutHaltedBy {
-		if summariesRead.coversNamespace(ref.Namespace) {
+		if (targetAllowed == nil || targetAllowed(ref.Namespace)) &&
+			summariesRead.coversNamespace(ref.Namespace) &&
+			registrationScopeCovers(ref, rolloutSCRead, rolloutCAPIRead) {
 			haltedVisible = append(haltedVisible, ref)
 		}
 	}
 	var waitingVisible, totalVisible int
-	var ctxPartial bool
+	ctxPartial := scopedHasRolloutUnverified
 	for _, td := range d.Targets {
-		if !summariesRead.coversNamespace(td.Detail.Ref.Namespace) {
+		ref := td.Detail.Ref
+		if (targetAllowed != nil && !targetAllowed(ref.Namespace)) ||
+			!summariesRead.coversNamespace(ref.Namespace) ||
+			!registrationScopeCovers(ref, rolloutSCRead, rolloutCAPIRead) {
 			ctxPartial = true
 			continue
 		}
@@ -407,7 +424,8 @@ func buildScopedProfileContext(
 		ctxPartial = true
 	}
 
-	// Only emit when out-of-scope clusters actually explain the profile's rollout state.
+	// Only emit when out-of-scope clusters or an anonymous rollout gap actually
+	// explain the profile's rollout state.
 	haltedOutside := false
 	for _, ref := range haltedVisible {
 		if !normAllowed[normalizeTargetKey(ref.Key())] {

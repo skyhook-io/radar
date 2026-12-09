@@ -42,8 +42,11 @@ func TestPlanDeliveryEvidenceAndForCluster(t *testing.T) {
 		if plan.SummaryAllNamespaces {
 			t.Fatalf("SummaryAllNamespaces = true, want false")
 		}
-		if !slices.Equal(plan.SummaryNamespaces, []string{"canary", "production"}) {
-			t.Fatalf("SummaryNamespaces = %v, want [canary production]", plan.SummaryNamespaces)
+		if !slices.Equal(plan.SummaryNamespaces, []string{"production"}) {
+			t.Fatalf("SummaryNamespaces = %v, want [production]", plan.SummaryNamespaces)
+		}
+		if !slices.Equal(plan.ImplicitSummaryNamespaces, []string{"canary"}) {
+			t.Fatalf("ImplicitSummaryNamespaces = %v, want [canary]", plan.ImplicitSummaryNamespaces)
 		}
 		if !slices.Equal(plan.SveltosClusterNamespaces, []string{"production"}) {
 			t.Fatalf("SveltosClusterNamespaces = %v, want [production]", plan.SveltosClusterNamespaces)
@@ -59,8 +62,11 @@ func TestPlanDeliveryEvidenceAndForCluster(t *testing.T) {
 		if plan.SummaryAllNamespaces {
 			t.Fatalf("SummaryAllNamespaces = true, want false")
 		}
-		if !slices.Equal(plan.SummaryNamespaces, []string{"canary", "production"}) {
-			t.Fatalf("SummaryNamespaces = %v, want [canary production]", plan.SummaryNamespaces)
+		if !slices.Equal(plan.SummaryNamespaces, []string{"production"}) {
+			t.Fatalf("SummaryNamespaces = %v, want [production]", plan.SummaryNamespaces)
+		}
+		if !slices.Equal(plan.ImplicitSummaryNamespaces, []string{"canary"}) {
+			t.Fatalf("ImplicitSummaryNamespaces = %v, want [canary]", plan.ImplicitSummaryNamespaces)
 		}
 		if !slices.Equal(plan.DryRunReportNamespaces, []string{"production"}) {
 			t.Fatalf("DryRunReportNamespaces = %v, want [production]", plan.DryRunReportNamespaces)

@@ -285,7 +285,8 @@ type Query struct {
 }
 
 // Viewer gates the Pod and workload names a row carries beyond its own
-// object. Nil fields mean auth is off.
+// object, and field-level visibility for Sveltos ClusterReport message diffs.
+// Nil fields mean auth is off.
 type Viewer struct {
 	// CanReadPods gates Pod-derived names, stale-env evidence, and
 	// RunningCodeChanged rows.
@@ -293,6 +294,9 @@ type Viewer struct {
 	// CanReadConsumer gates each workload named in consumed_by and
 	// running_previous_value, checked as a change row of that kind.
 	CanReadConsumer func(issuesapi.RecentChange) bool
+	// CanReadSveltosReportMessages gates ClusterReport .message diff fields and
+	// message-only update events (requires exact ClusterReport read access).
+	CanReadSveltosReportMessages func(namespace string) bool
 }
 
 func (v Viewer) canReadPods(namespace string) bool {
@@ -300,6 +304,73 @@ func (v Viewer) canReadPods(namespace string) bool {
 		return true
 	}
 	return namespace != "" && v.CanReadPods(namespace)
+}
+
+func (v Viewer) canReadSveltosReportMessages(namespace string) bool {
+	if v.CanReadSveltosReportMessages == nil {
+		return true
+	}
+	return namespace != "" && v.CanReadSveltosReportMessages(namespace)
+}
+
+// FilterSveltosReportEventForViewer removes ClusterReport .message diff fields
+// and drops message-only ClusterReport update events when the caller lacks
+// exact ClusterReport read access in e.Namespace.
+func FilterSveltosReportEventForViewer(e timeline.TimelineEvent, canReadMessages func(namespace string) bool) (timeline.TimelineEvent, bool) {
+	if canReadMessages == nil {
+		return e, true
+	}
+	if e.Kind != "ClusterReport" || resourceid.GroupFromAPIVersion(e.APIVersion) != sveltos.ConfigGroup {
+		return e, true
+	}
+	if e.EventType != timeline.EventTypeUpdate || e.Diff == nil || len(e.Diff.Fields) == 0 {
+		return e, true
+	}
+	if canReadMessages(e.Namespace) {
+		return e, true
+	}
+	kept := make([]timeline.FieldChange, 0, len(e.Diff.Fields))
+	dropped := false
+	for _, f := range e.Diff.Fields {
+		if strings.HasSuffix(f.Path, ".message") {
+			dropped = true
+			continue
+		}
+		kept = append(kept, f)
+	}
+	if !dropped {
+		return e, true
+	}
+	if len(kept) == 0 {
+		return timeline.TimelineEvent{}, false
+	}
+	diffCopy := *e.Diff
+	diffCopy.Fields = kept
+	diffCopy.Summary = stripSveltosReportMessageSummary(diffCopy.Summary)
+	e.Diff = &diffCopy
+	return e, true
+}
+
+func stripSveltosReportMessageSummary(summary string) string {
+	if summary == "" {
+		return ""
+	}
+	clauses := strings.Split(summary, "; ")
+	keptClauses := make([]string, 0, len(clauses))
+	for _, clause := range clauses {
+		parts := strings.Split(clause, ", ")
+		keptParts := make([]string, 0, len(parts))
+		for _, part := range parts {
+			if strings.HasSuffix(strings.TrimSpace(part), " details changed") {
+				continue
+			}
+			keptParts = append(keptParts, part)
+		}
+		if len(keptParts) > 0 {
+			keptClauses = append(keptClauses, strings.Join(keptParts, ", "))
+		}
+	}
+	return strings.Join(keptClauses, "; ")
 }
 
 func (v Viewer) canNameConsumer(kind, group, namespace string) bool {
@@ -899,9 +970,28 @@ func rankedChanges(ctx context.Context, events []timeline.TimelineEvent, q Query
 	// A running-code row holds what Pods run (digests, and commits read with
 	// registry credentials): it needs get pods, not only a read of the workload.
 	podReads := map[string]bool{}
+	reportMsgReads := map[string]bool{}
+	canReadReportMessages := func(ns string) bool {
+		if q.Viewer.CanReadSveltosReportMessages == nil {
+			return true
+		}
+		allowed, checked := reportMsgReads[ns]
+		if !checked {
+			allowed = q.Viewer.canReadSveltosReportMessages(ns)
+			reportMsgReads[ns] = allowed
+		}
+		return allowed
+	}
 	for _, e := range events {
 		if q.Name != "" && e.Name != q.Name {
 			continue
+		}
+		if q.Viewer.CanReadSveltosReportMessages != nil {
+			var keep bool
+			e, keep = FilterSveltosReportEventForViewer(e, canReadReportMessages)
+			if !keep {
+				continue
+			}
 		}
 		if e.Reason == timeline.ReasonRunningCodeChanged {
 			if k8s.RunningCodeReconstructed(e) {

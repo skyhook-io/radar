@@ -18,6 +18,7 @@ import {
   sveltosClusterDeliverySegments,
   sveltosClusterKey,
   sveltosClusterProfilesTooltip,
+  sveltosRegistrationHasDeliveryProblem,
   type SveltosRegistrationOverview,
 } from './sveltos-display'
 
@@ -29,7 +30,7 @@ const isConnectionUnknown = (row: Pick<SveltosRegistrationOverview, 'registered'
 
 const filters = [
   { state: 'disconnected', matches: (row: SveltosRegistrationOverview) => Boolean(row.disconnected) },
-  { state: 'delivery', matches: (row: SveltosRegistrationOverview) => Boolean(row.hasDeliveryProblem) },
+  { state: 'delivery', matches: (row: SveltosRegistrationOverview) => sveltosRegistrationHasDeliveryProblem(row) },
   { state: 'ready', matches: (row: SveltosRegistrationOverview) => isConnected(row) },
   { state: 'unknown', matches: (row: SveltosRegistrationOverview) => isConnectionUnknown(row) },
   { state: 'paused', matches: (row: SveltosRegistrationOverview) => Boolean(row.paused) },
@@ -48,7 +49,7 @@ function summarizeSveltosClusters(
   const notConnected = rows.filter(row => Boolean(row.disconnected)).length
   const unknown = rows.filter(isConnectionUnknown).length
   const paused = rows.filter(row => Boolean(row.paused)).length
-  const deliveryProblems = rows.filter(row => Boolean(row.hasDeliveryProblem)).length
+  const deliveryProblems = rows.filter(row => sveltosRegistrationHasDeliveryProblem(row)).length
   const problemsIncomplete = Boolean(
     options?.deliveryIncomplete ||
     (options?.coverageStatus && options.coverageStatus !== 'complete') ||
@@ -248,13 +249,17 @@ function profileSortValue(row: SveltosRegistrationOverview): number {
 }
 
 function deliveryProblemScore(row: SveltosRegistrationOverview): [number, number, number] {
-  const c = row.counts
-  if (!c) {
-    return [row.hasDeliveryProblem ? 1 : 0, 0, row.hasDeliveryProblem ? 1 : 0]
+  const delivery = row.delivery
+  const hasProblem = sveltosRegistrationHasDeliveryProblem(row)
+  if (!delivery) {
+    return [0, 0, 0]
   }
-  const severe = (c.failed ?? 0) + (c.conflict ?? 0)
-  const problems = severe + (c.blocked ?? 0) + (c.wouldConflict ?? 0)
-  return [problems, severe, row.hasDeliveryProblem ? 1 : 0]
+  const c = delivery.counts
+  const severe = c.failed ?? 0
+  const warnings = c.wouldConflict ?? 0
+  const problems = severe + warnings
+  const bucketRank = delivery.bucket === 'failed' ? 2 : delivery.bucket === 'warning' ? 1 : 0
+  return [problems > 0 ? problems : (hasProblem ? 1 : 0), severe, bucketRank]
 }
 
 function workloadHealthRank(row: SveltosRegistrationOverview): number {
@@ -459,7 +464,7 @@ export function SveltosClusterTable({
                   : boundedCountLabel(profileCount, profilesCountIncomplete)
                 const profilesTip = sveltosClusterProfilesTooltip(row)
                 const deliverySegments = sveltosClusterDeliverySegments(row)
-                const fallbackDelivery = row.deliveryLabel || (profilesPartial ? 'Unknown' : '—')
+                const fallbackDelivery = row.delivery?.breakdown || row.delivery?.badgeLabel || (profilesPartial ? 'Unknown' : '—')
                 return (
                   <tr
                     key={rowKey(row)}

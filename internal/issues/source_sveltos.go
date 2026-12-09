@@ -345,8 +345,11 @@ func detectSveltosRolloutHaltedIssues(p Provider, profileGVR schema.GroupVersion
 
 		var summaries []*unstructured.Unstructured
 		var regs []*unstructured.Unstructured
-		coveredNS := make(map[string]bool, len(plan.SummaryNamespaces))
-		for _, ns := range plan.SummaryNamespaces {
+		summaryNS := make([]string, 0, len(plan.SummaryNamespaces)+len(plan.ImplicitSummaryNamespaces))
+		summaryNS = append(summaryNS, plan.SummaryNamespaces...)
+		summaryNS = append(summaryNS, plan.ImplicitSummaryNamespaces...)
+		coveredNS := make(map[string]bool, len(summaryNS))
+		for _, ns := range summaryNS {
 			r := summariesIn(ns)
 			if r.ok {
 				coveredNS[ns] = true

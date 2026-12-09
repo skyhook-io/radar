@@ -223,9 +223,9 @@ function ProfileGlanceStrip({
   }).filter(item => item.count > 0)
   const attentionTotal = attentionCounts.reduce((sum, item) => sum + item.count, 0)
   const attentionToneClass =
-    (stateCounts.failed ?? 0) > 0 || (stateCounts.conflict ?? 0) > 0
+    delivery.urgency === 'critical'
       ? SEVERITY_TEXT.error
-      : (stateCounts.blocked ?? 0) > 0 || (stateCounts.wouldConflict ?? 0) > 0
+      : delivery.urgency === 'warning'
         ? SEVERITY_TEXT.warning
         : 'text-theme-text-primary'
 
@@ -728,12 +728,20 @@ export function SveltosProfileDetail({
       targets={allTargets}
       targetsTotal={detail.targets.total}
       counts={detail.stateCounts}
-      cleanup={detail.cleanup}
+      cleanup={detailQuery.cleanupItems ?? detail.cleanup}
       cleanupTotal={detail.cleanupTotal}
       cleanupTruncated={detail.cleanupTruncated}
-      removalPreviews={detail.removalPreviews}
+      cleanupHasMore={detailQuery.cleanupHasMore}
+      cleanupPageReset={detailQuery.cleanupPageReset}
+      onLoadMoreCleanup={detailQuery.loadMoreCleanup}
+      loadingMoreCleanup={detailQuery.loadingMoreCleanup}
+      removalPreviews={detailQuery.removalPreviewItems ?? detail.removalPreviews}
       removalPreviewsTotal={detail.removalPreviewsTotal}
       removalPreviewsTruncated={detail.removalPreviewsTruncated}
+      removalPreviewsHasMore={detailQuery.removalPreviewsHasMore}
+      removalPreviewsPageReset={detailQuery.removalPreviewsPageReset}
+      onLoadMoreRemovalPreviews={detailQuery.loadMoreRemovalPreviews}
+      loadingMoreRemovalPreviews={detailQuery.loadingMoreRemovalPreviews}
       selectedTarget={detailQuery.isPlaceholderData ? undefined : selectedTargetEnvelope}
       targetsNotEvaluated={detail.targetsNotEvaluated}
       paused={detail.paused}

@@ -51,11 +51,19 @@ describe('sveltos-display', () => {
 
   it('builds problems-first semantic delivery segments and profile-count tooltips for clusters', () => {
     expect(sveltosClusterDeliverySegments({
-      counts: { total: 10, failed: 1, conflict: 1, blocked: 1, waiting: 1, dryRun: 2, delivered: 4 },
+      delivery: {
+        scope: 'all',
+        bucket: 'failed',
+        urgency: 'critical',
+        badgeLabel: 'Failed',
+        badgeSeverity: 'error',
+        certainty: 'exact',
+        coverageStatus: 'complete',
+        counts: { total: 10, failed: 2, wouldConflict: 1, waiting: 1, dryRun: 2, delivered: 4 },
+      },
     })).toEqual([
-      { state: 'failed', count: 1, text: '1 failed', severity: 'error' },
-      { state: 'conflict', count: 1, text: '1 in conflict', severity: 'error' },
-      { state: 'blocked', count: 1, text: '1 blocked', severity: 'warning' },
+      { state: 'failed', count: 2, text: '2 failed', severity: 'error' },
+      { state: 'wouldConflict', count: 1, text: '1 would conflict', severity: 'warning' },
       { state: 'waiting', count: 1, text: '1 waiting for rollout', severity: 'info' },
       { state: 'dry-run', count: 2, text: '2 dry run', severity: 'neutral' },
       { state: 'delivered', count: 4, text: '4 delivered', severity: 'success' },
@@ -63,7 +71,16 @@ describe('sveltos-display', () => {
 
     expect(sveltosClusterDeliverySegments({
       partial: true,
-      counts: { total: 3, failed: 2, unknown: 1 },
+      delivery: {
+        scope: 'all',
+        bucket: 'failed',
+        urgency: 'critical',
+        badgeLabel: 'Failed',
+        badgeSeverity: 'error',
+        certainty: 'lowerBound',
+        coverageStatus: 'partial',
+        counts: { total: 3, failed: 2, unread: 1 },
+      },
     })).toEqual([
       { state: 'failed', count: 2, text: '≥2 failed', severity: 'error' },
       { state: 'unknown', count: 1, text: '1 unknown', severity: 'neutral' },

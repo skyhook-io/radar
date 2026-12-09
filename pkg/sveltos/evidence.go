@@ -324,21 +324,6 @@ func indexConfigurations(configs []*unstructured.Unstructured) map[TargetKey]*un
 	return byTarget
 }
 
-// ReportIndex holds ClusterReports indexed by owning profile UID and target
-// cluster key, selecting one report deterministically when duplicates exist.
-type ReportIndex struct {
-	byOwner map[string]map[TargetKey]*unstructured.Unstructured
-}
-
-// IndexReports builds a ReportIndex over reports once so callers can evaluate
-// multiple ClusterSummaries without re-scanning the report list.
-func IndexReports(reports []*unstructured.Unstructured) *ReportIndex {
-	if len(reports) == 0 {
-		return &ReportIndex{}
-	}
-	return &ReportIndex{byOwner: indexReports(reports)}
-}
-
 func compareReportPreference(a, b *unstructured.Unstructured, canonicalName string) int {
 	aCanon := canonicalName != "" && a.GetName() == canonicalName
 	bCanon := canonicalName != "" && b.GetName() == canonicalName

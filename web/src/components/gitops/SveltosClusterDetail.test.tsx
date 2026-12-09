@@ -40,8 +40,6 @@ function makeClusterDetail({
         ref: { group: capiGroup, kind: 'Cluster', namespace: 'fleet', name },
         registered: false,
         profileCount: 1,
-        counts: { total: 1, delivered: 1 },
-        deliveryLabel: '1 delivered',
         delivery: {
           scope: 'selectedTargets',
           bucket: 'delivered',
@@ -86,8 +84,6 @@ function makeClusterDetail({
         kubernetesVersion: 'v1.37.1-eks-91f89a9',
         profileCount: 2,
         profilesPartial: denyProfiles,
-        counts: { total: 2, failed: 1, blocked: 1, attention: 1 },
-        deliveryLabel: denyProfiles ? '≥1 failed · ≥1 blocked' : '1 failed · 1 blocked',
         delivery: {
           scope: 'selectedTargets',
           bucket: 'failed',
@@ -100,7 +96,6 @@ function makeClusterDetail({
           coverageStatus: denyProfiles ? 'partial' : 'complete',
           counts: { total: 2, failed: 1, progressing: 1 },
         },
-        hasDeliveryProblem: true,
         partial: denyProfiles,
       },
       profiles: [
@@ -143,8 +138,6 @@ function makeClusterDetail({
       connectionStatus: 'Healthy',
       kubernetesVersion: 'v1.37.1-eks-91f89a9',
       profileCount: 3,
-      counts: { total: 3, failed: 2, conflict: 1, attention: 3 },
-      deliveryLabel: '2 failed · 1 in conflict',
       delivery: {
         scope: 'selectedTargets',
         bucket: 'failed',
@@ -157,7 +150,6 @@ function makeClusterDetail({
         coverageStatus: 'complete',
         counts: { total: 3, failed: 3 },
       },
-      hasDeliveryProblem: true,
     },
     profiles: [
       {
@@ -481,7 +473,6 @@ it('renders paused unevaluated profiles count instead of claiming no profiles ta
         profileCount: 0,
         profilesPartial: false,
         unevaluatedProfiles: 2,
-        deliveryLabel: "2 paused profiles' targets not evaluated",
       },
     },
   })
@@ -884,7 +875,7 @@ it('shows shared header breadcrumbs, worst delivery badge, Labels disclosure, Op
     const headerText = page.host.querySelector('header')?.textContent ?? ''
     expect(headerText).toContain('GitOps/Clusters/fleet/spoke-a')
     expect(headerText).toContain('Connected')
-    expect(headerText).toContain('2 failed')
+    expect(headerText).toContain('3 failed')
     expect(headerText).toContain('Sveltos · SveltosCluster')
     expect(headerText).toContain('Labels (3)')
 
@@ -937,7 +928,6 @@ it('shows shared header breadcrumbs, worst delivery badge, Labels disclosure, Op
         kubernetesVersion: 'v1.35.9',
         profileCount: 10,
         unevaluatedProfiles: 1,
-        counts: { total: 10, failed: 1, blocked: 1, waiting: 1, dryRun: 3, delivered: 4 },
         delivery: {
           scope: 'selectedTargets',
           bucket: 'failed',
@@ -950,7 +940,6 @@ it('shows shared header breadcrumbs, worst delivery badge, Labels disclosure, Op
           coverageStatus: 'partial',
           counts: { total: 10, delivered: 4, failed: 1, progressing: 1, waiting: 1, dryRun: 3 },
         },
-        hasDeliveryProblem: true,
       },
     },
   })

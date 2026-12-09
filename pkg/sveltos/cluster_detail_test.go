@@ -126,18 +126,18 @@ func TestBuildClusterRowsAndDetailLiveEKS(t *testing.T) {
 		if !r.Registered || r.Ready == nil || !*r.Ready || r.Disconnected || r.ConnectionStatus != "Healthy" {
 			t.Fatalf("%s connection = %+v", r.Ref.Name, r)
 		}
-		if r.ProfileCount == 0 || r.ProfilesPartial || !r.HasDeliveryProblem || r.Counts == nil {
+		if r.ProfileCount == 0 || r.ProfilesPartial || r.Delivery == nil || r.Delivery.Bucket != DeliveryBucketFailed {
 			t.Fatalf("%s rollup = %+v", r.Ref.Name, r)
 		}
 		if r.UnevaluatedProfiles != 1 {
 			t.Fatalf("%s unevaluatedProfiles = %d, want 1 (paused experimental-flags)", r.Ref.Name, r.UnevaluatedProfiles)
 		}
 	}
-	if !strings.HasPrefix(rows[0].DeliveryLabel, "2 failed · 1 in conflict") {
-		t.Fatalf("spoke-a deliveryLabel = %q", rows[0].DeliveryLabel)
+	if rows[0].Delivery.Counts.Failed != 3 {
+		t.Fatalf("spoke-a delivery counts = %+v, want 3 failed (2 failed + 1 conflict)", rows[0].Delivery.Counts)
 	}
-	if !strings.HasPrefix(rows[1].DeliveryLabel, "1 failed · 1 blocked") {
-		t.Fatalf("spoke-b deliveryLabel = %q", rows[1].DeliveryLabel)
+	if rows[1].Delivery.Counts.Failed != 1 || rows[1].Delivery.Counts.Progressing < 1 {
+		t.Fatalf("spoke-b delivery counts = %+v, want 1 failed + >=1 progressing (blocked)", rows[1].Delivery.Counts)
 	}
 
 	// BuildOverview with IncludeRegistrations matches BuildClusterRows verbatim.
@@ -158,7 +158,9 @@ func TestBuildClusterRowsAndDetailLiveEKS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ov.Registrations) != 2 || ov.Registrations[0].DeliveryLabel != rows[0].DeliveryLabel || ov.Registrations[1].DeliveryLabel != rows[1].DeliveryLabel {
+	if len(ov.Registrations) != 2 ||
+		ov.Registrations[0].Delivery == nil || ov.Registrations[0].Delivery.Breakdown != rows[0].Delivery.Breakdown ||
+		ov.Registrations[1].Delivery == nil || ov.Registrations[1].Delivery.Breakdown != rows[1].Delivery.Breakdown {
 		t.Fatalf("overview registrations diverged from BuildClusterRows: %+v vs %+v", ov.Registrations, rows)
 	}
 	// IncludeDestinations alone omits rollups.
@@ -173,7 +175,7 @@ func TestBuildClusterRowsAndDetailLiveEKS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ovDestOnly.Registrations[0].Counts != nil || ovDestOnly.Registrations[0].DeliveryLabel != "" || ovDestOnly.Registrations[0].ProfileCount != 0 {
+	if ovDestOnly.Registrations[0].Delivery != nil || ovDestOnly.Registrations[0].ProfileCount != 0 {
 		t.Fatalf("destinations-only overview should omit rollups: %+v", ovDestOnly.Registrations[0])
 	}
 
@@ -251,12 +253,12 @@ func TestBuildClusterRowsNamespaceBoundsAndAbsence(t *testing.T) {
 			ProfilesRead:        fleetOnly,
 			SummariesRead:       fleetOnly,
 		})
-		if len(rows) != 1 || rows[0].ProfileCount != 0 || !rows[0].ProfilesPartial || rows[0].DeliveryLabel != "Unknown" || !rows[0].Partial {
+		if len(rows) != 1 || rows[0].ProfileCount != 0 || !rows[0].ProfilesPartial || rows[0].Delivery == nil || rows[0].Delivery.Bucket != DeliveryBucketUnknown || !rows[0].Partial {
 			t.Fatalf("unread row = %+v", rows)
 		}
 	})
 
-	t.Run("unread namespace with one matching ClusterProfile reports 1 unknown without >= on unknown", func(t *testing.T) {
+	t.Run("unread namespace with one matching ClusterProfile reports unknown bucket and unread count", func(t *testing.T) {
 		unread := clusters[0].DeepCopy()
 		unread.SetNamespace("unread")
 		unread.SetName("unknown")
@@ -271,12 +273,12 @@ func TestBuildClusterRowsNamespaceBoundsAndAbsence(t *testing.T) {
 			ProfilesRead:        fleetOnly,
 			SummariesRead:       fleetOnly,
 		})
-		if len(rows) != 1 || rows[0].ProfileCount != 1 || !rows[0].ProfilesPartial || rows[0].DeliveryLabel != "1 unknown" {
+		if len(rows) != 1 || rows[0].ProfileCount != 1 || !rows[0].ProfilesPartial || rows[0].Delivery == nil || rows[0].Delivery.Bucket != DeliveryBucketUnknown || rows[0].Delivery.Counts.Total != 1 {
 			t.Fatalf("unread matched row = %+v", rows)
 		}
 	})
 
-	t.Run("partial ClusterProfiles prefixes known delivery counts with >=", func(t *testing.T) {
+	t.Run("partial ClusterProfiles marks delivery rollup lowerBound", func(t *testing.T) {
 		rows := BuildClusterRows(ClusterRowsInput{
 			ClusterProfiles:     cps,
 			Profiles:            ps,
@@ -286,19 +288,19 @@ func TestBuildClusterRowsNamespaceBoundsAndAbsence(t *testing.T) {
 			ProfilesRead:        fleetOnly,
 			SummariesRead:       fleetOnly,
 		})
-		if len(rows) == 0 || !strings.HasPrefix(rows[0].DeliveryLabel, "≥2 failed · ≥1 in conflict") {
-			t.Fatalf("partial clusterProfiles deliveryLabel = %+v", rows)
+		if len(rows) == 0 || rows[0].Delivery == nil || rows[0].Delivery.Certainty != DeliveryCertaintyLowerBound || rows[0].Delivery.Counts.Failed != 3 {
+			t.Fatalf("partial clusterProfiles delivery = %+v", rows)
 		}
 	})
 
-	t.Run("complete profile reads with zero targets show em-dash despite missing summaries", func(t *testing.T) {
+	t.Run("complete profile reads with zero targets show noTargets despite missing summaries", func(t *testing.T) {
 		rows := BuildClusterRows(ClusterRowsInput{
 			SveltosClusters:     []*unstructured.Unstructured{clusters[0]},
 			ClusterProfilesRead: cpComplete,
 			ProfilesRead:        fleetOnly,
 			SummariesRead:       noneRead,
 		})
-		if len(rows) != 1 || rows[0].ProfileCount != 0 || rows[0].ProfilesPartial || rows[0].Partial || rows[0].DeliveryLabel != "—" {
+		if len(rows) != 1 || rows[0].ProfileCount != 0 || rows[0].ProfilesPartial || rows[0].Partial || rows[0].Delivery == nil || rows[0].Delivery.Bucket != DeliveryBucketNoTargets {
 			t.Fatalf("zero-target complete profiles row = %+v", rows)
 		}
 	})
@@ -317,8 +319,8 @@ func TestBuildClusterRowsNamespaceBoundsAndAbsence(t *testing.T) {
 			ProfilesRead:        ScopeRead{Covers: func(ns string) bool { return covered[ns] }},
 			SummariesRead:       ScopeRead{Covers: func(ns string) bool { return covered[ns] }},
 		})
-		if len(rows) != 1 || rows[0].ProfilesPartial || rows[0].DeliveryLabel != "—" {
-			t.Fatalf("uncapped >64ns row = %+v, want complete with em-dash", rows)
+		if len(rows) != 1 || rows[0].ProfilesPartial || rows[0].Delivery == nil || rows[0].Delivery.Bucket != DeliveryBucketNoTargets {
+			t.Fatalf("uncapped >64ns row = %+v, want complete with noTargets", rows)
 		}
 	})
 }
@@ -530,7 +532,7 @@ func TestBuildClusterDetailBudgetTruncationAndCAPI(t *testing.T) {
 		if !detail.Registration.Paused || detail.Registration.Labels["env"] != "prod" || detail.Registration.Ref.UID != "capi-uid-1" {
 			t.Fatalf("CAPI metadata not preserved: %+v", detail.Registration)
 		}
-		if detail.Profiles == nil || len(detail.Profiles) != 0 || detail.Registration.DeliveryLabel != "—" {
+		if detail.Profiles == nil || len(detail.Profiles) != 0 || detail.Registration.Delivery == nil || detail.Registration.Delivery.Bucket != DeliveryBucketNoTargets {
 			t.Fatalf("CAPI empty profiles = %+v", detail)
 		}
 	})
@@ -593,8 +595,8 @@ func TestBuildClusterRowsAndDetailUnevaluatedPausedProfiles(t *testing.T) {
 	if rows[0].UnevaluatedProfiles != 2 {
 		t.Fatalf("UnevaluatedProfiles = %d, want 2 (1 ClusterProfile + 1 same-ns Profile)", rows[0].UnevaluatedProfiles)
 	}
-	if rows[0].DeliveryLabel != "2 paused profiles' targets not evaluated" {
-		t.Fatalf("DeliveryLabel = %q, want paused unevaluated label", rows[0].DeliveryLabel)
+	if rows[0].Delivery == nil || rows[0].Delivery.Bucket != DeliveryBucketPaused || rows[0].Delivery.CoverageStatus != RollupCoveragePartial || rows[0].Delivery.Certainty != DeliveryCertaintyUnknown {
+		t.Fatalf("Delivery = %+v, want paused/partial/unknown for paused unevaluated profiles", rows[0].Delivery)
 	}
 
 	singleRows := BuildClusterRows(ClusterRowsInput{
@@ -604,7 +606,7 @@ func TestBuildClusterRowsAndDetailUnevaluatedPausedProfiles(t *testing.T) {
 		ProfilesRead:        allNS,
 		SummariesRead:       allNS,
 	})
-	if singleRows[0].UnevaluatedProfiles != 1 || singleRows[0].DeliveryLabel != "1 paused profile's targets not evaluated" {
+	if singleRows[0].UnevaluatedProfiles != 1 || singleRows[0].Delivery == nil || singleRows[0].Delivery.Bucket != DeliveryBucketPaused {
 		t.Fatalf("single paused row = %+v", singleRows[0])
 	}
 
@@ -624,7 +626,7 @@ func TestBuildClusterRowsAndDetailUnevaluatedPausedProfiles(t *testing.T) {
 	if detail.Registration.RegistrationState != RegistrationUnreadable {
 		t.Fatalf("RegistrationState = %q, want %q", detail.Registration.RegistrationState, RegistrationUnreadable)
 	}
-	if detail.Registration.UnevaluatedProfiles != 2 || detail.Registration.DeliveryLabel != "2 paused profiles' targets not evaluated" {
+	if detail.Registration.UnevaluatedProfiles != 2 || detail.Registration.Delivery == nil || detail.Registration.Delivery.Bucket != DeliveryBucketPaused {
 		t.Fatalf("detail registration = %+v", detail.Registration)
 	}
 }
@@ -740,7 +742,10 @@ func TestBuildOverviewRegistrationBudgetShare(t *testing.T) {
 		"metadata":   map[string]any{"name": "small-b", "namespace": "fleet", "uid": "uid-sb"},
 		"status":     map[string]any{"ready": true, "connectionStatus": "Healthy"},
 	}}
-	ovSkipHuge, err := BuildOverview(OverviewInput{
+	// When the first registration itself exceeds the page budget, contiguous-prefix
+	// packing must fail explicitly with ErrDetailTooLarge rather than skipping it
+	// and repeating later rows on subsequent pages.
+	_, err = BuildOverview(OverviewInput{
 		Context:              "ctx",
 		Installed:            true,
 		ClusterProfiles:      manyCPs,
@@ -753,22 +758,8 @@ func TestBuildOverviewRegistrationBudgetShare(t *testing.T) {
 		IncludeRegistrations: true,
 		ByteBudget:           4096,
 	})
-	if err != nil {
-		t.Fatalf("BuildOverview with oversized first registration: %v", err)
-	}
-	skipWire, err := json.Marshal(ovSkipHuge)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(skipWire)+1 > 4096 {
-		t.Fatalf("skip-huge JSON + newline = %d bytes, exceeds budget 4096", len(skipWire)+1)
-	}
-	if !ovSkipHuge.RegistrationsTruncated || !ovSkipHuge.Truncated || !ovSkipHuge.Partial {
-		t.Fatalf("expected truncated flags when skipping huge registration: %+v", ovSkipHuge)
-	}
-	if ovSkipHuge.RegistrationsPage == nil || ovSkipHuge.RegistrationsPage.Total != 3 || len(ovSkipHuge.Registrations) != 2 ||
-		ovSkipHuge.Registrations[0].Ref.Name != "small-a" || ovSkipHuge.Registrations[1].Ref.Name != "small-b" {
-		t.Fatalf("expected small-a and small-b to pack after skipping huge-first: page=%+v regs=%+v", ovSkipHuge.RegistrationsPage, ovSkipHuge.Registrations)
+	if !errors.Is(err, ErrDetailTooLarge) {
+		t.Fatalf("BuildOverview with oversized first registration err = %v, want ErrDetailTooLarge", err)
 	}
 
 	// Envelope alone exceeding the budget (including the trailing newline) returns ErrDetailTooLarge.

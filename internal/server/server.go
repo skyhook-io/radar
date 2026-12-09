@@ -58,6 +58,7 @@ import (
 	"github.com/skyhook-io/radar/internal/investigationrefs"
 	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/meaningfulchanges"
 	"github.com/skyhook-io/radar/internal/opencost"
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/internal/readscope"
@@ -202,9 +203,6 @@ type Server struct {
 
 	// accessReviews collapses identical access reviews in flight at once.
 	accessReviews pkgauth.AccessReviews
-
-	sveltosCursorKeyOnce sync.Once
-	sveltosCursorKey     []byte
 
 	// actionEngine serves the D4 resource-actions API; nil falls back to DefaultEngine.
 	actionEngine *resourceactions.Engine
@@ -4694,7 +4692,7 @@ func (s *Server) filterEventsByRBAC(r *http.Request, events []timeline.TimelineE
 			filtered = append(filtered, e)
 		}
 	}
-	return s.dropUnreadableRunningCode(ctx, filtered)
+	return s.filterSveltosReportEvents(ctx, s.dropUnreadableRunningCode(ctx, filtered))
 }
 
 // dropUnreadableRunningCode drops RunningCodeChanged rows from namespaces where
@@ -4813,7 +4811,48 @@ func (s *Server) filterTimelineEventsByRBAC(ctx context.Context, events []timeli
 			out = append(out, e)
 		}
 	}
-	return s.dropUnreadableRunningCode(ctx, out)
+	return s.filterSveltosReportEvents(ctx, s.dropUnreadableRunningCode(ctx, out))
+}
+
+func (s *Server) filterSveltosReportEvents(ctx context.Context, events []timeline.TimelineEvent) []timeline.TimelineEvent {
+	user := auth.UserFromContext(ctx)
+	if user == nil || s.permCache == nil {
+		return events
+	}
+	hasReportUpdate := false
+	for _, e := range events {
+		if e.Kind == "ClusterReport" && resourceid.GroupFromAPIVersion(e.APIVersion) == sveltos.ConfigGroup && e.EventType == timeline.EventTypeUpdate && e.Diff != nil && len(e.Diff.Fields) > 0 {
+			hasReportUpdate = true
+			break
+		}
+	}
+	if !hasReportUpdate {
+		return events
+	}
+	clusterAllowed, _ := s.canReadUserDecisionMode(ctx, user, sveltos.ConfigGroup, "clusterreports", "", "list", false)
+	if clusterAllowed {
+		return events
+	}
+	nsAllowed := make(map[string]bool)
+	canRead := func(ns string) bool {
+		if ns == "" {
+			return false
+		}
+		if v, ok := nsAllowed[ns]; ok {
+			return v
+		}
+		allowed, _ := s.canReadUserDecisionMode(ctx, user, sveltos.ConfigGroup, "clusterreports", ns, "list", false)
+		nsAllowed[ns] = allowed
+		return allowed
+	}
+	out := make([]timeline.TimelineEvent, 0, len(events))
+	for _, e := range events {
+		filtered, keep := meaningfulchanges.FilterSveltosReportEventForViewer(e, canRead)
+		if keep {
+			out = append(out, filtered)
+		}
+	}
+	return out
 }
 
 // handleApplyResource creates or updates a Kubernetes resource from YAML.

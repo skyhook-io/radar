@@ -3,7 +3,6 @@ package sveltos
 import (
 	"cmp"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -70,7 +69,16 @@ type clusterProfileEntry struct {
 // profile-referenced targets (both SveltosCluster and CAPI Cluster).
 func BuildClusterRows(in ClusterRowsInput) []RegistrationOverview {
 	regs := indexRegistrations(in.SveltosClusters, in.CAPIClusters)
-	evaluated := evaluateProfiles(in.ClusterProfiles, in.Profiles, in.Summaries, in.Reports, in.SummariesRead, regs, in.Redact)
+	targetAllowed := in.TargetNamespaceAllowed
+	if targetAllowed == nil {
+		targetAllowed = in.RegistrationNamespaceAllowed
+	}
+	evaluated := evaluateProfiles(
+		in.ClusterProfiles, in.Profiles, in.Summaries, in.Reports,
+		in.SummariesRead, regs, targetAllowed,
+		in.RolloutSveltosClustersRead, in.RolloutCAPIClustersRead,
+		in.Redact,
+	)
 	return buildRegistrationRows(in, evaluated, true)
 }
 
@@ -78,6 +86,9 @@ func evaluateProfiles(
 	clusterProfiles, profiles, summaries, reports []*unstructured.Unstructured,
 	summariesRead ScopeRead,
 	regs map[TargetKey]*unstructured.Unstructured,
+	targetAllowed func(ns string) bool,
+	rolloutSCRead ScopeRead,
+	rolloutCAPIRead ScopeRead,
 	redact func(string) string,
 ) []evaluatedProfile {
 	idx := &EvidenceIndex{
@@ -87,13 +98,16 @@ func evaluateProfiles(
 	if len(reports) > 0 {
 		idx.ReportsByOwner = indexReports(reports)
 	}
-	return evaluateProfilesIndexed(clusterProfiles, profiles, idx, summariesRead, redact)
+	return evaluateProfilesIndexed(clusterProfiles, profiles, idx, summariesRead, targetAllowed, rolloutSCRead, rolloutCAPIRead, redact)
 }
 
 func evaluateProfilesIndexed(
 	clusterProfiles, profiles []*unstructured.Unstructured,
 	idx *EvidenceIndex,
 	summariesRead ScopeRead,
+	targetAllowed func(ns string) bool,
+	rolloutSCRead ScopeRead,
+	rolloutCAPIRead ScopeRead,
 	redact func(string) string,
 ) []evaluatedProfile {
 	out := make([]evaluatedProfile, 0, len(clusterProfiles)+len(profiles))
@@ -103,8 +117,12 @@ func evaluateProfilesIndexed(
 				continue
 			}
 			out = append(out, evaluatedProfile{
-				profile:  p,
-				delivery: readDeliveryIndexed(p, idx.OwnedSummaries(p), idx.OwnedReports(p), summariesRead, idx.Registrations, redact),
+				profile: p,
+				delivery: readDeliveryIndexed(
+					p, idx.OwnedSummaries(p), idx.OwnedReports(p),
+					summariesRead, idx.Registrations, targetAllowed,
+					rolloutSCRead, rolloutCAPIRead, redact,
+				),
 			})
 		}
 	}
@@ -363,101 +381,20 @@ func applyClusterRollup(
 	profilesPartial := !cpRead.ClusterComplete || !pRead.coversNamespace(ns)
 	summariesGap := !sumRead.coversNamespace(ns)
 
-	counts := DeliveryCounts{Total: len(entries)}
-	var hasProblem, anyRolloutUnverified bool
+	var anyRolloutUnverified bool
 	for _, e := range entries {
-		st := e.target.Detail.State
-		if st == StateCleanup {
-			counts.Cleanup++
-		} else {
-			incrementStateCount(&counts, st)
-		}
-		if st == StateFailed || st == StateConflict || st == StateBlocked {
-			hasProblem = true
-		}
 		if e.target.Detail.RolloutPositionUnverified {
 			anyRolloutUnverified = true
 		}
 	}
-	counts.Attention = counts.Failed + counts.Conflict + counts.WouldConflict
 
 	reg.ProfileCount = len(entries)
 	reg.ProfilesPartial = profilesPartial
 	reg.UnevaluatedProfiles = unevaluatedProfiles
-	reg.Counts = &counts
-	reg.HasDeliveryProblem = hasProblem
 	reg.Partial = profilesPartial || (len(entries) > 0 && (summariesGap || anyRolloutUnverified))
 	rollup, healthEligible := BuildRegistrationDeliveryRollup(entries, reg.Partial, profilesPartial, unevaluatedProfiles)
 	reg.HealthEligibleProfiles = healthEligible
 	reg.Delivery = &rollup
-	if len(entries) > 0 {
-		reg.DeliveryLabel = buildClusterDeliveryLabel(counts, profilesPartial || summariesGap || anyRolloutUnverified)
-	} else if unevaluatedProfiles > 0 {
-		reg.DeliveryLabel = unevaluatedProfilesLabel(unevaluatedProfiles)
-	} else if profilesPartial {
-		reg.DeliveryLabel = "Unknown"
-	} else {
-		reg.DeliveryLabel = "—"
-	}
-}
-
-func unevaluatedProfilesLabel(n int) string {
-	if n == 1 {
-		return "1 paused profile's targets not evaluated"
-	}
-	return fmt.Sprintf("%d paused profiles' targets not evaluated", n)
-}
-
-func buildClusterDeliveryLabel(counts DeliveryCounts, incomplete bool) string {
-	var parts []string
-	appendState := func(state TargetState, n int) {
-		if n <= 0 {
-			return
-		}
-		prefix := ""
-		if incomplete && state != StateUnknown {
-			prefix = "≥"
-		}
-		parts = append(parts, fmt.Sprintf("%s%d %s", prefix, n, strings.ToLower(targetStateLabel(state))))
-	}
-	for _, state := range StateOrder {
-		appendState(state, countForState(counts, state))
-	}
-	appendState(StateCleanup, counts.Cleanup)
-	return strings.Join(parts, " · ")
-}
-
-func countForState(counts DeliveryCounts, state TargetState) int {
-	switch state {
-	case StateFailed:
-		return counts.Failed
-	case StateConflict:
-		return counts.Conflict
-	case StateWouldConflict:
-		return counts.WouldConflict
-	case StateBlocked:
-		return counts.Blocked
-	case StateProvisioning:
-		return counts.Provisioning
-	case StateWaiting:
-		return counts.Waiting
-	case StatePrevious:
-		return counts.Previous
-	case StateNotStarted:
-		return counts.NotStarted
-	case StateUnknown:
-		return counts.Unknown
-	case StatePaused:
-		return counts.Paused
-	case StateDryRun:
-		return counts.DryRun
-	case StateDelivered:
-		return counts.Delivered
-	case StateCleanup:
-		return counts.Cleanup
-	default:
-		return 0
-	}
 }
 
 func compareRegistrationOverview(a, b RegistrationOverview) int {
@@ -465,10 +402,15 @@ func compareRegistrationOverview(a, b RegistrationOverview) int {
 		if r.Disconnected {
 			return 0
 		}
-		if r.HasDeliveryProblem {
-			return 1
+		if r.Delivery != nil {
+			switch r.Delivery.Urgency {
+			case DeliveryUrgencyCritical:
+				return 1
+			case DeliveryUrgencyWarning:
+				return 2
+			}
 		}
-		return 2
+		return 3
 	}
 	return cmp.Or(
 		cmp.Compare(rank(a), rank(b)),
@@ -532,11 +474,19 @@ func buildClusterDetail(in ClusterDetailInput) (ClusterDetail, int, error) {
 	reg.KubeconfigSecret = truncateDiagnostic(reg.KubeconfigSecret, maxSpecStringBytes)
 
 	targetKey := reg.Ref.Key()
-	var singleReg map[TargetKey]*unstructured.Unstructured
-	if in.Registration != nil {
-		singleReg = indexRegistrations([]*unstructured.Unstructured{in.Registration})
+	rolloutReg := in.Registration
+	if in.HasRolloutRegistration {
+		rolloutReg = in.RolloutRegistration
 	}
-	evaluated := evaluateProfiles(in.ClusterProfiles, in.Profiles, in.Summaries, in.Reports, in.SummariesRead, singleReg, in.Redact)
+	var singleReg map[TargetKey]*unstructured.Unstructured
+	if rolloutReg != nil {
+		singleReg = indexRegistrations([]*unstructured.Unstructured{rolloutReg})
+	}
+	evaluated := evaluateProfiles(
+		in.ClusterProfiles, in.Profiles, in.Summaries, in.Reports,
+		in.SummariesRead, singleReg, in.TargetNamespaceAllowed,
+		ScopeRead{}, ScopeRead{}, in.Redact,
+	)
 	var entries []clusterProfileEntry
 	var nonTargetingEvaluated []evaluatedProfile
 	var unevaluatedCount int

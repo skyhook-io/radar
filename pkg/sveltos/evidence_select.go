@@ -1,7 +1,9 @@
 package sveltos
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -77,6 +79,297 @@ func (idx *EvidenceIndex) RegistrationForTarget(key TargetKey) *unstructured.Uns
 		return nil
 	}
 	return idx.Registrations[normalizeTargetKey(key)]
+}
+
+// ResolvedRegistration binds a recorded target reference to its live
+// registration object when present and UID-compatible.
+//
+// Rules:
+//   - If the recorded ref carries a non-empty UID, that UID is always preserved.
+//     When a live registration at the same key carries a different non-empty
+//     UID, UIDMismatch is true and Object is nil so stale membership is never
+//     stamped onto a recreated registration.
+//   - If the recorded ref carries no UID (e.g. a ClusterSummary spec target or
+//     synthetic ref without uid), the live registration UID is adopted when
+//     available and UIDUnverified is true only if no UID exists on either side.
+type ResolvedRegistration struct {
+	Object      *unstructured.Unstructured
+	UID         string
+	RecordedUID string
+	LiveUID     string
+	UIDMismatch bool
+}
+
+// ResolveRegistration resolves a target reference against live registrations
+// while honoring any recorded UID.
+func ResolveRegistration(ref ClusterRef, regs map[TargetKey]*unstructured.Unstructured) ResolvedRegistration {
+	var reg *unstructured.Unstructured
+	if len(regs) > 0 {
+		reg = regs[normalizeTargetKey(ref.Key())]
+	}
+	res := ResolvedRegistration{
+		RecordedUID: ref.UID,
+	}
+	if reg != nil {
+		res.LiveUID = string(reg.GetUID())
+	}
+	if res.RecordedUID != "" {
+		res.UID = res.RecordedUID
+		if res.LiveUID != "" && res.LiveUID != res.RecordedUID {
+			res.UIDMismatch = true
+			return res
+		}
+		res.Object = reg
+		return res
+	}
+	res.Object = reg
+	res.UID = res.LiveUID
+	return res
+}
+
+// ActiveTargetMember is one authorized active target in a profile's membership.
+type ActiveTargetMember struct {
+	Key            TargetKey
+	Ref            ClusterRef
+	Summary        *unstructured.Unstructured
+	Registration   ResolvedRegistration
+	ProfileFailure string
+}
+
+// RemovalPreviewMember is one authorized unmatched DryRun preview summary.
+type RemovalPreviewMember struct {
+	Key          TargetKey
+	Ref          ClusterRef
+	Summary      *unstructured.Unstructured
+	Registration ResolvedRegistration
+}
+
+// CleanupMember is one authorized cleanup summary (unmatched or deleting).
+// A target that matched again while its prior summary is still deleting appears
+// in both Active (recorded intent) and Cleanup (concurrent cleanup evidence).
+type CleanupMember struct {
+	Key            TargetKey
+	Ref            ClusterRef
+	Summary        *unstructured.Unstructured
+	Registration   ResolvedRegistration
+	Matched        bool
+	Unmatched      bool
+	Cleaning       bool
+	ProfileFailure string
+}
+
+// ProfileMembership is the single authorization-aware membership and evidence
+// selection for one ClusterProfile or Profile shared by join-inventory,
+// delivery evaluation, profile detail, and selectedTarget.
+type ProfileMembership struct {
+	Active                 []ActiveTargetMember
+	ActiveByKey            map[TargetKey]int
+	RemovalPreviews        []RemovalPreviewMember
+	RemovalPreviewByKey    map[TargetKey]int
+	Cleanup                []CleanupMember
+	HasClusterPausedTarget bool
+	HasNonRetriableFailure bool
+}
+
+// SelectProfileMembership projects a profile's recorded targets, owned
+// summaries, failures, and live registrations through targetAllowed before
+// any downstream evaluation, counts, reasons, or revisions are computed.
+//
+// Namespaced Profiles are constrained to their own namespace (matching
+// upstream addon-controller/controllers/profile_utils.go:55,999).
+func SelectProfileMembership(
+	profile *unstructured.Unstructured,
+	owned []*unstructured.Unstructured,
+	regs map[TargetKey]*unstructured.Unstructured,
+	targetAllowed func(ns string) bool,
+) ProfileMembership {
+	if !isProfileObject(profile) {
+		return ProfileMembership{}
+	}
+
+	namespaced := profile.GetKind() == "Profile"
+	profileNS := profile.GetNamespace()
+	dryRun := nestedString(profile.Object, "spec", "syncMode") == "DryRun"
+	paused := IsPaused(profile)
+	targetsNotEvaluated := paused && !hasNonNilField(profile.Object, "status", "matchingClusters")
+
+	allowNS := func(ns string) bool {
+		if ns == "" {
+			return false
+		}
+		if namespaced && ns != profileNS {
+			return false
+		}
+		if targetAllowed != nil && !targetAllowed(ns) {
+			return false
+		}
+		return true
+	}
+
+	targetOrder := make([]TargetKey, 0)
+	targets := make(map[TargetKey]ClusterRef)
+	for _, raw := range nestedSlice(profile.Object, "status", "matchingClusters") {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		ref, ok := clusterRefFromMap(m)
+		if !ok || !allowNS(ref.Namespace) {
+			continue
+		}
+		key := ref.Key()
+		if _, exists := targets[key]; !exists {
+			targetOrder = append(targetOrder, key)
+		}
+		targets[key] = ref
+	}
+
+	profileFailures := make(map[TargetKey]string)
+	for _, raw := range nestedSlice(profile.Object, "status", "failedClusters") {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		refMap, _ := m["clusterRef"].(map[string]any)
+		ref, ok := clusterRefFromMap(refMap)
+		if !ok || !allowNS(ref.Namespace) {
+			continue
+		}
+		key := ref.Key()
+		target, exists := targets[key]
+		if !exists {
+			continue
+		}
+		if ref.UID != "" && target.UID != "" && ref.UID != target.UID {
+			continue
+		}
+		profileFailures[key] = nestedString(m, "failureMessage")
+	}
+
+	byTarget := make(map[TargetKey]*unstructured.Unstructured)
+	dryRunRemovals := make(map[TargetKey]*unstructured.Unstructured)
+	dryRunRemovalRefs := make(map[TargetKey]ClusterRef)
+	cleanupMembers := make([]CleanupMember, 0)
+	var hasClusterPausedTarget, hasNonRetriableFailure bool
+
+	for _, s := range owned {
+		if s == nil {
+			continue
+		}
+		if namespaced && s.GetNamespace() != profileNS {
+			continue
+		}
+		ref, ok := SummaryTarget(s)
+		if !ok || !allowNS(ref.Namespace) {
+			continue
+		}
+		if suspended, ok := nestedBool(s.Object, "status", "reconciliationSuspended"); ok && suspended &&
+			nestedString(s.Object, "status", "suspensionReason") == "Cluster is paused" {
+			hasClusterPausedTarget = true
+		}
+		summaryDryRun := dryRun || nestedString(s.Object, "spec", "clusterProfileSpec", "syncMode") == "DryRun"
+		for _, item := range nestedSlice(s.Object, "status", "featureSummaries") {
+			if fm, ok := item.(map[string]any); ok && EffectiveFeatureState(fm, summaryDryRun).NonRetriable {
+				hasNonRetriableFailure = true
+			}
+		}
+
+		key := ref.Key()
+		matchedRef, matched := targets[key]
+		unmatched := !targetsNotEvaluated && !matched
+		cleaning := isSummaryCleaning(s)
+
+		// Preserve recorded UID from matchingClusters when the target is matched.
+		memberRef := ref
+		if matched && matchedRef.UID != "" {
+			memberRef.UID = matchedRef.UID
+		}
+
+		// In DryRun mode, Sveltos keeps an unmatched ClusterSummary alive
+		// (clearing its refs) so its ClusterReport previews add-on deletions.
+		if unmatched && !cleaning && dryRun && profile.GetDeletionTimestamp() == nil {
+			current := dryRunRemovals[key]
+			if current == nil || compareSummaryPreference(s, current) < 0 {
+				dryRunRemovals[key] = s
+				dryRunRemovalRefs[key] = memberRef
+			}
+			continue
+		}
+		if unmatched || cleaning {
+			pf := ""
+			if matched {
+				pf = profileFailures[key]
+			}
+			resolved := ResolveRegistration(memberRef, regs)
+			cleanupMembers = append(cleanupMembers, CleanupMember{
+				Key:            key,
+				Ref:            memberRef,
+				Summary:        s,
+				Registration:   resolved,
+				Matched:        matched,
+				Unmatched:      unmatched,
+				Cleaning:       cleaning,
+				ProfileFailure: pf,
+			})
+		}
+		if !matched {
+			continue
+		}
+		current := byTarget[key]
+		if current == nil || compareSummaryPreference(s, current) < 0 {
+			byTarget[key] = s
+		}
+	}
+
+	active := make([]ActiveTargetMember, 0, len(targetOrder))
+	activeByKey := make(map[TargetKey]int, len(targetOrder))
+	for _, key := range targetOrder {
+		ref := targets[key]
+		resolved := ResolveRegistration(ref, regs)
+		activeByKey[key] = len(active)
+		active = append(active, ActiveTargetMember{
+			Key:            key,
+			Ref:            ref,
+			Summary:        byTarget[key],
+			Registration:   resolved,
+			ProfileFailure: profileFailures[key],
+		})
+	}
+
+	removalKeys := make([]TargetKey, 0, len(dryRunRemovals))
+	for k := range dryRunRemovals {
+		removalKeys = append(removalKeys, k)
+	}
+	slices.SortFunc(removalKeys, func(a, b TargetKey) int {
+		return cmp.Or(
+			cmp.Compare(a.Namespace, b.Namespace),
+			cmp.Compare(a.Name, b.Name),
+			cmp.Compare(a.Kind, b.Kind),
+		)
+	})
+	removals := make([]RemovalPreviewMember, 0, len(removalKeys))
+	removalByKey := make(map[TargetKey]int, len(removalKeys))
+	for _, key := range removalKeys {
+		ref := dryRunRemovalRefs[key]
+		resolved := ResolveRegistration(ref, regs)
+		removalByKey[key] = len(removals)
+		removals = append(removals, RemovalPreviewMember{
+			Key:          key,
+			Ref:          ref,
+			Summary:      dryRunRemovals[key],
+			Registration: resolved,
+		})
+	}
+
+	return ProfileMembership{
+		Active:                 active,
+		ActiveByKey:            activeByKey,
+		RemovalPreviews:        removals,
+		RemovalPreviewByKey:    removalByKey,
+		Cleanup:                cleanupMembers,
+		HasClusterPausedTarget: hasClusterPausedTarget,
+		HasNonRetriableFailure: hasNonRetriableFailure,
+	}
 }
 
 // TargetAPIKey formats ref as "<sveltos|capi>/<namespace>/<name>".

@@ -1,14 +1,20 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import {
   SVELTOS_PAUSE_ANNOTATION,
   parseSveltosTargetParam,
   sveltosClusterApiPath,
+  sveltosClusterKey,
   sveltosProfileApiPath,
+  type SveltosCleanupRecord,
   type SveltosClusterDetail,
   type SveltosOverview,
+  type SveltosOverviewPage,
   type SveltosPauseState,
   type SveltosProfileDetail,
+  type SveltosProfileOverview,
+  type SveltosRegistrationOverview,
+  type SveltosTargetDetail,
   type SveltosTargetState,
 } from '@skyhook-io/k8s-ui'
 import { fetchJSON, isStillLoadingError, isUnretryableReadError, useRadarFeature } from './client'
@@ -88,6 +94,54 @@ function retrySveltosQuery(failureCount: number, error: unknown): boolean {
   return shouldRetryRadarQuery(failureCount, error)
 }
 
+const MAX_OVERVIEW_DRAIN_PAGES = 10
+
+function isSameExpectedWrite(
+  a: SveltosExpectedProfileWrite | undefined,
+  b: SveltosExpectedProfileWrite | undefined,
+): boolean {
+  if (!a || !b) return false
+  return (
+    a.kind === b.kind &&
+    a.namespace === b.namespace &&
+    a.name === b.name &&
+    (a.uid ?? '') === (b.uid ?? '') &&
+    a.resourceVersion === b.resourceVersion
+  )
+}
+
+function mergeOverviewProfiles(
+  existing: SveltosProfileOverview[],
+  incoming: SveltosProfileOverview[] | undefined,
+): SveltosProfileOverview[] {
+  if (!incoming?.length) return existing
+  const seen = new Set(existing.map(p => `${p.kind}/${p.namespace}/${p.name}`))
+  const next = [...existing]
+  for (const item of incoming) {
+    const key = `${item.kind}/${item.namespace}/${item.name}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    next.push(item)
+  }
+  return next
+}
+
+function mergeOverviewRegistrations(
+  existing: SveltosRegistrationOverview[],
+  incoming: SveltosRegistrationOverview[] | undefined,
+): SveltosRegistrationOverview[] {
+  if (!incoming?.length) return existing
+  const seen = new Set(existing.map(r => sveltosClusterKey(r.ref)))
+  const next = [...existing]
+  for (const item of incoming) {
+    const key = sveltosClusterKey(item.ref)
+    if (seen.has(key)) continue
+    seen.add(key)
+    next.push(item)
+  }
+  return next
+}
+
 export function useSveltosOverview(
   namespaces: string[],
   options?: { enabled?: boolean; refetchInterval?: number | false; include?: string },
@@ -105,26 +159,113 @@ export function useSveltosOverview(
       if (ns) params.set('namespaces', ns)
       if (include) params.set('include', include)
       const expectedKey = sveltosOverviewExpectedWriteKey(base)
-      const expected = queryClient.getQueryData<SveltosExpectedProfileWrite>(expectedKey)
-      if (expected?.resourceVersion) {
-        params.set('expectedProfile', `${expected.kind}/${expected.namespace || '_'}/${expected.name}`)
-        params.set('expectedResourceVersion', expected.resourceVersion)
-        if (expected.uid) params.set('expectedUid', expected.uid)
+      const sentExpected = queryClient.getQueryData<SveltosExpectedProfileWrite>(expectedKey)
+      if (sentExpected?.resourceVersion) {
+        params.set('expectedProfile', `${sentExpected.kind}/${sentExpected.namespace || '_'}/${sentExpected.name}`)
+        params.set('expectedResourceVersion', sentExpected.resourceVersion)
+        if (sentExpected.uid) params.set('expectedUid', sentExpected.uid)
       }
       const qs = params.toString()
-      const data = await guard(() => fetchJSON<SveltosOverview>(`/sveltos/overview${qs ? `?${qs}` : ''}`, signal))
+      const firstPage = await guard(() => fetchJSON<SveltosOverview>(`/sveltos/overview${qs ? `?${qs}` : ''}`, signal))
+
+      let merged: SveltosOverview = firstPage
+      // Drain subsequent pages for profiles and registrations up to MAX_OVERVIEW_DRAIN_PAGES
+      // so board search and facets see rows past page 1 in both Applications and Clusters modes.
+      if (firstPage.profilesPage?.hasMore && firstPage.profilesPage.nextCursor) {
+        let profiles = [...(firstPage.profiles ?? [])]
+        let page: SveltosOverviewPage | undefined = firstPage.profilesPage
+        let fetched = 1
+        let resetRetried = false
+        while (page?.hasMore && page.nextCursor && fetched < MAX_OVERVIEW_DRAIN_PAGES) {
+          const nextParams = new URLSearchParams()
+          if (ns) nextParams.set('namespaces', ns)
+          nextParams.set('include', 'profiles')
+          nextParams.set('cursor', page.nextCursor)
+          const nextData = await guard(() => fetchJSON<SveltosOverview>(`/sveltos/overview?${nextParams.toString()}`, signal))
+          fetched++
+          if (nextData.profilesPage?.pageReset) {
+            if (resetRetried) {
+              profiles = [...(nextData.profiles ?? [])]
+              page = nextData.profilesPage
+              break
+            }
+            resetRetried = true
+            profiles = [...(nextData.profiles ?? [])]
+            page = nextData.profilesPage
+            continue
+          }
+          profiles = mergeOverviewProfiles(profiles, nextData.profiles)
+          page = nextData.profilesPage
+        }
+        merged = {
+          ...merged,
+          profiles,
+          profilesPage: page,
+        }
+      }
+
+      if (firstPage.registrationsPage?.hasMore && firstPage.registrationsPage.nextCursor) {
+        const includeTokens = include.split(',').map(t => t.trim()).filter(Boolean)
+        const regInclude = includeTokens.includes('destinations') ? 'registrations,destinations' : 'registrations'
+        let registrations = [...(firstPage.registrations ?? [])]
+        let page: SveltosOverviewPage | undefined = firstPage.registrationsPage
+        let fetched = 1
+        let resetRetried = false
+        while (page?.hasMore && page.nextCursor && fetched < MAX_OVERVIEW_DRAIN_PAGES) {
+          const nextParams = new URLSearchParams()
+          if (ns) nextParams.set('namespaces', ns)
+          nextParams.set('include', regInclude)
+          nextParams.set('registrationsCursor', page.nextCursor)
+          const nextData = await guard(() => fetchJSON<SveltosOverview>(`/sveltos/overview?${nextParams.toString()}`, signal))
+          fetched++
+          if (nextData.registrationsPage?.pageReset) {
+            if (resetRetried) {
+              registrations = [...(nextData.registrations ?? [])]
+              page = nextData.registrationsPage
+              break
+            }
+            resetRetried = true
+            registrations = [...(nextData.registrations ?? [])]
+            page = nextData.registrationsPage
+            continue
+          }
+          registrations = mergeOverviewRegistrations(registrations, nextData.registrations)
+          page = nextData.registrationsPage
+        }
+        merged = {
+          ...merged,
+          registrations,
+          registrationsPage: page,
+        }
+      }
+
+      const profHasMore = Boolean(merged.profilesPage?.hasMore)
+      const regHasMore = Boolean(merged.registrationsPage?.hasMore)
+      if (merged !== firstPage) {
+        merged = {
+          ...merged,
+          truncated: profHasMore || regHasMore,
+          registrationsTruncated: regHasMore,
+        }
+      }
+
       const current = queryClient.getQueryData<SveltosExpectedProfileWrite>(expectedKey)
-      if (!current || !data.profiles) return data
+      if (!current) return merged
+      if (sentExpected && isSameExpectedWrite(current, sentExpected) && firstPage.expectedSatisfied) {
+        queryClient.removeQueries({ queryKey: expectedKey, exact: true })
+        return merged
+      }
+      if (!merged.profiles) return merged
       const expectedKind = current.kind === 'clusterprofiles' ? 'ClusterProfile' : 'Profile'
-      const item = data.profiles.find(
+      const item = merged.profiles.find(
         p => p.kind === expectedKind && p.namespace === current.namespace && p.name === current.name,
       )
-      if (!item) return data
+      if (!item) return merged
       if ((current.uid && item.uid && item.uid !== current.uid) || item.resourceVersion === current.resourceVersion) {
         queryClient.removeQueries({ queryKey: expectedKey, exact: true })
-        return data
+        return merged
       }
-      return applyWrittenPauseToOverview(data, current)
+      return applyWrittenPauseToOverview(merged, current)
     },
     enabled: (options?.enabled ?? true) && support !== 'unsupported',
     staleTime: 30_000,
@@ -165,6 +306,10 @@ export interface SveltosProfileDetailParams {
   state?: SveltosTargetState
 }
 
+function cleanupRecordDedupKey(record: SveltosCleanupRecord): string {
+  return record.summaryRef.uid || `${record.summaryRef.namespace ?? ''}/${record.summaryRef.name}`
+}
+
 export function useSveltosProfileDetail(
   kind: string,
   namespace: string,
@@ -183,23 +328,52 @@ export function useSveltosProfileDetail(
   const state = params.state ?? ''
 
   const scopeKey = `${base}|${kind}|${namespace}|${name}|${ns}|${targetApiKey}|${limit}|${trimmedQ}|${state}`
+  const resetStreakRef = useRef<{ scopeKey: string; count: number }>({ scopeKey, count: 0 })
+  if (resetStreakRef.current.scopeKey !== scopeKey) {
+    resetStreakRef.current = { scopeKey, count: 0 }
+  }
   const [resetState, setResetState] = useState<{ scopeKey: string; count: number }>({ scopeKey, count: 0 })
   const consecutiveResets = resetState.scopeKey === scopeKey ? resetState.count : 0
 
-  const queryKey = [
-    'sveltos',
-    'profile',
-    base,
-    kind,
-    namespace,
-    name,
-    ns,
-    targetApiKey,
-    limit,
-    trimmedQ,
-    state,
-    ...gatedKey,
-  ] as const
+  const [cleanupExtra, setCleanupExtra] = useState<{
+    scopeKey: string
+    items: SveltosCleanupRecord[]
+    cursor?: string
+    hasMore: boolean
+    pageReset: boolean
+    replaced: boolean
+    loaded: boolean
+    loading: boolean
+  }>({ scopeKey, items: [], hasMore: false, pageReset: false, replaced: false, loaded: false, loading: false })
+
+  const [removalExtra, setRemovalExtra] = useState<{
+    scopeKey: string
+    items: SveltosTargetDetail[]
+    cursor?: string
+    hasMore: boolean
+    pageReset: boolean
+    replaced: boolean
+    loaded: boolean
+    loading: boolean
+  }>({ scopeKey, items: [], hasMore: false, pageReset: false, replaced: false, loaded: false, loading: false })
+
+  const queryKey = useMemo(
+    () => [
+      'sveltos',
+      'profile',
+      base,
+      kind,
+      namespace,
+      name,
+      ns,
+      targetApiKey,
+      limit,
+      trimmedQ,
+      state,
+      ...gatedKey,
+    ] as const,
+    [base, kind, namespace, name, ns, targetApiKey, limit, trimmedQ, state, gatedKey],
+  )
 
   const query = useInfiniteQuery<
     SveltosProfileDetail,
@@ -219,35 +393,43 @@ export function useSveltosProfileDetail(
       if (trimmedQ) search.set('q', trimmedQ)
       if (state) search.set('state', state)
       const expectedKey = sveltosProfileExpectedWriteKey(base, kind, namespace, name)
-      const expected = queryClient.getQueryData<SveltosExpectedProfileWrite>(expectedKey)
-      if (expected?.resourceVersion) {
-        search.set('expectedResourceVersion', expected.resourceVersion)
-        if (expected.uid) search.set('expectedUid', expected.uid)
+      const sentExpected = queryClient.getQueryData<SveltosExpectedProfileWrite>(expectedKey)
+      if (sentExpected?.resourceVersion) {
+        search.set('expectedResourceVersion', sentExpected.resourceVersion)
+        if (sentExpected.uid) search.set('expectedUid', sentExpected.uid)
       }
       const qs = search.toString()
       const path = sveltosProfileApiPath(kind, namespace, name)
       let data = await guard(() => fetchJSON<SveltosProfileDetail>(`${path}${qs ? `?${qs}` : ''}`, signal))
       const current = queryClient.getQueryData<SveltosExpectedProfileWrite>(expectedKey)
       if (current) {
-        if ((current.uid && data.uid && data.uid !== current.uid) || data.resourceVersion === current.resourceVersion) {
+        if (
+          (sentExpected && isSameExpectedWrite(current, sentExpected) && data.expectedSatisfied) ||
+          (current.uid && data.uid && data.uid !== current.uid) ||
+          data.resourceVersion === current.resourceVersion
+        ) {
           queryClient.removeQueries({ queryKey: expectedKey, exact: true })
         } else {
           data = applyWrittenPauseToProfileDetail(data, current)
         }
       }
       if (pageParam && data.targets?.pageReset) {
-        setResetState(prev => ({
-          scopeKey,
-          count: prev.scopeKey === scopeKey ? prev.count + 1 : 1,
-        }))
+        const nextCount = resetStreakRef.current.scopeKey === scopeKey ? resetStreakRef.current.count + 1 : 1
+        resetStreakRef.current = { scopeKey, count: nextCount }
+        setResetState({ scopeKey, count: nextCount })
       } else {
+        resetStreakRef.current = { scopeKey, count: 0 }
         setResetState(prev => (prev.scopeKey === scopeKey && prev.count === 0 ? prev : { scopeKey, count: 0 }))
       }
       return data
     },
-    getNextPageParam: (lastPage) => (lastPage.targets?.hasMore && lastPage.targets.nextCursor ? lastPage.targets.nextCursor : undefined),
+    getNextPageParam: (lastPage) => {
+      if (resetStreakRef.current.scopeKey === scopeKey && resetStreakRef.current.count >= 2) {
+        return undefined
+      }
+      return lastPage.targets?.hasMore && lastPage.targets.nextCursor ? lastPage.targets.nextCursor : undefined
+    },
     select: (infinite) => {
-      // On pageReset: true, replace accumulated pages with the returned page-1 payload (never append).
       let lastResetIdx = -1
       for (let i = infinite.pages.length - 1; i >= 0; i--) {
         if (infinite.pages[i]?.targets?.pageReset) {
@@ -258,7 +440,7 @@ export function useSveltosProfileDetail(
       if (lastResetIdx <= 0) return infinite
       return {
         pages: infinite.pages.slice(lastResetIdx),
-        pageParams: infinite.pageParams.slice(lastResetIdx),
+        pageParams: [undefined, ...infinite.pageParams.slice(lastResetIdx + 1)],
       }
     },
     enabled: (options?.enabled ?? true) && Boolean(kind && name) && support !== 'unsupported',
@@ -276,8 +458,30 @@ export function useSveltosProfileDetail(
     retry: retrySveltosQuery,
   })
 
+  // Replace accumulated pages in the TanStack Query cache whenever a cursor page
+  // returns pageReset: true so subsequent invalidations/polls refetch only 1 page.
+  useEffect(() => {
+    const cached = queryClient.getQueryData<InfiniteData<SveltosProfileDetail, string | undefined>>(queryKey)
+    if (!cached || cached.pages.length <= 1) return
+    let lastResetIdx = -1
+    for (let i = cached.pages.length - 1; i >= 0; i--) {
+      if (cached.pages[i]?.targets?.pageReset) {
+        lastResetIdx = i
+        break
+      }
+    }
+    if (lastResetIdx <= 0) return
+    queryClient.setQueryData<InfiniteData<SveltosProfileDetail, string | undefined>>(queryKey, {
+      pages: cached.pages.slice(lastResetIdx),
+      pageParams: [undefined, ...cached.pageParams.slice(lastResetIdx + 1)],
+    })
+  }, [queryClient, queryKey, query.dataUpdatedAt])
+
   const reloadPages = useCallback(() => {
+    resetStreakRef.current = { scopeKey, count: 0 }
     setResetState({ scopeKey, count: 0 })
+    setCleanupExtra({ scopeKey, items: [], hasMore: false, pageReset: false, replaced: false, loaded: false, loading: false })
+    setRemovalExtra({ scopeKey, items: [], hasMore: false, pageReset: false, replaced: false, loaded: false, loading: false })
     void queryClient.resetQueries({ queryKey, exact: true })
   }, [queryClient, queryKey, scopeKey])
 
@@ -285,7 +489,173 @@ export function useSveltosProfileDetail(
   const pageReset = Boolean(lastPage?.targets?.pageReset)
   const pageResetPaused = consecutiveResets >= 2
 
-  return { ...query, support, upgrade, pageReset, pageResetPaused, reloadPages }
+  const fetchNextPage: typeof query.fetchNextPage = useCallback(
+    (...args) => {
+      if (resetStreakRef.current.scopeKey === scopeKey && resetStreakRef.current.count >= 2) {
+        return Promise.resolve({
+          data: query.data,
+          error: null,
+          isError: false,
+          isPending: false,
+          isSuccess: true,
+          status: 'success',
+        } as unknown as Awaited<ReturnType<typeof query.fetchNextPage>>)
+      }
+      return query.fetchNextPage(...args)
+    },
+    [query, scopeKey],
+  )
+
+  const activeCleanupExtra = cleanupExtra.scopeKey === scopeKey ? cleanupExtra : null
+  const cleanupItems = useMemo(() => {
+    const baseItems = lastPage?.cleanup ?? []
+    if (!activeCleanupExtra) return baseItems
+    const source = activeCleanupExtra.replaced ? activeCleanupExtra.items : [...baseItems, ...activeCleanupExtra.items]
+    const seen = new Set<string>()
+    const merged: SveltosCleanupRecord[] = []
+    for (const item of source) {
+      const k = cleanupRecordDedupKey(item)
+      if (seen.has(k)) continue
+      seen.add(k)
+      merged.push(item)
+    }
+    return merged
+  }, [lastPage?.cleanup, activeCleanupExtra])
+  const cleanupCursor = activeCleanupExtra?.loaded
+    ? activeCleanupExtra.cursor
+    : lastPage?.cleanupCursor
+  const cleanupHasMore = Boolean(cleanupCursor)
+  const cleanupPageReset = Boolean(activeCleanupExtra?.pageReset || lastPage?.cleanupPageReset)
+
+  const loadMoreCleanup = useCallback(async () => {
+    if (!cleanupCursor || activeCleanupExtra?.loading) return
+    setCleanupExtra(prev => ({
+      ...(prev.scopeKey === scopeKey ? prev : { scopeKey, items: [], hasMore: false, pageReset: false, replaced: false, loaded: false }),
+      loading: true,
+    }))
+    try {
+      const search = new URLSearchParams()
+      if (ns) search.set('namespaces', ns)
+      if (targetApiKey) search.set('target', targetApiKey)
+      search.set('cleanupCursor', cleanupCursor)
+      const path = sveltosProfileApiPath(kind, namespace, name)
+      const next = await guard(() => fetchJSON<SveltosProfileDetail>(`${path}?${search.toString()}`))
+      setCleanupExtra(prev => {
+        const sameScope = prev.scopeKey === scopeKey
+        const nextItems = next.cleanup ?? []
+        if (next.cleanupPageReset) {
+          return {
+            scopeKey,
+            items: nextItems,
+            cursor: next.cleanupCursor,
+            hasMore: Boolean(next.cleanupCursor),
+            pageReset: true,
+            replaced: true,
+            loaded: true,
+            loading: false,
+          }
+        }
+        return {
+          scopeKey,
+          items: sameScope ? [...prev.items, ...nextItems] : nextItems,
+          cursor: next.cleanupCursor,
+          hasMore: Boolean(next.cleanupCursor),
+          pageReset: false,
+          replaced: sameScope ? prev.replaced : false,
+          loaded: true,
+          loading: false,
+        }
+      })
+    } catch {
+      setCleanupExtra(prev => ({ ...prev, loading: false }))
+    }
+  }, [cleanupCursor, activeCleanupExtra?.loading, scopeKey, ns, targetApiKey, kind, namespace, name, guard])
+
+  const activeRemovalExtra = removalExtra.scopeKey === scopeKey ? removalExtra : null
+  const removalPreviewItems = useMemo(() => {
+    const baseItems = lastPage?.removalPreviews ?? []
+    if (!activeRemovalExtra) return baseItems
+    const source = activeRemovalExtra.replaced ? activeRemovalExtra.items : [...baseItems, ...activeRemovalExtra.items]
+    const seen = new Set<string>()
+    const merged: SveltosTargetDetail[] = []
+    for (const item of source) {
+      const k = sveltosClusterKey(item.ref)
+      if (seen.has(k)) continue
+      seen.add(k)
+      merged.push(item)
+    }
+    return merged
+  }, [lastPage?.removalPreviews, activeRemovalExtra])
+  const removalPreviewsCursor = activeRemovalExtra?.loaded
+    ? activeRemovalExtra.cursor
+    : lastPage?.removalPreviewsCursor
+  const removalPreviewsHasMore = Boolean(removalPreviewsCursor)
+  const removalPreviewsPageReset = Boolean(activeRemovalExtra?.pageReset || lastPage?.removalPreviewsPageReset)
+
+  const loadMoreRemovalPreviews = useCallback(async () => {
+    if (!removalPreviewsCursor || activeRemovalExtra?.loading) return
+    setRemovalExtra(prev => ({
+      ...(prev.scopeKey === scopeKey ? prev : { scopeKey, items: [], hasMore: false, pageReset: false, replaced: false, loaded: false }),
+      loading: true,
+    }))
+    try {
+      const search = new URLSearchParams()
+      if (ns) search.set('namespaces', ns)
+      if (targetApiKey) search.set('target', targetApiKey)
+      search.set('removalPreviewsCursor', removalPreviewsCursor)
+      const path = sveltosProfileApiPath(kind, namespace, name)
+      const next = await guard(() => fetchJSON<SveltosProfileDetail>(`${path}?${search.toString()}`))
+      setRemovalExtra(prev => {
+        const sameScope = prev.scopeKey === scopeKey
+        const nextItems = next.removalPreviews ?? []
+        if (next.removalPreviewsPageReset) {
+          return {
+            scopeKey,
+            items: nextItems,
+            cursor: next.removalPreviewsCursor,
+            hasMore: Boolean(next.removalPreviewsCursor),
+            pageReset: true,
+            replaced: true,
+            loaded: true,
+            loading: false,
+          }
+        }
+        return {
+          scopeKey,
+          items: sameScope ? [...prev.items, ...nextItems] : nextItems,
+          cursor: next.removalPreviewsCursor,
+          hasMore: Boolean(next.removalPreviewsCursor),
+          pageReset: false,
+          replaced: sameScope ? prev.replaced : false,
+          loaded: true,
+          loading: false,
+        }
+      })
+    } catch {
+      setRemovalExtra(prev => ({ ...prev, loading: false }))
+    }
+  }, [removalPreviewsCursor, activeRemovalExtra?.loading, scopeKey, ns, targetApiKey, kind, namespace, name, guard])
+
+  return {
+    ...query,
+    fetchNextPage,
+    hasNextPage: !pageResetPaused && query.hasNextPage,
+    support,
+    upgrade,
+    pageReset,
+    pageResetPaused,
+    reloadPages,
+    cleanupItems,
+    cleanupHasMore,
+    cleanupPageReset,
+    loadingMoreCleanup: Boolean(activeCleanupExtra?.loading),
+    loadMoreCleanup,
+    removalPreviewItems,
+    removalPreviewsHasMore,
+    removalPreviewsPageReset,
+    loadingMoreRemovalPreviews: Boolean(activeRemovalExtra?.loading),
+    loadMoreRemovalPreviews,
+  }
 }
 
 export function useSveltosTargetEvidence(

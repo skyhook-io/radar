@@ -179,7 +179,7 @@ describe('GitOpsTableView Failed and Degraded summary tiles', () => {
     ])
     expect(sveltosOnly).toEqual({
       failed: 2,
-      outOfSync: 2,
+      outOfSync: 0,
       degraded: 0,
       healthy: 0,
       progressing: 0,
@@ -209,7 +209,7 @@ describe('GitOpsTableView Failed and Degraded summary tiles', () => {
     ])
     expect(mixed).toEqual({
       failed: 2,
-      outOfSync: 3,
+      outOfSync: 2,
       degraded: 2,
       healthy: 1,
       progressing: 0,
@@ -226,7 +226,7 @@ describe('GitOpsTableView Failed and Degraded summary tiles', () => {
       const tiles = getHeaderTiles(mounted.host)
       expect(tiles.map((t) => [t.label, t.value])).toEqual([
         ['Total Applications', '6'],
-        ['Out of sync', '2'],
+        ['Out of sync', '0'],
         ['Delivery failed', '2'],
         ['Suspended', '0'],
         ['Reconciling', '1'],
@@ -263,12 +263,13 @@ describe('GitOpsTableView Failed and Degraded summary tiles', () => {
       expect(mounted.host.querySelector('[data-testid="search"]')?.textContent).toBe('')
       expect(getRenderedRowNames(mounted.host)).toHaveLength(6)
 
-      // Clicking Out of sync filters to warning-bucket Sveltos rows (blocked + wouldConflict).
-      const outOfSyncTile = getHeaderTiles(mounted.host).find((t) => t.label === 'Out of sync')!
+      // Clicking the Warning facet in the sidebar filters to warning-bucket Sveltos rows (blocked + wouldConflict),
+      // keeping Out of sync strictly for Argo/Flux drift.
+      const warningFacet = [...mounted.host.querySelectorAll('button')].find((b) => b.textContent?.includes('Warning') && b.textContent?.includes('2'))!
       await act(async () => {
-        outOfSyncTile.button.click()
+        warningFacet.click()
       })
-      expect(mounted.host.querySelector('[data-testid="search"]')?.textContent).toBe('sync=OutOfSync')
+      expect(mounted.host.querySelector('[data-testid="search"]')?.textContent).toBe('sync=Warning')
       expect(getRenderedRowNames(mounted.host).sort()).toEqual(['guardrails-next', 'podinfo-monitoring'])
     } finally {
       await mounted.unmount()
@@ -291,7 +292,7 @@ describe('GitOpsTableView Failed and Degraded summary tiles', () => {
       const tiles = getHeaderTiles(mounted.host)
       expect(tiles.map((t) => [t.label, t.value])).toEqual([
         ['Total Applications', '7'],
-        ['Out of sync', '3'],
+        ['Out of sync', '2'],
         ['Degraded', '2'],
         ['Delivery failed', '2'],
         ['Suspended', '0'],
@@ -325,7 +326,7 @@ describe('GitOpsTableView Failed and Degraded summary tiles', () => {
         outOfSyncTile.button.click()
       })
       expect(mounted.host.querySelector('[data-testid="search"]')?.textContent).toBe('sync=OutOfSync')
-      expect(getRenderedRowNames(mounted.host).sort()).toEqual(['infra', 'payments', 'podinfo-monitoring'])
+      expect(getRenderedRowNames(mounted.host).sort()).toEqual(['infra', 'payments'])
     } finally {
       await mounted.unmount()
     }

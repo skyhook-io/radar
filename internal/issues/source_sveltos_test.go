@@ -431,12 +431,12 @@ func TestSveltosRolloutHaltedIssueAndRequiredReads(t *testing.T) {
 		},
 		"status": map[string]any{
 			"matchingClusters": []any{
-				map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "ns-updating", "name": "spoke-a", "uid": "u-a"},
-				map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "ns-waiting", "name": "spoke-b", "uid": "u-b"},
+				map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "ns-updating", "name": "spoke-a", "uid": "u-spoke-a"},
+				map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "ns-waiting", "name": "spoke-b", "uid": "u-spoke-b"},
 			},
 			"updatingClusters": map[string]any{
 				"clusters": []any{
-					map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "ns-updating", "name": "spoke-a", "uid": "u-a"},
+					map[string]any{"apiVersion": "lib.projectsveltos.io/v1beta1", "kind": "SveltosCluster", "namespace": "ns-updating", "name": "spoke-a", "uid": "u-spoke-a"},
 				},
 			},
 		},

@@ -144,6 +144,7 @@ export interface SveltosTargetPage {
 export interface SveltosSelectedTarget {
   ref: SveltosClusterRef
   membership: SveltosTargetMembership
+  staleRegistration?: boolean
   target?: SveltosTargetDetail
   cleanup?: SveltosCleanupRecord
   removalPreview?: SveltosTargetDetail
@@ -251,6 +252,7 @@ export interface SveltosTargetSummary {
   driftReconciled?: boolean
   lastApplied?: string
   summaryRef?: SveltosObjectRef
+  staleRegistration?: boolean
   helmTargets?: SveltosHelmTarget[]
   hubMatch?: SveltosHubMatch
 }
@@ -314,9 +316,6 @@ export interface SveltosRegistrationOverview {
   profilesPartial?: boolean
   unevaluatedProfiles?: number
   delivery?: SveltosDeliveryRollup
-  counts?: SveltosDeliveryCounts
-  deliveryLabel?: string
-  hasDeliveryProblem?: boolean
   partial?: boolean
   destination?: SveltosDestinationIdentity
   hubMatch?: SveltosHubMatch
@@ -556,6 +555,7 @@ export interface SveltosOverview {
   context: string
   sessionGen?: string
   installed: boolean
+  expectedSatisfied?: boolean
   scope?: SveltosDeliveryScope
   truncated?: boolean
   registrationsTruncated?: boolean
@@ -712,6 +712,7 @@ export interface SveltosCleanupRecord {
 
 export interface SveltosProfileDetail extends SveltosProfileOverview {
   context: string
+  expectedSatisfied?: boolean
   stateCounts?: SveltosDeliveryCounts
   hasClusterPausedTarget?: boolean
   hasNonRetriableFailure?: boolean
@@ -726,9 +727,12 @@ export interface SveltosProfileDetail extends SveltosProfileOverview {
   cleanupTotal?: number
   cleanupTruncated?: boolean
   cleanupCursor?: string
+  cleanupPageReset?: boolean
   removalPreviews?: SveltosTargetDetail[]
   removalPreviewsTotal?: number
   removalPreviewsTruncated?: boolean
+  removalPreviewsCursor?: string
+  removalPreviewsPageReset?: boolean
   planOverview?: SveltosPlanGroup[]
   planOverviewTotal?: number
   planOverviewOmittedGroups?: number
@@ -903,12 +907,14 @@ export function isSveltosProfileKind(kind: string, group: string | undefined): b
   return group === SVELTOS_CONFIG_GROUP && (kind === 'clusterprofiles' || kind === 'profiles')
 }
 
-export function sveltosRollupSyncBucket(bucket: SveltosDeliveryBucket): string {
+export function sveltosRollupSyncBucket(
+  bucket: SveltosDeliveryBucket,
+): 'Failed' | 'Warning' | 'Reconciling' | 'Paused' | 'DryRun' | 'NoTargets' | 'Synced' | 'Unknown' {
   switch (bucket) {
     case 'failed':
       return 'Failed'
     case 'warning':
-      return 'OutOfSync'
+      return 'Warning'
     case 'progressing':
       return 'Reconciling'
     case 'paused':
@@ -922,6 +928,12 @@ export function sveltosRollupSyncBucket(bucket: SveltosDeliveryBucket): string {
     default:
       return 'Unknown'
   }
+}
+
+export function sveltosRegistrationHasDeliveryProblem(
+  row: Pick<SveltosRegistrationOverview, 'delivery'>,
+): boolean {
+  return row.delivery?.bucket === 'failed' || row.delivery?.bucket === 'warning'
 }
 
 export function sveltosSyncBucket(
@@ -997,7 +1009,7 @@ export function sveltosTargetParam(ref: Pick<SveltosClusterRef, 'kind' | 'namesp
   return `${ref.kind === 'Cluster' ? 'capi:' : ''}${ref.namespace}/${ref.name}`
 }
 
-// Server query format expected by GET /api/sveltos/profiles/...?target= and /overview?targets=.
+// Server target key format expected by GET /api/sveltos/profiles/...?target= and POST /api/sveltos/overview.
 export function sveltosTargetApiKey(ref: Pick<SveltosClusterRef, 'kind' | 'namespace' | 'name'>): string {
   return `${ref.kind === 'Cluster' ? 'capi' : 'sveltos'}/${ref.namespace}/${ref.name}`
 }
@@ -1274,27 +1286,38 @@ export interface SveltosDeliverySegment {
 }
 
 export function sveltosClusterDeliverySegments(
-  row: Pick<SveltosRegistrationOverview, 'counts' | 'partial' | 'profilesPartial'>,
+  row: Pick<SveltosRegistrationOverview, 'delivery' | 'partial' | 'profilesPartial'>,
 ): SveltosDeliverySegment[] {
-  const counts = row.counts
-  if (!counts) return []
-  const incomplete = Boolean(row.partial || row.profilesPartial)
+  const delivery = row.delivery
+  const counts = delivery?.counts
+  if (!delivery || !counts) return []
+  const incomplete = Boolean(
+    delivery.certainty === 'lowerBound' ||
+    delivery.coverageStatus === 'partial' ||
+    row.partial ||
+    row.profilesPartial,
+  )
   const segments: SveltosDeliverySegment[] = []
-  const push = (state: SveltosRowTargetState, count: number) => {
-    if (count <= 0) return
-    const prefix = incomplete && state !== 'unknown' ? '≥' : ''
-    const label = state === 'cleanup' ? 'cleaning up' : SVELTOS_STATE_LABEL[state].toLowerCase()
+  const push = (state: SveltosRowTargetState, count: number | undefined, label: string, severity: BadgeSeverity, allowPrefix = true) => {
+    if (!count || count <= 0) return
+    const prefix = incomplete && allowPrefix ? '≥' : ''
     segments.push({
       state,
       count,
       text: `${prefix}${count} ${label}`,
-      severity: SVELTOS_STATE_TONE[state].badge,
+      severity,
     })
   }
-  for (const state of SVELTOS_STATE_ORDER) {
-    push(state, sveltosDeliveryCountForState(counts, state))
-  }
-  push('cleanup', counts.cleanup ?? 0)
+  push('failed', counts.failed, 'failed', 'error')
+  push('wouldConflict', counts.wouldConflict, 'would conflict', 'warning')
+  push('waiting', counts.waiting, 'waiting for rollout', 'info')
+  push('provisioning', counts.progressing, 'in progress', 'info')
+  push('not-started', counts.awaitingStatus, 'not started', 'neutral')
+  push('unknown', counts.unread, 'unknown', 'neutral', false)
+  push('paused', counts.paused, 'paused', 'info')
+  push('dry-run', counts.dryRun, 'dry run', 'neutral')
+  push('delivered', counts.delivered, 'delivered', 'success')
+  push('cleanup', counts.cleanup, 'cleaning up', 'warning')
   return segments
 }
 
