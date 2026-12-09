@@ -38,7 +38,7 @@ func TestResourceIssuesRecoveryRequiresCurrentNamedResource(t *testing.T) {
 	}
 	rt := chi.NewRouter()
 	rt.Get("/api/issues/resource/{kind}/{namespace}/{name}", newAuthServer(auth.Config{Mode: "none"}).handleResourceIssues)
-	read := func(query string) *issueRecoveryEvidence {
+	read := func(query string) *issuesapi.RecoveryEvidence {
 		t.Helper()
 		rec := httptest.NewRecorder()
 		rt.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/issues/resource/Pod/test/shop?coverage=1"+query, nil))

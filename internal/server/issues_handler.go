@@ -352,31 +352,36 @@ func (s *Server) handleResourceIssues(w http.ResponseWriter, r *http.Request) {
 		s.writeReadFailure(w, read.kind, err, nil)
 		return
 	}
-	group, kind, name := read.target.group, read.kind, read.target.name
-	if !(r.URL.Query().Get("coverage") == "1" || correlateID != "") {
+	if r.URL.Query().Get("coverage") != "1" && correlateID == "" {
 		s.writeJSON(w, read.related)
 		return
 	}
-	withheld := ResourceIssuesWithheld{Issues: len(read.evidenceWithheld)}
-	withheld.Issues += s.clusterScopedSubjectIssuesWithheld(r, provider, read.related, group, kind, namespace, name)
-	coverage := resourceIssuesCoverageOK
-	if !read.nativeHelm {
-		coverage = resourceIssuesCoverage(conn, kind, group, namespace)
-	}
-	resp := ResourceIssuesResponse{
-		Issues:            read.related,
-		Coverage:          coverage,
-		Unchecked:         read.unchecked,
-		CorrelationStatus: read.correlationStatus[correlateID],
-	}
+	resp := s.coveredResourceIssues(r, provider, read, issuesapi.Category(r.URL.Query().Get("recoveryFor")))
+	resp.CorrelationStatus = read.correlationStatus[correlateID]
+	group, kind, name := read.target.group, read.kind, read.target.name
 	if kind == "CronJob" && (group == "batch" || group == "") && namespace != "" && s.canRead(r, "", "events", namespace, "list") {
 		resp.SchedulingReport = k8s.GetCronJobSchedulingEvidence(conn, namespace, name)
 	}
 	if kind == "Node" && group == "" && namespace == "" && s.canRead(r, "", "nodes", "", "list") {
 		resp.NodeCertificateReport = provider.NodeCertificateReport(name)
 	}
-	if withheld.Issues > 0 {
-		resp.Withheld = &withheld
+	if resourceIssuesHandlesChanged(conn, read.subjectCache, read.subjectDynamic) {
+		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
+		return
+	}
+	s.writeJSON(w, resp)
+}
+
+func (s *Server) coveredResourceIssues(r *http.Request, provider *issues.CacheProvider, read resourceIssuesRead, category issuesapi.Category) ResourceIssuesResponse {
+	conn := k8s.BoundOrCurrent(r.Context())
+	group, kind, namespace, name := read.target.group, read.kind, read.target.namespace, read.target.name
+	resp := ResourceIssuesResponse{Issues: read.related, Coverage: resourceIssuesCoverageOK, Unchecked: read.unchecked}
+	if !read.nativeHelm {
+		resp.Coverage = resourceIssuesCoverage(conn, kind, group, namespace)
+	}
+	withheld := len(read.evidenceWithheld) + s.clusterScopedSubjectIssuesWithheld(r, provider, read.related, group, kind, namespace, name)
+	if withheld > 0 {
+		resp.Withheld = &ResourceIssuesWithheld{Issues: withheld}
 	}
 	if result := conn.CachedPermissionResult(); result != nil {
 		var namespaces []string
@@ -385,16 +390,15 @@ func (s *Server) handleResourceIssues(w http.ResponseWriter, r *http.Request) {
 		}
 		resp.Visibility = k8s.BuildVisibilitySummary(result, k8s.VisibilityNamespace(namespaces))
 	}
-	if category := r.URL.Query().Get("recoveryFor"); category != "" && resp.Visibility == nil && coverage == resourceIssuesCoverageOK && withheld.Issues == 0 && len(read.unchecked) == 0 {
-		if !slices.ContainsFunc(read.related, func(i issues.Issue) bool { return i.Category == issuesapi.Category(category) }) {
-			resp.Recovery = s.positiveIssueEvidence(r, read, issuesapi.Category(category))
-		}
+	if category != "" && resp.Coverage == resourceIssuesCoverageOK && !resp.partial() &&
+		!slices.ContainsFunc(read.related, func(issue issues.Issue) bool { return issue.Category == category }) {
+		resp.Recovery = s.positiveIssueEvidence(r, read, category)
 	}
-	if resourceIssuesHandlesChanged(conn, read.subjectCache, read.subjectDynamic) {
-		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
-		return
-	}
-	s.writeJSON(w, resp)
+	return resp
+}
+
+func (resp ResourceIssuesResponse) partial() bool {
+	return resp.Visibility != nil || resp.Withheld != nil && resp.Withheld.Issues > 0 || len(resp.Unchecked) > 0
 }
 
 func resourceIssuesHandlesChanged(conn *k8s.Connection, cache *k8s.ResourceCache, dyn *k8s.DynamicResourceCache) bool {
@@ -538,7 +542,7 @@ func (s *Server) readResourceIssues(r *http.Request, provider *issues.CacheProvi
 type ResourceIssuesResponse struct {
 	// Recovery is positive, category-specific target evidence when recoveryFor
 	// was requested. A missing observation does not mean the issue cleared.
-	Recovery *issueRecoveryEvidence `json:"recovery,omitempty"`
+	Recovery *issuesapi.RecoveryEvidence `json:"recovery,omitempty"`
 
 	NodeCertificateReport *k8s.NodeCertificateReport     `json:"node_certificate_report,omitempty"`
 	SchedulingReport      *k8s.CronJobSchedulingEvidence `json:"scheduling_report,omitempty"`

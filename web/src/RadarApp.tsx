@@ -138,6 +138,8 @@ export interface RadarAppProps {
   renderInvestigationRunActions?: RenderInvestigationRunActions;
   /** Host content at the end of the current investigation's Findings pane. */
   renderInvestigationFindingsFooter?: RenderInvestigationFindingsFooter;
+  /** Whether the host serves the original-issue investigation read. Standalone defaults to on. */
+  originalIssueRecovery?: boolean;
   /** Host action beside a refused investigation start or follow-up, e.g. Radar
    *  Cloud's "Upgrade" when the organization has used its investigations.
    *  Absent in standalone Radar, whose backend sends no refusal details. */
@@ -247,6 +249,7 @@ export function RadarApp({
   renderDiagnoseAction,
   renderInvestigationRunActions,
   renderInvestigationFindingsFooter,
+  originalIssueRecovery,
   renderInvestigationRefusalAction,
   diagnoseConsent,
   initialPath,
@@ -290,6 +293,7 @@ export function RadarApp({
                       consentCopy={diagnoseConsent}
                       renderRunActions={renderInvestigationRunActions}
                       renderFindingsFooter={renderInvestigationFindingsFooter}
+                      originalIssueRecovery={originalIssueRecovery}
                       renderRefusalAction={renderInvestigationRefusalAction}
                     >
                       <DiagnoseProvider

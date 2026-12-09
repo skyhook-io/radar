@@ -89,6 +89,7 @@ export interface DiagnoseCustomization {
   renderAction: RenderDiagnoseAction | undefined;
   renderRunActions?: RenderInvestigationRunActions;
   renderFindingsFooter?: RenderInvestigationFindingsFooter;
+  originalIssueRecovery?: boolean;
   renderRefusalAction?: RenderInvestigationRefusalAction;
   consentCopy: DiagnoseConsentCopy | undefined;
   // undefined = default (CustomEvent → Radar's own Settings dialog);
@@ -110,6 +111,7 @@ export function DiagnoseCustomizationProvider({
   consentCopy,
   renderRunActions,
   renderFindingsFooter,
+  originalIssueRecovery,
   renderRefusalAction,
   onOpenSettings,
   children,
@@ -118,6 +120,7 @@ export function DiagnoseCustomizationProvider({
   consentCopy?: DiagnoseConsentCopy;
   renderRunActions?: RenderInvestigationRunActions;
   renderFindingsFooter?: RenderInvestigationFindingsFooter;
+  originalIssueRecovery?: boolean;
   renderRefusalAction?: RenderInvestigationRefusalAction;
   /** Where "AI settings" affordances lead. Omit for Radar's own Settings
    *  dialog; pass `null` to hide them. */
@@ -125,8 +128,8 @@ export function DiagnoseCustomizationProvider({
   children: ReactNode;
 }) {
   const ctx = useMemo(
-    () => ({ renderAction: value, consentCopy, onOpenSettings, renderRunActions, renderFindingsFooter, renderRefusalAction }),
-    [value, consentCopy, onOpenSettings, renderRunActions, renderFindingsFooter, renderRefusalAction],
+    () => ({ renderAction: value, consentCopy, onOpenSettings, renderRunActions, renderFindingsFooter, originalIssueRecovery, renderRefusalAction }),
+    [value, consentCopy, onOpenSettings, renderRunActions, renderFindingsFooter, originalIssueRecovery, renderRefusalAction],
   );
   return (
     <DiagnoseCustomizationContext.Provider value={ctx}>

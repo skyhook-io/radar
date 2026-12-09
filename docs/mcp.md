@@ -1792,6 +1792,8 @@ Resource context can include `relatedFindings`: independently scoped groups of c
 
 On the per-resource HTTP endpoint, request `?coverage=1&recoveryFor=<category>` with the original issue's Radar category. The response retains the usual issue list and coverage. The optional `recovery` object contains the target's Kubernetes `createdAt` and a short `summary` of the observation. A client matching a saved issue should check its identity, current detector result, read coverage and target continuity before reporting that the symptom cleared.
 
+Local Radar and Hub both use this evidence for Findings in an issue-linked investigation. Local Radar validates the issue at admission and keeps its snapshot in existing local investigation history. Findings refreshes the status while visible. The read does not start an agent or persist a recovery verdict. In a verification turn, the agent re-reads evidence for the original symptom and reports what remains uncertain.
+
 | Original issue | Positive Kubernetes observation |
 |---|---|
 | Unschedulable pods | The pods have a node assignment and the Scheduled condition is true. |

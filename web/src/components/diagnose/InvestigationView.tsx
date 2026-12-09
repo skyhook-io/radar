@@ -119,6 +119,7 @@ import {
 } from "./InvestigationEvidencePane";
 import { partitionInvestigationEvidence } from "./investigationEvidencePartition";
 import type { DiagnosisResourceRef } from "./diagnoseEvidenceTypes";
+import { OriginalIssueStatus } from "./OriginalIssueStatus";
 import { QuestionFocus } from "./QuestionFocus";
 import { focusFromCase } from "./investigationFocus";
 import {
@@ -374,7 +375,7 @@ export function InvestigationView({
   onHandoffAllowedChange?: (allowed: boolean) => void;
 }) {
   const { kind, namespace, name } = run;
-  const { renderFindingsFooter } = useDiagnoseCustomization();
+  const { renderFindingsFooter, originalIssueRecovery = true } = useDiagnoseCustomization();
   const {
     refreshRuns,
     openInvestigation,
@@ -2892,6 +2893,8 @@ export function InvestigationView({
                   />
                 </div>
               )}
+              {!example && !gone && !stale && findingsSettled && originalIssueRecovery && run.issueId && (showSidePanes || narrowPane === "evidence") &&
+                <OriginalIssueStatus run={run} onOpenResource={onOpenResource} />}
               {!example && !gone && findingsSettled &&
                 renderFindingsFooter?.({
                   run,

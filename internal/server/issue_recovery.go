@@ -15,15 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// issueRecoveryEvidence describes a positive observation of the requested
-// symptom. The consumer still checks whether the original detector fires,
-// whether its sources were visible, and whether this is the original target.
-type issueRecoveryEvidence struct {
-	CreatedAt time.Time `json:"createdAt"`
-	Summary   string    `json:"summary"`
-}
-
-func (s *Server) positiveIssueEvidence(r *http.Request, read resourceIssuesRead, category issuesapi.Category) *issueRecoveryEvidence {
+func (s *Server) positiveIssueEvidence(r *http.Request, read resourceIssuesRead, category issuesapi.Category) *issuesapi.RecoveryEvidence {
 	cache := read.subjectCache
 	target := read.target
 	gvr, ok := k8s.BuiltinGVR(read.kind, target.group)
@@ -105,7 +97,7 @@ func (s *Server) positiveIssueEvidence(r *http.Request, read resourceIssuesRead,
 	if err != nil || live.GetUID() != meta.GetUID() || live.GetResourceVersion() != meta.GetResourceVersion() || live.GetDeletionTimestamp() != nil {
 		return nil
 	}
-	return &issueRecoveryEvidence{CreatedAt: meta.GetCreationTimestamp().Time, Summary: summary}
+	return &issuesapi.RecoveryEvidence{CreatedAt: meta.GetCreationTimestamp().Time, Summary: summary}
 }
 
 // The selector list is read as the caller. Require an exact match with the

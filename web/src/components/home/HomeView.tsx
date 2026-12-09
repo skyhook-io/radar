@@ -520,7 +520,7 @@ export function ProblemsPanel({
                         <div className={ISSUE_ROW_ACTION_CLASS}>
                           <span aria-hidden className={clsx(ISSUE_ROW_STRUT, 'text-[10px] py-0.5')}>{'\u200b'}</span>
                           <span className={ISSUE_ROW_ACTION_HIT_CLASS}>
-                            <IssueDiagnoseButton size="compact" kind={ref.kind} group={ref.group} namespace={ref.namespace ?? ''} name={ref.name} />
+                            <IssueDiagnoseButton size="compact" issueId={issue.id} kind={ref.kind} group={ref.group} namespace={ref.namespace ?? ''} name={ref.name} />
                           </span>
                         </div>
                       )}

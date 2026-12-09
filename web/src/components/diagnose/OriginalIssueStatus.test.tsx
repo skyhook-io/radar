@@ -1,0 +1,86 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RunSummary } from "../../api/diagnose";
+import { setApiBase } from "../../api/config";
+import { OriginalIssueStatus } from "./OriginalIssueStatus";
+
+describe("original investigation issue", () => {
+  const run: RunSummary = {
+    id: "run-1", issueId: "issue-1", kind: "Deployment", group: "apps", namespace: "shop", name: "checkout",
+    status: "done", context: "dev", createdAt: "2026-12-09T15:00:00Z", updatedAt: "2026-12-09T15:00:10Z",
+  };
+  const active = { status: "active", reason: "detected", category: "unschedulable", checkedAt: "2026-12-09T15:01:00Z" };
+  const fetch = vi.fn();
+  let root: Root;
+  let host: HTMLDivElement;
+  let client: QueryClient;
+
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("fetch", fetch);
+    fetch.mockReset();
+    focusManager.setFocused(true);
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    client.clear();
+    host.remove();
+    focusManager.setFocused(undefined);
+    setApiBase("/api");
+    vi.unstubAllGlobals();
+  });
+
+  async function render(onOpenResource = vi.fn()) {
+    await act(async () => root.render(
+      <QueryClientProvider client={client}>
+        <OriginalIssueStatus run={run} onOpenResource={onOpenResource} />
+      </QueryClientProvider>,
+    ));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  }
+
+  async function refresh() {
+    await act(async () => { await client.invalidateQueries({ queryKey: ["original-issue"] }); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  }
+
+  it.each(["/api", "/c/test-cluster/api"])("follows the same result on %s", async base => {
+    setApiBase(base);
+    fetch.mockResolvedValueOnce(Response.json(active))
+      .mockResolvedValueOnce(Response.json({ ...active, status: "cleared", reason: "healthy_target", evidence: "All 2 pods are scheduled." }))
+      .mockResolvedValueOnce(Response.json({ ...active, reason: "detected_again" }))
+      .mockResolvedValueOnce(Response.json({ error: "access expired" }, { status: 403 }));
+    const openResource = vi.fn();
+    await render(openResource);
+    expect(fetch).toHaveBeenCalledWith(base + "/diagnose/runs/run-1/original-issue", expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(host.querySelector("[role=status]")?.textContent).toBe("Detected");
+    await refresh();
+    expect(host.querySelector("[role=status]")?.textContent).toBe("Cleared");
+    expect(host.textContent).toContain("All 2 pods are scheduled.");
+    expect(host.querySelector("time")?.dateTime).toBe(active.checkedAt);
+    act(() => host.querySelector("button")?.click());
+    expect(openResource).toHaveBeenCalledWith({ kind: "Deployment", group: "apps", namespace: "shop", name: "checkout" });
+    await refresh();
+    expect(host.textContent).toContain("Radar detected the same symptom again");
+    await refresh();
+    expect(host.querySelector("[aria-label='Original issue']")).toBeNull();
+  });
+
+  it("pauses while the window is hidden and treats incomplete evidence as unconfirmed", async () => {
+    focusManager.setFocused(false);
+    fetch.mockResolvedValue(Response.json({ ...active, status: "unknown", reason: "incomplete_read" }));
+    await render();
+    expect(fetch).not.toHaveBeenCalled();
+    await act(async () => focusManager.setFocused(true));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+    expect(host.querySelector("[role=status]")?.textContent).toBe("Unconfirmed");
+  });
+});
