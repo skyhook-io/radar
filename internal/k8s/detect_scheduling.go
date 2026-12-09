@@ -899,13 +899,39 @@ func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []No
 	if !slices.ContainsFunc(reasons, func(r SchedulingReason) bool { return r.Class == SchedUntoleratedTaint }) {
 		return ""
 	}
-	targets := placementNodes(pod, nodes)
+	type taintID struct{ key, value string }
+	untolerated := map[taintID]map[corev1.TaintEffect]bool{}
+	var derived []taintID
+	for _, n := range placementNodes(pod, nodes) {
+		for _, t := range n.Taints {
+			id := taintID{t.Key, t.Value}
+			effects, ok := untolerated[id]
+			if !ok {
+				effects = map[corev1.TaintEffect]bool{}
+				untolerated[id] = effects
+			}
+			if tolerates(pod.Spec.Tolerations, t) {
+				continue
+			}
+			effects[t.Effect] = true
+			if (t.Effect == corev1.TaintEffectNoSchedule || t.Effect == corev1.TaintEffectNoExecute) && !isNodeLifecycleTaint(t.Key) {
+				derived = append(derived, id)
+			}
+		}
+	}
+	sort.Slice(derived, func(i, j int) bool {
+		if derived[i].key != derived[j].key {
+			return derived[i].key < derived[j].key
+		}
+		return derived[i].value < derived[j].value
+	})
+
 	var blocking []corev1.Taint
-	seen := map[string]bool{}
-	add := func(key, value string) {
-		if !seen[key+"="+value] {
-			seen[key+"="+value] = true
-			blocking = append(blocking, corev1.Taint{Key: key, Value: value})
+	seen := map[taintID]bool{}
+	add := func(id taintID) {
+		if !seen[id] {
+			seen[id] = true
+			blocking = append(blocking, corev1.Taint{Key: id.key, Value: id.value})
 		}
 	}
 	for _, r := range reasons {
@@ -913,43 +939,17 @@ func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []No
 			continue
 		}
 		if r.TaintKey != "" {
-			add(r.TaintKey, r.TaintValue)
+			add(taintID{r.TaintKey, r.TaintValue})
 			continue
 		}
-		var derived []corev1.Taint
-		for _, n := range targets {
-			for _, t := range n.Taints {
-				if (t.Effect == corev1.TaintEffectNoSchedule || t.Effect == corev1.TaintEffectNoExecute) &&
-					!isNodeLifecycleTaint(t.Key) && !tolerates(pod.Spec.Tolerations, t) {
-					derived = append(derived, t)
-				}
-			}
-		}
-		sort.Slice(derived, func(i, j int) bool {
-			if derived[i].Key != derived[j].Key {
-				return derived[i].Key < derived[j].Key
-			}
-			return derived[i].Value < derived[j].Value
-		})
-		for _, t := range derived {
-			add(t.Key, t.Value)
+		for _, id := range derived {
+			add(id)
 		}
 	}
 
 	var sentences []string
 	for _, taint := range blocking {
-		carried, effects := false, map[corev1.TaintEffect]bool{}
-		for _, n := range targets {
-			for _, t := range n.Taints {
-				if t.Key != taint.Key || t.Value != taint.Value {
-					continue
-				}
-				carried = true
-				if !tolerates(pod.Spec.Tolerations, t) {
-					effects[t.Effect] = true
-				}
-			}
-		}
+		effects, carried := untolerated[taintID{taint.Key, taint.Value}]
 		if (carried && len(effects) == 0) || (!carried && len(nodes) > 0) {
 			continue
 		}
