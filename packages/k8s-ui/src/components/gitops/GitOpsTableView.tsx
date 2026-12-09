@@ -49,18 +49,12 @@ import {
   workloadHealthSortRank,
   type GitOpsWorkloadHealth,
 } from './workload-health'
-import {
-  SVELTOS_CONFIG_GROUP,
-  sveltosRollupSyncBucket,
-  type SveltosProfileOverview,
-} from './sveltos-display'
 import { isArgoAutoSyncEnabled, isArgoAutoSyncSwitchedOff, isArgoOperationInProgress, isArgoSuspendedByRadar } from '../resources/resource-utils-argo'
 import { toggleSet } from './GitOpsGraphFilterRail'
 import { useFilterState, defineFilterSchema } from '../../filter-state'
 import { parseContextName } from '../../utils/context-name'
 import { getFluxDeployedRelease, getFluxHelmChartVersion, getFluxLastApply, getFluxLastStatusChange } from '../../utils/flux-history'
 import { formatCompactAge, formatRelativeAgeTime } from '../../utils/format'
-import { pluralize } from '../../utils/pluralize'
 import { FilterRailPanel } from '../shared/FilterRailPanel'
 
 // =============================================================================
@@ -110,7 +104,7 @@ export type GitOpsViewMode = 'table' | 'tiles'
 export type SortKey = 'urgency' | 'name' | 'health' | 'sync' | 'lastSync' | 'project'
 
 function isGitOpsCountKey(key: string): boolean {
-  return key === `${SVELTOS_CONFIG_GROUP}/ClusterProfile` || key === `${SVELTOS_CONFIG_GROUP}/Profile` ||
+  return key === 'config.projectsveltos.io/ClusterProfile' || key === 'config.projectsveltos.io/Profile' ||
     GITOPS_COUNT_GROUP_PREFIXES.some((prefix) => key.startsWith(prefix))
 }
 
@@ -228,6 +222,8 @@ export interface GitOpsRow {
   delivery?: MultiTargetDelivery
   /** Generic row capabilities that govern board columns, facets, and actions. */
   capabilities?: GitOpsRowCapabilities
+  /** Whether the user pause toggle is set on pause-capable rows (distinct from controller suspension). */
+  pauseIntent?: boolean
   health: string
   /** Optional host-supplied workload health rollup (drives badge, facets, distribution, and sort). */
   workloadHealth?: GitOpsWorkloadHealth
@@ -1928,11 +1924,9 @@ export function buildRowActionItems(
 
   // Pause-capable multi-target profiles (e.g. Sveltos ClusterProfile / Profile)
   if (row.capabilities?.supportsPause) {
-    const pauseAnnotated = typeof row.raw?.pauseAnnotationPresent === 'boolean'
-      ? row.raw.pauseAnnotationPresent
-      : suspended
+    const pauseIntent = row.pauseIntent ?? suspended
     const upgradeReason = sveltosPauseUpgrade ? radarUpgradeNoteText(sveltosPauseUpgrade) : undefined
-    if (pauseAnnotated) {
+    if (pauseIntent) {
       items.push({
         key: 'resume',
         label: 'Resume',
@@ -2477,64 +2471,6 @@ export function computeGitOpsModeCounts(
       + (counts['source.toolkit.fluxcd.io/Bucket'] ?? 0),
     projects: counts['argoproj.io/AppProject'] ?? 0,
     alerts: counts['notification.toolkit.fluxcd.io/Alert'] ?? 0,
-  }
-}
-
-export function sveltosOverviewToGitOpsRow(profile: SveltosProfileOverview): GitOpsRow {
-  const kindName = profile.kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
-  const rollup = profile.delivery
-  const targetTotal = rollup.counts.total
-  const delivery: MultiTargetDelivery = {
-    bucket: rollup.bucket,
-    urgency: rollup.urgency,
-    syncFacet: sveltosRollupSyncBucket(rollup.bucket),
-    badgeLabel: rollup.badgeLabel,
-    badgeSeverity: rollup.badgeSeverity,
-    breakdown: rollup.breakdown,
-    reason: rollup.reason,
-    certainty: rollup.certainty,
-    coverageStatus: rollup.coverageStatus,
-    totalTargets: targetTotal,
-    driftTargets: rollup.driftTargets,
-    rolloutHalted: rollup.rolloutHalted,
-    rolloutHaltedBy: rollup.rolloutHaltedBy,
-    lastApplied: rollup.lastApplied,
-  }
-  return {
-    id: `sveltos/${kindName}/${profile.namespace}/${profile.name}`,
-    mode: 'applications',
-    tool: 'sveltos',
-    kindName,
-    kind: profile.kind,
-    group: SVELTOS_CONFIG_GROUP,
-    name: profile.name,
-    namespace: profile.namespace,
-    project: '',
-    labels: profile.labels ?? {},
-    sync: delivery.breakdown || delivery.badgeLabel,
-    delivery,
-    capabilities: {
-      supportsPause: true,
-      hasTargets: true,
-      hasWorkloadHealth: false,
-      hasSyncPolicy: false,
-    },
-    health: '',
-    suspended: profile.paused,
-    repository: (profile.source?.label || profile.source?.repositoryURL || '').trim(),
-    targetRevision: profile.source.chartVersion ?? '',
-    path: '',
-    chart: profile.source.chartName ?? '',
-    destination: profile.targetsNotEvaluated
-      ? '—'
-      : pluralize(targetTotal, 'cluster'),
-    destinationNamespace: '',
-    createdAt: profile.creationTimestamp ?? '',
-    lastSync: delivery.lastApplied ?? '',
-    autoSync: false,
-    terminating: Boolean(profile.deletionTimestamp),
-    terminationStartedAt: profile.deletionTimestamp || undefined,
-    raw: profile,
   }
 }
 

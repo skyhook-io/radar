@@ -8,10 +8,9 @@ import {
   normalizeArgoApplication,
   normalizeFluxKustomization,
   summarizeGitOpsRows,
-  sveltosOverviewToGitOpsRow,
   type GitOpsRow,
 } from './GitOpsTableView'
-import type { SveltosProfileOverview, SveltosTargetState } from './sveltos-display'
+import { sveltosOverviewToGitOpsRow, type SveltosProfileOverview, type SveltosTargetState } from './sveltos-display'
 
 function makeSveltosRow(name: string, boardState: SveltosTargetState, overrides: Partial<SveltosProfileOverview> = {}): GitOpsRow {
   const bucket =

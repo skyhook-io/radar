@@ -43,13 +43,17 @@ import {
 } from './sveltos'
 import { showApiError, showApiNotice, showApiSuccess } from '../components/ui/Toast'
 
+export type SveltosPauseOutcomeKind = 'applied' | 'already_in_desired_state'
+
 export interface SveltosProfilePauseResult {
+  outcome: SveltosPauseOutcomeKind
   uid?: string
   resourceVersion: string
   paused: boolean
   pauseAnnotationPresent: boolean
   pauseState: SveltosPauseState
   reconciliationLabel?: string
+  noChange?: boolean
 }
 
 export interface SveltosProfilePauseOptions {
@@ -79,7 +83,7 @@ export function useSveltosProfilePause(pause: boolean, hookOptions?: SveltosProf
       kind: 'clusterprofiles' | 'profiles'
       namespace: string
       name: string
-      uid?: string
+      uid: string
       resourceVersion: string
       apiBase?: string
       connectionId?: string | undefined
@@ -95,7 +99,7 @@ export function useSveltosProfilePause(pause: boolean, hookOptions?: SveltosProf
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...connectionHeaders(connectionId) },
-            body: JSON.stringify(uid ? { resourceVersion, uid } : { resourceVersion }),
+            body: JSON.stringify({ resourceVersion, uid }),
           },
           { connectionId },
         )
@@ -172,10 +176,14 @@ export function useSveltosProfilePause(pause: boolean, hookOptions?: SveltosProf
       return updated
     },
     onSuccess: (result) => {
+      if (result.outcome === 'already_in_desired_state') {
+        showApiNotice(pause ? 'Profile was already paused' : 'Profile was already resumed', undefined, 'info')
+      } else {
+        showApiSuccess(pause ? 'Profile pause request accepted' : 'Profile resume request accepted')
+      }
       onWrittenRef.current?.(result)
     },
     meta: {
-      successMessage: pause ? 'Profile pause request accepted' : 'Profile resume request accepted',
       errorMessage: pause ? 'Could not pause the profile' : 'Could not resume the profile',
     },
   })

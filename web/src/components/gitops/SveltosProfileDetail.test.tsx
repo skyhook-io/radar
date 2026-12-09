@@ -824,6 +824,8 @@ it.each([
     if (pathname === expectedPath && init?.method === 'POST') {
       const nextAnn = writeMismatch ? isPausedAnn : !isPausedAnn
       return Response.json({
+        outcome: 'applied',
+        uid: 'profile-uid',
         resourceVersion: '8',
         paused: nextAnn || Boolean(targetsNotEvaluated) || Boolean(suspension && !nextAnn),
         pauseAnnotationPresent: nextAnn,
@@ -1252,6 +1254,8 @@ it('refetches with expectedUid and expectedResourceVersion after a no-op at a ne
     if (url.pathname === '/api/sveltos/clusterprofiles/_/platform/pause' && init?.method === 'POST') {
       // Another actor already paused the profile and changed syncMode to OneTime at version 8.
       return Response.json({
+        outcome: 'already_in_desired_state',
+        uid: 'noop-uid',
         resourceVersion: '8',
         paused: true,
         pauseAnnotationPresent: true,
@@ -1565,6 +1569,7 @@ it('keeps written paused fields authoritative until an equal RV arrives across L
     }
     if (url.pathname === '/api/sveltos/clusterprofiles/_/paging-lag/pause' && init?.method === 'POST') {
       return Response.json({
+        outcome: 'applied',
         uid: 'paging-lag-uid',
         resourceVersion: '8',
         paused: true,
@@ -1896,7 +1901,7 @@ it('routes all SveltosProfilePause reads and writes to an explicit apiBase with 
       if (holdSecondPause) {
         await new Promise<void>(resolve => { releaseSecondPause = resolve })
       }
-      return Response.json({ resourceVersion: '8', paused: true, pauseAnnotationPresent: true, pauseState: 'paused', reconciliationLabel: 'Paused' })
+      return Response.json({ outcome: 'applied', uid: 'hub-uid', resourceVersion: '8', paused: true, pauseAnnotationPresent: true, pauseState: 'paused', reconciliationLabel: 'Paused' })
     }
     return Response.json({ error: `Unexpected request: ${url}` }, { status: 404 })
   }))
@@ -1939,7 +1944,7 @@ it('routes all SveltosProfilePause reads and writes to an explicit apiBase with 
     await act(async () => button(dialog, 'Pause profile')!.click())
     await vi.waitFor(async () => {
       await act(async () => {})
-      expect(onWritten).toHaveBeenCalledWith({ resourceVersion: '8', paused: true, pauseAnnotationPresent: true, pauseState: 'paused', reconciliationLabel: 'Paused' })
+      expect(onWritten).toHaveBeenCalledWith({ outcome: 'applied', uid: 'hub-uid', resourceVersion: '8', paused: true, pauseAnnotationPresent: true, pauseState: 'paused', reconciliationLabel: 'Paused' })
     })
     expect(recorded.map(r => `${r.method} ${r.url}`)).toEqual(expect.arrayContaining([
       `GET ${hubBase}/resources/deployments/fleet/parent-dep?group=apps`,
@@ -1983,7 +1988,7 @@ it('routes all SveltosProfilePause reads and writes to an explicit apiBase with 
     releaseSecondPause()
     await vi.waitFor(async () => {
       await act(async () => {})
-      expect(onWritten).toHaveBeenCalledWith({ resourceVersion: '8', paused: true, pauseAnnotationPresent: true, pauseState: 'paused', reconciliationLabel: 'Paused' })
+      expect(onWritten).toHaveBeenCalledWith({ outcome: 'applied', uid: 'hub-uid', resourceVersion: '8', paused: true, pauseAnnotationPresent: true, pauseState: 'paused', reconciliationLabel: 'Paused' })
     })
     expect(recorded.every(r => r.url.startsWith(hubBase) && r.connection === 'hub-conn')).toBe(true)
   } finally {

@@ -158,7 +158,7 @@ function ClusterGlanceStrip({
           <span className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">
             Delivery
           </span>
-          {delivery?.badgeLabel && delivery.badgeLabel !== deliveryValue && (
+          {delivery?.badgeLabel && (
             <Badge severity={delivery.badgeSeverity} size="sm">{delivery.badgeLabel}</Badge>
           )}
         </div>
@@ -268,9 +268,9 @@ export function SveltosClusterDetailView({
   const headerBadges = reg ? (
     <>
       <SveltosClusterConnectionBadges registration={reg} />
-      {worstDelivery && (
-        <Badge severity={worstDelivery.severity} size="sm">
-          {worstDelivery.text}
+      {reg.delivery?.badgeLabel && (
+        <Badge severity={reg.delivery.badgeSeverity} size="sm">
+          {worstDelivery ? `${reg.delivery.badgeLabel} · ${worstDelivery.text}` : reg.delivery.badgeLabel}
         </Badge>
       )}
     </>

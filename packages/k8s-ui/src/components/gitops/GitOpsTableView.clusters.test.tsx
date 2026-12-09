@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vitest'
 import { GitOpsTableView } from './GitOpsTableView'
 import { SveltosClusterFilterFacets, SveltosClusterTable, buildSveltosClusterSummaryTiles } from './SveltosClusterTable'
 import { SVELTOS_CLUSTER_GROUP, type SveltosRegistrationOverview } from './sveltos-display'
+import { getSeverityColorClass } from '../ui/Badge'
 
 const spokeBNotReady: SveltosRegistrationOverview = {
   ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
@@ -184,7 +185,11 @@ it('shows registration truncation total and unevaluated paused profiles without 
     ))
     expect(host.textContent).toContain('Showing 1 of 42 managed clusters because the response size limit was reached.')
     expect(host.querySelector('tbody tr td:nth-child(4)')?.textContent).toBe('Unknown')
-    expect(host.querySelector('tbody tr td:nth-child(3)')?.textContent).toBe("2 paused profiles' targets not evaluated")
+    const pausedDeliveryCell = host.querySelector('tbody tr td:nth-child(3)')!
+    const pausedVerdict = pausedDeliveryCell.querySelector('.badge-sm')!
+    expect(pausedVerdict.textContent).toBe('Paused')
+    expect(pausedVerdict.className).toContain(getSeverityColorClass('info'))
+    expect(pausedDeliveryCell.textContent).toContain("2 paused profiles' targets not evaluated")
   } finally {
     await act(async () => root.unmount())
     vi.unstubAllGlobals()
@@ -304,10 +309,13 @@ it('renders semantic-toned delivery segments, profile lower-bound tooltips, sort
     await renderWithTiles()
     expect(clusterNames()).toEqual(['fleet/spoke-b', 'fleet/spoke-a', 'mgmt/mgmt'])
 
-    // Delivery cell renders semantic-toned segments as a wrapping row, separated by middots like the list rows.
+    // Delivery cell renders Go's verdict badge alongside semantic-toned segments as a wrapping row.
     const spokeARow = [...host.querySelectorAll('tbody tr')].find(tr => tr.textContent?.includes('fleet/spoke-a'))!
     const spokeADelivery = spokeARow.querySelector('td:nth-child(3)')!
-    const segmentContainer = spokeADelivery.firstElementChild!.firstElementChild!
+    const spokeAVerdict = spokeADelivery.querySelector('.badge-sm')!
+    expect(spokeAVerdict.textContent).toBe('Failed')
+    expect(spokeAVerdict.className).toContain(getSeverityColorClass('error'))
+    const segmentContainer = spokeADelivery.querySelector('.flex-wrap.items-baseline')!
     expect(segmentContainer.className).toContain('flex-wrap')
     const segmentItems = [...segmentContainer.children]
     expect(segmentItems.map(el => el.textContent)).toEqual(['·3 failed', '·3 dry run', '·6 delivered'])
@@ -578,6 +586,58 @@ it('hides Workload health column when no row supplies it and renders, links, and
       sortBtn.click()
     })
     expect(names()).toEqual(['fleet/spoke-c', 'fleet/spoke-d', 'fleet/spoke-a', 'fleet/spoke-b'])
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('always shows Go delivery verdict badge and tone beside count breakdown (e.g. Drifted alongside 1 delivered)', async () => {
+  const driftedCluster: SveltosRegistrationOverview = {
+    ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-drifted' },
+    registered: true,
+    ready: true,
+    connectionStatus: 'Healthy',
+    profileCount: 1,
+    delivery: {
+      scope: 'all',
+      bucket: 'warning',
+      state: 'delivered',
+      urgency: 'warning',
+      badgeLabel: 'Drifted',
+      badgeSeverity: 'warning',
+      breakdown: '1/1 delivered',
+      certainty: 'exact',
+      coverageStatus: 'complete',
+      counts: { total: 1, delivered: 1 },
+      driftTargets: 1,
+      warnings: ['drift_active'],
+    },
+  }
+  const tiles = buildSveltosClusterSummaryTiles([driftedCluster], { coverageStatus: 'complete' })
+  expect(tiles.find(t => t.key === 'deliveryProblems')?.value).toBe(1)
+
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => {
+      root.render(
+        <SveltosClusterTable
+          rows={[driftedCluster]}
+          coverageStatus="complete"
+          renderCluster={({ ref }) => <span>{ref.namespace}/{ref.name}</span>}
+        />,
+      )
+    })
+    const deliveryCell = host.querySelector('tbody tr td:nth-child(3)')!
+    const verdict = deliveryCell.querySelector('.badge-sm')!
+    expect(verdict.textContent).toBe('Drifted')
+    expect(verdict.className).toContain(getSeverityColorClass('warning'))
+    const deliveredSeg = deliveryCell.querySelector('span[data-severity="success"]')!
+    expect(deliveredSeg.textContent).toBe('1 delivered')
   } finally {
     await act(async () => root.unmount())
     host.remove()

@@ -256,7 +256,7 @@ function deliveryProblemScore(row: SveltosRegistrationOverview): [number, number
   }
   const c = delivery.counts
   const severe = c.failed ?? 0
-  const warnings = c.wouldConflict ?? 0
+  const warnings = (c.wouldConflict ?? 0) + (delivery.driftTargets ?? 0)
   const problems = severe + warnings
   const bucketRank = delivery.bucket === 'failed' ? 2 : delivery.bucket === 'warning' ? 1 : 0
   return [problems > 0 ? problems : (hasProblem ? 1 : 0), severe, bucketRank]
@@ -464,7 +464,8 @@ export function SveltosClusterTable({
                   : boundedCountLabel(profileCount, profilesCountIncomplete)
                 const profilesTip = sveltosClusterProfilesTooltip(row)
                 const deliverySegments = sveltosClusterDeliverySegments(row)
-                const fallbackDelivery = row.delivery?.breakdown || row.delivery?.badgeLabel || (profilesPartial ? 'Unknown' : '—')
+                const delivery = row.delivery
+                const fallbackDelivery = profilesPartial ? 'Unknown' : '—'
                 return (
                   <tr
                     key={rowKey(row)}
@@ -486,27 +487,48 @@ export function SveltosClusterTable({
                       )}
                     </td>
                     <td className={clsx(cellClass, 'min-w-44')}>
-                      {deliverySegments.length > 0 ? (
-                        // Every segment leads with a separator; the negative margin pushes the
-                        // one starting each line into the clipped gutter, so wrapped lines never open with "·".
-                        <span className="block overflow-hidden">
-                        <span className="-ml-3 flex flex-wrap items-baseline gap-y-0.5">
-                          {deliverySegments.map((segment) => (
-                            <span key={segment.state} className="inline-flex items-baseline whitespace-nowrap">
-                              <span aria-hidden className="w-3 text-center text-theme-text-tertiary">·</span>
-                              <span
-                                data-severity={segment.severity}
-                                className={clsx(
-                                  getSeverityText(segment.severity),
-                                  EMPHASIZED_SEVERITIES.has(segment.severity) && 'font-medium',
-                                )}
+                      {delivery ? (
+                        <div className="min-w-0 space-y-1">
+                          {delivery.badgeLabel && (
+                            <div className="flex flex-wrap items-center gap-1">
+                              <Badge
+                                severity={delivery.badgeSeverity}
+                                size="sm"
+                                className="shrink-0"
                               >
-                                {segment.text}
+                                {delivery.badgeLabel}
+                              </Badge>
+                            </div>
+                          )}
+                          {deliverySegments.length > 0 ? (
+                            // Every segment leads with a separator; the negative margin pushes the
+                            // one starting each line into the clipped gutter, so wrapped lines never open with "·".
+                            <span className="block overflow-hidden">
+                              <span className="-ml-3 flex flex-wrap items-baseline gap-y-0.5 text-xs">
+                                {deliverySegments.map((segment) => (
+                                  <span key={segment.state} className="inline-flex items-baseline whitespace-nowrap">
+                                    <span aria-hidden className="w-3 text-center text-theme-text-tertiary">·</span>
+                                    <span
+                                      data-severity={segment.severity}
+                                      className={clsx(
+                                        getSeverityText(segment.severity),
+                                        EMPHASIZED_SEVERITIES.has(segment.severity) && 'font-medium',
+                                      )}
+                                    >
+                                      {segment.text}
+                                    </span>
+                                  </span>
+                                ))}
                               </span>
                             </span>
-                          ))}
-                        </span>
-                        </span>
+                          ) : (
+                            delivery.breakdown && delivery.breakdown !== delivery.badgeLabel && (
+                              <span className="block text-xs text-theme-text-secondary">
+                                {delivery.breakdown}
+                              </span>
+                            )
+                          )}
+                        </div>
                       ) : (
                         <span className={fallbackDelivery === '—' ? 'text-theme-text-tertiary' : 'text-theme-text-secondary'}>
                           {fallbackDelivery}

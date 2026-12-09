@@ -86,7 +86,7 @@ func TestSveltosProfilePauseAndResume(t *testing.T) {
 				rec := serve(srv, http.MethodPost, path+step.verb, sveltosReviewedVersion)
 				var resp sveltosProfilePauseResponse
 				err := json.Unmarshal(rec.Body.Bytes(), &resp)
-				if rec.Code != http.StatusOK || err != nil || resp.Paused != step.paused || resp.PauseAnnotationPresent != step.paused || resp.PauseState != string(step.pauseState) || resp.ResourceVersion != "7" || resp.UID != "profile-uid" {
+				if rec.Code != http.StatusOK || err != nil || resp.Outcome != gitops.SveltosPauseOutcomeApplied || resp.Paused != step.paused || resp.PauseAnnotationPresent != step.paused || resp.PauseState != string(step.pauseState) || resp.ResourceVersion != "7" || resp.UID != "profile-uid" {
 					t.Fatalf("%s: %d %s (%v)", step.verb, rec.Code, rec.Body, err)
 				}
 				actions := dyn.Actions()
@@ -166,7 +166,11 @@ func TestSveltosProfilePausePreconditions(t *testing.T) {
 			}
 			if tc.want == http.StatusOK {
 				var resp sveltosProfilePauseResponse
-				if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.Paused != (tc.paused && !tc.wantPatch) || resp.ResourceVersion != tc.version {
+				wantOutcome := gitops.SveltosPauseOutcomeAlreadyInDesiredState
+				if tc.wantPatch {
+					wantOutcome = gitops.SveltosPauseOutcomeApplied
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.Outcome != wantOutcome || resp.UID != "profile-uid" || resp.Paused != (tc.paused && !tc.wantPatch) || resp.ResourceVersion != tc.version {
 					t.Errorf("response = %+v (%v)", resp, err)
 				}
 			}

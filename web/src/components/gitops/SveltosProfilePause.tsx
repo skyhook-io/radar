@@ -121,8 +121,8 @@ export function SveltosProfilePause({ profile, disabledReason, apiBase, onWritte
     if (targetChanged) setReviewed(null)
   }, [targetChanged])
 
-  const { resourceVersion, deletionTimestamp, pauseAnnotationPresent } = profile
-  const lifecycleDisabled = !resourceVersion || (Boolean(deletionTimestamp) && !pauseAnnotationPresent)
+  const { uid, resourceVersion, deletionTimestamp, pauseAnnotationPresent } = profile
+  const lifecycleDisabled = !uid || !resourceVersion || (Boolean(deletionTimestamp) && !pauseAnnotationPresent)
   const effectiveDisabledReason = lifecycleDisabled
     ? (Boolean(deletionTimestamp) && !pauseAnnotationPresent ? 'Resource is terminating; mutating actions are gated until finalizers complete.' : undefined)
     : disabledReason
@@ -141,10 +141,10 @@ export function SveltosProfilePause({ profile, disabledReason, apiBase, onWritte
           aria-disabled={buttonDisabled || undefined}
           aria-describedby={hasDisabledReason ? reasonId : undefined}
           onClick={() => {
-            if (buttonDisabled || !resourceVersion) return
+            if (buttonDisabled || !uid || !resourceVersion) return
             setReviewed({
               profile,
-              uid: profile.uid,
+              uid,
               resourceVersion,
               apiBase: resolvedApiBase,
               hasExplicitApiBase: Boolean(normalizedExplicitApiBase),

@@ -1693,15 +1693,24 @@ export function getResourceStatus(kind: string, data: any, sveltos?: SveltosReso
       case 'wouldConflict':
         return { text: 'Would conflict', color: SEVERITY_BADGE.warning, level: 'degraded' }
       case 'changes': {
-        const count = plan.entriesTotal ?? plan.entries?.length ?? 0
+        const ac = plan.actionCounts
+        const changeCount = (ac?.create ?? 0) + (ac?.update ?? 0) + (ac?.delete ?? 0)
         return {
-          text: count > 0 ? `${count} ${count === 1 ? 'change' : 'changes'}` : 'Changes',
+          text: changeCount > 0 ? `${changeCount} ${changeCount === 1 ? 'change' : 'changes'}` : 'Changes',
           color: SEVERITY_BADGE.info,
           level: 'neutral',
         }
       }
-      case 'other':
-        return { text: 'Unrecognized action', color: SEVERITY_BADGE.warning, level: 'unknown' }
+      case 'other': {
+        const otherCount = plan.actionCounts?.other ?? 0
+        return {
+          text: otherCount > 0
+            ? `${otherCount} ${otherCount === 1 ? 'unrecognized action' : 'unrecognized actions'}`
+            : 'Unrecognized action',
+          color: SEVERITY_BADGE.warning,
+          level: 'unknown',
+        }
+      }
       case 'clean':
         return { text: 'No changes', color: SEVERITY_BADGE.neutral, level: 'unknown' }
     }

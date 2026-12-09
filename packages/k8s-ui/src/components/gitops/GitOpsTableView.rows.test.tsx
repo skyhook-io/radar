@@ -9,9 +9,8 @@ import {
   normalizeFluxHelmRelease,
   normalizeFluxKustomization,
   summarizeGitOpsRows,
-  sveltosOverviewToGitOpsRow,
 } from './GitOpsTableView'
-import { SVELTOS_CLUSTER_GROUP, type SveltosProfileOverview } from './sveltos-display'
+import { SVELTOS_CLUSTER_GROUP, sveltosOverviewToGitOpsRow, type SveltosProfileOverview } from './sveltos-display'
 
 describe('GitOpsTableView Argo CD and Flux row normalization fixes', () => {
   it('resolves Flux Kustomization and HelmRelease source URLs using sourceRef.namespace', () => {
@@ -474,6 +473,25 @@ describe('sveltosOverviewToGitOpsRow', () => {
     expect(disabledItems).toHaveLength(1)
     expect(disabledItems[0].key).toBe('pause')
     expect(disabledItems[0].disabled).toBe(true)
+
+    // Controller-suspended profile without the pause annotation sets pauseIntent=false
+    // and buildRowActionItems reads generic row.pauseIntent rather than raw.pauseAnnotationPresent.
+    const suspendedWithoutAnnotation = sveltosOverviewToGitOpsRow({
+      ...canaryConfig,
+      paused: true,
+      pauseAnnotationPresent: false,
+      pauseState: 'suspended',
+    })
+    expect(suspendedWithoutAnnotation.pauseIntent).toBe(false)
+    expect(buildRowActionItems(
+      { ...suspendedWithoutAnnotation, raw: { pauseAnnotationPresent: true } },
+      onAction,
+    ).map(item => item.key)).toEqual(['pause'])
+
+    expect(buildRowActionItems(
+      { ...activeRow, pauseIntent: true, suspended: false, raw: undefined },
+      onAction,
+    ).map(item => item.key)).toEqual(['resume'])
   })
 
   it('keeps multi-target delivery warnings distinct from Argo/Flux OutOfSync drift and counts Delivery failed only on multi-target rows', () => {

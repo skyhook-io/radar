@@ -16,10 +16,12 @@ import (
 )
 
 const (
-	SveltosConfigGroup        = "config.projectsveltos.io"
-	SveltosPauseAnnotation    = "profile.projectsveltos.io/paused"
-	SveltosKindClusterProfile = "ClusterProfile"
-	SveltosKindProfile        = "Profile"
+	SveltosConfigGroup                       = "config.projectsveltos.io"
+	SveltosPauseAnnotation                   = "profile.projectsveltos.io/paused"
+	SveltosKindClusterProfile                = "ClusterProfile"
+	SveltosKindProfile                       = "Profile"
+	SveltosPauseOutcomeApplied               = "applied"
+	SveltosPauseOutcomeAlreadyInDesiredState = "already_in_desired_state"
 )
 
 // SveltosKindEntry maps a Sveltos profile kind to its GVR, canonical Kind, and scope.
@@ -75,6 +77,7 @@ type SveltosPauseOptions struct {
 }
 
 type SveltosPauseOutcome struct {
+	Outcome                string `json:"outcome"`
 	UID                    string `json:"uid,omitempty"`
 	ResourceVersion        string `json:"resourceVersion"`
 	Paused                 bool   `json:"paused"`
@@ -260,7 +263,12 @@ func buildSveltosPauseResult(
 		rv = stored.GetResourceVersion()
 	}
 
+	outcomeKind := SveltosPauseOutcomeApplied
+	if noChange {
+		outcomeKind = SveltosPauseOutcomeAlreadyInDesiredState
+	}
 	outcome := SveltosPauseOutcome{
+		Outcome:                outcomeKind,
 		UID:                    uid,
 		ResourceVersion:        rv,
 		Paused:                 isPaused,

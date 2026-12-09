@@ -97,7 +97,7 @@ func TestSetSveltosProfilePaused(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SetSveltosProfilePaused: %v", err)
 		}
-		if !res.PauseAnnotationPresent || res.Profile == nil || res.ResourceVersion != "7" {
+		if !res.PauseAnnotationPresent || res.Profile == nil || res.ResourceVersion != "7" || res.Outcome.Outcome != SveltosPauseOutcomeApplied || res.Outcome.UID != "uid-1" {
 			t.Fatalf("res = %+v", res)
 		}
 		for _, a := range dyn.Actions() {
@@ -113,7 +113,7 @@ func TestSetSveltosProfilePaused(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SetSveltosProfilePaused: %v", err)
 		}
-		if !res.PauseAnnotationPresent || res.NoChange || res.Profile == nil {
+		if !res.PauseAnnotationPresent || res.NoChange || res.Outcome.Outcome != SveltosPauseOutcomeApplied || res.Profile == nil {
 			t.Fatalf("res = %+v", res)
 		}
 		actions := dyn.Actions()
@@ -128,6 +128,18 @@ func TestSetSveltosProfilePaused(t *testing.T) {
 		meta, _ := body["metadata"].(map[string]any)
 		if meta["resourceVersion"] != "12" {
 			t.Fatalf("patch metadata.resourceVersion = %v, want 12", meta["resourceVersion"])
+		}
+		// Idempotent repeat returns already_in_desired_state without patching.
+		dyn.ClearActions()
+		repeat, err := SetSveltosProfilePaused(context.Background(), dyn, pEntry, "fleet", "app", true, SveltosPauseOptions{ExpectedUID: "uid-1", ExpectedResourceVersion: "12"})
+		if err != nil {
+			t.Fatalf("repeat SetSveltosProfilePaused: %v", err)
+		}
+		if !repeat.NoChange || repeat.Outcome.Outcome != SveltosPauseOutcomeAlreadyInDesiredState || repeat.Outcome.UID != "uid-1" {
+			t.Fatalf("repeat = %+v", repeat)
+		}
+		if len(dyn.Actions()) != 1 {
+			t.Fatalf("repeat actions = %v, want GET only", dyn.Actions())
 		}
 	})
 

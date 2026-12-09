@@ -9,10 +9,9 @@ import {
   normalizeArgoApplication,
   normalizeFluxHelmRelease,
   normalizeFluxKustomization,
-  sveltosOverviewToGitOpsRow,
   type GitOpsRow,
 } from './GitOpsTableView'
-import type { SveltosProfileOverview } from './sveltos-display'
+import { sveltosOverviewToGitOpsRow, type SveltosProfileOverview } from './sveltos-display'
 
 const NOW = Date.parse('2026-12-08T18:00:00Z')
 

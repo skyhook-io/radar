@@ -1,5 +1,6 @@
 import type { Relationships } from '../../types/core'
 import type { ResourceCoverage } from '../../types/resource-coverage'
+import type { GitOpsRow, MultiTargetDelivery } from './GitOpsTableView'
 import type { GitOpsWorkloadHealth } from './workload-health'
 import type { BadgeSeverity } from '../ui/Badge'
 import type { StatusTone } from '../ui/status-tone'
@@ -255,17 +256,6 @@ export interface SveltosTargetSummary {
   staleRegistration?: boolean
   helmTargets?: SveltosHelmTarget[]
   hubMatch?: SveltosHubMatch
-}
-
-export interface SveltosScopedProfileView {
-  deliveryLabel: string
-  reason?: string
-  worst?: SveltosTargetState
-  boardState?: SveltosTargetState
-  attention?: number
-  cleanupCount?: number
-  lastApplied?: string
-  destination: string
 }
 
 export interface SveltosProfileOverview {
@@ -936,32 +926,62 @@ export function sveltosRegistrationHasDeliveryProblem(
   return row.delivery?.bucket === 'failed' || row.delivery?.bucket === 'warning'
 }
 
-export function sveltosSyncBucket(
-  state: SveltosTargetState | undefined,
-  options?: { paused?: boolean; noTargets?: boolean },
-): string {
-  if (state && SVELTOS_STATE_TONE[state]?.dot === 'unhealthy') {
-    return 'Failed'
+export function sveltosOverviewToGitOpsRow(profile: SveltosProfileOverview): GitOpsRow {
+  const kindName = profile.kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
+  const rollup = profile.delivery
+  const targetTotal = rollup.counts.total
+  const delivery: MultiTargetDelivery = {
+    bucket: rollup.bucket,
+    urgency: rollup.urgency,
+    syncFacet: sveltosRollupSyncBucket(rollup.bucket),
+    badgeLabel: rollup.badgeLabel,
+    badgeSeverity: rollup.badgeSeverity,
+    breakdown: rollup.breakdown,
+    reason: rollup.reason,
+    certainty: rollup.certainty,
+    coverageStatus: rollup.coverageStatus,
+    totalTargets: targetTotal,
+    driftTargets: rollup.driftTargets,
+    rolloutHalted: rollup.rolloutHalted,
+    rolloutHaltedBy: rollup.rolloutHaltedBy,
+    lastApplied: rollup.lastApplied,
   }
-  switch (state) {
-    case 'blocked':
-      return 'OutOfSync'
-    case 'provisioning':
-    case 'waiting':
-    case 'previous':
-    case 'not-started':
-      return 'Reconciling'
-    case 'delivered':
-      return 'Synced'
-    case 'wouldConflict':
-    case 'dry-run':
-      return 'DryRun'
-    case 'paused':
-      return 'Paused'
-    default:
-      if (options?.paused) return 'Paused'
-      if (options?.noTargets) return 'NoTargets'
-      return 'Unknown'
+  return {
+    id: `sveltos/${kindName}/${profile.namespace}/${profile.name}`,
+    mode: 'applications',
+    tool: 'sveltos',
+    kindName,
+    kind: profile.kind,
+    group: SVELTOS_CONFIG_GROUP,
+    name: profile.name,
+    namespace: profile.namespace,
+    project: '',
+    labels: profile.labels ?? {},
+    sync: delivery.breakdown || delivery.badgeLabel,
+    delivery,
+    capabilities: {
+      supportsPause: true,
+      hasTargets: true,
+      hasWorkloadHealth: false,
+      hasSyncPolicy: false,
+    },
+    pauseIntent: profile.pauseAnnotationPresent,
+    health: '',
+    suspended: profile.paused,
+    repository: (profile.source?.label || profile.source?.repositoryURL || '').trim(),
+    targetRevision: profile.source.chartVersion ?? '',
+    path: '',
+    chart: profile.source.chartName ?? '',
+    destination: profile.targetsNotEvaluated
+      ? '—'
+      : pluralize(targetTotal, 'cluster'),
+    destinationNamespace: '',
+    createdAt: profile.creationTimestamp ?? '',
+    lastSync: delivery.lastApplied ?? '',
+    autoSync: false,
+    terminating: Boolean(profile.deletionTimestamp),
+    terminationStartedAt: profile.deletionTimestamp || undefined,
+    raw: profile,
   }
 }
 
@@ -1173,17 +1193,6 @@ export function formatSveltosCompactTargets(specSummary: SveltosSpecSummary | un
     parts.push(extra > 0 ? `${head} +${extra}` : head)
   }
   return parts.length > 0 ? parts.join(' · ') : undefined
-}
-
-export function sveltosWorstDeliveryState(
-  counts: SveltosDeliveryCounts | undefined,
-): { state: SveltosTargetState; count: number } | undefined {
-  if (!counts) return undefined
-  for (const state of SVELTOS_STATE_ORDER) {
-    const count = sveltosDeliveryCountForState(counts, state)
-    if (count > 0) return { state, count }
-  }
-  return undefined
 }
 
 export function sveltosSyncModeLabel(syncMode: string | undefined): string | undefined {

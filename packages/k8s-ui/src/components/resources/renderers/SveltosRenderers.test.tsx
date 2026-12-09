@@ -811,6 +811,40 @@ describe('SveltosRenderers', () => {
     expect(html).toContain('2 unchanged entries omitted.')
     expect(html).not.toContain('<details')
     expect(getResourceStatus('clusterreports', sveltosReport, { report: reportFacts })).toMatchObject({ text: '3 changes', level: 'neutral' })
+    // Typed actionCounts exclude unrecognized ("other") actions from change counts.
+    expect(getResourceStatus('clusterreports', sveltosReport, {
+      report: {
+        ...reportFacts,
+        plan: {
+          ...reportFacts.plan!,
+          previewState: 'changes',
+          actionCounts: { update: 1, other: 2 },
+          entriesTotal: 3,
+        },
+      },
+    })).toMatchObject({ text: '1 change', level: 'neutral' })
+    expect(getResourceStatus('clusterreports', sveltosReport, {
+      report: {
+        ...reportFacts,
+        plan: {
+          ...reportFacts.plan!,
+          previewState: 'changes',
+          actionCounts: { create: 1, update: 1, delete: 2, other: 1 },
+          entriesTotal: 5,
+        },
+      },
+    })).toMatchObject({ text: '4 changes', level: 'neutral' })
+    expect(getResourceStatus('clusterreports', sveltosReport, {
+      report: {
+        ...reportFacts,
+        plan: {
+          ...reportFacts.plan!,
+          previewState: 'changes',
+          actionCounts: undefined,
+          entriesTotal: 3,
+        },
+      },
+    })).toMatchObject({ text: 'Changes', level: 'neutral' })
     expect(getResourceStatus('clusterreports', sveltosReport, {
       report: { ...reportFacts, plan: { ...reportFacts.plan!, previewState: 'wouldConflict' } },
     })).toMatchObject({ text: 'Would conflict', level: 'degraded' })
@@ -820,6 +854,9 @@ describe('SveltosRenderers', () => {
     expect(getResourceStatus('clusterreports', sveltosReport, {
       report: { ...reportFacts, plan: { ...reportFacts.plan!, previewState: 'other' } },
     })).toMatchObject({ text: 'Unrecognized action', level: 'unknown' })
+    expect(getResourceStatus('clusterreports', sveltosReport, {
+      report: { ...reportFacts, plan: { ...reportFacts.plan!, previewState: 'other', actionCounts: { other: 2 } } },
+    })).toMatchObject({ text: '2 unrecognized actions', level: 'unknown' })
 
     // Structure-only ClusterReport shows the exact structureReason copy
     const structureOnlyHtml = renderToStaticMarkup(

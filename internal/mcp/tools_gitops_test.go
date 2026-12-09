@@ -644,7 +644,7 @@ func TestManageGitOpsSveltosPauseAndResume(t *testing.T) {
 				t.Fatalf("pause: %v", err)
 			}
 			out := decodeToolResult(t, res)
-			if out["status"] != "ok" || out["paused"] != true || out["pauseAnnotationPresent"] != true || out["resourceVersion"] != "8" || out["uid"] != "profile-uid-1" {
+			if out["status"] != "ok" || out["outcome"] != gitops.SveltosPauseOutcomeApplied || out["paused"] != true || out["pauseAnnotationPresent"] != true || out["resourceVersion"] != "8" || out["uid"] != "profile-uid-1" {
 				t.Fatalf("pause result = %+v", out)
 			}
 			wantPauseState := map[string]string{"ClusterProfile": string(sveltos.PauseRequested), "Profile": string(sveltos.PausePaused)}[tc.canonicalKind]
@@ -667,7 +667,7 @@ func TestManageGitOpsSveltosPauseAndResume(t *testing.T) {
 				t.Fatalf("idempotent pause: %v", err)
 			}
 			out = decodeToolResult(t, res)
-			if out["noChange"] != true || out["resourceVersion"] != "8" || out["uid"] != "profile-uid-1" {
+			if out["outcome"] != gitops.SveltosPauseOutcomeAlreadyInDesiredState || out["noChange"] != true || out["resourceVersion"] != "8" || out["uid"] != "profile-uid-1" {
 				t.Fatalf("idempotent pause = %+v", out)
 			}
 			if msg, _ := out["message"].(string); !strings.Contains(msg, "pause annotation was already set") {
@@ -695,7 +695,7 @@ func TestManageGitOpsSveltosPauseAndResume(t *testing.T) {
 				t.Fatalf("resume: %v", err)
 			}
 			out = decodeToolResult(t, res)
-			if out["status"] != "ok" || out["paused"] != false || out["pauseAnnotationPresent"] != false || out["pauseState"] != string(sveltos.PauseActive) || out["resourceVersion"] != "9" || out["uid"] != "profile-uid-1" {
+			if out["status"] != "ok" || out["outcome"] != gitops.SveltosPauseOutcomeApplied || out["paused"] != false || out["pauseAnnotationPresent"] != false || out["pauseState"] != string(sveltos.PauseActive) || out["resourceVersion"] != "9" || out["uid"] != "profile-uid-1" {
 				t.Fatalf("resume result = %+v", out)
 			}
 			msg, _ = out["message"].(string)

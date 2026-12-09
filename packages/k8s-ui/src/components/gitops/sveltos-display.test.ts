@@ -20,33 +20,120 @@ import {
   sveltosStopMatchingBehaviorLabel,
   sveltosSyncModeLabel,
   sveltosDeliveryCountForState,
+  sveltosOverviewToGitOpsRow,
   sveltosPauseLabel,
   sveltosProfileApiPath,
-  sveltosSyncBucket,
+  sveltosRollupSyncBucket,
   sveltosTargetApiKey,
   sveltosTargetParam,
-  sveltosWorstDeliveryState,
   sveltosHeaderLink,
+  type SveltosProfileOverview,
 } from './sveltos-display'
 
 describe('sveltos-display', () => {
-  it('maps target states to GitOps board sync buckets', () => {
-    expect(sveltosSyncBucket('failed')).toBe('Failed')
-    expect(sveltosSyncBucket('conflict')).toBe('Failed')
-    expect(sveltosSyncBucket('blocked')).toBe('OutOfSync')
-    expect(sveltosSyncBucket('provisioning')).toBe('Reconciling')
-    expect(sveltosSyncBucket('waiting')).toBe('Reconciling')
-    expect(sveltosSyncBucket('previous')).toBe('Reconciling')
-    expect(sveltosSyncBucket('not-started')).toBe('Reconciling')
-    expect(sveltosSyncBucket('delivered')).toBe('Synced')
-    expect(sveltosSyncBucket('dry-run')).toBe('DryRun')
-    expect(sveltosSyncBucket('wouldConflict')).toBe('DryRun')
-    expect(sveltosSyncBucket('paused')).toBe('Paused')
-    expect(sveltosSyncBucket(undefined, { paused: true })).toBe('Paused')
-    expect(sveltosSyncBucket('failed', { paused: true })).toBe('Failed')
-    expect(sveltosSyncBucket(undefined, { noTargets: true })).toBe('NoTargets')
-    expect(sveltosSyncBucket('unknown')).toBe('Unknown')
-    expect(sveltosSyncBucket(undefined)).toBe('Unknown')
+  it('maps Go DeliveryRollup buckets to GitOps board sync facets (including wouldConflict as Warning)', () => {
+    expect(sveltosRollupSyncBucket('failed')).toBe('Failed')
+    expect(sveltosRollupSyncBucket('warning')).toBe('Warning')
+    expect(sveltosRollupSyncBucket('progressing')).toBe('Reconciling')
+    expect(sveltosRollupSyncBucket('delivered')).toBe('Synced')
+    expect(sveltosRollupSyncBucket('dryRun')).toBe('DryRun')
+    expect(sveltosRollupSyncBucket('paused')).toBe('Paused')
+    expect(sveltosRollupSyncBucket('noTargets')).toBe('NoTargets')
+    expect(sveltosRollupSyncBucket('unknown')).toBe('Unknown')
+
+    const makeOverview = (overrides: Partial<SveltosProfileOverview>): SveltosProfileOverview => ({
+      kind: 'ClusterProfile',
+      namespace: '',
+      name: 'platform',
+      uid: 'uid-1',
+      syncMode: 'Continuous',
+      paused: false,
+      pauseAnnotationPresent: false,
+      pauseState: 'active',
+      source: { referencedCount: 1, label: '1 Helm chart' },
+      delivery: {
+        scope: 'all',
+        bucket: 'delivered',
+        state: 'delivered',
+        urgency: 'ok',
+        badgeLabel: 'Delivered',
+        badgeSeverity: 'success',
+        certainty: 'exact',
+        coverageStatus: 'complete',
+        counts: { total: 1, delivered: 1 },
+      },
+      ...overrides,
+    })
+
+    // wouldConflict sits in the Warning facet, not DryRun.
+    const wouldConflictRow = sveltosOverviewToGitOpsRow(makeOverview({
+      syncMode: 'DryRun',
+      delivery: {
+        scope: 'all',
+        bucket: 'warning',
+        state: 'wouldConflict',
+        urgency: 'warning',
+        badgeLabel: 'Would conflict',
+        badgeSeverity: 'warning',
+        certainty: 'exact',
+        coverageStatus: 'complete',
+        counts: { total: 1, wouldConflict: 1 },
+        warnings: ['would_conflict'],
+      },
+    }))
+    expect(wouldConflictRow.delivery?.syncFacet).toBe('Warning')
+
+    // A paused profile with failed targets stays in Failed.
+    const pausedFailedRow = sveltosOverviewToGitOpsRow(makeOverview({
+      paused: true,
+      pauseAnnotationPresent: true,
+      pauseState: 'paused',
+      delivery: {
+        scope: 'all',
+        bucket: 'failed',
+        state: 'failed',
+        urgency: 'critical',
+        badgeLabel: 'Failed',
+        badgeSeverity: 'error',
+        certainty: 'exact',
+        coverageStatus: 'complete',
+        counts: { total: 1, failed: 1 },
+      },
+    }))
+    expect(pausedFailedRow.delivery?.syncFacet).toBe('Failed')
+    expect(pausedFailedRow.pauseIntent).toBe(true)
+
+    const pausedCleanRow = sveltosOverviewToGitOpsRow(makeOverview({
+      paused: true,
+      pauseAnnotationPresent: true,
+      pauseState: 'paused',
+      delivery: {
+        scope: 'all',
+        bucket: 'paused',
+        state: 'paused',
+        urgency: 'info',
+        badgeLabel: 'Paused',
+        badgeSeverity: 'info',
+        certainty: 'exact',
+        coverageStatus: 'complete',
+        counts: { total: 1, paused: 1 },
+      },
+    }))
+    expect(pausedCleanRow.delivery?.syncFacet).toBe('Paused')
+
+    const noTargetsRow = sveltosOverviewToGitOpsRow(makeOverview({
+      delivery: {
+        scope: 'all',
+        bucket: 'noTargets',
+        urgency: 'ok',
+        badgeLabel: 'No targets',
+        badgeSeverity: 'neutral',
+        certainty: 'exact',
+        coverageStatus: 'complete',
+        counts: { total: 0 },
+      },
+    }))
+    expect(noTargetsRow.delivery?.syncFacet).toBe('NoTargets')
   })
 
   it('builds problems-first semantic delivery segments and profile-count tooltips for clusters', () => {
@@ -187,7 +274,6 @@ describe('sveltos-display', () => {
       setRefs: ['tier-1'],
     })).toBe('env=demo, tier=1 +1 · Set: tier-1')
 
-    expect(sveltosWorstDeliveryState({ total: 5, failed: 1, delivered: 4 })).toEqual({ state: 'failed', count: 1 })
   })
 
   it('truncates firstSveltosReasonLine to maxLength with an ellipsis and replaces templated chart versions', () => {

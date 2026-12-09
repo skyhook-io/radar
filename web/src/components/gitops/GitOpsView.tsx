@@ -485,7 +485,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     if (row.tool === 'sveltos') {
       if ((action !== 'pause' && action !== 'resume') || sveltosSupport === 'unsupported') return
       const profile = row.raw as SveltosProfileOverview | undefined
-      if (!profile?.resourceVersion) return
+      if (!profile?.uid || !profile?.resourceVersion) return
       const apiBase = getApiBase()
       setSveltosPauseSelection({
         clusterKey,

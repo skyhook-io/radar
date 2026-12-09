@@ -10,6 +10,7 @@ import {
 } from './sveltos-display'
 import type { SveltosHostAdapter } from './sveltos-host-adapter'
 import { SveltosClusterDetailView } from './SveltosClusterDetailView'
+import { getSeverityColorClass } from '../ui/Badge'
 
 vi.mock('../ui/CodeViewer', () => ({
   CodeViewer: ({ code }: { code: string }) => <pre data-testid="code-viewer">{code}</pre>,
@@ -201,6 +202,55 @@ describe('SveltosClusterDetailView', () => {
       })
       expect(adapter.loadRawYaml).toHaveBeenLastCalledWith(true)
       expect(host.querySelector('[data-testid="code-viewer"]')?.textContent).toContain('SveltosCluster')
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      host.remove()
+    }
+  })
+
+  it('shows Go delivery verdict badge in header and summary card for a drifted cluster rather than re-deriving from counts', async () => {
+    const detail = makeClusterDetail({
+      registration: {
+        ref: targetRef,
+        registered: true,
+        ready: true,
+        kubernetesVersion: 'v1.31.2',
+        profileCount: 1,
+        delivery: {
+          scope: 'selectedTargets',
+          bucket: 'warning',
+          state: 'delivered',
+          urgency: 'warning',
+          badgeLabel: 'Drifted',
+          badgeSeverity: 'warning',
+          breakdown: '1/1 delivered',
+          certainty: 'exact',
+          coverageStatus: 'complete',
+          counts: { total: 1, delivered: 1 },
+          driftTargets: 1,
+          warnings: ['drift_active'],
+        },
+      },
+      profiles: [{ kind: 'ClusterProfile', namespace: '', name: 'podinfo', state: 'delivered', hasDrift: true }],
+      profilesTotal: 1,
+    })
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const root = createRoot(host)
+    try {
+      await act(async () => {
+        root.render(<SveltosClusterDetailView target={targetRef} detail={detail} adapter={makeAdapter()} />)
+      })
+      const headerVerdict = [...host.querySelectorAll('header .badge-sm')].find(el => el.textContent?.includes('Drifted'))!
+      expect(headerVerdict.textContent).toBe('Drifted · 1 delivered')
+      expect(headerVerdict.className).toContain(getSeverityColorClass('warning'))
+      const cardVerdict = [...host.querySelectorAll('.badge-sm')].find(el => el.textContent === 'Drifted')!
+      expect(cardVerdict.className).toContain(getSeverityColorClass('warning'))
+      expect(host.textContent).toContain('1/1 delivered')
     } finally {
       await act(async () => {
         root.unmount()
