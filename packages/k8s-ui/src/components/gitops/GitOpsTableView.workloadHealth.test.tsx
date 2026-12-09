@@ -42,7 +42,7 @@ function makeProfile(name: string): GitOpsRow {
 }
 
 describe('GitOpsTableView workloadHealth states and Argo/Flux-only boards', () => {
-  it('renders progressing blue, checked/not-graded summary, incomplete coverage, unverified attribution, observed age independent of pending, and spoke offline states', async () => {
+  it('renders progressing blue, one supporting line per cell with counts/observed time in detail or tooltip, unverified attribution, and spoke offline states', async () => {
     const progressingRow: GitOpsRow = {
       ...makeProfile('rollout-app'),
       workloadHealth: {
@@ -71,7 +71,6 @@ describe('GitOpsTableView workloadHealth states and Argo/Flux-only boards', () =
         level: 'healthy',
         label: 'Healthy',
         coverageStatus: 'partial',
-        coverageHint: '1 spoke not checked',
         observedAt: '2026-12-08T17:57:00Z',
         alignedWithApply: 'predatesApply',
         now: NOW,
@@ -93,7 +92,14 @@ describe('GitOpsTableView workloadHealth states and Argo/Flux-only boards', () =
       workloadHealth: {
         level: 'unknown',
         label: 'Unknown',
-        unknownReason: 'spoke_unreachable',
+        reason: 'spoke_unreachable',
+      },
+    }
+    const neutralRow: GitOpsRow = {
+      ...makeProfile('neutral-app'),
+      workloadHealth: {
+        level: 'neutral',
+        label: 'No gradable workloads',
       },
     }
 
@@ -113,7 +119,7 @@ describe('GitOpsTableView workloadHealth states and Argo/Flux-only boards', () =
       return (
         <FilterLocationProvider value={{ searchParams: params, update }}>
           <GitOpsTableView
-            rows={[progressingRow, certManagerRow, partialCoverageRow, unverifiedRow, offlineRow]}
+            rows={[progressingRow, certManagerRow, partialCoverageRow, unverifiedRow, offlineRow, neutralRow]}
             counts={{}}
             onRowClick={() => {}}
           />
@@ -129,37 +135,43 @@ describe('GitOpsTableView workloadHealth states and Argo/Flux-only boards', () =
       const rowByName = (name: string) =>
         [...host.querySelectorAll('tbody tr')].find(tr => tr.textContent?.includes(name))!
 
-      // Progressing renders blue (sky badge + sky stripe + sky dot) and counts in Progressing Health facet.
+      // Progressing renders blue and shows one supporting line; observed age stays in tooltip.
       const progTr = rowByName('rollout-app')
       expect(progTr.textContent).toContain('Progressing')
       expect(progTr.innerHTML).toContain('bg-sky-500')
       expect(progTr.innerHTML).toContain('bg-sky-100')
-      expect(progTr.textContent).toContain('Last observed 18s ago')
+      expect(progTr.textContent).toContain('Deployment/edge/rollout-app')
+      expect(progTr.querySelector('[title*="Last observed 18s ago"]')).not.toBeNull()
 
       const asideButtons = [...host.querySelectorAll('aside button')].map(b => b.textContent?.trim())
       expect(asideButtons).toContain('Progressing1')
       expect(asideButtons).toContain('Healthy2')
       expect(asideButtons).toContain('Unknown2')
 
-      // Checked + not graded summary renders inline with the Healthy badge.
+      // Checked + not graded summary renders as the single supporting line, with observed age & kinds in tooltip.
       const cmTr = rowByName('cert-manager')
-      expect(cmTr.textContent).toContain('Healthy · 4 checked · 2 not graded')
-      expect(cmTr.textContent).toContain('Last observed 18s ago')
+      expect(cmTr.textContent).toContain('4 checked · 2 not graded')
+      expect(cmTr.querySelector('[title*="ServiceMonitor, Certificate"]')).not.toBeNull()
+      expect(cmTr.querySelector('[title*="Last observed 18s ago"]')).not.toBeNull()
 
-      // Incomplete coverage hint + predatesApply copy.
+      // Partial coverage renders as the supporting line, with stale predatesApply note in tooltip.
       const partialTr = rowByName('partial-app')
-      expect(partialTr.textContent).toContain('1 spoke not checked')
-      expect(partialTr.textContent).toContain('Last observed 3m ago · may predate latest apply')
+      expect(partialTr.textContent).toContain('Incomplete workload coverage')
+      expect(partialTr.querySelector('[title*="Last observed 3m ago · may predate latest apply"]')).not.toBeNull()
 
-      // Unverified attribution hint + Last observed rendered independently of pending state.
+      // Unverified attribution stays explicit and does not stack extra hint lines.
       const unverifiedTr = rowByName('unverified-app')
       expect(unverifiedTr.textContent).toContain('Current object health · attribution unverified')
-      expect(unverifiedTr.textContent).toContain('Refreshing workload health…')
-      expect(unverifiedTr.textContent).toContain('Last observed 18s ago')
+      expect(unverifiedTr.querySelector('[title*="Refreshing workload health…"]')).not.toBeNull()
 
       // Spoke Radar agent offline copy.
       const offlineTr = rowByName('offline-spoke-app')
       expect(offlineTr.textContent).toContain('Spoke Radar agent offline')
+
+      // Neutral renders quiet text without a severity badge pill.
+      const neutralTr = rowByName('neutral-app')
+      expect(neutralTr.textContent).toContain('No gradable workloads')
+      expect(neutralTr.querySelector('td:nth-child(3) .badge-sm')).toBeNull()
     } finally {
       await act(async () => {
         root.unmount()

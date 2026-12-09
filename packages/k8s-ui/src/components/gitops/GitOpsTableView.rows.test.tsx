@@ -213,7 +213,6 @@ describe('sveltosOverviewToGitOpsRow', () => {
     expect(row.sync).toBe('0/2 delivered · 1 failed · 1 not started')
     expect(row.delivery?.bucket).toBe('failed')
     expect(row.delivery?.syncFacet).toBe('Failed')
-    expect(row.delivery?.totalTargets).toBe(2)
     expect(row.capabilities?.supportsPause).toBe(true)
     expect(row.capabilities?.hasTargets).toBe(true)
     expect(row.destination).toBe('2 clusters')
@@ -232,7 +231,6 @@ describe('sveltosOverviewToGitOpsRow', () => {
     })
     expect(scopedRow.sync).toBe('Failed')
     expect(scopedRow.delivery?.bucket).toBe('failed')
-    expect(scopedRow.delivery?.totalTargets).toBe(1)
     expect(scopedRow.delivery?.reason).toBe("Resources: health check 'canary-ready' failed")
     expect(scopedRow.destination).toBe('1 cluster')
 

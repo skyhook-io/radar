@@ -309,25 +309,13 @@ it('renders semantic-toned delivery segments, profile lower-bound tooltips, sort
     await renderWithTiles()
     expect(clusterNames()).toEqual(['fleet/spoke-b', 'fleet/spoke-a', 'mgmt/mgmt'])
 
-    // Delivery cell renders Go's verdict badge alongside semantic-toned segments as a wrapping row.
+    // Delivery cell renders Go's verdict badge alongside Go's breakdown.
     const spokeARow = [...host.querySelectorAll('tbody tr')].find(tr => tr.textContent?.includes('fleet/spoke-a'))!
     const spokeADelivery = spokeARow.querySelector('td:nth-child(3)')!
     const spokeAVerdict = spokeADelivery.querySelector('.badge-sm')!
     expect(spokeAVerdict.textContent).toBe('Failed')
     expect(spokeAVerdict.className).toContain(getSeverityColorClass('error'))
-    const segmentContainer = spokeADelivery.querySelector('.flex-wrap.items-baseline')!
-    expect(segmentContainer.className).toContain('flex-wrap')
-    const segmentItems = [...segmentContainer.children]
-    expect(segmentItems.map(el => el.textContent)).toEqual(['·3 failed', '·3 dry run', '·6 delivered'])
-    expect(segmentItems.every(el => el.className.includes('whitespace-nowrap'))).toBe(true)
-    const failedSpan = [...spokeADelivery.querySelectorAll('span[data-severity]')].find(s => s.textContent === '3 failed')!
-    const deliveredSpan = [...spokeADelivery.querySelectorAll('span[data-severity]')].find(s => s.textContent === '6 delivered')!
-    expect(failedSpan.getAttribute('data-severity')).toBe('error')
-    expect(deliveredSpan.getAttribute('data-severity')).toBe('success')
-
-    const spokeBRow = [...host.querySelectorAll('tbody tr')].find(tr => tr.textContent?.includes('fleet/spoke-b'))!
-    const progressingSpan = [...spokeBRow.querySelectorAll('td:nth-child(3) span')].find(s => s.textContent === '1 in progress')!
-    expect(progressingSpan.getAttribute('data-severity')).toBe('info')
+    expect(spokeADelivery.textContent).toContain('6/12 delivered · 3 failed · 3 dry run')
 
     // Profiles cell wraps ≥N and Unknown in a Tooltip trigger (cursor-help) with explanation on hover.
     vi.useFakeTimers()
@@ -337,7 +325,7 @@ it('renders semantic-toned delivery segments, profile lower-bound tooltips, sort
       profilesTrigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
       vi.advanceTimersByTime(350)
     })
-    expect(document.body.querySelector('[role="tooltip"]')?.textContent).toContain("1 paused profile's targets were not evaluated")
+    expect(document.body.querySelector('[role="tooltip"]')?.textContent).toContain('Partial profile coverage')
     vi.useRealTimers()
 
     // Search input uses shared Input (autoCorrect="off") with a leading search icon.
@@ -360,7 +348,7 @@ it('renders semantic-toned delivery segments, profile lower-bound tooltips, sort
     expect(clusterNames()).toEqual(['fleet/spoke-a', 'fleet/spoke-b', 'mgmt/mgmt'])
 
     await act(async () => sortButton('Kubernetes').click())
-    expect(clusterNames()).toEqual(['fleet/spoke-b', 'fleet/spoke-a', 'mgmt/mgmt'])
+    expect(clusterNames()).toEqual(['fleet/spoke-a', 'fleet/spoke-b', 'mgmt/mgmt'])
 
     await act(async () => sortButton('Connection').click())
     expect(clusterNames()).toEqual(['fleet/spoke-b', 'fleet/spoke-a', 'mgmt/mgmt'])
@@ -636,8 +624,7 @@ it('always shows Go delivery verdict badge and tone beside count breakdown (e.g.
     const verdict = deliveryCell.querySelector('.badge-sm')!
     expect(verdict.textContent).toBe('Drifted')
     expect(verdict.className).toContain(getSeverityColorClass('warning'))
-    const deliveredSeg = deliveryCell.querySelector('span[data-severity="success"]')!
-    expect(deliveredSeg.textContent).toBe('1 delivered')
+    expect(deliveryCell.textContent).toContain('1/1 delivered')
   } finally {
     await act(async () => root.unmount())
     host.remove()

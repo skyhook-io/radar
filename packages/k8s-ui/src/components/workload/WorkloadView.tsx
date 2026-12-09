@@ -1400,9 +1400,6 @@ export function WorkloadView({
                 onCopy={copyToClipboard}
                 copied={copied}
                 onNavigate={onNavigateToResource ? (ref) => onNavigateToResource(refToSelectedResource(ref)) : undefined}
-                onNavigateGitOpsPath={onNavigateGitOpsPath}
-                onOpenSveltosDetail={onOpenSveltosDetail}
-                headerHasGitOpsLink={canOpenHeaderGitOps}
                 onSaveSecretValue={canUpdateSecrets && !resourceGone ? handleSaveSecretValue : undefined}
                 isSavingSecret={isUpdatingResource}
                 rendererOverrides={rendererOverridesForState}
@@ -1675,9 +1672,6 @@ export function WorkloadView({
               isLoading={resourceLoading}
               error={resourceError}
               onNavigate={onNavigateToResource}
-              onNavigateGitOpsPath={onNavigateGitOpsPath}
-              onOpenSveltosDetail={onOpenSveltosDetail}
-              headerHasGitOpsLink={canOpenHeaderGitOps}
               onCopy={copyToClipboard}
               copied={copied}
               onSaveSecretValue={canUpdateSecrets && !resourceGone ? handleSaveSecretValue : undefined}
@@ -2388,9 +2382,6 @@ function InfoTab({
   isLoading,
   error,
   onNavigate,
-  onNavigateGitOpsPath,
-  onOpenSveltosDetail,
-  headerHasGitOpsLink,
   onCopy,
   copied,
   onSaveSecretValue,
@@ -2437,9 +2428,6 @@ function InfoTab({
   isLoading: boolean
   error?: unknown
   onNavigate?: NavigateToResource
-  onNavigateGitOpsPath?: (path: string) => void
-  onOpenSveltosDetail?: (target: SveltosDrawerDetailTarget) => void
-  headerHasGitOpsLink?: boolean
   onCopy: (text: string, key: string) => void
   copied: string | null
   onSaveSecretValue?: (yaml: string) => Promise<void>
@@ -2504,9 +2492,6 @@ function InfoTab({
           onCopy={onCopy}
           copied={copied}
           onNavigate={onNavigate ? (ref) => onNavigate(refToSelectedResource(ref)) : undefined}
-          onNavigateGitOpsPath={onNavigateGitOpsPath}
-          onOpenSveltosDetail={onOpenSveltosDetail}
-          headerHasGitOpsLink={headerHasGitOpsLink}
           onSaveSecretValue={onSaveSecretValue}
           isSavingSecret={isSavingSecret}
           showCommonSections={true}

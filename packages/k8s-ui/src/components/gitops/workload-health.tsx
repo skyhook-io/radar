@@ -10,12 +10,14 @@ export type GitOpsWorkloadHealthLevel = HealthLevel | 'progressing'
 export type GitOpsWorkloadHealthCoverageStatus = 'complete' | 'partial' | 'pending'
 export type GitOpsWorkloadHealthApplyAlignment = 'unknown' | 'predatesApply'
 
-export interface GitOpsWorkloadHealthUnverified {
-  level: GitOpsWorkloadHealthLevel
-  checked: number
-  notHealthy?: number
-  worstLabel?: string
-}
+export type GitOpsWorkloadHealthReason =
+  | 'spoke_unreachable'
+  | 'not_graded'
+  | 'user_forbidden'
+  | 'unverified_attribution'
+  | 'collector_unsynced'
+  | 'helm_storage_denied'
+  | 'pending'
 
 /**
  * Host-supplied workload health rollup (e.g. from Radar Hub) attached to a
@@ -26,37 +28,28 @@ export interface GitOpsWorkloadHealthUnverified {
  * so all shared levels stay visually distinct (`unhealthy` red, `alert` orange,
  * `degraded` amber, `progressing` blue, `unknown` slate, `neutral` quiet text,
  * `healthy` emerald).
- *
- * On the GitOps board, `level` maps into the existing Health facet and summary
- * buckets without altering Argo CD / Flux semantics:
- * - `'unhealthy' | 'alert' | 'degraded'` -> `'Degraded'`
- * - `'progressing'` -> `'Progressing'`
- * - `'healthy'` -> `'Healthy'`
- * - `'neutral'` -> no bucket (nothing assessed; quiet text in the cell)
- * - `'unknown'` -> `'Unknown'`
  */
 export interface GitOpsWorkloadHealth {
   level: GitOpsWorkloadHealthLevel
   label: string
+  /** Optional supporting line under the badge (e.g. worst offender or short qualifier). */
   detail?: string
+  /** Optional tooltip override; when omitted, built from counts, coverage, attribution, and observedAt. */
   title?: string
+  /** Optional verified offender link. */
   href?: string
   checked?: number
   notGraded?: number
   notGradedKinds?: readonly string[]
   coverageStatus?: GitOpsWorkloadHealthCoverageStatus
-  coverageHint?: string
   unverifiedAttribution?: boolean
-  unverifiedHealth?: GitOpsWorkloadHealthUnverified
-  unknownReason?: string
+  reason?: GitOpsWorkloadHealthReason
   observedAt?: string
   alignedWithApply?: GitOpsWorkloadHealthApplyAlignment
   now?: number
 }
 
 export type GitOpsHealthFacetBucket = 'Healthy' | 'Progressing' | 'Degraded' | 'Unknown'
-
-const CLOCK_SKEW_TOLERANCE_MS = 60_000
 
 export function gitOpsWorkloadHealthBucket(level: GitOpsWorkloadHealthLevel): GitOpsHealthFacetBucket | undefined {
   if (level === 'progressing') return 'Progressing'
@@ -92,7 +85,7 @@ export function workloadHealthSortRank(level: GitOpsWorkloadHealthLevel): number
   }
 }
 
-export function workloadHealthUnknownReasonLabel(reason: string | undefined): string | undefined {
+export function workloadHealthReasonLabel(reason: GitOpsWorkloadHealthReason | undefined): string | undefined {
   switch (reason) {
     case 'spoke_unreachable':
       return 'Spoke Radar agent offline'
@@ -113,36 +106,14 @@ export function workloadHealthUnknownReasonLabel(reason: string | undefined): st
   }
 }
 
-export function formatWorkloadHealthBadgeLabel(health: Pick<GitOpsWorkloadHealth, 'label' | 'checked' | 'notGraded'>): string {
-  if (
-    health.checked != null &&
-    health.checked > 0 &&
-    health.notGraded != null &&
-    health.notGraded > 0 &&
-    !health.label.includes('checked')
-  ) {
-    return `${health.label} · ${health.checked} checked · ${health.notGraded} not graded`
-  }
-  return health.label
-}
-
 export function formatWorkloadHealthObservedLine(
   observedAt: string | undefined,
   alignedWithApply?: GitOpsWorkloadHealthApplyAlignment,
   now = Date.now(),
 ): string | undefined {
-  if (!observedAt) return undefined
-  const parsed = Date.parse(observedAt)
-  if (!Number.isFinite(parsed)) return undefined
-  const diff = now - parsed
-  let age: string | undefined
-  if (diff < 0) {
-    age = diff > -CLOCK_SKEW_TOLERANCE_MS ? 'just now' : undefined
-  } else {
-    const compact = formatCompactAge(observedAt, now)
-    age = compact ? (compact === '0s' ? 'just now' : `${compact} ago`) : undefined
-  }
-  if (!age) return undefined
+  const compact = formatCompactAge(observedAt, now)
+  if (!compact) return undefined
+  const age = compact === '0s' ? 'just now' : `${compact} ago`
   return alignedWithApply === 'predatesApply'
     ? `Last observed ${age} · may predate latest apply`
     : `Last observed ${age}`
@@ -178,7 +149,6 @@ export function WorkloadHealthCell({
   plainDetailToneClass?: string
 }) {
   const visual = workloadHealthBadgeVisual(health.level)
-  const badgeLabel = formatWorkloadHealthBadgeLabel(health)
   const handleLinkClick = (event: ReactMouseEvent<HTMLAnchorElement>) => {
     event.stopPropagation()
     if (onLinkClick && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) {
@@ -186,72 +156,64 @@ export function WorkloadHealthCell({
     }
   }
 
-  const hints: string[] = []
-  const pushHint = (line: string | undefined) => {
-    if (!line) return
-    if (health.detail && health.detail.includes(line)) return
-    if (hints.includes(line)) return
-    hints.push(line)
-  }
-
-  const hasUnverified = Boolean(
-    health.unverifiedAttribution || health.unverifiedHealth || health.unknownReason === 'unverified_attribution',
-  )
-  if (hasUnverified) {
-    const unverifiedLine = health.unverifiedHealth?.worstLabel
-      ? `Current object health · attribution unverified · ${health.unverifiedHealth.worstLabel}`
-      : 'Current object health · attribution unverified'
-    pushHint(unverifiedLine)
-  }
-
-  if (health.unknownReason && health.unknownReason !== 'unverified_attribution') {
-    pushHint(workloadHealthUnknownReasonLabel(health.unknownReason))
-  }
-
-  if (health.coverageHint) {
-    pushHint(health.coverageHint)
-  } else if (health.coverageStatus === 'partial') {
-    pushHint('Incomplete workload coverage')
-  } else if (health.coverageStatus === 'pending' && health.unknownReason !== 'pending') {
-    pushHint('Refreshing workload health…')
-  }
-
+  const unverifiedLine =
+    health.unverifiedAttribution || health.reason === 'unverified_attribution'
+      ? 'Current object health · attribution unverified'
+      : undefined
+  const reasonLine = health.reason && health.reason !== 'unverified_attribution'
+    ? workloadHealthReasonLabel(health.reason)
+    : undefined
+  const coverageLine =
+    health.coverageStatus === 'partial'
+      ? 'Incomplete workload coverage'
+      : health.coverageStatus === 'pending' && health.reason !== 'pending'
+        ? 'Refreshing workload health…'
+        : undefined
+  const countsLine =
+    health.checked != null && health.checked > 0 && health.notGraded != null && health.notGraded > 0
+      ? `${health.checked} checked · ${health.notGraded} not graded`
+      : undefined
   const observedLine = formatWorkloadHealthObservedLine(health.observedAt, health.alignedWithApply, health.now)
-  if (observedLine) {
-    pushHint(observedLine)
-  }
 
-  const hasExtraTitleParts = Boolean(health.notGradedKinds?.length || hints.length > 0)
-  const resolvedTitle =
-    health.title ??
-    (hasExtraTitleParts
-      ? [
-          badgeLabel,
-          health.notGradedKinds?.length ? `Not graded: ${health.notGradedKinds.join(', ')}` : undefined,
-          ...hints,
-        ]
-          .filter(Boolean)
-          .join(' — ')
-      : undefined)
+  const supportingLine =
+    health.detail ??
+    unverifiedLine ??
+    reasonLine ??
+    coverageLine ??
+    countsLine ??
+    observedLine
 
-  // Neutral means there is nothing to judge (nothing applied, no workloads), so
-  // it reads as quiet text rather than a pill competing with real verdicts.
+  const tooltipParts = [
+    health.label,
+    countsLine,
+    health.notGradedKinds?.length ? `Not graded: ${health.notGradedKinds.join(', ')}` : undefined,
+    unverifiedLine,
+    reasonLine,
+    coverageLine,
+    observedLine,
+  ].filter((part): part is string => Boolean(part))
+
+  const resolvedTitle = health.title ?? (tooltipParts.length > 1 ? tooltipParts.join(' — ') : undefined)
+
+  // Neutral means there is nothing gradable (nothing applied, no workloads), so
+  // it renders as quiet text rather than a pill competing with real verdicts.
   const badge = visual.quiet ? (
     <span className="text-xs text-theme-text-tertiary" title={resolvedTitle}>
-      {badgeLabel}
+      {health.label}
     </span>
   ) : (
     <Badge severity={visual.severity} size="sm" title={resolvedTitle}>
       <StatusDot tone={visual.tone} size="xs" />
-      {badgeLabel}
+      {health.label}
     </Badge>
   )
+
   return (
     <div className="min-w-0 space-y-0.5">
-      {interactive && health.href && !health.detail ? (
+      {interactive && health.href && !supportingLine ? (
         <a
           href={health.href}
-          title={resolvedTitle ?? badgeLabel}
+          title={resolvedTitle ?? health.label}
           onClick={handleLinkClick}
           className="inline-flex hover:underline"
         >
@@ -260,34 +222,25 @@ export function WorkloadHealthCell({
       ) : (
         <div>{badge}</div>
       )}
-      {health.detail && (
-        interactive && health.href ? (
+      {supportingLine && (
+        interactive && health.href && health.detail ? (
           <a
             href={health.href}
-            title={resolvedTitle ?? health.detail}
+            title={resolvedTitle ?? supportingLine}
             onClick={handleLinkClick}
             className={clsx('block truncate text-accent-text hover:underline', detailClassName)}
           >
-            {health.detail}
+            {supportingLine}
           </a>
         ) : (
           <div
-            title={resolvedTitle ?? health.detail}
+            title={resolvedTitle ?? supportingLine}
             className={clsx('truncate', plainDetailToneClass, detailClassName)}
           >
-            {health.detail}
+            {supportingLine}
           </div>
         )
       )}
-      {hints.map(hint => (
-        <div
-          key={hint}
-          title={resolvedTitle ?? hint}
-          className={clsx('truncate', plainDetailToneClass, detailClassName)}
-        >
-          {hint}
-        </div>
-      ))}
     </div>
   )
 }

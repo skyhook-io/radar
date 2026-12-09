@@ -25,21 +25,14 @@ import {
   type ResourceActionRetry,
   type ResourceActionStage,
   type ResourceActionTarget,
-  type SveltosOverview,
   type SveltosPauseState,
-  type SveltosProfileDetail,
 } from '@skyhook-io/k8s-ui'
 import { ApiError, apiFetch, resourceQueryOptions, useCapabilities, useRadarFeature } from './client'
 import { apiUrl, getApiBase } from './config'
 import { connectionHeaderValue, connectionHeaders } from './connectionBinding'
 import { httpStatusMessage, markShownInline, readErrorResponse } from './httpErrors'
 import { DEFAULT_OUTCOME_RECOVERY_INSTRUCTION, getReviewedActionOutcomeStore } from './reviewedActionMutation'
-import {
-  applyWrittenPauseToOverview,
-  applyWrittenPauseToProfileDetail,
-  recordSveltosPendingWrite,
-  type SveltosExpectedProfileWrite,
-} from './sveltos'
+import { trimInfinitePages } from './sveltos'
 import { showApiError, showApiNotice, showApiSuccess } from '../components/ui/Toast'
 
 export type SveltosPauseOutcomeKind = 'applied' | 'already_in_desired_state'
@@ -64,6 +57,8 @@ export interface SveltosProfilePauseOptions {
   apiBase?: string
   /** Called when a pause/resume write succeeds, even if the dialog unmounts before completion. */
   onWritten?: (result: SveltosProfilePauseResult) => void
+  /** When the caller issues its own scoped fresh detail read, mark profile detail queries stale without double-fetching. */
+  skipProfileRefetch?: boolean
 }
 
 export function resolveSveltosPauseApiBase(apiBase?: string): string {
@@ -121,6 +116,8 @@ export function useSveltosProfilePause(pause: boolean, hookOptions?: SveltosProf
 
       if (updated.pauseAnnotationPresent !== pause) {
         if (sameTarget) {
+          trimInfinitePages(queryClient, ['sveltos', 'profile', resolvedApiBase, kind, namespace, name])
+          trimInfinitePages(queryClient, ['sveltos', 'overview', resolvedApiBase])
           void queryClient.invalidateQueries({ queryKey: ['sveltos', 'profile', resolvedApiBase, kind, namespace, name] })
           void queryClient.invalidateQueries({ queryKey: ['sveltos', 'overview', resolvedApiBase] })
           if (resolvedApiBase === getApiBase()) {
@@ -136,30 +133,17 @@ export function useSveltosProfilePause(pause: boolean, hookOptions?: SveltosProf
       }
 
       if (sameTarget) {
-        const written: SveltosExpectedProfileWrite = {
-          kind,
-          namespace,
-          name,
-          uid: updated.uid || uid,
-          resourceVersion: updated.resourceVersion,
-          paused: updated.paused,
-          pauseAnnotationPresent: updated.pauseAnnotationPresent,
-          pauseState: updated.pauseState,
-          reconciliationLabel: updated.reconciliationLabel,
-        }
-        if (written.uid && written.resourceVersion) {
-          recordSveltosPendingWrite(queryClient, resolvedApiBase, connectionId, written)
-        }
-        queryClient.setQueriesData<SveltosProfileDetail>(
-          { queryKey: ['sveltos', 'profile', resolvedApiBase, kind, namespace, name] },
-          prev => (prev ? applyWrittenPauseToProfileDetail(prev, written) : prev),
-        )
-        queryClient.setQueriesData<SveltosOverview>(
-          { queryKey: ['sveltos', 'overview', resolvedApiBase] },
-          prev => (prev ? applyWrittenPauseToOverview(prev, written) : prev),
-        )
-        void queryClient.invalidateQueries({ queryKey: ['sveltos', 'profile', resolvedApiBase, kind, namespace, name] })
+        trimInfinitePages(queryClient, ['sveltos', 'overview', resolvedApiBase])
         void queryClient.invalidateQueries({ queryKey: ['sveltos', 'overview', resolvedApiBase] })
+        if (!hookOptions?.skipProfileRefetch) {
+          trimInfinitePages(queryClient, ['sveltos', 'profile', resolvedApiBase, kind, namespace, name])
+          void queryClient.invalidateQueries({ queryKey: ['sveltos', 'profile', resolvedApiBase, kind, namespace, name] })
+        } else {
+          void queryClient.invalidateQueries({
+            queryKey: ['sveltos', 'profile', resolvedApiBase, kind, namespace, name],
+            refetchType: 'none',
+          })
+        }
         if (resolvedApiBase === getApiBase()) {
           const rawKey = resourceQueryOptions(kind, namespace, name, SVELTOS_CONFIG_GROUP).queryKey
           void queryClient.invalidateQueries({ queryKey: rawKey, exact: true })

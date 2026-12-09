@@ -875,7 +875,7 @@ it('shows shared header breadcrumbs, worst delivery badge, Labels disclosure, Op
     const headerText = page.host.querySelector('header')?.textContent ?? ''
     expect(headerText).toContain('GitOps/Clusters/fleet/spoke-a')
     expect(headerText).toContain('Connected')
-    expect(headerText).toContain('3 failed')
+    expect(headerText).toContain('Failed')
     expect(headerText).toContain('Sveltos · SveltosCluster')
     expect(headerText).toContain('Labels (3)')
 
@@ -902,7 +902,7 @@ it('shows shared header breadcrumbs, worst delivery badge, Labels disclosure, Op
   try {
     await page.contains('Partial profile coverage')
     const headerText = page.host.querySelector('header')?.textContent ?? ''
-    expect(headerText).toContain('≥1 failed')
+    expect(headerText).toContain('Failed')
     expect(headerText).toContain('Labels (2)')
     expect(headerText).not.toContain('Kubernetes:')
     expect(headerText).not.toContain('Mode:')

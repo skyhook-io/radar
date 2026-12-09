@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from 'react'
 import { clsx } from 'clsx'
 import { CheckCircle2, CircleAlert, Search } from 'lucide-react'
-import { Badge, type BadgeSeverity } from '../ui/Badge'
+import { Badge } from '../ui/Badge'
 import { BoardTableSkeleton } from '../ui/BoardSkeleton'
 import { FacetButton, FacetSection } from '../ui/Facet'
 import { Input } from '../ui/Input'
@@ -10,15 +10,13 @@ import { SortableTh, TH_CLASS, type SortDir } from '../ui/SortableTh'
 import { Tooltip } from '../ui/Tooltip'
 import { TABLE_DENSITY } from '../ui/table-density'
 import type { ResourceCoverage } from '../../types/resource-coverage'
-import { getSeverityText } from '../../utils/badge-colors'
 import { boundedCountLabel } from '../../utils/resource-coverage'
 import type { GitOpsSummaryTile } from './GitOpsTableView'
 import { WorkloadHealthCell, workloadHealthSortRank } from './workload-health'
 import {
-  sveltosClusterDeliverySegments,
   sveltosClusterKey,
-  sveltosClusterProfilesTooltip,
   sveltosRegistrationHasDeliveryProblem,
+  type SveltosDeliveryUrgency,
   type SveltosRegistrationOverview,
 } from './sveltos-display'
 
@@ -211,7 +209,13 @@ const CLUSTER_SORT_DEFAULT_DIR: Record<ClusterSortKey, SortDir> = {
   workloadHealth: 'asc',
 }
 
-const EMPHASIZED_SEVERITIES = new Set<BadgeSeverity>(['error', 'alert', 'warning'])
+const DELIVERY_URGENCY_RANK: Record<SveltosDeliveryUrgency, number> = {
+  critical: 4,
+  warning: 3,
+  progressing: 2,
+  info: 1,
+  ok: 0,
+}
 
 function clusterDisplayName(row: SveltosRegistrationOverview): string {
   return `${row.ref.namespace}/${row.ref.name}`
@@ -248,18 +252,8 @@ function profileSortValue(row: SveltosRegistrationOverview): number {
   return incomplete && !count ? -1 : count
 }
 
-function deliveryProblemScore(row: SveltosRegistrationOverview): [number, number, number] {
-  const delivery = row.delivery
-  const hasProblem = sveltosRegistrationHasDeliveryProblem(row)
-  if (!delivery) {
-    return [0, 0, 0]
-  }
-  const c = delivery.counts
-  const severe = c.failed ?? 0
-  const warnings = (c.wouldConflict ?? 0) + (delivery.driftTargets ?? 0)
-  const problems = severe + warnings
-  const bucketRank = delivery.bucket === 'failed' ? 2 : delivery.bucket === 'warning' ? 1 : 0
-  return [problems > 0 ? problems : (hasProblem ? 1 : 0), severe, bucketRank]
+function deliveryUrgencyRank(row: SveltosRegistrationOverview): number {
+  return row.delivery ? DELIVERY_URGENCY_RANK[row.delivery.urgency] : -1
 }
 
 function workloadHealthRank(row: SveltosRegistrationOverview): number {
@@ -267,15 +261,21 @@ function workloadHealthRank(row: SveltosRegistrationOverview): number {
   return workloadHealthSortRank(row.workloadHealth.level)
 }
 
-function compareClusterRows(a: SveltosRegistrationOverview, b: SveltosRegistrationOverview, key: ClusterSortKey): number {
-  if (key === 'cluster') return clusterDisplayName(a).localeCompare(clusterDisplayName(b))
-  if (key === 'connection') return connectionRank(a) - connectionRank(b) || clusterDisplayName(a).localeCompare(clusterDisplayName(b))
-  if (key === 'kubernetes') return compareKubernetesVersion(a.kubernetesVersion, b.kubernetesVersion) || clusterDisplayName(a).localeCompare(clusterDisplayName(b))
-  if (key === 'profiles') return profileSortValue(a) - profileSortValue(b) || clusterDisplayName(a).localeCompare(clusterDisplayName(b))
-  if (key === 'workloadHealth') return workloadHealthRank(a) - workloadHealthRank(b) || clusterDisplayName(a).localeCompare(clusterDisplayName(b))
-  const [ap, as_, ah] = deliveryProblemScore(a)
-  const [bp, bs, bh] = deliveryProblemScore(b)
-  return (ap - bp) || (as_ - bs) || (ah - bh) || clusterDisplayName(a).localeCompare(clusterDisplayName(b))
+function compareClusterRows(
+  a: SveltosRegistrationOverview,
+  b: SveltosRegistrationOverview,
+  key: ClusterSortKey,
+  dir: SortDir,
+): number {
+  const mult = dir === 'asc' ? 1 : -1
+  if (key === 'cluster') return clusterDisplayName(a).localeCompare(clusterDisplayName(b)) * mult
+  const primary =
+    key === 'connection' ? connectionRank(a) - connectionRank(b)
+      : key === 'kubernetes' ? compareKubernetesVersion(a.kubernetesVersion, b.kubernetesVersion)
+      : key === 'profiles' ? profileSortValue(a) - profileSortValue(b)
+      : key === 'workloadHealth' ? workloadHealthRank(a) - workloadHealthRank(b)
+      : deliveryUrgencyRank(a) - deliveryUrgencyRank(b)
+  return primary * mult || clusterDisplayName(a).localeCompare(clusterDisplayName(b))
 }
 
 const cellClass = clsx(TABLE_DENSITY.cellClass, 'border-b border-theme-border align-top')
@@ -321,6 +321,11 @@ export function SveltosClusterTable({
   deliveryIncomplete,
   truncated,
   totalRegistrations,
+  hasMore,
+  loadingMore,
+  onLoadMore,
+  loadMoreError,
+  pageReset,
   loading,
   filter,
   renderCluster,
@@ -335,6 +340,11 @@ export function SveltosClusterTable({
   deliveryIncomplete?: boolean
   truncated?: boolean
   totalRegistrations?: number
+  hasMore?: boolean
+  loadingMore?: boolean
+  onLoadMore?: () => void
+  loadMoreError?: string
+  pageReset?: boolean
   loading?: boolean
   filter?: {
     query: string
@@ -383,8 +393,7 @@ export function SveltosClusterTable({
   const visible = useMemo(() => {
     const filtered = activeFilter ? searched.filter(activeFilter.matches) : searched
     if (!sort) return filtered
-    const mult = sort.dir === 'asc' ? 1 : -1
-    return [...filtered].sort((a, b) => compareClusterRows(a, b, sort.key) * mult)
+    return [...filtered].sort((a, b) => compareClusterRows(a, b, sort.key, sort.dir))
   }, [searched, activeFilter, sort])
   const showTruncationNote = Boolean(truncated)
   const showWorkloadHealth = useMemo(() => rows.some(row => row.workloadHealth != null), [rows])
@@ -425,7 +434,9 @@ export function SveltosClusterTable({
           {showTruncationNote && (
             <p>
               {totalRegistrations != null && totalRegistrations > rows.length
-                ? `Showing ${rows.length} of ${totalRegistrations} managed clusters because the response size limit was reached.`
+                ? hasMore && onLoadMore
+                  ? `Showing ${rows.length} of ${totalRegistrations} managed clusters. Search and filters apply to loaded rows — load more to see the rest.`
+                  : `Showing ${rows.length} of ${totalRegistrations} managed clusters because the response size limit was reached.`
                 : 'Some managed clusters were omitted because the response size limit was reached.'}
             </p>
           )}
@@ -462,8 +473,9 @@ export function SveltosClusterTable({
                 const profilesLabel = profilesCountIncomplete && !profileCount
                   ? 'Unknown'
                   : boundedCountLabel(profileCount, profilesCountIncomplete)
-                const profilesTip = sveltosClusterProfilesTooltip(row)
-                const deliverySegments = sveltosClusterDeliverySegments(row)
+                const profilesTip = profilesCountIncomplete
+                  ? 'Partial profile coverage — actual count may be higher.'
+                  : undefined
                 const delivery = row.delivery
                 const fallbackDelivery = profilesPartial ? 'Unknown' : '—'
                 return (
@@ -488,7 +500,7 @@ export function SveltosClusterTable({
                     </td>
                     <td className={clsx(cellClass, 'min-w-44')}>
                       {delivery ? (
-                        <div className="min-w-0 space-y-1">
+                        <div className="min-w-0 space-y-0.5">
                           {delivery.badgeLabel && (
                             <div className="flex flex-wrap items-center gap-1">
                               <Badge
@@ -500,33 +512,15 @@ export function SveltosClusterTable({
                               </Badge>
                             </div>
                           )}
-                          {deliverySegments.length > 0 ? (
-                            // Every segment leads with a separator; the negative margin pushes the
-                            // one starting each line into the clipped gutter, so wrapped lines never open with "·".
-                            <span className="block overflow-hidden">
-                              <span className="-ml-3 flex flex-wrap items-baseline gap-y-0.5 text-xs">
-                                {deliverySegments.map((segment) => (
-                                  <span key={segment.state} className="inline-flex items-baseline whitespace-nowrap">
-                                    <span aria-hidden className="w-3 text-center text-theme-text-tertiary">·</span>
-                                    <span
-                                      data-severity={segment.severity}
-                                      className={clsx(
-                                        getSeverityText(segment.severity),
-                                        EMPHASIZED_SEVERITIES.has(segment.severity) && 'font-medium',
-                                      )}
-                                    >
-                                      {segment.text}
-                                    </span>
-                                  </span>
-                                ))}
-                              </span>
+                          {delivery.breakdown && delivery.breakdown !== delivery.badgeLabel && (
+                            <span className="block text-xs text-theme-text-secondary">
+                              {delivery.breakdown}
                             </span>
-                          ) : (
-                            delivery.breakdown && delivery.breakdown !== delivery.badgeLabel && (
-                              <span className="block text-xs text-theme-text-secondary">
-                                {delivery.breakdown}
-                              </span>
-                            )
+                          )}
+                          {delivery.reason && (
+                            <span className="block truncate text-[11px] text-theme-text-tertiary" title={delivery.reason}>
+                              {delivery.reason}
+                            </span>
                           )}
                         </div>
                       ) : (
@@ -563,6 +557,46 @@ export function SveltosClusterTable({
               })}
             </tbody>
           </table>
+          {(pageReset || (hasMore && onLoadMore) || loadMoreError) && (
+            <div className="flex flex-wrap items-center gap-3 border-t border-theme-border px-4 py-2.5 text-xs text-theme-text-secondary">
+              {pageReset && (
+                <span>Managed clusters changed — showing the updated first page.</span>
+              )}
+              {hasMore && onLoadMore && !loadMoreError && (
+                <>
+                  <span>
+                    Showing {rows.length}
+                    {totalRegistrations != null ? ` of ${totalRegistrations}` : ''} managed clusters. Search and filters apply to loaded rows.
+                  </span>
+                  <button
+                    type="button"
+                    disabled={loadingMore}
+                    onClick={onLoadMore}
+                    className="font-medium text-accent-text hover:underline disabled:opacity-60"
+                  >
+                    {loadingMore ? 'Loading more…' : 'Load more'}
+                  </button>
+                </>
+              )}
+              {loadMoreError && (
+                <>
+                  <span className="text-red-500">
+                    Could not load more managed clusters: {loadMoreError}
+                  </span>
+                  {onLoadMore && (
+                    <button
+                      type="button"
+                      disabled={loadingMore}
+                      onClick={onLoadMore}
+                      className="font-medium text-accent-text hover:underline disabled:opacity-60"
+                    >
+                      Retry
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

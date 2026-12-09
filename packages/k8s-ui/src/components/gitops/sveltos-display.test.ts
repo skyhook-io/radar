@@ -8,13 +8,9 @@ import {
   firstSveltosReasonLine,
   formatSveltosChartLabel,
   formatSveltosChartVersion,
-  formatSveltosCompactTargets,
-  formatSveltosDeploysSummary,
   isSveltosProfileKind,
   parseSveltosTargetParam,
   sveltosClusterConnectionStatus,
-  sveltosClusterDeliverySegments,
-  sveltosClusterProfilesTooltip,
   sveltosActiveCleanupBehaviorLabel,
   sveltosCleanupBehaviorLabel,
   sveltosStopMatchingBehaviorLabel,
@@ -136,55 +132,6 @@ describe('sveltos-display', () => {
     expect(noTargetsRow.delivery?.syncFacet).toBe('NoTargets')
   })
 
-  it('builds problems-first semantic delivery segments and profile-count tooltips for clusters', () => {
-    expect(sveltosClusterDeliverySegments({
-      delivery: {
-        scope: 'all',
-        bucket: 'failed',
-        urgency: 'critical',
-        badgeLabel: 'Failed',
-        badgeSeverity: 'error',
-        certainty: 'exact',
-        coverageStatus: 'complete',
-        counts: { total: 10, failed: 2, wouldConflict: 1, waiting: 1, dryRun: 2, delivered: 4 },
-      },
-    })).toEqual([
-      { state: 'failed', count: 2, text: '2 failed', severity: 'error' },
-      { state: 'wouldConflict', count: 1, text: '1 would conflict', severity: 'warning' },
-      { state: 'waiting', count: 1, text: '1 waiting for rollout', severity: 'info' },
-      { state: 'dry-run', count: 2, text: '2 dry run', severity: 'neutral' },
-      { state: 'delivered', count: 4, text: '4 delivered', severity: 'success' },
-    ])
-
-    expect(sveltosClusterDeliverySegments({
-      partial: true,
-      delivery: {
-        scope: 'all',
-        bucket: 'failed',
-        urgency: 'critical',
-        badgeLabel: 'Failed',
-        badgeSeverity: 'error',
-        certainty: 'lowerBound',
-        coverageStatus: 'partial',
-        counts: { total: 3, failed: 2, unread: 1 },
-      },
-    })).toEqual([
-      { state: 'failed', count: 2, text: '≥2 failed', severity: 'error' },
-      { state: 'unknown', count: 1, text: '1 unknown', severity: 'neutral' },
-    ])
-
-    expect(sveltosClusterProfilesTooltip({ profileCount: 12, unevaluatedProfiles: 1 })).toBe(
-      "1 paused profile's targets were not evaluated — actual count may be higher.",
-    )
-    expect(sveltosClusterProfilesTooltip({ profileCount: 0, unevaluatedProfiles: 2 })).toBe(
-      "2 paused profiles' targets were not evaluated — targeting could not be fully determined.",
-    )
-    expect(sveltosClusterProfilesTooltip({ profileCount: 4, profilesPartial: true, unevaluatedProfiles: 1 })).toBe(
-      "1 paused profile's targets were not evaluated; Radar couldn't read all ClusterProfiles or Profiles — actual count may be higher.",
-    )
-    expect(sveltosClusterProfilesTooltip({ profileCount: 4 })).toBeUndefined()
-  })
-
   it('formats and parses both browser URL and server API target params', () => {
     const sveltosRef = { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }
     const capiRef = { group: SVELTOS_CAPI_GROUP, kind: 'Cluster', namespace: 'fleet', name: 'prod' }
@@ -253,27 +200,11 @@ describe('sveltos-display', () => {
     expect(gitOpsRouteForKind('Profile', 'fleet', 'team-a', 'other.example.io')).toBeNull()
   })
 
-  it('humanizes sync modes and summarizes payloads/targets', () => {
+  it('humanizes sync modes', () => {
     expect(sveltosSyncModeLabel('ContinuousWithDriftDetection')).toBe('Continuous, with drift detection')
     expect(sveltosSyncModeLabel('DryRun')).toBe('Dry run')
     expect(sveltosSyncModeLabel('OneTime')).toBe('One-time')
     expect(sveltosSyncModeLabel('Continuous')).toBe('Continuous')
-
-    expect(formatSveltosDeploysSummary({
-      helmCharts: [{ repositoryName: 'podinfo', chartName: 'podinfo', chartVersion: '99.0.0' }],
-    })).toBe('chart podinfo/podinfo 99.0.0')
-    expect(formatSveltosDeploysSummary({
-      policyRefs: [{ kind: 'ConfigMap', name: 'a' }, { kind: 'Secret', name: 'b' }],
-    })).toBe('2 ConfigMap/Secret refs')
-    expect(formatSveltosDeploysSummary({
-      kustomizationRefs: [{ kind: 'GitRepository', name: 'repo' }],
-    })).toBe('1 Kustomize source')
-
-    expect(formatSveltosCompactTargets({
-      clusterSelector: { matchLabels: { env: 'demo', tier: '1', extra: 'x' } },
-      setRefs: ['tier-1'],
-    })).toBe('env=demo, tier=1 +1 · Set: tier-1')
-
   })
 
   it('truncates firstSveltosReasonLine to maxLength with an ellipsis and replaces templated chart versions', () => {
@@ -292,9 +223,6 @@ describe('sveltos-display', () => {
     expect(formatSveltosChartLabel({ repositoryName: 'podinfo', chartName: 'podinfo', chartVersion: tpl })).toBe(
       'podinfo/podinfo (version set per cluster)',
     )
-    expect(formatSveltosDeploysSummary({
-      helmCharts: [{ repositoryName: 'podinfo', chartName: 'podinfo', chartVersion: tpl }],
-    })).toBe('chart podinfo/podinfo (version set per cluster)')
   })
 
   it('treats ready=true with healthy connection as Connected even when an older failureMessage is present', () => {

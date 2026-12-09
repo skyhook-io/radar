@@ -442,22 +442,6 @@ export function SveltosTargetEvidence({
   )
 }
 
-export function isSveltosPlanSameAcrossClusters(options: {
-  groups?: readonly SveltosPlanGroup[]
-  omittedGroups?: number
-  unavailableCount?: number
-}): boolean {
-  const { groups = [], omittedGroups = 0, unavailableCount = 0 } = options
-  if (groups.length !== 1 || omittedGroups !== 0 || unavailableCount !== 0) return false
-  const singleGroup = groups[0]
-  const plannedCount = singleGroup.targetsTotal ?? singleGroup.targets.length
-  return (
-    plannedCount > 1 &&
-    (singleGroup.pending?.length ?? 0) === 0 &&
-    (singleGroup.entriesTotal ?? singleGroup.entries?.length ?? 0) > 0
-  )
-}
-
 export interface SveltosPlanOverviewProps {
   groups?: readonly SveltosPlanGroup[]
   omittedGroups?: number
@@ -466,11 +450,11 @@ export interface SveltosPlanOverviewProps {
   error?: string
   unsupportedNote?: string
   truncated?: boolean
-  /** Optional click handler to focus/pin a target cluster from the plan overview. */
+  /** Optional click handler to focus/pin a representative target cluster to inspect its per-target report. */
   onSelectTarget?: (target: SveltosClusterRef) => void
 }
 
-/** Renders server-grouped dry-run plans across a fleet of targets. */
+/** Renders compact server-grouped dry-run plan summaries; full entries open on each cluster row. */
 export function SveltosPlanOverview({
   groups = [],
   omittedGroups = 0,
@@ -506,28 +490,11 @@ export function SveltosPlanOverview({
 
   const groupTargetCount = (group: SveltosPlanGroup) => group.targetsTotal ?? group.targets.length
   const plannedCount = groups.reduce((sum, group) => sum + groupTargetCount(group), 0)
-  const singleGroup = groups.length === 1 ? groups[0] : undefined
-  const samePlan = Boolean(
-    singleGroup &&
-    plannedCount > 1 &&
-    omittedGroups === 0 &&
-    (singleGroup.pending?.length ?? 0) === 0 &&
-    (singleGroup.entriesTotal ?? singleGroup.entries?.length ?? 0) > 0,
-  )
-  const singleHasWithheld = Boolean(
-    singleGroup && ((singleGroup.withheldReasons?.length ?? 0) > 0 || singleGroup.entries?.some(entry => entry.withheldReason)),
-  )
-  const singleStructureOnly = singleGroup?.detail === 'structure'
-  const equivalenceLabel = samePlan
-    ? (singleHasWithheld || singleStructureOnly
-        ? `Same visible actions on ${plannedCount} clusters`
-        : `Same reported plan on ${plannedCount} clusters`)
-    : undefined
 
   return (
     <div className="space-y-3 rounded-xl border border-theme-border bg-theme-surface p-4 text-xs shadow-theme-sm">
       {groups.length > 0 && (
-        <div className="space-y-3">
+        <div className="space-y-2.5">
           {groups.length > 1 && (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-theme-text-primary">
@@ -536,65 +503,54 @@ export function SveltosPlanOverview({
               <Badge severity="neutral" size="sm">{pluralize(groups.length, 'plan group')}</Badge>
             </div>
           )}
-          <div className="space-y-3">
+          <div className="space-y-2">
             {groups.map((group, index) => {
               const targetCount = groupTargetCount(group)
               const headline = formatPlanGroupHeadline(group.summary, targetCount)
-              const entries = group.entries ?? []
               const pending = group.pending ?? []
               const failed = group.failed ?? []
-              const groupHasWithheld = Boolean((group.withheldReasons?.length ?? 0) > 0 || entries.some(entry => entry.withheldReason))
+              const hasWithheld = Boolean(
+                (group.withheldReasons?.length ?? 0) > 0 || group.entries?.some(entry => entry.withheldReason),
+              )
               const showPrevious = group.freshness?.status === 'previousSpec'
-              const extraTargets = Math.max(0, targetCount - group.targets.length)
-              const visibleTargets = group.targets.slice(0, 6)
-              const hiddenTargets = Math.max(0, group.targets.length - visibleTargets.length) + extraTargets
+              const representative = group.targets[0]
+              const representativeLabel = representative ? objectName(representative.namespace, representative.name) : undefined
+              const remainingTargets = Math.max(0, targetCount - (representative ? 1 : 0))
 
               return (
                 <div
                   key={group.hash || index}
-                  className={groups.length > 1 ? 'card-inner space-y-2.5 p-3' : 'space-y-2.5'}
+                  className={groups.length > 1 ? 'card-inner space-y-1.5 p-3' : 'space-y-1.5'}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-semibold text-theme-text-primary">{headline}</span>
-                      {index === 0 && equivalenceLabel && (
-                        <Badge severity="neutral" size="sm">{equivalenceLabel}</Badge>
-                      )}
                       {group.detail === 'structure' && (
                         <Badge tone="note" size="sm">Structure only</Badge>
                       )}
-                    </div>
-                  </div>
-
-                  {visibleTargets.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 text-theme-text-secondary">
-                      <span className="text-theme-text-tertiary">Clusters:</span>
-                      {visibleTargets.map((ref, refIndex) => {
-                        const label = objectName(ref.namespace, ref.name)
-                        return (
-                          <span key={`${ref.kind}/${ref.namespace}/${ref.name}`} className="inline-flex items-center">
-                            {onSelectTarget ? (
-                              <button
-                                type="button"
-                                onClick={() => onSelectTarget(ref)}
-                                className="font-medium text-accent-text hover:underline"
-                              >
-                                {label}
-                              </button>
-                            ) : (
-                              <span className="font-medium text-theme-text-primary">{label}</span>
-                            )}
-                            {refIndex < visibleTargets.length - 1 && (
-                              <span className="text-theme-text-tertiary">,</span>
-                            )}
-                          </span>
-                        )
-                      })}
-                      {hiddenTargets > 0 && (
-                        <span className="text-theme-text-tertiary">and {hiddenTargets} more</span>
+                      {group.detail !== 'structure' && hasWithheld && (
+                        <Badge tone="note" size="sm">Diffs withheld</Badge>
                       )}
                     </div>
-                  )}
+                    {representative && representativeLabel && (
+                      <span className="inline-flex flex-wrap items-center gap-1.5 text-theme-text-secondary">
+                        {onSelectTarget ? (
+                          <button
+                            type="button"
+                            onClick={() => onSelectTarget(representative)}
+                            className="font-medium text-accent-text hover:underline"
+                          >
+                            Inspect {representativeLabel}
+                          </button>
+                        ) : (
+                          <span className="font-medium text-theme-text-primary">{representativeLabel}</span>
+                        )}
+                        {remainingTargets > 0 && (
+                          <span className="text-theme-text-tertiary">+{remainingTargets} more</span>
+                        )}
+                      </span>
+                    )}
+                  </div>
 
                   {pending.length > 0 && (
                     <p className="text-theme-text-secondary">
@@ -619,27 +575,8 @@ export function SveltosPlanOverview({
                   {group.detail === 'structure' && (
                     <p className="text-theme-text-secondary">
                       {planStructureReasonCopy(group.structureReason)}
-                      {targetCount > 1 && ' Plans may differ across these clusters.'}
                     </p>
                   )}
-                  {group.detail !== 'structure' && targetCount > 1 && groupHasWithheld && (
-                    <p className="text-theme-text-secondary">
-                      Withheld diffs were excluded from this comparison; plans may differ across these clusters.
-                    </p>
-                  )}
-
-                  {entries.length > 0 ? (
-                    <ul className="space-y-2.5 border-t border-theme-border-subtle pt-2.5">
-                      {entries.map((entry, entryIndex) => (
-                        <SveltosPlanEntryRow key={`${entry.source}/${entry.action}/${entry.ref.kind}/${entry.ref.namespace ?? ''}/${entry.ref.name}/${entryIndex}`} entry={entry} />
-                      ))}
-                    </ul>
-                  ) : (group.entriesTotal ?? 0) > 0 && (
-                    <p className="text-theme-text-tertiary">
-                      {pluralize(group.entriesTotal!, 'plan entry')} omitted from overview; expand a cluster below to inspect.
-                    </p>
-                  )}
-
                   {group.truncated && (
                     <p className="text-theme-text-tertiary">Plan entries were shortened to fit the response size limit.</p>
                   )}

@@ -191,9 +191,9 @@ it('loads Sveltos rows from one GET /api/sveltos/overview?include=profiles,regis
     expect(renderedRows[0]).toContain('canary-config')
     // Zero raw /api/resources list calls for Sveltos kinds.
     expect(lists).not.toHaveBeenCalled()
-    // Exactly one /api/sveltos/overview call with profiles and registrations.
+    // Exactly one /api/sveltos/overview call for the active profiles section.
     const overviewCalls = fetchedUrls.filter(u => u.startsWith('/api/sveltos/overview'))
-    expect(overviewCalls).toEqual(['/api/sveltos/overview?include=profiles%2Cregistrations'])
+    expect(overviewCalls).toEqual(['/api/sveltos/overview?include=profiles'])
   } finally {
     await act(async () => root.unmount())
     client.clear()
@@ -589,10 +589,13 @@ it('keeps Clusters and its filters through a scope refetch and a detail round tr
 
   try {
     await render()
-    await contains('Clusters2')
+    await contains('canary-config')
     expect(lists).not.toHaveBeenCalled()
-    await act(async () => button('Clusters2')!.click())
+    const clustersScopeBtn = [...host.querySelectorAll('button')].find(el => el.textContent?.startsWith('Clusters'))
+    expect(clustersScopeBtn).toBeDefined()
+    await act(async () => clustersScopeBtn!.click())
     expect(location()).toBe('/gitops?namespaces=fleet&view=clusters')
+    await contains('fleet/spoke-b')
     // Clusters scope renders KPI tiles in the GitOps page header.
     expect(button('2Clusters')).toBeDefined()
     expect(button('2Connected')).toBeDefined()

@@ -161,30 +161,27 @@ describe('SveltosTargetEvidence', () => {
     expect(html).toContain('Sveltos has reapplied the profile since')
   })
 
-  it('groups matching report entries inline and qualifies equivalence when Secret diffs are withheld', () => {
+  it('renders a compact plan overview card with withheld badge and a representative cluster link', () => {
     const groups: SveltosPlanGroup[] = [
       { ...quotasPlan, targets: [spoke('spoke-a'), spoke('spoke-b')] },
     ]
     const html = renderToStaticMarkup(<SveltosPlanOverview groups={groups} unavailableCount={0} />)
     expect(html).toContain('2 updates reported on 2 clusters')
-    expect(html).toContain('Same visible actions on 2 clusters')
+    expect(html).toContain('Diffs withheld')
     expect(html).not.toContain('Same reported plan')
-    expect(html).toContain('Withheld diffs were excluded from this comparison; plans may differ across these clusters.')
-    expect(html).toContain('platform-baseline/team-quotas')
-    expect(html).toContain('platform-baseline/quota-api-key')
+    expect(html).not.toContain('Same visible actions')
+    expect(html).not.toContain('platform-baseline/team-quotas')
     expect(html).toContain('fleet/spoke-a')
-    expect(html).toContain('fleet/spoke-b')
-    expect(html).not.toContain('font-mono text-theme-text-primary')
-    expect(html).not.toContain('font-mono text-accent-text')
+    expect(html).toContain('+1 more')
 
     const linkedHtml = renderToStaticMarkup(
       <SveltosPlanOverview groups={groups} unavailableCount={0} onSelectTarget={() => {}} />,
     )
-    expect(linkedHtml).toContain('<button type="button" class="font-medium text-accent-text hover:underline">fleet/spoke-a</button>')
-    expect(linkedHtml).toContain('<button type="button" class="font-medium text-accent-text hover:underline">fleet/spoke-b</button>')
+    expect(linkedHtml).toContain('>Inspect fleet/spoke-a</button>')
+    expect(linkedHtml).toContain('+1 more')
   })
 
-  it('uses "Same reported plan on N clusters" when no diffs are withheld and includes Delete actions inline', () => {
+  it('summarizes clean multi-cluster groups without equivalence claims or inline entries', () => {
     const groups: SveltosPlanGroup[] = [
       {
         state: 'reported',
@@ -202,11 +199,9 @@ describe('SveltosTargetEvidence', () => {
     ]
     const html = renderToStaticMarkup(<SveltosPlanOverview groups={groups} unavailableCount={0} />)
     expect(html).toContain('1 update · 1 delete reported on 2 clusters')
-    expect(html).toContain('Same reported plan on 2 clusters')
-    expect(html).toContain('Delete')
-    expect(html).toContain('apps/obsolete')
-    expect(html).not.toContain('Withheld diffs were excluded')
-    expect(html).toContain('space-y-2.5 border-t border-theme-border-subtle pt-2.5')
+    expect(html).not.toContain('Same reported plan')
+    expect(html).not.toContain('Diffs withheld')
+    expect(html).not.toContain('apps/obsolete')
   })
 
   it('groups unchanged reports without inferring that the dry run found no changes', () => {
@@ -223,7 +218,7 @@ describe('SveltosTargetEvidence', () => {
     expect(html).not.toContain('No changes reported reported')
   })
 
-  it('flags withheld Helm values diffs in a group once', () => {
+  it('marks groups with withheld Helm values diffs using the Diffs withheld badge', () => {
     const groups: SveltosPlanGroup[] = [
       {
         state: 'reported',
@@ -239,8 +234,7 @@ describe('SveltosTargetEvidence', () => {
     ]
     const html = renderToStaticMarkup(<SveltosPlanOverview groups={groups} unavailableCount={0} />)
     expect(html).toContain('1 values update reported on 2 clusters')
-    expect(html).toContain('Same visible actions on 2 clusters')
-    expect(html.match(/Withheld diffs were excluded/g)).toHaveLength(1)
+    expect(html).toContain('Diffs withheld')
   })
 
   it('reports unavailable and pending clusters separately', () => {
@@ -344,33 +338,36 @@ describe('SveltosTargetEvidence', () => {
   })
 
   it('renders secret_source_profile withheld entries using typed withheldContent without a Structure only badge', () => {
+    const plan: SveltosPlanEvidence = {
+      state: 'reported',
+      detail: 'full',
+      previewState: 'error',
+      hash: 'sha256:h-secret-src',
+      summary: '1 update · 1 error',
+      withheldReasons: ['secret_source_profile'],
+      entries: [
+        { source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' }, withheldReason: 'secret_source_profile', withheldContent: 'diff' },
+        { source: 'resources', action: 'Error', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'bad' }, withheldReason: 'secret_source_profile', withheldContent: 'message' },
+      ],
+      entriesTotal: 2,
+    }
+    const targetHtml = renderToStaticMarkup(
+      <SveltosTargetEvidence target={spoke('spoke-a')} dryRun plan={plan} />,
+    )
+    expect(targetHtml).not.toContain('Structure only')
+    expect(targetHtml).toContain("Radar withholds this diff: this profile deploys content read from a Secret, and you can&#x27;t read its ClusterReports.")
+    expect(targetHtml).toContain("Radar withholds this message: this profile deploys content read from a Secret, and you can&#x27;t read its ClusterReports.")
+
     const overviewHtml = renderToStaticMarkup(
       <SveltosPlanOverview
-        groups={[{
-          state: 'reported',
-          detail: 'full',
-          previewState: 'error',
-          hash: 'sha256:h-secret-src',
-          summary: '1 update · 1 error',
-          withheldReasons: ['secret_source_profile'],
-          entries: [
-            { source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' }, withheldReason: 'secret_source_profile', withheldContent: 'diff' },
-            { source: 'resources', action: 'Error', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'bad' }, withheldReason: 'secret_source_profile', withheldContent: 'message' },
-          ],
-          entriesTotal: 2,
-          targets: [spoke('spoke-a'), spoke('spoke-b')],
-          targetsTotal: 2,
-        }]}
+        groups={[{ ...plan, targets: [spoke('spoke-a'), spoke('spoke-b')], targetsTotal: 2 }]}
       />,
     )
     expect(overviewHtml).not.toContain('Structure only')
-    expect(overviewHtml).toContain('Same visible actions on 2 clusters')
-    expect(overviewHtml).toContain('Withheld diffs were excluded from this comparison; plans may differ across these clusters.')
-    expect(overviewHtml).toContain("Radar withholds this diff: this profile deploys content read from a Secret, and you can&#x27;t read its ClusterReports.")
-    expect(overviewHtml).toContain("Radar withholds this message: this profile deploys content read from a Secret, and you can&#x27;t read its ClusterReports.")
+    expect(overviewHtml).toContain('Diffs withheld')
   })
 
-  it('truncates long Helm repo URLs with title, reserves chevron indent on card-inner withheld rows, and avoids space before commas', () => {
+  it('truncates long Helm repo URLs with title, reserves chevron indent on card-inner withheld rows, and aligns action badges', () => {
     const repoURL = 'https://stefanprodan.github.io/podinfo'
     const appliedHtml = renderToStaticMarkup(
       <SveltosAppliedList
@@ -392,9 +389,11 @@ describe('SveltosTargetEvidence', () => {
     )
     expect(withheldCardHtml).toContain('class="card-inner text-xs"><div class="space-y-0.5 pl-5">')
 
-    const overviewHtml = renderToStaticMarkup(
-      <SveltosPlanOverview
-        groups={[{
+    const targetHtml = renderToStaticMarkup(
+      <SveltosTargetEvidence
+        target={spoke('spoke-a')}
+        dryRun
+        plan={{
           state: 'reported',
           previewState: 'wouldConflict',
           hash: 'sha256:h1',
@@ -404,12 +403,9 @@ describe('SveltosTargetEvidence', () => {
             { source: 'resources', action: 'Create', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'b' } },
           ],
           entriesTotal: 2,
-          targets: [spoke('spoke-a'), spoke('spoke-b')],
-        }]}
+        }}
       />,
     )
-    expect(overviewHtml).toContain('>fleet/spoke-a</span><span class="text-theme-text-tertiary">,</span>')
-    expect(overviewHtml).not.toContain('mr-1.5 text-theme-text-tertiary">,')
-    expect(overviewHtml.match(/min-w-\[4\.5rem\]/g)).toHaveLength(2)
+    expect(targetHtml.match(/min-w-\[4\.5rem\]/g)).toHaveLength(2)
   })
 })

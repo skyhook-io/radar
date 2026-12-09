@@ -93,36 +93,11 @@ export function SveltosCard({
   )
 }
 
-export function SveltosActionButton({
-  variant = 'secondary',
-  onClick,
-  children,
-}: {
-  variant?: 'primary' | 'secondary'
-  onClick: () => void
-  children: ReactNode
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={
-        variant === 'primary'
-          ? 'btn-brand inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium'
-          : 'inline-flex items-center gap-1.5 rounded-lg border border-theme-border bg-theme-surface px-3 py-1.5 text-xs font-medium text-theme-text-primary hover:bg-theme-hover transition-colors'
-      }
-    >
-      {children}
-    </button>
-  )
-}
-
 export function SveltosDetailLayout({
   fullscreen,
   sidebar,
   extraFooter,
   alerts,
-  actions,
   glance,
   glanceInMain = false,
   children,
@@ -131,7 +106,6 @@ export function SveltosDetailLayout({
   sidebar?: ReactNode
   extraFooter?: ReactNode
   alerts?: ReactNode
-  actions?: ReactNode
   glance?: ReactNode
   glanceInMain?: boolean
   children: ReactNode
@@ -140,7 +114,6 @@ export function SveltosDetailLayout({
     return (
       <div className="flex w-full flex-col gap-4 p-4">
         {alerts}
-        {actions}
         {!glanceInMain && glance}
         <div className="@[960px]/fs-overview:flex @[960px]/fs-overview:items-start @[960px]/fs-overview:gap-4">
           <div className="space-y-4 @[960px]/fs-overview:flex-1 @[960px]/fs-overview:min-w-0">
@@ -154,10 +127,9 @@ export function SveltosDetailLayout({
     )
   }
   // Cards stay direct children of the drawer's section stack; the lead block keeps its own gaps.
-  const lead = alerts || actions || glance ? (
+  const lead = alerts || glance ? (
     <div className="flex flex-col gap-3">
       {alerts}
-      {actions}
       {glance}
     </div>
   ) : null
