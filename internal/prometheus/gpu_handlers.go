@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/portforward"
+	"github.com/skyhook-io/radar/pkg/accelerators"
 	"github.com/skyhook-io/radar/pkg/prom"
 	corev1 "k8s.io/api/core/v1"
 )
@@ -79,16 +81,17 @@ func gpuRequestOptions(r *http.Request) gpuTelemetryOptions {
 //   - 502/503: GPUTelemetryResponse (cache readiness/pod-scope failure) or
 //     {"error": ...} (connection closed/capture failure).
 func (h Routes) handleNodeGPUTelemetry(w http.ResponseWriter, r *http.Request) {
-	status, body := h.nodeGPUTelemetry(r, chi.URLParam(r, "name"))
+	status, body := h.nodeGPUTelemetry(r, chi.URLParam(r, "name"), false)
 	writeGPUTelemetry(w, status, body)
 }
 
-func (h Routes) nodeGPUTelemetry(r *http.Request, nodeName string) (int, any) {
+func (h Routes) nodeGPUTelemetry(r *http.Request, nodeName string, skipWithoutGPU bool) (int, any) {
 	target := GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: nodeName}
 	if !canRead(r, "", "nodes", "", "get") {
 		return gpuTelemetryStatus(http.StatusForbidden, GPUTelemetryAccessDenied, target, "GPU telemetry for a Node requires permission to get Nodes.")
 	}
 	opts := gpuRequestOptions(r)
+	opts.skipWithoutGPU = skipWithoutGPU
 	opts.canReadNode = true
 	opts.canReadPod = func(namespace string) bool {
 		return canRead(r, "", "pods", namespace, "get")
@@ -104,11 +107,11 @@ func (h Routes) nodeGPUTelemetry(r *http.Request, nodeName string) (int, any) {
 // owned Pods (capped at 500); Pod requests enforce cache namespace coverage
 // and fall back to name-only lookup on a cache miss inside a covered namespace.
 func (h Routes) handleWorkloadGPUTelemetry(w http.ResponseWriter, r *http.Request) {
-	status, body := h.workloadGPUTelemetry(r, chi.URLParam(r, "kind"), chi.URLParam(r, "namespace"), chi.URLParam(r, "name"))
+	status, body := h.workloadGPUTelemetry(r, chi.URLParam(r, "kind"), chi.URLParam(r, "namespace"), chi.URLParam(r, "name"), false)
 	writeGPUTelemetry(w, status, body)
 }
 
-func (h Routes) workloadGPUTelemetry(r *http.Request, rawKind, namespace, name string) (int, any) {
+func (h Routes) workloadGPUTelemetry(r *http.Request, rawKind, namespace, name string, skipWithoutGPU bool) (int, any) {
 	kind := ""
 	for _, k := range prom.SupportedKinds() {
 		if strings.EqualFold(k, rawKind) && !strings.EqualFold(k, "Node") {
@@ -182,6 +185,7 @@ func (h Routes) workloadGPUTelemetry(r *http.Request, rawKind, namespace, name s
 	}
 
 	opts := gpuRequestOptions(r)
+	opts.skipWithoutGPU = skipWithoutGPU
 	opts.podScope = &podScope
 	opts.canReadNode = canRead(r, "", "nodes", "", "get")
 	opts.canReadPod = func(ns string) bool {
@@ -218,9 +222,9 @@ func (h Routes) GPUTelemetryFor(ctx context.Context, kind, namespace, name strin
 	r := (&http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/"}}).WithContext(ctx)
 	var body any
 	if kind == "Node" {
-		_, body = h.nodeGPUTelemetry(r, name)
+		_, body = h.nodeGPUTelemetry(r, name, true)
 	} else {
-		_, body = h.workloadGPUTelemetry(r, kind, namespace, name)
+		_, body = h.workloadGPUTelemetry(r, kind, namespace, name, true)
 	}
 	if body == nil {
 		return nil
@@ -230,6 +234,58 @@ func (h Routes) GPUTelemetryFor(ctx context.Context, kind, namespace, name strin
 		return nil
 	}
 	return buf.Bytes()
+}
+
+// gpuNotInUse names why target cannot be using a GPU, or returns "" when it
+// may be or Radar cannot tell. A Node needs no GPU signals (the ones
+// gpuNodeAnchors uses) on a cluster that discovery shows serves no DRA
+// ResourceSlices. A Pod
+// or workload is decided from the Pods the read would query, never from a
+// template, so a workload and its Pods cannot disagree: every one of them
+// must be cached, request no GPU and hold no resource claim.
+func gpuNotInUse(ctx context.Context, cache *k8s.ResourceCache, target GPUTarget, scope *PodScope) string {
+	if cache == nil {
+		return ""
+	}
+	if target.Scope == GPUTargetScopeNode {
+		if cache.Nodes() == nil {
+			return ""
+		}
+		node, err := cache.Nodes().Get(target.Name)
+		if err != nil || nodeHasGPUSignals(node) {
+			return ""
+		}
+		// A missing group proves nothing when discovery failed for it.
+		discovery := k8s.BoundOrCurrent(ctx).Discovery()
+		if discovery == nil || discovery.LastRefreshFailed() || discovery.GroupHadPartialDiscovery("resource.k8s.io") {
+			return ""
+		}
+		if _, served := discovery.GetGVRWithGroup("ResourceSlice", "resource.k8s.io"); served {
+			return ""
+		}
+		return "This Node shows no NVIDIA GPU capacity or labels, so Radar did not read GPU telemetry."
+	}
+	if scope == nil || cache.Pods() == nil || scope.Partial() {
+		return ""
+	}
+	if len(scope.CurrentPods) == 0 {
+		return "This workload has no running Pods, so Radar did not read GPU telemetry."
+	}
+	for _, name := range scope.CurrentPods {
+		pod, err := cache.Pods().Pods(target.Namespace).Get(name)
+		if err != nil || len(pod.Spec.ResourceClaims) > 0 {
+			return ""
+		}
+		for key := range accelerators.EffectivePodAcceleratorRequests(pod) {
+			if accelerators.IsGPUCountKey(key) {
+				return ""
+			}
+		}
+	}
+	if target.Kind == "Pod" {
+		return "This Pod requests no GPU, so Radar did not read GPU telemetry."
+	}
+	return fmt.Sprintf("None of this workload's %d current Pods requests a GPU, so Radar did not read GPU telemetry.", len(scope.CurrentPods))
 }
 
 func (h Routes) serveGPUTelemetry(r *http.Request, target GPUTarget, opts gpuTelemetryOptions) (int, any) {
@@ -256,6 +312,11 @@ func (h Routes) serveGPUTelemetryWithClient(r *http.Request, client *Client, tar
 				return baseCanReadPod(ns)
 			}
 			return true
+		}
+	}
+	if opts.skipWithoutGPU {
+		if reason := gpuNotInUse(r.Context(), client.cache, target, opts.podScope); reason != "" {
+			return gpuTelemetryStatus(http.StatusOK, GPUTelemetryNoGPURequested, target, reason)
 		}
 	}
 	queryCtx, cancel := context.WithTimeout(r.Context(), gpuQueryTimeout)

@@ -48,6 +48,11 @@ const (
 	// but no usable curated measurements matched this target (including a
 	// workload with zero current Pods or an exporter missing all 8 curated metrics).
 	GPUTelemetryNoSeriesForTarget GPUTelemetryState = "no_series_for_target"
+	// GPUTelemetryNoGPURequested means no query ran because the target cannot
+	// be using a GPU: none of its current Pods requests one, or the Node has
+	// no GPU signals. Only reads that ask for the check get it (MCP); the REST
+	// routes never return it.
+	GPUTelemetryNoGPURequested GPUTelemetryState = "no_gpu_requested"
 )
 
 // GPUTelemetrySchema identifies which DCGM Exporter metric convention produced
@@ -348,6 +353,9 @@ type gpuTelemetryOptions struct {
 	podScope    *PodScope
 	canReadPod  func(namespace string) bool
 	canReadNode bool
+	// skipWithoutGPU answers GPUTelemetryNoGPURequested without querying
+	// when the target cannot be using a GPU (see gpuNotInUse).
+	skipWithoutGPU bool
 }
 
 type gpuQuerier interface {
