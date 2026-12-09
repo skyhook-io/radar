@@ -45,8 +45,10 @@ export interface GPUOverviewProps {
   namespaces: string[]
   onInspect: (resource: SelectedResource) => void
   inspected: SelectedResource | null
-  onNavigateWithNamespaces?: (path: string, namespaces: string[]) => void
   attentionExpanded?: boolean
+  attentionExpanding?: boolean
+  attentionExpandError?: Error | null
+  onRetryAttentionExpand?: () => void
   onToggleAttentionExpanded?: () => void
 }
 
@@ -262,10 +264,14 @@ function ClassAllocationRow({
   const alloc = row.allocatable.certainty !== 'unknown' ? row.allocatable.value : null
   const req = row.requested.certainty !== 'unknown' ? row.requested.value : null
   const unalloc = row.unallocated.certainty !== 'unknown' ? row.unallocated.value : null
-  // Derive bar occupancy strictly from per-node unallocated counts (alloc - unalloc)
-  // so an over-requested faulted sibling node or partial Pod coverage never draws a
-  // misleading 100% bar when healthy nodes still have free GPUs.
-  const occupied = alloc !== null && unalloc !== null ? Math.max(0, alloc - unalloc) : null
+  const unavailableUnalloc = row.unavailableUnallocated ?? 0
+  // Derive bar occupancy strictly from per-node unallocated counts minus idle
+  // units on cordoned/NotReady nodes so an over-requested faulted sibling node
+  // never hides healthy headroom and an idle cordoned node renders 0 / N (0% bar).
+  const occupied =
+    alloc !== null && unalloc !== null
+      ? Math.max(0, alloc - unalloc - unavailableUnalloc)
+      : null
   const clampedOccupied =
     alloc !== null && occupied !== null ? Math.min(alloc, Math.max(0, occupied)) : null
   const pct =
@@ -605,8 +611,10 @@ export function GPUOverview({
   namespaces,
   onInspect,
   inspected,
-  onNavigateWithNamespaces,
   attentionExpanded = false,
+  attentionExpanding = false,
+  attentionExpandError = null,
+  onRetryAttentionExpand,
   onToggleAttentionExpanded,
 }: GPUOverviewProps) {
   const [holderView, setHolderView] = useState<HolderView>('workload')
@@ -617,20 +625,13 @@ export function GPUOverview({
   const capacityDisabled = useIsFeatureDisabled('capacity')
   const settingsAvailable = !navCustomization.embedded
 
-  const navigateWithScope = (path: string, nextNamespaces: string[]) => {
-    if (onNavigateWithNamespaces) {
-      onNavigateWithNamespaces(path, nextNamespaces)
-      return
-    }
-    routerNavigate(path)
-  }
-
   const openIssues = (row?: GPUAttentionItem) => {
     const currentNsParam = namespaces.length > 0 ? namespaces.join(',') : undefined
-    // Attention is cluster-wide across all readable namespaces, so the overflow
-    // link clears any narrow Namespace Picker filter to avoid hiding 6th+ findings.
-    let path = '/issues'
-    let nextNamespaces: string[] = []
+    // Keep the user's current namespace filter for the generic "Open all Issues"
+    // link (Overview's inline expansion shows up to 50 cluster-wide GPU issues
+    // without wiping the picker); for a specific issue row, add its namespace
+    // when the picker currently excludes it.
+    let path = currentNsParam ? `/issues?namespaces=${encodeURIComponent(currentNsParam)}` : '/issues'
     if (row) {
       const target = row.issueTarget ?? {
         kind: row.kind,
@@ -638,7 +639,7 @@ export function GPUOverview({
         namespace: row.namespace ?? '',
         name: row.name,
       }
-      nextNamespaces =
+      const nextNamespaces =
         target.namespace && namespaces.length > 0 && !namespaces.includes(target.namespace)
           ? [...namespaces, target.namespace]
           : namespaces
@@ -667,19 +668,19 @@ export function GPUOverview({
       else window.location.assign(takeoverHref)
       return
     }
-    navigateWithScope(path, nextNamespaces)
+    routerNavigate(path)
   }
 
   const openAllWorkloads = () => {
     const searchWithoutNamespaces = new URLSearchParams(location.search)
     searchWithoutNamespaces.delete('namespaces')
     const path = withCrossViewParams(gpusWorkloadsPath(), searchWithoutNamespaces.toString())
-    navigateWithScope(path, [])
+    routerNavigate(path)
   }
 
   const openNamespaceWorkloads = (ns: string) => {
     const dest = withCrossViewParams(gpusWorkloadsPath(undefined, ns), location.search)
-    navigateWithScope(dest, [ns])
+    routerNavigate(dest)
   }
 
   const nodesDenied = data.coverage.nodes?.state === 'denied'
@@ -1352,18 +1353,35 @@ export function GPUOverview({
                 {data.attentionTotal} GPU issues
               </span>
               <div className="flex flex-wrap items-center gap-3">
+                {attentionExpandError && (
+                  <span className="inline-flex items-center gap-1.5 text-status-error">
+                    <span>Could not load more GPU issues</span>
+                    {onRetryAttentionExpand && (
+                      <button
+                        type="button"
+                        onClick={onRetryAttentionExpand}
+                        className="font-medium underline hover:opacity-80"
+                      >
+                        Retry
+                      </button>
+                    )}
+                  </span>
+                )}
                 {onToggleAttentionExpanded && data.attentionTotal > 5 && (
                   <button
                     type="button"
+                    disabled={attentionExpanding}
                     onClick={onToggleAttentionExpanded}
-                    className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
+                    className="inline-flex items-center gap-1 font-medium text-accent hover:underline disabled:opacity-60"
                   >
                     <span>
-                      {attentionExpanded
-                        ? 'Show top 5'
-                        : data.attentionTotal <= 50
-                          ? `Show all ${data.attentionLowerBound ? '≥' : ''}${data.attentionTotal} GPU issues`
-                          : 'Show up to 50 GPU issues'}
+                      {attentionExpanding
+                        ? 'Loading GPU issues…'
+                        : attentionExpanded
+                          ? 'Show top 5'
+                          : data.attentionTotal <= 50
+                            ? `Show all ${data.attentionLowerBound ? '≥' : ''}${data.attentionTotal} GPU issues`
+                            : 'Show up to 50 GPU issues'}
                     </span>
                   </button>
                 )}

@@ -469,7 +469,10 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		parsedDRA = ParseDRASlices(in.ResourceSlices)
 	}
 	draSlices, draMIGSlices, draIncomplete := parsedDRA.WholeGPUSlices, parsedDRA.MIGSlices, parsedDRA.Incomplete
-	draRecords := make([]draSliceRecord, 0, len(draSlices)+len(draMIGSlices))
+	var draRecords []draSliceRecord
+	if !in.SkipDevices {
+		draRecords = make([]draSliceRecord, 0, len(draSlices)+len(draMIGSlices))
+	}
 	type draDeviceKey struct {
 		driver string
 		pool   string
@@ -551,8 +554,11 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		}
 		if !unquantified {
 			agg.allocTotal += info.DeviceCount
+			agg.notAllocTotal += info.TaintedCount
 		}
-		draRecords = append(draRecords, draSliceRecord{info: info, entry: entry, unquantified: unquantified})
+		if !in.SkipDevices {
+			draRecords = append(draRecords, draSliceRecord{info: info, entry: entry, unquantified: unquantified})
+		}
 	}
 	for _, info := range draSlices {
 		registerDRASlice(info, UnitDRADevice, UnitPlural(UnitDRADevice), false)
@@ -804,7 +810,9 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			}
 			pair := nodeKeyPair{node: pod.Spec.NodeName, key: k}
 			requestedByNodeKey[pair] += qty
-			podsByNodeKey[pair]++
+			if !in.SkipDevices {
+				podsByNodeKey[pair]++
+			}
 
 			if nodesReadable {
 				cid := model.NodeClassByKey[pod.Spec.NodeName+"\x00"+k]
@@ -857,13 +865,15 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				agg.nodeNames[pod.Spec.NodeName] = struct{}{}
 				agg.reqTotal += qty
 
-				dAgg, ok := deniedDeviceMap[pair]
-				if !ok {
-					dAgg = &deniedNodeKeyAgg{nodeName: pod.Spec.NodeName, key: k, classID: cid}
-					deniedDeviceMap[pair] = dAgg
+				if !in.SkipDevices {
+					dAgg, ok := deniedDeviceMap[pair]
+					if !ok {
+						dAgg = &deniedNodeKeyAgg{nodeName: pod.Spec.NodeName, key: k, classID: cid}
+						deniedDeviceMap[pair] = dAgg
+					}
+					dAgg.req += qty
+					dAgg.pods++
 				}
-				dAgg.req += qty
-				dAgg.pods++
 			}
 		}
 	}
@@ -1285,7 +1295,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 				c.Requested = UnknownCount()
 			}
 		}
-		if nodesReadable && c.Sharing != SharingDRA && agg.notAllocTotal > 0 {
+		if ((nodesReadable && c.Sharing != SharingDRA) || c.Sharing == SharingDRA) && agg.notAllocTotal > 0 {
 			c.NotAllocatable = agg.notAllocTotal
 		}
 		c.AttentionCount = classIssueCounts[c.ID]

@@ -1946,5 +1946,73 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 		if len(mixedScopeDRA.Classes) != 1 || mixedScopeDRA.Classes[0].SingleNodeName != "" {
 			t.Errorf("DRA class fed by both node-local and pool-scoped slices must not set SingleNodeName, got %+v", mixedScopeDRA.Classes)
 		}
+
+		// DRA device with a blocking NoSchedule taint (e.g. NVIDIA DRA health check
+		// XID fault) must be excluded from Allocatable and surfaced in NotAllocatable
+		// while preserving its device name for ResourceClaim class joins.
+		taintedDRASlice := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "slice-tainted-dra"},
+			"spec": map[string]any{
+				"driver":   "gpu.nvidia.com",
+				"nodeName": "gpu-xid-1",
+				"pool":     map[string]any{"name": "gpu-xid-1", "generation": int64(1), "resourceSliceCount": int64(1)},
+				"devices": []any{
+					map[string]any{"name": "gpu-0", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}}}},
+					map[string]any{"name": "gpu-1", "basic": map[string]any{
+						"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA H100"}},
+						"taints":     []any{map[string]any{"key": "gpu.nvidia.com/xid-error", "effect": "NoSchedule"}},
+					}},
+				},
+			},
+		}}
+		taintedModel := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{makeNode("gpu-xid-1", nil, nil, nil, true)},
+			NodesState:          SourceFull,
+			ResourceSlices:      []*unstructured.Unstructured{taintedDRASlice},
+			ResourceSlicesState: SourceFull,
+		})
+		if len(taintedModel.Classes) != 1 ||
+			taintedModel.Classes[0].Allocatable.Value == nil || *taintedModel.Classes[0].Allocatable.Value != 1 ||
+			taintedModel.Classes[0].NotAllocatable != 1 {
+			t.Errorf("NoSchedule-tainted DRA device must be excluded from Allocatable (want 1) and counted in NotAllocatable (want 1), got %+v", taintedModel.Classes)
+		}
+
+		// Pre-admission Kueue Workload expressing demand solely through a PodSet
+		// ResourceClaimTemplate must downgrade KueueAwaitingWorkloads to lower_bound 0.
+		claimTplKueueWL := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "kueue.x-k8s.io/v1beta2",
+			"kind":       "Workload",
+			"metadata":   map[string]any{"name": "wl-claim-tpl", "namespace": "ml"},
+			"spec": map[string]any{
+				"queueName": "gpu-queue",
+				"podSets": []any{
+					map[string]any{
+						"name":  "main",
+						"count": int64(1),
+						"template": map[string]any{
+							"spec": map[string]any{
+								"resourceClaims": []any{map[string]any{"name": "gpu", "resourceClaimTemplateName": "h100-tpl"}},
+							},
+						},
+					},
+				},
+			},
+			"status": map[string]any{
+				"conditions": []any{
+					map[string]any{"type": "QuotaReserved", "status": "False", "reason": "Pending"},
+				},
+			},
+		}}
+		claimTplKueueModel := BuildWorkspace(WorkspaceInput{
+			NodesState:          SourceFull,
+			PodsState:           SourceFull,
+			KueueWorkloads:      []*unstructured.Unstructured{claimTplKueueWL},
+			KueueWorkloadsState: SourceFull,
+		})
+		if claimTplKueueModel.Waiting.KueueAwaitingWorkloads == nil ||
+			claimTplKueueModel.Waiting.KueueAwaitingWorkloads.Certainty != CertaintyLowerBound ||
+			*claimTplKueueModel.Waiting.KueueAwaitingWorkloads.Value != 0 {
+			t.Errorf("ResourceClaimTemplate Kueue workload must downgrade KueueAwaitingWorkloads to lower_bound 0, got %+v", claimTplKueueModel.Waiting.KueueAwaitingWorkloads)
+		}
 	})
 }

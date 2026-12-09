@@ -6,7 +6,6 @@ export interface WorkspaceScreenProps {
   onOpenResource: (resource: SelectedResource) => void
   onCloseResource: () => void
   onClearNamespaces: () => void
-  onNavigateWithNamespaces?: (path: string, namespaces: string[]) => void
 }
 
 export interface WorkspaceRoute {

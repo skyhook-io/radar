@@ -24,6 +24,7 @@ type DRASliceInfo struct {
 	Product      string
 	MIGProfile   string
 	DeviceCount  int64
+	TaintedCount int64
 	DeviceNames  []string
 	Unquantified bool
 }
@@ -138,6 +139,47 @@ func draDeviceConsumesCounters(dev map[string]any) bool {
 	return false
 }
 
+// draDeviceHasBlockingTaint reports whether a DRA device carries a NoSchedule
+// or NoExecute taint (e.g. NVIDIA DRA health checking marking a lost/XID-faulted
+// GPU unschedulable while keeping it in the ResourceSlice).
+func draDeviceHasBlockingTaint(dev map[string]any) bool {
+	checkList := func(rawList any) bool {
+		taints, ok := rawList.([]any)
+		if !ok {
+			return false
+		}
+		for _, item := range taints {
+			t, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			effect, _ := t["effect"].(string)
+			if effect == "NoSchedule" || effect == "NoExecute" {
+				return true
+			}
+		}
+		return false
+	}
+	if basic, ok := dev["basic"].(map[string]any); ok {
+		if checkList(basic["taints"]) {
+			return true
+		}
+	}
+	return checkList(dev["taints"])
+}
+
+func countDRAAvailableAndTainted(devices []any) (available int64, tainted int64) {
+	for _, raw := range devices {
+		dev, ok := raw.(map[string]any)
+		if ok && draDeviceHasBlockingTaint(dev) {
+			tainted++
+		} else {
+			available++
+		}
+	}
+	return available, tainted
+}
+
 // ParseDRASlices parses rawSlices in a single pass, retaining only the highest
 // spec.pool.generation per (driver, pool), classifying both whole-GPU devices
 // and static/dynamic MIG devices, detecting incomplete pool publications, and
@@ -224,14 +266,16 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 			}
 		}
 		if len(gpuDevices) > 0 {
+			avail, tainted := countDRAAvailableAndTainted(gpuDevices)
 			inv.WholeGPUSlices = append(inv.WholeGPUSlices, DRASliceInfo{
-				Name:        s.name,
-				NodeName:    s.nodeName,
-				PoolName:    s.poolName,
-				Driver:      s.driver,
-				Product:     extractDRAProduct(gpuDevices, s.driver),
-				DeviceCount: int64(len(gpuDevices)),
-				DeviceNames: extractDRADeviceNames(gpuDevices),
+				Name:         s.name,
+				NodeName:     s.nodeName,
+				PoolName:     s.poolName,
+				Driver:       s.driver,
+				Product:      extractDRAProduct(gpuDevices, s.driver),
+				DeviceCount:  avail,
+				TaintedCount: tainted,
+				DeviceNames:  extractDRADeviceNames(gpuDevices),
 			})
 			if s.nodeName != "" {
 				nodeSeen[s.nodeName] = struct{}{}
@@ -245,19 +289,21 @@ func ParseDRASlices(rawSlices []*unstructured.Unstructured) *DRAInventory {
 			sort.Strings(profiles)
 			for _, profile := range profiles {
 				devs := staticMIGByProfile[profile]
+				avail, tainted := countDRAAvailableAndTainted(devs)
 				product := extractDRAProduct(devs, s.driver)
 				if !strings.Contains(strings.ToLower(product), "mig") {
 					product = fmt.Sprintf("%s MIG %s", product, profile)
 				}
 				inv.MIGSlices = append(inv.MIGSlices, DRASliceInfo{
-					Name:        s.name,
-					NodeName:    s.nodeName,
-					PoolName:    s.poolName,
-					Driver:      s.driver,
-					Product:     product,
-					MIGProfile:  profile,
-					DeviceCount: int64(len(devs)),
-					DeviceNames: extractDRADeviceNames(devs),
+					Name:         s.name,
+					NodeName:     s.nodeName,
+					PoolName:     s.poolName,
+					Driver:       s.driver,
+					Product:      product,
+					MIGProfile:   profile,
+					DeviceCount:  avail,
+					TaintedCount: tainted,
+					DeviceNames:  extractDRADeviceNames(devs),
 				})
 			}
 			if s.nodeName != "" {
@@ -307,14 +353,16 @@ func ClassifyResourceSlice(slice *unstructured.Unstructured) (DRASliceInfo, bool
 	if len(gpuDevices) == 0 {
 		return DRASliceInfo{}, false
 	}
+	avail, tainted := countDRAAvailableAndTainted(gpuDevices)
 	return DRASliceInfo{
-		Name:        s.name,
-		NodeName:    s.nodeName,
-		PoolName:    s.poolName,
-		Driver:      s.driver,
-		Product:     extractDRAProduct(gpuDevices, s.driver),
-		DeviceCount: int64(len(gpuDevices)),
-		DeviceNames: extractDRADeviceNames(gpuDevices),
+		Name:         s.name,
+		NodeName:     s.nodeName,
+		PoolName:     s.poolName,
+		Driver:       s.driver,
+		Product:      extractDRAProduct(gpuDevices, s.driver),
+		DeviceCount:  avail,
+		TaintedCount: tainted,
+		DeviceNames:  extractDRADeviceNames(gpuDevices),
 	}, true
 }
 

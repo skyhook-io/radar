@@ -9,7 +9,7 @@ import type { ReadGap, ReadGapSet, ReadNameSet } from '@skyhook-io/k8s-ui/types/
 import type { ClusterScope } from '@skyhook-io/k8s-ui/types/cluster-scope'
 import type { WorkloadHistoryCoverage } from '@skyhook-io/k8s-ui/utils/workload-history-notes'
 import { knownKindForPluralWithGroup, pluralToKind } from '@skyhook-io/k8s-ui/utils/navigation'
-import { useEffect, useRef, useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useCallback, useMemo, useState } from 'react'
 import { argoSyncOptionsForRequest, issueOccurrence, issueRowKey, type IssueRowChange } from '@skyhook-io/k8s-ui'
 import { useClusterConnected } from '../context/clusterConnected'
 import type { KueueAdmissionResponse, KueuePositionResponse } from '@skyhook-io/k8s-ui/types/scheduling'
@@ -8567,34 +8567,6 @@ export async function refreshAfterNamespaceSwitch(
 // while the newer one is in flight, in case that one is refused.
 const startedNamespaceSwitch = new Map<string, number>();
 const appliedNamespaceSwitch = new Map<string, number>();
-const appliedNamespacePick = new Map<string, string[]>();
-const newestPendingNamespaceSwitch = new Map<string, number>();
-let namespaceSwitchSettledGen = 0;
-const namespaceSwitchListeners = new Set<() => void>();
-
-function notifyNamespaceSwitchSettled() {
-  namespaceSwitchSettledGen += 1;
-  for (const listener of namespaceSwitchListeners) {
-    listener();
-  }
-}
-
-/** Reactive counter that increments whenever the newest started namespace switch
- *  settles (success or error), so App's scope-mirror effect reconciles immediately
- *  even when an older switch is still in flight or React Query structural sharing
- *  keeps the cached scope reference unchanged. */
-export function useNamespaceSwitchSettledGen(): number {
-  return useSyncExternalStore(
-    (cb) => {
-      namespaceSwitchListeners.add(cb);
-      return () => {
-        namespaceSwitchListeners.delete(cb);
-      };
-    },
-    () => namespaceSwitchSettledGen,
-    () => namespaceSwitchSettledGen,
-  );
-}
 
 export interface NamespaceSwitchStart {
   seq: number;
@@ -8605,20 +8577,6 @@ export interface NamespaceSwitchStart {
 /** True while `start` is the newest namespace switch this tab has applied. */
 export function isAppliedNamespaceSwitch(start: NamespaceSwitchStart | undefined): boolean {
   return !start || appliedNamespaceSwitch.get(start.apiBase) === start.seq;
-}
-
-/** True while the newest namespace-switch POST for the active apiBase has not yet settled. */
-export function hasNewerPendingNamespaceSwitch(): boolean {
-  const apiBase = getApiBase();
-  const pending = newestPendingNamespaceSwitch.get(apiBase) ?? 0;
-  return pending > 0 && (appliedNamespaceSwitch.get(apiBase) ?? 0) < pending;
-}
-
-function finishNamespaceSwitch(start: NamespaceSwitchStart) {
-  if (newestPendingNamespaceSwitch.get(start.apiBase) === start.seq) {
-    newestPendingNamespaceSwitch.delete(start.apiBase);
-    notifyNamespaceSwitchSettled();
-  }
 }
 
 /** Records `start` as applied unless a newer switch already landed. */
@@ -8716,12 +8674,10 @@ export function useSetActiveNamespace() {
       const apiBase = getApiBase();
       const seq = (startedNamespaceSwitch.get(apiBase) ?? 0) + 1;
       startedNamespaceSwitch.set(apiBase, seq);
-      newestPendingNamespaceSwitch.set(apiBase, seq);
       const context = queryClient.getQueryData<NamespaceScope>(["namespace-scope"])?.context;
       return { seq, apiBase, context };
     },
     onSuccess: (response, { namespaces }, start) => {
-      finishNamespaceSwitch(start);
       let scope = response;
       if (ownsTabPick(response)) {
         // The response renders the server's stored pick after the write, which
@@ -8733,35 +8689,12 @@ export function useSetActiveNamespace() {
         // A context switch landed meanwhile: the tab starts again from the
         // server's pick for the new context.
         if (getApiBase() !== start.apiBase || (cached && cached.context !== context) || response.context !== context) return;
-        if (!claimNamespaceSwitch(start)) {
-          // A slower earlier POST finished AFTER a newer switch already landed
-          // and may have overwritten the server's saved preference (which a
-          // fresh tab would inherit). Replay the latest applied pick if the
-          // server's returned actives disagree and no newer switch is in flight.
-          const latest = appliedNamespacePick.get(start.apiBase);
-          if (latest && !hasNewerPendingNamespaceSwitch()) {
-            const serverActives = cleanPick(response.actives);
-            const same =
-              serverActives.length === latest.length &&
-              serverActives.every((ns, i) => ns === latest[i]);
-            if (!same) {
-              void apiFetch(`${start.apiBase}/cluster/namespace`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ namespaces: latest }),
-              }).catch(() => {});
-            }
-          }
-          return;
-        }
+        if (!claimNamespaceSwitch(start)) return;
         const picked = pruneTabPick(response, cleanPick(namespaces));
-        appliedNamespacePick.set(start.apiBase, picked);
         writeTabPick(start.apiBase, context, picked);
         scope = withActives(response, picked);
       } else {
-        if (claimNamespaceSwitch(start)) {
-          appliedNamespacePick.set(start.apiBase, cleanPick(namespaces));
-        }
+        claimNamespaceSwitch(start);
       }
       debugNamespaceLog("mutation:success-before-scope-cache-write", {
         actives: scope.actives,
@@ -8777,8 +8710,7 @@ export function useSetActiveNamespace() {
       void refreshAfterNamespaceSwitch(queryClient, scope);
       debugNamespaceLog("mutation:success-after-scope-cache-write");
     },
-    onError: (_error, _vars, start) => {
-      if (start) finishNamespaceSwitch(start);
+    onError: () => {
       // A failed switch can leave the server's stored pick out of sync
       // with the cached scope (network timeout after the server wrote;
       // partial mutation). Refetch so the displayed picker matches what

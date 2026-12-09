@@ -80,7 +80,7 @@ import { ShortcutHelpOverlay } from './components/ui/ShortcutHelpOverlay'
 import { DiagnosticsOverlay, type DiagnosticsFocus } from './components/ui/DiagnosticsOverlay'
 import { useEventSource } from './hooks/useEventSource'
 import { useResetViewsOnContextChange } from './hooks/useResetViewsOnContextChange'
-import { debugNamespaceLog, refetchOnResourceEvents, resourceEventKey, useNamespaces, useNamespaceScope, useSetActiveNamespace, isAppliedNamespaceSwitch, hasNewerPendingNamespaceSwitch, useNamespaceSwitchSettledGen, useAuthMe, useAuditBadges, useClusterInfo, useCapabilities, useRadarFeature } from './api/client'
+import { debugNamespaceLog, refetchOnResourceEvents, resourceEventKey, useNamespaces, useNamespaceScope, useSetActiveNamespace, isAppliedNamespaceSwitch, useAuthMe, useAuditBadges, useClusterInfo, useCapabilities, useRadarFeature } from './api/client'
 import { useGPUSidebarDiscovery } from './api/gpus'
 import { createWorkloadSourceInvalidator, type WorkloadSourceInvalidator } from './api/workloadSource'
 import { buildAuditSeverityMap } from './utils/auditBadges'
@@ -751,11 +751,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // for the synchronous reconciliation burst after a Pop, then auto-clear (see
   // the arming effect) so later user-driven writes are never affected.
   const skipUrlWriteAfterPopRef = useRef(false)
-  // While navigateWithNamespaces has a React Router transition in flight,
-  // record the pre-navigation location.key so state->URL writes triggered by
-  // urgent state updates (setNamespaces, setGroupingMode) before the transition
-  // commits never run against the old location and overwrite the destination.
-  const pendingNavFromKeyRef = useRef<string | null>(null)
+  // Tracks the last searchParams string observed by the URL->state sync effect
+  // so a cross-view navigation carrying new query params (e.g. /gpus -> /issues?namespaces=...)
+  // lets URL->state sync adopt the destination before the state->URL writer runs.
+  const lastSyncedSearchRef = useRef(searchParams.toString())
 
   // Close resource drawer when the /resources route no longer matches the
   // selected drawer resource. This covers both in-view kind switches and
@@ -1641,30 +1640,6 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       { onSuccess: (_scope, _vars, start) => { if (isAppliedNamespaceSwitch(start)) setNamespaces([]) } },
     )
   }, [namespaceScope?.cacheScoped, namespaces.length, setActiveNamespace])
-  // Navigate across views while moving namespace picker state, server pick,
-  // and URL together so the state->URL and URL->state sync effects never fight.
-  const navigateWithNamespaces = useCallback((path: string, nextNamespaces: string[]) => {
-    const canUpdate =
-      !namespaceScope?.cacheScoped ||
-      (namespaceScope.namespaceRescope && nextNamespaces.length === 1)
-    if (canUpdate) {
-      const nextKey = nextNamespaces.join(',')
-      if (nextKey !== namespacesKey) {
-        if (path !== `${locationRef.current.pathname}${locationRef.current.search}`) {
-          const fromKey = locationRef.current.key
-          pendingNavFromKeyRef.current = fromKey
-          setTimeout(() => {
-            if (pendingNavFromKeyRef.current === fromKey) {
-              pendingNavFromKeyRef.current = null
-            }
-          }, 0)
-        }
-        setNamespaces(nextNamespaces)
-        setActiveNamespace.mutate({ namespaces: nextNamespaces })
-      }
-    }
-    navigate(path)
-  }, [namespaceScope?.cacheScoped, namespaceScope?.namespaceRescope, namespacesKey, navigate, setActiveNamespace])
   // A change's timeline event, in its namespace (all namespaces for a
   // cluster-scoped event). See openTimelineEventIn.
   const openTimelineEvent = useCallback((target: IssueTimelineEventTarget) => {
@@ -1709,7 +1684,6 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     }
   }, [namespaceScope?.cacheScoped, namespaceScope?.namespaceRescope, namespaces, setActiveNamespace])
   const initialBookmarkReconciledRef = useRef(false)
-  const namespaceSwitchSettledGen = useNamespaceSwitchSettledGen()
   const scopeActives = useMemo(() => namespaceScope?.actives ?? [], [namespaceScope?.actives])
   const namespaceScopeKey = useMemo(() => namespaceScope ? [...scopeActives].sort().join(',') : null, [namespaceScope, scopeActives])
   useEffect(() => {
@@ -1749,15 +1723,12 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       }
     }
 
-    // Skip mirroring an older POST response while a newer namespace switch is still
-    // pending; once the newest started switch applies (even if an older POST is
-    // still in flight), hasNewerPendingNamespaceSwitch() is false and we mirror immediately.
-    if (!sameAsState && !hasNewerPendingNamespaceSwitch()) {
+    if (!sameAsState) {
       debugNamespaceLog('app:scope-mirror-set-namespaces', { nextNamespaces: scopeActives })
       setNamespaces(scopeActives)
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- namespaces and setActiveNamespace are intentionally excluded; we only react to server-side changes or a settled switch.
-  }, [namespaceScope, namespaceScopeKey, namespaceSwitchSettledGen])
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- namespaces and setActiveNamespace are intentionally excluded; we only react to server-side changes.
+  }, [namespaceScope, namespaceScopeKey])
 
   // Arm the skip on every history Pop (location.key changes per nav), then
   // clear it on the next macrotask. The revert/oscillation is a synchronous
@@ -1787,10 +1758,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     // Pop — the read effect below owns syncing state from the popped URL. The
     // flag auto-clears on the next macrotask, so this never blocks a later
     // user-driven write.
-    if (pendingNavFromKeyRef.current !== null) {
-      if (pendingNavFromKeyRef.current === locationRef.current.key) return
-      pendingNavFromKeyRef.current = null
-    }
+    if (searchParams.toString() !== lastSyncedSearchRef.current) return
     if (skipUrlWriteAfterPopRef.current) return
     const currentSearch = memoryRouter ? locationRef.current.search : window.location.search
     const params = new URLSearchParams(currentSearch)
@@ -1815,6 +1783,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // server while the per-user pick was still narrowed — the picker would
   // show the server scope but lists/dashboard would stay on "all namespaces".
   useEffect(() => {
+    lastSyncedSearchRef.current = searchParams.toString()
     const urlNamespaces = namespacesFromSearch(searchParams)
     debugNamespaceLog('app:url-sync', {
       search: searchParams.toString(),
@@ -1836,9 +1805,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         const sortedURL = [...urlNamespaces].sort()
         const sortedScope = [...(namespaceScope.actives ?? [])].sort()
         const same = sortedURL.length === sortedScope.length && sortedURL.every((ns, i) => ns === sortedScope[i])
-        // Also supersede any still-pending switch (e.g. browser Back restoring the
-        // pre-switch URL before the forward POST returned).
-        if (!same || hasNewerPendingNamespaceSwitch()) {
+        if (!same) {
           debugNamespaceLog('app:url-sync-mutate-server', {
             urlNamespaces,
             scopeActives: namespaceScope.actives ?? [],
@@ -2089,8 +2056,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         scroll sideways at desktop width instead (see PHONE_READY_VIEWS). */}
     <div
       className={`relative flex bg-theme-base ${navCustomization.embedded ? 'h-full min-h-0' : 'h-screen'}`}
-      style={{ minWidth: investigationFillsHost || (isMobile && mainView === 'issues')
-        ? 0 // Embedded investigations fill the host; mobile issue rows adapt beside the rail.
+      style={{ minWidth: investigationFillsHost || (navCustomization.embedded && mainView === 'gpus') || (isMobile && mainView === 'issues')
+        ? 0 // Embedded investigations and GPUs fill narrow hosts; mobile issue rows adapt beside the rail.
         : (isMobile ? 360 : 800) + (showNavRail ? (navRailEffectivePinned ? 176 : 56) : 0) }}
     >
       {showNavRail && (
@@ -2675,7 +2642,6 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             onOpenResource={navigateToResource}
             onCloseResource={() => setSelectedResource(null)}
             onClearNamespaces={clearAllNamespaces}
-            onNavigateWithNamespaces={navigateWithNamespaces}
           />
         )}
 

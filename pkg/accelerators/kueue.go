@@ -28,10 +28,27 @@ func kueueWorkloadGPUState(workload *unstructured.Unstructured) (requestsGPU boo
 	if workloadSpecOrAdmissionMatches(workload, IsGPUCountKey) {
 		return true, awaiting, false
 	}
-	if awaiting && workloadSpecOrAdmissionMatches(workload, isUnresolvedDRADeviceClassKey) {
+	if awaiting && (workloadSpecOrAdmissionMatches(workload, isUnresolvedDRADeviceClassKey) || workloadPodSetsHaveResourceClaims(workload)) {
 		return false, false, true
 	}
 	return false, false, false
+}
+
+func workloadPodSetsHaveResourceClaims(workload *unstructured.Unstructured) bool {
+	podSets, found, _ := unstructured.NestedSlice(workload.Object, "spec", "podSets")
+	if !found {
+		return false
+	}
+	for _, rawPS := range podSets {
+		ps, ok := rawPS.(map[string]any)
+		if !ok || podSetCountZero(ps) {
+			continue
+		}
+		if claims, found, _ := unstructured.NestedSlice(ps, "template", "spec", "resourceClaims"); found && len(claims) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func isUnresolvedDRADeviceClassKey(key string) bool {

@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { act, useState } from 'react'
+import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { GPUDevicesResponse, GPUWorkspaceResponse, GPUWorkloadsResponse } from '../../api/gpus'
 import { GPUDevices } from './GPUDevices'
@@ -854,7 +854,6 @@ describe('GPUView coverage-aware empty states', () => {
   })
 
   it('navigates namespace drill-down via URL and routes Issues via issueTarget while preserving namespace filter', () => {
-    const calls: Array<{ path: string; namespaces: string[] }> = []
     let latestLocation = ''
     function LocationProbe() {
       const loc = useLocation()
@@ -862,13 +861,6 @@ describe('GPUView coverage-aware empty states', () => {
       return null
     }
     function AppShellHarness({ initialNs }: { initialNs: string[] }) {
-      const [nsState, setNsState] = useState(initialNs)
-      const routerNav = useNavigate()
-      const handleNavigateWithNamespaces = (path: string, nextNs: string[]) => {
-        calls.push({ path, namespaces: nextNs })
-        setNsState(nextNs)
-        routerNav(path)
-      }
       return (
         <>
           <GPUOverview
@@ -876,10 +868,9 @@ describe('GPUView coverage-aware empty states', () => {
             dataUpdatedAt={Date.now()}
             isRefetchError={false}
             refetchError={null}
-            namespaces={nsState}
+            namespaces={initialNs}
             onInspect={() => {}}
             inspected={null}
-            onNavigateWithNamespaces={handleNavigateWithNamespaces}
           />
           <LocationProbe />
         </>
@@ -925,8 +916,7 @@ describe('GPUView coverage-aware empty states', () => {
         )
       })
 
-      // Cluster-wide overflow shows factual GPU count and "Open all Issues" link opening all readable namespaces
-      // while moving picker state and URL together through onNavigateWithNamespaces.
+      // Overflow shows factual GPU count and "Open all Issues" preserves active namespace filter.
       expect(container.textContent).toContain('Showing 2 of 6 GPU issues')
       expect(container.textContent).toContain('Open all Issues')
       const overflowBtn = Array.from(container.querySelectorAll('button')).find((b) =>
@@ -936,8 +926,7 @@ describe('GPUView coverage-aware empty states', () => {
       act(() => {
         overflowBtn!.click()
       })
-      expect(latestLocation).toBe('/issues')
-      expect(calls[calls.length - 1]).toEqual({ path: '/issues', namespaces: [] })
+      expect(latestLocation).toBe('/issues?namespaces=payments')
 
       // Re-mount starting in payments for row + namespace holder tests.
       act(() => {
@@ -965,9 +954,8 @@ describe('GPUView coverage-aware empty states', () => {
       expect(latestLocation).toContain('kind=Node')
       expect(latestLocation).toContain('resource=gpu-1')
       expect(latestLocation).toContain('issue=iss-node-1')
-      expect(calls[calls.length - 1].namespaces).toEqual(['payments'])
 
-      // 2. Clicking Pod issues on promoted ReplicaSet uses Pod issueTarget, moves picker state + URL together to payments,ml, and omits synthetic redacted ID.
+      // 2. Clicking Pod issues on promoted ReplicaSet uses Pod issueTarget, includes ml in namespaces, and omits synthetic redacted ID.
       act(() => {
         podIssueBtn!.click()
       })
@@ -975,9 +963,8 @@ describe('GPUView coverage-aware empty states', () => {
       expect(latestLocation).toContain('resource=ml%2Fllm-rs-1-a')
       expect(latestLocation).toContain('namespaces=payments%2Cml')
       expect(latestLocation).not.toContain('issue=')
-      expect(calls[calls.length - 1].namespaces).toEqual(['payments', 'ml'])
 
-      // 3. Switching to Namespace holders and clicking ml moves picker state + URL together to /gpus/workloads?namespaces=ml.
+      // 3. Switching to Namespace holders and clicking ml navigates cleanly to /gpus/workloads?namespaces=ml.
       const nsTab = Array.from(container.querySelectorAll('button')).find(
         (b) => b.textContent?.trim() === 'Namespace',
       )
@@ -993,7 +980,6 @@ describe('GPUView coverage-aware empty states', () => {
         mlRow!.click()
       })
       expect(latestLocation).toBe('/gpus/workloads?namespaces=ml')
-      expect(calls[calls.length - 1]).toEqual({ path: '/gpus/workloads?namespaces=ml', namespaces: ['ml'] })
     } finally {
       act(() => root.unmount())
       container.remove()
@@ -1508,6 +1494,44 @@ describe('GPUView coverage-aware empty states', () => {
     expect(cordonedAndOverflowHtml).toContain('8 on cordoned/NotReady nodes')
     expect(cordonedAndOverflowHtml).toContain('8 cordoned/NotReady')
     expect(cordonedAndOverflowHtml).toContain('Show all 7 GPU issues')
+    expect(cordonedAndOverflowHtml).toContain('aria-valuenow="8"')
+    expect(cordonedAndOverflowHtml).toContain('width:50%')
+
+    // Idle cordoned 8-GPU node (alloc=8, req=0, unallocated=0, unavailableUnallocated=8)
+    // must render 0 / 8 with aria-valuenow="0" and 0% bar (never a full meter).
+    const idleCordonedHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={{
+            ...sampleWorkspace,
+            classes: [
+              {
+                ...sampleWorkspace.classes[0],
+                allocatable: { value: 8, certainty: 'exact' },
+                requested: { value: 0, certainty: 'exact' },
+                unallocated: { value: 0, certainty: 'exact' },
+                unavailableUnallocated: 8,
+              },
+            ],
+            attentionTotal: 7,
+          }}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+          attentionExpanded
+          attentionExpandError={new Error('503 Service Unavailable')}
+          onRetryAttentionExpand={() => {}}
+          onToggleAttentionExpanded={() => {}}
+        />
+      </MemoryRouter>,
+    )
+    expect(idleCordonedHtml).toContain('aria-valuenow="0"')
+    expect(idleCordonedHtml).not.toContain('aria-valuenow="8"')
+    expect(idleCordonedHtml).toContain('Could not load more GPU issues')
+    expect(idleCordonedHtml).toContain('Retry')
 
     // Direct /gpus with discovered: false and unresolved DRA pending demand
     // (lower_bound) must report "Could not verify GPU inventory" instead of "No GPUs detected".
