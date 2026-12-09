@@ -420,7 +420,7 @@ func TestGPUsWorkspaceSidebarViewAndPendingClassFilter(t *testing.T) {
 
 	s := newTestServer(t)
 
-	// Dedicated sidebar DTO omits full-view fields (no classes:null, no telemetry:"").
+	// Dedicated sidebar DTO carries only {context, discovered} and omits full-view fields.
 	recSidebar := httptest.NewRecorder()
 	s.handleGPUsWorkspace(recSidebar, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace?view=sidebar", nil))
 	if recSidebar.Code != http.StatusOK {
@@ -430,7 +430,10 @@ func TestGPUsWorkspaceSidebarViewAndPendingClassFilter(t *testing.T) {
 	if err := json.Unmarshal(recSidebar.Body.Bytes(), &sidebarRaw); err != nil {
 		t.Fatalf("decode sidebar raw: %v", err)
 	}
-	for _, forbidden := range []string{"classes", "attention", "attentionTotal", "deviceAttentionCount", "workloadAttentionCount", "telemetry", "workloadsInScope", "coverage", "discoverySources"} {
+	if len(sidebarRaw) != 2 {
+		t.Errorf("sidebar DTO must contain exactly 2 keys (context, discovered), got %s", recSidebar.Body.String())
+	}
+	for _, forbidden := range []string{"classes", "attention", "attentionTotal", "deviceAttentionCount", "workloadAttentionCount", "prometheus", "holders", "workloadsInScope", "coverage", "discoverySources"} {
 		if _, present := sidebarRaw[forbidden]; present {
 			t.Errorf("sidebar DTO must omit %q, got %s", forbidden, string(sidebarRaw[forbidden]))
 		}
@@ -846,8 +849,8 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 	if len(holders.ByWorkload) != 8 {
 		t.Fatalf("expected top-8 workload cap, got %d", len(holders.ByWorkload))
 	}
-	if holders.ByWorkload[0].Ref.Name != "train-10" || holders.ByWorkload[0].GPUs != 10 || holders.ByWorkload[0].Product == "" {
-		t.Errorf("expected train-10 (10 GPUs, uniform product) ranked #1, got %+v", holders.ByWorkload[0])
+	if holders.ByWorkload[0].Ref.Name != "train-10" || holders.ByWorkload[0].GPUs != 10 || !holders.ByWorkload[0].ConfirmedExclusive || holders.ByWorkload[0].Product == "" {
+		t.Errorf("expected train-10 (10 confirmed-exclusive GPUs, uniform product) ranked #1, got %+v", holders.ByWorkload[0])
 	}
 	for _, r := range holders.ByWorkload {
 		if r.Ref.Name == "pending-giant" {
@@ -862,8 +865,9 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 		t.Errorf("expected team-b with 30 GPUs first, got %+v", holders.ByNamespace[0])
 	}
 	if holders.ByNamespace[2].Namespace != "team-mig" || holders.ByNamespace[2].GPUs != 0 ||
-		len(holders.ByNamespace[2].OtherUnits) != 1 || holders.ByNamespace[2].OtherUnits[0].Unit != accelerators.UnitMIGSlice || holders.ByNamespace[2].OtherUnits[0].Quantity != 3 {
-		t.Errorf("expected team-mig with 0 GPUs and structured 3 MIG slices, got %+v", holders.ByNamespace[2])
+		len(holders.ByNamespace[2].OtherUnits) != 1 || holders.ByNamespace[2].OtherUnits[0].Unit != accelerators.UnitMIGSlice ||
+		holders.ByNamespace[2].OtherUnits[0].UnitLabel != "1g.10gb slices" || holders.ByNamespace[2].OtherUnits[0].Quantity != 3 {
+		t.Errorf("expected team-mig with 0 GPUs and structured 3 1g.10gb slices, got %+v", holders.ByNamespace[2])
 	}
 
 	// Namespace picker filter must scope holders strictly to selected namespaces.
@@ -881,9 +885,10 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 		model:      accelerators.BuildWorkspace(accelerators.WorkspaceInput{NodesState: accelerators.SourceDenied, Pods: pods[:1], PodsState: accelerators.SourceFull}),
 	}
 	deniedHolders := computeGPUOverviewHolders(deniedSnap, roots, nil, false)
-	if len(deniedHolders.ByWorkload) != 1 || deniedHolders.ByWorkload[0].GPUs != 0 || deniedHolders.ByWorkload[0].Product != "" ||
-		len(deniedHolders.ByWorkload[0].OtherUnits) != 1 || deniedHolders.ByWorkload[0].OtherUnits[0].Unit != accelerators.UnitUnknown {
-		t.Errorf("node-denied holder must keep unresolved nvidia.com/gpu in neutral OtherUnits and omit Product, got %+v", deniedHolders.ByWorkload)
+	if len(deniedHolders.ByWorkload) != 1 || deniedHolders.ByWorkload[0].GPUs != 0 || deniedHolders.ByWorkload[0].ConfirmedExclusive || deniedHolders.ByWorkload[0].Product != "" ||
+		len(deniedHolders.ByWorkload[0].OtherUnits) != 1 || deniedHolders.ByWorkload[0].OtherUnits[0].Unit != accelerators.UnitUnknown ||
+		deniedHolders.ByWorkload[0].OtherUnits[0].UnitLabel != "nvidia.com/gpu" {
+		t.Errorf("node-denied holder must keep unresolved nvidia.com/gpu keyed in OtherUnits and omit Product, got %+v", deniedHolders.ByWorkload)
 	}
 
 	// Mixing a known-product Pod and an unknown-product Pod in one holder must omit Product,
@@ -991,8 +996,8 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 	for _, r := range uHolders.ByWorkload {
 		switch r.Ref.Name {
 		case "unlabeled-run":
-			if r.GPUs != 2 || r.Product != "" {
-				t.Errorf("unlabeled GPU node holder must report gpus=2 and omit synthetic Unidentified product, got %+v", r)
+			if r.GPUs != 2 || r.ConfirmedExclusive || r.Product != "" {
+				t.Errorf("unlabeled GPU node holder must report gpus=2, confirmedExclusive=false, and omit synthetic Unidentified product, got %+v", r)
 			}
 		case "ghost-run":
 			if r.GPUs != 0 || len(r.OtherUnits) != 1 || r.OtherUnits[0].Unit != accelerators.UnitUnknown {
@@ -1056,5 +1061,135 @@ func TestComputeGPUOverviewHolders_BoundOnlyTop8AndNamespaceGrouping(t *testing.
 	}
 	if rowsOrder1[0].Requests[0].ClassID == "" || rowsOrder1[0].Requests[0].ClassID != rowsOrder2[0].Requests[0].ClassID {
 		t.Errorf("DRA claim classID must resolve identically regardless of Pod order: order1=%q order2=%q", rowsOrder1[0].Requests[0].ClassID, rowsOrder2[0].Requests[0].ClassID)
+	}
+
+	// Uniform MIG-only fleet ranks by slice quantity (1 pod × 7 slices > 2 pods × 1 slice),
+	// while keeping distinct MIG profiles (1g.10gb vs 3g.40gb) separate in OtherUnits.
+	migNode := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "mig-node"},
+		Status: corev1.NodeStatus{
+			Capacity:    corev1.ResourceList{"nvidia.com/mig-1g.10gb": resource.MustParse("14")},
+			Allocatable: corev1.ResourceList{"nvidia.com/mig-1g.10gb": resource.MustParse("14")},
+		},
+	}
+	migBig := gpuTestPod("team-big", "big-0", "mig-node", corev1.PodRunning, map[string]string{"nvidia.com/mig-1g.10gb": "7"}, nil)
+	migSmall1 := gpuTestPod("team-small", "small-0", "mig-node", corev1.PodRunning, map[string]string{"nvidia.com/mig-1g.10gb": "1"}, nil)
+	migSmall2 := gpuTestPod("team-small", "small-1", "mig-node", corev1.PodRunning, map[string]string{"nvidia.com/mig-1g.10gb": "1"}, nil)
+	migPods := []*corev1.Pod{migSmall1, migSmall2, migBig}
+	migSnap := &gpuClusterSnapshot{
+		nodes:      []*corev1.Node{migNode},
+		nodesState: accelerators.SourceFull,
+		pods:       migPods,
+		podsState:  accelerators.SourceFull,
+		model:      accelerators.BuildWorkspace(accelerators.WorkspaceInput{Nodes: []*corev1.Node{migNode}, NodesState: accelerators.SourceFull, Pods: migPods, PodsState: accelerators.SourceFull}),
+	}
+	migRoots := map[string]GPUWorkloadRef{
+		"team-big/big-0":     {Kind: "Job", Group: "batch", Namespace: "team-big", Name: "big"},
+		"team-small/small-0": {Kind: "Deployment", Group: "apps", Namespace: "team-small", Name: "small"},
+		"team-small/small-1": {Kind: "Deployment", Group: "apps", Namespace: "team-small", Name: "small"},
+	}
+	migHolders := computeGPUOverviewHolders(migSnap, migRoots, nil, false)
+	if len(migHolders.ByWorkload) != 2 || migHolders.ByWorkload[0].Ref.Name != "big" {
+		t.Errorf("uniform MIG-only fleet must rank 7-slice workload ahead of 2-pod/2-slice workload, got %+v", migHolders.ByWorkload)
+	}
+}
+
+func TestGPUsWorkspaceAttentionPerHopFoldingAndIssueTarget(t *testing.T) {
+	node := gpuTestNode("gpu-1", map[string]string{"nvidia.com/gpu.count": "4"}, map[string]string{"nvidia.com/gpu": "4"}, true)
+	mlNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ml"}}
+	ctrlTrue := true
+	deploy := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "llm-deploy", UID: types.UID("uid-deploy-llm")},
+	}
+	rs1 := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "ml",
+			Name:      "llm-rs-1",
+			UID:       types.UID("uid-rs-1"),
+			OwnerReferences: []metav1.OwnerReference{
+				{APIVersion: "apps/v1", Kind: "Deployment", Name: "llm-deploy", UID: deploy.UID, Controller: &ctrlTrue},
+			},
+		},
+	}
+	rs2 := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "ml",
+			Name:      "llm-rs-2",
+			UID:       types.UID("uid-rs-2"),
+			OwnerReferences: []metav1.OwnerReference{
+				{APIVersion: "apps/v1", Kind: "Deployment", Name: "llm-deploy", UID: deploy.UID, Controller: &ctrlTrue},
+			},
+		},
+	}
+	mkUnschedPod := func(name string, rs *appsv1.ReplicaSet) *corev1.Pod {
+		p := gpuTestPod("ml", name, "", corev1.PodPending, map[string]string{"nvidia.com/gpu": "8"}, &metav1.OwnerReference{
+			APIVersion: "apps/v1", Kind: "ReplicaSet", Name: rs.Name, UID: rs.UID, Controller: &ctrlTrue,
+		})
+		p.Status.Conditions = []corev1.PodCondition{{
+			Type:               corev1.PodScheduled,
+			Status:             corev1.ConditionFalse,
+			Reason:             "Unschedulable",
+			Message:            "0/1 nodes are available: 1 Insufficient nvidia.com/gpu.",
+			LastTransitionTime: metav1.NewTime(time.Now().Add(-10 * time.Minute)),
+		}}
+		return p
+	}
+	p1 := mkUnschedPod("llm-rs-1-a", rs1)
+	p2 := mkUnschedPod("llm-rs-2-b", rs2)
+	seedGPUsTestCluster(t, []runtime.Object{node, mlNS, deploy, rs1, rs2, p1, p2}, nil)
+
+	s := newAuthServer(auth.Config{Mode: "proxy"})
+	// Reader 1: can get pods + replicasets + deployments → folds both Pods under Deployment llm-deploy.
+	permsFull := &auth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+	permsFull.SetCanI("list", "", "nodes", "", true)
+	permsFull.SetCanI("list", "", "pods", "ml", true)
+	permsFull.SetCanI("get", "", "pods", "ml", true)
+	permsFull.SetCanI("get", "apps", "replicasets", "ml", true)
+	permsFull.SetCanI("get", "apps", "deployments", "ml", true)
+	s.seedUserPerms("deploy-ok", nil, permsFull)
+
+	recFull := httptest.NewRecorder()
+	s.handleGPUsWorkspace(recFull, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "deploy-ok"}))
+	if recFull.Code != http.StatusOK {
+		t.Fatalf("deploy-ok status = %d: %s", recFull.Code, recFull.Body.String())
+	}
+	var respFull GPUWorkspaceResponse
+	if err := json.Unmarshal(recFull.Body.Bytes(), &respFull); err != nil {
+		t.Fatalf("decode respFull: %v", err)
+	}
+	if len(respFull.Attention) != 1 || respFull.Attention[0].Kind != "Deployment" || respFull.Attention[0].Name != "llm-deploy" || respFull.Attention[0].AffectedCount != 2 {
+		t.Fatalf("authorized reader must fold both Pods under Deployment llm-deploy (count=2), got %+v", respFull.Attention)
+	}
+
+	// Reader 2: can get pods + replicasets, DENIED get deployments → must NOT fold
+	// across the two ReplicaSets, must NOT leak llm-deploy, and must set IssueTarget
+	// to the readable Pod so clicking Issues finds the finding.
+	permsNoDeploy := &auth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+	permsNoDeploy.SetCanI("list", "", "nodes", "", true)
+	permsNoDeploy.SetCanI("list", "", "pods", "ml", true)
+	permsNoDeploy.SetCanI("get", "", "pods", "ml", true)
+	permsNoDeploy.SetCanI("get", "apps", "replicasets", "ml", true)
+	permsNoDeploy.SetCanI("get", "apps", "deployments", "ml", false)
+	s.seedUserPerms("rs-only", nil, permsNoDeploy)
+
+	recRS := httptest.NewRecorder()
+	s.handleGPUsWorkspace(recRS, requestWithUser(http.MethodGet, "/api/gpus/workspace", &auth.User{Username: "rs-only"}))
+	if recRS.Code != http.StatusOK {
+		t.Fatalf("rs-only status = %d: %s", recRS.Code, recRS.Body.String())
+	}
+	var respRS GPUWorkspaceResponse
+	if err := json.Unmarshal(recRS.Body.Bytes(), &respRS); err != nil {
+		t.Fatalf("decode respRS: %v", err)
+	}
+	if len(respRS.Attention) != 2 {
+		t.Fatalf("rs-only reader must keep the two ReplicaSets separate instead of folding across unreadable Deployment, got %+v", respRS.Attention)
+	}
+	for _, item := range respRS.Attention {
+		if item.Kind != "ReplicaSet" || strings.Contains(item.Name, "llm-deploy") {
+			t.Errorf("rs-only reader must see ReplicaSet without Deployment name, got %+v", item)
+		}
+		if item.IssueTarget == nil || item.IssueTarget.Kind != "Pod" {
+			t.Errorf("rs-only promoted ReplicaSet item must carry Pod IssueTarget for /issues navigation, got %+v", item)
+		}
 	}
 }

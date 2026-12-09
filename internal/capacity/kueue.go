@@ -111,11 +111,6 @@ func isCapacityPendingPod(pod *corev1.Pod) bool {
 		!isSchedulingGatedPod(pod)
 }
 
-func isKueueAdmissionCheckRejected(admission resourcecontext.KueueAdmissionState) bool {
-	return admission.State == resourcecontext.KueueAdmissionCheckRejected ||
-		(admission.Blocker != nil && admission.Blocker.Code == resourcecontext.KueueAdmissionCheckRejected)
-}
-
 // BuildKueueAdmissionDemandSummary builds the lightweight count-only Kueue
 // summary used by Capacity Demand, reusing the exact same classification rules
 // as BuildKueueAdmissionOverview without reading LocalQueues or joining Pods.
@@ -255,7 +250,7 @@ func BuildKueueAdmissionOverview(input KueueAdmissionInput) capacityapi.KueueAdm
 				podsReadyStatus: prStatus,
 			})
 
-		case classified.AwaitingAdmission() && isKueueAdmissionCheckRejected(admission):
+		case classified.AwaitingAdmission() && classified.AdmissionCheckRejected():
 			rejected.Count++
 			// When QuotaReserved=True and Evicted=True overlap with a rejected
 			// AdmissionCheck, the classifier keeps the rejected check in Blocker

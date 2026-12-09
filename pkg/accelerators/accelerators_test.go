@@ -1085,28 +1085,97 @@ func TestAllocatedDRAClaimsAndRefinementRegressions(t *testing.T) {
 			t.Errorf("promoting Pod issue to cluster-scoped Node owner must clear Namespace, got %+v", mirrorModel.Attention)
 		}
 
-		// Folded issue whose first representative has no resolved owner keeps that
-		// first Pod target even if a later Pod in the same issue has a resolved owner.
-		foldedKeepFirst := BuildWorkspace(WorkspaceInput{
+		// Distinct authorized GroupKeys sharing a canonical Issue ID stay separate
+		// so sibling Pods under different readable ReplicaSets never merge or
+		// disclose an unreadable parent Deployment.
+		splitByGroupKey := BuildWorkspace(WorkspaceInput{
 			Nodes:      []*corev1.Node{healthy},
 			NodesState: SourceFull,
 			Pods:       []*corev1.Pod{pFault, pHealthy},
 			PodsState:  SourceFull,
 			Issues: []AttentionInput{
 				{
-					Item: AttentionItem{ID: "job-series-1", Severity: issuesapi.SeverityWarning, Reason: "FailedScheduling", Title: "Pod bound-fault unscheduled", Kind: "Pod", Namespace: "ml", Name: "bound-fault"},
+					Item:           AttentionItem{ID: "deploy-shared-id", Severity: issuesapi.SeverityWarning, Reason: "FailedScheduling", Title: "Pod bound-fault unscheduled", Kind: "Pod", Namespace: "ml", Name: "bound-fault"},
+					GroupKey:       SubjectKey("apps", "ReplicaSet", "ml", "train-rs-a"),
+					OwnerKind:      "ReplicaSet",
+					OwnerGroup:     "apps",
+					OwnerNamespace: "ml",
+					OwnerName:      "train-rs-a",
+					IssueTarget:    &AttentionTarget{Kind: "Pod", Namespace: "ml", Name: "bound-fault"},
 				},
 				{
-					Item:           AttentionItem{ID: "job-series-1", Severity: issuesapi.SeverityWarning, Reason: "FailedScheduling", Title: "Pod bound-ok unscheduled", Kind: "Pod", Namespace: "ml", Name: "bound-ok"},
-					OwnerKind:      "Job",
-					OwnerGroup:     "batch",
+					Item:           AttentionItem{ID: "deploy-shared-id", Severity: issuesapi.SeverityWarning, Reason: "FailedScheduling", Title: "Pod bound-ok unscheduled", Kind: "Pod", Namespace: "ml", Name: "bound-ok"},
+					GroupKey:       SubjectKey("apps", "ReplicaSet", "ml", "train-rs-b"),
+					OwnerKind:      "ReplicaSet",
+					OwnerGroup:     "apps",
 					OwnerNamespace: "ml",
-					OwnerName:      "train-job",
+					OwnerName:      "train-rs-b",
+					IssueTarget:    &AttentionTarget{Kind: "Pod", Namespace: "ml", Name: "bound-ok"},
 				},
 			},
 		})
-		if len(foldedKeepFirst.Attention) != 1 || foldedKeepFirst.Attention[0].Kind != "Pod" || foldedKeepFirst.Attention[0].Name != "bound-fault" || foldedKeepFirst.Attention[0].AffectedCount != 2 {
-			t.Errorf("expected folded issue to keep first representative target Pod/bound-fault with count=2, got %+v", foldedKeepFirst.Attention)
+		if len(splitByGroupKey.Attention) != 2 {
+			t.Fatalf("distinct authorized GroupKeys must not fold together, got %+v", splitByGroupKey.Attention)
+		}
+		if splitByGroupKey.Attention[0].IssueTarget == nil || splitByGroupKey.Attention[0].IssueTarget.Kind != "Pod" {
+			t.Errorf("expected IssueTarget preserved on promoted ReplicaSet row, got %+v", splitByGroupKey.Attention[0])
+		}
+
+		// A workload-level issue + 1 Pod issue sharing ID and GroupKey must count
+		// only the Pod in AffectedCount (1, never 2 pods).
+		workloadAndPod := BuildWorkspace(WorkspaceInput{
+			Nodes:            []*corev1.Node{healthy},
+			NodesState:       SourceFull,
+			Pods:             []*corev1.Pod{pHealthy},
+			PodsState:        SourceFull,
+			WorkloadSubjects: map[string]bool{SubjectKey("apps", "Deployment", "ml", "train"): true},
+			Issues: []AttentionInput{
+				{
+					Item:     AttentionItem{ID: "dep-1", Severity: issuesapi.SeverityWarning, Reason: "ProgressDeadlineExceeded", Title: "Deployment stalled", Kind: "Deployment", Group: "apps", Namespace: "ml", Name: "train"},
+					GroupKey: SubjectKey("apps", "Deployment", "ml", "train"),
+				},
+				{
+					Item:           AttentionItem{ID: "dep-1", Severity: issuesapi.SeverityWarning, Reason: "ProgressDeadlineExceeded", Title: "Pod pending", Kind: "Pod", Namespace: "ml", Name: "bound-ok"},
+					GroupKey:       SubjectKey("apps", "Deployment", "ml", "train"),
+					OwnerKind:      "Deployment",
+					OwnerGroup:     "apps",
+					OwnerNamespace: "ml",
+					OwnerName:      "train",
+				},
+			},
+		})
+		if len(workloadAndPod.Attention) != 1 || workloadAndPod.Attention[0].AffectedCount != 1 {
+			t.Errorf("Deployment + 1 Pod sharing ID must report AffectedCount=1 (Pod-only), got %+v", workloadAndPod.Attention)
+		}
+
+		// Two DRA slices with different products for the same driver on one node
+		// must leave NodeClassByKey unset so workloads do not pick an arbitrary slice order.
+		sliceH100 := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "slice-h100"},
+			"spec": map[string]any{
+				"driver":   "gpu.nvidia.com",
+				"nodeName": "gpu-ok",
+				"pool":     map[string]any{"name": "pool-a", "generation": int64(1), "resourceSliceCount": int64(1)},
+				"devices":  []any{map[string]any{"name": "g0", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA-H100-80GB"}}}}},
+			},
+		}}
+		sliceL4 := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "slice-l4"},
+			"spec": map[string]any{
+				"driver":   "gpu.nvidia.com",
+				"nodeName": "gpu-ok",
+				"pool":     map[string]any{"name": "pool-b", "generation": int64(1), "resourceSliceCount": int64(1)},
+				"devices":  []any{map[string]any{"name": "g1", "basic": map[string]any{"attributes": map[string]any{"productName": map[string]any{"string": "NVIDIA-L4"}}}}},
+			},
+		}}
+		mixedDRA := BuildWorkspace(WorkspaceInput{
+			Nodes:               []*corev1.Node{healthy},
+			NodesState:          SourceFull,
+			ResourceSlices:      []*unstructured.Unstructured{sliceH100, sliceL4},
+			ResourceSlicesState: SourceFull,
+		})
+		if cid, exists := mixedDRA.NodeClassByKey["gpu-ok\x00dra:gpu.nvidia.com"]; exists {
+			t.Errorf("ambiguous mixed-product DRA node/driver must omit NodeClassByKey, got %q", cid)
 		}
 	})
 }

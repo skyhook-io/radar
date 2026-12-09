@@ -10,14 +10,21 @@ import (
 	"github.com/skyhook-io/radar/pkg/schedulinginsight"
 )
 
-// isKueueWorkloadAwaitingAdmission reports whether workload is actively
-// awaiting Kueue admission using Radar's shared schedulinginsight classifier.
-func isKueueWorkloadAwaitingAdmission(workload *unstructured.Unstructured) bool {
+// kueueWorkloadGPUState classifies workload once and reports whether it is an
+// active (non-finished) Kueue Workload requesting GPU count keys and whether
+// it is actively awaiting Kueue admission.
+func kueueWorkloadGPUState(workload *unstructured.Unstructured) (requestsGPU bool, activelyAwaiting bool) {
 	if workload == nil {
-		return false
+		return false, false
 	}
 	classified, ok := schedulinginsight.ClassifyKueueWorkload(workload)
-	return ok && classified.ActivelyAwaitingAdmission()
+	if ok && classified.Phase == resourcecontext.KueuePhaseFinished {
+		return false, false
+	}
+	if !workloadSpecOrAdmissionRequestsGPU(workload) {
+		return false, false
+	}
+	return true, ok && classified.ActivelyAwaitingAdmission()
 }
 
 // KueueWorkloadRequestsGPU reports whether an active (non-finished) Kueue
@@ -25,9 +32,11 @@ func isKueueWorkloadAwaitingAdmission(workload *unstructured.Unstructured) bool 
 // recorded admission assignments. Finished workloads return false so historical
 // completed jobs never keep /gpus open on CPU clusters.
 func KueueWorkloadRequestsGPU(workload *unstructured.Unstructured) bool {
-	if workload == nil || isKueueWorkloadFinished(workload) {
-		return false
-	}
+	requestsGPU, _ := kueueWorkloadGPUState(workload)
+	return requestsGPU
+}
+
+func workloadSpecOrAdmissionRequestsGPU(workload *unstructured.Unstructured) bool {
 	podSets, found, _ := unstructured.NestedSlice(workload.Object, "spec", "podSets")
 	if found {
 		for _, rawPS := range podSets {
@@ -54,11 +63,6 @@ func KueueWorkloadRequestsGPU(workload *unstructured.Unstructured) bool {
 		}
 	}
 	return false
-}
-
-func isKueueWorkloadFinished(workload *unstructured.Unstructured) bool {
-	classified, ok := schedulinginsight.ClassifyKueueWorkload(workload)
-	return ok && classified.Phase == resourcecontext.KueuePhaseFinished
 }
 
 func containerListRequestsGPU(root map[string]any, path []string) bool {

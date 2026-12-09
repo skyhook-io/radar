@@ -70,10 +70,16 @@ export interface AcceleratorClass {
   singleNodeName?: string
   allocatable: CountFact
   requested: CountFact
-  // Optional in TS for Radar Hub connected to pre-redesign Radar agents; Go always emits a CountFact.
-  unallocated?: CountFact
+  unallocated: CountFact
   notAllocatable?: number
   attentionCount: number
+}
+
+export interface GPUAttentionTarget {
+  kind: string
+  group?: string
+  namespace?: string
+  name: string
 }
 
 export interface GPUAttentionItem {
@@ -90,6 +96,7 @@ export interface GPUAttentionItem {
   affectedCount?: number
   requestedGpus?: number
   waitingSince?: string
+  issueTarget?: GPUAttentionTarget
 }
 
 export interface GPUDeviceRow {
@@ -122,8 +129,7 @@ export interface GPUPrometheusStatus {
 
 export interface GPUWaitingSummary {
   unscheduledGpuPods: CountFact
-  // Optional in TS for Radar Hub connected to pre-redesign Radar agents; Go always emits a CountFact.
-  unscheduledGpuRequests?: CountFact
+  unscheduledGpuRequests: CountFact
   kueueAwaitingWorkloads?: CountFact
 }
 
@@ -137,6 +143,7 @@ export interface GPUHolderRow {
   ref: GPUWorkloadRef
   pods: number
   gpus: number
+  confirmedExclusive?: boolean
   product?: string
   otherUnits?: GPUHolderUnit[]
 }
@@ -146,6 +153,7 @@ export interface GPUNamespaceHolderRow {
   workloads: number
   pods: number
   gpus: number
+  confirmedExclusive?: boolean
   product?: string
   otherUnits?: GPUHolderUnit[]
 }

@@ -69,11 +69,21 @@ type AcceleratorClass struct {
 	AttentionCount int         `json:"attentionCount"`
 }
 
+// AttentionTarget identifies the Kubernetes resource to pass to /issues when
+// the displayed controller root differs from the Radar Issue's own subject/owner.
+type AttentionTarget struct {
+	Kind      string `json:"kind"`
+	Group     string `json:"group,omitempty"`
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name"`
+}
+
 // AttentionItem is a slim projection of a GPU-related Radar Issue.
 // The Overview response groups sibling Pod issues sharing a canonical Radar
-// Issue ID (aggregating affected Pod count, requested GPU demand, and earliest
-// PodScheduled=False wait time, and promoting the display/inspect subject to
-// the permission-filtered Issue Owner when set) before capping at 5 items.
+// Issue ID within the same caller-authorized owner (aggregating affected Pod
+// count, requested GPU demand, and earliest PodScheduled=False wait time, and
+// promoting the display/inspect subject to the permission-filtered Owner when
+// set) before capping at 5 items.
 type AttentionItem struct {
 	ID            string             `json:"id"`
 	Severity      issuesapi.Severity `json:"severity"`
@@ -88,17 +98,21 @@ type AttentionItem struct {
 	AffectedCount int                `json:"affectedCount,omitempty"`
 	RequestedGPUs int64              `json:"requestedGpus,omitempty"`
 	WaitingSince  *time.Time         `json:"waitingSince,omitempty"`
+	IssueTarget   *AttentionTarget   `json:"issueTarget,omitempty"`
 }
 
 // AttentionInput wraps an AttentionItem with optional permission-filtered
-// controller owner metadata so BuildWorkspace can promote grouped Pod issues
-// to their controller root without leaking internal owner fields onto the wire.
+// controller owner metadata so BuildWorkspace can promote and fold grouped Pod
+// issues within the caller's authorized ownership boundary without leaking
+// internal owner fields onto the wire.
 type AttentionInput struct {
 	Item           AttentionItem
+	GroupKey       string
 	OwnerKind      string
 	OwnerGroup     string
 	OwnerNamespace string
 	OwnerName      string
+	IssueTarget    *AttentionTarget
 }
 
 // DeviceRow is one node/resource-key or DRA ResourceSlice accelerator entry
@@ -470,6 +484,7 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	}
 	draSlices, draIncomplete := latestDRASlices(in.ResourceSlices)
 	draRecords := make([]draSliceRecord, 0, len(draSlices))
+	ambiguousNodeDRA := map[string]bool{}
 	for _, info := range draSlices {
 		hasGPU = true
 		addSource(DiscoveryResourceSlices)
@@ -485,7 +500,15 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		}
 		cid := entry.ClassID()
 		if info.NodeName != "" {
-			model.NodeClassByKey[info.NodeName+"\x00"+entry.ResourceKey] = cid
+			draKey := info.NodeName + "\x00" + entry.ResourceKey
+			if !ambiguousNodeDRA[draKey] {
+				if prev, exists := model.NodeClassByKey[draKey]; exists && prev != cid {
+					ambiguousNodeDRA[draKey] = true
+					delete(model.NodeClassByKey, draKey)
+				} else {
+					model.NodeClassByKey[draKey] = cid
+				}
+			}
 			addNodeClass(info.NodeName, cid)
 			if !gpuNodeNames[info.NodeName] {
 				// DRA-only GPU node: physical card count is not proven from
@@ -542,10 +565,11 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 	// and terse awaiting count linking to Capacity).
 	var kueueAwaitingCount int64
 	for _, wl := range in.KueueWorkloads {
-		if KueueWorkloadRequestsGPU(wl) {
+		requestsGPU, awaiting := kueueWorkloadGPUState(wl)
+		if requestsGPU {
 			hasGPU = true
 			addSource(DiscoveryKueueWorkloads)
-			if isKueueWorkloadAwaitingAdmission(wl) {
+			if awaiting {
 				kueueAwaitingCount++
 			}
 		}
@@ -822,31 +846,33 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 		seenClassIssue[k] = struct{}{}
 		classIssueCounts[cid]++
 	}
-	// Group matched issues by canonical Radar Issue ID: Radar assigns sibling
-	// Pods under the same permission-filtered Owner the same ID, so we
-	// aggregate their affected Pod count, GPU requests, and earliest
-	// PodScheduled=False wait time inside recordMatched before capping at 5.
+	// Group matched issues by canonical Radar Issue ID scoped by the caller's
+	// authorized grouping key when provided, aggregating distinct Pod count,
+	// requested GPU demand, and earliest PodScheduled=False wait time inside
+	// recordMatched before capping at 5.
 	matchedByID := map[string]AttentionItem{}
-	matchedSubjectsByID := map[string]map[string]struct{}{}
+	matchedPodsByID := map[string]map[string]struct{}{}
 	matchedOrder := make([]string, 0)
 	recordMatched := func(inp AttentionInput) {
 		iss := inp.Item
+		isPod := iss.Group == "" && iss.Kind == "Pod"
 		sub := SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name)
 		key := iss.ID
 		if key == "" {
 			key = sub + "/" + iss.Reason
+		} else if inp.GroupKey != "" {
+			key = key + "\x00" + inp.GroupKey
 		}
 		if prev, exists := matchedByID[key]; exists {
-			seenSubs := matchedSubjectsByID[key]
-			if _, dupSub := seenSubs[sub]; !dupSub {
-				seenSubs[sub] = struct{}{}
-				if prev.AffectedCount == 0 {
-					prev.AffectedCount = 1
-				}
-				prev.AffectedCount++
-				prev.RequestedGPUs += iss.RequestedGPUs
-				if iss.WaitingSince != nil && (prev.WaitingSince == nil || iss.WaitingSince.Before(*prev.WaitingSince)) {
-					prev.WaitingSince = iss.WaitingSince
+			if isPod {
+				seenPods := matchedPodsByID[key]
+				if _, dupPod := seenPods[sub]; !dupPod {
+					seenPods[sub] = struct{}{}
+					prev.AffectedCount = len(seenPods)
+					prev.RequestedGPUs += iss.RequestedGPUs
+					if iss.WaitingSince != nil && (prev.WaitingSince == nil || iss.WaitingSince.Before(*prev.WaitingSince)) {
+						prev.WaitingSince = iss.WaitingSince
+					}
 				}
 			}
 			// Keep higher-severity or device-categorized representative.
@@ -858,15 +884,23 @@ func BuildWorkspace(in WorkspaceInput) WorkspaceModel {
 			matchedByID[key] = prev
 			return
 		}
-		if inp.OwnerKind != "" && inp.OwnerName != "" && iss.Group == "" && iss.Kind == "Pod" {
+		if inp.OwnerKind != "" && inp.OwnerName != "" && isPod {
 			iss.Kind = inp.OwnerKind
 			iss.Group = inp.OwnerGroup
 			iss.Namespace = inp.OwnerNamespace
 			iss.Name = inp.OwnerName
+			if inp.IssueTarget != nil {
+				target := *inp.IssueTarget
+				iss.IssueTarget = &target
+			}
+		}
+		seenPods := map[string]struct{}{}
+		if isPod {
+			seenPods[sub] = struct{}{}
 			iss.AffectedCount = 1
 		}
 		matchedByID[key] = iss
-		matchedSubjectsByID[key] = map[string]struct{}{sub: {}}
+		matchedPodsByID[key] = seenPods
 		matchedOrder = append(matchedOrder, key)
 	}
 	for _, inp := range in.Issues {

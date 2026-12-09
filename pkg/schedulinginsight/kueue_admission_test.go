@@ -1372,3 +1372,66 @@ func TestConcurrentAdmissionParentDefersToItsVariants(t *testing.T) {
 		t.Fatalf("parent = %+v", got)
 	}
 }
+
+func TestActivelyAwaitingAdmissionAndCheckRejected(t *testing.T) {
+	cases := []struct {
+		name         string
+		c            KueueClassification
+		wantActive   bool
+		wantRejected bool
+	}{
+		{
+			name: "pending quota awaiting",
+			c: KueueClassification{
+				QueueName: "gpu-q",
+				Phase:     rc.KueuePhasePending,
+				Admission: rc.KueueAdmissionState{State: rc.KueueAdmissionInsufficientQuota},
+			},
+			wantActive:   true,
+			wantRejected: false,
+		},
+		{
+			name: "rejected admission check in primary state",
+			c: KueueClassification{
+				QueueName: "gpu-q",
+				Phase:     rc.KueuePhaseQuotaReserved,
+				Admission: rc.KueueAdmissionState{State: rc.KueueAdmissionCheckRejected},
+			},
+			wantActive:   false,
+			wantRejected: true,
+		},
+		{
+			name: "rejected admission check carried in blocker while evicted",
+			c: KueueClassification{
+				QueueName: "gpu-q",
+				Phase:     rc.KueuePhaseQuotaReserved,
+				Admission: rc.KueueAdmissionState{
+					State:   rc.KueueAdmissionEvicted,
+					Blocker: &rc.KueueAdmissionFact{Code: rc.KueueAdmissionCheckRejected},
+				},
+			},
+			wantActive:   false,
+			wantRejected: true,
+		},
+		{
+			name: "admitted workload is not awaiting",
+			c: KueueClassification{
+				QueueName: "gpu-q",
+				Phase:     rc.KueuePhaseAdmitted,
+				Admission: rc.KueueAdmissionState{State: rc.KueueAdmissionAdmitted},
+			},
+			wantActive:   false,
+			wantRejected: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.c.ActivelyAwaitingAdmission(); got != tc.wantActive {
+				t.Errorf("ActivelyAwaitingAdmission() = %v, want %v", got, tc.wantActive)
+			}
+			if got := tc.c.AdmissionCheckRejected(); got != tc.wantRejected {
+				t.Errorf("AdmissionCheckRejected() = %v, want %v", got, tc.wantRejected)
+			}
+		})
+	}
+}

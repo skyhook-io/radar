@@ -240,6 +240,17 @@ func DefaultUnitForKey(key string) Unit {
 	}
 }
 
+// IsIdentifiedProduct reports whether product is a real hardware product label
+// rather than one of this package's synthetic unknown/unidentified placeholders.
+func IsIdentifiedProduct(product string) bool {
+	if product == "" {
+		return false
+	}
+	return !strings.HasPrefix(product, "Unknown") &&
+		!strings.HasPrefix(product, "Unidentified ") &&
+		!strings.HasPrefix(product, "DRA ")
+}
+
 // UnitPlural returns the plural display noun for a unit (used for unitLabel).
 func UnitPlural(unit Unit) string {
 	switch unit {

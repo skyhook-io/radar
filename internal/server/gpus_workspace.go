@@ -73,30 +73,33 @@ type GPUHolderUnit struct {
 // unscheduled demand is never mixed into current holders. GPUs counts
 // node-resolved unit:"gpu" requests (whole/unlabeled */gpu); MIG slices,
 // virtual shares, DRA claims, and node-denied requests stay in OtherUnits so
-// incompatible units are never summed. Product is set only when every bound
-// GPU holding in the row resolves to the same known product; otherwise omitted.
+// incompatible units are never summed. ConfirmedExclusive is true only when
+// GPUs > 0 and every counted unit:"gpu" holding resolved to SharingExclusive.
+// Product is set only when every bound GPU holding in the row resolves to the
+// same known product; otherwise omitted.
 type GPUHolderRow struct {
-	Ref        GPUWorkloadRef  `json:"ref"`
-	Pods       int             `json:"pods"`
-	GPUs       int64           `json:"gpus"`
-	Product    string          `json:"product,omitempty"`
-	OtherUnits []GPUHolderUnit `json:"otherUnits,omitempty"`
+	Ref                GPUWorkloadRef  `json:"ref"`
+	Pods               int             `json:"pods"`
+	GPUs               int64           `json:"gpus"`
+	ConfirmedExclusive bool            `json:"confirmedExclusive,omitempty"`
+	Product            string          `json:"product,omitempty"`
+	OtherUnits         []GPUHolderUnit `json:"otherUnits,omitempty"`
 }
 
 // GPUNamespaceHolderRow aggregates bound GPU consumers by namespace for the
 // /gpus Overview "Who holds GPUs" Namespace toggle.
 type GPUNamespaceHolderRow struct {
-	Namespace  string          `json:"namespace"`
-	Workloads  int             `json:"workloads"`
-	Pods       int             `json:"pods"`
-	GPUs       int64           `json:"gpus"`
-	Product    string          `json:"product,omitempty"`
-	OtherUnits []GPUHolderUnit `json:"otherUnits,omitempty"`
+	Namespace          string          `json:"namespace"`
+	Workloads          int             `json:"workloads"`
+	Pods               int             `json:"pods"`
+	GPUs               int64           `json:"gpus"`
+	ConfirmedExclusive bool            `json:"confirmedExclusive,omitempty"`
+	Product            string          `json:"product,omitempty"`
+	OtherUnits         []GPUHolderUnit `json:"otherUnits,omitempty"`
 }
 
 // GPUOverviewHolders carries bounded top-8 server-side holder rankings for the
-// /gpus Overview. Optional on the wire so Radar Hub connected to an older
-// Radar degrades cleanly.
+// /gpus Overview. Omitted when Discovered is false.
 type GPUOverviewHolders struct {
 	ByWorkload      []GPUHolderRow          `json:"byWorkload"`
 	TotalWorkloads  int                     `json:"totalWorkloads"`
@@ -555,12 +558,12 @@ func (s *Server) readOptionalGPUKind(
 		return nil, accelerators.SourceSyncing, integration.KindCoverage{State: integration.KindCoverageSyncing}
 	}
 	if _, ok := discovery.GetGVRWithGroup(kind.Kind, kind.Group); !ok {
-		if discovery.GroupHadPartialDiscovery(kind.Group) {
+		if discovery.LastRefreshFailed() || discovery.GroupHadPartialDiscovery(kind.Group) {
 			return nil, accelerators.SourceSyncing, integration.KindCoverage{State: integration.KindCoverageSyncing}
 		}
 		return nil, accelerators.SourceNotInstalled, integration.KindCoverage{State: integration.KindCoverageNotInstalled}
 	}
-	access, items := s.readWorkspaceKindAmong(r, cache, kind, scope, []string{kind.Group}, budget, gpuKnownNamespaces(cache), false)
+	access, items := s.readWorkspaceKindAmong(r, cache, kind, scope, []string{kind.Group}, budget, gpuKnownNamespaces(cache), !kind.ClusterScoped)
 	cov := access.Coverage()
 	return items, sourceStateFromCoverage(cov.State), cov
 }
@@ -659,17 +662,33 @@ func (s *Server) loadGPUAttentionIssues(
 		if iss.Group == "" && iss.Kind == "Node" && iss.Namespace == "" {
 			category = accelerators.AttentionDevice
 		}
-		var ownerKind, ownerGroup, ownerNamespace, ownerName string
+		var groupKey, ownerKind, ownerGroup, ownerNamespace, ownerName string
+		var issueTarget *accelerators.AttentionTarget
 		if iss.Group == "" && iss.Kind == "Pod" {
 			// Use the per-hop get-authorized controller root from resolvedRoots
-			// rather than iss.Owner so Overview never exposes a controller name
-			// that /gpus/workloads withholds from the same caller.
+			// rather than iss.Owner so Overview never exposes or folds across a
+			// controller boundary that /gpus/workloads withholds from this caller.
 			if root, ok := snap.resolvedRoots[iss.Namespace+"/"+iss.Name]; ok && !(root.Group == "" && root.Kind == "Pod") {
 				ownerKind = root.Kind
 				ownerGroup = root.Group
 				ownerNamespace = root.Namespace
 				ownerName = root.Name
+				groupKey = accelerators.SubjectKey(root.Group, root.Kind, root.Namespace, root.Name)
+				if iss.Owner.Kind != root.Kind || iss.Owner.Group != root.Group || iss.Owner.Namespace != root.Namespace || iss.Owner.Name != root.Name {
+					// When the authorized root differs from the Issue's own owner
+					// (e.g. Deployment denied → ReplicaSet, or deeper CRD root),
+					// target the readable Pod member so /issues always finds it.
+					issueTarget = &accelerators.AttentionTarget{
+						Kind:      "Pod",
+						Namespace: iss.Namespace,
+						Name:      iss.Name,
+					}
+				}
+			} else if snap.resolvedRoots != nil {
+				groupKey = accelerators.SubjectKey("", "Pod", iss.Namespace, iss.Name)
 			}
+		} else {
+			groupKey = accelerators.SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name)
 		}
 		out = append(out, accelerators.AttentionInput{
 			Item: accelerators.AttentionItem{
@@ -684,10 +703,12 @@ func (s *Server) loadGPUAttentionIssues(
 				Name:      iss.Name,
 				Category:  category,
 			},
+			GroupKey:       groupKey,
 			OwnerKind:      ownerKind,
 			OwnerGroup:     ownerGroup,
 			OwnerNamespace: ownerNamespace,
 			OwnerName:      ownerName,
+			IssueTarget:    issueTarget,
 		})
 	}
 	return out, true
@@ -1361,43 +1382,55 @@ func computeGPUOverviewHolders(
 		classByID[c.ID] = c
 	}
 
-	type holderBucket struct {
-		ref               GPUWorkloadRef
-		namespace         string
-		workloads         map[string]struct{}
-		pods              int
-		gpus              int64
-		products          map[string]struct{}
-		hasUnknownProduct bool
-		otherByUnit       map[accelerators.Unit]int64
-		draClaims         map[string]struct{}
+	type holderUnitKey struct {
+		unit      accelerators.Unit
+		unitLabel string
 	}
-	newBucket := func(ref GPUWorkloadRef, ns string) *holderBucket {
+	type holderBucket struct {
+		ref                    GPUWorkloadRef
+		namespace              string
+		workloads              map[string]struct{}
+		pods                   int
+		gpus                   int64
+		hasUnconfirmedGPUShare bool
+		products               map[string]struct{}
+		hasUnknownProduct      bool
+		otherByUnit            map[holderUnitKey]int64
+		draClaims              map[string]struct{}
+	}
+	newBucket := func(ref GPUWorkloadRef, ns string, trackWorkloads bool) *holderBucket {
+		var wls map[string]struct{}
+		if trackWorkloads {
+			wls = map[string]struct{}{}
+		}
 		return &holderBucket{
 			ref:         ref,
 			namespace:   ns,
-			workloads:   map[string]struct{}{},
+			workloads:   wls,
 			products:    map[string]struct{}{},
-			otherByUnit: map[accelerators.Unit]int64{},
+			otherByUnit: map[holderUnitKey]int64{},
 			draClaims:   map[string]struct{}{},
 		}
 	}
-	addToBucket := func(b *holderBucket, rootKey string, gpus int64, prods map[string]struct{}, unknownProd bool, other map[accelerators.Unit]int64, claims map[string]struct{}) {
-		if rootKey != "" {
+	addToBucket := func(b *holderBucket, rootKey string, gpus int64, unconfirmedGPUShare bool, prods map[string]struct{}, unknownProd bool, other map[holderUnitKey]int64, claimKeys map[string]string) {
+		if rootKey != "" && b.workloads != nil {
 			b.workloads[rootKey] = struct{}{}
 		}
 		b.pods++
 		b.gpus += gpus
+		if unconfirmedGPUShare {
+			b.hasUnconfirmedGPUShare = true
+		}
 		if unknownProd {
 			b.hasUnknownProduct = true
 		}
 		for p := range prods {
 			b.products[p] = struct{}{}
 		}
-		for u, q := range other {
-			b.otherByUnit[u] += q
+		for uk, q := range other {
+			b.otherByUnit[uk] += q
 		}
-		for cn := range claims {
+		for cn := range claimKeys {
 			b.draClaims[cn] = struct{}{}
 		}
 	}
@@ -1411,14 +1444,6 @@ func computeGPUOverviewHolders(
 			observedNodes[n.Name] = true
 		}
 	}
-	isKnownHolderProduct := func(p string) bool {
-		if p == "" {
-			return false
-		}
-		return !strings.HasPrefix(p, "Unknown") &&
-			!strings.HasPrefix(p, "Unidentified ") &&
-			!strings.HasPrefix(p, "DRA ")
-	}
 
 	for _, pod := range snap.pods {
 		if pod == nil || pod.Spec.NodeName == "" || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
@@ -1430,10 +1455,10 @@ func computeGPUOverviewHolders(
 		reqs := accelerators.EffectivePodAcceleratorRequests(pod)
 		draClaimKeys := accelerators.PodGPUClaimKeys(pod, snap.gpuClaimDrivers)
 		var gpus int64
+		podUnconfirmedGPUShare := false
 		podProducts := map[string]struct{}{}
 		podUnknownProduct := false
-		podOther := map[accelerators.Unit]int64{}
-		podDRAClaims := map[string]struct{}{}
+		podOther := map[holderUnitKey]int64{}
 		hasGPUHolding := false
 
 		for k, qty := range reqs {
@@ -1443,40 +1468,56 @@ func computeGPUOverviewHolders(
 			hasGPUHolding = true
 			unit := accelerators.DefaultUnitForKey(k)
 			product := ""
+			migProfile := ""
+			sharing := accelerators.SharingUnknown
 			resolvedNodeClass := false
 			if nodesReadable && observedNodes[pod.Spec.NodeName] {
 				if cid := snap.model.NodeClassByKey[pod.Spec.NodeName+"\x00"+k]; cid != "" {
 					if c, ok := classByID[cid]; ok {
 						unit = c.Unit
 						product = c.Product
+						migProfile = c.MIGProfile
+						sharing = c.Sharing
 						resolvedNodeClass = true
 					}
 				}
 			}
 			if unit == accelerators.UnitGPU && resolvedNodeClass {
 				gpus += qty
-				if isKnownHolderProduct(product) {
+				if sharing != accelerators.SharingExclusive {
+					podUnconfirmedGPUShare = true
+				}
+				if accelerators.IsIdentifiedProduct(product) {
 					podProducts[product] = struct{}{}
 				} else {
 					podUnknownProduct = true
 				}
 			} else if !resolvedNodeClass && (unit == accelerators.UnitGPU || unit == accelerators.UnitMIGSlice) {
 				// Without an observed Node, */gpu and unsuffixed MIG keys may
-				// still be time-sliced/MPS shares; keep them in neutral units.
-				podOther[accelerators.UnitUnknown] += qty
+				// still be time-sliced/MPS shares; preserve the resource key
+				// rather than collapsing distinct keys into generic "units".
+				podOther[holderUnitKey{unit: accelerators.UnitUnknown, unitLabel: k}] += qty
 				podUnknownProduct = true
 			} else {
-				podOther[unit] += qty
-				if resolvedNodeClass && isKnownHolderProduct(product) {
+				unitLabel := accelerators.UnitPlural(unit)
+				if unit == accelerators.UnitMIGSlice {
+					if migProfile == "" {
+						migProfile, _ = accelerators.ParseMIGProfile(k)
+					}
+					if migProfile != "" {
+						unitLabel = migProfile + " slices"
+					}
+				}
+				podOther[holderUnitKey{unit: unit, unitLabel: unitLabel}] += qty
+				if resolvedNodeClass && accelerators.IsIdentifiedProduct(product) {
 					podProducts[product] = struct{}{}
 				} else {
 					podUnknownProduct = true
 				}
 			}
 		}
-		for claimKey := range draClaimKeys {
+		if len(draClaimKeys) > 0 {
 			hasGPUHolding = true
-			podDRAClaims[claimKey] = struct{}{}
 			// DRA ResourceClaims do not bind to a single NodeClass model without
 			// per-device slice matching, so leave holder Product omitted.
 			podUnknownProduct = true
@@ -1492,17 +1533,17 @@ func computeGPUOverviewHolders(
 		rootKey := accelerators.SubjectKey(root.Group, root.Kind, root.Namespace, root.Name)
 		wb, exists := byWorkload[rootKey]
 		if !exists {
-			wb = newBucket(root, pod.Namespace)
+			wb = newBucket(root, pod.Namespace, false)
 			byWorkload[rootKey] = wb
 		}
-		addToBucket(wb, "", gpus, podProducts, podUnknownProduct, podOther, podDRAClaims)
+		addToBucket(wb, "", gpus, podUnconfirmedGPUShare, podProducts, podUnknownProduct, podOther, draClaimKeys)
 
 		nb, exists := byNamespace[pod.Namespace]
 		if !exists {
-			nb = newBucket(GPUWorkloadRef{}, pod.Namespace)
+			nb = newBucket(GPUWorkloadRef{}, pod.Namespace, true)
 			byNamespace[pod.Namespace] = nb
 		}
-		addToBucket(nb, rootKey, gpus, podProducts, podUnknownProduct, podOther, podDRAClaims)
+		addToBucket(nb, rootKey, gpus, podUnconfirmedGPUShare, podProducts, podUnknownProduct, podOther, draClaimKeys)
 	}
 
 	bucketProduct := func(b *holderBucket) string {
@@ -1515,40 +1556,99 @@ func computeGPUOverviewHolders(
 		return ""
 	}
 	bucketOtherUnits := func(b *holderBucket) []GPUHolderUnit {
-		combined := make(map[accelerators.Unit]int64, len(b.otherByUnit)+1)
-		for u, q := range b.otherByUnit {
-			combined[u] = q
+		combined := make(map[holderUnitKey]int64, len(b.otherByUnit)+1)
+		for uk, q := range b.otherByUnit {
+			combined[uk] = q
 		}
 		if len(b.draClaims) > 0 {
-			combined[accelerators.UnitDRAClaim] = int64(len(b.draClaims))
+			combined[holderUnitKey{
+				unit:      accelerators.UnitDRAClaim,
+				unitLabel: accelerators.UnitPlural(accelerators.UnitDRAClaim),
+			}] = int64(len(b.draClaims))
 		}
 		if len(combined) == 0 {
 			return nil
 		}
-		units := make([]accelerators.Unit, 0, len(combined))
-		for u := range combined {
-			units = append(units, u)
+		keys := make([]holderUnitKey, 0, len(combined))
+		for uk := range combined {
+			keys = append(keys, uk)
 		}
-		sort.Slice(units, func(i, j int) bool { return units[i] < units[j] })
-		out := make([]GPUHolderUnit, 0, len(units))
-		for _, u := range units {
+		sort.Slice(keys, func(i, j int) bool {
+			if keys[i].unit != keys[j].unit {
+				return keys[i].unit < keys[j].unit
+			}
+			return keys[i].unitLabel < keys[j].unitLabel
+		})
+		out := make([]GPUHolderUnit, 0, len(keys))
+		for _, uk := range keys {
 			out = append(out, GPUHolderUnit{
-				Unit:      u,
-				UnitLabel: accelerators.UnitPlural(u),
-				Quantity:  combined[u],
+				Unit:      uk.unit,
+				UnitLabel: uk.unitLabel,
+				Quantity:  combined[uk],
 			})
 		}
 		return out
+	}
+	singleOtherUnit := func(b *holderBucket) (holderUnitKey, int64, bool) {
+		n := len(b.otherByUnit)
+		hasDRA := len(b.draClaims) > 0
+		if hasDRA {
+			n++
+		}
+		if n != 1 {
+			return holderUnitKey{}, 0, false
+		}
+		if hasDRA {
+			return holderUnitKey{
+				unit:      accelerators.UnitDRAClaim,
+				unitLabel: accelerators.UnitPlural(accelerators.UnitDRAClaim),
+			}, int64(len(b.draClaims)), true
+		}
+		for uk, q := range b.otherByUnit {
+			return uk, q, true
+		}
+		return holderUnitKey{}, 0, false
 	}
 	rankBuckets := func(m map[string]*holderBucket, lessTie func(a, b *holderBucket) bool) []*holderBucket {
 		list := make([]*holderBucket, 0, len(m))
 		for _, b := range m {
 			list = append(list, b)
 		}
+		// Only compare non-GPU quantities when every zero-GPU bucket in the list
+		// shares the exact same single (unit, unitLabel) — e.g. a MIG-profile,
+		// time-sliced, DRA-only, or nodes-denied fleet — preserving strict
+		// weak ordering without ever comparing incompatible units.
+		var sharedOtherKey holderUnitKey
+		hasSharedOtherKey := false
+		uniformOther := true
+		for _, b := range list {
+			if b.gpus > 0 {
+				continue
+			}
+			uk, _, ok := singleOtherUnit(b)
+			if !ok {
+				uniformOther = false
+				break
+			}
+			if !hasSharedOtherKey {
+				sharedOtherKey = uk
+				hasSharedOtherKey = true
+			} else if uk != sharedOtherKey {
+				uniformOther = false
+				break
+			}
+		}
 		sort.Slice(list, func(i, j int) bool {
 			a, b := list[i], list[j]
 			if a.gpus != b.gpus {
 				return a.gpus > b.gpus
+			}
+			if a.gpus == 0 && uniformOther && hasSharedOtherKey {
+				_, qa, _ := singleOtherUnit(a)
+				_, qb, _ := singleOtherUnit(b)
+				if qa != qb {
+					return qa > qb
+				}
 			}
 			if a.pods != b.pods {
 				return a.pods > b.pods
@@ -1576,11 +1676,12 @@ func computeGPUOverviewHolders(
 	topWorkloads := make([]GPUHolderRow, 0, len(rankedWL))
 	for _, b := range rankedWL {
 		topWorkloads = append(topWorkloads, GPUHolderRow{
-			Ref:        b.ref,
-			Pods:       b.pods,
-			GPUs:       b.gpus,
-			Product:    bucketProduct(b),
-			OtherUnits: bucketOtherUnits(b),
+			Ref:                b.ref,
+			Pods:               b.pods,
+			GPUs:               b.gpus,
+			ConfirmedExclusive: b.gpus > 0 && !b.hasUnconfirmedGPUShare,
+			Product:            bucketProduct(b),
+			OtherUnits:         bucketOtherUnits(b),
 		})
 	}
 
@@ -1593,12 +1694,13 @@ func computeGPUOverviewHolders(
 	topNamespaces := make([]GPUNamespaceHolderRow, 0, len(rankedNS))
 	for _, b := range rankedNS {
 		topNamespaces = append(topNamespaces, GPUNamespaceHolderRow{
-			Namespace:  b.namespace,
-			Workloads:  len(b.workloads),
-			Pods:       b.pods,
-			GPUs:       b.gpus,
-			Product:    bucketProduct(b),
-			OtherUnits: bucketOtherUnits(b),
+			Namespace:          b.namespace,
+			Workloads:          len(b.workloads),
+			Pods:               b.pods,
+			GPUs:               b.gpus,
+			ConfirmedExclusive: b.gpus > 0 && !b.hasUnconfirmedGPUShare,
+			Product:            bucketProduct(b),
+			OtherUnits:         bucketOtherUnits(b),
 		})
 	}
 

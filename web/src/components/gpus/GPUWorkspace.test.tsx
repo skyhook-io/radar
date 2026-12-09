@@ -1,12 +1,17 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { GPUDevicesResponse, GPUWorkspaceResponse, GPUWorkloadsResponse } from '../../api/gpus'
 import { GPUDevices } from './GPUDevices'
 import { GPUOverview } from './GPUOverview'
 import { GPUView } from './GPUView'
 import { GPUWorkloads } from './GPUWorkloads'
+
+vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
 vi.mock('../../contexts/CapabilitiesContext', () => ({
   useCapabilitiesContext: () => ({ features: { gpuWorkspace: true } }),
@@ -56,6 +61,7 @@ const sampleWorkspace: GPUWorkspaceResponse = {
       singleNodeName: 'demo-l4-1',
       allocatable: { value: 16, certainty: 'exact' },
       requested: { value: 8, certainty: 'exact' },
+      unallocated: { value: 8, certainty: 'exact' },
       attentionCount: 0,
     },
     {
@@ -71,6 +77,7 @@ const sampleWorkspace: GPUWorkspaceResponse = {
       singleNodeName: 'inf2-1',
       allocatable: { value: 4, certainty: 'exact' },
       requested: { value: 2, certainty: 'exact' },
+      unallocated: { value: 2, certainty: 'exact' },
       attentionCount: 0,
     },
   ],
@@ -109,12 +116,14 @@ const sampleWorkspace: GPUWorkspaceResponse = {
         ref: { kind: 'Deployment', group: 'apps', namespace: 'ml', name: 'llama3-finetune' },
         pods: 2,
         gpus: 4,
+        confirmedExclusive: true,
         product: 'NVIDIA A100 80GB',
       },
       {
         ref: { kind: 'StatefulSet', group: 'apps', namespace: 'inference', name: 'vllm-chat' },
         pods: 1,
         gpus: 2,
+        confirmedExclusive: true,
         product: 'NVIDIA A100 80GB',
       },
     ],
@@ -125,6 +134,7 @@ const sampleWorkspace: GPUWorkspaceResponse = {
         workloads: 1,
         pods: 2,
         gpus: 4,
+        confirmedExclusive: true,
         product: 'NVIDIA A100 80GB',
       },
       {
@@ -132,6 +142,7 @@ const sampleWorkspace: GPUWorkspaceResponse = {
         workloads: 1,
         pods: 1,
         gpus: 2,
+        confirmedExclusive: true,
         product: 'NVIDIA A100 80GB',
       },
     ],
@@ -173,13 +184,18 @@ describe('GPUOverview', () => {
     expect(html).toContain('3 GPU workloads awaiting Kueue')
     expect(html).toContain('Who holds GPUs')
     expect(html).toContain('llama3-finetune')
+    expect(html).toContain('Deployment · ml · 2 pods')
     expect(html).toContain('4 × A100 80GB')
-    expect(html).toContain('GPU activity:')
-    expect(html).toContain('Set up')
+    expect(html).toContain('Prometheus:')
+    expect(html).toContain('not connected')
+    expect(html).not.toContain('>Set up<')
     expect(html).not.toContain('Coming Soon')
+    expect(html).toContain('shadow-theme-sm')
+    expect(html).toContain('aria-pressed="true"')
+    expect(html).not.toContain('role="tab"')
   })
 
-  it('keeps identical percentage bars equal across classes, renders neutral not-allocatable badge, and renders folded pod metadata', () => {
+  it('keeps identical percentage bars equal across classes, leads with issue title over message, and renders folded pod metadata', () => {
     const multiClass: GPUWorkspaceResponse = {
       ...sampleWorkspace,
       classes: [
@@ -195,6 +211,7 @@ describe('GPUOverview', () => {
           nodes: { value: 4, certainty: 'exact' },
           allocatable: { value: 32, certainty: 'exact' },
           requested: { value: 28, certainty: 'exact' },
+          unallocated: { value: 4, certainty: 'exact' },
           notAllocatable: 2,
           attentionCount: 2,
         },
@@ -210,6 +227,7 @@ describe('GPUOverview', () => {
           nodes: { value: 2, certainty: 'exact' },
           allocatable: { value: 16, certainty: 'exact' },
           requested: { value: 14, certainty: 'exact' },
+          unallocated: { value: 2, certainty: 'exact' },
           attentionCount: 0,
         },
       ],
@@ -218,7 +236,7 @@ describe('GPUOverview', () => {
           id: 'iss-fold',
           severity: 'critical',
           reason: 'Unschedulable',
-          title: 'Insufficient nvidia.com/gpu',
+          title: 'Insufficient nvidia.com/gpu (ReplicaSet 16Gi diagnosis)',
           message: '0/4 nodes are available: 4 Insufficient nvidia.com/gpu.',
           kind: 'Deployment',
           group: 'apps',
@@ -252,6 +270,8 @@ describe('GPUOverview', () => {
     expect(html).toContain('2 pods')
     expect(html).toContain('4 GPU requests')
     expect(html).toContain('waiting ')
+    expect(html).toContain('ReplicaSet 16Gi diagnosis')
+    expect(html).toContain('0/4 nodes are available: 4 Insufficient nvidia.com/gpu.')
   })
 
   it('shows pending demand on a zero-supply cluster and qualifies empty states under partial coverage', () => {
@@ -310,11 +330,13 @@ describe('GPUOverview', () => {
           nodes: { value: 1, certainty: 'lower_bound' },
           allocatable: { value: null, certainty: 'unknown' },
           requested: { value: 2, certainty: 'lower_bound' },
+          unallocated: { value: null, certainty: 'unknown' },
           attentionCount: 0,
         },
       ],
       waiting: {
         unscheduledGpuPods: { value: 1, certainty: 'lower_bound' },
+        unscheduledGpuRequests: { value: 1, certainty: 'lower_bound' },
       },
       holders: undefined,
     }
@@ -584,8 +606,10 @@ describe('GPUView coverage-aware empty states', () => {
         />
       </MemoryRouter>,
     )
-    expect(html).toContain('not enabled yet')
+    expect(html).toContain('Prometheus:')
+    expect(html).toContain('connected')
     expect(html).not.toContain('>Set up<')
+    expect(html).not.toContain('>Settings<')
   })
 
   it('does not claim No GPUs detected when DRA ResourceSlices are denied or syncing', () => {
@@ -721,13 +745,17 @@ describe('GPUView coverage-aware empty states', () => {
     expect(html).not.toContain('1 node')
   })
 
-  it('omits role="meter" when faulted-node class occupancy is unknown under partial pod coverage', () => {
+  it('omits role="meter" and shows dashed unavailable track whenever unallocated is unknown (even without notAllocatable)', () => {
     const unknownOcc: GPUWorkspaceResponse = {
       ...sampleWorkspace,
+      coverage: {
+        nodes: { state: 'full' },
+        pods: { state: 'partial' },
+      },
       classes: [
         {
           ...sampleWorkspace.classes[0],
-          notAllocatable: 4,
+          requested: { value: 8, certainty: 'lower_bound' },
           unallocated: { value: null, certainty: 'unknown' },
         },
       ],
@@ -746,5 +774,179 @@ describe('GPUView coverage-aware empty states', () => {
       </MemoryRouter>,
     )
     expect(html).not.toContain('role="meter"')
+    expect(html).toContain('border-dashed')
+    expect(html).toContain('allocation unavailable')
+  })
+
+  it('keeps unconfirmed-sharing holders neutral and hides empty bar tracks on shared-only fleets', () => {
+    const unconfirmedAndMig: GPUWorkspaceResponse = {
+      ...sampleWorkspace,
+      holders: {
+        byWorkload: [
+          {
+            ref: { kind: 'Job', group: 'batch', namespace: 'ml', name: 'unlabeled-job' },
+            pods: 1,
+            gpus: 4,
+            confirmedExclusive: false,
+            product: 'NVIDIA A100 80GB',
+          },
+        ],
+        totalWorkloads: 1,
+        byNamespace: [],
+        totalNamespaces: 0,
+        lowerBound: false,
+      },
+    }
+    const unconfirmedHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={unconfirmedAndMig}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(unconfirmedHtml).toContain('4 GPUs')
+    expect(unconfirmedHtml).not.toContain('4 × A100 80GB')
+
+    const migOnly: GPUWorkspaceResponse = {
+      ...sampleWorkspace,
+      holders: {
+        byWorkload: [
+          {
+            ref: { kind: 'Deployment', group: 'apps', namespace: 'ml', name: 'mig-svc' },
+            pods: 1,
+            gpus: 0,
+            otherUnits: [{ unit: 'mig_slice', unitLabel: '1g.10gb slices', quantity: 3 }],
+          },
+        ],
+        totalWorkloads: 1,
+        byNamespace: [],
+        totalNamespaces: 0,
+        lowerBound: false,
+      },
+    }
+    const migHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={migOnly}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={() => {}}
+          inspected={null}
+        />
+      </MemoryRouter>,
+    )
+    expect(migHtml).toContain('3 1g.10gb slices')
+    expect(migHtml).toContain('grid-cols-[minmax(140px,1fr)_auto]')
+  })
+
+  it('switches namespace scope atomically on holder drill-down and routes Issues via issueTarget while preserving namespace filter', () => {
+    let latestLocation = ''
+    function LocationProbe() {
+      const loc = useLocation()
+      latestLocation = `${loc.pathname}${loc.search}`
+      return null
+    }
+    const selectedNamespaces: string[][] = []
+    const attentionWithTarget: GPUWorkspaceResponse = {
+      ...sampleWorkspace,
+      attention: [
+        {
+          id: 'iss-rs-1',
+          severity: 'warning',
+          reason: 'Unschedulable',
+          title: 'Insufficient nvidia.com/gpu',
+          kind: 'ReplicaSet',
+          group: 'apps',
+          namespace: 'ml',
+          name: 'llm-rs-1',
+          category: 'workload',
+          issueTarget: { kind: 'Pod', namespace: 'ml', name: 'llm-rs-1-a' },
+        },
+        {
+          id: 'iss-node-1',
+          severity: 'critical',
+          reason: 'NodeNotReady',
+          title: 'Node gpu-1 is NotReady',
+          kind: 'Node',
+          name: 'gpu-1',
+          category: 'device',
+        },
+      ],
+      attentionTotal: 2,
+    }
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    try {
+      act(() => {
+        root.render(
+          <MemoryRouter initialEntries={['/gpus?namespaces=payments']}>
+            <GPUOverview
+              data={attentionWithTarget}
+              dataUpdatedAt={Date.now()}
+              isRefetchError={false}
+              refetchError={null}
+              namespaces={['payments']}
+              onSelectNamespaces={(ns) => selectedNamespaces.push(ns)}
+              onInspect={() => {}}
+              inspected={null}
+            />
+            <LocationProbe />
+          </MemoryRouter>,
+        )
+      })
+
+      // 1. Clicking Issues on cluster-scoped Node preserves the active namespace filter.
+      const issueButtons = Array.from(container.querySelectorAll('button')).filter(
+        (b) => b.textContent?.trim() === 'Issues',
+      )
+      expect(issueButtons.length).toBe(2)
+      act(() => {
+        issueButtons[1].click()
+      })
+      expect(latestLocation).toContain('/issues?')
+      expect(latestLocation).toContain('namespaces=payments')
+      expect(latestLocation).toContain('kind=Node')
+      expect(latestLocation).toContain('resource=gpu-1')
+
+      // 2. Clicking Issues on promoted ReplicaSet uses Pod issueTarget and updates scope when outside picker.
+      act(() => {
+        issueButtons[0].click()
+      })
+      expect(latestLocation).toContain('kind=Pod')
+      expect(latestLocation).toContain('resource=ml%2Fllm-rs-1-a')
+      expect(latestLocation).toContain('namespaces=ml')
+      expect(selectedNamespaces[0]).toEqual(['ml'])
+
+      // 3. Switching to Namespace holders and clicking ml calls onSelectNamespaces and drills into /gpus/workloads?namespaces=ml.
+      const nsTab = Array.from(container.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === 'Namespace',
+      )
+      expect(nsTab).toBeTruthy()
+      act(() => {
+        nsTab!.click()
+      })
+      const mlRow = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('ml') && b.textContent?.includes('1 workload'),
+      )
+      expect(mlRow).toBeTruthy()
+      act(() => {
+        mlRow!.click()
+      })
+      expect(latestLocation).toBe('/gpus/workloads?namespaces=ml')
+      expect(selectedNamespaces[selectedNamespaces.length - 1]).toEqual(['ml'])
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+    }
   })
 })

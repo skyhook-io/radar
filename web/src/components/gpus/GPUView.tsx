@@ -27,6 +27,7 @@ export function GPUView({
   onOpenResource,
   onCloseResource,
   onClearNamespaces,
+  onSelectNamespaces,
 }: WorkspaceScreenProps) {
   const location = useLocation()
   const navigate = useWorkspaceNavigate()
@@ -183,6 +184,7 @@ export function GPUView({
             isRefetchError={workspaceQuery.isRefetchError}
             refetchError={workspaceQuery.error}
             namespaces={namespaces}
+            onSelectNamespaces={onSelectNamespaces}
             onInspect={inspect}
             inspected={drawerTarget}
           />

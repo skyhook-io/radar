@@ -41,16 +41,19 @@ func (c KueueClassification) AwaitingAdmission() bool {
 		c.Phase != rc.KueuePhaseAdmitted && c.Phase != rc.KueuePhaseFinished
 }
 
+// AdmissionCheckRejected reports whether the Workload's current state or
+// underlying blocker is a rejected AdmissionCheck.
+func (c KueueClassification) AdmissionCheckRejected() bool {
+	return c.Admission.State == rc.KueueAdmissionCheckRejected ||
+		(c.Admission.Blocker != nil && c.Admission.Blocker.Code == rc.KueueAdmissionCheckRejected)
+}
+
 // ActivelyAwaitingAdmission reports whether the Workload is actively waiting
 // for Kueue admission, excluding AdmissionCheck-rejected Workloads that carry
 // rejection evidence rather than active waiting demand. Shared by Capacity and
 // /gpus Overview.
 func (c KueueClassification) ActivelyAwaitingAdmission() bool {
-	if !c.AwaitingAdmission() {
-		return false
-	}
-	return c.Admission.State != rc.KueueAdmissionCheckRejected &&
-		(c.Admission.Blocker == nil || c.Admission.Blocker.Code != rc.KueueAdmissionCheckRejected)
+	return c.AwaitingAdmission() && !c.AdmissionCheckRejected()
 }
 
 // ClassifyKueueWorkload classifies one Workload from its own object, as an
